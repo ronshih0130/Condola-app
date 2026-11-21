@@ -20,6 +20,7 @@ test("approved words are verbatim (RV-DONE 「回報完工・附照片就結案�
     report: "回報完工", doneTitle: "回報完工", afterPhotos: "處理後照片", atLeastOne: "至少一張", note: "說明（選填）",
     closeLine: "送出就結案，租客會看到「已完成」。{company} 7 天內可以重開。", submit: "送出完工", cancel: "取消",
     timeTitle: "約時間", callTenant: "打電話給租客",
+    noPhone: "租客沒有留手機，請從他方便的時段挑一個時間送出。", // VEN-27-AC6, Round 9 frame 「廠商・約時間：租客沒有留手機」
   });
   assert.deepEqual(Object.keys(vendorCloseCopy("en")).sort(), Object.keys(zh).sort());
 });
@@ -194,8 +195,12 @@ test("LPQ-26: the RV-DONE note survives the upload reload as a tab draft for thi
   assert.match(empty, /<textarea[^>]*><\/textarea>/, "server HTML starts with an empty note (no hydration mismatch)");
 });
 
-test("LPQ-26: RV-TIME draws no empty card without a tenant phone; each photo tile names its file once", () => {
-  assert.equal(renderToStaticMarkup(<VendorTimeCard locale="zh-TW" phone={null} />), "");
+test("LPQ-26 / VEN-27-AC6: RV-TIME is never an empty card or title-only; each photo tile names its file once", () => {
+  // VEN-27-AC6 (OQ-118 = A): no tenant phone on file -> the approved line in place of 「打電話給租客」, no tel: link.
+  assert.equal(renderToStaticMarkup(<VendorTimeCard locale="zh-TW" phone={null} />),
+    '<section class="v-token-card v-case-card" data-testid="vendor-time"><p class="v-case-info" data-testid="vendor-time-no-phone">租客沒有留手機，請從他方便的時段挑一個時間送出。</p></section>');
+  assert.doesNotMatch(renderToStaticMarkup(<VendorTimeCard locale="zh-TW" phone={null} />), /tel:|打電話給租客/);
+  assert.match(renderToStaticMarkup(<VendorTimeCard locale="en" phone={null} />), /The tenant has not left a mobile number\./);
   assert.equal(renderToStaticMarkup(<VendorTimeCard locale="zh-TW" phone="+886912345678" />),
     '<section class="v-token-card v-case-card" data-testid="vendor-time"><a class="v-token-secondary v-case-block" href="tel:+886912345678" data-testid="vendor-call-tenant">打電話給租客</a></section>');
   assert.match(read("src/app/v/[token]/time/page.tsx"), /<VendorTimeCard locale=\{prefs\.locale\} phone=\{phone\.phone\} \/>/);

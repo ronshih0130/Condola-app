@@ -15,6 +15,8 @@ const copy = {
     cancel: "取消",
     timeTitle: "約時間",
     callTenant: "打電話給租客",
+    // VEN-27-AC6 (OQ-118, Ron 2026-11-21 「A」, story 「核准」): verbatim from frame 「廠商・約時間：租客沒有留手機」.
+    noPhone: "租客沒有留手機，請從他方便的時段挑一個時間送出。",
   },
   en: {
     report: "Report completion",
@@ -27,6 +29,7 @@ const copy = {
     cancel: "Cancel",
     timeTitle: "Set a time",
     callTenant: "Call the tenant",
+    noPhone: "The tenant has not left a mobile number. Pick a time from their available slots and send it.",
   },
 } as const;
 export type VendorCloseCopy = (typeof copy)["zh-TW"] | (typeof copy)["en"];

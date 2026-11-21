@@ -155,9 +155,15 @@ function DoneForm({ locale, token, company, photos, messages }: DoneFormProps) {
   </>;
 }
 
-/** LPQ-26: the RV-TIME card holds only 「打電話給租客」; with no tenant phone on file it is not drawn (never an empty card). */
+/**
+ * RV-TIME card. With a tenant phone: 「打電話給租客」 (VEN-27-AC3). With none on file (VEN-27-AC6, OQ-118 = A): the
+ * approved line in its place, so the page is never title-only. The slot picker, 「送出時間」 and 「記下電話約好的時間」
+ * arrive with B-088 / B-095 and sit in this same card.
+ */
 export function VendorTimeCard({ locale, phone }: { locale: Locale; phone: string | null }) {
-  return phone ? <section className="v-token-card v-case-card" data-testid="vendor-time"><CallTenant locale={locale} phone={phone} /></section> : null;
+  return <section className="v-token-card v-case-card" data-testid="vendor-time">
+    {phone ? <CallTenant locale={locale} phone={phone} /> : <p className="v-case-info" data-testid="vendor-time-no-phone">{vendorCloseCopy(locale).noPhone}</p>}
+  </section>;
 }
 
 /** B-098 RV-TIME 「打電話給租客」 (outline). Rendered only when the tenant phone reader admitted this bearer. */
