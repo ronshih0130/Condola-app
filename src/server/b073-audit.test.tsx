@@ -403,3 +403,24 @@ test("R5-AUDIT CSS: v3-scoped, tokens only, ≥44px targets", () => {
   assert.match(css, /\.v3-audit \.btn\{[^}]*min-height:44px; min-width:44px/);
   assert.match(css, /\.v3-audit-filters \.inp\{ min-height:44px/);
 });
+
+test("MGT-136-AC6 (OQ-119 = A): a same-LINE relink is its own sentence; the first-ever link keeps today's labels", () => {
+  const admin = staff("admin");
+  const vendor = { text: "陳師傅" };
+  const relink = presentAuditV3(raw({ table_name: "contacts", row_id: "10000000-0000-4000-8000-0000000000d1", event_type: "vendor_line_relink",
+    changed_cols: null, actor_name: "" }), vendor, admin, NOW);
+  assert.equal(entryText("zh-TW", relink), "陳師傅重新綁定了 LINE（同一個 LINE 帳號）");
+  assert.equal(relink.when, "11/14 15:02", "「・{時間}」 is the row's own time");
+  assert.deepEqual([relink.plain, relink.legacy], [null, null]);
+  assert.equal(entryText("en", presentAuditV3(raw({ table_name: "contacts", event_type: "vendor_line_relink", changed_cols: null }), vendor, staff("admin", "en"), NOW)),
+    "陳師傅 relinked LINE (the same LINE account)");
+  const first = presentAuditV3(raw({ table_name: "contacts", event_type: "vendor_line_first_binding", changed_cols: null }), vendor, admin, NOW);
+  assert.equal(first.event ?? null, null); assert.ok(first.legacy, "the first-ever link keeps today's labels");
+  assert.doesNotMatch(entryText("zh-TW", first), /重新綁定/);
+  // Codex r1: the whole rendered row is the sentence beside its time only (frame R5-AUDIT-RELINK), never 「租客／屋主」.
+  const html = renderToStaticMarkup(<AuditView locale="zh-TW" page={{ entries: [relink], actors: [], filters: parseAuditV3({}), next: null, prev: null }} />);
+  assert.match(html, /<li class="v3-audit-entry"[^>]*>陳師傅重新綁定了 LINE（同一個 LINE 帳號）<span class="v3-audit-meta">11\/14 15:02<\/span><\/li>/);
+  assert.doesNotMatch(html.slice(html.indexOf('data-testid="audit-v3-list"')), /租客／屋主/, "the entry row, not the item filter");
+  // Only the vendor's contact row carries the event; the same event type on another table is not reworded.
+  assert.equal(presentAuditV3(raw({ table_name: "leases", event_type: "vendor_line_relink" }), leaseHit, admin, NOW).event ?? null, null);
+});
