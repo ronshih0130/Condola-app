@@ -224,6 +224,8 @@ export type AuditV3Entry = {
   reason: string;
   plain: AuditV3Plain | null;
   legacy: AuditV3Legacy | null;
+  /** MGT-136-AC6: an event with its own approved sentence (the vendor relinked the same LINE account). */
+  event?: { kind: "line_relink"; vendor: string } | null;
 };
 
 /** Taipei time as the frame writes it: 「11/14 15:02」 this year, with the year otherwise. */
@@ -254,6 +256,10 @@ export function presentAuditV3(row: RawAuditV3, hit: RecordHit | null, session: 
   const recordText = view.recordText ? displaySampleName(view.recordText) : "";
   const item = itemLabel(session.locale, itemOfTable(row.table_name) ?? row.table_name, hit);
   const base = { key: view.cursor, who, item, when: auditV3When(view.when, now), reason: view.reason };
+  // MGT-136-AC6 (OQ-119 = A): written by app.b101_match on the vendor's contact row. {師傅} is that record's (masked)
+  // name; the first-ever link ('vendor_line_first_binding') keeps today's labels.
+  if (row.event_type === "vendor_line_relink" && row.table_name === "contacts")
+    return { ...base, plain: null, legacy: null, event: { kind: "line_relink", vendor: recordText || who } };
   const kind = row.plain_col ? PLAIN_FIELDS[`${row.table_name}.${row.plain_col}`] : undefined;
   const changes = summarizeChanges(row.changed_cols);
   if (kind && changes.fields.length === 1 && !changes.other && !changes.masked) {

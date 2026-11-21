@@ -35,7 +35,9 @@ export function AuditError({ locale, retryHref = AUDIT_V3_HREF }: { locale: Loca
 export function entryText(locale: Locale, entry: AuditV3Entry) {
   const c = brandV3AuditCopy(locale);
   let text: string;
-  if (entry.plain) {
+  if (entry.event?.kind === "line_relink") {
+    text = fillAudit(locale, c.lineRelink, { vendor: entry.event.vendor });
+  } else if (entry.plain) {
     const { record, field, from, to, quoted } = entry.plain;
     text = fillAudit(locale, quoted ? c.changedQuoted : c.changed, { who: entry.who, record, field, from, to });
   } else {
