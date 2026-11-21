@@ -204,11 +204,10 @@ test("OV-SH-NOTI: a signed-in vendor has no notification page, so no bell and no
 
 test("OV-SH-DESK-HEAD: the title row names the area, the sand lead keeps the phone heading (V-RECV 收款 / 待收款紀錄)", () => {
   for (const [path, area, desk, lead] of [["/vendor-account", "home", "工作台", "工作台"], ["/vendor-account/jobs", "jobs", "工單", "工單"],
-    ["/vendor-account/payments", "payments", "收款", "待收款紀錄"], ["/vendor-account/account", "account", "我的帳號", null]] as const) {
+    ["/vendor-account/payments", "payments", "收款", "待收款紀錄"], ["/vendor-account/account", "account", "我的帳號", "我的帳號"]] as const) {
     const markup = renderShell({ path });
-    // 我的帳號 hosts the B-026 page, whose own h1 is the page heading: the shell adds no second one there.
-    if (lead) assert.ok(markup.includes(`<div class="shell-phone-lead"><h1>${lead}</h1></div>`), path);
-    else assert.doesNotMatch(markup, /shell-phone-lead/, path);
+    // LPQ-23: 我的帳號 has the frame's sand heading too; the hosted B-026 page's own title is an h2 there.
+    assert.ok(markup.includes(`<div class="shell-phone-lead"><h1>${lead}</h1></div>`), path);
     assert.ok(markup.includes(`<span class="page-title-desk">${desk}</span>`), path);
     assert.match(markup, new RegExp(`data-area="${area}" class="on" aria-current="page"`));
     if (area === "account") assert.match(markup, /data-area="more" class="on" aria-current="page"/);
@@ -232,7 +231,7 @@ test("OV-SH-DESK-HEAD: every vendor page has exactly one h1 and its headings ste
     ["/vendor-account/payments", <VendorPayments key="p" payments={payments} locale="zh-TW" />, "待收款紀錄", "收款"],
     ["/vendor-account/payments", <VendorPayments key="pe" payments={[]} locale="zh-TW" />, "待收款紀錄", "收款"],
     ["/vendor-account/payments", <VendorWorkbenchLoading key="l" screen="payments" locale="zh-TW" />, "待收款紀錄", "收款"],
-    ["/vendor-account/account", <VendorAccountPanel key="a" />, "廠商帳號", "我的帳號"],
+    ["/vendor-account/account", <VendorAccountPanel key="a" inShell />, "我的帳號", "我的帳號"],
   ] as const) {
     const markup = renderShell({ path, children: body });
     const list = headings(markup);
@@ -326,4 +325,18 @@ test("VEN-14-AC7 / GS-03: /vendor-account/* sends no session to sign-in, stale t
     const expected = state === "anonymous" ? "redirect:/login?next=%2Fvendor-account" : state === "consent" ? "redirect:/consent?next=%2Fvendor-account" : "notFound";
     await assert.rejects(route("zh-TW"), (error: unknown) => (error as { kind?: string }).kind === expected);
   }
+});
+
+test("LPQ-23: 我的帳號 is the sand h1 in the shell; the hosted B-026 title steps down to h2 there and stays h1 standalone", () => {
+  // App files compile with the classic JSX runtime under tsx (the B-026 panel lives in src/app).
+  const runtime = globalThis as typeof globalThis & { React?: typeof React }; const previousReact = runtime.React; runtime.React = React;
+  try {
+    const standalone = headings(renderToStaticMarkup(<VendorAccountPanel />));
+    assert.deepEqual(standalone[0], [1, "廠商帳號"], "workbench OFF: /vendor-account is the B-026 page with its own h1");
+    const inShell = headings(renderShell({ path: "/vendor-account/account", children: <VendorAccountPanel inShell /> }));
+    assert.deepEqual(inShell.slice(0, 2), [[1, "我的帳號"], [2, "廠商帳號"]]);
+    assert.equal(inShell.filter(([level]) => level === 1).length, 1);
+  } finally { runtime.React = previousReact; }
+  assert.match(source("src/app/vendor-account/account/page.tsx"), /<VendorAccountPanel inShell \/>/);
+  assert.match(source("src/app/vendor-account/page.tsx"), /return <VendorAccountPanel \/>/, "the standalone page keeps the h1 version");
 });

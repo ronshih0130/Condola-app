@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
 
 /**
  * B-063 OV-SH-MORE / OV-SH-ME 我的帳號: the existing B-026 account page (linked companies, invitation claim,
- * work history), unchanged, inside the vendor shell. Exists only while the workbench is open; OFF is a 404
+ * work history) inside the vendor shell, under the sand heading 「我的帳號」 (LPQ-23; its own title is an h2 here). Exists only while the workbench is open; OFF is a 404
  * and /vendor-account itself is this page.
  */
 export default async function VendorWorkbenchAccountPage() {
@@ -30,6 +30,6 @@ export default async function VendorWorkbenchAccountPage() {
   return <VendorShellV3 locale={locale} name={route.scope.name} company={route.scope.company}>
     {address ? <VendorAddressCard locale={locale} version={address.version} address={address.address}>{issuerRow}</VendorAddressCard>
       : issuerRow ? <section className="v-act-card" data-testid="issuer-fixed-card"><h2>{vendorActivationCopy(locale).fixed}</h2>{issuerRow}</section> : null}
-    <VendorAccountPanel />
+    <VendorAccountPanel inShell />
   </VendorShellV3>;
 }
