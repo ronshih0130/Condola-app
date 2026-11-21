@@ -10,8 +10,13 @@ export async function DecidedListPage({ session, after }: { session: Session; af
   const result = await ownerDecidedList(session, { after: cursor });
   if (result.state === "forbidden") return <DecidedNoPerm locale={session.locale} />;
   if (result.state !== "ready") return <DecidedError locale={session.locale} retryHref={decidedPageHref(cursor)} />;
-  // OWN-35-AC4: approvals off and nothing decided -> the company sentence. A failed name read keeps the plain empty line.
-  const offCompany = !result.approvals && !result.rows.length ? (await ownerPrivacy(session.orgId).catch(() => null))?.name?.trim() || null : null;
+  // OWN-35-AC4: approvals off and nothing decided -> the company sentence. Its company name is required: a failed or
+  // blank read is the OWN-35-AC3 read error with 「再試一次」 (Codex r1), never the approvals-ON empty line.
+  let offCompany: string | null = null;
+  if (!result.approvals && !result.rows.length) {
+    offCompany = (await ownerPrivacy(session.orgId).catch(() => null))?.name?.trim() || null;
+    if (!offCompany) return <DecidedError locale={session.locale} retryHref={decidedPageHref(cursor)} />;
+  }
   return <DecidedListView locale={session.locale} calendar={session.calendar} rows={result.rows} next={result.next} offCompany={offCompany} />;
 }
 

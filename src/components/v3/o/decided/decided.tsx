@@ -63,8 +63,8 @@ export function DecidedListView({ rows, next, offCompany, ...view }: View & { ro
   if (!rows.length && offCompany) return <section className="v3-owner-decided" data-testid="owner-decided-list">
     <Title locale={view.locale} />
     <div className="decided-card decided-empty decided-off" data-testid="owner-decided-off">
-      <p>{copy.offEmpty.replace("{company}", displaySampleName(offCompany))}</p>
-      <Link className="owner-action owner-primary" href="/o">{copy.home}</Link>
+      <p className="decided-off-line"><b>{copy.offEmpty.replace("{company}", displaySampleName(offCompany))}</b></p>
+      <Link className="owner-action owner-primary decided-off-home" href="/o">{copy.home}</Link>
     </div>
   </section>;
   return <section className="v3-owner-decided" data-testid="owner-decided-list">
