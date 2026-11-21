@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
 import { BILLS_LIST_SQL_FOR_TEST, BILLS_SUMMARY_SQL_FOR_TEST, REPORTS_LIST_SQL_FOR_TEST, REPORTS_SUMMARY_SQL_FOR_TEST,
-  moneyMonthBills, moneyMonthReports, type MoneyMonthStatus } from "./b3-money-month";
+  MONEY_MONTH_FILTER_STATUSES, moneyMonthBills, moneyMonthReports, type MoneyMonthStatus } from "./b3-money-month";
 import { governCustomRole, resolveCustomRoleSession } from "./b017-custom-role-governance";
 import { staffPaymentTurns } from "./b3-payment-turns";
 import { staffOverdueTurns } from "./b3-overdue-turns";
@@ -631,7 +631,7 @@ test("LPQ-18 / PLT-54: an invalid properties.timezone makes the 收款 month pag
   await query("UPDATE properties SET timezone = 'Not/AZone' WHERE id = $1", [o.property]);
   for (const s of [o.staff.admin, o.staff.accountant]) {
     assert.deepEqual(await moneyMonthBills(s, { month: MONTH }, ON), { state: "unavailable" });
-    for (const status of ["overdue", "due_today", "future"] as const)
+    for (const status of MONEY_MONTH_FILTER_STATUSES)
       assert.deepEqual(await moneyMonthBills(s, { month: MONTH, status }, ON), { state: "unavailable" });
   }
   // Restoring a valid zone restores the page, so the refusal above came from the property calendar.
