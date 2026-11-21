@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useId, useState } from "react";
+import React, { useEffect, useId, useState } from "react";
 import type { Locale } from "../../../i18n";
 import { vendorCaseCopy } from "../../../i18n/lanes/brand-v3-vendor-case";
 import { vendorCloseCopy } from "../../../i18n/lanes/brand-v3-vendor-close";
@@ -42,6 +42,40 @@ export function createCompleteSaver(deps: { fetch: Fetch; done: () => void; newI
 }
 
 /**
+ * LPQ-26: a 處理後 photo upload reloads the page, so the typed 說明 is kept as a tab-scoped draft
+ * (sessionStorage) and restored after the reload. The key never carries the bearer token: the draft
+ * records only a short hash of it and is restored for that same case only. Cleared once the report is
+ * sent or the vendor cancels. Storage that is missing or throws (private mode) simply keeps no draft.
+ */
+export const DONE_DRAFT_KEY = "condola.v-done-note";
+type DraftStore = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+export function draftCase(token: string) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < token.length; i++) { h ^= token.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h.toString(36);
+}
+export function saveDoneDraft(store: DraftStore | null, token: string, note: string) {
+  try {
+    if (!store) return;
+    if (note) store.setItem(DONE_DRAFT_KEY, JSON.stringify({ c: draftCase(token), note }));
+    else store.removeItem(DONE_DRAFT_KEY);
+  } catch { /* no draft */ }
+}
+export function readDoneDraft(store: DraftStore | null, token: string): string {
+  try {
+    const raw = store?.getItem(DONE_DRAFT_KEY);
+    const value = raw ? JSON.parse(raw) as { c?: unknown; note?: unknown } : null;
+    return value && value.c === draftCase(token) && typeof value.note === "string" ? value.note.slice(0, 500) : "";
+  } catch { return ""; }
+}
+export function clearDoneDraft(store: DraftStore | null) {
+  try { store?.removeItem(DONE_DRAFT_KEY); } catch { /* no draft */ }
+}
+function tabStore(): DraftStore | null {
+  try { return typeof window === "undefined" ? null : window.sessionStorage; } catch { return null; }
+}
+
+/**
  * RV-DONE 這一案 › 回報完工 (VEN-29-AC1…AC4; GS-27: earlier 處理後 uploads count). 處理後照片 with 「至少一張」, the
  * outline upload, 說明（選填）, the close sentence, one solid 「送出完工」 (disabled until a photo exists) and text
  * 「取消」 back to the job. A failed send keeps the photos and the note, with 「再試一次」 (GS-02).
@@ -55,7 +89,10 @@ export function VendorDoneForm({ locale, token, company, photos, messages }: {
   const path = `/v/${encodeURIComponent(token)}`;
   const [note, setNote] = useState("");
   const [state, setState] = useState<"idle" | "pending" | "failed">("idle");
-  const [saver] = useState(() => createCompleteSaver({ fetch: (input, init) => fetch(input, init), done: () => window.location.assign(path) }));
+  const [saver] = useState(() => createCompleteSaver({ fetch: (input, init) => fetch(input, init),
+    done: () => { clearDoneDraft(tabStore()); window.location.assign(path); } }));
+  // Restore after mount (never during render), so the server HTML and the first client render agree.
+  useEffect(() => { const draft = readDoneDraft(tabStore(), token); if (draft) setNote(draft); }, [token]);
   const ready = photos.length > 0;
   async function submit() {
     if (!ready || state === "pending") return;
@@ -75,7 +112,7 @@ export function VendorDoneForm({ locale, token, company, photos, messages }: {
         {photos.map(photo => <li key={photo.id} data-testid="vendor-done-tile">
           {/* Private ticket photo; the byte route re-checks this bearer, job and case state on every request. */}
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={`/api/vendor-jobs/${encodeURIComponent(token)}/photos/${photo.id}`} alt={photo.name} />
+          <img src={`/api/vendor-jobs/${encodeURIComponent(token)}/photos/${photo.id}`} alt="" />
           <span>{photo.name}</span>
         </li>)}
       </ul> : null}
@@ -83,16 +120,21 @@ export function VendorDoneForm({ locale, token, company, photos, messages }: {
         messages={{ ...messages, saveError: caseCopy.saveError, retry: caseCopy.retry }} />
       <label className="v-case-field" htmlFor={`${id}-note`}>{copy.note}</label>
       <textarea id={`${id}-note`} className="v-case-input v-done-note" name="note" maxLength={500} rows={3} value={note}
-        onChange={event => { setNote(event.target.value); if (state === "failed") setState("idle"); }} />
+        onChange={event => { setNote(event.target.value); saveDoneDraft(tabStore(), token, event.target.value); if (state === "failed") setState("idle"); }} />
       <p className="v-case-help">{copy.closeLine.replace("{company}", company)}</p>
       {state === "failed" ? <div className="v-case-error" role="alert">
         <p>{caseCopy.saveError}</p>
         <button type="submit" className="v-token-secondary">{caseCopy.retry}</button>
       </div> : null}
       <button type="submit" className="v-token-primary v-case-block" disabled={!ready || state === "pending"} aria-busy={state === "pending"}>{copy.submit}</button>
-      <a className="v-case-text v-case-block v-done-cancel" href={path}>{copy.cancel}</a>
+      <a className="v-case-text v-case-block v-done-cancel" href={path} onClick={() => clearDoneDraft(tabStore())}>{copy.cancel}</a>
     </form>
   </>;
+}
+
+/** LPQ-26: the RV-TIME card holds only 「打電話給租客」; with no tenant phone on file it is not drawn (never an empty card). */
+export function VendorTimeCard({ locale, phone }: { locale: Locale; phone: string | null }) {
+  return phone ? <section className="v-token-card v-case-card" data-testid="vendor-time"><CallTenant locale={locale} phone={phone} /></section> : null;
 }
 
 /** B-098 RV-TIME 「打電話給租客」 (outline). Rendered only when the tenant phone reader admitted this bearer. */

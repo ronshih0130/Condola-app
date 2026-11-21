@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { CallTenant, VendorDoneForm, createCompleteSaver } from "../components/v3/vendor/vendor-done";
+import { CallTenant, DONE_DRAFT_KEY, VendorDoneForm, VendorTimeCard, clearDoneDraft, createCompleteSaver, readDoneDraft, saveDoneDraft } from "../components/v3/vendor/vendor-done";
 import { VendorCaseView } from "../components/v3/vendor/vendor-case";
 import { vendorCloseCopy } from "../i18n/lanes/brand-v3-vendor-close";
 import { parseCompleteInput, parseReopenInput, parseVendorDone } from "./b097-vendor-close";
@@ -129,4 +129,40 @@ test("styles scoped with 44px targets; no outbound and no LINE in B-097/B-098 fi
   assert.match(read("src/server/b097-vendor-close.ts"), /const CONTROL = \/\[\\u0000-/, "NUL is refused in TS");
   assert.match(read("src/server/b097-vendor-close.ts"), /"22021" \|\| sqlState\(error\) === "22P05"/, "a NUL that reaches SQL is invalid input, not a 500");
   assert.doesNotMatch(read("src/app/api/vendor-jobs/case-complete/route.ts"), /request\.(?:text|json)\(\)/);
+});
+
+test("LPQ-26: the RV-DONE note survives the upload reload as a tab draft for this case only; the token is never stored", () => {
+  const data = new Map<string, string>();
+  const store = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => { data.set(k, v); }, removeItem: (k: string) => { data.delete(k); } };
+  assert.equal(readDoneDraft(store, TOKEN), "", "no draft yet");
+  saveDoneDraft(store, TOKEN, "已更換止水墊片\n明天再看一次");
+  assert.equal(readDoneDraft(store, TOKEN), "已更換止水墊片\n明天再看一次", "restored after the reload");
+  assert.equal(readDoneDraft(store, "b".repeat(43)), "", "another case never gets this draft");
+  assert.deepEqual([...data.keys()], [DONE_DRAFT_KEY]);
+  assert.ok(![...data.keys(), ...data.values()].some(v => v.includes(TOKEN)), "the bearer token is not written to storage");
+  saveDoneDraft(store, TOKEN, ""); assert.equal(data.size, 0, "an emptied note leaves no draft");
+  saveDoneDraft(store, TOKEN, "x"); clearDoneDraft(store); assert.equal(readDoneDraft(store, TOKEN), "", "cleared on send/cancel");
+  data.set(DONE_DRAFT_KEY, "{not json"); assert.equal(readDoneDraft(store, TOKEN), "");
+  data.set(DONE_DRAFT_KEY, JSON.stringify({ c: "zz", note: 7 })); assert.equal(readDoneDraft(store, TOKEN), "");
+  const broken = { getItem: () => { throw new Error("denied"); }, setItem: () => { throw new Error("denied"); }, removeItem: () => { throw new Error("denied"); } };
+  assert.doesNotThrow(() => { saveDoneDraft(broken, TOKEN, "x"); clearDoneDraft(broken); });
+  assert.equal(readDoneDraft(broken, TOKEN), ""); assert.equal(readDoneDraft(null, TOKEN), "");
+  // Wiring: written on every keystroke, restored after mount (not during render), cleared on send and on 取消.
+  const source = read("src/components/v3/vendor/vendor-done.tsx");
+  assert.match(source, /setNote\(event\.target\.value\); saveDoneDraft\(tabStore\(\), token, event\.target\.value\)/);
+  assert.match(source, /useEffect\(\(\) => \{ const draft = readDoneDraft\(tabStore\(\), token\); if \(draft\) setNote\(draft\); \}, \[token\]\)/);
+  assert.match(source, /done: \(\) => \{ clearDoneDraft\(tabStore\(\)\); window\.location\.assign\(path\); \}/);
+  assert.match(source, /v-done-cancel" href=\{path\} onClick=\{\(\) => clearDoneDraft\(tabStore\(\)\)\}/);
+  const empty = renderToStaticMarkup(<VendorDoneForm locale="zh-TW" token={TOKEN} company="x" photos={[]} messages={messages} />);
+  assert.match(empty, /<textarea[^>]*><\/textarea>/, "server HTML starts with an empty note (no hydration mismatch)");
+});
+
+test("LPQ-26: RV-TIME draws no empty card without a tenant phone; each photo tile names its file once", () => {
+  assert.equal(renderToStaticMarkup(<VendorTimeCard locale="zh-TW" phone={null} />), "");
+  assert.equal(renderToStaticMarkup(<VendorTimeCard locale="zh-TW" phone="+886912345678" />),
+    '<section class="v-token-card v-case-card" data-testid="vendor-time"><a class="v-token-secondary v-case-block" href="tel:+886912345678" data-testid="vendor-call-tenant">打電話給租客</a></section>');
+  assert.match(read("src/app/v/[token]/time/page.tsx"), /<VendorTimeCard locale=\{prefs\.locale\} phone=\{phone\.phone\} \/>/);
+  const html = renderToStaticMarkup(<VendorDoneForm locale="zh-TW" token={TOKEN} company="x" photos={[{ id: UUID, name: "天花板_修好.jpg" }]} messages={messages} />);
+  assert.equal(html.split("天花板_修好.jpg").length - 1, 1, "alt and caption do not both repeat the file name");
+  assert.match(html, /<img src="[^"]+" alt=""\/><span>天花板_修好\.jpg<\/span>/);
 });

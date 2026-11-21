@@ -142,6 +142,9 @@ test("RV-PHOTOS: crumb, segmented 處理前／處理後, this set's tiles, one s
   assert.ok(before.includes("滴水處.jpg") && before.includes(">上傳處理前照片<"));
   assert.doesNotMatch(before, /天花板_修好\.jpg|上傳處理後照片/);
   assert.equal(solids(before), 1);
+  // LPQ-26: the caption names the file; the image is not announced with the same name a second time.
+  assert.equal(after.split("天花板_修好.jpg").length - 1, 1);
+  assert.match(after, /<img src="[^"]+" alt=""\/><span>天花板_修好\.jpg<\/span>/);
 });
 
 test("RV-PHOTOS-CLOSED: tiles and the GS-51 line, no upload and no button; unshared photos are plain tiles", () => {

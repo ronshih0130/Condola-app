@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import { VendorLineMatchEntry } from "@/components/v3/vendor/line-match-entry";
 import { VendorTokenShell } from "@/components/v3/vendor/token-shell";
 import { CaseStyles } from "@/components/v3/vendor/vendor-case";
-import { CallTenant } from "@/components/v3/vendor/vendor-done";
+import { VendorTimeCard } from "@/components/v3/vendor/vendor-done";
 import { resolveVendorNotificationEntry } from "@/components/notification-center-entry";
 import { vendorCloseCopy } from "@/i18n/lanes/brand-v3-vendor-close";
 import { loadVendorCase, vendorCaseStage } from "@/server/b105-vendor-case";
@@ -33,9 +33,7 @@ export default async function VendorCaseTimePage({ params }: { params: Promise<{
   const notification = await resolveVendorNotificationEntry(token);
   const loginEntry = await vendorLineEntryEnabled(token, true) ? <VendorLineMatchEntry token={token} /> : null;
   const view = <><CaseStyles /><div className="v-token-lead"><h1>{vendorCloseCopy(prefs.locale).timeTitle}</h1></div>
-    <section className="v-token-card v-case-card" data-testid="vendor-time">
-      {phone.phone ? <CallTenant locale={prefs.locale} phone={phone.phone} /> : null}
-    </section></>;
+    <VendorTimeCard locale={prefs.locale} phone={phone.phone} /></>;
   return <VendorTokenShell locale={prefs.locale} context={brand} notificationHref={notification?.href ?? null} loginEntry={loginEntry}
     title={job.title} address={job.address} window={job.window} status="" reported={false} canReport={false} caseView={view}>
     {null}

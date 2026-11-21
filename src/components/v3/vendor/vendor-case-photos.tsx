@@ -44,8 +44,9 @@ export function VendorCasePhotos({ locale, token, heading, phase, value, message
           {photo.viewable
             // Private ticket photo; the byte route re-checks this bearer, job and case state on every request.
             // eslint-disable-next-line @next/next/no-img-element
-            ? <img src={`/api/vendor-jobs/${encodeURIComponent(token)}/photos/${photo.id}`} alt={photo.name} />
+            ? <img src={`/api/vendor-jobs/${encodeURIComponent(token)}/photos/${photo.id}`} alt="" />
             : <span className="v-case-ph" aria-hidden="true" />}
+          {/* The caption names the file once; the image above is not announced a second time (LPQ-26). */}
           <span>{photo.name}</span>
         </li>)}
       </ul> : null}
