@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useId, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import type { Locale } from "../../../i18n";
 import { vendorCaseCopy } from "../../../i18n/lanes/brand-v3-vendor-case";
 import { vendorCloseCopy } from "../../../i18n/lanes/brand-v3-vendor-close";
@@ -112,8 +112,10 @@ function DoneForm({ locale, token, company, photos, messages }: DoneFormProps) {
   const [draft] = useState(() => createDoneDraft({ store: tabStore, token }));
   const [saver] = useState(() => createCompleteSaver({ fetch: (input, init) => fetch(input, init),
     done: () => { draft.clear(); window.location.assign(path); } }));
-  // Restore after mount (never during render), so the server HTML and the first client render agree.
-  useEffect(() => { let live = true; void draft.ready.then(text => { if (live && text) setNote(text); }); return () => { live = false; }; }, [draft]);
+  // Restore after mount (never during render), so the server HTML and the first client render agree. Once the
+  // vendor has typed in this mount, their text wins: a restore that lands later never replaces it (Codex r3).
+  const edited = useRef(false);
+  useEffect(() => { let live = true; void draft.ready.then(text => { if (live && text && !edited.current) setNote(text); }); return () => { live = false; }; }, [draft]);
   const ready = photos.length > 0;
   async function submit() {
     if (!ready || state === "pending") return;
@@ -141,7 +143,7 @@ function DoneForm({ locale, token, company, photos, messages }: DoneFormProps) {
         messages={{ ...messages, saveError: caseCopy.saveError, retry: caseCopy.retry }} />
       <label className="v-case-field" htmlFor={`${id}-note`}>{copy.note}</label>
       <textarea id={`${id}-note`} className="v-case-input v-done-note" name="note" maxLength={500} rows={3} value={note}
-        onChange={event => { setNote(event.target.value); draft.save(event.target.value); if (state === "failed") setState("idle"); }} />
+        onChange={event => { edited.current = true; setNote(event.target.value); draft.save(event.target.value); if (state === "failed") setState("idle"); }} />
       <p className="v-case-help">{copy.closeLine.replace("{company}", company)}</p>
       {state === "failed" ? <div className="v-case-error" role="alert">
         <p>{caseCopy.saveError}</p>

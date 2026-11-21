@@ -184,8 +184,9 @@ test("LPQ-26: the RV-DONE note survives the upload reload as a tab draft for thi
   const source = read("src/components/v3/vendor/vendor-done.tsx");
   assert.match(source, /export function VendorDoneForm\(props: DoneFormProps\) \{\n  return <DoneForm key=\{props\.token\} \{\.\.\.props\} \/>;/);
   assert.match(source, /useState\(\(\) => createDoneDraft\(\{ store: tabStore, token \}\)\)/);
-  assert.match(source, /setNote\(event\.target\.value\); draft\.save\(event\.target\.value\)/);
-  assert.match(source, /useEffect\(\(\) => \{ let live = true; void draft\.ready\.then\(text => \{ if \(live && text\) setNote\(text\); \}\); return \(\) => \{ live = false; \}; \}, \[draft\]\)/);
+  assert.match(source, /onChange=\{event => \{ edited\.current = true; setNote\(event\.target\.value\); draft\.save\(event\.target\.value\)/);
+  // Codex r3: digest resolved -> vendor types -> restore callback runs: the typed text is never replaced.
+  assert.match(source, /useEffect\(\(\) => \{ let live = true; void draft\.ready\.then\(text => \{ if \(live && text && !edited\.current\) setNote\(text\); \}\); return \(\) => \{ live = false; \}; \}, \[draft\]\)/);
   assert.match(source, /done: \(\) => \{ draft\.clear\(\); window\.location\.assign\(path\); \}/);
   assert.match(source, /v-done-cancel" href=\{path\} onClick=\{\(\) => draft\.clear\(\)\}/);
   assert.doesNotMatch(source, /localStorage/, "tab-scoped only");
