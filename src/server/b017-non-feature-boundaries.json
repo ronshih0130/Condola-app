@@ -133,7 +133,7 @@
   },
   "src/app/v/[token]/time/page.tsx#VendorCaseTimePage": {
     "reason": "B-098 vendor bearer page RV-TIME (phone part): the same token gateways as /v/[token] plus the service-only app.b098_vendor_tenant_phone reader; 404 unless the assigned vendor's accepted open case; no staff role or session",
-    "sha256": "9f00c8f1fadfa9d471bdd233d61ae37492a26b952ea0eeff7840bbc3c088ec11"
+    "sha256": "9bf0bbc5fc876ae92ffe0ee2ebfc71c55de4896a9f3e121428f04b03e0648b96"
   },
   "src/app/api/vendor-jobs/case-decision/route.ts#POST": {
     "reason": "B-105 vendor bearer authority via the service-only app.b105_vendor_decide gateway (token-only admission, vendor_job_v3); no member session",

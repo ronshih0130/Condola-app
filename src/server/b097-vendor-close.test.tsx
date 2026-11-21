@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { CallTenant, VendorDoneForm, createCompleteSaver } from "../components/v3/vendor/vendor-done";
+import { CallTenant, DONE_DRAFT_KEY, VendorDoneForm, VendorTimeCard, createCompleteSaver, createDoneDraft, sha256Case } from "../components/v3/vendor/vendor-done";
 import { VendorCaseView } from "../components/v3/vendor/vendor-case";
 import { vendorCloseCopy } from "../i18n/lanes/brand-v3-vendor-close";
 import { parseCompleteInput, parseReopenInput, parseVendorDone } from "./b097-vendor-close";
@@ -129,4 +129,77 @@ test("styles scoped with 44px targets; no outbound and no LINE in B-097/B-098 fi
   assert.match(read("src/server/b097-vendor-close.ts"), /const CONTROL = \/\[\\u0000-/, "NUL is refused in TS");
   assert.match(read("src/server/b097-vendor-close.ts"), /"22021" \|\| sqlState\(error\) === "22P05"/, "a NUL that reaches SQL is invalid input, not a 500");
   assert.doesNotMatch(read("src/app/api/vendor-jobs/case-complete/route.ts"), /request\.(?:text|json)\(\)/);
+});
+
+test("LPQ-26: the RV-DONE note survives the upload reload as a tab draft for this case only; the token is never stored", async () => {
+  const data = new Map<string, string>();
+  const store = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => { data.set(k, v); }, removeItem: (k: string) => { data.delete(k); } };
+  const OTHER = "b".repeat(43);
+  const mount = (token: string, digest?: (t: string) => Promise<string>) => createDoneDraft({ store: () => store, token, digest });
+  const deferred = () => { let release!: () => void; const gate = new Promise<void>(r => { release = r; }); return { gate, release }; };
+  // Page before the upload: mount, type. After window.location.reload(): a new mount on the same tab restores it.
+  const before = mount(TOKEN);
+  assert.equal(await before.ready, "", "no draft yet");
+  before.save("已更換止水墊片\n明天再看一次");
+  assert.equal(await mount(TOKEN).ready, "已更換止水墊片\n明天再看一次", "restored after the reload");
+  assert.equal(await mount(OTHER).ready, "", "another case never gets this draft");
+  assert.deepEqual([...data.keys()], [DONE_DRAFT_KEY]);
+  assert.ok(![...data.values()].some(v => v.includes(TOKEN)), "the bearer token is not written to storage");
+  assert.equal(JSON.parse(data.get(DONE_DRAFT_KEY)!).c, await sha256Case(TOKEN), "keyed by the full SHA-256");
+  assert.match(await sha256Case(TOKEN), /^[0-9a-f]{64}$/);
+  // Codex r1 BLOCKING: the 32-bit hash collided for these two tokens. The full digest separates them.
+  const A = "vAYDK-xwghAemghu05SczB2u0X6GFAU7K91Nb3ki2zU", B = "jnl8QgXkNyIWXPKoon9Ci2udBXC5gpKhUrc3o9t1ACQ";
+  assert.notEqual(await sha256Case(A), await sha256Case(B));
+  const a = mount(A); await a.ready; a.save("A 的私人說明");
+  assert.equal(await mount(B).ready, "", "case B never restores case A's note");
+  // Codex r2 BLOCKING: text typed while B's key is still resolving belongs to B only (a B controller can only
+  // ever write under B), and A's record is replaced, never read back as B's.
+  const slowB = deferred(), b = mount(B, async t => { await slowB.gate; return sha256Case(t); });
+  b.save("B 的說明"); slowB.release();
+  assert.equal(await b.ready, "B 的說明", "typed text wins over any stored draft");
+  assert.equal(JSON.parse(data.get(DONE_DRAFT_KEY)!).c, await sha256Case(B));
+  assert.equal(await mount(B).ready, "B 的說明"); assert.equal(await mount(A).ready, "", "one draft per tab");
+  // Codex r2 SHOULD: clear() (sent or 取消) drops pending text; a key resolving afterwards writes nothing.
+  const slowC = deferred(), c = mount(TOKEN, async t => { await slowC.gate; return sha256Case(t); });
+  c.save("要取消的說明"); c.clear(); slowC.release();
+  assert.equal(await c.ready, ""); assert.equal(data.size, 0, "a cancelled note is not recreated");
+  c.save("after clear"); assert.equal(data.size, 0, "a cleared controller never writes again");
+  // Emptied note, send and 取消 leave no draft; bad records are ignored.
+  const d = mount(TOKEN); await d.ready;
+  d.save("x"); d.save(""); assert.equal(data.size, 0, "an emptied note leaves no draft");
+  d.save("x"); d.clear(); assert.equal(await mount(TOKEN).ready, "", "cleared on send/cancel");
+  data.set(DONE_DRAFT_KEY, "{not json"); assert.equal(await mount(TOKEN).ready, "");
+  data.set(DONE_DRAFT_KEY, JSON.stringify({ c: await sha256Case(TOKEN), note: 7 })); assert.equal(await mount(TOKEN).ready, "");
+  data.clear();
+  // Private mode: storage or digest that throws keeps no draft and never breaks the form.
+  const broken = { getItem: () => { throw new Error("denied"); }, setItem: () => { throw new Error("denied"); }, removeItem: () => { throw new Error("denied"); } };
+  const e = createDoneDraft({ store: () => broken, token: TOKEN }); assert.equal(await e.ready, "");
+  assert.doesNotThrow(() => { e.save("x"); e.clear(); });
+  assert.equal(await createDoneDraft({ store: () => null, token: TOKEN }).ready, "");
+  const noDigest = mount(TOKEN, async () => { throw new Error("no subtle"); }); noDigest.save("typed");
+  assert.equal(await noDigest.ready, "typed", "without a digest the typed text stays on screen; nothing is stored");
+  assert.equal(data.size, 0);
+  // Wiring: one form per case (keyed by token); written on every keystroke, restored after mount (not during
+  // render), cleared on send and on 取消.
+  const source = read("src/components/v3/vendor/vendor-done.tsx");
+  assert.match(source, /export function VendorDoneForm\(props: DoneFormProps\) \{\n  return <DoneForm key=\{props\.token\} \{\.\.\.props\} \/>;/);
+  assert.match(source, /useState\(\(\) => createDoneDraft\(\{ store: tabStore, token \}\)\)/);
+  assert.match(source, /onChange=\{event => \{ edited\.current = true; setNote\(event\.target\.value\); draft\.save\(event\.target\.value\)/);
+  // Codex r3: digest resolved -> vendor types -> restore callback runs: the typed text is never replaced.
+  assert.match(source, /useEffect\(\(\) => \{ let live = true; void draft\.ready\.then\(text => \{ if \(live && text && !edited\.current\) setNote\(text\); \}\); return \(\) => \{ live = false; \}; \}, \[draft\]\)/);
+  assert.match(source, /done: \(\) => \{ draft\.clear\(\); window\.location\.assign\(path\); \}/);
+  assert.match(source, /v-done-cancel" href=\{path\} onClick=\{\(\) => draft\.clear\(\)\}/);
+  assert.doesNotMatch(source, /localStorage/, "tab-scoped only");
+  const empty = renderToStaticMarkup(<VendorDoneForm locale="zh-TW" token={TOKEN} company="x" photos={[]} messages={messages} />);
+  assert.match(empty, /<textarea[^>]*><\/textarea>/, "server HTML starts with an empty note (no hydration mismatch)");
+});
+
+test("LPQ-26: RV-TIME draws no empty card without a tenant phone; each photo tile names its file once", () => {
+  assert.equal(renderToStaticMarkup(<VendorTimeCard locale="zh-TW" phone={null} />), "");
+  assert.equal(renderToStaticMarkup(<VendorTimeCard locale="zh-TW" phone="+886912345678" />),
+    '<section class="v-token-card v-case-card" data-testid="vendor-time"><a class="v-token-secondary v-case-block" href="tel:+886912345678" data-testid="vendor-call-tenant">打電話給租客</a></section>');
+  assert.match(read("src/app/v/[token]/time/page.tsx"), /<VendorTimeCard locale=\{prefs\.locale\} phone=\{phone\.phone\} \/>/);
+  const html = renderToStaticMarkup(<VendorDoneForm locale="zh-TW" token={TOKEN} company="x" photos={[{ id: UUID, name: "天花板_修好.jpg" }]} messages={messages} />);
+  assert.equal(html.split("天花板_修好.jpg").length - 1, 1, "alt and caption do not both repeat the file name");
+  assert.match(html, /<img src="[^"]+" alt=""\/><span>天花板_修好\.jpg<\/span>/);
 });
