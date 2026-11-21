@@ -152,10 +152,13 @@ test("MGT-117-AC6/AC8: red is a certain error; an untouched yellow row is never 
   assert.deepEqual([summary.importable.length, summary.skipped.length, summary.needsWork.length], [3, 0, 0]);
 });
 
-test("MGT-117-AC6: a yellow cell committed unchanged (Enter/blur) counts as reviewed; an invalid value then stays red", () => {
+test("MGT-117-AC6: a yellow cell committed unchanged with Enter counts as reviewed; an invalid value then stays red", () => {
   const rows = [dataRow({ startDate: "05/07/2027" })];
   const parsed = checked(rows);
   let state = blank();
+  // Passing over the cell (arrow keys, Tab or a click elsewhere blur it unchanged) is not a review: it stays yellow.
+  const passed = commitEdit(state, 0, col("startDate"), "05/07/2027", false);
+  assert.equal(rowStanding(parsed.rows[0], passed.reviewed).unresolved, true, "an unchanged blur never resolves a yellow cell");
   state = commitEdit(state, 0, col("startDate"), "05/07/2027");
   const standing = rowStanding(parsed.rows[0], state.reviewed);
   assert.equal(standing.unresolved, false);
@@ -629,4 +632,10 @@ test("POST /api/import/mapping: props.edit (403), JSON only (415), a valid signa
   const found = await runMappingRoute({ mapping: ["rent", null] });
   assert.deepEqual(found, { status: 200, body: { mapping: ["rent", null] }, calls: ["permission", `read:${"c".repeat(64)}`] });
   assert.deepEqual((await runMappingRoute({})).body, { mapping: null });
+});
+
+test("MGT-117-AC6 / AC16 wiring: Enter reviews even unchanged; a blur reviews only after a change", () => {
+  const source = readFileSync("src/components/v3/m/import/import-grid.tsx", "utf8");
+  assert.match(source, /const changed = draft !== \(row\.cells\[focus\.col\]\?\.value \?\? ""\);\n    setGrid\(state => commitEdit\(state, row\.index, focus\.col, draft, !event \|\| changed\)\);/);
+  assert.match(source, /if \(event\.key === "Enter"\) \{ event\.preventDefault\(\); commitFocused\(\); \}/, "Enter commits without a blur event, so it reviews");
 });

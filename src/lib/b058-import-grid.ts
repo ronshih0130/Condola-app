@@ -29,7 +29,7 @@ import type { ImportRegion } from "../server/import-region";
  *
  * Eligibility (AC6, AC8): a row is importable only when it has no red cell and no unresolved yellow cell, the server
  * preview has checked its current content, and it is not already in Condola. A yellow cell resolves by 「套用建議」 or by
- * an edit committed with Enter or blur (even an unchanged value counts as the user's review). Nothing else resolves it.
+ * an edit committed with Enter (even unchanged), or by a blur after the value changed. Passing over a cell does not.
  */
 
 /** Field per source column (index = column). null = （不匯入）. */
@@ -317,10 +317,14 @@ export function currentTable(source: string[][], edits: GridEdits): string[][] {
   });
 }
 
-/** AC16: an edit committed with Enter or blur. It counts as the user's review of that cell even if unchanged. */
-export function commitEdit(state: GridState, row: number, col: number, value: string): GridState {
+/**
+ * AC16: an edit committed with Enter, or a blur after the value changed. Only an explicit Enter or a real change counts
+ * as the user's review of that cell; moving off an unchanged yellow cell (arrow keys, Tab, a click elsewhere) does not,
+ * so a heuristic value is never imported just by passing over it (Mac review of the first build).
+ */
+export function commitEdit(state: GridState, row: number, col: number, value: string, review = true): GridState {
   const key = cellKey(row, col);
-  return { ...state, edits: { ...state.edits, [key]: value }, reviewed: { ...state.reviewed, [key]: true } };
+  return { ...state, edits: { ...state.edits, [key]: value }, reviewed: review ? { ...state.reviewed, [key]: true } : state.reviewed };
 }
 
 /** AC6 「套用建議：{內容}」 on one cell. A header guess opens the column confirm instead (caller), so it is not here. */

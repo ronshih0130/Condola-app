@@ -153,15 +153,16 @@ export function ImportGridApp({ detailsEnabled, region }: { detailsEnabled: bool
 
   const picker = { inputId: "v3-imp-file", accept: ACCEPT, onFile: (next: File) => void loadFile(next) };
 
-  /** AC16 / design note §5: Enter or blur commits the cell, which counts as the user's review even if unchanged.
-   *  Moving into the cell's suggestion panel (its 「套用建議」 button) is not a blur out of the cell. */
+  /** AC16 / design note §5: Enter commits the cell and counts as the user's review even if unchanged; a blur commits it
+   *  and counts as review only when the value changed. Moving into the cell's suggestion panel is not a blur out of it. */
   function commitFocused(event?: React.FocusEvent<HTMLInputElement>) {
     if (!focus) return;
     const into = event?.relatedTarget;
     if (into instanceof Element && into.closest("[data-imp-panel]")) return;
     const row = visibleRows[focus.row];
     if (!row) return;
-    setGrid(state => commitEdit(state, row.index, focus.col, draft));
+    const changed = draft !== (row.cells[focus.col]?.value ?? "");
+    setGrid(state => commitEdit(state, row.index, focus.col, draft, !event || changed));
   }
 
   function focusCell(rowAt: number, col: number) {
@@ -177,7 +178,7 @@ export function ImportGridApp({ detailsEnabled, region }: { detailsEnabled: bool
       { start: input.selectionStart ?? 0, end: input.selectionEnd ?? 0, length: input.value.length });
     if (event.key === "Enter") { event.preventDefault(); commitFocused(); }
     if (!next) return;
-    // Moving focus blurs this cell, which commits it.
+    // Moving focus blurs this cell, which commits it (review only if its value changed).
     event.preventDefault();
     requestAnimationFrame(() => tableRef.current?.querySelector<HTMLInputElement>(`[data-cell="${next.row}:${next.col}"]`)?.focus());
   }
