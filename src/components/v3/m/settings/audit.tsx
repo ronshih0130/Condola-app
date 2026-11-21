@@ -84,7 +84,8 @@ export function AuditView({ locale, page }: { locale: Locale; page: AuditV3Page 
         : <ol className="v3-audit-list" data-testid="audit-v3-list">
             {entries.map(entry => <li className="v3-audit-entry" key={entry.key} data-testid="audit-v3-entry">
               {entryText(locale, entry)}
-              <span className="v3-audit-meta">{fillAudit(locale, c.itemTime, { item: entry.item, when: entry.when })}</span>
+              {/* MGT-136-AC6: a relink row shows only its time beside the sentence (frame R5-AUDIT-RELINK), no item name. */}
+              <span className="v3-audit-meta">{entry.event ? entry.when : fillAudit(locale, c.itemTime, { item: entry.item, when: entry.when })}</span>
             </li>)}
           </ol>}
       {page.prev !== null || page.next

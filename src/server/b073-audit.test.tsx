@@ -417,6 +417,10 @@ test("MGT-136-AC6 (OQ-119 = A): a same-LINE relink is its own sentence; the firs
   const first = presentAuditV3(raw({ table_name: "contacts", event_type: "vendor_line_first_binding", changed_cols: null }), vendor, admin, NOW);
   assert.equal(first.event ?? null, null); assert.ok(first.legacy, "the first-ever link keeps today's labels");
   assert.doesNotMatch(entryText("zh-TW", first), /重新綁定/);
+  // Codex r1: the whole rendered row is the sentence beside its time only (frame R5-AUDIT-RELINK), never 「租客／屋主」.
+  const html = renderToStaticMarkup(<AuditView locale="zh-TW" page={{ entries: [relink], actors: [], filters: parseAuditV3({}), next: null, prev: null }} />);
+  assert.match(html, /<li class="v3-audit-entry"[^>]*>陳師傅重新綁定了 LINE（同一個 LINE 帳號）<span class="v3-audit-meta">11\/14 15:02<\/span><\/li>/);
+  assert.doesNotMatch(html.slice(html.indexOf('data-testid="audit-v3-list"')), /租客／屋主/, "the entry row, not the item filter");
   // Only the vendor's contact row carries the event; the same event type on another table is not reworded.
   assert.equal(presentAuditV3(raw({ table_name: "leases", event_type: "vendor_line_relink" }), leaseHit, admin, NOW).event ?? null, null);
 });
