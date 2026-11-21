@@ -2,7 +2,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { vendorAccountCopy as c } from "@/i18n/vendor-accounts";
 import type { VendorAccountHistory } from "@/lib/vendor-account-types";
-export default function VendorAccountPanel() {
+/**
+ * The B-026 account page. Standalone (workbench OFF) it owns the page h1 「廠商帳號」. Inside the vendor 3.0 shell
+ * (`inShell`, LPQ-23) the shell's sand lead is the h1 「我的帳號」, so this title steps down to h2: still one h1.
+ */
+export default function VendorAccountPanel({ inShell = false }: { inShell?: boolean } = {}) {
   const [data, setData] = useState<VendorAccountHistory | null>(null);
   const [invitation, setInvitation] = useState("");
   const [message, setMessage] = useState("");
@@ -22,7 +26,7 @@ export default function VendorAccountPanel() {
   }, []);
   useEffect(() => { void refresh(); }, [refresh]);
   return <main className="mx-auto max-w-3xl space-y-5 p-6">
-    <h1>{c.title}</h1><a href="/login?next=%2Fvendor-account">{c.login}</a>
+    {inShell ? <h2>{c.title}</h2> : <h1>{c.title}</h1>}<a href="/login?next=%2Fvendor-account">{c.login}</a>
     <form onSubmit={event => { event.preventDefault(); void refresh(invitation); }}>
       <label>{c.invitation}<input type="password" autoComplete="off" value={invitation} onChange={event => setInvitation(event.target.value)} /></label>
       <button disabled={busy || !invitation}>{c.claim}</button>
