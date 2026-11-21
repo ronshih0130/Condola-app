@@ -56,38 +56,35 @@ export const sha256Case: Digest = async token => {
   return Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
 };
 /**
- * The draft lifecycle for one mounted form, free of React so it is unit-tested: open(token) resolves the
- * case key and returns that case's draft ("" for none, which also clears a previous case's note); save()
- * writes only for the case that was opened last; clear() drops the record.
+ * The draft lifecycle for one mounted form and ONE case, free of React so it is unit-tested. A different case is
+ * always a different form instance (VendorDoneForm keys itself by token), so a controller never changes case.
+ * `ready` resolves the case key and gives that case's draft. Text typed before the key is known is kept and
+ * stored once it is. clear() (sent or 取消) disposes the controller: pending text is dropped and nothing is
+ * written afterwards, even by a key that resolves later.
  */
-export function createDoneDraft(deps: { store: () => DraftStore | null; digest?: Digest }) {
+export function createDoneDraft(deps: { store: () => DraftStore | null; token: string; digest?: Digest }) {
   const digest = deps.digest ?? sha256Case;
-  let current: string | null = null, opened = 0, pending: string | null = null;
+  let key: string | null = null, pending: string | null = null, disposed = false;
   const safe = <T,>(work: () => T, fallback: T): T => { try { return work(); } catch { return fallback; } };
-  const api = {
-    async open(token: string): Promise<string> {
-      const ticket = ++opened; current = null; pending = null;
-      const key = await digest(token).catch(() => null);
-      if (ticket !== opened) return "";
-      if (!key) { const typed = pending ?? ""; pending = null; return typed; }
-      current = key;
-      // Text typed while the key was resolving wins over a stored draft, and is stored under this case.
-      if (pending !== null) { const typed = pending; pending = null; api.save(typed); return typed; }
-      return safe(() => {
-        const raw = deps.store()?.getItem(DONE_DRAFT_KEY);
-        const value = raw ? JSON.parse(raw) as { c?: unknown; note?: unknown } : null;
-        return value && value.c === key && typeof value.note === "string" ? value.note.slice(0, 500) : "";
-      }, "");
-    },
-    save(note: string) {
-      if (!current) { pending = note; return; }
-      const key = current;
-      safe(() => { const store = deps.store(); if (!store) return;
-        if (note) store.setItem(DONE_DRAFT_KEY, JSON.stringify({ c: key, note })); else store.removeItem(DONE_DRAFT_KEY); }, undefined);
-    },
-    clear() { safe(() => deps.store()?.removeItem(DONE_DRAFT_KEY), undefined); },
+  const write = (k: string, note: string) => safe(() => { const store = deps.store(); if (!store) return;
+    if (note) store.setItem(DONE_DRAFT_KEY, JSON.stringify({ c: k, note })); else store.removeItem(DONE_DRAFT_KEY); }, undefined);
+  const ready = (async (): Promise<string> => {
+    const resolved = await digest(deps.token).catch(() => null);
+    if (disposed || !resolved) { const typed = disposed ? "" : pending ?? ""; pending = null; return typed; }
+    key = resolved;
+    // Text typed while the key was resolving wins over a stored draft, and is stored under this case.
+    if (pending !== null) { const typed = pending; pending = null; write(resolved, typed); return typed; }
+    return safe(() => {
+      const raw = deps.store()?.getItem(DONE_DRAFT_KEY);
+      const value = raw ? JSON.parse(raw) as { c?: unknown; note?: unknown } : null;
+      return value && value.c === resolved && typeof value.note === "string" ? value.note.slice(0, 500) : "";
+    }, "");
+  })();
+  return {
+    ready,
+    save(note: string) { if (disposed) return; if (key) write(key, note); else pending = note; },
+    clear() { disposed = true; pending = null; safe(() => deps.store()?.removeItem(DONE_DRAFT_KEY), undefined); },
   };
-  return api;
 }
 function tabStore(): DraftStore | null {
   try { return typeof window === "undefined" ? null : window.sessionStorage; } catch { return null; }
@@ -98,21 +95,25 @@ function tabStore(): DraftStore | null {
  * outline upload, 說明（選填）, the close sentence, one solid 「送出完工」 (disabled until a photo exists) and text
  * 「取消」 back to the job. A failed send keeps the photos and the note, with 「再試一次」 (GS-02).
  */
-export function VendorDoneForm({ locale, token, company, photos, messages }: {
+type DoneFormProps = {
   locale: Locale; token: string; company: string; photos: DonePhoto[];
   messages: { size: string; type: string; heic: string; limit: string };
-}) {
+};
+/** Keyed by token: another case is always a fresh form (note, saver and draft), never the previous case's state. */
+export function VendorDoneForm(props: DoneFormProps) {
+  return <DoneForm key={props.token} {...props} />;
+}
+function DoneForm({ locale, token, company, photos, messages }: DoneFormProps) {
   const copy = vendorCloseCopy(locale), caseCopy = vendorCaseCopy(locale);
   const id = useId();
   const path = `/v/${encodeURIComponent(token)}`;
   const [note, setNote] = useState("");
   const [state, setState] = useState<"idle" | "pending" | "failed">("idle");
-  const [draft] = useState(() => createDoneDraft({ store: tabStore }));
+  const [draft] = useState(() => createDoneDraft({ store: tabStore, token }));
   const [saver] = useState(() => createCompleteSaver({ fetch: (input, init) => fetch(input, init),
     done: () => { draft.clear(); window.location.assign(path); } }));
-  // Restore after mount (never during render), so the server HTML and the first client render agree. A new
-  // token always replaces the note: with that case's draft, or empty, never the previous case's text.
-  useEffect(() => { let live = true; void draft.open(token).then(text => { if (live) setNote(text); }); return () => { live = false; }; }, [draft, token]);
+  // Restore after mount (never during render), so the server HTML and the first client render agree.
+  useEffect(() => { let live = true; void draft.ready.then(text => { if (live && text) setNote(text); }); return () => { live = false; }; }, [draft]);
   const ready = photos.length > 0;
   async function submit() {
     if (!ready || state === "pending") return;

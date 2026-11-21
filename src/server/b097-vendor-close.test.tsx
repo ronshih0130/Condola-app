@@ -135,13 +135,14 @@ test("LPQ-26: the RV-DONE note survives the upload reload as a tab draft for thi
   const data = new Map<string, string>();
   const store = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => { data.set(k, v); }, removeItem: (k: string) => { data.delete(k); } };
   const OTHER = "b".repeat(43);
-  // Page before the upload: open, type. Page after the reload: a fresh controller (new mount) restores it.
-  const before = createDoneDraft({ store: () => store });
-  assert.equal(await before.open(TOKEN), "", "no draft yet");
+  const mount = (token: string, digest?: (t: string) => Promise<string>) => createDoneDraft({ store: () => store, token, digest });
+  const deferred = () => { let release!: () => void; const gate = new Promise<void>(r => { release = r; }); return { gate, release }; };
+  // Page before the upload: mount, type. After window.location.reload(): a new mount on the same tab restores it.
+  const before = mount(TOKEN);
+  assert.equal(await before.ready, "", "no draft yet");
   before.save("已更換止水墊片\n明天再看一次");
-  const reloaded = createDoneDraft({ store: () => store });
-  assert.equal(await reloaded.open(TOKEN), "已更換止水墊片\n明天再看一次", "restored after the reload");
-  assert.equal(await createDoneDraft({ store: () => store }).open(OTHER), "", "another case never gets this draft");
+  assert.equal(await mount(TOKEN).ready, "已更換止水墊片\n明天再看一次", "restored after the reload");
+  assert.equal(await mount(OTHER).ready, "", "another case never gets this draft");
   assert.deepEqual([...data.keys()], [DONE_DRAFT_KEY]);
   assert.ok(![...data.values()].some(v => v.includes(TOKEN)), "the bearer token is not written to storage");
   assert.equal(JSON.parse(data.get(DONE_DRAFT_KEY)!).c, await sha256Case(TOKEN), "keyed by the full SHA-256");
@@ -149,41 +150,42 @@ test("LPQ-26: the RV-DONE note survives the upload reload as a tab draft for thi
   // Codex r1 BLOCKING: the 32-bit hash collided for these two tokens. The full digest separates them.
   const A = "vAYDK-xwghAemghu05SczB2u0X6GFAU7K91Nb3ki2zU", B = "jnl8QgXkNyIWXPKoon9Ci2udBXC5gpKhUrc3o9t1ACQ";
   assert.notEqual(await sha256Case(A), await sha256Case(B));
-  const a = createDoneDraft({ store: () => store }); await a.open(A); a.save("A 的私人說明");
-  assert.equal(await createDoneDraft({ store: () => store }).open(B), "");
-  // Codex r1 SHOULD: the same mounted form switching case A -> B (no B draft) shows an empty note, not A's.
-  assert.equal(await a.open(A), "A 的私人說明");
-  assert.equal(await a.open(B), "", "switching case clears the previous case's note");
-  a.save("B 的說明");
-  assert.equal(await createDoneDraft({ store: () => store }).open(B), "B 的說明", "saves go to the case opened last");
-  assert.equal(await createDoneDraft({ store: () => store }).open(A), "", "one draft per tab; A's was replaced");
-  // A stale open that resolves after a newer one is ignored.
-  let release!: () => void; const gate = new Promise<void>(r => { release = r; });
-  const slow = createDoneDraft({ store: () => store, digest: async t => { if (t === A) await gate; return sha256Case(t); } });
-  const stale = slow.open(A), fresh = await slow.open(B); release();
-  assert.deepEqual([await stale, fresh], ["", "B 的說明"]);
-  // Text typed before the key resolves is kept (never overwritten by the restore) and stored for this case.
-  let go!: () => void; const wait = new Promise<void>(r => { go = r; });
-  const typing = createDoneDraft({ store: () => store, digest: async t => { await wait; return sha256Case(t); } });
-  const opening = typing.open(TOKEN); typing.save("先打的字"); go();
-  assert.equal(await opening, "先打的字");
-  assert.equal(await createDoneDraft({ store: () => store }).open(TOKEN), "先打的字");
+  const a = mount(A); await a.ready; a.save("A 的私人說明");
+  assert.equal(await mount(B).ready, "", "case B never restores case A's note");
+  // Codex r2 BLOCKING: text typed while B's key is still resolving belongs to B only (a B controller can only
+  // ever write under B), and A's record is replaced, never read back as B's.
+  const slowB = deferred(), b = mount(B, async t => { await slowB.gate; return sha256Case(t); });
+  b.save("B 的說明"); slowB.release();
+  assert.equal(await b.ready, "B 的說明", "typed text wins over any stored draft");
+  assert.equal(JSON.parse(data.get(DONE_DRAFT_KEY)!).c, await sha256Case(B));
+  assert.equal(await mount(B).ready, "B 的說明"); assert.equal(await mount(A).ready, "", "one draft per tab");
+  // Codex r2 SHOULD: clear() (sent or 取消) drops pending text; a key resolving afterwards writes nothing.
+  const slowC = deferred(), c = mount(TOKEN, async t => { await slowC.gate; return sha256Case(t); });
+  c.save("要取消的說明"); c.clear(); slowC.release();
+  assert.equal(await c.ready, ""); assert.equal(data.size, 0, "a cancelled note is not recreated");
+  c.save("after clear"); assert.equal(data.size, 0, "a cleared controller never writes again");
   // Emptied note, send and 取消 leave no draft; bad records are ignored.
-  const c = createDoneDraft({ store: () => store }); await c.open(TOKEN);
-  c.save(""); assert.equal(data.size, 0, "an emptied note leaves no draft");
-  c.save("x"); c.clear(); assert.equal(await createDoneDraft({ store: () => store }).open(TOKEN), "", "cleared on send/cancel");
-  data.set(DONE_DRAFT_KEY, "{not json"); assert.equal(await createDoneDraft({ store: () => store }).open(TOKEN), "");
-  data.set(DONE_DRAFT_KEY, JSON.stringify({ c: await sha256Case(TOKEN), note: 7 })); assert.equal(await createDoneDraft({ store: () => store }).open(TOKEN), "");
+  const d = mount(TOKEN); await d.ready;
+  d.save("x"); d.save(""); assert.equal(data.size, 0, "an emptied note leaves no draft");
+  d.save("x"); d.clear(); assert.equal(await mount(TOKEN).ready, "", "cleared on send/cancel");
+  data.set(DONE_DRAFT_KEY, "{not json"); assert.equal(await mount(TOKEN).ready, "");
+  data.set(DONE_DRAFT_KEY, JSON.stringify({ c: await sha256Case(TOKEN), note: 7 })); assert.equal(await mount(TOKEN).ready, "");
+  data.clear();
   // Private mode: storage or digest that throws keeps no draft and never breaks the form.
   const broken = { getItem: () => { throw new Error("denied"); }, setItem: () => { throw new Error("denied"); }, removeItem: () => { throw new Error("denied"); } };
-  const b = createDoneDraft({ store: () => broken }); assert.equal(await b.open(TOKEN), "");
-  assert.doesNotThrow(() => { b.save("x"); b.clear(); });
-  assert.equal(await createDoneDraft({ store: () => null }).open(TOKEN), "");
-  assert.equal(await createDoneDraft({ store: () => store, digest: async () => { throw new Error("no subtle"); } }).open(TOKEN), "");
-  // Wiring: written on every keystroke, restored after mount (not during render), cleared on send and on 取消.
+  const e = createDoneDraft({ store: () => broken, token: TOKEN }); assert.equal(await e.ready, "");
+  assert.doesNotThrow(() => { e.save("x"); e.clear(); });
+  assert.equal(await createDoneDraft({ store: () => null, token: TOKEN }).ready, "");
+  const noDigest = mount(TOKEN, async () => { throw new Error("no subtle"); }); noDigest.save("typed");
+  assert.equal(await noDigest.ready, "typed", "without a digest the typed text stays on screen; nothing is stored");
+  assert.equal(data.size, 0);
+  // Wiring: one form per case (keyed by token); written on every keystroke, restored after mount (not during
+  // render), cleared on send and on 取消.
   const source = read("src/components/v3/vendor/vendor-done.tsx");
+  assert.match(source, /export function VendorDoneForm\(props: DoneFormProps\) \{\n  return <DoneForm key=\{props\.token\} \{\.\.\.props\} \/>;/);
+  assert.match(source, /useState\(\(\) => createDoneDraft\(\{ store: tabStore, token \}\)\)/);
   assert.match(source, /setNote\(event\.target\.value\); draft\.save\(event\.target\.value\)/);
-  assert.match(source, /useEffect\(\(\) => \{ let live = true; void draft\.open\(token\)\.then\(text => \{ if \(live\) setNote\(text\); \}\); return \(\) => \{ live = false; \}; \}, \[draft, token\]\)/);
+  assert.match(source, /useEffect\(\(\) => \{ let live = true; void draft\.ready\.then\(text => \{ if \(live && text\) setNote\(text\); \}\); return \(\) => \{ live = false; \}; \}, \[draft\]\)/);
   assert.match(source, /done: \(\) => \{ draft\.clear\(\); window\.location\.assign\(path\); \}/);
   assert.match(source, /v-done-cancel" href=\{path\} onClick=\{\(\) => draft\.clear\(\)\}/);
   assert.doesNotMatch(source, /localStorage/, "tab-scoped only");
