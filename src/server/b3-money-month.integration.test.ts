@@ -622,3 +622,19 @@ test("mixed invoice currencies in one lease/month are unavailable, never silentl
   assert.deepEqual(await moneyMonthBills(o.staff.admin, { month: MONTH }, ON), { state: "unavailable" });
   assert.deepEqual(await moneyMonthReports(o.staff.admin, { month: MONTH }, ON), { state: "unavailable" });
 });
+
+test("LPQ-18 / PLT-54: an invalid properties.timezone makes the 收款 month page unavailable, never an organization-calendar fallback", async () => {
+  // Organization UTC (valid). The lease's property carries a zone PostgreSQL does not know; nothing
+  // in the schema rejects it, so the reader itself must refuse rather than judge by the org date.
+  const o = await org(); const l = await lease(o); await invoice(l, { due: "2030-05-01" });
+  assert.equal((await bills(o.staff.admin)).rows.find(row => row.leaseId === l.id)?.propertyToday, "2030-05-01", "control: valid zone is ready");
+  await query("UPDATE properties SET timezone = 'Not/AZone' WHERE id = $1", [o.property]);
+  for (const s of [o.staff.admin, o.staff.accountant]) {
+    assert.deepEqual(await moneyMonthBills(s, { month: MONTH }, ON), { state: "unavailable" });
+    for (const status of ["overdue", "due_today", "future"] as const)
+      assert.deepEqual(await moneyMonthBills(s, { month: MONTH, status }, ON), { state: "unavailable" });
+  }
+  // Restoring a valid zone restores the page, so the refusal above came from the property calendar.
+  await query("UPDATE properties SET timezone = 'Asia/Taipei' WHERE id = $1", [o.property]);
+  assert.equal((await bills(o.staff.admin)).counts.all, 1);
+});

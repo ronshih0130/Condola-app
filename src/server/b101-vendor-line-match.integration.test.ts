@@ -464,3 +464,22 @@ test("review finding 5: the 5-minute window covers OAuth, V-LINK and confirm; af
  await list(again);const done=await act(vlink(again,{action:"confirm"}));await parsed(done);assert.ok(cookieValue(done,"condola_session"));
  assert.equal((await db.query("SELECT count(*)::int n FROM app.b026_vendor_link_events WHERE reason='line_first_binding' AND contact_id=$1",[j.contact])).rows[0].n,1);
 });
+test("LPQ-19: the same LINE identity, unlinked by the vendor while the account stays theirs, relinks through a job token",async()=>{
+ // Counterpart of "review r3": there the account was rebound away and relinking is refused; here it is still owned.
+ const j=await issue(),f=await matched(j.token);await list(f);await parsed(await act(vlink(f,{action:"confirm"})));
+ const account=async()=>(await db.query("SELECT user_id,line_identity_id FROM app.b026_vendor_accounts WHERE contact_id=$1",[j.contact])).rows;
+ const owned=await account();assert.equal(owned.length,1);assert.ok(owned[0].user_id&&owned[0].line_identity_id);
+ const links=async()=>(await db.query("SELECT status,login_identity_id,unlinked_at IS NULL live FROM line_account_links WHERE org_id=$1 AND contact_id=$2 ORDER BY created_at,id",[ORG_ID,j.contact])).rows;
+ const [first]=await links();assert.deepEqual([first.status,first.login_identity_id],["linked",owned[0].line_identity_id]);
+ // The vendor's own unlink: the exact row write unlinkLine() makes (B-033); a LINE-only account has no password to step up with.
+ await db.query("UPDATE line_account_links SET status='unlinked',unlinked_at=now(),notification_opt_in=false WHERE org_id=$1 AND contact_id=$2",[ORG_ID,j.contact]);
+ assert.deepEqual(await account(),owned,"unlinking LINE does not release the account");
+ // Relink through the still-valid job token: allowed, signed in as the same user, one new LINKED row for the same identity.
+ const token=await signedIn(await flow(j.token));
+ assert.equal((await db.query("SELECT user_id FROM auth_sessions WHERE token_hash=$1",[lineHash(token)])).rows[0]?.user_id,owned[0].user_id);
+ assert.deepEqual((await links()).map(l=>[l.status,l.login_identity_id,l.live]),
+  [["unlinked",owned[0].line_identity_id,false],["linked",owned[0].line_identity_id,true]]);
+ assert.deepEqual(await account(),owned,"same account, same identity: no new account is created");
+ // After relinking, the tokenless repeat entry works again on the exact binding.
+ await signedIn(await flow());
+});
