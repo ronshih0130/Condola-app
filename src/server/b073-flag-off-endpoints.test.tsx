@@ -46,6 +46,8 @@ const cases = [
   { path: "src/app/m/assign/[id]/page.tsx" },
   // B-094 RO-RULES (B-113 / OWN-34-AC6 adds the no-limit lines): brand_v3 OFF or a failed lookup 404s before any rule or limit read.
   { path: "src/app/o/rules/page.tsx" },
+  // B-064 (PLT-43-AC2): open = mark + landing; brand_v3 (and the session kind) before the body, any gateway call or write.
+  { path: "src/app/api/notification-center/open/route.ts", input: { recipientId: UNIT } },
 ];
 /** Routes behind brand_v3 AND their own flag: with brand_v3 ON, the item flag OFF (or a throwing lookup) is the 404. */
 const itemCases = [
@@ -276,6 +278,10 @@ test("brand_v3-only endpoints: OFF and a throwing lookup both return 404 before 
       "@/server/errors": { logServerError: record("log") },
       "@/server/b092-owner-unit": { ownerUnit: record("read") },
       "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: record("item-flag"), authorizeAssign: record("permission"), saveAssign: save, ASSIGN_BODY_LIMIT: 96 * 1024 },
+      "@/server/b017-custom-role-governance": { guardEffectiveSession: record("guard") },
+      "@/server/notification-center": { centerSessionOpen: record("write"), CenterBusyError: class extends Error {}, CenterDeniedError: class extends Error {} },
+      "@/server/b064-notification-landing": { readOpenForm: record("body"), sessionLanding: record("read"), landingResponse: record("write") },
+      "@/server/b3-money-month": { moneyMonthBillCursor: record("read") },
       "@/components/v3/owner/unit": {},
       "@/components/v3/owner/units": {},
       "next/navigation": { notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); } },
@@ -382,11 +388,17 @@ const tenantCases = [
   // B-090 slice 3 (RT-REPAIR / RT-LEASE, read parts): 報修 list, one repair's progress (and its cancel step), 我的租約.
   { path: "src/app/t/repair/page.tsx", kind: "page", at: ["/t/repair", `/t/repair?id=${TICKET}`, `/t/repair?id=${TICKET}&cancel=1`, "/t/repair?done=1"] },
   { path: "src/app/t/lease/page.tsx", kind: "page", at: ["/t/lease"] },
+  // B-064 (N-TEN, PLT-43-AC8): the 3.0 list branch; and the notification-landing context on 繳款 / 報修 is ignored OFF.
+  { path: "src/app/t/notifications/page.tsx", kind: "page", at: ["/t/notifications", "/t/notifications?denied=1", `/t/notifications?cursor=${TICKET}`] },
+  { path: "src/app/t/pay/page.tsx", kind: "page", at: [`/t/pay?via=n&nk=rent_due&nt=2026-11-20T00:00:00.000Z&lease=${UNIT}&invoice=${TICKET}&month=2026-11&switched=1`] },
+  { path: "src/app/t/repair/page.tsx", kind: "page", at: [`/t/repair?via=n&nk=vendor_job_assigned&nt=2026-11-20T00:00:00.000Z&lease=${UNIT}&id=${TICKET}`] },
 ] as const;
 const tenantV3Modules = ["@/components/v3/tenant/home-route", "@/components/v3/tenant/shell", "@/server/b090-tenant-shell",
   "@/server/b090-tenant-home", "@/server/b090-tenant-home-reader",
   "@/components/v3/tenant/pay-route", "@/server/b090-tenant-pay", "@/server/b090-tenant-pay-reader",
-  "@/components/v3/tenant/repair-route", "@/components/v3/tenant/lease-route", "@/server/b090-tenant-lease-repair"];
+  "@/components/v3/tenant/repair-route", "@/components/v3/tenant/lease-route", "@/server/b090-tenant-lease-repair",
+  // B-064: the notification list branch and the landing helpers are v3-only.
+  "@/components/v3/notifications/route", "@/components/v3/notifications/tenant-landing", "@/lib/notification-context"];
 // /t/pay reads its lease through this helper; each side runs its own revision of it, so the helper's reads are counted.
 const TENANT_LEASE_LIB = "src/lib/tenant-lease.ts";
 
@@ -429,6 +441,10 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/server/db": { query: read("write", null), tx: read("write", null) },
     "@/server/audit": { writeAudit: read("audit", null) },
     "@/components/notification-center-entry": { NotificationCenterEntry: stub("notification-entry") },
+    // B-064: the legacy /t/notifications page's own readers (OFF: exactly origin/main's).
+    "@/server/notification-center": { centerSessionAdmission: read("center_admission", "enabled"), centerSessionItems: read("center_items", { items: [], continuation: null }),
+      CenterBusyError: class extends Error {}, CenterDeniedError: class extends Error {} },
+    "@/components/notification-center": { NotificationCenter: stub("notification-center"), NotificationCenterBusy: stub("notification-busy") },
     "@/components/handover-entry": { HandoverEntry: stub("handover-entry") },
     "@/components/tenant-payment-history": { TenantBillSummary: stub("bill-summary"), TenantPaymentHistory: stub("history") },
     "@/components/brand": { BrandImage: () => null },

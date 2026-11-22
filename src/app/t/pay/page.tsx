@@ -17,18 +17,23 @@ import { tenantPaymentHistory } from "@/server/tenant-payment-history";
 import { getSession } from "@/server/session";
 import { actionRecordPayment } from "@/server/actions";
 import { TenantPayV3Route } from "@/components/v3/tenant/pay-route";
+import { TenantLandingNotice, requestedLease, tenantLandingDenied, tenantPayOwnItem } from "@/components/v3/notifications/tenant-landing";
+import { readNotificationContext } from "@/lib/notification-context";
 
 export const dynamic = "force-dynamic";
 
-export default async function TenantPayPage({ searchParams }: { searchParams: Promise<{ error?: string; done?: string; cursor?: string | string[]; reportId?: string | string[]; report?: string | string[] }> }) {
+export default async function TenantPayPage({ searchParams }: { searchParams: Promise<{ error?: string; done?: string; cursor?: string | string[]; reportId?: string | string[]; report?: string | string[]; [key: string]: string | string[] | undefined }> }) {
   await requireCurrentConsent(undefined, "page");
   // B-090 (OQ-107, REVIEW-CHECKLIST 13): the flag is read right after consent and session, before any data read.
   const current = await getSession();
   const v3 = await brandV3EnabledForOrg(current.orgId);
-  const { session, lease } = await selectedLease(current);
+  // B-064: a notification landing (brand_v3 only) names its lease; OFF never reads it.
+  const params = await searchParams;
+  const { session, lease } = await selectedLease(current, v3 ? requestedLease(params) : undefined);
   const v2 = await brandV2EnabledForOrg(session.orgId);
   const t = makeT(session.locale);
-  const params = await searchParams;
+  const denied = v3 ? await tenantLandingDenied(session, params, lease) : null;
+  if (denied) return denied;
   if (!lease) return <p>{t("i_empty")}</p>;
   /** The existing 繳款 body (brand_v3 OFF, and brand_v3 ON while the payment-history gate is off), unchanged. */
   const legacyPay = async () => {
@@ -115,9 +120,15 @@ export default async function TenantPayPage({ searchParams }: { searchParams: Pr
   // the existing report action. While tenant_payment_history is not live for the org the v3 reader answers "off" and
   // the existing body above renders inside the v3 shell. brand_v3 OFF: the existing body, unchanged.
   if (v3) {
-    return <TenantPayV3Route session={session} leaseId={lease.lease_id} company={lease.firm_name} brand={t("i_brand")} action={actionRecordPayment}
+    // B-064 PLT-43-AC8: 繳款 is the parent of every payment and rent notification, with the line; a rejected report
+    // that is still the newest with a redo is its own page (no line). The month line is anchored (#pay-month-{month}).
+    const context = readNotificationContext(params);
+    const own = context ? await tenantPayOwnItem(session, params, lease.lease_id, context) : false;
+    const month = context && !own && typeof params.month === "string" && /^\d{4}-\d{2}$/.test(params.month) ? params.month : undefined;
+    return <><TenantLandingNotice session={session} params={params} lease={lease} line={Boolean(context) && !own} />
+    <TenantPayV3Route anchorMonth={month} session={session} leaseId={lease.lease_id} company={lease.firm_name} brand={t("i_brand")} action={actionRecordPayment}
       place={displaySampleName([lease.property_name, lease.unit_label, lease.room_label].filter(Boolean).join(' '))}
-      report={params.report === "1"} errorKey={typeof params.error === "string" && params.error ? params.error : undefined} legacy={legacyPay} />;
+      report={params.report === "1"} errorKey={typeof params.error === "string" && params.error ? params.error : undefined} legacy={legacyPay} /></>;
   }
   return legacyPay();
 }
