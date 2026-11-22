@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { withB078QueriesEdits } from "./b078-cash-candidates";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -265,7 +266,8 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
   // The readers the OFF body calls besides the shared reader are unchanged from origin/main.
   for (const file of ["src/server/queries.ts", "src/server/payee.ts", "src/components/tenant-payee.tsx", "src/components/tenant-payment-history.tsx",
     "src/components/dialogs.tsx", "src/server/brand-v3.ts", "src/server/brand-v2.ts", "src/server/session.ts", "src/server/consent-gate.ts"]) {
-    assert.equal(readFileSync(file, "utf8"), show(PAY_BASE, file), `${file} is origin/main's`);
+    // B-078 CEO ruling (a): queries.ts also carries exactly the two legacy /m/bank cash exclusions.
+    assert.equal(readFileSync(file, "utf8"), file === "src/server/queries.ts" ? withB078QueriesEdits(show(PAY_BASE, file)) : show(PAY_BASE, file), `${file} is origin/main's`);
   }
 });
 
@@ -420,7 +422,8 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
     "src/lib/tenant-lease.ts", "src/lib/repair-labels.ts", "src/components/repair-thread.tsx", "src/components/ui.tsx", "src/components/pdf-download-button.tsx",
     "src/components/first-period-summary.tsx", "src/components/v3/illustrations.tsx", "src/server/brand-v3.ts", "src/server/session.ts", "src/server/consent-gate.ts",
     "src/server/actions.ts", "src/server/format.ts", "src/server/sandbox-data.ts", "src/i18n/tenant-signed-pdf.ts", "src/server/paper-lease-history-time.ts"]) {
-    assert.equal(readFileSync(file, "utf8"), show(S3_BASE, file), `${file} is origin/main's`);
+    // B-078 CEO ruling (a): queries.ts also carries exactly the two legacy /m/bank cash exclusions.
+    assert.equal(readFileSync(file, "utf8"), file === "src/server/queries.ts" ? withB078QueriesEdits(show(S3_BASE, file)) : show(S3_BASE, file), `${file} is origin/main's`);
   }
   const callers = (pattern: string) => grep(pattern).filter(file => !/\.test\.tsx?$/.test(file));
   assert.deepEqual(callers("tenantRepairView\\("), ["src/components/v3/tenant/repair-route.tsx", "src/server/b090-tenant-lease-repair.ts"]);
