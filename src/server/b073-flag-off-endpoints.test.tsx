@@ -524,6 +524,8 @@ test("existing management pages and layout keep their flag-OFF regression tests"
     ["b073-notify-settings.test.tsx", ["/m/notify page and layout"]],
     // B-057 (daily_ops_panel, default OFF): branch pages, not OFF 404s; OFF renders the base page.
     ["b057-s1.test.tsx", ["/m/properties", "/m/leases"]],
+    // B-057 S2: /m/tickets branch page and the drawer server actions (OFF → 404 before any input is read).
+    ["b057-s2.test.tsx", ["/m/tickets", "S2 actions"]],
   ] as const) {
     const titles = read(`src/server/${file}`).split("\n").filter(line => line.startsWith('test("') && line.includes("flag OFF"));
     for (const label of labels) assert.ok(titles.some(title => title.includes(label)), `Missing flag OFF test for ${label} in ${file}`);

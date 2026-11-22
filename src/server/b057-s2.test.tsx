@@ -1,0 +1,201 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
+import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
+import { checkProgress, progressOptions, progressValue, repairBucket, targetStatus, TICKET_STATUSES, type ProgressFacts, type TicketStatus } from "./b057-repair-rules";
+import { RepairsForbidden, RepairsLoading, RepairsView, DispatchDrawer, DispatchedDrawer, ProgressDrawer, repairAction } from "../components/v3/m/tickets/ops";
+import type { RepairListResult, RepairPanel } from "./b057-repairs";
+import type { Session } from "./types";
+
+// B-057 S2 (MGT-116-AC1…AC8, MGT-112-AC1…AC8; Round 10 batch 4 Q58–Q60, Q62; design note D1/D4/D6/D7 = A). Synthetic.
+const requireHere = createRequire(import.meta.url);
+const read = (p: string) => readFileSync(p, "utf8");
+const BASE = "95d23cc9";
+const baseline = (p: string) => execFileSync("git", ["show", `${BASE}:${p}`], { encoding: "utf8" });
+const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const anchors = (html: string) => [...html.matchAll(/<a [^>]*href="([^"]+)"[^>]*>(.*?)<\/a>/g)].map(m => [m[1].replace(/&amp;/g, "&"), m[2]]);
+const solid = (html: string) => (html.match(/class="btn pri"/g) ?? []).length;
+
+// ---- D4 guard ----
+test("D4 guard G1–G4 over every status × target; options are exactly the accepted targets; on_hold is never rewritten", () => {
+  const targets = ["open", "assigned", "in_progress", "done"] as const;
+  for (const status of TICKET_STATUSES) for (const hasAssignee of [false, true]) for (const vendorJob of [false, true]) {
+    const facts: ProgressFacts = { status, hasAssignee, vendorJob };
+    const accepted = targets.filter(target => checkProgress(facts, target).ok);
+    assert.deepEqual(progressOptions(facts), accepted);
+    for (const target of targets) {
+      const r = checkProgress(facts, target);
+      const handler = hasAssignee || vendorJob;
+      if (["closed", "cancelled", "resolved"].includes(status)) { assert.deepEqual(r, { ok: false, reason: "terminal" }, `${status}`); continue; }
+      if (progressValue(status) === target) { assert.deepEqual(r, { ok: true, write: null }, `${status}→${target} no-op`); continue; }
+      if (target === "done" && vendorJob) assert.deepEqual(r, { ok: false, reason: "vendor_owns_completion" });
+      else if ((target === "assigned" || target === "in_progress") && !handler) assert.deepEqual(r, { ok: false, reason: "no_handler" });
+      else if (target === "open" && handler) assert.deepEqual(r, { ok: false, reason: "has_handler" });
+      else assert.deepEqual(r, { ok: true, write: targetStatus(target) });
+    }
+  }
+  assert.deepEqual(checkProgress({ status: "on_hold", hasAssignee: true, vendorJob: false }, "in_progress"), { ok: true, write: null });
+  assert.equal(targetStatus("done"), "closed", "D4: 已完成 writes closed");
+  assert.deepEqual(checkProgress({ status: "open", hasAssignee: false, vendorJob: false }, "closed"), { ok: false, reason: "unknown_target" });
+  const buckets = Object.fromEntries(TICKET_STATUSES.map(s => [s, repairBucket(s as TicketStatus)]));
+  assert.deepEqual(buckets, { open: "dispatch", triaged: "dispatch", assigned: "progress", in_progress: "progress", on_hold: "progress", resolved: "done", closed: "done", cancelled: "cancelled" });
+});
+
+// ---- List ----
+const row = (n: number, status: TicketStatus, handler: string | null = null) => ({ id: id(n), number: String(n), title: `Synthetic ${n}`, place: "Unit 3F", status, bucket: repairBucket(status), handler });
+const list = (rows: ReturnType<typeof row>[], extra: Partial<Extract<RepairListResult, { state: "ready" }>> = {}): RepairListResult =>
+  ({ state: "ready", filter: "default", open: 2, cancelled: 1, rows, notice: false, canDispatch: true, canCreate: true, ...extra });
+test("S2 list: lead 「{n} 件報修還沒結案。」, one chip and one outline action per row; rows open the drawer without a page jump", () => {
+  const rows = [row(1, "open"), row(2, "in_progress", "Synthetic tech"), row(3, "closed")];
+  const html = renderToStaticMarkup(<RepairsView data={list(rows)} locale="zh-TW" params={{}} />);
+  for (const text of ["2 件報修還沒結案。", "待派工", "處理中", "已完成", "派工", "更新進度", "查看", "Unit 3F・Synthetic tech", "已取消"]) assert.ok(html.includes(text), text);
+  assert.equal(solid(html), 0, "no solid button in rows");
+  assert.ok(anchors(html).some(([href, label]) => href === `/m/tickets?panel=dispatch&ticket=${id(1)}` && label === "派工"));
+  assert.ok(anchors(html).some(([href, label]) => href === `/m/tickets?panel=progress&ticket=${id(2)}` && label === "更新進度"));
+  assert.ok(anchors(html).some(([href, label]) => href === `/m/tickets?panel=progress&ticket=${id(3)}` && label === "查看"));
+  assert.ok(anchors(html).some(([href, label]) => href === "/m/tickets?filter=cancelled" && label === "已取消"));
+  assert.ok(!html.includes("維修人員只會看到分派給自己單位的工單。"));
+  // maintenance: no 派工, the notice only when maint_unit_assign is ON
+  assert.deepEqual(repairAction({ bucket: "dispatch" }, false, "zh-TW"), { label: "查看", panel: "progress" });
+  const mnt = renderToStaticMarkup(<RepairsView data={list(rows, { canDispatch: false, notice: true })} locale="zh-TW" params={{}} />);
+  assert.ok(mnt.includes("維修人員只會看到分派給自己單位的工單。")); assert.ok(!anchors(mnt).some(([, label]) => label === "派工"));
+  const cancelled = renderToStaticMarkup(<RepairsView data={list([row(4, "cancelled")], { filter: "cancelled" })} locale="zh-TW" params={{ filter: "cancelled" }} />);
+  assert.match(cancelled, /aria-current="page"[^>]*>已取消|已取消<\/a>/); assert.ok(anchors(cancelled).some(([href, label]) => href === "/m/tickets" && label === "已取消"));
+});
+test("S2 MGT-116-AC7: TIX empty with one primary, skeleton, error in place, P-ACC 403 with the Q60 hint and no button", () => {
+  const empty = renderToStaticMarkup(<RepairsView data={list([], { open: 0, cancelled: 0 })} locale="zh-TW" params={{}} />);
+  for (const text of ["沒有未結案的報修", "租客送出報修後會出現在這裡，你也可以幫租客新增。", "幫租客新增報修", "0 件報修還沒結案。"]) assert.ok(empty.includes(text), text);
+  assert.equal(solid(empty), 1); assert.ok(empty.includes("<svg"));
+  const noCreate = renderToStaticMarkup(<RepairsView data={list([], { canCreate: false })} locale="zh-TW" params={{}} />);
+  assert.equal(solid(noCreate), 0);
+  assert.doesNotMatch(renderToStaticMarkup(<RepairsLoading locale="zh-TW" />).replace(/<[^>]+>/g, ""), /\d|NT\$/);
+  const failed = renderToStaticMarkup(<RepairsView data={{ state: "unavailable" }} locale="zh-TW" params={{ filter: "cancelled" }} />);
+  assert.ok(failed.includes("資料載入失敗")); assert.ok(anchors(failed).some(([href, label]) => href === "/m/tickets?filter=cancelled" && label === "再試一次"));
+  const forbidden = renderToStaticMarkup(<RepairsForbidden locale="zh-TW" />);
+  for (const text of ["你沒有權限看這頁", "這裡只有管理員、經理和維修人員能看。"]) assert.ok(forbidden.includes(text), text);
+  assert.doesNotMatch(forbidden, /<a |<button/);
+});
+
+// ---- Drawers ----
+const noop = async () => {};
+const panel = (extra: Partial<Extract<RepairPanel, { state: "ready" }>> = {}): RepairPanel => ({ state: "ready", kind: "progress",
+  ticket: { id: id(9), number: "9", title: "Synthetic leak", place: "Unit 2", status: "in_progress" }, handler: "Synthetic tech", value: "in_progress",
+  options: ["assigned", "in_progress", "done"], canReassign: true, memberId: id(20), members: [{ id: id(20), name: "Synthetic tech" }, { id: id(21), name: "Synthetic B" }],
+  dispatchable: false, ...extra });
+test("S2 fix-dispatch + R10-DISPATCH-VEN (D1/D6 = A): 指定處理, 內部維修／廠商, 聯絡時段 1–160, 備註 選填, solid 確認派工; no 約定完工日", () => {
+  const p = panel({ kind: "dispatch", ticket: { id: id(9), number: "9", title: "Synthetic leak", place: "Unit 2", status: "open" }, value: "open", options: ["open"], canReassign: false, memberId: null, dispatchable: true });
+  const html = renderToStaticMarkup(<DispatchDrawer panel={p} locale="zh-TW" params={{}} closeHref="/m/tickets" vendors={[{ id: id(30), name: "Synthetic vendor" }]} action={noop} />);
+  for (const text of ["派工", "報修", "指定處理", "內部維修", "廠商", "聯絡時段", "備註", "選填", "確認派工", "關閉", "Synthetic vendor", "Synthetic B"]) assert.ok(html.includes(text), text);
+  assert.ok(!html.includes("約定完工日"), "D1 = A");
+  assert.match(html, /<input type="text" required="" minLength="1" maxLength="160" name="contactWindow"\/>/);
+  assert.match(html, /role="dialog"[^>]*aria-modal="true"/); assert.equal(solid(html), 1);
+  const noVendor = renderToStaticMarkup(<DispatchDrawer panel={p} locale="zh-TW" params={{}} closeHref="/m/tickets" vendors={null} action={noop} />);
+  assert.ok(!noVendor.includes("聯絡時段")); assert.match(noVendor, /name="handler" value="internal"/);
+  const failed = renderToStaticMarkup(<DispatchDrawer panel={p} locale="zh-TW" params={{ failed: "1" }} closeHref="/m/tickets" vendors={null} action={noop} />);
+  assert.ok(failed.includes("沒有存成功，請再試一次。"));
+  const mnt = renderToStaticMarkup(<DispatchDrawer panel={{ state: "forbidden" }} locale="zh-TW" params={{}} closeHref="/m/tickets" vendors={null} action={noop} />);
+  assert.ok(mnt.includes("你沒有權限看這頁")); assert.doesNotMatch(mnt, /<form/);
+  const err = renderToStaticMarkup(<DispatchDrawer panel={{ state: "unavailable" }} locale="zh-TW" params={{ panel: "dispatch", ticket: id(9) }} closeHref="/m/tickets" vendors={null} action={noop} />);
+  assert.ok(err.includes("資料載入失敗")); assert.ok(anchors(err).some(([href, label]) => href === `/m/tickets?panel=dispatch&ticket=${id(9)}` && label === "再試一次"));
+});
+test("S2 R10-DISPATCH-LINK: 「已派給{廠商}」, the 0-outbound line, the link read only and 複製連結", () => {
+  const html = renderToStaticMarkup(<DispatchedDrawer locale="zh-TW" closeHref="/m/tickets" dispatched={{ vendor: "Synthetic vendor", link: "http://localhost/v/abc" }} />);
+  for (const text of ["已派給Synthetic vendor", "系統不會代你寄出連結。請複製後，自己傳給廠商。", "複製連結", "關閉"]) assert.ok(html.includes(text), text);
+  assert.match(html, /readOnly=""|readonly=""/); assert.match(html, /value="http:\/\/localhost\/v\/abc"/);
+});
+test("S2 fix-progress + R10-PROGRESS-REASSIGN: 目前處理人, 指定處理 for admin / manager only, the guarded options, 儲存進度", () => {
+  const html = renderToStaticMarkup(<ProgressDrawer panel={panel()} locale="zh-TW" params={{}} closeHref="/m/tickets" action={noop} />);
+  for (const text of ["維修進度", "目前處理人", "Synthetic tech", "指定處理", "單張工單仍可再指定處理人", "進度", "已派工", "處理中", "已完成", "儲存進度"]) assert.ok(html.includes(text), text);
+  assert.ok(!/<option value="open"/.test(html), "only the guarded options");
+  const mnt = renderToStaticMarkup(<ProgressDrawer panel={panel({ canReassign: false, members: [] })} locale="zh-TW" params={{}} closeHref="/m/tickets" action={noop} />);
+  assert.ok(!mnt.includes("指定處理")); assert.ok(mnt.includes("目前處理人"));
+  const closed = renderToStaticMarkup(<ProgressDrawer panel={panel({ value: "done", options: [], canReassign: false })} locale="zh-TW" params={{}} closeHref="/m/tickets" action={noop} />);
+  assert.doesNotMatch(closed, /<form/); assert.ok(closed.includes("已完成"));
+});
+
+// ---- 0 outbound and writer shape ----
+test("S2 D6/D7: no send path, no TWILIO, internal notes, the legacy updateTicket untouched", () => {
+  const files = ["src/server/b057-repairs.ts", "src/server/b057-actions.ts", "src/server/b057-repair-rules.ts", "src/components/v3/m/tickets/ops.tsx", "src/components/v3/m/tickets/ops-page.tsx", "src/components/v3/m/ops-drawer.tsx"];
+  for (const file of files) assert.doesNotMatch(read(file), /TWILIO|sendSms|sendEmail|queueDemoNotice|line_push|pushMessage|notification_outbox/i, file);
+  const repairs = read("src/server/b057-repairs.ts");
+  assert.match(repairs, /INSERT INTO ticket_comments \(org_id, ticket_id, author_user_id, body, is_internal\) VALUES \(\$1,\$2,\$3,\$4,true\)/);
+  assert.match(repairs, /FOR UPDATE/);
+  const domain = read("src/server/domain.ts"), baseDomain = baseline("src/server/domain.ts");
+  const slice = (s: string) => s.slice(s.indexOf("export async function updateTicket"), s.indexOf("export async function postMessage"));
+  assert.equal(slice(domain), slice(baseDomain), "D4 = A: legacy updateTicket unchanged");
+});
+
+// ---- Page: flag OFF parity ----
+function compile(source: string, mocks: Record<string, unknown>) {
+  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  const exports: Record<string, unknown> = {};
+  new Function("require", "exports", code)((name: string) => {
+    if (name in mocks) return mocks[name];
+    if (["react", "react/jsx-runtime"].includes(name)) return requireHere(name);
+    throw new Error(`Unmocked dependency: ${name}`);
+  }, exports);
+  return exports;
+}
+const session: Session = { userId: id(1), sessionId: id(2), orgId: id(3), liveOrgId: id(3), environment: "live", kind: "staff", role: "manager",
+  locale: "zh-TW", calendar: "gregorian", leaseId: null, name: "Synthetic", email: "" };
+test("/m/tickets flag OFF renders exactly the base page (same reads); ON renders only the v3 body", async () => {
+  const run = async (source: string, flag: boolean) => {
+    const trace: string[] = [];
+    const Stub = (name: string) => { const C = (props: { children?: React.ReactNode }) => <div data-stub={name}>{props.children}</div>; C.displayName = name; return C; };
+    const page = compile(source, {
+      "@/components/management-empty-state": { ManagementEmptyState: Stub("es") },
+      "@/server/consent-gate": { requireCurrentConsent: async () => { trace.push("consent"); } },
+      "next/link": { __esModule: true, default: ({ href, children }: { href: string; children: React.ReactNode }) => <a href={href}>{children}</a> },
+      "@/i18n": { makeT: () => (key: string) => key },
+      "@/components/ui": { ErrorBanner: () => null, PageHeader: ({ title }: { title: string }) => <h1>{title}</h1>, statusClass: (s: string) => s, statusKey: (s: string) => s },
+      "@/lib/repair-labels": { REPAIR_CATS: ["plumbing"], REPAIR_CAT_KEY: { plumbing: "cat" } },
+      "@/server/actions": { actionTicket: "/ticket", actionUpdateTicket: "/update" },
+      "@/server/format": { moneyLabel: () => "money" },
+      "@/server/perms": { can: () => true },
+      "@/server/repair-rules": { isUuid: () => false },
+      "@/server/queries": { listLeases: async () => { trace.push("leases"); return []; }, listTicketProperties: async () => { trace.push("props"); return []; },
+        listTicketFilters: async () => { trace.push("filters"); return { units: [], rooms: [] }; },
+        listTickets: async () => { trace.push("tickets"); return [{ id: id(5), number: "5", title: "T", status: "open", category: "plumbing", place: "P", vendor_name: null, scheduled_on: null, final_cost: null, currency: null }]; } },
+      "@/server/sandbox-data": { displaySampleName: (v: string) => v },
+      "@/server/session": { getSession: async () => { trace.push("session"); return session; } },
+      "@/server/b057-daily-ops-flags": { dailyOpsPanelEnabledForOrg: async () => { trace.push("flag"); return flag; } },
+      "@/components/v3/m/tickets/ops-page": { RepairsV3Page: () => { trace.push("v3"); return <div data-v3 />; } },
+      "@/components/v3/m/tickets/ops": { RepairsLoading: () => <div data-loading /> },
+    }).default as (p: unknown) => Promise<React.ReactElement>;
+    return { html: renderToStaticMarkup(await page({ searchParams: Promise.resolve({}) })), trace };
+  };
+  const base = await run(baseline("src/app/m/tickets/page.tsx"), false);
+  const off = await run(read("src/app/m/tickets/page.tsx"), false);
+  assert.equal(off.html, base.html);
+  assert.deepEqual(off.trace, ["consent", "session", "flag", ...base.trace.slice(2)]);
+  const on = await run(read("src/app/m/tickets/page.tsx"), true);
+  assert.deepEqual(on.trace, ["consent", "session", "flag", "v3"]);
+  assert.match(on.html, /ops-list\.css/); assert.match(on.html, /ops-drawer\.css/);
+});
+
+// ---- Server actions: flag OFF → 404 before any input is read ----
+test("S2 actions flag OFF: consent, session, flag, then notFound before any form field is read or written", async () => {
+  for (const name of ["actionOpsDispatch", "actionOpsProgress"] as const) for (const flag of [false, "throw"] as const) {
+    const trace: string[] = [];
+    const mod = compile(read("src/server/b057-actions.ts"), {
+      "next/headers": { headers: async () => { trace.push("headers"); return new Map(); } },
+      "next/navigation": { notFound: () => { trace.push("404"); throw Object.assign(new Error("NEXT_NOT_FOUND"), { digest: "NEXT_HTTP_ERROR_FALLBACK;404" }); },
+        redirect: () => { trace.push("redirect"); throw Object.assign(new Error("NEXT_REDIRECT"), { digest: "NEXT_REDIRECT" }); } },
+      "./consent-gate": { requireCurrentConsent: async () => { trace.push("consent"); } },
+      "./b057-daily-ops-flags": { dailyOpsPanelEnabledForOrg: async () => { trace.push("flag"); return flag === "throw" ? false : flag; } },
+      "./b057-repairs": { canManageRepairs: () => assert.fail("no admission"), opsInternalNote: () => assert.fail("no write"), opsRepairWrite: () => assert.fail("no write") },
+      "./b017-custom-role-governance": { guardEffectiveSession: async () => assert.fail("no guard") },
+      "./errors": { logServerError: () => { trace.push("log"); } },
+      "./repair-rules": { isUuid: () => true },
+      "./session": { getSession: async () => { trace.push("session"); return session; } },
+      "./vendor-repair": { dispatchVendor: () => assert.fail("no dispatch") },
+    });
+    const form = new Proxy({}, { get: () => () => assert.fail("form read") }) as unknown as FormData;
+    await assert.rejects((mod[name] as (f: FormData) => Promise<void>)(form), /NEXT_NOT_FOUND/);
+    assert.deepEqual(trace, ["consent", "session", "flag", "404"], `${name} ${flag}`);
+  }
+});

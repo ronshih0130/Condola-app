@@ -1,0 +1,33 @@
+import type { Locale } from "../index";
+// B-057 S2 slim 維修 list and drawers. Sources (P52, zh-TW verbatim):
+// daily-ops fix-list / fix-dispatch / fix-progress / fix-maint (mockup 69248d3, Ron 2026-11-12 11:01 PT) and the lead
+// 「{n} 件報修還沒結案。」 (MGT-127); MGT-116-AC4 notice; GS-23 delta frame (screens.md fix-dispatch); Round 10 batch 4
+// (Ron ~19:30 PT 「All A」): Q58 「已取消」 chip, Q59 R10-PROGRESS-REASSIGN, Q60 the P-ACC hint, Q62 R10-DISPATCH-VEN /
+// R10-DISPATCH-LINK; GS-02 save error 「沒有存成功，請再試一次。」; MGT-112-AC8 「資料載入失敗」＋「再試一次」; R3-LIST 403 title; 「載入中」 (existing lanes).
+const copy = {
+  "zh-TW": {
+    lead: "{n} 件報修還沒結案。",
+    dispatch: "待派工", progress: "處理中", done: "已完成", cancelled: "已取消", assigned: "已派工",
+    actDispatch: "派工", actProgress: "更新進度", view: "查看",
+    notice: "維修人員只會看到分派給自己單位的工單。",
+    dispatchTitle: "派工", progressTitle: "維修進度", ticket: "報修", assign: "指定處理", internal: "內部維修", vendor: "廠商",
+    window: "聯絡時段", note: "備註", optional: "選填", confirmDispatch: "確認派工", close: "關閉",
+    current: "目前處理人", reassignHint: "單張工單仍可再指定處理人", progressLabel: "進度", saveProgress: "儲存進度",
+    dispatchedTitle: "已派給{廠商}", linkHint: "系統不會代你寄出連結。請複製後，自己傳給廠商。", copyLink: "複製連結", copied: "已複製連結",
+    failed: "資料載入失敗", retry: "再試一次", loading: "載入中", saveFailed: "沒有存成功，請再試一次。",
+    noPerm: "你沒有權限看這頁", noPermHint: "這裡只有管理員、經理和維修人員能看。", noPermDispatch: "這裡只有管理員和經理能看。",
+  },
+  en: {
+    lead: "{n} repairs are not closed yet.",
+    dispatch: "To dispatch", progress: "In progress", done: "Done", cancelled: "Cancelled", assigned: "Dispatched",
+    actDispatch: "Dispatch", actProgress: "Update progress", view: "View",
+    notice: "Maintenance staff only see tickets for the units assigned to them.",
+    dispatchTitle: "Dispatch", progressTitle: "Repair progress", ticket: "Repair", assign: "Assign to", internal: "In-house", vendor: "Vendor",
+    window: "Contact hours", note: "Note", optional: "Optional", confirmDispatch: "Confirm dispatch", close: "Close",
+    current: "Current handler", reassignHint: "A single ticket can still be reassigned", progressLabel: "Progress", saveProgress: "Save progress",
+    dispatchedTitle: "Sent to {廠商}", linkHint: "The system does not send the link for you. Copy it and send it to the vendor yourself.", copyLink: "Copy link", copied: "Link copied",
+    failed: "Could not load data", retry: "Try again", loading: "Loading", saveFailed: "That didn't save. Please try again.",
+    noPerm: "You don't have permission to view this page", noPermHint: "Only admins, managers and maintenance staff can see this page.", noPermDispatch: "Only admins and managers can see this page.",
+  },
+};
+export const repairsOpsCopy = (locale: Locale) => copy[locale];

@@ -1,0 +1,185 @@
+import React from "react";
+import Link from "next/link";
+import { makeT, type Locale } from "../../../../i18n";
+import { repairsOpsCopy } from "../../../../i18n/lanes/brand-v3-repairs-ops";
+import type { RepairListResult, RepairPanel, RepairRow } from "../../../../server/b057-repairs";
+import type { ProgressTarget } from "../../../../server/b057-repair-rules";
+import { displaySampleName } from "../../../../server/sandbox-data";
+import { EmptyIllustration } from "../../../empty-illustration";
+import { CopyLinkButton, DispatchHandlerSwitch, OpsDrawer } from "../ops-drawer";
+
+// B-057 S2 (MGT-116-AC1…AC8, MGT-112-AC1…AC8; Round 10 batch 4 Q58–Q60, Q62). Server-rendered list; the drawers are
+// URL state (?panel=…&ticket=…) so closing keeps the list place; every write is a form post to b057-actions.
+
+export type RepairsParams = { filter?: string; panel?: string; ticket?: string; failed?: string };
+export type VendorChoice = { id: string; name: string };
+export type DispatchedLink = { vendor: string; link: string } | null;
+
+const fill = (text: string, vars: Record<string, string | number>) =>
+  Object.entries(vars).reduce((out, [key, value]) => out.replaceAll(`{${key}}`, String(value)), text);
+
+export function repairsHref(params: RepairsParams = {}) {
+  const p = new URLSearchParams();
+  if (params.filter === "cancelled") p.set("filter", "cancelled");
+  if (params.panel) p.set("panel", params.panel);
+  if (params.ticket) p.set("ticket", params.ticket);
+  if (params.failed) p.set("failed", "1");
+  return `/m/tickets${p.size ? `?${p}` : ""}`;
+}
+
+export function repairChip(row: Pick<RepairRow, "bucket">, locale: Locale) {
+  const c = repairsOpsCopy(locale);
+  return { dispatch: c.dispatch, progress: c.progress, done: c.done, cancelled: c.cancelled }[row.bucket];
+}
+/** One outline action per row (fix-list): 派工 (admin / manager on 待派工), 更新進度 (處理中), otherwise 查看. */
+export function repairAction(row: Pick<RepairRow, "bucket">, canDispatch: boolean, locale: Locale) {
+  const c = repairsOpsCopy(locale);
+  if (row.bucket === "dispatch" && canDispatch) return { label: c.actDispatch, panel: "dispatch" };
+  if (row.bucket === "progress") return { label: c.actProgress, panel: "progress" };
+  return { label: c.view, panel: "progress" };
+}
+export function progressLabel(value: ProgressTarget, locale: Locale) {
+  const c = repairsOpsCopy(locale);
+  return { open: c.dispatch, assigned: c.assigned, in_progress: c.progress, done: c.done }[value];
+}
+
+export function RepairsLoading({ locale }: { locale: Locale }) {
+  return <section className="v3-ops" aria-busy="true" aria-label={repairsOpsCopy(locale).loading}>
+    {[0, 1, 2, 3].map(n => <div className="v3-ops-skeleton" key={n} aria-hidden="true" />)}
+  </section>;
+}
+
+/** Round 10 Q60: P-ACC (and anyone without tickets.update) on 維修. No button. */
+export function RepairsForbidden({ locale }: { locale: Locale }) {
+  const c = repairsOpsCopy(locale);
+  return <section className="v3-ops" data-testid="v3-repair-list"><div className="v3-ops-card v3-ops-empty" role="status">
+    <h2>{c.noPerm}</h2><p>{c.noPermHint}</p></div></section>;
+}
+
+export function RepairsView({ data, locale, params, panel }: {
+  data: RepairListResult; locale: Locale; params: RepairsParams; panel?: React.ReactNode;
+}) {
+  const c = repairsOpsCopy(locale), t = makeT(locale);
+  const base = { filter: params.filter };
+  if (data.state !== "ready") return <section className="v3-ops" data-testid="v3-repair-list">
+    <div className="v3-ops-card v3-ops-empty" role="alert"><p>{c.failed}</p>
+      <Link className="btn pri" href={repairsHref(base)}>{c.retry}</Link></div></section>;
+  const chips = data.cancelled > 0 || data.filter === "cancelled";
+  return <section className="v3-ops" data-testid="v3-repair-list">
+    <h1 className="sr-only">{t("i_repair_page")}</h1>
+    <header className="v3-ops-head"><p className="v3-ops-lead" data-testid="repair-lead">{fill(c.lead, { n: data.open })}</p>
+      {data.canCreate && data.rows.length > 0 && <Link className="btn txt" href={repairsHref({ ...base, panel: "new" })} scroll={false}>{t("es_TIX_action")}</Link>}
+    </header>
+    {data.notice && <p className="v3-ops-note" data-testid="repair-maint-notice">{c.notice}</p>}
+    <div className="v3-ops-card">
+      {chips && <nav className="v3-ops-chips" aria-label={c.cancelled}>
+        <Link className="btn" href={repairsHref(data.filter === "cancelled" ? {} : { filter: "cancelled" })}
+          aria-current={data.filter === "cancelled" ? "page" : undefined} data-testid="repair-cancelled-chip">{c.cancelled}</Link></nav>}
+      {!data.rows.length ? <div className="v3-ops-empty" data-testid="repair-empty">
+        <EmptyIllustration name="wrench" /><h2>{t("es_TIX_title")}</h2><p>{t("es_TIX_reason")}</p>
+        {data.canCreate && data.filter !== "cancelled" && <Link className="btn pri" href={repairsHref({ panel: "new" })} scroll={false}>{t("es_TIX_action")}</Link>}
+      </div> : <table className="v3-ops-table"><thead><tr>
+        <th scope="col">{t("i_repair_page")}</th><th scope="col">{t("i_status")}</th><th scope="col"><span className="sr-only">{c.view}</span></th>
+      </tr></thead><tbody>{data.rows.map(row => {
+        const action = repairAction(row, data.canDispatch, locale);
+        const href = repairsHref({ ...base, panel: action.panel, ticket: row.id });
+        return <tr key={row.id} data-testid="repair-row" data-bucket={row.bucket}>
+          <td><Link className="v3-ops-row-link" href={href} scroll={false}>
+            <strong>#{row.number} {row.title}</strong><span>{[displaySampleName(row.place), row.handler ? displaySampleName(row.handler) : ""].filter(Boolean).join("・")}</span></Link></td>
+          <td data-label={t("i_status")}><span className="v3-ops-badges"><span className="v3-ops-badge">{repairChip(row, locale)}</span></span></td>
+          <td><Link className="btn v3-ops-action" href={href} scroll={false}>{action.label}</Link></td>
+        </tr>;
+      })}</tbody></table>}
+    </div>
+    {panel}
+  </section>;
+}
+
+type PanelProps = { panel: RepairPanel; locale: Locale; params: RepairsParams; closeHref: string };
+
+function DrawerHead({ id, title, closeHref, label }: { id: string; title: string; closeHref: string; label: string }) {
+  return <div className="v3-ops-drawer-head"><h2 id={id}>{title}</h2>
+    <Link className="btn txt" href={closeHref} scroll={false} data-ops-close="">{label}</Link></div>;
+}
+function DrawerState({ panel, locale, params, closeHref, title }: PanelProps & { title: string }) {
+  const c = repairsOpsCopy(locale);
+  return <OpsDrawer titleId="ops-drawer-title" closeHref={closeHref} testId="ops-drawer">
+    <DrawerHead id="ops-drawer-title" title={title} closeHref={closeHref} label={c.close} />
+    {panel.state === "forbidden" ? <div className="v3-ops-empty" role="status"><h3>{c.noPerm}</h3><p>{c.noPermDispatch}</p></div>
+      : <div className="v3-ops-empty" role="alert"><p>{c.failed}</p>
+        <Link className="btn pri" href={repairsHref(params)} scroll={false}>{c.retry}</Link></div>}
+  </OpsDrawer>;
+}
+
+/** fix-dispatch (GS-23 delta without 約定完工日, D1 = A) + R10-DISPATCH-VEN. */
+export function DispatchDrawer({ panel, locale, params, closeHref, vendors, action }: PanelProps & {
+  vendors: VendorChoice[] | null; action: (formData: FormData) => void | Promise<void>;
+}) {
+  const c = repairsOpsCopy(locale);
+  if (panel.state !== "ready") return <DrawerState panel={panel} locale={locale} params={params} closeHref={closeHref} title={c.dispatchTitle} />;
+  const vendorAvailable = !!vendors && vendors.length > 0;
+  return <OpsDrawer titleId="ops-drawer-title" closeHref={closeHref} testId="ops-dispatch">
+    <DrawerHead id="ops-drawer-title" title={c.dispatchTitle} closeHref={closeHref} label={c.close} />
+    <dl className="v3-ops-kv"><dt>{c.ticket}</dt><dd>#{panel.ticket.number} {panel.ticket.title}・{displaySampleName(panel.ticket.place)}</dd></dl>
+    {!panel.dispatchable ? <p className="v3-ops-note">{progressLabel(panel.value ?? "open", locale)}</p> :
+    <form action={action} className="v3-ops-form">
+      <input type="hidden" name="ticketId" value={panel.ticket.id} />
+      <input type="hidden" name="filter" value={params.filter === "cancelled" ? "cancelled" : ""} />
+      <DispatchHandlerSwitch internalLabel={c.internal} vendorLabel={c.vendor} vendorAvailable={vendorAvailable}
+        internal={<label className="v3-ops-field"><span>{c.assign}</span>
+          <select name="memberId" required defaultValue="">{[<option key="" value="" disabled>{c.assign}</option>,
+            ...panel.members.map(m => <option key={m.id} value={m.id}>{displaySampleName(m.name)}</option>)]}</select></label>}
+        vendor={<>
+          <label className="v3-ops-field"><span>{c.vendor}</span>
+            <select name="vendorId" required defaultValue="">{[<option key="" value="" disabled>{c.vendor}</option>,
+              ...(vendors ?? []).map(v => <option key={v.id} value={v.id}>{displaySampleName(v.name)}</option>)]}</select></label>
+          <label className="v3-ops-field"><span>{c.window}</span>
+            <input name="contactWindow" type="text" required minLength={1} maxLength={160} /></label></>} />
+      <label className="v3-ops-field"><span>{c.note}</span><input name="note" type="text" maxLength={1000} placeholder={c.optional} /></label>
+      <p className="v3-ops-fail" role="alert">{params.failed ? c.saveFailed : null}</p>
+      <div className="v3-ops-drawer-foot"><button type="submit" className="btn pri">{c.confirmDispatch}</button></div>
+    </form>}
+  </OpsDrawer>;
+}
+
+/** R10-DISPATCH-LINK after 「確認派工」 to a vendor. */
+export function DispatchedDrawer({ locale, closeHref, dispatched }: { locale: Locale; closeHref: string; dispatched: DispatchedLink }) {
+  const c = repairsOpsCopy(locale);
+  return <OpsDrawer titleId="ops-drawer-title" closeHref={closeHref} testId="ops-dispatched">
+    <DrawerHead id="ops-drawer-title" title={dispatched ? fill(c.dispatchedTitle, { 廠商: displaySampleName(dispatched.vendor) }) : c.dispatchTitle}
+      closeHref={closeHref} label={c.close} />
+    {dispatched ? <>
+      <p>{c.linkHint}</p>
+      <input className="v3-ops-link" type="text" readOnly value={dispatched.link} aria-label={c.copyLink} />
+      <div className="v3-ops-drawer-foot"><CopyLinkButton link={dispatched.link} label={c.copyLink} copied={c.copied} /></div>
+    </> : <div className="v3-ops-empty" role="alert"><p>{c.failed}</p></div>}
+  </OpsDrawer>;
+}
+
+/** fix-progress + R10-PROGRESS-REASSIGN. Options are exactly what the server guard accepts (D4 = A). */
+export function ProgressDrawer({ panel, locale, params, closeHref, action }: PanelProps & { action: (formData: FormData) => void | Promise<void> }) {
+  const c = repairsOpsCopy(locale);
+  if (panel.state !== "ready") return <DrawerState panel={panel} locale={locale} params={params} closeHref={closeHref} title={c.progressTitle} />;
+  const editable = panel.options.length > 1 || panel.canReassign;
+  return <OpsDrawer titleId="ops-drawer-title" closeHref={closeHref} testId="ops-progress">
+    <DrawerHead id="ops-drawer-title" title={c.progressTitle} closeHref={closeHref} label={c.close} />
+    <dl className="v3-ops-kv">
+      <dt>{c.ticket}</dt><dd>#{panel.ticket.number} {panel.ticket.title}・{displaySampleName(panel.ticket.place)}</dd>
+      <dt>{c.current}</dt><dd data-testid="ops-handler">{panel.handler ? displaySampleName(panel.handler) : "—"}</dd>
+      {!editable && panel.value && <><dt>{c.progressLabel}</dt><dd>{progressLabel(panel.value, locale)}</dd></>}
+    </dl>
+    {editable && <form action={action} className="v3-ops-form">
+      <input type="hidden" name="ticketId" value={panel.ticket.id} />
+      <input type="hidden" name="filter" value={params.filter === "cancelled" ? "cancelled" : ""} />
+      {panel.canReassign && <label className="v3-ops-field"><span>{c.assign}</span>
+        <select name="memberId" defaultValue={panel.memberId ?? ""}>{[...(panel.memberId ? [] : [<option key="" value="">—</option>]),
+          ...panel.members.map(m => <option key={m.id} value={m.id}>{displaySampleName(m.name)}</option>)]}</select>
+        <small>{c.reassignHint}</small></label>}
+      <label className="v3-ops-field"><span>{c.progressLabel}</span>
+        <select name="target" defaultValue={panel.value ?? undefined}>{panel.options.map(value =>
+          <option key={value} value={value}>{progressLabel(value, locale)}</option>)}</select></label>
+      <p className="v3-ops-fail" role="alert">{params.failed ? c.saveFailed : null}</p>
+      <div className="v3-ops-drawer-foot"><button type="submit" className="btn pri">{c.saveProgress}</button></div>
+    </form>}
+  </OpsDrawer>;
+}

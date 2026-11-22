@@ -11,16 +11,27 @@ import { isUuid } from "@/server/repair-rules";
 import { listLeases, listTicketFilters, listTicketProperties, listTickets } from "@/server/queries";
 import { displaySampleName } from "@/server/sandbox-data";
 import { getSession } from "@/server/session";
+import { Suspense } from "react";
+import { dailyOpsPanelEnabledForOrg } from "@/server/b057-daily-ops-flags";
+import { RepairsV3Page } from "@/components/v3/m/tickets/ops-page";
+import { RepairsLoading } from "@/components/v3/m/tickets/ops";
 
 export const dynamic = "force-dynamic";
 
 export default async function TicketsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string; property?: string; unit?: string; room?: string }>;
+  searchParams: Promise<{ error?: string; property?: string; unit?: string; room?: string; filter?: string; panel?: string; ticket?: string; failed?: string }>;
 }) {
   await requireCurrentConsent(undefined, "page");
   const session = await getSession();
+  // B-057 S2: brand_v3 + daily_ops_panel (fail closed). OFF renders today's page unchanged.
+  if (await dailyOpsPanelEnabledForOrg(session.orgId)) {
+    const raw = await searchParams;
+    const params = { filter: raw.filter, panel: raw.panel, ticket: raw.ticket, failed: raw.failed };
+    // eslint-disable-next-line @next/next/no-css-tags
+    return <><link rel="stylesheet" href="/brand/v3/ops-list.css" /><link rel="stylesheet" href="/brand/v3/ops-drawer.css" /><Suspense key={raw.filter ?? ""} fallback={<RepairsLoading locale={session.locale} />}><RepairsV3Page session={session} params={params} /></Suspense></>;
+  }
   const t = makeT(session.locale);
   const params = await searchParams;
   const propertyId = params.property && isUuid(params.property) ? params.property : "";
