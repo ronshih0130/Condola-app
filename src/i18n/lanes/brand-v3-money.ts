@@ -14,6 +14,9 @@ const zh = {
   pending: "{count} 筆等你核對", confirm: "確認已繳款", confirmed: "已確認繳款",
   // P52 approved by Ron 2026-11-15 20:44 PT (PENDING-RON PR-023); #181 already-confirmed copy removed by revert.
   tenantReport: "租客回報", bank: "銀行明細", waiting: "等租客繳款", dueDate: "{date} 到期",
+  // B-117: TEN-53-AC9b (R10-PAY-WD-ROW; Ron 2026-11-21 ~17:32 PT 「Approve」) and Round 10 batch 2 Q35 (R10-PAY-EDITED;
+  // Ron 2026-11-21 ~18:45 PT 「all choose A」).
+  withdrawnLine: "租客撤回了回報・{date} {time}", editedLine: "租客修改了回報・{date} {time}",
 };
 // English translation; partial / partialAmounts were approved with them (PR-018, 2026-11-15 11:42 PT).
 const en: typeof zh = {
@@ -25,6 +28,7 @@ const en: typeof zh = {
   pending: "{count} awaiting your confirmation", confirm: "Confirm payment", confirmed: "Payment confirmed",
   // P52 approved by Ron 2026-11-15 20:44 PT (PENDING-RON PR-023); #181 already-confirmed copy removed by revert.
   tenantReport: "Tenant report", bank: "Bank statement", waiting: "Waiting for tenant payment", dueDate: "Due {date}",
+  withdrawnLine: "Tenant withdrew the report · {date} {time}", editedLine: "Tenant edited the report · {date} {time}",
 };
 export const moneyPageCopy = (locale: Locale) => ({
   ...(locale === "en" ? en : zh),

@@ -949,6 +949,8 @@
  "i_occupied": "That room already has a lease for those dates.",
  "i_room_lease_exists": "This room already has a lease for {start}–{end}.",
  "i_pay_state": "This payment can't be changed.",
+ "i_pay_changed_by_tenant": "The tenant just changed this report. Refresh the page and look again.",
+ "i_report_confirmed": "{company} just confirmed this one, so it can no longer be changed.",
  "i_match_state": "This suggestion can't be approved.",
  "i_currency": "This owner's properties use more than one currency. Generate them separately.",
  "i_email": "That email doesn't look right.",

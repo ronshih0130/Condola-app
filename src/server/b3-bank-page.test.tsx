@@ -120,7 +120,24 @@ test("OFF page is byte-identical after the v3 fork; existing read order and deci
   const fixForward = baseline("src/server/bank-matching.ts")
     .replace("    if (payment.status === \"submitted\") {\n", "    // B-010 CAP-M-35: with payment results ON, bank matching (confirming or\n    // linking an already-confirmed payment) is limited to management-collected\n    // payments; owner-collected ones use the explicit proxy confirmation flow.\n    if (resultEnabled) {\n      const collector = (await client.query<{collector:string}>(`SELECT collector FROM app.b010_payment_collector($1)`,[payment.id])).rows[0];\n      if (!collector || collector.collector !== \"management\") throw fail();\n    }\n    if (payment.status === \"submitted\") {\n")
     .replace("      await allocateAndLedger(client,payment,session.userId,invoices);\n      const source=resultEnabled", "      await allocateAndLedger(client,payment,session.userId,invoices);\n      if (resultEnabled) await client.query(`SELECT app.b010_record_confirmation($1,false,'bank_match')`,[payment.id]);\n      const source=resultEnabled");
-  assert.equal(source("src/server/bank-matching.ts"), fixForward);
+  // Spec-Change (B-117, TEN-53-AC8 race line / Round 10 batch 2 Q39; design note r3 §3.4, Codex r2 S4): decideBankMatch also
+  // runs inside the bounded 55P03 retry, and operation() keeps the SQLSTATE on its unchanged public fail() (non-enumerable).
+  const b117 = fixForward
+    .replace('import { allocateAndLedger, lockAllocationInvoices } from "./domain";', 'import { allocateAndLedger, lockAllocationInvoices, retryPaymentRowBusy } from "./domain";')
+    .replace('    } catch { await client.query("ROLLBACK"); throw fail(); }\n', [
+      "    } catch (error) {",
+      '      await client.query("ROLLBACK");',
+      "      // B-117 (design note r3 §3.4): the public failure stays fail(); the SQLSTATE rides along, non-enumerable and never",
+      "      // serialized, so retryPaymentRowBusy can tell a held payment row (55P03) from any other failure after the rollback.",
+      "      const failure = fail();",
+      "      const code = (error as { code?: unknown } | null)?.code;",
+      '      if (typeof code === "string") Object.defineProperty(failure, "dbCode", { value: code, enumerable: false });',
+      "      throw failure;",
+      "    }", ""].join("\n"))
+    .replace("  return operation(session,true,async (client) => {\n    if (requestId) {", "  return retryPaymentRowBusy(() => operation(session,true,async (client) => {\n    if (requestId) {")
+    .replace(/    return true;\n  \}\);\n\}\n$/, "    return true;\n  }));\n}\n");
+  assert.notEqual(b117, fixForward);
+  assert.equal(source("src/server/bank-matching.ts"), b117);
   // The JSON route changes in exactly one way: it forwards a client requestId to decideBankMatch (B009 idempotency, Codex r1).
   assert.equal(source("src/app/api/bank/matching/route.ts"), baseline("src/app/api/bank/matching/route.ts").replace(
     'suggestionId:typeof body.suggestionId === "string" ? body.suggestionId : undefined});',

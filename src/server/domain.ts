@@ -2065,6 +2065,34 @@ export async function recordPayment(
   return { paymentId:result.paymentId, status: "confirmed" as const };
 }
 
+/** B-117 (TEN-53-AC8): statuses a tenant change leaves behind; staff writers refuse them with the approved race line. */
+export const TENANT_CHANGED_STATUSES: readonly string[] = ["withdrawn", "replaced"];
+const tenantChanged = (status: string | null | undefined) => typeof status === "string" && TENANT_CHANGED_STATUSES.includes(status);
+
+/** SQLSTATE kept on a mapped error's cause (mapDbError) or on a raw/b009 error (dbCode). */
+export function dbCodeOf(error: unknown): string | undefined {
+  const e = error as { code?: unknown; dbCode?: unknown; cause?: { code?: unknown } } | null;
+  const code = e?.cause?.code ?? e?.dbCode ?? e?.code;
+  return typeof code === "string" ? code : undefined;
+}
+
+/**
+ * B-117 design note r3 §3.4: with notification_center_v2 ON, beginPaymentCenter locks the payment FOR UPDATE NOWAIT, so a
+ * staff write meeting a tenant edit/withdraw in flight fails with 55P03 before its status check. Re-run the WHOLE
+ * transaction (each attempt rolled back; nothing outbound inside it) at most 3 times so the outcome is known and the
+ * approved message can be returned. Lock order is unchanged. Still busy after the budget: the original error.
+ */
+export async function retryPaymentRowBusy<T>(fn: () => Promise<T>, waits: readonly number[] = [50, 150]): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fn();
+    } catch (error) {
+      if (dbCodeOf(error) !== "55P03" || attempt >= waits.length) throw error;
+      await new Promise((resolve) => setTimeout(resolve, waits[attempt]));
+    }
+  }
+}
+
 export async function confirmPayment(session: Session, paymentId: string, options: {proxyOwnerConfirmed?: boolean; source?: string} = {}) {
   session = await guardEffectiveSession(session, "pay.record");
   if (session.kind === "staff") {
@@ -2089,6 +2117,7 @@ export async function confirmPayment(session: Session, paymentId: string, option
     if (!payment || payment.lease_id !== initial.lease_id) throw new FlowError("errors.notFound");
     if (enabled && !await lockContext(c,session,payment.lease_id)) throw new FlowError("errors.generic");
     if (payment.status === "confirmed") return {leaseId:payment.lease_id,enabled};
+    if (tenantChanged(payment.status)) throw new FlowError("errors.paymentChangedByTenant");
     if (payment.status !== "submitted") throw new FlowError("errors.paymentState");
     const invoices=await lockAllocationInvoices(c,session.orgId,payment.lease_id);
     if (enabled && !await lockContext(c,session,payment.lease_id)) throw new FlowError("errors.generic");
@@ -2129,7 +2158,7 @@ export async function confirmPayment(session: Session, paymentId: string, option
     return {leaseId:payment.lease_id,enabled};
   }
 
-  const result = await tx(session.userId, async (client) => {
+  const result = await retryPaymentRowBusy(() => tx(session.userId, async (client) => {
     if (session.kind === "owner") {
       const auth=await authorizeOwnerPaymentConfirm(client,session,paymentId);
       if (auth.state === "off" || auth.state === "forbidden") throw new FlowError("errors.forbidden");
@@ -2142,7 +2171,7 @@ export async function confirmPayment(session: Session, paymentId: string, option
       await assertCustomAuthorityOn(client, session, "pay.record");
       return body(client,undefined,lockPaymentResultContext);
     });
-  }, requireOrgScope(session));
+  }, requireOrgScope(session)));
   if (!result.enabled) await svc(session.userId, async (client) => withEffectiveAuthority(client, session, "pay.record", async () => queueDemoNotice(client,result.leaseId,"payment_confirmed")));
   return {paymentId,status:"confirmed" as const};
 }
@@ -2151,7 +2180,7 @@ export async function rejectPayment(session: Session, paymentId: string, reason:
   session = await guardEffectiveSession(session, "pay.record");
   assertStaff(session, ["admin", "manager", "accountant"], "pay.record");
   if (!reason.trim()) throw new FlowError("errors.required");
-  await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "pay.record", async () => {
+  await retryPaymentRowBusy(() => tx(session.userId, async (client) => withEffectiveAuthority(client, session, "pay.record", async () => {
     await assertCustomAuthorityOn(client, session, "pay.record");
     const initial=await maybe<{lease_id:string}>(client,`SELECT lease_id::text FROM payments WHERE id=$1 AND org_id=$2`,[paymentId,session.orgId]);
     if (!initial) throw new FlowError("errors.paymentState");
@@ -2162,11 +2191,15 @@ export async function rejectPayment(session: Session, paymentId: string, reason:
       if (!locked || locked.lease_id !== initial.lease_id || !await lockPaymentResultContext(client,session,initial.lease_id)) throw new FlowError("errors.paymentState");
     }
     const updated=await client.query(`UPDATE payments SET status='rejected',rejected_reason=$2 WHERE id=$1 AND org_id=$3 AND status='submitted'`,[paymentId,reason.trim(),session.orgId]);
-    if (updated.rowCount !== 1) throw new FlowError("errors.paymentState");
+    if (updated.rowCount !== 1) {
+      // B-117: the row lock was waited on above; a tenant change that committed first leaves a terminal status.
+      const now=await maybe<{status:string}>(client,`SELECT status::text FROM payments WHERE id=$1 AND org_id=$2`,[paymentId,session.orgId]);
+      throw new FlowError(tenantChanged(now?.status) ? "errors.paymentChangedByTenant" : "errors.paymentState");
+    }
     const source=enabled ? await emitPaymentResult(client,paymentId,"payment_rejected") : null;
     await finalizePaymentCenter(client,center,source);
     await producePaymentResultEvent(client,session,paymentId);
-  }), requireOrgScope(session));
+  }), requireOrgScope(session)));
 }
 
 // Property and owner spreadsheets are parsed in the browser and committed by
@@ -2334,7 +2367,7 @@ async function suggestMatches(
 export async function approveMatch(session: Session, suggestionId: string) {
   session = await guardEffectiveSession(session, "bank.reconcile");
   assertPerm(session, "bank.reconcile");
-  const leaseId = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "bank.reconcile", async () => {
+  const leaseId = await retryPaymentRowBusy(() => tx(session.userId, async (client) => withEffectiveAuthority(client, session, "bank.reconcile", async () => {
     await assertCustomAuthorityOn(client, session, "bank.reconcile");
     const suggestion = await maybe<{
       id: string;
@@ -2365,6 +2398,7 @@ export async function approveMatch(session: Session, suggestionId: string) {
     const lockedPayment = await maybe<{ status: string; bank_transaction_id: string | null; lease_id: string; amount_minor: string }>(client,
       `SELECT status::text,bank_transaction_id::text,lease_id::text,amount_minor::text FROM payments WHERE id=$1 AND org_id=$2 FOR UPDATE`,
       [suggestion.payment_id, session.orgId]);
+    if (lockedPayment && lockedPayment.lease_id === initialPayment.lease_id && tenantChanged(lockedPayment.status)) throw new FlowError("errors.paymentChangedByTenant");
     if (!lockedPayment || lockedPayment.lease_id !== initialPayment.lease_id || lockedPayment.bank_transaction_id || !["submitted", "confirmed"].includes(lockedPayment.status)) throw new FlowError("errors.matchState");
     let invoices: LockedInvoice[] = [];
     if (lockedPayment.status === "submitted") {
@@ -2401,7 +2435,7 @@ export async function approveMatch(session: Session, suggestionId: string) {
     }>(
       client,
       `SELECT id, org_id::text, property_id::text, lease_id::text, currency, amount_minor::text, payer_contact_id::text, status::text
-         FROM payments WHERE id = $1`,
+         FROM payments WHERE id = $1 FOR UPDATE`,
       [suggestion.payment_id],
     );
     if (payment.status === "submitted") {
@@ -2420,7 +2454,7 @@ export async function approveMatch(session: Session, suggestionId: string) {
       throw new FlowError("errors.paymentState");
     }
     return payment.lease_id;
-  }), requireOrgScope(session));
+  }), requireOrgScope(session)));
   return { leaseId };
 }
 

@@ -167,7 +167,8 @@ const PAY_BASE = "9e296fd97e2cd52a98ce94c9c10ff0cd56312562"; // origin/main afte
 const PAY_PAGE = "src/app/t/pay/page.tsx", LEASE_LIB = "src/lib/tenant-lease.ts";
 const show = (rev: string, path: string) => execFileSync("git", ["show", `${rev}:${path}`], { encoding: "utf8" });
 type PayCase = { leases: unknown[]; leaseId: string | null; history: unknown; money: unknown };
-const payV3Modules = ["@/components/v3/tenant/pay-route", "@/server/actions"];
+// B-117: the 修改／撤回 actions are passed to the v3 body only (recorded like the report action).
+const payV3Modules = ["@/components/v3/tenant/pay-route", "@/server/actions", "@/server/b117-report-actions"];
 
 async function runPayPage(pageSource: string, libSource: string, c: PayCase, params: Record<string, unknown>) {
   const log: unknown[][] = [];

@@ -66,7 +66,7 @@ WITH open_leases AS (
   SELECT latest.id
     FROM open_leases ol
    CROSS JOIN LATERAL (
-     SELECT p.id
+     SELECT p.id, p.submitted_at
        FROM payments p
       WHERE p.org_id = $1 AND p.lease_id = ol.lease_id AND p.source = 'tenant_portal' AND p.status = 'rejected'
       ORDER BY p.submitted_at DESC, p.id DESC
@@ -75,6 +75,11 @@ WITH open_leases AS (
    WHERE NOT EXISTS (
      SELECT 1 FROM payments s
       WHERE s.org_id = $1 AND s.lease_id = ol.lease_id AND s.source = 'tenant_portal' AND s.status = 'submitted')
+     -- B-117 (design note §5.3, Q7): a withdrawn report sent after that refusal ends the re-report turn.
+     AND NOT EXISTS (
+     SELECT 1 FROM payments w
+      WHERE w.org_id = $1 AND w.lease_id = ol.lease_id AND w.source = 'tenant_portal' AND w.status = 'withdrawn'
+        AND (w.submitted_at, w.id) > (latest.submitted_at, latest.id))
 ), matters AS (
   SELECT p.id, 'P1'::text AS rule, 'manager'::text AS holder, 'confirm_payment'::text AS step,
          p.submitted_at AS since, true AS since_exact

@@ -16,11 +16,12 @@ import { tenantPaymentHistoryCopy } from "@/i18n/tenant-payment-history";
 import { tenantPaymentHistory } from "@/server/tenant-payment-history";
 import { getSession } from "@/server/session";
 import { actionRecordPayment } from "@/server/actions";
+import { actionEditTenantReport, actionWithdrawTenantReport } from "@/server/b117-report-actions";
 import { TenantPayV3Route } from "@/components/v3/tenant/pay-route";
 
 export const dynamic = "force-dynamic";
 
-export default async function TenantPayPage({ searchParams }: { searchParams: Promise<{ error?: string; done?: string; cursor?: string | string[]; reportId?: string | string[]; report?: string | string[] }> }) {
+export default async function TenantPayPage({ searchParams }: { searchParams: Promise<{ error?: string; done?: string; cursor?: string | string[]; reportId?: string | string[]; report?: string | string[]; edit?: string | string[]; withdraw?: string | string[] }> }) {
   await requireCurrentConsent(undefined, "page");
   // B-090 (OQ-107, REVIEW-CHECKLIST 13): the flag is read right after consent and session, before any data read.
   const current = await getSession();
@@ -117,7 +118,9 @@ export default async function TenantPayPage({ searchParams }: { searchParams: Pr
   if (v3) {
     return <TenantPayV3Route session={session} leaseId={lease.lease_id} company={lease.firm_name} brand={t("i_brand")} action={actionRecordPayment}
       place={displaySampleName([lease.property_name, lease.unit_label, lease.room_label].filter(Boolean).join(' '))}
-      report={params.report === "1"} errorKey={typeof params.error === "string" && params.error ? params.error : undefined} legacy={legacyPay} />;
+      report={params.report === "1"} errorKey={typeof params.error === "string" && params.error ? params.error : undefined} legacy={legacyPay}
+      edit={typeof params.edit === "string" ? params.edit : undefined} withdraw={typeof params.withdraw === "string" ? params.withdraw : undefined}
+      change={{ edit: actionEditTenantReport, withdraw: actionWithdrawTenantReport }} />;
   }
   return legacyPay();
 }

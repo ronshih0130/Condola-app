@@ -3,7 +3,8 @@ import { tenantPayee } from "./payee";
 import { tenantPayeeDisplay, type PayeeAccount } from "./payee-rules";
 import { tenantPaymentHistory } from "./tenant-payment-history";
 import { tenantPayRead } from "./b090-tenant-pay-reader";
-import { payHistoryLines, tenantPayState, type PayHistoryLine, type TenantPayState } from "./b090-tenant-pay-rules";
+import { tenantReportEditEnabledForOrg } from "./b117-report-change";
+import { payHistoryLines, tenantPayState, type OwnPendingReport, type PayHistoryLine, type TenantPayState } from "./b090-tenant-pay-rules";
 import type { Session } from "./types";
 
 /**
@@ -27,9 +28,13 @@ export type TenantPayView =
   | {
     state: "ready"; currency: string; pay: TenantPayState; today: string; lastLast5: string | null;
     redo: { reason: string | null } | null; account: TenantPayAccount | null; history: PayHistoryLine[]; olderMonths: boolean;
+    /** B-117 TEN-53-AC8: the caller's own waiting reports (修改／撤回, edit prefill). */
+    ownPending?: OwnPendingReport[];
+    /** B-117 gate (brand_v3 + tenant_report_edit, fail closed): OFF shows no 修改／撤回 and no edit or withdraw screen. */
+    editEnabled?: boolean;
   };
 
-type Deps = { read?: typeof tenantPayRead; history?: typeof tenantPaymentHistory; payee?: typeof tenantPayee };
+type Deps = { read?: typeof tenantPayRead; history?: typeof tenantPaymentHistory; payee?: typeof tenantPayee; editEnabled?: (orgId: string) => Promise<boolean> };
 
 function accountOf(account: PayeeAccount, number: string): TenantPayAccount {
   const text = (v: unknown) => typeof v === "string" && v.trim() ? v.trim() : null;
@@ -43,6 +48,7 @@ function accountOf(account: PayeeAccount, number: string): TenantPayAccount {
 
 export async function tenantPayView(session: Session, leaseId: string, deps: Deps = {}): Promise<TenantPayView> {
   const read = deps.read ?? tenantPayRead, readHistory = deps.history ?? tenantPaymentHistory, readPayee = deps.payee ?? tenantPayee;
+  const readEditEnabled = deps.editEnabled ?? ((orgId: string) => tenantReportEditEnabledForOrg(orgId));
   try {
     const facts = await read(session, leaseId);
     if (facts.state === "off") return { state: "off" };
@@ -63,11 +69,13 @@ export async function tenantPayView(session: Session, leaseId: string, deps: Dep
     }
     // TEN-53-AC5 (TEN-51): the lease's latest refused report is the caller's own and nothing is waiting.
     const newestRejected = history.reports.find(r => r.status === "rejected");
-    const redo = history.turn.reReport && pay.canReport ? { reason: newestRejected?.rejectionReason ?? null } : null;
+    // B-117: a withdrawn report sent after that refusal ends the redo turn (plain 「回報已繳」 returns, TEN-53-AC8).
+    const redo = history.turn.reReport && pay.canReport && !facts.pay.withdrawnAfterRejected ? { reason: newestRejected?.rejectionReason ?? null } : null;
     return {
       state: "ready", currency: facts.bill.currency, pay, today: facts.pay.today, lastLast5: facts.pay.lastLast5, redo, account,
       // TEN-52-AC3: complete month totals from the v3 reader's SQL aggregate, never from the paged report list.
-      history: payHistoryLines(facts.pay.months), olderMonths: facts.pay.olderMonths,
+      history: payHistoryLines(facts.pay.months, facts.pay.billMonths), olderMonths: facts.pay.olderMonths, ownPending: facts.pay.ownPending ?? [],
+      editEnabled: await readEditEnabled(session.orgId),
     };
   } catch (error) {
     logServerError("b090_tenant_pay", error);

@@ -36,6 +36,8 @@ function compile(text: string, mocks: Record<string, unknown>) {
 }
 const model = compile(source("src/server/money-page.ts"), {
   "./b3-money-month": {}, "./errors": { FlowError, logServerError: () => {} }, "./perms": perms,
+  // B-117: the change-line reader is only the default dependency; these tests pass their own readers.
+  "./b117-money-lines": { moneyMonthChangeLines: async () => assert.fail("tests pass explicit readers") },
 }) as typeof Model;
 const session: Session = { kind: "staff", role: "admin", orgId: "org", liveOrgId: "org", userId: "user", sessionId: "session", name: "王怡君", email: "fixture@example.invalid", locale: "zh-TW", environment: "live", calendar: "gregorian", leaseId: null };
 const confirm = async () => {};
@@ -399,4 +401,38 @@ test("輪到你 without report access falls back to 全部: no `reported` bill f
     assert.equal(data.tab, "all"); assert.equal(data.cursor, undefined); assert.equal(data.reports.state, "forbidden");
     assert.doesNotMatch(render(data), /money-tab-yours/);
   }
+});
+
+// ---------- B-117 (TEN-53-AC9b R10-PAY-WD-ROW; Round 10 batch 2 Q35 R10-PAY-EDITED) ----------
+test("B-117 AC9b: a withdrawn report's row reads 「租客撤回了回報・{日期} {時間}」 in 來源, no action; a pending report on the row takes precedence", () => {
+  const changes = { withdrawn: { overdue: "2026-11-15T12:41:00.000000Z", reported: "2026-11-15T12:41:00.000000Z" }, edited: {} };
+  const html = render({ changes });
+  const row = html.slice(html.indexOf('id="bill-overdue"'), html.indexOf("</tr>", html.indexOf('id="bill-overdue"')));
+  assert.match(row, /<span data-testid="money-withdrawn">租客撤回了回報・2026年11月15日 20:41<\/span>/, "org calendar (Asia/Taipei), 24-hour time");
+  assert.doesNotMatch(row, /confirm-payment/, "no action on that line");
+  const reported = html.slice(html.indexOf('id="bill-reported"'), html.indexOf("</tr>", html.indexOf('id="bill-reported"')));
+  assert.doesNotMatch(reported, /租客撤回了回報/, "a row still holding a pending report shows that report instead");
+  assert.doesNotMatch(render(), /租客撤回了回報|money-withdrawn/, "no change lines: unchanged page");
+});
+
+test("B-117 Q35: an edited pending report reads 「租客修改了回報・{日期} {時間}」 in place of 「租客回報 {日期}」 (bill row, report details and 其他回報)", () => {
+  const changes = { withdrawn: {}, edited: { r1: "2026-11-12T01:05:00.000000Z", other: "2026-11-12T01:05:00.000000Z" } };
+  const html = render({ tab: "yours", changes });
+  assert.equal((html.match(/租客修改了回報・2026年11月12日 09:05/g) ?? []).length, 4, "r1 on its row and in its details; 其他回報 likewise");
+  const r2 = html.slice(html.indexOf('data-report-id="r2"'), html.indexOf("</div>", html.indexOf('data-report-id="r2"')));
+  assert.match(r2, /租客回報 2026年11月12日/, "a report that replaced nothing keeps 「租客回報 {日期}」");
+  assert.doesNotMatch(r2, /租客修改了回報/);
+  assert.match(render({ tab: "yours", changes: { withdrawn: {}, edited: { r1: "2026-11-12T01:05:00Z" } }, reports: { ...reports, attached: [{ ...report("r1"), bankTransactionId: "b" }] } }), /租客修改了回報・2026年11月12日 09:05・銀行明細/);
+});
+
+test("B-117: readMoneyPage passes the shown report ids to the change-line reader; a failed read only drops the lines", async () => {
+  const seen: unknown[] = [];
+  const data = await model.readMoneyPage(session, { month: "2026-11", tab: "yours" }, { ...deps,
+    changes: async (_s, input) => { seen.push(input); return { withdrawn: { overdue: "2026-11-15T12:41:00Z" }, edited: {} }; } });
+  assert.deepEqual(seen, [{ month: "2026-11", reportIds: ["r2", "r1", "other"] }]);
+  assert.deepEqual(data.changes, { withdrawn: { overdue: "2026-11-15T12:41:00Z" }, edited: {} });
+  const failed = await model.readMoneyPage(session, { month: "2026-11" }, { ...deps, changes: async () => { throw new Error("down"); } });
+  assert.deepEqual(failed.changes, { withdrawn: {}, edited: {} });
+  assert.equal(failed.bills.state, "ready");
+  assert.equal("changes" in await model.readMoneyPage(session, { month: "2026-11" }, deps), false, "no reader: no key");
 });

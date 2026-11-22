@@ -378,7 +378,9 @@ const tenantCases = [
   { path: "src/app/t/page.tsx", kind: "page", at: ["/t"] },
   { path: "src/app/t/layout.tsx", kind: "layout", at: ["/t", "/t/pay", "/t/id"] },
   // B-090 slice 2 (RT-PAY / RT-REPORT): 繳款, its 回報已繳 form (?report=1) and a bounced send (?report=1&error=…).
-  { path: "src/app/t/pay/page.tsx", kind: "page", at: ["/t/pay", "/t/pay?report=1", "/t/pay?report=1&error=errors.generic", "/t/pay?done=1"] },
+  { path: "src/app/t/pay/page.tsx", kind: "page", at: ["/t/pay", "/t/pay?report=1", "/t/pay?report=1&error=errors.generic", "/t/pay?done=1",
+    // B-117 (TEN-53-AC8): the 修改 form and the 撤回 sheet, plus a bounced change; OFF ignores them.
+    `/t/pay?edit=${UNIT}`, `/t/pay?withdraw=${UNIT}`, `/t/pay?edit=${UNIT}&error=errors.reportConfirmed`] },
   // B-090 slice 3 (RT-REPAIR / RT-LEASE, read parts): 報修 list, one repair's progress (and its cancel step), 我的租約.
   { path: "src/app/t/repair/page.tsx", kind: "page", at: ["/t/repair", `/t/repair?id=${TICKET}`, `/t/repair?id=${TICKET}&cancel=1`, "/t/repair?done=1"] },
   { path: "src/app/t/lease/page.tsx", kind: "page", at: ["/t/lease"] },
@@ -386,7 +388,9 @@ const tenantCases = [
 const tenantV3Modules = ["@/components/v3/tenant/home-route", "@/components/v3/tenant/shell", "@/server/b090-tenant-shell",
   "@/server/b090-tenant-home", "@/server/b090-tenant-home-reader",
   "@/components/v3/tenant/pay-route", "@/server/b090-tenant-pay", "@/server/b090-tenant-pay-reader",
-  "@/components/v3/tenant/repair-route", "@/components/v3/tenant/lease-route", "@/server/b090-tenant-lease-repair"];
+  "@/components/v3/tenant/repair-route", "@/components/v3/tenant/lease-route", "@/server/b090-tenant-lease-repair",
+  // B-117: the 修改／撤回 actions are passed to the v3 body only; touching the module at all counts as a v3 read.
+  "@/server/b117-report-actions"];
 // /t/pay reads its lease through this helper; each side runs its own revision of it, so the helper's reads are counted.
 const TENANT_LEASE_LIB = "src/lib/tenant-lease.ts";
 
@@ -486,6 +490,43 @@ test("brand_v3 tenant 首頁, 繳款 and layout (B-090): OFF and a throwing look
     else assert.equal(head.calls[flag - 1], "consent", `${label}: no data read between consent and the flag`);
     assert.deepEqual(head.lookups, [ORG], label);
   }
+});
+
+// B-117 (CEO 2026-11-21 16:55 PST, Q6; PR-008): the tenant 修改／撤回 server actions are gated by brand_v3 AND the item flag
+// tenant_report_edit. Registry: every exported action of src/server/b117-report-actions.ts. OFF, item flag OFF and a
+// throwing lookup: 404 (notFound) after consent and session only, no form field read, no change call, no write, no audit.
+const B117_ACTIONS = ["actionEditTenantReport", "actionWithdrawTenantReport"] as const;
+async function runB117Action(name: (typeof B117_ACTIONS)[number], gate: "v3_off" | "item_off" | "throws") {
+  const calls: string[] = [];
+  const { tenantReportEditEnabledForOrg } = await import("./b117-report-change");
+  const actions = compile(read("src/server/b117-report-actions.ts"), {
+    "next/navigation": { redirect: (to: string) => { calls.push(`redirect:${to}`); throw new Error("NEXT_REDIRECT"); }, notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); } },
+    "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
+    "@/server/session": { getSession: async () => { calls.push("session"); return { orgId: ORG, kind: "tenant", role: null }; } },
+    "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => { calls.push("guard"); return s; } },
+    "@/server/errors": { FlowError: class extends Error { constructor(public key: string) { super(key); } } },
+    "@/server/b117-report-change": {
+      changeTenantReport: async () => { calls.push("write"); return { state: "changed" }; },
+      tenantReportEditEnabledForOrg: (orgId: string) => tenantReportEditEnabledForOrg(orgId,
+        async () => { calls.push("flag:item"); if (gate === "throws") throw new Error("lookup failed"); return false; },
+        async () => { calls.push("flag:v3"); return gate !== "v3_off"; }),
+    },
+  }) as Record<string, (form: FormData) => Promise<void>>;
+  const form = new Proxy(new FormData(), { get(target, key) { if (key === "get" || key === "getAll" || key === "has") calls.push(`form:${String(key)}`); const v = Reflect.get(target, key); return typeof v === "function" ? v.bind(target) : v; } });
+  await assert.rejects(actions[name](form), /NEXT_NOT_FOUND/);
+  return calls;
+}
+
+test("B-117 tenant 修改／撤回 actions: brand_v3 OFF, tenant_report_edit OFF and a throwing lookup are a 404 with no form read, write or audit", async () => {
+  const exported = [...read("src/server/b117-report-actions.ts").matchAll(/^export async function (\w+)/gm)].map(m => m[1]).sort();
+  assert.deepEqual(exported, [...B117_ACTIONS].sort(), "every b117 action is in the flag-OFF registry");
+  for (const name of B117_ACTIONS) for (const gate of ["v3_off", "item_off", "throws"] as const) {
+    const calls = await runB117Action(name, gate);
+    assert.deepEqual(calls.slice(0, 3), ["consent", "session", "guard"], `${name} ${gate}`);
+    assert.equal(calls.at(-1), "notFound", `${name} ${gate}: ${calls.join(",")}`);
+    assert.ok(!calls.some(c => c.startsWith("form:") || c === "write" || c === "audit" || c.startsWith("redirect:")), `${name} ${gate}: ${calls.join(",")}`);
+  }
+  assert.match(read("ops/flags.yaml"), /^  tenant_report_edit:$/m, "tenant_report_edit is a registry key");
 });
 
 const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(e => {
