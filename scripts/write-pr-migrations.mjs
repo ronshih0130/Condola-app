@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261121190000_b077_today_snooze.sql": {
+    addOnly: false,
+    reason: "B-077 (BR3-DEP) + MGT-142-AC1…AC9 今天「稍後再說」 (design note r3.1, Codex r4 PASS). Not add-only by the table rule (two new tables with NOT NULL columns and CHECK/FK constraints), though old code never touches them: app.b077_today_snoozes (per viewer, key allowlist that can never hold payment:/reply/overdue:) and the append-only app.b077_owner_link_events, both RLS on with no application grants. Adds ONE AFTER row trigger on the existing public.property_owners (insert, delete, and updates of org_id/property_id/owner_contact_id/effective dates) whose SECURITY DEFINER function only INSERTs an event row (no UPDATE, no unique key besides a fresh identity id, no FK), so it changes no property_owners row and adds no lock another writer can wait on. Internal helpers app.b077_actor and app.b077_source_token are granted to no one; three VOLATILE service-only SECURITY DEFINER gateways app.b077_snooze_list/_save/_clear (search_path=pg_catalog,pg_temp; EXECUTE to service_role only; env/live tuple, app.b013_actor, public.b017_resolve native admin/manager/accountant with dash.view, not paused). No existing function, policy, grant, flag or data change; nothing outbound.",
+  },
   "supabase/migrations/20261118120000_b123_plan_tier_standard.sql": {
     addOnly: true,
     reason: "B-123 / C-plan-2 (Ron 2026-11-18 20:37 PST). Appends 'standard' to public.plan_tier. No table, column default, existing row, policy, grant, function or flag change. No outbound. ADR-112 (new-table default privileges) is not applicable because no table is created.",

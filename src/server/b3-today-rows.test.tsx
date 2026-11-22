@@ -46,6 +46,8 @@ const today = compile(source("src/components/v3/m/today/today.tsx"), {
   "../../../../server/sandbox-data": { displaySampleName: (name: string) => name }, "../../../onboarding-progress": onboarding,
   "../../../empty-state": emptyState, "../../role-avatar": avatar, "./clear-drawing": compile(source("src/components/v3/m/today/clear-drawing.tsx"), {}),
   "./signup-notice": compile(source("src/components/v3/m/today/signup-notice.tsx"), { "../../../../i18n": i18n }),
+  // B-077: the snooze controls render only with turns.snoozes, which these fixtures never set.
+  "./snooze": { SnoozeControl: () => null, SnoozedList: () => null, SnoozeProvider: ({ children }: { children: React.ReactNode }) => children },
 });
 const TodayPage = today.TodayPage as typeof import("../components/v3/m/today/today").TodayPage;
 const render = (turns: TodayTurns, extra: Partial<Parameters<typeof TodayPage>[0]> = {}) =>
@@ -225,6 +227,8 @@ function readers() {
     "./b3-today-kinds": { todayBankTurn: async () => assert.fail("default bank reader"), todayMonthCloseTurn: async () => assert.fail("default month reader"), todayReplyTurn: async () => assert.fail("default reply reader") },
     "./b3-payment-turns": {}, "./b3-rental-turns": {}, "./b3-overdue-turns": {}, "./b017-custom-role-governance": {}, "./db": {},
     "./errors": { FlowError, logServerError: () => undefined }, "./org-guard": {}, "./perms": perms, "./queries": {},
+    // B-077: only the default deps read snoozes; every caller here passes its own deps.
+    "./b077-today-snooze": { readTodaySnoozes: () => assert.fail("default snooze reader"), snoozeCandidates: () => [] },
   }) as typeof import("./today-v3");
 }
 const deps = (calls: string[]) => ({

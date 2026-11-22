@@ -50,6 +50,8 @@ const cases = [
   { path: "src/app/o/rules/page.tsx" },
   // B-064 (PLT-43-AC2): open = mark + landing; brand_v3 (and the session kind) before the body, any gateway call or write.
   { path: "src/app/api/notification-center/open/route.ts", input: { recipientId: UNIT } },
+  // B-077 / MGT-142 今天「稍後再說」: brand_v3 OFF or a failed lookup 404s before permission, body, re-read or write.
+  { path: "src/app/api/today-snooze/route.ts", input: { action: "save", key: "bank", choice: "tomorrow" } },
   // B-058 (MGT-117-AC10): brand_v3 first, then ai_import_grid (second table below).
   { path: "src/app/api/import/mapping/route.ts", input: { headerSignature: "0".repeat(64) } },
   // B-114 (TEN-58, code r2): the v3 tenant's session-bound upload discard.
@@ -302,6 +304,8 @@ test("brand_v3-only endpoints: OFF and a throwing lookup both return 404 before 
       "@/server/b064-notification-landing": { readOpenForm: record("body"), sessionLanding: record("read"), landingResponse: record("write") },
       "@/server/b3-money-month": { moneyMonthBillCursor: record("read") },
       "@/server/handover": { discardTenantHandoverUpload: save },
+      "@/server/b077-today-snooze": { saveTodaySnooze: save, clearTodaySnooze: save },
+      "@/server/today-v3": { readTodayTurns: record("read") },
       "@/server/b058-import-grid": { importGridEnabledForOrg: record("item-flag"), authorizeImportGrid: record("permission"), rememberedImportMapping: save,
         isHeaderSignature: () => true, GRID_LOOKUP_BODY_LIMIT: 1024 },
       "@/components/v3/owner/unit": {},
