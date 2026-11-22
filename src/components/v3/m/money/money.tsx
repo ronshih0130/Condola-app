@@ -103,8 +103,11 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
                 <span className="v3-money-sub" data-testid="money-partial-amounts">{text("partialAmounts", {
                   paid: moneyLabel(bill.confirmedMinor, bill.currency, locale), balance: moneyLabel(bill.remainingMinor, bill.currency, locale),
                 })}</span>}</td>
-              <td data-label={copy.source}>{items.length ? (items.map(edited).find(Boolean) ?? copy.tenantReport)
-                : (changes?.withdrawn[bill.leaseId] ? <span data-testid="money-withdrawn">{when("withdrawnLine", changes.withdrawn[bill.leaseId])}</span> : "—")}{items.some(item => item.bankTransactionId) ? `・${copy.bank}` : ""}</td>
+              {/* B-117 AC9b: the reader (app.b117_withdrawn_notices) alone decides suppression (a later report for this row, or 7
+                  days); an earlier report still pending on the row keeps its own line and the notice shows beside it. */}
+              <td data-label={copy.source}>{items.length ? (items.map(edited).find(Boolean) ?? copy.tenantReport) : changes?.withdrawn[bill.leaseId] ? null : "—"}
+                {items.some(item => item.bankTransactionId) ? `・${copy.bank}` : ""}
+                {changes?.withdrawn[bill.leaseId] ? <span className={items.length ? "v3-money-sub" : undefined} data-testid="money-withdrawn">{when("withdrawnLine", changes.withdrawn[bill.leaseId])}</span> : null}</td>
               <td data-label={copy.turn}>{items.map(reportDetails)}{reportReady && !items.length && (bill.status === "overdue" || bill.status === "due_today" || bill.status === "partial") &&
                 <span className="v3-money-turn"><RoleAvatar role="t" locale={locale} decorative /><span>{copy.waiting}</span></span>}</td>
             </tr>;

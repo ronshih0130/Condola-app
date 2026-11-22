@@ -404,14 +404,19 @@ test("輪到你 without report access falls back to 全部: no `reported` bill f
 });
 
 // ---------- B-117 (TEN-53-AC9b R10-PAY-WD-ROW; Round 10 batch 2 Q35 R10-PAY-EDITED) ----------
-test("B-117 AC9b: a withdrawn report's row reads 「租客撤回了回報・{日期} {時間}」 in 來源, no action; a pending report on the row takes precedence", () => {
+// Spec-Change: 07-brand/brand-3.0-1113/stories.md TEN-53-AC9b (suppressed only by a later report for that row, or after 7
+// days; Codex code r1 BLOCKING): an earlier report still pending on the row no longer hides the notice.
+test("B-117 AC9b: a withdrawn report's row reads 「租客撤回了回報・{日期} {時間}」 in 來源, no action; an earlier pending report on the row keeps its line and the notice shows beside it", () => {
   const changes = { withdrawn: { overdue: "2026-11-15T12:41:00.000000Z", reported: "2026-11-15T12:41:00.000000Z" }, edited: {} };
   const html = render({ changes });
   const row = html.slice(html.indexOf('id="bill-overdue"'), html.indexOf("</tr>", html.indexOf('id="bill-overdue"')));
   assert.match(row, /<span data-testid="money-withdrawn">租客撤回了回報・2026年11月15日 20:41<\/span>/, "org calendar (Asia/Taipei), 24-hour time");
   assert.doesNotMatch(row, /confirm-payment/, "no action on that line");
   const reported = html.slice(html.indexOf('id="bill-reported"'), html.indexOf("</tr>", html.indexOf('id="bill-reported"')));
-  assert.doesNotMatch(reported, /租客撤回了回報/, "a row still holding a pending report shows that report instead");
+  // Earlier-pending case: the row's reports (r1 Nov 10, r2 Nov 11) predate the Nov 15 withdrawal and nothing later exists.
+  assert.match(reported, /租客回報[^]*?<span class="v3-money-sub" data-testid="money-withdrawn">租客撤回了回報・2026年11月15日 20:41<\/span>/,
+    "the earlier pending report keeps its 來源 line and the withdrawal notice still shows (AC9b)");
+  assert.equal((reported.match(/data-testid="confirm-payment"/g) ?? []).length, 2, "actions only for the pending reports, none for the notice");
   assert.doesNotMatch(render(), /租客撤回了回報|money-withdrawn/, "no change lines: unchanged page");
 });
 
