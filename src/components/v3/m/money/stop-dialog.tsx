@@ -99,8 +99,17 @@ export function StopBillButton({ locale, leaseId, month, line, bills, submit = s
     setIneligible(outcome === "ineligible");
     setFailed(true);
   }
+  // Opening starts a new command after a definite outcome (Codex confirm SHOULD): a fresh selection (every bill the
+  // page now lists as collectible, all ticked) and fresh choices; the sender already starts a fresh key. An unresolved
+  // attempt keeps its selection, choices and key, so its retry is the same command.
+  function openDialog() {
+    if (!sender.current!.unresolved) {
+      setTicked(bills.map(b => b.id)); setKind(null); setReason(""); setFailed(false); setIneligible(false);
+    }
+    setOpen(true);
+  }
   return <>
-    <button ref={opener} type="button" className="btn txt" data-testid="money-stop" onClick={() => setOpen(true)}>{c.stop}</button>
+    <button ref={opener} type="button" className="btn txt" data-testid="money-stop" onClick={openDialog}>{c.stop}</button>
     {open ? <div className="v3-money-stop-layer">
       <div className="v3-money-stop-dim" aria-hidden="true" onClick={() => { if (!saving) setOpen(false); }} />
       <StopBillForm locale={locale} line={line} bills={bills} ticked={ticked} kind={kind} reason={reason} saving={saving} failed={failed} ineligible={ineligible}

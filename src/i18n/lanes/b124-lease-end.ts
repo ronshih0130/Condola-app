@@ -23,8 +23,8 @@ const zh = {
   cancel: "取消",
   saveFailed: "沒有存成功，請再試一次。",
   retry: "再試一次",
-  // PR-059 (a): dev-drafted, not yet approved wording (shown when the stored receipt is ineligible).
-  ineligible: "這筆帳單的狀態已經變了，請重新整理頁面再看一次。",
+  // Ron 2026-11-22 「A」 (hub #65 e862caf, grill-r11 Q17): the refusal line, shown for every ineligible answer.
+  ineligible: "這筆帳單剛剛有變動，請重新整理再看一次。",
   voided: "已作廢",
   writtenOff: "已轉呆帳",
   history: "看紀錄",
@@ -53,7 +53,7 @@ const en: typeof zh = {
   cancel: "Cancel",
   saveFailed: "Not saved. Please try again.",
   retry: "Try again",
-  ineligible: "This bill has changed. Refresh the page and check again.",
+  ineligible: "This bill just changed. Refresh and check again.",
   voided: "Voided",
   writtenOff: "Written off",
   history: "View log",

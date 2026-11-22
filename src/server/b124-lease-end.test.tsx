@@ -503,7 +503,7 @@ test("StopBillButton mounted: lost reply → receipt saved closes once; ineligib
     await page.click('[data-testid="money-stop-confirm"]');
     await page.waitForFunction(() => (window as unknown as W).lookups.length === 1);
     await page.evaluate(() => (window as unknown as W).lookups[0].resolve({ state: "ineligible", code: "pending" }));
-    await page.waitForFunction(() => document.querySelector('[data-testid="money-stop-failed"]')?.textContent === "這筆帳單的狀態已經變了，請重新整理頁面再看一次。");
+    await page.waitForFunction(() => document.querySelector('[data-testid="money-stop-failed"]')?.textContent === "這筆帳單剛剛有變動，請重新整理再看一次。");
     const s = await state();
     assert.equal(s.open, true, "B-124 S2: an ineligible receipt closed as success"); assert.equal(s.refreshed, 0); assert.equal(s.calls.length, 1);
   }
@@ -550,4 +550,75 @@ test("SQL (Codex code r1 BLOCKING 2): the ON report queries share the ON bill po
     assert.doesNotMatch(m[key], /\b(INSERT|UPDATE|DELETE)\b|\bFOR\s+(UPDATE|SHARE)\b/i);
   }
   for (const key of ["REPORTS_SUMMARY_SQL_FOR_TEST", "REPORTS_LIST_SQL_FOR_TEST"]) assert.doesNotMatch(m[key], /b124|'ended'/);
+});
+
+// Codex confirm SHOULD: after a definite outcome the next command starts fresh. Rows A + B; tick only B; save (success,
+// refresh); the page now lists only A; reopen and confirm → A is sent with a new key, B is never re-sent, and the
+// success is A's own. Skips (explicitly) when no browser exists.
+test("StopBillButton mounted: reopening after a single-bill success sends the remaining bill, never the stopped one", { timeout: 120000 }, async t => {
+  need();
+  const { build } = await import("esbuild");
+  const { chromium } = await import("@playwright/test");
+  const { existsSync } = await import("node:fs");
+  const system = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+  const executablePath = existsSync(chromium.executablePath()) ? undefined : existsSync(system) ? system : null;
+  if (executablePath === null) { t.skip("No local Chromium or Chrome for the mounted dialog test"); return; }
+  const bundle = await build({
+    stdin: { contents: `
+      import React from "react";
+      import { createRoot } from "react-dom/client";
+      import { StopBillButton } from "./src/components/v3/m/money/stop-dialog";
+      window.refreshed = 0; window.calls = []; window.lookups = [];
+      // A server double that stops exactly the ticked bills; a stopped bill answers already.
+      window.stopped = new Set();
+      window.submit = async input => { window.calls.push(input);
+        const fresh = input.invoiceIds.filter(id => !window.stopped.has(id));
+        if (!fresh.length) return { ok: true, status: "already", replayed: false };
+        fresh.forEach(id => window.stopped.add(id)); return { ok: true, status: "stopped", replayed: false }; };
+      window.receipt = async id => { window.lookups.push(id); return { state: "none" }; };
+      let root;
+      window.render = bills => { root = root || createRoot(document.getElementById("root")); root.render(
+        <StopBillButton locale="zh-TW" leaseId="${LEASE}" month="2026-11" line="和平東路一段 5 樓・陳怡君" bills={bills}
+          submit={input => window.submit(input)} receipt={id => window.receipt(id)} />); };
+    `, resolveDir: process.cwd(), loader: "tsx" },
+    bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' },
+    plugins: [{ name: "stubs", setup(b) {
+      b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "next-navigation", namespace: "stub" }));
+      b.onResolve({ filter: /b124-actions$/ }, () => ({ path: "actions", namespace: "stub" }));
+      b.onLoad({ filter: /^next-navigation$/, namespace: "stub" }, () => ({ contents: "export const useRouter = () => ({ refresh: () => { window.refreshed += 1; } });", loader: "js" }));
+      b.onLoad({ filter: /^actions$/, namespace: "stub" }, () => ({ contents: "export const stopLeaseEndBillAction = () => { throw new Error('real action used'); }; export const stopReceiptAction = stopLeaseEndBillAction;", loader: "js" }));
+    } }],
+  });
+  const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route("**/*", route => route.request().url() === "http://127.0.0.1/"
+    ? route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }) : route.abort());
+  await page.goto("http://127.0.0.1/");
+  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  const A = { id: INV1, label: "11 月租金・NT$3,000", paid: false }, B = { id: INV2, label: "11 月電費・NT$1,240", paid: false };
+  type W = { calls: { invoiceIds: string[]; requestId: string; kind: string }[]; stopped: Set<string>; refreshed: number; render: (bills: unknown[]) => void };
+  await page.evaluate(bills => (window as unknown as W).render(bills), [A, B]);
+  // First command: only B.
+  await page.click('[data-testid="money-stop"]');
+  await page.locator('[data-testid="money-stop-bill"]').nth(0).uncheck();
+  await page.click('[data-testid="money-stop-write-off"]');
+  await page.fill('[data-testid="money-stop-reason"]', "電費收不回來");
+  await page.click('[data-testid="money-stop-confirm"]');
+  await page.waitForFunction(() => !document.querySelector('[data-testid="money-stop-dialog"]'));
+  // The refreshed page lists only A.
+  await page.evaluate(bills => (window as unknown as W).render(bills), [A]);
+  await page.click('[data-testid="money-stop"]');
+  assert.equal(await page.textContent('[data-testid="money-stop-single"]'), "11 月租金・NT$3,000");
+  await page.click('[data-testid="money-stop-write-off"]');
+  await page.fill('[data-testid="money-stop-reason"]', "租金收不回來");
+  await page.click('[data-testid="money-stop-confirm"]');
+  await page.waitForFunction(() => !document.querySelector('[data-testid="money-stop-dialog"]'));
+  const s = await page.evaluate(() => { const w = window as unknown as W; return { calls: w.calls, stopped: [...w.stopped], refreshed: w.refreshed }; });
+  assert.equal(s.calls.length, 2);
+  assert.deepEqual(s.calls[0].invoiceIds, [INV2]);
+  assert.deepEqual(s.calls[1].invoiceIds, [INV1], "B-124 S2: reopening after a single-bill success re-sent the stopped bill");
+  assert.notEqual(s.calls[1].requestId, s.calls[0].requestId, "B-124 S2: the next command reused the finished key");
+  assert.deepEqual(s.stopped.sort(), [INV1, INV2].sort(), "B-124 S2: A was not stopped (false success)");
+  assert.equal(s.refreshed, 2);
 });
