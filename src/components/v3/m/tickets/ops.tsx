@@ -11,7 +11,9 @@ import { CopyLinkButton, DispatchHandlerSwitch, OpsDrawer } from "../ops-drawer"
 // B-057 S2 (MGT-116-AC1…AC8, MGT-112-AC1…AC8; Round 10 batch 4 Q58–Q60, Q62). Server-rendered list; the drawers are
 // URL state (?panel=…&ticket=…) so closing keeps the list place; every write is a form post to b057-actions.
 
-export type RepairsParams = { filter?: string; panel?: string; ticket?: string; failed?: string };
+export type RepairsParams = { filter?: string; panel?: string; ticket?: string; failed?: string; note?: string };
+/** 幫租客新增報修: the existing full-page create form (today's /m/tickets page and its #new-ticket form), never a drawer. */
+export const NEW_REPAIR_HREF = "/m/tickets?new=1#new-ticket";
 export type VendorChoice = { id: string; name: string };
 export type DispatchedLink = { vendor: string; link: string } | null;
 
@@ -68,7 +70,7 @@ export function RepairsView({ data, locale, params, panel }: {
   return <section className="v3-ops" data-testid="v3-repair-list">
     <h1 className="sr-only">{t("i_repair_page")}</h1>
     <header className="v3-ops-head"><p className="v3-ops-lead" data-testid="repair-lead">{fill(c.lead, { n: data.open })}</p>
-      {data.canCreate && data.rows.length > 0 && <Link className="btn txt" href={repairsHref({ ...base, panel: "new" })} scroll={false}>{t("es_TIX_action")}</Link>}
+      {data.canCreate && data.rows.length > 0 && <Link className="btn txt" href={NEW_REPAIR_HREF}>{t("es_TIX_action")}</Link>}
     </header>
     {data.notice && <p className="v3-ops-note" data-testid="repair-maint-notice">{c.notice}</p>}
     <div className="v3-ops-card">
@@ -77,7 +79,7 @@ export function RepairsView({ data, locale, params, panel }: {
           aria-current={data.filter === "cancelled" ? "page" : undefined} data-testid="repair-cancelled-chip">{c.cancelled}</Link></nav>}
       {!data.rows.length ? <div className="v3-ops-empty" data-testid="repair-empty">
         <EmptyIllustration name="wrench" /><h2>{t("es_TIX_title")}</h2><p>{t("es_TIX_reason")}</p>
-        {data.canCreate && data.filter !== "cancelled" && <Link className="btn pri" href={repairsHref({ panel: "new" })} scroll={false}>{t("es_TIX_action")}</Link>}
+        {data.canCreate && data.filter !== "cancelled" && <Link className="btn pri" href={NEW_REPAIR_HREF}>{t("es_TIX_action")}</Link>}
       </div> : <table className="v3-ops-table"><thead><tr>
         <th scope="col">{t("i_repair_page")}</th><th scope="col">{t("i_status")}</th><th scope="col"><span className="sr-only">{c.view}</span></th>
       </tr></thead><tbody>{data.rows.map(row => {
@@ -143,7 +145,11 @@ export function DispatchDrawer({ panel, locale, params, closeHref, vendors, acti
 }
 
 /** R10-DISPATCH-LINK after 「確認派工」 to a vendor. */
-export function DispatchedDrawer({ locale, closeHref, dispatched }: { locale: Locale; closeHref: string; dispatched: DispatchedLink }) {
+export function DispatchedDrawer({ locale, closeHref, dispatched, noteRetry = null }: {
+  locale: Locale; closeHref: string; dispatched: DispatchedLink;
+  /** The 備註 did not save after a committed dispatch: GS-02 line + the field again, saved by its own action. */
+  noteRetry?: { ticketId: string; filter: string; action: (formData: FormData) => void | Promise<void> } | null;
+}) {
   const c = repairsOpsCopy(locale);
   return <OpsDrawer titleId="ops-drawer-title" closeHref={closeHref} testId="ops-dispatched">
     <DrawerHead id="ops-drawer-title" title={dispatched ? fill(c.dispatchedTitle, { 廠商: displaySampleName(dispatched.vendor) }) : c.dispatchTitle}
@@ -153,6 +159,13 @@ export function DispatchedDrawer({ locale, closeHref, dispatched }: { locale: Lo
       <input className="v3-ops-link" type="text" readOnly value={dispatched.link} aria-label={c.copyLink} />
       <div className="v3-ops-drawer-foot"><CopyLinkButton link={dispatched.link} label={c.copyLink} copied={c.copied} /></div>
     </> : <div className="v3-ops-empty" role="alert"><p>{c.failed}</p></div>}
+    {noteRetry && <form action={noteRetry.action} className="v3-ops-form" data-testid="ops-note-retry">
+      <input type="hidden" name="ticketId" value={noteRetry.ticketId} />
+      <input type="hidden" name="filter" value={noteRetry.filter} />
+      <p className="v3-ops-fail" role="alert">{c.saveFailed}</p>
+      <label className="v3-ops-field"><span>{c.note}</span><input name="note" type="text" required maxLength={1000} /></label>
+      <button type="submit" className="btn">{c.retry}</button>
+    </form>}
   </OpsDrawer>;
 }
 

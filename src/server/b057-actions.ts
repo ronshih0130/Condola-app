@@ -53,8 +53,11 @@ export async function actionOpsDispatch(formData: FormData) {
       await dispatchVendor(admitted, ticketId,
         { vendorId: text(formData.get("vendorId")), vendorName: "", vendorPhone: "", contactWindow: text(formData.get("contactWindow")) },
         await requestOrigin());
-      try { await opsInternalNote(admitted, ticketId, note); } catch (error) { logServerError("b057_dispatch_note", error); }
-      redirect(listHref(filter, { panel: "dispatched", ticket }));
+      // The dispatch is committed. A failed 備註 is reported in the link panel, which offers to save it again
+      // without dispatching again (Codex S2 r1).
+      let noteFailed = false;
+      try { await opsInternalNote(admitted, ticketId, note); } catch (error) { noteFailed = true; logServerError("b057_dispatch_note", error); }
+      redirect(listHref(filter, { panel: "dispatched", ticket, ...(noteFailed ? { note: "failed" } : {}) }));
     }
     await opsRepairWrite(admitted, ticketId, { mode: "dispatch", target: "assigned", memberId: text(formData.get("memberId")), note });
     redirect(listHref(filter));
@@ -80,5 +83,23 @@ export async function actionOpsProgress(formData: FormData) {
     if (isRedirect(error)) throw error;
     logServerError("b057_progress", error);
     redirect(listHref(filter, { panel: "progress", ...(ticket ? { ticket } : {}), failed: "1" }));
+  }
+}
+
+/** R10-DISPATCH-LINK after a failed 備註: save the note again (internal comment), never a second dispatch. */
+export async function actionOpsDispatchNote(formData: FormData) {
+  await requireCurrentConsent();
+  const session = await gate();
+  const ticketId = text(formData.get("ticketId"));
+  const filter = text(formData.get("filter"));
+  const ticket = isUuid(ticketId) ? ticketId : "";
+  try {
+    const admitted = await guardEffectiveSession(session, "tickets.update");
+    await opsInternalNote(admitted, ticketId, text(formData.get("note")));
+    redirect(listHref(filter, { panel: "dispatched", ...(ticket ? { ticket } : {}) }));
+  } catch (error) {
+    if (isRedirect(error)) throw error;
+    logServerError("b057_dispatch_note", error);
+    redirect(listHref(filter, { panel: "dispatched", ...(ticket ? { ticket } : {}), note: "failed" }));
   }
 }

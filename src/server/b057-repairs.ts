@@ -1,7 +1,7 @@
 import type { Client } from "pg";
 import { assertCustomAuthorityOn, guardEffectiveSession, withEffectiveAuthority, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { maintUnitAssignEnabledForOrg } from "./b059-maint-unit-assign";
-import { maybe, tx } from "./db";
+import { maybe, svc, tx } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { requireOrgScope } from "./org-guard";
 import { assertPerm } from "./perms";
@@ -38,7 +38,7 @@ export type RepairPanel = { state: "unavailable" | "not_found" | "forbidden" } |
   handler: string | null; value: ProgressTarget | null; options: ProgressTarget[]; canReassign: boolean;
   memberId: string | null; members: RepairMember[]; dispatchable: boolean;
 };
-type Deps = { transaction?: typeof tx; maintNotice?: (orgId: string) => Promise<boolean> };
+type Deps = { transaction?: typeof tx; maintNotice?: (orgId: string) => Promise<boolean>; estimate?: (session: Session, ticketId: string) => Promise<boolean> };
 
 export const REPAIR_NOTE_MAX = 1000;
 
@@ -52,7 +52,7 @@ export const REPAIR_LIST_SQL = `SELECT t.id::text, t.ticket_number::text AS numb
  LEFT JOIN org_members m ON m.id = t.assigned_member_id AND m.org_id = t.org_id
  LEFT JOIN profiles pr ON pr.id = m.user_id
  LEFT JOIN LATERAL (SELECT x.id, x.vendor_name FROM repair_vendor_jobs x
-   WHERE x.ticket_id = t.id AND x.org_id = t.org_id AND x.active AND x.revoked_at IS NULL AND x.expires_at > now()
+   WHERE x.ticket_id = t.id AND x.org_id = t.org_id AND x.active AND x.revoked_at IS NULL
    ORDER BY x.created_at DESC LIMIT 1) j ON true
  WHERE t.org_id = $1
  ORDER BY t.created_at DESC, t.id`;
@@ -68,7 +68,7 @@ export const REPAIR_TICKET_SQL = `SELECT t.id::text, t.ticket_number::text AS nu
  LEFT JOIN org_members m ON m.id = t.assigned_member_id AND m.org_id = t.org_id
  LEFT JOIN profiles pr ON pr.id = m.user_id
  LEFT JOIN LATERAL (SELECT x.id, x.vendor_name FROM repair_vendor_jobs x
-   WHERE x.ticket_id = t.id AND x.org_id = t.org_id AND x.active AND x.revoked_at IS NULL AND x.expires_at > now()
+   WHERE x.ticket_id = t.id AND x.org_id = t.org_id AND x.active AND x.revoked_at IS NULL
    ORDER BY x.created_at DESC LIMIT 1) j ON true
  WHERE t.org_id = $1 AND t.id = $2`;
 
@@ -79,6 +79,21 @@ export const REPAIR_MEMBERS_SQL = `SELECT m.id::text, coalesce(nullif(btrim(pr.d
  ORDER BY name, m.id`;
 
 const READ = { isolation: "repeatable read" as const, readOnly: true };
+
+/** G5 (Codex S2 r1): the existing service-only B-013 helpers, after the caller's admission. A current estimate version
+ * that b013_dispatch_allowed refuses means 處理中 / 已完成 would hit b026_work_guard, so they are not offered or written.
+ * No estimate version: not pending. Read only; nothing is written. */
+export async function estimatePending(session: Session, ticketId: string): Promise<boolean> {
+  const admitted = await guardEffectiveSession(session, "tickets.update");
+  assertPerm(admitted, "tickets.update");
+  if (!isUuid(ticketId)) return false;
+  return svc(admitted.userId, async client => {
+    const head = (await client.query<{ head: string | null }>("SELECT app.b104_current_repair_version($1::uuid,$2::uuid)::text AS head",
+      [admitted.orgId, ticketId])).rows[0]?.head ?? null;
+    if (!head) return false;
+    return (await client.query<{ ok: boolean }>("SELECT app.b013_dispatch_allowed($1::uuid,$2::uuid) AS ok", [admitted.orgId, head])).rows[0]?.ok !== true;
+  }, { readOnly: true });
+}
 const nativeRole = (s: Session) => s.customRole?.nativeRole ?? s.role;
 const manages = (s: Session) => ["admin", "manager"].includes(nativeRole(s) ?? "");
 
@@ -127,7 +142,8 @@ export async function brandRepairPanel(session: Session, ticketId: string, kind:
       return withEffectiveReadAuthority(client, admitted, "tickets.update", async () => {
         const t = (await client.query<TicketFacts>(REPAIR_TICKET_SQL, [admitted.orgId, ticketId])).rows[0];
         if (!t || !isTicketStatus(t.status)) return { state: "not_found" as const };
-        const facts: ProgressFacts = { status: t.status, hasAssignee: t.memberId !== null, vendorJob: t.vendorJob === true };
+        const facts: ProgressFacts = { status: t.status, hasAssignee: t.memberId !== null, vendorJob: t.vendorJob === true,
+          estimatePending: await (deps.estimate ?? estimatePending)(admitted, t.id) };
         const canReassign = kind === "progress" && manages(admitted) && progressOptions(facts).length > 0 && !facts.vendorJob;
         const members = manages(admitted) ? (await client.query<RepairMember>(REPAIR_MEMBERS_SQL, [admitted.orgId])).rows : [];
         return {
@@ -156,6 +172,8 @@ export async function opsRepairWrite(session: Session, ticketId: string, input: 
   // G6: dispatch and reassignment are admin / manager only (fix-dispatch; R10-PROGRESS-REASSIGN).
   if ((input.mode === "dispatch" || memberId) && !manages(admitted)) throw new FlowError("errors.forbidden");
   if (input.mode === "dispatch" && (!memberId || input.target !== "assigned")) throw new FlowError("errors.required");
+  // G5 snapshot before the row lock; b026_work_guard remains the in-transaction backstop.
+  const pending = await (deps.estimate ?? estimatePending)(admitted, ticketId);
   await (deps.transaction ?? tx)(admitted.userId, async client => withEffectiveAuthority(client, admitted, "tickets.update", async () => {
     await assertCustomAuthorityOn(client, admitted, "tickets.update");
     const visible = await maybe<{ id: string }>(client, `SELECT id::text FROM maintenance_tickets WHERE id=$1 AND org_id=$2`, [ticketId, admitted.orgId]);
@@ -166,7 +184,7 @@ export async function opsRepairWrite(session: Session, ticketId: string, input: 
       `SELECT status::text, assigned_member_id::text AS "memberId" FROM maintenance_tickets WHERE id=$1 AND org_id=$2 FOR UPDATE`, [ticketId, admitted.orgId]);
     if (!current || !isTicketStatus(current.status)) throw new FlowError("errors.notFound");
     const vendorJob = (await maybe<{ on: boolean }>(client, `SELECT EXISTS (SELECT 1 FROM repair_vendor_jobs x
-      WHERE x.ticket_id=$1 AND x.org_id=$2 AND x.active AND x.revoked_at IS NULL AND x.expires_at > now()) AS on`, [ticketId, admitted.orgId]))?.on === true;
+      WHERE x.ticket_id=$1 AND x.org_id=$2 AND x.active AND x.revoked_at IS NULL) AS on`, [ticketId, admitted.orgId]))?.on === true;
     if (input.mode === "dispatch" && (!dispatchable(current.status) || vendorJob || current.memberId !== null)) throw new FlowError("errors.forbidden");
     if (memberId && vendorJob) throw new FlowError("errors.forbidden");
     if (memberId) {
@@ -175,7 +193,7 @@ export async function opsRepairWrite(session: Session, ticketId: string, input: 
       if (!member) throw new FlowError("errors.notFound");
     }
     const reassign = memberId !== "" && memberId !== current.memberId;
-    const decision = checkProgress({ status: current.status, hasAssignee: current.memberId !== null || memberId !== "", vendorJob }, input.target);
+    const decision = checkProgress({ status: current.status, hasAssignee: current.memberId !== null || memberId !== "", vendorJob, estimatePending: pending }, input.target);
     if (!decision.ok) throw new FlowError("errors.forbidden");
     if (decision.write || reassign) await writeTicket(client, admitted.orgId, ticketId, decision.write, reassign ? memberId : null);
     if (decision.write) await client.query(`INSERT INTO ticket_comments (org_id, ticket_id, author_user_id, body, status_from, status_to)

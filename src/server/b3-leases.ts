@@ -102,15 +102,21 @@ export async function brandLeases(session: Session, input: LeasesInput = {}, dep
   }
 }
 
+/** A native org role, not an assigned B-017 custom role. With B-017 enabled, resolveCustomRoleSessionOn attaches a
+ * customRole object to every member, with assigned: false for an unassigned native member (Codex S1 r1). */
+export function nativeStaffRole(session: Session) {
+  return session.kind === "staff" && (!session.customRole || session.customRole.assigned === false) ? session.role : null;
+}
+
 /** B-057 (Round 10 Q17 / MGT-113-AC5, only while daily_ops_panel is ON): a native accountant reads R3-LIST read only.
- * props.view, never a custom role, never contact search terms; the same population, order and pages as brandLeases.
+ * props.view, never an assigned custom role, never contact search terms; the same population, order and pages as brandLeases.
  * No write path exists here (lease writes stay leases.edit, admin / manager). */
 export async function brandLeasesReadOnly(session: Session, input: LeasesInput = {}, deps: Deps = {}): Promise<LeasesResult> {
   try {
     if (!(await (deps.v3 ?? brandV3ReadForOrg)(session.orgId))) return { state: "off" };
     const admitted = await guardEffectiveSession(session, "props.view");
     assertPerm(admitted, "props.view");
-    if (admitted.needsSandbox || admitted.kind !== "staff" || admitted.customRole || admitted.role !== "accountant") throw new FlowError("errors.forbidden");
+    if (admitted.needsSandbox || nativeStaffRole(admitted) !== "accountant") throw new FlowError("errors.forbidden");
     const { q, page } = parseListQuery(input);
     const now = (deps.now ?? (() => new Date()))().toISOString();
     return await (deps.transaction ?? tx)(admitted.userId, async client => {
