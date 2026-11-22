@@ -232,11 +232,16 @@ test("/m/leases flag OFF: R3-LIST keeps today's reader for every role and the ou
       "../../../../server/errors": { FlowError, logServerError: () => {} },
       "../../../../server/onboarding-progress": { readSetupStep: async () => assert.fail("not empty") },
       "../../../../lib/empty-cta": { emptyActionAllowed: () => false, emptyPageAction: () => null },
-      "./leases": { LeasesView: ({ ops }: { ops?: boolean }) => <div data-ops={String(ops)} /> },
+      "./leases": { LeasesView: ({ ops }: { ops?: boolean }) => <div data-ops={String(ops)} />, leasesHref: () => "/m/leases", leasePanelHref: () => "/m/leases?lease=x" },
       "../../../../server/b057-daily-ops-flags": { dailyOpsPanelEnabledForOrg: async () => flag },
+      // B-057 S3: the 待補資料 reader runs only with the flag ON; the drawer reader only with ?lease=.
+      "./lease-panel": { LeasePanelDrawer: () => <div data-drawer /> },
+      "../../../../server/b3-lease-panel": { brandLeaseGaps: async () => { seen.push("gaps"); return { k: 0, ids: [] }; },
+        brandLeasePanel: async () => { seen.push("panel"); return { state: "not_found" }; } },
+      "../../../../server/repair-rules": { isUuid: () => true },
     });
     const html = renderToStaticMarkup(await (mod.LeasesV3Page as (p: unknown) => Promise<React.ReactElement>)({ session: { ...session, role }, params: { q: "z" } }));
-    assert.deepEqual(seen, [flag && role === "accountant" ? "brandLeasesReadOnly" : "brandLeases"], `${flag} ${role}`);
+    assert.deepEqual(seen, [flag && role === "accountant" ? "brandLeasesReadOnly" : "brandLeases", ...(flag ? ["gaps"] : [])], `${flag} ${role}`);
     assert.match(html, new RegExp(`data-ops="${flag}"`));
   }
 });

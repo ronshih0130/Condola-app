@@ -484,5 +484,9 @@
   "src/server/b057-repairs.ts#brandRepairList": "tickets.update",
   "src/server/b057-repairs.ts#brandRepairPanel": "tickets.update",
   "src/server/b057-repairs.ts#opsRepairWrite": "tickets.update",
-  "src/server/b057-repairs.ts#opsInternalNote": "tickets.update"
+  "src/server/b057-repairs.ts#opsInternalNote": "tickets.update",
+  "src/server/b3-lease-panel.ts#brandLeaseGaps": "props.view",
+  "src/server/b3-lease-panel.ts#brandLeasePanel": "props.view",
+  "src/server/b3-lease-panel.ts#saveLeaseGapEmail": "leases.edit",
+  "src/server/b057-lease-actions.ts#actionOpsLeaseGap": "leases.edit"
 }
