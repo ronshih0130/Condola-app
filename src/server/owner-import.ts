@@ -178,6 +178,11 @@ export function normHeader(value: string) {
   return value.normalize("NFKC").toLowerCase().replace(/[\s_]+/g, "").replace(/／/g, "/");
 }
 
+/** Normalized header aliases matchColumns accepts for one field (B-058 grid header guesses reuse them). */
+export function fieldAliases(field: ImportField): string[] {
+  return [...new Set([ZH_HEADERS[field], EN_HEADERS[field], ...(EXTRA_ALIASES[field] ?? [])].map(normHeader))];
+}
+
 export function matchColumns(headers: string[]): ColumnMapping {
   const mapping = emptyMapping();
   const used = new Set<number>();
@@ -975,6 +980,22 @@ function dateField(line: number, field: "startDate" | "endDate", raw: string, is
     return null;
   }
   return iso;
+}
+
+/**
+ * B-058 grid display: one of the importer's own accepted date forms (Excel serial, the regional year form, Y-M-D)
+ * as ISO, or null when the text is none of them. Same readers as dateField; nothing new is accepted here.
+ */
+export function importDateIso(raw: string): string | null {
+  const text = raw.normalize("NFKC").trim().replace(/\s+/g, "");
+  if (!text || text.length > IMPORT_FIELD_MAX) return null;
+  const serial = excelSerialDate(text);
+  if (serial) return serial;
+  const roc = rocDate(text);
+  if (roc) return roc === "invalid" ? null : roc;
+  const western = /^(\d{4})[./-](\d{1,2})[./-](\d{1,2})$/.exec(text);
+  const iso = western ? calendarDate(Number(western[1]), Number(western[2]), Number(western[3])) : null;
+  return iso && iso !== "invalid" ? iso : null;
 }
 
 function excelSerialDate(text: string) {

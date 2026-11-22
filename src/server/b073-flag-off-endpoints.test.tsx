@@ -9,6 +9,7 @@ import ts from "typescript";
 import { brandV2EnabledForOrg } from "./brand-v2";
 import { brandV3EnabledForOrg } from "./brand-v3";
 import { ASSIGN_BODY_LIMIT, maintUnitAssignEnabledForOrg } from "./b059-maint-unit-assign";
+import { importGridEnabledForOrg } from "./b058-import-grid";
 import { tenantVisitEnabledForOrg } from "./b088-visit";
 import { FLAG_GATE } from "./flag-gate";
 import { NOTIFY_BLOCKS } from "./b073-notify-settings";
@@ -47,13 +48,21 @@ const cases = [
   { path: "src/app/m/assign/[id]/page.tsx" },
   // B-094 RO-RULES (B-113 / OWN-34-AC6 adds the no-limit lines): brand_v3 OFF or a failed lookup 404s before any rule or limit read.
   { path: "src/app/o/rules/page.tsx" },
+  // B-058 (MGT-117-AC10): brand_v3 first, then ai_import_grid (second table below).
+  { path: "src/app/api/import/mapping/route.ts", input: { headerSignature: "0".repeat(64) } },
 ];
 /** Routes behind brand_v3 AND their own flag: with brand_v3 ON, the item flag OFF (or a throwing lookup) is the 404. */
 const itemCases = [
   { path: "src/app/api/maint-unit-assign/route.ts", input: { requestId: UNIT, target: UNIT, units: [UNIT] }, guard: "maintUnitAssignEnabledForOrg" },
   { path: "src/app/m/assign/page.tsx", guard: "maintUnitAssignEnabledForOrg" },
   { path: "src/app/m/assign/[id]/page.tsx", guard: "maintUnitAssignEnabledForOrg" },
+  { path: "src/app/api/import/mapping/route.ts", input: { headerSignature: "0".repeat(64) }, guard: "importGridEnabledForOrg" },
 ];
+/** The real fail-closed item predicate behind each guard name (so a throwing lookup is exercised through it). */
+const ITEM_PREDICATES: Record<string, (orgId: string, lookup: (orgId: string) => Promise<unknown>) => Promise<boolean>> = {
+  maintUnitAssignEnabledForOrg: (orgId, lookup) => maintUnitAssignEnabledForOrg(orgId, lookup as (orgId: string) => Promise<boolean>),
+  importGridEnabledForOrg,
+};
 const encode = (text: string) => new TextEncoder().encode(text);
 function streamed(chunks: Uint8Array[], contentLength?: string, path = "/api/owner-view") {
   const calls = { pulls: 0, cancels: 0 };
@@ -277,6 +286,8 @@ test("brand_v3-only endpoints: OFF and a throwing lookup both return 404 before 
       "@/server/errors": { logServerError: record("log") },
       "@/server/b092-owner-unit": { ownerUnit: record("read") },
       "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: record("item-flag"), authorizeAssign: record("permission"), saveAssign: save, ASSIGN_BODY_LIMIT: 96 * 1024 },
+      "@/server/b058-import-grid": { importGridEnabledForOrg: record("item-flag"), authorizeImportGrid: record("permission"), rememberedImportMapping: save,
+        isHeaderSignature: () => true, GRID_LOOKUP_BODY_LIMIT: 1024 },
       "@/components/v3/owner/unit": {},
       "@/components/v3/owner/units": {},
       "next/navigation": { notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); } },
@@ -325,7 +336,7 @@ test("brand_v3 + item-flag endpoints: brand_v3 ON with the item flag OFF or its 
     const record = (name: string) => () => { calls.push(name); };
     const save = async () => { calls.push("save", "write", "audit"); return { ok: false, status: 404 }; };
     const brand = { brandV3EnabledForOrg: (orgId: string) => brandV3EnabledForOrg(orgId, {}, async () => { calls.push("flag"); return true; }, async () => true) };
-    const item = { [guard]: (orgId: string) => maintUnitAssignEnabledForOrg(orgId, async id => {
+    const item = { [guard]: (orgId: string) => ITEM_PREDICATES[guard](orgId, async id => {
       calls.push("item-flag"); lookups.push(id);
       if (fail) throw new Error("item flag lookup failed");
       return false;
@@ -337,6 +348,8 @@ test("brand_v3 + item-flag endpoints: brand_v3 ON with the item flag OFF or its 
       const route = compile(source, {
         "@/server/brand-v3": brand,
         "@/server/b059-maint-unit-assign": { ...item, authorizeAssign: record("permission"), saveAssign: save, ASSIGN_BODY_LIMIT: 96 * 1024 },
+        "@/server/b058-import-grid": { ...item, authorizeImportGrid: record("permission"), rememberedImportMapping: save, isHeaderSignature: () => true,
+          GRID_LOOKUP_BODY_LIMIT: 1024 },
         "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); return null; } },
         "@/server/session": { readSession: async () => { calls.push("session"); return session; } },
         "@/server/read-capped-json": { readCappedJson: (request: Request) => { calls.push("body"); return readCappedJson(request); } },
@@ -549,7 +562,7 @@ test("brand_v3 endpoint registry covers every added route and page importing the
   // An added route or page behind an item flag as well (B-059 maint_unit_assign) also needs its item-flag case.
   const itemCovered = new Set(itemCases.map(row => row.path));
   const itemFlagged = walk("src/app").filter(path => /\/(?:route\.ts|page\.tsx)$/.test(path)).filter(path =>
-    /maintUnitAssignEnabledForOrg\(/.test(read(path)));
+    /(?:maintUnitAssignEnabledForOrg|importGridEnabledForOrg)\(/.test(read(path)));
   for (const path of itemFlagged) if (added.has(path)) assert.ok(itemCovered.has(path), `Missing item-flag OFF case: ${path}`);
   // B-090: every tenant page or layout that started reading the flag after TENANT_BASE is in the tenant table above.
   const tenantCovered = new Set<string>(tenantCases.map(row => row.path));

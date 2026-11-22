@@ -8,6 +8,9 @@ import { getSession } from "@/server/session";
 import { tx } from "@/server/db";
 import { loadImportRegion } from "@/server/import-region-context";
 import type { ImportRegion } from "@/server/import-region";
+import { brandV3EnabledForOrg } from "@/server/brand-v3";
+import { importGridEnabledForOrg } from "@/server/b058-import-grid";
+import { ImportGridGate } from "@/components/v3/m/import/import-grid";
 
 export const dynamic = "force-dynamic";
 
@@ -32,10 +35,19 @@ export default async function ImportPage() {
       regionUnavailable = true;
     }
   }
+  // B-058 / DO-2 (MGT-117): brand_v3 and ai_import_grid both ON → the desktop grid for props.edit (admin, manager);
+  // everyone else already got the no-permission line above, with no upload (AC12). Both lookups fail closed, and
+  // ai_import_grid is read only while brand_v3 is ON. OFF renders exactly today's wizard.
+  const grid = !regionUnavailable && await brandV3EnabledForOrg(session.orgId) && await importGridEnabledForOrg(session.orgId);
   return (
     <>
       <PageHeader title={t("im_title")} crumb={t("s_e03a6ec")} />
       {regionUnavailable ? <div className="alert bad" data-testid="import-region-unavailable">{t("im_region_unavailable")}</div>
+        : grid ? <>
+          {/* eslint-disable-next-line @next/next/no-css-tags */}
+          <link rel="stylesheet" href="/brand/v3/import-grid.css" />
+          <ImportGridGate detailsEnabled={Boolean(region)} region={region} />
+        </>
         : <ImportWizard detailsEnabled={Boolean(region)} region={region} />}
     </>
   );

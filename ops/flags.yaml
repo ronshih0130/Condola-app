@@ -637,3 +637,12 @@ flags:
     global_kill: "no platform_settings row; effective only while today_dash is ON for the organization (app.b042_flag_on), so today_dash OFF disables it"
     org_override: "organizations.feature_flags.today_dash_vacant must be boolean true; missing or non-boolean is OFF (src/server/b3-rental-turns.ts rentalGates, coalesce false)"
     activation: "Brand 3.0 今天 rental-turn reader (app #156): adds the vacant-unit turn section. Registered doc-only (QA batch re-review 11/15, 低優先); OFF everywhere. Hosted activation only with today_dash, per-flag QA verdict and CEO exact-SHA GO, other organizations Tier 3; 0 real outbound; rollback = org override to OFF. Owner and expiry are assumptions pending Ron"
+
+  ai_import_grid:
+    owner: PE
+    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "no platform_settings row (none is seeded); effective only while brand_v3 is ON for the organization, so brand_v3 OFF disables it; a failed lookup is OFF (src/server/b058-import-grid.ts importGridEnabledForOrg)"
+    org_override: "organizations.feature_flags.ai_import_grid must be JSON boolean true; missing or non-boolean is OFF"
+    activation: "B-058 / DO-2 (MGT-117) desktop import grid scaffold: /m/import shows the grid to admin/manager on desktop (phone: the 「批次匯入請用電腦」 notice), POST /api/import/mapping reads the remembered mapping, and the commit records gridSkipped/headerSignature/mapping in import_jobs.column_map. OFF: /m/import renders today's wizard unchanged, /api/import/mapping 404s before its body, and POST /api/import ignores the grid fields. The parse step is deterministic (no model or OCR call; screenshots/PDF show the read-failure state). RELEASE BLOCKED: stays OFF everywhere until PLT-42-AC1…AC4 sign off (model/cost note + PE step-6 security review: only parse-needed fields, no training, retention/deletion, incl. screenshot/PDF OCR) and the AI/OCR behaviour (MGT-117-AC1/AC4/AC5) is implemented and accepted; any ON needs a per-flag QA verdict and CEO exact-SHA GO. 0 outbound; no migration; rollback = org override to OFF. Owner and expiry are assumptions pending Ron"
