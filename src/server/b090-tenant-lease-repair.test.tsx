@@ -62,6 +62,7 @@ const deps = (over: { repairs?: unknown; detail?: unknown } = {}) => ({
   repairs: (async () => over.repairs ?? rows) as never,
   detail: (async (_s: Session, id: string) => over.detail !== undefined ? over.detail : detail(id, statusOf(id))) as never,
   recovery: (async () => null) as never,
+  visitFlag: (async () => false) as never, // B-088's tenant_visit item flag OFF: the B-090 read part, unchanged
 });
 const progress = (status: string, over: Partial<TenantRepairProgress> = {}): TenantRepairProgress => {
   const stage = repairStage(status)!;
@@ -282,8 +283,15 @@ function repairRouteMocks(state: RepairState) {
     "next/link": link,
     "../../../i18n": { makeT: tFn },
     "../../../lib/repair-labels": { REPAIR_CAT_KEY: { plumbing: "i_cat_plumbing" } },
+    // B-064: the notification-landing helpers (only used with via=n; these renders carry none).
+    "../notifications/tenant-landing": { tenantLanding: async () => assert.fail("no landing without via=n"), TenantLandingNotice: () => null },
     "../../../server/b090-tenant-lease-repair": { tenantRepairView: (s: Session, l: string, id: string | undefined) => tenantRepairView(s, l, id,
-      { repairs: readRepairs as never, detail: readDetail as never, recovery: (async () => null) as never }) },
+      { repairs: readRepairs as never, detail: readDetail as never, recovery: (async () => null) as never, visitFlag: (async () => false) as never }) },
+    // B-088 modules the route imports (used only with tenant_visit ON), loaded only when the route asks for them.
+    get "../../../i18n/lanes/brand-v3-tenant-visit"() { return requireHere("../i18n/lanes/brand-v3-tenant-visit"); },
+    get "../../../server/b088-visit-rules"() { return requireHere("./b088-visit-rules"); },
+    "../../../server/b088-visit-actions": { actionTenantRepairV3: "/ticket-v3", actionRespondTime: "/respond", actionWithdrawEntry: "/withdraw" },
+    get "./repair-new-visit"() { return requireHere("../components/v3/tenant/repair-new-visit"); },
     "../../../server/repair-rules": repairRules,
     "../../../server/types": {},
     "../../repair-thread": { RepairThread: (p: { ticketId: string; comments: { id: string }[]; photos: { id: string }[]; allowInternal: boolean; returnTo: string }) =>
@@ -401,6 +409,8 @@ async function runPageOn(path: string, params: Record<string, string>, lease: un
     "@/server/session": { getSession: rec("session", session) },
     "@/server/brand-v3": { brandV3EnabledForOrg: rec("flag", true) },
     "@/lib/tenant-lease": { selectedLease: async (s: unknown) => { calls.push(s === session ? "lease(session)" : "lease(?)"); return { session, lease }; } },
+    // B-064: not a notification landing (no via=n) → the page uses selectedLease as before.
+    "@/components/v3/notifications/tenant-landing": { tenantNotificationScope: async () => ({ state: "none" }) },
     "@/i18n": { makeT: tFn, dictionary: () => ({}) },
     "next/link": link,
     "@/server/actions": { actionCancelRepair: "/cancel", actionTicket: "/ticket" },

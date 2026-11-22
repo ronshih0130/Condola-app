@@ -135,23 +135,21 @@ test("ON: exact token job only; existing photo, report and appointment forms sur
   assert.doesNotMatch(html, /legacy-notifications|line-entry|href="\/login|Other job|History job/);
 });
 
-test("ON notification bell and tab match legacy admission and destination, including busy retry", async () => {
+test("ON token page: no bell and 通知 opens V-TOKEN-TABS whatever the legacy admission (VEN-16-AC6)", async () => {
+  // Spec-Change: hub 07-brand/brand-3.0-1113/stories.md § Round 10 batch 2 (VEN-16-AC6, Q33) and Grill 5 = A
+  // (10-product/workbench-four-party-1112/screens.md:107): a single-job token has no notification page, so the
+  // 3.0 token page shows no bell and its 通知 tab opens V-TOKEN-TABS like the other two. The legacy (OFF) page keeps
+  // its notification entry exactly as before.
   for (const admission of ["enabled", "busy", "disabled", "denied"] as const) {
     for (const fixture of [job, ...[false, true].flatMap(sharingApproved =>
       (["write", "read_only"] as const).map(capability => ({ ...job, vendorLink: { capability, sharingApproved, typeFields: [] } })))]) {
       const legacy = await page(baseline, { admission, job: fixture }).html();
       const html = await page(pageSource, { admission, job: fixture, enabled: true }).html();
       const legacyHref = legacy.match(/data-testid="notification-center-entry" href="([^"]+)"/)?.[1];
-      if ((!fixture.vendorLink || fixture.vendorLink.sharingApproved) && (admission === "enabled" || admission === "busy")) {
-        assert.equal(legacyHref, `/v/${encodeURIComponent(token)}/notifications`);
-        assert.equal(html.split(`href="${legacyHref}"`).length - 1, 2, "bell and tab use legacy href");
-        assert.match(html, /class="v-token-bell"/);
-        assert.equal((html.match(/aria-haspopup="dialog"/g) ?? []).length, 2);
-      } else {
-        assert.equal(legacyHref, undefined);
-        assert.doesNotMatch(html, /class="v-token-bell"|href="[^"]*\/notifications"/);
-        assert.equal((html.match(/aria-haspopup="dialog"/g) ?? []).length, 3);
-      }
+      if ((!fixture.vendorLink || fixture.vendorLink.sharingApproved) && (admission === "enabled" || admission === "busy")) assert.equal(legacyHref, `/v/${encodeURIComponent(token)}/notifications`);
+      else assert.equal(legacyHref, undefined);
+      assert.doesNotMatch(html, /class="v-token-bell"|href="[^"]*\/notifications"/);
+      assert.equal((html.match(/aria-haspopup="dialog"/g) ?? []).length, 3);
     }
   }
 });

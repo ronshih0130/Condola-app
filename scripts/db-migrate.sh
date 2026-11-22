@@ -25,15 +25,12 @@ unset connection_key connection_value pass_record
 pass_record=
 parsed=0
 
-# NUL-delimited fields preserve decoded values without eval. The end marker is
-# emitted only after validation, so a parser failure cannot reach psql.
-while IFS= read -r -d '' connection_key && IFS= read -r -d '' connection_value; do
-  case "${connection_key}" in
-    PG*) export "${connection_key}=${connection_value}" ;;
-    pass_record) pass_record="${connection_value}" ;;
-    end) parsed=1 ;;
-  esac
-done < <(node --input-type=commonjs - 2>/dev/null <<'JS'
+# The URL parser is read into a variable first: macOS /bin/bash 3.2 cannot
+# parse a here-document inside a process substitution (LPQ-59). It still
+# reaches node on stdin, and DATABASE_URL still comes only from the
+# environment, never from argv.
+parse_url_js=
+IFS= read -r -d '' parse_url_js <<'JS' || true
 const { isIP } = require('node:net');
 
 const queryEnv = new Map(Object.entries({
@@ -118,7 +115,17 @@ try {
   process.exitCode = 1;
 }
 JS
-)
+
+# NUL-delimited fields preserve decoded values without eval. The end marker is
+# emitted only after validation, so a parser failure cannot reach psql.
+while IFS= read -r -d '' connection_key && IFS= read -r -d '' connection_value; do
+  case "${connection_key}" in
+    PG*) export "${connection_key}=${connection_value}" ;;
+    pass_record) pass_record="${connection_value}" ;;
+    end) parsed=1 ;;
+  esac
+done < <(printf '%s' "${parse_url_js}" | node --input-type=commonjs - 2>/dev/null)
+unset parse_url_js
 unset DATABASE_URL connection_key connection_value
 
 if [[ "${parsed}" != "1" ]]; then
