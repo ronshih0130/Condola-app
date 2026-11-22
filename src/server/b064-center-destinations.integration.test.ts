@@ -216,6 +216,16 @@ test("B-064 gateways: list parity, open = mark + destination, per-party reads, v
       await c.query(`UPDATE app.b026_vendor_job_accounts SET user_id=NULL,manual=true WHERE job_id=$1`, [second.job]);
       assert.deepEqual((await centerVendorAccountPage(credential, ORG_ID)).items.map(i => i.recipient_id).length, 1);
       await c.query(`UPDATE app.b026_vendor_job_accounts SET user_id=$2,manual=false WHERE job_id=$1`, [second.job, vendorUser]);
+      // The post-lock re-check (not the list join) refuses a revoked job and an archived vendor contact.
+      await c.query(`UPDATE repair_vendor_jobs SET revoked_at=now() WHERE id=$1`, [second.job]);
+      assert.equal((await centerVendorAccountPage(credential, ORG_ID)).items.length, 1, "a revoked job drops out");
+      const secondRow = (await c.query<{ id: string }>(`SELECT id::text FROM app.b028_center_recipients WHERE event_id=$1 AND persona='vendor_job'`, [second.event])).rows[0].id;
+      assert.equal(await centerVendorAccountOpen(credential, ORG_ID, secondRow), null, "a revoked job cannot be opened");
+      await c.query(`UPDATE repair_vendor_jobs SET revoked_at=NULL WHERE id=$1`, [second.job]);
+      await c.query(`UPDATE contacts SET archived_at=now() WHERE id=$1`, [vendor]);
+      assert.deepEqual((await centerVendorAccountPage(credential, ORG_ID)).items, [], "an archived vendor contact sees nothing");
+      await c.query(`UPDATE contacts SET archived_at=NULL WHERE id=$1`, [vendor]);
+      assert.equal((await centerVendorAccountPage(credential, ORG_ID)).items.length, 2);
     });
 
     await t.test("B1 concurrency: while a vendor read holds its locks, unlink, archive, revocation and session revoke fail fast (55P03)", async () => {
