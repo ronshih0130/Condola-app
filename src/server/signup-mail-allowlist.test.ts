@@ -7,64 +7,102 @@ const origin = "https://staging.condola.app";
 const probe = "probe@example.invalid";
 const owner = "owner@example.com";
 
-async function withRecordingBinding(
-  env: string,
-  allowlist: string | undefined,
-  run: (sendCount: () => number) => Promise<void>,
-) {
-  const keys = ["CONDOLA_ENV", "STAGING_MAIL_ALLOWLIST", "MAIL_PROVIDER"] as const;
-  const saved = keys.map((key) => [key, process.env[key]] as const);
+const ENV_KEYS = ["CONDOLA_ENV", "STAGING_MAIL_ALLOWLIST", "MAIL_PROVIDER"] as const;
+
+function snapshotEnv() {
+  return ENV_KEYS.map((key) => [key, process.env[key]] as const);
+}
+
+function restoreEnv(saved: ReturnType<typeof snapshotEnv>) {
+  for (const [key, value] of saved) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+}
+
+function applyMailEnv(env: string, allowlist: string | undefined) {
+  process.env.CONDOLA_ENV = env;
+  process.env.MAIL_PROVIDER = "cloudflare";
+  if (allowlist === undefined) delete process.env.STAGING_MAIL_ALLOWLIST;
+  else process.env.STAGING_MAIL_ALLOWLIST = allowlist;
+}
+
+test("staging does not call the binding without an allowlist", async () => {
+  const saved = snapshotEnv();
   let sends = 0;
   try {
-    process.env.CONDOLA_ENV = env;
-    process.env.MAIL_PROVIDER = "cloudflare";
-    if (allowlist === undefined) delete process.env.STAGING_MAIL_ALLOWLIST;
-    else process.env.STAGING_MAIL_ALLOWLIST = allowlist;
-
+    applyMailEnv("staging", undefined);
     useEmailBinding({
       async send() {
         sends++;
         return { messageId: "msg-signup-test" };
       },
     });
-    await run(() => sends);
+    const delivered = await deliverSignupMail(probe, "hashed-token", origin);
+    assert.equal(sends, 0, "must not send signup mail to probe@example.invalid");
+    assert.equal(delivered, false);
   } finally {
     useEmailBinding(undefined);
-    for (const [key, value] of saved) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
+    restoreEnv(saved);
   }
-}
-
-test("staging does not call the binding without an allowlist", async () => {
-  await withRecordingBinding("staging", undefined, async (sendCount) => {
-    const delivered = await deliverSignupMail(probe, "hashed-token", origin);
-    assert.equal(sendCount(), 0, "must not send signup mail to probe@example.invalid");
-    assert.equal(delivered, false);
-  });
 });
 
 test("production delivery is unaffected by an empty staging allowlist", async () => {
-  await withRecordingBinding("production", "", async (sendCount) => {
+  const saved = snapshotEnv();
+  let sends = 0;
+  try {
+    applyMailEnv("production", "");
+    useEmailBinding({
+      async send() {
+        sends++;
+        return { messageId: "msg-signup-test" };
+      },
+    });
     assert.equal(await deliverSignupMail(probe, "hashed-token", origin), true);
-    assert.equal(sendCount(), 1);
-  });
+    assert.equal(sends, 1);
+  } finally {
+    useEmailBinding(undefined);
+    restoreEnv(saved);
+  }
 });
 
 test("staging matches exact addresses after trimming and case folding", async () => {
-  await withRecordingBinding(" StAgInG ", " other@example.com, Owner@example.com , ", async (sendCount) => {
+  const saved = snapshotEnv();
+  let sends = 0;
+  try {
+    applyMailEnv(" StAgInG ", " other@example.com, Owner@example.com , ");
+    useEmailBinding({
+      async send() {
+        sends++;
+        return { messageId: "msg-signup-test" };
+      },
+    });
     assert.equal(await deliverSignupMail(probe, "hashed-token", origin), false);
     assert.equal(await deliverSignupMail("notowner@example.com", "hashed-token", origin), false);
-    assert.equal(sendCount(), 0);
+    assert.equal(sends, 0);
     assert.equal(await deliverSignupMail(owner, "hashed-token", origin), true);
-    assert.equal(sendCount(), 1);
-  });
+    assert.equal(sends, 1);
+  } finally {
+    useEmailBinding(undefined);
+    restoreEnv(saved);
+  }
 });
 
 test("an explicitly empty staging allowlist rejects the owner fixture", async () => {
-  await withRecordingBinding("staging", "", async (sendCount) => {
+  const saved = snapshotEnv();
+  let sends = 0;
+  try {
+    applyMailEnv("staging", "");
+    useEmailBinding({
+      async send() {
+        sends++;
+        return { messageId: "msg-signup-test" };
+      },
+    });
     assert.equal(await deliverSignupMail(owner, "hashed-token", origin), false);
-    assert.equal(sendCount(), 0);
-  });
+    assert.equal(sends, 0);
+  } finally {
+    useEmailBinding(undefined);
+    restoreEnv(saved);
+  }
 });
