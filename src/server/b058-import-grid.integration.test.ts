@@ -6,7 +6,7 @@ import { commitImportBatch, previewImport } from "./import-batch";
 import { rememberedImportMapping } from "./b058-import-grid";
 import { ORG2_ID, ORG_ID, USERS } from "./ids";
 import { templateHeaders, type ImportIssue } from "./owner-import";
-import { gridSummary, headerSignature, parseImportTable, proposeMapping, rowsToCheck, type GridMapping } from "../lib/b058-import-grid";
+import { commitOutcome, gridSummary, headerSignature, parseImportTable, proposeMapping, rowsToCheck, type GridMapping } from "../lib/b058-import-grid";
 import { insertTestAuthSession } from "./test-auth-session";
 import type { Session } from "./types";
 
@@ -164,5 +164,35 @@ test("MGT-117-AC10: A → B → A restores A's mapping, newest within the signat
     assert.deepEqual(visible, [ORG_ID]);
   } finally {
     await query(`DELETE FROM import_jobs WHERE column_map->>'fileName' = ANY($1::text[])`, [files]);
+  }
+});
+
+test("r1 BLOCKING 2 (MGT-117-AC14, B-006): a row imported elsewhere between preview and confirm is skipped, not counted as imported", async () => {
+  const stamp = stampOf();
+  const fileName = `race-${stamp}.csv`;
+  const elsewhere = `race-elsewhere-${stamp}.csv`;
+  const names = [1, 2].map(n => `格線匯入${stamp}-${n}`);
+  const email = `grid.${stamp}@example.com`;
+  const table = [headers, vacantRow(stamp, 1), vacantRow(stamp, 2)];
+  const proposal = proposeMapping(headers);
+  try {
+    // The grid previews both rows as new.
+    const summary = await gridFlow(admin(), fileName, table, proposal.mapping, proposal.pending);
+    assert.deepEqual(summary.importable.map(row => row.line), [2, 3]);
+    // Meanwhile row 3 is imported elsewhere.
+    const other = await commitImportBatch(manager(), { fileName: elsewhere, rows: [summary.importable[1].request] });
+    assert.equal(other.created.properties, 1);
+    // 確認匯入 sends both; B-006 reuses row 3 (no repeat), reported as a duplicate.
+    const result = await commitImportBatch(admin(), { fileName, rows: summary.importable.map(row => row.request),
+      grid: { gridSkipped: summary.skipped.length, headerSignature: await headerSignature(headers), mapping: proposal.mapping } });
+    assert.equal(result.errors.length, 0);
+    assert.equal(result.duplicateRows, 1);
+    assert.ok(result.warnings.some(issue => issue.key === "im_row_exists" && issue.line === 3));
+    const outcome = commitOutcome(summary.importable, summary.skipped, result);
+    assert.deepEqual([outcome.imported, outcome.skippedCount], [1, 1]);
+    assert.deepEqual(outcome.skipped.map(row => [row.line, row.exists]), [[3, true]]);
+    assert.equal((await query(`SELECT 1 FROM properties WHERE name = $1`, [names[1]])).rowCount, 1, "not created twice");
+  } finally {
+    await cleanup(names, [email], [fileName, elsewhere]);
   }
 });

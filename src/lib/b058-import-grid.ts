@@ -407,3 +407,63 @@ export function skippedRowsCsv(headers: string[], skipped: GridRow[], problemLab
 
 /** The commit body's PLT-42-AC4 audit fields (design note §7, §8). */
 export type GridAuditInput = { gridSkipped: number; headerSignature: string; mapping: GridMapping };
+
+/**
+ * Codex r1 BLOCKING 1: the grid cursor is keyed by the row's stable identity (GridRow.index), never by its position in
+ * the filtered 要處理 list, so a row that resolves and leaves the list can neither lend its draft to the row that moves
+ * into its place nor make navigation skip that row.
+ */
+export type GridAt = { index: number; col: number };
+export type GridCursor = { focus: GridAt | null; draft: string };
+
+export const cellValue = (rows: readonly GridRow[], at: GridAt) => rows.find(row => row.index === at.index)?.cells[at.col]?.value ?? "";
+
+/** Focus a cell: the draft starts from that row's own current value. */
+export function focusGridCell(rows: readonly GridRow[], at: GridAt): GridCursor {
+  return { focus: at, draft: cellValue(rows, at) };
+}
+
+/**
+ * Commit the focused cell. Enter always commits and counts as the user's review (even unchanged); leaving the cell
+ * (a blur, Tab or an arrow key) commits only a changed value and then counts as review. A commit for a cell the cursor
+ * is not on is ignored, so a late blur from the previous cell can never write the next cell's draft.
+ */
+export function commitGridCell(state: GridState, rows: readonly GridRow[], cursor: GridCursor, at: GridAt, how: "enter" | "leave"): GridState {
+  if (!cursor.focus || cursor.focus.index !== at.index || cursor.focus.col !== at.col) return state;
+  if (!rows.some(row => row.index === at.index)) return state;
+  const changed = cursor.draft !== cellValue(rows, at);
+  if (how === "leave" && !changed) return state;
+  return commitEdit(state, at.index, at.col, cursor.draft, true);
+}
+
+/**
+ * AC16 movement resolved against the CURRENT list (after the commit re-filtered it): Down/Enter go to the first row
+ * after the one left (by source order), Up to the last row before it; Left/Right stay on that row when it is still
+ * listed, else on the row that took its place. Left/Right move only with the caret at the text's edge (see moveCell).
+ */
+export function moveGridCell(visible: readonly GridRow[], from: GridAt, key: string, cols: number, caret?: Caret): GridAt | null {
+  const step = moveCell({ row: 1, col: from.col }, key, { rows: 3, cols }, caret);
+  if (!step) return null;
+  const after = visible.find(row => row.index > from.index);
+  const before = [...visible].reverse().find(row => row.index < from.index);
+  if (step.row === 2) return after ? { index: after.index, col: from.col } : null;
+  if (step.row === 0) return before ? { index: before.index, col: from.col } : null;
+  const same = visible.find(row => row.index === from.index) ?? after ?? before;
+  return same ? { index: same.index, col: step.col } : null;
+}
+
+/**
+ * Codex r1 BLOCKING 2: the done screen and 「下載略過的列」 come from the commit response, keeping B-006 semantics. A sent
+ * row the server reports as already stored (im_row_exists; counted in duplicateRows, nothing created) was not
+ * imported by this confirm: it is skipped, and it is in the download with the 「這些資料已經存在」 reason.
+ */
+export function commitOutcome(sent: readonly GridRow[], gridSkipped: readonly GridRow[],
+  result: { duplicateRows: number; warnings: readonly ImportIssue[]; errors: readonly ImportIssue[] }) {
+  const existing = new Set(result.warnings.filter(issue => issue.key === "im_row_exists").map(issue => issue.line));
+  const imported = sent.filter(row => !existing.has(row.line));
+  const already = sent.filter(row => existing.has(row.line)).map(row => ({ ...row, exists: true }));
+  const skipped = [...gridSkipped, ...already].sort((a, b) => a.index - b.index);
+  // duplicateRows counts the same rows; a mismatch means the lines could not be matched, so do not over-report imports.
+  const unmatched = Math.max(0, result.duplicateRows - already.length);
+  return { imported: imported.length - Math.min(unmatched, imported.length), skipped, skippedCount: skipped.length + unmatched };
+}

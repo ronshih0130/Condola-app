@@ -19,6 +19,7 @@ html[data-brand="v2"][data-brand-v3] .v3-imp-state { justify-items:center; text-
 html[data-brand="v2"][data-brand-v3] .v3-imp-state p { color:var(--c-text-2); line-height:1.7; }
 html[data-brand="v2"][data-brand-v3] .v3-imp-drop { display:grid; justify-items:center; gap:10px; padding:32px 20px; text-align:center; background:var(--c-surface); border:2px dashed var(--c-border-strong); border-radius:var(--r-lg); }
 html[data-brand="v2"][data-brand-v3] .v3-imp-drop span { color:var(--c-text-2); }
+html[data-brand="v2"][data-brand-v3] .v3-imp-sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 html[data-brand="v2"][data-brand-v3] .v3-imp-file { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
 html[data-brand="v2"][data-brand-v3] .v3-imp-actions { display:flex; flex-wrap:wrap; align-items:center; gap:12px; }
 html[data-brand="v2"][data-brand-v3] .v3-imp .btn { display:inline-flex; align-items:center; justify-content:center; min-height:44px; min-width:44px; padding:10px 16px; border:1px solid var(--c-primary); border-radius:var(--r-btn); background:var(--c-surface); color:var(--c-primary); text-decoration:none; font:inherit; cursor:pointer; }

@@ -7,11 +7,12 @@ import { brandV3ImportGridCopy } from "../../../../i18n/lanes/brand-v3-import-gr
 import { csvDocument, readSpreadsheet } from "../../../../lib/spreadsheet";
 import { desktopStore, gateMode, type GateMode } from "../../../../lib/b058-desktop-gate";
 import {
-  applyColumnFix, applySuggestion, cellKey, commitEdit, currentTable, gridSummary, headerSignature, moveCell, parseImportTable,
-  proposeMapping, rememberedFits, rowsToCheck, skippedRowsCsv, type GridRow, type GridState, type GridYellow,
+  applyColumnFix, applySuggestion, cellKey, commitGridCell, commitOutcome, currentTable, focusGridCell, gridSummary,
+  moveCell, moveGridCell, parseImportTable, rowsToCheck, skippedRowsCsv, type GridAt, type GridCursor, type GridRow, type GridState, type GridYellow,
 } from "../../../../lib/b058-import-grid";
+import { loadGridFile, previewInBatches } from "../../../../lib/b058-import-grid-io";
 import {
-  IMPORT_MAX_ROWS, IMPORT_PREVIEW_BATCH, fieldLabel, ignoredNationalIdHeaders, templateHeaders,
+  fieldLabel, ignoredNationalIdHeaders, templateHeaders,
   type ImportField, type ImportIssue, type ImportRequestRow, type ImportResult,
 } from "../../../../server/owner-import";
 import type { ImportRegion } from "../../../../server/import-region";
@@ -61,8 +62,6 @@ type Phase =
   | { kind: "done"; imported: number; skipped: number };
 type Loaded = { fileName: string; source: string[][]; rowNumbers: number[]; signature: string };
 
-const isSpreadsheet = (file: File) => /\.(csv|xlsx)$/i.test(file.name);
-
 export function ImportGridApp({ detailsEnabled, region }: { detailsEnabled: boolean; region: ImportRegion | null }) {
   const locale = useLocale();
   const t = useT();
@@ -73,15 +72,19 @@ export function ImportGridApp({ detailsEnabled, region }: { detailsEnabled: bool
   const [grid, setGrid] = useState<GridState>({ mapping: [], pending: [], edits: {}, reviewed: {} });
   const [verdicts, setVerdicts] = useState<ReadonlyMap<string, ImportIssue[]>>(new Map());
   const [mode, setMode] = useState<GridViewMode>("fix");
-  const [focus, setFocus] = useState<{ row: number; col: number } | null>(null);
-  const [peek, setPeek] = useState<{ row: number; col: number } | null>(null);
-  const [draft, setDraft] = useState("");
+  // Keyed by the row's stable index, never by its position in the filtered list (Codex r1 BLOCKING 1).
+  const [cursor, setCursor] = useState<GridCursor>({ focus: null, draft: "" });
+  const [peek, setPeek] = useState<GridAt | null>(null);
+  const [pendingMove, setPendingMove] = useState<{ from: GridAt; key: string } | null>(null);
   const [dialog, setDialog] = useState<ColumnDialog | null>(null);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [doneRows, setDoneRows] = useState<GridRow[]>([]);
   const guard = useRef(false);
   const tableRef = useRef<HTMLDivElement>(null);
+  // The current file load; aborted by a newer load and when the gate unmounts the grid (Codex r1 SHOULD 3).
+  const loading = useRef<AbortController | null>(null);
+  useEffect(() => () => loading.current?.abort(), []);
   const fieldName = useCallback((field: ImportField) => fieldLabel(field, locale), [locale]);
 
   const table = useMemo(() => (loaded ? currentTable(loaded.source, grid.edits) : []), [loaded, grid.edits]);
@@ -98,102 +101,125 @@ export function ImportGridApp({ detailsEnabled, region }: { detailsEnabled: bool
   const checkKey = toCheck.map(row => row.key).join("\n");
   useEffect(() => {
     if (phase.kind !== "grid" || !loaded || !toCheck.length) return;
-    let cancelled = false;
+    // Cleanup (new content, or the gate unmounting the grid) aborts the outstanding fetch and stops further batches.
+    const controller = new AbortController();
     const timer = setTimeout(() => {
-      void (async () => {
-        const found = new Map<string, ImportIssue[]>();
-        for (let offset = 0; offset < toCheck.length; offset += IMPORT_PREVIEW_BATCH) {
-          const batch = toCheck.slice(offset, offset + IMPORT_PREVIEW_BATCH);
-          const issues = await postPreview(loaded.fileName, batch.map(row => row.request));
-          for (const row of batch) found.set(row.key, issues.filter(issue => issue.line === row.line));
-        }
-        if (cancelled) return;
+      void previewInBatches(toCheck, (rows, signal) => postPreview(loaded.fileName, rows, signal), controller.signal).then(found => {
+        if (!found || controller.signal.aborted) return;
         setPreviewFailed(false);
         setVerdicts(previous => new Map([...previous, ...found]));
-      })().catch(() => { if (!cancelled) setPreviewFailed(true); });
+      }).catch(() => { if (!controller.signal.aborted) setPreviewFailed(true); });
     }, 300);
-    return () => { cancelled = true; clearTimeout(timer); };
+    return () => { controller.abort(); clearTimeout(timer); };
     // checkKey covers toCheck's content; the remaining inputs are stable for one loaded file.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [checkKey, phase.kind, loaded]);
 
   async function loadFile(next: File) {
+    loading.current?.abort();
+    const controller = new AbortController();
+    loading.current = controller;
     setFile(next);
     setNotice("");
     setPhase({ kind: "loading", fileName: next.name });
-    // Screenshots and PDF need OCR, a model call that stays release-blocked (PLT-42): the AC11 failure, file kept.
-    if (!isSpreadsheet(next)) { setPhase({ kind: "error", fileName: next.name }); return; }
-    try {
-      const bytes = new Uint8Array(await next.arrayBuffer());
-      const read = await readSpreadsheet(next.name, bytes, "auto", { reject1904: detailsEnabled });
-      if (read.rows.length < 2) { setPhase({ kind: "error", fileName: next.name, notice: t("im_empty") }); return; }
-      if (read.rows.length - 1 > IMPORT_MAX_ROWS) {
-        setPhase({ kind: "error", fileName: next.name, notice: t("im_too_many", { n: read.rows.length - 1, max: IMPORT_MAX_ROWS }) });
-        return;
-      }
-      const sourceHeaders = read.rows[0] ?? [];
-      const signature = await headerSignature(sourceHeaders);
-      const proposal = proposeMapping(sourceHeaders);
-      const remembered = rememberedFits(await lookupMapping(signature), sourceHeaders);
-      setLoaded({ fileName: next.name, source: read.rows, rowNumbers: read.rowNumbers, signature });
-      setGrid({
-        mapping: remembered ?? proposal.mapping,
-        pending: remembered ? sourceHeaders.map(() => false) : proposal.pending,
-        edits: {}, reviewed: {},
-      });
-      setVerdicts(new Map());
-      setMode("fix");
-      setFocus(null);
-      setDialog(null);
-      setPhase({ kind: "grid" });
-    } catch {
-      setPhase({ kind: "error", fileName: next.name });
+    const outcome = await loadGridFile(next, {
+      read: async (name, bytes) => readSpreadsheet(name, bytes, "auto", { reject1904: detailsEnabled }),
+      lookup: lookupMapping,
+    }, controller.signal);
+    if (controller.signal.aborted || outcome.kind === "aborted") return;
+    if (outcome.kind === "error") {
+      setPhase({ kind: "error", fileName: next.name, notice: outcome.notice ? t(outcome.notice.key, outcome.notice.vars) : undefined });
+      return;
     }
+    const { mapping, pending, ...rest } = outcome.loaded;
+    setLoaded(rest);
+    setGrid({ mapping, pending, edits: {}, reviewed: {} });
+    setVerdicts(new Map());
+    setMode("fix");
+    setCursor({ focus: null, draft: "" });
+    setDialog(null);
+    setPhase({ kind: "grid" });
   }
 
   const picker = { inputId: "v3-imp-file", accept: ACCEPT, onFile: (next: File) => void loadFile(next) };
 
-  /** AC16 / design note §5: Enter commits the cell and counts as the user's review even if unchanged; a blur commits it
-   *  and counts as review only when the value changed. Moving into the cell's suggestion panel is not a blur out of it. */
-  function commitFocused(event?: React.FocusEvent<HTMLInputElement>) {
-    if (!focus) return;
+  /** AC16 / design note §5: Enter commits and reviews even unchanged; leaving the cell commits (and reviews) only a
+   *  changed value. Moving into the suggestion panel is not leaving the cell. */
+  function commitAt(at: GridAt, how: "enter" | "leave", event?: React.FocusEvent<HTMLInputElement>) {
     const into = event?.relatedTarget;
     if (into instanceof Element && into.closest("[data-imp-panel]")) return;
-    const row = visibleRows[focus.row];
-    if (!row) return;
-    const changed = draft !== (row.cells[focus.col]?.value ?? "");
-    setGrid(state => commitEdit(state, row.index, focus.col, draft, !event || changed));
+    setGrid(state => commitGridCell(state, parsed.rows, cursor, at, how));
   }
 
-  function focusCell(rowAt: number, col: number) {
-    const row = visibleRows[rowAt];
-    setFocus({ row: rowAt, col });
-    setDraft(row?.cells[col]?.value ?? "");
+  function focusAt(at: GridAt) {
+    setPeek(null);
+    setCursor(focusGridCell(parsed.rows, at));
   }
 
-  function onKey(event: React.KeyboardEvent<HTMLInputElement>, rowAt: number, col: number) {
-    if (event.key === "Escape") { setDraft(visibleRows[rowAt]?.cells[col]?.value ?? ""); return; }
+  // Movement resolves against the list as it is after the commit re-filtered it.
+  useEffect(() => {
+    if (!pendingMove) return;
+    setPendingMove(null);
+    const next = moveGridCell(visibleRows, pendingMove.from, pendingMove.key, headers.length);
+    if (!next) {
+      if (!visibleRows.some(row => row.index === pendingMove.from.index)) setCursor({ focus: null, draft: "" });
+      return;
+    }
+    setCursor(focusGridCell(parsed.rows, next));
+    requestAnimationFrame(() => tableRef.current?.querySelector<HTMLInputElement>(`[data-cell="${next.index}:${next.col}"]`)?.focus());
+  }, [pendingMove, visibleRows, parsed.rows, headers.length]);
+
+  function onKey(event: React.KeyboardEvent<HTMLInputElement>, at: GridAt) {
+    if (event.key === "Escape") { setCursor(focusGridCell(parsed.rows, at)); return; }
+    if (event.key === "Tab" && !event.shiftKey) {
+      // Keyboard path to 「套用建議」: Tab from a flagged cell goes to its suggestion panel above the table.
+      const button = tableRef.current?.querySelector<HTMLButtonElement>("[data-imp-panel] button");
+      if (button) { event.preventDefault(); button.focus(); }
+      return;
+    }
     const input = event.currentTarget;
-    const next = moveCell({ row: rowAt, col }, event.key, { rows: visibleRows.length, cols: headers.length },
-      { start: input.selectionStart ?? 0, end: input.selectionEnd ?? 0, length: input.value.length });
-    if (event.key === "Enter") { event.preventDefault(); commitFocused(); }
-    if (!next) return;
-    // Moving focus blurs this cell, which commits it (review only if its value changed).
+    const caret = { start: input.selectionStart ?? 0, end: input.selectionEnd ?? 0, length: input.value.length };
+    if (event.key === "Enter") {
+      event.preventDefault();
+      commitAt(at, "enter");
+      setPendingMove({ from: at, key: "Enter" });
+      return;
+    }
+    if (!moveCell({ row: 1, col: at.col }, event.key, { rows: 3, cols: headers.length }, caret)) return;
     event.preventDefault();
-    requestAnimationFrame(() => tableRef.current?.querySelector<HTMLInputElement>(`[data-cell="${next.row}:${next.col}"]`)?.focus());
+    commitAt(at, "leave");
+    setPendingMove({ from: at, key: event.key });
+  }
+
+  /** From the suggestion panel, Escape or Shift+Tab returns to the cell it belongs to. */
+  function onPanelKey(event: React.KeyboardEvent<HTMLElement>, at: GridAt) {
+    if (event.key !== "Escape" && !(event.key === "Tab" && event.shiftKey)) return;
+    event.preventDefault();
+    tableRef.current?.querySelector<HTMLInputElement>(`[data-cell="${at.index}:${at.col}"]`)?.focus();
   }
 
   function onSuggest(row: GridRow, col: number, yellow: GridYellow) {
     if (yellow.kind === "header") { setDialog({ kind: "map", col, field: grid.mapping[col] ?? null }); return; }
     setGrid(state => applySuggestion(state, row.index, col, yellow));
-    setFocus(null);
     setPeek(null);
+    // Back to the cell (now resolved) so keyboard users keep their place.
+    setCursor(cursor.focus ? focusGridCell(parsed.rows, cursor.focus) : { focus: null, draft: "" });
+    requestAnimationFrame(() => tableRef.current?.querySelector<HTMLInputElement>(`[data-cell="${row.index}:${col}"]`)?.focus());
   }
 
+  /** AC15 confirm, keyboard reachable: opening it focuses 「套用」; Escape cancels; closing returns to that column's header. */
+  useEffect(() => {
+    if (dialog) tableRef.current?.querySelector<HTMLButtonElement>('[data-testid="imp-col-apply"]')?.focus();
+  }, [dialog]);
+  function closeDialog() {
+    const col = dialog?.col;
+    setDialog(null);
+    if (col !== undefined) requestAnimationFrame(() => tableRef.current?.querySelectorAll("th")[col]?.querySelector<HTMLElement>("button, select")?.focus());
+  }
   function onDialogApply() {
     if (!dialog) return;
     setGrid(state => applyColumnFix(state, dialog.kind === "map" ? { kind: "map", col: dialog.col, field: dialog.field } : dialog, parsed.rows));
-    setDialog(null);
+    closeDialog();
   }
 
   function reason(issue: ImportIssue) {
@@ -244,9 +270,11 @@ export function ImportGridApp({ detailsEnabled, region }: { detailsEnabled: bool
         setNotice(t("im_none"));
         return;
       }
-      setDoneRows(summary.skipped);
+      // X, Y and the download come from the commit response (B-006: a row already stored is skipped, not imported).
+      const outcome = commitOutcome(rows, summary.skipped, result);
+      setDoneRows(outcome.skipped);
       setNotice("");
-      setPhase({ kind: "done", imported: rows.length, skipped: summary.skipped.length });
+      setPhase({ kind: "done", imported: outcome.imported, skipped: outcome.skippedCount });
     } catch {
       setNotice(t("im_none"));
     } finally {
@@ -276,21 +304,23 @@ export function ImportGridApp({ detailsEnabled, region }: { detailsEnabled: bool
   ];
   return <div ref={tableRef}>
     <ImportGridView locale={locale} headers={headers} mapping={grid.mapping} pending={grid.pending} ignored={parsed.ignored}
-      rows={parsed.rows} reviewed={grid.reviewed} mode={mode} focus={focus} peek={peek} draft={draft} dialog={dialog} notices={notices}
+      rows={parsed.rows} reviewed={grid.reviewed} mode={mode} focus={cursor.focus} peek={peek} draft={cursor.draft} dialog={dialog} notices={notices}
       counts={{ total: summary.total, needsWork: summary.needsWork.length, importable: summary.importable.length, skipped: summary.skipped.length }}
       canConfirm={!busy && summary.importable.length > 0 && summary.waiting === 0}
       fieldName={fieldName} reason={reason}
       on={{
-        mode: next => { setMode(next); setFocus(null); setPeek(null); },
+        mode: next => { setMode(next); setCursor({ focus: null, draft: "" }); setPeek(null); },
         header: col => setDialog(columnFix(col, grid.pending, grid.mapping, parsed.rows, grid.reviewed)),
         map: (col, field) => setDialog({ kind: "map", col, field }),
         dialogApply: onDialogApply,
-        dialogCancel: () => setDialog(null),
-        focus: (row, col) => { setPeek(null); focusCell(row, col); },
-        peek: (row, col) => setPeek({ row, col }),
-        draft: setDraft,
-        commit: commitFocused,
+        dialogCancel: closeDialog,
+        dialogKey: event => { if (event.key === "Escape") { event.preventDefault(); closeDialog(); } },
+        focus: focusAt,
+        peek: setPeek,
+        draft: value => setCursor(previous => ({ ...previous, draft: value })),
+        commit: (event, at) => commitAt(at, "leave", event),
         key: onKey,
+        panelKey: onPanelKey,
         suggest: onSuggest,
         download: () => downloadSkipped(summary.skipped),
         confirm: () => void confirmImport(),
@@ -299,11 +329,11 @@ export function ImportGridApp({ detailsEnabled, region }: { detailsEnabled: bool
 }
 
 /** MGT-117-AC10 lookup; any failure is "nothing remembered" (the proposal stays). */
-async function lookupMapping(signature: string): Promise<unknown> {
+async function lookupMapping(signature: string, signal: AbortSignal): Promise<unknown> {
   try {
     const response = await fetch("/api/import/mapping", {
       method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin",
-      body: JSON.stringify({ headerSignature: signature }),
+      body: JSON.stringify({ headerSignature: signature }), signal,
     });
     if (!response.ok) return null;
     return ((await response.json()) as { mapping?: unknown }).mapping ?? null;
@@ -312,10 +342,10 @@ async function lookupMapping(signature: string): Promise<unknown> {
   }
 }
 
-async function postPreview(fileName: string, rows: ImportRequestRow[]) {
+async function postPreview(fileName: string, rows: ImportRequestRow[], signal: AbortSignal) {
   const response = await fetch("/api/import", {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ mode: "preview", fileName, rows }),
+    body: JSON.stringify({ mode: "preview", fileName, rows }), signal,
   });
   const body = (await response.json()) as { issues?: ImportIssue[] };
   if (!response.ok) throw body;

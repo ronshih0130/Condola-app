@@ -1,7 +1,7 @@
 import React from "react";
 import type { Locale } from "../../../../i18n";
 import { brandV3ImportGridCopy, fillImportGrid } from "../../../../i18n/lanes/brand-v3-import-grid";
-import { cellKey, rowStanding, type GridMapping, type GridReview, type GridRow, type GridYellow } from "../../../../lib/b058-import-grid";
+import { cellKey, rowStanding, type GridAt, type GridMapping, type GridReview, type GridRow, type GridYellow } from "../../../../lib/b058-import-grid";
 import { IMPORT_FIELDS, type ImportField, type ImportIssue } from "../../../../server/owner-import";
 import { EmptyIllustration } from "../../../empty-illustration";
 
@@ -123,9 +123,10 @@ export type GridViewProps = {
   mode: GridViewMode;
   counts: { total: number; needsWork: number; importable: number; skipped: number };
   canConfirm: boolean;
-  focus: { row: number; col: number } | null;
+  /** The focused cell, by the row's stable index (never its position in the filtered list). */
+  focus: GridAt | null;
   /** The flagged cell under the pointer (AC6 hover); the focused cell otherwise. */
-  peek?: { row: number; col: number } | null;
+  peek?: GridAt | null;
   draft: string;
   dialog: ColumnDialog | null;
   notices: string[];
@@ -137,11 +138,13 @@ export type GridViewProps = {
     map?: (col: number, field: ImportField | null) => void;
     dialogApply?: () => void;
     dialogCancel?: () => void;
-    focus?: (row: number, col: number) => void;
-    peek?: (row: number, col: number) => void;
+    dialogKey?: (event: React.KeyboardEvent<HTMLElement>) => void;
+    focus?: (at: GridAt) => void;
+    peek?: (at: GridAt) => void;
     draft?: (value: string) => void;
-    commit?: (event: React.FocusEvent<HTMLInputElement>) => void;
-    key?: (event: React.KeyboardEvent<HTMLInputElement>, row: number, col: number) => void;
+    commit?: (event: React.FocusEvent<HTMLInputElement>, at: GridAt) => void;
+    key?: (event: React.KeyboardEvent<HTMLInputElement>, at: GridAt) => void;
+    panelKey?: (event: React.KeyboardEvent<HTMLElement>, at: GridAt) => void;
     suggest?: (row: GridRow, col: number, yellow: GridYellow) => void;
     download?: () => void;
     confirm?: () => void;
@@ -154,6 +157,8 @@ export function columnFix(col: number, pending: boolean[], mapping: GridMapping,
   if (rows.some(row => row.cells[col]?.yellow?.kind === "date" && !reviewed[cellKey(row.index, col)])) return { kind: "dates", col };
   return null;
 }
+
+const LEGEND_ID = "v3-imp-legend";
 
 /** imp-grid / -all / -hover / -col (AC4…AC9, AC15, AC16). */
 export function ImportGridView(props: GridViewProps) {
@@ -169,7 +174,7 @@ export function ImportGridView(props: GridViewProps) {
   // AC6 (mockup imp-grid-hover): the reason and 「套用建議：{內容}」 for the hovered or focused flagged cell, shown above
   // the table so the scrolling grid never clips it.
   const at = props.peek ?? focus;
-  const activeRow = at ? shown[at.row] : undefined;
+  const activeRow = at ? shown.find(row => row.index === at.index) : undefined;
   const activeFlags = at ? flags(activeRow, at.col) : { yellow: null, red: null };
   const active = at && activeRow && (activeFlags.yellow || activeFlags.red) ? { row: activeRow, col: at.col, ...activeFlags } : null;
   return <section className="v3-imp" data-testid="imp-grid" data-mode={mode}>
@@ -182,16 +187,18 @@ export function ImportGridView(props: GridViewProps) {
         <button type="button" aria-pressed={mode === "fix"} data-testid="imp-view-fix" onClick={() => on?.mode?.("fix")}>{fillImportGrid(c.fix, { n: counts.needsWork })}</button>
         <button type="button" aria-pressed={mode === "all"} data-testid="imp-view-all" onClick={() => on?.mode?.("all")}>{fillImportGrid(c.all, { n: counts.total })}</button>
       </div>
-      <p className="v3-imp-legend" data-testid="imp-legend">{c.legend}</p>
+      <p className="v3-imp-legend" id={LEGEND_ID} data-testid="imp-legend">{c.legend}</p>
     </div>
-    {dialog ? <div className="v3-imp-dialog" role="dialog" aria-label={c.colAria} data-testid="imp-col-dialog">
-      <p>{dialog.kind === "dates" ? c.colDates : fillImportGrid(c.colMap, { f: dialog.field ? props.fieldName(dialog.field) : c.noImport })}</p>
+    {dialog ? <div className="v3-imp-dialog" role="dialog" aria-label={c.colAria} aria-describedby="v3-imp-col-question" data-testid="imp-col-dialog"
+      onKeyDown={event => on?.dialogKey?.(event)}>
+      <p id="v3-imp-col-question">{dialog.kind === "dates" ? c.colDates : fillImportGrid(c.colMap, { f: dialog.field ? props.fieldName(dialog.field) : c.noImport })}</p>
       <div className="v3-imp-actions">
         <button className="btn pri" type="button" data-testid="imp-col-apply" onClick={on?.dialogApply}>{c.apply}</button>
         <button className="btn" type="button" data-testid="imp-col-cancel" onClick={on?.dialogCancel}>{c.cancel}</button>
       </div>
     </div> : null}
-    {active ? <div className="v3-imp-dialog" role="dialog" aria-label={c.cellAria} data-testid="imp-cell-panel" data-imp-panel="">
+    {active ? <div className="v3-imp-dialog" role="group" aria-label={c.cellAria} data-testid="imp-cell-panel" data-imp-panel=""
+      onKeyDown={event => on?.panelKey?.(event, { index: active.row.index, col: active.col })}>
       {active.red ? active.red.map((issue, index) => <p key={index}>{props.reason(issue)}</p>) : null}
       {active.yellow?.kind === "date" ? <p>{c.dateUnsure}</p> : null}
       {active.yellow ? <div className="v3-imp-actions"><button className="btn" type="button" data-testid="imp-suggest"
@@ -213,18 +220,24 @@ export function ImportGridView(props: GridViewProps) {
             </select>
           </th>;
         })}</tr></thead>
-        <tbody>{shown.map((row, visible) => <tr key={row.index} data-line={row.line} data-testid="imp-row">
+        <tbody>{shown.map(row => <tr key={row.index} data-line={row.line} data-testid="imp-row">
           {headers.map((_, col) => {
             const cell = row.cells[col];
             const { yellow, red } = flags(row, col);
-            const focused = focus?.row === visible && focus.col === col;
+            const here = { index: row.index, col };
+            const focused = focus?.index === row.index && focus.col === col;
             const state = yellow ? "is-yellow" : red ? "is-red" : "";
+            // Codex r1 SHOULD 4: a flagged cell is described by its own reason (approved strings only) and the legend.
+            const reasonId = `v3-imp-why-${row.index}-${col}`;
+            const why = red ? red.map(issue => props.reason(issue)) : yellow ? [yellow.kind === "date" ? c.dateUnsure : fillImportGrid(c.suggest, { v: yellow.suggestion })] : [];
             return <td key={col} className={`v3-imp-td ${state}`.trim()} data-state={yellow ? "yellow" : red ? "red" : "ok"}
-              onMouseEnter={yellow || red ? () => on?.peek?.(visible, col) : undefined}>
-              <input className="v3-imp-cell" data-cell={`${visible}:${col}`} aria-label={`${headers[col]} ${row.line}`}
-                aria-invalid={red ? true : undefined} value={focused ? draft : cell?.value ?? ""}
-                onFocus={() => on?.focus?.(visible, col)} onChange={event => on?.draft?.(event.target.value)}
-                onBlur={event => on?.commit?.(event)} onKeyDown={event => on?.key?.(event, visible, col)} />
+              onMouseEnter={yellow || red ? () => on?.peek?.(here) : undefined}>
+              <input className="v3-imp-cell" data-cell={`${row.index}:${col}`} aria-label={`${headers[col]} ${row.line}`}
+                aria-invalid={red ? true : undefined} aria-describedby={why.length ? `${reasonId} ${LEGEND_ID}` : undefined}
+                value={focused ? draft : cell?.value ?? ""}
+                onFocus={() => on?.focus?.(here)} onChange={event => on?.draft?.(event.target.value)}
+                onBlur={event => on?.commit?.(event, here)} onKeyDown={event => on?.key?.(event, here)} />
+              {why.length ? <span className="v3-imp-sr" id={reasonId}>{why.join("；")}</span> : null}
             </td>;
           })}
         </tr>)}</tbody>

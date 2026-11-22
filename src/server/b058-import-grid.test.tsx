@@ -333,14 +333,14 @@ test("MGT-117-AC4…AC9, AC13: the grid states carry the approved copy, the togg
   assert.match(fix, /下載略過的列/);
   assert.doesNotMatch(fix, /套用建議|data-testid="imp-cell-panel"/, "the suggestion shows only for the hovered or focused cell");
   // imp-grid-hover: the focused (or hovered) flagged cell's reason and 「套用建議：{內容}」, above the table.
-  const focused = renderToStaticMarkup(<ImportGridView {...viewProps(parsed, {})} focus={{ row: 1, col: col("startDate") }} />);
-  assert.match(focused, /role="dialog" aria-label="儲存格建議"/);
+  const focused = renderToStaticMarkup(<ImportGridView {...viewProps(parsed, {})} focus={{ index: 2, col: col("startDate") }} />);
+  assert.match(focused, /role="group" aria-label="儲存格建議"/);
   assert.match(focused, /日期格式還不確定/);
   assert.match(focused, /套用建議：2027-07-05/);
-  const hovered = renderToStaticMarkup(<ImportGridView {...viewProps(parsed, {})} peek={{ row: 0, col: col("rent") }} />);
+  const hovered = renderToStaticMarkup(<ImportGridView {...viewProps(parsed, {})} peek={{ index: 1, col: col("rent") }} />);
   assert.match(hovered, /缺少「月租」/);
   assert.doesNotMatch(hovered, /套用建議/, "a red cell is fixed by an edit, not a suggestion");
-  assert.doesNotMatch(renderToStaticMarkup(<ImportGridView {...viewProps(parsed, {})} focus={{ row: 0, col: 0 }} />), /imp-cell-panel/, "an OK cell has no panel");
+  assert.doesNotMatch(renderToStaticMarkup(<ImportGridView {...viewProps(parsed, {})} focus={{ index: 1, col: 0 }} />), /imp-cell-panel/, "an OK cell has no panel");
   assert.equal(fix.match(/data-testid="imp-row"/g)?.length, 2, "要處理 shows only rows to handle");
   assert.match(fix, /aria-label="起租日 對應欄"/);
   assert.match(fix, /（不匯入）/);
@@ -389,8 +389,9 @@ test("MGT-117-AC1/AC2/AC11/AC14: upload, loading, error (file kept) and done sta
   assert.match(done, /href="\/m\/leases"/);
   // Screenshots and PDF need OCR (a model call, release-blocked): the client routes them to the failure state.
   const app = read("src/components/v3/m/import/import-grid.tsx");
-  assert.match(app, /if \(!isSpreadsheet\(next\)\) \{ setPhase\(\{ kind: "error", fileName: next\.name \}\); return; \}/);
-  assert.doesNotMatch(app, /openai|anthropic|ocr\(|tesseract|https?:\/\//i, "no model, OCR or outbound call");
+  const io = read("src/lib/b058-import-grid-io.ts");
+  assert.match(io, /if \(!isSpreadsheet\(file\.name\)\) return \{ kind: "error" \};/);
+  for (const source of [app, io]) assert.doesNotMatch(source, /openai|anthropic|ocr\(|tesseract|https?:\/\//i, "no model, OCR or outbound call");
   assert.equal([...app.matchAll(/fetch\("([^"]+)"/g)].map(match => match[1]).sort().join(","), "/api/import,/api/import,/api/import/mapping");
 });
 
@@ -634,8 +635,3 @@ test("POST /api/import/mapping: props.edit (403), JSON only (415), a valid signa
   assert.deepEqual((await runMappingRoute({})).body, { mapping: null });
 });
 
-test("MGT-117-AC6 / AC16 wiring: Enter reviews even unchanged; a blur reviews only after a change", () => {
-  const source = readFileSync("src/components/v3/m/import/import-grid.tsx", "utf8");
-  assert.match(source, /const changed = draft !== \(row\.cells\[focus\.col\]\?\.value \?\? ""\);\n    setGrid\(state => commitEdit\(state, row\.index, focus\.col, draft, !event \|\| changed\)\);/);
-  assert.match(source, /if \(event\.key === "Enter"\) \{ event\.preventDefault\(\); commitFocused\(\); \}/, "Enter commits without a blur event, so it reviews");
-});
