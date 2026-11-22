@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
-import { brandRepairList, brandRepairPanel, opsInternalNote, opsRepairWrite } from "./b057-repairs";
+import { brandRepairList, brandRepairPanel, estimatePending, opsInternalNote, opsRepairWrite } from "./b057-repairs";
 import { FlowError } from "./errors";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -43,9 +43,21 @@ async function fixture(name: string) {
   let n = 0;
   const ticket = async (status: string, assignee: string | null = null) => (await db.query(`INSERT INTO maintenance_tickets(org_id,ticket_number,property_id,unit_id,title,status,assigned_member_id)
     VALUES($1,$2,$3,$4,$5,$6::ticket_status,$7) RETURNING id::text`, [org, ++n, property, unit, `Synthetic ${n}`, status, assignee])).rows[0].id as string;
-  const vendorJob = async (ticketId: string) => db.query(`INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at)
-    VALUES($1,$2,'Synthetic vendor','+886912000111','Mon',$3,now()+interval '7 days')`, [org, ticketId, randomBytes(32).toString("hex")]);
-  return { org, staff, member, ticket, vendorJob };
+  const vendorJob = async (ticketId: string, expired = false) => db.query(`INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,created_at)
+    VALUES($1,$2,'Synthetic vendor','+886912000111','Mon',$3,CASE WHEN $4 THEN now()-interval '1 day' ELSE now()+interval '7 days' END,
+      CASE WHEN $4 THEN now()-interval '30 days' ELSE now() END)`, [org, ticketId, randomBytes(32).toString("hex"), expired]);
+  /** A current B-013 estimate version above its threshold with no decision: owner approval pending. */
+  const pendingEstimate = async (ticketId: string) => {
+    const version = randomUUID();
+    await db.query("BEGIN");
+    await db.query(`INSERT INTO app.b013_estimate_heads(org_id,ticket_id,current_version_id) VALUES($1,$2,$3)`, [org, ticketId, version]);
+    await db.query(`INSERT INTO app.b013_estimate_versions(id,org_id,ticket_id,property_id,version_no,currency,minor_unit,amount_minor,work_scope,
+      designated_ownership_id,designated_contact_id,designated_principal_id,captured_threshold_minor,threshold_source,threshold_provenance_sha256,payload_sha256,submitted_by)
+      VALUES($1,$2,$3,$4,1,'TWD',0,600000,'Synthetic scope',$5,$5,$5,100000,'regional_default',sha256('t'),sha256('p'),$6)`,
+      [version, org, ticketId, property, randomUUID(), staff.admin.userId]);
+    await db.query("COMMIT");
+  };
+  return { org, staff, member, ticket, vendorJob, pendingEstimate };
 }
 const state = async (id: string) => (await db.query(`SELECT status::text, assigned_member_id::text AS member, closed_at IS NOT NULL AS closed FROM maintenance_tickets WHERE id=$1`, [id])).rows[0];
 const comments = async (id: string) => (await db.query(`SELECT body, is_internal, status_from::text AS "from", status_to::text AS "to" FROM ticket_comments WHERE ticket_id=$1 ORDER BY created_at, is_internal, body NULLS FIRST`, [id])).rows;
@@ -117,4 +129,34 @@ test("S2 progress guard (D4): no-op, 處理中, 已完成 → closed, refusals G
     const x = await f.ticket(status, f.member.maintenance);
     await assert.rejects(opsRepairWrite(f.staff.admin, x, { mode: "progress", target: "in_progress" }), denied, status);
   }
+});
+
+test("Codex S2 r1 G2: an active, unrevoked vendor job with an EXPIRED link still owns completion; the handler is still the vendor", async () => {
+  const f = await fixture("B057 S2 expired");
+  const t = await f.ticket("assigned");
+  await f.vendorJob(t, true);
+  await assert.rejects(opsRepairWrite(f.staff.admin, t, { mode: "progress", target: "done" }), denied, "no direct close past vendor completion");
+  assert.equal((await state(t)).status, "assigned");
+  const p = await brandRepairPanel(f.staff.admin, t, "progress");
+  if (p.state !== "ready") assert.fail();
+  assert.deepEqual(p.options, ["assigned", "in_progress"]); assert.equal(p.handler, "Synthetic vendor"); assert.equal(p.canReassign, false);
+  const list = await brandRepairList(f.staff.admin);
+  if (list.state !== "ready") assert.fail(); assert.equal(list.rows.find(r => r.id === t)?.handler, "Synthetic vendor");
+});
+
+test("Codex S2 r1 G5: while the current estimate awaits owner approval, 處理中 / 已完成 are neither offered nor written", async () => {
+  const f = await fixture("B057 S2 estimate");
+  const t = await f.ticket("assigned", f.member.maintenance);
+  const free = await f.ticket("assigned", f.member.maintenance);
+  await f.pendingEstimate(t);
+  assert.equal(await estimatePending(f.staff.admin, t), true);
+  assert.equal(await estimatePending(f.staff.admin, free), false, "no estimate version: not pending");
+  const p = await brandRepairPanel(f.staff.manager, t, "progress");
+  if (p.state !== "ready") assert.fail(); assert.deepEqual(p.options, ["assigned"]);
+  const m = await brandRepairPanel(f.staff.maintenance, t, "progress");
+  if (m.state !== "ready") assert.fail(); assert.deepEqual(m.options, ["assigned"], "maintenance gets the same options");
+  for (const target of ["in_progress", "done"]) await assert.rejects(opsRepairWrite(f.staff.admin, t, { mode: "progress", target }), denied, target);
+  assert.equal((await state(t)).status, "assigned");
+  const q = await brandRepairPanel(f.staff.manager, free, "progress");
+  if (q.state !== "ready") assert.fail(); assert.deepEqual(q.options, ["assigned", "in_progress", "done"]);
 });

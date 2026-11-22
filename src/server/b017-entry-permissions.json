@@ -484,5 +484,7 @@
   "src/server/b057-repairs.ts#brandRepairList": "tickets.update",
   "src/server/b057-repairs.ts#brandRepairPanel": "tickets.update",
   "src/server/b057-repairs.ts#opsRepairWrite": "tickets.update",
-  "src/server/b057-repairs.ts#opsInternalNote": "tickets.update"
+  "src/server/b057-repairs.ts#opsInternalNote": "tickets.update",
+  "src/server/b057-actions.ts#actionOpsDispatchNote": "tickets.update",
+  "src/server/b057-repairs.ts#estimatePending": "tickets.update"
 }

@@ -42,17 +42,22 @@ export type ProgressFacts = {
   status: TicketStatus;
   /** maintenance_tickets.assigned_member_id is set. */
   hasAssignee: boolean;
-  /** An active, unrevoked, unexpired repair_vendor_jobs row exists for the ticket. */
+  /** An active, unrevoked repair_vendor_jobs row exists for the ticket. Link expiry does not end the assignment
+   * (Codex S2 r1): an expired link still leaves completion with the vendor flow. */
   vendorJob: boolean;
+  /** G5: the ticket's current B-013 estimate version is not dispatch-allowed (owner approval pending, returned, or
+   * approvals OFF while an estimate exists). b026_work_guard refuses 處理中 / 已完成 then; the drawer never offers them. */
+  estimatePending?: boolean;
 };
-export type ProgressRefusal = "terminal" | "vendor_owns_completion" | "no_handler" | "has_handler" | "unknown_target";
+export type ProgressRefusal = "terminal" | "vendor_owns_completion" | "no_handler" | "has_handler" | "estimate_pending" | "unknown_target";
 
 /**
  * G1 closed / cancelled / resolved: no change here (a reopen is B-097 重開; resolved is the 核對費用 turn).
  * G2 已完成 while a vendor job is active: the vendor closes it (送出完工 / cost report + 核對費用).
  * G3 已派工 or 處理中 without a handler.
  * G4 待派工 while a handler exists (no silent un-dispatch).
- * G5 (estimate approval) stays the database trigger b026_work_guard; G6 (who may write) is the caller's admission.
+ * G5 處理中 / 已完成 while the current estimate is not dispatch-allowed (b026_work_guard stays the database backstop).
+ * G6 (who may write) is the caller's admission.
  * Choosing the value the ticket already shows is a no-op, never a write (on_hold stays on_hold).
  */
 export function checkProgress(facts: ProgressFacts, target: unknown): { ok: true; write: TicketStatus | null } | { ok: false; reason: ProgressRefusal } {
@@ -61,6 +66,7 @@ export function checkProgress(facts: ProgressFacts, target: unknown): { ok: true
   if (progressValue(facts.status) === target) return { ok: true, write: null };
   const handler = facts.hasAssignee || facts.vendorJob;
   if (target === "done" && facts.vendorJob) return { ok: false, reason: "vendor_owns_completion" };
+  if ((target === "in_progress" || target === "done") && facts.estimatePending) return { ok: false, reason: "estimate_pending" };
   if ((target === "assigned" || target === "in_progress") && !handler) return { ok: false, reason: "no_handler" };
   if (target === "open" && handler) return { ok: false, reason: "has_handler" };
   return { ok: true, write: targetStatus(target) };

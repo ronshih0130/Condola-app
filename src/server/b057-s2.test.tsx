@@ -69,6 +69,9 @@ test("S2 list: lead 「{n} 件報修還沒結案。」, one chip and one outline
 test("S2 MGT-116-AC7: TIX empty with one primary, skeleton, error in place, P-ACC 403 with the Q60 hint and no button", () => {
   const empty = renderToStaticMarkup(<RepairsView data={list([], { open: 0, cancelled: 0 })} locale="zh-TW" params={{}} />);
   for (const text of ["沒有未結案的報修", "租客送出報修後會出現在這裡，你也可以幫租客新增。", "幫租客新增報修", "0 件報修還沒結案。"]) assert.ok(empty.includes(text), text);
+  // 幫租客新增報修 links to the existing full-page create form; there is no create drawer.
+  assert.ok(anchors(empty).some(([href, label]) => href === "/m/tickets?new=1#new-ticket" && label === "幫租客新增報修"));
+  assert.ok(!anchors(empty).some(([href]) => href.includes("panel=new")));
   assert.equal(solid(empty), 1); assert.ok(empty.includes("<svg"));
   const noCreate = renderToStaticMarkup(<RepairsView data={list([], { canCreate: false })} locale="zh-TW" params={{}} />);
   assert.equal(solid(noCreate), 0);
@@ -143,7 +146,7 @@ function compile(source: string, mocks: Record<string, unknown>) {
 const session: Session = { userId: id(1), sessionId: id(2), orgId: id(3), liveOrgId: id(3), environment: "live", kind: "staff", role: "manager",
   locale: "zh-TW", calendar: "gregorian", leaseId: null, name: "Synthetic", email: "" };
 test("/m/tickets flag OFF renders exactly the base page (same reads); ON renders only the v3 body", async () => {
-  const run = async (source: string, flag: boolean) => {
+  const run = async (source: string, flag: boolean, query: Record<string, string> = {}) => {
     const trace: string[] = [];
     const Stub = (name: string) => { const C = (props: { children?: React.ReactNode }) => <div data-stub={name}>{props.children}</div>; C.displayName = name; return C; };
     const page = compile(source, {
@@ -166,7 +169,7 @@ test("/m/tickets flag OFF renders exactly the base page (same reads); ON renders
       "@/components/v3/m/tickets/ops-page": { RepairsV3Page: () => { trace.push("v3"); return <div data-v3 />; } },
       "@/components/v3/m/tickets/ops": { RepairsLoading: () => <div data-loading /> },
     }).default as (p: unknown) => Promise<React.ReactElement>;
-    return { html: renderToStaticMarkup(await page({ searchParams: Promise.resolve({}) })), trace };
+    return { html: renderToStaticMarkup(await page({ searchParams: Promise.resolve(query) })), trace };
   };
   const base = await run(baseline("src/app/m/tickets/page.tsx"), false);
   const off = await run(read("src/app/m/tickets/page.tsx"), false);
@@ -175,11 +178,16 @@ test("/m/tickets flag OFF renders exactly the base page (same reads); ON renders
   const on = await run(read("src/app/m/tickets/page.tsx"), true);
   assert.deepEqual(on.trace, ["consent", "session", "flag", "v3"]);
   assert.match(on.html, /ops-list\.css/); assert.match(on.html, /ops-drawer\.css/);
+  // 幫租客新增報修 (?new=1): today's full page with its create form, flag ON or OFF.
+  const create = await run(read("src/app/m/tickets/page.tsx"), true, { new: "1" });
+  const createBase = await run(baseline("src/app/m/tickets/page.tsx"), false, { new: "1" });
+  assert.equal(create.html, createBase.html); assert.match(create.html, /id="new-ticket"/);
+  assert.deepEqual(create.trace, ["consent", "session", "flag", ...createBase.trace.slice(2)]);
 });
 
 // ---- Server actions: flag OFF → 404 before any input is read ----
 test("S2 actions flag OFF: consent, session, flag, then notFound before any form field is read or written", async () => {
-  for (const name of ["actionOpsDispatch", "actionOpsProgress"] as const) for (const flag of [false, "throw"] as const) {
+  for (const name of ["actionOpsDispatch", "actionOpsProgress", "actionOpsDispatchNote"] as const) for (const flag of [false, "throw"] as const) {
     const trace: string[] = [];
     const mod = compile(read("src/server/b057-actions.ts"), {
       "next/headers": { headers: async () => { trace.push("headers"); return new Map(); } },
@@ -198,4 +206,43 @@ test("S2 actions flag OFF: consent, session, flag, then notFound before any form
     await assert.rejects((mod[name] as (f: FormData) => Promise<void>)(form), /NEXT_NOT_FOUND/);
     assert.deepEqual(trace, ["consent", "session", "flag", "404"], `${name} ${flag}`);
   }
+});
+
+test("Codex S2 r1 G5 rule: 處理中 / 已完成 are refused and never offered while the estimate is pending; other moves unaffected", () => {
+  const facts = { status: "assigned" as const, hasAssignee: false, vendorJob: true, estimatePending: true };
+  assert.deepEqual(progressOptions(facts), ["assigned"]);
+  assert.deepEqual(checkProgress(facts, "in_progress"), { ok: false, reason: "estimate_pending" });
+  assert.deepEqual(checkProgress({ ...facts, vendorJob: false, hasAssignee: true }, "done"), { ok: false, reason: "estimate_pending" });
+  assert.deepEqual(checkProgress({ status: "in_progress", hasAssignee: true, vendorJob: false, estimatePending: true }, "in_progress"), { ok: true, write: null }, "staying is a no-op");
+  assert.deepEqual(progressOptions({ status: "assigned", hasAssignee: false, vendorJob: true }), ["assigned", "in_progress"], "Codex repro without approval facts");
+  // The writer and the readers never treat link expiry as the end of a vendor job (G2).
+  assert.doesNotMatch(read("src/server/b057-repairs.ts"), /expires_at > now\(\)/);
+});
+
+test("Codex S2 r1: a committed vendor dispatch whose 備註 fails reports it, and the note can be saved again without a second dispatch", async () => {
+  const trace: string[] = [];
+  let noteOk = false;
+  const mod = compile(read("src/server/b057-actions.ts"), {
+    "next/headers": { headers: async () => new Map([["host", "localhost:3000"]]) },
+    "next/navigation": { notFound: () => { throw new Error("404"); }, redirect: (url: string) => { trace.push(`redirect:${url}`); throw Object.assign(new Error("NEXT_REDIRECT"), { digest: "NEXT_REDIRECT" }); } },
+    "./consent-gate": { requireCurrentConsent: async () => {} },
+    "./b057-daily-ops-flags": { dailyOpsPanelEnabledForOrg: async () => true },
+    "./b057-repairs": { canManageRepairs: () => true, opsRepairWrite: () => assert.fail("internal path"),
+      opsInternalNote: async (_s: Session, _t: string, note: string) => { trace.push(`note:${note}`); if (!noteOk) throw new Error("synthetic"); } },
+    "./b017-custom-role-governance": { guardEffectiveSession: async (s: Session) => s },
+    "./errors": { logServerError: () => { trace.push("log"); } },
+    "./repair-rules": { isUuid: () => true },
+    "./session": { getSession: async () => session },
+    "./vendor-repair": { dispatchVendor: async () => { trace.push("dispatch"); return { jobId: "j", url: "u" }; } },
+  });
+  const form = (entries: Record<string, string>) => ({ get: (k: string) => entries[k] ?? null }) as unknown as FormData;
+  await assert.rejects((mod.actionOpsDispatch as (f: FormData) => Promise<void>)(form({ ticketId: id(9), handler: "vendor", vendorId: id(30), contactWindow: "Mon", note: "gate 1234" })), /NEXT_REDIRECT/);
+  assert.deepEqual(trace, ["dispatch", "note:gate 1234", "log", `redirect:/m/tickets?panel=dispatched&ticket=${id(9)}&note=failed`]);
+  trace.length = 0; noteOk = true;
+  await assert.rejects((mod.actionOpsDispatchNote as (f: FormData) => Promise<void>)(form({ ticketId: id(9), note: "gate 1234" })), /NEXT_REDIRECT/);
+  assert.deepEqual(trace, ["note:gate 1234", `redirect:/m/tickets?panel=dispatched&ticket=${id(9)}`], "no second dispatch");
+  const html = renderToStaticMarkup(<DispatchedDrawer locale="zh-TW" closeHref="/m/tickets" dispatched={{ vendor: "V", link: "http://localhost/v/abc" }}
+    noteRetry={{ ticketId: id(9), filter: "", action: async () => {} }} />);
+  for (const text of ["沒有存成功，請再試一次。", "備註", "再試一次", "複製連結"]) assert.ok(html.includes(text), text);
+  assert.match(html, /name="note"/);
 });
