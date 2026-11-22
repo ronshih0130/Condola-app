@@ -60,6 +60,25 @@ export function leasesListSql(contact: boolean) {
  AND ($2::text IS NULL OR ${leasesSearchTerms(contact)})
  ORDER BY l.created_at DESC, l.id LIMIT $4 OFFSET $5`;
 }
+type LeaseRead = { roles: readonly string[]; contact: boolean | null; q: string; page: number; now: string };
+/** The R3-LIST read inside an admitted transaction: the membership decides, never the session's cached role. */
+async function leaseRows(client: Parameters<Parameters<typeof tx>[1]>[0], admitted: Session, read: LeaseRead) {
+  const context = (await client.query<{ role: string }>(TENANTS_ADMISSION_SQL,
+    [admitted.orgId, admitted.sessionId, admitted.userId, admitted.environment, admitted.liveOrgId])).rows[0];
+  if (!context || !read.roles.includes(context.role)) throw new FlowError("errors.forbidden");
+  const contact = read.contact ?? await customAuthorityAllowsOn(client, admitted, "tenants.contact");
+  const { q, page, now } = read;
+  const pattern = ilikePattern(q);
+  const summary = (await client.query<{ total: number; filteredCount: number }>(leasesSummarySql(contact), [admitted.orgId, pattern])).rows[0];
+  if (!summary) throw new Error("Missing lease counts");
+  const found = (await client.query<LeaseListRow>(leasesListSql(contact),
+    [admitted.orgId, pattern, now, LEASES_PAGE_SIZE + 1, (page - 1) * LEASES_PAGE_SIZE])).rows;
+  const rows = found.slice(0, LEASES_PAGE_SIZE).map(({ id, tenant, place, status, endDate, endingSoon }) =>
+    ({ id, tenant, place, status, endDate, endingSoon: endingSoon === true }));
+  return { state: "ready" as const, q, page, total: summary.total, filteredCount: summary.filteredCount,
+    lastPage: Math.max(1, Math.ceil(summary.filteredCount / LEASES_PAGE_SIZE)), hasNext: found.length > LEASES_PAGE_SIZE, rows };
+}
+
 /** R3-LIST: P-ADM, P-MGR only (P-ACC and P-MNT 403). Lease writes are admin/manager (leases.edit). */
 export async function brandLeases(session: Session, input: LeasesInput = {}, deps: Deps = {}): Promise<LeasesResult> {
   try {
@@ -73,22 +92,8 @@ export async function brandLeases(session: Session, input: LeasesInput = {}, dep
     return await (deps.transaction ?? tx)(admitted.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
       return withEffectiveReadAuthority(client, admitted, "leases.edit", () =>
-        withEffectiveReadAuthority(client, admitted, "props.view", async () => {
-          const context = (await client.query<{ role: string }>(TENANTS_ADMISSION_SQL,
-            [admitted.orgId, admitted.sessionId, admitted.userId, admitted.environment, admitted.liveOrgId])).rows[0];
-          // The actual membership decides, never the session's cached role.
-          if (!context || !["admin", "manager"].includes(context.role)) throw new FlowError("errors.forbidden");
-          const contact = await customAuthorityAllowsOn(client, admitted, "tenants.contact");
-          const pattern = ilikePattern(q);
-          const summary = (await client.query<{ total: number; filteredCount: number }>(leasesSummarySql(contact), [admitted.orgId, pattern])).rows[0];
-          if (!summary) throw new Error("Missing lease counts");
-          const found = (await client.query<LeaseListRow>(leasesListSql(contact),
-            [admitted.orgId, pattern, now, LEASES_PAGE_SIZE + 1, (page - 1) * LEASES_PAGE_SIZE])).rows;
-          const rows = found.slice(0, LEASES_PAGE_SIZE).map(({ id, tenant, place, status, endDate, endingSoon }) =>
-            ({ id, tenant, place, status, endDate, endingSoon: endingSoon === true }));
-          return { state: "ready" as const, q, page, total: summary.total, filteredCount: summary.filteredCount,
-            lastPage: Math.max(1, Math.ceil(summary.filteredCount / LEASES_PAGE_SIZE)), hasNext: found.length > LEASES_PAGE_SIZE, rows };
-        }));
+        withEffectiveReadAuthority(client, admitted, "props.view", () =>
+          leaseRows(client, admitted, { roles: ["admin", "manager"], contact: null, q, page, now })));
     }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
   } catch (error) {
     if (error instanceof FlowError && error.key === "errors.forbidden") throw error;
@@ -97,3 +102,25 @@ export async function brandLeases(session: Session, input: LeasesInput = {}, dep
   }
 }
 
+/** B-057 (Round 10 Q17 / MGT-113-AC5, only while daily_ops_panel is ON): a native accountant reads R3-LIST read only.
+ * props.view, never a custom role, never contact search terms; the same population, order and pages as brandLeases.
+ * No write path exists here (lease writes stay leases.edit, admin / manager). */
+export async function brandLeasesReadOnly(session: Session, input: LeasesInput = {}, deps: Deps = {}): Promise<LeasesResult> {
+  try {
+    if (!(await (deps.v3 ?? brandV3ReadForOrg)(session.orgId))) return { state: "off" };
+    const admitted = await guardEffectiveSession(session, "props.view");
+    assertPerm(admitted, "props.view");
+    if (admitted.needsSandbox || admitted.kind !== "staff" || admitted.customRole || admitted.role !== "accountant") throw new FlowError("errors.forbidden");
+    const { q, page } = parseListQuery(input);
+    const now = (deps.now ?? (() => new Date()))().toISOString();
+    return await (deps.transaction ?? tx)(admitted.userId, async client => {
+      await client.query("SET LOCAL statement_timeout = '2s'");
+      return withEffectiveReadAuthority(client, admitted, "props.view", () =>
+        leaseRows(client, admitted, { roles: ["accountant"], contact: false, q, page, now }));
+    }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
+  } catch (error) {
+    if (error instanceof FlowError && error.key === "errors.forbidden") throw error;
+    logServerError("b3_leases", error);
+    return { state: "unavailable" };
+  }
+}

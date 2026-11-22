@@ -452,6 +452,8 @@
   "src/server/b076a-phone-history.ts#phoneHistory": "props.view",
   "src/server/b3-property.ts#brandProperty": "props.view",
   "src/server/b3-leases.ts#brandLeases": "leases.edit",
+  "src/server/b3-leases.ts#brandLeasesReadOnly": "props.view",
+  "src/server/b3-properties-list.ts#brandPropertyList": "props.view",
   "src/server/b3-repair-turns.ts#staffRepairTurns": "tickets.update",
   "src/server/b3-repair-turns.ts#staffRepairTodayTurns": "tickets.update",
   "src/server/b3-today-kinds.ts#todayBankTurn": "bank.reconcile",

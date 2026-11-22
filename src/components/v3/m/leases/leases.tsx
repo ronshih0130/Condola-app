@@ -35,8 +35,10 @@ function Search({ q, locale }: { q: string; locale: Locale }) {
     {q && <Link className="btn" href={leasesHref()}>{c.clearSearch}</Link>}
   </form>;
 }
-export function LeasesView({ data, locale, params, canCreate = false }: {
+export function LeasesView({ data, locale, params, canCreate = false, ops = false }: {
   data: LeasesResult | { state: "forbidden" }; locale: Locale; params: LeasesInput; canCreate?: boolean;
+  /** B-057 (daily_ops_panel ON): MGT-112-AC6 as approved, 「清除搜尋」 is the solid button (Round 10 Q16). */
+  ops?: boolean;
 }) {
   const c = leasesCopy(locale), t = makeT(locale);
   const title = <h1 className="sr-only">{t("i_nav_leases")}</h1>;
@@ -58,7 +60,7 @@ export function LeasesView({ data, locale, params, canCreate = false }: {
         {canCreate && <Link className="btn pri" href="/m/leases/new">{c.create}</Link>}
       </div> : data.filteredCount === 0 ? <div className="v3-leases-empty" role="status">
         <EmptyIllustration name="search" /><h2>{c.noResult}</h2><p>{c.noResultHint}</p>
-        <Link className="btn" href={leasesHref()}>{c.clearSearch}</Link>
+        <Link className={ops ? "btn pri" : "btn"} href={leasesHref()}>{c.clearSearch}</Link>
       </div> : <div className="v3-leases-empty">
         {/* Past the last page: 上一頁 opens the actual last page of this search. */}
         <Link className="btn" href={leasesHref({ q, page: String(lastPage) })}>{t("i_search_prev")}</Link></div> :

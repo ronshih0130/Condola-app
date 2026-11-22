@@ -1,5 +1,7 @@
 import type { Locale } from "../index";
 // R2-PROP, MGT-82, MGT-127-AC4 and Round 2 chosen strings.
+// list: B-057 S1 slim 物件 list (daily-ops prop-list row rule 「出租 {occupied}／{rooms}」; MGT-112-AC6 search words;
+// Round 10 batch 4 Q56 招租中 (the existing `vacant`) and Q57 header: 「新增物件」 solid, 「匯入」「匯出」「封存」 text).
 const copy = {
   "zh-TW": {
     title:"物件",lead:"{name}：{n} 間房，還有 {k} 件待補。",leadPartial:"{name}：{n} 間房。",
@@ -12,6 +14,8 @@ const copy = {
     done:"都處理好了",details:"檢視各項完成狀態",unknown:"待確認",complete:"已完成",
     incomplete:"部分待補狀態尚待確認，待補總數暫不顯示。",
     tasks:{roomType:"補房型",tenant:"找租客",address:"補地址／樓層",owner:"補屋主",money:"金流設定",lease:"補租約"},
+    list:{view:"查看",endingSoon:"即將到期",rowOccupancy:"出租 {occupied}／{rooms}",create:"新增物件",importText:"匯入",exportText:"匯出",archiveText:"封存",
+      noResult:"找不到符合的結果",noResultHint:"換個關鍵字，或清除搜尋看全部。",clearSearch:"清除搜尋"},
   },
   en: {
     title:"Property",lead:"{name}: {n} rooms, {k} items left to complete.",leadPartial:"{name}: {n} rooms.",
@@ -24,6 +28,8 @@ const copy = {
     done:"All done",details:"View completion status",unknown:"To confirm",complete:"Complete",
     incomplete:"Some completion statuses still need confirmation; the total is not shown yet.",
     tasks:{roomType:"Set room type",tenant:"Find a tenant",address:"Add address / floor",owner:"Add owner",money:"Money settings",lease:"Add lease"},
+    list:{view:"View",endingSoon:"Ending soon",rowOccupancy:"Occupied {occupied}/{rooms}",create:"Add property",importText:"Import",exportText:"Export",archiveText:"Archive",
+      noResult:"No matching results",noResultHint:"Try another keyword, or clear the search to see everything.",clearSearch:"Clear search"},
   },
 };
 export const propertyCopy=(locale:Locale)=>copy[locale];

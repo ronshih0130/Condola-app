@@ -8,6 +8,10 @@ import { PageHeader } from "@/components/ui";
 import { searchProperties } from "@/server/queries";
 import { displaySampleName } from "@/server/sandbox-data";
 import { getSession } from "@/server/session";
+import { Suspense } from "react";
+import { dailyOpsPanelEnabledForOrg } from "@/server/b057-daily-ops-flags";
+import { PropertiesListV3Page } from "@/components/v3/m/properties/list-page";
+import { PropertiesListLoading } from "@/components/v3/m/properties/list";
 
 export const dynamic = "force-dynamic";
 
@@ -15,6 +19,11 @@ export default async function PropertiesPage({ searchParams }: { searchParams: P
   await requireCurrentConsent(undefined, "page");
   const session = await getSession();
   const raw = await searchParams;
+  // B-057 S1: brand_v3 + daily_ops_panel (fail closed). OFF renders today's page unchanged.
+  if (await dailyOpsPanelEnabledForOrg(session.orgId)) {
+    // eslint-disable-next-line @next/next/no-css-tags
+    return <><link rel="stylesheet" href="/brand/v3/ops-list.css" /><Suspense key={`${raw.q ?? ""}:${raw.page ?? ""}`} fallback={<PropertiesListLoading locale={session.locale} />}><PropertiesListV3Page session={session} params={raw} /></Suspense></>;
+  }
   const t = makeT(session.locale);
   const result = await searchProperties(session, raw);
   const { rows, q, page, hasNext, total, from, to } = result;
