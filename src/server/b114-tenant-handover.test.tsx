@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { after } from "node:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import React, { Suspense } from "react";
@@ -421,11 +421,18 @@ async function codeR1Harness() {
   return { browser, open, jpeg, states, calls };
 
 }
+// One bundle and one browser for all the code-review mounted tests (each test opens its own page), so they add a single
+// Chrome to a loaded machine rather than one per test.
+let shared: ReturnType<typeof codeR1Harness> | null = null;
+after(async () => { const h = shared && await shared; await h?.browser.close(); });
 async function withHarness(t: { skip: (m: string) => void; after: (f: () => Promise<void>) => void }) {
-  const h = await codeR1Harness();
+  shared ??= codeR1Harness();
+  const h = await shared;
   if (!h) { t.skip("No local Chromium or Chrome for the mounted controls test"); return null; }
-  t.after(() => h.browser.close());
-  return h;
+  const pages: import("@playwright/test").Page[] = [];
+  const open = async (photoCount: number) => { const page = await h.open(photoCount); pages.push(page); return page; };
+  t.after(async () => { for (const page of pages) await page.close().catch(() => undefined); });
+  return { ...h, open };
 }
 test("HandoverControls mounted (code r1 BLOCKING 1): a refreshed photo count is not double-counted", { timeout: 240000 }, async t => {
   const h = await withHarness(t); if (!h) return; const { open, jpeg, calls } = h;
