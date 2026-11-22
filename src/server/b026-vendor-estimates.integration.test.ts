@@ -164,6 +164,9 @@ test("B-026 vendor estimate submission and manager comparison", async t => {
         .replace("    return <VendorTokenShell locale={prefs.locale} context={tokenBrand}\n      loginEntry={matchEntry}",
           "    return <VendorTokenShell locale={prefs.locale} context={tokenBrand}\n      notificationHref={notificationEntry?.href ?? null}\n      loginEntry={matchEntry}");
       const withoutReviewedAdditions = (source: string) => withoutB064(source)
+        // B-066 (VEN-19-AC1, AC8, AC10, AC11): one import and one prop spread from the same case read.
+        .replace('import { b066CaseProps } from "@/server/b066-estimate-versions";\n', "")
+        .replace(' {...b066CaseProps(vendorCase.value)} /> :', ' /> :')
         // PLT-52-AC9/AC10 (GS-62, GS-63): the ON-only relay read and prop.
         .replace('import { loadVendorCaseRelay, relayForPage } from "@/server/b3-vendor-case-relay";\n', "")
         .replace(`    // PLT-52-AC9/AC10: relay only for an open case, read again with the turn in one snapshot (null draws none).
