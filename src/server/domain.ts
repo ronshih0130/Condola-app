@@ -11,6 +11,7 @@ import { admitActiveArchiveAncestry, admitFreshLeaseAncestry, admitLeaseArchiveA
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
 import { FlowError, isDbTimeout } from "./errors";
 import { assertWithinUnreported, b087Enabled } from "./b087-report-guard";
+import { assertRecordLast5, assertRecordMethodAllowed, parseRecordMethod, recordDigestPayload, resolveRecordMethod, type RecordMethod } from "./b078-record-method";
 import { deliveryPlan, outboundNote, SANDBOX_NOT_SENT } from "./outbound";
 import {
   inclusiveDays,
@@ -1930,11 +1931,14 @@ export async function allocateAndLedger(
 
 export async function recordPayment(
   session: Session,
-  input: { leaseId: string; amountMajor: number; paidOn: string; last5: string; reference: string; requestId?: string },
+  input: { leaseId: string; amountMajor: number; paidOn: string; last5: string; reference: string; requestId?: string; method?: RecordMethod },
 ) {
   session = await guardEffectiveSession(session, "pay.record");
   const amount = toMinor(input.amountMajor);
   if (!(amount > 0) || !input.paidOn) throw new FlowError("errors.amount");
+  // B-078 MGT-143-AC4: a method is staff only; an absent method keeps the legacy path byte for byte.
+  if (session.kind === "tenant" && input.method !== undefined) throw new FlowError("errors.forbidden");
+  const method = parseRecordMethod(input.method);
 
   if (session.kind === "tenant") {
     const paymentId = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "pay.record", async () => {
@@ -1986,21 +1990,22 @@ export async function recordPayment(
   assertStaff(session, ["admin", "manager", "accountant"], "pay.record");
   const result = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "pay.record", async () => {
     await assertCustomAuthorityOn(client, session, "pay.record");
+    await assertRecordMethodAllowed(client, session.orgId, method);
     let lease = await one<{ property_id: string; currency: string }>(
       client,
       `SELECT property_id::text, currency FROM leases WHERE id = $1 AND org_id = $2`,
       [input.leaseId, session.orgId],
     );
-    if (lease.currency === "TWD" && !/^\d{5}$/.test(input.last5)) throw new FlowError("errors.last5");
+    assertRecordLast5(lease.currency, method, input.last5);
     const enabled=await lockPaymentResultContext(client,session,input.leaseId);
     if (enabled) {
       lease=await one<{property_id:string;currency:string}>(client,`SELECT property_id::text,currency FROM leases WHERE id=$1 AND org_id=$2`,[input.leaseId,session.orgId]);
-      if (lease.currency === "TWD" && !/^\d{5}$/.test(input.last5)) throw new FlowError("errors.last5");
+      assertRecordLast5(lease.currency, method, input.last5);
     }
     let digest:string | null=null;
     if (enabled) {
       if (!input.requestId || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(input.requestId)) throw new FlowError("errors.generic");
-      digest=sha256(stableStringify({leaseId:input.leaseId,amount,paidOn:input.paidOn,last5:input.last5,reference:input.reference}));
+      digest=sha256(stableStringify(recordDigestPayload(input,amount,lease.currency,method)));
       const prior=await one<{id:string | null}>(client,`SELECT app.b010_payment_command_lookup($1,$2,$3,$4,$5,$6,$7,$8)::text AS id`,[session.orgId,session.liveOrgId,session.environment,session.sessionId,input.leaseId,session.role,input.requestId,digest]);
       if (prior.id) return {paymentId:prior.id,enabled};
     }
@@ -2039,7 +2044,7 @@ export async function recordPayment(
         lease.currency,
         amount,
         input.paidOn,
-        lease.currency === "USD" ? "zelle" : "bank_transfer",
+        resolveRecordMethod(lease.currency, method),
         input.last5 || null,
         input.reference || null,
         session.userId,
