@@ -1,0 +1,24 @@
+/* B-064 (WB-4) notification lists, N-DEEP, the parent-page line and the lease-switch toast. ON-only; scoped. */
+html[data-brand-v3] .v3-notifications { display: grid; gap: var(--space-3, 12px); }
+html[data-brand-v3] .noti-lead { font-size: 1.25rem; margin: 0; }
+html[data-brand-v3] .noti-rows { list-style: none; margin: 0; padding: 0; background: var(--c-surface); border-radius: 12px; overflow: hidden; }
+html[data-brand-v3] .noti-rows li + li { border-top: 1px solid var(--c-border); }
+html[data-brand-v3] .noti-rows form { margin: 0; }
+html[data-brand-v3] .noti-row { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 12px 16px; cursor: pointer; }
+html[data-brand-v3] .noti-row:focus-visible { outline: 2px solid var(--c-brand); outline-offset: -2px; }
+html[data-brand-v3] .noti-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; }
+html[data-brand-v3] .noti-unread { background: var(--c-brand); }
+html[data-brand-v3] .noti-read { background: transparent; border: 1.5px solid var(--c-border-strong); }
+html[data-brand-v3] .noti-main { display: grid; gap: 2px; flex: 1; min-width: 0; }
+html[data-brand-v3] .noti-title { color: var(--c-primary); font-weight: 600; }
+html[data-brand-v3] .noti-sub { color: var(--c-text-muted, #6b6459); font-size: .875rem; overflow-wrap: anywhere; }
+html[data-brand-v3] .noti-chev { color: var(--c-border-strong); }
+html[data-brand-v3] .noti-empty, html[data-brand-v3] .noti-denied { display: grid; justify-items: center; text-align: center; gap: 8px; padding: 24px 16px; }
+html[data-brand-v3] .noti-primary { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 20px; border-radius: 999px; background: var(--c-primary); color: var(--c-surface); text-decoration: none; }
+html[data-brand-v3] .noti-outline { min-height: 44px; padding: 0 20px; border-radius: 999px; border: 1.5px solid var(--c-primary); background: transparent; color: var(--c-primary); }
+html[data-brand-v3] .noti-alert { display: grid; gap: 8px; justify-items: start; }
+html[data-brand-v3] .noti-skeleton { display: grid; gap: 6px; padding: 12px 16px; }
+html[data-brand-v3] .noti-skeleton span { display: block; height: 12px; border-radius: 6px; background: var(--c-border); }
+html[data-brand-v3] .noti-skeleton span + span { width: 60%; }
+html[data-brand-v3] .noti-context, html[data-brand-v3] .noti-switched { margin: 0 0 12px; padding: 10px 14px; border-radius: 10px; background: var(--c-surface); border-left: 4px solid var(--c-brand); }
+html[data-brand-v3] .noti-highlight { outline: 2px solid var(--c-brand); outline-offset: -2px; }

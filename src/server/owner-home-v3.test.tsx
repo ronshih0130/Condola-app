@@ -234,6 +234,8 @@ function pageMocks(v3: boolean, pending = [row]) {
     // B-092 RO-UNITS replaces the interim tenant card under v3 (OQ-095).
     "@/server/b092-owner-units": { ownerUnits: async () => ({ state: "ready", rows: [] }) },
     "@/components/v3/owner/units": { OwnerUnitsView: ({ result }: { result: { state: string } }) => <section data-owner-units={result.state} /> },
+    // B-064: the notification landing on 首頁 (via=n only); these renders carry no notification context.
+    "@/components/v3/notifications/owner-landing": { ownerLanding: async () => ({ kind: "none" }) },
   };
 }
 const pageFunction = (text: string, mocks: Record<string, unknown>) => compile(text, mocks).default as (props?: unknown) => Promise<React.ReactNode>;

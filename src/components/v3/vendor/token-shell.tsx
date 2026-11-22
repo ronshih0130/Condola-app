@@ -21,13 +21,16 @@ const tokens = Object.fromEntries(
 export type VendorTokenShellProps = {
   locale: Locale; context: VendorTokenBrand; title: string; address: string; window: string;
   status: string; reported: boolean; canReport: boolean; children: ReactNode;
-  notificationHref: string | null;
   loginEntry?: ReactNode;
   /** B-105 (vendor_job_v3): RV case content replaces the V-TOKEN job content; bar, tabs and sheet stay. */
   caseView?: ReactNode;
 };
 
-export function VendorTokenShell({ locale, context, title, address, window, status, reported, canReport, notificationHref, loginEntry, caseView, children }: VendorTokenShellProps) {
+/**
+ * VEN-16-AC6 (Round 10 batch 2) and Grill 5 = A (N-VEN-TOKEN): a single-job token has no notification page, so the
+ * bar shows no bell and 通知 opens V-TOKEN-TABS like the other two tabs. The legacy token page (brand_v3 OFF) is separate.
+ */
+export function VendorTokenShell({ locale, context, title, address, window, status, reported, canReport, loginEntry, caseView, children }: VendorTokenShellProps) {
   const copy = vendorTokenCopy(locale);
   const dialog = useRef<HTMLDialogElement>(null);
   const sheetTitle = useId();
@@ -47,7 +50,6 @@ export function VendorTokenShell({ locale, context, title, address, window, stat
     <header className="v-token-bar">
       <div><strong>{copy.brand}</strong><p>{(context.name.trim() ? copy.context : copy.contextNoName)
         .replace("{name}", context.name).replace("{company}", context.company)}</p></div>
-      {notificationHref ? <a className="v-token-bell" href={notificationHref} aria-label={copy.notifications}><ShellIcon name="bell" /></a> : null}
     </header>
     <main className="v-token-main">
       {caseView ?? <>
@@ -68,9 +70,7 @@ export function VendorTokenShell({ locale, context, title, address, window, stat
       </>}
     </main>
     <nav className="v-token-tabs" aria-label={copy.navigation}>
-      {tabs.map(tab => tab.icon === "bell" && notificationHref ? <a key={tab.icon} href={notificationHref}>
-        <ShellIcon name={tab.icon} /><span>{tab.label}</span>
-      </a> : <button key={tab.icon} type="button" onClick={open} aria-haspopup="dialog">
+      {tabs.map(tab => <button key={tab.icon} type="button" onClick={open} aria-haspopup="dialog">
         <ShellIcon name={tab.icon} /><span>{tab.label}</span>
       </button>)}
     </nav>
