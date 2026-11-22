@@ -2309,7 +2309,8 @@ async function suggestMatches(
     client,
     `SELECT id, amount_minor::text, payer_account_last5, paid_on::text
        FROM payments
-      WHERE org_id = $1 AND currency = $2 AND bank_transaction_id IS NULL AND status IN ('submitted','confirmed')`,
+      WHERE org_id = $1 AND currency = $2 AND bank_transaction_id IS NULL AND status IN ('submitted','confirmed')
+        AND method IS DISTINCT FROM 'cash'`,
     [orgId, bank.currency],
   );
   let count = 0;
@@ -2367,10 +2368,11 @@ export async function approveMatch(session: Session, suggestionId: string) {
       [suggestion.id, session.orgId]);
     if (!line || !["unmatched", "suggested"].includes(line.status) || lockedSuggestion?.status !== "suggested" ||
         lockedSuggestion.bank_transaction_id !== suggestion.bank_transaction_id || lockedSuggestion.payment_id !== suggestion.payment_id) throw new FlowError("errors.matchState");
-    const lockedPayment = await maybe<{ status: string; bank_transaction_id: string | null; lease_id: string; amount_minor: string }>(client,
-      `SELECT status::text,bank_transaction_id::text,lease_id::text,amount_minor::text FROM payments WHERE id=$1 AND org_id=$2 FOR UPDATE`,
+    const lockedPayment = await maybe<{ status: string; bank_transaction_id: string | null; lease_id: string; amount_minor: string; method: string }>(client,
+      `SELECT status::text,bank_transaction_id::text,lease_id::text,amount_minor::text,method::text FROM payments WHERE id=$1 AND org_id=$2 FOR UPDATE`,
       [suggestion.payment_id, session.orgId]);
-    if (!lockedPayment || lockedPayment.lease_id !== initialPayment.lease_id || lockedPayment.bank_transaction_id || !["submitted", "confirmed"].includes(lockedPayment.status)) throw new FlowError("errors.matchState");
+    // B-078 (CEO 2026-11-21): a cash payment is never approvable as a bank match.
+    if (!lockedPayment || lockedPayment.method === "cash" || lockedPayment.lease_id !== initialPayment.lease_id || lockedPayment.bank_transaction_id || !["submitted", "confirmed"].includes(lockedPayment.status)) throw new FlowError("errors.matchState");
     let invoices: LockedInvoice[] = [];
     if (lockedPayment.status === "submitted") {
       invoices = await lockAllocationInvoices(client,session.orgId,lockedPayment.lease_id);
