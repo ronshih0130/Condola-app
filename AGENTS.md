@@ -123,8 +123,22 @@ A PR that touches `.github/workflows` (CI) may be merged by its author, Mac Clau
 
 The CEO reviews afterwards and can order a revert. A revert goes to `main` the normal way (never force-push). Ordinary code and docs PRs already merge this way (hosted CI green + non-author review + Verification on the exact SHA).
 
-**Still need a CEO exact-SHA GO before merge:** changes to permissions, tokens or secrets; `pull_request_target`; required checks or branch protection; deploy or release workflows; new runners or spend; and anything touching prod deploys, flags, migrations, payments or auth. P89 states this as prod deploys, flags, payments/auth, migrations, and 機密／權限; those clauses cover the list above.
+**Migration and payments PRs (Ron 2026-11-21 16:46 PST, 「改成 Claude 可自行合併 migration 和 payments PR」):**
+- These also merge this way, with the same three conditions, and the CEO reviews afterwards.
+- Migration PRs merge **one at a time, in migration-timestamp order**.
+- A merge goes to `main` only. It is **not** a deploy: applying a migration to staging or prod still follows the release process.
+
+**Still need a CEO exact-SHA GO before merge:**
+- prod deploys;
+- flags;
+- auth;
+- secrets, permissions or tokens;
+- `pull_request_target`;
+- required checks or branch protection;
+- deploy or release workflows;
+- new runners or spend;
+- outbound email or SMS.
 
 Prod releases still need QA exact-SHA sign-off plus a CEO GO.
 
-This supersedes, for non-exception cases only, the 2026-11-18 12:48 PST rule that every `.github/workflows` PR needs a CEO exact-SHA GO.
+This supersedes, for non-exception cases only, the 2026-11-18 12:48 PST rule that every `.github/workflows` PR needs a CEO exact-SHA GO. The 2026-11-21 16:46 PST change removes migrations and payments from the GO list (hub DECISIONS row of that time).

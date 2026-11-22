@@ -34,6 +34,7 @@ import { loadImportRegion } from "./import-region-context";
 import type { ImportRegion } from "./import-region";
 import type { Session } from "./types";
 import { requireOrgScope } from "./org-guard";
+import type { GridAudit } from "./b058-import-grid";
 
 export type { ImportResult };
 
@@ -64,7 +65,11 @@ async function relaxStatementTimeout(client: Client) {
   await client.query(`SELECT set_config('statement_timeout', '60s', true)`);
 }
 
-export async function readImportBody(request: Request): Promise<{ mode: "dry" | "preview" | "commit"; fileName: string; rows: unknown }> {
+/** B-058 grid commit fields, raw. Present only when the body carries one of them; the route reads them only while
+ *  ai_import_grid is ON (src/server/b058-import-grid.ts#parseGridAudit), so OFF the body is handled exactly as today. */
+const GRID_KEYS = ["gridSkipped", "headerSignature", "mapping"] as const;
+
+export async function readImportBody(request: Request): Promise<{ mode: "dry" | "preview" | "commit"; fileName: string; rows: unknown; gridFields?: unknown }> {
   const text = await readCappedText(request, IMPORT_BODY_MAX_BYTES);
   if (!text.trim()) throw new FlowError("im_body");
   let body: unknown;
@@ -78,6 +83,10 @@ export async function readImportBody(request: Request): Promise<{ mode: "dry" | 
   if (record.mode !== "dry" && record.mode !== "preview" && record.mode !== "commit") throw new FlowError("im_bad_mode");
   const fileName = typeof record.fileName === "string" ? record.fileName : "";
   if (fileName.length > 200) throw new FlowError("im_e_len", { f: "file", max: 200 });
+  const raw = body as Record<string, unknown>;
+  if (record.mode === "commit" && GRID_KEYS.some(key => raw[key] !== undefined)) {
+    return { mode: record.mode, fileName, rows: record.rows, gridFields: Object.fromEntries(GRID_KEYS.map(key => [key, raw[key]])) };
+  }
   return { mode: record.mode, fileName, rows: record.rows };
 }
 
@@ -148,7 +157,7 @@ function previewIssues(plans: RowPlan[]) {
  */
 export async function commitImportBatch(
   session: Session,
-  input: { fileName: string; rows: unknown },
+  input: { fileName: string; rows: unknown; grid?: GridAudit },
   onProgress?: ImportProgress,
 ): Promise<ImportResult> {
   session = await guardEffectiveSession(session, "props.edit");
@@ -192,7 +201,7 @@ export async function commitImportBatch(
           `INSERT INTO import_jobs (
              org_id, entity, column_map, status, rows_total, rows_ok, rows_failed, error_report, requested_by, finished_at
            ) VALUES ($1, 'portfolio', $2::jsonb, 'succeeded', $3, $3, 0, '[]'::jsonb, $4, now())`,
-          [session.orgId, JSON.stringify({ fileName, kind: "bulk" }), plans.length, session.userId],
+          [session.orgId, JSON.stringify(columnMap(fileName, input.grid)), plans.length, session.userId],
         );
       }
       await assertCurrentArchiveCaller(client,session);
@@ -216,6 +225,21 @@ export async function commitImportBatch(
   } finally {
     logImportTiming("commit", counted, started);
   }
+}
+
+/**
+ * import_jobs.column_map. Without grid fields it is exactly today's {fileName, kind}. B-058 (PLT-42-AC4, MGT-117-AC10)
+ * adds, inside the same jsonb, the rows skipped in the grid (kept apart from rows_failed, which stays the commit-time
+ * failures), the header signature and the field per column. No cell values.
+ */
+function columnMap(fileName: string, grid: GridAudit | undefined) {
+  if (!grid) return { fileName, kind: "bulk" };
+  return {
+    fileName, kind: "bulk",
+    ...(grid.gridSkipped === undefined ? {} : { gridSkipped: grid.gridSkipped }),
+    ...(grid.headerSignature === undefined ? {} : { headerSignature: grid.headerSignature }),
+    ...(grid.mapping === undefined ? {} : { mapping: grid.mapping }),
+  };
 }
 
 function reusedArchiveRefs(plans:RowPlan[]):ArchiveRef[] {

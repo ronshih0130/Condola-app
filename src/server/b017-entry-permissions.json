@@ -457,6 +457,8 @@
   "src/server/b059-maint-unit-assign.ts#assignList": "props.edit",
   "src/server/b059-maint-unit-assign.ts#assignEdit": "props.edit",
   "src/server/b059-maint-unit-assign.ts#saveAssign": "props.edit",
+  "src/server/b058-import-grid.ts#authorizeImportGrid": "props.edit",
+  "src/server/b058-import-grid.ts#rememberedImportMapping": "props.edit",
   "src/server/b109-shared-meter.ts#sharedMeterView": "props.edit",
   "src/server/b109-shared-meter.ts#saveSharedMeter": "props.edit",
   "src/server/b109-shared-meter.ts#sharedMeterSplit": "props.edit",
