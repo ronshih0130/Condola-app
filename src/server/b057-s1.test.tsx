@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import type { Client } from "pg";
 import { DAILY_OPS_FLAG_SQL, dailyOpsEnabledForOrg, dailyOpsPanelEnabledForOrg, dailyOpsPayConfirmEnabledForOrg } from "./b057-daily-ops-flags";
-import { brandLeases, brandLeasesReadOnly, leasesListSql, leasesSummarySql } from "./b3-leases";
+import { brandLeases, brandLeasesReadOnly, leasesListSql, leasesSummarySql, nativeStaffRole } from "./b3-leases";
 import { TENANTS_ADMISSION_SQL as ADMIT } from "./b3-tenants";
 import { brandPropertyList, PROPERTY_ENDING_SOON_SQL, PROPERTY_TOTALS_SQL } from "./b3-properties-list";
 import type { tx } from "./db";
@@ -101,6 +101,16 @@ test("Q17 R3-LIST: brandLeasesReadOnly admits a native accountant read only, wit
   assert.deepEqual(mgr, [leasesSummarySql(true), leasesListSql(true)]);
 });
 
+test("Codex S1 r1: a native member resolved by B-017 (customRole.assigned === false) keeps its native role; an assigned custom role does not", () => {
+  const authority = (assigned: boolean | undefined) => ({ orgId: id(3), userId: id(1), sessionId: id(2), nativeRole: "accountant" as const, assigned, keys: ["props.view" as const], photos: false, audit: false });
+  const acc = { ...session, role: "accountant" as const };
+  assert.equal(nativeStaffRole(acc), "accountant");
+  assert.equal(nativeStaffRole({ ...acc, customRole: authority(false) }), "accountant");
+  assert.equal(nativeStaffRole({ ...acc, customRole: authority(true) }), null);
+  assert.equal(nativeStaffRole({ ...acc, customRole: authority(undefined) }), null, "unknown assignment is not native");
+  assert.equal(nativeStaffRole({ ...acc, kind: "owner" }), null);
+});
+
 // ---- Q16: 清除搜尋 solid (flag ON only) ----
 test("Q16 MGT-112-AC6: with daily_ops_panel 「清除搜尋」 is the solid button and the only action; flag OFF unchanged", () => {
   const none = { state: "ready" as const, q: "zz", page: 1, total: 3, filteredCount: 0, lastPage: 1, hasNext: false, rows: [] };
@@ -170,6 +180,13 @@ test("S1 MGT-112-AC5/AC6/AC7/AC8: empty PROP, search none with solid 清除搜�
   const body = none.slice(none.indexOf("v3-ops-empty"));
   assert.equal(solid(body), 1); assert.deepEqual(anchors(body), [["/m/properties", "清除搜尋"]]);
   assert.ok(!none.includes("新增物件"));
+  // Codex S1 r1: an empty page past the end of a non-empty search is not "no results"; it links back to page 1 with q.
+  const past: PropertyListResult = { state: "ready", q: "Alpha", page: 2, hasNext: false, total: 1, totals: { occupied: 1, rooms: 1 }, rows: [] };
+  const exhausted = renderToStaticMarkup(<PropertiesListView data={past} locale="zh-TW" params={{ q: "Alpha", page: "2" }} actions={actions} />);
+  assert.ok(!exhausted.includes("找不到符合的結果"));
+  assert.ok(anchors(exhausted).some(([href]) => href === "/m/properties?q=Alpha"), "back to page 1, search kept");
+  const pastNoQ = renderToStaticMarkup(<PropertiesListView data={{ ...past, q: "" }} locale="zh-TW" params={{ page: "3" }} actions={actions} />);
+  assert.ok(!pastNoQ.includes("還沒有物件"), "an exhausted page is not the empty state");
   const loading = renderToStaticMarkup(<PropertiesListLoading locale="zh-TW" />);
   assert.match(loading, /aria-busy="true"/); assert.doesNotMatch(loading.replace(/<[^>]+>/g, ""), /NT\$|\d/);
   const failed = renderToStaticMarkup(<PropertiesListView data={{ state: "unavailable" }} locale="zh-TW" params={{ q: "a&b" }} actions={actions} />);
@@ -228,7 +245,7 @@ test("/m/leases flag OFF: R3-LIST keeps today's reader for every role and the ou
     const seen: string[] = [];
     const reader = (name: string) => async () => { seen.push(name); return { state: "ready", q: "z", page: 1, total: 1, filteredCount: 0, lastPage: 1, hasNext: false, rows: [] }; };
     const mod = compile(read("src/components/v3/m/leases/page.tsx"), {
-      "../../../../server/b3-leases": { brandLeases: reader("brandLeases"), brandLeasesReadOnly: reader("brandLeasesReadOnly") },
+      "../../../../server/b3-leases": { brandLeases: reader("brandLeases"), brandLeasesReadOnly: reader("brandLeasesReadOnly"), nativeStaffRole },
       "../../../../server/errors": { FlowError, logServerError: () => {} },
       "../../../../server/onboarding-progress": { readSetupStep: async () => assert.fail("not empty") },
       "../../../../lib/empty-cta": { emptyActionAllowed: () => false, emptyPageAction: () => null },

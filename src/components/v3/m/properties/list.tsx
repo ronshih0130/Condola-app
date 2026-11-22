@@ -57,7 +57,9 @@ export function PropertiesListView({ data, locale, params, actions }: {
       <div className="v3-ops-empty" role="alert"><p>{c.failed}</p>
         <Link className="btn pri" href={propertiesListHref({ q, page: params.page })}>{c.retry}</Link></div></div></section>;
   const { rows, page } = data;
-  const empty = !rows.length && !q && page === 1;
+  // total is the matching count (searchProperties): 0 means empty / no result; an empty page past the end is
+  // neither, so it links back to page 1 with the search kept (Codex S1 r1).
+  const empty = data.total === 0 && !q;
   return <section className="v3-ops" data-testid="v3-property-list">{title}
     {!empty && <header className="v3-ops-head">
       <p className="v3-ops-lead" data-testid="property-occupancy">{fill(c.occupancy, data.totals)}</p>
@@ -73,7 +75,7 @@ export function PropertiesListView({ data, locale, params, actions }: {
       {!rows.length ? empty ? <div className="v3-ops-empty">
         <EmptyIllustration name="home" /><h2>{t("es_PROP_title")}</h2><p>{t("es_PROP_reason")}</p>
         {actions.emptyAction && <Link className="btn pri" href={actions.emptyAction.href}>{t("es_PROP_action")}</Link>}
-      </div> : q ? <div className="v3-ops-empty" role="status">
+      </div> : data.total === 0 ? <div className="v3-ops-empty" role="status">
         {/* MGT-112-AC6 (Round 10 Q16): 「清除搜尋」 is the solid button and the only action. */}
         <EmptyIllustration name="search" /><h2>{l.noResult}</h2><p>{l.noResultHint}</p>
         <Link className="btn pri" href={propertiesListHref()}>{l.clearSearch}</Link>
