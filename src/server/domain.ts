@@ -39,6 +39,8 @@ import { addressKey } from "./owner-import";
 import { assertPerm } from "./perms";
 import { leaseIdentityReady } from "./id-docs";
 import { identityRequiredForSigning } from "./id-sign-gate";
+import { recordInitialVisitOn } from "./b088-visit";
+import type { VisitInput } from "./b088-visit-rules";
 import { authEmailTaken, portalLoginEmail } from "./portal-login";
 import { hashInviteToken, newInviteToken, PORTAL_INVITE_DAYS, savePortalInviteSecret } from "./portal-invite";
 import { assertTicketStatus, isUuid } from "./repair-rules";
@@ -2599,7 +2601,10 @@ async function nextTicketNumber(orgId: string) {
 export async function createTicket(
   session: Session,
   input: { leaseId: string; category: string; title: string; description: string; priority?: string },
+  visit?: VisitInput & { requestId: string },
 ) {
+  // B-088 (TEN-56-AC1): only the tenant 3.0 form passes a visit choice; without one, every statement below is unchanged.
+  if (visit && session.kind !== "tenant") throw new FlowError("errors.forbidden");
   session = await guardEffectiveSession(session, "tickets.update");
   if (!input.title.trim()) throw new FlowError("errors.required");
   const result = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "tickets.update", async () => {
@@ -2653,6 +2658,7 @@ export async function createTicket(
         [lease.org_id, ticketNumber],
       );
       await client.query(`SELECT app.note_ticket_opened($1::uuid)`, [ticket.id]);
+      if (visit) await recordInitialVisitOn(client, session, ticket.id, visit);
       await assertCurrentArchiveCaller(client,session);
       return { ticketId: ticket.id, tryoutOrgId: lease.org_id };
     }
