@@ -454,6 +454,21 @@ export function cursorAfterSuggestion(cursor: GridCursor, at: GridAt, yellow: Gr
 }
 
 /**
+ * Codex r3 BLOCKING: keep the cursor's baseline equal to the focused cell's stored value after ANY change that keeps focus
+ * (Enter that does not move, 「套用建議」, a column fix, a remap). Run on every re-parse. When the stored value moved: an
+ * untouched draft follows it (it would otherwise be stale), a typed draft is kept, and in both cases the baseline becomes
+ * the stored value, so typing the old value back afterwards is a real change and is committed.
+ * Returns the same object when nothing changed.
+ */
+export function rebaseCursor(cursor: GridCursor, rows: readonly GridRow[]): GridCursor {
+  if (!cursor.focus || !rows.some(row => row.index === cursor.focus!.index)) return cursor;
+  const current = cellValue(rows, cursor.focus);
+  if (cursor.base === current) return cursor;
+  const untouched = cursor.base === undefined ? cursor.draft === current : cursor.draft === cursor.base;
+  return { focus: cursor.focus, draft: untouched ? current : cursor.draft, base: current };
+}
+
+/**
  * Commit the focused cell. Enter always commits and counts as the user's review (even unchanged); leaving the cell
  * (a blur, Tab or an arrow key) commits only a changed value and then counts as review. A commit for a cell the cursor
  * is not on is ignored, so a late blur from the previous cell can never write the next cell's draft. An untouched

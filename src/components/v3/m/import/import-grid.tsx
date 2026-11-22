@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useLocale, useT } from "../../../locale";
 import { claimFormSubmit, releaseFormSubmit } from "../../../submit-once";
 import { brandV3ImportGridCopy } from "../../../../i18n/lanes/brand-v3-import-grid";
@@ -8,7 +8,7 @@ import { csvDocument, readSpreadsheet } from "../../../../lib/spreadsheet";
 import { desktopStore, gateMode, type GateMode } from "../../../../lib/b058-desktop-gate";
 import {
   applyColumnFix, applySuggestion, cellKey, commitGridCell, commitOutcome, currentTable, cursorAfterSuggestion, focusGridCell, gridSummary,
-  moveCell, moveGridCell, parseImportTable, refocusGridCell, rowsToCheck, skippedRowsCsv, type GridAt, type GridCursor, type GridRow, type GridState, type GridYellow,
+  moveCell, moveGridCell, parseImportTable, rebaseCursor, refocusGridCell, rowsToCheck, skippedRowsCsv, type GridAt, type GridCursor, type GridRow, type GridState, type GridYellow,
 } from "../../../../lib/b058-import-grid";
 import { loadGridFile, previewInBatches } from "../../../../lib/b058-import-grid-io";
 import {
@@ -156,6 +156,9 @@ export function ImportGridApp({ detailsEnabled, region }: { detailsEnabled: bool
     setPeek(null);
     setCursor(previous => refocusGridCell(previous, parsed.rows, at));
   }
+
+  // Codex r3: after every re-parse the cursor's baseline is the focused cell's stored value (before any later event).
+  useLayoutEffect(() => { setCursor(previous => rebaseCursor(previous, parsed.rows)); }, [parsed.rows]);
 
   // Movement resolves against the list as it is after the commit re-filtered it.
   useEffect(() => {
