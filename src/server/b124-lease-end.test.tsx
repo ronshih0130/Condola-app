@@ -302,5 +302,5 @@ test("lease-end.css is wholly v3-scoped and loaded only with the flag", async ()
   css.walkRules(rule => { rules += 1; for (const s of rule.selectors) assert.ok(s.startsWith('html[data-brand="v2"][data-brand-v3]'), s); });
   css.walkDecls(d => assert.doesNotMatch(d.value, /#[0-9a-f]{3,8}\b/i, d.toString()));
   assert.ok(rules > 5);
-  assert.match(read("src/components/v3/m/money/page.tsx"), /\{leaseEnd \? <link rel="stylesheet" href="\/brand\/v3\/lease-end\.css" \/> : null\}/);
+  assert.match(read("src/components/v3/m/money/page.tsx"), /return leaseEnd \? <><link rel="stylesheet" href="\/brand\/v3\/lease-end\.css" \/>\{page\}<\/> : page;/);
 });

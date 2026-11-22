@@ -7,6 +7,7 @@ import { RepairThread } from "@/components/repair-thread";
 import { ErrorBanner, statusClass, statusKey } from "@/components/ui";
 import { REPAIR_CAT_KEY } from "@/lib/repair-labels";
 import { selectedLease } from "@/lib/tenant-lease";
+import { tenantNotificationScope } from "@/components/v3/notifications/tenant-landing";
 import { actionCancelRepair, actionTicket } from "@/server/actions";
 import { isUuid } from "@/server/repair-rules";
 import { tenantRepairs, ticketDetail } from "@/server/queries";
@@ -31,7 +32,10 @@ export default async function RepairPage({
   // B-090 (OQ-107, REVIEW-CHECKLIST 13): the flag is read right after consent and session, before any data read.
   const current = await getSession();
   const v3 = await brandV3EnabledForOrg(current.orgId);
-  const { session, lease } = await selectedLease(current);
+  // B-064 (via=n only, brand_v3 only): the notification's lease before the picker fallback; a lost lease is N-DEEP.
+  const scope = v3 ? await tenantNotificationScope(current, searchParams) : null;
+  if (scope?.state === "denied") return scope.page;
+  const { session, lease } = scope?.state === "ok" ? { session: current, lease: scope.lease } : await selectedLease(current);
   const t = makeT(session.locale);
   const params = await searchParams;
   if (!lease) return <p>{t("i_empty")}</p>;

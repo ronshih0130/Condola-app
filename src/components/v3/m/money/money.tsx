@@ -17,8 +17,10 @@ import { CompletionCheck } from "../../completion-check";
 import type { LeaseEndView } from "./lease-end";
 
 const tabs = ["all", "yours", "overdue", "future", "paid"] as const;
-export function MoneyPage({ session, month, tab, bills, reports, error, cursor, leaseEnd }: {
+export function MoneyPage({ session, month, tab, bills, reports, error, cursor, notice: landingNotice, highlight, leaseEnd }: {
   session: Session; month: string; tab: MoneyTab; bills: MoneyBills; reports: MoneyReports; error?: string; cursor?: string;
+  /** B-064 PLT-43-AC8: a notification landing's line and the bill row (lease) to highlight; absent → unchanged. */
+  notice?: React.ReactNode; highlight?: string;
   /** B-124 (lease_end_invoices ON only). */
   leaseEnd?: LeaseEndView;
 }) {
@@ -60,6 +62,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
     <td data-label={copy.turn}>{reportDetails(report)}</td>
   </tr>;
   return <div className="v3-money" data-testid="money-v3" data-month={month}>
+    {landingNotice}
     <div className="v3-money-title"><span>{brandV3NavigationCopy(locale).money}</span>
       <nav className="v3-money-month" aria-label={month}>
         {month !== "0001-01" && <Link href={moneyHref(adjacentMoneyMonth(month, -1), tab)} aria-label={adjacentMoneyMonth(month, -1)}>‹</Link>}
@@ -84,7 +87,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
           {tab === "yours" && reportReady && reports.other.map(report => reportRow(report, true))}
           {visible.map(bill => {
             const items = forBill(bill);
-            return <tr key={bill.leaseId} id={`bill-${bill.leaseId}`} data-testid="money-bill" data-status={bill.status === "reported" && !reportReady ? undefined : bill.status}>
+            return <tr key={bill.leaseId} id={`bill-${bill.leaseId}`} {...(highlight === bill.leaseId ? { className: "noti-highlight", "aria-current": "true" as const } : {})} data-testid="money-bill" data-status={bill.status === "reported" && !reportReady ? undefined : bill.status}>
               <td><strong>{displaySampleName(bill.place)}</strong><span className="v3-money-sub">{[displaySampleName(bill.tenantName ?? ""), text("dueDate", { date: date(bill.dueDate) }), leaseEnd?.ui.subline(bill, locale)].filter(Boolean).join("・")}</span></td>
               <td data-label={copy.due} className="v3-money-amount">{moneyLabel(leaseEnd?.ui.amount(bill) ?? (bill.status === "paid" ? bill.totalMinor : bill.remainingMinor), bill.currency, locale)}</td>
               <td data-label={copy.status}>{leaseEnd?.ui.status(bill, locale) ?? (bill.status === "stopped" ? null : <span className={`v3-money-status${bill.status === "reported" && !reportReady ? "" : ` v3-money-${bill.status}`}`}>

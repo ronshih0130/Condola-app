@@ -103,6 +103,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/mock-subscription/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/monthly-rent-issue/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/notification-center/mark/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/notification-center/open/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/notification-center/vendor-mark/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/notify-settings/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/owner-repair-decision/route.ts:1 | Enumerated only; outside representative selection |
@@ -150,6 +151,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/t/history/[leaseId]/signed/[pdfId]/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/t/lease/signed/[pdfId]/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/vendor-account/jobs/[jobId]/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/vendor-account/notifications/open/route.ts:1 | Enumerated only; outside representative selection |
 
 ## Reader boundaries
 

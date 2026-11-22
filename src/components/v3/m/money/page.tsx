@@ -6,9 +6,18 @@ import { isUuid } from "../../../../server/repair-rules";
 import type { Session } from "../../../../server/types";
 import { MoneyPage } from "./money";
 import { leaseEndUi } from "./lease-end";
+import { NotificationContextLine, NotificationStyles } from "../../notifications/notifications";
+import { fromNotification, readNotificationContext } from "../../../../lib/notification-context";
 
 export async function MoneyMonthPage({ session, params }: { session: Session; params: MoneyParams & { log?: string } }) {
   const data = await readMoneyPage(session, params);
+  // B-064 PLT-43-AC8 (via=n only): the money-month parent of a staff payment or rent notification: the line and the
+  // bill row (lease) highlighted. Without via=n nothing changes.
+  const query = params as MoneyParams & Record<string, string | string[] | undefined>;
+  const landing = fromNotification(query) ? {
+    notice: <><NotificationStyles /><NotificationContextLine context={readNotificationContext(query)} locale={session.locale} now={new Date()} /></>,
+    highlight: typeof query.bill === "string" && isUuid(query.bill) ? query.bill.toLowerCase() : undefined,
+  } : undefined;
   // B-124 (lease_end_invoices): the labels, actions and 看紀錄; OFF renders today's page.
   const on = data.bills.state === "ready" && data.bills.rows.some(row => row.leaseEnd) && await leaseEndEnabledForOrg(session.orgId);
   const log = on && typeof params.log === "string" && isUuid(params.log) ? params.log : null;
@@ -16,7 +25,7 @@ export async function MoneyMonthPage({ session, params }: { session: Session; pa
     ui: leaseEndUi, canStop: canStopBills(session), canRead: canReadStops(session), remind: await manualRemindersEnabled(session),
     history: log ? { leaseId: log, data: await stopHistory(session, log, data.month) } : null,
   } : undefined;
+  const page = <MoneyPage session={session} {...data} error={params.error} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} />;
   // eslint-disable-next-line @next/next/no-css-tags
-  return <>{leaseEnd ? <link rel="stylesheet" href="/brand/v3/lease-end.css" /> : null}
-    <MoneyPage session={session} {...data} error={params.error} leaseEnd={leaseEnd} /></>;
+  return leaseEnd ? <><link rel="stylesheet" href="/brand/v3/lease-end.css" />{page}</> : page;
 }

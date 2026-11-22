@@ -11,7 +11,7 @@ import { vendorAccountHistory } from "./vendor-accounts";
 import { vendorTokenAcceptable } from "./vendor-repair-rules";
 import type { Locale } from "../i18n";
 import type { VendorAccountHistory } from "../lib/vendor-account-types";
-import { isVendorWorkbenchPath, vendorWorkbenchJobHref } from "../lib/vendor-workbench-paths";
+import { isVendorNotificationPath, isVendorWorkbenchPath, vendorWorkbenchJobHref } from "../lib/vendor-workbench-paths";
 
 /**
  * B-063 / VEN-14, VEN-15-AC6: the signed-in vendor workbench. Identity is the existing account session cookie
@@ -107,6 +107,8 @@ export async function vendorWorkbenchBrandOrg(): Promise<string | null> {
   let path = "";
   try { path = (await headers()).get("x-pathname") || ""; } catch { return null; }
   if (!isVendorWorkbenchPath(path)) return null;
+  // B-064: the notification paths use their own narrow admission (no history read before the flags).
+  if (isVendorNotificationPath(path)) return (await import("./vendor-notification-access")).vendorNotificationBrandOrg().then(org => org ?? null);
   const access = await currentVendorWorkbench();
   return access.state === "on" ? access.scope.orgId : null;
 }

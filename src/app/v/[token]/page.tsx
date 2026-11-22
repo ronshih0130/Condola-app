@@ -2,7 +2,7 @@ import { VendorLineMatchEntry } from "@/components/v3/vendor/line-match-entry";
 import type { ReactNode } from "react";
 import { VendorTokenShell } from "@/components/v3/vendor/token-shell";
 import { vendorTokenBrand } from "@/server/vendor-token-brand";
-import { VendorNotificationCenterEntry, resolveVendorNotificationEntry } from "@/components/notification-center-entry";
+import { VendorNotificationCenterEntry } from "@/components/notification-center-entry";
 import { vendorLinkCopy } from "@/i18n/lanes/vendor-link";
 import { makeT } from "@/i18n";
 import { VendorLinkDetails } from "@/components/vendor-link-details";
@@ -46,9 +46,6 @@ export default async function VendorJobPage({
   const tokenBrand = await vendorTokenBrand(token, !job.vendorLink || job.vendorLink.sharingApproved);
   // B-105: the RV case replaces the V-TOKEN job content only when vendor_job_v3 admits this shared link.
   const vendorCase = tokenBrand && job.vendorLink?.sharingApproved ? await loadVendorCase(token) : null;
-  // Legacy VendorLinkDetails hides its notification child until sharing is approved.
-  const notificationEntry = tokenBrand && (!job.vendorLink || job.vendorLink.sharingApproved)
-    ? await resolveVendorNotificationEntry(token) : null;
   if (tokenBrand && vendorCase) {
     const heading = [tokenBrand.property, job.title].filter(Boolean).join("・") || t("i_vendor_page_title");
     // PLT-52-AC9/AC10: relay only for an open case, read again with the turn in one snapshot (null draws none).
@@ -60,7 +57,7 @@ export default async function VendorJobPage({
       estimates={vendorCase.value.estimates} report={vendorCaseReportReady(vendorCase.value)} relay={relay} /> : <VendorCaseView locale={prefs.locale} token={token} heading={heading}
       company="" stage="unavailable" presetDate={null} scheduledOn={null} ownerWaitVersion={null} estimates={false} />;
     const caseMatch = await vendorLineEntryEnabled(token, true) ? <VendorLineMatchEntry token={token} /> : null;
-    return <VendorTokenShell locale={prefs.locale} context={tokenBrand} notificationHref={notificationEntry?.href ?? null}
+    return <VendorTokenShell locale={prefs.locale} context={tokenBrand}
       loginEntry={caseMatch} title={job.title} address={job.address} window={job.window} status=""
       reported={false} canReport={false} caseView={caseView}>{null}</VendorTokenShell>;
   }
@@ -192,7 +189,6 @@ export default async function VendorJobPage({
       on_hold: "i_st_hold", resolved: "i_st_resolved", closed: "i_st_closed", cancelled: "i_st_cancelled",
     }[tokenBrand.status];
     return <VendorTokenShell locale={prefs.locale} context={tokenBrand}
-      notificationHref={notificationEntry?.href ?? null}
       loginEntry={matchEntry}
       title={job!.title} address={job!.address} window={job!.window}
       status={reported ? t("i_vendor_reported_awaiting_company")

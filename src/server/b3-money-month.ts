@@ -456,3 +456,41 @@ export async function moneyMonthReports(session: Session, input: ReportsInput, d
     return { state: "unavailable" };
   }
 }
+
+/**
+ * B-064 / PLT-43-AC8 staff money-month highlight: the 「全部」 page that starts AT the target bill row (lease, month), found
+ * with ONE keyset query over the reader's own population (POPULATION_SQL, unchanged) — the key of the row just
+ * before the target in the list order (due_date, lease_id) becomes the cursor. Same admission as moneyMonthBills.
+ * `found: false` (void invoice, ended lease, no such row) means: open the month's first page without a highlight.
+ */
+export const BILL_CURSOR_SQL_FOR_TEST = `${POPULATION_SQL}
+, target AS (SELECT b.due_date, b.lease_id FROM selected_bills b WHERE b.lease_id = $4::uuid)
+SELECT EXISTS (SELECT 1 FROM target) AS found,
+       (SELECT to_char(p.due_date, 'YYYY-MM-DD') FROM selected_bills p, target t
+         WHERE (p.due_date, p.lease_id) < (t.due_date, t.lease_id) ORDER BY p.due_date DESC, p.lease_id DESC LIMIT 1) AS before_date,
+       (SELECT p.lease_id::text FROM selected_bills p, target t
+         WHERE (p.due_date, p.lease_id) < (t.due_date, t.lease_id) ORDER BY p.due_date DESC, p.lease_id DESC LIMIT 1) AS before_id`;
+export type MoneyBillCursor = { found: false } | { found: true; cursor: string | undefined };
+export async function moneyMonthBillCursor(session: Session, month: string, leaseId: string, deps: Deps = {}): Promise<MoneyBillCursor> {
+  const v3 = deps.v3 ?? brandV3ReadForOrg;
+  const transaction = deps.transaction ?? tx;
+  if (!uuid.test(leaseId) || !(await v3(session.orgId))) return { found: false };
+  const admitted = await guardEffectiveSession(session, "stmt.view");
+  assertPerm(admitted, "stmt.view");
+  const first = inputMonth(month);
+  const scope = { kind: "bills" as const, org: admitted.orgId, month, status: null };
+  const now = (deps.now ?? (() => new Date()))().toISOString();
+  return transaction(admitted.userId, async client => {
+    await client.query("SET LOCAL statement_timeout = '2s'");
+    await client.query("SET LOCAL enable_seqscan = off");
+    return withEffectiveReadAuthority(client, admitted, "stmt.view", async () => {
+      const staff = await client.query<{ ok: boolean | null }>(
+        "SELECT app.has_role($1::uuid, '{admin,manager,accountant}'::org_role[]) AS ok", [admitted.orgId]);
+      if (staff.rows[0]?.ok !== true) throw new FlowError("errors.forbidden");
+      const row = (await client.query<{ found: boolean; before_date: string | null; before_id: string | null }>(
+        BILL_CURSOR_SQL_FOR_TEST, [admitted.orgId, first, now, leaseId.toLowerCase()])).rows[0];
+      if (!row?.found) return { found: false as const };
+      return { found: true as const, cursor: row.before_date && row.before_id ? cursorFor({ v: 1, ...scope, date: row.before_date, id: row.before_id }) : undefined };
+    });
+  }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
+}
