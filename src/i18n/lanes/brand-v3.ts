@@ -139,6 +139,29 @@ const todayCopy = {
 };
 export function brandV3TodayCopy(locale: Locale) { return todayCopy[locale]; }
 
+// 今天「稍後再說」 (B-077 / MGT-142). zh-TW verbatim: 稍後再說, 明天／下週一／到期前 7 天, the explanation line, 已收起 {n} 件
+// and 現在放回來 from PR-023 (screens.md R6-SNOOZE); 沒有收起的事。 from Round 7 batch 1 (G-EMPTY); 沒有存成功，請再試一次。,
+// 再試一次 and 暫時讀不到 from MGT-142-AC7 / GS-02; 明天回來, 下週一回來, {M}/{D} 回來, 收起中… and 輪到你的事都先收起來了。
+// from MGT-142-AC9 (Round 10 batch 3, Ron 2026-11-21 「All A」). English is a plain-language translation.
+const snoozeCopy = {
+  "zh-TW": {
+    later: "稍後再說", tomorrow: "明天", monday: "下週一", beforeDue: "到期前 7 天",
+    explain: "只對你收起，其他同事的今天不受影響；有新進展會提早放回來。",
+    collapsed: "已收起 {count} 件", putBack: "現在放回來", empty: "沒有收起的事。", saving: "收起中…",
+    saveFailed: "沒有存成功，請再試一次。", retry: "再試一次", collapsedFailed: "已收起・暫時讀不到",
+    backTomorrow: "明天回來", backMonday: "下週一回來", backDate: "{month}/{day} 回來", allSnoozed: "輪到你的事都先收起來了。",
+  },
+  en: {
+    later: "Later", tomorrow: "Tomorrow", monday: "Next Monday", beforeDue: "7 days before due",
+    explain: "Hidden for you only; your colleagues' Today is unchanged. It comes back early if something changes.",
+    collapsed: "{count} put away", putBack: "Put back now", empty: "Nothing put away.", saving: "Putting away…",
+    saveFailed: "Didn't save. Please try again.", retry: "Try again", collapsedFailed: "Put away · Temporarily unavailable",
+    backTomorrow: "Back tomorrow", backMonday: "Back next Monday", backDate: "Back {month}/{day}", allSnoozed: "Everything on your turn is put away for now.",
+  },
+};
+export type SnoozeCopy = typeof snoozeCopy["zh-TW"];
+export function brandV3SnoozeCopy(locale: Locale): SnoozeCopy { return snoozeCopy[locale]; }
+
 // OV-SH-PHONE / OV-SH-NONAME. Interim owner navigation until O-HOME and the overview ship.
 const ownerShellCopy = {
   "zh-TW": { home: "首頁", statements: "月報", context: "{name} 你好｜管理方：{company}", contextNoName: "管理方：{company}" },

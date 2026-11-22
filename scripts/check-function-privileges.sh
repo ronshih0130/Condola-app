@@ -301,6 +301,50 @@ BEGIN
   RAISE EXCEPTION 'B-076a gateway ACL/config mismatch';
  END IF;
 END $b076a_gateway$;
+-- B-077 今天「稍後再說」: three service-only gateways; helpers and the owner-link trigger function granted to no one;
+-- both tables RLS on with no application grants.
+DO $b077_snooze$
+DECLARE signature text; fn record; role_name text; tbl text;
+BEGIN
+ FOREACH signature IN ARRAY ARRAY[
+  'app.b077_snooze_list(uuid,uuid,text,uuid,jsonb)',
+  'app.b077_snooze_save(uuid,uuid,text,uuid,text,uuid,text,integer,text,date)',
+  'app.b077_snooze_clear(uuid,uuid,text,uuid,text)'
+ ] LOOP
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
+  IF NOT fn.prosecdef OR fn.provolatile<>'v' OR fn.proowner<>'postgres'::regrole
+   OR fn.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
+   OR NOT has_function_privilege('service_role',fn.oid,'EXECUTE')
+   OR has_function_privilege('anon',fn.oid,'EXECUTE')
+   OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a
+     WHERE a.grantee=0 AND a.privilege_type='EXECUTE') THEN
+   RAISE EXCEPTION 'B-077 gateway ACL/config mismatch: %',signature;
+  END IF;
+ END LOOP;
+ FOREACH signature IN ARRAY ARRAY['app.b077_actor(uuid,uuid,text,uuid)','app.b077_source_token(uuid,text,uuid)','app.b077_owner_link_event()'] LOOP
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
+  IF NOT fn.prosecdef OR fn.proowner<>'postgres'::regrole
+   OR fn.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
+   OR fn.provolatile<>(CASE WHEN signature LIKE 'app.b077_source_token%' THEN 's' ELSE 'v' END)::"char"
+   OR has_function_privilege('service_role',fn.oid,'EXECUTE')
+   OR has_function_privilege('anon',fn.oid,'EXECUTE')
+   OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a
+     WHERE a.grantee=0 AND a.privilege_type='EXECUTE') THEN
+   RAISE EXCEPTION 'B-077 internal function ACL/config mismatch: %',signature;
+  END IF;
+ END LOOP;
+ FOREACH tbl IN ARRAY ARRAY['app.b077_today_snoozes','app.b077_owner_link_events'] LOOP
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=tbl::regclass) THEN RAISE EXCEPTION 'B-077 table RLS is off: %',tbl; END IF;
+  FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+   IF has_table_privilege(role_name,tbl,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+    OR has_any_column_privilege(role_name,tbl,'SELECT,INSERT,UPDATE,REFERENCES') THEN
+    RAISE EXCEPTION 'B-077 table grant to % on %',role_name,tbl;
+   END IF;
+  END LOOP;
+ END LOOP;
+END $b077_snooze$;
 -- B-110 service-only gateways and internal helpers, migration-owned VOLATILE definers; private table revoked.
 DO $b110_gateways$
 DECLARE signature text; fn record; role_name text;
