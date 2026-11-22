@@ -488,5 +488,6 @@
   "src/server/b3-lease-panel.ts#brandLeaseGaps": "props.view",
   "src/server/b3-lease-panel.ts#brandLeasePanel": "props.view",
   "src/server/b3-lease-panel.ts#saveLeaseGapEmail": "leases.edit",
-  "src/server/b057-lease-actions.ts#actionOpsLeaseGap": "leases.edit"
+  "src/server/b057-lease-actions.ts#actionOpsLeaseGap": "leases.edit",
+  "src/server/b057-pay-confirm.ts#brandPayConfirm": "pay.record"
 }

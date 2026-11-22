@@ -1,0 +1,57 @@
+import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
+import { tx } from "./db";
+import { FlowError, logServerError } from "./errors";
+import { requireOrgScope } from "./org-guard";
+import { assertPerm } from "./perms";
+import { isUuid } from "./repair-rules";
+import type { Session } from "./types";
+
+/**
+ * B-057 S4 (MGT-114-AC1/AC2/AC4/AC5; design note D2 = A, D3 = A): the read behind the in-page 確認已繳款 panel.
+ * Read only: the tenant report's 金額, 繳款日期, 帳號末五碼 and 備註 exactly as reported (no input, D2 = A). Opening and
+ * closing the panel write nothing; the only write stays the unchanged actionConfirmPayment → confirmPayment (B-010
+ * locking, collector decision, idempotency and result events untouched). It never sends the proxy-owner flag: an
+ * owner-collected report keeps today's refusal until the M-PROXY sheet is re-landed (B-085, D3 = A). 0 outbound.
+ */
+export type PayConfirmPanel = { state: "unavailable" | "not_found" | "forbidden" } | {
+  state: "ready"; id: string; submitted: boolean; amountMinor: string; currency: string; paidOn: string;
+  last5: string | null; note: string | null; place: string; tenant: string | null;
+};
+type Deps = { transaction?: typeof tx };
+
+/** $1 org, $2 payment. A tenant-portal report on a lease of this organisation, with its primary tenant. */
+export const PAY_CONFIRM_SQL = `SELECT p.id::text, p.status::text AS status, p.amount_minor::text AS "amountMinor", p.currency,
+ p.paid_on::text AS "paidOn", p.payer_account_last5 AS last5, nullif(btrim(coalesce(p.reference, '')), '') AS note,
+ pr.name || ' ' || u.label || coalesce(' ' || r.label, '') AS place, c.display_name AS tenant
+ FROM payments p
+ JOIN leases l ON l.id = p.lease_id AND l.org_id = p.org_id
+ JOIN properties pr ON pr.id = l.property_id AND pr.org_id = l.org_id
+ JOIN units u ON u.id = l.unit_id AND u.org_id = l.org_id
+ LEFT JOIN rooms r ON r.id = l.target_room_id AND r.org_id = l.org_id
+ LEFT JOIN LATERAL (SELECT x.display_name FROM lease_parties lp JOIN contacts x ON x.id = lp.contact_id AND x.org_id = lp.org_id
+   WHERE lp.lease_id = l.id AND lp.org_id = l.org_id AND lp.role = 'primary' LIMIT 1) c ON true
+ WHERE p.org_id = $1 AND p.id = $2 AND p.source = 'tenant_portal'`;
+
+/** P-ADM, P-MGR, P-ACC (pay.record, the same key actionConfirmPayment guards). P-MNT throws errors.forbidden
+ * (MGT-114-AC6); the page renders that as the panel's no-permission state. */
+export async function brandPayConfirm(session: Session, paymentId: string, deps: Deps = {}): Promise<PayConfirmPanel> {
+  const admitted = await guardEffectiveSession(session, "pay.record");
+  assertPerm(admitted, "pay.record");
+  if (admitted.kind !== "staff" || admitted.needsSandbox) throw new FlowError("errors.forbidden");
+  if (!isUuid(paymentId)) return { state: "not_found" };
+  try {
+    return await (deps.transaction ?? tx)(admitted.userId, async client => {
+      await client.query("SET LOCAL statement_timeout = '2s'");
+      return withEffectiveReadAuthority(client, admitted, "pay.record", async () => {
+        const row = (await client.query<{ id: string; status: string; amountMinor: string; currency: string; paidOn: string; last5: string | null; note: string | null; place: string; tenant: string | null }>(
+          PAY_CONFIRM_SQL, [admitted.orgId, paymentId])).rows[0];
+        if (!row) return { state: "not_found" as const };
+        const { status, ...rest } = row;
+        return { state: "ready" as const, ...rest, submitted: status === "submitted" };
+      });
+    }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
+  } catch (error) {
+    logServerError("b057_pay_confirm", error);
+    return { state: "unavailable" };
+  }
+}

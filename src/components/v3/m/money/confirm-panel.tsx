@@ -1,0 +1,49 @@
+import React from "react";
+import Link from "next/link";
+import { dictionary, type Locale } from "../../../../i18n";
+import { payConfirmCopy } from "../../../../i18n/lanes/brand-v3-pay-confirm";
+import type { PayConfirmPanel } from "../../../../server/b057-pay-confirm";
+import { formatDate, moneyLabel } from "../../../../server/format";
+import { displaySampleName } from "../../../../server/sandbox-data";
+import type { Session } from "../../../../server/types";
+import { OpsDrawer } from "../ops-drawer";
+
+// B-057 S4 確認已繳款 panel (MGT-114-AC1/AC2/AC4/AC5; R10-PAY-SHOT-PANEL without the thumbnail, B-086 not built;
+// Round 10 Q14 繳款日期, batch 4 Q54 「確認已繳款」). Read-only rows (D2 = A). 「取消」 and Escape only change the URL;
+// 「確認已繳款」 posts to the unchanged actionConfirmPayment, whose returnTo is the month page, so success closes the
+// panel and the row turns 已繳 with the tick. It never posts the proxy-owner flag (D3 = A).
+export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnTo, action }: {
+  session: Session; panel: PayConfirmPanel; closeHref: string; retryHref: string; returnTo: string; action: (formData: FormData) => void | Promise<void>;
+}) {
+  const locale: Locale = session.locale, c = payConfirmCopy(locale);
+  const title = panel.state === "ready" && panel.tenant ? `${c.title}．${displaySampleName(panel.tenant)}` : c.title;
+  return <OpsDrawer titleId="ops-drawer-title" testId="ops-pay-confirm">
+    <div className="v3-ops-drawer-head"><h2 id="ops-drawer-title">{title}</h2>
+      {panel.state !== "ready" && <Link className="btn txt" href={closeHref} scroll={false} data-ops-close="">{c.cancel}</Link>}</div>
+    {panel.state !== "ready" ? <div className="v3-ops-empty" role="alert"><p>{panel.state === "forbidden" ? c.forbidden : c.failed}</p>
+      {panel.state === "unavailable" && <Link className="btn pri" href={retryHref} scroll={false}>{c.retry}</Link>}</div> : <>
+      <p className="v3-ops-note">{[displaySampleName(panel.place), panel.tenant ? displaySampleName(panel.tenant) : ""].filter(Boolean).join("・")}</p>
+      <dl className="v3-ops-kv" data-testid="pay-confirm-rows">
+        <dt>{c.amount}</dt><dd>{moneyLabel(panel.amountMinor, panel.currency, locale)}</dd>
+        <dt>{c.date}</dt><dd>{formatDate(panel.paidOn, locale, session.calendar, dictionary(locale))}</dd>
+        <dt>{c.last5}</dt><dd>{panel.last5 ?? "—"}</dd>
+        <dt>{c.note}</dt><dd>{panel.note ?? "—"}</dd>
+      </dl>
+      {!panel.submitted ? <p role="status">{c.confirmed}</p> :
+      <form action={action} className="v3-ops-drawer-foot">
+        <input type="hidden" name="paymentId" value={panel.id} />
+        <input type="hidden" name="returnTo" value={returnTo} />
+        <button type="submit" className="btn pri" data-testid="confirm-payment">{c.confirm}</button>
+        <Link className="btn txt" href={closeHref} scroll={false} data-ops-close="">{c.cancel}</Link>
+      </form>}
+      {!panel.submitted && <Link className="btn txt" href={closeHref} scroll={false} data-ops-close="">{c.cancel}</Link>}
+    </>}
+  </OpsDrawer>;
+}
+
+/** MGT-112-AC7 / MGT-114-AC7: the money month page skeleton in the loaded positions; no count and no amount (no NT$0). */
+export function MoneyLoading({ label }: { label: string }) {
+  return <section className="v3-ops" aria-busy="true" aria-label={label}>
+    {[0, 1, 2, 3, 4].map(n => <div className="v3-ops-skeleton" key={n} aria-hidden="true" />)}
+  </section>;
+}
