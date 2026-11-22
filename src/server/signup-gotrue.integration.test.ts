@@ -11,6 +11,7 @@ const meta = { ua: "signup-gotrue", ip: "203.0.113.77" };
 test("a top-level GoTrue id starts the funnel, and a retry does not send another email", { timeout: 120_000 }, async () => {
   const saved = {
     env: process.env.CONDOLA_ENV,
+    allowlist: process.env.STAGING_MAIL_ALLOWLIST,
     site: process.env.CONDOLA_SITE_URL,
     url: process.env.SUPABASE_URL,
     anon: process.env.SUPABASE_ANON_KEY,
@@ -24,6 +25,7 @@ test("a top-level GoTrue id starts the funnel, and a retry does not send another
   const calls: { url: string; body: string; method: string }[] = [];
   const users: string[] = [];
   process.env.CONDOLA_ENV = "staging";
+  process.env.STAGING_MAIL_ALLOWLIST = email;
   process.env.CONDOLA_SITE_URL = "https://staging.condola.app";
   process.env.SUPABASE_URL = "https://example.supabase.co";
   process.env.SUPABASE_ANON_KEY = "test-anon";
@@ -179,6 +181,8 @@ test("a top-level GoTrue id starts the funnel, and a retry does not send another
     useEmailBinding(undefined);
     if (saved.env === undefined) delete process.env.CONDOLA_ENV;
     else process.env.CONDOLA_ENV = saved.env;
+    if (saved.allowlist === undefined) delete process.env.STAGING_MAIL_ALLOWLIST;
+    else process.env.STAGING_MAIL_ALLOWLIST = saved.allowlist;
     if (saved.site === undefined) delete process.env.CONDOLA_SITE_URL;
     else process.env.CONDOLA_SITE_URL = saved.site;
     if (saved.url === undefined) delete process.env.SUPABASE_URL;
@@ -207,6 +211,7 @@ test("SIGNUP_MAIL_VIA=supabase keeps the anon signup and resend calls", async ()
     service: process.env.SUPABASE_SERVICE_ROLE_KEY,
     via: process.env.SIGNUP_MAIL_VIA,
     env: process.env.CONDOLA_ENV,
+    allowlist: process.env.STAGING_MAIL_ALLOWLIST,
     site: process.env.CONDOLA_SITE_URL,
     fetch: global.fetch,
   };
@@ -214,6 +219,7 @@ test("SIGNUP_MAIL_VIA=supabase keeps the anon signup and resend calls", async ()
   const calls: { url: string; body: string }[] = [];
   const users: string[] = [];
   process.env.CONDOLA_ENV = "staging";
+  process.env.STAGING_MAIL_ALLOWLIST = email;
   process.env.CONDOLA_SITE_URL = "https://staging.condola.app";
   process.env.SUPABASE_URL = "https://example.supabase.co";
   process.env.SUPABASE_ANON_KEY = "test-anon";
@@ -279,6 +285,8 @@ test("SIGNUP_MAIL_VIA=supabase keeps the anon signup and resend calls", async ()
     else process.env.SIGNUP_MAIL_VIA = saved.via;
     if (saved.env === undefined) delete process.env.CONDOLA_ENV;
     else process.env.CONDOLA_ENV = saved.env;
+    if (saved.allowlist === undefined) delete process.env.STAGING_MAIL_ALLOWLIST;
+    else process.env.STAGING_MAIL_ALLOWLIST = saved.allowlist;
     if (saved.site === undefined) delete process.env.CONDOLA_SITE_URL;
     else process.env.CONDOLA_SITE_URL = saved.site;
     if (users.length) {
