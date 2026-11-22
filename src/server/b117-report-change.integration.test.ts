@@ -30,11 +30,11 @@ const staff: Record<"admin" | "manager" | "accountant" | "maintenance", Session>
 const key = (k: string) => (e: unknown) => (e as { key?: string }).key === k;
 const code = (c: string) => (e: unknown) => (e as { code?: string }).code === c || (e as { cause?: { code?: string } }).cause?.code === c;
 
-async function flags(over: { v3?: boolean; item?: boolean; results?: boolean; center?: boolean } = {}) {
-  const v3 = over.v3 ?? true, item = over.item ?? true, results = over.results ?? false, center = over.center ?? false;
-  await db.query(`UPDATE organizations SET feature_flags = feature_flags || jsonb_build_object('brand_v2', true, 'brand_v3', $2::boolean,
+async function flags(over: { v2?: boolean; v3?: boolean; item?: boolean; results?: boolean; center?: boolean } = {}) {
+  const v2 = over.v2 ?? true, v3 = over.v3 ?? true, item = over.item ?? true, results = over.results ?? false, center = over.center ?? false;
+  await db.query(`UPDATE organizations SET feature_flags = feature_flags || jsonb_build_object('brand_v2', $6::boolean, 'brand_v3', $2::boolean,
     'tenant_report_edit', $3::boolean, 'tenant_payment_history', true, 'payment_results_v2', $4::boolean, 'notification_center_v2', $5::boolean, 'bank_matching', true) WHERE id = $1`,
-    [ORG_ID, v3, item, results, center]);
+    [ORG_ID, v3, item, results, center, v2]);
   for (const [k, on] of [["tenant_report_edit", item], ["tenant_payment_history", true], ["payment_results_v2", results], ["notification_center_v2", center], ["bank_matching", true]] as const)
     await db.query(`INSERT INTO platform_settings(key, value) VALUES ($3, jsonb_build_object('enabled', $2::boolean, 'allowed_org_ids', jsonb_build_array($1::text)))
       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [ORG_ID, on, k]);
@@ -78,11 +78,11 @@ async function held(s: Session) {
   await h.query("SELECT set_config('request.jwt.claim.sub',$1,true), set_config('request.jwt.claim.role','service_role',true), set_config('app.active_org_id',$2,true), set_config('app.env','live',true)", [s.userId, ORG_ID]);
   return h;
 }
-async function heldChange(s: Session, kind: "edit" | "withdraw", paymentId: string, amountMinor: number | null = null) {
+async function heldChange(s: Session, kind: "edit" | "withdraw", paymentId: string, amountMinor: number | null = null, envV2 = false) {
   const h = await held(s);
   await h.query("SET LOCAL ROLE service_role");
-  const r = (await h.query<{ result: { status: string } }>("SELECT app.b117_change_report($1,$1,'live',$2,$3,$4,$5,$6,$7,$8,NULL) AS result",
-    [ORG_ID, s.sessionId, randomUUID(), paymentId, kind, amountMinor, kind === "edit" ? "2090-04-04" : null, kind === "edit" ? "54321" : null])).rows[0].result;
+  const r = (await h.query<{ result: { status: string } }>("SELECT app.b117_change_report($1,$1,'live',$2,$3,$4,$5,$6,$7,$8,NULL,$9) AS result",
+    [ORG_ID, s.sessionId, randomUUID(), paymentId, kind, amountMinor, kind === "edit" ? "2090-04-04" : null, kind === "edit" ? "54321" : null, envV2])).rows[0].result;
   return { h, r };
 }
 async function waitForLockWait(min = 1) {
@@ -136,8 +136,8 @@ test("schema: enum values, the copied B-010 guard (one added branch; owner, SECU
   assert.equal(live.owner, live.sibling); assert.equal(live.secdef, true);
   assert.deepEqual(live.config, ["search_path=pg_catalog, public, app"]);
   assert.equal(live.acl, `{${live.owner}=X/${live.owner}}`, "no EXECUTE for PUBLIC, anon, authenticated or service_role");
-  for (const [fn, service] of [["app.b117_change_report(uuid,uuid,text,uuid,uuid,uuid,text,bigint,date,text,text)", true], ["app.b117_withdrawn_notices(uuid,uuid,text,uuid,date,timestamptz)", true],
-    ["app.b117_report_bill_rows(uuid,uuid)", false], ["app.b117_capture(uuid,uuid,uuid,text)", false], ["app.b117_edit_enabled(uuid)", false],
+  for (const [fn, service] of [["app.b117_change_report(uuid,uuid,text,uuid,uuid,uuid,text,bigint,date,text,text,boolean)", true], ["app.b117_withdrawn_notices(uuid,uuid,text,uuid,date,timestamptz)", true],
+    ["app.b117_report_bill_rows(uuid,uuid)", false], ["app.b117_capture(uuid,uuid,uuid,text)", false], ["app.b117_edit_enabled(uuid,boolean)", false],
     ["app.b117_capture_sent()", false], ["app.b117_payment_change_guard()", false]] as const) {
     const r = (await db.query<{ anon: boolean; auth: boolean; svc: boolean; pub: boolean; path: string[] | null }>(`SELECT has_function_privilege('anon',$1,'EXECUTE') anon,
       has_function_privilege('authenticated',$1,'EXECUTE') auth, has_function_privilege('service_role',$1,'EXECUTE') svc,
@@ -595,4 +595,46 @@ test("Codex code r1 SHOULD: the legacy /m/bank suggestions (listMatches) never l
   assert.equal(after.has(sGone), false, "a withdrawn report is not offered");
   assert.equal(after.has(sEdited), false, "a replaced report is not offered");
   assert.equal((await db.query("SELECT status::text s FROM bank_match_suggestions WHERE id=$1", [sGone])).rows[0].s, "suggested", "read-only: nothing is written");
+});
+
+test("payment review 2 / PR-056 a: effective Brand 3 — org brand_v2 OFF with BRAND_V2 unset (brand_v3 and the item flag ON) writes nothing, captures nothing, audits nothing; BRAND_V2 alone restores it", async () => {
+  const savedEnv = process.env.BRAND_V2;
+  try {
+    delete process.env.BRAND_V2;
+    await flags();
+    const f = await lease();
+    const r1 = await report(f.a.s, f.lease, 300);
+    await flags({ v2: false });
+    const snapshot = async () => ({
+      rows: await writes(f.lease), audit: await audits(),
+      captures: (await db.query<{ n: number }>("SELECT count(*)::int n FROM app.b117_report_captures")).rows[0].n,
+      rows2: (await db.query<{ n: number }>("SELECT count(*)::int n FROM app.b117_report_capture_rows")).rows[0].n,
+      changes: (await db.query<{ n: number }>("SELECT count(*)::int n FROM app.b117_report_changes")).rows[0].n,
+    });
+    const before = await snapshot();
+    for (const kind of ["withdraw", "edit"] as const)
+      await assert.rejects(change(f.a.s, { kind, paymentId: r1, amountMajor: 200 }), key("errors.notFound"), `${kind} through the app`);
+    // The gateway itself (as if called past the TS gate) answers disabled for env v2 OFF, and writes nothing.
+    for (const kind of ["withdraw", "edit"] as const) {
+      const { h, r } = await heldChange(f.a.s, kind, r1, kind === "edit" ? 20000 : null, false);
+      await h.query("COMMIT");
+      assert.deepEqual(r, { status: "disabled" }, kind);
+    }
+    assert.deepEqual(await snapshot(), before, "no write, no capture, no audit");
+    assert.equal((await row(r1)).status, "submitted");
+    // A new tenant report in this state is stored (the B-087 legacy rule applies) but never captured.
+    const r2 = (await db.query<{ id: string }>(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,status,source,submitted_by)
+      SELECT org_id,property_id,lease_id,payer_contact_id,currency,100,paid_on,method,'12345','submitted','tenant_portal',submitted_by FROM payments WHERE id=$1 RETURNING id::text`, [r1])).rows[0].id;
+    assert.equal((await db.query<{ n: number }>("SELECT count(*)::int n FROM app.b117_report_captures WHERE payment_id=$1", [r2])).rows[0].n, 0, "unknown env v2 is OFF: no capture");
+    const viaApp = await report(f.b.s, f.lease, 1);
+    assert.equal((await db.query<{ n: number }>("SELECT count(*)::int n FROM app.b117_report_captures WHERE payment_id=$1", [viaApp])).rows[0].n, 0, "recordPayment with BRAND_V2 unset: no capture");
+    // BRAND_V2 alone (org brand_v2 still OFF) makes Brand 3 effective again, exactly as b087Enabled.
+    process.env.BRAND_V2 = "true";
+    const viaEnv = await report(f.b.s, f.lease, 1);
+    assert.equal((await db.query<{ n: number }>("SELECT count(*)::int n FROM app.b117_report_captures WHERE payment_id=$1 AND kind='sent'", [viaEnv])).rows[0].n, 1, "env v2 ON: captured");
+    assert.equal((await change(f.a.s, { kind: "withdraw", paymentId: r1 })).state, "changed", "env v2 ON: the writer admits it");
+  } finally {
+    if (savedEnv === undefined) delete process.env.BRAND_V2; else process.env.BRAND_V2 = savedEnv;
+    await flags();
+  }
 });

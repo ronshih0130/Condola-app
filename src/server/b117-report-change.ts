@@ -1,6 +1,7 @@
 import { assertCustomAuthorityOn, guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-role-governance";
 import type { Client } from "pg";
 import { b087Enabled } from "./b087-report-guard";
+import { brandV2Enabled } from "./brand-v2";
 import { brandV3EnabledForOrg } from "./brand-v3";
 import { svc } from "./db";
 import { dbCodeOf, retryPaymentRowBusy } from "./domain";
@@ -24,8 +25,8 @@ export const TENANT_REPORT_EDIT_ON_SQL = `SELECT EXISTS (SELECT 1 FROM public.or
     AND jsonb_typeof(f.value->'allowed_org_ids')='array' AND f.value->'allowed_org_ids' @> jsonb_build_array(o.id::text)) AS on`;
 
 /** In the caller's transaction: effective brand_v3 and the item flag. An unreadable org row throws (fail closed). */
-export async function tenantReportEditOn(client: Client, orgId: string): Promise<boolean> {
-  if (!await b087Enabled(client, orgId)) return false;
+export async function tenantReportEditOn(client: Client, orgId: string, env: Record<string, string | undefined> = process.env): Promise<boolean> {
+  if (!await b087Enabled(client, orgId, env)) return false;
   return (await client.query<{ on: boolean }>(TENANT_REPORT_EDIT_ON_SQL, [orgId])).rows[0]?.on === true;
 }
 
@@ -82,7 +83,7 @@ export function reportChangeArgs(input: ReportChangeInput) {
   return { amountMinor, paidOn: input.paidOn as string, last5: last5 || null, reference: input.reference ? input.reference : null };
 }
 
-type Deps = { transaction?: typeof svc; enabled?: typeof tenantReportEditOn; waits?: readonly number[] };
+type Deps = { transaction?: typeof svc; enabled?: typeof tenantReportEditOn; waits?: readonly number[]; env?: Record<string, string | undefined> };
 
 export async function changeTenantReport(input: Session, form: ReportChangeInput, deps: Deps = {}): Promise<ReportChangeResult> {
   const session = await guardEffectiveSession(input, "pay.record");
@@ -97,11 +98,12 @@ export async function changeTenantReport(input: Session, form: ReportChangeInput
     await assertCustomAuthorityOn(client, session, "pay.record");
     await client.query("SET LOCAL statement_timeout = '5s'");
     await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [session.orgId, session.environment]);
-    if (!await enabled(client, session.orgId)) return { status: "disabled" } as Gateway;
+    if (!await enabled(client, session.orgId, deps.env ?? process.env)) return { status: "disabled" } as Gateway;
     return (await client.query<{ result: Gateway }>(
-      `SELECT app.b117_change_report($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::text,$8::bigint,$9::date,$10::text,$11::text) AS result`,
+      `SELECT app.b117_change_report($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::text,$8::bigint,$9::date,$10::text,$11::text,$12::boolean) AS result`,
       [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.requestId, form.paymentId, form.kind,
-        args.amountMinor, args.paidOn, args.last5, args.reference],
+        // PR-056 a: the gateway re-applies the effective Brand 3 rule (b087Enabled) with the env half passed in.
+        args.amountMinor, args.paidOn, args.last5, args.reference, brandV2Enabled(deps.env ?? process.env)],
     )).rows[0]?.result ?? null;
   })), deps.waits ?? [100, 300]);
   } catch (error) {

@@ -11,6 +11,7 @@ import { admitActiveArchiveAncestry, admitFreshLeaseAncestry, admitLeaseArchiveA
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
 import { FlowError, isDbTimeout } from "./errors";
 import { assertWithinUnreported, b087Enabled } from "./b087-report-guard";
+import { brandV2Enabled } from "./brand-v2";
 import { assertRecordLast5, assertRecordMethodAllowed, parseRecordMethod, recordDigestPayload, resolveRecordMethod, type RecordMethod } from "./b078-record-method";
 import { deliveryPlan, outboundNote, SANDBOX_NOT_SENT } from "./outbound";
 import {
@@ -1961,6 +1962,8 @@ export async function recordPayment(
         [input.leaseId, session.userId],
       );
       if (!contact) throw new FlowError("errors.forbidden");
+      // B-117 (PR-056 a): the capture trigger's env half of the effective Brand 3 gate (BRAND_V2); unset counts as OFF.
+      await client.query("SELECT set_config('app.b117_env_v2', $1, true)", [brandV2Enabled() ? "true" : "false"]);
       const payment = await one<{ id: string }>(
         client,
         `INSERT INTO payments (
