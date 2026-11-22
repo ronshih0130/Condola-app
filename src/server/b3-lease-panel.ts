@@ -10,8 +10,9 @@ import type { Session } from "./types";
 
 /**
  * B-057 S3: R3-PANEL lease drawer and 待補資料 (MGT-113-AC1…AC7, MGT-112-AC3; Round 10 Q15/Q17/Q61, design note §5).
- * 待補資料 counts exactly one existing, non-hard-gate field: 租客 Email (public.contacts.email of every tenant party of
- * an active or pending_signature lease, NULL or blank). Never the phone, the ID number, an address, 緊急聯絡人 or
+ * 待補資料 counts exactly one existing, non-hard-gate field: 租客 Email (public.contacts.email of every TENANT party,
+ * lease_parties.role primary or co_tenant — never an occupant or guarantor, Codex S3 r1 — of an active or
+ * pending_signature lease, NULL or blank). Never the phone, the ID number, an address, 緊急聯絡人 or
  * any create / send-sign gate item. Reads are projections of existing tables (no new SQL object). The only write is the
  * existing B-015 contact gateway (app.b015_edit_contact via editDirectoryContact): admin / manager, tenants.contact and
  * tenant_directory_edit ON; the name and phone are passed back exactly as stored, so only the email can change.
@@ -23,7 +24,8 @@ export const GAP_STATUSES = ["active", "pending_signature"] as const;
  * party whose email is missing. */
 const GAP_EXISTS = `l.status IN ('active','pending_signature') AND EXISTS (SELECT 1 FROM lease_parties gp
    JOIN contacts gc ON gc.id = gp.contact_id AND gc.org_id = gp.org_id
-   WHERE gp.lease_id = l.id AND gp.org_id = l.org_id AND nullif(btrim(coalesce(gc.email::text, '')), '') IS NULL)`;
+   WHERE gp.lease_id = l.id AND gp.org_id = l.org_id AND gp.role IN ('primary','co_tenant')
+     AND nullif(btrim(coalesce(gc.email::text, '')), '') IS NULL)`;
 export const LEASE_GAP_COUNT_SQL = `SELECT count(*)::int AS k FROM leases l
  WHERE l.org_id = $1 AND EXISTS (SELECT 1 FROM lease_parties lp WHERE lp.lease_id = l.id AND lp.org_id = l.org_id AND lp.role = 'primary')
    AND ${GAP_EXISTS}`;
@@ -40,7 +42,7 @@ export const LEASE_PANEL_SQL = `SELECT l.id::text, l.status::text AS status, l.s
 export const LEASE_PARTIES_SQL = `SELECT c.id::text AS "contactId", c.display_name AS name, lp.role::text AS role,
  nullif(btrim(coalesce(c.email::text, '')), '') IS NULL AS "missingEmail"
  FROM lease_parties lp JOIN contacts c ON c.id = lp.contact_id AND c.org_id = lp.org_id
- WHERE lp.org_id = $1 AND lp.lease_id = $2
+ WHERE lp.org_id = $1 AND lp.lease_id = $2 AND lp.role IN ('primary','co_tenant')
  ORDER BY CASE lp.role WHEN 'primary' THEN 0 ELSE 1 END, lp.created_at, c.id`;
 
 export type LeaseGaps = { k: number; ids: string[] };

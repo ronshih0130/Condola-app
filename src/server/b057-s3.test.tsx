@@ -8,6 +8,7 @@ import ts from "typescript";
 import { LEASE_GAP_COUNT_SQL, LEASE_GAP_IDS_SQL, LEASE_PARTIES_SQL, type LeasePanel } from "./b3-lease-panel";
 import { LeasesView } from "../components/v3/m/leases/leases";
 import { LeasePanelDrawer } from "../components/v3/m/leases/lease-panel";
+import { nextLeaseGapRequestId } from "../components/v3/m/leases/lease-gap-request";
 import type { LeasesResult } from "./b3-leases";
 import type { Session } from "./types";
 
@@ -111,7 +112,7 @@ test("S3 page: with the flag ON ?lease= opens the drawer (read-only reader), kee
   for (const flag of [false, true]) {
     const seen: unknown[] = [];
     const mod = compile(read("src/components/v3/m/leases/page.tsx"), {
-      "../../../../server/b3-leases": { brandLeases: async () => ({ state: "ready", q: "a", page: 2, total: 3, filteredCount: 3, lastPage: 2, hasNext: false, rows: [{ id: id(1) }] }), brandLeasesReadOnly: async () => assert.fail() },
+      "../../../../server/b3-leases": { brandLeases: async () => ({ state: "ready", q: "a", page: 2, total: 3, filteredCount: 3, lastPage: 2, hasNext: false, rows: [{ id: id(1) }] }), brandLeasesReadOnly: async () => assert.fail(), nativeStaffRole: (s: Session) => s.role },
       "../../../../server/errors": { FlowError, logServerError: () => {} },
       "../../../../server/onboarding-progress": { readSetupStep: async () => assert.fail("not empty") },
       "../../../../lib/empty-cta": { emptyActionAllowed: () => false, emptyPageAction: () => null },
@@ -128,4 +129,17 @@ test("S3 page: with the flag ON ?lease= opens the drawer (read-only reader), kee
     assert.deepEqual(seen, [["gaps", [id(1)]], ["panel", id(1)], ["view", { k: 1, ids: [id(1)] }]]);
     assert.ok(html.includes(`data-close="list:{&quot;q&quot;:&quot;a&quot;,&quot;page&quot;:&quot;2&quot;}"`), "closing keeps search and page");
   }
+});
+
+test("Codex S3 r1: gap detection and the editable list are tenant parties only (primary / co_tenant), never occupant or guarantor", () => {
+  for (const sql of [LEASE_GAP_COUNT_SQL, LEASE_GAP_IDS_SQL]) assert.match(sql, /gp\.role IN \('primary','co_tenant'\)/);
+  assert.match(LEASE_PARTIES_SQL, /lp\.role IN \('primary','co_tenant'\)/);
+});
+test("Codex S3 r1: the request id rotates only after a confirmed terminal rejection; uncertain outcomes keep it", () => {
+  let n = 0; const fresh = () => `fresh-${++n}`;
+  assert.equal(nextLeaseGapRequestId("A", { ok: false, reason: "exists" }, fresh), "fresh-1");
+  assert.equal(nextLeaseGapRequestId("A", { ok: false, reason: "invalid" }, fresh), "fresh-2");
+  for (const outcome of [{ ok: false, reason: "failed" }, { ok: false, reason: "busy" }, { ok: false, reason: "forbidden" }, { ok: true }, "thrown"] as const)
+    assert.equal(nextLeaseGapRequestId("A", outcome as never, fresh), "A", JSON.stringify(outcome));
+  assert.match(read("src/components/v3/m/leases/lease-gap-form.tsx"), /nextLeaseGapRequestId\(request\[g\.contactId\], result/);
 });
