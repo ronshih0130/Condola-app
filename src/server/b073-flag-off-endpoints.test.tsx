@@ -1086,7 +1086,7 @@ test("Lauren 2d withPageFlagGate pages: the default export carries FLAG_GATE, th
 // B-124 S2a (MGT-157-AC8; AGENTS §7; Codex code r1 #4): the 「不再收這筆」 server action. With lease_end_invoices OFF, or
 // a failed lookup (through the real fail-closed predicate), it is a 404 after consent and session only: no input read,
 // no gateway call, no write and no audit row.
-test("B-124 stopLeaseEndBillAction: flag OFF and a failed lookup are 404 before the input is read; ON reaches the gate once", async () => {
+test("B-124 stopLeaseEndBillAction and stopReceiptAction: flag OFF and a failed lookup are 404 before the input is read; ON reaches the gate once", async () => {
   const lease = await import("./b124-lease-end").catch(() => null);
   assert.ok(lease, "B-124 S2: the lease-end gate is missing");
   const { leaseEndEnabledForOrg } = lease;
@@ -1096,7 +1096,7 @@ test("B-124 stopLeaseEndBillAction: flag OFF and a failed lookup are 404 before 
     ["item lookup fails", async () => { throw new Error("lookup failed"); }, async () => true],
     ["brand_v3 lookup fails", async () => true, async () => { throw new Error("lookup failed"); }],
     ["ON", async () => true, async () => true],
-  ] as const) {
+  ] as const) for (const name of ["stopLeaseEndBillAction", "stopReceiptAction"] as const) {
     const calls: string[] = [];
     const action = compile(read("src/server/b124-actions.ts"), {
       "next/navigation": { notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); } },
@@ -1105,15 +1105,16 @@ test("B-124 stopLeaseEndBillAction: flag OFF and a failed lookup are 404 before 
       "./b124-lease-end": {
         leaseEndEnabledForOrg: (org: string) => { calls.push("flag"); return leaseEndEnabledForOrg(org, { item, v3 }); },
         stopLeaseEndBill: async () => { calls.push("gate"); return { ok: true, status: "stopped", replayed: false }; },
+        stopReceipt: async () => { calls.push("gate"); return { ok: true, status: "stopped", replayed: false }; },
       },
-    }).stopLeaseEndBillAction as (input: unknown) => Promise<unknown>;
+    })[name] as (input: unknown) => Promise<unknown>;
     const input = new Proxy({}, { get() { calls.push("input"); throw new Error("input read"); }, ownKeys() { calls.push("input"); return []; } });
     if (label === "ON") {
       assert.deepEqual(await action(input), { ok: true, status: "stopped", replayed: false });
-      assert.deepEqual(calls, ["consent", "session", "flag", "gate"], label);
+      assert.deepEqual(calls, ["consent", "session", "flag", "gate"], `${name} ${label}`);
     } else {
-      await assert.rejects(action(input), /^Error: NEXT_NOT_FOUND$/, label);
-      assert.deepEqual(calls, ["consent", "session", "flag", "notFound"], `${label}: no input, gateway or write before the 404`);
+      await assert.rejects(action(input), /^Error: NEXT_NOT_FOUND$/, `${name} ${label}`);
+      assert.deepEqual(calls, ["consent", "session", "flag", "notFound"], `${name} ${label}: no input, gateway or write before the 404`);
     }
   }
 });

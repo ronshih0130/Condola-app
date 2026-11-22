@@ -23,7 +23,7 @@ let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
 let db: Client;
 const extra: Client[] = [];
 const sid: Record<string, string> = {};
-const WRITER = "app.b124_stop_bill(uuid,uuid,text,uuid,uuid,uuid,date,text,text)";
+const WRITER = "app.b124_stop_bill(uuid,uuid,text,uuid,uuid,uuid,date,text,text,uuid[])";
 const READER = "app.b124_stop_history(uuid,uuid,text,uuid,uuid,date)";
 const MARK = "b124:stopped";
 const savedBrandV2 = process.env.BRAND_V2;
@@ -119,8 +119,15 @@ async function call<T>(fn: string, who: string, args: unknown[], opts: Opts = {}
     return r as T;
   } catch (e) { await client.query("ROLLBACK").catch(() => undefined); throw e; } finally { await client.end(); }
 }
-const stop = (who: string, lease: string, month: string, kind: string, reason = "租客已搬走，聯絡不上。", request = randomUUID(), opts: Opts = {}) =>
-  call<Result>(WRITER, who, [request, lease, `${month}-01`, kind, reason], opts);
+/** The page's checkboxes, all ticked (MGT-157-AC8 amended): the month's collectible bills; with none, every bill of the
+ *  month (a stale page); with no bill at all, one unknown id. */
+async function ticks(lease: string, month: string): Promise<string[]> {
+  const q = async (where: string) => (await db.query<{ ids: string[] | null }>(`SELECT array_agg(id::text ORDER BY id) ids FROM invoices
+    WHERE lease_id=$1 AND period_start IS NOT NULL AND date_trunc('month', period_start)::date=$2::date ${where}`, [lease, `${month}-01`])).rows[0].ids;
+  return (await q("AND status IN ('open','partially_paid') AND balance_minor > 0")) ?? (await q("")) ?? [randomUUID()];
+}
+const stop = async (who: string, lease: string, month: string, kind: string, reason = "租客已搬走，聯絡不上。", request = randomUUID(), opts: Opts = {}, bills?: string[]) =>
+  call<Result>(WRITER, who, [request, lease, `${month}-01`, kind, reason, bills ?? await ticks(lease, month)], opts);
 const history = (who: string, lease: string, month: string, opts: Opts = {}) => call<unknown[] | null>(READER, who, [lease, `${month}-01`], opts);
 
 async function counts(lease: string) {
@@ -248,7 +255,7 @@ test("T-AUTH: accountant, maintenance, tenant, owner, another org's admin, revok
   await flag(true);
   // TS gate: a custom-free accountant is refused before the gateway; the reader refuses maintenance.
   const enabled = async () => true;
-  assert.deepEqual(await stopLeaseEndBill(accountant(), { leaseId: f.lease, month, kind: "void", reason: "x", requestId: randomUUID() }, { enabled }), { ok: false, reason: "forbidden" });
+  assert.deepEqual(await stopLeaseEndBill(accountant(), { leaseId: f.lease, month, kind: "void", reason: "x", requestId: randomUUID(), invoiceIds: await ticks(f.lease, month) }, { enabled }), { ok: false, reason: "forbidden" });
   assert.deepEqual(await stopHistory(staff("maintenance", "maintenance"), f.lease, month, { enabled }), { state: "forbidden" });
   await assert.rejects(history("maintenance", f.lease, month), code("42501"));
   await flag(false);
@@ -272,7 +279,7 @@ test("T-ELIG: lease-end rule, paid month, partial void, pending payments (tenant
     assert.equal((await inv(i)).status, "written_off");
   }
   const paid = await fixture(); const pi = await invoice(paid, month, 1000); await confirmed(paid, pi, 1000);
-  assert.equal((await stop("admin", paid.lease, month, "void")).code, "none");
+  assert.equal((await stop("admin", paid.lease, month, "void")).code, "changed", "a stale tick on a paid bill is refused");
   const partial = await fixture(); const part = await invoice(partial, month, 10000); await confirmed(partial, part, 4000);
   assert.equal((await stop("admin", partial.lease, month, "void")).code, "paid", "B-124 S2: voided a bill with money against it");
   const w = await stop("admin", partial.lease, month, "written_off");
@@ -295,7 +302,11 @@ test("T-ELIG: lease-end rule, paid month, partial void, pending payments (tenant
   await unchanged(bad.lease, "invalid", async () => {
     for (const [m, kind, reason] of [[month, "void", "   "], [month, "void", "x".repeat(501)], [month, "delete", "x"]] as const)
       assert.equal((await stop("admin", bad.lease, m, kind, reason)).status, "invalid");
-    assert.equal((await call<Result>(WRITER, "admin", [randomUUID(), bad.lease, `${month}-02`, "void", "x"])).status, "invalid");
+    assert.equal((await call<Result>(WRITER, "admin", [randomUUID(), bad.lease, `${month}-02`, "void", "x", await ticks(bad.lease, month)])).status, "invalid");
+    for (const bills of [[], [randomUUID(), null], Array.from({ length: 51 }, () => randomUUID())])
+      assert.equal((await stop("admin", bad.lease, month, "void", "x", randomUUID(), {}, bills as string[])).status, "invalid");
+    const one = (await ticks(bad.lease, month))[0];
+    assert.equal((await stop("admin", bad.lease, month, "void", "x", randomUUID(), {}, [one, one])).status, "invalid");
   });
   await flag(false);
 });
@@ -332,8 +343,9 @@ test("T-KEY: one request id is one command, serialized across leases (commit, ro
     const request = randomUUID();
     const a = await open();
     await a.c.query("BEGIN");
-    await viaClient(a.c, WRITER, "admin", [request, l1.lease, `${month}-01`, "void", "same reason"]);
-    const b = call<Result>(WRITER, "admin", [request, second.lease === "L1" ? l1.lease : l2.lease, `${month}-01`, second.kind ?? "void", second.reason ?? "same reason"]);
+    const t1 = await ticks(l1.lease, month), t2 = await ticks(l2.lease, month);
+    await viaClient(a.c, WRITER, "admin", [request, l1.lease, `${month}-01`, "void", "same reason", t1]);
+    const b = call<Result>(WRITER, "admin", [request, second.lease === "L1" ? l1.lease : l2.lease, `${month}-01`, second.kind ?? "void", second.reason ?? "same reason", second.lease === "L1" ? t1 : t2]);
     const settled = b.then(v => ({ v }), e => ({ e }));
     await blockedBy(a.pid, "same request id on another lease");
     await a.c.query(end);
@@ -361,7 +373,7 @@ test("T-KEY: one request id is one command, serialized across leases (commit, ro
   // 5. Different keys on one row, concurrently: one stops, the other answers already.
   const f = await fixture(); await invoice(f, month, 1000);
   const a = await open(); await a.c.query("BEGIN");
-  await viaClient(a.c, WRITER, "admin", [randomUUID(), f.lease, `${month}-01`, "void", "first"]);
+  await viaClient(a.c, WRITER, "admin", [randomUUID(), f.lease, `${month}-01`, "void", "first", await ticks(f.lease, month)]);
   const b = stop("manager", f.lease, month, "written_off", "second");
   await blockedBy(a.pid, "second key on the same row");
   await a.c.query("COMMIT");
@@ -459,7 +471,7 @@ test("T-RACE: payment paths vs the writer — rollback only when nothing can abs
   {
     const f = await fixture(); await invoice(f, month, 100000);
     const a = await open(); await a.c.query("BEGIN");
-    await viaClient(a.c, WRITER, "admin", [randomUUID(), f.lease, `${month}-01`, "written_off", "gone"]);
+    await viaClient(a.c, WRITER, "admin", [randomUUID(), f.lease, `${month}-01`, "written_off", "gone", await ticks(f.lease, month)]);
     const p = record(f.lease, 500).then(v => ({ v }), e => ({ e }));
     await blockedBy(a.pid, "staff record behind the writer");
     await a.c.query("COMMIT");
@@ -471,7 +483,7 @@ test("T-RACE: payment paths vs the writer — rollback only when nothing can abs
   {
     const f = await fixture(); await invoice(f, month, 100000); const keep = await invoice(f, other, 100000);
     const a = await open(); await a.c.query("BEGIN");
-    await viaClient(a.c, WRITER, "admin", [randomUUID(), f.lease, `${month}-01`, "written_off", "gone"]);
+    await viaClient(a.c, WRITER, "admin", [randomUUID(), f.lease, `${month}-01`, "written_off", "gone", await ticks(f.lease, month)]);
     const p = record(f.lease, 1000);
     await a.c.query("COMMIT");
     await p;
@@ -484,7 +496,7 @@ test("T-RACE: payment paths vs the writer — rollback only when nothing can abs
     const f = await fixture(); await invoice(f, month, 100000, { dueOffset: 5 });
     const t: Session = { userId: f.tenant.userId, sessionId: f.tenant.sessionId, email: "", name: "T", kind: "tenant", role: null, orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "en", calendar: "gregorian", leaseId: f.lease, consent: f.tenant.consent };
     const a = await open(); await a.c.query("BEGIN");
-    await viaClient(a.c, WRITER, "admin", [randomUUID(), f.lease, `${month}-01`, "written_off", "gone"]);
+    await viaClient(a.c, WRITER, "admin", [randomUUID(), f.lease, `${month}-01`, "written_off", "gone", await ticks(f.lease, month)]);
     const p = recordPayment(t, { leaseId: f.lease, amountMajor: 1000, paidOn: "2030-08-05", last5: "12345", reference: "" }).then(v => ({ v }), e => ({ e }));
     await blockedBy(a.pid, "tenant report behind the writer's B-087 key");
     await a.c.query("COMMIT");
@@ -653,4 +665,142 @@ test("combined page (Codex code r1 BLOCKING 2): a pending report on an ended lea
   assert.equal(off.reports.state, "ready");
   if (off.bills.state === "ready") assert.equal(off.bills.rows.find(r => r.leaseId === f.lease), undefined);
   if (off.reports.state === "ready") assert.ok(off.reports.other.some(r => r.id === report));
+});
+
+// PR-059 (a): the receipt lookup and the three reproduced client sequences, through the REAL sender, the real TS
+// helpers and the real gateways (only the transport is simulated: a reply lost after the commit, or before delivery).
+const RECEIPT = "app.b124_stop_receipt(uuid,uuid,text,uuid,uuid)";
+const senderModule = async () => { try { return await import("../components/v3/m/money/stop-sender"); } catch { return assert.fail("B-124 S2: stop-sender missing"); } };
+const stopReceipt: typeof import("./b124-lease-end").stopReceipt = async (...a) => {
+  const m = await ts124(); assert.ok(m.stopReceipt, "B-124 S2: receipt lookup missing"); return m.stopReceipt(...a);
+};
+
+test("receipt gateway: service-only; admin/manager of the org; the caller's own commands only; never the reason; OFF disabled", async () => {
+  await requireWriter(); await flag(true);
+  assert.ok((await db.query<{ ok: boolean }>("SELECT to_regprocedure($1) IS NOT NULL ok", [RECEIPT])).rows[0].ok, "B-124 S2: receipt lookup missing");
+  for (const [role, expected] of [["anon", false], ["authenticated", false], ["service_role", true]] as const)
+    assert.equal((await db.query<{ ok: boolean }>("SELECT has_function_privilege($1,$2,'EXECUTE') ok", [role, RECEIPT])).rows[0].ok, expected, role);
+  const f = await fixture(); const month = "2031-02"; await invoice(f, month, 1000);
+  const request = randomUUID(), sentinel = randomUUID().replaceAll("-", "");
+  assert.equal((await stop("admin", f.lease, month, "written_off", sentinel, request)).status, "stopped");
+  const receipt = (who: string, id = request, opts: Opts = {}) => call<Record<string, unknown>>(RECEIPT, who, [id], opts);
+  const mine = await receipt("admin");
+  assert.equal(mine.status, "found"); assert.equal(mine.outcome, "stopped"); assert.ok(!JSON.stringify(mine).includes(sentinel), "B-124 S2: the receipt carries the reason");
+  assert.deepEqual(await receipt("manager"), { status: "none" }, "B-124 S2: a receipt is readable by another actor");
+  assert.deepEqual(await receipt("admin", randomUUID()), { status: "none" });
+  for (const who of ["accountant", "maintenance", "coastAdmin"]) await assert.rejects(receipt(who), code("42501"), `B-124 S2: ${who} read a receipt`);
+  await assert.rejects(receipt("admin", request, { pin: ORG2_ID }), code("42501"));
+  await flag(false);
+  assert.deepEqual(await receipt("admin"), { status: "disabled" });
+});
+
+test("sequence 1 (PR-059 a): reply to A lost; B becomes collectible; inner flag lookups fail after the outer passed; the key stays and A replays; B stays open", async () => {
+  await requireWriter(); await flag(true);
+  const { createStopSender } = await senderModule();
+  const { leaseEndEnabledForOrg } = await ts124();
+  const f = await fixture(); const month = "2031-03"; const a = await invoice(f, month, 3000);
+  let mode: "lose-reply" | "inner-throws" | "normal" = "lose-reply";
+  const inner = (org: string) => mode === "inner-throws" ? leaseEndEnabledForOrg(org, { v3: async () => true, item: async () => { throw new Error("inner lookup failed"); } }) : Promise.resolve(true);
+  const ids: string[] = [];
+  const sender = createStopSender(async input => {
+    ids.push((input as { requestId: string }).requestId);
+    const result = await stopLeaseEndBill(admin(), input, { enabled: inner });
+    if (mode === "lose-reply") throw new TypeError("Failed to fetch");
+    return result;
+  }, async id => { ids.push(id); return stopReceipt(admin(), id, { enabled: inner }); });
+  const send = { leaseId: f.lease, month, kind: "written_off" as const, reason: "租客已搬走", invoiceIds: [a] };
+  assert.equal(await sender.send(send), "retry");
+  assert.equal((await inv(a)).status, "written_off", "fixture: the first command committed");
+  const b = await invoice(f, month, 2000, { charge: "utility" });
+  mode = "inner-throws";
+  assert.equal(await sender.send(send), "retry");
+  assert.notEqual(sender.key, null, "B-124 S2: an off answer after an unresolved send dropped the key");
+  mode = "normal";
+  assert.equal(await sender.send(send), "saved");
+  assert.equal(new Set(ids).size, 1, "B-124 S2: a retry used a new request id");
+  assert.equal((await inv(b)).status, "open", "B-124 S2: the retry stopped a bill that became collectible after the lost reply");
+  assert.equal((await counts(f.lease)).commands, 1); assert.equal((await counts(f.lease)).stops, 1);
+  await flag(false);
+});
+
+test("sequence 2 (PR-059 a): an ineligible receipt whose reply was lost; an edited resend shows ineligible, nothing stopped", async () => {
+  await requireWriter(); await flag(true);
+  const { createStopSender } = await senderModule();
+  const f = await fixture(); const month = "2031-04"; const i = await invoice(f, month, 3000);
+  await db.query(`INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status,source,submitted_by)
+    VALUES($1,$2,$3,'TWD',1000,'2031-04-05','bank_transfer','submitted','tenant_portal',$4)`, [ORG_ID, f.property, f.lease, f.tenant.userId]);
+  let lose = true; const enabled = async () => true;
+  const sender = createStopSender(async input => {
+    const r = await stopLeaseEndBill(admin(), input, { enabled }); if (lose) throw new TypeError("Failed to fetch"); return r;
+  }, id => stopReceipt(admin(), id, { enabled }));
+  const send = { leaseId: f.lease, month, kind: "written_off" as const, reason: "原本的原因", invoiceIds: [i] };
+  assert.equal(await sender.send(send), "retry");
+  lose = false;
+  assert.equal(await sender.send({ ...send, reason: "改了原因" }), "ineligible", "B-124 S2: an ineligible receipt closed as success");
+  assert.equal((await inv(i)).status, "open");
+  assert.equal((await counts(f.lease)).commands, 1); assert.equal((await counts(f.lease)).stops, 0);
+  await flag(false);
+});
+
+test("sequence 3 (PR-059 a): a transport failure before delivery, then a real forbidden: never success", async () => {
+  await requireWriter(); await flag(true);
+  const { createStopSender } = await senderModule();
+  const enabled = async () => true;
+  const f = await fixture(); const month = "2031-05"; const i = await invoice(f, month, 3000);
+  // (a) A real denial at the receipt: the accountant's lookup is forbidden; nothing is sent, nothing succeeds.
+  const accountantSender = createStopSender(async () => { throw new TypeError("Failed to fetch"); }, id => stopReceipt(accountant(), id, { enabled }));
+  const send = { leaseId: f.lease, month, kind: "written_off" as const, reason: "x", invoiceIds: [i] };
+  assert.equal(await accountantSender.send(send), "retry");
+  for (let n = 0; n < 2; n++) assert.equal(await accountantSender.send(send), "retry", "B-124 S2: a real forbidden after a transport failure showed success");
+  // (b) Nothing was delivered (receipt none), the fresh send with the original key is really forbidden (another org's lease).
+  const foreign = (await db.query<{ id: string }>("SELECT id::text FROM leases WHERE org_id=$1 LIMIT 1", [ORG2_ID])).rows[0].id;
+  let deliver = false; const ids: string[] = [];
+  const adminSender = createStopSender(async input => {
+    ids.push((input as { requestId: string }).requestId);
+    if (!deliver) throw new TypeError("Failed to fetch");
+    return stopLeaseEndBill(admin(), input, { enabled });
+  }, id => stopReceipt(admin(), id, { enabled }));
+  const bad = { ...send, leaseId: foreign, invoiceIds: [randomUUID()] };
+  assert.equal(await adminSender.send(bad), "retry");
+  deliver = true;
+  assert.equal(await adminSender.send(bad), "retry", "B-124 S2: a real forbidden after a transport failure showed success");
+  assert.equal(ids.length, 2); assert.equal(new Set(ids).size, 1);
+  assert.equal((await inv(i)).status, "open");
+  await flag(false);
+});
+
+test("single bills (MGT-157-AC8 amended, Q13 = A): only the ticked bills stop; partly paid ones only write off (AC11, Q12 = A); stale ticks refused", async () => {
+  await requireWriter(); await flag(true);
+  const month = "2031-06";
+  const f = await fixture();
+  const rent = await invoice(f, month, 10000), elec = await invoice(f, month, 1240, { charge: "utility" });
+  await confirmed(f, rent, 4000);
+  // The page lists both bills; 作廢 of the ticked partly paid rent is refused, of the unpaid 電費 alone allowed.
+  const ON = { v3: async () => true, leaseEnd: async () => true, now: () => new Date() };
+  const before = await moneyMonthBills(admin(), { month }, ON);
+  const facts = before.state === "ready" ? before.rows.find(r => r.leaseId === f.lease)?.leaseEnd : undefined;
+  assert.deepEqual(facts?.bills.map(b => [b.id, b.charge, b.amountMinor, b.paid]).sort(), [[rent, "rent", "6000", true], [elec, "utility", "1240", false]].sort(),
+    "B-124 S2: the row does not list its bills for the dialog");
+  await noStop(f.lease, "void of a ticked partly paid bill", async () =>
+    assert.deepEqual(await stop("admin", f.lease, month, "void", "x", randomUUID(), {}, [rent, elec]), { status: "ineligible", code: "paid", replayed: false }));
+  const request = randomUUID();
+  assert.deepEqual(await stop("admin", f.lease, month, "void", "電費開錯了", request, {}, [elec]), { status: "stopped", kind: "void", invoices: 1, amountMinor: "1240", replayed: false });
+  assert.equal((await inv(elec)).status, "void");
+  assert.equal((await inv(rent)).status, "partially_paid", "B-124 S2: an unticked bill was stopped");
+  // Same key, another ticked set: refused.
+  await assert.rejects(stop("admin", f.lease, month, "void", "電費開錯了", request, {}, [elec, rent]), code("42501"), "B-124 S2: one request id named two bill sets");
+  // The mixed row: the remaining rent stays collectible, and the chip names the stopped bill (R11-ROW-MIXED).
+  const mixed = await moneyMonthBills(admin(), { month }, ON);
+  const row = mixed.state === "ready" ? mixed.rows.find(r => r.leaseId === f.lease) : undefined;
+  assert.deepEqual(row?.leaseEnd?.stop?.items, [{ charge: "utility", kind: "void" }]);
+  assert.deepEqual(row?.leaseEnd?.bills.map(b => b.id), [rent]);
+  // Stale ticks: a bill of another lease, or one already stopped beside a collectible one → changed; all stopped → already.
+  const other = await fixture(); const foreign = await invoice(other, month, 500);
+  for (const bills of [[rent, foreign], [rent, elec]])
+    await noStop(f.lease, "stale tick", async () => assert.equal((await stop("admin", f.lease, month, "written_off", "x", randomUUID(), {}, bills)).code, "changed"));
+  assert.equal((await stop("admin", f.lease, month, "written_off", "收不回來", randomUUID(), {}, [rent])).status, "stopped");
+  assert.deepEqual(await stop("admin", f.lease, month, "written_off", "again", randomUUID(), {}, [rent, elec]), { status: "already", replayed: false });
+  const lines = await history("admin", f.lease, month) as { kind: string; charge: string }[];
+  assert.deepEqual(lines.map(l => [l.kind, l.charge]).sort(), [["void", "utility"], ["written_off", "rent"]]);
+  await flag(false);
 });

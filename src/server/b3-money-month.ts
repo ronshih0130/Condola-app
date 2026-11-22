@@ -1,5 +1,5 @@
 import { brandV3ReadForOrg } from "./brand-v3";
-import { leaseEndEnabledForOrg, type MoneyLeaseEnd, type StopKind } from "./b124-lease-end";
+import { leaseEndEnabledForOrg, type MoneyLeaseEnd, type MoneyStopBill, type MoneyStoppedBill, type StopKind } from "./b124-lease-end";
 import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { PENDING_TENANT_REPORT_SQL } from "./b3-payment-eligibility";
 import { tx } from "./db";
@@ -246,24 +246,33 @@ const B124_POPULATION_SQL = [
    WHERE i.org_id = $1 AND i.status IN ('void','written_off') AND i.total_minor > 0 AND i.period_start IS NOT NULL
      AND date_trunc('month', i.period_start)::date = $2::date
 ), b124_stop_parts AS (
-  SELECT lease_id, month, min(currency) AS currency, count(DISTINCT currency)::int AS currency_count, min(place) AS place,
-         count(*)::int AS stop_count, sum(balance_minor) AS stop_amount,
-         (array_agg(status ORDER BY updated_at DESC, id DESC))[1] AS stop_kind, min(due_date) AS due_date, property_today
-    FROM b124_stop_invoices GROUP BY lease_id, month, property_today
+  SELECT s.lease_id, s.month, min(s.currency) AS currency, count(DISTINCT s.currency)::int AS currency_count, min(s.place) AS place,
+         count(*)::int AS stop_count, sum(s.balance_minor) AS stop_amount,
+         (array_agg(s.status ORDER BY s.updated_at DESC, s.id DESC))[1] AS stop_kind, min(s.due_date) AS due_date, s.property_today,
+         -- R11-ROW-MIXED: 「{帳單} 已作廢／已轉呆帳」 per stopped bill, oldest due first.
+         jsonb_agg(jsonb_build_object('charge', CASE WHEN NOT EXISTS (SELECT 1 FROM invoice_lines il WHERE il.org_id = $1 AND il.invoice_id = s.id AND il.charge_type <> 'rent') THEN 'rent'
+              WHEN NOT EXISTS (SELECT 1 FROM invoice_lines il WHERE il.org_id = $1 AND il.invoice_id = s.id AND il.charge_type <> 'utility') THEN 'utility' ELSE 'bill' END, 'kind', s.status) ORDER BY s.due_date, s.id) AS stop_items
+    FROM b124_stop_invoices s GROUP BY s.lease_id, s.month, s.property_today
 ), b124_targets AS (
   SELECT i.lease_id, bool_or(i.einvoice_status IN ('issued','allowance_issued')) AS einvoice,
-         bool_or(i.paid_minor > 0 OR EXISTS (SELECT 1 FROM payment_allocations pa WHERE pa.org_id = $1 AND pa.invoice_id = i.id)) AS paid
+         bool_or(i.paid_minor > 0 OR EXISTS (SELECT 1 FROM payment_allocations pa WHERE pa.org_id = $1 AND pa.invoice_id = i.id)) AS paid,
+         -- MGT-157-AC8 amended (Ron Q13 = A): the dialog's checkboxes, one per collectible bill, oldest due first.
+         jsonb_agg(jsonb_build_object('id', i.id::text, 'charge', CASE WHEN NOT EXISTS (SELECT 1 FROM invoice_lines il WHERE il.org_id = $1 AND il.invoice_id = i.id AND il.charge_type <> 'rent') THEN 'rent'
+              WHEN NOT EXISTS (SELECT 1 FROM invoice_lines il WHERE il.org_id = $1 AND il.invoice_id = i.id AND il.charge_type <> 'utility') THEN 'utility' ELSE 'bill' END,
+           'amountMinor', i.balance_minor::text,
+           'paid', i.paid_minor > 0 OR EXISTS (SELECT 1 FROM payment_allocations pa WHERE pa.org_id = $1 AND pa.invoice_id = i.id))
+           ORDER BY i.due_date, i.id) AS bills
     FROM invoices i JOIN eligible_leases e ON e.lease_id = i.lease_id
    WHERE i.org_id = $1 AND i.status IN ('open','partially_paid') AND i.balance_minor > 0 AND i.total_minor > 0
      AND i.period_start IS NOT NULL AND date_trunc('month', i.period_start)::date = $2::date
    GROUP BY i.lease_id
 ), b124_rows AS (
   SELECT b.lease_id, b.month, b.currency, b.currency_count, b.place, b.total, b.confirmed, b.remaining, b.due_date,
-         b.property_today, b.has_pending_report, b.filter_status, true AS counted, s.stop_count, s.stop_amount, s.stop_kind
+         b.property_today, b.has_pending_report, b.filter_status, true AS counted, s.stop_count, s.stop_amount, s.stop_kind, s.stop_items
     FROM selected_bills b LEFT JOIN b124_stop_parts s ON s.lease_id = b.lease_id AND s.month = b.month
   UNION ALL
   SELECT s.lease_id, s.month, s.currency, s.currency_count, s.place, 0, 0, 0, s.due_date,
-         s.property_today, false, 'stopped', false, s.stop_count, s.stop_amount, s.stop_kind
+         s.property_today, false, 'stopped', false, s.stop_count, s.stop_amount, s.stop_kind, s.stop_items
     FROM b124_stop_parts s
    WHERE NOT EXISTS (SELECT 1 FROM selected_bills b WHERE b.lease_id = s.lease_id AND b.month = s.month)
 )`;
@@ -277,7 +286,7 @@ SELECT b.lease_id::text AS "leaseId", to_char(b.month, 'YYYY-MM') AS month, b.pl
        b.total::text AS "totalMinor", b.confirmed::text AS "confirmedMinor", b.remaining::text AS "remainingMinor",
        b.property_today::text AS "propertyToday", b.has_pending_report, b.counted, b.currency_count,
        e.lease_ended, e.lease_end_date::text AS lease_end_date,
-       b.stop_count, b.stop_amount::text AS stop_amount, b.stop_kind,
+       b.stop_count, b.stop_amount::text AS stop_amount, b.stop_kind, b.stop_items, coalesce(t.bills, '[]'::jsonb) AS bills,
        coalesce(e.lease_ended AND t.lease_id IS NOT NULL AND NOT t.einvoice AND NOT EXISTS (
          SELECT 1 FROM payments sp WHERE sp.org_id = $1 AND sp.lease_id = b.lease_id AND sp.status = 'submitted'), false) AS can_stop,
        coalesce(NOT t.paid, false) AS can_void
@@ -355,17 +364,34 @@ type BillsSummary = {
 type ReportsSummary = { today: string; timezone: string; count: number; attached: number; other: number; invalid_currencies: number };
 type BillRow = Omit<MoneyMonthBill, "status" | "leaseEnd"> & { has_pending_report: boolean } & Partial<{
   counted: boolean; currency_count: number; lease_ended: boolean | null; lease_end_date: string | null;
-  stop_count: number | null; stop_amount: string | null; stop_kind: string | null; can_stop: boolean; can_void: boolean }>;
+  stop_count: number | null; stop_amount: string | null; stop_kind: string | null; stop_items: unknown; bills: unknown;
+  can_stop: boolean; can_void: boolean }>;
 
 /** B-124: the lease-end and stop facts of one ON row; strict, so an unexpected shape is a read failure. */
+const CHARGES = ["rent", "utility", "bill"];
+const KINDS = ["void", "written_off"];
+function stopItemsOf(value: unknown): MoneyStoppedBill[] {
+  if (!Array.isArray(value) || !value.every(x => x && typeof x === "object" && Object.keys(x).sort().join() === "charge,kind"
+    && CHARGES.includes((x as MoneyStoppedBill).charge) && KINDS.includes((x as MoneyStoppedBill).kind))) throw new Error("Invalid stop items");
+  return value as MoneyStoppedBill[];
+}
+function stopBillsOf(value: unknown): MoneyStopBill[] {
+  if (!Array.isArray(value) || !value.every(x => x && typeof x === "object" && Object.keys(x).sort().join() === "amountMinor,charge,id,paid"
+    && /^[0-9a-f-]{36}$/.test((x as MoneyStopBill).id) && CHARGES.includes((x as MoneyStopBill).charge)
+    && /^[1-9][0-9]{0,18}$/.test((x as MoneyStopBill).amountMinor) && typeof (x as MoneyStopBill).paid === "boolean")) throw new Error("Invalid stop bills");
+  return value as MoneyStopBill[];
+}
 function leaseEndOf(row: BillRow): MoneyLeaseEnd {
-  const stop = row.stop_count ? { count: row.stop_count, amountMinor: String(row.stop_amount), kind: row.stop_kind as StopKind } : null;
+  const stop = row.stop_count ? { count: row.stop_count, amountMinor: String(row.stop_amount), kind: row.stop_kind as StopKind,
+    items: stopItemsOf(row.stop_items) } : null;
   if (typeof row.counted !== "boolean" || row.currency_count !== 1 || typeof row.can_stop !== "boolean" || typeof row.can_void !== "boolean"
     || (stop && (!/^[0-9]{1,19}$/.test(stop.amountMinor) || !["void", "written_off"].includes(stop.kind)))
     || (!row.counted && !stop) || (row.lease_end_date !== null && row.lease_end_date !== undefined && !validDate(row.lease_end_date))) {
     throw new Error("Invalid lease-end row");
   }
-  return { ended: row.lease_ended === true, endDate: row.lease_end_date ?? null, stop, canStop: row.can_stop, canVoid: row.can_void, counted: row.counted };
+  const bills = stopBillsOf(row.bills);
+  return { ended: row.lease_ended === true, endDate: row.lease_end_date ?? null, stop, bills, canStop: row.can_stop && bills.length > 0,
+    canVoid: row.can_void, counted: row.counted };
 }
 
 export async function moneyMonthBills(session: Session, input: BillsInput, deps: Deps = {}): Promise<MoneyMonthBills> {

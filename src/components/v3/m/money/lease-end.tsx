@@ -51,9 +51,14 @@ export function leaseEndStatus(bill: MoneyMonthBill, locale: Locale): React.Reac
 }
 
 /** The stop label beside a paid or collectible status (OQ-26 default). */
+/** R11-ROW-MIXED (MGT-157-AC12): beside a paid or collectible status, one small 「{帳單} 已作廢／已轉呆帳」 per stopped bill. */
 export function LeaseEndChip({ bill, locale }: { bill: MoneyMonthBill; locale: Locale }) {
   const chip = moneyStopPresentation(bill.status, bill.leaseEnd).chip;
-  return chip ? <span className="v3-money-status v3-money-stopped v3-money-chip" data-testid="money-stop-chip">{stopLabel(chip, locale)}</span> : null;
+  if (!chip) return null;
+  const c = leaseEndCopy(locale);
+  const items = bill.leaseEnd?.stop?.items ?? [];
+  return <>{items.map((item, n) => <span key={n} className="v3-money-status v3-money-stopped v3-money-chip" data-testid="money-stop-chip">
+    {c.stoppedBill.replace("{bill}", billName(item.charge, bill.month, locale)).replace("{label}", stopLabel(item.kind, locale))}</span>)}</>;
 }
 
 /** 「{M/D} 已搬出」 for a lease-ended row, appended to 「{租客}・{到期}」. */
@@ -79,8 +84,9 @@ export function LeaseEndActions({ bill, month, locale, view, logHref, tenant }: 
   const remaining = moneyLabel(bill.remainingMinor, bill.currency, locale);
   return <span className="v3-money-lease-actions" data-testid="money-lease-actions">
     {view.remind && end.ended && collectible ? <Link className="btn txt" href={`/m/rent/remind/${bill.leaseId}`} data-testid="money-remind">{c.remind}</Link> : null}
-    {view.canStop && end.canStop && collectible ? <StopBillButton locale={locale} leaseId={bill.leaseId} month={month} canVoid={end.canVoid}
-      line={[bill.place, tenant, billName("bill", month, locale), remaining].filter(Boolean).join("・")} /> : null}
+    {view.canStop && end.canStop && collectible ? <StopBillButton locale={locale} leaseId={bill.leaseId} month={month}
+      bills={end.bills.map(b => ({ id: b.id, paid: b.paid, label: `${billName(b.charge, month, locale)}・${moneyLabel(b.amountMinor, bill.currency, locale)}` }))}
+      line={[bill.place, tenant, end.bills.length === 1 ? "" : remaining].filter(Boolean).join("・")} /> : null}
     {view.canRead && presentation.history ? <Link className="btn txt" href={logHref} data-testid="money-history">{c.history}</Link> : null}
     {history ? <LeaseEndHistory data={history} locale={locale} /> : null}
   </span>;

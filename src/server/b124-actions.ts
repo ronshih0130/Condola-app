@@ -2,7 +2,7 @@
 
 import { notFound } from "next/navigation";
 import { requireCurrentConsent } from "./consent-gate";
-import { leaseEndEnabledForOrg, stopLeaseEndBill, type StopResult } from "./b124-lease-end";
+import { leaseEndEnabledForOrg, stopLeaseEndBill, stopReceipt, type StopReceipt, type StopResult } from "./b124-lease-end";
 import { getSession } from "./session";
 
 /**
@@ -15,4 +15,12 @@ export async function stopLeaseEndBillAction(input: unknown): Promise<StopResult
   const session = await getSession();
   if (!(await leaseEndEnabledForOrg(session.orgId))) notFound();
   return stopLeaseEndBill(session, input);
+}
+
+/** PR-059 (a): reconcile an unresolved send by its request id before any success is shown. Same gate order and 404. */
+export async function stopReceiptAction(requestId: unknown): Promise<StopReceipt> {
+  await requireCurrentConsent();
+  const session = await getSession();
+  if (!(await leaseEndEnabledForOrg(session.orgId))) notFound();
+  return stopReceipt(session, requestId);
 }

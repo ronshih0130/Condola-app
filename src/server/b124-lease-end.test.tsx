@@ -46,16 +46,18 @@ function compile(file: string, mocks: Record<string, unknown>) {
 const ORG = "10000000-0000-4000-8000-000000000001", LEASE = "30000000-0000-4000-8000-000000000001", REQ = "40000000-0000-4000-8000-000000000001";
 const admin: Session = { kind: "staff", role: "admin", orgId: ORG, liveOrgId: ORG, userId: "20000000-0000-4000-8000-000000000001", sessionId: "50000000-0000-4000-8000-000000000001",
   name: "王怡君", email: "", environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null };
-const valid = { leaseId: LEASE, month: "2026-11", kind: "written_off", reason: " 租客已搬走 ", requestId: REQ };
+const INV1 = "60000000-0000-4000-8000-000000000001", INV2 = "60000000-0000-4000-8000-000000000002";
+const valid = { leaseId: LEASE, month: "2026-11", kind: "written_off", reason: " 租客已搬走 ", requestId: REQ, invoiceIds: [INV2, INV1] };
 const savedCustom = process.env.CUSTOM_ROLES_ORG_ALLOWLIST;
 test.before(() => { process.env.CUSTOM_ROLES_ORG_ALLOWLIST = ""; });
 test.after(() => { if (savedCustom === undefined) delete process.env.CUSTOM_ROLES_ORG_ALLOWLIST; else process.env.CUSTOM_ROLES_ORG_ALLOWLIST = savedCustom; });
 
 test("the six pending answers keep their documented defaults in one place", () => {
   need();
-  assert.deepEqual(b124.B124_DEFAULTS, { ledgerPosting: "none", voidRequiresUnpaid: true, stopUnit: "row", depositSettles: false, ownerWrittenOff: "exclude", paidPlusStopped: "chip" });
+  assert.deepEqual(b124.B124_DEFAULTS, { ledgerPosting: "none", voidRequiresUnpaid: true, stopUnit: "bill", depositSettles: false, ownerWrittenOff: "exclude", paidPlusStopped: "chip" });
   const sql = read("supabase/migrations/20261121210000_b124_s2_bill_stop.sql");
-  assert.match(sql, /B-124 DEFAULT \(OQ-2, pending Ron\)/); assert.match(sql, /B-124 DEFAULT \(OQ-25, pending Ron\)/);
+  assert.match(sql, /MGT-157-AC11 \(Ron Q12 = A\): void only a bill with no money against it/); assert.match(sql, /\(MGT-157-AC12, Ron Q15 = A\)/);
+  assert.match(sql, /p_reason text, p_invoices uuid\[\]\)/, "B-124 S2: the writer does not take the ticked bills (MGT-157-AC8 amended)");
   assert.doesNotMatch(sql, /ledger_(transactions|entries)|post_reversal/, "B-124 S2: the writer posts to the ledger (OQ-1 default is none)");
   assert.match(sql, /void_reason = CASE WHEN p_kind = 'void' THEN 'b124:stopped'/, "B-124 S2: void_reason must be the fixed marker");
   assert.doesNotMatch(sql, /void_reason = (p_reason|v_reason)/);
@@ -64,8 +66,10 @@ test("the six pending answers keep their documented defaults in one place", () =
 
 test("parseStopInput: strict uuid/month/kind/request, trimmed reason 1..500", () => {
   need();
-  assert.deepEqual(b124.parseStopInput(valid), { ...valid, reason: "租客已搬走" });
+  assert.deepEqual(b124.parseStopInput(valid), { ...valid, reason: "租客已搬走", invoiceIds: [INV1, INV2] });
   for (const bad of [{ ...valid, leaseId: "x" }, { ...valid, month: "2026-13" }, { ...valid, kind: "delete" }, { ...valid, requestId: "1" },
+    { ...valid, invoiceIds: [] }, { ...valid, invoiceIds: [INV1, INV1] }, { ...valid, invoiceIds: ["x"] }, { ...valid, invoiceIds: undefined },
+    { ...valid, invoiceIds: Array.from({ length: 51 }, (_, n) => `60000000-0000-4000-8000-${String(n).padStart(12, "0")}`) },
     { ...valid, reason: "   " }, { ...valid, reason: "字".repeat(501) }, null, "x"]) assert.equal(b124.parseStopInput(bad), null, JSON.stringify(bad));
   assert.ok(b124.parseStopInput({ ...valid, reason: "字".repeat(500) }));
 });
@@ -100,7 +104,7 @@ test("the gateway call: pinned org/env, exact arguments, result mapping; 42501 i
   const deps = (result: unknown, fail?: unknown) => ({ enabled: async () => true, transaction: tx(result, fail) });
   assert.deepEqual(await b124.stopLeaseEndBill(admin, valid, deps({ status: "stopped", replayed: false })), { ok: true, status: "stopped", replayed: false });
   const call = seen.find(([sql]) => String(sql).includes("b124_stop_bill"))!;
-  assert.deepEqual(call[1], [ORG, ORG, "live", admin.sessionId, REQ, LEASE, "2026-11-01", "written_off", "租客已搬走"]);
+  assert.deepEqual(call[1], [ORG, ORG, "live", admin.sessionId, REQ, LEASE, "2026-11-01", "written_off", "租客已搬走", [INV1, INV2]]);
   assert.ok(seen.some(([sql, args]) => String(sql).includes("app.active_org_id") && JSON.stringify(args) === JSON.stringify([ORG, "live"])));
   assert.deepEqual(await b124.stopLeaseEndBill(admin, valid, deps({ status: "already", replayed: true })), { ok: true, status: "already", replayed: true });
   assert.deepEqual(await b124.stopLeaseEndBill(admin, valid, deps({ status: "ineligible", code: "pending" })), { ok: false, reason: "ineligible", code: "pending" });
@@ -119,8 +123,8 @@ test("history parse is exact; an extra key (anything beyond the line) is a read 
 
 test("presentation: stopped-only is the status; paid or collectible keep theirs with the chip; lease-end replaces the due text", () => {
   need();
-  const facts = (over: Partial<MoneyLeaseEnd>): MoneyLeaseEnd => ({ ended: true, endDate: "2026-11-30", stop: null, canStop: true, canVoid: true, counted: true, ...over });
-  const stop = { count: 1, amountMinor: "124000", kind: "void" as const };
+  const facts = (over: Partial<MoneyLeaseEnd>): MoneyLeaseEnd => ({ ended: true, endDate: "2026-11-30", stop: null, bills: [], canStop: true, canVoid: true, counted: true, ...over });
+  const stop = { count: 1, amountMinor: "124000", kind: "void" as const, items: [{ charge: "utility" as const, kind: "void" as const }] };
   assert.deepEqual(b124.moneyStopPresentation("stopped", facts({ counted: false, stop })), { status: "stop", chip: null, history: true });
   assert.deepEqual(b124.moneyStopPresentation("paid", facts({ stop })), { status: "keep", chip: "void", history: true }, "B-124 S2: stop hidden behind paid");
   assert.deepEqual(b124.moneyStopPresentation("overdue", facts({ stop })), { status: "leaseEnd", chip: "void", history: true });
@@ -161,7 +165,8 @@ test("copy: every approved string is in the lane verbatim; the history line keep
   assert.deepEqual(Object.keys(leaseEndLane.leaseEndCopy("en")).sort(), Object.keys(zh).sort());
 });
 
-const stub = ({ line }: { line: string }) => <button data-testid="money-stop" data-line={line}>不再收這筆</button>;
+const stub = ({ line, bills }: { line: string; bills: { id: string; label: string; paid: boolean }[] }) =>
+  <button data-testid="money-stop" data-line={line} data-bills={bills.map(b => `${b.id}|${b.label}|${b.paid}`).join(",")}>不再收這筆</button>;
 const uiOf = () => compile("src/components/v3/m/money/lease-end.tsx", {
   "next/link": { __esModule: true, default: "a" }, "../../../../i18n/lanes/b124-lease-end": leaseEndLane,
   "../../../../server/b124-lease-end": b124, "../../../../server/format": format, "./stop-dialog": { StopBillButton: stub },
@@ -178,7 +183,8 @@ const viewOf = () => compile("src/components/v3/m/money/money.tsx", {
 const row = (status: MoneyMonthBill["status"], leaseId: string, leaseEnd?: MoneyLeaseEnd): MoneyMonthBill => ({ leaseId, status, month: "2026-11", place: "和平東路一段 5 樓",
   tenantName: "陳怡君", currency: "TWD", dueDate: "2026-11-05", propertyToday: "2026-12-02", totalMinor: "300000", confirmedMinor: status === "paid" ? "300000" : "0",
   remainingMinor: status === "paid" ? "0" : "300000", ...(leaseEnd ? { leaseEnd } : {}) });
-const ended = (over: Partial<MoneyLeaseEnd> = {}): MoneyLeaseEnd => ({ ended: true, endDate: "2026-11-30", stop: null, canStop: true, canVoid: true, counted: true, ...over });
+const RENT = { id: INV1, charge: "rent" as const, amountMinor: "300000", paid: false };
+const ended = (over: Partial<MoneyLeaseEnd> = {}): MoneyLeaseEnd => ({ ended: true, endDate: "2026-11-30", stop: null, bills: [RENT], canStop: true, canVoid: true, counted: true, ...over });
 function page(rows: MoneyMonthBill[], leaseEnd?: Partial<import("../components/v3/m/money/lease-end").LeaseEndView>, session: Session = admin) {
   const bills = { state: "ready" as const, month: "2026-11", today: "2026-12-02", timezone: "Asia/Taipei", population: "rent_roll_active_unarchived" as const,
     counts: { all: rows.length, paid: 0, reported: 0, overdue: rows.length, due_today: 0, future: 0 }, filteredCount: rows.length, totals: [],
@@ -196,21 +202,23 @@ test("render (flag ON): lease-end badge + sub-line + 寄提醒/不再收這筆 f
   assert.match(html, /data-testid="money-lease-end">已退租・待收/);
   assert.doesNotMatch(html, /逾期未繳</);
   assert.match(html, /href="\/m\/rent\/remind\/30000000-0000-4000-8000-000000000001"[^>]*>寄提醒/);
-  assert.match(html, /data-testid="money-stop" data-line="和平東路一段 5 樓・陳怡君・11 月帳單・NT\$3,000"/);
-  const acc = page([row("overdue", LEASE, ended({ stop: { count: 1, amountMinor: "100", kind: "written_off" } }))], { canStop: false, remind: false }, { ...admin, role: "accountant" });
-  assert.match(acc, /已退租・待收/); assert.match(acc, /data-testid="money-stop-chip">已轉呆帳/); assert.match(acc, /看紀錄/);
+  assert.match(html, /data-testid="money-stop" data-line="和平東路一段 5 樓・陳怡君" data-bills="60000000-0000-4000-8000-000000000001\|11 月租金・NT\$3,000\|false"/);
+  const two = page([row("overdue", LEASE, ended({ bills: [RENT, { id: INV2, charge: "utility", amountMinor: "124000", paid: true }] }))], {});
+  assert.match(two, /data-bills="[^"]*11 月租金・NT\$3,000\|false,60000000-0000-4000-8000-000000000002\|11 月電費・NT\$1,240\|true"/, "B-124 S2: the dialog does not list the row's bills");
+  const acc = page([row("overdue", LEASE, ended({ stop: { count: 1, amountMinor: "100", kind: "written_off", items: [{ charge: "utility", kind: "written_off" }] } }))], { canStop: false, remind: false }, { ...admin, role: "accountant" });
+  assert.match(acc, /已退租・待收/); assert.match(acc, /data-testid="money-stop-chip">11 月電費 已轉呆帳/); assert.match(acc, /看紀錄/);
   assert.doesNotMatch(acc, /money-stop"|寄提醒/);
 });
 
 test("render: stopped-only shows the stop label and amount, no 寄提醒; paid + stop keeps 已繳 with the chip and 看紀錄", () => {
   need();
-  const stopped = page([row("stopped", LEASE, ended({ counted: false, canStop: false, stop: { count: 1, amountMinor: "300000", kind: "written_off" } }))], {});
+  const stopped = page([row("stopped", LEASE, ended({ counted: false, canStop: false, bills: [], stop: { count: 1, amountMinor: "300000", kind: "written_off", items: [{ charge: "rent", kind: "written_off" }] } }))], {});
   assert.match(stopped, /data-testid="money-stopped">已轉呆帳/); assert.match(stopped, /NT\$3,000/); assert.match(stopped, /看紀錄/);
   assert.doesNotMatch(stopped, /寄提醒|money-stop"/);
-  const paid = page([row("paid", LEASE, ended({ canStop: false, stop: { count: 1, amountMinor: "124000", kind: "void" } }))], {});
-  assert.match(paid, /v3-check/); assert.match(paid, /data-testid="money-stop-chip">已作廢/, "B-124 S2: stop hidden behind paid");
+  const paid = page([row("paid", LEASE, ended({ canStop: false, bills: [], stop: { count: 1, amountMinor: "124000", kind: "void", items: [{ charge: "utility", kind: "void" }] } }))], {});
+  assert.match(paid, /v3-check/); assert.match(paid, /data-testid="money-stop-chip">11 月電費 已作廢/, "B-124 S2: stop hidden behind paid (R11-ROW-MIXED)");
   assert.match(paid, /&amp;log=30000000-0000-4000-8000-000000000001#bill-/);
-  const history = page([row("paid", LEASE, ended({ canStop: false, stop: { count: 1, amountMinor: "124000", kind: "void" } }))], { history: { leaseId: LEASE, data: {
+  const history = page([row("paid", LEASE, ended({ canStop: false, bills: [], stop: { count: 1, amountMinor: "124000", kind: "void", items: [{ charge: "utility", kind: "void" }] } }))], { history: { leaseId: LEASE, data: {
     state: "ready", lines: [{ kind: "void", reason: "租客已搬走，聯絡不上，金額不大。", amountMinor: "124000", currency: "TWD", month: "2026-11", charge: "utility", actor: "王怡君", at: "2026-12-02T10:15" }] } } });
   assert.match(history, /王怡君把11 月電費作廢・原因：租客已搬走，聯絡不上，金額不大。・12\/02 10:15/);
 });
@@ -228,13 +236,24 @@ test("dialog: approved strings, 確定 the only solid button, only 轉呆帳 whe
     "../../../../server/b124-actions": { stopLeaseEndBillAction: async () => ({ ok: true, status: "stopped", replayed: false }) },
     "./stop-sender": { createStopSender: () => ({ busy: false, send: async () => "saved" }) },
   }) as typeof import("../components/v3/m/money/stop-dialog");
-  const form = (over: object = {}) => renderToStaticMarkup(React.createElement(dialog.StopBillForm, { locale: "zh-TW", line: "和平東路一段 5 樓・陳怡君・11 月帳單・NT$3,000",
-    canVoid: true, kind: null, reason: "", saving: false, failed: false, titleId: "t", ...over }));
+  const rent = { id: INV1, label: "11 月租金・NT$3,000", paid: false }, elec = { id: INV2, label: "11 月電費・NT$1,240", paid: true };
+  const form = (over: object = {}) => renderToStaticMarkup(React.createElement(dialog.StopBillForm, { locale: "zh-TW", line: "和平東路一段 5 樓・陳怡君",
+    bills: [rent], ticked: [INV1], kind: null, reason: "", saving: false, failed: false, titleId: "t", ...over }));
   const html = form();
-  for (const s of ["不再收這筆帳單？", "帳單開錯了（作廢）", "收不回來了（轉呆帳）", "原因", "必填", "之後就不會再算進要收的錢。租客看得到這筆已經不收了，看不到原因。", "確定", "取消"]) assert.ok(html.includes(s), s);
+  for (const s of ["不再收這筆帳單？", "帳單開錯了（作廢）", "收不回來了（轉呆帳）", "原因", "必填", "之後就不會再算進要收的錢。租客看得到這筆已經不收了，看不到原因。", "確定", "取消", "寫下為什麼不再收", "11 月租金・NT$3,000"]) assert.ok(html.includes(s), s);
   assert.equal((html.match(/btn pri/g) ?? []).length, 1);
   assert.match(html, /maxLength="500"|maxlength="500"/i); assert.match(html, /required=""/);
-  assert.doesNotMatch(form({ canVoid: false }), /帳單開錯了/, "B-124 S2: void offered for a bill with money against it");
+  assert.doesNotMatch(html, /money-stop-bill"/, "one bill: no checkbox list");
+  // MGT-157-AC8 amended (Q13 = A): two bills → checkboxes, as ticked; the choice applies to the ticked ones only.
+  const both = form({ bills: [rent, elec], ticked: [INV1, INV2] });
+  assert.equal((both.match(/type="checkbox"[^>]*checked=""/g) ?? []).length, 2, "B-124 S2: the row's bills are not all ticked by default");
+  // R11-STOP-PARTPAID (Q12 = A): a ticked bill with money against it → 作廢 disabled with the approved line.
+  const voidOf = (h: string) => h.match(/<input[^>]*data-testid="money-stop-void"[^>]*>/)?.[0] ?? "";
+  assert.match(voidOf(both), /disabled=""/, "B-124 S2: void offered for a ticked bill with money against it");
+  assert.match(both, /這張帳單已經收過一部分，不能作廢，只能轉呆帳。/);
+  const unpaidOnly = form({ bills: [rent, elec], ticked: [INV1] });
+  assert.doesNotMatch(voidOf(unpaidOnly), /disabled=""/); assert.doesNotMatch(unpaidOnly, /不能作廢/);
+  assert.match(form({ ticked: [] }), /disabled="" aria-busy="false" data-testid="money-stop-confirm"/, "no ticked bill: 確定 disabled");
   const failed = form({ failed: true, reason: "原本的原因", kind: "written_off" });
   assert.match(failed, /沒有存成功，請再試一次。/); assert.match(failed, />再試一次</); assert.match(failed, /原本的原因/);
 });
@@ -306,40 +325,84 @@ test("lease-end.css is wholly v3-scoped and loaded only with the flag", async ()
   assert.match(read("src/components/v3/m/money/page.tsx"), /return leaseEnd \? <><link rel="stylesheet" href="\/brand\/v3\/lease-end\.css" \/>\{page\}<\/> : page;/);
 });
 
-// Codex code r1 BLOCKING 1: the request key survives every ambiguous failure until a definite outcome.
-test("stop sender: a lost reply keeps the key (retry replays); edits after it reuse it; definite outcomes end it", async () => {
+// Codex code r1 BLOCKING 1 / r2 / PR-059 (a): the request key lives until a definite outcome for that key, and an
+// unresolved attempt reconciles its receipt before success is shown. Each sequence below is mutation-proved (PR body).
+type Answer = Awaited<ReturnType<typeof b124.stopLeaseEndBill>> | "throw";
+type Stored = Awaited<ReturnType<typeof b124.stopReceipt>> | "throw";
+async function senderHarness() {
+  const mod = await import("../components/v3/m/money/stop-sender").catch(() => null);
+  assert.ok(mod, "B-124 S2: no request-key lifecycle (stop-sender) — a retry after a lost reply cannot replay");
+  let n = 0;
+  const sent: Record<string, unknown>[] = [], looked: string[] = [], answers: Answer[] = [], receipts: Stored[] = [];
+  const s = mod.createStopSender(async input => { sent.push(input as Record<string, unknown>); const a = answers.shift()!; if (a === "throw") throw new Error("lost"); return a; },
+    async id => { looked.push(id); const r = receipts.shift()!; if (r === "throw") throw new Error("lookup lost"); return r; },
+    () => `40000000-0000-4000-8000-00000000000${++n}`);
+  return { s, sent, looked, answers, receipts };
+}
+const STOP = { leaseId: LEASE, month: "2026-11", kind: "written_off" as const, reason: "r", invoiceIds: [INV1] };
+
+test("sender, sequence 1: reply to A lost; the retry meets an inner flag failure (off); the key stays; the receipt replays A", async () => {
   need();
-  const sender = await import("../components/v3/m/money/stop-sender").catch(() => null);
-  assert.ok(sender, "B-124 S2: no request-key lifecycle (stop-sender) — a retry after a lost reply cannot replay");
-  const { createStopSender } = sender;
-  let n = 0; const keys = () => `40000000-0000-4000-8000-00000000000${++n}`;
-  const sent: Record<string, unknown>[] = [];
-  const answers: (StopAnswer | "throw")[] = [];
-  type StopAnswer = Awaited<ReturnType<typeof b124.stopLeaseEndBill>>;
-  const submit = async (input: unknown) => { sent.push(input as Record<string, unknown>); const a = answers.shift()!; if (a === "throw") throw new Error("lost"); return a; };
-  const s = createStopSender(submit, keys);
-  const input = { leaseId: LEASE, month: "2026-11", kind: "written_off" as const, reason: "r" };
-  answers.push("throw", { ok: true, status: "stopped", replayed: true });
-  assert.equal(await s.send(input), "retry");
-  assert.equal(await s.send(input), "saved");
-  assert.equal(sent[0].requestId, sent[1].requestId, "B-124 S2: a retry after a lost reply used a new request id");
-  assert.equal(s.key, null);
-  answers.push({ ok: false, reason: "retry" }, { ok: false, reason: "forbidden" });
-  assert.equal(await s.send(input), "retry");
-  assert.equal(await s.send({ ...input, reason: "edited" }), "landed", "an edited resend after an ambiguous failure that the server refuses means the first landed");
-  assert.equal(sent[2].requestId, sent[3].requestId);
-  answers.push({ ok: false, reason: "ineligible", code: "pending" }, { ok: true, status: "stopped", replayed: false });
-  assert.equal(await s.send(input), "refused");
-  assert.equal(await s.send(input), "saved");
-  assert.notEqual(sent[4].requestId, sent[5].requestId, "a definite refusal ends the key");
-  answers.push({ ok: false, reason: "forbidden" });
-  assert.equal(await s.send(input), "refused", "a first-try forbidden is a refusal, not a landing");
+  const h = await senderHarness();
+  h.answers.push("throw", { ok: false, reason: "off" });
+  assert.equal(await h.s.send(STOP), "retry");
+  h.receipts.push({ state: "none" }); // first retry: no receipt visible yet → a fresh send with the SAME key, answered off
+  assert.equal(await h.s.send(STOP), "retry");
+  assert.notEqual(h.s.key, null, "B-124 S2: an off answer after an unresolved send dropped the key");
+  assert.equal(h.sent[1].requestId, h.sent[0].requestId, "B-124 S2: a retry used a new request id");
+  h.receipts.push({ state: "saved" });
+  assert.equal(await h.s.send(STOP), "saved");
+  assert.equal(h.sent.length, 2, "B-124 S2: a stored success was sent again (a new command could stop another bill)");
+  assert.deepEqual(h.looked, [h.sent[0].requestId, h.sent[0].requestId]);
+  assert.equal(h.s.key, null);
+});
+
+test("sender, sequence 2: an ineligible receipt whose reply was lost; an edited resend shows ineligible, never success", async () => {
+  need();
+  const h = await senderHarness();
+  h.answers.push("throw");
+  assert.equal(await h.s.send(STOP), "retry");
+  h.receipts.push({ state: "ineligible", code: "pending" });
+  assert.equal(await h.s.send({ ...STOP, reason: "edited" }), "ineligible", "B-124 S2: an ineligible receipt closed as success");
+  assert.equal(h.sent.length, 1, "the edited resend is reconciled, not sent");
+  assert.equal(h.s.key, null);
+});
+
+test("sender, sequence 3: a transport failure before delivery, then a real forbidden: no success at any point", async () => {
+  need();
+  const h = await senderHarness();
+  h.answers.push("throw", { ok: false, reason: "forbidden" });
+  assert.equal(await h.s.send(STOP), "retry");
+  h.receipts.push({ state: "none" });
+  assert.equal(await h.s.send(STOP), "retry", "B-124 S2: a real forbidden after a transport failure showed success");
+  for (const stored of [{ state: "forbidden" }, { state: "off" }, { state: "unknown" }, "throw"] as Stored[]) {
+    h.receipts.push(stored);
+    assert.equal(await h.s.send({ ...STOP, reason: "edited" }), "retry", `B-124 S2: ${JSON.stringify(stored)} receipt showed success`);
+  }
+  assert.equal(h.sent.length, 2, "an unknown receipt sends nothing");
+  assert.notEqual(h.s.key, null); assert.equal(new Set(h.sent.map(x => x.requestId)).size, 1);
+});
+
+test("sender: definite outcomes end the key; every other answer keeps it", async () => {
+  need();
+  for (const [answer, outcome, ends] of [
+    [{ ok: true, status: "stopped", replayed: false }, "saved", true], [{ ok: true, status: "already", replayed: true }, "saved", true],
+    [{ ok: false, reason: "ineligible", code: "paid" }, "ineligible", true],
+    [{ ok: false, reason: "retry" }, "retry", false], [{ ok: false, reason: "off" }, "retry", false],
+    [{ ok: false, reason: "forbidden" }, "retry", false], [{ ok: false, reason: "invalid" }, "retry", false], ["throw", "retry", false],
+  ] as const) {
+    const h = await senderHarness();
+    h.answers.push(answer as Answer);
+    assert.equal(await h.s.send(STOP), outcome, JSON.stringify(answer));
+    assert.equal(h.s.key === null, ends, `B-124 S2: ${JSON.stringify(answer)} ${ends ? "kept" : "dropped"} the key`);
+  }
 });
 
 // The real StopBillButton in a local headless browser (React state, the real sender): the first 確定 commits on the
-// server but its reply is lost; 再試一次 with the same inputs reuses the key and replays; the dialog then closes and
-// refreshes once. Skips (explicitly) when no browser exists, like b059's mounted form test.
-test("StopBillButton mounted: commit with a lost reply → retry reuses the key and replays; refresh once", { timeout: 120000 }, async t => {
+// server but its reply is lost; 再試一次 reconciles the receipt (saved) and closes once, sending nothing new. A second
+// dialog: an ineligible receipt behind a lost reply shows the ineligible line after an edited resend.
+// Skips (explicitly) when no browser exists, like b059's mounted form test.
+test("StopBillButton mounted: lost reply → receipt saved closes once; ineligible receipt shows the ineligible line", { timeout: 120000 }, async t => {
   need();
   const { build } = await import("esbuild");
   const { chromium } = await import("@playwright/test");
@@ -352,54 +415,98 @@ test("StopBillButton mounted: commit with a lost reply → retry reuses the key 
       import React from "react";
       import { createRoot } from "react-dom/client";
       import { StopBillButton } from "./src/components/v3/m/money/stop-dialog";
-      window.refreshed = 0; window.calls = []; window.committed = new Map();
-      // A server double: a key commits once; the first reply is lost after the commit; a replay answers the stored result.
+      window.refreshed = 0; window.calls = []; window.lookups = [];
       window.submit = input => new Promise((resolve, reject) => window.calls.push({ input, resolve, reject }));
+      window.receipt = id => new Promise(resolve => window.lookups.push({ id, resolve }));
       window.mount = () => createRoot(document.getElementById("root")).render(
-        <StopBillButton locale="zh-TW" leaseId="${LEASE}" month="2026-11" line="和平東路一段 5 樓・陳怡君" canVoid={true}
-          submit={input => window.submit(input)} />);
+        <StopBillButton locale="zh-TW" leaseId="${LEASE}" month="2026-11" line="和平東路一段 5 樓・陳怡君"
+          bills={[{ id: "${INV1}", label: "11 月租金・NT$3,000", paid: false }, { id: "${INV2}", label: "11 月電費・NT$1,240", paid: true }]}
+          submit={input => window.submit(input)} receipt={id => window.receipt(id)} />);
     `, resolveDir: process.cwd(), loader: "tsx" },
     bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' },
     plugins: [{ name: "stubs", setup(b) {
       b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "next-navigation", namespace: "stub" }));
       b.onResolve({ filter: /b124-actions$/ }, () => ({ path: "actions", namespace: "stub" }));
       b.onLoad({ filter: /^next-navigation$/, namespace: "stub" }, () => ({ contents: "export const useRouter = () => ({ refresh: () => { window.refreshed += 1; } });", loader: "js" }));
-      b.onLoad({ filter: /^actions$/, namespace: "stub" }, () => ({ contents: "export const stopLeaseEndBillAction = () => { throw new Error('real action used'); };", loader: "js" }));
+      b.onLoad({ filter: /^actions$/, namespace: "stub" }, () => ({ contents: "export const stopLeaseEndBillAction = () => { throw new Error('real action used'); }; export const stopReceiptAction = stopLeaseEndBillAction;", loader: "js" }));
     } }],
   });
   const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
   t.after(() => browser.close());
-  const page = await browser.newPage();
-  await page.route("**/*", route => route.request().url() === "http://127.0.0.1/"
-    ? route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }) : route.abort());
-  await page.goto("http://127.0.0.1/");
-  await page.addScriptTag({ content: bundle.outputFiles[0].text });
-  await page.evaluate(() => (window as unknown as { mount: () => void }).mount());
-  type W = { calls: { input: Record<string, string>; resolve: (v: unknown) => void; reject: (e: unknown) => void }[]; refreshed: number };
-  const state = () => page.evaluate(() => {
-    const w = window as unknown as W;
-    return { calls: w.calls.map(c => c.input), refreshed: w.refreshed, open: !!document.querySelector('[data-testid="money-stop-dialog"]'),
-      failed: document.querySelector('[data-testid="money-stop-failed"]')?.textContent ?? null,
-      reason: (document.querySelector('[data-testid="money-stop-reason"]') as HTMLTextAreaElement | null)?.value ?? null };
-  });
-  await page.click('[data-testid="money-stop"]');
-  await page.click('[data-testid="money-stop-write-off"]');
-  await page.fill('[data-testid="money-stop-reason"]', "租客已搬走，聯絡不上。");
-  await page.click('[data-testid="money-stop-confirm"]');
-  await page.waitForFunction(() => (window as unknown as W).calls.length === 1);
-  // The server committed, but the reply never arrived (a transport failure).
-  await page.evaluate(() => (window as unknown as W).calls[0].reject(new TypeError("Failed to fetch")));
-  await page.waitForFunction(() => document.querySelector('[data-testid="money-stop-failed"]')?.textContent === "沒有存成功，請再試一次。");
-  let s = await state();
-  assert.equal(s.open, true); assert.equal(s.reason, "租客已搬走，聯絡不上。"); assert.equal(s.refreshed, 0);
-  await page.click('[data-testid="money-stop-confirm"]');
-  await page.waitForFunction(() => (window as unknown as W).calls.length === 2);
-  s = await state();
-  assert.equal(s.calls[1].requestId, s.calls[0].requestId, "B-124 S2: a retry after a lost reply used a new request id");
-  assert.deepEqual({ ...s.calls[1], requestId: "" }, { ...s.calls[0], requestId: "" });
-  await page.evaluate(() => (window as unknown as W).calls[1].resolve({ ok: true, status: "stopped", replayed: true }));
-  await page.waitForFunction(() => !document.querySelector('[data-testid="money-stop-dialog"]'));
-  assert.equal((await state()).refreshed, 1);
+  type W = { calls: { input: Record<string, string>; resolve: (v: unknown) => void; reject: (e: unknown) => void }[];
+    lookups: { id: string; resolve: (v: unknown) => void }[]; refreshed: number };
+  const INV1_ID = INV1;
+  const run = async () => {
+    const page = await browser.newPage();
+    await page.route("**/*", route => route.request().url() === "http://127.0.0.1/"
+      ? route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }) : route.abort());
+    await page.goto("http://127.0.0.1/");
+    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    await page.evaluate(() => (window as unknown as { mount: () => void }).mount());
+    const state = () => page.evaluate(() => {
+      const w = window as unknown as W;
+      return { calls: w.calls.map(c => c.input), lookups: w.lookups.map(l => l.id), refreshed: w.refreshed,
+        open: !!document.querySelector('[data-testid="money-stop-dialog"]'),
+        failed: document.querySelector('[data-testid="money-stop-failed"]')?.textContent ?? null,
+        reason: (document.querySelector('[data-testid="money-stop-reason"]') as HTMLTextAreaElement | null)?.value ?? null };
+    });
+    await page.click('[data-testid="money-stop"]');
+    await page.click('[data-testid="money-stop-write-off"]');
+    await page.fill('[data-testid="money-stop-reason"]', "租客已搬走，聯絡不上。");
+    await page.click('[data-testid="money-stop-confirm"]');
+    await page.waitForFunction(() => (window as unknown as W).calls.length === 1);
+    await page.evaluate(() => (window as unknown as W).calls[0].reject(new TypeError("Failed to fetch")));
+    await page.waitForFunction(() => document.querySelector('[data-testid="money-stop-failed"]')?.textContent === "沒有存成功，請再試一次。");
+    return { page, state };
+  };
+  // 1. The commit landed; its reply was lost. 再試一次 reconciles by the same key: a stored success closes once.
+  {
+    const { page, state } = await run();
+    let s = await state();
+    assert.equal(s.open, true); assert.equal(s.reason, "租客已搬走，聯絡不上。"); assert.equal(s.refreshed, 0);
+    await page.click('[data-testid="money-stop-confirm"]');
+    await page.waitForFunction(() => (window as unknown as W).lookups.length === 1);
+    s = await state();
+    assert.equal(s.lookups[0], s.calls[0].requestId, "B-124 S2: the retry did not reconcile the original key");
+    await page.evaluate(() => (window as unknown as W).lookups[0].resolve({ state: "saved" }));
+    await page.waitForFunction(() => !document.querySelector('[data-testid="money-stop-dialog"]'));
+    s = await state();
+    assert.equal(s.refreshed, 1); assert.equal(s.calls.length, 1, "B-124 S2: a stored success was sent again");
+  }
+  // 0. MGT-157-AC8 amended / R11-STOP-PARTPAID in the real dialog: both bills ticked, 作廢 disabled with the line;
+  //    unticking the partly paid 電費 enables 作廢 and the send names the ticked rent bill only.
+  {
+    const page = await browser.newPage();
+    await page.route("**/*", route => route.request().url() === "http://127.0.0.1/"
+      ? route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }) : route.abort());
+    await page.goto("http://127.0.0.1/");
+    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    await page.evaluate(() => (window as unknown as { mount: () => void }).mount());
+    await page.click('[data-testid="money-stop"]');
+    assert.equal(await page.locator('[data-testid="money-stop-bill"]:checked').count(), 2, "B-124 S2: the row's bills are not all ticked by default");
+    assert.equal(await page.isDisabled('[data-testid="money-stop-void"]'), true, "B-124 S2: void offered for a ticked bill with money against it");
+    assert.equal(await page.textContent('[data-testid="money-stop-partpaid"]'), "這張帳單已經收過一部分，不能作廢，只能轉呆帳。");
+    await page.locator('[data-testid="money-stop-bill"]').nth(1).uncheck();
+    assert.equal(await page.isDisabled('[data-testid="money-stop-void"]'), false);
+    await page.click('[data-testid="money-stop-void"]');
+    await page.fill('[data-testid="money-stop-reason"]', "帳單開錯了");
+    await page.click('[data-testid="money-stop-confirm"]');
+    await page.waitForFunction(() => (window as unknown as W).calls.length === 1);
+    const sent = await page.evaluate(() => (window as unknown as W).calls[0].input as unknown as { kind: string; invoiceIds: string[] });
+    assert.deepEqual([sent.kind, sent.invoiceIds], ["void", [INV1_ID]], "B-124 S2: the stop did not apply to the ticked bills only");
+    await page.close();
+  }
+  // 2. An ineligible receipt behind a lost reply: an edited resend shows the ineligible line, not success.
+  {
+    const { page, state } = await run();
+    await page.fill('[data-testid="money-stop-reason"]', "改了原因");
+    await page.click('[data-testid="money-stop-confirm"]');
+    await page.waitForFunction(() => (window as unknown as W).lookups.length === 1);
+    await page.evaluate(() => (window as unknown as W).lookups[0].resolve({ state: "ineligible", code: "pending" }));
+    await page.waitForFunction(() => document.querySelector('[data-testid="money-stop-failed"]')?.textContent === "這筆帳單的狀態已經變了，請重新整理頁面再看一次。");
+    const s = await state();
+    assert.equal(s.open, true, "B-124 S2: an ineligible receipt closed as success"); assert.equal(s.refreshed, 0); assert.equal(s.calls.length, 1);
+  }
 });
 
 // Codex code r1 BLOCKING 3: 寄提醒 is optional. A custom-role manager with stmt.view and leases.edit but without
@@ -415,7 +522,7 @@ test("money page: a viewer without tenants.contact keeps the page (remind:false)
   }) as typeof import("./manual-reminders");
   await assert.rejects(reminders.manualRemindersEnabled(admin), forbidden, "fixture: the helper itself throws for this role");
   let props: Record<string, unknown> | null = null;
-  const ended = { ended: true, endDate: "2026-11-30", stop: null, canStop: true, canVoid: true, counted: true };
+  const ended = { ended: true, endDate: "2026-11-30", stop: null, bills: [RENT], canStop: true, canVoid: true, counted: true };
   const data = { month: "2026-11", tab: "all", bills: { state: "ready", rows: [{ leaseId: LEASE, status: "overdue", leaseEnd: ended }] }, reports: { state: "forbidden" } };
   const pageModule = compile("src/components/v3/m/money/page.tsx", {
     "../../../../server/money-page": { readMoneyPage: async () => data },

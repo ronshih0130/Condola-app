@@ -15,20 +15,20 @@ import type { Session } from "./types";
  */
 
 /**
- * Ron's pending product answers (design note r2 OQ-1, OQ-2, OQ-3, OQ-16, OQ-25, OQ-26), each built to its documented
- * default. One place per answer, so an answer is a small change:
- *  - ledgerPosting (OQ-1): "none". The writer posts nothing (SQL app.b124_stop_bill; there is no ledger call to remove).
- *  - voidRequiresUnpaid (OQ-2): true. SQL app.b124_stop_bill, the line marked `B-124 DEFAULT (OQ-2)`; the money page
- *    mirrors it in `can_void` (b3-money-month.ts, `B124_STOP_TARGETS_SQL`).
- *  - stopUnit (OQ-3): "row". One lease × billing month per stop (the SQL signature takes p_lease and p_month).
- *  - depositSettles (OQ-16): false. Nothing changes an invoice automatically (MGT-157-AC5); S2b is not built.
- *  - ownerWrittenOff (OQ-25): "exclude". The owner readers' counted patch in the migration (`B-124 DEFAULT (OQ-25)`).
- *  - paidPlusStopped (OQ-26): "chip". `moneyStopPresentation` below.
+ * Ron's six product answers (2026-11-22 「All a」, hub #64 48f0173 Q11–Q16; MGT-157-AC8 amended, AC9 amended, AC11,
+ * AC12), each in one place:
+ *  - ledgerPosting (Q11): "none". The writer posts nothing (SQL app.b124_stop_bill).
+ *  - voidRequiresUnpaid (Q12): true. SQL app.b124_stop_bill (`MGT-157-AC11`); the dialog disables 作廢 with the
+ *    approved line when a ticked bill has any money against it (R11-STOP-PARTPAID).
+ *  - stopUnit (Q13): "bill". The ticked bills of one row (checkboxes, all ticked by default; p_invoices).
+ *  - depositSettles (Q14): false until MF-3 (S2b is not built); nothing changes an invoice automatically (AC5).
+ *  - ownerWrittenOff (Q15): "exclude". The owner readers' counted patch in the migration (MGT-157-AC12).
+ *  - paidPlusStopped (Q16): "chip". 「已繳」 with a small 「{帳單} 已作廢／已轉呆帳」 (R11-ROW-MIXED, moneyStopPresentation).
  */
 export const B124_DEFAULTS = {
   ledgerPosting: "none",
   voidRequiresUnpaid: true,
-  stopUnit: "row",
+  stopUnit: "bill",
   depositSettles: false,
   ownerWrittenOff: "exclude",
   paidPlusStopped: "chip",
@@ -76,7 +76,8 @@ export function canReadStops(session: Session): boolean {
   return session.kind === "staff" && (native === "admin" || native === "manager" || native === "accountant");
 }
 
-export type StopInput = { leaseId: string; month: string; kind: StopKind; reason: string; requestId: string };
+export type StopInput = { leaseId: string; month: string; kind: StopKind; reason: string; requestId: string; invoiceIds: string[] };
+export const STOP_BILLS_MAX = 50;
 export type StopResult =
   | { ok: true; status: "stopped" | "already"; replayed: boolean }
   | { ok: false; reason: "off" | "forbidden" | "invalid" | "ineligible" | "retry"; code?: string };
@@ -85,9 +86,12 @@ export function parseStopInput(value: unknown): StopInput | null {
   const v = value as Record<string, unknown> | null;
   if (!v || typeof v !== "object") return null;
   const reason = str(v.reason) ? v.reason.trim() : "";
+  const ids = Array.isArray(v.invoiceIds) ? v.invoiceIds : null;
   if (!uuid(v.leaseId) || !str(v.month) || !MONTH.test(v.month) || !STOP_KINDS.includes(v.kind as StopKind)
-    || !uuid(v.requestId) || reason.length < 1 || [...reason].length > STOP_REASON_MAX) return null;
-  return { leaseId: v.leaseId, month: v.month, kind: v.kind as StopKind, reason, requestId: v.requestId };
+    || !uuid(v.requestId) || reason.length < 1 || [...reason].length > STOP_REASON_MAX
+    || !ids || ids.length < 1 || ids.length > STOP_BILLS_MAX || !ids.every(uuid) || new Set(ids.map(x => (x as string).toLowerCase())).size !== ids.length) return null;
+  return { leaseId: v.leaseId, month: v.month, kind: v.kind as StopKind, reason, requestId: v.requestId,
+    invoiceIds: (ids as string[]).map(x => x.toLowerCase()).sort() };
 }
 
 function sqlDenied(error: unknown): boolean {
@@ -118,9 +122,9 @@ export async function stopLeaseEndBill(input: Session, raw: unknown, deps: Deps 
       await client.query("SET LOCAL statement_timeout = '5s'");
       await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [session.orgId, session.environment]);
       const row = (await client.query<{ result: unknown }>(
-        "SELECT app.b124_stop_bill($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::date,$8::text,$9::text) AS result",
+        "SELECT app.b124_stop_bill($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::date,$8::text,$9::text,$10::uuid[]) AS result",
         [session.orgId, session.liveOrgId, session.environment, session.sessionId, stop.requestId, stop.leaseId,
-          `${stop.month}-01`, stop.kind, stop.reason])).rows[0];
+          `${stop.month}-01`, stop.kind, stop.reason, stop.invoiceIds])).rows[0];
       return row?.result as Record<string, unknown> | null | undefined;
     }));
     const status = result?.status;
@@ -133,6 +137,41 @@ export async function stopLeaseEndBill(input: Session, raw: unknown, deps: Deps 
     if (denied(error)) return { ok: false, reason: "forbidden" };
     logServerError("b124_stop_bill", error);
     return { ok: false, reason: "retry" };
+  }
+}
+
+/**
+ * PR-059 (a): the stored outcome of one of the caller's own stop commands (app.b124_stop_receipt). Only `saved` and
+ * `ineligible` are definite; `none` means nothing is stored under this key; anything else (`off`, `forbidden`, a
+ * failure) is `unknown` and the client keeps its key.
+ */
+export type StopReceipt = { state: "saved" } | { state: "ineligible"; code?: string } | { state: "none" } | { state: "unknown" | "forbidden" | "off" };
+
+export async function stopReceipt(input: Session, requestId: unknown, deps: Deps = {}): Promise<StopReceipt> {
+  try {
+    if (!(await (deps.enabled ?? leaseEndEnabledForOrg)(input.orgId))) return { state: "off" };
+    const session = await guardEffectiveSession(input, "leases.edit");
+    if (!admissible(session) || !canStopBills(session)) return { state: "forbidden" };
+    if (!uuid(requestId)) return { state: "unknown" };
+    const value = await (deps.transaction ?? svc)(session.userId, async client => withEffectiveAuthority(client, session, "leases.edit", async () => {
+      await client.query("SET LOCAL statement_timeout = '2s'");
+      await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [session.orgId, session.environment]);
+      return (await client.query<{ result: unknown }>(
+        "SELECT app.b124_stop_receipt($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid) AS result",
+        [session.orgId, session.liveOrgId, session.environment, session.sessionId, requestId])).rows[0]?.result as Record<string, unknown> | null | undefined;
+    }));
+    if (value?.status === "none") return { state: "none" };
+    if (value?.status === "found") {
+      if (value.outcome === "stopped" || value.outcome === "already") return { state: "saved" };
+      const result = value.result as Record<string, unknown> | null;
+      if (value.outcome === "ineligible") return { state: "ineligible", code: str(result?.code) ? result.code : undefined };
+    }
+    if (value?.status === "disabled") return { state: "off" };
+    return { state: "unknown" };
+  } catch (error) {
+    if (denied(error)) return { state: "forbidden" };
+    logServerError("b124_stop_receipt", error);
+    return { state: "unknown" };
   }
 }
 
@@ -177,9 +216,15 @@ export async function stopHistory(input: Session, leaseId: string, month: string
 }
 
 /** The row facts the money page adds under the flag (b3-money-month.ts). */
+/** One collectible bill of the row, for the dialog's checkboxes (MGT-157-AC8 amended). `paid`: money against it. */
+export type MoneyStopBill = { id: string; charge: StopCharge; amountMinor: string; paid: boolean };
+/** One stopped bill of the row, for 「{帳單} 已作廢／已轉呆帳」 (R11-ROW-MIXED). */
+export type MoneyStoppedBill = { charge: StopCharge; kind: StopKind };
 export type MoneyLeaseEnd = {
   ended: boolean; endDate: string | null;
-  stop: { count: number; amountMinor: string; kind: StopKind } | null;
+  stop: { count: number; amountMinor: string; kind: StopKind; items: MoneyStoppedBill[] } | null;
+  /** The row's collectible bills, oldest due first; empty when nothing can be stopped. */
+  bills: MoneyStopBill[];
   canStop: boolean; canVoid: boolean;
   /** False for a month whose every bill was stopped: shown in 全部, never counted (R11-STOPPED-ROW). */
   counted: boolean;
