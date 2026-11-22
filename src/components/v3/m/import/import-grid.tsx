@@ -7,8 +7,8 @@ import { brandV3ImportGridCopy } from "../../../../i18n/lanes/brand-v3-import-gr
 import { csvDocument, readSpreadsheet } from "../../../../lib/spreadsheet";
 import { desktopStore, gateMode, type GateMode } from "../../../../lib/b058-desktop-gate";
 import {
-  applyColumnFix, applySuggestion, cellKey, commitGridCell, commitOutcome, currentTable, focusGridCell, gridSummary,
-  moveCell, moveGridCell, parseImportTable, rowsToCheck, skippedRowsCsv, type GridAt, type GridCursor, type GridRow, type GridState, type GridYellow,
+  applyColumnFix, applySuggestion, cellKey, commitGridCell, commitOutcome, currentTable, cursorAfterSuggestion, focusGridCell, gridSummary,
+  moveCell, moveGridCell, parseImportTable, refocusGridCell, rowsToCheck, skippedRowsCsv, type GridAt, type GridCursor, type GridRow, type GridState, type GridYellow,
 } from "../../../../lib/b058-import-grid";
 import { loadGridFile, previewInBatches } from "../../../../lib/b058-import-grid-io";
 import {
@@ -151,9 +151,10 @@ export function ImportGridApp({ detailsEnabled, region }: { detailsEnabled: bool
     setGrid(state => commitGridCell(state, parsed.rows, cursor, at, how));
   }
 
+  /** A focus event: back from the suggestion panel to the same cell keeps the typed draft (Codex r2 SHOULD). */
   function focusAt(at: GridAt) {
     setPeek(null);
-    setCursor(focusGridCell(parsed.rows, at));
+    setCursor(previous => refocusGridCell(previous, parsed.rows, at));
   }
 
   // Movement resolves against the list as it is after the commit re-filtered it.
@@ -198,12 +199,21 @@ export function ImportGridApp({ detailsEnabled, region }: { detailsEnabled: bool
     tableRef.current?.querySelector<HTMLInputElement>(`[data-cell="${at.index}:${at.col}"]`)?.focus();
   }
 
+  /** Leaving the suggestion panel for anywhere but its cell is leaving the cell: a typed draft is committed. */
+  function onPanelBlur(event: React.FocusEvent<HTMLElement>, at: GridAt) {
+    const into = event.relatedTarget;
+    if (into instanceof Element && (into.closest("[data-imp-panel]") || into.matches(`[data-cell="${at.index}:${at.col}"]`))) return;
+    commitAt(at, "leave");
+  }
+
   function onSuggest(row: GridRow, col: number, yellow: GridYellow) {
     if (yellow.kind === "header") { setDialog({ kind: "map", col, field: grid.mapping[col] ?? null }); return; }
     setGrid(state => applySuggestion(state, row.index, col, yellow));
     setPeek(null);
-    // Back to the cell (now resolved) so keyboard users keep their place.
-    setCursor(cursor.focus ? focusGridCell(parsed.rows, cursor.focus) : { focus: null, draft: "" });
+    // The cursor takes the applied value, so a later blur cannot write the old draft back (Codex r2 BLOCKING); then back to
+    // the cell (now resolved) so keyboard users keep their place. The button blocks the mouse-down focus move, so this
+    // refocus may fire no focus event: the cursor must already be right.
+    setCursor(previous => cursorAfterSuggestion(previous, { index: row.index, col }, yellow));
     requestAnimationFrame(() => tableRef.current?.querySelector<HTMLInputElement>(`[data-cell="${row.index}:${col}"]`)?.focus());
   }
 
@@ -321,6 +331,7 @@ export function ImportGridApp({ detailsEnabled, region }: { detailsEnabled: bool
         commit: (event, at) => commitAt(at, "leave", event),
         key: onKey,
         panelKey: onPanelKey,
+        panelBlur: onPanelBlur,
         suggest: onSuggest,
         download: () => downloadSkipped(summary.skipped),
         confirm: () => void confirmImport(),

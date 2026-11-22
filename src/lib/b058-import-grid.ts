@@ -414,26 +414,59 @@ export type GridAuditInput = { gridSkipped: number; headerSignature: string; map
  * into its place nor make navigation skip that row.
  */
 export type GridAt = { index: number; col: number };
-export type GridCursor = { focus: GridAt | null; draft: string };
+/**
+ * `base` is the cell value the draft started from. A draft equal to its base is untouched: if the cell's value changed
+ * underneath it (「套用建議」, a column fix), the untouched draft is stale and is never written back (Codex r2 BLOCKING).
+ * Without a base (older callers) the draft is compared with the current value.
+ */
+export type GridCursor = { focus: GridAt | null; draft: string; base?: string };
 
 export const cellValue = (rows: readonly GridRow[], at: GridAt) => rows.find(row => row.index === at.index)?.cells[at.col]?.value ?? "";
+const sameCell = (a: GridAt | null, b: GridAt) => !!a && a.index === b.index && a.col === b.col;
 
 /** Focus a cell: the draft starts from that row's own current value. */
 export function focusGridCell(rows: readonly GridRow[], at: GridAt): GridCursor {
-  return { focus: at, draft: cellValue(rows, at) };
+  const value = cellValue(rows, at);
+  return { focus: at, draft: value, base: value };
+}
+
+/**
+ * A focus event on a cell. Coming back to the cell the cursor is already on (from its suggestion panel with Escape or
+ * Shift+Tab) keeps what was typed (Codex r2 SHOULD); any other cell, or a cell whose value changed underneath, starts
+ * from its current value.
+ */
+export function refocusGridCell(cursor: GridCursor, rows: readonly GridRow[], at: GridAt): GridCursor {
+  if (sameCell(cursor.focus, at) && (cursor.base === undefined || cursor.base === cellValue(rows, at))) return cursor;
+  return focusGridCell(rows, at);
+}
+
+/**
+ * After 「套用建議」 the cursor on that cell (or on the room cell a floor/room split writes) holds the applied value, so a
+ * later blur can never write the old draft back (Codex r2 BLOCKING).
+ */
+export function cursorAfterSuggestion(cursor: GridCursor, at: GridAt, yellow: GridYellow): GridCursor {
+  if (yellow.kind === "header" || !cursor.focus) return cursor;
+  if (sameCell(cursor.focus, at)) return { focus: cursor.focus, draft: yellow.value, base: yellow.value };
+  if (yellow.room && sameCell(cursor.focus, { index: at.index, col: yellow.room.col })) {
+    return { focus: cursor.focus, draft: yellow.room.value, base: yellow.room.value };
+  }
+  return cursor;
 }
 
 /**
  * Commit the focused cell. Enter always commits and counts as the user's review (even unchanged); leaving the cell
  * (a blur, Tab or an arrow key) commits only a changed value and then counts as review. A commit for a cell the cursor
- * is not on is ignored, so a late blur from the previous cell can never write the next cell's draft.
+ * is not on is ignored, so a late blur from the previous cell can never write the next cell's draft. An untouched
+ * draft whose cell changed underneath (stale) commits the current value, never the old one.
  */
 export function commitGridCell(state: GridState, rows: readonly GridRow[], cursor: GridCursor, at: GridAt, how: "enter" | "leave"): GridState {
-  if (!cursor.focus || cursor.focus.index !== at.index || cursor.focus.col !== at.col) return state;
+  if (!sameCell(cursor.focus, at)) return state;
   if (!rows.some(row => row.index === at.index)) return state;
-  const changed = cursor.draft !== cellValue(rows, at);
-  if (how === "leave" && !changed) return state;
-  return commitEdit(state, at.index, at.col, cursor.draft, true);
+  const current = cellValue(rows, at);
+  const typed = cursor.base === undefined ? cursor.draft !== current : cursor.draft !== cursor.base;
+  const value = typed ? cursor.draft : current;
+  if (how === "leave" && value === current) return state;
+  return commitEdit(state, at.index, at.col, value, true);
 }
 
 /**

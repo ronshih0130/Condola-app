@@ -145,6 +145,7 @@ export type GridViewProps = {
     commit?: (event: React.FocusEvent<HTMLInputElement>, at: GridAt) => void;
     key?: (event: React.KeyboardEvent<HTMLInputElement>, at: GridAt) => void;
     panelKey?: (event: React.KeyboardEvent<HTMLElement>, at: GridAt) => void;
+    panelBlur?: (event: React.FocusEvent<HTMLElement>, at: GridAt) => void;
     suggest?: (row: GridRow, col: number, yellow: GridYellow) => void;
     download?: () => void;
     confirm?: () => void;
@@ -198,7 +199,8 @@ export function ImportGridView(props: GridViewProps) {
       </div>
     </div> : null}
     {active ? <div className="v3-imp-dialog" role="group" aria-label={c.cellAria} data-testid="imp-cell-panel" data-imp-panel=""
-      onKeyDown={event => on?.panelKey?.(event, { index: active.row.index, col: active.col })}>
+      onKeyDown={event => on?.panelKey?.(event, { index: active.row.index, col: active.col })}
+      onBlur={event => on?.panelBlur?.(event, { index: active.row.index, col: active.col })}>
       {active.red ? active.red.map((issue, index) => <p key={index}>{props.reason(issue)}</p>) : null}
       {active.yellow?.kind === "date" ? <p>{c.dateUnsure}</p> : null}
       {active.yellow ? <div className="v3-imp-actions"><button className="btn" type="button" data-testid="imp-suggest"
