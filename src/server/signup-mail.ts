@@ -47,6 +47,22 @@ async function verificationCounts(userId: string | null) {
   }
 }
 
+
+/** Staging-only exact-address gate. Production and unset CONDOLA_ENV are not restricted. */
+export function stagingSignupMailAllowed(
+  email: string,
+  env: { CONDOLA_ENV?: string; STAGING_MAIL_ALLOWLIST?: string } = {
+    CONDOLA_ENV: process.env.CONDOLA_ENV,
+    STAGING_MAIL_ALLOWLIST: process.env.STAGING_MAIL_ALLOWLIST,
+  },
+): boolean {
+  if (env.CONDOLA_ENV?.trim().toLowerCase() !== "staging") return true;
+  const address = email.trim().toLowerCase();
+  return address !== "" && (env.STAGING_MAIL_ALLOWLIST ?? "")
+    .split(",")
+    .some((entry) => entry.trim().toLowerCase() === address);
+}
+
 /**
  * Per-email window, then the project brake, then the shared IP budget.
  * A wait or cap does not consume an IP slot.
@@ -56,6 +72,7 @@ export async function gateSignupMail(
   email: string,
   ip: string | null | undefined,
 ): Promise<"ok" | "wait" | "capped"> {
+  if (!stagingSignupMailAllowed(email)) return "capped";
   const counts = await verificationCounts(userId);
   if (!counts) {
     console.warn("signup mail failed limit");
@@ -104,6 +121,7 @@ export async function createSignupLink(input: {
 }
 
 export async function deliverSignupMail(email: string, hashedToken: string, origin: string) {
+  if (!stagingSignupMailAllowed(email)) return false;
   const rendered = signupConfirmMail(signupConfirmLink(origin, hashedToken));
   const sent = await sendMail({
     to: email,
