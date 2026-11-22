@@ -3,7 +3,6 @@ import { VendorLineMatchEntry } from "@/components/v3/vendor/line-match-entry";
 import { VendorTokenShell } from "@/components/v3/vendor/token-shell";
 import { CaseStyles } from "@/components/v3/vendor/vendor-case";
 import { VendorDoneForm } from "@/components/v3/vendor/vendor-done";
-import { resolveVendorNotificationEntry } from "@/components/notification-center-entry";
 import { makeT } from "@/i18n";
 import { vendorCaseCopy } from "@/i18n/lanes/brand-v3-vendor-case";
 import { loadVendorCase, vendorCaseStage } from "@/server/b105-vendor-case";
@@ -28,14 +27,13 @@ export default async function VendorCaseDonePage({ params }: { params: Promise<{
   const t = makeT(prefs.locale);
   const done = loaded.state === "ready" ? await loadVendorDone(token).catch(() => undefined) : undefined;
   if (done === null || done?.closed || done?.accepted === false) notFound();
-  const notification = await resolveVendorNotificationEntry(token);
   const loginEntry = await vendorLineEntryEnabled(token, true) ? <VendorLineMatchEntry token={token} /> : null;
   const caseCopy = vendorCaseCopy(prefs.locale);
   const view = done ? <VendorDoneForm locale={prefs.locale} token={token} company={done.company} photos={done.afterPhotos}
     messages={{ size: t("i_photo_size"), type: t("i_photo_type"), heic: t("i_photo_heic"), limit: t("i_photo_limit") }} />
     : <><CaseStyles /><div className="v-case-error" role="alert"><p>{caseCopy.readError}</p>
       <a className="v-token-secondary" href={`/v/${encodeURIComponent(token)}/done`}>{caseCopy.retry}</a></div></>;
-  return <VendorTokenShell locale={prefs.locale} context={brand} notificationHref={notification?.href ?? null} loginEntry={loginEntry}
+  return <VendorTokenShell locale={prefs.locale} context={brand} loginEntry={loginEntry}
     title={job.title} address={job.address} window={job.window} status="" reported={false} canReport={false} caseView={view}>
     {null}
   </VendorTokenShell>;
