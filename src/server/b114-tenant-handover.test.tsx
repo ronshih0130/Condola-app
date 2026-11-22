@@ -363,7 +363,8 @@ test("HandoverControls mounted: required 說明, 2000 limit, failed sends keep t
 // SHOULD 3 (leaving discards this session's unfinished intents). Same local headless browser harness as above; one
 // test per finding so each is red on 4f87655f on its own.
 type W = { refreshed: number; calls: string[]; putFailures: number; render: (n: number) => void; unmount: () => void;
-  pausePut: boolean; releasePut: (ok: boolean) => void; holdDiscard: boolean; releaseDiscard: (ok: boolean) => void };
+  pausePut: boolean; releasePut: (ok: boolean) => void; holdDiscard: boolean; releaseDiscard: (ok: boolean) => void;
+  pausePrepare: boolean; releasePrepare: (ok: boolean) => void };
 async function codeR1Harness() {
   const { build } = await import("esbuild");
   const { chromium } = await import("@playwright/test");
@@ -380,7 +381,9 @@ async function codeR1Harness() {
       window.refreshed = 0; window.calls = []; window.putFailures = 0;
       const names = new Map(), attached = new Set(), prepared = new Set();
       const fake = {
-        prepare: async (id, meta) => { names.set(id, meta.fileName); prepared.add(id); window.calls.push("prepare:" + meta.fileName); return { ok: true }; },
+        prepare: async (id, meta) => { names.set(id, meta.fileName); window.calls.push("prepare:" + meta.fileName);
+          if (window.pausePrepare) { window.pausePrepare = false; return new Promise(resolve => { window.releasePrepare = ok => { prepared.add(id); window.calls.push("prepared:" + meta.fileName); resolve({ ok }); }; }); }
+          prepared.add(id); return { ok: true }; },
         status: async id => { window.calls.push("status:" + names.get(id)); return attached.has(id) ? { status: "attached", current: true } : prepared.has(id) ? { status: "pending", current: true } : { status: "none", current: false }; },
         put: async id => { window.calls.push("put:" + names.get(id));
           if (window.pausePut) { window.pausePut = false; return new Promise(resolve => { window.releasePut = resolve; }); }
@@ -391,7 +394,8 @@ async function codeR1Harness() {
       };
       let root;
       window.render = photoCount => { root = root || createRoot(document.getElementById("root"));
-        root.render(<HandoverControls leaseId="L" phase="move_in" shownVersionId="V" photoCount={photoCount} copy={brandV3TenantHandoverCopy("zh-TW")} transport={fake} />); };
+        root.render(<HandoverControls leaseId="L" phase="move_in" shownVersionId="V" photoCount={photoCount} copy={brandV3TenantHandoverCopy("zh-TW")} transport={fake}
+          reloadPage={() => { window.calls.push("reload"); }} />); };
       window.unmount = () => root.unmount();
     `, resolveDir: process.cwd(), loader: "tsx" },
     bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' },
@@ -496,8 +500,8 @@ test("HandoverControls mounted (code r2 BLOCKING 1): unmount mid-PUT stops the q
   assert.equal((await page.evaluate(() => (window as unknown as W).refreshed)), 0);
 });
 
-test("HandoverControls mounted (code r2 BLOCKING 1): pagehide mid-PUT in 有不同意見 stops the queue and sends no reply; back from the cache, 重新上傳 resumes", { timeout: 240000 }, async t => {
-  const h = await withHarness(t); if (!h) return; const { open, jpeg, calls, states } = h;
+test("HandoverControls mounted (code r2 BLOCKING 1): pagehide mid-PUT in 有不同意見 stops the queue and sends no reply; the restore reloads", { timeout: 240000 }, async t => {
+  const h = await withHarness(t); if (!h) return; const { open, jpeg, calls } = h;
   const page = await open(0);
   await page.click('[data-testid="tenant-handover-open-disagree"]');
   await page.fill("textarea", "牆上兩處釘孔入住就有");
@@ -513,13 +517,44 @@ test("HandoverControls mounted (code r2 BLOCKING 1): pagehide mid-PUT in 有不�
   assert.equal(afterLeave.includes("reply"), false, "no reply after leaving");
   assert.equal(afterLeave.some(c => c === "finalize:a.jpg" || c.includes("b.jpg")), false, afterLeave.join(","));
   assert.ok(afterLeave.filter(c => c === "discard:a.jpg").length >= 1);
-  assert.equal(await page.inputValue("textarea"), "牆上兩處釘孔入住就有", "the typed text is kept");
-  assert.deepEqual(await states(page), ["failed", "queued"], "the interrupted file can be retried");
-  // Back from the back-forward cache: the queue works again; 送出 resumes A (through the recovery ladder) and B, then replies.
+  assert.equal(await page.inputValue("textarea"), "牆上兩處釘孔入住就有", "the typed text is kept until the page goes");
+  // Back from the back-forward cache: PR-054 (a) — the page reloads; nothing more is sent.
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+  await page.waitForFunction(() => (window as unknown as W).calls.includes("reload"), undefined, { timeout: 10000 });
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.deepEqual((await calls(page)).slice(afterLeave.length), ["reload"]);
+});
+
+// Codex code r3 BLOCKING (PENDING-RON PR-054 (a)): a back-forward-cache restore must never revive abandoned work. The exact
+// failing order: A and B selected in 有不同意見 → A's prepare paused → persisted pagehide → cleanup finishes → persisted
+// pageshow → A's prepare resolves. After the leave: no PUT, no finalize, nothing for B, no reply; a reload is requested;
+// A's stray intent (created by the late prepare) gets its discard.
+test("HandoverControls mounted (code r3 BLOCKING): a bfcache restore with a prepare still pending reloads and never resumes the queue", { timeout: 240000 }, async t => {
+  const h = await withHarness(t); if (!h) return; const { open, jpeg, calls } = h;
+  const page = await open(0);
+  await page.click('[data-testid="tenant-handover-open-disagree"]');
+  await page.fill("textarea", "冷氣濾網沒清");
+  await page.evaluate(() => { (window as unknown as W).pausePrepare = true; });
+  await page.setInputFiles('[data-testid="tenant-handover-picker"]', [jpeg("a.jpg"), jpeg("b.jpg")]);
   await page.click('[data-testid="tenant-handover-send"]');
-  await page.waitForFunction(() => (window as unknown as W).calls.includes("reply"));
-  assert.deepEqual(await states(page), ["done", "done"]);
+  await page.waitForFunction(() => (window as unknown as W).calls.includes("prepare:a.jpg"));
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+  // Let the leave-time cleanup finish (the discard is issued and answered) before the restore.
+  await page.waitForFunction(() => (window as unknown as W).calls.includes("discard:a.jpg"));
+  await new Promise(resolve => setTimeout(resolve, 200));
+  const atLeave = await calls(page);
+  assert.deepEqual(atLeave, ["prepare:a.jpg", "discard:a.jpg"]);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+  await page.evaluate(() => (window as unknown as W).releasePrepare(true));
+  // Wait for the outcome: the reload, or the reviewed bug (anything uploaded or replied).
+  await page.waitForFunction(() => { const c = (window as unknown as W).calls; return c.includes("reload") || c.some(x => /^(put|finalize):|b\.jpg|^reply$/.test(x)); }, undefined, { timeout: 15000 });
+  await new Promise(resolve => setTimeout(resolve, 500));
+  const after = (await calls(page)).slice(atLeave.length);
+  assert.equal(after.some(c => /^(put|finalize|status):/.test(c) || c.includes("b.jpg") || c === "reply"), false, `nothing resumes after the leave: ${after.join(",")}`);
+  assert.ok(after.includes("reload"), `a reload is requested: ${after.join(",")}`);
+  const prepared = after.indexOf("prepared:a.jpg"), stray = after.indexOf("discard:a.jpg", prepared);
+  assert.ok(prepared >= 0 && stray > prepared, `A's stray intent gets its discard after the late prepare: ${after.join(",")}`);
+  assert.ok(stray < after.indexOf("reload"), "the discard is sent before the page reloads");
 });
 
 test("upload ladder (code r2): stop() is checked before every step; a step in flight is followed only by a discard", async () => {

@@ -35,7 +35,7 @@ export function handoverTransport(leaseId: string, phase: string, shownVersionId
  * RT-HO buttons, RT-HO-DIS and 補照片 (TEN-58-AC2…AC5, AC7, AC9). One send at a time; typed text and chosen files are
  * kept after a failure, with 「再試一次」 / 「重新上傳」.
  */
-export function HandoverControls({ leaseId, phase, shownVersionId, photoCount, copy, transport }: Props & { transport?: UploadTransport }) {
+export function HandoverControls({ leaseId, phase, shownVersionId, photoCount, copy, transport, reloadPage }: Props & { transport?: UploadTransport; reloadPage?: () => void }) {
   const router = useRouter();
   // Leaving the page (pagehide, or unmount on client navigation) stops the queue: `alive` is checked before every
   // transport step and before a reply, and in-flight PUT / finalize requests are aborted (Codex code r2 BLOCKING 1).
@@ -43,6 +43,11 @@ export function HandoverControls({ leaseId, phase, shownVersionId, photoCount, c
   const aborter = useRef<AbortController | null>(null);
   const t = useRef<UploadTransport>(transport ?? handoverTransport(leaseId, phase, shownVersionId, () => aborter.current?.signal)).current;
   const stop = () => !alive.current;
+  /** The queue run in progress, if any (the bfcache restore waits for it to settle before reloading). */
+  const running = useRef<Promise<unknown> | null>(null);
+  // A ref, so a new prop identity never re-runs the lifecycle effect (which would end the queue). Tests inject it.
+  const reload = useRef<() => void>(() => window.location.reload());
+  reload.current = reloadPage ?? (() => window.location.reload());
   const [mode, setMode] = useState<"buttons" | "disagree">("buttons");
   const [rows, setRows] = useState<Row[]>([]);
   // The queue's source of truth (state is its render copy): every step reads the latest rows, never a stale closure.
@@ -70,16 +75,20 @@ export function HandoverControls({ leaseId, phase, shownVersionId, photoCount, c
   // Leaving the page (or this version) discards this session's own unfinished intents, best effort, so they do not hold
   // a place in the shared 8-file cap until they expire (design note "Abandoning"; Codex code r1 SHOULD 3).
   useEffect(() => {
-    const start = () => { alive.current = true; aborter.current = new AbortController(); };
+    alive.current = true; aborter.current = new AbortController();
     const leave = () => {
       if (!alive.current) return;
       alive.current = false; aborter.current?.abort();
       for (const row of rowsRef.current) if (row.item.started && row.state !== "done") void t.discard(row.item.intentId).catch(() => false);
-      // Back from the back-forward cache, an interrupted file can be retried (「重新上傳」 resumes the rest).
-      if (rowsRef.current.some(r => r.state === "sending")) commit(rowsRef.current.map(r => r.state === "sending" ? { ...r, state: "failed" } : r));
     };
-    const back = (event: PageTransitionEvent) => { if (event.persisted) start(); };
-    start();
+    // Back from the back-forward cache (PENDING-RON PR-054 (a), Codex code r3): never revive abandoned work. `alive`
+    // stays false, so a step that was still pending ends as `cancelled` and discards its stray intent; once that run
+    // has settled (at most 5 s) the page reloads, re-reads the server state, and the tenant re-picks unsent files.
+    const back = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      const settled = (running.current ?? Promise.resolve()).catch(() => undefined);
+      void Promise.race([settled, new Promise(resolve => setTimeout(resolve, 5000))]).then(() => reload.current());
+    };
     window.addEventListener("pagehide", leave);
     window.addEventListener("pageshow", back);
     return () => { window.removeEventListener("pagehide", leave); window.removeEventListener("pageshow", back); leave(); };
@@ -90,7 +99,12 @@ export function HandoverControls({ leaseId, phase, shownVersionId, photoCount, c
    * Runs the whole queue in order, reading the latest rows each step: a retry of a failed file resumes the files after
    * it (Codex code r1 BLOCKING 2). Stops at the first plain failure; a full cap marks the rest full without sending.
    */
-  async function runRows(): Promise<"ok" | "failed"> {
+  function runRows(): Promise<"ok" | "failed"> {
+    const run = runQueue();
+    running.current = run;
+    return run;
+  }
+  async function runQueue(): Promise<"ok" | "failed"> {
     let capped = false;
     for (const key of rowsRef.current.map(r => r.key)) {
       const row = rowsRef.current.find(r => r.key === key);
