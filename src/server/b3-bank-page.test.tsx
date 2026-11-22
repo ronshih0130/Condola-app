@@ -120,7 +120,16 @@ test("OFF page is byte-identical after the v3 fork; existing read order and deci
   const fixForward = baseline("src/server/bank-matching.ts")
     .replace("    if (payment.status === \"submitted\") {\n", "    // B-010 CAP-M-35: with payment results ON, bank matching (confirming or\n    // linking an already-confirmed payment) is limited to management-collected\n    // payments; owner-collected ones use the explicit proxy confirmation flow.\n    if (resultEnabled) {\n      const collector = (await client.query<{collector:string}>(`SELECT collector FROM app.b010_payment_collector($1)`,[payment.id])).rows[0];\n      if (!collector || collector.collector !== \"management\") throw fail();\n    }\n    if (payment.status === \"submitted\") {\n")
     .replace("      await allocateAndLedger(client,payment,session.userId,invoices);\n      const source=resultEnabled", "      await allocateAndLedger(client,payment,session.userId,invoices);\n      if (resultEnabled) await client.query(`SELECT app.b010_record_confirmation($1,false,'bank_match')`,[payment.id]);\n      const source=resultEnabled");
-  assert.equal(source("src/server/bank-matching.ts"), fixForward);
+  // B-078 CEO ruling 2026-11-21 16:55 PST (a): cash is never a bank-match candidate. Exactly these five edits, each
+  // applied once: three candidate queries gain `method IS DISTINCT FROM 'cash'`, and the match path refuses cash.
+  const b078CashExclusion = (text: string) => ([
+    ["AND p.status IN ('submitted','confirmed') ORDER BY p.paid_on DESC,p.id`", "AND p.status IN ('submitted','confirmed') AND p.method IS DISTINCT FROM 'cash' ORDER BY p.paid_on DESC,p.id`"],
+    ["WHERE s.org_id=$1 AND s.status='suggested' AND p.bank_transaction_id IS NULL AND p.status IN ('submitted','confirmed')`", "WHERE s.org_id=$1 AND s.status='suggested' AND p.bank_transaction_id IS NULL AND p.status IN ('submitted','confirmed') AND p.method IS DISTINCT FROM 'cash'`"],
+    ["AND bank_transaction_id IS NULL AND status IN ('submitted','confirmed')`,[session.orgId,account.currency", "AND bank_transaction_id IS NULL AND status IN ('submitted','confirmed') AND method IS DISTINCT FROM 'cash'`,[session.orgId,account.currency"],
+    ["status:string;bank_transaction_id:string|null}>(`SELECT id::text,org_id::text,property_id::text,lease_id::text,currency,amount_minor::text,payer_contact_id::text,status::text,bank_transaction_id::text FROM payments WHERE org_id=$1 AND id=$2 FOR UPDATE`", "status:string;bank_transaction_id:string|null;method:string}>(`SELECT id::text,org_id::text,property_id::text,lease_id::text,currency,amount_minor::text,payer_contact_id::text,status::text,bank_transaction_id::text,method::text FROM payments WHERE org_id=$1 AND id=$2 FOR UPDATE`"],
+    ["    if (!payment || !initialPayment ||", "    // B-078 (CEO 2026-11-21): cash is never matched to a bank line, suggested or picked by hand.\n    if (!payment || payment.method === \"cash\" || !initialPayment ||"],
+  ] as const).reduce((out, [from, to]) => { assert.equal(out.split(from).length - 1, 1, from); return out.replace(from, to); }, text);
+  assert.equal(source("src/server/bank-matching.ts"), b078CashExclusion(fixForward));
   // The JSON route changes in exactly one way: it forwards a client requestId to decideBankMatch (B009 idempotency, Codex r1).
   assert.equal(source("src/app/api/bank/matching/route.ts"), baseline("src/app/api/bank/matching/route.ts").replace(
     'suggestionId:typeof body.suggestionId === "string" ? body.suggestionId : undefined});',
