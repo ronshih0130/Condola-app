@@ -58,7 +58,10 @@ BEGIN
     ELSE
      dest_kind:='payment'; dest_ref:=v_payment;
      IF p_persona='staff' THEN
-      SELECT to_char(date_trunc('month',i.period_start),'YYYY-MM') INTO dest_month FROM public.payment_allocations pa
+      -- The 收款 bill row of the payment's first allocation: that invoice's lease and month. No allocation → no bill
+      -- row to highlight (dest_lease NULL) and the payment's own month.
+      dest_lease:=NULL;
+      SELECT to_char(date_trunc('month',i.period_start),'YYYY-MM'),i.lease_id INTO dest_month,dest_lease FROM public.payment_allocations pa
        JOIN public.invoices i ON i.org_id=pa.org_id AND i.id=pa.invoice_id
        WHERE pa.org_id=p_org AND pa.payment_id=v_payment AND i.period_start IS NOT NULL ORDER BY i.period_start,i.lease_id,i.id LIMIT 1;
      END IF;

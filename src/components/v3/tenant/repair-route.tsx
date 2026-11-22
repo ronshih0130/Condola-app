@@ -63,9 +63,10 @@ async function TenantRepairBody({ session, leaseId: pageLease, company, params, 
   const t = makeT(session.locale);
   // B-064 (via=n only): the lease the notification is about, or N-DEEP when it is no longer held (r5 §5.2).
   const query = params as RepairParams & TenantLandingParams;
-  const landed = query.via === "n" ? await tenantLanding(session, query, pageLease) : null;
+  // The page resolved the notification's lease before its picker fallback; re-check it is still held.
+  const landed = query.via === "n" ? await tenantLanding(session, { ...query, lease: pageLease }, pageLease) : null;
   if (landed?.state === "denied") return <>{landed.page}</>;
-  const leaseId = landed ? landed.leaseId : pageLease;
+  const leaseId = pageLease;
   const notice = (own: boolean) => landed?.state === "ok" ? <TenantLandingNotice session={session} landing={landed} line={!own} /> : null;
   const view = await tenantRepairView(session, leaseId, params.id);
   if (view.state === "error") {

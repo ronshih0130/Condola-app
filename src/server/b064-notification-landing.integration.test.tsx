@@ -23,6 +23,7 @@ import { ORG_ID, USERS } from "./ids";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { resetAndSeed } from "./seed";
+import { displaySampleName } from "./sandbox-data";
 import type { Session } from "./types";
 import { claimVendorAccount, correctVendorJobAccount, inviteVendorAccount } from "./vendor-accounts";
 import { approveVendorSharing, dispatchVendor, __setVendorLinkKillSwitchForTests } from "./vendor-repair";
@@ -124,8 +125,8 @@ test("B-064 landings: real POST → Location → GET; own page, PLT-43-AC8 paren
         VALUES($1,$2,'B064','+886900111444','day',$3,clock_timestamp()+interval '1 hour',$4,now()) RETURNING id::text,created_at::text`, [ORG_ID, ticket, sha(randomUUID()), vendorContact])).rows[0] as { id: string; created_at: string };
     }
     const vendorContact = (await sql(`INSERT INTO contacts(org_id,is_vendor,display_name,phone_e164) VALUES($1,true,'B064 landing vendor','+886900111444') RETURNING id::text`, [ORG_ID])).rows[0].id as string;
-    async function open(who: "tenant" | "owner" | "staff", recipientId: string) {
-      as(who);
+    async function open(who: "tenant" | "owner" | "staff", recipientId: string, extra: Record<string, string> = {}) {
+      as(who); for (const [k, v] of Object.entries(extra)) jar.set(k, v);
       const response = await openSession(new Request(`${origin}/api/notification-center/open`, { method: "POST",
         headers: { origin, "content-type": "application/x-www-form-urlencoded" }, body: `recipientId=${recipientId}` }), undefined as never);
       assert.equal(response.status, 303, `${who} open`);
@@ -182,6 +183,54 @@ test("B-064 landings: real POST → Location → GET; own page, PLT-43-AC8 paren
         const page = await visit(PaymentsPage, staffLocation);
         assert.ok(page.includes(LINE));
         if (staffLocation.includes("&bill=")) assert.match(page, new RegExp(`<tr id="bill-${lease.lease_id}" class="noti-highlight" aria-current="true"`));
+      }
+    });
+
+    await t.test("Codex code r1: the tenant scope comes before the picker (picker B + via=n lease A shows A with readers OFF; two leases and no cookie shows A; no lease left → N-DEEP)", async () => {
+      const place = async (leaseId: string) => (await sql(`SELECT concat_ws(' ',p.name,u.label,r.label) AS place FROM leases l JOIN properties p ON p.id=l.property_id
+        JOIN units u ON u.id=l.unit_id LEFT JOIN rooms r ON r.id=l.target_room_id WHERE l.id=$1`, [leaseId])).rows[0].place as string;
+      const placeA = await place(lease.lease_id);
+      const leaseB = (await sql(`SELECT l.id::text id FROM leases l WHERE l.org_id=$1 AND l.id<>$2 AND l.status='active' ORDER BY l.id`, [ORG_ID, lease.lease_id])).rows
+        .map(r => r.id as string);
+      let other = ""; for (const id of leaseB) if (await place(id) !== placeA) { other = id; break; }
+      assert.ok(other, "seed must have a second active lease with another place");
+      const placeB = await place(other);
+      await sql(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')`, [ORG_ID, other, lease.tenant_id]);
+      try {
+        assert.equal((await sql(`SELECT count(*)::int n FROM lease_parties WHERE contact_id=$1`, [lease.tenant_id])).rows[0].n, 2);
+        const ids = await withClient(async c => {
+          await c.query("BEGIN");
+          const b = (await c.query(`INSERT INTO app.b010_source_events(org_id,lease_id,invoice_id,kind,occurrence_key,local_date) VALUES($1,$2,$3,'rent_due',$4,current_date) RETURNING id::text,created_at::text`,
+            [ORG_ID, lease.lease_id, lease.invoice_id, `b064-r1-${randomUUID()}`])).rows[0];
+          const e = (await c.query(`INSERT INTO app.b028_center_events(org_id,kind,b010_event_id,occurred_at) VALUES($1,'rent_due',$2,$3) RETURNING id::text`, [ORG_ID, b.id, b.created_at])).rows[0].id;
+          const r = (await c.query(`INSERT INTO app.b028_center_recipients(org_id,event_id,persona,principal_user_id,contact_id) VALUES($1,$2,'tenant',$3,$4) RETURNING id::text`, [ORG_ID, e, lease.tenant_user, lease.tenant_id])).rows[0].id;
+          await c.query("COMMIT"); return r as string;
+        });
+        const location = await open("tenant", ids, { condola_lease: other }); // the picker says B
+        assert.match(location, new RegExp(`&lease=${lease.lease_id}&`));
+        assert.ok(location.includes("switched=1"), "B was selected: the landing says it switched");
+        jar.set("condola_lease", other); // a stale picker cookie at the GET (readers OFF: the legacy body)
+        const paged = await visit(TenantPayPage, location);
+        assert.ok(paged.includes(displaySampleName(placeA)) && !paged.includes(displaySampleName(placeB)), "the notification's lease A, never the picker's B");
+        assert.ok(paged.includes(LINE));
+        jar.delete("condola_lease"); // two leases, no picker cookie: no redirect to the chooser
+        const noCookie = await visit(TenantPayPage, location);
+        assert.ok(noCookie.includes(displaySampleName(placeA)) && !noCookie.startsWith("redirect"), noCookie.slice(0, 80));
+        const repairNoCookie = await visit(TenantRepairPage, `/t/repair?${new URL(location, origin).searchParams.toString()}`);
+        assert.ok(!repairNoCookie.startsWith("redirect") && repairNoCookie !== "404", repairNoCookie.slice(0, 80));
+        // No lease left at all: N-DEEP on both pages, never 「i_empty」 or the chooser.
+        const saved = (await sql(`DELETE FROM lease_parties WHERE contact_id=$1 RETURNING org_id::text,lease_id::text,contact_id::text,role::text`, [lease.tenant_id])).rows;
+        try {
+          for (const [label, page] of [["pay", TenantPayPage], ["repair", TenantRepairPage]] as const) {
+            const out = await visit(page, label === "pay" ? location : `/t/repair?${new URL(location, origin).searchParams.toString()}`);
+            assert.ok(out.includes(DEEP) && out.includes("這一頁你目前看不到，需要的話請聯絡"), `${label}: ${out.slice(0, 80)}`);
+          }
+        } finally {
+          for (const row of saved) await sql(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,$4::lease_party_role)`, [row.org_id, row.lease_id, row.contact_id, row.role]);
+        }
+      } finally {
+        await sql(`DELETE FROM lease_parties WHERE lease_id=$1 AND contact_id=$2`, [other, lease.tenant_id]);
+        jar.delete("condola_lease");
       }
     });
 

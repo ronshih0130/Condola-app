@@ -171,6 +171,36 @@ test("B-064 gateways: list parity, open = mark + destination, per-party reads, v
       assert.equal((await centerSessionOpen(staff, staffRent.recipient_id))?.destination?.month, lease.month);
     });
 
+    await t.test("Codex code r1: a staff payment's bill row is its allocated invoice's lease and month; unallocated → no lease (no highlight)", async () => {
+      const property = (await c.query<{ id: string }>(`SELECT property_id::text id FROM leases WHERE id=$1`, [lease.lease_id])).rows[0].id;
+      const otherLease = (await c.query<{ id: string; invoice: string; month: string }>(`SELECT l.id::text id,i.id::text invoice,to_char(date_trunc('month',i.period_start),'YYYY-MM') AS month
+        FROM leases l JOIN invoices i ON i.lease_id=l.id AND i.period_start IS NOT NULL WHERE l.org_id=$1 AND l.id<>$2 ORDER BY l.id,i.id LIMIT 1`, [ORG_ID, lease.lease_id])).rows[0];
+      assert.ok(otherLease);
+      const payment = async (allocateTo: string | null) => {
+        const id = (await c.query<{ id: string }>(`INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status,source,submitted_by)
+          SELECT $1,$2,$3,l.currency,1000,DATE '2026-03-15','bank_transfer','submitted','tenant_portal',$4 FROM leases l WHERE l.id=$3 RETURNING id::text`,
+          [ORG_ID, property, lease.lease_id, lease.tenant_user])).rows[0].id;
+        if (allocateTo) await c.query(`INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor) VALUES($1,$2,$3,1000)`, [ORG_ID, id, allocateTo]);
+        await c.query("BEGIN");
+        const b = (await c.query<{ id: string; created_at: string }>(`INSERT INTO app.b010_source_events(org_id,lease_id,payment_id,kind,occurrence_key,actor_id) VALUES($1,$2,$3,'payment_confirmed',$4,$5) RETURNING id::text,created_at::text`,
+          [ORG_ID, lease.lease_id, id, `b064-pay-${randomUUID()}`, USERS.manager])).rows[0];
+        const e = (await c.query<{ id: string }>(`INSERT INTO app.b028_center_events(org_id,kind,b010_event_id,occurred_at) VALUES($1,'payment_confirmed',$2,$3) RETURNING id::text`, [ORG_ID, b.id, b.created_at])).rows[0].id;
+        const r = (await c.query<{ id: string }>(`INSERT INTO app.b028_center_recipients(org_id,event_id,persona,principal_user_id,member_id) VALUES($1,$2,'staff',$3,$4) RETURNING id::text`, [ORG_ID, e, USERS.manager, member])).rows[0].id;
+        await c.query("COMMIT");
+        return r;
+      };
+      // Allocated to another lease's invoice: that lease and that invoice's month, not the payment's own lease.
+      let crossLease = true;
+      const cross = await payment(otherLease.invoice).catch(async () => { await c.query("ROLLBACK").catch(() => undefined); crossLease = false; return payment(lease.invoice_id); });
+      const allocated = (await centerSessionOpen(staff, cross))?.destination;
+      if (crossLease) assert.deepEqual([allocated?.lease, allocated?.month], [otherLease.id, otherLease.month], "the allocated bill's lease and month");
+      else assert.deepEqual([allocated?.lease, allocated?.month], [lease.lease_id, lease.month], "the allocated bill's lease and month (the DB refuses cross-lease allocations)");
+      t.diagnostic(`cross-lease allocation fixture: ${crossLease ? "accepted" : "refused by the DB; same-lease allocation checked"}`);
+      // Unallocated: no bill row to highlight (lease NULL) and the payment's own month.
+      const loose = (await centerSessionOpen(staff, await payment(null)))?.destination;
+      assert.deepEqual([loose?.kind, loose?.lease, loose?.month], ["payment", null, "2026-03"]);
+    });
+
     await t.test("denials: a persona outside staff/tenant/owner, owner window ended, foreign org", async () => {
       await c.query("BEGIN"); await c.query(`SELECT set_config('request.jwt.claim.sub',$1,true)`, [owner.userId]); await c.query("SET LOCAL ROLE service_role");
       await assert.rejects(c.query(`SELECT * FROM app.b064_center_session($1,$1,'live',$2,'vendor_job',NULL,NULL,NULL)`, [ORG_ID, owner.sessionId]), (e: unknown) => code(e) === "42501");

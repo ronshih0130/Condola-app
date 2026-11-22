@@ -49,3 +49,18 @@ export async function newestRejectedPayment(session: Session, leaseId: string): 
   const history = await tenantPaymentHistory(session, leaseId, { view: "current", turn: true });
   return history.state === "ready" ? history.reports.find(report => report.status === "rejected")?.id ?? null : null;
 }
+
+/**
+ * Page entry for a tenant notification landing (Codex code r1): the notification's lease is resolved BEFORE the picker
+ * fallback, so a lost lease is N-DEEP (never 「i_empty」 or a redirect to the lease chooser) and a held lease is shown
+ * even with several leases and no picker cookie. `none`: not a notification landing; the page uses selectedLease.
+ */
+export async function tenantNotificationScope(session: Session, searchParams: Promise<TenantLandingParams>): Promise<
+  { state: "none" } | { state: "ok"; lease: LeaseRow } | { state: "denied"; page: React.ReactNode }> {
+  const params = await searchParams;
+  const requested = one(params, "lease");
+  if (one(params, "via") !== "n" || !requested || !isUuid(requested)) return { state: "none" };
+  const landed = await tenantLanding(session, params, requested.toLowerCase());
+  if (landed.state === "denied") return landed;
+  return landed.lease ? { state: "ok", lease: landed.lease } : { state: "none" };
+}

@@ -167,7 +167,7 @@ const PAY_BASE = "9e296fd97e2cd52a98ce94c9c10ff0cd56312562"; // origin/main afte
 const PAY_PAGE = "src/app/t/pay/page.tsx", LEASE_LIB = "src/lib/tenant-lease.ts";
 const show = (rev: string, path: string) => execFileSync("git", ["show", `${rev}:${path}`], { encoding: "utf8" });
 type PayCase = { leases: unknown[]; leaseId: string | null; history: unknown; money: unknown };
-const payV3Modules = ["@/components/v3/tenant/pay-route", "@/server/actions"];
+const payV3Modules = ["@/components/v3/tenant/pay-route", "@/server/actions", "@/components/v3/notifications/tenant-landing"]; // B-064: the notification landing (via=n) is v3-only
 
 async function runPayPage(pageSource: string, libSource: string, c: PayCase, params: Record<string, unknown>) {
   const log: unknown[][] = [];
@@ -276,7 +276,7 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
 // a file that is byte-identical to origin/main's, so its SQL text and parameters are origin/main's.
 const S3_BASE = "df2478e433b09a5c705acd0169111421e47ed32e"; // origin/main before B-090 slice 3 (re-land), after #254
 const S3_PAGES = { repair: "src/app/t/repair/page.tsx", lease: "src/app/t/lease/page.tsx" } as const;
-const s3V3Modules = ["@/components/v3/tenant/repair-route", "@/components/v3/tenant/lease-route", "@/server/b090-tenant-lease-repair"];
+const s3V3Modules = ["@/components/v3/tenant/repair-route", "@/components/v3/tenant/lease-route", "@/server/b090-tenant-lease-repair", "@/components/v3/notifications/tenant-landing"]; // B-064: the notification landing (via=n) is v3-only
 const T_OPEN = "00000000-0000-4000-8000-0000000000e1", T_ASSIGNED = "00000000-0000-4000-8000-0000000000e2", T_CANCELLED = "00000000-0000-4000-8000-0000000000e3";
 const T_OTHER = "00000000-0000-4000-8000-0000000000e9";
 type S3Case = { leases: unknown[]; leaseId: string | null; repairs?: { id: string; number: string; title: string; status: string; category: string }[];

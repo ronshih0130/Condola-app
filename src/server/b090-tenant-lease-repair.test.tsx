@@ -401,6 +401,8 @@ async function runPageOn(path: string, params: Record<string, string>, lease: un
     "@/server/session": { getSession: rec("session", session) },
     "@/server/brand-v3": { brandV3EnabledForOrg: rec("flag", true) },
     "@/lib/tenant-lease": { selectedLease: async (s: unknown) => { calls.push(s === session ? "lease(session)" : "lease(?)"); return { session, lease }; } },
+    // B-064: not a notification landing (no via=n) → the page uses selectedLease as before.
+    "@/components/v3/notifications/tenant-landing": { tenantNotificationScope: async () => ({ state: "none" }) },
     "@/i18n": { makeT: tFn, dictionary: () => ({}) },
     "next/link": link,
     "@/server/actions": { actionCancelRepair: "/cancel", actionTicket: "/ticket" },
