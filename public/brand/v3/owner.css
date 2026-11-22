@@ -72,6 +72,8 @@ html[data-brand="v2"][data-brand-v3] .decided-version h3 { margin:0; }
 html[data-brand="v2"][data-brand-v3] .decided-text { white-space:pre-wrap; }
 html[data-brand="v2"][data-brand-v3] .decided-noperm { text-align:center; padding:24px 0; }
 html[data-brand="v2"][data-brand-v3] .decided-noperm svg { width:176px; max-width:100%; }
+html[data-brand="v2"][data-brand-v3] .decided-off-line { margin:0 0 16px; line-height:1.55; }
+html[data-brand="v2"][data-brand-v3] .decided-off-home { display:flex; width:100%; justify-content:center; }
 /* B-094 RO-RULES (更多 › 授權規則, OWN-34): no solid primary; choices save; 「修改」 is a text link. */
 html[data-brand="v2"][data-brand-v3] .rules-choice { margin:0; padding:0 0 4px; min-width:0; }
 html[data-brand="v2"][data-brand-v3] .rules-option { display:flex; align-items:center; gap:12px; width:100%; min-height:44px; padding:10px 0; border:0; background:none; color:inherit; font:inherit; text-align:left; cursor:pointer; }
