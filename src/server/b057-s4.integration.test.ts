@@ -38,12 +38,14 @@ async function fixture(name: string) {
     VALUES($1,$2,$3,$3,'active','imported','2026-05-01','2027-04-30','TWD',1200000,2400000,5) RETURNING id::text`, [org, property, unit])).rows[0].id as string;
   const contact = (await db.query("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'Synthetic A',true) RETURNING id::text", [org])).rows[0].id as string;
   await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [org, lease, contact]);
-  const payment = async (source: string, status = "submitted") => (await db.query(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,reference,status,source,
+  const coTenant = (await db.query("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'Synthetic B',true) RETURNING id::text", [org])).rows[0].id as string;
+  await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')", [org, lease, coTenant]);
+  const payment = async (source: string, status = "submitted", payer = contact) => (await db.query(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,reference,status,source,
       confirmed_by,confirmed_at,rejected_reason) VALUES($1,$2,$3,$4,'TWD',1200000,'2026-11-12','bank_transfer','54321','Synthetic memo',$5::payment_status,$6::payment_source,
       CASE WHEN $5 IN ('confirmed','reversed') THEN $7::uuid END, CASE WHEN $5 IN ('confirmed','reversed') THEN now() END,
       CASE WHEN $5='rejected' THEN 'Synthetic reason' END) RETURNING id::text`,
-    [org, property, lease, contact, status, source, staff.admin.userId])).rows[0].id as string;
-  return { org, staff, payment };
+    [org, property, lease, payer, status, source, staff.admin.userId])).rows[0].id as string;
+  return { org, staff, payment, coTenant };
 }
 const counts = async (org: string) => (await db.query(`SELECT (SELECT count(*) FROM payments WHERE org_id=$1)::int AS p,
   (SELECT count(*) FROM payments WHERE org_id=$1 AND status='confirmed')::int AS c,
@@ -73,4 +75,14 @@ test("S4 reader: the tenant report as reported, for P-ADM / P-MGR / P-ACC; P-MNT
   const g = await fixture("B057 S4 other");
   assert.deepEqual(await brandPayConfirm(g.staff.admin, p), { state: "not_found" });
   assert.deepEqual(await brandPayConfirm(f.staff.admin, "not-a-uuid"), { state: "not_found" });
+});
+
+test("payment review 2: a co-tenant's report names the payer (payments.payer_contact_id), not the primary tenant", async () => {
+  const f = await fixture("B057 S4 payer");
+  const p = await f.payment("tenant_portal", "submitted", f.coTenant);
+  const r = await brandPayConfirm(f.staff.manager, p);
+  if (r.state !== "ready") assert.fail();
+  assert.equal(r.tenant, "Synthetic B");
+  const own = await brandPayConfirm(f.staff.manager, await f.payment("tenant_portal"));
+  assert.equal(own.state === "ready" && own.tenant, "Synthetic A");
 });

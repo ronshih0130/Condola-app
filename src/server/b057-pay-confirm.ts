@@ -23,7 +23,9 @@ type Deps = { transaction?: typeof tx };
 export type PaymentStatus = "submitted" | "confirmed" | "rejected" | "reversed";
 const STATUSES: readonly string[] = ["submitted", "confirmed", "rejected", "reversed"];
 
-/** $1 org, $2 payment. A tenant-portal report on a lease of this organisation, with its primary tenant. */
+/** $1 org, $2 payment. A tenant-portal report on a lease of this organisation, named by its payer: the same
+ * org-scoped payments.payer_contact_id join as the report list (b3-money-month.ts), so a co-tenant's report names the
+ * co-tenant, not the primary tenant (payment review 2). */
 export const PAY_CONFIRM_SQL = `SELECT p.id::text, p.status::text AS status, p.amount_minor::text AS "amountMinor", p.currency,
  p.paid_on::text AS "paidOn", p.payer_account_last5 AS last5, nullif(btrim(coalesce(p.reference, '')), '') AS note,
  pr.name || ' ' || u.label || coalesce(' ' || r.label, '') AS place, c.display_name AS tenant
@@ -32,8 +34,7 @@ export const PAY_CONFIRM_SQL = `SELECT p.id::text, p.status::text AS status, p.a
  JOIN properties pr ON pr.id = l.property_id AND pr.org_id = l.org_id
  JOIN units u ON u.id = l.unit_id AND u.org_id = l.org_id
  LEFT JOIN rooms r ON r.id = l.target_room_id AND r.org_id = l.org_id
- LEFT JOIN LATERAL (SELECT x.display_name FROM lease_parties lp JOIN contacts x ON x.id = lp.contact_id AND x.org_id = lp.org_id
-   WHERE lp.lease_id = l.id AND lp.org_id = l.org_id AND lp.role = 'primary' LIMIT 1) c ON true
+ LEFT JOIN contacts c ON c.id = p.payer_contact_id AND c.org_id = $1
  WHERE p.org_id = $1 AND p.id = $2 AND p.source = 'tenant_portal'`;
 
 /** P-ADM, P-MGR, P-ACC (pay.record, the same key actionConfirmPayment guards). P-MNT throws errors.forbidden
