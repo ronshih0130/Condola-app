@@ -317,6 +317,7 @@ test("VEN-14-AC7 / GS-03: /vendor-account/* sends no session to sign-in, stale t
       "../../../lib/vendor-workbench-paths": paths,
       "../../../server/vendor-workbench": { currentVendorWorkbench: async () => access, currentVendorWorkbenchView: async () => assert.fail("no read before admission") },
       "./account-sync": { VendorAccountSync: () => null }, "./workbench-shell": { VendorShellV3: ({ children }: React.PropsWithChildren) => <>{children}</> },
+      "../../../server/vendor-notification-access": { vendorBellAdmitted: async () => assert.fail("no read before admission") },
       "./workbench": { VendorNoPerm: () => <p>noperm</p>, VendorHome: () => null, VendorJobs: () => null, VendorPayments: () => null, VendorWorkbenchError: () => null, VendorWorkbenchLoading: () => null },
     });
     const route = loaded.vendorWorkbenchRoute as (locale: i18n.Locale) => Promise<{ scope?: unknown; page?: React.ReactElement }>;

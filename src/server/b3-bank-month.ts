@@ -92,6 +92,7 @@ FROM page b LEFT JOIN LATERAL (
  LEFT JOIN bank_match_suggestions s ON s.org_id = $1 AND s.bank_transaction_id = b.id
    AND s.payment_id = p.id AND s.status = 'suggested'
  WHERE p.org_id = $1 AND p.bank_transaction_id IS NULL AND p.status IN ('submitted','confirmed')
+   AND p.method IS DISTINCT FROM 'cash'
    AND p.currency = b.currency AND p.amount_minor = b.amount_minor
    AND (b.account_property IS NULL OR p.property_id = b.account_property)
    AND b.amount_minor > 0 AND b.amount_minor <= 9007199254740991 AND b.status IN ('unmatched','suggested')

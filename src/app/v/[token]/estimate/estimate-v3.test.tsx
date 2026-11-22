@@ -92,7 +92,6 @@ async function v3(scenario: V3Scenario) {
     "@/components/v3/vendor/token-shell": { VendorTokenShell: ({ caseView }: { caseView: React.ReactNode }) => <div data-testid="shell">{caseView}</div> },
     "@/components/v3/vendor/vendor-estimate": { EstimateReadError: () => <p data-testid="read-error" />, EstimateSkeleton: () => <p data-testid="skeleton" />,
       VendorEstimateView: () => <p data-testid="view" /> },
-    "@/components/notification-center-entry": { resolveVendorNotificationEntry: async () => null },
     "@/i18n": { makeT: () => (key: string) => key },
     "@/server/b105-vendor-case": { loadVendorCase: async () => { calls.push("case"); return scenario.loaded === undefined ? { state: "ready", value } : scenario.loaded; },
       vendorCaseStage: () => scenario.stage ?? "open" },

@@ -129,11 +129,11 @@
   },
   "src/app/v/[token]/done/page.tsx#VendorCaseDonePage": {
     "reason": "B-097 vendor bearer page RV-DONE: the same token gateways as /v/[token] (loadVendorJob, vendorTokenBrand, app.b105_vendor_case) plus the service-only app.b097_vendor_done_view read; 404 unless vendor_job_v3 admits this token on an accepted open case; no staff role or session",
-    "sha256": "bad03099c82b2de4f76f7c1070b15f4031726163467e038c9b00f4b3cf6a5f9f"
+    "sha256": "56c669a62e607787b0d4cdea34657e20e05337972d5d7dc95c2e5130161719ca"
   },
   "src/app/v/[token]/time/page.tsx#VendorCaseTimePage": {
     "reason": "B-098 vendor bearer page RV-TIME (phone part): the same token gateways as /v/[token] plus the service-only app.b098_vendor_tenant_phone reader; 404 unless the assigned vendor's accepted open case; no staff role or session",
-    "sha256": "9bf0bbc5fc876ae92ffe0ee2ebfc71c55de4896a9f3e121428f04b03e0648b96"
+    "sha256": "8e324e72699e567dba8fc9099db4ef290f345eac94b0e976b5da799f38109df9"
   },
   "src/app/api/vendor-jobs/case-decision/route.ts#POST": {
     "reason": "B-105 vendor bearer authority via the service-only app.b105_vendor_decide gateway (token-only admission, vendor_job_v3); no member session",
@@ -149,7 +149,7 @@
   },
   "src/app/v/[token]/photos/page.tsx#VendorCasePhotosPage": {
     "reason": "B-105 vendor bearer page: the same token gateways as /v/[token] (loadVendorJob, vendorTokenBrand) plus the service-only app.b105_vendor_case read; 404 unless vendor_job_v3 admits this token; no staff role or session",
-    "sha256": "1a5e0002149fc635ccd10106d5e55297ae600f3fdd10ba9f38667a858ce1df87"
+    "sha256": "367449cb49b148d56178b0e46776bd1a31bab0ff09ad9253cae47c1afa3b41e9"
   },
   "src/app/api/vendor-jobs/case-share/route.ts#POST": {
     "reason": "B-110 vendor bearer authority: the B-105 case token through the service-only app.b110_vendor_share gateway (closed case with a document, vendor_docs_v3 gate); no member session",
@@ -317,11 +317,11 @@
   },
   "src/app/v/documents/[token]/page.tsx#VendorDocumentsPage": {
     "reason": "B-025 vendor document-grant bearer page (vendorDocumentContext admits the grant token, no staff role or session). GS-32 adds one presentation read through the same grant admission (vendorDocsV3Brand) gated by vendor_docs_v3 + brand_v3; writes stay on the existing B-025 actions.",
-    "sha256": "49eecb77b4ec3c3d9061b56817e3c3aab36d6e14a4405c6b6633e26266981778"
+    "sha256": "0ddd9ba58846da8ffb49009a5adccf7957f769dfa8f1a7424d8b3ad39d916fa7"
   },
   "src/app/v/[token]/page.tsx#VendorJobPage": {
     "reason": "Vendor bearer gateway authenticates token, never staff native role; v3 notification links reuse legacy sharing visibility and centerVendorAdmission B101: adds only a strict B035/B026/brand_v3 gate and login CTA; no account list or session is granted by this token page. OFF markup remains pinned to 3e87c93. B-105: adds one vendor_job_v3 case read through the service-only app.b105_vendor_case bearer gateway and an early return to the RV case view; still token-only, no staff role or session. B-097: passes the 回報完工 stage flag (derived from the same case read) to the RV case view; no new authority. PLT-52-AC9/AC10: for an open case only, one more bearer read (loadVendorCaseRelay: token admission, brand_v3, capability, the M3 projection and the B-105 case on one service RR client) yields an allowlisted relay kind (plus that snapshot's 回報完工 readiness, which must match the page's) or null; no new authority, still token-only. B-066: passes the estimate lead, revision placement and own wait-version number derived from the same app.b105_vendor_case read (b066CaseProps, pure); no new read, authority or write; still token-only.",
-    "sha256": "cc9667a790ac65b1f7c9084725c5191c6dfa38f6a0f1363eb11571f059218b53"
+    "sha256": "e95f2769acb876b3a26e9036c12cb7e312b4a56372a580eb004fab56c1b944a2"
   },
   "src/server/notification-center.ts#centerVendorAdmission": {
     "reason": "Vendor bearer gateway authenticates token, never staff native role",
@@ -612,5 +612,21 @@
     "classification": "identity-establishment",
     "reason": "B101 V-LINK: same-origin CSRF plus browser-bound verified flow; durable per-row removal or frozen-list confirmation, rechecks gates/identity/persona; account session only after confirmation. No staff authority.",
     "sha256": "053dbbffdd723c99f7302997963ef6486496545e946d654cac8f2226a0f09093"
+  },
+  "src/app/vendor-account/account/page.tsx#VendorWorkbenchAccountPage": {
+    "reason": "B-064 OV-SH-NOTI on a B-063 workbench page: vendor account self-service by auth-cookie identity (vendorWorkbenchRoute admits first); the only added read is the vendor-account notification center admission (app.b064_center_vendor_account_enabled, the same account-session actor, B-026 gate, vendor_workbench and notification_center_v2) deciding whether the bell and 通知 tab show; no staff role or member session",
+    "sha256": "192291acb87b2dc6cad2bbfbcf6a179f9840d269f1a231bf10b1a3d0e9b9c392"
+  },
+  "src/app/vendor-account/account/issuer-type/page.tsx#VendorIssuerTypePage": {
+    "reason": "B-064 OV-SH-NOTI on a B-063 workbench page: vendor account self-service by auth-cookie identity (vendorWorkbenchRoute admits first); the only added read is the vendor-account notification center admission (app.b064_center_vendor_account_enabled, the same account-session actor, B-026 gate, vendor_workbench and notification_center_v2) deciding whether the bell and 通知 tab show; no staff role or member session",
+    "sha256": "a0dca7e4a791ba71825635425d4210765b90319555d7a031f09178078d35a6e9"
+  },
+  "src/app/vendor-account/account/stamp/page.tsx#VendorStampPage": {
+    "reason": "B-064 OV-SH-NOTI on a B-063 workbench page: vendor account self-service by auth-cookie identity (vendorWorkbenchRoute admits first); the only added read is the vendor-account notification center admission (app.b064_center_vendor_account_enabled, the same account-session actor, B-026 gate, vendor_workbench and notification_center_v2) deciding whether the bell and 通知 tab show; no staff role or member session",
+    "sha256": "ffa3f82adb1a44bbb43a4d31a5b1b01c71c7480436256362ab3c6cfbdc34f66f"
+  },
+  "src/app/vendor-account/notifications/open/route.ts#POST": {
+    "reason": "B-064 VEN-16-AC1 open route: vendor account self-service by auth-cookie identity; vendorNotificationAccess (B-026 actor, consent, organization, brand_v3, the vendor-account center gate) before the body; then app.b064_center_vendor_account (locks and re-checks the account, contact, link, ticket and job; deferred commit re-check); no staff role or member session",
+    "sha256": "47fdef7ff9ca38455db755cc332943acd78c001a0d8c18a893e88d473a0565c0"
   }
 }

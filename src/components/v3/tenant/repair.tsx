@@ -2,8 +2,10 @@ import React, { type ReactNode } from "react";
 import Link from "next/link";
 import { dictionary, type Locale } from "../../../i18n";
 import { brandV3TenantLeaseRepairCopy } from "../../../i18n/lanes/brand-v3-tenant-lease-repair";
+import { brandV3TenantVisitCopy, fill } from "../../../i18n/lanes/brand-v3-tenant-visit";
+import { SLOT_KINDS, type SlotKind } from "../../../server/b088-visit-rules";
 import { formatDate } from "../../../server/format";
-import type { RepairStage, TenantRepairProgress, TenantRepairRow } from "../../../server/b090-tenant-lease-repair";
+import type { RepairStage, RepairStep, TenantRepairProgress, TenantRepairRow, TenantRepairVisit } from "../../../server/b090-tenant-lease-repair";
 import type { CalendarMode } from "../../../server/types";
 import { Illustration } from "../illustrations";
 
@@ -45,21 +47,95 @@ export function TenantRepairListV3({ repairs, locale, notices, empty, newForm }:
   </section>;
 }
 
+type FormAction = (formData: FormData) => void | Promise<void>;
+/** B-088: the forms behind 「可以」, 「換個時間」 and 「取消授權進入」, and which sheet the URL opened. */
+/** `keep` (GS-02): the kept slots query (`&slots=…`) carried by every link that reopens a sheet. */
+export type VisitControls = { sheet: "change" | "withdraw" | null; keep?: string; requestId: string; respond: FormAction; withdraw: FormAction };
+
+/** The lead: the B-088 time sentence when one applies (TEN-56-AC3, AC9), else today's whose-turn sentence. */
+export function visitLead(visit: TenantRepairVisit | undefined, locale: Locale): string | null {
+  const v = brandV3TenantVisitCopy(locale);
+  if (!visit) return null;
+  if (visit.state === "waiting") return v.waiting;
+  if (!visit.when) return null;
+  if (visit.state === "question") return fill(v.question, visit.when);
+  if (visit.state === "agreed") return fill(v.agreed, visit.when);
+  if (visit.state === "informed") return fill(v.informed, visit.when);
+  return null;
+}
+
+function stepLabel(step: RepairStep, visit: TenantRepairVisit | undefined, locale: Locale): string {
+  const copy = brandV3TenantLeaseRepairCopy(locale).repair;
+  return step.id === "scheduled" && step.current && visit?.state === "question" ? brandV3TenantVisitCopy(locale).scheduledAsk : copy.steps[step.id];
+}
+
+/** Slot pills 平日白天／平日晚上／週末: all three, the given ones pre-selected (TEN-56-AC9). */
+function SlotPills({ locale, checked }: { locale: Locale; checked: readonly SlotKind[] }) {
+  const v = brandV3TenantVisitCopy(locale);
+  return <div className="t-rp-pills" data-testid="tenant-visit-pills">
+    {SLOT_KINDS.map(kind => <label key={kind} className="t-rp-pill">
+      <input type="checkbox" name="slots" value={kind} defaultChecked={checked.includes(kind)} /> {v.slots[kind]}
+    </label>)}
+  </div>;
+}
+
 /**
- * RT-REPAIR progress (`/t/repair?id=`): the lead, steps 已回報 → 已派工 → 處理中 → 已完成 (date on 已完成), 「你送出的內容」
- * and 「有問題傳訊息」 (text). No cost, vendor or internal line (TEN-56-AC4). Once it has ended, 「新增報修」 is the way
- * forward (TEN-56-AC5). Today's cancel control and comment/photo thread are rendered by the route and passed in.
+ * RT-REPAIR progress (`/t/repair?id=`): the lead, steps 已回報 → 已派工 → 約好時間 → 處理中 → 已完成 (date on 已完成),
+ * 「你送出的內容」 and 「有問題傳訊息」 (text). No cost, vendor or internal line (TEN-56-AC4). Once it has ended, 「新增報修」
+ * is the way forward (TEN-56-AC5). Today's cancel control and comment/photo thread are rendered by the route and passed in.
+ * B-088: the time question 「可以」 (the page's one solid button) / 「換個時間」, the agreed / informed / waiting leads, the
+ * visit-choice line, 「取消授權進入」, and the two AC9 sheets (opened by `?change=1` / `?withdraw=1`).
  */
-export function TenantRepairProgressV3({ repair, locale, calendar, company, notices, category, cancel, thread }: {
+export function TenantRepairProgressV3({ repair, locale, calendar, company, notices, category, cancel, thread, controls }: {
   repair: TenantRepairProgress; locale: Locale; calendar: CalendarMode; company: string; notices: ReactNode;
-  category: { label: string; value: string }; cancel: ReactNode; thread: ReactNode;
+  category: { label: string; value: string }; cancel: ReactNode; thread: ReactNode; controls?: VisitControls;
 }) {
   const copy = brandV3TenantLeaseRepairCopy(locale).repair;
+  const v = brandV3TenantVisitCopy(locale);
   const dict = dictionary(locale);
   const ended = repair.stage === "done" || repair.stage === "cancelled";
+  const visit = repair.visit;
+  const back = `/t/repair?id=${encodeURIComponent(repair.id)}`;
+  const answerable = controls && visit?.appointmentId && (visit.state === "question" || visit.state === "agreed");
+  const authorised = controls && visit?.choice === "authorised_entry" && !ended;
+  const hidden = (response: string) => <>
+    <input type="hidden" name="ticketId" value={repair.id} />
+    <input type="hidden" name="appointmentId" value={visit?.appointmentId ?? ""} />
+    <input type="hidden" name="requestId" value={controls?.requestId ?? ""} />
+    <input type="hidden" name="response" value={response} />
+  </>;
   return <section className="v3-tenant-repair" data-testid="tenant-repair-v3" data-view="progress" data-stage={repair.stage}>
-    <h1 className="t-rp-lead" data-testid="tenant-repair-lead">{repairLead(repair.stage, locale, company)}</h1>
+    <h1 className="t-rp-lead" data-testid="tenant-repair-lead">{visitLead(visit, locale) ?? repairLead(repair.stage, locale, company)}</h1>
     {notices}
+    {answerable || authorised ? <div className="t-rp-card" data-testid="tenant-visit-time">
+      {answerable && visit.state === "question" ? <>
+        <div className="t-rp-actions">
+          <form action={controls.respond}>{hidden("accepted")}<button className="btn pri" type="submit" data-testid="tenant-visit-yes">{v.yes}</button></form>
+          <Link className="t-rp-outline" href={`${back}&change=1${controls.keep ?? ""}`} data-testid="tenant-visit-change">{v.change}</Link>
+        </div>
+        {visit.currentSlots.length ? <p className="t-rp-muted">{fill(v.changeHint, { slots: visit.currentSlots.map(k => v.slots[k]).join(v.slotJoin) })}</p> : null}
+      </> : null}
+      {answerable && visit.state === "agreed" ? <Link className="t-rp-outline" href={`${back}&change=1${controls.keep ?? ""}`} data-testid="tenant-visit-change">{v.change}</Link> : null}
+      {authorised ? <Link className="t-rp-text" href={`${back}&withdraw=1${controls.keep ?? ""}`} data-testid="tenant-visit-withdraw">{v.withdraw}</Link> : null}
+    </div> : null}
+    {answerable && controls.sheet === "change" ? <div className="t-rp-card t-rp-sheet" role="dialog" aria-labelledby="tenant-visit-change-title" data-testid="tenant-visit-change-sheet">
+      <h2 id="tenant-visit-change-title">{v.change}</h2>
+      <p>{v.changeSheetLine}</p>
+      <form action={controls.respond}>{hidden("change_requested")}
+        <SlotPills locale={locale} checked={visit.currentSlots} />
+        <div className="t-rp-actions"><button className="btn pri" type="submit">{v.send}</button><Link className="t-rp-text" href={`${back}${controls.keep ?? ""}`}>{v.notNow}</Link></div>
+      </form>
+    </div> : null}
+    {authorised && controls.sheet === "withdraw" ? <div className="t-rp-card t-rp-sheet" role="dialog" aria-labelledby="tenant-visit-withdraw-title" data-testid="tenant-visit-withdraw-sheet">
+      <h2 id="tenant-visit-withdraw-title">{v.withdrawTitle}</h2>
+      <p>{v.withdrawLine}</p>
+      <form action={controls.withdraw}>
+        <input type="hidden" name="ticketId" value={repair.id} />
+        <input type="hidden" name="requestId" value={controls.requestId} />
+        <SlotPills locale={locale} checked={visit.currentSlots} />
+        <div className="t-rp-actions"><button className="btn pri" type="submit">{v.withdrawConfirm}</button><Link className="t-rp-text" href={`${back}${controls.keep ?? ""}`}>{v.notNow}</Link></div>
+      </form>
+    </div> : null}
     <div className="t-rp-card" data-testid="repair-detail">
       <div className="t-rp-row">
         <h2>{repair.title}</h2>
@@ -69,7 +145,7 @@ export function TenantRepairProgressV3({ repair, locale, calendar, company, noti
       {repair.steps.length ? <ol className="t-rp-steps" role="list" data-testid="tenant-repair-steps">
         {repair.steps.map(step => <li key={step.id} className={step.state} aria-current={step.current ? "step" : undefined}>
           <i aria-hidden="true" />
-          {step.date ? copy.stepAt.replace("{step}", copy.steps[step.id]).replace("{date}", formatDate(step.date, locale, calendar, dict)) : copy.steps[step.id]}
+          {step.date ? copy.stepAt.replace("{step}", copy.steps[step.id]).replace("{date}", formatDate(step.date, locale, calendar, dict)) : stepLabel(step, visit, locale)}
         </li>)}
       </ol> : null}
     </div>
@@ -77,6 +153,7 @@ export function TenantRepairProgressV3({ repair, locale, calendar, company, noti
       <h2>{copy.sent}</h2>
       {repair.description ? <p>{repair.description}</p> : null}
       <p className="t-rp-kv"><span>{category.label}</span><b>{category.value}</b></p>
+      {visit?.choice ? <p className="t-rp-kv" data-testid="tenant-visit-choice"><span>{v.visitLabel}</span><b>{visit.choice === "home" ? v.sentHome : v.entry}</b></p> : null}
       <div className="t-rp-actions">
         <Link className="t-rp-text" href="/t/messages" data-testid="tenant-repair-message">{copy.message}</Link>
         {ended ? <Link className="t-rp-text" href="/t/repair#new-repair" data-testid="tenant-repair-new">{copy.newRepair}</Link> : null}

@@ -4,7 +4,6 @@ import { notFound } from "next/navigation";
 import { VendorLineMatchEntry } from "@/components/v3/vendor/line-match-entry";
 import { VendorTokenShell } from "@/components/v3/vendor/token-shell";
 import { EstimateReadError, EstimateSkeleton, VendorEstimateView } from "@/components/v3/vendor/vendor-estimate";
-import { resolveVendorNotificationEntry } from "@/components/notification-center-entry";
 import { makeT } from "@/i18n";
 import type { Locale } from "@/i18n";
 import { loadVendorCase, vendorCaseStage } from "@/server/b105-vendor-case";
@@ -42,9 +41,8 @@ export async function renderEstimateV3(token: string, compose: boolean) {
       <EstimateBody token={token} locale={prefs.locale} heading={heading} compose={compose} />
     </Suspense>;
   }
-  const notification = await resolveVendorNotificationEntry(token);
   const loginEntry = await vendorLineEntryEnabled(token, true) ? <VendorLineMatchEntry token={token} /> : null;
-  return <VendorTokenShell locale={prefs.locale} context={brand} notificationHref={notification?.href ?? null} loginEntry={loginEntry}
+  return <VendorTokenShell locale={prefs.locale} context={brand} loginEntry={loginEntry}
     title={job.title} address={job.address} window={job.window} status="" reported={false} canReport={false}
     caseView={body}>{null}</VendorTokenShell>;
 }

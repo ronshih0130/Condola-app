@@ -14,17 +14,19 @@ import { ShellV3, type ShellEntry } from "../shell/shared-shell";
 
 /**
  * OV-SH-PHONE / OV-SH-DESK / OV-SH-MORE / OV-SH-ME / OV-SH-NONAME / OV-SH-ORG for a signed-in vendor (B-063).
- * Phone tabs: workbench, jobs, the V-RECV tab, more; desktop areas: the same three plus 我的帳號. OV-SH-NOTI: a signed-in vendor has
- * no notification page today (the existing one is token-only), so the bell and the 通知 tab are not shown.
+ * Phone tabs: workbench, jobs, the V-RECV tab, more; desktop areas: the same three plus 我的帳號. OV-SH-NOTI (B-064): the bell
+ * and the 通知 tab show only when the signed-in vendor's notification center admits this account (`notifications`);
+ * otherwise exactly the tabs above, never an empty list in place of a missing reader.
  * OV-SH-MORE (`ven-more`): 我的帳號 opens the existing B-026 account page; 登入與歸戶 stays hidden until a page
  * for it is live. The context line is plain text (OV-SH-ORG): no company switch for vendors.
  */
-export function vendorShellNavigation(locale: Locale) {
+export function vendorShellNavigation(locale: Locale, notifications = false) {
   const token = vendorTokenCopy(locale), own = ownStatusCopy(locale), copy = vendorWorkbenchCopy(locale);
   const areas: ShellEntry[] = [
     { id: "home", href: VENDOR_WORKBENCH.home, label: token.workbench, icon: "tool" },
     { id: "jobs", href: VENDOR_WORKBENCH.jobs, label: copy.jobsTab, icon: "doc" },
     { id: "payments", href: VENDOR_WORKBENCH.payments, label: own.vendorTab, icon: "coin" },
+    ...(notifications ? [{ id: "notifications", href: VENDOR_WORKBENCH.notifications, label: token.notifications, icon: "bell" as const }] : []),
   ];
   const more: ShellEntry[] = [{ id: "account", href: VENDOR_WORKBENCH.account, label: makeT(locale)("i_account"), icon: "user" }];
   return { areas, more };
@@ -33,7 +35,7 @@ export function vendorShellNavigation(locale: Locale) {
 export function vendorShellCurrent(path: string) {
   const clean = path.split(/[?#]/)[0].replace(/\/$/, "") || "/";
   if (clean === VENDOR_WORKBENCH.home) return "home";
-  for (const id of ["jobs", "payments", "account"] as const) {
+  for (const id of ["jobs", "payments", "account", "notifications"] as const) {
     const href = VENDOR_WORKBENCH[id];
     if (clean === href || clean.startsWith(`${href}/`)) return id;
   }
@@ -48,6 +50,7 @@ export function vendorShellTitle(current: ReturnType<typeof vendorShellCurrent>,
   if (current === "jobs") return vendorWorkbenchCopy(locale).jobsTab;
   if (current === "payments") return ownStatusCopy(locale).vendorListTitle;
   if (current === "account") return makeT(locale)("i_account");
+  if (current === "notifications") return vendorTokenCopy(locale).notifications;
   return vendorTokenCopy(locale).workbench;
 }
 
@@ -57,11 +60,11 @@ export function vendorShellArea(current: ReturnType<typeof vendorShellCurrent>, 
   return vendorShellTitle(current, locale);
 }
 
-export function VendorShellV3({ children, locale, name, company }: { children: ReactNode; locale: Locale; name: string; company: string }) {
+export function VendorShellV3({ children, locale, name, company, notifications = false }: { children: ReactNode; locale: Locale; name: string; company: string; notifications?: boolean }) {
   const path = usePathname() || VENDOR_WORKBENCH.home;
   const token = vendorTokenCopy(locale);
   const navCopy = brandV3NavigationCopy(locale);
-  const { areas, more } = vendorShellNavigation(locale);
+  const { areas, more } = vendorShellNavigation(locale, notifications);
   const current = vendorShellCurrent(path);
   const tabs: ShellEntry[] = [...areas, { id: "more", href: "", label: navCopy.more, icon: "more" }];
   const t = makeT(locale);
@@ -75,6 +78,7 @@ export function VendorShellV3({ children, locale, name, company }: { children: R
       // LPQ-23: 我的帳號 draws the frame's sand heading too; the hosted B-026 page steps its title down to h2 (inShell).
       lead={vendorShellTitle(current, locale)}
       menuContext={brandV3ShellCopy(locale).menuContext.replace("{role}", brandV3Copy(locale).v).replace("{company}", company)}
+      notification={notifications ? areas.find(area => area.id === "notifications") : undefined}
       account={<Link role="menuitem" className="shell-account" data-testid="avatar-account" href={VENDOR_WORKBENCH.account}>{t("i_account")}</Link>}>
       {children}
     </ShellV3>
