@@ -114,11 +114,17 @@ test("B-044 SMS flag readers require strict true and signup requires both of its
 function compileSignupRoute(lookup: (keys: string[]) => unknown) {
   const effects: string[] = [];
   const inputs: unknown[] = [];
+  const { smsRateIp } = compile(read("src/server/sms/guards.ts"), {
+    "node:crypto": requireHere("node:crypto"),
+    "node:net": requireHere("node:net"),
+  });
   const post = compile(read("src/app/api/signup-verification/route.ts"), {
     "@/server/consent-gate": { requireCurrentConsent: async () => null },
     "@/server/session": { readSession: async () => ({ orgId: ORG, userId: UNIT }) },
     "@/server/errors": { logServerError: () => effects.push("log") },
     "@/server/read-capped-json": { readCappedJson },
+    "@/server/sms/guards": { smsRateIp },
+    "@/server/unit-qr-ingress": { unitQrIngress: () => ({ cloudflare: true }) },
     "@/server/sms/flags": {
       ...compileSmsFlags(lookup),
       tenantInviteFlagOn: async () => { effects.push("tenant_invite"); return true; },
@@ -172,7 +178,8 @@ test("B-044 admitted signup requests force the server purpose and never consult 
   const { request } = streamed([encode(JSON.stringify({
     purpose: "tenant_invite", to, deviceId: "device-1", requestId: "signup-1",
   }))], undefined, "/api/signup-verification");
-  request.headers.set("x-forwarded-for", "192.0.2.1");
+  request.headers.set("cf-connecting-ip", "192.0.2.1");
+  request.headers.set("x-forwarded-for", "198.51.100.9");
   const response = await post(request);
   assert.equal(response.status, 202);
   assert.deepEqual(await response.json(), { ok: true, status: "captured", mode: "capture" });
