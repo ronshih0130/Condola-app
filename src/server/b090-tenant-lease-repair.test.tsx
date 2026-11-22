@@ -359,6 +359,8 @@ function leaseRouteMocks(state: LeaseState) {
     "../../first-period-summary": { FirstPeriodSummary: () => <i data-stub="first-period" /> },
     "../../pdf-download-button": { PdfDownloadButton: (p: { href: string; testId: string }) => <i data-stub="pdf" data-href={p.href} data-testid={p.testId} /> },
     "./lease": leaseComponents,
+    // B-114 (TEN-58-AC1/AC10): the 我的租約 「點交」 entry has its own tests (b114-tenant-handover.test.tsx); here it renders nothing.
+    "./handover-entry": { TenantHandoverLeaseEntry: () => null },
   };
 }
 const renderLeaseRoute = async (state: LeaseState = {}) => {

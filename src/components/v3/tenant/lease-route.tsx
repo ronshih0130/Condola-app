@@ -8,6 +8,7 @@ import { displaySampleName } from "../../../server/sandbox-data";
 import type { Session } from "../../../server/types";
 import { FirstPeriodSummary } from "../../first-period-summary";
 import { PdfDownloadButton } from "../../pdf-download-button";
+import { TenantHandoverLeaseEntry } from "./handover-entry";
 import { TenantLeaseError, TenantLeaseLoading, TenantLeaseV3 } from "./lease";
 
 type Props = { session: Session; leaseId: string };
@@ -49,6 +50,7 @@ async function TenantLeaseBody({ session, leaseId }: Props) {
           </ul>
         </section> : null}
       </div>
+      <TenantHandoverLeaseEntry session={session} leaseId={leaseId} />
       <p className="fn">{t("i_firm_uses", { firm: money.lease.firm, brand: t("i_brand") })}</p>
     </>} />;
 }
