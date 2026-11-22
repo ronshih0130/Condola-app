@@ -1,0 +1,96 @@
+import { appCookieOptions } from "./public-origin";
+import { moneyHref } from "./money-page";
+import { contextParams } from "../lib/notification-context";
+import type { CenterOpened } from "./notification-center";
+import type { Session } from "./types";
+
+/**
+ * B-064 (r5 design note §5.2): where an opened row goes. Every redirect, own page or parent, carries the same
+ * context (`via=n`, `nk`, `nt`, `nz`) plus the scope (tenant `lease`, owner `property`, staff `bill`+`month`) and
+ * the item. The open route reads nothing beyond the gateway (and, for staff money, one keyset positioning query);
+ * the landing page re-validates scope and item on its own GET (PLT-43-AC2, AC8).
+ */
+export type Landing = { location: string; leaseCookie?: string; noticeCookie?: boolean };
+export type LandingDeps = { billCursor: (month: string, leaseId: string) => Promise<{ found: boolean; cursor?: string }> };
+
+const list = (portal: "t" | "o" | "m", query: string) => `/${portal}/notifications?${query}`;
+function withContext(path: string, opened: CenterOpened, extra: Record<string, string | null | undefined>) {
+  const params = contextParams(opened.item.kind, opened.item.occurred_at, opened.item.org_timezone);
+  for (const [key, value] of Object.entries(extra)) if (value) params.set(key, value);
+  return `${path}${path.includes("?") ? "&" : "?"}${params.toString()}`;
+}
+
+export async function sessionLanding(session: Session, opened: CenterOpened | null, deps: LandingDeps): Promise<Landing> {
+  const portal = session.kind === "tenant" ? "t" : session.kind === "owner" ? "o" : "m";
+  const dest = opened?.destination;
+  if (!opened || !dest) return { location: list(portal, "denied=1"), noticeCookie: portal === "m" };
+  if (session.kind === "tenant") {
+    if (!dest.lease) return { location: list("t", "denied=1") };
+    // TEN-50-AC6: another lease than the selected one → switch it (the picker's cookie) and say so on the landing.
+    const lease = { leaseCookie: dest.lease };
+    const switched = session.leaseId && session.leaseId !== dest.lease ? "1" : null;
+    if (dest.kind === "repair") return { ...lease, location: withContext("/t/repair", opened, { id: dest.ref, lease: dest.lease, switched }) };
+    if (dest.kind === "payment") return { ...lease, location: withContext("/t/pay", opened, { lease: dest.lease, payment: dest.ref, month: dest.month, switched }) };
+    return { ...lease, location: withContext("/t/pay", opened, { lease: dest.lease, invoice: dest.ref, month: dest.month, switched }) };
+  }
+  if (session.kind === "owner") {
+    if (dest.kind !== "repair" || !dest.property) return { location: list("o", "denied=1") };
+    return { location: withContext("/o", opened, { property: dest.property, ticket: dest.ref, unit: dest.unit, room: dest.room }) };
+  }
+  // Staff: the notice cookie lets a route-permission loss on the landing render the 3.0 B1-NOPERM (CEO 11/21).
+  if (dest.kind === "repair") return { location: withContext(`/m/tickets/${encodeURIComponent(dest.ref)}`, opened, {}), noticeCookie: true };
+  if (!dest.month || !/^\d{4}-\d{2}$/.test(dest.month)) return { location: list("m", "denied=1"), noticeCookie: true };
+  const position = dest.lease ? await deps.billCursor(dest.month, dest.lease).catch(() => ({ found: false })) : { found: false };
+  const base = moneyHref(dest.month, "all", position.found ? (position as { cursor?: string }).cursor : undefined);
+  return { location: withContext(base, opened, { bill: position.found ? dest.lease : null }), noticeCookie: true };
+}
+
+export function vendorLanding(opened: CenterOpened | null): Landing {
+  const dest = opened?.destination;
+  if (!opened || !dest || dest.kind !== "repair") return { location: "/vendor-account/notifications?denied=1" };
+  return { location: withContext(`/vendor-account/jobs/${encodeURIComponent(dest.ref)}`, opened, {}) };
+}
+
+/** Max-Age of the staff notice cookie: long enough for the redirect chain, never a standing state. */
+export const NOTICE_COOKIE = "condola_notice";
+export function landingResponse(landing: Landing, headers: Record<string, string>) {
+  const out = new Headers({ ...headers, Location: landing.location });
+  const cookie = (name: string, value: string, maxAge: number | null, path = "/") => {
+    const o = appCookieOptions({ httpOnly: true, path });
+    out.append("Set-Cookie", [`${name}=${encodeURIComponent(value)}`, `Path=${o.path}`, "SameSite=Lax", o.httpOnly ? "HttpOnly" : "",
+      o.secure ? "Secure" : "", o.domain ? `Domain=${o.domain}` : "", maxAge === null ? "" : `Max-Age=${maxAge}`].filter(Boolean).join("; "));
+  };
+  // The picker's own cookie (actionPickLease sets it with httpOnly false and no Max-Age; keep that shape).
+  if (landing.leaseCookie) {
+    const o = appCookieOptions({ httpOnly: false });
+    out.append("Set-Cookie", [`condola_lease=${encodeURIComponent(landing.leaseCookie)}`, `Path=${o.path}`, "SameSite=Lax",
+      o.secure ? "Secure" : "", o.domain ? `Domain=${o.domain}` : ""].filter(Boolean).join("; "));
+  }
+  if (landing.noticeCookie) cookie(NOTICE_COOKIE, "1", 120, "/m");
+  return new Response(null, { status: 303, headers: out });
+}
+
+/** `recipientId=<uuid>` only, form-encoded, ≤ 1 KiB, read only after the gate admitted the request. */
+export async function readOpenForm(request: Request): Promise<string | null> {
+  const type = (request.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+  if (type !== "application/x-www-form-urlencoded") return null;
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (!Number.isFinite(declared) || declared > 1024) return null;
+  const reader = request.body?.getReader();
+  if (!reader) return null;
+  let bytes = 0, text = ""; const decoder = new TextDecoder("utf-8", { fatal: true });
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > 1024) { void reader.cancel().catch(() => {}); return null; }
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+  } catch { return null; } finally { reader.releaseLock(); }
+  const form = new URLSearchParams(text);
+  const keys = [...form.keys()];
+  const id = form.get("recipientId");
+  return keys.length === 1 && keys[0] === "recipientId" && id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) ? id.toLowerCase() : null;
+}

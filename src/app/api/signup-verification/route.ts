@@ -1,8 +1,10 @@
 import { withFlagGate } from "@/server/flag-gate";
 import { readCappedJson } from "@/server/read-capped-json";
 import { signupRouteFlagsOn } from "@/server/sms/flags";
+import { smsRateIp } from "@/server/sms/guards";
 import { auditLogSmsAudit, createAuditLogSmsLedger, requestSmsOtp } from "@/server/sms/request-otp";
 import { selectTransport } from "@/server/sms/transport";
+import { unitQrIngress } from "@/server/unit-qr-ingress";
 
 export const dynamic = "force-dynamic";
 
@@ -28,8 +30,7 @@ export const POST = withFlagGate({
   const user = "user" in session ? session.user : null;
   const actorUserId = "userId" in session && typeof session.userId === "string" ? session.userId
     : user && typeof user === "object" && "id" in user && typeof user.id === "string" ? user.id : null;
-  // Use the address appended by the ingress, not an earlier client-supplied entry.
-  const ip = request.headers.get("x-forwarded-for")?.split(",").pop()?.trim() || null;
+  const ip = smsRateIp(request.headers, unitQrIngress());
   const env = process.env;
   const selected = selectTransport(env);
   const result = await requestSmsOtp({

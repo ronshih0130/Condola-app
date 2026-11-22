@@ -25,7 +25,7 @@ export function statusText(row: OwnerUnitRow, locale: Locale): string | null {
   return null;
 }
 
-export function OwnerUnitsView({ result, locale }: { result: OwnerUnits; locale: Locale }) {
+export function OwnerUnitsView({ result, locale, anchorProperty }: { result: OwnerUnits; locale: Locale; anchorProperty?: string }) {
   const c = brandV3OwnerUnitsCopy(locale);
   // OWN-33-AC4: nothing authorised (or not admitted) shows no section; OFF never reaches here.
   if (result.state === "off" || result.state === "forbidden" || (result.state === "ready" && result.rows.length === 0)) return null;
@@ -37,7 +37,7 @@ export function OwnerUnitsView({ result, locale }: { result: OwnerUnits; locale:
   }
   return <section className="v3-owner-units owner-units card" data-testid="owner-units">
     <h2>{c.title}</h2>
-    <ul className="owner-units-lines">{result.rows.map(row => {
+    <ul className="owner-units-lines">{result.rows.map((row, index) => {
       const status = statusText(row, locale);
       const body = <>
         <span className="owner-units-place">{displaySampleName(`${row.property} ${row.space}`)}</span>
@@ -46,7 +46,10 @@ export function OwnerUnitsView({ result, locale }: { result: OwnerUnits; locale:
         {status && <span className="owner-units-status">{status}</span>}
       </>;
       // RO-UNIT: a leased line opens its read-only panel (whole row, ≥44px); a vacant line stays plain.
-      return <li key={`${row.unitId}:${row.roomId ?? ""}`} className={`owner-units-line owner-units-${row.status}${row.status === "vacant" ? "" : " owner-units-linked"}`}>
+      // B-064 PLT-43-AC8: a notification's property parent anchors at that property's first line.
+      const anchor = anchorProperty && row.propertyId === anchorProperty && result.rows.findIndex(r => r.propertyId === anchorProperty) === index
+        ? `owner-property-${anchorProperty}` : undefined;
+      return <li key={`${row.unitId}:${row.roomId ?? ""}`} id={anchor} className={`owner-units-line owner-units-${row.status}${row.status === "vacant" ? "" : " owner-units-linked"}`}>
         {row.status === "vacant" ? body : <Link className="owner-units-link" href={ownerUnitHref(row)}>{body}</Link>}
       </li>;
     })}</ul>

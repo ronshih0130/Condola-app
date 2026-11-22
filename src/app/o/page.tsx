@@ -1,5 +1,6 @@
 import { OwnerHomeV3 } from "@/components/v3/owner/home";
 import { OwnerUnitsView } from "@/components/v3/owner/units";
+import { ownerLanding } from "@/components/v3/notifications/owner-landing";
 import { ownerUnits } from "@/server/b092-owner-units";
 import { ownerHomeEstimates } from "@/server/owner-home-v3";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
@@ -16,7 +17,7 @@ import { getSession } from "@/server/session";
 
 export const dynamic = "force-dynamic";
 
-export default async function OwnerHomePage({ searchParams }: { searchParams: Promise<{ estimate?: string | string[] }> }) {
+export default async function OwnerHomePage({ searchParams }: { searchParams: Promise<{ estimate?: string | string[]; [key: string]: string | string[] | undefined }> }) {
   await requireCurrentConsent(undefined, "page");
   const session = await guardEffectiveSession(await getSession(), null);
   const v2 = await brandV2EnabledForOrg(session.orgId);
@@ -58,8 +59,13 @@ export default async function OwnerHomePage({ searchParams }: { searchParams: Pr
   );
   if (!v3) return legacy;
   const state = await ownerHomeEstimates(session);
-  const estimate = (await searchParams)?.estimate;
+  const params = (await searchParams) ?? {};
+  // B-064 notification landing (via=n only): N-DEEP, O-EST, the unit page, or 首頁 with the PLT-43-AC8 line.
+  const landing = await ownerLanding(session, params, state.status === "ready" ? state.rows.map(row => row.ticketId) : null, privacy.name);
+  if (landing.kind === "denied") return landing.page;
+  const estimate = landing.kind === "estimate" ? landing.ticket : landing.kind === "parent" ? undefined : params.estimate;
   return <>
+    {landing.kind === "parent" ? landing.notice : null}
     {/* PLT-52-AC6…AC8: the O-EST relay reuses the TK-RELAY rail styles (ON-only asset, like /m/tickets/[id]). */}
     {/* eslint-disable-next-line @next/next/no-css-tags -- ON-only stylesheet, scoped to html[data-brand-v3] */}
     <link rel="stylesheet" href="/brand/v3/ticket-relay.css" />
@@ -67,6 +73,7 @@ export default async function OwnerHomePage({ searchParams }: { searchParams: Pr
       firm={privacy.name} />
     {/* B-092 RO-UNITS (OWN-33, OQ-095): 「我的物件」 replaces the interim tenant card under v3 (首頁 until 總覽 exists).
         Unauthorised spaces are absent and no phone is shown (phones belong to the RO-UNIT panel). */}
-    {state.status === "ready" ? <OwnerUnitsView result={await ownerUnits(session)} locale={session.locale} /> : null}
+    {state.status === "ready" ? <OwnerUnitsView result={await ownerUnits(session)} locale={session.locale}
+      anchorProperty={landing.kind === "parent" ? landing.property : undefined} /> : null}
   </>;
 }
