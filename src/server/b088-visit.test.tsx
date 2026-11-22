@@ -1,0 +1,296 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { TenantRepairProgressV3, visitLead, type VisitControls } from "../components/v3/tenant/repair";
+import { TenantHomeV3 } from "../components/v3/tenant/home";
+import { NewRepairForm } from "../components/v3/tenant/repair-route";
+import { brandV3TenantVisitCopy } from "../i18n/lanes/brand-v3-tenant-visit";
+import { canonicalSlots, parseTenantVisits, sheetSlots, timeLeadApplies, visitFormInput, visitWhen, type TenantVisit } from "./b088-visit-rules";
+import { repairStage, repairSteps, repairVisit, tenantRepairView, type TenantRepairProgress } from "./b090-tenant-lease-repair";
+import { tenantHomeView } from "./b090-tenant-home";
+import type { Session } from "./types";
+
+// B-088 TEN-VISIT (TEN-56-AC1…AC4, TEN-56-AC9): pure rules, the RT-REPAIR / RT-HOME markup, the flag-OFF server actions
+// and the createTicket no-visit identity with the pinned train baseline. DB behaviour is in b088-visit.integration.test.ts.
+
+const BASE = "25ec96496d97eec305cda20e40d5ca3dedee9aed"; // migration train #286 head this item branched from
+const T1 = "11111111-1111-4111-8111-111111111111", A1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const START = "2026-11-21T06:00:00.000Z"; // 11/21（六）14:00 in Asia/Taipei
+const zh = brandV3TenantVisitCopy("zh-TW");
+
+// ---------- rules ----------
+
+test("TEN-56-AC1: slots are the three kinds in canonical order; 在家 needs one, 授權進入 may have none; anything else is refused", () => {
+  assert.deepEqual(canonicalSlots(["weekend", "weekday_day", "weekend"]), ["weekday_day", "weekend"]);
+  assert.equal(canonicalSlots(["midnight"]), null);
+  assert.equal(canonicalSlots([1]), null);
+  assert.deepEqual(visitFormInput("home", ["weekend"]), { choice: "home", slots: ["weekend"] });
+  assert.equal(visitFormInput("home", []), "required");
+  assert.equal(visitFormInput(null, ["weekend"]), "required");
+  assert.equal(visitFormInput("", []), "required");
+  assert.deepEqual(visitFormInput("authorised_entry", []), { choice: "authorised_entry", slots: [] });
+  assert.equal(visitFormInput("phone", ["weekend"]), "invalid", "no phone option (Ron chose two)");
+  assert.equal(visitFormInput("home", ["weekend", "x"]), "invalid");
+  assert.equal(sheetSlots([]), "required");
+  assert.deepEqual(sheetSlots(["weekend", "weekday_evening"]), ["weekday_evening", "weekend"]);
+  assert.equal(sheetSlots(["x"]), "invalid");
+});
+
+test("B-088: {date} is M/D（週） and {time} HH:mm in the property's timezone", () => {
+  assert.deepEqual(visitWhen(START, "Asia/Taipei", "zh-TW"), { date: "11/21（六）", time: "14:00" });
+  assert.deepEqual(visitWhen(START, "America/Los_Angeles", "zh-TW"), { date: "11/20（五）", time: "22:00" });
+  assert.deepEqual(visitWhen(START, "Asia/Taipei", "en"), { date: "Sat 11/21", time: "14:00" });
+  assert.throws(() => visitWhen("not a time", "Asia/Taipei", "zh-TW"));
+  for (const status of ["open", "triaged", "assigned"]) assert.equal(timeLeadApplies(status), true, status);
+  for (const status of ["in_progress", "on_hold", "resolved", "closed", "cancelled"]) assert.equal(timeLeadApplies(status), false, status);
+});
+
+const raw = (over: Record<string, unknown> = {}) => ({ ticket_id: T1, choice: "home", slots: ["weekend"], chosen_at: "2026-11-15T00:40:00.123456+00:00",
+  current_slots: ["weekend"], state: "question", appointment_id: A1, start: START, end: "2026-11-21T07:00:00Z", timezone: "Asia/Taipei", ...over });
+test("B-088 reader parse is strict: unknown keys, states, slots or a proposal id where none belongs are a read error", () => {
+  assert.deepEqual(parseTenantVisits(null), []);
+  const [v] = parseTenantVisits([raw()]);
+  assert.deepEqual([v.ticketId, v.choice, v.state, v.appointmentId, v.currentSlots], [T1, "home", "question", A1, ["weekend"]]);
+  assert.deepEqual(parseTenantVisits([raw({ choice: null, slots: null, chosen_at: null, current_slots: [] })])[0].choice, null);
+  assert.equal(parseTenantVisits([raw({ state: "waiting", appointment_id: null, start: null, end: null })])[0].state, "waiting");
+  for (const bad of [raw({ vendor: "x" }), raw({ state: "fixed" }), raw({ slots: ["midnight"] }), raw({ state: "waiting" }),
+    raw({ state: "informed", appointment_id: A1 }), raw({ start: null }), raw({ ticket_id: "1" }), raw({ choice: "phone" }), raw({ timezone: "" })]) {
+    assert.throws(() => parseTenantVisits([bad]), /Invalid visit read/, JSON.stringify(bad));
+  }
+  assert.throws(() => parseTenantVisits({}), /Invalid visit read/);
+});
+
+test("TEN-56-AC4 / AC9 (r2 #1): steps — 約好時間 current and unfinished while asked or waiting, current and done once agreed or informed", () => {
+  const shape = (status: string, state: Parameters<typeof repairSteps>[2]) =>
+    repairSteps(repairStage(status)!, null, state).map(s => `${s.id}:${s.state}${s.current ? "*" : ""}`);
+  assert.deepEqual(shape("assigned", "question"), ["reported:done", "dispatched:done", "scheduled:now*", "working:todo", "done:todo"]);
+  assert.deepEqual(shape("assigned", "waiting"), ["reported:done", "dispatched:done", "scheduled:now*", "working:todo", "done:todo"], "waiting stays on 約好時間, not done");
+  assert.deepEqual(shape("open", "waiting"), ["reported:done", "dispatched:done", "scheduled:now*", "working:todo", "done:todo"]);
+  assert.deepEqual(shape("assigned", "agreed"), ["reported:done", "dispatched:done", "scheduled:done*", "working:todo", "done:todo"]);
+  assert.deepEqual(shape("assigned", "informed"), ["reported:done", "dispatched:done", "scheduled:done*", "working:todo", "done:todo"]);
+  assert.deepEqual(shape("assigned", "none"), ["reported:done", "dispatched:now*", "scheduled:todo", "working:todo", "done:todo"]);
+  assert.deepEqual(shape("in_progress", "agreed"), ["reported:done", "dispatched:done", "scheduled:done", "working:now*", "done:todo"]);
+  // the view drops time states once work has started
+  const visit: TenantVisit = { ticketId: T1, choice: "home", slots: ["weekend"], chosenAt: null, currentSlots: ["weekend"], state: "question",
+    appointmentId: A1, start: START, end: null, timezone: "Asia/Taipei" };
+  assert.deepEqual(repairVisit(visit, "assigned", "zh-TW"), { choice: "home", currentSlots: ["weekend"], state: "question", appointmentId: A1,
+    when: { date: "11/21（六）", time: "14:00" } });
+  assert.deepEqual(repairVisit(visit, "in_progress", "zh-TW").state, "none");
+  assert.equal(repairVisit({ ...visit, state: "informed", appointmentId: null }, "assigned", "zh-TW").appointmentId, null);
+  assert.deepEqual(repairVisit(undefined, "assigned", "zh-TW"), { choice: null, currentSlots: [], state: "none", appointmentId: null, when: null });
+});
+
+// ---------- RT-REPAIR markup ----------
+
+const controls = (sheet: VisitControls["sheet"] = null): VisitControls => ({ sheet, requestId: "rq", respond: "/respond" as never, withdraw: "/withdraw" as never });
+const when = { date: "11/21（六）", time: "14:00" };
+function progress(status: string, visit: TenantRepairProgress["visit"]): TenantRepairProgress {
+  const stage = repairStage(status)!;
+  return { id: T1, number: "1", title: "浴室天花板滴水", description: "越來越嚴重。", category: "plumbing", status, stage,
+    steps: repairSteps(stage, null, visit?.state ?? "none"), visit };
+}
+const html = (p: TenantRepairProgress, c: VisitControls | undefined = controls()) => renderToStaticMarkup(<TenantRepairProgressV3 repair={p} locale="zh-TW"
+  calendar="gregorian" company="安居物業" notices={null} category={{ label: "問題類型", value: "水電" }} cancel={null} thread={null} controls={c} />);
+const steps = (out: string) => [...out.matchAll(/<li class="(done|now|todo)"( aria-current="step")?><i aria-hidden="true"><\/i>([^<]+)<\/li>/g)].map(m => `${m[3]}:${m[1]}${m[2] ? "*" : ""}`);
+/** Slot pills in order: [label, value, checked], attribute order independent. */
+const pillsOf = (out: string) => [...out.matchAll(/<input type="checkbox" name="slots"([^>]*)\/> ([^<]+)</g)]
+  .map(m => [m[2], /value="(\w+)"/.exec(m[1])![1], / checked=""/.test(m[1])] as const);
+const solid = (out: string) => [...out.matchAll(/class="btn pri"[^>]*>([^<]+)</g)].map(m => m[1]);
+const home = (state: "question" | "agreed" | "waiting" | "informed" | "none", over: Partial<NonNullable<TenantRepairProgress["visit"]>> = {}) =>
+  ({ choice: "home" as const, currentSlots: ["weekday_day", "weekend"] as ("weekday_day" | "weekend")[], state,
+    appointmentId: state === "question" || state === "agreed" ? A1 : null, when: state === "waiting" || state === "none" ? null : when, ...over });
+
+test("TEN-56-AC3: the time question — lead, 「可以」 as the one solid button, 「換個時間」 outline, the frame helper, 約時間・等你確認", () => {
+  const out = html(progress("assigned", home("question")));
+  assert.match(out, /<h1 class="t-rp-lead" data-testid="tenant-repair-lead">師傅想 11\/21（六） 14:00 到，可以嗎？<\/h1>/);
+  assert.deepEqual(solid(out), ["可以"]);
+  assert.match(out, /<form action="\/respond"><input type="hidden" name="ticketId" value="11111111-1111-4111-8111-111111111111"\/><input type="hidden" name="appointmentId" value="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"\/><input type="hidden" name="requestId" value="rq"\/><input type="hidden" name="response" value="accepted"\/><button class="btn pri" type="submit" data-testid="tenant-visit-yes">可以<\/button><\/form>/);
+  assert.match(out, /<a class="t-rp-outline" data-testid="tenant-visit-change" href="\/t\/repair\?id=11111111-1111-4111-8111-111111111111&amp;change=1">換個時間<\/a>/);
+  assert.match(out, /<p class="t-rp-muted">「換個時間」會從你勾的時段（平日白天、週末）再挑一個。<\/p>/);
+  assert.deepEqual(steps(out), ["已回報:done", "已派工:done", "約時間・等你確認:now*", "處理中:todo", "已完成:todo"]);
+  assert.match(out, /<span>師傅來的時候<\/span><b>我會在家，請先約時間<\/b>/);
+  assert.doesNotMatch(out, /取消授權進入|tenant-visit-change-sheet/);
+  const noSlots = html(progress("assigned", home("question", { choice: null, currentSlots: [] })));
+  assert.doesNotMatch(noSlots, /會從你勾的時段/, "the helper only when the tenant has current slots");
+  assert.doesNotMatch(noSlots, /tenant-visit-choice/, "no visit row: no visit line");
+});
+
+test("TEN-56-AC9 「換個時間」 sheet: all three pills with the current ones selected, 「送出」 solid and 「先不要」; none selected only with no current slots", () => {
+  const out = html(progress("assigned", home("question")), controls("change"));
+  assert.match(out, /data-testid="tenant-visit-change-sheet"><h2 id="tenant-visit-change-title">換個時間<\/h2><p>從你方便的時段挑，師傅會再提一個時間。<\/p><form action="\/respond">/);
+  assert.match(out, /<input type="hidden" name="response" value="change_requested"\/>/);
+  assert.deepEqual(pillsOf(out).map(([label, , on]) => `${label}:${on ? "on" : "off"}`), ["平日白天:on", "平日晚上:off", "週末:on"]);
+  assert.deepEqual(solid(out), ["可以", "送出"]);
+  assert.match(out, /<button class="btn pri" type="submit">送出<\/button><a class="t-rp-text" href="\/t\/repair\?id=11111111-1111-4111-8111-111111111111">先不要<\/a>/);
+  const fresh = html(progress("assigned", home("question", { choice: null, currentSlots: [] })), controls("change"));
+  assert.deepEqual(pillsOf(fresh).map(([, , on]) => on), [false, false, false], "no visit row, no earlier 換個時間: none selected");
+  // the subsequent proposal after a 換個時間 to {weekend} on a pre-B-088 repair: 週末 pre-selected (current slots)
+  const after = html(progress("assigned", home("question", { choice: null, currentSlots: ["weekend"] })), controls("change"));
+  assert.deepEqual(pillsOf(after).map(([, value, on]) => `${value}:${on}`), ["weekday_day:false", "weekday_evening:false", "weekend:true"]);
+  // 授權進入 never offers the sheet
+  assert.doesNotMatch(html(progress("assigned", { ...home("informed"), choice: "authorised_entry" }), controls("change")), /tenant-visit-change-sheet/);
+});
+
+test("TEN-56-AC9 agreed and waiting leads (Q27, Q28): agreed keeps 「換個時間」; waiting has no action and stays on 約好時間 unfinished", () => {
+  const agreed = html(progress("assigned", home("agreed")));
+  assert.match(agreed, /tenant-repair-lead">師傅 11\/21（六） 14:00 會到。<\/h1>/);
+  assert.match(agreed, /data-testid="tenant-visit-change" href="[^"]+&amp;change=1">換個時間<\/a>/);
+  assert.deepEqual(solid(agreed), [], "no solid button once agreed");
+  assert.deepEqual(steps(agreed), ["已回報:done", "已派工:done", "約好時間:done*", "處理中:todo", "已完成:todo"]);
+  const waiting = html(progress("assigned", home("waiting")));
+  assert.match(waiting, /tenant-repair-lead">已請師傅換個時間，等他提新的時間。<\/h1>/);
+  assert.doesNotMatch(waiting, /tenant-visit-time|btn pri/);
+  assert.deepEqual(steps(waiting), ["已回報:done", "已派工:done", "約好時間:now*", "處理中:todo", "已完成:todo"], "current = 約好時間, not done; 已派工 not current");
+});
+
+test("TEN-56-AC2 / AC3 授權進入: informed only, 「取消授權進入」 text opens the AC9 sheet with all three pills; never on 在家 or ended repairs", () => {
+  const entry = { ...home("informed"), choice: "authorised_entry" as const, currentSlots: [] };
+  const out = html(progress("assigned", entry));
+  assert.match(out, /tenant-repair-lead">師傅 11\/21（六） 14:00 會進屋<\/h1>/);
+  assert.match(out, /<a class="t-rp-text" data-testid="tenant-visit-withdraw" href="\/t\/repair\?id=[^"]+&amp;withdraw=1">取消授權進入<\/a>/);
+  assert.deepEqual(solid(out), []);
+  assert.match(out, /<span>師傅來的時候<\/span><b>我不在也可以進來（授權進入）<\/b>/);
+  assert.doesNotMatch(out, /可以嗎|tenant-visit-yes/);
+  const sheet = html(progress("assigned", entry), controls("withdraw"));
+  assert.match(sheet, /data-testid="tenant-visit-withdraw-sheet"><h2 id="tenant-visit-withdraw-title">取消授權進入？<\/h2><p>取消後，師傅要先跟你約時間。請勾你方便的時段。<\/p><form action="\/withdraw">/);
+  assert.deepEqual(pillsOf(sheet).map(([label, , on]) => `${label}:${on}`), ["平日白天:false", "平日晚上:false", "週末:false"], "all three kinds; 授權進入 saved with no slots");
+  assert.match(sheet, /<button class="btn pri" type="submit">確定取消授權<\/button><a class="t-rp-text" href="[^"]+">先不要<\/a>/);
+  // 授權進入 with no proposal: still withdrawable; ended: not
+  assert.match(html(progress("open", { ...entry, state: "none", when: null })), /tenant-visit-withdraw/);
+  assert.doesNotMatch(html(progress("closed", { ...entry, state: "none", when: null })), /取消授權進入/);
+  for (const state of ["question", "agreed", "waiting", "none"] as const) assert.doesNotMatch(html(progress("assigned", home(state))), /取消授權進入/, state);
+});
+
+test("TEN-56-AC4: no visit data renders today's page; the tenant page never shows costs, the vendor or internal lines", () => {
+  const out = html(progress("assigned", undefined), undefined);
+  assert.match(out, /tenant-repair-lead">安居物業已經派師傅。<\/h1>/);
+  assert.doesNotMatch(out, /tenant-visit|btn pri|師傅來的時候/);
+  assert.equal(visitLead(undefined, "zh-TW"), null);
+  for (const state of ["question", "agreed", "waiting", "informed"] as const) assert.doesNotMatch(html(progress("assigned", home(state))), /NT\$|收款|入帳|陳師傅|內部/);
+});
+
+// ---------- tenant_visit item flag (PR-008) on the view and the form ----------
+
+test("PR-008: the repair view reads visits only with tenant_visit ON; OFF is the B-090 view (four steps, no visit, no read)", async () => {
+  const session = { userId: "u", orgId: "o", locale: "zh-TW", kind: "tenant" } as unknown as Session;
+  const row = { id: T1, number: "1", title: "浴室天花板滴水", status: "assigned", category: "plumbing" };
+  const detail = { ticket: { ...row, description: "x", completed_on: null }, comments: [], photos: [] };
+  const visit: TenantVisit = { ticketId: T1, choice: "home", slots: ["weekend"], chosenAt: null, currentSlots: ["weekend"], state: "question",
+    appointmentId: A1, start: START, end: null, timezone: "Asia/Taipei" };
+  let reads = 0;
+  const deps = (on: boolean) => ({ repairs: (async () => [row]) as never, detail: (async () => detail) as never, recovery: (async () => null) as never,
+    visitFlag: (async () => on) as never, visits: (async () => { reads++; return [visit]; }) as never });
+  const off = await tenantRepairView(session, "lease", T1, deps(false));
+  assert.ok(off.state === "progress" && !("visit" in off.repair));
+  assert.deepEqual(off.state === "progress" && off.repair.steps.map(s => s.id), ["reported", "dispatched", "working", "done"]);
+  assert.equal(reads, 0, "no visit read with the item flag OFF");
+  assert.deepEqual(await tenantRepairView(session, "lease", undefined, deps(false)), { state: "list", repairs: [{ id: T1, number: "1", title: "浴室天花板滴水", category: "plumbing", stage: "dispatched" }] });
+  const on = await tenantRepairView(session, "lease", T1, deps(true));
+  assert.ok(on.state === "progress" && on.repair.visit?.state === "question");
+  assert.deepEqual(on.state === "progress" && on.repair.steps.map(s => `${s.id}:${s.state}`), ["reported:done", "dispatched:done", "scheduled:now", "working:todo", "done:todo"]);
+  assert.equal((await tenantRepairView(session, "lease", undefined, deps(true))).state === "list" && (await tenantRepairView(session, "lease", undefined, deps(true)) as { visitsOn?: true }).visitsOn, true);
+});
+
+test("TEN-56-AC1 RT-REPAIR-NEW: the visit section (radios, note, three slot checkboxes, request id) only with tenant_visit ON", () => {
+  const t = ((key: string) => key) as never;
+  const on = renderToStaticMarkup(<NewRepairForm t={t} leaseId="lease-a" action={"/ticket-v3" as never} locale="zh-TW" visit />);
+  assert.match(on, /^<form action="\/ticket-v3"><input type="hidden" name="leaseId" value="lease-a"\/>/);
+  assert.match(on, /<fieldset class="fg t-rp-visit" data-testid="repair-visit"><legend class="f">師傅來的時候<\/legend><input type="hidden" name="requestId" value="[0-9a-f-]{36}"\/>/);
+  assert.match(on, /<input type="radio" required="" name="visit" value="home"\/> 我會在家，請先跟我約時間<\/label><label class="t-rp-option"><input type="radio" required="" name="visit" value="authorised_entry"\/> 我不在也可以進來（授權進入）<\/label><p class="t-rp-muted">只限這一件報修，隨時可以取消。<\/p>/);
+  assert.match(on, /<legend class="f">方便的時段（可以多選）<\/legend>/);
+  assert.deepEqual(pillsOf(on).map(([label, value, checked]) => `${label}:${value}:${checked}`), ["平日白天:weekday_day:false", "平日晚上:weekday_evening:false", "週末:weekend:false"]);
+  assert.deepEqual(solid(on), [], "the submit keeps today's btn pri block class");
+  assert.match(on, /<\/fieldset><button class="btn pri block" type="submit" data-testid="submit-repair">i_submit_repair<\/button><\/form>$/);
+  const off = renderToStaticMarkup(<NewRepairForm t={t} leaseId="lease-a" action={"/ticket" as never} locale="zh-TW" visit={false} />);
+  assert.doesNotMatch(off, /師傅來的時候|name="visit"|name="slots"|requestId/);
+  assert.match(off, /^<form action="\/ticket">/);
+});
+
+// ---------- RT-HOME ----------
+
+test("RT-HOME (TEN-56-AC3): a time question is the card line with 「去確認」 (text, no solid button); agreed / informed lines; others unchanged", async () => {
+  const repairs = [
+    { id: T1, title: "浴室天花板滴水", status: "assigned", created_at: "2026-11-15T00:00:00Z" },
+    { id: "22222222-2222-4222-8222-222222222222", title: "冷氣", status: "assigned", created_at: "2026-11-14T00:00:00Z" },
+    { id: "33333333-3333-4333-8333-333333333333", title: "門鎖", status: "assigned", created_at: "2026-11-13T00:00:00Z" },
+  ];
+  const visits: TenantVisit[] = [
+    { ticketId: repairs[0].id, choice: "home", slots: ["weekend"], chosenAt: null, currentSlots: ["weekend"], state: "question", appointmentId: A1, start: START, end: null, timezone: "Asia/Taipei" },
+    { ticketId: repairs[1].id, choice: "home", slots: ["weekend"], chosenAt: null, currentSlots: ["weekend"], state: "agreed", appointmentId: A1, start: START, end: null, timezone: "Asia/Taipei" },
+    { ticketId: repairs[2].id, choice: "home", slots: ["weekend"], chosenAt: null, currentSlots: ["weekend"], state: "waiting", appointmentId: null, start: null, end: null, timezone: "Asia/Taipei" },
+  ];
+  const session = { userId: "u", orgId: "o", locale: "zh-TW", kind: "tenant" } as unknown as Session;
+  const ready = { state: "ready" as const, bill: { state: "paid" as const, overdue: false, balanceMinor: 0, paidMinor: 100, currency: "TWD" },
+    facts: { pendingMinor: 0, nextDue: null, overdue: null, paidMonth: "2026-11" } };
+  let asked: string[] = [];
+  const view = await tenantHomeView(session, "lease", { read: (async () => ready) as never, repairs: (async () => repairs) as never,
+    visitFlag: (async () => true) as never, visits: (async (_s: Session, _l: string, ids: string[]) => { asked = ids; return visits; }) as never });
+  assert.deepEqual(asked, repairs.map(r => r.id), "one read for the open repairs on the cards");
+  assert.equal(view.state, "ready");
+  if (view.state !== "ready") return;
+  const out = renderToStaticMarkup(<TenantHomeV3 view={view} locale="zh-TW" name="陳怡君" company="安居物業" />);
+  const cards = [...out.matchAll(/<h2>([^<]+)<\/h2><span class="t-home-badge">([^<]+)<\/span><\/div>(?:<p data-testid="tenant-home-repair-time">([^<]+)<\/p>)?<a class="t-home-text" href="([^"]+)">([^<]+)<\/a>/g)]
+    .map(m => [m[1], m[2], m[3] ?? "", m[5]]);
+  assert.deepEqual(cards, [
+    ["報修・浴室天花板滴水", "已派工", "師傅想 11/21（六） 14:00 到，可以嗎？", "去確認"],
+    ["報修・冷氣", "約好時間", "師傅約 11/21（六） 14:00 到。", "看進度"],
+    ["報修・門鎖", "已派工", "", "看進度"],
+  ]);
+  assert.doesNotMatch(out, /btn pri/, "首頁 has no solid button");
+  // a failed visit read is the error state (never a card without its question)
+  const failed = await tenantHomeView(session, "lease", { read: (async () => ready) as never, repairs: (async () => repairs) as never,
+    visitFlag: (async () => true) as never, visits: (async () => { throw new Error("db"); }) as never }).catch(() => ({ state: "threw" }));
+  // tenant_visit OFF (PR-008): no visit read at all, today's cards
+  let read = false;
+  const off = await tenantHomeView(session, "lease", { read: (async () => ready) as never, repairs: (async () => repairs) as never,
+    visitFlag: (async () => false) as never, visits: (async () => { read = true; return visits; }) as never });
+  assert.equal(read, false);
+  assert.ok(off.state === "ready" && off.repairs.every(r => !("time" in r)));
+  const quiet = console.error; console.error = () => undefined;
+  try { assert.deepEqual(failed, { state: "error" }); } finally { console.error = quiet; }
+});
+
+// ---------- copy ----------
+
+test("P52: every zh-TW string is verbatim from the approved frames / stories / TEN-56-AC9 (hub 6d2e469)", () => {
+  assert.deepEqual(zh, {
+    visitLabel: "師傅來的時候", home: "我會在家，請先跟我約時間", entry: "我不在也可以進來（授權進入）", entryNote: "只限這一件報修，隨時可以取消。",
+    slotsLabel: "方便的時段（可以多選）", slots: { weekday_day: "平日白天", weekday_evening: "平日晚上", weekend: "週末" }, sentHome: "我會在家，請先約時間",
+    question: "師傅想 {date} {time} 到，可以嗎？", yes: "可以", change: "換個時間", changeHint: "「換個時間」會從你勾的時段（{slots}）再挑一個。", slotJoin: "、",
+    changeSheetLine: "從你方便的時段挑，師傅會再提一個時間。", send: "送出", notNow: "先不要", agreed: "師傅 {date} {time} 會到。",
+    waiting: "已請師傅換個時間，等他提新的時間。", informed: "師傅 {date} {time} 會進屋", withdraw: "取消授權進入", withdrawTitle: "取消授權進入？",
+    withdrawLine: "取消後，師傅要先跟你約時間。請勾你方便的時段。", withdrawConfirm: "確定取消授權", scheduled: "約好時間", scheduledAsk: "約時間・等你確認",
+    confirm: "去確認", homeAgreed: "師傅約 {date} {time} 到。", saveFailed: "沒有存成功，請再試一次。", retry: "再試一次",
+  });
+  assert.deepEqual(Object.keys(brandV3TenantVisitCopy("en")), Object.keys(zh));
+});
+
+// ---------- createTicket without a visit choice is the baseline, byte for byte ----------
+
+test("B-088 parity (r1 NIT): createTicket without a visit runs the pinned baseline's statements and parameters (tenant and staff branches)", () => {
+  const body = (source: string) => {
+    const start = source.indexOf("export async function createTicket(");
+    const end = source.indexOf("\nexport async function updateTicket(", start);
+    assert.ok(start >= 0 && end > start);
+    return source.slice(start, end);
+  };
+  const head = body(readFileSync("src/server/domain.ts", "utf8"));
+  const base = body(execFileSync("git", ["show", `${BASE}:src/server/domain.ts`], { encoding: "utf8" }));
+  const added = [
+    "  visit?: VisitInput & { requestId: string },\n",
+    "  // B-088 (TEN-56-AC1): only the tenant 3.0 form passes a visit choice; without one, every statement below is unchanged.\n",
+    "  if (visit && session.kind !== \"tenant\") throw new FlowError(\"errors.forbidden\");\n",
+    "      if (visit) await recordInitialVisitOn(client, session, ticket.id, visit);\n",
+  ];
+  let stripped = head;
+  for (const line of added) {
+    assert.equal(stripped.split(line).length, 2, `exactly one ${JSON.stringify(line)}`);
+    stripped = stripped.replace(line, "");
+  }
+  assert.equal(stripped, base, "every other character of createTicket (all SQL text and parameters) equals the baseline");
+  assert.ok(head.indexOf("if (visit) await recordInitialVisitOn") > head.indexOf("app.note_ticket_opened") && head.indexOf("if (visit) await recordInitialVisitOn") < head.indexOf("tryoutOrgId: lease.org_id"),
+    "the visit write sits only in the tenant branch, after the opening comment");
+});

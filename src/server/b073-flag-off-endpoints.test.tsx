@@ -9,6 +9,7 @@ import ts from "typescript";
 import { brandV2EnabledForOrg } from "./brand-v2";
 import { brandV3EnabledForOrg } from "./brand-v3";
 import { ASSIGN_BODY_LIMIT, maintUnitAssignEnabledForOrg } from "./b059-maint-unit-assign";
+import { tenantVisitEnabledForOrg } from "./b088-visit";
 import { FLAG_GATE } from "./flag-gate";
 import { NOTIFY_BLOCKS } from "./b073-notify-settings";
 import { readCappedJson } from "./read-capped-json";
@@ -492,6 +493,51 @@ const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }
   const path = `${dir}/${e.name}`;
   return e.isDirectory() ? walk(path) : [path];
 });
+// B-088 TEN-VISIT (REVIEW-CHECKLIST 13; CEO Q5 ruling 2026-11-21 16:55 PST, PR-008): the three server actions behind
+// brand_v3 AND the tenant_visit item flag. brand_v3 OFF, the item flag OFF, or an item lookup that throws: the action
+// redirects notFound right after consent, session and the flag reads; it reads no form field, calls no gateway or
+// createTicket (no write) and writes no audit row.
+const visitActionCases = ["actionTenantRepairV3", "actionWithdrawEntry", "actionRespondTime"] as const;
+test("B-088 visit actions: brand_v3 OFF, tenant_visit OFF or its lookup throwing redirect notFound before any form read, write or audit", async () => {
+  for (const mode of ["brand_v3 OFF", "tenant_visit OFF", "tenant_visit lookup throws"] as const) {
+    const calls: string[] = [];
+    const actions = compile(read("src/server/b088-visit-actions.ts"), {
+      "next/navigation": { redirect: (to: string) => { calls.push(`redirect:${to}`); throw Object.assign(new Error("NEXT_REDIRECT"), { digest: `NEXT_REDIRECT;${to}` }); } },
+      "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => { calls.push("guard"); return s; } },
+      "./brand-v3": { brandV3EnabledForOrg: (orgId: string) => brandV3EnabledForOrg(orgId, {}, async () => { calls.push("flag"); return mode !== "brand_v3 OFF"; }, async () => true) },
+      "./consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
+      "./domain": { createTicket: async () => { calls.push("WRITE:createTicket"); return ORG; } },
+      "./errors": await import("./errors"),
+      "./repair-rules": { isUuid },
+      "./session": { getSession: async () => { calls.push("session"); return { kind: "tenant", orgId: ORG, userId: ORG }; } },
+      "./b088-visit": {
+        tenantVisitEnabledForOrg: (orgId: string) => tenantVisitEnabledForOrg(orgId, async () => {
+          calls.push("item-flag");
+          if (mode === "tenant_visit lookup throws") throw new Error("item flag lookup failed");
+          return false;
+        }),
+        respondTime: async () => { calls.push("WRITE:respond"); return "recorded"; },
+        withdrawEntry: async () => { calls.push("WRITE:withdraw"); return "recorded"; },
+      },
+      "./b088-visit-rules": await import("./b088-visit-rules"),
+      "./audit": { writeAudit: async () => { calls.push("AUDIT"); } },
+    }) as Record<string, (fd: FormData) => Promise<void>>;
+    for (const name of visitActionCases) {
+      calls.length = 0;
+      const form = new Proxy(new FormData(), { get(target, key) {
+        if (key === "get" || key === "getAll") return (field: string) => { calls.push(`READ:${field}`); return null; };
+        return Reflect.get(target, key);
+      } });
+      await assert.rejects(actions[name](form as FormData), /NEXT_REDIRECT/, `${name} ${mode}`);
+      const flags = mode === "brand_v3 OFF" ? ["flag"] : ["flag", "item-flag"];
+      assert.deepEqual(calls, ["consent", "session", "guard", ...flags, "redirect:/t/repair?error=errors.notFound"], `${name} ${mode}`);
+    }
+  }
+  // every exported action of the module is in the table above
+  const exported = [...read("src/server/b088-visit-actions.ts").matchAll(/^export async function (\w+)/gm)].map(m => m[1]).sort();
+  assert.deepEqual(exported, [...visitActionCases].sort());
+});
+
 test("brand_v3 endpoint registry covers every added route and page importing the flag", () => {
   const prod = "a4bf67306147a14cbd5b6c463521d8cb34cba874";
   const added = new Set(execFileSync("git", ["diff", "--name-only", "--diff-filter=A", prod, "HEAD", "--", "src/app"], { encoding: "utf8" }).trim().split("\n"));
