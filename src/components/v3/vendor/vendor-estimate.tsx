@@ -1,11 +1,12 @@
 "use client";
 
-import React, { useId, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import type { Locale } from "../../../i18n";
 import { vendorCaseCopy } from "../../../i18n/lanes/brand-v3-vendor-case";
 import { estimateStateCopy, vendorEstimateCopy } from "../../../i18n/lanes/brand-v3-vendor-estimate";
 import { parseEstimateAmount } from "../../../lib/b066-estimate-money";
 import { Illustration } from "../illustrations";
+import { createEstimateSubmitter, persistDraft, restoreDraft } from "./vendor-estimate-controller";
 
 /**
  * B-066 (VF-2) 3.0 estimate page content inside the V-TOKEN shell, vendor_job_v3 + vendor_estimates only.
@@ -136,25 +137,29 @@ function Compose(props: VendorEstimateViewProps) {
   const job = `/v/${encodeURIComponent(props.token)}`;
   const page = `${job}/estimate`;
   const next = props.cards.length + 1;
+  // One submitter per page: a retry replays the exact original payload; an edit after an unknown outcome is a new
+  // submission sent only after the original is reconciled (Codex code r1). The draft is never dropped.
+  const [submitter] = useState(() => createEstimateSubmitter({ fetch: (input, init) => fetch(input, init), token: props.token,
+    currency: props.currency, minorUnit: props.minorUnit, headId: props.headId, firstRequestId: props.requestId }));
+  const session = () => { try { return window.sessionStorage; } catch { return null; } };
+  useEffect(() => {
+    const kept = restoreDraft(session(), window.location.pathname);
+    if (kept) { setAmount(kept.amount); setScope(kept.scope); }
+  }, []);
 
   async function submit() {
-    if (outcome === "busy") return;
+    if (submitter.busy) return;
     const amountMinor = parseEstimateAmount(amount, props.minorUnit);
     if (amountMinor === null || !scope.trim()) { setOutcome("failed"); return; }
     setOutcome("busy");
-    try {
-      // The existing B-026 writer and route, unchanged; one request id per page, so a retry is a replay.
-      const response = await fetch("/api/vendor-estimate", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token: props.token, requestId: props.requestId, expectedHeadId: props.headId, amountMinor,
-          currency: props.currency, minorUnit: props.minorUnit, workScope: scope, evidence: [] }),
-      });
-      const data = await response.json().catch(() => null) as { status?: string } | null;
-      if ((response.ok && data?.status === "recorded") || response.status === 409) { window.location.assign(page); return; }
-      setOutcome("failed");
-    } catch {
-      setOutcome("failed");
+    const result = await submitter.submit({ amountMinor, workScope: scope });
+    if (result === "recorded") { window.location.assign(page); return; }
+    // A conflict means the head moved: reload for the current head only when the typed draft survives the reload.
+    if (result === "conflict" && persistDraft(session(), window.location.pathname, { amount, scope })) {
+      window.location.assign(`${page}?compose=1`);
+      return;
     }
+    setOutcome("failed");
   }
 
   return <>

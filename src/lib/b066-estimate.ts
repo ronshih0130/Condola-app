@@ -22,8 +22,14 @@ function record(raw: unknown): Record<string, unknown> {
 function state(value: unknown): EstimateState {
   return (ESTIMATE_STATES as readonly unknown[]).includes(value) ? value as EstimateState : fail();
 }
+/**
+ * Lengths count Unicode characters (code points) of the trimmed text, the writers' own rule (assertText,
+ * cleanVendorName) and PostgreSQL's length(btrim(...)) checks, never UTF-16 units (Codex code r1).
+ */
 function text(value: unknown, max = 8000): string {
-  return typeof value === "string" && value.length > 0 && value.length <= max ? value : fail();
+  if (typeof value !== "string") fail();
+  const length = [...value.trim()].length;
+  return length > 0 && length <= max ? value : fail();
 }
 function time(value: unknown): string {
   return typeof value === "string" && !Number.isNaN(Date.parse(value)) ? value : fail();
