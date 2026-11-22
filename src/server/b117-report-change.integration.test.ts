@@ -136,7 +136,7 @@ test("schema: enum values, the copied B-010 guard (one added branch; owner, SECU
   assert.equal(live.owner, live.sibling); assert.equal(live.secdef, true);
   assert.deepEqual(live.config, ["search_path=pg_catalog, public, app"]);
   assert.equal(live.acl, `{${live.owner}=X/${live.owner}}`, "no EXECUTE for PUBLIC, anon, authenticated or service_role");
-  for (const [fn, service] of [["app.b117_change_report(uuid,uuid,text,uuid,uuid,uuid,text,bigint,date,text,text,boolean)", true], ["app.b117_withdrawn_notices(uuid,uuid,text,uuid,date,timestamptz)", true],
+  for (const [fn, service] of [["app.b117_change_report(uuid,uuid,text,uuid,uuid,uuid,text,bigint,date,text,text,boolean)", true], ["app.b117_withdrawn_notices(uuid,uuid,text,uuid,date,timestamptz,boolean)", true], ["app.b117_capture_report(uuid,uuid,boolean)", true],
     ["app.b117_report_bill_rows(uuid,uuid)", false], ["app.b117_capture(uuid,uuid,uuid,text)", false], ["app.b117_edit_enabled(uuid,boolean)", false],
     ["app.b117_capture_sent()", false], ["app.b117_payment_change_guard()", false]] as const) {
     const r = (await db.query<{ anon: boolean; auth: boolean; svc: boolean; pub: boolean; path: string[] | null }>(`SELECT has_function_privilege('anon',$1,'EXECUTE') anon,
@@ -501,7 +501,7 @@ test("B1 (r2): the notice read path — admin, manager and accountant through th
     try {
       await h.query("SELECT set_config('request.jwt.claim.sub',$1,true), set_config('app.active_org_id',$2,true), set_config('app.env','live',true)", [user, pin]);
       await h.query("SET LOCAL ROLE service_role");
-      return await h.query("SELECT * FROM app.b117_withdrawn_notices($1,$1,'live',$2,'2090-04-01',now()+interval '1 day')", [org, session]);
+      return await h.query("SELECT * FROM app.b117_withdrawn_notices($1,$1,'live',$2,'2090-04-01',now()+interval '1 day',false)", [org, session]);
     } finally { await h.query("ROLLBACK").catch(() => undefined); }
   };
   assert.equal((await call(USERS.admin, staff.admin.sessionId, ORG_ID)).rowCount! >= 1, true);
@@ -517,7 +517,7 @@ test("B1 (r2): the notice read path — admin, manager and accountant through th
   await assert.rejects(h.query("SELECT * FROM app.b117_report_captures LIMIT 1"));
   await h.query("ROLLBACK");
   const h2 = await held(staff.admin); await h2.query("SET LOCAL ROLE authenticated");
-  await assert.rejects(h2.query("SELECT * FROM app.b117_withdrawn_notices($1,$1,'live',$2,'2090-04-01',now())", [ORG_ID, staff.admin.sessionId]));
+  await assert.rejects(h2.query("SELECT * FROM app.b117_withdrawn_notices($1,$1,'live',$2,'2090-04-01',now(),false)", [ORG_ID, staff.admin.sessionId]));
   await h2.query("ROLLBACK");
   // Q35: the edited line's time for a pending successor; none once it is confirmed or rejected.
   const r2 = await report(f.a.s, f.lease, 500);
@@ -633,6 +633,80 @@ test("payment review 2 / PR-056 a: effective Brand 3 — org brand_v2 OFF with B
     const viaEnv = await report(f.b.s, f.lease, 1);
     assert.equal((await db.query<{ n: number }>("SELECT count(*)::int n FROM app.b117_report_captures WHERE payment_id=$1 AND kind='sent'", [viaEnv])).rows[0].n, 1, "env v2 ON: captured");
     assert.equal((await change(f.a.s, { kind: "withdraw", paymentId: r1 })).state, "changed", "env v2 ON: the writer admits it");
+  } finally {
+    if (savedEnv === undefined) delete process.env.BRAND_V2; else process.env.BRAND_V2 = savedEnv;
+    await flags();
+  }
+});
+
+const capturesOf = async (paymentId: string) => (await db.query<{ n: number }>("SELECT count(*)::int n FROM app.b117_report_captures WHERE payment_id=$1 AND kind='sent'", [paymentId])).rows[0].n;
+
+test("PR-058 a: the readers are gated like the writer — item flag OFF, or effective brand v2 OFF, returns nothing even when rows exist", async () => {
+  const savedEnv = process.env.BRAND_V2;
+  try {
+    delete process.env.BRAND_V2;
+    await flags();
+    const f = await lease(), g = await lease(); // separate leases: a later report on the same row would suppress the notice
+    const w = await report(f.a.s, f.lease, 300), e = await report(g.a.s, g.lease, 300);
+    await change(f.a.s, { kind: "withdraw", paymentId: w });
+    const edited = await change(g.a.s, { kind: "edit", paymentId: e, amountMajor: 200 });
+    if (edited.state !== "changed") throw new Error("edit failed");
+    const now = new Date(Date.now() + 86_400_000);
+    const lines = () => moneyMonthChangeLines(staff.admin, { month: "2090-04", reportIds: [edited.newPaymentId!] }, { now: () => now });
+    const direct = async (envV2: boolean) => {
+      const h = await held(staff.admin); await h.query("SET LOCAL ROLE service_role");
+      try { return (await h.query("SELECT * FROM app.b117_withdrawn_notices($1,$1,'live',$2,'2090-04-01',now()+interval '1 day',$3)", [ORG_ID, staff.admin.sessionId, envV2])).rowCount; }
+      finally { await h.query("ROLLBACK"); }
+    };
+    const on = await lines();
+    assert.ok(on.withdrawn[f.lease] && on.edited[edited.newPaymentId!], "control: both lines while the gate is ON");
+    assert.ok(((await direct(false)) ?? 0) >= 1, "control: the SQL reader returns the notice while ON");
+    for (const off of [{ item: false }, { v2: false }] as const) {
+      await flags(off);
+      assert.deepEqual(await lines(), { withdrawn: {}, edited: {} }, `${JSON.stringify(off)}: the TS reader returns nothing`);
+      assert.equal(await direct(false), 0, `${JSON.stringify(off)}: the SQL reader returns nothing`);
+    }
+    await flags({ v2: false });
+    assert.ok(((await direct(true)) ?? 0) >= 1, "env v2 ON (server) makes it effective again for the SQL reader");
+  } finally {
+    if (savedEnv === undefined) delete process.env.BRAND_V2; else process.env.BRAND_V2 = savedEnv;
+    await flags();
+  }
+});
+
+test("PR-058 a: a tenant-role session that sets any session setting, then inserts a report, gets no capture; the server path captures an env-only org exactly once", async () => {
+  const savedEnv = process.env.BRAND_V2;
+  try {
+    delete process.env.BRAND_V2;
+    await flags({ v2: false }); // env-only org: Brand 3 is effective only when the server's BRAND_V2 is on
+    const f = await lease();
+    const seed = (await db.query<{ id: string }>(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,status,source,submitted_by)
+      VALUES($1,(SELECT property_id FROM leases WHERE id=$2),$2,$3,'TWD',100,'2090-04-03','bank_transfer','12345','submitted','tenant_portal',$4) RETURNING id::text`, [ORG_ID, f.lease, f.a.contact, f.a.s.userId])).rows[0].id;
+    const h = await held(f.a.s); await h.query("SET LOCAL ROLE authenticated");
+    for (const [k, v] of [["app.b117_env_v2", "true"], ["app.brand_v2", "true"], ["request.jwt.claim.role", "service_role"], ["b117.anything", "on"]])
+      await h.query("SELECT set_config($1, $2, true)", [k, v]);
+    const forged = (await h.query<{ id: string }>(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,status,source,submitted_by)
+      SELECT org_id,property_id,lease_id,payer_contact_id,currency,100,paid_on,method,'12345','submitted','tenant_portal',submitted_by FROM payments WHERE id=$1 RETURNING id::text`, [seed])).rows[0].id;
+    await assert.rejects(h.query("SELECT app.b117_capture_report($1,$2,true)", [ORG_ID, forged]), "the server capture function is not callable by the tenant role");
+    await h.query("ROLLBACK");
+    const h2 = await held(f.a.s); await h2.query("SET LOCAL ROLE authenticated");
+    await h2.query("SELECT set_config('app.b117_env_v2', 'true', true)");
+    const forged2 = (await h2.query<{ id: string }>(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,status,source,submitted_by)
+      SELECT org_id,property_id,lease_id,payer_contact_id,currency,100,paid_on,method,'12345','submitted','tenant_portal',submitted_by FROM payments WHERE id=$1 RETURNING id::text`, [seed])).rows[0].id;
+    await h2.query("COMMIT");
+    assert.equal(await capturesOf(forged2), 0, "a client-set session value never turns capture on");
+    assert.equal(await capturesOf(seed), 0);
+    // The server path: BRAND_V2 on, org brand_v2 still OFF → recordPayment captures it, exactly once.
+    process.env.BRAND_V2 = "true";
+    const viaServer = await report(f.b.s, f.lease, 1);
+    assert.equal(await capturesOf(viaServer), 1, "env-only org: captured once through the server path");
+    const edited = await change(f.b.s, { kind: "edit", paymentId: viaServer, amountMajor: 2 });
+    if (edited.state !== "changed") throw new Error("edit failed");
+    assert.equal(await capturesOf(edited.newPaymentId!), 1, "the edit successor is captured once too");
+    // An org with its own brand_v2 and the server's BRAND_V2: the trigger captures, the server call adds nothing.
+    await flags();
+    const both = await report(f.b.s, f.lease, 1);
+    assert.equal(await capturesOf(both), 1, "never twice");
   } finally {
     if (savedEnv === undefined) delete process.env.BRAND_V2; else process.env.BRAND_V2 = savedEnv;
     await flags();

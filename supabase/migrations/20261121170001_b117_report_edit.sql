@@ -13,9 +13,10 @@
 --     exactly as b087Enabled: brand v2 effective (the BRAND_V2 environment switch, passed in as p_env_v2, OR the org's
 --     brand_v2) AND the org's brand_v3, AND the item flag tenant_report_edit (org override + platform_settings enabled with
 --     the org in allowed_org_ids). Same shape as B-088's app.b088_enabled(p_org, p_env_v2). No platform_settings row is
---     seeded: missing is OFF. OFF = no write, no capture. The capture trigger cannot see the environment: the server sets
---     the transaction-local app.b117_env_v2 = 'true' when BRAND_V2 is on; anything else (unset, another value) counts as
---     env v2 OFF, so an org without its own brand_v2 is never captured unless the server said so (fail closed).
+--     seeded: missing is OFF. OFF = no write, no capture, no reader output. The capture trigger decides from database
+--     facts only (org brand_v2 AND brand_v3 AND the item flag); it reads no session setting, so nothing a client can set
+--     changes it (PR-058 a). For an org where only the server's BRAND_V2 makes Brand 3 effective, the server calls the
+--     service-only app.b117_capture_report in the same transaction right after inserting the report.
 -- No policy, seed or existing flag change. Nothing is sent outside the app.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
@@ -277,12 +278,12 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION app.b117_capture(uuid, uuid, uuid, text) FROM PUBLIC, anon, authenticated, service_role;
 
--- `sent` capture for every tenant report inserted while the gate is ON (OFF organizations write nothing). The env half of
--- the gate comes from the server-set transaction-local app.b117_env_v2; only the exact text 'true' counts (fail closed).
+-- `sent` capture for every tenant report inserted while the gate is ON from database facts alone (env v2 = false here:
+-- the org's own brand_v2 AND brand_v3 AND the item flag). No session setting is read (PR-058 a).
 CREATE FUNCTION app.b117_capture_sent() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
 BEGIN
-  IF app.b117_edit_enabled(NEW.org_id, current_setting('app.b117_env_v2', true) IS NOT DISTINCT FROM 'true') THEN
+  IF app.b117_edit_enabled(NEW.org_id, false) THEN
     PERFORM app.b117_capture(NEW.org_id, NEW.id, NEW.lease_id, 'sent');
   END IF;
   RETURN NULL;
@@ -290,6 +291,25 @@ END $$;
 REVOKE ALL ON FUNCTION app.b117_capture_sent() FROM PUBLIC, anon, authenticated, service_role;
 CREATE TRIGGER b117_capture_sent AFTER INSERT ON public.payments
   FOR EACH ROW WHEN (NEW.source = 'tenant_portal' AND NEW.status = 'submitted') EXECUTE FUNCTION app.b117_capture_sent();
+
+-- The server path for an org where only the server's BRAND_V2 makes Brand 3 effective (the trigger, from database facts,
+-- skipped it). Service-only (no client role may call it); p_env_v2 is the server's brandV2Enabled(). Captures a pending
+-- tenant report of this org exactly once; returns whether it wrote a capture.
+CREATE FUNCTION app.b117_capture_report(p_org uuid, p_payment uuid, p_env_v2 boolean) RETURNS boolean
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE v_lease uuid;
+BEGIN
+  SELECT p.lease_id INTO v_lease FROM public.payments p
+   WHERE p.org_id = p_org AND p.id = p_payment AND p.source = 'tenant_portal' AND p.status = 'submitted';
+  IF v_lease IS NULL OR NOT app.b117_edit_enabled(p_org, p_env_v2)
+     OR EXISTS (SELECT 1 FROM app.b117_report_captures c WHERE c.payment_id = p_payment AND c.kind = 'sent') THEN
+    RETURN false;
+  END IF;
+  PERFORM app.b117_capture(p_org, p_payment, v_lease, 'sent');
+  RETURN true;
+END $$;
+REVOKE ALL ON FUNCTION app.b117_capture_report(uuid, uuid, boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION app.b117_capture_report(uuid, uuid, boolean) TO service_role;
 
 -- 7. Tenant writer. Results: changed | disabled | invalid | conflict | confirmed | rejected | stale | over_unreported.
 -- Denials raise 42501. Lock order: session (share) -> request key -> B-087 lease key -> payment row.
@@ -369,8 +389,6 @@ BEGIN
     END IF;
   END IF;
   PERFORM set_config('app.b117_change', p_payment::text, true);
-  -- The edit successor's capture trigger sees the same env half of the gate this call was admitted with.
-  PERFORM set_config('app.b117_env_v2', CASE WHEN coalesce(p_env_v2, false) THEN 'true' ELSE 'false' END, true);
   PERFORM set_config('app.change_reason', CASE p_kind WHEN 'edit' THEN 'b117_tenant_edit' ELSE 'b117_tenant_withdraw' END, true);
   IF p_kind = 'withdraw' THEN
     PERFORM app.b117_capture(p_org, p_payment, v_lease_id, 'withdrawn');
@@ -382,12 +400,16 @@ BEGIN
       VALUES (p_org, v_pay.property_id, v_lease_id, v_pay.payer_contact_id, v_pay.currency, p_amount_minor, p_paid_on, v_pay.method,
         v_last5, v_ref, 'submitted', 'tenant_portal', v_actor, p_payment)
       RETURNING id INTO v_new;
+    -- This call was admitted under the full gate (p_env_v2 included); the trigger captured the successor only when the
+    -- org's own brand_v2 is on, so capture it here otherwise (exactly once).
+    IF NOT EXISTS (SELECT 1 FROM app.b117_report_captures c WHERE c.payment_id = v_new AND c.kind = 'sent') THEN
+      PERFORM app.b117_capture(p_org, v_new, v_lease_id, 'sent');
+    END IF;
   END IF;
   INSERT INTO app.b117_report_changes(org_id, actor_id, request_id, payment_id, kind, digest, new_payment_id)
     VALUES (p_org, v_actor, p_request, p_payment, p_kind, v_digest, v_new);
   PERFORM set_config('app.b117_change', '', true);
   PERFORM set_config('app.change_reason', '', true);
-  PERFORM set_config('app.b117_env_v2', '', true);
   RETURN jsonb_build_object('status', 'changed', 'kind', p_kind, 'paymentId', p_payment, 'newPaymentId', v_new, 'replayed', false);
 END $$;
 REVOKE ALL ON FUNCTION app.b117_change_report(uuid, uuid, text, uuid, uuid, uuid, text, bigint, date, text, text, boolean) FROM PUBLIC, anon, authenticated;
@@ -396,7 +418,7 @@ GRANT EXECUTE ON FUNCTION app.b117_change_report(uuid, uuid, text, uuid, uuid, u
 -- 8. Staff 收款-row reader (TEN-53-AC9b): per lease, the newest withdrawal attributed to p_month within 7 days of
 -- p_now, unless a LATER (event_seq) sent capture affirmatively attributed to the same (lease, month) exists.
 -- Unmatched or not-captured reports never suppress. Returns no payment id, amount or name.
-CREATE FUNCTION app.b117_withdrawn_notices(p_org uuid, p_live uuid, p_env text, p_session uuid, p_month date, p_now timestamptz)
+CREATE FUNCTION app.b117_withdrawn_notices(p_org uuid, p_live uuid, p_env text, p_session uuid, p_month date, p_now timestamptz, p_env_v2 boolean)
 RETURNS TABLE(lease_id uuid, withdrawn_at timestamptz)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE v_actor uuid;
@@ -416,6 +438,8 @@ BEGIN
      OR app.has_role(p_org, '{admin,manager,accountant}'::public.org_role[]) IS NOT TRUE THEN
     RAISE EXCEPTION 'errors.forbidden' USING ERRCODE = '42501';
   END IF;
+  -- PR-058 a: the same full gate as the writer; OFF returns nothing even when rows exist.
+  IF NOT app.b117_edit_enabled(p_org, p_env_v2) THEN RETURN; END IF;
   RETURN QUERY
   SELECT DISTINCT ON (w.lease_id) w.lease_id, p.tenant_changed_at
     FROM app.b117_report_captures wc
@@ -429,7 +453,7 @@ BEGIN
           AND sr.lease_id = w.lease_id AND sr.bill_month = w.bill_month)
    ORDER BY w.lease_id, p.tenant_changed_at DESC, p.id DESC;
 END $$;
-REVOKE ALL ON FUNCTION app.b117_withdrawn_notices(uuid, uuid, text, uuid, date, timestamptz) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION app.b117_withdrawn_notices(uuid, uuid, text, uuid, date, timestamptz) TO service_role;
+REVOKE ALL ON FUNCTION app.b117_withdrawn_notices(uuid, uuid, text, uuid, date, timestamptz, boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION app.b117_withdrawn_notices(uuid, uuid, text, uuid, date, timestamptz, boolean) TO service_role;
 
 COMMIT;

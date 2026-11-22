@@ -1964,8 +1964,6 @@ export async function recordPayment(
         [input.leaseId, session.userId],
       );
       if (!contact) throw new FlowError("errors.forbidden");
-      // B-117 (PR-056 a): the capture trigger's env half of the effective Brand 3 gate (BRAND_V2); unset counts as OFF.
-      await client.query("SELECT set_config('app.b117_env_v2', $1, true)", [brandV2Enabled() ? "true" : "false"]);
       const payment = await one<{ id: string }>(
         client,
         `INSERT INTO payments (
@@ -1987,6 +1985,13 @@ export async function recordPayment(
           session.userId,
         ],
       );
+      // B-117 (PR-058 a): the capture trigger decides from database facts only. Where only the server's BRAND_V2 makes
+      // Brand 3 effective, the server captures the report itself, in this transaction, through the service-only function.
+      if (brandV2Enabled()) {
+        await client.query("SET LOCAL ROLE service_role");
+        await client.query("SELECT app.b117_capture_report($1::uuid, $2::uuid, true)", [lease.org_id, payment.id]);
+        await client.query("SET LOCAL ROLE authenticated");
+      }
       return payment.id;
     }), requireOrgScope(session));
     return { paymentId, status: "submitted" as const };
