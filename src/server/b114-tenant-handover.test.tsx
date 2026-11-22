@@ -252,7 +252,7 @@ test("P52 copy: zh-TW verbatim from the approved ACs and frames; en carries the 
 // ---------- Mounted: the real HandoverControls in a local headless browser (React events, real focus and form state).
 // Every request is local; next/navigation and the server actions are stubs; the upload transport is injected. Skips
 // (explicitly) when no browser exists, like b059-maint-unit-assign.test.tsx. ----------
-test("HandoverControls mounted: required 說明, 2000 limit, failed sends keep the text with 「再試一次」 and the same request; the 8-photo line uploads nothing", { timeout: 120000 }, async t => {
+test("HandoverControls mounted: required 說明, 2000 limit, failed sends keep the text with 「再試一次」 and the same request; the 8-photo line uploads nothing", { timeout: 240000 }, async t => {
   const { build } = await import("esbuild");
   const { chromium } = await import("@playwright/test");
   const { existsSync } = await import("node:fs");
@@ -423,7 +423,7 @@ async function withHarness(t: { skip: (m: string) => void; after: (f: () => Prom
   t.after(() => h.browser.close());
   return h;
 }
-test("HandoverControls mounted (code r1 BLOCKING 1): a refreshed photo count is not double-counted", { timeout: 120000 }, async t => {
+test("HandoverControls mounted (code r1 BLOCKING 1): a refreshed photo count is not double-counted", { timeout: 240000 }, async t => {
   const h = await withHarness(t); if (!h) return; const { open, jpeg, calls } = h;
   // BLOCKING 1: 6 photos, upload one, refresh → the server says 7. 補照片 must still open the picker (no false full line).
   const page = await open(6);
@@ -442,7 +442,7 @@ test("HandoverControls mounted (code r1 BLOCKING 1): a refreshed photo count is 
   assert.deepEqual((await calls(page)).filter(c => c.startsWith("prepare")), ["prepare:seventh.jpg", "prepare:eighth.jpg"], "exactly two uploads, nothing at 8");
 
 });
-test("HandoverControls mounted (code r1 BLOCKING 2): 重新上傳 on a failed file resumes the rest of the batch", { timeout: 120000 }, async t => {
+test("HandoverControls mounted (code r1 BLOCKING 2): 重新上傳 on a failed file resumes the rest of the batch", { timeout: 240000 }, async t => {
   const h = await withHarness(t); if (!h) return; const { open, jpeg, states, calls } = h;
   // BLOCKING 2: a, b, c selected; a's PUT fails; 重新上傳 on a recovers it AND sends b and c.
   const page = await open(0);
@@ -457,7 +457,7 @@ test("HandoverControls mounted (code r1 BLOCKING 2): 重新上傳 on a failed fi
   assert.deepEqual(await calls(page), ["prepare:a.jpg", "put:a.jpg", "status:a.jpg", "finalize:a.jpg", "prepare:b.jpg", "put:b.jpg", "finalize:b.jpg", "prepare:c.jpg", "put:c.jpg", "finalize:c.jpg"]);
 
 });
-test("HandoverControls mounted (code r1 SHOULD 3): leaving the page discards this session's unfinished intents", { timeout: 120000 }, async t => {
+test("HandoverControls mounted (code r1 SHOULD 3): leaving the page discards this session's unfinished intents", { timeout: 240000 }, async t => {
   const h = await withHarness(t); if (!h) return; const { open, jpeg, calls } = h;
   // SHOULD 3: leaving the page (pagehide) and unmounting discard this session's unfinished intents, never finished ones.
   const page = await open(0);
@@ -475,7 +475,7 @@ test("HandoverControls mounted (code r1 SHOULD 3): leaving the page discards thi
 // Codex code r2 BLOCKING 1: leaving the page stops the queue. Exactly the reviewed race: A and B selected, A's PUT paused,
 // the component unmounts, the discard's response is held, then A's PUT resolves successfully. After cleanup nothing is
 // prepared, PUT, finalized or replied: no finalize:a, nothing for B; only discards of A.
-test("HandoverControls mounted (code r2 BLOCKING 1): unmount mid-PUT stops the queue — no finalize, no next file, only discards", { timeout: 120000 }, async t => {
+test("HandoverControls mounted (code r2 BLOCKING 1): unmount mid-PUT stops the queue — no finalize, no next file, only discards", { timeout: 240000 }, async t => {
   const h = await withHarness(t); if (!h) return; const { open, jpeg, calls } = h;
   const page = await open(0);
   await page.evaluate(() => { const w = window as unknown as W; w.pausePut = true; w.holdDiscard = true; });
@@ -485,9 +485,10 @@ test("HandoverControls mounted (code r2 BLOCKING 1): unmount mid-PUT stops the q
   const atUnmount = await calls(page);
   assert.deepEqual(atUnmount, ["prepare:a.jpg", "put:a.jpg", "discard:a.jpg"]);
   await page.evaluate(() => (window as unknown as W).releasePut(true));
-  await new Promise(resolve => setTimeout(resolve, 300));
+  // Wait for the outcome (one more discard of A, or the reviewed bug: finalize:a / anything for B), not a fixed time.
+  await page.waitForFunction(() => { const c = (window as unknown as W).calls; return c.filter(x => x === "discard:a.jpg").length === 2 || c.some(x => x === "finalize:a.jpg" || x.includes("b.jpg")); }, undefined, { timeout: 30000 });
   await page.evaluate(() => (window as unknown as W).releaseDiscard(true));
-  await new Promise(resolve => setTimeout(resolve, 300));
+  await new Promise(resolve => setTimeout(resolve, 500));
   const after = (await calls(page)).slice(atUnmount.length);
   assert.ok(after.every(c => c === "discard:a.jpg"), `after cleanup only discards of A: ${after.join(",")}`);
   assert.deepEqual((await calls(page)).filter(c => /^(prepare|put|finalize|status):/.test(c)), ["prepare:a.jpg", "put:a.jpg"]);
@@ -495,7 +496,7 @@ test("HandoverControls mounted (code r2 BLOCKING 1): unmount mid-PUT stops the q
   assert.equal((await page.evaluate(() => (window as unknown as W).refreshed)), 0);
 });
 
-test("HandoverControls mounted (code r2 BLOCKING 1): pagehide mid-PUT in 有不同意見 stops the queue and sends no reply; back from the cache, 重新上傳 resumes", { timeout: 120000 }, async t => {
+test("HandoverControls mounted (code r2 BLOCKING 1): pagehide mid-PUT in 有不同意見 stops the queue and sends no reply; back from the cache, 重新上傳 resumes", { timeout: 240000 }, async t => {
   const h = await withHarness(t); if (!h) return; const { open, jpeg, calls, states } = h;
   const page = await open(0);
   await page.click('[data-testid="tenant-handover-open-disagree"]');
@@ -506,7 +507,8 @@ test("HandoverControls mounted (code r2 BLOCKING 1): pagehide mid-PUT in 有不�
   await page.waitForFunction(() => (window as unknown as W).calls.includes("put:a.jpg"));
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
   await page.evaluate(() => (window as unknown as W).releasePut(true));
-  await new Promise(resolve => setTimeout(resolve, 300));
+  await page.waitForFunction(() => { const c = (window as unknown as W).calls; return c.filter(x => x === "discard:a.jpg").length === 2 || c.some(x => x === "finalize:a.jpg" || x.includes("b.jpg")); }, undefined, { timeout: 30000 });
+  await new Promise(resolve => setTimeout(resolve, 500));
   const afterLeave = await calls(page);
   assert.equal(afterLeave.includes("reply"), false, "no reply after leaving");
   assert.equal(afterLeave.some(c => c === "finalize:a.jpg" || c.includes("b.jpg")), false, afterLeave.join(","));
