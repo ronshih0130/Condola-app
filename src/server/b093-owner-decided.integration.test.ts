@@ -21,7 +21,7 @@ const LIST = "app.b093_owner_decided(uuid,uuid,text,uuid,jsonb,integer)";
 const ONE = "app.b093_owner_decided_ticket(uuid,uuid,text,uuid,uuid)";
 const hash = (seed: string) => createHash("sha256").update(seed).digest();
 type Row = { ticketId: string; versionId: string; property: string; item: string; amountMinor: string; decision: string; decidedAt: string; decidedOn: string; currency: string; minorUnit: number };
-type Page = { rows: Row[]; next: { decidedAt: string; versionId: string } | null };
+type Page = { rows: Row[]; next: { decidedAt: string; versionId: string } | null; approvals: boolean };
 const f: Record<string, { ticket: string; version: string }> = {};
 
 test.before(async () => {
@@ -238,7 +238,7 @@ test("OWN-35-AC3: former owners lose the property (org-local date) and, with no 
   } finally { await db.query("ROLLBACK"); }
 });
 
-test("OWN-35-AC3: other companies, wrong pins, wrong live tuple and revoked sessions are 403; approvals OFF is empty", async () => {
+test("OWN-35-AC3/AC4: other companies, wrong pins, wrong live tuple and revoked sessions are 403; approvals OFF still lists only the owner's own past decisions", async () => {
   // Another company's admin session and this owner's session against another company.
   await assert.rejects(list(coastSid), code("42501"));
   await assert.rejects(list(ownerSid, null, 20, ORG2_ID, ORG2_ID, ORG2_ID), code("42501"));
@@ -261,8 +261,16 @@ test("OWN-35-AC3: other companies, wrong pins, wrong live tuple and revoked sess
     await db.query("UPDATE public.organizations SET feature_flags=feature_flags||'{\"repair_approvals\":false}'::jsonb WHERE id=$1", [ORG_ID]);
     await db.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env','live',true)", [ORG_ID]);
     await db.query("SET LOCAL ROLE service_role");
-    assert.deepEqual((await db.query(`SELECT ${LIST.split("(")[0]}($1,$1,'live',$2,NULL,20) r`, [ORG_ID, ownerSid])).rows[0].r, { rows: [], next: null });
-    assert.equal((await db.query(`SELECT ${ONE.split("(")[0]}($1,$1,'live',$2,$3) r`, [ORG_ID, ownerSid, f.A.ticket])).rows[0].r, null);
+    // OWN-35-AC4 (LPQ-20 = A): approvals OFF no longer hides the owner's own past decisions; the page is told it is off.
+    const off = (await db.query(`SELECT ${LIST.split("(")[0]}($1,$1,'live',$2,NULL,20) r`, [ORG_ID, ownerSid])).rows[0].r;
+    assert.equal(off.approvals, false);
+    assert.deepEqual(off.rows.map((row: Row) => row.versionId), [f.C.version, f.B.version, f.A.version]);
+    assert.equal((await db.query(`SELECT ${ONE.split("(")[0]}($1,$1,'live',$2,$3) r`, [ORG_ID, ownerSid, f.A.ticket])).rows[0].r.ticketId, f.A.ticket);
+    // Still only their own: the other owner sees one row and never this owner's ticket (OWN-35-AC3 unchanged).
+    assert.equal((await db.query(`SELECT ${LIST.split("(")[0]}($1,$1,'live',$2,NULL,20) r`, [ORG_ID, owner2Sid])).rows[0].r.rows.length, 1);
+    assert.equal((await db.query(`SELECT ${ONE.split("(")[0]}($1,$1,'live',$2,$3) r`, [ORG_ID, owner2Sid, f.A.ticket])).rows[0].r, null);
+    assert.equal((await db.query(`SELECT ${ONE.split("(")[0]}($1,$1,'live',$2,$3) r`, [ORG_ID, ownerSid, f.F.ticket])).rows[0].r, null);
+    await assert.rejects(db.query(`SELECT ${LIST.split("(")[0]}($1,$1,'live',$2,NULL,20)`, [ORG_ID, coastSid]), { code: "42501" });
   } finally { await db.query("ROLLBACK"); }
 });
 
