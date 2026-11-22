@@ -569,6 +569,46 @@ BEGIN
   RAISE EXCEPTION 'B-097 supersede trigger missing or disabled';
  END IF;
 END $b097_gateways$;
+-- B-088 TEN-VISIT: three service-only gateways (writers pin lock_timeout=3s) and five internal helpers with no role
+-- EXECUTE; both private tables revoked with RLS on.
+DO $b088_visit$
+DECLARE signature text; fn record; role_name text; table_name text; writer boolean; gateway boolean;
+BEGIN
+ FOREACH signature IN ARRAY ARRAY[
+  'app.b088_record_visit(uuid,uuid,text,uuid,boolean,uuid,uuid,text,text,text[])',
+  'app.b088_respond_time(uuid,uuid,text,uuid,boolean,uuid,uuid,uuid,text,text[])',
+  'app.b088_tenant_visits(uuid,uuid,text,uuid,boolean,uuid,uuid[])',
+  'app.b088_enabled(uuid,boolean)',
+  'app.b088_tenant_actor(uuid,uuid,text,uuid,uuid,boolean)',
+  'app.b088_current_slots(uuid,uuid)',
+  'app.b088_time_state(uuid,uuid)',
+  'app.b088_slots_ok(text[])'
+ ] LOOP
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
+  writer:=signature LIKE 'app.b088_record_visit%' OR signature LIKE 'app.b088_respond_time%';
+  gateway:=writer OR signature LIKE 'app.b088_tenant_visits%';
+  IF fn.prosecdef <> (signature NOT LIKE 'app.b088_slots_ok%') OR fn.proowner<>'postgres'::regrole
+   OR fn.proconfig IS DISTINCT FROM (CASE WHEN writer THEN ARRAY['search_path=pg_catalog, pg_temp','lock_timeout=3s'] ELSE ARRAY['search_path=pg_catalog, pg_temp'] END)
+   OR has_function_privilege('service_role',fn.oid,'EXECUTE') <> gateway
+   OR has_function_privilege('anon',fn.oid,'EXECUTE')
+   OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a
+     WHERE a.grantee=0 AND a.privilege_type='EXECUTE') THEN
+   RAISE EXCEPTION 'B-088 gateway ACL/config mismatch: %',signature;
+  END IF;
+ END LOOP;
+ FOREACH table_name IN ARRAY ARRAY['app.b088_visit_events','app.b088_time_responses'] LOOP
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=table_name::regclass) THEN
+   RAISE EXCEPTION 'B-088 table RLS is off: %',table_name;
+  END IF;
+  FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+   IF has_table_privilege(role_name,table_name,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+    OR has_any_column_privilege(role_name,table_name,'SELECT,INSERT,UPDATE,REFERENCES') THEN
+    RAISE EXCEPTION 'B-088 table privilege leaked to % on %',role_name,table_name;
+   END IF;
+  END LOOP;
+ END LOOP;
+END $b088_visit$;
 -- B-102 INV-ROOM: the new room-issue gateway and the replaced B2 invite functions stay service-only definers.
 DO $b102_invites$
 DECLARE signature text; fn record;

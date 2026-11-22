@@ -879,6 +879,7 @@ export async function listMatches(session: Session) {
          JOIN payments p ON p.id = s.payment_id
          LEFT JOIN contacts c ON c.id = p.payer_contact_id
         WHERE s.org_id = $1 AND s.status = 'suggested'
+          AND p.method IS DISTINCT FROM 'cash'
         ORDER BY s.score DESC, s.created_at DESC`,
       [session.orgId],
     )), requireOrgScope(session), effectiveReadOptions(session),
@@ -894,6 +895,7 @@ export async function latestUnmatchedPayment(session: Session) {
       `SELECT paid_on::text, amount_minor::text, payer_account_last5 AS last5, currency
          FROM payments
         WHERE org_id = $1 AND bank_transaction_id IS NULL AND status IN ('submitted','confirmed')
+          AND method IS DISTINCT FROM 'cash'
         ORDER BY created_at DESC LIMIT 1`,
       [session.orgId],
     )), requireOrgScope(session), effectiveReadOptions(session),

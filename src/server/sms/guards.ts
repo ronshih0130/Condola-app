@@ -52,6 +52,10 @@ export function ipLiteralOrNull(value: string | null): string | null {
   return value !== null && /^[0-9A-Fa-f:.]{1,45}$/.test(value) && isIP(value) !== 0 ? value : null;
 }
 
+export function smsRateIp(headers: Headers, ingress: { cloudflare: boolean }): string | null {
+  return ingress.cloudflare ? ipLiteralOrNull(headers.get("cf-connecting-ip")?.trim() ?? null) : null;
+}
+
 // B044-AC-P10: Shared across all purposes.
 export const PER_NUMBER_HOUR = 3;
 export const PER_NUMBER_DAY = 5;

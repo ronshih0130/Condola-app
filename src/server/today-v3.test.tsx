@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { withB078QueriesEdits } from "./b078-cash-candidates";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -312,7 +313,8 @@ test("Today CSS is wholly v3-scoped and reuses tokens; original readers stay byt
   // The payment reader now takes its pending-report predicate from b3-payment-eligibility (shared with the money
   // month readers, phase 3 PR 1); its own tests cover it. The other readers retain explicit byte pins.
   // PR #166 (13bdd63) reviewed owner-statement rent-source reconciliation; pin queries to its latest reviewed edit.
-  assert.equal(source("src/server/queries.ts"), execFileSync("git", ["show", "13bdd63b18a7cf52be4091f268c54f8611f647a5:src/server/queries.ts"], { encoding: "utf8" }));
+  // B-078 CEO ruling (a): plus exactly the two cash exclusions in the legacy /m/bank readers (withB078QueriesEdits).
+  assert.equal(source("src/server/queries.ts"), withB078QueriesEdits(execFileSync("git", ["show", "13bdd63b18a7cf52be4091f268c54f8611f647a5:src/server/queries.ts"], { encoding: "utf8" })));
   assert.equal(source("src/server/onboarding-progress.ts"), baseline("src/server/onboarding-progress.ts"));
 });
 

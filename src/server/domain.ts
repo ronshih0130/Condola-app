@@ -11,6 +11,7 @@ import { admitActiveArchiveAncestry, admitFreshLeaseAncestry, admitLeaseArchiveA
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
 import { FlowError, isDbTimeout } from "./errors";
 import { assertWithinUnreported, b087Enabled } from "./b087-report-guard";
+import { assertRecordLast5, assertRecordMethodAllowed, parseRecordMethod, recordDigestPayload, resolveRecordMethod, type RecordMethod } from "./b078-record-method";
 import { deliveryPlan, outboundNote, SANDBOX_NOT_SENT } from "./outbound";
 import {
   inclusiveDays,
@@ -38,6 +39,8 @@ import { addressKey } from "./owner-import";
 import { assertPerm } from "./perms";
 import { leaseIdentityReady } from "./id-docs";
 import { identityRequiredForSigning } from "./id-sign-gate";
+import { recordInitialVisitOn } from "./b088-visit";
+import type { VisitInput } from "./b088-visit-rules";
 import { authEmailTaken, portalLoginEmail } from "./portal-login";
 import { hashInviteToken, newInviteToken, PORTAL_INVITE_DAYS, savePortalInviteSecret } from "./portal-invite";
 import { assertTicketStatus, isUuid } from "./repair-rules";
@@ -1930,11 +1933,14 @@ export async function allocateAndLedger(
 
 export async function recordPayment(
   session: Session,
-  input: { leaseId: string; amountMajor: number; paidOn: string; last5: string; reference: string; requestId?: string },
+  input: { leaseId: string; amountMajor: number; paidOn: string; last5: string; reference: string; requestId?: string; method?: RecordMethod },
 ) {
   session = await guardEffectiveSession(session, "pay.record");
   const amount = toMinor(input.amountMajor);
   if (!(amount > 0) || !input.paidOn) throw new FlowError("errors.amount");
+  // B-078 MGT-143-AC4: a method is staff only; an absent method keeps the legacy path byte for byte.
+  if (session.kind === "tenant" && input.method !== undefined) throw new FlowError("errors.forbidden");
+  const method = parseRecordMethod(input.method);
 
   if (session.kind === "tenant") {
     const paymentId = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "pay.record", async () => {
@@ -1986,21 +1992,22 @@ export async function recordPayment(
   assertStaff(session, ["admin", "manager", "accountant"], "pay.record");
   const result = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "pay.record", async () => {
     await assertCustomAuthorityOn(client, session, "pay.record");
+    await assertRecordMethodAllowed(client, session.orgId, method);
     let lease = await one<{ property_id: string; currency: string }>(
       client,
       `SELECT property_id::text, currency FROM leases WHERE id = $1 AND org_id = $2`,
       [input.leaseId, session.orgId],
     );
-    if (lease.currency === "TWD" && !/^\d{5}$/.test(input.last5)) throw new FlowError("errors.last5");
+    assertRecordLast5(lease.currency, method, input.last5);
     const enabled=await lockPaymentResultContext(client,session,input.leaseId);
     if (enabled) {
       lease=await one<{property_id:string;currency:string}>(client,`SELECT property_id::text,currency FROM leases WHERE id=$1 AND org_id=$2`,[input.leaseId,session.orgId]);
-      if (lease.currency === "TWD" && !/^\d{5}$/.test(input.last5)) throw new FlowError("errors.last5");
+      assertRecordLast5(lease.currency, method, input.last5);
     }
     let digest:string | null=null;
     if (enabled) {
       if (!input.requestId || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(input.requestId)) throw new FlowError("errors.generic");
-      digest=sha256(stableStringify({leaseId:input.leaseId,amount,paidOn:input.paidOn,last5:input.last5,reference:input.reference}));
+      digest=sha256(stableStringify(recordDigestPayload(input,amount,lease.currency,method)));
       const prior=await one<{id:string | null}>(client,`SELECT app.b010_payment_command_lookup($1,$2,$3,$4,$5,$6,$7,$8)::text AS id`,[session.orgId,session.liveOrgId,session.environment,session.sessionId,input.leaseId,session.role,input.requestId,digest]);
       if (prior.id) return {paymentId:prior.id,enabled};
     }
@@ -2039,7 +2046,7 @@ export async function recordPayment(
         lease.currency,
         amount,
         input.paidOn,
-        lease.currency === "USD" ? "zelle" : "bank_transfer",
+        resolveRecordMethod(lease.currency, method),
         input.last5 || null,
         input.reference || null,
         session.userId,
@@ -2304,7 +2311,8 @@ async function suggestMatches(
     client,
     `SELECT id, amount_minor::text, payer_account_last5, paid_on::text
        FROM payments
-      WHERE org_id = $1 AND currency = $2 AND bank_transaction_id IS NULL AND status IN ('submitted','confirmed')`,
+      WHERE org_id = $1 AND currency = $2 AND bank_transaction_id IS NULL AND status IN ('submitted','confirmed')
+        AND method IS DISTINCT FROM 'cash'`,
     [orgId, bank.currency],
   );
   let count = 0;
@@ -2362,10 +2370,11 @@ export async function approveMatch(session: Session, suggestionId: string) {
       [suggestion.id, session.orgId]);
     if (!line || !["unmatched", "suggested"].includes(line.status) || lockedSuggestion?.status !== "suggested" ||
         lockedSuggestion.bank_transaction_id !== suggestion.bank_transaction_id || lockedSuggestion.payment_id !== suggestion.payment_id) throw new FlowError("errors.matchState");
-    const lockedPayment = await maybe<{ status: string; bank_transaction_id: string | null; lease_id: string; amount_minor: string }>(client,
-      `SELECT status::text,bank_transaction_id::text,lease_id::text,amount_minor::text FROM payments WHERE id=$1 AND org_id=$2 FOR UPDATE`,
+    const lockedPayment = await maybe<{ status: string; bank_transaction_id: string | null; lease_id: string; amount_minor: string; method: string }>(client,
+      `SELECT status::text,bank_transaction_id::text,lease_id::text,amount_minor::text,method::text FROM payments WHERE id=$1 AND org_id=$2 FOR UPDATE`,
       [suggestion.payment_id, session.orgId]);
-    if (!lockedPayment || lockedPayment.lease_id !== initialPayment.lease_id || lockedPayment.bank_transaction_id || !["submitted", "confirmed"].includes(lockedPayment.status)) throw new FlowError("errors.matchState");
+    // B-078 (CEO 2026-11-21): a cash payment is never approvable as a bank match.
+    if (!lockedPayment || lockedPayment.method === "cash" || lockedPayment.lease_id !== initialPayment.lease_id || lockedPayment.bank_transaction_id || !["submitted", "confirmed"].includes(lockedPayment.status)) throw new FlowError("errors.matchState");
     let invoices: LockedInvoice[] = [];
     if (lockedPayment.status === "submitted") {
       invoices = await lockAllocationInvoices(client,session.orgId,lockedPayment.lease_id);
@@ -2592,7 +2601,10 @@ async function nextTicketNumber(orgId: string) {
 export async function createTicket(
   session: Session,
   input: { leaseId: string; category: string; title: string; description: string; priority?: string },
+  visit?: VisitInput & { requestId: string },
 ) {
+  // B-088 (TEN-56-AC1): only the tenant 3.0 form passes a visit choice; without one, every statement below is unchanged.
+  if (visit && session.kind !== "tenant") throw new FlowError("errors.forbidden");
   session = await guardEffectiveSession(session, "tickets.update");
   if (!input.title.trim()) throw new FlowError("errors.required");
   const result = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "tickets.update", async () => {
@@ -2646,6 +2658,7 @@ export async function createTicket(
         [lease.org_id, ticketNumber],
       );
       await client.query(`SELECT app.note_ticket_opened($1::uuid)`, [ticket.id]);
+      if (visit) await recordInitialVisitOn(client, session, ticket.id, visit);
       await assertCurrentArchiveCaller(client,session);
       return { ticketId: ticket.id, tryoutOrgId: lease.org_id };
     }

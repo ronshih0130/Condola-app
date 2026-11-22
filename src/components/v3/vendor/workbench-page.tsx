@@ -4,6 +4,7 @@ import type { Locale } from "../../../i18n";
 import { VENDOR_WORKBENCH, VENDOR_WORKBENCH_CONSENT, VENDOR_WORKBENCH_LOGIN } from "../../../lib/vendor-workbench-paths";
 import { currentVendorWorkbench, currentVendorWorkbenchView, type VendorWorkbenchScope } from "../../../server/vendor-workbench";
 import { VendorAccountSync } from "./account-sync";
+import { vendorBellAdmitted } from "../../../server/vendor-notification-access";
 import { VendorShellV3 } from "./workbench-shell";
 import { VendorHome, VendorJobs, VendorNoPerm, VendorPayments, VendorWorkbenchError, VendorWorkbenchLoading, type VendorWorkbenchScreenId } from "./workbench";
 
@@ -16,11 +17,17 @@ async function VendorWorkbenchContent({ scope, screen, locale }: { scope: Vendor
   return <VendorHome jobs={view.jobs} payments={view.payments} locale={locale} />;
 }
 
-export function VendorWorkbenchScreen({ scope, screen, locale }: { scope: VendorWorkbenchScope; screen: VendorWorkbenchScreenId; locale: Locale }) {
-  return <VendorShellV3 locale={locale} name={scope.name} company={scope.company}>
-    <Suspense fallback={<VendorWorkbenchLoading screen={screen} locale={locale} />}>
+export async function VendorWorkbenchScreen({ scope, screen, locale, notice, hideContent = false }: {
+  scope: VendorWorkbenchScope; screen: VendorWorkbenchScreenId; locale: Locale;
+  /** B-064: a notification landing's line (or N-DEEP, with hideContent). */
+  notice?: React.ReactNode; hideContent?: boolean;
+}) {
+  // B-064 OV-SH-NOTI: the bell and 通知 tab only when the vendor's notification center admits this account.
+  return <VendorShellV3 locale={locale} name={scope.name} company={scope.company} notifications={await vendorBellAdmitted(scope.orgId)}>
+    {notice}
+    {hideContent ? null : <Suspense fallback={<VendorWorkbenchLoading screen={screen} locale={locale} />}>
       <VendorWorkbenchContent scope={scope} screen={screen} locale={locale} />
-    </Suspense>
+    </Suspense>}
     {screen === "home" ? <VendorAccountSync /> : null}
   </VendorShellV3>;
 }
