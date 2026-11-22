@@ -70,3 +70,25 @@ test("S1 Q17 R3-LIST: P-ACC reads through brandLeasesReadOnly, 403 on brandLease
   // A forged role does not lift the membership.
   await assert.rejects(brandLeasesReadOnly({ ...f.staff.maintenance, role: "accountant" }, {}, ON), denied);
 });
+
+test("Codex S1 r1: with B-017 enabled for the org, a native (unassigned) accountant still reads read only; managers unchanged", async () => {
+  const f = await fixture("B057 S1 b017");
+  const p = await property(f, "B017");
+  await unitWithLease(f, p, "K1", { status: "active", end: "2031-01-01" });
+  const before = process.env.CUSTOM_ROLES_ORG_ALLOWLIST;
+  process.env.CUSTOM_ROLES_ORG_ALLOWLIST = JSON.stringify([f.org]);
+  await db.query(`INSERT INTO platform_settings(key,value) VALUES('custom_roles',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
+    ON CONFLICT(key) DO UPDATE SET value=jsonb_set(excluded.value,'{allowed_org_ids}',coalesce(platform_settings.value->'allowed_org_ids','[]'::jsonb) || jsonb_build_array($1::text))`, [f.org]);
+  await db.query(`UPDATE organizations SET feature_flags=feature_flags || '{"custom_roles":true}'::jsonb WHERE id=$1`, [f.org]);
+  try {
+    const ON = { v3: async () => true, now: NOW };
+    const acc = await brandLeasesReadOnly(f.staff.accountant, {}, ON);
+    assert.equal(acc.state, "ready"); if (acc.state !== "ready") assert.fail(); assert.equal(acc.rows.length, 1);
+    await assert.rejects(brandLeases(f.staff.accountant, {}, ON), denied, "today's reader still 403s P-ACC");
+    const mgr = await brandLeases(f.staff.manager, {}, ON);
+    assert.equal(mgr.state, "ready");
+    await assert.rejects(brandLeasesReadOnly(f.staff.manager, {}, ON), denied);
+  } finally {
+    process.env.CUSTOM_ROLES_ORG_ALLOWLIST = before;
+  }
+});

@@ -1,5 +1,5 @@
 import React from "react";
-import { brandLeases, brandLeasesReadOnly, type LeasesInput } from "../../../../server/b3-leases";
+import { brandLeases, brandLeasesReadOnly, nativeStaffRole, type LeasesInput } from "../../../../server/b3-leases";
 import { FlowError, logServerError } from "../../../../server/errors";
 import { readSetupStep } from "../../../../server/onboarding-progress";
 import type { Session } from "../../../../server/types";
@@ -12,7 +12,7 @@ export async function LeasesV3Page({ session, params }: { session: Session; para
   const ops = await dailyOpsPanelEnabledForOrg(session.orgId);
   try {
     // Round 10 Q17: with the flag ON a native accountant gets the read-only reader; everyone else today's reader.
-    const read = ops && session.kind === "staff" && !session.customRole && session.role === "accountant" ? brandLeasesReadOnly : brandLeases;
+    const read = ops && nativeStaffRole(session) === "accountant" ? brandLeasesReadOnly : brandLeases;
     const data = await read(session, params);
     let canCreate = false;
     if (data.state === "ready" && data.total === 0 && !data.q) {
