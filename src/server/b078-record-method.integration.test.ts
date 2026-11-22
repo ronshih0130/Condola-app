@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
 import test from "node:test";
 import { Client } from "pg";
 import { buildStoredConsent } from "./consent";
@@ -32,29 +33,56 @@ const key = (k: string) => (e: unknown) => (e as { key?: string }).key === k;
 // pg query spy: records SQL text while active; may rewrite the B-087/B-078 brand_v3 read to return no row or fail.
 const FLAG_READ = /feature_flags -> 'brand_v3' AS v3 FROM public\.organizations/;
 type SpyMode = "observe" | "no_row" | "throw";
-let spy: { mode: SpyMode; seen: string[] } | null = null;
+type TraceEntry = { text: unknown; values: unknown };
+let spy: { mode: SpyMode; seen: string[]; trace: TraceEntry[] } | null = null;
 const originalQuery = Client.prototype.query;
 function installSpy() {
   (Client.prototype as unknown as { query: (...args: unknown[]) => unknown }).query = function (this: Client, ...args: unknown[]) {
     const text = typeof args[0] === "string" ? args[0] : (args[0] as { text?: string } | undefined)?.text ?? "";
     if (spy && this !== db) {
       spy.seen.push(text);
+      const values = Array.isArray(args[1]) ? args[1] : (args[0] as { values?: unknown } | undefined)?.values ?? null;
+      spy.trace.push({ text, values: values === null ? null : JSON.parse(JSON.stringify(values)) });
       if (FLAG_READ.test(text) && spy.mode === "no_row") args[0] = "SELECT NULL::jsonb AS v2, NULL::jsonb AS v3 WHERE $1::uuid IS NULL";
       if (FLAG_READ.test(text) && spy.mode === "throw") args[0] = "SELECT (1/($1::uuid IS NULL)::int)::text AS v2, NULL::jsonb AS v3";
     }
     return (originalQuery as unknown as (...a: unknown[]) => unknown).apply(this, args);
   };
 }
-async function spied<T>(mode: SpyMode, fn: () => Promise<T>): Promise<{ seen: string[]; result: PromiseSettledResult<T> }> {
-  spy = { mode, seen: [] };
+async function spied<T>(mode: SpyMode, fn: () => Promise<T>): Promise<{ seen: string[]; trace: TraceEntry[]; result: PromiseSettledResult<T> }> {
+  spy = { mode, seen: [], trace: [] };
   try {
     const [result] = await Promise.allSettled([fn()]);
-    return { seen: spy.seen, result };
+    return { seen: spy.seen, trace: spy.trace, result };
   } finally {
     spy = null;
   }
 }
 const flagReads = (seen: string[]) => seen.filter((s) => FLAG_READ.test(s)).length;
+
+// Codex code review SHOULD 1: full query-trace parity with base for calls with no method. SQL text and
+// parameters are recorded in order; generated IDs become <idN> by first appearance (per scenario) and ISO
+// timestamps become <ts>. The fixture was recorded by running this test, alone, on base ef8e7c0e with
+// B078_TRACE_RECORD=<file> (see the fixture's `source`).
+const TRACE_FIXTURE = "src/server/b078-legacy-trace.fixture.json";
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+const ISO_TS = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})/g;
+function normalizeTrace(entries: TraceEntry[]): TraceEntry[] {
+  const ids = new Map<string, string>();
+  const norm = (v: unknown): unknown => {
+    if (typeof v === "string") {
+      return v.replace(UUID, (m) => {
+        const k = m.toLowerCase();
+        if (!ids.has(k)) ids.set(k, `<id${ids.size + 1}>`);
+        return ids.get(k)!;
+      }).replace(ISO_TS, "<ts>");
+    }
+    if (Array.isArray(v)) return v.map(norm);
+    if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, norm(x)]));
+    return v;
+  };
+  return entries.map((e) => ({ text: norm(e.text), values: norm(e.values) }));
+}
 
 async function tenant() {
   const userId = randomUUID(), sessionId = randomUUID(), consent = buildStoredConsent("signup");
@@ -148,6 +176,37 @@ test.after(async () => {
   globalThis.fetch = savedFetch;
   if (savedBrandV2 === undefined) delete process.env.BRAND_V2; else process.env.BRAND_V2 = savedBrandV2;
   try { if (db) await db.end(); } finally { await clone?.cleanup(); }
+});
+
+test("MGT-143-AC4 (Codex code-review SHOULD 1): with no method, the full query trace (SQL + parameters) equals base ef8e7c0e for success, refusal, first record and replay", async () => {
+  const traces: Record<string, TraceEntry[]> = {};
+  const run = async (name: string, expect: "fulfilled" | "rejected", fn: () => Promise<unknown>) => {
+    const r = await spied("observe", fn);
+    assert.equal(r.result.status, expect, `${name}: ${r.result.status === "rejected" ? String(r.result.reason) : "fulfilled"}`);
+    assert.ok(r.trace.length > 5, `${name}: the spy recorded the call`);
+    traces[name] = normalizeTrace(r.trace);
+  };
+  await results(false);
+  const a = await lease("TWD", "b0780000-0000-4000-8000-0000000000a1");
+  await run("success", "fulfilled", () => recordPayment(admin, { leaseId: a.id, amountMajor: 1, paidOn: "2026-11-02", last5: "12345", reference: "trace" }));
+  await run("refusal", "rejected", () => recordPayment(admin, { leaseId: a.id, amountMajor: 1, paidOn: "2026-11-02", last5: "", reference: "trace" }));
+  await results(true);
+  try {
+    const b = await lease("TWD", "b0780000-0000-4000-8000-0000000000a2");
+    const input = { leaseId: b.id, amountMajor: 1, paidOn: "2026-11-02", last5: "12345", reference: "trace", requestId: "b0780000-0000-4000-8000-0000000000b1" };
+    await run("first", "fulfilled", () => recordPayment(admin, input));
+    await run("replay", "fulfilled", () => recordPayment(admin, input));
+  } finally {
+    await results(false);
+  }
+  const record = process.env.B078_TRACE_RECORD;
+  if (record) {
+    writeFileSync(record, JSON.stringify({ source: "recorded on base ef8e7c0e: B078_TRACE_RECORD=<file> rls-one.sh <base worktree> ... --test-name-pattern 'full query trace'", traces }, null, 1) + "\n");
+    return;
+  }
+  const fixture = JSON.parse(readFileSync(TRACE_FIXTURE, "utf8")) as { traces: Record<string, TraceEntry[]> };
+  assert.deepEqual(Object.keys(traces), ["success", "refusal", "first", "replay"]);
+  for (const name of Object.keys(traces)) assert.deepEqual(traces[name], fixture.traces[name], `${name}: head trace differs from base`);
 });
 
 test("MGT-143-AC4 CAP-M-49: staff cash in TWD needs no last five; stored as cash with NULL last five, allocated and posted like a transfer", async () => {
@@ -325,7 +384,7 @@ test("MGT-143-AC4b: recording cash sends nothing (no fetch; every delivery row i
   )).rows;
   assert.ok(rows.length >= 1, "the demo notice path ran (results OFF)");
   for (const d of rows) {
-    assert.notEqual(d.status, "sent");
+    assert.equal(d.status, "skipped");
     assert.ok(["demo_line", "sandbox_log"].includes(String(d.provider)), `provider ${d.provider}`);
   }
 });
