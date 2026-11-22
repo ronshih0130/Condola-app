@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
 import { brandLeaseGaps, brandLeasePanel, saveLeaseGapEmail } from "./b3-lease-panel";
+import { nextLeaseGapRequestId } from "../components/v3/m/leases/lease-gap-request";
 import { FlowError } from "./errors";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -101,4 +102,34 @@ test("MGT-113-AC4/AC5: 補這筆資料 writes only the email through B-015; P-AC
   if (p2.state !== "ready") assert.fail(); assert.deepEqual(p2.gaps, [], "the row's 待補資料 clears");
   const gaps = await brandLeaseGaps(f.staff.manager, [l.id]);
   assert.deepEqual(gaps?.ids, []);
+});
+
+test("Codex S3 r1: an occupant or guarantor without email never makes 待補資料 and is never offered for filling", async () => {
+  const f = await fixture("B057 S3 roles", true);
+  const l = await f.lease("active", [{ email: "t@example.test" }, { email: null, role: "occupant" }, { email: null, role: "guarantor" }]);
+  const g = await brandLeaseGaps(f.staff.manager, [l.id]);
+  assert.deepEqual(g, { k: 0, ids: [] });
+  const p = await brandLeasePanel(f.staff.manager, l.id);
+  if (p.state !== "ready") assert.fail();
+  assert.deepEqual(p.parties.map(x => x.contactId), [l.contacts[0]], "租客 lists tenant parties only");
+  assert.deepEqual(p.gaps, []); assert.equal(p.canFill, false);
+  for (const c of l.contacts.slice(1)) assert.deepEqual(await saveLeaseGapEmail(f.staff.manager, { leaseId: l.id, contactId: c, email: "x@example.test", requestId: randomUUID() }),
+    { ok: false, reason: "forbidden" });
+  const co = await f.lease("active", [{ email: "p@example.test" }, { email: null, role: "co_tenant" }]);
+  assert.deepEqual((await brandLeaseGaps(f.staff.manager, [co.id]))?.ids, [co.id], "a co-tenant without email still counts");
+});
+
+test("Codex S3 r1: after rejected_email_exists the corrected email saves under a fresh request id (the same id is refused)", async () => {
+  const f = await fixture("B057 S3 retry", true);
+  const l = await f.lease("active", [{ email: null }]);
+  await f.lease("active", [{ email: "taken@example.test" }]);
+  const first = randomUUID();
+  const rejected = await saveLeaseGapEmail(f.staff.manager, { leaseId: l.id, contactId: l.contacts[0], email: "taken@example.test", requestId: first });
+  assert.deepEqual(rejected, { ok: false, reason: "exists" });
+  const reused = await saveLeaseGapEmail(f.staff.manager, { leaseId: l.id, contactId: l.contacts[0], email: "free@example.test", requestId: first });
+  assert.equal(reused.ok, false, "B-015 refuses a changed payload under the rejected id (why the form rotates it)");
+  const next = nextLeaseGapRequestId(first, rejected, randomUUID);
+  assert.notEqual(next, first);
+  assert.deepEqual(await saveLeaseGapEmail(f.staff.manager, { leaseId: l.id, contactId: l.contacts[0], email: "free@example.test", requestId: next }), { ok: true });
+  assert.equal((await db.query("SELECT email::text FROM contacts WHERE id=$1", [l.contacts[0]])).rows[0].email, "free@example.test");
 });

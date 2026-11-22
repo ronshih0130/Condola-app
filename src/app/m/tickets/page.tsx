@@ -21,14 +21,15 @@ export const dynamic = "force-dynamic";
 export default async function TicketsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string; property?: string; unit?: string; room?: string; filter?: string; panel?: string; ticket?: string; failed?: string }>;
+  searchParams: Promise<{ error?: string; property?: string; unit?: string; room?: string; filter?: string; panel?: string; ticket?: string; failed?: string; note?: string; new?: string }>;
 }) {
   await requireCurrentConsent(undefined, "page");
   const session = await getSession();
-  // B-057 S2: brand_v3 + daily_ops_panel (fail closed). OFF renders today's page unchanged.
-  if (await dailyOpsPanelEnabledForOrg(session.orgId)) {
+  // B-057 S2: brand_v3 + daily_ops_panel (fail closed). OFF renders today's page unchanged. ?new=1 (幫租客新增報修)
+  // keeps today's full page with its #new-ticket create form, so creating a repair never needs a new frame.
+  if (await dailyOpsPanelEnabledForOrg(session.orgId) && (await searchParams).new !== "1") {
     const raw = await searchParams;
-    const params = { filter: raw.filter, panel: raw.panel, ticket: raw.ticket, failed: raw.failed };
+    const params = { filter: raw.filter, panel: raw.panel, ticket: raw.ticket, failed: raw.failed, note: raw.note };
     // eslint-disable-next-line @next/next/no-css-tags
     return <><link rel="stylesheet" href="/brand/v3/ops-list.css" /><link rel="stylesheet" href="/brand/v3/ops-drawer.css" /><Suspense key={raw.filter ?? ""} fallback={<RepairsLoading locale={session.locale} />}><RepairsV3Page session={session} params={params} /></Suspense></>;
   }
