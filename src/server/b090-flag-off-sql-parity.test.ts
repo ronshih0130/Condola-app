@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 // B-117 (TEN-53-AC8; Codex code r1 SHOULD): queries.ts = baseline + the B-078 cash edits + the B-117 withdrawn/replaced edit.
-import { withQueriesEdits } from "./b117-match-candidates";
+import { withB117TenantHistoryEdits, withQueriesEdits } from "./b117-match-candidates";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -268,7 +268,10 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
   for (const file of ["src/server/queries.ts", "src/server/payee.ts", "src/components/tenant-payee.tsx", "src/components/tenant-payment-history.tsx",
     "src/components/dialogs.tsx", "src/server/brand-v3.ts", "src/server/brand-v2.ts", "src/server/session.ts", "src/server/consent-gate.ts"]) {
     // B-078 CEO ruling (a): queries.ts also carries exactly the two legacy /m/bank cash exclusions.
-    assert.equal(readFileSync(file, "utf8"), file === "src/server/queries.ts" ? withQueriesEdits(show(PAY_BASE, file)) : show(PAY_BASE, file), `${file} is origin/main's`);
+    // Spec-Change (B-117 PR-060 a; TEN-53-AC8): tenant-payment-history.tsx hides tenant-withdrawn/replaced reports (two edits).
+    const expected = file === "src/server/queries.ts" ? withQueriesEdits(show(PAY_BASE, file))
+      : file === "src/components/tenant-payment-history.tsx" ? withB117TenantHistoryEdits(show(PAY_BASE, file)) : show(PAY_BASE, file);
+    assert.equal(readFileSync(file, "utf8"), expected, `${file} is origin/main's`);
   }
 });
 

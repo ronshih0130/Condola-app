@@ -6,6 +6,9 @@ import { Client } from "pg";
 import { buildStoredConsent } from "./consent";
 import { approveMatch, confirmPayment, recordPayment, rejectPayment } from "./domain";
 import { listMatches } from "./queries";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { TenantPayV3 } from "../components/v3/tenant/pay";
 import { decideBankMatch } from "./bank-matching";
 import { changeTenantReport, type ReportChangeInput } from "./b117-report-change";
 import { moneyMonthChangeLines } from "./b117-money-lines";
@@ -529,7 +532,7 @@ test("B1 (r2): the notice read path — admin, manager and accountant through th
   assert.deepEqual((await moneyMonthChangeLines(staff.admin, { month: "2090-04", reportIds: [e.newPaymentId!] })).edited, {});
 });
 
-test("readers: 繳款 stays ready with withdrawn and replaced rows; a later withdrawn report ends redo and P2; four-status data unchanged; flag-OFF paging visits every row once", async () => {
+test("readers: 繳款 stays ready with withdrawn and replaced rows; redo and P2 are main's (PR-060 a: the Q7 refinement is dropped); flag-OFF paging visits every row once", async () => {
   await flags();
   const f = await lease();
   const r0 = await report(f.a.s, f.lease, 500);
@@ -544,8 +547,8 @@ test("readers: 繳款 stays ready with withdrawn and replaced rows; a later with
   await change(f.a.s, { kind: "withdraw", paymentId: e.newPaymentId! });
   view = await tenantPayView(f.a.s, f.lease);
   assert.equal(view.state, "ready"); if (view.state !== "ready") return;
-  assert.equal(view.redo, null, "a withdrawn report sent after the refusal ends the redo");
-  assert.ok(!(await p2()).includes(r0), "and the staff P2 turn");
+  assert.ok(view.redo, "PR-060 a: redo stays main's rule (latest refusal, nothing pending); a withdrawal does not change it");
+  assert.ok((await p2()).includes(r0), "and so does the staff P2 turn");
   assert.equal(view.pay.canReport, true, "「回報已繳」 returns");
   const statuses = view.history.flatMap(l => l.reports.map(r => r.status)).sort();
   assert.deepEqual(statuses, ["rejected", "replaced", "withdrawn"]);
@@ -707,6 +710,41 @@ test("PR-058 a: a tenant-role session that sets any session setting, then insert
     await flags();
     const both = await report(f.b.s, f.lease, 1);
     assert.equal(await capturesOf(both), 1, "never twice");
+  } finally {
+    if (savedEnv === undefined) delete process.env.BRAND_V2; else process.env.BRAND_V2 = savedEnv;
+    await flags();
+  }
+});
+
+test("PR-060 a: the tenant 繳款 history shows B-117 rows only under the full gate — item flag OFF and effective v2 OFF show exactly main's history", async () => {
+  const savedEnv = process.env.BRAND_V2;
+  try {
+    delete process.env.BRAND_V2;
+    await flags();
+    const f = await lease();
+    const kept = await report(f.a.s, f.lease, 400), w = await report(f.a.s, f.lease, 300), e = await report(f.a.s, f.lease, 200);
+    await change(f.a.s, { kind: "withdraw", paymentId: w });
+    const edited = await change(f.a.s, { kind: "edit", paymentId: e, amountMajor: 150 });
+    if (edited.state !== "changed") throw new Error("edit failed");
+    const read = async () => {
+      const view = await tenantPayView(f.a.s, f.lease);
+      assert.equal(view.state, "ready"); if (view.state !== "ready") throw new Error("not ready");
+      const html = renderToStaticMarkup(React.createElement(TenantPayV3, { view, locale: "zh-TW", place: "P", company: "安居物業", brand: "租多啦" }));
+      return { view, html, statuses: view.history.flatMap(l => l.reports.map(r => r.status)).sort(), ids: view.history.flatMap(l => l.reports.map(r => r.id)).sort() };
+    };
+    const on = await read();
+    assert.deepEqual(on.statuses, ["replaced", "submitted", "submitted", "withdrawn"], "gate ON: the B-117 rows are listed");
+    assert.match(on.html, /已撤回/); assert.match(on.html, /撤回了，不算進已繳。/); assert.match(on.html, /已修改/);
+    for (const off of [{ item: false }, { v2: false }] as const) {
+      await flags(off);
+      const r = await read();
+      assert.deepEqual(r.ids, [kept, edited.newPaymentId!].sort(), `${JSON.stringify(off)}: exactly main's history (only the live reports)`);
+      assert.ok(!r.statuses.includes("withdrawn") && !r.statuses.includes("replaced"), JSON.stringify(off));
+      assert.doesNotMatch(r.html, /已撤回|已修改|撤回了，不算進已繳。|tenant-report-actions|已經確認了/, `${JSON.stringify(off)}: no B-117 line rendered`);
+      assert.equal(r.view.history.reduce((n, l) => n + (l.amountMinor ?? 0), 0), 40000 + 15000, "month totals are the live reports only");
+      assert.equal(r.view.editEnabled, false);
+      assert.deepEqual(r.view.ownPending, []);
+    }
   } finally {
     if (savedEnv === undefined) delete process.env.BRAND_V2; else process.env.BRAND_V2 = savedEnv;
     await flags();

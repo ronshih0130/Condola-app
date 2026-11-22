@@ -125,6 +125,8 @@ function HistoryReport({ r, locale, actions }: { r: PayReport; locale: Locale; a
   const copy = brandV3TenantPayCopy(locale);
   const amount = money(r.amountMinor, r.currency, locale);
   const struck = r.status === "withdrawn" || r.status === "replaced";
+  // B-117 (PR-060 a): defense in depth — with the gate OFF the reader returns no such report; never render one anyway.
+  if (struck && !actions?.enabled) return null;
   // The four original statuses render exactly as before (TEN-52-AC3); B-117 adds nodes only where they apply.
   return <li>
     <span><time dateTime={r.paidOn}>{r.paidOn}</time>　{struck ? <s className="num">{amount}</s> : <span className="num">{amount}</span>}</span>

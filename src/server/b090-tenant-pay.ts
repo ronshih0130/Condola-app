@@ -50,7 +50,9 @@ export async function tenantPayView(session: Session, leaseId: string, deps: Dep
   const read = deps.read ?? tenantPayRead, readHistory = deps.history ?? tenantPaymentHistory, readPayee = deps.payee ?? tenantPayee;
   const readEditEnabled = deps.editEnabled ?? ((orgId: string) => tenantReportEditEnabledForOrg(orgId));
   try {
-    const facts = await read(session, leaseId);
+    // B-117 (PR-060 a): the full gate first; OFF reads and renders exactly what main does (no B-117 rows at all).
+    const editEnabled = await readEditEnabled(session.orgId);
+    const facts = await read(session, leaseId, { b117: editEnabled });
     if (facts.state === "off") return { state: "off" };
     if (facts.state !== "ready") return { state: "error" };
     const history = await readHistory(session, leaseId, { view: "current", turn: true });
@@ -69,13 +71,12 @@ export async function tenantPayView(session: Session, leaseId: string, deps: Dep
     }
     // TEN-53-AC5 (TEN-51): the lease's latest refused report is the caller's own and nothing is waiting.
     const newestRejected = history.reports.find(r => r.status === "rejected");
-    // B-117: a withdrawn report sent after that refusal ends the redo turn (plain 「回報已繳」 returns, TEN-53-AC8).
-    const redo = history.turn.reReport && pay.canReport && !facts.pay.withdrawnAfterRejected ? { reason: newestRejected?.rejectionReason ?? null } : null;
+    const redo = history.turn.reReport && pay.canReport ? { reason: newestRejected?.rejectionReason ?? null } : null;
     return {
       state: "ready", currency: facts.bill.currency, pay, today: facts.pay.today, lastLast5: facts.pay.lastLast5, redo, account,
       // TEN-52-AC3: complete month totals from the v3 reader's SQL aggregate, never from the paged report list.
       history: payHistoryLines(facts.pay.months, facts.pay.billMonths), olderMonths: facts.pay.olderMonths, ownPending: facts.pay.ownPending ?? [],
-      editEnabled: await readEditEnabled(session.orgId),
+      editEnabled,
     };
   } catch (error) {
     logServerError("b090_tenant_pay", error);

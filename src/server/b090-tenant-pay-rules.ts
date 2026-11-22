@@ -21,8 +21,6 @@ export type TenantPayFacts = {
   ownPending: OwnPendingReport[];
   /** B-117 Q38: each billing month's state, so a history month whose reports were all withdrawn keeps the normal status. */
   billMonths: BillMonth[];
-  /** B-117 (design note §5.3, Q7): a withdrawn report on the lease was sent after the lease's newest rejected one. */
-  withdrawnAfterRejected: boolean;
 };
 
 export type OwnPendingReport = { id: string; amountMinor: number; currency: string; paidOn: string; last5: string | null; reference: string | null };

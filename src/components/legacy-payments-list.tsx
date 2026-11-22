@@ -14,7 +14,8 @@ import type { Session } from "@/server/types";
 
 export async function LegacyPaymentsList({ session, error, returnTo }: { session: Session; error?: string; returnTo?: "/m/payments/list" }) {
   const t = makeT(session.locale);
-  const rows = await listPayments(session);
+  // B-117 (PR-060 a): a tenant-withdrawn or tenant-replaced report has no words on this legacy list and never counted.
+  const rows = (await listPayments(session)).filter((r) => r.status !== "withdrawn" && r.status !== "replaced");
   const ownerCollected = await ownerCollectedPaymentIds(session, rows.filter((r) => r.status === "submitted").map((r) => r.id));
   const canAct = can(session, "pay.record");
   const canReverse = can(session, "pay.reverse");
