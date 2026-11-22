@@ -22,7 +22,7 @@ const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")
 const session: Session = { userId: id(1), sessionId: id(2), orgId: id(3), liveOrgId: id(3), environment: "live", kind: "staff", role: "manager",
   locale: "zh-TW", calendar: "gregorian", leaseId: null, name: "Synthetic", email: "" };
 const anchors = (html: string) => [...html.matchAll(/<a [^>]*href="([^"]+)"[^>]*>(.*?)<\/a>/g)].map(m => [m[1].replace(/&amp;/g, "&"), m[2]]);
-const ready = (extra: Partial<Extract<PayConfirmPanel, { state: "ready" }>> = {}): PayConfirmPanel => ({ state: "ready", id: id(7), submitted: true,
+const ready = (extra: Partial<Extract<PayConfirmPanel, { state: "ready" }>> = {}): PayConfirmPanel => ({ state: "ready", id: id(7), status: "submitted",
   amountMinor: "1200000", currency: "TWD", paidOn: "2026-11-12", last5: "54321", note: null, place: "Road 1 3F", tenant: "Synthetic A", ...extra });
 const drawer = (panel: PayConfirmPanel) => renderToStaticMarkup(<PayConfirmDrawer session={session} panel={panel} closeHref="/m/payments?month=2026-11&tab=yours"
   retryHref={`/m/payments?month=2026-11&tab=yours&confirm=${id(7)}`} returnTo="/m/payments?month=2026-11&tab=yours" action={async () => {}} />);
@@ -40,8 +40,14 @@ test("S4 panel (R10-PAY-SHOT-PANEL, D2 = A): title, read-only 金額 / 繳款日
   for (const word of ["收款日期", "確認已收到", "代屋主"]) assert.ok(!html.includes(word), word);
 });
 test("S4 states: already confirmed (no button), read error with retry inside the panel, no permission; skeleton without NT$0", () => {
-  const done = drawer(ready({ submitted: false }));
+  const done = drawer(ready({ status: "confirmed" }));
   assert.ok(done.includes("已確認繳款")); assert.doesNotMatch(done, /<form|btn pri/);
+  // Codex S4 r1: rejected and reversed are never shown as confirmed; neutral panel, no button.
+  for (const status of ["rejected", "reversed"] as const) {
+    const html = drawer(ready({ status }));
+    assert.doesNotMatch(html, /已確認繳款/, status); assert.doesNotMatch(html, /<form|btn pri|name="paymentId"/, status);
+    assert.ok(html.includes("金額") && html.includes("取消"), status);
+  }
   const failed = drawer({ state: "unavailable" });
   assert.ok(failed.includes("資料載入失敗")); assert.ok(anchors(failed).some(([href, label]) => href === `/m/payments?month=2026-11&tab=yours&confirm=${id(7)}` && label === "再試一次"));
   const forbidden = drawer({ state: "forbidden" });

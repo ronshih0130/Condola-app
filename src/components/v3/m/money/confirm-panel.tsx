@@ -29,14 +29,15 @@ export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnT
         <dt>{c.last5}</dt><dd>{panel.last5 ?? "—"}</dd>
         <dt>{c.note}</dt><dd>{panel.note ?? "—"}</dd>
       </dl>
-      {!panel.submitted ? <p role="status">{c.confirmed}</p> :
+      {panel.status === "confirmed" && <p role="status" data-testid="pay-confirmed">{c.confirmed}</p>}
+      {panel.status !== "submitted" ? null :
       <form action={action} className="v3-ops-drawer-foot">
         <input type="hidden" name="paymentId" value={panel.id} />
         <input type="hidden" name="returnTo" value={returnTo} />
         <button type="submit" className="btn pri" data-testid="confirm-payment">{c.confirm}</button>
         <Link className="btn txt" href={closeHref} scroll={false} data-ops-close="">{c.cancel}</Link>
       </form>}
-      {!panel.submitted && <Link className="btn txt" href={closeHref} scroll={false} data-ops-close="">{c.cancel}</Link>}
+      {panel.status !== "submitted" && <Link className="btn txt" href={closeHref} scroll={false} data-ops-close="">{c.cancel}</Link>}
     </>}
   </OpsDrawer>;
 }

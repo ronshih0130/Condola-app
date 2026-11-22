@@ -39,8 +39,9 @@ async function fixture(name: string) {
   const contact = (await db.query("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'Synthetic A',true) RETURNING id::text", [org])).rows[0].id as string;
   await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [org, lease, contact]);
   const payment = async (source: string, status = "submitted") => (await db.query(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,reference,status,source,
-      confirmed_by,confirmed_at) VALUES($1,$2,$3,$4,'TWD',1200000,'2026-11-12','bank_transfer','54321','Synthetic memo',$5::payment_status,$6::payment_source,
-      CASE WHEN $5='confirmed' THEN $7::uuid END, CASE WHEN $5='confirmed' THEN now() END) RETURNING id::text`,
+      confirmed_by,confirmed_at,rejected_reason) VALUES($1,$2,$3,$4,'TWD',1200000,'2026-11-12','bank_transfer','54321','Synthetic memo',$5::payment_status,$6::payment_source,
+      CASE WHEN $5 IN ('confirmed','reversed') THEN $7::uuid END, CASE WHEN $5 IN ('confirmed','reversed') THEN now() END,
+      CASE WHEN $5='rejected' THEN 'Synthetic reason' END) RETURNING id::text`,
     [org, property, lease, contact, status, source, staff.admin.userId])).rows[0].id as string;
   return { org, staff, payment };
 }
@@ -54,7 +55,7 @@ test("S4 reader: the tenant report as reported, for P-ADM / P-MGR / P-ACC; P-MNT
   const before = await counts(f.org);
   for (const role of ["admin", "manager", "accountant"] as const) {
     const r = await brandPayConfirm(f.staff[role], p);
-    assert.deepEqual(r, { state: "ready", id: p, submitted: true, amountMinor: "1200000", currency: "TWD", paidOn: "2026-11-12", last5: "54321",
+    assert.deepEqual(r, { state: "ready", id: p, status: "submitted", amountMinor: "1200000", currency: "TWD", paidOn: "2026-11-12", last5: "54321",
       note: "Synthetic memo", place: "Road 3F", tenant: "Synthetic A" }, role);
   }
   await assert.rejects(brandPayConfirm(f.staff.maintenance, p), (e: unknown) => e instanceof FlowError && e.key === "errors.forbidden");
@@ -62,7 +63,13 @@ test("S4 reader: the tenant report as reported, for P-ADM / P-MGR / P-ACC; P-MNT
   const staffEntry = await f.payment("manager_entry");
   assert.deepEqual(await brandPayConfirm(f.staff.admin, staffEntry), { state: "not_found" });
   const done = await f.payment("tenant_portal", "confirmed");
-  const r = await brandPayConfirm(f.staff.admin, done); assert.equal(r.state === "ready" && r.submitted, false);
+  const r = await brandPayConfirm(f.staff.admin, done); assert.equal(r.state === "ready" && r.status, "confirmed");
+  // Codex S4 r1: rejected and reversed keep their real status (never "confirmed").
+  for (const status of ["rejected", "reversed"]) {
+    const x = await f.payment("tenant_portal", status);
+    const v = await brandPayConfirm(f.staff.admin, x);
+    assert.equal(v.state === "ready" && v.status, status);
+  }
   const g = await fixture("B057 S4 other");
   assert.deepEqual(await brandPayConfirm(g.staff.admin, p), { state: "not_found" });
   assert.deepEqual(await brandPayConfirm(f.staff.admin, "not-a-uuid"), { state: "not_found" });

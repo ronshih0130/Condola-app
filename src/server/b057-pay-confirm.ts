@@ -14,10 +14,14 @@ import type { Session } from "./types";
  * owner-collected report keeps today's refusal until the M-PROXY sheet is re-landed (B-085, D3 = A). 0 outbound.
  */
 export type PayConfirmPanel = { state: "unavailable" | "not_found" | "forbidden" } | {
-  state: "ready"; id: string; submitted: boolean; amountMinor: string; currency: string; paidOn: string;
+  /** The payment's real status (Codex S4 r1): only submitted gets the button, only confirmed says 已確認繳款;
+   * rejected / reversed get a neutral panel (the reported rows, no claim and no button). */
+  state: "ready"; id: string; status: PaymentStatus; amountMinor: string; currency: string; paidOn: string;
   last5: string | null; note: string | null; place: string; tenant: string | null;
 };
 type Deps = { transaction?: typeof tx };
+export type PaymentStatus = "submitted" | "confirmed" | "rejected" | "reversed";
+const STATUSES: readonly string[] = ["submitted", "confirmed", "rejected", "reversed"];
 
 /** $1 org, $2 payment. A tenant-portal report on a lease of this organisation, with its primary tenant. */
 export const PAY_CONFIRM_SQL = `SELECT p.id::text, p.status::text AS status, p.amount_minor::text AS "amountMinor", p.currency,
@@ -45,9 +49,8 @@ export async function brandPayConfirm(session: Session, paymentId: string, deps:
       return withEffectiveReadAuthority(client, admitted, "pay.record", async () => {
         const row = (await client.query<{ id: string; status: string; amountMinor: string; currency: string; paidOn: string; last5: string | null; note: string | null; place: string; tenant: string | null }>(
           PAY_CONFIRM_SQL, [admitted.orgId, paymentId])).rows[0];
-        if (!row) return { state: "not_found" as const };
-        const { status, ...rest } = row;
-        return { state: "ready" as const, ...rest, submitted: status === "submitted" };
+        if (!row || !STATUSES.includes(row.status)) return { state: "not_found" as const };
+        return { state: "ready" as const, ...row, status: row.status as PaymentStatus };
       });
     }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
   } catch (error) {
