@@ -9,7 +9,7 @@ import { FlowError } from "./errors";
 import { isUuid } from "./repair-rules";
 import { getSession } from "./session";
 import { respondTime, tenantVisitEnabledForOrg, withdrawEntry, type VisitWriteResult } from "./b088-visit";
-import { sheetSlots, visitFormInput } from "./b088-visit-rules";
+import { repairDraft, sheetSlots, visitFormInput, type RepairCreateState } from "./b088-visit-rules";
 import type { Session } from "./types";
 
 /**
@@ -50,28 +50,38 @@ function failed(ticketId: string, sheet: "change" | "withdraw" | null, slots: st
   redirect(`/t/repair?${params.toString()}`);
 }
 
-/** RT-REPAIR-NEW 「送出報修」 with the visit choice (TEN-56-AC1): one transaction for the ticket and its visit row. */
-export async function actionTenantRepairV3(formData: FormData) {
+/**
+ * RT-REPAIR-NEW 「送出報修」 with the visit choice (TEN-56-AC1): one transaction for the ticket and its visit row.
+ * Used with useActionState: a failed save returns the error and the typed draft, so the form comes back with every
+ * field kept and the GS-02 「再試一次」 (Codex code r1 SHOULD). The draft keeps the same request id, so a retry after an
+ * ambiguous failure cannot record a second visit row (the gateway refuses a reused id with another ticket).
+ */
+export async function actionTenantRepairV3(prev: RepairCreateState, formData: FormData): Promise<RepairCreateState> {
   await requireCurrentConsent();
+  let session: Session;
+  try { session = await tenantV3(); } catch (error) { bounce("/t/repair", error); }
+  const draft = repairDraft(formData);
+  let id: string;
   try {
-    const session = await tenantV3();
-    const leaseId = text(formData.get("leaseId"));
-    const requestId = text(formData.get("requestId"));
-    if (!isUuid(requestId)) throw new FlowError("errors.notFound");
-    const visit = visitFormInput(formData.get("visit"), formData.getAll("slots"));
+    if (!isUuid(draft.requestId)) throw new FlowError("errors.notFound");
+    const visit = visitFormInput(draft.visit || null, draft.slots);
     if (visit === "required") throw new FlowError("errors.required");
     if (visit === "invalid") throw new FlowError("errors.generic");
-    const id = await createTicket(session, {
-      leaseId,
-      category: text(formData.get("category")) || "other",
-      title: text(formData.get("title")),
-      description: text(formData.get("description")),
+    id = await createTicket(session, {
+      leaseId: text(formData.get("leaseId")),
+      category: draft.category || "other",
+      title: draft.title,
+      description: draft.description,
       priority: "normal",
-    }, { ...visit, requestId });
-    redirect(`/t/repair?done=1&id=${id}`);
+    }, { ...visit, requestId: draft.requestId });
   } catch (error) {
-    bounce("/t/repair", error);
+    if (isRedirect(error)) throw error;
+    const key = error instanceof FlowError ? error.key : "errors.generic";
+    if (key === "errors.notFound") bounce("/t/repair", error);
+    if (key === "errors.generic") console.error("action failed:", error instanceof Error ? error.message : String(error));
+    return { error: key, draft, attempt: (prev?.attempt ?? 0) + 1 };
   }
+  redirect(`/t/repair?done=1&id=${id}`);
 }
 
 /** 「確定取消授權」 (TEN-56-AC2, AC9): 授權進入 → 在家 with at least one slot. */

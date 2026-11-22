@@ -49,7 +49,8 @@ export function TenantRepairListV3({ repairs, locale, notices, empty, newForm }:
 
 type FormAction = (formData: FormData) => void | Promise<void>;
 /** B-088: the forms behind 「可以」, 「換個時間」 and 「取消授權進入」, and which sheet the URL opened. */
-export type VisitControls = { sheet: "change" | "withdraw" | null; requestId: string; respond: FormAction; withdraw: FormAction };
+/** `keep` (GS-02): the kept slots query (`&slots=…`) carried by every link that reopens a sheet. */
+export type VisitControls = { sheet: "change" | "withdraw" | null; keep?: string; requestId: string; respond: FormAction; withdraw: FormAction };
 
 /** The lead: the B-088 time sentence when one applies (TEN-56-AC3, AC9), else today's whose-turn sentence. */
 export function visitLead(visit: TenantRepairVisit | undefined, locale: Locale): string | null {
@@ -110,19 +111,19 @@ export function TenantRepairProgressV3({ repair, locale, calendar, company, noti
       {answerable && visit.state === "question" ? <>
         <div className="t-rp-actions">
           <form action={controls.respond}>{hidden("accepted")}<button className="btn pri" type="submit" data-testid="tenant-visit-yes">{v.yes}</button></form>
-          <Link className="t-rp-outline" href={`${back}&change=1`} data-testid="tenant-visit-change">{v.change}</Link>
+          <Link className="t-rp-outline" href={`${back}&change=1${controls.keep ?? ""}`} data-testid="tenant-visit-change">{v.change}</Link>
         </div>
         {visit.currentSlots.length ? <p className="t-rp-muted">{fill(v.changeHint, { slots: visit.currentSlots.map(k => v.slots[k]).join(v.slotJoin) })}</p> : null}
       </> : null}
-      {answerable && visit.state === "agreed" ? <Link className="t-rp-outline" href={`${back}&change=1`} data-testid="tenant-visit-change">{v.change}</Link> : null}
-      {authorised ? <Link className="t-rp-text" href={`${back}&withdraw=1`} data-testid="tenant-visit-withdraw">{v.withdraw}</Link> : null}
+      {answerable && visit.state === "agreed" ? <Link className="t-rp-outline" href={`${back}&change=1${controls.keep ?? ""}`} data-testid="tenant-visit-change">{v.change}</Link> : null}
+      {authorised ? <Link className="t-rp-text" href={`${back}&withdraw=1${controls.keep ?? ""}`} data-testid="tenant-visit-withdraw">{v.withdraw}</Link> : null}
     </div> : null}
     {answerable && controls.sheet === "change" ? <div className="t-rp-card t-rp-sheet" role="dialog" aria-labelledby="tenant-visit-change-title" data-testid="tenant-visit-change-sheet">
       <h2 id="tenant-visit-change-title">{v.change}</h2>
       <p>{v.changeSheetLine}</p>
       <form action={controls.respond}>{hidden("change_requested")}
         <SlotPills locale={locale} checked={visit.currentSlots} />
-        <div className="t-rp-actions"><button className="btn pri" type="submit">{v.send}</button><Link className="t-rp-text" href={back}>{v.notNow}</Link></div>
+        <div className="t-rp-actions"><button className="btn pri" type="submit">{v.send}</button><Link className="t-rp-text" href={`${back}${controls.keep ?? ""}`}>{v.notNow}</Link></div>
       </form>
     </div> : null}
     {authorised && controls.sheet === "withdraw" ? <div className="t-rp-card t-rp-sheet" role="dialog" aria-labelledby="tenant-visit-withdraw-title" data-testid="tenant-visit-withdraw-sheet">
@@ -132,7 +133,7 @@ export function TenantRepairProgressV3({ repair, locale, calendar, company, noti
         <input type="hidden" name="ticketId" value={repair.id} />
         <input type="hidden" name="requestId" value={controls.requestId} />
         <SlotPills locale={locale} checked={visit.currentSlots} />
-        <div className="t-rp-actions"><button className="btn pri" type="submit">{v.withdrawConfirm}</button><Link className="t-rp-text" href={back}>{v.notNow}</Link></div>
+        <div className="t-rp-actions"><button className="btn pri" type="submit">{v.withdrawConfirm}</button><Link className="t-rp-text" href={`${back}${controls.keep ?? ""}`}>{v.notNow}</Link></div>
       </form>
     </div> : null}
     <div className="t-rp-card" data-testid="repair-detail">

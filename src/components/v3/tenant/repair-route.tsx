@@ -4,6 +4,8 @@ import { makeT, type T } from "../../../i18n";
 import { brandV3TenantVisitCopy } from "../../../i18n/lanes/brand-v3-tenant-visit";
 import { SLOT_KINDS, canonicalSlots, type SlotKind } from "../../../server/b088-visit-rules";
 import { actionRespondTime, actionTenantRepairV3, actionWithdrawEntry } from "../../../server/b088-visit-actions";
+import type { TenantRepairProgress } from "../../../server/b090-tenant-lease-repair";
+import { NewRepairVisitForm, type NewRepairLabels } from "./repair-new-visit";
 import { REPAIR_CAT_KEY } from "../../../lib/repair-labels";
 import { tenantRepairView } from "../../../server/b090-tenant-lease-repair";
 import { isUuid } from "../../../server/repair-rules";
@@ -16,14 +18,8 @@ type FormAction = (formData: FormData) => void | Promise<void>;
 export type RepairParams = { error?: string; done?: string; id?: string; cancel?: string; cancelled?: string; change?: string; withdraw?: string; failed?: string; slots?: string };
 type Props = { session: Session; leaseId: string; company: string; params: RepairParams; actions: { ticket: FormAction; cancel: FormAction } };
 
-/**
- * Today's 新增報修 form (same fields, names and action as the existing page), inside the v3 list's card. With B-088's
- * tenant_visit flag ON (`visit`), it posts to the B-088 create action and gains the visit section (TEN-56-AC1):
- * 「師傅來的時候」 with two radios, 「只限這一件報修，隨時可以取消。」 and 方便的時段 (at least one unless 授權進入, checked
- * on the server). The approved 發生什麼事／照片 field arrangement is B-090's (named AC1 dependency).
- */
-export function NewRepairForm({ t, leaseId, action, locale, visit }: { t: T; leaseId: string; action: FormAction; locale: Session["locale"]; visit: boolean }) {
-  const v = brandV3TenantVisitCopy(locale);
+/** Today's 新增報修 form (same fields, names and action as the existing page), inside the v3 list's card. */
+function NewRepairForm({ t, leaseId, action }: { t: T; leaseId: string; action: FormAction }) {
   return <form action={action}>
     <input type="hidden" name="leaseId" value={leaseId} />
     <h3>{t("i_repair_new")}</h3>
@@ -46,21 +42,35 @@ export function NewRepairForm({ t, leaseId, action, locale, visit }: { t: T; lea
       <label className="f">{t("i_repair_detail_optional")}</label>
       <textarea className="inp" name="description" defaultValue="" />
     </div>
-    {visit ? <><fieldset className="fg t-rp-visit" data-testid="repair-visit">
-      <legend className="f">{v.visitLabel}</legend>
-      <input type="hidden" name="requestId" value={globalThis.crypto.randomUUID()} />
-      <label className="t-rp-option"><input type="radio" name="visit" value="home" required /> {v.home}</label>
-      <label className="t-rp-option"><input type="radio" name="visit" value="authorised_entry" required /> {v.entry}</label>
-      <p className="t-rp-muted">{v.entryNote}</p>
-    </fieldset>
-    <fieldset className="fg t-rp-visit" data-testid="repair-visit-slots">
-      <legend className="f">{v.slotsLabel}</legend>
-      <div className="t-rp-pills">
-        {SLOT_KINDS.map(kind => <label key={kind} className="t-rp-pill"><input type="checkbox" name="slots" value={kind} /> {v.slots[kind]}</label>)}
-      </div>
-    </fieldset></> : null}
     <button className="btn pri block" type="submit" data-testid="submit-repair">{t("i_submit_repair")}</button>
   </form>;
+}
+
+/**
+ * B-088 (tenant_visit ON): the words for the 3.0 新增報修 with the visit section (TEN-56-AC1), built on the server. Today's
+ * field words are the same keys as the form above; the visit words are the B-088 lane's (P52); the GS-02 pair is the
+ * lane's save-error line and 「再試一次」. The approved 發生什麼事／照片 arrangement is B-090's (named AC1 dependency).
+ */
+export function newRepairLabels(t: T, locale: Session["locale"]): NewRepairLabels {
+  const v = brandV3TenantVisitCopy(locale);
+  return {
+    heading: t("i_repair_new"), type: t("i_repair_type"), choose: t("i_choose"),
+    categories: (["plumbing", "electrical", "appliance", "hvac", "other"] as const).map(value => ({ value, label: t(`i_cat_${value}`) })),
+    short: t("i_repair_short"), titlePlaceholder: t("i_ph_title"), detail: t("i_repair_detail_optional"), submit: t("i_submit_repair"),
+    required: t("i_required"), visitLabel: v.visitLabel, home: v.home, entry: v.entry, entryNote: v.entryNote, slotsLabel: v.slotsLabel,
+    slots: SLOT_KINDS.map(value => ({ value, label: v.slots[value] })), saveFailed: v.saveFailed, retry: v.retry,
+  };
+}
+
+/**
+ * GS-02 after a failed 「換個時間」 / 取消授權進入 save: the slots the tenant had ticked ride in `slots` (slot kinds only), are
+ * pre-selected in the sheet, and are carried by every link that reopens a sheet (`keep`), so a newer proposal or a 「先不要」
+ * in between never drops them (Codex code r1 SHOULD).
+ */
+export function keptVisit(repair: TenantRepairProgress, params: RepairParams): { repair: TenantRepairProgress; keep: string } {
+  const kept = params.slots ? canonicalSlots(params.slots.split(",")) : null;
+  if (!kept?.length || !repair.visit) return { repair, keep: "" };
+  return { repair: { ...repair, visit: { ...repair.visit, currentSlots: kept as SlotKind[] } }, keep: `&slots=${kept.join(",")}` };
 }
 
 /** Today's cancel confirmation (only while the repair is open), posting to the existing cancel action. */
@@ -93,23 +103,24 @@ async function TenantRepairBody({ session, leaseId, company, params, actions }: 
         {params.done ? <div className="alert ok" data-testid="repair-sent"><p>{t("i_repair_success_hint")}</p></div> : null}
       </>}
       empty={{ title: t("i_repair_tenant_empty"), hint: t("i_repair_tenant_empty_hint") }}
-      newForm={<NewRepairForm t={t} leaseId={leaseId} action={view.visitsOn ? actionTenantRepairV3 : actions.ticket} locale={session.locale} visit={!!view.visitsOn} />} />;
+      newForm={view.visitsOn
+        ? <NewRepairVisitForm leaseId={leaseId} requestId={globalThis.crypto.randomUUID()} action={actionTenantRepairV3} labels={newRepairLabels(t, session.locale)} />
+        : <NewRepairForm t={t} leaseId={leaseId} action={actions.ticket} />} />;
   }
   const { repair } = view;
   const confirming = params.cancel === "1" && repair.status === "open";
   // GS-02 save error: the sheet reopens with the slots the tenant had ticked (`slots`), and 「再試一次」 keeps them.
-  const kept = params.slots ? canonicalSlots(params.slots.split(",")) : null;
-  const shown = kept?.length && repair.visit ? { ...repair, visit: { ...repair.visit, currentSlots: kept as SlotKind[] } } : repair;
+  const { repair: shown, keep } = keptVisit(repair, params);
   const sheet = confirming ? null : params.change === "1" ? "change" as const : params.withdraw === "1" ? "withdraw" as const : null;
   const visitCopy = brandV3TenantVisitCopy(session.locale);
   return <TenantRepairProgressV3 repair={shown} locale={session.locale} calendar={session.calendar} company={company}
-    controls={repair.visit ? { sheet, requestId: globalThis.crypto.randomUUID(), respond: actionRespondTime, withdraw: actionWithdrawEntry } : undefined}
+    controls={repair.visit ? { sheet, keep, requestId: globalThis.crypto.randomUUID(), respond: actionRespondTime, withdraw: actionWithdrawEntry } : undefined}
     category={{ label: t("i_repair_type"), value: t(REPAIR_CAT_KEY[repair.category] ?? "i_cat_other") }}
     notices={<>
       <ErrorBanner t={t} error={params.error} />
       {params.failed === "1" && repair.visit ? <div className="alert bad" role="alert" data-testid="tenant-visit-failed">
         <p>{visitCopy.saveFailed}</p>
-        <Link className="t-rp-outline" href={`/t/repair?id=${repair.id}${sheet ? `&${sheet}=1` : ""}${kept?.length ? `&slots=${kept.join(",")}` : ""}`}>{visitCopy.retry}</Link>
+        <Link className="t-rp-outline" href={`/t/repair?id=${repair.id}${sheet ? `&${sheet}=1` : ""}${keep}`}>{visitCopy.retry}</Link>
       </div> : null}
       {params.done ? <div className="alert ok" data-testid="repair-sent">
         <p>{t("i_repair_success_title", { number: repair.number })}</p>

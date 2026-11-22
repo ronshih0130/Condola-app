@@ -289,6 +289,7 @@ function repairRouteMocks(state: RepairState) {
     get "../../../i18n/lanes/brand-v3-tenant-visit"() { return requireHere("../i18n/lanes/brand-v3-tenant-visit"); },
     get "../../../server/b088-visit-rules"() { return requireHere("./b088-visit-rules"); },
     "../../../server/b088-visit-actions": { actionTenantRepairV3: "/ticket-v3", actionRespondTime: "/respond", actionWithdrawEntry: "/withdraw" },
+    get "./repair-new-visit"() { return requireHere("../components/v3/tenant/repair-new-visit"); },
     "../../../server/repair-rules": repairRules,
     "../../../server/types": {},
     "../../repair-thread": { RepairThread: (p: { ticketId: string; comments: { id: string }[]; photos: { id: string }[]; allowInternal: boolean; returnTo: string }) =>

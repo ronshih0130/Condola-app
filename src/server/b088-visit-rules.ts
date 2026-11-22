@@ -109,3 +109,16 @@ export function visitWhen(iso: string, timezone: string, locale: "zh-TW" | "en")
 export function timeLeadApplies(status: string): boolean {
   return status === "open" || status === "triaged" || status === "assigned";
 }
+
+/** GS-02 (TEN-56-AC1): what the tenant typed on 新增報修, kept across a failed save (never stored, never in a URL). */
+export type RepairDraft = { category: string; title: string; description: string; visit: string; slots: string[]; requestId: string };
+/** The 3.0 create action's state: null until a save fails; then the error key and the draft to show again. */
+export type RepairCreateState = null | { error: string; draft: RepairDraft; attempt: number };
+const field = (value: FormDataEntryValue | null) => (typeof value === "string" ? value : "");
+export function repairDraft(formData: FormData): RepairDraft {
+  return {
+    category: field(formData.get("category")), title: field(formData.get("title")), description: field(formData.get("description")),
+    visit: field(formData.get("visit")), slots: formData.getAll("slots").filter((v): v is string => typeof v === "string"),
+    requestId: field(formData.get("requestId")),
+  };
+}

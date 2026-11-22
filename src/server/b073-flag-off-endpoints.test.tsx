@@ -541,7 +541,9 @@ test("B-088 visit actions: brand_v3 OFF, tenant_visit OFF or its lookup throwing
         if (key === "get" || key === "getAll") return (field: string) => { calls.push(`READ:${field}`); return null; };
         return Reflect.get(target, key);
       } });
-      await assert.rejects(actions[name](form as FormData), /NEXT_REDIRECT/, `${name} ${mode}`);
+      // actionTenantRepairV3 is a useActionState action: (previous state, form)
+      const run = name === "actionTenantRepairV3" ? (actions[name] as unknown as (p: null, f: FormData) => Promise<unknown>)(null, form as FormData) : actions[name](form as FormData);
+      await assert.rejects(run, /NEXT_REDIRECT/, `${name} ${mode}`);
       const flags = mode === "brand_v3 OFF" ? ["flag"] : ["flag", "item-flag"];
       assert.deepEqual(calls, ["consent", "session", "guard", ...flags, "redirect:/t/repair?error=errors.notFound"], `${name} ${mode}`);
     }

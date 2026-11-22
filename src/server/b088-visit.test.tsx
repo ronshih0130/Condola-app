@@ -2,11 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import ts from "typescript";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { TenantRepairProgressV3, visitLead, type VisitControls } from "../components/v3/tenant/repair";
 import { TenantHomeV3 } from "../components/v3/tenant/home";
-import { NewRepairForm } from "../components/v3/tenant/repair-route";
+import { keptVisit, newRepairLabels } from "../components/v3/tenant/repair-route";
+import { NewRepairVisitForm } from "../components/v3/tenant/repair-new-visit";
+import * as errorsModule from "./errors";
+import * as repairRulesModule from "./repair-rules";
+import * as rulesModule from "./b088-visit-rules";
 import { brandV3TenantVisitCopy } from "../i18n/lanes/brand-v3-tenant-visit";
 import { canonicalSlots, parseTenantVisits, sheetSlots, timeLeadApplies, visitFormInput, visitWhen, type TenantVisit } from "./b088-visit-rules";
 import { repairStage, repairSteps, repairVisit, tenantRepairView, type TenantRepairProgress } from "./b090-tenant-lease-repair";
@@ -194,19 +200,108 @@ test("PR-008: the repair view reads visits only with tenant_visit ON; OFF is the
   assert.equal((await tenantRepairView(session, "lease", undefined, deps(true))).state === "list" && (await tenantRepairView(session, "lease", undefined, deps(true)) as { visitsOn?: true }).visitsOn, true);
 });
 
-test("TEN-56-AC1 RT-REPAIR-NEW: the visit section (radios, note, three slot checkboxes, request id) only with tenant_visit ON", () => {
-  const t = ((key: string) => key) as never;
-  const on = renderToStaticMarkup(<NewRepairForm t={t} leaseId="lease-a" action={"/ticket-v3" as never} locale="zh-TW" visit />);
-  assert.match(on, /^<form action="\/ticket-v3"><input type="hidden" name="leaseId" value="lease-a"\/>/);
-  assert.match(on, /<fieldset class="fg t-rp-visit" data-testid="repair-visit"><legend class="f">師傅來的時候<\/legend><input type="hidden" name="requestId" value="[0-9a-f-]{36}"\/>/);
+const labels = newRepairLabels(((key: string) => key) as never, "zh-TW");
+test("TEN-56-AC1 RT-REPAIR-NEW (tenant_visit ON): today's fields, then the visit section (radios, note, three slot checkboxes, request id), then 送出報修", () => {
+  const on = renderToStaticMarkup(<NewRepairVisitForm leaseId="lease-a" requestId={A1} action={(async () => null) as never} labels={labels} />);
+  assert.match(on, /^<form data-testid="repair-new-visit" action="[^"]*"><input type="hidden" name="leaseId" value="lease-a"\/><h3>i_repair_new<\/h3><div class="fg">/);
+  assert.ok(on.includes('<option value="plumbing">i_cat_plumbing</option><option value="electrical">i_cat_electrical</option><option value="appliance">i_cat_appliance</option><option value="hvac">i_cat_hvac</option><option value="other">i_cat_other</option>'));
+  assert.match(on, /<fieldset class="fg t-rp-visit" data-testid="repair-visit"><legend class="f">師傅來的時候<\/legend><input type="hidden" name="requestId" value="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"\/>/);
   assert.match(on, /<input type="radio" required="" name="visit" value="home"\/> 我會在家，請先跟我約時間<\/label><label class="t-rp-option"><input type="radio" required="" name="visit" value="authorised_entry"\/> 我不在也可以進來（授權進入）<\/label><p class="t-rp-muted">只限這一件報修，隨時可以取消。<\/p>/);
   assert.match(on, /<legend class="f">方便的時段（可以多選）<\/legend>/);
   assert.deepEqual(pillsOf(on).map(([label, value, checked]) => `${label}:${value}:${checked}`), ["平日白天:weekday_day:false", "平日晚上:weekday_evening:false", "週末:weekend:false"]);
-  assert.deepEqual(solid(on), [], "the submit keeps today's btn pri block class");
-  assert.match(on, /<\/fieldset><button class="btn pri block" type="submit" data-testid="submit-repair">i_submit_repair<\/button><\/form>$/);
-  const off = renderToStaticMarkup(<NewRepairForm t={t} leaseId="lease-a" action={"/ticket" as never} locale="zh-TW" visit={false} />);
-  assert.doesNotMatch(off, /師傅來的時候|name="visit"|name="slots"|requestId/);
-  assert.match(off, /^<form action="\/ticket">/);
+  assert.match(on, /<\/fieldset><button class="btn pri block" type="submit" data-testid="submit-repair">i_submit_repair<\/button><\/form>/);
+  assert.doesNotMatch(on, /repair-visit-failed|repair-visit-required/, "no error before a save");
+});
+
+const requireHere = createRequire(import.meta.url);
+function compile(text: string, mocks: Record<string, unknown>) {
+  const code = ts.transpileModule(text, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  const exports: Record<string, unknown> = {};
+  new Function("require", "exports", code)((name: string) => {
+    if (name in mocks) return mocks[name];
+    if (["react", "react/jsx-runtime"].includes(name)) return requireHere(name);
+    throw new Error(`Unmocked dependency: ${name}`);
+  }, exports);
+  return exports;
+}
+
+// ---------- GS-02 recovery, from the action to the page (Codex code r1 SHOULD) ----------
+
+function compileActions(over: Record<string, unknown>) {
+  const redirects: string[] = [];
+  const actions = compile(readFileSync("src/server/b088-visit-actions.ts", "utf8"), {
+    "next/navigation": { redirect: (to: string) => { redirects.push(to); throw Object.assign(new Error("NEXT_REDIRECT"), { digest: `NEXT_REDIRECT;${to}` }); } },
+    "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => s },
+    "./brand-v3": { brandV3EnabledForOrg: async () => true },
+    "./consent-gate": { requireCurrentConsent: async () => undefined },
+    "./errors": errorsModule,
+    "./repair-rules": repairRulesModule,
+    "./session": { getSession: async () => ({ kind: "tenant", orgId: "o", userId: "u" }) },
+    "./b088-visit-rules": rulesModule,
+    ...over,
+  }) as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  return { actions, redirects };
+}
+const filled = () => {
+  const form = new FormData();
+  for (const [k, v] of [["leaseId", "lease-a"], ["requestId", A1], ["category", "plumbing"], ["title", "浴室天花板滴水"], ["description", "越來越嚴重。"], ["visit", "home"], ["slots", "weekday_evening"], ["slots", "weekend"]]) form.append(k, v);
+  return form;
+};
+
+test("GS-02 failed 新增報修: the action returns the typed draft; the form comes back with every value kept and 「再試一次」", async () => {
+  let created = 0;
+  const { actions, redirects } = compileActions({
+    "./domain": { createTicket: async () => { created++; throw new errorsModule.FlowError("errors.generic"); } },
+    "./b088-visit": { tenantVisitEnabledForOrg: async () => true, respondTime: async () => "recorded", withdrawEntry: async () => "recorded" },
+  });
+  const quiet = console.error; console.error = () => undefined;
+  let state: unknown;
+  try { state = await actions.actionTenantRepairV3(null, filled()); } finally { console.error = quiet; }
+  assert.equal(created, 1);
+  assert.deepEqual(redirects, [], "a failed save stays on the form (no redirect that would drop the inputs)");
+  assert.deepEqual(state, { error: "errors.generic", attempt: 1, draft: { category: "plumbing", title: "浴室天花板滴水", description: "越來越嚴重。",
+    visit: "home", slots: ["weekday_evening", "weekend"], requestId: A1 } });
+  const out = renderToStaticMarkup(<NewRepairVisitForm leaseId="lease-a" requestId="ffffffff-ffff-4fff-8fff-ffffffffffff" action={(async () => null) as never} labels={labels} initial={state as never} />);
+  assert.match(out, /data-testid="repair-visit-failed"><p>沒有存成功，請再試一次。<\/p><button class="t-rp-outline" type="submit" data-testid="repair-visit-retry">再試一次<\/button><\/div>/);
+  assert.match(out, /<option value="plumbing" selected="">i_cat_plumbing<\/option>/);
+  assert.match(out, /name="title"[^>]*value="浴室天花板滴水"/);
+  assert.match(out, /<textarea class="inp" name="description">越來越嚴重。<\/textarea>/);
+  const radios = [...out.matchAll(/<input type="radio"([^>]*)\/>/g)].map(m => `${/value="(\w+)"/.exec(m[1])![1]}:${/ checked=""/.test(m[1])}`);
+  assert.deepEqual(radios, ["home:true", "authorised_entry:false"]);
+  assert.deepEqual(pillsOf(out).map(([, value, checked]) => `${value}:${checked}`), ["weekday_day:false", "weekday_evening:true", "weekend:true"]);
+  assert.match(out, new RegExp(`name="requestId" value="${A1}"`), "the retry reuses the same request id");
+  // a missing slot is the required-fields line, with the draft kept and no retry button
+  const required = await actions.actionTenantRepairV3(state, (() => { const f = filled(); f.delete("slots"); return f; })());
+  assert.deepEqual([(required as { error: string }).error, (required as { attempt: number }).attempt], ["errors.required", 2]);
+  const again = renderToStaticMarkup(<NewRepairVisitForm leaseId="lease-a" requestId={A1} action={(async () => null) as never} labels={labels} initial={required as never} />);
+  assert.match(again, /data-testid="repair-visit-required"><p>i_required<\/p><\/div>/);
+  assert.match(again, /name="title"[^>]*value="浴室天花板滴水"/);
+});
+
+test("GS-02 stale 「換個時間」: the kept slots survive the failed save, a newer proposal and the reopened sheet (and 先不要)", async () => {
+  const { actions, redirects } = compileActions({
+    "./domain": { createTicket: async () => T1 },
+    "./b088-visit": { tenantVisitEnabledForOrg: async () => true, respondTime: async () => "rejected_conflict", withdrawEntry: async () => "recorded" },
+  });
+  const form = new FormData();
+  for (const [k, v] of [["ticketId", T1], ["requestId", A1], ["appointmentId", A1], ["response", "change_requested"], ["slots", "weekend"]]) form.append(k, v);
+  await assert.rejects(actions.actionRespondTime(form), /NEXT_REDIRECT/);
+  const params = (url: string) => Object.fromEntries(new URL(url, "http://x").searchParams);
+  assert.equal(redirects.length, 1);
+  assert.deepEqual(params(redirects[0]), { id: T1, failed: "1", slots: "weekend" });
+  // the page after the redirect shows the NEWER proposal; the tenant's saved slots are weekday_day only
+  const newer = progress("assigned", home("question", { currentSlots: ["weekday_day"] }));
+  const first = keptVisit(newer, params(redirects[0]));
+  const page = html(first.repair, { ...controls(), keep: first.keep });
+  const change = /data-testid="tenant-visit-change" href="([^"]+)"/.exec(page)![1].replace(/&amp;/g, "&");
+  assert.deepEqual(params(change), { id: T1, change: "1", slots: "weekend" }, "the 換個時間 link carries the kept slots");
+  const reopened = keptVisit(newer, params(change));
+  const sheet = html(reopened.repair, { ...controls("change"), keep: reopened.keep });
+  assert.deepEqual(pillsOf(sheet).map(([, value, checked]) => `${value}:${checked}`), ["weekday_day:false", "weekday_evening:false", "weekend:true"]);
+  const notNow = /href="([^"]+)">先不要</.exec(sheet)![1].replace(/&amp;/g, "&");
+  assert.deepEqual(params(notNow), { id: T1, slots: "weekend" }, "先不要 keeps them too");
+  // without kept slots nothing is added
+  assert.deepEqual(keptVisit(newer, { id: T1 }), { repair: newer, keep: "" });
 });
 
 // ---------- RT-HOME ----------
