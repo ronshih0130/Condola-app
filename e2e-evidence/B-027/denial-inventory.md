@@ -80,6 +80,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/handover/[leaseId]/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/id-documents/finalize/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/id-documents/photo/route.ts:1 | HTTP handler executed above |
+| src/app/api/import/mapping/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/import/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/join/accept/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/line/bind/route.ts:1 | Enumerated only; outside representative selection |

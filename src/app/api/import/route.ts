@@ -4,6 +4,8 @@ import { NextResponse } from "next/server";
 import { FlowError, safeDbCode, safeDbIdentifier, safeErrorReason } from "@/server/errors";
 import { commitImportBatch, dryRunImport, previewImport, readImportBody } from "@/server/import-batch";
 import { readSession } from "@/server/session";
+import { brandV3EnabledForOrg } from "@/server/brand-v3";
+import { importGridEnabledForOrg, parseGridAudit, type GridAudit } from "@/server/b058-import-grid";
 import type { Session } from "@/server/types";
 
 export const dynamic = "force-dynamic";
@@ -23,13 +25,17 @@ export async function POST(request: Request) {
       const result = await dryRunImport(session, { fileName: body.fileName, rows: body.rows });
       return NextResponse.json(result);
     }
-    return streamCommit(session, body);
+    // B-058: the grid's audit fields are read only while brand_v3 and ai_import_grid are ON; OFF they are ignored and
+    // the commit writes exactly what it writes today (design note §7).
+    const grid = body.gridFields !== undefined && await brandV3EnabledForOrg(session.orgId) && await importGridEnabledForOrg(session.orgId)
+      ? parseGridAudit(body.gridFields) : undefined;
+    return streamCommit(session, { fileName: body.fileName, rows: body.rows, grid });
   } catch (error) {
     return importErrorResponse(error);
   }
 }
 
-function streamCommit(session: Session, body: { fileName: string; rows: unknown }) {
+function streamCommit(session: Session, body: { fileName: string; rows: unknown; grid?: GridAudit }) {
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
@@ -37,7 +43,8 @@ function streamCommit(session: Session, body: { fileName: string; rows: unknown 
         controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
       };
       try {
-        const result = await commitImportBatch(session, { fileName: body.fileName, rows: body.rows }, (done, total) => {
+        const input = body.grid ? { fileName: body.fileName, rows: body.rows, grid: body.grid } : { fileName: body.fileName, rows: body.rows };
+        const result = await commitImportBatch(session, input, (done, total) => {
           send({ type: "progress", done, total });
         });
         send({ type: "result", result });
