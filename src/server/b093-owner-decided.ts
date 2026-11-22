@@ -22,7 +22,8 @@ export type DecidedVersion = {
 };
 export type DecidedTicket = { ticketId: string; property: string; item: string; status: string; versions: DecidedVersion[] };
 type Closed = { state: "off" | "unavailable" | "forbidden" };
-export type OwnerDecidedList = Closed | { state: "ready"; rows: DecidedLine[]; next: DecidedCursor | null };
+/** `approvals`: repair approvals are on for the company now (OWN-35-AC4: off still lists the owner's own past decisions). */
+export type OwnerDecidedList = Closed | { state: "ready"; rows: DecidedLine[]; next: DecidedCursor | null; approvals: boolean };
 export type OwnerDecidedTicket = Closed | { state: "ready"; detail: DecidedTicket };
 type Deps = { v3?: typeof brandV3ReadForOrg; transaction?: typeof svc };
 
@@ -58,14 +59,15 @@ export function parseCursor(raw: unknown): DecidedCursor | null | undefined {
 }
 export const cursorParam = (cursor: DecidedCursor) => `${cursor.decidedAt}_${cursor.versionId}`;
 
-function parseList(value: unknown): { rows: DecidedLine[]; next: DecidedCursor | null } {
-  const result = value as { rows?: unknown; next?: unknown } | null;
-  if (!result || !Array.isArray(result.rows) || (result.next !== null && !validCursor(result.next))) throw new Error("Invalid decided page");
+function parseList(value: unknown): { rows: DecidedLine[]; next: DecidedCursor | null; approvals: boolean } {
+  const result = value as { rows?: unknown; next?: unknown; approvals?: unknown } | null;
+  if (!result || !Array.isArray(result.rows) || (result.next !== null && !validCursor(result.next)) || typeof result.approvals !== "boolean")
+    throw new Error("Invalid decided page");
   for (const row of result.rows as Record<string, unknown>[]) {
     if (!row || !uuid(row.ticketId) || !uuid(row.versionId) || !str(row.property) || !str(row.item) || !money(row) || !decided(row))
       throw new Error("Invalid decided line");
   }
-  return { rows: result.rows as DecidedLine[], next: result.next as DecidedCursor | null };
+  return { rows: result.rows as DecidedLine[], next: result.next as DecidedCursor | null, approvals: result.approvals };
 }
 function parseTicket(value: unknown, ticketId: string): DecidedTicket | null {
   if (value === null) return null;

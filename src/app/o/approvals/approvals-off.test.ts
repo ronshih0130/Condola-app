@@ -12,8 +12,25 @@ const golden = [
 ].join("\n");
 
 test("OFF keeps the exact placeholder JSX and returns before any reader call", () => {
+  // OWN-35-AC4 (LPQ-20 = A; Ron 2026-11-21): under brand_v3 the ticket page's OFF block first opens the RO-DECIDED
+  // read-only view (decided reader only: no pending or legacy history read); the brand_v3 OFF placeholder stays golden.
+  const AC4 = `  // OWN-35-AC4 (LPQ-20 = A): under brand_v3 a past decision still opens the RO-DECIDED read-only view (the reader
+  // admits only the owner's own decided ticket; anything else is B1-NOPERM). brand_v3 OFF keeps today's placeholder.
+  if (await brandV3EnabledForOrg(session.orgId)) {
+    const { ticketId } = await params;
+    if (!isUuid(ticketId)) notFound();
+    return <Suspense fallback={<DecidedLoading locale={session.locale} detail />}>
+      <DecidedTicketPage session={session} ticketId={ticketId} />
+    </Suspense>;
+  }
+`;
   for (const file of ["page.tsx", "[ticketId]/page.tsx"]) {
-    const source = readFileSync(new URL(file, import.meta.url), "utf8");
+    let source = readFileSync(new URL(file, import.meta.url), "utf8");
+    if (file === "[ticketId]/page.tsx") {
+      assert.equal(source.split(AC4).length, 2, "the AC4 branch is present exactly once");
+      assert.doesNotMatch(AC4, /ownerPending|ownerHistory/);
+      source = source.replace(AC4, "");
+    } else assert.ok(!source.includes("OWN-35-AC4"), "the list page OFF block is unchanged");
     const start = source.indexOf("if (!(await repairApprovalsEnabled(session.orgId))) {");
     assert.ok(start > 0);
     const block = source.slice(start).match(/\{\n([\s\S]*?)\n  \}/)?.[1];

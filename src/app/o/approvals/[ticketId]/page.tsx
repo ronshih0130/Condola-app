@@ -21,6 +21,15 @@ export default async function ApprovalHistoryPage({ params }: {
   const v2 = await brandV2EnabledForOrg(session.orgId);
   const t = makeT(session.locale);
   if (!(await repairApprovalsEnabled(session.orgId))) {
+  // OWN-35-AC4 (LPQ-20 = A): under brand_v3 a past decision still opens the RO-DECIDED read-only view (the reader
+  // admits only the owner's own decided ticket; anything else is B1-NOPERM). brand_v3 OFF keeps today's placeholder.
+  if (await brandV3EnabledForOrg(session.orgId)) {
+    const { ticketId } = await params;
+    if (!isUuid(ticketId)) notFound();
+    return <Suspense fallback={<DecidedLoading locale={session.locale} detail />}>
+      <DecidedTicketPage session={session} ticketId={ticketId} />
+    </Suspense>;
+  }
   return (
     <div data-v2-page={v2 ? "o-approvals" : undefined}>
       <h2>{t("i_approvals")}</h2>
