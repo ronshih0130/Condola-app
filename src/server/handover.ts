@@ -448,3 +448,34 @@ export async function assertTenantHandoverAdmitted(session: Session, leaseId: st
     await recheckSessionDeadline(client, session);
   }), effectiveReadOptions(session));
 }
+
+/**
+ * B-114 (Codex code r2 BLOCKING 2): the v3 tenant discard, bound to the intent's OWN session. The legacy
+ * discardHandoverUpload above stays unchanged (its page lists and cleans up this actor's intents from earlier sessions);
+ * the v3 cleanup only ever discards intents this session prepared. Another session of the same user, another actor,
+ * lease or org reads as notFound before any storage delete, UPDATE or audit.
+ */
+export async function discardTenantHandoverUpload(session: Session, leaseId: string, intentId: string) {
+  session = await guardEffectiveSession(session, "leases.edit");
+  validId(intentId);
+  if (session.kind !== "tenant") throw new FlowError("errors.notFound");
+  return svc(session.userId, async client => withEffectiveAuthority(client, session, "leases.edit", async () => {
+    await authorize(client, session, leaseId, true);
+    const prelim = (await client.query<{ phase: Phase }>(`SELECT r.phase FROM app.handover_upload_intents i JOIN app.handover_versions v ON v.id=i.version_id JOIN app.handover_records r ON r.id=v.record_id
+      WHERE i.id=$1 AND i.org_id=$2 AND i.lease_id=$3 AND i.actor_id=$4 AND i.session_id=$5`, [intentId, session.orgId, leaseId, session.userId, session.sessionId])).rows[0];
+    if (!prelim) throw new FlowError("errors.notFound");
+    await lockRecord(client, session.orgId, leaseId, prelim.phase, false);
+    await recheckSessionDeadline(client, session);
+    const intent = (await client.query<{ status: string; storage_path: string }>(`SELECT status,storage_path FROM app.handover_upload_intents
+      WHERE id=$1 AND org_id=$2 AND lease_id=$3 AND actor_id=$4 AND session_id=$5 FOR UPDATE`, [intentId, session.orgId, leaseId, session.userId, session.sessionId])).rows[0];
+    await recheckSessionDeadline(client, session);
+    if (!intent) throw new FlowError("errors.notFound");
+    // As the legacy discard: keep the tombstone and repeat cleanup on every retry (an in-flight write may still land).
+    if (intent.status !== "attached") await deleteHandoverObject(`${intent.storage_path}/sealed`);
+    await deleteHandoverObject(intent.storage_path);
+    await recheckSessionDeadline(client, session);
+    if (intent.status !== "attached") await client.query(`UPDATE app.handover_upload_intents SET status='discarded' WHERE id=$1`, [intentId]);
+    await writeAudit(session.orgId, session.userId, "handover_upload_discarded", { lease_id: leaseId, intent_id: intentId }, client);
+    await recheckSessionDeadline(client, session);
+  }));
+}

@@ -362,7 +362,8 @@ test("HandoverControls mounted: required 說明, 2000 limit, failed sends keep t
 // Codex code r1: BLOCKING 1 (no double count after refresh), BLOCKING 2 (a retry resumes the rest of the batch),
 // SHOULD 3 (leaving discards this session's unfinished intents). Same local headless browser harness as above; one
 // test per finding so each is red on 4f87655f on its own.
-type W = { refreshed: number; calls: string[]; putFailures: number; render: (n: number) => void; unmount: () => void };
+type W = { refreshed: number; calls: string[]; putFailures: number; render: (n: number) => void; unmount: () => void;
+  pausePut: boolean; releasePut: (ok: boolean) => void; holdDiscard: boolean; releaseDiscard: (ok: boolean) => void };
 async function codeR1Harness() {
   const { build } = await import("esbuild");
   const { chromium } = await import("@playwright/test");
@@ -381,9 +382,11 @@ async function codeR1Harness() {
       const fake = {
         prepare: async (id, meta) => { names.set(id, meta.fileName); prepared.add(id); window.calls.push("prepare:" + meta.fileName); return { ok: true }; },
         status: async id => { window.calls.push("status:" + names.get(id)); return attached.has(id) ? { status: "attached", current: true } : prepared.has(id) ? { status: "pending", current: true } : { status: "none", current: false }; },
-        put: async id => { window.calls.push("put:" + names.get(id)); if (window.putFailures > 0) { window.putFailures--; return false; } return true; },
+        put: async id => { window.calls.push("put:" + names.get(id));
+          if (window.pausePut) { window.pausePut = false; return new Promise(resolve => { window.releasePut = resolve; }); }
+          if (window.putFailures > 0) { window.putFailures--; return false; } return true; },
         finalize: async id => { window.calls.push("finalize:" + names.get(id)); attached.add(id); return true; },
-        discard: async id => { window.calls.push("discard:" + names.get(id)); return true; },
+        discard: async id => { window.calls.push("discard:" + names.get(id)); if (window.holdDiscard) return new Promise(resolve => { window.releaseDiscard = resolve; }); return true; },
         newId: () => "id-" + Math.random(),
       };
       let root;
@@ -396,7 +399,7 @@ async function codeR1Harness() {
       b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "next-navigation", namespace: "stub" }));
       b.onResolve({ filter: /b114-tenant-handover-actions$/ }, () => ({ path: "actions", namespace: "stub" }));
       b.onLoad({ filter: /^next-navigation$/, namespace: "stub" }, () => ({ contents: "export const useRouter = () => ({ refresh: () => { window.refreshed++; } });", loader: "js" }));
-      b.onLoad({ filter: /^actions$/, namespace: "stub" }, () => ({ contents: "export const replyTenantHandoverAction = async () => ({ ok: true }); export const prepareTenantHandoverUploadAction = async () => ({ ok: false }); export const tenantHandoverIntentAction = async () => ({ ok: false });", loader: "js" }));
+      b.onLoad({ filter: /^actions$/, namespace: "stub" }, () => ({ contents: "export const replyTenantHandoverAction = async () => { window.calls.push(\"reply\"); return { ok: true }; }; export const prepareTenantHandoverUploadAction = async () => ({ ok: false }); export const tenantHandoverIntentAction = async () => ({ ok: false });", loader: "js" }));
     } }],
   });
   const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
@@ -464,6 +467,76 @@ test("HandoverControls mounted (code r1 SHOULD 3): leaving the page discards thi
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")));
   assert.deepEqual((await calls(page)).filter(c => c.startsWith("discard")), ["discard:left.jpg"], "only the started, unfinished intent; the queued file never had one");
   await page.evaluate(() => (window as unknown as W).unmount());
-  assert.deepEqual((await calls(page)).filter(c => c.startsWith("discard")), ["discard:left.jpg", "discard:left.jpg"]);
-  assert.match(source("src/components/v3/tenant/handover-client.tsx"), /discard: intentId => post\(\{ operation: "discard", intentId \}, true\)/, "the real discard uses keepalive");
+  assert.deepEqual((await calls(page)).filter(c => c.startsWith("discard")), ["discard:left.jpg"], "unmount after pagehide does not discard twice");
+  // The real discard goes to the session-bound v3 route with keepalive and no abort signal (code r2 BLOCKING 2).
+  assert.match(source("src/components/v3/tenant/handover-client.tsx"), /discard: async intentId => \(await fetch\(`\$\{base\}\/discard`, \{ method: "POST", headers: json, body: JSON\.stringify\(\{ intentId \}\), keepalive: true \}\)\)\.ok,/);
+});
+
+// Codex code r2 BLOCKING 1: leaving the page stops the queue. Exactly the reviewed race: A and B selected, A's PUT paused,
+// the component unmounts, the discard's response is held, then A's PUT resolves successfully. After cleanup nothing is
+// prepared, PUT, finalized or replied: no finalize:a, nothing for B; only discards of A.
+test("HandoverControls mounted (code r2 BLOCKING 1): unmount mid-PUT stops the queue — no finalize, no next file, only discards", { timeout: 120000 }, async t => {
+  const h = await withHarness(t); if (!h) return; const { open, jpeg, calls } = h;
+  const page = await open(0);
+  await page.evaluate(() => { const w = window as unknown as W; w.pausePut = true; w.holdDiscard = true; });
+  await page.setInputFiles('[data-testid="tenant-handover-picker"]', [jpeg("a.jpg"), jpeg("b.jpg")]);
+  await page.waitForFunction(() => (window as unknown as W).calls.includes("put:a.jpg"));
+  await page.evaluate(() => (window as unknown as W).unmount());
+  const atUnmount = await calls(page);
+  assert.deepEqual(atUnmount, ["prepare:a.jpg", "put:a.jpg", "discard:a.jpg"]);
+  await page.evaluate(() => (window as unknown as W).releasePut(true));
+  await new Promise(resolve => setTimeout(resolve, 300));
+  await page.evaluate(() => (window as unknown as W).releaseDiscard(true));
+  await new Promise(resolve => setTimeout(resolve, 300));
+  const after = (await calls(page)).slice(atUnmount.length);
+  assert.ok(after.every(c => c === "discard:a.jpg"), `after cleanup only discards of A: ${after.join(",")}`);
+  assert.deepEqual((await calls(page)).filter(c => /^(prepare|put|finalize|status):/.test(c)), ["prepare:a.jpg", "put:a.jpg"]);
+  assert.equal((await calls(page)).some(c => c.includes("b.jpg")), false, "B is never prepared");
+  assert.equal((await page.evaluate(() => (window as unknown as W).refreshed)), 0);
+});
+
+test("HandoverControls mounted (code r2 BLOCKING 1): pagehide mid-PUT in 有不同意見 stops the queue and sends no reply; back from the cache, 重新上傳 resumes", { timeout: 120000 }, async t => {
+  const h = await withHarness(t); if (!h) return; const { open, jpeg, calls, states } = h;
+  const page = await open(0);
+  await page.click('[data-testid="tenant-handover-open-disagree"]');
+  await page.fill("textarea", "牆上兩處釘孔入住就有");
+  await page.evaluate(() => { (window as unknown as W).pausePut = true; });
+  await page.setInputFiles('[data-testid="tenant-handover-picker"]', [jpeg("a.jpg"), jpeg("b.jpg")]);
+  await page.click('[data-testid="tenant-handover-send"]');
+  await page.waitForFunction(() => (window as unknown as W).calls.includes("put:a.jpg"));
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+  await page.evaluate(() => (window as unknown as W).releasePut(true));
+  await new Promise(resolve => setTimeout(resolve, 300));
+  const afterLeave = await calls(page);
+  assert.equal(afterLeave.includes("reply"), false, "no reply after leaving");
+  assert.equal(afterLeave.some(c => c === "finalize:a.jpg" || c.includes("b.jpg")), false, afterLeave.join(","));
+  assert.ok(afterLeave.filter(c => c === "discard:a.jpg").length >= 1);
+  assert.equal(await page.inputValue("textarea"), "牆上兩處釘孔入住就有", "the typed text is kept");
+  assert.deepEqual(await states(page), ["failed", "queued"], "the interrupted file can be retried");
+  // Back from the back-forward cache: the queue works again; 送出 resumes A (through the recovery ladder) and B, then replies.
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+  await page.click('[data-testid="tenant-handover-send"]');
+  await page.waitForFunction(() => (window as unknown as W).calls.includes("reply"));
+  assert.deepEqual(await states(page), ["done", "done"]);
+});
+
+test("upload ladder (code r2): stop() is checked before every step; a step in flight is followed only by a discard", async () => {
+  let left = true;
+  let f = fake({});
+  assert.equal(await sendHandoverFile(item(), jpg, f.t, () => left), "cancelled"); assert.deepEqual(f.calls, [], "left before anything: nothing is sent");
+  for (const [after, expected] of [
+    ["prepare", ["prepare:i1", "discard:i1"]],
+    ["put", ["prepare:i1", "put:i1", "discard:i1"]],
+    ["finalize", ["prepare:i1", "put:i1", "finalize:i1", "discard:i1"]],
+  ] as const) {
+    f = fake({}); left = false;
+    const t2: UploadTransport = { ...f.t, [after]: async (...args: unknown[]) => { const r = await (f.t[after] as (...a: unknown[]) => Promise<unknown>)(...args); left = true; return r; } };
+    assert.equal(await sendHandoverFile(item(), jpg, t2, () => left), "cancelled", after);
+    assert.deepEqual(f.calls, expected, after);
+  }
+  // In the recovery ladder too: leaving during the status read sends nothing more than one discard.
+  f = fake({ status: [{ status: "pending", current: true }] }); left = false;
+  const t3: UploadTransport = { ...f.t, status: async id => { const r = await f.t.status(id); left = true; return r; } };
+  assert.equal(await sendHandoverFile(item(true), jpg, t3, () => left), "cancelled");
+  assert.deepEqual(f.calls, ["status:i1", "discard:i1"]);
 });

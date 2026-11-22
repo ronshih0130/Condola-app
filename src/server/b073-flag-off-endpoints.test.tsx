@@ -45,7 +45,8 @@ const cases = [
   { path: "src/app/m/assign/page.tsx" },
   { path: "src/app/m/assign/[id]/page.tsx" },
   // B-094 RO-RULES (B-113 / OWN-34-AC6 adds the no-limit lines): brand_v3 OFF or a failed lookup 404s before any rule or limit read.
-  { path: "src/app/o/rules/page.tsx" },
+  { path: "src/app/o/rules/page.tsx" },  // B-114 (TEN-58, code r2): the v3 tenant's session-bound upload discard.
+  { path: "src/app/api/handover/[leaseId]/discard/route.ts", input: { intentId: UNIT } },
 ];
 /** Routes behind brand_v3 AND their own flag: with brand_v3 ON, the item flag OFF (or a throwing lookup) is the 404. */
 const itemCases = [
@@ -276,6 +277,8 @@ test("brand_v3-only endpoints: OFF and a throwing lookup both return 404 before 
       "@/server/errors": { logServerError: record("log") },
       "@/server/b092-owner-unit": { ownerUnit: record("read") },
       "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: record("item-flag"), authorizeAssign: record("permission"), saveAssign: save, ASSIGN_BODY_LIMIT: 96 * 1024 },
+      "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => { calls.push("permission"); return s; } },
+      "@/server/handover": { discardTenantHandoverUpload: save },
       "@/components/v3/owner/unit": {},
       "@/components/v3/owner/units": {},
       "next/navigation": { notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); } },

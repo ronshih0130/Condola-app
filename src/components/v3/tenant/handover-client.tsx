@@ -10,20 +10,23 @@ type Props = { leaseId: string; phase: "move_in" | "move_out"; shownVersionId: s
 type Row = { key: string; file: File; item: UploadItem; state: "queued" | "sending" | "done" | "failed" | "full" };
 const newId = () => crypto.randomUUID();
 
-/** The real transport: the two v3 actions (brand_v3-gated) plus today's /api/handover PUT, finalize and discard. */
-export function handoverTransport(leaseId: string, phase: string, shownVersionId: string): UploadTransport {
+/**
+ * The real transport: the two v3 actions (brand_v3-gated), today's /api/handover PUT and finalize (they already bind the
+ * intent to this session), and the v3 session-bound discard route. PUT and finalize carry the page's AbortSignal, so
+ * leaving the page aborts them; the discard is sent with `keepalive` and no signal, so it outlives the page.
+ */
+export function handoverTransport(leaseId: string, phase: string, shownVersionId: string, signal: () => AbortSignal | undefined = () => undefined): UploadTransport {
   const base = `/api/handover/${encodeURIComponent(leaseId)}`;
-  const post = async (body: Record<string, unknown>, keepalive = false) => (await fetch(base, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), keepalive })).ok;
+  const json = { "Content-Type": "application/json" };
   return {
     prepare: async (intentId, meta) => {
       const result = await prepareTenantHandoverUploadAction(leaseId, phase, shownVersionId, intentId, meta);
       return { ok: result.ok, reason: "reason" in result ? result.reason : undefined };
     },
     status: async intentId => { const r = await tenantHandoverIntentAction(leaseId, intentId); return r.ok ? { status: r.status, current: r.current } : null; },
-    put: async (intentId, file) => (await fetch(`${base}?intent=${encodeURIComponent(intentId)}`, { method: "PUT", body: file, headers: { "Content-Type": file.type } })).ok,
-    finalize: intentId => post({ operation: "finalize", intentId }),
-    // keepalive: the leave-page cleanup must outlive the page (best effort).
-    discard: intentId => post({ operation: "discard", intentId }, true),
+    put: async (intentId, file) => (await fetch(`${base}?intent=${encodeURIComponent(intentId)}`, { method: "PUT", body: file, headers: { "Content-Type": file.type }, signal: signal() })).ok,
+    finalize: async intentId => (await fetch(base, { method: "POST", headers: json, body: JSON.stringify({ operation: "finalize", intentId }), signal: signal() })).ok,
+    discard: async intentId => (await fetch(`${base}/discard`, { method: "POST", headers: json, body: JSON.stringify({ intentId }), keepalive: true })).ok,
     newId,
   };
 }
@@ -34,7 +37,12 @@ export function handoverTransport(leaseId: string, phase: string, shownVersionId
  */
 export function HandoverControls({ leaseId, phase, shownVersionId, photoCount, copy, transport }: Props & { transport?: UploadTransport }) {
   const router = useRouter();
-  const t = useRef<UploadTransport>(transport ?? handoverTransport(leaseId, phase, shownVersionId)).current;
+  // Leaving the page (pagehide, or unmount on client navigation) stops the queue: `alive` is checked before every
+  // transport step and before a reply, and in-flight PUT / finalize requests are aborted (Codex code r2 BLOCKING 1).
+  const alive = useRef(true);
+  const aborter = useRef<AbortController | null>(null);
+  const t = useRef<UploadTransport>(transport ?? handoverTransport(leaseId, phase, shownVersionId, () => aborter.current?.signal)).current;
+  const stop = () => !alive.current;
   const [mode, setMode] = useState<"buttons" | "disagree">("buttons");
   const [rows, setRows] = useState<Row[]>([]);
   // The queue's source of truth (state is its render copy): every step reads the latest rows, never a stale closure.
@@ -62,11 +70,19 @@ export function HandoverControls({ leaseId, phase, shownVersionId, photoCount, c
   // Leaving the page (or this version) discards this session's own unfinished intents, best effort, so they do not hold
   // a place in the shared 8-file cap until they expire (design note "Abandoning"; Codex code r1 SHOULD 3).
   useEffect(() => {
+    const start = () => { alive.current = true; aborter.current = new AbortController(); };
     const leave = () => {
+      if (!alive.current) return;
+      alive.current = false; aborter.current?.abort();
       for (const row of rowsRef.current) if (row.item.started && row.state !== "done") void t.discard(row.item.intentId).catch(() => false);
+      // Back from the back-forward cache, an interrupted file can be retried (「重新上傳」 resumes the rest).
+      if (rowsRef.current.some(r => r.state === "sending")) commit(rowsRef.current.map(r => r.state === "sending" ? { ...r, state: "failed" } : r));
     };
+    const back = (event: PageTransitionEvent) => { if (event.persisted) start(); };
+    start();
     window.addEventListener("pagehide", leave);
-    return () => { window.removeEventListener("pagehide", leave); leave(); };
+    window.addEventListener("pageshow", back);
+    return () => { window.removeEventListener("pagehide", leave); window.removeEventListener("pageshow", back); leave(); };
   }, [t]);
 
   const update = (key: string, state: Row["state"]) => commit(rowsRef.current.map(r => r.key === key ? { ...r, state } : r));
@@ -78,11 +94,13 @@ export function HandoverControls({ leaseId, phase, shownVersionId, photoCount, c
     let capped = false;
     for (const key of rowsRef.current.map(r => r.key)) {
       const row = rowsRef.current.find(r => r.key === key);
+      if (stop()) return "failed";
       if (!row || row.state === "done" || row.state === "full") continue;
       if (capped) { update(key, "full"); continue; }
       if (!acceptableFile(row.file)) { update(key, "failed"); return "failed"; }
       update(key, "sending");
-      const result: UploadResult = await sendHandoverFile(row.item, row.file, t);
+      const result: UploadResult = await sendHandoverFile(row.item, row.file, t, stop);
+      if (result === "cancelled" || stop()) return "failed";
       if (result === "photoLimit") { capped = true; setCapHit(true); update(key, "full"); continue; }
       update(key, result === "done" ? "done" : "failed");
       if (result !== "done") return "failed";
@@ -100,7 +118,7 @@ export function HandoverControls({ leaseId, phase, shownVersionId, photoCount, c
   async function sendQueue() {
     if (busy) return;
     setBusy(true);
-    try { await runRows(); if (rowsRef.current.some(r => r.state === "done")) router.refresh(); }
+    try { await runRows(); if (!stop() && rowsRef.current.some(r => r.state === "done")) router.refresh(); }
     finally { setBusy(false); }
   }
   async function retryRow(row: Row) {
@@ -115,7 +133,8 @@ export function HandoverControls({ leaseId, phase, shownVersionId, photoCount, c
     if (response === "disagree" && !note.trim()) { setNoteInvalid(true); noteRef.current?.focus(); return; }
     setBusy(true); setFailed(false);
     try {
-      if (response === "disagree" && await runRows() !== "ok") { setFailed(true); return; }
+      if (response === "disagree" && await runRows() !== "ok") { if (!stop()) setFailed(true); return; }
+      if (stop()) return;
       const request = response === "confirm" ? confirmRequest.current : disagreeRequest.current;
       const result = await replyTenantHandoverAction(leaseId, phase, shownVersionId, request, response, response === "disagree" ? note : "").catch(() => ({ ok: false }));
       if (!result.ok) { setFailed(true); return; }

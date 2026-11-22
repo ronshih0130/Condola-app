@@ -8,7 +8,7 @@ import { disposableDbUrl, withDatabase } from "./test-disposable-db";
 import { resetAndSeed } from "./seed";
 import { ORG2_ID, ORG_ID, USERS } from "./ids";
 import {
-  assertTenantHandoverAdmitted, discardHandoverUpload, finalizeHandoverUpload, prepareHandoverUpload, prepareTenantHandoverUpload, publishHandover,
+  assertTenantHandoverAdmitted, discardHandoverUpload, discardTenantHandoverUpload, finalizeHandoverUpload, prepareHandoverUpload, prepareTenantHandoverUpload, publishHandover,
   readHandover, readTenantHandover, readTenantHandoverIntent, replyHandover, replyTenantHandover, tenantHandoverCards, uploadHandoverBytes,
 } from "./handover";
 import { recoverUpload, sendHandoverFile, type UploadItem, type UploadTransport } from "../components/v3/tenant/handover-upload";
@@ -22,7 +22,7 @@ import type { Session } from "./types";
 
 const source = disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 let admin: Client, db: Client, name: string, owned = false, previous: string | undefined;
-let server: Server; const objects = new Map<string, Buffer>(); let failPost = false;
+let server: Server; const objects = new Map<string, Buffer>(); const deletes: string[] = []; let failPost = false;
 let previousUrl: string | undefined, previousKey: string | undefined;
 const JPEG = Uint8Array.from([0xff, 0xd8, 0xff, 1, 2, 3]);
 
@@ -46,7 +46,7 @@ test.before(async () => {
       objects.set(key, Buffer.concat(chunks)); res.writeHead(200).end(); return;
     }
     if (req.method === "GET") { const bytes = objects.get(key); if (!bytes) { res.writeHead(404).end(); return; } res.writeHead(200).end(bytes); return; }
-    if (req.method === "DELETE") { objects.delete(key); res.writeHead(200).end(); return; }
+    if (req.method === "DELETE") { deletes.push(key); objects.delete(key); res.writeHead(200).end(); return; }
     res.writeHead(404).end();
   });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
@@ -112,7 +112,8 @@ function transport(s: Session, lease: string, phase: string, shown: () => string
     status: async id => { calls.push("status"); return readTenantHandoverIntent(s, lease, id); },
     put: async (id, file) => { calls.push("put"); if (hooks.putFail?.()) return false; try { await uploadHandoverBytes(s, lease, id, new Uint8Array(await file.arrayBuffer())); return true; } catch { return false; } },
     finalize: async id => { calls.push("finalize"); try { await finalizeHandoverUpload(s, lease, id); return !hooks.finalizeLost?.(); } catch { return false; } },
-    discard: async id => { calls.push("discard"); try { await discardHandoverUpload(s, lease, id); return true; } catch { return false; } },
+    // The v3 client's discard route calls the session-bound tenant gateway (code r2 BLOCKING 2).
+    discard: async id => { calls.push("discard"); try { await discardTenantHandoverUpload(s, lease, id); return true; } catch { return false; } },
     newId: () => randomUUID(),
   };
 }
@@ -423,4 +424,42 @@ test("TEN-58-AC10 routing and rows: one phase opens directly; both phases list n
   await publish(tie.staff, tie.lease, "move_in", "Tie in"); await publish(tie.staff, tie.lease, "move_out", "Tie out");
   assert.deepEqual((await readTenantHandover(tie.tenant, tie.lease, null)).phases.map(p => p.phase), ["move_out", "move_in"]);
   void vin;
+});
+
+// ---------- code r2 BLOCKING 2: the v3 discard is bound to the intent's own session ----------
+test("code r2: the v3 discard only discards an intent this session prepared; another session of the same tenant, another actor, staff or another lease is refused with no storage delete, UPDATE or audit", async () => {
+  const w = await world(), elsewhere = await world();
+  const v1 = await publish(w.staff, w.lease, "move_in", "Synthetic");
+  await publish(elsewhere.staff, elsewhere.lease, "move_in", "Elsewhere");
+  const intentId = randomUUID();
+  await prepareTenantHandoverUpload(w.tenant, w.lease, "move_in", v1, intentId, { fileName: "mine.jpg", mime: "image/jpeg", size: JPEG.length });
+  await uploadHandoverBytes(w.tenant, w.lease, intentId, JPEG);
+  const path = (await db.query<{ storage_path: string }>(`SELECT storage_path FROM app.handover_upload_intents WHERE id=$1`, [intentId])).rows[0].storage_path;
+  const key = `/storage/v1/object/handover-attachments-private/${path}`;
+  assert.equal(objects.has(key), true);
+  const state = async () => ({
+    status: (await db.query<{ status: string }>(`SELECT status FROM app.handover_upload_intents WHERE id=$1`, [intentId])).rows[0].status,
+    audits: await count(`SELECT count(*)::int AS n FROM audit_log WHERE event_type='handover_upload_discarded' AND new_row->>'intent_id'=$1`, [intentId]),
+    deletes: deletes.length, stored: objects.has(key), all: await rowsFor(w.lease),
+  });
+  const before = await state();
+  const sameTenantOtherSession = { ...w.tenant, sessionId: await sessionFor(USERS.tenant) } as Session;
+  for (const [label, who, lease] of [
+    ["another session of the same tenant", sameTenantOtherSession, w.lease],
+    ["a co-tenant", w.co, w.lease],
+    ["the same user as staff", w.staff, w.lease],
+    ["another lease's tenant session", elsewhere.tenant, elsewhere.lease],
+    ["the right session naming another lease", w.tenant, elsewhere.lease],
+  ] as const) {
+    await assert.rejects(discardTenantHandoverUpload(who, lease, intentId), { key: "errors.notFound" }, label);
+    assert.deepEqual(await state(), before, `${label}: no storage delete, no UPDATE, no audit`);
+  }
+  // The owning session discards it: object deleted, status discarded, one audit row.
+  await discardTenantHandoverUpload(w.tenant, w.lease, intentId);
+  const after = await state();
+  assert.equal(after.status, "discarded"); assert.equal(after.audits, 1); assert.equal(after.stored, false);
+  assert.ok(after.deletes > before.deletes);
+  // Repeating the cleanup from the owning session stays allowed (an in-flight write may still land, as the legacy discard).
+  await discardTenantHandoverUpload(w.tenant, w.lease, intentId);
+  assert.equal((await state()).status, "discarded");
 });
