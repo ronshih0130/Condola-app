@@ -5,6 +5,7 @@ import test from "node:test";
 import { Client } from "pg";
 import { buildStoredConsent } from "./consent";
 import { approveMatch, confirmPayment, recordPayment, rejectPayment } from "./domain";
+import { listMatches } from "./queries";
 import { decideBankMatch } from "./bank-matching";
 import { changeTenantReport, type ReportChangeInput } from "./b117-report-change";
 import { moneyMonthChangeLines } from "./b117-money-lines";
@@ -570,4 +571,28 @@ test("readers: 繳款 stays ready with withdrawn and replaced rows; a later with
   }
   assert.deepEqual([...seen].sort(), [...ids].sort());
   await flags();
+});
+
+test("Codex code r1 SHOULD: the legacy /m/bank suggestions (listMatches) never list a withdrawn or replaced report; a live one stays listed", async () => {
+  await flags();
+  const f = await lease();
+  const suggest = async (paymentId: string, amountMinor: number) => {
+    const account = (await db.query<{ id: string }>("INSERT INTO bank_accounts(org_id,nickname,bank_name,currency) VALUES($1,'Synthetic','Synthetic','TWD') RETURNING id::text", [ORG_ID])).rows[0].id;
+    const file = (await db.query<{ id: string }>("INSERT INTO files(org_id,storage_bucket,storage_path,file_name,mime_type,size_bytes,uploaded_by) VALUES($1,'bank-imports',$2,'s.csv','text/csv',1,$3) RETURNING id::text", [ORG_ID, randomUUID(), USERS.admin])).rows[0].id;
+    const imp = (await db.query<{ id: string }>("INSERT INTO bank_statement_imports(org_id,bank_account_id,file_id,status,uploaded_by) VALUES($1,$2,$3,'completed',$4) RETURNING id::text", [ORG_ID, account, file, USERS.admin])).rows[0].id;
+    const bank = (await db.query<{ id: string }>("INSERT INTO bank_transactions(org_id,bank_account_id,import_id,row_number,posted_on,amount_minor,currency,raw,dedupe_hash,status) VALUES($1,$2,$3,1,'2090-04-03',$4,'TWD','{}'::jsonb,$5,'suggested') RETURNING id::text", [ORG_ID, account, imp, amountMinor, randomUUID()])).rows[0].id;
+    return (await db.query<{ id: string }>("INSERT INTO bank_match_suggestions(org_id,bank_transaction_id,payment_id,score,reasons,status) VALUES($1,$2,$3,1,'{}'::jsonb,'suggested') RETURNING id::text", [ORG_ID, bank, paymentId])).rows[0].id;
+  };
+  const live = await report(f.a.s, f.lease, 100), gone = await report(f.a.s, f.lease, 200), edited = await report(f.a.s, f.lease, 300);
+  const [sLive, sGone, sEdited] = [await suggest(live, 10000), await suggest(gone, 20000), await suggest(edited, 30000)];
+  const listed = async () => new Set((await listMatches(staff.admin)).map(m => m.id));
+  const before = await listed();
+  assert.ok(before.has(sLive) && before.has(sGone) && before.has(sEdited), "all three are offered while pending");
+  await change(f.a.s, { kind: "withdraw", paymentId: gone });
+  await change(f.a.s, { kind: "edit", paymentId: edited, amountMajor: 250 });
+  const after = await listed();
+  assert.ok(after.has(sLive), "a live report's suggestion stays listed");
+  assert.equal(after.has(sGone), false, "a withdrawn report is not offered");
+  assert.equal(after.has(sEdited), false, "a replaced report is not offered");
+  assert.equal((await db.query("SELECT status::text s FROM bank_match_suggestions WHERE id=$1", [sGone])).rows[0].s, "suggested", "read-only: nothing is written");
 });
