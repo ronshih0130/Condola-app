@@ -5,6 +5,7 @@ import { Client } from "pg";
 import { bankBoard, decideBankMatch, importBankFile } from "./bank-matching";
 import { bankMonth } from "./b3-bank-month";
 import { approveMatch, importBankCsv, recordPayment } from "./domain";
+import { latestUnmatchedPayment, listMatches } from "./queries";
 import { ORG_ID, USERS } from "./ids";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -88,6 +89,16 @@ test("B-078 CEO (a) legacy CSV path: a same-amount, same-date cash payment is ne
   assert.ok(!suggested.includes(p.cash), "the cash payment is never suggested");
   // A cash suggestion that exists anyway (e.g. written before this rule) is never approvable.
   const stale = (await db.query<{ id: string }>("INSERT INTO bank_match_suggestions(org_id,bank_transaction_id,payment_id,score,reasons,status) VALUES($1,$2,$3,0.6,'{}'::jsonb,'suggested') RETURNING id::text", [ORG_ID, line, p.cash])).rows[0].id;
+  // Codex payment review BLOCKING: the legacy /m/bank list (ApproveForm per row) never shows it either.
+  const transferSuggestionId = (await db.query<{ id: string }>("SELECT id::text FROM bank_match_suggestions WHERE bank_transaction_id=$1 AND payment_id=$2", [line, p.transfer])).rows[0].id;
+  const shown = (await listMatches(admin)).map((m) => m.id);
+  assert.ok(shown.includes(transferSuggestionId), "the legacy page still lists the transfer suggestion");
+  assert.ok(!shown.includes(stale), "the legacy page never lists a cash suggestion");
+  // The import sample on the legacy page is built from the newest unmatched payment; a newer cash payment is skipped.
+  const cashLease = (await db.query<{ lease: string }>("SELECT lease_id::text AS lease FROM payments WHERE id=$1", [p.cash])).rows[0].lease;
+  await recordPayment(admin, { leaseId: cashLease, amountMajor: 2, paidOn: PAID_ON, last5: "", reference: "", method: "cash" });
+  const sample = await latestUnmatchedPayment(admin);
+  assert.ok(sample && sample.amount_minor !== "200", "the legacy import sample is never built from a cash payment");
   const before = await snapshot(p.cash, line);
   await assert.rejects(approveMatch(admin, stale), (e: unknown) => (e as { key?: string }).key === "errors.matchState");
   assert.deepEqual(await snapshot(p.cash, line), before);
