@@ -622,3 +622,63 @@ test("StopBillButton mounted: reopening after a single-bill success sends the re
   assert.deepEqual(s.stopped.sort(), [INV1, INV2].sort(), "B-124 S2: A was not stopped (false success)");
   assert.equal(s.refreshed, 2);
 });
+
+// Payment review 2 (868f72aa): the REAL page and renderer with synthetic reader data and controlled flag results,
+// modelled on the reviewer's harness. Only the reader, the flag lookup and the reminder lookup are stubbed.
+const PAGE = path.resolve("src/components/v3/m/money/page.tsx");
+const STOPPED_ROW = { leaseId: LEASE, month: "2026-11", place: "和平東路一段 5 樓", tenantName: "陳怡君", currency: "TWD", dueDate: "2026-11-05",
+  propertyToday: "2026-11-22", totalMinor: "0", confirmedMinor: "0", remainingMinor: "0", status: "stopped",
+  leaseEnd: { ended: true, endDate: "2026-11-01", counted: false, canStop: false, canVoid: false, bills: [],
+    stop: { count: 1, amountMinor: "300000", kind: "written_off", items: [{ charge: "rent", kind: "written_off" }] } } };
+const pageData = (rows: object[]) => ({ month: "2026-11", tab: "all", reports: { state: "forbidden" },
+  bills: { state: "ready", timezone: "Asia/Taipei", counts: { all: 0, paid: 0, reported: 0, overdue: 0, future: 0 },
+    outstanding: { currencies: [] }, rows, nextCursor: null } });
+// gate: the flag lookup's successive results ("throw" = a failed lookup). The stub reader returns ON-shaped rows when
+// the page hands it ON, and — as the real readers do when nothing is handed over — looks the flag up itself otherwise.
+async function renderMoneyPage(gate: (boolean | "throw")[], rows = [STOPPED_ROW]) {
+  const requirePage = createRequire(PAGE);
+  let calls = 0;
+  const lookup = async () => { const result = gate[Math.min(calls++, gate.length - 1)]; if (result === "throw") throw new Error("flag lookup failed"); return result; };
+  const handed: (boolean | undefined)[] = [];
+  const mocks: Record<string, unknown> = {
+    "/server/money-page": { readMoneyPage: async (_s: Session, _p: object, given?: { leaseEnd?: boolean }) => {
+      handed.push(given?.leaseEnd);
+      const on = given?.leaseEnd ?? await lookup().catch(() => false);
+      return pageData(on ? rows : []);
+    } },
+    "/server/b124-lease-end": { ...requirePage("../../../../server/b124-lease-end"), leaseEndEnabledForOrg: lookup },
+    "/server/manual-reminders": { manualRemindersEnabled: async () => false },
+  };
+  const code = ts.transpileModule(read(PAGE), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const exports: Record<string, unknown> = {};
+  new Function("require", "exports", code)((id: string) => {
+    const key = Object.keys(mocks).find(suffix => id.endsWith(suffix));
+    return key ? mocks[key] : requirePage(id);
+  }, exports);
+  const page = exports.MoneyMonthPage as (p: { session: Session; params: object }) => Promise<React.ReactElement>;
+  const html = renderToStaticMarkup(await page({ session: admin, params: { month: "2026-11" } }));
+  return { html, calls, handed, rows: (html.match(/data-testid="money-bill"/g) ?? []).length,
+    stopLabel: html.includes("已轉呆帳"), zero: html.includes("NT$0"), empty: html.includes("目前沒有資料。") };
+}
+
+test("money page (payment review 2 SHOULD): one flag decision per request — a stopped bill is never an unlabeled NT$0 row", async () => {
+  need();
+  // The flag flips between lookups (true→false, false→true) or fails: every rendering is self-consistent.
+  for (const gate of [[true, false], [false, true], ["throw", true]] as (boolean | "throw")[][]) {
+    const r = await renderMoneyPage(gate);
+    assert.ok(r.rows === 0 || r.stopLabel, `B-124 S2: gate ${JSON.stringify(gate)} rendered ${r.rows} stopped row(s) without its 已轉呆帳 label${r.zero ? " (an unlabeled NT$0 row)" : ""}`);
+    assert.equal(r.calls, 1, `B-124 S2: gate ${JSON.stringify(gate)}: the request looked the flag up ${r.calls} times (one decision expected)`);
+    assert.deepEqual(r.handed, [gate[0] === true], "B-124 S2: the page did not hand its one decision to the readers");
+    assert.equal(r.rows, gate[0] === true ? 1 : 0);
+    assert.equal(r.html.includes("/brand/v3/lease-end.css"), gate[0] === true, "B-124 S2: the lease-end stylesheet disagrees with the decision");
+  }
+});
+
+test("money page (payment review 2 NIT): a stopped-only month shows its stopped bill, not 目前沒有資料。; an empty month still does", async () => {
+  need();
+  const stoppedOnly = await renderMoneyPage([true]);
+  assert.equal(stoppedOnly.rows, 1); assert.equal(stoppedOnly.stopLabel, true); assert.equal(stoppedOnly.zero, false);
+  assert.equal(stoppedOnly.empty, false, "B-124 S2: a stopped-only month showed 目前沒有資料。 next to its stopped bill");
+  const nothing = await renderMoneyPage([true], []);
+  assert.equal(nothing.rows, 0); assert.equal(nothing.empty, true, "B-124 S2: an empty month lost 目前沒有資料。");
+});

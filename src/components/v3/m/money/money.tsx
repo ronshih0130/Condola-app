@@ -36,6 +36,9 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
   const count = (key: MoneyTab) => key === "yours" ? reportReady ? reports.yourTurn : undefined
     : bills.state === "ready" ? bills.counts[key] : undefined;
   const visible = bills.state === "ready" ? bills.rows.filter(row => moneyBillMatchesTab(row, tab)) : [];
+  const unmatched = tab === "yours" ? attached.filter(report => !visible.some(bill => report.billRows.some(target => target.month === month && target.leaseId === bill.leaseId))) : [];
+  // Empty means nothing is displayed: B-124 stopped-only rows are shown but never counted (payment review 2 NIT).
+  const displayed = visible.length + unmatched.length + (tab === "yours" && reportReady ? reports.other.length : 0);
   const supporting = [reportReady && reports.yourTurn > 0 ? text("pending", { count: reports.yourTurn }) : "",
     ...(bills.state === "ready" ? bills.outstanding.currencies.filter(value => BigInt(value.amountMinor) > BigInt(0)).map(value =>
       `${t("i_open_balance")} ${moneyLabel(value.amountMinor, value.currency, locale)}・${t("i_tenant_count", { count: value.leaseCount })}`) : []),
@@ -104,14 +107,14 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
             </tr>;
           })}
           {/* A visible report remains accessible when its bill is on another page or cannot be read. */}
-          {tab === "yours" && attached.filter(report => !visible.some(bill => report.billRows.some(target => target.month === month && target.leaseId === bill.leaseId))).map(report => reportRow(report, false))}
+          {unmatched.map(report => reportRow(report, false))}
         </tbody>
       </table>
       {(cursor !== undefined || nextCursor) && <nav className="v3-money-paging">
         {cursor !== undefined && <Link href={returnTo}>{copy.first}</Link>}
         {nextCursor && <Link href={moneyHref(month, tab, nextCursor)}>{copy.next}</Link>}
       </nav>}
-      {count(tab) === 0 && <p className="v3-money-notice" data-testid="money-empty">{t("i_empty")}</p>}
+      {count(tab) === 0 && displayed === 0 && <p className="v3-money-notice" data-testid="money-empty">{t("i_empty")}</p>}
     </section>
   </div>;
 }
