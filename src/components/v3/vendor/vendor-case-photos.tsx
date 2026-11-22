@@ -49,7 +49,7 @@ export function VendorCasePhotos({ locale, token, heading, phase, value, message
           {/* The caption names the file once; the image above is not announced a second time (LPQ-26). */}
           <span>{photo.name}</span>
         </li>)}
-      </ul> : null}
+      </ul> : closed ? null : <p className="v-case-info" data-testid="vendor-case-photos-empty">{copy.photosEmpty}</p>}
       {closed
         ? <p className="v-case-info">{copy.closedInfo.replace("{company}", value.company)}</p>
         : <VendorCasePhotoUpload token={token} phase={phase} label={phase === "before" ? copy.uploadBefore : copy.uploadAfter}
