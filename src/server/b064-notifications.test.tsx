@@ -13,6 +13,7 @@ import {
   LeaseSwitchedToast, NotificationContextLine, NotificationDeniedV3, NotificationEmptyV3, NotificationErrorV3, NotificationListV3, NotificationLoadingV3,
 } from "../components/v3/notifications/notifications";
 import { Illustration } from "../components/v3/illustrations";
+import { BellIllustration } from "../components/v3/notifications/bell-illustration";
 import { landingResponse, readOpenForm, sessionLanding, vendorLanding, type Landing } from "./b064-notification-landing";
 import { vendorNotificationAccess, type VendorNotificationDeps } from "./vendor-notification-access";
 import type { CenterOpened } from "./notification-center";
@@ -90,7 +91,7 @@ test("N-OWN / N-TEN / N-VEN / M-NOTI rows: dot, sentence, place・time (staff wi
 });
 
 test("OWN-29-AC4 / TEN-50-AC4 / VEN-16-AC3 / PLT-43-AC7: drawing 16, the approved sentences, one primary per party", () => {
-  const drawing = renderToStaticMarkup(<Illustration name="16" />);
+  const drawing = renderToStaticMarkup(<BellIllustration />);
   assert.match(drawing, /data-v3-illustration="16"/); assert.doesNotMatch(drawing, /#[0-9a-f]{3,8}|<title|aria-label/i);
   for (const [party, href, label] of [["o", "/o", "回到首頁"], ["t", "/t", "回到首頁"], ["v", "/vendor-account", "回到工作台"]] as const) {
     const out = html(<NotificationEmptyV3 locale="zh-TW" party={party} />);

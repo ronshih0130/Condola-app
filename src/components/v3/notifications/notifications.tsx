@@ -6,6 +6,7 @@ import { notificationAgo } from "../../../lib/notification-ago";
 import { contextTime, type NotificationContext } from "../../../lib/notification-context";
 import type { CenterPageV3 } from "../../../server/notification-center";
 import { Illustration } from "../illustrations";
+import { BellIllustration } from "./bell-illustration";
 
 /**
  * B-064 (WB-4) N-OWN / N-VEN / N-TEN and the M-NOTI rows (PLT-43-AC3: the approved page's row, not a redraw):
@@ -47,7 +48,7 @@ export function NotificationEmptyV3({ locale, party }: { locale: Locale; party: 
   const copy = brandV3NotificationsCopy(locale);
   const href = party === "o" ? "/o" : party === "t" ? "/t" : "/vendor-account";
   return <div className="noti-empty" data-testid="notifications-empty">
-    <Illustration name="16" />
+    <BellIllustration />
     <h2>{copy.emptyTitle}</h2>
     <p>{copy.emptyBody}</p>
     <a className="noti-primary" href={href}>{party === "v" ? copy.workbench : copy.home}</a>

@@ -282,6 +282,8 @@ function repairRouteMocks(state: RepairState) {
     "next/link": link,
     "../../../i18n": { makeT: tFn },
     "../../../lib/repair-labels": { REPAIR_CAT_KEY: { plumbing: "i_cat_plumbing" } },
+    // B-064: the notification-landing helpers (only used with via=n; these renders carry none).
+    "../notifications/tenant-landing": { tenantLanding: async () => assert.fail("no landing without via=n"), TenantLandingNotice: () => null },
     "../../../server/b090-tenant-lease-repair": { tenantRepairView: (s: Session, l: string, id: string | undefined) => tenantRepairView(s, l, id,
       { repairs: readRepairs as never, detail: readDetail as never, recovery: (async () => null) as never }) },
     "../../../server/repair-rules": repairRules,

@@ -1,5 +1,6 @@
 import React, { Suspense } from "react";
 import Link from "next/link";
+import { TenantLandingNotice, tenantLanding, type TenantLandingParams } from "../notifications/tenant-landing";
 import { makeT, type T } from "../../../i18n";
 import { REPAIR_CAT_KEY } from "../../../lib/repair-labels";
 import { tenantRepairView } from "../../../server/b090-tenant-lease-repair";
@@ -11,9 +12,7 @@ import { TenantRepairError, TenantRepairListV3, TenantRepairLoading, TenantRepai
 
 type FormAction = (formData: FormData) => void | Promise<void>;
 export type RepairParams = { error?: string; done?: string; id?: string; cancel?: string; cancelled?: string };
-type Props = { session: Session; leaseId: string; company: string; params: RepairParams; actions: { ticket: FormAction; cancel: FormAction };
-  /** B-064: a notification landing's toast/line; `own` = the repair opened (no PLT-43-AC8 line). */
-  notice?: (own: boolean) => React.ReactNode };
+type Props = { session: Session; leaseId: string; company: string; params: RepairParams; actions: { ticket: FormAction; cancel: FormAction } };
 
 /** Today's 新增報修 form (same fields, names and action as the existing page), inside the v3 list's card. */
 function NewRepairForm({ t, leaseId, action }: { t: T; leaseId: string; action: FormAction }) {
@@ -60,15 +59,21 @@ function CancelDialog({ t, ticketId, action }: { t: T; ticketId: string; action:
  * RT-REPAIR body in its own boundary so the skeleton shows while the readers run (G-LOAD); a failed read is G-ERR.
  * The notices (error banner, sent, cancelled, cancel confirmation), the cancel control and the thread are today's.
  */
-async function TenantRepairBody({ session, leaseId, company, params, actions, notice }: Props) {
+async function TenantRepairBody({ session, leaseId: pageLease, company, params, actions }: Props) {
   const t = makeT(session.locale);
+  // B-064 (via=n only): the lease the notification is about, or N-DEEP when it is no longer held (r5 §5.2).
+  const query = params as RepairParams & TenantLandingParams;
+  const landed = query.via === "n" ? await tenantLanding(session, query, pageLease) : null;
+  if (landed?.state === "denied") return <>{landed.page}</>;
+  const leaseId = landed ? landed.leaseId : pageLease;
+  const notice = (own: boolean) => landed?.state === "ok" ? <TenantLandingNotice session={session} landing={landed} line={!own} /> : null;
   const view = await tenantRepairView(session, leaseId, params.id);
   if (view.state === "error") {
     return <TenantRepairError locale={session.locale} retryHref={params.id && isUuid(params.id) ? `/t/repair?id=${params.id}` : "/t/repair"} />;
   }
   if (view.state === "list") {
     // B-064: a notification whose repair is no longer in this lease's list lands on the list WITH the line, never silently.
-    return <>{notice?.(false)}<TenantRepairListV3 repairs={view.repairs} locale={session.locale}
+    return <>{notice(false)}<TenantRepairListV3 repairs={view.repairs} locale={session.locale}
       notices={<>
         <ErrorBanner t={t} error={params.error} />
         {params.done ? <div className="alert ok" data-testid="repair-sent"><p>{t("i_repair_success_hint")}</p></div> : null}
@@ -78,7 +83,7 @@ async function TenantRepairBody({ session, leaseId, company, params, actions, no
   }
   const { repair } = view;
   const confirming = params.cancel === "1" && repair.status === "open";
-  return <>{notice?.(true)}<TenantRepairProgressV3 repair={repair} locale={session.locale} calendar={session.calendar} company={company}
+  return <>{notice(true)}<TenantRepairProgressV3 repair={repair} locale={session.locale} calendar={session.calendar} company={company}
     category={{ label: t("i_repair_type"), value: t(REPAIR_CAT_KEY[repair.category] ?? "i_cat_other") }}
     notices={<>
       <ErrorBanner t={t} error={params.error} />
