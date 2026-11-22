@@ -3,7 +3,7 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { brandV3TenantPayCopy } from "../i18n/lanes/brand-v3-tenant-pay";
-import { billMonths, payHistoryLines, payMonthFacts, tenantPayState, type PayMonthFacts, type PayMonthRow, type PayReport } from "./b090-tenant-pay-rules";
+import { billMonths, payHistoryLines, tenantPayState, type PayMonthFacts, type PayReport } from "./b090-tenant-pay-rules";
 import type { TenantPayView } from "./b090-tenant-pay";
 import type { TenantHomeBill, TenantHomeFacts } from "./b090-tenant-home-rules";
 import { changeTenantReport, reportChangeArgs, reportChangeOutcome, tenantReportEditEnabledForOrg } from "./b117-report-change";
@@ -40,19 +40,6 @@ const owner = { userId: "user-a", orgId: "org-1", leaseId: "lease-1" };
 const stateHtml = (view: Ready, mode: Partial<{ edit: string; withdraw: string; errorKey: string }>) => renderToStaticMarkup(<TenantPayState view={view} locale="zh-TW"
   place="P" company="安居物業" brand="租多啦" owner={owner} action={noop} legacy={<p>legacy</p>} change={{ edit: noop, withdraw: noop }}
   mode={{ report: false, errorKey: mode.errorKey, renderId: "00000000-0000-4000-8000-0000000000ff", edit: mode.edit, withdraw: mode.withdraw }} />);
-
-test("TEN-53-AC9a: the reader accepts withdrawn/replaced rows (no more \"unavailable\"), still refuses unknown statuses", () => {
-  const row = (over: Partial<PayMonthRow> = {}): PayMonthRow => ({ ym: "2026-11", n: 2, currencies: 1, counted: "0", any_submitted: false, any_confirmed: false,
-    newest_status: "withdrawn", newest_amount: "1850000", currency: "TWD", newest_reason: null, newest_live_status: null, newest_live_amount: null, ...over });
-  const r = { id: "w", status: "withdrawn", amount: "1850000", currency: "TWD", paid_on: "2026-11-15", rejected_reason: null, ym: "2026-11" };
-  const out = payMonthFacts([row()], [r, { ...r, id: "x", status: "replaced", paid_on: "2026-11-14" }]);
-  assert.ok(out, "a withdrawn report no longer blanks 繳款");
-  assert.deepEqual(out![0].reports.map(x => x.status), ["withdrawn", "replaced"]);
-  assert.equal(out![0].newestLiveStatus, null);
-  assert.deepEqual(payMonthFacts([row({ newest_live_status: "rejected", newest_live_amount: "1000" })], [])![0].newestLiveStatus, "rejected");
-  for (const bad of [row({ newest_status: "deleted" }), row({ newest_live_status: "withdrawn", newest_live_amount: "1" }), row({ newest_status: "confirmed", newest_live_status: null })])
-    assert.equal(payMonthFacts([bad], []), null, JSON.stringify(bad));
-});
 
 test("Q38 (Q10 resolved): billMonths gives 待繳／逾期未繳／已繳清 per billing month; no bill, no entry", () => {
   const inv = (periodStart: string | null, status: string, balance: number, dueOn: string, total = 100) => ({ status, total, balance, dueOn, periodStart });

@@ -23,14 +23,15 @@ function back(path: string, error: unknown): never {
 }
 const field = (formData: FormData, name: string) => { const v = formData.get(name); return typeof v === "string" ? v : ""; };
 
+/** After the consent gate (each action awaits it first): session, permission, then the flag gate (404 when OFF). */
 async function admitted() {
-  await requireCurrentConsent();
   const session = await guardEffectiveSession(await getSession(), "pay.record");
   if (session.kind !== "tenant" || !await tenantReportEditEnabledForOrg(session.orgId)) notFound();
   return session;
 }
 
 export async function actionEditTenantReport(formData: FormData) {
+  await requireCurrentConsent();
   const session = await admitted();
   const paymentId = field(formData, "paymentId");
   let outcome: Awaited<ReturnType<typeof changeTenantReport>>;
@@ -46,6 +47,7 @@ export async function actionEditTenantReport(formData: FormData) {
 }
 
 export async function actionWithdrawTenantReport(formData: FormData) {
+  await requireCurrentConsent();
   const session = await admitted();
   const paymentId = field(formData, "paymentId");
   let outcome: Awaited<ReturnType<typeof changeTenantReport>>;
