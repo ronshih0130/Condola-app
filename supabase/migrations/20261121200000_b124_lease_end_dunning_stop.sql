@@ -20,7 +20,9 @@
 -- Fail closed: for each function, before rewriting, the stored body (prosrc) must hash to the
 -- reviewed preimage and the behaviour-relevant pg_proc metadata must equal the reviewed values
 -- (security definer, STRICT, leakproof, parallel, volatility, cost, rows, set-returning, kind,
--- SET clauses, return type, arguments, language, non-owner grants). After rewriting, the body
+-- SET clauses, return type, arguments, language, non-owner grants), and the owner must be the
+-- role applying this migration (current_user; it created these SECURITY DEFINER functions, and a
+-- different owner changes whose privileges they run with). After rewriting, the body
 -- must equal the preimage plus the predicate exactly, hash to the reviewed post-image, and keep
 -- the same metadata and owner. Any drift since review (an alias rename, STRICT, a new grant)
 -- aborts the migration instead of patching it.
@@ -88,6 +90,11 @@ BEGIN
     v_oid := to_regprocedure(v_sig)::oid;
     SELECT p.prosrc, p.proowner INTO v_src, v_owner FROM pg_catalog.pg_proc p WHERE p.oid = v_oid;
     EXECUTE v_meta_sql INTO v_meta USING v_oid;
+    -- Reviewed owner: the role applying migrations, which created these SECURITY DEFINER
+    -- functions (role names differ per environment, so it is pinned as current_user, not a name).
+    IF v_owner IS DISTINCT FROM (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = current_user) THEN
+      RAISE EXCEPTION 'B-124: reviewed preimage mismatch for % (owner %)', v_sig, v_owner::regrole;
+    END IF;
     -- Reviewed preimage: exact body hash and behaviour-relevant metadata.
     IF encode(sha256(convert_to(v_src, 'UTF8')), 'hex') IS DISTINCT FROM t->>'pre' THEN
       RAISE EXCEPTION 'B-124: reviewed preimage mismatch for % (body)', v_sig;

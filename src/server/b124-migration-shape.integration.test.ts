@@ -1,6 +1,6 @@
 // B-124 S1: migration 20261121200000 rewrites three v2/LINE functions only from hash-pinned,
 // reviewed preimages (PR-057 (a); Codex r4/r5). M1: head is exactly preimage + predicate, with
-// the reviewed metadata. M2: drift in the body (alias renames), STRICT or a new grant makes the
+// the reviewed metadata. M2: drift in the body (alias renames), STRICT, PARALLEL, a new grant or a new owner makes the
 // patch abort and change nothing. M3: the patch never double-applies. One transaction, rolled back.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -103,6 +103,12 @@ test("B-124 M1–M3: hash-pinned preimage rewrite, drift rejection and no double
     await c.query(`GRANT EXECUTE ON FUNCTION ${T[2].sig} TO authenticated`);
     await patchFails(c, /mismatch for app\.b037_event_reason.*\(metadata/);
     await c.query("ROLLBACK TO SAVEPOINT sp_grant");
+    // Owner drift (Codex code r1 SHOULD): a different owner changes SECURITY DEFINER privileges.
+    await c.query("SAVEPOINT sp_owner");
+    await c.query(`ALTER FUNCTION ${T[1].sig} OWNER TO service_role`);
+    assert.equal(await hash(c, T[1].sig), T[1].pre, "an owner change leaves the body hash unchanged");
+    await patchFails(c, /mismatch for app\.b028_claim_scheduled.*\(owner service_role\)/);
+    await c.query("ROLLBACK TO SAVEPOINT sp_owner");
     await c.query("SAVEPOINT sp_parallel");
     await c.query(`ALTER FUNCTION ${T[1].sig} PARALLEL SAFE`);
     await patchFails(c, /mismatch for app\.b028_claim_scheduled.*\(metadata/);
