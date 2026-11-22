@@ -611,6 +611,15 @@ flags:
     org_override: "organizations.feature_flags.maint_unit_assign must be boolean true; the 設定 › 單位分派 pages, the 團隊 「負責的單位」 link and POST /api/maint-unit-assign also need effective brand_v3"
     activation: "B-059 / DO-3 (MGT-118): admin/manager assign units to maintenance people; while ON for an organization its active maintenance members see only tickets on assigned units (plus tickets explicitly assigned to them) through the RESTRICTIVE policy b059_maint_unit_scope; admins, managers and accountants are unaffected. OFF: pages and API 404, the policy passes every row, every ticket read is unchanged; app.b059_* gateways return NULL / disabled. 0 outbound. First ON = Ron's 4 internal orgs after non-author QA 0 blockers + CEO exact-SHA GO; rollback = platform_settings / org override to OFF (rows kept). Turn this OFF before brand_v3, or assignments stay in force with no page to change them"
 
+  tenant_visit:
+    owner: Ron
+    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.tenant_visit requires boolean true enabled and an allowed_org_ids array containing the organization; missing or malformed is OFF (seeded OFF by 20261121150000_b088_ten_visit.sql)"
+    org_override: "organizations.feature_flags.tenant_visit must be boolean true; effective brand_v3 (with brand_v2) must also be on (PR-008: both flags ON)"
+    activation: "B-088 TEN-VISIT (TEN-56-AC1…AC4, AC9): the tenant visit choice on 新增報修 (在家 + slots / 授權進入), 取消授權進入, and the tenant's 「可以」 / 「換個時間」 answer to a vendor-proposed time, plus the RT-REPAIR / RT-HOME time lines. OFF: the 3.0 報修 pages are exactly the B-090 read parts (today's form, four steps, no visit read); the three server actions 404 before reading any form field; app.b088_* writers answer rejected_disabled and the reader NULL; nothing is written. The question is inert on real orgs until B-095 (vendor 約時間) and repair approvals + vendor dispatch are on. 0 outbound. Activation Ron decides (CEO Q5 ruling 2026-11-21 16:55 PST); rollback = platform_settings / org override to OFF (rows kept)"
+
   tenant_mobile_required:
     owner: PE
     expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
