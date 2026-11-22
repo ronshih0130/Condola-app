@@ -42,6 +42,8 @@ test("B-021 production callers are confined to the owner decision and scoped vie
     "app/o/layout.tsx",
     // B-093 RO-DECIDED view: existing result/field labels from i18n/repair-approval only (no service import).
     "components/v3/o/decided/decided.tsx",
+    // B-066 m-est gate (CEO 2026-11-21 16:55 PST): the existing repairApprovalPanelPolicy only; reads, no decision path.
+    "server/b066-estimate-versions.ts",
     "server/vendor-job.ts",
     "server/vendor-repair.ts",
     // MGT-150 TK-RELAY: the existing scoped manager view (managerApprovalView) only, for admin/manager estimate viewers.

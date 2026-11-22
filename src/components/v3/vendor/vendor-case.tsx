@@ -12,6 +12,9 @@ import { partyRelayCopy } from "../../../i18n/lanes/brand-v3-party-relay";
 import { ticketRelayCopy } from "../../../i18n/lanes/brand-v3-ticket-relay";
 import { vendorRelayDrawn, type VendorRelayKind } from "../../../lib/b3-party-relay";
 import { VendorCaseRelay } from "../party-relay";
+import type { CaseRevision } from "../../../server/b105-vendor-case";
+import type { CaseEstimateView } from "../../../server/b066-estimate-versions";
+import { estimateStateCopy, vendorEstimateCopy } from "../../../i18n/lanes/brand-v3-vendor-estimate";
 
 /**
  * B-105 Round 7 batch 3 job content inside the V-TOKEN shell (VEN-26-AC1 amended; GS-25, GS-26, GS-49).
@@ -36,6 +39,12 @@ export type VendorCaseViewProps = {
   report?: boolean;
   /** PLT-52-AC9/AC10: the admitted one-snapshot projection for an open case; null draws no relay. */
   relay?: VendorRelayKind | null;
+  /** B-066 (VEN-19-AC1, AC8, AC11): this job's estimate lead and primary; null keeps today's. */
+  estimate?: CaseEstimateView | null;
+  /** B-066 (VEN-19-AC10): where 「再送一版」 sits, independent of the lead and primary. */
+  revision?: CaseRevision | null;
+  /** B-066 (MGT-123-AC6): this job's own number for 看估價 while waiting; null omits the link. Absent: ownerWaitVersion. */
+  waitVersion?: number | null;
 };
 
 type Pending = "accepted" | "declined" | null;
@@ -68,21 +77,29 @@ export function VendorCaseView(props: VendorCaseViewProps) {
   // No 回報完工 primary while the company holds the case, nor on R7a (completion already reported; its own
   // 開立費用文件 primary has no job-link destination yet, OQ-097).
   const noPrimary = relay === "confirm_cost" || relay === "dispatch" || relay === "report_cost";
+  // B-066: an estimate lead/primary shows only when no relay holds the turn; its solid revision then moves to 其他.
+  const estimate = props.stage === "open" && !relay && !noPrimary ? props.estimate ?? null : null;
+  const revision = props.revision === "solid" && estimate?.kind !== "returned" ? "other" : props.revision ?? null;
+  const est = vendorEstimateCopy(props.locale);
+  const estPath = `${path}/estimate?compose=1`;
   const firm = props.company.trim() || brandV3Copy(props.locale).m;
   const lead = props.stage === "accept" ? copy.leadAccept.replace("{company}", props.company)
     : props.stage === "owner_wait" ? copy.leadWait
     : relay === "confirm_cost" ? partyRelayCopy(props.locale).costSent.replace("{company}", firm)
-    : relay === "dispatch" ? partyRelayCopy(props.locale).awaitDispatch.replace("{company}", firm) : null;
+    : relay === "dispatch" ? partyRelayCopy(props.locale).awaitDispatch.replace("{company}", firm)
+    : estimate?.kind === "approved" ? copy.leadApproved : null;
   const status = ticketRelayCopy(props.locale).mntStatus;
   const badge = props.stage === "accept" ? { text: copy.badgeAccept, tone: "info" }
     : props.stage === "owner_wait" ? { text: copy.badgeWait, tone: "warn" }
     : relay === "dispatch" ? { text: status.awaiting_dispatch, tone: "info" }
     : relay === "confirm_cost" || relay === "report_cost" ? { text: status.in_progress, tone: "info" } : null;
   const others: { href: string; label: string }[] = [];
-  if (props.stage === "owner_wait" && props.estimates && props.ownerWaitVersion !== null) {
-    others.push({ href: `${path}/estimate`, label: copy.viewEstimate.replace("{n}", String(props.ownerWaitVersion)) });
+  const waitVersion = props.waitVersion === undefined ? props.ownerWaitVersion : props.waitVersion;
+  if (props.stage === "owner_wait" && props.estimates && waitVersion !== null) {
+    others.push({ href: `${path}/estimate`, label: copy.viewEstimate.replace("{n}", String(waitVersion)) });
   }
   if (props.stage !== "accept") others.push({ href: `${path}/photos`, label: copy.photos });
+  if (revision === "other") others.push({ href: estPath, label: est.sendAgain });
   return <>
     <CaseStyles />
     {lead ? <div className="v-token-lead"><h1>{lead}</h1></div> : null}
@@ -91,6 +108,18 @@ export function VendorCaseView(props: VendorCaseViewProps) {
       {badge ? <dl><div><dt>{copy.status}</dt><dd><span className={`v-case-badge v-case-badge-${badge.tone}`}>{badge.text}</span></dd></div></dl> : null}
       {props.stage === "accept" ? <AcceptDecision {...props} /> : null}
       {relay ? <VendorCaseRelay kind={relay} firm={props.company} locale={props.locale} /> : null}
+      {estimate?.kind === "fill" ? <div className="v-case-est" data-testid="vendor-case-fill">
+        <p className="v-case-help">{copy.leadFill}</p>
+        <a className="v-token-primary v-case-block" href={estPath}>{est.fill}</a>
+        <a className="v-token-secondary v-case-block" href={`${path}/photos?phase=before`}>{copy.beforePhoto}</a>
+      </div> : null}
+      {estimate?.kind === "returned" ? <div className="v-case-est" data-testid="vendor-case-returned">
+        <p className="v-case-est-lead">{estimateStateCopy(props.locale)[estimate.state]}</p>
+        {estimate.reason ? <p className="v-case-help">{est.reason.replace("{reason}", estimate.reason)}</p> : null}
+        <VersionLine template={est.versionLine} n={estimate.jobVersionNo} amount={estimate.amount} day={estimate.day} />
+        {revision === "solid" ? <a className="v-token-primary v-case-block" href={estPath}>{est.sendAgain}</a> : null}
+      </div> : null}
+      {revision === "outline" ? <a className="v-token-secondary v-case-block" href={estPath} data-testid="vendor-case-send-again">{est.sendAgain}</a> : null}
       {/* RV-RELAY-WAIT: while the company holds the case the vendor has no solid primary. */}
       {props.stage === "open" && props.report && !noPrimary ? <a className="v-token-primary v-case-block" href={`${path}/done`}
         data-testid="vendor-case-report">{vendorCloseCopy(props.locale).report}</a> : null}
@@ -102,6 +131,12 @@ export function VendorCaseView(props: VendorCaseViewProps) {
         {props.stage === "closed" ? <li><CaseShareEntry locale={props.locale} token={props.token} /></li> : null}</ul>
     </section> : null}
   </>;
+}
+
+/** 「第 {n} 版 {金額}・{M/D}」 (R10-EST-BACK-VEN); the amount stays one tabular, unbroken span (VEN-19-AC6). */
+function VersionLine({ template, n, amount, day }: { template: string; n: number; amount: string; day: string }) {
+  const [before, after = ""] = template.replace("{n}", String(n)).replace("{day}", day).split("{amount}");
+  return <p className="v-case-help">{before}<span className="v-case-num">{amount}</span>{after}</p>;
 }
 
 export function CaseStyles() {

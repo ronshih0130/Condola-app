@@ -5,6 +5,7 @@ import { acceptPhotoObject, assertPhotoMeta, isTicketPhotoPath, photoFileId } fr
 import { inspectRepairObject, vendorUploadGrantMatches } from "./ticket-photos";
 import { recordStoredFileUsage } from "./usage-events";
 import { hashVendorToken, vendorTokenAcceptable } from "./vendor-repair-rules";
+import { isApproved, isReturned, parseCaseEstimate, type CaseEstimate } from "../lib/b066-estimate";
 
 /**
  * B-105 (R9-VEN) Round 7 batch 3: the vendor case on /v/[token] (RV-JOB-ACCEPT, RV-DECLINE, RV-JOB-WAIT,
@@ -24,6 +25,8 @@ export type VendorCase = {
   ownerWaitVersion: number | null;
   estimates: boolean;
   photos: CasePhoto[];
+  /** B-066: this job's own latest estimate version on an open case; null when closed, estimates off or none. */
+  estimate: CaseEstimate | null;
 };
 export type LoadedVendorCase = { state: "ready"; value: VendorCase } | { state: "unavailable" };
 export type VendorCaseStage = "accept" | "declined" | "owner_wait" | "open" | "closed";
@@ -46,7 +49,15 @@ export function parseVendorCase(raw: unknown): VendorCase {
   const dates = [row.agreedCompletionOn ?? null, row.scheduledOn ?? null];
   if (dates.some(date => date !== null && (typeof date !== "string" || !DATE.test(date)))) throw new Error("Malformed vendor case");
   if (typeof row.closed !== "boolean" || typeof row.estimates !== "boolean" || typeof row.company !== "string"
-    || !Array.isArray(row.photos)) throw new Error("Malformed vendor case");
+    || !Array.isArray(row.photos) || !("estimate" in row)) throw new Error("Malformed vendor case");
+  let estimate: CaseEstimate | null;
+  try {
+    estimate = parseCaseEstimate(row.estimate);
+  } catch {
+    throw new Error("Malformed vendor case");
+  }
+  // B-066: the reader never sends an estimate on a closed case (design note r3.1 §2.3).
+  if (row.closed && estimate !== null) throw new Error("Malformed vendor case");
   const photos = row.photos.map((photo: unknown): CasePhoto => {
     const p = (photo ?? {}) as Record<string, unknown>;
     if (typeof p.id !== "string" || !UUID.test(p.id) || typeof p.name !== "string"
@@ -55,7 +66,7 @@ export function parseVendorCase(raw: unknown): VendorCase {
   });
   return {
     company: row.company, closed: row.closed, decision, agreedCompletionOn: text(dates[0]), scheduledOn: text(dates[1]),
-    ownerWaitVersion: wait, estimates: row.estimates, photos,
+    ownerWaitVersion: wait, estimates: row.estimates, photos, estimate,
   };
 }
 
@@ -70,9 +81,49 @@ export function vendorCaseStage(value: Pick<VendorCase, "closed" | "decision" | 
 /**
  * B-097: the 回報完工 stage. The stages before it (約時間 B-095, 拍處理前照片 B-066) have no back end yet, so an open,
  * accepted case reaches it once a 處理前 photo exists (the 拍處理前照片 step's output); until then no solid primary.
+ * B-066 (VEN-19-AC11): not while this job's returned estimate blocks work (workAllowed is the work guard's own
+ * predicate, so an emergency-authorised returned case keeps completion exactly as before).
  */
-export function vendorCaseReportReady(value: Pick<VendorCase, "closed" | "decision" | "ownerWaitVersion" | "photos">): boolean {
-  return vendorCaseStage(value) === "open" && value.photos.some(photo => photo.phase === "before");
+export function vendorCaseReportReady(value: Pick<VendorCase, "closed" | "decision" | "ownerWaitVersion" | "photos">
+  & { estimate?: CaseEstimate | null }): boolean {
+  return vendorCaseStage(value) === "open" && value.photos.some(photo => photo.phase === "before")
+    && !blockedReturn(value.estimate ?? null);
+}
+
+/** B-066: this job's returned head that the work guard refuses (no emergency authorisation). */
+export function blockedReturn(estimate: CaseEstimate | null): boolean {
+  return estimate !== null && estimate.isCurrent && isReturned(estimate.state) && !estimate.workAllowed;
+}
+
+export type CaseEstimateKind = "fill" | "approved" | "returned";
+type EstimateFacts = Pick<VendorCase, "closed" | "decision" | "ownerWaitVersion" | "estimates" | "estimate"> & Partial<VendorCase>;
+
+/**
+ * B-066 lead / primary on RV-JOB (VEN-19-AC1, AC8, AC11). `report` is vendorCaseReportReady for the same value.
+ * null keeps today's lead and primary: that covers a superseded version (Q3s) and an emergency-authorised returned
+ * estimate (Q14), whose presentations are not approved and so are not built.
+ */
+export function vendorCaseEstimate(value: EstimateFacts, report: boolean): CaseEstimateKind | null {
+  if (vendorCaseStage(value) !== "open" || !value.estimates) return null;
+  const estimate = value.estimate;
+  if (blockedReturn(estimate)) return "returned";
+  if (report) return null;
+  if (estimate === null) return "fill";
+  return estimate.isCurrent && isApproved(estimate.state) ? "approved" : null;
+}
+
+export type CaseRevision = "solid" | "outline" | "other";
+/**
+ * B-066 VEN-19-AC10: where 「再送一版」 sits. Deliberately independent of report-readiness, the lead and the
+ * primary, so a 處理前 photo or a relay never hides the revision of an approved estimate (VEN-19-AC4).
+ */
+export function vendorCaseRevision(value: EstimateFacts): CaseRevision | null {
+  const stage = vendorCaseStage(value);
+  const estimate = value.estimate;
+  if ((stage !== "open" && stage !== "owner_wait") || !value.estimates || estimate === null || !estimate.isCurrent) return null;
+  if (stage === "owner_wait") return "outline";
+  if (blockedReturn(estimate)) return "solid";
+  return isReturned(estimate.state) || isApproved(estimate.state) || estimate.state === "pending_approval" ? "other" : null;
 }
 
 type Run = (sql: string, params: unknown[]) => Promise<unknown>;
@@ -102,6 +153,19 @@ export async function loadVendorCase(token: string, run: Run = runSvc): Promise<
   } catch {
     // A non-NULL answer is itself a positive admission.
     return { state: "unavailable" };
+  }
+}
+
+/**
+ * B-066 (design note §4.1): the existing lock-free, write-free admission probe on its own. true only when
+ * vendor_job_v3 positively admits this bearer; false on OFF, a refusal or any failure (callers keep legacy).
+ */
+export async function vendorCaseAdmitted(token: string, run: Run = runSvc): Promise<boolean> {
+  if (!vendorTokenAcceptable(token)) return false;
+  try {
+    return (await run("SELECT app.b105_vendor_case_admitted($1,$2) AS r", [hashVendorToken(token), brandV2Enabled()])) === true;
+  } catch {
+    return false;
   }
 }
 

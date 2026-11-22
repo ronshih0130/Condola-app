@@ -53,3 +53,7 @@
 .v-token-v3 .v3-st .party-o { background: var(--c-party-o-fill); border-color: var(--c-party-o-line); color: var(--c-party-o-fg); }
 .v-token-v3 .v3-st .party-v { background: var(--c-party-v-fill); border-color: var(--c-party-v-line); color: var(--c-party-v-fg); }
 .v-token-v3 .v3-st .turn-tag { display: inline-flex; align-items: center; border-radius: var(--r-btn); background: var(--c-primary); color: var(--c-on-primary); padding: .05em .48em; font-weight: 700; }
+/* B-066 RV-JOB estimate stages (VEN-19-AC8, AC10, AC11). Amounts never break inside 「NT$5,200」 (VEN-19-AC6). */
+.v-token-v3 .v-case-est { display: grid; gap: 12px; margin-top: 12px; }
+.v-token-v3 .v-case-est-lead { margin: 0; font-weight: 600; }
+.v-token-v3 .v-case-num { font-variant-numeric: tabular-nums; white-space: nowrap; }
