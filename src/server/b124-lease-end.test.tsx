@@ -1,0 +1,306 @@
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
+import * as i18n from "../i18n";
+import * as moneyCopy from "../i18n/lanes/brand-v3-money";
+import * as brand from "../i18n/lanes/brand-v3";
+import * as center from "../i18n/lanes/notification-center";
+import * as format from "./format";
+import * as perms from "./perms";
+import type { MoneyLeaseEnd } from "./b124-lease-end";
+import * as money from "./b3-money-month";
+import type { MoneyMonthBill } from "./b3-money-month";
+import { PENDING_TENANT_REPORT_SQL } from "./b3-payment-eligibility";
+import { FlowError } from "./errors";
+import type { Session } from "./types";
+import type { MoneyPage as View } from "../components/v3/m/money/money";
+
+// B-124 S2a (MGT-157-AC4/AC7/AC8; R11-PAY-LEASEEND, R11-STOP-COLLECT, R11-STOPPED-ROW). Unit level: the TS gates, the
+// SQL variants, the render, the approved strings and the void-only reader tripwire. Messages start with "B-124 S2:".
+// The new modules load lazily so this file also runs (red) on a base without them.
+let b124 = {} as typeof import("./b124-lease-end");
+let leaseEndLane = {} as typeof import("../i18n/lanes/b124-lease-end");
+let loaded = false;
+test.before(async () => {
+  try { b124 = await import("./b124-lease-end"); leaseEndLane = await import("../i18n/lanes/b124-lease-end"); loaded = true; } catch { loaded = false; }
+});
+const need = () => assert.ok(loaded, "B-124 S2: lease-end module missing");
+const { BILLS_LIST_SQL_FOR_TEST, BILLS_SUMMARY_SQL_FOR_TEST } = money;
+const read = (file: string) => readFileSync(file, "utf8");
+const requireHere = createRequire(import.meta.url);
+function compile(file: string, mocks: Record<string, unknown>) {
+  const code = ts.transpileModule(read(file), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  const exports: Record<string, unknown> = {};
+  new Function("require", "exports", code)((name: string) => {
+    if (name in mocks) return mocks[name];
+    if (["react", "react/jsx-runtime"].includes(name)) return requireHere(name);
+    throw new Error(`Unmocked: ${name}`);
+  }, exports);
+  return exports;
+}
+const ORG = "10000000-0000-4000-8000-000000000001", LEASE = "30000000-0000-4000-8000-000000000001", REQ = "40000000-0000-4000-8000-000000000001";
+const admin: Session = { kind: "staff", role: "admin", orgId: ORG, liveOrgId: ORG, userId: "20000000-0000-4000-8000-000000000001", sessionId: "50000000-0000-4000-8000-000000000001",
+  name: "王怡君", email: "", environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null };
+const valid = { leaseId: LEASE, month: "2026-11", kind: "written_off", reason: " 租客已搬走 ", requestId: REQ };
+const savedCustom = process.env.CUSTOM_ROLES_ORG_ALLOWLIST;
+test.before(() => { process.env.CUSTOM_ROLES_ORG_ALLOWLIST = ""; });
+test.after(() => { if (savedCustom === undefined) delete process.env.CUSTOM_ROLES_ORG_ALLOWLIST; else process.env.CUSTOM_ROLES_ORG_ALLOWLIST = savedCustom; });
+
+test("the six pending answers keep their documented defaults in one place", () => {
+  need();
+  assert.deepEqual(b124.B124_DEFAULTS, { ledgerPosting: "none", voidRequiresUnpaid: true, stopUnit: "row", depositSettles: false, ownerWrittenOff: "exclude", paidPlusStopped: "chip" });
+  const sql = read("supabase/migrations/20261121210000_b124_s2_bill_stop.sql");
+  assert.match(sql, /B-124 DEFAULT \(OQ-2, pending Ron\)/); assert.match(sql, /B-124 DEFAULT \(OQ-25, pending Ron\)/);
+  assert.doesNotMatch(sql, /ledger_(transactions|entries)|post_reversal/, "B-124 S2: the writer posts to the ledger (OQ-1 default is none)");
+  assert.match(sql, /void_reason = CASE WHEN p_kind = 'void' THEN 'b124:stopped'/, "B-124 S2: void_reason must be the fixed marker");
+  assert.doesNotMatch(sql, /void_reason = (p_reason|v_reason)/);
+  assert.match(sql, /S1 \(20261121200000\) must be renumbered after this file/);
+});
+
+test("parseStopInput: strict uuid/month/kind/request, trimmed reason 1..500", () => {
+  need();
+  assert.deepEqual(b124.parseStopInput(valid), { ...valid, reason: "租客已搬走" });
+  for (const bad of [{ ...valid, leaseId: "x" }, { ...valid, month: "2026-13" }, { ...valid, kind: "delete" }, { ...valid, requestId: "1" },
+    { ...valid, reason: "   " }, { ...valid, reason: "字".repeat(501) }, null, "x"]) assert.equal(b124.parseStopInput(bad), null, JSON.stringify(bad));
+  assert.ok(b124.parseStopInput({ ...valid, reason: "字".repeat(500) }));
+});
+
+test("OFF answers off before the input is read; denials and roles never reach the gateway", async () => {
+  need();
+  const never = (async () => { throw new Error("B-124 S2: transaction opened"); }) as never;
+  const input = new Proxy({}, { get() { throw new Error("B-124 S2: input read while OFF"); } });
+  assert.deepEqual(await b124.stopLeaseEndBill(admin, input, { enabled: async () => false, transaction: never }), { ok: false, reason: "off" });
+  assert.deepEqual(await b124.stopLeaseEndBill(admin, input, { enabled: async () => { throw new Error("lookup"); }, transaction: never }), { ok: false, reason: "retry" });
+  assert.equal(await b124.leaseEndEnabledForOrg(ORG, { v3: async () => { throw new Error("x"); } }), false);
+  assert.equal(await b124.leaseEndEnabledForOrg(ORG, { v3: async () => true, item: async () => false }), false);
+  assert.equal(await b124.leaseEndEnabledForOrg(ORG, { v3: async () => false, item: async () => true }), false);
+  assert.equal(await b124.leaseEndEnabledForOrg(ORG, { v3: async () => true, item: async () => true }), true);
+  for (const s of [{ ...admin, role: "accountant" as const }, { ...admin, role: "maintenance" as const }, { ...admin, kind: "tenant" as const, role: null }, { ...admin, kind: "owner" as const, role: null }])
+    assert.deepEqual(await b124.stopLeaseEndBill(s, valid, { enabled: async () => true, transaction: never }), { ok: false, reason: "forbidden" }, `B-124 S2: ${s.kind}/${s.role} reached the writer`);
+  assert.deepEqual(await b124.stopLeaseEndBill(admin, { ...valid, reason: "" }, { enabled: async () => true, transaction: never }), { ok: false, reason: "invalid" });
+  assert.deepEqual(await b124.stopHistory({ ...admin, role: "maintenance" }, LEASE, "2026-11", { enabled: async () => true, transaction: never }), { state: "forbidden" });
+});
+
+test("the gateway call: pinned org/env, exact arguments, result mapping; 42501 is forbidden, a surprise is retry", async () => {
+  need();
+  const seen: unknown[][] = [];
+  const tx = (result: unknown, fail?: unknown) => (async (user: string, fn: (c: unknown) => Promise<unknown>) => {
+    assert.equal(user, admin.userId);
+    return fn({ query: async (sql: string, args?: unknown[]) => {
+      seen.push([sql, args]);
+      if (fail && sql.includes("b124_stop_bill")) throw fail;
+      return { rows: sql.includes("b124_stop_bill") ? [{ result }] : [] };
+    } });
+  }) as never;
+  const deps = (result: unknown, fail?: unknown) => ({ enabled: async () => true, transaction: tx(result, fail) });
+  assert.deepEqual(await b124.stopLeaseEndBill(admin, valid, deps({ status: "stopped", replayed: false })), { ok: true, status: "stopped", replayed: false });
+  const call = seen.find(([sql]) => String(sql).includes("b124_stop_bill"))!;
+  assert.deepEqual(call[1], [ORG, ORG, "live", admin.sessionId, REQ, LEASE, "2026-11-01", "written_off", "租客已搬走"]);
+  assert.ok(seen.some(([sql, args]) => String(sql).includes("app.active_org_id") && JSON.stringify(args) === JSON.stringify([ORG, "live"])));
+  assert.deepEqual(await b124.stopLeaseEndBill(admin, valid, deps({ status: "already", replayed: true })), { ok: true, status: "already", replayed: true });
+  assert.deepEqual(await b124.stopLeaseEndBill(admin, valid, deps({ status: "ineligible", code: "pending" })), { ok: false, reason: "ineligible", code: "pending" });
+  assert.deepEqual(await b124.stopLeaseEndBill(admin, valid, deps({ status: "disabled" })), { ok: false, reason: "off" });
+  assert.deepEqual(await b124.stopLeaseEndBill(admin, valid, deps(null, Object.assign(new Error("x"), { code: "42501" }))), { ok: false, reason: "forbidden" });
+  assert.deepEqual(await b124.stopLeaseEndBill(admin, valid, deps({ status: "weird" })), { ok: false, reason: "retry" });
+  await assert.doesNotReject(b124.stopLeaseEndBill(admin, valid, deps(null, new FlowError("errors.generic"))));
+});
+
+test("history parse is exact; an extra key (anything beyond the line) is a read failure", () => {
+  need();
+  const line = { kind: "void", reason: "r", amountMinor: "300000", currency: "TWD", month: "2026-11", charge: "rent", actor: "王怡君", at: "2026-12-02T10:15" };
+  assert.deepEqual(b124.parseStopHistory([line]), [line]);
+  for (const bad of [[{ ...line, extra: 1 }], [{ ...line, kind: "delete" }], [{ ...line, amountMinor: "0" }], [{ ...line, at: "x" }], {}]) assert.throws(() => b124.parseStopHistory(bad));
+});
+
+test("presentation: stopped-only is the status; paid or collectible keep theirs with the chip; lease-end replaces the due text", () => {
+  need();
+  const facts = (over: Partial<MoneyLeaseEnd>): MoneyLeaseEnd => ({ ended: true, endDate: "2026-11-30", stop: null, canStop: true, canVoid: true, counted: true, ...over });
+  const stop = { count: 1, amountMinor: "124000", kind: "void" as const };
+  assert.deepEqual(b124.moneyStopPresentation("stopped", facts({ counted: false, stop })), { status: "stop", chip: null, history: true });
+  assert.deepEqual(b124.moneyStopPresentation("paid", facts({ stop })), { status: "keep", chip: "void", history: true }, "B-124 S2: stop hidden behind paid");
+  assert.deepEqual(b124.moneyStopPresentation("overdue", facts({ stop })), { status: "leaseEnd", chip: "void", history: true });
+  assert.deepEqual(b124.moneyStopPresentation("overdue", facts({})), { status: "leaseEnd", chip: null, history: false });
+  assert.deepEqual(b124.moneyStopPresentation("reported", facts({})), { status: "keep", chip: null, history: false });
+  assert.deepEqual(b124.moneyStopPresentation("overdue", facts({ ended: false })), { status: "keep", chip: null, history: false });
+  assert.deepEqual(b124.moneyStopPresentation("overdue", undefined), { status: "keep", chip: null, history: false });
+});
+
+test("SQL: OFF is the base text with written_off excluded; ON variants are read-only and carry the lease-end facts", () => {
+  for (const sql of [BILLS_SUMMARY_SQL_FOR_TEST, BILLS_LIST_SQL_FOR_TEST]) {
+    assert.match(sql, /i\.status NOT IN \('draft','void','written_off'\) AND i\.total_minor > 0/, "B-124 S2: written-off bill counted as receivable (money page)");
+    assert.doesNotMatch(sql, /b124|lease_ended|'ended'/, "B-124 S2: the OFF text changed beyond the written_off exclusion");
+  }
+  for (const sql of [(money as unknown as Record<string, string>).B124_BILLS_SUMMARY_SQL_FOR_TEST, (money as unknown as Record<string, string>).B124_BILLS_LIST_SQL_FOR_TEST]) {
+    assert.ok(sql.includes(PENDING_TENANT_REPORT_SQL));
+    assert.doesNotMatch(sql, /\b(INSERT|UPDATE|DELETE|TRUNCATE|MERGE|CREATE|ALTER|DROP|GRANT|REVOKE)\b/i);
+    assert.doesNotMatch(sql, /\bFOR\s+(UPDATE|SHARE|NO KEY UPDATE|KEY SHARE)\b/i);
+    assert.match(sql, /app\.b124_lease_ended\(t\.lease_status, t\.terminated_on, t\.moved_out_on, \(SELECT c\.today FROM calendar c\)\)/);
+    assert.match(sql, /l\.status IN \('pending_signature','active','ended','terminated','cancelled'\)/);
+  }
+  assert.match((money as unknown as Record<string, string>).B124_BILLS_LIST_SQL_FOR_TEST, /FROM b124_rows b/);
+  assert.match((money as unknown as Record<string, string>).B124_BILLS_LIST_SQL_FOR_TEST, /ORDER BY b\.due_date, b\.lease_id LIMIT \$7/);
+  assert.match((money as unknown as Record<string, string>).B124_BILLS_SUMMARY_SQL_FOR_TEST, /FROM selected_bills WHERE currency_count <> 1/, "stopped-only rows stay out of counts and totals");
+  assert.match((money as unknown as Record<string, string>).B124_BILLS_LIST_SQL_FOR_TEST, /sp\.status = 'submitted'/);
+});
+
+// The approved P52 strings, verbatim (stories.md § Round 11; screens.md R11-*).
+const APPROVED = ["已退租・待收", "不再收這筆", "寄提醒", "不再收這筆帳單？", "帳單開錯了（作廢）", "收不回來了（轉呆帳）", "原因", "確定", "取消",
+  "之後就不會再算進要收的錢。租客看得到這筆已經不收了，看不到原因。", "已作廢", "已轉呆帳", "看紀錄", "{管理者}把{帳單}{作廢／轉呆帳}・原因：{原因}・{時間}"];
+test("copy: every approved string is in the lane verbatim; the history line keeps the approved order", () => {
+  need();
+  const zh = leaseEndLane.leaseEndCopy("zh-TW");
+  const values = Object.values(zh);
+  for (const s of APPROVED.slice(0, -1)) assert.ok(values.includes(s), `B-124 S2: missing approved string ${s}`);
+  assert.equal(zh.historyLine.replace("{actor}", "{管理者}").replace("{bill}", "{帳單}").replace("{action}", "{作廢／轉呆帳}").replace("{reason}", "{原因}").replace("{time}", "{時間}"), APPROVED.at(-1));
+  assert.equal(zh.movedOut.replace("{date}", "11/30"), "11/30 已搬出");
+  assert.deepEqual(Object.keys(leaseEndLane.leaseEndCopy("en")).sort(), Object.keys(zh).sort());
+});
+
+const stub = ({ line }: { line: string }) => <button data-testid="money-stop" data-line={line}>不再收這筆</button>;
+const uiOf = () => compile("src/components/v3/m/money/lease-end.tsx", {
+  "next/link": { __esModule: true, default: "a" }, "../../../../i18n/lanes/b124-lease-end": leaseEndLane,
+  "../../../../server/b124-lease-end": b124, "../../../../server/format": format, "./stop-dialog": { StopBillButton: stub },
+}) as typeof import("../components/v3/m/money/lease-end");
+const viewOf = () => compile("src/components/v3/m/money/money.tsx", {
+  "next/link": { __esModule: true, default: "a" }, "../../../../i18n": i18n,
+  "../../../../i18n/lanes/brand-v3-money": moneyCopy, "../../../../i18n/lanes/brand-v3": brand, "../../../../i18n/lanes/notification-center": center,
+  "../../../../server/actions": { actionConfirmPayment: async () => {} },
+  "../../../../server/money-page": { adjacentMoneyMonth: () => "2026-10", moneyBillMatchesTab: (row: MoneyMonthBill, tab: string) => tab === "all" || row.status === tab,
+    moneyHref: (m: string, t: string) => `/m/payments?month=${m}&tab=${t}` },
+  "../../../../server/perms": perms, "../../../../server/format": format, "../../../../server/sandbox-data": { displaySampleName: (n: string) => n },
+  "../../../ui": { ErrorBanner: () => null }, "../../role-avatar": { RoleAvatar: () => null }, "../../completion-check": { CompletionCheck: () => <i className="v3-check" /> },
+}).MoneyPage as typeof View;
+const row = (status: MoneyMonthBill["status"], leaseId: string, leaseEnd?: MoneyLeaseEnd): MoneyMonthBill => ({ leaseId, status, month: "2026-11", place: "和平東路一段 5 樓",
+  tenantName: "陳怡君", currency: "TWD", dueDate: "2026-11-05", propertyToday: "2026-12-02", totalMinor: "300000", confirmedMinor: status === "paid" ? "300000" : "0",
+  remainingMinor: status === "paid" ? "0" : "300000", ...(leaseEnd ? { leaseEnd } : {}) });
+const ended = (over: Partial<MoneyLeaseEnd> = {}): MoneyLeaseEnd => ({ ended: true, endDate: "2026-11-30", stop: null, canStop: true, canVoid: true, counted: true, ...over });
+function page(rows: MoneyMonthBill[], leaseEnd?: Partial<import("../components/v3/m/money/lease-end").LeaseEndView>, session: Session = admin) {
+  const bills = { state: "ready" as const, month: "2026-11", today: "2026-12-02", timezone: "Asia/Taipei", population: "rent_roll_active_unarchived" as const,
+    counts: { all: rows.length, paid: 0, reported: 0, overdue: rows.length, due_today: 0, future: 0 }, filteredCount: rows.length, totals: [],
+    outstanding: { leaseCount: 0, currencies: [] }, rows, nextCursor: null };
+  const reports = { state: "forbidden" as const };
+  need();
+  const le = leaseEnd ? { ui: uiOf().leaseEndUi, canStop: true, canRead: true, remind: true, history: null, ...leaseEnd } : undefined;
+  return renderToStaticMarkup(React.createElement(viewOf(), { session, month: "2026-11", tab: "all", bills, reports, leaseEnd: le }));
+}
+
+test("render (flag ON): lease-end badge + sub-line + 寄提醒/不再收這筆 for admin; accountant gets labels and 看紀錄 only", () => {
+  need();
+  const html = page([row("overdue", LEASE, ended())], {});
+  assert.match(html, /陳怡君・2026年11月5日 到期・11\/30 已搬出/);
+  assert.match(html, /data-testid="money-lease-end">已退租・待收/);
+  assert.doesNotMatch(html, /逾期未繳</);
+  assert.match(html, /href="\/m\/rent\/remind\/30000000-0000-4000-8000-000000000001"[^>]*>寄提醒/);
+  assert.match(html, /data-testid="money-stop" data-line="和平東路一段 5 樓・陳怡君・11 月帳單・NT\$3,000"/);
+  const acc = page([row("overdue", LEASE, ended({ stop: { count: 1, amountMinor: "100", kind: "written_off" } }))], { canStop: false, remind: false }, { ...admin, role: "accountant" });
+  assert.match(acc, /已退租・待收/); assert.match(acc, /data-testid="money-stop-chip">已轉呆帳/); assert.match(acc, /看紀錄/);
+  assert.doesNotMatch(acc, /money-stop"|寄提醒/);
+});
+
+test("render: stopped-only shows the stop label and amount, no 寄提醒; paid + stop keeps 已繳 with the chip and 看紀錄", () => {
+  need();
+  const stopped = page([row("stopped", LEASE, ended({ counted: false, canStop: false, stop: { count: 1, amountMinor: "300000", kind: "written_off" } }))], {});
+  assert.match(stopped, /data-testid="money-stopped">已轉呆帳/); assert.match(stopped, /NT\$3,000/); assert.match(stopped, /看紀錄/);
+  assert.doesNotMatch(stopped, /寄提醒|money-stop"/);
+  const paid = page([row("paid", LEASE, ended({ canStop: false, stop: { count: 1, amountMinor: "124000", kind: "void" } }))], {});
+  assert.match(paid, /v3-check/); assert.match(paid, /data-testid="money-stop-chip">已作廢/, "B-124 S2: stop hidden behind paid");
+  assert.match(paid, /&amp;log=30000000-0000-4000-8000-000000000001#bill-/);
+  const history = page([row("paid", LEASE, ended({ canStop: false, stop: { count: 1, amountMinor: "124000", kind: "void" } }))], { history: { leaseId: LEASE, data: {
+    state: "ready", lines: [{ kind: "void", reason: "租客已搬走，聯絡不上，金額不大。", amountMinor: "124000", currency: "TWD", month: "2026-11", charge: "utility", actor: "王怡君", at: "2026-12-02T10:15" }] } } });
+  assert.match(history, /王怡君把11 月電費作廢・原因：租客已搬走，聯絡不上，金額不大。・12\/02 10:15/);
+});
+
+test("render (flag OFF): no B-124 string or element", () => {
+  need();
+  const html = page([row("overdue", LEASE)]);
+  for (const s of ["已退租・待收", "不再收這筆", "寄提醒", "已作廢", "已轉呆帳", "看紀錄", "已搬出", "lease-end.css"]) assert.ok(!html.includes(s), `B-124 S2: ${s} shown while OFF`);
+});
+
+test("dialog: approved strings, 確定 the only solid button, only 轉呆帳 when money was received, GS-02 failure keeps input", () => {
+  need();
+  const dialog = compile("src/components/v3/m/money/stop-dialog.tsx", {
+    "next/navigation": { useRouter: () => ({ refresh() {} }) }, "../../../../i18n/lanes/b124-lease-end": leaseEndLane,
+    "../../../../server/b124-actions": { stopLeaseEndBillAction: async () => ({ ok: true, status: "stopped", replayed: false }) },
+  }) as typeof import("../components/v3/m/money/stop-dialog");
+  const form = (over: object = {}) => renderToStaticMarkup(React.createElement(dialog.StopBillForm, { locale: "zh-TW", line: "和平東路一段 5 樓・陳怡君・11 月帳單・NT$3,000",
+    canVoid: true, kind: null, reason: "", saving: false, failed: false, titleId: "t", ...over }));
+  const html = form();
+  for (const s of ["不再收這筆帳單？", "帳單開錯了（作廢）", "收不回來了（轉呆帳）", "原因", "必填", "之後就不會再算進要收的錢。租客看得到這筆已經不收了，看不到原因。", "確定", "取消"]) assert.ok(html.includes(s), s);
+  assert.equal((html.match(/btn pri/g) ?? []).length, 1);
+  assert.match(html, /maxLength="500"|maxlength="500"/i); assert.match(html, /required=""/);
+  assert.doesNotMatch(form({ canVoid: false }), /帳單開錯了/, "B-124 S2: void offered for a bill with money against it");
+  const failed = form({ failed: true, reason: "原本的原因", kind: "written_off" });
+  assert.match(failed, /沒有存成功，請再試一次。/); assert.match(failed, />再試一次</); assert.match(failed, /原本的原因/);
+});
+
+test("the server action applies consent first and delegates to the flag-first gate", () => {
+  need();
+  const src = read("src/server/b124-actions.ts");
+  assert.match(src, /^"use server";[\s\S]*await requireCurrentConsent\(\);\s*return stopLeaseEndBill\(await getSession\(\), input\);/);
+  assert.match(read("src/server/b124-lease-end.ts"), /if \(!\(await \(deps\.enabled \?\? leaseEndEnabledForOrg\)\(input\.orgId\)\)\) return \{ ok: false, reason: "off" \};\s*const session = await guardEffectiveSession\(input, "leases\.edit"\);/);
+  const entry = JSON.parse(read("src/server/b017-entry-permissions.json")) as Record<string, unknown>;
+  assert.equal(entry["src/server/b124-actions.ts#stopLeaseEndBillAction"], "leases.edit");
+  assert.match(read("ops/flags.yaml"), /^ {2}lease_end_invoices:$/m);
+});
+
+// T-SWEEP: a void-only invoice predicate (status <> 'void' / NOT IN ('draft','void')) would count a written-off bill as
+// owed. Every remaining occurrence is reviewed below (file → count, with why it is safe); a new one fails the build.
+const REVIEWED: Record<string, [number, string]> = {
+  "src/server/queries.ts": [6, "dashboard 'billed' keeps written_off (it was billed; OQ-9); utility runs and owner_statements status"],
+  "src/server/move-in-invoice.ts": [1, "move-in existence check at signing, no sum"],
+  "src/server/move-in-preview.ts": [1, "move-in existence check, no sum"],
+  "src/server/utility-reconciliation.ts": [1, "utility_allocation_runs status"],
+  "src/server/repairs.ts": [1, "expenses status"],
+  "src/server/vendor-repair.ts": [1, "expenses status"],
+  "src/server/b3-today-kinds.ts": [1, "owner_statements status"],
+  "src/server/utility-posting.ts": [2, "utility bills / runs status"],
+  "src/server/domain.ts": [3, "utility bills and owner_statements status"],
+  "src/server/utility-expense.ts": [3, "expenses status"],
+  "src/server/expenses.ts": [4, "expenses / statements status"],
+  "supabase/migrations/20261018120000_schema.sql": [2, "invoice CHECK + a utility reader"],
+  "supabase/migrations/20261028130000_utility_charge_posting.sql": [10, "utility runs / allocation lines"],
+  "supabase/migrations/20261028150000_utility_vacant_expense.sql": [1, "expenses"],
+  "supabase/migrations/20261028160000_utility_run_draft_reuse.sql": [3, "utility runs / expenses"],
+  "supabase/migrations/20261028180000_utility_owner_lines.sql": [1, "expenses"],
+  "supabase/migrations/20261023160000_expense_statement_index.sql": [1, "statements"],
+  "supabase/migrations/20261030120000_org_scoped_reversal_audit.sql": [1, "utility run status"],
+  "supabase/migrations/20261031100211_b001_esign_activation.sql": [2, "move-in existence at activation"],
+  "supabase/migrations/20261031100213_b001_zero_first_invoice.sql": [1, "move-in existence at activation"],
+  "supabase/migrations/20261031100216_b001_invoices_index_concurrently.sql": [2, "move-in existence index"],
+  "supabase/migrations/20261115170100_b3_staff_repair_turns.sql": [1, "expenses"],
+  "supabase/migrations/20261115170200_b3_vendor_repair_turn.sql": [1, "expenses"],
+  "supabase/migrations/20261117110000_b092_owner_units.sql": [1, "superseded by the B-124 counted patch (20261121210000)"],
+  "supabase/migrations/20261117120000_b092_owner_unit.sql": [1, "superseded by the B-124 counted patch (20261121210000)"],
+  "supabase/migrations/20261121210000_b124_s2_bill_stop.sql": [1, "the patch's own search text"],
+  "src/server/b124-reviewed-edits.ts": [2, "the byte pins' baseline search text"],
+};
+test("T-SWEEP: no new void-only invoice reader outside the reviewed list", () => {
+  const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]);
+  const files = [...walk("src").filter(f => /\.tsx?$/.test(f) && !/\.(test|spec)\.tsx?$/.test(f) && !f.includes("/fixtures/")), ...walk("supabase/migrations").filter(f => f.endsWith(".sql"))];
+  const pattern = /NOT IN \('draft', ?'void'\)|status ?<> ?'void'/g;
+  const found: Record<string, number> = {};
+  for (const f of files) { const n = (read(f).match(pattern) ?? []).length; if (n) found[f] = n; }
+  for (const [file, n] of Object.entries(found)) {
+    assert.ok(REVIEWED[file], `B-124 S2: new void-only invoice reader in ${file} (${n}); exclude written_off or review it here`);
+    assert.equal(n, REVIEWED[file][0], `B-124 S2: new void-only invoice reader in ${file} (${n} vs reviewed ${REVIEWED[file][0]})`);
+  }
+  // Superseded owner readers really are patched by the B-124 migration.
+  const sql = read("supabase/migrations/20261121210000_b124_s2_bill_stop.sql");
+  assert.match(sql, /ARRAY\['app\.b092_owner_units\(uuid,uuid,text,uuid\)', 'app\.b092_owner_unit\(uuid,uuid,text,uuid,uuid,uuid\)'\]/);
+});
+
+test("lease-end.css is wholly v3-scoped and loaded only with the flag", async () => {
+  need();
+  const postcss = (await import("postcss")).default;
+  const css = postcss.parse(read("public/brand/v3/lease-end.css"));
+  let rules = 0;
+  css.walkRules(rule => { rules += 1; for (const s of rule.selectors) assert.ok(s.startsWith('html[data-brand="v2"][data-brand-v3]'), s); });
+  css.walkDecls(d => assert.doesNotMatch(d.value, /#[0-9a-f]{3,8}\b/i, d.toString()));
+  assert.ok(rules > 5);
+  assert.match(read("src/components/v3/m/money/page.tsx"), /\{leaseEnd \? <link rel="stylesheet" href="\/brand\/v3\/lease-end\.css" \/> : null\}/);
+});

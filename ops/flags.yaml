@@ -629,6 +629,15 @@ flags:
     org_override: "organizations.feature_flags.today_dash_vacant must be boolean true; missing or non-boolean is OFF (src/server/b3-rental-turns.ts rentalGates, coalesce false)"
     activation: "Brand 3.0 今天 rental-turn reader (app #156): adds the vacant-unit turn section. Registered doc-only (QA batch re-review 11/15, 低優先); OFF everywhere. Hosted activation only with today_dash, per-flag QA verdict and CEO exact-SHA GO, other organizations Tier 3; 0 real outbound; rollback = org override to OFF. Owner and expiry are assumptions pending Ron"
 
+  lease_end_invoices:
+    owner: Ron
+    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.lease_end_invoices requires boolean true enabled and an allowed_org_ids array containing the organization; missing or malformed is OFF (seeded OFF by 20261121210000_b124_s2_bill_stop.sql)"
+    org_override: "organizations.feature_flags.lease_end_invoices must be boolean true; effective brand_v3 must also be on (PR-008 a); a failed lookup is OFF (src/server/b124-lease-end.ts leaseEndEnabledForOrg)"
+    activation: "B-124 S2a (LPQ-50; MGT-157-AC7/AC8): on the brand_v3 money page, 「已退租・待收」 and 「{M/D} 已搬出」 on lease-end rows (ended leases join the month population), 「不再收這筆」 for admin/manager (app.b124_stop_bill: void / written_off with a required reason, audited, request-key idempotent), the stop label and 看紀錄 (app.b124_stop_history, admin/manager/accountant), 寄提醒 linking to the existing manual-reminder page, and the lease page chip. OFF: no label, action or extra row; the writer and reader answer disabled/NULL. Unflagged in the same migration: the invoice status guard and the money readers that no longer count written_off. 0 outbound; no ledger posting. First ON = Ron's internal orgs after non-author QA and a CEO exact-SHA GO; rollback = platform_settings / org override to OFF (stops stay)"
+
   ai_import_grid:
     owner: PE
     expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"

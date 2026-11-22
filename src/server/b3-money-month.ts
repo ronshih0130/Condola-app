@@ -1,4 +1,5 @@
 import { brandV3ReadForOrg } from "./brand-v3";
+import { leaseEndEnabledForOrg, type MoneyLeaseEnd, type StopKind } from "./b124-lease-end";
 import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { PENDING_TENANT_REPORT_SQL } from "./b3-payment-eligibility";
 import { tx } from "./db";
@@ -13,13 +14,17 @@ export const MONEY_MONTH_LIST_LIMIT = 50;
 export const MONEY_MONTH_FILTER_STATUSES = ["paid", "reported", "overdue", "due_today", "future"] as const;
 export type MoneyMonthFilterStatus = typeof MONEY_MONTH_FILTER_STATUSES[number];
 export const MONEY_MONTH_STATUSES = [...MONEY_MONTH_FILTER_STATUSES, "partial"] as const;
+/** B-124 (R11-STOPPED-ROW): a month whose every bill was stopped. Display only: no tab, never counted. */
+export type MoneyMonthRowStatus = MoneyMonthStatus | "stopped";
 export type MoneyMonthStatus = typeof MONEY_MONTH_STATUSES[number];
 export type MoneyMonthBill = {
   leaseId: string; month: string; place: string; tenantName: string | null; currency: string;
-  dueDate: string; totalMinor: string; confirmedMinor: string; remainingMinor: string; status: MoneyMonthStatus;
+  dueDate: string; totalMinor: string; confirmedMinor: string; remainingMinor: string; status: MoneyMonthRowStatus;
   /** PLT-54: the lease property's local date at the captured instant; due/overdue are judged against it.
    * Classification input only, never rendered (PLT-54-AC2: no time zone shown). */
   propertyToday: string;
+  /** B-124 (lease_end_invoices ON only): lease-end and stop facts for this row. Absent while the flag is OFF. */
+  leaseEnd?: MoneyLeaseEnd;
 };
 export type MoneyMonthCurrencyTotal = {
   currency: string; totalMinor: string; confirmedMinor: string; billedRows: number; paidRows: number;
@@ -51,7 +56,9 @@ export type MoneyMonthReports = { state: "off" } | { state: "unavailable" } | {
   otherScope: "all_pending";
   attached: MoneyMonthReport[]; other: MoneyMonthReport[]; nextCursor: string | null;
 };
-type Deps = { v3?: (orgId: string) => Promise<boolean>; transaction?: typeof tx; now?: () => Date };
+type Deps = { v3?: (orgId: string) => Promise<boolean>; transaction?: typeof tx; now?: () => Date;
+  /** B-124 item flag (lease_end_invoices); a failed lookup is OFF. */
+  leaseEnd?: (orgId: string) => Promise<boolean> };
 type BillsInput = { month: string; status?: MoneyMonthFilterStatus; cursor?: string };
 type ReportsInput = { month: string; cursor?: string };
 
@@ -77,7 +84,7 @@ export function moneyMonthStatus(total: string, confirmed: string, pending: bool
  * Build ALL eligible months before attaching reports; navigation must not retarget a report.
  * Rent-roll space join preserved, including its whole-unit/by-room fallback and its lack of
  * a unit archived_at predicate. Rule 8 does not yet specify expansion to ended/archive rows.
- * Draft/void and nonpositive invoices are not bills. Every charge on an eligible invoice is
+ * Draft, void and written-off (B-124: a stopped bill is never receivable) and nonpositive invoices are not bills. Every charge on an eligible invoice is
  * in total_minor. Confirmed allocations (not cash dates, pending payments or status alone)
  * determine the confirmed amount. No planner hint without a measured RLS plan.
  */
@@ -120,7 +127,7 @@ WITH calendar AS (
     JOIN eligible_leases e ON e.lease_id = i.lease_id
     LEFT JOIN confirmed_allocations a ON a.invoice_id = i.id
    WHERE i.org_id = $1
-     AND i.status NOT IN ('draft','void') AND i.total_minor > 0 AND i.period_start IS NOT NULL
+     AND i.status NOT IN ('draft','void','written_off') AND i.total_minor > 0 AND i.period_start IS NOT NULL
 ), bill_rows AS (
   SELECT lease_id, month, min(currency) AS currency, count(DISTINCT currency)::int AS currency_count,
          min(place) AS place, sum(total_minor) AS total, sum(confirmed) AS confirmed,
@@ -204,6 +211,87 @@ SELECT b.lease_id::text AS "leaseId", to_char(b.month, 'YYYY-MM') AS month, b.pl
    AND ($5::date IS NULL OR (b.due_date, b.lease_id) > ($5::date, $6::uuid))
  ORDER BY b.due_date, b.lease_id LIMIT $7`;
 
+/**
+ * B-124 S2a (lease_end_invoices ON; MGT-157-AC7/AC8, R11-PAY-LEASEEND, R11-STOPPED-ROW; design note r2 §3.2).
+ * Built from POPULATION_SQL by exact anchors (a missing anchor fails at load), so the OFF text stays the base text:
+ *  - leases that ended (ended / terminated / cancelled) join the population, but only for months that hold a
+ *    collectible or a stopped bill;
+ *  - each lease carries app.b124_lease_ended (the complement of B-124 S1's dunning rule, on the organization date);
+ *  - stopped invoices of the month (void / written_off) form a separate part: they never enter bills, counts or
+ *    totals, and a month with any stop always yields a row carrying the stop facts (paid + stopped included);
+ *  - can_stop / can_void mirror app.b124_stop_bill's eligibility (lease-ended, a collectible bill, no submitted
+ *    payment on the lease, no issued e-invoice; void only with no money against the bill: B-124 DEFAULT (OQ-2)).
+ */
+function anchored(sql: string, from: string, to: string) {
+  if (sql.split(from).length !== 2) throw new Error(`B-124 money-month anchor missing: ${from.slice(0, 48)}`);
+  return sql.replace(from, () => to);
+}
+const B124_POPULATION_SQL = [
+  ["r.id AS room_id, r.label AS room_label,\n",
+    "r.id AS room_id, r.label AS room_label,\n         l.status::text AS lease_status, l.terminated_on, l.moved_out_on, l.end_date AS lease_end_on,\n"],
+  ["WHERE l.org_id = $1 AND l.status IN ('pending_signature','active')\n",
+    "WHERE l.org_id = $1 AND l.status IN ('pending_signature','active','ended','terminated','cancelled')\n"],
+  ["SELECT t.lease_id, pr.name || ' ' || u.label",
+    "SELECT t.lease_id, t.lease_status,\n         app.b124_lease_ended(t.lease_status, t.terminated_on, t.moved_out_on, (SELECT c.today FROM calendar c)) AS lease_ended,\n" +
+    "         coalesce(t.moved_out_on, t.terminated_on, t.lease_end_on) AS lease_end_date,\n         pr.name || ' ' || u.label"],
+  ["     AND i.status NOT IN ('draft','void','written_off') AND i.total_minor > 0 AND i.period_start IS NOT NULL\n",
+    "     AND i.status NOT IN ('draft','void','written_off') AND i.total_minor > 0 AND i.period_start IS NOT NULL\n" +
+    "     AND (e.lease_status IN ('pending_signature','active') OR EXISTS (SELECT 1 FROM invoices x WHERE x.org_id = $1 AND x.lease_id = i.lease_id\n" +
+    "       AND x.period_start IS NOT NULL AND date_trunc('month', x.period_start) = date_trunc('month', i.period_start)\n" +
+    "       AND (x.status IN ('void','written_off') OR (x.status IN ('open','partially_paid') AND x.balance_minor > 0))))\n"],
+].reduce((sql, [from, to]) => anchored(sql, from, to), POPULATION_SQL) + `, b124_stop_invoices AS (
+  SELECT i.id, e.lease_id, date_trunc('month', i.period_start)::date AS month, i.currency::text AS currency, i.due_date,
+         i.balance_minor, i.status::text AS status, i.updated_at, e.place, e.property_today
+    FROM invoices i JOIN eligible_leases e ON e.lease_id = i.lease_id
+   WHERE i.org_id = $1 AND i.status IN ('void','written_off') AND i.total_minor > 0 AND i.period_start IS NOT NULL
+     AND date_trunc('month', i.period_start)::date = $2::date
+), b124_stop_parts AS (
+  SELECT lease_id, month, min(currency) AS currency, count(DISTINCT currency)::int AS currency_count, min(place) AS place,
+         count(*)::int AS stop_count, sum(balance_minor) AS stop_amount,
+         (array_agg(status ORDER BY updated_at DESC, id DESC))[1] AS stop_kind, min(due_date) AS due_date, property_today
+    FROM b124_stop_invoices GROUP BY lease_id, month, property_today
+), b124_targets AS (
+  SELECT i.lease_id, bool_or(i.einvoice_status IN ('issued','allowance_issued')) AS einvoice,
+         bool_or(i.paid_minor > 0 OR EXISTS (SELECT 1 FROM payment_allocations pa WHERE pa.org_id = $1 AND pa.invoice_id = i.id)) AS paid
+    FROM invoices i JOIN eligible_leases e ON e.lease_id = i.lease_id
+   WHERE i.org_id = $1 AND i.status IN ('open','partially_paid') AND i.balance_minor > 0 AND i.total_minor > 0
+     AND i.period_start IS NOT NULL AND date_trunc('month', i.period_start)::date = $2::date
+   GROUP BY i.lease_id
+), b124_rows AS (
+  SELECT b.lease_id, b.month, b.currency, b.currency_count, b.place, b.total, b.confirmed, b.remaining, b.due_date,
+         b.property_today, b.has_pending_report, b.filter_status, true AS counted, s.stop_count, s.stop_amount, s.stop_kind
+    FROM selected_bills b LEFT JOIN b124_stop_parts s ON s.lease_id = b.lease_id AND s.month = b.month
+  UNION ALL
+  SELECT s.lease_id, s.month, s.currency, s.currency_count, s.place, 0, 0, 0, s.due_date,
+         s.property_today, false, 'stopped', false, s.stop_count, s.stop_amount, s.stop_kind
+    FROM b124_stop_parts s
+   WHERE NOT EXISTS (SELECT 1 FROM selected_bills b WHERE b.lease_id = s.lease_id AND b.month = s.month)
+)`;
+
+export const B124_BILLS_SUMMARY_SQL_FOR_TEST = anchored(BILLS_SUMMARY_SQL_FOR_TEST, POPULATION_SQL, B124_POPULATION_SQL);
+
+// $4 status, $5 last due date, $6 last lease id, $7 lookahead limit. Stopped-only rows carry filter_status 'stopped'.
+export const B124_BILLS_LIST_SQL_FOR_TEST = `${B124_POPULATION_SQL}
+SELECT b.lease_id::text AS "leaseId", to_char(b.month, 'YYYY-MM') AS month, b.place,
+       tenant.display_name AS "tenantName", b.currency, b.due_date::text AS "dueDate",
+       b.total::text AS "totalMinor", b.confirmed::text AS "confirmedMinor", b.remaining::text AS "remainingMinor",
+       b.property_today::text AS "propertyToday", b.has_pending_report, b.counted, b.currency_count,
+       e.lease_ended, e.lease_end_date::text AS lease_end_date,
+       b.stop_count, b.stop_amount::text AS stop_amount, b.stop_kind,
+       coalesce(e.lease_ended AND t.lease_id IS NOT NULL AND NOT t.einvoice AND NOT EXISTS (
+         SELECT 1 FROM payments sp WHERE sp.org_id = $1 AND sp.lease_id = b.lease_id AND sp.status = 'submitted'), false) AS can_stop,
+       coalesce(NOT t.paid, false) AS can_void
+  FROM b124_rows b
+  JOIN eligible_leases e ON e.lease_id = b.lease_id
+  LEFT JOIN b124_targets t ON t.lease_id = b.lease_id
+  LEFT JOIN LATERAL (
+    SELECT c.display_name FROM lease_parties lp JOIN contacts c ON c.id = lp.contact_id AND c.org_id = $1
+     WHERE lp.org_id = $1 AND lp.lease_id = b.lease_id AND lp.role = 'primary' ORDER BY lp.id LIMIT 1
+  ) tenant ON true
+ WHERE ($4::text IS NULL OR b.filter_status = $4)
+   AND ($5::date IS NULL OR (b.due_date, b.lease_id) > ($5::date, $6::uuid))
+ ORDER BY b.due_date, b.lease_id LIMIT $7`;
+
 export const REPORTS_SUMMARY_SQL_FOR_TEST = `${POPULATION_SQL}
 SELECT c.today::text, c.timezone, summary.*
   FROM (SELECT count(*)::int AS count,
@@ -260,7 +348,20 @@ type BillsSummary = {
   owing: number; outstanding: { currency: string; amountMinor: string; leaseCount: number }[];
 };
 type ReportsSummary = { today: string; timezone: string; count: number; attached: number; other: number; invalid_currencies: number };
-type BillRow = Omit<MoneyMonthBill, "status"> & { has_pending_report: boolean };
+type BillRow = Omit<MoneyMonthBill, "status" | "leaseEnd"> & { has_pending_report: boolean } & Partial<{
+  counted: boolean; currency_count: number; lease_ended: boolean | null; lease_end_date: string | null;
+  stop_count: number | null; stop_amount: string | null; stop_kind: string | null; can_stop: boolean; can_void: boolean }>;
+
+/** B-124: the lease-end and stop facts of one ON row; strict, so an unexpected shape is a read failure. */
+function leaseEndOf(row: BillRow): MoneyLeaseEnd {
+  const stop = row.stop_count ? { count: row.stop_count, amountMinor: String(row.stop_amount), kind: row.stop_kind as StopKind } : null;
+  if (typeof row.counted !== "boolean" || row.currency_count !== 1 || typeof row.can_stop !== "boolean" || typeof row.can_void !== "boolean"
+    || (stop && (!/^[0-9]{1,19}$/.test(stop.amountMinor) || !["void", "written_off"].includes(stop.kind)))
+    || (!row.counted && !stop) || (row.lease_end_date !== null && row.lease_end_date !== undefined && !validDate(row.lease_end_date))) {
+    throw new Error("Invalid lease-end row");
+  }
+  return { ended: row.lease_ended === true, endDate: row.lease_end_date ?? null, stop, canStop: row.can_stop, canVoid: row.can_void, counted: row.counted };
+}
 
 export async function moneyMonthBills(session: Session, input: BillsInput, deps: Deps = {}): Promise<MoneyMonthBills> {
   const v3 = deps.v3 ?? brandV3ReadForOrg;
@@ -274,6 +375,8 @@ export async function moneyMonthBills(session: Session, input: BillsInput, deps:
     const scope = { kind: "bills" as const, org: admitted.orgId, month: input.month, status: input.status ?? null };
     const cursor = readCursor(input.cursor, scope);
     const now = (deps.now ?? (() => new Date()))().toISOString();
+    // B-124: the item flag picks the SQL; OFF runs the base text (a failed lookup is OFF).
+    const leaseEnd = await (deps.leaseEnd ?? leaseEndEnabledForOrg)(admitted.orgId).catch(() => false) === true;
     return await transaction(admitted.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
       // Measured (58 invoices, authenticated, RLS): 1.9 s without, 15 ms with. Same setting as staffPaymentTurns:
@@ -284,15 +387,21 @@ export async function moneyMonthBills(session: Session, input: BillsInput, deps:
           "SELECT app.has_role($1::uuid, '{admin,manager,accountant}'::org_role[]) AS ok", [admitted.orgId]);
         if (staff.rows[0]?.ok !== true) throw new FlowError("errors.forbidden");
         const params = [admitted.orgId, month, now];
-        const summary = (await client.query<BillsSummary>(BILLS_SUMMARY_SQL_FOR_TEST, params)).rows[0];
+        const summary = (await client.query<BillsSummary>(leaseEnd ? B124_BILLS_SUMMARY_SQL_FOR_TEST : BILLS_SUMMARY_SQL_FOR_TEST, params)).rows[0];
         if (!summary || summary.invalid_currencies !== 0) throw new Error("Incomplete bill summary");
         const counts = { all: summary.all_count, paid: 0, reported: 0, overdue: 0, due_today: 0, future: 0, ...summary.counts };
-        const page = (await client.query<BillRow>(BILLS_LIST_SQL_FOR_TEST,
+        const page = (await client.query<BillRow>(leaseEnd ? B124_BILLS_LIST_SQL_FOR_TEST : BILLS_LIST_SQL_FOR_TEST,
           [...params, input.status ?? null, cursor?.date ?? null, cursor?.id ?? null, MONEY_MONTH_LIST_LIMIT + 1])).rows;
-        const rows = page.slice(0, MONEY_MONTH_LIST_LIMIT).map(({ has_pending_report, ...row }): MoneyMonthBill => {
+        const rows = page.slice(0, MONEY_MONTH_LIST_LIMIT).map((raw): MoneyMonthBill => {
+          const { has_pending_report } = raw;
+          const row = { leaseId: raw.leaseId, month: raw.month, place: raw.place, tenantName: raw.tenantName, currency: raw.currency, dueDate: raw.dueDate,
+            totalMinor: raw.totalMinor, confirmedMinor: raw.confirmedMinor, remainingMinor: raw.remainingMinor, propertyToday: raw.propertyToday };
           // PLT-54: never fall back to the organization date; a missing property date is unavailable.
           if (!validDate(row.propertyToday)) throw new Error("Missing property date");
-          return { ...row, status: moneyMonthStatus(row.totalMinor, row.confirmedMinor, has_pending_report, row.dueDate, row.propertyToday) };
+          if (!leaseEnd) return { ...row, status: moneyMonthStatus(row.totalMinor, row.confirmedMinor, has_pending_report, row.dueDate, row.propertyToday) };
+          const facts = leaseEndOf(raw);
+          return { ...row, leaseEnd: facts, status: facts.counted
+            ? moneyMonthStatus(row.totalMinor, row.confirmedMinor, has_pending_report, row.dueDate, row.propertyToday) : "stopped" };
         });
         const last = rows.at(-1);
         return { state: "ready" as const, month: input.month, today: summary.today, timezone: summary.timezone,
