@@ -10,6 +10,7 @@ import { tenantPayeeVisible, unsignedRentNoteKey } from "@/server/pay-note";
 import { tenantLeaseMoney } from "@/server/queries";
 import { displaySampleName } from "@/server/sandbox-data";
 import { selectedLease } from "@/lib/tenant-lease";
+import { tenantNotificationScope } from "@/components/v3/notifications/tenant-landing";
 import { TenantPayee } from "@/components/tenant-payee";
 import { TenantBillSummary, TenantPaymentHistory } from "@/components/tenant-payment-history";
 import { tenantPaymentHistoryCopy } from "@/i18n/tenant-payment-history";
@@ -26,7 +27,10 @@ export default async function TenantPayPage({ searchParams }: { searchParams: Pr
   // B-090 (OQ-107, REVIEW-CHECKLIST 13): the flag is read right after consent and session, before any data read.
   const current = await getSession();
   const v3 = await brandV3EnabledForOrg(current.orgId);
-  const { session, lease } = await selectedLease(current);
+  // B-064 (via=n only, brand_v3 only): the notification's lease before the picker fallback; a lost lease is N-DEEP.
+  const scope = v3 ? await tenantNotificationScope(current, searchParams) : null;
+  if (scope?.state === "denied") return scope.page;
+  const { session, lease } = scope?.state === "ok" ? { session: current, lease: scope.lease } : await selectedLease(current);
   const v2 = await brandV2EnabledForOrg(session.orgId);
   const t = makeT(session.locale);
   const params = await searchParams;
@@ -120,7 +124,9 @@ export default async function TenantPayPage({ searchParams }: { searchParams: Pr
       place={displaySampleName([lease.property_name, lease.unit_label, lease.room_label].filter(Boolean).join(' '))}
       report={params.report === "1"} errorKey={typeof params.error === "string" && params.error ? params.error : undefined} legacy={legacyPay}
       edit={typeof params.edit === "string" ? params.edit : undefined} withdraw={typeof params.withdraw === "string" ? params.withdraw : undefined}
-      change={{ edit: actionEditTenantReport, withdraw: actionWithdrawTenantReport }} />;
+      change={{ edit: actionEditTenantReport, withdraw: actionWithdrawTenantReport }}
+      // B-064 notification landing (via=n only): the route re-validates its lease and item (PLT-43-AC2, AC8).
+      {...((params as Record<string, unknown>).via === "n" ? { landing: params as Record<string, string | string[] | undefined> } : {})} />;
   }
   return legacyPay();
 }

@@ -136,7 +136,7 @@ function HistoryReport({ r, locale, actions }: { r: PayReport; locale: Locale; a
 }
 
 /** TEN-52-AC3: one line per month, newest first; the line opens that month's reports. */
-export function TenantPayHistory({ lines, today, locale, older = false, actions }: { lines: PayHistoryLine[]; today: string; locale: Locale; older?: boolean; actions?: HistoryActions }) {
+export function TenantPayHistory({ lines, today, locale, older = false, actions, anchorMonth }: { lines: PayHistoryLine[]; today: string; locale: Locale; older?: boolean; actions?: HistoryActions; anchorMonth?: string }) {
   if (!lines.length) return null;
   const copy = brandV3TenantPayCopy(locale), bill = tenantPaymentHistoryCopy(locale);
   // Only the most recent months are listed (complete totals each). Older months exist when `older`; there is no approved
@@ -144,7 +144,7 @@ export function TenantPayHistory({ lines, today, locale, older = false, actions 
   return <div className="t-pay-card" data-testid="tenant-pay-history" data-older={older ? "true" : undefined}><h2>{copy.historyTitle}</h2>
     {lines.map(line => {
       const month = payMonthLabel(line.month, today, locale);
-      return <details key={line.month} className="t-pay-hrow" data-month={line.month} data-status={line.status} data-count={line.count}>
+      return <details key={line.month} id={anchorMonth === line.month ? `pay-month-${line.month}` : undefined} className="t-pay-hrow" data-month={line.month} data-status={line.status} data-count={line.count}>
         <summary><span>{month}{line.amountMinor === null ? null : <>　<span className="num">{money(line.amountMinor, line.currency, locale)}</span></>}</span>
           {historyLabel(line.status, locale) === null ? null
             : <span className={`t-pay-badge t-pay-${historyTone[line.status]}`}>{line.status === "confirmed" ? <CompletionCheck /> : line.status === "submitted" ? <WaitMark /> : null}{historyLabel(line.status, locale)}</span>}</summary>
@@ -159,7 +159,7 @@ export function TenantPayHistory({ lines, today, locale, older = false, actions 
  * RT-PAY 「繳款・這個月要繳」. The lead is RT-HOME's sentence without the greeting (待繳: 「{月} 月租金 NT${amount}，{date} 前繳。」).
  * 「回報已繳」 is the page's only solid button, hidden when nothing is owed or everything is already reported.
  */
-export function TenantPayV3({ view, locale, place, company, brand, notice }: { view: Ready; locale: Locale; place: string; company: string; brand: string; notice?: string }) {
+export function TenantPayV3({ view, locale, place, company, brand, notice, anchorMonth }: { view: Ready; locale: Locale; place: string; company: string; brand: string; notice?: string; anchorMonth?: string }) {
   const copy = brandV3TenantPayCopy(locale);
   const { pay } = view;
   const badge = badgeOf(pay.badge, view.currency, locale);
@@ -178,7 +178,7 @@ export function TenantPayV3({ view, locale, place, company, brand, notice }: { v
       {pay.canReport ? <Link className="t-pay-solid" href="/t/pay?report=1" data-testid="tenant-pay-report">{copy.report}</Link> : null}
     </div>
     {view.account ? <TenantPayAccountCard account={view.account} locale={locale} brand={brand} /> : null}
-    <TenantPayHistory lines={view.history} today={view.today} locale={locale} older={view.olderMonths} actions={actions} />
+    <TenantPayHistory lines={view.history} today={view.today} locale={locale} older={view.olderMonths} actions={actions} anchorMonth={anchorMonth} />
     <ReportDraftSweep />
   </section>;
 }
@@ -282,9 +282,9 @@ export function TenantWithdrawV3({ view, report, locale, company, errorKey, rend
 }
 
 /** RT-REPORT opens on 「回報已繳」 (?report=1) or after a failed send (the action bounces back with ?error). */
-export function TenantPayState({ view, locale, place, company, brand, owner, mode, action, legacy, change }: {
+export function TenantPayState({ view, locale, place, company, brand, owner, mode, action, legacy, change, anchorMonth }: {
   view: TenantPayView; locale: Locale; place: string; company: string; brand: string; owner: DraftOwner; mode: TenantPayMode; action: ReportAction; legacy: ReactNode;
-  change?: ChangeActions;
+  change?: ChangeActions; anchorMonth?: string;
 }) {
   if (view.state === "off") return <>{legacy}</>;
   if (view.state === "error") return <TenantPayError locale={locale} />;
@@ -304,5 +304,5 @@ export function TenantPayState({ view, locale, place, company, brand, owner, mod
   if ((mode.report || mode.errorKey) && (view.pay.canReport || mode.errorKey)) {
     return <TenantReportV3 view={view} locale={locale} company={company} owner={owner} errorKey={mode.errorKey} renderId={mode.renderId} action={action} />;
   }
-  return <TenantPayV3 view={view} locale={locale} place={place} company={company} brand={brand} />;
+  return <TenantPayV3 view={view} locale={locale} place={place} company={company} brand={brand} anchorMonth={anchorMonth} />;
 }

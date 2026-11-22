@@ -410,6 +410,8 @@ function pageMocks(st: { v3: boolean; lease: unknown; history: unknown; money: u
     "@/server/queries": { tenantLeaseMoney: async () => st.money },
     "@/server/sandbox-data": { displaySampleName: (s: string) => `«${s}»` },
     "@/lib/tenant-lease": { selectedLease: async () => ({ session: { orgId: "org", locale: "zh-TW", name: "陳怡君", kind: "tenant" }, lease: st.lease }) },
+    // B-064: brand_v3 OFF never reaches the notification landing; ON renders here carry no via=n.
+    "@/components/v3/notifications/tenant-landing": { tenantNotificationScope: async () => ({ state: "none" }) },
     "@/server/session": { getSession: async () => ({ orgId: "org", locale: "zh-TW", name: "陳怡君", kind: "tenant" }) },
     "@/components/tenant-payee": { TenantPayee: stub("payee") },
     "@/components/tenant-payment-history": { TenantBillSummary: stub("bill-summary"), TenantPaymentHistory: stub("history") },

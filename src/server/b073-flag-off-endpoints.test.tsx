@@ -10,6 +10,7 @@ import { brandV2EnabledForOrg } from "./brand-v2";
 import { brandV3EnabledForOrg } from "./brand-v3";
 import { ASSIGN_BODY_LIMIT, maintUnitAssignEnabledForOrg } from "./b059-maint-unit-assign";
 import { importGridEnabledForOrg } from "./b058-import-grid";
+import { tenantVisitEnabledForOrg } from "./b088-visit";
 import { FLAG_GATE } from "./flag-gate";
 import { NOTIFY_BLOCKS } from "./b073-notify-settings";
 import { readCappedJson } from "./read-capped-json";
@@ -47,6 +48,8 @@ const cases = [
   { path: "src/app/m/assign/[id]/page.tsx" },
   // B-094 RO-RULES (B-113 / OWN-34-AC6 adds the no-limit lines): brand_v3 OFF or a failed lookup 404s before any rule or limit read.
   { path: "src/app/o/rules/page.tsx" },
+  // B-064 (PLT-43-AC2): open = mark + landing; brand_v3 (and the session kind) before the body, any gateway call or write.
+  { path: "src/app/api/notification-center/open/route.ts", input: { recipientId: UNIT } },
   // B-058 (MGT-117-AC10): brand_v3 first, then ai_import_grid (second table below).
   { path: "src/app/api/import/mapping/route.ts", input: { headerSignature: "0".repeat(64) } },
 ];
@@ -292,6 +295,10 @@ test("brand_v3-only endpoints: OFF and a throwing lookup both return 404 before 
       "@/server/errors": { logServerError: record("log") },
       "@/server/b092-owner-unit": { ownerUnit: record("read") },
       "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: record("item-flag"), authorizeAssign: record("permission"), saveAssign: save, ASSIGN_BODY_LIMIT: 96 * 1024 },
+      "@/server/b017-custom-role-governance": { guardEffectiveSession: record("guard") },
+      "@/server/notification-center": { centerSessionOpen: record("write"), CenterBusyError: class extends Error {}, CenterDeniedError: class extends Error {} },
+      "@/server/b064-notification-landing": { readOpenForm: record("body"), sessionLanding: record("read"), landingResponse: record("write") },
+      "@/server/b3-money-month": { moneyMonthBillCursor: record("read") },
       "@/server/b058-import-grid": { importGridEnabledForOrg: record("item-flag"), authorizeImportGrid: record("permission"), rememberedImportMapping: save,
         isHeaderSignature: () => true, GRID_LOOKUP_BODY_LIMIT: 1024 },
       "@/components/v3/owner/unit": {},
@@ -404,11 +411,17 @@ const tenantCases = [
   // B-090 slice 3 (RT-REPAIR / RT-LEASE, read parts): 報修 list, one repair's progress (and its cancel step), 我的租約.
   { path: "src/app/t/repair/page.tsx", kind: "page", at: ["/t/repair", `/t/repair?id=${TICKET}`, `/t/repair?id=${TICKET}&cancel=1`, "/t/repair?done=1"] },
   { path: "src/app/t/lease/page.tsx", kind: "page", at: ["/t/lease"] },
+  // B-064 (N-TEN, PLT-43-AC8): the 3.0 list branch; and the notification-landing context on 繳款 / 報修 is ignored OFF.
+  { path: "src/app/t/notifications/page.tsx", kind: "page", at: ["/t/notifications", "/t/notifications?denied=1", `/t/notifications?cursor=${TICKET}`] },
+  { path: "src/app/t/pay/page.tsx", kind: "page", at: [`/t/pay?via=n&nk=rent_due&nt=2026-11-20T00:00:00.000Z&lease=${UNIT}&invoice=${TICKET}&month=2026-11&switched=1`] },
+  { path: "src/app/t/repair/page.tsx", kind: "page", at: [`/t/repair?via=n&nk=vendor_job_assigned&nt=2026-11-20T00:00:00.000Z&lease=${UNIT}&id=${TICKET}`] },
 ] as const;
 const tenantV3Modules = ["@/components/v3/tenant/home-route", "@/components/v3/tenant/shell", "@/server/b090-tenant-shell",
   "@/server/b090-tenant-home", "@/server/b090-tenant-home-reader",
   "@/components/v3/tenant/pay-route", "@/server/b090-tenant-pay", "@/server/b090-tenant-pay-reader",
   "@/components/v3/tenant/repair-route", "@/components/v3/tenant/lease-route", "@/server/b090-tenant-lease-repair",
+  // B-064: the notification list branch and the landing helpers are v3-only.
+  "@/components/v3/notifications/route", "@/components/v3/notifications/tenant-landing", "@/lib/notification-context",
   // B-117: the 修改／撤回 actions are passed to the v3 body only; touching the module at all counts as a v3 read.
   "@/server/b117-report-actions"];
 // /t/pay reads its lease through this helper; each side runs its own revision of it, so the helper's reads are counted.
@@ -453,6 +466,10 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/server/db": { query: read("write", null), tx: read("write", null) },
     "@/server/audit": { writeAudit: read("audit", null) },
     "@/components/notification-center-entry": { NotificationCenterEntry: stub("notification-entry") },
+    // B-064: the legacy /t/notifications page's own readers (OFF: exactly origin/main's).
+    "@/server/notification-center": { centerSessionAdmission: read("center_admission", "enabled"), centerSessionItems: read("center_items", { items: [], continuation: null }),
+      CenterBusyError: class extends Error {}, CenterDeniedError: class extends Error {} },
+    "@/components/notification-center": { NotificationCenter: stub("notification-center"), NotificationCenterBusy: stub("notification-busy") },
     "@/components/handover-entry": { HandoverEntry: stub("handover-entry") },
     "@/components/tenant-payment-history": { TenantBillSummary: stub("bill-summary"), TenantPaymentHistory: stub("history") },
     "@/components/brand": { BrandImage: () => null },
@@ -553,6 +570,53 @@ const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }
   const path = `${dir}/${e.name}`;
   return e.isDirectory() ? walk(path) : [path];
 });
+// B-088 TEN-VISIT (REVIEW-CHECKLIST 13; CEO Q5 ruling 2026-11-21 16:55 PST, PR-008): the three server actions behind
+// brand_v3 AND the tenant_visit item flag. brand_v3 OFF, the item flag OFF, or an item lookup that throws: the action
+// redirects notFound right after consent, session and the flag reads; it reads no form field, calls no gateway or
+// createTicket (no write) and writes no audit row.
+const visitActionCases = ["actionTenantRepairV3", "actionWithdrawEntry", "actionRespondTime"] as const;
+test("B-088 visit actions: brand_v3 OFF, tenant_visit OFF or its lookup throwing redirect notFound before any form read, write or audit", async () => {
+  for (const mode of ["brand_v3 OFF", "tenant_visit OFF", "tenant_visit lookup throws"] as const) {
+    const calls: string[] = [];
+    const actions = compile(read("src/server/b088-visit-actions.ts"), {
+      "next/navigation": { redirect: (to: string) => { calls.push(`redirect:${to}`); throw Object.assign(new Error("NEXT_REDIRECT"), { digest: `NEXT_REDIRECT;${to}` }); } },
+      "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => { calls.push("guard"); return s; } },
+      "./brand-v3": { brandV3EnabledForOrg: (orgId: string) => brandV3EnabledForOrg(orgId, {}, async () => { calls.push("flag"); return mode !== "brand_v3 OFF"; }, async () => true) },
+      "./consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
+      "./domain": { createTicket: async () => { calls.push("WRITE:createTicket"); return ORG; } },
+      "./errors": await import("./errors"),
+      "./repair-rules": { isUuid },
+      "./session": { getSession: async () => { calls.push("session"); return { kind: "tenant", orgId: ORG, userId: ORG }; } },
+      "./b088-visit": {
+        tenantVisitEnabledForOrg: (orgId: string) => tenantVisitEnabledForOrg(orgId, async () => {
+          calls.push("item-flag");
+          if (mode === "tenant_visit lookup throws") throw new Error("item flag lookup failed");
+          return false;
+        }),
+        respondTime: async () => { calls.push("WRITE:respond"); return "recorded"; },
+        withdrawEntry: async () => { calls.push("WRITE:withdraw"); return "recorded"; },
+      },
+      "./b088-visit-rules": await import("./b088-visit-rules"),
+      "./audit": { writeAudit: async () => { calls.push("AUDIT"); } },
+    }) as Record<string, (fd: FormData) => Promise<void>>;
+    for (const name of visitActionCases) {
+      calls.length = 0;
+      const form = new Proxy(new FormData(), { get(target, key) {
+        if (key === "get" || key === "getAll") return (field: string) => { calls.push(`READ:${field}`); return null; };
+        return Reflect.get(target, key);
+      } });
+      // actionTenantRepairV3 is a useActionState action: (previous state, form)
+      const run = name === "actionTenantRepairV3" ? (actions[name] as unknown as (p: null, f: FormData) => Promise<unknown>)(null, form as FormData) : actions[name](form as FormData);
+      await assert.rejects(run, /NEXT_REDIRECT/, `${name} ${mode}`);
+      const flags = mode === "brand_v3 OFF" ? ["flag"] : ["flag", "item-flag"];
+      assert.deepEqual(calls, ["consent", "session", "guard", ...flags, "redirect:/t/repair?error=errors.notFound"], `${name} ${mode}`);
+    }
+  }
+  // every exported action of the module is in the table above
+  const exported = [...read("src/server/b088-visit-actions.ts").matchAll(/^export async function (\w+)/gm)].map(m => m[1]).sort();
+  assert.deepEqual(exported, [...visitActionCases].sort());
+});
+
 test("brand_v3 endpoint registry covers every added route and page importing the flag", () => {
   const prod = "a4bf67306147a14cbd5b6c463521d8cb34cba874";
   const added = new Set(execFileSync("git", ["diff", "--name-only", "--diff-filter=A", prod, "HEAD", "--", "src/app"], { encoding: "utf8" }).trim().split("\n"));
