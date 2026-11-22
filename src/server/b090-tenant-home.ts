@@ -1,4 +1,6 @@
 import { logServerError } from "./errors";
+import { tenantVisitEnabledForOrg, tenantVisits } from "./b088-visit";
+import { timeLeadApplies, visitWhen } from "./b088-visit-rules";
 import { tenantRepairs } from "./queries";
 import { tenantHomeRead } from "./b090-tenant-home-reader";
 import { homeRepairs, tenantHomeHeadline, tenantHomeWaiting, type HomeRepairStep, type TenantHomeHeadline } from "./b090-tenant-home-rules";
@@ -9,23 +11,33 @@ import type { Session } from "./types";
  *  - tenantHomeRead (v3-only: the selected lease's bill, billing months and the lease's waiting reports);
  *  - tenantRepairs (existing: the selected lease's repairs, under the tenant's own RLS).
  * "off" (tenant_payment_history not live for the org) hands the page back to the existing home body.
+ * B-088 (with its tenant_visit item flag ON as well, PR-008; OFF reads nothing new) adds the visit read for the (at most three) open repairs: a time question becomes the card line with 「去確認」;
+ * an agreed time 「師傅約 {date} {time} 到。」 with the 約好時間 badge; 授權進入 the informed line. Nothing else changes.
  */
-export type TenantHomeRepair = { id: string; title: string; step: HomeRepairStep };
+export type HomeRepairTime = { state: "question" | "agreed" | "informed"; date: string; time: string };
+export type TenantHomeRepair = { id: string; title: string; step: HomeRepairStep; time?: HomeRepairTime };
 export type TenantHomeView =
   | { state: "off" }
   | { state: "error" }
   | { state: "ready"; headline: TenantHomeHeadline; waiting: boolean; currency: string; repairs: TenantHomeRepair[] };
 
-type Deps = { read?: typeof tenantHomeRead; repairs?: typeof tenantRepairs };
+type Deps = { read?: typeof tenantHomeRead; repairs?: typeof tenantRepairs; visits?: typeof tenantVisits; visitFlag?: typeof tenantVisitEnabledForOrg };
 
 export async function tenantHomeView(session: Session, leaseId: string, deps: Deps = {}): Promise<TenantHomeView> {
-  const read = deps.read ?? tenantHomeRead, readRepairs = deps.repairs ?? tenantRepairs;
+  const read = deps.read ?? tenantHomeRead, readRepairs = deps.repairs ?? tenantRepairs, readVisits = deps.visits ?? tenantVisits;
   try {
     const home = await read(session, leaseId);
     if (home.state === "off") return { state: "off" };
     if (home.state !== "ready") return { state: "error" };
     const headline = tenantHomeHeadline(home.bill, home.facts);
-    const repairs = homeRepairs(await readRepairs(session, leaseId)).map(r => ({ id: r.id, title: r.title, step: r.step }));
+    const open = homeRepairs(await readRepairs(session, leaseId));
+    const visits = open.length && await (deps.visitFlag ?? tenantVisitEnabledForOrg)(session.orgId) ? await readVisits(session, leaseId, open.map(r => r.id)) : [];
+    const repairs = open.map(r => {
+      const v = visits.find(x => x.ticketId === r.id);
+      const time = v?.start && timeLeadApplies(r.status) && (v.state === "question" || v.state === "agreed" || v.state === "informed")
+        ? { state: v.state, ...visitWhen(v.start, v.timezone, session.locale) } : undefined;
+      return time ? { id: r.id, title: r.title, step: r.step, time } : { id: r.id, title: r.title, step: r.step };
+    });
     return { state: "ready", headline, waiting: tenantHomeWaiting(headline, home.facts), currency: home.bill.currency, repairs };
   } catch (error) {
     logServerError("b090_tenant_home", error);
