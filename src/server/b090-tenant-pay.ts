@@ -50,9 +50,9 @@ export async function tenantPayView(session: Session, leaseId: string, deps: Dep
   const read = deps.read ?? tenantPayRead, readHistory = deps.history ?? tenantPaymentHistory, readPayee = deps.payee ?? tenantPayee;
   const readEditEnabled = deps.editEnabled ?? ((orgId: string) => tenantReportEditEnabledForOrg(orgId));
   try {
-    // B-117 (PR-060 a): the full gate first; OFF reads and renders exactly what main does (no B-117 rows at all).
+    // B-117: the full gate decides only the 修改／撤回 actions (PR-061 a); the history shows every report truthfully.
     const editEnabled = await readEditEnabled(session.orgId);
-    const facts = await read(session, leaseId, { b117: editEnabled });
+    const facts = await read(session, leaseId);
     if (facts.state === "off") return { state: "off" };
     if (facts.state !== "ready") return { state: "error" };
     const history = await readHistory(session, leaseId, { view: "current", turn: true });
@@ -70,8 +70,11 @@ export async function tenantPayView(session: Session, leaseId: string, deps: Dep
       }
     }
     // TEN-53-AC5 (TEN-51): the lease's latest refused report is the caller's own and nothing is waiting.
+    // B-117 (PR-061 a): the reason comes from the reader's own query, not from the paged history (withdrawn reports can
+    // fill a page); the shared reader's paged list is the fallback only for a reader without that fact.
     const newestRejected = history.reports.find(r => r.status === "rejected");
-    const redo = history.turn.reReport && pay.canReport ? { reason: newestRejected?.rejectionReason ?? null } : null;
+    const redo = history.turn.reReport && pay.canReport
+      ? { reason: facts.pay.redoReason !== undefined ? facts.pay.redoReason : newestRejected?.rejectionReason ?? null } : null;
     return {
       state: "ready", currency: facts.bill.currency, pay, today: facts.pay.today, lastLast5: facts.pay.lastLast5, redo, account,
       // TEN-52-AC3: complete month totals from the v3 reader's SQL aggregate, never from the paged report list.

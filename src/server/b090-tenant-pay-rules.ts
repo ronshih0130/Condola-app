@@ -21,6 +21,9 @@ export type TenantPayFacts = {
   ownPending: OwnPendingReport[];
   /** B-117 Q38: each billing month's state, so a history month whose reports were all withdrawn keeps the normal status. */
   billMonths: BillMonth[];
+  /** B-117 (PR-061 a): the TEN-51 redo reason (the lease's newest refused report, if it is the caller's own), read
+   * directly so a history page full of withdrawn reports can never hide it. */
+  redoReason?: string | null;
 };
 
 export type OwnPendingReport = { id: string; amountMinor: number; currency: string; paidOn: string; last5: string | null; reference: string | null };

@@ -7,6 +7,8 @@ export function tenantPaymentHistoryCopy(locale: string) {
     zeroCharge: '目前帳單沒有應付金額。', credit: '目前有帳單抵扣餘額', creditBalance: '目前抵扣餘額', offset: '帳單費用與抵扣相抵，目前無需付款。', due: '待付款', partial: '部分款項已確認', paid: '帳單已結清', overdue: '已逾期',
     pending: '已回報，待管理方確認', pendingNote: '回報不代表款項已確認；確認前，帳單餘額不會因回報而改變。',
     submitted: '已回報，待管理方確認', confirmed: '已確認', rejected: '未通過確認', reversed: '確認已撤銷',
+    // B-117 (PR-061 a): the approved neutral labels for a tenant-withdrawn / tenant-replaced report (TEN-53-AC9a, AC8).
+    withdrawn: '已撤回', replaced: '已修改',
     recordedAmount: '目前紀錄金額', paidOn: '原回報填寫的付款日期', recordedPaidOn: '目前紀錄的付款日期', submittedAt: '回報時間', confirmedAt: '確認時間',
     originalUnavailable: '原始回報內容無法確認；以上顯示目前紀錄。', original: '原始回報', rejectionReason: '未通過原因',
     rejectionReasonUnavailable: '未通過原因無法顯示。', reversalReasonUnavailable: '撤銷原因目前無法顯示。',
@@ -20,6 +22,7 @@ export function tenantPaymentHistoryCopy(locale: string) {
     zeroCharge: 'There is no charge due on the current bill.', credit: 'A bill credit is available', creditBalance: 'Current bill credit', offset: 'Charges and credits offset; no payment is due.', due: 'Payment due', partial: 'Partially confirmed', paid: 'Bill settled', overdue: 'Overdue',
     pending: 'Reported, awaiting management confirmation', pendingNote: 'A report does not confirm payment. The bill balance does not change because of a report until it is confirmed.',
     submitted: 'Reported, awaiting management confirmation', confirmed: 'Confirmed', rejected: 'Not confirmed', reversed: 'Confirmation reversed',
+    withdrawn: 'Withdrawn', replaced: 'Edited',
     recordedAmount: 'Currently recorded amount', paidOn: 'Payment date entered in original report', recordedPaidOn: 'Currently recorded payment date', submittedAt: 'Report submitted', confirmedAt: 'Confirmed at',
     originalUnavailable: 'The original report cannot be verified; the current record is shown above.', original: 'Original report', rejectionReason: 'Reason not confirmed',
     rejectionReasonUnavailable: 'The reason is unavailable.', reversalReasonUnavailable: 'The reason for reversal is unavailable.',

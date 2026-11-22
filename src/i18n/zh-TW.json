@@ -1033,6 +1033,8 @@
  "i_pay_submitted": "已送出",
  "i_pay_confirmed": "已確認繳款",
  "i_pay_rejected": "已退回",
+ "i_pay_withdrawn": "已撤回",
+ "i_pay_replaced": "已修改",
  "i_cat_plumbing": "給排水",
  "i_cat_electrical": "電力",
  "i_cat_appliance": "家電",

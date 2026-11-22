@@ -25,22 +25,22 @@ export function withB117QueriesEdits(text: string): string {
 export const withQueriesEdits = (baseline: string) => withB117QueriesEdits(withB078QueriesEdits(baseline));
 
 /**
- * B-117 (PR-060 a): the flag-OFF tenant /t/pay history component never lists a tenant-withdrawn or tenant-replaced report
- * (main has none). Its byte-for-byte pin (b090-flag-off-sql-parity) applies exactly these two edits, each once.
+ * B-117 (PR-061 a): the legacy readers show a tenant-withdrawn / tenant-replaced report truthfully, with the approved
+ * neutral labels (已撤回／已修改), whatever the flag. Their byte-for-byte pins (b090-flag-off-sql-parity) apply exactly
+ * these edits, each once: the flag-OFF tenant history component's status label map, and ui.tsx statusKey (legacy staff
+ * payments list). Nothing else in either file may change.
  */
-export const B117_TENANT_HISTORY_EDITS: ReadonlyArray<readonly [string, string]> = [
-  [
-    "import type { tenantPaymentHistory } from '@/server/tenant-payment-history';\n",
-    "import type { tenantPaymentHistory } from '@/server/tenant-payment-history';\n// B-117 (PR-060 a): this flag-OFF page never shows a tenant-withdrawn or tenant-replaced report (main has none).\nconst B117_VISIBLE = <R extends { status: string }>(reports: R[]) => reports.filter((r) => r.status !== 'withdrawn' && r.status !== 'replaced');\n",
-  ],
-  [
-    "{data.reports.length === 0 ? <p>{t.empty}</p> : <ol>{data.reports.map(report =>",
-    "{B117_VISIBLE(data.reports).length === 0 ? <p>{t.empty}</p> : <ol>{B117_VISIBLE(data.reports).map(report =>",
-  ],
-];
-export function withB117TenantHistoryEdits(text: string): string {
-  return B117_TENANT_HISTORY_EDITS.reduce((out, [from, to]) => {
-    if (out.split(from).length - 1 !== 1) throw new Error(`B-117 tenant-payment-history.tsx edit does not apply exactly once: ${from.trim().slice(0, 60)}`);
-    return out.replace(from, to);
-  }, text);
-}
+const once = (label: string, edits: ReadonlyArray<readonly [string, string]>) => (text: string) => edits.reduce((out, [from, to]) => {
+  if (out.split(from).length - 1 !== 1) throw new Error(`B-117 ${label} edit does not apply exactly once: ${from.trim().slice(0, 60)}`);
+  return out.replace(from, to);
+}, text);
+export const B117_TENANT_HISTORY_EDITS: ReadonlyArray<readonly [string, string]> = [[
+  "({ submitted: t.submitted, confirmed: t.confirmed, rejected: t.rejected, reversed: t.reversed })[report.status]",
+  "({ submitted: t.submitted, confirmed: t.confirmed, rejected: t.rejected, reversed: t.reversed, withdrawn: t.withdrawn, replaced: t.replaced } as Record<string, string>)[report.status]",
+]];
+export const withB117TenantHistoryEdits = once("tenant-payment-history.tsx", B117_TENANT_HISTORY_EDITS);
+export const B117_UI_EDITS: ReadonlyArray<readonly [string, string]> = [[
+  '    rejected: "i_pay_rejected",\n',
+  '    rejected: "i_pay_rejected",\n    withdrawn: "i_pay_withdrawn",\n    replaced: "i_pay_replaced",\n',
+]];
+export const withB117UiEdits = once("ui.tsx", B117_UI_EDITS);

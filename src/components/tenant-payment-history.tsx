@@ -6,8 +6,6 @@ import { makeT, type Locale } from '@/i18n';
 import { chargeKey } from '@/components/ui';
 import { electricityMonthLabel } from '@/server/format';
 import type { tenantPaymentHistory } from '@/server/tenant-payment-history';
-// B-117 (PR-060 a): this flag-OFF page never shows a tenant-withdrawn or tenant-replaced report (main has none).
-const B117_VISIBLE = <R extends { status: string }>(reports: R[]) => reports.filter((r) => r.status !== 'withdrawn' && r.status !== 'replaced');
 
 type Ready = Extract<Awaited<ReturnType<typeof tenantPaymentHistory>>, { state: 'ready' }>;
 
@@ -45,8 +43,8 @@ export function TenantPaymentHistory({ data, locale, pathname, cursor, selectedR
   return <section aria-labelledby="tenant-payment-history-title" data-testid="tenant-payment-history">
     <h2 id="tenant-payment-history-title">{t.title}</h2>
     <p className="small">{t.currentBillNote}</p>
-    {B117_VISIBLE(data.reports).length === 0 ? <p>{t.empty}</p> : <ol>{B117_VISIBLE(data.reports).map(report => <li key={report.id} id={`report-${report.id}`} style={{ overflowWrap: 'anywhere' }}>
-      <p>{v3 && report.status === 'confirmed' ? <CompletionCheck /> : null}{v3 && report.status === 'submitted' ? <WaitMark /> : null}<strong>{({ submitted: t.submitted, confirmed: t.confirmed, rejected: t.rejected, reversed: t.reversed })[report.status]}</strong></p>
+    {data.reports.length === 0 ? <p>{t.empty}</p> : <ol>{data.reports.map(report => <li key={report.id} id={`report-${report.id}`} style={{ overflowWrap: 'anywhere' }}>
+      <p>{v3 && report.status === 'confirmed' ? <CompletionCheck /> : null}{v3 && report.status === 'submitted' ? <WaitMark /> : null}<strong>{({ submitted: t.submitted, confirmed: t.confirmed, rejected: t.rejected, reversed: t.reversed, withdrawn: t.withdrawn, replaced: t.replaced } as Record<string, string>)[report.status]}</strong></p>
       <p>{t.recordedAmount}: {amount(report.current.amountMinor, report.current.currency, locale)}</p>
       <p>{t.recordedPaidOn}: <time dateTime={report.current.paidOn}>{report.current.paidOn}</time></p>
       <p>{t.submittedAt}: <time dateTime={report.submittedAt}>{report.submittedAt}</time></p>

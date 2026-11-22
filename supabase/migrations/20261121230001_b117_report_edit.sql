@@ -13,7 +13,8 @@
 --     exactly as b087Enabled: brand v2 effective (the BRAND_V2 environment switch, passed in as p_env_v2, OR the org's
 --     brand_v2) AND the org's brand_v3, AND the item flag tenant_report_edit (org override + platform_settings enabled with
 --     the org in allowed_org_ids). Same shape as B-088's app.b088_enabled(p_org, p_env_v2). No platform_settings row is
---     seeded: missing is OFF. OFF = no write, no capture, no reader output. The capture trigger decides from database
+--     seeded: missing is OFF. OFF = no write and no capture. Readers are not gated (PR-061 a, Ron 「A」): every reader
+--     shows withdrawn/replaced reports truthfully with neutral labels whatever the flag, and never counts them. The capture trigger decides from database
 --     facts only (org brand_v2 AND brand_v3 AND the item flag); it reads no session setting, so nothing a client can set
 --     changes it (PR-058 a). For an org where only the server's BRAND_V2 makes Brand 3 effective, the server calls the
 --     service-only app.b117_capture_report in the same transaction right after inserting the report.
@@ -418,7 +419,7 @@ GRANT EXECUTE ON FUNCTION app.b117_change_report(uuid, uuid, text, uuid, uuid, u
 -- 8. Staff 收款-row reader (TEN-53-AC9b): per lease, the newest withdrawal attributed to p_month within 7 days of
 -- p_now, unless a LATER (event_seq) sent capture affirmatively attributed to the same (lease, month) exists.
 -- Unmatched or not-captured reports never suppress. Returns no payment id, amount or name.
-CREATE FUNCTION app.b117_withdrawn_notices(p_org uuid, p_live uuid, p_env text, p_session uuid, p_month date, p_now timestamptz, p_env_v2 boolean)
+CREATE FUNCTION app.b117_withdrawn_notices(p_org uuid, p_live uuid, p_env text, p_session uuid, p_month date, p_now timestamptz)
 RETURNS TABLE(lease_id uuid, withdrawn_at timestamptz)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE v_actor uuid;
@@ -438,8 +439,7 @@ BEGIN
      OR app.has_role(p_org, '{admin,manager,accountant}'::public.org_role[]) IS NOT TRUE THEN
     RAISE EXCEPTION 'errors.forbidden' USING ERRCODE = '42501';
   END IF;
-  -- PR-058 a: the same full gate as the writer; OFF returns nothing even when rows exist.
-  IF NOT app.b117_edit_enabled(p_org, p_env_v2) THEN RETURN; END IF;
+  -- PR-061 a: readers show withdrawn/replaced reports truthfully whatever the flag; only the writes are gated.
   RETURN QUERY
   SELECT DISTINCT ON (w.lease_id) w.lease_id, p.tenant_changed_at
     FROM app.b117_report_captures wc
@@ -453,7 +453,7 @@ BEGIN
           AND sr.lease_id = w.lease_id AND sr.bill_month = w.bill_month)
    ORDER BY w.lease_id, p.tenant_changed_at DESC, p.id DESC;
 END $$;
-REVOKE ALL ON FUNCTION app.b117_withdrawn_notices(uuid, uuid, text, uuid, date, timestamptz, boolean) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION app.b117_withdrawn_notices(uuid, uuid, text, uuid, date, timestamptz, boolean) TO service_role;
+REVOKE ALL ON FUNCTION app.b117_withdrawn_notices(uuid, uuid, text, uuid, date, timestamptz) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION app.b117_withdrawn_notices(uuid, uuid, text, uuid, date, timestamptz) TO service_role;
 
 COMMIT;

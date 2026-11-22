@@ -12,6 +12,13 @@ import { TenantPayV3 } from "../components/v3/tenant/pay";
 import { decideBankMatch } from "./bank-matching";
 import { changeTenantReport, type ReportChangeInput } from "./b117-report-change";
 import { moneyMonthChangeLines } from "./b117-money-lines";
+import { moneyMonthBills } from "./b3-money-month";
+import { calculateStatement } from "./statement-calculation";
+import { incomeExpenseLines } from "./b3-income-report";
+import { bankBoard } from "./bank-matching";
+import { latestUnmatchedPayment } from "./queries";
+import { tenantPaymentHistoryCopy as legacyCopy } from "../i18n/tenant-payment-history";
+import { statusKey } from "../components/ui";
 import { REPORTS_LIST_SQL_FOR_TEST } from "./b3-money-month";
 import { PAYMENT_TURN_MATTERS_SQL } from "./b3-payment-turns";
 import { tenantPayView } from "./b090-tenant-pay";
@@ -139,7 +146,7 @@ test("schema: enum values, the copied B-010 guard (one added branch; owner, SECU
   assert.equal(live.owner, live.sibling); assert.equal(live.secdef, true);
   assert.deepEqual(live.config, ["search_path=pg_catalog, public, app"]);
   assert.equal(live.acl, `{${live.owner}=X/${live.owner}}`, "no EXECUTE for PUBLIC, anon, authenticated or service_role");
-  for (const [fn, service] of [["app.b117_change_report(uuid,uuid,text,uuid,uuid,uuid,text,bigint,date,text,text,boolean)", true], ["app.b117_withdrawn_notices(uuid,uuid,text,uuid,date,timestamptz,boolean)", true], ["app.b117_capture_report(uuid,uuid,boolean)", true],
+  for (const [fn, service] of [["app.b117_change_report(uuid,uuid,text,uuid,uuid,uuid,text,bigint,date,text,text,boolean)", true], ["app.b117_withdrawn_notices(uuid,uuid,text,uuid,date,timestamptz)", true], ["app.b117_capture_report(uuid,uuid,boolean)", true],
     ["app.b117_report_bill_rows(uuid,uuid)", false], ["app.b117_capture(uuid,uuid,uuid,text)", false], ["app.b117_edit_enabled(uuid,boolean)", false],
     ["app.b117_capture_sent()", false], ["app.b117_payment_change_guard()", false]] as const) {
     const r = (await db.query<{ anon: boolean; auth: boolean; svc: boolean; pub: boolean; path: string[] | null }>(`SELECT has_function_privilege('anon',$1,'EXECUTE') anon,
@@ -504,7 +511,7 @@ test("B1 (r2): the notice read path — admin, manager and accountant through th
     try {
       await h.query("SELECT set_config('request.jwt.claim.sub',$1,true), set_config('app.active_org_id',$2,true), set_config('app.env','live',true)", [user, pin]);
       await h.query("SET LOCAL ROLE service_role");
-      return await h.query("SELECT * FROM app.b117_withdrawn_notices($1,$1,'live',$2,'2090-04-01',now()+interval '1 day',false)", [org, session]);
+      return await h.query("SELECT * FROM app.b117_withdrawn_notices($1,$1,'live',$2,'2090-04-01',now()+interval '1 day')", [org, session]);
     } finally { await h.query("ROLLBACK").catch(() => undefined); }
   };
   assert.equal((await call(USERS.admin, staff.admin.sessionId, ORG_ID)).rowCount! >= 1, true);
@@ -520,7 +527,7 @@ test("B1 (r2): the notice read path — admin, manager and accountant through th
   await assert.rejects(h.query("SELECT * FROM app.b117_report_captures LIMIT 1"));
   await h.query("ROLLBACK");
   const h2 = await held(staff.admin); await h2.query("SET LOCAL ROLE authenticated");
-  await assert.rejects(h2.query("SELECT * FROM app.b117_withdrawn_notices($1,$1,'live',$2,'2090-04-01',now(),false)", [ORG_ID, staff.admin.sessionId]));
+  await assert.rejects(h2.query("SELECT * FROM app.b117_withdrawn_notices($1,$1,'live',$2,'2090-04-01',now())", [ORG_ID, staff.admin.sessionId]));
   await h2.query("ROLLBACK");
   // Q35: the edited line's time for a pending successor; none once it is confirmed or rejected.
   const r2 = await report(f.a.s, f.lease, 500);
@@ -644,39 +651,6 @@ test("payment review 2 / PR-056 a: effective Brand 3 — org brand_v2 OFF with B
 
 const capturesOf = async (paymentId: string) => (await db.query<{ n: number }>("SELECT count(*)::int n FROM app.b117_report_captures WHERE payment_id=$1 AND kind='sent'", [paymentId])).rows[0].n;
 
-test("PR-058 a: the readers are gated like the writer — item flag OFF, or effective brand v2 OFF, returns nothing even when rows exist", async () => {
-  const savedEnv = process.env.BRAND_V2;
-  try {
-    delete process.env.BRAND_V2;
-    await flags();
-    const f = await lease(), g = await lease(); // separate leases: a later report on the same row would suppress the notice
-    const w = await report(f.a.s, f.lease, 300), e = await report(g.a.s, g.lease, 300);
-    await change(f.a.s, { kind: "withdraw", paymentId: w });
-    const edited = await change(g.a.s, { kind: "edit", paymentId: e, amountMajor: 200 });
-    if (edited.state !== "changed") throw new Error("edit failed");
-    const now = new Date(Date.now() + 86_400_000);
-    const lines = () => moneyMonthChangeLines(staff.admin, { month: "2090-04", reportIds: [edited.newPaymentId!] }, { now: () => now });
-    const direct = async (envV2: boolean) => {
-      const h = await held(staff.admin); await h.query("SET LOCAL ROLE service_role");
-      try { return (await h.query("SELECT * FROM app.b117_withdrawn_notices($1,$1,'live',$2,'2090-04-01',now()+interval '1 day',$3)", [ORG_ID, staff.admin.sessionId, envV2])).rowCount; }
-      finally { await h.query("ROLLBACK"); }
-    };
-    const on = await lines();
-    assert.ok(on.withdrawn[f.lease] && on.edited[edited.newPaymentId!], "control: both lines while the gate is ON");
-    assert.ok(((await direct(false)) ?? 0) >= 1, "control: the SQL reader returns the notice while ON");
-    for (const off of [{ item: false }, { v2: false }] as const) {
-      await flags(off);
-      assert.deepEqual(await lines(), { withdrawn: {}, edited: {} }, `${JSON.stringify(off)}: the TS reader returns nothing`);
-      assert.equal(await direct(false), 0, `${JSON.stringify(off)}: the SQL reader returns nothing`);
-    }
-    await flags({ v2: false });
-    assert.ok(((await direct(true)) ?? 0) >= 1, "env v2 ON (server) makes it effective again for the SQL reader");
-  } finally {
-    if (savedEnv === undefined) delete process.env.BRAND_V2; else process.env.BRAND_V2 = savedEnv;
-    await flags();
-  }
-});
-
 test("PR-058 a: a tenant-role session that sets any session setting, then inserts a report, gets no capture; the server path captures an env-only org exactly once", async () => {
   const savedEnv = process.env.BRAND_V2;
   try {
@@ -716,37 +690,144 @@ test("PR-058 a: a tenant-role session that sets any session setting, then insert
   }
 });
 
-test("PR-060 a: the tenant 繳款 history shows B-117 rows only under the full gate — item flag OFF and effective v2 OFF show exactly main's history", async () => {
+
+test("PR-061 a: readers show withdrawn/replaced truthfully whatever the flag (item OFF, effective v2 OFF, ON); the actions alone are gated", async () => {
   const savedEnv = process.env.BRAND_V2;
   try {
     delete process.env.BRAND_V2;
     await flags();
-    const f = await lease();
-    const kept = await report(f.a.s, f.lease, 400), w = await report(f.a.s, f.lease, 300), e = await report(f.a.s, f.lease, 200);
+    const f = await lease(), g = await lease(); // separate leases: a later report on the same row would suppress the notice
+    const w = await report(f.a.s, f.lease, 300), e = await report(g.a.s, g.lease, 300);
     await change(f.a.s, { kind: "withdraw", paymentId: w });
-    const edited = await change(f.a.s, { kind: "edit", paymentId: e, amountMajor: 150 });
+    const edited = await change(g.a.s, { kind: "edit", paymentId: e, amountMajor: 200 });
     if (edited.state !== "changed") throw new Error("edit failed");
-    const read = async () => {
-      const view = await tenantPayView(f.a.s, f.lease);
-      assert.equal(view.state, "ready"); if (view.state !== "ready") throw new Error("not ready");
-      const html = renderToStaticMarkup(React.createElement(TenantPayV3, { view, locale: "zh-TW", place: "P", company: "安居物業", brand: "租多啦" }));
-      return { view, html, statuses: view.history.flatMap(l => l.reports.map(r => r.status)).sort(), ids: view.history.flatMap(l => l.reports.map(r => r.id)).sort() };
-    };
-    const on = await read();
-    assert.deepEqual(on.statuses, ["replaced", "submitted", "submitted", "withdrawn"], "gate ON: the B-117 rows are listed");
-    assert.match(on.html, /已撤回/); assert.match(on.html, /撤回了，不算進已繳。/); assert.match(on.html, /已修改/);
-    for (const off of [{ item: false }, { v2: false }] as const) {
-      await flags(off);
-      const r = await read();
-      assert.deepEqual(r.ids, [kept, edited.newPaymentId!].sort(), `${JSON.stringify(off)}: exactly main's history (only the live reports)`);
-      assert.ok(!r.statuses.includes("withdrawn") && !r.statuses.includes("replaced"), JSON.stringify(off));
-      assert.doesNotMatch(r.html, /已撤回|已修改|撤回了，不算進已繳。|tenant-report-actions|已經確認了/, `${JSON.stringify(off)}: no B-117 line rendered`);
-      assert.equal(r.view.history.reduce((n, l) => n + (l.amountMinor ?? 0), 0), 40000 + 15000, "month totals are the live reports only");
-      assert.equal(r.view.editEnabled, false);
-      assert.deepEqual(r.view.ownPending, []);
+    const now = new Date(Date.now() + 86_400_000);
+    for (const state of [{}, { item: false }, { v2: false }] as const) {
+      await flags(state);
+      const label = JSON.stringify(state);
+      // Effective v2 OFF: the v3 pages are not served at all (the legacy pages are), so only the legacy labels apply.
+      const v3Served = !("v2" in state);
+      const lines = await moneyMonthChangeLines(staff.admin, { month: "2090-04", reportIds: [edited.newPaymentId!] }, { now: () => now });
+      assert.equal(Boolean(lines.withdrawn[f.lease] && lines.edited[edited.newPaymentId!]), v3Served, `${label}: staff 來源 lines shown wherever the v3 page is served`);
+      for (const [t, leaseId, gone] of [[f.a.s, f.lease, w], [g.a.s, g.lease, e]] as const) {
+        const view = await tenantPayView(t, leaseId);
+        // The 繳款 reader itself is not brand-gated (its page is); its output is truthful either way.
+        if (view.state !== "ready") assert.fail(`${label}: v3 繳款 ${view.state}`);
+        else {
+          const html = renderToStaticMarkup(React.createElement(TenantPayV3, { view, locale: "zh-TW", place: "P", company: "安居物業", brand: "租多啦" }));
+          assert.ok(view.history.some(l => l.reports.some(r => r.id === gone)), `${label}: the B-117 report is listed`);
+          assert.match(html, gone === w ? /已撤回[^]*撤回了，不算進已繳。/ : /已修改/, `${label}: with its neutral label`);
+          assert.equal(/tenant-report-actions/.test(html), view.editEnabled === true && (view.ownPending ?? []).length > 0, `${label}: 修改／撤回 only when the gate is ON (and something is pending)`);
+        }
+        // The flag-OFF legacy page and the legacy staff list label it too.
+        const legacy = await tenantPaymentHistory(t, leaseId, { view: "current" });
+        assert.equal(legacy.state, "ready"); if (legacy.state !== "ready") return;
+        assert.ok(legacy.reports.some(r => r.id === gone));
+        assert.equal(legacyCopy("zh-TW")[gone === w ? "withdrawn" : "replaced"], gone === w ? "已撤回" : "已修改", `${label}: legacy tenant label`);
+      }
+      assert.equal(statusKey("withdrawn"), "i_pay_withdrawn"); assert.equal(statusKey("replaced"), "i_pay_replaced");
     }
+    // The actions: OFF → 404 before any write (b073 covers the actions; here the writer and its gateway).
+    await flags({ item: false });
+    const r = await report(f.b.s, f.lease, 100);
+    await assert.rejects(change(f.b.s, { kind: "withdraw", paymentId: r }), key("errors.notFound"));
+    assert.equal((await row(r)).status, "submitted");
   } finally {
     if (savedEnv === undefined) delete process.env.BRAND_V2; else process.env.BRAND_V2 = savedEnv;
     await flags();
   }
+});
+
+test("PR-061 a money-sum safety: withdrawn and replaced never count as paid, confirmed or reducing what is owed — every money reader, flag ON and OFF", async () => {
+  await flags();
+  const f = await lease();
+  // One confirmed payment so the sums are not trivially zero, plus three pending reports.
+  const paid = await report(f.a.s, f.lease, 400);
+  await confirmPayment(staff.admin, paid);
+  const w = await report(f.a.s, f.lease, 300), e = await report(f.a.s, f.lease, 200), live = await report(f.b.s, f.lease, 100);
+  const owner = (await db.query<{ id: string }>("INSERT INTO contacts(org_id,is_owner,display_name) VALUES($1,true,'Synthetic owner') RETURNING id::text", [ORG_ID])).rows[0].id;
+  await db.query("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) SELECT org_id,property_id,$2,'2090-01-01' FROM leases WHERE id=$1", [f.lease, owner]);
+  const sums = async () => {
+    const inv = (await db.query<{ paid: string; balance: string }>("SELECT sum(paid_minor)::text paid, sum(balance_minor)::text balance FROM invoices WHERE lease_id=$1", [f.lease])).rows[0];
+    const bills = await moneyMonthBills(staff.admin, { month: "2090-04" });
+    const bill = bills.state === "ready" ? bills.rows.find(b => b.leaseId === f.lease) : undefined;
+    // The 收款 report list's own SQL, unpaged (the page holds 50 and this org has many fixtures).
+    const reportIds = (await db.query<{ id: string }>(REPORTS_LIST_SQL_FOR_TEST, [ORG_ID, "2090-04-01", new Date().toISOString(), null, null, null, 100000])).rows.map(r => r.id);
+    const view = await tenantPayView(f.a.s, f.lease);
+    const statement = await calculateStatement(db as never, ORG_ID, owner, "2090-04");
+    const income = await incomeExpenseLines(staff.admin, { month: "2090-04" });
+    const board = await bankBoard(staff.admin);
+    const unmatched = await latestUnmatchedPayment(staff.admin);
+    const ownerVisible = (await db.query<{ id: string }>("SELECT id::text FROM payments WHERE lease_id=$1 AND status='confirmed'", [f.lease])).rows.map(x => x.id);
+    return {
+      invoicePaid: inv.paid, invoiceBalance: inv.balance,
+      billConfirmed: bill?.confirmedMinor, billRemaining: bill?.remainingMinor, billStatus: bill?.status,
+      reportIds: reportIds.filter(id => [w, e, live].includes(id)).sort(),
+      tenantPending: view.state === "ready" ? view.pay.pendingMinor : null, tenantRest: view.state === "ready" ? view.pay.restMinor : null,
+      tenantCounted: view.state === "ready" ? view.history.reduce((n, l) => n + (["submitted", "confirmed"].includes(l.status) ? l.amountMinor ?? 0 : 0), 0) : null,
+      statementPayments: statement.payments.map(p => p.id).sort(),
+      incomeTotals: income.state === "ready" ? JSON.stringify(income.totals) : income.state,
+      v3States: [bills.state, income.state],
+      boardPayments: board ? board.payments.map(p => p.id).filter(id => [w, e, live].includes(id)).sort() : null,
+      unmatchedAmount: unmatched?.amount_minor ?? null, ownerVisible,
+    };
+  };
+  const before = await sums();
+  await change(f.a.s, { kind: "withdraw", paymentId: w });
+  const edited = await change(f.a.s, { kind: "edit", paymentId: e, amountMajor: 150 });
+  if (edited.state !== "changed") throw new Error("edit failed");
+  const successor = edited.newPaymentId!;
+  for (const state of [{}, { item: false }, { v2: false }] as const) {
+    await flags(state);
+    const after = await sums();
+    const label = JSON.stringify(state);
+    // Effective v2 OFF: the v3 staff readers (收款 bills, income report) are not served; the legacy readers below are.
+    const v3Served = !("v2" in state);
+    if (!v3Served) assert.deepEqual(after.v3States, ["off", "off"], `${label}: v3 staff readers not served`);
+    // Confirmed money never moves: invoices, the 收款 row's confirmed/remaining, the owner statement, the income report.
+    assert.equal(after.invoicePaid, before.invoicePaid, label); assert.equal(after.invoiceBalance, before.invoiceBalance, label);
+    if (v3Served) { assert.equal(after.billConfirmed, before.billConfirmed, label); assert.equal(after.billRemaining, before.billRemaining, label); }
+    assert.deepEqual(after.statementPayments, before.statementPayments, label);
+    if (v3Served) assert.equal(after.incomeTotals, before.incomeTotals, label);
+    assert.deepEqual(after.ownerVisible, [paid], `${label}: the owner (confirmed only) sees just the confirmed payment`);
+    // Pending money: only live reports count (the withdrawn one freed its part; the replaced one counts as its successor).
+    assert.deepEqual(after.reportIds, [live].sort(), `${label}: 收款 pending reports are the live ones (+ the successor below)`);
+    assert.equal(after.tenantPending, 10000 + 15000, `${label}: 繳款 waiting = live + successor`);
+    assert.equal(after.tenantRest, 200000 - 40000 - 25000, `${label}: rest = owed − live waiting`);
+    assert.ok(!(after.boardPayments ?? []).includes(w) && !(after.boardPayments ?? []).includes(e), `${label}: never a bank-match candidate`);
+    assert.notEqual(after.unmatchedAmount, "30000", `${label}: latestUnmatchedPayment never picks the withdrawn one`);
+    // The B-087 unreported guard (itself brand_v3-only since B-087, so not under effective v2 OFF): the withdrawn part is
+    // free again, the replaced one is not double-counted.
+    if (v3Served) await assert.rejects(report(f.b.s, f.lease, 1350.01), key("errors.amountOverUnreported"), `${label}: one minor unit over rest is refused`);
+  }
+  await flags();
+  assert.ok(successor);
+});
+
+test("PR-061 a: tenantPaymentHistory paging with many withdrawn reports never hides the TEN-51 redo reason", async () => {
+  await flags();
+  const f = await lease();
+  const refused = await report(f.a.s, f.lease, 100);
+  await rejectPayment(staff.admin, refused, "Synthetic: amount does not match");
+  const ids: string[] = [];
+  for (let i = 0; i < 55; i++) {
+    const id = await report(f.a.s, f.lease, 1);
+    await change(f.a.s, { kind: "withdraw", paymentId: id });
+    ids.push(id);
+  }
+  // The shared reader's first page is full of withdrawn reports (truthfully listed); the rejection is on a later page.
+  const first = await tenantPaymentHistory(f.a.s, f.lease, { view: "current" });
+  assert.equal(first.state, "ready"); if (first.state !== "ready") return;
+  assert.equal(first.reports.length, 50);
+  assert.ok(first.reports.every(r => (r.status as string) === "withdrawn"), "the newest 50 are the withdrawn ones");
+  assert.ok(!first.reports.some(r => r.id === refused), "the rejection is not on the first page");
+  assert.ok(first.nextCursor, "paging continues to the rejection");
+  // The v3 redo line reads the reason directly, not from that page.
+  for (const state of [{}, { item: false }] as const) {
+    await flags(state);
+    const view = await tenantPayView(f.a.s, f.lease);
+    assert.equal(view.state, "ready"); if (view.state !== "ready") return;
+    assert.deepEqual(view.redo, { reason: "Synthetic: amount does not match" }, `${JSON.stringify(state)}: redo with its reason`);
+  }
+  await flags();
 });

@@ -36,16 +36,7 @@ export type TenantPayRead =
 type InvoiceRow = { status: string; total: string; paid: string; balance: string; due_on: string; period_start: string | null; currency: string };
 const unavailable = { state: "unavailable" as const }, off = { state: "off" as const };
 
-/**
- * B-117 (PR-060 a): \`b117\` is the caller's evaluation of the full gate (effective brand v2 AND brand_v3 AND
- * tenant_report_edit; tenantReportEditEnabledForOrg). OFF (the default) reads exactly what main reads: withdrawn and
- * replaced reports (which only a gated write can create) are left out of every query here, so 之前的繳款, the month totals
- * and the 末五碼 prefill are what they were before B-117, and no own-pending list is returned.
- */
-export const B117_HIDDEN_STATUSES_SQL = "p.status::text NOT IN ('withdrawn','replaced')";
-export async function tenantPayRead(s: Session, leaseId: string, opts: { b117?: boolean } = {}): Promise<TenantPayRead> {
-  const b117 = opts.b117 === true;
-  const visible = b117 ? "" : ` AND ${B117_HIDDEN_STATUSES_SQL}`;
+export async function tenantPayRead(s: Session, leaseId: string): Promise<TenantPayRead> {
   s = await guardEffectiveSession(s, null);
   if (!tenantHistorySessionValid(s) || !isUuid(leaseId)) return unavailable;
   try {
@@ -77,9 +68,9 @@ export async function tenantPayRead(s: Session, leaseId: string, opts: { b117?: 
         invoices.rows.map(i => ({ status: i.status, balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start })),
         today, safeMinor(waiting.rows[0]?.sum ?? "0"));
       const last = await c.query<{ last5: string }>(
-        `SELECT p.payer_account_last5::text last5 FROM public.payments p WHERE ${personal}${visible} AND p.payer_account_last5 ~ '^[0-9]{5}$' ORDER BY p.submitted_at DESC,p.id DESC LIMIT 1`,
+        `SELECT p.payer_account_last5::text last5 FROM public.payments p WHERE ${personal} AND p.payer_account_last5 ~ '^[0-9]{5}$' ORDER BY p.submitted_at DESC,p.id DESC LIMIT 1`,
         [s.orgId, s.userId, leaseId]);
-      const own = `WITH own AS (SELECT p.id,p.status::text AS status,p.amount_minor,p.currency::text AS currency,p.paid_on,p.submitted_at,p.rejected_reason,to_char(p.paid_on,'YYYY-MM') AS ym FROM public.payments p WHERE ${personal}${visible})`;
+      const own = `WITH own AS (SELECT p.id,p.status::text AS status,p.amount_minor,p.currency::text AS currency,p.paid_on,p.submitted_at,p.rejected_reason,to_char(p.paid_on,'YYYY-MM') AS ym FROM public.payments p WHERE ${personal})`;
       const order = "o.paid_on DESC,o.submitted_at DESC,o.id DESC";
       // One month more than shown is read only to know that older months exist.
       const months = await c.query<PayMonthRow>(
@@ -99,16 +90,23 @@ export async function tenantPayRead(s: Session, leaseId: string, opts: { b117?: 
         [s.orgId, s.userId, leaseId, shown.map(m => m.ym), PAY_MONTH_REPORTS]) : { rows: [] as PayMonthReportRow[] };
       const history = payMonthFacts(shown, rows.rows);
       if (!history) return unavailable;
-      // B-117 TEN-53-AC8: the caller's own waiting reports, for 修改／撤回 and the edit prefill (gate ON only).
-      const pending = !b117 ? { rows: [] as { id: string; amount: string; currency: string; paid_on: string; last5: string | null; reference: string | null }[] } : await c.query<{ id: string; amount: string; currency: string; paid_on: string; last5: string | null; reference: string | null }>(
+      // B-117 TEN-53-AC8: the caller's own waiting reports, for 修改／撤回 and the edit prefill (the actions are gated).
+      const pending = await c.query<{ id: string; amount: string; currency: string; paid_on: string; last5: string | null; reference: string | null }>(
         `SELECT p.id::text,p.amount_minor::text amount,p.currency::text,p.paid_on::text,p.payer_account_last5::text last5,p.reference
          FROM public.payments p WHERE ${personal} AND p.status='submitted' ORDER BY p.submitted_at DESC,p.id DESC LIMIT $4`,
         [s.orgId, s.userId, leaseId, OWN_PENDING_LIMIT]);
+      // B-117 (PR-061 a): the TEN-51 「輪到你・重新回報」 reason, read directly (never from a paged history list that
+      // withdrawn rows could fill): the lease's newest refused tenant report, when it is the caller's own.
+      const refused = await c.query<{ reason: string | null }>(
+        `SELECT p.rejected_reason AS reason FROM (SELECT x.* FROM public.payments x WHERE x.org_id=$1::uuid AND x.lease_id=$3::uuid
+           AND x.source='tenant_portal' AND x.status='rejected' ORDER BY x.submitted_at DESC,x.id DESC LIMIT 1) p WHERE ${personal}`,
+        [s.orgId, s.userId, leaseId]);
       return {
         state: "ready" as const, bill: { ...bill, currency: lease.currency }, facts,
         pay: { lastLast5: last.rows[0]?.last5 ?? null, today, months: history, olderMonths: months.rows.length > PAY_HISTORY_MONTHS,
           ownPending: pending.rows.map(r => ({ id: r.id, amountMinor: safeMinor(r.amount), currency: r.currency, paidOn: r.paid_on, last5: r.last5, reference: r.reference })),
-          billMonths: billMonths(invoices.rows.map(i => ({ status: i.status, total: safeMinor(i.total), balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start })), today) },
+          billMonths: billMonths(invoices.rows.map(i => ({ status: i.status, total: safeMinor(i.total), balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start })), today),
+          redoReason: refused.rows[0]?.reason ?? null },
       };
     }), { orgId: s.orgId, environment: s.environment }, { isolation: "repeatable read", readOnly: true });
   } catch (error) {
