@@ -53,14 +53,18 @@ test("OWN-35 reader: OFF never opens a transaction, flag failure is unavailable,
 test("OWN-35-AC1 reader: pinned org/env, bounded timeouts, repeatable read, exact gateway args and strict DTO", async () => {
   const seen: { sql: string; args?: unknown[] }[] = [];
   const next = { decidedAt: lines[2].decidedAt, versionId: V3 };
-  const page = await ownerDecidedList(owner, { after: { decidedAt: lines[0].decidedAt, versionId: V1 }, limit: 500 }, { v3: async () => true, transaction: client({ rows: lines, next }, seen) });
-  assert.deepEqual(page, { state: "ready", rows: lines, next });
+  const page = await ownerDecidedList(owner, { after: { decidedAt: lines[0].decidedAt, versionId: V1 }, limit: 500 }, { v3: async () => true, transaction: client({ rows: lines, next, approvals: true }, seen) });
+  assert.deepEqual(page, { state: "ready", rows: lines, next, approvals: true });
+  // OWN-35-AC4: the gateway says whether approvals are on; off still carries the owner's rows.
+  assert.deepEqual(await ownerDecidedList(owner, {}, { v3: async () => true, transaction: client({ rows: lines, next: null, approvals: false }, []) }),
+    { state: "ready", rows: lines, next: null, approvals: false });
   assert.match(seen[0].sql, /statement_timeout = '2s'/); assert.match(seen[1].sql, /lock_timeout = '1s'/);
   assert.deepEqual(seen[2].args, [owner.orgId, owner.environment]); assert.match(seen[2].sql, /app\.active_org_id.*app\.env/);
   assert.equal(seen[3].sql, "SELECT app.b093_owner_decided($1::uuid,$2::uuid,$3::text,$4::uuid,$5::jsonb,$6::integer) AS result");
   assert.deepEqual(seen[3].args, [owner.orgId, owner.liveOrgId, "live", owner.sessionId, { decidedAt: lines[0].decidedAt, versionId: V1 }, 50]);
   // Malformed payloads never render partially; a denied gateway is 403; a timeout is unavailable.
-  for (const bad of [null, { rows: [{ ...lines[0], decision: "pending" }], next: null }, { rows: [{ ...lines[0], amountMinor: "1.5" }], next: null }, { rows: lines, next: { decidedAt: "x" } }])
+  for (const bad of [null, { rows: [{ ...lines[0], decision: "pending" }], next: null, approvals: true }, { rows: [{ ...lines[0], amountMinor: "1.5" }], next: null, approvals: true },
+    { rows: lines, next: { decidedAt: "x" }, approvals: true }, { rows: lines, next: null }, { rows: lines, next: null, approvals: "false" }])
     assert.deepEqual(await ownerDecidedList(owner, {}, { v3: async () => true, transaction: client(bad, []) }), { state: "unavailable" });
   const deny = (async () => { throw Object.assign(new Error("denied"), { cause: { code: "42501" } }); }) as never;
   assert.deepEqual(await ownerDecidedList(owner, {}, { v3: async () => true, transaction: deny }), { state: "forbidden" });
@@ -212,7 +216,10 @@ test("OQ-055 / OWN-35-AC2: with brand_v3 OFF /o/approvals/[ticketId] is byte-ide
     const before: string[] = [], after: string[] = [];
     const a = await runPage(old, pageMocks(before, { v3: false, approvals, pending }), ticketId);
     const b = await runPage(read(ticketPage), pageMocks(after, { v3: false, approvals, pending }), ticketId);
-    assert.deepEqual(after, before);
+    // OWN-35-AC4: with approvals OFF the route now reads the brand_v3 flag once (to reach RO-DECIDED under v3);
+    // that read, right after the approvals check, is the only added call, and the markup is still identical.
+    if (approvals) assert.deepEqual(after, before);
+    else { assert.deepEqual(after, [...before, "v3:" + owner.orgId]); }
     assert.equal(typeof b === "string" ? b : renderToStaticMarkup(b), typeof a === "string" ? a : renderToStaticMarkup(a));
     assert.ok(!after.includes("pending"), "OFF never reads the pending list");
   }
@@ -231,11 +238,16 @@ test("OQ-055 / OWN-35-AC2: brand_v3 ON keeps pending deep links on 首頁 and re
   assert.equal(element.props.fallback.props.detail, true);
   assert.ok(!on.some(call => call.startsWith("history:")), "the legacy history reader is not used under brand_v3");
   assert.deepEqual(on, ["consent:page", "session", "v2", "approvals", "v3:" + owner.orgId, "pending"]);
-  // Approvals OFF keeps today's placeholder before any v3 read.
+  // OWN-35-AC4 (Codex r1 BLOCKING): approvals OFF under brand_v3 still opens the RO-DECIDED read-only view (the reader
+  // admits only the owner's own decided ticket; anything else is B1-NOPERM), with no pending or legacy history read.
   const off: string[] = [];
-  const placeholder = await runPage(read(ticketPage), pageMocks(off, { v3: true, approvals: false }), T2);
-  assert.match(renderToStaticMarkup(placeholder as React.ReactElement), /t:i_no_approvals/);
-  assert.ok(!off.includes("pending"));
+  const offView = await runPage(read(ticketPage), pageMocks(off, { v3: true, approvals: false }), T2) as React.ReactElement<{ children: React.ReactElement<{ ticketId: string; session: Session }>; fallback: React.ReactElement<{ detail: boolean }> }>;
+  assert.equal(offView.type, React.Suspense);
+  assert.equal(offView.props.children.props.ticketId, T2); assert.equal(offView.props.fallback.props.detail, true);
+  assert.deepEqual(off, ["consent:page", "session", "v2", "approvals", "v3:" + owner.orgId]);
+  assert.equal(await runPage(read(ticketPage), pageMocks([], { v3: true, approvals: false }), "not-a-ticket"), "NEXT_NOT_FOUND");
+  // brand_v3 OFF with approvals OFF keeps today's placeholder.
+  assert.match(renderToStaticMarkup(await runPage(read(ticketPage), pageMocks([], { v3: false, approvals: false }), T2) as React.ReactElement), /t:i_no_approvals/);
 });
 
 test("RO-DECIDED route: brand_v3 OFF is a 404 with no reader; ON streams the list behind a number-free skeleton", async () => {
@@ -262,14 +274,15 @@ test("page wrappers map reader states: 403 → B1-NOPERM, unavailable → in-pla
     const seen: unknown[] = [];
     const mocks = {
       react: requireHere("react"),
+      "../../../../server/auth": { ownerPrivacy: async () => { throw new Error("approvals on: the company name is never read"); } },
       "../../../../server/b093-owner-decided": {
         parseCursor: (raw: unknown) => raw === "good" ? { decidedAt: lines[0].decidedAt, versionId: V1 } : raw === undefined ? undefined : null,
-        ownerDecidedList: async (_: Session, options: unknown) => { seen.push(options); return state === "ready" ? { state, rows: lines, next: null } : { state }; },
+        ownerDecidedList: async (_: Session, options: unknown) => { seen.push(options); return state === "ready" ? { state, rows: lines, next: null, approvals: true } : { state }; },
         ownerDecidedTicket: async (_: Session, id: string) => { seen.push(id); return state === "ready" ? { state, detail } : { state }; },
       },
       "./decided": {
         DecidedNoPerm: () => "NOPERM", DecidedError: (p: { retryHref: string }) => `ERROR ${p.retryHref}`,
-        DecidedListView: (p: { rows: unknown[] }) => `LIST ${p.rows.length}`, DecidedTicketView: (p: { detail: DecidedTicket }) => `VIEW ${p.detail.ticketId}`,
+        DecidedListView: (p: { rows: unknown[]; offCompany?: string | null }) => `LIST ${p.rows.length}${p.offCompany ? ` OFF ${p.offCompany}` : ""}`, DecidedTicketView: (p: { detail: DecidedTicket }) => `VIEW ${p.detail.ticketId}`,
         decidedPageHref: (after?: unknown) => after ? "/o/decided?after=x" : "/o/decided", decidedTicketHref: (id: string) => `/o/approvals/${id}`,
       },
     };
@@ -289,4 +302,39 @@ test("RO-DECIDED view imports labels only: never the B-013 service, no money/dec
   const lane = read("src/i18n/lanes/brand-v3-owner-decided.ts");
   // Result labels come from the RO-DECIDED row (OQ-079): 退回, never the legacy 已拒絕.
   assert.match(lane, /rejected: "退回"/); assert.doesNotMatch(lane, /已拒絕/);
+});
+
+test("OWN-35-AC4 page: approvals off with nothing decided -> company sentence; with past decisions -> the list; name failure -> read error", async () => {
+  const text = read("src/components/v3/o/decided/page.tsx");
+  for (const [rows, privacy, expected] of [
+    [[], async () => ({ name: "安居物業" }), "LIST 0 OFF 安居物業"],
+    [lines, async () => { throw new Error("with rows the company name is never read"); }, "LIST 3"],
+    // Codex r1 SHOULD: the company name is required for the approved sentence; a failed or blank read is the AC3 error.
+    [[], async () => { throw new Error("name read failed"); }, "ERROR /o/decided"],
+    [[], async () => ({ name: "  " }), "ERROR /o/decided"],
+  ] as const) {
+    const mocks = {
+      react: requireHere("react"),
+      "../../../../server/auth": { ownerPrivacy: privacy },
+      "../../../../server/b093-owner-decided": {
+        parseCursor: () => undefined,
+        ownerDecidedList: async () => ({ state: "ready", rows, next: null, approvals: false }), ownerDecidedTicket: async () => ({ state: "forbidden" }),
+      },
+      "./decided": {
+        DecidedNoPerm: () => "NOPERM", DecidedError: (p: { retryHref: string }) => `ERROR ${p.retryHref}`, DecidedTicketView: () => "VIEW",
+        DecidedListView: (p: { rows: unknown[]; offCompany?: string | null }) => `LIST ${p.rows.length}${p.offCompany ? ` OFF ${p.offCompany}` : ""}`,
+        decidedPageHref: () => "/o/decided", decidedTicketHref: (id: string) => `/o/approvals/${id}`,
+      },
+    };
+    const mod = compile(text, mocks) as Record<string, (p: Record<string, unknown>) => Promise<React.ReactElement>>;
+    assert.equal(renderToStaticMarkup(await mod.DecidedListPage({ session: owner, after: undefined })), expected);
+  }
+  // The view: the approved sentence and a solid 「回到首頁」, never B1-NOPERM; rows still list read only while off.
+  const off = renderToStaticMarkup(<DecidedListView locale="zh-TW" calendar="gregorian" rows={[]} next={null} offCompany="安居物業" />);
+  assert.match(off, /data-testid="owner-decided-off"><p class="decided-off-line"><b>安居物業目前沒有請你核准估價，所以這裡沒有紀錄。<\/b><\/p><a class="owner-action owner-primary decided-off-home" href="\/o">回到首頁<\/a>/);
+  assert.doesNotMatch(off, /owner-decided-noperm|還沒有決定過的估價/);
+  const listed = renderToStaticMarkup(<DecidedListView locale="zh-TW" calendar="gregorian" rows={lines} next={null} offCompany="安居物業" />);
+  assert.equal((listed.match(/data-testid="owner-decided-line"/g) ?? []).length, 3); assert.doesNotMatch(listed, /owner-decided-off/);
+  assert.match(renderToStaticMarkup(<DecidedListView locale="zh-TW" calendar="gregorian" rows={[]} next={null} />), /還沒有決定過的估價。/, "approvals on: the existing empty sentence");
+  assert.equal(brandV3OwnerDecidedCopy("zh-TW").offEmpty, "{company}目前沒有請你核准估價，所以這裡沒有紀錄。");
 });

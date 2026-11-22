@@ -365,6 +365,10 @@ for(const state of ["unlinked","linked"] as const)test(`round-2 finding 2: an ol
  const a=(await db.query("SELECT a.user_id,i.provider_user_hash FROM app.b026_vendor_accounts a JOIN app.b033_line_identities i ON i.id=a.line_identity_id WHERE a.contact_id=$1",[j.contact])).rows;
  assert.equal(a.length,1);
  assert.equal((await db.query("SELECT count(*)::int n FROM line_account_links WHERE contact_id=$1 AND status='linked'",[j.contact])).rows[0].n,1);
+ // MGT-136-AC6: a DIFFERENT LINE account after the old one was unlinked is a first binding, never 重新綁定.
+ assert.equal((await db.query("SELECT count(*)::int n FROM app.b026_vendor_link_events WHERE contact_id=$1 AND reason='line_relink'",[j.contact])).rows[0].n,0);
+ assert.equal((await db.query("SELECT count(*)::int n FROM audit_log WHERE row_id=$1 AND event_type='vendor_line_relink'",[j.contact])).rows[0].n,0);
+ assert.equal((await db.query("SELECT count(*)::int n FROM audit_log WHERE row_id=$1 AND event_type='vendor_line_first_binding'",[j.contact])).rows[0].n,2);
 });
 test("round-2 finding 3: an invitation account that used LINE once keeps B-026 auto-link with vendor_line_match off and on",async()=>{
  const j=await issue(),user=randomUUID();
@@ -464,7 +468,7 @@ test("review finding 5: the 5-minute window covers OAuth, V-LINK and confirm; af
  await list(again);const done=await act(vlink(again,{action:"confirm"}));await parsed(done);assert.ok(cookieValue(done,"condola_session"));
  assert.equal((await db.query("SELECT count(*)::int n FROM app.b026_vendor_link_events WHERE reason='line_first_binding' AND contact_id=$1",[j.contact])).rows[0].n,1);
 });
-test("LPQ-19: the same LINE identity, unlinked by the vendor while the account stays theirs, relinks through a job token",async()=>{
+test("LPQ-19 / MGT-136-AC6: the same LINE identity, unlinked by the vendor while the account stays theirs, relinks through a job token as its own event",async()=>{
  // Counterpart of "review r3": there the account was rebound away and relinking is refused; here it is still owned.
  const j=await issue(),f=await matched(j.token);await list(f);await parsed(await act(vlink(f,{action:"confirm"})));
  const account=async()=>(await db.query("SELECT user_id,line_identity_id FROM app.b026_vendor_accounts WHERE contact_id=$1",[j.contact])).rows;
@@ -480,6 +484,14 @@ test("LPQ-19: the same LINE identity, unlinked by the vendor while the account s
  assert.deepEqual((await links()).map(l=>[l.status,l.login_identity_id,l.live]),
   [["unlinked",owned[0].line_identity_id,false],["linked",owned[0].line_identity_id,true]]);
  assert.deepEqual(await account(),owned,"same account, same identity: no new account is created");
- // After relinking, the tokenless repeat entry works again on the exact binding.
+ // MGT-136-AC6 (OQ-119 = A): the relink is its own event, not a second first binding; the first link keeps its own.
+ const events=async()=>(await db.query("SELECT reason FROM app.b026_vendor_link_events WHERE contact_id=$1 AND reason IN ('line_first_binding','line_relink') ORDER BY created_at,id",[j.contact])).rows.map(r=>r.reason);
+ const audits=async()=>(await db.query("SELECT event_type FROM audit_log WHERE row_id=$1 AND event_type IN ('vendor_line_first_binding','vendor_line_relink') ORDER BY occurred_at,id",[j.contact])).rows.map(r=>r.event_type);
+ assert.deepEqual(await events(),["line_first_binding","line_relink"]);
+ assert.deepEqual(await audits(),["vendor_line_first_binding","vendor_line_relink"]);
+ const relinkAudit=(await db.query("SELECT actor_user_id,table_name,action::text,new_row FROM audit_log WHERE row_id=$1 AND event_type='vendor_line_relink'",[j.contact])).rows[0];
+ assert.deepEqual([relinkAudit.actor_user_id,relinkAudit.table_name,relinkAudit.action,relinkAudit.new_row.identityId],[owned[0].user_id,"contacts","update",owned[0].line_identity_id]);
+ // After relinking, the tokenless repeat entry works again on the exact binding, and writes no further binding event.
  await signedIn(await flow());
+ assert.deepEqual(await events(),["line_first_binding","line_relink"]);
 });

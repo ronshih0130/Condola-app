@@ -384,8 +384,8 @@
     "sha256": "868bfd91aebdafc622f803c82295a683a7a55c12ba6f7de4cd48e4d8878fb7a7"
   },
   "src/app/o/approvals/[ticketId]/page.tsx#ApprovalHistoryPage": {
-    "reason": "Owner portal page checks owner identity before its rollout and decision queries; under brand_v3 a decided ticket renders the B-093 RO-DECIDED view, whose reader applies guardEffectiveSession and the admitted owner gateway",
-    "sha256": "65ea8db14182160f2653fde32fd8f1c096ed12f7776bcbc07a4f6a454aea4b06"
+    "reason": "Owner portal page checks owner identity before its rollout and decision queries; under brand_v3 a decided ticket renders the B-093 RO-DECIDED view, whose reader applies guardEffectiveSession and the admitted owner gateway; with repair approvals OFF (OWN-35-AC4) brand_v3 still renders only that view, no pending or legacy history read",
+    "sha256": "1b0f4edcae2a07a6d267fd43e456fd764475f612949d77173c981ab59c5230cb"
   },
   "src/app/api/mock-subscription/route.ts#POST": {
     "reason": "Local HMAC-signed mock provider fixture webhook, loopback host only; no member session",

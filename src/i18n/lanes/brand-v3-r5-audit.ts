@@ -21,6 +21,8 @@ const copy = {
     itemUnit: "單位",
     changed: "{who}把{record}的{field}從 {from} 改成 {to}",
     changedQuoted: "{who}把{record}的{field}從「{from}」改成「{to}」",
+    // MGT-136-AC6 (Round 9, OQ-119 = A; Ron 2026-11-21): verbatim from frame R5-AUDIT-RELINK; 「・{時間}」 is the row's time.
+    lineRelink: "{vendor}重新綁定了 LINE（同一個 LINE 帳號）",
     reason: "・原因：{reason}",
     itemTime: "{item}・{when}",
     sep: "・",
@@ -42,6 +44,7 @@ const copy = {
     itemUnit: "Unit",
     changed: "{who} changed the {field} of {record} from {from} to {to}",
     changedQuoted: "{who} changed the {field} of {record} from “{from}” to “{to}”",
+    lineRelink: "{vendor} relinked LINE (the same LINE account)",
     reason: " · Reason: {reason}",
     itemTime: "{item} · {when}",
     sep: " · ",

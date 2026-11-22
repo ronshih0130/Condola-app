@@ -54,9 +54,19 @@ export function DecidedNoPerm({ locale }: { locale: Locale }) {
   </section>;
 }
 
-/** OWN-35-AC1 / AC3: newest first; 物件・項目, 金額, date, result; empty sentence (PR-023). */
-export function DecidedListView({ rows, next, ...view }: View & { rows: DecidedLine[]; next: DecidedCursor | null }) {
+/**
+ * OWN-35-AC1 / AC3: newest first; 物件・項目, 金額, date, result; empty sentence (PR-023). OWN-35-AC4: with approvals
+ * off (`offCompany` set) past decisions list the same way; with none, the company sentence and a solid 「回到首頁」.
+ */
+export function DecidedListView({ rows, next, offCompany, ...view }: View & { rows: DecidedLine[]; next: DecidedCursor | null; offCompany?: string | null }) {
   const copy = brandV3OwnerDecidedCopy(view.locale);
+  if (!rows.length && offCompany) return <section className="v3-owner-decided" data-testid="owner-decided-list">
+    <Title locale={view.locale} />
+    <div className="decided-card decided-empty decided-off" data-testid="owner-decided-off">
+      <p className="decided-off-line"><b>{copy.offEmpty.replace("{company}", displaySampleName(offCompany))}</b></p>
+      <Link className="owner-action owner-primary decided-off-home" href="/o">{copy.home}</Link>
+    </div>
+  </section>;
   return <section className="v3-owner-decided" data-testid="owner-decided-list">
     <Title locale={view.locale} />
     {rows.length ? <div className="decided-card"><ul className="decided-lines">{rows.map(row => <li key={row.versionId}>
