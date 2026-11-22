@@ -13,7 +13,7 @@ import type { Session } from "./types";
 
 /**
  * B-117 R8-REPORT-EDIT (TEN-53-AC8; Round 10 batch 2 Q35–Q40). A tenant edits (修改) or withdraws (撤回) their own
- * still-pending report. One call to the service-only gateway app.b117_change_report (migration 20261121170001), which
+ * still-pending report. One call to the service-only gateway app.b117_change_report (migration 20261121230001), which
  * re-checks the session, the lease party, the submitter and the flag, and does the whole change in one transaction.
  * Gate (CEO 2026-11-21 16:55 PST, Q6; PR-008): the org's effective brand_v3 (b087Enabled, the B-087 report guard's gate)
  * AND the item flag tenant_report_edit (org override + platform_settings enabled/allowlist; missing = OFF, ops/flags.yaml).

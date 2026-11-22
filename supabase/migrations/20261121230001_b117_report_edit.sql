@@ -1,6 +1,6 @@
 -- B-117 R8-REPORT-EDIT (TEN-53-AC8, TEN-53-AC9a–c; Round 10 batch 2 Q35–Q40; Ron 2026-11-21): a tenant edits (修改)
 -- or withdraws (撤回) their own pending (`submitted`) payment report. Uses the payment_status values added by
--- 20261121170000 (a separate transaction). Design note r3 (Codex r3 PASS).
+-- 20261121230000 (a separate transaction). Design note r3 (Codex r3 PASS).
 --   * payments: two nullable columns (replaces_payment_id, tenant_changed_at) with constraints, and an add-only guard
 --     trigger so only the gateway below can enter the terminal states or set the link.
 --   * app.b010_guard_payment_transition: CREATE OR REPLACE with the 20261104120300 body (lines 11-78) plus ONE branch

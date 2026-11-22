@@ -125,7 +125,7 @@ test.after(async () => {
 
 test("schema: enum values, the copied B-010 guard (one added branch; owner, SECURITY DEFINER, config and ACL kept), service-only gateways, private tables and sequence", async () => {
   assert.deepEqual((await db.query<{ v: string }>("SELECT unnest(enum_range(NULL::payment_status))::text v")).rows.map(r => r.v), ["submitted", "confirmed", "rejected", "reversed", "withdrawn", "replaced"]);
-  const fileA = readFileSync("supabase/migrations/20261121170000_b117_payment_status_values.sql", "utf8").replace(/--.*$/gm, "");
+  const fileA = readFileSync("supabase/migrations/20261121230000_b117_payment_status_values.sql", "utf8").replace(/--.*$/gm, "");
   assert.deepEqual(fileA.trim().split(/;\s*/).filter(Boolean), ["ALTER TYPE public.payment_status ADD VALUE IF NOT EXISTS 'withdrawn'", "ALTER TYPE public.payment_status ADD VALUE IF NOT EXISTS 'replaced'"]);
   const base = readFileSync("supabase/migrations/20261104120300_b010_flag_first_locks.sql", "utf8");
   const body = base.slice(base.indexOf("AS $$", base.indexOf("app.b010_guard_payment_transition()")) + 5, base.indexOf("$$;", base.indexOf("app.b010_guard_payment_transition()")));

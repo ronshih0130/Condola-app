@@ -14,8 +14,8 @@ export const B117_PATTERN = new RegExp([
 ].join("|"));
 
 export const B117_ALLOWLIST: Record<string, string> = {
-  "supabase/migrations/20261121170000_b117_payment_status_values.sql": "writer: adds the two enum values (nothing uses them in that file)",
-  "supabase/migrations/20261121170001_b117_report_edit.sql": "writer + gate + gated SQL readers: app.b117_edit_enabled is the full rule; the change gateway, the capture trigger/function and app.b117_withdrawn_notices all require it",
+  "supabase/migrations/20261121230000_b117_payment_status_values.sql": "writer: adds the two enum values (nothing uses them in that file)",
+  "supabase/migrations/20261121230001_b117_report_edit.sql": "writer + gate + gated SQL readers: app.b117_edit_enabled is the full rule; the change gateway, the capture trigger/function and app.b117_withdrawn_notices all require it",
   "scripts/write-pr-migrations.mjs": "registry text only (migration reasons)",
   "src/server/domain.ts": "staff writers refuse a tenant-changed report (confirm/reject/approveMatch); a safety refusal that must hold whatever the flag says",
   "src/server/b090-tenant-pay-reader.ts": "gated reader: with the gate OFF every query leaves withdrawn/replaced out (B117_HIDDEN_STATUSES_SQL); tenantPayView passes the full gate",

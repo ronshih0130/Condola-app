@@ -78,7 +78,7 @@ export function payMonthFacts(months: PayMonthRow[], rows: PayMonthReportRow[]):
   try {
     for (const m of months) {
       if (!/^\d{4}-\d{2}$/.test(m.ym) || m.currencies !== 1 || !isStatus(m.newest_status) || !(m.n >= 1)) return null;
-      // Rows without the B-117 columns (before 20261121170001) carry only the four original statuses.
+      // Rows without the B-117 columns (before 20261121230001) carry only the four original statuses.
       const live = m.newest_live_status === undefined ? (changed(m.newest_status) ? null : m.newest_status) : m.newest_live_status;
       const liveAmount = m.newest_live_status === undefined ? (live === null ? null : m.newest_amount) : m.newest_live_amount ?? null;
       if (live !== null && (!isStatus(live) || changed(live) || liveAmount === null)) return null;
