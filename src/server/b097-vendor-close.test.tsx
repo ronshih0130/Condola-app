@@ -96,7 +96,7 @@ test("RV-DONE: 處理後照片 with 至少一張, outline upload, 說明（選�
 });
 
 test("RV-JOB: 回報完工 is the solid primary only on an open accepted case with a 處理前 photo; RV-TIME: 打電話給租客 is a tel: outline", () => {
-  const base: VendorCase = { company: "x", closed: false, decision: "accepted", agreedCompletionOn: null, scheduledOn: null, ownerWaitVersion: null, estimates: false, photos: [] };
+  const base: VendorCase = { company: "x", closed: false, decision: "accepted", agreedCompletionOn: null, scheduledOn: null, ownerWaitVersion: null, estimates: false, photos: [], estimate: null };
   const before = { id: UUID, name: "a", phase: "before" as const, viewable: true }, after = { ...before, phase: "after" as const };
   assert.equal(vendorCaseReportReady(base), false);
   assert.equal(vendorCaseReportReady({ ...base, photos: [after] }), false, "an after photo alone is not the 拍處理前照片 step");
