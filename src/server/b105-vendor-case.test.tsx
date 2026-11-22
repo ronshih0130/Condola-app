@@ -12,7 +12,7 @@ import { createDecisionController, createPhotoUploadController } from "../compon
 const read = (path: string) => readFileSync(path, "utf8");
 const token = Buffer.alloc(32, 7).toString("base64url");
 const base: VendorCase = { company: "安居物業", closed: false, decision: null, agreedCompletionOn: null, scheduledOn: null,
-  ownerWaitVersion: null, estimates: true, photos: [] };
+  ownerWaitVersion: null, estimates: true, photos: [], estimate: null };
 const view = (overrides: Partial<VendorCaseViewProps> = {}) => renderToStaticMarkup(<VendorCaseView locale="zh-TW" token={token}
   heading="信義路 2 樓・浴室天花板滴水" company="安居物業" stage="accept" presetDate={null} scheduledOn={null}
   ownerWaitVersion={null} estimates {...overrides} />);

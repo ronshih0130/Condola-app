@@ -31,6 +31,11 @@ const copy = {
     readError: "這裡暫時讀不到，請再試一次。",
     saveError: "沒有存成功，請再試一次。",
     retry: "再試一次",
+    // B-066: R10-RVJOB-EST (VEN-19-AC8), GS-52 approved lead (VEN-19-AC1), VEN-20-AC3 empty group.
+    leadFill: "已接案。先填估價，或直接處理。",
+    beforePhoto: "拍處理前照片",
+    leadApproved: "估價已核准，下一步：跟租客約時間。",
+    photosEmpty: "這一組還沒有照片。",
   },
   en: {
     leadAccept: "{company} sent you this job. Next: decide whether to take it.",
@@ -60,6 +65,10 @@ const copy = {
     readError: "This can't be loaded right now. Please try again.",
     saveError: "This wasn't saved. Please try again.",
     retry: "Try again",
+    leadFill: "Job accepted. Fill in the estimate first, or go straight to the work.",
+    beforePhoto: "Take before photos",
+    leadApproved: "Estimate approved. Next: arrange a time with the tenant.",
+    photosEmpty: "This group has no photos yet.",
   },
 } as const;
 

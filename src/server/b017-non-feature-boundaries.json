@@ -143,6 +143,10 @@
     "reason": "B-105 vendor bearer authority: upload grant bound to the token hash, then the service-only app.b105_vendor_attach_photo gateway (token-only admission, vendor_job_v3); no member session",
     "sha256": "75a4480dc8d562a707baec34fca35101655abd02d49e3b58a7c4dfa3fc9591cc"
   },
+  "src/app/v/[token]/estimate/page.tsx#VendorEstimatePage": {
+    "reason": "B-066 vendor bearer page: the unchanged legacy read (vendorEstimateContext, B-026 token gateway) first, then the existing lock-free, write-free app.b105_vendor_case_admitted probe; only when vendor_job_v3 positively admits this token, the same token gateways as /v/[token]/photos (loadVendorJob, vendorTokenBrand, app.b105_vendor_case) and a second read of the B-026 context for the 3.0 view; 404 unless admitted on an accepted, open case with estimates on; the 3.0 form posts to the existing /api/vendor-estimate writer; no staff role or session",
+    "sha256": "afcfa9d76f6e93a529175a2f12b95f34151a76fe80ec500b47e0ebf3d2b894fb"
+  },
   "src/app/v/[token]/photos/page.tsx#VendorCasePhotosPage": {
     "reason": "B-105 vendor bearer page: the same token gateways as /v/[token] (loadVendorJob, vendorTokenBrand) plus the service-only app.b105_vendor_case read; 404 unless vendor_job_v3 admits this token; no staff role or session",
     "sha256": "367449cb49b148d56178b0e46776bd1a31bab0ff09ad9253cae47c1afa3b41e9"
@@ -316,8 +320,8 @@
     "sha256": "0ddd9ba58846da8ffb49009a5adccf7957f769dfa8f1a7424d8b3ad39d916fa7"
   },
   "src/app/v/[token]/page.tsx#VendorJobPage": {
-    "reason": "Vendor bearer gateway authenticates token, never staff native role; v3 notification links reuse legacy sharing visibility and centerVendorAdmission B101: adds only a strict B035/B026/brand_v3 gate and login CTA; no account list or session is granted by this token page. OFF markup remains pinned to 3e87c93. B-105: adds one vendor_job_v3 case read through the service-only app.b105_vendor_case bearer gateway and an early return to the RV case view; still token-only, no staff role or session. B-097: passes the 回報完工 stage flag (derived from the same case read) to the RV case view; no new authority. PLT-52-AC9/AC10: for an open case only, one more bearer read (loadVendorCaseRelay: token admission, brand_v3, capability, the M3 projection and the B-105 case on one service RR client) yields an allowlisted relay kind (plus that snapshot's 回報完工 readiness, which must match the page's) or null; no new authority, still token-only.",
-    "sha256": "92162f1254d3f661128ab161afe975edb4e96f4ed9c92a42edd54ef463761c45"
+    "reason": "Vendor bearer gateway authenticates token, never staff native role; v3 notification links reuse legacy sharing visibility and centerVendorAdmission B101: adds only a strict B035/B026/brand_v3 gate and login CTA; no account list or session is granted by this token page. OFF markup remains pinned to 3e87c93. B-105: adds one vendor_job_v3 case read through the service-only app.b105_vendor_case bearer gateway and an early return to the RV case view; still token-only, no staff role or session. B-097: passes the 回報完工 stage flag (derived from the same case read) to the RV case view; no new authority. PLT-52-AC9/AC10: for an open case only, one more bearer read (loadVendorCaseRelay: token admission, brand_v3, capability, the M3 projection and the B-105 case on one service RR client) yields an allowlisted relay kind (plus that snapshot's 回報完工 readiness, which must match the page's) or null; no new authority, still token-only. B-066: passes the estimate lead, revision placement and own wait-version number derived from the same app.b105_vendor_case read (b066CaseProps, pure); no new read, authority or write; still token-only.",
+    "sha256": "e95f2769acb876b3a26e9036c12cb7e312b4a56372a580eb004fab56c1b944a2"
   },
   "src/server/notification-center.ts#centerVendorAdmission": {
     "reason": "Vendor bearer gateway authenticates token, never staff native role",
