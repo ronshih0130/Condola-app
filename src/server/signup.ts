@@ -18,7 +18,7 @@ import {
   type PartnerRequestMeta, type PartnerRuntime,
 } from "./partner-consent";
 import { signupConsentMetadata, signupRequestBody, type SignupConsentMetadata } from "./legal-versions";
-import { createSignupLink, deliverSignupMail, gateSignupMail } from "./signup-mail";
+import { createSignupLink, deliverSignupMail, gateSignupMail, stagingSignupMailAllowed } from "./signup-mail";
 import { gotrueEndpoint, gotrueVerifyBody, parseGotrueUserId, parseSupabaseSignup, signupConfirmUrl, signupMailVia } from "./signup-gotrue";
 
 import { bindUnitQrOn, readUnitQrContext } from "./unit-qr-signup";
@@ -296,6 +296,10 @@ export async function startSignup(input: {
     return { ok: true, status: "verify", email, devToken: signupLinksExposed() ? token : null, ...(matches && input.unitQrHandle ? { unitQrBound: true as const } : {}) };
   }
 
+  if (!stagingSignupMailAllowed(email)) {
+    return { ok: true, status: "verify", email, devToken: null, mail: "failed" };
+  }
+
   const auth = supabaseAuth();
   const appMail = Boolean(auth.url) && signupMailVia() !== "supabase";
   let remote: { id: string; confirmed: boolean } | null = null;
@@ -373,6 +377,9 @@ export async function resendSignup(emailRaw: string, origin: string, ip?: string
     return existing.id;
   });
   if (!userId) return { devToken: null as string | null };
+  if (!stagingSignupMailAllowed(email)) {
+    return { devToken: null as string | null, mail: "failed" as const };
+  }
   const auth = supabaseAuth();
   const appMail = Boolean(auth.url) && signupMailVia() !== "supabase";
   if (appMail) {
@@ -426,6 +433,9 @@ export async function changeSignupEmail(input: {
     return { ok: true as const, id: existing.id };
   });
   if (!checked.ok) return checked;
+  if (!stagingSignupMailAllowed(next)) {
+    return { ok: true as const, email: current, devToken: null, mail: "failed" as const };
+  }
   const { url, service } = supabaseAuth();
   const appMail = Boolean(url) && signupMailVia() !== "supabase";
   if (appMail && !service) return { ok: false as const, error: "required" as const };

@@ -39,7 +39,7 @@
         "LINE_LOGIN_ENABLED": "false",
         "MAIL_PROVIDER": "cloudflare"
       },
-      "send_email": [{ "name": "EMAIL", "remote": true }],
+      "send_email": [{ "name": "EMAIL", "remote": true, "allowed_destination_addresses": ["probe@example.invalid", "airontech.co@gmail.com"] }],
       "secrets": {
         "required": [
           "DATABASE_URL",
