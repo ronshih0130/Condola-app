@@ -71,7 +71,7 @@ test("the staging wrangler env names secrets and keeps demo mode off", () => {
   assert.equal(staging.observability?.enabled, true);
   assert.equal(staging.vars?.MAIL_PROVIDER, "cloudflare");
   assert.deepEqual(staging.send_email, [
-    { name: "EMAIL", remote: true, allowed_destination_addresses: ["probe@example.invalid"] },
+    { name: "EMAIL", remote: true, allowed_destination_addresses: ["probe@example.invalid", "airontech.co@gmail.com"] },
   ]);
   assert.equal(staging.secrets?.required?.includes("RESEND_API_KEY"), false);
   assert.equal(staging.secrets?.required?.includes("BREVO_API_KEY"), false);
@@ -81,15 +81,14 @@ test("the staging wrangler env names secrets and keeps demo mode off", () => {
   assert.doesNotMatch(raw, /supabase\.co/);
 });
 
-
-test("staging EMAIL allowlists only probe@example.invalid; production send_email is unchanged", () => {
+test("staging EMAIL allowlists probe@example.invalid and airontech.co@gmail.com; production send_email is unchanged", () => {
   const config = parseJsonc(read("wrangler.jsonc"));
   const stagingEmail = config.env?.staging?.send_email?.find((binding) => binding.name === "EMAIL");
   const productionEmail = config.env?.production?.send_email?.find((binding) => binding.name === "EMAIL");
   assert.deepEqual(
     stagingEmail?.allowed_destination_addresses,
-    ["probe@example.invalid"],
-    "staging EMAIL allowed_destination_addresses must be [probe@example.invalid]",
+    ["probe@example.invalid", "airontech.co@gmail.com"],
+    "staging EMAIL allowed_destination_addresses must be [probe@example.invalid, airontech.co@gmail.com]",
   );
   assert.equal(stagingEmail?.name, "EMAIL");
   assert.equal(stagingEmail?.remote, true);
