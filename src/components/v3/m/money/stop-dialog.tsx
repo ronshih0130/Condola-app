@@ -6,20 +6,20 @@ import type { Locale } from "../../../../i18n";
 import { leaseEndCopy } from "../../../../i18n/lanes/b124-lease-end";
 import { stopLeaseEndBillAction } from "../../../../server/b124-actions";
 import type { StopKind, StopResult } from "../../../../server/b124-lease-end";
+import { createStopSender } from "./stop-sender";
 
 type Props = {
   locale: Locale; leaseId: string; month: string; line: string; canVoid: boolean;
   submit?: (input: unknown) => Promise<StopResult>;
 };
-const newRequest = () => globalThis.crypto.randomUUID();
 export const STOP_DIALOG_REASON_MAX = 500;
 
 /**
  * R11-STOP-COLLECT (MGT-157-AC8): 「不再收這筆帳單？」, the bill line, 「帳單開錯了（作廢）」 / 「收不回來了（轉呆帳）」,
  * 原因 (必填), the approved note, 「確定」 (the only solid button) and 「取消」. A failed save keeps every value and shows
- * 「沒有存成功，請再試一次。」 with 「再試一次」 (GS-02). A request key lives from opening to the next send; a failed send
- * mints a new one, which is safe because the writer answers `already` once the row is stopped. When nothing may be
- * voided (money was received: B-124 DEFAULT OQ-2) only the write-off choice is offered.
+ * 「沒有存成功，請再試一次。」 with 「再試一次」 (GS-02). The request key follows stop-sender.ts: kept until a definite
+ * outcome, so a retry after a lost reply replays. When nothing may be voided (money was received: B-124 DEFAULT OQ-2)
+ * only the write-off choice is offered.
  */
 export function StopBillForm(props: {
   locale: Locale; line: string; canVoid: boolean; kind: StopKind | null; reason: string; saving: boolean; failed: boolean;
@@ -59,7 +59,8 @@ export function StopBillButton({ locale, leaseId, month, line, canVoid, submit =
   const [reason, setReason] = useState("");
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
-  const key = useRef<string | null>(null);
+  const sender = useRef<ReturnType<typeof createStopSender> | null>(null);
+  if (!sender.current) sender.current = createStopSender(submit);
   const first = useRef<HTMLInputElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
   const wasOpen = useRef(false);
@@ -70,15 +71,12 @@ export function StopBillButton({ locale, leaseId, month, line, canVoid, submit =
   }, [open]);
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (saving || !kind || !reason.trim()) return;
-    if (!key.current) key.current = newRequest();
+    if (saving || sender.current!.busy || !kind || !reason.trim()) return;
     setSaving(true);
-    let result: StopResult;
-    try { result = await submit({ leaseId, month, kind, reason, requestId: key.current }); }
-    catch { result = { ok: false, reason: "retry" }; }
+    const outcome = await sender.current!.send({ leaseId, month, kind, reason });
+    if (outcome === "busy") return;
     setSaving(false);
-    if (result.ok) { key.current = null; setOpen(false); router.refresh(); return; }
-    key.current = null;
+    if (outcome === "saved" || outcome === "landed") { setFailed(false); setOpen(false); router.refresh(); return; }
     setFailed(true);
   }
   return <>

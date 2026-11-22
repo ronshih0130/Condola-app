@@ -226,6 +226,7 @@ test("dialog: approved strings, 確定 the only solid button, only 轉呆帳 whe
   const dialog = compile("src/components/v3/m/money/stop-dialog.tsx", {
     "next/navigation": { useRouter: () => ({ refresh() {} }) }, "../../../../i18n/lanes/b124-lease-end": leaseEndLane,
     "../../../../server/b124-actions": { stopLeaseEndBillAction: async () => ({ ok: true, status: "stopped", replayed: false }) },
+    "./stop-sender": { createStopSender: () => ({ busy: false, send: async () => "saved" }) },
   }) as typeof import("../components/v3/m/money/stop-dialog");
   const form = (over: object = {}) => renderToStaticMarkup(React.createElement(dialog.StopBillForm, { locale: "zh-TW", line: "和平東路一段 5 樓・陳怡君・11 月帳單・NT$3,000",
     canVoid: true, kind: null, reason: "", saving: false, failed: false, titleId: "t", ...over }));
@@ -241,7 +242,7 @@ test("dialog: approved strings, 確定 the only solid button, only 轉呆帳 whe
 test("the server action applies consent first and delegates to the flag-first gate", () => {
   need();
   const src = read("src/server/b124-actions.ts");
-  assert.match(src, /^"use server";[\s\S]*await requireCurrentConsent\(\);\s*return stopLeaseEndBill\(await getSession\(\), input\);/);
+  assert.match(src, /^"use server";[\s\S]*await requireCurrentConsent\(\);\s*const session = await getSession\(\);\s*if \(!\(await leaseEndEnabledForOrg\(session\.orgId\)\)\) notFound\(\);\s*return stopLeaseEndBill\(session, input\);/);
   assert.match(read("src/server/b124-lease-end.ts"), /if \(!\(await \(deps\.enabled \?\? leaseEndEnabledForOrg\)\(input\.orgId\)\)\) return \{ ok: false, reason: "off" \};\s*const session = await guardEffectiveSession\(input, "leases\.edit"\);/);
   const entry = JSON.parse(read("src/server/b017-entry-permissions.json")) as Record<string, unknown>;
   assert.equal(entry["src/server/b124-actions.ts#stopLeaseEndBillAction"], "leases.edit");
@@ -303,4 +304,143 @@ test("lease-end.css is wholly v3-scoped and loaded only with the flag", async ()
   css.walkDecls(d => assert.doesNotMatch(d.value, /#[0-9a-f]{3,8}\b/i, d.toString()));
   assert.ok(rules > 5);
   assert.match(read("src/components/v3/m/money/page.tsx"), /return leaseEnd \? <><link rel="stylesheet" href="\/brand\/v3\/lease-end\.css" \/>\{page\}<\/> : page;/);
+});
+
+// Codex code r1 BLOCKING 1: the request key survives every ambiguous failure until a definite outcome.
+test("stop sender: a lost reply keeps the key (retry replays); edits after it reuse it; definite outcomes end it", async () => {
+  need();
+  const sender = await import("../components/v3/m/money/stop-sender").catch(() => null);
+  assert.ok(sender, "B-124 S2: no request-key lifecycle (stop-sender) — a retry after a lost reply cannot replay");
+  const { createStopSender } = sender;
+  let n = 0; const keys = () => `40000000-0000-4000-8000-00000000000${++n}`;
+  const sent: Record<string, unknown>[] = [];
+  const answers: (StopAnswer | "throw")[] = [];
+  type StopAnswer = Awaited<ReturnType<typeof b124.stopLeaseEndBill>>;
+  const submit = async (input: unknown) => { sent.push(input as Record<string, unknown>); const a = answers.shift()!; if (a === "throw") throw new Error("lost"); return a; };
+  const s = createStopSender(submit, keys);
+  const input = { leaseId: LEASE, month: "2026-11", kind: "written_off" as const, reason: "r" };
+  answers.push("throw", { ok: true, status: "stopped", replayed: true });
+  assert.equal(await s.send(input), "retry");
+  assert.equal(await s.send(input), "saved");
+  assert.equal(sent[0].requestId, sent[1].requestId, "B-124 S2: a retry after a lost reply used a new request id");
+  assert.equal(s.key, null);
+  answers.push({ ok: false, reason: "retry" }, { ok: false, reason: "forbidden" });
+  assert.equal(await s.send(input), "retry");
+  assert.equal(await s.send({ ...input, reason: "edited" }), "landed", "an edited resend after an ambiguous failure that the server refuses means the first landed");
+  assert.equal(sent[2].requestId, sent[3].requestId);
+  answers.push({ ok: false, reason: "ineligible", code: "pending" }, { ok: true, status: "stopped", replayed: false });
+  assert.equal(await s.send(input), "refused");
+  assert.equal(await s.send(input), "saved");
+  assert.notEqual(sent[4].requestId, sent[5].requestId, "a definite refusal ends the key");
+  answers.push({ ok: false, reason: "forbidden" });
+  assert.equal(await s.send(input), "refused", "a first-try forbidden is a refusal, not a landing");
+});
+
+// The real StopBillButton in a local headless browser (React state, the real sender): the first 確定 commits on the
+// server but its reply is lost; 再試一次 with the same inputs reuses the key and replays; the dialog then closes and
+// refreshes once. Skips (explicitly) when no browser exists, like b059's mounted form test.
+test("StopBillButton mounted: commit with a lost reply → retry reuses the key and replays; refresh once", { timeout: 120000 }, async t => {
+  need();
+  const { build } = await import("esbuild");
+  const { chromium } = await import("@playwright/test");
+  const { existsSync } = await import("node:fs");
+  const system = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+  const executablePath = existsSync(chromium.executablePath()) ? undefined : existsSync(system) ? system : null;
+  if (executablePath === null) { t.skip("No local Chromium or Chrome for the mounted dialog test"); return; }
+  const bundle = await build({
+    stdin: { contents: `
+      import React from "react";
+      import { createRoot } from "react-dom/client";
+      import { StopBillButton } from "./src/components/v3/m/money/stop-dialog";
+      window.refreshed = 0; window.calls = []; window.committed = new Map();
+      // A server double: a key commits once; the first reply is lost after the commit; a replay answers the stored result.
+      window.submit = input => new Promise((resolve, reject) => window.calls.push({ input, resolve, reject }));
+      window.mount = () => createRoot(document.getElementById("root")).render(
+        <StopBillButton locale="zh-TW" leaseId="${LEASE}" month="2026-11" line="和平東路一段 5 樓・陳怡君" canVoid={true}
+          submit={input => window.submit(input)} />);
+    `, resolveDir: process.cwd(), loader: "tsx" },
+    bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' },
+    plugins: [{ name: "stubs", setup(b) {
+      b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "next-navigation", namespace: "stub" }));
+      b.onResolve({ filter: /b124-actions$/ }, () => ({ path: "actions", namespace: "stub" }));
+      b.onLoad({ filter: /^next-navigation$/, namespace: "stub" }, () => ({ contents: "export const useRouter = () => ({ refresh: () => { window.refreshed += 1; } });", loader: "js" }));
+      b.onLoad({ filter: /^actions$/, namespace: "stub" }, () => ({ contents: "export const stopLeaseEndBillAction = () => { throw new Error('real action used'); };", loader: "js" }));
+    } }],
+  });
+  const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route("**/*", route => route.request().url() === "http://127.0.0.1/"
+    ? route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }) : route.abort());
+  await page.goto("http://127.0.0.1/");
+  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  await page.evaluate(() => (window as unknown as { mount: () => void }).mount());
+  type W = { calls: { input: Record<string, string>; resolve: (v: unknown) => void; reject: (e: unknown) => void }[]; refreshed: number };
+  const state = () => page.evaluate(() => {
+    const w = window as unknown as W;
+    return { calls: w.calls.map(c => c.input), refreshed: w.refreshed, open: !!document.querySelector('[data-testid="money-stop-dialog"]'),
+      failed: document.querySelector('[data-testid="money-stop-failed"]')?.textContent ?? null,
+      reason: (document.querySelector('[data-testid="money-stop-reason"]') as HTMLTextAreaElement | null)?.value ?? null };
+  });
+  await page.click('[data-testid="money-stop"]');
+  await page.click('[data-testid="money-stop-write-off"]');
+  await page.fill('[data-testid="money-stop-reason"]', "租客已搬走，聯絡不上。");
+  await page.click('[data-testid="money-stop-confirm"]');
+  await page.waitForFunction(() => (window as unknown as W).calls.length === 1);
+  // The server committed, but the reply never arrived (a transport failure).
+  await page.evaluate(() => (window as unknown as W).calls[0].reject(new TypeError("Failed to fetch")));
+  await page.waitForFunction(() => document.querySelector('[data-testid="money-stop-failed"]')?.textContent === "沒有存成功，請再試一次。");
+  let s = await state();
+  assert.equal(s.open, true); assert.equal(s.reason, "租客已搬走，聯絡不上。"); assert.equal(s.refreshed, 0);
+  await page.click('[data-testid="money-stop-confirm"]');
+  await page.waitForFunction(() => (window as unknown as W).calls.length === 2);
+  s = await state();
+  assert.equal(s.calls[1].requestId, s.calls[0].requestId, "B-124 S2: a retry after a lost reply used a new request id");
+  assert.deepEqual({ ...s.calls[1], requestId: "" }, { ...s.calls[0], requestId: "" });
+  await page.evaluate(() => (window as unknown as W).calls[1].resolve({ ok: true, status: "stopped", replayed: true }));
+  await page.waitForFunction(() => !document.querySelector('[data-testid="money-stop-dialog"]'));
+  assert.equal((await state()).refreshed, 1);
+});
+
+// Codex code r1 BLOCKING 3: 寄提醒 is optional. A custom-role manager with stmt.view and leases.edit but without
+// tenants.contact keeps the whole money page; only the reminder link is gone.
+test("money page: a viewer without tenants.contact keeps the page (remind:false), not errors.forbidden", async () => {
+  need();
+  const forbidden = new FlowError("errors.forbidden");
+  const reminders = compile("src/server/manual-reminders.ts", {
+    "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: Session, key: string) => { if (key === "tenants.contact") throw forbidden; return s; } },
+    "./b017-custom-role-governance": { assertCustomAuthorityOn: async () => {} },
+    "./db": { many: async () => [], svc: async () => { throw new Error("no reminder read expected"); }, tx: async () => [] },
+    "./notification-event-producers": { produceNotificationEvent: async () => {} },
+  }) as typeof import("./manual-reminders");
+  await assert.rejects(reminders.manualRemindersEnabled(admin), forbidden, "fixture: the helper itself throws for this role");
+  let props: Record<string, unknown> | null = null;
+  const ended = { ended: true, endDate: "2026-11-30", stop: null, canStop: true, canVoid: true, counted: true };
+  const data = { month: "2026-11", tab: "all", bills: { state: "ready", rows: [{ leaseId: LEASE, status: "overdue", leaseEnd: ended }] }, reports: { state: "forbidden" } };
+  const pageModule = compile("src/components/v3/m/money/page.tsx", {
+    "../../../../server/money-page": { readMoneyPage: async () => data },
+    "../../../../server/b124-lease-end": { ...b124, leaseEndEnabledForOrg: async () => true, stopHistory: async () => ({ state: "ready", lines: [] }) },
+    "../../../../server/manual-reminders": reminders, "../../../../server/repair-rules": { isUuid: () => true },
+    "./money": { MoneyPage: (p: Record<string, unknown>) => { props = p; return null; } }, "./lease-end": { leaseEndUi: {} },
+    "../../notifications/notifications": { NotificationContextLine: () => null, NotificationStyles: () => null },
+    "../../../../lib/notification-context": { fromNotification: () => false, readNotificationContext: () => null },
+  }) as { MoneyMonthPage: (p: { session: Session; params: object }) => Promise<React.ReactElement> };
+  const manager: Session = { ...admin, role: "manager", customRole: { orgId: ORG, userId: admin.userId, sessionId: admin.sessionId, nativeRole: "manager",
+    assigned: true, keys: ["stmt.view", "leases.edit"], photos: false, audit: false } };
+  const element = await pageModule.MoneyMonthPage({ session: manager, params: { month: "2026-11" } });
+  renderToStaticMarkup(element);
+  const view = (props as unknown as { leaseEnd: { remind: boolean; canStop: boolean } } | null)?.leaseEnd;
+  assert.ok(view, "B-124 S2: the money page was rejected for a viewer without tenants.contact");
+  assert.equal(view.remind, false); assert.equal(view.canStop, true);
+});
+
+test("SQL (Codex code r1 BLOCKING 2): the ON report queries share the ON bill population; OFF keeps the base text", () => {
+  const m = money as unknown as Record<string, string>;
+  for (const key of ["B124_REPORTS_SUMMARY_SQL_FOR_TEST", "B124_REPORTS_LIST_SQL_FOR_TEST"]) {
+    assert.ok(m[key], `B-124 S2: ${key} missing (reports keep the old population while bills admit ended leases)`);
+    assert.match(m[key], /l\.status IN \('pending_signature','active','ended','terminated','cancelled'\)/);
+    assert.match(m[key], /app\.b124_lease_ended/);
+    assert.doesNotMatch(m[key], /\b(INSERT|UPDATE|DELETE)\b|\bFOR\s+(UPDATE|SHARE)\b/i);
+  }
+  for (const key of ["REPORTS_SUMMARY_SQL_FOR_TEST", "REPORTS_LIST_SQL_FOR_TEST"]) assert.doesNotMatch(m[key], /b124|'ended'/);
 });

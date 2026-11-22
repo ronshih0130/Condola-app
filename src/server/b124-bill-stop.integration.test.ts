@@ -6,7 +6,8 @@ import { buildStoredConsent } from "./consent";
 import { recordPayment } from "./domain";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { leaseDetail, rentRoll } from "./queries";
-import { moneyMonthBills, type MoneyMonthBill } from "./b3-money-month";
+import { moneyMonthBills, moneyMonthReports, type MoneyMonthBill } from "./b3-money-month";
+import { readMoneyPage } from "./money-page";
 import { calculateStatement } from "./statement-calculation";
 import { ownerUnits } from "./b092-owner-units";
 import { ownerUnit } from "./b092-owner-unit";
@@ -626,4 +627,30 @@ test("flag-OFF parity: with no stop and no ended lease, ON adds only the lease-e
   assert.deepEqual({ ...on, rows: on.rows.map(r => { const copy = { ...r }; delete copy.leaseEnd; return copy; }) }, off);
   assert.equal(on.rows.find(r => r.leaseId === f.lease)?.leaseEnd?.ended, true);
   assert.equal(on.rows.find(r => r.leaseId === g.lease)?.leaseEnd?.ended, false);
+});
+
+test("combined page (Codex code r1 BLOCKING 2): a pending report on an ended lease attaches to its lease-end bill; confirm stays", async () => {
+  const month = "2031-01";
+  const now = () => new Date("2031-01-20T04:00:00Z");
+  const f = await fixture(null, "ended"); await invoice(f, month, 5000);
+  const report = (await db.query<{ id: string }>(`INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status,source,submitted_by)
+    VALUES($1,$2,$3,'TWD',5000,'2031-01-10','bank_transfer','submitted','tenant_portal',$4) RETURNING id::text`, [ORG_ID, f.property, f.lease, f.tenant.userId])).rows[0].id;
+  const deps = (on: boolean) => ({
+    bills: (s: Session, i: Parameters<typeof moneyMonthBills>[1]) => moneyMonthBills(s, i, { v3: async () => true, leaseEnd: async () => on, now }),
+    reports: (s: Session, i: Parameters<typeof moneyMonthReports>[1]) => moneyMonthReports(s, i, { v3: async () => true, leaseEnd: async () => on, now }),
+    now,
+  });
+  const on = await readMoneyPage(admin(), { month }, deps(true));
+  assert.equal(on.reports.state, "ready", "B-124 S2: pending reports became unavailable on an ended lease (confirm controls lost)");
+  assert.equal(on.bills.state, "ready");
+  if (on.bills.state !== "ready" || on.reports.state !== "ready") return;
+  const row = on.bills.rows.find(r => r.leaseId === f.lease);
+  assert.equal(row?.status, "reported"); assert.equal(row?.leaseEnd?.ended, true);
+  assert.ok(on.reports.attached.some(r => r.id === report && r.billRows.some(b => b.leaseId === f.lease && b.month === month)),
+    "B-124 S2: the ended lease's pending report did not attach to its bill");
+  // OFF: the ended lease stays out of both lists, and its report is an ordinary 其他回報 (today's behaviour).
+  const off = await readMoneyPage(admin(), { month }, deps(false));
+  assert.equal(off.reports.state, "ready");
+  if (off.bills.state === "ready") assert.equal(off.bills.rows.find(r => r.leaseId === f.lease), undefined);
+  if (off.reports.state === "ready") assert.ok(off.reports.other.some(r => r.id === report));
 });

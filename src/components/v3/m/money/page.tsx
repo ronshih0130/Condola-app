@@ -22,7 +22,8 @@ export async function MoneyMonthPage({ session, params }: { session: Session; pa
   const on = data.bills.state === "ready" && data.bills.rows.some(row => row.leaseEnd) && await leaseEndEnabledForOrg(session.orgId);
   const log = on && typeof params.log === "string" && isUuid(params.log) ? params.log : null;
   const leaseEnd = on ? {
-    ui: leaseEndUi, canStop: canStopBills(session), canRead: canReadStops(session), remind: await manualRemindersEnabled(session),
+    // 寄提醒 is optional: a viewer without tenants.contact (or a failed lookup) simply gets no link (Codex code r1 #3).
+    ui: leaseEndUi, canStop: canStopBills(session), canRead: canReadStops(session), remind: await manualRemindersEnabled(session).catch(() => false),
     history: log ? { leaseId: log, data: await stopHistory(session, log, data.month) } : null,
   } : undefined;
   const page = <MoneyPage session={session} {...data} error={params.error} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} />;

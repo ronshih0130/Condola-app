@@ -318,6 +318,11 @@ SELECT p.id::text, p.lease_id::text AS "leaseId", p.amount_minor::text AS "amoun
  WHERE ($4::int IS NULL OR (p.group_order, p.submitted_at, p.id) > ($4::int, $5::timestamptz, $6::uuid))
  ORDER BY p.group_order, p.submitted_at, p.id LIMIT $7`;
 
+// B-124 (lease_end_invoices ON; Codex code r1 BLOCKING 2): the report attachment queries use the same population as
+// the bills, so a pending report on an ended lease attaches to its lease-end bill (no reported-without-report row).
+export const B124_REPORTS_SUMMARY_SQL_FOR_TEST = anchored(REPORTS_SUMMARY_SQL_FOR_TEST, POPULATION_SQL, B124_POPULATION_SQL);
+export const B124_REPORTS_LIST_SQL_FOR_TEST = anchored(REPORTS_LIST_SQL_FOR_TEST, POPULATION_SQL, B124_POPULATION_SQL);
+
 type Cursor = { v: 1; kind: "bills" | "reports"; org: string; month: string; status: MoneyMonthStatus | null; date: string; id: string; group?: number };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function validDate(s: string): boolean {
@@ -428,6 +433,8 @@ export async function moneyMonthReports(session: Session, input: ReportsInput, d
     const scope = { kind: "reports" as const, org: admitted.orgId, month: input.month, status: null };
     const cursor = readCursor(input.cursor, scope);
     const now = (deps.now ?? (() => new Date()))().toISOString();
+    // B-124: the same item flag as the bills, so both lists share one population (a failed lookup is OFF).
+    const leaseEnd = await (deps.leaseEnd ?? leaseEndEnabledForOrg)(admitted.orgId).catch(() => false) === true;
     return await transaction(admitted.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
       // Measured (58 invoices, authenticated, RLS): 1.9 s without, 15 ms with. Same setting as staffPaymentTurns:
@@ -438,9 +445,9 @@ export async function moneyMonthReports(session: Session, input: ReportsInput, d
           "SELECT app.has_role($1::uuid, '{admin,manager,accountant}'::org_role[]) AS ok", [admitted.orgId]);
         if (staff.rows[0]?.ok !== true) throw new FlowError("errors.forbidden");
         const params = [admitted.orgId, month, now];
-        const summary = (await client.query<ReportsSummary>(REPORTS_SUMMARY_SQL_FOR_TEST, params)).rows[0];
+        const summary = (await client.query<ReportsSummary>(leaseEnd ? B124_REPORTS_SUMMARY_SQL_FOR_TEST : REPORTS_SUMMARY_SQL_FOR_TEST, params)).rows[0];
         if (!summary || summary.invalid_currencies !== 0) throw new Error("Incomplete report summary");
-        const page = (await client.query<MoneyMonthReport>(REPORTS_LIST_SQL_FOR_TEST,
+        const page = (await client.query<MoneyMonthReport>(leaseEnd ? B124_REPORTS_LIST_SQL_FOR_TEST : REPORTS_LIST_SQL_FOR_TEST,
           [...params, cursor?.group ?? null, cursor?.date ?? null, cursor?.id ?? null, MONEY_MONTH_LIST_LIMIT + 1])).rows;
         const rows = page.slice(0, MONEY_MONTH_LIST_LIMIT), last = rows.at(-1);
         return { state: "ready" as const, month: input.month, today: summary.today, timezone: summary.timezone, yourTurn: summary.count, attachedCount: summary.attached,
