@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { TenantHandoverCopy } from "../../../i18n/lanes/brand-v3-tenant-handover";
 import { prepareTenantHandoverUploadAction, replyTenantHandoverAction, tenantHandoverIntentAction } from "../../../server/b114-tenant-handover-actions";
@@ -13,7 +13,7 @@ const newId = () => crypto.randomUUID();
 /** The real transport: the two v3 actions (brand_v3-gated) plus today's /api/handover PUT, finalize and discard. */
 export function handoverTransport(leaseId: string, phase: string, shownVersionId: string): UploadTransport {
   const base = `/api/handover/${encodeURIComponent(leaseId)}`;
-  const post = async (body: Record<string, unknown>) => (await fetch(base, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).ok;
+  const post = async (body: Record<string, unknown>, keepalive = false) => (await fetch(base, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), keepalive })).ok;
   return {
     prepare: async (intentId, meta) => {
       const result = await prepareTenantHandoverUploadAction(leaseId, phase, shownVersionId, intentId, meta);
@@ -22,7 +22,8 @@ export function handoverTransport(leaseId: string, phase: string, shownVersionId
     status: async intentId => { const r = await tenantHandoverIntentAction(leaseId, intentId); return r.ok ? { status: r.status, current: r.current } : null; },
     put: async (intentId, file) => (await fetch(`${base}?intent=${encodeURIComponent(intentId)}`, { method: "PUT", body: file, headers: { "Content-Type": file.type } })).ok,
     finalize: intentId => post({ operation: "finalize", intentId }),
-    discard: intentId => post({ operation: "discard", intentId }),
+    // keepalive: the leave-page cleanup must outlive the page (best effort).
+    discard: intentId => post({ operation: "discard", intentId }, true),
     newId,
   };
 }
@@ -36,6 +37,9 @@ export function HandoverControls({ leaseId, phase, shownVersionId, photoCount, c
   const t = useRef<UploadTransport>(transport ?? handoverTransport(leaseId, phase, shownVersionId)).current;
   const [mode, setMode] = useState<"buttons" | "disagree">("buttons");
   const [rows, setRows] = useState<Row[]>([]);
+  // The queue's source of truth (state is its render copy): every step reads the latest rows, never a stale closure.
+  const rowsRef = useRef<Row[]>([]);
+  const commit = (next: Row[]) => { rowsRef.current = next; setRows(next); };
   const [note, setNote] = useState("");
   const [noteInvalid, setNoteInvalid] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -47,53 +51,71 @@ export function HandoverControls({ leaseId, phase, shownVersionId, photoCount, c
   const picker = useRef<HTMLInputElement>(null);
   const noteRef = useRef<HTMLTextAreaElement>(null);
   const replace = useRef<string | null>(null);
+  // Rows uploaded since the last server count. After router.refresh() the new photoCount already includes them, so
+  // they are dropped then (Codex code r1 BLOCKING 1: no double count). They show in the record's photo grid instead.
   const done = rows.filter(r => r.state === "done").length;
   const atCap = capHit || photoCount + done >= 8;
+  useEffect(() => {
+    if (rowsRef.current.some(r => r.state === "done")) commit(rowsRef.current.filter(r => r.state !== "done"));
+    setCapHit(false);
+  }, [photoCount]);
+  // Leaving the page (or this version) discards this session's own unfinished intents, best effort, so they do not hold
+  // a place in the shared 8-file cap until they expire (design note "Abandoning"; Codex code r1 SHOULD 3).
+  useEffect(() => {
+    const leave = () => {
+      for (const row of rowsRef.current) if (row.item.started && row.state !== "done") void t.discard(row.item.intentId).catch(() => false);
+    };
+    window.addEventListener("pagehide", leave);
+    return () => { window.removeEventListener("pagehide", leave); leave(); };
+  }, [t]);
 
-  const update = (key: string, state: Row["state"]) => setRows(list => list.map(r => r.key === key ? { ...r, state } : r));
-  /** Runs the rows in order; stops at the first plain failure; a full cap marks the rest full without sending. */
-  async function runRows(list: Row[]): Promise<"ok" | "failed"> {
+  const update = (key: string, state: Row["state"]) => commit(rowsRef.current.map(r => r.key === key ? { ...r, state } : r));
+  /**
+   * Runs the whole queue in order, reading the latest rows each step: a retry of a failed file resumes the files after
+   * it (Codex code r1 BLOCKING 2). Stops at the first plain failure; a full cap marks the rest full without sending.
+   */
+  async function runRows(): Promise<"ok" | "failed"> {
     let capped = false;
-    for (const row of list) {
-      if (row.state === "done" || row.state === "full") continue;
-      if (capped) { update(row.key, "full"); continue; }
-      if (!acceptableFile(row.file)) { update(row.key, "failed"); return "failed"; }
-      update(row.key, "sending");
+    for (const key of rowsRef.current.map(r => r.key)) {
+      const row = rowsRef.current.find(r => r.key === key);
+      if (!row || row.state === "done" || row.state === "full") continue;
+      if (capped) { update(key, "full"); continue; }
+      if (!acceptableFile(row.file)) { update(key, "failed"); return "failed"; }
+      update(key, "sending");
       const result: UploadResult = await sendHandoverFile(row.item, row.file, t);
-      if (result === "photoLimit") { capped = true; setCapHit(true); update(row.key, "full"); continue; }
-      update(row.key, result === "done" ? "done" : "failed");
-      row.state = result === "done" ? "done" : "failed";
+      if (result === "photoLimit") { capped = true; setCapHit(true); update(key, "full"); continue; }
+      update(key, result === "done" ? "done" : "failed");
       if (result !== "done") return "failed";
     }
     return "ok";
   }
   function addFiles(files: FileList | null) {
-    if (!files?.length) return [];
+    if (!files?.length) return 0;
     const added: Row[] = [...files].map(file => ({ key: newId(), file, item: { intentId: newId(), started: false }, state: "queued" }));
     const key = replace.current; replace.current = null;
-    let next: Row[] = [];
-    setRows(list => { next = key ? [...list.filter(r => r.key !== key), ...added] : [...list, ...added]; return next; });
-    return added;
+    commit(key ? rowsRef.current.flatMap(r => r.key === key ? added : [r]) : [...rowsRef.current, ...added]);
+    return added.length;
   }
-  async function photosOnly(added: Row[]) {
-    if (busy || !added.length) return;
+  /** 補照片 outside the form: send the queue; refresh once something new is on the record. */
+  async function sendQueue() {
+    if (busy) return;
     setBusy(true);
-    try { if (await runRows(added) === "ok" && added.some(r => r.state === "done")) router.refresh(); }
+    try { await runRows(); if (rowsRef.current.some(r => r.state === "done")) router.refresh(); }
     finally { setBusy(false); }
   }
   async function retryRow(row: Row) {
     if (busy) return;
     if (!acceptableFile(row.file)) { replace.current = row.key; picker.current?.click(); return; }
+    if (mode === "buttons") { await sendQueue(); return; }
     setBusy(true);
-    try { if (await runRows([row]) === "ok" && mode === "buttons") router.refresh(); }
-    finally { setBusy(false); }
+    try { await runRows(); } finally { setBusy(false); }
   }
   async function reply(response: "confirm" | "disagree") {
     if (busy) return;
     if (response === "disagree" && !note.trim()) { setNoteInvalid(true); noteRef.current?.focus(); return; }
     setBusy(true); setFailed(false);
     try {
-      if (response === "disagree" && await runRows(rows) !== "ok") { setFailed(true); return; }
+      if (response === "disagree" && await runRows() !== "ok") { setFailed(true); return; }
       const request = response === "confirm" ? confirmRequest.current : disagreeRequest.current;
       const result = await replyTenantHandoverAction(leaseId, phase, shownVersionId, request, response, response === "disagree" ? note : "").catch(() => ({ ok: false }));
       if (!result.ok) { setFailed(true); return; }
@@ -102,7 +124,7 @@ export function HandoverControls({ leaseId, phase, shownVersionId, photoCount, c
   }
 
   const fileInput = <input ref={picker} type="file" hidden multiple accept="image/jpeg,image/png,image/webp,application/pdf" data-testid="tenant-handover-picker"
-    onChange={event => { const added = addFiles(event.currentTarget.files); event.currentTarget.value = ""; if (mode === "buttons") void photosOnly(added); }} />;
+    onChange={event => { const added = addFiles(event.currentTarget.files); event.currentTarget.value = ""; if (added && mode === "buttons") void sendQueue(); }} />;
   const fullLine = <p className="t-ho-alert" role="alert" data-testid="tenant-handover-full">{copy.photoFull}</p>;
   const rowList = rows.length > 0 ? <ul className="t-ho-files" data-testid="tenant-handover-uploads">{rows.map(row => <li key={row.key} data-state={row.state}>
     <span>{row.file.name}</span>
@@ -122,8 +144,8 @@ export function HandoverControls({ leaseId, phase, shownVersionId, photoCount, c
     {fileInput}{rowList}
     <button type="submit" className="t-ho-solid" disabled={busy} aria-busy={busy || undefined} data-testid="tenant-handover-send">{failed ? copy.retry : copy.send}</button>
     <button type="button" className="t-ho-text" disabled={busy} onClick={() => {
-      for (const row of rows) if (row.item.started && row.state !== "done") void t.discard(row.item.intentId).catch(() => false);
-      setRows([]); setMode("buttons"); setFailed(false); setNoteInvalid(false);
+      for (const row of rowsRef.current) if (row.item.started && row.state !== "done") void t.discard(row.item.intentId).catch(() => false);
+      commit([]); setMode("buttons"); setFailed(false); setNoteInvalid(false);
     }}>{copy.cancel}</button>
   </form>;
 

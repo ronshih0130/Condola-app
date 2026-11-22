@@ -358,3 +358,112 @@ test("HandoverControls mounted: required 說明, 2000 limit, failed sends keep t
   assert.equal(await page.textContent('[data-testid="tenant-handover-full"]'), "這次點交的照片已經滿 8 張，不能再加。要補充請用文字說明。");
   assert.equal(await page.$('[data-testid="tenant-handover-uploads"] button'), null, "no 「重新上傳」 at the cap");
 });
+
+// Codex code r1: BLOCKING 1 (no double count after refresh), BLOCKING 2 (a retry resumes the rest of the batch),
+// SHOULD 3 (leaving discards this session's unfinished intents). Same local headless browser harness as above; one
+// test per finding so each is red on 4f87655f on its own.
+type W = { refreshed: number; calls: string[]; putFailures: number; render: (n: number) => void; unmount: () => void };
+async function codeR1Harness() {
+  const { build } = await import("esbuild");
+  const { chromium } = await import("@playwright/test");
+  const { existsSync } = await import("node:fs");
+  const system = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+  const executablePath = existsSync(chromium.executablePath()) ? undefined : existsSync(system) ? system : null;
+  if (executablePath === null) return null;
+  const bundle = await build({
+    stdin: { contents: `
+      import React from "react";
+      import { createRoot } from "react-dom/client";
+      import { HandoverControls } from "./src/components/v3/tenant/handover-client";
+      import { brandV3TenantHandoverCopy } from "./src/i18n/lanes/brand-v3-tenant-handover";
+      window.refreshed = 0; window.calls = []; window.putFailures = 0;
+      const names = new Map(), attached = new Set(), prepared = new Set();
+      const fake = {
+        prepare: async (id, meta) => { names.set(id, meta.fileName); prepared.add(id); window.calls.push("prepare:" + meta.fileName); return { ok: true }; },
+        status: async id => { window.calls.push("status:" + names.get(id)); return attached.has(id) ? { status: "attached", current: true } : prepared.has(id) ? { status: "pending", current: true } : { status: "none", current: false }; },
+        put: async id => { window.calls.push("put:" + names.get(id)); if (window.putFailures > 0) { window.putFailures--; return false; } return true; },
+        finalize: async id => { window.calls.push("finalize:" + names.get(id)); attached.add(id); return true; },
+        discard: async id => { window.calls.push("discard:" + names.get(id)); return true; },
+        newId: () => "id-" + Math.random(),
+      };
+      let root;
+      window.render = photoCount => { root = root || createRoot(document.getElementById("root"));
+        root.render(<HandoverControls leaseId="L" phase="move_in" shownVersionId="V" photoCount={photoCount} copy={brandV3TenantHandoverCopy("zh-TW")} transport={fake} />); };
+      window.unmount = () => root.unmount();
+    `, resolveDir: process.cwd(), loader: "tsx" },
+    bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' },
+    plugins: [{ name: "stubs", setup(b) {
+      b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "next-navigation", namespace: "stub" }));
+      b.onResolve({ filter: /b114-tenant-handover-actions$/ }, () => ({ path: "actions", namespace: "stub" }));
+      b.onLoad({ filter: /^next-navigation$/, namespace: "stub" }, () => ({ contents: "export const useRouter = () => ({ refresh: () => { window.refreshed++; } });", loader: "js" }));
+      b.onLoad({ filter: /^actions$/, namespace: "stub" }, () => ({ contents: "export const replyTenantHandoverAction = async () => ({ ok: true }); export const prepareTenantHandoverUploadAction = async () => ({ ok: false }); export const tenantHandoverIntentAction = async () => ({ ok: false });", loader: "js" }));
+    } }],
+  });
+  const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
+  const open = async (photoCount: number) => {
+    const page = await browser.newPage();
+    await page.route("**/*", route => route.request().url() === "http://127.0.0.1/" ? route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }) : route.abort());
+    await page.goto("http://127.0.0.1/");
+    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    await page.evaluate(n => (window as unknown as W).render(n), photoCount);
+    return page;
+  };
+  const jpeg = (name: string) => ({ name, mimeType: "image/jpeg", buffer: Buffer.from([0xff, 0xd8, 0xff, 1]) });
+  const states = (page: import("@playwright/test").Page) => page.$$eval('[data-testid="tenant-handover-uploads"] li', lis => lis.map(li => li.getAttribute("data-state")));
+  const calls = (page: import("@playwright/test").Page) => page.evaluate(() => [...(window as unknown as W).calls]);
+  return { browser, open, jpeg, states, calls };
+
+}
+async function withHarness(t: { skip: (m: string) => void; after: (f: () => Promise<void>) => void }) {
+  const h = await codeR1Harness();
+  if (!h) { t.skip("No local Chromium or Chrome for the mounted controls test"); return null; }
+  t.after(() => h.browser.close());
+  return h;
+}
+test("HandoverControls mounted (code r1 BLOCKING 1): a refreshed photo count is not double-counted", { timeout: 120000 }, async t => {
+  const h = await withHarness(t); if (!h) return; const { open, jpeg, calls } = h;
+  // BLOCKING 1: 6 photos, upload one, refresh → the server says 7. 補照片 must still open the picker (no false full line).
+  const page = await open(6);
+  await page.setInputFiles('[data-testid="tenant-handover-picker"]', jpeg("seventh.jpg"));
+  await page.waitForFunction(() => (window as unknown as W).refreshed === 1);
+  await page.evaluate(() => (window as unknown as W).render(7));
+  await page.waitForFunction(() => !document.querySelector('[data-testid="tenant-handover-uploads"]'), undefined, { timeout: 5000 });
+  const chooser = page.waitForEvent("filechooser", { timeout: 5000 });
+  await page.click('[data-testid="tenant-handover-add"]');
+  await (await chooser).setFiles(jpeg("eighth.jpg"));
+  assert.equal(await page.$('[data-testid="tenant-handover-full"]'), null, "7 photos: no full line, the picker opened");
+  await page.waitForFunction(() => (window as unknown as W).refreshed === 2);
+  await page.evaluate(() => (window as unknown as W).render(8));
+  await page.click('[data-testid="tenant-handover-add"]');
+  assert.equal(await page.textContent('[data-testid="tenant-handover-full"]'), "這次點交的照片已經滿 8 張，不能再加。要補充請用文字說明。");
+  assert.deepEqual((await calls(page)).filter(c => c.startsWith("prepare")), ["prepare:seventh.jpg", "prepare:eighth.jpg"], "exactly two uploads, nothing at 8");
+
+});
+test("HandoverControls mounted (code r1 BLOCKING 2): 重新上傳 on a failed file resumes the rest of the batch", { timeout: 120000 }, async t => {
+  const h = await withHarness(t); if (!h) return; const { open, jpeg, states, calls } = h;
+  // BLOCKING 2: a, b, c selected; a's PUT fails; 重新上傳 on a recovers it AND sends b and c.
+  const page = await open(0);
+  await page.evaluate(() => { (window as unknown as W).putFailures = 1; });
+  await page.setInputFiles('[data-testid="tenant-handover-picker"]', [jpeg("a.jpg"), jpeg("b.jpg"), jpeg("c.jpg")]);
+  await page.waitForFunction(() => document.querySelector('[data-testid="tenant-handover-uploads"] li[data-state="failed"]'));
+  assert.deepEqual(await states(page), ["failed", "queued", "queued"]);
+  assert.equal((await page.$$('[data-testid="tenant-handover-uploads"] button')).length, 1, "only the failed file has 「重新上傳」");
+  await page.click('[data-testid="tenant-handover-uploads"] button');
+  await page.waitForFunction(() => (window as unknown as W).refreshed === 1);
+  assert.deepEqual(await states(page), ["done", "done", "done"]);
+  assert.deepEqual(await calls(page), ["prepare:a.jpg", "put:a.jpg", "status:a.jpg", "finalize:a.jpg", "prepare:b.jpg", "put:b.jpg", "finalize:b.jpg", "prepare:c.jpg", "put:c.jpg", "finalize:c.jpg"]);
+
+});
+test("HandoverControls mounted (code r1 SHOULD 3): leaving the page discards this session's unfinished intents", { timeout: 120000 }, async t => {
+  const h = await withHarness(t); if (!h) return; const { open, jpeg, calls } = h;
+  // SHOULD 3: leaving the page (pagehide) and unmounting discard this session's unfinished intents, never finished ones.
+  const page = await open(0);
+  await page.evaluate(() => { (window as unknown as W).putFailures = 1; });
+  await page.setInputFiles('[data-testid="tenant-handover-picker"]', [jpeg("left.jpg"), jpeg("never.jpg")]);
+  await page.waitForFunction(() => document.querySelector('[data-testid="tenant-handover-uploads"] li[data-state="failed"]'));
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")));
+  assert.deepEqual((await calls(page)).filter(c => c.startsWith("discard")), ["discard:left.jpg"], "only the started, unfinished intent; the queued file never had one");
+  await page.evaluate(() => (window as unknown as W).unmount());
+  assert.deepEqual((await calls(page)).filter(c => c.startsWith("discard")), ["discard:left.jpg", "discard:left.jpg"]);
+  assert.match(source("src/components/v3/tenant/handover-client.tsx"), /discard: intentId => post\(\{ operation: "discard", intentId \}, true\)/, "the real discard uses keepalive");
+});
