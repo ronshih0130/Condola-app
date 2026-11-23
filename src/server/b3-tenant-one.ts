@@ -12,7 +12,8 @@ import type { Session } from "./types";
 
 export type TenantOneLease = { id: string; place: string; status: string; endDate: string | null };
 export type TenantOneReady = {
-  state: "ready"; id: string; name: string; lineLinked: boolean;
+  /** S0a / R12-ACC-TENANTS: absent for a native accountant (lineVisible false); admin and manager unchanged. */
+  state: "ready"; id: string; name: string; lineLinked?: boolean; lineVisible?: false;
   canViewContact: boolean; mobileRequired: boolean;
   phone?: string | null; email?: string | null;
   // OQ-066 fallback, not per-number verification or provenance facts.
@@ -27,8 +28,8 @@ type Deps = { v3?: (orgId: string) => Promise<boolean>; transaction?: typeof tx 
 export const TENANT_ONE_CONTACT_SQL = `SELECT c.id::text,c.display_name AS name,
  CASE WHEN $3::boolean THEN nullif(btrim(c.phone_e164),'') END AS phone,
  CASE WHEN $3::boolean THEN c.email::text END AS email,
- EXISTS (SELECT 1 FROM line_account_links lk WHERE lk.org_id=$1 AND lk.contact_id=c.id
-   AND lk.status='linked') AS "lineLinked"
+ CASE WHEN app.has_role($1::uuid,'{accountant}'::org_role[]) THEN NULL ELSE EXISTS (SELECT 1 FROM line_account_links lk WHERE lk.org_id=$1 AND lk.contact_id=c.id
+   AND lk.status='linked') END AS "lineLinked"
  FROM contacts c WHERE c.org_id=$1 AND c.id=$2::uuid AND c.is_tenant AND c.archived_at IS NULL`;
 
 // Match the existing detail's primary parties, adding co-tenants only when
@@ -65,11 +66,13 @@ export async function brandTenantOne(session: Session, id: string, deps: Deps = 
         const leases = (await client.query<TenantOneLease>(TENANT_ONE_LEASES_SQL,[admitted.orgId,id,context.directory])).rows
           .map(({id,place,status,endDate}) => ({id,place,status,endDate}));
         const { name,lineLinked } = contact;
+        // S0a / R12-ACC-TENANTS: a native accountant never receives the LINE status.
+        const line = context.role === "accountant" ? { lineVisible:false as const } : { lineLinked: lineLinked === true };
         // Do not return private fields at all to accountant or contact-denied custom roles.
         // No verified-at/source/change-request schema or MGT-76 action exists here.
         // B-015 immediate contact editing is not a substitute for an OTP change.
         const phoneHistory = canViewContact && context.directory === true && ["admin","manager"].includes(context.role);
-        return { state:"ready" as const,id,name,lineLinked,canViewContact,mobileRequired,leases,
+        return { state:"ready" as const,id,name,...line,canViewContact,mobileRequired,leases,
           ...(phoneHistory ? { phoneHistory:true as const } : {}),
           ...(canViewContact ? { phone:contact.phone,email:contact.email,
             ...(mobileRequired && contact.phone ? { legacyPhoneNotice:true as const } : {}) } : {}) };
