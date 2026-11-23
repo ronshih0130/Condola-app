@@ -1,0 +1,64 @@
+"use client";
+
+import React, { useEffect, useRef, useState } from "react";
+
+// B-057 shared drawer shell (MGT-112-AC4, MGT-113-AC6/AC7): a right-hand panel (~400px) at 1280 and a bottom sheet at
+// 390 (CSS only, ops-drawer.css). The drawer is URL state rendered by the server; this shell only moves focus in,
+// keeps Tab inside, and closes with Escape by following the drawer's own 「關閉」 link (marked data-ops-close; a
+// Next Link with scroll={false}), so the list position, search and filter stay. Closing never writes anything.
+
+export function OpsDrawer({ titleId, children, testId }: {
+  titleId: string; closeHref?: string; children: React.ReactNode; testId?: string;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const root = ref.current;
+    const before = root?.ownerDocument.activeElement as HTMLElement | null;
+    root?.querySelector<HTMLElement>("input, select, textarea, button, [href]")?.focus();
+    return () => { before?.focus?.(); };
+  }, []);
+  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") { event.preventDefault(); ref.current?.querySelector<HTMLElement>("[data-ops-close]")?.click(); return; }
+    if (event.key !== "Tab" || !ref.current) return;
+    const items = [...ref.current.querySelectorAll<HTMLElement>("button, input, select, textarea, [href]")].filter(el => !el.hasAttribute("disabled"));
+    if (!items.length) return;
+    const first = items[0], last = items[items.length - 1], active = ref.current.ownerDocument.activeElement;
+    if (event.shiftKey && active === first) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && active === last) { event.preventDefault(); first.focus(); }
+  };
+  return <div className="v3-ops-layer">
+    <div className="v3-ops-scrim" aria-hidden="true" />
+    <div ref={ref} className="v3-ops-drawer" role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={onKeyDown} data-testid={testId}>
+      <span className="v3-ops-grab" aria-hidden="true" />
+      {children}
+    </div>
+  </div>;
+}
+
+/** R10-DISPATCH-LINK: copy the one-time link to the clipboard; toast 「已複製連結」. Nothing is sent. */
+export function CopyLinkButton({ link, label, copied }: { link: string; label: string; copied: string }) {
+  const [done, setDone] = useState(false);
+  return <>
+    <button type="button" className="btn pri" data-testid="ops-copy-link"
+      onClick={() => { void navigator.clipboard?.writeText(link).then(() => setDone(true), () => setDone(false)); }}>{label}</button>
+    <p className="v3-ops-toast" role="status">{done ? copied : null}</p>
+  </>;
+}
+
+/** R10-DISPATCH-VEN: the 內部維修／廠商 switch shows one group; the hidden group's fields are disabled (not sent). */
+export function DispatchHandlerSwitch({ internalLabel, vendorLabel, internal, vendor, initial = "internal", vendorAvailable }: {
+  internalLabel: string; vendorLabel: string; internal: React.ReactNode; vendor: React.ReactNode;
+  initial?: "internal" | "vendor"; vendorAvailable: boolean;
+}) {
+  const [kind, setKind] = useState<"internal" | "vendor">(vendorAvailable ? initial : "internal");
+  return <>
+    {vendorAvailable && <fieldset className="v3-ops-switch"><legend className="sr-only">{internalLabel}／{vendorLabel}</legend>
+      {(["internal", "vendor"] as const).map(value => <label key={value} className={kind === value ? "on" : undefined}>
+        <input type="radio" name="handler" value={value} checked={kind === value} onChange={() => setKind(value)} />
+        {value === "internal" ? internalLabel : vendorLabel}</label>)}
+    </fieldset>}
+    {!vendorAvailable && <input type="hidden" name="handler" value="internal" />}
+    <fieldset className="v3-ops-group" disabled={kind !== "internal"} hidden={kind !== "internal"}>{internal}</fieldset>
+    {vendorAvailable && <fieldset className="v3-ops-group" disabled={kind !== "vendor"} hidden={kind !== "vendor"}>{vendor}</fieldset>}
+  </>;
+}
