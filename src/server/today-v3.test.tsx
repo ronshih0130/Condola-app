@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { withB078QueriesEdits } from "./b078-cash-candidates";
+import { withB124QueriesEdits } from "./b124-reviewed-edits";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -314,7 +315,8 @@ test("Today CSS is wholly v3-scoped and reuses tokens; original readers stay byt
   // month readers, phase 3 PR 1); its own tests cover it. The other readers retain explicit byte pins.
   // PR #166 (13bdd63) reviewed owner-statement rent-source reconciliation; pin queries to its latest reviewed edit.
   // B-078 CEO ruling (a): plus exactly the two cash exclusions in the legacy /m/bank readers (withB078QueriesEdits).
-  assert.equal(source("src/server/queries.ts"), withB078QueriesEdits(execFileSync("git", ["show", "13bdd63b18a7cf52be4091f268c54f8611f647a5:src/server/queries.ts"], { encoding: "utf8" })));
+  // B-124 S2a (MGT-157-AC1): plus exactly the two written_off exclusions in leaseDetail and rentRoll (withB124QueriesEdits).
+  assert.equal(source("src/server/queries.ts"), withB124QueriesEdits(withB078QueriesEdits(execFileSync("git", ["show", "13bdd63b18a7cf52be4091f268c54f8611f647a5:src/server/queries.ts"], { encoding: "utf8" }))));
   assert.equal(source("src/server/onboarding-progress.ts"), baseline("src/server/onboarding-progress.ts"));
 });
 
