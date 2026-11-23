@@ -4,6 +4,7 @@ import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { TenantsView, TenantsLoading, tenantsHref } from "./tenants";
 import type { TenantsResult } from "../../../../server/b3-tenants";
+import { tenantsCopy } from "../../../../i18n/lanes/brand-v3-tenants";
 const data:Extract<TenantsResult,{state:"ready"}>={state:"ready",q:"",filter:"all",canViewPhone:true,mobileRequired:true,total:73,missing:4,filteredCount:73,nextCursor:null,
   rows:[{id:"test-id",name:"Synthetic",place:"Unit",phone:"+19995550123",verified:false,staffUpdated:true,lineLinked:true}]};
 const render=(d:Parameters<typeof TenantsView>[0]["data"], params={})=>renderToStaticMarkup(<TenantsView data={d} locale="zh-TW" params={params} canInvite />);
@@ -47,4 +48,18 @@ test("same-number hint renders exact AC3 copy on each row and never for accounta
   const html=render({...data,rows});
   assert.ok(html.includes("和 Blair 的號碼相同"));assert.ok(html.includes("和 Alex 的號碼相同"));
   assert.ok(!render({...data,rows,canViewPhone:false}).includes("的號碼相同"));
+});
+
+// S0a / R12-ACC-TENANTS (Design Session round 12, hub 3ee27b8): P-ACC only.
+test("S0a list: the accountant view has no messaging-status column or cell and reads 「搜尋物件、單位」; admin/manager unchanged",()=>{
+  const { lineLinked: _line, ...noLine } = data.rows[0];
+  const acc=render({...data,canViewPhone:false,missing:null,accountantView:true,rows:[{id:noLine.id,name:noLine.name,place:noLine.place}]});
+  const chat=tenantsCopy("zh-TW").line;
+  for(const text of ["已加入","未加入",chat])assert.ok(!acc.includes(text),`B079-S0A-RED-RENDER-CHAT accountant list shows no ${text}`);
+  assert.ok(acc.includes('placeholder="搜尋物件、單位"'),"B079-S0A-RED-RENDER-SEARCH accountant placeholder");
+  assert.ok(!acc.includes("搜尋姓名、單位"),"B079-S0A-RED-RENDER-SEARCH no name/unit placeholder for the accountant");
+  // Admin and manager (and other non-phone viewers) render exactly as before.
+  const staff=render(data);assert.ok(staff.includes(chat));assert.ok(staff.includes("已加入"));assert.ok(staff.includes("搜尋姓名、單位、電話"));
+  const other=render({...data,canViewPhone:false,missing:null});assert.ok(other.includes("已加入"));assert.ok(other.includes('placeholder="搜尋姓名、單位"'));
+  void _line;
 });

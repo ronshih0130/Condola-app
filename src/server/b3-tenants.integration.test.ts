@@ -120,10 +120,13 @@ test("LINE uses current org-scoped linked records, never legacy ids or pending/u
   await db.query(`INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,line_user_id,linked_at)
     VALUES($1,$2,$3,'linked',$4,now()),($1,$5,$3,'pending',NULL,NULL),($1,$6,$3,'unlinked',NULL,NULL)`,
     [f.org,a,channel,'U'+'1'.repeat(32),b,c]);
-  for(const role of ["manager","accountant"] as const){
+  // Spec-Change R12-ACC-TENANTS (hub 3ee27b8): the accountant no longer receives the LINE status (asserted below).
+  for(const role of ["manager"] as const){
     const result=await read(f.staff[role]);assert.deepEqual(result.rows.map(r=>r.lineLinked),[true,false,false]);
     for(const row of result.rows)assert.equal("line_user_id" in row,false);
   }
+  const acc=await read(f.staff.accountant);assert.equal(acc.rows.length,3);
+  for(const row of acc.rows){assert.equal("lineLinked" in row,false,"B079-S0A-RED-LINE accountant list row has no LINE status");assert.equal("line_user_id" in row,false);}
 });
 
 test("B-017 props.view without tenants.contact masks before search/counts; revoked entry denied in snapshot",async()=>{
@@ -232,3 +235,55 @@ test("MGT-75-AC3 with the directory gate OFF: a listed tenant still sees a same-
   const off=await fixture(false,false);await contact(off,0,phone,"primary");await contact(off,1,phone,"co_tenant");
   for(const row of (await read(off.staff.manager)).rows)assert.equal("duplicateName" in row,false,"no hint while the mobile item is OFF");
 });
+
+// S0a / R12-ACC-TENANTS (Design Session round 12, hub 3ee27b8; Ron 2026-11-22 decision 2 and the round 12 Q5 answer):
+// for P-ACC only, the tenant list has no LINE status and no legal-name search; admin and manager are unchanged.
+async function legal(f:Fixture,n:number,legalName:string){
+  const id=await contact(f,n);await db.query("UPDATE contacts SET legal_name=$2 WHERE id=$1",[id,legalName]);return id;
+}
+test("S0a list: an accountant gets no LINE status and no legal-name match; admin and manager unchanged",async()=>{
+  const f=await fixture();await legal(f,0,"Synthetic Legal Holder");
+  for(const role of ["admin","manager"] as const){
+    const r=await read(f.staff[role]);assert.equal("accountantView" in r,false);assert.equal(r.rows[0].lineLinked,false,role);
+    assert.equal((await read(f.staff[role],{q:"Legal Holder"})).filteredCount,1,`${role} still matches a legal name`);
+  }
+  for(const s of [f.staff.accountant,{...f.staff.accountant,role:"admin" as const}]){
+    const r=await read(s);
+    assert.equal(r.accountantView,true,"B079-S0A-RED-LINE accountant view flagged");
+    assert.equal("lineLinked" in r.rows[0],false,"B079-S0A-RED-LINE accountant row has no LINE status");
+    const q=await read(s,{q:"Legal Holder"});
+    assert.equal(q.filteredCount,0,"B079-S0A-RED-LEGALNAME accountant never matches a legal name");assert.deepEqual(q.rows,[]);
+    assert.equal((await read(s,{q:"Person 000"})).filteredCount,1,"display name still matches");
+    assert.equal((await read(s,{q:"Searchable unit"})).filteredCount,1,"unit still matches");
+  }
+});
+test("S0a list: an accountant-based custom role gets the accountant view; a manager-based custom role does not",async()=>{
+  const f=await fixture();await legal(f,0,"Synthetic Legal Holder");
+  await db.query("UPDATE org_members SET is_billing_owner=true WHERE org_id=$1 AND user_id=$2",[f.org,f.staff.admin.userId]);
+  const previous=process.env.CUSTOM_ROLES_ORG_ALLOWLIST;
+  try{
+    process.env.CUSTOM_ROLES_ORG_ALLOWLIST=JSON.stringify([f.org]);
+    await db.query(`INSERT INTO platform_settings(key,value) VALUES('custom_roles',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value`,[f.org]);
+    await db.query(`UPDATE organizations SET feature_flags=feature_flags || '{"custom_roles":true}'::jsonb WHERE id=$1`,[f.org]);
+    const as=async(who:"accountant"|"manager",grants:string[])=>{
+      const memberId=(await db.query("SELECT id::text FROM org_members WHERE org_id=$1 AND user_id=$2",[f.org,f.staff[who].userId])).rows[0].id;
+      const roleId=(await governCustomRole(f.staff.admin,{operation:"create",grants,requestId:randomUUID()})).roleId!;
+      await governCustomRole(f.staff.admin,{operation:"assign",roleId,memberId,requestId:randomUUID()});
+      const sessionId=randomUUID();await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 hour')",[sessionId,f.staff[who].userId,randomUUID()]);
+      return {...f.staff[who],sessionId};
+    };
+    const acc=await as("accountant",["props.view","stmt.view"]);
+    const a=await read(acc);assert.equal(a.accountantView,true,"B079-S0A-RED-LINE custom accountant view");assert.equal("lineLinked" in a.rows[0],false,"B079-S0A-RED-LINE custom accountant row");
+    assert.equal((await read(acc,{q:"Legal Holder"})).filteredCount,0,"B079-S0A-RED-LEGALNAME custom accountant");
+    const mgr=await as("manager",["props.view"]);
+    const m=await read(mgr);assert.equal("accountantView" in m,false);assert.equal(m.rows[0].lineLinked,false,"manager-based custom role unchanged");
+  }finally{if(previous===undefined)delete process.env.CUSTOM_ROLES_ORG_ALLOWLIST;else process.env.CUSTOM_ROLES_ORG_ALLOWLIST=previous;}
+});
+test("S0a legacy directory: an accountant never matches a legal name; admin still does",async()=>{
+  const f=await fixture(true);await legal(f,0,"Synthetic Legal Holder");
+  const admin=await tenantDirectory(f.staff.admin,{q:"Legal Holder"});assert.equal(admin.state,"enabled");if(admin.state!=="enabled")assert.fail();assert.equal(admin.total,1);
+  const acc=await tenantDirectory(f.staff.accountant,{q:"Legal Holder"});assert.equal(acc.state,"enabled");if(acc.state!=="enabled")assert.fail();
+  assert.equal(acc.total,0,"B079-S0A-RED-LEGALNAME legacy directory accountant");
+});
+
