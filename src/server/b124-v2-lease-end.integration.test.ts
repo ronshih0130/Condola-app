@@ -195,3 +195,34 @@ test("B-124 V7: the manual reminder path is unchanged for a moved-out lease that
     assert.ok(id, "manager can still remind by hand");
   } finally { await c.end(); }
 });
+
+test("MGT-157-AC6 / CAP-M-09: after a lease ends, automatic reminders stop, a manager can still send a manual reminder, and the unpaid invoice stays payable and is never auto-voided", async () => {
+  const d = await orgToday(), at = await localInstant(d);
+  await setDue(addDays(d, -1));
+  await setMovedOut(addDays(d, -1));
+  // (1) Automatic reminders stop after the lease ends.
+  assert.equal(await schedule(at), null, "MGT-157-AC6 (1): automatic reminder still scheduled after move-out");
+  // (3) The unpaid invoice stays payable and is never auto-voided.
+  const bill = (await db.query<{ status: string; void_reason: string | null; voided_at: string | null; balance: string }>(
+    `SELECT status::text, void_reason, voided_at::text, balance_minor::text AS balance FROM invoices WHERE id=$1`, [fx.invoice])).rows[0];
+  assert.ok(["open", "partially_paid"].includes(bill.status), `MGT-157-AC6 (3): invoice status ${bill.status} is not payable`);
+  assert.equal(bill.void_reason, null, "MGT-157-AC6 (3): invoice was auto-voided (void_reason)");
+  assert.equal(bill.voided_at, null, "MGT-157-AC6 (3): invoice was auto-voided (voided_at)");
+  assert.ok(Number(bill.balance) > 0, "MGT-157-AC6 (3): invoice has no remaining balance");
+  // A later ordinary status write (the fd83ea8a payment path) still lands.
+  await db.query(`UPDATE invoices SET paid_minor = GREATEST(paid_minor, 1), status = CASE WHEN paid_minor + 1 >= total_minor THEN 'paid'::invoice_status ELSE 'partially_paid'::invoice_status END WHERE id=$1 AND status IN ('open','partially_paid')`, [fx.invoice]);
+  const afterPay = (await db.query<{ status: string }>(`SELECT status::text FROM invoices WHERE id=$1`, [fx.invoice])).rows[0];
+  assert.ok(["partially_paid", "paid"].includes(afterPay.status), `MGT-157-AC6 (3): payment write rejected (${afterPay.status})`);
+  // Restore collectible so the manual path still has an unpaid bill to remind about.
+  await db.query(`UPDATE invoices SET paid_minor=0, status='open' WHERE id=$1`, [fx.invoice]);
+  // (2) A manager can still send a manual reminder for the unpaid invoice.
+  const sid = randomUUID();
+  await db.query(`INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES ($1,$2,$3,clock_timestamp()+interval '1 hour')`, [sid, USERS.manager, randomUUID()]);
+  const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect();
+  try {
+    await c.query(`SELECT set_config('request.jwt.claim.sub',$1,false)`, [USERS.manager]);
+    const id = (await c.query<{ id: string }>(`SELECT app.b010_manual_reminder($1,$1,'live',$2,$3,$4,$5)::text AS id`, [ORG_ID, sid, fx.lease, fx.invoice, randomUUID()])).rows[0].id;
+    assert.ok(id, "MGT-157-AC6 (2): manager manual reminder was refused");
+  } finally { await c.end(); }
+});
+
