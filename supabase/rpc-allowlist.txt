@@ -153,3 +153,15 @@ public.resolve_deposit_rule(p_org uuid, p_property uuid, p_on date)
 # service-only: app.b065_save_stamp_by_grant(text,uuid,uuid,uuid,text,text,text,text,integer[])
 # service-only: app.b065_consent_stamp(text,uuid,boolean,uuid,text,text,text,text,text,integer[])
 # service-only: app.b065_consent_stamp_by_grant(text,uuid,uuid,uuid,text,text,text,text,text,integer[])
+# B-088 TEN-VISIT service-only inventory (NOT authenticated RPC allowlist entries).
+# ACL/config asserted by the B-088 probe in scripts/check-function-privileges.sh.
+# service-only: app.b088_record_visit(uuid,uuid,text,uuid,boolean,uuid,uuid,text,text,text[])
+# service-only: app.b088_respond_time(uuid,uuid,text,uuid,boolean,uuid,uuid,uuid,text,text[])
+# service-only: app.b088_tenant_visits(uuid,uuid,text,uuid,boolean,uuid,uuid[])
+
+# B-077 今天「稍後再說」 service-only inventory (NOT authenticated RPC allowlist entries).
+# ACL/config asserted by the B-077 probe in scripts/check-function-privileges.sh. app.b077_actor,
+# app.b077_source_token and the trigger function app.b077_owner_link_event() are granted to no one.
+# service-only: app.b077_snooze_list(uuid,uuid,text,uuid,jsonb)
+# service-only: app.b077_snooze_save(uuid,uuid,text,uuid,text,uuid,text,integer,text,date)
+# service-only: app.b077_snooze_clear(uuid,uuid,text,uuid,text)

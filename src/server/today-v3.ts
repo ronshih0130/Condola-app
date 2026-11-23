@@ -3,6 +3,7 @@ import { todayBankTurn, todayMonthCloseTurn, todayReplyTurn } from "./b3-today-k
 import { staffPaymentTurns } from "./b3-payment-turns";
 import { staffRentalTurns, type StaffRentalTurns } from "./b3-rental-turns";
 import { staffOverdueTurns } from "./b3-overdue-turns";
+import { readTodaySnoozes, snoozeCandidates } from "./b077-today-snooze";
 import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { query, tx } from "./db";
 import { FlowError, logServerError } from "./errors";
@@ -75,11 +76,13 @@ type TodayReadDeps = {
   enabled: typeof todayOperationsEnabled; payments: typeof staffPaymentTurns; rentals: typeof staffRentalTurns;
   overdue: typeof staffOverdueTurns; roomUnits: typeof roomUnitsFor; repairs?: typeof todayRepairRows;
   bank?: typeof todayBankTurn; monthClose?: typeof todayMonthCloseTurn; reply?: typeof todayReplyTurn;
+  /** B-077: only the default deps read snoozes, so callers passing their own deps get exactly today's result. */
+  snoozes?: typeof readTodaySnoozes;
 };
 export async function readTodayTurns(session: Session, deps: TodayReadDeps = {
   enabled: todayOperationsEnabled, payments: staffPaymentTurns, rentals: staffRentalTurns,
   overdue: staffOverdueTurns, roomUnits: roomUnitsFor, repairs: todayRepairRows,
-  bank: todayBankTurn, monthClose: todayMonthCloseTurn, reply: todayReplyTurn,
+  bank: todayBankTurn, monthClose: todayMonthCloseTurn, reply: todayReplyTurn, snoozes: readTodaySnoozes,
 }): Promise<TodayTurns> {
   const staffLead = session.role === "admin" || session.role === "manager";
   const paymentAllowed = can(session, "pay.record");
@@ -115,5 +118,10 @@ export async function readTodayTurns(session: Session, deps: TodayReadDeps = {
     if (result.state === "ready") roomUnits = result.units;
     else rentals = result;
   }
-  return { payments, rentals, overdue, repairs, bank, monthClose, reply, roomUnits };
+  const turns: TodayTurns = { payments, rentals, overdue, repairs, bank, monthClose, reply, roomUnits };
+  // B-077 / MGT-142-AC7: after the readers, one list call for the viewer's current candidates; a failure fails open.
+  const readSnoozes = deps.snoozes;
+  if (!readSnoozes) return turns;
+  const candidates = snoozeCandidates(turns).map(x => x.candidate);
+  return { ...turns, snoozes: await readTodayTurn(() => readSnoozes(session, candidates)) };
 }

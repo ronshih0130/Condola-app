@@ -12,6 +12,7 @@ import {
   overdueTenantMail,
   spaceLabel,
 } from "./mail-copy";
+import { localReminderDate, reminderClock, type ReminderClock } from "./reminder-foundation";
 
 export const LEASE_THRESHOLDS = [60, 30, 7] as const;
 export const OVERDUE_ADMIN_THRESHOLDS = [1, 7] as const;
@@ -173,12 +174,36 @@ export type OverdueReminderInput = {
   /** The invoice's lease. Only an active, not-terminated lease gets overdue mail (QA B010 L3). */
   leaseStatus: string;
   leaseTerminatedOn?: string | null;
+  /** B-124 MGT-157-AC6 (Ron 2026-11-22 Q4): reminded through the move-out day, stopped from the day after. */
+  leaseMovedOutOn?: string | null;
+  /** The organization's IANA time zone, for the planner's own fresh date. */
+  orgTimeZone?: string | null;
   /** Today in the organization's own time zone (QA B010 L3); `today` is only a fallback. */
   orgToday?: string | null;
 };
 
-export function planOverdueReminders(row: OverdueReminderInput, today: string): ReminderPlan[] {
+/**
+ * B-124: the org-local date the overdue planner decides with. The later of the loader's date and
+ * a fresh reading at `at` in the organization's time zone (a later date can only stop more).
+ * Null when `at` is given and the time zone is unusable: a lease with a move-out date then stops.
+ */
+export function overdueDecisionDate(row: Pick<OverdueReminderInput, "orgToday" | "orgTimeZone">, today: string, at?: Date): string | null {
+  const loaded = row.orgToday || today;
+  if (!at) return loaded;
+  try {
+    const fresh = localReminderDate(at, row.orgTimeZone ?? "");
+    return fresh > loaded ? fresh : loaded;
+  } catch {
+    return null;
+  }
+}
+
+export function planOverdueReminders(row: OverdueReminderInput, today: string, at?: Date): ReminderPlan[] {
   if (row.environment !== "live" || row.leaseStatus !== "active" || row.leaseTerminatedOn) return [];
+  if (row.leaseMovedOutOn) {
+    const decision = overdueDecisionDate(row, today, at);
+    if (decision === null || row.leaseMovedOutOn < decision) return [];
+  }
   const days = daysUntil(row.orgToday || today, row.dueDate);
   if (days !== 1 && days !== 7) return [];
   const space = spaceLabel(row.unitLabel, row.roomLabel);
@@ -287,6 +312,8 @@ type InvoiceSqlRow = {
   org_today: string;
   lease_status: string;
   lease_terminated_on: string | null;
+  lease_moved_out_on: string | null;
+  org_timezone: string;
   due_date: string;
   period_start: string;
   balance_minor: string;
@@ -388,6 +415,7 @@ export async function loadLegacyOverdueRows(now: Date = new Date(), execute: typ
     `SELECT i.id::text AS invoice_id, i.org_id::text AS org_id, o.environment::text AS environment,
             tz.org_today::text AS org_today,
             l.status::text AS lease_status, l.terminated_on::text AS lease_terminated_on,
+            l.moved_out_on::text AS lease_moved_out_on, o.timezone AS org_timezone,
             i.due_date::text AS due_date, coalesce(i.period_start, i.due_date)::text AS period_start,
             i.balance_minor::text AS balance_minor, o.name AS org_name,
             o.contact_email::text AS contact_email, o.contact_phone, o.settings,
@@ -411,6 +439,8 @@ export async function loadLegacyOverdueRows(now: Date = new Date(), execute: typ
       WHERE o.environment = 'live'
         AND l.status = 'active'
         AND l.terminated_on IS NULL
+        -- B-124 MGT-157-AC6 (Ron 2026-11-22 Q4): still dunned on the move-out day, not after it.
+        AND (l.moved_out_on IS NULL OR l.moved_out_on >= tz.org_today)
         AND i.status IN ('open', 'partially_paid')
         AND i.balance_minor > 0
         AND (tz.org_today - i.due_date) IN (1, 7)
@@ -469,16 +499,19 @@ export function legacyReminderStore(execute: typeof query = query, send: ClaimSt
   };
 }
 
-export async function runDueReminders(now = new Date()) {
+export async function runDueReminders(at: ReminderClock = () => new Date()) {
+  // B-124: a fixed Date keeps one instant (tests); the default clock is read again at every decision.
+  const now = reminderClock(at);
+  now();
   const ready = await mailReady();
   if (!ready.ok) {
     console.warn(`reminders skipped: ${ready.reason}`);
     return { sent: 0, skipped: ready.reason };
   }
   // Fallback only: every row carries its organization's own date (org_today).
-  const today = taipeiToday(now);
+  const today = taipeiToday(now());
   const origin = publicSiteOrigin("");
-  const [leases, invoices] = await Promise.all([loadLegacyLeaseRows(now), loadLegacyOverdueRows(now)]);
+  const [leases, invoices] = await Promise.all([loadLegacyLeaseRows(now()), loadLegacyOverdueRows(now())]);
   const orgIds = [...new Set([...leases.map((row) => row.org_id), ...invoices.map((row) => row.org_id)])];
   const staff = await loadStaff(orgIds);
   const plans: ReminderPlan[] = [];
@@ -535,9 +568,12 @@ export async function runDueReminders(now = new Date()) {
           origin,
           leaseStatus: row.lease_status,
           leaseTerminatedOn: row.lease_terminated_on,
+          leaseMovedOutOn: row.lease_moved_out_on,
+          orgTimeZone: row.org_timezone,
           orgToday: row.org_today,
         },
         today,
+        now(),
       ),
     );
   }

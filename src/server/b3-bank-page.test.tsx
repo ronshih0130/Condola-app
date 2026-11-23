@@ -120,7 +120,33 @@ test("OFF page is byte-identical after the v3 fork; existing read order and deci
   const fixForward = baseline("src/server/bank-matching.ts")
     .replace("    if (payment.status === \"submitted\") {\n", "    // B-010 CAP-M-35: with payment results ON, bank matching (confirming or\n    // linking an already-confirmed payment) is limited to management-collected\n    // payments; owner-collected ones use the explicit proxy confirmation flow.\n    if (resultEnabled) {\n      const collector = (await client.query<{collector:string}>(`SELECT collector FROM app.b010_payment_collector($1)`,[payment.id])).rows[0];\n      if (!collector || collector.collector !== \"management\") throw fail();\n    }\n    if (payment.status === \"submitted\") {\n")
     .replace("      await allocateAndLedger(client,payment,session.userId,invoices);\n      const source=resultEnabled", "      await allocateAndLedger(client,payment,session.userId,invoices);\n      if (resultEnabled) await client.query(`SELECT app.b010_record_confirmation($1,false,'bank_match')`,[payment.id]);\n      const source=resultEnabled");
-  assert.equal(source("src/server/bank-matching.ts"), fixForward);
+  // B-078 CEO ruling 2026-11-21 16:55 PST (a): cash is never a bank-match candidate. Exactly these five edits, each
+  // applied once: three candidate queries gain `method IS DISTINCT FROM 'cash'`, and the match path refuses cash.
+  const b078CashExclusion = (text: string) => ([
+    ["AND p.status IN ('submitted','confirmed') ORDER BY p.paid_on DESC,p.id`", "AND p.status IN ('submitted','confirmed') AND p.method IS DISTINCT FROM 'cash' ORDER BY p.paid_on DESC,p.id`"],
+    ["WHERE s.org_id=$1 AND s.status='suggested' AND p.bank_transaction_id IS NULL AND p.status IN ('submitted','confirmed')`", "WHERE s.org_id=$1 AND s.status='suggested' AND p.bank_transaction_id IS NULL AND p.status IN ('submitted','confirmed') AND p.method IS DISTINCT FROM 'cash'`"],
+    ["AND bank_transaction_id IS NULL AND status IN ('submitted','confirmed')`,[session.orgId,account.currency", "AND bank_transaction_id IS NULL AND status IN ('submitted','confirmed') AND method IS DISTINCT FROM 'cash'`,[session.orgId,account.currency"],
+    ["status:string;bank_transaction_id:string|null}>(`SELECT id::text,org_id::text,property_id::text,lease_id::text,currency,amount_minor::text,payer_contact_id::text,status::text,bank_transaction_id::text FROM payments WHERE org_id=$1 AND id=$2 FOR UPDATE`", "status:string;bank_transaction_id:string|null;method:string}>(`SELECT id::text,org_id::text,property_id::text,lease_id::text,currency,amount_minor::text,payer_contact_id::text,status::text,bank_transaction_id::text,method::text FROM payments WHERE org_id=$1 AND id=$2 FOR UPDATE`"],
+    ["    if (!payment || !initialPayment ||", "    // B-078 (CEO 2026-11-21): cash is never matched to a bank line, suggested or picked by hand.\n    if (!payment || payment.method === \"cash\" || !initialPayment ||"],
+  ] as const).reduce((out, [from, to]) => { assert.equal(out.split(from).length - 1, 1, from); return out.replace(from, to); }, text);
+  // Spec-Change (B-117, TEN-53-AC8 race line / Round 10 batch 2 Q39; design note r3 §3.4, Codex r2 S4): decideBankMatch also
+  // runs inside the bounded 55P03 retry, and operation() keeps the SQLSTATE on its unchanged public fail() (non-enumerable).
+  const b117 = b078CashExclusion(fixForward)
+    .replace('import { allocateAndLedger, lockAllocationInvoices } from "./domain";', 'import { allocateAndLedger, lockAllocationInvoices, retryPaymentRowBusy } from "./domain";')
+    .replace('    } catch { await client.query("ROLLBACK"); throw fail(); }\n', [
+      "    } catch (error) {",
+      '      await client.query("ROLLBACK");',
+      "      // B-117 (design note r3 §3.4): the public failure stays fail(); the SQLSTATE rides along, non-enumerable and never",
+      "      // serialized, so retryPaymentRowBusy can tell a held payment row (55P03) from any other failure after the rollback.",
+      "      const failure = fail();",
+      "      const code = (error as { code?: unknown } | null)?.code;",
+      '      if (typeof code === "string") Object.defineProperty(failure, "dbCode", { value: code, enumerable: false });',
+      "      throw failure;",
+      "    }", ""].join("\n"))
+    .replace("  return operation(session,true,async (client) => {\n    if (requestId) {", "  return retryPaymentRowBusy(() => operation(session,true,async (client) => {\n    if (requestId) {")
+    .replace(/    return true;\n  \}\);\n\}\n$/, "    return true;\n  }));\n}\n");
+  assert.notEqual(b117, b078CashExclusion(fixForward));
+  assert.equal(source("src/server/bank-matching.ts"), b117);
   // The JSON route changes in exactly one way: it forwards a client requestId to decideBankMatch (B009 idempotency, Codex r1).
   assert.equal(source("src/app/api/bank/matching/route.ts"), baseline("src/app/api/bank/matching/route.ts").replace(
     'suggestionId:typeof body.suggestionId === "string" ? body.suggestionId : undefined});',

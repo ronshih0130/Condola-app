@@ -36,6 +36,8 @@ import { getSession } from "@/server/session";
 import { billingPreviewsEnabled } from "@/server/billing-preview-rules";
 import { paymentRequestEnabled } from "@/server/payment-request-status";
 import { paymentRequestCopy } from "@/i18n/lanes/reminders";
+import { leaseEndOwing } from "@/server/b124-lease-end";
+import { leaseEndCopy } from "@/i18n/lanes/b124-lease-end";
 
 export const dynamic = "force-dynamic";
 
@@ -59,6 +61,8 @@ export default async function LeasePage({
   const { lease, signatures } = detail;
   const firstInvoicePreview = tab === "summary" ? await moveInPreview(session, id) : null;
   const paymentRequestScoped = tab === "ledger" && detail.dueMinor > 0 && await paymentRequestEnabled(session);
+  // B-124 MGT-157-AC7: 「已退租・待收」 on the 帳單 tab while lease_end_invoices is ON (and only then).
+  const leaseEndBadge = tab === "ledger" && await leaseEndOwing(session, id);
   const canInvite = session.role === "admin" || session.role === "manager";
   const billingEnabled = canInvite && lease.rent_frequency === "monthly" ? await tx(session.userId, (client) => billingPreviewsEnabled(client, session.orgId), { orgId: session.orgId, environment: session.environment }, { readOnly: true }) : false;
   const tenantActivated = canInvite ? await portalLoginReady(lease.tenant_user_id) : false;
@@ -292,7 +296,7 @@ export default async function LeasePage({
                     </tr>
                   ))}
                 <tr className="grp">
-                  <td>{t("i_open_balance")}</td>
+                  <td>{t("i_open_balance")}{leaseEndBadge ? <> <span className="chip warn" data-testid="lease-end-badge">{leaseEndCopy(session.locale).leaseEnded}</span></> : null}</td>
                   <td className="num">{money(detail.invoices.reduce((sum, invoice) => sum + Number(invoice.balance), 0))}</td>
                 </tr>
               </tbody>

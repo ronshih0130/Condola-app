@@ -12,7 +12,7 @@ import {
   type SmsRateRefusal,
 } from "./guards";
 import { isSlicePurpose, SMS_PURPOSES } from "./purposes";
-import { selectTransport, type SmsTransport, type SmsTransportMode } from "./transport";
+import { selectTransport, TwilioVerifyError, type SmsTransport, type SmsTransportMode } from "./transport";
 
 export type SmsOtpRequest = {
   purpose: unknown; // Set server-side per route; still checked at runtime.
@@ -75,6 +75,8 @@ export type SmsAuditRow = {
   mode: SmsTransportMode | null;
   requestId: string | null;
   actorUserId: string | null;
+  /** B044-US-PROVERR: sanitized provider failure details, set only on sms_otp_provider_error. */
+  providerError?: { kind: string | null; httpStatus: number | null; code: number | null };
 };
 
 export interface SmsLedgerTransaction {
@@ -192,8 +194,14 @@ export async function requestSmsOtp(input: SmsOtpRequest, deps: SmsOtpDeps): Pro
   let status: "captured" | "pending";
   try {
     ({ status } = await transport.startVerification({ to, purpose, ...(locale ? { locale } : {}) }));
-  } catch {
-    await deps.audit({ ...attempt, event: "sms_otp_provider_error", reason: "provider_error" });
+  } catch (error) {
+    const known = error instanceof TwilioVerifyError ? error : null;
+    await deps.audit({
+      ...attempt,
+      event: "sms_otp_provider_error",
+      reason: "provider_error",
+      providerError: { kind: known?.kind ?? null, httpStatus: known?.httpStatus ?? null, code: known?.twilioCode ?? null },
+    });
     return { ok: false, reason: "provider_error" };
   }
   await deps.audit({ ...attempt, event: mode === "capture" ? "sms_otp_captured" : "sms_otp_sent" });
@@ -205,7 +213,7 @@ const INSERT_SMS_AUDIT = `INSERT INTO audit_log
    event_type, new_row, reason, request_id, occurred_at)
   VALUES ($1, $2, 'system', 'sms_otp', $3, 'insert', $4, $5::jsonb, $6, $7, clock_timestamp())`;
 
-function auditParams(row: SmsAuditRow): (string | null)[] {
+export function auditParams(row: SmsAuditRow): (string | null)[] {
   return [
     row.orgId,
     row.actorUserId,
@@ -218,6 +226,11 @@ function auditParams(row: SmsAuditRow): (string | null)[] {
       mode: row.mode,
       ip: row.ip,
       device_key: row.deviceKey,
+      ...(row.providerError ? {
+        provider_error_kind: row.providerError.kind,
+        provider_http_status: row.providerError.httpStatus,
+        provider_error_code: row.providerError.code,
+      } : {}),
     }),
     row.reason,
     row.requestId,

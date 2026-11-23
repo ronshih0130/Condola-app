@@ -309,6 +309,14 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261119120000_b010_review1_fix_forward.sql",
     "20261121120000_mgt136_line_relink_event.sql",
     "20261121130000_own35_decided_approvals_off.sql",
+    "20261121140000_b064_center_destinations.sql",
+    "20261121150000_b088_ten_visit.sql",
+    "20261121180000_b066_estimate_versions.sql",
+    "20261121190000_b077_today_snooze.sql",
+    "20261121200000_b124_lease_end_dunning_stop.sql",
+    "20261121210000_b124_s2_bill_stop.sql",
+    "20261121230000_b117_payment_status_values.sql",
+    "20261121230001_b117_report_edit.sql",
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);

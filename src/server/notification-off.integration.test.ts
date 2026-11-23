@@ -48,6 +48,10 @@ function view<T>(path: string, session: Session): T {
     "@/components/notification-center": {NotificationCenter: () => null, NotificationCenterBusy: () => null},
     // B-046: presentation only; passed as the `empty` slot after admission and the item read.
     "@/components/management-empty-state": {ManagementEmptyState: () => null},
+    // B-064: the pages read brand_v3 right after consent and session; this suite covers their legacy (brand_v3 OFF)
+    // branch, so the 3.0 list route must never be reached.
+    "@/server/brand-v3": {brandV3EnabledForOrg: async () => false},
+    "@/components/v3/notifications/route": {NotificationsV3Route: () => { throw new Error("v3 list reached with brand_v3 OFF"); }},
     "next/link": {default: () => null},
     "next/navigation": {notFound: () => { throw Object.assign(new Error("Not found"), {digest:"NEXT_HTTP_ERROR_FALLBACK;404"}); }},
     "react/jsx-runtime": requireLocal("react/jsx-runtime"),

@@ -10,6 +10,7 @@ import { brandV2EnabledForOrg } from "./brand-v2";
 import { brandV3EnabledForOrg } from "./brand-v3";
 import { ASSIGN_BODY_LIMIT, maintUnitAssignEnabledForOrg } from "./b059-maint-unit-assign";
 import { importGridEnabledForOrg } from "./b058-import-grid";
+import { tenantVisitEnabledForOrg } from "./b088-visit";
 import { FLAG_GATE } from "./flag-gate";
 import { NOTIFY_BLOCKS } from "./b073-notify-settings";
 import { readCappedJson } from "./read-capped-json";
@@ -47,8 +48,14 @@ const cases = [
   { path: "src/app/m/assign/[id]/page.tsx" },
   // B-094 RO-RULES (B-113 / OWN-34-AC6 adds the no-limit lines): brand_v3 OFF or a failed lookup 404s before any rule or limit read.
   { path: "src/app/o/rules/page.tsx" },
+  // B-064 (PLT-43-AC2): open = mark + landing; brand_v3 (and the session kind) before the body, any gateway call or write.
+  { path: "src/app/api/notification-center/open/route.ts", input: { recipientId: UNIT } },
+  // B-077 / MGT-142 今天「稍後再說」: brand_v3 OFF or a failed lookup 404s before permission, body, re-read or write.
+  { path: "src/app/api/today-snooze/route.ts", input: { action: "save", key: "bank", choice: "tomorrow" } },
   // B-058 (MGT-117-AC10): brand_v3 first, then ai_import_grid (second table below).
   { path: "src/app/api/import/mapping/route.ts", input: { headerSignature: "0".repeat(64) } },
+  // B-114 (TEN-58, code r2): the v3 tenant's session-bound upload discard.
+  { path: "src/app/api/handover/[leaseId]/discard/route.ts", input: { intentId: UNIT } },
 ];
 /** Routes behind brand_v3 AND their own flag: with brand_v3 ON, the item flag OFF (or a throwing lookup) is the 404. */
 const itemCases = [
@@ -112,11 +119,17 @@ test("B-044 SMS flag readers require strict true and signup requires both of its
 function compileSignupRoute(lookup: (keys: string[]) => unknown) {
   const effects: string[] = [];
   const inputs: unknown[] = [];
+  const { smsRateIp } = compile(read("src/server/sms/guards.ts"), {
+    "node:crypto": requireHere("node:crypto"),
+    "node:net": requireHere("node:net"),
+  });
   const post = compile(read("src/app/api/signup-verification/route.ts"), {
     "@/server/consent-gate": { requireCurrentConsent: async () => null },
     "@/server/session": { readSession: async () => ({ orgId: ORG, userId: UNIT }) },
     "@/server/errors": { logServerError: () => effects.push("log") },
     "@/server/read-capped-json": { readCappedJson },
+    "@/server/sms/guards": { smsRateIp },
+    "@/server/unit-qr-ingress": { unitQrIngress: () => ({ cloudflare: true }) },
     "@/server/sms/flags": {
       ...compileSmsFlags(lookup),
       tenantInviteFlagOn: async () => { effects.push("tenant_invite"); return true; },
@@ -170,7 +183,8 @@ test("B-044 admitted signup requests force the server purpose and never consult 
   const { request } = streamed([encode(JSON.stringify({
     purpose: "tenant_invite", to, deviceId: "device-1", requestId: "signup-1",
   }))], undefined, "/api/signup-verification");
-  request.headers.set("x-forwarded-for", "192.0.2.1");
+  request.headers.set("cf-connecting-ip", "192.0.2.1");
+  request.headers.set("x-forwarded-for", "198.51.100.9");
   const response = await post(request);
   assert.equal(response.status, 202);
   assert.deepEqual(await response.json(), { ok: true, status: "captured", mode: "capture" });
@@ -285,6 +299,13 @@ test("brand_v3-only endpoints: OFF and a throwing lookup both return 404 before 
       "@/server/errors": { logServerError: record("log") },
       "@/server/b092-owner-unit": { ownerUnit: record("read") },
       "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: record("item-flag"), authorizeAssign: record("permission"), saveAssign: save, ASSIGN_BODY_LIMIT: 96 * 1024 },
+      "@/server/b017-custom-role-governance": { guardEffectiveSession: record("guard") },
+      "@/server/notification-center": { centerSessionOpen: record("write"), CenterBusyError: class extends Error {}, CenterDeniedError: class extends Error {} },
+      "@/server/b064-notification-landing": { readOpenForm: record("body"), sessionLanding: record("read"), landingResponse: record("write") },
+      "@/server/b3-money-month": { moneyMonthBillCursor: record("read") },
+      "@/server/handover": { discardTenantHandoverUpload: save },
+      "@/server/b077-today-snooze": { saveTodaySnooze: save, clearTodaySnooze: save },
+      "@/server/today-v3": { readTodayTurns: record("read") },
       "@/server/b058-import-grid": { importGridEnabledForOrg: record("item-flag"), authorizeImportGrid: record("permission"), rememberedImportMapping: save,
         isHeaderSignature: () => true, GRID_LOOKUP_BODY_LIMIT: 1024 },
       "@/components/v3/owner/unit": {},
@@ -391,15 +412,28 @@ const tenantCases = [
   { path: "src/app/t/page.tsx", kind: "page", at: ["/t"] },
   { path: "src/app/t/layout.tsx", kind: "layout", at: ["/t", "/t/pay", "/t/id"] },
   // B-090 slice 2 (RT-PAY / RT-REPORT): 繳款, its 回報已繳 form (?report=1) and a bounced send (?report=1&error=…).
-  { path: "src/app/t/pay/page.tsx", kind: "page", at: ["/t/pay", "/t/pay?report=1", "/t/pay?report=1&error=errors.generic", "/t/pay?done=1"] },
+  { path: "src/app/t/pay/page.tsx", kind: "page", at: ["/t/pay", "/t/pay?report=1", "/t/pay?report=1&error=errors.generic", "/t/pay?done=1",
+    // B-117 (TEN-53-AC8): the 修改 form and the 撤回 sheet, plus a bounced change; OFF ignores them.
+    `/t/pay?edit=${UNIT}`, `/t/pay?withdraw=${UNIT}`, `/t/pay?edit=${UNIT}&error=errors.reportConfirmed`] },
   // B-090 slice 3 (RT-REPAIR / RT-LEASE, read parts): 報修 list, one repair's progress (and its cancel step), 我的租約.
   { path: "src/app/t/repair/page.tsx", kind: "page", at: ["/t/repair", `/t/repair?id=${TICKET}`, `/t/repair?id=${TICKET}&cancel=1`, "/t/repair?done=1"] },
   { path: "src/app/t/lease/page.tsx", kind: "page", at: ["/t/lease"] },
+  // B-114 (TEN-58, TEN-58-AC10): the tenant handover page, with and without the phase parameter (OFF ignores it).
+  { path: "src/app/t/handover/[leaseId]/page.tsx", kind: "page", at: [`/t/handover/${UNIT}`, `/t/handover/${UNIT}?phase=move_in`, `/t/handover/${UNIT}?phase=move_out`] },
+  // B-064 (N-TEN, PLT-43-AC8): the 3.0 list branch; and the notification-landing context on 繳款 / 報修 is ignored OFF.
+  { path: "src/app/t/notifications/page.tsx", kind: "page", at: ["/t/notifications", "/t/notifications?denied=1", `/t/notifications?cursor=${TICKET}`] },
+  { path: "src/app/t/pay/page.tsx", kind: "page", at: [`/t/pay?via=n&nk=rent_due&nt=2026-11-20T00:00:00.000Z&lease=${UNIT}&invoice=${TICKET}&month=2026-11&switched=1`] },
+  { path: "src/app/t/repair/page.tsx", kind: "page", at: [`/t/repair?via=n&nk=vendor_job_assigned&nt=2026-11-20T00:00:00.000Z&lease=${UNIT}&id=${TICKET}`] },
 ] as const;
 const tenantV3Modules = ["@/components/v3/tenant/home-route", "@/components/v3/tenant/shell", "@/server/b090-tenant-shell",
   "@/server/b090-tenant-home", "@/server/b090-tenant-home-reader",
   "@/components/v3/tenant/pay-route", "@/server/b090-tenant-pay", "@/server/b090-tenant-pay-reader",
-  "@/components/v3/tenant/repair-route", "@/components/v3/tenant/lease-route", "@/server/b090-tenant-lease-repair"];
+  "@/components/v3/tenant/repair-route", "@/components/v3/tenant/lease-route", "@/server/b090-tenant-lease-repair",
+  "@/components/v3/tenant/handover-route",
+  // B-064: the notification list branch and the landing helpers are v3-only.
+  "@/components/v3/notifications/route", "@/components/v3/notifications/tenant-landing", "@/lib/notification-context",
+  // B-117: the 修改／撤回 actions are passed to the v3 body only; touching the module at all counts as a v3 read.
+  "@/server/b117-report-actions"];
 // /t/pay reads its lease through this helper; each side runs its own revision of it, so the helper's reads are counted.
 const TENANT_LEASE_LIB = "src/lib/tenant-lease.ts";
 
@@ -442,7 +476,12 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/server/db": { query: read("write", null), tx: read("write", null) },
     "@/server/audit": { writeAudit: read("audit", null) },
     "@/components/notification-center-entry": { NotificationCenterEntry: stub("notification-entry") },
+    // B-064: the legacy /t/notifications page's own readers (OFF: exactly origin/main's).
+    "@/server/notification-center": { centerSessionAdmission: read("center_admission", "enabled"), centerSessionItems: read("center_items", { items: [], continuation: null }),
+      CenterBusyError: class extends Error {}, CenterDeniedError: class extends Error {} },
+    "@/components/notification-center": { NotificationCenter: stub("notification-center"), NotificationCenterBusy: stub("notification-busy") },
     "@/components/handover-entry": { HandoverEntry: stub("handover-entry") },
+    "@/components/handover-page": { HandoverPage: read("handover_page", null) },
     "@/components/tenant-payment-history": { TenantBillSummary: stub("bill-summary"), TenantPaymentHistory: stub("history") },
     "@/components/brand": { BrandImage: () => null },
     // The report action is passed to the v3 form only: touching it at all counts as a v3 read.
@@ -477,7 +516,9 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
   calls.length = 0; // module-load accesses are not reads
   const Entry = entry.default as (props: unknown) => Promise<React.ReactElement>;
   const searchParams = Promise.resolve(Object.fromEntries(new URLSearchParams(query)));
-  const html = renderToStaticMarkup(await (kind === "page" ? Entry({ searchParams }) : Entry({ children: <main>page</main> })));
+  // B-114: the handover page also takes its lease id from `params` (other pages ignore it).
+  const params = Promise.resolve({ leaseId: UNIT });
+  const html = renderToStaticMarkup(await (kind === "page" ? Entry({ params, searchParams }) : Entry({ children: <main>page</main> })));
   return { calls, lookups, html };
 }
 
@@ -501,10 +542,134 @@ test("brand_v3 tenant 首頁, 繳款 and layout (B-090): OFF and a throwing look
   }
 });
 
+// B-117 (CEO 2026-11-21 16:55 PST, Q6; PR-008): the tenant 修改／撤回 server actions are gated by brand_v3 AND the item flag
+// tenant_report_edit. Registry: every exported action of src/server/b117-report-actions.ts. OFF, item flag OFF and a
+// throwing lookup: 404 (notFound) after consent and session only, no form field read, no change call, no write, no audit.
+const B117_ACTIONS = ["actionEditTenantReport", "actionWithdrawTenantReport"] as const;
+async function runB117Action(name: (typeof B117_ACTIONS)[number], gate: "v3_off" | "item_off" | "throws") {
+  const calls: string[] = [];
+  const { tenantReportEditEnabledForOrg } = await import("./b117-report-change");
+  const actions = compile(read("src/server/b117-report-actions.ts"), {
+    "next/navigation": { redirect: (to: string) => { calls.push(`redirect:${to}`); throw new Error("NEXT_REDIRECT"); }, notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); } },
+    "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
+    "@/server/session": { getSession: async () => { calls.push("session"); return { orgId: ORG, kind: "tenant", role: null }; } },
+    "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => { calls.push("guard"); return s; } },
+    "@/server/errors": { FlowError: class extends Error { constructor(public key: string) { super(key); } } },
+    "@/server/b117-report-change": {
+      changeTenantReport: async () => { calls.push("write"); return { state: "changed" }; },
+      tenantReportEditEnabledForOrg: (orgId: string) => tenantReportEditEnabledForOrg(orgId,
+        async () => { calls.push("flag:item"); if (gate === "throws") throw new Error("lookup failed"); return false; },
+        async () => { calls.push("flag:v3"); return gate !== "v3_off"; }),
+    },
+  }) as Record<string, (form: FormData) => Promise<void>>;
+  const form = new Proxy(new FormData(), { get(target, key) { if (key === "get" || key === "getAll" || key === "has") calls.push(`form:${String(key)}`); const v = Reflect.get(target, key); return typeof v === "function" ? v.bind(target) : v; } });
+  await assert.rejects(actions[name](form), /NEXT_NOT_FOUND/);
+  return calls;
+}
+
+test("B-117 tenant 修改／撤回 actions: brand_v3 OFF, tenant_report_edit OFF and a throwing lookup are a 404 with no form read, write or audit", async () => {
+  const exported = [...read("src/server/b117-report-actions.ts").matchAll(/^export async function (\w+)/gm)].map(m => m[1]).sort();
+  assert.deepEqual(exported, [...B117_ACTIONS].sort(), "every b117 action is in the flag-OFF registry");
+  for (const name of B117_ACTIONS) for (const gate of ["v3_off", "item_off", "throws"] as const) {
+    const calls = await runB117Action(name, gate);
+    assert.deepEqual(calls.slice(0, 3), ["consent", "session", "guard"], `${name} ${gate}`);
+    assert.equal(calls.at(-1), "notFound", `${name} ${gate}: ${calls.join(",")}`);
+    assert.ok(!calls.some(c => c.startsWith("form:") || c === "write" || c === "audit" || c.startsWith("redirect:")), `${name} ${gate}: ${calls.join(",")}`);
+  }
+  assert.match(read("ops/flags.yaml"), /^  tenant_report_edit:$/m, "tenant_report_edit is a registry key");
+});
+
 const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(e => {
   const path = `${dir}/${e.name}`;
   return e.isDirectory() ? walk(path) : [path];
 });
+// B-114 (TEN-58): the brand_v3 tenant handover server actions. OFF, or a throwing lookup (caught inside brandV3EnabledForOrg),
+// returns { ok: false } right after consent → session → flag: no argument use, no guard, no gateway, no DB, no audit.
+const B114_ACTIONS = "src/server/b114-tenant-handover-actions.ts";
+async function runB114Action(name: string, on: boolean, fail: boolean) {
+  const calls: string[] = [];
+  const gateway = (label: string, value: unknown) => async () => { calls.push(`gateway:${label}`); calls.push("write"); calls.push("audit"); return value; };
+  const actions = compile(read(B114_ACTIONS), {
+    "next/cache": { revalidatePath: () => { calls.push("revalidate"); } },
+    "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => { calls.push("guard"); return s; } },
+    "./brand-v3": { brandV3EnabledForOrg: (orgId: string) => brandV3EnabledForOrg(orgId, {}, async () => { calls.push("flag"); if (fail) throw new Error("flag lookup failed"); return on; }, async () => true) },
+    "./consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
+    "./session": { getSession: async () => { calls.push("session"); return { orgId: ORG, kind: "tenant", userId: "u", sessionId: "s" }; } },
+    "./errors": { FlowError: class FlowError extends Error { constructor(public key: string) { super(key); } } },
+    "./handover": { replyTenantHandover: gateway("reply", "r"), prepareTenantHandoverUpload: gateway("prepare", { intentId: UNIT }), readTenantHandoverIntent: gateway("intent", { status: "none", current: false }) },
+  }) as Record<string, (...args: unknown[]) => Promise<{ ok: boolean }>>;
+  const poison = new Proxy({}, { get: () => { calls.push("argument"); return ""; } });
+  const args: Record<string, unknown[]> = {
+    replyTenantHandoverAction: [UNIT, "move_in", UNIT, UNIT, "confirm", ""],
+    prepareTenantHandoverUploadAction: [UNIT, "move_in", UNIT, UNIT, poison],
+    tenantHandoverIntentAction: [UNIT, UNIT],
+  };
+  const result = await actions[name](...args[name]);
+  return { calls, result };
+}
+test("B-114 tenant handover actions: brand_v3 OFF or a failed lookup stops after consent → session → flag (no guard, gateway, write or audit)", async () => {
+  for (const name of ["replyTenantHandoverAction", "prepareTenantHandoverUploadAction", "tenantHandoverIntentAction"]) {
+    for (const fail of [false, true]) {
+      const off = await runB114Action(name, false, fail);
+      assert.deepEqual(off.result, { ok: false }, `${name} ${fail ? "lookup failure" : "OFF"}`);
+      assert.deepEqual(off.calls, ["consent", "session", "flag"], `${name} ${fail ? "lookup failure" : "OFF"}: ${off.calls.join(",")}`);
+    }
+    const on = await runB114Action(name, true, false);
+    assert.deepEqual(on.calls.slice(0, 4), ["consent", "session", "flag", "guard"], `${name} ON: ${on.calls.join(",")}`);
+    assert.ok(on.calls.some(call => call.startsWith("gateway:")), `${name} ON reaches its gateway`);
+    assert.equal(on.result.ok, true, `${name} ON`);
+  }
+  // The actions file is in the B017 inventory and imports the flag helper directly.
+  assert.match(read(B114_ACTIONS), /from "\.\/brand-v3"/);
+});
+
+// B-088 TEN-VISIT (REVIEW-CHECKLIST 13; CEO Q5 ruling 2026-11-21 16:55 PST, PR-008): the three server actions behind
+// brand_v3 AND the tenant_visit item flag. brand_v3 OFF, the item flag OFF, or an item lookup that throws: the action
+// redirects notFound right after consent, session and the flag reads; it reads no form field, calls no gateway or
+// createTicket (no write) and writes no audit row.
+const visitActionCases = ["actionTenantRepairV3", "actionWithdrawEntry", "actionRespondTime"] as const;
+test("B-088 visit actions: brand_v3 OFF, tenant_visit OFF or its lookup throwing redirect notFound before any form read, write or audit", async () => {
+  for (const mode of ["brand_v3 OFF", "tenant_visit OFF", "tenant_visit lookup throws"] as const) {
+    const calls: string[] = [];
+    const actions = compile(read("src/server/b088-visit-actions.ts"), {
+      "next/navigation": { redirect: (to: string) => { calls.push(`redirect:${to}`); throw Object.assign(new Error("NEXT_REDIRECT"), { digest: `NEXT_REDIRECT;${to}` }); } },
+      "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => { calls.push("guard"); return s; } },
+      "./brand-v3": { brandV3EnabledForOrg: (orgId: string) => brandV3EnabledForOrg(orgId, {}, async () => { calls.push("flag"); return mode !== "brand_v3 OFF"; }, async () => true) },
+      "./consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
+      "./domain": { createTicket: async () => { calls.push("WRITE:createTicket"); return ORG; } },
+      "./errors": await import("./errors"),
+      "./repair-rules": { isUuid },
+      "./session": { getSession: async () => { calls.push("session"); return { kind: "tenant", orgId: ORG, userId: ORG }; } },
+      "./b088-visit": {
+        tenantVisitEnabledForOrg: (orgId: string) => tenantVisitEnabledForOrg(orgId, async () => {
+          calls.push("item-flag");
+          if (mode === "tenant_visit lookup throws") throw new Error("item flag lookup failed");
+          return false;
+        }),
+        respondTime: async () => { calls.push("WRITE:respond"); return "recorded"; },
+        withdrawEntry: async () => { calls.push("WRITE:withdraw"); return "recorded"; },
+      },
+      "./b088-visit-rules": await import("./b088-visit-rules"),
+      "./audit": { writeAudit: async () => { calls.push("AUDIT"); } },
+    }) as Record<string, (fd: FormData) => Promise<void>>;
+    for (const name of visitActionCases) {
+      calls.length = 0;
+      const form = new Proxy(new FormData(), { get(target, key) {
+        if (key === "get" || key === "getAll") return (field: string) => { calls.push(`READ:${field}`); return null; };
+        return Reflect.get(target, key);
+      } });
+      // actionTenantRepairV3 is a useActionState action: (previous state, form)
+      const run = name === "actionTenantRepairV3" ? (actions[name] as unknown as (p: null, f: FormData) => Promise<unknown>)(null, form as FormData) : actions[name](form as FormData);
+      await assert.rejects(run, /NEXT_REDIRECT/, `${name} ${mode}`);
+      const flags = mode === "brand_v3 OFF" ? ["flag"] : ["flag", "item-flag"];
+      assert.deepEqual(calls, ["consent", "session", "guard", ...flags, "redirect:/t/repair?error=errors.notFound"], `${name} ${mode}`);
+    }
+  }
+  // every exported action of the module is in the table above
+  const exported = [...read("src/server/b088-visit-actions.ts").matchAll(/^export async function (\w+)/gm)].map(m => m[1]).sort();
+  assert.deepEqual(exported, [...visitActionCases].sort());
+});
+
 test("brand_v3 endpoint registry covers every added route and page importing the flag", () => {
   const prod = "a4bf67306147a14cbd5b6c463521d8cb34cba874";
   const added = new Set(execFileSync("git", ["diff", "--name-only", "--diff-filter=A", prod, "HEAD", "--", "src/app"], { encoding: "utf8" }).trim().split("\n"));
@@ -1017,5 +1182,41 @@ test("Lauren 2d withPageFlagGate pages: the default export carries FLAG_GATE, th
       && s.importClause.namedBindings.elements.some(e => e.name.text === "withPageFlagGate" && !e.propertyName)), `${page.path}: imported unaliased`);
     assert.ok(!/requireCurrentConsent|getSession/.test(read(page.path)), `${page.path}: the wrapper alone runs consent and session`);
     assert.match(read("ops/flags.yaml"), new RegExp(`^  ${page.flagKey}:$`, "m"), `${page.flagKey} is a registry key`);
+  }
+});
+
+// B-124 S2a (MGT-157-AC8; AGENTS §7; Codex code r1 #4): the 「不再收這筆」 server action. With lease_end_invoices OFF, or
+// a failed lookup (through the real fail-closed predicate), it is a 404 after consent and session only: no input read,
+// no gateway call, no write and no audit row.
+test("B-124 stopLeaseEndBillAction and stopReceiptAction: flag OFF and a failed lookup are 404 before the input is read; ON reaches the gate once", async () => {
+  const lease = await import("./b124-lease-end").catch(() => null);
+  assert.ok(lease, "B-124 S2: the lease-end gate is missing");
+  const { leaseEndEnabledForOrg } = lease;
+  const session = { kind: "staff", role: "admin", orgId: ORG, liveOrgId: ORG, userId: UNIT, sessionId: UNIT, environment: "live" };
+  for (const [label, item, v3] of [
+    ["item OFF", async () => false, async () => true], ["brand_v3 OFF", async () => true, async () => false],
+    ["item lookup fails", async () => { throw new Error("lookup failed"); }, async () => true],
+    ["brand_v3 lookup fails", async () => true, async () => { throw new Error("lookup failed"); }],
+    ["ON", async () => true, async () => true],
+  ] as const) for (const name of ["stopLeaseEndBillAction", "stopReceiptAction"] as const) {
+    const calls: string[] = [];
+    const action = compile(read("src/server/b124-actions.ts"), {
+      "next/navigation": { notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); } },
+      "./consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
+      "./session": { getSession: async () => { calls.push("session"); return session; } },
+      "./b124-lease-end": {
+        leaseEndEnabledForOrg: (org: string) => { calls.push("flag"); return leaseEndEnabledForOrg(org, { item, v3 }); },
+        stopLeaseEndBill: async () => { calls.push("gate"); return { ok: true, status: "stopped", replayed: false }; },
+        stopReceipt: async () => { calls.push("gate"); return { ok: true, status: "stopped", replayed: false }; },
+      },
+    })[name] as (input: unknown) => Promise<unknown>;
+    const input = new Proxy({}, { get() { calls.push("input"); throw new Error("input read"); }, ownKeys() { calls.push("input"); return []; } });
+    if (label === "ON") {
+      assert.deepEqual(await action(input), { ok: true, status: "stopped", replayed: false });
+      assert.deepEqual(calls, ["consent", "session", "flag", "gate"], `${name} ${label}`);
+    } else {
+      await assert.rejects(action(input), /^Error: NEXT_NOT_FOUND$/, `${name} ${label}`);
+      assert.deepEqual(calls, ["consent", "session", "flag", "notFound"], `${name} ${label}: no input, gateway or write before the 404`);
+    }
   }
 });
