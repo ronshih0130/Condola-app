@@ -199,6 +199,13 @@ test("B-076a phone-history reader is inventoried service-only, never authenticat
   assert.doesNotMatch(read("supabase/migrations/20261116170000_b076a_phone_history.sql"), /FUNCTION public\./);
 });
 
+test("B-076 S3 record-history reader is inventoried service-only, never authenticated RPC", () => {
+  const allow = read("supabase/rpc-allowlist.txt");
+  assert.ok(allow.includes("# service-only: app.b076_record_history(uuid,uuid,text,uuid,text,uuid,bigint,integer)"));
+  assert.ok(!allow.split("\n").filter(line => !line.startsWith("#")).some(line => line.includes("b076_")));
+  assert.doesNotMatch(read("supabase/migrations/20261122100000_b076_record_history.sql"), /FUNCTION public\./);
+});
+
 test("B-109b functions are inventoried service-only, never authenticated RPC", () => {
   const allow = read("supabase/rpc-allowlist.txt");
   for (const signature of ["app.b109_split_shares(jsonb,bigint,bigint)", "app.b109b_run_config(uuid,uuid,text,uuid,uuid,date,date)"])
