@@ -224,7 +224,7 @@ test("MGT-145 context strip: the rent chip and repair count equal the overview's
   assert.equal(strip.state, "ready", "B079-RED-CONTEXT ready");
   const current = o.payments!.months!.find(m => m.month === o.payments!.currentMonth)!;
   assert.deepEqual([strip.rent!.month!.status, strip.rent!.month!.remainingMinor], [current.status, current.remainingMinor]);
-  assert.equal(strip.repairs!.open, o.repairs!.open!.length);
+  assert.equal(strip.repairs!.open, (o.repairs as unknown as { total: number }).total);
   // Paid this month: no rent chip.
   await db.query(`UPDATE payments SET amount_minor=100000 WHERE id IN (SELECT payment_id FROM payment_allocations pa JOIN invoices i ON i.id=pa.invoice_id WHERE i.lease_id=$1 AND i.period_start=$2)`, [f.lease, firstOfMonth(0)]);
   await db.query("UPDATE payment_allocations SET amount_minor=100000 WHERE invoice_id IN (SELECT id FROM invoices WHERE lease_id=$1 AND period_start=$2)", [f.lease, firstOfMonth(0)]);
@@ -258,4 +258,49 @@ test("flags: tenant_overview OFF (platform or org) or brand_v3 OFF answers off b
   assert.deepEqual(await context()(f.staff.admin, f.lease, { enabled, transaction: never }), { state: "off" });
   assert.equal(await reader.tenantOverviewEnabledForOrg(f.org, { v3: async () => false, item: async () => true }), false);
   assert.equal(await reader.tenantOverviewEnabledForOrg(f.org, { v3, item: async () => { throw new Error("lookup"); } }), false);
+});
+
+// Codex code r1 BLOCKING: the overview and the 訊息 chip use the money month page's EFFECTIVE population. With B-124
+// (lease_end_invoices) ON, an ended lease's collectible months, and its stopped-only months, are listed exactly as the
+// month page lists them; every month page row of the tenant's lease in the six months is in the overview, and back.
+test("B-124 ON: completeness and parity with the money month page for an ended lease, both directions", async () => {
+  const f = await fixture();
+  const leaseEnd = async () => true;
+  await db.query("UPDATE leases SET status='ended',end_date=$2 WHERE id=$1", [f.lease, addDays(firstOfMonth(0), 2)]);
+  // A stopped-only month three months ago: a voided bill and nothing else (inserted void; the stop writer is B-124's).
+  await db.query(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,period_end,status,total_minor,voided_at,void_reason)
+    VALUES($1,$2,$3,'B079-void','USD',$4,$5,$6,'void',100000,now(),'Synthetic void')`, [f.org, f.property, f.lease, addDays(firstOfMonth(-3), 4), firstOfMonth(-3), addDays(firstOfMonth(-3), 27)]);
+  const o = await ready(f.staff.accountant, f.tenant, { leaseEnd });
+  const months = o.payments!.months!;
+  const page: { month: string; status: string; remainingMinor: string }[] = [];
+  for (let k = 0; k >= -5; k--) {
+    const month = firstOfMonth(k).slice(0, 7);
+    const bills = await money.moneyMonthBills(f.staff.accountant, { month }, { v3, leaseEnd } as never);
+    if (bills.state !== "ready") assert.fail(bills.state);
+    for (const row of bills.rows.filter(r => r.leaseId === f.lease)) page.push({ month: row.month, status: row.status, remainingMinor: row.remainingMinor });
+  }
+  assert.ok(page.length >= 3, "the month page lists the ended lease's months");
+  assert.deepEqual(months.map(m => ({ month: m.month, status: m.status, remainingMinor: m.remainingMinor })), page,
+    "B079-RED-PARITY every month page row is in the overview, and nothing else");
+  assert.ok(months.some(m => m.month === firstOfMonth(0).slice(0, 7) && m.status !== "paid"), "the ended lease's unpaid current month is listed");
+  assert.ok(months.some(m => m.month === firstOfMonth(-3).slice(0, 7) && m.status === "stopped"), "the stopped-only month is listed as stopped");
+  // The 訊息 chip for that lease is this month's unpaid line, not null.
+  const strip = await context()(f.staff.manager, f.lease, { enabled, leaseEnd }) as Overview & { rent?: { month: { status: string; remainingMinor: string } | null } };
+  const current = months.find(m => m.month === firstOfMonth(0).slice(0, 7))!;
+  assert.deepEqual([strip.rent!.month!.status, strip.rent!.month!.remainingMinor], [current.status, current.remainingMinor], "B079-RED-PARITY rent chip");
+  // B-124 OFF: the base population (active / pending leases only), as the month page shows it with the flag OFF.
+  const off = await ready(f.staff.accountant, f.tenant, { leaseEnd: async () => false });
+  assert.deepEqual(off.payments!.months, []);
+});
+
+test("Codex code r1 SHOULD: 21 open repairs count as 21; the overview lists the newest 20", async () => {
+  const f = await fixture();
+  for (let n = 3; n <= 22; n++)
+    await db.query(`INSERT INTO maintenance_tickets(org_id,ticket_number,property_id,unit_id,lease_id,title,status) VALUES($1,$2,$3,$4,$5,$6,'open')`,
+      [f.org, n, f.property, f.unit, f.lease, `Synthetic repair ${n}`]);
+  const o = await ready(f.staff.manager, f.tenant) as Overview & { repairs?: { open: unknown[]; total: number } };
+  assert.equal(o.repairs!.open.length, 20);
+  assert.equal(o.repairs!.total, 21, "B079-RED-COUNT overview total");
+  const strip = await context()(f.staff.manager, f.lease, { enabled }) as Overview & { repairs?: { open: number } };
+  assert.equal(strip.repairs!.open, 21, "B079-RED-COUNT context strip count");
 });

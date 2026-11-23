@@ -1,6 +1,7 @@
 import { brandV3ReadForOrg } from "./brand-v3";
 import { guardEffectiveSession, withEffectiveReadAuthority, customAuthorityAllowsOn } from "./b017-custom-role-governance";
-import { moneyMonthStatus, TENANT_MONTHS_SQL_FOR_TEST, type MoneyMonthStatus } from "./b3-money-month";
+import { B124_TENANT_MONTHS_SQL_FOR_TEST, moneyMonthStatus, TENANT_MONTHS_SQL_FOR_TEST, type MoneyMonthRowStatus } from "./b3-money-month";
+import { leaseEndEnabledForOrg } from "./b124-lease-end";
 import { TENANTS_ADMISSION_SQL } from "./b3-tenants";
 import { svc, tx } from "./db";
 import { FlowError, logServerError } from "./errors";
@@ -100,7 +101,7 @@ export const TENANT_OVERVIEW_FLAG = "tenant_overview";
 export const OVERVIEW_REPAIRS_LIMIT = 20;
 export type OverviewSection<T> = ({ state: "ready" } & T) | { state: "unavailable" };
 export type OverviewLease = { id: string; place: string; status: string; startDate: string | null; endDate: string | null; rentMinor: string; currency: string };
-export type OverviewMonth = { leaseId: string; month: string; status: MoneyMonthStatus; currency: string; dueDate: string; totalMinor: string; confirmedMinor: string; remainingMinor: string };
+export type OverviewMonth = { leaseId: string; month: string; status: MoneyMonthRowStatus; currency: string; dueDate: string; totalMinor: string; confirmedMinor: string; remainingMinor: string };
 export type OverviewRepair = { id: string; number: number; title: string; status: string; leaseId: string | null };
 export type OverviewMessage = { threadId: string; leaseId: string; at: string; fromTenant: boolean; preview: string | null };
 export type TenantOverview =
@@ -109,7 +110,8 @@ export type TenantOverview =
       contact?: { phone: string | null; email: string | null; lineLinked: boolean };
       lease?: OverviewSection<{ leases: OverviewLease[] }>;
       payments?: OverviewSection<{ currentMonth: string | null; months: OverviewMonth[] }>;
-      repairs?: OverviewSection<{ open: OverviewRepair[] }>;
+      /** `open` is the newest OVERVIEW_REPAIRS_LIMIT; `total` counts every open repair (Codex code r1 SHOULD). */
+      repairs?: OverviewSection<{ open: OverviewRepair[]; total: number }>;
       messages?: OverviewSection<{ latest: OverviewMessage | null }> };
 export type TenantContext =
   | { state: "off" | "forbidden" | "unavailable" | "not_found" }
@@ -118,7 +120,9 @@ export type TenantContext =
       rent?: OverviewSection<{ month: OverviewMonth | null }>;
       /** Open repairs on this lease (chip 2). Absent without tickets.update. */
       repairs?: OverviewSection<{ open: number }> };
-type OverviewDeps = { enabled?: (orgId: string) => Promise<boolean>; transaction?: typeof tx; now?: () => Date };
+type OverviewDeps = { enabled?: (orgId: string) => Promise<boolean>; transaction?: typeof tx; now?: () => Date;
+  /** B-124 item flag (lease_end_invoices), as moneyMonthBills reads it; a failed lookup is OFF. */
+  leaseEnd?: (orgId: string) => Promise<boolean> };
 
 /** brand_v3 org override + item org override + platform enabled + allowlist. Throws on failure. */
 export async function tenantOverviewFlagOn(orgId: string): Promise<boolean> {
@@ -164,6 +168,9 @@ export const OVERVIEW_REPAIRS_SQL = `SELECT t.id::text,t.ticket_number AS number
  FROM maintenance_tickets t WHERE t.org_id=$1 AND t.status NOT IN ('resolved','closed','cancelled')
  AND (t.lease_id=ANY($2::uuid[]) OR ($3::uuid IS NOT NULL AND t.reported_by_contact_id=$3::uuid))
  ORDER BY t.created_at DESC,t.id LIMIT $4`;
+export const OVERVIEW_REPAIRS_COUNT_SQL = `SELECT count(*)::int AS n
+ FROM maintenance_tickets t WHERE t.org_id=$1 AND t.status NOT IN ('resolved','closed','cancelled')
+ AND (t.lease_id=ANY($2::uuid[]) OR ($3::uuid IS NOT NULL AND t.reported_by_contact_id=$3::uuid))`;
 export const OVERVIEW_MESSAGE_SQL = `SELECT t.id::text AS "threadId",t.lease_id::text AS "leaseId",m.created_at AS at,
  (m.sender_contact_id IS NOT NULL AND m.sender_contact_id=$3::uuid) AS "fromTenant",left(m.body,140) AS preview
  FROM messages m JOIN message_threads t ON t.id=m.thread_id AND t.org_id=m.org_id
@@ -197,24 +204,29 @@ async function section<T extends object>(client: import("pg").Client, name: stri
   }
 }
 /** The money month page status words for each month (moneyMonthStatus, the month page's own projection). */
-async function monthsOf(client: import("pg").Client, orgId: string, leaseIds: string[], now: string) {
+async function monthsOf(client: import("pg").Client, orgId: string, leaseIds: string[], now: string, leaseEnd: boolean) {
   await client.query("SET LOCAL enable_seqscan = off");
+  // The money month page's effective population: B-124 ON adds ended leases' collectible and stopped months.
   const rows = (await client.query<{ leaseId: string; month: string; currency: string; currency_count: number; dueDate: string; totalMinor: string;
-    confirmedMinor: string; remainingMinor: string; propertyToday: string; has_pending_report: boolean; currentMonth: string }>(
-    TENANT_MONTHS_SQL_FOR_TEST, [orgId, `${now.slice(0, 7)}-01`, now, leaseIds])).rows;
+    confirmedMinor: string; remainingMinor: string; propertyToday: string; has_pending_report: boolean; counted: boolean; currentMonth: string }>(
+    leaseEnd ? B124_TENANT_MONTHS_SQL_FOR_TEST : TENANT_MONTHS_SQL_FOR_TEST, [orgId, `${now.slice(0, 7)}-01`, now, leaseIds])).rows;
   const current = (await client.query<{ m: string }>(
     "SELECT to_char(date_trunc('month', ($2::timestamptz AT TIME ZONE o.timezone)::date), 'YYYY-MM') AS m FROM organizations o WHERE o.id=$1", [orgId, now])).rows[0]?.m ?? null;
   const months = rows.map((row): OverviewMonth => {
     if (row.currency_count !== 1 || !/^\d{4}-\d{2}-\d{2}$/.test(row.propertyToday)) throw new Error("Incomplete tenant month");
     return { leaseId: row.leaseId, month: row.month, currency: row.currency, dueDate: row.dueDate, totalMinor: row.totalMinor,
       confirmedMinor: row.confirmedMinor, remainingMinor: row.remainingMinor,
-      status: moneyMonthStatus(row.totalMinor, row.confirmedMinor, row.has_pending_report, row.dueDate, row.propertyToday) };
+      status: row.counted ? moneyMonthStatus(row.totalMinor, row.confirmedMinor, row.has_pending_report, row.dueDate, row.propertyToday) : "stopped" };
   });
   return { currentMonth: current, months };
 }
 async function repairsOf(client: import("pg").Client, orgId: string, leaseIds: string[], contactId: string | null) {
   return (await client.query<OverviewRepair>(OVERVIEW_REPAIRS_SQL, [orgId, leaseIds, contactId, OVERVIEW_REPAIRS_LIMIT])).rows
     .map(({ id, number, title, status, leaseId }) => ({ id, number, title, status, leaseId }));
+}
+/** Every open repair, independent of the list's page size. */
+async function repairCount(client: import("pg").Client, orgId: string, leaseIds: string[], contactId: string | null) {
+  return (await client.query<{ n: number }>(OVERVIEW_REPAIRS_COUNT_SQL, [orgId, leaseIds, contactId])).rows[0]?.n ?? 0;
 }
 function overviewAdmissible(session: Session) {
   return session.kind === "staff" && !session.needsSandbox && isUuid(session.orgId) && isUuid(session.liveOrgId)
@@ -237,6 +249,7 @@ export async function tenantOverview(session: Session, contactId: string, deps: 
     if (!overviewAdmissible(admitted)) return { state: "forbidden" };
     if (!isUuid(contactId)) return { state: "not_found" };
     const now = (deps.now ?? (() => new Date()))().toISOString();
+    const leaseEnd = await (deps.leaseEnd ?? leaseEndEnabledForOrg)(admitted.orgId).catch(() => false) === true;
     return await (deps.transaction ?? tx)(admitted.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
       return withEffectiveReadAuthority(client, admitted, "props.view", async (): Promise<TenantOverview> => {
@@ -251,8 +264,9 @@ export async function tenantOverview(session: Session, contactId: string, deps: 
         if (reach.lease) out.lease = await section(client, "lease", async () => ({
           leases: (await client.query<OverviewLease>(OVERVIEW_LEASES_SQL, [admitted.orgId, leaseIds])).rows
             .map(({ id, place, status, startDate, endDate, rentMinor, currency }) => ({ id, place, status, startDate, endDate, rentMinor, currency })) }));
-        if (reach.payments) out.payments = await section(client, "payments", () => monthsOf(client, admitted.orgId, leaseIds, now));
-        if (reach.repairs) out.repairs = await section(client, "repairs", async () => ({ open: await repairsOf(client, admitted.orgId, leaseIds, contactId) }));
+        if (reach.payments) out.payments = await section(client, "payments", () => monthsOf(client, admitted.orgId, leaseIds, now, leaseEnd));
+        if (reach.repairs) out.repairs = await section(client, "repairs", async () => ({
+          open: await repairsOf(client, admitted.orgId, leaseIds, contactId), total: await repairCount(client, admitted.orgId, leaseIds, contactId) }));
         if (reach.messages) out.messages = await section(client, "messages", async () => {
           const m = (await client.query<{ threadId: string; leaseId: string; at: Date; fromTenant: boolean; preview: string | null }>(
             OVERVIEW_MESSAGE_SQL, [admitted.orgId, leaseIds, contactId])).rows[0];
@@ -277,6 +291,7 @@ export async function tenantContext(session: Session, leaseId: string, deps: Ove
     if (!overviewAdmissible(admitted)) return { state: "forbidden" };
     if (!isUuid(leaseId)) return { state: "not_found" };
     const now = (deps.now ?? (() => new Date()))().toISOString();
+    const leaseEnd = await (deps.leaseEnd ?? leaseEndEnabledForOrg)(admitted.orgId).catch(() => false) === true;
     return await (deps.transaction ?? tx)(admitted.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
       return withEffectiveReadAuthority(client, admitted, "messages.send", async (): Promise<TenantContext> => {
@@ -287,11 +302,12 @@ export async function tenantContext(session: Session, leaseId: string, deps: Ove
         if (!lease) return { state: "not_found" };
         const out: Extract<TenantContext, { state: "ready" }> = { state: "ready", leaseId };
         if (reach.payments) out.rent = await section(client, "rent", async () => {
-          const { currentMonth, months } = await monthsOf(client, admitted.orgId, [leaseId], now);
-          const month = months.find(m => m.month === currentMonth && m.status !== "paid") ?? null;
+          const { currentMonth, months } = await monthsOf(client, admitted.orgId, [leaseId], now, leaseEnd);
+          // Not 已繳 and still owed: a stopped month (R11-STOPPED-ROW) is not receivable, so it shows no chip.
+          const month = months.find(m => m.month === currentMonth && m.status !== "paid" && m.status !== "stopped") ?? null;
           return { month };
         });
-        if (reach.repairs) out.repairs = await section(client, "context_repairs", async () => ({ open: (await repairsOf(client, admitted.orgId, [leaseId], null)).length }));
+        if (reach.repairs) out.repairs = await section(client, "context_repairs", async () => ({ open: await repairCount(client, admitted.orgId, [leaseId], null) }));
         return out;
       });
     }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
