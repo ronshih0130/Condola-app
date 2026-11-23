@@ -1,0 +1,48 @@
+import { withB078QueriesEdits } from "./b078-cash-candidates";
+import { withB124QueriesEdits } from "./b124-reviewed-edits";
+
+/**
+ * B-117 (TEN-53-AC8; Codex code r1 SHOULD): a tenant-withdrawn or tenant-replaced report is never offered as a bank match.
+ * The legacy /m/bank suggestions reader (listMatches, queries.ts) gains exactly this read-only clause, next to the B-078
+ * cash exclusion. Byte-for-byte pins of queries.ts (today-v3, b090 flag-off parity) apply the B-078 edits and then this
+ * one, each exactly once, so any other change to queries.ts still fails those pins. Approving such a suggestion was
+ * already refused (approveMatch, errors.paymentChangedByTenant); this only stops listing it.
+ */
+export const B117_QUERIES_EDITS: ReadonlyArray<readonly [string, string]> = [
+  [
+    "        WHERE s.org_id = $1 AND s.status = 'suggested'\n          AND p.method IS DISTINCT FROM 'cash'\n        ORDER BY s.score DESC, s.created_at DESC`,",
+    "        WHERE s.org_id = $1 AND s.status = 'suggested'\n          AND p.method IS DISTINCT FROM 'cash'\n          AND p.status NOT IN ('withdrawn','replaced')\n        ORDER BY s.score DESC, s.created_at DESC`,",
+  ],
+];
+
+export function withB117QueriesEdits(text: string): string {
+  return B117_QUERIES_EDITS.reduce((out, [from, to]) => {
+    if (out.split(from).length - 1 !== 1) throw new Error(`B-117 queries.ts edit does not apply exactly once: ${from.trim().slice(0, 60)}`);
+    return out.replace(from, to);
+  }, text);
+}
+
+/** The queries.ts pins' expected text: a baseline plus the B-078 edits, the B-124 S2a edits, then the B-117 edit
+ * (three disjoint sets: listMatches cash, leaseDetail/rentRoll written_off, listMatches withdrawn/replaced). */
+export const withQueriesEdits = (baseline: string) => withB117QueriesEdits(withB124QueriesEdits(withB078QueriesEdits(baseline)));
+
+/**
+ * B-117 (PR-061 a): the legacy readers show a tenant-withdrawn / tenant-replaced report truthfully, with the approved
+ * neutral labels (已撤回／已修改), whatever the flag. Their byte-for-byte pins (b090-flag-off-sql-parity) apply exactly
+ * these edits, each once: the flag-OFF tenant history component's status label map, and ui.tsx statusKey (legacy staff
+ * payments list). Nothing else in either file may change.
+ */
+const once = (label: string, edits: ReadonlyArray<readonly [string, string]>) => (text: string) => edits.reduce((out, [from, to]) => {
+  if (out.split(from).length - 1 !== 1) throw new Error(`B-117 ${label} edit does not apply exactly once: ${from.trim().slice(0, 60)}`);
+  return out.replace(from, to);
+}, text);
+export const B117_TENANT_HISTORY_EDITS: ReadonlyArray<readonly [string, string]> = [[
+  "({ submitted: t.submitted, confirmed: t.confirmed, rejected: t.rejected, reversed: t.reversed })[report.status]",
+  "({ submitted: t.submitted, confirmed: t.confirmed, rejected: t.rejected, reversed: t.reversed, withdrawn: t.withdrawn, replaced: t.replaced } as Record<string, string>)[report.status]",
+]];
+export const withB117TenantHistoryEdits = once("tenant-payment-history.tsx", B117_TENANT_HISTORY_EDITS);
+export const B117_UI_EDITS: ReadonlyArray<readonly [string, string]> = [[
+  '    rejected: "i_pay_rejected",\n',
+  '    rejected: "i_pay_rejected",\n    withdrawn: "i_pay_withdrawn",\n    replaced: "i_pay_replaced",\n',
+]];
+export const withB117UiEdits = once("ui.tsx", B117_UI_EDITS);

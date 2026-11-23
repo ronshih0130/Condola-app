@@ -713,6 +713,39 @@ test("B-097 adds two revoked private tables and four service-only gateways, migr
   assert.match(read("scripts/check-function-privileges.sh"), /'app\.b097_completions','app\.b097_requests'/);
 });
 
+test("B-088 adds two revoked append-only tables, three service-only gateways and five no-EXECUTE helpers, migration-owned, add-only", () => {
+  const sql = read("supabase/migrations/20261121150000_b088_ten_visit.sql");
+  const code = sql.replace(/--[^\n]*/g, "");
+  assert.deepEqual([...sql.matchAll(/CREATE FUNCTION app\.(\w+)/g)].map(match => match[1]),
+    ["b088_slots_ok", "b088_enabled", "b088_tenant_actor", "b088_current_slots", "b088_time_state", "b088_record_visit", "b088_respond_time", "b088_tenant_visits"]);
+  assert.equal((sql.match(/VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp/g) ?? []).length, 7);
+  assert.equal((sql.match(/SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS/g) ?? []).length, 2, "both writers");
+  assert.doesNotMatch(code, /CREATE OR REPLACE|DROP |ALTER FUNCTION|ALTER TABLE public|GRANT[^;]*\bON (?:TABLE )?(?:app|public)\.|INSERT INTO app\.b013|UPDATE public\./i);
+  assert.equal((code.match(/CREATE TABLE app\./g) ?? []).length, 2);
+  for (const table of ["b088_visit_events", "b088_time_responses"]) {
+    assert.match(sql, new RegExp(`ALTER TABLE app\\.${table} ENABLE ROW LEVEL SECURITY;`));
+    assert.match(sql, new RegExp(`REVOKE ALL ON app\\.${table} FROM PUBLIC,anon,authenticated,service_role;`));
+    assert.match(sql, new RegExp(`CREATE TRIGGER b088_immutable_row BEFORE UPDATE OR DELETE ON app\\.${table}`));
+    assert.match(sql, new RegExp(`CREATE TRIGGER b088_immutable_truncate BEFORE TRUNCATE ON app\\.${table}`));
+  }
+  const compact = sql.replace(/\s+/g, "");
+  for (const signature of ["b088_record_visit(uuid,uuid,text,uuid,boolean,uuid,uuid,text,text,text[])",
+    "b088_respond_time(uuid,uuid,text,uuid,boolean,uuid,uuid,uuid,text,text[])", "b088_tenant_visits(uuid,uuid,text,uuid,boolean,uuid,uuid[])"]) {
+    assert.ok(compact.includes(`REVOKEALLONFUNCTIONapp.${signature}FROMPUBLIC,anon,authenticated,service_role;`), signature);
+    assert.ok(compact.includes(`GRANTEXECUTEONFUNCTIONapp.${signature}TOservice_role;`), signature);
+    assert.ok(read("scripts/check-function-privileges.sh").includes(`app.${signature}`), signature);
+    assert.ok(read("supabase/rpc-allowlist.txt").includes(`# service-only: app.${signature}`), signature);
+  }
+  for (const signature of ["b088_slots_ok(text[])", "b088_enabled(uuid,boolean)", "b088_tenant_actor(uuid,uuid,text,uuid,uuid,boolean)",
+    "b088_current_slots(uuid,uuid)", "b088_time_state(uuid,uuid)"]) {
+    assert.ok(compact.includes(`REVOKEALLONFUNCTIONapp.${signature}FROMPUBLIC,anon,authenticated,service_role;`), signature);
+    assert.ok(!compact.includes(`GRANTEXECUTEONFUNCTIONapp.${signature}`), signature);
+  }
+  assert.equal((compact.match(/GRANT/g) ?? []).length, 3);
+  assert.match(sql, /SET LOCAL lock_timeout='5s'/);
+  assert.match(read("scripts/check-function-privileges.sh"), /B-088 gateway ACL\/config mismatch/);
+});
+
 test("B-102 adds one service-only room-issue gateway; replaces the B2 invite functions in place (ACLs kept); room-scoped seat cap and secrets", () => {
   const sql = read("supabase/migrations/20261117100000_b102_room_invites.sql");
   const compact = sql.replace(/\s+/g, "");

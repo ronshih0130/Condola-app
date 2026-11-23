@@ -1,0 +1,544 @@
+{
+ "source": "recorded on base ef8e7c0e: B078_TRACE_RECORD=<file> rls-one.sh <base worktree> ... --test-name-pattern 'full query trace'",
+ "traces": {
+  "success": [
+   {
+    "text": "BEGIN",
+    "values": null
+   },
+   {
+    "text": "SELECT set_config('request.jwt.claim.sub', $1, true)",
+    "values": [
+     "<id1>"
+    ]
+   },
+   {
+    "text": "SELECT set_config('request.jwt.claim.role', 'authenticated', true)",
+    "values": null
+   },
+   {
+    "text": "SELECT set_config('app.active_org_id', $1, true)",
+    "values": [
+     "<id2>"
+    ]
+   },
+   {
+    "text": "SELECT set_config('app.env', $1, true)",
+    "values": [
+     "live"
+    ]
+   },
+   {
+    "text": "SET LOCAL ROLE authenticated",
+    "values": null
+   },
+   {
+    "text": "SELECT property_id::text, currency FROM leases WHERE id = $1 AND org_id = $2",
+    "values": [
+     "<id3>",
+     "<id2>"
+    ]
+   },
+   {
+    "text": "SELECT to_regprocedure('app.b010_lock_payment_context(uuid,uuid,text,uuid,uuid,text)') IS NOT NULL AS present",
+    "values": null
+   },
+   {
+    "text": "SELECT app.b010_lock_payment_context($1,$2,$3,$4,$5,$6) AS enabled",
+    "values": [
+     "<id2>",
+     "<id2>",
+     "live",
+     "<id4>",
+     "<id3>",
+     "admin"
+    ]
+   },
+   {
+    "text": "SELECT EXISTS(SELECT 1 FROM public.organizations o JOIN public.platform_settings f ON f.key='notification_center_v2' WHERE o.id=$1 AND o.environment::text=$2 AND ((o.environment='live' AND o.id=$3 AND o.live_org_id IS NULL) OR (o.environment='sandbox' AND o.live_org_id=$3)) AND o.feature_flags->'notification_center_v2'='true'::jsonb AND f.value->'enabled'='true'::jsonb AND jsonb_typeof(f.value->'allowed_org_ids')='array' AND f.value->'allowed_org_ids' @> jsonb_build_array(o.id::text)) AS ok",
+    "values": [
+     "<id2>",
+     "live",
+     "<id2>"
+    ]
+   },
+   {
+    "text": "SELECT id::text FROM invoices WHERE org_id=$1 AND lease_id=$2 AND status IN ('open','partially_paid') ORDER BY id FOR UPDATE",
+    "values": [
+     "<id2>",
+     "<id3>"
+    ]
+   },
+   {
+    "text": "SELECT id::text,balance_minor::text FROM invoices WHERE org_id=$1 AND lease_id=$2 AND id=ANY($3::uuid[]) AND status IN ('open','partially_paid') AND balance_minor>0 ORDER BY due_date,created_at,id",
+    "values": [
+     "<id2>",
+     "<id3>",
+     [
+      "<id5>"
+     ]
+    ]
+   },
+   {
+    "text": "SELECT contact_id FROM lease_parties WHERE lease_id = $1 AND role = 'primary' LIMIT 1",
+    "values": [
+     "<id3>"
+    ]
+   },
+   {
+    "text": "INSERT INTO payments (\n         id, org_id, property_id, lease_id, payer_contact_id, currency, amount_minor, paid_on, method,\n         payer_account_last5, reference, status, source, submitted_by, confirmed_by, confirmed_at\n       ) VALUES (\n         $12,$1,$2,$3,$4,$5,$6,$7,$8::payment_method,$9,$10,'confirmed','manager_entry',$11,$11,now()\n       ) RETURNING id, org_id::text, property_id::text, lease_id::text, currency, amount_minor::text, payer_contact_id::text",
+    "values": [
+     "<id2>",
+     "<id6>",
+     "<id3>",
+     "<id7>",
+     "TWD",
+     100,
+     "2026-11-02",
+     "bank_transfer",
+     "12345",
+     "trace",
+     "<id1>",
+     "<id8>"
+    ]
+   },
+   {
+    "text": "INSERT INTO payment_allocations (org_id, payment_id, invoice_id, amount_minor, created_by)\n       VALUES ($1,$2,$3,$4,$5)",
+    "values": [
+     "<id2>",
+     "<id8>",
+     "<id5>",
+     100,
+     "<id1>"
+    ]
+   },
+   {
+    "text": "INSERT INTO ledger_transactions (org_id, property_id, lease_id, kind, currency, effective_date, description, source_table, source_id, created_by)\n     VALUES ($1,$2,$3,'payment',$4,current_date,'payment','payments',$5,$6) RETURNING id",
+    "values": [
+     "<id2>",
+     "<id6>",
+     "<id3>",
+     "TWD",
+     "<id8>",
+     "<id1>"
+    ]
+   },
+   {
+    "text": "INSERT INTO ledger_entries (org_id, transaction_id, account, amount_minor, currency, contact_id, property_id, lease_id, memo)\n     VALUES ($1,$2,'cash_clearing',$3,$4,$5,$6,$7,'payment'),\n            ($1,$2,'tenant_receivable',$8,$4,$5,$6,$7,'payment')",
+    "values": [
+     "<id2>",
+     "<id9>",
+     100,
+     "TWD",
+     "<id7>",
+     "<id6>",
+     "<id3>",
+     -100
+    ]
+   },
+   {
+    "text": "UPDATE payments SET ledger_transaction_id = $2 WHERE id = $1",
+    "values": [
+     "<id8>",
+     "<id9>"
+    ]
+   },
+   {
+    "text": "/* b028:notification_events_v2 probe */ SELECT EXISTS (SELECT 1 FROM public.organizations o\n  JOIN public.platform_settings f ON f.key='notification_events_v2'\n  WHERE o.id=$1 AND (o.feature_flags->'notification_events_v2'='true'::jsonb) IS TRUE\n    AND (f.value->'enabled'='true'::jsonb) IS TRUE AND (jsonb_typeof(f.value->'allowed_org_ids')='array') IS TRUE\n    AND (f.value->'allowed_org_ids' @> jsonb_build_array(o.id::text)) IS TRUE) AS enabled,\n  current_user::text AS role, (current_user=session_user) AS owner",
+    "values": [
+     "<id2>"
+    ]
+   },
+   {
+    "text": "COMMIT",
+    "values": null
+   },
+   {
+    "text": "BEGIN",
+    "values": null
+   },
+   {
+    "text": "SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true)",
+    "values": [
+     "<id1>"
+    ]
+   },
+   {
+    "text": "SET LOCAL ROLE service_role",
+    "values": null
+   },
+   {
+    "text": "SELECT c.id, c.user_id, c.locale, l.org_id\n       FROM leases l\n       JOIN lease_parties lp ON lp.lease_id = l.id AND lp.role = 'primary'\n       JOIN contacts c ON c.id = lp.contact_id\n      WHERE l.id = $1\n      LIMIT 1",
+    "values": [
+     "<id3>"
+    ]
+   },
+   {
+    "text": "SELECT environment::text AS environment FROM organizations WHERE id = $1",
+    "values": [
+     "<id2>"
+    ]
+   },
+   {
+    "text": "INSERT INTO notifications (\n       org_id, event_type, template_key, recipient_contact_id, recipient_user_id, lease_id, locale, payload, dedupe_key, status\n     ) VALUES ($1,$2,$3,$4,$5,$6,$7,'{\"demo\":true}'::jsonb,$8,'queued')\n     RETURNING id",
+    "values": [
+     "<id2>",
+     "payment_confirmed",
+     "notifications.payment_confirmed",
+     "<id7>",
+     "<id10>",
+     "<id3>",
+     "zh-TW",
+     "payment_confirmed:<id3>:<id11>"
+    ]
+   },
+   {
+    "text": "INSERT INTO deliveries (org_id, notification_id, channel, recipient_contact_id, recipient_user_id, status, provider, counts_toward_quota, error)\n     VALUES ($1,$2,'line',$3,$4,$5,$6,false,$7)",
+    "values": [
+     "<id2>",
+     "<id12>",
+     "<id7>",
+     "<id10>",
+     "skipped",
+     "demo_line",
+     "demo_not_sent"
+    ]
+   },
+   {
+    "text": "COMMIT",
+    "values": null
+   }
+  ],
+  "refusal": [
+   {
+    "text": "BEGIN",
+    "values": null
+   },
+   {
+    "text": "SELECT set_config('request.jwt.claim.sub', $1, true)",
+    "values": [
+     "<id1>"
+    ]
+   },
+   {
+    "text": "SELECT set_config('request.jwt.claim.role', 'authenticated', true)",
+    "values": null
+   },
+   {
+    "text": "SELECT set_config('app.active_org_id', $1, true)",
+    "values": [
+     "<id2>"
+    ]
+   },
+   {
+    "text": "SELECT set_config('app.env', $1, true)",
+    "values": [
+     "live"
+    ]
+   },
+   {
+    "text": "SET LOCAL ROLE authenticated",
+    "values": null
+   },
+   {
+    "text": "SELECT property_id::text, currency FROM leases WHERE id = $1 AND org_id = $2",
+    "values": [
+     "<id3>",
+     "<id2>"
+    ]
+   },
+   {
+    "text": "ROLLBACK",
+    "values": null
+   }
+  ],
+  "first": [
+   {
+    "text": "BEGIN",
+    "values": null
+   },
+   {
+    "text": "SELECT set_config('request.jwt.claim.sub', $1, true)",
+    "values": [
+     "<id1>"
+    ]
+   },
+   {
+    "text": "SELECT set_config('request.jwt.claim.role', 'authenticated', true)",
+    "values": null
+   },
+   {
+    "text": "SELECT set_config('app.active_org_id', $1, true)",
+    "values": [
+     "<id2>"
+    ]
+   },
+   {
+    "text": "SELECT set_config('app.env', $1, true)",
+    "values": [
+     "live"
+    ]
+   },
+   {
+    "text": "SET LOCAL ROLE authenticated",
+    "values": null
+   },
+   {
+    "text": "SELECT property_id::text, currency FROM leases WHERE id = $1 AND org_id = $2",
+    "values": [
+     "<id3>",
+     "<id2>"
+    ]
+   },
+   {
+    "text": "SELECT to_regprocedure('app.b010_lock_payment_context(uuid,uuid,text,uuid,uuid,text)') IS NOT NULL AS present",
+    "values": null
+   },
+   {
+    "text": "SELECT app.b010_lock_payment_context($1,$2,$3,$4,$5,$6) AS enabled",
+    "values": [
+     "<id2>",
+     "<id2>",
+     "live",
+     "<id4>",
+     "<id3>",
+     "admin"
+    ]
+   },
+   {
+    "text": "SELECT property_id::text,currency FROM leases WHERE id=$1 AND org_id=$2",
+    "values": [
+     "<id3>",
+     "<id2>"
+    ]
+   },
+   {
+    "text": "SELECT app.b010_payment_command_lookup($1,$2,$3,$4,$5,$6,$7,$8)::text AS id",
+    "values": [
+     "<id2>",
+     "<id2>",
+     "live",
+     "<id4>",
+     "<id3>",
+     "admin",
+     "<id5>",
+     "2cc7e0a126d1cbb8f2b6c1c234ddea4b9c3e2277aa0ca0f83dcdaecbc8c058df"
+    ]
+   },
+   {
+    "text": "SELECT EXISTS(SELECT 1 FROM public.organizations o JOIN public.platform_settings f ON f.key='notification_center_v2' WHERE o.id=$1 AND o.environment::text=$2 AND ((o.environment='live' AND o.id=$3 AND o.live_org_id IS NULL) OR (o.environment='sandbox' AND o.live_org_id=$3)) AND o.feature_flags->'notification_center_v2'='true'::jsonb AND f.value->'enabled'='true'::jsonb AND jsonb_typeof(f.value->'allowed_org_ids')='array' AND f.value->'allowed_org_ids' @> jsonb_build_array(o.id::text)) AS ok",
+    "values": [
+     "<id2>",
+     "live",
+     "<id2>"
+    ]
+   },
+   {
+    "text": "SELECT id::text FROM invoices WHERE org_id=$1 AND lease_id=$2 AND status IN ('open','partially_paid') ORDER BY id FOR UPDATE",
+    "values": [
+     "<id2>",
+     "<id3>"
+    ]
+   },
+   {
+    "text": "SELECT id::text,balance_minor::text FROM invoices WHERE org_id=$1 AND lease_id=$2 AND id=ANY($3::uuid[]) AND status IN ('open','partially_paid') AND balance_minor>0 ORDER BY due_date,created_at,id",
+    "values": [
+     "<id2>",
+     "<id3>",
+     [
+      "<id6>"
+     ]
+    ]
+   },
+   {
+    "text": "SELECT to_regprocedure('app.b010_lock_payment_context(uuid,uuid,text,uuid,uuid,text)') IS NOT NULL AS present",
+    "values": null
+   },
+   {
+    "text": "SELECT app.b010_lock_payment_context($1,$2,$3,$4,$5,$6) AS enabled",
+    "values": [
+     "<id2>",
+     "<id2>",
+     "live",
+     "<id4>",
+     "<id3>",
+     "admin"
+    ]
+   },
+   {
+    "text": "SELECT contact_id FROM lease_parties WHERE lease_id = $1 AND role = 'primary' LIMIT 1",
+    "values": [
+     "<id3>"
+    ]
+   },
+   {
+    "text": "INSERT INTO payments (\n         id, org_id, property_id, lease_id, payer_contact_id, currency, amount_minor, paid_on, method,\n         payer_account_last5, reference, status, source, submitted_by, confirmed_by, confirmed_at\n       ) VALUES (\n         $12,$1,$2,$3,$4,$5,$6,$7,$8::payment_method,$9,$10,'confirmed','manager_entry',$11,$11,now()\n       ) RETURNING id, org_id::text, property_id::text, lease_id::text, currency, amount_minor::text, payer_contact_id::text",
+    "values": [
+     "<id2>",
+     "<id7>",
+     "<id3>",
+     "<id8>",
+     "TWD",
+     100,
+     "2026-11-02",
+     "bank_transfer",
+     "12345",
+     "trace",
+     "<id1>",
+     "<id9>"
+    ]
+   },
+   {
+    "text": "SELECT collector FROM app.b010_payment_collector($1)",
+    "values": [
+     "<id9>"
+    ]
+   },
+   {
+    "text": "INSERT INTO payment_allocations (org_id, payment_id, invoice_id, amount_minor, created_by)\n       VALUES ($1,$2,$3,$4,$5)",
+    "values": [
+     "<id2>",
+     "<id9>",
+     "<id6>",
+     100,
+     "<id1>"
+    ]
+   },
+   {
+    "text": "INSERT INTO ledger_transactions (org_id, property_id, lease_id, kind, currency, effective_date, description, source_table, source_id, created_by)\n     VALUES ($1,$2,$3,'payment',$4,current_date,'payment','payments',$5,$6) RETURNING id",
+    "values": [
+     "<id2>",
+     "<id7>",
+     "<id3>",
+     "TWD",
+     "<id9>",
+     "<id1>"
+    ]
+   },
+   {
+    "text": "INSERT INTO ledger_entries (org_id, transaction_id, account, amount_minor, currency, contact_id, property_id, lease_id, memo)\n     VALUES ($1,$2,'cash_clearing',$3,$4,$5,$6,$7,'payment'),\n            ($1,$2,'tenant_receivable',$8,$4,$5,$6,$7,'payment')",
+    "values": [
+     "<id2>",
+     "<id10>",
+     100,
+     "TWD",
+     "<id8>",
+     "<id7>",
+     "<id3>",
+     -100
+    ]
+   },
+   {
+    "text": "UPDATE payments SET ledger_transaction_id = $2 WHERE id = $1",
+    "values": [
+     "<id9>",
+     "<id10>"
+    ]
+   },
+   {
+    "text": "SELECT app.b010_emit_payment_event($1,$2)::text AS id",
+    "values": [
+     "<id9>",
+     "payment_confirmed"
+    ]
+   },
+   {
+    "text": "/* b028:notification_events_v2 probe */ SELECT EXISTS (SELECT 1 FROM public.organizations o\n  JOIN public.platform_settings f ON f.key='notification_events_v2'\n  WHERE o.id=$1 AND (o.feature_flags->'notification_events_v2'='true'::jsonb) IS TRUE\n    AND (f.value->'enabled'='true'::jsonb) IS TRUE AND (jsonb_typeof(f.value->'allowed_org_ids')='array') IS TRUE\n    AND (f.value->'allowed_org_ids' @> jsonb_build_array(o.id::text)) IS TRUE) AS enabled,\n  current_user::text AS role, (current_user=session_user) AS owner",
+    "values": [
+     "<id2>"
+    ]
+   },
+   {
+    "text": "SELECT app.b010_payment_command_store($1,$2,$3,$4)",
+    "values": [
+     "<id2>",
+     "<id5>",
+     "2cc7e0a126d1cbb8f2b6c1c234ddea4b9c3e2277aa0ca0f83dcdaecbc8c058df",
+     "<id9>"
+    ]
+   },
+   {
+    "text": "COMMIT",
+    "values": null
+   }
+  ],
+  "replay": [
+   {
+    "text": "BEGIN",
+    "values": null
+   },
+   {
+    "text": "SELECT set_config('request.jwt.claim.sub', $1, true)",
+    "values": [
+     "<id1>"
+    ]
+   },
+   {
+    "text": "SELECT set_config('request.jwt.claim.role', 'authenticated', true)",
+    "values": null
+   },
+   {
+    "text": "SELECT set_config('app.active_org_id', $1, true)",
+    "values": [
+     "<id2>"
+    ]
+   },
+   {
+    "text": "SELECT set_config('app.env', $1, true)",
+    "values": [
+     "live"
+    ]
+   },
+   {
+    "text": "SET LOCAL ROLE authenticated",
+    "values": null
+   },
+   {
+    "text": "SELECT property_id::text, currency FROM leases WHERE id = $1 AND org_id = $2",
+    "values": [
+     "<id3>",
+     "<id2>"
+    ]
+   },
+   {
+    "text": "SELECT to_regprocedure('app.b010_lock_payment_context(uuid,uuid,text,uuid,uuid,text)') IS NOT NULL AS present",
+    "values": null
+   },
+   {
+    "text": "SELECT app.b010_lock_payment_context($1,$2,$3,$4,$5,$6) AS enabled",
+    "values": [
+     "<id2>",
+     "<id2>",
+     "live",
+     "<id4>",
+     "<id3>",
+     "admin"
+    ]
+   },
+   {
+    "text": "SELECT property_id::text,currency FROM leases WHERE id=$1 AND org_id=$2",
+    "values": [
+     "<id3>",
+     "<id2>"
+    ]
+   },
+   {
+    "text": "SELECT app.b010_payment_command_lookup($1,$2,$3,$4,$5,$6,$7,$8)::text AS id",
+    "values": [
+     "<id2>",
+     "<id2>",
+     "live",
+     "<id4>",
+     "<id3>",
+     "admin",
+     "<id5>",
+     "2cc7e0a126d1cbb8f2b6c1c234ddea4b9c3e2277aa0ca0f83dcdaecbc8c058df"
+    ]
+   },
+   {
+    "text": "COMMIT",
+    "values": null
+   }
+  ]
+ }
+}

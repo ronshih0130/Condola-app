@@ -9,6 +9,7 @@ import { leaseSearchSql } from "./list-search";
 import type { tx } from "./db";
 import { FlowError } from "./errors";
 import type { Session } from "./types";
+import { withoutB124LeasePageEdits } from "./b124-reviewed-edits";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const session: Session = { userId: id(1), sessionId: id(2), orgId: id(3), liveOrgId: id(3), environment: "live", kind: "staff", role: "manager",
@@ -96,7 +97,8 @@ test("OFF parity: /m/leases legacy branch is byte-identical once the v3 gate is 
 test("/m/leases/[id] is the existing page for every request and query: byte-identical to origin/main", () => {
   const current = readFileSync("src/app/m/leases/[id]/page.tsx", "utf8");
   // origin/main 578cdfd, frozen independently of HEAD. No brand_v3 branch, so no query reaches a v3 page.
-  assert.equal(createHash("sha256").update(current).digest("hex"), "7e563b7c2dfc90f9e7d6c7b0e59e433aa25419c4252dae906249dbc86f7718ee");
+  // B-124 S2a (MGT-157-AC7): minus exactly the flag-gated 「已退租・待收」 chip edits (withoutB124LeasePageEdits).
+  assert.equal(createHash("sha256").update(withoutB124LeasePageEdits(current)).digest("hex"), "7e563b7c2dfc90f9e7d6c7b0e59e433aa25419c4252dae906249dbc86f7718ee");
   assert.doesNotMatch(current, /brand-v3|brandV3|components\/v3/);
   assert.equal(existsSync("src/components/v3/m/leases/lease.tsx"), false);
 });

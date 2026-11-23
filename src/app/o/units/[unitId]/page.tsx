@@ -1,4 +1,7 @@
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
+import { ownerHomeHref, ownerUnitLanding } from "@/components/v3/notifications/owner-landing";
+import { ownerPrivacy } from "@/server/auth";
+import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { OwnerUnitError, OwnerUnitNoPerm, OwnerUnitView } from "@/components/v3/owner/unit";
 import { ownerUnitHref } from "@/components/v3/owner/units";
 import { ownerUnit } from "@/server/b092-owner-unit";
@@ -17,17 +20,31 @@ export default withPageFlagGate({
   flagKey: "brand_v3",
   flag: async session => brandV3EnabledForOrg(session.orgId),
 }, async ({ params, searchParams }: {
-  params: Promise<{ unitId: string }>; searchParams: Promise<{ room?: string | string[] }>;
+  params: Promise<{ unitId: string }>; searchParams: Promise<{ room?: string | string[]; [key: string]: string | string[] | undefined }>;
 }, session) => {
   const { unitId } = await params;
-  const { room } = await searchParams;
+  const query = await searchParams;
+  const { room } = query;
   const roomId = room ?? null;
   const result = await ownerUnit(session, unitId, roomId);
   if (result.state === "off") notFound();
-  if (result.state === "forbidden") return <OwnerUnitNoPerm locale={session.locale} />;
+  // B-064 notification landing (via=n only): forbidden → N-DEEP; vacant → 首頁 at the property; the repair gone → line.
+  // Without via=n nothing below calls a B-064 helper, so the page reads exactly what it read before.
+  const viaNotification = query.via === "n";
+  const company = viaNotification ? (await ownerPrivacy((await guardEffectiveSession(session, null)).orgId)).name : "";
+  if (result.state === "forbidden") {
+    const landing = viaNotification ? ownerUnitLanding(session, query, "forbidden", false, company) : null;
+    return landing && landing !== "home" ? landing : <OwnerUnitNoPerm locale={session.locale} />;
+  }
   if (result.state !== "ready") {
     return <OwnerUnitError locale={session.locale} retryHref={typeof roomId === "string" || roomId === null ? ownerUnitHref({ unitId, roomId }) : "/o"} />;
   }
-  if (result.unit.vacant) notFound();
-  return <OwnerUnitView unit={result.unit} locale={session.locale} calendar={session.calendar} />;
+  if (result.unit.vacant) {
+    if (viaNotification && ownerUnitLanding(session, query, "vacant", false, company) === "home") redirect(ownerHomeHref(query));
+    notFound();
+  }
+  if (!viaNotification) return <OwnerUnitView unit={result.unit} locale={session.locale} calendar={session.calendar} />;
+  const ticket = typeof query.ticket === "string" ? query.ticket.toLowerCase() : null;
+  const notice = ownerUnitLanding(session, query, "ready", Boolean(ticket && result.unit.repairs.some(r => r.id === ticket)), company);
+  return <>{notice !== "home" ? notice : null}<OwnerUnitView unit={result.unit} locale={session.locale} calendar={session.calendar} /></>;
 });

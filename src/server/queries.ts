@@ -772,7 +772,7 @@ export async function leaseDetail(session: Session, id: string) {
       client,
       `SELECT id::text, status::text, total_minor::text AS total, paid_minor::text AS paid,
               balance_minor::text AS balance, currency, due_date::text
-         FROM invoices WHERE lease_id = $1 AND status <> 'void' ORDER BY issue_date, created_at`,
+         FROM invoices WHERE lease_id = $1 AND status NOT IN ('void','written_off') ORDER BY issue_date, created_at`,
       [id],
     );
     const lines = invoices.length
@@ -879,6 +879,8 @@ export async function listMatches(session: Session) {
          JOIN payments p ON p.id = s.payment_id
          LEFT JOIN contacts c ON c.id = p.payer_contact_id
         WHERE s.org_id = $1 AND s.status = 'suggested'
+          AND p.method IS DISTINCT FROM 'cash'
+          AND p.status NOT IN ('withdrawn','replaced')
         ORDER BY s.score DESC, s.created_at DESC`,
       [session.orgId],
     )), requireOrgScope(session), effectiveReadOptions(session),
@@ -894,6 +896,7 @@ export async function latestUnmatchedPayment(session: Session) {
       `SELECT paid_on::text, amount_minor::text, payer_account_last5 AS last5, currency
          FROM payments
         WHERE org_id = $1 AND bank_transaction_id IS NULL AND status IN ('submitted','confirmed')
+          AND method IS DISTINCT FROM 'cash'
         ORDER BY created_at DESC LIMIT 1`,
       [session.orgId],
     )), requireOrgScope(session), effectiveReadOptions(session),
@@ -1067,7 +1070,7 @@ export async function rentRoll(session: Session) {
                   coalesce(sum(i.balance_minor) FILTER (WHERE i.status IN ('open','partially_paid')), 0) AS balance,
                   min(i.due_date) FILTER (WHERE i.status IN ('open','partially_paid') AND i.balance_minor > 0) AS due_date
              FROM invoices i
-            WHERE l.id IS NOT NULL AND i.lease_id = l.id AND i.status <> 'void'
+            WHERE l.id IS NOT NULL AND i.lease_id = l.id AND i.status NOT IN ('void','written_off')
               AND i.period_start >= date_trunc('month', current_date)::date
               AND i.period_start < (date_trunc('month', current_date) + interval '1 month')::date
          ) inv ON true

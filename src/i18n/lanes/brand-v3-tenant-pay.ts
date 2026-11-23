@@ -8,6 +8,10 @@ import type { Locale } from "../index";
 // 2026-11-18 10:40 PST). The lead sentence and the loading/error pair are the RT-HOME lane's (same approved words); the
 // over-limit and last-five messages are the existing B-087 / payment errors; `saving` reuses the existing 「處理中…」.
 // No staff payment words on the tenant side (TEN-52-AC4). EN is a draft translation.
+// B-117 (TEN-53-AC8 Ron 2026-11-18 Q4 = A; TEN-53-AC9a 2026-11-21 ~17:32 PT 「Approve」; Round 10 batch 2 Q36–Q40
+// 2026-11-21 ~18:45 PT 「all choose A」, screens RT-PAY-EDIT, RT-PAY-WD, R10-PAY-WD-TEN, R10-PAY-MULTI, R10-PAY-EDIT-CAP):
+// edit, withdraw, history withdrawn/replaced, withdrawnLine, confirmedLine, withdraw*, editMax, raceConfirmed, and
+// billOverdue (Q38 「逾期未繳」, Ron's term, PLT-49; the design session confirmed it for this line).
 const copy = {
   "zh-TW": {
     place: "物件",
@@ -30,7 +34,17 @@ const copy = {
     noAccount: "管理方還沒提供匯款帳戶，請直接問他們。",
     message: "傳訊息",
     historyTitle: "之前的繳款",
-    history: { confirmed: "已確認", submitted: "等待確認", rejected: "未通過", reversed: "確認已撤銷" },
+    history: { confirmed: "已確認", submitted: "等待確認", rejected: "未通過", reversed: "確認已撤銷", withdrawn: "已撤回", replaced: "已修改" },
+    billOverdue: "逾期未繳",
+    edit: "修改",
+    withdraw: "撤回",
+    withdrawnLine: "撤回了，不算進已繳。",
+    confirmedLine: "已經確認了，要更正請傳訊息給{company}。",
+    withdrawTitle: "撤回這筆回報？",
+    withdrawBody: "撤回後不算數，可以重新回報。",
+    withdrawConfirm: "確定撤回",
+    editMax: "最多 {amount}（還沒回報的部分加上這一筆）。",
+    raceConfirmed: "{company}剛確認了這筆，不能再改。",
     monthWithYear: "{year} 年 {month} 月",
     reportsIn: "{month}的回報",
     paidOn: "匯款日期",
@@ -68,7 +82,17 @@ const copy = {
     noAccount: "Your management company has not added a payment account yet. Please ask them directly.",
     message: "Send a message",
     historyTitle: "Earlier payments",
-    history: { confirmed: "Confirmed", submitted: "Waiting to be confirmed", rejected: "Not accepted", reversed: "Confirmation reversed" },
+    history: { confirmed: "Confirmed", submitted: "Waiting to be confirmed", rejected: "Not accepted", reversed: "Confirmation reversed", withdrawn: "Withdrawn", replaced: "Edited" },
+    billOverdue: "Overdue",
+    edit: "Edit",
+    withdraw: "Withdraw",
+    withdrawnLine: "Withdrawn, so it does not count as paid.",
+    confirmedLine: "Already confirmed. To correct it, send a message to {company}.",
+    withdrawTitle: "Withdraw this report?",
+    withdrawBody: "Once withdrawn it no longer counts. You can report again.",
+    withdrawConfirm: "Withdraw",
+    editMax: "Up to {amount} (the part not reported yet plus this report).",
+    raceConfirmed: "{company} just confirmed this one, so it can no longer be changed.",
     monthWithYear: "{month} {year}",
     reportsIn: "Reports in {month}",
     paidOn: "Transfer date",

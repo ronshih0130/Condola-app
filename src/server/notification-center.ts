@@ -6,6 +6,7 @@ import { isUuid } from "./repair-rules";
 import { hashVendorToken, vendorTokenAcceptable } from "./vendor-repair-rules";
 import type { Session } from "./types";
 import type { Client } from "pg";
+import { createHash } from "node:crypto";
 
 export type CenterKind = "rent_due" | "rent_overdue" | "rent_manual" | "payment_confirmed" | "payment_rejected" | "payment_reversed" | "vendor_job_assigned";
 export type CenterItem = { recipient_id:string; kind:CenterKind; occurred_at:string; read_at:string|null };
@@ -98,4 +99,115 @@ export async function centerVendorItems(token:string, mark:string|null=null,curs
     return readOnly ? {...result,readOnly:true} : result;
   });
   if(result.kind==="busy") throw new CenterBusyError(); if(result.kind==="denied") throw new CenterDeniedError(); return result.value;
+}
+
+// ---------- B-064 (WB-4): 3.0 lists, open = mark + destination, signed-in vendor account ----------
+// Separate from the legacy readers above, which stay byte-for-byte; the legacy pages keep calling them.
+
+export type CenterRowV3 = CenterItem & { place: string | null; unit_label: string | null; org_timezone: string | null };
+export type CenterPageV3 = { items: CenterRowV3[]; continuation: string | null };
+export type CenterDestination = {
+  kind: "rent" | "payment" | "repair"; ref: string; lease: string | null; unit: string | null; room: string | null;
+  property: string | null; month: string | null;
+};
+export type CenterOpened = { item: CenterRowV3; destination: CenterDestination | null };
+type GatewayRowV3 = CenterRow & { place: string | null; unit_label: string | null; org_timezone: string | null;
+  dest_kind: CenterDestination["kind"] | null; dest_ref: string | null; dest_lease: string | null; dest_unit: string | null;
+  dest_room: string | null; dest_property: string | null; dest_month: string | null };
+const V3_COLUMNS = `recipient_id::text,kind,occurred_at::text,read_at::text,continuation::text,place,unit_label,org_timezone,
+  dest_kind,dest_ref::text,dest_lease::text,dest_unit::text,dest_room::text,dest_property::text,dest_month`;
+
+/**
+ * B-064 only: centerCall plus one difference. A 42501 'Notification unavailable' raised BY COMMIT (the deferred
+ * re-checks, e.g. app.b064_vendor_account_mark_commit for a job that expired meanwhile) is `denied`, not an
+ * error: the failed COMMIT has already rolled the transaction back, so no read persists. centerCall is unchanged.
+ */
+async function centerOpenCall<T>(userId: string | null, query: (client: Client) => Promise<T>): Promise<Attempt<T>> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await withClient(async client => {
+      let begun = false, committing = false, gatewayStarted = false;
+      try {
+        await client.query("BEGIN"); begun = true;
+        if (userId) await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('request.jwt.claim.role','service_role',true)`, [userId]);
+        else await client.query(`SELECT set_config('request.jwt.claim.role','service_role',true)`);
+        await client.query("SET LOCAL ROLE service_role");
+        gatewayStarted = true; const value = await query(client);
+        committing = true; await client.query("COMMIT"); begun = false;
+        return { kind: "ok", value } as const;
+      } catch (error) {
+        const commitFailed = committing;
+        if (begun && !commitFailed) {
+          try { await client.query("ROLLBACK"); } catch (rollbackError) { throw mapDbError(rollbackError); }
+        }
+        if (error instanceof CenterDeniedError) return { kind: "denied" } as const;
+        const code = typeof error === "object" && error !== null && "code" in error ? (error as { code?: unknown }).code : undefined;
+        const unavailable = code === "42501" && error instanceof Error && error.message === "Notification unavailable";
+        if (commitFailed && unavailable) return { kind: "denied" } as const;
+        if (begun && gatewayStarted && !committing && code === "55P03") return { kind: "busy" } as const;
+        if (begun && gatewayStarted && !committing && unavailable) return { kind: "denied" } as const;
+        throw mapDbError(error);
+      }
+    });
+    if (result.kind !== "busy" || attempt === 1) return result;
+  }
+  throw new Error("Notification unavailable");
+}
+function pageV3(rows: GatewayRowV3[]): CenterPageV3 {
+  return {
+    items: rows.filter(r => Boolean(r.recipient_id && r.kind && r.occurred_at)).map(r => ({ recipient_id: r.recipient_id!, kind: r.kind!,
+      occurred_at: r.occurred_at!, read_at: r.read_at, place: r.place, unit_label: r.unit_label, org_timezone: r.org_timezone })),
+    continuation: rows.find(r => r.continuation)?.continuation ?? null,
+  };
+}
+function opened(rows: GatewayRowV3[]): CenterOpened | null {
+  const row = rows.find(r => r.recipient_id);
+  if (!row || rows.filter(r => r.recipient_id).length !== 1) return null;
+  const item = pageV3([row]).items[0];
+  if (!item) return null;
+  const destination = row.dest_kind && row.dest_ref ? { kind: row.dest_kind, ref: row.dest_ref, lease: row.dest_lease, unit: row.dest_unit,
+    room: row.dest_room, property: row.dest_property, month: row.dest_month } : null;
+  return { item, destination };
+}
+function unwrap<T>(result: Attempt<T>): T {
+  if (result.kind === "busy") throw new CenterBusyError();
+  if (result.kind === "denied") throw new CenterDeniedError();
+  return result.value;
+}
+
+/** N-OWN / N-TEN / M-NOTI list page through app.b064_center_session (list mode: no destination ids). */
+export async function centerSessionPage(session: Session, cursor?: string): Promise<CenterPageV3> {
+  session = await guardEffectiveSession(session, null);
+  if (cursor && !isUuid(cursor)) throw new CenterDeniedError();
+  const parameters = args(session);
+  return unwrap(await centerOpenCall(session.userId, async c => pageV3((await c.query<GatewayRowV3>(
+    `SELECT ${V3_COLUMNS} FROM app.b064_center_session($1,$2,$3,$4,$5,$6,NULL,$7)`, [...parameters, cursor ?? null])).rows)));
+}
+/** Open = mark read + destination, one transaction. null: no such row for this recipient (nothing marked). */
+export async function centerSessionOpen(session: Session, recipientId: string): Promise<CenterOpened | null> {
+  session = await guardEffectiveSession(session, null);
+  if (!isUuid(recipientId)) throw new CenterDeniedError();
+  const parameters = args(session);
+  return unwrap(await centerOpenCall(session.userId, async c => opened((await c.query<GatewayRowV3>(
+    `SELECT ${V3_COLUMNS} FROM app.b064_center_session($1,$2,$3,$4,$5,$6,$7,NULL)`, [...parameters, recipientId])).rows)));
+}
+
+/** The vendor account session cookie's hash, as vendor-workbench.ts does; the cookie itself never leaves here. */
+export function vendorAccountHash(credential: string) { return createHash("sha256").update(credential).digest("hex"); }
+const credentialOk = (credential: string, orgId: string) => credential.length > 0 && credential.length <= 512 && isUuid(orgId);
+
+export async function centerVendorAccountAdmission(credential: string, orgId: string): Promise<CenterAdmission> {
+  if (!credentialOk(credential, orgId)) return "denied";
+  const result = await centerOpenCall(null, async c => (await c.query<{ enabled: boolean }>(
+    "SELECT app.b064_center_vendor_account_enabled($1,$2) AS enabled", [vendorAccountHash(credential), orgId])).rows[0].enabled);
+  return result.kind === "ok" ? (result.value ? "enabled" : "disabled") : result.kind;
+}
+export async function centerVendorAccountPage(credential: string, orgId: string, cursor?: string): Promise<CenterPageV3> {
+  if (!credentialOk(credential, orgId) || (cursor && !isUuid(cursor))) throw new CenterDeniedError();
+  return unwrap(await centerOpenCall(null, async c => pageV3((await c.query<GatewayRowV3>(
+    `SELECT ${V3_COLUMNS} FROM app.b064_center_vendor_account($1,$2,NULL,$3)`, [vendorAccountHash(credential), orgId, cursor ?? null])).rows)));
+}
+export async function centerVendorAccountOpen(credential: string, orgId: string, recipientId: string): Promise<CenterOpened | null> {
+  if (!credentialOk(credential, orgId) || !isUuid(recipientId)) throw new CenterDeniedError();
+  return unwrap(await centerOpenCall(null, async c => opened((await c.query<GatewayRowV3>(
+    `SELECT ${V3_COLUMNS} FROM app.b064_center_vendor_account($1,$2,$3,NULL)`, [vendorAccountHash(credential), orgId, recipientId])).rows)));
 }

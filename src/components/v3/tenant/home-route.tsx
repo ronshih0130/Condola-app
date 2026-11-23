@@ -1,12 +1,21 @@
 import React, { Suspense, type ReactNode } from "react";
 import { tenantHomeView } from "../../../server/b090-tenant-home";
+import { FlowError, logServerError } from "../../../server/errors";
+import { tenantHandoverCards } from "../../../server/handover";
 import type { Session } from "../../../server/types";
 import { TenantHomeLoading, TenantHomeState } from "./home";
 
 /** RT-HOME data in its own boundary so the skeleton shows while the readers run (TEN-54-AC4). */
 async function TenantHomeBody({ session, leaseId, company, legacy }: { session: Session; leaseId: string; company: string; legacy: () => Promise<ReactNode> }) {
-  const view = await tenantHomeView(session, leaseId);
-  return <TenantHomeState view={view} locale={session.locale} name={session.name} company={company} legacy={view.state === "off" ? await legacy() : null} />;
+  const [view, handover] = await Promise.all([tenantHomeView(session, leaseId), handoverCards(session, leaseId)]);
+  return <TenantHomeState view={view} locale={session.locale} name={session.name} company={company} legacy={view.state === "off" ? await legacy() : null}
+    handover={handover} leaseId={leaseId} />;
+}
+
+/** B-114 TEN-58-AC1: an optional read. The handover gate being off (notFound) hides the card; any other failure is logged and also only hides it. */
+async function handoverCards(session: Session, leaseId: string) {
+  try { return await tenantHandoverCards(session, leaseId); }
+  catch (error) { if (!(error instanceof FlowError)) logServerError("b114_tenant_home_handover", error); return []; }
 }
 
 export function TenantHomeV3Route(props: { session: Session; leaseId: string; company: string; legacy: () => Promise<ReactNode> }) {

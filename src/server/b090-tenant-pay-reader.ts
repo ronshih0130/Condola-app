@@ -9,7 +9,7 @@ import {
   TENANT_HISTORY_CONTEXT_SQL as ctx, TENANT_HISTORY_OWN_REPORT_SQL as personal, TENANT_HISTORY_PARTY_SQL as party, tenantHistorySessionValid,
 } from "./tenant-payment-history";
 import { tenantHomeFacts, type TenantHomeBill, type TenantHomeFacts } from "./b090-tenant-home-rules";
-import { PAY_HISTORY_MONTHS, PAY_MONTH_REPORTS, payMonthFacts, type PayMonthReportRow, type PayMonthRow, type TenantPayFacts } from "./b090-tenant-pay-rules";
+import { billMonths, OWN_PENDING_LIMIT, PAY_HISTORY_MONTHS, PAY_MONTH_REPORTS, payMonthFacts, type PayMonthReportRow, type PayMonthRow, type TenantPayFacts } from "./b090-tenant-pay-rules";
 import type { Session } from "./types";
 
 /**
@@ -78,7 +78,9 @@ export async function tenantPayRead(s: Session, leaseId: string): Promise<Tenant
          SELECT o.ym,count(*)::int AS n,count(DISTINCT o.currency)::int AS currencies,coalesce(sum(o.amount_minor) FILTER (WHERE o.status IN ('submitted','confirmed')),0)::text AS counted,
           bool_or(o.status='submitted') AS any_submitted,bool_or(o.status='confirmed') AS any_confirmed,(array_agg(o.status ORDER BY ${order}))[1] AS newest_status,
           (array_agg(o.amount_minor::text ORDER BY ${order}))[1] AS newest_amount,(array_agg(o.currency ORDER BY ${order}))[1] AS currency,
-          (array_agg(o.rejected_reason ORDER BY ${order}) FILTER (WHERE o.status='rejected'))[1] AS newest_reason
+          (array_agg(o.rejected_reason ORDER BY ${order}) FILTER (WHERE o.status='rejected'))[1] AS newest_reason,
+          (array_agg(o.status ORDER BY ${order}) FILTER (WHERE o.status NOT IN ('withdrawn','replaced')))[1] AS newest_live_status,
+          (array_agg(o.amount_minor::text ORDER BY ${order}) FILTER (WHERE o.status NOT IN ('withdrawn','replaced')))[1] AS newest_live_amount
          FROM own o JOIN months m ON m.ym=o.ym GROUP BY o.ym ORDER BY o.ym DESC`,
         [s.orgId, s.userId, leaseId, PAY_HISTORY_MONTHS + 1]);
       const shown = months.rows.slice(0, PAY_HISTORY_MONTHS);
@@ -88,9 +90,23 @@ export async function tenantPayRead(s: Session, leaseId: string): Promise<Tenant
         [s.orgId, s.userId, leaseId, shown.map(m => m.ym), PAY_MONTH_REPORTS]) : { rows: [] as PayMonthReportRow[] };
       const history = payMonthFacts(shown, rows.rows);
       if (!history) return unavailable;
+      // B-117 TEN-53-AC8: the caller's own waiting reports, for 修改／撤回 and the edit prefill (the actions are gated).
+      const pending = await c.query<{ id: string; amount: string; currency: string; paid_on: string; last5: string | null; reference: string | null }>(
+        `SELECT p.id::text,p.amount_minor::text amount,p.currency::text,p.paid_on::text,p.payer_account_last5::text last5,p.reference
+         FROM public.payments p WHERE ${personal} AND p.status='submitted' ORDER BY p.submitted_at DESC,p.id DESC LIMIT $4`,
+        [s.orgId, s.userId, leaseId, OWN_PENDING_LIMIT]);
+      // B-117 (PR-061 a): the TEN-51 「輪到你・重新回報」 reason, read directly (never from a paged history list that
+      // withdrawn rows could fill): the lease's newest refused tenant report, when it is the caller's own.
+      const refused = await c.query<{ reason: string | null }>(
+        `SELECT p.rejected_reason AS reason FROM (SELECT x.* FROM public.payments x WHERE x.org_id=$1::uuid AND x.lease_id=$3::uuid
+           AND x.source='tenant_portal' AND x.status='rejected' ORDER BY x.submitted_at DESC,x.id DESC LIMIT 1) p WHERE ${personal}`,
+        [s.orgId, s.userId, leaseId]);
       return {
         state: "ready" as const, bill: { ...bill, currency: lease.currency }, facts,
-        pay: { lastLast5: last.rows[0]?.last5 ?? null, today, months: history, olderMonths: months.rows.length > PAY_HISTORY_MONTHS },
+        pay: { lastLast5: last.rows[0]?.last5 ?? null, today, months: history, olderMonths: months.rows.length > PAY_HISTORY_MONTHS,
+          ownPending: pending.rows.map(r => ({ id: r.id, amountMinor: safeMinor(r.amount), currency: r.currency, paidOn: r.paid_on, last5: r.last5, reference: r.reference })),
+          billMonths: billMonths(invoices.rows.map(i => ({ status: i.status, total: safeMinor(i.total), balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start })), today),
+          redoReason: refused.rows[0]?.reason ?? null },
       };
     }), { orgId: s.orgId, environment: s.environment }, { isolation: "repeatable read", readOnly: true });
   } catch (error) {

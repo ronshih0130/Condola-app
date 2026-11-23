@@ -21,6 +21,8 @@ import { loadTicketRelay } from "@/server/b3-ticket-relay";
 import { TicketRelayV3 } from "@/components/v3/m/tickets/ticket-relay";
 import { TicketDocumentsV3 } from "@/components/v3/m/tickets/ticket-documents";
 import { loadTicketDocuments } from "@/server/gs32-vendor-docs";
+import { TicketEstimatesV3 } from "@/components/v3/m/tickets/ticket-estimates";
+import { loadTicketEstimatesV3 } from "@/server/b066-estimate-versions";
 
 export const dynamic = "force-dynamic";
 
@@ -54,6 +56,8 @@ export default async function TicketDetailPage({
   const relay = await brandV3EnabledForOrg(session.orgId) ? await loadTicketRelay(session, ticket.id) : null;
   // GS-32 DOC-VOID (m-docs): vendor_docs_v3 + brand_v3 + vendor_documents; OFF renders nothing.
   const documents = relay ? await loadTicketDocuments(session, ticket.id).catch(() => null) : null;
+  // B-066 m-est (CEO 2026-11-21 16:55 PST): brand_v3 plus the existing estimate/approval permissions; read only.
+  const estimates = relay ? await loadTicketEstimatesV3(session, ticket.id) : null;
   return (
     <>
       {relay ? <>
@@ -61,6 +65,7 @@ export default async function TicketDetailPage({
         <link rel="stylesheet" href="/brand/v3/ticket-relay.css" />
         <TicketRelayV3 relay={relay} place={displaySampleName(ticket.place)} item={ticket.title} locale={session.locale} />
         {documents?.state === "ready" ? <TicketDocumentsV3 locale={session.locale} currency={documents.currency} documents={documents.documents} /> : null}
+        {estimates ? <TicketEstimatesV3 locale={session.locale} estimates={estimates} /> : null}
       </> : <PageHeader
         title={`${t("i_repair_page")} #${ticket.number}`}
         crumb={<Link href="/m/tickets">{t("i_repair_back")}</Link>}
@@ -187,7 +192,7 @@ export default async function TicketDetailPage({
           />
         </div>
       </div>
-      <ApprovalPanel session={session} ticketId={ticket.id} />
+      <ApprovalPanel session={session} ticketId={ticket.id} estimatesV3={estimates !== null && estimates.state !== "off"} />
       {dispatch ? (
         <VendorDispatch
           ticketId={ticket.id}

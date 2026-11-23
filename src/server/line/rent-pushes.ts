@@ -4,6 +4,13 @@ import type { Locale } from "@/i18n";
 import { readLineConfig, type LineEnv } from "./config";
 import { dispatchLinePush } from "./quota";
 import type { LineTransport } from "./transport";
+import { reminderClock, type ReminderClock } from "../reminder-foundation";
+
+/** B-124: a fixed Date keeps one instant (tests); a clock is read again at every SQL decision. Null when invalid. */
+function clockOrNull(at: ReminderClock): (() => Date) | null {
+ const now = reminderClock(at);
+ try { now(); return now; } catch { return null; }
+}
 
 /** Transient trusted service input. The address is hash-checked by B-033 and never stored or logged. */
 export type LineRecipientResolver = (input: { orgId: string; channelId: string; linkId: string; contactId: string })
@@ -44,17 +51,19 @@ function limitOf(value: number | undefined) {
  return Number.isSafeInteger(value) && value! >= 1 && value! <= 200 ? value! : 200;
 }
 /** Claims committed B-010 events. Environment OFF performs no database access at all. */
-export async function claimRentPushes(at: Date, env: LineEnv = process.env, options: { limit?: number } = {}) {
- if (!readLineConfig(env).platformEnabled || !Number.isFinite(at.getTime())) return 0;
+export async function claimRentPushes(at: ReminderClock, env: LineEnv = process.env, options: { limit?: number } = {}) {
+ if (!readLineConfig(env).platformEnabled) return 0;
+ const now = clockOrNull(at);
+ if (!now) return 0;
  const limit = limitOf(options.limit);
  // Events that produced no claim are marked evaluated, so discovery pages past them.
  const pending = await svc(null, async c => (await c.query<{ org_id: string; event_id: string }>(
-  "SELECT org_id::text,event_id::text FROM app.b037_pending($1,$2)", [at.toISOString(), limit])).rows);
+  "SELECT org_id::text,event_id::text FROM app.b037_pending($1,$2)", [now().toISOString(), limit])).rows);
  let claimed = 0;
  for (const item of pending) {
   try {
    claimed += await svc(null, async c => (await c.query("SELECT * FROM app.b037_claim($1,$2,$3)",
-    [item.org_id, item.event_id, at.toISOString()])).rowCount ?? 0);
+    [item.org_id, item.event_id, now().toISOString()])).rowCount ?? 0);
   } catch { /* lock contention or a concurrent claimer: the next run retries */ }
  }
  return claimed;
@@ -65,11 +74,12 @@ async function terminal(orgId: string, claimId: string) {
 }
 
 /** Dispatches one claim. Reminder and recipient eligibility are rechecked first. */
-export async function dispatchRentPush(orgId: string, claimId: string, at: Date, transport: Pick<LineTransport, "push">,
+export async function dispatchRentPush(orgId: string, claimId: string, at: ReminderClock, transport: Pick<LineTransport, "push">,
  resolveRecipient: LineRecipientResolver, env: LineEnv = process.env, options: { timeoutMs?: number } = {}): Promise<RentPushResult> {
  if (!readLineConfig(env).platformEnabled) return { claimId, outcome: "disabled" };
+ // B-124: the prepare decision reads its own instant, never one carried from the claim step.
  const p = await svc(null, async c => (await c.query<Prepared>("SELECT * FROM app.b037_prepare($1,$2,$3)",
-  [orgId, claimId, at.toISOString()])).rows[0]);
+  [orgId, claimId, reminderClock(at)().toISOString()])).rows[0]);
  if (!p || p.state === "disabled") return { claimId, outcome: "disabled" };
  if (p.state === "suppressed") return { claimId, outcome: "suppressed", reason: p.reason ?? undefined };
  if (p.state === "sent") return { claimId, outcome: "sent" };
@@ -104,15 +114,17 @@ export async function dispatchRentPush(orgId: string, claimId: string, at: Date,
 }
 
 /** Local worker entry: claim committed events, then dispatch open claims of enabled orgs. */
-export async function runLineRentPushes(at: Date, transport: Pick<LineTransport, "push">, resolveRecipient: LineRecipientResolver,
+export async function runLineRentPushes(at: ReminderClock, transport: Pick<LineTransport, "push">, resolveRecipient: LineRecipientResolver,
  env: LineEnv = process.env, options: { timeoutMs?: number; limit?: number } = {}) {
- if (!readLineConfig(env).platformEnabled || !Number.isFinite(at.getTime())) return { claimed: 0, results: [] as RentPushResult[] };
- const claimed = await claimRentPushes(at, env, { limit: options.limit });
+ if (!readLineConfig(env).platformEnabled) return { claimed: 0, results: [] as RentPushResult[] };
+ const now = clockOrNull(at);
+ if (!now) return { claimed: 0, results: [] as RentPushResult[] };
+ const claimed = await claimRentPushes(now, env, { limit: options.limit });
  const open = await svc(null, async c => (await c.query<{ org_id: string; claim_id: string }>(
-  "SELECT org_id::text,claim_id::text FROM app.b037_open($1,$2)", [at.toISOString(), limitOf(options.limit)])).rows);
+  "SELECT org_id::text,claim_id::text FROM app.b037_open($1,$2)", [now().toISOString(), limitOf(options.limit)])).rows);
  const results: RentPushResult[] = [];
  for (const item of open) {
-  try { results.push(await dispatchRentPush(item.org_id, item.claim_id, at, transport, resolveRecipient, env, { timeoutMs: options.timeoutMs })); }
+  try { results.push(await dispatchRentPush(item.org_id, item.claim_id, now, transport, resolveRecipient, env, { timeoutMs: options.timeoutMs })); }
   // Never log provider addresses or message text; the durable claim is retried next run.
   catch { console.error("b037_dispatch_retry_pending"); results.push({ claimId: item.claim_id, outcome: "retry" }); }
  }

@@ -7,14 +7,15 @@ import type { Locale } from "../index";
 // (Ron 2026-11-18 10:40 PST). Card title, 看進度 and the step names 已回報／已派工／處理中 are the slice-1 RT-HOME words;
 // 已完成 is TEN-56-AC4's step; 已取消 is the app's existing repair status word (i_repair_cancelled_status). The read
 // error and retry are the shared approved O-STATES pair (GS-02 = A). No staff money words on the tenant side (TEN-52-AC4).
-// Not built here (no data yet): the time question and visit choice (B-088), 「取消授權進入」, the renewal question
-// (B-089), the deposit card (TEN-49). EN is a draft translation.
+// 約好時間 is TEN-56-AC4's step (B-088). The time question, visit choice and 「取消授權進入」 words are in the B-088 lane
+// (brand-v3-tenant-visit.ts). Not built here (no data yet): the renewal question (B-089), the deposit card (TEN-49).
+// EN is a draft translation.
 const copy = {
   "zh-TW": {
     repair: {
       title: "報修",
       cardTitle: "報修・{title}",
-      steps: { reported: "已回報", dispatched: "已派工", working: "處理中", done: "已完成" },
+      steps: { reported: "已回報", dispatched: "已派工", scheduled: "約好時間", working: "處理中", done: "已完成" },
       cancelled: "已取消",
       stepAt: "{step}・{date}",
       lead: {
@@ -47,7 +48,7 @@ const copy = {
     repair: {
       title: "Repairs",
       cardTitle: "Repair · {title}",
-      steps: { reported: "Reported", dispatched: "Dispatched", working: "In progress", done: "Done" },
+      steps: { reported: "Reported", dispatched: "Dispatched", scheduled: "Time agreed", working: "In progress", done: "Done" },
       cancelled: "Cancelled",
       stepAt: "{step} · {date}",
       lead: {

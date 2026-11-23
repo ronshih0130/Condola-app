@@ -1,8 +1,8 @@
 import React from "react";
 import Link from "next/link";
 import { dictionary, makeT, translate, type Locale } from "../../../../i18n";
-import { brandV3TodayCopy, brandV3NavigationCopy } from "../../../../i18n/lanes/brand-v3";
-import { hasMonthlyFigure, monthlyBillTotals, rowKey, todayOverview, todayRowHref, type TodayMonthly, type TodayTurns, type TodayRow, type TodayMore, type WaitingParty } from "../../../../lib/b3-today";
+import { brandV3TodayCopy, brandV3NavigationCopy, brandV3SnoozeCopy } from "../../../../i18n/lanes/brand-v3";
+import { hasMonthlyFigure, monthlyBillTotals, returnLabel, rowKey, snoozeChoices, todayOverview, todayRowHref, type SnoozeChoice, type TodayCollapsed, type TodayMonthly, type TodayTurns, type TodayRow, type TodayMore, type WaitingParty } from "../../../../lib/b3-today";
 import { EMPTY_ACTIONS, emptyActionAllowed, resolveEmptyCta } from "../../../../lib/empty-cta";
 import { formatDate, moneyLabel } from "../../../../server/format";
 import { displaySampleName } from "../../../../server/sandbox-data";
@@ -14,6 +14,7 @@ import { EmptyPrimary, EmptyState } from "../../../empty-state";
 import { RoleAvatar } from "../../role-avatar";
 import { ClearDrawing } from "./clear-drawing";
 import { SignupNotice } from "./signup-notice";
+import { SnoozeControl, SnoozedList, SnoozeProvider, type SnoozedRow } from "./snooze";
 
 type TodayCopy = ReturnType<typeof brandV3TodayCopy>;
 type Avatar = "m" | "t" | "o" | "v";
@@ -40,7 +41,7 @@ function repairRow(row: Extract<TodayRow, { type: "repair" }>["row"], copy: Toda
     turn: row.dayNumber !== null ? [turn, tr("repairDay", { days: row.dayNumber })].join(copy.separatorDot) : turn,
     avatar: ({ manager: "m", owner: "o", vendor: "v" } as const)[row.holder as "manager" | "owner" | "vendor"] ?? "m", mine };
 }
-function TurnRow({ item, session, roomUnits, now }: { item: TodayRow; session: Session; roomUnits: Record<string, string>; now: Date }) {
+function TurnRow({ item, session, roomUnits, now, choices = [] }: { item: TodayRow; session: Session; roomUnits: Record<string, string>; now: Date; choices?: SnoozeChoice[] }) {
   const copy = brandV3TodayCopy(session.locale);
   const tr = (key: keyof typeof copy, vars: Record<string, string | number> = {}) => translate(copy, key, vars);
   const date = (value: string) => formatDate(value, session.locale, session.calendar, dictionary(session.locale));
@@ -103,10 +104,13 @@ function TurnRow({ item, session, roomUnits, now }: { item: TodayRow; session: S
       {badge ? <span className={`v3-today-badge${item.type === "overdue" ? " v3-today-badge-overdue" : ""}`}>{badge}</span> : <span />}
       <span className="v3-today-turn"><RoleAvatar role={avatar} locale={session.locale} /><span>{turn}</span></span>
     </Link>
+    {/* B-077 / MGT-142-AC1: a sibling of the row link, so the row stays one link (T-ROWS-2). */}
+    {choices.length > 0 && <SnoozeControl rowKey={rowKey(item)} choices={choices} copy={brandV3SnoozeCopy(session.locale)} />}
   </li>;
 }
-function TurnGroup({ holder, count, rows, more, session, roomUnits, now }: {
+function TurnGroup({ holder, count, rows, more, session, roomUnits, now, choices, tail }: {
   holder: "mine" | "others"; count: number; rows: TodayRow[]; more: TodayMore[]; session: Session; roomUnits: Record<string, string>; now: Date;
+  choices?: (item: TodayRow) => SnoozeChoice[]; tail?: React.ReactNode;
 }) {
   if (!count) return null;
   const copy = brandV3TodayCopy(session.locale);
@@ -116,11 +120,28 @@ function TurnGroup({ holder, count, rows, more, session, roomUnits, now }: {
     repairs: nav.maintenance };
   return <section className="v3-today-group" data-testid={`today-${holder}`} aria-labelledby={`today-${holder}-title`}>
     <h2 id={`today-${holder}-title`}>{translate(copy, holder, { count })}</h2>
-    <ul>{rows.map(item => <TurnRow key={rowKey(item)} item={item} session={session} roomUnits={roomUnits} now={now} />)}</ul>
+    <ul>{rows.map(item => <TurnRow key={rowKey(item)} item={item} session={session} roomUnits={roomUnits} now={now} choices={choices?.(item)} />)}</ul>
     {more.length > 0 && <div className="v3-today-more">{more.map(item => <Link key={item.kind} href={item.href}>
       {more.length > 1 && <span>{names[item.kind]}・</span>}{translate(copy, "more", { count: item.count })}
     </Link>)}</div>}
+    {tail}
   </section>;
+}
+/** MGT-142-AC4, AC9 Q47: each collapsed row by the app's existing labels, with 「明天回來」／「下週一回來」／「{M}/{D} 回來」. */
+export function snoozedRows(collapsed: TodayCollapsed[], today: string | null, locale: Locale): SnoozedRow[] {
+  const copy = brandV3TodayCopy(locale), scopy = brandV3SnoozeCopy(locale);
+  return collapsed.map(({ item, until }) => {
+    let label: string;
+    if (item.type === "repair") {
+      const step = REPAIR_STEP[item.row.step];
+      label = [displaySampleName(item.row.place), step ? copy[step] as string : ""].filter(Boolean).join(copy.separatorDot);
+    } else if (item.type === "rental") {
+      label = [displaySampleName(item.row.place), copy[({ vacant: "vacant", renewal_ask: "renewal", early_vacancy: "early" } as const)[item.row.kind]]].join(copy.separatorDot);
+    } else label = item.type === "bank" ? copy.bankTitle : copy.monthCloseTitle;
+    const back = returnLabel(until, today);
+    return { key: rowKey(item), label, back: back.kind === "tomorrow" ? scopy.backTomorrow : back.kind === "monday" ? scopy.backMonday
+      : translate(scopy, "backDate", { month: back.month, day: back.day }) };
+  });
 }
 /** T-LINE: 「{動作} {n} 筆／件、…。另外 {k} 件在等{各方}。」; only parties with rows are named. */
 export function waitingParties(copy: ReturnType<typeof brandV3TodayCopy>, waiting: Record<WaitingParty, number>): string {
@@ -202,6 +223,8 @@ export function TodayPage({ session, turns, monthly, setup, setupFailed = false,
   if (overview.state === "unavailable") headline = name ? translate(copy, "greetingOnly", { name }) : copy.failure;
   else if (noTurnsDuringSetup || overview.state === "off") headline = name ? translate(copy, "greetingOnly", { name })
     : noTurnsDuringSetup ? makeT(session.locale)("es_setup_title") : copy.title;
+  // MGT-142-AC9 Q49: with every 輪到你 row collapsed there is no completion claim; the 輪到你 slot says so instead.
+  else if (!overview.mineCount && overview.collapsed.length) headline = name ? translate(copy, "greetingOnly", { name }) : copy.title;
   else headline = greeting + (overview.mineCount ? translate(copy, "headline", { count: overview.mineCount }) : overview.othersCount ? copy.waitingHeadline : copy.clearHeadline);
   let supporting = "";
   if (overview.state === "ready") {
@@ -217,18 +240,29 @@ export function TodayPage({ session, turns, monthly, setup, setupFailed = false,
   if (session.environment === "sandbox") supporting = copy.sandbox;
   const checkedAreas = overview.state === "ready" ? [overview.checkedPayments && areaMoney, overview.checkedRentals && copy.rentals,
     overview.checkedRepairs && brandV3NavigationCopy(session.locale).maintenance].filter(Boolean).join(copy.separator) : "";
+  // B-077 / MGT-142: present only when the snooze list was read (ready) or failed (unavailable, AC7 fail-open).
+  const snoozeOn = turns.snoozes?.state === "ready" || turns.snoozes?.state === "unavailable";
+  const scopy = brandV3SnoozeCopy(session.locale);
+  const ready = overview.state === "ready" ? overview : null;
+  const collapsed = ready?.collapsed ?? [];
+  const slot = snoozeOn && ready ? <SnoozedList rows={snoozedRows(collapsed, ready.snoozeToday, session.locale)}
+    count={translate(scopy, "collapsed", { count: collapsed.length })} copy={scopy} failed={turns.snoozes?.state === "unavailable"} /> : null;
+  const choices = snoozeOn && ready ? (item: TodayRow) => snoozeChoices(item, ready.snoozeToday) : undefined;
+  const body = overview.state === "unavailable" ? <section className="card v3-today-message" data-testid="today-failure">
+      {name && <h2>{copy.failure}</h2>}<p>{copy.failureDetail}</p><form action="/m" method="get"><button className="btn o" type="submit">{copy.retry}</button></form>
+    </section> : overview.state === "off" ? null : overview.mineCount || overview.othersCount || collapsed.length ? <div className="card v3-today-groups">
+      {overview.mineCount ? <TurnGroup holder="mine" count={overview.mineCount} rows={overview.mine} more={overview.mineMore} session={session} roomUnits={turns.roomUnits} now={now}
+        choices={choices} tail={slot} /> : collapsed.length ? <section className="v3-today-group v3-today-all-snoozed" data-testid="today-all-snoozed">
+        <p>{scopy.allSnoozed}</p>{slot}</section> : slot}
+      <TurnGroup holder="others" count={overview.othersCount} rows={overview.others} more={overview.othersMore} session={session} roomUnits={turns.roomUnits} now={now} />
+    </div> : noTurnsDuringSetup ? slot : <>{slot}<section className="card v3-today-message v3-today-clear" data-testid="today-clear">
+      <ClearDrawing /><h2>{copy.clear}</h2>{checkedAreas && <p>{translate(copy, "checked", { areas: checkedAreas })}</p>}
+    </section></>;
   return <div className="v3-today" data-testid="today-v3">
     <SignupNotice query={query} locale={session.locale} />
     <header className="v3-lead v3-today-lead"><h1 data-testid="today-headline">{headline}</h1>{supporting && <p data-testid="today-supporting">{supporting}</p>}</header>
     {setup && (session.role === "admin" || session.role === "manager") && <SetupCard setup={setup} locale={session.locale} />}
-    {overview.state === "unavailable" ? <section className="card v3-today-message" data-testid="today-failure">
-      {name && <h2>{copy.failure}</h2>}<p>{copy.failureDetail}</p><form action="/m" method="get"><button className="btn o" type="submit">{copy.retry}</button></form>
-    </section> : overview.state === "off" ? null : overview.mineCount || overview.othersCount ? <div className="card v3-today-groups">
-      <TurnGroup holder="mine" count={overview.mineCount} rows={overview.mine} more={overview.mineMore} session={session} roomUnits={turns.roomUnits} now={now} />
-      <TurnGroup holder="others" count={overview.othersCount} rows={overview.others} more={overview.othersMore} session={session} roomUnits={turns.roomUnits} now={now} />
-    </div> : noTurnsDuringSetup ? null : <section className="card v3-today-message v3-today-clear" data-testid="today-clear">
-      <ClearDrawing /><h2>{copy.clear}</h2>{checkedAreas && <p>{translate(copy, "checked", { areas: checkedAreas })}</p>}
-    </section>}
+    {snoozeOn ? <SnoozeProvider>{body}</SnoozeProvider> : body}
     {hasMonthlyFigure(monthly) && <ConfirmedBills data={monthly} locale={session.locale} />}
     {interim ? <InterimCards data={interim} locale={session.locale} /> : null}
   </div>;
