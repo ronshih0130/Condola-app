@@ -6,6 +6,8 @@ const copy = {
     // Approved by Ron 2026-11-15 11:42 PT (PENDING-RON PR-018): first-clause fallback for the item flag OFF state.
     leadOff: "有 {n} 位租客。", duplicate: "和 {name} 的號碼相同",
     search: "搜尋姓名、單位、電話", searchPrivate: "搜尋姓名、單位", submit: "搜尋",
+    // R12-ACC-TENANTS (hub 3ee27b8): the accountant view's search, P52 string as drawn.
+    searchAccountant: "搜尋物件、單位",
     all: "全部租客", missing: "缺手機（{n}）", unit: "單位", phone: "手機", line: "LINE",
     unverified: "未驗證", unverifiedTip: "還沒用簡訊確認過，號碼可能有誤。", staff: "管理方更新",
     absent: "尚未填寫", joined: "已加入", notJoined: "未加入",
@@ -18,6 +20,7 @@ const copy = {
     title: "Tenants", area: "Properties and tenants", lead: "{n} tenants; {k} have not provided a mobile number.",
     leadOff: "{n} tenants.", duplicate: "Same number as {name}",
     search: "Search name, unit or phone", searchPrivate: "Search name or unit", submit: "Search",
+    searchAccountant: "Search property or unit",
     all: "All tenants", missing: "Missing phone ({n})", unit: "Unit", phone: "Mobile", line: "LINE",
     unverified: "Unverified", unverifiedTip: "This number has not been confirmed by SMS and may be incorrect.", staff: "Updated by management",
     absent: "Not provided", joined: "Joined", notJoined: "Not joined",

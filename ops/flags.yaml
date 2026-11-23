@@ -602,6 +602,15 @@ flags:
     org_override: "organizations.feature_flags.vendor_activation must be boolean true; vendor_workbench, the B-026 account gate and effective brand_v3 must also be on"
     activation: "B-065 VF-1 phase A: the signed-in vendor's 開立類型 row in 我的帳號, the type page (self-declared, audited, idempotent) and the 印章 'not yet' page for type 2. The direction-1 stamp generator and its consent are phase B. OFF hides the row and 404s both pages; 0 outbound; rollback = platform_settings / org override to OFF. Owner and expiry are assumptions pending Ron"
 
+  record_history:
+    owner: Ron
+    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.record_history requires boolean true enabled and an allowed_org_ids array containing the organization; missing or malformed is OFF (no row is seeded)"
+    org_override: "organizations.feature_flags.record_history must be boolean true; organizations.feature_flags.brand_v3 must be boolean true and effective brand_v3 is also required (PR-008)"
+    activation: "B-076 S3 (MGT-136-AC1, AC3, AC4, AC5; design note r2; Ron 2026-11-22 decision 2): the service-only 看紀錄 reader app.b076_record_history and its TS wrapper (paymentRecordHistory for admin, manager and accountant with the accountant-safe projection; leaseRecordHistory for admin and manager). No UI or route in this slice. OFF: both readers answer off before any guard or read and the gateway returns NULL. 0 outbound. First ON = after its UI slice (S4/S5, frames pending), non-author QA and a CEO exact-SHA GO; rollback = platform_settings / org override to OFF"
+
   tenant_report_edit:
     owner: Ron
     expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"

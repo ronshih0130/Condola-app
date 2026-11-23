@@ -6,6 +6,7 @@ import { brandTenantOne, TENANT_ONE_CONTACT_SQL as CONTACT, TENANT_ONE_LEASES_SQ
 import { TENANTS_ADMISSION_SQL as ADMIT } from "./b3-tenants";
 import { governCustomRole } from "./b017-custom-role-governance";
 import { tx } from "./db";
+import { leaseDetail } from "./queries";
 import { FlowError } from "./errors";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -183,3 +184,36 @@ test("B-017 custom props.view alone omits phone/email; contact grant allows; rev
     await assert.rejects(brandTenantOne(allowed,id,{...ON,transaction:revoked}),denied);
   }finally{if(previous===undefined)delete process.env.CUSTOM_ROLES_ORG_ALLOWLIST;else process.env.CUSTOM_ROLES_ORG_ALLOWLIST=previous;}
 });
+
+// S0a / R12-ACC-TENANTS (Design Session round 12, hub 3ee27b8; Ron 2026-11-22 decision 2 and round 12 Q5): for P-ACC
+// only, the tenant page has no LINE status and the lease page has no tenant email; admin and manager are unchanged.
+async function linked(f:Fixture,id:string){
+  const channel=(await db.query(`INSERT INTO line_channels(org_id,mode,display_name,line_provider_id,messaging_channel_id,messaging_channel_secret_ref,messaging_access_token_ref)
+    VALUES($1,'org_owned','Synthetic',$2,$3,'synthetic-reference','synthetic-reference') RETURNING id::text`,[f.org,randomUUID(),randomUUID()])).rows[0].id;
+  await db.query(`INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,line_user_id,linked_at) VALUES($1,$2,$3,'linked',$4,now())`,[f.org,id,channel,'U'+'3'.repeat(32)]);
+}
+test("S0a tenant page: an accountant gets no LINE status; admin and manager unchanged",async()=>{
+  const f=await fixture(),id=await contact(f,0);await linked(f,id);
+  for(const role of ["admin","manager"] as const){const r=await read(f.staff[role],id);assert.equal(r.lineLinked,true,role);assert.equal("lineVisible" in r,false,role);}
+  for(const s of [f.staff.accountant,{...f.staff.accountant,role:"admin" as const}]){
+    const r=await read(s,id);
+    assert.equal("lineLinked" in r,false,"B079-S0A-RED-LINE accountant tenant page has no LINE status");
+    assert.equal(r.lineVisible,false,"B079-S0A-RED-LINE accountant tenant page hides the LINE row");
+  }
+  // The SQL itself never selects it for the accountant, under authenticated RLS.
+  const row=await tx(f.staff.accountant.userId,c=>c.query(CONTACT,[f.org,id,false]),{orgId:f.org,environment:"live"});
+  assert.equal(row.rows[0].lineLinked,null,"B079-S0A-RED-LINE contact SQL");
+});
+test("S0a lease page: an accountant gets no tenant email or LINE id; admin and manager unchanged",async()=>{
+  const f=await fixture(),id=await contact(f,0);
+  await db.query("UPDATE contacts SET email='tenant-s0a@example.test',line_user_id=$2 WHERE id=$1",[id,'U'+'4'.repeat(32)]);
+  for(const role of ["admin","manager"] as const){
+    const lease=(await leaseDetail(f.staff[role],f.lease))?.lease as {email:string|null;line_user_id:string|null}|undefined;
+    assert.ok(lease,role);assert.equal(lease!.email,"tenant-s0a@example.test",role);assert.equal(lease!.line_user_id,'U'+'4'.repeat(32),role);
+  }
+  const lease=(await leaseDetail(f.staff.accountant,f.lease))?.lease as {email:string|null;line_user_id:string|null}|undefined;
+  assert.ok(lease,"accountants keep the read-only lease page (PR-063 QL = a)");
+  assert.equal(lease!.email,null,"B079-S0A-RED-EMAIL accountant lease page has no tenant email");
+  assert.equal(lease!.line_user_id,null,"B079-S0A-RED-EMAIL accountant lease page has no LINE id");
+});
+
