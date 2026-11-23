@@ -241,13 +241,17 @@ WITH pay AS (
     JOIN public.payments p ON p.id = pa.payment_id AND p.org_id = p_org AND p.status = 'confirmed'
    WHERE pa.org_id = p_org GROUP BY pa.invoice_id
 ), lease_targets AS (
-  SELECT l.id AS lease_id, l.property_id AS lease_property_id, r.id AS room_id,
+  -- B-124 S2a: with lease_end_invoices ON (app.b124_flag_on, the same organization flag the reader uses) ended,
+  -- terminated and cancelled leases join the population, as in B124_POPULATION_SQL.
+  SELECT l.id AS lease_id, l.property_id AS lease_property_id, r.id AS room_id, l.status::text AS lease_status,
          CASE WHEN r.id IS NOT NULL THEN r.unit_id ELSE l.target_unit_id END AS unit_id
     FROM public.leases l
     LEFT JOIN public.rooms r ON r.id = l.target_room_id AND r.org_id = p_org AND r.archived_at IS NULL
-   WHERE l.org_id = p_org AND l.status IN ('pending_signature','active') AND l.id = (SELECT pay.lease_id FROM pay)
+   WHERE l.org_id = p_org AND l.id = (SELECT pay.lease_id FROM pay)
+     AND (l.status IN ('pending_signature','active')
+          OR (l.status IN ('ended','terminated','cancelled') AND app.b124_flag_on(p_org)))
 ), eligible_leases AS (
-  SELECT t.lease_id
+  SELECT t.lease_id, t.lease_status
     FROM lease_targets t
     JOIN public.units u ON u.org_id = p_org AND u.id = t.unit_id
     JOIN public.properties pr ON pr.id = u.property_id AND pr.org_id = p_org AND pr.archived_at IS NULL
@@ -262,7 +266,11 @@ WITH pay AS (
     JOIN eligible_leases e ON e.lease_id = i.lease_id
     LEFT JOIN confirmed_allocations a ON a.invoice_id = i.id
    WHERE i.org_id = p_org
-     AND i.status NOT IN ('draft','void') AND i.total_minor > 0 AND i.period_start IS NOT NULL
+     AND i.status NOT IN ('draft','void','written_off') AND i.total_minor > 0 AND i.period_start IS NOT NULL
+     -- B-124 S2a: an ended lease's month counts only while it holds a collectible or a stopped bill (only ON reaches here).
+     AND (e.lease_status IN ('pending_signature','active') OR EXISTS (SELECT 1 FROM public.invoices x WHERE x.org_id = p_org AND x.lease_id = i.lease_id
+       AND x.period_start IS NOT NULL AND date_trunc('month', x.period_start) = date_trunc('month', i.period_start)
+       AND (x.status IN ('void','written_off') OR (x.status IN ('open','partially_paid') AND x.balance_minor > 0))))
 ), bill_rows AS (
   SELECT lease_id, month, min(currency) AS currency, sum(total_minor) AS total, sum(confirmed) AS confirmed,
          coalesce(min(due_date) FILTER (WHERE confirmed < total_minor), min(due_date)) AS due_date

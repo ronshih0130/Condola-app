@@ -19,7 +19,7 @@ import { bankBoard } from "./bank-matching";
 import { latestUnmatchedPayment } from "./queries";
 import { tenantPaymentHistoryCopy as legacyCopy } from "../i18n/tenant-payment-history";
 import { statusKey } from "../components/ui";
-import { REPORTS_LIST_SQL_FOR_TEST } from "./b3-money-month";
+import { B124_REPORTS_LIST_SQL_FOR_TEST, REPORTS_LIST_SQL_FOR_TEST } from "./b3-money-month";
 import { PAYMENT_TURN_MATTERS_SQL } from "./b3-payment-turns";
 import { tenantPayView } from "./b090-tenant-pay";
 import { tenantPaymentHistory } from "./tenant-payment-history";
@@ -407,6 +407,48 @@ test("row attribution: the helper matches the 收款 reader's billRows for every
       const helper = (await db.query<{ lease_id: string; m: string }>("SELECT lease_id::text, to_char(bill_month,'YYYY-MM') m FROM app.b117_report_bill_rows($1,$2) ORDER BY 2,1", [ORG_ID, r.id])).rows;
       assert.deepEqual(helper.map(x => ({ leaseId: x.lease_id, month: x.m })), r.billRows, `${month} ${r.id}`);
     }
+  }
+});
+
+test("B-124 S2a parity: the row helper follows the 收款 reader's population — a written_off bill is never attributed; an ended lease only with lease_end_invoices ON", async () => {
+  await flags();
+  const leaseEnd = async (on: boolean) => {
+    await db.query(`UPDATE platform_settings SET value=jsonb_build_object('enabled',$1::boolean,'allowed_org_ids',CASE WHEN $1 THEN jsonb_build_array($2::text) ELSE '[]'::jsonb END) WHERE key='lease_end_invoices'`, [on, ORG_ID]);
+    await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('lease_end_invoices',$2::boolean) WHERE id=$1", [ORG_ID, on]);
+  };
+  /** Fixture only (as b124-bill-stop's forceStatus): set a status with triggers off. */
+  const force = async (sql: string, params: unknown[]) => {
+    await db.query("BEGIN");
+    try { await db.query("SET LOCAL session_replication_role = replica"); await db.query(sql, params); await db.query("COMMIT"); }
+    catch (e) { await db.query("ROLLBACK"); throw e; }
+  };
+  const helper = async (id: string) => (await db.query<{ lease_id: string; m: string }>(
+    "SELECT lease_id::text, to_char(bill_month,'YYYY-MM') m FROM app.b117_report_bill_rows($1,$2) ORDER BY 2,1", [ORG_ID, id])).rows.map(x => ({ leaseId: x.lease_id, month: x.m }));
+  const reader = async (on: boolean, month: string, id: string) => (await db.query<{ id: string; billRows: { leaseId: string; month: string }[] }>(
+    on ? B124_REPORTS_LIST_SQL_FOR_TEST : REPORTS_LIST_SQL_FOR_TEST, [ORG_ID, month, new Date().toISOString(), null, null, null, 100000])).rows.find(r => r.id === id)?.billRows;
+  try {
+    // A written_off April bill: the report's row is May, whatever the flag (S2a's base text excludes written_off too).
+    const f = await lease();
+    await force("UPDATE invoices SET status='written_off' WHERE id=$1", [f.april]);
+    const r = await report(f.a.s, f.lease, 300);
+    for (const on of [false, true]) {
+      await leaseEnd(on);
+      assert.deepEqual(await helper(r), [{ leaseId: f.lease, month: "2090-05" }], `written_off, lease_end_invoices ${on}`);
+      assert.deepEqual(await reader(on, "2090-05-01", r), [{ leaseId: f.lease, month: "2090-05" }], `the reader agrees (${on})`);
+    }
+    // A report sent while the lease was active; the lease then ended with April still open.
+    const g = await lease();
+    const r2 = await report(g.a.s, g.lease, 300);
+    await force("UPDATE leases SET status='ended' WHERE id=$1", [g.lease]);
+    await leaseEnd(false);
+    assert.deepEqual(await helper(r2), [], "OFF: an ended lease is outside the population");
+    assert.deepEqual(await reader(false, "2090-04-01", r2), [], "and the OFF reader lists it with no bill row (其他回報)");
+    await leaseEnd(true);
+    assert.deepEqual(await helper(r2), [{ leaseId: g.lease, month: "2090-04" }], "ON: the lease-end bill row");
+    assert.deepEqual(await reader(true, "2090-04-01", r2), [{ leaseId: g.lease, month: "2090-04" }], "the ON reader agrees");
+  } finally {
+    await leaseEnd(false);
+    await db.query("UPDATE organizations SET feature_flags=feature_flags - 'lease_end_invoices' WHERE id=$1", [ORG_ID]);
   }
 });
 
