@@ -16,8 +16,13 @@ import type { Session } from "./types";
 // Class B / payments: render and read only; the only write stays the unchanged actionConfirmPayment. Synthetic data.
 const requireHere = createRequire(import.meta.url);
 const read = (p: string) => readFileSync(p, "utf8");
-/** The main this branch last merged: S4 must leave main's payment writers byte for byte. */
-const MAIN = execFileSync("git", ["merge-base", "HEAD", "origin/main"], { encoding: "utf8" }).trim();
+/**
+ * The main S4 merged onto (#308 parent, 2026-11-23): S4 must leave that main's payment writers byte for byte and, with the
+ * flag OFF, render that main's money page. Pinned, because after #308 merged, `git merge-base HEAD origin/main` *is* S4
+ * and the comparison turned into S4-vs-S4 (main CI red on 783ebd90). A later intended change to the money page body or the
+ * payment writers moves this pin in the same PR, with a Spec-Change line.
+ */
+const MAIN = "31496393";
 const onMain = (p: string) => execFileSync("git", ["show", `${MAIN}:${p}`], { encoding: "utf8" });
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const session: Session = { userId: id(1), sessionId: id(2), orgId: id(3), liveOrgId: id(3), environment: "live", kind: "staff", role: "manager",
