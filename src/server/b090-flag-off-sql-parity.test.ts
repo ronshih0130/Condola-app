@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { withB078QueriesEdits } from "./b078-cash-candidates";
-import { withB124QueriesEdits } from "./b124-reviewed-edits";
+// B-117 (TEN-53-AC8; Codex code r1 SHOULD): queries.ts = baseline + the B-078 cash edits + the B-124 S2a written_off edits
+// + the B-117 withdrawn/replaced edit (withQueriesEdits).
+import { withB117TenantHistoryEdits, withB117UiEdits, withQueriesEdits } from "./b117-match-candidates";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -169,7 +170,8 @@ const PAY_BASE = "9e296fd97e2cd52a98ce94c9c10ff0cd56312562"; // origin/main afte
 const PAY_PAGE = "src/app/t/pay/page.tsx", LEASE_LIB = "src/lib/tenant-lease.ts";
 const show = (rev: string, path: string) => execFileSync("git", ["show", `${rev}:${path}`], { encoding: "utf8" });
 type PayCase = { leases: unknown[]; leaseId: string | null; history: unknown; money: unknown };
-const payV3Modules = ["@/components/v3/tenant/pay-route", "@/server/actions", "@/components/v3/notifications/tenant-landing"]; // B-064: the notification landing (via=n) is v3-only
+// B-117: the 修改／撤回 actions are passed to the v3 body only (recorded like the report action).
+const payV3Modules = ["@/components/v3/tenant/pay-route", "@/server/actions", "@/components/v3/notifications/tenant-landing", "@/server/b117-report-actions"]; // B-064: the notification landing (via=n) is v3-only
 
 async function runPayPage(pageSource: string, libSource: string, c: PayCase, params: Record<string, unknown>) {
   const log: unknown[][] = [];
@@ -267,7 +269,10 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
   for (const file of ["src/server/queries.ts", "src/server/payee.ts", "src/components/tenant-payee.tsx", "src/components/tenant-payment-history.tsx",
     "src/components/dialogs.tsx", "src/server/brand-v3.ts", "src/server/brand-v2.ts", "src/server/session.ts", "src/server/consent-gate.ts"]) {
     // B-078 CEO ruling (a): queries.ts also carries exactly the two legacy /m/bank cash exclusions.
-    assert.equal(readFileSync(file, "utf8"), file === "src/server/queries.ts" ? withB124QueriesEdits(withB078QueriesEdits(show(PAY_BASE, file))) : show(PAY_BASE, file), `${file} is origin/main's`);
+    // Spec-Change (B-117 PR-061 a; TEN-53-AC9a): tenant-payment-history.tsx labels tenant-withdrawn/replaced reports (one edit).
+    const expected = file === "src/server/queries.ts" ? withQueriesEdits(show(PAY_BASE, file))
+      : file === "src/components/tenant-payment-history.tsx" ? withB117TenantHistoryEdits(show(PAY_BASE, file)) : show(PAY_BASE, file);
+    assert.equal(readFileSync(file, "utf8"), expected, `${file} is origin/main's`);
   }
 });
 
@@ -423,7 +428,10 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
     "src/components/first-period-summary.tsx", "src/components/v3/illustrations.tsx", "src/server/brand-v3.ts", "src/server/session.ts", "src/server/consent-gate.ts",
     "src/server/actions.ts", "src/server/format.ts", "src/server/sandbox-data.ts", "src/i18n/tenant-signed-pdf.ts", "src/server/paper-lease-history-time.ts"]) {
     // B-078 CEO ruling (a): queries.ts also carries exactly the two legacy /m/bank cash exclusions.
-    assert.equal(readFileSync(file, "utf8"), file === "src/server/queries.ts" ? withB124QueriesEdits(withB078QueriesEdits(show(S3_BASE, file))) : show(S3_BASE, file), `${file} is origin/main's`);
+    // Spec-Change (B-117 PR-061 a; TEN-53-AC9a): ui.tsx statusKey also labels the two B-117 statuses (one edit).
+    const expected = file === "src/server/queries.ts" ? withQueriesEdits(show(S3_BASE, file))
+      : file === "src/components/ui.tsx" ? withB117UiEdits(show(S3_BASE, file)) : show(S3_BASE, file);
+    assert.equal(readFileSync(file, "utf8"), expected, `${file} is origin/main's`);
   }
   const callers = (pattern: string) => grep(pattern).filter(file => !/\.test\.tsx?$/.test(file));
   assert.deepEqual(callers("tenantRepairView\\("), ["src/components/v3/tenant/repair-route.tsx", "src/server/b090-tenant-lease-repair.ts"]);

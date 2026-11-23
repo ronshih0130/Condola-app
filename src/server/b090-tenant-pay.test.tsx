@@ -418,6 +418,8 @@ function pageMocks(st: { v3: boolean; lease: unknown; history: unknown; money: u
     "@/i18n/tenant-payment-history": { tenantPaymentHistoryCopy: () => ({ unavailable: "unavailable" }) },
     "@/server/tenant-payment-history": { tenantPaymentHistory: async () => st.history },
     "@/server/actions": { actionRecordPayment: "action" },
+    // B-117: the 修改／撤回 actions, passed to the v3 body only.
+    "@/server/b117-report-actions": { actionEditTenantReport: "edit-action", actionWithdrawTenantReport: "withdraw-action" },
     "@/components/v3/tenant/pay-route": { TenantPayV3Route: stub("tenant-pay-v3") },
   };
 }
@@ -452,6 +454,7 @@ test("TEN-52 / PLT-46: brand_v3 OFF, /t/pay renders byte-for-byte what origin/ma
   }
   // ON: the RT-PAY route replaces the body (the existing body is handed over for "off"); no lease keeps the empty state.
   const on = async (c: (typeof cases)[number], params: Record<string, unknown>) => renderToStaticMarkup(await (compile(source("src/app/t/pay/page.tsx"), pageMocks({ v3: true, ...c })).default as (p: unknown) => Promise<React.ReactElement>)({ searchParams: Promise.resolve(params) }));
-  assert.equal(await on(cases[2], { report: "1" }), `<i data-stub="tenant-pay-v3" data-props="${JSON.stringify(["action", "brand", "company", "errorKey", "leaseId", "legacy", "place", "report", "session"]).replace(/"/g, "&quot;")}"></i>`);
+  // Spec-Change (B-117, TEN-53-AC8 / Round 10 batch 2 Q36): the v3 route also receives the 修改／撤回 targets and actions.
+  assert.equal(await on(cases[2], { report: "1" }), `<i data-stub="tenant-pay-v3" data-props="${JSON.stringify(["action", "brand", "change", "company", "edit", "errorKey", "leaseId", "legacy", "place", "report", "session", "withdraw"]).replace(/"/g, "&quot;")}"></i>`);
   assert.equal(await on(cases[0], {}), "<p>i_empty</p>");
 });

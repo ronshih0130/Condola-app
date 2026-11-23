@@ -880,6 +880,7 @@ export async function listMatches(session: Session) {
          LEFT JOIN contacts c ON c.id = p.payer_contact_id
         WHERE s.org_id = $1 AND s.status = 'suggested'
           AND p.method IS DISTINCT FROM 'cash'
+          AND p.status NOT IN ('withdrawn','replaced')
         ORDER BY s.score DESC, s.created_at DESC`,
       [session.orgId],
     )), requireOrgScope(session), effectiveReadOptions(session),

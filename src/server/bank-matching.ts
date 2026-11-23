@@ -5,7 +5,7 @@ import { can } from "./perms";
 import { createHash, randomUUID } from "node:crypto";
 import type { Client } from "pg";
 import { withClient } from "./db";
-import { allocateAndLedger, lockAllocationInvoices } from "./domain";
+import { allocateAndLedger, lockAllocationInvoices, retryPaymentRowBusy } from "./domain";
 import { emitPaymentResult, lockPaymentResultContext } from "./payment-result-events";
 import { beginPaymentCenter, finalizePaymentCenter, producePaymentResultEvent } from "./payment-center-events";
 import { scoreMatch } from "./money";
@@ -35,7 +35,15 @@ async function operation<T>(session: Session, write: boolean, fn: (client: Clien
     try {
       if (!await authorize(client,session,write)) { await client.query("ROLLBACK"); return null; }
       const result = await withUsageTransaction(client, () => fn(client)); await client.query("COMMIT"); return result;
-    } catch { await client.query("ROLLBACK"); throw fail(); }
+    } catch (error) {
+      await client.query("ROLLBACK");
+      // B-117 (design note r3 §3.4): the public failure stays fail(); the SQLSTATE rides along, non-enumerable and never
+      // serialized, so retryPaymentRowBusy can tell a held payment row (55P03) from any other failure after the rollback.
+      const failure = fail();
+      const code = (error as { code?: unknown } | null)?.code;
+      if (typeof code === "string") Object.defineProperty(failure, "dbCode", { value: code, enumerable: false });
+      throw failure;
+    }
   });
 }
 export async function bankBoard(session: Session) {
@@ -113,7 +121,7 @@ export async function decideBankMatch(session: Session, input: {bankId:string;pa
   if (isUuid(input.bankId)) input = {...input,bankId:input.bankId.toLowerCase()};
   if (isUuid(input.paymentId)) input = {...input,paymentId:input.paymentId.toLowerCase()};
   const digest = bankDecisionDigest({...input,reason});
-  return operation(session,true,async (client) => {
+  return retryPaymentRowBusy(() => operation(session,true,async (client) => {
     if (requestId) {
       await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1,0))`,[`${session.orgId}:b009req:${requestId}`]);
       const prior = (await client.query<{request_digest:string}>(`SELECT request_digest FROM app.b009_decisions WHERE org_id=$1 AND request_id=$2`,[session.orgId,requestId])).rows[0];
@@ -177,5 +185,5 @@ export async function decideBankMatch(session: Session, input: {bankId:string;pa
     await client.query(`UPDATE bank_transactions SET status='matched' WHERE org_id=$1 AND id=$2`,[session.orgId,input.bankId]);
     await client.query(`INSERT INTO app.b009_decisions(org_id,bank_transaction_id,payment_id,suggestion_id,decision,source,reason,actor_id,request_id,request_digest) VALUES ($1,$2,$3,$4,'match',$5,$6,$7,$8,$9)`,[session.orgId,input.bankId,payment.id,suggestion?.id ?? null,suggestion ? "suggestion" : "manual",reason,session.userId,requestId ?? null,requestId ? digest : null]);
     return true;
-  });
+  }));
 }
