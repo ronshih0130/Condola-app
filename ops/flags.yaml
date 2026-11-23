@@ -611,6 +611,15 @@ flags:
     org_override: "organizations.feature_flags.record_history must be boolean true; organizations.feature_flags.brand_v3 must be boolean true and effective brand_v3 is also required (PR-008)"
     activation: "B-076 S3 (MGT-136-AC1, AC3, AC4, AC5; design note r2; Ron 2026-11-22 decision 2): the service-only 看紀錄 reader app.b076_record_history and its TS wrapper (paymentRecordHistory for admin, manager and accountant with the accountant-safe projection; leaseRecordHistory for admin and manager). No UI or route in this slice. OFF: both readers answer off before any guard or read and the gateway returns NULL. 0 outbound. First ON = after its UI slice (S4/S5, frames pending), non-author QA and a CEO exact-SHA GO; rollback = platform_settings / org override to OFF"
 
+  tenant_overview:
+    owner: Ron
+    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.tenant_overview requires boolean true enabled and an allowed_org_ids array containing the organization; missing or malformed is OFF (no row is seeded)"
+    org_override: "organizations.feature_flags.tenant_overview must be boolean true; organizations.feature_flags.brand_v3 must be boolean true and effective brand_v3 is also required (PR-008)"
+    activation: "B-079 S1 (MGT-140-AC1, AC2, AC5, AC6; MGT-145-AC1, AC6; design note r2; Ron 2026-11-22 decision 2 and 2026-11-23 PR-063 QL = a): the shared tenant reader tenantOverview (R6-TENANT sections, per-role and per-section) and tenantContext (R4-CONTEXT chips) in src/server/b3-tenant-one.ts. No UI or route in this slice. OFF: both readers answer off before any guard or read. 0 outbound. First ON = after a UI slice with an approved frame, non-author QA and a CEO exact-SHA GO; rollback = platform_settings / org override to OFF"
+
   tenant_report_edit:
     owner: Ron
     expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"

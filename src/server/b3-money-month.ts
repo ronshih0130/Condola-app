@@ -279,6 +279,46 @@ const B124_POPULATION_SQL = [
 
 export const B124_BILLS_SUMMARY_SQL_FOR_TEST = anchored(BILLS_SUMMARY_SQL_FOR_TEST, POPULATION_SQL, B124_POPULATION_SQL);
 
+/**
+ * B-079 S1 (MGT-140-AC1 繳款, MGT-140-AC6, MGT-145-AC1 rent chip): one tenant's month rows for the six organization
+ * months up to this one, from the SAME effective population as the money month page, so the overview line, the 訊息
+ * chip and the month page row agree. The caller picks the text by the same B-124 item flag as moneyMonthBills
+ * (lease_end_invoices; a failed lookup is OFF) and applies moneyMonthStatus to counted rows; a month whose every bill
+ * was stopped is `stopped` (R11-STOPPED-ROW), exactly as the month page shows it. $1 org, $2 any first-of-month (the
+ * selected-month parts are unused), $3 one captured instant, $4 the tenant's lease ids.
+ */
+const TENANT_MONTHS_WINDOW = `date_trunc('month', c.today)::date - interval '5 months' AND date_trunc('month', c.today)::date`;
+const TENANT_MONTHS_COLUMNS = `b.lease_id::text AS "leaseId", to_char(b.month, 'YYYY-MM') AS month, b.currency, b.currency_count,
+       b.due_date::text AS "dueDate", b.total::text AS "totalMinor", b.confirmed::text AS "confirmedMinor",
+       b.remaining::text AS "remainingMinor", b.property_today::text AS "propertyToday",
+       EXISTS (SELECT 1 FROM attachments a WHERE a.lease_id = b.lease_id AND a.month = b.month) AS has_pending_report,
+       true AS counted, to_char(date_trunc('month', c.today), 'YYYY-MM') AS "currentMonth"`;
+export const TENANT_MONTHS_SQL_FOR_TEST = `${POPULATION_SQL}
+SELECT ${TENANT_MONTHS_COLUMNS}
+  FROM bill_rows b CROSS JOIN calendar c
+ WHERE b.lease_id = ANY($4::uuid[]) AND b.month BETWEEN ${TENANT_MONTHS_WINDOW}
+ ORDER BY 2 DESC, 1`;
+/** lease_end_invoices ON: the B-124 population (ended leases with a collectible or stopped bill that month) plus the
+ * stopped-only months, as B124_BILLS_LIST_SQL_FOR_TEST builds them for one selected month. */
+export const B124_TENANT_MONTHS_SQL_FOR_TEST = `${B124_POPULATION_SQL}, b079_tenant_stops AS (
+  SELECT i.lease_id, date_trunc('month', i.period_start)::date AS month, min(i.currency::text) AS currency,
+         count(DISTINCT i.currency)::int AS currency_count, min(i.due_date) AS due_date, e.property_today
+    FROM invoices i JOIN eligible_leases e ON e.lease_id = i.lease_id
+   WHERE i.org_id = $1 AND i.lease_id = ANY($4::uuid[]) AND i.status IN ('void','written_off') AND i.total_minor > 0
+     AND i.period_start IS NOT NULL
+   GROUP BY i.lease_id, date_trunc('month', i.period_start), e.property_today
+)
+SELECT ${TENANT_MONTHS_COLUMNS}
+  FROM bill_rows b CROSS JOIN calendar c
+ WHERE b.lease_id = ANY($4::uuid[]) AND b.month BETWEEN ${TENANT_MONTHS_WINDOW}
+UNION ALL
+SELECT s.lease_id::text, to_char(s.month, 'YYYY-MM'), s.currency, s.currency_count, s.due_date::text, '0', '0', '0',
+       s.property_today::text, false, false, to_char(date_trunc('month', c.today), 'YYYY-MM')
+  FROM b079_tenant_stops s CROSS JOIN calendar c
+ WHERE s.month BETWEEN ${TENANT_MONTHS_WINDOW}
+   AND NOT EXISTS (SELECT 1 FROM bill_rows b WHERE b.lease_id = s.lease_id AND b.month = s.month)
+ ORDER BY 2 DESC, 1`;
+
 // $4 status, $5 last due date, $6 last lease id, $7 lookahead limit. Stopped-only rows carry filter_status 'stopped'.
 export const B124_BILLS_LIST_SQL_FOR_TEST = `${B124_POPULATION_SQL}
 SELECT b.lease_id::text AS "leaseId", to_char(b.month, 'YYYY-MM') AS month, b.place,
