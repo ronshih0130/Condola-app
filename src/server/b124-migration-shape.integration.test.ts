@@ -178,7 +178,7 @@ test("B-124 S1 fix-forward: a drifted default aborts and changes nothing (red on
     await c.query("SAVEPOINT drift");
     const outcome = await c.query(FIX_A).then(() => "applied", (e: Error) => e.message);
     await c.query("ROLLBACK TO SAVEPOINT drift");
-    assert.match(outcome, /reviewed preimage mismatch.*metadata/s, `expected metadata abort, got: ${outcome}`);
+    assert.ok(outcome.includes("reviewed preimage mismatch") && outcome.includes("metadata"), `expected metadata abort, got: ${outcome}`);
     const after = await Promise.all(FIX_A_T.map(async (x) => (await c.query<{ h: string; full: string }>(
       `SELECT encode(sha256(convert_to(prosrc,'UTF8')),'hex') h, pg_get_function_arguments(oid) full FROM pg_proc WHERE oid=$1::regprocedure`, [x.sig])).rows[0]));
     assert.deepEqual(after, before, "an aborted fix-forward changes nothing");
