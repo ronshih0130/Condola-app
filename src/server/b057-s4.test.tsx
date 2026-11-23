@@ -16,8 +16,9 @@ import type { Session } from "./types";
 // Class B / payments: render and read only; the only write stays the unchanged actionConfirmPayment. Synthetic data.
 const requireHere = createRequire(import.meta.url);
 const read = (p: string) => readFileSync(p, "utf8");
-const BASE = "95d23cc9";
-const baseline = (p: string) => execFileSync("git", ["show", `${BASE}:${p}`], { encoding: "utf8" });
+/** The main this branch last merged: S4 must leave main's payment writers byte for byte. */
+const MAIN = execFileSync("git", ["merge-base", "HEAD", "origin/main"], { encoding: "utf8" }).trim();
+const onMain = (p: string) => execFileSync("git", ["show", `${MAIN}:${p}`], { encoding: "utf8" });
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const session: Session = { userId: id(1), sessionId: id(2), orgId: id(3), liveOrgId: id(3), environment: "live", kind: "staff", role: "manager",
   locale: "zh-TW", calendar: "gregorian", leaseId: null, name: "Synthetic", email: "" };
@@ -43,10 +44,11 @@ test("S4 states: already confirmed (no button), read error with retry inside the
   const done = drawer(ready({ status: "confirmed" }));
   assert.ok(done.includes("已確認繳款")); assert.doesNotMatch(done, /<form|btn pri/);
   // Codex S4 r1: rejected and reversed are never shown as confirmed; neutral panel, no button.
-  for (const status of ["rejected", "reversed"] as const) {
+  for (const status of ["rejected", "reversed", "withdrawn", "replaced", "other"] as const) {
     const html = drawer(ready({ status }));
     assert.doesNotMatch(html, /已確認繳款/, status); assert.doesNotMatch(html, /<form|btn pri|name="paymentId"/, status);
     assert.ok(html.includes("金額") && html.includes("取消"), status);
+    assert.doesNotMatch(html, /資料載入失敗/, `${status}: never the load-error state`);
   }
   const failed = drawer({ state: "unavailable" });
   assert.ok(failed.includes("資料載入失敗")); assert.ok(anchors(failed).some(([href, label]) => href === `/m/payments?month=2026-11&tab=yours&confirm=${id(7)}` && label === "再試一次"));
@@ -60,9 +62,9 @@ test("S4 reader SQL: a tenant-portal report of this organisation only; the reade
   assert.doesNotMatch(reader, /\b(INSERT|UPDATE|DELETE)\b/); assert.match(reader, /readOnly: true/);
   const slice = (s: string, from: string, to: string) => s.slice(s.indexOf(from), s.indexOf(to, s.indexOf(from)));
   assert.equal(slice(read("src/server/actions.ts"), "export async function actionConfirmPayment", "export async function actionRejectPayment"),
-    slice(baseline("src/server/actions.ts"), "export async function actionConfirmPayment", "export async function actionRejectPayment"));
+    slice(onMain("src/server/actions.ts"), "export async function actionConfirmPayment", "export async function actionRejectPayment"));
   assert.equal(slice(read("src/server/domain.ts"), "export async function confirmPayment", "\n}\n"),
-    slice(baseline("src/server/domain.ts"), "export async function confirmPayment", "\n}\n"));
+    slice(onMain("src/server/domain.ts"), "export async function confirmPayment", "\n}\n"));
   for (const file of ["src/server/b057-pay-confirm.ts", "src/components/v3/m/money/confirm-panel.tsx", "src/components/v3/m/money/page.tsx"])
     assert.doesNotMatch(read(file), /TWILIO|sendSms|sendEmail|queueDemoNotice|proxyOwnerConfirmed/i, file);
 });
@@ -77,13 +79,19 @@ function compile(source: string, mocks: Record<string, unknown>) {
   }, exports);
   return exports;
 }
-test("money month page flag OFF: exactly today's reads and props (no panel, no skeleton); ON: skeleton, panel only for ?confirm=", async () => {
+test("money month page flag OFF: exactly main's page (same reads and MoneyPage props); ON: skeleton, panel only for ?confirm=", async () => {
   const { FlowError } = await import("./errors");
-  for (const flag of [false, true]) for (const confirm of [undefined, id(7)]) {
+  const run = async (source: string, flag: boolean, confirm: string | undefined) => {
     const trace: unknown[] = [];
-    const data = { month: "2026-11", tab: "yours", bills: { state: "ready" }, reports: { state: "ready" }, cursor: undefined };
-    const mod = compile(read("src/components/v3/m/money/page.tsx"), {
-      "../../../../server/money-page": { readMoneyPage: async () => { trace.push("read"); return data; }, moneyHref: (m: string, t: string, c?: string) => `/m/payments?month=${m}&tab=${t}${c ? `&cursor=${c}` : ""}` },
+    const data = { month: "2026-11", tab: "yours", bills: { state: "ready", rows: [] }, reports: { state: "ready" }, cursor: undefined };
+    const mod = compile(source, {
+      "../../../../server/money-page": { readMoneyPage: async (_s: Session, _p: unknown, opts: unknown) => { trace.push(["read", opts]); return data; },
+        moneyHref: (m: string, t: string, c?: string) => `/m/payments?month=${m}&tab=${t}${c ? `&cursor=${c}` : ""}` },
+      "../../../../server/b124-lease-end": { leaseEndEnabledForOrg: async () => { trace.push("leaseEnd"); return false; }, canReadStops: () => false, canStopBills: () => false, stopHistory: async () => assert.fail() },
+      "../../../../server/manual-reminders": { manualRemindersEnabled: async () => assert.fail("only with lease-end rows") },
+      "./lease-end": { leaseEndUi: {} },
+      "../../notifications/notifications": { NotificationContextLine: () => null, NotificationStyles: () => null },
+      "../../../../lib/notification-context": { fromNotification: () => false, readNotificationContext: () => null },
       "./money": { MoneyPage: (props: Record<string, unknown>) => { trace.push(["page", Object.keys(props).sort()]); return <main>{props.panel as React.ReactNode}</main>; } },
       "../../../../server/actions": { actionConfirmPayment: "/confirm" },
       "../../../../server/b057-pay-confirm": { brandPayConfirm: async (_s: Session, p: string) => { trace.push(["panel", p]); return { state: "not_found" }; } },
@@ -93,22 +101,23 @@ test("money month page flag OFF: exactly today's reads and props (no panel, no s
       "./confirm-panel": { MoneyLoading: () => <i data-loading />, PayConfirmDrawer: ({ returnTo, closeHref }: { returnTo: string; closeHref: string }) => <i data-return={returnTo} data-close={closeHref} /> },
       "../../../../i18n/lanes/brand-v3-pay-confirm": { payConfirmCopy: () => ({ title: "t", emptyMonth: "{月} 月沒有應繳的帳單。" }) },
     });
-    const Page = mod.MoneyMonthPage as (p: unknown) => Promise<React.ReactElement>;
-    const element = await Page({ session, params: { month: "2026-11", tab: "yours", confirm } });
-    if (!flag) {
-      const html = renderToStaticMarkup(element);
-      assert.deepEqual(trace, ["flag", "read", ["page", ["bills", "cursor", "error", "month", "reports", "session", "tab"]]], "OFF: today's props only");
-      assert.doesNotMatch(html, /ops-drawer|data-loading/);
-      continue;
-    }
-    // ON: the inner async body streams inside Suspense; render it directly to check the panel wiring.
-    const suspense = (element.props as { children: React.ReactElement[] }).children.find(c => (c?.props as { fallback?: unknown })?.fallback);
+    const element = await (mod.MoneyMonthPage as (p: unknown) => Promise<React.ReactElement>)({ session, params: { month: "2026-11", tab: "yours", confirm } });
+    return { element, trace };
+  };
+  for (const confirm of [undefined, id(7)]) {
+    const base = await run(onMain("src/components/v3/m/money/page.tsx"), false, confirm);
+    const off = await run(read("src/components/v3/m/money/page.tsx"), false, confirm);
+    assert.equal(renderToStaticMarkup(off.element), renderToStaticMarkup(base.element), "OFF: main's markup");
+    assert.deepEqual(off.trace, ["flag", ...base.trace], "OFF: main's reads and MoneyPage props, after one flag read");
+    const on = await run(read("src/components/v3/m/money/page.tsx"), true, confirm);
+    // ON: the body streams inside Suspense (skeleton fallback); render it directly to check the panel wiring.
+    const suspense = (on.element.props as { children: React.ReactElement[] }).children.find(c => (c?.props as { fallback?: unknown })?.fallback);
     assert.ok(suspense, "a Suspense with the skeleton fallback");
     const inner = (suspense!.props as { children: React.ReactElement }).children;
     const html = renderToStaticMarkup(await (inner.type as (p: unknown) => Promise<React.ReactElement>)(inner.props));
-    assert.deepEqual(trace.filter(x => Array.isArray(x) && x[0] === "panel"), confirm ? [["panel", id(7)]] : []);
+    assert.deepEqual(on.trace.filter(x => Array.isArray(x) && x[0] === "panel"), confirm ? [["panel", id(7)]] : []);
     if (confirm) assert.match(html, /data-return="\/m\/payments\?month=2026-11&amp;tab=yours"/);
-    const page = trace.find(x => Array.isArray(x) && x[0] === "page") as [string, string[]];
+    const page = on.trace.find(x => Array.isArray(x) && x[0] === "page") as [string, string[]];
     assert.ok(page[1].includes("payConfirm") && page[1].includes("emptyMonth"));
   }
 });

@@ -86,3 +86,41 @@ test("payment review 2: a co-tenant's report names the payer (payments.payer_con
   const own = await brandPayConfirm(f.staff.manager, await f.payment("tenant_portal"));
   assert.equal(own.state === "ready" && own.tenant, "Synthetic A");
 });
+
+/** B-117 terminal states, as its gateway leaves them. The fixture bypasses the B-117 guard trigger (the gateway is the
+ * only writer allowed into these states) with session_replication_role inside this disposable clone only. */
+async function b117Change(org: string, payment: string, kind: "withdrawn" | "replaced") {
+  await db.query("BEGIN");
+  try {
+    await db.query("SET LOCAL session_replication_role = replica");
+    await db.query(`UPDATE payments SET status=$3::payment_status, tenant_changed_at=clock_timestamp() WHERE org_id=$1 AND id=$2`, [org, payment, kind]);
+    let successor: string | null = null;
+    if (kind === "replaced") successor = (await db.query(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,
+        payer_account_last5,reference,status,source,submitted_by,replaces_payment_id)
+      SELECT org_id,property_id,lease_id,payer_contact_id,currency,1300000,'2026-11-13',method,payer_account_last5,'Edited memo','submitted','tenant_portal',submitted_by,id
+        FROM payments WHERE org_id=$1 AND id=$2 RETURNING id::text`, [org, payment])).rows[0].id as string;
+    await db.query("COMMIT");
+    return successor;
+  } catch (error) { await db.query("ROLLBACK"); throw error; }
+}
+
+test("B-117: withdrawn and replaced reports are neutral (never submitted, never confirmed); the live successor is the confirmable row", async () => {
+  const f = await fixture("B057 S4 b117");
+  const withdrawn = await f.payment("tenant_portal");
+  await b117Change(f.org, withdrawn, "withdrawn");
+  const w = await brandPayConfirm(f.staff.manager, withdrawn);
+  assert.equal(w.state === "ready" && w.status, "withdrawn");
+  const old = await f.payment("tenant_portal", "submitted", f.coTenant);
+  const successor = await b117Change(f.org, old, "replaced");
+  assert.ok(successor);
+  const r = await brandPayConfirm(f.staff.manager, old);
+  assert.equal(r.state === "ready" && r.status, "replaced", "a stale ?confirm= link to the replaced row is neutral");
+  const live = await brandPayConfirm(f.staff.manager, successor!);
+  if (live.state !== "ready") assert.fail();
+  assert.equal(live.status, "submitted"); assert.equal(live.amountMinor, "1300000"); assert.equal(live.note, "Edited memo");
+  assert.equal(live.tenant, "Synthetic B", "the successor keeps the payer");
+  // The database refuses to move a replaced (or withdrawn) row to confirmed, whatever the caller: the panel's
+  // confirm can only ever reach the live successor.
+  for (const id of [old, withdrawn]) await assert.rejects(db.query(`UPDATE payments SET status='confirmed', confirmed_by=$2, confirmed_at=now() WHERE id=$1`,
+    [id, f.staff.admin.userId]), /Payment change unavailable|payment/i);
+});

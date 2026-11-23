@@ -14,14 +14,20 @@ import type { Session } from "./types";
  * owner-collected report keeps today's refusal until the M-PROXY sheet is re-landed (B-085, D3 = A). 0 outbound.
  */
 export type PayConfirmPanel = { state: "unavailable" | "not_found" | "forbidden" } | {
-  /** The payment's real status (Codex S4 r1): only submitted gets the button, only confirmed says 已確認繳款;
-   * rejected / reversed get a neutral panel (the reported rows, no claim and no button). */
+  /** The payment's real status (Codex S4 r1; B-117 statuses): only submitted gets the button, only confirmed says
+   * 已確認繳款; rejected / reversed / withdrawn / replaced / other get a neutral panel (the reported rows, no claim and
+   * no button). The panel keys on the payment id, so it never confirms a replaced row: that row is neutral, and its
+   * live successor is its own submitted row with its own id (the one the report list links to). */
   state: "ready"; id: string; status: PaymentStatus; amountMinor: string; currency: string; paidOn: string;
   last5: string | null; note: string | null; place: string; tenant: string | null;
 };
 type Deps = { transaction?: typeof tx };
-export type PaymentStatus = "submitted" | "confirmed" | "rejected" | "reversed";
-const STATUSES: readonly string[] = ["submitted", "confirmed", "rejected", "reversed"];
+/** submitted is the only confirmable state and confirmed the only one that says 已確認繳款. Every other state, including
+ * B-117's withdrawn (撤回) and replaced (an edited report; its successor is a new submitted row with
+ * replaces_payment_id = this id), and any value added later ("other"), gets the neutral panel: the reported rows and
+ * 取消, never a button and never the load-error state. */
+export type PaymentStatus = "submitted" | "confirmed" | "rejected" | "reversed" | "withdrawn" | "replaced" | "other";
+const STATUSES: readonly string[] = ["submitted", "confirmed", "rejected", "reversed", "withdrawn", "replaced"];
 
 /** $1 org, $2 payment. A tenant-portal report on a lease of this organisation, named by its payer: the same
  * org-scoped payments.payer_contact_id join as the report list (b3-money-month.ts), so a co-tenant's report names the
@@ -50,8 +56,8 @@ export async function brandPayConfirm(session: Session, paymentId: string, deps:
       return withEffectiveReadAuthority(client, admitted, "pay.record", async () => {
         const row = (await client.query<{ id: string; status: string; amountMinor: string; currency: string; paidOn: string; last5: string | null; note: string | null; place: string; tenant: string | null }>(
           PAY_CONFIRM_SQL, [admitted.orgId, paymentId])).rows[0];
-        if (!row || !STATUSES.includes(row.status)) return { state: "not_found" as const };
-        return { state: "ready" as const, ...row, status: row.status as PaymentStatus };
+        if (!row) return { state: "not_found" as const };
+        return { state: "ready" as const, ...row, status: (STATUSES.includes(row.status) ? row.status : "other") as PaymentStatus };
       });
     }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
   } catch (error) {
