@@ -159,6 +159,14 @@ public.resolve_deposit_rule(p_org uuid, p_property uuid, p_on date)
 # service-only: app.b088_respond_time(uuid,uuid,text,uuid,boolean,uuid,uuid,uuid,text,text[])
 # service-only: app.b088_tenant_visits(uuid,uuid,text,uuid,boolean,uuid,uuid[])
 
+# B-095 VEN-VISIT S1 service-only inventory (NOT authenticated RPC allowlist entries).
+# ACL/config asserted by the B-095 probe in scripts/check-function-privileges.sh; its internal helpers are granted to no one.
+# service-only: app.b095_vendor_propose(text,boolean,uuid,timestamptz,text)
+# service-only: app.b095_vendor_record_phone(text,boolean,uuid,timestamptz)
+# service-only: app.b095_staff_record_phone(uuid,uuid,text,uuid,boolean,uuid,uuid,timestamptz)
+# service-only: app.b095_vendor_visit(text,boolean)
+# service-only: app.b095_staff_visit(uuid,uuid,text,uuid,boolean,uuid)
+
 # B-077 今天「稍後再說」 service-only inventory (NOT authenticated RPC allowlist entries).
 # ACL/config asserted by the B-077 probe in scripts/check-function-privileges.sh. app.b077_actor,
 # app.b077_source_token and the trigger function app.b077_owner_link_event() are granted to no one.

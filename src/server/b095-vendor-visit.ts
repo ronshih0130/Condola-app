@@ -1,0 +1,223 @@
+import { guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-role-governance";
+import { brandV2Enabled } from "./brand-v2";
+import { svc } from "./db";
+import { FlowError } from "./errors";
+import { requireOrgScope } from "./org-guard";
+import type { Session } from "./types";
+import { hashVendorToken, vendorTokenAcceptable } from "./vendor-repair-rules";
+
+/**
+ * B-095 VEN-VISIT S1 (back end only; VEN-27-AC1…AC4 / AC6 data, MGT-146-AC1 / AC2 / AC4). The vendor's 「送出時間」, the
+ * vendor's and staff's 「記下電話約好的時間」, and the RV-TIME / RV-MGR reads, all through the service-only app.b095_*
+ * gateways (supabase/migrations/20261123120000_b095_ven_visit.sql) behind vendor_job_v3 AND tenant_visit. This module
+ * only shapes input and maps results; the gateways repeat every rule that matters. No route uses it yet (S2 / S4).
+ * Nothing here sends anything outside the app.
+ */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** NUL and the other C0 controls except newline, DEL, C1 controls and the line / paragraph separators. */
+const CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/;
+const SLOTS = ["weekday_day", "weekday_evening", "weekend"] as const;
+export type SlotKind = (typeof SLOTS)[number];
+export type VisitState = "none" | "question" | "agreed" | "informed" | "waiting";
+const STATES: readonly VisitState[] = ["none", "question", "agreed", "informed", "waiting"];
+export type VendorBlocker = "no_version" | "no_choice" | "authorised_entry";
+export type StaffBlocker = VendorBlocker | "closed" | "work_not_allowed";
+const STAFF_BLOCKERS: readonly StaffBlocker[] = ["no_version", "no_choice", "authorised_entry", "closed", "work_not_allowed"];
+const VENDOR_BLOCKERS: readonly VendorBlocker[] = ["no_version", "no_choice", "authorised_entry"];
+
+/** RV-TIME data. Never the tenant's phone, name or contact (that is app.b098_vendor_tenant_phone only). */
+export type VendorVisit = {
+  choice: "home" | "authorised_entry" | null; slots: SlotKind[]; state: VisitState; start: string | null;
+  phoneAgreed: boolean; timezone: string; blocker: VendorBlocker | null;
+};
+/** RV-MGR data. */
+export type StaffVisit = {
+  choice: "home" | "authorised_entry" | null; slots: SlotKind[] | null; chosenAt: string | null; chosenBy: string | null;
+  currentSlots: SlotKind[]; state: VisitState; start: string | null; proposedAt: string | null; phoneAgreed: boolean;
+  recordedBy: "vendor" | "staff" | null; recordedByName: string | null; recordedAt: string | null; timezone: string;
+  blocker: StaffBlocker | null;
+};
+
+export const VENDOR_VISIT_KEYS = ["blocker", "choice", "phoneAgreed", "slots", "start", "state", "timezone"] as const;
+const STAFF_VISIT_KEYS = ["blocker", "chosenAt", "chosenBy", "choice", "currentSlots", "phoneAgreed", "proposedAt", "recordedAt",
+  "recordedBy", "recordedByName", "slots", "start", "state", "timezone"];
+
+const malformed = (): never => { throw new Error("Malformed visit read"); };
+const time = (value: unknown): string | null => {
+  if (value === null) return null;
+  return typeof value === "string" && !Number.isNaN(Date.parse(value)) ? value : malformed();
+};
+const text = (value: unknown): string | null => (value === null ? null : typeof value === "string" ? value : malformed());
+const slotList = (value: unknown): SlotKind[] => {
+  if (!Array.isArray(value) || !value.every(v => (SLOTS as readonly unknown[]).includes(v))) return malformed();
+  const kinds = SLOTS.filter(kind => value.includes(kind));
+  return kinds.join() === value.join() ? kinds : malformed();
+};
+const choiceOf = (value: unknown) => (value === null || value === "home" || value === "authorised_entry" ? value : malformed());
+const exactKeys = (row: Record<string, unknown>, keys: readonly string[]) => {
+  if (Object.keys(row).sort().join() !== [...keys].sort().join()) malformed();
+};
+const object = (raw: unknown): Record<string, unknown> =>
+  (raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : malformed());
+const stateOf = (value: unknown) => (STATES.includes(value as VisitState) ? value as VisitState : malformed());
+const startFits = (state: VisitState, start: string | null) =>
+  ((state === "question" || state === "agreed" || state === "informed") === (start !== null)) || malformed();
+
+/** Strict decode of app.b095_vendor_visit; any other key or value is a read failure (G-ERR, never a guess). */
+export function parseVendorVisit(raw: unknown): VendorVisit {
+  const row = object(raw);
+  exactKeys(row, VENDOR_VISIT_KEYS);
+  const state = stateOf(row.state), start = time(row.start);
+  startFits(state, start);
+  if (typeof row.phoneAgreed !== "boolean" || (row.phoneAgreed && state !== "agreed")) malformed();
+  if (typeof row.timezone !== "string" || !row.timezone) malformed();
+  if (row.blocker !== null && !VENDOR_BLOCKERS.includes(row.blocker as VendorBlocker)) malformed();
+  return { choice: choiceOf(row.choice), slots: slotList(row.slots), state, start, phoneAgreed: row.phoneAgreed as boolean,
+    timezone: row.timezone as string, blocker: row.blocker as VendorBlocker | null };
+}
+
+/** Strict decode of app.b095_staff_visit. */
+export function parseStaffVisit(raw: unknown): StaffVisit {
+  const row = object(raw);
+  exactKeys(row, STAFF_VISIT_KEYS);
+  const state = stateOf(row.state), start = time(row.start);
+  startFits(state, start);
+  const recordedBy = row.recordedBy;
+  if (recordedBy !== null && recordedBy !== "vendor" && recordedBy !== "staff") malformed();
+  if (typeof row.phoneAgreed !== "boolean" || row.phoneAgreed !== (recordedBy !== null) || (row.phoneAgreed && state !== "agreed")) malformed();
+  if (typeof row.timezone !== "string" || !row.timezone) malformed();
+  if (row.blocker !== null && !STAFF_BLOCKERS.includes(row.blocker as StaffBlocker)) malformed();
+  return {
+    choice: choiceOf(row.choice), slots: row.slots === null ? null : slotList(row.slots), chosenAt: time(row.chosenAt),
+    chosenBy: text(row.chosenBy), currentSlots: slotList(row.currentSlots), state, start, proposedAt: time(row.proposedAt),
+    phoneAgreed: row.phoneAgreed as boolean, recordedBy: recordedBy as StaffVisit["recordedBy"], recordedByName: text(row.recordedByName),
+    recordedAt: time(row.recordedAt), timezone: row.timezone as string, blocker: row.blocker as StaffBlocker | null,
+  };
+}
+
+export type ProposeInput = { requestId: string; start: string; reason: string | null };
+export type PhoneInput = { requestId: string; start: string };
+export type StaffPhoneInput = PhoneInput & { ticketId: string };
+export type WriteResult = { status: "recorded"; appointmentId: string; replayed: boolean }
+  | { status: "rejected_invalid" | "rejected_conflict" | "rejected_closed" | "rejected_state" | "busy" };
+
+const instant = (value: unknown) => (typeof value === "string" && !Number.isNaN(Date.parse(value)) && /[zZ]|[+-]\d{2}:\d{2}$/.test(value)
+  ? value : null);
+const keysWithin = (v: Record<string, unknown>, keys: string[]) => Object.keys(v).every(key => keys.includes(key));
+
+/** Request shapes shared by the S2 / S4 routes and the tests; the gateways re-validate everything. */
+export function parseProposeInput(value: unknown): ProposeInput | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  if (!keysWithin(v, ["token", "requestId", "start", "reason"])) return null;
+  const start = instant(v.start);
+  if (typeof v.requestId !== "string" || !UUID.test(v.requestId) || !start) return null;
+  if (v.reason != null && typeof v.reason !== "string") return null;
+  const reason = typeof v.reason === "string" ? v.reason.replace(/\r\n?/g, "\n").trim() : "";
+  if (reason.length > 500 || CONTROL.test(reason)) return null;
+  return { requestId: v.requestId, start, reason: reason || null };
+}
+export function parsePhoneInput(value: unknown): PhoneInput | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  if (!keysWithin(v, ["token", "requestId", "start"])) return null;
+  const start = instant(v.start);
+  if (typeof v.requestId !== "string" || !UUID.test(v.requestId) || !start) return null;
+  return { requestId: v.requestId, start };
+}
+export function parseStaffPhoneInput(value: unknown): StaffPhoneInput | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  if (!keysWithin(v, ["ticketId", "requestId", "start"]) || typeof v.ticketId !== "string" || !UUID.test(v.ticketId)) return null;
+  const rest = parsePhoneInput({ requestId: v.requestId, start: v.start });
+  return rest ? { ...rest, ticketId: v.ticketId } : null;
+}
+
+export function sqlState(error: unknown): string | undefined {
+  return (error as { code?: string }).code ?? (error as { cause?: { code?: string } }).cause?.code;
+}
+/** A bounded lock wait, a statement timeout or a deadlock victim: retry with the same request id. */
+export const BUSY_CODES = new Set(["55P03", "57014", "40P01"]);
+const INVALID_CODES = new Set(["22021", "22P05", "22007", "22008"]);
+
+function writeResult(raw: unknown): WriteResult {
+  const r = object(raw);
+  if (r.status === "recorded") {
+    if (typeof r.appointmentId !== "string" || !UUID.test(r.appointmentId) || typeof r.replayed !== "boolean") malformed();
+    return { status: "recorded", appointmentId: r.appointmentId as string, replayed: r.replayed as boolean };
+  }
+  if (r.status === "rejected_invalid" || r.status === "rejected_conflict" || r.status === "rejected_closed" || r.status === "rejected_state") {
+    return { status: r.status };
+  }
+  return malformed();
+}
+/** Maps the gateway outcome. `denied` is thrown for 42501 (not admitted, or the gate OFF): nothing was written. */
+async function gateway(run: () => Promise<unknown>, denied: FlowError): Promise<WriteResult> {
+  try {
+    return writeResult(await run());
+  } catch (error) {
+    const code = sqlState(error);
+    if (code === "42501") throw denied;
+    if (code && INVALID_CODES.has(code)) return { status: "rejected_invalid" };
+    if (code && BUSY_CODES.has(code)) return { status: "busy" };
+    throw error;
+  }
+}
+
+/** null: OFF, not admitted, not accepted, closed or work not allowed (the page 404s, as for an unknown link). */
+export async function loadVendorVisit(token: string): Promise<VendorVisit | null> {
+  if (!vendorTokenAcceptable(token)) return null;
+  const raw = await svc(null, async client => (await client.query<{ r: unknown }>(
+    "SELECT app.b095_vendor_visit($1,$2) AS r", [hashVendorToken(token), brandV2Enabled()])).rows[0]?.r ?? null);
+  return raw === null ? null : parseVendorVisit(raw);
+}
+
+/** 送出時間 (VEN-27-AC2). Throws FlowError("errors.notFound") when the bearer is not admitted (nothing written). */
+export async function proposeVendorVisit(token: string, input: ProposeInput): Promise<WriteResult> {
+  if (!vendorTokenAcceptable(token)) throw new FlowError("errors.notFound");
+  return gateway(() => svc(null, async client => (await client.query<{ r: unknown }>(
+    "SELECT app.b095_vendor_propose($1,$2,$3::uuid,$4::timestamptz,$5) AS r",
+    [hashVendorToken(token), brandV2Enabled(), input.requestId, input.start, input.reason])).rows[0]?.r), new FlowError("errors.notFound"));
+}
+
+/** 記下電話約好的時間 by the vendor (VEN-27-AC3). */
+export async function recordVendorPhone(token: string, input: PhoneInput): Promise<WriteResult> {
+  if (!vendorTokenAcceptable(token)) throw new FlowError("errors.notFound");
+  return gateway(() => svc(null, async client => (await client.query<{ r: unknown }>(
+    "SELECT app.b095_vendor_record_phone($1,$2,$3::uuid,$4::timestamptz) AS r",
+    [hashVendorToken(token), brandV2Enabled(), input.requestId, input.start])).rows[0]?.r), new FlowError("errors.notFound"));
+}
+
+function staffContext(session: Session) {
+  requireOrgScope(session);
+  if (session.kind !== "staff" || ![session.sessionId, session.liveOrgId].every(id => typeof id === "string" && UUID.test(id))) {
+    throw new FlowError("errors.forbidden");
+  }
+  return [session.orgId, session.liveOrgId, session.environment, session.sessionId, brandV2Enabled()];
+}
+
+/** RV-MGR read (MGT-146-AC1). null: OFF. Throws FlowError("errors.forbidden") without tickets.update or for another org. */
+export async function loadStaffVisit(session: Session, ticketId: string): Promise<StaffVisit | null> {
+  session = await guardEffectiveSession(session, "tickets.update");
+  const context = staffContext(session);
+  if (!UUID.test(ticketId)) throw new FlowError("errors.forbidden");
+  let raw: unknown;
+  try {
+    raw = await svc(session.userId, client => withEffectiveAuthority(client, session, "tickets.update", async () =>
+      (await client.query<{ r: unknown }>("SELECT app.b095_staff_visit($1,$2,$3,$4,$5,$6::uuid) AS r", [...context, ticketId])).rows[0]?.r ?? null));
+  } catch (error) {
+    if (sqlState(error) === "42501") throw new FlowError("errors.forbidden");
+    throw error;
+  }
+  return raw === null ? null : parseStaffVisit(raw);
+}
+
+/** 記下電話約好的時間 by staff (MGT-146-AC2 / AC4). Throws FlowError("errors.forbidden") when not admitted. */
+export async function recordStaffPhone(session: Session, input: StaffPhoneInput): Promise<WriteResult> {
+  session = await guardEffectiveSession(session, "tickets.update");
+  const context = staffContext(session);
+  if (!UUID.test(input.ticketId) || !UUID.test(input.requestId)) throw new FlowError("errors.forbidden");
+  return gateway(() => svc(session.userId, client => withEffectiveAuthority(client, session, "tickets.update", async () =>
+    (await client.query<{ r: unknown }>("SELECT app.b095_staff_record_phone($1,$2,$3,$4,$5,$6::uuid,$7::uuid,$8::timestamptz) AS r",
+      [...context, input.ticketId, input.requestId, input.start])).rows[0]?.r)), new FlowError("errors.forbidden"));
+}
