@@ -97,8 +97,23 @@ async function invoice(l: Lease, opts: { month?: string; due?: string; amount?: 
   const quantity = BigInt(amount) > BigInt("999999999999") ? 10000 : 1;
   await query(`INSERT INTO invoice_lines (org_id, invoice_id, line_no, charge_type, description, quantity, unit_amount_minor, amount_minor)
     VALUES ($1, $2, 1, 'rent', 'Synthetic rent', $4, $3::numeric / $4::numeric, $3::bigint)`, [l.orgId, id, amount, quantity]);
-  if (opts.status) await query(`UPDATE invoices SET status = $2::invoice_status,
-    void_reason = CASE WHEN $2 = 'void' THEN 'Synthetic void' ELSE NULL END WHERE id = $1`, [id, opts.status]);
+  if (opts.status) {
+    const sql = `UPDATE invoices SET status = $2::invoice_status,
+      void_reason = CASE WHEN $2 = 'void' THEN 'Synthetic void' ELSE NULL END WHERE id = $1`;
+    // Fixture only: the S2 stop guard requires a same-transaction stop row to enter void /
+    // written_off. These tests assert reader exclusions, not the writer (same pattern as
+    // b124-bill-stop forceStatus).
+    if (opts.status === "void" || opts.status === "written_off") {
+      await db.query("BEGIN");
+      try {
+        await db.query("SET LOCAL session_replication_role = replica");
+        await db.query(sql, [id, opts.status]);
+        await db.query("COMMIT");
+      } catch (e) { await db.query("ROLLBACK"); throw e; }
+    } else {
+      await query(sql, [id, opts.status]);
+    }
+  }
   return id;
 }
 async function pay(l: Lease, opts: { status?: "submitted" | "confirmed" | "rejected" | "reversed"; source?: string;

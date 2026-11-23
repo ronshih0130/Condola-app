@@ -102,9 +102,21 @@ async function invoice(l: Lease, opts: {
   const amount = opts.amount ?? "100000";
   await query(`INSERT INTO invoice_lines (org_id, invoice_id, line_no, charge_type, description, unit_amount_minor, amount_minor)
     VALUES ($1, $2, 1, 'rent', 'Synthetic rent', $3::bigint, $3::bigint)`, [l.orgId, id, amount]);
-  await query(`UPDATE invoices SET paid_minor = $2, status = $3::invoice_status,
-    void_reason = CASE WHEN $3 = 'void' THEN 'Synthetic void' ELSE NULL END WHERE id = $1`,
-  [id, opts.paid ?? "0", opts.status ?? "open"]);
+  const status = opts.status ?? "open";
+  const sql = `UPDATE invoices SET paid_minor = $2, status = $3::invoice_status,
+    void_reason = CASE WHEN $3 = 'void' THEN 'Synthetic void' ELSE NULL END WHERE id = $1`;
+  const args = [id, opts.paid ?? "0", status];
+  // Fixture only: entering void requires a same-transaction stop row or triggers off.
+  if (status === "void") {
+    await db.query("BEGIN");
+    try {
+      await db.query("SET LOCAL session_replication_role = replica");
+      await db.query(sql, args);
+      await db.query("COMMIT");
+    } catch (e) { await db.query("ROLLBACK"); throw e; }
+  } else {
+    await query(sql, args);
+  }
   return id;
 }
 async function pay(l: Lease, status: "submitted" | "rejected" | "confirmed" | "reversed", source = "tenant_portal", confirmer?: string) {

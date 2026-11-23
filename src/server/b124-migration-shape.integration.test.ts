@@ -49,11 +49,38 @@ async function patchFails(c: Client, pattern: RegExp) {
   assert.deepEqual(await hashes(c), before, "an aborted patch changes nothing");
 }
 
+const FIX_A_FILE = readFileSync(new URL("../../supabase/migrations/20261123100000_b124_s1_fail_closed_defaults.sql", import.meta.url), "utf8");
+const FIX_A = FIX_A_FILE.slice(FIX_A_FILE.indexOf("-- B-124 S1 fix-forward begin"), FIX_A_FILE.indexOf("-- B-124 S1 fix-forward end"));
+const FIX_A_T = [
+  { sig: "app.b010_schedule_rent(uuid,uuid,timestamp with time zone)",
+    pre: "f4eab09e5ed263105e5c3feb7c070bd258a857427010d11f364aa19962fe77f5",
+    post: "f4eab09e5ed263105e5c3feb7c070bd258a857427010d11f364aa19962fe77f5" },
+  { sig: "app.b028_claim_scheduled(uuid,uuid,uuid[],timestamp with time zone)",
+    pre: "ee7d68bb495ddb4e246d9a1a6f54a15e2aede17bf22c9c9f18e39497d2630450",
+    post: "e41f7da24868ff306667dc680c608718210f9df8f0f7b7d09fca0d8c215622ea",
+    oldCond: "greatest(e.local_date, (clock_timestamp() AT TIME ZONE organization.timezone)::date)",
+    newCond: "greatest((p_instant AT TIME ZONE organization.timezone)::date, (clock_timestamp() AT TIME ZONE organization.timezone)::date)" },
+  { sig: "app.b037_event_reason(uuid,uuid,timestamp with time zone)",
+    pre: "60252fa36cb114d36a4782b8c5039a87b56d7eff4fdd6670fae44cf3d332ca69",
+    post: "37762cc66269f8381c0ee4a17621afc8f675a3af250d6f8ece408906557f7620",
+    oldCond: "greatest(e.local_date, (SELECT (clock_timestamp() AT TIME ZONE z.name)::date FROM pg_catalog.pg_timezone_names z WHERE z.name=v_tz))",
+    newCond: "greatest((p_instant AT TIME ZONE v_tz)::date, (SELECT (clock_timestamp() AT TIME ZONE z.name)::date FROM pg_catalog.pg_timezone_names z WHERE z.name=v_tz))" },
+];
+
 test("B-124 M1–M3: hash-pinned preimage rewrite, drift rejection and no double-apply", async () => {
   const c = new Client({ connectionString: disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE).href });
   await c.connect();
   try {
     await c.query("BEGIN");
+    // Fix-forward 20261123100000 rewrites b028/b037 off the S1 post-image. Roll those two
+    // back (same replace as the Fix A drift test) so this test still pins the original S1 patch.
+    for (const t of FIX_A_T) {
+      if (!t.newCond || !t.oldCond) continue;
+      if (await hash(c, t.sig) !== t.post) continue;
+      const def = (await c.query<{ d: string }>(`SELECT pg_get_functiondef($1::regprocedure) d`, [t.sig])).rows[0].d;
+      await c.query(def.replace(t.newCond, t.oldCond));
+      assert.equal(await hash(c, t.sig), t.pre, `${t.sig} rolled back to the S1 post-image`);
+    }
     assert.ok(PATCH.includes("DO $b124$") && PATCH.includes("$b124$;"), "the patch block is delimited in the migration");
     // M1: head = reviewed preimage + predicate, reviewed metadata, no new lock statement.
     for (const t of T) {
@@ -118,24 +145,6 @@ test("B-124 M1–M3: hash-pinned preimage rewrite, drift rejection and no double
     await c.end();
   }
 });
-
-const FIX_A_FILE = readFileSync(new URL("../../supabase/migrations/20261123100000_b124_s1_fail_closed_defaults.sql", import.meta.url), "utf8");
-const FIX_A = FIX_A_FILE.slice(FIX_A_FILE.indexOf("-- B-124 S1 fix-forward begin"), FIX_A_FILE.indexOf("-- B-124 S1 fix-forward end"));
-const FIX_A_T = [
-  { sig: "app.b010_schedule_rent(uuid,uuid,timestamp with time zone)",
-    pre: "f4eab09e5ed263105e5c3feb7c070bd258a857427010d11f364aa19962fe77f5",
-    post: "f4eab09e5ed263105e5c3feb7c070bd258a857427010d11f364aa19962fe77f5" },
-  { sig: "app.b028_claim_scheduled(uuid,uuid,uuid[],timestamp with time zone)",
-    pre: "ee7d68bb495ddb4e246d9a1a6f54a15e2aede17bf22c9c9f18e39497d2630450",
-    post: "e41f7da24868ff306667dc680c608718210f9df8f0f7b7d09fca0d8c215622ea",
-    oldCond: "greatest(e.local_date, (clock_timestamp() AT TIME ZONE organization.timezone)::date)",
-    newCond: "greatest((p_instant AT TIME ZONE organization.timezone)::date, (clock_timestamp() AT TIME ZONE organization.timezone)::date)" },
-  { sig: "app.b037_event_reason(uuid,uuid,timestamp with time zone)",
-    pre: "60252fa36cb114d36a4782b8c5039a87b56d7eff4fdd6670fae44cf3d332ca69",
-    post: "37762cc66269f8381c0ee4a17621afc8f675a3af250d6f8ece408906557f7620",
-    oldCond: "greatest(e.local_date, (SELECT (clock_timestamp() AT TIME ZONE z.name)::date FROM pg_catalog.pg_timezone_names z WHERE z.name=v_tz))",
-    newCond: "greatest((p_instant AT TIME ZONE v_tz)::date, (SELECT (clock_timestamp() AT TIME ZONE z.name)::date FROM pg_catalog.pg_timezone_names z WHERE z.name=v_tz))" },
-];
 
 test("B-124 S1 fix-forward: live bodies hash to the caller-date post-image and pin defaults", async () => {
   const c = new Client({ connectionString: disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE).href });

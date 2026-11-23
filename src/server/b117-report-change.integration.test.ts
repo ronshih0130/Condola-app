@@ -454,6 +454,11 @@ test("B-124 S2a parity: the row helper follows the 收款 reader's population �
 
 test("AC9b: the withdrawn line through the real reader — two-month regression, counter-case, 7 days, unmatched, OFF→ON, serialized order through a later confirm and reject", async () => {
   await flags();
+  const force = async (sql: string, params: unknown[]) => {
+    await db.query("BEGIN");
+    try { await db.query("SET LOCAL session_replication_role = replica"); await db.query(sql, params); await db.query("COMMIT"); }
+    catch (e) { await db.query("ROLLBACK"); throw e; }
+  };
   const at = async (paymentId: string) => new Date((await db.query<{ t: string }>("SELECT tenant_changed_at::text t FROM payments WHERE id=$1", [paymentId])).rows[0].t);
   const day = (d: Date, n: number) => new Date(d.getTime() + n * 86_400_000);
   // Two-month regression: R1 on April, withdrawn; April then cleared; R2 two days later is May's. April's notice stays.
@@ -486,7 +491,7 @@ test("AC9b: the withdrawn line through the real reader — two-month regression,
     const r1 = await report(f.a.s, f.lease, 500);
     await change(f.a.s, { kind: "withdraw", paymentId: r1 });
     const w = await at(r1);
-    await db.query("UPDATE invoices SET status='void', void_reason='Synthetic' WHERE lease_id=$1", [f.lease]);
+    await force("UPDATE invoices SET status='void', void_reason='Synthetic' WHERE lease_id=$1", [f.lease]);
     await db.query(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,status) SELECT org_id,property_id,lease_id,$2,'TWD','2090-06-05','open' FROM invoices WHERE id=$1`, [f.april, randomUUID()]);
     const inv = (await db.query<{ id: string }>("SELECT id::text FROM invoices WHERE lease_id=$1 AND status='open'", [f.lease])).rows[0].id;
     await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','No period',100000,100000)", [ORG_ID, inv]);
