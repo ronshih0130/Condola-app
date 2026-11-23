@@ -531,6 +531,11 @@ test("money page: a viewer without tenants.contact keeps the page (remind:false)
     "./money": { MoneyPage: (p: Record<string, unknown>) => { props = p; return null; } }, "./lease-end": { leaseEndUi: {} },
     "../../notifications/notifications": { NotificationContextLine: () => null, NotificationStyles: () => null },
     "../../../../lib/notification-context": { fromNotification: () => false, readNotificationContext: () => null },
+    // B-057 S4 imports (daily_ops_pay_confirm OFF here: the page is exactly the body above).
+    "../../../../server/b057-daily-ops-flags": { dailyOpsPayConfirmEnabledForOrg: async () => false },
+    "../../../../server/actions": { actionConfirmPayment: async () => {} }, "../../../../server/b057-pay-confirm": { brandPayConfirm: async () => ({ state: "not_found" }) },
+    "../../../../server/errors": { FlowError }, "./confirm-panel": { MoneyLoading: () => null, PayConfirmDrawer: () => null },
+    "../../../../i18n/lanes/brand-v3-pay-confirm": { payConfirmCopy: () => ({ title: "", emptyMonth: "" }) },
   }) as { MoneyMonthPage: (p: { session: Session; params: object }) => Promise<React.ReactElement> };
   const manager: Session = { ...admin, role: "manager", customRole: { orgId: ORG, userId: admin.userId, sessionId: admin.sessionId, nativeRole: "manager",
     assigned: true, keys: ["stmt.view", "leases.edit"], photos: false, audit: false } };
