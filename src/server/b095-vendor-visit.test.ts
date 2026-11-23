@@ -54,6 +54,9 @@ test("request shapes: UUID request ids, an instant with an offset, an optional r
     { requestId: id, start: "2026-11-30T02:00:00Z", reason: "a\u2028b" }, { requestId: id, start: "2026-11-30T02:00:00Z", extra: 1 }]) {
     assert.equal(parseProposeInput(bad), null, JSON.stringify(bad));
   }
+  // 500 code points, as SQL char_length counts them: 500 supplementary characters (1000 UTF-16 units) pass, 501 do not.
+  assert.equal(parseProposeInput({ requestId: id, start: "2026-11-30T02:00:00Z", reason: "\u{20BB7}".repeat(500) })?.reason?.length, 1000);
+  assert.equal(parseProposeInput({ requestId: id, start: "2026-11-30T02:00:00Z", reason: "\u{20BB7}".repeat(501) }), null);
   assert.equal(parsePhoneInput({ requestId: id, start: "2026-11-30T02:00:00Z", reason: "x" }), null, "a phone record takes no reason");
   assert.deepEqual(parseStaffPhoneInput({ ticketId: id, requestId: id, start: "2026-11-30T02:00:00Z" }),
     { ticketId: id, requestId: id, start: "2026-11-30T02:00:00Z" });

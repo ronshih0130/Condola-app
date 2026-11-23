@@ -114,7 +114,8 @@ export function parseProposeInput(value: unknown): ProposeInput | null {
   if (typeof v.requestId !== "string" || !UUID.test(v.requestId) || !start) return null;
   if (v.reason != null && typeof v.reason !== "string") return null;
   const reason = typeof v.reason === "string" ? v.reason.replace(/\r\n?/g, "\n").trim() : "";
-  if (reason.length > 500 || CONTROL.test(reason)) return null;
+  // Code points, as SQL char_length counts them (Codex code r1 SHOULD).
+  if ([...reason].length > 500 || CONTROL.test(reason)) return null;
   return { requestId: v.requestId, start, reason: reason || null };
 }
 export function parsePhoneInput(value: unknown): PhoneInput | null {
