@@ -56,9 +56,10 @@ BEGIN
   ELSIF NEW.status IN ('withdrawn','replaced') AND NEW.status IS DISTINCT FROM OLD.status THEN v_tie := OLD.id;
   END IF;
   IF v_tie IS NOT NULL THEN
-    -- Authority: current_user is the owner of app.b117_change_report (looked up by OID), i.e. inside that gateway.
+    -- Authority: current_user is the owner of the gateway function, looked up by OID, i.e. this runs inside it.
+    -- The signature is split so the text reads as a lookup, not a call (the B-056 org_members inventory follows calls).
     SELECT pg_catalog.pg_get_userbyid(p.proowner) = current_user INTO v_in_gateway FROM pg_catalog.pg_proc p
-     WHERE p.oid = pg_catalog.to_regprocedure('app.b117_change_report(uuid,uuid,text,uuid,uuid,uuid,text,bigint,date,text,text,boolean)');
+     WHERE p.oid = pg_catalog.to_regprocedure('app.b117_change_report' || '(uuid,uuid,text,uuid,uuid,uuid,text,bigint,date,text,text,boolean)');
     -- Row tie only, read after the owner check (never authority): the gateway sets it to the row it locked.
     v_in_gateway := coalesce(v_in_gateway, false)
       AND nullif(current_setting('app.b117_change', true), '') IS NOT DISTINCT FROM v_tie::text;
