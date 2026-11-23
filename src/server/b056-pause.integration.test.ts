@@ -214,6 +214,12 @@ const CLASSIFIED: Record<string, Entry> = {
   "app.b027_any_org_member(p_org uuid)": { cls: "staff_exclusion", active: 0, guarded: 0, fp: "7eabce663c1e5e9c5cb48b0d50482198" },
   "app.b022_my_owner_contact(p_org uuid)": { cls: "staff_exclusion", active: 1, guarded: 0, fp: "a037e8213823a396d83e942ab4843345" },
   "app.b022_reply_statement(p_statement uuid, p_owner_only boolean)": { cls: "staff_exclusion", active: 1, guarded: 0, fp: "e40bdcc5d4b261f03bff267b02f3fc90" },
+  // B-117 PR-062 a: the tenant edit/withdraw gateway (EXECUTE to service_role only), reached from the
+  // app.b117_payment_change_guard trigger, which looks up its owner by OID. It reads org_members only to refuse a
+  // caller with an active live staff membership (a staff session is not a tenant session); the tenant's authority is
+  // the session, sender and lease party, not membership. A paused staff member must stay refused, so no predicate.
+  // Its second 'active' literal is the lease status (active/pending_signature).
+  "app.b117_change_report(p_org uuid, p_live uuid, p_env text, p_session uuid, p_request uuid, p_payment uuid, p_kind text, p_amount_minor bigint, p_paid_on date, p_last5 text, p_reference text, p_env_v2 boolean)": { cls: "staff_exclusion", active: 2, guarded: 0, fp: "c84a545c8fb16b709ef98315fb43160c" },
   // invariant: raises when no usable native admin would remain; grants nothing. It calls the
   // guarded app.b017_effective, so a paused admin does not count as usable.
   "app.b017_preserve_admin(p_org uuid)": { cls: "invariant", active: 2, guarded: 0, fp: "d79c4ec436784e12e988a94cd5b626e9" },

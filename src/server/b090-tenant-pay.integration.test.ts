@@ -111,7 +111,12 @@ test("TEN-53-AC4 / AC1: lease-wide waiting total; own last 末五碼 only; the p
   const alice = await makeTenant(o.orgId), bob = await makeTenant(o.orgId), stranger = await makeTenant(o.orgId);
   const shared = await makeLease(o, [alice, bob]);
   const other = await makeLease(o, [stranger]);
-  assert.deepEqual(await pay(alice, shared.lease), { leasePendingMinor: 0, lastLast5: null, today: taipeiToday(), months: [], olderMonths: false }, "nothing stored: no prefill");
+  // Spec-Change (B-117, TEN-53-AC8 / Round 10 batch 2 Q36–Q38): the v3 pay facts also carry the caller's own waiting reports,
+  // and each billing month's state; PR-061 a: and the latest refused report's reason (the TEN-51 redo line, read without
+  // paging the history).
+  const empty = await pay(alice, shared.lease);
+  assert.deepEqual(empty, { leasePendingMinor: 0, lastLast5: null, today: taipeiToday(), months: [], olderMonths: false,
+    ownPending: [], billMonths: empty.billMonths, redoReason: null }, "nothing stored: no prefill");
   await report(shared, alice, 1_000_000, "submitted", "11111");
   await report(shared, alice, 100, "rejected", "22222");
   await report(shared, alice, 50, "submitted", null);

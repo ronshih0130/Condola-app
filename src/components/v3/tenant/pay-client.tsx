@@ -22,17 +22,20 @@ type Labels = { amount: string; max: string; paidOn: string; last5: string; requ
  * send, removed after that, and swept whenever 繳款 renders (so after a successful send) or another account's form opens.
  * There is no client sign-out hook (sign-out is a plain form post), so the sweep is what clears a previous account's draft.
  */
-export type DraftOwner = { userId: string; orgId: string; leaseId: string };
+/** B-117: an edit (修改) form's draft is also bound to the report it edits (reportId), so it never restores elsewhere. */
+export type DraftOwner = { userId: string; orgId: string; leaseId: string; reportId?: string };
 const DRAFT_PREFIX = "condola:b090-report:";
-export const reportDraftKey = (o: DraftOwner) => `${DRAFT_PREFIX}${o.userId}:${o.orgId}:${o.leaseId}`;
+export const reportDraftKey = (o: DraftOwner) => `${DRAFT_PREFIX}${o.userId}:${o.orgId}:${o.leaseId}${o.reportId ? `:edit:${o.reportId}` : ""}`;
 export function writeDraft(o: DraftOwner, values: Values): string {
-  return JSON.stringify({ v: 1, userId: o.userId, orgId: o.orgId, leaseId: o.leaseId, values: { amount: values.amount, paidOn: values.paidOn, last5: values.last5, note: values.note } });
+  return JSON.stringify({ v: 1, userId: o.userId, orgId: o.orgId, leaseId: o.leaseId, ...(o.reportId ? { reportId: o.reportId } : {}),
+    values: { amount: values.amount, paidOn: values.paidOn, last5: values.last5, note: values.note } });
 }
 export function readDraft(raw: string | null, o: DraftOwner): Values | null {
   if (!raw) return null;
   try {
-    const d = JSON.parse(raw) as { v?: unknown; userId?: unknown; orgId?: unknown; leaseId?: unknown; values?: Record<string, unknown> };
-    if (d.v !== 1 || d.userId !== o.userId || d.orgId !== o.orgId || d.leaseId !== o.leaseId || !d.values || typeof d.values !== "object") return null;
+    const d = JSON.parse(raw) as { v?: unknown; userId?: unknown; orgId?: unknown; leaseId?: unknown; reportId?: unknown; values?: Record<string, unknown> };
+    if (d.v !== 1 || d.userId !== o.userId || d.orgId !== o.orgId || d.leaseId !== o.leaseId || (d.reportId ?? undefined) !== o.reportId
+      || !d.values || typeof d.values !== "object") return null;
     const keys = ["amount", "paidOn", "last5", "note"] as const;
     if (!keys.every(k => typeof d.values![k] === "string" && (d.values![k] as string).length <= 500)) return null;
     const v = d.values as Values;
@@ -83,9 +86,11 @@ function SubmitButton({ labels, failed, sending, onSettled }: { labels: Labels; 
  * Errors (client checks, or the server's refusal after a send) go to an assertive live region, and focus moves to the
  * first invalid field after the error markup has committed (effect), never straight after setState.
  */
-export function TenantReportForm({ action, owner, currency, restMinor, defaults, lastUsed, needsLast5, serverError, messages, labels }: {
+export function TenantReportForm({ action, owner, currency, restMinor, defaults, lastUsed, needsLast5, serverError, messages, labels, extra }: {
   action: ReportAction; owner: DraftOwner; currency: string; restMinor: number; defaults: Values; lastUsed: boolean; needsLast5: boolean;
   serverError: { field: ReportField | null; message: string } | null; messages: Record<ReportProblem, string>; labels: Labels;
+  /** B-117 edit form: the report being edited and the request id (hidden fields). */
+  extra?: Record<string, string>;
 }) {
   const [values, setValues] = useState<Values>(defaults);
   const [problems, setProblems] = useState<Partial<Record<ReportField, string>>>(serverError?.field ? { [serverError.field]: serverError.message } : {});
@@ -94,11 +99,11 @@ export function TenantReportForm({ action, owner, currency, restMinor, defaults,
   const [sending, setSending] = useState(false);
   const gate = useRef(submitGate());
   const formRef = useRef<HTMLFormElement>(null);
-  const { userId, orgId, leaseId } = owner;
+  const { userId, orgId, leaseId, reportId } = owner;
   // Mount: sweep other drafts, read this owner's draft once, restore it only after a failed send, then announce the
   // server's refusal (field or form) and focus its field.
   useEffect(() => {
-    const me = { userId, orgId, leaseId }, key = reportDraftKey(me);
+    const me = { userId, orgId, leaseId, reportId }, key = reportDraftKey(me);
     try {
       sweepDrafts(sessionStorage, key);
       const draft = readDraft(sessionStorage.getItem(key), me);
@@ -145,6 +150,7 @@ export function TenantReportForm({ action, owner, currency, restMinor, defaults,
   return <form ref={formRef} className="t-pay-card t-pay-form" action={action} onSubmit={onSubmit} noValidate data-testid="tenant-report-form">
     <input type="hidden" name="leaseId" value={leaseId} />
     <input type="hidden" name="returnTo" value="tenant" />
+    {extra ? Object.entries(extra).map(([name, value]) => <input key={name} type="hidden" name={name} value={value} />) : null}
     <input type="hidden" name="amount" value={minor === null ? values.amount : String(minor / 100)} />
     <div className="t-pay-sr" role="alert" aria-live="assertive" aria-atomic="true" data-testid="tenant-report-errors">{announced}</div>
     {serverError && !serverError.field ? <p className="t-pay-alert" data-testid="tenant-report-failed">{serverError.message}</p> : null}

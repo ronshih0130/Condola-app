@@ -33,6 +33,9 @@ export const ERRORS: Record<string, string> = {
   "errors.occupied": "i_occupied",
   "errors.roomLease": "i_room_lease_exists",
   "errors.paymentState": "i_pay_state",
+  // B-117 Round 10 batch 2 Q39 (staff, confirm and reject) and TEN-53-AC8 (tenant); Ron 2026-11-21 ~18:45 PT 「all choose A」.
+  "errors.paymentChangedByTenant": "i_pay_changed_by_tenant",
+  "errors.reportConfirmed": "i_report_confirmed",
   "errors.proxyOwnerConfirmRequired": "i_forbidden",
   // P52 approved by Ron 2026-11-15 20:44 PT (PENDING-RON PR-023); #181 proxy key removed by revert.
   "errors.matchState": "i_match_state",
