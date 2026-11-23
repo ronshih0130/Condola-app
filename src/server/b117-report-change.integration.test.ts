@@ -831,3 +831,44 @@ test("PR-061 a: tenantPaymentHistory paging with many withdrawn reports never hi
   }
   await flags();
 });
+
+test("PR-062 a: direct SQL as the tenant, staff or service role, with the marker and every other setting set, cannot withdraw, replace or link a successor; the gateway still can", async () => {
+  await flags({ item: false }); // flag OFF too: the guard, not the flag, is what refuses
+  const f = await lease();
+  await flags();
+  const r1 = await report(f.a.s, f.lease, 500);
+  await flags({ item: false });
+  const successor = `INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by,replaces_payment_id)
+    SELECT org_id,property_id,lease_id,payer_contact_id,currency,100,paid_on,method,'submitted','tenant_portal',submitted_by,id FROM payments WHERE id=$1`;
+  const attempts = [
+    ["withdraw", "UPDATE payments SET status='withdrawn', tenant_changed_at=clock_timestamp() WHERE id=$1"],
+    ["replace", "UPDATE payments SET status='replaced', tenant_changed_at=clock_timestamp() WHERE id=$1"],
+    ["successor insert", successor],
+  ] as const;
+  const written: Record<string, number> = {};
+  for (const [who, s, role] of [["tenant", f.a.s, "authenticated"], ["staff admin", staff.admin, "authenticated"], ["service role", f.a.s, "service_role"]] as const) {
+    for (const [what, sql] of attempts) {
+      const h = await held(s);
+      await h.query(`SET LOCAL ROLE ${role}`);
+      // Every setting the gateway sets, set by the caller: none of them is authority.
+      await h.query("SELECT set_config('app.b117_change',$1,true), set_config('app.change_reason','b117_tenant_withdraw',true)", [r1]);
+      written[`${who} ${what}`] = 0;
+      try { written[`${who} ${what}`] = (await h.query(sql, [r1])).rowCount ?? 0; } catch (e) { assert.ok(code("42501")(e) || code("23514")(e) || /permission denied|row-level security/.test(String(e)), `${who} ${what}: ${String(e)}`); }
+      await h.query("ROLLBACK");
+    }
+  }
+  // Rows each direct statement wrote (inside its own rolled-back transaction): all zero.
+  assert.deepEqual(written, Object.fromEntries(Object.keys(written).map(k => [k, 0])), "every direct attempt refused");
+  assert.deepEqual(await row(r1), { status: "submitted", amount: "50000", replaces: null, changed: null }, "nothing written");
+  assert.equal(Number((await db.query<{ n: string }>("SELECT count(*)::text n FROM payments WHERE replaces_payment_id=$1", [r1])).rows[0].n), 0, "no successor");
+  // The gateway path still works (flag ON): edit links its successor, withdraw enters the terminal state.
+  await flags();
+  const edited = await change(f.a.s, { kind: "edit", paymentId: r1, amountMajor: 400 });
+  assert.equal(edited.state, "changed");
+  assert.equal((await row(r1)).status, "replaced");
+  if (edited.state === "changed") {
+    assert.equal((await row(edited.newPaymentId!)).replaces, r1);
+    assert.equal((await change(f.a.s, { kind: "withdraw", paymentId: edited.newPaymentId! })).state, "changed");
+    assert.equal((await row(edited.newPaymentId!)).status, "withdrawn");
+  }
+});

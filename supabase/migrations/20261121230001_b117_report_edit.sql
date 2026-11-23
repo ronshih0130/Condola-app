@@ -41,17 +41,33 @@ ALTER TABLE public.payments VALIDATE CONSTRAINT payments_replaces_ck;
 CREATE UNIQUE INDEX payments_replaces_uniq ON public.payments(replaces_payment_id) WHERE replaces_payment_id IS NOT NULL;
 CREATE INDEX payments_withdrawn_idx ON public.payments(org_id, lease_id, tenant_changed_at) WHERE status = 'withdrawn';
 
--- 2. Guard: terminal states are final; entering one, or linking a successor, needs the gateway's transaction-local
--- marker (app.b117_change = the changed report's id). Not SECURITY DEFINER; firing a trigger needs no EXECUTE.
+-- 2. Guard: terminal states are final; entering one, or linking a successor, is admitted only INSIDE the gateway
+-- app.b117_change_report (PR-062 a): the trigger runs as the statement's current_user, which inside that SECURITY
+-- DEFINER function is its owner. The owner is looked up from pg_proc by the function's OID at run time (portable; no
+-- role name is hard-coded). No session setting is authority: the gateway's row tie (app.b117_change, which the gateway
+-- sets itself right before its write) is read only after the owner check, so a caller who sets it gains nothing.
+-- Not SECURITY DEFINER (current_user must stay the caller's); firing a trigger needs no EXECUTE.
 CREATE FUNCTION app.b117_payment_change_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
-DECLARE v_marker text := nullif(current_setting('app.b117_change', true), '');
+DECLARE v_tie uuid; v_in_gateway boolean := false;
 BEGIN
+  -- Which row this statement may change or link, if any; the authority check runs only when one is needed.
+  IF TG_OP = 'INSERT' THEN v_tie := NEW.replaces_payment_id;
+  ELSIF NEW.status IN ('withdrawn','replaced') AND NEW.status IS DISTINCT FROM OLD.status THEN v_tie := OLD.id;
+  END IF;
+  IF v_tie IS NOT NULL THEN
+    -- Authority: current_user is the owner of app.b117_change_report (looked up by OID), i.e. inside that gateway.
+    SELECT pg_catalog.pg_get_userbyid(p.proowner) = current_user INTO v_in_gateway FROM pg_catalog.pg_proc p
+     WHERE p.oid = pg_catalog.to_regprocedure('app.b117_change_report(uuid,uuid,text,uuid,uuid,uuid,text,bigint,date,text,text,boolean)');
+    -- Row tie only, read after the owner check (never authority): the gateway sets it to the row it locked.
+    v_in_gateway := coalesce(v_in_gateway, false)
+      AND nullif(current_setting('app.b117_change', true), '') IS NOT DISTINCT FROM v_tie::text;
+  END IF;
   IF TG_OP = 'INSERT' THEN
     IF NEW.status IN ('withdrawn','replaced') OR NEW.tenant_changed_at IS NOT NULL THEN
       RAISE EXCEPTION 'Payment change unavailable' USING ERRCODE = '23514';
     END IF;
-    IF NEW.replaces_payment_id IS NOT NULL AND v_marker IS DISTINCT FROM NEW.replaces_payment_id::text THEN
+    IF NEW.replaces_payment_id IS NOT NULL AND NOT v_in_gateway THEN
       RAISE EXCEPTION 'Payment change unavailable' USING ERRCODE = '42501';
     END IF;
     RETURN NEW;
@@ -64,7 +80,7 @@ BEGIN
     RAISE EXCEPTION 'Payment change unavailable' USING ERRCODE = '23514';
   END IF;
   IF NEW.status IN ('withdrawn','replaced') AND NEW.status IS DISTINCT FROM OLD.status
-     AND (OLD.status <> 'submitted' OR OLD.source <> 'tenant_portal' OR v_marker IS DISTINCT FROM OLD.id::text) THEN
+     AND (OLD.status <> 'submitted' OR OLD.source <> 'tenant_portal' OR NOT v_in_gateway) THEN
     RAISE EXCEPTION 'Payment change unavailable' USING ERRCODE = '42501';
   END IF;
   RETURN NEW;
@@ -389,6 +405,7 @@ BEGIN
       RETURN jsonb_build_object('status', 'over_unreported');
     END IF;
   END IF;
+  -- Row tie for the guard, which reads it only after checking that current_user is this function's owner (PR-062 a).
   PERFORM set_config('app.b117_change', p_payment::text, true);
   PERFORM set_config('app.change_reason', CASE p_kind WHEN 'edit' THEN 'b117_tenant_edit' ELSE 'b117_tenant_withdraw' END, true);
   IF p_kind = 'withdraw' THEN
