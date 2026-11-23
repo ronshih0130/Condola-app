@@ -1,5 +1,5 @@
-import React from "react";
-import { readMoneyPage, type MoneyParams } from "../../../../server/money-page";
+import React, { Suspense } from "react";
+import { readMoneyPage, moneyHref, type MoneyParams } from "../../../../server/money-page";
 import { canReadStops, canStopBills, leaseEndEnabledForOrg, stopHistory } from "../../../../server/b124-lease-end";
 import { manualRemindersEnabled } from "../../../../server/manual-reminders";
 import { isUuid } from "../../../../server/repair-rules";
@@ -8,8 +8,31 @@ import { MoneyPage } from "./money";
 import { leaseEndUi } from "./lease-end";
 import { NotificationContextLine, NotificationStyles } from "../../notifications/notifications";
 import { fromNotification, readNotificationContext } from "../../../../lib/notification-context";
+import { actionConfirmPayment } from "../../../../server/actions";
+import { brandPayConfirm, type PayConfirmPanel } from "../../../../server/b057-pay-confirm";
+import { dailyOpsPayConfirmEnabledForOrg } from "../../../../server/b057-daily-ops-flags";
+import { FlowError } from "../../../../server/errors";
+import { MoneyLoading, PayConfirmDrawer } from "./confirm-panel";
+import { payConfirmCopy } from "../../../../i18n/lanes/brand-v3-pay-confirm";
 
-export async function MoneyMonthPage({ session, params }: { session: Session; params: MoneyParams & { log?: string } }) {
+type Params = MoneyParams & { log?: string; confirm?: string };
+
+/** B-057 S4: a 403 from the panel reader is its no-permission state; anything else its read error. */
+function settle(read: Promise<PayConfirmPanel>): Promise<PayConfirmPanel> {
+  return read.catch(error => error instanceof FlowError && error.key === "errors.forbidden" ? { state: "forbidden" as const } : { state: "unavailable" as const });
+}
+
+/** The brand_v3 money month page. With daily_ops_pay_confirm OFF (or a failed lookup) it is exactly today's page. */
+export async function MoneyMonthPage({ session, params }: { session: Session; params: Params }) {
+  if (!(await dailyOpsPayConfirmEnabledForOrg(session.orgId))) return MoneyMonthBody({ session, params, payConfirm: false });
+  // B-057 S4 (MGT-112-AC7 / MGT-114-AC7): the skeleton while the month loads, then the panel-enabled page.
+  // eslint-disable-next-line @next/next/no-css-tags
+  return <><link rel="stylesheet" href="/brand/v3/ops-list.css" /><link rel="stylesheet" href="/brand/v3/ops-drawer.css" />
+    <Suspense key={`${params.month ?? ""}:${params.tab ?? ""}:${params.cursor ?? ""}`} fallback={<MoneyLoading label={payConfirmCopy(session.locale).title} />}>
+      <MoneyMonthBody session={session} params={params} payConfirm /></Suspense></>;
+}
+
+async function MoneyMonthBody({ session, params, payConfirm }: { session: Session; params: Params; payConfirm: boolean }) {
   // B-124 (lease_end_invoices): ONE flag decision per request (a failed lookup is OFF). Both readers and the renderer
   // use it, so ON-shaped rows never meet an OFF renderer (payment review 2 SHOULD: an unlabeled NT$0 stopped row).
   const flag = await leaseEndEnabledForOrg(session.orgId).catch(() => false) === true;
@@ -29,7 +52,20 @@ export async function MoneyMonthPage({ session, params }: { session: Session; pa
     ui: leaseEndUi, canStop: canStopBills(session), canRead: canReadStops(session), remind: await manualRemindersEnabled(session).catch(() => false),
     history: log ? { leaseId: log, data: await stopHistory(session, log, data.month) } : null,
   } : undefined;
-  const page = <MoneyPage session={session} {...data} error={params.error} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} />;
+  // B-057 S4 (daily_ops_pay_confirm ON only): the 確認已繳款 panel for ?confirm=, and the empty-month line.
+  let ops: { payConfirm: true; panel: React.ReactNode; emptyMonth: string } | null = null;
+  if (payConfirm) {
+    let panel: React.ReactNode = null;
+    if (params.confirm && isUuid(params.confirm)) {
+      const closeHref = moneyHref(data.month, data.tab, data.cursor);
+      panel = <PayConfirmDrawer session={session} panel={await settle(brandPayConfirm(session, params.confirm))} closeHref={closeHref}
+        retryHref={`${closeHref}&confirm=${encodeURIComponent(params.confirm)}`} returnTo={moneyHref(data.month, data.tab)} action={actionConfirmPayment} />;
+    }
+    ops = { payConfirm: true, panel, emptyMonth: payConfirmCopy(session.locale).emptyMonth.replace("{月}", String(Number(data.month.slice(5)))) };
+  }
+  const page = ops
+    ? <MoneyPage session={session} {...data} error={params.error} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...ops} />
+    : <MoneyPage session={session} {...data} error={params.error} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} />;
   // eslint-disable-next-line @next/next/no-css-tags
   return leaseEnd ? <><link rel="stylesheet" href="/brand/v3/lease-end.css" />{page}</> : page;
 }
