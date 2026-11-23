@@ -1,4 +1,5 @@
 import * as React from "react";
+import { withB078BankBoardSql } from "./b078-cash-candidates";
 import { POST as flowPOST } from "@/app/api/flows/[action]/route";
 import { readHandover } from "./handover";
 import { editDirectoryContact } from "./tenant-directory-edit";
@@ -503,6 +504,20 @@ function withB010PostLockFlagRecheck(baseline: {result: unknown; trace: unknown[
   return {...baseline,trace};
 }
 
+// B-078 CEO ruling 2026-11-21 (a): bankBoard's payment list and suggestions exclude cash. Insert exactly those two
+// clauses into the 80b0d6a bankBoard capture; every other statement, parameter and result must still match.
+function withB078CashExclusion(baseline: {result: unknown; trace: unknown[]; connections: number}) {
+  let applied=0;
+  const trace=baseline.trace.map(entry => {
+    const row=entry as unknown[];
+    if (typeof row[0]!=="string") return entry;
+    const edited=withB078BankBoardSql(row[0]); applied+=edited.applied;
+    return [edited.sql,...row.slice(1)];
+  });
+  assert.equal(applied,2,"the two bankBoard cash clauses apply exactly once each");
+  return {...baseline,trace};
+}
+
 test("complete OFF session and member request SQL/parameters/results match 80b0d6a",async()=>{
   await flag(false);delete process.env.CUSTOM_ROLES_ORG_ALLOWLIST;
   const files:string[]=[];
@@ -541,7 +556,7 @@ test("complete OFF session and member request SQL/parameters/results match 80b0d
     const currentRent=await capture(()=>writeMonthlyRent(admin,invalid));
     const baselineRent=await capture(()=>oldWriter.writeMonthlyRent(admin,invalid));
     assert.deepEqual(currentRent,withB010PostLockFlagRecheck(baselineRent));
-    assert.deepEqual(await capture(()=>bankBoard(admin)),await capture(()=>oldBank.bankBoard(admin)));
+    assert.deepEqual(await capture(()=>bankBoard(admin)),withB078CashExclusion(await capture(()=>oldBank.bankBoard(admin))));
     const sandboxLoad={seedSample:false,session:{...admin,environment:"sandbox" as const,needsSandbox:true,consent:buildStoredConsent("signup")}};
     await completeSession(sandboxLoad); // Provision once; compare the same complete request next.
     assert.deepEqual(await capture(()=>completeSession(sandboxLoad)),await capture(()=>oldSession.completeSession(sandboxLoad)));

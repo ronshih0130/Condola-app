@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import type { Session } from "./types";
 import { svc } from "./db";
 import { moneyLabel } from "./format";
+import { reminderClock, type ReminderClock } from "./reminder-foundation";
 
 export type LocalReminder = { to: string; subject: string; text: string };
 export type LocalCapture = (message: LocalReminder) => void;
@@ -54,13 +55,15 @@ export async function captureManualReminders(session: Session, leaseId: string, 
 }
 
 
-export async function captureScheduledReminders(orgId:string,eventId:string,at:Date,capture:LocalCapture=()=>{}) {
-  if (!Number.isFinite(at.getTime())) throw new Error("Reminder time unavailable");
+/** `at` may be a fixed Date or a clock; a clock is read again for every claim (B-124: fresh date per decision). */
+export async function captureScheduledReminders(orgId:string,eventId:string,at:ReminderClock,capture:LocalCapture=()=>{}) {
+  const now=reminderClock(at);
+  now();
   let completed=0;
   const processed:string[]=[];
   for (let n=0;n<100;n++) {
     const outcome=await svc(null,async (c)=>{
-      const row=(await c.query<Claimed>(`SELECT * FROM app.b028_claim_scheduled($1,$2,$3,$4)`,[orgId,eventId,processed,at.toISOString()])).rows[0];
+      const row=(await c.query<Claimed>(`SELECT * FROM app.b028_claim_scheduled($1,$2,$3,$4)`,[orgId,eventId,processed,now().toISOString()])).rows[0];
       if (!row) return {state:"empty" as const};
       let digest:string | null=null;
       try { const message=renderLocalReminder(row); capture(message); digest=createHash("sha256").update(JSON.stringify(message)).digest("hex"); } catch { /* Keep failure scoped to this recipient. */ }

@@ -117,7 +117,7 @@ test("B-063 vendor workbench: own linked jobs only, amounts waiting, denial matr
         throw error;
       }
     };
-    return { home: await outcome("/vendor-account", VendorAccountPage), jobs: await outcome("/vendor-account/jobs", VendorJobsPage),
+    return { home: await outcome("/vendor-account", VendorAccountPage), jobs: await outcome("/vendor-account/jobs", () => VendorJobsPage({})),
       payments: await outcome("/vendor-account/payments", VendorPaymentsPage), account: await outcome("/vendor-account/account", VendorWorkbenchAccountPage) };
   }
   const legacyHtml = renderToStaticMarkup(React.createElement(VendorAccountPanel));

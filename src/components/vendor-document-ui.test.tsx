@@ -30,7 +30,9 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
   const page = readFileSync(new URL('../app/m/tickets/[id]/page.tsx', import.meta.url));
   // Re-pinned for MGT-150 (TK-RELAY): a brand_v3-only branch; with brand_v3 OFF the page renders exactly as before.
   // Re-pinned for GS-32 DOC-VOID: one documents card inside that same brand_v3 branch (relay present), gated again by vendor_docs_v3.
-  assert.equal(createHash('sha256').update(page).digest('hex'), '8f160145f202acf3b764f3051af7eb0e94c9e31ae80eda37f499f84ba199393b');
+  // Re-pinned for B-066 m-est: one read-only estimates card inside that same brand_v3 branch (relay present), gated again by the
+  // existing estimate/approval permissions; ApprovalPanel gets estimatesV3 only when that card renders (false with brand_v3 OFF).
+  assert.equal(createHash('sha256').update(page).digest('hex'), '3573c22f93cfb98c5d97c557e601037f8e6026a303073c954e8d466bb2d544ff');
   const layout = readFileSync(new URL('../app/m/tickets/[id]/layout.tsx', import.meta.url), 'utf8');
   assert.match(layout, /if \(!view\) return children;/);
   const pageSource = readFileSync(new URL('../app/v/documents/[token]/page.tsx', import.meta.url), 'utf8');

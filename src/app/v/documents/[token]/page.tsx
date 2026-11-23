@@ -18,7 +18,7 @@ export default async function VendorDocumentsPage({ params, searchParams }: { pa
   if (brand && stage) {
     const query = (await searchParams) ?? {};
     const total = BigInt(context.totalMinor), received = BigInt(context.receivedMinor);
-    return <VendorTokenShell locale="zh-TW" context={brand} notificationHref={null} title={brand.ticketTitle} address="" window=""
+    return <VendorTokenShell locale="zh-TW" context={brand} title={brand.ticketTitle} address="" window=""
       status="" reported={false} canReport={false} caseView={<VendorDocsV3 locale="zh-TW" token={token} brand={brand} stage={stage}
         totalMinor={context.totalMinor} remainingMinor={(total > received ? total - received : BigInt(0)).toString()}
         mode={query.paper === "1" && stage.stage === "receipt_evidence" ? "paper" : "view"} uploaded={query.uploaded === "1"} />}>{null}</VendorTokenShell>;

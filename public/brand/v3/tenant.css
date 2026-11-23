@@ -113,6 +113,16 @@ html[data-brand="v2"][data-brand-v3] .v3-tenant-repair .t-rp-outline, html[data-
 html[data-brand="v2"][data-brand-v3] .v3-tenant-repair .t-rp-text:focus-visible, html[data-brand="v2"][data-brand-v3] .v3-tenant-repair .t-rp-outline:focus-visible, html[data-brand="v2"][data-brand-v3] .v3-tenant-lease .t-ls-outline:focus-visible { outline:2px solid var(--c-focus); outline-offset:2px; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-repair .t-rp-form h3, html[data-brand="v2"][data-brand-v3] .v3-tenant-repair .t-rp-thread h3 { margin-top:0; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-repair .t-rp-thread .repair-timeline { padding-left:20px; }
+/* B-088 TEN-VISIT: the visit section on 新增報修, the slot pills and the two AC9 sheets. */
+html[data-brand="v2"][data-brand-v3] .v3-tenant-repair .t-rp-visit { border:0; margin:0; padding:0; min-width:0; display:flex; flex-direction:column; gap:8px; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-repair .t-rp-option { display:flex; align-items:center; gap:8px; min-height:44px; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-repair .t-rp-pills { display:flex; flex-wrap:wrap; gap:8px; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-repair .t-rp-pill { display:inline-flex; align-items:center; gap:6px; min-height:44px; padding:0 14px; border:1px solid var(--c-border-strong); border-radius:var(--r-pill); background:var(--c-surface); }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-repair .t-rp-pill:has(input:checked) { border-color:var(--c-primary); background:var(--c-brand-soft); }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-repair .t-rp-pill:focus-within, html[data-brand="v2"][data-brand-v3] .v3-tenant-repair .t-rp-option:focus-within { outline:2px solid var(--c-focus); outline-offset:2px; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-repair .t-rp-sheet { border-color:var(--c-primary); }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-repair .t-rp-sheet form { display:flex; flex-direction:column; gap:12px; margin:0; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-repair .t-rp-actions form { margin:0; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-lease .t-ls-docs ul { margin:0; padding-left:20px; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-repair .t-rp-skel, html[data-brand="v2"][data-brand-v3] .v3-tenant-lease .t-ls-skel { border-radius:var(--r-lg); background:var(--c-surface-2); }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-repair .t-rp-skel-lead, html[data-brand="v2"][data-brand-v3] .v3-tenant-lease .t-ls-skel-lead { min-height:72px; }

@@ -161,6 +161,10 @@ async function runRoute(opts: { v3: boolean; result?: unknown; unitId?: string; 
     "@/server/brand-v3": { brandV3EnabledForOrg: async () => { calls.push("v3"); return opts.v3; } },
     "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
     "@/server/session": { getSession: async () => owner },
+    // B-064: the notification-landing helpers run only with via=n; these renders carry none.
+    "@/components/v3/notifications/owner-landing": { ownerUnitLanding: () => assert.fail("no landing without via=n"), ownerHomeHref: () => assert.fail("no landing without via=n") },
+    "@/server/auth": { ownerPrivacy: async () => assert.fail("no company read without via=n") },
+    "@/server/b017-custom-role-governance": { guardEffectiveSession: async () => assert.fail("no guard without via=n") },
   };
   const Page = compile(route, mocks).default as (p: unknown) => Promise<React.ReactElement>;
   try {

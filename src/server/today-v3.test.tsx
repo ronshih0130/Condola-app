@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { withB078QueriesEdits } from "./b078-cash-candidates";
+import { withB124QueriesEdits } from "./b124-reviewed-edits";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -66,6 +68,8 @@ const todayModule = compile(source("src/components/v3/m/today/today.tsx"), {
   "../../../../lib/b3-today": model, "../../../../lib/empty-cta": emptyCta, "../../../../server/format": format,
   "../../../../server/sandbox-data": { displaySampleName: (name: string) => name }, "../../../onboarding-progress": onboarding,
   "../../../empty-state": emptyState, "../../role-avatar": avatar, "./clear-drawing": drawing, "./signup-notice": notice,
+  // B-077: the snooze controls render only with turns.snoozes, which these fixtures never set.
+  "./snooze": { SnoozeControl: () => null, SnoozedList: () => null, SnoozeProvider: ({ children }: { children: React.ReactNode }) => children },
 });
 const TodayPage = todayModule.TodayPage as typeof import("../components/v3/m/today/today").TodayPage;
 const setupOnlyRemaining = todayModule.setupOnlyRemaining as typeof import("../components/v3/m/today/today").setupOnlyRemaining;
@@ -80,6 +84,8 @@ function readers() {
     "./b3-payment-turns": { staffPaymentTurns: unexpected }, "./b3-rental-turns": { staffRentalTurns: unexpected },
     "./b3-overdue-turns": { staffOverdueTurns: unexpected }, "./b017-custom-role-governance": {}, "./db": { tx: unexpected },
     "./errors": { FlowError, logServerError: () => undefined }, "./org-guard": {}, "./perms": perms, "./queries": { rentRoll: unexpected },
+    // B-077: only the default deps read snoozes; every caller here passes its own deps.
+    "./b077-today-snooze": { readTodaySnoozes: unexpected, snoozeCandidates: () => [] },
   }) as typeof import("./today-v3");
 }
 function readDeps() {
@@ -308,7 +314,9 @@ test("Today CSS is wholly v3-scoped and reuses tokens; original readers stay byt
   // The payment reader now takes its pending-report predicate from b3-payment-eligibility (shared with the money
   // month readers, phase 3 PR 1); its own tests cover it. The other readers retain explicit byte pins.
   // PR #166 (13bdd63) reviewed owner-statement rent-source reconciliation; pin queries to its latest reviewed edit.
-  assert.equal(source("src/server/queries.ts"), execFileSync("git", ["show", "13bdd63b18a7cf52be4091f268c54f8611f647a5:src/server/queries.ts"], { encoding: "utf8" }));
+  // B-078 CEO ruling (a): plus exactly the two cash exclusions in the legacy /m/bank readers (withB078QueriesEdits).
+  // B-124 S2a (MGT-157-AC1): plus exactly the two written_off exclusions in leaseDetail and rentRoll (withB124QueriesEdits).
+  assert.equal(source("src/server/queries.ts"), withB124QueriesEdits(withB078QueriesEdits(execFileSync("git", ["show", "13bdd63b18a7cf52be4091f268c54f8611f647a5:src/server/queries.ts"], { encoding: "utf8" }))));
   assert.equal(source("src/server/onboarding-progress.ts"), baseline("src/server/onboarding-progress.ts"));
 });
 

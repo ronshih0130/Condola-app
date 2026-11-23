@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { withB078QueriesEdits } from "./b078-cash-candidates";
+import { withB124QueriesEdits } from "./b124-reviewed-edits";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -167,7 +169,7 @@ const PAY_BASE = "9e296fd97e2cd52a98ce94c9c10ff0cd56312562"; // origin/main afte
 const PAY_PAGE = "src/app/t/pay/page.tsx", LEASE_LIB = "src/lib/tenant-lease.ts";
 const show = (rev: string, path: string) => execFileSync("git", ["show", `${rev}:${path}`], { encoding: "utf8" });
 type PayCase = { leases: unknown[]; leaseId: string | null; history: unknown; money: unknown };
-const payV3Modules = ["@/components/v3/tenant/pay-route", "@/server/actions"];
+const payV3Modules = ["@/components/v3/tenant/pay-route", "@/server/actions", "@/components/v3/notifications/tenant-landing"]; // B-064: the notification landing (via=n) is v3-only
 
 async function runPayPage(pageSource: string, libSource: string, c: PayCase, params: Record<string, unknown>) {
   const log: unknown[][] = [];
@@ -264,7 +266,8 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
   // The readers the OFF body calls besides the shared reader are unchanged from origin/main.
   for (const file of ["src/server/queries.ts", "src/server/payee.ts", "src/components/tenant-payee.tsx", "src/components/tenant-payment-history.tsx",
     "src/components/dialogs.tsx", "src/server/brand-v3.ts", "src/server/brand-v2.ts", "src/server/session.ts", "src/server/consent-gate.ts"]) {
-    assert.equal(readFileSync(file, "utf8"), show(PAY_BASE, file), `${file} is origin/main's`);
+    // B-078 CEO ruling (a): queries.ts also carries exactly the two legacy /m/bank cash exclusions.
+    assert.equal(readFileSync(file, "utf8"), file === "src/server/queries.ts" ? withB124QueriesEdits(withB078QueriesEdits(show(PAY_BASE, file))) : show(PAY_BASE, file), `${file} is origin/main's`);
   }
 });
 
@@ -276,7 +279,7 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
 // a file that is byte-identical to origin/main's, so its SQL text and parameters are origin/main's.
 const S3_BASE = "df2478e433b09a5c705acd0169111421e47ed32e"; // origin/main before B-090 slice 3 (re-land), after #254
 const S3_PAGES = { repair: "src/app/t/repair/page.tsx", lease: "src/app/t/lease/page.tsx" } as const;
-const s3V3Modules = ["@/components/v3/tenant/repair-route", "@/components/v3/tenant/lease-route", "@/server/b090-tenant-lease-repair"];
+const s3V3Modules = ["@/components/v3/tenant/repair-route", "@/components/v3/tenant/lease-route", "@/server/b090-tenant-lease-repair", "@/components/v3/notifications/tenant-landing"]; // B-064: the notification landing (via=n) is v3-only
 const T_OPEN = "00000000-0000-4000-8000-0000000000e1", T_ASSIGNED = "00000000-0000-4000-8000-0000000000e2", T_CANCELLED = "00000000-0000-4000-8000-0000000000e3";
 const T_OTHER = "00000000-0000-4000-8000-0000000000e9";
 type S3Case = { leases: unknown[]; leaseId: string | null; repairs?: { id: string; number: string; title: string; status: string; category: string }[];
@@ -419,7 +422,8 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
     "src/lib/tenant-lease.ts", "src/lib/repair-labels.ts", "src/components/repair-thread.tsx", "src/components/ui.tsx", "src/components/pdf-download-button.tsx",
     "src/components/first-period-summary.tsx", "src/components/v3/illustrations.tsx", "src/server/brand-v3.ts", "src/server/session.ts", "src/server/consent-gate.ts",
     "src/server/actions.ts", "src/server/format.ts", "src/server/sandbox-data.ts", "src/i18n/tenant-signed-pdf.ts", "src/server/paper-lease-history-time.ts"]) {
-    assert.equal(readFileSync(file, "utf8"), show(S3_BASE, file), `${file} is origin/main's`);
+    // B-078 CEO ruling (a): queries.ts also carries exactly the two legacy /m/bank cash exclusions.
+    assert.equal(readFileSync(file, "utf8"), file === "src/server/queries.ts" ? withB124QueriesEdits(withB078QueriesEdits(show(S3_BASE, file))) : show(S3_BASE, file), `${file} is origin/main's`);
   }
   const callers = (pattern: string) => grep(pattern).filter(file => !/\.test\.tsx?$/.test(file));
   assert.deepEqual(callers("tenantRepairView\\("), ["src/components/v3/tenant/repair-route.tsx", "src/server/b090-tenant-lease-repair.ts"]);

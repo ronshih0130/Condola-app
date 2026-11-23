@@ -148,7 +148,25 @@ test("B-026 vendor estimate submission and manager comparison", async t => {
       // B-101 (VEN-31 vendor LINE sign-in) adds a gated entry to the V-TOKEN shell; strip exactly those lines too.
       // B-105 (vendor_job_v3 RV case) adds two imports, one gated case read and one early case return; strip exactly those.
       // B-097 (vendor close / RV report) adds one import name and one report prop on the ready case view; strip exactly those.
-      const withoutReviewedAdditions = (source: string) => source
+      // B-064 (VEN-16-AC6, Round 10 batch 2): the 3.0 token shell has no bell, so the page no longer resolves the
+      // notification entry for it. Put exactly those removed lines back first; the chain below then strips B-085 as before.
+      const withoutB064 = (source: string) => source
+        .replace('import { VendorNotificationCenterEntry } from "@/components/notification-center-entry";',
+          'import { VendorNotificationCenterEntry, resolveVendorNotificationEntry } from "@/components/notification-center-entry";')
+        .replace(`  const vendorCase = tokenBrand && job.vendorLink?.sharingApproved ? await loadVendorCase(token) : null;
+`, `  const vendorCase = tokenBrand && job.vendorLink?.sharingApproved ? await loadVendorCase(token) : null;
+  // Legacy VendorLinkDetails hides its notification child until sharing is approved.
+  const notificationEntry = tokenBrand && (!job.vendorLink || job.vendorLink.sharingApproved)
+    ? await resolveVendorNotificationEntry(token) : null;
+`)
+        .replace("    return <VendorTokenShell locale={prefs.locale} context={tokenBrand}\n      loginEntry={caseMatch}",
+          "    return <VendorTokenShell locale={prefs.locale} context={tokenBrand} notificationHref={notificationEntry?.href ?? null}\n      loginEntry={caseMatch}")
+        .replace("    return <VendorTokenShell locale={prefs.locale} context={tokenBrand}\n      loginEntry={matchEntry}",
+          "    return <VendorTokenShell locale={prefs.locale} context={tokenBrand}\n      notificationHref={notificationEntry?.href ?? null}\n      loginEntry={matchEntry}");
+      const withoutReviewedAdditions = (source: string) => withoutB064(source)
+        // B-066 (VEN-19-AC1, AC8, AC10, AC11): one import and one prop spread from the same case read.
+        .replace('import { b066CaseProps } from "@/server/b066-estimate-versions";\n', "")
+        .replace(' {...b066CaseProps(vendorCase.value)} /> :', ' /> :')
         // PLT-52-AC9/AC10 (GS-62, GS-63): the ON-only relay read and prop.
         .replace('import { loadVendorCaseRelay, relayForPage } from "@/server/b3-vendor-case-relay";\n', "")
         .replace(`    // PLT-52-AC9/AC10: relay only for an open case, read again with the turn in one snapshot (null draws none).
