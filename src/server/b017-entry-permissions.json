@@ -507,6 +507,7 @@
   "src/server/b3-lease-panel.ts#brandLeasePanel": "props.view",
   "src/server/b3-lease-panel.ts#saveLeaseGapEmail": "leases.edit",
   "src/server/b057-lease-actions.ts#actionOpsLeaseGap": "leases.edit",
+  "src/server/b057-pay-confirm.ts#brandPayConfirm": "pay.record",
   "src/server/b057-actions.ts#actionOpsDispatchNote": "tickets.update",
   "src/server/b057-repairs.ts#estimatePending": "tickets.update"
 }

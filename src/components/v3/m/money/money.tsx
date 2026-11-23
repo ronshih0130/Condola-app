@@ -18,7 +18,7 @@ import { CompletionCheck } from "../../completion-check";
 import type { LeaseEndView } from "./lease-end";
 
 const tabs = ["all", "yours", "overdue", "future", "paid"] as const;
-export function MoneyPage({ session, month, tab, bills, reports, error, cursor, notice: landingNotice, highlight, changes, leaseEnd }: {
+export function MoneyPage({ session, month, tab, bills, reports, error, cursor, notice: landingNotice, highlight, changes, leaseEnd, payConfirm = false, panel = null, emptyMonth = null }: {
   session: Session; month: string; tab: MoneyTab; bills: MoneyBills; reports: MoneyReports; error?: string; cursor?: string;
   /** B-064 PLT-43-AC8: a notification landing's line and the bill row (lease) to highlight; absent → unchanged. */
   notice?: React.ReactNode; highlight?: string;
@@ -26,6 +26,12 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
   changes?: MoneyChangeLines;
   /** B-124 (lease_end_invoices ON only). */
   leaseEnd?: LeaseEndView;
+  /** B-057 S4 (daily_ops_pay_confirm ON): 「確認已繳款」 opens the in-page panel instead of posting at once (MGT-114-AC1). */
+  payConfirm?: boolean;
+  /** B-057 S4: the open 確認已繳款 panel, rendered after the page. */
+  panel?: React.ReactNode;
+  /** B-057 S4 (MGT-126-AC6): the line for a month with no bills, e.g. 「11 月沒有應繳的帳單。」 (set with payConfirm). */
+  emptyMonth?: string | null;
 }) {
   const locale: Locale = session.locale, copy = moneyPageCopy(locale), t = makeT(locale);
   const text = (key: keyof typeof copy, vars: Record<string, string | number>) => translate(copy, key, vars);
@@ -64,11 +70,12 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
   const reportDetails = (report: MoneyMonthReport) => <div className="v3-money-report" key={report.id} data-report-id={report.id}>
     <span>{moneyLabel(report.amountMinor, report.currency, locale)}・{edited(report) ?? <>{copy.tenantReport} {bills.state === "ready" ? date(new Intl.DateTimeFormat("en-CA", { timeZone: bills.timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(report.submittedAt))) : ""}</>}</span>
     <span className="v3-money-turn"><RoleAvatar role="m" locale={locale} decorative /><span>{copy.yours}</span>
-      <form action={actionConfirmPayment}>
+      {payConfirm ? <Link className="btn o" href={`${moneyHref(month, tab, cursor)}&confirm=${encodeURIComponent(report.id)}`} scroll={false}
+        data-testid="confirm-payment">{copy.confirm}</Link> : <form action={actionConfirmPayment}>
         <input type="hidden" name="paymentId" value={report.id} />
         <input type="hidden" name="returnTo" value={returnTo} />
         <button type="submit" className="btn o" data-testid="confirm-payment">{copy.confirm}</button>
-      </form>
+      </form>}
     </span>
   </div>;
   const reportRow = (report: MoneyMonthReport, other: boolean) => <tr key={report.id} data-testid={other ? "money-other" : "money-report-only"}>
@@ -131,7 +138,11 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
         {cursor !== undefined && <Link href={returnTo}>{copy.first}</Link>}
         {nextCursor && <Link href={moneyHref(month, tab, nextCursor)}>{copy.next}</Link>}
       </nav>}
-      {count(tab) === 0 && displayed === 0 && <p className="v3-money-notice" data-testid="money-empty">{t("i_empty")}</p>}
+      {/* MGT-126-AC6 (Round 10 batch 4 Q55, with daily_ops_pay_confirm): a month with no bills says so, with no button. */}
+      {emptyMonth && bills.state === "ready" && bills.counts.all === 0
+        ? <p className="v3-money-notice" data-testid="money-empty-month">{emptyMonth}</p>
+        : count(tab) === 0 && displayed === 0 && <p className="v3-money-notice" data-testid="money-empty">{t("i_empty")}</p>}
     </section>
+    {panel}
   </div>;
 }
