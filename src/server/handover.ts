@@ -247,3 +247,235 @@ export async function downloadHandoverAttachment(session: Session, leaseId: stri
     return { bytes, mime: row.mime, fileName: row.file_name };
   }));
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// B-114 (TEN-58, RT-HO / R10-HO-PHASES): the brand_v3 tenant gateways. The functions above stay byte-identical; these
+// reuse their private helpers (authorize, lockRecord, latest, noteValue) and the same service-only pattern.
+//
+// Which versions count (design note "Which versions count"): a version is PUBLISHED exactly when publishHandover wrote
+// its `handover_version_published` audit row in the same transaction (only publishHandover writes it, and it refuses
+// every non-staff session). Every other version is an upload version, whoever uploaded. A reply counts for the viewer
+// only when it is theirs AND was sent from a tenant session (actor_kind='tenant'). So a user who is both staff and a
+// tenant party is classified by the session each action ran under, never by a lease-party join.
+// ---------------------------------------------------------------------------------------------------------------------
+
+export type TenantHandoverPhaseRow = { phase: Phase; recordCreatedAt: string; replied: boolean; repliedOn: string | null };
+export type TenantHandoverDetail = {
+  phase: Phase; shownVersionId: string; ordinal: number; recordedOn: string; note: string;
+  files: { id: string; name: string; mime: string }[]; photoCount: number;
+  reply: { response: "confirm" | "disagree"; on: string } | null;
+};
+export type TenantHandoverRead = { phases: TenantHandoverPhaseRow[]; detail: TenantHandoverDetail | null };
+
+type VersionRow = { id: string; record_id: string; phase: Phase; revision: number; note: string; record_created_at: string; recorded_on: string; published: boolean };
+type ReplyRow = { version_id: string; response: "confirm" | "disagree"; on_date: string; created_at: string };
+
+const PUBLISHED_SQL = `EXISTS (SELECT 1 FROM public.audit_log a WHERE a.org_id=v.org_id AND a.table_name='auth_events'
+  AND a.row_id='handover_version_published' AND a.actor_user_id=v.created_by AND a.new_row->>'version_id'=v.id::text)`;
+
+/** Phase from a request: only the two known values; anything else is "no phase". */
+export function tenantHandoverPhase(value: unknown): Phase | null {
+  return value === "move_in" || value === "move_out" ? value : null;
+}
+
+/** The latest published version of a record, inside the caller's record lock. */
+async function latestPublished(client: Client, recordId: string) {
+  return (await client.query<{ id: string; revision: number }>(`SELECT v.id,v.revision FROM app.handover_versions v
+    WHERE v.record_id=$1 AND ${PUBLISHED_SQL} ORDER BY v.revision DESC LIMIT 1`, [recordId])).rows[0] ?? null;
+}
+
+/** Reads every record of the lease once; the caller has already run authorize(). */
+async function tenantHandoverState(client: Client, session: Session, leaseId: string) {
+  const tz = (await client.query<{ timezone: string }>(`SELECT pr.timezone FROM public.leases l JOIN public.properties pr ON pr.org_id=l.org_id AND pr.id=l.property_id
+    WHERE l.id=$1 AND l.org_id=$2`, [leaseId, session.orgId])).rows[0]?.timezone ?? "Asia/Taipei";
+  const versions = (await client.query<VersionRow>(`SELECT v.id,v.record_id,r.phase,v.revision,v.note,r.created_at::text AS record_created_at,
+      (v.created_at AT TIME ZONE $3)::date::text AS recorded_on, ${PUBLISHED_SQL} AS published
+    FROM app.handover_versions v JOIN app.handover_records r ON r.id=v.record_id AND r.org_id=v.org_id AND r.lease_id=v.lease_id
+    WHERE r.org_id=$1 AND r.lease_id=$2 ORDER BY r.phase,v.revision`, [session.orgId, leaseId, tz])).rows;
+  const replies = (await client.query<ReplyRow>(`SELECT r.version_id,r.response,(r.created_at AT TIME ZONE $4)::date::text AS on_date,r.created_at::text
+    FROM app.handover_replies r WHERE r.org_id=$1 AND r.lease_id=$2 AND r.actor_id=$3 AND r.actor_kind='tenant' ORDER BY r.created_at,r.id`,
+    [session.orgId, leaseId, session.userId, tz])).rows;
+  const phases = (["move_out", "move_in"] as const).flatMap(phase => {
+    const mine = versions.filter(v => v.phase === phase);
+    if (!mine.length) return [];
+    const published = mine.filter(v => v.published);
+    const shown = published[published.length - 1] ?? null;
+    const latestVersion = mine[mine.length - 1];
+    const revisionOf = new Map(mine.map(v => [v.id, v.revision]));
+    const counted = shown ? replies.filter(r => (revisionOf.get(r.version_id) ?? -1) >= shown.revision) : [];
+    const reply = counted[counted.length - 1] ?? null;
+    return [{ phase, recordCreatedAt: mine[0].record_created_at, shown, ordinal: published.length, latestVersion, reply }];
+  });
+  // R10-HO-PHASES "newest first": record creation order (stable when a phase is published again); a tie lists 退租 first.
+  phases.sort((a, b) => a.recordCreatedAt === b.recordCreatedAt ? (a.phase === "move_out" ? -1 : 1) : (a.recordCreatedAt < b.recordCreatedAt ? 1 : -1));
+  return phases;
+}
+
+/** RT-HO / R10-HO-PHASES read for the signed-in tenant. Returns no staff or co-tenant identity, no other party's reply. */
+export async function readTenantHandover(session: Session, leaseId: string, phase: string | null): Promise<TenantHandoverRead> {
+  session = await guardEffectiveSession(session, "leases.edit");
+  if (session.kind !== "tenant") throw new FlowError("errors.notFound");
+  return svc(session.userId, async client => withEffectiveReadAuthority(client, session, "leases.edit", async () => {
+    await authorize(client, session, leaseId, !session.customRole, !!session.customRole);
+    const state = await tenantHandoverState(client, session, leaseId);
+    const wanted = tenantHandoverPhase(phase);
+    const pick = wanted ? state.find(p => p.phase === wanted) : state.length === 1 ? state[0] : undefined;
+    let detail: TenantHandoverDetail | null = null;
+    if (pick?.shown) {
+      const files = (await client.query<{ id: string; name: string; mime: string }>(`SELECT a.id,a.file_name AS name,a.mime FROM app.handover_version_attachments va
+        JOIN app.handover_attachments a ON a.id=va.attachment_id WHERE va.version_id=$1 ORDER BY a.created_at,a.id`, [pick.latestVersion.id])).rows;
+      const count = (await client.query<{ n: number }>(`SELECT
+        (SELECT count(*)::int FROM app.handover_version_attachments WHERE version_id=$1) +
+        (SELECT count(*)::int FROM app.handover_upload_intents WHERE version_id=$1 AND status='pending' AND expires_at>clock_timestamp()) AS n`, [pick.latestVersion.id])).rows[0];
+      detail = { phase: pick.phase, shownVersionId: pick.shown.id, ordinal: pick.ordinal, recordedOn: pick.shown.recorded_on, note: pick.shown.note,
+        files, photoCount: count?.n ?? 0, reply: pick.reply ? { response: pick.reply.response, on: pick.reply.on_date } : null };
+    }
+    await recheckSessionDeadline(client, session);
+    return {
+      phases: state.map(p => ({ phase: p.phase, recordCreatedAt: p.recordCreatedAt, replied: !!p.reply, repliedOn: p.reply?.on_date ?? null })),
+      detail,
+    };
+  }), effectiveReadOptions(session));
+}
+
+/** TEN-58-AC1: the phases whose latest published version this tenant has not replied to (newest first). */
+export async function tenantHandoverCards(session: Session, leaseId: string): Promise<Phase[]> {
+  session = await guardEffectiveSession(session, "leases.edit");
+  if (session.kind !== "tenant") throw new FlowError("errors.notFound");
+  return svc(session.userId, async client => withEffectiveReadAuthority(client, session, "leases.edit", async () => {
+    await authorize(client, session, leaseId, !session.customRole, !!session.customRole);
+    const state = await tenantHandoverState(client, session, leaseId);
+    await recheckSessionDeadline(client, session);
+    return state.filter(p => p.shown && !p.reply).map(p => p.phase);
+  }), effectiveReadOptions(session));
+}
+
+/**
+ * TEN-58-AC3/AC4 reply. 說明 is required for 有不同意見 (≤ 2000, the existing CHECK). The prior request is looked up
+ * BEFORE the version checks, so a retry after a lost response returns the committed reply even when a later upload has
+ * advanced the version. The reply lands on the record's latest version (a tenant's own 補照片 creates versions).
+ */
+export async function replyTenantHandover(session: Session, leaseId: string, phase: string, shownVersionId: string, response: string, note: string, requestId: string) {
+  session = await guardEffectiveSession(session, "leases.edit");
+  validId(shownVersionId); validId(requestId); phaseValue(phase); note = noteValue(note, 2000);
+  if (response !== "confirm" && response !== "disagree") throw new FlowError("errors.required");
+  if (response === "disagree" && !note) throw new FlowError("errors.required");
+  if (session.kind !== "tenant") throw new FlowError("errors.forbidden");
+  return svc(session.userId, async client => withEffectiveAuthority(client, session, "leases.edit", async () => {
+    await authorize(client, session, leaseId, true);
+    const recordId = await lockRecord(client, session.orgId, leaseId, phase, false);
+    await recheckSessionDeadline(client, session);
+    const shown = (await client.query<{ record_id: string; revision: number }>(`SELECT record_id,revision FROM app.handover_versions WHERE id=$1 AND org_id=$2 AND lease_id=$3`, [shownVersionId, session.orgId, leaseId])).rows[0];
+    const prior = (await client.query<{ id: string; response: string; note: string; actor_kind: string; record_id: string; revision: number }>(`SELECT r.id,r.response,r.note,r.actor_kind,v.record_id,v.revision
+      FROM app.handover_replies r JOIN app.handover_versions v ON v.id=r.version_id WHERE r.actor_id=$1 AND r.request_id=$2`, [session.userId, requestId])).rows[0];
+    if (prior) {
+      const same = prior.record_id === recordId && prior.actor_kind === "tenant" && prior.response === response && prior.note === note
+        && !!shown && shown.record_id === recordId && prior.revision >= shown.revision;
+      if (!same) throw new FlowError("errors.generic");
+      return prior.id;
+    }
+    if ((await latestPublished(client, recordId))?.id !== shownVersionId) throw new FlowError("errors.generic");
+    const target = await latest(client, recordId);
+    if (!target) throw new FlowError("errors.notFound");
+    const row = (await client.query<{ id: string }>(`INSERT INTO app.handover_replies(org_id,lease_id,version_id,actor_id,actor_kind,response,note,request_id) VALUES($1,$2,$3,$4,'tenant',$5,$6,$7) RETURNING id`, [session.orgId, leaseId, target.id, session.userId, response, note, requestId])).rows[0];
+    await writeAudit(session.orgId, session.userId, "handover_replied", { lease_id: leaseId, version_id: target.id, reply_id: row.id, response }, client);
+    await recheckSessionDeadline(client, session);
+    return row.id;
+  }));
+}
+
+/**
+ * TEN-58-AC5/AC9 prepare, idempotent on a client-generated intent id: a replay with the same id and file metadata
+ * returns the intent the first call committed (checked BEFORE the version and cap checks, so a replayed 8th file is
+ * not refused by its own pending row). A new intent is bound to the record's latest version, resolved here.
+ */
+export async function prepareTenantHandoverUpload(session: Session, leaseId: string, phase: string, shownVersionId: string, intentId: string, input: { fileName: string; mime: string; size: number }) {
+  session = await guardEffectiveSession(session, "leases.edit");
+  validId(shownVersionId); validId(intentId); phaseValue(phase); const meta = handoverMeta(input.fileName, input.mime, input.size);
+  if (session.kind !== "tenant") throw new FlowError("errors.forbidden");
+  const id = intentId.toLowerCase();
+  return svc(session.userId, async client => withEffectiveAuthority(client, session, "leases.edit", async () => {
+    await authorize(client, session, leaseId, true);
+    const recordId = await lockRecord(client, session.orgId, leaseId, phase, false);
+    await recheckSessionDeadline(client, session);
+    const existing = (await client.query<{ org_id: string; lease_id: string; actor_id: string; session_id: string; file_name: string; mime: string; size_bytes: number }>(`SELECT org_id,lease_id,actor_id,session_id,file_name,mime,size_bytes FROM app.handover_upload_intents WHERE id=$1`, [id])).rows[0];
+    if (existing) {
+      const same = existing.org_id === session.orgId && existing.lease_id === leaseId && existing.actor_id === session.userId && existing.session_id === session.sessionId
+        && existing.file_name === meta.fileName && existing.mime === meta.mime && existing.size_bytes === meta.size;
+      if (!same) throw new FlowError("errors.generic");
+      return { intentId: id, mime: meta.mime };
+    }
+    if ((await latestPublished(client, recordId))?.id !== shownVersionId) throw new FlowError("errors.generic");
+    const target = await latest(client, recordId);
+    if (!target) throw new FlowError("errors.notFound");
+    const counts = (await client.query<{attached: number; pending: number}>(`SELECT
+      (SELECT count(*)::int FROM app.handover_version_attachments WHERE version_id=$1) AS attached,
+      (SELECT count(*)::int FROM app.handover_upload_intents WHERE version_id=$1 AND status='pending' AND expires_at>clock_timestamp()) AS pending`, [target.id])).rows[0];
+    if (counts.attached + counts.pending >= 8) throw new FlowError("errors.photoLimit");
+    const path = `org/${session.orgId}/handover/${leaseId}/${id}`;
+    await client.query(`INSERT INTO app.handover_upload_intents(id,org_id,lease_id,version_id,actor_id,session_id,file_name,mime,size_bytes,storage_path) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [id, session.orgId, leaseId, target.id, session.userId, session.sessionId, meta.fileName, meta.mime, meta.size, path]);
+    await writeAudit(session.orgId, session.userId, "handover_upload_started", { lease_id: leaseId, version_id: target.id, intent_id: id }, client);
+    await recheckSessionDeadline(client, session);
+    return { intentId: id, mime: meta.mime };
+  }));
+}
+
+export type TenantHandoverIntentStatus = { status: "none" | "pending" | "attached" | "discarded" | "expired"; current: boolean };
+
+/** The recovery ladder's status read: own intents only (this actor AND this session); unknown or foreign ids read `none`. */
+export async function readTenantHandoverIntent(session: Session, leaseId: string, intentId: string): Promise<TenantHandoverIntentStatus> {
+  session = await guardEffectiveSession(session, "leases.edit");
+  if (session.kind !== "tenant") throw new FlowError("errors.notFound");
+  return svc(session.userId, async client => withEffectiveReadAuthority(client, session, "leases.edit", async () => {
+    await authorize(client, session, leaseId, !session.customRole, !!session.customRole);
+    const row = UUID.test(intentId) ? (await client.query<{ status: string; live: boolean; current: boolean }>(`SELECT i.status,i.expires_at>clock_timestamp() AS live,
+        (i.version_id=(SELECT v2.id FROM app.handover_versions v2 WHERE v2.record_id=v.record_id ORDER BY v2.revision DESC LIMIT 1)) AS current
+      FROM app.handover_upload_intents i JOIN app.handover_versions v ON v.id=i.version_id
+      WHERE i.id=$1 AND i.org_id=$2 AND i.lease_id=$3 AND i.actor_id=$4 AND i.session_id=$5`, [intentId.toLowerCase(), session.orgId, leaseId, session.userId, session.sessionId])).rows[0] : undefined;
+    await recheckSessionDeadline(client, session);
+    if (!row) return { status: "none", current: false };
+    const status = row.status === "pending" && !row.live ? "expired" : row.status as TenantHandoverIntentStatus["status"];
+    return { status, current: row.current };
+  }), effectiveReadOptions(session));
+}
+
+/** TEN-58-AC7 (amended: 404): admission only, so the v3 page can answer notFound() before it streams. Reads nothing else. */
+export async function assertTenantHandoverAdmitted(session: Session, leaseId: string): Promise<void> {
+  session = await guardEffectiveSession(session, "leases.edit");
+  if (session.kind !== "tenant") throw new FlowError("errors.notFound");
+  await svc(session.userId, async client => withEffectiveReadAuthority(client, session, "leases.edit", async () => {
+    await authorize(client, session, leaseId, !session.customRole, !!session.customRole);
+    await recheckSessionDeadline(client, session);
+  }), effectiveReadOptions(session));
+}
+
+/**
+ * B-114 (Codex code r2 BLOCKING 2): the v3 tenant discard, bound to the intent's OWN session. The legacy
+ * discardHandoverUpload above stays unchanged (its page lists and cleans up this actor's intents from earlier sessions);
+ * the v3 cleanup only ever discards intents this session prepared. Another session of the same user, another actor,
+ * lease or org reads as notFound before any storage delete, UPDATE or audit.
+ */
+export async function discardTenantHandoverUpload(session: Session, leaseId: string, intentId: string) {
+  session = await guardEffectiveSession(session, "leases.edit");
+  validId(intentId);
+  if (session.kind !== "tenant") throw new FlowError("errors.notFound");
+  return svc(session.userId, async client => withEffectiveAuthority(client, session, "leases.edit", async () => {
+    await authorize(client, session, leaseId, true);
+    const prelim = (await client.query<{ phase: Phase }>(`SELECT r.phase FROM app.handover_upload_intents i JOIN app.handover_versions v ON v.id=i.version_id JOIN app.handover_records r ON r.id=v.record_id
+      WHERE i.id=$1 AND i.org_id=$2 AND i.lease_id=$3 AND i.actor_id=$4 AND i.session_id=$5`, [intentId, session.orgId, leaseId, session.userId, session.sessionId])).rows[0];
+    if (!prelim) throw new FlowError("errors.notFound");
+    await lockRecord(client, session.orgId, leaseId, prelim.phase, false);
+    await recheckSessionDeadline(client, session);
+    const intent = (await client.query<{ status: string; storage_path: string }>(`SELECT status,storage_path FROM app.handover_upload_intents
+      WHERE id=$1 AND org_id=$2 AND lease_id=$3 AND actor_id=$4 AND session_id=$5 FOR UPDATE`, [intentId, session.orgId, leaseId, session.userId, session.sessionId])).rows[0];
+    await recheckSessionDeadline(client, session);
+    if (!intent) throw new FlowError("errors.notFound");
+    // As the legacy discard: keep the tombstone and repeat cleanup on every retry (an in-flight write may still land).
+    if (intent.status !== "attached") await deleteHandoverObject(`${intent.storage_path}/sealed`);
+    await deleteHandoverObject(intent.storage_path);
+    await recheckSessionDeadline(client, session);
+    if (intent.status !== "attached") await client.query(`UPDATE app.handover_upload_intents SET status='discarded' WHERE id=$1`, [intentId]);
+    await writeAudit(session.orgId, session.userId, "handover_upload_discarded", { lease_id: leaseId, intent_id: intentId }, client);
+    await recheckSessionDeadline(client, session);
+  }));
+}
