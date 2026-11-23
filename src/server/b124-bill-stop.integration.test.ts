@@ -399,8 +399,13 @@ test("T-GUARD: no application role writes into or out of void / written_off; rec
       const outcome = await asRole(role, user, "UPDATE invoices SET status=$2::invoice_status, void_reason='direct' WHERE id=$1", [i, status]);
       assert.ok(outcome instanceof Error && code("42501")(outcome), `B-124 S2: direct stop write accepted (${status} by ${who}; rows ${String(outcome)})`);
     }
-  // The migration/owner role (migrations, seeds, fixtures, definer bodies) is not an application path.
-  await db.query("BEGIN"); await db.query("UPDATE invoices SET status='void', void_reason='owner fixture' WHERE id=$1", [i]); await db.query("ROLLBACK");
+  // Owner / migration role: a direct void without a same-transaction stop row is rejected (Fix B).
+  // Red on base (S2 granted this write to any role other than authenticated/anon/service_role).
+  await db.query("BEGIN");
+  const ownerVoid = await db.query("UPDATE invoices SET status='void', void_reason='owner fixture' WHERE id=$1", [i])
+    .then((r) => r.rowCount, (e: unknown) => e);
+  await db.query("ROLLBACK");
+  assert.ok(ownerVoid instanceof Error && code("42501")(ownerVoid), `B-124 S2: owner-role void without a stop row was accepted (${String(ownerVoid)})`);
   await requireWriter(); await flag(true);
   const pay = await confirmed(f, i, 400);
   assert.equal((await stop("admin", f.lease, month, "written_off")).status, "stopped");
