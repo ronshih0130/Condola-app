@@ -1,0 +1,22 @@
+/* B-066 (VF-2) vendor estimate page. Loaded only on the vendor_job_v3 + vendor_estimates page; every rule is
+   scoped to the V-TOKEN shell and uses its canonical tokens. 390 and 1280 share one model: desktop only widens
+   the compare cards. Amounts use tabular figures and never break inside 「NT$5,200」 (VEN-19-AC6). */
+.v-token-v3 .v-est-card { margin-top: 16px; display: grid; gap: 12px; }
+.v-token-v3 .v-est-card h2, .v-token-v3 .v-est-card h3 { margin: 0; }
+.v-token-v3 .v-est-num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.v-token-v3 .v-est-lead { margin: 0; font-weight: 600; }
+.v-token-v3 .v-est-rows, .v-token-v3 .v-est-version dl { display: grid; gap: 8px; margin: 0; }
+.v-token-v3 .v-est-rows div, .v-token-v3 .v-est-version dl div { display: flex; justify-content: space-between; gap: 12px; }
+.v-token-v3 .v-est-rows dd, .v-token-v3 .v-est-version dd { margin: 0; }
+.v-token-v3 .v-est-cards { display: grid; gap: 12px; grid-template-columns: 1fr; }
+.v-token-v3 .v-est-version { display: grid; gap: 8px; padding: 12px 16px; border: 1px solid var(--c-border); border-radius: var(--r-md); }
+.v-token-v3 .v-est-version[data-current="true"] { border-color: var(--c-primary); }
+.v-token-v3 .v-est-scope { margin: 0; color: var(--c-text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.v-token-v3 .v-est-warn { margin: 0; padding: 12px 16px; border-radius: var(--r-md); background: var(--c-warning-soft); color: var(--c-warning); }
+.v-token-v3 .v-est-note { margin: 0; color: var(--c-text-2); }
+.v-token-v3 .v-est-text { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; color: var(--c-primary); }
+.v-token-v3 .v-est-empty { justify-items: center; text-align: center; }
+.v-token-v3 .v-est-skel { display: block; height: 16px; border-radius: var(--r-sm); background: var(--c-surface-2); }
+.v-token-v3 .v-est-skel-title { height: 24px; width: 60%; }
+.v-token-v3 .v-est-skel-short { width: 40%; }
+@media (min-width: 64em) { .v-token-v3 .v-est-cards { grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); } }

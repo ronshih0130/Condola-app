@@ -12,6 +12,18 @@ export type ReminderCandidate = {
 export type ReminderSchedule = { due: readonly number[]; overdue: readonly number[] };
 export type ScheduledReminder = { kind: "rent_due" | "rent_overdue"; localDate: string; occurrenceKey: string };
 
+/** A fixed instant (tests, replays) or a clock sampled at every decision (B-124: production). */
+export type ReminderClock = Date | (() => Date);
+
+/** Returns a sampler: each call yields the fixed Date, or a fresh reading of the clock. Throws on an invalid instant. */
+export function reminderClock(at: ReminderClock): () => Date {
+  return () => {
+    const t = typeof at === "function" ? at() : at;
+    if (!(t instanceof Date) || !Number.isFinite(t.getTime())) throw new Error("Reminder time unavailable");
+    return t;
+  };
+}
+
 export function localReminderDate(at: Date, timeZone: string): string {
   if (!Number.isFinite(at.getTime()) || !timeZone) throw new Error("Reminder date unavailable");
   const parts = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(at);

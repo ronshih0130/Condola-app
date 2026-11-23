@@ -3,12 +3,18 @@ import type { StaffRentalTurns } from "../server/b3-rental-turns";
 import type { StaffOverdueTurns } from "../server/b3-overdue-turns";
 import type { TodayRepairRow, TodayRepairs } from "../server/b3-today-repairs";
 import type { TodayBank, TodayMonthClose, TodayReply } from "../server/b3-today-kinds";
+import { snoozable } from "./b077-today-snooze";
+export { snoozable, snoozeChoices, returnLabel, type ReturnLabel, type SnoozeChoice } from "./b077-today-snooze";
 
 type Failed = { state: "off" | "unavailable" };
+/** B-077 / MGT-142: the viewer's matched snoozes among the current 輪到你 rows (decided in SQL). `today` is the org's
+ * calendar day, or null when no candidate was sent. Absent, off or unavailable: 今天 renders exactly as before. */
+export type TodaySnoozes = { state: "ready"; today: string | null; matched: { key: string; until: string }[] };
 /** Each optional source is a separate reader; absent means not admitted (same as off). */
 export type TodayTurns = {
   repairs?: TodayRepairs; payments: StaffPaymentTurns; rentals: StaffRentalTurns; overdue: StaffOverdueTurns; roomUnits: Record<string, string>;
   bank?: TodayBank | Failed; monthClose?: TodayMonthClose | Failed; reply?: TodayReply | Failed;
+  snoozes?: TodaySnoozes | Failed;
 };
 export type TodayRow =
   | { type: "payment"; row: Extract<StaffPaymentTurns, { state: "ready" }>["mine"][number] }
@@ -77,7 +83,25 @@ export function oldestFirst(rows: TodayRow[]): TodayRow[] {
 }
 export type RepairMineStep = "confirm_cost" | "dispatch" | "re_estimate" | "in_progress";
 export type WaitingParty = "tenant" | "owner" | "vendor" | "manager";
-export function todayOverview({ payments, rentals, overdue, repairs, bank, monthClose, reply }: TodayTurns) {
+/** 輪到你 rows exactly as the readers returned them, before the overview's 50-row cap (B-077 snooze candidates). */
+export function todayMineRows({ payments, rentals, repairs, bank, monthClose, reply }: TodayTurns): TodayRow[] {
+  const p = payments.state === "ready" ? payments : undefined;
+  const r = rentals.state === "ready" ? rentals : undefined;
+  const fix = repairs?.state === "ready" ? repairs : undefined;
+  const b = bank?.state === "ready" ? bank : undefined;
+  const c = monthClose?.state === "ready" ? monthClose : undefined;
+  const m = reply?.state === "ready" ? reply : undefined;
+  return [
+    ...(p?.mine ?? []).map(row => ({ type: "payment" as const, row })), ...(r?.mine ?? []).map(row => ({ type: "rental" as const, row })),
+    ...(fix?.mine ?? []).map(row => ({ type: "repair" as const, row })),
+    ...(m && m.threads > 0 ? [{ type: "reply" as const, row: { threads: m.threads, oldest: m.oldest } }] : []),
+    ...(b && b.count > 0 ? [{ type: "bank" as const, row: { count: b.count, oldestMonth: b.oldestMonth, since: b.since } }] : []),
+    ...(c?.row ? [{ type: "monthClose" as const, row: c.row }] : []),
+  ];
+}
+export type TodayCollapsed = { item: TodayRow; until: string };
+export function todayOverview(turns: TodayTurns) {
+  const { payments, rentals, overdue, repairs, bank, monthClose, reply } = turns;
   const sources = [payments, rentals, overdue, repairs, bank, monthClose, reply].filter((s): s is NonNullable<typeof s> => !!s);
   if (sources.some(source => source.state === "unavailable")) return { state: "unavailable" as const };
   if (sources.every(source => source.state === "off")) return { state: "off" as const };
@@ -96,28 +120,45 @@ export function todayOverview({ payments, rentals, overdue, repairs, bank, month
   };
   // Every 管 matter this viewer can act on counts once; uncapped (MGT-125-AC1, MGT-148-AC4). The repair total is the
   // gateway's own uncapped yourTurn, so a step outside the four approved words is still counted, never dropped.
-  const mineCount = counts.payments + (fix?.yourTurn ?? 0) + counts.reply + counts.bank + counts.monthClose + counts.renewal + counts.early + counts.vacant;
+  // B-077 / MGT-142-AC2: a matched snooze removes its row before the 50-row cap and is subtracted once from the
+  // headline and from its kind's count. Payment and 待你回覆 rows never collapse (AC5, AC8), whatever the store says.
+  const matched = new Map(turns.snoozes?.state === "ready" ? turns.snoozes.matched.map(x => [x.key, x.until] as const) : []);
+  const destination = { ...counts };
+  const allMine = todayMineRows(turns);
+  const collapsed: TodayCollapsed[] = matched.size ? allMine.flatMap(item => {
+    const until = snoozable(item) ? matched.get(rowKey(item)) : undefined;
+    return until ? [{ item, until }] : [];
+  }) : [];
+  let repairCollapsed = 0;
+  const stepCount = { confirm_cost: "confirmCost", dispatch: "dispatch", re_estimate: "reEstimate", in_progress: "inProgress" } as const;
+  const rentalCount = { renewal_ask: "renewal", early_vacancy: "early", vacant: "vacant" } as const;
+  for (const { item } of collapsed) {
+    if (item.type === "repair") {
+      repairCollapsed++;
+      const key = (stepCount as Record<string, keyof typeof counts>)[item.row.step];
+      if (key) counts[key]--;
+    } else if (item.type === "rental") counts[rentalCount[item.row.kind]]--;
+    else if (item.type === "bank") counts.bank = 0;
+    else if (item.type === "monthClose") counts.monthClose = 0;
+  }
+  const mineCount = counts.payments + (fix?.yourTurn ?? 0) - repairCollapsed + counts.reply + counts.bank + counts.monthClose + counts.renewal + counts.early + counts.vacant;
   const paymentOthers = p?.counts.filter(x => x.holder === "tenant").reduce((sum, x) => sum + x.count, 0) ?? 0;
   const repairOthers = (holder: WaitingParty) => fix?.counts.filter(x => x.holder === holder && !(holder === "manager" && x.canAct)).reduce((n, x) => n + x.count, 0) ?? 0;
   const waiting: Record<WaitingParty, number> = { tenant: paymentOthers + (o?.count ?? 0), owner: repairOthers("owner"), vendor: repairOthers("vendor"), manager: repairOthers("manager") };
   const othersCount = Object.values(waiting).reduce((sum, n) => sum + n, 0);
-  const mine: TodayRow[] = [
-    ...(p?.mine ?? []).map(row => ({ type: "payment" as const, row })), ...(r?.mine ?? []).map(row => ({ type: "rental" as const, row })),
-    ...(fix?.mine ?? []).map(row => ({ type: "repair" as const, row })),
-    ...(m && m.threads > 0 ? [{ type: "reply" as const, row: { threads: m.threads, oldest: m.oldest } }] : []),
-    ...(b && b.count > 0 ? [{ type: "bank" as const, row: { count: b.count, oldestMonth: b.oldestMonth, since: b.since } }] : []),
-    ...(c?.row ? [{ type: "monthClose" as const, row: c.row }] : []),
-  ];
+  const hidden = new Set(collapsed.map(x => x.item));
+  const mine: TodayRow[] = hidden.size ? allMine.filter(item => !hidden.has(item)) : allMine;
   const others: TodayRow[] = [...(p?.others ?? []).map(row => ({ type: "payment" as const, row })), ...(o?.others ?? []).map(row => ({ type: "overdue" as const, row })),
     ...(fix?.others ?? []).map(row => ({ type: "repair" as const, row }))];
   const shownMine = oldestFirst(mine), shownOthers = oldestFirst(others);
   // T-MORE: the existing kinds and 維修 (GS-41) keep their list link. 待你回覆／對帳／月結 have no drawn 看全部 label, so
   // they get none (GS-44); past the first 50 such a row still counts in N and is named in the supporting line.
+  // The link counts are the destination lists' totals, which still include snoozed rows (B-077).
   const mineMore: TodayMore[] = [
-    { kind: "payments", href: "/m/payments", count: counts.payments },
+    { kind: "payments", href: "/m/payments", count: destination.payments },
     { kind: "repairs", href: "/m/tickets", count: fix?.yourTurn ?? 0 },
-    { kind: "renewal", href: "/m/leases", count: counts.renewal },
-    { kind: "early", href: "/m/units", count: counts.early }, { kind: "vacant", href: "/m/units", count: counts.vacant },
+    { kind: "renewal", href: "/m/leases", count: destination.renewal },
+    { kind: "early", href: "/m/units", count: destination.early }, { kind: "vacant", href: "/m/units", count: destination.vacant },
   ];
   const repairOthersCount = waiting.owner + waiting.vendor + waiting.manager;
   const othersMore: TodayMore[] = [{ kind: "payments", href: "/m/payments", count: paymentOthers }, { kind: "overdue", href: "/m/rent", count: o?.count ?? 0 },
@@ -125,9 +166,11 @@ export function todayOverview({ payments, rentals, overdue, repairs, bank, month
   // T-LINE numbers: the frame's 「回覆 n 則」 and 「對帳 n 筆」 count messages and bank lines; the headline counts matters.
   const summary = { ...counts, reply: counts.reply ? m!.threads : 0, bank: counts.bank ? b!.count : 0 };
   return { state: "ready" as const, counts, summary, mineCount, othersCount, waiting, mine: shownMine, others: shownOthers,
-    mineMore: mineCount > 50 ? mineMore.filter(item => item.count > 0) : [],
+    // B-077: collapsing can bring the count to 50 or below while a reader list was truncated; keep the links then.
+    mineMore: mineCount > 50 || (collapsed.length > 0 && mineCount > shownMine.length) ? mineMore.filter(item => item.count > 0) : [],
     othersMore: othersCount > 50 ? othersMore.filter(item => item.count > 0) : [],
-    checkedPayments: !!p || !!o || !!b || !!c, checkedRentals: !!r, checkedRepairs: !!fix };
+    checkedPayments: !!p || !!o || !!b || !!c, checkedRentals: !!r, checkedRepairs: !!fix,
+    collapsed, snoozeToday: turns.snoozes?.state === "ready" ? turns.snoozes.today : null };
 }
 /** R1-BANK opens on the current month; send the row to the oldest month that still has lines to review. */
 export function bankHref(oldestMonth: string | null): string {
