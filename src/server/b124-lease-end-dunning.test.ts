@@ -2,6 +2,7 @@
 // move-out date has passed in the organization's own calendar (Ron 2026-11-22 Q4): still
 // reminded on the move-out day, stopped from the next day. The planner reads its own fresh
 // org-local date at its call (PR-057 (a)). Pure planner test; nothing is sent.
+import { existsSync, readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
 // Imports only exports that exist on base, so this file is a red-on-base proof.
@@ -62,4 +63,33 @@ test("B-124 planner: holdover (end date passed, no move-out) keeps reminders; th
   for (const leaseStatus of ["ended", "terminated", "cancelled"]) {
     assert.deepEqual(planOverdueReminders({ ...row, leaseStatus }, "2026-10-31", AT), []);
   }
+});
+
+const FIX_A = new URL("../../supabase/migrations/20261123100000_b124_s1_fail_closed_defaults.sql", import.meta.url);
+const FIX_B = new URL("../../supabase/migrations/20261123100001_b124_s2_stop_guard_tx.sql", import.meta.url);
+
+test("B-124 S1 fix-forward: default-drift is fail-closed and b028/b037 use the caller date (red on base)", () => {
+  assert.equal(existsSync(FIX_A), true, "B-124 S1 fix-forward missing (red on base before this PR)");
+  const sql = readFileSync(FIX_A, "utf8");
+  assert.match(sql, /pg_get_function_arguments\(p\.oid\)/, "full argument list (including defaults) is not pinned");
+  assert.match(sql, /pg_get_expr\(p\.proargdefaults, 0\)/, "argument defaults must be pinned with pg_get_expr(..., 0)");
+  assert.doesNotMatch(sql, /pg_get_expr\(p\.proargdefaults, p\.oid\)/, "pg_get_expr(proargdefaults, function oid) is always empty");
+  assert.match(sql, /'new_cond', 'greatest\(\(p_instant AT TIME ZONE organization\.timezone\)::date, \(clock_timestamp\(\) AT TIME ZONE organization\.timezone\)::date\)'/);
+  assert.match(sql, /'new_cond', 'greatest\(\(p_instant AT TIME ZONE v_tz\)::date, \(SELECT \(clock_timestamp\(\) AT TIME ZONE z\.name\)::date FROM pg_catalog\.pg_timezone_names z WHERE z\.name=v_tz\)\)'/);
+  assert.match(sql, /'old_cond', 'greatest\(e\.local_date, \(clock_timestamp\(\) AT TIME ZONE organization\.timezone\)::date\)'/);
+  assert.match(sql, /'old_cond', 'greatest\(e\.local_date, \(SELECT \(clock_timestamp\(\) AT TIME ZONE z\.name\)::date FROM pg_catalog\.pg_timezone_names z WHERE z\.name=v_tz\)\)'/);
+  assert.match(sql, /MGT-157-AC6/);
+  assert.match(sql, /CAP-M-09/);
+});
+
+test("B-124 S2 fix-forward: void / written_off require a same-transaction stop row (red on base)", () => {
+  assert.equal(existsSync(FIX_B), true, "B-124 S2 fix-forward missing (red on base before this PR)");
+  const sql = readFileSync(FIX_B, "utf8");
+  assert.match(sql, /app\.b124_invoice_stops/);
+  assert.match(sql, /txid_current\(\)/);
+  assert.doesNotMatch(sql, /current_user NOT IN \('authenticated','anon','service_role'\)/);
+  assert.match(sql, /Bill status locked/);
+  assert.match(sql, /Bill stop unavailable/);
+  assert.match(sql, /MGT-157-AC6/);
+  assert.match(sql, /CAP-M-09/);
 });

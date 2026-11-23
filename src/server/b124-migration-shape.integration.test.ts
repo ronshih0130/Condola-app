@@ -118,3 +118,71 @@ test("B-124 M1–M3: hash-pinned preimage rewrite, drift rejection and no double
     await c.end();
   }
 });
+
+const FIX_A_FILE = readFileSync(new URL("../../supabase/migrations/20261123100000_b124_s1_fail_closed_defaults.sql", import.meta.url), "utf8");
+const FIX_A = FIX_A_FILE.slice(FIX_A_FILE.indexOf("-- B-124 S1 fix-forward begin"), FIX_A_FILE.indexOf("-- B-124 S1 fix-forward end"));
+const FIX_A_T = [
+  { sig: "app.b010_schedule_rent(uuid,uuid,timestamp with time zone)",
+    pre: "f4eab09e5ed263105e5c3feb7c070bd258a857427010d11f364aa19962fe77f5",
+    post: "f4eab09e5ed263105e5c3feb7c070bd258a857427010d11f364aa19962fe77f5" },
+  { sig: "app.b028_claim_scheduled(uuid,uuid,uuid[],timestamp with time zone)",
+    pre: "ee7d68bb495ddb4e246d9a1a6f54a15e2aede17bf22c9c9f18e39497d2630450",
+    post: "e41f7da24868ff306667dc680c608718210f9df8f0f7b7d09fca0d8c215622ea",
+    oldCond: "greatest(e.local_date, (clock_timestamp() AT TIME ZONE organization.timezone)::date)",
+    newCond: "greatest((p_instant AT TIME ZONE organization.timezone)::date, (clock_timestamp() AT TIME ZONE organization.timezone)::date)" },
+  { sig: "app.b037_event_reason(uuid,uuid,timestamp with time zone)",
+    pre: "60252fa36cb114d36a4782b8c5039a87b56d7eff4fdd6670fae44cf3d332ca69",
+    post: "37762cc66269f8381c0ee4a17621afc8f675a3af250d6f8ece408906557f7620",
+    oldCond: "greatest(e.local_date, (SELECT (clock_timestamp() AT TIME ZONE z.name)::date FROM pg_catalog.pg_timezone_names z WHERE z.name=v_tz))",
+    newCond: "greatest((p_instant AT TIME ZONE v_tz)::date, (SELECT (clock_timestamp() AT TIME ZONE z.name)::date FROM pg_catalog.pg_timezone_names z WHERE z.name=v_tz))" },
+];
+
+test("B-124 S1 fix-forward: live bodies hash to the caller-date post-image and pin defaults", async () => {
+  const c = new Client({ connectionString: disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE).href });
+  await c.connect();
+  try {
+    for (const t of FIX_A_T) {
+      const row = (await c.query<{ h: string; full: string; defs: string }>(
+        `SELECT encode(sha256(convert_to(prosrc,'UTF8')),'hex') h,
+                pg_get_function_arguments(oid) full,
+                coalesce(pg_get_expr(proargdefaults, 0), '') defs
+           FROM pg_proc WHERE oid=$1::regprocedure`, [t.sig])).rows[0];
+      assert.equal(row.h, t.post, `${t.sig} post-image`);
+      assert.equal(row.defs, "", `${t.sig} must have no argument defaults`);
+      assert.doesNotMatch(row.full, /DEFAULT/i, `${t.sig} full args must not carry a default`);
+      const src = (await c.query<{ s: string }>(`SELECT prosrc s FROM pg_proc WHERE oid=$1::regprocedure`, [t.sig])).rows[0].s;
+      if (t.newCond) assert.equal(src.includes(t.newCond), true, `${t.sig} missing caller-date cond`);
+      if (t.oldCond) assert.equal(src.includes(t.oldCond), false, `${t.sig} still has e.local_date cond`);
+    }
+  } finally { await c.end(); }
+});
+
+test("B-124 S1 fix-forward: a drifted default aborts and changes nothing (red on base)", async () => {
+  const c = new Client({ connectionString: disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE).href });
+  await c.connect();
+  const sig = "app.b028_claim_scheduled(uuid,uuid,uuid[],timestamp with time zone)";
+  try {
+    await c.query("BEGIN");
+    const t = FIX_A_T[1];
+    // Put the function back to the S1 post-image (the fix-forward preimage), then add a default only.
+    const def = (await c.query<{ d: string }>(`SELECT pg_get_functiondef($1::regprocedure) d`, [sig])).rows[0].d;
+    await c.query(def.replace(t.newCond!, t.oldCond!));
+    const restored = (await c.query<{ h: string }>(`SELECT encode(sha256(convert_to(prosrc,'UTF8')),'hex') h FROM pg_proc WHERE oid=$1::regprocedure`, [sig])).rows[0].h;
+    assert.equal(restored, t.pre);
+    const withDefault = (await c.query<{ d: string }>(`SELECT pg_get_functiondef($1::regprocedure) d`, [sig])).rows[0].d
+      .replace("p_instant timestamp with time zone)", "p_instant timestamp with time zone DEFAULT NULL)");
+    await c.query(withDefault);
+    const before = await Promise.all(FIX_A_T.map(async (x) => (await c.query<{ h: string; full: string }>(
+      `SELECT encode(sha256(convert_to(prosrc,'UTF8')),'hex') h, pg_get_function_arguments(oid) full FROM pg_proc WHERE oid=$1::regprocedure`, [x.sig])).rows[0]));
+    assert.match(before[1].full, /DEFAULT/);
+    await c.query("SAVEPOINT drift");
+    const outcome = await c.query(FIX_A).then(() => "applied", (e: Error) => e.message);
+    await c.query("ROLLBACK TO SAVEPOINT drift");
+    assert.match(outcome, /reviewed preimage mismatch.*metadata/s, `expected metadata abort, got: ${outcome}`);
+    const after = await Promise.all(FIX_A_T.map(async (x) => (await c.query<{ h: string; full: string }>(
+      `SELECT encode(sha256(convert_to(prosrc,'UTF8')),'hex') h, pg_get_function_arguments(oid) full FROM pg_proc WHERE oid=$1::regprocedure`, [x.sig])).rows[0]));
+    assert.deepEqual(after, before, "an aborted fix-forward changes nothing");
+    await c.query("ROLLBACK");
+  } finally { await c.end(); }
+});
+
