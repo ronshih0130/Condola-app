@@ -1,0 +1,145 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
+import { LEASE_GAP_COUNT_SQL, LEASE_GAP_IDS_SQL, LEASE_PARTIES_SQL, type LeasePanel } from "./b3-lease-panel";
+import { LeasesView } from "../components/v3/m/leases/leases";
+import { LeasePanelDrawer } from "../components/v3/m/leases/lease-panel";
+import { nextLeaseGapRequestId } from "../components/v3/m/leases/lease-gap-request";
+import type { LeasesResult } from "./b3-leases";
+import type { Session } from "./types";
+
+// B-057 S3 (MGT-113-AC1…AC7, MGT-112-AC1/AC3/AC4; Round 10 Q15/Q17/Q61; design note §5). Synthetic data only.
+const requireHere = createRequire(import.meta.url);
+const read = (p: string) => readFileSync(p, "utf8");
+const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const anchors = (html: string) => [...html.matchAll(/<a [^>]*href="([^"]+)"[^>]*>(.*?)<\/a>/g)].map(m => [m[1].replace(/&amp;/g, "&"), m[2]]);
+const solid = (html: string) => (html.match(/class="btn pri"/g) ?? []).length;
+
+test("Q15 §5: 待補資料 counts only contacts.email of tenant parties on active / pending leases; never phone, ID, address or a new field", () => {
+  for (const sql of [LEASE_GAP_COUNT_SQL, LEASE_GAP_IDS_SQL]) {
+    assert.match(sql, /gc\.email/); assert.match(sql, /l\.status IN \('active','pending_signature'\)/);
+    assert.doesNotMatch(sql, /phone|id_number|address|emergency|緊急/i);
+  }
+  assert.doesNotMatch(LEASE_PARTIES_SQL, /phone|id_number|c\.email AS|address/i, "the panel never selects an email value");
+  assert.match(LEASE_PARTIES_SQL, /IS NULL AS "missingEmail"/);
+  const save = read("src/server/b3-lease-panel.ts");
+  assert.match(save, /name: view\.name, email, phone: view\.phone \?\? ""/, "name and phone are passed back exactly as stored");
+});
+
+const list: Extract<LeasesResult, { state: "ready" }> = { state: "ready", q: "a", page: 2, total: 12, filteredCount: 60, lastPage: 2, hasNext: false, rows: [
+  { id: id(1), tenant: "Synthetic A", place: "Unit 1", status: "active", endDate: "2027-01-01", endingSoon: false },
+  { id: id(2), tenant: "Synthetic B", place: "Unit 2", status: "active", endDate: "2026-12-01", endingSoon: true },
+] };
+test("S3 R3-LIST: lead 「有 {n} 份租約，{k} 份還要補資料。」, 待補資料 + 補資料 on gap rows, rows open the drawer keeping search and page", () => {
+  const html = renderToStaticMarkup(<LeasesView data={list} locale="zh-TW" params={{ q: "a", page: "2" }} ops gaps={{ k: 2, ids: [id(1)] }} />);
+  assert.ok(html.includes("有 12 份租約，2 份還要補資料。"));
+  assert.ok(anchors(html).some(([href, label]) => href === `/m/leases?q=a&page=2&lease=${id(1)}` && label === "補資料"));
+  assert.ok(anchors(html).some(([href, label]) => href === `/m/leases?q=a&page=2&lease=${id(2)}` && label === "查看"));
+  assert.ok(html.includes("待補資料")); assert.equal(solid(html), 0);
+  const badges = [...html.matchAll(/<span class="v3-leases-badges">(.*?)<\/span><\/td>/g)].map(m => (m[1].match(/v3-leases-badge"/g) ?? []).length);
+  assert.ok(badges.every(n => n >= 1 && n <= 2), "1–2 statuses");
+  const off = renderToStaticMarkup(<LeasesView data={list} locale="zh-TW" params={{}} />);
+  assert.ok(!off.includes("待補資料") && !off.includes("份還要補資料")); assert.ok(anchors(off).some(([href]) => href === `/m/leases/${id(1)}`));
+});
+
+const ready = (extra: Partial<Extract<LeasePanel, { state: "ready" }>> = {}): LeasePanel => ({ state: "ready", id: id(1), tenant: "Synthetic A",
+  startDate: "2026-05-01", endDate: "2027-04-30", place: "Road 1 3F", counted: true,
+  parties: [{ contactId: id(11), name: "Synthetic A", primary: true, missingEmail: true }],
+  gaps: [{ contactId: id(11), name: "Synthetic A", primary: true, missingEmail: true }], canFill: true, ...extra });
+const panel = (p: LeasePanel) => renderToStaticMarkup(<LeasePanelDrawer panel={p} locale="zh-TW" closeHref="/m/leases?q=a" retryHref={`/m/leases?q=a&lease=${id(1)}`} />);
+test("S3 R3-PANEL / R10-LEASE-GAP: title, rows, 還要補的資料 + hint, 租客 Email (name@example.com), solid 補這筆資料, 查看租約條件, 關閉", () => {
+  const html = panel(ready());
+  for (const text of ["租約．Synthetic A", "租客", "租期", "2026-05-01～2027-04-30", "單位", "Road 1 3F", "還要補的資料", "這些不會擋你處理日常", "租客 Email", "補這筆資料", "查看租約條件", "關閉"]) assert.ok(html.includes(text), text);
+  assert.match(html, /placeholder="name@example.com"/); assert.match(html, /role="dialog"[^>]*aria-modal="true"/);
+  assert.equal(solid(html), 1);
+  assert.ok(anchors(html).some(([href, label]) => href === `/m/leases/${id(1)}` && label === "查看租約條件"));
+  assert.ok(anchors(html).some(([href, label]) => href === "/m/leases?q=a" && label === "關閉"), "closing keeps the search (AC6)");
+  for (const word of ["緊急聯絡人", "手機", "身分證"]) assert.ok(!html.includes(word), word);
+});
+test("S3 states: P-ACC read only (field names, no input or button), no gaps, forbidden and read error inside the drawer", () => {
+  const acc = panel(ready({ canFill: false }));
+  assert.ok(acc.includes("租客 Email")); assert.doesNotMatch(acc, /<input|<form|btn pri/);
+  const done = panel(ready({ gaps: [], parties: [{ contactId: id(11), name: "Synthetic A", primary: true, missingEmail: false }] }));
+  assert.ok(done.includes("沒有要補的資料。")); assert.equal(solid(done), 0);
+  const two = panel(ready({ parties: [{ contactId: id(11), name: "Synthetic A", primary: true, missingEmail: true }, { contactId: id(12), name: "Synthetic B", primary: false, missingEmail: true }],
+    gaps: [{ contactId: id(11), name: "Synthetic A", primary: true, missingEmail: true }, { contactId: id(12), name: "Synthetic B", primary: false, missingEmail: true }] }));
+  assert.ok(two.includes("租客 Email・Synthetic B")); assert.ok(two.includes("Synthetic A、Synthetic B"));
+  const forbidden = panel({ state: "forbidden" });
+  for (const text of ["你沒有權限看這頁", "這裡只有管理員和經理能看。"]) assert.ok(forbidden.includes(text));
+  const failed = panel({ state: "unavailable" });
+  assert.ok(failed.includes("資料載入失敗")); assert.ok(anchors(failed).some(([href, label]) => href === `/m/leases?q=a&lease=${id(1)}` && label === "再試一次"));
+});
+
+function compile(source: string, mocks: Record<string, unknown>) {
+  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  const exports: Record<string, unknown> = {};
+  new Function("require", "exports", code)((name: string) => {
+    if (name in mocks) return mocks[name];
+    if (["react", "react/jsx-runtime"].includes(name)) return requireHere(name);
+    throw new Error(`Unmocked dependency: ${name}`);
+  }, exports);
+  return exports;
+}
+const session: Session = { userId: id(1), sessionId: id(2), orgId: id(3), liveOrgId: id(3), environment: "live", kind: "staff", role: "manager",
+  locale: "zh-TW", calendar: "gregorian", leaseId: null, name: "Synthetic", email: "" };
+test("S3 action flag OFF: consent, session, flag, then notFound before the input is read or anything is saved", async () => {
+  for (const flag of [false, true]) {
+    const trace: string[] = [];
+    const mod = compile(read("src/server/b057-lease-actions.ts"), {
+      "next/cache": { revalidatePath: (p: string) => { trace.push(`revalidate:${p}`); } },
+      "next/navigation": { notFound: () => { trace.push("404"); throw new Error("NEXT_NOT_FOUND"); } },
+      "./consent-gate": { requireCurrentConsent: async () => { trace.push("consent"); } },
+      "./b057-daily-ops-flags": { dailyOpsPanelEnabledForOrg: async () => { trace.push("flag"); return flag; } },
+      "./b3-lease-panel": { saveLeaseGapEmail: async (_s: Session, input: unknown) => { trace.push(`save:${JSON.stringify(input)}`); return { ok: true }; } },
+      "./errors": { logServerError: () => { trace.push("log"); } },
+      "./session": { getSession: async () => { trace.push("session"); return session; } },
+    });
+    const input = new Proxy({ leaseId: id(1), contactId: id(11), email: "a@example.test", requestId: id(9) }, {
+      get: (target, key) => { trace.push(`read:${String(key)}`); return target[key as keyof typeof target]; } });
+    const run = (mod.actionOpsLeaseGap as (i: unknown) => Promise<unknown>)(input);
+    if (!flag) { await assert.rejects(run, /NEXT_NOT_FOUND/); assert.deepEqual(trace, ["consent", "session", "flag", "404"]); continue; }
+    assert.deepEqual(await run, { ok: true });
+    assert.equal(trace.at(-1), "revalidate:/m/leases");
+  }
+});
+
+test("S3 page: with the flag ON ?lease= opens the drawer (read-only reader), keeping the list's search and page; OFF never reads gaps", async () => {
+  const { FlowError } = await import("./errors");
+  for (const flag of [false, true]) {
+    const seen: unknown[] = [];
+    const mod = compile(read("src/components/v3/m/leases/page.tsx"), {
+      "../../../../server/b3-leases": { brandLeases: async () => ({ state: "ready", q: "a", page: 2, total: 3, filteredCount: 3, lastPage: 2, hasNext: false, rows: [{ id: id(1) }] }), brandLeasesReadOnly: async () => assert.fail(), nativeStaffRole: (s: Session) => s.role },
+      "../../../../server/errors": { FlowError, logServerError: () => {} },
+      "../../../../server/onboarding-progress": { readSetupStep: async () => assert.fail("not empty") },
+      "../../../../lib/empty-cta": { emptyActionAllowed: () => false, emptyPageAction: () => null },
+      "./leases": { LeasesView: ({ panel, gaps }: { panel: React.ReactNode; gaps: unknown }) => { seen.push(["view", gaps]); return <div>{panel}</div>; },
+        leasesHref: (i: unknown) => `list:${JSON.stringify(i)}`, leasePanelHref: (i: unknown, l: string) => `panel:${JSON.stringify(i)}:${l}` },
+      "../../../../server/b057-daily-ops-flags": { dailyOpsPanelEnabledForOrg: async () => flag },
+      "./lease-panel": { LeasePanelDrawer: ({ closeHref, retryHref }: { closeHref: string; retryHref: string }) => <i data-close={closeHref} data-retry={retryHref} /> },
+      "../../../../server/b3-lease-panel": { brandLeaseGaps: async (_s: Session, ids: string[]) => { seen.push(["gaps", ids]); return { k: 1, ids }; },
+        brandLeasePanel: async (_s: Session, lease: string) => { seen.push(["panel", lease]); throw new FlowError("errors.forbidden"); } },
+      "../../../../server/repair-rules": { isUuid: () => true },
+    });
+    const html = renderToStaticMarkup(await (mod.LeasesV3Page as (p: unknown) => Promise<React.ReactElement>)({ session, params: { q: "a", page: "2", lease: id(1) } }));
+    if (!flag) { assert.deepEqual(seen, [["view", null]]); assert.ok(!html.includes("data-close")); continue; }
+    assert.deepEqual(seen, [["gaps", [id(1)]], ["panel", id(1)], ["view", { k: 1, ids: [id(1)] }]]);
+    assert.ok(html.includes(`data-close="list:{&quot;q&quot;:&quot;a&quot;,&quot;page&quot;:&quot;2&quot;}"`), "closing keeps search and page");
+  }
+});
+
+test("Codex S3 r1: gap detection and the editable list are tenant parties only (primary / co_tenant), never occupant or guarantor", () => {
+  for (const sql of [LEASE_GAP_COUNT_SQL, LEASE_GAP_IDS_SQL]) assert.match(sql, /gp\.role IN \('primary','co_tenant'\)/);
+  assert.match(LEASE_PARTIES_SQL, /lp\.role IN \('primary','co_tenant'\)/);
+});
+test("Codex S3 r1: the request id rotates only after a confirmed terminal rejection; uncertain outcomes keep it", () => {
+  let n = 0; const fresh = () => `fresh-${++n}`;
+  assert.equal(nextLeaseGapRequestId("A", { ok: false, reason: "exists" }, fresh), "fresh-1");
+  assert.equal(nextLeaseGapRequestId("A", { ok: false, reason: "invalid" }, fresh), "fresh-2");
+  for (const outcome of [{ ok: false, reason: "failed" }, { ok: false, reason: "busy" }, { ok: false, reason: "forbidden" }, { ok: true }, "thrown"] as const)
+    assert.equal(nextLeaseGapRequestId("A", outcome as never, fresh), "A", JSON.stringify(outcome));
+  assert.match(read("src/components/v3/m/leases/lease-gap-form.tsx"), /nextLeaseGapRequestId\(request\[g\.contactId\], result/);
+});

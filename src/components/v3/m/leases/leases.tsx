@@ -35,10 +35,22 @@ function Search({ q, locale }: { q: string; locale: Locale }) {
     {q && <Link className="btn" href={leasesHref()}>{c.clearSearch}</Link>}
   </form>;
 }
-export function LeasesView({ data, locale, params, canCreate = false, ops = false }: {
+/** B-057 S3: the R3-PANEL drawer for a row, keeping the search and page (MGT-113-AC6). */
+export function leasePanelHref(input: LeasesInput, id: string) {
+  const p = new URLSearchParams();
+  if (input.q) p.set("q", input.q);
+  if (input.page && input.page !== "1") p.set("page", input.page);
+  p.set("lease", id);
+  return `/m/leases?${p}`;
+}
+export function LeasesView({ data, locale, params, canCreate = false, ops = false, gaps = null, panel = null }: {
   data: LeasesResult | { state: "forbidden" }; locale: Locale; params: LeasesInput; canCreate?: boolean;
   /** B-057 (daily_ops_panel ON): MGT-112-AC6 as approved, 「清除搜尋」 is the solid button (Round 10 Q16). */
   ops?: boolean;
+  /** B-057 S3 (daily_ops_panel ON): the lead's k and the listed leases with 待補資料 (null: not shown). */
+  gaps?: { k: number; ids: string[] } | null;
+  /** B-057 S3: the open R3-PANEL drawer, rendered after the list. */
+  panel?: React.ReactNode;
 }) {
   const c = leasesCopy(locale), t = makeT(locale);
   const title = <h1 className="sr-only">{t("i_nav_leases")}</h1>;
@@ -52,7 +64,10 @@ export function LeasesView({ data, locale, params, canCreate = false, ops = fals
       <div className="v3-leases-empty" role="alert"><p>{c.failed}</p>
         <Link className="btn pri" href={leasesHref({ q, page: params.page })}>{c.retry}</Link></div></div></section>;
   const { rows, page, lastPage } = data;
+  const gapIds = new Set(gaps?.ids ?? []);
+  const href = (id: string) => ops ? leasePanelHref({ q, page: String(page) }, id) : `/m/leases/${id}`;
   return <section className="v3-leases" data-testid="v3-lease-list">{title}
+    {ops && gaps && data.total > 0 && <p className="v3-leases-lead" data-testid="lease-lead">{c.lead.replace("{n}", String(data.total)).replace("{k}", String(gaps.k))}</p>}
     <div className="v3-leases-card">
       {data.total > 0 && <div className="v3-leases-toolbar"><Search q={q} locale={locale} /></div>}
       {!rows.length ? data.filteredCount === 0 && !q ? <div className="v3-leases-empty">
@@ -67,18 +82,24 @@ export function LeasesView({ data, locale, params, canCreate = false, ops = fals
       <table className="v3-leases-table"><thead><tr>
         <th scope="col">{t("i_nav_leases")}</th><th scope="col">{t("i_status")}</th><th scope="col"><span className="sr-only">{c.view}</span></th>
       </tr></thead>
-        <tbody>{rows.map(row => <tr key={row.id}>
-          <td><Link className="v3-leases-row-link" href={`/m/leases/${row.id}`}>
+        <tbody>{rows.map(row => {
+          const gap = gapIds.has(row.id);
+          // MGT-112-AC1/AC3: at most two statuses; 待補資料 first, then the lease state; the action is 補資料 or 查看.
+          const labels = gap ? [c.gap, leaseStatusLabels(row, locale)[0]] : leaseStatusLabels(row, locale);
+          return <tr key={row.id}>
+          <td><Link className="v3-leases-row-link" href={href(row.id)} scroll={ops ? false : undefined}>
             <strong>{displaySampleName(row.tenant)}</strong><span>{displaySampleName(row.place)}</span></Link></td>
           <td data-label={t("i_status")}><span className="v3-leases-badges">
-            {leaseStatusLabels(row, locale).map(label => <span className="v3-leases-badge" key={label}>{label}</span>)}</span></td>
-          <td><Link className="btn v3-leases-action" href={`/m/leases/${row.id}`}>{c.view}</Link></td>
-        </tr>)}</tbody>
+            {labels.map(label => <span className="v3-leases-badge" key={label}>{label}</span>)}</span></td>
+          <td><Link className="btn v3-leases-action" href={href(row.id)} scroll={ops ? false : undefined}>{gap ? c.fill : c.view}</Link></td>
+        </tr>;
+        })}</tbody>
       </table>}
     </div>
     {rows.length > 0 && (page > 1 || data.hasNext) && <nav className="v3-leases-pager" aria-label={t("im_page", { p: page, n: lastPage })}>
       {page > 1 && <Link className="btn" href={leasesHref({ q, page: String(page - 1) })}>{t("i_search_prev")}</Link>}
       {data.hasNext && <Link className="btn" href={leasesHref({ q, page: String(page + 1) })}>{t("i_search_next")}</Link>}
     </nav>}
+    {panel}
   </section>;
 }
