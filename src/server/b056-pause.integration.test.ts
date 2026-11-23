@@ -208,7 +208,8 @@ const CLASSIFIED: Record<string, Entry> = {
   // (billing-owner protection, grant ceiling), not a test of the acting user.
   "app.b017_member_guard()": { cls: "predicate", active: 3, guarded: 1, fp: "97e4df74c46d344df9c54b0eb4126762" },
   "app.b027_scope(p_org uuid, p_admin boolean)": { cls: "predicate", active: 1, guarded: 1, fp: "45d0b3082104c44de12fbd1f3f6e227e" },
-  "public.esign_version_guard()": { cls: "predicate", active: 1, guarded: 1, fp: "11f0d8a0af803b466d4c5d0f0cafd17f" },
+  // B001-S1 20261123130000: same body plus the void-actor block (no new 'active' literal); re-pinned.
+  "public.esign_version_guard()": { cls: "predicate", active: 1, guarded: 1, fp: "8ed8a6dc7813d8bab55d11bbbec329f3" },
   // staff_exclusion: membership is used only to EXCLUDE staff from owner/tenant paths, so a
   // paused member must stay excluded (adding the predicate would weaken these).
   "app.b027_any_org_member(p_org uuid)": { cls: "staff_exclusion", active: 0, guarded: 0, fp: "7eabce663c1e5e9c5cb48b0d50482198" },
@@ -557,8 +558,24 @@ test("the two actor checks surfaced in r3 refuse a paused admin and still accept
      SELECT v.id, $1, 'Fixture', 'synthetic'::bytea, encode(sha256('synthetic'::bytea), 'hex'),
             jsonb_build_object('id', v.id, 'body', 'Fixture', 'documentDigest', encode(sha256('synthetic'::bytea), 'hex'), 'status', 'draft'), 'infinity'
        FROM (SELECT gen_random_uuid() AS id) v RETURNING id::text`, [caseId])).rows[0].id;
-  const voidAs = (version: string, userId: string) => db.query(
-    `UPDATE esign_versions SET status = 'voided', state = jsonb_set(state, '{status}', '"voided"'), void_reason = 'synthetic', voided_by = $2, voided_at = clock_timestamp() WHERE id = $1`, [version, userId]);
+  // B001-S1 (20261123130000): a void must be made by the acting session user (claim set, live session,
+  // state.voided_by matching), so the helper voids AS that user. The pause assertions below are unchanged.
+  const voidAs = async (version: string, userId: string) => {
+    await db.query("BEGIN");
+    try {
+      const session = (await db.query<{ id: string }>(
+        `INSERT INTO auth_sessions (user_id, token_hash, expires_at) VALUES ($1, md5(random()::text), now() + interval '1 hour') RETURNING id`, [userId])).rows[0].id;
+      await db.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [userId]);
+      const result = await db.query(
+        `UPDATE esign_versions SET status = 'voided', state = jsonb_set(jsonb_set(state, '{status}', '"voided"'), '{voided_by}', to_jsonb($2::text)), void_reason = 'synthetic', voided_by = $2::uuid, voided_at = clock_timestamp() WHERE id = $1`, [version, userId]);
+      await db.query(`DELETE FROM auth_sessions WHERE id = $1`, [session]); // the synthetic session does not outlive the void
+      await db.query("COMMIT");
+      return result;
+    } catch (error) {
+      await db.query("ROLLBACK");
+      throw error;
+    }
+  };
   const adminRequired = (e: unknown) => (e as { code?: string; message?: string }).code === "42501" && /Company admin required to void/.test((e as Error).message);
   const v1 = await newVersion();
   await assert.rejects(voidAs(v1, o.a2), adminRequired, "paused admin cannot void");
