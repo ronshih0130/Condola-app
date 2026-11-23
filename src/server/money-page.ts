@@ -1,6 +1,7 @@
 import { moneyMonthBills, moneyMonthReports, type MoneyMonthBill, type MoneyMonthBills, type MoneyMonthReports } from "./b3-money-month";
 import { FlowError, logServerError } from "./errors";
 import { can } from "./perms";
+import { moneyMonthChangeLines, type MoneyChangeLines } from "./b117-money-lines";
 import type { Session } from "./types";
 
 export type MoneyBills = MoneyMonthBills | { state: "forbidden" };
@@ -38,9 +39,16 @@ async function safeRead<T>(read: () => Promise<T>): Promise<T | { state: "forbid
 }
 // Each list is one reader snapshot. Only org-calendar correction may repeat a read.
 // The default month is month selection, not due/overdue, so it stays on the organization calendar (PLT-54-AC3).
-export async function readMoneyPage(session: Session, params: MoneyParams, deps = {
-  bills: moneyMonthBills, reports: moneyMonthReports, now: () => new Date(),
-}) {
+type MoneyPageDeps = { bills: typeof moneyMonthBills; reports: typeof moneyMonthReports; now: () => Date;
+  /** B-124: the request's one lease_end_invoices decision, handed to both readers so the lists and the page renderer
+   * never disagree (payment review 2 SHOULD). Absent → each reader looks the flag up itself (today's behaviour). */
+  leaseEnd?: boolean;
+  /** B-117 來源 lines. Default on only with the real readers; callers that stub a reader pass their own (or none). */
+  changes?: typeof moneyMonthChangeLines };
+export async function readMoneyPage(session: Session, params: MoneyParams, given: Partial<MoneyPageDeps> = {}) {
+  const deps: MoneyPageDeps = { bills: moneyMonthBills, reports: moneyMonthReports, now: () => new Date(),
+    ...(given.bills || given.reports ? {} : { changes: moneyMonthChangeLines }), ...given };
+  const flag = deps.leaseEnd === undefined ? undefined : { leaseEnd: async () => deps.leaseEnd === true };
   // 輪到你 exists only for viewers whose reports read is allowed: it filters bills to `reported`, which
   // would otherwise tell a stmt.view-only viewer which bills have a pending report (Codex r2 I1).
   const requested = moneyTab(params.tab);
@@ -50,9 +58,9 @@ export async function readMoneyPage(session: Session, params: MoneyParams, deps 
   const reportCursor = () => tab === "yours" ? params.cursor : undefined;
   const readBills = () => safeRead(async (): Promise<MoneyBills> => can(session, "stmt.view")
     ? deps.bills(session, { month, status: tab === "all" ? undefined : tab === "yours" ? "reported" : tab,
-      cursor: tab === "yours" || tab !== requested ? undefined : params.cursor }) : { state: "forbidden" });
+      cursor: tab === "yours" || tab !== requested ? undefined : params.cursor }, flag) : { state: "forbidden" });
   const readReports = () => safeRead(async (): Promise<MoneyReports> => can(session, "pay.record")
-    ? deps.reports(session, { month, cursor: reportCursor() }) : { state: "forbidden" });
+    ? deps.reports(session, { month, cursor: reportCursor() }, flag) : { state: "forbidden" });
   // Reports first: an effective denial (e.g. a custom role without pay.record) also drops 輪到你 before bills are filtered.
   let reports = await readReports();
   if (tab === "yours" && reports.state === "forbidden") tab = "all";
@@ -77,5 +85,13 @@ export async function readMoneyPage(session: Session, params: MoneyParams, deps 
       reports = { state: "unavailable" };
     }
   }
-  return { month, tab, bills, reports, cursor: tab === requested ? params.cursor : undefined };
+  // B-117 (TEN-53-AC9b, Q35): the 來源 lines for withdrawn and edited reports. Their own snapshot; a failed read only
+  // drops the lines (the rows still render as before).
+  let changes: MoneyChangeLines | undefined;
+  if (deps.changes && (bills.state === "ready" || reports.state === "ready")) {
+    const reportIds = reports.state === "ready" ? [...reports.attached, ...reports.other].map(r => r.id) : [];
+    try { changes = await deps.changes(session, { month, reportIds }); }
+    catch (error) { logServerError("b117_money_lines", error); changes = { withdrawn: {}, edited: {} }; }
+  }
+  return { month, tab, bills, reports, cursor: tab === requested ? params.cursor : undefined, ...(changes ? { changes } : {}) };
 }

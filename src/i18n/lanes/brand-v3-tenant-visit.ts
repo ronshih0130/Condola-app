@@ -1,0 +1,76 @@
+import type { Locale } from "../index";
+
+// B-088 TEN-VISIT (TEN-56-AC1…AC4, TEN-56-AC9), Brand 3.0 tenant round. zh-TW is verbatim (P52) from:
+// - the approved frames 「報修・新增（師傅怎麼來）」 and 「報修・進度（師傅想約時間）」 (hub 07-brand/brand-3.0-1113/brand-3.0.html)
+//   and 「首頁・已回報，還有兩件事」; screens RT-REPAIR-NEW (SC:452), RT-REPAIR (SC:453), RT-HOME (SC:450);
+// - stories TEN-56-AC1…AC4 (Ron 2026-11-15 「7a 兩個,照這樣核准」);
+// - TEN-56-AC9 (Round 10 batch, Ron 2026-11-21 ~18:00 PT 「Approve, all A」; hub 6d2e469 stories.md:1498): the
+//   「換個時間」 and 「取消授權進入？」 sheets, the agreed lead (as RT-REP-AUTO, SC:966) and the waiting lead.
+// The save-error pair is GS-02 = A (SC:749). EN is a draft translation.
+const copy = {
+  "zh-TW": {
+    visitLabel: "師傅來的時候",
+    home: "我會在家，請先跟我約時間",
+    entry: "我不在也可以進來（授權進入）",
+    entryNote: "只限這一件報修，隨時可以取消。",
+    slotsLabel: "方便的時段（可以多選）",
+    slots: { weekday_day: "平日白天", weekday_evening: "平日晚上", weekend: "週末" },
+    sentHome: "我會在家，請先約時間",
+    question: "師傅想 {date} {time} 到，可以嗎？",
+    yes: "可以",
+    change: "換個時間",
+    changeHint: "「換個時間」會從你勾的時段（{slots}）再挑一個。",
+    slotJoin: "、",
+    changeSheetLine: "從你方便的時段挑，師傅會再提一個時間。",
+    send: "送出",
+    notNow: "先不要",
+    agreed: "師傅 {date} {time} 會到。",
+    waiting: "已請師傅換個時間，等他提新的時間。",
+    informed: "師傅 {date} {time} 會進屋",
+    withdraw: "取消授權進入",
+    withdrawTitle: "取消授權進入？",
+    withdrawLine: "取消後，師傅要先跟你約時間。請勾你方便的時段。",
+    withdrawConfirm: "確定取消授權",
+    scheduled: "約好時間",
+    scheduledAsk: "約時間・等你確認",
+    confirm: "去確認",
+    homeAgreed: "師傅約 {date} {time} 到。",
+    saveFailed: "沒有存成功，請再試一次。",
+    retry: "再試一次",
+  },
+  en: {
+    visitLabel: "When the technician comes",
+    home: "I'll be home — please arrange a time with me first",
+    entry: "You may come in while I'm out (authorised entry)",
+    entryNote: "This repair only. You can cancel it at any time.",
+    slotsLabel: "Times that suit you (choose any)",
+    slots: { weekday_day: "Weekday daytime", weekday_evening: "Weekday evening", weekend: "Weekend" },
+    sentHome: "I'll be home — arrange a time first",
+    question: "The technician would like to come {date} at {time}. Is that OK?",
+    yes: "OK",
+    change: "Change time",
+    changeHint: "\"Change time\" picks again from the times you ticked ({slots}).",
+    slotJoin: ", ",
+    changeSheetLine: "Pick times that suit you; the technician will suggest another time.",
+    send: "Send",
+    notNow: "Not now",
+    agreed: "The technician will come {date} at {time}.",
+    waiting: "We've asked the technician for another time. Waiting for a new one.",
+    informed: "The technician will enter {date} at {time}",
+    withdraw: "Cancel authorised entry",
+    withdrawTitle: "Cancel authorised entry?",
+    withdrawLine: "After cancelling, the technician must arrange a time with you first. Tick the times that suit you.",
+    withdrawConfirm: "Cancel authorisation",
+    scheduled: "Time agreed",
+    scheduledAsk: "Time · waiting for you",
+    confirm: "Confirm",
+    homeAgreed: "The technician will come {date} at {time}.",
+    saveFailed: "That wasn't saved. Please try again.",
+    retry: "Try again",
+  },
+};
+export type TenantVisitCopy = typeof copy["zh-TW"];
+export function brandV3TenantVisitCopy(locale: Locale): TenantVisitCopy { return copy[locale]; }
+export function fill(template: string, vars: Record<string, string>): string {
+  return template.replace(/\{(\w+)\}/g, (match, key: string) => vars[key] ?? match);
+}

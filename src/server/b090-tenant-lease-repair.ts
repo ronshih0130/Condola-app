@@ -1,4 +1,6 @@
 import { logServerError } from "./errors";
+import { timeLeadApplies, visitWhen, type SlotKind, type TimeState, type TenantVisit, type VisitChoice } from "./b088-visit-rules";
+import { tenantVisitEnabledForOrg, tenantVisits } from "./b088-visit";
 import { homeRepairStep } from "./b090-tenant-home-rules";
 import { loadLeaseIdCheck } from "./id-docs";
 import { identityRequiredForSigningFor } from "./id-sign-gate";
@@ -12,8 +14,9 @@ import type { Session } from "./types";
  * (TEN-57-AC1). v3-only: called only from the brand_v3 ON branch of /t/repair and /t/lease. It composes the readers
  * those pages already call (tenantRepairs, ticketDetail, ticketPhotoRecovery, tenantLeaseMoney, loadLeaseIdCheck,
  * tenantSignedLeasePdfs, identityRequiredForSigningFor) under the tenant's own RLS, unchanged and with the same
- * arguments. It adds no query, no write and no database object. The vendor time question, the visit choice and entry
- * authorisation (B-088) and the renewal question (B-089) have no data yet and are not modelled here.
+ * arguments. B-088 (only with its tenant_visit item flag ON as well, PR-008) adds one read: the visit choice and the time
+ * state (app.b088_tenant_visits, service-only gateway that repeats the admission and both flags). With tenant_visit OFF
+ * the view is exactly the B-090 read part. The renewal question (B-089) has no data yet and is not modelled here.
  */
 
 // ---------- RT-REPAIR ----------
@@ -28,22 +31,30 @@ export function repairStage(status: string): RepairStage | null {
   return null; // an unknown status is never guessed
 }
 
-/** TEN-56-AC4 steps. 約好時間 is left out: there is no tenant-provable agreed time until B-088. */
+/** TEN-56-AC4 steps. 約好時間 is left out unless B-088's tenant_visit flag is on (a tenant-provable agreed time). */
 export const REPAIR_STEPS = ["reported", "dispatched", "working", "done"] as const;
-export type RepairStepId = (typeof REPAIR_STEPS)[number];
+/** B-088 (tenant_visit ON): 已回報 → 已派工 → 約好時間 → 處理中 → 已完成. */
+export const VISIT_REPAIR_STEPS = ["reported", "dispatched", "scheduled", "working", "done"] as const;
+export type RepairStepId = (typeof VISIT_REPAIR_STEPS)[number];
 export type RepairStep = { id: RepairStepId; state: "done" | "now" | "todo"; current: boolean; date: string | null };
 
 /**
  * Steps before the current stage are done, the current one is "now" (已完成 is done and current). TEN-56-AC5: 已完成
  * carries the completion date when the ticket has a well-formed one. A cancelled repair has no steps.
+ * B-088 (a time state is passed only with tenant_visit ON): the five steps with 約好時間; before work starts (已回報 /
+ * 已派工) a time state moves the current step to 約好時間: unfinished ("now") while the tenant is asked or waits for a
+ * new time (TEN-56-AC9 Q28), done once agreed or, under 授權進入, informed. Without a time state: today's four steps.
  */
-export function repairSteps(stage: RepairStage, completedOn: string | null): RepairStep[] {
+export function repairSteps(stage: RepairStage, completedOn: string | null, time?: TimeState): RepairStep[] {
   if (stage === "cancelled") return [];
-  const at = REPAIR_STEPS.indexOf(stage);
+  const ids: readonly RepairStepId[] = time === undefined ? REPAIR_STEPS : VISIT_REPAIR_STEPS;
+  const scheduled = (stage === "reported" || stage === "dispatched") && time !== undefined && time !== "none";
+  const at = ids.indexOf(scheduled ? "scheduled" : stage);
+  const currentDone = (id: RepairStepId) => id === "done" || (id === "scheduled" && (time === "agreed" || time === "informed"));
   const date = stage === "done" && completedOn && /^\d{4}-\d{2}-\d{2}$/.test(completedOn) ? completedOn : null;
-  return REPAIR_STEPS.map((id, i) => ({
+  return ids.map((id, i) => ({
     id,
-    state: i < at || (i === at && id === "done") ? "done" : i === at ? "now" : "todo",
+    state: i < at || (i === at && currentDone(id)) ? "done" : i === at ? "now" : "todo",
     current: i === at,
     date: id === "done" ? date : null,
   }));
@@ -51,17 +62,34 @@ export function repairSteps(stage: RepairStage, completedOn: string | null): Rep
 
 export type TenantRepairRow = { id: string; number: string; title: string; category: string; stage: RepairStage | null };
 type Detail = NonNullable<Awaited<ReturnType<typeof ticketDetail>>>;
+/** B-088: the tenant's visit choice and the time state, already reduced for the page (no ids beyond the proposal). */
+export type TenantRepairVisit = {
+  choice: VisitChoice | null; currentSlots: SlotKind[]; state: TimeState; appointmentId: string | null;
+  when: { date: string; time: string } | null;
+};
 export type TenantRepairProgress = {
   id: string; number: string; title: string; description: string | null; category: string; status: string;
-  stage: RepairStage; steps: RepairStep[];
+  stage: RepairStage; steps: RepairStep[]; visit?: TenantRepairVisit;
 };
 export type TenantRepairView =
   | { state: "error" }
-  | { state: "list"; repairs: TenantRepairRow[] }
+  /** visitsOn: B-088's tenant_visit flag (with brand_v3) — the 新增報修 form gains the visit section. */
+  | { state: "list"; repairs: TenantRepairRow[]; visitsOn?: true }
   | { state: "progress"; repair: TenantRepairProgress; comments: Detail["comments"]; photos: Detail["photos"];
       uploadRecovery: Awaited<ReturnType<typeof ticketPhotoRecovery>> };
 
-export type RepairDeps = { repairs?: typeof tenantRepairs; detail?: typeof ticketDetail; recovery?: typeof ticketPhotoRecovery };
+export type RepairDeps = { repairs?: typeof tenantRepairs; detail?: typeof ticketDetail; recovery?: typeof ticketPhotoRecovery;
+  visits?: typeof tenantVisits; visitFlag?: typeof tenantVisitEnabledForOrg };
+
+/** The page's visit view: time leads only before work starts; the proposal id only where the tenant may answer. */
+export function repairVisit(visit: TenantVisit | undefined, status: string, locale: "zh-TW" | "en"): TenantRepairVisit {
+  const state: TimeState = visit && timeLeadApplies(status) ? visit.state : "none";
+  return {
+    choice: visit?.choice ?? null, currentSlots: visit?.currentSlots ?? [], state,
+    appointmentId: state === "question" || state === "agreed" ? visit?.appointmentId ?? null : null,
+    when: visit?.start && (state === "question" || state === "agreed" || state === "informed") ? visitWhen(visit.start, visit.timezone, locale) : null,
+  };
+}
 
 /**
  * `/t/repair` (list) and `/t/repair?id=` (progress). A repair opens only when it is in the tenant's own selected
@@ -70,7 +98,10 @@ export type RepairDeps = { repairs?: typeof tenantRepairs; detail?: typeof ticke
  */
 export async function tenantRepairView(session: Session, leaseId: string, selectedId: string | undefined, deps: RepairDeps = {}): Promise<TenantRepairView> {
   const readRepairs = deps.repairs ?? tenantRepairs, readDetail = deps.detail ?? ticketDetail, readRecovery = deps.recovery ?? ticketPhotoRecovery;
+  const readVisits = deps.visits ?? tenantVisits;
   try {
+    // B-088 PR-008: the item flag, read fail-closed (a failed lookup is OFF, never a v3 visit read).
+    const visitsOn = await (deps.visitFlag ?? tenantVisitEnabledForOrg)(session.orgId);
     const rows = await readRepairs(session, leaseId);
     const id = typeof selectedId === "string" && isUuid(selectedId) && rows.some(r => r.id === selectedId) ? selectedId : "";
     const detail = id ? await readDetail(session, id) : null;
@@ -79,16 +110,18 @@ export async function tenantRepairView(session: Session, leaseId: string, select
       const t = own.ticket;
       const stage = repairStage(t.status);
       if (!stage) return { state: "error" };
+      const visit = visitsOn ? repairVisit((await readVisits(session, leaseId, [t.id])).find(v => v.ticketId === t.id), t.status, session.locale) : undefined;
       return {
         state: "progress",
         repair: { id: t.id, number: t.number, title: t.title, description: t.description, category: t.category, status: t.status, stage,
-          steps: repairSteps(stage, t.completed_on) },
+          steps: repairSteps(stage, t.completed_on, visit?.state), ...(visit ? { visit } : {}) },
         comments: own.comments.filter(c => !c.internal),
         photos: own.photos.filter(p => !p.internal),
         uploadRecovery: await readRecovery(session, t.id),
       };
     }
-    return { state: "list", repairs: rows.map(r => ({ id: r.id, number: r.number, title: r.title, category: r.category, stage: repairStage(r.status) })) };
+    const repairs = rows.map(r => ({ id: r.id, number: r.number, title: r.title, category: r.category, stage: repairStage(r.status) }));
+    return visitsOn ? { state: "list", repairs, visitsOn: true } : { state: "list", repairs };
   } catch (error) {
     logServerError("b090_tenant_repair", error);
     return { state: "error" };

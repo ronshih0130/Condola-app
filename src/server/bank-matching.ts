@@ -5,7 +5,7 @@ import { can } from "./perms";
 import { createHash, randomUUID } from "node:crypto";
 import type { Client } from "pg";
 import { withClient } from "./db";
-import { allocateAndLedger, lockAllocationInvoices } from "./domain";
+import { allocateAndLedger, lockAllocationInvoices, retryPaymentRowBusy } from "./domain";
 import { emitPaymentResult, lockPaymentResultContext } from "./payment-result-events";
 import { beginPaymentCenter, finalizePaymentCenter, producePaymentResultEvent } from "./payment-center-events";
 import { scoreMatch } from "./money";
@@ -35,7 +35,15 @@ async function operation<T>(session: Session, write: boolean, fn: (client: Clien
     try {
       if (!await authorize(client,session,write)) { await client.query("ROLLBACK"); return null; }
       const result = await withUsageTransaction(client, () => fn(client)); await client.query("COMMIT"); return result;
-    } catch { await client.query("ROLLBACK"); throw fail(); }
+    } catch (error) {
+      await client.query("ROLLBACK");
+      // B-117 (design note r3 §3.4): the public failure stays fail(); the SQLSTATE rides along, non-enumerable and never
+      // serialized, so retryPaymentRowBusy can tell a held payment row (55P03) from any other failure after the rollback.
+      const failure = fail();
+      const code = (error as { code?: unknown } | null)?.code;
+      if (typeof code === "string") Object.defineProperty(failure, "dbCode", { value: code, enumerable: false });
+      throw failure;
+    }
   });
 }
 export async function bankBoard(session: Session) {
@@ -47,8 +55,8 @@ export async function bankBoard(session: Session) {
        EXISTS (SELECT 1 FROM bank_transactions old WHERE old.org_id=b.org_id AND old.bank_account_id=b.bank_account_id AND old.id<>b.id AND old.posted_on=b.posted_on AND old.amount_minor=b.amount_minor) AS overlap
        FROM bank_transactions b JOIN bank_accounts a ON a.id=b.bank_account_id AND a.org_id=b.org_id
        WHERE b.org_id=$1 AND a.archived_at IS NULL AND b.status IN ('unmatched','suggested') ORDER BY b.posted_on DESC,b.created_at DESC,b.id`,[session.orgId]);
-    const payments = await client.query<{id:string;date:string;amount:string;currency:string;name:string|null;property_id:string}>(`SELECT p.id::text,p.paid_on::text AS date,p.amount_minor::text AS amount,p.currency,p.property_id::text,c.display_name AS name FROM payments p LEFT JOIN contacts c ON c.id=p.payer_contact_id AND c.org_id=p.org_id WHERE p.org_id=$1 AND p.bank_transaction_id IS NULL AND p.status IN ('submitted','confirmed') ORDER BY p.paid_on DESC,p.id`,[session.orgId]);
-    const suggestions = await client.query<{id:string;bank:string;payment:string;score:string;reasons:unknown}>(`SELECT s.id::text,s.bank_transaction_id::text AS bank,s.payment_id::text AS payment,s.score::text,s.reasons FROM bank_match_suggestions s JOIN payments p ON p.org_id=s.org_id AND p.id=s.payment_id WHERE s.org_id=$1 AND s.status='suggested' AND p.bank_transaction_id IS NULL AND p.status IN ('submitted','confirmed')`,[session.orgId]);
+    const payments = await client.query<{id:string;date:string;amount:string;currency:string;name:string|null;property_id:string}>(`SELECT p.id::text,p.paid_on::text AS date,p.amount_minor::text AS amount,p.currency,p.property_id::text,c.display_name AS name FROM payments p LEFT JOIN contacts c ON c.id=p.payer_contact_id AND c.org_id=p.org_id WHERE p.org_id=$1 AND p.bank_transaction_id IS NULL AND p.status IN ('submitted','confirmed') AND p.method IS DISTINCT FROM 'cash' ORDER BY p.paid_on DESC,p.id`,[session.orgId]);
+    const suggestions = await client.query<{id:string;bank:string;payment:string;score:string;reasons:unknown}>(`SELECT s.id::text,s.bank_transaction_id::text AS bank,s.payment_id::text AS payment,s.score::text,s.reasons FROM bank_match_suggestions s JOIN payments p ON p.org_id=s.org_id AND p.id=s.payment_id WHERE s.org_id=$1 AND s.status='suggested' AND p.bank_transaction_id IS NULL AND p.status IN ('submitted','confirmed') AND p.method IS DISTINCT FROM 'cash'`,[session.orgId]);
     return { accounts:accounts.rows,lines:lines.rows,payments:payments.rows,suggestions:suggestions.rows.map(({id,bank,payment,score,reasons}) => ({id,bank,payment,score,basis:bankMatchBasis(reasons)})) };
   });
 }
@@ -90,7 +98,7 @@ export async function importBankFile(session: Session, accountId: string, bytes:
       const id = (await client.query<{id:string}>(`INSERT INTO bank_transactions(org_id,bank_account_id,import_id,row_number,posted_on,amount_minor,currency,description,counterparty_account_last5,raw,dedupe_hash,status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'{}'::jsonb,$10,'unmatched') RETURNING id::text`,[session.orgId,accountId,imported,index+1,row.date,row.amountMinor.toString(),account.currency,row.memo || null,row.last5,keys[index]])).rows[0].id;
       await client.query(`INSERT INTO app.b009_row_identities(org_id,bank_account_id,row_key,bank_transaction_id) VALUES ($1,$2,$3,$4)`,[session.orgId,accountId,keys[index],id]);
       if (row.amountMinor <= BigInt(0)) continue;
-      const payments = await client.query<{id:string;amount:string;last5:string|null;date:string}>(`SELECT id::text,amount_minor::text AS amount,payer_account_last5::text AS last5,paid_on::text AS date FROM payments WHERE org_id=$1 AND currency=$2 AND amount_minor=$3 AND ($4::uuid IS NULL OR property_id=$4) AND bank_transaction_id IS NULL AND status IN ('submitted','confirmed')`,[session.orgId,account.currency,row.amountMinor.toString(),account.property_id]);
+      const payments = await client.query<{id:string;amount:string;last5:string|null;date:string}>(`SELECT id::text,amount_minor::text AS amount,payer_account_last5::text AS last5,paid_on::text AS date FROM payments WHERE org_id=$1 AND currency=$2 AND amount_minor=$3 AND ($4::uuid IS NULL OR property_id=$4) AND bank_transaction_id IS NULL AND status IN ('submitted','confirmed') AND method IS DISTINCT FROM 'cash'`,[session.orgId,account.currency,row.amountMinor.toString(),account.property_id]);
       for (const payment of payments.rows) {
         const score = scoreMatch({payAmount:Number(payment.amount),bankAmount:Number(row.amountMinor),payLast5:payment.last5,bankLast5:row.last5,payDate:payment.date,bankDate:row.date});
         await client.query(`INSERT INTO bank_match_suggestions(org_id,bank_transaction_id,payment_id,score,reasons,status) VALUES ($1,$2,$3,$4,$5::jsonb,'suggested')`,[session.orgId,id,payment.id,score.score,JSON.stringify(score.reasons)]);
@@ -113,7 +121,7 @@ export async function decideBankMatch(session: Session, input: {bankId:string;pa
   if (isUuid(input.bankId)) input = {...input,bankId:input.bankId.toLowerCase()};
   if (isUuid(input.paymentId)) input = {...input,paymentId:input.paymentId.toLowerCase()};
   const digest = bankDecisionDigest({...input,reason});
-  return operation(session,true,async (client) => {
+  return retryPaymentRowBusy(() => operation(session,true,async (client) => {
     if (requestId) {
       await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1,0))`,[`${session.orgId}:b009req:${requestId}`]);
       const prior = (await client.query<{request_digest:string}>(`SELECT request_digest FROM app.b009_decisions WHERE org_id=$1 AND request_id=$2`,[session.orgId,requestId])).rows[0];
@@ -151,8 +159,9 @@ export async function decideBankMatch(session: Session, input: {bankId:string;pa
     }
     const paymentId = suggestion?.payment_id ?? input.paymentId;
     if (!paymentId || (suggestion && input.paymentId && input.paymentId !== paymentId)) throw fail();
-    const payment = (await client.query<{id:string;org_id:string;property_id:string;lease_id:string;currency:string;amount_minor:string;payer_contact_id:string|null;status:string;bank_transaction_id:string|null}>(`SELECT id::text,org_id::text,property_id::text,lease_id::text,currency,amount_minor::text,payer_contact_id::text,status::text,bank_transaction_id::text FROM payments WHERE org_id=$1 AND id=$2 FOR UPDATE`,[session.orgId,paymentId])).rows[0];
-    if (!payment || !initialPayment || payment.id !== initialPayment.id || payment.lease_id !== initialPayment.lease_id || payment.bank_transaction_id || !["submitted","confirmed"].includes(payment.status) || (bank.property_id !== null && bank.property_id !== payment.property_id) || bank.currency !== payment.currency || bank.amount !== payment.amount_minor || BigInt(bank.amount) <= BigInt(0) || BigInt(bank.amount) > BigInt(Number.MAX_SAFE_INTEGER)) throw fail();
+    const payment = (await client.query<{id:string;org_id:string;property_id:string;lease_id:string;currency:string;amount_minor:string;payer_contact_id:string|null;status:string;bank_transaction_id:string|null;method:string}>(`SELECT id::text,org_id::text,property_id::text,lease_id::text,currency,amount_minor::text,payer_contact_id::text,status::text,bank_transaction_id::text,method::text FROM payments WHERE org_id=$1 AND id=$2 FOR UPDATE`,[session.orgId,paymentId])).rows[0];
+    // B-078 (CEO 2026-11-21): cash is never matched to a bank line, suggested or picked by hand.
+    if (!payment || payment.method === "cash" || !initialPayment || payment.id !== initialPayment.id || payment.lease_id !== initialPayment.lease_id || payment.bank_transaction_id || !["submitted","confirmed"].includes(payment.status) || (bank.property_id !== null && bank.property_id !== payment.property_id) || bank.currency !== payment.currency || bank.amount !== payment.amount_minor || BigInt(bank.amount) <= BigInt(0) || BigInt(bank.amount) > BigInt(Number.MAX_SAFE_INTEGER)) throw fail();
     // B-010 CAP-M-35: with payment results ON, bank matching (confirming or
     // linking an already-confirmed payment) is limited to management-collected
     // payments; owner-collected ones use the explicit proxy confirmation flow.
@@ -176,5 +185,5 @@ export async function decideBankMatch(session: Session, input: {bankId:string;pa
     await client.query(`UPDATE bank_transactions SET status='matched' WHERE org_id=$1 AND id=$2`,[session.orgId,input.bankId]);
     await client.query(`INSERT INTO app.b009_decisions(org_id,bank_transaction_id,payment_id,suggestion_id,decision,source,reason,actor_id,request_id,request_digest) VALUES ($1,$2,$3,$4,'match',$5,$6,$7,$8,$9)`,[session.orgId,input.bankId,payment.id,suggestion?.id ?? null,suggestion ? "suggestion" : "manual",reason,session.userId,requestId ?? null,requestId ? digest : null]);
     return true;
-  });
+  }));
 }

@@ -90,6 +90,8 @@ function page(text: string, scenario: Scenario) {
       vendorCaseStage: (value: { decision: string | null }) => value.decision === "accepted" ? "open" : "accept",
       // B-097: the 回報完工 stage flag; these scenarios have no 處理前 photo.
       vendorCaseReportReady: () => false },
+    // B-066: the estimate props from the same case read; these scenarios add none.
+    "@/server/b066-estimate-versions": { b066CaseProps: () => ({}) },
     // PLT-52-AC9: the relay read; these scenarios draw none.
     "@/server/b3-vendor-case-relay": { loadVendorCaseRelay: async () => null, relayForPage: () => null },
     "@/components/v3/vendor/vendor-case": { VendorCaseView: (props: { stage: string; heading: string; company: string }) => <section data-testid="vendor-case" data-stage={props.stage}>{props.heading}|{props.company}</section> },
@@ -135,23 +137,21 @@ test("ON: exact token job only; existing photo, report and appointment forms sur
   assert.doesNotMatch(html, /legacy-notifications|line-entry|href="\/login|Other job|History job/);
 });
 
-test("ON notification bell and tab match legacy admission and destination, including busy retry", async () => {
+test("ON token page: no bell and 通知 opens V-TOKEN-TABS whatever the legacy admission (VEN-16-AC6)", async () => {
+  // Spec-Change: hub 07-brand/brand-3.0-1113/stories.md § Round 10 batch 2 (VEN-16-AC6, Q33) and Grill 5 = A
+  // (10-product/workbench-four-party-1112/screens.md:107): a single-job token has no notification page, so the
+  // 3.0 token page shows no bell and its 通知 tab opens V-TOKEN-TABS like the other two. The legacy (OFF) page keeps
+  // its notification entry exactly as before.
   for (const admission of ["enabled", "busy", "disabled", "denied"] as const) {
     for (const fixture of [job, ...[false, true].flatMap(sharingApproved =>
       (["write", "read_only"] as const).map(capability => ({ ...job, vendorLink: { capability, sharingApproved, typeFields: [] } })))]) {
       const legacy = await page(baseline, { admission, job: fixture }).html();
       const html = await page(pageSource, { admission, job: fixture, enabled: true }).html();
       const legacyHref = legacy.match(/data-testid="notification-center-entry" href="([^"]+)"/)?.[1];
-      if ((!fixture.vendorLink || fixture.vendorLink.sharingApproved) && (admission === "enabled" || admission === "busy")) {
-        assert.equal(legacyHref, `/v/${encodeURIComponent(token)}/notifications`);
-        assert.equal(html.split(`href="${legacyHref}"`).length - 1, 2, "bell and tab use legacy href");
-        assert.match(html, /class="v-token-bell"/);
-        assert.equal((html.match(/aria-haspopup="dialog"/g) ?? []).length, 2);
-      } else {
-        assert.equal(legacyHref, undefined);
-        assert.doesNotMatch(html, /class="v-token-bell"|href="[^"]*\/notifications"/);
-        assert.equal((html.match(/aria-haspopup="dialog"/g) ?? []).length, 3);
-      }
+      if ((!fixture.vendorLink || fixture.vendorLink.sharingApproved) && (admission === "enabled" || admission === "busy")) assert.equal(legacyHref, `/v/${encodeURIComponent(token)}/notifications`);
+      else assert.equal(legacyHref, undefined);
+      assert.doesNotMatch(html, /class="v-token-bell"|href="[^"]*\/notifications"/);
+      assert.equal((html.match(/aria-haspopup="dialog"/g) ?? []).length, 3);
     }
   }
 });
@@ -211,7 +211,7 @@ test("estimate and document routes retain baseline bytes; this slice creates no 
     // Batch 3b part (a) (d6d738a) extracted loadVendorJobOn for its single-snapshot vendor read (no new write);
     // that reviewed change is its baseline. Every other file must still equal the pre-V-TOKEN source.
     const baseline = file === "src/server/vendor-repair.ts" ? "d6d738a" : "3e87c93";
-    assert.equal(withoutGs32(file, source(file)), execFileSync("git", ["show", `${baseline}:${file}`], { encoding: "utf8" }));
+    assert.equal(withoutB066(file, withoutGs32(file, source(file))), execFileSync("git", ["show", `${baseline}:${file}`], { encoding: "utf8" }));
   }
 });
 
@@ -233,6 +233,30 @@ function withoutGs32(file: string, text: string) {
   return text;
 }
 
+/** B-066 (VF-2, design note r3.1 §4.1) adds two imports, an optional searchParams, one gated early return after the
+ * existing context read (the lock-free vendor_job_v3 probe, then the 3.0 page) and narrows the legacy form's
+ * context to its four original keys; strip exactly those (each must match once). No write path is added: the 3.0
+ * form posts to the existing B-026 route. */
+function withoutB066(file: string, text: string) {
+  if (file !== "src/app/v/[token]/estimate/page.tsx") return text;
+  const swap = (from: string, to: string) => { assert.equal(text.split(from).length, 2, from); text = text.replace(from, to); };
+  swap('import { vendorCaseAdmitted } from "@/server/b105-vendor-case";\nimport { LEGACY, renderEstimateV3 } from "./estimate-v3";\n', "");
+  swap(`({ params, searchParams }: {
+  params: Promise<{ token: string }>; searchParams: Promise<{ compose?: string }>;
+})`, "({ params }: { params: Promise<{ token: string }> })");
+  swap(`  // B-066: the 3.0 page only after the existing lock-free, write-free vendor_job_v3 probe answers true; OFF, a
+  // refusal or a failed probe keeps this legacy page with today's markup (design note r3.1 §4.1).
+  if (await vendorCaseAdmitted(token)) {
+    const v3 = await renderEstimateV3(token, (await searchParams).compose === "1");
+    if (v3 !== LEGACY) return v3;
+  }
+`, "");
+  swap(`requestId={randomUUID()}
+      context={{ headId: context.headId, currency: context.currency, minorUnit: context.minorUnit, photos: context.photos }} />`,
+  "requestId={randomUUID()} context={context} />");
+  return text;
+}
+
 // VEN-31-AC1: only the gated Brand 3 shell offers login at the job and restricted-tab sheet.
 test("B101 entry appears in both approved slots only when the combined matching gate is enabled", async () => {
  const on = await page(pageSource, { enabled: true, match: true }).html();
@@ -245,7 +269,7 @@ test("B101 entry appears in both approved slots only when the combined matching 
 
 // B-105 (vendor_job_v3): an admitted case replaces only the job content; bar, tabs and token limits stay.
 test("B-105 case view replaces the V-TOKEN job content; no legacy report, appointment or upload forms", async () => {
-  const value = { company: "Company A", closed: false, decision: null, agreedCompletionOn: null, scheduledOn: null, ownerWaitVersion: null, estimates: false, photos: [] };
+  const value = { company: "Company A", closed: false, decision: null, agreedCompletionOn: null, scheduledOn: null, ownerWaitVersion: null, estimates: false, photos: [], estimate: null };
   const shared = { ...job, title: "", vendorLink: { capability: "write" as const, sharingApproved: true, typeFields: [] } };
   const current = page(pageSource, { enabled: true, job: shared, state: { locked: false, requestId: "request", versionId: "version" }, vendorCase: { state: "ready", value } });
   const html = await current.html();

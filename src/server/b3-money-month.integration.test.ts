@@ -354,10 +354,12 @@ test("rule 8 preserves rent-roll population in both months; rule 9 outstanding c
   assert.equal((await bills(o.staff.admin, { month: "2030-06" })).outstanding.leaseCount, 7);
 });
 
-test("written-off remains rent-roll nonvoid data; zero open balance alone cannot make it paid", async () => {
+// B-124 S2a (MGT-157-AC1/AC8, R11-STOPPED-ROW "Not counted as receivable"): a written-off bill is no longer a bill
+// to collect; it is never counted, and a zero open balance still never makes anything paid.
+test("written-off is not a bill (B-124: never receivable); zero open balance alone cannot make it paid", async () => {
   const o = await org(); const l = await lease(o); await invoice(l, { status: "written_off", due: "2030-04-30" });
   const r = await bills(o.staff.admin);
-  assert.equal(r.rows[0].status, "overdue"); assert.equal(r.rows[0].confirmedMinor, "0"); assert.equal(r.counts.paid, 0);
+  assert.deepEqual(r.rows, []); assert.equal(r.counts.all, 0); assert.equal(r.counts.paid, 0); assert.deepEqual(r.totals, []);
   assert.equal(r.outstanding.leaseCount, 0, "dashboard excludes written_off");
 });
 

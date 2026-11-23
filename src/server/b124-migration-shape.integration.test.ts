@@ -1,0 +1,120 @@
+// B-124 S1: migration 20261121200000 rewrites three v2/LINE functions only from hash-pinned,
+// reviewed preimages (PR-057 (a); Codex r4/r5). M1: head is exactly preimage + predicate, with
+// the reviewed metadata. M2: drift in the body (alias renames), STRICT, PARALLEL, a new grant or a new owner makes the
+// patch abort and change nothing. M3: the patch never double-applies. One transaction, rolled back.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { Client } from "pg";
+import { disposableDbUrl } from "./test-disposable-db";
+
+const MIGRATION = readFileSync(new URL("../../supabase/migrations/20261121200000_b124_lease_end_dunning_stop.sql", import.meta.url), "utf8");
+const PATCH = MIGRATION.slice(MIGRATION.indexOf("-- B-124 patch begin"), MIGRATION.indexOf("-- B-124 patch end"));
+const T = [
+  { sig: "app.b010_schedule_rent(uuid,uuid,timestamp with time zone)",
+    pre: "646a70dafa00a728a3cfe4a76e6549b708a079c65a759afdc55cfcb7fd19fa3b", post: "f4eab09e5ed263105e5c3feb7c070bd258a857427010d11f364aa19962fe77f5",
+    cond: "(l.moved_out_on IS NULL OR l.moved_out_on >= greatest((p_instant AT TIME ZONE o.timezone)::date, (clock_timestamp() AT TIME ZONE o.timezone)::date))",
+    cfg: ["search_path=pg_catalog, public, app"], grants: ["service_role:EXECUTE"] },
+  { sig: "app.b028_claim_scheduled(uuid,uuid,uuid[],timestamp with time zone)",
+    pre: "2f298e0357fffb509e1462d13dfa507d57a341796ac4e239281c07235c9a61ee", post: "ee7d68bb495ddb4e246d9a1a6f54a15e2aede17bf22c9c9f18e39497d2630450",
+    cond: "(l.moved_out_on IS NULL OR l.moved_out_on >= greatest(e.local_date, (clock_timestamp() AT TIME ZONE organization.timezone)::date))",
+    cfg: ["search_path=pg_catalog, public, app"], grants: ["service_role:EXECUTE"] },
+  { sig: "app.b037_event_reason(uuid,uuid,timestamp with time zone)",
+    pre: "5d1b35c5fc8744b9df815359033541cd3268af47a9f383496265b1603af9f827", post: "60252fa36cb114d36a4782b8c5039a87b56d7eff4fdd6670fae44cf3d332ca69",
+    cond: "(l.moved_out_on IS NULL OR l.moved_out_on >= greatest(e.local_date, (SELECT (clock_timestamp() AT TIME ZONE z.name)::date FROM pg_catalog.pg_timezone_names z WHERE z.name=v_tz)))",
+    cfg: ["search_path=pg_catalog, public, app, pg_temp", "lock_timeout=2s"], grants: [] as string[] },
+];
+
+async function hash(c: Client, sig: string) {
+  return (await c.query<{ h: string }>(`SELECT encode(sha256(convert_to(prosrc,'UTF8')),'hex') h FROM pg_proc WHERE oid=$1::regprocedure`, [sig])).rows[0].h;
+}
+async function hashes(c: Client) { return Promise.all(T.map((t) => hash(c, t.sig))); }
+/** Put a target back to its reviewed preimage: the live definition minus the B-124 predicate. */
+async function restore(c: Client, t: (typeof T)[number]) {
+  const def = (await c.query<{ d: string }>(`SELECT pg_get_functiondef($1::regprocedure) d`, [t.sig])).rows[0].d;
+  await c.query(def.replace(` AND ${t.cond}`, ""));
+}
+async function redefine(c: Client, sig: string, edit: (def: string) => string) {
+  const def = (await c.query<{ d: string }>(`SELECT pg_get_functiondef($1::regprocedure) d`, [sig])).rows[0].d;
+  const next = edit(def);
+  assert.notEqual(next, def, "the drift edit changed the definition");
+  await c.query(next);
+}
+async function patchFails(c: Client, pattern: RegExp) {
+  await c.query("SAVEPOINT b124");
+  const before = await hashes(c);
+  const outcome = await c.query(PATCH).then(() => "applied", (e: Error) => e.message);
+  await c.query("ROLLBACK TO SAVEPOINT b124");
+  assert.match(outcome, pattern);
+  assert.deepEqual(await hashes(c), before, "an aborted patch changes nothing");
+}
+
+test("B-124 M1–M3: hash-pinned preimage rewrite, drift rejection and no double-apply", async () => {
+  const c = new Client({ connectionString: disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE).href });
+  await c.connect();
+  try {
+    await c.query("BEGIN");
+    assert.ok(PATCH.includes("DO $b124$") && PATCH.includes("$b124$;"), "the patch block is delimited in the migration");
+    // M1: head = reviewed preimage + predicate, reviewed metadata, no new lock statement.
+    for (const t of T) {
+      const p = (await c.query(`SELECT prosrc, prosecdef, proisstrict, proleakproof, proparallel, provolatile, proconfig,
+          (SELECT coalesce(array_agg(CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END||':'||a.privilege_type ORDER BY 1),'{}')
+             FROM aclexplode(coalesce(proacl, acldefault('f', proowner))) a WHERE a.grantee<>proowner) grants
+        FROM pg_proc WHERE oid=$1::regprocedure`, [t.sig])).rows[0];
+      assert.equal(await hash(c, t.sig), t.post, `${t.sig} post-image`);
+      const without = String(p.prosrc).replace(` AND ${t.cond}`, "");
+      assert.equal((await c.query<{ h: string }>(`SELECT encode(sha256(convert_to($1,'UTF8')),'hex') h`, [without])).rows[0].h, t.pre, `${t.sig} = preimage + predicate`);
+      assert.equal(String(p.prosrc).split(t.cond).length - 1, 1);
+      assert.doesNotMatch(without, /moved_out_on/);
+      assert.deepEqual([p.prosecdef, p.proisstrict, p.proleakproof, p.proparallel, p.provolatile, p.proconfig, p.grants],
+        [true, false, false, "u", "v", t.cfg, t.grants], `${t.sig} metadata`);
+      assert.doesNotMatch(t.cond, /\b(LOCK|FOR\s+(SHARE|UPDATE|KEY|NO\s+KEY)|NOWAIT|set_config|pg_advisory)/i);
+    }
+    // M3: on the patched head the patch refuses (the body no longer hashes to the preimage).
+    await patchFails(c, /B-124: reviewed preimage mismatch for app\.b010_schedule_rent/);
+    // M2: back to the reviewed preimages, the patch applies and yields the post-images.
+    for (const t of T) { await restore(c, t); assert.equal(await hash(c, t.sig), t.pre); }
+    await c.query("SAVEPOINT apply");
+    await c.query(PATCH);
+    assert.deepEqual(await hashes(c), T.map((t) => t.post));
+    await c.query("ROLLBACK TO SAVEPOINT apply");
+    assert.deepEqual(await hashes(c), T.map((t) => t.pre));
+    // M2 drift cases (each on the restored preimages; every attempt aborts and changes nothing).
+    const drifts: Array<[string, string, (d: string) => string, RegExp]> = [
+      ["schedule alias o -> org_row (Codex r4 repro)", T[0].sig,
+        (d) => d.replace(/\bo\./g, "org_row.").replace("organizations o ", "organizations org_row "), /mismatch for app\.b010_schedule_rent.*\(body\)/],
+      ["claim alias organization -> org", T[1].sig, (d) => d.replace(/\borganization\b/g, "org"), /mismatch for app\.b028_claim_scheduled.*\(body\)/],
+      ["event_reason variable v_tz -> v_zone", T[2].sig, (d) => d.replace(/\bv_tz\b/g, "v_zone"), /mismatch for app\.b037_event_reason.*\(body\)/],
+    ];
+    for (const [name, sig, edit, pattern] of drifts) {
+      await c.query("SAVEPOINT drift");
+      await redefine(c, sig, edit);
+      await patchFails(c, pattern);
+      await c.query("ROLLBACK TO SAVEPOINT drift");
+      assert.deepEqual(await hashes(c), T.map((t) => t.pre), `restored after ${name}`);
+    }
+    // Metadata drift (Codex r5 SHOULD): STRICT, and a new grant, keep the body hash but abort.
+    await c.query("SAVEPOINT sp_strict");
+    await c.query(`ALTER FUNCTION ${T[0].sig} STRICT`);
+    assert.equal(await hash(c, T[0].sig), T[0].pre, "STRICT leaves the body hash unchanged");
+    await patchFails(c, /mismatch for app\.b010_schedule_rent.*\(metadata/);
+    await c.query("ROLLBACK TO SAVEPOINT sp_strict");
+    await c.query("SAVEPOINT sp_grant");
+    await c.query(`GRANT EXECUTE ON FUNCTION ${T[2].sig} TO authenticated`);
+    await patchFails(c, /mismatch for app\.b037_event_reason.*\(metadata/);
+    await c.query("ROLLBACK TO SAVEPOINT sp_grant");
+    // Owner drift (Codex code r1 SHOULD): a different owner changes SECURITY DEFINER privileges.
+    await c.query("SAVEPOINT sp_owner");
+    await c.query(`ALTER FUNCTION ${T[1].sig} OWNER TO service_role`);
+    assert.equal(await hash(c, T[1].sig), T[1].pre, "an owner change leaves the body hash unchanged");
+    await patchFails(c, /mismatch for app\.b028_claim_scheduled.*\(owner service_role\)/);
+    await c.query("ROLLBACK TO SAVEPOINT sp_owner");
+    await c.query("SAVEPOINT sp_parallel");
+    await c.query(`ALTER FUNCTION ${T[1].sig} PARALLEL SAFE`);
+    await patchFails(c, /mismatch for app\.b028_claim_scheduled.*\(metadata/);
+    await c.query("ROLLBACK TO SAVEPOINT sp_parallel");
+  } finally {
+    await c.query("ROLLBACK").catch(() => undefined);
+    await c.end();
+  }
+});
