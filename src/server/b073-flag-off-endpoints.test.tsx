@@ -706,6 +706,8 @@ test("existing management pages and layout keep their flag-OFF regression tests"
     ["b057-s2.test.tsx", ["/m/tickets", "S2 actions"]],
     // B-057 S3: the 補這筆資料 server action (OFF → 404 before the input is read); /m/leases is covered by b057-s1.
     ["b057-s3.test.tsx", ["S3 action"]],
+    // B-057 S4: the brand_v3 money month page with daily_ops_pay_confirm OFF is exactly today's page.
+    ["b057-s4.test.tsx", ["money month page"]],
   ] as const) {
     const titles = read(`src/server/${file}`).split("\n").filter(line => line.startsWith('test("') && line.includes("flag OFF"));
     for (const label of labels) assert.ok(titles.some(title => title.includes(label)), `Missing flag OFF test for ${label} in ${file}`);

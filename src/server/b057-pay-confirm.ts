@@ -1,0 +1,67 @@
+import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
+import { tx } from "./db";
+import { FlowError, logServerError } from "./errors";
+import { requireOrgScope } from "./org-guard";
+import { assertPerm } from "./perms";
+import { isUuid } from "./repair-rules";
+import type { Session } from "./types";
+
+/**
+ * B-057 S4 (MGT-114-AC1/AC2/AC4/AC5; design note D2 = A, D3 = A): the read behind the in-page 確認已繳款 panel.
+ * Read only: the tenant report's 金額, 繳款日期, 帳號末五碼 and 備註 exactly as reported (no input, D2 = A). Opening and
+ * closing the panel write nothing; the only write stays the unchanged actionConfirmPayment → confirmPayment (B-010
+ * locking, collector decision, idempotency and result events untouched). It never sends the proxy-owner flag: an
+ * owner-collected report keeps today's refusal until the M-PROXY sheet is re-landed (B-085, D3 = A). 0 outbound.
+ */
+export type PayConfirmPanel = { state: "unavailable" | "not_found" | "forbidden" } | {
+  /** The payment's real status (Codex S4 r1; B-117 statuses): only submitted gets the button, only confirmed says
+   * 已確認繳款; rejected / reversed / withdrawn / replaced / other get a neutral panel (the reported rows, no claim and
+   * no button). The panel keys on the payment id, so it never confirms a replaced row: that row is neutral, and its
+   * live successor is its own submitted row with its own id (the one the report list links to). */
+  state: "ready"; id: string; status: PaymentStatus; amountMinor: string; currency: string; paidOn: string;
+  last5: string | null; note: string | null; place: string; tenant: string | null;
+};
+type Deps = { transaction?: typeof tx };
+/** submitted is the only confirmable state and confirmed the only one that says 已確認繳款. Every other state, including
+ * B-117's withdrawn (撤回) and replaced (an edited report; its successor is a new submitted row with
+ * replaces_payment_id = this id), and any value added later ("other"), gets the neutral panel: the reported rows and
+ * 取消, never a button and never the load-error state. */
+export type PaymentStatus = "submitted" | "confirmed" | "rejected" | "reversed" | "withdrawn" | "replaced" | "other";
+const STATUSES: readonly string[] = ["submitted", "confirmed", "rejected", "reversed", "withdrawn", "replaced"];
+
+/** $1 org, $2 payment. A tenant-portal report on a lease of this organisation, named by its payer: the same
+ * org-scoped payments.payer_contact_id join as the report list (b3-money-month.ts), so a co-tenant's report names the
+ * co-tenant, not the primary tenant (payment review 2). */
+export const PAY_CONFIRM_SQL = `SELECT p.id::text, p.status::text AS status, p.amount_minor::text AS "amountMinor", p.currency,
+ p.paid_on::text AS "paidOn", p.payer_account_last5 AS last5, nullif(btrim(coalesce(p.reference, '')), '') AS note,
+ pr.name || ' ' || u.label || coalesce(' ' || r.label, '') AS place, c.display_name AS tenant
+ FROM payments p
+ JOIN leases l ON l.id = p.lease_id AND l.org_id = p.org_id
+ JOIN properties pr ON pr.id = l.property_id AND pr.org_id = l.org_id
+ JOIN units u ON u.id = l.unit_id AND u.org_id = l.org_id
+ LEFT JOIN rooms r ON r.id = l.target_room_id AND r.org_id = l.org_id
+ LEFT JOIN contacts c ON c.id = p.payer_contact_id AND c.org_id = $1
+ WHERE p.org_id = $1 AND p.id = $2 AND p.source = 'tenant_portal'`;
+
+/** P-ADM, P-MGR, P-ACC (pay.record, the same key actionConfirmPayment guards). P-MNT throws errors.forbidden
+ * (MGT-114-AC6); the page renders that as the panel's no-permission state. */
+export async function brandPayConfirm(session: Session, paymentId: string, deps: Deps = {}): Promise<PayConfirmPanel> {
+  const admitted = await guardEffectiveSession(session, "pay.record");
+  assertPerm(admitted, "pay.record");
+  if (admitted.kind !== "staff" || admitted.needsSandbox) throw new FlowError("errors.forbidden");
+  if (!isUuid(paymentId)) return { state: "not_found" };
+  try {
+    return await (deps.transaction ?? tx)(admitted.userId, async client => {
+      await client.query("SET LOCAL statement_timeout = '2s'");
+      return withEffectiveReadAuthority(client, admitted, "pay.record", async () => {
+        const row = (await client.query<{ id: string; status: string; amountMinor: string; currency: string; paidOn: string; last5: string | null; note: string | null; place: string; tenant: string | null }>(
+          PAY_CONFIRM_SQL, [admitted.orgId, paymentId])).rows[0];
+        if (!row) return { state: "not_found" as const };
+        return { state: "ready" as const, ...row, status: (STATUSES.includes(row.status) ? row.status : "other") as PaymentStatus };
+      });
+    }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
+  } catch (error) {
+    logServerError("b057_pay_confirm", error);
+    return { state: "unavailable" };
+  }
+}
