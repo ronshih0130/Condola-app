@@ -15,7 +15,9 @@
 --      in the same transaction as the UPDATE. The claim only NARROWS here: it is one more
 --      conjunct on a write that already needs the service_role table grant (anon and
 --      authenticated hold no INSERT/UPDATE/DELETE on esign_versions and no function they can
---      execute writes it), so a caller-set claim can never enable a void (B-117 lesson).
+--      execute writes it), so a caller-set claim cannot confer void capability on an otherwise
+--      unauthorized database role (B-117 lesson). A caller that already holds service_role can
+--      still set a matching claim; see the design note section 4 (residual).
 --   2. voided_by has a live session: a public.auth_sessions row with revoked_at IS NULL and
 --      expires_at > clock_timestamp() (a database fact, not a setting).
 --   3. the domain state agrees: NEW.state->>'voided_by' = NEW.voided_by::text.

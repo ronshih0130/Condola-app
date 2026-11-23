@@ -563,10 +563,12 @@ test("the two actor checks surfaced in r3 refuse a paused admin and still accept
   const voidAs = async (version: string, userId: string) => {
     await db.query("BEGIN");
     try {
-      await db.query(`INSERT INTO auth_sessions (user_id, token_hash, expires_at) VALUES ($1, md5(random()::text), now() + interval '1 hour')`, [userId]);
+      const session = (await db.query<{ id: string }>(
+        `INSERT INTO auth_sessions (user_id, token_hash, expires_at) VALUES ($1, md5(random()::text), now() + interval '1 hour') RETURNING id`, [userId])).rows[0].id;
       await db.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [userId]);
       const result = await db.query(
         `UPDATE esign_versions SET status = 'voided', state = jsonb_set(jsonb_set(state, '{status}', '"voided"'), '{voided_by}', to_jsonb($2::text)), void_reason = 'synthetic', voided_by = $2::uuid, voided_at = clock_timestamp() WHERE id = $1`, [version, userId]);
+      await db.query(`DELETE FROM auth_sessions WHERE id = $1`, [session]); // the synthetic session does not outlive the void
       await db.query("COMMIT");
       return result;
     } catch (error) {
