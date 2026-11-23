@@ -3,6 +3,7 @@ import { createHash, createHmac } from "node:crypto";
 import { after, before, test } from "node:test";
 import { dailyCap, normalizeE164, numberKey } from "./guards";
 import {
+  auditParams,
   requestSmsOtp,
   type SmsAuditRow,
   type SmsLedger,
@@ -568,4 +569,44 @@ test("B044-US-IP3 (P84) x-forwarded-for references are limited to known debt", a
     "src/server/partner-consent.ts",
     "src/server/signup-actions.ts",
   ], message);
+});
+
+test("B044-US-PROVERR (B-044 r8 provider_error) the provider_error audit row records Twilio's HTTP status and error code, never its message, the number or credentials", async () => {
+  const authToken = "fixture-secret-token";
+  const cases: { fetchImpl: typeof fetch; expected: Record<string, unknown> }[] = [
+    {
+      fetchImpl: async () => Response.json({ code: 60200, message: `Invalid parameter To: ${TO}`, status: 400 }, { status: 400 }),
+      expected: { provider_error_kind: "http", provider_http_status: 400, provider_error_code: 60200 },
+    },
+    {
+      fetchImpl: async () => new Response("<html>gateway</html>", { status: 401 }),
+      expected: { provider_error_kind: "http", provider_http_status: 401, provider_error_code: null },
+    },
+    {
+      fetchImpl: async () => { throw new TypeError(`connect failed ${TO}`); },
+      expected: { provider_error_kind: "request_failed", provider_http_status: null, provider_error_code: null },
+    },
+  ];
+  for (const { fetchImpl, expected } of cases) {
+    const twilio = createTwilioVerifyTransport({ accountSid: "AC_fake", authToken, serviceSid: "VA_fake", fetchImpl });
+    const f = fixture({ mode: "live", start: (input) => twilio.startVerification(input) });
+    assert.deepEqual(await f.run(), { ok: false, reason: "provider_error" });
+    const row = f.rows.find((r) => r.event === "sms_otp_provider_error");
+    assert.ok(row);
+    assert.deepEqual(row.providerError, {
+      kind: expected.provider_error_kind, httpStatus: expected.provider_http_status, code: expected.provider_error_code,
+    }, "provider_error row must carry the sanitized provider status");
+    const params = auditParams(row);
+    const payload = JSON.parse(params[4] ?? "{}") as Record<string, unknown>;
+    for (const [key, value] of Object.entries(expected)) assert.equal(payload[key], value, key);
+    const serialized = JSON.stringify(params);
+    for (const leak of [TO, TO.slice(2), authToken, "Invalid parameter", "gateway", "connect failed"]) {
+      assert.ok(!serialized.includes(leak), `audit must not contain ${leak}`);
+    }
+  }
+  const attemptRow = auditParams({
+    event: "sms_otp_attempt", purpose: "signup_verification", reason: null, toMasked: null, numberKey: null,
+    orgId: null, ip: null, deviceKey: null, mode: "live", requestId: null, actorUserId: null,
+  });
+  assert.ok(!("provider_http_status" in JSON.parse(attemptRow[4] ?? "{}")), "non-error rows keep their existing shape");
 });

@@ -40,6 +40,33 @@ export function createCaptureTransport(sink?: CaptureSink): SmsTransport {
   };
 }
 
+/**
+ * B-044 (B044-US-PROVERR): a sanitized provider failure. Carries only the HTTP status,
+ * Twilio's numeric error code and a fixed kind; never the response message, the To number or credentials.
+ */
+export class TwilioVerifyError extends Error {
+  constructor(
+    readonly kind: "request_failed" | "redirect" | "http" | "invalid_response",
+    readonly httpStatus: number | null,
+    readonly twilioCode: number | null,
+  ) {
+    super(kind === "request_failed" ? "twilio_verify_request_failed"
+      : kind === "invalid_response" ? "twilio_verify_invalid_response"
+      : `twilio_verify_http_${httpStatus ?? 0}`);
+    this.name = "TwilioVerifyError";
+  }
+}
+
+async function twilioErrorCode(response: Response): Promise<number | null> {
+  try {
+    const body: unknown = await response.json();
+    const code = body !== null && typeof body === "object" && "code" in body ? body.code : null;
+    return typeof code === "number" && Number.isSafeInteger(code) ? code : null;
+  } catch {
+    return null;
+  }
+}
+
 export function createTwilioVerifyTransport(cfg: {
   accountSid: string;
   authToken: string;
@@ -63,21 +90,21 @@ export function createTwilioVerifyTransport(cfg: {
         signal: AbortSignal.timeout(10_000),
       });
     } catch {
-      throw new Error("twilio_verify_request_failed");
+      throw new TwilioVerifyError("request_failed", null, null);
     }
 
     const { status, type } = response;
     if (type === "opaqueredirect" || status === 0 || (status >= 300 && status < 400)) {
-      throw new Error(`twilio_verify_http_${status}`);
+      throw new TwilioVerifyError("redirect", status || null, null);
     }
     // Verify may return 404 for an expired or already-used verification.
     if (endpoint === "VerificationCheck" && status === 404) return null;
-    if (!response.ok) throw new Error(`twilio_verify_http_${status}`);
+    if (!response.ok) throw new TwilioVerifyError("http", status, await twilioErrorCode(response));
 
     try {
       return await response.json();
     } catch {
-      throw new Error("twilio_verify_invalid_response");
+      throw new TwilioVerifyError("invalid_response", status, null);
     }
   }
 
