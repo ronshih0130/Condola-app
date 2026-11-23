@@ -467,6 +467,8 @@
   "src/server/b109-shared-meter.ts#saveSharedMeter": "props.edit",
   "src/server/b109-shared-meter.ts#sharedMeterSplit": "props.edit",
   "src/server/b076a-phone-history.ts#phoneHistory": "props.view",
+  "src/server/b076-record-history.ts#paymentRecordHistory": "stmt.view",
+  "src/server/b076-record-history.ts#leaseRecordHistory": "props.view",
   "src/server/b3-property.ts#brandProperty": "props.view",
   "src/server/b3-leases.ts#brandLeases": "leases.edit",
   "src/server/b3-leases.ts#brandLeasesReadOnly": "props.view",
