@@ -624,6 +624,61 @@ BEGIN
   END LOOP;
  END LOOP;
 END $b088_visit$;
+-- B-095 VEN-VISIT S1: five service-only gateways (writers pin lock_timeout=3s) and five internal helpers with no role
+-- EXECUTE; both private tables revoked with RLS on. The replaced legacy writers keep lock_timeout=3s (CREATE OR REPLACE
+-- resets settings; the migration restates the 20261107151000 ALTERs) and stay service-only.
+DO $b095_visit$
+DECLARE signature text; fn record; role_name text; table_name text; writer boolean; gateway boolean;
+BEGIN
+ FOREACH signature IN ARRAY ARRAY[
+  'app.b095_vendor_propose(text,boolean,uuid,timestamp with time zone,text)',
+  'app.b095_vendor_record_phone(text,boolean,uuid,timestamp with time zone)',
+  'app.b095_staff_record_phone(uuid,uuid,text,uuid,boolean,uuid,uuid,timestamp with time zone)',
+  'app.b095_vendor_visit(text,boolean)',
+  'app.b095_staff_visit(uuid,uuid,text,uuid,boolean,uuid)',
+  'app.b095_vendor_write(text,boolean,uuid,text,timestamp with time zone,text)',
+  'app.b095_enabled(uuid,boolean)',
+  'app.b095_blocker(uuid,uuid,text,uuid)',
+  'app.b095_legacy_proposal_closed(uuid)',
+  'app.b095_record(uuid,uuid,uuid,uuid,uuid,text,timestamp with time zone,text,text,uuid,uuid,uuid,uuid,jsonb)'
+ ] LOOP
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
+  writer:=signature LIKE 'app.b095_vendor_propose%' OR signature LIKE 'app.b095_vendor_record_phone%'
+   OR signature LIKE 'app.b095_staff_record_phone%' OR signature LIKE 'app.b095_vendor_write%';
+  gateway:=(writer AND signature NOT LIKE 'app.b095_vendor_write%') OR signature LIKE 'app.b095_vendor_visit%' OR signature LIKE 'app.b095_staff_visit%';
+  IF NOT fn.prosecdef OR fn.proowner<>'postgres'::regrole
+   OR fn.proconfig IS DISTINCT FROM (CASE WHEN writer THEN ARRAY['search_path=pg_catalog, pg_temp','lock_timeout=3s'] ELSE ARRAY['search_path=pg_catalog, pg_temp'] END)
+   OR has_function_privilege('service_role',fn.oid,'EXECUTE') <> gateway
+   OR has_function_privilege('anon',fn.oid,'EXECUTE')
+   OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a
+     WHERE a.grantee=0 AND a.privilege_type='EXECUTE') THEN
+   RAISE EXCEPTION 'B-095 gateway ACL/config mismatch: %',signature;
+  END IF;
+ END LOOP;
+ FOREACH signature IN ARRAY ARRAY[
+  'app.b013_record_vendor_appointment(uuid,uuid,text,uuid,uuid,text,timestamp with time zone,timestamp with time zone,timestamp with time zone,timestamp with time zone,text,bytea)',
+  'app.b013_record_appointment(uuid,uuid,text,uuid,uuid,uuid,uuid,text,timestamp with time zone,timestamp with time zone,timestamp with time zone,timestamp with time zone,bytea,text)'
+ ] LOOP
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
+  IF NOT fn.prosecdef OR fn.proowner<>'postgres'::regrole OR NOT ('lock_timeout=3s'=ANY(coalesce(fn.proconfig,'{}')))
+   OR NOT has_function_privilege('service_role',fn.oid,'EXECUTE')
+   OR has_function_privilege('anon',fn.oid,'EXECUTE') OR has_function_privilege('authenticated',fn.oid,'EXECUTE') THEN
+   RAISE EXCEPTION 'B-095 replaced legacy writer ACL/config mismatch: %',signature;
+  END IF;
+ END LOOP;
+ FOREACH table_name IN ARRAY ARRAY['app.b095_requests','app.b095_time_agreements'] LOOP
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=table_name::regclass) THEN
+   RAISE EXCEPTION 'B-095 table RLS is off: %',table_name;
+  END IF;
+  FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+   IF has_table_privilege(role_name,table_name,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+    OR has_any_column_privilege(role_name,table_name,'SELECT,INSERT,UPDATE,REFERENCES') THEN
+    RAISE EXCEPTION 'B-095 table privilege leaked to % on %',role_name,table_name;
+   END IF;
+  END LOOP;
+ END LOOP;
+END $b095_visit$;
 -- B-102 INV-ROOM: the new room-issue gateway and the replaced B2 invite functions stay service-only definers.
 DO $b102_invites$
 DECLARE signature text; fn record;

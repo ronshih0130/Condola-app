@@ -8,7 +8,7 @@
 export const SLOT_KINDS = ["weekday_day", "weekday_evening", "weekend"] as const;
 export type SlotKind = (typeof SLOT_KINDS)[number];
 export type VisitChoice = "home" | "authorised_entry";
-/** Tenant-side time state (app.b088_time_state). Agreement exists only through the tenant's own 「可以」. */
+/** Tenant-side time state (app.b088_time_state). Agreement is the tenant's own 「可以」, or (B-095) a time recorded as agreed by phone. */
 export type TimeState = "none" | "question" | "agreed" | "informed" | "waiting";
 const STATES: readonly TimeState[] = ["none", "question", "agreed", "informed", "waiting"];
 

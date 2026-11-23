@@ -781,6 +781,26 @@ test("B-088 adds two revoked append-only tables, three service-only gateways and
   assert.match(read("scripts/check-function-privileges.sh"), /B-088 gateway ACL\/config mismatch/);
 });
 
+test("B-095 S1 adds two revoked append-only tables, five service-only gateways and five no-EXECUTE helpers; replaces three functions in place", () => {
+  const sql = read("supabase/migrations/20261123120000_b095_ven_visit.sql");
+  const code = sql.replace(/--[^\n]*/g, "");
+  assert.deepEqual([...code.matchAll(/CREATE (OR REPLACE )?FUNCTION app\.(\w+)/g)].map(m => `${m[1] ? "replace " : "create "}${m[2]}`), [
+    "create b095_enabled", "create b095_blocker", "create b095_legacy_proposal_closed", "create b095_record", "create b095_vendor_write",
+    "create b095_vendor_propose", "create b095_vendor_record_phone", "create b095_staff_record_phone", "create b095_vendor_visit",
+    "create b095_staff_visit", "replace b088_time_state", "replace b013_record_vendor_appointment", "replace b013_record_appointment"]);
+  assert.equal((code.match(/CREATE TABLE app\./g) ?? []).length, 2);
+  const compact = sql.replace(/\s+/g, "");
+  for (const signature of ["b095_vendor_propose(text,boolean,uuid,timestamptz,text)", "b095_vendor_record_phone(text,boolean,uuid,timestamptz)",
+    "b095_staff_record_phone(uuid,uuid,text,uuid,boolean,uuid,uuid,timestamptz)", "b095_vendor_visit(text,boolean)",
+    "b095_staff_visit(uuid,uuid,text,uuid,boolean,uuid)"]) {
+    assert.ok(compact.includes(`GRANTEXECUTEONFUNCTIONapp.${signature}TOservice_role;`), signature);
+    assert.ok(read("supabase/rpc-allowlist.txt").includes(`# service-only: app.${signature}`), signature);
+  }
+  assert.equal((compact.match(/GRANTEXECUTE/g) ?? []).length, 7, "five gateways plus the two restated legacy grants");
+  assert.equal((compact.match(/ALTERFUNCTIONapp\.b013_record_(vendor_)?appointment\([^)]*\)SETlock_timeout='3s';/g) ?? []).length, 2);
+  assert.match(read("scripts/check-function-privileges.sh"), /'app\.b095_requests','app\.b095_time_agreements'/);
+});
+
 test("B-102 adds one service-only room-issue gateway; replaces the B2 invite functions in place (ACLs kept); room-scoped seat cap and secrets", () => {
   const sql = read("supabase/migrations/20261117100000_b102_room_invites.sql");
   const compact = sql.replace(/\s+/g, "");
