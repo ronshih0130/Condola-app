@@ -1,0 +1,21 @@
+/* B-124 S2a lease-end rows and the 不再收這筆 dialog (R11-PAY-LEASEEND, R11-STOP-COLLECT, R11-STOPPED-ROW). Gated by the effective v3 root. */
+html[data-brand="v2"][data-brand-v3] .v3-money-lease-end { color: var(--c-warning); background: var(--c-warning-soft); }
+html[data-brand="v2"][data-brand-v3] .v3-money-stopped { color: var(--c-text-2); background: var(--c-surface-2); }
+html[data-brand="v2"][data-brand-v3] .v3-money-chip { margin-inline-start: 8px; }
+html[data-brand="v2"][data-brand-v3] .v3-money-lease-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block-start: 8px; }
+html[data-brand="v2"][data-brand-v3] .v3-money-lease-actions .btn.txt { min-height: 44px; padding-inline: 4px; color: var(--c-primary); background: none; border: 0; text-decoration: underline; cursor: pointer; }
+html[data-brand="v2"][data-brand-v3] .v3-money-history { flex-basis: 100%; margin: 0; padding: 12px 16px; list-style: none; border-radius: var(--r-sm); background: var(--c-surface-2); color: var(--c-text-2); }
+html[data-brand="v2"][data-brand-v3] .v3-money-stop-layer { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 16px; }
+html[data-brand="v2"][data-brand-v3] .v3-money-stop-dim { position: absolute; inset: 0; background: rgb(0 0 0 / .32); }
+html[data-brand="v2"][data-brand-v3] .v3-money-stop { position: relative; width: min(480px, 100%); max-height: calc(100vh - 32px); overflow: auto; padding: 24px; border-radius: var(--r-lg); background: var(--c-surface); color: var(--c-text); }
+html[data-brand="v2"][data-brand-v3] .v3-money-stop h2 { margin: 0 0 8px; font-size: 1.25rem; }
+html[data-brand="v2"][data-brand-v3] .v3-money-stop form { display: grid; gap: 12px; }
+html[data-brand="v2"][data-brand-v3] :is(.v3-money-stop-kinds, .v3-money-stop-bills) { display: grid; gap: 8px; margin: 0; padding: 0; border: 0; }
+html[data-brand="v2"][data-brand-v3] .v3-money-stop-bills label { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+html[data-brand="v2"][data-brand-v3] .v3-money-stop-kinds label { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+html[data-brand="v2"][data-brand-v3] .v3-money-stop-reason { display: grid; gap: 4px; }
+html[data-brand="v2"][data-brand-v3] .v3-money-stop-reason small { margin-inline-start: 8px; color: var(--c-text-3); }
+html[data-brand="v2"][data-brand-v3] .v3-money-stop-reason textarea { min-height: 88px; padding: 8px; border: 1px solid var(--c-border-strong); border-radius: var(--r-sm); font: inherit; }
+html[data-brand="v2"][data-brand-v3] .v3-money-stop-note, html[data-brand="v2"][data-brand-v3] .v3-money-stop-line { margin: 0; color: var(--c-text-2); }
+html[data-brand="v2"][data-brand-v3] .v3-money-stop-fail { margin: 0; color: var(--c-danger); min-height: 1.5em; }
+html[data-brand="v2"][data-brand-v3] .v3-money-stop :is(a, button, input, textarea):focus-visible { outline: 2px solid var(--c-focus); outline-offset: 3px; }

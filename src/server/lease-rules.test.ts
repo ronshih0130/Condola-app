@@ -313,6 +313,8 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261121150000_b088_ten_visit.sql",
     "20261121180000_b066_estimate_versions.sql",
     "20261121190000_b077_today_snooze.sql",
+    "20261121200000_b124_lease_end_dunning_stop.sql",
+    "20261121210000_b124_s2_bill_stop.sql",
     "20261121230000_b117_payment_status_values.sql",
     "20261121230001_b117_report_edit.sql",
   ]);

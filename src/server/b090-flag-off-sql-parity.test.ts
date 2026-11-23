@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-// B-117 (TEN-53-AC8; Codex code r1 SHOULD): queries.ts = baseline + the B-078 cash edits + the B-117 withdrawn/replaced edit.
+// B-117 (TEN-53-AC8; Codex code r1 SHOULD): queries.ts = baseline + the B-078 cash edits + the B-124 S2a written_off edits
+// + the B-117 withdrawn/replaced edit (withQueriesEdits).
 import { withB117TenantHistoryEdits, withB117UiEdits, withQueriesEdits } from "./b117-match-candidates";
 import test from "node:test";
 import { execFileSync } from "node:child_process";

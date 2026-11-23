@@ -1,4 +1,5 @@
 import { withB078QueriesEdits } from "./b078-cash-candidates";
+import { withB124QueriesEdits } from "./b124-reviewed-edits";
 
 /**
  * B-117 (TEN-53-AC8; Codex code r1 SHOULD): a tenant-withdrawn or tenant-replaced report is never offered as a bank match.
@@ -21,8 +22,9 @@ export function withB117QueriesEdits(text: string): string {
   }, text);
 }
 
-/** The queries.ts pins' expected text: a baseline plus the B-078 edits, then the B-117 edit. */
-export const withQueriesEdits = (baseline: string) => withB117QueriesEdits(withB078QueriesEdits(baseline));
+/** The queries.ts pins' expected text: a baseline plus the B-078 edits, the B-124 S2a edits, then the B-117 edit
+ * (three disjoint sets: listMatches cash, leaseDetail/rentRoll written_off, listMatches withdrawn/replaced). */
+export const withQueriesEdits = (baseline: string) => withB117QueriesEdits(withB124QueriesEdits(withB078QueriesEdits(baseline)));
 
 /**
  * B-117 (PR-061 a): the legacy readers show a tenant-withdrawn / tenant-replaced report truthfully, with the approved
