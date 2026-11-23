@@ -454,6 +454,8 @@
   "src/server/b3-bank-month.ts#bankMonth": "bank.reconcile",
   "src/server/b3-tenants.ts#brandTenants": "props.view",
   "src/server/b3-tenant-one.ts#brandTenantOne": "props.view",
+  "src/server/b3-tenant-one.ts#tenantOverview": "props.view",
+  "src/server/b3-tenant-one.ts#tenantContext": "messages.send",
   "src/server/b124-actions.ts#stopLeaseEndBillAction": "leases.edit",
   "src/server/b124-actions.ts#stopReceiptAction": "leases.edit",
   "src/server/b059-maint-unit-assign.ts#assignList": "props.edit",

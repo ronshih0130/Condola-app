@@ -178,6 +178,24 @@ WITH calendar AS (
       OR NOT EXISTS (SELECT 1 FROM attachments a WHERE a.report_id = p.id)
 )`;
 
+/**
+ * B-079 S1 (MGT-140-AC1 繳款, MGT-140-AC6, MGT-145-AC1 rent chip): one tenant's bill rows for the six organization
+ * months up to this one, from the SAME population as the money month page (rent roll, confirmed allocations, pending
+ * reports and the property-local due date), so the overview line, the 訊息 chip and the money month row agree; the caller
+ * applies moneyMonthStatus to each row. $1 org, $2 any first-of-month (selected_* parts are unused), $3 one captured
+ * instant, $4 the tenant's lease ids. Base population only: B-124 ended-lease months are not listed here.
+ */
+export const TENANT_MONTHS_SQL_FOR_TEST = `${POPULATION_SQL}
+SELECT b.lease_id::text AS "leaseId", to_char(b.month, 'YYYY-MM') AS month, b.currency, b.currency_count,
+       b.due_date::text AS "dueDate", b.total::text AS "totalMinor", b.confirmed::text AS "confirmedMinor",
+       b.remaining::text AS "remainingMinor", b.property_today::text AS "propertyToday",
+       EXISTS (SELECT 1 FROM attachments a WHERE a.lease_id = b.lease_id AND a.month = b.month) AS has_pending_report,
+       to_char(date_trunc('month', c.today), 'YYYY-MM') AS "currentMonth"
+  FROM bill_rows b CROSS JOIN calendar c
+ WHERE b.lease_id = ANY($4::uuid[])
+   AND b.month BETWEEN (date_trunc('month', c.today) - interval '5 months')::date AND date_trunc('month', c.today)::date
+ ORDER BY b.month DESC, b.lease_id`;
+
 export const BILLS_SUMMARY_SQL_FOR_TEST = `${POPULATION_SQL}
 SELECT c.today::text, c.timezone,
        (SELECT count(*)::int FROM selected_bills WHERE currency_count <> 1) AS invalid_currencies,
