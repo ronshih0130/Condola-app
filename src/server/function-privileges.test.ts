@@ -557,6 +557,41 @@ test("B-076a adds one service-only, migration-owned phone-history reader and no 
   assert.match(sql, /SET LOCAL statement_timeout='60s'/);
 });
 
+test("B-076 S3 adds one service-only record-history reader and replaces B-076a in place; no table, grant or policy", () => {
+  const sql = read("supabase/migrations/20261122100000_b076_record_history.sql");
+  const b076a = read("supabase/migrations/20261116170000_b076a_phone_history.sql");
+  const tuple = b076a.slice(b076a.indexOf("  SELECT 1 FROM public.organizations o\n"), b076a.indexOf(" ) THEN RAISE EXCEPTION 'errors.forbidden'"));
+  assert.ok(tuple.length > 200);
+  assert.deepEqual([...sql.matchAll(/CREATE FUNCTION app\.(\w+)/g)].map(match => match[1]), ["b076_record_history"]);
+  assert.deepEqual([...sql.matchAll(/CREATE OR REPLACE FUNCTION app\.(\w+)/g)].map(match => match[1]), ["b076a_phone_history"]);
+  assert.equal(sql.split(tuple).length - 1, 2, "env/live tuple, verbatim, in both functions");
+  assert.equal((sql.match(/VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS/g) ?? []).length, 2);
+  // Design note r2 §2: explicit session-user binding and the B-056 pause predicate, in both functions.
+  assert.equal((sql.match(/IF NOT FOUND OR actor IS DISTINCT FROM auth\.uid\(\) THEN RAISE EXCEPTION 'errors\.forbidden'/g) ?? []).length, 2);
+  assert.equal((sql.match(/app\.b056_member_paused\(p_live,actor\) OR app\.b056_member_paused\(p_org,actor\)/g) ?? []).length, 2);
+  assert.match(sql, /authority:=public\.b017_resolve\(p_live,actor,p_session\);/);
+  assert.match(sql, /native NOT IN \('admin','manager','accountant'\) OR NOT coalesce\(authority->'keys' \? 'stmt\.view',false\)/);
+  assert.match(sql, /native NOT IN \('admin','manager'\) OR NOT coalesce\(authority->'keys' \? 'props\.view',false\)/);
+  assert.match(sql, /o\.feature_flags->'record_history'='true'::jsonb/);
+  assert.match(sql, /CASE WHEN staff THEN a\.reason END AS reason/);
+  // The replaced B-076a body is the original plus exactly those two changes.
+  const body = (text: string) => text.slice(text.indexOf("FUNCTION app.b076a_phone_history"), text.indexOf("END $$;", text.indexOf("FUNCTION app.b076a_phone_history")));
+  assert.equal(body(sql)
+    .replace("IF NOT FOUND OR actor IS DISTINCT FROM auth.uid() THEN", "IF NOT FOUND THEN")
+    .replace("member_role NOT IN ('admin','manager')\n   OR app.b056_member_paused(p_live,actor) OR app.b056_member_paused(p_org,actor) THEN", "member_role NOT IN ('admin','manager') THEN"), body(b076a));
+  const code = sql.replace(/--[^\n]*/g, "");
+  assert.doesNotMatch(code, /CREATE TABLE|ALTER |DROP |INSERT |UPDATE |DELETE |GRANT[^;]*TABLE|CREATE POLICY|platform_settings \(/i);
+  const compact = sql.replace(/\s+/g, ""), signature = "b076_record_history(uuid,uuid,text,uuid,text,uuid,bigint,integer)";
+  assert.ok(compact.includes(`REVOKEALLONFUNCTIONapp.${signature}FROMPUBLIC,anon,authenticated;`));
+  assert.ok(compact.includes(`GRANTEXECUTEONFUNCTIONapp.${signature}TOservice_role;`));
+  assert.equal((compact.match(/GRANT[A-Z]*ONFUNCTION/g) ?? []).length, 1, "the B-076a replacement keeps its ACL: no new grant");
+  assert.ok(read("scripts/check-function-privileges.sh").includes(`app.${signature}`));
+  assert.match(read("scripts/check-function-privileges.sh"), /B-076 gateway ACL\/config mismatch/);
+  assert.match(sql, /SET LOCAL lock_timeout='5s'/);
+  assert.match(sql, /SET LOCAL statement_timeout='60s'/);
+  assert.match(read("ops/flags.yaml"), /\n  record_history:\n    owner: Ron\n[\s\S]*?default: false/);
+});
+
 test("B-110 adds a revoked private table, five service-only gateways and four internal helpers, migration-owned", () => {
   const sql = read("supabase/migrations/20261116210000_b110_case_share.sql");
   assert.deepEqual([...sql.matchAll(/CREATE FUNCTION app\.(\w+)/g)].map(match => match[1]),

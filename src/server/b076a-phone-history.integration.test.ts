@@ -28,9 +28,12 @@ async function flag(on: boolean, orgOn = on) {
   await db.query(`UPDATE public.platform_settings SET value=jsonb_build_object('enabled',$1::boolean,'allowed_org_ids',jsonb_build_array($2::text,$3::text)) WHERE key='tenant_directory_edit'`, [on, ORG_ID, ORG2_ID]);
   await db.query(`UPDATE public.organizations SET feature_flags=feature_flags||jsonb_build_object('tenant_directory_edit',$2::boolean) WHERE id = ANY($1::uuid[])`, [[ORG_ID, ORG2_ID], orgOn]);
 }
-async function read(who: string, contact = tenant, opts: { org?: string; live?: string; env?: string; pinEnv?: string; pin?: string | null; after?: string | null; limit?: number } = {}): Promise<Page> {
+// B-076 S3 fix-forward (20261122100000): the gateway binds the session's user to auth.uid(), so a read runs as the
+// session's own user (the revoked session belongs to the manager) unless a test passes another uid on purpose.
+const uidOf = (who: string) => (who === "revoked" ? USERS.manager : USERS[who as keyof typeof USERS] ?? null);
+async function read(who: string, contact = tenant, opts: { org?: string; live?: string; env?: string; pinEnv?: string; pin?: string | null; after?: string | null; limit?: number; uid?: string | null } = {}): Promise<Page> {
   const org = opts.org ?? ORG_ID, env = opts.env ?? "live";
-  return svc(null, async client => {
+  return svc(opts.uid === undefined ? uidOf(who) : opts.uid, async client => {
     if (opts.pin !== null) await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [opts.pin ?? org, opts.pinEnv ?? env]);
     return (await client.query(`SELECT ${FN.split("(")[0]}($1,$2,$3,$4,$5,$6::bigint,$7) r`,
       [org, opts.live ?? org, env, sid[who], contact, opts.after ?? null, opts.limit ?? 20])).rows[0].r;
@@ -316,4 +319,37 @@ test("MGT-76-AC13: 61 edits page forward and back by 25, newest first, no overla
   while (current.pager.prev) { current = await read(current.pager.prev); back.unshift(current.ids); }
   assert.deepEqual(back, pages);
   assert.deepEqual(new Set(pages.flat()).size, 61);
+});
+
+// B-076 S3 fix-forward (design note r2 §2/§5a, R3): the session-user binding and the B-056 pause predicate.
+const sqlstate = async (p: Promise<unknown>) => p.then(() => null, (e: { code?: string; cause?: { code?: string } }) => e.code ?? e.cause?.code ?? "error");
+test("session-user binding: a session presented under another user, or with no user, is refused", async () => {
+  await flag(true);
+  assert.ok(await read("manager"), "the manager's own session still reads");
+  assert.equal(await sqlstate(read("manager", tenant, { uid: USERS.admin })), "42501", "B076A-RED-UID manager session under the admin's uid");
+  assert.equal(await sqlstate(read("admin", tenant, { uid: USERS.manager })), "42501", "B076A-RED-UID admin session under the manager's uid");
+  assert.equal(await sqlstate(read("manager", tenant, { uid: null })), "42501", "B076A-RED-UID manager session with no uid");
+});
+
+test("trial pause (B-056), custom roles OFF: a paused manager with a live session is refused; the kept admin still reads", async () => {
+  await flag(true);
+  const kept = (await db.query("SELECT id FROM public.org_members WHERE org_id=$1 AND user_id=$2", [ORG_ID, USERS.admin])).rows[0].id;
+  await db.query("UPDATE public.organizations SET feature_flags=feature_flags-'custom_roles' WHERE id=$1", [ORG_ID]);
+  await db.query(`UPDATE public.platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key='pricing_trial'`, [ORG_ID]);
+  await db.query(`UPDATE public.organizations SET feature_flags=feature_flags||'{"pricing_trial":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+  await db.query(`INSERT INTO app.b056_org_trials(org_id,trial_plan,trial_source,trial_started_at,trial_ends_at,kept_member_id)
+    VALUES($1,'standard','settings',now()-interval '20 days',clock_timestamp()-interval '1 hour',$2)
+    ON CONFLICT(org_id) DO UPDATE SET trial_plan=excluded.trial_plan,trial_source=excluded.trial_source,trial_started_at=excluded.trial_started_at,
+      trial_ends_at=excluded.trial_ends_at,kept_member_id=excluded.kept_member_id,paid_plan=NULL,paid_activated_at=NULL,paid_apply_request_id=NULL`, [ORG_ID, kept]);
+  try {
+    assert.equal((await db.query("SELECT app.b056_member_paused($1,$2) p", [ORG_ID, USERS.manager])).rows[0].p, true, "fixture pauses the manager");
+    assert.equal(await sqlstate(read("manager")), "42501", "B076A-RED-PAUSE paused manager");
+    assert.deepEqual(await phoneHistory(session("manager", "manager"), tenant, {}, { v3 }), { state: "forbidden" }, "B076A-RED-PAUSE paused manager (TS)");
+    assert.ok(await read("admin"), "the kept admin still reads");
+  } finally {
+    await db.query(`UPDATE public.platform_settings SET value=jsonb_build_object('enabled',false,'allowed_org_ids','[]'::jsonb) WHERE key='pricing_trial'`);
+    await db.query("UPDATE public.organizations SET feature_flags=feature_flags-'pricing_trial' WHERE id=$1", [ORG_ID]);
+    await db.query("DELETE FROM app.b056_org_trials WHERE org_id=$1", [ORG_ID]);
+  }
+  assert.ok(await read("manager"), "unpaused again");
 });

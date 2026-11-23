@@ -301,6 +301,21 @@ BEGIN
   RAISE EXCEPTION 'B-076a gateway ACL/config mismatch';
  END IF;
 END $b076a_gateway$;
+-- B-076 S3 service-only record-history reader ACL/config probe (migration-owned, VOLATILE, no table).
+DO $b076_gateway$
+DECLARE fn record;
+BEGIN
+ SELECT * INTO STRICT fn FROM pg_proc WHERE oid='app.b076_record_history(uuid,uuid,text,uuid,text,uuid,bigint,integer)'::regprocedure;
+ IF NOT fn.prosecdef OR fn.provolatile<>'v' OR fn.proowner<>'postgres'::regrole
+  OR fn.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
+  OR NOT has_function_privilege('service_role',fn.oid,'EXECUTE')
+  OR has_function_privilege('anon',fn.oid,'EXECUTE')
+  OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
+  OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a
+    WHERE a.grantee=0 AND a.privilege_type='EXECUTE') THEN
+  RAISE EXCEPTION 'B-076 gateway ACL/config mismatch';
+ END IF;
+END $b076_gateway$;
 -- B-077 今天「稍後再說」: three service-only gateways; helpers and the owner-link trigger function granted to no one;
 -- both tables RLS on with no application grants.
 DO $b077_snooze$

@@ -21,6 +21,15 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      # Default true keeps the old dispatch behaviour (Playwright runs, as on a
+      # hosted ci.yml dispatch). `-f e2e=false` gives the same step set as a
+      # hosted pull_request / push run, for parity runs and red demos.
+      e2e:
+        description: "Run the Playwright end-to-end lane"
+        type: boolean
+        required: false
+        default: true
 
 # Read-only. No write scopes (cache write would need a broader actions scope).
 permissions:
@@ -43,7 +52,13 @@ jobs:
       github.repository == 'ronshih0130/Condola-app' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: [self-hosted, condola-macmini]
-    timeout-minutes: 90
+    # Job cap. Measured on this runner (11/20-11/23): push runs 22-49 min,
+    # dispatch runs with e2e 62-89 min (e2e alone ~40 min), so 90 left almost no
+    # headroom and a hung step (run 44968080408: test:unit silent for 87 min in
+    # gate:pr) burned the whole budget before failing as "cancelled". Each long
+    # step now has its own timeout-minutes (about 2x its slowest observed run),
+    # so a hang fails at the step that hung, and the job cap only backs them up.
+    timeout-minutes: 120
     env:
       DEMO_MODE: "true"
       CONDOLA_RLS_DISPOSABLE: "YES"
@@ -51,6 +66,7 @@ jobs:
     steps:
       # --- Start-of-job cleanup (non-ephemeral runner) --------------------
       - name: Pre-job cleanup (non-ephemeral runner)
+        timeout-minutes: 5
         run: |
           set -uo pipefail
           # Leftover disposable PG from a prior run lives in the $RUNNER_TEMP
@@ -80,6 +96,7 @@ jobs:
           echo "pre-job cleanup done"
 
       - name: Checkout
+        timeout-minutes: 10
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
@@ -110,6 +127,7 @@ jobs:
       # mismatched toolchain fails immediately and can never reach an installer.
       # It discovers already-present binaries only — it does NOT download them.
       - name: Require preinstalled toolchain (condola-macmini; no installs)
+        timeout-minutes: 5
         run: |
           set -euo pipefail
 
@@ -272,6 +290,7 @@ jobs:
           NODE
 
       - run: npm ci
+        timeout-minutes: 15
 
       - name: Require PDF raster tools (poppler pdftoppm)
         run: |
@@ -289,18 +308,22 @@ jobs:
       # goes to the context step only. nice leaves CPU for interactive work
       # (NODE_OPTIONS rejects --test-concurrency).
       - name: PR context for gate:pr
+        timeout-minutes: 5
         env:
           GH_API_TOKEN: ${{ github.token }}
         run: node scripts/ci-pr-context.mjs "$RUNNER_TEMP/pr-context"
       - name: PR gate (npm run gate:pr)
+        timeout-minutes: 25
         run: |
           set -euo pipefail
           ctx="$RUNNER_TEMP/pr-context"
           PR_TITLE="$(cat "$ctx/title")" PR_BODY_FILE="$ctx/body.md" nice -n 10 npm run gate:pr -- --base "$(cat "$ctx/base")"
       - run: npm run copy:check
+        timeout-minutes: 10
 
       # --- Disposable PostgreSQL 16 (macOS, no Docker) -------------------
       - name: Start disposable PostgreSQL 16
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           # Locate major-16 binaries already on the machine. Do NOT brew install.
@@ -341,8 +364,26 @@ jobs:
           mkdir -p "$PGSOCK"
 
           initdb -D "$PGDATA" -U condola --auth=trust --encoding=UTF8 --no-locale >/dev/null
+          # Autovacuum VACUUM is off on this disposable cluster; auto-ANALYZE
+          # stays on with stock thresholds, as on hosted ci.yml (postgres:16).
+          # Why: every integration file clones a fresh database from `condola`
+          # and re-seeds it, so an autovacuum worker soon visits the clone and
+          # runs VACUUM (with heap truncation) on small churned tables such as
+          # public.contacts. Sampled on this Mac 2026-11-22 (pg_locks every
+          # 0.2 s): such a worker held SHARE UPDATE EXCLUSIVE on a clone's
+          # contacts for >=2.6 s. The gateways' bounded NOWAIT admission
+          # (app.lock_tables_nowait_retry, 2 s budget) cannot make a worker
+          # yield, so a test that lands in that window gets 55P03 / "Notification
+          # temporarily unavailable" (shadow runs 45096732560, 45114260537;
+          # hosted 45115765616 attempt 1, LPQ-60). The bounded-lock behaviour is
+          # covered deterministically by s3-lock-bounds.integration.test.ts.
+          # Not autovacuum=off: with no auto-ANALYZE the planner diverges from
+          # hosted (b3-leases R3-LIST then hits its 2 s statement_timeout, and
+          # one ANALYZE of the template flips a b059 EXPLAIN assertion instead).
+          # Anti-wraparound vacuum is unaffected. Hosted ci.yml is unchanged.
+          PG_AUTOVAC="-c autovacuum_vacuum_threshold=2147483647 -c autovacuum_vacuum_scale_factor=100 -c autovacuum_vacuum_insert_threshold=-1"
           pg_ctl -D "$PGDATA" -w -t 60 \
-            -o "-p ${PGPORT} -k ${PGSOCK} -c listen_addresses=127.0.0.1" start
+            -o "-p ${PGPORT} -k ${PGSOCK} -c listen_addresses=127.0.0.1 ${PG_AUTOVAC}" start
 
           # Create role/db condola/condola; password used only inside DATABASE_URL.
           psql -h 127.0.0.1 -p "$PGPORT" -U condola -d postgres -v ON_ERROR_STOP=1 \
@@ -355,6 +396,10 @@ jobs:
             16*) : ;;
             *) echo "Expected PostgreSQL 16, server_version_num=$SV" >&2; exit 1 ;;
           esac
+          AV="$(psql -h 127.0.0.1 -p "$PGPORT" -U condola -d postgres -tAc "SELECT string_agg(name || '=' || setting, ',' ORDER BY name) FROM pg_settings WHERE name IN ('autovacuum','autovacuum_vacuum_insert_threshold','autovacuum_vacuum_threshold')")"
+          [ "$AV" = "autovacuum=on,autovacuum_vacuum_insert_threshold=-1,autovacuum_vacuum_threshold=2147483647" ] || \
+            { echo "Unexpected autovacuum settings on the disposable cluster: $AV" >&2; exit 1; }
+          echo "disposable cluster autovacuum: $AV (auto-ANALYZE on, VACUUM off)"
 
           # Persist for later steps. DATABASE_URL is written to GITHUB_ENV, never printed.
           echo "$PG_BIN" >> "$GITHUB_PATH"
@@ -367,6 +412,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Apply schema and seed
+        timeout-minutes: 15
         run: |
           set -euo pipefail
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/stub/supabase_stub.sql
@@ -376,11 +422,13 @@ jobs:
           npm run db:reset
 
       - name: Check function execute privileges
+        timeout-minutes: 10
         run: bash scripts/check-function-privileges.sh
 
       # Lauren 3-W: the same proof re-run as hosted ci.yml (Rule Table rows and a
       # bug-fix PR's pasted red-on-base runs), after the disposable database is up.
       - name: Re-run proofs (npm run gate:proofs)
+        timeout-minutes: 20
         run: |
           set -euo pipefail
           ctx="$RUNNER_TEMP/pr-context"
@@ -389,6 +437,7 @@ jobs:
       # Same command as hosted ci.yml. No `--` passthrough: package.json pins
       # --test-concurrency=1 per batch (batches share one database).
       - run: npm run test:rls
+        timeout-minutes: 50
 
       # --- Node 22 LTS (wrangler lane only) ------------------------------
       # Switch to the preinstalled Node 22 by prepending it to PATH. No
@@ -405,23 +454,27 @@ jobs:
       # Dual-Node: deps were installed under Node 20 by `npm ci` above.
       # cf:build / test:worker run under Node 22 WITHOUT re-running npm ci.
       - run: npm run cf:build
+        timeout-minutes: 15
       # Same command as hosted ci.yml (an appended `--` arg lands after the file
       # list and is read as a path); nice leaves CPU for interactive work.
       - run: nice -n 10 npm run test:worker
+        timeout-minutes: 15
 
-      # --- Playwright (workflow_dispatch only; back on Node 20) ----------
+      # --- Playwright (workflow_dispatch with e2e=true only; back on Node 20)
       # Re-prepend the preinstalled Node 20 bin so it wins over Node 22.
       - name: Select preinstalled Node 20 for e2e
-        if: ${{ github.event_name == 'workflow_dispatch' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.e2e }}
         run: echo "$NODE20_BIN" >> "$GITHUB_PATH"
 
       - name: Install Playwright Chromium
-        if: ${{ github.event_name == 'workflow_dispatch' }}
+        timeout-minutes: 15
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.e2e }}
         # No `--with-deps` (that is an apt path; this is macOS).
         run: npx playwright install chromium
 
       - name: Run end-to-end tests
-        if: ${{ github.event_name == 'workflow_dispatch' }}
+        timeout-minutes: 60
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.e2e }}
         # Playwright worker cap is 2. The runner is already within it: the
         # repo configs pin workers: 1 and scripts/run-e2e.ts runs one spec per
         # Playwright invocation. Do NOT pass args here — any argv makes
@@ -430,6 +483,7 @@ jobs:
 
       # --- End-of-job cleanup (always) -----------------------------------
       - name: Post-job cleanup (always, non-ephemeral runner)
+        timeout-minutes: 5
         if: always()
         run: |
           set -uo pipefail
