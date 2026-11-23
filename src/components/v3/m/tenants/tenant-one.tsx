@@ -40,7 +40,7 @@ export function TenantOneView({ data,locale,id,canAddLease=false }: {
             <span className="v3-tenants-badge">{c.unverified}</span><span role="tooltip" id="tenant-phone-tip">{c.unverifiedTip}</span>
           </span><p className="v3-tenant-one-source">{c.staff}</p></>}
         </> : c.absent}</dd></div>}
-        <div><dt>{c.line}</dt><dd>{data.lineLinked ? c.joined : c.notJoined}</dd></div>
+        {data.lineVisible !== false && <div><dt>{c.line}</dt><dd>{data.lineLinked ? c.joined : c.notJoined}</dd></div>}
         {data.canViewContact && <div><dt>{d.email}</dt><dd>{data.email || c.absent}</dd></div>}
       </dl>
       {data.phoneHistory && <Link className="v3-tenant-one-history" href={phoneHistoryHref(id)} data-testid="phone-history-link">{phoneHistoryCopy(locale).entry}</Link>}

@@ -30,7 +30,9 @@ export function TenantsView({ data,locale,params,canInvite=false }: {
   const { q,rows,canViewPhone,mobileRequired } = data;
   const filter = mobileRequired ? data.filter : "all";
   const base = { q,filter };
-  const searchLabel = canViewPhone ? c.search : c.searchPrivate;
+  // S0a / R12-ACC-TENANTS: the accountant view has no LINE column and searches properties and units only.
+  const accountant = data.accountantView === true;
+  const searchLabel = canViewPhone ? c.search : accountant ? c.searchAccountant : c.searchPrivate;
   return <section className="v3-tenants" data-testid="v3-tenant-list">
     <header className="v3-tenants-lead"><h1>{canViewPhone
       ? (mobileRequired ? c.lead : c.leadOff).replace("{n}",String(data.total)).replace("{k}",String(data.missing))
@@ -59,7 +61,7 @@ export function TenantsView({ data,locale,params,canInvite=false }: {
         {canInvite ? <Link className="btn" href="/m/units">{c.invite}</Link> : <p>{c.permission}</p>}
       </div> : <div className="v3-tenants-empty"><Link className="btn" href={tenantsHref(base)}>{c.first}</Link></div> :
       <table className="v3-tenants-table"><thead><tr><th scope="col">{c.title}</th><th scope="col">{c.unit}</th>
-        {canViewPhone && <th scope="col">{c.phone}</th>}<th scope="col">{c.line}</th></tr></thead>
+        {canViewPhone && <th scope="col">{c.phone}</th>}{!accountant && <th scope="col">{c.line}</th>}</tr></thead>
         <tbody>{rows.map(row => <tr key={row.id}>
           <td><Link className="v3-tenants-row-link" href={`/m/tenants/${row.id}`}><RoleAvatar role="t" locale={locale} decorative />
             <strong>{displaySampleName(row.name)}</strong></Link></td>
@@ -70,7 +72,7 @@ export function TenantsView({ data,locale,params,canInvite=false }: {
               <span role="tooltip" id={`phone-tip-${row.id}`}>{c.unverifiedTip}</span></span>}
               {row.staffUpdated && <span className="v3-tenants-badge">{c.staff}</span>}</span>}
             {mobileRequired && row.duplicateName && <span className="v3-tenants-badges">{c.duplicate.replace("{name}",displaySampleName(row.duplicateName))}</span>}</> : c.absent}</td>}
-          <td data-label={c.line}>{row.lineLinked ? c.joined : c.notJoined}</td>
+          {!accountant && <td data-label={c.line}>{row.lineLinked ? c.joined : c.notJoined}</td>}
         </tr>)}</tbody>
       </table>}
     </div>

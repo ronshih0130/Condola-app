@@ -63,7 +63,7 @@ const DIRECTORY_SQL = `WITH ${CONTEXT_SQL}, eligible AS MATERIALIZED (
   ) h
  ) history ON true
  WHERE context.enabled AND c.org_id=$1::uuid AND c.is_tenant AND c.archived_at IS NULL
- AND ($2::text IS NULL OR ${textSearch(["c.display_name", "coalesce(c.legal_name, '')"])}
+ AND ($2::text IS NULL OR ${textSearch(["c.display_name", "CASE WHEN context.role='accountant' THEN '' ELSE coalesce(c.legal_name, '') END"])}
    OR (context.role IN ('admin','manager') AND (${textSearch(["coalesce(c.email::text, '')", "coalesce(c.phone_e164, '')"])})))
 ), paged AS (
  SELECT * FROM eligible ORDER BY name,contact_id LIMIT $6::integer OFFSET $7::integer

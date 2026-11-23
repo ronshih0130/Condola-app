@@ -53,3 +53,14 @@ test("LPQ-13 both tenant pages defer breadcrumbs to the v3 shell",()=>{
   const list=renderToStaticMarkup(<TenantsView locale="zh-TW" params={{}} data={{state:"ready",q:"",filter:"all",mobileRequired:false,canViewPhone:false,total:1,missing:null,filteredCount:1,nextCursor:null,rows:[{id:"synthetic",name:"Alex",place:"Unit A",lineLinked:true}]}} />);
   for(const html of [list,render(),render({state:"forbidden"}),render({state:"unavailable"})])assert.doesNotMatch(html,/v3-tenants-crumb|物件與租客|›/);
 });
+
+// S0a / R12-ACC-TENANTS (Design Session round 12, hub 3ee27b8): P-ACC only.
+test("S0a tenant page: the accountant DTO renders no messaging-status row; admin/manager render it as before",()=>{
+  const { lineLinked: _line, ...rest } = data;
+  const acc=render({...rest,canViewContact:false,lineVisible:false});
+  for(const text of [lineLabel,"已加入","未加入"])assert.ok(!acc.includes(text),`B079-S0A-RED-RENDER-CHAT accountant page shows no ${text}`);
+  assert.ok(acc.includes("Alex"));
+  const staff=render();assert.ok(staff.includes(lineLabel));assert.ok(staff.includes("已加入"));
+  const unlinked=render({...data,lineLinked:false});assert.ok(unlinked.includes("未加入"));
+  void _line;
+});

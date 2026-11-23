@@ -737,8 +737,9 @@ export async function leaseDetail(session: Session, id: string) {
               c.user_id::text AS tenant_user_id,
               c.display_name AS tenant,
               CASE WHEN app.has_role(l.org_id, '{admin,manager,maintenance}') THEN c.phone_e164 END AS phone,
-              c.email,
-              c.line_user_id,
+              -- S0a / R12-ACC-TENANTS: no tenant email (or demo LINE id) for an accountant; admin/manager unchanged.
+              CASE WHEN app.has_role(l.org_id, '{accountant}') THEN NULL ELSE c.email END AS email,
+              CASE WHEN app.has_role(l.org_id, '{accountant}') THEN NULL ELSE c.line_user_id END AS line_user_id,
               (SELECT f.file_name FROM lease_signed_pdfs pdf
                  JOIN files f ON f.id = pdf.file_id
                 WHERE pdf.lease_id = l.id

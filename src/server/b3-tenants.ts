@@ -8,10 +8,15 @@ import { ilikePattern, parseListQuery, textSearch } from "./list-search";
 import type { Session } from "./types";
 
 export type TenantsInput = { q?: string; filter?: string; cursor?: string };
-export type TenantRow = { id: string; name: string; place: string | null; lineLinked: boolean;
+// S0a / R12-ACC-TENANTS (Design Session round 12, hub 3ee27b8; Ron 2026-11-22 decision 2: no personal details for
+// accountants): for a native accountant (an accountant-based custom role included) the LINE status is never selected
+// and legal names are never searched; admin and manager views are unchanged.
+export type TenantRow = { id: string; name: string; place: string | null; lineLinked?: boolean;
   phone?: string | null; verified?: boolean; staffUpdated?: boolean; duplicateName?: string | null };
 export type TenantsResult = { state: "off" | "unavailable" } | {
   state: "ready"; q: string; filter: "all" | "missing"; canViewPhone: boolean; mobileRequired: boolean;
+  /** S0a: false for a native accountant: no LINE column, and search covers properties and units (「搜尋物件、單位」). */
+  accountantView?: true;
   total: number; missing: number | null; filteredCount: number; rows: TenantRow[]; nextCursor: string | null;
 };
 type Deps = { v3?: (orgId: string) => Promise<boolean>; transaction?: typeof tx };
@@ -41,12 +46,16 @@ export const TENANTS_ADMISSION_SQL = `SELECT m.role::text AS role,
 // $1 org, $2 literal search pattern, $3 directory population, $4 phone authority,
 // $5 missing filter, $6 mobile item gate. Search all eligible units, not just the latest displayed unit.
 // Return only the org-scoped LINE link state, never LINE identifiers or account data.
-const POPULATION = `WITH population AS MATERIALIZED (
- SELECT c.id, c.display_name AS name, coalesce(c.legal_name,'') AS legal_name,
+const POPULATION = `WITH viewer AS MATERIALIZED (
+ -- S0a: the caller's own native role in this org (pause-aware app.has_role), decided in SQL before any match.
+ SELECT app.has_role($1::uuid, '{accountant}'::org_role[]) AS accountant
+), population AS MATERIALIZED (
+ SELECT c.id, c.display_name AS name,
+   CASE WHEN (SELECT accountant FROM viewer) THEN '' ELSE coalesce(c.legal_name,'') END AS legal_name,
    CASE WHEN $4::boolean THEN nullif(btrim(c.phone_e164),'') END AS phone,
    history.place, history.places,
-   EXISTS (SELECT 1 FROM line_account_links lk WHERE lk.org_id=$1 AND lk.contact_id=c.id
-     AND lk.status='linked') AS "lineLinked"
+   CASE WHEN (SELECT accountant FROM viewer) THEN NULL ELSE EXISTS (SELECT 1 FROM line_account_links lk WHERE lk.org_id=$1 AND lk.contact_id=c.id
+     AND lk.status='linked') END AS "lineLinked"
  FROM contacts c
  LEFT JOIN LATERAL (
    SELECT (array_agg(h.place ORDER BY h.created_at DESC,CASE WHEN $3::boolean THEN h.id END DESC,h.id))[1] AS place,
@@ -113,6 +122,7 @@ export async function brandTenants(session: Session, input: TenantsInput = {}, d
         const canViewPhone = ["admin","manager","maintenance"].includes(context.role)
           && await customAuthorityAllowsOn(client, admitted, "tenants.contact");
         const mobileRequired = context.mobileRequired === true;
+        const accountantView = context.role === "accountant";
         const filter = mobileRequired ? requestedFilter : "all";
         if (filter==="missing" && !canViewPhone) throw new FlowError("errors.forbidden");
         const scope = { org: admitted.orgId,q,filter,directory: context.directory,phone: canViewPhone,mobile: mobileRequired };
@@ -124,14 +134,14 @@ export async function brandTenants(session: Session, input: TenantsInput = {}, d
           [...args,cursor?.name ?? null,cursor?.id ?? null,TENANTS_PAGE_SIZE+1])).rows;
         const rows = page.slice(0,TENANTS_PAGE_SIZE).map((record): TenantRow => {
           const { id,name,place,lineLinked,phone,duplicateName } = record;
-          const row = { id,name,place,lineLinked };
+          const row = accountantView ? { id,name,place } : { id,name,place,lineLinked: lineLinked === true };
           // This checkout has no B-048 phone_source / phone_verified_at schema.
           // Approved B-048 spec §2 treats existing numbers as staff, unconfirmed.
           return canViewPhone
             ? { ...row,phone,...(mobileRequired ? {verified:false,staffUpdated:!!phone,duplicateName} : {}) } : row;
         });
         const last = rows.at(-1);
-        return { state:"ready" as const,q,filter,canViewPhone,mobileRequired,...summary,missing:canViewPhone && mobileRequired ? summary.missing : null,rows,
+        return { state:"ready" as const,q,filter,canViewPhone,mobileRequired,...(accountantView ? { accountantView:true as const } : {}),...summary,missing:canViewPhone && mobileRequired ? summary.missing : null,rows,
           nextCursor:page.length>TENANTS_PAGE_SIZE && last
             ? Buffer.from(JSON.stringify({ v:1,...scope,name:last.name,id:last.id })).toString("base64url") : null };
       });
