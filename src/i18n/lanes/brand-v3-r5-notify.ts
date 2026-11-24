@@ -6,10 +6,11 @@ import type { Locale } from "../index";
 // (MGT-135-AC5). The 我的帳號 link line (MGT-135-AC2) is the approved R5-ACCT frame sentence 「設定・我的帳號」, verbatim:
 // 「提醒信的開關在「通知設定」；全公司的兩步驟驗證規則在「團隊」。」 (the 團隊 rule moves there in R5-TEAM, which merges
 // first). Only 通知設定 is a link here. On 規則與資料 the R5-OWNVIEW side-card row 「提醒租客・在「通知設定」」 is the link line.
+// B-125 R16-TONE: lead and footer follow tone-formal-r16.md § 通知與 LINE (Ron 2026-11-23).
 // EN is a translation (draft).
 const copy = {
   "zh-TW": {
-    lead: "通知設定：決定你自己收哪些提醒，也決定租客收哪些。",
+    lead: "通知設定：設定你與租客會收到的提醒。",
     mine: "寄給我的",
     mineLease: "租約快到期",
     mineLeaseSub: "租約到期前提醒我。",
@@ -21,7 +22,7 @@ const copy = {
     tenantLeaseSub: "租約快到期時提醒租客。",
     tenantOverdue: "租金逾期",
     tenantOverdueSub: "租金逾期時提醒租客。",
-    footer: "這一頁只存設定，改了不會因此多寄任何東西。",
+    footer: "此頁僅儲存設定，變更後不會因此另外寄送通知。",
     readFailed: "目前無法載入，請再試一次。",
     retry: "再試一次",
     saveFailed: "沒有存成功，請再試一次。",
