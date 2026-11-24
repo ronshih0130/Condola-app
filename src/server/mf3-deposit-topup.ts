@@ -9,8 +9,12 @@ import { bigintMinor, latestLocalToday, TOPUP_MAX_MINOR, TOPUP_NOTE_MAX, topupDa
 
 /**
  * MF-3 / MGT-151-AC1…AC5 (MO-TOPUP, 租約 › {租客} › 退租結算). One admitted SQL snapshot per read and one
- * gateway call per write: app.mf3_topup_view / app.mf3_topup_record repeat the B-011 admission themselves
- * (env/live tuple, live session, role, `deposit_settlement` flag). brand_v3 gates the presentation.
+ * gateway call per write: app.b011_topup_view / app.b011_record_topup (B-011 S1b, 20261123180000) repeat the B-011
+ * admission themselves (env/live tuple, live session, b017 pay.record, `deposit_settlement` flag) after their locks.
+ * The MF-3 entry points app.mf3_topup_* no longer have service_role EXECUTE. brand_v3 gates the presentation.
+ * Money (design note r4-s1b, Ron PR-071): owedMinor = max(0, (T − D) + recorded refunds), paidMinor = recorded top-ups,
+ * owed − paid = the remaining 應補. Each entry is capped at TOPUP_MAX_MINOR; the running total is bounded only by bigint
+ * (B011-R12/R14).
  * Recording is pay.record (admin, manager, accountant); the tenant and the owner read the same version.
  * No payment method is taken or stored, and nothing is sent outside the app.
  */
@@ -31,6 +35,8 @@ type Deps = { v3?: typeof brandV3ReadForOrg; transaction?: typeof svc };
 type Kind = Session["kind"];
 
 const MAX_MINOR = BigInt(TOPUP_MAX_MINOR);
+/** At most this many top-ups per settlement (B011-R12); the 101st is refused as a save failure. */
+export const TOPUP_MAX_ENTRIES = 100;
 const day = /^\d{4}-\d{2}-\d{2}$/;
 const str = (value: unknown): value is string => typeof value === "string";
 const uuid = (value: unknown): value is string => str(value) && isUuid(value);
@@ -47,8 +53,13 @@ export function parseTopupView(value: unknown, leaseId: string, kind: Kind): Top
   const v = value as Record<string, unknown>;
   if (!v || typeof v !== "object" || v.leaseId !== leaseId || !uuid(v.settlementId) || !(v.tenant === null || str(v.tenant))
     || !str(v.currency) || !/^[A-Z]{3}$/.test(v.currency) || !Number.isInteger(v.minorUnit) || (v.minorUnit as number) < 0
-    || (v.minorUnit as number) > 4 || ![v.depositMinor, v.deductionMinor, v.owedMinor].every(bigintMinor) || !topupMinorWithinCap(v.paidMinor)
-    || BigInt(v.owedMinor as string) <= BigInt(0) || v.canRecord !== (kind === "staff") || (kind !== "staff" && v.tenant !== null) || !Array.isArray(v.entries))
+    || (v.minorUnit as number) > 4 || ![v.depositMinor, v.deductionMinor, v.owedMinor, v.paidMinor].every(bigintMinor)
+    || typeof v.canRecord !== "boolean" || (kind !== "staff" && v.canRecord) || (kind !== "staff" && v.tenant !== null) || !Array.isArray(v.entries)
+    || (v.entries as unknown[]).length > TOPUP_MAX_ENTRIES
+    // Shown while anything is owed or any top-up is recorded (PR-071: recorded money never disappears).
+    || (BigInt(v.owedMinor as string) <= BigInt(0) && (v.entries as unknown[]).length === 0)
+    // 記錄已收 only while a remaining 應補 is left (B011-R13).
+    || (v.canRecord === true && BigInt(v.owedMinor as string) <= BigInt(v.paidMinor as string)))
     throw new Error("Invalid top-up view");
   let sum = BigInt(0);
   for (const row of v.entries as Record<string, unknown>[]) {
@@ -64,7 +75,8 @@ export function parseTopupView(value: unknown, leaseId: string, kind: Kind): Top
 async function admit(input: Session, deps: Deps): Promise<Session | { state: "off" | "forbidden" }> {
   if (!(await (deps.v3 ?? brandV3ReadForOrg)(input.orgId))) return { state: "off" };
   // B-017: the effective session first (one literal guard for all three apps); staff then need pay.record.
-  const session = await guardEffectiveSession(input, null);
+  // B011-R05: staff need pay.record through their effective (custom or native) role; portal sessions pass unchanged.
+  const session = await guardEffectiveSession(input, "pay.record");
   if (session.kind === "staff") assertPerm(session, "pay.record");
   if (!uuid(session.orgId) || !uuid(session.liveOrgId) || !uuid(session.sessionId)
     || !["live", "sandbox"].includes(session.environment)) return { state: "forbidden" };
@@ -82,7 +94,7 @@ export async function depositTopupView(input: Session, leaseId: string, deps: De
       await client.query("SET LOCAL lock_timeout = '1s'");
       await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [session.orgId, session.environment]);
       const row = (await client.query<{ result: unknown }>(
-        "SELECT app.mf3_topup_view($1::uuid,$2::uuid,$3::text,$4::uuid,$5::text,$6::uuid) AS result",
+        "SELECT app.b011_topup_view($1::uuid,$2::uuid,$3::text,$4::uuid,$5::text,$6::uuid) AS result",
         [session.orgId, session.liveOrgId, session.environment, session.sessionId, session.kind, leaseId],
       )).rows[0];
       if (!row) throw new Error("Missing top-up snapshot");
@@ -113,18 +125,18 @@ export async function recordDepositTopup(input: Session, form: TopupInput, deps:
       await client.query("SET LOCAL lock_timeout = '2s'");
       await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [session.orgId, session.environment]);
       return (await client.query<{ result: Record<string, unknown> | null }>(
-        `SELECT app.mf3_topup_record($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,$9::date,$10::text) AS result`,
+        `SELECT app.b011_record_topup($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,$9::date,$10::text) AS result`,
         [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.requestId,
           form.leaseId, form.settlementId, form.amountMinor, form.receivedOn, note || null],
       )).rows[0]?.result ?? null;
     });
     const status = result?.status;
-    if (status === "recorded" && topupMinorWithinCap(result?.paidMinor) && bigintMinor(result?.overMinor) && typeof result?.replayed === "boolean")
+    if (status === "recorded" && bigintMinor(result?.paidMinor) && bigintMinor(result?.overMinor) && typeof result?.replayed === "boolean")
       return { ok: true, paidMinor: result.paidMinor, overMinor: result.overMinor, replayed: result.replayed };
     if (status === "disabled") return { ok: false, reason: "off" };
     if (status === "invalid") return { ok: false, reason: "invalid" };
     if (status === "conflict") return { ok: false, reason: "conflict" };
-    if (status !== "unavailable") logServerError("mf3_topup_record", new Error(`Unexpected top-up result ${String(status)}`));
+    if (status !== "unavailable" && status !== "limit") logServerError("b011_record_topup", new Error(`Unexpected top-up result ${String(status)}`));
     return { ok: false, reason: "failed" };
   } catch (error) {
     if (denied(error)) return { ok: false, reason: "forbidden" };
