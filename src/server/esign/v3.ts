@@ -9,6 +9,7 @@
 import { isIP } from "node:net";
 import { PDFDocument } from "pdf-lib";
 import { svc } from "../db";
+import { paperContractAvailableFor, paperContractView3 } from "../paper-contract-v3";
 import type { MailMessage, MailResult } from "../mail";
 import type { Session } from "../types";
 import { EsignDenied, EsignUnavailable, esignEnabled, management, requireEsign, requireEsignOrganization, requireManagement } from "./access";
@@ -476,13 +477,19 @@ export class EsignFlowV3 {
       // AC11/14: only an online send eligibility bit; paper display belongs to the paper UI slice.
       const recorded = (await c.query<{ blocked: boolean }>(
         `SELECT (l.esign_status='fully_signed'
-          OR EXISTS (SELECT 1 FROM lease_signed_pdfs p WHERE p.org_id=l.org_id AND p.lease_id=l.id)
-          OR EXISTS (SELECT 1 FROM app.lease_paper_contracts p WHERE p.org_id=l.org_id AND p.lease_id=l.id)) AS blocked
+          OR EXISTS (SELECT 1 FROM lease_signed_pdfs p WHERE p.org_id=l.org_id AND p.lease_id=l.id)) AS blocked
          FROM leases l WHERE l.org_id=$1 AND l.id=$2`, [session.orgId, leaseId])).rows[0];
       ensure(recorded);
+      let onlineSendBlocked = recorded.blocked === true;
+      if (!onlineSendBlocked && await paperContractAvailableFor(session)) {
+        // Private S3b tables are gateway-only. A denied/unavailable paper read contributes
+        // no UI block; the database guards still decide whether a real send is allowed.
+        const paper = await paperContractView3(session, leaseId).catch(() => null);
+        onlineSendBlocked = !!paper?.contract;
+      }
       const shape = (p: Party) => ({ contactId: p.contactId, name: p.name, joined: !!p.userId });
       return {
-        organization: org, onlineSendBlocked: recorded.blocked,
+        organization: org, onlineSendBlocked,
         tenants: tenants.map(shape), owners: owners.map(shape), ownerOption: owners.length > 0,
         companySigners: staff.rows,
         defaultCompanySigner: staff.rows.some((r) => r.id === session.userId) ? session.userId : null,
