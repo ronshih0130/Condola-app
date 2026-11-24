@@ -32,6 +32,8 @@ async function setup(c: import("pg").Client) {
     return { id, email };
   };
   const admin = await user("30d admin"), tenant = await user("30d tenant");
+  const contact = randomUUID();
+  await c.query(`INSERT INTO contacts(id,org_id,display_name,email,user_id,is_tenant) VALUES($1,$2,'30d tenant',$3,$4,true)`, [contact, ORG_ID, tenant.email, tenant.id]);
   await c.query(`INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'admin','active')`, [ORG_ID, admin.id]);
   const session: Session = { userId: admin.id, sessionId: await insertTestAuthSession(c, admin.id), orgId: ORG_ID, liveOrgId: ORG_ID,
     environment: "live", kind: "staff", role: "admin", email: admin.email, name: "30d", locale: "zh-TW", calendar: "gregorian", leaseId: null, consent: buildStoredConsent("reconsent") };
@@ -41,11 +43,10 @@ async function setup(c: import("pg").Client) {
     try { return await fn(c); } finally { await c.query("RESET ROLE").catch(() => undefined); }
   };
   const lease = async () => {
-    const property = randomUUID(), unit = randomUUID(), id = randomUUID(), contact = randomUUID();
+    const property = randomUUID(), unit = randomUUID(), id = randomUUID();
     await c.query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,'30d','TW','TWD','Asia/Taipei')`, [property, ORG_ID]);
     await c.query(`INSERT INTO units(id,org_id,property_id,label) VALUES($1,$2,$3,'30d')`, [unit, ORG_ID, property]);
     await c.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor) VALUES($1,$2,$3,$4,$4,'2026-01-01','2027-01-31','TWD',0)`, [id, ORG_ID, property, unit]);
-    await c.query(`INSERT INTO contacts(id,org_id,display_name,email,user_id,is_tenant) VALUES($1,$2,'30d tenant',$3,$4,true)`, [contact, ORG_ID, tenant.email, tenant.id]);
     await c.query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')`, [ORG_ID, id, contact]);
     return { id, contact };
   };
