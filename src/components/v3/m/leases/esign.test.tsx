@@ -97,7 +97,7 @@ test("AC24 preflight identifies facts only; default/max allowed, +31 refused", (
 });
 test("R14-SIGN-STATUS / R15-SIGN-MULTI AC2/12: pending names, rows, converted deadline and downloads", () => {
   const html = status({ ...view, pair: "owner_tenant", signers: [view.signers[0], signer, { ...signer, userId: "other", name: "另一租客" }] });
-  assert.ok(html.includes("待測試租客、另一租客簽署・期限 2026-12-24"));
+  assert.ok(html.includes("待測試租客、另一租客簽署・期限 12/24（四）"));
   assert.ok(html.includes("線上簽署・屋主與租客"));
   for (const text of ["已簽署", "待簽署", "簽署紀錄", "下載租約"]) assert.ok(html.includes(text), text);
   assert.equal((html.match(/<li /g) ?? []).length, 3);
@@ -109,14 +109,14 @@ test("R14-SIGN-STATUS / R15-SIGN-MULTI AC2/12: pending names, rows, converted de
 test("R15-SIGN-ME AC6: company signer lead and actual supplied destination; absent destination does not invent a route", () => {
   const own = { ...view, selfSign: true };
   assert.ok(status(own).includes("請代表測試公司簽署租約。"));
-  assert.match(status(own), /disabled=""[^>]*>前往簽署/);
+  assert.doesNotMatch(status(own), /前往簽署|needs copy/);
   assert.match(status(own, { signerHref: "/approved-staff-signing" }), /href="\/approved-staff-signing">前往簽署/);
 });
 test("R18-SIGN-WAITJOIN AC17/19: tenant and owner names, invitation controls slot, no document action before join", () => {
   for (const role of ["tenant", "owner"] as const) {
     const html = status({ ...view, signers: [{ ...signer, role, userId: null, status: "pending_join", documentCheckPending: true }] },
       { invitations: <div><button>複製連結</button><button>顯示 QR</button><button>再寄一次</button></div> });
-    assert.ok(html.includes("待測試租客加入並簽署・期限 2026-12-24"));
+    assert.ok(html.includes("待測試租客加入並簽署・期限 12/24（四）"));
     for (const text of ["待加入並簽署", "複製連結", "顯示 QR", "再寄一次"]) assert.ok(html.includes(text), text);
     assert.ok(!html.includes(">核對證件</button>"));
   }
@@ -133,7 +133,7 @@ test("R15-SIGN-HALT AC10: names from evidence, exact leads, no signing/document 
 });
 test("R15-SIGN-EXP AC8: expired lead, already signed row retained, resend and no void", () => {
   const html = status({ ...view, state: "expired", canVoid: false });
-  for (const text of ["簽署已過期（期限 2026-12-24）。", "已過期", "已簽署", "重新送出"]) assert.ok(html.includes(text), text);
+  for (const text of ["簽署已過期（期限 12/24（四））。", "已過期", "已簽署", "重新送出"]) assert.ok(html.includes(text), text);
   assert.doesNotMatch(html, /作廢此份簽署|前往簽署|下載租約/);
   assert.doesNotMatch(send({ reusePdf: true }), /type="file"[^>]*required=""[^>]*name="pdf"/);
 });
@@ -157,8 +157,8 @@ test("R14-SIGN-LOG AC4/16: readable names and labels, identity mapping, no hashe
     { userId: "tenant", role: "tenant", openedAt: null, identity: "line", signedAt: null, ip: null, device: null },
     { userId: "admin", role: "company", openedAt: null, identity: "email", signedAt: null, ip: "127.0.0.1", device: "session:must-not-leak" },
   ]} view={view} timezone="Asia/Taipei" />);
-  for (const text of ["測試租客", "測試管理員", "開啟時間", "身分驗證", "簽署時間", "IP", "裝置", "LINE 登入", "Email 驗證碼", "關閉"]) assert.ok(html.includes(text));
-  assert.doesNotMatch(html, /session:|must-not-leak|<pre|digest|hash/);
+  for (const text of ["測試租客", "測試管理員", "開啟時間", "身分驗證", "簽署時間", "IP", "LINE 登入", "Email 驗證碼", "關閉"]) assert.ok(html.includes(text));
+  assert.doesNotMatch(html, /session:|must-not-leak|<pre|digest|hash|裝置|needs copy/);
 });
 test("accountant / maintenance have no card actions or evidence", () => {
   for (const role of ["accountant", "maintenance", null] as const) assert.equal(status(view, { role }), "");
@@ -179,7 +179,7 @@ test("AC7 layout boundary: flag OFF skips all signing readers, v2 unchanged, v3 
   for (const mode of ["envOff", "orgOff", "accountant", "maintenance", "v2", "v3"] as const) {
     const calls: string[] = [];
     const role = mode === "accountant" || mode === "maintenance" ? mode : "admin";
-    const Legacy = () => <div>legacy</div>, V3 = () => <div>v3</div>;
+    const Legacy = () => <div>legacy</div>;
     const api = compile("src/app/m/leases/[id]/layout.tsx", {
       "next/navigation": { notFound: () => { throw new Error("404"); } },
       "@/server/consent-gate": { requireCurrentConsent: async () => calls.push("consent") },
@@ -188,11 +188,11 @@ test("AC7 layout boundary: flag OFF skips all signing readers, v2 unchanged, v3 
       "@/server/esign/flow": { esignFlow: { list: async () => { calls.push("legacy-read"); return {}; } } },
       "@/server/brand-v3": { brandV3EnabledForOrg: async () => mode === "v3" },
       "@/components/esign-section": { EsignSection: Legacy },
-      "@/components/v3/m/leases/esign-panel": { EsignPanelV3: V3 },
+      "@/server/paper-contract-v3": { paperContractAvailableFor: async () => false },
     });
     const result = await api.default({ children: <p>child</p>, params: Promise.resolve({ id: "00000000-0000-4000-8000-000000000001" }) });
     const html = render(result);
-    if (mode === "v3") { assert.equal(html, "<p>child</p><div>v3</div>"); assert.ok(!calls.includes("legacy-read")); }
+    if (mode === "v3") { assert.equal(html, "<p>child</p>"); assert.ok(!calls.includes("legacy-read")); }
     else if (mode === "v2") { assert.equal(html, "<p>child</p><div>legacy</div>"); assert.ok(calls.includes("legacy-read")); }
     else { assert.equal(html, "<p>child</p>"); assert.deepEqual(calls, ["consent"]); }
   }
@@ -200,16 +200,18 @@ test("AC7 layout boundary: flag OFF skips all signing readers, v2 unchanged, v3 
 test("AC7 legacy sign-tab suppression is gated by both brand and e-sign; v2 section source unchanged", () => {
   const source = readFileSync("src/app/m/leases/[id]/page.tsx", "utf8");
   assert.match(source, /const signingV3 = await esignV3PresentationFor\(session\)/);
-  assert.match(source, /tab === "sign" && !signingV3/);
+  assert.match(source, /tab === "sign" && !paperV3/);
+  assert.match(source, /signingV3 \|\| lease.esign === "imported"/);
+  assert.match(source, /signingV3 \? null : lease.esign/);
 });
 
-test("AC7 presentation gate suppresses legacy controls independently of staff role, only with both flags", async () => {
+test("AC7 presentation gate covers only admitted management cards, only with both flags", async () => {
   for (const mode of ["on", "envOff", "brandOff", "orgOff", "brandThrows", "orgThrows"]) {
     const calls: string[] = [];
-    const result = await esignV3PresentationFor({ orgId: "session-org" }, {
+    const result = await esignV3PresentationFor({ orgId: "session-org", kind: "staff", role: "admin" } as import("../../../../server/types").Session, {
       enabled: () => mode !== "envOff",
       brand: async id => { assert.equal(id, "session-org"); calls.push("brand"); if (mode === "brandThrows") throw Error(); return mode !== "brandOff"; },
-      org: async id => { assert.equal(id, "session-org"); calls.push("org"); if (mode === "orgThrows") throw Error(); return mode !== "orgOff"; },
+      org: async session => { assert.equal(session.orgId, "session-org"); calls.push("org"); if (mode === "orgThrows") throw Error(); return mode !== "orgOff"; },
     });
     assert.equal(result, mode === "on");
     if (mode === "envOff") assert.deepEqual(calls, []);
@@ -281,13 +283,14 @@ test("read wiring AC10/8: only the signer who exhausted identity is named; resen
   assert.deepEqual(stale.resend?.foreign, ["two-contact", "pending-contact"]);
 });
 
-test("send/loading/failure states keep approved labels; pending disables controls and unknown errors are needs copy", () => {
-  const html = send({ pair: "company_tenant", busy: true, error: "needs copy" });
+test("send/loading/failure states keep approved labels; pending disables controls and unknown errors use the approved save failure", () => {
+  const html = send({ pair: "company_tenant", busy: true, error: "沒有存成功，請再試一次。" });
   assert.match(html, /aria-busy="true"/);
   assert.match(html, /<fieldset disabled="">/);
   assert.match(html, /type="submit" disabled="">送出簽署/);
   assert.equal((html.match(/role="alert"/g) ?? []).length, 1);
-  assert.ok(html.includes("needs copy"));
+  assert.ok(html.includes("沒有存成功，請再試一次。"));
+  assert.ok(!html.includes("needs copy"));
   assert.ok(!html.includes("errors.forbidden"));
   assert.match(render(<SigningVoidForm reason="測試原因" busy />), /type="submit" disabled="">作廢/);
   assert.match(render(<SigningDocumentForm name="測試租客" documentType="passport" busy />), /type="submit" disabled="">確認已核對/);
@@ -300,4 +303,41 @@ test("R18-SIGN-WAITJOIN / AC19 owner invitation uses owner action from the exact
   assert.equal(signingOwnerInviteTarget(`/m/leases/${lease}`, contact, "other-lease"), null);
   assert.equal(signingOwnerInviteTarget(`/m/owners/${contact}`, contact, lease), null);
   assert.equal(signingOwnerInviteTarget(`/m/leases/${lease}`, "", lease), null);
+});
+
+test("AC10/16 unsupported facts are omitted, real device evidence is displayed", () => {
+  assert.equal(signingLead({ ...view, state: "halted", signers: [] }, "Asia/Taipei", false), "");
+  const html = render(<SigningLogContent log={[{ userId: "tenant", role: "tenant", openedAt: null, identity: "unknown", signedAt: null, ip: null, device: "Safari on iPhone" }]} view={view} timezone="Asia/Taipei" />);
+  assert.ok(html.includes("Safari on iPhone"));
+  assert.doesNotMatch(html, /needs copy|身分驗證/);
+});
+
+test("AC22 dates use the paper helper in org timezone and preserve the calendar preference", async () => {
+  const { signingTime } = await import("./esign-model");
+  assert.equal(signingTime("2026-11-23T07:20:00Z", "Asia/Taipei"), "11/23 15:20");
+  assert.match(signingTime("2026-11-23T07:20:00Z", "Asia/Taipei", "roc"), /115/);
+  assert.equal(signingLead({ ...view, signBy: "2026-12-01T16:00:00Z" }, "Asia/Taipei", false), "待測試租客簽署・期限 12/01（二）");
+});
+
+test("AC17 inline invitation actions belong to the pending signer row", () => {
+  const html = status({ ...view, signers: [{ ...signer, status: "pending_join" }] }, {
+    signerInvitations: { "tenant:tenant-contact": <button>複製連結</button> },
+  });
+  assert.match(html, /<li[^>]*>[\s\S]*待加入並簽署[\s\S]*複製連結<\/button><\/li>/);
+});
+
+test("AC16 log reader uses recorded user-agent evidence and strips session identifiers before RSC", async () => {
+  const { EsignFlowV3 } = await import("../../../../server/esign/v3");
+  const { buildStoredConsent } = await import("../../../../server/consent");
+  const session = { kind: "staff", role: "admin", consent: buildStoredConsent("reconsent") } as import("../../../../server/types").Session;
+  const flow = new EsignFlowV3({ enabled: () => true, run: async (_actor, work) => work({ query: async () => ({ rows: [], rowCount: 0 }) } as unknown as import("../../../../server/esign/repo").Connection) });
+  Reflect.set(flow, "load", async () => ({ state: { signers: [
+    { id: "one", role: "tenant", signature: { userAgent: "Safari on iPhone", device: "session:private" } },
+    { id: "two", role: "company", signature: { device: "session:private2" } },
+    { id: "three", role: "owner", signature: { device: "Chrome on Mac" } },
+  ] } }));
+  Reflect.set(flow, "staff", async () => {});
+  const rows = await flow.log(session, "case", "version");
+  assert.deepEqual(rows.map(row => row.device), ["Safari on iPhone", null, "Chrome on Mac"]);
+  assert.doesNotMatch(JSON.stringify(rows), /session:|private/);
 });

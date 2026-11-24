@@ -13,6 +13,8 @@ import { paperContractAvailableFor, paperContractView3 } from "../paper-contract
 import type { MailMessage, MailResult } from "../mail";
 import type { Session } from "../types";
 import { EsignDenied, EsignUnavailable, esignEnabled, management, requireEsign, requireEsignOrganization, requireManagement } from "./access";
+import { preserveSigningFailure } from "./failure-v3";
+import { requireSelfManagingSigner } from "./self-signer3";
 import { signingDeadline3 } from "./deadline3";
 import { contractVersionDigest } from "./document";
 import { emailCode, matchesEmailCode } from "./email";
@@ -21,6 +23,7 @@ import { defaultFont } from "./flow";
 import { lockSigningCase, lockSigningLeaseForCreate } from "./lock";
 import { EsignRepo, type Connection, type TransactionRunner } from "./repo";
 import { requireReviewDelivery } from "./review";
+import { RESEND_AFTER_MS, RESENDS_PER_DAY } from "./rules";
 import type { PendingSigner, SigningPair, Stroke, Version } from "./rules";
 import { stampSignature } from "./stamp";
 
@@ -73,7 +76,12 @@ const methods = (email: string | null, line: boolean) =>
 
 export class EsignFlowV3 {
   private run: TransactionRunner;
-  constructor(private deps: Dependencies = {}) { this.run = deps.run ?? svc; }
+  constructor(private deps: Dependencies = {}) {
+    const run = deps.run ?? svc;
+    this.run = (actor, work) => run(actor, async c => {
+      try { return await work(c); } catch (error) { return preserveSigningFailure(error); }
+    });
+  }
   private enabled() { return this.deps.enabled?.() ?? esignEnabled(); }
   private now() { return (this.deps.now?.() ?? new Date()).toISOString(); }
 
@@ -157,6 +165,7 @@ export class EsignFlowV3 {
       await this.staff(c, session);
       const at = this.now(); // Send clock after lock waits; also persisted in state.sentNotice.
       ensure(input.pair === "company_tenant" || input.pair === "owner_tenant", "Signing pair required");
+      await requireSelfManagingSigner(c, session, input);
       const signBy = await signingDeadline3(c, session.orgId, input.signBy, at);
       ensure(input.pdf.length > 0 && input.pdf.length <= 7 * 1024 * 1024, "PDF size");
       ensure(new TextDecoder().decode(input.pdf.slice(0, 5)) === "%PDF-", "PDF required");
@@ -191,7 +200,8 @@ export class EsignFlowV3 {
       if (input.pair === "company_tenant") {
         const companySignerId = uuid(input.companySignerId ?? session.userId);
         const f = await this.facts(c, session.orgId, companySignerId);
-        ensure(f.loginEmail || f.lineLinked, "Signer not eligible");
+        const eligible = await c.query<{ ok: boolean }>("SELECT app.b001s3a_company_signer_ok($1::uuid,$2::uuid) AS ok", [session.orgId, companySignerId]);
+        ensure(eligible.rows[0]?.ok === true && (f.loginEmail || f.lineLinked), "Company signer not eligible");
         const org = await c.query<{ name: string }>("SELECT name FROM organizations WHERE id=$1", [session.orgId]);
         signers.push({ id: companySignerId, role: "company", email: f.loginEmail, identityMethods: methods(f.loginEmail, f.lineLinked),
           documentCheckRequired: foreign.has(companySignerId), represents: { orgId: session.orgId, name: org.rows[0].name } });
@@ -318,6 +328,14 @@ export class EsignFlowV3 {
           ensure(!state.halted && signer.status === "pending_identity", "Identity out of order");
           const day = (await c.query<{ day: string }>(
             "SELECT (($1::timestamptz) AT TIME ZONE timezone)::date::text AS day FROM organizations WHERE id=$2", [at, session.orgId])).rows[0].day;
+          if (signer.emailChallenge) {
+            const seconds = Math.ceil((Date.parse(signer.emailChallenge.issuedAt) + RESEND_AFTER_MS - Date.parse(at)) / 1000);
+            if (seconds > 0) {
+              const error = new EsignDenied("Resend too soon");
+              error.vars = { retryAfterSeconds: seconds }; throw error;
+            }
+            ensure((signer.emailResends ?? []).filter(r => r.day === day).length < RESENDS_PER_DAY, "Resend limit");
+          }
           await repo.apply(session, caseId, { type: "issue_identity", versionId, signerId, at, day,
             method: "email", expiresAt: new Date(Date.parse(at) + 10 * 60 * 1000).toISOString(), attemptCap: 5 });
           const row = await c.query<{ email: string | null }>("SELECT email FROM esign_signers WHERE version_id=$1 AND id=$2", [versionId, signerId]);
@@ -514,7 +532,7 @@ export class EsignFlowV3 {
         openedAt: opened.rows.find((r) => r.signer_id === s.id)?.at?.toISOString() ?? null,
         identity: s.identity?.result === "completed"
           ? (methodsRow.rows.find((r) => r.id === s.id)?.identity_method ?? s.identity.method) : null,
-        signedAt: s.signature?.signedAt ?? null, ip: s.signature?.ip ?? null, device: s.signature?.device ?? null,
+        signedAt: s.signature?.signedAt ?? null, ip: s.signature?.ip ?? null, device: s.signature?.userAgent?.trim() || (s.signature?.device?.startsWith("session:") ? null : s.signature?.device) || null,
       }));
     });
   }

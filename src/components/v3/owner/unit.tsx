@@ -36,7 +36,7 @@ export function termText(unit: Pick<OwnerUnitDetail, "startDate" | "endDate">, l
   return `${day(unit.startDate)}～${day(unit.endDate)}`;
 }
 
-export function OwnerUnitView({ unit, locale, calendar }: { unit: OwnerUnitDetail; locale: Locale; calendar: CalendarMode }) {
+export function OwnerUnitView({ unit, locale, calendar, contracts }: { unit: OwnerUnitDetail; locale: Locale; calendar: CalendarMode; contracts?: React.ReactNode }) {
   const c = brandV3OwnerUnitsCopy(locale), t = makeT(locale), mnt = ticketRelayCopy(locale).mntStatus;
   const term = termText(unit, locale, calendar);
   return <section className="v3-owner-unit owner-unit" data-testid="owner-unit">
@@ -49,6 +49,7 @@ export function OwnerUnitView({ unit, locale, calendar }: { unit: OwnerUnitDetai
         {term && <div><dt>{t("i_term")}</dt><dd className="num">{term}</dd></div>}
         {unit.rentMinor && unit.currency && <div><dt>{t("i_rent_label")}</dt><dd className="num">{moneyLabel(unit.rentMinor, unit.currency, locale)}</dd></div>}
       </dl>
+      {contracts}
     </div>
     {unit.months.length > 0 && <section className="owner-unit-card card" data-testid="owner-unit-payments">
       <h3>{c.recentPayments}</h3>

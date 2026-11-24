@@ -10,6 +10,7 @@ import type { tx } from "./db";
 import { FlowError } from "./errors";
 import type { Session } from "./types";
 import { withoutB124LeasePageEdits } from "./b124-reviewed-edits";
+import { withoutPaperLeaseUi, withoutEsignLeaseUi, withoutSigningLayoutUi } from "./b001-s3-paper-ui-reviewed-edits";
 import { withoutB005S2aLeasePageEdits } from "./b005-s2a-reviewed-edits";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -95,17 +96,18 @@ test("OFF parity: /m/leases legacy branch is byte-identical once the v3 gate is 
   // origin/main 578cdfd, frozen independently of HEAD.
   assert.equal(createHash("sha256").update(stripped).digest("hex"), "cd1d7e9a0c96e1d7aa6e9bc42496486b6414587774888350293ac0b824602006");
 });
-test("/m/leases/[id] is the existing page for every request and query: byte-identical to origin/main", () => {
+test("/m/leases/[id] OFF parity after approved paper and invite UI deltas: byte-identical to origin/main", () => {
   const current = readFileSync("src/app/m/leases/[id]/page.tsx", "utf8");
-  // origin/main 578cdfd, frozen independently of HEAD. No brand_v3 branch, so no query reaches a v3 page.
+  // origin/main 578cdfd, frozen independently of HEAD.
+  // Spec-Change: MGT-158-AC7/AC14 and 20-build/specs/B-001-s3-esign-review-edges.md; remove only exact approved composition edits.
   // B-124 S2a (MGT-157-AC7): minus exactly the flag-gated 「已退租・待收」 chip edits (withoutB124LeasePageEdits).
   // B-005 S2a (MGT-160-AC2, AC7…AC9): minus exactly the brand_v3 invite-card edits (withoutB005S2aLeasePageEdits).
-  const reviewed = withoutB005S2aLeasePageEdits(withoutB124LeasePageEdits(current));
+  const reviewed = withoutB005S2aLeasePageEdits(withoutB124LeasePageEdits(withoutPaperLeaseUi(withoutEsignLeaseUi(current))));
   assert.equal(createHash("sha256").update(reviewed).digest("hex"), "7e563b7c2dfc90f9e7d6c7b0e59e433aa25419c4252dae906249dbc86f7718ee");
   assert.doesNotMatch(reviewed, /brand-v3|brandV3|components\/v3/);
   assert.equal(existsSync("src/components/v3/m/leases/lease.tsx"), false);
 });
-test("handover page and lease layout stay untouched; the list reader is read-only and pinned in the B-017 registry", () => {
+test("handover page stays untouched; lease layout includes reviewed paper admission; list reader is read-only and B-017 pinned", () => {
   const registry = JSON.parse(readFileSync("src/server/b017-entry-permissions.json", "utf8"));
   assert.equal(registry["src/server/b3-leases.ts#brandLeases"], "leases.edit");
   assert.equal("src/server/b3-leases.ts#brandLease" in registry, false);
@@ -113,5 +115,5 @@ test("handover page and lease layout stay untouched; the list reader is read-onl
   assert.doesNotMatch(source, /\b(INSERT|UPDATE|DELETE|svc\(|withEffectiveAuthority)\b/);
   assert.doesNotMatch(source, /export async function brandLease\b|LEASE_ONE_SQL/);
   for (const file of ["src/app/m/handover/[leaseId]/page.tsx", "src/app/m/leases/[id]/layout.tsx"])
-    assert.doesNotMatch(readFileSync(file, "utf8"), /brand-v3|v3\/m\/leases/, file);
+    assert.doesNotMatch(file.endsWith("layout.tsx") ? withoutSigningLayoutUi(readFileSync(file, "utf8")) : readFileSync(file, "utf8"), /brand-v3|v3\/m\/leases/, file);
 });

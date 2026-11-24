@@ -6,18 +6,19 @@ import { actionEsignSend3, actionEsignStep3 } from "../../../../server/esign/act
 import { inviteCardV3, leaseInviteCardsV3 } from "../../../../server/invite-card";
 import { inviteCardCopy } from "../../../../i18n/lanes/brand-v3-invite-card";
 import { InviteCardV3 } from "../invite-card";
-import { EsignCardV3 } from "./esign-card";
+import { PaperContractEntry } from "../../paper-contract/entry";
+import { paperContractAvailableFor } from "../../../../server/paper-contract-v3";
+import { EsignCardV3, type EsignCardProps } from "./esign-card";
 import { management } from "../../../../server/esign/access";
 
 /** Existing layout has already admitted consent, management, org e-sign and effective brand_v3. */
-export async function EsignPanelV3({ session, leaseId }: { session: Session; leaseId: string }) {
+export async function EsignPanelV3({ session, leaseId, paper }: { session: Session; leaseId: string; paper: { esign: string; status: string; archived: boolean; place: string; tenant: string }; tenantCheck?: React.ReactNode; tenantReady?: boolean }) {
   if (!management(session)) return null;
   const [view, data] = await Promise.all([esignFlowV3.view(session, leaseId), esignFlowV3.sendForm(session, leaseId)]);
   const records = view.mode === "online" ? await esignFlowV3.log(session, view.caseId, view.versionId) : [];
-  // The legacy evidence device is a session identifier, not a human-readable device label.
-  // Strip it before the RSC payload, not just from the visible dialog.
-  const log = records.map(row => ({ ...row, device: row.device?.startsWith("session:") ? "needs copy" : row.device }));
-  const invitations: React.ReactNode[] = [];
+  // The reader prefers the recorded user agent. Defense in depth: never send a session identifier as device copy.
+  const log = records.map(row => ({ ...row, device: row.device?.startsWith("session:") ? null : row.device }));
+  const signerInvitations: Record<string, React.ReactNode> = {};
   if (view.mode === "online" && view.state === "open" && view.signers.some(s => s.status === "pending_join")) {
     const tenants = await leaseInviteCardsV3(session, leaseId);
     for (const s of view.signers.filter(s => s.status === "pending_join" && s.contactId)) {
@@ -25,17 +26,21 @@ export async function EsignPanelV3({ session, leaseId }: { session: Session; lea
         : s.role === "owner" ? await inviteCardV3(session, { kind: "owner", contactId: s.contactId! }) : null;
       if (!card || card.state === "joined") continue;
       const kind = s.role === "owner" ? "owner" : "tenant";
-      invitations.push(<InviteCardV3 key={`${kind}:${s.contactId}`} kind={kind} contactId={s.contactId!}
-        leaseId={leaseId} title={kind === "tenant" ? inviteCardCopy(session.locale).tenantTitle.replace("{name}", s.name) : "邀請"}
-        name={s.name} data={card} requestId={randomUUID()} locale={session.locale} />);
+      signerInvitations[`${s.role}:${s.contactId}`] = <InviteCardV3 key={`${kind}:${s.contactId}`} inline kind={kind} contactId={s.contactId!}
+        leaseId={leaseId} title={kind === "tenant" ? inviteCardCopy(session.locale).tenantTitle.replace("{name}", s.name) : inviteCardCopy(session.locale).ownerTitle}
+        name={s.name} data={card} requestId={randomUUID()} locale={session.locale} />;
     }
   }
+  const electronic: EsignCardProps = { leaseId, role: session.role, view, data, log, locale: session.locale, calendar: session.calendar,
+    send: actionEsignSend3, step: actionEsignStep3, signerInvitations };
+  const card = await paperContractAvailableFor(session)
+    ? await PaperContractEntry({ session, leaseId, ...paper, electronic })
+    : <EsignCardV3 key={JSON.stringify(view)} {...electronic} />;
   return <>
     {/* eslint-disable-next-line @next/next/no-css-tags */}
     <link rel="stylesheet" href="/brand/v3/esign.css" />
     {/* eslint-disable-next-line @next/next/no-css-tags */}
     <link rel="stylesheet" href="/brand/v3/invite-card.css" />
-    <EsignCardV3 key={JSON.stringify(view)} leaseId={leaseId} role={session.role} view={view} data={data} log={log}
-      send={actionEsignSend3} step={actionEsignStep3} invitations={invitations} />
+    {card}
   </>;
 }

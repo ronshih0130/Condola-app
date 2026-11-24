@@ -9,6 +9,7 @@ import { brandV3ReadForOrg } from "../brand-v3";
 import { requireCurrentConsent } from "../consent-gate";
 import { getSession } from "../session";
 import { EsignUnavailable, esignAvailableFor, esignEnabled } from "./access";
+import { signingFailure, type SigningResult as Result } from "./failure-v3";
 import type { Stroke } from "./rules";
 import { sendSigning3 } from "./send3";
 import { esignFlowV3, type StepCommand3 } from "./v3";
@@ -33,10 +34,10 @@ function refresh(leaseId: string) {
   revalidatePath("/t/lease");
   revalidatePath("/o/leases/" + leaseId + "/esign");
 }
-type Result = { ok: true; leaseId: string } | { ok: false; error: string };
 const failed = (error: unknown): Result => {
-  if (error instanceof EsignUnavailable) notFound();
-  return { ok: false, error: error instanceof Error && "key" in error ? String((error as { key: string }).key) : "errors.generic" };
+  // Admission failures still 404; an unavailable delivery adapter is an ordinary save failure.
+  if (error instanceof EsignUnavailable && error.reason !== "Email code unavailable") notFound();
+  return signingFailure(error);
 };
 
 /** MGT-158-AC1 / AC17 / AC19: send a 3.0 signing (P-ADM, P-MGR). */

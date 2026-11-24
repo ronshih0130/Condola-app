@@ -330,7 +330,8 @@ DECLARE signature text; fn record; role_name text; t text;
 BEGIN
  FOREACH signature IN ARRAY ARRAY['app.b001s3b_paper_stage(uuid,uuid,text,uuid,uuid,uuid,text,bytea)','app.b001s3b_paper_unstage(uuid,uuid,text,uuid,uuid,uuid)',
   'app.b001s3b_paper_record(uuid,uuid,text,uuid,uuid,uuid,date,uuid[])','app.b001s3b_paper_view(uuid,uuid,text,uuid,text,uuid)',
-  'app.b001s3b_paper_file(uuid,uuid,text,uuid,text,uuid,uuid)','app.b001s3b_paper_stage_sweep(text,integer)'] LOOP
+  'app.b001s3b_paper_file(uuid,uuid,text,uuid,text,uuid,uuid)','app.b001s3b_paper_stage_sweep(text,integer)',
+  'app.b001s3b_paper_void(uuid,uuid,text,uuid,uuid,uuid,uuid,text)','app.b001s3b_paper_void_history(uuid,uuid,text,uuid,uuid,timestamptz,uuid,integer)'] LOOP
   SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
   IF NOT fn.prosecdef OR fn.provolatile<>'v' OR fn.proowner<>'postgres'::regrole
    OR fn.proconfig[1] IS DISTINCT FROM 'search_path=pg_catalog, pg_temp'
@@ -348,14 +349,19 @@ BEGIN
  FOREACH signature IN ARRAY ARRAY['app.b001s3b_enabled(uuid)','app.b001s3b_scope(uuid,uuid,text)','app.b001s3b_session_actor(uuid)',
   'app.b001s3b_staff_recheck(uuid,uuid,uuid)','app.b001s3b_admit(uuid,uuid,text,uuid)','app.b001s3b_org_today(uuid)','app.b001s3b_online_open(uuid,uuid)',
   'app.b001s3b_lease_signed(uuid,uuid)','app.b001s3b_reader_ok(uuid,uuid,uuid,uuid,text,uuid)','app.b001s3b_mime(bytea)',
-  'app.b001s3b_paper_write_guard()','app.b001s3b_paper_archive_guard()','app.b001s3b_v3_paper_closed()','app.b001s3b_paper_final()'] LOOP
+  'app.b001s3b_paper_write_guard()','app.b001s3b_paper_archive_guard()','app.b001s3b_v3_paper_closed()','app.b001s3b_paper_final()','app.b001s3b_void_reason_valid(text)','app.b001s3b_void_ancestry(uuid,uuid)'] LOOP
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
+  IF fn.proowner<>'postgres'::regrole OR fn.proconfig[1] IS DISTINCT FROM 'search_path=pg_catalog, pg_temp'
+    OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE') THEN
+    RAISE EXCEPTION 'B001-S3b private helper owner/config/PUBLIC ACL mismatch: %',signature;
+  END IF;
   FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
    IF has_function_privilege(role_name,signature::regprocedure,'EXECUTE') THEN
     RAISE EXCEPTION 'B001-S3b helper EXECUTE to %: %',role_name,signature;
    END IF;
   END LOOP;
  END LOOP;
- FOREACH t IN ARRAY ARRAY['app.lease_paper_staged_files','app.lease_paper_contracts','app.lease_paper_contract_files'] LOOP
+ FOREACH t IN ARRAY ARRAY['app.lease_paper_staged_files','app.lease_paper_contracts','app.lease_paper_contract_files','app.lease_paper_void_signature_snapshots'] LOOP
   IF NOT (SELECT relrowsecurity AND relforcerowsecurity FROM pg_class WHERE oid=t::regclass) THEN RAISE EXCEPTION 'B001-S3b table RLS/FORCE is off: %',t; END IF;
   FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
    IF has_table_privilege(role_name,t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') THEN

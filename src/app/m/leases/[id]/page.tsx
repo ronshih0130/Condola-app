@@ -1,4 +1,7 @@
+import { EsignPanelV3 } from "@/components/v3/m/leases/esign-panel";
 import { esignV3PresentationFor } from "@/server/esign/ui-v3";
+import { PaperContractEntry } from "@/components/v3/paper-contract/entry";
+import { paperContractAvailableFor } from "@/server/paper-contract-v3";
 import { randomUUID } from "node:crypto";
 import { archiveCopy } from "@/i18n/record-archive";
 import { InviteCardV3 } from "@/components/v3/m/invite-card";
@@ -60,8 +63,9 @@ export default async function LeasePage({
   const query = await searchParams;
   const tab = query.tab || "summary";
   const session = await getSession();
-  // MGT-158-AC7: the appended 3.0 card replaces the legacy click-sign/paper tab contents.
+  // MGT-158-AC7/14: replace click-sign only when covered; keep legacy paper when S3b is OFF.
   const signingV3 = await esignV3PresentationFor(session);
+  const paperV3 = await paperContractAvailableFor(session);
   const t = makeT(session.locale);
   const dict = dictionary(session.locale);
   const detail = await leaseDetail(session, id);
@@ -340,18 +344,21 @@ export default async function LeasePage({
           </div>
         </div>
       ) : null}
-      {tab === "sign" && !signingV3 ? (
+      {signingV3 && (tab === "summary" || tab === "sign") ? <EsignPanelV3 session={session} leaseId={id}
+        paper={{ place: displaySampleName(lease.place), tenant: displaySampleName(lease.tenant), esign: lease.esign, status: lease.status, archived: lease.archiveState !== "active" }} /> : null}
+      {paperV3 && !signingV3 && (tab === "summary" || tab === "sign") ? <PaperContractEntry place={displaySampleName(lease.place)} tenant={displaySampleName(lease.tenant)} session={session} leaseId={id} esign={lease.esign} status={lease.status} archived={lease.archiveState !== "active"} /> : null}
+      {tab === "sign" && !paperV3 ? (
         <div className="grid2">
-          {idBlocked ? (
+          {idBlocked && !signingV3 ? (
             <div className="card pad" id="idvSignWait" data-testid="idv-sign-wait">
               <h3>{t("idv_gate_h")}</h3>
               <p>{t("idv_sign_wait")}</p>
             </div>
           ) : null}
-          {!idBlocked ? (
+          {!idBlocked || signingV3 ? (
           <>
           <div className="card pad">
-            {lease.esign === "imported" ? (
+            {signingV3 ? null : lease.esign === "imported" ? (
               <p data-testid="lease-imported-sign">{t("i_esign_imported")}</p>
             ) : (
               <>
@@ -402,7 +409,7 @@ export default async function LeasePage({
             </div>
             )}
           </div>
-          {lease.esign === "imported" ? null : (
+          {signingV3 || lease.esign === "imported" ? null : (
           <div className="card pad">
             <h3>{t("i_manager_sign")}</h3>
             {managerSig?.status === "signed" ? (

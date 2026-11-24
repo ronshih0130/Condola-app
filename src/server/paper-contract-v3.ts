@@ -55,22 +55,24 @@ export async function paperContractAvailableFor(session: Pick<Session, "orgId"> 
 }
 
 export type PaperFailure = "disabled" | "forbidden" | "invalid" | "not_found" | "signed" | "open" | "limit" | "conflict"
-  | "busy" | "id_required" | "failed";
+  | "busy" | "id_required" | "already_voided" | "state_conflict" | "failed";
 export type PaperStageResult = { ok: true; stagedId: string; replayed: boolean } | { ok: false; reason: PaperFailure };
 export type PaperUnstageResult = { ok: true } | { ok: false; reason: PaperFailure };
 export type PaperRecordResult =
-  | { ok: true; contractId: string; activated: boolean; invoiceId: string | null; replayed: boolean }
+  | { ok: true; contractId: string; activated: boolean; invoiceId: string | null; replayed: boolean; voided: boolean }
   | { ok: false; reason: PaperFailure };
 export type PaperFileSummary = { id: string; name: string; mime: string; size: number };
 export type PaperContractView = {
   contract: { id: string; signedOn: string; uploadedAt: string; uploadedBy: { id: string; name: string | null }; files: PaperFileSummary[] } | null;
   legacy: { id: string; name: string; uploadedAt: string; size: number }[];
+  /** Present only for an admitted native admin/manager. */
+  voidedCount?: number;
 };
 type Persona = "staff" | "tenant" | "owner";
 type Deps = { transaction?: typeof svc };
 
 const MIMES = new Set(["application/pdf", "image/jpeg", "image/png", "image/webp"]);
-const FAILURES = new Set<PaperFailure>(["disabled", "invalid", "not_found", "signed", "open", "limit", "conflict"]);
+const FAILURES = new Set<PaperFailure>(["disabled", "invalid", "not_found", "signed", "open", "limit", "conflict", "already_voided", "state_conflict"]);
 
 function sqlCode(error: unknown): unknown {
   const e = error as { code?: unknown; cause?: { code?: unknown } } | null;
@@ -212,7 +214,7 @@ export async function recordPaperContract3(input: Session, form: { requestId: st
         if (failed.reason === "failed") throw new Refused("failed");
         return failed;
       }
-      if (v.replayed) return { ok: true as const, contractId: v.contractId, activated: false, invoiceId: null, replayed: true };
+      if (v.replayed) return { ok: true as const, contractId: v.contractId, activated: false, invoiceId: null, replayed: true, voided: v.voided === true };
       const files = Array.isArray(v.files) ? v.files as { id: unknown; size: unknown }[] : [];
       if (!files.length || !files.every((f) => isUuid(f.id) && Number.isInteger(f.size)) || typeof v.recordedAt !== "string") throw new Refused("failed");
       const activation = await activatePaperContract3(client, session, form.leaseId, {
@@ -222,7 +224,7 @@ export async function recordPaperContract3(input: Session, form: { requestId: st
         [session.orgId, form.leaseId])).rows[0];
       if (!after || JSON.stringify(after) !== JSON.stringify(target)) throw new Refused("not_found");
       try { await assertCurrentArchiveCaller(client, session); } catch (error) { if (error instanceof FlowError) throw new Refused("not_found"); throw error; }
-      return { ok: true as const, contractId: v.contractId, ...activation, replayed: false };
+      return { ok: true as const, contractId: v.contractId, ...activation, replayed: false, voided: false };
     });
   } catch (error) {
     // svc rolls back and rethrows SQL errors as FlowError(key) with cause.code (mapDbError): read the SQLSTATE first.
@@ -322,7 +324,8 @@ function parseView(value: unknown): PaperContractView | null {
   }
   const legacy = (v.legacy as Record<string, unknown>[]);
   if (!legacy.every((l) => isUuid(l.id) && typeof l.name === "string" && typeof l.uploadedAt === "string" && Number.isInteger(l.size))) return null;
-  return { contract, legacy: legacy.map((l) => ({ id: l.id as string, name: l.name as string, uploadedAt: l.uploadedAt as string, size: l.size as number })) };
+  if (v.voidedCount !== undefined && (!Number.isInteger(v.voidedCount) || (v.voidedCount as number) < 0)) return null;
+  return { ...(v.voidedCount === undefined ? {} : { voidedCount: v.voidedCount as number }), contract, legacy: legacy.map((l) => ({ id: l.id as string, name: l.name as string, uploadedAt: l.uploadedAt as string, size: l.size as number })) };
 }
 
 /**
@@ -378,4 +381,95 @@ export async function paperContractFile3(input: Session, leaseId: string, fileId
 export async function runPaperStageSweep(mode: "dry_run" | "delete", limit = 500, deps: Deps = {}) {
   return (deps.transaction ?? svc)(null, async (client) =>
     (await client.query<{ result: unknown }>("SELECT app.b001s3b_paper_stage_sweep($1::text,$2::integer) AS result", [mode, limit])).rows[0]?.result ?? null);
+}
+
+/** PR-080 / N2: the exact whitespace set is also in app.b001s3b_void_reason_valid. Count Unicode code points. */
+export function paperVoidReasonValid(reason: unknown): reason is string {
+  return typeof reason === "string" && !reason.includes("\u0000") && Array.from(reason).length <= 2000
+    && /[^\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]/u.test(reason);
+}
+export type PaperVoidResult = { ok: true; contractId: string; voidedAt: string; replayed: boolean } | { ok: false; reason: PaperFailure };
+export type PaperVoidCursor = { voidedAt: string; contractId: string };
+export type PaperVoidHistory = {
+  total: number;
+  items: { contractId: string; voidedAt: string; voidedBy: { id: string; name: string | null }; reason: string;
+    signedOn: string; recordedAt: string; uploadedBy?: { id: string; name: string | null }; files: PaperFileSummary[] }[];
+  next: PaperVoidCursor | null;
+};
+
+/** MGT-158-AC25: SQL owns the whole void transaction, including archive locks, attribution and closing admission. */
+export async function voidPaperContract3(input: Session, form: { requestId: string; leaseId: string; contractId: string; reason: string }, deps: Deps = {}): Promise<PaperVoidResult> {
+  const guard = guardEffectiveSession(input, "leases.edit");
+  const session = staffWriter(await guard.catch(denied));
+  if (!session || session.role !== "admin") return { ok: false, reason: "forbidden" };
+  if (!isUuid(form?.requestId) || !isUuid(form?.leaseId) || !isUuid(form?.contractId) || !paperVoidReasonValid(form?.reason)) return { ok: false, reason: "invalid" };
+  try {
+    const value = await (deps.transaction ?? svc)(session.userId, async (client) => {
+      await pin(client, session);
+      return (await client.query<{ result: unknown }>(
+        "SELECT app.b001s3b_paper_void($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::text) AS result",
+        [...sessionArgs(session), form.requestId, form.leaseId, form.contractId, form.reason])).rows[0]?.result;
+    });
+    const v = value as Record<string, unknown> | null;
+    if (v?.status === "voided" && isUuid(v.contractId) && typeof v.voidedAt === "string" && typeof v.replayed === "boolean") {
+      return { ok: true, contractId: v.contractId, voidedAt: v.voidedAt, replayed: v.replayed };
+    }
+    return answerFailure("void", value);
+  } catch (error) { return failure("void", error); }
+}
+
+/** AC25 staff history: native admin/manager only; no hashes/bytes, bounded keyset pages. */
+export async function paperVoidHistory3(input: Session, leaseId: string,
+  page: { limit?: number; cursor?: PaperVoidCursor | null } = {}, deps: Deps = {}): Promise<PaperVoidHistory | null> {
+  const guard = guardEffectiveSession(input, "leases.edit");
+  const session = staffWriter(await guard.catch(denied));
+  const limit = page.limit ?? 25, cursor = page.cursor;
+  if (!session || !isUuid(leaseId) || !Number.isInteger(limit) || limit < 1 || limit > 100
+    || (cursor && (!isUuid(cursor.contractId) || typeof cursor.voidedAt !== "string" || cursor.voidedAt.length > 40 || !Number.isFinite(Date.parse(cursor.voidedAt))))) return null;
+  try {
+    const value = await (deps.transaction ?? svc)(session.userId, async (client) => {
+      await pin(client, session);
+      const result = (await client.query<{ result: unknown }>(
+        "SELECT app.b001s3b_paper_void_history($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::timestamptz,$7::uuid,$8::integer) AS result",
+        [...sessionArgs(session), leaseId, cursor?.voidedAt ?? null, cursor?.contractId ?? null, limit])).rows[0]?.result;
+      const page = result as { status?: string; items?: Record<string, unknown>[] } | null;
+      if (page?.status !== "ok" || !Array.isArray(page.items)) return result;
+      const ids = page.items.map(item => item.contractId).filter(isUuid);
+      if (ids.length) {
+        // Only gateway-admitted records, pinned to session org/lease. The record audit identifies the uploader;
+        // private contract tables have no service-role SELECT grant and must remain gateway-only.
+        const people = await client.query<{ id: string; uploaded_by: string; name: string | null }>(
+          `SELECT a.row_id AS id, a.actor_user_id::text AS uploaded_by, u.display_name AS name
+             FROM public.audit_log a LEFT JOIN public.profiles u ON u.id=a.actor_user_id
+            WHERE a.org_id=$1 AND a.new_row->>'leaseId'=$2::text AND a.row_id=ANY($3::text[])
+              AND a.table_name='lease_paper_contracts' AND a.event_type='paper_contract_recorded'
+              AND a.action='insert'`,
+          [session.orgId, leaseId, ids]);
+        for (const item of page.items) {
+          const person = people.rows.find(row => row.id === item.contractId);
+          if (person) item.uploadedBy = { id: person.uploaded_by, name: person.name };
+        }
+      }
+      return result;
+    });
+    const v = value as Record<string, unknown> | null;
+    if (v?.status !== "ok" || !Number.isInteger(v.total) || (v.total as number) < 0 || !Array.isArray(v.items)) return null;
+    const items: PaperVoidHistory["items"] = [];
+    for (const item of v.items as Record<string, unknown>[]) {
+      const by = item.voidedBy as Record<string, unknown> | null;
+      const files = item.files as Record<string, unknown>[] | null;
+      if (!isUuid(item.contractId) || typeof item.voidedAt !== "string" || !by || !isUuid(by.id)
+        || typeof item.reason !== "string" || typeof item.signedOn !== "string" || typeof item.recordedAt !== "string"
+        || !Array.isArray(files) || !files.every(f => isUuid(f.id) && typeof f.name === "string" && typeof f.mime === "string" && MIMES.has(f.mime) && Number.isInteger(f.size))) return null;
+      items.push({ contractId: item.contractId, voidedAt: item.voidedAt, voidedBy: { id: by.id, name: typeof by.name === "string" ? by.name : null },
+        reason: item.reason, signedOn: item.signedOn, recordedAt: item.recordedAt,
+        uploadedBy: item.uploadedBy as { id: string; name: string | null } | undefined,
+        files: files.map(f => ({ id: f.id as string, name: f.name as string, mime: f.mime as string, size: f.size as number })) });
+    }
+    const more = items.length > limit, result = items.slice(0, limit), last = result.at(-1);
+    return { total: v.total as number, items: result, next: more && last ? { voidedAt: last.voidedAt, contractId: last.contractId } : null };
+  } catch (error) {
+    if (sqlCode(error) !== "42501") logServerError("b001s3b_void_history", error);
+    return null;
+  }
 }

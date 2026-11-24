@@ -2,21 +2,24 @@
 
 import React, { useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
-import type { OrgRole } from "../../../../server/types";
-import { refusalSentence, sendRefusal, staffSigningRole, type SendForm, type SigningAction, type SigningLog, type SigningView } from "./esign-model";
+import { esignCopy, esignText } from "../../../../i18n/lanes/brand-v3-esign";
+import type { Locale } from "../../../../i18n";
+import type { CalendarMode, OrgRole } from "../../../../server/types";
+import { refusalSentence, sendRefusal, signingLead, staffSigningRole, type SendForm, type SigningAction, type SigningLog, type SigningView } from "./esign-model";
 import { SigningDocumentForm, SigningLogContent, SigningSendForm, SigningStatus, SigningVoidForm } from "./esign-views";
 
-type Props = { leaseId: string; role: OrgRole | null; view: SigningView; data: SendForm; log: SigningLog;
-  send: SigningAction; step: SigningAction; invitations?: ReactNode;
-  /** Later slices supply real destinations/slots; never fabricate a signing or paper endpoint. */
+export type EsignCardProps = { leaseId: string; role: OrgRole | null; view: SigningView; data: SendForm; log: SigningLog;
+  send: SigningAction; step: SigningAction; invitations?: ReactNode; signerInvitations?: Record<string, ReactNode>; locale?: Locale; calendar?: CalendarMode;
+  /** Paper is wired by the shared card; a signer link requires a real 3.0 staff destination. */
   signerHref?: string; paperEntry?: ReactNode; onPaper?: () => void };
 
-export function EsignCardV3(props: Props) {
+export function EsignCardV3(props: EsignCardProps) {
   if (!staffSigningRole(props.role)) return null;
   if (props.data.onlineSendBlocked && (props.view.mode === "none" || props.view.state === "voided")) return null;
   return <SigningController {...props} />;
 }
-function SigningController({ leaseId, role, view, data, log, send, step, invitations, signerHref, paperEntry, onPaper }: Props) {
+function SigningController({ leaseId, role, view, data, log, send, step, invitations, signerInvitations, signerHref, paperEntry, onPaper, locale = "zh-TW", calendar = "gregorian" }: EsignCardProps) {
+  const c = esignCopy(locale);
   const router = useRouter();
   const self = data.organization.firm_kind === "self";
   const resend = view.mode === "online" ? view.resend : null;
@@ -51,7 +54,7 @@ function SigningController({ leaseId, role, view, data, log, send, step, invitat
     if (locked.current || !pair) return;
     const refusal = sendRefusal(data, pair, company, date, view);
     if (refusal) {
-      setError(refusalSentence(refusal, data.companySigners.find(s => s.id === company)?.name ?? "", data.organization.name));
+      setError(refusalSentence(refusal, data.companySigners.find(s => s.id === company)?.name ?? "", data.organization.name, undefined, locale));
       return;
     }
     const form = new FormData(event.currentTarget);
@@ -66,11 +69,11 @@ function SigningController({ leaseId, role, view, data, log, send, step, invitat
       }
       // Browser DATE remains YYYY-MM-DD. No Date.toISOString() on submitted input.
       const result = await send(form);
-      if (!result.ok) { setError("needs copy"); return; }
+      if (!result.ok) { setError(refusalSentence(result.reason, data.companySigners.find(s => s.id === company)?.name ?? "", data.organization.name, result.retryAfterSeconds, locale)); return; }
       // Refresh replaces the keyed card with authoritative state; never show an optimistic success.
       sent.current = true; router.refresh();
       return;
-    } catch { setError("needs copy"); }
+    } catch { setError(c.saveFailure); }
     finally { if (!sent.current) { locked.current = false; setBusy(false); } }
   }
   async function submitStep(event: React.FormEvent<HTMLFormElement>) {
@@ -84,28 +87,28 @@ function SigningController({ leaseId, role, view, data, log, send, step, invitat
     locked.current = true; setBusy(true); setError("");
     try {
       const result = await step(form);
-      if (!result.ok) { setError("needs copy"); return; }
+      if (!result.ok) { setError(refusalSentence(result.reason, data.companySigners.find(s => s.id === company)?.name ?? "", data.organization.name, result.retryAfterSeconds, locale)); return; }
       locked.current = false;
       close(); router.refresh();
       if (modal === "void" && afterVoidPaper) onPaper?.();
-    } catch { setError("needs copy"); }
+    } catch { setError(c.saveFailure); }
     finally { locked.current = false; setBusy(false); }
   }
-  return <section id="esign" className="v3-esign" data-testid="esign-v3" aria-label="簽約"><h2>簽約</h2>
+  return <section id="esign" className="v3-esign" data-testid="esign-v3" aria-label={c.title}><h2>{c.title}</h2>
     {editing ? <>
-      {resend && view.mode === "online" ? <a className="btn txt" href={`/api/esign/${view.caseId}/${resend.previousVersionId}`} target="_blank" rel="noreferrer">下載租約</a> : null}
-      <SigningSendForm data={data} leaseId={leaseId} pair={pair} companySigner={company} date={date} foreign={foreign}
+      {resend && view.mode === "online" ? <a className="btn txt" href={`/api/esign/${view.caseId}/${resend.previousVersionId}`} target="_blank" rel="noreferrer">{c.download}</a> : null}
+      <SigningSendForm locale={locale} data={data} leaseId={leaseId} pair={pair} companySigner={company} date={date} foreign={foreign}
         busy={busy} error={error} reusePdf={!!resend} paperEntry={paperEntry} onPair={setPair} onCompany={setCompany} onDate={setDate}
         onForeign={(id, checked) => setForeign(list => checked ? [...new Set([...list, id])] : list.filter(v => v !== id))} onSubmit={submitSend} />
-    </> : view.mode === "online" ? <SigningStatus view={view} role={role} timezone={data.organization.timezone} ownerSelf={self}
-      invitations={invitations} signerHref={signerHref} paperReady={!!onPaper} onResend={() => { setError(""); setEditing(true); }}
-      onVoid={paper => { setAfterVoidPaper(paper); setReason(paper && view.halted === "objection" ? "租客不同意以電子方式簽署" : ""); open("void"); }}
+    </> : view.mode === "online" ? <SigningStatus locale={locale} calendar={calendar} view={view} role={role} timezone={data.organization.timezone} ownerSelf={self}
+      invitations={invitations} signerInvitations={signerInvitations} signerHref={signerHref} paperReady={!!onPaper} onResend={() => { setError(""); setEditing(true); }}
+      onVoid={paper => { setAfterVoidPaper(paper); setReason(paper ? signingLead(view, data.organization.timezone, self, calendar, locale) : ""); open("void"); }}
       onLog={() => open("log")} onDocument={id => { setDocumentSigner(id); setDocumentType(""); open("document"); }} /> : null}
-    {modal && view.mode === "online" ? <dialog ref={dialog} className="v3-esign-dialog" aria-label={modal === "void" ? "確定作廢此份簽署？" : modal === "log" ? "簽署紀錄" : `核對${view.signers.find(s => s.userId === documentSigner)?.name ?? ""}的證件`}
+    {modal && view.mode === "online" ? <dialog ref={dialog} className="v3-esign-dialog" aria-label={modal === "void" ? c.voidTitle : modal === "log" ? c.log : esignText(c.documentTitle, { name: view.signers.find(s => s.userId === documentSigner)?.name ?? "" })}
       onCancel={event => { event.preventDefault(); close(); }}>
-      {modal === "void" ? <SigningVoidForm reason={reason} busy={busy} error={error} onReason={setReason} onClose={close} onSubmit={submitStep} />
-        : modal === "document" ? <SigningDocumentForm name={view.signers.find(s => s.userId === documentSigner)?.name ?? ""} documentType={documentType} busy={busy} error={error} onType={setDocumentType} onClose={close} onSubmit={submitStep} />
-          : <SigningLogContent log={log} view={view} timezone={data.organization.timezone} onClose={close} />}
+      {modal === "void" ? <SigningVoidForm locale={locale} reason={reason} busy={busy} error={error} onReason={setReason} onClose={close} onSubmit={submitStep} />
+        : modal === "document" ? <SigningDocumentForm locale={locale} name={view.signers.find(s => s.userId === documentSigner)?.name ?? ""} documentType={documentType} busy={busy} error={error} onType={setDocumentType} onClose={close} onSubmit={submitStep} />
+          : <SigningLogContent locale={locale} calendar={calendar} log={log} view={view} timezone={data.organization.timezone} onClose={close} />}
     </dialog> : null}
   </section>;
 }

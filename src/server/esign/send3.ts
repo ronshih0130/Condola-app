@@ -10,6 +10,7 @@ import { FlowError } from "../errors";
 import { issuePortalInvite } from "../portal-invite";
 import type { Session } from "../types";
 import { EsignDenied, EsignUnavailable, esignEnabled, requireEsign, requireManagement } from "./access";
+import { requireSelfManagingSigner } from "./self-signer3";
 import { signingDeadline3 } from "./deadline3";
 import { esignFlowV3, type EsignFlowV3, type SendInput3 } from "./v3";
 
@@ -37,6 +38,7 @@ export async function sendSigning3(
   const unjoined = await (deps.run ?? svc)(session.userId, async (c) => {
     const org = await c.query<{ v3: boolean }>("SELECT app.org_brand_v3_effective($1::uuid) AS v3", [session.orgId]);
     if (org.rows[0]?.v3 !== true) throw new EsignUnavailable("3.0 signing unavailable");
+    await requireSelfManagingSigner(c, session, input);
     await signingDeadline3(c, session.orgId, input.signBy, new Date().toISOString());
     const lease = await c.query<{ open: boolean; signed: boolean; paper: boolean; tenants: number; owners: number }>(
       `SELECT EXISTS (SELECT 1 FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id WHERE ec.lease_id=l.id AND ec.org_id=l.org_id
@@ -62,7 +64,7 @@ export async function sendSigning3(
     if (input.pair === "company_tenant") {
       const signer = input.companySignerId ?? session.userId;
       const ok = await c.query<{ ok: boolean }>("SELECT app.b001s3a_company_signer_ok($1::uuid,$2::uuid) AS ok", [session.orgId, signer]);
-      if (ok.rows[0]?.ok !== true) throw new EsignDenied("Signer not eligible");
+      if (ok.rows[0]?.ok !== true) throw new EsignDenied("Company signer not eligible");
     }
     const rows = await c.query<{ contact_id: string; role: "tenant" | "owner" }>(
       `SELECT DISTINCT c.id::text AS contact_id, 'tenant'::text AS role
