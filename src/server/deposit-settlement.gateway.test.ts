@@ -6,8 +6,11 @@ import {
   finalizeSettlement,
   getDepositSettlementStatus,
   openSettlement,
+  parsePosition,
+  parseWriteAnswer,
   recordPayment,
 } from "./deposit-settlement";
+import { settlementPosition, settlementTotals } from "../lib/deposit-settlement";
 import { FlowError } from "./errors";
 import type { Session } from "./types";
 
@@ -33,53 +36,109 @@ test("deposit settlement validates org and environment before returning", () => 
 
 });
 
+const ORG = "10000000-0000-4000-8000-000000000001";
 const target = {
+  requestId: "70000000-0000-4000-8000-000000000001",
   leaseId: "20000000-0000-4000-8000-000000000001",
   settlementId: "30000000-0000-4000-8000-000000000001",
   expectedRevision: "1",
 };
-const writers: ReadonlyArray<readonly [string, (session: Session) => Promise<unknown>]> = [
-  ["openSettlement", session => openSettlement(session, {
-    leaseId: target.leaseId, basis: "move_out", depositHeldMinor: "10000", currency: "TWD",
-  })],
-  ["addOrUpdateLine", session => addOrUpdateLine(session, {
-    ...target, lineId: "40000000-0000-4000-8000-000000000001", itemKey: "cleaning", amountMinor: "100", reason: "Cleaning",
-  })],
-  ["attachEvidence", session => attachEvidence(session, {
-    ...target, evidenceId: "50000000-0000-4000-8000-000000000001",
-    source: { kind: "handover_attachment", attachmentId: "60000000-0000-4000-8000-000000000001" },
-  })],
-  ["finalizeSettlement", session => finalizeSettlement(session, {
-    ...target, expectedTotalDeductionMinor: "100",
-  })],
-  ["recordPayment", session => recordPayment(session, {
-    ...target, requestId: "70000000-0000-4000-8000-000000000001",
-    direction: "refund", amountMinor: "9900", currency: "TWD", method: "bank_transfer",
-  })],
-];
-
-for (const [name, write] of writers) {
-  test(`${name} remains disabled without a DB client for valid org scopes`, async () => {
-    for (const environment of ["live", "sandbox"] as const) {
-      const session = {
-        orgId: "10000000-0000-4000-8000-000000000001",
-        environment,
-      } as Session;
-      assert.deepEqual(await write(session), { ok: false, reason: "disabled" });
-    }
-  });
-
-  test(`${name} rejects bad org and environment before returning disabled`, async () => {
-    for (const orgId of ["", " ", null, undefined]) {
-      const session = { orgId, environment: "live" } as unknown as Session;
-      await assert.rejects(() => write(session), FlowError);
-    }
-    for (const environment of ["", "production", null, undefined]) {
-      const session = {
-        orgId: "10000000-0000-4000-8000-000000000001",
-        environment,
-      } as unknown as Session;
-      await assert.rejects(() => write(session), FlowError);
-    }
-  });
+const staff = (role: Session["role"], extra: Partial<Session> = {}): Session => ({
+  kind: "staff", role, orgId: ORG, liveOrgId: ORG, environment: "live", userId: "80000000-0000-4000-8000-000000000001",
+  sessionId: "90000000-0000-4000-8000-000000000001", name: "Synthetic", email: "", locale: "zh-TW", calendar: "gregorian", leaseId: null, ...extra,
+} as Session);
+/** A transaction stub: records the SQL and returns `answer` from the gateway call. */
+function stub(answer: unknown) {
+  const calls: { sql: string; params: unknown[] }[] = [];
+  const transaction = (async (_user: string | null, fn: (client: { query: (sql: string, params?: unknown[]) => Promise<unknown> }) => Promise<unknown>) =>
+    fn({ query: async (sql: string, params: unknown[] = []) => { calls.push({ sql, params }); return { rows: [{ result: answer }] }; } })) as never;
+  return { calls, transaction };
 }
+
+// MGT-107-AC7: maintenance, tenants and owners never reach a writer; admin, manager and accountant (pay.record) do.
+test("writers refuse non-pay.record sessions before any database call (MGT-107-AC7)", async () => {
+  for (const session of [staff("maintenance"), { ...staff(null), kind: "tenant" } as Session, { ...staff(null), kind: "owner" } as Session]) {
+    const s = stub({ status: "saved" });
+    assert.deepEqual(await openSettlement(session, { requestId: target.requestId, leaseId: target.leaseId, depositHeldMinor: "100" }, s), { ok: false, reason: "forbidden" });
+    assert.deepEqual(await addOrUpdateLine(session, { ...target, op: "begin_correction" }, s), { ok: false, reason: "forbidden" });
+    assert.deepEqual(await finalizeSettlement(session, { ...target, expectedDepositMinor: "0", expectedTotalDeductionMinor: "0", expectedLineCount: 0 }, s), { ok: false, reason: "forbidden" });
+    assert.equal(s.calls.length, 0);
+  }
+});
+
+test("writers reject malformed input before any database call", async () => {
+  for (const role of ["admin", "manager", "accountant"] as const) {
+    const s = stub({ status: "saved" });
+    const bad = [
+      openSettlement(staff(role), { requestId: "x", leaseId: target.leaseId, depositHeldMinor: "100" }, s),
+      openSettlement(staff(role), { requestId: target.requestId, leaseId: target.leaseId, depositHeldMinor: "1.5" }, s),
+      openSettlement(staff(role), { requestId: target.requestId, leaseId: target.leaseId, depositHeldMinor: "1000000000000001" }, s),
+      addOrUpdateLine(staff(role), { ...target, op: "save_line", category: " ", amountMinor: "100" }, s),
+      addOrUpdateLine(staff(role), { ...target, op: "save_line", category: "清潔", amountMinor: "0" }, s),
+      addOrUpdateLine(staff(role), { ...target, op: "save_line", category: "清潔", amountMinor: "-1" }, s),
+      addOrUpdateLine(staff(role), { ...target, op: "remove_line", lineId: "nope" }, s),
+      addOrUpdateLine(staff(role), { ...target, expectedRevision: "0", op: "begin_correction" }, s),
+      finalizeSettlement(staff(role), { ...target, expectedDepositMinor: "0", expectedTotalDeductionMinor: "0", expectedLineCount: 201 }, s),
+    ];
+    for (const result of await Promise.all(bad)) assert.deepEqual(result, { ok: false, reason: "invalid" });
+    assert.equal(s.calls.length, 0);
+  }
+});
+
+test("writers pin org and env, call exactly one gateway, and parse a saved answer strictly", async () => {
+  const s = stub({ status: "saved", settlementId: target.settlementId, revision: 2, draftVersion: 1, lineId: null, replayed: false });
+  const out = await addOrUpdateLine(staff("accountant"), { ...target, op: "save_line", category: "  清潔費  ", amountMinor: "150000", note: null }, s);
+  assert.deepEqual(out, { ok: true, settlementId: target.settlementId, revision: "2", draftVersion: 1, lineId: null, replayed: false });
+  assert.match(s.calls[1].sql, /set_config\('app\.active_org_id'/);
+  assert.deepEqual(s.calls[1].params, [ORG, "live"]);
+  assert.match(s.calls[2].sql, /^SELECT app\.b011_edit_draft\(/);
+  assert.equal((s.calls[2].params as unknown[])[10], "清潔費");
+  assert.equal(s.calls.filter(c => /app\.b011_/.test(c.sql)).length, 1);
+});
+
+test("answers: unexpected shapes are failures, never success; stale/exists/conflict map through", () => {
+  assert.deepEqual(parseWriteAnswer("open", { status: "saved", settlementId: target.settlementId, revision: 1, replayed: false }), { ok: false, reason: "failed" });
+  assert.deepEqual(parseWriteAnswer("open", { status: "weird" }), { ok: false, reason: "failed" });
+  assert.deepEqual(parseWriteAnswer("open", { status: "exists", settlementId: target.settlementId }), { ok: false, reason: "exists", settlementId: target.settlementId });
+  assert.deepEqual(parseWriteAnswer("edit", { status: "stale", revision: 4 }), { ok: false, reason: "stale", revision: "4" });
+  assert.deepEqual(parseWriteAnswer("send", { status: "stale", revision: 4, depositMinor: "10", totalMinor: "12", lineCount: 2 }),
+    { ok: false, reason: "stale", revision: "4", depositMinor: "10", totalMinor: "12", lineCount: 2 });
+  for (const status of ["disabled", "invalid", "state", "conflict"]) assert.deepEqual(parseWriteAnswer("send", { status }), { ok: false, reason: status });
+  // A send whose position is internally inconsistent is a failure.
+  const position = { versionNo: 1, depositMinor: "1000", totalMinor: "1200", refundDueMinor: "0", topupDueMinor: "200", refundedMinor: "0",
+    toppedUpMinor: "0", remainingRefundMinor: "0", remainingTopupMinor: "200" };
+  assert.equal(parseWriteAnswer("send", { status: "saved", settlementId: target.settlementId, revision: 3, versionNo: 1, position, replayed: false }).ok, true);
+  assert.equal(parseWriteAnswer("send", { status: "saved", settlementId: target.settlementId, revision: 3, versionNo: 1,
+    position: { ...position, remainingTopupMinor: "100" }, replayed: false }).ok, false);
+  assert.equal(parsePosition({ ...position, remainingRefundMinor: "1" }), null);
+});
+
+test("money rules (G7, PR-071): refund never negative, excess is 應補, remaining position net of recorded money", () => {
+  assert.deepEqual(settlementTotals("1000000", ["700000", "500000"]), { depositMinor: "1000000", totalMinor: "1200000", refundDueMinor: "0", topupDueMinor: "200000" });
+  assert.deepEqual(settlementTotals("1000000", []), { depositMinor: "1000000", totalMinor: "0", refundDueMinor: "1000000", topupDueMinor: "0" });
+  assert.deepEqual(settlementTotals("0", []), { depositMinor: "0", totalMinor: "0", refundDueMinor: "0", topupDueMinor: "0" });
+  assert.throws(() => settlementTotals("0", ["0"]));
+  assert.throws(() => settlementTotals("0", ["1000000000000000", "1"]));
+  // Q1: v1 T>D, top-up recorded; v2 lowers T below D → the remaining refund includes returning the top-up.
+  assert.deepEqual(settlementPosition({ depositMinor: "1000000", totalMinor: "800000" }, "0", "200000"), { remainingRefundMinor: "400000", remainingTopupMinor: "0" });
+  assert.deepEqual(settlementPosition({ depositMinor: "1000000", totalMinor: "1300000" }, "0", "200000"), { remainingRefundMinor: "0", remainingTopupMinor: "100000" });
+  let seed = 7;
+  const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  for (let i = 0; i < 2000; i++) {
+    const d = String(rnd(10) === 0 ? 0 : rnd(5_000_000));
+    const lines = Array.from({ length: rnd(5) }, () => String(1 + rnd(2_000_000)));
+    const t = settlementTotals(d, lines);
+    assert.ok(t.refundDueMinor === "0" || t.topupDueMinor === "0");
+    assert.equal(BigInt(t.refundDueMinor) - BigInt(t.topupDueMinor), BigInt(d) - BigInt(t.totalMinor));
+    const p = settlementPosition(t, String(rnd(3_000_000)), String(rnd(3_000_000)));
+    assert.ok(BigInt(p.remainingRefundMinor) >= BigInt(0) && BigInt(p.remainingTopupMinor) >= BigInt(0));
+    assert.ok(p.remainingRefundMinor === "0" || p.remainingTopupMinor === "0");
+  }
+});
+
+test("S1b/S1c writers stay disabled", async () => {
+  assert.deepEqual(await recordPayment(staff("admin"), { leaseId: target.leaseId, settlementId: target.settlementId, requestId: target.requestId, direction: "refund", amountMinor: "1" }), { ok: false, reason: "disabled" });
+  assert.deepEqual(await attachEvidence(staff("admin"), { ...target, evidenceId: target.settlementId,
+    source: { kind: "handover_attachment", attachmentId: target.leaseId } }), { ok: false, reason: "disabled" });
+  await assert.rejects(() => recordPayment({ ...staff("admin"), orgId: "" } as Session, { leaseId: target.leaseId, settlementId: target.settlementId, requestId: target.requestId, direction: "refund", amountMinor: "1" }), FlowError);
+});
