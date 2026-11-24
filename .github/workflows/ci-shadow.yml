@@ -1,4 +1,4 @@
-# CI shadow (self-hosted Mac mini) — push-only, non-required. The
+# CI shadow (self-hosted Mac mini) — the P89 CI lane (push to main, same-repo PRs, dispatch). The
 # `condola-macmini` runner is now ONLINE but may have NO toolchain installed.
 # This job NEVER downloads or installs Node/npm/Postgres: it FAILS FAST unless
 # the required tools are already present and match the pins. Mirrors hosted
