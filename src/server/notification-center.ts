@@ -9,6 +9,15 @@ import type { Client } from "pg";
 import { createHash } from "node:crypto";
 
 export type CenterKind = "rent_due" | "rent_overdue" | "rent_manual" | "payment_confirmed" | "payment_rejected" | "payment_reversed" | "vendor_job_assigned";
+/**
+ * B001-S3-bell: e-sign bell kinds (migration 20261124100000, behind org esign_bell). They are not CenterKind: no list
+ * sentence is recorded for them yet (design note r1 OQ-1), so the list pages skip them and only open (mark read +
+ * destination) carries them. Adding the sentences later moves them into the list without a reader change.
+ */
+export const ESIGN_CENTER_KINDS = ["esign_sign_requested", "esign_signer_assigned", "esign_objected", "esign_identity_failed"] as const;
+export type EsignCenterKind = (typeof ESIGN_CENTER_KINDS)[number];
+const LISTED_KINDS: readonly string[] = ["rent_due", "rent_overdue", "rent_manual", "payment_confirmed", "payment_rejected", "payment_reversed", "vendor_job_assigned"] satisfies readonly CenterKind[];
+const listed = (kind: string | null): kind is CenterKind => kind !== null && LISTED_KINDS.includes(kind);
 export type CenterItem = { recipient_id:string; kind:CenterKind; occurred_at:string; read_at:string|null };
 export type CenterAdmission = "enabled" | "disabled" | "busy" | "denied";
 export class CenterBusyError extends Error { constructor(){super("Notification temporarily unavailable");} }
@@ -61,9 +70,9 @@ export async function centerSessionEnabled(session:Session) {
   const state=await centerSessionAdmission(session); if(state==="busy") throw new CenterBusyError(); return state==="enabled";
 }
 export type CenterPage = {items:CenterItem[]; continuation:string|null; readOnly?:boolean};
-type CenterRow = {recipient_id:string|null; kind:CenterKind|null; occurred_at:string|null; read_at:string|null; continuation:string|null};
+type CenterRow = {recipient_id:string|null; kind:CenterKind|EsignCenterKind|null; occurred_at:string|null; read_at:string|null; continuation:string|null};
 function page(rows:CenterRow[]):CenterPage {
-  return {items:rows.filter((r):r is CenterRow & CenterItem=>Boolean(r.recipient_id && r.kind && r.occurred_at)),continuation:rows.find(r=>r.continuation)?.continuation ?? null};
+  return {items:rows.filter((r):r is CenterRow & CenterItem=>Boolean(r.recipient_id && listed(r.kind) && r.occurred_at)),continuation:rows.find(r=>r.continuation)?.continuation ?? null};
 }
 export async function centerSessionItems(session:Session, mark:string|null=null,cursor?:string) {
   session = await guardEffectiveSession(session, null);
@@ -105,12 +114,14 @@ export async function centerVendorItems(token:string, mark:string|null=null,curs
 // Separate from the legacy readers above, which stay byte-for-byte; the legacy pages keep calling them.
 
 export type CenterRowV3 = CenterItem & { place: string | null; unit_label: string | null; org_timezone: string | null };
+/** An opened row: any center kind, e-sign included (B001-S3-bell). */
+export type CenterOpenedRow = Omit<CenterRowV3, "kind"> & { kind: CenterKind | EsignCenterKind };
 export type CenterPageV3 = { items: CenterRowV3[]; continuation: string | null };
 export type CenterDestination = {
-  kind: "rent" | "payment" | "repair"; ref: string; lease: string | null; unit: string | null; room: string | null;
+  kind: "rent" | "payment" | "repair" | "esign"; ref: string; lease: string | null; unit: string | null; room: string | null;
   property: string | null; month: string | null;
 };
-export type CenterOpened = { item: CenterRowV3; destination: CenterDestination | null };
+export type CenterOpened = { item: CenterOpenedRow; destination: CenterDestination | null };
 type GatewayRowV3 = CenterRow & { place: string | null; unit_label: string | null; org_timezone: string | null;
   dest_kind: CenterDestination["kind"] | null; dest_ref: string | null; dest_lease: string | null; dest_unit: string | null;
   dest_room: string | null; dest_property: string | null; dest_month: string | null };
@@ -154,16 +165,19 @@ async function centerOpenCall<T>(userId: string | null, query: (client: Client) 
 }
 function pageV3(rows: GatewayRowV3[]): CenterPageV3 {
   return {
-    items: rows.filter(r => Boolean(r.recipient_id && r.kind && r.occurred_at)).map(r => ({ recipient_id: r.recipient_id!, kind: r.kind!,
+    items: rows.filter(r => Boolean(r.recipient_id && listed(r.kind) && r.occurred_at)).map(r => ({ recipient_id: r.recipient_id!, kind: r.kind as CenterKind,
       occurred_at: r.occurred_at!, read_at: r.read_at, place: r.place, unit_label: r.unit_label, org_timezone: r.org_timezone })),
     continuation: rows.find(r => r.continuation)?.continuation ?? null,
   };
 }
+const openedKind = (kind: string | null): kind is CenterKind | EsignCenterKind =>
+  listed(kind) || (kind !== null && (ESIGN_CENTER_KINDS as readonly string[]).includes(kind));
 function opened(rows: GatewayRowV3[]): CenterOpened | null {
   const row = rows.find(r => r.recipient_id);
   if (!row || rows.filter(r => r.recipient_id).length !== 1) return null;
-  const item = pageV3([row]).items[0];
-  if (!item) return null;
+  if (!row.recipient_id || !openedKind(row.kind) || !row.occurred_at) return null;
+  const item: CenterOpenedRow = { recipient_id: row.recipient_id, kind: row.kind, occurred_at: row.occurred_at, read_at: row.read_at,
+    place: row.place, unit_label: row.unit_label, org_timezone: row.org_timezone };
   const destination = row.dest_kind && row.dest_ref ? { kind: row.dest_kind, ref: row.dest_ref, lease: row.dest_lease, unit: row.dest_unit,
     room: row.dest_room, property: row.dest_property, month: row.dest_month } : null;
   return { item, destination };

@@ -29,16 +29,23 @@ export async function sessionLanding(session: Session, opened: CenterOpened | nu
     // TEN-50-AC6: another lease than the selected one → switch it (the picker's cookie) and say so on the landing.
     const lease = { leaseCookie: dest.lease };
     const switched = session.leaseId && session.leaseId !== dest.lease ? "1" : null;
+    // B001-S3-bell: the tenant's lease page, which carries that lease's signing section.
+    if (dest.kind === "esign") return { ...lease, location: withContext("/t/lease", opened, { lease: dest.lease, switched }) };
     if (dest.kind === "repair") return { ...lease, location: withContext("/t/repair", opened, { id: dest.ref, lease: dest.lease, switched }) };
     if (dest.kind === "payment") return { ...lease, location: withContext("/t/pay", opened, { lease: dest.lease, payment: dest.ref, month: dest.month, switched }) };
     return { ...lease, location: withContext("/t/pay", opened, { lease: dest.lease, invoice: dest.ref, month: dest.month, switched }) };
   }
   if (session.kind === "owner") {
+    // B001-S3-bell: the owner's signing page for that lease.
+    if (dest.kind === "esign") return dest.lease ? { location: withContext(`/o/leases/${encodeURIComponent(dest.lease)}/esign`, opened, {}) } : { location: list("o", "denied=1") };
     if (dest.kind !== "repair" || !dest.property) return { location: list("o", "denied=1") };
     return { location: withContext("/o", opened, { property: dest.property, ticket: dest.ref, unit: dest.unit, room: dest.room }) };
   }
   // Staff: the notice cookie lets a route-permission loss on the landing render the 3.0 B1-NOPERM (CEO 11/21).
   if (dest.kind === "repair") return { location: withContext(`/m/tickets/${encodeURIComponent(dest.ref)}`, opened, {}), noticeCookie: true };
+  // B001-S3-bell: the lease page, whose 簽約 card shows the signing.
+  if (dest.kind === "esign") return dest.lease ? { location: withContext(`/m/leases/${encodeURIComponent(dest.lease)}`, opened, {}), noticeCookie: true }
+    : { location: list("m", "denied=1"), noticeCookie: true };
   if (!dest.month || !/^\d{4}-\d{2}$/.test(dest.month)) return { location: list("m", "denied=1"), noticeCookie: true };
   const position = dest.lease ? await deps.billCursor(dest.month, dest.lease).catch(() => ({ found: false })) : { found: false };
   const base = moneyHref(dest.month, "all", position.found ? (position as { cursor?: string }).cursor : undefined);
