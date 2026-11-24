@@ -453,13 +453,24 @@ test("flag: OFF writes nothing and hides stored rows; readers and destinations f
     await c.query("SET LOCAL ROLE service_role");
     assert.equal((await c.query(`SELECT 1 FROM app.b028_center_session($1,$1,'live',$2,'owner',NULL,NULL,NULL) WHERE kind LIKE 'esign%'`, [ORG_ID, owner.sessionId])).rowCount, 0);
   } finally { await c.query("ROLLBACK"); }
+  // An expiry row stored while ON (so the OFF check below covers that kind too).
+  await c.query(`UPDATE esign_versions SET state=state || jsonb_build_object('signBy',$2::text) WHERE id=$1`, [s.version, new Date(Date.now() - 60_000).toISOString()]);
+  assert.equal(await write("b001s3_bell_expired", ORG_ID, s.version, null), 2);
+  assert.ok((await inner(manager)).some(r => r.kind === "esign_expired"), "expiry row listed while ON");
   // Flag OFF: the reader hides stored rows and the writers write nothing.
   await c.query(`UPDATE organizations SET feature_flags=feature_flags || '{"esign_bell":false}'::jsonb WHERE id=$1`, [ORG_ID]);
   try {
     for (const [a] of cases) assert.ok(!(await inner(a)).some(r => r.kind.startsWith("esign_")), "hidden while OFF");
     assert.equal(await centerSessionOpen(session(tenant), await rid("tenant", s.tenant)), null);
     const s2 = await sentSigning(manager);
+    const counts = async () => (await c.query<{ n: string }>(`SELECT (SELECT count(*) FROM app.b001s3_esign_notices)||'/'||(SELECT count(*) FROM app.b028_center_events)||'/'||(SELECT count(*) FROM app.b028_center_recipients) n`)).rows[0].n;
     const n0 = (await c.query<{ n: number }>("SELECT count(*)::int n FROM app.b001s3_esign_notices")).rows[0].n;
+    // The expiry writer is also a no-op while OFF, even for an expired signing; nothing is written.
+    const c0 = await counts();
+    assert.equal(await write("b001s3_bell_expired", ORG_ID, s2.version, null, { setup: () => c.query(`UPDATE esign_versions SET state=state || jsonb_build_object('signBy',$2::text) WHERE id=$1`,
+      [s2.version, new Date(Date.now() - 60_000).toISOString()]) }), 0);
+    assert.equal(await write("b001s3_bell_expired", ORG_ID, randomUUID(), null), 0, "OFF answers before reading anything");
+    assert.equal(await counts(), c0);
     assert.equal(await write("b001s3_bell_signer", ORG_ID, s2.version, s2.tenant), 0);
     assert.equal(await write("b001s3_bell_signer", ORG_ID, randomUUID(), s2.tenant), 0, "OFF answers before reading anything");
     assert.equal((await c.query<{ n: number }>("SELECT count(*)::int n FROM app.b001s3_esign_notices")).rows[0].n, n0);
