@@ -27,7 +27,7 @@ const copy = {
     repairTitle: "報修・{title}",
     steps: { reported: "已回報", dispatched: "已派工", working: "處理中" },
     viewProgress: "看進度",
-    readFailed: "這裡暫時讀不到，請再試一次。",
+    readFailed: "目前無法載入，請再試一次。",
     retry: "再試一次",
     month: zhMonth,
     date: (ymd: string) => `${Number(ymd.slice(5, 7))}/${Number(ymd.slice(8, 10))}`,

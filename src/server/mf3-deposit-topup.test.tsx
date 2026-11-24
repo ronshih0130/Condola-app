@@ -75,7 +75,7 @@ test("copy is verbatim from the approved frames (Round 7 batch 2) and passes the
   assert.deepEqual([c.record, c.line, c.lead, c.over], ["記錄已收", "應補 {owed}・已補 {paid}", "扣款比押金多，租客要補 {amount}。", "比應補多收 {amount}，確定嗎？"]);
   assert.deepEqual([c.title, c.titleWith, c.card, c.deposit, c.deductions, c.entries], ["退租結算", "退租結算・{tenant}", "結算（三方同一版）", "押金實收", "扣款合計", "收到的補款"]);
   assert.deepEqual([c.amount, c.date, c.note, c.confirm, c.cancel, c.close], ["金額（必填）", "日期（必填）", "備註（選填）", "確定", "取消", "關閉"]);
-  assert.deepEqual([c.saveFailed, c.retry, c.readFailed], ["沒有存成功，請再試一次。", "再試一次", "這裡暫時讀不到，請再試一次。"]);
+  assert.deepEqual([c.saveFailed, c.retry, c.readFailed], ["沒有存成功，請再試一次。", "再試一次", "目前無法載入，請再試一次。"]);
   const all = JSON.stringify(c) + JSON.stringify(brandV3TopupCopy("en"));
   for (const word of ["房東", "收款", "收租", "代收", "入帳", "保證", "欠租"]) assert.equal(all.includes(word), false, word);
   assert.deepEqual(Object.keys(brandV3TopupCopy("en")).sort(), Object.keys(c).sort());
@@ -129,7 +129,7 @@ test("MGT-151-AC3/AC5 sheet: required fields, warn over 應補 and still 確定;
 
 test("GS-02 read error: in place with 「再試一次」", () => {
   const html = render(<TopupError locale="zh-TW" retryHref={`/m/leases/${LEASE}/settlement`} />);
-  assert.ok(text(html).includes("這裡暫時讀不到，請再試一次。再試一次"));
+  assert.ok(text(html).includes("目前無法載入，請再試一次。再試一次"));
   assert.match(html, /role="alert"/);
 });
 

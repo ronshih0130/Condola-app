@@ -24,7 +24,7 @@ const copy = {
     cancel: "取消",
     close: "關閉",
     saveFailed: "沒有存成功，請再試一次。",
-    readFailed: "這裡暫時讀不到，請再試一次。",
+    readFailed: "目前無法載入，請再試一次。",
     retry: "再試一次",
     dup: "此筆已記錄，剛才的修改未儲存。",
   },

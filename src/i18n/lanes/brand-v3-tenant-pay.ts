@@ -21,7 +21,7 @@ const copy = {
     report: "回報已繳",
     waiting: "已回報 {pending}・等待{company}確認",
     waitingRest: "已回報 {pending}・等待{company}確認；還差 {rest}",
-    redo: "輪到你・重新回報",
+    redo: "待你處理・重新回報",
     accountTitle: "匯到這個帳戶",
     holder: "戶名",
     bank: "銀行",
