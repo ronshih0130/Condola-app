@@ -35,7 +35,7 @@ test("P52 new words are verbatim from screens.md § Round 7 batch 3 (vendor) and
   assert.equal(zh.viewEstimate, "看估價（第 {n} 版，待屋主核准）");
   assert.equal(zh.duePreset, "管理員已填寫約定完工日，接單時看得到、不會被清掉。");
   for (const [key, value] of Object.entries({ accept: "接受工單", decline: "不接受", cancel: "取消", dueLabel: "約定完工日", photos: "處理前／後照片",
-    before: "處理前", after: "處理後", uploadBefore: "上傳處理前照片", uploadAfter: "上傳處理後照片", readError: "這裡暫時讀不到，請再試一次。",
+    before: "處理前", after: "處理後", uploadBefore: "上傳處理前照片", uploadAfter: "上傳處理後照片", readError: "目前無法載入，請再試一次。",
     saveError: "沒有存成功，請再試一次。", retry: "再試一次" })) assert.equal(zh[key as keyof typeof zh], value, key);
   assert.deepEqual(Object.keys(vendorCaseCopy("en")).sort(), Object.keys(zh).sort());
 });
@@ -121,7 +121,7 @@ test("undrawn stages (GS-01, GS-44): open and closed show the card and photos on
     assert.equal(solids(html), 0);
   }
   const failed = view({ stage: "unavailable" });
-  assert.ok(failed.includes("這裡暫時讀不到，請再試一次。") && failed.includes(">再試一次<"));
+  assert.ok(failed.includes("目前無法載入，請再試一次。") && failed.includes(">再試一次<"));
 });
 
 test("RV-PHOTOS: crumb, segmented 處理前／處理後, this set's tiles, one solid upload for that set", () => {

@@ -74,7 +74,7 @@ test("OWN-34-AC5 / states: loading has skeletons and no control or amount; read 
   assert.doesNotMatch(loading, /<input|<a |NT\$/);
   assert.doesNotMatch(text(loading).replace("授權規則", ""), /\S/, "no text beyond the hidden title");
   const error = text(render(<RulesError locale="zh-TW" />));
-  assert.match(error, /這裡暫時讀不到，請再試一次。再試一次/);
+  assert.match(error, /目前無法載入，請再試一次。再試一次/);
   const noPerm = render(<RulesNoPerm locale="zh-TW" />);
   assert.match(noPerm, /owner-rules-noperm/);
   assert.match(noPerm, /href="\/o"/);

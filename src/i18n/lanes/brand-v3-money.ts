@@ -7,11 +7,11 @@ import type { Locale } from "../index";
 // partial / partialAmounts below: approved by Ron 2026-11-15 11:42 PT (PENDING-RON PR-018).
 const zh = {
   headline: "{month} 月 {total} 筆應繳，{paid} 筆已確認繳款。", month: "{month} 月",
-  all: "全部", yours: "輪到你", overdue: "逾期未繳", future: "未到期", paid: "已繳",
+  all: "全部", yours: "待你處理", overdue: "逾期未繳", future: "未到期", paid: "已繳",
   reported: "已回報・待確認", due_today: "待繳", other: "其他回報",
   partial: "部分已繳", partialAmounts: "已繳 {paid}・還差 {balance}",
   property: "物件・租客", due: "應繳", status: "狀態", source: "來源", turn: "輪到誰",
-  pending: "{count} 筆等你核對", confirm: "確認已繳款", confirmed: "已確認繳款",
+  pending: "{count} 筆待你核對", confirm: "確認已繳款", confirmed: "已確認繳款",
   // P52 approved by Ron 2026-11-15 20:44 PT (PENDING-RON PR-023); #181 already-confirmed copy removed by revert.
   tenantReport: "租客回報", bank: "銀行明細", waiting: "等租客繳款", dueDate: "{date} 到期",
   // B-117: TEN-53-AC9b (R10-PAY-WD-ROW; Ron 2026-11-21 ~17:32 PT 「Approve」) and Round 10 batch 2 Q35 (R10-PAY-EDITED;

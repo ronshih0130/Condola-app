@@ -86,7 +86,7 @@ test("MGT-118-AC7/AC8 states: no-permission has no edit; read failure keeps the 
   assert.match(perm, /你沒有權限看這頁/); assert.match(perm, /單位分派只有管理員和經理能改。/);
   assert.doesNotMatch(perm, /編輯|<a |<button/);
   const error = html(<AssignError locale="zh-TW" retryHref={assignEditHref(P1)} />);
-  assert.match(error, /這裡暫時讀不到，請再試一次。/);
+  assert.match(error, /目前無法載入，請再試一次。/);
   assert.ok(error.includes(`href="/m/assign/${P1}"`));
   assert.match(error, />再試一次</);
   const loading = html(<AssignLoading locale="zh-TW" />);

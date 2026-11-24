@@ -47,7 +47,7 @@ test("O-HOME / O-ROW / OWN-26-AC1…4: uncapped rows, NONAME, no summary or othe
   const rows = Array.from({ length: 57 }, (_, n) => ({ ...row, versionId: String(n) }));
   for (const name of ["林小姐", "", "  "]) {
     const html = renderToStaticMarkup(<Home name={name} locale="zh-TW" state={{ status: "ready", rows }} />);
-    assert.match(html, /有 57 件事要你處理。/);
+    assert.match(html, /有 57 件事項待你處理。/);
     assert.equal(html.includes("林小姐，有"), Boolean(name.trim()));
     assert.equal((html.match(/data-testid="owner-estimate-row"/g) ?? []).length, 57);
     assert.match(html, /松山公寓水龍頭/); assert.match(html, /估價 NT\$5,200/); assert.match(html, /待核准/);
@@ -56,12 +56,12 @@ test("O-HOME / O-ROW / OWN-26-AC1…4: uncapped rows, NONAME, no summary or othe
 });
 test("FE-OWNEMPTY / O-EMPTY / O-STATES / OWN-26-AC6…8 / P52: zero lead sentence, errors never masquerade as zero", () => {
   const empty = renderToStaticMarkup(<Home name="林小姐" locale="zh-TW" state={{ status: "ready", rows: [] }} />);
-  assert.match(empty, /<h1[^>]*>林小姐，目前沒有要你處理的事。<\/h1>/); assert.doesNotMatch(empty, /首頁/);
+  assert.match(empty, /<h1[^>]*>林小姐，目前沒有待你處理的事項。<\/h1>/); assert.doesNotMatch(empty, /首頁/);
   assert.match(empty, /data-v3-illustration="20"/); assert.match(empty, /data-testid="owner-empty"/);
-  assert.match(empty, /目前沒有要你處理的事，放心。/); assert.doesNotMatch(empty, /0 件|看總覽|owner-primary|owner-summary/);
+  assert.match(empty, /<h3>目前沒有待你處理的事項<\/h3><p>目前沒有待你處理的事項。<\/p>/); assert.doesNotMatch(empty, /0 件|看總覽|owner-primary|owner-summary/);
   for (const name of ["", "  "]) { // OV-SH-NONAME: the headline drops the name part.
     const noName = renderToStaticMarkup(<Home name={name} locale="zh-TW" state={{ status: "ready", rows: [] }} />);
-    assert.match(noName, /<h1[^>]*>目前沒有要你處理的事。<\/h1>/); assert.doesNotMatch(noName, /，目前沒有|首頁/);
+    assert.match(noName, /<h1[^>]*>目前沒有待你處理的事項。<\/h1>/); assert.doesNotMatch(noName, /，目前沒有|首頁/);
   }
   const en = renderToStaticMarkup(<Home name="Lin" locale="en" state={{ status: "ready", rows: [] }} />);
   assert.match(en, /<h1[^>]*>Lin, nothing needs you right now\.<\/h1>/);
@@ -70,12 +70,12 @@ test("FE-OWNEMPTY / O-EMPTY / O-STATES / OWN-26-AC6…8 / P52: zero lead sentenc
   const full = renderToStaticMarkup(<Home name="林小姐" locale="zh-TW" state={{ status: "ready", rows: [] }}
     summary={<a href="/o/overview">summary</a>} overviewHref="/o/overview" />);
   const at = (needle: string) => { const index = full.indexOf(needle); assert.ok(index >= 0, needle); return index; };
-  assert.ok(at("目前沒有要你處理的事。</h1>") < at('data-testid="owner-summary"'));
+  assert.ok(at("目前沒有待你處理的事項。</h1>") < at('data-testid="owner-summary"'));
   assert.ok(at('data-testid="owner-summary"') < at('data-testid="owner-empty"'));
   assert.match(full, /<a class="owner-text-link" href="\/o\/overview">看總覽<\/a>/); assert.doesNotMatch(full, /owner-primary/);
   assert.doesNotMatch(renderToStaticMarkup(<Home name="林小姐" locale="zh-TW" state={{ status: "error" }} summary="summary" />), /owner-summary/);
   const failed = renderToStaticMarkup(<Home name="林小姐" locale="zh-TW" state={{ status: "error" }} />);
-  assert.match(failed, /這裡暫時讀不到，請再試一次。/); assert.match(failed, /再試一次/);
+  assert.match(failed, /目前無法載入，請再試一次。/); assert.match(failed, /再試一次/);
   assert.equal((failed.match(/<button/g) ?? []).length, 1);
   assert.doesNotMatch(failed, /0 件|目前沒有|data-v3-illustration/);
 });
@@ -200,7 +200,7 @@ test("O-HOME / O-EST-DONE: removal after a decided close; pending deep link admi
     const panel = all(h.render()).find(node => typeof node.type === "function" && node.type.name === "EstimatePanel")!;
     assert.ok(panel); assert.match(renderToStaticMarkup(h.render()), /有 1 件/);
     (panel.props.onClose as (done: boolean) => void)(true);
-    const html = renderToStaticMarkup(h.render()); assert.doesNotMatch(html, /owner-estimate-row|0 件/); assert.match(html, /目前沒有要你處理/);
+    const html = renderToStaticMarkup(h.render()); assert.doesNotMatch(html, /owner-estimate-row|0 件/); assert.match(html, /目前沒有待你處理/);
   }
   for (const estimate of [row.ticketId, "unknown", "decided"]) {
     const h = harness("OwnerHomeV3", { name: "", locale: "zh-TW", state: { status: "ready", rows: [row] }, estimate });
@@ -260,7 +260,7 @@ test("FE-OWNEMPTY: no interim tenant box without tenants; one 首頁 at most; OF
     const html = renderToStaticMarkup(await pageFunction(source("src/app/o/page.tsx"), { ...pageMocks(true, pending), ...noTenants })({ searchParams: Promise.resolve({}) }));
     assert.doesNotMatch(html, /v3-owner-legacy|<table/); assert.doesNotMatch(html, /首頁/);
     assert.match(html, /data-owner-units="ready"/);
-    assert.equal(html.includes("林小姐，目前沒有要你處理的事。"), pending.length === 0);
+    assert.equal(html.includes("林小姐，目前沒有待你處理的事項。"), pending.length === 0);
     assert.equal(html.includes('data-testid="owner-empty"'), pending.length === 0);
   }
   const before = execFileSync("git", ["show", "7adc7c343dd3f408655a815cf19b49b669e9f6ad:src/app/o/page.tsx"], { encoding: "utf8" });

@@ -28,7 +28,7 @@ const copy = {
     save: "儲存",
     noUnitsBody: "建好單位後，才能分派給{name}。",
     teamLink: "負責的單位",
-    readFailed: "這裡暫時讀不到，請再試一次。",
+    readFailed: "目前無法載入，請再試一次。",
     saveFailed: "沒有存成功，請再試一次。",
     retry: "再試一次",
   },

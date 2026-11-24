@@ -93,10 +93,10 @@ function readDeps() {
 
 test("B3A-TODAY / T-ROWS: both groups, uncapped counts, approved turn anatomy and destinations", () => {
   const html = render();
-  assert.match(html, /王怡君早，今天輪到你的有 4 件。/);
+  assert.match(html, /王怡君，今天有 4 件待你處理。/);
   assert.match(html, /確認 1 筆繳款、詢問 1 份續約、提早找租客 1 件、找新租客 1 件。另外 2 件在等租客。/);
   assert.ok(html.indexOf('id="today-mine-title"') < html.indexOf('id="today-others-title"'));
-  assert.match(html, /輪到你・4 件/); assert.match(html, /等別人・2 件/);
+  assert.match(html, /待你處理・4 件/); assert.match(html, /等待他人・2 件/);
   for (const href of ["/m/payments", "/m/rent", "/m/units/parent-unit/invite", "/m/leases/lease-renewal_ask"]) assert.ok(html.includes(`href="${href}"`));
   assert.match(html, /空了 16 天・每月少收 NT\$12,000/);
   assert.match(html, /16 天後到期/); assert.match(html, /逾期 13 天/); assert.match(html, /林小姐・逾期未繳 NT\$28,000/); assert.doesNotMatch(html, /10 月租金/); // several invoices or charges → 逾期未繳
@@ -110,18 +110,19 @@ test("B3A-TODAY / T-ROWS: both groups, uncapped counts, approved turn anatomy an
 test("T-WAIT and SH-NONAME waiting: only tenant-held group and no invented parties", () => {
   const waiting = { ...turns, payments: { ...payments, mine: [], yourTurn: 0, counts: [{ holder: "tenant" as const, step: "re_report" as const, count: 1 }] }, rentals: off };
   const html = render({ turns: waiting });
-  assert.match(html, /王怡君早，今天沒有輪到你的事。/); assert.match(html, /另外 2 件在等租客。/);
-  assert.doesNotMatch(html, /data-testid="today-mine"|在等租客、屋主|今天都處理好了/);
-  assert.match(render({ turns: waiting, session: { ...session, name: "  " } }), /<h1[^>]*>今天沒有輪到你的事。<\/h1>/);
+  assert.match(html, /王怡君，今天沒有待你處理的事項。/); assert.match(html, /另外 2 件在等租客。/);
+  assert.doesNotMatch(html, /data-testid="today-mine"|在等租客、屋主|今天的事項皆已處理完成/);
+  assert.match(render({ turns: waiting, session: { ...session, name: "  " } }), /<h1[^>]*>今天沒有待你處理的事項。<\/h1>/);
 });
 
 test("T-CLEAR: drawing 01 and only checked areas; no primary, no monetary placeholder", () => {
   const html = render({ turns: emptyTurns, monthly: undefined });
-  assert.match(html, /王怡君早，今天都處理好了。/); assert.match(html, /data-v3-illustration="01"/);
+  assert.match(html, /王怡君，今天的事項皆已處理完成。/); assert.match(html, /data-v3-illustration="01"/);
+  assert.match(html, /<h2>今天的事項皆已處理完成<\/h2>/);
   assert.match(html, /收款、出租與租約都看過了，沒有要處理的事。/);
   assert.doesNotMatch(html, /維修|0 件|NT\$0|btn pri/);
   const accountant = render({ turns: { ...emptyTurns, rentals: off }, session: { ...session, role: "accountant", name: "" } });
-  assert.match(accountant, /<h1[^>]*>今天都處理好了。<\/h1>/); assert.match(accountant, /收款都看過了/);
+  assert.match(accountant, /<h1[^>]*>今天的事項皆已處理完成。<\/h1>/); assert.match(accountant, /收款都看過了/);
   assert.doesNotMatch(accountant, /出租與租約/);
 });
 
@@ -129,8 +130,8 @@ test("T-FAIL: any unavailable source removes all turn counts and rows; monthly f
   for (const key of ["payments", "rentals", "overdue"] as const) {
     const html = render({ turns: { ...turns, [key]: { state: "unavailable" } } });
     assert.match(html, /<h1[^>]*>王怡君早。<\/h1>/); assert.match(html, /待辦暫時讀不到。/);
-    assert.match(html, /你的資料都還在，稍後再看一次。/); assert.match(html, /class="btn o" type="submit">再試一次/);
-    assert.match(html, /data-testid="confirmed-bills"/); assert.doesNotMatch(html, /\d+ 件|今天都處理好了|data-testid="today-(mine|others)"/);
+    assert.match(html, /你的資料均已保留，請稍後再試。/); assert.match(html, /class="btn o" type="submit">再試一次/);
+    assert.match(html, /data-testid="confirmed-bills"/); assert.doesNotMatch(html, /\d+ 件|今天的事項皆已處理完成|data-testid="today-(mine|others)"/);
   }
   const nameless = render({ turns: { ...turns, overdue: { state: "unavailable" } }, session: { ...session, name: "" } });
   assert.match(nameless, /<h1[^>]*>待辦暫時讀不到。<\/h1>/);
@@ -142,7 +143,7 @@ test("forbidden/off contributes nothing; unexpected rejection becomes unavailabl
   assert.deepEqual(await api.readTodayTurn(async () => { throw new FlowError("errors.forbidden"); }), off);
   assert.deepEqual(await api.readTodayTurn(async () => { throw new Error("read failed"); }), { state: "unavailable" });
   const result = await api.readTodayTurns(session, { ...readDeps(), rentals: async () => { throw new FlowError("errors.forbidden"); } });
-  assert.equal(result.rentals.state, "off"); assert.match(render({ turns: result }), /輪到你的有 1 件/);
+  assert.equal(result.rentals.state, "off"); assert.match(render({ turns: result }), /今天有 1 件待你處理/);
   assert.doesNotMatch(render({ turns: result }), /找新租客|詢問續約意願/);
 });
 
@@ -151,7 +152,7 @@ test("accountant payment-only and maintenance has no payment/rental reads", asyn
   const forbiddenRental = async () => { assert.fail("accountant must not read rentals"); };
   const result = await api.readTodayTurns({ ...session, role: "accountant" }, { ...readDeps(), rentals: forbiddenRental });
   const html = render({ session: { ...session, role: "accountant" }, turns: result });
-  assert.match(html, /輪到你的有 1 件/); assert.match(html, /等別人・2 件/); assert.match(html, /confirmed-bills/);
+  assert.match(html, /今天有 1 件待你處理/); assert.match(html, /等待他人・2 件/); assert.match(html, /confirmed-bills/);
   assert.doesNotMatch(html, /找新租客|詢問續約|live-onboarding/);
   const nothing = async () => { assert.fail("maintenance must not read turns"); };
   const maintenance = await api.readTodayTurns({ ...session, role: "maintenance" }, { ...readDeps(), payments: nothing, rentals: nothing, overdue: nothing });
@@ -174,7 +175,7 @@ test("T-MORE: first 50 oldest rows, uncapped headline and source links for every
   const large: StaffPaymentTurns = { ...payments, yourTurn: 62, counts: [{ holder: "manager", step: "confirm_payment", count: 62 }], mine: Array.from({ length: 50 }, (_, i) => payment(`p-${i}`, "P1", `2026-11-${String(1 + (i % 14)).padStart(2, "0")}T00:00:00Z`)), others: [] };
   const all: TodayTurns = { ...emptyTurns, payments: large };
   const html = render({ turns: all });
-  assert.match(html, /今天輪到你的有 62 件/); assert.match(html, /看全部 62 件/);
+  assert.match(html, /今天有 62 件待你處理/); assert.match(html, /看全部 62 件/);
   assert.equal((html.match(/class="v3-today-row"/g) ?? []).length, 50);
   const overview = model.todayOverview({ ...turns, payments: large });
   assert.equal(overview.state, "ready");
@@ -190,7 +191,7 @@ test("T-MORE: first 50 oldest rows, uncapped headline and source links for every
 
 test("SH-NONAME ready and SH-SANDBOX supporting line; English copy remains readable", () => {
   const html = render({ session: { ...session, name: "  " } });
-  assert.match(html, /<h1[^>]*>今天輪到你的有 4 件。<\/h1>/); assert.doesNotMatch(html, /早，|fixture@/);
+  assert.match(html, /<h1[^>]*>今天有 4 件待你處理。<\/h1>/); assert.doesNotMatch(html, /早，|fixture@/);
   const sandbox = render({ session: { ...session, environment: "sandbox" } });
   assert.match(sandbox, /這裡的人名、地址和金額都是範例。/); assert.doesNotMatch(sandbox, /另外 2 件在等租客/);
   const english = render({ session: { ...session, locale: "en" } });
@@ -207,7 +208,7 @@ test("setup is a shared separate card above groups, excludes headline count and 
   // Steps 0–1 (DASH-01) are unchanged; steps 2–3 are T-SETUP below.
   for (const role of ["admin", "manager"] as const) for (const step of [0, 1] as const) {
     const html = render({ setup: setup(step, role), session: { ...session, role } });
-    assert.match(html, /輪到你的有 4 件/);
+    assert.match(html, /今天有 4 件待你處理/);
     assert.ok(html.indexOf('data-testid="live-onboarding"') < html.indexOf('data-testid="today-mine"'));
     assert.equal((html.match(/class="btn pri"/g) ?? []).length, 1);
   }
@@ -220,18 +221,18 @@ test("setup is a shared separate card above groups, excludes headline count and 
 test("T-SETUP (GS-47): during setup steps 2–3 今天 shows only the headline and the checklist", () => {
   const interim = { outstanding: 0, owingCount: 0, tickets: 3, occupied: 2, rooms: 4 };
   const admin = render({ setup: setup(2), interim });
-  assert.match(admin, /<h1[^>]*>王怡君早，還差 2 步就設定好了。<\/h1>/);
+  assert.match(admin, /<h1[^>]*>王怡君，還有 2 個設定步驟尚未完成。<\/h1>/);
   assert.match(admin, /<h2>開始使用 <span>2／4<\/span><\/h2>/); assert.match(admin, /<progress max="4" value="2"/);
   assert.match(admin, /v3-today-setup-only/);
   assert.equal((admin.match(/class="btn pri"/g) ?? []).length, 1); assert.match(admin, /class="btn pri" href="\/m\/units\/unit\/invite">邀請租客</);
   // Turn groups, waiting groups, the number block, interim KPIs and the supporting line are hidden.
-  assert.doesNotMatch(admin, /today-mine|today-others|confirmed-bills|today-interim|today-supporting|today-clear|today-failure|輪到你的有/);
+  assert.doesNotMatch(admin, /today-mine|today-others|confirmed-bills|today-interim|today-supporting|today-clear|today-failure|今天有 \d+ 件待你處理/);
   const three = render({ setup: setup(3) });
-  assert.match(three, /還差 1 步就設定好了。/); assert.match(three, /3／4/); assert.match(three, /等租客用邀請加入/);
+  assert.match(three, /還有 1 個設定步驟尚未完成。/); assert.match(three, /3／4/); assert.match(three, /等租客用邀請加入/);
   // Managers have no 填公司資料 step: three steps.
   const manager = render({ setup: setup(2, "manager"), session: { ...session, role: "manager" } });
-  assert.match(manager, /王怡君早，還差 2 步就設定好了。/); assert.match(manager, /1／3/); assert.doesNotMatch(manager, /填公司資料/);
-  assert.match(render({ setup: setup(2), session: { ...session, name: " " } }), /<h1[^>]*>還差 2 步就設定好了。<\/h1>/);
+  assert.match(manager, /王怡君，還有 2 個設定步驟尚未完成。/); assert.match(manager, /1／3/); assert.doesNotMatch(manager, /填公司資料/);
+  assert.match(render({ setup: setup(2), session: { ...session, name: " " } }), /<h1[^>]*>還有 2 個設定步驟尚未完成。<\/h1>/);
   // Even a failed turn read stays out of the setup period.
   assert.doesNotMatch(render({ setup: setup(2), turns: { ...turns, payments: { state: "unavailable" } } }), /today-failure/);
   assert.match(render({ setup: setup(2), session: { ...session, locale: "en" } }), /Good morning, 王怡君. Steps left before setup is done: 2./);
@@ -241,13 +242,13 @@ test("T-SETUP leaves normal 今天 for 0–1 steps, completion, flag OFF and oth
   assert.equal(setupOnlyRemaining(setup(1), "admin"), null);
   assert.equal(setupOnlyRemaining(setup(2), "admin"), 2); assert.equal(setupOnlyRemaining(setup(3), "manager"), 1);
   const done = render({ setup: setup(4, "admin", true) });
-  assert.match(done, /輪到你的有 4 件/); assert.match(done, /setup-complete/); assert.doesNotMatch(done, /還差/);
+  assert.match(done, /今天有 4 件待你處理/); assert.match(done, /setup-complete/); assert.doesNotMatch(done, /還有 \d+ 個設定步驟尚未完成/);
   const off = render({ setup: { ...setup(2), checklistOn: false, checklist: null } });
-  assert.match(off, /輪到你的有 4 件/); assert.doesNotMatch(off, /還差|live-onboarding/);
+  assert.match(off, /今天有 4 件待你處理/); assert.doesNotMatch(off, /還有 \d+ 個設定步驟尚未完成|live-onboarding/);
   const accountant = render({ setup: setup(2), session: { ...session, role: "accountant" } });
-  assert.match(accountant, /輪到你的有 4 件/); assert.doesNotMatch(accountant, /還差|live-onboarding/);
+  assert.match(accountant, /今天有 4 件待你處理/); assert.doesNotMatch(accountant, /還有 \d+ 個設定步驟尚未完成|live-onboarding/);
   assert.equal(setupOnlyRemaining(undefined, "admin"), null);
-  assert.doesNotMatch(render({ setupFailed: true }), /還差/);
+  assert.doesNotMatch(render({ setupFailed: true }), /還有 \d+ 個設定步驟尚未完成/);
 });
 
 test("missing optional rental fields omit clauses; missing parent lookup fails instead of linking a room as a unit", async () => {
@@ -326,7 +327,7 @@ test("Today composition gates P1/P2 without changing the shared payment reader",
   const result = await api.readTodayTurns(session, { ...readDeps(), enabled: async () => false, payments: never, rentals: never, overdue: never });
   assert.deepEqual(result, { payments: off, rentals: off, overdue: off, repairs: off, bank: off, monthClose: off, reply: off, roomUnits: {} });
   const html = render({ turns: result });
-  assert.doesNotMatch(html, /今天都處理好了|today-clear|0 件/); assert.match(html, /confirmed-bills/);
+  assert.doesNotMatch(html, /今天的事項皆已處理完成|today-clear|0 件/); assert.match(html, /confirmed-bills/);
   assert.match(render({ turns: result, session: { ...session, name: "" } }), /<h1[^>]*>今天<\/h1>/);
   const failed = await api.readTodayTurns(session, { ...readDeps(), enabled: async () => { throw new Error("gate timeout"); }, payments: never, rentals: never, overdue: never });
   assert.equal(model.todayOverview(failed).state, "unavailable");
@@ -346,10 +347,10 @@ test("T-A never claims operational all-clear and keeps the existing explanation 
   assert.match(html, /先建立第一個單位/); assert.match(html, /還沒有單位，所以還沒有待辦。/);
   assert.match(html, /href="\/m\/import"/); assert.match(html, /href="\/m\/units\/new"/);
   assert.match(html, /href="\/api\/env\?set=sandbox&amp;next=\/m"/);
-  assert.doesNotMatch(html, /今天都處理好了|today-clear|0 件/);
+  assert.doesNotMatch(html, /今天的事項皆已處理完成|today-clear|0 件/);
   const withoutChecklist = render({ turns: emptyTurns, setup: { ...setup(0), checklistOn: false, checklist: null } });
   assert.match(withoutChecklist, /先建立第一個單位/); assert.match(withoutChecklist, /href="\/m\/import"/);
-  assert.doesNotMatch(withoutChecklist, /今天都處理好了|today-clear|live-onboarding/);
+  assert.doesNotMatch(withoutChecklist, /今天的事項皆已處理完成|today-clear|live-onboarding/);
   assert.match(render({ turns: emptyTurns, setup: setup(0), session: { ...session, name: "" } }), /先建立第一個單位/);
 });
 

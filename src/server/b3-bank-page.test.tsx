@@ -53,7 +53,7 @@ test("R1-BANK labels/actions, exactly one solid primary, counts and upload scope
     { ...row, id: "bank3", candidates: sameDay, candidateState: bankCandidateState(sameDay) },
     { ...row, id: "bank4", candidates: [], candidateState: bankCandidateState([]) }];
   const html = renderToStaticMarkup(<View data={{ ...ready, rows }} locale="zh-TW" />);
-  for (const text of ["5 月的銀行明細有 42 筆，36 筆已經對上，4 筆要你看。", "三樣都對上，還沒確認", "有 2 筆可能", "同一天同金額有 2 筆", "沒有對得上的帳單", "確認配對", "不是這筆", "選一筆", "手動配對", "本組織未封存帳戶，不限月份。", "Synthetic memo", "INV-1", "2030-04"]) assert.ok(html.includes(text), text);
+  for (const text of ["5 月的銀行明細有 42 筆，36 筆已經對上，4 筆要你看。", "三項皆相符，尚未確認", "有 2 筆可能", "同一天同金額有 2 筆", "沒有對得上的帳單", "確認配對", "不是這筆", "選一筆", "手動配對", "本組織未封存帳戶，不限月份。", "Synthetic memo", "INV-1", "2030-04"]) assert.ok(html.includes(text), text);
   assert.equal((html.match(/class="btn pri"/g) ?? []).length, 1);
   assert.equal((html.match(/data-testid="bank-row"/g) ?? []).length, 4);
   assert.doesNotMatch(html, /onclick=|自動配對|自動確認/);

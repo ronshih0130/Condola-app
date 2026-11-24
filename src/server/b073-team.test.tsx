@@ -78,7 +78,7 @@ test("MGT-133 copy: zh-TW verbatim from the approved frames (PR-018); GS-02 stat
   assert.equal(zh.roleManager, "看今天和報表，處理物件、租客、租約、確認繳款、記支出、報修和訊息，可以匯出報表；不能撤回繳款、對帳、月結，也不能改團隊、方案和公司設定。");
   assert.equal(zh.roleAccountant, "看今天，確認和撤回繳款、對帳、屋主報表、記支出、月結，可以匯出報表；看得到物件和租約但不能修改，沒有報修和訊息，也看不到租客電話。");
   assert.equal(zh.roleMaintenance, "處理報修、聯絡租客；看不到收款和報表。");
-  assert.deepEqual([zh.readFailed, zh.retry, zh.saveFailed], ["這裡暫時讀不到，請再試一次。", "再試一次", "沒有存成功，請再試一次。"]);
+  assert.deepEqual([zh.readFailed, zh.retry, zh.saveFailed], ["目前無法載入，請再試一次。", "再試一次", "沒有存成功，請再試一次。"]);
   const en = brandV3TeamCopy("en");
   assert.deepEqual(Object.keys(en), Object.keys(zh));
   for (const value of Object.values(en)) assert.doesNotMatch(value, /[一-鿿]/);
@@ -224,7 +224,7 @@ test("MGT-133-AC8 states: loading has skeletons and no count; read failure has t
   assert.doesNotMatch(loading, /<a |<button|<table/);
   assert.ok((loading.match(/v3-team-skeleton/g) ?? []).length >= 5);
   const error = renderToStaticMarkup(<TeamError locale="zh-TW" />);
-  assert.match(error, /role="alert"><p>這裡暫時讀不到，請再試一次。<\/p><a class="btn" href="\/m\/team">再試一次<\/a>/);
+  assert.match(error, /role="alert"><p>目前無法載入，請再試一次。<\/p><a class="btn" href="\/m\/team">再試一次<\/a>/);
   assert.doesNotMatch(text(error), /\d|團隊人數|新增同事/);
 });
 
@@ -317,7 +317,7 @@ test("MGT-133-AC5 section: the server decides full vs invite from the same seat 
   assert.doesNotMatch((await renderSection(data, { add: "1" }, "live", { redirectTo: "/m" })).html, /看方案/, "confirmed partner restriction kept");
   // A failed lookup is not "pricing hidden": the read error with 「再試一次」, no panel without 「看方案」.
   const failed = await renderSection(data, { add: "1" }, "live", "throws");
-  assert.match(failed.html, /這裡暫時讀不到，請再試一次。[^]*<a class="btn" href="\/m\/team">再試一次<\/a>/);
+  assert.match(failed.html, /目前無法載入，請再試一次。[^]*<a class="btn" href="\/m\/team">再試一次<\/a>/);
   assert.doesNotMatch(failed.html, /團隊人數已滿|data-testid="team-list"/);
   const room = await renderSection({ ...data, seats: { used: 4, limit: 5 }, full: false }, { add: "1" }, "legacy");
   assert.match(room.html, /data-test="invite-flow">\{&quot;locale&quot;:&quot;zh-TW&quot;,&quot;invites&quot;:&quot;legacy&quot;\}/);
@@ -330,7 +330,7 @@ test("MGT-133-AC5 section: the server decides full vs invite from the same seat 
   // Row actions follow teamRowActions with this request's gate and seat state.
   assert.match(plain.html, /&quot;primary&quot;:&quot;resend-link&quot;/);
   assert.match((await renderSection(data, {}, "closed")).html, /&quot;actions&quot;:\{&quot;primary&quot;:null,&quot;more&quot;:\[&quot;revoke&quot;\]\}/);
-  assert.match((await renderSection({ state: "unavailable" }, {})).html, /這裡暫時讀不到，請再試一次。/);
+  assert.match((await renderSection({ state: "unavailable" }, {})).html, /目前無法載入，請再試一次。/);
   assert.equal((await renderSection({ state: "forbidden" }, { add: "1" })).html, "");
 });
 

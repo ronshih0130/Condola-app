@@ -103,9 +103,9 @@ test("TEN-53-AC3 / AC4: the clock line 「已回報 …・等待{company}確認�
   assert.doesNotMatch(payHtml(ready(state())), /tenant-pay-wait/);
 });
 
-test("TEN-53-AC5: a refused latest report shows 「輪到你・重新回報」 and its reason", () => {
+test("TEN-53-AC5: a refused latest report shows 「待你處理・重新回報」 and its reason", () => {
   const html = payHtml(ready(state(), { redo: { reason: "金額不符" } }));
-  assert.match(html, /<p class="t-pay-redo" data-testid="tenant-pay-redo"><b>輪到你・重新回報<\/b><span>未通過原因: 金額不符<\/span><\/p>/);
+  assert.match(html, /<p class="t-pay-redo" data-testid="tenant-pay-redo"><b>待你處理・重新回報<\/b><span>未通過原因: 金額不符<\/span><\/p>/);
   assert.match(payHtml(ready(state(), { redo: { reason: null } })), /<span>未通過原因無法顯示。<\/span>/);
 });
 
@@ -122,7 +122,7 @@ test("TEN-52-AC2: 「匯到這個帳戶」 with 戶名／銀行（代碼）／�
   assert.doesNotMatch(none, /t-pay-solid|<button/);
   assert.equal(text(card({ kind: "legacy", last5: "12345" })), "匯到這個帳戶匯入帳戶末五碼 12345租金請直接匯入屋主／管理方帳戶，租多啦 不經手任何款項。");
   const failed = card({ kind: "error" });
-  assert.match(failed, /role="alert" class="t-pay-alert"><p>這裡暫時讀不到，請再試一次。<\/p><a class="t-pay-outline" href="\/t\/pay">再試一次<\/a>/, "TEN-52-AC5 in place");
+  assert.match(failed, /role="alert" class="t-pay-alert"><p>目前無法載入，請再試一次。<\/p><a class="t-pay-outline" href="\/t\/pay">再試一次<\/a>/, "TEN-52-AC5 in place");
   // the card is absent when the existing payee rule hides it
   assert.doesNotMatch(payHtml(ready(state(), { account: null })), /tenant-pay-account/);
 });
@@ -208,7 +208,7 @@ test("TEN-52-AC5: loading has no amount; a failed read shows the approved line w
   assert.match(loading, /aria-busy="true"/);
   assert.equal(text(loading), "", "no text at all, so no amount and no NT$0");
   const error = renderToStaticMarkup(<TenantPayError locale="zh-TW" />);
-  assert.match(error, /<h1 class="t-pay-lead">繳款<\/h1><div class="t-pay-card t-pay-alert" role="alert"><p>這裡暫時讀不到，請再試一次。<\/p><a class="t-pay-outline" href="\/t\/pay">再試一次<\/a>/);
+  assert.match(error, /<h1 class="t-pay-lead">繳款<\/h1><div class="t-pay-card t-pay-alert" role="alert"><p>目前無法載入，請再試一次。<\/p><a class="t-pay-outline" href="\/t\/pay">再試一次<\/a>/);
   assert.doesNotMatch(error, /NT\$|<button/);
 });
 
