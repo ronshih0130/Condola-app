@@ -62,8 +62,12 @@ test("e-sign RLS helpers preserve intended access and honor environment pins", a
         body: "Other version", pdfBytes: otherBytes, at: "2026-10-26T12:00:00Z" });
       await repo.addSigner(admin, caseId, otherVersion, { id: USERS.owner2, role: "owner", email: "other@example.com" });
       const assignedCase = randomUUID(), assignedVersion = randomUUID();
+      // B001-S3a: one open signing per lease is now a DB rule, so the second open case gets its own lease
+      // (same property and unit; fixture setup only, every assertion below is unchanged).
+      const assignedLease = randomUUID();
+      await client.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor) VALUES ($1,$2,$3,$4,$4,'2026-01-01','2027-01-31','TWD',0)`, [assignedLease, ORG_ID, property, unit]);
       await repo.createCase({ userId: USERS.admin, sessionId, orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", kind: "staff", role: "admin" } as const, {
-        caseId: assignedCase, leaseId: lease, versionId: assignedVersion, body: "Synthetic assigned signer contract",
+        caseId: assignedCase, leaseId: assignedLease, versionId: assignedVersion, body: "Synthetic assigned signer contract",
         pdfBytes: new TextEncoder().encode("%PDF synthetic assigned signer"),
         signers: [
           { id: USERS.accountant, role: "owner", email: "accountant@example.com" },

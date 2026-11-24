@@ -10,6 +10,10 @@ import { assertCurrentArchiveCaller } from "../record-archive-caller";
 import { esignEnabled } from "./access";
 import {
   createCase as createDomainCase,
+  createCase3 as createDomainCase3,
+  type PendingSigner,
+  type SigningPair,
+  type SignerRole,
   transition,
   replacementLine,
   type Event,
@@ -101,7 +105,15 @@ export class EsignRepo {
     client: Connection,
     actor: Actor,
     version?: Version,
+    signerEvent = false,
   ): Promise<Role> {
+    // B001-S3a: on a 3.0 version a signer event resolves to the actor's signer role, so a company signer (an
+    // admin or manager) acts as 'company'. Staff authority for that actor is checked by the 3.0 caller
+    // (b017_authorize, contract A) before this runs.
+    if (signerEvent && version?.v3) {
+      const own = version.signers.find((s) => s.id === actor.userId);
+      if (own) return own.role;
+    }
     const member = await client.query<{ role: string }>(
       `SELECT role::text FROM org_members
        WHERE org_id = $1 AND user_id = $2 AND status = 'active'`,
@@ -146,25 +158,27 @@ export class EsignRepo {
     caseId: string,
     version: Version,
     pdf: Uint8Array,
-    emails: Map<string, string>,
+    emails: Map<string, string | null>,
     effective?: Version,
   ) {
     requireValue(await digest(pdf) === version.documentDigest, "PDF digest mismatch");
+    // B001-S3a (S3-R13): the pair is always named; legacy versions are owner_tenant.
     await client.query(
       `INSERT INTO esign_versions
        (id, case_id, body, pdf_bytes, content_digest, previous_version_id,
-        supersedes_version_id, replacement_text, state, retention_until)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'infinity')`,
+        supersedes_version_id, replacement_text, state, retention_until, signing_pair, sign_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'infinity',$10,$11)`,
       [
         version.id, caseId, version.body, Buffer.from(pdf), version.documentDigest,
         version.previous_version_id ?? null, version.supersedes_version_id ?? null,
         effective?.completedAt ? replacementLine(effective.completedAt) : null,
-        JSON.stringify(version),
+        JSON.stringify(version), version.signingPair ?? "owner_tenant", version.signBy ?? null,
       ],
     );
     for (const signer of version.signers) {
-      const email = emails.get(signer.id);
-      requireValue(email, "Signer email required");
+      const email = emails.get(signer.id) ?? null;
+      // A 3.0 signer may have no email when LINE-linked; the DB checks that fact (esign_signer_v3_guard).
+      requireValue(email || version.v3, "Signer email required");
       await client.query(
         `INSERT INTO esign_signers(version_id, id, party_role, email, state)
          VALUES ($1,$2,$3,$4,$5)`,
@@ -189,10 +203,13 @@ export class EsignRepo {
         if (JSON.stringify(prior) === JSON.stringify(s)) continue;
         await client.query(
           `UPDATE esign_signers SET state = $3, email_step_state = $4,
-             email_step_at = $5, signed_at = $6 WHERE version_id = $1 AND id = $2`,
+             email_step_at = $5, signed_at = $6, identity_method = coalesce(identity_method, $7)
+           WHERE version_id = $1 AND id = $2`,
           [
             v.id, s.id, JSON.stringify(s), s.identity?.result ?? "pending",
             s.identity?.at ?? null, s.signature?.signedAt ?? null,
+            // B001-S3a: the method is recorded with a completed 3.0 identity step (MGT-158-AC16).
+            v.v3 && s.identity?.result === "completed" ? s.identity.method : null,
           ],
         );
       }
@@ -292,7 +309,8 @@ export class EsignRepo {
       await this.lock(client, actor, caseId, event.versionId, event.type !== "void" && event.type !== "object");
       const { state } = await this.load(client, caseId);
       const v = state.versions.find((x) => x.id === event.versionId);
-      const role = await this.role(client, actor, v);
+      const role = await this.role(client, actor, v,
+        ["consent", "object", "issue_identity", "review"].includes(event.type));
       // Runtime callers cannot bypass the trusted email/image adapters.
       requireValue(
         ["send","consent","object","issue_identity","check_foreign_document","review","void"]
@@ -316,7 +334,7 @@ export class EsignRepo {
       await this.lock(client, actor, caseId, input.versionId, true);
       const { state } = await this.load(client, caseId);
       const v = state.versions.find((x) => x.id === input.versionId);
-      const role = await this.role(client, actor, v);
+      const role = await this.role(client, actor, v, true);
       requireValue(input.signerId === actor.userId, "Signer may act only for self");
       const row = await client.query<{ email: string }>(
         `SELECT email FROM esign_signers WHERE version_id = $1 AND id = $2`,
@@ -343,7 +361,7 @@ export class EsignRepo {
       await this.lock(client, actor, caseId, input.versionId, true);
       const { state } = await this.load(client, caseId);
       const v = state.versions.find((x) => x.id === input.versionId);
-      const role = await this.role(client, actor, v);
+      const role = await this.role(client, actor, v, true);
       requireValue(input.imageBytes.length >= 8, "Signature image required");
       const after = transition(state, {
         type: "sign",
@@ -410,6 +428,75 @@ export class EsignRepo {
         }
       }
       await assertCurrentArchiveCaller(client,actor);
+      return after;
+    });
+  }
+
+  /** B001-S3a: a 3.0 version, as a new case or as a re-send in the lease's existing case (after a void or an
+   * expiry; the DB allows only one open signing per lease). The caller holds the lease lock and has run contract A. */
+  async createCase3(actor: Actor, input: {
+    caseId: string;
+    newCase: boolean;
+    leaseId: string;
+    versionId: string;
+    previousVersionId: string | null;
+    body: string;
+    pdfBytes: Uint8Array;
+    signingPair: SigningPair;
+    signBy: string;
+    signers: ReadonlyArray<{ id: string; role: SignerRole; email: string | null; documentCheckRequired: boolean;
+      contactId?: string; identityMethods: ("email" | "line")[]; represents?: { orgId: string; name: string } }>;
+    pending: readonly PendingSigner[];
+  }): Promise<SigningCase> {
+    return this.run(actor.userId, async (client) => {
+      await this.company(client, actor);
+      const fresh = createDomainCase3({
+        versionId: input.versionId, body: input.body, documentDigest: await digest(input.pdfBytes),
+        signingPair: input.signingPair, signBy: input.signBy, signers: input.signers, pending: input.pending,
+      }).versions[0];
+      if (input.previousVersionId) fresh.previous_version_id = input.previousVersionId;
+      fresh.initiatedBy = actor.userId;
+      if (input.newCase) {
+        await client.query(
+          `INSERT INTO esign_cases(id, org_id, lease_id, created_by, retention_until)
+           VALUES ($1,$2,$3,$4,'infinity')`,
+          [input.caseId, actor.orgId, input.leaseId, actor.userId],
+        );
+      }
+      await this.insertVersion(client, input.caseId, fresh, input.pdfBytes,
+        new Map(input.signers.map((s) => [s.id, s.email ? s.email.toLowerCase() : null])));
+      await assertCurrentArchiveCaller(client, actor);
+      return (await this.load(client, input.caseId)).state;
+    });
+  }
+
+  /** B001-S3a lazy bind (MGT-158-AC17/AC19): a joined party who was pending at send becomes a signer. Runs
+   * after the case lock; the contact row and, for an owner, the property's ownership rows are then locked
+   * FOR SHARE so an archive or ownership end cannot commit under the bind (S3A-R06). The DB re-checks every fact. */
+  async bindPending(actor: Actor, caseId: string, versionId: string, input: {
+    contactId: string; role: "owner" | "tenant"; email: string | null; identityMethods: ("email" | "line")[]; at: string;
+  }) {
+    return this.run(actor.userId, async (client) => {
+      await this.lock(client, actor, caseId, versionId, true);
+      await client.query("SELECT 1 FROM contacts WHERE id=$1 AND org_id=$2 FOR SHARE", [input.contactId, actor.orgId]);
+      if (input.role === "owner") {
+        await client.query(
+          `SELECT 1 FROM property_owners po JOIN esign_cases ec ON ec.id=$1 AND ec.org_id=po.org_id
+             JOIN leases l ON l.id=ec.lease_id AND l.org_id=ec.org_id AND l.property_id=po.property_id
+            WHERE po.org_id=$2 FOR SHARE OF po`, [caseId, actor.orgId]);
+      }
+      const { state } = await this.load(client, caseId);
+      const after = transition(state, {
+        type: "bind", versionId, signerId: actor.userId, actorId: actor.userId, role: input.role,
+        at: input.at, contactId: input.contactId, identityMethods: input.identityMethods,
+      });
+      const signer = after.versions.find((v) => v.id === versionId)!.signers.find((s) => s.id === actor.userId)!;
+      await client.query(
+        `INSERT INTO esign_signers(version_id, id, party_role, email, state) VALUES ($1,$2,$3,$4,$5)`,
+        [versionId, actor.userId, signer.role, input.email ? input.email.toLowerCase() : null, JSON.stringify(signer)],
+      );
+      await this.save(client, caseId, state, after);
+      await assertCurrentArchiveCaller(client, actor);
       return after;
     });
   }

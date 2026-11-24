@@ -286,6 +286,27 @@ BEGIN
   END IF;
  END LOOP;
 END $b001s3_bell$;
+-- B001-S3a (20261124110000): every new e-sign 3.0 helper and trigger function is SECURITY DEFINER with a pinned search_path and
+-- no anon/authenticated/PUBLIC EXECUTE; only the two read helpers the server needs are EXECUTE to service_role.
+DO $b001s3a$
+DECLARE fn record; role_name text; svc_ok text[] := ARRAY['b001s3a_signer_facts','b001s3a_company_signer_ok'];
+BEGIN
+ IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='app' AND p.proname LIKE 'b001s3a\_%') <> 12 THEN
+  RAISE EXCEPTION 'B001-S3a functions missing';
+ END IF;
+ FOR fn IN SELECT p.* FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='app' AND p.proname LIKE 'b001s3a\_%' LOOP
+  IF NOT fn.prosecdef OR fn.proconfig[1] IS DISTINCT FROM 'search_path=pg_catalog, pg_temp'
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE') THEN
+   RAISE EXCEPTION 'B001-S3a function config/ACL mismatch: %',fn.proname;
+  END IF;
+  FOREACH role_name IN ARRAY ARRAY['anon','authenticated'] LOOP
+   IF has_function_privilege(role_name,fn.oid,'EXECUTE') THEN RAISE EXCEPTION 'B001-S3a EXECUTE to %: %',role_name,fn.proname; END IF;
+  END LOOP;
+  IF has_function_privilege('service_role',fn.oid,'EXECUTE') IS DISTINCT FROM (fn.proname = ANY(svc_ok)) THEN
+   RAISE EXCEPTION 'B001-S3a service_role EXECUTE mismatch: %',fn.proname;
+  END IF;
+ END LOOP;
+END $b001s3a$;
 -- B001-S3b (20261124120000): the paper gateways are service-only, migration-owned, VOLATILE SECURITY DEFINER with search_path
 -- pinned; helpers, guards and the two public-table triggers have no application EXECUTE; the three paper tables keep RLS + FORCE
 -- and no grants; the write guard is SECURITY INVOKER.
