@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import { notFound } from "next/navigation";
@@ -6,6 +7,10 @@ import { OwnerForm } from "@/components/owner-form";
 import { PortalResendEntry } from "@/components/portal-resend-entry";
 import { PortalInviteButton } from "@/components/portal-invite-button";
 import { ErrorBanner, PageHeader } from "@/components/ui";
+import { InviteCardV3 } from "@/components/v3/m/invite-card";
+import { inviteCardCopy } from "@/i18n/lanes/brand-v3-invite-card";
+import { brandV3EnabledForOrg } from "@/server/brand-v3";
+import { inviteCardV3, type InviteCardData } from "@/server/invite-card";
 import { actionUpdateOwner } from "@/server/actions";
 import { portalLoginReady } from "@/server/portal-invite";
 import { listProperties, ownerEditor } from "@/server/queries";
@@ -29,6 +34,43 @@ export default async function EditOwnerPage({
   const t = makeT(session.locale);
   const [owner, properties] = await Promise.all([ownerEditor(session, id), listProperties(session)]);
   if (!owner) notFound();
+  const staffInviter = session.role === "admin" || session.role === "manager";
+  // B-005 S2a (R14-OWN-INVITE, R17-*, R20-INVITE-ELSEWHERE-O; MGT-160-AC1…AC6, AC9): under brand_v3 a not-joined owner gets the 3.0 page head,
+  // the 「邀請」 card and today's OwnerForm below it. Any other state, or any failure, keeps today's page.
+  const card: InviteCardData | null = staffInviter && await brandV3EnabledForOrg(session.orgId).catch(() => false)
+    ? await inviteCardV3(session, { kind: "owner", contactId: owner.id }).catch(() => null)
+    : null;
+  // R20-INVITE-ELSEWHERE-O (MGT-160-AC9): a pending invitation elsewhere also gets the 3.0 page, without actions.
+  const cardData = card && card.state !== "joined" ? card : null;
+  if (cardData) {
+    const c = inviteCardCopy(session.locale);
+    return (
+      <>
+        {/* eslint-disable-next-line @next/next/no-css-tags */}
+        <link rel="stylesheet" href="/brand/v3/invite-card.css" />
+        <header className="v3-invite-head" data-testid="v3-invite-head">
+          <p className="v3-invite-crumb">{c.ownerCrumb.replace("{name}", owner.name)}</p>
+          <h1>{c.notJoined.replace("{name}", owner.name)}</h1>
+        </header>
+        <ErrorBanner t={t} error={query.error} />
+        <div key={owner.id} data-owner-page={owner.id} className="v3-invite-page">
+          <InviteCardV3 key={`owner:${owner.id}`} kind="owner" contactId={owner.id} title={c.ownerTitle} name={owner.name} data={cardData}
+            requestId={randomUUID()} locale={session.locale} />
+          <OwnerForm
+            key={owner.id}
+            t={t}
+            action={actionUpdateOwner}
+            ownerId={owner.id}
+            name={owner.name}
+            email={owner.email ?? ""}
+            phone={owner.phone ?? ""}
+            properties={properties.map((property) => ({ id: property.id, name: property.name }))}
+            selected={owner.propertyIds}
+          />
+        </div>
+      </>
+    );
+  }
   const ready = session.role === "admin" || session.role === "manager" ? await portalLoginReady(owner.user_id) : false;
   const activated = ready && !owner.invitePending;
   return (
