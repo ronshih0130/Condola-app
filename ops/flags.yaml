@@ -727,3 +727,21 @@ flags:
     global_kill: "no platform_settings row; the bell itself stays behind notification_center_v2 (platform_settings enabled + allowed_org_ids), and esign_bell is effective only while both org brand flags are on (app.org_brand_v3_effective)"
     org_override: "organizations.feature_flags.esign_bell must be JSON boolean true; a missing key, null or any non-boolean is OFF (app.b001s3_bell_enabled)"
     activation: "B001-S3-bell (Codex r4 S3-R16; Round 15 OQ-7; Round 18 Q1 / PLT-55-AC1 amended): migration 20261124100000 adds the private source app.b001s3_esign_notices, the e-sign source branch on the B-028 center tables and three service_role writers, app.b001s3_bell_signer (租約待你簽署 for a tenant or owner signer; 租約待你代表公司簽署 for a company signer who is not the sender) and app.b001s3_bell_halted (the sender and every active admin) and app.b001s3_bell_expired (MGT-158-AC21: 簽署已過期 to the same staff, signers none). Nothing calls the writers yet (S3a will). OFF: all three writers write nothing and return 0, and the session reader skips e-sign rows already stored. ON: the rows reach the center for that recipient and the lists show one fixed title per kind (MGT-158-AC20/AC21, Round 21, PROVISIONAL pending Ron); open goes to the lease page (staff), the tenant lease page or the owner signing page. 0 LINE / Email: nothing writes app.b028_notification_events or any delivery table. First ON = Ron's internal orgs after S3a, non-author QA and the GO the mode then in force requires; rollback = org override to OFF"
+
+  paper_contract_v3:
+    owner: Ron
+    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "Worker var PAPER_CONTRACT_V3_ENABLED must be exactly true (app); independent of ESIGN_ENABLED; the DB gateways additionally require both org brand flags (app.org_brand_v3_effective)"
+    org_override: "organizations.feature_flags.paper_contract_v3 must be JSON boolean true; a missing key, null or any non-boolean is OFF (app.b001s3b_enabled); a failed lookup is OFF"
+    activation: "B001-S3b (Ron PR-068 / PR-075; MGT-158-AC5/AC10/AC11/AC13/AC14, TEN-60-AC4, OWN-37-AC2): migration 20261124120000 adds the private paper tables (no public.files row), service_role gateways to stage / unstage / record a paper contract with 簽約日 (PDF/JPG/PNG/WebP by magic bytes, 8 MiB each, 20 per contract, 簽約日 no later than today), the view / download readers for admin+manager, primary/co-tenant and current owners, and the routes /api/paper-contract/[leaseId] (PUT stage, POST unstage/record) and /api/paper-contract/[leaseId]/[fileId] (GET). Independent of this flag, on an org with both brand flags the legacy lease_signed_pdfs table is closed (trigger) and a recorded paper contract blocks any new e-sign version. OFF: every route is an empty 404 before input; every gateway returns disabled and writes nothing. No UI in this slice. 0 outbound. First ON = Ron's internal orgs after the S3 UI slice, non-author QA and the GO the mode then in force requires; rollback = org override to OFF or unset the Worker var"
+
+  paper_stage_sweep:
+    owner: Ron
+    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.paper_stage_sweep absent, or enabled not JSON boolean true, or mode not dry_run/delete = OFF (app.b001s3b_paper_stage_sweep returns {disabled:true})"
+    org_override: "none (platform-wide)"
+    activation: "B001-S3b (OQ-R2-3, P16 / P56, S3-R21): removes staged paper files older than 24 h (never recorded contracts). mode dry_run only counts; deleting needs mode delete in the setting AND the call's mode delete, and needs Ron's own P56 words for that scope plus QA approval first (Tier 3). No scheduler ships: the first P16 run is a manual service_role dry run (SELECT app.b001s3b_paper_stage_sweep('dry_run')). Rollback: set enabled false (stops the runner, read on every call) and stop the scheduler (none ships here; the PR that adds a cron must remove it in its own rollback)"

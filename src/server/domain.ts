@@ -1,3 +1,4 @@
+import { brandV3ReadForOrg } from "./brand-v3";
 import { recordUsage, recordStoredFileUsage, recordPaperSignatureUsage, usageDedupeKey } from './usage-events';
 import { guardEffectiveSession, withEffectiveAuthority } from "@/server/b017-custom-role-governance";
 import { assertCustomAuthorityOn } from "./b017-custom-role-governance";
@@ -1644,6 +1645,9 @@ export async function uploadSignedLeasePdf(
 ) {
   session = await guardEffectiveSession(session, "leases.edit");
   assertStaff(session, ["admin", "manager"], "leases.edit");
+  // B001-S3b (S3-R12, MGT-158-AC7): on a 3.0 org the 3.0 paper path is the only paper writer; a failed read counts as 3.0.
+  // The DB trigger b001s3b_v3_paper_closed refuses the insert too. Other orgs are unchanged.
+  if (await brandV3ReadForOrg(session.orgId).catch(() => true)) throw new FlowError("errors.notFound");
   if (!isSignedPdf(file.bytes)) throw new FlowError("errors.pdf");
   const fileName = signedPdfName(file.fileName);
   const hash = createHash("sha256").update(file.bytes).digest("hex");

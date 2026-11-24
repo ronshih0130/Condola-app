@@ -307,6 +307,48 @@ BEGIN
   END IF;
  END LOOP;
 END $b001s3a$;
+-- B001-S3b (20261124120000): the paper gateways are service-only, migration-owned, VOLATILE SECURITY DEFINER with search_path
+-- pinned; helpers, guards and the two public-table triggers have no application EXECUTE; the three paper tables keep RLS + FORCE
+-- and no grants; the write guard is SECURITY INVOKER.
+DO $b001s3b_paper$
+DECLARE signature text; fn record; role_name text; t text;
+BEGIN
+ FOREACH signature IN ARRAY ARRAY['app.b001s3b_paper_stage(uuid,uuid,text,uuid,uuid,uuid,text,bytea)','app.b001s3b_paper_unstage(uuid,uuid,text,uuid,uuid,uuid)',
+  'app.b001s3b_paper_record(uuid,uuid,text,uuid,uuid,uuid,date,uuid[])','app.b001s3b_paper_view(uuid,uuid,text,uuid,text,uuid)',
+  'app.b001s3b_paper_file(uuid,uuid,text,uuid,text,uuid,uuid)','app.b001s3b_paper_stage_sweep(text,integer)'] LOOP
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
+  IF NOT fn.prosecdef OR fn.provolatile<>'v' OR fn.proowner<>'postgres'::regrole
+   OR fn.proconfig[1] IS DISTINCT FROM 'search_path=pg_catalog, pg_temp'
+   OR NOT has_function_privilege('service_role',fn.oid,'EXECUTE')
+   OR has_function_privilege('anon',fn.oid,'EXECUTE')
+   OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a
+     WHERE a.grantee=0 AND a.privilege_type='EXECUTE') THEN
+   RAISE EXCEPTION 'B001-S3b gateway ACL/config mismatch: %',signature;
+  END IF;
+ END LOOP;
+ IF (SELECT prosecdef FROM pg_proc WHERE oid='app.b001s3b_paper_write_guard()'::regprocedure) THEN
+  RAISE EXCEPTION 'B001-S3b write guard must be SECURITY INVOKER';
+ END IF;
+ FOREACH signature IN ARRAY ARRAY['app.b001s3b_enabled(uuid)','app.b001s3b_scope(uuid,uuid,text)','app.b001s3b_session_actor(uuid)',
+  'app.b001s3b_staff_recheck(uuid,uuid,uuid)','app.b001s3b_admit(uuid,uuid,text,uuid)','app.b001s3b_org_today(uuid)','app.b001s3b_online_open(uuid,uuid)',
+  'app.b001s3b_lease_signed(uuid,uuid)','app.b001s3b_reader_ok(uuid,uuid,uuid,uuid,text,uuid)','app.b001s3b_mime(bytea)',
+  'app.b001s3b_paper_write_guard()','app.b001s3b_paper_archive_guard()','app.b001s3b_v3_paper_closed()','app.b001s3b_paper_final()'] LOOP
+  FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+   IF has_function_privilege(role_name,signature::regprocedure,'EXECUTE') THEN
+    RAISE EXCEPTION 'B001-S3b helper EXECUTE to %: %',role_name,signature;
+   END IF;
+  END LOOP;
+ END LOOP;
+ FOREACH t IN ARRAY ARRAY['app.lease_paper_staged_files','app.lease_paper_contracts','app.lease_paper_contract_files'] LOOP
+  IF NOT (SELECT relrowsecurity AND relforcerowsecurity FROM pg_class WHERE oid=t::regclass) THEN RAISE EXCEPTION 'B001-S3b table RLS/FORCE is off: %',t; END IF;
+  FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+   IF has_table_privilege(role_name,t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') THEN
+    RAISE EXCEPTION 'B001-S3b table grant to % on %',role_name,t;
+   END IF;
+  END LOOP;
+ END LOOP;
+END $b001s3b_paper$;
 -- B-063 service-only gateway ACL/config probe, migration-owned VOLATILE vendor workbench reader.
 DO $b063_gateway$
 DECLARE fn record;

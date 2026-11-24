@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261124120000_b001_s3b_paper.sql": {
+    addOnly: false,
+    reason: "B-001 slice B001-S3b (Ron PR-068, PR-075; Round 14 F4-F6, Round 15 OQ-7/8/11/12; design notes r1-r3, Codex design r3 PASS). Not add-only: it adds a BEFORE INSERT trigger to public.lease_signed_pdfs (refuses every legacy row on an org with both brand flags; S3-R12) and to public.esign_versions (paper is final). Adds three private tables in app (lease_paper_staged_files, lease_paper_contracts, lease_paper_contract_files; RLS+FORCE, no grants, owner-only write guard, record tables never updated or deleted), service_role-only gateways (stage, unstage, record, view, file) and the OFF-by-default stage sweep. No public.files row; no function body replaced; 0 rows changed; nothing writes a delivery or notification table.",
+  },
   "supabase/migrations/20261124110000_b001_s3a_esign.sql": {
     addOnly: false,
     reason: "B-001 slice B001-S3a, the 3.0 e-sign back end (Ron PR-075; design notes r1 + r2, Codex design r1 FAIL / r2 PASS). Not add-only: it replaces the esign_signers party_role CHECK (adds company), drops NOT NULL on esign_signers.email (3.0 LINE-linked signers only, enforced by a new trigger), CREATE OR REPLACEs esign_version_guard and esign_child_guard (one marked edit each, md5 of the live bodies asserted first) and the RLS helpers app.esign_can_read / esign_can_read_version / esign_audit_summary (self-signer branch limited to tenant and owner rows), adds new BEFORE triggers that refuse writes (one open signing per lease for every version, 3.0 composition, expiry, eligibility) and new column grants. New columns are nullable or have a stored default (no rewrite). No flag, row or outbound change.",
