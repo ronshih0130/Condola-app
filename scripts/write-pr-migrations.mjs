@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261124160000_b120_handoff_notifications.sql": {
+    addOnly: false,
+    reason: "B-120 PLT-55 binding review amendments: private RLS occurrence/recipient/owner/preferences and admission epochs, source savepoint triggers, effective-brand LINE-only suppression, single-attempt B-028 fence, shared B-033 fallback/expiry. Not add-only: replaces latest delivery/legacy enable functions, extends B-028 center source/kind constraints and changes its job uniqueness to a partial legacy index; replaces center validators and B-064 readers for bell-only availability independent of outbound. Defaults OFF. No migration application or outbound authorization implied.",
+  },
   "supabase/migrations/20261124130000_b001_s3a_30day.sql": {
     addOnly: false,
     reason: "B001-S3a-30d (MGT-158-AC22/AC24; Ron PR-078 / Round 22). Not add-only: a new BEFORE INSERT OR UPDATE trigger refuses a v3 version entering sent with sign_by beyond the end of send date + 30 in organizations.timezone. New SECURITY DEFINER function, pinned search_path, no application EXECUTE. No existing function replacement, backfill, flag or outbound change; legacy versions unaffected.",

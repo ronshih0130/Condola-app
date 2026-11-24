@@ -1,3 +1,4 @@
+import { legacyLineAllowed } from "./handoff-policy";
 import { svc } from "../db";
 import { lineRepairLocale, lineRepairMessage, type LineRepairKind } from "@/i18n/line-repair-push";
 import { readLineConfig, type LineEnv } from "./config";
@@ -57,6 +58,7 @@ export async function runLineRepairPushes(orgId: string, options: {
   const results: RepairPushResult[] = [];
   // Global kill: no query, no write and no transport call.
   if (!readLineConfig(env).platformEnabled) return { enqueued: 0, results };
+  if (!await legacyLineAllowed(orgId, env)) return { enqueued: 0, results };
   // A failed scan (e.g. lock timeout) rolls back and is retried next run; queued rows still drain.
   let enqueued = 0;
   try {

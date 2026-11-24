@@ -1,3 +1,4 @@
+import { b120Message } from "@/i18n/b120-handoff";
 import { vendorLinkGlobalEnabledOn } from "./vendor-repair";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { withClient } from "./db";
@@ -11,7 +12,9 @@ import { createHash } from "node:crypto";
 /** B001-S3-bell (migration 20261124100000, behind org esign_bell): the e-sign kinds; list titles MGT-158-AC20/AC21 (Round 21). */
 export const ESIGN_CENTER_KINDS = ["esign_sign_requested", "esign_signer_assigned", "esign_objected", "esign_identity_failed", "esign_expired"] as const;
 export type EsignCenterKind = (typeof ESIGN_CENTER_KINDS)[number];
-export type CenterKind = "rent_due" | "rent_overdue" | "rent_manual" | "payment_confirmed" | "payment_rejected" | "payment_reversed" | "vendor_job_assigned" | EsignCenterKind;
+export const B120_CENTER_KINDS = ["handover_published", "repair_approval_requested", "payment_report_edited", "payment_report_withdrawn", "tenant_joined", "vendor_time_confirmed"] as const;
+export type B120CenterKind = (typeof B120_CENTER_KINDS)[number];
+export type CenterKind = "rent_due" | "rent_overdue" | "rent_manual" | "payment_confirmed" | "payment_rejected" | "payment_reversed" | "vendor_job_assigned" | EsignCenterKind | B120CenterKind;
 export type CenterItem = { recipient_id:string; kind:CenterKind; occurred_at:string; read_at:string|null };
 export type CenterAdmission = "enabled" | "disabled" | "busy" | "denied";
 export class CenterBusyError extends Error { constructor(){super("Notification temporarily unavailable");} }
@@ -29,8 +32,8 @@ async function centerCall<T>(userId:string|null, query:(client:Client)=>Promise<
       let begun=false,committing=false,gatewayStarted=false;
       try {
         await client.query("BEGIN"); begun=true;
-        if(userId) await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('request.jwt.claim.role','service_role',true)`,[userId]);
-        else await client.query(`SELECT set_config('request.jwt.claim.role','service_role',true)`);
+        if(userId) await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('request.jwt.claim.role','service_role',true),set_config('app.b120_env_v2','${process.env.BRAND_V2 === "true" ? "true" : "false"}',true)`,[userId]);
+        else await client.query(`SELECT set_config('request.jwt.claim.role','service_role',true),set_config('app.b120_env_v2','${process.env.BRAND_V2 === "true" ? "true" : "false"}',true)`);
         await client.query("SET LOCAL ROLE service_role");
         gatewayStarted=true; const value=await query(client);
         committing=true; await client.query("COMMIT"); begun=false;
@@ -107,16 +110,16 @@ export async function centerVendorItems(token:string, mark:string|null=null,curs
 // ---------- B-064 (WB-4): 3.0 lists, open = mark + destination, signed-in vendor account ----------
 // Separate from the legacy readers above, which stay byte-for-byte; the legacy pages keep calling them.
 
-export type CenterRowV3 = CenterItem & { place: string | null; unit_label: string | null; org_timezone: string | null };
+export type CenterRowV3 = CenterItem & { place: string | null; unit_label: string | null; org_timezone: string | null; title?: string };
 export type CenterPageV3 = { items: CenterRowV3[]; continuation: string | null };
 export type CenterDestination = {
-  kind: "rent" | "payment" | "repair" | "esign"; ref: string; lease: string | null; unit: string | null; room: string | null;
+  kind: "rent" | "payment" | "repair" | "esign" | "handover_in" | "handover_out" | "tenant"; ref: string; lease: string | null; unit: string | null; room: string | null;
   property: string | null; month: string | null;
 };
 export type CenterOpened = { item: CenterRowV3; destination: CenterDestination | null };
 type GatewayRowV3 = CenterRow & { place: string | null; unit_label: string | null; org_timezone: string | null;
   dest_kind: CenterDestination["kind"] | null; dest_ref: string | null; dest_lease: string | null; dest_unit: string | null;
-  dest_room: string | null; dest_property: string | null; dest_month: string | null };
+  dest_room: string | null; dest_property: string | null; dest_month: string | null; title?: string };
 const V3_COLUMNS = `recipient_id::text,kind,occurred_at::text,read_at::text,continuation::text,place,unit_label,org_timezone,
   dest_kind,dest_ref::text,dest_lease::text,dest_unit::text,dest_room::text,dest_property::text,dest_month`;
 
@@ -131,8 +134,8 @@ async function centerOpenCall<T>(userId: string | null, query: (client: Client) 
       let begun = false, committing = false, gatewayStarted = false;
       try {
         await client.query("BEGIN"); begun = true;
-        if (userId) await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('request.jwt.claim.role','service_role',true)`, [userId]);
-        else await client.query(`SELECT set_config('request.jwt.claim.role','service_role',true)`);
+        if (userId) await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('request.jwt.claim.role','service_role',true),set_config('app.b120_env_v2','${process.env.BRAND_V2 === "true" ? "true" : "false"}',true)`, [userId]);
+        else await client.query(`SELECT set_config('request.jwt.claim.role','service_role',true),set_config('app.b120_env_v2','${process.env.BRAND_V2 === "true" ? "true" : "false"}',true)`);
         await client.query("SET LOCAL ROLE service_role");
         gatewayStarted = true; const value = await query(client);
         committing = true; await client.query("COMMIT"); begun = false;
@@ -155,10 +158,19 @@ async function centerOpenCall<T>(userId: string | null, query: (client: Client) 
   }
   throw new Error("Notification unavailable");
 }
+async function bellCopy(c: Client, orgId: string, rows: GatewayRowV3[], vendorHash: string | null = null): Promise<GatewayRowV3[]> {
+  const ids = rows.filter(r => r.kind && (B120_CENTER_KINDS as readonly string[]).includes(r.kind)).map(r => r.recipient_id!);
+  if (!ids.length) return rows;
+  const content = (await c.query<{ recipient_id: string; context: { kind: string; locale: string; vars: Record<string, string> } }>(
+    "SELECT recipient_id::text,context FROM app.b120_bell_content($1,$2,$3)", [orgId, ids, vendorHash])).rows;
+  const titles = new Map(content.map(r => [r.recipient_id, b120Message(r.context.kind, r.context.locale, r.context.vars)]));
+  // An unapproved locale or missing source fact has no rendered sentence; keep the stored bell, never invent copy.
+  return rows.flatMap(row => !ids.includes(row.recipient_id!) ? [row] : titles.get(row.recipient_id!) ? [{ ...row, title: titles.get(row.recipient_id!)! }] : []);
+}
 function pageV3(rows: GatewayRowV3[]): CenterPageV3 {
   return {
     items: rows.filter(r => Boolean(r.recipient_id && r.kind && r.occurred_at)).map(r => ({ recipient_id: r.recipient_id!, kind: r.kind!,
-      occurred_at: r.occurred_at!, read_at: r.read_at, place: r.place, unit_label: r.unit_label, org_timezone: r.org_timezone })),
+      occurred_at: r.occurred_at!, read_at: r.read_at, place: r.place, unit_label: r.unit_label, org_timezone: r.org_timezone, ...(r.title ? { title: r.title } : {}) })),
     continuation: rows.find(r => r.continuation)?.continuation ?? null,
   };
 }
@@ -182,16 +194,16 @@ export async function centerSessionPage(session: Session, cursor?: string): Prom
   session = await guardEffectiveSession(session, null);
   if (cursor && !isUuid(cursor)) throw new CenterDeniedError();
   const parameters = args(session);
-  return unwrap(await centerOpenCall(session.userId, async c => pageV3((await c.query<GatewayRowV3>(
-    `SELECT ${V3_COLUMNS} FROM app.b064_center_session($1,$2,$3,$4,$5,$6,NULL,$7)`, [...parameters, cursor ?? null])).rows)));
+  return unwrap(await centerOpenCall(session.userId, async c => pageV3(await bellCopy(c, session.orgId, (await c.query<GatewayRowV3>(
+    `SELECT ${V3_COLUMNS} FROM app.b064_center_session($1,$2,$3,$4,$5,$6,NULL,$7)`, [...parameters, cursor ?? null])).rows))));
 }
 /** Open = mark read + destination, one transaction. null: no such row for this recipient (nothing marked). */
 export async function centerSessionOpen(session: Session, recipientId: string): Promise<CenterOpened | null> {
   session = await guardEffectiveSession(session, null);
   if (!isUuid(recipientId)) throw new CenterDeniedError();
   const parameters = args(session);
-  return unwrap(await centerOpenCall(session.userId, async c => opened((await c.query<GatewayRowV3>(
-    `SELECT ${V3_COLUMNS} FROM app.b064_center_session($1,$2,$3,$4,$5,$6,$7,NULL)`, [...parameters, recipientId])).rows)));
+  return unwrap(await centerOpenCall(session.userId, async c => opened(await bellCopy(c, session.orgId, (await c.query<GatewayRowV3>(
+    `SELECT ${V3_COLUMNS} FROM app.b064_center_session($1,$2,$3,$4,$5,$6,$7,NULL)`, [...parameters, recipientId])).rows))));
 }
 
 /** The vendor account session cookie's hash, as vendor-workbench.ts does; the cookie itself never leaves here. */
@@ -206,11 +218,11 @@ export async function centerVendorAccountAdmission(credential: string, orgId: st
 }
 export async function centerVendorAccountPage(credential: string, orgId: string, cursor?: string): Promise<CenterPageV3> {
   if (!credentialOk(credential, orgId) || (cursor && !isUuid(cursor))) throw new CenterDeniedError();
-  return unwrap(await centerOpenCall(null, async c => pageV3((await c.query<GatewayRowV3>(
-    `SELECT ${V3_COLUMNS} FROM app.b064_center_vendor_account($1,$2,NULL,$3)`, [vendorAccountHash(credential), orgId, cursor ?? null])).rows)));
+  return unwrap(await centerOpenCall(null, async c => pageV3(await bellCopy(c, orgId, (await c.query<GatewayRowV3>(
+    `SELECT ${V3_COLUMNS} FROM app.b064_center_vendor_account($1,$2,NULL,$3)`, [vendorAccountHash(credential), orgId, cursor ?? null])).rows, vendorAccountHash(credential)))));
 }
 export async function centerVendorAccountOpen(credential: string, orgId: string, recipientId: string): Promise<CenterOpened | null> {
   if (!credentialOk(credential, orgId) || !isUuid(recipientId)) throw new CenterDeniedError();
-  return unwrap(await centerOpenCall(null, async c => opened((await c.query<GatewayRowV3>(
-    `SELECT ${V3_COLUMNS} FROM app.b064_center_vendor_account($1,$2,$3,NULL)`, [vendorAccountHash(credential), orgId, recipientId])).rows)));
+  return unwrap(await centerOpenCall(null, async c => opened(await bellCopy(c, orgId, (await c.query<GatewayRowV3>(
+    `SELECT ${V3_COLUMNS} FROM app.b064_center_vendor_account($1,$2,$3,NULL)`, [vendorAccountHash(credential), orgId, recipientId])).rows, vendorAccountHash(credential)))));
 }

@@ -192,7 +192,7 @@ export async function tx<T>(userId: string, fn: (client: Client) => Promise<T>, 
       const isolation = options?.isolation === "serializable" ? " ISOLATION LEVEL SERIALIZABLE" : options?.isolation === "repeatable read" ? " ISOLATION LEVEL REPEATABLE READ" : "";
       await client.query(`BEGIN${isolation}${options?.readOnly ? " READ ONLY" : ""}`);
       await client.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [userId]);
-      await client.query(`SELECT set_config('request.jwt.claim.role', 'authenticated', true)`);
+      await client.query(`SELECT set_config('request.jwt.claim.role', 'authenticated', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`);
       if (scope && "pin" in scope) {
         // Explicitly unpinned: sandbox rows stay hidden, live membership is unchanged.
       } else if (scope && "orgId" in scope) {
@@ -265,11 +265,11 @@ export async function svcOn<T>(client: Client, userId: string | null, fn: (clien
     await client.query(svcBeginStatement(options));
     if (userId) {
       await client.query(
-        `SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true)`,
+        `SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`,
         [userId],
       );
     } else {
-      await client.query(`SELECT set_config('request.jwt.claim.role', 'service_role', true)`);
+      await client.query(`SELECT set_config('request.jwt.claim.role', 'service_role', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`);
     }
     await client.query("SET LOCAL ROLE service_role");
     const result = await withUsageTransaction(client, () => fn(client));

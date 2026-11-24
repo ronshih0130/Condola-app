@@ -83,7 +83,7 @@
       if (config.flow) { startOAuth(config.flow); return; }
       if (config.purpose === "login") {
         try {
-          const flow = (await post("/api/line/flows", { purpose: "login", orgId: config.orgId, persona: config.persona })).flow;
+          const flow = (await post("/api/line/flows", { purpose: "login", orgId: config.orgId, persona: config.persona, ...(config.returnPath ? { returnPath: config.returnPath } : {}) })).flow;
           startOAuth(flow);
         } catch {
           showError();
@@ -132,7 +132,7 @@
         return;
       }
       let flow = config.flow;
-      if (!flow) flow = (await post("/api/line/flows", { purpose: "login", orgId: config.orgId, persona: config.persona })).flow;
+      if (!flow) flow = (await post("/api/line/flows", { purpose: "login", orgId: config.orgId, persona: config.persona, ...(config.returnPath ? { returnPath: config.returnPath } : {}) })).flow;
       const result = await post("/api/line/session", { flow, idToken: liff.getIDToken() });
       if (result.next) await confirmSession();
       next(result.next || "/login");
@@ -166,7 +166,7 @@
         if (config.flow) { if (!config.verified) startOAuth(config.flow); return; }
         if (config.orgId) {
           const response = await fetch("/api/line/flows", { method: "POST", credentials: "same-origin", cache: "no-store",
-            headers: { "Content-Type": "application/json" }, body: JSON.stringify({ purpose: "login", orgId: config.orgId, persona: config.persona, csrf: config.csrf }) });
+            headers: { "Content-Type": "application/json" }, body: JSON.stringify({ purpose: "login", orgId: config.orgId, persona: config.persona, ...(config.returnPath ? { returnPath: config.returnPath } : {}), csrf: config.csrf }) });
           if (response.ok) { const flow = (await response.json()).flow; if (flow) startOAuth(flow); }
         }
       } catch { /* Existing Email entry remains available; no tokens enter URLs/storage/logs. */ }
@@ -183,7 +183,7 @@
         if (!response.ok) throw new Error("authentication_required");
         return response.json();
       };
-      const flow = config.flow || (await post("/api/line/flows", { purpose: "login", orgId: config.orgId, persona: config.persona, csrf: config.csrf })).flow;
+      const flow = config.flow || (await post("/api/line/flows", { purpose: "login", orgId: config.orgId, persona: config.persona, ...(config.returnPath ? { returnPath: config.returnPath } : {}), csrf: config.csrf })).flow;
       const result = await post("/api/line/session", { flow, idToken: window.liff.getIDToken(), csrf: config.csrf });
       if (landings.includes(result.next)) location.assign(result.next);
     } catch { /* Existing Email entry remains available; no tokens enter URLs/storage/logs. */ }
@@ -219,7 +219,7 @@
         // No LIFF SDK: owner login via the WEB OAuth redirect.
         if (config.flow) { if (!config.verified) startOAuth(config.flow); return; }
         if (config.orgId) {
-          const flow = await post("/api/line/flows", { purpose: "login", orgId: config.orgId, persona: config.persona, csrf: config.csrf });
+          const flow = await post("/api/line/flows", { purpose: "login", orgId: config.orgId, persona: config.persona, ...(config.returnPath ? { returnPath: config.returnPath } : {}), csrf: config.csrf });
           if (flow && flow.flow) startOAuth(flow.flow);
         }
         return;
@@ -232,7 +232,7 @@
         return;
       }
       const flow = config.flow ? { flow: config.flow } : await post("/api/line/flows", {
-        purpose: "login", orgId: config.orgId, persona: config.persona, csrf: config.csrf
+        purpose: "login", orgId: config.orgId, persona: config.persona, ...(config.returnPath ? { returnPath: config.returnPath } : {}), csrf: config.csrf
       });
       if (!flow) return;
       const result = await post("/api/line/session", { flow: flow.flow, idToken: window.liff.getIDToken(), csrf: config.csrf });
