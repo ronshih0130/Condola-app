@@ -261,7 +261,7 @@ test("roles: the accountant reads money rows only; P-MNT reads nothing; manager 
 test("T-FAIL: any new source failing hides the whole turn section and the count; forbidden is absent", async () => {
   for (const key of ["repairs", "bank", "monthClose", "reply"] as const) {
     const html = render({ payments, rentals, overdue, roomUnits: {}, ...kinds, repairs: repairs([repair("manager", "dispatch")]), [key]: { state: "unavailable" } });
-    assert.match(html, /<h1[^>]*>王怡君早。<\/h1>/); assert.match(html, /目前無法載入，請再試一次。/);
+    assert.match(html, /<h1[^>]*>王怡君早。<\/h1>/); assert.match(html, /待辦暫時讀不到。/);
     assert.doesNotMatch(html, /\d+ 件|data-testid="today-(mine|others)"/);
   }
   const api = readers();
