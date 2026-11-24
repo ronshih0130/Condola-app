@@ -2,7 +2,7 @@ import React from "react";
 import { notFound } from "next/navigation";
 import { withPageFlagGate } from "@/server/page-flag-gate";
 import { paperContractAvailableFor, paperContractView3 } from "@/server/paper-contract-v3";
-import { ownerPaperLease } from "@/server/paper-contract-ui";
+import { ownerPaperLease, paperDateContext } from "@/server/paper-contract-ui";
 import { ownerUnit } from "@/server/b092-owner-unit";
 import { OwnerPaperView } from "@/components/v3/paper-contract/views";
 import { OwnerUnitError, OwnerUnitNoPerm, termText } from "@/components/v3/owner/unit";
@@ -26,8 +26,10 @@ export default withPageFlagGate({ flagKey: "brand_v3", flag: session => paperCon
   if (unit.unit.vacant) notFound();
   const leaseId = await ownerPaperLease(session, unitId, roomId).catch(() => null);
   if (!leaseId) return failed();
-  const view = await paperContractView3(session, leaseId);
+  const view = await paperContractView3(session, leaseId).catch(() => null);
   if (!view) return failed();
-  return <OwnerPaperView leaseId={leaseId} view={view} tenant={unit.unit.tenant === null ? "租客" : displaySampleName(unit.unit.tenant)}
+  const context = await paperDateContext(session).catch(() => null);
+  if (!context) return failed();
+  return <OwnerPaperView dates={{ timezone: context.timezone, calendar: session.calendar, locale: session.locale }} leaseId={leaseId} view={view} tenant={unit.unit.tenant === null ? "" : displaySampleName(unit.unit.tenant)}
     period={termText(unit.unit, session.locale, session.calendar) ?? ""} />;
 });

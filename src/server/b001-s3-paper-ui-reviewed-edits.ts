@@ -8,7 +8,7 @@ export function withoutPaperLeaseUi(source: string) {
   let s = replaceExact(source, 'import { PaperContractEntry } from "@/components/v3/paper-contract/entry";\n', "");
   s = replaceExact(s, 'import { paperContractAvailableFor } from "@/server/paper-contract-v3";\n', "");
   s = replaceExact(s, '  const paperV3 = await paperContractAvailableFor(session);\n', "");
-  s = replaceExact(s, '      {paperV3 && (tab === "summary" || tab === "sign") ? <PaperContractEntry session={session} leaseId={id} esign={lease.esign} status={lease.status} archived={lease.archiveState !== "active"} /> : null}\n', "");
+  s = replaceExact(s, '      {paperV3 && (tab === "summary" || tab === "sign") ? <PaperContractEntry place={displaySampleName(lease.place)} tenant={displaySampleName(lease.tenant)} session={session} leaseId={id} esign={lease.esign} status={lease.status} archived={lease.archiveState !== "active"} /> : null}\n', "");
   return replaceExact(s, '      {tab === "sign" && !paperV3 ? (', '      {tab === "sign" ? (');
 }
 export function withoutPaperOwnerUi(source: string) {

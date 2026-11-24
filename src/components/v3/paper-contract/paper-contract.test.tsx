@@ -8,11 +8,13 @@ import { renderToStaticMarkup as render } from "react-dom/server";
 import type { PaperContractView } from "../../../server/paper-contract-v3";
 import * as views from "./views";
 import * as requests from "./request";
+import * as datesModule from "./dates";
 import { paperCopy as c } from "./copy";
 
+const dates = { timezone: "Asia/Taipei", calendar: "gregorian" as const, locale: "zh-TW" as const };
 const id = "00000000-0000-4000-8000-000000000001";
 const file = { id: "00000000-0000-4000-8000-000000000002", name: "租約.pdf", mime: "application/pdf", size: 123 };
-const live: PaperContractView = { contract: { id, signedOn: "2026-11-23", uploadedAt: "2026-11-23 16:40", uploadedBy: { id, name: "王怡君" }, files: [file] }, legacy: [], voidedCount: 0 };
+const live: PaperContractView = { contract: { id, signedOn: "2026-11-23", uploadedAt: "2026-11-23T08:40:00+00:00", uploadedBy: { id, name: "王怡君" }, files: [file] }, legacy: [], voidedCount: 0 };
 const empty: PaperContractView = { contract: null, legacy: [], voidedCount: 0 };
 const requireHere = createRequire(import.meta.url);
 function compile(path: string, mocks: Record<string, unknown>) {
@@ -29,10 +31,10 @@ function compile(path: string, mocks: Record<string, unknown>) {
 const cardModule = compile("src/components/v3/paper-contract/card.tsx", {
   "next/navigation": { useRouter: () => ({ refresh() {} }) },
   "../../../server/esign/actions-v3": { actionEsignStep3() { throw new Error("unexpected write"); } },
-  "./views": views, "./request": requests, "./copy": { paperCopy: c },
+  "./dates": datesModule, "./views": views, "./request": requests, "./copy": { paperCopy: c },
 });
 const PaperCard = cardModule.PaperCard as React.ComponentType<import("./card").PaperCardProps>;
-const base = { leaseId: id, role: "admin" as const, today: "2026-11-24", canUpload: true, canVoid: false, online: null };
+const base = { dates, subtitle: "信義路 2 樓・陳怡君", leaseId: id, role: "admin" as const, today: "2026-11-24", canUpload: true, canVoid: false, online: null };
 
 test("MGT-158-AC5/AC13 R14-SIGN-PAPER upload uses verbatim Round 15 strings, bounds and required date", () => {
   const html = render(<PaperCard {...base} view={empty} />);
@@ -44,20 +46,20 @@ test("MGT-158-AC5/AC13 R14-SIGN-PAPER upload uses verbatim Round 15 strings, bou
 });
 test("MGT-158-AC5/AC11 R14 recorded paper is final: dates, uploader and files; no upload or send", () => {
   const html = render(<PaperCard {...base} canUpload={false} canVoid view={live} />);
-  for (const text of [c.done, c.signed, c.date, c.upload, "王怡君", "2026-11-23", file.name, c.download, c.voidEntry, c.voidTitle, c.voidBody]) assert.ok(html.includes(text), text);
+  for (const text of [c.done, c.signed, c.date, c.upload, "王怡君", "11/23（一）", "11/23 16:40", file.name, c.download, c.voidEntry, c.voidTitle, c.voidBody]) assert.ok(html.includes(text), text);
   assert.doesNotMatch(html, /送出簽署|type="file"|改用紙本/);
   assert.match(html, new RegExp(`/api/paper-contract/${id}/${file.id}`));
 });
 test("MGT-158-AC14 R15-SIGN-LEGACY: missing date and old upload; never wire v3 void to a legacy file", () => {
-  const html = render(<PaperCard {...base} canUpload={false} view={{ ...empty, legacy: [{ ...file, uploadedAt: "2026-11-02" }] }} />);
-  for (const text of [c.signed, c.missing, "2026-11-02（舊資料）", file.name, c.download]) assert.ok(html.includes(text), text);
+  const html = render(<PaperCard {...base} canUpload={false} view={{ ...empty, legacy: [{ ...file, uploadedAt: "2026-11-01T16:00:00Z" }] }} />);
+  for (const text of [c.signed, c.missing, "11/02（舊資料）", file.name, c.download]) assert.ok(html.includes(text), text);
   assert.doesNotMatch(html, /作廢此份紙本租約|確定作廢|type="file"/);
 });
 test("MGT-158-AC25 R22 entry: manager has the line, never the void button/dialog; accountant/maintenance nothing", () => {
   const html = render(<PaperCard {...base} role="manager" canUpload={false} view={live} />);
   assert.ok(html.includes(c.manager)); assert.doesNotMatch(html, /<button[^>]*>作廢此份紙本租約|確定作廢此份紙本租約/);
   for (const role of ["accountant", "maintenance", "tenant", "owner"]) {
-    assert.equal(render(<views.PaperCardView leaseId={id} role={role} view={live} canUpload canVoid />), "");
+    assert.equal(render(<views.PaperCardView dates={dates} leaseId={id} role={role} view={live} canUpload canVoid />), "");
   }
 });
 test("MGT-158-AC25 R22 dialog: reason is required, whitespace/over-limit cannot confirm", () => {
@@ -73,7 +75,7 @@ test("MGT-158-AC25 R22 dialog: reason is required, whitespace/over-limit cannot 
 test("MGT-158-AC25 R22 VOIDED and RECORD show count and all fields; re-upload enabled", () => {
   const html = render(<PaperCard {...base} view={{ ...empty, voidedCount: 2 }} />);
   for (const text of [c.history, "已作廢紙本租約 2 份", c.historyEntry, c.entry]) assert.ok(html.includes(text), text);
-  const record = render(<views.PaperHistory leaseId={id} items={[{ contractId: id, voidedAt: "2026-11-24 10:05", voidedBy: { id, name: "陳志明" }, reason: "上傳錯誤", signedOn: "2026-11-23", recordedAt: "2026-11-23", files: [file] }]} />);
+  const record = render(<views.PaperHistory dates={dates} leaseId={id} items={[{ contractId: id, voidedAt: "2026-11-24T02:05:00Z", voidedBy: { id, name: "陳志明" }, reason: "上傳錯誤", signedOn: "2026-11-23", recordedAt: "2026-11-23T08:40:00Z", files: [file] }]} />);
   for (const text of [c.voidedAt, c.voidedBy, c.reason, c.date, "陳志明", "上傳錯誤", c.download]) assert.ok(record.includes(text), text);
 });
 test("MGT-158-AC5/AC10 open and halted online signing block the upload form; role-specific handoff", () => {
@@ -86,10 +88,10 @@ test("MGT-158-AC5/AC10 open and halted online signing block the upload form; rol
   }
 });
 test("OWN-37-AC2/AC3 R15-OWN-FILES and TEN-60-AC9: party surface has only live files, never staff history or controls", () => {
-  const html = render(<views.OwnerPaperView leaseId={id} view={{ ...live, voidedCount: 3 }} tenant="租客" period="2026-05-01～2027-04-30" />);
+  const html = render(<views.OwnerPaperView dates={dates} leaseId={id} view={{ ...live, voidedCount: 3 }} tenant="租客" period="2026-05-01～2027-04-30" />);
   for (const text of [c.ownerTitle, c.current, c.tenant, c.period, c.signed, c.date, file.name, c.download]) assert.ok(html.includes(text), text);
   assert.doesNotMatch(html, /作廢|上傳|王怡君/);
-  const voided = render(<views.OwnerPaperView leaseId={id} view={{ ...empty, voidedCount: 3 }} tenant="租客" period="2026-05-01～2027-04-30" />);
+  const voided = render(<views.OwnerPaperView dates={dates} leaseId={id} view={{ ...empty, voidedCount: 3 }} tenant="租客" period="2026-05-01～2027-04-30" />);
   assert.doesNotMatch(voided, /已簽約|租約.pdf|作廢|\/api\/paper-contract/);
 });
 test("MGT-158-AC13 upload accepts 8 MiB exactly, rejects >8 MiB, empty, unsupported, and 21 files", () => {
@@ -151,7 +153,7 @@ test("MGT-158-AC5/AC10/AC11/AC25 admitted entry: current state determines upload
     let passed: Record<string, unknown> = {};
     const mod = compile("src/components/v3/paper-contract/entry.tsx", {
       "../../../server/paper-contract-v3": { paperContractAvailableFor: async () => true, paperContractView3: async () => scenario.view },
-      "../../../server/paper-contract-ui": { paperToday: async () => "2026-11-24" },
+      "../../../server/paper-contract-ui": { paperDateContext: async () => ({ today: "2026-11-24", timezone: "Asia/Taipei" }) },
       "../../../server/esign/access": { esignAvailableFor: async () => false }, "../../../server/esign/v3": {},
       "./card": { PaperCard: (props: Record<string, unknown>) => { passed = props; return null; } }, "./views": views, "./copy": { paperCopy: c },
     });
@@ -162,10 +164,11 @@ test("MGT-158-AC5/AC10/AC11/AC25 admitted entry: current state determines upload
   }
   const mod = compile("src/components/v3/paper-contract/entry.tsx", {
     "../../../server/paper-contract-v3": { paperContractAvailableFor: async () => true, paperContractView3: async () => null },
-    "../../../server/paper-contract-ui": { paperToday: () => { throw new Error("read after denial"); } },
+    "../../../server/paper-contract-ui": { paperDateContext: () => { throw new Error("read after denial"); } },
     "../../../server/esign/access": {}, "../../../server/esign/v3": {}, "./card": {}, "./views": views, "./copy": { paperCopy: c },
   });
-  assert.equal(await (mod.PaperContractEntry as (props: unknown) => Promise<unknown>)({ session: { kind: "staff", role: "admin" }, leaseId: id }), null);
+  const denied = render(await (mod.PaperContractEntry as (props: unknown) => Promise<React.ReactNode>)({ session: { kind: "staff", role: "admin" }, leaseId: id }));
+  assert.match(denied, /role="alert"/); assert.ok(denied.includes(c.retry));
 });
 
 test("OWN-37-AC3 owner current-lease wiring is read-only, session-org scoped and matches RO-UNIT selection", async () => {
@@ -204,4 +207,106 @@ test("MGT-158-AC5/AC25 post sends only intended operation fields and does not tu
     return Response.json({ ok: false, reason: "open" }, { status: 409 });
   }) as typeof fetch);
   assert.deepEqual(result, { ok: false, reason: "open" });
+});
+
+// Review B1/B2/S2/S5/N1: approved edge cases before implementation.
+test("MGT-158-AC10 halted manager has no paper entry; GS-02 is the formal row", () => {
+  const html = render(<views.PaperCardView dates={dates} leaseId={id} view={empty} role="manager" canUpload canVoid={false} halted />);
+  assert.ok(html.includes(c.halted));
+  assert.doesNotMatch(html, /<button/);
+  assert.equal(c.readFailed, "目前無法載入，請再試一次。");
+});
+test("OWN-37-AC3 owner row says signing, with no duplicate tenant fallback", () => {
+  const html = render(<views.OwnerPaperView dates={dates} leaseId={id} view={live} tenant="" period="" />);
+  assert.match(html, /<span>簽署<\/span>/);
+  assert.doesNotMatch(html, /<span>方式<\/span>|<span>租客<\/span><b>租客<\/b>/);
+});
+
+test("MGT-158-AC5/AC14/AC25 raw gateway timestamps use ORG timezone and session calendar", () => {
+  assert.equal(datesModule.paperTime("2026-11-23T08:40:00+00:00", dates), "11/23 16:40");
+  assert.equal(datesModule.paperDay("2026-11-01T16:00:00Z", dates), "11/02");
+  const west = { ...dates, timezone: "America/Los_Angeles" };
+  assert.equal(datesModule.paperTime("2026-11-23T01:05:00Z", west), "11/22 17:05");
+  assert.equal(datesModule.paperSignedDay("2026-11-23", west), "11/23（一）");
+  const roc = { ...dates, calendar: "roc" as const };
+  assert.match(datesModule.paperTime("2026-11-23T08:40:00Z", roc), /115.*11.*23.*16:40/);
+  assert.match(datesModule.paperSignedDay("2026-11-23", roc), /115.*11.*23.*（一）/);
+  const html = render(<views.PaperHistory dates={dates} leaseId={id} items={[{
+    contractId: id, voidedAt: "2026-11-24T02:05:00Z", voidedBy: { id, name: "陳志明" }, reason: "上傳錯誤",
+    signedOn: "2026-11-23", recordedAt: "2026-11-23T08:40:00Z", uploadedBy: { id, name: "王怡君" }, files: [file],
+  }]} />);
+  for (const text of ["陳志明（管理員）", "11/24 10:05", "11/23（一）", "王怡君・11/23 16:40"]) assert.ok(html.includes(text), text);
+  assert.doesNotMatch(html, /2026-|T02:|T08:|undefined|null/);
+  const missing = render(<views.PaperHistory dates={dates} leaseId={id} items={[{
+    contractId: id, voidedAt: "2026-11-24T02:05:00Z", voidedBy: { id, name: null }, reason: "上傳錯誤",
+    signedOn: "2026-11-23", recordedAt: "2026-11-23T08:40:00Z", files: [file],
+  }]} />);
+  assert.match(missing, /<span>作廢人<\/span><b>管理員<\/b>/);
+});
+
+test("MGT-158-AC5/AC25 frame subtitles, file details, and blocked action order", () => {
+  const upload = render(<PaperCard {...base} view={empty} />);
+  assert.ok(upload.includes(base.subtitle));
+  const recorded = render(<PaperCard {...base} canUpload={false} canVoid view={{ ...live, voidedCount: 1 }} />);
+  assert.ok(recorded.includes(`${base.subtitle}・上傳於 11/23`));
+  assert.match(recorded, /<small>PDF<\/small>/);
+  assert.match(render(<views.PaperFiles leaseId={id} files={[{ ...file, mime: "image/jpeg" }]} />), /<small>1 張<\/small>/);
+  const blocked = render(<views.PaperBlocked admin canVoid onCancel={() => {}} />);
+  assert.match(blocked, /class="v3-paper-actions"><button[^>]*>取消<\/button><button[^>]*>作廢線上簽署/);
+});
+
+test("MGT-158-AC7 GS-02 retries failed signing reads; online admission OFF is not a read error", async () => {
+  for (const failure of ["paper-null", "paper-throw", "date", "online", "off"] as const) {
+    const mod = compile("src/components/v3/paper-contract/entry.tsx", {
+      "../../../server/paper-contract-v3": { paperContractAvailableFor: async () => true, paperContractView3: async () => {
+        if (failure === "paper-throw") throw Error("unavailable");
+        return failure === "paper-null" ? null : empty;
+      } },
+      "../../../server/paper-contract-ui": { paperDateContext: async () => failure === "date" ? null : { today: "2026-11-24", timezone: dates.timezone } },
+      "../../../server/esign/access": { esignAvailableFor: async () => failure !== "off" },
+      "../../../server/esign/v3": { esignFlowV3: { view: async () => { throw Error("unavailable"); } } },
+      "./card": { PaperCard: () => <div data-testid="normal-paper-state" /> }, "./views": views,
+    });
+    const html = render(await (mod.PaperContractEntry as (p: unknown) => Promise<React.ReactNode>)({
+      session: { kind: "staff", role: "admin", calendar: "gregorian", locale: "zh-TW" }, leaseId: id,
+      esign: "sent", status: "pending_signature", archived: false, place: "信義路 2 樓", tenant: "陳怡君",
+    }));
+    if (failure === "off") { assert.doesNotMatch(html, /role="alert"/); assert.match(html, /normal-paper-state/); }
+    else { assert.match(html, /role="alert"/); assert.ok(html.includes(c.readFailed)); assert.ok(html.includes(c.retry)); assert.match(html, /\?tab=sign/); }
+  }
+});
+
+test("MGT-158-AC25 history uploader read is scoped to gateway-admitted IDs, org and lease, with no private-table read", async () => {
+  const source = readFileSync("src/server/paper-contract-v3.ts", "utf8");
+  const dependencies: Record<string, unknown> = Object.fromEntries([...source.matchAll(/from "([^"]+)"/g)].map(m => [m[1], {}]));
+  dependencies["@/server/b017-custom-role-governance"] = { guardEffectiveSession: async (session: unknown, permission: string) => {
+    assert.equal(permission, "leases.edit"); return session;
+  } };
+  dependencies["./repair-rules"] = { isUuid: (s: unknown) => typeof s === "string" && /^[a-f0-9-]{36}$/.test(s) };
+  dependencies["./errors"] = { FlowError: class extends Error {}, logServerError: () => assert.fail("unexpected read failure") };
+  const { paperVoidHistory3 } = compile("src/server/paper-contract-v3.ts", dependencies);
+  const read = paperVoidHistory3 as (session: unknown, lease: string, page: unknown, deps: unknown) => Promise<import("../../../server/paper-contract-v3").PaperVoidHistory | null>;
+  const session = { kind: "staff", role: "admin", userId: id, sessionId: id, orgId: id, liveOrgId: id, environment: "live" };
+  for (const admitted of [false, true]) {
+    let attributionReads = 0;
+    const result = await read(session, file.id, {}, { transaction: async (_actor: string, fn: (client: unknown) => unknown) => fn({
+      query: async (sql: string, args: unknown[]) => {
+        if (sql.includes("b001s3b_paper_void_history(")) return { rows: [{ result: admitted ? { status: "ok", total: 1, items: [{
+          contractId: id, voidedAt: "2026-11-24T02:05:00Z", voidedBy: { id, name: null }, reason: "上傳錯誤", signedOn: "2026-11-23",
+          recordedAt: "2026-11-23T08:40:00Z", files: [file],
+        }] } : { status: "not_found" } }] };
+        if (sql.includes("public.audit_log")) {
+          attributionReads++; assert.deepEqual(args, [session.orgId, file.id, [id]]);
+          assert.match(sql, /a.org_id=\$1.*a.new_row->>'leaseId'=\$2::text.*a.row_id=ANY\(\$3::text\[\]\)/);
+          assert.match(sql, /paper_contract_recorded/); assert.match(sql, /a.action='insert'/);
+          assert.doesNotMatch(sql, /FROM app\.lease_paper_contracts|\bINSERT\b|\bUPDATE\b|\bDELETE\b/);
+          return { rows: [{ id, uploaded_by: id, name: "王怡君" }] };
+        }
+        assert.match(sql, /SET LOCAL|set_config/); return { rows: [] };
+      },
+    }) });
+    assert.equal(attributionReads, admitted ? 1 : 0);
+    if (admitted) assert.deepEqual(result?.items[0].uploadedBy, { id, name: "王怡君" });
+    else assert.equal(result, null);
+  }
 });

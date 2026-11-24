@@ -4,11 +4,11 @@ import { isUuid } from "./repair-rules";
 import type { Session } from "./types";
 
 /** UI-only reader wiring. Call after paper admission and the corresponding authorized paper/RO-UNIT reader. */
-export async function paperToday(input: Session): Promise<string | null> {
+export async function paperDateContext(input: Session): Promise<{ today: string; timezone: string } | null> {
   const session = await guardEffectiveSession(input, null);
-  return tx(session.userId, async client => (await client.query<{ today: string }>(
-    "SELECT (clock_timestamp() AT TIME ZONE timezone)::date::text AS today FROM organizations WHERE id=$1",
-    [session.orgId])).rows[0]?.today ?? null, { orgId: session.orgId, environment: session.environment }, { readOnly: true });
+  return tx(session.userId, async client => (await client.query<{ today: string; timezone: string }>(
+    "SELECT (clock_timestamp() AT TIME ZONE timezone)::date::text AS today, timezone FROM organizations WHERE id=$1",
+    [session.orgId])).rows[0] ?? null, { orgId: session.orgId, environment: session.environment }, { readOnly: true });
 }
 
 /** Same current-lease selection as app.b092_owner_unit. Only an owner session; RLS plus paper reader remain in force. */

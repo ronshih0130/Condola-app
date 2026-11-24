@@ -14,6 +14,7 @@ export const paperCopy = {
   voidTitle: "確定作廢此份紙本租約？", voidBody: "作廢後，租客與屋主將無法再查看此份租約，檔案仍保留於作廢紀錄中。如需更正，請重新上傳。",
   reason: "原因", reasonHint: "必填，最多 2000 字。", void: "作廢", history: "作廢紀錄",
   historyEntry: "查看作廢紀錄", voidedAt: "作廢時間", voidedBy: "作廢人", close: "關閉",
-  failed: "沒有存成功，請再試一次。", readFailed: "這裡暫時讀不到，請再試一次。", retry: "再試一次",
+  failed: "沒有存成功，請再試一次。", readFailed: "目前無法載入，請再試一次。", retry: "再試一次",
+  uploadedOn: "上傳於", admin: "管理員", pdf: "PDF", photoDetail: "{n} 張",
   ownerTitle: "租約與合約", current: "目前租約", tenant: "租客", period: "期間", signing: "簽署",
 } as const;

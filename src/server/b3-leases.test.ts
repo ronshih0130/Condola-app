@@ -10,7 +10,7 @@ import type { tx } from "./db";
 import { FlowError } from "./errors";
 import type { Session } from "./types";
 import { withoutB124LeasePageEdits } from "./b124-reviewed-edits";
-import { withoutPaperLeaseUi } from "./b001-s3-paper-ui-edits";
+import { withoutPaperLeaseUi } from "./b001-s3-paper-ui-reviewed-edits";
 import { withoutB005S2aLeasePageEdits } from "./b005-s2a-reviewed-edits";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -107,7 +107,7 @@ test("/m/leases/[id] OFF parity after approved paper and invite UI deltas: byte-
   assert.doesNotMatch(reviewed, /brand-v3|brandV3|components\/v3/);
   assert.equal(existsSync("src/components/v3/m/leases/lease.tsx"), false);
 });
-test("handover page and lease layout stay untouched; the list reader is read-only and pinned in the B-017 registry", () => {
+test("handover page stays untouched; lease layout includes reviewed paper admission; list reader is read-only and B-017 pinned", () => {
   const registry = JSON.parse(readFileSync("src/server/b017-entry-permissions.json", "utf8"));
   assert.equal(registry["src/server/b3-leases.ts#brandLeases"], "leases.edit");
   assert.equal("src/server/b3-leases.ts#brandLease" in registry, false);

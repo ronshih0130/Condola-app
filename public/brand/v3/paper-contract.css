@@ -28,3 +28,6 @@ html[data-brand="v2"][data-brand-v3] .v3-paper .btn { min-height:44px; min-width
 html[data-brand="v2"][data-brand-v3] .v3-paper .btn.txt { justify-self:start; border-color:transparent; background:transparent; color:var(--c-brand-ink); text-decoration:underline; text-underline-offset:3px; }
 html[data-brand="v2"][data-brand-v3] .v3-paper .btn.pri { background:var(--c-primary); border-color:var(--c-primary); color:var(--c-on-primary); }
 html[data-brand="v2"][data-brand-v3] .v3-paper .btn:disabled { opacity:.6; cursor:not-allowed; }
+
+/* GS-02 uses a skeleton while the history loading phrase awaits approved copy. */
+html[data-brand="v2"][data-brand-v3] .v3-paper-history-skeleton { min-height:80px; margin:12px 0; border-radius:var(--r-sm); background:var(--c-tint-soft); }

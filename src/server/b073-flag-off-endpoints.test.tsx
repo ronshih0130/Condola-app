@@ -1,4 +1,4 @@
-import { withoutPaperOwnerUi } from "./b001-s3-paper-ui-edits";
+import { withoutPaperOwnerUi } from "./b001-s3-paper-ui-reviewed-edits";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";

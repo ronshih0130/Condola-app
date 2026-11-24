@@ -340,7 +340,7 @@ export default async function LeasePage({
           </div>
         </div>
       ) : null}
-      {paperV3 && (tab === "summary" || tab === "sign") ? <PaperContractEntry session={session} leaseId={id} esign={lease.esign} status={lease.status} archived={lease.archiveState !== "active"} /> : null}
+      {paperV3 && (tab === "summary" || tab === "sign") ? <PaperContractEntry place={displaySampleName(lease.place)} tenant={displaySampleName(lease.tenant)} session={session} leaseId={id} esign={lease.esign} status={lease.status} archived={lease.archiveState !== "active"} /> : null}
       {tab === "sign" && !paperV3 ? (
         <div className="grid2">
           {idBlocked ? (

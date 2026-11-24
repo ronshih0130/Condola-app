@@ -3,12 +3,14 @@ import React, { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { actionEsignStep3 } from "../../../server/esign/actions-v3";
 import type { PaperContractView, PaperVoidHistory } from "../../../server/paper-contract-v3";
+import { paperDay, type PaperDateContext } from "./dates";
 import { paperCopy as c } from "./copy";
 import { PaperBlocked, PaperCardView, PaperHistory, VoidFields } from "./views";
 import { paperPost, readHistory, recordPaper, stageFile, validFiles, validReason, voidPaper } from "./request";
 
 type Upload = { file: File; requestId: string; stagedId?: string };
 export type PaperCardProps = {
+  dates: PaperDateContext; subtitle: string;
   leaseId: string; view: PaperContractView; role: "admin" | "manager"; today: string; canUpload: boolean; canVoid: boolean;
   online: { caseId: string; versionId: string; halted: boolean; canVoid: boolean } | null;
 };
@@ -41,7 +43,7 @@ export function PaperCard(props: PaperCardProps) {
       for (const item of items) {
         if (item.stagedId) continue;
         const result = await stageFile(leaseId, item.file, item.requestId);
-        if (!result.ok) { setError(result.reason === "limit" ? "limits" : "save"); return; }
+        if (!result.ok) { setUploads(items.filter(x => x !== item)); setError(result.reason === "limit" ? "limits" : "save"); return; }
         item.stagedId = result.stagedId;
         setUploads([...items]);
       }
@@ -59,7 +61,7 @@ export function PaperCard(props: PaperCardProps) {
       const item = uploads[index];
       // Retry an uncertain stage with the same id, then discard it. Never abandon a possibly successful upload.
       const staged = item.stagedId ? { ok: true as const, stagedId: item.stagedId } : await stageFile(leaseId, item.file, item.requestId);
-      if (!staged.ok) { setError("save"); return; }
+      if (!staged.ok) { setUploads(uploads.filter((_, i) => i !== index)); setError("save"); return; }
       const result = await paperPost<{ ok: boolean }>(leaseId, { op: "unstage", stagedId: staged.stagedId });
       if (!result.ok) { setError("save"); return; }
       setUploads(uploads.filter((_, i) => i !== index));
@@ -99,9 +101,8 @@ export function PaperCard(props: PaperCardProps) {
   }
   return <PaperCardView {...props} halted={online?.halted && !onlineVoided} onUpload={openUpload} onVoid={() => startVoid(false)} onHistory={() => void openHistory()}>
     {canUpload && <dialog ref={uploadDialog} className="v3-paper-dialog" aria-label={c.uploadTitle} onCancel={e => { if (busy) e.preventDefault(); }}>
-      <h2>{c.uploadTitle}</h2>
-      {blocked ? <><PaperBlocked admin={role === "admin"} canVoid={online!.canVoid} onVoid={() => startVoid(true)} />
-        <button className="btn txt" onClick={() => uploadDialog.current?.close()}>{c.cancel}</button></> : <form onSubmit={e => { e.preventDefault(); void record(); }} aria-busy={busy}>
+      <h2>{c.uploadTitle}</h2>{!blocked && <p>{props.subtitle}</p>}
+      {blocked ? <PaperBlocked admin={role === "admin"} canVoid={online!.canVoid} onVoid={() => startVoid(true)} onCancel={() => uploadDialog.current?.close()} /> : <form onSubmit={e => { e.preventDefault(); void record(); }} aria-busy={busy}>
         <label className="v3-paper-upload"><span>{c.choose}</span><input type="file" multiple accept="application/pdf,image/jpeg,image/png,image/webp"
           disabled={busy || !!recordId.current} onChange={e => { choose(e.target.files); e.target.value = ""; }} /></label>
         <p>{c.limits}</p>
@@ -116,11 +117,11 @@ export function PaperCard(props: PaperCardProps) {
       </form>}
     </dialog>}
     {(canVoid || (role === "admin" && online?.canVoid)) && <dialog ref={voidDialog} className="v3-paper-dialog" aria-label={voidOnline ? c.onlineVoidTitle : c.voidTitle} onCancel={e => { if (busy) e.preventDefault(); }}>
-      <VoidFields online={voidOnline} reason={reason} busy={busy} onReason={value => { if (!voidId.current) setReason(value); }} onCancel={() => voidDialog.current?.close()}
+      <VoidFields subtitle={!voidOnline && view.contract ? `${props.subtitle}・${c.uploadedOn} ${paperDay(view.contract.uploadedAt, props.dates)}` : undefined} online={voidOnline} reason={reason} busy={busy} onReason={value => { if (!voidId.current) setReason(value); }} onCancel={() => voidDialog.current?.close()}
         onSubmit={() => void confirmVoid()} valid={validReason(reason)} error={error === "save"} />
     </dialog>}
     {!!view.voidedCount && <dialog ref={historyDialog} className="v3-paper-dialog" aria-label={c.history} aria-busy={busy}>
-      <h2>{c.history}</h2><PaperHistory leaseId={leaseId} items={history} />
+      <h2>{c.history}</h2><p>{props.subtitle}</p>{busy ? <div className="v3-paper-history-skeleton" aria-hidden="true">&nbsp;</div> : <PaperHistory leaseId={leaseId} items={history} dates={props.dates} />}
       {error === "read" && <><p role="alert">{c.readFailed}</p><button className="btn txt" disabled={busy} onClick={() => void openHistory()}>{c.retry}</button></>}
       <div className="v3-paper-actions"><button className="btn pri" onClick={() => historyDialog.current?.close()}>{c.close}</button></div>
     </dialog>}
