@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { esignCopy, esignText } from "../../../../i18n/lanes/brand-v3-esign";
 import type { Locale } from "../../../../i18n";
 import type { CalendarMode, OrgRole } from "../../../../server/types";
-import { refusalSentence, sendRefusal, signingLead, staffSigningRole, type SendForm, type SigningAction, type SigningLog, type SigningView } from "./esign-model";
+import { refusalSentence, sendRefusal, staffSigningRole, type SendForm, type SigningAction, type SigningLog, type SigningView } from "./esign-model";
 import { SigningDocumentForm, SigningLogContent, SigningSendForm, SigningStatus, SigningVoidForm } from "./esign-views";
 
 export type EsignCardProps = { leaseId: string; role: OrgRole | null; view: SigningView; data: SendForm; log: SigningLog;
@@ -102,7 +102,7 @@ function SigningController({ leaseId, role, view, data, log, send, step, invitat
         onForeign={(id, checked) => setForeign(list => checked ? [...new Set([...list, id])] : list.filter(v => v !== id))} onSubmit={submitSend} />
     </> : view.mode === "online" ? <SigningStatus locale={locale} calendar={calendar} view={view} role={role} timezone={data.organization.timezone} ownerSelf={self}
       invitations={invitations} signerInvitations={signerInvitations} signerHref={signerHref} paperReady={!!onPaper} onResend={() => { setError(""); setEditing(true); }}
-      onVoid={paper => { setAfterVoidPaper(paper); setReason(paper ? signingLead(view, data.organization.timezone, self, calendar, locale) : ""); open("void"); }}
+      onVoid={paper => { setAfterVoidPaper(paper); setReason(paper && view.halted === "objection" ? c.objectionVoidReason : ""); open("void"); }}
       onLog={() => open("log")} onDocument={id => { setDocumentSigner(id); setDocumentType(""); open("document"); }} /> : null}
     {modal && view.mode === "online" ? <dialog ref={dialog} className="v3-esign-dialog" aria-label={modal === "void" ? c.voidTitle : modal === "log" ? c.log : esignText(c.documentTitle, { name: view.signers.find(s => s.userId === documentSigner)?.name ?? "" })}
       onCancel={event => { event.preventDefault(); close(); }}>

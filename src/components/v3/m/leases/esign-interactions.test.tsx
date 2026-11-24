@@ -53,7 +53,7 @@ test("AC24 send refusals render their sentence and permit retry; thrown failures
     await submit(); assert.equal(calls, 2);
   }
 });
-test("AC10 halted paper handoff prefills approved actor evidence and opens paper only after successful void", async () => {
+test("AC10 halted paper handoff prefills the verbatim approved reason and opens paper only after successful void", async () => {
   const oldDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
   Object.defineProperty(globalThis, "document", { configurable: true, value: { activeElement: { focus() {} } } });
   try {
@@ -65,7 +65,10 @@ test("AC10 halted paper handoff prefills approved actor evidence and opens paper
       return success ? { ok: true, leaseId: "lease" } : { ok: false, reason: "generic" };
     } });
     (h.node("SigningStatus").props.onVoid as (paper: boolean) => void)(true);
-    assert.equal(h.node("SigningVoidForm").props.reason, "陳怡君不同意以電子方式簽署。");
+    assert.equal(h.node("SigningVoidForm").props.reason, "租客不同意以電子方式簽署");
+    const failedIdentity = harness({ view: { ...view, halted: "identity_failed" }, onPaper: () => paper++ });
+    (failedIdentity.node("SigningStatus").props.onVoid as (paper: boolean) => void)(true);
+    assert.equal(failedIdentity.node("SigningVoidForm").props.reason, ""); // AC10 supplies no identity-failed prefill.
     const submit = () => (h.node("SigningVoidForm").props.onSubmit as (event: unknown) => Promise<void>)({ preventDefault() {}, currentTarget: undefined });
     await submit(); assert.equal(paper, 0); assert.equal(h.node("SigningVoidForm").props.error, copy.esignCopy().saveFailure);
     success = true; await submit(); assert.equal(paper, 1); assert.equal(h.refreshes(), 1);

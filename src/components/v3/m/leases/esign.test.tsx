@@ -305,11 +305,12 @@ test("R18-SIGN-WAITJOIN / AC19 owner invitation uses owner action from the exact
   assert.equal(signingOwnerInviteTarget(`/m/leases/${lease}`, "", lease), null);
 });
 
-test("AC10/16 unsupported facts are omitted, real device evidence is displayed", () => {
+test("AC4/10/16 incomplete identity and parsed device use approved frame copy", () => {
   assert.equal(signingLead({ ...view, state: "halted", signers: [] }, "Asia/Taipei", false), "");
   const html = render(<SigningLogContent log={[{ userId: "tenant", role: "tenant", openedAt: null, identity: "unknown", signedAt: null, ip: null, device: "Safari on iPhone" }]} view={view} timezone="Asia/Taipei" />);
-  assert.ok(html.includes("Safari on iPhone"));
-  assert.doesNotMatch(html, /needs copy|身分驗證/);
+  assert.ok(html.includes("iPhone・Safari"));
+  assert.ok(html.includes("<dt>身分驗證</dt><dd>尚未完成</dd>"));
+  assert.doesNotMatch(html, /needs copy|Safari on iPhone/);
 });
 
 test("AC22 dates use the paper helper in org timezone and preserve the calendar preference", async () => {
@@ -340,4 +341,79 @@ test("AC16 log reader uses recorded user-agent evidence and strips session ident
   const rows = await flow.log(session, "case", "version");
   assert.deepEqual(rows.map(row => row.device), ["Safari on iPhone", null, "Chrome on Mac"]);
   assert.doesNotMatch(JSON.stringify(rows), /session:|private/);
+});
+
+// Spec reference for r2 corrections: 07-brand/brand-3.0-1113 stories MGT-158-AC4/7/10,
+// screens R14-SIGN-LOG and brand-3.0.html R14-SIGN-LOG / GS read-error wording.
+test("MGT-158-AC4 R14-SIGN-LOG parses common device/browser families and omits unknown evidence", () => {
+  const agents = [
+    ["Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1", "iPhone・Safari"],
+    ["Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 CriOS/131.0 Mobile/15E148 Safari/604.1", "iPad・Chrome"],
+    ["Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36", "Android・Chrome"],
+    ["Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15", "Mac・Safari"],
+    ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36 Edg/131.0", "Windows・Edge"],
+    ["Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Firefox/132.0", "Windows・Firefox"],
+    ["Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1 Line/14.0", "iPhone・LINE"],
+    ["Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 FxiOS/132.0 Safari/605.1.15", "iPhone・Firefox"],
+    ["Mozilla/5.0 (iPad) AppleWebKit/605.1.15 EdgiOS/131.0 Safari/605.1.15", "iPad・Edge"],
+    ["Mozilla/5.0 (Linux; Android 14) Chrome/131.0 Safari/537.36 EdgA/131.0", "Android・Edge"],
+    ["session:private", null], ["unknown", null], ["iPhone", null], ["Safari/604.1", null], [null, null],
+  ];
+  for (const [device, label] of agents) {
+    const html = render(<SigningLogContent log={[{ userId: "tenant", role: "tenant", openedAt: null, identity: "unknown", signedAt: null, ip: null, device }]} view={view} timezone="Asia/Taipei" />);
+    if (label) assert.ok(html.includes(`<dt>裝置</dt><dd>${label}</dd>`), label);
+    else assert.doesNotMatch(html, /裝置/);
+    assert.doesNotMatch(html, /Mozilla|session:|private/);
+  }
+});
+
+test("MGT-158-AC7 paper OFF keeps both legacy paper paths behind the ID gate", async () => {
+  const source = ts.createSourceFile("page.tsx", readFileSync("src/app/m/leases/[id]/page.tsx", "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let expression = "";
+  function visit(node: ts.Node) {
+    if (ts.isConditionalExpression(node) && node.condition.getText(source) === 'tab === "sign" && !paperV3') expression = node.getText(source);
+    ts.forEachChild(node, visit);
+  }
+  visit(source); assert.ok(expression);
+  const code = ts.transpileModule(`export async function renderSign({tab, paperV3, idBlocked, signingV3, lease, session}) {
+    const id = "lease", t = (key) => key, tenantSig = null, managerSig = null;
+    const actionUploadSignedPdf = () => {}, actionSign = () => {}, actionSimulateSign = () => {};
+    const archiveCopy = () => ({}), staffRoleMayDownloadSignedPdf = () => false;
+    return (${expression});
+  }`, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  for (const signingV3 of [false, true]) for (const idBlocked of [false, true]) for (const versioned of [false, true]) {
+    let reads = 0;
+    const api = {} as { renderSign: (props: unknown) => Promise<React.ReactElement> };
+    new Function("require", "exports", code)((name: string) => {
+      if (name === "react/jsx-runtime") return requireHere(name);
+      if (name === "@/server/paper-lease-versions-panel") return { paperLeaseVersionPanel: async () => { reads++; return versioned ? <p>paper-version-panel</p> : null; } };
+      throw Error(name);
+    }, api);
+    const html = render(await api.renderSign({ tab: "sign", paperV3: false, idBlocked, signingV3, lease: { esign: "not_sent", archiveState: "active" }, session: { role: "admin" } }));
+    assert.equal(reads, idBlocked ? 0 : 1);
+    assert.equal(html.includes('data-testid="idv-sign-wait"'), idBlocked);
+    assert.equal(html.includes("paper-version-panel"), !idBlocked && versioned);
+    assert.equal(html.includes('data-testid="upload-signed-pdf"'), !idBlocked && !versioned);
+  }
+});
+
+test("MGT-158 GS-02 panel read failures stay in the card with the approved retry state", async () => {
+  const { EsignUnavailable } = await import("../../../../server/esign/access");
+  for (const reader of ["view", "sendForm", "log"] as const) for (const failure of [new EsignUnavailable("disabled"), Error("private read failure")]) {
+    const read = (name: string, result: unknown) => async () => { if (name === reader) throw failure; return result; };
+    const api = compile("src/components/v3/m/leases/esign-panel.tsx", {
+      react: React, "node:crypto": { randomUUID: () => "request" },
+      "../../../../server/esign/v3": { esignFlowV3: { view: read("view", view), sendForm: read("sendForm", data), log: read("log", []) } },
+      "../../../../server/esign/actions-v3": {}, "../../../../server/invite-card": {},
+      "../../../../i18n/lanes/brand-v3-invite-card": {}, "../invite-card": {},
+      "../../paper-contract/entry": {}, "../../../../server/paper-contract-v3": {}, "./esign-card": {},
+      "../../../../server/esign/access": { management: () => true },
+      "../../../../i18n/lanes/brand-v3-esign": { esignCopy: (await import("../../../../i18n/lanes/brand-v3-esign")).esignCopy },
+    });
+    const html = render(<><p>lease page remains</p>{await api.EsignPanelV3({ session: { role: "admin", locale: "zh-TW" }, leaseId: "lease/id", paper: {} })}</>);
+    assert.ok(html.includes("lease page remains"));
+    assert.match(html, /role="alert">目前無法載入，請再試一次。/);
+    assert.match(html, /href="\/m\/leases\/lease%2Fid\?tab=sign#esign">再試一次/);
+    assert.doesNotMatch(html, /private read failure|送出簽署|type="submit"/);
+  }
 });

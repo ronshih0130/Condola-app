@@ -349,13 +349,13 @@ export default async function LeasePage({
       {paperV3 && !signingV3 && (tab === "summary" || tab === "sign") ? <PaperContractEntry place={displaySampleName(lease.place)} tenant={displaySampleName(lease.tenant)} session={session} leaseId={id} esign={lease.esign} status={lease.status} archived={lease.archiveState !== "active"} /> : null}
       {tab === "sign" && !paperV3 ? (
         <div className="grid2">
-          {idBlocked && !signingV3 ? (
+          {idBlocked ? (
             <div className="card pad" id="idvSignWait" data-testid="idv-sign-wait">
               <h3>{t("idv_gate_h")}</h3>
               <p>{t("idv_sign_wait")}</p>
             </div>
           ) : null}
-          {!idBlocked || signingV3 ? (
+          {!idBlocked ? (
           <>
           <div className="card pad">
             {signingV3 ? null : lease.esign === "imported" ? (

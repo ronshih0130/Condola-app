@@ -1,4 +1,5 @@
 import React from "react";
+import { esignCopy } from "../../../../i18n/lanes/brand-v3-esign";
 import { randomUUID } from "node:crypto";
 import type { Session } from "../../../../server/types";
 import { esignFlowV3 } from "../../../../server/esign/v3";
@@ -14,6 +15,26 @@ import { management } from "../../../../server/esign/access";
 /** Existing layout has already admitted consent, management, org e-sign and effective brand_v3. */
 export async function EsignPanelV3({ session, leaseId, paper }: { session: Session; leaseId: string; paper: { esign: string; status: string; archived: boolean; place: string; tenant: string }; tenantCheck?: React.ReactNode; tenantReady?: boolean }) {
   if (!management(session)) return null;
+  let card: React.ReactNode;
+  try {
+    card = await loadSigningCard(session, leaseId, paper);
+  } catch {
+    const c = esignCopy(session.locale);
+    card = <section id="esign" className="v3-esign" aria-label={c.title}>
+      <h2>{c.title}</h2><p role="alert">{c.readFailure}</p>
+      <a className="btn txt" href={`/m/leases/${encodeURIComponent(leaseId)}?tab=sign#esign`}>{c.retry}</a>
+    </section>;
+  }
+  return <>
+    {/* eslint-disable-next-line @next/next/no-css-tags */}
+    <link rel="stylesheet" href="/brand/v3/esign.css" />
+    {/* eslint-disable-next-line @next/next/no-css-tags */}
+    <link rel="stylesheet" href="/brand/v3/invite-card.css" />
+    {card}
+  </>;
+}
+
+async function loadSigningCard(session: Session, leaseId: string, paper: Parameters<typeof EsignPanelV3>[0]["paper"]) {
   const [view, data] = await Promise.all([esignFlowV3.view(session, leaseId), esignFlowV3.sendForm(session, leaseId)]);
   const records = view.mode === "online" ? await esignFlowV3.log(session, view.caseId, view.versionId) : [];
   // The reader prefers the recorded user agent. Defense in depth: never send a session identifier as device copy.
@@ -33,14 +54,7 @@ export async function EsignPanelV3({ session, leaseId, paper }: { session: Sessi
   }
   const electronic: EsignCardProps = { leaseId, role: session.role, view, data, log, locale: session.locale, calendar: session.calendar,
     send: actionEsignSend3, step: actionEsignStep3, signerInvitations };
-  const card = await paperContractAvailableFor(session)
+  return await paperContractAvailableFor(session)
     ? await PaperContractEntry({ session, leaseId, ...paper, electronic })
     : <EsignCardV3 key={JSON.stringify(view)} {...electronic} />;
-  return <>
-    {/* eslint-disable-next-line @next/next/no-css-tags */}
-    <link rel="stylesheet" href="/brand/v3/esign.css" />
-    {/* eslint-disable-next-line @next/next/no-css-tags */}
-    <link rel="stylesheet" href="/brand/v3/invite-card.css" />
-    {card}
-  </>;
 }

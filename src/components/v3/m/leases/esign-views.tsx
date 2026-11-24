@@ -5,7 +5,7 @@ import { esignCopy, esignText } from "../../../../i18n/lanes/brand-v3-esign";
 import type { Locale } from "../../../../i18n";
 import type { CalendarMode } from "../../../../server/types";
 import type { OrgRole } from "../../../../server/types";
-import { signingLead, signingTime, staffSigningRole, type OnlineSigning, type SendForm, type SigningLog } from "./esign-model";
+import { signingDeviceLabel, signingLead, signingTime, staffSigningRole, type OnlineSigning, type SendForm, type SigningLog } from "./esign-model";
 
 export function SigningAlert({ message }: { message?: string }) {
   return message ? <p role="alert" className="v3-esign-alert">{message}</p> : null;
@@ -115,8 +115,10 @@ export function SigningDocumentForm({ name, documentType, busy, error, onType, o
 }
 export function SigningLogContent({ log, view, timezone, onClose, locale = "zh-TW", calendar = "gregorian" }: { log: SigningLog; view: OnlineSigning; timezone: string; onClose?: () => void; locale?: Locale; calendar?: CalendarMode }) {
   const c = esignCopy(locale);
-  return <><h2>{c.log}</h2>{log.map(row => <section key={`${row.role}:${row.userId}`}><h3>{view.signers.find(s => s.userId === row.userId && s.role === row.role)?.name}</h3>
-    <dl className="v3-esign-log"><dt>{c.openedAt}</dt><dd>{signingTime(row.openedAt, timezone, calendar, locale)}</dd>{row.identity === "line" || row.identity === "email" ? <><dt>{c.identity}</dt><dd>{row.identity === "line" ? c.line : c.email}</dd></> : null}
-      <dt>{c.signedAt}</dt><dd>{signingTime(row.signedAt, timezone, calendar, locale)}</dd><dt>{c.ip}</dt><dd>{row.ip ?? "—"}</dd>{row.device && !row.device.startsWith("session:") ? <><dt>{c.device}</dt><dd>{row.device}</dd></> : null}</dl>
-  </section>)}<button className="btn" type="button" onClick={onClose}>{c.close}</button></>;
+  return <><h2>{c.log}</h2>{log.map(row => {
+    const device = signingDeviceLabel(row.device);
+    return <section key={`${row.role}:${row.userId}`}><h3>{view.signers.find(s => s.userId === row.userId && s.role === row.role)?.name}</h3>
+    <dl className="v3-esign-log"><dt>{c.openedAt}</dt><dd>{signingTime(row.openedAt, timezone, calendar, locale)}</dd><dt>{c.identity}</dt><dd>{row.identity === "line" ? c.line : row.identity === "email" ? c.email : c.identityIncomplete}</dd>
+      <dt>{c.signedAt}</dt><dd>{signingTime(row.signedAt, timezone, calendar, locale)}</dd><dt>{c.ip}</dt><dd>{row.ip ?? "—"}</dd>{device ? <><dt>{c.device}</dt><dd>{device}</dd></> : null}</dl>
+  </section>; })}<button className="btn" type="button" onClick={onClose}>{c.close}</button></>;
 }

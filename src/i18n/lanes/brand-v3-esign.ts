@@ -16,6 +16,8 @@ const zh = {
   objected: "不同意電子簽署", identityFailed: "身分驗證未通過", signed: "已簽署", expired: "已過期",
   pendingJoin: "待加入並簽署", pendingDocument: "待核對證件", pendingSign: "待簽署", checkDocument: "核對證件",
   log: "簽署紀錄", download: "下載租約", downloadSigned: "下載已簽署的租約", voidEntry: "作廢此份簽署",
+  objectionVoidReason: "租客不同意以電子方式簽署", identityIncomplete: "尚未完成",
+  readFailure: "目前無法載入，請再試一次。", retry: "再試一次",
   halted: "此份簽署已暫停，須先作廢，才能改用紙本或重新送出。",
   voidTitle: "確定作廢此份簽署？", voidBody: "作廢後，此份簽署即失效，已完成的簽名亦不生效。如需重新簽署，請重新送出。",
   reason: "原因", cancel: "取消", void: "作廢", documentTitle: "核對{name}的證件", foreignPerson: "外籍人士",
@@ -32,7 +34,6 @@ const zh = {
   tenantData: "租客資料", precheck: "送簽前檢查", incomplete: "還有項目未完成", missing: "待補", unconfirmed: "尚未確認",
   missingTenant: "還要先指定至少一位租客，才能送出簽署。", addTenant: "加租客",
 } as const;
-export const esignTranslationStatus = { "zh-TW": "approved", en: "needs copy" } as const;
 export function esignCopy(locale: Locale = "zh-TW"): typeof zh {
   // No English is approved yet; do not return the editorial status as display copy.
   switch (locale) { case "en": case "zh-TW": return zh; }

@@ -67,3 +67,20 @@ export function signingLead(view: OnlineSigning, timezone: string, ownerSelf: bo
   const name = pending.map(s => s.name).join("、");
   return name && date ? esignText(pending.every(s => s.status === "pending_join") ? c.joinLead : c.waitingLead, { name, date }) : "";
 }
+
+/** MGT-158-AC4 / R14-SIGN-LOG: display only recognized device/browser families, never raw evidence. */
+export function signingDeviceLabel(agent: string | null): string | null {
+  if (!agent || agent.startsWith("session:")) return null;
+  const device = /\biPhone\b/i.test(agent) ? "iPhone"
+    : /\biPad\b/i.test(agent) ? "iPad"
+    : /\bAndroid\b/i.test(agent) ? "Android"
+    : /\b(?:Macintosh|Mac OS X|Mac)\b/i.test(agent) ? "Mac"
+    : /\bWindows\b/i.test(agent) ? "Windows" : null;
+  // Embedded browsers and Chromium derivatives also contain Safari/Chrome tokens.
+  const browser = /\bLine\//i.test(agent) ? "LINE"
+    : /\b(?:Edg|Edge|EdgA|EdgiOS)\//i.test(agent) ? "Edge"
+    : /\b(?:Firefox|FxiOS)\//i.test(agent) ? "Firefox"
+    : /\b(?:Chrome|CriOS)\//i.test(agent) ? "Chrome"
+    : /\bSafari\b/i.test(agent) ? "Safari" : null;
+  return device && browser ? `${device}・${browser}` : null;
+}
