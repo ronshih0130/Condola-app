@@ -26,8 +26,9 @@ export function withoutEsignLeaseUi(source: string) {
   s = replaceExact(s, "      {signingV3 && (tab === \"summary\" || tab === \"sign\") ? <EsignPanelV3 session={session} leaseId={id}\n        paper={{ place: displaySampleName(lease.place), tenant: displaySampleName(lease.tenant), esign: lease.esign, status: lease.status, archived: lease.archiveState !== \"active\" }} /> : null}\n", "");
   s = replaceExact(s, "paperV3 && !signingV3 && (tab === \"summary\" || tab === \"sign\")", "paperV3 && (tab === \"summary\" || tab === \"sign\")");
   s = replaceExact(s, "href={key === \"sign\" && signingV3 ? `/m/leases/${id}?tab=sign#esign` : `/m/leases/${id}?tab=${key}`}", "href={`/m/leases/${id}?tab=${key}`}");
-  s = replaceExact(s, "{idBlocked && !signingV3 ? (", "{idBlocked ? (");
-  s = replaceExact(s, "{!idBlocked || signingV3 ? (", "{!idBlocked ? (");
+  // Review r2 retains the legacy ID gates; require their exact shape without stripping them.
+  s = replaceExact(s, "          {idBlocked ? (\n", "          {idBlocked ? (\n");
+  s = replaceExact(s, "          {!idBlocked ? (\n", "          {!idBlocked ? (\n");
   s = replaceExact(s, "{signingV3 ? null : lease.esign === \"imported\" ? (", "{lease.esign === \"imported\" ? (");
   s = replaceExact(s, "{signingV3 || lease.esign === \"imported\" ? null : (", "{lease.esign === \"imported\" ? null : (");
   return s;
