@@ -33,7 +33,7 @@ export default async function PortalConsentPage({ searchParams }: { searchParams
     return (
       <InviteShellV3 brand={copy.brand} context={copy.context.replaceAll("{company}", v3.firm)} title={copy.title.replaceAll("{company}", v3.firm)}>
         <div className="inv-v3-other">
-          <ConsentGateForm action={actionAcceptPortalConsent} variant="portal" next={next} error={params.error} titleKey="i_portal_consent_title" />
+          <ConsentGateForm action={actionAcceptPortalConsent} variant="portal" next={next} error={params.error} titleKey="i_portal_consent_title" marker="3" />
         </div>
       </InviteShellV3>
     );

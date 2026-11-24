@@ -49,8 +49,10 @@ export async function acceptInviteV3Core(formData: FormData, deps: InviteAcceptV
   if (described.page?.brandV3 !== true || (described.view.kind !== "owner" && described.view.kind !== "tenant")) {
     return { kind: "redirect", to: page };
   }
+  // Only here, after the brand_v3 gate, may the portal consent be recorded (Ron PR-074; Codex S1-R05).
   const result = await deps.accept(
     token, "", password, confirm, meta, field(formData.get("email")), await deps.currentEmail(), consent, mode === "signin",
+    mode === "create" && consent,
   );
   if (!result.ok) {
     if (result.kind === "team_member") return { kind: "team" };

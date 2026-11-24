@@ -1124,7 +1124,7 @@ async function acceptPortalInvite(
   kind: "owner" | "tenant",
   emailRaw: string,
   sessionEmail: string,
-  consent = false,
+  recordPortalConsent = false,
   signInOnly = false,
 ) {
   const pending = await query<{
@@ -1299,10 +1299,11 @@ async function acceptPortalInvite(
     contactId: row.contact_id,
     invitationId: row.id,
   });
-  // B-005 S1 (PLT-56-AC6): the 3.0 Email join asks for the portal terms in the same card. Record them for the
-  // account this acceptance resolved, as the /consent/portal gate would. Best effort: on failure that gate still asks.
-  // The v2 form sends no consent field, so its behaviour is unchanged.
-  if (consent) {
+  // B-005 S1 (PLT-56-AC6; Ron PR-074): the 3.0 Email join asks for the portal terms in the same card. Record them for
+  // the account this acceptance resolved, as the /consent/portal gate would. Only the 3.0 path sets this argument
+  // (acceptInviteV3Core, after its brand_v3 gate); the client `consent` field of actionAccept never reaches it.
+  // Best effort: on failure that gate still asks.
+  if (recordPortalConsent) {
     try {
       await writeConsent(saved.userId, "portal");
     } catch {
@@ -1329,9 +1330,10 @@ export async function acceptInvite(
   sessionEmail = "",
   consent = false,
   signInOnly = false,
+  recordPortalConsent = false,
 ) {
   try {
-    return await withInviteLock(token, () => acceptInviteOnce(token, name, password, confirm, meta, emailRaw, sessionEmail, consent, signInOnly));
+    return await withInviteLock(token, () => acceptInviteOnce(token, name, password, confirm, meta, emailRaw, sessionEmail, consent, signInOnly, recordPortalConsent));
   } catch (error) {
     if (dbTimeout(error)) return { ok: false as const, error: "timeout" as const, kind: "unknown" as const };
     throw error;
@@ -1348,6 +1350,7 @@ async function acceptInviteOnce(
   sessionEmail = "",
   consent = false,
   signInOnly = false,
+  recordPortalConsent = false,
 ) {
   const view = await describeInvite(token, meta);
   if (view.state !== "ready") return { ok: false as const, error: view.state, kind: view.kind };
@@ -1356,7 +1359,7 @@ async function acceptInviteOnce(
   }
   if (view.kind === "owner" || view.kind === "tenant") {
     if (!passwordAcceptable(password)) return { ok: false as const, error: "weak" as const, kind: view.kind };
-    return acceptPortalInvite(token, password, meta, view.kind, emailRaw, sessionEmail, consent, signInOnly);
+    return acceptPortalInvite(token, password, meta, view.kind, emailRaw, sessionEmail, recordPortalConsent, signInOnly);
   }
   if (password !== confirm) return { ok: false as const, error: "mismatch" as const, kind: view.kind };
   if (!passwordAcceptable(password)) return { ok: false as const, error: "weak" as const, kind: view.kind };

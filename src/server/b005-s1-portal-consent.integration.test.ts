@@ -44,10 +44,17 @@ test("PLT-56-AC6 a v2 portal accept (no consent field) writes no consent", async
   assert.equal(await total(), before);
 });
 
-test("PLT-56-AC6 a ticked consent on the 3.0 Email join is recorded once, for the accepting account", async () => {
+test("S1-R05 a client `consent` field on the legacy path (consent=true, no record flag) writes no consent", async () => {
   const invite = await tenantInvite();
   const before = await total();
   assert.equal((await acceptInvite(invite.token, "", "Fresh1234", "Fresh1234", meta, "", "", true)).ok, true);
+  assert.equal(await total(), before, "legacy consent field must not record the portal consent");
+});
+
+test("PLT-56-AC6 a ticked consent on the 3.0 Email join is recorded once, for the accepting account", async () => {
+  const invite = await tenantInvite();
+  const before = await total();
+  assert.equal((await acceptInvite(invite.token, "", "Fresh1234", "Fresh1234", meta, "", "", true, false, true)).ok, true);
   const user = await userOf(invite.contact_id);
   const mine = Number((await query<{ n: string }>(
     `SELECT count(*)::text AS n FROM public.consents WHERE user_id = $1 AND source = 'portal'`, [user])).rows[0].n);

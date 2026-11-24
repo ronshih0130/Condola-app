@@ -1,4 +1,5 @@
 import { brandV2Enabled } from "../brand-v2";
+import { inviteBrandV3 } from "../invite-brand";
 import { finishVendorFlowOn, vendorScopeOn } from "./vendor-scope";
 import { hashVendorToken, vendorTokenAcceptable } from "../vendor-repair-rules";
 import { randomBytes } from "node:crypto";
@@ -228,6 +229,16 @@ export async function consentNextOn(c: Client, userId: string, f: Pick<LineFlow,
  if (consentCoversCurrent(record)) return f.return_path;
  return `${f.persona === "vendor" ? "/consent" : "/consent/portal"}?next=${encodeURIComponent(f.return_path)}`;
 }
+/** B-005 S1 (PLT-56-AC7): a LINE invite join that still needs the portal terms keeps the 3.0 invite marker when the
+ * invitation's org has effective brand_v3. The flag row is read only in that consent-needed case (Ron PR-074: v2 is
+ * internal only); the consent page re-checks the session org before showing the 3.0 card. */
+export async function inviteConsentNextOn(c: Client, userId: string, f: Pick<LineFlow, "persona" | "return_path" | "org_id">) {
+ const next = await consentNextOn(c, userId, f);
+ if (f.persona === "vendor" || !next.startsWith("/consent/portal?")) return next;
+ const flags = (await c.query<{ v2: unknown; v3: unknown }>(
+  "SELECT feature_flags -> 'brand_v2' AS v2, feature_flags -> 'brand_v3' AS v3 FROM public.organizations WHERE id = $1", [f.org_id])).rows[0];
+ return flags && inviteBrandV3({ v2: flags.v2, v3: flags.v3 }) ? `${next}&v=3` : next;
+}
 async function auditOn(c: Client, f: LineFlow, userId: string, event: string, linkId?: string) {
  await c.query(`INSERT INTO audit_log(org_id,actor_user_id,actor_role,table_name,row_id,action,event_type,new_row)
   VALUES($1,$2,'app','b033_line_events',$3,'insert',$4,$5::jsonb)`,
@@ -343,7 +354,7 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
   const identity = (await c.query("SELECT login_identity_id FROM line_account_links WHERE id=$1", [linkId])).rows[0].login_identity_id;
   const token = purpose === "invite" ? await lineSessionOn(c, f, userId, identity, meta, input.sessionToken) : undefined;
   await c.query("UPDATE app.b033_line_flows SET consumed_at=now() WHERE id=$1", [f.id]);
-  return { next: purpose === "invite" ? await consentNextOn(c, userId, f) : f.return_path, linkId, status: "linked", token, orgId: f.org_id, persona: f.persona };
+  return { next: purpose === "invite" ? await inviteConsentNextOn(c, userId, f) : f.return_path, linkId, status: "linked", token, orgId: f.org_id, persona: f.persona };
  });
 }
 

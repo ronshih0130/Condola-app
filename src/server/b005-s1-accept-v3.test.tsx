@@ -10,6 +10,8 @@ import { InviteShellV3 } from "../components/v3/invite/invite-shell";
 import { InviteDeadV3, InviteOtherAccountV3 } from "../components/v3/invite/invite-states";
 import { runLineInvite, startLineInvite } from "../components/line-invite-entry";
 import { acceptInviteV3Core, type InviteAcceptV3Deps } from "./invite-accept-v3";
+import { ConsentGateForm } from "../components/consent-check";
+import { inviteConsentNextOn } from "./line/login-link";
 import { inviteAcceptCopy } from "../i18n/lanes/brand-v3-invite-accept";
 import { inviteBrandV3 } from "./invite-brand";
 
@@ -226,14 +228,14 @@ test("PLT-56-AC6 create mode needs consent and matching passwords before anythin
   const calls: string[] = [];
   const ok = await acceptInviteV3Core(form({ token: TOKEN, mode: "create", password: "Fresh1234", confirm: "Fresh1234", consent: "on" }), deps({ brandV3: true }, calls));
   assert.deepEqual(ok, { kind: "session", token: "session-token", destination: "/t" });
-  assert.deepEqual(calls, ["describe", "accept:[true,false]"], "consent true, not sign-in only");
+  assert.deepEqual(calls, ["describe", "accept:[true,false,true]"], "consent true, not sign-in only, record the 3.0 consent");
 });
 
 test("S1-R03 「登入並加入」 passes sign-in only (never creates an account) and needs no confirm or consent", async () => {
   const calls: string[] = [];
   const outcome = await acceptInviteV3Core(form({ token: TOKEN, mode: "signin", password: "Fresh1234" }), deps({ brandV3: true }, calls));
   assert.equal(outcome.kind, "session");
-  assert.deepEqual(calls, ["describe", "accept:[false,true]"]);
+  assert.deepEqual(calls, ["describe", "accept:[false,true,false]"], "sign-in only, no consent record");
 });
 
 test("S1-R04 T-S1-10 both LINE buttons share runLineInvite: busy while starting, failed and retryable on error", async () => {
@@ -260,4 +262,42 @@ test("S1-R02 PLT-56-AC7 /consent/portal shows the 3.0 card only behind the 3.0 m
   assert.ok(page.indexOf("consentCoversCurrent(await readConsent(session.userId))") < page.indexOf("inviteConsentBrand("), "consent still enforced first");
   const actions = readFileSync(new URL("./auth-actions.ts", import.meta.url), "utf8");
   assert.match(actions, /redirect\(`\/consent\/portal\?next=\$\{encodeURIComponent\(next\)\}&v=3`\);/);
+  assert.match(page, /titleKey="i_portal_consent_title" marker="3" \/>/, "the 3.0 card posts the marker back");
+  const consentActions = readFileSync(new URL("./consent-actions.ts", import.meta.url), "utf8");
+  assert.match(consentActions, /&error=consent\$\{formData\.get\("v"\) === "3" \? "&v=3" : ""\}/, "a consent error keeps the marker");
+});
+
+test("S1-R05 only the 3.0 path sets the separate record-consent argument; actionAccept cannot reach it", () => {
+  const actions = readFileSync(new URL("./auth-actions.ts", import.meta.url), "utf8");
+  const legacy = actions.slice(actions.indexOf("export async function actionAccept("), actions.indexOf("function teamLinkFailure"));
+  const call = legacy.slice(legacy.indexOf("acceptInvite("), legacy.indexOf(");", legacy.indexOf("acceptInvite(")));
+  assert.equal(call.split("\n").filter((line) => line.trim().endsWith(",")).length, 8, "actionAccept passes exactly today's eight arguments");
+  const auth = readFileSync(new URL("./auth.ts", import.meta.url), "utf8");
+  assert.match(auth, /return acceptPortalInvite\(token, password, meta, view\.kind, emailRaw, sessionEmail, recordPortalConsent, signInOnly\);/);
+  assert.match(auth, /if \(recordPortalConsent\) \{\n    try \{\n      await writeConsent\(saved\.userId, "portal"\);/);
+});
+
+test("S1-R02 ConsentGateForm markup is unchanged without the marker and adds one hidden field with it", () => {
+  const without = renderToStaticMarkup(<ConsentGateForm action={async () => {}} variant="portal" next="/t" titleKey="i_portal_consent_title" />);
+  const withMarker = renderToStaticMarkup(<ConsentGateForm action={async () => {}} variant="portal" next="/t" titleKey="i_portal_consent_title" marker="3" />);
+  assert.equal(without.includes('name="v"'), false);
+  assert.equal(withMarker.replace('<input type="hidden" name="v" value="3"/>', ""), without);
+});
+
+test("S1-R02 a LINE invite join that needs consent keeps the 3.0 marker only when the org has brand_v3", async () => {
+  const flow = { persona: "tenant" as const, return_path: "/t", org_id: "11111111-1111-4111-8111-111111111111" };
+  const client = (consent: unknown, flags: { v2: unknown; v3: unknown } | undefined, seen: string[]) => ({
+    query: async (sql: string) => {
+      seen.push(sql.includes("public.consents") ? "consents" : sql.includes("public.organizations") ? "flags" : "other");
+      return { rows: sql.includes("public.consents") ? (consent ? [consent] : []) : flags ? [flags] : [] };
+    },
+  }) as unknown as import("pg").Client;
+  const seen: string[] = [];
+  assert.equal(await inviteConsentNextOn(client(null, { v2: true, v3: true }, seen), "u", flow), "/consent/portal?next=%2Ft&v=3");
+  assert.equal(await inviteConsentNextOn(client(null, { v2: true, v3: false }, seen), "u", flow), "/consent/portal?next=%2Ft");
+  assert.equal(await inviteConsentNextOn(client(null, undefined, seen), "u", flow), "/consent/portal?next=%2Ft");
+  const current: string[] = [];
+  const record = { accepted_at: "2099-01-01T00:00:00Z", terms_version: "x", privacy_version: "y", source: "portal" };
+  const next = await inviteConsentNextOn(client(record, { v2: true, v3: true }, current), "u", flow);
+  if (next === "/t") assert.deepEqual(current, ["consents"], "consent current: no flag read");
 });

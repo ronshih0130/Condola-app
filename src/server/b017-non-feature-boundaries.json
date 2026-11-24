@@ -225,7 +225,7 @@
   },
   "src/app/consent/portal/page.tsx#PortalConsentPage": {
     "reason": "Portal consent gate for the signed-in tenant/owner itself; B-005 S1 reads only its own session organization's name and brand flags when the 3.0 invite marker is present; no staff authority",
-    "sha256": "8f970e3091d74572138a4e3075c456a863d9bac81281a12bf5ed03c542092f2e"
+    "sha256": "f37ef3e0ab428143ab99529d09c300b2a3cedd9f95a21bd922d784ac1d735730"
   },
   "src/server/consent-actions.ts#actionAcceptReconsent": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag",
