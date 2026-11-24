@@ -22,7 +22,7 @@ const copy = {
     tenantOverdue: "租金逾期",
     tenantOverdueSub: "租金逾期時提醒租客。",
     footer: "這一頁只存設定，改了不會因此多寄任何東西。",
-    readFailed: "這裡暫時讀不到，請再試一次。",
+    readFailed: "目前無法載入，請再試一次。",
     retry: "再試一次",
     saveFailed: "沒有存成功，請再試一次。",
     movedBefore: "提醒信的開關在「",

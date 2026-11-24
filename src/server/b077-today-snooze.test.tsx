@@ -133,7 +133,7 @@ test("MGT-142-AC2: matched rows collapse before the cap and leave the headline, 
   assert.equal(after.mine.length, before.mine.length - 3);
   assert.ok(!after.mine.some(x => ["bank", `repair:${uid(21)}`].includes(rowKey(x))));
   const html = render(turns);
-  assert.match(html, /今天輪到你的有 5 件。/);
+  assert.match(html, /今天有 5 件待你處理。/);
   assert.match(text(html), /確認 1 筆繳款、回覆 2 則、月結 1 個月、提早找租客 1 件、找新租客 1 件。/);
   assert.doesNotMatch(text(html), /對帳 3 筆|詢問 1 份續約|派工 1 件/);
 });
@@ -196,22 +196,22 @@ test("MGT-142-AC1/AC4/AC5: the control is on snoozable 輪到你 rows only and �
 
 test("MGT-142-AC7: a failed snooze read shows every row and 已收起・暫時讀不到", () => {
   const html = render({ ...full(), snoozes: { state: "unavailable" } });
-  assert.match(html, /今天輪到你的有 8 件。/);
+  assert.match(html, /今天有 8 件待你處理。/);
   assert.match(html, /data-testid="today-snoozed-failed">已收起・暫時讀不到</);
   assert.equal((html.match(/<li data-turn-kind=/g) ?? []).length, 10);
 });
 
-test("MGT-142-AC9 Q49: every 輪到你 row snoozed → 輪到你的事都先收起來了。 with 已收起 {n} 件, never a completion claim", () => {
+test("MGT-142-AC9 Q49: every 輪到你 row snoozed → 待你處理的事項已暫時收合。 with 已收起 {n} 件, never a completion claim", () => {
   const rows = [R.vacant];
   const turns: TodayTurns = { payments: { state: "ready", counts: [], yourTurn: 0, mine: [], others: [] }, rentals: rentalsOf(rows), overdue: noOverdue,
     bank, roomUnits: roomUnits(rows), snoozes: ready([{ key: "bank", until: "2026-11-22" }, { key: `rental:vacant:room:${uid(11)}`, until: "2026-11-23" }]) };
   const html = render(turns);
   assert.match(html, /<h1 data-testid="today-headline">王怡君早。<\/h1>/);
-  assert.match(html, /data-testid="today-all-snoozed"><p>輪到你的事都先收起來了。<\/p>.*已收起 2 件/);
-  for (const claim of ["今天都處理好了", "都看過了", "今天沒有輪到你的事", "today-clear", "today-mine"]) assert.ok(!html.includes(claim), claim);
+  assert.match(html, /data-testid="today-all-snoozed"><p>待你處理的事項已暫時收合。<\/p>.*已收起 2 件/);
+  for (const claim of ["今天的事項皆已處理完成", "都看過了", "今天沒有待你處理的事項", "today-clear", "today-mine"]) assert.ok(!html.includes(claim), claim);
   // With others waiting, 等別人 still renders and the supporting line names only them.
   const waiting = render({ ...turns, payments: { state: "ready", counts: [{ holder: "tenant", step: "re_report", count: 1 }], yourTurn: 0, mine: [], others: [payment(2, "P2")] } });
-  assert.match(waiting, /data-testid="today-others"/); assert.match(waiting, /另外 1 件在等租客。/); assert.doesNotMatch(waiting, /今天沒有輪到你的事/);
+  assert.match(waiting, /data-testid="today-others"/); assert.match(waiting, /另外 1 件在等租客。/); assert.doesNotMatch(waiting, /今天沒有待你處理的事項/);
 });
 
 test("MGT-142 copy: zh-TW verbatim from PR-023, Round 7 G-EMPTY, AC7 and AC9; en has the same keys", () => {
@@ -219,7 +219,7 @@ test("MGT-142 copy: zh-TW verbatim from PR-023, Round 7 G-EMPTY, AC7 and AC9; en
   assert.deepEqual([c.later, c.tomorrow, c.monday, c.beforeDue, c.explain, c.collapsed, c.putBack], ["稍後再說", "明天", "下週一", "到期前 7 天",
     "只對你收起，其他同事的今天不受影響；有新進展會提早放回來。", "已收起 {count} 件", "現在放回來"]);
   assert.deepEqual([c.empty, c.saving, c.saveFailed, c.retry, c.collapsedFailed, c.backTomorrow, c.backMonday, c.backDate, c.allSnoozed],
-    ["沒有收起的事。", "收起中…", "沒有存成功，請再試一次。", "再試一次", "已收起・暫時讀不到", "明天回來", "下週一回來", "{month}/{day} 回來", "輪到你的事都先收起來了。"]);
+    ["沒有收起的事。", "收起中…", "沒有存成功，請再試一次。", "再試一次", "已收起・暫時讀不到", "明天回來", "下週一回來", "{month}/{day} 回來", "待你處理的事項已暫時收合。"]);
   assert.deepEqual(Object.keys(brandV3SnoozeCopy("en")).sort(), Object.keys(c).sort());
 });
 
@@ -453,7 +453,7 @@ test("MGT-142-AC4/AC7, AC9 Q48 mounted: 收起中… while saving, failure and r
 
   // From the all-snoozed slot: the row moves into the 輪到你 group and the open state survives the move.
   await page.evaluate(() => (window as unknown as { mount: (n: string) => void }).mount("C"));
-  assert.equal(await textOf('[data-testid="today-all-snoozed"] p'), "輪到你的事都先收起來了。");
+  assert.equal(await textOf('[data-testid="today-all-snoozed"] p'), "待你處理的事項已暫時收合。");
   await page.locator('[data-testid="today-snoozed-toggle"]').click();
   await page.evaluate(() => { (window as unknown as { next: string[] }).next.push("D"); });
   await page.locator('[data-snoozed-key="bank"] button').click();

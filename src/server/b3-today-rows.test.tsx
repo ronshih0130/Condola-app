@@ -103,10 +103,10 @@ test("T-ROWS-2 / T-REPAIR full frame: kind order, one avatar and sentence per ro
   const turns: TodayTurns = { payments, rentals, overdue, roomUnits: {}, repairs: repairs(mineRepairs, otherRepairs), ...kinds };
   const html = render(turns);
   // Headline N counts each matter once; 待你回覆 is one summary row (3 conversations → 1).
-  assert.match(html, /王怡君早，今天輪到你的有 11 件。/);
-  assert.match(html, /輪到你・11 件/); assert.match(html, /等別人・5 件/);
-  assert.deepEqual(turnTexts(html, "mine"), ["輪到你・確認已繳款", "輪到你・核對費用・第 1 天", "輪到你・派工", "輪到你・重新估價", "輪到你・處理中",
-    "輪到你・回覆", "輪到你・開始對帳", "輪到你・開始月結", "輪到你・詢問續約意願", "輪到你・提早找租客", "輪到你・找新租客"]);
+  assert.match(html, /王怡君，今天有 11 件待你處理。/);
+  assert.match(html, /待你處理・11 件/); assert.match(html, /等待他人・5 件/);
+  assert.deepEqual(turnTexts(html, "mine"), ["待你處理・確認已繳款", "待你處理・核對費用・第 1 天", "待你處理・派工", "待你處理・重新估價", "待你處理・處理中",
+    "待你處理・回覆", "待你處理・開始對帳", "待你處理・開始月結", "待你處理・詢問續約意願", "待你處理・提早找租客", "待你處理・找新租客"]);
   // 等別人: payment and rental rows first, then repairs by date only.
   assert.deepEqual(turnTexts(html, "others"), ["等租客陳先生重新回報", "等租客林小姐繳款", "等管理方核對費用", "等屋主核准估價", "等廠商到場維修"]);
   for (const text of ["浴室天花板滴水・廠商沒有接", "冷氣不冷・廠商的連結已失效", "1 筆銀行明細還沒對上", "10 月還沒月結・2 位屋主在等報表", "3 則・最久 26 小時"]) assert.ok(html.includes(text), text);
@@ -126,10 +126,10 @@ test("MGT-149-AC2/AC5: viewer who cannot act reads 等管理方{step}, never 輪
   const blocked = repair("manager", "confirm_cost", { viewerCanAct: false, rule: "R8-blocked" });
   const html = render({ ...empty, repairs: repairs([], [blocked, repair("vendor", "report_cost", { viewerCanAct: false })]) });
   // T-WAIT is kept; T-HEAD-VAR names 管理方 last when a staff-held row waits on someone else.
-  assert.match(html, /王怡君早，今天沒有輪到你的事。/); assert.match(html, /另外 2 件在等廠商和管理方。/);
+  assert.match(html, /王怡君，今天沒有待你處理的事項。/); assert.match(html, /另外 2 件在等廠商和管理方。/);
   const staffOnly = render({ ...empty, repairs: repairs([], [blocked]) });
-  assert.match(staffOnly, /今天沒有輪到你的事。/); assert.match(staffOnly, /另外 1 件在等管理方。/); assert.match(staffOnly, /等別人・1 件/);
-  assert.match(html, /等管理方核對費用/); assert.match(html, /等廠商回報費用/); assert.doesNotMatch(html, /輪到你・|第 \d+ 天|data-testid="today-mine"/);
+  assert.match(staffOnly, /今天沒有待你處理的事項。/); assert.match(staffOnly, /另外 1 件在等管理方。/); assert.match(staffOnly, /等待他人・1 件/);
+  assert.match(html, /等管理方核對費用/); assert.match(html, /等廠商回報費用/); assert.doesNotMatch(html, /待你處理・|第 \d+ 天|data-testid="today-mine"/);
   assert.throws(() => render({ ...empty, repairs: repairs([repair("manager", "done")]) }), /Unapproved repair step/);
 });
 
@@ -138,7 +138,7 @@ test("sinceExact=false leaves the day clause out; exact waits gain 「・第 {n}
   assert.equal(repairDayNumber({ since: "2026-11-15T15:30:00Z", sinceExact: false, timezone: "Asia/Taipei" }, NOW), null);
   assert.equal(repairDayNumber({ since: null, sinceExact: true, timezone: "Asia/Taipei" }, NOW), null);
   const html = render({ ...empty, repairs: repairs([repair("manager", "dispatch")], [repair("owner", "approve_estimate", { viewerCanAct: false, dayNumber: 2, sinceExact: true })]) });
-  assert.match(html, /輪到你・派工<\/span>/); assert.match(html, /等屋主核准估價・第 2 天/);
+  assert.match(html, /待你處理・派工<\/span>/); assert.match(html, /等屋主核准估價・第 2 天/);
 });
 
 test("repair why: R6 declined; R8-blocked link only for expired, unshared (enhanced) or revoked; nothing else is explained", () => {
@@ -249,7 +249,7 @@ test("roles: the accountant reads money rows only; P-MNT reads nothing; manager 
     if (role === "accountant") {
       const html = render(turns, { session: { ...session, role } });
       assert.doesNotMatch(html, /待你回覆|報修|派工|找新租客/); assert.match(html, /銀行對帳/); assert.match(html, /月結/);
-      assert.match(html, /今天輪到你的有 3 件。/);
+      assert.match(html, /今天有 3 件待你處理。/);
     }
   }
   const custom: Session = { ...session, role: "manager", customRole: { orgId: "org", userId: "user", sessionId: "session", nativeRole: "manager", assigned: true, keys: ["tickets.update"], photos: true, audit: false } };
@@ -261,7 +261,7 @@ test("roles: the accountant reads money rows only; P-MNT reads nothing; manager 
 test("T-FAIL: any new source failing hides the whole turn section and the count; forbidden is absent", async () => {
   for (const key of ["repairs", "bank", "monthClose", "reply"] as const) {
     const html = render({ payments, rentals, overdue, roomUnits: {}, ...kinds, repairs: repairs([repair("manager", "dispatch")]), [key]: { state: "unavailable" } });
-    assert.match(html, /<h1[^>]*>王怡君早。<\/h1>/); assert.match(html, /待辦暫時讀不到。/);
+    assert.match(html, /<h1[^>]*>王怡君早。<\/h1>/); assert.match(html, /目前無法載入，請再試一次。/);
     assert.doesNotMatch(html, /\d+ 件|data-testid="today-(mine|others)"/);
   }
   const api = readers();
@@ -272,7 +272,7 @@ test("T-FAIL: any new source failing hides the whole turn section and the count;
 
 test("MGT-148-AC5: a kind whose flag is OFF has no row and no count; only kinds with rows are named", () => {
   const html = render({ ...empty, bank: off, monthClose: { state: "ready", row: null }, reply: { state: "ready", threads: 0, oldest: null } });
-  assert.match(html, /今天都處理好了/); assert.doesNotMatch(html, /銀行對帳|月結|待你回覆|0 則|0 筆/);
+  assert.match(html, /今天的事項皆已處理完成/); assert.doesNotMatch(html, /銀行對帳|月結|待你回覆|0 則|0 筆/);
   assert.match(html, /收款、出租與租約都看過了/); assert.doesNotMatch(html, /訊息都看過了/);
   assert.match(render({ ...empty, repairs: repairs([]) }), /收款、出租與租約、維修都看過了/);
   const offOnly = model.todayOverview({ payments: off, rentals: off, overdue: off, roomUnits: {}, repairs: off, bank: off, monthClose: off, reply: off });
@@ -284,7 +284,7 @@ test("T-MORE: more than 50 rows keeps the group's own order; 維修 links its li
   const turns: TodayTurns = { ...empty, repairs: { ...(repairs(many.slice(0, 50)) as Extract<TodayRepairs, { state: "ready" }>), yourTurn: 62,
     counts: [{ holder: "manager", step: "dispatch", canAct: true, count: 62 }] }, bank: kinds.bank };
   const html = render(turns);
-  assert.match(html, /今天輪到你的有 63 件/); assert.equal((html.match(/<li data-turn-kind=/g) ?? []).length, 50);
+  assert.match(html, /今天有 63 件待你處理/); assert.equal((html.match(/<li data-turn-kind=/g) ?? []).length, 50);
   // 待你回覆／對帳／月結 have no drawn 看全部 label: no link (GS-44), though the bank row still counts in N.
   assert.doesNotMatch(html, /銀行對帳・|看全部 1 件/); assert.match(html, /href="\/m\/tickets">看全部 62 件/);
   const few = render({ ...empty, repairs: repairs([repair("manager", "dispatch")]), bank: kinds.bank });
@@ -323,21 +323,21 @@ test("T-HEAD-VAR (Round 7 batch 4): every drawn headline variant, verbatim", () 
   // 有輪到你、也有等別人: 「派工 1 件、處理中 2 件。另外 2 件在等屋主和管理方。」
   const both = render({ ...empty, repairs: repairs([repair("manager", "dispatch"), repair("manager", "in_progress"), repair("manager", "in_progress")],
     [repair("owner", "approve_estimate", { viewerCanAct: false }), repair("manager", "confirm_cost", { viewerCanAct: false, rule: "R2" })]) });
-  assert.deepEqual(headline(both), ["王怡君早，今天輪到你的有 3 件。", "派工 1 件、處理中 2 件。另外 2 件在等屋主和管理方。"]);
+  assert.deepEqual(headline(both), ["王怡君，今天有 3 件待你處理。", "派工 1 件、處理中 2 件。另外 2 件在等屋主和管理方。"]);
   // 有輪到你、沒有等別人: no 「另外…」 sentence.
   const mineOnly = render({ ...empty, payments: { state: "ready", counts: [{ holder: "manager", step: "confirm_payment", count: 1 }], yourTurn: 1, mine: [payment("P1")], others: [] },
     repairs: repairs([repair("manager", "dispatch")]) });
-  assert.deepEqual(headline(mineOnly), ["王怡君早，今天輪到你的有 2 件。", "確認 1 筆繳款、派工 1 件。"]);
+  assert.deepEqual(headline(mineOnly), ["王怡君，今天有 2 件待你處理。", "確認 1 筆繳款、派工 1 件。"]);
   // 沒有輪到你、只有等別人: T-WAIT, never 「0 件」.
   const waitOnly = render({ ...empty, overdue, repairs: repairs([], [repair("vendor", "do_repair", { viewerCanAct: false }), repair("vendor", "report_cost", { viewerCanAct: false })]) });
-  assert.deepEqual(headline(waitOnly), ["王怡君早，今天沒有輪到你的事。", "另外 3 件在等租客和廠商。"]);
+  assert.deepEqual(headline(waitOnly), ["王怡君，今天沒有待你處理的事項。", "另外 3 件在等租客和廠商。"]);
   assert.doesNotMatch(waitOnly, /0 件/);
   // All four parties, in order; 待你回覆 counts once in N.
   const all = render({ ...empty, overdue, reply: kinds.reply, repairs: repairs([], [repair("manager", "dispatch", { viewerCanAct: false }), repair("vendor", "do_repair", { viewerCanAct: false }),
     repair("owner", "approve_estimate", { viewerCanAct: false })]) });
-  assert.deepEqual(headline(all), ["王怡君早，今天輪到你的有 1 件。", "回覆 3 則。另外 4 件在等租客、屋主、廠商和管理方。"]);
+  assert.deepEqual(headline(all), ["王怡君，今天有 1 件待你處理。", "回覆 3 則。另外 4 件在等租客、屋主、廠商和管理方。"]);
   // No name: drop 「{名字}早，」.
-  assert.equal(headline(render({ ...empty, repairs: repairs([repair("manager", "in_progress")]) }, { session: { ...session, name: "" } }))[0], "今天輪到你的有 1 件。");
+  assert.equal(headline(render({ ...empty, repairs: repairs([repair("manager", "in_progress")]) }, { session: { ...session, name: "" } }))[0], "今天有 1 件待你處理。");
   const zh = copy.brandV3TodayCopy("zh-TW");
   assert.equal(zh.inProgressSummary, "處理中 {count} 件"); assert.equal(zh.partyManager, "管理方");
   assert.doesNotMatch(render({ ...empty, repairs: repairs([repair("owner", "approve_estimate", { viewerCanAct: false })]) }, { session: { ...session, locale: "en" } }), /\{[a-z]+\}/i);

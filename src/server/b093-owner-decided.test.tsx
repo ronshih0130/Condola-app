@@ -125,7 +125,7 @@ test("RO-DECIDED states: approved empty sentence, skeleton without numbers, in-p
     assert.doesNotMatch(loading.replace(/<[^>]+>/g, ""), /[0-9０-９]|NT\$|件/);
   }
   const error = renderToStaticMarkup(<DecidedError locale="zh-TW" retryHref="/o/decided" />);
-  assert.match(error, /role="alert"><p>這裡暫時讀不到，請再試一次。<\/p><a class="owner-action" href="\/o\/decided">再試一次<\/a>/);
+  assert.match(error, /role="alert"><p>目前無法載入，請再試一次。<\/p><a class="owner-action" href="\/o\/decided">再試一次<\/a>/);
   for (const locale of ["zh-TW", "en"] as const) {
     const noperm = renderToStaticMarkup(<DecidedNoPerm locale={locale} />);
     const copy = brandV3OwnerDecidedCopy(locale);

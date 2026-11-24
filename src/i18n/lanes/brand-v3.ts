@@ -69,17 +69,17 @@ export function shellTodayTitle(now: Date, locale: Locale) {
 // SH-NONAME/SANDBOX; DECISIONS 2026-11-14 20:50. English is a plain-language translation.
 const todayCopy = {
   "zh-TW": {
-    title: "今天", greeting: "{name}早，", greetingOnly: "{name}早。", headline: "今天輪到你的有 {count} 件。",
-    waitingHeadline: "今天沒有輪到你的事。", clearHeadline: "今天都處理好了。", clear: "今天都處理好了",
-    failure: "待辦暫時讀不到。", failureDetail: "你的資料都還在，稍後再看一次。", retry: "再試一次",
-    sandbox: "這裡的人名、地址和金額都是範例。", mine: "輪到你・{count} 件", others: "等別人・{count} 件",
+    title: "今天", greeting: "{name}，", greetingOnly: "{name}早。", headline: "今天有 {count} 件待你處理。",
+    waitingHeadline: "今天沒有待你處理的事項。", clearHeadline: "今天的事項皆已處理完成。", clear: "今天的事項皆已處理完成。",
+    failure: "目前無法載入，請再試一次。", failureDetail: "你的資料均已保留，請稍後再試。", retry: "再試一次",
+    sandbox: "這裡的人名、地址和金額都是範例。", mine: "待你處理・{count} 件", others: "等待他人・{count} 件",
     paymentSummary: "確認 {count} 筆繳款", vacantSummary: "找新租客 {count} 件",
     renewalSummary: "詢問 {count} 份續約", earlySummary: "提早找租客 {count} 件",
     waitingSummary: "另外 {count} 件在等{parties}。", summaryEnd: "。", separator: "、", separatorDot: "・",
     partyTenant: "租客", partyOwner: "屋主", partyVendor: "廠商", partyManager: "管理方", partyLast: "和",
     rentals: "出租與租約", checked: "{areas}都看過了，沒有要處理的事。",
     confirm: "確認已繳款", vacant: "找新租客", renewal: "詢問續約意願", early: "提早找租客",
-    yourStep: "輪到你・{step}", reReport: "等租客{name}重新回報", overdueTurn: "等租客{name}繳款",
+    yourStep: "待你處理・{step}", reReport: "等租客{name}重新回報", overdueTurn: "等租客{name}繳款",
     reported: "已回報・待確認", vacantBadge: "待出租", earlyBadge: "即將空出",
     vacantDays: "空了 {days} 天", vacantRent: "每月少收 {amount}",
     renewalDate: "租約 {date} 到期", renewalDays: "{days} 天後到期", departureDate: "{date} 搬出", overdueRent: "{month} 月租金 {amount}", overdueOpen: "逾期未繳 {amount}", declined: "{name}不續約",
@@ -103,7 +103,7 @@ const todayCopy = {
     inProgressSummary: "處理中 {count} 件",
     replySummary: "回覆 {count} 則", bankSummary: "對帳 {count} 筆", monthCloseSummary: "月結 {count} 個月",
     // T-SETUP (Round 7 batch 3, GS-47; approved 2026-11-16 by standing delegation): new words verbatim from screens.md.
-    setupHeadline: "{name}早，還差 {k} 步就設定好了。", setupHeadlineNoName: "還差 {k} 步就設定好了。",
+    setupHeadline: "{name}，還有 {k} 個設定步驟尚未完成。", setupHeadlineNoName: "還有 {k} 個設定步驟尚未完成。",
   },
   en: {
     title: "Today", greeting: "Good morning, {name}. ", greetingOnly: "Good morning, {name}.", headline: "It's your turn on {count} items today.",
@@ -149,7 +149,7 @@ const snoozeCopy = {
     explain: "只對你收起，其他同事的今天不受影響；有新進展會提早放回來。",
     collapsed: "已收起 {count} 件", putBack: "現在放回來", empty: "沒有收起的事。", saving: "收起中…",
     saveFailed: "沒有存成功，請再試一次。", retry: "再試一次", collapsedFailed: "已收起・暫時讀不到",
-    backTomorrow: "明天回來", backMonday: "下週一回來", backDate: "{month}/{day} 回來", allSnoozed: "輪到你的事都先收起來了。",
+    backTomorrow: "明天回來", backMonday: "下週一回來", backDate: "{month}/{day} 回來", allSnoozed: "待你處理的事項已暫時收合。",
   },
   en: {
     later: "Later", tomorrow: "Tomorrow", monday: "Next Monday", beforeDue: "7 days before due",
@@ -173,7 +173,7 @@ export function brandV3OwnerShellCopy(locale: Locale) { return ownerShellCopy[lo
 export function brandV3OwnerStateCopy(locale: Locale) {
   return locale === "en"
     ? { error: "This is temporarily unavailable. Please try again.", retry: "Try again" }
-    : { error: "這裡暫時讀不到，請再試一次。", retry: "再試一次" };
+    : { error: "目前無法載入，請再試一次。", retry: "再試一次" };
 }
 // O-RPT / O-RPT-SRC, D14. O-RPT-EMPTY heading: P52 approved 2026-11-15 11:42 PT (PR-018).
 // No drafted supporting sentence; no one-off/other-source proposals.
@@ -198,12 +198,12 @@ export function brandV3OwnerHomeCopy(locale: Locale) {
     back: "Send back", reason: "Reason", done: "Estimate approved", approvedVersion: "Approved version", amount: "Amount", status: "Status",
     handoff: "The manager and vendor now see the same version. The vendor can start as agreed.",
   } : {
-    lead: "{name}，有 {count} 件事要你處理。", leadNoName: "有 {count} 件事要你處理。",
-    leadEmpty: "{name}，目前沒有要你處理的事。", // P52 approved by Ron 2026-11-15 20:44 PT (PENDING-RON PR-023)
-    leadEmptyNoName: "目前沒有要你處理的事。", // P52 approved by Ron 2026-11-15 20:44 PT (PENDING-RON PR-023)
-    tasks: "要你處理", estimate: "估價", pending: "待核准", approve: "核准估價",
-    empty: "目前沒有要你處理的事", emptyDetail: "目前沒有要你處理的事，放心。", overview: "看總覽",
-    failure: "這裡暫時讀不到，請再試一次。", title: "核准這筆估價",
+    lead: "{name}，有 {count} 件事項待你處理。", leadNoName: "有 {count} 件事項待你處理。",
+    leadEmpty: "{name}，目前沒有待你處理的事項。", // P52 approved by Ron 2026-11-15 20:44 PT (PENDING-RON PR-023)
+    leadEmptyNoName: "目前沒有待你處理的事項。", // P52 approved by Ron 2026-11-15 20:44 PT (PENDING-RON PR-023)
+    tasks: "待你處理", estimate: "估價", pending: "待核准", approve: "核准估價",
+    empty: "目前沒有待你處理的事項。", emptyDetail: "目前沒有待你處理的事項。", overview: "看總覽",
+    failure: "目前無法載入，請再試一次。", title: "核准這筆估價",
     prompt: "{item}估價 {amount}，要不要核准？", property: "物件", item: "項目", vendor: "廠商",
     description: "說明", version: "版本", versionNumber: "第 {n} 版",
     emergencyNote: "已緊急處理・仍可核准",
@@ -232,8 +232,8 @@ export function brandV3BankCopy(locale: Locale) {
     lead: "{month} 月的銀行明細有 {all} 筆，{matched} 筆已經對上，{review} 筆要你看。",
     upload: "上傳銀行明細", lastUpload: "最後上傳 {time}",
     uploadScope: "本組織未封存帳戶，不限月份。",
-    review: "要你看", matched: "已對上", all: "全部", ignored: "已忽略",
-    exact: "三樣都對上，還沒確認", possible: "有 {count} 筆可能",
+    review: "待你查看", matched: "已對上", all: "全部", ignored: "已忽略",
+    exact: "三項皆相符，尚未確認", possible: "有 {count} 筆可能",
     same_day: "同一天同金額有 {count} 筆", none: "沒有對得上的帳單",
     confirm: "確認配對", reject: "不是這筆", choose: "選一筆", manual: "手動配對",
     dateLast5: "交易日・末五碼", last5: "末五碼 {last5}", suggestion: "建議",

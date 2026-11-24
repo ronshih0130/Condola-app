@@ -319,12 +319,12 @@ for (const role of ["admin", "accountant"] as const) for (const size of SIZES) {
     await expect(today).toBeVisible();
     if (role === "admin") {
       // The demo company has vacancies and leases near their end, so the admin always has turns.
-      await expect(page.getByTestId("today-headline")).toHaveText(/今天輪到你的有 [1-9]\d* 件。/);
+      await expect(page.getByTestId("today-headline")).toHaveText(/今天有 [1-9]\d* 件待你處理。/);
       await expect(page.getByTestId("today-mine")).toBeVisible();
     } else {
       // The accountant sees payment rows only; with no submitted report in the demo data it is the
       // approved waiting-only (T-WAIT) or all-clear (T-CLEAR) state, never a count of 0.
-      await expect(page.getByTestId("today-headline")).toHaveText(/今天輪到你的有 [1-9]\d* 件。|今天沒有輪到你的事。|今天都處理好了/);
+      await expect(page.getByTestId("today-headline")).toHaveText(/今天有 [1-9]\d* 件待你處理。|今天沒有待你處理的事項。|今天的事項皆已處理完成/);
       await expect(page.getByTestId("today-headline")).not.toHaveText(/有 0 件/);
     }
     await expect(page.getByTestId("today-others")).toBeVisible();
@@ -582,14 +582,14 @@ for (const size of SIZES) {
     const rows = home.getByTestId("owner-estimate-row");
     const count = await rows.count();
     if (count) {
-      await expect(home.locator("h2").first()).toContainText(`有 ${count} 件事要你處理。`);
+      await expect(home.locator("h2").first()).toContainText(`有 ${count} 件事項待你處理。`);
       for (const button of await rows.getByRole("button", { name: "核准估價" }).all()) await assertShellControl(button, "owner estimate");
     } else {
       // FE-OWNEMPTY: the zero lead is its own sentence; 「首頁」 appears only once (the shell title).
-      await expect(home.locator("h2").first()).toHaveText(/目前沒有要你處理的事。$/);
+      await expect(home.locator("h2").first()).toHaveText(/目前沒有待你處理的事項。$/);
       await expect(home).not.toContainText("首頁");
       await expect(home.locator('[data-v3-illustration="20"]')).toBeVisible();
-      await expect(home).toContainText("目前沒有要你處理的事，放心。");
+      await expect(home).toContainText("目前沒有待你處理的事項。");
     }
     await expect(home.locator(".owner-primary")).toHaveCount(0);
     // FE-OWNEMPTY: the interim tenant card renders only with tenant rows (no empty white box).

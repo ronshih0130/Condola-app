@@ -162,7 +162,7 @@ test("TEN-54-AC4: loading has no amount; a failed read shows the approved line w
   assert.match(loading, /aria-busy="true"/);
   assert.equal(loading.replace(/<[^>]+>/g, ""), "", "no text at all, so no amount and no NT$0");
   const error = renderToStaticMarkup(<TenantHomeError locale="zh-TW" />);
-  assert.match(error, /role="alert"><p>這裡暫時讀不到，請再試一次。<\/p><a class="t-home-outline" href="\/t">再試一次<\/a>/);
+  assert.match(error, /role="alert"><p>目前無法載入，請再試一次。<\/p><a class="t-home-outline" href="\/t">再試一次<\/a>/);
   assert.doesNotMatch(error, /NT\$|<button/);
   assert.equal(renderToStaticMarkup(<TenantHomeState view={{ state: "error" }} locale="zh-TW" name="x" company="y" legacy={<b>legacy</b>} />), error);
   assert.equal(renderToStaticMarkup(<TenantHomeState view={{ state: "off" }} locale="zh-TW" name="x" company="y" legacy={<b>legacy</b>} />), "<b>legacy</b>");

@@ -19,7 +19,7 @@ const copy = {
     companyTaxId: (name: string, taxId: string) => `${name}・統編 ${taxId}`,
     notify: "提醒租客",
     notifyWhere: "在「通知設定」",
-    readFailed: "這裡暫時讀不到，請再試一次。",
+    readFailed: "目前無法載入，請再試一次。",
     retry: "再試一次",
     saveFailed: "沒有存成功，請再試一次。",
   },

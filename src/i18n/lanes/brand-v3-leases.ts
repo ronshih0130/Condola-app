@@ -12,7 +12,7 @@ const copy = {
     permission: "你沒有權限看這頁", permissionHint: "這裡只有管理員和經理能看。",
     failed: "資料載入失敗", retry: "再試一次",
     lead: "有 {n} 份租約，{k} 份還要補資料。", gap: "待補資料", fill: "補資料",
-    panel: { title: "租約．{租客}", tenant: "租客", term: "租期", unit: "單位", gapsHead: "還要補的資料", gapsHint: "這些不會擋你處理日常",
+    panel: { title: "租約．{租客}", tenant: "租客", term: "租期", unit: "單位", gapsHead: "還要補的資料", gapsHint: "這些項目不影響日常作業",
       fillOne: "補這筆資料", terms: "查看租約條件", close: "關閉", noGap: "沒有要補的資料。", email: "租客 Email", emailPh: "name@example.com",
       saveFailed: "沒有存成功，請再試一次。", failed: "資料載入失敗", retry: "再試一次" },
   },
