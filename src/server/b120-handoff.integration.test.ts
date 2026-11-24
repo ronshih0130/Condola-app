@@ -16,6 +16,7 @@ import { recordPayment } from "./domain";
 import { buildStoredConsent } from "./consent";
 import type { Session } from "./types";
 import { changeTenantReport } from "./b117-report-change";
+import { insertSandboxOrg } from "./sandbox";
 
 // No .env loader. The integrator must supply a disposable database explicitly.
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
@@ -31,7 +32,9 @@ async function flag(key: string, on = true, org = ORG_ID) {
  await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,$3::boolean) WHERE id=$1", [org,key,on]);
 }
 async function version(actor: string = USERS.admin) {
- const record = (await db.query("INSERT INTO app.handover_records(org_id,lease_id,phase) VALUES($1,$2,'move_in') ON CONFLICT(org_id,lease_id,phase) DO UPDATE SET phase=excluded.phase RETURNING id",[ORG_ID,lease])).rows[0].id;
+ // Records are immutable; reuse their identity and append a new version below.
+ await db.query("INSERT INTO app.handover_records(org_id,lease_id,phase) VALUES($1,$2,'move_in') ON CONFLICT(org_id,lease_id,phase) DO NOTHING",[ORG_ID,lease]);
+ const record = (await db.query("SELECT r.id FROM app.handover_records r WHERE r.org_id=$1 AND r.lease_id=$2 AND r.phase='move_in'",[ORG_ID,lease])).rows[0].id;
  return (await db.query("INSERT INTO app.handover_versions(org_id,lease_id,record_id,revision,note,created_by) SELECT $1,$2,$3,coalesce(max(revision),0)+1,'',$4 FROM app.handover_versions WHERE record_id=$3 RETURNING id",[ORG_ID,lease,record,actor])).rows[0].id as string;
 }
 async function join() {
@@ -67,7 +70,9 @@ test("amendments 1/7: env-only effective 2.0, strict brand and live sandbox reje
  assert.equal((await db.query("SELECT app.b120_brand($1,true) yes,app.b120_brand($1,false) no",[ORG_ID])).rows[0].yes,true);
  assert.equal((await db.query("SELECT app.b120_brand($1,false) no",[ORG_ID])).rows[0].no,false);
  assert.equal((await db.query("SELECT app.b120_brand($1,true) x",[randomUUID()])).rows[0].x,null);
- const sandbox=(await db.query("SELECT id FROM organizations WHERE environment='sandbox' LIMIT 1")).rows[0];
+ // resetAndSeed has no sandbox. Use the same linked-org/member setup as ensureSandbox.
+ const sandboxId=await insertSandboxOrg(db,ORG_ID,USERS.admin);
+ const sandbox=(await db.query("SELECT id FROM organizations WHERE id=$1 AND live_org_id=$2 AND environment='sandbox'",[sandboxId,ORG_ID])).rows[0];
  assert.ok(sandbox,"seed sandbox required");
  await flag('handoff_notifications_v3',true,sandbox.id);
  await flag('notification_center_v2',true,sandbox.id);
@@ -168,7 +173,7 @@ test("amendment 12: real B117 edit/withdraw emits only its result, never replace
  const ct=(await db.query("INSERT INTO contacts(org_id,user_id,is_tenant,display_name) VALUES($1,$2,true,'Synthetic') RETURNING id",[ORG_ID,user])).rows[0].id;
  const prop=(await db.query("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,'B120','TW','TWD','Asia/Taipei') RETURNING id",[ORG_ID])).rows[0].id;
  const u=(await db.query("INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,'B120','whole_unit') RETURNING id",[ORG_ID,prop])).rows[0].id;
- const l=(await db.query("INSERT INTO leases(org_id,property_id,unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor) VALUES($1,$2,$3,'active','imported','2090-01-01','2090-12-31','TWD',0) RETURNING id",[ORG_ID,prop,u])).rows[0].id;
+ const l=(await db.query("INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor) VALUES($1,$2,$3,$3,'active','imported','2090-01-01','2090-12-31','TWD',0) RETURNING id",[ORG_ID,prop,u])).rows[0].id;
  await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')",[ORG_ID,l,ct]);
  const invoice=(await db.query("INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,'TWD','2090-04-05','2090-04-01','open') RETURNING id",[ORG_ID,prop,l,randomUUID()])).rows[0].id;
  await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic',100000,100000)",[ORG_ID,invoice]);
@@ -247,10 +252,14 @@ test('PLT-55 unknown LINE deadline keeps reservation, tries exactly one Email ev
 });
 
 test('amendments 5/6: committed tenant acceptance notifies only the other vendor; B064 bell survives OFF',async()=>{
- await flag('tenant_visit');await flag('vendor_dispatch');
+ await flag('tenant_visit');await flag('vendor_dispatch');await flag('vendor_account');
  const owner=(await db.query('SELECT po.id,po.owner_contact_id,c.user_id FROM property_owners po JOIN contacts c ON c.id=po.owner_contact_id WHERE po.org_id=$1 AND po.property_id=$2 AND c.user_id IS NOT NULL LIMIT 1',[ORG_ID,property])).rows[0];assert.ok(owner);
  const vendorUser=randomUUID();await db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,'b120-vendor@example.invalid','authenticated','authenticated')",[vendorUser]);
  const vendor=(await db.query("INSERT INTO contacts(org_id,user_id,is_vendor,display_name,email,locale) VALUES($1,$2,true,'Synthetic vendor','vendor@example.invalid','zh-TW') RETURNING id",[ORG_ID,vendorUser])).rows[0].id;
+ // Vendor principals come from B026 account authority, not contacts.user_id.
+ const invite=(await db.query("INSERT INTO app.b026_vendor_account_invites(org_id,contact_id,user_id,token_hash,created_by,expires_at,claimed_at) VALUES($1,$2,$3,$4,$5,now()+interval '1 day',now()) RETURNING id",[ORG_ID,vendor,vendorUser,randomBytes(32).toString('hex'),USERS.admin])).rows[0].id;
+ await db.query("INSERT INTO app.b026_vendor_accounts(org_id,contact_id,user_id,invite_id) VALUES($1,$2,$3,$4)",[ORG_ID,vendor,vendorUser,invite]);
+ assert.equal((await db.query("SELECT app.b033_contact_user($1,$2,'vendor') principal",[ORG_ID,vendor])).rows[0].principal,vendorUser);
  const ticket=(await db.query("INSERT INTO maintenance_tickets(org_id,property_id,unit_id,lease_id,ticket_number,title,reported_by_contact_id,reported_by_user,assigned_vendor_contact_id) VALUES($1,$2,$3,$4,999997,'Synthetic',$5,$6,$7) RETURNING id",[ORG_ID,property,unit,lease,contact,USERS.tenant,vendor])).rows[0].id;
  const estimate=randomUUID(),job=randomUUID(),appointment=randomUUID();
  await db.query('BEGIN');
@@ -260,6 +269,9 @@ test('amendments 5/6: committed tenant acceptance notifies only the other vendor
    VALUES($1,$2,$3,$4,1,'TWD',2,100,'Synthetic',$5,$6,$7,1000,'regional_default',decode(repeat('00',32),'hex'),decode(repeat('00',32),'hex'),$8)`,[estimate,ORG_ID,ticket,property,owner.id,owner.owner_contact_id,owner.user_id,USERS.admin]);
   await db.query(`INSERT INTO repair_vendor_jobs(id,org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,vendor_contact_id,scope,sharing_approved_at,sharing_approved_by,created_by)
    VALUES($1,$2,$3,'Synthetic','+886900000001','Synthetic',$4,now()+interval '1 day',$5,'case_collaboration',now(),$6,$6)`,[job,ORG_ID,ticket,randomBytes(32).toString('hex'),vendor,USERS.admin]);
+  await db.query("INSERT INTO app.b026_vendor_job_accounts(job_id,org_id,contact_id,user_id) VALUES($1,$2,$3,$4)",[job,ORG_ID,vendor,vendorUser]);
+  // PLT-55 amendments 5/6: the source hook must commit dispatch, not swallow a bell-producer error.
+  assert.equal((await db.query("SELECT count(*)::int n FROM app.b120_handoff_events WHERE org_id=$1 AND source_id=$2 AND kind='dispatch_assigned'",[ORG_ID,job])).rows[0].n,1,'job insert must produce dispatch and its bell without a swallowed SQL error');
   await db.query("INSERT INTO app.b013_repair_appointments(id,org_id,ticket_id,version_id,repair_vendor_job_id,event_kind,proposed_start,proposed_end,actor_id) VALUES($1,$2,$3,$4,$5,'vendor_proposed',now()+interval '1 day',now()+interval '25 hours',$6)",[appointment,ORG_ID,ticket,estimate,job,vendorUser]);
   await db.query('COMMIT');
  }catch(error){await db.query('ROLLBACK');throw error;}
