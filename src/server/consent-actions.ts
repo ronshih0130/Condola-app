@@ -39,6 +39,7 @@ export async function actionAcceptPortalConsent(formData: FormData) {
     redirect(`/consent?next=${encodeURIComponent(next)}`);
   }
   const gate = await passConsentGate(session.userId, "portal", formData.get("consent") === "on");
-  if (!gate.ok) redirect(`/consent/portal?next=${encodeURIComponent(next)}&error=consent`);
+  // B-005 S1 (PLT-56-AC7): the 3.0 invite marker survives a consent error; the page still re-checks the org's brand_v3.
+  if (!gate.ok) redirect(`/consent/portal?next=${encodeURIComponent(next)}&error=consent${formData.get("v") === "3" ? "&v=3" : ""}`);
   redirect(next);
 }
