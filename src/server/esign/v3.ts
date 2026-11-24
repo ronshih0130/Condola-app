@@ -12,6 +12,7 @@ import { svc } from "../db";
 import type { MailMessage, MailResult } from "../mail";
 import type { Session } from "../types";
 import { EsignDenied, EsignUnavailable, esignEnabled, management, requireEsign, requireEsignOrganization, requireManagement } from "./access";
+import { signingDeadline3 } from "./deadline3";
 import { contractVersionDigest } from "./document";
 import { emailCode, matchesEmailCode } from "./email";
 import { signaturePng } from "./evidence";
@@ -29,8 +30,8 @@ export type SendInput3 = {
   /** MGT-158-AC6: defaults to the sender for company_tenant. */
   companySignerId?: string;
   pdf: Uint8Array;
-  /** MGT-158-AC8: the real expiry, an ISO instant (the date → instant mapping is the UI's, OQ-1). */
-  signBy: string;
+  /** MGT-158-AC22/AC24: org-local YYYY-MM-DD; omitted defaults to send date + 30. */
+  signBy?: string;
   /** MGT-158-AC9: 外籍人士 rows, as tenant/owner contact ids or the company signer's user id. */
   foreign: readonly string[];
 };
@@ -149,14 +150,13 @@ export class EsignFlowV3 {
     requireEsign(session, this.enabled());
     requireManagement(session);
     return this.run(session.userId, async (c) => {
-      const at = this.now();
       const leaseId = uuid(input.leaseId);
       await lockSigningLeaseForCreate(c, session, leaseId, this.enabled());
       await this.v3Org(c, session);
       await this.staff(c, session);
+      const at = this.now(); // Send clock after lock waits; also persisted in state.sentNotice.
       ensure(input.pair === "company_tenant" || input.pair === "owner_tenant", "Signing pair required");
-      const signBy = new Date(input.signBy);
-      ensure(Number.isFinite(signBy.getTime()) && signBy.getTime() > Date.parse(at), "Signing deadline must be in the future");
+      const signBy = await signingDeadline3(c, session.orgId, input.signBy, at);
       ensure(input.pdf.length > 0 && input.pdf.length <= 7 * 1024 * 1024, "PDF size");
       ensure(new TextDecoder().decode(input.pdf.slice(0, 5)) === "%PDF-", "PDF required");
       const pages = (await PDFDocument.load(input.pdf)).getPageCount();
@@ -207,11 +207,11 @@ export class EsignFlowV3 {
       const repo = this.repo(c, at);
       await repo.createCase3(session, {
         caseId, newCase: !prior.rows[0], leaseId, versionId, previousVersionId: prior.rows[0]?.version_id ?? null,
-        body: "Uploaded contract PDF", pdfBytes: input.pdf, signingPair: input.pair, signBy: signBy.toISOString(),
+        body: "Uploaded contract PDF", pdfBytes: input.pdf, signingPair: input.pair, signBy,
         signers, pending,
       });
       await repo.apply(session, caseId, { type: "send", versionId, at, termsVersion: "esign-explicit-v1",
-        presumedConsentDeadline: signBy.toISOString() });
+        presumedConsentDeadline: signBy });
       // Bell rows (S3-bell writers, esign_bell OFF ⇒ 0): every joined signer; the writer skips a sender-signer.
       for (const s of signers) await c.query("SELECT app.b001s3_bell_signer($1::uuid,$2::uuid,$3::uuid)", [session.orgId, versionId, s.id]);
       // Round 18: a signer with an email keeps today's signing email, through the injected adapter only.

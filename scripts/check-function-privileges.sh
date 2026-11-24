@@ -307,6 +307,21 @@ BEGIN
   END IF;
  END LOOP;
 END $b001s3a$;
+-- B001-S3a-30d (20261124130000): trigger-only; no caller may execute it directly.
+DO $b001s3a30$
+DECLARE fn record; role_name text;
+BEGIN
+ SELECT * INTO STRICT fn FROM pg_proc WHERE oid='app.b001s3a30_deadline_guard()'::regprocedure;
+ IF NOT fn.prosecdef OR fn.proconfig[1] IS DISTINCT FROM 'search_path=pg_catalog, pg_temp'
+  OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE') THEN
+  RAISE EXCEPTION 'B001-S3a-30d function config/ACL mismatch';
+ END IF;
+ FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+  IF has_function_privilege(role_name,fn.oid,'EXECUTE') THEN
+   RAISE EXCEPTION 'B001-S3a-30d EXECUTE to %',role_name;
+  END IF;
+ END LOOP;
+END $b001s3a30$;
 -- B001-S3b (20261124120000): the paper gateways are service-only, migration-owned, VOLATILE SECURITY DEFINER with search_path
 -- pinned; helpers, guards and the two public-table triggers have no application EXECUTE; the three paper tables keep RLS + FORCE
 -- and no grants; the write guard is SECURITY INVOKER.
