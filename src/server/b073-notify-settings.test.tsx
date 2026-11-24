@@ -43,14 +43,14 @@ function compile(source: string, mocks: Record<string, unknown>) {
 }
 const ON = { leaseExpiry: true, rentOverdue: true };
 
-test("MGT-135 copy: zh-TW verbatim from the approved frame (PR-018); GS-02 state lines; EN exists", () => {
+test("MGT-135 copy: zh-TW approved frame (PR-018) with B-125 R16-TONE lead/footer; GS-02 state lines; EN exists", () => {
   const zh = brandV3NotifyCopy("zh-TW");
-  assert.equal(zh.lead, "通知設定：決定你自己收哪些提醒，也決定租客收哪些。");
+  assert.equal(zh.lead, "通知設定：設定你與租客會收到的提醒。");
   assert.deepEqual([zh.mine, zh.mineLease, zh.mineLeaseSub, zh.mineOverdue, zh.mineOverdueSub],
     ["寄給我的", "租約快到期", "租約到期前提醒我。", "逾期未繳", "有租金逾期時提醒我。"]);
   assert.deepEqual([zh.tenant, zh.tenantNote, zh.tenantLease, zh.tenantLeaseSub, zh.tenantOverdue, zh.tenantOverdueSub],
     ["寄給租客的", "只有管理員看得到這一塊。", "租約到期", "租約快到期時提醒租客。", "租金逾期", "租金逾期時提醒租客。"]);
-  assert.equal(zh.footer, "這一頁只存設定，改了不會因此多寄任何東西。");
+  assert.equal(zh.footer, "此頁僅儲存設定，變更後不會因此另外寄送通知。");
   assert.deepEqual([zh.readFailed, zh.retry, zh.saveFailed], ["目前無法載入，請再試一次。", "再試一次", "沒有存成功，請再試一次。"]);
   // MGT-135-AC2 我的帳號 line: the approved R5-ACCT frame sentence, verbatim.
   assert.equal(zh.movedBefore + zh.movedLink + zh.movedAfter, "提醒信的開關在「通知設定」；全公司的兩步驟驗證規則在「團隊」。");
@@ -86,7 +86,7 @@ const ready = (tenant: boolean, me = { leaseExpiry: true, rentOverdue: false }, 
 test("MGT-135-AC1 admin: 寄給我的 and 寄給租客的, four accessible switches with the stored values, the footer", () => {
   const html = ready(true), t = text(html);
   for (const s of ["寄給我的", "租約快到期", "租約到期前提醒我。", "逾期未繳", "有租金逾期時提醒我。", "寄給租客的", "只有管理員看得到這一塊。",
-    "租約到期", "租約快到期時提醒租客。", "租金逾期", "租金逾期時提醒租客。", "這一頁只存設定，改了不會因此多寄任何東西。"]) assert.ok(t.includes(s), s);
+    "租約到期", "租約快到期時提醒租客。", "租金逾期", "租金逾期時提醒租客。", "此頁僅儲存設定，變更後不會因此另外寄送通知。"]) assert.ok(t.includes(s), s);
   assert.equal(switches(html).length, 4);
   assert.equal(checked(html, "me", "leaseExpiry"), "true"); assert.equal(checked(html, "me", "rentOverdue"), "false");
   assert.equal(checked(html, "tenant", "leaseExpiry"), "false"); assert.equal(checked(html, "tenant", "rentOverdue"), "true");
@@ -97,7 +97,7 @@ test("MGT-135-AC1 admin: 寄給我的 and 寄給租客的, four accessible switc
   const ids = [...html.matchAll(/ id="([^"]+)"/g)].map(m => m[1]);
   assert.equal(new Set(ids).size, ids.length, "ids are unique across both blocks");
   // Order: 寄給我的 block, then 寄給租客的, then the footer.
-  assert.ok(t.indexOf("寄給我的") < t.indexOf("寄給租客的") && t.indexOf("寄給租客的") < t.indexOf("這一頁只存設定"));
+  assert.ok(t.indexOf("寄給我的") < t.indexOf("寄給租客的") && t.indexOf("寄給租客的") < t.indexOf("此頁僅儲存設定"));
   // MGT-135-AC3: no manager LINE or Email push option; no solid primary or form.
   assert.doesNotMatch(t, /LINE|推播|Email/);
   assert.doesNotMatch(html, /btn pri|<form/);
@@ -106,7 +106,7 @@ test("MGT-135-AC1 admin: 寄給我的 and 寄給租客的, four accessible switc
 
 test("MGT-135-AC1/AC4 non-admin (manager): only 寄給我的; 寄給租客的 is not shown", () => {
   const html = ready(false), t = text(html);
-  assert.ok(t.includes("寄給我的")); assert.ok(t.includes("這一頁只存設定，改了不會因此多寄任何東西。"));
+  assert.ok(t.includes("寄給我的")); assert.ok(t.includes("此頁僅儲存設定，變更後不會因此另外寄送通知。"));
   assert.doesNotMatch(t, /寄給租客的|只有管理員看得到這一塊|提醒租客/);
   assert.equal(switches(html).length, 2);
   assert.ok(switches(html).every(s => s.includes('data-block="me"')));
@@ -343,7 +343,7 @@ test("MGT-135 page body: ready → both blocks for admin, one for manager; forbi
   const tree = V3({ session: staff("admin") });
   const kids = React.Children.toArray((tree.props as { children: React.ReactNode }).children) as React.ReactElement<Record<string, unknown>>[];
   assert.equal(kids[0].type, "link"); assert.deepEqual(kids[0].props, { rel: "stylesheet", href: "/brand/v3/settings-notify.css" });
-  assert.equal(renderToStaticMarkup(kids[1]), "<h1>通知設定：決定你自己收哪些提醒，也決定租客收哪些。</h1>");
+  assert.equal(renderToStaticMarkup(kids[1]), "<h1>通知設定：設定你與租客會收到的提醒。</h1>");
   assert.equal(kids[2].type, React.Suspense);
   assert.match(renderToStaticMarkup(kids[2].props.fallback as React.ReactElement), /data-testid="notify-loading"/);
 });

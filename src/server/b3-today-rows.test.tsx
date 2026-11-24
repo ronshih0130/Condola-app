@@ -109,7 +109,7 @@ test("T-ROWS-2 / T-REPAIR full frame: kind order, one avatar and sentence per ro
     "待你處理・回覆", "待你處理・開始對帳", "待你處理・開始月結", "待你處理・詢問續約意願", "待你處理・提早找租客", "待你處理・找新租客"]);
   // 等別人: payment and rental rows first, then repairs by date only.
   assert.deepEqual(turnTexts(html, "others"), ["等租客陳先生重新回報", "等租客林小姐繳款", "等管理方核對費用", "等屋主核准估價", "等廠商到場維修"]);
-  for (const text of ["浴室天花板滴水・廠商沒有接", "冷氣不冷・廠商的連結已失效", "1 筆銀行明細還沒對上", "10 月還沒月結・2 位屋主在等報表", "3 則・最久 26 小時"]) assert.ok(html.includes(text), text);
+  for (const text of ["浴室天花板滴水・廠商沒有接", "冷氣不冷・廠商的連結已失效", "1 筆銀行明細尚未對帳", "10 月尚未月結・2 位屋主待收報表", "3 則・最久 26 小時"]) assert.ok(html.includes(text), text);
   for (const href of mineRepairs.map(r => `/m/tickets/${r.ticketId}`).concat(["/m/bank?month=2026-10", "/m/close", "/m/messages"])) assert.ok(html.includes(`href="${href}"`), href);
   assert.equal((html.match(/<li data-turn-kind=/g) ?? []).length, 16);
   assert.equal((html.match(/class="party party-/g) ?? []).length, 16, "one holder avatar per row");
@@ -311,7 +311,7 @@ test("待你回覆 wait label and bank link month; English copy has no raw place
 test("approved new words are used verbatim (screens.md § Round 7 batch 2)", () => {
   const zh = copy.brandV3TodayCopy("zh-TW");
   assert.equal(zh.whyDeclined, "廠商沒有接"); assert.equal(zh.whyLink, "廠商的連結已失效");
-  assert.equal(zh.bankLine, "{count} 筆銀行明細還沒對上"); assert.equal(zh.monthCloseLine, "{month} 月還沒月結・{count} 位屋主在等報表");
+  assert.equal(zh.bankLine, "{count} 筆銀行明細尚未對帳"); assert.equal(zh.monthCloseLine, "{month} 月尚未月結・{count} 位屋主待收報表");
   assert.equal(zh.replyLine, "{count} 則・最久 {wait}"); assert.equal(zh.waitManager, "等管理方{step}");
   for (const word of ["核對費用", "派工", "重新估價", "處理中", "核准估價", "到場維修", "回報費用"]) assert.ok(Object.values(zh).includes(word), word);
   // Kinds with no data source stay hidden (GS-44): no strings for them ship.

@@ -3,7 +3,7 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { Locale } from "../../../../i18n";
-import { leaseEndCopy } from "../../../../i18n/lanes/b124-lease-end";
+import { leaseEndCopy } from "../../../../i18n/lanes/brand-v3-lease-end";
 import { stopLeaseEndBillAction, stopReceiptAction } from "../../../../server/b124-actions";
 import type { StopKind, StopReceipt, StopResult } from "../../../../server/b124-lease-end";
 import { createStopSender } from "./stop-sender";

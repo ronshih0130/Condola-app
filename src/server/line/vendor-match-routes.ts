@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { SESSION_COOKIE, sessionCookie } from "../auth";
 import { ORG_COOKIE } from "../org-scope";
 import { PORTAL_ROLE_COOKIE } from "../portal-role";
-import { vendorLineMatchCopy as copy } from "../../i18n/lanes/vendor-line-match";
+import { vendorLineMatchCopy as copy } from "../../i18n/lanes/brand-v3-vendor-line-match";
 import { consentNextOn, createLineFlow, credentialsOn, lineSessionOn, lineTransaction, sessionOn } from "./login-link";
 import { body, browserProof, cookie, csrfCheck, envGate, LINE_FLOW_COOKIE, lineCookie, lineResponse, privateHeaders } from "./login-routes";
 import { LineError, rejectLine } from "./login-token";

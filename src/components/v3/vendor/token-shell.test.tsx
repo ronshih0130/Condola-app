@@ -17,7 +17,7 @@ const props: VendorTokenShellProps = {
 
 test("V-TOKEN / OV-SH-PHONE: ven-off lead, scoped brand, exact job card, no avatar or login", () => {
   const html = renderToStaticMarkup(<VendorTokenShell {...props} />);
-  for (const text of ["租多啦・廠商", "陳師傅 你好｜管理方：測試公司", "這一案", "測試公寓・水龍頭", "狀態", "地址", "約定到場", "已指派", "測試地址", "Monday", vendorTokenCopy("zh-TW").off, "回報進度"]) assert.ok(html.includes(text), text);
+  for (const text of ["租多啦・廠商", "陳師傅 你好｜管理方：測試公司", "本案", "測試公寓・水龍頭", "狀態", "地址", "約定到場", "已指派", "測試地址", "Monday", vendorTokenCopy("zh-TW").off, "回報進度"]) assert.ok(html.includes(text), text);
   assert.match(html, /href="#.*?"/);
   assert.match(html, /data-testid="existing"/);
   assert.doesNotMatch(html, /href="\/(?:login|v|api)|avatar|role="menu"|sidebar|登入後看全部未結案件/);
@@ -71,7 +71,7 @@ test("V-TOKEN-TABS: each actual handler opens the same native modal, return clos
   assert.ok(modal.props["aria-labelledby"]); assert.ok(modal.props["aria-describedby"]);
   const html = renderToStaticMarkup(modal);
   assert.match(html, /登入後才能看全部未結案件/);
-  assert.match(html, /單案連結只能處理這一張工單，不會因此看到歷史清單。/);
+  assert.match(html, /單案連結僅能處理此張工單，無法查看歷史清單。/);
   assert.equal((html.match(/<button/g) ?? []).length, 1);
   const back = nodes.find(node => node.type === "button" && node.props.children === vendorTokenCopy("zh-TW").back)!;
   (back.props.onClick as () => void)();
