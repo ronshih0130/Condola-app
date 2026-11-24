@@ -34,6 +34,9 @@ on:
 # Read-only. No write scopes (cache write would need a broader actions scope).
 permissions:
   contents: read
+  # Read-only: scripts/ci-pr-context.mjs looks up the PR for HEAD (/commits/<sha>/pulls, /pulls/N).
+  # On a private repo that needs pull-requests: read (Ron 2026-11-23 GO; repo made private).
+  pull-requests: read
 
 jobs:
   shadow:
