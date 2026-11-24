@@ -168,7 +168,7 @@ test("B-063 vendor workbench: own linked jobs only, amounts waiting, denial matr
     await t.test("OFF matrix: no workbench on any route, an empty gateway, the B-026 page and zero writes", async () => {
       const legacy = await (await accountGET(new Request(`${origin}/api/vendor-account`, { headers: { cookie: `condola_session=${credential}` } }))).text();
       for (const [value, brand] of [[undefined, { v2: true, v3: true }], [false, { v2: true, v3: true }], ["true", { v2: true, v3: true }], [1, { v2: true, v3: true }],
-        [true, { v2: true, v3: false }], [true, { v2: true, v3: "true" }], [true, { v2: false, v3: true }], [true, {}]] as const) {
+        [true, { v2: true, v3: false }], [true, { v2: true, v3: "true" }], [true, { v2: false, v3: false }], [true, {}]] as const) {
         await workbench(ORG_ID, value, brand);
         const label = JSON.stringify([value, brand]);
         const before = await snapshot();
@@ -180,6 +180,8 @@ test("B-063 vendor workbench: own linked jobs only, amounts waiting, denial matr
         assert.equal(await (await accountGET(new Request(`${origin}/api/vendor-account`, { headers: { cookie: `condola_session=${credential}` } }))).text(), legacy);
         assert.deepEqual(await snapshot(), before, label);
       }
+      // B001-S3-flags: brand_v3 without org brand_v2 is refused by the organizations CHECK, so it cannot be an OFF case.
+      await assert.rejects(workbench(ORG_ID, true, { v2: false, v3: true }), (e: { code?: string }) => e.code === "23514");
       // PR-032 (a): the B-026 gate OFF (platform setting, or the org flag) makes the workbench OFF for everyone:
       // every new route and the opener 404, /vendor-account is the B-026 page, with vendor_workbench and brand_v3 ON.
       await workbench(ORG_ID, true);

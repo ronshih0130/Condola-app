@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261123170000_b001_s3_brand_flags.sql": {
+    addOnly: false,
+    reason: "B-001 slice B001-S3-flags (Codex r4 S3-R12; Ron PR-073 a, PR-075; design note r1). Not add-only: a row backfill and a new CHECK on public.organizations. Under an ACCESS EXCLUSIVE lock it sets feature_flags brand_v2 = true on every organization whose brand_v3 is JSON true and whose brand_v2 is not (expected: 2 internal staging orgs, 0 on prod; the NOTICE prints the count), then adds VALID CHECK organizations_brand_v3_needs_v2 (NULL-safe: brand_v3 IS DISTINCT FROM true OR brand_v2 IS NOT DISTINCT FROM true; a missing key, JSON null or non-boolean is not true). Adds app.org_brand_v3_effective(uuid) (SQL STABLE SECURITY DEFINER, pinned search_path, EXECUTE service_role only). Both deployed Workers set BRAND_V2=true, so the app's effective 3.0 is unchanged for every row. No flag turned on, no grant change elsewhere, 0 outbound. Sorts after 20261123130000.",
+  },
   "supabase/migrations/20261123130000_b001_s1_void_actor.sql": {
     addOnly: false,
     reason: "B-001 slice B001-S1 (B-001 Class B triage item 11, CAP-P-10; design note r1, Codex r1 PASS). Not add-only: CREATE OR REPLACE of public.esign_version_guard() from its current 20261114000000 (B-056) body byte for byte plus one marked B001-S1 block after the existing active-unpaused-admin check: a void (NEW.status = 'voided') also needs auth.uid() not NULL and equal to NEW.voided_by, NEW.state->>'voided_by' equal to NEW.voided_by, and a live public.auth_sessions row for NEW.voided_by, else 42501 'Void actor must be the session user'. Stricter only. Same signature, owner, LANGUAGE, SECURITY DEFINER, search_path and ACL (CREATE OR REPLACE keeps them; no REVOKE/GRANT issued); src/server/esign/esign-void-actor.integration.test.ts strips the block and compares the rest with the B-056 source, and pins the ACL. No table, column, policy, grant, flag, seed or data change. No outbound.",

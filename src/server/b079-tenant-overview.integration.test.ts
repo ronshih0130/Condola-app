@@ -48,7 +48,7 @@ const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00
 
 async function fixture() {
   const org = (await db.query(`INSERT INTO organizations(name,country_code,default_currency,timezone,feature_flags)
-    VALUES('B079 synthetic','US','USD','UTC','{"brand_v3":true,"tenant_overview":true}'::jsonb) RETURNING id::text`)).rows[0].id as string;
+    VALUES('B079 synthetic','US','USD','UTC','{"brand_v2":true,"brand_v3":true,"tenant_overview":true}'::jsonb) RETURNING id::text`)).rows[0].id as string;
   await db.query(`INSERT INTO platform_settings(key,value) VALUES('tenant_overview',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
     ON CONFLICT(key) DO UPDATE SET value=jsonb_build_object('enabled',true,'allowed_org_ids',coalesce(platform_settings.value->'allowed_org_ids','[]'::jsonb)||jsonb_build_array($1::text))`, [org]);
   const staff = {} as Record<Role, Session>;

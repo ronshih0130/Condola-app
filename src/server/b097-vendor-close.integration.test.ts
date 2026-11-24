@@ -344,7 +344,7 @@ test("denials write nothing: pending or declined case, revoked, expired, reassig
     ["vendor_link platform off", () => setPlatform("vendor_link", { ...ON, enabled: false }), () => setPlatform("vendor_link", ON)],
     ["vendor_link org off", () => orgFlags(ORG_ID, { vendor_link: false }), () => orgFlags(ORG_ID, { vendor_link: true })],
     ["brand_v3 off", () => orgFlags(ORG_ID, { brand_v3: false }), () => orgFlags(ORG_ID, { brand_v3: true })],
-    ["brand_v2 off (env unset)", () => orgFlags(ORG_ID, { brand_v2: false }), () => orgFlags(ORG_ID, { brand_v2: true })],
+    ["brand_v2 off (env unset; brand_v3 goes off with it, B001-S3-flags CHECK)", () => orgFlags(ORG_ID, { brand_v2: false, brand_v3: false }), () => orgFlags(ORG_ID, { brand_v2: true, brand_v3: true })],
     ["vendor_dispatch off", () => orgFlags(ORG_ID, { vendor_dispatch: false }), () => orgFlags(ORG_ID, { vendor_dispatch: true })],
   ];
   for (const [label, apply, restore] of gates) {
