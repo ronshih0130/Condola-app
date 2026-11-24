@@ -282,7 +282,7 @@ export class EsignFlowV3 {
           signerId: uuid(command.signerId), documentType: command.documentType });
         // TEN-60-AC7 / R22-BELL-DOCCHECK: same transaction, this signer only; flag OFF is a no-op.
         await c.query("SELECT app.b001s3_bell_document_checked($1::uuid,$2::uuid,$3::uuid)",
-          [session.orgId, versionId, command.signerId]);
+          [session.orgId, versionId, uuid(command.signerId)]);
         return { leaseId: loaded.leaseId };
       }
 

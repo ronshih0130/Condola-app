@@ -1,5 +1,7 @@
 -- B001-S3-bell-2: TEN-60-AC7, Round 22 Q4 / MGT-158-AC20, R22-BELL-DOCCHECK.
--- Design: docs/b001-s3-bell-2/design-note.md. In-app only; no outbound or flag changes.
+-- Design: hub 20-build/receipts/b001-s3-bell-2/. In-app only; no outbound or flag changes.
+-- TEN-60-AC7 edge case: an archived contact, removed lease party or expired owner
+-- relationship skips the notice (returns 0) without rolling back the document check.
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
@@ -272,7 +274,7 @@ BEGIN
  ELSE
   RAISE EXCEPTION 'Invalid recipient' USING ERRCODE='23514';
  END IF;
- IF v_contact IS NULL AND v_member IS NULL THEN RAISE EXCEPTION 'Invalid recipient' USING ERRCODE='23514'; END IF;
+ IF v_contact IS NULL AND v_member IS NULL THEN RETURN 0; END IF;
  INSERT INTO app.b001s3_esign_notices(org_id,lease_id,case_id,version_id,kind,subject_user_id,sender_user_id)
   VALUES(p_org,v.lease_id,v.case_id,p_version,v_kind,p_signer,v_sender)
   ON CONFLICT (org_id,version_id,kind,subject_user_id) DO NOTHING RETURNING id,occurred_at INTO v_notice,v_at;

@@ -114,6 +114,18 @@ test("TEN-60-AC7: document completion reaches the bell writer", async () => roll
   assert.equal((await f.notices()).length, 1, "B001S3BELL2-RED: document completion emitted no signer notice");
 }));
 
+for (const role of ["tenant", "owner"] as const) test(`TEN-60-AC7: archived ${role} contact does not block document completion`, async () => rolledBack(async f => {
+  const signer = f[role];
+  await f.c.query("UPDATE contacts SET archived_at=now() WHERE id=$1 AND org_id=$2", [f.contacts[signer.id], ORG_ID]);
+  await f.complete(signer.id);
+  await f.c.query("SET CONSTRAINTS ALL IMMEDIATE");
+  const check = (await f.version()).signers.find(s => s.id === signer.id)?.foreignDocumentCheck;
+  assert.ok(check, "document check persists when the signer contact no longer resolves");
+  assert.equal(check.documentType, "passport");
+  assert.deepEqual(await f.notices(), [], "no document-check bell row is written for an archived contact");
+  assert.equal(await f.write(signer.id), 0, "unresolved recipient is a no-op");
+}));
+
 for (const role of ["tenant", "owner"] as const) test(`TEN-60-AC7: ${role} completion writes exactly one row in the document transaction; title/sub-line/version destination`, async () => {
   await rolledBack(async f => {
     const signer = f[role];
