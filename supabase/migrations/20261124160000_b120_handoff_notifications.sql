@@ -624,10 +624,10 @@ BEGIN
         FOR UPDATE OF a SKIP LOCKED);
   END IF;
   -- B-120: expired started Email is unknown, never another provider call.
-  UPDATE app.b028_delivery_attempts SET status='unknown',failure_code='b120_started_expired',
+  UPDATE app.b028_delivery_attempts x SET status='unknown',failure_code='b120_started_expired',
    claim_token_hash=NULL,claim_expires_at=NULL,updated_at=clock_timestamp()
-   WHERE org_id=p_org AND source_kind='b120_handoff' AND status='claimed'
-   AND claim_expires_at<=clock_timestamp() AND b120_provider_started_at IS NOT NULL;
+   WHERE x.org_id=p_org AND x.source_kind='b120_handoff' AND x.status='claimed'
+   AND x.claim_expires_at<=clock_timestamp() AND x.b120_provider_started_at IS NOT NULL;
   FOR v_row IN SELECT a.* FROM app.b028_delivery_attempts a
     WHERE a.org_id=p_org AND a.channel=p_channel
       AND (a.source_kind<>'b120_handoff' OR (a.b120_provider_started_at IS NULL
