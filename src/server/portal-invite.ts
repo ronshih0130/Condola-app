@@ -339,11 +339,12 @@ export async function issuePortalInvite(
         }
         if (input.kind === "tenant" && !contact.is_tenant) throw new FlowError("errors.notFound");
         if (input.kind === "tenant") {
+          // B-005 S2 (Ron PR-075; MGT-158-AC18): every current tenant, primary or co_tenant; never occupant or guarantor.
           const party = await maybe<{ id: string }>(
             client,
             `SELECT lease_id::text AS id
                FROM lease_parties
-              WHERE org_id = $1 AND lease_id = $2 AND contact_id = $3 AND role = 'primary'`,
+              WHERE org_id = $1 AND lease_id = $2 AND contact_id = $3 AND role IN ('primary', 'co_tenant')`,
             [session.orgId, input.leaseId, contact.id],
           );
           if (!party) throw new FlowError("errors.portalMismatch");

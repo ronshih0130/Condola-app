@@ -1,0 +1,169 @@
+"use client";
+
+import React, { useActionState, useEffect, useRef, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { makeT, type Locale } from "../../../i18n";
+import { errorText } from "../../../i18n/errors";
+import { inviteCardCopy } from "../../../i18n/lanes/brand-v3-invite-card";
+import { resendText } from "../../../i18n/portal-resend";
+import { portalIssueFailureKey, startPortalCopy } from "../../../lib/portal-copy";
+import { portalPageTarget, sameId } from "../../../lib/portal-page";
+import { inviteQrSvg } from "../../../lib/staff-invite-qr";
+import { actionIssuePortalInvite } from "../../../server/auth-actions";
+import type { InviteCardData } from "../../../server/invite-card";
+import { actionResendPortalInvite } from "../../../server/portal-resend-actions";
+
+type CardData = Extract<InviteCardData, { state: "none" | "pending" }>;
+type Props = {
+  kind: "owner" | "tenant"; contactId: string; leaseId?: string; title: string;
+  data: CardData; requestId: string; locale: Locale;
+};
+
+/**
+ * B-005 S2 — the 3.0 invite card (R14-OWN-INVITE, R17-TEN-INVITE, R17-INVITE-NONE, R17-INVITE-RESENT, R17-REGEN;
+ * MGT-160-AC1…AC5; design note s2-design-note-r2.md §4). It uses the existing issue action and the existing mock
+ * resend action only. The issue steps follow portal-invite-button.tsx: page-target check, the clipboard write started
+ * before the server action, the contact check on the answer, and the read-only fallback when the clipboard refuses.
+ * The page keys this card by kind/contact/lease, never by invitation, so the copied link and an open dialog survive
+ * router.refresh(); only the resend form is keyed by its invitation (sourceId).
+ */
+export function InviteCardV3({ kind, contactId, leaseId, title, data, requestId, locale }: Props) {
+  const c = inviteCardCopy(locale), t = makeT(locale);
+  const router = useRouter();
+  const pathname = usePathname() || "";
+  const [url, setUrl] = useState("");
+  const [copied, setCopied] = useState<{ name: string; email: string } | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [qrUrl, setQrUrl] = useState("");
+  const regenDialog = useRef<HTMLDialogElement>(null), qrDialog = useRef<HTMLDialogElement>(null);
+  const regenTrigger = useRef<HTMLButtonElement>(null), qrTrigger = useRef<HTMLButtonElement>(null);
+  const propsRef = useRef({ kind, contactId, leaseId });
+  propsRef.current = { kind, contactId, leaseId };
+
+  // A different page target starts clean (portal-invite-button.tsx does the same); a refresh of this one does not.
+  useEffect(() => {
+    setUrl(""); setCopied(null); setFailed(false); setError(""); setBusy(false); setQrUrl("");
+  }, [pathname, kind, contactId, leaseId]);
+
+  /** Issue or reuse the link for the live page target. `clipboard` false is 顯示 QR (no copy). */
+  async function issue(rotate: boolean, clipboard: boolean): Promise<string | null> {
+    const current = propsRef.current;
+    const live = portalPageTarget(window.location.pathname);
+    if (!live || live.kind !== current.kind) { setError(t(rotate ? "i_portal_link_mismatch" : "i_portal_copy_failed")); return null; }
+    const pageId = live.pageId;
+    const contact = live.kind === "owner" ? live.pageId : current.contactId;
+    const lease = live.kind === "tenant" ? live.pageId : undefined;
+    if (live.kind === "owner" && !sameId(contact, current.contactId)) { setError(t(rotate ? "i_portal_link_mismatch" : "i_portal_copy_failed")); return null; }
+    if (live.kind === "tenant" && !sameId(lease ?? "", current.leaseId ?? "")) { setError(t(rotate ? "i_portal_link_mismatch" : "i_portal_copy_failed")); return null; }
+    setBusy(true); setError("");
+    if (rotate) { setUrl(""); setCopied(null); setFailed(false); }
+    let resolveLink: (value: string) => void = () => {};
+    let rejectLink: (reason: unknown) => void = () => {};
+    const link = new Promise<string>((resolve, reject) => { resolveLink = resolve; rejectLink = reject; });
+    const copyPromise = clipboard ? startPortalCopy(link, navigator.clipboard ?? {}) : null;
+    if (!copyPromise) void link.catch(() => undefined);
+    try {
+      const result = await actionIssuePortalInvite({ kind: live.kind, contactId: contact, pageId, leaseId: lease, rotate });
+      if (!result.ok) { rejectLink(new Error("issue")); await copyPromise; setError(errorText(t, result.error)); return null; }
+      if (!sameId(result.contactId, contact)) { rejectLink(new Error("mismatch")); await copyPromise; setError(t("i_portal_link_mismatch")); return null; }
+      if (result.activated) { rejectLink(new Error("activated")); await copyPromise; router.refresh(); return null; }
+      resolveLink(result.url);
+      if (copyPromise) {
+        const outcome = await copyPromise;
+        setUrl(result.url);
+        if (outcome.ok) { setCopied({ name: result.name, email: result.email }); setFailed(false); }
+        else { setCopied(null); setFailed(true); }
+      }
+      router.refresh();
+      return result.url;
+    } catch (caught) {
+      rejectLink(caught);
+      await copyPromise?.catch(() => undefined);
+      setError(t(portalIssueFailureKey(caught, typeof navigator === "undefined" ? true : navigator.onLine)));
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function copyVisibleLink() {
+    const text = url;
+    if (!text) return;
+    void startPortalCopy(Promise.resolve(text), navigator.clipboard ?? {}).then(outcome => {
+      setFailed(!outcome.ok);
+      if (outcome.ok) setCopied({ name: copied?.name ?? "", email: copied?.email ?? "" });
+    });
+  }
+
+  function openRegen() { regenDialog.current?.showModal(); }
+  function closeRegen() { regenDialog.current?.close(); regenTrigger.current?.focus(); }
+  async function confirmRegen() { regenDialog.current?.close(); regenTrigger.current?.focus(); await issue(true, true); }
+  async function openQr() {
+    const shown = await issue(false, false);
+    if (!shown) return;
+    setQrUrl(shown);
+    qrDialog.current?.showModal();
+  }
+  function closeQr() { qrDialog.current?.close(); qrTrigger.current?.focus(); }
+
+  const pending = data.state === "pending" ? data : null;
+  const resend = pending && pending.channel && pending.resend ? pending.resend : null;
+  return <section className="v3-invite" data-testid="v3-invite-card" data-state={pending ? (resend?.used ? "resent" : "pending") : "none"}>
+    <h2>{title}</h2>
+    {pending ? <dl className="v3-invite-kv">
+      <div><dt>{c.sentAt}</dt><dd className="num" data-testid="v3-invite-sent-at">{pending.sentAt}</dd></div>
+      {pending.to ? <div><dt>{c.sentTo}</dt><dd className="num" data-testid="v3-invite-sent-to">{pending.to}</dd></div> : null}
+    </dl> : <p className="v3-invite-line" data-testid="v3-invite-none">{c.none}</p>}
+    {resend?.used ? <p className="v3-invite-line" data-testid="v3-invite-resent">{c.resent}</p> : null}
+    <div className="v3-invite-actions">
+      <button type="button" className="v3-invite-text" disabled={busy} aria-busy={busy || undefined} onClick={() => void issue(false, true)} data-testid="v3-invite-copy">{busy ? t("i_portal_issuing") : c.copy}</button>
+      {pending ? <button ref={qrTrigger} type="button" className="v3-invite-text" disabled={busy} onClick={() => void openQr()} data-testid="v3-invite-qr">{c.qr}</button> : null}
+      {resend && !resend.used ? <InviteResend key={resend.sourceId} sourceId={resend.sourceId} requestId={requestId}
+        label={pending?.channel === "phone" ? c.resendSms : c.resendEmail} locale={locale} onDone={() => router.refresh()} /> : null}
+      {pending ? <button ref={regenTrigger} type="button" className="v3-invite-text" disabled={busy} onClick={openRegen} data-testid="v3-invite-regenerate">{c.regenerate}</button> : null}
+    </div>
+    {pending && !resend?.used ? <p className="v3-invite-note" data-testid="v3-invite-regen-line">{c.regenLine}</p> : null}
+    {copied && url && !failed ? <p className="v3-invite-feedback" role="status" data-testid="v3-invite-copied" data-url={url}>
+      {t("i_portal_copied_for", { name: copied.name, email: copied.email })}</p> : null}
+    {failed && url ? <div className="v3-invite-fallback" data-testid="v3-invite-fallback">
+      <p role="alert">{t("i_portal_copy_failed")}</p>
+      <input className="v3-invite-link" readOnly value={url} aria-label={c.copy} data-testid="v3-invite-link" onFocus={event => event.currentTarget.select()} />
+      <button type="button" className="v3-invite-text" onClick={copyVisibleLink} data-testid="v3-invite-manual-copy">{t("i_portal_copy_manual")}</button>
+    </div> : null}
+    {error ? <p className="v3-invite-error" role="alert" data-testid="v3-invite-error">{error}</p> : null}
+    <dialog ref={regenDialog} className="v3-invite-dialog" aria-labelledby={`v3-invite-regen-${contactId}`} data-testid="v3-invite-regen-dialog"
+      onCancel={event => { event.preventDefault(); closeRegen(); }}>
+      <h2 id={`v3-invite-regen-${contactId}`}>{c.dialogTitle}</h2>
+      <p>{c.dialogBody}</p>
+      <div className="v3-invite-dialog-actions">
+        <button type="button" className="v3-invite-text" onClick={closeRegen} data-testid="v3-invite-regen-cancel">{c.cancel}</button>
+        <button type="button" className="btn pri" onClick={() => void confirmRegen()} data-testid="v3-invite-regen-confirm">{c.confirm}</button>
+      </div>
+    </dialog>
+    <dialog ref={qrDialog} className="v3-invite-dialog" aria-label={c.qr} data-testid="v3-invite-qr-dialog"
+      onCancel={event => { event.preventDefault(); closeQr(); }}>
+      {qrUrl ? <div className="v3-invite-qr" data-testid="v3-invite-qr-svg" dangerouslySetInnerHTML={{ __html: inviteQrSvg(qrUrl) }} /> : null}
+      <button type="button" className="v3-invite-text" onClick={closeQr} data-testid="v3-invite-qr-close">{c.close}</button>
+    </dialog>
+  </section>;
+}
+
+/** 「再寄一次」: the unchanged mock resend action; keyed by its invitation so a regenerated one starts fresh. */
+function InviteResend({ sourceId, requestId, label, locale, onDone }: {
+  sourceId: string; requestId: string; label: string; locale: Locale; onDone: () => void;
+}) {
+  const [result, action, pending] = useActionState(actionResendPortalInvite, null);
+  const done = useRef(false);
+  useEffect(() => {
+    if (result && result.status !== "rejected" && !done.current) { done.current = true; onDone(); }
+  }, [result, onDone]);
+  return <form action={action} className="v3-invite-resend" data-testid="v3-invite-resend">
+    <input type="hidden" name="sourceId" value={sourceId} />
+    <input type="hidden" name="requestId" value={requestId} />
+    <button type="submit" className="v3-invite-text" disabled={pending} data-testid="v3-invite-resend-button">{label}</button>
+    {pending ? <span role="status">{resendText(locale, "processing")}</span> : null}
+    {result ? <span role="status" data-testid="v3-invite-resend-result" data-status={result.status}>{resendText(locale, result.status)}</span> : null}
+  </form>;
+}

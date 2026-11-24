@@ -1,4 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { archiveCopy } from "@/i18n/record-archive";
+import { InviteCardV3 } from "@/components/v3/m/invite-card";
+import { inviteCardCopy } from "@/i18n/lanes/brand-v3-invite-card";
+import { brandV3EnabledForOrg } from "@/server/brand-v3";
+import { inviteCardV3, type InviteCardData } from "@/server/invite-card";
 import { HandoverEntry } from "@/components/handover-entry";
 import { RenewalComparisonEntry } from "@/components/renewal-comparison-entry";
 import { requireCurrentConsent } from "@/server/consent-gate";
@@ -66,6 +71,12 @@ export default async function LeasePage({
   const canInvite = session.role === "admin" || session.role === "manager";
   const billingEnabled = canInvite && lease.rent_frequency === "monthly" ? await tx(session.userId, (client) => billingPreviewsEnabled(client, session.orgId), { orgId: session.orgId, environment: session.environment }, { readOnly: true }) : false;
   const tenantActivated = canInvite ? await portalLoginReady(lease.tenant_user_id) : false;
+  // B-005 S2 (R17-TEN-INVITE; MGT-160-AC2): under brand_v3 the 3.0 「租客邀請」 card replaces the v2 invite and resend
+  // controls while the primary tenant has not joined. The reader, not tenantActivated, decides (writer rules).
+  const inviteCard: InviteCardData | null = canInvite && tab === "summary" && await brandV3EnabledForOrg(session.orgId).catch(() => false)
+    ? await inviteCardV3(session, { kind: "tenant", contactId: lease.tenant_contact_id, leaseId: id }).catch(() => null)
+    : null;
+  const tenantCard = inviteCard?.state === "none" || inviteCard?.state === "pending" ? inviteCard : null;
   const reviewer = canReviewId(session);
   const idCheck = reviewer ? await loadLeaseIdCheck(session, id) : null;
   if (idCheck?.uploadedAt) idCheck.uploadedAt = taipeiStamp(new Date(idCheck.uploadedAt));
@@ -190,7 +201,22 @@ export default async function LeasePage({
             <p data-testid="tenant-phone">{lease.phone || "•••"}</p>
             <p className="small muted">{lease.email}</p>
             {showDemoLineCopy(session.environment) && lease.line_user_id ? <p data-testid="tenant-line-id">{lease.line_user_id}</p> : null}
-            {canInvite ? (
+            {canInvite && tenantCard ? (
+              <section key={id} id="tenant-invite" data-lease-page={id} className="v3-invite-page">
+                {/* eslint-disable-next-line @next/next/no-css-tags */}
+                <link rel="stylesheet" href="/brand/v3/invite-card.css" />
+                <InviteCardV3
+                  key={`tenant:${lease.tenant_contact_id}:${id}`}
+                  kind="tenant"
+                  contactId={lease.tenant_contact_id}
+                  leaseId={id}
+                  title={inviteCardCopy(session.locale).tenantTitle}
+                  data={tenantCard}
+                  requestId={randomUUID()}
+                  locale={session.locale}
+                />
+              </section>
+            ) : canInvite ? (
               <div key={id} data-lease-page={id}>
                 <PortalInviteButton
                   key={`${lease.tenant_contact_id}:${id}`}

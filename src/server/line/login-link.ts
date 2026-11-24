@@ -325,7 +325,8 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
     WHERE c.org_id=$1 AND c.id=$2 AND c.archived_at IS NULL
     AND CASE $3 WHEN 'tenant' THEN c.is_tenant WHEN 'owner' THEN c.is_owner ELSE false END FOR UPDATE OF c`, [f.org_id, f.contact_id, f.persona])).rows[0];
    if (!contact) rejectLine(404, "not_found");
-   if (f.persona === "tenant" && !(await c.query("SELECT 1 FROM lease_parties WHERE org_id=$1 AND contact_id=$2 AND lease_id=$3 AND role='primary'", [f.org_id, f.contact_id, invitation!.lease_id])).rows[0]) rejectLine(404, "not_found");
+   // B-005 S2a (Ron PR-075, PR-077; MGT-158-AC18): every current tenant, primary or co_tenant; never occupant or guarantor.
+   if (f.persona === "tenant" && !(await c.query("SELECT 1 FROM lease_parties WHERE org_id=$1 AND contact_id=$2 AND lease_id=$3 AND role IN ('primary','co_tenant')", [f.org_id, f.contact_id, invitation!.lease_id])).rows[0]) rejectLine(404, "not_found");
    const pinnedEmail = portalShownEmail(contact.login_email, invitation!.email ?? contact.email);
    const target = normalizeEmail(pinnedEmail || input.email || "");
    if (!target || mintedLoginEmail(target) || input.email && normalizeEmail(input.email) !== target) rejectLine(409, "account_mismatch");
