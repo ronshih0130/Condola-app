@@ -114,7 +114,10 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
       const allowed = await deliverySvc(orgId, async c => (await c.query<{ ok: boolean }>(
         "SELECT app.b120_legacy_email_allowed($1,$2,$3) AS ok", [orgId, claim.attempt_id, (options.env ?? process.env).BRAND_V2 === "true"],
       )).rows[0]?.ok === true);
-      if (!allowed) break;
+      if (!allowed) {
+        await deliverySvc(orgId, c => c.query("SELECT app.b120_email_cancel($1,$2,$3,$4)", [orgId, claim.attempt_id, claim.token, "b120_policy_denied"]));
+        continue;
+      }
     }
     let message: DeliveryRequest["message"];
     if (claim.source_kind === "b120_handoff") {
@@ -122,7 +125,10 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
         "SELECT app.b120_email_start($1,$2,$3,$4) AS context", [orgId, claim.attempt_id, claim.token, (options.env ?? process.env).BRAND_V2 === "true"],
       )).rows[0]?.context);
       const content = ctx && handoffContent(ctx);
-      if (!ctx || !content || !ctx.email) break; // zero provider calls; started fence is never cleared
+      if (!ctx || !content || !ctx.email) {
+        await deliverySvc(orgId, c => c.query("SELECT app.b120_email_cancel($1,$2,$3,$4)", [orgId, claim.attempt_id, claim.token, "b120_context_unavailable"]));
+        continue; // zero provider calls; started fence is never cleared
+      }
       message = { to: ctx.email, text: content.text, path: content.path };
     }
     const outcome = await boundedDeliver(adapter, { ...(message ? { message } : {}), attemptId: claim.attempt_id, sourceKind: claim.source_kind,

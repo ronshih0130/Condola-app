@@ -12,11 +12,12 @@ import { runHandoffPushes } from "./line/handoff-pushes";
 import { createCapturedLineTransport } from "./line/transport";
 import { providerUserHash } from "./line/webhook";
 import { createCaptureAdapter, runDeliveryAttempts } from "./notification-delivery";
-import { recordPayment } from "./domain";
+import { confirmPayment, recordPayment } from "./domain";
 import { buildStoredConsent } from "./consent";
 import type { Session } from "./types";
 import { changeTenantReport } from "./b117-report-change";
 import { insertSandboxOrg } from "./sandbox";
+import { submitEstimate, decideEstimate } from "./repair-approval";
 
 // No .env loader. The integrator must supply a disposable database explicitly.
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
@@ -165,6 +166,7 @@ test("amendment 11: unit_line_accept sink emits tenant_joined only to leases.edi
 });
 
 test("amendment 12: real B117 edit/withdraw emits only its result, never replacement report-submitted",async()=>{
+ await staffEmailOnly();
  await flag('tenant_report_edit');await flag('tenant_payment_history');await flag('payment_results_v2',false);await flag('notification_center_v2',false);
  const user=randomUUID(),sid=randomUUID(),consent=buildStoredConsent('signup');
  await db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')",[user,randomUUID()+'@example.invalid']);
@@ -185,11 +187,15 @@ test("amendment 12: real B117 edit/withdraw emits only its result, never replace
  const req={paymentId:edited.newPaymentId,kind:'withdraw' as const,requestId:randomUUID()};
  await changeTenantReport(session,req);await changeTenantReport(session,req);
  assert.deepEqual((await db.query("SELECT kind FROM app.b120_handoff_events ORDER BY admitted_at,id")).rows.map(r=>r.kind),['payment_report_edited','payment_report_withdrawn']);
+ await run(false);const email=createCaptureAdapter('email');
+ await runDeliveryAttempts(ORG_ID,email,100,{env});await runDeliveryAttempts(ORG_ID,email,100,{env});
+ assert.equal(email.captures.length,2);assert.equal(new Set(email.captures.map(c=>c.attemptId)).size,2);
+ assert.deepEqual(email.captures.map(c=>c.message?.text).sort(),['租客已修改回報','租客已撤回回報'].sort());
 });
 
 test("amendments 6/10/14: OFF admission never backfills; approved copy only; 2027-01-24 review",async()=>{
  await flag('handoff_notifications_v3',false);const source=await version();assert.equal((await counts()).events,1);
- const bell=(await db.query("SELECT ent.id FROM app.b028_center_events e JOIN app.b028_center_recipients ent ON ent.org_id=e.org_id AND ent.event_id=e.id JOIN app.b120_handoff_events he ON he.id=e.b120_event_id WHERE he.source_id=$1",[source])).rows;assert.ok(bell.length>0,'OFF retains new B064 handover bell');
+ const bell=(await db.query("SELECT ent.id FROM app.b028_center_events e JOIN app.b028_center_recipients ent ON ent.org_id=e.org_id AND ent.event_id=e.id JOIN app.b120_handoff_events he ON he.id=e.b120_event_id WHERE he.source_id=$1",[source])).rows;assert.equal(bell.length,0,'OFF creates no B120 bell (docs/b120-regression-contract.md)');
  assert.equal((await db.query('SELECT count(*)::int n FROM app.b120_handoff_deliveries')).rows[0].n,0);
  await run(false);assert.equal((await counts()).emails,0);
  await flag('handoff_notifications_v3',true);await run(false);assert.equal((await counts()).emails,0);
@@ -251,11 +257,32 @@ test('PLT-55 unknown LINE deadline keeps reservation, tries exactly one Email ev
  assert.equal((await db.query("SELECT reason FROM app.b120_handoff_deliveries LIMIT 1")).rows[0].reason,'line_unknown_possible_duplicate');
 });
 
-test('PLT-55 amendments 5/6: two legitimate legacy center rows for one job remain allowed',async()=>{
+for(const admission of ['on','off','v2'] as const)test(`PLT-55 regression: dispatch ${admission} preserves legacy bell rows`,async()=>{
+ if(admission==='off')await flag('handoff_notifications_v3',false);
+ if(admission==='v2')await db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"brand_v3\":false}'::jsonb WHERE id=$1",[ORG_ID]);
+ const legacy=async()=>({
+  events:(await db.query('SELECT to_jsonb(e) row FROM app.b028_center_events e WHERE org_id=$1 AND b120_event_id IS NULL ORDER BY id',[ORG_ID])).rows,
+  recipients:(await db.query('SELECT to_jsonb(r) row FROM app.b028_center_recipients r JOIN app.b028_center_events e ON e.org_id=r.org_id AND e.id=r.event_id WHERE e.org_id=$1 AND e.b120_event_id IS NULL ORDER BY r.id',[ORG_ID])).rows,
+ });
+ const before=await legacy();
+ const vendor=(await db.query("INSERT INTO contacts(org_id,is_vendor,display_name) VALUES($1,true,'Synthetic vendor') RETURNING id",[ORG_ID])).rows[0].id;
+ const ticket=(await db.query("INSERT INTO maintenance_tickets(org_id,property_id,unit_id,ticket_number,title,assigned_vendor_contact_id) VALUES($1,$2,$3,999991,'Synthetic dispatch',$4) RETURNING id",[ORG_ID,property,unit,vendor])).rows[0].id;
+ const job=(await db.query("INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,vendor_contact_id,scope,sharing_approved_at,sharing_approved_by,created_by) VALUES($1,$2,'Synthetic','+886900000001','Synthetic',$3,now()+interval '1 day',$4,'case_collaboration',now(),$5,$5) RETURNING id",[ORG_ID,ticket,randomBytes(32).toString('hex'),vendor,USERS.admin])).rows[0].id;
+ assert.deepEqual(await legacy(),before,'B120 must not write or mutate any legacy event or recipient');
+ const owned=(await db.query('SELECT b120_event_id FROM app.b028_center_events WHERE org_id=$1 AND job_id=$2',[ORG_ID,job])).rows;
+ assert.equal(owned.length,admission==='on'?1:0);
+ if(admission==='on')assert.ok(owned[0].b120_event_id);
+ // The unchanged B064 fixture must still be free to insert its own legacy row.
+ await db.query("INSERT INTO app.b028_center_events(org_id,kind,ticket_id,job_id,occurred_at) SELECT org_id,'vendor_job_assigned',ticket_id,id,created_at FROM repair_vendor_jobs WHERE org_id=$1 AND id=$2",[ORG_ID,job]);
+ assert.equal((await db.query('SELECT count(*)::int n FROM app.b028_center_events WHERE org_id=$1 AND job_id=$2 AND b120_event_id IS NULL',[ORG_ID,job])).rows[0].n,1);
+});
+
+test('PLT-55 S3: legacy duplicate job bells are rejected',async()=>{
  const ticket=(await db.query("INSERT INTO maintenance_tickets(org_id,property_id,lease_id,ticket_number,title,reported_by_contact_id) VALUES($1,$2,$3,999996,'Synthetic',$4) RETURNING id",[ORG_ID,property,lease,contact])).rows[0].id;
  const job=(await db.query("INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,created_by) VALUES($1,$2,'Synthetic','+886900000001','Synthetic',$3,now()+interval '1 day',$4) RETURNING id",[ORG_ID,ticket,randomBytes(32).toString('hex'),USERS.admin])).rows[0].id;
- for(let i=0;i<2;i++) await db.query("INSERT INTO app.b028_center_events(org_id,kind,ticket_id,job_id,occurred_at) SELECT org_id,'vendor_job_assigned',ticket_id,id,created_at FROM repair_vendor_jobs WHERE org_id=$1 AND id=$2",[ORG_ID,job]);
- assert.equal((await db.query("SELECT count(*)::int n FROM app.b028_center_events WHERE org_id=$1 AND job_id=$2 AND b120_event_id IS NULL",[ORG_ID,job])).rows[0].n,2);
+ await db.query("INSERT INTO app.b028_center_events(org_id,kind,ticket_id,job_id,occurred_at) SELECT org_id,'vendor_job_assigned',ticket_id,id,created_at FROM repair_vendor_jobs WHERE org_id=$1 AND id=$2",[ORG_ID,job]);
+ await assert.rejects(db.query("INSERT INTO app.b028_center_events(org_id,kind,ticket_id,job_id,occurred_at) SELECT org_id,'vendor_job_assigned',ticket_id,id,created_at FROM repair_vendor_jobs WHERE org_id=$1 AND id=$2",[ORG_ID,job]),{code:'23505'});
+ assert.equal((await db.query("SELECT count(*)::int n FROM app.b028_center_events WHERE org_id=$1 AND job_id=$2 AND b120_event_id IS NULL",[ORG_ID,job])).rows[0].n,1);
 });
 
 test('amendments 5/6: committed tenant acceptance notifies only the other vendor; B064 bell survives OFF',async()=>{
@@ -286,8 +313,8 @@ test('amendments 5/6: committed tenant acceptance notifies only the other vendor
   await db.query("INSERT INTO app.b013_repair_appointments(id,org_id,ticket_id,version_id,repair_vendor_job_id,event_kind,proposed_start,proposed_end,actor_id) VALUES($1,$2,$3,$4,$5,'vendor_proposed',now()+interval '1 day',now()+interval '25 hours',$6)",[appointment,ORG_ID,ticket,estimate,job,vendorUser]);
   await db.query('COMMIT');
  }catch(error){await db.query('ROLLBACK');throw error;}
- await flag('handoff_notifications_v3',false);
  const response=(await db.query("INSERT INTO app.b088_time_responses(org_id,ticket_id,version_id,appointment_id,response,actor_user_id,actor_contact_id,request_id) VALUES($1,$2,$3,$4,'accepted',$5,$6,$7) RETURNING id",[ORG_ID,ticket,estimate,appointment,USERS.tenant,contact,randomUUID()])).rows[0].id;
+ await flag('handoff_notifications_v3',false);
  const recipients=(await db.query('SELECT r.* FROM app.b120_handoff_recipients r JOIN app.b120_handoff_events e ON e.id=r.event_id WHERE e.source_id=$1',[response])).rows;
  assert.equal(recipients.length,1);assert.equal(recipients[0].persona,'vendor');assert.equal(recipients[0].principal_id,vendorUser);
  const bells=(await db.query("SELECT e.kind,ent.job_id FROM app.b028_center_events e JOIN app.b028_center_recipients ent ON ent.event_id=e.id WHERE e.org_id=$1 AND e.job_id=$2 ORDER BY e.occurred_at",[ORG_ID,job])).rows;
@@ -306,4 +333,129 @@ test('PLT-55 AC5: missing/malformed rollout and missing approved locale make zer
  assert.equal((await counts()).emails,0);
  await flag('handoff_notifications_v3');await db.query("UPDATE contacts SET locale='en' WHERE id=$1",[contact]);await version();await run(false);
  const email=createCaptureAdapter('email');await runDeliveryAttempts(ORG_ID,email,100,{env});assert.equal(email.captures.length,0);
+});
+
+async function sessionFor(userId: string, role: Session["role"], kind: Session["kind"] = "staff"): Promise<Session> {
+ const sessionId=randomUUID(),consent=buildStoredConsent('signup');
+ await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 hour')",[sessionId,userId,randomUUID()]);
+ return {userId,sessionId,orgId:ORG_ID,liveOrgId:ORG_ID,environment:'live',kind,role,email:'synthetic@example.invalid',name:'Synthetic',locale:'zh-TW',calendar:'gregorian',leaseId:null,consent};
+}
+async function staffEmailOnly() {
+ await db.query("UPDATE org_members SET email_prefs=email_prefs||jsonb_build_object('handoff_result',user_id=$2) WHERE org_id=$1",[ORG_ID,USERS.admin]);
+ await db.query("UPDATE profiles SET locale='zh-TW' WHERE id=$1",[USERS.admin]);
+}
+async function approvalFixture(submitter: string = USERS.admin) {
+ await flag('repair_approvals');await flag('notification_events_v2');
+ const owner=(await db.query("SELECT po.owner_contact_id,c.user_id FROM property_owners po JOIN contacts c ON c.org_id=po.org_id AND c.id=po.owner_contact_id WHERE po.org_id=$1 AND po.property_id=$2 AND po.effective_to IS NULL AND c.user_id IS NOT NULL LIMIT 1",[ORG_ID,property])).rows[0];assert.ok(owner);
+ await db.query("UPDATE property_owners SET repair_approval_threshold_minor=500000 WHERE org_id=$1 AND property_id=$2",[ORG_ID,property]);
+ await db.query("UPDATE contacts SET locale='zh-TW',email='owner@example.invalid' WHERE id=$1",[owner.owner_contact_id]);
+ const ticket=(await db.query("INSERT INTO maintenance_tickets(org_id,property_id,unit_id,lease_id,ticket_number,title,reported_by_contact_id) VALUES($1,$2,$3,$4,999993,'Synthetic approval',$5) RETURNING id",[ORG_ID,property,unit,lease,contact])).rows[0].id;
+ const admin=await sessionFor(submitter,submitter===USERS.admin?'admin':'manager');
+ const estimate=await submitEstimate(admin,{requestId:randomUUID(),ticketId:ticket,expectedHeadId:null,amountMinor:600000,currency:'TWD',minorUnit:2,workScope:'Synthetic repair',evidence:[]});
+ assert.equal(estimate.status,'recorded');assert.equal(estimate.requires_owner_decision,true);
+ return {ticket,version:String(estimate.version_id),owner,admin};
+}
+
+for(const lineOn of [true,false]) test(`PLT-55 B1/S4: real payment_confirmed, LINE ${lineOn}, one owner despite B010 bell and B028 Email`,async()=>{
+ await flag('payment_results_v2');await flag('notification_events_v2');await flag('line_rent_push');
+ const resolveRecipient=lineOn?await linked():async()=>null;
+ const manager=await sessionFor(USERS.manager,'manager');
+ // The selected tenant's seeded bill is fully paid. Give this confirmation its own open bill.
+ const invoice=(await db.query("INSERT INTO invoices(org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,$5,'TWD','2090-04-05','2090-04-01','open') RETURNING id",[ORG_ID,property,lease,contact,randomUUID()])).rows[0].id;
+ await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic confirmation',1000,1000)",[ORG_ID,invoice]);
+ assert.equal(Number((await db.query('SELECT balance_minor FROM invoices WHERE id=$1',[invoice])).rows[0].balance_minor),1000);
+ const payment=(await db.query("INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by) VALUES($1,$2,$3,$4,'TWD',1000,'2090-12-01','bank_transfer','submitted','tenant_portal',$5) RETURNING id",[ORG_ID,property,lease,contact,USERS.tenant])).rows[0].id;
+ await confirmPayment(manager,payment);
+ assert.equal((await db.query("SELECT count(*)::int n FROM app.b010_source_events WHERE org_id=$1 AND payment_id=$2 AND kind='payment_confirmed'",[ORG_ID,payment])).rows[0].n,1);
+ const old=(await db.query("SELECT a.id FROM app.b028_delivery_attempts a JOIN app.b028_notification_events e ON e.id=a.source_id WHERE a.source_kind='b028_event' AND e.source_row_id=$1 AND e.kind='payment_confirmed'",[payment])).rows;assert.equal(old.length,1);
+ // Competing old Email gets the first worker turn: it still cannot steal B-120 ownership.
+ const email=createCaptureAdapter('email');await runDeliveryAttempts(ORG_ID,email,100,{env});assert.equal(email.captures.length,0);
+ const line=createCapturedLineTransport({mode:'accepted'});
+ await runHandoffPushes(ORG_ID,{transport:line,resolveRecipient,env:{...env,LINE_PLATFORM_ENABLED:String(lineOn)}});
+ await runDeliveryAttempts(ORG_ID,email,100,{env});await runHandoffPushes(ORG_ID,{transport:line,resolveRecipient,env});await runDeliveryAttempts(ORG_ID,email,100,{env});
+ assert.equal(line.calls.filter(c=>c.method==='push').length,lineOn?1:0);assert.equal(email.captures.length,lineOn?0:1);
+ const recipient=(await db.query("SELECT r.id FROM app.b120_handoff_recipients r JOIN app.b120_handoff_events e ON e.id=r.event_id WHERE e.source_id=$1",[payment])).rows[0].id;
+ const month=(await db.query("SELECT to_char(min(i.period_start),'YYYY-MM') AS month FROM payment_allocations a JOIN invoices i ON i.org_id=a.org_id AND i.id=a.invoice_id WHERE a.payment_id=$1",[payment])).rows[0].month;
+ assert.notEqual(month,'2090-12');
+ if(!lineOn)assert.equal(new URL(email.captures[0].message!.path,'https://example.invalid').searchParams.get('month'),month);
+ assert.ok(recipient);
+ assert.equal((await db.query("SELECT status,failure_code FROM app.b028_delivery_attempts WHERE id=$1",[old[0].id])).rows[0].failure_code,'b120_policy_denied');
+});
+
+test('PLT-55 B1/S4: above-threshold repair approval reaches exactly one Email, competing B028 suppressed',async()=>{
+ const source=await approvalFixture();await run(false);
+ const email=createCaptureAdapter('email');await runDeliveryAttempts(ORG_ID,email,100,{env});await run(false);await runDeliveryAttempts(ORG_ID,email,100,{env});
+ assert.equal(email.captures.length,1);assert.equal(email.captures[0].sourceKind,'b120_handoff');assert.match(email.captures[0].message!.text,/6,000/);
+ assert.equal(new URL(email.captures[0].message!.path,'https://example.invalid').searchParams.get('version'),source.version);
+});
+
+test('PLT-55 S6: shipped repair-decision producer rechecks B059 scope, custom role and pause before staff Email',async()=>{
+ const source=await approvalFixture(USERS.manager);
+ const decision=await decideEstimate(await sessionFor(source.owner.user_id,null,'owner'),{requestId:randomUUID(),versionId:source.version,decision:'approved'});assert.equal(decision.status,'recorded');
+ const attempt=(await db.query("SELECT a.id FROM app.b028_delivery_attempts a JOIN app.b028_notification_events e ON e.org_id=a.org_id AND e.id=a.source_id WHERE a.source_kind='b028_event' AND e.kind='repair_decision_recorded' AND e.source_id=$1",[source.ticket])).rows[0];assert.ok(attempt);
+ const member=(await db.query('SELECT id FROM org_members WHERE org_id=$1 AND user_id=$2',[ORG_ID,USERS.manager])).rows[0].id;
+ // The real producer addressed its submitter as manager. Change role before dispatch,
+ // so this same queued event must now obey maintenance unit/assignment scope.
+ await db.query("UPDATE org_members SET role='maintenance' WHERE id=$1",[member]);
+ const allowed=async()=>(await db.query('SELECT app.b120_legacy_email_allowed($1,$2,true) ok',[ORG_ID,attempt.id])).rows[0].ok;
+ assert.equal(await allowed(),false);
+ await db.query('INSERT INTO app.b059_unit_assignments(org_id,member_id,unit_id,created_by) VALUES($1,$2,$3,$4)',[ORG_ID,member,unit,USERS.admin]);assert.equal(await allowed(),true);
+ await db.query('DELETE FROM app.b059_unit_assignments WHERE org_id=$1 AND member_id=$2',[ORG_ID,member]);
+ await db.query('UPDATE maintenance_tickets SET assigned_member_id=$2 WHERE id=$1',[source.ticket,member]);assert.equal(await allowed(),true);
+ await flag('custom_roles');const role=randomUUID();
+ await db.query('BEGIN');try {
+  await db.query('INSERT INTO app.b017_roles(org_id,id,current_revision) VALUES($1,$2,1)',[ORG_ID,role]);
+  await db.query("INSERT INTO app.b017_role_revisions(org_id,role_id,revision,grants,created_by) VALUES($1,$2,1,ARRAY['tenants.contact'],$3)",[ORG_ID,role,USERS.admin]);
+  await db.query('INSERT INTO app.b017_assignments(org_id,user_id,role_id,revision) VALUES($1,$2,$3,1)',[ORG_ID,USERS.manager,role]);assert.equal(await allowed(),false);
+ } finally {await db.query('ROLLBACK');}
+ await db.query("UPDATE org_members SET status='suspended' WHERE id=$1",[member]);assert.equal(await allowed(),false);
+ await db.query("UPDATE org_members SET status='active' WHERE id=$1",[member]);
+ await db.query('BEGIN');try {
+  // Roll back the flag too: an earlier pause test leaves an expired private trial row.
+  await flag('pricing_trial');
+  await db.query("INSERT INTO app.b056_org_trials(org_id,trial_plan,trial_source,trial_started_at,trial_ends_at) VALUES($1,'standard','settings',now()-interval '15 days',now()-interval '1 day') ON CONFLICT(org_id) DO UPDATE SET trial_ends_at=now()-interval '1 day',paid_plan=NULL",[ORG_ID]);
+  assert.equal(await allowed(),false);
+ } finally {await db.query('ROLLBACK');}
+ assert.equal(await allowed(),true,'eligible again after the transactional pause fixture');
+ const email=createCaptureAdapter('email');await runDeliveryAttempts(ORG_ID,email,100,{env});
+ assert.equal(email.captures.filter(c=>c.attemptId===attempt.id).length,1);
+});
+
+test('PLT-55 S7: committed tenant_joined reaches one staff provider call',async()=>{
+ await staffEmailOnly();await join();await run(false);
+ const email=createCaptureAdapter('email');await runDeliveryAttempts(ORG_ID,email,100,{env});await run(false);await runDeliveryAttempts(ORG_ID,email,100,{env});
+ assert.equal(email.captures.length,1);assert.equal(email.captures[0].sourceKind,'b120_handoff');assert.match(email.captures[0].message!.text,/已加入$/);
+});
+
+for(const change of ["locale","email"] as const)test(`PLT-55 S2: queued B120 ${change} invalidation does not stall real B028 invitation Email`,async()=>{
+ await version();await run(false);
+ await db.query(change==='locale'?"UPDATE contacts SET locale='en' WHERE id=$1":"UPDATE contacts SET email=NULL WHERE id=$1",[contact]);
+ await flag('notification_events_v2');
+ const invitation=(await db.query("INSERT INTO invitations(org_id,kind,contact_id,lease_id,code_hash,invited_by) VALUES($1,'tenant',$2,$3,$4,$5) RETURNING id",[ORG_ID,contact,lease,randomUUID(),USERS.admin])).rows[0].id;
+ const event=(await db.query("SELECT app.b028_produce_event($1,'invitation',$2) id",[ORG_ID,invitation])).rows[0].id;assert.ok(event);
+ const email=createCaptureAdapter('email');await runDeliveryAttempts(ORG_ID,email,100,{env});
+ assert.equal(email.captures.length,1);assert.equal(email.captures[0].sourceKind,'b028_event');assert.equal(email.captures[0].sourceId,event);
+ assert.equal((await db.query("SELECT count(*)::int n FROM app.b028_delivery_attempts WHERE source_kind='b120_handoff' AND status='failed' AND failure_code='b120_context_unavailable'")).rows[0].n,1);
+});
+
+test('PLT-55 S5: dispatch target never adopts a replacement, expired or wrong-scope vendor job',async()=>{
+ await flag('vendor_dispatch');
+ const vendor=(await db.query("INSERT INTO contacts(org_id,is_vendor,display_name,email,locale) VALUES($1,true,'Synthetic vendor','vendor@example.invalid','zh-TW') RETURNING id",[ORG_ID])).rows[0].id;
+ const ticket=(await db.query("INSERT INTO maintenance_tickets(org_id,property_id,unit_id,ticket_number,title,assigned_vendor_contact_id) VALUES($1,$2,$3,999992,'Synthetic dispatch',$4) RETURNING id",[ORG_ID,property,unit,vendor])).rows[0].id;
+ const token=randomBytes(32).toString('base64url');
+ const job=(await db.query("INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,vendor_contact_id,scope,sharing_approved_at,sharing_approved_by,created_by) VALUES($1,$2,'Synthetic','+886900000001','Synthetic',$3,now()+interval '1 day',$4,'case_collaboration',now(),$5,$5) RETURNING id",[ORG_ID,ticket,randomBytes(32).toString('hex'),vendor,USERS.admin])).rows[0].id;
+ await db.query('INSERT INTO repair_vendor_secrets(job_id,token) VALUES($1,$2)',[job,token]);
+ const recipient=(await db.query('SELECT r.id FROM app.b120_handoff_recipients r JOIN app.b120_handoff_events e ON e.id=r.event_id WHERE e.source_id=$1',[job])).rows[0];assert.ok(recipient);
+ const context=async()=>(await db.query('SELECT app.b120_context($1,$2,true) context',[ORG_ID,recipient.id])).rows[0].context;
+ assert.equal((await context()).destination,'/v/'+token);
+ await db.query("UPDATE repair_vendor_jobs SET expires_at=now()-interval '1 second' WHERE id=$1",[job]);assert.equal(await context(),null);
+ await db.query("UPDATE repair_vendor_jobs SET expires_at=now()+interval '1 day' WHERE id=$1",[job]);
+ await db.query('BEGIN');try {
+  // Simulate a future scope safely in this disposable transaction; today's CHECK is stricter.
+  await db.query('ALTER TABLE repair_vendor_jobs DROP CONSTRAINT repair_vendor_jobs_scope_check');
+  await db.query("UPDATE repair_vendor_jobs SET scope='quote_only' WHERE id=$1",[job]);assert.equal(await context(),null);
+ } finally {await db.query('ROLLBACK');}
+ await db.query("UPDATE repair_vendor_jobs SET active=false WHERE id=$1",[job]);
+ await db.query("INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,vendor_contact_id,scope) VALUES($1,$2,'Replacement','+886900000001','Synthetic',$3,now()+interval '1 day',$4,'case_collaboration')",[ORG_ID,ticket,randomBytes(32).toString('hex'),vendor]);
+ assert.equal(await context(),null);
 });

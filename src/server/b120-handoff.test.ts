@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { runInNewContext } from "node:vm";
 import { Client } from "pg";
 import { b120Copy, b120Message, renderB120Copy } from "../i18n/b120-handoff";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -21,8 +23,20 @@ const ctx: HandoffContext = { kind: "handover_published", persona: "tenant", con
  company: "測試公司", vars: { phase: "move_in" }, destination: `/t/handover/${id}?phase=move_in&version=${id}` };
 const sql = readFileSync("supabase/migrations/20261124160000_b120_handoff_notifications.sql", "utf8");
 
-test("PLT-55 amendments 5/6: dispatch uniqueness belongs only to B120 rows", () => {
- assert.doesNotMatch(sql, /CREATE UNIQUE INDEX b120_center_legacy_job_once/);
+test("PLT-55 regression: bell producer writes only owned rows behind the rollout gate", () => {
+ const bell = sql.split("CREATE FUNCTION app.b120_bell_emit(")[1].split("END $$;")[0];
+ assert.match(bell, /NOT app\.b120_flag\(p_org,'handoff_notifications_v3'\)/);
+ assert.match(bell, /app\.b120_brand\(p_org,p_env_v2\) IS NOT TRUE/);
+ for (const insert of bell.matchAll(/INSERT INTO app\.b028_center_events\(([^)]+)\)/g))
+  assert.ok(insert[1].split(',').includes('b120_event_id'), 'every B120 bell insert owns its source');
+ for (const insert of bell.matchAll(/INSERT INTO app\.b028_center_recipients\(([^)]+)\)/g))
+  assert.ok(insert[1].split(',').includes('b120_recipient_id'), 'every B120 bell recipient owns its source');
+ assert.doesNotMatch(bell, /(?:UPDATE|DELETE FROM) app\.b028_center_/);
+ assert.match(bell, /ON CONFLICT \(org_id,b120_event_id\) DO NOTHING/);
+});
+
+test("PLT-55 amendments 5/6: legacy job uniqueness survives alongside B120 event dedupe", () => {
+ assert.match(sql, /CREATE UNIQUE INDEX b120_center_legacy_job_once ON app\.b028_center_events\(org_id,job_id\) WHERE b120_event_id IS NULL/);
  assert.match(sql, /CREATE UNIQUE INDEX b120_center_dispatch_once ON app\.b028_center_events\(org_id,job_id\) WHERE b120_dispatch_owned/);
  assert.match(sql, /b120_dispatch_owned boolean NOT NULL DEFAULT false/);
 });
@@ -132,4 +146,76 @@ test('PLT-55 B064: approved sentence renders; handover open selects its phase an
  const landing=await sessionLanding({kind:'tenant',leaseId:id} as Session,opened,{billCursor:async()=>{throw new Error('not a money destination');}});
  const target=new URL(landing.location,'https://example.invalid');assert.equal(target.pathname,`/t/handover/${id}`);assert.equal(target.searchParams.get('phase'),'move_out');assert.equal(target.searchParams.get('version'),id);
  assert.equal(b120Message('handover_published','en',{company:'Synthetic',phase:'move_out'}),null);
+});
+
+// Binding code-review-r1 B2: hashes are computed from exact dollar-quoted prosrc, not trimmed SQL.
+test("PLT-55 B2: every replaced function has its latest-source md5 preflight", () => {
+ const definitions = new Map<string, string>();
+ const pattern = /CREATE (?:OR REPLACE )?FUNCTION (app\.\w+)\([\s\S]*?\bAS\s+(\$[\w]*\$)([\s\S]*?)\2/gi;
+ for (const file of readdirSync("supabase/migrations").sort().filter(f => f < "20261124160000")) {
+  for (const match of readFileSync("supabase/migrations/"+file,"utf8").matchAll(pattern)) definitions.set(match[1],match[3]);
+ }
+ const replaced = [...sql.matchAll(/CREATE OR REPLACE FUNCTION (app\.\w+)\(/g)].map(m=>m[1]);
+ assert.equal(replaced.length,12);
+ for (const name of replaced) {
+  const body=definitions.get(name);assert.ok(body,name);
+  const hash=createHash("md5").update(body).digest("hex");
+  assert.ok(sql.slice(0,sql.indexOf("INSERT INTO public.platform_settings")).includes(hash),name+" preflight "+hash);
+ }
+ for (const constraint of ["b028_center_events_kind_check","b017_center_exact_source","b028_center_events_org_id_job_id_key"])
+  assert.match(sql.slice(0,sql.indexOf("INSERT INTO public.platform_settings")),new RegExp("c.conname='"+constraint+"'"));
+});
+
+test("PLT-55 B3: browser allowlist exactly matches server handoff destinations", () => {
+ const source=readFileSync("public/line-bootstrap.js","utf8");
+ const browser=runInNewContext(source.slice(0,source.indexOf("(async function"))+";handoffReturnPath",{URLSearchParams});
+ const paths=[ctx.destination,`/t/pay?lease=${id}&payment=${id}&month=2026-11`,`/o?property=${id}&ticket=${id}&version=${id}`];
+ for (const persona of ["tenant","owner","vendor"] as const) for (const path of paths) {
+  for (const value of [path,path+"&next=/evil",path+"#x",path+"?x",path+"&version="+id,path.replace(id,"%31"),"//evil.test",path.replace("2026-11","2026-13")])
+   assert.equal(browser(persona,value),handoffReturnPath(persona,value),persona+" "+value);
+ }
+});
+
+for (const reason of ["locale", "email", "legacy"] as const) test(`PLT-55 S2: ${reason} denial closes attempt and advances queue`, async t => {
+ const denied="22222222-2222-4222-8222-222222222222";
+ let claimed=0;const closed:unknown[][]=[];
+ mockDb(t,(query,args)=>{
+  if(query.includes("app.b028_delivery_claim")) {
+   claimed++;if(claimed>2)return [];
+   return [{attempt_id:claimed===1?denied:id,token:"synthetic",source_kind:claimed===1&&reason!=="legacy"?"b120_handoff":"b028_event",source_id:id,recipient_key:"tenant:"+id,attempt:1}];
+  }
+  if(query.includes("app.b120_legacy_email_allowed"))return [{ok:args[1]!==denied}];
+  if(query.includes("app.b120_email_start"))return [{context:reason==="locale"?null:{...ctx,email:null}}];
+  if(query.includes("app.b120_email_cancel"))closed.push(args);
+  return [];
+ });
+ const adapter=createCaptureAdapter("email");
+ assert.equal(await runDeliveryAttempts(id,adapter,3),1);
+ assert.equal(adapter.captures.length,1);assert.equal(adapter.captures[0].attemptId,id);
+ assert.equal(closed.length,1);assert.equal(closed[0][1],denied);
+});
+
+test('PLT-55 B3: owner LIFF navigates its exact approval and preserves next across login',async()=>{
+ const target=`/o?property=${id}&ticket=${id}&version=${id}`;
+ for(const loggedIn of [true,false]) {
+  const navigations:string[]=[],redirects:string[]=[];
+  const config={persona:'owner',purpose:'login',orgId:id,liffId:'synthetic',csrf:'synthetic',returnPath:target};
+  await runInNewContext(readFileSync('public/line-bootstrap.js','utf8'),{
+   URLSearchParams,document:{getElementById:()=>({textContent:JSON.stringify(config)}),querySelectorAll:()=>[]},
+   window:{liff:{init:async()=>undefined,isLoggedIn:()=>loggedIn,getIDToken:()=> 'synthetic',login:({redirectUri}:{redirectUri:string})=>redirects.push(redirectUri)}},
+   history:{replaceState:()=>undefined},location:{pathname:'/o/liff',origin:'https://example.invalid',assign:(path:string)=>navigations.push(path)},
+   fetch:async(path:string)=>({ok:true,json:async()=>path==='/api/line/flows'?{flow:'synthetic'}:{next:target}}),
+  });
+  assert.deepEqual(navigations,loggedIn?[target]:[]);
+  if(!loggedIn)assert.equal(new URL(redirects[0]).searchParams.get('next'),target);
+ }
+});
+
+test('PLT-55 S1/S5: hook rejects before savepoint and vendor lookup binds current source job',()=>{
+ const hook=sql.split('CREATE FUNCTION app.b120_source_hook()')[1].split('END $$;')[0];
+ assert.ok(hook.indexOf('app.b120_brand')<hook.indexOf('\n BEGIN\n'));
+ const context=sql.split('CREATE FUNCTION app.b120_context(')[1].split('END $$;')[0];
+ const vendor=context.slice(context.indexOf('SELECT j.id,secret.token'),context.indexOf('IF s.token IS NULL'));
+ for(const expected of ["j.id=e.source_id","j.expires_at>clock_timestamp()","j.scope='case_collaboration'","a.repair_vendor_job_id=j.id"]) assert.ok(vendor.includes(expected),expected);
+ assert.doesNotMatch(context,/b010_owner|b028_owner/);
 });

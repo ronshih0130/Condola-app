@@ -68,10 +68,18 @@ test('effective v3 blocks all three legacy LINE gates; v2 control stays enabled'
  await db.query("UPDATE organizations SET feature_flags=feature_flags-'brand_v3' WHERE id=$1",[ORG_ID]);
  assert.deepEqual(await gates(),{rent:true,repair:true,dispatch:true});
 });
-test('PLT-55 amendment 2: ordinary B028 Email is preserved under effective v3',async()=>{
+test('PLT-55 amendment 2 / S8: real MGT-135 B028 reminder Email is preserved under effective v3',async()=>{
+ await db.query("INSERT INTO platform_settings(key,value) VALUES('notification_events_v2',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text))) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[ORG_ID]);
+ await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"notification_events_v2":true}'::jsonb WHERE id=$1`,[ORG_ID]);
+ const invoice=(await db.query("SELECT i.id,i.due_date::text due FROM invoices i JOIN leases l ON l.org_id=i.org_id AND l.id=i.lease_id WHERE i.org_id=$1 AND i.balance_minor>0 AND i.status IN ('open','partially_paid') AND l.status='active' ORDER BY i.due_date LIMIT 1",[ORG_ID])).rows[0];assert.ok(invoice);
+ const at=new Date(Date.parse(invoice.due+'T04:00:00Z')-3*86400000);
+ const source=(await db.query('SELECT app.b010_schedule_rent($1,$2,$3) id',[ORG_ID,invoice.id,at.toISOString()])).rows[0].id;assert.ok(source);
+ const event=(await db.query("SELECT app.b028_produce_event($1,'b010_source_event',$2) id",[ORG_ID,source])).rows[0].id;assert.ok(event);
+ const recipient=(await db.query('SELECT recipient_key FROM app.b028_notification_event_recipients WHERE event_id=$1 ORDER BY recipient_key LIMIT 1',[event])).rows[0];assert.ok(recipient);
  await db.query("SELECT set_config('app.active_org_id',$1,false)",[ORG_ID]);
- await db.query("SELECT app.b028_delivery_enqueue($1,'mgt135_reminder',$2,$3,'email')",[ORG_ID,randomUUID(),'contact:'+contact]);
+ await db.query("SELECT app.b028_delivery_enqueue($1,'b028_event',$2,$3,'email')",[ORG_ID,event,recipient.recipient_key]);
  const email=createCaptureAdapter('email');await runDeliveryAttempts(ORG_ID,email,10);assert.equal(email.captures.length,1);
+ assert.equal(email.captures[0].sourceKind,'b028_event');assert.equal(email.captures[0].sourceId,event);
 });
 
 test('effective v3 rent_due produces no new B037 claim, env-only 2.0',async()=>{

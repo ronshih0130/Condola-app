@@ -2,6 +2,74 @@
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
+-- Fail closed on all replaced bodies; hashes preserve dollar-quoted prosrc bytes.
+DO $b120_preflight$
+BEGIN
+ -- 20261107090000_b037_line_rent_pushes.sql
+ IF (SELECT md5(p.prosrc) FROM pg_proc p WHERE p.oid='app.b037_enabled(uuid)'::regprocedure)
+  IS DISTINCT FROM '1a54e75eafa5c49ce43b1ac456415bf1' THEN RAISE EXCEPTION 'B120 preflight: app.b037_enabled changed' USING ERRCODE='23514'; END IF;
+ -- 20261107100000_b038_line_repair_pushes.sql
+ IF (SELECT md5(p.prosrc) FROM pg_proc p WHERE p.oid='app.b038_repair_enabled(uuid)'::regprocedure)
+  IS DISTINCT FROM '83f5fcf6a0387c3b90cf7a0ce10895e6' THEN RAISE EXCEPTION 'B120 preflight: app.b038_repair_enabled changed' USING ERRCODE='23514'; END IF;
+ -- 20261107105000_b039_line_dispatch_pushes.sql
+ IF (SELECT md5(p.prosrc) FROM pg_proc p WHERE p.oid='app.b039_dispatch_push_enabled(uuid)'::regprocedure)
+  IS DISTINCT FROM 'e582c9eeb4ca08d8dec54af40e56bc52' THEN RAISE EXCEPTION 'B120 preflight: app.b039_dispatch_push_enabled changed' USING ERRCODE='23514'; END IF;
+ -- 20261107000000_b033_line_shared_foundation.sql
+ IF (SELECT md5(p.prosrc) FROM pg_proc p WHERE p.oid='app.b033_push_fallback(uuid,uuid,uuid,uuid,text,uuid)'::regprocedure)
+  IS DISTINCT FROM '745c739a78cf2d3da09d5c842caddb89' THEN RAISE EXCEPTION 'B120 preflight: app.b033_push_fallback changed' USING ERRCODE='23514'; END IF;
+ -- 20261106235000_b028_notification_delivery_claims.sql
+ IF (SELECT md5(p.prosrc) FROM pg_proc p WHERE p.oid='app.b028_delivery_complete(uuid,text,text,text,text)'::regprocedure)
+  IS DISTINCT FROM '2864ca45ae6a8a995588b9440b250a23' THEN RAISE EXCEPTION 'B120 preflight: app.b028_delivery_complete changed' USING ERRCODE='23514'; END IF;
+ -- 20261107080000_b028_notification_event_producers.sql
+ IF (SELECT md5(p.prosrc) FROM pg_proc p WHERE p.oid='app.b028_delivery_claim(uuid,text,integer,integer)'::regprocedure)
+  IS DISTINCT FROM '8972c2abbf44b4a6f1968e84d329d8be' THEN RAISE EXCEPTION 'B120 preflight: app.b028_delivery_claim changed' USING ERRCODE='23514'; END IF;
+ -- 20261107090000_b037_line_rent_pushes.sql
+ IF (SELECT md5(p.prosrc) FROM pg_proc p WHERE p.oid='app.b033_push_expire(uuid)'::regprocedure)
+  IS DISTINCT FROM '68d5fdd1bdf75be4b339cac7c1e19aef' THEN RAISE EXCEPTION 'B120 preflight: app.b033_push_expire changed' USING ERRCODE='23514'; END IF;
+ -- 20261124100000_b001_s3_bell.sql
+ IF (SELECT md5(p.prosrc) FROM pg_proc p WHERE p.oid='app.b028_center_source_valid()'::regprocedure)
+  IS DISTINCT FROM 'd888f692ae3e261015e0a661b579b608' THEN RAISE EXCEPTION 'B120 preflight: app.b028_center_source_valid changed' USING ERRCODE='23514'; END IF;
+ -- 20261124100000_b001_s3_bell.sql
+ IF (SELECT md5(p.prosrc) FROM pg_proc p WHERE p.oid='app.b028_center_recipient_valid()'::regprocedure)
+  IS DISTINCT FROM 'ac0d2b3492912b18d16c26f7c2f2e141' THEN RAISE EXCEPTION 'B120 preflight: app.b028_center_recipient_valid changed' USING ERRCODE='23514'; END IF;
+ -- 20261124100000_b001_s3_bell.sql
+ IF (SELECT md5(p.prosrc) FROM pg_proc p WHERE p.oid='app.b028_center_session(uuid,uuid,text,uuid,text,text,uuid,uuid)'::regprocedure)
+  IS DISTINCT FROM '698981f1614f895a37d3596a05df548b' THEN RAISE EXCEPTION 'B120 preflight: app.b028_center_session changed' USING ERRCODE='23514'; END IF;
+ -- 20261124100000_b001_s3_bell.sql
+ IF (SELECT md5(p.prosrc) FROM pg_proc p WHERE p.oid='app.b064_center_session(uuid,uuid,text,uuid,text,text,uuid,uuid)'::regprocedure)
+  IS DISTINCT FROM 'be604a0ce6219c231fe58367e3fd55de' THEN RAISE EXCEPTION 'B120 preflight: app.b064_center_session changed' USING ERRCODE='23514'; END IF;
+ -- 20261121140000_b064_center_destinations.sql
+ IF (SELECT md5(p.prosrc) FROM pg_proc p WHERE p.oid='app.b064_center_vendor_account(text,uuid,uuid,uuid)'::regprocedure)
+  IS DISTINCT FROM 'f9badf5616afc4faad0b218df765784e' THEN RAISE EXCEPTION 'B120 preflight: app.b064_center_vendor_account changed' USING ERRCODE='23514'; END IF;
+END $b120_preflight$;
+
+-- Deparse exact prior constraint expressions (S3-bell + original job key).
+-- Temporary expected shape avoids assumptions about whitespace/casts across PG versions.
+CREATE TEMP TABLE b120_expected_center (org_id uuid,kind text,b010_event_id uuid,neutral_source_id uuid,
+ ticket_id uuid,job_id uuid,esign_notice_id uuid) ON COMMIT DROP;
+ALTER TABLE pg_temp.b120_expected_center ADD CONSTRAINT b028_center_events_kind_check CHECK (kind IN ('rent_due','rent_overdue','rent_manual','payment_confirmed','payment_rejected','payment_reversed','vendor_job_assigned',
+ 'esign_sign_requested','esign_signer_assigned','esign_objected','esign_identity_failed','esign_expired'));
+ALTER TABLE pg_temp.b120_expected_center ADD CONSTRAINT b017_center_exact_source CHECK (
+ (kind NOT LIKE 'esign\_%' AND kind<>'vendor_job_assigned' AND b010_event_id IS NOT NULL AND neutral_source_id IS NULL AND ticket_id IS NULL AND job_id IS NULL AND esign_notice_id IS NULL)
+ OR (kind='vendor_job_assigned' AND b010_event_id IS NULL AND neutral_source_id IS NULL AND ticket_id IS NOT NULL AND job_id IS NOT NULL AND esign_notice_id IS NULL)
+ OR (kind NOT LIKE 'esign\_%' AND kind<>'vendor_job_assigned' AND b010_event_id IS NULL AND neutral_source_id IS NOT NULL AND ticket_id IS NULL AND job_id IS NULL AND esign_notice_id IS NULL)
+ OR (kind LIKE 'esign\_%' AND esign_notice_id IS NOT NULL AND b010_event_id IS NULL AND neutral_source_id IS NULL AND ticket_id IS NULL AND job_id IS NULL)
+);
+ALTER TABLE pg_temp.b120_expected_center ADD CONSTRAINT b028_center_events_org_id_job_id_key UNIQUE(org_id,job_id);
+DO $b120_constraints$
+BEGIN
+ IF (SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c WHERE c.conrelid='app.b028_center_events'::regclass AND c.conname='b028_center_events_kind_check')
+ IS DISTINCT FROM (SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c WHERE c.conrelid='pg_temp.b120_expected_center'::regclass AND c.conname='b028_center_events_kind_check')
+ THEN RAISE EXCEPTION 'B120 preflight: b028_center_events_kind_check changed' USING ERRCODE='23514'; END IF;
+ IF (SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c WHERE c.conrelid='app.b028_center_events'::regclass AND c.conname='b017_center_exact_source')
+ IS DISTINCT FROM (SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c WHERE c.conrelid='pg_temp.b120_expected_center'::regclass AND c.conname='b017_center_exact_source')
+ THEN RAISE EXCEPTION 'B120 preflight: b017_center_exact_source changed' USING ERRCODE='23514'; END IF;
+ IF (SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c WHERE c.conrelid='app.b028_center_events'::regclass AND c.conname='b028_center_events_org_id_job_id_key')
+ IS DISTINCT FROM (SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c WHERE c.conrelid='pg_temp.b120_expected_center'::regclass AND c.conname='b028_center_events_org_id_job_id_key')
+ THEN RAISE EXCEPTION 'B120 preflight: b028_center_events_org_id_job_id_key changed' USING ERRCODE='23514'; END IF;
+END $b120_constraints$;
+DROP TABLE pg_temp.b120_expected_center;
+
 INSERT INTO public.platform_settings(key,value) VALUES
  ('handoff_notifications_v3','{"enabled":false,"allowed_org_ids":[],"review_on":"2027-01-24"}'::jsonb)
  ON CONFLICT(key) DO NOTHING;
@@ -213,6 +281,10 @@ END $$;
 CREATE FUNCTION app.b120_source_hook() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
 BEGIN
+ -- Cheap read-only rejection before opening the source isolation savepoint (amendment 8).
+ IF app.b120_brand(NEW.org_id,current_setting('app.b120_env_v2',true)='true') IS NOT TRUE
+ OR NOT (app.b120_enabled(NEW.org_id,current_setting('app.b120_env_v2',true)='true')
+  OR app.b120_flag(NEW.org_id,'notification_center_v2')) THEN RETURN NULL; END IF;
  BEGIN
   IF TG_TABLE_NAME='payments' THEN
    IF NEW.status='confirmed' AND (TG_OP='INSERT' OR OLD.status IS DISTINCT FROM NEW.status) THEN
@@ -344,26 +416,20 @@ BEGIN
  ELSE
   SELECT coalesce(c.locale,'zh-TW'),nullif(c.email,'') INTO locale,email FROM public.contacts c WHERE c.org_id=p_org AND c.id=r.contact_id;
  END IF;
- -- Adopt existing Email ownership before LINE as well: one semantic outbound owner.
- IF EXISTS(SELECT 1 FROM app.b028_notification_events ne JOIN app.b028_notification_event_recipients nr
-  ON nr.org_id=ne.org_id AND nr.event_id=ne.id WHERE ne.org_id=p_org AND ne.kind=e.kind
-  AND ne.source_row_id=e.source_id AND nr.persona=r.persona
-  AND (nr.contact_id=r.contact_id OR nr.member_id=r.member_id)) THEN
-  UPDATE app.b120_handoff_deliveries SET status='suppressed',reason='b028_owner' WHERE claim_id=d.claim_id;
-  RETURN NULL;
- END IF;
  -- Unapproved locale must never silently use translated or v2 text.
  IF locale IS DISTINCT FROM 'zh-TW' THEN RETURN NULL; END IF;
  IF e.kind='payment_confirmed' THEN
-  SELECT p.amount_minor,p.currency,p.paid_on INTO s FROM public.payments p WHERE p.org_id=p_org AND p.id=e.source_id;
-  IF s.currency<>'TWD' OR s.paid_on IS NULL THEN RETURN NULL; END IF;
-  -- Amendment 2: an existing B-010 Email remains its owner; never add another delivery.
-  IF EXISTS(SELECT 1 FROM app.b010_source_events se
-   WHERE se.org_id=p_org AND se.payment_id=e.source_id AND se.kind='payment_confirmed') THEN
-   UPDATE app.b120_handoff_deliveries SET status='suppressed',reason='b010_owner' WHERE claim_id=d.claim_id;
-   RETURN NULL; END IF;
-  vars:=jsonb_build_object('month',extract(month FROM s.paid_on)::text,'amount_minor',s.amount_minor::text);
-  dest:='/t/pay?lease='||e.lease_id||'&payment='||e.source_id||'&month='||to_char(s.paid_on,'YYYY-MM');
+  -- Bill period, not the date the tenant happened to pay. A multi-month allocation
+  -- cannot truthfully use this singular-month approved sentence and stays unsent.
+  SELECT p.amount_minor,p.currency,min(i.period_start) AS period_start,
+   count(DISTINCT to_char(i.period_start,'YYYY-MM')) AS months INTO s
+  FROM public.payments p JOIN public.payment_allocations a ON a.org_id=p.org_id AND a.payment_id=p.id
+  JOIN public.invoices i ON i.org_id=a.org_id AND i.id=a.invoice_id
+  WHERE p.org_id=p_org AND p.id=e.source_id AND a.amount_minor>0
+  GROUP BY p.id,p.amount_minor,p.currency;
+  IF NOT FOUND OR s.currency<>'TWD' OR s.period_start IS NULL OR s.months<>1 THEN RETURN NULL; END IF;
+  vars:=jsonb_build_object('month',extract(month FROM s.period_start)::text,'amount_minor',s.amount_minor::text);
+  dest:='/t/pay?lease='||e.lease_id||'&payment='||e.source_id||'&month='||to_char(s.period_start,'YYYY-MM');
  ELSIF e.kind='handover_published' THEN
   SELECT h.phase INTO s FROM app.handover_versions v JOIN app.handover_records h ON h.org_id=v.org_id AND h.id=v.record_id WHERE v.org_id=p_org AND v.id=e.source_id;
   vars:=jsonb_build_object('phase',s.phase);
@@ -380,7 +446,12 @@ BEGIN
   JOIN public.repair_vendor_secrets secret ON secret.job_id=j.id
   JOIN public.maintenance_tickets t ON t.org_id=j.org_id AND t.id=j.ticket_id
   JOIN public.properties p ON p.org_id=t.org_id AND p.id=t.property_id
-  WHERE j.org_id=p_org AND j.ticket_id=e.ticket_id AND j.vendor_contact_id=r.contact_id AND j.active AND j.revoked_at IS NULL;
+  WHERE j.org_id=p_org AND j.ticket_id=e.ticket_id AND j.vendor_contact_id=r.contact_id AND j.active AND j.revoked_at IS NULL
+   AND j.expires_at>clock_timestamp() AND j.scope='case_collaboration' AND j.sharing_approved_at IS NOT NULL
+   AND t.assigned_vendor_contact_id=r.contact_id AND t.status NOT IN ('closed','cancelled')
+   AND ((e.kind='dispatch_assigned' AND j.id=e.source_id) OR (e.kind='vendor_time_confirmed' AND EXISTS(
+    SELECT 1 FROM app.b088_time_responses tr JOIN app.b013_repair_appointments a ON a.org_id=tr.org_id AND a.id=tr.appointment_id
+    WHERE tr.org_id=p_org AND tr.id=e.source_id AND tr.response='accepted' AND a.repair_vendor_job_id=j.id)));
   IF s.token IS NULL THEN RETURN NULL; END IF;
   dest:='/v/'||s.token;
   IF e.kind='vendor_time_confirmed' THEN
@@ -455,6 +526,19 @@ BEGIN
  IF ctx IS NULL OR nullif(ctx->>'email','') IS NULL THEN RETURN NULL; END IF;
  UPDATE app.b028_delivery_attempts SET b120_provider_started_at=clock_timestamp() WHERE id=p_attempt;
  RETURN ctx;
+END $$;
+
+CREATE FUNCTION app.b120_email_cancel(p_org uuid,p_attempt uuid,p_token text,p_reason text) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
+BEGIN
+ IF current_setting('app.active_org_id',true) IS DISTINCT FROM p_org::text
+ OR p_reason NOT IN ('b120_policy_denied','b120_context_unavailable') THEN
+  RAISE EXCEPTION 'B120 scope' USING ERRCODE='42501'; END IF;
+ UPDATE app.b028_delivery_attempts a SET status='failed',failure_code=p_reason,
+  claim_token_hash=NULL,claim_expires_at=NULL,updated_at=clock_timestamp()
+ WHERE a.org_id=p_org AND a.id=p_attempt AND a.status='claimed' AND a.claim_expires_at>clock_timestamp()
+  AND a.claim_token_hash=encode(public.digest(p_token,'sha256'),'hex')
+  AND a.source_kind IN ('b120_handoff','b028_event','line_notification');
 END $$;
 
 CREATE FUNCTION app.b120_push_fallback(p_channel uuid,p_claim uuid,p_org uuid,p_notification uuid,p_reason text,p_owner uuid DEFAULT NULL)
@@ -713,23 +797,42 @@ BEGIN
  END LOOP;
  RETURN n;
 END $$;
+-- Only matching B-028 event/recipient pairs cede ownership to B-120. No B-010
+-- bell source, reminder, synchronous signing mail or unrelated Email is suppressed.
 CREATE FUNCTION app.b120_legacy_email_allowed(p_org uuid,p_attempt uuid,p_env_v2 boolean) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
  SELECT CASE WHEN a.source_kind='line_notification' AND app.b120_legacy_notification(p_org,a.source_id)
   THEN app.b120_brand(p_org,p_env_v2) IS FALSE
+ WHEN a.source_kind='b028_event' AND app.b120_brand(p_org,p_env_v2) IS NOT FALSE THEN
+  app.b120_brand(p_org,p_env_v2) IS TRUE AND NOT EXISTS(
+   SELECT 1 FROM app.b028_notification_events ne JOIN app.b028_notification_event_recipients nr
+    ON nr.org_id=ne.org_id AND nr.event_id=ne.id AND nr.recipient_key=a.recipient_key
+   WHERE ne.org_id=p_org AND ne.id=a.source_id AND app.b120_enabled(p_org,p_env_v2)
+    AND EXISTS(SELECT 1 FROM app.b120_handoff_events he JOIN app.b120_handoff_recipients hr
+     ON hr.org_id=he.org_id AND hr.event_id=he.id
+     WHERE he.org_id=ne.org_id AND he.kind=ne.kind AND he.source_id=ne.source_row_id
+      AND he.source_table=ne.source_row_table AND hr.persona=nr.persona
+      AND (hr.contact_id=nr.contact_id OR hr.member_id=nr.member_id)))
+  -- The shipped repair-decision staff lane still requires current B-059 scope.
+  AND NOT EXISTS(SELECT 1 FROM app.b028_notification_events ne JOIN app.b028_notification_event_recipients nr
+    ON nr.org_id=ne.org_id AND nr.event_id=ne.id AND nr.recipient_key=a.recipient_key
+   WHERE ne.org_id=p_org AND ne.id=a.source_id AND ne.kind='repair_decision_recorded' AND nr.persona='staff'
+    AND NOT EXISTS(SELECT 1 FROM app.b120_staff(p_org,'tickets.update',ne.source_id) st
+     WHERE st.member_id=nr.member_id AND st.user_id=nr.principal_user_id))
  ELSE true END
  FROM app.b028_delivery_attempts a WHERE a.org_id=p_org AND a.id=p_attempt
 $$;
 
--- B-064 bell mapping is independent of outbound admission, environment and personal switches.
--- Payment and initial dispatch already have an authoritative center event: never create a second one.
+-- B-064 bell mapping requires B-120 rollout and effective brand 3.0, independently of outbound/personal switches.
+-- Payment retains its authoritative legacy center event; B-120 only writes its own source rows.
 ALTER TABLE app.b028_center_events ADD COLUMN b120_event_id uuid;
--- Only B-120's dispatch writer owns job dedupe. Legacy center writers may append
--- several rows for one job; later B-120 acceptance bells use their own event key.
+-- Preserve the original one-bell-per-job invariant for every legacy row.
+-- B-120 acceptance bells use their own event key, never a second legacy row.
 ALTER TABLE app.b028_center_events DROP CONSTRAINT b028_center_events_org_id_job_id_key;
+CREATE UNIQUE INDEX b120_center_legacy_job_once ON app.b028_center_events(org_id,job_id) WHERE b120_event_id IS NULL;
 ALTER TABLE app.b028_center_events ADD COLUMN b120_dispatch_owned boolean NOT NULL DEFAULT false;
 ALTER TABLE app.b028_center_events ADD CONSTRAINT b120_center_dispatch_source CHECK
- (NOT b120_dispatch_owned OR (kind='vendor_job_assigned' AND b120_event_id IS NULL AND job_id IS NOT NULL));
+ (NOT b120_dispatch_owned OR (kind='vendor_job_assigned' AND b120_event_id IS NOT NULL AND job_id IS NOT NULL));
 CREATE UNIQUE INDEX b120_center_dispatch_once ON app.b028_center_events(org_id,job_id) WHERE b120_dispatch_owned;
 ALTER TABLE app.b028_center_events ADD CONSTRAINT b120_center_source_fk FOREIGN KEY(org_id,b120_event_id) REFERENCES app.b120_handoff_events(org_id,id);
 ALTER TABLE app.b028_center_events ADD CONSTRAINT b120_center_source_once UNIQUE(org_id,b120_event_id);
@@ -750,38 +853,28 @@ ALTER TABLE app.b028_center_events ADD CONSTRAINT b017_center_exact_source CHECK
  OR (kind NOT LIKE 'esign\_%' AND kind<>'vendor_job_assigned' AND b010_event_id IS NULL AND neutral_source_id IS NOT NULL AND ticket_id IS NULL AND job_id IS NULL AND esign_notice_id IS NULL)
  OR (kind LIKE 'esign\_%' AND esign_notice_id IS NOT NULL AND b010_event_id IS NULL AND neutral_source_id IS NULL AND ticket_id IS NULL AND job_id IS NULL)
 )) OR (b120_event_id IS NOT NULL AND b010_event_id IS NULL AND neutral_source_id IS NULL AND esign_notice_id IS NULL
- AND ((kind='vendor_time_confirmed' AND ticket_id IS NOT NULL AND job_id IS NOT NULL)
+ AND ((kind IN ('vendor_job_assigned','vendor_time_confirmed') AND ticket_id IS NOT NULL AND job_id IS NOT NULL)
  OR (kind IN ('handover_published','repair_approval_requested','payment_report_edited','payment_report_withdrawn','tenant_joined') AND ticket_id IS NULL AND job_id IS NULL))));
 
 CREATE FUNCTION app.b120_bell_emit(p_org uuid,p_event uuid,p_env_v2 boolean) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
 DECLARE e app.b120_handoff_events; v_recipient app.b120_handoff_recipients; ce uuid;j uuid;
 BEGIN
- IF app.b120_brand(p_org,p_env_v2) IS NOT TRUE OR NOT app.b120_flag(p_org,'notification_center_v2') THEN RETURN; END IF;
+ IF app.b120_brand(p_org,p_env_v2) IS NOT TRUE OR NOT app.b120_flag(p_org,'handoff_notifications_v3')
+ OR NOT app.b120_flag(p_org,'notification_center_v2') THEN RETURN; END IF;
  SELECT * INTO e FROM app.b120_handoff_events WHERE org_id=p_org AND id=p_event AND created_tx_id=txid_current();
  IF NOT FOUND OR e.kind='payment_confirmed' THEN RETURN; END IF;
  IF e.kind='dispatch_assigned' THEN
-  -- Existing assignment bells win; the partial key also dedupes concurrent B-120 calls.
-  INSERT INTO app.b028_center_events(org_id,kind,ticket_id,job_id,occurred_at,b120_dispatch_owned)
-   SELECT p_org,'vendor_job_assigned',j.ticket_id,j.id,j.created_at,true FROM public.repair_vendor_jobs j
-   WHERE j.org_id=p_org AND j.id=e.source_id AND NOT EXISTS
-    (SELECT 1 FROM app.b028_center_events existing WHERE existing.org_id=p_org AND existing.job_id=j.id
-     AND existing.kind='vendor_job_assigned' AND existing.b120_event_id IS NULL)
-   ON CONFLICT DO NOTHING RETURNING id INTO ce;
-  IF ce IS NULL THEN RETURN; END IF;
-  INSERT INTO app.b028_center_recipients(org_id,event_id,persona,ticket_id,job_id)
-   SELECT p_org,ce,'vendor_job',e.ticket_id,e.source_id FROM app.b120_handoff_recipients r
-   WHERE r.org_id=p_org AND r.event_id=e.id AND r.persona='vendor' ON CONFLICT DO NOTHING;
-  RETURN;
- END IF;
- IF e.kind='vendor_time_confirmed' THEN
+  j:=e.source_id;
+ ELSIF e.kind='vendor_time_confirmed' THEN
   SELECT a.repair_vendor_job_id INTO j FROM app.b088_time_responses tr JOIN app.b013_repair_appointments a
    ON a.org_id=tr.org_id AND a.id=tr.appointment_id WHERE tr.org_id=p_org AND tr.id=e.source_id;
   IF j IS NULL THEN RETURN; END IF;
  END IF;
- INSERT INTO app.b028_center_events(org_id,kind,occurred_at,b120_event_id,ticket_id,job_id)
- VALUES(p_org,e.kind,e.admitted_at,e.id,CASE WHEN j IS NOT NULL THEN e.ticket_id END,j)
- ON CONFLICT DO NOTHING RETURNING id INTO ce;
+ INSERT INTO app.b028_center_events(org_id,kind,occurred_at,b120_event_id,ticket_id,job_id,b120_dispatch_owned)
+ VALUES(p_org,CASE WHEN e.kind='dispatch_assigned' THEN 'vendor_job_assigned' ELSE e.kind END,
+  e.admitted_at,e.id,CASE WHEN j IS NOT NULL THEN e.ticket_id END,j,e.kind='dispatch_assigned')
+ ON CONFLICT (org_id,b120_event_id) DO NOTHING RETURNING id INTO ce;
  IF ce IS NULL THEN RETURN; END IF;
  FOR v_recipient IN SELECT * FROM app.b120_handoff_recipients WHERE org_id=p_org AND event_id=e.id LOOP
   IF v_recipient.persona='vendor' THEN
@@ -811,7 +904,9 @@ BEGIN
    RAISE EXCEPTION 'Invalid event source' USING ERRCODE='23514';
  END IF;
  IF NEW.b120_event_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM app.b120_handoff_events e
-  WHERE e.org_id=NEW.org_id AND e.id=NEW.b120_event_id AND e.kind=NEW.kind AND e.admitted_at=NEW.occurred_at AND e.created_tx_id=txid_current()) THEN
+  WHERE e.org_id=NEW.org_id AND e.id=NEW.b120_event_id
+   AND CASE WHEN e.kind='dispatch_assigned' THEN 'vendor_job_assigned' ELSE e.kind END=NEW.kind
+   AND e.admitted_at=NEW.occurred_at AND e.created_tx_id=txid_current()) THEN
   RAISE EXCEPTION 'Invalid event source' USING ERRCODE='23514'; END IF;
  IF NEW.b120_event_id IS NULL AND NEW.job_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.repair_vendor_jobs j WHERE j.id=NEW.job_id AND j.org_id=NEW.org_id AND j.ticket_id=NEW.ticket_id AND j.created_at=NEW.occurred_at) THEN
    RAISE EXCEPTION 'Invalid event source' USING ERRCODE='23514';
@@ -1243,7 +1338,7 @@ DO $$ DECLARE f regprocedure; BEGIN
   EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC,anon,authenticated,service_role',f);
  END LOOP;
 END $$;
-GRANT EXECUTE ON FUNCTION app.b120_bell_content(uuid,uuid[],text),app.b120_legacy_email_allowed(uuid,uuid,boolean),app.b120_expire(uuid,boolean),app.b120_brand(uuid,boolean),app.b120_legacy_allowed(uuid),app.b120_pending(uuid,boolean,integer),
+GRANT EXECUTE ON FUNCTION app.b120_bell_content(uuid,uuid[],text),app.b120_legacy_email_allowed(uuid,uuid,boolean),app.b120_expire(uuid,boolean),app.b120_brand(uuid,boolean),app.b120_email_cancel(uuid,uuid,text,text),app.b120_pending(uuid,boolean,integer),
  app.b120_context(uuid,uuid,boolean),app.b120_authorized(uuid,uuid,boolean),app.b120_email(uuid,uuid,boolean,text),
  app.b120_email_start(uuid,uuid,text,boolean),app.b120_push_fallback(uuid,uuid,uuid,uuid,text,uuid),app.b120_sent(uuid,uuid) TO service_role;
 COMMIT;
