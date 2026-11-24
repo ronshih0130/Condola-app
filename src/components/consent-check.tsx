@@ -85,12 +85,15 @@ export function ConsentGateForm({
   next,
   error,
   titleKey,
+  marker,
 }: {
   action: (formData: FormData) => void | Promise<void>;
   variant: "service" | "portal";
   next: string;
   error?: string;
   titleKey: string;
+  /** B-005 S1: the 3.0 invite marker, posted back so a consent error keeps the 3.0 card. Absent → no field. */
+  marker?: "3";
 }) {
   const t = useT();
   const [agreed, setAgreed] = useState(false);
@@ -114,6 +117,7 @@ export function ConsentGateForm({
         </div>
       ) : null}
       <input type="hidden" name="next" value={next} />
+      {marker ? <input type="hidden" name="v" value={marker} /> : null}
       <LegalConsentCheckbox
         variant={variant}
         checked={agreed}
