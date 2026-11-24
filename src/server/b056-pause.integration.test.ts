@@ -236,8 +236,9 @@ const CLASSIFIED: Record<string, Entry> = {
   // not_a_caller_grant: reads org_members without authorising the acting user.
   "app.b017_member_admission()": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "eab0e86d03185c034b5d081aafc2c7a5" }, // admission bookkeeping on the member row itself
   // B001-S3-bell 20261124100000: same body plus an e-sign recipient branch (two more staff 'active' literals, on the
-  // RECIPIENT's member row; no pause test, as for every other center kind); re-pinned.
-  "app.b028_center_recipient_valid()": { cls: "not_a_caller_grant", active: 3, guarded: 0, fp: "a5716f8f9c2520e04e6f835decfa40ea" }, // validates the RECIPIENT of a notification row
+  // RECIPIENT's member row; no pause test, as for every other center kind).
+  // B001-S3-bell-2 / Round 22 Q4: tenant/owner document-checked kind added; same classification and active counts, re-pinned.
+  "app.b028_center_recipient_valid()": { cls: "not_a_caller_grant", active: 3, guarded: 0, fp: "c602ad34642fa8317fbc12b302c516ce" }, // validates the RECIPIENT of a notification row
   "app.b056_member_paused(p_org uuid, p_user uuid)": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "380a3da2d33fea4952879c16243c83fb" }, // the predicate itself (kept-member lookup)
   "public.fn_org_bootstrap()": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "6e55553fa6d14401368d74b850b5806f" }, // inserts the creator's own row with the literal 'active'
   // B-059 RLS helpers: they only NARROW ticket visibility for an active maintenance member while maint_unit_assign is

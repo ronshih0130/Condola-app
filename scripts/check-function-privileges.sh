@@ -252,12 +252,12 @@ BEGIN
   END LOOP;
  END LOOP;
 END $b011_gateways$;
--- B001-S3-bell (20261124100000): the three e-sign bell writers are service-only, migration-owned, SECURITY DEFINER, search_path
+-- B001-S3-bell / bell-2 (20261124100000 / 20261124150000): the four e-sign bell writers are service-only, migration-owned, SECURITY DEFINER, search_path
 -- pinned; the flag/sender helpers and the INVOKER notice guard have no application EXECUTE; the notices table keeps RLS and no grants.
 DO $b001s3_bell$
 DECLARE signature text; fn record; role_name text;
 BEGIN
- FOREACH signature IN ARRAY ARRAY['app.b001s3_bell_signer(uuid,uuid,uuid)','app.b001s3_bell_halted(uuid,uuid,uuid)','app.b001s3_bell_expired(uuid,uuid)'] LOOP
+ FOREACH signature IN ARRAY ARRAY['app.b001s3_bell_document_checked(uuid,uuid,uuid)','app.b001s3_bell_signer(uuid,uuid,uuid)','app.b001s3_bell_halted(uuid,uuid,uuid)','app.b001s3_bell_expired(uuid,uuid)'] LOOP
   SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
   IF NOT fn.prosecdef OR fn.provolatile<>'v' OR fn.proowner<>'postgres'::regrole
    OR fn.proconfig[1] IS DISTINCT FROM 'search_path=pg_catalog, pg_temp'
