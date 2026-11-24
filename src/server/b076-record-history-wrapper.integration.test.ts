@@ -25,7 +25,7 @@ const enabled = (orgId: string) => recordHistoryEnabledForOrg(orgId, { v3 });
 async function flag(on: boolean) {
   await db.query(`INSERT INTO public.platform_settings(key,value) VALUES('record_history',jsonb_build_object('enabled',$1::boolean,'allowed_org_ids',jsonb_build_array($2::text,$3::text)))
     ON CONFLICT(key) DO UPDATE SET value=excluded.value`, [on, ORG_ID, ORG2_ID]);
-  await db.query(`UPDATE public.organizations SET feature_flags=feature_flags||jsonb_build_object('record_history',$2::boolean,'brand_v3',true) WHERE id = ANY($1::uuid[])`, [[ORG_ID, ORG2_ID], on]);
+  await db.query(`UPDATE public.organizations SET feature_flags=feature_flags||jsonb_build_object('record_history',$2::boolean,'brand_v2',true,'brand_v3',true) WHERE id = ANY($1::uuid[])`, [[ORG_ID, ORG2_ID], on]);
 }
 async function audited(actor: string, reason: string | null, sql: string, args: unknown[] = []) {
   await db.query("BEGIN");

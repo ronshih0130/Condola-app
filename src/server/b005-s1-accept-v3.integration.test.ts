@@ -63,16 +63,21 @@ test("PLT-56-AC1 describeInviteForPage keeps the public view shape and adds the 
   assert.deepEqual(Object.keys(await describeInvite(invite.token, meta)).sort(), ["collectEmail", "email", "firm", "kind", "state"]);
   assert.equal(off.page?.orgId, ORG_ID);
   assert.equal(off.page?.brandV3, false);
-  await setBrand(null, true);
-  assert.equal((await describeInviteForPage(invite.token, meta)).page?.brandV3, false, "v3 needs effective v2");
+  // B001-S3-flags: brand_v3 without org brand_v2 can no longer be stored (organizations CHECK, 23514).
+  const refused = (e: unknown) => (e as { code?: string; constraint?: string }).code === "23514"
+    && (e as { constraint?: string }).constraint === "organizations_brand_v3_needs_v2";
+  await assert.rejects(setBrand(null, true), refused, "v3 without org v2 cannot be stored");
+  assert.equal((await describeInviteForPage(invite.token, meta)).page?.brandV3, false, "the refused write left the org off");
   await setBrand(true, true);
   assert.equal((await describeInviteForPage(invite.token, meta)).page?.brandV3, true);
   await setBrand(true, "true");
   assert.equal((await describeInviteForPage(invite.token, meta)).page?.brandV3, false, "only JSON true");
   process.env.BRAND_V2 = "true";
   try {
-    await setBrand(null, true);
-    assert.equal((await describeInviteForPage(invite.token, meta)).page?.brandV3, true, "env v2 + org v3");
+    // B001-S3-flags: env BRAND_V2 no longer stands in for org brand_v2; the org needs both flags.
+    await assert.rejects(setBrand(null, true), refused, "env v2 + org v3 without org v2 cannot be stored");
+    await setBrand(true, true);
+    assert.equal((await describeInviteForPage(invite.token, meta)).page?.brandV3, true, "env v2 + org v2 + org v3");
   } finally {
     delete process.env.BRAND_V2;
   }

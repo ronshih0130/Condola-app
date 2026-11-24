@@ -654,14 +654,16 @@ test("Codex code r1 SHOULD: the legacy /m/bank suggestions (listMatches) never l
   assert.equal((await db.query("SELECT status::text s FROM bank_match_suggestions WHERE id=$1", [sGone])).rows[0].s, "suggested", "read-only: nothing is written");
 });
 
-test("payment review 2 / PR-056 a: effective Brand 3 — org brand_v2 OFF with BRAND_V2 unset (brand_v3 and the item flag ON) writes nothing, captures nothing, audits nothing; BRAND_V2 alone restores it", async () => {
+test("payment review 2 / PR-056 a + B001-S3-flags: org brand_v2 OFF cannot be stored with brand_v3 ON; with both OFF and BRAND_V2 unset nothing is written, captured or audited; BRAND_V2 alone does not restore it, the org flags do", async () => {
   const savedEnv = process.env.BRAND_V2;
   try {
     delete process.env.BRAND_V2;
     await flags();
     const f = await lease();
     const r1 = await report(f.a.s, f.lease, 300);
-    await flags({ v2: false });
+    // B001-S3-flags: brand_v3 ON with org brand_v2 OFF is refused by the organizations CHECK; v2 OFF means v3 OFF.
+    await assert.rejects(flags({ v2: false }), code("23514"));
+    await flags({ v2: false, v3: false });
     const snapshot = async () => ({
       rows: await writes(f.lease), audit: await audits(),
       captures: (await db.query<{ n: number }>("SELECT count(*)::int n FROM app.b117_report_captures")).rows[0].n,
@@ -685,11 +687,14 @@ test("payment review 2 / PR-056 a: effective Brand 3 — org brand_v2 OFF with B
     assert.equal((await db.query<{ n: number }>("SELECT count(*)::int n FROM app.b117_report_captures WHERE payment_id=$1", [r2])).rows[0].n, 0, "unknown env v2 is OFF: no capture");
     const viaApp = await report(f.b.s, f.lease, 1);
     assert.equal((await db.query<{ n: number }>("SELECT count(*)::int n FROM app.b117_report_captures WHERE payment_id=$1", [viaApp])).rows[0].n, 0, "recordPayment with BRAND_V2 unset: no capture");
-    // BRAND_V2 alone (org brand_v2 still OFF) makes Brand 3 effective again, exactly as b087Enabled.
+    // BRAND_V2 alone no longer makes Brand 3 effective: org brand_v3 is OFF with org brand_v2 (B001-S3-flags).
     process.env.BRAND_V2 = "true";
     const viaEnv = await report(f.b.s, f.lease, 1);
-    assert.equal((await db.query<{ n: number }>("SELECT count(*)::int n FROM app.b117_report_captures WHERE payment_id=$1 AND kind='sent'", [viaEnv])).rows[0].n, 1, "env v2 ON: captured");
-    assert.equal((await change(f.a.s, { kind: "withdraw", paymentId: r1 })).state, "changed", "env v2 ON: the writer admits it");
+    assert.equal((await db.query<{ n: number }>("SELECT count(*)::int n FROM app.b117_report_captures WHERE payment_id=$1 AND kind='sent'", [viaEnv])).rows[0].n, 0, "BRAND_V2 alone: not captured");
+    await assert.rejects(change(f.a.s, { kind: "withdraw", paymentId: r1 }), key("errors.notFound"), "BRAND_V2 alone: the writer still refuses");
+    // The organization's own flags restore it.
+    await flags();
+    assert.equal((await change(f.a.s, { kind: "withdraw", paymentId: r1 })).state, "changed", "org brand_v2 and brand_v3 ON: the writer admits it");
   } finally {
     if (savedEnv === undefined) delete process.env.BRAND_V2; else process.env.BRAND_V2 = savedEnv;
     await flags();
@@ -698,11 +703,13 @@ test("payment review 2 / PR-056 a: effective Brand 3 — org brand_v2 OFF with B
 
 const capturesOf = async (paymentId: string) => (await db.query<{ n: number }>("SELECT count(*)::int n FROM app.b117_report_captures WHERE payment_id=$1 AND kind='sent'", [paymentId])).rows[0].n;
 
-test("PR-058 a: a tenant-role session that sets any session setting, then inserts a report, gets no capture; the server path captures an env-only org exactly once", async () => {
+test("PR-058 a + B001-S3-flags: a tenant-role session that sets any session setting, then inserts a report, gets no capture; BRAND_V2 alone captures nothing; an org with both flags is captured exactly once", async () => {
   const savedEnv = process.env.BRAND_V2;
   try {
     delete process.env.BRAND_V2;
-    await flags({ v2: false }); // env-only org: Brand 3 is effective only when the server's BRAND_V2 is on
+    // Brand 3 OFF by the org's own flags. B001-S3-flags: the env-only org (brand_v3 ON without org brand_v2) can no
+    // longer be stored, so org brand_v2 OFF comes with brand_v3 OFF.
+    await flags({ v2: false, v3: false });
     const f = await lease();
     const seed = (await db.query<{ id: string }>(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,status,source,submitted_by)
       VALUES($1,(SELECT property_id FROM leases WHERE id=$2),$2,$3,'TWD',100,'2090-04-03','bank_transfer','12345','submitted','tenant_portal',$4) RETURNING id::text`, [ORG_ID, f.lease, f.a.contact, f.a.s.userId])).rows[0].id;
@@ -720,17 +727,17 @@ test("PR-058 a: a tenant-role session that sets any session setting, then insert
     await h2.query("COMMIT");
     assert.equal(await capturesOf(forged2), 0, "a client-set session value never turns capture on");
     assert.equal(await capturesOf(seed), 0);
-    // The server path: BRAND_V2 on, org brand_v2 still OFF → recordPayment captures it, exactly once.
+    // The server path: BRAND_V2 on with the org flags OFF → nothing is captured (env alone is not Brand 3 any more).
     process.env.BRAND_V2 = "true";
     const viaServer = await report(f.b.s, f.lease, 1);
-    assert.equal(await capturesOf(viaServer), 1, "env-only org: captured once through the server path");
-    const edited = await change(f.b.s, { kind: "edit", paymentId: viaServer, amountMajor: 2 });
-    if (edited.state !== "changed") throw new Error("edit failed");
-    assert.equal(await capturesOf(edited.newPaymentId!), 1, "the edit successor is captured once too");
-    // An org with its own brand_v2 and the server's BRAND_V2: the trigger captures, the server call adds nothing.
+    assert.equal(await capturesOf(viaServer), 0, "BRAND_V2 alone: not captured through the server path");
+    // An org with its own brand_v2 and brand_v3 and the server's BRAND_V2: the trigger captures, the server call adds nothing.
     await flags();
     const both = await report(f.b.s, f.lease, 1);
     assert.equal(await capturesOf(both), 1, "never twice");
+    const edited = await change(f.b.s, { kind: "edit", paymentId: both, amountMajor: 2 });
+    if (edited.state !== "changed") throw new Error("edit failed");
+    assert.equal(await capturesOf(edited.newPaymentId!), 1, "the edit successor is captured once too");
   } finally {
     if (savedEnv === undefined) delete process.env.BRAND_V2; else process.env.BRAND_V2 = savedEnv;
     await flags();
@@ -749,7 +756,8 @@ test("PR-061 a: readers show withdrawn/replaced truthfully whatever the flag (it
     const edited = await change(g.a.s, { kind: "edit", paymentId: e, amountMajor: 200 });
     if (edited.state !== "changed") throw new Error("edit failed");
     const now = new Date(Date.now() + 86_400_000);
-    for (const state of [{}, { item: false }, { v2: false }] as const) {
+    // B001-S3-flags: org brand_v2 OFF can only be stored with brand_v3 OFF.
+    for (const state of [{}, { item: false }, { v2: false, v3: false }] as const) {
       await flags(state);
       const label = JSON.stringify(state);
       // Effective v2 OFF: the v3 pages are not served at all (the legacy pages are), so only the legacy labels apply.
@@ -824,7 +832,8 @@ test("PR-061 a money-sum safety: withdrawn and replaced never count as paid, con
   const edited = await change(f.a.s, { kind: "edit", paymentId: e, amountMajor: 150 });
   if (edited.state !== "changed") throw new Error("edit failed");
   const successor = edited.newPaymentId!;
-  for (const state of [{}, { item: false }, { v2: false }] as const) {
+  // B001-S3-flags: org brand_v2 OFF can only be stored with brand_v3 OFF.
+  for (const state of [{}, { item: false }, { v2: false, v3: false }] as const) {
     await flags(state);
     const after = await sums();
     const label = JSON.stringify(state);

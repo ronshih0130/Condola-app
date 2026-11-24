@@ -82,7 +82,9 @@ test.after(async () => {
 });
 
 test("OFF (seed flags, and v3 without effective v2): the legacy rule only — duplicate full reports are still accepted", async () => {
-  for (const [v2, v3] of [[false, false], [false, true], [true, false]] as const) {
+  // B001-S3-flags: v3 without org v2 is refused by the organizations CHECK, so it is no longer an OFF case.
+  await assert.rejects(flags(false, true), (e: { code?: string }) => e.code === "23514");
+  for (const [v2, v3] of [[false, false], [true, false]] as const) {
     await flags(v2, v3);
     const f = await lease();
     await report(f.a.s, f.lease, 1000);

@@ -202,7 +202,7 @@ test("denials write nothing: token-only bearer, revoked or expired session, staf
     ["vendor_workbench absent", () => db.query("UPDATE organizations SET feature_flags=feature_flags-'vendor_workbench' WHERE id=$1", [ORG_ID]), () => flags({ vendor_workbench: true })],
     ["vendor_workbench \"true\"", () => flags({ vendor_workbench: "true" }), () => flags({ vendor_workbench: true })],
     ["brand_v3 off", () => flags({ brand_v3: false }), () => flags({ brand_v3: true })],
-    ["brand_v2 off (env unset)", () => flags({ brand_v2: false }), () => flags({ brand_v2: true })],
+    ["brand_v2 off (env unset; brand_v3 goes off with it, B001-S3-flags CHECK)", () => flags({ brand_v2: false, brand_v3: false }), () => flags({ brand_v2: true, brand_v3: true })],
     ["B-026 org flag off", () => flags({ vendor_account: false }), () => flags({ vendor_account: true })],
     ["B-026 platform off", () => accountGate(false), () => accountGate(true)],
   ];

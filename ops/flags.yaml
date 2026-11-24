@@ -6,7 +6,7 @@ flags:
     default: false
     ring: internal
     global_kill: "ineffective brand v2 disables v3; no environment variable can enable v3"
-    org_override: "organizations.feature_flags.brand_v3 must be JSON boolean true; missing organization or lookup failure disables v3"
+    org_override: "organizations.feature_flags.brand_v3 must be JSON boolean true; missing organization or lookup failure disables v3; the DB CHECK organizations_brand_v3_needs_v2 (B001-S3-flags) refuses brand_v3 true unless the same organization's brand_v2 is JSON boolean true, so set brand_v2 first (or both in one write) and turn brand_v3 off before brand_v2"
     activation: "staging test organization only; no activation UI or script; other organizations require Tier 3 approval"
 
   unit_qr_signup:

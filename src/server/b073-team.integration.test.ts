@@ -125,7 +125,9 @@ const post = (token: string, body: unknown, origin = "http://localhost") => {
 const V3 = { brand_v2: true, brand_v3: true };
 
 test("MGT-133 flag OFF: /api/team-security answers 404 to an admin and leaves settings and audit rows unchanged", async () => {
-  for (const flags of [{}, { brand_v2: true }, { brand_v3: true }]) {
+  // B001-S3-flags: brand_v3 without org brand_v2 is refused by the organizations CHECK, so it is no longer an OFF case.
+  await assert.rejects(makeOrg({ brand_v3: true }), (e: { code?: string }) => e.code === "23514");
+  for (const flags of [{}, { brand_v2: true }, { brand_v2: false, brand_v3: false }]) {
     const { orgId, tokens, sessions } = await makeOrg(flags);
     const before = await orgRow(orgId), auditBefore = await audits(orgId);
     const res = await post(tokens.admin, { required: true });
