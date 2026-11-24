@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261124120000_b001_s3b_paper.sql": {
+    addOnly: false,
+    reason: "B-001 slice B001-S3b (Ron PR-068, PR-075; Round 14 F4-F6, Round 15 OQ-7/8/11/12; design notes r1-r3, Codex design r3 PASS). Not add-only: it adds a BEFORE INSERT trigger to public.lease_signed_pdfs (refuses every legacy row on an org with both brand flags; S3-R12) and to public.esign_versions (paper is final). Adds three private tables in app (lease_paper_staged_files, lease_paper_contracts, lease_paper_contract_files; RLS+FORCE, no grants, owner-only write guard, record tables never updated or deleted), service_role-only gateways (stage, unstage, record, view, file) and the OFF-by-default stage sweep. No public.files row; no function body replaced; 0 rows changed; nothing writes a delivery or notification table.",
+  },
   "supabase/migrations/20261124100000_b001_s3_bell.sql": {
     addOnly: false,
     reason: "B-001 slice B001-S3-bell (Codex r4 S3-R16; Ron PR-075; Round 15 OQ-7, Round 18 Q1; design note r1). Not add-only: it replaces the kind CHECK and b017_center_exact_source on app.b028_center_events (NOT VALID then VALIDATE; exact current definitions asserted first) and CREATE OR REPLACEs four center functions from their md5-asserted live bodies (b028_center_source_valid, b028_center_recipient_valid, b028_center_session, b064_center_session), adding e-sign branches only. Adds the private immutable table app.b001s3_esign_notices (RLS, no grants, UNIQUE(org_id,id), owner-only INSERT guard), app.b028_center_events.esign_notice_id with FK and UNIQUE, and two service_role writers that write nothing unless org esign_bell is on. 0 rows changed; nothing writes a delivery or notification-event table.",
