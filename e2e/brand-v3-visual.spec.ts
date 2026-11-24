@@ -589,7 +589,7 @@ for (const size of SIZES) {
       await expect(home.locator("h2").first()).toHaveText(/目前沒有待你處理的事項。$/);
       await expect(home).not.toContainText("首頁");
       await expect(home.locator('[data-v3-illustration="20"]')).toBeVisible();
-      await expect(home).toContainText("目前沒有待你處理的事項。");
+      await expect(home.getByTestId("owner-empty").locator("p")).toHaveText("目前沒有待你處理的事項。");
     }
     await expect(home.locator(".owner-primary")).toHaveCount(0);
     // FE-OWNEMPTY: the interim tenant card renders only with tenant rows (no empty white box).

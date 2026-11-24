@@ -118,6 +118,7 @@ test("T-WAIT and SH-NONAME waiting: only tenant-held group and no invented parti
 test("T-CLEAR: drawing 01 and only checked areas; no primary, no monetary placeholder", () => {
   const html = render({ turns: emptyTurns, monthly: undefined });
   assert.match(html, /王怡君，今天的事項皆已處理完成。/); assert.match(html, /data-v3-illustration="01"/);
+  assert.match(html, /<h2>今天的事項皆已處理完成<\/h2>/);
   assert.match(html, /收款、出租與租約都看過了，沒有要處理的事。/);
   assert.doesNotMatch(html, /維修|0 件|NT\$0|btn pri/);
   const accountant = render({ turns: { ...emptyTurns, rentals: off }, session: { ...session, role: "accountant", name: "" } });
@@ -128,13 +129,13 @@ test("T-CLEAR: drawing 01 and only checked areas; no primary, no monetary placeh
 test("T-FAIL: any unavailable source removes all turn counts and rows; monthly figure independent", () => {
   for (const key of ["payments", "rentals", "overdue"] as const) {
     const html = render({ turns: { ...turns, [key]: { state: "unavailable" } } });
-    assert.match(html, /<h1[^>]*>王怡君早。<\/h1>/); assert.match(html, /目前無法載入，請再試一次。/);
+    assert.match(html, /<h1[^>]*>王怡君早。<\/h1>/); assert.match(html, /待辦暫時讀不到。/);
     assert.match(html, /你的資料均已保留，請稍後再試。/); assert.match(html, /class="btn o" type="submit">再試一次/);
     assert.match(html, /data-testid="confirmed-bills"/); assert.doesNotMatch(html, /\d+ 件|今天的事項皆已處理完成|data-testid="today-(mine|others)"/);
   }
   const nameless = render({ turns: { ...turns, overdue: { state: "unavailable" } }, session: { ...session, name: "" } });
-  assert.match(nameless, /<h1[^>]*>目前無法載入，請再試一次。<\/h1>/);
-  assert.equal((nameless.match(/目前無法載入，請再試一次。/g) ?? []).length, 1); assert.doesNotMatch(nameless, />早。|fixture@/);
+  assert.match(nameless, /<h1[^>]*>待辦暫時讀不到。<\/h1>/);
+  assert.equal((nameless.match(/待辦暫時讀不到。/g) ?? []).length, 1); assert.doesNotMatch(nameless, />早。|fixture@/);
 });
 
 test("forbidden/off contributes nothing; unexpected rejection becomes unavailable; no reader mutation", async () => {

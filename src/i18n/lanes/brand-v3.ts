@@ -70,8 +70,8 @@ export function shellTodayTitle(now: Date, locale: Locale) {
 const todayCopy = {
   "zh-TW": {
     title: "今天", greeting: "{name}，", greetingOnly: "{name}早。", headline: "今天有 {count} 件待你處理。",
-    waitingHeadline: "今天沒有待你處理的事項。", clearHeadline: "今天的事項皆已處理完成。", clear: "今天的事項皆已處理完成。",
-    failure: "目前無法載入，請再試一次。", failureDetail: "你的資料均已保留，請稍後再試。", retry: "再試一次",
+    waitingHeadline: "今天沒有待你處理的事項。", clearHeadline: "今天的事項皆已處理完成。", clear: "今天的事項皆已處理完成",
+    failure: "待辦暫時讀不到。", failureDetail: "你的資料均已保留，請稍後再試。", retry: "再試一次",
     sandbox: "這裡的人名、地址和金額都是範例。", mine: "待你處理・{count} 件", others: "等待他人・{count} 件",
     paymentSummary: "確認 {count} 筆繳款", vacantSummary: "找新租客 {count} 件",
     renewalSummary: "詢問 {count} 份續約", earlySummary: "提早找租客 {count} 件",
@@ -202,7 +202,7 @@ export function brandV3OwnerHomeCopy(locale: Locale) {
     leadEmpty: "{name}，目前沒有待你處理的事項。", // P52 approved by Ron 2026-11-15 20:44 PT (PENDING-RON PR-023)
     leadEmptyNoName: "目前沒有待你處理的事項。", // P52 approved by Ron 2026-11-15 20:44 PT (PENDING-RON PR-023)
     tasks: "待你處理", estimate: "估價", pending: "待核准", approve: "核准估價",
-    empty: "目前沒有待你處理的事項。", emptyDetail: "目前沒有待你處理的事項。", overview: "看總覽",
+    empty: "目前沒有待你處理的事項", emptyDetail: "目前沒有待你處理的事項。", overview: "看總覽",
     failure: "目前無法載入，請再試一次。", title: "核准這筆估價",
     prompt: "{item}估價 {amount}，要不要核准？", property: "物件", item: "項目", vendor: "廠商",
     description: "說明", version: "版本", versionNumber: "第 {n} 版",
