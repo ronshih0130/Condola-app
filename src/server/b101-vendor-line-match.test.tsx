@@ -254,6 +254,7 @@ const lineMocks = () => ({
  "next/server": requireHere("next/server"), "../brand-v2": { brandV2Enabled: () => false },
  "./config": { readLineConfig: () => ({ platformEnabled: true }) }, "./login-token": requireHere("./line/login-token"),
  "./login-routes": requireHere("./line/login-routes"),
+ "./handoff-return": requireHere("./line/handoff-return"),
 });
 for (const enabled of [false, true]) test(`finding 2: vendor_line_match ${enabled ? "ON enables" : "OFF keeps legacy"} /v/liff?org= and the token-page entry`, async () => {
  const boot = gateClient(enabled);

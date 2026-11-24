@@ -215,8 +215,8 @@ function handoffReturnPath(persona, value) {
       };
       const navigate = function (result) {
         if (result && typeof result.next === "string" &&
-            (handoffReturnPath(config.persona, result.next) || /^\/(t|o\/statements|vendor-account)$/.test(result.next) ||
-             /^\/consent(?:\/portal)?\?next=%2F(?:t|o%2Fstatements|vendor-account)$/.test(result.next))) {
+            (/^\/(t|o\/statements|vendor-account)$/.test(result.next) ||
+             /^\/consent(?:\/portal)?\?next=%2F(?:t|o%2Fstatements|vendor-account)$/.test(result.next) || handoffReturnPath(config.persona, result.next))) {
           location.assign(result.next);
         }
       };
