@@ -520,6 +520,34 @@ export class EsignFlowV3 {
     });
   }
 
+  /** B001-S3 UI read wiring: latest version visible to this party, including a newly joined pending signer.
+   * Do not filter out legacy before LIMIT: an old 3.0 version must not replace a newer legacy version.
+   * signerView repeats live-session, organization and case authorization before returning any content.
+   */
+  async signerLeaseVersion(session: Session, leaseId: string) {
+    requireEsign(session, this.enabled());
+    return this.run(session.userId, async (c) => {
+      await requireEsignOrganization(c, session, false, this.enabled());
+      await this.liveSession(c, session);
+      await this.v3Org(c, session);
+      ensure(session.kind === "tenant" || session.kind === "owner");
+      const rows = await c.query<{ case_id: string; id: string; v3: boolean }>(
+        `SELECT v.case_id::text, v.id::text, v.state->>'v3'='true' AS v3
+           FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id
+          WHERE ec.org_id=$1 AND ec.lease_id=$2
+            AND (EXISTS (SELECT 1 FROM esign_signers s WHERE s.version_id=v.id AND s.id=$3 AND s.party_role=$4)
+              OR EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(v.state->'pendingSigners','[]'::jsonb)) p
+                JOIN contacts c ON c.org_id=ec.org_id AND c.id::text=p->>'contactId'
+                WHERE p->>'role'=$4 AND c.user_id=$3 AND c.archived_at IS NULL))
+            AND NOT EXISTS (SELECT 1 FROM org_members m WHERE m.org_id=ec.org_id AND m.user_id=$3
+              AND m.status='active' AND m.role IN ('admin','manager'))
+          ORDER BY v.created_at DESC, v.id DESC LIMIT 1`,
+        [session.orgId, uuid(leaseId), session.userId, session.kind]);
+      const row = rows.rows[0];
+      return row?.v3 === true ? { caseId: row.case_id, versionId: row.id } : null;
+    });
+  }
+
   /** The signer's own step state (TEN-60-AC2/AC5/AC6/AC7). A pending (unbound) party sees step 1 only. */
   async signerView(session: Session, caseId: string, versionId: string) {
     requireEsign(session, this.enabled());
@@ -533,7 +561,25 @@ export class EsignFlowV3 {
       const day = (await c.query<{ day: string }>(
         "SELECT (clock_timestamp() AT TIME ZONE timezone)::date::text AS day FROM organizations WHERE id=$1", [session.orgId])).rows[0].day;
       const issued = s?.emailChallenge ? Date.parse(s.emailChallenge.issuedAt) : null;
+      const context = (await c.query<{ company: string; timezone: string; place: string }>(
+        `SELECT o.name AS company, o.timezone,
+                concat_ws(' ', p.name, u.label, r.label) AS place
+           FROM leases l JOIN organizations o ON o.id=l.org_id
+           JOIN properties p ON p.id=l.property_id AND p.org_id=l.org_id
+           JOIN units u ON u.id=l.unit_id AND u.org_id=l.org_id
+           LEFT JOIN rooms r ON r.id=l.target_room_id AND r.org_id=l.org_id
+          WHERE l.id=$1 AND l.org_id=$2`, [loaded.leaseId, session.orgId])).rows[0];
+      ensure(context);
+      const email = s ? (await c.query<{ email: string | null }>(
+        "SELECT email FROM esign_signers WHERE version_id=$1 AND id=$2 AND party_role=$3",
+        [versionId, s.id, s.role])).rows[0]?.email : null;
+      // Only the current party's masked address crosses the client boundary.
+      const maskedEmail = email?.replace(/^(.).*(@.*)$/, "$1***$2") ?? null;
       return {
+        caseId, versionId, leaseId: loaded.leaseId, ...context, maskedEmail,
+        versionStatus: loaded.state.status, digest: loaded.state.documentDigest,
+        challenge: s?.emailChallenge ? { issuedAt: s.emailChallenge.issuedAt, expiresAt: s.emailChallenge.expiresAt } : null,
+        identityFailed: s?.identity?.result === "failed",
         status: s?.status ?? "pending_consent", identityMethods: s?.identityMethods ?? [], signBy: loaded.state.signBy ?? null,
         halted: loaded.state.halted ?? null, expired: !!loaded.sign_by && loaded.sign_by.getTime() <= at,
         pages: (await PDFDocument.load(loaded.pdf_bytes)).getPageCount(),
@@ -541,6 +587,41 @@ export class EsignFlowV3 {
         resendsLeftToday: Math.max(0, 5 - (s?.emailResends ?? []).filter((r) => r.day === day).length),
         documentCheckPending: !!s && s.documentCheckRequired && !s.foreignDocumentCheck,
       };
+    });
+  }
+
+  /** OWN-37-AC2/AC3 read wiring for the current owner's lease/files row (including a non-signing owner).
+   * Unit selection follows RO-UNIT: active/pending_signature, started in property-local time, latest start/id.
+   */
+  async ownerLeaseFiles(session: Session, target: { leaseId: string } | { unitId: string; roomId: string | null }) {
+    requireEsign(session, this.enabled());
+    ensure(session.kind === "owner");
+    return this.run(session.userId, async (c) => {
+      await requireEsignOrganization(c, session, false, this.enabled());
+      await this.liveSession(c, session);
+      await this.v3Org(c, session);
+      const byLease = "leaseId" in target;
+      const row = (await c.query<{ lease_id: string; case_id: string | null; version_id: string | null; completed: boolean }>(
+        `SELECT l.id::text AS lease_id, v.case_id::text, v.id::text AS version_id,
+                coalesce(v.state->>'v3'='true' AND v.status IN ('fully_signed','superseded'), false) AS completed
+           FROM leases l JOIN organizations o ON o.id=l.org_id
+           JOIN properties p ON p.id=l.property_id AND p.org_id=l.org_id
+           LEFT JOIN LATERAL (SELECT ev.* FROM esign_versions ev JOIN esign_cases ec ON ec.id=ev.case_id
+             WHERE ec.lease_id=l.id AND ec.org_id=l.org_id ORDER BY ev.created_at DESC, ev.id DESC LIMIT 1) v ON true
+          WHERE l.org_id=$1 AND (($3::uuid IS NOT NULL AND l.id=$3) OR ($3::uuid IS NULL AND l.unit_id=$4
+            AND l.target_room_id IS NOT DISTINCT FROM $5::uuid AND l.status IN ('active','pending_signature')
+            AND l.start_date <= (clock_timestamp() AT TIME ZONE p.timezone)::date))
+            AND EXISTS (SELECT 1 FROM property_owners po JOIN contacts c ON c.id=po.owner_contact_id AND c.org_id=po.org_id
+              WHERE po.org_id=l.org_id AND po.property_id=l.property_id AND c.user_id=$2 AND c.archived_at IS NULL
+                AND po.effective_from <= (clock_timestamp() AT TIME ZONE o.timezone)::date
+                AND (po.effective_to IS NULL OR po.effective_to > (clock_timestamp() AT TIME ZONE o.timezone)::date))
+            AND NOT EXISTS (SELECT 1 FROM org_members m WHERE m.org_id=l.org_id AND m.user_id=$2
+              AND m.status='active' AND m.role IN ('admin','manager'))
+          ORDER BY l.start_date DESC, l.id LIMIT 1`,
+        [session.orgId, session.userId, byLease ? uuid(target.leaseId) : null,
+          byLease ? null : uuid(target.unitId), byLease || target.roomId === null ? null : uuid(target.roomId)])).rows[0];
+      return row ? { leaseId: row.lease_id, completed: row.completed,
+        caseId: row.case_id, versionId: row.version_id } : null;
     });
   }
 

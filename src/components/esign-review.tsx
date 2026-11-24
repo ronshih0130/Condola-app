@@ -8,8 +8,10 @@ import { esignUi } from "@/i18n/lanes/esign";
 /** Each iframe contains exactly one PDF page. Scrolling the outer region reaches
  * every page, rather than treating a PDF plugin's load event as a scroll proof.
  */
-export function EsignReview({ caseId, versionId, pages, locale }: {
+export function EsignReview({ caseId, versionId, pages, locale, presentation, onReview }: {
   caseId: string; versionId: string; pages: number; locale: "zh-TW" | "en";
+  presentation?: { label: string; read: string; next: string; buttonClassName: string };
+  onReview?: (form: FormData) => Promise<void>;
 }) {
   const [urls, setUrls] = useState<string[]>([]);
   const [error, setError] = useState(false);
@@ -17,7 +19,7 @@ export function EsignReview({ caseId, versionId, pages, locale }: {
   const [end, setEnd] = useState(false);
   const [retry, setRetry] = useState(0);
   const region = useRef<HTMLDivElement>(null);
-  const c = esignUi[locale], copy = esignCopy[locale]["ES-04"];
+  const c = esignUi[locale], copy = { ...esignCopy[locale]["ES-04"], ...presentation };
   useEffect(() => {
     let active = true;
     const created: string[] = [];
@@ -42,7 +44,7 @@ export function EsignReview({ caseId, versionId, pages, locale }: {
         el.scrollHeight - el.scrollTop - el.clientHeight <= 4) setEnd(true);
   }
   return <div>
-    <h4>{copy.label}</h4><p>{c.read}</p>
+    {presentation ? null : <h4>{copy.label}</h4>}<p>{presentation?.read ?? c.read}</p>
     {error ? <p role="alert">{copy.loadError} <button type="button" onClick={() => setRetry((n) => n + 1)}>{c.retry}</button></p> : null}
     <div ref={region} onScroll={scroll} tabIndex={0} aria-label={copy.label}
       style={{ height: 480, overflowY: "auto", overflowX: "hidden", width: "100%", border: "1px solid #aaa" }}>
@@ -55,11 +57,11 @@ export function EsignReview({ caseId, versionId, pages, locale }: {
       </div>)}
       <p aria-hidden="true">—</p>
     </div>
-    <form action={actionEsignStep}>
+    <form action={onReview ?? actionEsignStep}>
       <input type="hidden" name="caseId" value={caseId} />
       <input type="hidden" name="versionId" value={versionId} />
       <input type="hidden" name="step" value="review" />
-      <button type="submit" disabled={!end || error}>{copy.next}</button>
+      <button className={presentation?.buttonClassName} type="submit" disabled={!end || error}>{copy.next}</button>
     </form>
   </div>;
 }

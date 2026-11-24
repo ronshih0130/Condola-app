@@ -1,3 +1,5 @@
+import { signerLeaseUI3 } from "../../../server/esign/signer-ui";
+import { SignerRoute3, SignerPaper3 } from "../../esign-signer-v3-route";
 import React, { Suspense } from "react";
 import Link from "next/link";
 import { makeT } from "../../../i18n";
@@ -18,6 +20,9 @@ type Props = { session: Session; leaseId: string };
  * Today's ID check (above the terms), lease PDF, signed copies (same links), first-period summary and firm line stay.
  */
 async function TenantLeaseBody({ session, leaseId }: Props) {
+  const paper = await SignerPaper3({ session, leaseId });
+  const signing = await signerLeaseUI3(session, leaseId);
+  if (signing && !paper) return <SignerRoute3 view={signing} party="t" />;
   const t = makeT(session.locale);
   const view = await tenantLeaseView(session, leaseId);
   if (view.state === "error") return <TenantLeaseError locale={session.locale} />;
@@ -31,6 +36,7 @@ async function TenantLeaseBody({ session, leaseId }: Props) {
       <Link className="btn pri" href="/t/id">{t("idv_start")}</Link>
     </div> : null}
     after={<>
+      {paper}
       <FirstPeriodSummary basis={money.lease.first_period_basis} locale={session.locale} />
       <div className="t-ls-card t-ls-docs">
         <p><PdfDownloadButton href={`/api/pdf/leases/${leaseId}`} label={t("s_874a842")} failed={t("pdf_failed")} fontFailed={t("pdf_font_missing")} testId="download-lease-pdf" /></p>

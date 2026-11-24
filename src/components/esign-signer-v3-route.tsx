@@ -1,0 +1,51 @@
+import React from "react";
+import type { Session } from "../server/types";
+import type { SignerView3 } from "../lib/esign-signer-v3";
+import { actionEsignSign3, actionEsignStep3 } from "../server/esign/actions-v3";
+import { signerTasksUI3, signerLeaseUI3, ownerLeaseFilesUI3 } from "../server/esign/signer-ui";
+import { SignerV3, SigningTaskV3 } from "./esign-signer-v3";
+
+export function SignerStyle3() {
+  // eslint-disable-next-line @next/next/no-css-tags -- only rendered for the gated 3.0 signer slice
+  return <link rel="stylesheet" href="/brand/v3/signer.css" />;
+}
+export function SignerRoute3({ view, party }: { view: SignerView3; party: "t" | "o" }) {
+  return <><SignerStyle3 /><SignerV3 key={view.versionId} view={view} party={party} actions={{ step: actionEsignStep3, sign: actionEsignSign3 }} /></>;
+}
+export async function SigningHome3({ session, leaseId }: { session: Session; leaseId?: string }) {
+  const tasks = await signerTasksUI3(session, leaseId);
+  if (!tasks.length) return null;
+  return <><SignerStyle3 />{tasks.map(view => <SigningTaskV3 key={view.versionId} view={view} party={session.kind === "owner" ? "o" : "t"} />)}</>;
+}
+
+/** TEN-60-AC4/AC9 and OWN-37-AC2: the S3b reader omits voided files; no local history fallback. */
+export async function SignerPaper3({ session, leaseId }: { session: Session; leaseId: string }) {
+  const { paperContractAvailableFor, paperContractView3 } = await import("../server/paper-contract-v3");
+  if (!(await paperContractAvailableFor(session))) return null;
+  const view = await paperContractView3(session, leaseId);
+  return view?.contract ? <SignerPaperFiles3 view={view} leaseId={leaseId} /> : null;
+}
+export function SignerPaperFiles3({ view, leaseId }: { view: import("../server/paper-contract-v3").PaperContractView | null; leaseId: string }) {
+  if (!view?.contract) return null;
+  return <section className="card pad" data-testid="signer-paper-v3"><h2>已簽約（紙本）</h2>
+    <p>簽約日 {view.contract.signedOn}</p>
+    {view.contract.files.map(file => <p key={file.id}><span>{file.name}</span>{" · "}
+      <a href={`/api/paper-contract/${leaseId}/${file.id}`} target="_blank" rel="noreferrer">下載</a></p>)}
+  </section>;
+}
+
+/** R15-OWN-FILES: entry appended only after RO-UNIT's own authorization succeeds. */
+export async function OwnerLeaseFilesEntry3({ session, unitId, roomId }: { session: Session; unitId: string; roomId: string | null }) {
+  const lease = await ownerLeaseFilesUI3(session, { unitId, roomId });
+  if (!lease) return null;
+  const signing = lease.completed ? null : await signerLeaseUI3(session, lease.leaseId);
+  const paper = lease.completed || signing ? null : await SignerPaper3({ session, leaseId: lease.leaseId });
+  if (!lease.completed && !signing && !paper) return null;
+  return <section className="owner-unit-card card"><a className="owner-unit-lines" href={`/o/leases/${lease.leaseId}/esign`}>租約與合約</a>
+    {lease.completed ? <p>已完成簽署・線上</p> : paper ? <p>已簽約（紙本）</p> : signing && !signing.halted && !signing.expired && signing.versionStatus !== "voided" ? <p>待簽署</p> : null}</section>;
+}
+export function OwnerSignedFile3({ lease }: { lease: { leaseId: string; caseId: string | null; versionId: string | null } }) {
+  if (!lease.caseId || !lease.versionId) return null;
+  return <section className="card pad"><h1>租約與合約</h1><h2>已簽署的租約</h2>
+    <a href={`/api/esign/${lease.caseId}/${lease.versionId}?final=1&lease=${lease.leaseId}`} target="_blank" rel="noreferrer">下載</a></section>;
+}

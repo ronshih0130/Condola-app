@@ -1125,7 +1125,24 @@ test("Lauren 2d withPageFlagGate pages: flag OFF and every other path behave exa
       const label = `${page.path} ${sc.name}`;
       const before = await runGatePage(base, page, sc), after = await runGatePage(head, page, sc);
       assert.deepEqual(after.calls, before.calls, `${label}: the same dependency calls in the same order`);
-      assert.deepEqual(after.outcome, before.outcome, `${label}: the same element tree or error`);
+      // Spec-Change: hub 07-brand/brand-3.0-1113/stories.md OWN-37-AC3 / R15-OWN-FILES.
+      // The approved ON-only lease/files child is new since the wrapper migration. Prove its exact props,
+      // then retain the original comparison for every pre-existing node. OFF/error outcomes are untouched.
+      let comparable = after.outcome;
+      if (page.path === "src/app/o/units/[unitId]/page.tsx") {
+        const result = (after.outcome as { result?: { props?: { children?: unknown[] } } }).result;
+        const children = result?.props?.children;
+        if (Array.isArray(children)) {
+          const entry = children.at(-1) as { type?: string; props?: Record<string, unknown> } | undefined;
+          if (entry?.type === "stub:@/components/esign-signer-v3-route.OwnerLeaseFilesEntry3") {
+            assert.equal(sc.flagOff, undefined, `${label}: no files entry when OFF`);
+            assert.equal(entry.props?.unitId, sc.badId ? "bad" : UNIT);
+            const original = children.slice(0, -1);
+            comparable = { result: original.length === 1 ? original[0] : { ...result, props: { ...result?.props, children: original } } };
+          }
+        }
+      }
+      assert.deepEqual(comparable, before.outcome, `${label}: the same pre-existing element tree or error`);
       assert.match(after.calls[0] ?? "", /^consent:\[null,"page"\]:2$/, label);
       if (sc.flagOff || (sc.otherKind && page.kindGate)) {
         assert.deepEqual(after.outcome, { error: "NEXT_NOT_FOUND" }, label);

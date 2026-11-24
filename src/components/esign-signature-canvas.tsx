@@ -12,6 +12,7 @@ export type SignatureCanvasValue = {
 export type EsignSignatureCanvasProps = {
   locale?: keyof typeof esignCopy;
   disabled?: boolean;
+  presentation?: { help: string; instructions: string; clear: string; submit: string; submitting: string; clearClassName: string; submitClassName: string };
   onSubmit: (value: SignatureCanvasValue) => void | Promise<void>;
 };
 
@@ -21,6 +22,7 @@ const HEIGHT = 240;
 export default function EsignSignatureCanvas({
   locale = "zh-TW",
   disabled = false,
+  presentation,
   onSubmit,
 }: EsignSignatureCanvasProps) {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -29,7 +31,7 @@ export default function EsignSignatureCanvas({
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const copy = esignCopy[locale]["ES-05"];
+  const copy = { ...esignCopy[locale]["ES-05"], ...presentation };
 
   function updateReady() {
     setReady(acceptableSignature(strokes.current as Stroke[]));
@@ -131,8 +133,8 @@ export default function EsignSignatureCanvas({
         }}
       />
       <p id="esign-signature-instructions">{copy.instructions}</p>
-      <button type="button" onClick={clear} disabled={disabled || busy}>{copy.clear}</button>
-      <button type="button" onClick={submit} disabled={disabled || busy || !ready}>
+      <button className={presentation?.clearClassName} type="button" onClick={clear} disabled={disabled || busy}>{copy.clear}</button>
+      <button className={presentation?.submitClassName} type="button" onClick={submit} disabled={disabled || busy || !ready}>
         {busy ? copy.submitting : copy.submit}
       </button>
       {error ? <p role="alert">{error}</p> : null}
