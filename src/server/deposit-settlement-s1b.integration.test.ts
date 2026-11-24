@@ -370,6 +370,37 @@ test("idempotency (#4): refund and top-up share one ledger; replays return the f
   assert.deepEqual([x.status, y.status].sort(), ["conflict", "recorded"]);
 });
 
+test("#1 race: two refunds with distinct keys racing for the same remaining 應退 — one is recorded, the other is over_refund", async () => {
+  await clean(); await flag(true);
+  const { id } = await sentSettlement(lease, "1000000", ["800000"]);
+  const [a, b] = await Promise.all([refund("admin", lease, id, "150000"), refund("manager", lease, id, "150000")]);
+  assert.deepEqual([a.status, b.status].sort(), ["over_refund", "recorded"]);
+  assert.equal((await position(id)).remainingRefundMinor, "50000");
+  assert.equal((await db.query("SELECT count(*)::int n FROM app.deposit_settlement_payments WHERE settlement_id=$1", [id])).rows[0].n, 1);
+});
+
+test("closing recheck (#7, S1b): a delay after the refund / top-up write that outlives the session rolls back payment, revision, audit and request rows", async () => {
+  await clean(); await flag(true);
+  const refundable = await sentSettlement(lease, "1000000", ["800000"]);
+  const owing = await sentSettlement(lease2, "0", ["100000"]);
+  await db.query(`CREATE FUNCTION public.b011_test_slow_s1b() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN PERFORM pg_sleep(1); RETURN NEW; END $f$`);
+  await db.query("CREATE TRIGGER b011_test_slow_s1b AFTER INSERT ON app.deposit_settlement_revisions FOR EACH ROW EXECUTE FUNCTION public.b011_test_slow_s1b()");
+  try {
+    for (const [fn, target, s] of [["refund", lease, refundable.id], ["topup", lease2, owing.id]] as const) {
+      const late = randomUUID();
+      await db.query("INSERT INTO public.auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '600 milliseconds')", [late, USERS.admin, randomUUID()]);
+      sid[`late_${fn}`] = late;
+      const rows = async () => (await db.query(`SELECT (SELECT count(*) FROM app.deposit_settlement_payments)::int p, (SELECT count(*) FROM app.deposit_settlement_topups)::int t`)).rows[0];
+      const before = { ...(await counts()), ...(await rows()) };
+      await assert.rejects((fn === "refund" ? refund : topup)(`late_${fn}`, target, s, "1", { sub: USERS.admin }), code("42501"), fn);
+      assert.deepEqual({ ...(await counts()), ...(await rows()) }, before, fn);
+    }
+  } finally {
+    await db.query("DROP TRIGGER b011_test_slow_s1b ON app.deposit_settlement_revisions");
+    await db.query("DROP FUNCTION public.b011_test_slow_s1b()");
+  }
+});
+
 test("W3 (#7): a session that expires while the refund or top-up waits on the settlement header is refused after the wait", async () => {
   await clean(); await flag(true);
   const refundable = await sentSettlement(lease, "1000000", ["800000"]);

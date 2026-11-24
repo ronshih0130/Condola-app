@@ -154,6 +154,8 @@ test("reader: OFF never opens a transaction; pinned org/env; exact gateway args;
     [staff, { ...view("staff"), leaseId: SETTLE }]] as const)
     assert.deepEqual(await depositTopupView(session, LEASE, { v3: async () => true, transaction: client(bad, []) }), { state: "unavailable" }, JSON.stringify(bad));
   assert.throws(() => parseTopupView({ ...view("staff"), currency: "twd" }, LEASE, "staff"));
+  // B011B-C01: staff with a remaining 應補 must be offered 記錄已收; hiding it is a malformed answer.
+  assert.throws(() => parseTopupView({ ...view("staff"), canRecord: false }, LEASE, "staff"));
   // B011-R13 / PR-071: a flipped settlement (nothing owed) still shows its recorded top-ups, without 記錄已收.
   assert.ok(parseTopupView({ ...view("tenant"), owedMinor: "0" }, LEASE, "tenant"));
   // B011-R12: the paid total is bounded by bigint only (many entries of at most the cap); each entry stays capped.

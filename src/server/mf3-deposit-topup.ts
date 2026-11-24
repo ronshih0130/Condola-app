@@ -58,8 +58,8 @@ export function parseTopupView(value: unknown, leaseId: string, kind: Kind): Top
     || (v.entries as unknown[]).length > TOPUP_MAX_ENTRIES
     // Shown while anything is owed or any top-up is recorded (PR-071: recorded money never disappears).
     || (BigInt(v.owedMinor as string) <= BigInt(0) && (v.entries as unknown[]).length === 0)
-    // 記錄已收 only while a remaining 應補 is left (B011-R13).
-    || (v.canRecord === true && BigInt(v.owedMinor as string) <= BigInt(v.paidMinor as string)))
+    // 記錄已收 exactly while a remaining 應補 is left, and only for staff (B011-R13; Codex B011B-C01).
+    || v.canRecord !== (kind === "staff" && BigInt(v.owedMinor as string) > BigInt(v.paidMinor as string)))
     throw new Error("Invalid top-up view");
   let sum = BigInt(0);
   for (const row of v.entries as Record<string, unknown>[]) {
