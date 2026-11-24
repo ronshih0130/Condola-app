@@ -104,7 +104,7 @@ async function fixture(c: Client, options: { bell?: boolean } = {}) {
   };
   const signBy = (ms = 7 * 86_400_000) => new Date(Date.now() + ms).toISOString();
   const send = (s: Session, input: Partial<Parameters<EsignFlowV3["send"]>[1]> & { leaseId: string }, flow = v3) =>
-    pdf().then((bytes) => flow.send(s, { pair: "company_tenant", pdf: bytes, signBy: signBy(), foreign: [], ...input } as never));
+    pdf().then((bytes) => flow.send(s, { pair: "company_tenant", pdf: bytes, foreign: [], ...input } as never));
   /** Steps 1–4 (TEN-60-AC2) for one signer through the 3.0 commands; Email code via the injected mail. */
   const signAll = async (s: Session, caseId: string, versionId: string) => {
     await v3.step(s, { type: "consent", caseId, versionId });
@@ -367,7 +367,20 @@ test("MGT-158-AC8 expiry: steps refused after sign_by (server and DB); 重新送
   await rolledBack(async (f) => {
     const admin = await f.member("admin");
     const l = await f.lease(); const t = await f.tenant(l.id);
-    const sent = await f.send(admin.session, { leaseId: l.id, signBy: new Date(Date.now() + 1500).toISOString() });
+    // AC22 changes the public send input to a date. Keep this short expiry fixture at the internal
+    // repository boundary (which still stores instants) to exercise the unchanged DB expiry guards.
+    const sent = { caseId: randomUUID(), versionId: randomUUID() };
+    const repo = new EsignRepo({ check: async () => true }, f.run);
+    const emailOf = async (id: string) => (await f.c.query<{ email: string }>("SELECT email::text FROM auth.users WHERE id=$1", [id])).rows[0].email;
+    const adminEmail = await emailOf(admin.id), tenantEmail = await emailOf(t.userId!);
+    const signBy = new Date(Date.now() + 1500).toISOString();
+    await repo.createCase3(admin.session, { ...sent, newCase: true, leaseId: l.id, previousVersionId: null,
+      body: "Expiry fixture", pdfBytes: await f.pdf(), signingPair: "company_tenant", signBy, pending: [], signers: [
+        { id: admin.id, role: "company", email: adminEmail, identityMethods: ["email"], documentCheckRequired: false, represents: { orgId: ORG_ID, name: "S3a" } },
+        { id: t.userId!, role: "tenant", email: tenantEmail, identityMethods: ["email"], documentCheckRequired: false, contactId: t.id },
+      ] });
+    await repo.apply(admin.session, sent.caseId, { type: "send", versionId: sent.versionId, at: new Date().toISOString(),
+      termsVersion: "esign-explicit-v1", presumedConsentDeadline: signBy });
     denied(await f.savepoint(() => f.send(admin.session, { leaseId: l.id })), /Online signing already open/, "re-send while open");
     await new Promise((r) => setTimeout(r, 1800));
     denied(await f.savepoint(() => f.v3.step(t.session!, { type: "consent", caseId: sent.caseId, versionId: sent.versionId })), /Signing expired/, "server");
@@ -507,7 +520,7 @@ test("sendSigning3 phase 1 (committed rows): issuePortalInvite creates the unjoi
   const doc = await PDFDocument.create(); doc.addPage();
   const bytes = new Uint8Array(await doc.save());
   const flow = new EsignFlowV3({ enabled: () => true, secret: SECRET, font: () => FONT });
-  const input = { leaseId: lease, pair: "owner_tenant" as const, pdf: bytes, signBy: new Date(Date.now() + 86_400_000).toISOString(), foreign: [] };
+  const input = { leaseId: lease, pair: "owner_tenant" as const, pdf: bytes, signBy: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10), foreign: [] };
   const sent = await sendSigning3(session, input, "http://127.0.0.1:43123", { flow, enabled: () => true });
   const invites = await query<{ contact_id: string; kind: string; lease_id: string | null }>(
     "SELECT contact_id::text, kind::text, lease_id::text FROM invitations WHERE contact_id = ANY($1::uuid[]) AND status='pending' ORDER BY kind", [[co, owner]]);
@@ -539,7 +552,7 @@ test("contract B (code r1 BLOCKING 2): a revoked session neither acts nor reads;
     const invite = (async () => { invites++; return {} as never; }) as never;
     const accountant = (await f.member("accountant")).id;
     for (const [input, reason] of [[{ pdf: new Uint8Array() }, /PDF size/], [{ pdf: await f.pdf(), companySignerId: accountant }, /Signer not eligible/]] as const) {
-      const r = await f.savepoint(() => sendSigning3(admin.session, { leaseId: l2.id, pair: "company_tenant", signBy: f.signBy(), foreign: [], ...input } as never,
+      const r = await f.savepoint(() => sendSigning3(admin.session, { leaseId: l2.id, pair: "company_tenant", foreign: [], ...input } as never,
         "http://127.0.0.1", { flow: f.v3, invite, enabled: () => true, run: f.run as never }));
       denied(r, reason, "phase 0");
     }
@@ -576,7 +589,7 @@ test("bind race (two connections): an archive that commits while the bind waits 
       orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", kind, role, email: "s3a@example.com", name: "S3a", locale: "zh-TW", calendar: "gregorian", leaseId: null, consent: buildStoredConsent("reconsent") });
     const flow = new EsignFlowV3({ enabled: () => true, secret: SECRET, font: () => FONT });
     const doc = await PDFDocument.create(); doc.addPage();
-    const sent = await flow.send(await sess(admin, "staff", "admin"), { leaseId: lease, pair: "company_tenant", pdf: new Uint8Array(await doc.save()), signBy: new Date(Date.now() + 86_400_000).toISOString(), foreign: [] });
+    const sent = await flow.send(await sess(admin, "staff", "admin"), { leaseId: lease, pair: "company_tenant", pdf: new Uint8Array(await doc.save()), signBy: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10), foreign: [] });
     const coUser = await mkUser("吳共同");
     await query("UPDATE contacts SET user_id=$2 WHERE id=$1", [co, coUser]);
     const coSession = await sess(coUser, "tenant", null);

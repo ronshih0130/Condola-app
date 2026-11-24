@@ -64,7 +64,7 @@ test("MGT-136 copy: zh-TW verbatim from the approved frame (PR-018); GS-02 state
   assert.deepEqual([zh.itemLease, zh.itemPayment, zh.itemUnit], ["租約", "繳款", "單位"]);
   assert.equal(zh.next, "下一頁"); assert.equal(zh.prev, "上一頁");
   assert.equal(zh.noMatch, "找不到符合的紀錄"); assert.equal(zh.clear, "清除篩選");
-  assert.equal(zh.readFailed, "這裡暫時讀不到，請再試一次。"); assert.equal(zh.retry, "再試一次");
+  assert.equal(zh.readFailed, "目前無法載入，請再試一次。"); assert.equal(zh.retry, "再試一次");
   assert.deepEqual(Object.keys(en).sort(), Object.keys(zh).sort());
   for (const value of Object.values(en)) assert.ok(value && !/[一-鿿]/.test(value), value);
   // The frame's three entries, character for character.
@@ -277,7 +277,7 @@ test("MGT-136-AC5 states: no match → 「找不到符合的紀錄」 + 「清�
   assert.match(loading, /aria-busy="true"/); assert.equal((loading.match(/v3-audit-skeleton/g) ?? []).length, 5);
   assert.doesNotMatch(loading, /<form|<a |<select|下一頁/);
   const error = renderToStaticMarkup(<AuditError locale="zh-TW" retryHref="/m/audit?item=unit" />);
-  assert.match(error, /role="alert"><p>這裡暫時讀不到，請再試一次。<\/p><a class="btn" href="\/m\/audit\?item=unit">再試一次<\/a>/);
+  assert.match(error, /role="alert"><p>目前無法載入，請再試一次。<\/p><a class="btn" href="\/m\/audit\?item=unit">再試一次<\/a>/);
   assert.doesNotMatch(error, /<form|audit-v3-list/);
 });
 

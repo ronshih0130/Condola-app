@@ -25,7 +25,7 @@ const copy = {
     devices: "登入中的裝置",
     deviceCount: (count: number) => `${count} 台`,
     language: "介面語言",
-    readFailed: "這裡暫時讀不到，請再試一次。",
+    readFailed: "目前無法載入，請再試一次。",
     retry: "再試一次",
   },
   en: {

@@ -30,7 +30,7 @@ const copy = {
     prev: "上一頁",
     noMatch: "找不到符合的紀錄",
     clear: "清除篩選",
-    readFailed: "這裡暫時讀不到，請再試一次。",
+    readFailed: "目前無法載入，請再試一次。",
     retry: "再試一次",
   },
   en: {

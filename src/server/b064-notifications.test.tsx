@@ -103,7 +103,7 @@ test("OWN-29-AC5 / TEN-50-AC5 / VEN-16-AC4: skeleton without a count; in-place r
   const loading = html(<NotificationLoadingV3 locale="zh-TW" party="t" />);
   assert.match(loading, /aria-busy="true"/); assert.doesNotMatch(loading, /\d+ 則|0 件|NT\$/, "no count, no amount");
   assert.equal(html(<NotificationErrorV3 locale="zh-TW" party="o" retryHref="/o/notifications" />),
-    '<section class="v3-notifications" data-testid="notifications-error"><div class="noti-alert" role="alert"><p>這裡暫時讀不到，請再試一次。</p><a class="noti-primary" href="/o/notifications">再試一次</a></div></section>');
+    '<section class="v3-notifications" data-testid="notifications-error"><div class="noti-alert" role="alert"><p>目前無法載入，請再試一次。</p><a class="noti-primary" href="/o/notifications">再試一次</a></div></section>');
 });
 
 test("N-DEEP (PLT-43-AC2): party sentence with {公司}; staff B1-NOPERM sentence; drawing 26", () => {

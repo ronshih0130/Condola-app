@@ -28,7 +28,7 @@ const copy = {
     uploadBefore: "上傳處理前照片",
     uploadAfter: "上傳處理後照片",
     closedInfo: "這一案已結案，照片不能再改。要補照片，請{company}重開這一案。",
-    readError: "這裡暫時讀不到，請再試一次。",
+    readError: "目前無法載入，請再試一次。",
     saveError: "沒有存成功，請再試一次。",
     retry: "再試一次",
     // B-066: R10-RVJOB-EST (VEN-19-AC8), GS-52 approved lead (VEN-19-AC1), VEN-20-AC3 empty group.

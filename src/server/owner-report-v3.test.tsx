@@ -183,7 +183,7 @@ test("O-STATES: blank loading and in-place error never show the empty state", as
   const loading = renderToStaticMarkup(<OwnerReportLoading locale="zh-TW" />);
   assert.match(loading, /aria-busy="true"/); assert.doesNotMatch(loading, /NT\$|0 件|statement-rent/);
   const failure = renderToStaticMarkup(await OwnerReportPage({ session: actor, month: "2026-10" }));
-  assert.match(failure, /這裡暫時讀不到，請再試一次。/); assert.match(failure, /href="\/o\/statements\?month=2026-10"[^>]*>再試一次/);
+  assert.match(failure, /目前無法載入，請再試一次。/); assert.match(failure, /href="\/o\/statements\?month=2026-10"[^>]*>再試一次/);
   assert.doesNotMatch(failure, /statement-document|NT\$|btn pri/);
   for (const html of [loading, failure]) assert.doesNotMatch(html, /data-v3-illustration|owner-report-empty|還沒有月報|No monthly reports yet/);
 });
