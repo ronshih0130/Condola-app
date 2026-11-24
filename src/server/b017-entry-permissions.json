@@ -396,6 +396,8 @@
   "src/server/portal-resend-actions.ts#actionResendPortalInvite": "leases.edit",
   "src/server/portal-resend.ts#resendPortalInvite": "leases.edit",
   "src/server/portal-resend.ts#portalResendControl": "leases.edit",
+  "src/server/invite-card.ts#inviteCardV3": "leases.edit",
+  "src/server/invite-card.ts#leaseInviteCardsV3": "leases.edit",
   "src/server/recipient-channels.ts#recipientChannelPlan": "tenants.contact",
   "src/server/tenant-account-actions.ts#actionRevokeTenantSession": null,
   "src/server/tenant-account.ts#tenantSessions": null,
