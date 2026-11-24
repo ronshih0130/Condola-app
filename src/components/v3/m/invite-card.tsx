@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useActionState, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { makeT, type Locale } from "../../../i18n";
 import { errorText } from "../../../i18n/errors";
@@ -13,11 +14,25 @@ import { actionIssuePortalInvite } from "../../../server/auth-actions";
 import type { InviteCardData } from "../../../server/invite-card";
 import { actionResendPortalInvite } from "../../../server/portal-resend-actions";
 
-type CardData = Extract<InviteCardData, { state: "none" | "pending" }>;
+type CardData = Exclude<InviteCardData, { state: "joined" }>;
 type Props = {
-  kind: "owner" | "tenant"; contactId: string; leaseId?: string; title: string;
+  kind: "owner" | "tenant"; contactId: string; leaseId?: string; title: string; name: string;
+  /** Tenant cards (R20-TEN-INVITE-MULTI): the party role shown on the 身分 row. */
+  partyRole?: "primary" | "co_tenant";
   data: CardData; requestId: string; locale: Locale;
 };
+
+/** MGT-160-AC9 (R20-INVITE-ELSEWHERE-L / -O): only the line and the link; no action that could revoke the other one. */
+function InviteElsewhere({ title, name, data, locale }: { title: string; name: string; data: Extract<CardData, { state: "elsewhere" }>; locale: Locale }) {
+  const c = inviteCardCopy(locale);
+  const line = c.elsewhere.replace("{name}", name).replace("{role}", data.role === "owner" ? c.roleOwner : c.roleTenant)
+    .replace("{sep}", data.place ? c.sep : "").replace("{place}", data.place);
+  return <section className="v3-invite" data-testid="v3-invite-card" data-state="elsewhere">
+    <h2>{title}</h2>
+    <p className="v3-invite-line" data-testid="v3-invite-elsewhere">{line}</p>
+    <Link className="v3-invite-text" href={data.href} data-testid="v3-invite-elsewhere-link">{c.elsewhereLink}</Link>
+  </section>;
+}
 
 /**
  * B-005 S2 — the 3.0 invite card (R14-OWN-INVITE, R17-TEN-INVITE, R17-INVITE-NONE, R17-INVITE-RESENT, R17-REGEN;
@@ -27,12 +42,18 @@ type Props = {
  * The page keys this card by kind/contact/lease, never by invitation, so the copied link and an open dialog survive
  * router.refresh(); only the resend form is keyed by its invitation (sourceId).
  */
-export function InviteCardV3({ kind, contactId, leaseId, title, data, requestId, locale }: Props) {
+export function InviteCardV3(props: Props) {
+  if (props.data.state === "elsewhere") return <InviteElsewhere title={props.title} name={props.name} data={props.data} locale={props.locale} />;
+  return <InviteActions {...props} data={props.data} />;
+}
+
+function InviteActions({ kind, contactId, leaseId, title, partyRole, data, requestId, locale }: Props & { data: Extract<CardData, { state: "none" | "pending" }> }) {
   const c = inviteCardCopy(locale), t = makeT(locale);
   const router = useRouter();
   const pathname = usePathname() || "";
   const [url, setUrl] = useState("");
-  const [copied, setCopied] = useState<{ name: string; email: string } | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [recipient, setRecipient] = useState({ name: "", email: "" });
   const [failed, setFailed] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -44,7 +65,7 @@ export function InviteCardV3({ kind, contactId, leaseId, title, data, requestId,
 
   // A different page target starts clean (portal-invite-button.tsx does the same); a refresh of this one does not.
   useEffect(() => {
-    setUrl(""); setCopied(null); setFailed(false); setError(""); setBusy(false); setQrUrl("");
+    setUrl(""); setCopied(false); setRecipient({ name: "", email: "" }); setFailed(false); setError(""); setBusy(false); setQrUrl("");
   }, [pathname, kind, contactId, leaseId]);
 
   /** Issue or reuse the link for the live page target. `clipboard` false is 顯示 QR (no copy). */
@@ -58,12 +79,13 @@ export function InviteCardV3({ kind, contactId, leaseId, title, data, requestId,
     if (live.kind === "owner" && !sameId(contact, current.contactId)) { setError(t(rotate ? "i_portal_link_mismatch" : "i_portal_copy_failed")); return null; }
     if (live.kind === "tenant" && !sameId(lease ?? "", current.leaseId ?? "")) { setError(t(rotate ? "i_portal_link_mismatch" : "i_portal_copy_failed")); return null; }
     setBusy(true); setError("");
-    if (rotate) { setUrl(""); setCopied(null); setFailed(false); }
+    if (rotate) { setUrl(""); setCopied(false); setFailed(false); }
     let resolveLink: (value: string) => void = () => {};
     let rejectLink: (reason: unknown) => void = () => {};
     const link = new Promise<string>((resolve, reject) => { resolveLink = resolve; rejectLink = reject; });
+    // Observe a rejection even when no clipboard subscribes to the link (Codex S2A-R01).
+    void link.catch(() => undefined);
     const copyPromise = clipboard ? startPortalCopy(link, navigator.clipboard ?? {}) : null;
-    if (!copyPromise) void link.catch(() => undefined);
     try {
       const result = await actionIssuePortalInvite({ kind: live.kind, contactId: contact, pageId, leaseId: lease, rotate });
       if (!result.ok) { rejectLink(new Error("issue")); await copyPromise; setError(errorText(t, result.error)); return null; }
@@ -73,8 +95,9 @@ export function InviteCardV3({ kind, contactId, leaseId, title, data, requestId,
       if (copyPromise) {
         const outcome = await copyPromise;
         setUrl(result.url);
-        if (outcome.ok) { setCopied({ name: result.name, email: result.email }); setFailed(false); }
-        else { setCopied(null); setFailed(true); }
+        setRecipient({ name: result.name, email: result.email });
+        setCopied(outcome.ok);
+        setFailed(!outcome.ok);
       }
       router.refresh();
       return result.url;
@@ -93,7 +116,7 @@ export function InviteCardV3({ kind, contactId, leaseId, title, data, requestId,
     if (!text) return;
     void startPortalCopy(Promise.resolve(text), navigator.clipboard ?? {}).then(outcome => {
       setFailed(!outcome.ok);
-      if (outcome.ok) setCopied({ name: copied?.name ?? "", email: copied?.email ?? "" });
+      setCopied(outcome.ok);
     });
   }
 
@@ -112,6 +135,9 @@ export function InviteCardV3({ kind, contactId, leaseId, title, data, requestId,
   const resend = pending && pending.channel && pending.resend ? pending.resend : null;
   return <section className="v3-invite" data-testid="v3-invite-card" data-state={pending ? (resend?.used ? "resent" : "pending") : "none"}>
     <h2>{title}</h2>
+    {kind === "tenant" && partyRole ? <dl className="v3-invite-kv">
+      <div><dt>{c.identity}</dt><dd data-testid="v3-invite-role">{partyRole === "primary" ? c.primary : c.coTenant}</dd></div>
+    </dl> : null}
     {pending ? <dl className="v3-invite-kv">
       <div><dt>{c.sentAt}</dt><dd className="num" data-testid="v3-invite-sent-at">{pending.sentAt}</dd></div>
       {pending.to ? <div><dt>{c.sentTo}</dt><dd className="num" data-testid="v3-invite-sent-to">{pending.to}</dd></div> : null}
@@ -126,7 +152,7 @@ export function InviteCardV3({ kind, contactId, leaseId, title, data, requestId,
     </div>
     {pending && !resend?.used ? <p className="v3-invite-note" data-testid="v3-invite-regen-line">{c.regenLine}</p> : null}
     {copied && url && !failed ? <p className="v3-invite-feedback" role="status" data-testid="v3-invite-copied" data-url={url}>
-      {t("i_portal_copied_for", { name: copied.name, email: copied.email })}</p> : null}
+      {t("i_portal_copied_for", { name: recipient.name, email: recipient.email })}</p> : null}
     {failed && url ? <div className="v3-invite-fallback" data-testid="v3-invite-fallback">
       <p role="alert">{t("i_portal_copy_failed")}</p>
       <input className="v3-invite-link" readOnly value={url} aria-label={c.copy} data-testid="v3-invite-link" onFocus={event => event.currentTarget.select()} />

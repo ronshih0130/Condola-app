@@ -30,21 +30,22 @@ function compile(text: string, mocks: Record<string, unknown>) {
 }
 const card = compile(source("src/components/v3/m/invite-card.tsx"), {
   "next/navigation": { usePathname: () => "/m/owners/c1", useRouter: () => ({ refresh() {} }) },
+  "next/link": { __esModule: true, default: ({ children, ...props }: React.PropsWithChildren<Record<string, unknown>>) => <a {...props}>{children}</a> },
   "../../../i18n": i18n, "../../../i18n/errors": errors, "../../../i18n/lanes/brand-v3-invite-card": lane,
   "../../../i18n/portal-resend": resendCopy, "../../../lib/portal-copy": portalCopy, "../../../lib/portal-page": portalPage,
   "../../../lib/staff-invite-qr": qr,
   "../../../server/auth-actions": { actionIssuePortalInvite: async () => assert.fail("no issue during render") },
   "../../../server/portal-resend-actions": { actionResendPortalInvite: async () => assert.fail("no resend during render") },
 }) as { InviteCardV3: (props: Record<string, unknown>) => React.ReactElement };
-type Data = Extract<InviteCardData, { state: "none" | "pending" }>;
+type Data = Exclude<InviteCardData, { state: "joined" }>;
 const pending = (patch: Partial<Extract<Data, { state: "pending" }>> = {}): Data => ({
   state: "pending", inviteId: "i1", sentAt: "11/20 10:12", to: "c***@gmail.com", channel: "email",
   resend: { sourceId: "i1", company: "安居物業", used: false }, ...patch,
 });
-function html(data: Data, kind: "owner" | "tenant" = "owner") {
-  const title = kind === "owner" ? "邀請" : "租客邀請";
+function html(data: Data, kind: "owner" | "tenant" = "owner", partyRole: "primary" | "co_tenant" = "primary", name = "陳怡君") {
+  const title = kind === "owner" ? "邀請" : lane.inviteCardCopy("zh-TW").tenantTitle.replace("{name}", name);
   return renderToStaticMarkup(<card.InviteCardV3 kind={kind} contactId="c1" leaseId={kind === "tenant" ? "l1" : undefined} title={title}
-    data={data} requestId="r1" locale="zh-TW" />);
+    name={name} partyRole={kind === "tenant" ? partyRole : undefined} data={data} requestId="r1" locale="zh-TW" />);
 }
 const text = (markup: string) => markup.replace(/<dialog[\s\S]*?<\/dialog>/g, "").replace(/<[^>]+>/g, " ");
 
@@ -58,9 +59,12 @@ test("MGT-160-AC1: owner pending card shows 邀請時間, masked 寄到, the fou
   assert.match(out, /data-state="pending"/);
 });
 
-test("MGT-160-AC2: tenant card 「租客邀請」 with a phone invitation offers 再寄一次簡訊", () => {
-  const visible = text(html(pending({ to: "09**-***-678", channel: "phone" }), "tenant"));
-  for (const s of ["租客邀請", "09**-***-678", "再寄一次簡訊", "顯示 QR", "重新產生連結"]) assert.ok(visible.includes(s), s);
+test("MGT-160-AC2 / AC7 / AC8: tenant card 「租客邀請・{名字}」 with 身分; a phone-only invitation offers 再寄一次簡訊", () => {
+  const visible = text(html(pending({ to: "09**-***-112", channel: "phone" }), "tenant", "co_tenant", "林子豪"));
+  for (const s of ["租客邀請・林子豪", "身分", "共同承租人", "09**-***-112", "再寄一次簡訊", "顯示 QR", "重新產生連結"]) assert.ok(visible.includes(s), s);
+  const primary = text(html(pending(), "tenant", "primary", "陳怡君"));
+  for (const s of ["租客邀請・陳怡君", "主要租客", "c***@gmail.com", "再寄一次 Email"]) assert.ok(primary.includes(s), s);
+  assert.equal(text(html(pending())).includes("身分"), false, "the owner card has no 身分 row");
   assert.equal(visible.includes("再寄一次 Email"), false);
 });
 
@@ -101,6 +105,26 @@ test("MGT-160-AC5: a 3.0 dialog confirms regenerate; no browser confirm; copy st
   assert.match(file, /readOnly value=\{url\}/, "clipboard fallback");
 });
 
+test("MGT-160-AC9: a pending invitation elsewhere shows only the line and 「前往該邀請」, no action", () => {
+  const out = html({ state: "elsewhere", role: "owner", place: "信義路 2 樓", href: "/m/owners/c9" }, "tenant", "primary", "陳志豪");
+  const visible = text(out);
+  assert.ok(visible.includes("租客邀請・陳志豪"));
+  assert.ok(visible.includes("陳志豪已有一份待接受的邀請（屋主・信義路 2 樓）。該邀請接受或失效後，即可在此邀請。"));
+  assert.match(out, /<a[^>]*href="\/m\/owners\/c9"[^>]*>前往該邀請<\/a>/);
+  for (const s of ["複製連結", "顯示 QR", "再寄一次", "重新產生連結", "邀請時間"]) assert.equal(out.includes(s), false, s);
+  assert.equal(out.includes("<button"), false);
+  assert.equal(out.includes("<dialog"), false);
+  const owner = text(html({ state: "elsewhere", role: "tenant", place: "民生東路 3 樓", href: "/m/leases/l9" }, "owner", "primary", "陳志豪"));
+  assert.ok(owner.includes("陳志豪已有一份待接受的邀請（租客・民生東路 3 樓）。"));
+});
+
+test("S2A-R01 / R02: the link rejection is always observed; the recipient survives a manual retry", () => {
+  const file = source("src/components/v3/m/invite-card.tsx");
+  assert.ok(file.indexOf("void link.catch(() => undefined);") < file.indexOf("const copyPromise = clipboard ?"));
+  assert.match(file, /setRecipient\(\{ name: result\.name, email: result\.email \}\);/);
+  assert.match(file, /i_portal_copied_for", \{ name: recipient\.name, email: recipient\.email \}/);
+});
+
 test("MGT-160-AC6: owner page keeps OwnerForm below the card and puts the crumb in the page head", () => {
   const page = source("src/app/m/owners/[id]/page.tsx");
   const branch = page.slice(page.indexOf("if (cardData) {"), page.indexOf("const ready ="));
@@ -112,7 +136,8 @@ test("MGT-160-AC6: owner page keeps OwnerForm below the card and puts the crumb 
   assert.match(page, /PortalInviteButton/);
   const lease = source("src/app/m/leases/[id]/page.tsx");
   assert.match(lease, /id="tenant-invite"/);
-  assert.match(lease, /key=\{`tenant:\$\{lease\.tenant_contact_id\}:\$\{id\}`\}/);
+  assert.match(lease, /key=\{`tenant:\$\{card\.contactId\}:\$\{id\}`\}/);
+  assert.match(page, /card && card\.state !== "joined"/, "the owner page also renders the elsewhere card on 3.0");
 });
 
 test("MGT-160-AC1/AC2 masks and time: as drawn", () => {

@@ -35,12 +35,13 @@ export default async function EditOwnerPage({
   const [owner, properties] = await Promise.all([ownerEditor(session, id), listProperties(session)]);
   if (!owner) notFound();
   const staffInviter = session.role === "admin" || session.role === "manager";
-  // B-005 S2 (R14-OWN-INVITE, R17-*; MGT-160-AC1…AC6): under brand_v3 a not-joined owner gets the 3.0 page head,
+  // B-005 S2a (R14-OWN-INVITE, R17-*, R20-INVITE-ELSEWHERE-O; MGT-160-AC1…AC6, AC9): under brand_v3 a not-joined owner gets the 3.0 page head,
   // the 「邀請」 card and today's OwnerForm below it. Any other state, or any failure, keeps today's page.
   const card: InviteCardData | null = staffInviter && await brandV3EnabledForOrg(session.orgId).catch(() => false)
     ? await inviteCardV3(session, { kind: "owner", contactId: owner.id }).catch(() => null)
     : null;
-  const cardData = card?.state === "none" || card?.state === "pending" ? card : null;
+  // R20-INVITE-ELSEWHERE-O (MGT-160-AC9): a pending invitation elsewhere also gets the 3.0 page, without actions.
+  const cardData = card && card.state !== "joined" ? card : null;
   if (cardData) {
     const c = inviteCardCopy(session.locale);
     return (
@@ -53,7 +54,7 @@ export default async function EditOwnerPage({
         </header>
         <ErrorBanner t={t} error={query.error} />
         <div key={owner.id} data-owner-page={owner.id} className="v3-invite-page">
-          <InviteCardV3 key={`owner:${owner.id}`} kind="owner" contactId={owner.id} title={c.ownerTitle} data={cardData}
+          <InviteCardV3 key={`owner:${owner.id}`} kind="owner" contactId={owner.id} title={c.ownerTitle} name={owner.name} data={cardData}
             requestId={randomUUID()} locale={session.locale} />
           <OwnerForm
             key={owner.id}

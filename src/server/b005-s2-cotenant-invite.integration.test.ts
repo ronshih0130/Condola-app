@@ -6,7 +6,7 @@ import test from "node:test";
 import { query, tx } from "./db";
 import { FlowError } from "./errors";
 import { ORG2_ID, ORG_ID, USERS } from "./ids";
-import { inviteCardV3 } from "./invite-card";
+import { inviteCardV3, leaseInviteCardsV3 } from "./invite-card";
 import { issuePortalInvite } from "./portal-invite";
 import { resendPortalInvite } from "./portal-resend";
 import { resetAndSeed } from "./seed";
@@ -151,48 +151,81 @@ test("MGT-160-AC4 app.b005_resend_used: true only for the caller's org, admin/ma
   for (const role of ["PUBLIC", "anon", "service_role"]) assert.equal(grants.includes(role), false, role);
 });
 
-test("MGT-160-AC1…AC4 card reader: none → pending (email / phone) → used; joined; elsewhere; denials", async () => {
-  const contact = await party("co_tenant", { email: "chen@gmail.com" });
-  assert.deepEqual(await inviteCardV3(admin(), { kind: "tenant", contactId: contact, leaseId: lease }), { state: "none" });
+async function cardOf(contactId: string, leaseId = lease, session = admin()) {
+  const cards = await leaseInviteCardsV3(session, leaseId);
+  return cards === null ? null : cards.find((card) => card.contactId === contactId)?.data ?? "absent";
+}
+
+test("MGT-160-AC1…AC4, AC8 lease card reader: none → pending (email first / phone) → used → regenerated", async () => {
+  const contact = await party("co_tenant", { email: "chen@gmail.com", phone: "+886912345678" });
+  assert.deepEqual(await cardOf(contact), { state: "none" });
   await issue(contact);
-  const pending = await inviteCardV3(admin(), { kind: "tenant", contactId: contact, leaseId: lease });
-  assert.equal(pending?.state, "pending");
-  if (pending?.state !== "pending") return;
-  assert.equal(pending.to, "c***@gmail.com");
+  const pending = await cardOf(contact);
+  assert.ok(pending !== null && pending !== "absent" && pending.state === "pending");
+  assert.equal(pending.to, "c***@gmail.com", "email first when both exist (MGT-160-AC8)");
   assert.equal(pending.channel, "email");
   assert.match(pending.sentAt, /^\d\d\/\d\d \d\d:\d\d$/);
   assert.equal(pending.resend, null, "INVITE_RESEND_RESULTS OFF");
   const phoneOnly = await party("co_tenant", { email: null, phone: "+886912345678" });
   await issue(phoneOnly);
-  const phone = await inviteCardV3(admin(), { kind: "tenant", contactId: phoneOnly, leaseId: lease });
-  assert.equal(phone?.state === "pending" && phone.to, "09**-***-678");
+  const phone = await cardOf(phoneOnly);
+  assert.ok(phone !== null && phone !== "absent" && phone.state === "pending" && phone.channel === "phone" && phone.to === "09**-***-678");
   await resendOn();
   try {
-    const before = await inviteCardV3(admin(), { kind: "tenant", contactId: contact, leaseId: lease });
-    assert.equal(before?.state === "pending" && before.resend?.used, false);
+    const before = await cardOf(contact);
+    assert.ok(before !== null && before !== "absent" && before.state === "pending" && before.resend?.used === false);
     assert.equal(await resend(pending.inviteId), "captured");
-    const after = await inviteCardV3(admin(), { kind: "tenant", contactId: contact, leaseId: lease });
-    assert.equal(after?.state === "pending" && after.resend?.used, true);
+    const after = await cardOf(contact);
+    assert.ok(after !== null && after !== "absent" && after.state === "pending" && after.resend?.used === true);
     await issue(contact, admin(), lease, true);
-    const rotated = await inviteCardV3(admin(), { kind: "tenant", contactId: contact, leaseId: lease });
-    assert.ok(rotated?.state === "pending" && rotated.inviteId !== pending.inviteId && rotated.resend?.used === false, "a regenerated invitation can be resent once again");
+    const rotated = await cardOf(contact);
+    assert.ok(rotated !== null && rotated !== "absent" && rotated.state === "pending" && rotated.inviteId !== pending.inviteId && rotated.resend?.used === false,
+      "a regenerated invitation can be resent once again");
   } finally { await resendOn(false); }
-  // elsewhere: the contact's pending invitation is for another lease (the writer would answer portalRenew).
-  const other = (await query<{ id: string }>(`SELECT id::text FROM leases WHERE org_id = $1 AND id <> $2 LIMIT 1`, [ORG_ID, lease])).rows[0].id;
-  await query(`INSERT INTO lease_parties (org_id, lease_id, contact_id, role) VALUES ($1, $2, $3, 'co_tenant')`, [ORG_ID, other, contact]);
-  assert.deepEqual(await inviteCardV3(admin(), { kind: "tenant", contactId: contact, leaseId: other }), { state: "elsewhere" });
-  // joined: the seeded primary tenant has a ready login and no pending invitation.
+});
+
+test("MGT-160-AC7 lease card list: primary first, co-tenants in party order; joined, occupant, guarantor, archived get no card", async () => {
   const primary = (await query<{ id: string }>(`SELECT id::text FROM contacts WHERE org_id = $1 AND user_id = $2`, [ORG_ID, USERS.tenant])).rows[0].id;
   await query(`UPDATE invitations SET status = 'revoked' WHERE contact_id = $1 AND status = 'pending'`, [primary]);
-  assert.deepEqual(await inviteCardV3(admin(), { kind: "tenant", contactId: primary, leaseId: lease }), { state: "joined" });
-  // denials
-  assert.equal(await inviteCardV3(staff(USERS.accountant, "accountant"), { kind: "tenant", contactId: contact, leaseId: lease }), null);
-  assert.equal(await inviteCardV3(staff(USERS.maintenance, "maintenance"), { kind: "tenant", contactId: contact, leaseId: lease }), null);
-  assert.equal(await inviteCardV3(admin(), { kind: "tenant", contactId: await party("occupant"), leaseId: lease }), null);
-  assert.equal(await inviteCardV3(admin(), { kind: "tenant", contactId: await party("guarantor"), leaseId: lease }), null);
-  assert.equal(await inviteCardV3(admin(), { kind: "tenant", contactId: await party("co_tenant", { archived: true }), leaseId: lease }), null);
+  assert.equal(await cardOf(primary), "absent", "a joined primary has no card");
+  const first = await party("co_tenant"), second = await party("co_tenant");
+  const occupant = await party("occupant"), guarantor = await party("guarantor"), archived = await party("co_tenant", { archived: true });
+  await rawInvite(primary);
+  const ids = (await leaseInviteCardsV3(admin(), lease))!.map((card) => card.contactId);
+  assert.equal(ids[0], primary, "primary first (a ready login with a pending invitation still has a card)");
+  assert.ok(ids.indexOf(first) > 0 && ids.indexOf(first) < ids.indexOf(second), "co-tenants in party order");
+  for (const absent of [occupant, guarantor, archived]) assert.equal(ids.includes(absent), false);
+  const cards = (await leaseInviteCardsV3(admin(), lease))!;
+  assert.equal(cards.find((card) => card.contactId === primary)?.role, "primary");
+  assert.equal(cards.find((card) => card.contactId === first)?.role, "co_tenant");
+  await query(`UPDATE invitations SET status = 'revoked' WHERE contact_id = $1 AND status = 'pending'`, [primary]);
+});
+
+test("MGT-160-AC9 elsewhere: a pending invitation for another lease or role yields the line data only, never revoked", async () => {
+  const contact = await party("co_tenant");
+  await issue(contact);
+  const other = (await query<{ id: string }>(`SELECT id::text FROM leases WHERE org_id = $1 AND id <> $2 ORDER BY id LIMIT 1`, [ORG_ID, lease])).rows[0].id;
+  await query(`INSERT INTO lease_parties (org_id, lease_id, contact_id, role) VALUES ($1, $2, $3, 'co_tenant')`, [ORG_ID, other, contact]);
+  const elsewhere = await cardOf(contact, other);
+  assert.ok(elsewhere !== null && elsewhere !== "absent" && elsewhere.state === "elsewhere");
+  assert.equal(elsewhere.role, "tenant");
+  assert.equal(elsewhere.href, `/m/leases/${lease}`);
+  assert.ok(elsewhere.place.length > 0);
+  assert.ok(await pendingId(contact), "the other invitation stays pending");
+  // An owner who is also a not-joined tenant with a pending owner invitation.
+  await query(`UPDATE contacts SET is_owner = true WHERE id = $1`, [contact]);
+  assert.deepEqual(await inviteCardV3(admin(), { kind: "owner", contactId: contact }),
+    { state: "elsewhere", role: "tenant", place: elsewhere.place, href: `/m/leases/${lease}` });
+});
+
+test("MGT-160 lease card denials: accountant and maintenance get null; a foreign org's lease lists nothing", async () => {
+  const contact = await party("co_tenant");
+  assert.equal(await leaseInviteCardsV3(staff(USERS.accountant, "accountant"), lease), null);
+  assert.equal(await leaseInviteCardsV3(staff(USERS.maintenance, "maintenance"), lease), null);
   const foreign = await party("co_tenant", { org: ORG2_ID, lease: foreignLease });
-  assert.equal(await inviteCardV3(admin(), { kind: "tenant", contactId: foreign, leaseId: foreignLease }), null);
+  const listed = await leaseInviteCardsV3(admin(), foreignLease);
+  assert.equal(listed?.length, 0);
+  assert.equal((listed ?? []).some((card) => card.contactId === foreign), false);
   assert.equal(await inviteCardV3(admin(), { kind: "owner", contactId: contact }), null, "a tenant contact is not an owner");
 });
 
