@@ -77,7 +77,7 @@ CREATE TABLE app.lease_paper_contracts (
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   UNIQUE (org_id, id),
   UNIQUE (org_id, request_id),
-  -- Initial one-record constraint; 20261124140000 replaces it with one LIVE record per lease (R22 / PR-080).
+  -- One paper contract per lease: paper is final, and there is no correction path (design OQ-S3B-1).
   UNIQUE (org_id, lease_id),
   CHECK (cardinality(source_staged_ids) = file_count),
   FOREIGN KEY (org_id, lease_id) REFERENCES public.leases(org_id, id)
@@ -107,7 +107,7 @@ CREATE TABLE app.lease_paper_contract_files (
 );
 
 COMMENT ON TABLE app.lease_paper_contracts IS
-  'B001-S3b: retained paper evidence; 20261124140000 adds the narrow void metadata transition. Never reached by ID purge or stage sweep.';
+  'B001-S3b: recorded 3.0 paper contracts (contract evidence, B-001 retention). No update or delete path; never reached by the ID purge or the stage sweep.';
 COMMENT ON TABLE app.lease_paper_contract_files IS
   'B001-S3b: files of a recorded 3.0 paper contract. Names, bytes and hashes live only here (no public.files row). No update or delete path.';
 COMMENT ON TABLE app.lease_paper_staged_files IS
