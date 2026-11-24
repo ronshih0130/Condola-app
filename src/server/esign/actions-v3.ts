@@ -13,8 +13,8 @@ import type { Stroke } from "./rules";
 import { sendSigning3 } from "./send3";
 import { esignFlowV3, type StepCommand3 } from "./v3";
 
+/** After requireCurrentConsent (called first in each action): e-sign, session, org e-sign, brand_v3. */
 async function admitted() {
-  await requireCurrentConsent();
   if (!esignEnabled()) notFound();
   const session = await guardEffectiveSession(await getSession(), "leases.edit");
   if (!(await esignAvailableFor(session))) notFound();
@@ -41,6 +41,7 @@ const failed = (error: unknown): Result => {
 
 /** MGT-158-AC1 / AC17 / AC19: send a 3.0 signing (P-ADM, P-MGR). */
 export async function actionEsignSend3(form: FormData): Promise<Result> {
+  await requireCurrentConsent();
   const session = await admitted();
   try {
     const pdf = form.get("pdf");
@@ -63,6 +64,7 @@ export async function actionEsignSend3(form: FormData): Promise<Result> {
 
 /** TEN-60-AC2 steps, MGT-158-AC3 void and AC9 document check on a 3.0 signing. */
 export async function actionEsignStep3(form: FormData): Promise<Result> {
+  await requireCurrentConsent();
   const session = await admitted();
   try {
     const base = { caseId: text(form, "caseId"), versionId: text(form, "versionId") };
@@ -84,6 +86,7 @@ export async function actionEsignStep3(form: FormData): Promise<Result> {
 
 /** TEN-60-AC2 step 4: the handwritten signature. */
 export async function actionEsignSign3(input: { caseId: string; versionId: string; digest: string; strokes: readonly Stroke[] }): Promise<Result> {
+  await requireCurrentConsent();
   const session = await admitted();
   try {
     const h = await headers();

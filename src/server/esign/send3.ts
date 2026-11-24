@@ -3,6 +3,7 @@
  * Phase 1 calls issuePortalInvite exactly as the MGT-160 card does, each call in its own transaction and lock
  * order (contact advisory lock → contact → invitations). It never shares a transaction with the e-sign locks.
  */
+import { guardEffectiveSession } from "../b017-custom-role-governance";
 import { svc } from "../db";
 import { FlowError } from "../errors";
 import { issuePortalInvite } from "../portal-invite";
@@ -18,6 +19,7 @@ export async function sendSigning3(
   requestOrigin: string,
   deps: { flow?: EsignFlowV3; invite?: Invite; enabled?: () => boolean; run?: typeof svc } = {},
 ) {
+  session = await guardEffectiveSession(session, "leases.edit");
   const enabled = deps.enabled?.() ?? esignEnabled();
   requireEsign(session, enabled);
   requireManagement(session);
