@@ -16,6 +16,7 @@ import {
   paperContractReference, runPaperStageSweep, stagePaperFile3, unstagePaperFile3,
 } from "./paper-contract-v3";
 import type { Session } from "./types";
+import { mapDbError } from "./errors";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 process.env.ESIGN_ENABLED = "true";
@@ -263,6 +264,8 @@ test("MGT-158-AC5: admin stages PDF + JPEG + WebP + PNG and records with 簽約�
 
 test("S3-R10 / S3B-R01: after a record no member-readable table carries the file name, a file hash or the contract digest", async () => {
   const manager = await member("manager"), l = await makeLease();
+  // Pending signatures (the createLease shape: no document_sha256), so the signature and event probes are not empty.
+  await c.query(`INSERT INTO lease_signatures(org_id,lease_id,contact_id,signer_role,signing_order,status) VALUES($1,$2,$3,'tenant',1,'pending')`, [ORG_ID, l.lease, l.tenantContact]);
   const secret = `B001S3B-secret-${randomUUID()}.pdf`, bytes = PDF(randomUUID());
   const ids = await staged(manager, l, [[secret, bytes]]);
   const r = await recordPaperContract3(manager, { requestId: randomUUID(), leaseId: l.lease, signedOn: await today(), stagedIds: ids });
@@ -270,6 +273,9 @@ test("S3-R10 / S3B-R01: after a record no member-readable table carries the file
   const digest = (await c.query<{ d: string }>(`SELECT digest d FROM app.lease_paper_contracts WHERE lease_id=$1`, [l.lease])).rows[0].d;
   const demoted = await member("manager");
   await c.query(`UPDATE org_members SET role='accountant' WHERE org_id=$1 AND user_id=$2`, [ORG_ID, demoted.userId]);
+  const rows = (await c.query<{ sigs: number; events: number }>(`SELECT (SELECT count(*)::int FROM lease_signatures WHERE lease_id=$1 AND status='signed') sigs,
+    (SELECT count(*)::int FROM lease_signature_events e JOIN lease_signatures s ON s.id=e.signature_id WHERE s.lease_id=$1) events`, [l.lease])).rows[0];
+  assert.deepEqual(rows, { sigs: 1, events: 1 }, "the probe reads real signature and event rows");
   for (const s of [await member("accountant"), await member("maintenance"), { ...demoted, role: "accountant" as const }, manager]) {
     const seen = await memberView(s, l.lease);
     assert.ok(!seen.includes(secret), `name visible to ${s.role}`);
@@ -593,5 +599,15 @@ test("stage sweep: OFF by default; dry_run counts only; delete needs the setting
   } finally { await c.query(`DELETE FROM platform_settings WHERE key='paper_stage_sweep'`); }
   for (const role of ["anon", "authenticated"]) {
     await refused(gw(`SELECT app.b001s3b_paper_stage_sweep('dry_run') result`, [], admin, { role }), "42501", /permission denied/);
+  }
+});
+
+test("code r1: record errors keep their reason through the rollback wrapper (42501 → forbidden, 55P03 → busy, other SQL → failed)", async () => {
+  const admin = await member("admin"), l = await makeLease();
+  const form = { requestId: randomUUID(), leaseId: l.lease, signedOn: await today(), stagedIds: [randomUUID()] };
+  for (const [sqlstate, reason] of [["42501", "forbidden"], ["55P03", "busy"], ["XX000", "failed"]] as const) {
+    const transaction = (async () => { throw mapDbError(Object.assign(new Error("probe"), { code: sqlstate })); }) as never;
+    assert.deepEqual(await recordPaperContract3(admin, form, { transaction }), { ok: false, reason }, sqlstate);
+    assert.deepEqual(await stagePaperFile3(admin, { requestId: randomUUID(), leaseId: l.lease, fileName: "a.pdf", bytes: new Uint8Array(PDF()) }, { transaction }), { ok: false, reason }, sqlstate);
   }
 });

@@ -172,7 +172,8 @@ export async function unstagePaperFile3(input: Session, form: { leaseId: string;
   } catch (error) { return failure("unstage", error); }
 }
 
-class Refused extends Error { constructor(readonly reason: PaperFailure) { super(reason); } }
+/** A typed refusal inside the record transaction. A FlowError, so the rollback wrapper (mapDbError) passes it through intact. */
+class Refused extends FlowError { constructor(readonly reason: PaperFailure) { super(`paper.${reason}`); } }
 
 const SIGNED_ON = /^(\d{4})-(\d{2})-(\d{2})$/;
 function validDate(value: unknown): value is string {
@@ -224,8 +225,10 @@ export async function recordPaperContract3(input: Session, form: { requestId: st
       return { ok: true as const, contractId: v.contractId, ...activation, replayed: false };
     });
   } catch (error) {
+    // svc rolls back and rethrows SQL errors as FlowError(key) with cause.code (mapDbError): read the SQLSTATE first.
     if (error instanceof Refused) return { ok: false, reason: error.reason };
-    if (error instanceof FlowError && error.message === "errors.idDocRequired") return { ok: false, reason: "id_required" };
+    if (error instanceof FlowError && error.key === "errors.idDocRequired") return { ok: false, reason: "id_required" };
+    if (sqlCode(error) !== undefined) return failure("record", error);
     if (error instanceof FlowError) return { ok: false, reason: "invalid" };
     return failure("record", error);
   }

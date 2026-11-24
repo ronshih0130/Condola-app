@@ -91,7 +91,11 @@ test("B001S3B-RED-FILES: on a 3.0 org no paper upload puts its file name where a
   const name = `B001S3B-red-${randomUUID()}.pdf`;
   const admin: Session = { userId: USERS.admin, sessionId: await sessionRow(USERS.admin), kind: "staff", role: "admin", orgId: ORG_ID, liveOrgId: ORG_ID,
     environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null, email: "", name: "admin" } as Session;
-  await uploadSignedLeasePdf(admin, l, { bytes: new Uint8Array(Buffer.from("%PDF-1.4 red files\n")), fileName: name }).catch(() => undefined);
+  // Base: the upload succeeds. Head: it is refused with errors.notFound on a 3.0 org. Any other error fails the test.
+  let refusal: string | null = null;
+  try { await uploadSignedLeasePdf(admin, l, { bytes: new Uint8Array(Buffer.from("%PDF-1.4 red files\n")), fileName: name }); }
+  catch (error) { refusal = String((error as { key?: string }).key ?? error); }
+  assert.ok(refusal === null || refusal === "errors.notFound", `unexpected upload failure: ${refusal}`);
   await c.query("BEGIN");
   let seen = -1;
   try {

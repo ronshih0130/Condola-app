@@ -341,17 +341,21 @@ REVOKE ALL ON FUNCTION app.b001s3b_enabled(uuid), app.b001s3b_scope(uuid, uuid, 
 CREATE FUNCTION app.b001s3b_paper_stage(p_org uuid, p_live uuid, p_env text, p_session uuid, p_request uuid, p_lease uuid,
   p_name text, p_bytes bytea)
 RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '3s' AS $$
-DECLARE a record; v_lease uuid; v_mime text; v_sha text; v_prior app.lease_paper_staged_files; v_count integer; v_id uuid;
+DECLARE a record; v_lease uuid; v_mime text; v_sha text; v_prior app.lease_paper_staged_files; v_count integer; v_id uuid; v_uploader uuid;
 BEGIN
   IF p_org IS NULL OR p_live IS NULL OR p_env IS NULL OR p_session IS NULL THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE = '42501'; END IF;
   IF p_request IS NOT NULL THEN PERFORM pg_advisory_xact_lock(hashtextextended('b001s3b/request/' || p_org::text || '/' || p_request::text, 0)); END IF;
+  PERFORM 1 FROM public.organizations o WHERE o.id = p_org FOR SHARE;
   SELECT l.id INTO v_lease FROM public.leases l WHERE l.org_id = p_org AND l.id = p_lease FOR KEY SHARE;
+  -- One counter per (lease, uploader), so the 20-file limit holds under concurrent stages. Lock target only: the session's
+  -- user; admission below decides (all business locks precede it).
+  SELECT s.user_id INTO v_uploader FROM public.auth_sessions s WHERE s.id = p_session;
+  PERFORM pg_advisory_xact_lock(hashtextextended('b001s3b/stage/' || p_org::text || '/' || coalesce(p_lease::text, '') || '/' || coalesce(v_uploader::text, ''), 0));
   SELECT * INTO a FROM app.b001s3b_admit(p_org, p_live, p_env, p_session);
   IF a.actor IS NULL THEN RETURN '{"status":"disabled"}'::jsonb; END IF;
+  IF a.actor IS DISTINCT FROM v_uploader THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE = '42501'; END IF;
   IF p_request IS NULL THEN RETURN '{"status":"invalid"}'::jsonb; END IF;
   IF v_lease IS NULL THEN RETURN '{"status":"not_found"}'::jsonb; END IF;
-  -- One counter per (lease, uploader), so the 20-file limit holds under concurrent stages.
-  PERFORM pg_advisory_xact_lock(hashtextextended('b001s3b/stage/' || p_org::text || '/' || p_lease::text || '/' || a.actor::text, 0));
   v_sha := CASE WHEN p_bytes IS NULL THEN NULL ELSE encode(sha256(p_bytes), 'hex') END;
   SELECT * INTO v_prior FROM app.lease_paper_staged_files s WHERE s.org_id = p_org AND s.request_id = p_request;
   IF FOUND THEN
@@ -384,6 +388,7 @@ RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_ca
 DECLARE a record; v_id uuid;
 BEGIN
   IF p_org IS NULL OR p_live IS NULL OR p_env IS NULL OR p_session IS NULL THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE = '42501'; END IF;
+  PERFORM 1 FROM public.organizations o WHERE o.id = p_org FOR SHARE;
   SELECT s.id INTO v_id FROM app.lease_paper_staged_files s WHERE s.org_id = p_org AND s.lease_id = p_lease AND s.id = p_staged FOR UPDATE;
   SELECT * INTO a FROM app.b001s3b_admit(p_org, p_live, p_env, p_session);
   IF a.actor IS NULL THEN RETURN '{"status":"disabled"}'::jsonb; END IF;
@@ -405,7 +410,9 @@ DECLARE a record; v_lease uuid; v_prior app.lease_paper_contracts; v_today date;
 BEGIN
   IF p_org IS NULL OR p_live IS NULL OR p_env IS NULL OR p_session IS NULL THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE = '42501'; END IF;
   IF p_request IS NOT NULL THEN PERFORM pg_advisory_xact_lock(hashtextextended('b001s3b/request/' || p_org::text || '/' || p_request::text, 0)); END IF;
-  -- The lease row first: every e-sign version write locks it (a_b001_parent_before_version), so record and send serialise.
+  -- The org row FOR SHARE (a flag change waits for this call), then the lease row: every e-sign version write locks it
+  -- (a_b001_parent_before_version), so record and send serialise.
+  PERFORM 1 FROM public.organizations o WHERE o.id = p_org FOR SHARE;
   SELECT l.id INTO v_lease FROM public.leases l WHERE l.org_id = p_org AND l.id = p_lease FOR UPDATE;
   PERFORM 1 FROM app.lease_paper_staged_files s
    WHERE s.org_id = p_org AND s.lease_id = p_lease AND s.id = ANY (coalesce(p_staged, ARRAY[]::uuid[])) ORDER BY s.id FOR UPDATE;
