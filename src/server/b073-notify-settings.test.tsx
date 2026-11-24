@@ -51,7 +51,7 @@ test("MGT-135 copy: zh-TW approved frame (PR-018) with B-125 R16-TONE lead/foote
   assert.deepEqual([zh.tenant, zh.tenantNote, zh.tenantLease, zh.tenantLeaseSub, zh.tenantOverdue, zh.tenantOverdueSub],
     ["寄給租客的", "只有管理員看得到這一塊。", "租約到期", "租約快到期時提醒租客。", "租金逾期", "租金逾期時提醒租客。"]);
   assert.equal(zh.footer, "此頁僅儲存設定，變更後不會因此另外寄送通知。");
-  assert.deepEqual([zh.readFailed, zh.retry, zh.saveFailed], ["這裡暫時讀不到，請再試一次。", "再試一次", "沒有存成功，請再試一次。"]);
+  assert.deepEqual([zh.readFailed, zh.retry, zh.saveFailed], ["目前無法載入，請再試一次。", "再試一次", "沒有存成功，請再試一次。"]);
   // MGT-135-AC2 我的帳號 line: the approved R5-ACCT frame sentence, verbatim.
   assert.equal(zh.movedBefore + zh.movedLink + zh.movedAfter, "提醒信的開關在「通知設定」；全公司的兩步驟驗證規則在「團隊」。");
   const en = brandV3NotifyCopy("en");
@@ -71,9 +71,9 @@ test("MGT-135-AC5 loading: skeletons hold the layout; no switches, buttons or va
   assert.ok((html.match(/v3-notify-skeleton/g) ?? []).length >= 4);
 });
 
-test("MGT-135 read failure: 「這裡暫時讀不到，請再試一次。」 + 「再試一次」, switches hidden", () => {
+test("MGT-135 read failure: 「目前無法載入，請再試一次。」 + 「再試一次」, switches hidden", () => {
   const html = renderToStaticMarkup(<NotifyError locale="zh-TW" />);
-  assert.match(html, /這裡暫時讀不到，請再試一次。/);
+  assert.match(html, /目前無法載入，請再試一次。/);
   assert.match(html, /<a class="btn" href="\/m\/notify">再試一次<\/a>/);
   assert.equal(switches(html).length, 0);
 });

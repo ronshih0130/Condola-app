@@ -54,7 +54,7 @@ test("VEN-19-AC5: est-empty, est-loading (no amount, never NT$0) and est-error i
   assert.doesNotMatch(loading.replace(/<[^>]*>/g, ""), /NT\$|\d/, "no amount text while loading");
   assert.match(loading, /aria-busy="true"/);
   const error = renderToStaticMarkup(<EstimateReadError locale="zh-TW" heading="h" />);
-  assert.ok(error.includes("這裡暫時讀不到，請再試一次。") && error.includes(">再試一次<"));
+  assert.ok(error.includes("目前無法載入，請再試一次。") && error.includes(">再試一次<"));
 });
 
 test("VEN-19-AC9 / AC2: compose always shows the static hint, never a threshold; with versions it compares oldest first", () => {
@@ -170,7 +170,7 @@ test("MGT-123-AC1 / AC5 / AC7: m-est is read only, oldest first, with 送出時�
   assert.equal(renderToStaticMarkup(<TicketEstimatesV3 locale="zh-TW" estimates={{ state: "off" }} />), "");
   assert.equal(renderToStaticMarkup(<TicketEstimatesV3 locale="zh-TW" estimates={{ state: "ready", rows: [] }} />), "");
   const error = renderToStaticMarkup(<TicketEstimatesV3 locale="zh-TW" estimates={{ state: "unavailable" }} />);
-  assert.ok(error.includes("這裡暫時讀不到，請再試一次。") && error.includes("再試一次"));
+  assert.ok(error.includes("目前無法載入，請再試一次。") && error.includes("再試一次"));
 });
 
 test("MGT-123-AC6: after a re-dispatch each card names its vendor; the head line counts the current vendor's own versions", () => {

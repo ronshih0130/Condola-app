@@ -612,3 +612,27 @@ test("code r1: record errors keep their reason through the rollback wrapper (425
     assert.deepEqual(await stagePaperFile3(admin, { requestId: randomUUID(), leaseId: l.lease, fileName: "a.pdf", bytes: new Uint8Array(PDF()) }, { transaction }), { ok: false, reason }, sqlstate);
   }
 });
+
+// ---------- metering (Ron 2026-11-24 PR-079 OQ-S3B-5) ----------
+test("PR-079 OQ-S3B-5: with usage_events ON a paper record meters stored_bytes per file and no signatures event", async () => {
+  const admin = await member("admin"), l = await makeLease("draft");
+  const saved = (await c.query<{ v: unknown }>(`SELECT value v FROM platform_settings WHERE key='usage_events'`)).rows[0]?.v ?? null;
+  const flags = (await c.query<{ f: unknown }>(`SELECT feature_flags f FROM organizations WHERE id=$1`, [ORG_ID])).rows[0].f;
+  try {
+    await c.query(`UPDATE organizations SET feature_flags=feature_flags || '{"usage_events":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+    const set = await c.query(`UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key='usage_events'`, [ORG_ID]);
+    assert.equal(set.rowCount, 1, "the usage_events platform setting exists, so metering is really ON");
+    const ids = await staged(admin, l, [["a.pdf", PDF("m1")], ["b.png", PNG]]);
+    const r = await recordPaperContract3(admin, { requestId: randomUUID(), leaseId: l.lease, signedOn: await today(), stagedIds: ids });
+    assert.ok(r.ok, JSON.stringify(r));
+    const contractId = (r as { contractId: string }).contractId;
+    const rows = (await c.query<{ dimension: string; n: number; q: string }>(`SELECT u.dimension, count(*)::int n, sum(u.quantity)::text q FROM app.usage_events u
+      WHERE u.org_id=$1 AND (u.source_id=$2 OR u.source_id IN (SELECT f.id::text FROM app.lease_paper_contract_files f WHERE f.contract_id=$2::uuid))
+      GROUP BY u.dimension ORDER BY u.dimension`, [ORG_ID, contractId])).rows;
+    const bytes = (await c.query<{ q: string }>(`SELECT sum(size_bytes)::text q FROM app.lease_paper_contract_files WHERE contract_id=$1`, [contractId])).rows[0].q;
+    assert.deepEqual(rows, [{ dimension: "stored_bytes", n: 2, q: bytes }], "B001S3B-METER: paper recorded a signatures usage event or wrong stored_bytes");
+  } finally {
+    await c.query(`UPDATE organizations SET feature_flags=$2::jsonb WHERE id=$1`, [ORG_ID, JSON.stringify(flags)]);
+    await c.query(`UPDATE platform_settings SET value=$1::jsonb WHERE key='usage_events'`, [saved === null ? null : JSON.stringify(saved)]);
+  }
+});

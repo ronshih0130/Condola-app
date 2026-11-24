@@ -41,7 +41,7 @@ test("OWN-33-AC1: lines show place, tenant (or 「租客」) and rent; vacant sh
 test("OWN-33-AC4 states: nothing authorised or forbidden → no section; failure in place with retry; loading has no amounts", () => {
   for (const result of [{ state: "ready", rows: [] }, { state: "forbidden" }, { state: "off" }] as OwnerUnits[])
     assert.equal(renderToStaticMarkup(<OwnerUnitsView locale="zh-TW" result={result} />), "");
-  assert.match(renderToStaticMarkup(<OwnerUnitsView locale="zh-TW" result={{ state: "unavailable" }} />), /這裡暫時讀不到，請再試一次。.*再試一次/);
+  assert.match(renderToStaticMarkup(<OwnerUnitsView locale="zh-TW" result={{ state: "unavailable" }} />), /目前無法載入，請再試一次。.*再試一次/);
   const loading = renderToStaticMarkup(<OwnerUnitsLoading locale="zh-TW" />);
   assert.match(loading, /aria-busy="true"/); assert.doesNotMatch(loading, /NT\$|\d{2}/);
 });

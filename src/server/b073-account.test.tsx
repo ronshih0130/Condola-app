@@ -45,7 +45,7 @@ test("MGT-137 copy: zh-TW verbatim from the approved frame 「設定・我的帳
   assert.deepEqual([zh.basics, zh.name, zh.email, zh.phone, zh.edit], ["基本資料", "名字", "Email", "手機", "修改"]);
   assert.deepEqual([zh.security, zh.password, zh.line, zh.linked, zh.notLinked], ["登入與安全", "密碼", "LINE", "已連結", "尚未連結"]);
   assert.deepEqual([zh.mfa, zh.mfaOn, zh.mfaOff, zh.devices, zh.deviceCount(2), zh.language], ["兩步驟驗證", "已開啟", "未開啟", "登入中的裝置", "2 台", "介面語言"]);
-  assert.deepEqual([zh.readFailed, zh.retry], ["這裡暫時讀不到，請再試一次。", "再試一次"]);
+  assert.deepEqual([zh.readFailed, zh.retry], ["目前無法載入，請再試一次。", "再試一次"]);
   const t = makeT("zh-TW");
   assert.deepEqual([t("i_lang_zh"), t("i_lang_en")], ["繁中", "EN"]);
   // The footer line is the R5-NOTIFY lane's, reused verbatim.
@@ -123,7 +123,7 @@ test("MGT-137-AC4 loading: skeletons hold the layout; no values, counts, switche
 
 test("MGT-137-AC4 read error: GS-02 sentence + outline 「再試一次」 back to this page; no values", () => {
   const html = renderToStaticMarkup(<AccountError locale="zh-TW" />);
-  assert.equal(text(html), "這裡暫時讀不到，請再試一次。再試一次");
+  assert.equal(text(html), "目前無法載入，請再試一次。再試一次");
   assert.match(html, /<a class="btn" href="\/m\/account">再試一次<\/a>/);
   assert.match(html, /role="alert"/);
 });

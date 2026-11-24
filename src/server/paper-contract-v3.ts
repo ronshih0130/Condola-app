@@ -287,9 +287,7 @@ async function activatePaperContract3(client: Pick<Client, "query">, session: Se
     await recordUsage(client, { orgId: session.orgId, dimension: "stored_bytes", quantity: BigInt(file.size), occurredAt: paper.recordedAt,
       sourceTable: "lease_paper_contract_files", sourceId: file.id, dedupeKey: usageDedupeKey("stored_bytes", "lease_paper_contract_files", file.id) });
   }
-  await recordUsage(client, { orgId: session.orgId, dimension: "signatures", quantity: BigInt(1), occurredAt: paper.recordedAt,
-    sourceTable: "lease_paper_contracts", sourceId: paper.contractId,
-    dedupeKey: usageDedupeKey("signatures", "lease_paper_contracts", paper.contractId) });
+  // Ron 2026-11-24 PR-079 OQ-S3B-5: a paper contract is metered as stored bytes only, never as a `signatures` event.
   if (!activate) return { activated: false, invoiceId: null as string | null };
   await ensureThread(client as Client, leaseId);
   const invoiceId = await issueMoveInInvoice(client as Client, leaseId, session.userId);

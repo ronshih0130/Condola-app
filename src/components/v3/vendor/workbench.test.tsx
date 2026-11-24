@@ -119,7 +119,7 @@ test("GS-02 / VEN-14-AC5: loading is skeletons with no number, count or NT$0", (
 
 test("GS-02 / VEN-14-AC6: read error in place with one solid 再試一次 that reloads the same page", () => {
   const markup = html(<VendorWorkbenchError locale="zh-TW" retryHref="/vendor-account/jobs" />);
-  assert.ok(markup.includes("這裡暫時讀不到，請再試一次。"));
+  assert.ok(markup.includes("目前無法載入，請再試一次。"));
   assert.match(markup, /<a class="vendor-action vendor-primary" href="\/vendor-account\/jobs">再試一次<\/a>/);
   assert.match(markup, /role="alert"/); assert.equal(solid(markup), 1);
   assert.doesNotMatch(markup, /NT\$|vendor-job-row/);
