@@ -537,10 +537,11 @@ test("contract B (code r1 BLOCKING 2): a revoked session neither acts nor reads;
     const l2 = await f.lease(); await f.tenant(l2.id, false);
     let invites = 0;
     const invite = (async () => { invites++; return {} as never; }) as never;
-    for (const input of [{ pdf: new Uint8Array() }, { companySignerId: (await f.member("accountant")).id }]) {
-      const r = await f.savepoint(() => sendSigning3(admin.session, { leaseId: l2.id, pair: "company_tenant", pdf: new Uint8Array(), signBy: f.signBy(), foreign: [], ...input } as never,
+    const accountant = (await f.member("accountant")).id;
+    for (const [input, reason] of [[{ pdf: new Uint8Array() }, /PDF size/], [{ pdf: await f.pdf(), companySignerId: accountant }, /Signer not eligible/]] as const) {
+      const r = await f.savepoint(() => sendSigning3(admin.session, { leaseId: l2.id, pair: "company_tenant", signBy: f.signBy(), foreign: [], ...input } as never,
         "http://127.0.0.1", { flow: f.v3, invite, enabled: () => true, run: f.run as never }));
-      assert.equal(r.ok, false);
+      denied(r, reason, "phase 0");
     }
     assert.equal(invites, 0, "no invitation before a phase-0 refusal");
   });
@@ -582,11 +583,20 @@ test("bind race (two connections): an archive that commits while the bind waits 
     await withClient(async (blocker) => {
       await blocker.query("BEGIN");
       await blocker.query("UPDATE contacts SET archived_at=now() WHERE id=$1", [co]); // holds the row lock
-      const bind = flow.step(coSession, { type: "consent", caseId: sent.caseId, versionId: sent.versionId }).then(() => "bound", (e: Error) => e.message);
-      await new Promise((r) => setTimeout(r, 400));
+      const blockerPid = (await blocker.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+      const bind = flow.step(coSession, { type: "consent", caseId: sent.caseId, versionId: sent.versionId }).then(() => "bound", (e: Error & { cause?: { code?: string } }) => `${e.message}:${e.cause?.code ?? ""}`);
+      // Commit the archive only once the bind is actually waiting on the blocker's row lock (code r2 SHOULD 5).
+      let waiting = false;
+      for (let i = 0; i < 100 && !waiting; i++) {
+        waiting = (await query<{ n: number }>(
+          "SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type='Lock' AND $1 = ANY(pg_blocking_pids(pid))", [blockerPid])).rows[0].n > 0;
+        if (!waiting) await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.ok(waiting, "the bind reached the contact-lock wait");
       await blocker.query("COMMIT");
       const outcome = await bind;
-      assert.notEqual(outcome, "bound", "the archive committed during the wait: no bind");
+      // The DB guard's refusal (esign_child_guard: 'Signers can only be added to drafts', SQLSTATE 23514), mapped by svc.
+      assert.equal(outcome, "errors.generic:23514", "the archive committed during the wait: the bind is refused after the lock");
     });
     assert.equal((await query("SELECT 1 FROM esign_signers WHERE version_id=$1 AND id=$2", [sent.versionId, coUser])).rowCount, 0);
   } finally {
