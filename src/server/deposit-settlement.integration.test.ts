@@ -406,10 +406,19 @@ async function holdAndCall(lockSql: string, lockParams: unknown[], callFn: (o: O
   const caller = new Client({ connectionString: process.env.DATABASE_URL });
   await holder.connect(); await caller.connect();
   try {
+    const pid = (await caller.query("SELECT pg_backend_pid() p")).rows[0].p;
     await holder.query("BEGIN");
     await holder.query(lockSql, lockParams);
+    const started = Date.now();
     const pending = callFn({ client: caller }).then(r => ({ ok: true as const, r }), e => ({ ok: false as const, e }));
-    await new Promise(resolve => setTimeout(resolve, holdMs));
+    // The caller must really be waiting on a lock before the hold is released (C03): poll pg_stat_activity.
+    let waited = false;
+    while (Date.now() - started < holdMs) {
+      const w = (await db.query("SELECT wait_event_type FROM pg_stat_activity WHERE pid=$1", [pid])).rows[0]?.wait_event_type;
+      if (w === "Lock") waited = true;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.ok(waited, "the caller reached the lock wait while the row was held");
     await holder.query("COMMIT");
     return await pending;
   } finally { await holder.end(); await caller.end(); }
@@ -455,6 +464,26 @@ test("W8 (R08, #7): a writer that waits on a referenced charge row is evaluated 
   assert.equal(out.ok, false);
   if (!out.ok) assert.ok(code("42501")(out.e), String(out.e));
   assert.deepEqual(await counts(), before);
+});
+
+test("closing recheck (R08, #7): an implicit wait after the writes that outlives the session rolls back every row of the call", async () => {
+  await clean(); await flag(true);
+  const short = randomUUID();
+  await db.query("INSERT INTO public.auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '600 milliseconds')", [short, USERS.admin, randomUUID()]);
+  sid.late = short;
+  // Test-only: an AFTER INSERT trigger on revisions sleeps 1 s, i.e. a wait between admission and the closing recheck.
+  await db.query(`CREATE FUNCTION public.b011_test_slow() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN PERFORM pg_sleep(1); RETURN NEW; END $f$`);
+  await db.query("CREATE TRIGGER b011_test_slow AFTER INSERT ON app.deposit_settlement_revisions FOR EACH ROW EXECUTE FUNCTION public.b011_test_slow()");
+  try {
+    const before = await counts();
+    const auditFloor = (await db.query("SELECT coalesce(max(id),0)::bigint m FROM public.audit_log")).rows[0].m;
+    await assert.rejects(gw("open", "late", [randomUUID(), lease, "1"], { sub: USERS.admin }), code("42501"));
+    assert.deepEqual(await counts(), before, "header, revision, audit and request rows all rolled back");
+    assert.equal((await db.query("SELECT count(*)::int n FROM public.audit_log WHERE id>$1", [auditFloor])).rows[0].n, 0);
+  } finally {
+    await db.query("DROP TRIGGER b011_test_slow ON app.deposit_settlement_revisions");
+    await db.query("DROP FUNCTION public.b011_test_slow()");
+  }
 });
 
 test("audit (#3): one audit row and one revision per accepted write, none per refusal; snapshots replay the draft", async () => {

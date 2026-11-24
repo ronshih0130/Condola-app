@@ -210,6 +210,10 @@ CREATE TRIGGER b011_write_guard_truncate BEFORE TRUNCATE ON app.deposit_settleme
 CREATE TRIGGER b011_write_guard_truncate BEFORE TRUNCATE ON app.deposit_settlement_lines FOR EACH STATEMENT EXECUTE FUNCTION app.b011_write_guard();
 CREATE TRIGGER b011_write_guard_truncate BEFORE TRUNCATE ON app.deposit_settlement_versions FOR EACH STATEMENT EXECUTE FUNCTION app.b011_write_guard();
 CREATE TRIGGER b011_write_guard_truncate BEFORE TRUNCATE ON app.deposit_settlement_revisions FOR EACH STATEMENT EXECUTE FUNCTION app.b011_write_guard();
+CREATE TRIGGER b011_write_guard_truncate BEFORE TRUNCATE ON app.b011_requests FOR EACH STATEMENT EXECUTE FUNCTION app.b011_write_guard();
+CREATE TRIGGER b011_write_guard_truncate BEFORE TRUNCATE ON app.deposit_settlement_evidence FOR EACH STATEMENT EXECUTE FUNCTION app.b011_write_guard();
+CREATE TRIGGER b011_write_guard_truncate BEFORE TRUNCATE ON app.deposit_settlement_confirmations FOR EACH STATEMENT EXECUTE FUNCTION app.b011_write_guard();
+CREATE TRIGGER b011_write_guard_truncate BEFORE TRUNCATE ON app.deposit_settlement_payments FOR EACH STATEMENT EXECUTE FUNCTION app.b011_write_guard();
 
 -- 8. Private helpers (no application EXECUTE).
 -- Scope pins and env/live tuple (the mf3 predicate, verbatim). Pins only narrow: a mismatch refuses.

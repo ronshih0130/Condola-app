@@ -78,6 +78,7 @@ test("writers reject malformed input before any database call", async () => {
       addOrUpdateLine(staff(role), { ...target, op: "save_line", category: "清潔", amountMinor: "-1" }, s),
       addOrUpdateLine(staff(role), { ...target, op: "remove_line", lineId: "nope" }, s),
       addOrUpdateLine(staff(role), { ...target, expectedRevision: "0", op: "begin_correction" }, s),
+      addOrUpdateLine(staff(role), { ...target, expectedRevision: "9999999999999999999", op: "begin_correction" }, s),
       finalizeSettlement(staff(role), { ...target, expectedDepositMinor: "0", expectedTotalDeductionMinor: "0", expectedLineCount: 201 }, s),
     ];
     for (const result of await Promise.all(bad)) assert.deepEqual(result, { ok: false, reason: "invalid" });
@@ -111,6 +112,11 @@ test("answers: unexpected shapes are failures, never success; stale/exists/confl
   assert.equal(parseWriteAnswer("send", { status: "saved", settlementId: target.settlementId, revision: 3, versionNo: 1,
     position: { ...position, remainingTopupMinor: "100" }, replayed: false }).ok, false);
   assert.equal(parsePosition({ ...position, remainingRefundMinor: "1" }), null);
+  // C01: the gross figures must follow from D and T, versions must be positive and match, revisions fit bigint.
+  assert.equal(parsePosition({ ...position, refundDueMinor: "999", topupDueMinor: "999" }), null);
+  assert.equal(parseWriteAnswer("send", { status: "saved", settlementId: target.settlementId, revision: 3, versionNo: -1, position, replayed: false }).ok, false);
+  assert.equal(parseWriteAnswer("send", { status: "saved", settlementId: target.settlementId, revision: 3, versionNo: 2, position, replayed: false }).ok, false);
+  assert.equal(parseWriteAnswer("open", { status: "saved", settlementId: target.settlementId, revision: 1, draftVersion: 0, replayed: false }).ok, false);
 });
 
 test("money rules (G7, PR-071): refund never negative, excess is 應補, remaining position net of recorded money", () => {

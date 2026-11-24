@@ -61,7 +61,7 @@ type Deps = { transaction?: typeof svc };
 
 const str = (value: unknown): value is string => typeof value === "string";
 const uuid = (value: unknown): value is string => str(value) && isUuid(value);
-const revisionText = (value: unknown): value is string => str(value) && /^[1-9][0-9]{0,18}$/.test(value);
+const revisionText = (value: unknown): value is string => str(value) && /^[1-9][0-9]{0,18}$/.test(value) && BigInt(value) <= BigInt("9223372036854775807");
 const POSITION_KEYS = ["depositMinor", "totalMinor", "refundDueMinor", "topupDueMinor", "refundedMinor", "toppedUpMinor",
   "remainingRefundMinor", "remainingTopupMinor"] as const;
 
@@ -78,6 +78,9 @@ export function parsePosition(value: unknown): SettlementPositionView | null {
   if (!settlementMinor(v.depositMinor) || !settlementMinor(v.totalMinor)) return null;
   const refund = BigInt(v.remainingRefundMinor as string), topup = BigInt(v.remainingTopupMinor as string);
   if (refund > BigInt(0) && topup > BigInt(0)) return null;
+  // The gross figures of the sent version: refund due = max(0, D − T), top-up due = max(0, T − D) (G7).
+  const gross = BigInt(v.depositMinor as string) - BigInt(v.totalMinor as string);
+  if (v.refundDueMinor !== (gross > BigInt(0) ? gross : BigInt(0)).toString() || v.topupDueMinor !== (gross < BigInt(0) ? -gross : BigInt(0)).toString()) return null;
   const net = BigInt(v.depositMinor as string) - BigInt(v.totalMinor as string) - BigInt(v.refundedMinor as string) + BigInt(v.toppedUpMinor as string);
   if (refund - topup !== net) return null;
   return v as unknown as SettlementPositionView;
@@ -91,10 +94,10 @@ export function parseWriteAnswer(op: "open" | "edit" | "send", value: unknown): 
     const revision = String(v.revision);
     if (op === "send") {
       const position = parsePosition(v.position);
-      if (!Number.isInteger(v.versionNo) || !position) return { ok: false, reason: "failed" };
+      if (!Number.isInteger(v.versionNo) || (v.versionNo as number) < 1 || !position || position.versionNo !== v.versionNo) return { ok: false, reason: "failed" };
       return { ok: true, settlementId: v.settlementId, revision, versionNo: v.versionNo as number, position, replayed: v.replayed };
     }
-    if (!Number.isInteger(v.draftVersion)) return { ok: false, reason: "failed" };
+    if (!Number.isInteger(v.draftVersion) || (v.draftVersion as number) < 1) return { ok: false, reason: "failed" };
     if (op === "edit" && !(v.lineId === null || v.lineId === undefined || uuid(v.lineId))) return { ok: false, reason: "failed" };
     return { ok: true, settlementId: v.settlementId, revision, draftVersion: v.draftVersion as number,
       lineId: op === "edit" ? (v.lineId as string | null | undefined) ?? null : undefined, replayed: v.replayed };
@@ -111,9 +114,15 @@ export function parseWriteAnswer(op: "open" | "edit" | "send", value: unknown): 
   return { ok: false, reason: "failed" };
 }
 
+/** A custom-role denial from the mapped guard becomes the documented `forbidden` result, never a rejection. */
+function denied(error: unknown): null {
+  if (error instanceof FlowError) return null;
+  throw error;
+}
+
 /** After the mapped guard: a staff session with pay.record and a well-formed scope, else null (forbidden). */
-function staffScope(session: Session): Session | null {
-  if (session?.kind !== "staff") return null;
+function staffScope(session: Session | null): Session | null {
+  if (!session || session.kind !== "staff") return null;
   try { assertPerm(session, "pay.record"); } catch { return null; }
   if (!uuid(session.orgId) || !uuid(session.liveOrgId) || !uuid(session.sessionId) || !uuid(session.userId)
     || !["live", "sandbox"].includes(session.environment)) return null;
@@ -139,7 +148,8 @@ async function call(session: Session, sql: string, params: unknown[], op: "open"
 
 /** MGT-107-AC1/AC7: open the move-out settlement draft (version 1) with the deposit received (minor units). */
 export async function openSettlement(input: Session, form: { requestId: string; leaseId: string; depositHeldMinor: string }, deps: Deps = {}): Promise<DepositSettlementWriteResult> {
-  const session = staffScope(await guardEffectiveSession(input, "pay.record"));
+  const guard = guardEffectiveSession(input, "pay.record");
+  const session = staffScope(await guard.catch(denied));
   if (!session) return { ok: false, reason: "forbidden" };
   {
     if (!form || !uuid(form.requestId) || !uuid(form.leaseId) || !settlementMinor(form.depositHeldMinor)) return { ok: false, reason: "invalid" };
@@ -157,7 +167,8 @@ type Target = { requestId: string; leaseId: string; settlementId: string; expect
 
 /** MGT-107-AC1/AC5: edit the open draft, or open a correction (version N+1) of a sent settlement. */
 export async function addOrUpdateLine(input: Session, form: Target & DraftEdit, deps: Deps = {}): Promise<DepositSettlementWriteResult> {
-  const session = staffScope(await guardEffectiveSession(input, "pay.record"));
+  const guard = guardEffectiveSession(input, "pay.record");
+  const session = staffScope(await guard.catch(denied));
   if (!session) return { ok: false, reason: "forbidden" };
   {
     if (!form || !uuid(form.requestId) || !uuid(form.leaseId) || !uuid(form.settlementId) || !revisionText(form.expectedRevision))
@@ -200,7 +211,8 @@ export async function attachEvidence(session: Session, _input: Target & {
 export async function finalizeSettlement(input: Session, form: Omit<Target, "expectedRevision"> & {
   expectedRevision: string; expectedDepositMinor: string; expectedTotalDeductionMinor: string; expectedLineCount: number;
 }, deps: Deps = {}): Promise<DepositSettlementWriteResult> {
-  const session = staffScope(await guardEffectiveSession(input, "pay.record"));
+  const guard = guardEffectiveSession(input, "pay.record");
+  const session = staffScope(await guard.catch(denied));
   if (!session) return { ok: false, reason: "forbidden" };
   {
     if (!form || !uuid(form.requestId) || !uuid(form.leaseId) || !uuid(form.settlementId) || !revisionText(form.expectedRevision)
@@ -228,7 +240,9 @@ export type SettlementRead =
 /** OWN-22-AC1/AC3/AC4/AC5, TEN-48-AC1/AC2/AC4/AC5, MGT-107-AC3: one version history for staff, the tenant and the owner. */
 export async function depositSettlementView(input: Session, leaseId: string, deps: Deps = {}): Promise<SettlementRead> {
   // Tenants and owners pass through the guard unchanged (portal authority is the gateway's lease / property check).
-  const session = await guardEffectiveSession(input, "pay.record");
+  const guard = guardEffectiveSession(input, "pay.record");
+  const session = await guard.catch(denied);
+  if (!session) return { state: "forbidden" };
   try {
     if (session.kind === "staff") assertPerm(session, "pay.record");
     if (!uuid(session.orgId) || !uuid(session.liveOrgId) || !uuid(session.sessionId) || !uuid(leaseId)

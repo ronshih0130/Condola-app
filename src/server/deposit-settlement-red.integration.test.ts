@@ -93,6 +93,10 @@ test("#4: one lease cannot hold two live settlements on different bases", async 
   await assert.rejects(db.query(`INSERT INTO app.deposit_settlement_records(org_id,lease_id,basis,status,deposit_held_minor,currency,created_by)
     VALUES ($1,$2,'mid_term','draft',1000,'TWD',$3)`, [ORG_ID, lease2, USERS.admin]), refused,
     "B011S1A-RED-4: a second live settlement on another basis was accepted");
+  // Head: a well-formed second header (one the write guard admits) is refused by the one-live-settlement index itself.
+  if (head) await assert.rejects(db.query(`INSERT INTO app.deposit_settlement_records(org_id,lease_id,basis,status,deposit_held_minor,currency,created_by,
+    document_revision,sent_version,draft_version,draft_deposit_minor,minor_unit) VALUES ($1,$2,'move_out','draft',1,'TWD',$3,1,0,1,1,2)`, [ORG_ID, lease2, USERS.admin]),
+    (e: unknown) => (e as { code?: string }).code === "23505");
 });
 
 test("#7: no settlement write without a live, authorized staff session", async () => {
