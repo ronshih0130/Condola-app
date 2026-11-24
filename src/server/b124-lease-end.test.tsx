@@ -24,10 +24,10 @@ import type { MoneyPage as View } from "../components/v3/m/money/money";
 // SQL variants, the render, the approved strings and the void-only reader tripwire. Messages start with "B-124 S2:".
 // The new modules load lazily so this file also runs (red) on a base without them.
 let b124 = {} as typeof import("./b124-lease-end");
-let leaseEndLane = {} as typeof import("../i18n/lanes/b124-lease-end");
+let leaseEndLane = {} as typeof import("../i18n/lanes/brand-v3-lease-end");
 let loaded = false;
 test.before(async () => {
-  try { b124 = await import("./b124-lease-end"); leaseEndLane = await import("../i18n/lanes/b124-lease-end"); loaded = true; } catch { loaded = false; }
+  try { b124 = await import("./b124-lease-end"); leaseEndLane = await import("../i18n/lanes/brand-v3-lease-end"); loaded = true; } catch { loaded = false; }
 });
 const need = () => assert.ok(loaded, "B-124 S2: lease-end module missing");
 const { BILLS_LIST_SQL_FOR_TEST, BILLS_SUMMARY_SQL_FOR_TEST } = money;
@@ -154,7 +154,7 @@ test("SQL: OFF is the base text with written_off excluded; ON variants are read-
 
 // The approved P52 strings, verbatim (stories.md § Round 11; screens.md R11-*).
 const APPROVED = ["已退租・待收", "不再收這筆", "寄提醒", "不再收這筆帳單？", "帳單開錯了（作廢）", "收不回來了（轉呆帳）", "原因", "確定", "取消",
-  "之後就不會再算進要收的錢。租客看得到這筆已經不收了，看不到原因。", "已作廢", "已轉呆帳", "看紀錄", "{管理者}把{帳單}{作廢／轉呆帳}・原因：{原因}・{時間}"];
+  "此筆將不再計入應收款項。租客會看到此筆已停止收取，但看不到原因。", "已作廢", "已轉呆帳", "看紀錄", "{管理者}把{帳單}{作廢／轉呆帳}・原因：{原因}・{時間}"];
 test("copy: every approved string is in the lane verbatim; the history line keeps the approved order", () => {
   need();
   const zh = leaseEndLane.leaseEndCopy("zh-TW");
@@ -232,7 +232,7 @@ test("render (flag OFF): no B-124 string or element", () => {
 test("dialog: approved strings, 確定 the only solid button, only 轉呆帳 when money was received, GS-02 failure keeps input", () => {
   need();
   const dialog = compile("src/components/v3/m/money/stop-dialog.tsx", {
-    "next/navigation": { useRouter: () => ({ refresh() {} }) }, "../../../../i18n/lanes/b124-lease-end": leaseEndLane,
+    "next/navigation": { useRouter: () => ({ refresh() {} }) }, "../../../../i18n/lanes/brand-v3-lease-end": leaseEndLane,
     "../../../../server/b124-actions": { stopLeaseEndBillAction: async () => ({ ok: true, status: "stopped", replayed: false }) },
     "./stop-sender": { createStopSender: () => ({ busy: false, send: async () => "saved" }) },
   }) as typeof import("../components/v3/m/money/stop-dialog");
@@ -240,7 +240,7 @@ test("dialog: approved strings, 確定 the only solid button, only 轉呆帳 whe
   const form = (over: object = {}) => renderToStaticMarkup(React.createElement(dialog.StopBillForm, { locale: "zh-TW", line: "和平東路一段 5 樓・陳怡君",
     bills: [rent], ticked: [INV1], kind: null, reason: "", saving: false, failed: false, titleId: "t", ...over }));
   const html = form();
-  for (const s of ["不再收這筆帳單？", "帳單開錯了（作廢）", "收不回來了（轉呆帳）", "原因", "必填", "之後就不會再算進要收的錢。租客看得到這筆已經不收了，看不到原因。", "確定", "取消", "寫下為什麼不再收", "11 月租金・NT$3,000"]) assert.ok(html.includes(s), s);
+  for (const s of ["不再收這筆帳單？", "帳單開錯了（作廢）", "收不回來了（轉呆帳）", "原因", "必填", "此筆將不再計入應收款項。租客會看到此筆已停止收取，但看不到原因。", "確定", "取消", "寫下為什麼不再收", "11 月租金・NT$3,000"]) assert.ok(html.includes(s), s);
   assert.equal((html.match(/btn pri/g) ?? []).length, 1);
   assert.match(html, /maxLength="500"|maxlength="500"/i); assert.match(html, /required=""/);
   assert.doesNotMatch(html, /money-stop-bill"/, "one bill: no checkbox list");

@@ -16,7 +16,7 @@ const copy = {
     vendorStatus: "待收款",
     vendorListTitle: "待收款紀錄",
     vendorEmpty: "目前沒有未結案件，也沒有待收款。免下載 App，用這個網頁就行。",
-    vendorListEmpty: "還沒有待收款紀錄",
+    vendorListEmpty: "尚無待收款紀錄",
   },
   en: {
     proxyTitle: "Confirm receipt for the owner",

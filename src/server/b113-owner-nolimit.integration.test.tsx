@@ -78,13 +78,13 @@ test("OWN-34-AC6: not set → the regional default (TW/TWD 500000 at minor unit 
   assert.ok(regional.length >= 1, "the seeded owner has at least one property line");
   for (const line of regional) assert.deepEqual([line.state, line.minor, line.currency, line.minorUnit], ["regional", "500000", "TWD", 2], line.name);
   const t = text(regional);
-  for (const line of regional) assert.ok(t.includes(`${line.name}・你還沒設定，目前用預設：NT$5,000 以下直接修`), line.name);
-  assert.doesNotMatch(t, /每一筆都會先問你|請先設定/);
+  for (const line of regional) assert.ok(t.includes(`${line.name}・你尚未設定，目前採用預設：NT$5,000 以下直接維修`), line.name);
+  assert.doesNotMatch(t, /每一筆都會先徵詢你|請先設定/);
   const first = regional[0].propertyId;
   // The owner's own default (per currency) of 0: a real limit, so every estimate asks — never "not set".
   await ownDefault(s, first, "set", "0");
   for (const line of await lines(s)) assert.deepEqual([line.state, line.minor], ["zero", "0"], line.name);
-  assert.ok(text(await lines(s)).includes(`${regional[0].name}・每一筆都會先問你`));
+  assert.ok(text(await lines(s)).includes(`${regional[0].name}・每一筆都會先徵詢你`));
   await ownDefault(s, first, "set", "600000");
   for (const line of await lines(s)) assert.deepEqual([line.state, line.minor], ["owner", "600000"], line.name);
   assert.ok(text(await lines(s)).includes(`${regional[0].name}・NT$6,000 以下直接修`));
@@ -102,7 +102,7 @@ test("OWN-34-AC6: no regional default for the property's currency → 「請先�
     const line = (await lines(s)).find(l => l.propertyId === first.propertyId)!;
     assert.deepEqual([line.state, line.minor, line.currency], ["unset", null, "USD"]);
     const html = renderToStaticMarkup(<AppRouterContext.Provider value={router}><RulesView locale="zh-TW" company="x" rule="delegate_notify" revision={0} repairs={[line]} /></AppRouterContext.Provider>);
-    assert.match(html, new RegExp(`${first.name}・還沒設定上限，請先設定，廠商才能送估價`));
+    assert.match(html, new RegExp(`${first.name}・尚未設定上限，請先設定，廠商才能送出估價`));
     assert.match(html, /class="owner-action owner-primary"[^>]*>設定</);
   } finally {
     await db.query("UPDATE public.properties SET currency=$2 WHERE id=$1", [first.propertyId, previous]);

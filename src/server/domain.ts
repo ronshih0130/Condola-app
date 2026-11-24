@@ -1547,16 +1547,17 @@ async function signLeaseOn(client: Client, session: Session, input: SignLeaseInp
     if (!permitted?.ok) throw new FlowError("errors.forbidden");
     const target = simulation?.archiveTarget ?? await admitLeaseArchiveAncestry(client, session.orgId, input.leaseId);
     await assertCurrentArchiveCaller(client, session);
-    const lease = await maybe<{ id: string; document_sha256: string; org_id: string; esign: string; property_id:string; unit_id:string; target_room_id:string|null } & FirstPeriodLeaseSource>(
+    const lease = await maybe<{ id: string; document_sha256: string; org_id: string; status: string; brand_v3: boolean; esign: string; property_id:string; unit_id:string; target_room_id:string|null } & FirstPeriodLeaseSource>(
       client,
-      `SELECT id, document_sha256, org_id, property_id::text, unit_id::text, target_room_id::text, esign_status::text AS esign, first_period_basis, rent_amount_minor::text, currency,
+      `SELECT id, document_sha256, org_id, status::text, app.org_brand_v3_effective(org_id) AS brand_v3, property_id::text, unit_id::text, target_room_id::text, esign_status::text AS esign, first_period_basis, rent_amount_minor::text, currency,
               start_date::text, end_date::text, rent_frequency::text, prorate_first_period FROM leases WHERE id = $1 FOR UPDATE`,
       [input.leaseId],
     );
     if (!lease || lease.org_id !== session.orgId) throw new FlowError("errors.notFound");
     await assertCurrentArchiveCaller(client, session);
     if(lease.property_id!==target.property_id||lease.unit_id!==target.unit_id||lease.target_room_id!==target.target_room_id)throw new FlowError("errors.notFound");
-    if (lease.esign === "imported") throw new FlowError("errors.forbidden");
+    // AC25 / B1: applies to both the real and sandbox simulation caller, before any signature/invoice/delivery write.
+    if (lease.brand_v3 || !["draft", "pending_signature"].includes(lease.status) || lease.esign === "imported") throw new FlowError("errors.forbidden");
     const contact = await maybe<{ id: string }>(
       client,
       `SELECT c.id FROM lease_parties lp JOIN contacts c ON c.id = lp.contact_id
@@ -1859,6 +1860,11 @@ export async function simulateTenantSignature(session: Session, leaseId: string)
       return { denied: true as const };
     }
     const archiveTarget = await admitLeaseArchiveAncestry(client, session.orgId, leaseId);
+    const legacy = await maybe<{ allowed: boolean }>(client,
+      `SELECT status IN ('draft','pending_signature') AND esign_status <> 'imported'
+          AND NOT app.org_brand_v3_effective(org_id) AS allowed
+         FROM leases WHERE id=$1 AND org_id=$2 FOR UPDATE NOWAIT`, [leaseId, session.orgId]);
+    if (!legacy?.allowed) throw new FlowError("errors.forbidden");
     const witness = await pinSimulationSubject(client, session, leaseId);
     if (!(await simulationContextValid(client, session))) throw new FlowError("errors.notFound");
     const result = await signLeaseOn(client, session, { leaseId, signedName: witness.contact.display_name, consent: true }, { contactId: witness.contact.id, signatureId: witness.signatureId, archiveTarget });

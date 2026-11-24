@@ -15,7 +15,7 @@ const id = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
 test("approved and P52 words are verbatim (ven-copy-link, share-expired, share-revoked, share page)", () => {
   const zh = caseShareCopy("zh-TW");
   const expected: Record<string, string> = {
-    entry: "複製唯讀連結", title: "這一案的唯讀連結", noSend: "系統不會代你寄出連結。請複製後，自己傳給需要的人。", link: "連結",
+    entry: "複製唯讀連結", title: "本案的唯讀連結", noSend: "系統不會代你寄出連結。請複製後自行傳送給需要的人。", link: "連結",
     scope: "對方只會看到已准許的照片，以及已開立或已作廢的文件。內部備註不會出現。", copy: "複製連結", close: "關閉", copied: "已複製連結",
     sharedBy: "{company}分享的唯讀頁", status: "狀態", done: "已完成", vendor: "廠商", photos: "已准許的照片", noPhotos: "這一案沒有分享照片。", documents: "文件",
     markReceipt: "收據", markStatement: "完工明細（非稅務憑證）", markVoid: "已作廢",

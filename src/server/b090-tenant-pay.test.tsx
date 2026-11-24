@@ -63,7 +63,7 @@ test("TEN-52-AC1: lead and the 物件／金額／狀態 card per state; 「回�
   assert.doesNotMatch(due, /<button[^>]*t-pay-solid/);
   // overdue, partially paid, reported, paid, nothing to pay
   const overdue = payHtml(ready(state({ overdue: true }, 0, { overdue: { month: "2026-10", days: 3 } })));
-  assert.match(overdue, /10 月租金還沒繳，已經過了 3 天。/);
+  assert.match(overdue, /10 月租金尚未繳納，已逾期 3 天。/);
   assert.match(overdue, /t-pay-danger" data-testid="tenant-pay-status">逾期</);
   const partPaid = payHtml(ready(state({ state: "partial", paidMinor: 1_000_000, balanceMinor: 850_000 })));
   assert.match(partPaid, /11 月還差 NT\$8,500。/);
@@ -117,7 +117,7 @@ test("TEN-52-AC2: 「匯到這個帳戶」 with 戶名／銀行（代碼）／�
   assert.match(card({ ...account, payee: "company" }), /直接匯給管理方，租多啦不經手款項。/, "a company account says 管理方 (frame note)");
   assert.match(card({ ...account, swift: "TSIBTWTP", routing: null }), /SWIFT（選填）<\/span><b>TSIBTWTP/);
   const none = card({ kind: "none" });
-  assert.equal(text(none), "匯到這個帳戶管理方還沒提供匯款帳戶，請直接問他們。傳訊息");
+  assert.equal(text(none), "匯到這個帳戶管理方尚未提供匯款帳戶，請直接向管理方確認。傳訊息");
   assert.match(none, /<a class="t-pay-text" data-testid="tenant-pay-message" href="\/t\/messages">傳訊息<\/a>/, "the existing tenant messages route");
   assert.doesNotMatch(none, /t-pay-solid|<button/);
   assert.equal(text(card({ kind: "legacy", last5: "12345" })), "匯到這個帳戶匯入帳戶末五碼 12345租金請直接匯入屋主／管理方帳戶，租多啦 不經手任何款項。");
@@ -216,7 +216,7 @@ test("TEN-53-AC1: the report form — 金額 = the unreported rest (max), 匯款
   const html = reportHtml(ready(state({}, 1_500_000), { lastLast5: "54321" }));
   assert.match(html, /<h1 class="t-pay-lead">回報已繳<\/h1>/);
   assert.match(html, /<span>已回報 NT\$15,000・等待安居物業確認；還差 NT\$3,500<\/span>/);
-  assert.match(html, /<span>金額<\/span><input data-field="amount" inputMode="numeric" class="num" value="3,500"\/><small>最多 NT\$3,500（還沒回報的部分）。<\/small>/);
+  assert.match(html, /<span>金額<\/span><input data-field="amount" inputMode="numeric" class="num" value="3,500"\/><small>最多 NT\$3,500（尚未回報的部分）。<\/small>/);
   assert.match(html, /<input type="hidden" name="amount" value="3500"\/>/, "the action receives plain major units");
   assert.match(html, /<span>匯款日期<\/span><input data-field="paidOn" type="date" class="num" name="paidOn" value="2026-11-15"\/>/, "the property's date from the reader");
   assert.match(html, /<span>帳號末五碼　<span class="t-pay-badge t-pay-warn">必填<\/span><\/span><input data-field="last5" inputMode="numeric" autoComplete="off" maxLength="5" class="num" name="last5" value="54321"\/><small data-testid="tenant-report-last-used">上次填的，可以改。<\/small>/);
@@ -232,7 +232,7 @@ test("TEN-53-AC1: the report form — 金額 = the unreported rest (max), 匯款
   const fresh = reportHtml(ready(state()));
   assert.match(fresh, /maxLength="5" class="num" name="last5" value=""\/><\/label>/);
   assert.doesNotMatch(fresh, /上次填的/);
-  assert.match(fresh, /value="18,500"\/><small>最多 NT\$18,500（還沒回報的部分）。/);
+  assert.match(fresh, /value="18,500"\/><small>最多 NT\$18,500（尚未回報的部分）。/);
   // USD: no 末五碼 field (TWD bank transfers only)
   assert.doesNotMatch(renderToStaticMarkup(<TenantReportV3 view={ready(tenantPayState(bill({ currency: "USD" }), facts(), true), { currency: "USD" })} locale="zh-TW" company="A" owner={owner} errorKey={undefined} renderId="r" action={noop} />), /name="last5"/);
 });
@@ -249,7 +249,7 @@ test("TEN-53-AC4: all reported → no form, only the waiting line; ?report=1 whe
   assert.match(view(ready(state()), mode(false)), /data-testid="tenant-pay-v3"/);
   // a refusal after everything got reported meanwhile: the message and the waiting line, no form
   const late = view(all, mode(false, "errors.amountOverUnreported"));
-  assert.match(late, /<p class="t-pay-alert" role="alert">金額超過還沒回報的部分。<\/p><a class="t-pay-text" href="\/t\/pay">取消<\/a>/);
+  assert.match(late, /<p class="t-pay-alert" role="alert">金額超過尚未回報的部分。<\/p><a class="t-pay-text" href="\/t\/pay">取消<\/a>/);
   assert.equal(view({ state: "off" }, mode(true)), "<b>legacy</b>");
   assert.match(view({ state: "error" }, mode(true)), /tenant-pay-error/);
 });
@@ -272,9 +272,9 @@ test("TEN-53-AC6: field checks, the server's refusal on its field, failure keeps
   assert.equal(serverErrorField("errors.amountOverUnreported"), "amount");
   assert.equal(serverErrorField("errors.last5"), "last5");
   assert.equal(serverErrorField("errors.generic"), null);
-  // the server refused the amount (B-087): the message under 金額 is the approved 「金額超過還沒回報的部分」
+  // the server refused the amount (B-087): the message under 金額 is the approved 「金額超過尚未回報的部分」
   const over = reportHtml(ready(state({}, 1_500_000)), "errors.amountOverUnreported");
-  assert.match(over, /aria-invalid="true" aria-describedby="report-amount-err" value="3,500"\/><small>最多 NT\$3,500（還沒回報的部分）。<\/small><small class="t-pay-err" id="report-amount-err">金額超過還沒回報的部分。<\/small>/);
+  assert.match(over, /aria-invalid="true" aria-describedby="report-amount-err" value="3,500"\/><small>最多 NT\$3,500（尚未回報的部分）。<\/small><small class="t-pay-err" id="report-amount-err">金額超過尚未回報的部分。<\/small>/);
   assert.match(over, /送出回報<\/button>/);
   // a non-field failure: the message at the top and the button reads 「再試一次」; the draft restores the values
   const failed = reportHtml(ready(state()), "errors.generic");
@@ -306,8 +306,8 @@ test("TEN-53-AC6: field checks, the server's refusal on its field, failure keeps
 
 test("TEN-53-AC6 (a11y): the error summary lists the invalid fields in form order and names the first one to focus", () => {
   const labels = { amount: "金額", paidOn: "匯款日期", last5: "帳號末五碼", errorItem: brandV3TenantPayCopy("zh-TW").errorItem };
-  assert.deepEqual(errorNotice({ last5: "末五碼請輸入 5 位數字", amount: "金額超過還沒回報的部分。" }, labels, null),
-    { focus: "amount", text: "金額：金額超過還沒回報的部分。 帳號末五碼：末五碼請輸入 5 位數字" });
+  assert.deepEqual(errorNotice({ last5: "末五碼請輸入 5 位數字", amount: "金額超過尚未回報的部分。" }, labels, null),
+    { focus: "amount", text: "金額：金額超過尚未回報的部分。 帳號末五碼：末五碼請輸入 5 位數字" });
   assert.deepEqual(errorNotice({}, labels, "沒有完成。請檢查欄位後再試一次。"), { focus: null, text: "沒有完成。請檢查欄位後再試一次。" });
   const client = source("src/components/v3/tenant/pay-client.tsx");
   // focus happens in an effect keyed on the committed notice, not right after setState in the submit handler
