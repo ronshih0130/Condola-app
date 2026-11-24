@@ -252,6 +252,40 @@ BEGIN
   END LOOP;
  END LOOP;
 END $b011_gateways$;
+-- B001-S3-bell (20261124100000): the three e-sign bell writers are service-only, migration-owned, SECURITY DEFINER, search_path
+-- pinned; the flag/sender helpers and the INVOKER notice guard have no application EXECUTE; the notices table keeps RLS and no grants.
+DO $b001s3_bell$
+DECLARE signature text; fn record; role_name text;
+BEGIN
+ FOREACH signature IN ARRAY ARRAY['app.b001s3_bell_signer(uuid,uuid,uuid)','app.b001s3_bell_halted(uuid,uuid,uuid)','app.b001s3_bell_expired(uuid,uuid)'] LOOP
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
+  IF NOT fn.prosecdef OR fn.provolatile<>'v' OR fn.proowner<>'postgres'::regrole
+   OR fn.proconfig[1] IS DISTINCT FROM 'search_path=pg_catalog, pg_temp'
+   OR NOT has_function_privilege('service_role',fn.oid,'EXECUTE')
+   OR has_function_privilege('anon',fn.oid,'EXECUTE')
+   OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a
+     WHERE a.grantee=0 AND a.privilege_type='EXECUTE') THEN
+   RAISE EXCEPTION 'B001-S3-bell writer ACL/config mismatch: %',signature;
+  END IF;
+ END LOOP;
+ IF (SELECT prosecdef FROM pg_proc WHERE oid='app.b001s3_esign_notice_guard()'::regprocedure) THEN
+  RAISE EXCEPTION 'B001-S3-bell notice guard must be SECURITY INVOKER';
+ END IF;
+ FOREACH signature IN ARRAY ARRAY['app.b001s3_bell_enabled(uuid)','app.b001s3_bell_sender(uuid,uuid)','app.b001s3_esign_notice_guard()'] LOOP
+  FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+   IF has_function_privilege(role_name,signature::regprocedure,'EXECUTE') THEN
+    RAISE EXCEPTION 'B001-S3-bell helper EXECUTE to %: %',role_name,signature;
+   END IF;
+  END LOOP;
+ END LOOP;
+ IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid='app.b001s3_esign_notices'::regclass) THEN RAISE EXCEPTION 'B001-S3-bell table RLS is off'; END IF;
+ FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+  IF has_table_privilege(role_name,'app.b001s3_esign_notices','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') THEN
+   RAISE EXCEPTION 'B001-S3-bell table grant to %',role_name;
+  END IF;
+ END LOOP;
+END $b001s3_bell$;
 -- B-063 service-only gateway ACL/config probe, migration-owned VOLATILE vendor workbench reader.
 DO $b063_gateway$
 DECLARE fn record;

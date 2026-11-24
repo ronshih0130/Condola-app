@@ -8,7 +8,10 @@ import type { Session } from "./types";
 import type { Client } from "pg";
 import { createHash } from "node:crypto";
 
-export type CenterKind = "rent_due" | "rent_overdue" | "rent_manual" | "payment_confirmed" | "payment_rejected" | "payment_reversed" | "vendor_job_assigned";
+/** B001-S3-bell (migration 20261124100000, behind org esign_bell): the e-sign kinds; list titles MGT-158-AC20/AC21 (Round 21). */
+export const ESIGN_CENTER_KINDS = ["esign_sign_requested", "esign_signer_assigned", "esign_objected", "esign_identity_failed", "esign_expired"] as const;
+export type EsignCenterKind = (typeof ESIGN_CENTER_KINDS)[number];
+export type CenterKind = "rent_due" | "rent_overdue" | "rent_manual" | "payment_confirmed" | "payment_rejected" | "payment_reversed" | "vendor_job_assigned" | EsignCenterKind;
 export type CenterItem = { recipient_id:string; kind:CenterKind; occurred_at:string; read_at:string|null };
 export type CenterAdmission = "enabled" | "disabled" | "busy" | "denied";
 export class CenterBusyError extends Error { constructor(){super("Notification temporarily unavailable");} }
@@ -107,7 +110,7 @@ export async function centerVendorItems(token:string, mark:string|null=null,curs
 export type CenterRowV3 = CenterItem & { place: string | null; unit_label: string | null; org_timezone: string | null };
 export type CenterPageV3 = { items: CenterRowV3[]; continuation: string | null };
 export type CenterDestination = {
-  kind: "rent" | "payment" | "repair"; ref: string; lease: string | null; unit: string | null; room: string | null;
+  kind: "rent" | "payment" | "repair" | "esign"; ref: string; lease: string | null; unit: string | null; room: string | null;
   property: string | null; month: string | null;
 };
 export type CenterOpened = { item: CenterRowV3; destination: CenterDestination | null };
