@@ -64,7 +64,7 @@ export async function sendSigning3(
     if (input.pair === "company_tenant") {
       const signer = input.companySignerId ?? session.userId;
       const ok = await c.query<{ ok: boolean }>("SELECT app.b001s3a_company_signer_ok($1::uuid,$2::uuid) AS ok", [session.orgId, signer]);
-      if (ok.rows[0]?.ok !== true) throw new EsignDenied("Company signer not eligible");
+      if (ok.rows[0]?.ok !== true) throw new EsignDenied("Signer not eligible: company");
     }
     const rows = await c.query<{ contact_id: string; role: "tenant" | "owner" }>(
       `SELECT DISTINCT c.id::text AS contact_id, 'tenant'::text AS role

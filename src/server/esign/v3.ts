@@ -201,7 +201,7 @@ export class EsignFlowV3 {
         const companySignerId = uuid(input.companySignerId ?? session.userId);
         const f = await this.facts(c, session.orgId, companySignerId);
         const eligible = await c.query<{ ok: boolean }>("SELECT app.b001s3a_company_signer_ok($1::uuid,$2::uuid) AS ok", [session.orgId, companySignerId]);
-        ensure(eligible.rows[0]?.ok === true && (f.loginEmail || f.lineLinked), "Company signer not eligible");
+        ensure(eligible.rows[0]?.ok === true && (f.loginEmail || f.lineLinked), "Signer not eligible: company");
         const org = await c.query<{ name: string }>("SELECT name FROM organizations WHERE id=$1", [session.orgId]);
         signers.push({ id: companySignerId, role: "company", email: f.loginEmail, identityMethods: methods(f.loginEmail, f.lineLinked),
           documentCheckRequired: foreign.has(companySignerId), represents: { orgId: session.orgId, name: org.rows[0].name } });

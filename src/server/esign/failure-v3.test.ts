@@ -11,7 +11,7 @@ for (const [message, code, sentence] of [
   ["Online signing already open", "open", "此租約已有一份進行中的簽署。如需重新送出，請先作廢該份簽署。"],
   ["Tenant required", "tenant", "此租約尚無租客，無法送出簽署。請先在租約中加入租客。"],
   ["Owner required", "owner", "此租約尚無屋主，無法送出簽署。請先在租約中加入屋主。"],
-  ["Company signer not eligible", "company", "王怡君目前無法代表安居物業簽署，請改選其他簽署人。"],
+  ["Signer not eligible: company", "company", "王怡君目前無法代表安居物業簽署，請改選其他簽署人。"],
   ["Signing deadline over 30 days", "deadline", "簽署期限最長為送出後 30 天，請重新選擇日期。"],
   ["Resend too soon", "resend_too_soon", "23 秒後可重新寄送"],
   ["Resend limit", "resend_limit", "今天已重寄 5 次，請明天再試，或聯絡安居物業。"],
@@ -60,7 +60,7 @@ test("action results carry reason codes for send, step and signature failures, n
   const form = new FormData();
   for (const [key, value] of Object.entries({ leaseId: "lease", pair: "company_tenant", caseId: "case", versionId: "version", step: "consent" })) form.set(key, value);
   form.set("pdf", new File(["%PDF-"], "contract.pdf"));
-  for (const reason of ["Online signing already open", "Tenant required", "Owner required", "Company signer not eligible", "Signing deadline over 30 days", "Resend limit", "private detail"]) {
+  for (const reason of ["Online signing already open", "Tenant required", "Owner required", "Signer not eligible: company", "Signing deadline over 30 days", "Resend limit", "private detail"]) {
     error = new EsignDenied(reason);
     for (const action of ["actionEsignSend3", "actionEsignStep3", "actionEsignSign3"]) {
       assert.deepEqual(await actions[action](action.endsWith("Sign3") ? { caseId: "case", versionId: "version", strokes: [], digest: "digest" } : form), signingFailure(error));
