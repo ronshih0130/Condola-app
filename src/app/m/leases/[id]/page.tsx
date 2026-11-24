@@ -1,3 +1,5 @@
+import { PaperContractEntry } from "@/components/v3/paper-contract/entry";
+import { paperContractAvailableFor } from "@/server/paper-contract-v3";
 import { randomUUID } from "node:crypto";
 import { archiveCopy } from "@/i18n/record-archive";
 import { InviteCardV3 } from "@/components/v3/m/invite-card";
@@ -59,6 +61,7 @@ export default async function LeasePage({
   const query = await searchParams;
   const tab = query.tab || "summary";
   const session = await getSession();
+  const paperV3 = await paperContractAvailableFor(session);
   const t = makeT(session.locale);
   const dict = dictionary(session.locale);
   const detail = await leaseDetail(session, id);
@@ -337,7 +340,8 @@ export default async function LeasePage({
           </div>
         </div>
       ) : null}
-      {tab === "sign" ? (
+      {paperV3 && (tab === "summary" || tab === "sign") ? <PaperContractEntry session={session} leaseId={id} esign={lease.esign} status={lease.status} archived={lease.archiveState !== "active"} /> : null}
+      {tab === "sign" && !paperV3 ? (
         <div className="grid2">
           {idBlocked ? (
             <div className="card pad" id="idvSignWait" data-testid="idv-sign-wait">
