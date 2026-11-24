@@ -98,7 +98,20 @@ async function assertProbePlans(body: string, ticketId: string, memberId: string
   const out: { text: string; assignmentRows: number[][] }[] = [];
   await db.query("BEGIN");
   try {
+    // LPQ-65: refresh EVERY probe relation at each fan-out, including invitations. An assignment-only
+    // ANALYZE left the other probes racing auto-ANALYZE between the 1- and 50-assignee captures.
+    // Hold the maintenance lock through both EXPLAINs so neither statistics nor vacuum's visibility-map
+    // updates can change underneath a capture. This is confined to the disposable DB and rolled back.
+    await db.query(`LOCK TABLE public.maintenance_tickets, public.org_members, public.invitations,
+      app.b059_unit_assignments IN SHARE UPDATE EXCLUSIVE MODE`);
+    await db.query(`ANALYZE public.maintenance_tickets, public.org_members, public.invitations,
+      app.b059_unit_assignments`);
     await db.query("SET LOCAL enable_seqscan = off");
+    // Compare ordinary index probes at both fan-outs, independent of bitmap cost thresholds and whether
+    // autovacuum marked pages all-visible before we acquired the lock. Exact keys and actual row counts
+    // are still checked below; no index is forced and the SQL/function-body checks are unchanged.
+    await db.query("SET LOCAL enable_bitmapscan = off");
+    await db.query("SET LOCAL enable_indexonlyscan = off");
     for (const [inBody, sql, index] of PROBES) {
       assert.ok(fn.includes(inBody), `function body changed: ${inBody}`);
       const used = [...new Set([...sql.matchAll(/\$(\d)/g)].map(m => Number(m[1])))].sort();
@@ -534,7 +547,6 @@ test("MGT-118 r2: the per-photo probes are caller-first — 1 vs 50 assignees on
       others.push(inv);
     }
     assert.equal((await db.query("SELECT count(*)::int n FROM app.b059_unit_assignments WHERE org_id=$1 AND unit_id=$2", [ORG_ID, unitB])).rows[0].n, n);
-    await db.query("ANALYZE app.b059_unit_assignments");
     // tB sits on unit B, assigned to n OTHER people and not to the caller: the worst (unsuccessful) case.
     return { plans: await assertProbePlans(body, tB, fixer, unitB, accepted), visible: (await directVisible(USERS.maintenance, [tB, tA]))[0] };
   }

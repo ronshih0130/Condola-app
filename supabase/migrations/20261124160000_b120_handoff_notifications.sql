@@ -29,12 +29,12 @@ BEGIN
  -- 20261124100000_b001_s3_bell.sql
  IF (SELECT md5(p.prosrc) FROM pg_proc p WHERE p.oid='app.b028_center_source_valid()'::regprocedure)
   IS DISTINCT FROM 'd888f692ae3e261015e0a661b579b608' THEN RAISE EXCEPTION 'B120 preflight: app.b028_center_source_valid changed' USING ERRCODE='23514'; END IF;
- -- 20261124100000_b001_s3_bell.sql
+ -- 20261124150000_b001_s3_bell_2.sql
  IF (SELECT md5(p.prosrc) FROM pg_proc p WHERE p.oid='app.b028_center_recipient_valid()'::regprocedure)
-  IS DISTINCT FROM 'ac0d2b3492912b18d16c26f7c2f2e141' THEN RAISE EXCEPTION 'B120 preflight: app.b028_center_recipient_valid changed' USING ERRCODE='23514'; END IF;
- -- 20261124100000_b001_s3_bell.sql
+  IS DISTINCT FROM '47ff10e82ef784e9ac2c2977ca4628d5' THEN RAISE EXCEPTION 'B120 preflight: app.b028_center_recipient_valid changed' USING ERRCODE='23514'; END IF;
+ -- 20261124150000_b001_s3_bell_2.sql
  IF (SELECT md5(p.prosrc) FROM pg_proc p WHERE p.oid='app.b028_center_session(uuid,uuid,text,uuid,text,text,uuid,uuid)'::regprocedure)
-  IS DISTINCT FROM '698981f1614f895a37d3596a05df548b' THEN RAISE EXCEPTION 'B120 preflight: app.b028_center_session changed' USING ERRCODE='23514'; END IF;
+  IS DISTINCT FROM '7477704c2c76cf266b55a8a05da086c9' THEN RAISE EXCEPTION 'B120 preflight: app.b028_center_session changed' USING ERRCODE='23514'; END IF;
  -- 20261124100000_b001_s3_bell.sql
  IF (SELECT md5(p.prosrc) FROM pg_proc p WHERE p.oid='app.b064_center_session(uuid,uuid,text,uuid,text,text,uuid,uuid)'::regprocedure)
   IS DISTINCT FROM 'be604a0ce6219c231fe58367e3fd55de' THEN RAISE EXCEPTION 'B120 preflight: app.b064_center_session changed' USING ERRCODE='23514'; END IF;
@@ -43,12 +43,12 @@ BEGIN
   IS DISTINCT FROM 'f9badf5616afc4faad0b218df765784e' THEN RAISE EXCEPTION 'B120 preflight: app.b064_center_vendor_account changed' USING ERRCODE='23514'; END IF;
 END $b120_preflight$;
 
--- Deparse exact prior constraint expressions (S3-bell + original job key).
+-- Deparse exact prior constraint expressions (S3-bell-2 kind + S3-bell source + original job key).
 -- Temporary expected shape avoids assumptions about whitespace/casts across PG versions.
 CREATE TEMP TABLE b120_expected_center (org_id uuid,kind text,b010_event_id uuid,neutral_source_id uuid,
  ticket_id uuid,job_id uuid,esign_notice_id uuid) ON COMMIT DROP;
 ALTER TABLE pg_temp.b120_expected_center ADD CONSTRAINT b028_center_events_kind_check CHECK (kind IN ('rent_due','rent_overdue','rent_manual','payment_confirmed','payment_rejected','payment_reversed','vendor_job_assigned',
- 'esign_sign_requested','esign_signer_assigned','esign_objected','esign_identity_failed','esign_expired'));
+ 'esign_sign_requested','esign_signer_assigned','esign_objected','esign_identity_failed','esign_expired','esign_document_checked'));
 ALTER TABLE pg_temp.b120_expected_center ADD CONSTRAINT b017_center_exact_source CHECK (
  (kind NOT LIKE 'esign\_%' AND kind<>'vendor_job_assigned' AND b010_event_id IS NOT NULL AND neutral_source_id IS NULL AND ticket_id IS NULL AND job_id IS NULL AND esign_notice_id IS NULL)
  OR (kind='vendor_job_assigned' AND b010_event_id IS NULL AND neutral_source_id IS NULL AND ticket_id IS NOT NULL AND job_id IS NOT NULL AND esign_notice_id IS NULL)
@@ -842,7 +842,7 @@ ALTER TABLE app.b028_center_recipients ADD CONSTRAINT b120_center_recipient_once
 ALTER TABLE app.b028_center_events DROP CONSTRAINT b028_center_events_kind_check;
 ALTER TABLE app.b028_center_events ADD CONSTRAINT b028_center_events_kind_check CHECK(kind IN
  ('rent_due','rent_overdue','rent_manual','payment_confirmed','payment_rejected','payment_reversed','vendor_job_assigned',
- 'esign_sign_requested','esign_signer_assigned','esign_objected','esign_identity_failed','esign_expired',
+ 'esign_sign_requested','esign_signer_assigned','esign_objected','esign_identity_failed','esign_expired','esign_document_checked',
  'handover_published','repair_approval_requested','payment_report_edited','payment_report_withdrawn','tenant_joined','vendor_time_confirmed'));
 ALTER TABLE app.b028_center_events DROP CONSTRAINT b017_center_exact_source;
 ALTER TABLE app.b028_center_events ADD CONSTRAINT b017_center_exact_source CHECK(
@@ -923,6 +923,7 @@ DECLARE e app.b028_center_events; v_lease uuid; v_property uuid; v_ticket uuid; 
 BEGIN
  SELECT * INTO e FROM app.b028_center_events WHERE id=NEW.event_id AND org_id=NEW.org_id FOR SHARE NOWAIT;
  IF NOT FOUND THEN RAISE EXCEPTION 'Invalid recipient' USING ERRCODE='23514'; END IF;
+ -- B-120 BEGIN: validate only the handoff-owned recipient snapshot.
  IF e.b120_event_id IS NOT NULL THEN
   IF NOT EXISTS(SELECT 1 FROM app.b120_handoff_events he JOIN app.b120_handoff_recipients hr
    ON hr.org_id=he.org_id AND hr.event_id=he.id WHERE he.org_id=e.org_id AND he.id=e.b120_event_id
@@ -936,6 +937,7 @@ BEGIN
   RETURN NEW;
  END IF;
  IF NEW.b120_recipient_id IS NOT NULL THEN RAISE EXCEPTION 'Invalid recipient' USING ERRCODE='23514'; END IF;
+ -- B-120 END
  -- B001-S3-bell: e-sign bell rows. Recipients are re-derived from the notice and DB facts, only in the
  -- transaction that wrote the notice; the existing branches below never see an e-sign event.
  IF e.esign_notice_id IS NOT NULL THEN
@@ -945,11 +947,11 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'Invalid recipient' USING ERRCODE='23514'; END IF;
   SELECT l.property_id INTO v_property FROM public.leases l WHERE l.id=v_esn.lease_id AND l.org_id=v_esn.org_id FOR SHARE NOWAIT;
   IF NOT FOUND THEN RAISE EXCEPTION 'Invalid recipient' USING ERRCODE='23514'; END IF;
-  IF v_esn.kind='esign_sign_requested' AND NEW.persona='tenant' THEN
+  IF v_esn.kind IN ('esign_sign_requested','esign_document_checked') AND NEW.persona='tenant' THEN
    PERFORM 1 FROM public.contacts c JOIN public.lease_parties lp ON lp.contact_id=c.id AND lp.org_id=c.org_id
     WHERE c.id=NEW.contact_id AND c.org_id=NEW.org_id AND c.user_id=NEW.principal_user_id AND NEW.principal_user_id=v_esn.subject_user_id
      AND c.is_tenant AND c.archived_at IS NULL AND lp.lease_id=v_esn.lease_id AND lp.role IN ('primary','co_tenant') FOR SHARE OF c,lp NOWAIT;
-  ELSIF v_esn.kind='esign_sign_requested' AND NEW.persona='owner' THEN
+  ELSIF v_esn.kind IN ('esign_sign_requested','esign_document_checked') AND NEW.persona='owner' THEN
    PERFORM 1 FROM public.contacts c JOIN public.property_owners po ON po.owner_contact_id=c.id AND po.org_id=c.org_id JOIN public.organizations o ON o.id=c.org_id
     WHERE c.id=NEW.contact_id AND c.org_id=NEW.org_id AND c.user_id=NEW.principal_user_id AND NEW.principal_user_id=v_esn.subject_user_id
      AND c.is_owner AND c.archived_at IS NULL AND po.property_id=v_property AND EXISTS(SELECT 1 FROM pg_timezone_names z WHERE z.name=o.timezone)
@@ -1048,7 +1050,7 @@ BEGIN
    WHERE cur.id=p_cursor AND cur.org_id=p_org AND cur.actor_id=v_actor AND cur.session_id=p_session AND cur.persona=p_persona AND cur.expires_at>clock_timestamp();
   IF NOT FOUND THEN RAISE EXCEPTION 'Notification unavailable' USING ERRCODE='42501'; END IF;
  END IF;
- FOR r IN SELECT ent.id AS rid,ent.contact_id,ent.member_id,e.id AS eid,e.kind AS ekind,e.occurred_at AS happened,e.b010_event_id,e.neutral_source_id,e.ticket_id,e.job_id,e.esign_notice_id,e.b120_event_id,ent.b120_recipient_id
+ FOR r IN SELECT ent.id AS rid,ent.contact_id,ent.member_id,e.id AS eid,e.kind AS ekind,e.occurred_at AS happened,e.b010_event_id,e.neutral_source_id,e.ticket_id,e.job_id,e.esign_notice_id,e.b120_event_id,ent.b120_recipient_id -- B-120: handoff source and recipient
    FROM app.b028_center_recipients ent JOIN app.b028_center_events e ON e.id=ent.event_id AND e.org_id=ent.org_id
    WHERE ent.org_id=p_org AND ent.persona=p_persona AND ent.principal_user_id=v_actor AND (p_mark IS NULL OR ent.id=p_mark)
      AND (p_mark IS NOT NULL OR v_after_time IS NULL OR (e.occurred_at,ent.id)>(v_after_time,v_after_id))
@@ -1056,13 +1058,14 @@ BEGIN
  LOOP
   v_scanned:=v_scanned+1; v_last_time:=r.happened; v_last_id:=r.rid;
   v_lease:=NULL; v_property:=NULL;
+  -- B-120 BEGIN: handoff authorization; legacy rows retain bell-2 checks.
   IF r.b120_event_id IS NOT NULL THEN
    IF NOT app.b120_recipient_current(p_org,r.b120_recipient_id,current_setting('app.b120_env_v2',true)='true',false) THEN CONTINUE; END IF;
    SELECT he.lease_id,coalesce(l.property_id,t.property_id) INTO v_lease,v_property FROM app.b120_handoff_events he
     LEFT JOIN public.leases l ON l.org_id=he.org_id AND l.id=he.lease_id
     LEFT JOIN public.maintenance_tickets t ON t.org_id=he.org_id AND t.id=he.ticket_id WHERE he.org_id=p_org AND he.id=r.b120_event_id;
    IF p_persona='staff' AND NOT EXISTS(SELECT 1 FROM public.org_members m WHERE m.id=r.member_id AND m.user_id=v_actor AND m.role::text=p_role) THEN CONTINUE; END IF;
-  ELSE
+  ELSE -- B-120 END: existing bell-2 branch follows.
   IF r.b010_event_id IS NOT NULL THEN
    SELECT b.lease_id INTO v_lease FROM app.b010_source_events b WHERE b.org_id=p_org AND b.id=r.b010_event_id AND b.kind=r.ekind;
   ELSIF r.neutral_source_id IS NOT NULL THEN
@@ -1086,7 +1089,7 @@ BEGIN
     WHERE c.id=r.contact_id AND c.org_id=p_org AND c.user_id=v_actor AND c.is_tenant AND c.archived_at IS NULL AND lp.lease_id=v_lease AND lp.role IN ('primary','co_tenant') FOR SHARE OF c,lp NOWAIT;
    IF NOT FOUND THEN CONTINUE; END IF;
   ELSE
-   IF (r.ekind<>'vendor_job_assigned' AND NOT (r.ekind='esign_sign_requested' AND r.esign_notice_id IS NOT NULL)) OR v_property IS NULL THEN CONTINUE; END IF;
+   IF (r.ekind<>'vendor_job_assigned' AND NOT (r.ekind IN ('esign_sign_requested','esign_document_checked') AND r.esign_notice_id IS NOT NULL)) OR v_property IS NULL THEN CONTINUE; END IF;
    PERFORM 1 FROM public.contacts c JOIN public.property_owners po ON po.owner_contact_id=c.id AND po.org_id=c.org_id JOIN public.organizations o ON o.id=c.org_id
     WHERE c.id=r.contact_id AND c.org_id=p_org AND c.user_id=v_actor AND c.is_owner AND c.archived_at IS NULL AND po.property_id=v_property
       AND EXISTS(SELECT 1 FROM pg_timezone_names z WHERE z.name=o.timezone) AND po.effective_from<=(clock_timestamp() AT TIME ZONE o.timezone)::date AND (po.effective_to IS NULL OR po.effective_to>(clock_timestamp() AT TIME ZONE o.timezone)::date) FOR SHARE OF c,po NOWAIT;
@@ -1100,7 +1103,7 @@ BEGIN
    PERFORM 1 FROM public.repair_vendor_jobs j WHERE j.id=r.job_id AND j.ticket_id=r.ticket_id AND j.org_id=p_org FOR SHARE NOWAIT;
    IF NOT FOUND THEN CONTINUE; END IF;
   END IF;
-  END IF;
+  END IF; -- B-120: close handoff/legacy branch.
   PERFORM 1 FROM app.b028_center_events e JOIN app.b028_center_recipients ent ON ent.event_id=e.id AND ent.org_id=e.org_id
    WHERE e.id=r.eid AND ent.id=r.rid AND ent.principal_user_id=v_actor AND ent.persona=p_persona FOR SHARE OF e,ent NOWAIT;
   IF NOT FOUND OR NOT EXISTS(SELECT 1 FROM public.auth_sessions s WHERE s.id=p_session AND s.user_id=v_actor AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()) THEN RAISE EXCEPTION 'Notification unavailable' USING ERRCODE='42501'; END IF;

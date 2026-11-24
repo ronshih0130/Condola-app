@@ -10,7 +10,7 @@ import type { Client } from "pg";
 import { createHash } from "node:crypto";
 
 /** B001-S3-bell (migration 20261124100000, behind org esign_bell): the e-sign kinds; list titles MGT-158-AC20/AC21 (Round 21). */
-export const ESIGN_CENTER_KINDS = ["esign_sign_requested", "esign_signer_assigned", "esign_objected", "esign_identity_failed", "esign_expired"] as const;
+export const ESIGN_CENTER_KINDS = ["esign_sign_requested", "esign_signer_assigned", "esign_objected", "esign_identity_failed", "esign_expired", "esign_document_checked"] as const;
 export type EsignCenterKind = (typeof ESIGN_CENTER_KINDS)[number];
 export const B120_CENTER_KINDS = ["handover_published", "repair_approval_requested", "payment_report_edited", "payment_report_withdrawn", "tenant_joined", "vendor_time_confirmed"] as const;
 export type B120CenterKind = (typeof B120_CENTER_KINDS)[number];
