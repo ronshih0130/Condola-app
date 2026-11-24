@@ -3,12 +3,12 @@ import type { Locale } from "../index";
 const copy = {
   "zh-TW": {
     brand: "租多啦・廠商", context: "{name} 你好｜管理方：{company}", contextNoName: "管理方：{company}",
-    title: "這一案", status: "狀態", address: "地址", appointment: "約定到場",
-    off: "工作台還沒開放。請先處理這一案，或等管理方通知你。",
-    hint: "先處理這一案，想看全部可以登入。", report: "回報進度",
+    title: "本案", status: "狀態", address: "地址", appointment: "約定到場",
+    off: "工作台尚未開放。請先處理本案，或等候管理方通知。",
+    hint: "請先處理本案；如需查看全部案件，請登入。", report: "回報進度",
     workbench: "工作台", notifications: "通知", navigation: "廠商導覽",
     sheetTitle: "登入後才能看全部未結案件",
-    sheetBody: "單案連結只能處理這一張工單，不會因此看到歷史清單。", back: "回到這一案",
+    sheetBody: "單案連結僅能處理此張工單，無法查看歷史清單。", back: "回到本案",
   },
   en: {
     brand: "Condola · Vendor", context: "Hello {name} | Managed by: {company}", contextNoName: "Managed by: {company}",

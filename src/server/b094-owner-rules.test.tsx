@@ -182,9 +182,9 @@ const rules = (repairs: RepairLimitLine[]) => render(<RulesView locale="zh-TW" c
 
 test("OWN-34-AC6 copy: verbatim from stories.md § Round 8 and the approved frame; never 收款 or 入帳", () => {
   const zh = brandV3OwnerRulesCopy("zh-TW");
-  assert.equal(zh.regional("景興路套房", "NT$5,000"), "景興路套房・你還沒設定，目前用預設：NT$5,000 以下直接修");
-  assert.equal(zh.zero("仁愛路 6F"), "仁愛路 6F・每一筆都會先問你");
-  assert.equal(zh.unset("景興路套房"), "景興路套房・還沒設定上限，請先設定，廠商才能送估價");
+  assert.equal(zh.regional("景興路套房", "NT$5,000"), "景興路套房・你尚未設定，目前採用預設：NT$5,000 以下直接維修");
+  assert.equal(zh.zero("仁愛路 6F"), "仁愛路 6F・每一筆都會先徵詢你");
+  assert.equal(zh.unset("景興路套房"), "景興路套房・尚未設定上限，請先設定，廠商才能送出估價");
   assert.equal(zh.set, "設定");
   assert.doesNotMatch(zh.regional("a", "b") + zh.zero("c") + zh.unset("d") + zh.set, /收款|入帳|任何維修都會先問你/);
   const en = brandV3OwnerRulesCopy("en");
@@ -209,14 +209,14 @@ test("OWN-34-AC6 render: the four states, each with its own sentence and link; o
   assert.match(text(owned), /信義路 2 樓・NT\$5,000 以下直接修修改/);
   assert.doesNotMatch(owned, /owner-primary/);
   const zero = rules([line("zero", "0", { name: "仁愛路 6F" })]);
-  assert.match(text(zero), /修繕仁愛路 6F・每一筆都會先問你修改續租/);
-  assert.doesNotMatch(text(zero), /NT\$0/, "0 is said as 「每一筆都會先問你」, not an amount");
+  assert.match(text(zero), /修繕仁愛路 6F・每一筆都會先徵詢你修改續租/);
+  assert.doesNotMatch(text(zero), /NT\$0/, "0 is said as 「每一筆都會先徵詢你」, not an amount");
   const regional = rules([line("regional", "500000")]);
-  assert.match(text(regional), /景興路套房・你還沒設定，目前用預設：NT\$5,000 以下直接修設定/);
+  assert.match(text(regional), /景興路套房・你尚未設定，目前採用預設：NT\$5,000 以下直接維修設定/);
   assert.match(regional, /<a class="rules-edit" href="\/o\/repair-policy\/[^"]+">設定<\/a>/, "「設定」 is a text link");
   assert.doesNotMatch(regional, /owner-primary|>修改</);
   const unset = rules([line("unset", null)]);
-  assert.match(text(unset), /景興路套房・還沒設定上限，請先設定，廠商才能送估價設定/);
+  assert.match(text(unset), /景興路套房・尚未設定上限，請先設定，廠商才能送出估價設定/);
   assert.match(unset, new RegExp(`<a class="owner-action owner-primary" href="${repairPolicyHref(P1).replace(/[/]/g, "\\/")}">設定</a>`));
   assert.equal((unset.match(/owner-primary/g) ?? []).length, 1);
   const pending = rules([line("pending", null)]);
@@ -229,10 +229,10 @@ test("OWN-34-AC6 render: the four states, each with its own sentence and link; o
 });
 
 test("OWN-34-AC6 amount: the regional default comes from the line's own amount, currency and minor unit, never a constant", () => {
-  assert.match(text(rules([line("regional", "500000", { minorUnit: 2 })])), /目前用預設：NT\$5,000 以下直接修/);
-  assert.match(text(rules([line("regional", "5000", { minorUnit: 0 })])), /目前用預設：NT\$5,000 以下直接修/);
-  assert.match(text(rules([line("regional", "300000", { minorUnit: 2 })])), /目前用預設：NT\$3,000 以下直接修/);
-  assert.match(text(rules([line("regional", "12345", { currency: "USD", minorUnit: 2 })])), /目前用預設：USD 123\.45 以下直接修/);
+  assert.match(text(rules([line("regional", "500000", { minorUnit: 2 })])), /目前採用預設：NT\$5,000 以下直接維修/);
+  assert.match(text(rules([line("regional", "5000", { minorUnit: 0 })])), /目前採用預設：NT\$5,000 以下直接維修/);
+  assert.match(text(rules([line("regional", "300000", { minorUnit: 2 })])), /目前採用預設：NT\$3,000 以下直接維修/);
+  assert.match(text(rules([line("regional", "12345", { currency: "USD", minorUnit: 2 })])), /目前採用預設：USD 123\.45 以下直接維修/);
   assert.doesNotMatch(read("src/components/v3/o/rules/rules.tsx") + read("src/server/b094-owner-rules.ts"), /500000|5,000|5000/, "no hard-coded default");
 });
 

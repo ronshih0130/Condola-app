@@ -8,10 +8,10 @@ import { resolve } from "node:path";
 
 const ORIGIN = "http://b090-report.test";
 const labels = {
-  amount: "金額", max: "最多 NT$1（還沒回報的部分）。", paidOn: "匯款日期", last5: "帳號末五碼", required: "必填", lastUsed: "上次填的，可以改。", note: "備註（選填）",
+  amount: "金額", max: "最多 NT$1（尚未回報的部分）。", paidOn: "匯款日期", last5: "帳號末五碼", required: "必填", lastUsed: "上次填的，可以改。", note: "備註（選填）",
   notePlaceholder: "例：分兩次匯", submit: "送出回報", saving: "處理中…", cancel: "取消", retry: "再試一次", errorItem: "{field}：{message}",
 };
-const messages = { amountPositive: "請填大於 0 的金額。", overLimit: "金額超過還沒回報的部分。", required: "還有必填欄位沒有填。", last5: "末五碼請輸入 5 位數字" };
+const messages = { amountPositive: "請填大於 0 的金額。", overLimit: "金額超過尚未回報的部分。", required: "還有必填欄位沒有填。", last5: "末五碼請輸入 5 位數字" };
 const A = { userId: "user-a", orgId: "org-1", leaseId: "lease-1" };
 const B = { userId: "user-b", orgId: "org-1", leaseId: "lease-1" };
 const defaults = { amount: "1", paidOn: "2026-11-18", last5: "", note: "" };
@@ -62,14 +62,14 @@ test("TEN-53-AC6 a11y: an Enter-triggered validation error is announced and focu
   await amount.fill("5");
   await page.locator('[data-field="last5"]').focus();
   await page.keyboard.press("Enter");
-  await expect(live(page)).toHaveText("金額：金額超過還沒回報的部分。 帳號末五碼：末五碼請輸入 5 位數字");
+  await expect(live(page)).toHaveText("金額：金額超過尚未回報的部分。 帳號末五碼：末五碼請輸入 5 位數字");
   await expect.poll(() => focused(page)).toBe("amount");
   await expect(amount).toHaveAttribute("aria-invalid", "true");
   expect(await page.evaluate(() => (window as unknown as { __sent?: number }).__sent ?? 0)).toBe(0);
   // the same mistake again is announced again (the region is cleared, then refilled)
   await page.locator('[data-field="last5"]').focus();
   await page.keyboard.press("Enter");
-  await expect(live(page)).toHaveText("金額：金額超過還沒回報的部分。 帳號末五碼：末五碼請輸入 5 位數字");
+  await expect(live(page)).toHaveText("金額：金額超過尚未回報的部分。 帳號末五碼：末五碼請輸入 5 位數字");
   await expect.poll(() => focused(page)).toBe("amount");
 });
 

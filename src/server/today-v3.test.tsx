@@ -162,7 +162,7 @@ test("T-NUM-ZERO and multi-currency: positive bills, zero confirmed; default fir
   const data = { ...monthly, rows: [{ currency: "USD", due: "10000", received: "2900" }, { currency: "TWD", due: "3200000", received: "0" }, { currency: "TWD", due: "0", received: "0" }] };
   const html = render({ monthly: data });
   assert.ok(html.indexOf('data-currency="TWD"') < html.indexOf('data-currency="USD"'));
-  assert.match(html, /還沒有確認的繳款/); assert.match(html, /應繳 NT\$32,000・已確認 0／1 筆/);
+  assert.match(html, /尚無已確認的繳款/); assert.match(html, /應繳 NT\$32,000・已確認 0／1 筆/);
   assert.match(html, /value="0" max="100"/); assert.match(html, /value="29" max="100"/);
   assert.doesNotMatch(html, />NT\$0</); assert.equal((html.match(/>查來源<\/a>/g) ?? []).length, 2);
   assert.equal(model.monthlyBillTotals([{ currency: "TWD", due: "100", received: "100" }, { currency: "TWD", due: "200", received: "250" }])[0][1].paid, 2);

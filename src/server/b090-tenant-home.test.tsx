@@ -55,7 +55,7 @@ test("TEN-54-AC1: one headline per state, verbatim zh-TW sentences", () => {
   assert.equal(sentence(bill(), facts(), " "), "11 月租金 NT$18,500，11/5 前繳。", "no name: the RT-PAY lead form");
   assert.equal(sentence(bill(), facts({ pendingMinor: 1_850_000 })), "已回報 NT$18,500，等安居物業確認。");
   assert.equal(sentence(bill({ state: "paid", balanceMinor: 0 }), facts({ nextDue: null, paidMonth: "2026-11" })), "11 月已繳清。");
-  assert.equal(sentence(bill({ overdue: true }), facts({ overdue: { month: "2026-10", days: 3 } })), "10 月租金還沒繳，已經過了 3 天。");
+  assert.equal(sentence(bill({ overdue: true }), facts({ overdue: { month: "2026-10", days: 3 } })), "10 月租金尚未繳納，已逾期 3 天。");
   assert.equal(sentence(bill(), facts({ pendingMinor: 1_500_000 })), "11 月還差 NT$3,500。", "還差 = owed minus what is waiting (lease-wide)");
   assert.equal(sentence(bill(), facts({ pendingMinor: 2_000_000 })), "已回報 NT$20,000，等安居物業確認。", "waiting reports beyond the balance still read 已回報");
   assert.equal(sentence(bill({ state: "partial", paidMinor: 1_000_000, balanceMinor: 850_000 }), facts()), "11 月還差 NT$8,500。");

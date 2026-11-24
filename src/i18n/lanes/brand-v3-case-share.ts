@@ -4,7 +4,7 @@ import type { Locale } from "../index";
 // 「複製唯讀連結」, the scope note, 「複製連結」 and the revoked text are the approved vendor-frontend-1112 words.
 const copy = {
   "zh-TW": {
-    entry: "複製唯讀連結", title: "這一案的唯讀連結", noSend: "系統不會代你寄出連結。請複製後，自己傳給需要的人。",
+    entry: "複製唯讀連結", title: "本案的唯讀連結", noSend: "系統不會代你寄出連結。請複製後自行傳送給需要的人。",
     link: "連結", scope: "對方只會看到已准許的照片，以及已開立或已作廢的文件。內部備註不會出現。",
     copy: "複製連結", close: "關閉", copied: "已複製連結",
     readError: "這裡暫時讀不到，請再試一次。", saveError: "沒有存成功，請再試一次。", retry: "再試一次",

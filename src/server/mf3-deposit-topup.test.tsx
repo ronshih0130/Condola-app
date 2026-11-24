@@ -423,7 +423,7 @@ test("MO-TOPUP-DUP 取消: an entry never sent is cleared with its key; a sent, 
 test("MO-TOPUP-DUP toast: the existing .toast, a mounted status region, approved copy, v3 colours", () => {
   const off = render(<TopupDupToast show={false} locale="zh-TW" />), on = render(<TopupDupToast show={true} locale="zh-TW" />);
   assert.equal(off, '<div class="toast v3-topup-toast" role="status" data-testid="topup-dup"></div>');
-  assert.equal(on, '<div class="toast v3-topup-toast" role="status" data-testid="topup-dup">這筆已經記錄過了，剛剛的修改沒有存。</div>');
+  assert.equal(on, '<div class="toast v3-topup-toast" role="status" data-testid="topup-dup">此筆已記錄，剛才的修改未儲存。</div>');
   assert.equal(brandV3TopupCopy("en").dup, "This was already recorded. Your latest changes were not saved.");
   const src = read("src/components/v3/topup/topup-sheet.tsx");
   assert.match(src, /<TopupDupToast show=\{state\.dupNotice\} locale=\{view\.locale\} \/>/);

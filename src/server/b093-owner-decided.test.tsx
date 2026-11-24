@@ -117,7 +117,7 @@ test("RO-DECIDED list: 物件・項目, 金額, date, existing result labels in 
 
 test("RO-DECIDED states: approved empty sentence, skeleton without numbers, in-place read error, B1-NOPERM", () => {
   const empty = renderToStaticMarkup(<DecidedListView locale="zh-TW" calendar="gregorian" rows={[]} next={null} />);
-  assert.match(empty, /data-testid="owner-decided-empty"><p>還沒有決定過的估價。<\/p>/);
+  assert.match(empty, /data-testid="owner-decided-empty"><p>尚無已決定的估價。<\/p>/);
   assert.doesNotMatch(empty, /owner-primary|<button/);
   for (const detailLoading of [false, true]) {
     const loading = renderToStaticMarkup(<DecidedLoading locale="zh-TW" detail={detailLoading} />);
@@ -331,10 +331,10 @@ test("OWN-35-AC4 page: approvals off with nothing decided -> company sentence; w
   }
   // The view: the approved sentence and a solid 「回到首頁」, never B1-NOPERM; rows still list read only while off.
   const off = renderToStaticMarkup(<DecidedListView locale="zh-TW" calendar="gregorian" rows={[]} next={null} offCompany="安居物業" />);
-  assert.match(off, /data-testid="owner-decided-off"><p class="decided-off-line"><b>安居物業目前沒有請你核准估價，所以這裡沒有紀錄。<\/b><\/p><a class="owner-action owner-primary decided-off-home" href="\/o">回到首頁<\/a>/);
+  assert.match(off, /data-testid="owner-decided-off"><p class="decided-off-line"><b>安居物業目前沒有待你核准的估價，因此尚無紀錄。<\/b><\/p><a class="owner-action owner-primary decided-off-home" href="\/o">回到首頁<\/a>/);
   assert.doesNotMatch(off, /owner-decided-noperm|還沒有決定過的估價/);
   const listed = renderToStaticMarkup(<DecidedListView locale="zh-TW" calendar="gregorian" rows={lines} next={null} offCompany="安居物業" />);
   assert.equal((listed.match(/data-testid="owner-decided-line"/g) ?? []).length, 3); assert.doesNotMatch(listed, /owner-decided-off/);
-  assert.match(renderToStaticMarkup(<DecidedListView locale="zh-TW" calendar="gregorian" rows={[]} next={null} />), /還沒有決定過的估價。/, "approvals on: the existing empty sentence");
-  assert.equal(brandV3OwnerDecidedCopy("zh-TW").offEmpty, "{company}目前沒有請你核准估價，所以這裡沒有紀錄。");
+  assert.match(renderToStaticMarkup(<DecidedListView locale="zh-TW" calendar="gregorian" rows={[]} next={null} />), /尚無已決定的估價。/, "approvals on: the existing empty sentence");
+  assert.equal(brandV3OwnerDecidedCopy("zh-TW").offEmpty, "{company}目前沒有待你核准的估價，因此尚無紀錄。");
 });

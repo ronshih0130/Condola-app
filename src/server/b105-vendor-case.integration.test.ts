@@ -539,7 +539,7 @@ test("OFF parity: with vendor_job_v3 OFF the page is byte-identical to the pre-B
 test("ON pages: RV-JOB-ACCEPT replaces the V-TOKEN content; RV-PHOTOS open then closed", async () => {
   const f = await fixture();
   const html = await render(await jobPage(), f.token);
-  for (const text of ["派了這一件給你，下一步：決定要不要接。", "待接單", "約定完工日", "接受工單", "不接受", "不接這一件？", "確定不接", "v-token-tabs"]) assert.ok(html.includes(text), text);
+  for (const text of ["已將此案派給你，下一步：決定是否接單。", "待接單", "約定完工日", "接受工單", "不接受", "確定不接此案？", "確定不接", "v-token-tabs"]) assert.ok(html.includes(text), text);
   for (const legacy of ["vendor-submit", "vendor-propose", "vendor-reject", "vendor-complete", "v-token-warning", "回報進度"]) assert.ok(!html.includes(legacy), legacy);
   await assert.rejects(render(await photosPage(), f.token), /NEXT_HTTP_ERROR_FALLBACK;404|NEXT_NOT_FOUND/, "no photo page before 接單");
   await accept(f.token);
@@ -548,7 +548,7 @@ test("ON pages: RV-JOB-ACCEPT replaces the V-TOKEN content; RV-PHOTOS open then 
   assert.ok(open.includes("上傳處理後照片") && open.includes("天花板_修好.jpg") && open.includes(" › 照片"));
   await db.query("UPDATE public.maintenance_tickets SET status='closed' WHERE id=$1", [f.ticket]);
   const closed = await render(await photosPage(), f.token);
-  assert.ok(closed.includes("這一案已結案，照片不能再改。要補照片，請") && closed.includes("重開這一案。"));
+  assert.ok(closed.includes("本案已結案，照片無法修改。如需補照片，請") && closed.includes("重開本案。"));
   assert.doesNotMatch(closed, /type="file"|上傳處理/);
 });
 

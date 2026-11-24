@@ -22,7 +22,7 @@ const copy = {
     reported: "已回報 {amount}，等{company}確認。",
     waiting: "等{company}確認，確認後這裡會打勾。",
     paid: "{month} 月已繳清。",
-    overdue: "{month} 月租金還沒繳，已經過了 {days} 天。",
+    overdue: "{month} 月租金尚未繳納，已逾期 {days} 天。",
     partial: "{month} 月還差 {amount}。",
     repairTitle: "報修・{title}",
     steps: { reported: "已回報", dispatched: "已派工", working: "處理中" },

@@ -117,7 +117,7 @@ test("TEN-56-AC3: the time question — lead, 「可以」 as the one solid butt
   assert.match(out, /<a class="t-rp-outline" data-testid="tenant-visit-change" href="\/t\/repair\?id=11111111-1111-4111-8111-111111111111&amp;change=1">換個時間<\/a>/);
   assert.match(out, /<p class="t-rp-muted">「換個時間」會從你勾的時段（平日白天、週末）再挑一個。<\/p>/);
   assert.deepEqual(steps(out), ["已回報:done", "已派工:done", "約時間・等你確認:now*", "處理中:todo", "已完成:todo"]);
-  assert.match(out, /<span>師傅來的時候<\/span><b>我會在家，請先約時間<\/b>/);
+  assert.match(out, /<span>師傅來的時候<\/span><b>我會在家，請先與我約定時間<\/b>/);
   assert.doesNotMatch(out, /取消授權進入|tenant-visit-change-sheet/);
   const noSlots = html(progress("assigned", home("question", { choice: null, currentSlots: [] })));
   assert.doesNotMatch(noSlots, /會從你勾的時段/, "the helper only when the tenant has current slots");
@@ -126,7 +126,7 @@ test("TEN-56-AC3: the time question — lead, 「可以」 as the one solid butt
 
 test("TEN-56-AC9 「換個時間」 sheet: all three pills with the current ones selected, 「送出」 solid and 「先不要」; none selected only with no current slots", () => {
   const out = html(progress("assigned", home("question")), controls("change"));
-  assert.match(out, /data-testid="tenant-visit-change-sheet"><h2 id="tenant-visit-change-title">換個時間<\/h2><p>從你方便的時段挑，師傅會再提一個時間。<\/p><form action="\/respond">/);
+  assert.match(out, /data-testid="tenant-visit-change-sheet"><h2 id="tenant-visit-change-title">換個時間<\/h2><p>請從你方便的時段挑選，師傅會再提出時間。<\/p><form action="\/respond">/);
   assert.match(out, /<input type="hidden" name="response" value="change_requested"\/>/);
   assert.deepEqual(pillsOf(out).map(([label, , on]) => `${label}:${on ? "on" : "off"}`), ["平日白天:on", "平日晚上:off", "週末:on"]);
   assert.deepEqual(solid(out), ["可以", "送出"]);
@@ -142,7 +142,7 @@ test("TEN-56-AC9 「換個時間」 sheet: all three pills with the current ones
 
 test("TEN-56-AC9 agreed and waiting leads (Q27, Q28): agreed keeps 「換個時間」; waiting has no action and stays on 約好時間 unfinished", () => {
   const agreed = html(progress("assigned", home("agreed")));
-  assert.match(agreed, /tenant-repair-lead">師傅 11\/21（六） 14:00 會到。<\/h1>/);
+  assert.match(agreed, /tenant-repair-lead">師傅將於 11\/21（六） 14:00 到場。<\/h1>/);
   assert.match(agreed, /data-testid="tenant-visit-change" href="[^"]+&amp;change=1">換個時間<\/a>/);
   assert.deepEqual(solid(agreed), [], "no solid button once agreed");
   assert.deepEqual(steps(agreed), ["已回報:done", "已派工:done", "約好時間:done*", "處理中:todo", "已完成:todo"]);
@@ -161,7 +161,7 @@ test("TEN-56-AC2 / AC3 授權進入: informed only, 「取消授權進入」 tex
   assert.match(out, /<span>師傅來的時候<\/span><b>我不在也可以進來（授權進入）<\/b>/);
   assert.doesNotMatch(out, /可以嗎|tenant-visit-yes/);
   const sheet = html(progress("assigned", entry), controls("withdraw"));
-  assert.match(sheet, /data-testid="tenant-visit-withdraw-sheet"><h2 id="tenant-visit-withdraw-title">取消授權進入？<\/h2><p>取消後，師傅要先跟你約時間。請勾你方便的時段。<\/p><form action="\/withdraw">/);
+  assert.match(sheet, /data-testid="tenant-visit-withdraw-sheet"><h2 id="tenant-visit-withdraw-title">取消授權進入？<\/h2><p>取消後，師傅需先與你約定時間。請勾選你方便的時段。<\/p><form action="\/withdraw">/);
   assert.deepEqual(pillsOf(sheet).map(([label, , on]) => `${label}:${on}`), ["平日白天:false", "平日晚上:false", "週末:false"], "all three kinds; 授權進入 saved with no slots");
   assert.match(sheet, /<button class="btn pri" type="submit">確定取消授權<\/button><a class="t-rp-text" href="[^"]+">先不要<\/a>/);
   // 授權進入 with no proposal: still withdrawable; ended: not
@@ -206,7 +206,7 @@ test("TEN-56-AC1 RT-REPAIR-NEW (tenant_visit ON): today's fields, then the visit
   assert.match(on, /^<form data-testid="repair-new-visit" action="[^"]*"><input type="hidden" name="leaseId" value="lease-a"\/><h3>i_repair_new<\/h3><div class="fg">/);
   assert.ok(on.includes('<option value="plumbing">i_cat_plumbing</option><option value="electrical">i_cat_electrical</option><option value="appliance">i_cat_appliance</option><option value="hvac">i_cat_hvac</option><option value="other">i_cat_other</option>'));
   assert.match(on, /<fieldset class="fg t-rp-visit" data-testid="repair-visit"><legend class="f">師傅來的時候<\/legend><input type="hidden" name="requestId" value="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"\/>/);
-  assert.match(on, /<input type="radio" required="" name="visit" value="home"\/> 我會在家，請先跟我約時間<\/label><label class="t-rp-option"><input type="radio" required="" name="visit" value="authorised_entry"\/> 我不在也可以進來（授權進入）<\/label><p class="t-rp-muted">只限這一件報修，隨時可以取消。<\/p>/);
+  assert.match(on, /<input type="radio" required="" name="visit" value="home"\/> 我會在家，請先與我約定時間<\/label><label class="t-rp-option"><input type="radio" required="" name="visit" value="authorised_entry"\/> 我不在也可以進來（授權進入）<\/label><p class="t-rp-muted">僅限此件報修，可隨時取消。<\/p>/);
   assert.match(on, /<legend class="f">方便的時段（可以多選）<\/legend>/);
   assert.deepEqual(pillsOf(on).map(([label, value, checked]) => `${label}:${value}:${checked}`), ["平日白天:weekday_day:false", "平日晚上:weekday_evening:false", "週末:weekend:false"]);
   assert.match(on, /<\/fieldset><button class="btn pri block" type="submit" data-testid="submit-repair">i_submit_repair<\/button><\/form>/);
@@ -331,7 +331,7 @@ test("RT-HOME (TEN-56-AC3): a time question is the card line with 「去確認�
     .map(m => [m[1], m[2], m[3] ?? "", m[5]]);
   assert.deepEqual(cards, [
     ["報修・浴室天花板滴水", "已派工", "師傅想 11/21（六） 14:00 到，可以嗎？", "去確認"],
-    ["報修・冷氣", "約好時間", "師傅約 11/21（六） 14:00 到。", "看進度"],
+    ["報修・冷氣", "約好時間", "師傅將於 11/21（六） 14:00 到場。", "看進度"],
     ["報修・門鎖", "已派工", "", "看進度"],
   ]);
   assert.doesNotMatch(out, /btn pri/, "首頁 has no solid button");
@@ -352,13 +352,13 @@ test("RT-HOME (TEN-56-AC3): a time question is the card line with 「去確認�
 
 test("P52: every zh-TW string is verbatim from the approved frames / stories / TEN-56-AC9 (hub 6d2e469)", () => {
   assert.deepEqual(zh, {
-    visitLabel: "師傅來的時候", home: "我會在家，請先跟我約時間", entry: "我不在也可以進來（授權進入）", entryNote: "只限這一件報修，隨時可以取消。",
-    slotsLabel: "方便的時段（可以多選）", slots: { weekday_day: "平日白天", weekday_evening: "平日晚上", weekend: "週末" }, sentHome: "我會在家，請先約時間",
+    visitLabel: "師傅來的時候", home: "我會在家，請先與我約定時間", entry: "我不在也可以進來（授權進入）", entryNote: "僅限此件報修，可隨時取消。",
+    slotsLabel: "方便的時段（可以多選）", slots: { weekday_day: "平日白天", weekday_evening: "平日晚上", weekend: "週末" }, sentHome: "我會在家，請先與我約定時間",
     question: "師傅想 {date} {time} 到，可以嗎？", yes: "可以", change: "換個時間", changeHint: "「換個時間」會從你勾的時段（{slots}）再挑一個。", slotJoin: "、",
-    changeSheetLine: "從你方便的時段挑，師傅會再提一個時間。", send: "送出", notNow: "先不要", agreed: "師傅 {date} {time} 會到。",
+    changeSheetLine: "請從你方便的時段挑選，師傅會再提出時間。", send: "送出", notNow: "先不要", agreed: "師傅將於 {date} {time} 到場。",
     waiting: "已請師傅換個時間，等他提新的時間。", informed: "師傅 {date} {time} 會進屋", withdraw: "取消授權進入", withdrawTitle: "取消授權進入？",
-    withdrawLine: "取消後，師傅要先跟你約時間。請勾你方便的時段。", withdrawConfirm: "確定取消授權", scheduled: "約好時間", scheduledAsk: "約時間・等你確認",
-    confirm: "去確認", homeAgreed: "師傅約 {date} {time} 到。", saveFailed: "沒有存成功，請再試一次。", retry: "再試一次",
+    withdrawLine: "取消後，師傅需先與你約定時間。請勾選你方便的時段。", withdrawConfirm: "確定取消授權", scheduled: "約好時間", scheduledAsk: "約時間・等你確認",
+    confirm: "去確認", homeAgreed: "師傅將於 {date} {time} 到場。", saveFailed: "沒有存成功，請再試一次。", retry: "再試一次",
   });
   assert.deepEqual(Object.keys(brandV3TenantVisitCopy("en")), Object.keys(zh));
 });

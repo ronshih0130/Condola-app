@@ -7,7 +7,7 @@ import type { Locale } from "../index";
 // 「未設定不影響建立單位或邀請租客。」 is create-flows adv-settings; save error is GS-02. EN is a translation.
 const copy = {
   "zh-TW": {
-    title: "公用電表", lead: "樓梯、走廊這類大家一起用的電，每期度數依這裡的設定分給各間。",
+    title: "公用電表", lead: "樓梯、走廊等公共區域用電，每期度數依此處設定分攤至各間。",
     rooms: "分給哪幾間", count: "分給 {n} 間", method: "怎麼分",
     methods: { even: "平均分", days_occupied: "依住的天數分", sub_meter: "依分表度數" },
     start: "起始度數", startHelp: "第一次抄表時的上期度數，之後每期自動接上。",

@@ -113,7 +113,7 @@ test("PLT-52-AC9 / RV-JOB: relay inside the job card above the stage primary; R2
   assert.match(r2, /<h1>費用已送出，等安居物業核對。<\/h1>/); assert.match(r2, /處理中/);
   assert.doesNotMatch(r2, /vendor-case-report|v-token-primary|已回報，待公司核對/);
   const r6 = view({ relay: "dispatch" });
-  assert.match(r6, /<h1>這一案等安居物業派工。<\/h1>/); assert.match(r6, />待派工</);
+  assert.match(r6, /<h1>本案待安居物業派工。<\/h1>/); assert.match(r6, />待派工</);
   assert.doesNotMatch(r6, /vendor-case-report|v-token-primary/);
   // R7a (OQ-097, Ron 「Draw R7a relay」): relay with 廠 回報費用 「你」 and 處理中; no lead, no button yet.
   const r7a = view({ relay: "report_cost" });
@@ -121,9 +121,9 @@ test("PLT-52-AC9 / RV-JOB: relay inside the job card above the stage primary; R2
   assert.match(r7a, /處理中/);
   assert.doesNotMatch(r7a, /v-token-lead|開立費用文件|vendor-case-report|v-token-primary/);
   // The company slot never goes blank.
-  assert.match(view({ relay: "dispatch", company: "" }), /<h1>這一案等管理方派工。<\/h1>/);
+  assert.match(view({ relay: "dispatch", company: "" }), /<h1>本案待管理方派工。<\/h1>/);
   assert.equal(partyRelayCopy("zh-TW").costSent.replace("{company}", "安居物業"), "費用已送出，等安居物業核對。");
-  assert.equal(partyRelayCopy("zh-TW").awaitDispatch.replace("{company}", "安居物業"), "這一案等安居物業派工。");
+  assert.equal(partyRelayCopy("zh-TW").awaitDispatch.replace("{company}", "安居物業"), "本案待安居物業派工。");
   assert.equal(partyRelayCopy("zh-TW").yourDecision, "你的決定");
   assert.equal(ticketRelayCopy("zh-TW").mntStatus.awaiting_dispatch, "待派工");
 });
@@ -132,7 +132,7 @@ test("PLT-52-AC10 / RV-RELAY-NONE: no relay outside an open case or without a dr
   for (const stage of ["accept", "owner_wait", "closed", "declined", "unavailable"] as const) {
     for (const relay of ["do_repair", "confirm_cost", "dispatch", "report_cost", null] as const) {
       const html = view({ stage, relay, ownerWaitVersion: stage === "owner_wait" ? 2 : null });
-      assert.doesNotMatch(html, /v3-rail|vendor-case-relay|費用已送出|這一案等/, `${stage}/${relay}`);
+      assert.doesNotMatch(html, /v3-rail|vendor-case-relay|費用已送出|本案待/, `${stage}/${relay}`);
       assert.equal(html, view({ stage, ownerWaitVersion: stage === "owner_wait" ? 2 : null }), `${stage}/${relay}`);
     }
   }

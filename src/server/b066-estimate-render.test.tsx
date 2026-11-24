@@ -25,7 +25,7 @@ test("P52: every new string is verbatim from the approved frames and ACs, with e
     hint: "金額超過公司門檻的話，送出後會先給屋主核准。", submit: "送出估價", submitVersion: "送出第 {n} 版", cancel: "取消",
     compareLead: "核准前可以再送一版，兩版都可以對照。", version: "第 {n} 版", vendorVersion: "{vendor} 第 {n} 版", current: "（目前）",
     rowVersion: "版本", rowApprovedVersion: "核准版本", rowStatus: "狀態",
-    approvedRule: "若再改金額，須再送一版並重新確認，不會默默覆蓋已核准的版本。", back: "回到這一案", sendAgain: "再送一版",
+    approvedRule: "若再改金額，須再送一版並重新確認，不會默默覆蓋已核准的版本。", back: "回到本案", sendAgain: "再送一版",
     reason: "原因：{reason}", versionLine: "第 {n} 版 {amount}・{day}", headLine: "{vendor}送了 {n} 版估價。", section: "估價",
   };
   assert.deepEqual(zh, expected);
@@ -72,15 +72,15 @@ test("VEN-19-AC9 / AC2: compose always shows the static hint, never a threshold;
 
 test("VEN-19-AC3 / AC12: est-over uses the shared over-threshold words and shows 再送一版 directly (outline)", () => {
   const html = estimateView({ cards, latest: { kind: "over", jobVersionNo: 2, amount: "NT$7,600" } });
-  for (const text of [">版本<", "第 2 版", "NT$7,600", ">待屋主核准<", "金額超過門檻，要等屋主核准才能開工。", ">回到這一案<", ">再送一版<"]) assert.ok(html.includes(text), text);
+  for (const text of [">版本<", "第 2 版", "NT$7,600", ">待屋主核准<", "金額超過門檻，要等屋主核准才能開工。", ">回到本案<", ">再送一版<"]) assert.ok(html.includes(text), text);
   assert.equal(solids(html), 1);
   assert.match(html, /class="v-token-secondary v-case-block"[^>]*>再送一版</);
   assert.doesNotMatch(html, DROPPED);
 });
 
-test("VEN-19-AC4 / AC12: est-ok says 估價已核准 with the approved rule; 回到這一案 only, 再送一版 sits in RV-JOB 其他", () => {
+test("VEN-19-AC4 / AC12: est-ok says 估價已核准 with the approved rule; 回到本案 only, 再送一版 sits in RV-JOB 其他", () => {
   const html = estimateView({ cards: cards.slice(0, 1), latest: { kind: "ok", jobVersionNo: 1, amount: "NT$4,800" } });
-  for (const text of [">核准版本<", ">估價已核准<", "若再改金額，須再送一版並重新確認，不會默默覆蓋已核准的版本。", ">回到這一案<"]) assert.ok(html.includes(text), text);
+  for (const text of [">核准版本<", ">估價已核准<", "若再改金額，須再送一版並重新確認，不會默默覆蓋已核准的版本。", ">回到本案<"]) assert.ok(html.includes(text), text);
   assert.equal(solids(html), 1);
   assert.doesNotMatch(html, /再送一版<|回報施工/);
   assert.doesNotMatch(html, DROPPED);
@@ -89,7 +89,7 @@ test("VEN-19-AC4 / AC12: est-ok says 估價已核准 with the approved rule; 回
 test("VEN-19-AC11 / AC12: a returned estimate shows the owner's words, reason, version line and a solid 再送一版", () => {
   for (const [state, lead] of [["rejected", "屋主退回了估價"], ["more_information", "屋主要求補充資料"]] as const) {
     const html = estimateView({ cards, latest: { kind: "returned", state, jobVersionNo: 2, amount: "NT$7,600", day: "11/19", reason: "想先看看只換墊片要多少。" } });
-    for (const text of [lead, "原因：想先看看只換墊片要多少。", "第 2 版 <span class=\"v-est-num\">NT$7,600</span>・11/19", ">再送一版<", ">回到這一案<"]) assert.ok(html.includes(text), text);
+    for (const text of [lead, "原因：想先看看只換墊片要多少。", "第 2 版 <span class=\"v-est-num\">NT$7,600</span>・11/19", ">再送一版<", ">回到本案<"]) assert.ok(html.includes(text), text);
     assert.equal(solids(html), 1);
     assert.doesNotMatch(html, DROPPED);
   }

@@ -66,7 +66,7 @@ test("V-HOME / VEN-14-AC1…AC3: two cards, approved labels and the note, outlin
 test("V-HOME-ONE (round 7 batch 4): one empty card keeps its title + one line, no illustration, note only with rows; both empty is V-EMPTY", () => {
   const card = (markup: string, id: string) => markup.slice(markup.indexOf(`data-testid="${id}"`), markup.indexOf("</section>", markup.indexOf(`data-testid="${id}"`)));
   const noPay = html(<VendorHome jobs={jobs} payments={[]} locale="zh-TW" />);
-  assert.ok(card(noPay, "vendor-home-payments").includes('<h2 id="vendor-home-payments">待收款紀錄</h2><p class="vendor-card-empty">還沒有待收款紀錄</p>'));
+  assert.ok(card(noPay, "vendor-home-payments").includes('<h2 id="vendor-home-payments">待收款紀錄</h2><p class="vendor-card-empty">尚無待收款紀錄</p>'));
   assert.doesNotMatch(noPay, /這是已記錄的應付狀態|data-v3-illustration|<button/);
   assert.equal((noPay.match(/data-testid="vendor-job-row"/g) ?? []).length, 2);
   const noJobs = html(<VendorHome jobs={[]} payments={payments} locale="zh-TW" />);
@@ -97,13 +97,13 @@ test("V-JOBS: the 未結案件 list; empty is drawing 21 + heading + the round 7
   assert.doesNotMatch(empty, /<a |<button|待收款/);
 });
 
-test("V-RECV: rows with 待收款 + amount + the note, title only in the page lead; empty is drawing 22 + 還沒有待收款紀錄", () => {
+test("V-RECV: rows with 待收款 + amount + the note, title only in the page lead; empty is drawing 22 + 尚無待收款紀錄", () => {
   const list = html(<VendorPayments payments={payments} locale="zh-TW" />);
   assert.ok(list.includes("待收款")); assert.ok(list.includes("NT$2,400")); assert.ok(list.includes("這是已記錄的應付狀態，不是代付款。"));
   assert.doesNotMatch(list, /<h2>/, "the title 待收款紀錄 is shown once, as the page lead");
   assert.equal(solid(list), 0);
   const empty = html(<VendorPayments payments={[]} locale="zh-TW" />);
-  assert.match(empty, /data-v3-illustration="22"/); assert.ok(empty.includes("<h2>還沒有待收款紀錄</h2>"));
+  assert.match(empty, /data-v3-illustration="22"/); assert.ok(empty.includes("<h2>尚無待收款紀錄</h2>"));
   assert.doesNotMatch(empty, /<a |<button|NT\$/);
 });
 
