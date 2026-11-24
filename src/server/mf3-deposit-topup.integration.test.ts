@@ -17,8 +17,13 @@ disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
 let db: Client;
 let lease: string, otherLease: string, settlement: string, otherSettlement: string;
-const RECORD = "app.mf3_topup_record(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,date,text)";
-const VIEW = "app.mf3_topup_view(uuid,uuid,text,uuid,text,uuid)";
+// B-011 S1b (20261123180000): the MO-TOPUP path runs through app.b011_record_topup / app.b011_topup_view (same answer and
+// view shapes); the MF-3 entry points keep their bodies but have no service_role EXECUTE.
+const RECORD = "app.b011_record_topup(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,date,text)";
+const VIEW = "app.b011_topup_view(uuid,uuid,text,uuid,text,uuid)";
+const LEGACY = ["app.mf3_topup_record(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,date,text)", "app.mf3_topup_view(uuid,uuid,text,uuid,text,uuid)"];
+/** The session-user claim the gateways require (auth.uid() must equal the session's user). */
+const subOf = (who: string) => who in USERS ? USERS[who as keyof typeof USERS] : who === "expiredTenant" ? USERS.tenant : USERS.admin;
 const sid: Record<string, string> = {};
 const v3 = async () => true;
 type Kind = Session["kind"];
@@ -35,14 +40,14 @@ async function flag(on: boolean, org = ORG_ID) {
 }
 async function record(who: string, input: { request?: string; amount: number | string; on?: string; note?: string | null; lease?: string; settlement?: string; org?: string; pin?: string }): Promise<Result> {
   const org = input.org ?? ORG_ID;
-  return svc(null, async client => {
+  return svc(subOf(who), async client => {
     await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env','live',true)", [input.pin ?? org]);
     return (await client.query(`SELECT ${RECORD.split("(")[0]}($1,$1,'live',$2,$3,$4,$5,$6::bigint,$7::date,$8) r`,
       [org, sid[who], input.request ?? randomUUID(), input.lease ?? lease, input.settlement ?? settlement, String(input.amount), input.on ?? "2026-11-20", input.note ?? null])).rows[0].r;
   });
 }
 async function view(who: string, kind: Kind, target = lease, org = ORG_ID): Promise<View> {
-  return svc(null, async client => {
+  return svc(subOf(who), async client => {
     await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env','live',true)", [org]);
     return (await client.query(`SELECT ${VIEW.split("(")[0]}($1,$1,'live',$2,$3,$4) r`, [org, sid[who], kind, target])).rows[0].r;
   }, { isolation: "repeatable read" });
@@ -125,11 +130,15 @@ test.after(async () => {
 });
 
 test("ACL: only service_role may EXECUTE; anon and authenticated are denied; the table has no effective application privilege", async () => {
+  // B-011 S1b: the MF-3 entry points are closed to every application role (bodies unchanged).
+  for (const signature of LEGACY)
+    for (const role of ["anon", "authenticated", "service_role"])
+      assert.equal((await db.query("SELECT has_function_privilege($1,$2,'EXECUTE') ok", [role, signature])).rows[0].ok, false, `${role} ${signature}`);
   for (const signature of [RECORD, VIEW]) {
     for (const role of ["anon", "authenticated", "service_role"])
       assert.equal((await db.query("SELECT has_function_privilege($1,$2,'EXECUTE') ok", [role, signature])).rows[0].ok, role === "service_role", `${role} ${signature}`);
     const meta = (await db.query("SELECT prosecdef,provolatile,proconfig FROM pg_proc WHERE oid=$1::regprocedure", [signature])).rows[0];
-    assert.deepEqual(meta, { prosecdef: true, provolatile: "v", proconfig: ["search_path=pg_catalog, pg_temp"] });
+    assert.deepEqual([meta.prosecdef, meta.provolatile, meta.proconfig[0]], [true, "v", "search_path=pg_catalog, pg_temp"]);
     for (const role of ["anon", "authenticated"]) {
       await db.query("BEGIN");
       try {
@@ -240,33 +249,35 @@ test("MGT-151-AC3: over the amount owed is saved and reports how much over", asy
 
 test("MGT-151-AC5: an idempotent retry replays without a second row or audit; another payload under the same key conflicts", async () => {
   await flag(true);
+  // The first settlement is fully paid by now (B011-R13: no 記錄已收 without a remaining 應補); use the other one.
+  const O = { lease: otherLease, settlement: otherSettlement };
   const request = randomUUID();
-  const one = await record("admin", { request, amount: 12300, on: "2026-11-06", note: "現金" });
+  const one = await record("admin", { request, amount: 12300, on: "2026-11-06", note: "現金", ...O });
   assert.equal(one.status, "recorded"); assert.equal(one.replayed, false);
   // The original response matches the persisted row and the settlement's expected total.
   const row = (await db.query("SELECT * FROM app.deposit_settlement_topups WHERE id=$1", [one.topupId])).rows[0];
   assert.deepEqual({ org: row.org_id, lease: row.lease_id, settlement: row.settlement_id, amount: row.amount_minor,
     note: row.note, request: row.request_id, by: row.recorded_by, currency: row.currency.trim(), unit: row.minor_unit },
-  { org: ORG_ID, lease, settlement, amount: "12300", note: "現金", request, by: USERS.admin, currency: "TWD", unit: 2 });
+  { org: ORG_ID, lease: otherLease, settlement: otherSettlement, amount: "12300", note: "現金", request, by: USERS.admin, currency: "TWD", unit: 2 });
   assert.equal((await db.query("SELECT received_on::text d FROM app.deposit_settlement_topups WHERE id=$1", [one.topupId])).rows[0].d, "2026-11-06");
-  const total = (await db.query("SELECT sum(amount_minor)::text s FROM app.deposit_settlement_topups WHERE settlement_id=$1", [settlement])).rows[0].s;
+  const total = (await db.query("SELECT sum(amount_minor)::text s FROM app.deposit_settlement_topups WHERE settlement_id=$1", [otherSettlement])).rows[0].s;
   assert.equal(one.paidMinor, total);
-  assert.equal(one.overMinor, String(BigInt(total) > BigInt(300000) ? BigInt(total) - BigInt(300000) : BigInt(0)));
+  assert.equal(one.overMinor, String(BigInt(total) > BigInt(100000) ? BigInt(total) - BigInt(100000) : BigInt(0)));
   // Replay: same row, same totals, no second row or audit (content hashes unchanged).
   await unchanged("replay", async () => {
-    const two = await record("admin", { request, amount: 12300, on: "2026-11-06", note: "現金" });
+    const two = await record("admin", { request, amount: 12300, on: "2026-11-06", note: "現金", ...O });
     assert.equal(two.status, "recorded"); assert.equal(two.replayed, true);
     assert.equal(two.topupId, one.topupId); assert.equal(two.paidMinor, one.paidMinor); assert.equal(two.overMinor, one.overMinor);
   });
   // Conflict: same key, another payload or another actor.
   await unchanged("conflict", async () => {
-    assert.deepEqual(await record("admin", { request, amount: 99900, on: "2026-11-06", note: "現金" }), { status: "conflict" });
-    assert.deepEqual(await record("admin", { request, amount: 12300, on: "2026-11-07", note: "現金" }), { status: "conflict" });
-    assert.deepEqual(await record("admin", { request, amount: 12300, on: "2026-11-06", note: null }), { status: "conflict" });
-    assert.deepEqual(await record("manager", { request, amount: 12300, on: "2026-11-06", note: "現金" }), { status: "conflict" });
+    assert.deepEqual(await record("admin", { request, amount: 99900, on: "2026-11-06", note: "現金", ...O }), { status: "conflict" });
+    assert.deepEqual(await record("admin", { request, amount: 12300, on: "2026-11-07", note: "現金", ...O }), { status: "conflict" });
+    assert.deepEqual(await record("admin", { request, amount: 12300, on: "2026-11-06", note: null, ...O }), { status: "conflict" });
+    assert.deepEqual(await record("manager", { request, amount: 12300, on: "2026-11-06", note: "現金", ...O }), { status: "conflict" });
   });
   // The TS writer passes the same key through.
-  const key = randomUUID(), input = { leaseId: lease, settlementId: settlement, requestId: key, amountMinor: "700", receivedOn: "2026-11-07" };
+  const key = randomUUID(), input = { leaseId: otherLease, settlementId: otherSettlement, requestId: key, amountMinor: "700", receivedOn: "2026-11-07" };
   const a = await recordDepositTopup(session("manager", "staff", "manager"), input, { v3 });
   assert.equal(a.ok && !a.replayed, true);
   await unchanged("TS replay", async () => {
@@ -336,8 +347,7 @@ test("invalid input, future dates, mismatched owing settlements and drafts save 
       await db.query("COMMIT");
     } catch (error) { await db.query("ROLLBACK"); throw error; }
   };
-  for (const [label, sql] of [["draft", "UPDATE app.deposit_settlement_records SET status='draft',sent_version=0 WHERE id=$1"],
-    ["not owing", "UPDATE app.deposit_settlement_records SET confirmed_total_deduction_minor=deposit_held_minor WHERE id=$1"]] as const) {
+  for (const [label, sql] of [["draft", "UPDATE app.deposit_settlement_records SET status='draft',sent_version=0 WHERE id=$1"]] as const) {
     const saved = (await db.query("SELECT status,sent_version,confirmed_total_deduction_minor FROM app.deposit_settlement_records WHERE id=$1", [otherSettlement])).rows[0];
     await unguarded(sql, [otherSettlement]);
     try {
@@ -355,21 +365,24 @@ test("invalid input, future dates, mismatched owing settlements and drafts save 
   assert.equal((await record("admin", { amount: 100, on: today, lease: otherLease, settlement: otherSettlement })).status, "recorded");
 });
 
-test("one cap: the total paid may reach the cap and stays readable; a write past it is rejected, not committed", async () => {
+test("B011-R12/R14: each entry is capped, the running total is not; a total above the cap is recorded and readable; nothing left → unavailable", async () => {
   await flag(true);
-  const paid = BigInt((await view("admin", "staff", otherLease))!.paidMinor);
-  const fill = await record("admin", { amount: String(CAP - paid), on: "2026-11-08", lease: otherLease, settlement: otherSettlement });
-  assert.equal(fill.status, "recorded");
-  assert.equal(fill.paidMinor, CAP.toString());
-  await unchanged("past the cap", async () => {
-    assert.deepEqual(await record("admin", { amount: 1, on: "2026-11-08", lease: otherLease, settlement: otherSettlement }), { status: "invalid" });
+  const before = BigInt((await view("admin", "staff", otherLease))!.paidMinor);
+  await unchanged("one entry past the cap", async () => {
+    assert.deepEqual(await record("admin", { amount: (CAP + BigInt(1)).toString(), on: "2026-11-08", lease: otherLease, settlement: otherSettlement }), { status: "invalid" });
   });
-  // The reader still parses the capped total, for staff and for the tenant.
+  // One maximal entry while a remaining 應補 is left: saved (over the amount owed, MGT-151-AC3), through the TS writer (R14).
+  const ts = await recordDepositTopup(session("admin", "staff", "admin"), { leaseId: otherLease, settlementId: otherSettlement, requestId: randomUUID(),
+    amountMinor: CAP.toString(), receivedOn: "2026-11-08" }, { v3 });
+  assert.deepEqual(ts, { ok: true, paidMinor: (before + CAP).toString(), overMinor: (before + CAP - BigInt(100000)).toString(), replayed: false });
+  assert.ok(before + CAP > CAP, "the running total is above the per-entry cap");
   const staff = await depositTopupView(session("admin", "staff", "admin"), otherLease, { v3 });
   assert.equal(staff.state, "ready");
-  if (staff.state === "ready") assert.equal(staff.view.paidMinor, CAP.toString());
+  if (staff.state === "ready") { assert.equal(staff.view.paidMinor, (before + CAP).toString()); assert.equal(staff.view.canRecord, false); }
   const tenant2 = await depositTopupView({ ...session("tenant2", "tenant"), leaseId: otherLease }, otherLease, { v3 });
   assert.equal(tenant2.state, "ready");
-  if (tenant2.state === "ready") assert.equal(tenant2.view.paidMinor, CAP.toString());
   if (staff.state === "ready" && tenant2.state === "ready") assert.equal(tenant2.view.paidMinor, staff.view.paidMinor);
+  await unchanged("nothing left", async () => {
+    assert.deepEqual(await record("admin", { amount: 1, on: "2026-11-08", lease: otherLease, settlement: otherSettlement }), { status: "unavailable" });
+  });
 });

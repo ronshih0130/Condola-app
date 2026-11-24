@@ -4,14 +4,14 @@
  */
 const ZERO = BigInt(0);
 /**
- * The one cap (minor units) on a single entry AND on a settlement's total paid. app.mf3_topup_record
- * enforces the same number, so every committed total stays readable by parseTopupView.
+ * The cap (minor units) on a single entry. app.b011_record_topup enforces the same number per entry; a settlement's
+ * running total is bounded only by bigint (at most 100 entries; B011-R12/R14), so totals are read with bigintMinor.
  */
 export const TOPUP_MAX_MINOR = "1000000000000000";
 const MAX = BigInt(TOPUP_MAX_MINOR);
 const BIGINT_MAX = BigInt("9223372036854775807");
 
-/** An entry or a paid total: a non-negative integer string no larger than TOPUP_MAX_MINOR. */
+/** One entry: a non-negative integer string no larger than TOPUP_MAX_MINOR. */
 export function topupMinorWithinCap(value: unknown): value is string {
   return typeof value === "string" && /^[0-9]{1,16}$/.test(value) && BigInt(value) <= MAX;
 }

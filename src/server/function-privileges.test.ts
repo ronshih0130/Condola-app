@@ -963,3 +963,13 @@ test("B-065 phase B P1 adds three revoked append-only tables, eight service-only
   assert.match(sql, /SET LOCAL lock_timeout='5s'/);
   assert.match(read("scripts/check-function-privileges.sh"), /B-065 stamp gateway ACL\/config mismatch/);
 });
+
+test("B-011 S1a/S1b gateways and helpers are in the function-privilege probe; the MF-3 entry points must stay closed", () => {
+  const script = read("scripts/check-function-privileges.sh");
+  for (const signature of ["b011_open(", "b011_edit_draft(", "b011_send(", "b011_view(", "b011_record_refund(", "b011_record_topup(", "b011_topup_view(",
+    "b011_money(uuid)", "b011_write_guard()"]) assert.ok(script.includes(`app.${signature}`), signature);
+  assert.match(script, /OR has_function_privilege\('service_role',fn\.oid,'EXECUTE'\)\n   OR has_function_privilege\('anon',fn\.oid,'EXECUTE'\)\n   OR has_function_privilege\('authenticated',fn\.oid,'EXECUTE'\)\n   OR EXISTS\(SELECT 1 FROM aclexplode\(coalesce\(fn\.proacl,acldefault\('f',fn\.proowner\)\)\) a\n     WHERE a\.grantee=0 AND a\.privilege_type='EXECUTE'\) THEN\n   RAISE EXCEPTION 'MF-3 top-up gateway ACL\/config mismatch/);
+  const sql = read("supabase/migrations/20261123180000_b011_s1b_refund_topup.sql");
+  assert.match(sql, /REVOKE EXECUTE ON FUNCTION app\.mf3_topup_record\(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,date,text\),\n app\.mf3_topup_view\(uuid,uuid,text,uuid,text,uuid\) FROM service_role;/);
+  assert.doesNotMatch(sql.replace(/--[^\n]*/g, ""), /CREATE OR REPLACE FUNCTION app\.mf3_|GRANT[^;]*TO (anon|authenticated)|\bCASCADE\b/);
+});
