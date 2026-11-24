@@ -200,8 +200,9 @@ test("catalog: gateways service-only SECURITY DEFINER with pinned search_path; h
      FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='app' AND p.proname LIKE 'b001s3b\\_%' ORDER BY 1`)).rows;
   const gateways = new Set(["app.b001s3b_paper_stage(uuid,uuid,text,uuid,uuid,uuid,text,bytea)", "app.b001s3b_paper_unstage(uuid,uuid,text,uuid,uuid,uuid)",
     "app.b001s3b_paper_record(uuid,uuid,text,uuid,uuid,uuid,date,uuid[])", "app.b001s3b_paper_view(uuid,uuid,text,uuid,text,uuid)",
-    "app.b001s3b_paper_file(uuid,uuid,text,uuid,text,uuid,uuid)", "app.b001s3b_paper_stage_sweep(text,integer)"]);
-  assert.equal(fns.length, 20, fns.map(f => f.sig).join("\n"));
+    "app.b001s3b_paper_file(uuid,uuid,text,uuid,text,uuid,uuid)", "app.b001s3b_paper_stage_sweep(text,integer)",
+    "app.b001s3b_paper_void(uuid,uuid,text,uuid,uuid,uuid,uuid,text)", "app.b001s3b_paper_void_history(uuid,uuid,text,uuid,uuid,timestamp with time zone,uuid,integer)"]);
+  assert.equal(fns.length, 24, fns.map(f => f.sig).join("\n"));
   for (const f of fns) {
     assert.equal(f.anon || f.auth || f.pub, false, `client EXECUTE on ${f.sig}`);
     assert.equal(f.service, gateways.has(f.sig), `service_role EXECUTE on ${f.sig}`);
@@ -209,7 +210,7 @@ test("catalog: gateways service-only SECURITY DEFINER with pinned search_path; h
     if (gateways.has(f.sig)) assert.equal(f.definer, true, f.sig);
   }
   assert.equal(fns.find(f => f.sig === "app.b001s3b_paper_write_guard()")?.definer, false, "the write guard is SECURITY INVOKER");
-  for (const t of ["app.lease_paper_staged_files", "app.lease_paper_contracts", "app.lease_paper_contract_files"]) {
+  for (const t of ["app.lease_paper_staged_files", "app.lease_paper_contracts", "app.lease_paper_contract_files", "app.lease_paper_void_signature_snapshots"]) {
     const r = (await c.query<{ rls: boolean; force: boolean; policies: number }>(`SELECT relrowsecurity rls, relforcerowsecurity force,
       (SELECT count(*)::int FROM pg_policy WHERE polrelid=$1::regclass) policies FROM pg_class WHERE oid=$1::regclass`, [t])).rows[0];
     assert.deepEqual(r, { rls: true, force: true, policies: 0 }, t);
@@ -222,6 +223,7 @@ test("catalog: gateways service-only SECURITY DEFINER with pinned search_path; h
   assert.deepEqual(triggers, ["app.lease_paper_contract_files:b001s3b_paper_write_guard", "app.lease_paper_contract_files:b001s3b_paper_write_guard_truncate",
     "app.lease_paper_contracts:b001s3b_paper_archive_guard", "app.lease_paper_contracts:b001s3b_paper_write_guard", "app.lease_paper_contracts:b001s3b_paper_write_guard_truncate",
     "app.lease_paper_staged_files:b001s3b_paper_archive_guard", "app.lease_paper_staged_files:b001s3b_paper_write_guard", "app.lease_paper_staged_files:b001s3b_paper_write_guard_truncate",
+    "app.lease_paper_void_signature_snapshots:b001s3b_paper_write_guard", "app.lease_paper_void_signature_snapshots:b001s3b_paper_write_guard_truncate",
     "esign_versions:b001s3b_paper_final", "lease_signed_pdfs:b001s3b_v3_paper_closed"]);
   // The paper-final trigger sorts after the lease lock trigger.
   const order = (await c.query<{ t: string }>(`SELECT tgname t FROM pg_trigger WHERE tgrelid='public.esign_versions'::regclass AND NOT tgisinternal AND tgtype & 2 = 2 AND tgtype & 4 = 4 ORDER BY tgname`)).rows.map(r => r.t);
@@ -492,7 +494,7 @@ test("S3B-R05: replay only for the same request payload; stage replay by request
   const r1 = await recordPaperContract3(admin, { requestId: request, leaseId: l.lease, signedOn, stagedIds: [a, b] });
   assert.ok(r1.ok && !r1.replayed);
   assert.deepEqual(await recordPaperContract3(admin, { requestId: request, leaseId: l.lease, signedOn, stagedIds: [a, b] }),
-    { ok: true, contractId: (r1 as { contractId: string }).contractId, activated: false, invoiceId: null, replayed: true });
+    { ok: true, contractId: (r1 as { contractId: string }).contractId, activated: false, invoiceId: null, replayed: true, voided: false });
   assert.deepEqual(await recordPaperContract3(admin, { requestId: request, leaseId: l.lease, signedOn, stagedIds: [b, a] }), { ok: false, reason: "conflict" });
   assert.deepEqual(await recordPaperContract3(admin, { requestId: request, leaseId: l.lease, signedOn: "2026-01-02", stagedIds: [a, b] }), { ok: false, reason: "conflict" });
 });

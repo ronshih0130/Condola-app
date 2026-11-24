@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261124140000_b001_s3b_void.sql": {
+    addOnly: false,
+    reason: "B001-S3b-void, MGT-158-AC25/TEN-60-AC9, PR-080 V1–V5: replaces six pinned bodies; replaces the asserted one-record UNIQUE with one-live-record partial UNIQUE; adds immutable void metadata and private signature snapshots. Admin-only void and admin/manager history gateways, service-only EXECUTE, RLS+FORCE/no table grants. Retains files, signed_at, ACTIVE tenancy, all finance and stored_bytes. No cap reader/new lease column, flag change or outbound. Record replay labels historical voided records; portal readers exclude them.",
+  },
   "supabase/migrations/20261124120000_b001_s3b_paper.sql": {
     addOnly: false,
     reason: "B-001 slice B001-S3b (Ron PR-068, PR-075; Round 14 F4-F6, Round 15 OQ-7/8/11/12; design notes r1-r3, Codex design r3 PASS). Not add-only: it adds a BEFORE INSERT trigger to public.lease_signed_pdfs (refuses every legacy row on an org with both brand flags; S3-R12) and to public.esign_versions (paper is final). Adds three private tables in app (lease_paper_staged_files, lease_paper_contracts, lease_paper_contract_files; RLS+FORCE, no grants, owner-only write guard, record tables never updated or deleted), service_role-only gateways (stage, unstage, record, view, file) and the OFF-by-default stage sweep. No public.files row; no function body replaced; 0 rows changed; nothing writes a delivery or notification table.",

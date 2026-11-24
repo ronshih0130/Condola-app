@@ -400,7 +400,7 @@ export class EsignRepo {
         if (["draft", "pending_signature"].includes(lease.status) && lease.esign_status !== "imported") {
           validateFirstPeriodSource(lease, true);
           if (await identityRequiredForSigning(client as Client, actor.orgId) && !(await leaseIdentityReady(client as Client, lease.id))) throw new FlowError("errors.idDocRequired");
-          await client.query(`UPDATE leases SET status='active', esign_status='fully_signed', signed_at=now() WHERE id=$1 AND org_id=$2`, [lease.id, actor.orgId]);
+          await client.query(`UPDATE leases SET status='active', esign_status='fully_signed', signed_at=coalesce(signed_at,now()) WHERE id=$1 AND org_id=$2`, [lease.id, actor.orgId]);
           await ensureThread(client as Client, lease.id);
           const invoiceId = await issueMoveInInvoice(client as Client, lease.id, actor.userId);
           const invoice = await client.query<{ total_minor: string; balance_minor: string }>(
@@ -425,6 +425,10 @@ export class EsignRepo {
             },
             client,
           );
+        } else if (lease.esign_status !== "imported") {
+          // AC25 / PR-080 V1,V3 / B2: replacement signing on an ACTIVE lease updates only its signing summary.
+          // Preserve the legal/billing date; no ID activation gate, invoice, thread or activation audit.
+          await client.query(`UPDATE leases SET esign_status='fully_signed', signed_at=coalesce(signed_at,now()) WHERE id=$1 AND org_id=$2`, [lease.id, actor.orgId]);
         }
       }
       await assertCurrentArchiveCaller(client,actor);
