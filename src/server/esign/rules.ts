@@ -103,7 +103,7 @@ export type Version = {
   /** B001-S3a: a 3.0 version (sent by send3). */
   v3?: true;
   signingPair?: SigningPair;
-  /** B001-S3a: real expiry (MGT-158-AC8); ISO instant, mirrored in esign_versions.sign_by. */
+  /** B001-S3a: exclusive end-of-date expiry (MGT-158-AC22); server-derived ISO instant, mirrored in esign_versions.sign_by. */
   signBy?: string;
   pendingSigners?: PendingSigner[];
   /** B001-S3a: the send notice, copied to a signer bound after the send. */
