@@ -1,5 +1,4 @@
 // MGT-158-AC22/AC24. Disposable DB only; all fixtures roll back; no mail adapter.
-// Imports exist on origin/main so the direct-DB proof runs there (B001S3A30-RED).
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -93,7 +92,6 @@ test("MGT-158-AC22: default, D0 and D0+30 map to exclusive local midnight", asyn
 }));
 
 test("MGT-158-AC22: Taipei mapping uses the local date when the UTC date differs", async () => fixture(async f => {
-  // Dynamic import keeps the independent DB red-on-base proof runnable without this new helper on base.
   const { signingDeadline3 } = await import("./deadline3");
   const clock = "2026-11-24T23:30:00.000Z";
   assert.equal(await signingDeadline3(f.c, ORG_ID, undefined, clock), "2026-12-25T16:00:00.000Z");
@@ -123,7 +121,7 @@ test("MGT-158-AC22/24: direct DB update caps D0+30; legacy remains unaffected", 
     const error = await f.attempt(() => f.run(f.session.userId, c => c.query(`UPDATE esign_versions SET status='sent',
       state=jsonb_set(state,'{status}','"sent"') || jsonb_build_object('sentNotice',jsonb_build_object('sentAt',$2::text)) WHERE id=$1`, [d.versionId, at])));
     if (v3 && offset === 31) {
-      assert.equal(error?.code, "23514", "B001S3A30-RED: direct DB accepted D0+31");
+      assert.equal(error?.code, "23514", "direct DB accepted D0+31");
       assert.equal(error?.message, "Signing deadline over 30 days");
     } else assert.equal(error, null);
   }
