@@ -196,7 +196,20 @@ BEGIN
       OR NEW.sign_by IS NULL OR (NEW.state->>'signBy') IS NULL
       OR (NEW.state->>'signBy')::timestamptz IS DISTINCT FROM NEW.sign_by
       OR NEW.supersedes_version_id IS NOT NULL OR NEW.replacement_text IS NOT NULL
-      OR jsonb_typeof(coalesce(NEW.state->'pendingSigners','[]'::jsonb)) <> 'array' THEN
+      -- Code r1 BLOCKING 1: every field the 3.0 checks read must be present with its JSON type (no NULL shortcut).
+      OR jsonb_typeof(NEW.state->'pendingSigners') IS DISTINCT FROM 'array'
+      OR jsonb_typeof(NEW.state->'signers') IS DISTINCT FROM 'array'
+      OR jsonb_typeof(NEW.state->'signBy') IS DISTINCT FROM 'string'
+      OR jsonb_typeof(NEW.state->'signingPair') IS DISTINCT FROM 'string'
+      OR (NEW.state->'v3') IS DISTINCT FROM 'true'::jsonb
+      OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(NEW.state->'pendingSigners') = 'array'
+                   THEN NEW.state->'pendingSigners' ELSE '[]'::jsonb END) p
+                  WHERE jsonb_typeof(p) IS DISTINCT FROM 'object' OR jsonb_typeof(p->'contactId') IS DISTINCT FROM 'string'
+                     OR (p->>'role') NOT IN ('tenant','owner') OR jsonb_typeof(p->'documentCheckRequired') IS DISTINCT FROM 'boolean')
+      OR (SELECT count(*) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(NEW.state->'pendingSigners') = 'array'
+                   THEN NEW.state->'pendingSigners' ELSE '[]'::jsonb END) p) <>
+         (SELECT count(DISTINCT p->>'contactId') FROM jsonb_array_elements(CASE WHEN jsonb_typeof(NEW.state->'pendingSigners') = 'array'
+                   THEN NEW.state->'pendingSigners' ELSE '[]'::jsonb END) p) THEN
       RAISE EXCEPTION 'Domain state mismatch' USING ERRCODE = '23514';
     END IF;
   ELSIF v_pair IS DISTINCT FROM 'owner_tenant' OR NEW.sign_by IS NOT NULL
@@ -370,7 +383,12 @@ BEGIN
     IF jsonb_array_length(v_want) = 0 OR v_methods IS DISTINCT FROM v_want THEN
       RAISE EXCEPTION 'Signer not eligible' USING ERRCODE = '42501';
     END IF;
-    IF NEW.identity_method IS NOT NULL THEN RAISE EXCEPTION 'Signer state mismatch' USING ERRCODE = '23514'; END IF;
+    -- Code r1 BLOCKING 3: a 3.0 signer row starts with no identity step and no signature.
+    IF NEW.identity_method IS NOT NULL OR NEW.email_step_state IS DISTINCT FROM 'pending'
+      OR NEW.email_step_at IS NOT NULL OR NEW.signed_at IS NOT NULL
+      OR (NEW.state->>'status') IS DISTINCT FROM 'pending_consent' THEN
+      RAISE EXCEPTION 'Signer state mismatch' USING ERRCODE = '23514';
+    END IF;
     RETURN NEW;
   END IF;
 
@@ -389,9 +407,11 @@ BEGIN
     OR (NEW.identity_method = 'email' AND NEW.email IS NULL)) THEN
     RAISE EXCEPTION 'Signer state mismatch' USING ERRCODE = '23514';
   END IF;
-  IF NEW.email_step_state = 'completed' AND OLD.email_step_state IS DISTINCT FROM 'completed' AND (
-       NEW.identity_method IS NULL
-    OR (NEW.identity_method = 'line' AND NOT app.b001s3a_line_linked(v_org, NEW.id))) THEN
+  IF NEW.email_step_state = 'completed' AND NEW.identity_method IS NULL THEN
+    RAISE EXCEPTION 'Signer state mismatch' USING ERRCODE = '23514';
+  END IF;
+  IF NEW.email_step_state = 'completed' AND OLD.email_step_state IS DISTINCT FROM 'completed'
+    AND NEW.identity_method = 'line' AND NOT app.b001s3a_line_linked(v_org, NEW.id) THEN
     RAISE EXCEPTION 'Signer state mismatch' USING ERRCODE = '23514';
   END IF;
   RETURN NEW;

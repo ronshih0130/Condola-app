@@ -80,6 +80,14 @@ export class EsignFlowV3 {
     const row = await c.query<{ v3: boolean }>("SELECT app.org_brand_v3_effective($1::uuid) AS v3", [session.orgId]);
     if (row.rows[0]?.v3 !== true) throw new EsignUnavailable("3.0 signing unavailable");
   }
+  /** Contract B (code r1 BLOCKING 2): the session row is still live, checked after every lock wait and in every
+   * reader, so a revoked or expired session neither acts nor reads. Staff sessions also pass b017_authorize. */
+  private async liveSession(c: Connection, session: Session) {
+    const row = await c.query(
+      `SELECT 1 FROM auth_sessions WHERE id=$1::uuid AND user_id=$2::uuid AND revoked_at IS NULL AND expires_at > clock_timestamp()`,
+      [uuid(session.sessionId), session.userId]);
+    ensure(row.rowCount === 1, "Session ended");
+  }
   /** Contract A (design r1 §5.2): native role, membership not paused, and b017_authorize after the business locks. */
   private async staff(c: Connection, session: Session, admin = false) {
     requireManagement(session, admin);
@@ -226,6 +234,7 @@ export class EsignFlowV3 {
   /** Lock, admit and load one 3.0 version for a signer or staff command. */
   private async load(c: Connection, session: Session, caseId: string, versionId: string, active: boolean, allowLegacy = false) {
     const leaseId = await lockSigningCase(c, session, uuid(caseId), uuid(versionId), this.enabled(), active);
+    await this.liveSession(c, session);
     await this.v3Org(c, session);
     const row = await c.query<StoredRow>(
       "SELECT state, pdf_bytes, final_pdf_bytes, sign_by, status FROM esign_versions WHERE case_id=$1 AND id=$2", [caseId, versionId]);
@@ -487,6 +496,7 @@ export class EsignFlowV3 {
     requireEsign(session, this.enabled());
     return this.run(session.userId, async (c) => {
       await requireEsignOrganization(c, session, false, this.enabled());
+      await this.liveSession(c, session);
       await this.v3Org(c, session);
       const role = session.kind === "staff" ? "company" : session.kind;
       if (session.kind === "staff") await this.staff(c, session);
@@ -537,6 +547,7 @@ export class EsignFlowV3 {
     ensure(session.kind === "owner");
     return this.run(session.userId, async (c) => {
       await requireEsignOrganization(c, session, false, this.enabled());
+      await this.liveSession(c, session);
       await this.v3Org(c, session);
       const row = await c.query<{ final_pdf_bytes: Buffer; final_digest: string }>(
         `SELECT v.final_pdf_bytes, v.final_digest FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id

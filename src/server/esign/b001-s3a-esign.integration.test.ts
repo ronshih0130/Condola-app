@@ -185,16 +185,42 @@ test("MGT-158-AC1/AC12/AC18: pair required; every primary and co_tenant signs, o
     const p2 = await f.tenant(second.id); await f.tenant(second.id, true, "co_tenant");
     const repo = new EsignRepo({ check: async () => true }, f.run);
     const caseId = randomUUID(), versionId = randomUUID();
-    const missing = await f.savepoint(async () => {
-      await repo.createCase3(manager.session, { caseId, newCase: true, leaseId: second.id, versionId, previousVersionId: null,
-        body: "Composition", pdfBytes: await f.pdf(), signingPair: "company_tenant", signBy: f.signBy(), pending: [],
-        signers: [
-          { id: manager.id, role: "company", email: null, documentCheckRequired: false, identityMethods: ["email"], represents: { orgId: ORG_ID, name: "S3a" } },
-          { id: p2.userId!, role: "tenant", email: null, documentCheckRequired: false, contactId: p2.id, identityMethods: ["email"] },
-        ] });
-      return repo.apply(manager.session, caseId, { type: "send", versionId, at: new Date().toISOString(), termsVersion: "esign-explicit-v1", presumedConsentDeadline: f.signBy() });
+    // Code r1 SHOULD 5: the draft itself is valid (bound emails), so the refusal is the composition check at send.
+    const emailOf = async (user: string) => (await f.c.query<{ e: string }>("SELECT lower(email::text) AS e FROM auth.users WHERE id=$1", [user])).rows[0].e;
+    const signBy = f.signBy();
+    const managerEmail = await emailOf(manager.id), tenantEmail = await emailOf(p2.userId!);
+    const draft = await f.savepoint(() => repo.createCase3(manager.session, { caseId, newCase: true, leaseId: second.id, versionId, previousVersionId: null,
+      body: "Composition", pdfBytes: Buffer.from("%PDF-1.7 composition"), signingPair: "company_tenant", signBy, pending: [],
+      signers: [
+        { id: manager.id, role: "company", email: managerEmail, documentCheckRequired: false, identityMethods: ["email"], represents: { orgId: ORG_ID, name: "S3a" } },
+        { id: p2.userId!, role: "tenant", email: tenantEmail, documentCheckRequired: false, contactId: p2.id, identityMethods: ["email"] },
+      ] }));
+    assert.equal(draft.ok, true, "the draft (company + primary only) is a valid row set");
+    const send = (state?: string) => f.savepoint(async () => {
+      if (state) { await f.c.query("SET LOCAL ROLE service_role"); await f.c.query(state, [versionId]); await f.c.query("RESET ROLE"); }
+      return repo.apply(manager.session, caseId, { type: "send", versionId, at: new Date().toISOString(), termsVersion: "esign-explicit-v1", presumedConsentDeadline: signBy });
     });
-    assert.equal(missing.ok, false, "composition at send");
+    denied(await send(), /Both parties must sign/, "the co-tenant is missing");
+    // Code r1 BLOCKING 1: removing pendingSigners from the state cannot skip the composition check.
+    denied(await send("UPDATE esign_versions SET state = state - 'pendingSigners' WHERE id=$1"), /Domain state mismatch/, "no pendingSigners key");
+    denied(await send(`UPDATE esign_versions SET state = jsonb_set(state,'{pendingSigners}','null') WHERE id=$1`), /Domain state mismatch/, "pendingSigners null");
+    denied(await send(`UPDATE esign_versions SET state = jsonb_set(state,'{v3}','"true"') WHERE id=$1`), /Domain state mismatch/, "v3 as a string");
+    // Code r1 BLOCKING 3: a 3.0 signer row cannot be inserted with a completed identity step.
+    const third = await f.lease(); const p3 = await f.tenant(third.id); const p4 = await f.tenant(third.id, true, "co_tenant");
+    const managerMail = await emailOf(manager.id), p3Mail = await emailOf(p3.userId!), p4Mail = await emailOf(p4.userId!);
+    const pre = await f.savepoint(async () => {
+      const cid = randomUUID(), vid = randomUUID();
+      await repo.createCase3(manager.session, { caseId: cid, newCase: true, leaseId: third.id, versionId: vid, previousVersionId: null,
+        body: "Pre", pdfBytes: Buffer.from("%PDF-1.7 pre"), signingPair: "company_tenant", signBy: f.signBy(), pending: [],
+        signers: [{ id: manager.id, role: "company", email: managerMail, documentCheckRequired: false, identityMethods: ["email"], represents: { orgId: ORG_ID, name: "S3a" } },
+          { id: p3.userId!, role: "tenant", email: p3Mail, documentCheckRequired: false, contactId: p3.id, identityMethods: ["email"] }] });
+      await f.c.query("SET LOCAL ROLE service_role");
+      await f.c.query(`INSERT INTO esign_signers(version_id,id,party_role,email,state,email_step_state) VALUES ($1,$2,'tenant',$3,
+        jsonb_build_object('id',$4::text,'role','tenant','status','pending_consent','documentCheckRequired',false,'contactId',$5::text,'identityMethods','["email"]'::jsonb),'completed')`,
+        [vid, p4.userId, p4Mail, p4.userId, p4.id]);
+    });
+    await f.c.query("RESET ROLE");
+    denied(pre, /Signer state mismatch/, "pre-completed identity step");
   });
 });
 
@@ -316,6 +342,14 @@ test("bind forgeries (S3A-R03) and identity-method forgeries (S3A-R04) are refus
       [sent.versionId, user, user, dcr, co.id]));
     denied(await forged(false), /Signers can only be added to drafts|Signer not eligible/, "bind without the document flag");
     denied(await forged(true, manager.id), /Signers can only be added to drafts|Signer not eligible/, "bind for another user");
+    // A bind half (signer row with the entry's attributes, version state untouched) fails the deferred check.
+    const half = await f.savepoint(async () => {
+      await f.c.query(`INSERT INTO esign_signers(version_id,id,party_role,email,state) VALUES ($1,$2,'tenant',$3,
+        jsonb_build_object('id',$4::text,'role','tenant','status','pending_consent','documentCheckRequired',true,'contactId',$5::text,'identityMethods','["email"]'::jsonb))`,
+        [sent.versionId, coUser, (await f.c.query<{ e: string }>("SELECT lower(email::text) AS e FROM contacts WHERE id=$1", [co.id])).rows[0].e, coUser, co.id]);
+      await f.c.query("SET CONSTRAINTS esign_signer_v3_bound IMMEDIATE");
+    });
+    denied(half, /Signer not recorded in the signing/, "deferred bind check");
     // A kept pending entry cannot be edited (whole-element immutability).
     denied(await f.savepoint(() => f.c.query(`UPDATE esign_versions SET state=jsonb_set(state,'{pendingSigners,0,documentCheckRequired}','false') WHERE id=$1`, [sent.versionId])),
       /Domain state mismatch/, "edit a kept pending entry");
@@ -484,6 +518,77 @@ test("sendSigning3 phase 1 (committed rows): issuePortalInvite creates the unjoi
   await assert.rejects(sendSigning3(session, input, "http://127.0.0.1:43123", { flow, enabled: () => true }));
   assert.equal((await query("SELECT 1 FROM invitations WHERE contact_id = ANY($1::uuid[])", [[co, owner]])).rowCount, 2, "reused, not rotated");
   assert.equal(realMailCalls, 0);
+  } finally {
+    await query("UPDATE organizations SET feature_flags=$2::jsonb WHERE id=$1", [ORG_ID, JSON.stringify(flagsBefore)]);
+  }
+});
+
+test("contract B (code r1 BLOCKING 2): a revoked session neither acts nor reads; phase 0 refuses before any invitation", async () => {
+  await rolledBack(async (f) => {
+    const admin = await f.member("admin");
+    const l = await f.lease(); const t = await f.tenant(l.id);
+    const sent = await f.send(admin.session, { leaseId: l.id });
+    await f.c.query("UPDATE auth_sessions SET revoked_at=clock_timestamp() WHERE id=$1", [t.session!.sessionId]);
+    denied(await f.savepoint(() => f.v3.step(t.session!, { type: "object", caseId: sent.caseId, versionId: sent.versionId })), /Session ended/, "object");
+    denied(await f.savepoint(() => f.v3.tasks(t.session!)), /Session ended/, "tasks");
+    denied(await f.savepoint(() => f.v3.signerView(t.session!, sent.caseId, sent.versionId)), /Session ended/, "signerView");
+    assert.equal((await f.version(sent.versionId)).state.halted, undefined, "unchanged");
+    // Phase 0: an empty PDF, or an ineligible company signer, is refused before any invitation is issued.
+    const l2 = await f.lease(); await f.tenant(l2.id, false);
+    let invites = 0;
+    const invite = (async () => { invites++; return {} as never; }) as never;
+    for (const input of [{ pdf: new Uint8Array() }, { companySignerId: (await f.member("accountant")).id }]) {
+      const r = await f.savepoint(() => sendSigning3(admin.session, { leaseId: l2.id, pair: "company_tenant", pdf: new Uint8Array(), signBy: f.signBy(), foreign: [], ...input } as never,
+        "http://127.0.0.1", { flow: f.v3, invite, enabled: () => true, run: f.run as never }));
+      assert.equal(r.ok, false);
+    }
+    assert.equal(invites, 0, "no invitation before a phase-0 refusal");
+  });
+});
+
+test("bind race (two connections): an archive that commits while the bind waits on the contact lock refuses the bind", async () => {
+  // Committed synthetic rows (two connections); the org flags are restored in the finally.
+  const flagsBefore = (await query<{ f: unknown }>("SELECT feature_flags AS f FROM organizations WHERE id=$1", [ORG_ID])).rows[0].f;
+  await query(`UPDATE organizations SET feature_flags=feature_flags || '{"esign":true,"brand_v2":true,"brand_v3":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+  try {
+    const mkUser = async (name: string) => {
+      const id = randomUUID();
+      await query(`INSERT INTO auth.users (id, email, raw_user_meta_data, email_confirmed_at, role, aud) VALUES ($1, $2, '{}'::jsonb, now(), 'authenticated', 'authenticated')`, [id, `race.${id}@example.com`]);
+      await query(`INSERT INTO profiles (id, display_name) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING`, [id, name]);
+      return id;
+    };
+    const admin = await mkUser("王管理");
+    await query(`INSERT INTO org_members (org_id, user_id, role, status) VALUES ($1, $2, 'admin', 'active')`, [ORG_ID, admin]);
+    const property = randomUUID(), unit = randomUUID(), lease = randomUUID();
+    await query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES ($1,$2,'S3a race','TW','TWD','Asia/Taipei')`, [property, ORG_ID]);
+    await query(`INSERT INTO units(id,org_id,property_id,label) VALUES ($1,$2,$3,'S3a race')`, [unit, ORG_ID, property]);
+    await query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor) VALUES ($1,$2,$3,$4,$4,'2026-01-01','2027-01-31','TWD',0,0)`, [lease, ORG_ID, property, unit]);
+    const tenantUser = await mkUser("張租客");
+    const contact = async (user: string | null) => (await query<{ id: string }>(`INSERT INTO contacts(org_id,display_name,email,user_id,is_tenant) VALUES ($1,'S3a race',$2,$3,true) RETURNING id::text`,
+      [ORG_ID, user ? `race.${user}@example.com` : `race.${randomUUID()}@example.com`, user])).rows[0].id;
+    const primary = await contact(tenantUser), co = await contact(null);
+    await query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES ($1,$2,$3,'primary'),($1,$2,$4,'co_tenant')`, [ORG_ID, lease, primary, co]);
+    await query(`INSERT INTO invitations (org_id, kind, contact_id, lease_id, email, code_hash, status, expires_at, invited_by)
+      VALUES ($1, 'tenant', $2, $3, 'race@example.com', $4, 'pending', now() + interval '1 day', $5)`, [ORG_ID, co, lease, randomUUID().replace(/-/g, "").padEnd(64, "0"), admin]);
+    const sess = async (user: string, kind: Kind, role: Session["role"]): Promise<Session> => ({
+      userId: user, sessionId: (await query<{ id: string }>(`INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour') RETURNING id::text`, [randomUUID(), user, randomUUID()])).rows[0].id,
+      orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", kind, role, email: "s3a@example.com", name: "S3a", locale: "zh-TW", calendar: "gregorian", leaseId: null, consent: buildStoredConsent("reconsent") });
+    const flow = new EsignFlowV3({ enabled: () => true, secret: SECRET, font: () => FONT });
+    const doc = await PDFDocument.create(); doc.addPage();
+    const sent = await flow.send(await sess(admin, "staff", "admin"), { leaseId: lease, pair: "company_tenant", pdf: new Uint8Array(await doc.save()), signBy: new Date(Date.now() + 86_400_000).toISOString(), foreign: [] });
+    const coUser = await mkUser("吳共同");
+    await query("UPDATE contacts SET user_id=$2 WHERE id=$1", [co, coUser]);
+    const coSession = await sess(coUser, "tenant", null);
+    await withClient(async (blocker) => {
+      await blocker.query("BEGIN");
+      await blocker.query("UPDATE contacts SET archived_at=now() WHERE id=$1", [co]); // holds the row lock
+      const bind = flow.step(coSession, { type: "consent", caseId: sent.caseId, versionId: sent.versionId }).then(() => "bound", (e: Error) => e.message);
+      await new Promise((r) => setTimeout(r, 400));
+      await blocker.query("COMMIT");
+      const outcome = await bind;
+      assert.notEqual(outcome, "bound", "the archive committed during the wait: no bind");
+    });
+    assert.equal((await query("SELECT 1 FROM esign_signers WHERE version_id=$1 AND id=$2", [sent.versionId, coUser])).rowCount, 0);
   } finally {
     await query("UPDATE organizations SET feature_flags=$2::jsonb WHERE id=$1", [ORG_ID, JSON.stringify(flagsBefore)]);
   }
