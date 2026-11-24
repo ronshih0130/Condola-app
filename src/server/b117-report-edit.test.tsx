@@ -61,7 +61,7 @@ test("TEN-53-AC9a / Q38: withdrawn and replaced never count or decide a month; a
   assert.match(out, /<summary><span>11 月<\/span><span class="t-pay-badge t-pay-danger">逾期未繳<\/span><\/summary>/, "Ron's 逾期未繳 (PLT-49); no amount, no NT$0");
   assert.match(out, /<summary><span>8 月<\/span><\/summary>/, "no bill that month: no badge");
   assert.doesNotMatch(out, /NT\$0|已撤回<\/span><\/summary>/, "no month-level 已撤回");
-  assert.match(out, /<s class="num">NT\$18,500<\/s><\/span><span class="t-pay-badge t-pay-mute" data-status="withdrawn">已撤回<\/span><p class="t-pay-reason" data-testid="tenant-report-withdrawn">撤回了，不算進已繳。<\/p>/);
+  assert.match(out, /<s class="num">NT\$18,500<\/s><\/span><span class="t-pay-badge t-pay-mute" data-status="withdrawn">已撤回<\/span><p class="t-pay-reason" data-testid="tenant-report-withdrawn">已撤回，不計入已繳。<\/p>/);
   assert.match(out, /<s class="num">NT\$18,000<\/s><\/span><span class="t-pay-badge t-pay-mute" data-status="replaced">已修改<\/span><\/li>/, "已修改, struck, no actions");
 });
 
@@ -77,27 +77,27 @@ test("TEN-53-AC8 / Q36: own waiting reports get 修改／撤回; one own report 
   assert.doesNotMatch(html(ready(1_850_000, { ownPending: [own("p1", 1_500_000)] })), /tenant-report-actions/, "the waiting total includes a co-tenant's report");
 });
 
-test("Q37: a confirmed report shows 「已經確認了，要更正請傳訊息給{company}。」 in place of 修改／撤回 (gate ON only)", () => {
+test("Q37: a confirmed report shows 「已確認。如需更正，請傳訊息給{company}。」 in place of 修改／撤回 (gate ON only)", () => {
   const lines = payHistoryLines([month("2026-10", [rep("c", "confirmed", "2026-10-05", 1_850_000)])]);
-  assert.match(html(ready(0, { history: lines })), /<p class="t-pay-reason" data-testid="tenant-report-confirmed-line">已經確認了，要更正請傳訊息給安居物業。<\/p>/);
-  assert.doesNotMatch(html(ready(0, { history: lines, editEnabled: false })), /已經確認了/);
+  assert.match(html(ready(0, { history: lines })), /<p class="t-pay-reason" data-testid="tenant-report-confirmed-line">已確認。如需更正，請傳訊息給安居物業。<\/p>/);
+  assert.doesNotMatch(html(ready(0, { history: lines, editEnabled: false })), /已確認。如需更正，請傳訊息給/);
 });
 
 test("Q40 / AC8-2: 修改 opens the TEN-53-AC1 form prefilled, cap = rest + this report, with the report id and a request id", () => {
   const view = ready(1_500_000, { ownPending: [own("p1", 1_000_000)] }); // rest 350,000 + this 1,000,000
   const out = stateHtml(view, { edit: "p1" });
   assert.match(out, /data-testid="tenant-edit-v3" data-report-id="p1"/);
-  assert.match(out, /最多 NT\$13,500（還沒回報的部分加上這一筆）。/);
+  assert.match(out, /最多 NT\$13,500（尚未回報的部分加上此筆）。/);
   assert.match(out, /<input type="hidden" name="paymentId" value="p1"\/><input type="hidden" name="requestId" value="00000000-0000-4000-8000-0000000000ff"\/>/);
   assert.match(out, /value="10,000"/); assert.match(out, /value="2026-11-02"/); assert.match(out, /value="12345"/); assert.match(out, /value="分兩次"/);
-  assert.equal(brandV3TenantPayCopy("zh-TW").max, "最多 {amount}（還沒回報的部分）。", "the new-report form keeps its line");
+  assert.equal(brandV3TenantPayCopy("zh-TW").max, "最多 {amount}（尚未回報的部分）。", "the new-report form keeps its line");
   assert.doesNotMatch(stateHtml({ ...view, editEnabled: false }, { edit: "p1" }), /tenant-edit-v3/, "gate OFF ignores ?edit=");
 });
 
 test("RT-PAY-WD: the 撤回 sheet words, 確定撤回／取消; a failure keeps the sheet with 「再試一次」", () => {
   const view = ready(1_500_000, { ownPending: [own("p1", 1_500_000)] });
   const sheet = stateHtml(view, { withdraw: "p1" });
-  assert.match(sheet, /<h2 id="tenant-withdraw-title">撤回這筆回報？<\/h2><p>撤回後不算數，可以重新回報。<\/p>/);
+  assert.match(sheet, /<h2 id="tenant-withdraw-title">撤回此筆回報？<\/h2><p>撤回後此筆不計入，可重新回報。<\/p>/);
   assert.match(sheet, /data-testid="tenant-withdraw-confirm">確定撤回<\/button><a class="t-pay-text t-pay-cancel" href="\/t\/pay">取消<\/a>/);
   assert.match(stateHtml(view, { withdraw: "p1", errorKey: "errors.generic" }), /tenant-withdraw-failed[^]*?data-testid="tenant-withdraw-confirm">再試一次</);
 });
@@ -105,7 +105,7 @@ test("RT-PAY-WD: the 撤回 sheet words, 確定撤回／取消; a failure keeps 
 test("AC8-6: the race answers 「{company}剛確認了這筆，不能再改。」; a stale link to a confirmed report shows the AC8-4 line", () => {
   const lines = payHistoryLines([month("2026-10", [rep("c", "confirmed", "2026-10-05", 1_850_000)])]);
   assert.match(stateHtml(ready(0, { history: lines }), { edit: "c", errorKey: "errors.reportConfirmed" }), /data-testid="tenant-pay-notice">安居物業剛確認了這筆，不能再改。</);
-  assert.match(stateHtml(ready(0, { history: lines }), { withdraw: "c" }), /data-testid="tenant-pay-notice">已經確認了，要更正請傳訊息給安居物業。</);
+  assert.match(stateHtml(ready(0, { history: lines }), { withdraw: "c" }), /data-testid="tenant-pay-notice">已確認。如需更正，請傳訊息給安居物業。</);
   assert.doesNotMatch(stateHtml(ready(0), { edit: "gone" }), /tenant-pay-notice|tenant-edit-v3/, "anything else: the normal page");
 });
 

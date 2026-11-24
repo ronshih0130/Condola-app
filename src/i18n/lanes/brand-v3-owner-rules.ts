@@ -12,9 +12,9 @@ const copy = {
     repairs: "修繕",
     renewal: "續租",
     limit: (property: string, amount: string) => `${property}・${amount} 以下直接修`,
-    regional: (property: string, amount: string) => `${property}・你還沒設定，目前用預設：${amount} 以下直接修`,
-    zero: (property: string) => `${property}・每一筆都會先問你`,
-    unset: (property: string) => `${property}・還沒設定上限，請先設定，廠商才能送估價`,
+    regional: (property: string, amount: string) => `${property}・你尚未設定，目前採用預設：${amount} 以下直接維修`,
+    zero: (property: string) => `${property}・每一筆都會先徵詢你`,
+    unset: (property: string) => `${property}・尚未設定上限，請先設定，廠商才能送出估價`,
     edit: "修改",
     set: "設定",
     rules: {

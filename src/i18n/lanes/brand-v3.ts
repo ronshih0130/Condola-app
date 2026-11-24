@@ -84,7 +84,7 @@ const todayCopy = {
     vacantDays: "空了 {days} 天", vacantRent: "每月少收 {amount}",
     renewalDate: "租約 {date} 到期", renewalDays: "{days} 天後到期", departureDate: "{date} 搬出", overdueRent: "{month} 月租金 {amount}", overdueOpen: "逾期未繳 {amount}", declined: "{name}不續約",
     overdue: "逾期 {days} 天", more: "看全部 {count} 件",
-    confirmedBills: "{month} 月帳單，已確認繳款", noConfirmed: "還沒有確認的繳款", source: "查來源",
+    confirmedBills: "{month} 月帳單，已確認繳款", noConfirmed: "尚無已確認的繳款", source: "查來源",
     billProgress: "應繳 {amount}・已確認 {percent}%・{paid}／{total} 筆",
     billProgressWithoutPercent: "應繳 {amount}・已確認 {paid}／{total} 筆",
     // T-ROWS-2 / T-REPAIR (Round 7 batch 2, approved 2026-11-16 by standing delegation). B6 step words; new words
@@ -94,8 +94,8 @@ const todayCopy = {
     waitManager: "等管理方{step}", waitOwner: "等屋主{step}", waitVendor: "等廠商{step}", repairDay: "第 {days} 天",
     whyDeclined: "廠商沒有接", whyLink: "廠商的連結已失效",
     reply: "回覆", replyTitle: "待你回覆", replyLine: "{count} 則・最久 {wait}", waitHours: "{count} 小時", waitDays: "{count} 天",
-    bank: "開始對帳", bankTitle: "銀行對帳", bankLine: "{count} 筆銀行明細還沒對上",
-    monthClose: "開始月結", monthCloseTitle: "月結", monthCloseLine: "{month} 月還沒月結・{count} 位屋主在等報表",
+    bank: "開始對帳", bankTitle: "銀行對帳", bankLine: "{count} 筆銀行明細尚未對帳",
+    monthClose: "開始月結", monthCloseTitle: "月結", monthCloseLine: "{month} 月尚未月結・{count} 位屋主待收報表",
     // Supporting-line entries as drawn in the Round 7 batch 2 manager frame 「今天・全部種類的列都在（經理）」 (the
     // accountant frame drops the 對帳／月結 numbers; the manager frame wins). T-HEAD-VAR (Round 7 batch 4, approved
     // 2026-11-16 by standing delegation) adds 「處理中 {n} 件」 and 管理方 as the last waiting party, verbatim.
@@ -180,7 +180,7 @@ export function brandV3OwnerStateCopy(locale: Locale) {
 export function brandV3OwnerReportCopy(locale: Locale) {
   return locale === "en"
     ? { rent: "Rent income", title: "Monthly report · {month}", empty: "No monthly reports yet", note: "Opening this report does not constitute confirmation or agreement.", source: "View source", sourceLine: "{n} confirmed payments · {date}" }
-    : { rent: "租金收入", title: "{month} 月月報", empty: "還沒有月報", note: "打開月報不構成確認或同意。", source: "查來源", sourceLine: "{n} 筆已確認的繳款・{date}" };
+    : { rent: "租金收入", title: "{month} 月月報", empty: "尚無月報", note: "打開月報不構成確認或同意。", source: "查來源", sourceLine: "{n} 筆已確認的繳款・{date}" };
 }
 // O-HOME / O-EST / O-EMPTY / O-STATES, revision 9. FE-OWNEMPTY (2026-11-15) replaces the zero-lead title fallback.
 export function brandV3OwnerHomeCopy(locale: Locale) {
@@ -207,7 +207,7 @@ export function brandV3OwnerHomeCopy(locale: Locale) {
     prompt: "{item}估價 {amount}，要不要核准？", property: "物件", item: "項目", vendor: "廠商",
     description: "說明", version: "版本", versionNumber: "第 {n} 版",
     emergencyNote: "已緊急處理・仍可核准",
-    note: "這筆超過管理公司門檻。你核准前，廠商不能把工單標成施工中。",
+    note: "此筆超過管理公司門檻。你核准前，廠商無法將工單標為施工中。",
     back: "退回", reason: "原因", done: "估價已核准", approvedVersion: "核准版本", amount: "金額", status: "狀態",
     handoff: "管理方和廠商現在會看到同一版，廠商可以依約定開工。",
   };
@@ -229,7 +229,7 @@ export function brandV3BankCopy(locale: Locale) {
     more: "Next page", shown: "Showing {shown} of {total}", failure: "Couldn't load the data", retry: "Try again",
     loading: "Loading", close: "Close", noRows: "No unmatched bank lines",
   } : {
-    lead: "{month} 月的銀行明細有 {all} 筆，{matched} 筆已經對上，{review} 筆要你看。",
+    lead: "{month} 月銀行明細共 {all} 筆，{matched} 筆已對帳，{review} 筆待你查看。",
     upload: "上傳銀行明細", lastUpload: "最後上傳 {time}",
     uploadScope: "本組織未封存帳戶，不限月份。",
     review: "待你查看", matched: "已對上", all: "全部", ignored: "已忽略",

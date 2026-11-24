@@ -771,7 +771,7 @@ test("PR-061 a: readers show withdrawn/replaced truthfully whatever the flag (it
         else {
           const html = renderToStaticMarkup(React.createElement(TenantPayV3, { view, locale: "zh-TW", place: "P", company: "安居物業", brand: "租多啦" }));
           assert.ok(view.history.some(l => l.reports.some(r => r.id === gone)), `${label}: the B-117 report is listed`);
-          assert.match(html, gone === w ? /已撤回[^]*撤回了，不算進已繳。/ : /已修改/, `${label}: with its neutral label`);
+          assert.match(html, gone === w ? /已撤回[^]*已撤回，不計入已繳。/ : /已修改/, `${label}: with its neutral label`);
           assert.equal(/tenant-report-actions/.test(html), view.editEnabled === true && (view.ownPending ?? []).length > 0, `${label}: 修改／撤回 only when the gate is ON (and something is pending)`);
         }
         // The flag-OFF legacy page and the legacy staff list label it too.

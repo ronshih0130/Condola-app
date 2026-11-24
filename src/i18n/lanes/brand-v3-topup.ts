@@ -26,7 +26,7 @@ const copy = {
     saveFailed: "沒有存成功，請再試一次。",
     readFailed: "目前無法載入，請再試一次。",
     retry: "再試一次",
-    dup: "這筆已經記錄過了，剛剛的修改沒有存。",
+    dup: "此筆已記錄，剛才的修改未儲存。",
   },
   en: {
     title: "Move-out settlement",

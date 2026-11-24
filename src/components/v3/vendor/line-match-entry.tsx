@@ -1,7 +1,7 @@
 "use client";
 import React, { useRef, useState } from "react";
 import { continueInLine } from "../../../app/v/[token]/continue-in-line";
-import { vendorLineMatchCopy as copy } from "../../../i18n/lanes/vendor-line-match";
+import { vendorLineMatchCopy as copy } from "../../../i18n/lanes/brand-v3-vendor-line-match";
 
 export function VendorLineMatchEntry({ token }: { token: string }) {
  const running = useRef(false);

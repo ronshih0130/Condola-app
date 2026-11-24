@@ -193,9 +193,9 @@ export function TenantReportV3({ view, locale, company, owner, errorKey, renderI
   const copy = brandV3TenantPayCopy(locale), t = makeT(locale);
   const { pay } = view;
   const field = serverErrorField(errorKey);
-  const message = errorKey ? errorText(t, errorKey) : "";
+  const message = errorKey === "errors.amountOverUnreported" ? copy.overLimit : errorKey ? errorText(t, errorKey) : "";
   const messages: Record<ReportProblem, string> = {
-    amountPositive: copy.amountPositive, overLimit: errorText(t, "errors.amountOverUnreported"), required: errorText(t, "errors.required"), last5: errorText(t, "errors.last5"),
+    amountPositive: copy.amountPositive, overLimit: copy.overLimit, required: errorText(t, "errors.required"), last5: errorText(t, "errors.last5"),
   };
   return <section className="v3-tenant-pay" data-testid="tenant-report-v3">
     <h1 className="t-pay-lead">{copy.formTitle}</h1>
@@ -244,9 +244,9 @@ export function TenantEditV3({ view, report, locale, company, owner, errorKey, r
   const copy = brandV3TenantPayCopy(locale), t = makeT(locale);
   const cap = view.pay.restMinor + report.amountMinor;
   const field = serverErrorField(errorKey);
-  const message = errorKey ? errorText(t, errorKey) : "";
+  const message = errorKey === "errors.amountOverUnreported" ? copy.overLimit : errorKey ? errorText(t, errorKey) : "";
   const messages: Record<ReportProblem, string> = {
-    amountPositive: copy.amountPositive, overLimit: errorText(t, "errors.amountOverUnreported"), required: errorText(t, "errors.required"), last5: errorText(t, "errors.last5"),
+    amountPositive: copy.amountPositive, overLimit: copy.overLimit, required: errorText(t, "errors.required"), last5: errorText(t, "errors.last5"),
   };
   return <section className="v3-tenant-pay" data-testid="tenant-edit-v3" data-report-id={report.id}>
     <h1 className="t-pay-lead">{copy.formTitle}</h1>

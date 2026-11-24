@@ -21,14 +21,14 @@ const solids = (html: string) => (html.match(/class="v-token-primary/g) ?? []).l
 
 test("P52 new words are verbatim from screens.md § Round 7 batch 3 (vendor) and the approved frames", () => {
   const zh = vendorCaseCopy("zh-TW");
-  assert.equal(zh.leadAccept, "{company}派了這一件給你，下一步：決定要不要接。");
+  assert.equal(zh.leadAccept, "{company}已將此案派給你，下一步：決定是否接單。");
   assert.equal(zh.badgeAccept, "待接單");
-  assert.equal(zh.dueHelp, "過了這天還沒完工，管理方會看到逾期。沒填也可以接單。");
-  assert.equal(zh.declineTitle, "不接這一件？");
+  assert.equal(zh.dueHelp, "超過此日期仍未完工，管理方會看到逾期。未填寫也可以接單。");
+  assert.equal(zh.declineTitle, "確定不接此案？");
   assert.equal(zh.declineReason, "原因（選填）");
   assert.equal(zh.declineConfirm, "確定不接");
-  assert.equal(zh.declined, "你沒有接這一件，{company}會另外安排。");
-  assert.equal(zh.closedInfo, "這一案已結案，照片不能再改。要補照片，請{company}重開這一案。");
+  assert.equal(zh.declined, "你未接此案，{company}將另行安排。");
+  assert.equal(zh.closedInfo, "本案已結案，照片無法修改。如需補照片，請{company}重開本案。");
   // Already-approved words reused by the frames.
   assert.equal(zh.leadWait, "在等屋主核准估價，核准後就可以約時間。");
   assert.equal(zh.badgeWait, "待屋主核准");
@@ -71,8 +71,8 @@ test("decision input: optional reason and date, never both, bounded", () => {
 
 test("RV-JOB-ACCEPT: lead, 待接單, empty date with vendor help, one solid 接受工單, outline 不接受, no 其他 yet", () => {
   const html = view({ scheduledOn: "2026-11-18" });
-  for (const text of ["安居物業派了這一件給你，下一步：決定要不要接。", "信義路 2 樓・浴室天花板滴水", "狀態", "待接單", "約定完工日",
-    "過了這天還沒完工，管理方會看到逾期。沒填也可以接單。", ">接受工單<", ">不接受<"]) assert.ok(html.includes(text), text);
+  for (const text of ["安居物業已將此案派給你，下一步：決定是否接單。", "信義路 2 樓・浴室天花板滴水", "狀態", "待接單", "約定完工日",
+    "超過此日期仍未完工，管理方會看到逾期。未填寫也可以接單。", ">接受工單<", ">不接受<"]) assert.ok(html.includes(text), text);
   assert.match(html, /type="date"[^>]*min="2026-11-18"/);
   assert.doesNotMatch(html, /type="date"[^>]*required/);
   assert.doesNotMatch(html, /管理員已填寫約定完工日|開通與類型|其他|複製唯讀連結|回報施工|<a /);
@@ -86,9 +86,9 @@ test("RV-JOB-ACCEPT with a dispatch date: prefilled, the approved note shown, an
   assert.match(html, /type="date" required=""[^>]*value="2026-11-21"/);
 });
 
-test("RV-DECLINE: sheet 不接這一件？, optional reason, solid 確定不接 and text 取消", () => {
+test("RV-DECLINE: sheet 確定不接此案？, optional reason, solid 確定不接 and text 取消", () => {
   const sheet = view().match(/<dialog[\s\S]*<\/dialog>/)?.[0] ?? "";
-  for (const text of ["不接這一件？", "原因（選填）", ">確定不接<", ">取消<"]) assert.ok(sheet.includes(text), text);
+  for (const text of ["確定不接此案？", "原因（選填）", ">確定不接<", ">取消<"]) assert.ok(sheet.includes(text), text);
   assert.equal(solids(sheet), 1);
   assert.match(sheet, /name="reason" maxLength="500"|maxLength="500"[^>]*name="reason"|name="reason"[^>]*maxLength="500"/i);
   assert.doesNotMatch(sheet, /required/);
@@ -97,7 +97,7 @@ test("RV-DECLINE: sheet 不接這一件？, optional reason, solid 確定不接 
 
 test("declined: the approved sentence only; nothing to act on", () => {
   const html = view({ stage: "declined" });
-  assert.ok(html.includes("你沒有接這一件，安居物業會另外安排。"));
+  assert.ok(html.includes("你未接此案，安居物業將另行安排。"));
   assert.equal(solids(html), 0);
   assert.doesNotMatch(html, /<form|<button|href="\/v/);
 });
@@ -133,7 +133,7 @@ test("RV-PHOTOS: crumb, segmented 處理前／處理後, this set's tiles, one s
   const after = renderToStaticMarkup(<VendorCasePhotos locale="zh-TW" token={token} heading="信義路 2 樓・浴室天花板滴水" phase="after"
     value={{ ...base, decision: "accepted", photos }} messages={messages} />);
   for (const text of ["處理前／後照片", "信義路 2 樓・浴室天花板滴水 › 照片", ">處理前<", ">處理後<", "天花板_修好.jpg", ">上傳處理後照片<"]) assert.ok(after.includes(text), text);
-  assert.doesNotMatch(after, /滴水處\.jpg|去開文件|去處理後|這一案已結案/);
+  assert.doesNotMatch(after, /滴水處\.jpg|去開文件|去處理後|本案已結案/);
   assert.match(after, /aria-current="page"[^>]*>處理後</);
   assert.ok(after.includes(`src="/api/vendor-jobs/${token}/photos/${photos[0].id}"`));
   assert.equal(solids(after), 1);
@@ -154,7 +154,7 @@ test("RV-PHOTOS-CLOSED: tiles and the GS-51 line, no upload and no button; unsha
   ];
   const html = renderToStaticMarkup(<VendorCasePhotos locale="zh-TW" token={token} heading="h" phase="after"
     value={{ ...base, decision: "accepted", closed: true, photos }} messages={{ size: "", type: "", heic: "", limit: "" }} />);
-  for (const text of ["天花板_修好.jpg", "防水層.jpg", "這一案已結案，照片不能再改。要補照片，請安居物業重開這一案。"]) assert.ok(html.includes(text), text);
+  for (const text of ["天花板_修好.jpg", "防水層.jpg", "本案已結案，照片無法修改。如需補照片，請安居物業重開本案。"]) assert.ok(html.includes(text), text);
   assert.equal(solids(html), 0);
   assert.doesNotMatch(html, /type="file"|<button|上傳|› 照片/);
   assert.equal((html.match(/<img /g) ?? []).length, 1, "only the staff-shared photo is fetched after close");

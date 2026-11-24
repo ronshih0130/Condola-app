@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import ts from "typescript";
-import { vendorLineMatchCopy as copy } from "../../i18n/lanes/vendor-line-match";
+import { vendorLineMatchCopy as copy } from "../../i18n/lanes/brand-v3-vendor-line-match";
 import * as http from "./login-routes";
 import { vendorMatchContextOn } from "./vendor-match";
 import { lineHash } from "./login-token";
@@ -24,7 +24,7 @@ function setup(opts: { failedList?: boolean; conflict?: boolean; next?: string; 
   "next/server": requireHere("next/server"),
   "../auth": { SESSION_COOKIE: "condola_session", sessionCookie: (token: string) => ({ name: "condola_session", value: token, options: { httpOnly: true, path: "/", sameSite: "lax" } }) },
   "../org-scope": { ORG_COOKIE: "condola_org" }, "../portal-role": { PORTAL_ROLE_COOKIE: "condola_portal_role" },
-  "../../i18n/lanes/vendor-line-match": { vendorLineMatchCopy: copy },
+  "../../i18n/lanes/brand-v3-vendor-line-match": { vendorLineMatchCopy: copy },
   "./login-token": requireHere("./login-token"),
   "./login-routes": { ...http, envGate: () => {} },
   "./vendor-match": {

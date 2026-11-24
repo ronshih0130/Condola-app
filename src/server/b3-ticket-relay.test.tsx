@@ -35,12 +35,12 @@ const c = ticketRelayCopy("zh-TW");
 
 test("approved zh-TW words are verbatim (screens.md Round 7 batch 2 and batch 4 new-word lists, B6 labels)", () => {
   assert.deepEqual(c.lead, {
-    re_estimate: "屋主{name}退回了估價，輪到你重新估價。",
-    more_info: "屋主{name}要求補充資料，輪到你重新估價。",
-    declined: "廠商{name}沒有接，輪到你重新派工。",
+    re_estimate: "屋主{name}已退回估價，請重新估價。",
+    more_info: "屋主{name}要求補充資料，請重新估價。",
+    declined: "廠商{name}未接單，請重新派工。",
   });
   assert.deepEqual(c.why, {
-    blocked_declined: "廠商沒有接這一件。",
+    blocked_declined: "廠商未接此案。",
     blocked_link: "廠商的連結已失效，要重新分享或重新派工。",
     emergency_open: "已緊急處理，屋主還可以核准估價。",
     emergency_back: "已緊急處理；屋主退回了估價，之後要重新估價。",
@@ -151,8 +151,8 @@ test("TK-RELAY-BLOCKED: 廠商沒有接 → lead, 管 派工 now with 你, 廠 n
   assert.deepEqual(relay.nodes?.[2].subs, []);
   assert.ok(relay.hidden.includes("decline_reason"));
   const page = html({ state: "ready", view: "estimate", relay });
-  assert.ok(page.includes('<p data-testid="ticket-relay-lead">廠商陳師傅沒有接，輪到你重新派工。</p>'));
-  assert.ok(page.includes(">廠商沒有接這一件。</p>"));
+  assert.ok(page.includes('<p data-testid="ticket-relay-lead">廠商陳師傅未接單，請重新派工。</p>'));
+  assert.ok(page.includes(">廠商未接此案。</p>"));
   assert.match(page, /aria-label="報修進度，現在輪到你派工"/);
   // Can't act: no lead, 管理方 on the pill; link failure: no lead, the link line.
   const cannot = estimateRelay(facts({ rule: "R6", step: "dispatch", canAct: false, current: declined, jobs: job() }));
@@ -168,7 +168,7 @@ test("MGT-150-AC4 R5 / TK-RELAY-MOREINFO: navy pill on 管 重新估價, 退回 
   assert.deepEqual(shape(relay.nodes), ["t:report:done", "m:dispatch:done", "o:approve_estimate:done", "m:re_estimate:now", "v:do_repair:next"]);
   assert.deepEqual(relay.lead, { kind: "re_estimate", name: "張先生" });
   const page = html({ state: "ready", view: "estimate", relay });
-  assert.ok(page.includes('<p data-testid="ticket-relay-lead">屋主張先生退回了估價，輪到你重新估價。</p>'));
+  assert.ok(page.includes('<p data-testid="ticket-relay-lead">屋主張先生已退回估價，請重新估價。</p>'));
   assert.ok(page.includes('aria-label="報修進度，現在輪到你重新估價"'));
   assert.ok(page.includes('<span class="v3-st-s">張先生</span><span class="v3-st-s">退回</span>'));
   assert.ok(page.includes("<h1>民生社區 5F・冷氣不冷</h1>"));
@@ -178,7 +178,7 @@ test("MGT-150-AC4 R5 / TK-RELAY-MOREINFO: navy pill on 管 重新估價, 退回 
   assert.deepEqual(more.lead, { kind: "more_info", name: "張先生" });
   const morePage = html({ state: "ready", view: "estimate", relay: more });
   assert.ok(morePage.includes('<span class="v3-st-s">張先生</span><span class="v3-st-s">補資料</span>'));
-  assert.ok(morePage.includes('<p data-testid="ticket-relay-lead">屋主張先生要求補充資料，輪到你重新估價。</p>'));
+  assert.ok(morePage.includes('<p data-testid="ticket-relay-lead">屋主張先生要求補充資料，請重新估價。</p>'));
   assert.ok(!morePage.includes(">退回<"));
   const cannot = estimateRelay(facts({ rule: "R5", step: "re_estimate", canAct: false, current: { requiresOwner: true, decision: "rejected", emergency: false } }));
   assert.equal(cannot.lead, null); assert.ok(cannot.hidden.includes("lead_cannot_act"));
