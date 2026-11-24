@@ -151,7 +151,7 @@ test("B-064 landings: real POST → Location → GET; own page, PLT-43-AC8 paren
       await sql(`UPDATE lease_parties SET lease_id=$2 WHERE lease_id=$1 AND contact_id=$3`, [lease.lease_id, other, lease.tenant_id]);
       try {
         const denied = await visit(TenantRepairPage, location);
-        assert.ok(denied.includes(DEEP) && denied.includes("這一頁你目前看不到，需要的話請聯絡"), "real permission loss: N-DEEP with the approved copy");
+        assert.ok(denied.includes(DEEP) && denied.includes("你目前無法查看此頁。如有需要，請聯絡"), "real permission loss: N-DEEP with the approved copy");
         assert.ok(!denied.includes("B064 landing"), "no record content");
       } finally { await sql(`UPDATE lease_parties SET lease_id=$1 WHERE lease_id=$2 AND contact_id=$3`, [lease.lease_id, other, lease.tenant_id]); }
     });
@@ -223,7 +223,7 @@ test("B-064 landings: real POST → Location → GET; own page, PLT-43-AC8 paren
         try {
           for (const [label, page] of [["pay", TenantPayPage], ["repair", TenantRepairPage]] as const) {
             const out = await visit(page, label === "pay" ? location : `/t/repair?${new URL(location, origin).searchParams.toString()}`);
-            assert.ok(out.includes(DEEP) && out.includes("這一頁你目前看不到，需要的話請聯絡"), `${label}: ${out.slice(0, 80)}`);
+            assert.ok(out.includes(DEEP) && out.includes("你目前無法查看此頁。如有需要，請聯絡"), `${label}: ${out.slice(0, 80)}`);
           }
         } finally {
           for (const row of saved) await sql(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,$4::lease_party_role)`, [row.org_id, row.lease_id, row.contact_id, row.role]);
@@ -265,7 +265,7 @@ test("B-064 landings: real POST → Location → GET; own page, PLT-43-AC8 paren
       assert.ok(page.includes("B064 landing"));
       const NoPerm = (await import("../app/m/noperm/page")).default;
       const noperm = await visit(NoPerm, "/m/noperm?need=tickets.update");
-      assert.ok(noperm.includes(DEEP) && noperm.includes("你目前的角色看不到這一頁，需要的話請公司管理員幫你開。"));
+      assert.ok(noperm.includes(DEEP) && noperm.includes("你目前的角色無法查看此頁。如有需要，請公司管理員為你開啟權限。"));
       jar.delete("condola_notice");
       assert.ok(!(await visit(NoPerm, "/m/noperm?need=tickets.update")).includes(DEEP), "without the notice cookie: today's page");
     });

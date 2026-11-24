@@ -45,7 +45,7 @@ test("MGT-118 copy: zh-TW verbatim from the approved frames and the daily-ops mo
   assert.equal(c.emptyBody, "先到團隊頁加入維修人員。");
   assert.equal(c.emptyAdd, "新增同事");
   assert.equal(c.emptyManager, "還沒有維修人員，請管理員先加入。");
-  assert.equal(c.noPermTitle, "你沒有權限看這頁");
+  assert.equal(c.noPermTitle, "你沒有查看此頁的權限");
   assert.equal(c.noPermBody, "單位分派只有管理員和經理能改。");
   assert.equal(c.editTitle, "負責的單位・{name}");
   assert.equal(c.editHelp, "勾選要分派給{name}的單位。");
@@ -83,7 +83,7 @@ test("MGT-118-AC6 empty: admin gets illustration + 「新增同事」 to R5-ADD;
 
 test("MGT-118-AC7/AC8 states: no-permission has no edit; read failure keeps the page with 「再試一次」 to the same URL; skeleton has no text", () => {
   const perm = html(<AssignNoPerm locale="zh-TW" />);
-  assert.match(perm, /你沒有權限看這頁/); assert.match(perm, /單位分派只有管理員和經理能改。/);
+  assert.match(perm, /你沒有查看此頁的權限/); assert.match(perm, /單位分派只有管理員和經理能改。/);
   assert.doesNotMatch(perm, /編輯|<a |<button/);
   const error = html(<AssignError locale="zh-TW" retryHref={assignEditHref(P1)} />);
   assert.match(error, /這裡暫時讀不到，請再試一次。/);

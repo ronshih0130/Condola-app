@@ -109,8 +109,8 @@ test("OWN-29-AC5 / TEN-50-AC5 / VEN-16-AC4: skeleton without a count; in-place r
 test("N-DEEP (PLT-43-AC2): party sentence with {公司}; staff B1-NOPERM sentence; drawing 26", () => {
   const lock = renderToStaticMarkup(<Illustration name="26" />);
   assert.equal(html(<NotificationDeniedV3 locale="zh-TW" party="t" company="安居物業" homeHref="/t" />),
-    `<section class="v3-notifications noti-denied" data-testid="notification-denied">${lock}<h1>你看不到這一頁</h1><p>這一頁你目前看不到，需要的話請聯絡安居物業。</p><a class="noti-primary" href="/t">回到首頁</a></section>`);
-  assert.match(html(<NotificationDeniedV3 locale="zh-TW" party="m" company="" homeHref="/m" />), /<p>你目前的角色看不到這一頁，需要的話請公司管理員幫你開。<\/p><a class="noti-primary" href="\/m">回到首頁<\/a>/);
+    `<section class="v3-notifications noti-denied" data-testid="notification-denied">${lock}<h1>你無法查看此頁</h1><p>你目前無法查看此頁。如有需要，請聯絡安居物業。</p><a class="noti-primary" href="/t">回到首頁</a></section>`);
+  assert.match(html(<NotificationDeniedV3 locale="zh-TW" party="m" company="" homeHref="/m" />), /<p>你目前的角色無法查看此頁。如有需要，請公司管理員為你開啟權限。<\/p><a class="noti-primary" href="\/m">回到首頁<\/a>/);
   assert.equal(html(<LeaseSwitchedToast locale="zh-TW" address="民生東路 3F" />), '<p class="noti-switched" role="status" data-testid="lease-switched">已切換到 民生東路 3F</p>');
 });
 
@@ -121,7 +121,7 @@ test("P52: every reused string equals its source lane", () => {
   assert.equal(zh.readFailed, brandV3AcctCopy("zh-TW").readFailed);
   assert.equal(zh.retry, brandV3AcctCopy("zh-TW").retry);
   assert.deepEqual([zh.emptyTitle, zh.emptyBody, zh.workbench, zh.deniedTitle, zh.deniedBody, zh.context, zh.switched],
-    ["目前沒有新通知", "目前沒有新通知，有事會在這裡提醒你。", "回到工作台", "你看不到這一頁", "這一頁你目前看不到，需要的話請聯絡{company}。", "通知：{sentence}・{time}", "已切換到 {address}"]);
+    ["目前沒有新通知", "目前沒有新通知，有事會在這裡提醒你。", "回到工作台", "你無法查看此頁", "你目前無法查看此頁。如有需要，請聯絡{company}。", "通知：{sentence}・{time}", "已切換到 {address}"]);
 });
 
 const session = (kind: Session["kind"], over: Partial<Session> = {}): Session => ({ userId: ID, sessionId: ID, kind, role: kind === "staff" ? "manager" : null,

@@ -80,7 +80,7 @@ test("OWN-33-AC4 states: error with retry to the same URL; B1-NOPERM names nothi
   const err = renderToStaticMarkup(<OwnerUnitError locale="zh-TW" retryHref={href} />);
   assert.match(err, /這裡暫時讀不到，請再試一次。.*href="\/o\/units\/[^"]+\?room=[^"]+">再試一次/);
   const noperm = renderToStaticMarkup(<OwnerUnitNoPerm locale="zh-TW" />);
-  assert.match(noperm, /你目前的角色看不到這一頁/); assert.doesNotMatch(noperm, /信義路|陳怡君/);
+  assert.match(noperm, /你目前的角色無法查看此頁/); assert.doesNotMatch(noperm, /信義路|陳怡君/);
 });
 
 test("RO-UNITS list: each leased line is one link to its panel (room carries ?room=); vacant lines stay plain", () => {

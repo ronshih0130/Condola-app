@@ -74,7 +74,7 @@ test("TEN-58-AC10 R10-HO-PHASES list, AC7 empty / skeleton / read error", () => 
     { phase: "move_out", recordCreatedAt: "b", replied: false, repliedOn: null }, { phase: "move_in", recordCreatedAt: "a", replied: true, repliedOn: "2026-05-01" }]} />);
   assert.match(list, /<h1 class="t-ho-lead">點交<\/h1><ul class="t-ho-list">/);
   assert.match(list, new RegExp(`<a href="/t/handover/${LEASE}\\?phase=move_out" class="t-ho-item" data-phase="move_out"><span><b>退租點交</b><span class="t-ho-sub">待你看</span></span><svg[^>]*aria-hidden="true">.*</svg></a></li><li><a href="/t/handover/${LEASE}\\?phase=move_in" class="t-ho-item" data-phase="move_in"><span><b>入住點交</b><span class="t-ho-sub">2026-05-01・已回覆</span>`));
-  assert.match(renderToStaticMarkup(<view.TenantHandoverEmpty locale="zh-TW" />), /<p>還沒有點交紀錄。<\/p>/);
+  assert.match(renderToStaticMarkup(<view.TenantHandoverEmpty locale="zh-TW" />), /<p>尚無點交紀錄。<\/p>/);
   const loading = renderToStaticMarkup(<view.TenantHandoverLoading />);
   assert.match(loading, /aria-busy="true"/); assert.doesNotMatch(loading, /<img|點交/);
   assert.match(renderToStaticMarkup(<view.TenantHandoverError locale="zh-TW" href={card.handoverHref(LEASE, "move_in")} />),
@@ -96,8 +96,8 @@ test("TEN-58-AC10 routing table: detail → that phase; no phase and both → th
 test("TEN-58-AC1 首頁 card: text link to its own phase, no solid button; drawing 07 hidden while a card shows", () => {
   const ready = { state: "ready" as const, headline: { kind: "paid" as const, month: "2026-11" }, waiting: false, currency: "TWD", repairs: [] };
   const withCard = renderToStaticMarkup(<TenantHomeV3 view={ready} locale="zh-TW" name="陳怡君" company="安居物業" handover={["move_out", "move_in"]} leaseId={LEASE} />);
-  assert.match(withCard, new RegExp(`<div class="t-home-card" data-testid="tenant-home-handover" data-phase="move_out"><h2>安居物業留了退租點交紀錄，請你看一下。</h2><a class="t-home-text" href="/t/handover/${LEASE}\\?phase=move_out">去看</a></div>`));
-  assert.match(withCard, /安居物業留了入住點交紀錄，請你看一下。<\/h2><a class="t-home-text" href="\/t\/handover\/[^"]+\?phase=move_in">去看<\/a>/);
+  assert.match(withCard, new RegExp(`<div class="t-home-card" data-testid="tenant-home-handover" data-phase="move_out"><h2>安居物業已留下退租點交紀錄，請查看。</h2><a class="t-home-text" href="/t/handover/${LEASE}\\?phase=move_out">去看</a></div>`));
+  assert.match(withCard, /安居物業已留下入住點交紀錄，請查看。<\/h2><a class="t-home-text" href="\/t\/handover\/[^"]+\?phase=move_in">去看<\/a>/);
   assert.doesNotMatch(withCard, /tenant-home-empty|btn pri|t-pay-solid|t-ho-solid/);
   const none = renderToStaticMarkup(<TenantHomeV3 view={ready} locale="zh-TW" name="陳怡君" company="安居物業" />);
   assert.match(none, /tenant-home-empty/); assert.doesNotMatch(none, /tenant-home-handover/);
@@ -224,10 +224,10 @@ test("upload ladder: first attempt, step 0 replay, attached, pending/current, st
 test("P52 copy: zh-TW verbatim from the approved ACs and frames; en carries the zh-TW strings; no banned words; the sheet is scoped tokens", () => {
   assert.deepEqual(zh, {
     phase: { move_in: "入住", move_out: "退租" },
-    card: "{company}留了{phase}點交紀錄，請你看一下。", go: "去看", title: "{phase}點交紀錄", heading: "{phase}點交", version: "第 {n} 版", recorded: "{date} {company}・記錄",
+    card: "{company}已留下{phase}點交紀錄，請查看。", go: "去看", title: "{phase}點交紀錄", heading: "{phase}點交", version: "第 {n} 版", recorded: "{date} {company}・記錄",
     confirm: "沒問題", disagree: "有不同意見", addPhotos: "補照片", disclaimer: "回「沒問題」只代表你看過這份紀錄，不代表同意任何扣款。",
     note: "說明", required: "必填", photosOptional: "照片（選填）", send: "送出", cancel: "取消", replied: "你 {date} 回覆：{response}", reupload: "重新上傳",
-    photoFull: "這次點交的照片已經滿 8 張，不能再加。要補充請用文字說明。", empty: "還沒有點交紀錄。", readFailed: "這裡暫時讀不到，請再試一次。", retry: "再試一次",
+    photoFull: "這次點交的照片已經滿 8 張，不能再加。要補充請用文字說明。", empty: "尚無點交紀錄。", readFailed: "這裡暫時讀不到，請再試一次。", retry: "再試一次",
     listTitle: "點交", listReplied: "{date}・已回覆", listPending: "待你看", entry: "點交",
   });
   assert.deepEqual(brandV3TenantHandoverCopy("en"), zh, "no unapproved English (design note O-6)");

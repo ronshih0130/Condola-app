@@ -7,7 +7,7 @@ import type { Locale } from "../index";
 // the no-permission sentence), 「設定・團隊・維修人員那一列多「負責的單位」」 (the 團隊 row link) and
 // 「設定・團隊・林志豪負責的單位（公司還沒有單位）」 (h1 「負責的單位・{名字}」 and 「建好單位後，才能分派給{名字}。」; its
 // 「還沒有單位」 / 「建立單位」 reuse the approved UNIT strings es_UNIT_title / es_UNIT_action). The edit page's
-// 「勾選要分派給{名字}的單位。」 and 「儲存」, and the no-permission pair 「你沒有權限看這頁」＋「單位分派只有管理員和經理能改。」,
+// 「勾選要分派給{名字}的單位。」 and 「儲存」, and the no-permission pair 「你沒有查看此頁的權限」＋「單位分派只有管理員和經理能改。」,
 // are verbatim from the approved daily-ops mockup (hub 69248d3, `assign-edit`, `assign-perm`). The read and save
 // failures and 「再試一次」 reuse the GS-02 lines (AC8). EN is a draft translation. No new zh-TW words.
 const copy = {
@@ -21,7 +21,7 @@ const copy = {
     emptyBody: "先到團隊頁加入維修人員。",
     emptyAdd: "新增同事",
     emptyManager: "還沒有維修人員，請管理員先加入。",
-    noPermTitle: "你沒有權限看這頁",
+    noPermTitle: "你沒有查看此頁的權限",
     noPermBody: "單位分派只有管理員和經理能改。",
     editTitle: "負責的單位・{name}",
     editHelp: "勾選要分派給{name}的單位。",

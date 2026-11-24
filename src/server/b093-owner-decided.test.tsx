@@ -135,7 +135,7 @@ test("RO-DECIDED states: approved empty sentence, skeleton without numbers, in-p
     assert.equal((noperm.match(/owner-primary/g) ?? []).length, 1);
     assert.doesNotMatch(noperm, /景興路|信義路|NT\$/);
   }
-  assert.equal(brandV3OwnerDecidedCopy("zh-TW").noPerm, "你目前的角色看不到這一頁，需要的話請公司管理員幫你開。");
+  assert.equal(brandV3OwnerDecidedCopy("zh-TW").noPerm, "你目前的角色無法查看此頁。如有需要，請公司管理員為你開啟權限。");
   assert.equal(brandV3OwnerDecidedCopy("zh-TW").home, "回到首頁");
 });
 
