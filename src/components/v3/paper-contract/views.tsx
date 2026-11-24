@@ -77,7 +77,7 @@ export function VoidFields({ online = false, subtitle, reason, busy, onReason, o
       <button type="submit" className="btn pri" disabled={busy || !valid}>{c.void}</button></div>
   </form>;
 }
-// R15-OWN-FILES has no approved empty-state or hidden-tenant phrase; needs-copy slots are tracked in docs/b001-s3-paper-ui-review.md.
+// R15-OWN-FILES has no approved empty-state or hidden-tenant phrase; needs-copy slots are tracked in hub 20-build/receipts/b001-s3-paper-ui/fix-r1-notes.md.
 export function OwnerPaperView({ leaseId, view, tenant, period, dates }: { leaseId: string; view: PaperContractView; tenant: string; period: string; dates: PaperDateContext }) {
   return <section className="v3-paper" data-testid="owner-paper-contract"><PaperStyles /><h1>{c.ownerTitle}</h1>
     <section className="v3-paper-card card"><h2>{c.current}</h2>{tenant && <Fact label={c.tenant}>{tenant}</Fact>}<Fact label={c.period}>{period}</Fact>
