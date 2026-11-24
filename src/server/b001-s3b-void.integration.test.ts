@@ -541,22 +541,40 @@ test("AC25 void versus record/send share lease serialization and leave at most o
   for (const next of ["record", "send"] as const) {
     const admin = await member("admin"), l = await makeLease();
     const spare = await staged(admin, l, [["replacement.pdf", PDF("replacement")]]), old = await recorded(admin, l);
-    const holder = await connection(), waiter = await connection();
+    const form = { requestId: randomUUID(), leaseId: l.lease, signedOn: await today(), stagedIds: spare };
+    const snapshot = async () => ({
+      lease: await leaseState(l),
+      contracts: (await c.query("SELECT * FROM app.lease_paper_contracts WHERE lease_id=$1 ORDER BY id", [l.lease])).rows,
+      files: (await c.query("SELECT * FROM app.lease_paper_contract_files WHERE contract_id=$1 ORDER BY id", [old.contractId])).rows,
+      staged: (await c.query("SELECT * FROM app.lease_paper_staged_files WHERE lease_id=$1 ORDER BY id", [l.lease])).rows,
+      cases: (await c.query("SELECT * FROM esign_cases WHERE lease_id=$1 ORDER BY id", [l.lease])).rows,
+      versions: (await c.query("SELECT v.* FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id WHERE ec.lease_id=$1 ORDER BY v.id", [l.lease])).rows,
+      audit: (await c.query("SELECT * FROM audit_log ORDER BY id")).rows,
+      esignAudit: (await c.query("SELECT * FROM esign_audit_events ORDER BY id")).rows,
+      outbound: await outbound(), usage: await usage(),
+    });
+    const before = await snapshot(), holder = await connection();
     try {
-      const pids = await blockedBy(waiter, holder);
-      await holder.query("BEGIN"); await holder.query("SELECT id FROM leases WHERE id=$1 FOR UPDATE", [l.lease]);
-      const pending = directVoid(waiter, admin, voidArgs(admin, l, old.contractId)); await waitForEdge(pids.waiting, pids.holding);
-      // Attach handlers immediately: a failure still releases every held connection.
-      const operation = (next === "record"
-        ? recordPaperContract3(admin, { requestId: randomUUID(), leaseId: l.lease, signedOn: await today(), stagedIds: spare })
-        : version(admin, l, true)).then(value => ({ value, error: null }), error => ({ value: null, error }));
+      await holder.query("BEGIN");
+      await holder.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)", [admin.userId, ORG_ID]);
+      await holder.query("SET LOCAL ROLE service_role");
+      assert.equal((await holder.query(VOID_SQL, voidArgs(admin, l, old.contractId))).rows[0].result.status, "voided");
+      // The actual void owns the lease lock until COMMIT. Record times out; e-sign's parent
+      // trigger uses NOWAIT (20261031100211). Both must refuse without partial writes.
+      if (next === "record") assert.deepEqual(await recordPaperContract3(admin, form), { ok: false, reason: "busy" });
+      else await refused(version(admin, l, true), "55P03", /could not obtain lock on row in relation "leases"/);
+      assert.deepEqual(await snapshot(), before);
+      assert.equal((await c.query("SELECT count(*)::int n FROM app.lease_paper_contracts WHERE lease_id=$1 AND voided_at IS NULL", [l.lease])).rows[0].n, 1);
       await holder.query("COMMIT");
-      assert.equal((await pending).result?.status, "voided");
-      const result = await operation; assert.equal(result.error, null); assert.ok(result.value);
-      if (next === "record") assert.ok("ok" in result.value && result.value.ok, JSON.stringify(result.value));
+      assert.equal((await leaseState(l)).esign_status, "not_sent");
+      assert.equal((await c.query("SELECT count(*)::int n FROM app.lease_paper_contracts WHERE lease_id=$1 AND voided_at IS NULL", [l.lease])).rows[0].n, 0);
+      // Once the lock is released the same record request, or a new signing, can succeed.
+      if (next === "record") {
+        const result = await recordPaperContract3(admin, form); assert.ok(result.ok, JSON.stringify(result));
+      } else await version(admin, l, true);
       assert.equal((await c.query("SELECT count(*)::int n FROM app.lease_paper_contracts WHERE lease_id=$1 AND voided_at IS NULL", [l.lease])).rows[0].n, next === "record" ? 1 : 0);
       if (next === "send") assert.equal((await c.query("SELECT count(*)::int n FROM esign_versions v JOIN esign_cases c ON c.id=v.case_id WHERE c.lease_id=$1 AND v.status='sent'", [l.lease])).rows[0].n, 1);
-    } finally { await holder.query("ROLLBACK"); await waiter.end(); await holder.end(); }
+    } finally { await holder.query("ROLLBACK"); await holder.end(); }
   }
 });
 
@@ -572,8 +590,14 @@ test("V4 independent legacy/open/final/superseded evidence refuses even with a p
       await raw("INSERT INTO lease_signed_pdfs(org_id,lease_id,file_id,object_path,content) VALUES($1,$2,$3,$3::text,$4)", [ORG_ID, l.lease, file, PDF()]);
     } else {
       await raw("INSERT INTO esign_cases(id,org_id,lease_id,created_by,retention_until) VALUES($1,$2,$3,$4,'infinity')", [caseId, ORG_ID, l.lease, admin.userId]);
-      await raw(`INSERT INTO esign_versions(id,case_id,status,body,pdf_bytes,content_digest,state,retention_until,sign_by)
-        VALUES($1,$2,$3,'historical conflict',$4,$5,'{}','infinity',now()+interval '1 day')`, [randomUUID(), caseId, state, PDF(), sha(PDF())]);
+      // Replica mode bypasses triggers, not CHECKs: finalized evidence requires completion
+      // and paired final bytes/digest, whose hash must match (esign_versions_check3/4/5).
+      const final = state === "fully_signed" || state === "superseded";
+      await raw(`INSERT INTO esign_versions(id,case_id,status,body,pdf_bytes,content_digest,state,retention_until,sign_by,
+          final_pdf_bytes,final_digest,completed_at)
+        VALUES($1,$2,$3,'historical conflict',$4,$5,'{}','infinity',now()+interval '1 day',
+          CASE WHEN $6 THEN $4::bytea END,CASE WHEN $6 THEN $5::text END,CASE WHEN $6 THEN now() END)`,
+      [randomUUID(), caseId, state, PDF(), sha(PDF()), final]);
     }
     const before = await leaseState(l);
     assert.deepEqual(await voidPaperContract3(admin, voidForm(l, old.contractId)), { ok: false, reason: "state_conflict" });
