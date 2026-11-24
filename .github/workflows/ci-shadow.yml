@@ -10,14 +10,22 @@
 #   node_wrangler -> 22.23.5  (Node 22 LTS: wrangler / cf:build / test:worker)  # comment only
 # Do not hardcode versions in steps (comments above are informational only).
 #
-# Public-repo protections: push-to-main + workflow_dispatch only (never
-# pull_request / pull_request_target), job gated to this repo, read-only
-# permissions, no secrets, synthetic DATABASE_URL only.
+# Protections: push-to-main, workflow_dispatch, and pull_request from THIS
+# repo's own branches only (never pull_request_target; fork PRs never run:
+# the repo is private and Ron 2026-11-24 「PR-082 a」 allowed same-repo PRs).
+# Job gated to this repo, read-only permissions, no secrets, synthetic
+# DATABASE_URL only.
 
 name: CI shadow (self-hosted)
 
 on:
   push:
+    branches:
+      - main
+  # Ron 2026-11-24 「PR-082 a」: run on this repo's own PR branches so the check
+  # attaches to the PR and can be required on main (dispatch runs never attach).
+  pull_request:
+    types: [opened, synchronize, reopened]
     branches:
       - main
   workflow_dispatch:
@@ -46,14 +54,18 @@ jobs:
     # runs each get their own group (run_id), so a push to main is never cancelled
     # or replaced, not even while pending. The single Mac mini runner still runs
     # one job at a time, so two shadows cannot overlap on the machine. This
-    # workflow triggers only on push to main and workflow_dispatch.
+    # workflow triggers on push to main, same-repo pull_request and
+    # workflow_dispatch.
     concurrency:
       group: ci-shadow-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-    # Forks never run this job; only this repo on push or manual dispatch.
+    # Forks never run this job: only this repo, on push, manual dispatch, or a
+    # pull_request whose head branch is in this same repository.
     if: >-
       github.repository == 'ronshih0130/Condola-app' &&
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: [self-hosted, condola-macmini]
     # Job cap. Measured on this runner (11/20-11/23): push runs 22-49 min,
     # dispatch runs with e2e 62-89 min (e2e alone ~40 min), so 90 left almost no
