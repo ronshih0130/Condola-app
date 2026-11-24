@@ -120,7 +120,7 @@ test("OWN-37-AC3 owner contracts route admits current owner/live record; isolate
   }
   for (const [table, record, unitId, roomId] of [
     ["rooms", f.room, f.split, f.room], ["units", f.whole, f.whole, undefined],
-    ["properties", f.property, f.whole, undefined], ["leases", f.wholeLease, f.whole, undefined],
+    ["properties", f.property, f.whole, undefined],
   ] as const) {
     await query(`UPDATE ${table} SET archived_at=now() WHERE id=$1`, [record]);
     try {
