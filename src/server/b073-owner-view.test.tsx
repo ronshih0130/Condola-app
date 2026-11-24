@@ -53,7 +53,7 @@ test("MGT-138 copy: zh-TW verbatim from the approved frame (PR-018); GS-02 state
   assert.equal(zh.others, "這一頁的其他設定");
   assert.equal(zh.companyTaxId("安居物業", "12345678"), "安居物業・統編 12345678");
   assert.deepEqual([zh.company, zh.notify, zh.notifyWhere], ["公司資料", "提醒租客", "在「通知設定」"]);
-  assert.deepEqual([zh.readFailed, zh.retry, zh.saveFailed], ["這裡暫時讀不到，請再試一次。", "再試一次", "沒有存成功，請再試一次。"]);
+  assert.deepEqual([zh.readFailed, zh.retry, zh.saveFailed], ["目前無法載入，請再試一次。", "再試一次", "沒有存成功，請再試一次。"]);
   const en = brandV3OwnViewCopy("en");
   assert.deepEqual(Object.keys(en), Object.keys(zh));
   for (const value of Object.values(en)) if (typeof value === "string") assert.doesNotMatch(value, /[一-鿿]/);
@@ -67,9 +67,9 @@ test("MGT-138-AC4 loading: skeletons hold the layout; no switches, buttons or va
   assert.ok((html.match(/v3-ownview-skeleton/g) ?? []).length >= 4);
 });
 
-test("MGT-138-AC4 read failure: 「這裡暫時讀不到，請再試一次。」 + 「再試一次」, switches hidden", () => {
+test("MGT-138-AC4 read failure: 「目前無法載入，請再試一次。」 + 「再試一次」, switches hidden", () => {
   const html = renderToStaticMarkup(<OwnerViewError locale="zh-TW" />);
-  assert.match(html, /這裡暫時讀不到，請再試一次。/);
+  assert.match(html, /目前無法載入，請再試一次。/);
   assert.match(html, /<a class="btn" href="\/m\/settings">再試一次<\/a>/);
   assert.equal(switches(html).length, 0);
   assert.doesNotMatch(html, /租客姓名|租客電話/);

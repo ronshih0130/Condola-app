@@ -50,11 +50,12 @@ export async function actionEsignSend3(form: FormData): Promise<Result> {
     if (pair !== "company_tenant" && pair !== "owner_tenant") throw new Error("Signing pair required");
     const leaseId = text(form, "leaseId");
     const company = form.get("companySignerId");
+    const signBy = form.has("signBy") ? text(form, "signBy") : undefined;
     const h = await headers();
     const origin = (h.get("x-forwarded-proto") ?? "https") + "://" + (h.get("host") ?? "");
     const result = await sendSigning3(session, {
       leaseId, pair, companySignerId: typeof company === "string" && company ? company : undefined,
-      pdf: new Uint8Array(await pdf.arrayBuffer()), signBy: text(form, "signBy"),
+      pdf: new Uint8Array(await pdf.arrayBuffer()), signBy,
       foreign: form.getAll("foreign").filter((v): v is string => typeof v === "string"),
     }, origin);
     refresh(result.leaseId);

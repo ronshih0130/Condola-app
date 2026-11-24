@@ -193,9 +193,9 @@ test("G-LOAD / G-ERR: skeletons carry no status, count or amount; errors show th
     assert.equal(out.replace(/<[^>]+>/g, ""), "", "no text at all while loading");
   }
   assert.equal(renderToStaticMarkup(<TenantRepairError locale="zh-TW" retryHref={`/t/repair?id=${ID.open}`} />),
-    `<section class="v3-tenant-repair" data-testid="tenant-repair-error"><h1 class="t-rp-lead">報修</h1><div class="t-rp-card" role="alert"><p>這裡暫時讀不到，請再試一次。</p><a class="t-rp-outline" href="/t/repair?id=${ID.open}">再試一次</a></div></section>`);
+    `<section class="v3-tenant-repair" data-testid="tenant-repair-error"><h1 class="t-rp-lead">報修</h1><div class="t-rp-card" role="alert"><p>目前無法載入，請再試一次。</p><a class="t-rp-outline" href="/t/repair?id=${ID.open}">再試一次</a></div></section>`);
   assert.equal(renderToStaticMarkup(<TenantLeaseError locale="zh-TW" />),
-    '<section class="v3-tenant-lease" data-testid="tenant-lease-error"><h1 class="t-ls-lead">我的租約</h1><div class="t-ls-card" role="alert"><p>這裡暫時讀不到，請再試一次。</p><a class="t-ls-outline" href="/t/lease">再試一次</a></div></section>');
+    '<section class="v3-tenant-lease" data-testid="tenant-lease-error"><h1 class="t-ls-lead">我的租約</h1><div class="t-ls-card" role="alert"><p>目前無法載入，請再試一次。</p><a class="t-ls-outline" href="/t/lease">再試一次</a></div></section>');
 });
 
 // ---------- RT-LEASE rules and view ----------
@@ -341,7 +341,7 @@ test("TEN-56 ON: /t/repair shows the list or the own repair's progress with toda
   assert.match(await renderRepairRoute({ id: ID.closed }), /這件報修已經完成。.*已完成・2026年11月16日/);
   for (const out of [list, open, confirming, assigned, cancelled]) { assert.doesNotMatch(out, OMITTED); assert.doesNotMatch(out, /陳師傅|450000|480000|內部|王經理|收款|入帳/); }
   await quietly(async () => {
-    assert.match(await renderRepairRoute({ id: ID.open }, { failRepairs: true }), new RegExp(`data-testid="tenant-repair-error">.*這裡暫時讀不到，請再試一次。</p><a class="t-rp-outline" href="/t/repair\\?id=${ID.open}">再試一次</a>`));
+    assert.match(await renderRepairRoute({ id: ID.open }, { failRepairs: true }), new RegExp(`data-testid="tenant-repair-error">.*目前無法載入，請再試一次。</p><a class="t-rp-outline" href="/t/repair\\?id=${ID.open}">再試一次</a>`));
     assert.match(await renderRepairRoute({ id: "nope" }, { failRepairs: true }), /href="\/t\/repair">再試一次</);
   });
   // the fallback while the readers run is the skeleton

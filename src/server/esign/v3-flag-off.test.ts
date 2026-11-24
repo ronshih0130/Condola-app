@@ -12,7 +12,7 @@ const FILE = "src/server/esign/actions-v3.ts";
 const ACTIONS = ["actionEsignSend3", "actionEsignStep3", "actionEsignSign3"];
 type Mode = "esignOff" | "orgOff" | "v3Off" | "v3Throws" | "on";
 
-function load(mode: Mode, calls: string[]) {
+function load(mode: Mode, calls: string[], sends: unknown[] = []) {
   const code = ts.transpileModule(readFileSync(FILE, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const exports: Record<string, (arg: unknown) => Promise<unknown>> = {};
   const notFound = () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); };
@@ -29,7 +29,7 @@ function load(mode: Mode, calls: string[]) {
       esignEnabled: () => { calls.push("esign"); return mode !== "esignOff"; },
       esignAvailableFor: async () => { calls.push("org"); return mode !== "orgOff"; },
     },
-    "./send3": { sendSigning3: async () => { calls.push("flow"); return { leaseId: "l" }; } },
+    "./send3": { sendSigning3: async (_session: unknown, input: unknown) => { sends.push(input); calls.push("flow"); return { leaseId: "l" }; } },
     "./v3": { esignFlowV3: { step: async () => { calls.push("flow"); return { leaseId: "l" }; } } },
   };
   new Function("require", "exports", code)((name: string) => {
@@ -62,4 +62,16 @@ test("3.0 e-sign actions: ON reaches the flow after consent → e-sign → sessi
   await actions.actionEsignStep3(form);
   assert.deepEqual(calls.slice(0, 6), ["consent", "esign", "session", "guard", "org", "v3"]);
   assert.ok(calls.includes("flow"));
+});
+
+// Spec: MGT-158-AC22. Omitted is distinct from invalid/empty; validation belongs to both send phases.
+test("3.0 send action passes an optional DATE without inventing a UTC instant", async () => {
+  for (const date of [undefined, "2026-12-24", ""]) {
+    const sends: unknown[] = [], actions = load("on", [], sends), form = new FormData();
+    form.set("leaseId", "l"); form.set("pair", "company_tenant");
+    form.set("pdf", new File(["%PDF-"], "contract.pdf", { type: "application/pdf" }));
+    if (date !== undefined) form.set("signBy", date);
+    assert.deepEqual(await actions.actionEsignSend3(form), { ok: true, leaseId: "l" });
+    assert.equal((sends[0] as { signBy?: string }).signBy, date);
+  }
 });

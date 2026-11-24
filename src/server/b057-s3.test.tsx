@@ -53,7 +53,7 @@ const ready = (extra: Partial<Extract<LeasePanel, { state: "ready" }>> = {}): Le
 const panel = (p: LeasePanel) => renderToStaticMarkup(<LeasePanelDrawer panel={p} locale="zh-TW" closeHref="/m/leases?q=a" retryHref={`/m/leases?q=a&lease=${id(1)}`} />);
 test("S3 R3-PANEL / R10-LEASE-GAP: title, rows, 還要補的資料 + hint, 租客 Email (name@example.com), solid 補這筆資料, 查看租約條件, 關閉", () => {
   const html = panel(ready());
-  for (const text of ["租約．Synthetic A", "租客", "租期", "2026-05-01～2027-04-30", "單位", "Road 1 3F", "還要補的資料", "這些不會擋你處理日常", "租客 Email", "補這筆資料", "查看租約條件", "關閉"]) assert.ok(html.includes(text), text);
+  for (const text of ["租約．Synthetic A", "租客", "租期", "2026-05-01～2027-04-30", "單位", "Road 1 3F", "還要補的資料", "這些項目不影響日常作業", "租客 Email", "補這筆資料", "查看租約條件", "關閉"]) assert.ok(html.includes(text), text);
   assert.match(html, /placeholder="name@example.com"/); assert.match(html, /role="dialog"[^>]*aria-modal="true"/);
   assert.equal(solid(html), 1);
   assert.ok(anchors(html).some(([href, label]) => href === `/m/leases/${id(1)}` && label === "查看租約條件"));

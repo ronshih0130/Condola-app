@@ -73,12 +73,12 @@ test("TEN-58-AC10 R10-HO-PHASES list, AC7 empty / skeleton / read error", () => 
   const list = renderToStaticMarkup(<view.TenantHandoverList locale="zh-TW" leaseId={LEASE} phases={[
     { phase: "move_out", recordCreatedAt: "b", replied: false, repliedOn: null }, { phase: "move_in", recordCreatedAt: "a", replied: true, repliedOn: "2026-05-01" }]} />);
   assert.match(list, /<h1 class="t-ho-lead">點交<\/h1><ul class="t-ho-list">/);
-  assert.match(list, new RegExp(`<a href="/t/handover/${LEASE}\\?phase=move_out" class="t-ho-item" data-phase="move_out"><span><b>退租點交</b><span class="t-ho-sub">待你看</span></span><svg[^>]*aria-hidden="true">.*</svg></a></li><li><a href="/t/handover/${LEASE}\\?phase=move_in" class="t-ho-item" data-phase="move_in"><span><b>入住點交</b><span class="t-ho-sub">2026-05-01・已回覆</span>`));
+  assert.match(list, new RegExp(`<a href="/t/handover/${LEASE}\\?phase=move_out" class="t-ho-item" data-phase="move_out"><span><b>退租點交</b><span class="t-ho-sub">待你查看</span></span><svg[^>]*aria-hidden="true">.*</svg></a></li><li><a href="/t/handover/${LEASE}\\?phase=move_in" class="t-ho-item" data-phase="move_in"><span><b>入住點交</b><span class="t-ho-sub">2026-05-01・已回覆</span>`));
   assert.match(renderToStaticMarkup(<view.TenantHandoverEmpty locale="zh-TW" />), /<p>尚無點交紀錄。<\/p>/);
   const loading = renderToStaticMarkup(<view.TenantHandoverLoading />);
   assert.match(loading, /aria-busy="true"/); assert.doesNotMatch(loading, /<img|點交/);
   assert.match(renderToStaticMarkup(<view.TenantHandoverError locale="zh-TW" href={card.handoverHref(LEASE, "move_in")} />),
-    new RegExp(`role="alert"><p>這裡暫時讀不到，請再試一次。</p><a href="/t/handover/${LEASE}\\?phase=move_in" class="t-ho-outline">再試一次</a>`));
+    new RegExp(`role="alert"><p>目前無法載入，請再試一次。</p><a href="/t/handover/${LEASE}\\?phase=move_in" class="t-ho-outline">再試一次</a>`));
 });
 
 test("TEN-58-AC10 routing table: detail → that phase; no phase and both → the list; otherwise the empty state", () => {
@@ -227,8 +227,8 @@ test("P52 copy: zh-TW verbatim from the approved ACs and frames; en carries the 
     card: "{company}已留下{phase}點交紀錄，請查看。", go: "去看", title: "{phase}點交紀錄", heading: "{phase}點交", version: "第 {n} 版", recorded: "{date} {company}・記錄",
     confirm: "沒問題", disagree: "有不同意見", addPhotos: "補照片", disclaimer: "回「沒問題」只代表你看過這份紀錄，不代表同意任何扣款。",
     note: "說明", required: "必填", photosOptional: "照片（選填）", send: "送出", cancel: "取消", replied: "你 {date} 回覆：{response}", reupload: "重新上傳",
-    photoFull: "這次點交的照片已經滿 8 張，不能再加。要補充請用文字說明。", empty: "尚無點交紀錄。", readFailed: "這裡暫時讀不到，請再試一次。", retry: "再試一次",
-    listTitle: "點交", listReplied: "{date}・已回覆", listPending: "待你看", entry: "點交",
+    photoFull: "這次點交的照片已經滿 8 張，不能再加。要補充請用文字說明。", empty: "尚無點交紀錄。", readFailed: "目前無法載入，請再試一次。", retry: "再試一次",
+    listTitle: "點交", listReplied: "{date}・已回覆", listPending: "待你查看", entry: "點交",
   });
   assert.deepEqual(brandV3TenantHandoverCopy("en"), zh, "no unapproved English (design note O-6)");
   assert.equal(lane.handoverShortDate("2026-11-30"), "11/30");

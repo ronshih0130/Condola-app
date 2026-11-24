@@ -31,11 +31,11 @@ const zh = {
   reupload: "重新上傳",
   photoFull: "這次點交的照片已經滿 8 張，不能再加。要補充請用文字說明。",
   empty: "尚無點交紀錄。",
-  readFailed: "這裡暫時讀不到，請再試一次。",
+  readFailed: "目前無法載入，請再試一次。",
   retry: "再試一次",
   listTitle: "點交",
   listReplied: "{date}・已回覆",
-  listPending: "待你看",
+  listPending: "待你查看",
   entry: "點交",
 };
 export type TenantHandoverCopy = typeof zh;

@@ -10,6 +10,7 @@ import { FlowError } from "../errors";
 import { issuePortalInvite } from "../portal-invite";
 import type { Session } from "../types";
 import { EsignDenied, EsignUnavailable, esignEnabled, requireEsign, requireManagement } from "./access";
+import { signingDeadline3 } from "./deadline3";
 import { esignFlowV3, type EsignFlowV3, type SendInput3 } from "./v3";
 
 type Invite = typeof issuePortalInvite;
@@ -26,8 +27,6 @@ export async function sendSigning3(
   requireManagement(session);
   if (input.pair !== "company_tenant" && input.pair !== "owner_tenant") throw new EsignDenied("Signing pair required");
   if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(input.leaseId)) throw new EsignDenied("Unavailable");
-  const signBy = Date.parse(input.signBy);
-  if (!Number.isFinite(signBy) || signBy <= Date.now()) throw new EsignDenied("Signing deadline must be in the future");
 
   // Phase 0 (design r1 §4, code r1 SHOULD 4): every common refusal is checked read-only BEFORE any invitation is
   // created; phase 2 re-checks all of it under the lease lock.
@@ -38,6 +37,7 @@ export async function sendSigning3(
   const unjoined = await (deps.run ?? svc)(session.userId, async (c) => {
     const org = await c.query<{ v3: boolean }>("SELECT app.org_brand_v3_effective($1::uuid) AS v3", [session.orgId]);
     if (org.rows[0]?.v3 !== true) throw new EsignUnavailable("3.0 signing unavailable");
+    await signingDeadline3(c, session.orgId, input.signBy, new Date().toISOString());
     const lease = await c.query<{ open: boolean; signed: boolean; paper: boolean; tenants: number; owners: number }>(
       `SELECT EXISTS (SELECT 1 FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id WHERE ec.lease_id=l.id AND ec.org_id=l.org_id
                 AND v.status IN ('draft','sent','partially_signed') AND (v.sign_by IS NULL OR v.sign_by > clock_timestamp())) AS open,

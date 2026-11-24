@@ -78,7 +78,7 @@ test("OWN-33-AC4 states: error with retry to the same URL; B1-NOPERM names nothi
   assert.equal(href, `/o/units/${U}?room=${R}`);
   assert.equal(ownerUnitHref({ unitId: U, roomId: null }), `/o/units/${U}`);
   const err = renderToStaticMarkup(<OwnerUnitError locale="zh-TW" retryHref={href} />);
-  assert.match(err, /這裡暫時讀不到，請再試一次。.*href="\/o\/units\/[^"]+\?room=[^"]+">再試一次/);
+  assert.match(err, /目前無法載入，請再試一次。.*href="\/o\/units\/[^"]+\?room=[^"]+">再試一次/);
   const noperm = renderToStaticMarkup(<OwnerUnitNoPerm locale="zh-TW" />);
   assert.match(noperm, /你目前的角色無法查看此頁/); assert.doesNotMatch(noperm, /信義路|陳怡君/);
 });

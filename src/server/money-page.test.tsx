@@ -76,13 +76,13 @@ test("approved headline, remaining amount, outstanding, and all five tabs (count
     const html = render({ tab });
     assert.equal((html.match(/data-testid="money-bill"/g) ?? []).length, expected);
     assert.match(html, /11 月 5 筆應繳，1 筆已確認繳款。/);
-    assert.match(html, /3 筆等你核對/); assert.match(html, /未結餘額 NT\$90,000・3 位租客/);
+    assert.match(html, /3 筆待你核對/); assert.match(html, /未結餘額 NT\$90,000・3 位租客/);
     assert.match(html, new RegExp(`aria-current="page" data-testid="money-tab-${tab}"`));
     if (tab === "overdue") { assert.match(html, /NT\$22,000/); assert.doesNotMatch(html, /NT\$32,000/); }
   }
   const html = render({ reports: { ...reports, yourTurn: 145 }, bills: { ...bills, counts: { ...bills.counts, all: 123 } } });
-  assert.match(html, /123 筆應繳/); assert.match(html, /145 筆等你核對/);
-  assert.match(html, /money-tab-yours">輪到你 <span>145<\/span>/);
+  assert.match(html, /123 筆應繳/); assert.match(html, /145 筆待你核對/);
+  assert.match(html, /money-tab-yours">待你處理 <span>145<\/span>/);
 });
 
 test("其他回報 only at top of 輪到你; multiple attached reports oldest first, each confirms its own id", () => {
@@ -165,20 +165,20 @@ test("no pay.record: bills remain, but no report source, turn count, row action,
   const html = render({ session: limited, ...data });
   assert.match(html, /5 筆應繳/);
   assert.match(html, /class="v3-money-status">—<\/span>/);
-  assert.doesNotMatch(html, /money-tab-yours|等你核對|confirm-payment|租客回報|已回報|data-status="reported"|v3-money-reported|party-/);
+  assert.doesNotMatch(html, /money-tab-yours|待你核對|confirm-payment|租客回報|已回報|data-status="reported"|v3-money-reported|party-/);
 });
 
 test("forbidden, off and unavailable readers remain independent and never become a zero count", async () => {
   for (const state of ["off", "unavailable"] as const) {
     const unavailableBills = await model.readMoneyPage(session, {}, { ...deps, bills: async () => ({ state }) });
     const html = render({ ...unavailableBills, tab: "yours" });
-    assert.match(html, /3 筆等你核對/); assert.doesNotMatch(html, /0 筆應繳|未結餘額/);
+    assert.match(html, /3 筆待你核對/); assert.doesNotMatch(html, /0 筆應繳|未結餘額/);
     assert.match(html, /money-tab-all">全部 <span>—<\/span>/);
     assert.equal((html.match(/confirm-payment/g) ?? []).length, 3);
     const unavailableReports = await model.readMoneyPage(session, {}, { ...deps, reports: async () => ({ state }) });
     const partial = render(unavailableReports);
-    assert.match(partial, /5 筆應繳/); assert.match(partial, /money-tab-yours">輪到你 <span>—<\/span>/);
-    assert.doesNotMatch(partial, /等你核對|confirm-payment/);
+    assert.match(partial, /5 筆應繳/); assert.match(partial, /money-tab-yours">待你處理 <span>—<\/span>/);
+    assert.doesNotMatch(partial, /待你核對|confirm-payment/);
   }
   for (const key of ["bills", "reports"] as const) {
     const denied = await model.readMoneyPage(session, {}, { ...deps, [key]: async () => { throw new FlowError("errors.forbidden"); } });
@@ -194,7 +194,7 @@ test("forbidden, off and unavailable readers remain independent and never become
 test("zero omits supporting clauses, but ready tab counts can truthfully be zero", () => {
   const html = render({ bills: { ...bills, counts: { all: 0, paid: 0, reported: 0, overdue: 0, due_today: 0, future: 0 }, rows: [], outstanding: { leaseCount: 0, currencies: [] } }, reports: { ...reports, yourTurn: 0, attachedCount: 0, otherCount: 0, attached: [], other: [] } });
   assert.doesNotMatch(html, /money-supporting/); assert.match(html, /money-empty/);
-  assert.match(html, /money-tab-yours">輪到你 <span>0<\/span>/);
+  assert.match(html, /money-tab-yours">待你處理 <span>0<\/span>/);
 });
 
 test("month links preserve the tab, cross years, and invalid input uses the reader's org calendar", async () => {

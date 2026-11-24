@@ -270,8 +270,8 @@ test("OV-SH-DESK-HEAD: owner 首頁 exposes exactly one h1, the O-HOME sentence;
   const Home = ownerHome();
   const estimate = { ticketId: "t", versionId: "v", requestId: "r", version: "1", property: "仁愛路 6F", item: "門鎖卡住", amount: "NT$2,800", vendor: null, scope: "s", managementExplanation: null, emergency: null };
   for (const locale of ["zh-TW", "en"] as const) for (const [state, expected] of [
-    [{ status: "ready", rows: [estimate] }, locale === "en" ? "林小姐, 1 items need your attention." : "林小姐，有 1 件事要你處理。"],
-    [{ status: "ready", rows: [] }, locale === "en" ? "林小姐, nothing needs you right now." : "林小姐，目前沒有要你處理的事。"],
+    [{ status: "ready", rows: [estimate] }, locale === "en" ? "林小姐, 1 items need your attention." : "林小姐，有 1 件事項待你處理。"],
+    [{ status: "ready", rows: [] }, locale === "en" ? "林小姐, nothing needs you right now." : "林小姐，目前沒有待你處理的事項。"],
     [{ status: "error" }, locale === "en" ? "Home" : "首頁"],
   ] as const) {
     const html = renderOwner({ locale, children: <Home name="林小姐" locale={locale} state={state} /> });

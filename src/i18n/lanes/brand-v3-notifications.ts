@@ -13,7 +13,7 @@ const copy = {
     emptyBody: "目前沒有新通知，有事會在這裡提醒你。",
     home: "回到首頁",
     workbench: "回到工作台",
-    readFailed: "這裡暫時讀不到，請再試一次。",
+    readFailed: "目前無法載入，請再試一次。",
     retry: "再試一次",
     deniedTitle: "你無法查看此頁",
     deniedBody: "你目前無法查看此頁。如有需要，請聯絡{company}。",

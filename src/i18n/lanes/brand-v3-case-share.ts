@@ -7,7 +7,7 @@ const copy = {
     entry: "複製唯讀連結", title: "本案的唯讀連結", noSend: "系統不會代你寄出連結。請複製後自行傳送給需要的人。",
     link: "連結", scope: "對方只會看到已准許的照片，以及已開立或已作廢的文件。內部備註不會出現。",
     copy: "複製連結", close: "關閉", copied: "已複製連結",
-    readError: "這裡暫時讀不到，請再試一次。", saveError: "沒有存成功，請再試一次。", retry: "再試一次",
+    readError: "目前無法載入，請再試一次。", saveError: "沒有存成功，請再試一次。", retry: "再試一次",
     brand: "租多啦", sharedBy: "{company}分享的唯讀頁", status: "狀態", done: "已完成", working: "處理中", vendor: "廠商",
     photos: "已准許的照片", noPhotos: "這一案沒有分享照片。", documents: "文件", markReceipt: "收據", markStatement: "完工明細（非稅務憑證）", markVoid: "已作廢",
     receiptTitle: "收據", statementTitle: "完工明細",
