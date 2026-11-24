@@ -366,16 +366,17 @@ test("MGT-158-AC10 / D6: draft, sent, halted and partially signed online signing
     await raw(`UPDATE esign_versions SET status=$2, state=state || $3::jsonb WHERE id=$1`, [v.versionId, status, state]);
     assert.deepEqual(await rec(), { ok: false, reason: "open" }, `${status} ${state}`);
   }
-  // Expiry (S3a's sign_by), emulated inside a rolled-back transaction: an expired version is not open.
+  // Expiry (S3a's sign_by, on main since #326), set inside a rolled-back transaction: an expired version is not open.
+  const signByOf = async () => (await c.query(`SELECT sign_by::text s FROM esign_versions WHERE id=$1`, [v.versionId])).rows[0].s;
+  const signByBefore = await signByOf();
   const answer = await gw(`SELECT app.b001s3b_paper_record($1,$1,'live',$2,$3,$4,'2026-01-01'::date,ARRAY[$5]::uuid[]) result`,
     [ORG_ID, admin.sessionId, randomUUID(), l.lease, stagedId], admin, { rollback: true, setup: async () => {
-      await c.query(`ALTER TABLE esign_versions ADD COLUMN sign_by timestamptz`);
       await c.query(`SET LOCAL session_replication_role = replica`);
       await c.query(`UPDATE esign_versions SET sign_by=clock_timestamp()-interval '1 minute' WHERE id=$1`, [v.versionId]);
       await c.query(`SET LOCAL session_replication_role = DEFAULT`);
     } });
   assert.equal((answer as { status: string }).status, "saved", JSON.stringify(answer));
-  assert.equal((await c.query(`SELECT count(*)::int n FROM pg_attribute WHERE attrelid='esign_versions'::regclass AND attname='sign_by'`)).rows[0].n, 0, "rolled back");
+  assert.equal(await signByOf(), signByBefore, "rolled back");
   await raw(`UPDATE esign_versions SET status='voided', voided_at=now(), void_reason='test', voided_by=$2 WHERE id=$1`, [v.versionId, admin.userId]);
   const ok = await rec();
   assert.ok(ok.ok, JSON.stringify(ok));
