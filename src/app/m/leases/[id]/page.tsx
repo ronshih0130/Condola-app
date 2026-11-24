@@ -1,3 +1,4 @@
+import { esignV3PresentationFor } from "@/server/esign/ui-v3";
 import { randomUUID } from "node:crypto";
 import { archiveCopy } from "@/i18n/record-archive";
 import { InviteCardV3 } from "@/components/v3/m/invite-card";
@@ -59,6 +60,8 @@ export default async function LeasePage({
   const query = await searchParams;
   const tab = query.tab || "summary";
   const session = await getSession();
+  // MGT-158-AC7: the appended 3.0 card replaces the legacy click-sign/paper tab contents.
+  const signingV3 = await esignV3PresentationFor(session);
   const t = makeT(session.locale);
   const dict = dictionary(session.locale);
   const detail = await leaseDetail(session, id);
@@ -148,7 +151,7 @@ export default async function LeasePage({
       ) : null}
       <div className="tabsx">
         {tabs.map(([key, label]) => (
-          <Link key={key} className={tab === key ? "on" : ""} href={`/m/leases/${id}?tab=${key}`}>
+          <Link key={key} className={tab === key ? "on" : ""} href={key === "sign" && signingV3 ? `/m/leases/${id}?tab=sign#esign` : `/m/leases/${id}?tab=${key}`}>
             {t(label)}
           </Link>
         ))}
@@ -337,7 +340,7 @@ export default async function LeasePage({
           </div>
         </div>
       ) : null}
-      {tab === "sign" ? (
+      {tab === "sign" && !signingV3 ? (
         <div className="grid2">
           {idBlocked ? (
             <div className="card pad" id="idvSignWait" data-testid="idv-sign-wait">

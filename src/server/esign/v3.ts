@@ -428,12 +428,15 @@ export class EsignFlowV3 {
             represents: s.represents?.name ?? null,
             status: s.status === "completed" ? "signed" : v.expired ? "expired" : "pending",
             signedAt: s.signature?.signedAt ?? null, foreign: s.documentCheckRequired,
+            haltedBy: v.state.halted === "objection" ? !!s.objectionAt
+              : v.state.halted === "identity_failed" && s.identity?.result === "failed"
+                && (s.identity.method === "line" ? s.identity.attempts >= 5 : !s.emailChallenge),
             documentCheckPending: s.documentCheckRequired && !s.foreignDocumentCheck,
           })),
           ...(v.state.pendingSigners ?? []).map((p) => ({
             userId: null, contactId: p.contactId, name: pendingNames.rows.find((r) => r.id === p.contactId)?.name ?? "", role: p.role,
             represents: null, status: v.expired ? "expired" : "pending_join", signedAt: null,
-            foreign: p.documentCheckRequired, documentCheckPending: p.documentCheckRequired,
+            foreign: p.documentCheckRequired, documentCheckPending: p.documentCheckRequired, haltedBy: false,
           })),
         ],
         selfSign: v.state.signers.some((s) => s.role === "company" && s.id === session.userId && s.status !== "completed") && open,
@@ -442,6 +445,8 @@ export class EsignFlowV3 {
           pair: v.state.signingPair ?? null,
           companySignerId: v.state.signers.find((s) => s.role === "company")?.id ?? null,
           previousVersionId: v.id,
+          foreign: [...v.state.signers.filter(s => s.documentCheckRequired).map(s => s.contactId ?? s.id),
+            ...(v.state.pendingSigners ?? []).filter(p => p.documentCheckRequired).map(p => p.contactId)],
         } : null,
       };
     });
@@ -460,8 +465,24 @@ export class EsignFlowV3 {
           WHERE m.org_id=$1 AND m.status='active' AND m.role IN ('admin','manager')
             AND app.b001s3a_company_signer_ok(m.org_id, m.user_id)
           ORDER BY name, id`, [session.orgId]);
+      // B001-S3 UI read wiring only: organization-local bounds and the recorded signup kind.
+      const org = (await c.query<{ name: string; timezone: string; firm_kind: string | null; created_by: string;
+        today: string; maximum: string }>(
+        `SELECT name, timezone, firm_kind, created_by::text,
+          (statement_timestamp() AT TIME ZONE timezone)::date::text AS today,
+          ((statement_timestamp() AT TIME ZONE timezone)::date + 30)::text AS maximum
+         FROM organizations WHERE id=$1`, [session.orgId])).rows[0];
+      ensure(org);
+      // AC11/14: only an online send eligibility bit; paper display belongs to the paper UI slice.
+      const recorded = (await c.query<{ blocked: boolean }>(
+        `SELECT (l.esign_status='fully_signed'
+          OR EXISTS (SELECT 1 FROM lease_signed_pdfs p WHERE p.org_id=l.org_id AND p.lease_id=l.id)
+          OR EXISTS (SELECT 1 FROM app.lease_paper_contracts p WHERE p.org_id=l.org_id AND p.lease_id=l.id)) AS blocked
+         FROM leases l WHERE l.org_id=$1 AND l.id=$2`, [session.orgId, leaseId])).rows[0];
+      ensure(recorded);
       const shape = (p: Party) => ({ contactId: p.contactId, name: p.name, joined: !!p.userId });
       return {
+        organization: org, onlineSendBlocked: recorded.blocked,
         tenants: tenants.map(shape), owners: owners.map(shape), ownerOption: owners.length > 0,
         companySigners: staff.rows,
         defaultCompanySigner: staff.rows.some((r) => r.id === session.userId) ? session.userId : null,

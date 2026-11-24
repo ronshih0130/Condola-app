@@ -13,6 +13,7 @@ import * as portalCopy from "../../../lib/portal-copy";
 import * as portalPage from "../../../lib/portal-page";
 import * as qr from "../../../lib/staff-invite-qr";
 import { inviteSentAt, maskInviteEmail, maskInvitePhone } from "../../../lib/invite-mask";
+import * as signingInviteTarget from "./leases/esign-invite-target";
 import type { InviteCardData } from "../../../server/invite-card";
 
 // B-005 S2a — R14-OWN-INVITE / R17-TEN-INVITE / R17-INVITE-NONE / R17-INVITE-RESENT / R17-REGEN (MGT-160-AC1…AC6).
@@ -34,6 +35,7 @@ const card = compile(source("src/components/v3/m/invite-card.tsx"), {
   "../../../i18n": i18n, "../../../i18n/errors": errors, "../../../i18n/lanes/brand-v3-invite-card": lane,
   "../../../i18n/portal-resend": resendCopy, "../../../lib/portal-copy": portalCopy, "../../../lib/portal-page": portalPage,
   "../../../lib/staff-invite-qr": qr,
+  "./leases/esign-invite-target": signingInviteTarget,
   "../../../server/auth-actions": { actionIssuePortalInvite: async () => assert.fail("no issue during render") },
   "../../../server/portal-resend-actions": { actionResendPortalInvite: async () => assert.fail("no resend during render") },
 }) as { InviteCardV3: (props: Record<string, unknown>) => React.ReactElement };

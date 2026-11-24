@@ -8,6 +8,7 @@ import { errorText } from "../../../i18n/errors";
 import { inviteCardCopy } from "../../../i18n/lanes/brand-v3-invite-card";
 import { resendText } from "../../../i18n/portal-resend";
 import { portalIssueFailureKey, startPortalCopy } from "../../../lib/portal-copy";
+import { signingOwnerInviteTarget } from "./leases/esign-invite-target";
 import { portalPageTarget, sameId } from "../../../lib/portal-page";
 import { inviteQrSvg } from "../../../lib/staff-invite-qr";
 import { actionIssuePortalInvite } from "../../../server/auth-actions";
@@ -71,7 +72,9 @@ function InviteActions({ kind, contactId, leaseId, title, partyRole, data, reque
   /** Issue or reuse the link for the live page target. `clipboard` false is 顯示 QR (no copy). */
   async function issue(rotate: boolean, clipboard: boolean): Promise<string | null> {
     const current = propsRef.current;
-    const live = portalPageTarget(window.location.pathname);
+    // B001-S3 AC19: the lease's owner row uses the existing owner action only while this lease is still open.
+    const live = (current.kind === "owner" ? signingOwnerInviteTarget(window.location.pathname, current.contactId, current.leaseId) : null)
+      ?? portalPageTarget(window.location.pathname);
     if (!live || live.kind !== current.kind) { setError(t(rotate ? "i_portal_link_mismatch" : "i_portal_copy_failed")); return null; }
     const pageId = live.pageId;
     const contact = live.kind === "owner" ? live.pageId : current.contactId;
