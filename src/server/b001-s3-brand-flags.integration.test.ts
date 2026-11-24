@@ -201,9 +201,11 @@ test("backfill: the migration's backfill-and-check block sets brand_v2 true on e
     const neither = await make(JSON.stringify({ keep: "neither" }));
     const controls = [both, v2Only, v3False, v3String, neither];
     const before = new Map<string, unknown>();
-    for (const id of controls) before.set(id, (await client.query("SELECT feature_flags FROM public.organizations WHERE id=$1", [id])).rows[0].feature_flags);
+    // Whole rows (every column, updated_at included), not only feature_flags (Codex code r1 SHOULD).
+    const wholeRow = async (id: string) => (await client.query("SELECT to_jsonb(o) AS r FROM public.organizations o WHERE o.id=$1", [id])).rows[0].r;
+    for (const id of controls) before.set(id, await wholeRow(id));
     const othersBefore = (await client.query(
-      "SELECT count(*)::int AS n, md5(string_agg(id::text||feature_flags::text, ',' ORDER BY id)) AS h FROM public.organizations WHERE id <> ALL($1::uuid[])",
+      "SELECT count(*)::int AS n, md5(string_agg(to_jsonb(o)::text, ',' ORDER BY o.id)) AS h FROM public.organizations o WHERE o.id <> ALL($1::uuid[])",
       [[...violators.values(), ...controls]])).rows[0];
 
     const auditFrom = Number((await client.query("SELECT coalesce(max(id),0)::text AS id FROM audit_log")).rows[0].id);
@@ -218,14 +220,11 @@ test("backfill: the migration's backfill-and-check block sets brand_v2 true on e
       assert.deepEqual(ff, { keep: label, brand_v3: true, brand_v2: true }, `violator brand_v2 ${label}`);
       assert.equal((await client.query("SELECT app.org_brand_v3_effective($1::uuid) AS on", [id])).rows[0].on, true, label);
     }
-    for (const id of controls) {
-      const ff = (await client.query("SELECT feature_flags FROM public.organizations WHERE id=$1", [id])).rows[0].feature_flags;
-      assert.deepEqual(ff, before.get(id), "a non-violating row is unchanged");
-    }
+    for (const id of controls) assert.deepEqual(await wholeRow(id), before.get(id), "a non-violating row is unchanged, every column");
     const othersAfter = (await client.query(
-      "SELECT count(*)::int AS n, md5(string_agg(id::text||feature_flags::text, ',' ORDER BY id)) AS h FROM public.organizations WHERE id <> ALL($1::uuid[])",
+      "SELECT count(*)::int AS n, md5(string_agg(to_jsonb(o)::text, ',' ORDER BY o.id)) AS h FROM public.organizations o WHERE o.id <> ALL($1::uuid[])",
       [[...violators.values(), ...controls]])).rows[0];
-    assert.deepEqual(othersAfter, othersBefore, "seeded organizations are unchanged");
+    assert.deepEqual(othersAfter, othersBefore, "pre-existing organizations are unchanged, every column");
 
     // The generic organizations audit trigger records each backfilled row once, with the migration's reason; nothing else.
     const audits = (await client.query(
