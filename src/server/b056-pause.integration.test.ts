@@ -209,12 +209,19 @@ const CLASSIFIED: Record<string, Entry> = {
   "app.b017_member_guard()": { cls: "predicate", active: 3, guarded: 1, fp: "97e4df74c46d344df9c54b0eb4126762" },
   "app.b027_scope(p_org uuid, p_admin boolean)": { cls: "predicate", active: 1, guarded: 1, fp: "45d0b3082104c44de12fbd1f3f6e227e" },
   // B001-S1 20261123130000: same body plus the void-actor block (no new 'active' literal); re-pinned.
-  "public.esign_version_guard()": { cls: "predicate", active: 1, guarded: 1, fp: "8ed8a6dc7813d8bab55d11bbbec329f3" },
+  // B001-S3a 20261124110000: same body plus one marked edit (the owner-AND-tenant clause is legacy-only; no new 'active'); re-pinned.
+  "public.esign_version_guard()": { cls: "predicate", active: 1, guarded: 1, fp: "e64e002ad8ec173fa8586f8f98ebb6d2" },
+  // B001-S3a: the 3.0 company signer (MGT-158-AC6) is a DESIGNATED member who acts; it must be active, unpaused, admin or manager
+  // with effective leases.edit (re-checked at signing by the image trigger).
+  "app.b001s3a_company_signer_ok(p_org uuid, p_user uuid)": { cls: "predicate", active: 1, guarded: 1, fp: "7c593489e29f574264c4a86409287c1b" },
   // staff_exclusion: membership is used only to EXCLUDE staff from owner/tenant paths, so a
   // paused member must stay excluded (adding the predicate would weaken these).
   "app.b027_any_org_member(p_org uuid)": { cls: "staff_exclusion", active: 0, guarded: 0, fp: "7eabce663c1e5e9c5cb48b0d50482198" },
   "app.b022_my_owner_contact(p_org uuid)": { cls: "staff_exclusion", active: 1, guarded: 0, fp: "a037e8213823a396d83e942ab4843345" },
   "app.b022_reply_statement(p_statement uuid, p_owner_only boolean)": { cls: "staff_exclusion", active: 1, guarded: 0, fp: "e40bdcc5d4b261f03bff267b02f3fc90" },
+  // B001-S3a: keeps staff (active admin/manager) out of 3.0 tenant/owner signing and the lazy bind (the lock.ts rule); a paused
+  // member must stay excluded, so no predicate.
+  "app.b001s3a_staff_member(p_org uuid, p_user uuid)": { cls: "staff_exclusion", active: 1, guarded: 0, fp: "5e8abcbddc8bbf28df5bfe90ab4aeb49" },
   // B-117 PR-062 a: the tenant edit/withdraw gateway (EXECUTE to service_role only), reached from the
   // app.b117_payment_change_guard trigger, which looks up its owner by OID. It reads org_members only to refuse a
   // caller with an active live staff membership (a staff session is not a tenant session); the tenant's authority is

@@ -46,3 +46,23 @@ export async function requireReviewDelivery(
     if (!delivered.has(page)) throw new EsignDenied("Document delivery required before acknowledgement");
   }
 }
+
+/** B001-S3a (MGT-158-AC16): the first content delivery to a 3.0 signer, whatever its status. Callers hold the
+ * case row lock (lockSigningCase), so the existence check and the insert are serialized; later downloads write nothing. */
+export async function recordContentOpen(
+  c: Connection,
+  binding: { caseId: string; versionId: string; signerId: string },
+  page: number | null,
+) {
+  const seen = await c.query(
+    `SELECT 1 FROM esign_audit_events WHERE case_id=$1 AND version_id=$2 AND event_type='content_open'
+        AND payload->>'signerId'=$3 LIMIT 1`,
+    [binding.caseId, binding.versionId, binding.signerId],
+  );
+  if (seen.rowCount) return;
+  await c.query(
+    `INSERT INTO esign_audit_events(case_id, version_id, event_type, payload)
+     VALUES ($1,$2,'content_open',$3::jsonb)`,
+    [binding.caseId, binding.versionId, JSON.stringify({ ...binding, page })],
+  );
+}

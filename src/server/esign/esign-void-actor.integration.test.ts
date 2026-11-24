@@ -212,7 +212,13 @@ test("B001S1 pg_proc parity: esign_version_guard is the B-056 body plus only the
          FROM pg_proc p JOIN pg_language l ON l.oid=p.prolang WHERE p.oid='public.esign_version_guard()'::regprocedure`);
     const blocks = p.prosrc.match(/    -- B001-S1 begin[\s\S]*?    -- B001-S1 end\n\n/g) ?? [];
     assert.equal(blocks.length, 1, "exactly one B001-S1 block");
-    assert.equal(p.prosrc.replace(blocks[0], ""), expected, "the rest of the body is the B-056 body verbatim");
+    // B001-S3a (design note r1 §3.2 item 9) marks one edit: the owner-AND-tenant clause applies to legacy versions only.
+    // Undo exactly that edit before comparing, so every other line must still be the B-056 body.
+    const s3a = (src: string) => src.replace(
+      `) OR ((NEW.state->>'v3') IS DISTINCT FROM 'true' AND (NOT EXISTS ( -- B001-S3a: 3.0 composition is esign_version_v3_guard's\n`,
+      ") OR NOT EXISTS (\n").replace("        SELECT 1 FROM public.esign_signers WHERE version_id = NEW.id AND party_role = 'tenant'\n      ))) THEN",
+      "        SELECT 1 FROM public.esign_signers WHERE version_id = NEW.id AND party_role = 'tenant'\n      ) THEN");
+    assert.equal(s3a(p.prosrc.replace(blocks[0], "")), expected, "the rest of the body is the B-056 body verbatim (plus the marked B001-S3a edit)");
     assert.match(p.prosrc, /m\.role = 'admin' AND m\.status = 'active' AND NOT app\.b056_member_paused\(m\.org_id, m\.user_id\)/);
     assert.doesNotMatch(blocks[0], /'active'/, "the block adds no 'active' literal (B-056 inventory counts unchanged)");
     assert.equal(p.lang, "plpgsql");

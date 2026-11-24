@@ -5,8 +5,14 @@
 import { matchesGeneratedContract, type GeneratedContractProof } from "./stamp";
 
 export type CaseStatus = "draft" | "sent" | "signing" | "completed" | "voided" | "superseded";
-export type Role = "company_admin" | "company_staff" | "owner" | "tenant";
-export type IdentityMethod = "email" | "otp";
+export type Role = "company_admin" | "company_staff" | "owner" | "tenant" | "company";
+export type IdentityMethod = "email" | "otp" | "line";
+export type SigningPair = "company_tenant" | "owner_tenant";
+export type SignerRole = "owner" | "tenant" | "company";
+/** B001-S3a: a party who had not joined when the signing was sent (MGT-158-AC17/AC19). Immutable record. */
+export type PendingSigner = { contactId: string; role: "owner" | "tenant"; invitationId: string; documentCheckRequired: boolean };
+export const RESEND_AFTER_MS = 60_000;
+export const RESENDS_PER_DAY = 5;
 export type IdentityResult = "completed" | "failed";
 export const EMAIL_IDENTITY_LABEL = "已完成 Email 身分確認步驟";
 
@@ -54,7 +60,15 @@ export type ForeignDocumentCheck = {
 
 export type Signer = {
   id: string;
-  role: "owner" | "tenant";
+  role: SignerRole;
+  /** B001-S3a (3.0 only): the lease contact this signer signs as (tenant / owner). */
+  contactId?: string;
+  /** B001-S3a (3.0 only): identity methods derived from DB facts at insert; frozen. */
+  identityMethods?: ("email" | "line")[];
+  /** B001-S3a: the company a company signer signs for, snapshotted at send (stamp 「{名字}（代表{公司}）」). */
+  represents?: { orgId: string; name: string };
+  /** B001-S3a (3.0 only): code resends, with the org-timezone day each was issued on (TEN-60-AC5). */
+  emailResends?: { at: string; day: string }[];
   status: "pending_consent" | "pending_identity" | "pending_review" | "pending_signature" | "completed";
   consent?: {
     kind: "explicit" | "presumed";
@@ -86,6 +100,14 @@ export type Version = {
   documentDigest: string;
   order: "parallel" | "sequential";
   signers: Signer[];
+  /** B001-S3a: a 3.0 version (sent by send3). */
+  v3?: true;
+  signingPair?: SigningPair;
+  /** B001-S3a: real expiry (MGT-158-AC8); ISO instant, mirrored in esign_versions.sign_by. */
+  signBy?: string;
+  pendingSigners?: PendingSigner[];
+  /** B001-S3a: the send notice, copied to a signer bound after the send. */
+  sentNotice?: { sentAt: string; presumedConsentDeadline: string; termsVersion: string };
   halted?: "objection" | "identity_failed";
   completedAt?: string;
   finalDigest?: string;
@@ -131,6 +153,14 @@ export type Event =
       method: IdentityMethod;
       expiresAt: string;
       attemptCap: number;
+      /** B001-S3a: the org-timezone date of `at`, for the 3.0 daily resend cap. */
+      day?: string;
+    })
+  | (SignerBase & {
+      /** B001-S3a: a pending party who has joined becomes a signer (lazy bind). */
+      type: "bind";
+      contactId: string;
+      identityMethods: ("email" | "line")[];
     })
   | (SignerBase & {
       type: "check_identity";
@@ -231,6 +261,51 @@ export function createCase(input: {
   };
 }
 
+/** B001-S3a: a 3.0 case. Composition (MGT-158-AC12/AC17/AC18/AC19) is checked here and again by the DB at send. */
+export function createCase3(input: {
+  versionId: string;
+  body: string;
+  documentDigest: string;
+  signingPair: SigningPair;
+  signBy: string;
+  /** Trusted company configuration (DB facts read under the lease lock). */
+  signers: ReadonlyArray<{ id: string; role: SignerRole; documentCheckRequired?: boolean; contactId?: string;
+    identityMethods: ("email" | "line")[]; represents?: { orgId: string; name: string } }>;
+  pending: readonly PendingSigner[];
+}): SigningCase {
+  requireRule(nonempty(input.versionId) && nonempty(input.body), "Version and body required");
+  requireRule(digest(input.documentDigest), "Invalid document digest");
+  requireRule(input.signingPair === "company_tenant" || input.signingPair === "owner_tenant", "Signing pair required");
+  instant(input.signBy);
+  requireRule(new Set(input.signers.map((s) => s.id)).size === input.signers.length, "Duplicate signer");
+  requireRule(new Set(input.pending.map((p) => p.role + ":" + p.contactId)).size === input.pending.length, "Duplicate signer");
+  requireRule(input.signers.every((s) => nonempty(s.id) && s.identityMethods.length > 0), "Signer identity required");
+  const count = (role: SignerRole) => input.signers.filter((s) => s.role === role).length +
+    input.pending.filter((p) => p.role === role).length;
+  requireRule(count("tenant") >= 1, "Tenant required");
+  if (input.signingPair === "company_tenant") {
+    requireRule(input.signers.filter((s) => s.role === "company").length === 1 && count("owner") === 0, "Company signer required");
+  } else {
+    requireRule(count("owner") >= 1 && count("company") === 0, "Owner required");
+  }
+  return {
+    versions: [{
+      id: input.versionId, body: input.body, documentDigest: input.documentDigest,
+      order: "parallel", status: "draft", effect: "pending",
+      v3: true, signingPair: input.signingPair, signBy: input.signBy,
+      pendingSigners: input.pending.map((p) => ({ ...p })),
+      signers: input.signers.map((s) => ({
+        id: s.id, role: s.role, status: "pending_consent",
+        documentCheckRequired: s.documentCheckRequired === true,
+        identityMethods: [...s.identityMethods].sort(),
+        ...(s.contactId ? { contactId: s.contactId } : {}),
+        ...(s.represents ? { represents: { ...s.represents } } : {}),
+      })),
+    }],
+    audit: [],
+  };
+}
+
 /**
  * Returns a detached state. Old audit entries are never rewritten. Completion
  * of a replacement changes both version statuses in this single operation.
@@ -271,12 +346,14 @@ export function transition(state: SigningCase, event: Event): SigningCase {
       requireRule(v.completedAt, "Missing completion time");
       requireRule(validateReplacementBody(event.body, v.completedAt), "Replacement line required");
     }
+    requireRule(!v.v3, "No in-place replacement on 3.0");
     const fresh = createCase({
       versionId: event.newVersionId,
       body: event.body,
       documentDigest: event.documentDigest,
       order: v.order,
-      signers: v.signers,
+      // Legacy versions only ever hold owner and tenant signers (createCase).
+      signers: v.signers as ReadonlyArray<Signer & { role: "owner" | "tenant" }>,
     }).versions[0];
     // A voided replacement still points to the effective original.
     const effectiveId = v.effect === "effective" ? v.id : v.supersedes_version_id;
@@ -323,6 +400,27 @@ export function transition(state: SigningCase, event: Event): SigningCase {
   }
 
   requireRule(!v.halted, "Case halted; company handling required");
+  // B001-S3a: nothing moves on a 3.0 version after its deadline (MGT-158-AC8); void is handled above.
+  if (v.v3) requireRule(v.signBy && now < instant(v.signBy), "Signing expired");
+
+  if (event.type === "bind") {
+    requireRule(v.v3 && (v.status === "sent" || v.status === "signing") && v.sentNotice, "Invitations must be sent");
+    requireRule(event.actorId === event.signerId && (event.role === "tenant" || event.role === "owner"), "Signer may act only for self");
+    const index = (v.pendingSigners ?? []).findIndex((p) => p.contactId === event.contactId && p.role === event.role);
+    requireRule(index >= 0, "Not a pending signer");
+    requireRule(!v.signers.some((x) => x.id === event.signerId), "Duplicate signer");
+    requireRule(event.identityMethods.length > 0, "Signer identity required");
+    const pending = v.pendingSigners![index];
+    v.signers.push({
+      id: event.signerId, role: pending.role, contactId: pending.contactId,
+      identityMethods: [...event.identityMethods].sort(), status: "pending_consent",
+      documentCheckRequired: pending.documentCheckRequired, notice: { ...v.sentNotice! },
+    });
+    v.pendingSigners = v.pendingSigners!.filter((_, i) => i !== index);
+    entry.signerId = event.signerId;
+    next.audit.push(entry);
+    return next;
+  }
 
   if (event.type === "send") {
     admin();
@@ -333,6 +431,10 @@ export function transition(state: SigningCase, event: Event): SigningCase {
       const old = next.versions.find((x) => x.id === v.supersedes_version_id);
       requireRule(old?.effect === "effective" && old.completedAt, "Original no longer effective");
       requireRule(validateReplacementBody(v.body, old.completedAt), "Replacement line required");
+    }
+    if (v.v3) {
+      requireRule(v.signBy && instant(v.signBy) > now && event.presumedConsentDeadline === v.signBy, "Signing deadline must be in the future");
+      v.sentNotice = { sentAt: event.at, presumedConsentDeadline: event.presumedConsentDeadline, termsVersion: event.termsVersion };
     }
     v.status = "sent";
     for (const s of v.signers) {
@@ -380,6 +482,8 @@ export function transition(state: SigningCase, event: Event): SigningCase {
           case "consent":
             requireRule(s.status === "pending_consent" && s.notice, "Consent out of order");
             requireRule(event.kind === "explicit" || event.kind === "presumed", "Invalid consent kind");
+            // B001-S3a: the 3.0 deadline is a real expiry, never presumed consent (MGT-158-AC8).
+            if (v.v3) requireRule(event.kind === "explicit", "Explicit consent required");
             if (event.kind === "presumed") {
               requireRule(now >= instant(s.notice.presumedConsentDeadline), "Consent deadline not reached");
             }
@@ -390,6 +494,17 @@ export function transition(state: SigningCase, event: Event): SigningCase {
           case "issue_identity":
             requireRule(event.method === "email", "Identity method not available");
             requireRule(s.status === "pending_identity", "Identity out of order");
+            if (v.v3) {
+              requireRule(s.identityMethods?.includes("email"), "Identity method not available");
+              if (s.emailChallenge) {
+                // TEN-60-AC5: resend after 60 s, at most 5 a day; the new challenge replaces (kills) the old code.
+                requireRule(typeof event.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(event.day), "Resend day required");
+                requireRule(now - instant(s.emailChallenge.issuedAt) >= RESEND_AFTER_MS, "Resend too soon");
+                requireRule((s.emailResends ?? []).filter((r) => r.day === event.day).length < RESENDS_PER_DAY, "Resend limit");
+                s.emailResends = [...(s.emailResends ?? []), { at: event.at, day: event.day }];
+                delete s.emailChallenge;
+              }
+            }
             requireRule(!s.emailChallenge, "Challenge already issued");
             requireRule(
               Number.isInteger(event.attemptCap) && event.attemptCap > 0,
@@ -405,7 +520,24 @@ export function transition(state: SigningCase, event: Event): SigningCase {
             entry.method = "email";
             break;
           case "check_identity": {
+            if (v.v3 && event.method === "line") {
+              // Trusted result from the LINE adapter (S3a-line); no challenge.
+              requireRule(s.status === "pending_identity" && s.identityMethods?.includes("line"), "Identity method not available");
+              const attempts = (s.identity?.method === "line" ? s.identity.attempts : 0) + 1;
+              const lineResult: IdentityResult = event.codeMatches === true ? "completed" : "failed";
+              s.identity = { method: "line", result: lineResult, at: event.at, attempts };
+              entry.method = "line";
+              entry.result = lineResult;
+              if (lineResult === "completed") { s.status = "pending_review"; delete s.emailChallenge; }
+              else if (attempts >= 5) v.halted = "identity_failed";
+              break;
+            }
             requireRule(event.method === "email", "Identity method not available");
+            if (v.v3) {
+              requireRule(s.identityMethods?.includes("email"), "Identity method not available");
+              // A lapsed code on 3.0 is refused without a counted attempt: the signer resends (TEN-60-AC5).
+              requireRule(!s.emailChallenge || now < instant(s.emailChallenge.expiresAt), "Code expired");
+            }
             requireRule(s.status === "pending_identity" && s.emailChallenge, "Challenge required");
             const challenge = s.emailChallenge;
             requireRule(challenge.attempts < challenge.attemptCap, "Attempt cap reached");
@@ -426,6 +558,8 @@ export function transition(state: SigningCase, event: Event): SigningCase {
           }
           case "review":
             requireRule(s.status === "pending_review", "Review out of order");
+            // TEN-60-AC7: a 外籍人士 signer waits after step 2 until staff record the document check.
+            if (v.v3) requireRule(!s.documentCheckRequired || s.foreignDocumentCheck, "Document check required");
             requireRule(event.scrolledToEnd === true, "Scroll to end required");
             s.reviewedAt = event.at;
             s.status = "pending_signature";
@@ -440,7 +574,8 @@ export function transition(state: SigningCase, event: Event): SigningCase {
               "Complete signature audit fields required",
             );
             requireRule(event.documentDigest === v.documentDigest, "Shown document digest mismatch");
-            const isLast = v.signers.every((x) => x.id === s.id || x.status === "completed");
+            const isLast = v.signers.every((x) => x.id === s.id || x.status === "completed") &&
+              (v.pendingSigners ?? []).length === 0;
             if (isLast) requireRule(event.finalDigest && digest(event.finalDigest), "Final PDF digest required");
             s.signature = {
               signedAt: event.at,

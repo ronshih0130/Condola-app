@@ -3,13 +3,13 @@ import { PDFDocument } from "pdf-lib";
 import { svc } from "../db";
 import { sendMail, type MailMessage, type MailResult } from "../mail";
 import type { Session } from "../types";
-import { EsignDenied, esignEnabled, management, requireEsign, requireEsignOrganization, requireManagement } from "./access";
+import { EsignDenied, EsignUnavailable, esignEnabled, management, requireEsign, requireEsignOrganization, requireManagement } from "./access";
 import { contractVersionDigest } from "./document";
 import { emailCode, matchesEmailCode } from "./email";
 import { signaturePng } from "./evidence";
 import { EsignRepo, type Connection, type TransactionRunner } from "./repo";
 import { lockSigningCase, lockSigningLeaseForCreate } from "./lock";
-import { recordReviewDelivery, requireReviewDelivery } from "./review";
+import { recordContentOpen, recordReviewDelivery, requireReviewDelivery } from "./review";
 import { auditView, replacementLine, type Version, type Stroke, type AuditEvent } from "./rules";
 import { generateContractPdf, stampSignature } from "./stamp";
 
@@ -59,7 +59,7 @@ function uuid(value: string) {
   return value;
 }
 
-async function defaultFont() {
+export async function defaultFont() {
   const origin = new URL(process.env.ESIGN_ASSET_ORIGIN ?? "");
   ensure(origin.protocol === "https:" ||
     (process.env.NODE_ENV !== "production" && origin.protocol === "http:" && ["127.0.0.1", "localhost"].includes(origin.hostname)));
@@ -139,6 +139,20 @@ export class EsignFlow {
     }
   }
 
+  /** B001-S3a (S3A-R01): no legacy command runs on a 3.0 org or on a 3.0 version. Checked after the actor
+   * checks and the case lock, before any domain step or mail.
+   * A 3.0 org is the DB's both-flags rule (app.org_brand_v3_effective, equal to brandV3ReadForOrg under the
+   * S3-flags CHECK); a failed read throws, so it fails closed. */
+  private async legacyOnly(c: Connection, session: Session, versionId?: string) {
+    const org = await c.query<{ v3: boolean }>("SELECT app.org_brand_v3_effective($1::uuid) AS v3", [session.orgId]);
+    if (org.rows[0]?.v3 !== false) throw new EsignUnavailable("Use the 3.0 signing path");
+    if (versionId === undefined) return;
+    const version = await c.query<{ v3: string | null }>(
+      `SELECT v.state->>'v3' AS v3 FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id
+        WHERE v.id=$1 AND ec.org_id=$2`, [uuid(versionId), session.orgId]);
+    if (version.rows[0]?.v3 === "true") throw new EsignUnavailable("Use the 3.0 signing path");
+  }
+
   async execute(session: Session, command: Command) {
     this.entry(session);
     return this.run(session.userId, async (c) => {
@@ -159,6 +173,7 @@ export class EsignFlow {
 
       if (command.type === "create") {
         await this.company(c, session);
+        await this.legacyOnly(c, session);
         const leaseId = uuid(command.leaseId);
         await lockSigningLeaseForCreate(c, session, leaseId, this.deps.enabled?.() ?? esignEnabled());
         ensure((await c.query("SELECT id FROM esign_cases WHERE lease_id=$1", [leaseId])).rowCount === 0, "Use a replacement version");
@@ -193,6 +208,7 @@ export class EsignFlow {
         possibleEmailReplay = Boolean(prior.rows[0]?.state.signers.find(x=>x.id===session.userId && x.role===session.kind)?.emailChallenge);
       }
       const loaded = await this.load(c, session, command.caseId, command.versionId, command.type !== "void" && command.type !== "object" && !possibleEmailReplay);
+      await this.legacyOnly(c, session, command.versionId);
       const versionId = command.versionId, caseId = command.caseId;
       const signer = loaded.state.signers.find((s) => s.id === session.userId && s.role === session.kind);
       const self = () => {
@@ -338,6 +354,8 @@ export class EsignFlow {
         );
         for (const row of rows.rows) {
           const v = row.state;
+          // B001-S3a: the v2 view never renders a 3.0 version (its parties and steps differ); 3.0 readers are in v3.ts.
+          if (v.v3) continue;
           const own = v.signers.find((s) => s.id === session.userId && s.role === session.kind);
           if (!management(session) && !own) continue;
           const viewer = { id: session.userId, role: management(session)
@@ -348,7 +366,7 @@ export class EsignFlow {
             digest: v.finalDigest ?? v.documentDigest,
             pages: (await PDFDocument.load(row.pdf_bytes)).getPageCount(),
             previousId: v.previous_version_id ?? null, replacementText: row.replacement_text,
-            participants: v.signers.map((s) => ({ role: s.role, status: s.status })),
+            participants: v.signers.map((s) => ({ role: s.role as "owner" | "tenant", status: s.status })),
             own: own ? {
               status: own.status, signedAt: own.signature?.signedAt ?? null,
               identityLabel: own.identity?.result === "completed" ? "已完成 Email 身分確認步驟" : null,
@@ -385,7 +403,10 @@ export class EsignFlow {
         one.addPage((await one.copyPages(source, [page - 1]))[0]);
         responseBytes = new Uint8Array(await one.save());
       }
-      const signer = loaded.state.signers.find((s) => s.id === session.userId && s.role === session.kind);
+      const signer = loaded.state.signers.find((s) => s.id === session.userId &&
+        s.role === (loaded.state.v3 && session.kind === "staff" ? "company" : session.kind));
+      // B001-S3a (MGT-158-AC16): 開啟時間 = the first original-content delivery to that signer, at any status.
+      if (!final && loaded.state.v3 && signer) await recordContentOpen(c, { caseId, versionId, signerId: signer.id }, page ?? null);
       if (!final && !loaded.state.halted && signer?.status === "pending_review") {
         await recordReviewDelivery(c, {
           caseId, versionId, signerId: session.userId, digest,
