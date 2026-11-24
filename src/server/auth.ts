@@ -28,6 +28,7 @@ import {
   withInviteLock,
 } from "./portal-invite";
 import { assertSeatAvailableOn, lockSeatOrganization } from "./seats";
+import { inviteBrandV3 } from "./invite-brand";
 import { assertTeamInvitesAllowed, teamInvitesAllowedForOrg } from "./team-invites";
 
 export { hashInviteToken } from "./portal-invite";
@@ -898,17 +899,36 @@ function dbTimeout(error: unknown) {
 }
 
 export async function describeInvite(token: string, meta?: { ip: string | null }): Promise<InviteView> {
+  return (await describeInviteForPage(token, meta)).view;
+}
+
+/**
+ * B-005 S1 (PLT-56-AC1): the invitation view (unchanged shape) plus, for owner and tenant invitations that
+ * resolve to a row, the organization's 3.0 answer and name. The brand flags come from two columns of the same
+ * describe SELECT, so no statement is added on any path (design note r3 §2, B1/B2). `invalid`, `locked`,
+ * `timeout` and every team_member view carry no page context.
+ */
+export type InvitePageContext = { orgId: string; firm: string; brandV3: boolean };
+
+export async function describeInviteForPage(
+  token: string,
+  meta?: { ip: string | null },
+): Promise<{ view: InviteView; page: InvitePageContext | null }> {
   try {
     return await describeInviteOnce(token, meta);
   } catch (error) {
-    if (dbTimeout(error)) return { state: "timeout", kind: "unknown" };
+    if (dbTimeout(error)) return { view: { state: "timeout", kind: "unknown" }, page: null };
     throw error;
   }
 }
 
-async function describeInviteOnce(token: string, meta?: { ip: string | null }): Promise<InviteView> {
-  if (await tokenInviteLocked(token)) return { state: "locked", kind: "unknown" };
-  if (meta && (await inviteAttemptLocked(meta.ip))) return { state: "locked", kind: "unknown" };
+async function describeInviteOnce(
+  token: string,
+  meta?: { ip: string | null },
+): Promise<{ view: InviteView; page: InvitePageContext | null }> {
+  const bare = (view: InviteView) => ({ view, page: null });
+  if (await tokenInviteLocked(token)) return bare({ state: "locked", kind: "unknown" });
+  if (meta && (await inviteAttemptLocked(meta.ip))) return bare({ state: "locked", kind: "unknown" });
   const row = await withClient(async (client) => {
     await client.query(`SET statement_timeout = '8s'`);
     await client.query("BEGIN");
@@ -926,10 +946,13 @@ async function describeInviteOnce(token: string, meta?: { ip: string | null }): 
         role: OrgRole | null;
         firm: string;
         inviter: string | null;
+        brand_v2: unknown;
+        brand_v3: unknown;
       }>(
         `SELECT i.status::text, i.expires_at, i.expires_at > clock_timestamp() AS unexpired,
                 i.kind::text, i.email::text, c.email::text AS contact_email,
-                i.org_id::text AS org_id, o.environment::text, i.role::text, o.name AS firm, p.display_name AS inviter
+                i.org_id::text AS org_id, o.environment::text, i.role::text, o.name AS firm, p.display_name AS inviter,
+                o.feature_flags -> 'brand_v2' AS brand_v2, o.feature_flags -> 'brand_v3' AS brand_v3
            FROM invitations i
            JOIN organizations o ON o.id = i.org_id
            LEFT JOIN contacts c ON c.id = i.contact_id AND c.org_id = i.org_id
@@ -951,9 +974,13 @@ async function describeInviteOnce(token: string, meta?: { ip: string | null }): 
   const invite = row.rows[0];
   const kind: InviteKind =
     invite?.kind === "team_member" || invite?.kind === "owner" || invite?.kind === "tenant" ? invite.kind : "unknown";
-  const reject = (state: "expired" | "revoked" | "used" | "invalid", badKind: InviteKind): InviteView => {
-    if (badKind === "team_member") return { state: "invalid", kind: badKind };
-    return { state, kind: badKind };
+  // Page context only for owner/tenant rows; the view itself is unchanged.
+  const page: InvitePageContext | null = invite && (kind === "owner" || kind === "tenant")
+    ? { orgId: invite.org_id, firm: invite.firm, brandV3: inviteBrandV3({ v2: invite.brand_v2, v3: invite.brand_v3 }) }
+    : null;
+  const reject = (state: "expired" | "revoked" | "used" | "invalid", badKind: InviteKind) => {
+    if (badKind === "team_member") return bare({ state: "invalid", kind: badKind });
+    return { view: { state, kind: badKind } as InviteView, page: state === "invalid" ? null : page };
   };
   if (!invite) return reject("invalid", "unknown");
   if (kind === "team_member" && (
@@ -966,11 +993,11 @@ async function describeInviteOnce(token: string, meta?: { ip: string | null }): 
     return reject("expired", kind);
   }
   if (kind === "team_member" && invite.role && invite.email) {
-    return { state: "ready", kind, orgId: invite.org_id, email: invite.email, role: invite.role, firm: invite.firm, inviter: invite.inviter ?? "" };
+    return bare({ state: "ready", kind, orgId: invite.org_id, email: invite.email, role: invite.role, firm: invite.firm, inviter: invite.inviter ?? "" });
   }
   if (kind === "owner" || kind === "tenant") {
     const email = portalShownEmail(invite.email, invite.contact_email);
-    return { state: "ready", kind, email, firm: invite.firm, collectEmail: email === "" };
+    return { view: { state: "ready", kind, email, firm: invite.firm, collectEmail: email === "" }, page };
   }
   return reject("invalid", kind);
 }
@@ -1097,6 +1124,8 @@ async function acceptPortalInvite(
   kind: "owner" | "tenant",
   emailRaw: string,
   sessionEmail: string,
+  recordPortalConsent = false,
+  signInOnly = false,
 ) {
   const pending = await query<{
     id: string;
@@ -1156,6 +1185,13 @@ async function acceptPortalInvite(
     return { ok: false as const, error: "auth" as const, kind };
   }
   const passwordVerified = Boolean(existing?.has_password && existing.matches);
+  // B-005 S1 (PLT-56-AC6) 「登入並加入」: sign-in join never creates or first-sets a login. Without an existing
+  // account whose password matched, it fails with the same "auth" answer and counter as a wrong password,
+  // so the response does not reveal whether the account exists.
+  if (signInOnly && !passwordVerified) {
+    await notePortalReject(token, meta.ip);
+    return { ok: false as const, error: "auth" as const, kind };
+  }
 
   let saved: { userId: string } | { conflict: true } | null = null;
   try {
@@ -1263,6 +1299,17 @@ async function acceptPortalInvite(
     contactId: row.contact_id,
     invitationId: row.id,
   });
+  // B-005 S1 (PLT-56-AC6; Ron PR-074): the 3.0 Email join asks for the portal terms in the same card. Record them for
+  // the account this acceptance resolved, as the /consent/portal gate would. Only the 3.0 path sets this argument
+  // (acceptInviteV3Core, after its brand_v3 gate); the client `consent` field of actionAccept never reaches it.
+  // Best effort: on failure that gate still asks.
+  if (recordPortalConsent) {
+    try {
+      await writeConsent(saved.userId, "portal");
+    } catch {
+      console.error("portal invite consent failed");
+    }
+  }
   const sessionToken = await createSession(saved.userId, true, meta);
   return {
     ok: true as const,
@@ -1282,9 +1329,11 @@ export async function acceptInvite(
   emailRaw = "",
   sessionEmail = "",
   consent = false,
+  signInOnly = false,
+  recordPortalConsent = false,
 ) {
   try {
-    return await withInviteLock(token, () => acceptInviteOnce(token, name, password, confirm, meta, emailRaw, sessionEmail, consent));
+    return await withInviteLock(token, () => acceptInviteOnce(token, name, password, confirm, meta, emailRaw, sessionEmail, consent, signInOnly, recordPortalConsent));
   } catch (error) {
     if (dbTimeout(error)) return { ok: false as const, error: "timeout" as const, kind: "unknown" as const };
     throw error;
@@ -1300,6 +1349,8 @@ async function acceptInviteOnce(
   emailRaw = "",
   sessionEmail = "",
   consent = false,
+  signInOnly = false,
+  recordPortalConsent = false,
 ) {
   const view = await describeInvite(token, meta);
   if (view.state !== "ready") return { ok: false as const, error: view.state, kind: view.kind };
@@ -1308,7 +1359,7 @@ async function acceptInviteOnce(
   }
   if (view.kind === "owner" || view.kind === "tenant") {
     if (!passwordAcceptable(password)) return { ok: false as const, error: "weak" as const, kind: view.kind };
-    return acceptPortalInvite(token, password, meta, view.kind, emailRaw, sessionEmail);
+    return acceptPortalInvite(token, password, meta, view.kind, emailRaw, sessionEmail, recordPortalConsent, signInOnly);
   }
   if (password !== confirm) return { ok: false as const, error: "mismatch" as const, kind: view.kind };
   if (!passwordAcceptable(password)) return { ok: false as const, error: "weak" as const, kind: view.kind };

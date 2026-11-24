@@ -12,6 +12,7 @@ import {
   acceptInvite,
   beginMfa,
   describeInvite,
+  describeInviteForPage,
   challengeCookie,
   changePassword,
   CHALLENGE_COOKIE,
@@ -47,6 +48,7 @@ import { addExpense, approveExpense, createExpense, updateExpense, voidExpense }
 import { FlowError, isDbTimeout } from "./errors";
 import { portalPageTarget, sameId } from "@/lib/portal-page";
 import { issuePortalInvite, portalInviteOrigin } from "./portal-invite";
+import { acceptInviteV3Core } from "./invite-accept-v3";
 import { clearStoredEnvChoice } from "./org-scope";
 import { PORTAL_ROLE_COOKIE } from "./portal-role";
 import { appCookieOptions, sameAppPath } from "./public-origin";
@@ -281,6 +283,32 @@ function teamLinkFailure(error: unknown) {
     ok: false as const,
     error: error instanceof FlowError ? error.key : "errors.generic",
   };
+}
+
+/**
+ * B-005 S1 — R17-ACCEPT-EMAIL (PLT-56-AC6): the 3.0 in-place Email join (「建立帳號並加入」) and sign-in join
+ * (「登入並加入」). The decision logic is acceptInviteV3Core (invite-accept-v3.ts): create mode needs consent and
+ * matching passwords; the invitation's organization must have brand_v3 ON (fail closed); then the same
+ * acceptInvite path as actionAccept, recording the ticked portal consent, sign-in only for 「登入並加入」.
+ * A new session goes through /consent/portal with the 3.0 marker, so a missing consent shows today's form in the
+ * 3.0 card (PLT-56-AC7); the gate redirects straight on when consent is current. Sends nothing.
+ */
+export async function actionAcceptInviteV3(formData: FormData) {
+  const outcome = await acceptInviteV3Core(formData, {
+    describe: describeInviteForPage,
+    accept: acceptInvite,
+    meta,
+    currentEmail: async () => (await guardEffectiveSession(await readSession(), null))?.email ?? "",
+  });
+  if (outcome.kind === "team") return { ok: false as const, error: "errors.teamInviteUnavailable" };
+  if (outcome.kind === "redirect") redirect(outcome.to);
+  const jar = await cookies();
+  const cookie = sessionCookie(outcome.token, true);
+  jar.set(cookie.name, cookie.value, cookie.options);
+  clearStoredEnvChoice(jar);
+  jar.delete(PORTAL_ROLE_COOKIE);
+  const next = outcome.destination || sessionEntryPath("/auth/continue");
+  redirect(`/consent/portal?next=${encodeURIComponent(next)}&v=3`);
 }
 
 export async function actionDescribeTeamJoin(token: string) {

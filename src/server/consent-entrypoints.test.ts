@@ -26,6 +26,7 @@ const openActions: Record<string, Record<string, string>> = {
     actionReset: "Recover identity", actionAccept: "Invitation acceptance has its own consent check",
     actionDescribeTeamJoin: "Public invitation description, no user session required",
     actionAcceptTeamJoin: "Invitation acceptance has its own consent check",
+    actionAcceptInviteV3: "Invitation acceptance has its own consent check (B-005 S1, 3.0 in-place accept)",
     actionRevokeSession: "Terminate sessions", actionRevokeOthers: "Terminate sessions",
     actionClearBackup: "Clear recovery cookie", actionSignOut: "Always permit leaving",
   },
