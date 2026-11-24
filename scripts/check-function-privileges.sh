@@ -178,7 +178,8 @@ BEGIN
   END IF;
  END LOOP;
 END $b093_gateways$;
--- MF-3 / MGT-151 service-only top-up gateway ACL/config probe; the table keeps RLS and no application grants.
+-- MF-3 / MGT-151 top-up gateway probe. B-011 S1b (20261123180000) closed these entry points: same definition, no application
+-- EXECUTE at all (service_role included); the table keeps RLS and no application grants.
 DO $mf3_topup$
 DECLARE signature text; fn record; role_name text;
 BEGIN
@@ -189,7 +190,7 @@ BEGIN
   SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
   IF NOT fn.prosecdef OR fn.provolatile<>'v' OR fn.proowner<>'postgres'::regrole
    OR fn.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
-   OR NOT has_function_privilege('service_role',fn.oid,'EXECUTE')
+   OR has_function_privilege('service_role',fn.oid,'EXECUTE')
    OR has_function_privilege('anon',fn.oid,'EXECUTE')
    OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
    OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a
@@ -206,6 +207,51 @@ BEGIN
   END IF;
  END LOOP;
 END $mf3_topup$;
+-- B-011 deposit-settlement gateways (S1a 20261123160000, S1b 20261123180000): service-only, migration-owned, SECURITY DEFINER,
+-- search_path pinned; the private helpers have no application EXECUTE; every settlement table keeps RLS and no grants.
+DO $b011_gateways$
+DECLARE signature text; fn record; role_name text; t text;
+BEGIN
+ FOREACH signature IN ARRAY ARRAY[
+  'app.b011_open(uuid,uuid,text,uuid,uuid,uuid,bigint)',
+  'app.b011_edit_draft(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,text,uuid,text,bigint,text,uuid,bigint)',
+  'app.b011_send(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,bigint,bigint,integer)',
+  'app.b011_view(uuid,uuid,text,uuid,text,uuid)',
+  'app.b011_record_refund(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,date,text)',
+  'app.b011_record_topup(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,date,text)',
+  'app.b011_topup_view(uuid,uuid,text,uuid,text,uuid)'
+ ] LOOP
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
+  IF NOT fn.prosecdef OR fn.provolatile<>'v' OR fn.proowner<>'postgres'::regrole
+   OR fn.proconfig[1] IS DISTINCT FROM 'search_path=pg_catalog, pg_temp'
+   OR NOT has_function_privilege('service_role',fn.oid,'EXECUTE')
+   OR has_function_privilege('anon',fn.oid,'EXECUTE')
+   OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a
+     WHERE a.grantee=0 AND a.privilege_type='EXECUTE') THEN
+   RAISE EXCEPTION 'B-011 gateway ACL/config mismatch: %',signature;
+  END IF;
+ END LOOP;
+ FOREACH signature IN ARRAY ARRAY['app.b011_scope(uuid,uuid,text)','app.b011_enabled(uuid,uuid,text)','app.b011_recheck(uuid,uuid,uuid)',
+  'app.b011_admit(uuid,uuid,text,uuid)','app.b011_replay(uuid,uuid,text,uuid,uuid,jsonb)','app.b011_lines_json(uuid,integer,boolean)',
+  'app.b011_position(uuid)','app.b011_snapshot(uuid,integer)','app.b011_money(uuid)','app.b011_write_guard()'] LOOP
+  FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+   IF has_function_privilege(role_name,signature::regprocedure,'EXECUTE') THEN
+    RAISE EXCEPTION 'B-011 helper EXECUTE to %: %',role_name,signature;
+   END IF;
+  END LOOP;
+ END LOOP;
+ FOREACH t IN ARRAY ARRAY['app.deposit_settlement_records','app.deposit_settlement_lines','app.deposit_settlement_evidence',
+  'app.deposit_settlement_confirmations','app.deposit_settlement_payments','app.deposit_settlement_revisions',
+  'app.deposit_settlement_versions','app.b011_requests','app.deposit_settlement_topups'] LOOP
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=t::regclass) THEN RAISE EXCEPTION 'B-011 table RLS is off: %',t; END IF;
+  FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+   IF has_table_privilege(role_name,t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') THEN
+    RAISE EXCEPTION 'B-011 table grant to % on %',role_name,t;
+   END IF;
+  END LOOP;
+ END LOOP;
+END $b011_gateways$;
 -- B-063 service-only gateway ACL/config probe, migration-owned VOLATILE vendor workbench reader.
 DO $b063_gateway$
 DECLARE fn record;

@@ -299,6 +299,7 @@ const REVIEWED: Record<string, [number, string]> = {
   "supabase/migrations/20261121210000_b124_s2_bill_stop.sql": [1, "the patch's own search text"],
   "src/server/b124-reviewed-edits.ts": [2, "the byte pins' baseline search text"],
   "supabase/migrations/20261123160000_b011_s1a_deposit_settlement.sql": [3, "deposit_settlement_records status (one live settlement per lease), not invoices"],
+  "supabase/migrations/20261123180000_b011_s1b_refund_topup.sql": [1, "app.b011_view's deposit_settlement_records status (unchanged S1a line), not invoices"],
 };
 test("T-SWEEP: no new void-only invoice reader outside the reviewed list", () => {
   const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]);

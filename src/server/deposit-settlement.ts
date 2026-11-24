@@ -225,12 +225,58 @@ export async function finalizeSettlement(input: Session, form: Omit<Target, "exp
   }
 }
 
-/** S1b: refunds and top-ups are not built in this slice; stays disabled. */
-export async function recordPayment(session: Session, _input: { leaseId: string; settlementId: string; requestId: string;
-  direction: "refund" | "top_up"; amountMinor: string }): Promise<DepositSettlementWriteResult> {
-  session = await guardEffectiveSession(session, "pay.record");
-  requireOrgScope(session);
-  return { ok: false, reason: "disabled" };
+export type RefundResult =
+  | { ok: true; paymentId: string; settlementId: string; revision: string; position: SettlementPositionView; replayed: boolean }
+  | { ok: false; reason: "over_refund"; remainingRefundMinor: string; refundedMinor: string; toppedUpMinor: string }
+  | { ok: false; reason: SettlementFailure | "limit" | "unavailable" };
+const REFUND_METHODS = ["bank_transfer", "cash", "other"] as const;
+const isoDay = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Strict mapping of an app.b011_record_refund answer. */
+export function parseRefundAnswer(value: unknown): RefundResult {
+  const v = value as Record<string, unknown> | null;
+  const status = v?.status;
+  if (status === "recorded" && uuid(v?.paymentId) && uuid(v?.settlementId) && revisionText(String(v?.revision ?? "")) && typeof v?.replayed === "boolean") {
+    const position = parsePosition(v.position);
+    if (!position) return { ok: false, reason: "failed" };
+    return { ok: true, paymentId: v.paymentId, settlementId: v.settlementId, revision: String(v.revision), position, replayed: v.replayed };
+  }
+  if (status === "over_refund" && [v?.remainingRefundMinor, v?.refundedMinor, v?.toppedUpMinor].every(settlementBigint))
+    return { ok: false, reason: "over_refund", remainingRefundMinor: v!.remainingRefundMinor as string, refundedMinor: v!.refundedMinor as string, toppedUpMinor: v!.toppedUpMinor as string };
+  if (status === "disabled" || status === "invalid" || status === "state" || status === "conflict" || status === "limit" || status === "unavailable")
+    return { ok: false, reason: status };
+  logServerError("b011_record_refund", new Error(`Unexpected refund answer ${String(status)}`));
+  return { ok: false, reason: "failed" };
+}
+
+/**
+ * MGT-107-AC6 記錄已退 (refund, S1b): amount, date and method; the owner pays outside the app. Ceiling: the remaining 應退
+ * net of recorded money (Ron PR-071). A top-up goes through the MO-TOPUP writer (recordDepositTopup, MGT-151).
+ */
+export async function recordPayment(input: Session, form: { leaseId: string; settlementId: string; requestId: string;
+  amountMinor: string; paidOn: string; method: (typeof REFUND_METHODS)[number] }, deps: Deps = {}): Promise<RefundResult> {
+  const guard = guardEffectiveSession(input, "pay.record");
+  const session = staffScope(await guard.catch(denied));
+  if (!session) return { ok: false, reason: "forbidden" };
+  if (!form || !uuid(form.requestId) || !uuid(form.leaseId) || !uuid(form.settlementId) || !settlementMinor(form.amountMinor) || form.amountMinor === "0"
+    || typeof form.paidOn !== "string" || !isoDay.test(form.paidOn) || !REFUND_METHODS.includes(form.method)) return { ok: false, reason: "invalid" };
+  try {
+    const result = await (deps.transaction ?? svc)(session.userId, async client => {
+      await client.query("SET LOCAL statement_timeout = '5s'");
+      await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [session.orgId, session.environment]);
+      return (await client.query<{ result: unknown }>(
+        "SELECT app.b011_record_refund($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,$9::date,$10::text) AS result",
+        [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.requestId, form.leaseId, form.settlementId,
+          form.amountMinor, form.paidOn, form.method])).rows[0]?.result ?? null;
+    });
+    return parseRefundAnswer(result);
+  } catch (error) {
+    const code = sqlCode(error);
+    if (code === "42501") return { ok: false, reason: "forbidden" };
+    if (code === "55P03") return { ok: false, reason: "busy" };
+    logServerError("b011_record_refund", error);
+    return { ok: false, reason: "failed" };
+  }
 }
 
 export type SettlementRead =

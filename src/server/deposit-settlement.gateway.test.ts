@@ -7,6 +7,7 @@ import {
   getDepositSettlementStatus,
   openSettlement,
   parsePosition,
+  parseRefundAnswer,
   parseWriteAnswer,
   recordPayment,
 } from "./deposit-settlement";
@@ -142,9 +143,37 @@ test("money rules (G7, PR-071): refund never negative, excess is 應補, remaini
   }
 });
 
-test("S1b/S1c writers stay disabled", async () => {
-  assert.deepEqual(await recordPayment(staff("admin"), { leaseId: target.leaseId, settlementId: target.settlementId, requestId: target.requestId, direction: "refund", amountMinor: "1" }), { ok: false, reason: "disabled" });
+test("S1c evidence stays disabled", async () => {
   assert.deepEqual(await attachEvidence(staff("admin"), { ...target, evidenceId: target.settlementId,
     source: { kind: "handover_attachment", attachmentId: target.leaseId } }), { ok: false, reason: "disabled" });
-  await assert.rejects(() => recordPayment({ ...staff("admin"), orgId: "" } as Session, { leaseId: target.leaseId, settlementId: target.settlementId, requestId: target.requestId, direction: "refund", amountMinor: "1" }), FlowError);
+});
+
+// S1b (MGT-107-AC6): recordPayment records a refund. Permission and input are refused before any SQL; answers parse strictly.
+const refund = { leaseId: target.leaseId, settlementId: target.settlementId, requestId: target.requestId, amountMinor: "100", paidOn: "2026-11-20", method: "bank_transfer" as const };
+test("recordPayment (refund): pay.record only; malformed input refused before SQL", async () => {
+  for (const session of [staff("maintenance"), { ...staff(null), kind: "tenant" } as Session, { ...staff(null), kind: "owner" } as Session]) {
+    const s = stub({ status: "recorded" });
+    assert.deepEqual(await recordPayment(session, refund, s), { ok: false, reason: "forbidden" });
+    assert.equal(s.calls.length, 0);
+  }
+  const s = stub({ status: "recorded" });
+  for (const bad of [{ amountMinor: "0" }, { amountMinor: "-1" }, { amountMinor: "1000000000000001" }, { paidOn: "2026/11/20" },
+    { method: "offset" }, { requestId: "x" }])
+    assert.deepEqual(await recordPayment(staff("accountant"), { ...refund, ...bad } as typeof refund, s), { ok: false, reason: "invalid" });
+  assert.equal(s.calls.length, 0);
+});
+
+test("recordPayment (refund): answers map strictly; an inconsistent position is a failure", async () => {
+  const position = { versionNo: 1, depositMinor: "1000", totalMinor: "800", refundDueMinor: "200", topupDueMinor: "0", refundedMinor: "100",
+    toppedUpMinor: "0", remainingRefundMinor: "100", remainingTopupMinor: "0" };
+  const ok = { status: "recorded", paymentId: target.requestId, settlementId: target.settlementId, revision: 5, position, replayed: false };
+  assert.deepEqual(parseRefundAnswer(ok), { ok: true, paymentId: target.requestId, settlementId: target.settlementId, revision: "5", position, replayed: false });
+  assert.equal(parseRefundAnswer({ ...ok, position: { ...position, remainingRefundMinor: "99" } }).ok, false);
+  assert.deepEqual(parseRefundAnswer({ status: "over_refund", remainingRefundMinor: "100", refundedMinor: "100", toppedUpMinor: "0" }),
+    { ok: false, reason: "over_refund", remainingRefundMinor: "100", refundedMinor: "100", toppedUpMinor: "0" });
+  for (const status of ["disabled", "invalid", "state", "conflict", "limit", "unavailable"]) assert.deepEqual(parseRefundAnswer({ status }), { ok: false, reason: status });
+  assert.deepEqual(parseRefundAnswer({ status: "weird" }), { ok: false, reason: "failed" });
+  const s = stub(ok);
+  assert.deepEqual(await recordPayment(staff("manager"), refund, s), { ok: true, paymentId: target.requestId, settlementId: target.settlementId, revision: "5", position, replayed: false });
+  assert.match(s.calls[2].sql, /^SELECT app\.b011_record_refund\(/);
 });

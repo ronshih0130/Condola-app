@@ -32,7 +32,7 @@ const text = (html: string) => html.replace(/<[^>]+>/g, "").replace(/&#x27;/g, "
 const never = (async () => { throw new Error("no transaction expected"); }) as never;
 function client(result: unknown, seen: { sql: string; args?: unknown[] }[]) {
   return (async (_user: string, callback: (c: unknown) => Promise<unknown>) =>
-    callback({ query: async (sql: string, args?: unknown[]) => { seen.push({ sql, args }); return { rows: sql.includes("app.mf3_") ? [{ result }] : [] }; } })) as never;
+    callback({ query: async (sql: string, args?: unknown[]) => { seen.push({ sql, args }); return { rows: /app\.(mf3_|b011_)/.test(sql) ? [{ result }] : [] }; } })) as never;
 }
 
 test("pure helpers: exact minor-unit money, amount parsing, over amount, frame date", () => {
@@ -144,17 +144,25 @@ test("reader: OFF never opens a transaction; pinned org/env; exact gateway args;
     assert.deepEqual(await depositTopupView(session, LEASE, { v3: async () => true, transaction: client(view(kind), seen) }), { state: "ready", view: view(kind) });
     assert.match(seen[0].sql, /statement_timeout = '2s'/); assert.match(seen[1].sql, /lock_timeout = '1s'/);
     assert.deepEqual(seen[2].args, [ORG, "live"]);
-    assert.equal(seen[3].sql, "SELECT app.mf3_topup_view($1::uuid,$2::uuid,$3::text,$4::uuid,$5::text,$6::uuid) AS result");
+    // B-011 S1b: the reader calls app.b011_topup_view (same JSON shape); app.mf3_topup_view has no service_role EXECUTE.
+    assert.equal(seen[3].sql, "SELECT app.b011_topup_view($1::uuid,$2::uuid,$3::text,$4::uuid,$5::text,$6::uuid) AS result");
     assert.deepEqual(seen[3].args, [ORG, ORG, "live", base.sessionId, kind, LEASE]);
   }
   assert.deepEqual(await depositTopupView(tenant, LEASE, { v3: async () => true, transaction: client(null, []) }), { state: "none" });
   for (const [session, bad] of [[staff, { ...view("staff"), paidMinor: "90000" }], [tenant, { ...view("tenant"), canRecord: true }], [tenant, { ...view("tenant"), tenant: "林小美" }], [owner, { ...view("staff") }],
-    [staff, { ...view("staff"), owedMinor: "0" }], [staff, { ...view("staff"), entries: [{ id: E1, amountMinor: "100000", receivedOn: "2026-11-20", note: "x" }] }],
+    [staff, { ...view("staff"), owedMinor: "0", paidMinor: "0", entries: [] }], [staff, { ...view("staff"), owedMinor: "100000" }], [staff, { ...view("staff"), entries: [{ id: E1, amountMinor: "100000", receivedOn: "2026-11-20", note: "x" }] }],
     [staff, { ...view("staff"), leaseId: SETTLE }]] as const)
     assert.deepEqual(await depositTopupView(session, LEASE, { v3: async () => true, transaction: client(bad, []) }), { state: "unavailable" }, JSON.stringify(bad));
   assert.throws(() => parseTopupView({ ...view("staff"), currency: "twd" }, LEASE, "staff"));
-  // Settlement figures may be any bigint; a paid total or entry above the one cap is rejected, never shown.
-  assert.ok(parseTopupView({ ...view("staff"), depositMinor: "9223372036854775000", deductionMinor: "9223372036854775807", owedMinor: "807" }, LEASE, "staff"));
+  // B011B-C01: staff with a remaining 應補 must be offered 記錄已收; hiding it is a malformed answer.
+  assert.throws(() => parseTopupView({ ...view("staff"), canRecord: false }, LEASE, "staff"));
+  // B011-R13 / PR-071: a flipped settlement (nothing owed) still shows its recorded top-ups, without 記錄已收.
+  assert.ok(parseTopupView({ ...view("tenant"), owedMinor: "0" }, LEASE, "tenant"));
+  // B011-R12: the paid total is bounded by bigint only (many entries of at most the cap); each entry stays capped.
+  assert.ok(parseTopupView({ ...view("staff"), owedMinor: "3000000000000000", paidMinor: "1999999999999999",
+    entries: [{ id: E1, amountMinor: "999999999999999", receivedOn: "2026-11-20" }, { id: SETTLE, amountMinor: "1000000000000000", receivedOn: "2026-11-21" }] }, LEASE, "staff"));
+  // Settlement figures may be any bigint; an entry above the one cap is rejected, never shown.
+  assert.ok(parseTopupView({ ...view("staff"), depositMinor: "9223372036854775000", deductionMinor: "9223372036854775807", owedMinor: "807", canRecord: false }, LEASE, "staff"));
   assert.throws(() => parseTopupView({ ...view("staff"), paidMinor: "1000000000000001", entries: [{ id: E1, amountMinor: "1000000000000001", receivedOn: "2026-11-20" }] }, LEASE, "staff"));
   const deny = (async () => { throw Object.assign(new Error("denied"), { cause: { code: "42501" } }); }) as never;
   assert.deepEqual(await depositTopupView(owner, LEASE, { v3: async () => true, transaction: deny }), { state: "forbidden" });
@@ -174,9 +182,13 @@ test("writer: staff only; invalid input never reaches the gateway; statuses map;
     transaction: client({ status: "recorded", topupId: E1, replayed: false, paidMinor: "350000", overMinor: "50000", owedMinor: "300000" }, seen) });
   assert.deepEqual(ok, { ok: true, paidMinor: "350000", overMinor: "50000", replayed: false });
   assert.deepEqual(seen[2].args, [ORG, "live"]);
-  assert.match(seen[3].sql, /^SELECT app\.mf3_topup_record\(\$1::uuid,\$2::uuid,\$3::text,\$4::uuid,\$5::uuid,\$6::uuid,\$7::uuid,\$8::bigint,\$9::date,\$10::text\) AS result$/);
+  assert.match(seen[3].sql, /^SELECT app\.b011_record_topup\(\$1::uuid,\$2::uuid,\$3::text,\$4::uuid,\$5::uuid,\$6::uuid,\$7::uuid,\$8::bigint,\$9::date,\$10::text\) AS result$/);
   assert.deepEqual(seen[3].args, [ORG, ORG, "live", base.sessionId, input.requestId, LEASE, SETTLE, "250000", "2026-11-05", "轉帳"]);
-  for (const [status, reason] of [["disabled", "off"], ["invalid", "invalid"], ["conflict", "conflict"], ["unavailable", "failed"], ["weird", "failed"]])
+  // B011-R14: a recorded top-up whose running total is above the per-entry cap is a success (bigint bound), on replay too.
+  for (const replayed of [false, true])
+    assert.deepEqual(await recordDepositTopup(staff, input, { v3: async () => true, transaction: client({ status: "recorded", topupId: E1, replayed,
+      paidMinor: "1999999999999999", overMinor: "0", owedMinor: "1999999999999999" }, []) }), { ok: true, paidMinor: "1999999999999999", overMinor: "0", replayed });
+  for (const [status, reason] of [["disabled", "off"], ["invalid", "invalid"], ["conflict", "conflict"], ["unavailable", "failed"], ["limit", "failed"], ["weird", "failed"]])
     assert.deepEqual(await recordDepositTopup(staff, input, { v3: async () => true, transaction: client({ status }, []) }), { ok: false, reason });
   const deny = (async () => { throw Object.assign(new Error("denied"), { cause: { code: "42501" } }); }) as never;
   assert.deepEqual(await recordDepositTopup(staff, input, { v3: async () => true, transaction: deny }), { ok: false, reason: "forbidden" });
@@ -193,7 +205,7 @@ test("wiring: pages exist only under brand_v3; the action checks consent; nothin
   }
   assert.match(read("src/server/mf3-deposit-topup-actions.ts"), /^"use server";[\s\S]*await requireCurrentConsent\(\);/);
   const server = read("src/server/mf3-deposit-topup.ts");
-  assert.match(server, /guardEffectiveSession\(input, null\);\n  if \(session\.kind === "staff"\) assertPerm\(session, "pay\.record"\);/);
+  assert.match(server, /guardEffectiveSession\(input, "pay\.record"\);\n  if \(session\.kind === "staff"\) assertPerm\(session, "pay\.record"\);/);
   assert.match(server, /assertPerm\(session, "pay\.record"\)/);
   for (const src of [server, read("src/components/v3/topup/topup.tsx"), read("src/components/v3/topup/topup-sheet.tsx"), read("supabase/migrations/20261116140000_mf3_deposit_topup.sql")])
     assert.doesNotMatch(src, /notification|line-push|sendEmail|outbox|resend|fetch\(|method:/i);
