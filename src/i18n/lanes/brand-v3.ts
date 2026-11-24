@@ -92,7 +92,7 @@ const todayCopy = {
     repairConfirm: "核對費用", repairDispatch: "派工", repairReEstimate: "重新估價", repairInProgress: "處理中",
     repairApprove: "核准估價", repairDo: "到場維修", repairReport: "回報費用",
     waitManager: "等管理方{step}", waitOwner: "等屋主{step}", waitVendor: "等廠商{step}", repairDay: "第 {days} 天",
-    whyDeclined: "廠商未接此案", whyLink: "廠商的連結已失效",
+    whyDeclined: "廠商沒有接", whyLink: "廠商的連結已失效",
     reply: "回覆", replyTitle: "待你回覆", replyLine: "{count} 則・最久 {wait}", waitHours: "{count} 小時", waitDays: "{count} 天",
     bank: "開始對帳", bankTitle: "銀行對帳", bankLine: "{count} 筆銀行明細尚未對帳",
     monthClose: "開始月結", monthCloseTitle: "月結", monthCloseLine: "{month} 月尚未月結・{count} 位屋主待收報表",
