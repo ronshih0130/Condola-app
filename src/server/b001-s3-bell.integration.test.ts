@@ -108,10 +108,11 @@ async function write(fn: "b001s3_bell_signer" | "b001s3_bell_halted", org: strin
     return n;
   } catch (error) { await c.query("ROLLBACK"); throw error; }
 }
-async function refused(promise: Promise<unknown>, errcode: string, message?: RegExp) {
+async function refused(promise: Promise<unknown>, errcode: string, message?: RegExp, constraint?: string) {
   try { await promise; } catch (error) {
     assert.equal(code(error), errcode, String(error));
     if (message) assert.match((error as Error).message, message);
+    if (constraint) assert.equal((error as { constraint?: string }).constraint, constraint, String(error));
     return;
   }
   assert.fail(`expected ${errcode}`);
@@ -211,13 +212,15 @@ test("catalog: writers service-only definers; helpers, guard and table closed; c
   // The exact-source CHECK refuses an e-sign kind with any other source and a non-e-sign kind with an e-sign notice.
   await c.query("BEGIN");
   try {
-    const b010 = (await c.query<{ id: string; at: string }>(`SELECT id::text, created_at::text at FROM app.b010_source_events LIMIT 1`)).rows[0];
-    if (b010) {
-      await c.query("SAVEPOINT x");
-      await refused(c.query(`INSERT INTO app.b028_center_events(org_id,kind,b010_event_id,occurred_at) VALUES($1,'esign_objected',$2,$3)`, [ORG_ID, b010.id, b010.at]), "23514");
-      await c.query("ROLLBACK TO SAVEPOINT x");
-    }
-    await refused(c.query(`INSERT INTO app.b028_center_events(org_id,kind,esign_notice_id,occurred_at) VALUES($1,'rent_due',gen_random_uuid(),now())`, [ORG_ID]), "23514");
+    // A b010 source created here (deterministic fixture), then an e-sign kind pointing at it.
+    const bill = (await c.query<{ lease: string; invoice: string }>(`SELECT i.lease_id::text lease, i.id::text invoice FROM invoices i WHERE i.org_id=$1 ORDER BY i.id LIMIT 1`, [ORG_ID])).rows[0];
+    assert.ok(bill, "seeded invoice");
+    const b010 = (await c.query<{ id: string; at: string }>(`INSERT INTO app.b010_source_events(org_id,lease_id,invoice_id,kind,occurrence_key,local_date) VALUES($1,$2,$3,'rent_due',$4,current_date)
+      RETURNING id::text, created_at::text at`, [ORG_ID, bill.lease, bill.invoice, `b001s3bell-${randomUUID()}`])).rows[0];
+    await c.query("SAVEPOINT x");
+    await refused(c.query(`INSERT INTO app.b028_center_events(org_id,kind,b010_event_id,occurred_at) VALUES($1,'esign_objected',$2,$3)`, [ORG_ID, b010.id, b010.at]), "23514", undefined, "b017_center_exact_source");
+    await c.query("ROLLBACK TO SAVEPOINT x");
+    await refused(c.query(`INSERT INTO app.b028_center_events(org_id,kind,esign_notice_id,occurred_at) VALUES($1,'rent_due',gen_random_uuid(),now())`, [ORG_ID]), "23514", undefined, "b017_center_exact_source");
   } finally { await c.query("ROLLBACK"); }
 });
 
@@ -266,7 +269,10 @@ test("writers: identity failure, paused members, company signer (S3a role in a r
   };
   // identity_failed: kind from the version's halted state; subject must be the failed signer.
   assert.equal(await write("b001s3_bell_halted", ORG_ID, s.version, s.tenant, { rollback: true, setup: halt,
-    after: async () => assert.deepEqual((await recipients(s.version)).map(r => r.kind), ["esign_identity_failed", "esign_identity_failed"]) }), 2);
+    after: async () => {
+      assert.deepEqual((await recipients(s.version)).map(r => r.kind), ["esign_identity_failed", "esign_identity_failed"]);
+      assert.deepEqual(await outbound(), before, "no outbound row inside the writer's transaction");
+    } }), 2);
   await refused(write("b001s3_bell_halted", ORG_ID, s.version, s.owner, { rollback: true, setup: halt }), "23514", /Invalid recipient/);
   // Pause (B-056): trial ended, kept member = the seeded admin → the manager sender is paused. As for every other center kind,
   // the recipient snapshot does not test the pause (design note r2 §1): a paused member cannot open the center and sees the
@@ -282,6 +288,7 @@ test("writers: identity failure, paused members, company signer (S3a role in a r
     after: async () => {
       assert.equal((await c.query<{ p: boolean }>(`SELECT app.b056_member_paused($1,$2) p`, [ORG_ID, USERS.manager])).rows[0].p, true, "fixture: the manager is paused");
       assert.deepEqual((await recipients(s.version)).map(r => r.user).sort(), [USERS.admin, USERS.manager].sort());
+      assert.deepEqual(await outbound(), before, "no outbound row inside the writer's transaction");
     } }), 2);
   // Company signer: S3a adds party_role 'company'; emulate it here and roll back.
   const company = async (signer: string) => {
@@ -292,7 +299,10 @@ test("writers: identity failure, paused members, company signer (S3a role in a r
     await c.query(`ALTER TABLE esign_signers ENABLE TRIGGER USER`);
   };
   assert.equal(await write("b001s3_bell_signer", ORG_ID, s.version, USERS.admin, { rollback: true, setup: () => company(USERS.admin),
-    after: async () => assert.deepEqual(await recipients(s.version), [{ kind: "esign_signer_assigned", persona: "staff", user: USERS.admin, contact: null, member: await memberId(USERS.admin) }]) }), 1);
+    after: async () => {
+      assert.deepEqual(await recipients(s.version), [{ kind: "esign_signer_assigned", persona: "staff", user: USERS.admin, contact: null, member: await memberId(USERS.admin) }]);
+      assert.deepEqual(await outbound(), before, "no outbound row inside the writer's transaction");
+    } }), 1);
   assert.equal(await write("b001s3_bell_signer", ORG_ID, s.version, USERS.manager, { rollback: true, setup: () => company(USERS.manager) }), 0, "the sender as company signer: no bell");
   await refused(write("b001s3_bell_signer", ORG_ID, s.version, USERS.accountant, { rollback: true, setup: () => company(USERS.accountant) }), "23514", /Invalid recipient/);
   assert.deepEqual(await recipients(s.version), []);
@@ -344,6 +354,48 @@ test("denials: cross-org, wrong recipient, forged and late recipients, client ro
     await c.query("COMMIT");
   } catch (error) { await c.query("ROLLBACK"); throw error; }
   await refused(c.query(`INSERT INTO app.b028_center_recipients(org_id,event_id,persona,principal_user_id,contact_id) VALUES($1,$2,'tenant',$3,$4)`, [ORG_ID, event, s.tenant, s.tenantContact]), "23514", /Historical recipient unavailable/);
+  // Halted notice sent by an admin: a manager who is not the sender, an accountant and a tenant are refused in the writer's own
+  // transaction; the sender-admin path is the writer's.
+  const h = await sentSigning(admin);
+  await repo.apply(await actor(h.tenant, "tenant", null), h.caseId, { type: "object", versionId: h.version, signerId: h.tenant, at: new Date().toISOString() });
+  await c.query("BEGIN");
+  try {
+    await c.query("SET LOCAL ROLE service_role");
+    assert.equal((await c.query<{ n: number }>(`SELECT app.b001s3_bell_halted($1,$2,$3) n`, [ORG_ID, h.version, h.tenant])).rows[0].n, 1, "the admin sender only");
+    await c.query("RESET ROLE");
+    const halted = (await c.query<{ id: string }>(`SELECT e.id::text FROM app.b028_center_events e JOIN app.b001s3_esign_notices n ON n.id=e.esign_notice_id WHERE n.version_id=$1 AND e.kind='esign_objected'`, [h.version])).rows[0].id;
+    for (const [persona, principal, contact, member] of [["staff", USERS.manager, null, await memberId(USERS.manager)], ["staff", USERS.accountant, null, await memberId(USERS.accountant)],
+      ["tenant", h.tenant, h.tenantContact, null]] as const) {
+      await c.query("SAVEPOINT f");
+      await refused(c.query(`INSERT INTO app.b028_center_recipients(org_id,event_id,persona,principal_user_id,contact_id,member_id) VALUES($1,$2,$3,$4,$5,$6)`, [ORG_ID, halted, persona, principal, contact, member]), "23514", /Invalid recipient/);
+      await c.query("ROLLBACK TO SAVEPOINT f");
+    }
+  } finally { await c.query("ROLLBACK"); }
+  // A signed signer and a closed (voided) version are refused.
+  const v = await sentSigning(admin);
+  await refused(write("b001s3_bell_signer", ORG_ID, v.version, v.tenant, { setup: async () => {
+    await c.query(`ALTER TABLE esign_signers DISABLE TRIGGER USER`);
+    await c.query(`UPDATE esign_signers SET signed_at=now() WHERE version_id=$1 AND id=$2`, [v.version, v.tenant]);
+    await c.query(`ALTER TABLE esign_signers ENABLE TRIGGER USER`);
+  } }), "23514", /Invalid recipient/);
+  await repo.voidUnsigned(admin, v.caseId, v.version, "Synthetic void", new Date().toISOString());
+  await refused(write("b001s3_bell_signer", ORG_ID, v.version, v.tenant), "23514", /E-sign notice unavailable/);
+  // Concurrent replay: two sessions write the same notice at once; exactly one row set results.
+  const r = await sentSigning(admin);
+  const second = new Client({ connectionString: process.env.DATABASE_URL }); await second.connect();
+  try {
+    const call = (client: Client) => client.query<{ n: number }>(`SELECT app.b001s3_bell_signer($1,$2,$3) n`, [ORG_ID, r.version, r.tenant]);
+    await c.query("BEGIN"); await second.query("BEGIN");
+    await c.query("SET LOCAL ROLE service_role"); await second.query("SET LOCAL ROLE service_role");
+    const first = (await call(c)).rows[0].n;
+    const pending = call(second).then(x => x.rows[0].n, e => e);
+    await c.query("COMMIT");
+    const late = await pending;
+    await second.query(late instanceof Error ? "ROLLBACK" : "COMMIT");
+    assert.equal(first, 1);
+    assert.ok(late === 0 || code(late) === "55P03", `second writer: ${String(late)}`);
+    assert.equal((await recipients(r.version)).length, 1);
+  } finally { await second.end(); }
   await refused(c.query(`UPDATE app.b001s3_esign_notices SET kind='esign_objected' WHERE version_id=$1`, [s.version]), "42501", /Immutable notification/);
   // Another tenant's session never lists or opens the row; the recipient's own session does.
   const rid = (await c.query<{ id: string }>(`SELECT r.id::text FROM app.b028_center_recipients r WHERE r.event_id=$1`, [event])).rows[0].id;
