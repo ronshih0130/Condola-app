@@ -586,8 +586,8 @@ test("V4 independent legacy/open/final/superseded evidence refuses even with a p
     if (state === "legacy") {
       const file = randomUUID();
       await raw(`INSERT INTO files(id,org_id,storage_bucket,storage_path,file_name,mime_type,size_bytes,sha256,uploaded_by)
-        VALUES($1,$2,'lease-documents-private',$1::text,'legacy.pdf','application/pdf',4,$3,$4)`, [file, ORG_ID, sha("%PDF"), admin.userId]);
-      await raw("INSERT INTO lease_signed_pdfs(org_id,lease_id,file_id,object_path,content) VALUES($1,$2,$3,$3::text,$4)", [ORG_ID, l.lease, file, PDF()]);
+        VALUES($1::uuid,$2,'lease-documents-private',$5::text,'legacy.pdf','application/pdf',4,$3,$4)`, [file, ORG_ID, sha("%PDF"), admin.userId, file]);
+      await raw("INSERT INTO lease_signed_pdfs(org_id,lease_id,file_id,object_path,content) VALUES($1,$2,$3::uuid,$5::text,$4)", [ORG_ID, l.lease, file, PDF(), file]);
     } else {
       await raw("INSERT INTO esign_cases(id,org_id,lease_id,created_by,retention_until) VALUES($1,$2,$3,$4,'infinity')", [caseId, ORG_ID, l.lease, admin.userId]);
       // Replica mode bypasses triggers, not CHECKs: finalized evidence requires completion
