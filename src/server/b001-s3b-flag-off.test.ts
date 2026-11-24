@@ -3,20 +3,23 @@
 // consent → session, with no params, header or body read, no gateway call, no write and no audit. Also: an 8 MiB file reaches
 // the stage gateway through PUT (design r2 §4), a longer or mismatched body does not, and the admission predicate itself.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
 import ts from "typescript";
-import { PAPER_MAX_BYTES, paperContractAvailableFor } from "./paper-contract-v3";
+import { readCappedJson } from "./read-capped-json";
+import { PAPER_MAX_BYTES, paperContractAvailableFor, paperVoidReasonValid } from "./paper-contract-v3";
 
 const requireHere = createRequire(import.meta.url);
 const ROUTES = {
   write: "src/app/api/paper-contract/[leaseId]/route.ts",
   file: "src/app/api/paper-contract/[leaseId]/[fileId]/route.ts",
+  void: "src/app/api/paper-contract/[leaseId]/void/route.ts",
+  history: "src/app/api/paper-contract/[leaseId]/voided/route.ts",
 };
 type Handler = (request: unknown, context: unknown) => Promise<Response>;
 
-function load(path: string, on: boolean, calls: string[]) {
+function load(path: string, on: boolean | "failed", calls: string[]) {
   const code = ts.transpileModule(readFileSync(path, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const exports: Record<string, Handler> = {};
   const gateway = (name: string) => async (_s: unknown, input: { bytes?: Uint8Array }) => { calls.push(`${name}:${input?.bytes?.length ?? ""}`); return { ok: true }; };
@@ -24,10 +27,11 @@ function load(path: string, on: boolean, calls: string[]) {
     "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => { calls.push("guard"); return s; } },
     "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); return null; } },
     "@/server/session": { getSession: async () => { calls.push("session"); return { orgId: "o", userId: "u", kind: "staff", role: "admin" }; } },
-    "@/server/read-capped-json": { readCappedJson: async () => { calls.push("body"); return { ok: true, value: { op: "unstage", stagedId: "x" } }; } },
+    "@/server/read-capped-json": { readCappedJson: async (request: Request, limit: number) => { calls.push("body"); return readCappedJson(request, limit); } },
     "@/server/paper-contract-v3": {
       PAPER_MAX_BYTES,
-      paperContractAvailableFor: async () => { calls.push("admission"); return on; },
+      paperContractAvailableFor: async () => { calls.push("admission"); return on === "failed" ? paperContractAvailableFor({ orgId: "00000000-0000-4000-8000-000000000001" }, { env: { PAPER_CONTRACT_V3_ENABLED: "true" }, lookupFlag: async () => { throw new Error("lookup failed"); } }) : on; },
+      voidPaperContract3: gateway("void"), paperVoidHistory3: gateway("history"),
       stagePaperFile3: gateway("stage"), unstagePaperFile3: gateway("unstage"), recordPaperContract3: gateway("record"),
       paperContractFile3: async () => { calls.push("file"); return { name: "a.pdf", mime: "application/pdf", bytes: Buffer.from("%PDF") }; },
     },
@@ -38,12 +42,12 @@ function load(path: string, on: boolean, calls: string[]) {
 const poison = (label: string) => new Proxy({}, { get: (_t, key) => { if (key === "then") return undefined; throw new Error(`${label} read: ${String(key)}`); } });
 
 test("paper routes: admission OFF is an empty 404 after consent → session → guard → admission, before any params, header or body read", async () => {
-  const handlers: [string, string][] = [[ROUTES.write, "PUT"], [ROUTES.write, "POST"], [ROUTES.file, "GET"]];
+  const handlers: [string, string][] = [[ROUTES.write, "PUT"], [ROUTES.write, "POST"], [ROUTES.file, "GET"], [ROUTES.void, "POST"], [ROUTES.history, "GET"]];
   const exported = Object.values(ROUTES).flatMap((p) => [...readFileSync(p, "utf8").matchAll(/^export async function (\w+)/gm)].map((m) => `${p}#${m[1]}`)).sort();
   assert.deepEqual(exported, handlers.map(([p, m]) => `${p}#${m}`).sort(), "every paper handler is in this flag-OFF table");
-  for (const [path, method] of handlers) {
+  for (const mode of [false, "failed"] as const) for (const [path, method] of handlers) {
     const calls: string[] = [];
-    const response = await load(path, false, calls)[method](poison("request"), poison("context"));
+    const response = await load(path, mode, calls)[method](poison("request"), poison("context"));
     assert.equal(response.status, 404, `${method} ${path}`);
     assert.equal(await response.text(), "", `${method} ${path}: empty body`);
     assert.deepEqual(calls, ["consent", "session", "guard", "admission"], `${method} ${path}: ${calls.join(",")}`);
@@ -86,4 +90,29 @@ test("paperContractAvailableFor: env kill exactly 'true', org flag strict JSON t
   assert.equal(await paperContractAvailableFor(org, { env: on, lookupFlag: async () => true, brand: async () => { throw new Error("db"); } }), false);
   assert.equal(await paperContractAvailableFor({ orgId: "not-a-uuid" }, { env: on, ...yes }), false);
   assert.equal(await paperContractAvailableFor(null, { env: on, ...yes }), false);
+});
+
+
+test("AC25: paper route enumeration is complete in the successor flag-OFF registry", () => {
+  const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(`${dir}/${e.name}`) : e.name === "route.ts" ? [`${dir}/${e.name}`] : []);
+  assert.deepEqual(walk("src/app/api/paper-contract").sort(), Object.values(ROUTES).sort());
+});
+
+test("AC25 shared blank reason/code-point rule", () => {
+  for (const reason of [null, undefined, "", " \t\r\n", "\u3000", "\u00a0\ufeff\u200a", "😀".repeat(2001), "x\u0000"]) assert.equal(paperVoidReasonValid(reason), false);
+  for (const reason of ["理由", " 😀\n", "😀".repeat(2000), "a".repeat(2000)]) assert.equal(paperVoidReasonValid(reason), true);
+});
+
+
+test("AC25 admitted void: same-origin before body; JSON budget accepts 2000 escaped astral code points", async () => {
+  const payload = `{"requestId":"00000000-0000-4000-8000-000000000001","contractId":"00000000-0000-4000-8000-000000000002","reason":"${"\\ud83d\\ude00".repeat(2000)}"}`;
+  const calls: string[] = [];
+  const makeRequest = (origin: string) => new Request("https://example.test/api/paper-contract/l/void", {
+    method: "POST", body: payload, headers: { origin, host: "example.test", "content-type": "application/json" },
+  });
+  const denied = await load(ROUTES.void, true, calls).POST(makeRequest("https://other.test"), { params: Promise.resolve({ leaseId: "l" }) });
+  assert.equal(denied.status, 403); assert.deepEqual(calls, ["consent", "session", "guard", "admission"]);
+  calls.length = 0;
+  const accepted = await load(ROUTES.void, true, calls).POST(makeRequest("https://example.test"), { params: Promise.resolve({ leaseId: "l" }) });
+  assert.equal(accepted.status, 200); assert.deepEqual(calls, ["consent", "session", "guard", "admission", "body", "void:"]);
 });
