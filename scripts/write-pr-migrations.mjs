@@ -18,6 +18,10 @@ const added = {
     addOnly: false,
     reason: "B-120 PLT-55 binding review amendments: private RLS occurrence/recipient/owner/preferences and admission epochs, source savepoint triggers, effective-brand legacy LINE suppression and matching B-028 Email ownership, single-attempt B-028 fence, shared B-033 fallback/expiry. Not add-only: replaces latest delivery/legacy enable functions, extends B-028 center source/kind constraints and preserves legacy job uniqueness with a partial index excluding B-120 event-keyed bells; preflights all 12 replaced bodies and all three changed constraints; replaces center validators and B-064 readers for bell-only availability independent of outbound. Defaults OFF. No migration application or outbound authorization implied.",
   },
+  "supabase/migrations/20261124140000_b001_s3b_void.sql": {
+    addOnly: false,
+    reason: "B001-S3b-void, MGT-158-AC25/TEN-60-AC9, PR-080 V1–V5: replaces six pinned bodies; replaces the asserted one-record UNIQUE with one-live-record partial UNIQUE; adds immutable void metadata and private signature snapshots. Admin-only void and admin/manager history gateways, service-only EXECUTE, RLS+FORCE/no table grants. Retains files, signed_at, ACTIVE tenancy, all finance and stored_bytes. No cap reader/new lease column, flag change or outbound. Record replay labels historical voided records; portal readers exclude them.",
+  },
   "supabase/migrations/20261124130000_b001_s3a_30day.sql": {
     addOnly: false,
     reason: "B001-S3a-30d (MGT-158-AC22/AC24; Ron PR-078 / Round 22). Not add-only: a new BEFORE INSERT OR UPDATE trigger refuses a v3 version entering sent with sign_by beyond the end of send date + 30 in organizations.timezone. New SECURITY DEFINER function, pinned search_path, no application EXECUTE. No existing function replacement, backfill, flag or outbound change; legacy versions unaffected.",

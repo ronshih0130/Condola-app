@@ -21,6 +21,8 @@
   "src/app/api/paper-contract/[leaseId]/[fileId]/route.ts#GET": "leases.edit",
   "src/app/api/paper-contract/[leaseId]/route.ts#POST": "leases.edit",
   "src/app/api/paper-contract/[leaseId]/route.ts#PUT": "leases.edit",
+  "src/app/api/paper-contract/[leaseId]/void/route.ts#POST": "leases.edit",
+  "src/app/api/paper-contract/[leaseId]/voided/route.ts#GET": "leases.edit",
   "src/app/api/id-documents/finalize/route.ts#POST": "leases.edit",
   "src/app/api/id-documents/finalize/route.ts#DELETE": "leases.edit",
   "src/app/api/id-documents/photo/route.ts#POST": "leases.edit",

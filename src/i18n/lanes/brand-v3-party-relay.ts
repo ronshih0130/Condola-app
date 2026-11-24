@@ -9,7 +9,7 @@ const copy = {
   "zh-TW": {
     yourDecision: "你的決定",
     costSent: "費用已送出，等{company}核對。",
-    awaitDispatch: "這一案等{company}派工。",
+    awaitDispatch: "本案待{company}派工。",
   },
   en: {
     yourDecision: "Your decision",

@@ -41,9 +41,9 @@ const copy = {
     crumbSep: "›",
     statusLine: "狀態：{status}",
     lead: {
-      re_estimate: "屋主{name}退回了估價，輪到你重新估價。",
-      more_info: "屋主{name}要求補充資料，輪到你重新估價。",
-      declined: "廠商{name}沒有接，輪到你重新派工。",
+      re_estimate: "屋主{name}已退回估價，請重新估價。",
+      more_info: "屋主{name}要求補充資料，請重新估價。",
+      declined: "廠商{name}未接單，請重新派工。",
     },
     end: { resolved: "已解決", closed: "已結案", cancelled: "已取消" },
     mntStatus: {
@@ -51,7 +51,7 @@ const copy = {
       resolved: "已解決", closed: "已結案", cancelled: "已取消",
     },
     why: {
-      blocked_declined: "廠商沒有接這一件。",
+      blocked_declined: "廠商未接此案。",
       blocked_link: "廠商的連結已失效，要重新分享或重新派工。",
       emergency_open: "已緊急處理，屋主還可以核准估價。",
       emergency_back: "已緊急處理；屋主退回了估價，之後要重新估價。",

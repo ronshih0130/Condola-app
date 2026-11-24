@@ -73,7 +73,7 @@ function withoutApprovedReportRentNames(source: string, rel: string) {
 const OWN_STATUS_LANE = "src/i18n/lanes/brand-v3-own-status.ts";
 // B-063 adds two approved vendor empty-state strings (VEN-14-AC4 V-EMPTY; V-RECV empty, PR-018).
 const OWN_STATUS_EXACT = ["代屋主確認收款", "收款帳戶是屋主的，你只是代他在系統裡記下「已收到」，不是代他收錢。", "已代{屋主}記下這筆收款。", "收款", "待收款", "待收款紀錄",
-  "目前沒有未結案件，也沒有待收款。免下載 App，用這個網頁就行。", "還沒有待收款紀錄"];
+  "目前沒有未結案件，也沒有待收款。免下載 App，用這個網頁就行。", "尚無待收款紀錄"];
 function withoutOwnStatus(source: string, rel: string) {
   if (rel !== OWN_STATUS_LANE) return source;
   let out = source;
@@ -98,11 +98,19 @@ function withoutR5TeamRole(source: string, rel: string) {
   return [...source.matchAll(exact)].length === 1 ? source.replace(exact, '    roleMaintenance: "",') : source;
 }
 
+// B-125 R16-TONE 繳款與帳務: one exact approved stop-collection note, in its v3 lane only.
+const STOP_NOTE_LANE = "src/i18n/lanes/brand-v3-lease-end.ts";
+const STOP_NOTE = '    ? "此筆將不再計入應收款項。租客會看到此筆已停止收取，但看不到原因。"';
+function withoutV3StopNote(source: string, rel: string) {
+  if (rel !== STOP_NOTE_LANE || source.split(STOP_NOTE).length !== 2) return source;
+  return source.replace(STOP_NOTE + "\n", "\n");
+}
+
 function hitsFor(words: string[]) {
   const hits: string[] = [];
   for (const file of sourceFiles()) {
     const rel = relative(root, file);
-    const text = withoutR5TeamRole(withoutVendorDocsIssue(withoutApprovedReportRentNames(withoutOwnStatus(withoutManagerAreaName(decode(read(file)), rel), rel), rel), rel), rel);
+    const text = withoutR5TeamRole(withoutVendorDocsIssue(withoutApprovedReportRentNames(withoutOwnStatus(withoutManagerAreaName(withoutV3StopNote(decode(read(file)), rel), rel), rel), rel), rel), rel);
     if (file.endsWith(".json")) {
       const data = JSON.parse(text) as Record<string, unknown>;
       for (const [key, value] of Object.entries(data)) {
@@ -410,4 +418,12 @@ test("terminology: Condola / 租多啦 is never the subject of 收款, 收租 or
     'x = <p>租多啦收&nBsP;款</p>;', 'x = <img alt="租多啦收&toString;款" />;']) {
     assert.deepEqual(subjectClaims(source), [], source);
   }
+});
+
+test("B-125 R16-TONE: the stop-collection note exception is exact and v3-only", () => {
+  assert.equal(withoutV3StopNote(STOP_NOTE + "\n", STOP_NOTE_LANE).includes("收款"), false);
+  for (const source of [STOP_NOTE + "extended\n", STOP_NOTE + "\n" + STOP_NOTE + "\n"]) {
+    assert.equal(withoutV3StopNote(source, STOP_NOTE_LANE).includes("收款"), true);
+  }
+  assert.equal(withoutV3StopNote(STOP_NOTE + "\n", "src/i18n/zh-TW.json").includes("收款"), true);
 });
