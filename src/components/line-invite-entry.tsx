@@ -23,6 +23,17 @@ export async function startLineInvite(
  window.location.assign(`/api/line/login/start?flow=${encodeURIComponent(result.flow)}`);
 }
 
+/** The busy/failed transitions both buttons use: busy and no failure while starting; on any failure, failed and
+ * no longer busy (retry allowed); on success the page navigates away and the button stays busy. */
+export async function runLineInvite(
+ start: () => Promise<void>, setBusy: (busy: boolean) => void, setFailed: (failed: boolean) => void,
+): Promise<void> {
+ setBusy(true); setFailed(false);
+ try {
+  await start();
+ } catch { setFailed(true); setBusy(false); }
+}
+
 export function LineInviteEntry(
  { token, orgId, locale, persona = "tenant" }:
  { token: string; orgId: string; locale: Locale; persona?: "tenant" | "owner" },
@@ -30,10 +41,7 @@ export function LineInviteEntry(
  const [busy, setBusy] = useState(false), [failed, setFailed] = useState(false);
  const copy = lineTenantCopy(locale);
  async function begin() {
-  setBusy(true); setFailed(false);
-  try {
-   await startLineInvite({ token, orgId, persona });
-  } catch { setFailed(true); setBusy(false); }
+  await runLineInvite(() => startLineInvite({ token, orgId, persona }), setBusy, setFailed);
  }
  return <div><button className="btn block" type="button" disabled={busy} onClick={begin}>{copy.bind}</button>{failed ? <p role="status">{copy.unavailable}</p> : null}</div>;
 }

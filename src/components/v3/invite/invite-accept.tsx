@@ -5,7 +5,7 @@ import type { Locale } from "../../../i18n";
 import { inviteAcceptCopy } from "../../../i18n/lanes/brand-v3-invite-accept";
 import { lineTenantCopy } from "../../../i18n/line-tenant";
 import { LegalConsentCheckbox } from "../../consent-check";
-import { startLineInvite } from "../../line-invite-entry";
+import { runLineInvite, startLineInvite } from "../../line-invite-entry";
 import { useT } from "../../locale";
 import { PendingSubmit } from "../../pending-submit";
 
@@ -34,10 +34,7 @@ export function InviteAcceptV3({ locale, token, action, lead, identity, line, em
   const [agreed, setAgreed] = useState(false);
   async function joinWithLine() {
     if (!line) return;
-    setBusy(true); setFailed(false);
-    try {
-      await startLineInvite({ token, orgId: line.orgId, persona: line.persona });
-    } catch { setFailed(true); setBusy(false); }
+    await runLineInvite(() => startLineInvite({ token, orgId: line.orgId, persona: line.persona }), setBusy, setFailed);
   }
   const head = <>
     <h2 className="inv-v3-lead" data-testid="invite-v3-lead">{lead}</h2>

@@ -3,7 +3,7 @@
 // The v2 portal form sends no consent field and records none (unchanged). Uses only APIs that exist on base.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { acceptInvite } from "./auth";
+import { acceptInvite, describeInvite } from "./auth";
 import { query } from "./db";
 import { ORG_ID, USERS } from "./ids";
 import { issuePortalInvite } from "./portal-invite";
@@ -53,4 +53,16 @@ test("PLT-56-AC6 a ticked consent on the 3.0 Email join is recorded once, for th
     `SELECT count(*)::text AS n FROM public.consents WHERE user_id = $1 AND source = 'portal'`, [user])).rows[0].n);
   assert.equal(await total(), before + 1, "B005S1-RED: portal consent not recorded");
   assert.equal(mine, 1, "B005S1-RED: portal consent not recorded for the accepting account");
+});
+
+test("S1-R03 「登入並加入」 never creates an account: no login → same `auth` answer, invitation stays pending, no user row", async () => {
+  const invite = await tenantInvite();
+  const email = (await query<{ email: string }>(`SELECT email::text AS email FROM contacts WHERE id = $1`, [invite.contact_id])).rows[0].email;
+  const users = async () => Number((await query<{ n: string }>(`SELECT count(*)::text AS n FROM auth.users WHERE lower(email) = lower($1)`, [email])).rows[0].n);
+  const before = await users();
+  const result = await acceptInvite(invite.token, "", "Fresh1234", "", meta, "", "", false, true);
+  assert.equal(await users(), before, "B005S1-RED: sign-in join created an account");
+  assert.deepEqual(result, { ok: false, error: "auth", kind: "tenant" });
+  assert.equal((await describeInvite(invite.token, meta)).state, "ready", "invitation not consumed");
+  assert.equal((await acceptInvite(invite.token, "", "Fresh1234", "Fresh1234", meta, "", "", true)).ok, true, "create path still works");
 });

@@ -1,4 +1,5 @@
 import { query } from "./db";
+import { inviteBrandV3 } from "./invite-brand";
 import { hashInviteToken, inviteAttemptLocked, tokenInviteLocked } from "./portal-invite";
 
 /**
@@ -43,6 +44,23 @@ export async function describeInviteIdentity(
     return { role: kind, places: [...new Set(rows.map((row) => row.place).filter(Boolean))] };
   } catch {
     // Presentation only: a failed read shows no identity line, never another state.
+    return null;
+  }
+}
+
+/**
+ * B-005 S1 (PLT-56-AC7): the 3.0 answer and company name for the session organization on /consent/portal?v=3.
+ * One statement, read only when the 3.0 invite flow set the marker; any failure or OFF answer → null (v2 page).
+ */
+export async function inviteConsentBrand(orgId: string | null | undefined): Promise<{ firm: string } | null> {
+  if (!orgId) return null;
+  try {
+    const row = (await query<{ name: string; v2: unknown; v3: unknown }>(
+      `SELECT name, feature_flags -> 'brand_v2' AS v2, feature_flags -> 'brand_v3' AS v3 FROM organizations WHERE id = $1`,
+      [orgId],
+    )).rows[0];
+    return row && inviteBrandV3({ v2: row.v2, v3: row.v3 }) ? { firm: row.name } : null;
+  } catch {
     return null;
   }
 }

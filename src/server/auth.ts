@@ -1125,6 +1125,7 @@ async function acceptPortalInvite(
   emailRaw: string,
   sessionEmail: string,
   consent = false,
+  signInOnly = false,
 ) {
   const pending = await query<{
     id: string;
@@ -1184,6 +1185,13 @@ async function acceptPortalInvite(
     return { ok: false as const, error: "auth" as const, kind };
   }
   const passwordVerified = Boolean(existing?.has_password && existing.matches);
+  // B-005 S1 (PLT-56-AC6) 「登入並加入」: sign-in join never creates or first-sets a login. Without an existing
+  // account whose password matched, it fails with the same "auth" answer and counter as a wrong password,
+  // so the response does not reveal whether the account exists.
+  if (signInOnly && !passwordVerified) {
+    await notePortalReject(token, meta.ip);
+    return { ok: false as const, error: "auth" as const, kind };
+  }
 
   let saved: { userId: string } | { conflict: true } | null = null;
   try {
@@ -1320,9 +1328,10 @@ export async function acceptInvite(
   emailRaw = "",
   sessionEmail = "",
   consent = false,
+  signInOnly = false,
 ) {
   try {
-    return await withInviteLock(token, () => acceptInviteOnce(token, name, password, confirm, meta, emailRaw, sessionEmail, consent));
+    return await withInviteLock(token, () => acceptInviteOnce(token, name, password, confirm, meta, emailRaw, sessionEmail, consent, signInOnly));
   } catch (error) {
     if (dbTimeout(error)) return { ok: false as const, error: "timeout" as const, kind: "unknown" as const };
     throw error;
@@ -1338,6 +1347,7 @@ async function acceptInviteOnce(
   emailRaw = "",
   sessionEmail = "",
   consent = false,
+  signInOnly = false,
 ) {
   const view = await describeInvite(token, meta);
   if (view.state !== "ready") return { ok: false as const, error: view.state, kind: view.kind };
@@ -1346,7 +1356,7 @@ async function acceptInviteOnce(
   }
   if (view.kind === "owner" || view.kind === "tenant") {
     if (!passwordAcceptable(password)) return { ok: false as const, error: "weak" as const, kind: view.kind };
-    return acceptPortalInvite(token, password, meta, view.kind, emailRaw, sessionEmail, consent);
+    return acceptPortalInvite(token, password, meta, view.kind, emailRaw, sessionEmail, consent, signInOnly);
   }
   if (password !== confirm) return { ok: false as const, error: "mismatch" as const, kind: view.kind };
   if (!passwordAcceptable(password)) return { ok: false as const, error: "weak" as const, kind: view.kind };

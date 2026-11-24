@@ -209,7 +209,7 @@
   },
   "src/server/auth-actions.ts#actionAcceptInviteV3": {
     "reason": "Public invitation bearer (B-005 S1, 3.0 in-place accept); same acceptInvite path as actionAccept; no staff authority is granted by describing or accepting a token",
-    "sha256": "19e71aa2fdbe663467f7d3697ccb8d2ac2053d85d38c0de9cc5ecc6fd804b41d"
+    "sha256": "c8b1e2e184df83b31ed765c0922828e5a78f082dcf0453b718fc2ba6aba134fc"
   },
   "src/server/auth-actions.ts#actionDescribeTeamJoin": {
     "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token",
@@ -222,6 +222,10 @@
   "src/app/accept/[token]/page.tsx#AcceptPage": {
     "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token",
     "sha256": "4117426ecb54adf7d9c76f39608f1645ac4d05cc32bbdc0b30ecabf615183bf8"
+  },
+  "src/app/consent/portal/page.tsx#PortalConsentPage": {
+    "reason": "Portal consent gate for the signed-in tenant/owner itself; B-005 S1 reads only its own session organization's name and brand flags when the 3.0 invite marker is present; no staff authority",
+    "sha256": "8f970e3091d74572138a4e3075c456a863d9bac81281a12bf5ed03c542092f2e"
   },
   "src/server/consent-actions.ts#actionAcceptReconsent": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag",

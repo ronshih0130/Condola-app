@@ -8,7 +8,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { InviteAcceptV3 } from "../components/v3/invite/invite-accept";
 import { InviteShellV3 } from "../components/v3/invite/invite-shell";
 import { InviteDeadV3, InviteOtherAccountV3 } from "../components/v3/invite/invite-states";
-import { startLineInvite } from "../components/line-invite-entry";
+import { runLineInvite, startLineInvite } from "../components/line-invite-entry";
+import { acceptInviteV3Core, type InviteAcceptV3Deps } from "./invite-accept-v3";
 import { inviteAcceptCopy } from "../i18n/lanes/brand-v3-invite-accept";
 import { inviteBrandV3 } from "./invite-brand";
 
@@ -166,7 +167,7 @@ test("T-OFF-1 the v2 accept page JSX is byte-identical to base and the 3.0 branc
 
 test("T-OUT-1 the 3.0 accept files reach no sender", () => {
   for (const rel of ["../components/v3/invite/invite-accept.tsx", "../components/v3/invite/invite-shell.tsx", "../components/v3/invite/invite-states.tsx",
-    "./invite-identity.ts", "./invite-brand.ts", "../i18n/lanes/brand-v3-invite-accept.ts"]) {
+    "./invite-identity.ts", "./invite-brand.ts", "./invite-accept-v3.ts", "../i18n/lanes/brand-v3-invite-accept.ts"]) {
     const src = readFileSync(new URL(rel, import.meta.url), "utf8");
     assert.doesNotMatch(src, /sendMail|\/sms\/|twilio|TWILIO_|notification-delivery|line\/transport|pushMessage/i, rel);
   }
@@ -174,4 +175,89 @@ test("T-OUT-1 the 3.0 accept files reach no sender", () => {
   const v3 = actions.slice(actions.indexOf("export async function actionAcceptInviteV3"), actions.indexOf("export async function actionDescribeTeamJoin"));
   assert.ok(v3.length > 0);
   assert.doesNotMatch(v3, /sendMail|sms|twilio|TWILIO_|produceNotificationEvent|transport/i);
+});
+
+// ---- Codex S1 review r1 follow-ups (S1-R01…R04) ----
+
+function form(values: Record<string, string>) {
+  const data = new FormData();
+  for (const [key, value] of Object.entries(values)) data.set(key, value);
+  return data;
+}
+function deps(page: { brandV3: boolean } | null | "throw", calls: string[], view: Record<string, unknown> = { state: "ready", kind: "tenant", email: "a@example.com", firm: "F", collectEmail: false }) {
+  return {
+    meta: async () => ({ ua: "t", ip: "203.0.113.1" }),
+    currentEmail: async () => "",
+    describe: (async () => {
+      calls.push("describe");
+      if (page === "throw") throw new Error("db");
+      return { view, page: page ? { orgId: "o", firm: "F", ...page } : null };
+    }) as unknown as InviteAcceptV3Deps["describe"],
+    accept: (async (...args: unknown[]) => {
+      calls.push(`accept:${JSON.stringify(args.slice(7))}`);
+      return { ok: true, token: "session-token", role: null, kind: "tenant", destination: "/t" };
+    }) as unknown as InviteAcceptV3Deps["accept"],
+  } satisfies InviteAcceptV3Deps;
+}
+
+test("S1-R01 the 3.0 action accepts only when the invitation's org has brand_v3 ON (OFF and lookup failure fail closed)", async () => {
+  const fields = { token: TOKEN, mode: "create", password: "Fresh1234", confirm: "Fresh1234", consent: "on" };
+  for (const page of [{ brandV3: false }, null, "throw"] as const) {
+    const calls: string[] = [];
+    const outcome = await acceptInviteV3Core(form(fields), deps(page, calls));
+    assert.deepEqual(outcome, { kind: "redirect", to: `/accept/${TOKEN}` }, JSON.stringify(page));
+    assert.equal(calls.some((call) => call.startsWith("accept")), false, "no acceptance with brand_v3 OFF");
+  }
+  const calls: string[] = [];
+  const team = await acceptInviteV3Core(form(fields), deps({ brandV3: true }, calls, { state: "ready", kind: "team_member" }));
+  assert.deepEqual(team, { kind: "team" });
+  assert.equal(calls.includes("describe") && !calls.some((call) => call.startsWith("accept")), true);
+});
+
+test("PLT-56-AC6 create mode needs consent and matching passwords before anything is read; then records consent", async () => {
+  for (const [fields, error] of [
+    [{ token: TOKEN, mode: "create", password: "Fresh1234", confirm: "Fresh1234" }, "consent"],
+    [{ token: TOKEN, mode: "create", password: "Fresh1234", confirm: "Other1234", consent: "on" }, "mismatch"],
+  ] as const) {
+    const calls: string[] = [];
+    assert.deepEqual(await acceptInviteV3Core(form(fields), deps({ brandV3: true }, calls)), { kind: "redirect", to: `/accept/${TOKEN}?mode=create&error=${error}` });
+    assert.deepEqual(calls, [], "no read before validation");
+  }
+  const calls: string[] = [];
+  const ok = await acceptInviteV3Core(form({ token: TOKEN, mode: "create", password: "Fresh1234", confirm: "Fresh1234", consent: "on" }), deps({ brandV3: true }, calls));
+  assert.deepEqual(ok, { kind: "session", token: "session-token", destination: "/t" });
+  assert.deepEqual(calls, ["describe", "accept:[true,false]"], "consent true, not sign-in only");
+});
+
+test("S1-R03 「登入並加入」 passes sign-in only (never creates an account) and needs no confirm or consent", async () => {
+  const calls: string[] = [];
+  const outcome = await acceptInviteV3Core(form({ token: TOKEN, mode: "signin", password: "Fresh1234" }), deps({ brandV3: true }, calls));
+  assert.equal(outcome.kind, "session");
+  assert.deepEqual(calls, ["describe", "accept:[false,true]"]);
+});
+
+test("S1-R04 T-S1-10 both LINE buttons share runLineInvite: busy while starting, failed and retryable on error", async () => {
+  const log: string[] = [];
+  const setBusy = (value: boolean) => log.push(`busy:${value}`);
+  const setFailed = (value: boolean) => log.push(`failed:${value}`);
+  await runLineInvite(async () => { throw new Error("x"); }, setBusy, setFailed);
+  assert.deepEqual(log, ["busy:true", "failed:false", "failed:true", "busy:false"]);
+  log.length = 0;
+  await runLineInvite(async () => {}, setBusy, setFailed);
+  assert.deepEqual(log, ["busy:true", "failed:false"], "success keeps the button busy while the page navigates");
+  const v2 = readFileSync(new URL("../components/line-invite-entry.tsx", import.meta.url), "utf8");
+  const v3 = readFileSync(new URL("../components/v3/invite/invite-accept.tsx", import.meta.url), "utf8");
+  assert.match(v2, /await runLineInvite\(\(\) => startLineInvite\(\{ token, orgId, persona \}\), setBusy, setFailed\);/);
+  assert.match(v3, /await runLineInvite\(\(\) => startLineInvite\(\{ token, orgId: line\.orgId, persona: line\.persona \}\), setBusy, setFailed\);/);
+  assert.match(v3, /disabled=\{busy\} onClick=\{joinWithLine\}/);
+});
+
+test("S1-R02 PLT-56-AC7 /consent/portal shows the 3.0 card only behind the 3.0 marker; v2 markup unchanged", () => {
+  const page = readFileSync(new URL("../app/consent/portal/page.tsx", import.meta.url), "utf8");
+  const v2 = page.slice(page.indexOf('  return (\n    <div className="auth-wrap">'));
+  assert.equal(createHash("sha256").update(v2).digest("hex"), "238c1e4544e28f1daa66d41b7a6f1845488860db2be73ab055865bf29104af50");
+  assert.match(page, /const v3 = params\.v === "3" \? await inviteConsentBrand\(session\.orgId\) : null;/);
+  assert.ok(page.indexOf("consentCoversCurrent(await readConsent(session.userId))") < page.indexOf("inviteConsentBrand("), "consent still enforced first");
+  const actions = readFileSync(new URL("./auth-actions.ts", import.meta.url), "utf8");
+  assert.match(actions, /redirect\(`\/consent\/portal\?next=\$\{encodeURIComponent\(next\)\}&v=3`\);/);
 });
