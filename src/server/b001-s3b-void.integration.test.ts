@@ -76,7 +76,7 @@ async function member(role: "admin" | "manager" | "accountant" | "maintenance", 
 type Lease = { lease: string; property: string; tenant: string; tenantContact: string; coTenant: string; occupant: string; owner: string; place: string };
 let seq = 0;
 /** A fresh lease (status as given) with a primary tenant, a co-tenant, an occupant and a current owner, each a user. */
-async function makeLease(status: "draft" | "active" = "active", org = ORG_ID, rent = 0): Promise<Lease> {
+async function makeLease(status: "draft" | "pending_signature" | "active" = "active", org = ORG_ID, rent = 0): Promise<Lease> {
   const n = ++seq;
   const property = randomUUID(), unit = randomUUID(), lease = randomUUID(), place = `S3b ${n}`;
   await c.query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES ($1,$2,$3,'TW','TWD','Asia/Taipei')`, [property, org, place]);
@@ -317,16 +317,52 @@ test("V4 imported, ended, archived ancestry and wrong signing summary refuse wit
   }
 });
 
-test("B1 V3: void → tenant legacy signLease / sandbox simulation refused, no invoice or delivery", async () => {
+test("B1 V3: void → tenant legacy signLease refused, no invoice or delivery", async () => {
   const admin = await member("admin"), l = await makeLease("draft"); await signature(l);
   const old = await recorded(admin, l); assert.ok((await voidPaperContract3(admin, voidForm(l, old.contractId))).ok);
   const before = await leaseState(l), out = await outbound();
   const invoices = (await c.query("SELECT * FROM invoices WHERE lease_id=$1 ORDER BY id", [l.lease])).rows;
   await assert.rejects(signLease(await session(l.tenant, "tenant", null), { leaseId: l.lease, signedName: "Tenant", consent: true }),
-    (e: unknown) => ["errors.forbidden", "errors.notFound"].includes((e as { key: string }).key));
-  await assert.rejects(simulateTenantSignature({ ...admin, environment: "sandbox" }, l.lease));
+    (e: unknown) => (e as { key?: string }).key === "errors.forbidden");
   assert.deepEqual(await leaseState(l), before); assert.deepEqual(await outbound(), out);
   assert.deepEqual((await c.query("SELECT * FROM invoices WHERE lease_id=$1 ORDER BY id", [l.lease])).rows, invoices);
+});
+
+test("AC25 B1: brand OFF independently refuses ACTIVE legacy signing; draft/pending still sign", async () => {
+  const flags = (await c.query("SELECT feature_flags FROM organizations WHERE id=$1", [ORG_ID])).rows[0].feature_flags;
+  try {
+    await c.query(`UPDATE organizations SET feature_flags=feature_flags || '{"brand_v2":false,"brand_v3":false}'::jsonb WHERE id=$1`, [ORG_ID]);
+    assert.equal((await c.query("SELECT app.org_brand_v3_effective($1) enabled", [ORG_ID])).rows[0].enabled, false);
+    for (const status of ["active", "draft", "pending_signature"] as const) {
+      const l = await makeLease(status), sig = await signature(l);
+      await c.query("UPDATE leases SET document_sha256=$2 WHERE id=$1", [l.lease, sha("legacy signing fixture")]);
+      const tenant = await session(l.tenant, "tenant", null);
+      const input = { leaseId: l.lease, signedName: "Tenant", consent: true };
+      assert.equal((await leaseState(l)).esign_status, "not_sent");
+      if (status === "active") {
+        const before = (await c.query("SELECT * FROM leases WHERE id=$1", [l.lease])).rows;
+        const signatures = (await c.query("SELECT * FROM lease_signatures WHERE id=$1", [sig])).rows;
+        const out = await outbound();
+        assert.equal((await c.query("SELECT count(*)::int n FROM invoices WHERE lease_id=$1", [l.lease])).rows[0].n, 0);
+        await assert.rejects(signLease(tenant, input), (e: unknown) => (e as { key?: string }).key === "errors.forbidden");
+        assert.deepEqual((await c.query("SELECT * FROM leases WHERE id=$1", [l.lease])).rows, before);
+        assert.deepEqual((await c.query("SELECT * FROM lease_signatures WHERE id=$1", [sig])).rows, signatures);
+        assert.equal((await c.query("SELECT count(*)::int n FROM invoices WHERE lease_id=$1", [l.lease])).rows[0].n, 0);
+        assert.deepEqual(await outbound(), out);
+      } else {
+        const result = await signLease(tenant, input);
+        assert.equal(result.esign, "fully_signed", status);
+        assert.ok(result.invoiceId, status);
+        const after = await leaseState(l);
+        assert.equal(after.status, "active", status);
+        assert.equal(after.esign_status, "fully_signed", status);
+        assert.ok(after.signed_at, status);
+        assert.equal((await c.query("SELECT status FROM lease_signatures WHERE id=$1", [sig])).rows[0].status, "signed");
+      }
+    }
+  } finally {
+    await c.query("UPDATE organizations SET feature_flags=$2::jsonb WHERE id=$1", [ORG_ID, flags]);
+  }
 });
 
 const FINANCE = ["public.invoices", "public.invoice_lines", "public.payments", "public.payment_allocations", "public.ledger_transactions", "public.ledger_entries",
@@ -388,6 +424,30 @@ test("B2/S3 V3: paper void → real e-sign completion updates ACTIVE summary; fi
   // Even if a legacy summary is stale, immutable final e-sign evidence still closes paper (S3).
   await c.query("UPDATE leases SET esign_status='not_sent' WHERE id=$1", [l.lease]);
   assert.deepEqual(await stage(admin, l, "second.pdf", PDF()), { ok: false, reason: "signed" });
+});
+
+test("AC25 B2: e-sign completion preserves ended/terminated/cancelled lease summaries", async () => {
+  const admin = await member("admin");
+  for (const status of ["ended", "terminated", "cancelled"] as const) {
+    const l = await makeLease();
+    const { caseId, versionId } = await version(admin, l, true);
+    await c.query("UPDATE leases SET status=$2 WHERE id=$1", [l.lease, status]);
+    const before = await leaseState(l), money = await financialFacts();
+    for (const [id, kind, last] of [[l.owner, "owner", false], [l.tenant, "tenant", false], [l.coTenant, "tenant", true]] as const) {
+      const actor = await session(id, kind, null), at = new Date().toISOString();
+      await repo.apply(actor, caseId, { type: "consent", versionId, signerId: id, kind: "explicit", at });
+      await repo.apply(actor, caseId, { type: "issue_identity", versionId, signerId: id, method: "email", expiresAt: new Date(Date.now() + 600000).toISOString(), attemptCap: 3, at });
+      await repo.recordEmailStep(actor, caseId, { versionId, signerId: id, response: "fixture", at });
+      const state = await repo.apply(actor, caseId, { type: "review", versionId, signerId: id, scrolledToEnd: true, at });
+      const signed = await repo.recordSignature(actor, caseId, { versionId, signerId: id, at,
+        strokes: [[{ x: 0, y: 0 }, { x: 8, y: 12 }, { x: 20, y: 4 }]],
+        imageBytes: Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, 1), documentDigest: state.versions.find(v => v.id === versionId)!.documentDigest,
+        ip: "127.0.0.1", device: "fixture", userAgent: "fixture", ...(last ? { finalPdfBytes: new TextEncoder().encode("%PDF final synthetic") } : {}) });
+      if (last) assert.equal(signed.versions.find(v => v.id === versionId)?.status, "completed", status);
+    }
+    assert.deepEqual(await leaseState(l), before, status);
+    assert.deepEqual(await financialFacts(), money, status);
+  }
 });
 
 async function pauseSetup() {

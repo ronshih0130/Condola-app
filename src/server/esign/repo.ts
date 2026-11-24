@@ -425,7 +425,7 @@ export class EsignRepo {
             },
             client,
           );
-        } else if (lease.esign_status !== "imported") {
+        } else if (lease.status === "active" && lease.esign_status !== "imported") {
           // AC25 / PR-080 V1,V3 / B2: replacement signing on an ACTIVE lease updates only its signing summary.
           // Preserve the legal/billing date; no ID activation gate, invoice, thread or activation audit.
           await client.query(`UPDATE leases SET esign_status='fully_signed', signed_at=coalesce(signed_at,now()) WHERE id=$1 AND org_id=$2`, [lease.id, actor.orgId]);
