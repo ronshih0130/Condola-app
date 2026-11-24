@@ -1,0 +1,48 @@
+import { query } from "./db";
+import { hashInviteToken, inviteAttemptLocked, tokenInviteLocked } from "./portal-invite";
+
+/**
+ * B-005 S1 (PLT-56-AC1, R14-ACCEPT 「身分」): what a ready owner or tenant invitation is for. Called by
+ * the invite page only when the organization's brand_v3 is ON and the view is ready, so the OFF path
+ * issues no statement for it (design note r3 §2.1, §6.1). Same lock checks as describeInvite; the row
+ * must still be a pending, unexpired invitation of that kind, and every join is pinned to its org.
+ * Returns only display places: no email, phone, contact or lease identifiers.
+ */
+export type InviteIdentity = { role: "tenant" | "owner"; places: string[] };
+
+export async function describeInviteIdentity(
+  token: string,
+  kind: "tenant" | "owner",
+  meta?: { ip: string | null },
+): Promise<InviteIdentity | null> {
+  try {
+    if (await tokenInviteLocked(token)) return null;
+    if (meta && (await inviteAttemptLocked(meta.ip))) return null;
+    const hash = hashInviteToken(token);
+    const rows = kind === "tenant"
+      ? (await query<{ place: string }>(
+        `SELECT p.name || ' ' || u.label || coalesce(' ' || r.label, '') AS place
+           FROM invitations i
+           JOIN leases l ON l.id = i.lease_id AND l.org_id = i.org_id
+           JOIN properties p ON p.id = l.property_id AND p.org_id = i.org_id
+           JOIN units u ON u.id = l.unit_id AND u.org_id = i.org_id
+           LEFT JOIN rooms r ON r.id = l.target_room_id AND r.org_id = i.org_id
+          WHERE i.code_hash = $1 AND i.kind = 'tenant' AND i.status = 'pending' AND i.expires_at > now()`,
+        [hash],
+      )).rows
+      : (await query<{ place: string }>(
+        `SELECT p.name AS place
+           FROM invitations i
+           JOIN property_owners po ON po.owner_contact_id = i.contact_id AND po.org_id = i.org_id
+           JOIN properties p ON p.id = po.property_id AND p.org_id = i.org_id
+          WHERE i.code_hash = $1 AND i.kind = 'owner' AND i.status = 'pending' AND i.expires_at > now()
+            AND p.archived_at IS NULL
+          ORDER BY p.name, p.id`,
+        [hash],
+      )).rows;
+    return { role: kind, places: [...new Set(rows.map((row) => row.place).filter(Boolean))] };
+  } catch {
+    // Presentation only: a failed read shows no identity line, never another state.
+    return null;
+  }
+}

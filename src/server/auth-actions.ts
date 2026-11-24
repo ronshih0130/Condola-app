@@ -283,6 +283,63 @@ function teamLinkFailure(error: unknown) {
   };
 }
 
+/**
+ * B-005 S1 — R17-ACCEPT-EMAIL (PLT-56-AC6): the 3.0 in-place Email join (「建立帳號並加入」: Email, 密碼 twice,
+ * consent) and sign-in join (「登入並加入」: Email, 密碼). Same bearer rules and the same acceptInvite path as
+ * actionAccept (rate limits, invite lock, account checks unchanged). Added on the 3.0 path only:
+ * - create mode requires consent and matching passwords before anything is read or written;
+ * - the ticked consent is passed to acceptInvite, which records it (source "portal") for the account the
+ *   acceptance itself resolved (best effort: on failure the /consent/portal gate still asks);
+ * - every error redirect keeps the expanded mode, so the error shows in the same card.
+ * Sends nothing: no mail, SMS or LINE call is reachable from here.
+ */
+export async function actionAcceptInviteV3(formData: FormData) {
+  const token = text(formData.get("token"));
+  const mode = text(formData.get("mode")) === "signin" ? "signin" : "create";
+  const back = (error?: string) => redirect(`/accept/${encodeURIComponent(token)}?mode=${mode}${error ? `&error=${error}` : ""}`);
+  const password = text(formData.get("password"));
+  const consent = formData.get("consent") === "on";
+  if (mode === "create" && !consent) back("consent");
+  if (mode === "create" && password !== text(formData.get("confirm"))) back("mismatch");
+  const invite = await describeInvite(token, await meta());
+  if (invite.kind === "team_member") {
+    return { ok: false as const, error: "errors.teamInviteUnavailable" };
+  }
+  const current = await guardEffectiveSession(await readSession(), null);
+  const result = await acceptInvite(
+    token,
+    "",
+    password,
+    text(formData.get("confirm")),
+    await meta(),
+    text(formData.get("email")),
+    current?.email ?? "",
+    consent,
+  );
+  if (!result.ok) {
+    if (result.kind === "team_member") {
+      return { ok: false as const, error: "errors.teamInviteUnavailable" };
+    }
+    const fieldError =
+      result.error === "weak" ||
+      result.error === "email" ||
+      result.error === "auth" ||
+      result.error === "timeout" ||
+      result.error === "bound" ||
+      result.error === "failed" ||
+      result.error === "account";
+    back(fieldError ? result.error : undefined);
+    return { ok: false as const, error: "errors.generic" };
+  }
+  const jar = await cookies();
+  const cookie = sessionCookie(result.token, true);
+  jar.set(cookie.name, cookie.value, cookie.options);
+  clearStoredEnvChoice(jar);
+  jar.delete(PORTAL_ROLE_COOKIE);
+  if ("destination" in result && result.destination) redirect(result.destination);
+  redirect(sessionEntryPath("/auth/continue"));
+}
+
 export async function actionDescribeTeamJoin(token: string) {
   try {
     if (typeof token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(token)) {

@@ -1,0 +1,177 @@
+// B-005 S1 — R14-ACCEPT on Brand 3.0 (PLT-56-AC1, AC5, AC6, AC7; R10-JOIN-DEAD). Unit and source checks.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { InviteAcceptV3 } from "../components/v3/invite/invite-accept";
+import { InviteShellV3 } from "../components/v3/invite/invite-shell";
+import { InviteDeadV3, InviteOtherAccountV3 } from "../components/v3/invite/invite-states";
+import { startLineInvite } from "../components/line-invite-entry";
+import { inviteAcceptCopy } from "../i18n/lanes/brand-v3-invite-accept";
+import { inviteBrandV3 } from "./invite-brand";
+
+const TOKEN = "T".repeat(43);
+const noop = async () => {};
+const base = {
+  locale: "zh-TW" as const, token: TOKEN, action: noop, lead: "安居物業邀請你加入租多啦", identity: "租客・信義路 2 樓",
+  email: "tenant@example.com", collectEmail: false, initialMode: null, error: "",
+};
+// LegalConsentCheckbox and PendingSubmit rely on the automatic JSX runtime; tsx uses the classic one.
+(globalThis as typeof globalThis & { React?: typeof React }).React = React;
+const render = (props: Partial<Parameters<typeof InviteAcceptV3>[0]> = {}) =>
+  renderToStaticMarkup(<InviteAcceptV3 {...base} line={{ orgId: "org-1", persona: "tenant" }} {...props} />);
+const count = (html: string, needle: string) => html.split(needle).length - 1;
+
+test("B005-S1 T-S1-7 inviteBrandV3 follows brandV3ReadForOrg exactly (env × org v2 × org v3)", () => {
+  for (const env of [{ BRAND_V2: "true" }, {}, { BRAND_V2: "1" }]) {
+    for (const v2 of [true, null, "true"] as unknown[]) {
+      for (const v3 of [true, null, "true", false] as unknown[]) {
+        const expected = (env.BRAND_V2 === "true" || v2 === true) && v3 === true;
+        assert.equal(inviteBrandV3({ v2, v3 }, env), expected, JSON.stringify({ env, v2, v3 }));
+      }
+    }
+  }
+  assert.equal(inviteBrandV3({ v2: null, v3: true }, { BRAND_V2: "true" }), true);
+});
+
+test("PLT-56-AC1 T-S1-1 ready card: LINE solid, Email outline, multi-login line, sign-in text; no phone button", () => {
+  const html = render();
+  const copy = inviteAcceptCopy("zh-TW");
+  assert.match(html, /class="inv-v3-btn pri"[^>]*data-testid="invite-v3-line"[^>]*>用 LINE 加入</);
+  assert.match(html, /class="inv-v3-btn sec"[^>]*data-testid="invite-v3-email"[^>]*>用 Email 加入</);
+  assert.ok(html.includes(copy.multi) && html.includes(copy.existing));
+  assert.ok(html.includes("身分") && html.includes("租客・信義路 2 樓") && html.includes("安居物業邀請你加入租多啦"));
+  assert.equal(html.includes("用手機加入"), false, "Ron PR-070 OQ-2: hidden until phone login");
+  assert.equal(count(html, 'class="inv-v3-btn pri"'), 1, "one solid button");
+});
+
+test("PLT-56-AC5 no LINE entry: 「用 Email 加入」 is the solid button and nothing else changes", () => {
+  const html = render({ line: null });
+  assert.equal(html.includes("用 LINE 加入"), false);
+  assert.match(html, /class="inv-v3-btn pri"[^>]*data-testid="invite-v3-email"/);
+  assert.equal(count(html, 'class="inv-v3-btn pri"'), 1);
+  assert.ok(html.includes(inviteAcceptCopy("zh-TW").existing));
+});
+
+test("PLT-56-AC6 create mode expands Email, 密碼 twice, consent and 「建立帳號並加入」 in the same card", () => {
+  const html = render({ initialMode: "create" });
+  assert.match(html, /data-testid="invite-v3-form-create"/);
+  for (const id of ["invite-v3-email-input", "invite-v3-password", "invite-v3-confirm", "invite-v3-consent"]) assert.ok(html.includes(`data-testid="${id}"`), id);
+  assert.ok(html.includes("建立帳號並加入"));
+  assert.match(html, /<input type="hidden" name="mode" value="create"\/>/);
+  assert.match(html, /data-testid="invite-v3-submit"[^>]*>|disabled=""[^>]*data-testid="invite-v3-submit"/);
+  assert.match(html, /<button[^>]*disabled=""[^>]*data-testid="invite-v3-submit"/, "submit waits for consent");
+  assert.equal(html.includes("/login?next"), false);
+});
+
+test("PLT-56-AC6 sign-in mode expands Email and 密碼 with 「登入並加入」; no confirm or consent", () => {
+  const html = render({ initialMode: "signin" });
+  assert.ok(html.includes("登入並加入"));
+  assert.equal(html.includes('name="confirm"'), false);
+  assert.equal(html.includes('name="consent"'), false);
+  assert.match(html, /<input type="hidden" name="mode" value="signin"\/>/);
+  assert.ok(html.includes('href="/forgot"'));
+});
+
+test("PLT-56-AC6 collect-email invites get an editable Email field with today's hint; errors show in the card", () => {
+  const html = render({ initialMode: "create", collectEmail: true, email: "", error: "兩次密碼不一致。請再輸入一次。" });
+  assert.match(html, /<input class="inv-v3-inp" type="email" autoComplete="email" required=""[^>]*name="email" value=""\/>/);
+  assert.equal(html.includes("readOnly"), false);
+  assert.ok(html.includes("請填寫你的 Email。"));
+  assert.match(html, /role="alert" data-testid="invite-v3-error">兩次密碼不一致/);
+});
+
+test("T-S1-5 the token appears only in the expanded form's hidden input, never in an href or a new URL", () => {
+  assert.equal(render().includes(TOKEN), false, "collapsed card has no token");
+  for (const mode of ["create", "signin"] as const) {
+    const html = render({ initialMode: mode });
+    assert.equal(count(html, TOKEN), 1, mode);
+    assert.ok(html.includes(`<input type="hidden" name="token" value="${TOKEN}"/>`), mode);
+    assert.doesNotMatch(html, new RegExp(`(href|action)="[^"]*${TOKEN}`));
+  }
+});
+
+test("PLT-56-AC1 R10-JOIN-DEAD uses the Round 16 string, one sentence and no button", () => {
+  const html = renderToStaticMarkup(<InviteDeadV3 locale="zh-TW" company="安居物業" />);
+  assert.ok(html.includes("此加入連結已失效，請向安居物業的管理員索取新的連結。"));
+  assert.ok(html.includes("<h1>加入連結已失效</h1>"));
+  assert.equal(/<button|<form|<a /.test(html), false);
+});
+
+test("PLT-56-AC7 another signed-in account shows today's content inside the 3.0 card", () => {
+  const html = renderToStaticMarkup(<InviteOtherAccountV3 locale="zh-TW" company="安居物業" inviteEmail="a@example.com"
+    currentEmail="b@example.com" signOutAction="/api/auth/sign-out?next=%2Faccept%2Fx" />);
+  for (const id of ["portal-invite-title", "portal-email", "portal-other-account", "portal-sign-out-continue"]) assert.ok(html.includes(`data-testid="${id}"`), id);
+  assert.ok(html.includes('class="inv-v3"'));
+});
+
+test("Round 16 tone: S1's new strings use the approved formal versions and 你, never 您", () => {
+  const zh = inviteAcceptCopy("zh-TW");
+  assert.equal(zh.dead, "此加入連結已失效，請向{company}的管理員索取新的連結。");
+  assert.equal(zh.multi, "之後可在「登入方式」新增其他方式，皆為同一個帳號。");
+  assert.equal(zh.existing, "已有帳號？登入後加入");
+  assert.equal(Object.values(zh).some((value) => value.includes("您")), false);
+  const shell = renderToStaticMarkup(<InviteShellV3 brand="租多啦" context="安居物業邀請你" title="加入安居物業"><p>x</p></InviteShellV3>);
+  assert.ok(shell.includes('href="/brand/v3/invite-accept.css"'));
+});
+
+test("T-S1-10 startLineInvite: each failure point throws; success posts the token in the body and assigns the flow URL", async () => {
+  const g = globalThis as unknown as Record<string, unknown>;
+  const saved = { fetch: g.fetch, document: g.document, window: g.window };
+  const calls: { url: string; body?: string }[] = [];
+  let assigned = "";
+  const run = async (opts: { bootstrapOk?: boolean; cookie?: string; flowsOk?: boolean; flow?: string }) => {
+    calls.length = 0; assigned = "";
+    g.document = { cookie: opts.cookie ?? "condola_line_csrf=abc" };
+    g.window = { location: { assign: (url: string) => { assigned = url; } } };
+    g.fetch = async (url: string, init?: { body?: string }) => {
+      calls.push({ url, body: init?.body });
+      if (url.startsWith("/t/liff") || url.startsWith("/o/liff")) return { ok: opts.bootstrapOk ?? true };
+      return { ok: opts.flowsOk ?? true, json: async () => ({ flow: opts.flow ?? "F".repeat(43) }) };
+    };
+    return startLineInvite({ token: TOKEN, orgId: "org-1", persona: "tenant" });
+  };
+  try {
+    await assert.rejects(run({ bootstrapOk: false }));
+    await assert.rejects(run({ cookie: "" }));
+    await assert.rejects(run({ flowsOk: false }));
+    await assert.rejects(run({ flow: "bad" }));
+    assert.equal(assigned, "");
+    await run({});
+    assert.equal(assigned, `/api/line/login/start?flow=${"F".repeat(43)}`);
+    assert.equal(calls.some((c) => c.url.includes(TOKEN)), false, "token never in a URL");
+    assert.ok(JSON.parse(calls[1].body ?? "{}").inviteToken === TOKEN);
+  } finally {
+    g.fetch = saved.fetch; g.document = saved.document; g.window = saved.window;
+  }
+});
+
+test("T-OFF-1 the v2 accept page JSX is byte-identical to base and the 3.0 branch is gated on the org's brand_v3", () => {
+  const page = readFileSync(new URL("../app/accept/[token]/page.tsx", import.meta.url), "utf8");
+  const start = page.indexOf('  return (\n    <div className="auth-wrap">\n      <AuthBrand name={t("i_brand")} v2={brandV2Enabled()} />\n      {invite.state === "ready"');
+  const end = page.indexOf("function needsTeamConsent");
+  assert.ok(start > 0 && end > start);
+  assert.equal(createHash("sha256").update(page.slice(start, end)).digest("hex"),
+    "61c521dda30123ce301dfa76b1821a962d8fa4d4b0a970992671434adf817fc9", "v2 markup changed");
+  const branch = page.slice(page.indexOf("if (invitePage?.brandV3 === true) {"), start);
+  assert.ok(branch.length > 0);
+  assert.match(branch, /describeInviteIdentity\(token, invite\.kind, inviteMeta\)/);
+  assert.equal(page.slice(0, page.indexOf("if (invitePage?.brandV3 === true) {")).includes("describeInviteIdentity("), false,
+    "identity is read only on the 3.0 path");
+  const line = readFileSync(new URL("../components/line-invite-entry.tsx", import.meta.url), "utf8");
+  assert.ok(line.includes('return <div><button className="btn block" type="button" disabled={busy} onClick={begin}>{copy.bind}</button>{failed ? <p role="status">{copy.unavailable}</p> : null}</div>;'));
+});
+
+test("T-OUT-1 the 3.0 accept files reach no sender", () => {
+  for (const rel of ["../components/v3/invite/invite-accept.tsx", "../components/v3/invite/invite-shell.tsx", "../components/v3/invite/invite-states.tsx",
+    "./invite-identity.ts", "./invite-brand.ts", "../i18n/lanes/brand-v3-invite-accept.ts"]) {
+    const src = readFileSync(new URL(rel, import.meta.url), "utf8");
+    assert.doesNotMatch(src, /sendMail|\/sms\/|twilio|TWILIO_|notification-delivery|line\/transport|pushMessage/i, rel);
+  }
+  const actions = readFileSync(new URL("./auth-actions.ts", import.meta.url), "utf8");
+  const v3 = actions.slice(actions.indexOf("export async function actionAcceptInviteV3"), actions.indexOf("export async function actionDescribeTeamJoin"));
+  assert.ok(v3.length > 0);
+  assert.doesNotMatch(v3, /sendMail|sms|twilio|TWILIO_|produceNotificationEvent|transport/i);
+});
