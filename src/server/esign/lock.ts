@@ -27,6 +27,13 @@ async function authorized(c: Connection, actor: SigningActor, caseId?: string, v
         )) OR ($4 IN ('owner','tenant') AND $5::text IS NULL AND $6::uuid IS NOT NULL AND EXISTS (
           SELECT 1 FROM esign_versions v JOIN esign_signers s ON s.version_id=v.id
            WHERE v.case_id=ec.id AND ($8::uuid IS NULL OR v.id=$8::uuid) AND s.id=$7::uuid AND s.party_role=$4
+          UNION ALL
+          -- B001-S3a: a party pending at send (not yet bound) whose contact is now linked to this user (lazy bind).
+          SELECT 1 FROM esign_versions v
+            CROSS JOIN LATERAL jsonb_array_elements(coalesce(v.state->'pendingSigners','[]'::jsonb)) p
+            JOIN contacts c ON c.org_id=o.id AND c.id::text=p->>'contactId'
+           WHERE v.case_id=ec.id AND ($8::uuid IS NULL OR v.id=$8::uuid) AND v.state->>'v3'='true'
+             AND p->>'role'=$4 AND c.user_id=$7::uuid AND c.archived_at IS NULL
         ) AND NOT EXISTS (SELECT 1 FROM org_members m WHERE m.org_id=o.id AND m.user_id=$7::uuid AND m.status='active' AND m.role IN ('admin','manager'))))`,
     [actor.orgId, actor.environment, actor.liveOrgId, actor.kind, actor.role, caseId ?? null, actor.userId, versionId ?? null],
   );

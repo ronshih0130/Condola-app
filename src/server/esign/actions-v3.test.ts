@@ -1,0 +1,65 @@
+// B001-S3a flag-OFF table for the 3.0 e-sign server actions (AGENTS.md §7, REVIEW-CHECKLIST 13): with e-sign OFF, org
+// e-sign OFF, brand_v3 OFF or a throwing brand lookup, each action 404s (NEXT_NOT_FOUND) after consent → session → flags,
+// with no form read, no flow call, no write and no audit.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import test from "node:test";
+import ts from "typescript";
+
+const requireHere = createRequire(import.meta.url);
+const FILE = "src/server/esign/actions-v3.ts";
+const ACTIONS = ["actionEsignSend3", "actionEsignStep3", "actionEsignSign3"];
+type Mode = "esignOff" | "orgOff" | "v3Off" | "v3Throws" | "on";
+
+function load(mode: Mode, calls: string[]) {
+  const code = ts.transpileModule(readFileSync(FILE, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const exports: Record<string, (arg: unknown) => Promise<unknown>> = {};
+  const notFound = () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); };
+  const mocks: Record<string, unknown> = {
+    "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => { calls.push("guard"); return s; } },
+    "next/headers": { headers: async () => { calls.push("headers"); return new Map(); } },
+    "next/navigation": { notFound },
+    "next/cache": { revalidatePath: () => calls.push("revalidate") },
+    "../brand-v3": { brandV3ReadForOrg: async () => { calls.push("v3"); if (mode === "v3Throws") throw new Error("lookup"); return mode !== "v3Off"; } },
+    "../consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
+    "../session": { getSession: async () => { calls.push("session"); return { orgId: "o", userId: "u", kind: "staff", role: "admin" }; } },
+    "./access": {
+      EsignUnavailable: class EsignUnavailable extends Error {},
+      esignEnabled: () => { calls.push("esign"); return mode !== "esignOff"; },
+      esignAvailableFor: async () => { calls.push("org"); return mode !== "orgOff"; },
+    },
+    "./send3": { sendSigning3: async () => { calls.push("flow"); return { leaseId: "l" }; } },
+    "./v3": { esignFlowV3: { step: async () => { calls.push("flow"); return { leaseId: "l" }; } } },
+  };
+  new Function("require", "exports", code)((name: string) => {
+    if (name in mocks) return mocks[name];
+    return requireHere(name);
+  }, exports);
+  return exports;
+}
+const poison = () => new Proxy({}, { get: (_t, key) => { if (key === "then") return undefined; throw new Error("input read: " + String(key)); } });
+
+test("3.0 e-sign actions: e-sign OFF, org e-sign OFF, brand_v3 OFF and a failed brand lookup are a 404 before any input read", async () => {
+  const exported = [...readFileSync(FILE, "utf8").matchAll(/^export async function (\w+)/gm)].map((m) => m[1]).sort();
+  assert.deepEqual(exported, [...ACTIONS].sort(), "every 3.0 e-sign action is in this flag-OFF table");
+  for (const mode of ["esignOff", "orgOff", "v3Off", "v3Throws"] as const) {
+    for (const name of ACTIONS) {
+      const calls: string[] = [];
+      const actions = load(mode, calls);
+      await assert.rejects(actions[name](poison()), /NEXT_NOT_FOUND/, `${name} ${mode}`);
+      assert.ok(!calls.includes("flow") && !calls.includes("headers") && !calls.includes("revalidate"), `${name} ${mode}: ${calls.join(",")}`);
+      assert.equal(calls.at(-1), "notFound", `${name} ${mode}`);
+    }
+  }
+});
+
+test("3.0 e-sign actions: ON reaches the flow after consent → e-sign → session → org → brand_v3", async () => {
+  const calls: string[] = [];
+  const actions = load("on", calls);
+  const form = new FormData();
+  for (const [k, v] of Object.entries({ caseId: "c", versionId: "v", step: "consent" })) form.set(k, v);
+  await actions.actionEsignStep3(form);
+  assert.deepEqual(calls.slice(0, 6), ["consent", "esign", "session", "guard", "org", "v3"]);
+  assert.ok(calls.includes("flow"));
+});

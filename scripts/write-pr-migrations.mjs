@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261124110000_b001_s3a_esign.sql": {
+    addOnly: false,
+    reason: "B-001 slice B001-S3a, the 3.0 e-sign back end (Ron PR-075; design notes r1 + r2, Codex design r1 FAIL / r2 PASS). Not add-only: it replaces the esign_signers party_role CHECK (adds company), drops NOT NULL on esign_signers.email (3.0 LINE-linked signers only, enforced by a new trigger), CREATE OR REPLACEs esign_version_guard and esign_child_guard (one marked edit each, md5 of the live bodies asserted first) and the RLS helpers app.esign_can_read / esign_can_read_version / esign_audit_summary (self-signer branch limited to tenant and owner rows), adds new BEFORE triggers that refuse writes (one open signing per lease for every version, 3.0 composition, expiry, eligibility) and new column grants. New columns are nullable or have a stored default (no rewrite). No flag, row or outbound change.",
+  },
   "supabase/migrations/20261124100000_b001_s3_bell.sql": {
     addOnly: false,
     reason: "B-001 slice B001-S3-bell (Codex r4 S3-R16; Ron PR-075; Round 15 OQ-7, Round 18 Q1; design note r1). Not add-only: it replaces the kind CHECK and b017_center_exact_source on app.b028_center_events (NOT VALID then VALIDATE; exact current definitions asserted first) and CREATE OR REPLACEs four center functions from their md5-asserted live bodies (b028_center_source_valid, b028_center_recipient_valid, b028_center_session, b064_center_session), adding e-sign branches only. Adds the private immutable table app.b001s3_esign_notices (RLS, no grants, UNIQUE(org_id,id), owner-only INSERT guard), app.b028_center_events.esign_notice_id with FK and UNIQUE, and two service_role writers that write nothing unless org esign_bell is on. 0 rows changed; nothing writes a delivery or notification-event table.",

@@ -167,6 +167,9 @@ test("direct review submission requires complete, signer/version/digest-bound de
   let authorizedLoads = 0;
   const c: Connection = {
     query: (async (sql: string, params: unknown[] = []) => {
+      // B001-S3a (S3A-R01): the legacy flow first confirms this is not a 3.0 org or a 3.0 version.
+      if (sql.startsWith("SELECT app.org_brand_v3_effective")) return { rows: [{ v3: false }], rowCount: 1 };
+      if (sql.startsWith("SELECT v.state->>'v3' AS v3")) return { rows: [{ v3: null }], rowCount: 1 };
       if (sql.startsWith("SELECT id FROM organizations")) {
         assert.match(sql, /FOR SHARE/);
         assert.deepEqual(params, [signer.orgId, signer.environment, signer.liveOrgId]);
