@@ -251,6 +251,13 @@ test('PLT-55 unknown LINE deadline keeps reservation, tries exactly one Email ev
  assert.equal((await db.query("SELECT reason FROM app.b120_handoff_deliveries LIMIT 1")).rows[0].reason,'line_unknown_possible_duplicate');
 });
 
+test('PLT-55 amendments 5/6: two legitimate legacy center rows for one job remain allowed',async()=>{
+ const ticket=(await db.query("INSERT INTO maintenance_tickets(org_id,property_id,lease_id,ticket_number,title,reported_by_contact_id) VALUES($1,$2,$3,999996,'Synthetic',$4) RETURNING id",[ORG_ID,property,lease,contact])).rows[0].id;
+ const job=(await db.query("INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,created_by) VALUES($1,$2,'Synthetic','+886900000001','Synthetic',$3,now()+interval '1 day',$4) RETURNING id",[ORG_ID,ticket,randomBytes(32).toString('hex'),USERS.admin])).rows[0].id;
+ for(let i=0;i<2;i++) await db.query("INSERT INTO app.b028_center_events(org_id,kind,ticket_id,job_id,occurred_at) SELECT org_id,'vendor_job_assigned',ticket_id,id,created_at FROM repair_vendor_jobs WHERE org_id=$1 AND id=$2",[ORG_ID,job]);
+ assert.equal((await db.query("SELECT count(*)::int n FROM app.b028_center_events WHERE org_id=$1 AND job_id=$2 AND b120_event_id IS NULL",[ORG_ID,job])).rows[0].n,2);
+});
+
 test('amendments 5/6: committed tenant acceptance notifies only the other vendor; B064 bell survives OFF',async()=>{
  await flag('tenant_visit');await flag('vendor_dispatch');await flag('vendor_account');
  const owner=(await db.query('SELECT po.id,po.owner_contact_id,c.user_id FROM property_owners po JOIN contacts c ON c.id=po.owner_contact_id WHERE po.org_id=$1 AND po.property_id=$2 AND c.user_id IS NOT NULL LIMIT 1',[ORG_ID,property])).rows[0];assert.ok(owner);
@@ -272,6 +279,10 @@ test('amendments 5/6: committed tenant acceptance notifies only the other vendor
   await db.query("INSERT INTO app.b026_vendor_job_accounts(job_id,org_id,contact_id,user_id) VALUES($1,$2,$3,$4)",[job,ORG_ID,vendor,vendorUser]);
   // PLT-55 amendments 5/6: the source hook must commit dispatch, not swallow a bell-producer error.
   assert.equal((await db.query("SELECT count(*)::int n FROM app.b120_handoff_events WHERE org_id=$1 AND source_id=$2 AND kind='dispatch_assigned'",[ORG_ID,job])).rows[0].n,1,'job insert must produce dispatch and its bell without a swallowed SQL error');
+  const dispatch=(await db.query("SELECT id FROM app.b120_handoff_events WHERE org_id=$1 AND source_id=$2 AND kind='dispatch_assigned'",[ORG_ID,job])).rows[0].id;
+  await db.query('SELECT app.b120_bell_emit($1,$2,true)',[ORG_ID,dispatch]);
+  assert.equal((await db.query("SELECT count(*)::int n FROM app.b028_center_events WHERE org_id=$1 AND job_id=$2 AND b120_dispatch_owned",[ORG_ID,job])).rows[0].n,1,'B120 dispatch replay must keep exactly one owned bell');
+  assert.equal((await db.query("SELECT count(*)::int n FROM app.b028_center_recipients r JOIN app.b028_center_events e ON e.org_id=r.org_id AND e.id=r.event_id WHERE e.org_id=$1 AND e.job_id=$2 AND e.b120_dispatch_owned",[ORG_ID,job])).rows[0].n,1,'B120 dispatch replay must keep exactly one vendor recipient');
   await db.query("INSERT INTO app.b013_repair_appointments(id,org_id,ticket_id,version_id,repair_vendor_job_id,event_kind,proposed_start,proposed_end,actor_id) VALUES($1,$2,$3,$4,$5,'vendor_proposed',now()+interval '1 day',now()+interval '25 hours',$6)",[appointment,ORG_ID,ticket,estimate,job,vendorUser]);
   await db.query('COMMIT');
  }catch(error){await db.query('ROLLBACK');throw error;}

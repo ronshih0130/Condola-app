@@ -21,6 +21,12 @@ const ctx: HandoffContext = { kind: "handover_published", persona: "tenant", con
  company: "測試公司", vars: { phase: "move_in" }, destination: `/t/handover/${id}?phase=move_in&version=${id}` };
 const sql = readFileSync("supabase/migrations/20261124160000_b120_handoff_notifications.sql", "utf8");
 
+test("PLT-55 amendments 5/6: dispatch uniqueness belongs only to B120 rows", () => {
+ assert.doesNotMatch(sql, /CREATE UNIQUE INDEX b120_center_legacy_job_once/);
+ assert.match(sql, /CREATE UNIQUE INDEX b120_center_dispatch_once ON app\.b028_center_events\(org_id,job_id\) WHERE b120_dispatch_owned/);
+ assert.match(sql, /b120_dispatch_owned boolean NOT NULL DEFAULT false/);
+});
+
 test("PLT-55 AC3 amendment 10: only approved copy, formal R16, gaps and en fail closed", () => {
  assert.equal(renderB120Copy("tenant_joined", "zh-TW", { tenant: "測試租客" }), "測試租客已加入");
  assert.equal(renderB120Copy("payment_report_edited", "zh-TW", {}), "租客已修改回報");

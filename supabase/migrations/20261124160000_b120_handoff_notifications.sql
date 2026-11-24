@@ -724,9 +724,13 @@ $$;
 -- B-064 bell mapping is independent of outbound admission, environment and personal switches.
 -- Payment and initial dispatch already have an authoritative center event: never create a second one.
 ALTER TABLE app.b028_center_events ADD COLUMN b120_event_id uuid;
--- Keep the original one-per-job dispatch bell while allowing distinct later acceptance occurrences.
+-- Only B-120's dispatch writer owns job dedupe. Legacy center writers may append
+-- several rows for one job; later B-120 acceptance bells use their own event key.
 ALTER TABLE app.b028_center_events DROP CONSTRAINT b028_center_events_org_id_job_id_key;
-CREATE UNIQUE INDEX b120_center_legacy_job_once ON app.b028_center_events(org_id,job_id) WHERE b120_event_id IS NULL;
+ALTER TABLE app.b028_center_events ADD COLUMN b120_dispatch_owned boolean NOT NULL DEFAULT false;
+ALTER TABLE app.b028_center_events ADD CONSTRAINT b120_center_dispatch_source CHECK
+ (NOT b120_dispatch_owned OR (kind='vendor_job_assigned' AND b120_event_id IS NULL AND job_id IS NOT NULL));
+CREATE UNIQUE INDEX b120_center_dispatch_once ON app.b028_center_events(org_id,job_id) WHERE b120_dispatch_owned;
 ALTER TABLE app.b028_center_events ADD CONSTRAINT b120_center_source_fk FOREIGN KEY(org_id,b120_event_id) REFERENCES app.b120_handoff_events(org_id,id);
 ALTER TABLE app.b028_center_events ADD CONSTRAINT b120_center_source_once UNIQUE(org_id,b120_event_id);
 ALTER TABLE app.b028_center_recipients ADD COLUMN b120_recipient_id uuid;
@@ -757,10 +761,13 @@ BEGIN
  SELECT * INTO e FROM app.b120_handoff_events WHERE org_id=p_org AND id=p_event AND created_tx_id=txid_current();
  IF NOT FOUND OR e.kind='payment_confirmed' THEN RETURN; END IF;
  IF e.kind='dispatch_assigned' THEN
-  -- Reuse the established vendor-job bell source and label. Existing rows win the job dedupe.
-  INSERT INTO app.b028_center_events(org_id,kind,ticket_id,job_id,occurred_at)
-   SELECT p_org,'vendor_job_assigned',j.ticket_id,j.id,j.created_at FROM public.repair_vendor_jobs j
-   WHERE j.org_id=p_org AND j.id=e.source_id ON CONFLICT DO NOTHING RETURNING id INTO ce;
+  -- Existing assignment bells win; the partial key also dedupes concurrent B-120 calls.
+  INSERT INTO app.b028_center_events(org_id,kind,ticket_id,job_id,occurred_at,b120_dispatch_owned)
+   SELECT p_org,'vendor_job_assigned',j.ticket_id,j.id,j.created_at,true FROM public.repair_vendor_jobs j
+   WHERE j.org_id=p_org AND j.id=e.source_id AND NOT EXISTS
+    (SELECT 1 FROM app.b028_center_events existing WHERE existing.org_id=p_org AND existing.job_id=j.id
+     AND existing.kind='vendor_job_assigned' AND existing.b120_event_id IS NULL)
+   ON CONFLICT DO NOTHING RETURNING id INTO ce;
   IF ce IS NULL THEN RETURN; END IF;
   INSERT INTO app.b028_center_recipients(org_id,event_id,persona,ticket_id,job_id)
    SELECT p_org,ce,'vendor_job',e.ticket_id,e.source_id FROM app.b120_handoff_recipients r
