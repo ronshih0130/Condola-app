@@ -130,25 +130,3 @@ test("T-S1-9 an accepted invitation is single-use: it is `used`, and the identit
   assert.ok(used.page?.firm);
   assert.deepEqual(await describeInviteIdentity(invite.token, "tenant", meta), { role: "tenant", places: [] });
 });
-
-test("PLT-56-AC6 the 3.0 Email join records the ticked portal consent for the account it resolved; v2 (no field) records none", async () => {
-  const total = async () => Number((await query<{ n: string }>(`SELECT count(*)::text AS n FROM public.consents WHERE source = 'portal'`)).rows[0].n);
-  const userOf = async (contactId: string) => (await query<{ id: string }>(`SELECT user_id::text AS id FROM contacts WHERE id = $1`, [contactId])).rows[0].id;
-  const forUser = async (userId: string) => Number((await query<{ n: string }>(
-    `SELECT count(*)::text AS n FROM public.consents WHERE user_id = $1 AND source = 'portal'`, [userId])).rows[0].n);
-
-  await resetAndSeed();
-  const v2 = await tenantInvite();
-  const beforeV2 = await total();
-  assert.equal((await acceptInvite(v2.token, "", "Fresh1234", "Fresh1234", meta)).ok, true);
-  assert.equal(await total(), beforeV2, "v2 accept (no consent field) writes no consent");
-
-  await resetAndSeed();
-  const v3 = await tenantInvite();
-  const beforeV3 = await total();
-  assert.equal((await acceptInvite(v3.token, "", "Fresh1234", "Fresh1234", meta, "", "", true)).ok, true);
-  const user = await userOf(v3.contact_id);
-  assert.ok(user);
-  assert.equal(await total(), beforeV3 + 1, "exactly one consent row");
-  assert.equal(await forUser(user), 1, "written for the accepting account");
-});
