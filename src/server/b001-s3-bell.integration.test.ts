@@ -12,6 +12,7 @@ import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
 import { centerSessionItems, centerSessionOpen, centerSessionPage } from "./notification-center";
 import { sessionLanding } from "./b064-notification-landing";
+import { centerCopy } from "../i18n/lanes/notification-center";
 import { EsignRepo, type TransactionRunner } from "./esign/repo";
 import type { Session } from "./types";
 
@@ -96,12 +97,14 @@ async function sentSigning(sender: Actor, l?: Lease): Promise<Signing> {
 }
 
 /** One writer call as service_role in its own transaction (committed unless `rollback`). */
-async function write(fn: "b001s3_bell_signer" | "b001s3_bell_halted", org: string, version: string, signer: string, opts: { rollback?: boolean; role?: string; setup?: () => Promise<unknown>; after?: () => Promise<unknown> } = {}) {
+async function write(fn: "b001s3_bell_signer" | "b001s3_bell_halted" | "b001s3_bell_expired", org: string, version: string, signer: string | null, opts: { rollback?: boolean; role?: string; setup?: () => Promise<unknown>; after?: () => Promise<unknown> } = {}) {
   await c.query("BEGIN");
   try {
     if (opts.setup) await opts.setup();
     await c.query(`SET LOCAL ROLE ${opts.role ?? "service_role"}`);
-    const n = (await c.query<{ n: number }>(`SELECT app.${fn}($1,$2,$3) n`, [org, version, signer])).rows[0].n;
+    const n = fn === "b001s3_bell_expired"
+      ? (await c.query<{ n: number }>(`SELECT app.${fn}($1,$2) n`, [org, version])).rows[0].n
+      : (await c.query<{ n: number }>(`SELECT app.${fn}($1,$2,$3) n`, [org, version, signer])).rows[0].n;
     await c.query("RESET ROLE");
     if (opts.after) await opts.after();
     await c.query(opts.rollback ? "ROLLBACK" : "COMMIT");
@@ -142,6 +145,9 @@ async function inner(a: Actor) {
       [ORG_ID, a.sessionId, a.kind, a.role])).rows;
   } finally { await c.query("ROLLBACK"); }
 }
+/** MGT-158-AC20 / AC21 (Round 21, PROVISIONAL): the fixed bell-list title per e-sign kind. */
+const TITLES: Record<string, string> = { esign_sign_requested: "租約待你簽署", esign_signer_assigned: "租約待你代表公司簽署",
+  esign_objected: "簽署人不同意以電子方式簽署", esign_identity_failed: "簽署人的身分驗證未通過", esign_expired: "簽署已過期" };
 const memberId = async (u: string) => (await c.query<{ id: string }>(`SELECT id::text FROM org_members WHERE org_id=$1 AND user_id=$2`, [ORG_ID, u])).rows[0].id;
 
 // ---------- RED witnesses ----------
@@ -192,6 +198,7 @@ test("catalog: writers service-only definers; helpers, guard and table closed; c
      FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='app' AND p.proname LIKE 'b001s3\\_%' ORDER BY 1`)).rows;
   assert.deepEqual(fns.map(f => [f.sig, f.definer, f.service, f.auth, f.anon, f.pub]), [
     ["app.b001s3_bell_enabled(uuid)", true, false, false, false, false],
+    ["app.b001s3_bell_expired(uuid,uuid)", true, true, false, false, false],
     ["app.b001s3_bell_halted(uuid,uuid,uuid)", true, true, false, false, false],
     ["app.b001s3_bell_sender(uuid,uuid)", true, false, false, false, false],
     ["app.b001s3_bell_signer(uuid,uuid,uuid)", true, true, false, false, false],
@@ -200,7 +207,7 @@ test("catalog: writers service-only definers; helpers, guard and table closed; c
   for (const f of fns) assert.equal(f.config?.[0], "search_path=pg_catalog, pg_temp", f.sig);
   // The guard's authority (the table owner) is the role that owns both writers.
   const owners = (await c.query<{ same: boolean }>(`SELECT (SELECT relowner FROM pg_class WHERE oid='app.b001s3_esign_notices'::regclass) = ALL(ARRAY(SELECT proowner FROM pg_proc
-    WHERE oid IN ('app.b001s3_bell_signer(uuid,uuid,uuid)'::regprocedure,'app.b001s3_bell_halted(uuid,uuid,uuid)'::regprocedure))) same`)).rows[0];
+    WHERE oid IN ('app.b001s3_bell_signer(uuid,uuid,uuid)'::regprocedure,'app.b001s3_bell_halted(uuid,uuid,uuid)'::regprocedure,'app.b001s3_bell_expired(uuid,uuid)'::regprocedure))) same`)).rows[0];
   assert.equal(owners.same, true);
   const table = (await c.query<{ rls: boolean; granted: boolean }>(`SELECT cl.relrowsecurity rls, EXISTS(SELECT 1 FROM pg_roles r WHERE r.rolname IN ('anon','authenticated','service_role')
     AND has_table_privilege(r.rolname,cl.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')) granted FROM pg_class cl WHERE cl.oid='app.b001s3_esign_notices'::regclass`)).rows[0];
@@ -208,7 +215,7 @@ test("catalog: writers service-only definers; helpers, guard and table closed; c
   const checks = Object.fromEntries((await c.query<{ name: string; def: string; valid: boolean }>(`SELECT conname name,pg_get_constraintdef(oid) def,convalidated valid FROM pg_constraint
     WHERE conrelid='app.b028_center_events'::regclass AND conname IN ('b028_center_events_kind_check','b017_center_exact_source')`)).rows.map(r => [r.name, r]));
   assert.ok(checks.b028_center_events_kind_check.valid && checks.b017_center_exact_source.valid);
-  for (const k of ["esign_sign_requested", "esign_signer_assigned", "esign_objected", "esign_identity_failed", "vendor_job_assigned", "rent_due"]) assert.match(checks.b028_center_events_kind_check.def, new RegExp(`'${k}'`));
+  for (const k of ["esign_sign_requested", "esign_signer_assigned", "esign_objected", "esign_identity_failed", "esign_expired", "vendor_job_assigned", "rent_due"]) assert.match(checks.b028_center_events_kind_check.def, new RegExp(`'${k}'`));
   // The exact-source CHECK refuses an e-sign kind with any other source and a non-e-sign kind with an e-sign notice.
   await c.query("BEGIN");
   try {
@@ -419,9 +426,12 @@ test("flag: OFF writes nothing and hides stored rows; readers and destinations f
   for (const [a, persona, kind] of cases) {
     const id = await rid(persona, a.userId);
     assert.ok((await inner(a)).some(r => r.recipient_id === id && r.kind === kind), `${persona} listed by the DB reader`);
-    // The app list pages skip e-sign kinds until their sentences are recorded (OQ-1); open carries them.
-    assert.ok(!(await centerSessionPage(session(a))).items.some(i => i.recipient_id === id), `${persona} 3.0 list skips it`);
-    assert.ok(!(await centerSessionItems(session(a))).items.some(i => i.recipient_id === id), `${persona} legacy list skips it`);
+    // MGT-158-AC20 (Round 21): the lists show the row, with the fixed title for its kind and the place for the sub-line.
+    const row = (await centerSessionPage(session(a))).items.find(i => i.recipient_id === id);
+    assert.ok(row, `${persona} 3.0 list shows it`);
+    assert.equal(row.kind, kind); assert.equal(row.place, s.place);
+    assert.equal(centerCopy("zh-TW").kinds[row.kind], TITLES[kind]);
+    assert.ok((await centerSessionItems(session(a))).items.some(i => i.recipient_id === id && i.kind === kind), `${persona} legacy list shows it`);
     const opened = await centerSessionOpen(session(a), id);
     assert.ok(opened?.destination, persona);
     assert.deepEqual([opened.item.kind, opened.destination.kind, opened.destination.ref, opened.destination.lease, opened.destination.property], [kind, "esign", s.version, s.lease, s.property]);
@@ -461,4 +471,61 @@ test("flag: OFF writes nothing and hides stored rows; readers and destinations f
   } finally {
     await c.query(`UPDATE organizations SET feature_flags=feature_flags || '{"esign_bell":true,"brand_v3":true}'::jsonb WHERE id=$1`, [ORG_ID]);
   }
+});
+
+test("MGT-158-AC21 expiry: the sender (manager) and every admin, signers none, once per version; refused before the deadline; titles", async () => {
+  for (const [kind, title] of Object.entries(TITLES)) assert.equal(centerCopy("zh-TW").kinds[kind as keyof ReturnType<typeof centerCopy>["kinds"]], title);
+  const manager = await actor(USERS.manager, "staff", "manager");
+  const s = await sentSigning(manager);
+  const before = await outbound();
+  const signBy = (at: string) => () => c.query(`UPDATE esign_versions SET state=state || jsonb_build_object('signBy',$2::text) WHERE id=$1`, [s.version, at]);
+  // No deadline (today's v2 state), a future deadline, or a malformed one: refused.
+  await refused(write("b001s3_bell_expired", ORG_ID, s.version, null), "23514", /E-sign notice unavailable/);
+  await refused(write("b001s3_bell_expired", ORG_ID, s.version, null, { setup: signBy(new Date(Date.now() + 3600_000).toISOString()) }), "23514", /E-sign notice unavailable/);
+  await refused(write("b001s3_bell_expired", ORG_ID, s.version, null, { setup: signBy("tomorrow") }), "23514", /E-sign notice unavailable/);
+  // Cross-org with org B's flag on: refused.
+  await refused(write("b001s3_bell_expired", ORG2_ID, s.version, null, { setup: async () => {
+    await signBy(new Date(Date.now() - 60_000).toISOString())();
+    await c.query(`UPDATE organizations SET feature_flags=feature_flags || '{"brand_v2":true,"brand_v3":true,"esign_bell":true}'::jsonb WHERE id=$1`, [ORG2_ID]);
+  } }), "23514", /E-sign notice unavailable/);
+  // Every signer signed: nothing has expired.
+  await refused(write("b001s3_bell_expired", ORG_ID, s.version, null, { setup: async () => {
+    await signBy(new Date(Date.now() - 60_000).toISOString())();
+    await c.query(`ALTER TABLE esign_signers DISABLE TRIGGER USER`);
+    await c.query(`UPDATE esign_signers SET signed_at=now() WHERE version_id=$1`, [s.version]);
+    await c.query(`ALTER TABLE esign_signers ENABLE TRIGGER USER`);
+  } }), "23514", /E-sign notice unavailable/);
+  // Past the deadline with a signer unsigned: the manager sender and the admin; no tenant or owner row.
+  assert.equal(await write("b001s3_bell_expired", ORG_ID, s.version, null, { setup: signBy(new Date(Date.now() - 60_000).toISOString()),
+    after: async () => assert.deepEqual(await outbound(), before, "no outbound row inside the writer's transaction") }), 2);
+  assert.deepEqual((await recipients(s.version)).map(r => [r.kind, r.persona, r.user]).sort(),
+    [["esign_expired", "staff", USERS.admin], ["esign_expired", "staff", USERS.manager]].sort());
+  assert.equal(await write("b001s3_bell_expired", ORG_ID, s.version, null), 0, "once per version");
+  assert.equal((await c.query<{ n: number }>(`SELECT count(*)::int n FROM app.b001s3_esign_notices WHERE version_id=$1 AND kind='esign_expired' AND subject_user_id IS NULL`, [s.version])).rows[0].n, 1);
+  // A signer is never an expiry recipient (forged insert in the writer's own transaction), and a halted version can also expire.
+  const h = await sentSigning(manager);
+  await repo.apply(await actor(h.tenant, "tenant", null), h.caseId, { type: "object", versionId: h.version, signerId: h.tenant, at: new Date().toISOString() });
+  await c.query("BEGIN");
+  try {
+    await c.query(`UPDATE esign_versions SET state=state || jsonb_build_object('signBy',$2::text) WHERE id=$1`, [h.version, new Date(Date.now() - 60_000).toISOString()]);
+    await c.query("SET LOCAL ROLE service_role");
+    assert.equal((await c.query<{ n: number }>(`SELECT app.b001s3_bell_expired($1,$2) n`, [ORG_ID, h.version])).rows[0].n, 2);
+    await c.query("RESET ROLE");
+    const ev = (await c.query<{ id: string }>(`SELECT e.id::text FROM app.b028_center_events e JOIN app.b001s3_esign_notices n ON n.id=e.esign_notice_id WHERE n.version_id=$1 AND e.kind='esign_expired'`, [h.version])).rows[0].id;
+    for (const [persona, principal, contact, member] of [["tenant", h.tenant, h.tenantContact, null], ["owner", h.owner, h.ownerContact, null], ["staff", USERS.accountant, null, await memberId(USERS.accountant)]] as const) {
+      await c.query("SAVEPOINT f");
+      await refused(c.query(`INSERT INTO app.b028_center_recipients(org_id,event_id,persona,principal_user_id,contact_id,member_id) VALUES($1,$2,$3,$4,$5,$6)`, [ORG_ID, ev, persona, principal, contact, member]), "23514", /Invalid recipient/);
+      await c.query("ROLLBACK TO SAVEPOINT f");
+    }
+  } finally { await c.query("ROLLBACK"); }
+  // The staff rows list with the expiry title and open the lease 簽約 card.
+  const id = (await c.query<{ id: string }>(`SELECT r.id::text FROM app.b028_center_recipients r JOIN app.b028_center_events e ON e.id=r.event_id JOIN app.b001s3_esign_notices n ON n.id=e.esign_notice_id
+    WHERE n.version_id=$1 AND r.principal_user_id=$2`, [s.version, USERS.manager])).rows[0].id;
+  const row = (await centerSessionPage(session(manager))).items.find(i => i.recipient_id === id);
+  assert.equal(row && centerCopy("zh-TW").kinds[row.kind], "簽署已過期");
+  const opened = await centerSessionOpen(session(manager), id);
+  assert.ok(opened?.destination);
+  const landing = await sessionLanding(session(manager), opened, { billCursor: async () => ({ found: false }) });
+  assert.equal(new URL(landing.location, "https://app.example.test").pathname, `/m/leases/${s.lease}`);
+  assert.deepEqual(await outbound(), before);
 });

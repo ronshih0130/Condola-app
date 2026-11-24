@@ -10,7 +10,7 @@
 --      No FK to the e-sign tables (retention disposal deletes cases); lease FK only. Inserts only as the writers' owner.
 --  (2) app.b028_center_events: esign_notice_id + FK + UNIQUE; the kind CHECK and b017_center_exact_source gain a fourth,
 --      e-sign source branch (exact current definitions asserted first).
---  (3) Writers app.b001s3_bell_signer / app.b001s3_bell_halted: SECURITY DEFINER, EXECUTE for service_role only. Kind,
+--  (3) Writers app.b001s3_bell_signer / _halted / _expired (MGT-158-AC21, Round 21 PROVISIONAL): SECURITY DEFINER, EXECUTE for service_role only. Kind,
 --      sender and recipients come from DB facts; no auth.uid() or other caller-settable setting is read.
 --  (4) CREATE OR REPLACE from the exact live bodies (md5 asserted first) with e-sign branches only:
 --      b028_center_source_valid, b028_center_recipient_valid, b028_center_session (owner rows: S3-R16) and
@@ -54,15 +54,18 @@ CREATE TABLE app.b001s3_esign_notices (
  lease_id uuid NOT NULL,
  case_id uuid NOT NULL,
  version_id uuid NOT NULL,
- kind text NOT NULL CHECK (kind IN ('esign_sign_requested','esign_signer_assigned','esign_objected','esign_identity_failed')),
- subject_user_id uuid NOT NULL REFERENCES auth.users(id),
+ kind text NOT NULL CHECK (kind IN ('esign_sign_requested','esign_signer_assigned','esign_objected','esign_identity_failed','esign_expired')),
+ -- The signer the notice is about; none for an expiry, which is about the whole signing (once per version).
+ subject_user_id uuid REFERENCES auth.users(id),
  sender_user_id uuid REFERENCES auth.users(id),
  occurred_at timestamptz NOT NULL DEFAULT clock_timestamp(),
  created_tx_id bigint NOT NULL DEFAULT txid_current(),
  UNIQUE (org_id,id),
  UNIQUE (org_id,version_id,kind,subject_user_id),
+ CHECK ((kind='esign_expired') = (subject_user_id IS NULL)),
  FOREIGN KEY (org_id,lease_id) REFERENCES public.leases(org_id,id)
 );
+CREATE UNIQUE INDEX b001s3_esign_expired_once ON app.b001s3_esign_notices(org_id,version_id) WHERE kind='esign_expired';
 ALTER TABLE app.b001s3_esign_notices ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON app.b001s3_esign_notices FROM PUBLIC,anon,authenticated,service_role;
 
@@ -90,7 +93,7 @@ ALTER TABLE app.b028_center_events ADD CONSTRAINT b001s3_center_esign_scope FORE
 ALTER TABLE app.b028_center_events ADD CONSTRAINT b001s3_center_esign_unique UNIQUE (org_id,esign_notice_id);
 ALTER TABLE app.b028_center_events DROP CONSTRAINT b028_center_events_kind_check;
 ALTER TABLE app.b028_center_events ADD CONSTRAINT b028_center_events_kind_check CHECK (kind IN ('rent_due','rent_overdue','rent_manual','payment_confirmed','payment_rejected','payment_reversed','vendor_job_assigned',
- 'esign_sign_requested','esign_signer_assigned','esign_objected','esign_identity_failed')) NOT VALID;
+ 'esign_sign_requested','esign_signer_assigned','esign_objected','esign_identity_failed','esign_expired')) NOT VALID;
 ALTER TABLE app.b028_center_events VALIDATE CONSTRAINT b028_center_events_kind_check;
 ALTER TABLE app.b028_center_events DROP CONSTRAINT b017_center_exact_source;
 ALTER TABLE app.b028_center_events ADD CONSTRAINT b017_center_exact_source CHECK (
@@ -159,7 +162,7 @@ BEGIN
     WHERE m.id=NEW.member_id AND m.user_id=NEW.principal_user_id AND NEW.principal_user_id=v_esn.subject_user_id AND v_esn.sender_user_id IS DISTINCT FROM v_esn.subject_user_id
      AND m.org_id=CASE WHEN o.environment='sandbox' THEN o.live_org_id ELSE o.id END
      AND m.status = 'active' AND m.role IN ('admin','manager') FOR SHARE OF m NOWAIT;
-  ELSIF v_esn.kind IN ('esign_objected','esign_identity_failed') AND NEW.persona='staff' THEN
+  ELSIF v_esn.kind IN ('esign_objected','esign_identity_failed','esign_expired') AND NEW.persona='staff' THEN
    PERFORM 1 FROM public.org_members m JOIN public.organizations o ON o.id=NEW.org_id
     WHERE m.id=NEW.member_id AND m.user_id=NEW.principal_user_id
      AND m.org_id=CASE WHEN o.environment='sandbox' THEN o.live_org_id ELSE o.id END
@@ -274,7 +277,7 @@ BEGIN
   IF p_persona='staff' THEN
    IF NOT EXISTS (SELECT 1 FROM public.org_members m JOIN public.organizations o ON o.id=p_org WHERE m.id=r.member_id AND m.user_id=v_actor AND m.status='active' AND m.role::text=p_role AND m.org_id=CASE WHEN o.environment='sandbox' THEN o.live_org_id ELSE o.id END
      AND ((r.ekind LIKE 'payment_%' AND m.role IN ('admin','manager','accountant')) OR (r.ekind IN ('rent_due','rent_overdue','rent_manual') AND m.role IN ('admin','manager')) OR (r.ekind='vendor_job_assigned' AND m.role IN ('admin','manager','maintenance'))
-     OR (r.esign_notice_id IS NOT NULL AND r.ekind IN ('esign_signer_assigned','esign_objected','esign_identity_failed') AND m.role IN ('admin','manager')))) THEN CONTINUE; END IF;
+     OR (r.esign_notice_id IS NOT NULL AND r.ekind IN ('esign_signer_assigned','esign_objected','esign_identity_failed','esign_expired') AND m.role IN ('admin','manager')))) THEN CONTINUE; END IF;
   ELSIF p_persona='tenant' THEN
    IF v_lease IS NULL THEN CONTINUE; END IF;
    IF r.ticket_id IS NOT NULL THEN PERFORM app.lock_tables_nowait_retry(ARRAY['public.contacts']::regclass[], 'SHARE'); END IF;
@@ -497,5 +500,43 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION app.b001s3_bell_halted(uuid,uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.b001s3_bell_halted(uuid,uuid,uuid) TO service_role;
+
+-- MGT-158-AC21 (Round 21, PROVISIONAL): 簽署期限 passed with a signer unsigned → one bell row 「簽署已過期」 for the sender (an
+-- active manager or admin) and every active admin; signers get none (a re-send gives them a new esign_sign_requested).
+-- The deadline is S3a's real expiry, mirrored in the version state as signBy (design note r2 §2.2 of b001-s3: state->>'signBy'
+-- = sign_by); a version without it, or before it, is refused. Halted versions can expire too. Once per version.
+CREATE FUNCTION app.b001s3_bell_expired(p_org uuid,p_version uuid) RETURNS integer
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog, pg_temp SET lock_timeout='3s' AS $$
+DECLARE v record; v_sign_by timestamptz; v_sender uuid; v_notice uuid; v_at timestamptz; v_event uuid; v_count integer;
+BEGIN
+ IF p_org IS NULL OR p_version IS NULL THEN RAISE EXCEPTION 'E-sign notice unavailable' USING ERRCODE='22023'; END IF;
+ IF NOT app.b001s3_bell_enabled(p_org) THEN RETURN 0; END IF;
+ SELECT ec.id AS case_id,ec.lease_id,ev.status,ev.state->>'signBy' AS sign_by,coalesce(o.live_org_id,o.id) AS member_org INTO v
+  FROM public.esign_versions ev JOIN public.esign_cases ec ON ec.id=ev.case_id JOIN public.organizations o ON o.id=ec.org_id
+  WHERE ev.id=p_version AND ec.org_id=p_org FOR SHARE OF ev,ec NOWAIT;
+ IF NOT FOUND OR v.status NOT IN ('sent','partially_signed') OR v.sign_by IS NULL
+   OR v.sign_by !~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$' THEN
+  RAISE EXCEPTION 'E-sign notice unavailable' USING ERRCODE='23514';
+ END IF;
+ v_sign_by:=v.sign_by::timestamptz;
+ IF v_sign_by>clock_timestamp() OR NOT EXISTS (SELECT 1 FROM public.esign_signers es WHERE es.version_id=p_version AND es.signed_at IS NULL) THEN
+  RAISE EXCEPTION 'E-sign notice unavailable' USING ERRCODE='23514';
+ END IF;
+ v_sender:=app.b001s3_bell_sender(v.case_id,p_version);
+ INSERT INTO app.b001s3_esign_notices(org_id,lease_id,case_id,version_id,kind,subject_user_id,sender_user_id)
+  VALUES(p_org,v.lease_id,v.case_id,p_version,'esign_expired',NULL,v_sender)
+  ON CONFLICT (org_id,version_id) WHERE kind='esign_expired' DO NOTHING RETURNING id,occurred_at INTO v_notice,v_at;
+ IF v_notice IS NULL THEN RETURN 0; END IF;
+ INSERT INTO app.b028_center_events(org_id,kind,esign_notice_id,occurred_at) VALUES(p_org,'esign_expired',v_notice,v_at) RETURNING id INTO v_event;
+ INSERT INTO app.b028_center_recipients(org_id,event_id,persona,principal_user_id,member_id)
+  SELECT p_org,v_event,'staff',m.user_id,m.id FROM public.org_members m
+   WHERE m.org_id=v.member_org AND m.status = 'active'
+    AND (m.role='admin' OR (m.role='manager' AND m.user_id=v_sender))
+   ORDER BY m.id;
+ GET DIAGNOSTICS v_count=ROW_COUNT;
+ RETURN v_count;
+END $$;
+REVOKE ALL ON FUNCTION app.b001s3_bell_expired(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION app.b001s3_bell_expired(uuid,uuid) TO service_role;
 
 COMMIT;
