@@ -1,9 +1,21 @@
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
-import type { Client } from "pg";
-import { FlowError } from "./errors";
+import { svc } from "./db";
+import { FlowError, logServerError } from "./errors";
 import { requireOrgScope } from "./org-guard";
+import { assertPerm } from "./perms";
+import { isUuid } from "./repair-rules";
 import type { Session } from "./types";
+import { settlementBigint, settlementMinor, SETTLEMENT_MAX_LINES } from "../lib/deposit-settlement";
 
+/**
+ * B-011 S1a deposit-settlement writers (design note r3, hub 20-build/receipts/b011/): open, edit the draft and send.
+ * Each call is one service_role transaction around one SQL gateway (app.b011_open / app.b011_edit_draft / app.b011_send /
+ * app.b011_view). The gateways repeat every admission themselves (env/live tuple, live session, b017 'pay.record', the
+ * deposit_settlement flag) after taking their locks; this module adds the effective-permission gate and strict parsing.
+ * MGT-107-AC7: admin, manager and accountant write (pay.record); maintenance, tenants and owners are refused.
+ * Refunds and top-ups (recordPayment) and evidence (attachEvidence) stay disabled until S1b / S1c.
+ * Nothing here sends anything, and nothing posts to the ledger or the owner report (Ron PR-071, OQ-11).
+ */
 export type DepositSettlementStatus = { enabled: false };
 
 /** Build-only inert status. Preserves the synchronous, always-OFF contract. */
@@ -12,12 +24,12 @@ export function getDepositSettlementStatus(session: Session): DepositSettlementS
   return { enabled: false };
 }
 
-/** Fail closed without a reader client; build-only writers never supply one. */
+/** Fail closed without a reader client. */
 export async function isDepositSettlementEnabled(
   session: Session,
-  client?: Pick<Client, "query">,
+  client?: Pick<import("pg").Client, "query">,
 ): Promise<boolean> {
-  session = await guardEffectiveSession(session, "leases.edit");
+  session = await guardEffectiveSession(session, "pay.record");
   requireOrgScope(session);
   if (!client) return false;
   try {
@@ -35,77 +47,223 @@ export async function isDepositSettlementEnabled(
   }
 }
 
-export type DepositSettlementWriteResult = { ok: false; reason: "disabled" };
-type SettlementTarget = { leaseId: string; settlementId: string };
-type RevisionTarget = SettlementTarget & { expectedRevision: string };
+export type SettlementFailure = "disabled" | "forbidden" | "invalid" | "state" | "exists" | "conflict" | "busy" | "failed";
+export type SettlementPositionView = {
+  versionNo: number; depositMinor: string; totalMinor: string; refundDueMinor: string; topupDueMinor: string;
+  refundedMinor: string; toppedUpMinor: string; remainingRefundMinor: string; remainingTopupMinor: string;
+};
+export type DepositSettlementWriteResult =
+  | { ok: true; settlementId: string; revision: string; draftVersion?: number; lineId?: string | null; versionNo?: number;
+      position?: SettlementPositionView; replayed: boolean }
+  | { ok: false; reason: "stale"; revision: string; depositMinor?: string; totalMinor?: string; lineCount?: number }
+  | { ok: false; reason: SettlementFailure; settlementId?: string };
+type Deps = { transaction?: typeof svc };
 
-/** Build-only: no writer obtains or passes a DB client. */
-export async function openSettlement(session: Session, _input: {
-  leaseId: string;
-  basis: "move_out";
-  depositHeldMinor: string;
-  currency: string;
-  sourceHandoverRecordId?: string;
-}): Promise<DepositSettlementWriteResult> {
-  session = await guardEffectiveSession(session, "leases.edit");
-  requireOrgScope(session);
-  const enabled = await isDepositSettlementEnabled(session);
-  if (!enabled) return { ok: false, reason: "disabled" };
-  throw new FlowError("errors.notFound");
+const str = (value: unknown): value is string => typeof value === "string";
+const uuid = (value: unknown): value is string => str(value) && isUuid(value);
+const revisionText = (value: unknown): value is string => str(value) && /^[1-9][0-9]{0,18}$/.test(value) && BigInt(value) <= BigInt("9223372036854775807");
+const POSITION_KEYS = ["depositMinor", "totalMinor", "refundDueMinor", "topupDueMinor", "refundedMinor", "toppedUpMinor",
+  "remainingRefundMinor", "remainingTopupMinor"] as const;
+
+function sqlCode(error: unknown): unknown {
+  const e = error as { code?: unknown; cause?: { code?: unknown } } | null;
+  return e?.code ?? e?.cause?.code;
 }
 
-export async function addOrUpdateLine(session: Session, _input: RevisionTarget & {
-  lineId: string;
-  itemKey?: string;
-  amountMinor: string;
-  reason: string;
-  sourceLeaseChargeId?: string;
-}): Promise<DepositSettlementWriteResult> {
-  session = await guardEffectiveSession(session, "leases.edit");
-  requireOrgScope(session);
-  const enabled = await isDepositSettlementEnabled(session);
-  if (!enabled) return { ok: false, reason: "disabled" };
-  throw new FlowError("errors.notFound");
+/** The position object both the writer answers and the reader carry; null when malformed. */
+export function parsePosition(value: unknown): SettlementPositionView | null {
+  const v = value as Record<string, unknown> | null;
+  if (!v || typeof v !== "object" || !Number.isInteger(v.versionNo) || (v.versionNo as number) < 1) return null;
+  if (!POSITION_KEYS.every(key => settlementBigint(v[key]))) return null;
+  if (!settlementMinor(v.depositMinor) || !settlementMinor(v.totalMinor)) return null;
+  const refund = BigInt(v.remainingRefundMinor as string), topup = BigInt(v.remainingTopupMinor as string);
+  if (refund > BigInt(0) && topup > BigInt(0)) return null;
+  // The gross figures of the sent version: refund due = max(0, D − T), top-up due = max(0, T − D) (G7).
+  const gross = BigInt(v.depositMinor as string) - BigInt(v.totalMinor as string);
+  if (v.refundDueMinor !== (gross > BigInt(0) ? gross : BigInt(0)).toString() || v.topupDueMinor !== (gross < BigInt(0) ? -gross : BigInt(0)).toString()) return null;
+  const net = BigInt(v.depositMinor as string) - BigInt(v.totalMinor as string) - BigInt(v.refundedMinor as string) + BigInt(v.toppedUpMinor as string);
+  if (refund - topup !== net) return null;
+  return v as unknown as SettlementPositionView;
 }
 
-export async function attachEvidence(session: Session, _input: RevisionTarget & {
-  evidenceId: string;
-  lineId?: string;
-  source:
-    | { kind: "handover_attachment"; attachmentId: string }
-    | { kind: "settlement_upload"; completedUploadId: string };
-}): Promise<DepositSettlementWriteResult> {
-  session = await guardEffectiveSession(session, "leases.edit");
-  requireOrgScope(session);
-  const enabled = await isDepositSettlementEnabled(session);
-  if (!enabled) return { ok: false, reason: "disabled" };
-  throw new FlowError("errors.notFound");
+/** Strict mapping of a gateway answer. Anything unexpected is a failure, never a success. */
+export function parseWriteAnswer(op: "open" | "edit" | "send", value: unknown): DepositSettlementWriteResult {
+  const v = value as Record<string, unknown> | null;
+  const status = v?.status;
+  if (status === "saved" && uuid(v?.settlementId) && revisionText(String(v?.revision ?? "")) && typeof v?.replayed === "boolean") {
+    const revision = String(v.revision);
+    if (op === "send") {
+      const position = parsePosition(v.position);
+      if (!Number.isInteger(v.versionNo) || (v.versionNo as number) < 1 || !position || position.versionNo !== v.versionNo) return { ok: false, reason: "failed" };
+      return { ok: true, settlementId: v.settlementId, revision, versionNo: v.versionNo as number, position, replayed: v.replayed };
+    }
+    if (!Number.isInteger(v.draftVersion) || (v.draftVersion as number) < 1) return { ok: false, reason: "failed" };
+    if (op === "edit" && !(v.lineId === null || v.lineId === undefined || uuid(v.lineId))) return { ok: false, reason: "failed" };
+    return { ok: true, settlementId: v.settlementId, revision, draftVersion: v.draftVersion as number,
+      lineId: op === "edit" ? (v.lineId as string | null | undefined) ?? null : undefined, replayed: v.replayed };
+  }
+  if (status === "stale" && revisionText(String(v?.revision ?? ""))) {
+    const out: DepositSettlementWriteResult = { ok: false, reason: "stale", revision: String(v!.revision) };
+    if (op === "send" && settlementMinor(v!.depositMinor) && settlementBigint(v!.totalMinor) && Number.isInteger(v!.lineCount))
+      return { ...out, depositMinor: v!.depositMinor as string, totalMinor: v!.totalMinor as string, lineCount: v!.lineCount as number };
+    return out;
+  }
+  if (status === "exists" && uuid(v?.settlementId)) return { ok: false, reason: "exists", settlementId: v!.settlementId as string };
+  if (status === "disabled" || status === "invalid" || status === "state" || status === "conflict") return { ok: false, reason: status };
+  logServerError("b011_write", new Error(`Unexpected settlement answer ${String(status)}`));
+  return { ok: false, reason: "failed" };
 }
 
-export async function finalizeSettlement(session: Session, _input: RevisionTarget & {
-  expectedTotalDeductionMinor: string;
-}): Promise<DepositSettlementWriteResult> {
-  session = await guardEffectiveSession(session, "leases.edit");
-  requireOrgScope(session);
-  const enabled = await isDepositSettlementEnabled(session);
-  if (!enabled) return { ok: false, reason: "disabled" };
-  throw new FlowError("errors.notFound");
+/** A custom-role denial from the mapped guard becomes the documented `forbidden` result, never a rejection. */
+function denied(error: unknown): null {
+  if (error instanceof FlowError) return null;
+  throw error;
 }
 
-export async function recordPayment(session: Session, _input: SettlementTarget & {
-  requestId: string;
-  direction: "refund" | "top_up";
-  amountMinor: string;
-  currency: string;
-  method: string;
-  accountLast5?: string;
-  payeeAccountId?: string;
-  externalRef?: string;
-  recordNote?: string;
+/** After the mapped guard: a staff session with pay.record and a well-formed scope, else null (forbidden). */
+function staffScope(session: Session | null): Session | null {
+  if (!session || session.kind !== "staff") return null;
+  try { assertPerm(session, "pay.record"); } catch { return null; }
+  if (!uuid(session.orgId) || !uuid(session.liveOrgId) || !uuid(session.sessionId) || !uuid(session.userId)
+    || !["live", "sandbox"].includes(session.environment)) return null;
+  return session;
+}
+
+async function call(session: Session, sql: string, params: unknown[], op: "open" | "edit" | "send", deps: Deps): Promise<DepositSettlementWriteResult> {
+  try {
+    const result = await (deps.transaction ?? svc)(session.userId, async client => {
+      await client.query("SET LOCAL statement_timeout = '5s'");
+      await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [session.orgId, session.environment]);
+      return (await client.query<{ result: unknown }>(sql, params)).rows[0]?.result ?? null;
+    });
+    return parseWriteAnswer(op, result);
+  } catch (error) {
+    const code = sqlCode(error);
+    if (code === "42501") return { ok: false, reason: "forbidden" };
+    if (code === "55P03") return { ok: false, reason: "busy" };
+    logServerError(`b011_${op}`, error);
+    return { ok: false, reason: "failed" };
+  }
+}
+
+/** MGT-107-AC1/AC7: open the move-out settlement draft (version 1) with the deposit received (minor units). */
+export async function openSettlement(input: Session, form: { requestId: string; leaseId: string; depositHeldMinor: string }, deps: Deps = {}): Promise<DepositSettlementWriteResult> {
+  const guard = guardEffectiveSession(input, "pay.record");
+  const session = staffScope(await guard.catch(denied));
+  if (!session) return { ok: false, reason: "forbidden" };
+  {
+    if (!form || !uuid(form.requestId) || !uuid(form.leaseId) || !settlementMinor(form.depositHeldMinor)) return { ok: false, reason: "invalid" };
+    return call(session, "SELECT app.b011_open($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::bigint) AS result",
+      [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.requestId, form.leaseId, form.depositHeldMinor], "open", deps);
+  }
+}
+
+export type DraftEdit =
+  | { op: "save_line"; lineId?: string | null; category: string; amountMinor: string; note?: string | null; sourceLeaseChargeId?: string | null }
+  | { op: "remove_line"; lineId: string }
+  | { op: "set_deposit"; depositHeldMinor: string }
+  | { op: "begin_correction" };
+type Target = { requestId: string; leaseId: string; settlementId: string; expectedRevision: string };
+
+/** MGT-107-AC1/AC5: edit the open draft, or open a correction (version N+1) of a sent settlement. */
+export async function addOrUpdateLine(input: Session, form: Target & DraftEdit, deps: Deps = {}): Promise<DepositSettlementWriteResult> {
+  const guard = guardEffectiveSession(input, "pay.record");
+  const session = staffScope(await guard.catch(denied));
+  if (!session) return { ok: false, reason: "forbidden" };
+  {
+    if (!form || !uuid(form.requestId) || !uuid(form.leaseId) || !uuid(form.settlementId) || !revisionText(form.expectedRevision))
+      return { ok: false, reason: "invalid" };
+    let line: string | null = null, category: string | null = null, amount: string | null = null, note: string | null = null;
+    let charge: string | null = null, deposit: string | null = null;
+    if (form.op === "save_line") {
+      category = typeof form.category === "string" ? form.category.trim() : "";
+      note = form.note === undefined || form.note === null ? "" : typeof form.note === "string" ? form.note.trim() : "\u0000";
+      if (!category || category.length > 180 || note === "\u0000" || note.length > 4000 || !settlementMinor(form.amountMinor) || form.amountMinor === "0"
+        || (form.lineId !== undefined && form.lineId !== null && !uuid(form.lineId))
+        || (form.sourceLeaseChargeId !== undefined && form.sourceLeaseChargeId !== null && !uuid(form.sourceLeaseChargeId)))
+        return { ok: false, reason: "invalid" };
+      line = form.lineId ?? null; amount = form.amountMinor; charge = form.sourceLeaseChargeId ?? null;
+    } else if (form.op === "remove_line") {
+      if (!uuid(form.lineId)) return { ok: false, reason: "invalid" };
+      line = form.lineId;
+    } else if (form.op === "set_deposit") {
+      if (!settlementMinor(form.depositHeldMinor)) return { ok: false, reason: "invalid" };
+      deposit = form.depositHeldMinor;
+    } else if (form.op !== "begin_correction") return { ok: false, reason: "invalid" };
+    return call(session, `SELECT app.b011_edit_draft($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,$9::text,
+        $10::uuid,$11::text,$12::bigint,$13::text,$14::uuid,$15::bigint) AS result`,
+      [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.requestId, form.leaseId, form.settlementId,
+        form.expectedRevision, form.op, line, category, amount, note, charge, deposit], "edit", deps);
+  }
+}
+
+/** S1c (QA #8): evidence binding is not built; stays disabled. */
+export async function attachEvidence(session: Session, _input: Target & {
+  evidenceId: string; lineId?: string;
+  source: { kind: "handover_attachment"; attachmentId: string } | { kind: "settlement_upload"; completedUploadId: string };
 }): Promise<DepositSettlementWriteResult> {
-  session = await guardEffectiveSession(session, "leases.edit");
+  session = await guardEffectiveSession(session, "pay.record");
   requireOrgScope(session);
-  const enabled = await isDepositSettlementEnabled(session);
-  if (!enabled) return { ok: false, reason: "disabled" };
-  throw new FlowError("errors.notFound");
+  return { ok: false, reason: "disabled" };
+}
+
+/** MGT-107-AC3/AC4/AC7: send 「送出給租客和屋主」. The figures the user saw must equal the locked recomputation. */
+export async function finalizeSettlement(input: Session, form: Omit<Target, "expectedRevision"> & {
+  expectedRevision: string; expectedDepositMinor: string; expectedTotalDeductionMinor: string; expectedLineCount: number;
+}, deps: Deps = {}): Promise<DepositSettlementWriteResult> {
+  const guard = guardEffectiveSession(input, "pay.record");
+  const session = staffScope(await guard.catch(denied));
+  if (!session) return { ok: false, reason: "forbidden" };
+  {
+    if (!form || !uuid(form.requestId) || !uuid(form.leaseId) || !uuid(form.settlementId) || !revisionText(form.expectedRevision)
+      || !settlementMinor(form.expectedDepositMinor) || !settlementMinor(form.expectedTotalDeductionMinor)
+      || !Number.isInteger(form.expectedLineCount) || form.expectedLineCount < 0 || form.expectedLineCount > SETTLEMENT_MAX_LINES)
+      return { ok: false, reason: "invalid" };
+    return call(session, `SELECT app.b011_send($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,$9::bigint,$10::bigint,$11::int) AS result`,
+      [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.requestId, form.leaseId, form.settlementId,
+        form.expectedRevision, form.expectedDepositMinor, form.expectedTotalDeductionMinor, form.expectedLineCount], "send", deps);
+  }
+}
+
+/** S1b: refunds and top-ups are not built in this slice; stays disabled. */
+export async function recordPayment(session: Session, _input: { leaseId: string; settlementId: string; requestId: string;
+  direction: "refund" | "top_up"; amountMinor: string }): Promise<DepositSettlementWriteResult> {
+  session = await guardEffectiveSession(session, "pay.record");
+  requireOrgScope(session);
+  return { ok: false, reason: "disabled" };
+}
+
+export type SettlementRead =
+  | { state: "off" | "none" | "forbidden" | "unavailable" }
+  | { state: "ready"; view: Record<string, unknown> & { settlementId: string; position: SettlementPositionView | null } };
+
+/** OWN-22-AC1/AC3/AC4/AC5, TEN-48-AC1/AC2/AC4/AC5, MGT-107-AC3: one version history for staff, the tenant and the owner. */
+export async function depositSettlementView(input: Session, leaseId: string, deps: Deps = {}): Promise<SettlementRead> {
+  // Tenants and owners pass through the guard unchanged (portal authority is the gateway's lease / property check).
+  const guard = guardEffectiveSession(input, "pay.record");
+  const session = await guard.catch(denied);
+  if (!session) return { state: "forbidden" };
+  try {
+    if (session.kind === "staff") assertPerm(session, "pay.record");
+    if (!uuid(session.orgId) || !uuid(session.liveOrgId) || !uuid(session.sessionId) || !uuid(leaseId)
+      || !["live", "sandbox"].includes(session.environment)) return { state: "forbidden" };
+    const view = await (deps.transaction ?? svc)(session.userId, async client => {
+      await client.query("SET LOCAL statement_timeout = '2s'");
+      await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [session.orgId, session.environment]);
+      return (await client.query<{ result: unknown }>("SELECT app.b011_view($1::uuid,$2::uuid,$3::text,$4::uuid,$5::text,$6::uuid) AS result",
+        [session.orgId, session.liveOrgId, session.environment, session.sessionId, session.kind, leaseId])).rows[0]?.result ?? null;
+    }, { isolation: "repeatable read" });
+    if (view === null) return { state: "none" };
+    const v = view as Record<string, unknown>;
+    if (!uuid(v.settlementId) || v.leaseId !== leaseId || v.canEdit !== (session.kind === "staff") || !Array.isArray(v.versions))
+      throw new Error("Invalid settlement view");
+    const position = v.position === null ? null : parsePosition(v.position);
+    if (v.position !== null && !position) throw new Error("Invalid settlement position");
+    if (session.kind !== "staff" && (v.draft !== null || v.agreedDepositMinor !== null)) throw new Error("Staff-only fields in a portal view");
+    return { state: "ready", view: { ...v, settlementId: v.settlementId, position } };
+  } catch (error) {
+    if (sqlCode(error) === "42501" || (error instanceof FlowError && error.key === "errors.forbidden")) return { state: "forbidden" };
+    logServerError("b011_view", error);
+    return { state: "unavailable" };
+  }
 }

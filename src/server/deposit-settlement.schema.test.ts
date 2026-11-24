@@ -146,3 +146,32 @@ test("B-011 migration is bounded and seeds the flag OFF without overwriting sett
   assert.equal([...writerSql.matchAll(/\bINSERT\s+INTO\b/gi)].length, 1);
   assert.doesNotMatch(writerSql, /\b(?:UPDATE|DELETE\s+FROM)\s+(?:public|app)\./i);
 });
+
+test("B-011 S1a migration: guard on every table, gateways service_role only, GUCs only narrow, no CREATE OR REPLACE", () => {
+  const sql = readFileSync(new URL("../../supabase/migrations/20261123160000_b011_s1a_deposit_settlement.sql", import.meta.url), "utf8");
+  const body = sql.replace(/--[^\n]*/g, "");
+  assert.doesNotMatch(body, /CREATE OR REPLACE|\bCASCADE\b|GRANT[^;]*TO (anon|authenticated)/);
+  for (const t of ["records", "lines", "versions", "revisions", "evidence", "confirmations", "payments"]) {
+    assert.match(body, new RegExp(`CREATE TRIGGER b011_write_guard BEFORE INSERT OR UPDATE OR DELETE ON app\\.deposit_settlement_${t} `));
+    assert.match(body, new RegExp(`CREATE TRIGGER b011_write_guard_truncate BEFORE TRUNCATE ON app\\.deposit_settlement_${t} `));
+  }
+  assert.match(body, /CREATE TRIGGER b011_write_guard_truncate BEFORE TRUNCATE ON app\.b011_requests /);
+  // The guard's authority is the gateway owner looked up at run time, never a session setting.
+  const guard = body.slice(body.indexOf("CREATE FUNCTION app.b011_write_guard()"), body.indexOf("END $$;", body.indexOf("CREATE FUNCTION app.b011_write_guard()")));
+  assert.match(guard, /pg_get_userbyid\(p\.proowner\) = current_user/);
+  assert.match(guard, /to_regproc\('app\.b011_open'\)/);
+  assert.doesNotMatch(guard, /current_setting/);
+  // current_setting appears only in the scope helper, where a mismatch refuses.
+  assert.equal((body.match(/current_setting\(/g) ?? []).length, 2);
+  assert.match(body.slice(body.indexOf("CREATE FUNCTION app.b011_scope"), body.indexOf("CREATE FUNCTION app.b011_enabled")), /THEN RAISE EXCEPTION 'errors\.forbidden'/);
+  // Each writer: admission, then no lock statement before its writes; the closing recheck is the last statement before RETURN.
+  for (const fn of ["b011_open", "b011_edit_draft", "b011_send"]) {
+    const start = body.indexOf(`CREATE FUNCTION app.${fn}(`);
+    const text = body.slice(start, body.indexOf("END $$;", start));
+    const admit = text.indexOf("FROM app.b011_admit(");
+    assert.ok(admit > 0, fn);
+    assert.doesNotMatch(text.slice(admit), /FOR (UPDATE|SHARE|KEY SHARE|NO KEY UPDATE)|pg_advisory/, `${fn}: no lock after admission`);
+    assert.match(text, /PERFORM app\.b011_recheck\(p_live, p_session, a\.actor\);\n RETURN answer/, fn);
+  }
+  assert.match(body, /REVOKE ALL ON app\.deposit_settlement_records[\s\S]*?FROM PUBLIC, anon, authenticated, service_role;/);
+});

@@ -88,16 +88,32 @@ test.before(async () => {
   // The lease's property is owned by `owner`, not `owner2` (the seed's current owners).
   assert.equal((await db.query(`SELECT count(*)::int n FROM public.leases l JOIN public.property_owners po ON po.org_id=l.org_id AND po.property_id=l.property_id
     JOIN public.contacts c ON c.org_id=po.org_id AND c.id=po.owner_contact_id WHERE l.id=$1 AND c.user_id=$2 AND (po.effective_to IS NULL OR po.effective_to>current_date)`, [lease, USERS.owner2])).rows[0].n, 0);
-  const sent = async (target: string, deductions: number) => (await db.query(`INSERT INTO app.deposit_settlement_records(org_id,lease_id,basis,status,deposit_held_minor,currency,
-    confirmed_total_deduction_minor,confirmed_at,created_by) VALUES ($1,$2,'move_out','confirmed',2400000,'TWD',$3,now(),$4) RETURNING id`, [ORG_ID, target, deductions, USERS.admin])).rows[0].id as string;
-  // Sent (confirmed) move-out settlements. This lease: deposit NT$24,000, deductions NT$27,000 → 應補 NT$3,000
-  // (TWD minor unit 2). The other lease also owes (應補 NT$1,000), so mismatched pairs are two real owing settlements.
-  settlement = await sent(lease, 2700000);
-  otherSettlement = await sent(otherLease, 2500000);
   for (const who of Object.keys(USERS)) {
     sid[who] = randomUUID();
     await db.query("INSERT INTO public.auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '2 hours')", [sid[who], user(who as keyof typeof USERS), randomUUID()]);
   }
+  // B-011 S1a (20261123160000): sent settlements are created only through the B-011 gateways (open, one line, send);
+  // the write guard refuses a directly inserted confirmed header.
+  const b011 = (fn: string, args: unknown[]) => svc(USERS.admin, async client => {
+    await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env','live',true)", [ORG_ID]);
+    return (await client.query(`SELECT app.${fn}(${args.map((_, i) => `$${i + 1}`).join(",")}) r`, args)).rows[0].r as Record<string, unknown>;
+  });
+  const sent = async (target: string, deductions: number) => {
+    const opened = await b011("b011_open", [ORG_ID, ORG_ID, "live", sid.admin, randomUUID(), target, "2400000"]);
+    assert.equal(opened.status, "saved");
+    const id = opened.settlementId as string;
+    const line = await b011("b011_edit_draft", [ORG_ID, ORG_ID, "live", sid.admin, randomUUID(), target, id, "1", "save_line", null, "修繕", String(deductions), null, null, null]);
+    assert.equal(line.status, "saved");
+    const send = await b011("b011_send", [ORG_ID, ORG_ID, "live", sid.admin, randomUUID(), target, id, "2", "2400000", String(deductions), 1]);
+    assert.equal(send.status, "saved");
+    return id;
+  };
+  // Sent (confirmed) move-out settlements. This lease: deposit NT$24,000, deductions NT$27,000 → 應補 NT$3,000
+  // (TWD minor unit 2). The other lease also owes (應補 NT$1,000), so mismatched pairs are two real owing settlements.
+  await flag(true);
+  settlement = await sent(lease, 2700000);
+  otherSettlement = await sent(otherLease, 2500000);
+  await flag(false);
   sid.expired = randomUUID();
   await db.query("INSERT INTO public.auth_sessions(id,user_id,token_hash,expires_at,revoked_at) VALUES($1,$2,$3,clock_timestamp()+interval '2 hours',clock_timestamp())", [sid.expired, USERS.admin, randomUUID()]);
   sid.expiredTenant = randomUUID();
@@ -310,10 +326,20 @@ test("invalid input, future dates, mismatched owing settlements and drafts save 
   });
   assert.ok(await view("tenant2", "tenant", otherLease), "the other settlement is itself owing and readable by its tenant");
   // A draft, and a settlement whose deductions do not exceed the deposit, owe nothing: no view, no write.
-  for (const [label, sql] of [["draft", "UPDATE app.deposit_settlement_records SET status='draft' WHERE id=$1"],
+  // Test-only state simulation (B-011 S1a): the header guard is bypassed by the superuser for these UPDATEs only.
+  const unguarded = async (sql: string, params: unknown[]) => {
+    await db.query("BEGIN");
+    try {
+      await db.query("ALTER TABLE app.deposit_settlement_records DISABLE TRIGGER b011_write_guard");
+      await db.query(sql, params);
+      await db.query("ALTER TABLE app.deposit_settlement_records ENABLE TRIGGER b011_write_guard");
+      await db.query("COMMIT");
+    } catch (error) { await db.query("ROLLBACK"); throw error; }
+  };
+  for (const [label, sql] of [["draft", "UPDATE app.deposit_settlement_records SET status='draft',sent_version=0 WHERE id=$1"],
     ["not owing", "UPDATE app.deposit_settlement_records SET confirmed_total_deduction_minor=deposit_held_minor WHERE id=$1"]] as const) {
-    const saved = (await db.query("SELECT status,confirmed_total_deduction_minor FROM app.deposit_settlement_records WHERE id=$1", [otherSettlement])).rows[0];
-    await db.query(sql, [otherSettlement]);
+    const saved = (await db.query("SELECT status,sent_version,confirmed_total_deduction_minor FROM app.deposit_settlement_records WHERE id=$1", [otherSettlement])).rows[0];
+    await unguarded(sql, [otherSettlement]);
     try {
       await unchanged(label, async () => {
         assert.equal(await view("admin", "staff", otherLease), null);
@@ -321,7 +347,8 @@ test("invalid input, future dates, mismatched owing settlements and drafts save 
         assert.deepEqual(await record("admin", { amount: 100, on: "2026-11-01", lease: otherLease, settlement: otherSettlement }), { status: "unavailable" });
       });
     } finally {
-      await db.query("UPDATE app.deposit_settlement_records SET status=$2,confirmed_total_deduction_minor=$3 WHERE id=$1", [otherSettlement, saved.status, saved.confirmed_total_deduction_minor]);
+      await unguarded("UPDATE app.deposit_settlement_records SET status=$2,sent_version=$3,confirmed_total_deduction_minor=$4 WHERE id=$1",
+        [otherSettlement, saved.status, saved.sent_version, saved.confirmed_total_deduction_minor]);
     }
   }
   // The org-local today itself is allowed.
