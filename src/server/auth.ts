@@ -1198,6 +1198,7 @@ async function acceptPortalInvite(
     saved = await withClient(async (client) => {
       try {
         await client.query("BEGIN");
+        await client.query("SELECT set_config('app.b120_env_v2',$1,true)", [String(process.env.BRAND_V2 === "true")]);
         await client.query(`SET LOCAL statement_timeout = '8s'`);
         await client.query(`SET LOCAL lock_timeout = '3s'`);
         const invite = await client.query(

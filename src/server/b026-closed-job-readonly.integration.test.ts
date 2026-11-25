@@ -383,7 +383,8 @@ test("B-026 closed enhanced jobs are read-only with explicitly shared photos; le
           assert.ok(!operation.sql.some(sql => /advisory|FOR UPDATE|SELECT feature_flags FROM/.test(sql)));
         }
         assert.equal(gateway.sql.length, 5);
-        assert.deepEqual(gateway.sql.slice(0, 3), ["BEGIN", "SELECT set_config('request.jwt.claim.role', 'service_role', true)", "SET LOCAL ROLE service_role"]);
+        // Spec-Change: B-120 (PLT-55) adds app.b120_env_v2 to the session setup query
+        assert.deepEqual(gateway.sql.slice(0, 3), ["BEGIN", `SELECT set_config('request.jwt.claim.role', 'service_role', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`, "SET LOCAL ROLE service_role"]);
         assert.match(gateway.sql[3], /^SELECT app.b013_record_vendor_appointment\(/);
         assert.equal(gateway.sql[4], "COMMIT");
         traces.push([response.raw, completion.raw, gateway.raw]);

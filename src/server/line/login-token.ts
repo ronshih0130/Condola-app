@@ -1,3 +1,4 @@
+import { handoffReturnPath } from "./handoff-return";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
 export const lineHash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -50,6 +51,6 @@ export const portalPath = (persona: LinePersona) => persona === "tenant" ? "/t" 
 export const liffPath = (persona: LinePersona) => `/${persona === "tenant" ? "t" : persona === "vendor" ? "v" : "o"}/liff`;
 export function returnPath(persona: LinePersona, value?: string) {
   const allowed = [portalPath(persona), liffPath(persona)];
-  if (value !== undefined && !allowed.includes(value)) rejectLine(400, "invalid_request");
+  if (value !== undefined && !allowed.includes(value) && !handoffReturnPath(persona, value)) rejectLine(400, "invalid_request");
   return value ?? portalPath(persona);
 }
