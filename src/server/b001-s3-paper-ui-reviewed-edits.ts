@@ -14,5 +14,8 @@ export function withoutPaperLeaseUi(source: string) {
 export function withoutPaperOwnerUi(source: string) {
   let s = replaceExact(source, 'import { OwnerPaperEntry } from "@/components/v3/paper-contract/owner-entry";\n', "");
   s = replaceExact(s, '  const contracts = <OwnerPaperEntry session={session} unitId={unitId} roomId={typeof roomId === "string" ? roomId : null} />;\n', "");
-  return replaceExact(s, ' contracts={contracts}', "", 2);
+  // R15-OWN-FILES composition: only the two approved unit-view slots, never an arbitrary prop removal.
+  return replaceExact(s,
+    '<OwnerUnitView unit={result.unit} locale={session.locale} calendar={session.calendar} contracts={contracts} />',
+    '<OwnerUnitView unit={result.unit} locale={session.locale} calendar={session.calendar} />', 2);
 }

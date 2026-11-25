@@ -33,7 +33,7 @@ function refresh(leaseId: string) {
   revalidatePath("/t/lease");
   revalidatePath("/o/leases/" + leaseId + "/esign");
 }
-type Result = { ok: true; leaseId: string } | { ok: false; error: string };
+type Result = { ok: true; leaseId: string; completion?: "done" | "complete"; emailOutcome?: "unknown" } | { ok: false; error: string };
 const failed = (error: unknown): Result => {
   if (error instanceof EsignUnavailable) notFound();
   return { ok: false, error: error instanceof Error && "key" in error ? String((error as { key: string }).key) : "errors.generic" };
@@ -81,7 +81,7 @@ export async function actionEsignStep3(form: FormData): Promise<Result> {
     }
     const result = await esignFlowV3.step(session, command);
     refresh(result.leaseId);
-    return { ok: true, leaseId: result.leaseId };
+    return { ok: true, ...result };
   } catch (error) { return failed(error); }
 }
 
@@ -94,7 +94,7 @@ export async function actionEsignSign3(input: { caseId: string; versionId: strin
     const ip = h.get("cf-connecting-ip") ?? (process.env.NODE_ENV !== "production" ? "127.0.0.1" : "");
     const result = await esignFlowV3.step(session, { type: "sign", caseId: input.caseId, versionId: input.versionId,
       digest: input.digest, strokes: input.strokes, ip, userAgent: h.get("user-agent") ?? "" });
-    refresh(result.leaseId);
-    return { ok: true, leaseId: result.leaseId };
+    // Dynamic routes read fresh on navigation; do not replace the current visit's done frame.
+    return { ok: true, ...result };
   } catch (error) { return failed(error); }
 }

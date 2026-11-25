@@ -1,0 +1,140 @@
+"use client";
+import React, { useEffect, useRef, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import { signerCopy3 as c } from "../i18n/lanes/brand-v3-signer";
+import { canResend3, resendSeconds3, signerState3, signerCanAct3, signerHasFrame3, signingDate3, type SignerView3 } from "../lib/esign-signer-v3";
+import type { Stroke } from "../server/esign/rules";
+import EsignSignatureCanvas from "./esign-signature-canvas";
+import { EsignReview } from "./esign-review";
+
+type Result = { ok: true; leaseId: string; completion?: "done" | "complete"; emailOutcome?: "unknown" } | { ok: false; error: string };
+export type SignerActions3 = {
+  step: (form: FormData) => Promise<Result>;
+  sign: (input: { caseId: string; versionId: string; digest: string; strokes: readonly Stroke[] }) => Promise<Result>;
+};
+
+/** R14-SIGN-T: same four steps for TEN-60 and OWN-37. No client-provided identity/role or step override. */
+export function SignerV3({ view, party, actions }: { view: SignerView3; party: "t" | "o"; actions: SignerActions3 }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false), [refreshing, startRefresh] = useTransition();
+  const lock = useRef(false);
+  const heading = useRef<HTMLHeadingElement>(null), alert = useRef<HTMLParagraphElement>(null);
+  const [resentChallenge, setResentChallenge] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [seconds, setSeconds] = useState(view.secondsUntilResend);
+  const [completion, setCompletion] = useState<"done" | "complete" | null>(null);
+  const [emailAttempt, setEmailAttempt] = useState<{ outcome: "sent" | "failed" | "unknown" | "paused"; at: number } | null>(null);
+  const state = completion ?? signerState3(view), pending = busy || refreshing;
+  const previousState = useRef(state);
+  const previousError = useRef("");
+  const emailPaused = !view.identityAvailable.email || emailAttempt?.outcome === "paused";
+  const hasCode = !!view.challenge || emailAttempt?.outcome === "sent" || emailAttempt?.outcome === "unknown";
+  useEffect(() => {
+    const remaining = () => Math.max(resendSeconds3(view, Date.now()),
+      emailAttempt && ["sent", "unknown"].includes(emailAttempt.outcome) ? Math.max(0, Math.ceil((emailAttempt.at + 60_000 - Date.now()) / 1000)) : 0);
+    setSeconds(remaining());
+    const timer = setInterval(() => setSeconds(remaining()), 1000);
+    return () => clearInterval(timer);
+  }, [view, emailAttempt]);
+  const identityFailure = view.identityFailed && resentChallenge !== view.challenge?.issuedAt;
+  useEffect(() => {
+    if (previousState.current !== state) heading.current?.focus();
+    previousState.current = state;
+  }, [state]);
+  const shownError = error || (identityFailure ? c.codeError : "");
+  const errorMounted = useRef(false);
+  useEffect(() => {
+    if (errorMounted.current && shownError && shownError !== previousError.current) alert.current?.focus();
+    previousError.current = shownError;
+    errorMounted.current = true;
+  }, [shownError]);
+  const date = signingDate3(view.signBy, view.timezone), home = `/${party}`;
+  const url = `/api/esign/${view.caseId}/${view.versionId}`;
+  const step = state === "consent" ? 1 : ["identity", "method-unavailable", "document"].includes(state) ? 2 : state === "review" ? 3 : state === "signature" ? 4 : null;
+  const title = state === "done" ? c.done : state === "complete" ? c.allDone
+    : state === "consent" ? c.invite(view.company) : step === 2 ? c.identity : step === 3 ? c.review : step === 4 ? c.signature : c.signing;
+
+  async function issue(data: FormData) {
+    data.set("step", "email");
+    const at = Date.now();
+    let outcome: "sent" | "failed" | "unknown" | "paused";
+    try {
+      const result = await actions.step(data);
+      outcome = result.ok ? (result.emailOutcome ?? "sent") :
+        result.error === "esign.email.paused" ? "paused" : result.error === "esign.email.unknown" ? "unknown" : "failed";
+    } catch { outcome = "unknown"; }
+    setEmailAttempt({ outcome, at });
+    if (outcome === "failed") { setError(c.sendFailed); setSeconds(0); }
+    if (outcome === "sent" || outcome === "unknown") {
+      setSeconds(60); setResentChallenge(view.challenge?.issuedAt ?? null);
+    }
+  }
+  async function send(command: string, form?: FormData) {
+    if (lock.current) return;
+    lock.current = true; setBusy(true); setError("");
+    const data = form ?? new FormData();
+    data.set("caseId", view.caseId); data.set("versionId", view.versionId); data.set("step", command);
+    try {
+      if (command === "email") { await issue(data); return; }
+      const result = await actions.step(data);
+      if (!result.ok) { setError(command === "confirm" ? c.codeError : c.saveFailed); return; }
+      // Explicit consent gesture may issue the first code; opening/rendering never does.
+      if (command === "consent" && view.identityMethods.includes("email") && view.identityAvailable.email) await issue(data);
+    } catch { setError(c.saveFailed); }
+    finally {
+      startRefresh(() => router.refresh());
+      lock.current = false; setBusy(false);
+    }
+  }
+  if (!completion && !signerHasFrame3(view)) return null;
+  return <section className="signer-v3" data-testid="signer-v3" data-state={state}>
+    <h1 ref={heading} tabIndex={-1}>{title}</h1>
+    <div className="card pad signer-v3-card" aria-busy={pending}>
+      {step ? <p className="signer-v3-step">{c.step(step)}</p> : null}
+      <fieldset disabled={pending} className="signer-v3-controls">
+        {state === "consent" ? <><p>{c.consent(view.company, date)}</p>
+          <button className="btn pri block" type="button" onClick={() => send("consent")}>{c.agree}</button>
+          <button className="btn txt block" type="button" onClick={() => send("object")}>{c.object}</button></> : null}
+        {state === "identity" && !emailPaused ? <>
+          {emailAttempt?.outcome === "unknown" ? <p>{c.sendUnknown(seconds)}</p> :
+            view.challenge && view.maskedEmail ? <p>{c.sent(view.maskedEmail, Math.round((Date.parse(view.challenge.expiresAt) - Date.parse(view.challenge.issuedAt)) / 60000))}</p> :
+            !hasCode && view.maskedEmail ? <p>{c.willSend(view.maskedEmail)}</p> : null}
+          {hasCode ? <form action={(form) => send("confirm", form)}>
+            <label className="signer-v3-label">{c.code}<input className="inp" name="response" autoComplete="one-time-code" required maxLength={128} disabled={false} /></label>
+            <button className="btn pri block" type="submit">{c.confirm}</button>
+          </form> : null}
+          {shownError ? <p ref={alert} tabIndex={-1} role="alert">{shownError}</p> : null}
+          {view.resendsLeftToday === 0 ? <p role="status">{c.limit(view.company)}</p> :
+            <button className={`btn ${hasCode ? "txt" : "pri"} block`} type="button" disabled={!canResend3(view, seconds, pending)} onClick={() => send("email")}>{seconds > 0 ? c.cooldown(seconds) : hasCode ? c.resend : c.send}</button>}
+        </> : null}
+        {state === "identity" && emailPaused ? <p>{c.paused(view.company)}</p> : null}
+        {state === "method-unavailable" ? <p>{c.lineUnavailable(view.company)}</p> : null}
+        {state === "done" ? <p>{c.waiting}</p> : null}
+        {state === "complete" ? <a className="btn pri block" href={`${url}?final=1`} download>{c.download}</a> : null}
+        {state === "document" ? <p>{c.document(view.company)}</p> : null}
+        {state === "review" ? <>
+          <EsignReview caseId={view.caseId} versionId={view.versionId} pages={view.pages} locale="zh-TW"
+            presentation={{ label: c.review, read: c.pages(view.pages), next: c.next, buttonClassName: "btn pri block",
+              page: c.page, loadError: c.readFailed, retry: c.retry, download: <a className="btn txt" href={url} target="_blank" rel="noreferrer">{c.pdf}</a> }} onReview={(form) => send("review", form)} />
+        </> : null}
+        {state === "signature" ? <EsignSignatureCanvas disabled={pending} presentation={{ help: c.draw, instructions: c.immutable, clear: c.clear, submit: c.sign, submitting: c.sign,
+          label: c.signature, error: c.saveFailed, submitError: c.saveFailed, clearClassName: "btn txt", submitClassName: "btn pri block" }} onSubmit={async ({ strokes }) => {
+          const result = await actions.sign({ caseId: view.caseId, versionId: view.versionId, digest: view.digest, strokes });
+          if (!result.ok) throw new Error("Signing refused");
+          setCompletion(result.completion ?? "done");
+        }} /> : null}
+      </fieldset>
+      {(["document", "done", "method-unavailable"].includes(state) || (state === "identity" && emailPaused)) ? <a className="btn sec block" href={home}>{c.home}</a> : null}
+      {error && state !== "identity" ? <p ref={alert} tabIndex={-1} role="alert">{error}</p> : null}
+    </div>
+  </section>;
+}
+
+export function SigningTaskV3({ view, party }: { view: SignerView3; party: "t" | "o" }) {
+  if (!signerCanAct3(view)) return null;
+  const href = party === "t" ? "/t/lease" : `/o/leases/${view.leaseId}/esign`;
+  return <section className="card pad signer-v3-card" data-testid="signer-v3-task"><h2>{c.title}</h2>
+    <p>{view.place}・{party === "o" && view.tenantName ? `租客${view.tenantName}・` : ""}{c.deadline} {signingDate3(view.signBy, view.timezone)}</p>
+    <a className="btn txt" href={href}>{c.entry}</a>
+  </section>;
+}
