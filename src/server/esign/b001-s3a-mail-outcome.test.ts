@@ -33,6 +33,8 @@ test('AC12 definite failures roll back; timeout/disconnect keep challenge, resen
     const c = { query: async (sql: string) => {
       if (sql.includes(' AS day FROM organizations')) return { rows: [{ day: '2026-11-24' }] };
       if (sql === 'SELECT name FROM organizations WHERE id=$1') return { rows: [{ name: '安居物業' }] };
+      if (sql.includes('SELECT o.name AS company')) return { rows: [{ company: '安居物業', timezone: 'Asia/Taipei', place: 'Fixture', tenantName: null }] };
+      if (sql.includes('SELECT email FROM esign_signers')) return { rows: [{ email: 'test@example.invalid' }] };
       throw new Error('Unexpected SQL in offline fixture');
     } } as unknown as Connection;
     const doc = await PDFDocument.create(); doc.addPage(); const pdf = await doc.save();
@@ -63,8 +65,22 @@ test('AC12 definite failures roll back; timeout/disconnect keep challenge, resen
     assert.equal((await request()).emailOutcome, 'unknown');
     let view = await flow.signerView(session, caseId, versionId);
     assert.equal(view.secondsUntilResend, 60);
+    assert.equal(view.company, '安居物業');
+    assert.equal(view.maskedEmail, 't***@example.invalid');
+    assert.equal(JSON.stringify(view).includes('test@example.invalid'), false);
+    assert.equal(view.emailAvailable, true);
+    assert.deepEqual(view.identityAvailable, { email: true, line: false });
+    assert.equal(view.canRequestCode, false);
+    assert.equal(view.retryAt, '2026-11-24T00:01:00.000Z');
+    assert.equal(view.challenge?.expiresAt, view.challengeExpiresAt);
     assert.equal(view.remainingResends, 5);
     assert.ok(view.challengeExpiresAt);
+    Object.assign(flow, { signerEmail: async () => { throw new Error('contact changed'); } });
+    const changedContact = await flow.signerView(session, caseId, versionId);
+    assert.equal(changedContact.emailAvailable, false);
+    assert.equal(changedContact.identityAvailable.email, false);
+    assert.equal(changedContact.canRequestCode, false);
+    Object.assign(flow, { signerEmail: async () => 'test@example.invalid' });
     const committed = structuredClone(state);
     const calls = sends;
     await assert.rejects(request()); assert.equal(sends, calls); assert.deepEqual(state, committed);

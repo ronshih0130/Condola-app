@@ -20,6 +20,8 @@ import { displaySampleName } from "./sandbox-data";
 import * as views from "../components/v3/paper-contract/views";
 import * as ownerViews from "../components/v3/owner/unit";
 import { ownerPaperHref } from "../components/v3/paper-contract/owner-entry";
+import * as signerUi from "./esign/signer-ui";
+import * as signerViews from "../components/esign-signer-v3-route";
 import type { Session } from "./types";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
@@ -47,6 +49,8 @@ function compile(path: string): Record<string, unknown> {
     "@/server/b092-owner-unit": { ownerUnit }, "@/server/sandbox-data": { displaySampleName },
     "@/components/v3/paper-contract/views": views, "@/components/v3/owner/unit": ownerViews,
     "@/components/v3/paper-contract/owner-entry": { ownerPaperHref },
+    "@/server/esign/signer-ui": signerUi,
+    "@/components/esign-signer-v3-route": signerViews,
   };
   const code = ts.transpileModule(readFileSync(path, "utf8"), { compilerOptions: {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true,

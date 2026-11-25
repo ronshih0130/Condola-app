@@ -1,0 +1,21 @@
+/* R14-SIGN-T / R15-SIGN-ID/DOC. Scoped to the effective 3.0 shell. */
+html[data-brand-v3] .signer-v3 { max-width: 44rem; margin-inline: auto; min-width: 0; }
+html[data-brand-v3] .signer-v3 h1 { font-size: 1.5rem; line-height: 1.5; margin-block: 1.5rem; }
+html[data-brand-v3] .signer-v3-card { margin-block: 1rem; overflow-wrap: anywhere; min-width: 0; }
+html[data-brand-v3] .signer-v3-card p { line-height: 1.65; }
+html[data-brand-v3] .signer-v3-step { font-variant-numeric: tabular-nums; }
+html[data-brand-v3] .signer-v3-controls { padding: 0; margin: 0; border: 0; min-width: 0; }
+html[data-brand-v3] .signer-v3-label { display: grid; gap: .5rem; margin-block: 1rem; }
+html[data-brand-v3] .signer-v3 .inp { width: 100%; box-sizing: border-box; }
+html[data-brand-v3] .signer-v3 .btn { min-height: 44px; margin-block: .35rem; white-space: normal; }
+html[data-brand-v3] .signer-v3 .block { display: flex; width: 100%; justify-content: center; box-sizing: border-box; }
+html[data-brand-v3] .signer-v3 button:disabled { opacity: .5; cursor: not-allowed; }
+html[data-brand-v3] .signer-v3 { color: var(--c-text); }
+html[data-brand-v3] .signer-v3 h1 { padding: 1.5rem; background: var(--c-tint-soft); border-radius: var(--r-lg); }
+html[data-brand-v3] .signer-v3-card { padding: 1.25rem; background: var(--c-surface); border: 1px solid var(--c-border); border-radius: var(--r-lg); }
+html[data-brand-v3] .signer-v3-card .btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: .65rem 1rem; font: inherit; color: var(--c-brand-ink); border-radius: var(--r-btn); border: 1px solid transparent; text-decoration: none; background: transparent; }
+html[data-brand-v3] .signer-v3-card .pri { color: var(--c-on-primary); background: var(--c-primary); border-color: var(--c-primary); }
+html[data-brand-v3] .signer-v3-card .sec { border-color: var(--c-border); }
+html[data-brand-v3] .signer-v3-card .txt { padding-inline: 0; }
+html[data-brand-v3] .signer-v3-card .block { display: flex; }
+html[data-brand-v3] .signer-v3-card :is(button,a,input):focus-visible { outline: 2px solid var(--c-brand-ink); outline-offset: 3px; }
