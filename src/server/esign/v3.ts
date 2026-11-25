@@ -148,7 +148,7 @@ export class EsignFlowV3 {
   async send(session: Session, input: SendInput3) {
     requireEsign(session, this.enabled());
     requireManagement(session);
-    const noticesAdmitted = await mailAvailable3(session, "signing", this.deps);
+    const noticesAdmitted = await this.signingMailAvailable(session);
     const notices: { message: MailMessage; options: MailOptions3 }[] = [];
     const sent = await this.run(session.userId, async (c) => {
       const leaseId = uuid(input.leaseId);
@@ -325,7 +325,11 @@ export class EsignFlowV3 {
   /** For actions before FormData and signer UI after normal admission; no business input or send. */
   async signingMailAvailable(session: Session) {
     requireEsign(session, this.enabled());
-    return mailAvailable3(session, "signing", this.deps);
+    if (!(await mailAvailable3(session, "signing", this.deps))) return false;
+    // Approved copy/provider readiness alone is insufficient: notice links must be HTTPS.
+    // Local in-app signing (including pending binding) must not enter a renderer that
+    // rejects its HTTP fallback origin. Use the same gate for the action and phase 2.
+    return new URL(portalInviteOrigin("")).protocol === "https:";
   }
 
   async emailAvailable(session: Session) {

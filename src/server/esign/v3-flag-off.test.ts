@@ -12,7 +12,7 @@ const FILE = "src/server/esign/actions-v3.ts";
 const ACTIONS = ["actionEsignSend3", "actionEsignStep3", "actionEsignSign3", "actionEsignEmail3"];
 type Mode = "esignOff" | "orgOff" | "v3Off" | "v3Throws" | "mailOff" | "mailThrows" | "on";
 
-function load(mode: Mode, calls: string[], sends: unknown[] = []) {
+function load(mode: Mode, calls: string[], sends: unknown[] = [], step = async (): Promise<{ leaseId: string; emailOutcome?: 'sent' | 'unknown' }> => ({ leaseId: 'l' })) {
   const code = ts.transpileModule(readFileSync(FILE, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const exports: Record<string, (arg: unknown) => Promise<unknown>> = {};
   const notFound = () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); };
@@ -30,7 +30,7 @@ function load(mode: Mode, calls: string[], sends: unknown[] = []) {
       esignAvailableFor: async () => { calls.push("org"); return mode !== "orgOff"; },
     },
     "./send3": { sendSigning3: async (_session: unknown, input: unknown) => { sends.push(input); calls.push("flow"); return { leaseId: "l" }; } },
-    "./v3": { esignFlowV3: { signingMailAvailable: async () => { calls.push("noticeGate"); return mode !== "mailOff"; }, emailAvailable: async () => { calls.push("mailGate"); if (mode === "mailThrows") throw new Error("lookup"); return mode !== "mailOff"; }, step: async () => { calls.push("flow"); return { leaseId: "l" }; } } },
+    "./v3": { esignFlowV3: { signingMailAvailable: async () => { calls.push("noticeGate"); return mode !== "mailOff"; }, emailAvailable: async () => { calls.push("mailGate"); if (mode === "mailThrows") throw new Error("lookup"); return mode !== "mailOff"; }, step: async () => { calls.push("flow"); return step(); } } },
   };
   new Function("require", "exports", code)((name: string) => {
     if (name in mocks) return mocks[name];
@@ -102,4 +102,23 @@ test('unapproved signing notice returns unavailable before reading send FormData
   const calls: string[] = [];
   await assert.rejects(load('mailOff', calls).actionEsignSend3(poison()), /NEXT_NOT_FOUND/);
   assert.ok(!calls.includes('flow') && !calls.includes('headers') && !calls.includes('revalidate'));
+});
+
+// TEN-60-AC12: the real action maps transaction outcomes to the UI's explicit send states.
+test('Email action reports definite rejection/paused and committed sent/unknown outcomes', async () => {
+  const { MailDispatchError3 } = requireHere('./mail-v3') as typeof import('./mail-v3');
+  const form = new FormData(); form.set('caseId', 'c'); form.set('versionId', 'v');
+  for (const outcome of ['rejected', 'paused'] as const) {
+    const calls: string[] = [];
+    const actions = load('on', calls, [], async () => { throw new MailDispatchError3(outcome); });
+    assert.deepEqual(await actions.actionEsignEmail3(form), { ok: false, error: 'errors.generic', emailOutcome: outcome });
+    assert.ok(calls.includes('flow')); assert.ok(!calls.includes('notFound') && !calls.includes('revalidate'));
+  }
+  for (const outcome of ['sent', 'unknown'] as const) {
+    const calls: string[] = [];
+    const actions = load('on', calls, [], async () => ({ leaseId: 'l', emailOutcome: outcome }));
+    assert.deepEqual(await actions.actionEsignEmail3(form), { ok: true, leaseId: 'l', emailOutcome: outcome });
+    assert.equal(calls.filter(call => call === 'flow').length, 1);
+    assert.ok(calls.includes('revalidate'));
+  }
 });

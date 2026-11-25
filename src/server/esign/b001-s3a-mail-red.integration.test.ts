@@ -1,4 +1,5 @@
-/** TEN-60-AC5/AC8, OWN-37-AC4, PR-078 OQ-2. Disposable DB ONLY; committed fixtures + scoped cleanup.
+/** TEN-60-AC5/AC8/AC11/AC12, OWN-37-AC4, PR-078 OQ-2. Disposable DB ONLY; committed fixtures + scoped cleanup.
+ * Spec-Change: hub 07-brand/brand-3.0-1113/stories.md Round 24, PR #98 ff07f99e.
  * Base-compatible imports, production singleton + useEmailBinding, never deps.mail.
  * Proof: --base 90e64020 --test <this file> --expect B001S3AMAIL-RED
  *        --cmd "bash scripts/red-on-base-db.sh {tests}"
@@ -6,7 +7,10 @@
  */
 import assert from 'node:assert/strict';
 import { randomUUID, createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import test from 'node:test';
+import ts from 'typescript';
 import { PDFDocument } from 'pdf-lib';
 import { disposableDbUrl } from '../test-disposable-db';
 import { query, withClient } from '../db';
@@ -27,8 +31,30 @@ const fixtureCatalog = {
     body: 'TEST {company} {property} {deadline}', legalNotice: 'TEST legal', cta: 'TEST open' },
 };
 
+// Execute the production action with only its Next/request admission boundary supplied.
+// The real singleton, transaction, renderer and transport remain intact. Loaded AFTER
+// the base transport marker, so newer action imports cannot make the base proof red.
+function emailAction(session: Session) {
+  const source = readFileSync(new URL('./actions-v3.ts', import.meta.url), 'utf8');
+  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const exports: { actionEsignEmail3?: (form: FormData) => Promise<unknown> } = {};
+  const requireHere = createRequire(import.meta.url);
+  const mocks: Record<string, unknown> = {
+    '@/server/b017-custom-role-governance': { guardEffectiveSession: async () => session },
+    'next/headers': { headers: async () => new Map() },
+    'next/navigation': { notFound: () => { throw new Error('NEXT_NOT_FOUND'); } },
+    'next/cache': { revalidatePath: () => {} },
+    '../brand-v3': { brandV3ReadForOrg: async () => true },
+    '../consent-gate': { requireCurrentConsent: async () => {} },
+    '../session': { getSession: async () => session },
+    './v3': { esignFlowV3 },
+  };
+  new Function('require', 'exports', code)((name: string) => name in mocks ? mocks[name] : requireHere(name), exports);
+  return exports.actionEsignEmail3!;
+}
+
 test('B001-S3a-mail production composition, rollback and recipient binding', async t => {
-  const envKeys = ['ESIGN_ENABLED', 'ESIGN_V3_MAIL_ENABLED', 'ESIGN_EMAIL_SECRET', 'MAIL_PROVIDER', 'CONDOLA_SITE_URL'] as const;
+  const envKeys = ['ESIGN_ENABLED', 'ESIGN_V3_MAIL_ENABLED', 'ESIGN_EMAIL_SECRET', 'MAIL_PROVIDER', 'BREVO_API_KEY', 'CONDOLA_SITE_URL'] as const;
   const savedEnv = envKeys.map(key => [key, process.env[key]] as const);
   const savedDeps = internal.deps, savedFetch = globalThis.fetch;
   const org = randomUUID(), admin = randomUUID(), tenant = randomUUID(), contact = randomUUID();
@@ -96,19 +122,51 @@ test('B001-S3a-mail production composition, rollback and recipient binding', asy
       await assert.rejects(step('email')); assert.deepEqual(await state(), before);
       assert.equal(captured.length, count); process.env.ESIGN_V3_MAIL_ENABLED = 'true';
     });
-    await t.test('provider rejection and timeout roll back challenge, resend counter and audit; no automatic retry', async () => {
+    await t.test('AC12 definite rejection rolls back without a wait; unknown keeps challenge and countdown; no automatic retry', async () => {
       clock = new Date(clock.getTime() + 61_000);
       const before = await state();
       const auditCount = async () => (await query('SELECT id FROM esign_audit_events WHERE case_id=$1', [sent.caseId])).rowCount;
       const beforeAudit = await auditCount();
-      for (const mode of ['reject', 'timeout']) {
+      const action = emailAction(signer), form = new FormData();
+      form.set('caseId', sent.caseId); form.set('versionId', sent.versionId);
+      let rejections = 0;
+      // Empty Cloudflare acceptance IDs are UNKNOWN, not definite rejections.
+      // Exercise an actual provider rejection through sendMail using an offline HTTP response.
+      process.env.MAIL_PROVIDER = 'brevo'; process.env.BREVO_API_KEY = 'synthetic-test-only';
+      const blockedFetch = globalThis.fetch;
+      globalThis.fetch = async () => { rejections++; return new Response('{}', { status: 400 }); };
+      try {
+        assert.deepEqual(await action(form), { ok: false, error: 'errors.generic', emailOutcome: 'rejected' });
+      } finally { process.env.MAIL_PROVIDER = 'cloudflare'; globalThis.fetch = blockedFetch; }
+      assert.deepEqual(await state(), before); assert.equal(await auditCount(), beforeAudit);
+      assert.equal(rejections, 1);
+      const rejectedView = await esignFlowV3.signerView(signer, sent.caseId, sent.versionId);
+      assert.equal(rejectedView.secondsUntilResend, 0); assert.equal(rejectedView.remainingResends, 5);
+      assert.equal(rejectedView.canRequestCode, true);
+      let resends = 0;
+      for (const mode of ['missing-id', 'timeout', 'disconnect']) {
         let calls = 0;
-        setEmailBinding({ send: async () => { calls++; if (mode === 'timeout') return new Promise(() => {}); return { messageId: '' }; } });
-        await assert.rejects(step('email'));
-        assert.deepEqual(await state(), before); assert.equal(await auditCount(), beforeAudit); assert.equal(calls, 1);
+        const prior = await state(), priorAudit = await auditCount();
+        setEmailBinding({ send: async () => {
+          calls++;
+          if (mode === 'timeout') return new Promise(() => {});
+          if (mode === 'disconnect') throw new Error('Synthetic disconnect');
+          return { messageId: '' };
+        } });
+        assert.deepEqual(await action(form), { ok: true, leaseId: sent.leaseId, emailOutcome: 'unknown' });
+        const current = await state(), currentSigner = current.signers.find(s => s.id === tenant)!;
+        assert.ok(currentSigner.emailChallenge); assert.notDeepEqual(current, prior);
+        assert.equal(currentSigner.emailResends?.length, ++resends);
+        assert.ok((await auditCount())! > priorAudit!);
+        const view = await esignFlowV3.signerView(signer, sent.caseId, sent.versionId);
+        assert.equal(view.secondsUntilResend, 60); assert.equal(view.remainingResends, 5 - resends);
+        assert.equal(view.canRequestCode, false);
+        await assert.rejects(step('email')); // Immediate manual retry cannot bypass the wait.
+        assert.deepEqual(await state(), current); assert.equal(calls, 1);
+        clock = new Date(clock.getTime() + 61_000);
       }
       capture(); await step('email');
-      assert.equal((await state()).signers.find(s => s.id === tenant)?.emailResends?.length, 1);
+      assert.equal((await state()).signers.find(s => s.id === tenant)?.emailResends?.length, resends + 1);
     });
     await t.test('company current login email must still equal frozen email', async () => {
       await step('consent', manager);
@@ -117,12 +175,16 @@ test('B001-S3a-mail production composition, rollback and recipient binding', asy
       await assert.rejects(step('email', manager)); assert.equal(captured.length, count);
       await query('UPDATE auth.users SET email=$2 WHERE id=$1', [admin, `${admin}@example.invalid`]);
     });
-    await t.test('joined/pending notices: synchronous, sender suppressed, destination mismatch sends nothing and rolls back', async () => {
+    await t.test('AC11 joined/pending notices include sender-signers after commit; mismatch rolls back; delivery failure preserves signing', async () => {
       install(); capture();
       const joinedLease = await newLease(), start = captured.length;
-      await send(joinedLease);
-      assert.equal(captured.length, start + 1); assert.equal(captured.at(-1)!.to, `${tenant}@example.invalid`);
-      assert.ok(captured.at(-1)!.text.includes('https://staging.condola.app/t/lease?'));
+      const joined = await send(joinedLease);
+      assert.deepEqual(joined.signingMail, { sent: 2, rejected: 0, unknown: 0, paused: 0 });
+      assert.equal(captured.length, start + 2);
+      const joinedNotices = captured.slice(start);
+      assert.deepEqual(joinedNotices.map(m => m.to).sort(), [`${tenant}@example.invalid`, `${admin}@example.invalid`].sort());
+      assert.ok(joinedNotices.find(m => m.to === `${tenant}@example.invalid`)!.text.includes('https://staging.condola.app/t/lease?'));
+      assert.ok(joinedNotices.find(m => m.to === `${admin}@example.invalid`)!.text.includes(`https://staging.condola.app/m/leases/${joinedLease}?`));
       const pending = randomUUID(), invitation = randomUUID(), token = randomUUID().replaceAll('-', '');
       await query(`INSERT INTO contacts(id,org_id,display_name,email,is_tenant) VALUES($1,$2,'Pending','pending@example.invalid',true)`, [pending, org]);
       const leaseId = await newLease(pending);
@@ -134,12 +196,25 @@ test('B001-S3a-mail production composition, rollback and recipient binding', asy
       await assert.rejects(send(leaseId)); assert.equal(captured.length, count);
       assert.equal((await query('SELECT id FROM esign_cases WHERE lease_id=$1', [leaseId])).rowCount, 0);
       await query("UPDATE invitations SET email='pending@example.invalid' WHERE id=$1", [invitation]);
-      await send(leaseId); assert.equal(captured.length, count + 1);
-      assert.ok(captured.at(-1)!.text.includes(`/accept/${token}`));
+      await send(leaseId); assert.equal(captured.length, count + 2);
+      const pendingNotices = captured.slice(count);
+      assert.deepEqual(pendingNotices.map(m => m.to).sort(), ['pending@example.invalid', `${admin}@example.invalid`].sort());
+      assert.ok(pendingNotices.find(m => m.to === 'pending@example.invalid')!.text.includes(`/accept/${token}`));
       const failedLease = await newLease();
-      setEmailBinding({ send: async () => ({ messageId: '' }) });
-      await assert.rejects(send(failedLease));
-      assert.equal((await query('SELECT id FROM esign_cases WHERE lease_id=$1', [failedLease])).rowCount, 0);
+      let failedCalls = 0;
+      const committedAtDispatch: (number | null)[] = [];
+      setEmailBinding({ send: async () => {
+        failedCalls++;
+        // Separate DB connection sees the signing before the provider is invoked.
+        committedAtDispatch.push((await query(`SELECT v.id FROM esign_versions v JOIN esign_cases c ON c.id=v.case_id
+          WHERE c.lease_id=$1 AND v.status='sent'`, [failedLease])).rowCount);
+        return { messageId: '' };
+      } });
+      const failed = await send(failedLease);
+      assert.deepEqual(failed.signingMail, { sent: 0, rejected: 0, unknown: 2, paused: 0 });
+      assert.deepEqual(committedAtDispatch, [1, 1]);
+      assert.equal((await query('SELECT id FROM esign_cases WHERE lease_id=$1', [failedLease])).rowCount, 1);
+      await assert.rejects(send(failedLease)); assert.equal(failedCalls, 2, 'no retry or duplicate signing');
       const audit = await query(`SELECT a.payload FROM esign_audit_events a JOIN esign_cases c ON c.id=a.case_id WHERE c.org_id=$1`, [org]);
       const events = await query(`SELECT vars FROM app.b028_notification_events WHERE org_id=$1`, [org]);
       const output = JSON.stringify([audit.rows, events.rows, logs]);

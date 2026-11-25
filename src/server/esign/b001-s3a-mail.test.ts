@@ -26,6 +26,32 @@ test.after(() => {
   }
 });
 
+// AC11 regression: approving copy must not activate notices on a local HTTP origin.
+test('signing readiness requires an HTTPS app destination; code readiness and OFF remain independent', async () => {
+  const site = process.env.CONDOLA_SITE_URL, environment = process.env.CONDOLA_ENV;
+  let sends = 0;
+  useEmailBinding({ send: async () => { sends++; return { messageId: 'capture' }; } });
+  const flow = new EsignFlowV3({ enabled: () => true, secret });
+  try {
+    delete process.env.CONDOLA_SITE_URL; delete process.env.CONDOLA_ENV;
+    process.env.ESIGN_V3_MAIL_ENABLED = 'true';
+    assert.equal(await mailAvailable3(session, 'signing'), true, 'copy/provider alone are ready');
+    assert.throws(() => renderMail3('signing', { company: 'Fixture', property: 'Fixture', deadline: '2026-12-24',
+      url: 'http://127.0.0.1:43123/t/lease' }), (e: unknown) => (e as { key: string }).key === 'errors.notFound');
+    assert.equal(await flow.signingMailAvailable(session), false, 'B001S3AMAIL-ORIGIN: HTTP notice destination must not enter rendering');
+    assert.equal(await flow.emailAvailable(session), true, 'code mail has no link');
+    process.env.CONDOLA_SITE_URL = 'https://staging.condola.app';
+    assert.equal(await flow.signingMailAvailable(session), true);
+    process.env.ESIGN_V3_MAIL_ENABLED = 'false';
+    assert.equal(await flow.signingMailAvailable(session), false);
+    assert.equal(await flow.emailAvailable(session), false);
+    assert.equal(sends, 0);
+  } finally {
+    if (site === undefined) delete process.env.CONDOLA_SITE_URL; else process.env.CONDOLA_SITE_URL = site;
+    if (environment === undefined) delete process.env.CONDOLA_ENV; else process.env.CONDOLA_ENV = environment;
+  }
+});
+
 test('empty approved-copy catalog: unavailable, zero sends, no transaction or command-ID read', async () => {
   process.env.ESIGN_V3_MAIL_ENABLED = 'true';
   let sends = 0;
