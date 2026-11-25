@@ -1,3 +1,4 @@
+import { messagesEmptyCopy } from "@/i18n/lanes/brand-v3-messages";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { Illustration } from "./v3/illustrations";
 import { emptyPageAction, resolveEmptyCta, type EmptyPage } from "@/lib/empty-cta";
@@ -14,5 +15,6 @@ export async function ManagementEmptyState({ session, page, actionHref, progress
     pageAction: own && actionHref ? { ...own, href: actionHref } : own });
   const drawing = page === "PAY" ? "04" : page === "TIX" ? "05" : page === "MSG" ? "06" : null;
   const v3 = drawing !== null && await brandV3EnabledForOrg(session.orgId);
-  return <EmptyState id={page === "MSG" && setup.tenantJoined ? "MSG_joined" : page} locale={session.locale} cta={cta} illustration={v3 && drawing ? <Illustration name={drawing} /> : undefined} />;
+  const copy = v3 && page === "MSG" ? messagesEmptyCopy(session.locale, setup.tenantJoined) : undefined;
+  return <EmptyState id={page === "MSG" && setup.tenantJoined ? "MSG_joined" : page} locale={session.locale} cta={cta} copy={copy} illustration={v3 && drawing ? <Illustration name={drawing} /> : undefined} />;
 }

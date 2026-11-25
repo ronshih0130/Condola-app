@@ -1,9 +1,10 @@
 import type { Locale } from "../index";
+import en from "../en.json";
 // B-057 S2 slim 維修 list and drawers. Sources (P52, zh-TW verbatim):
 // daily-ops fix-list / fix-dispatch / fix-progress / fix-maint (mockup 69248d3, Ron 2026-11-12 11:01 PT) and the lead
 // 「{n} 件報修還沒結案。」 (MGT-127); MGT-116-AC4 notice; GS-23 delta frame (screens.md fix-dispatch); Round 10 batch 4
 // (Ron ~19:30 PT 「All A」): Q58 「已取消」 chip, Q59 R10-PROGRESS-REASSIGN, Q60 the P-ACC hint, Q62 R10-DISPATCH-VEN /
-// R10-DISPATCH-LINK; GS-02 save error 「沒有存成功，請再試一次。」; MGT-112-AC8 「資料載入失敗」＋「再試一次」; R3-LIST 403 title; 「載入中」 (existing lanes).
+// R10-DISPATCH-LINK; Round 23 R23-PANEL-SAVEFAIL 「儲存未完成，請再試一次。」; MGT-112-AC8 「資料載入失敗」＋「再試一次」; R3-LIST 403 title; 「載入中」 (existing lanes).
 const copy = {
   "zh-TW": {
     lead: "{n} 件報修尚未結案。",
@@ -14,7 +15,9 @@ const copy = {
     window: "聯絡時段", note: "備註", optional: "選填", confirmDispatch: "確認派工", close: "關閉",
     current: "目前處理人", reassignHint: "單張工單仍可再指定處理人", progressLabel: "進度", saveProgress: "儲存進度",
     dispatchedTitle: "已派給{廠商}", linkHint: "系統不會代你寄出連結。請複製後自行傳送給廠商。", copyLink: "複製連結", copied: "已複製連結",
-    failed: "資料載入失敗", retry: "再試一次", loading: "載入中", saveFailed: "沒有存成功，請再試一次。",
+    failed: "資料載入失敗", retry: "再試一次", loading: "載入中", saveFailed: "儲存未完成，請再試一次。",
+    // Round 23 R23-REPAIR-MNT-EMPTY (MGT-116-AC7, MGT-118-AC3), verbatim.
+    maintenanceEmptyTitle: "尚無分派給你的工單。", maintenanceEmptyReason: "管理員將單位分派給你之後，該單位的報修會出現在此處。",
     noPerm: "你沒有查看此頁的權限", noPermHint: "此頁僅限管理員、經理和維修人員查看。", noPermDispatch: "此頁僅限管理員和經理查看。",
   },
   en: {
@@ -27,6 +30,8 @@ const copy = {
     current: "Current handler", reassignHint: "A single ticket can still be reassigned", progressLabel: "Progress", saveProgress: "Save progress",
     dispatchedTitle: "Sent to {廠商}", linkHint: "The system does not send the link for you. Copy it and send it to the vendor yourself.", copyLink: "Copy link", copied: "Link copied",
     failed: "Could not load data", retry: "Try again", loading: "Loading", saveFailed: "That didn't save. Please try again.",
+    // No new English translation approved; retain the existing English empty-state copy.
+    maintenanceEmptyTitle: en.es_TIX_title, maintenanceEmptyReason: en.es_TIX_reason,
     noPerm: "You don't have permission to view this page", noPermHint: "Only admins, managers and maintenance staff can see this page.", noPermDispatch: "Only admins and managers can see this page.",
   },
 };

@@ -66,7 +66,10 @@ export function RepairsView({ data, locale, params, panel }: {
   if (data.state !== "ready") return <section className="v3-ops" data-testid="v3-repair-list">
     <div className="v3-ops-card v3-ops-empty" role="alert"><p>{c.failed}</p>
       <Link className="btn pri" href={repairsHref(base)}>{c.retry}</Link></div></section>;
-  const chips = data.cancelled > 0 || data.filter === "cancelled";
+  // R23-REPAIR-MNT-EMPTY: only maintenance cannot dispatch among the reader's admitted roles.
+  // An empty filter with other assigned tickets is not the nothing-assigned state.
+  const maintenanceEmpty = !data.canDispatch && data.open === 0 && data.cancelled === 0;
+  const chips = !maintenanceEmpty && (data.cancelled > 0 || data.filter === "cancelled");
   return <section className="v3-ops" data-testid="v3-repair-list">
     <h1 className="sr-only">{t("i_repair_page")}</h1>
     <header className="v3-ops-head"><p className="v3-ops-lead" data-testid="repair-lead">{fill(c.lead, { n: data.open })}</p>
@@ -78,8 +81,9 @@ export function RepairsView({ data, locale, params, panel }: {
         <Link className="btn" href={repairsHref(data.filter === "cancelled" ? {} : { filter: "cancelled" })}
           aria-current={data.filter === "cancelled" ? "page" : undefined} data-testid="repair-cancelled-chip">{c.cancelled}</Link></nav>}
       {!data.rows.length ? <div className="v3-ops-empty" data-testid="repair-empty">
-        <EmptyIllustration name="wrench" /><h2>{t("es_TIX_title")}</h2><p>{t("es_TIX_reason")}</p>
-        {data.canCreate && data.filter !== "cancelled" && <Link className="btn pri" href={NEW_REPAIR_HREF}>{t("es_TIX_action")}</Link>}
+        <EmptyIllustration name="wrench" /><h2>{maintenanceEmpty ? c.maintenanceEmptyTitle : t("es_TIX_title")}</h2>
+        <p>{maintenanceEmpty ? c.maintenanceEmptyReason : t("es_TIX_reason")}</p>
+        {!maintenanceEmpty && data.canCreate && data.filter !== "cancelled" && <Link className="btn pri" href={NEW_REPAIR_HREF}>{t("es_TIX_action")}</Link>}
       </div> : <table className="v3-ops-table"><thead><tr>
         <th scope="col">{t("i_repair_page")}</th><th scope="col">{t("i_status")}</th><th scope="col"><span className="sr-only">{c.view}</span></th>
       </tr></thead><tbody>{data.rows.map(row => {
