@@ -121,6 +121,8 @@ export type Version = {
 };
 
 export type AuditEvent = {
+  /** Minimal protected LINE provenance; never provider tokens, hashes or account identifiers. */
+  identityProof?: { flowId: string; sessionId: string };
   type: Event["type"] | "became_effective" | "became_superseded";
   versionId: string;
   actorId: string;

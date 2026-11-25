@@ -29,6 +29,7 @@ export async function vendorScopeOn(c: Client, hash: string, expectedOrg?: strin
  return { ...job, capability };
 }
 export async function finishVendorFlowOn(c: Client, f: LineFlow) {
+ if (f.kind === "esign_identity") rejectLine(404, "not_found");
  const scope = (await c.query("SELECT * FROM app.b035_vendor_flows WHERE flow_id=$1", [f.id])).rows[0];
  if (!scope) return null;
  if (!f.verified_hash || f.persona !== "vendor" || f.kind !== "login") rejectLine(404, "not_found");
