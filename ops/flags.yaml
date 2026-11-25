@@ -45,6 +45,15 @@ flags:
     org_override: "organizations.feature_flags.unit_qr_signup must be boolean true"
     activation: "must not be turned on (Ron Q1, MGT-51-AC4); do not set UNIT_QR_SIGNING_KEY; remove this flag by 2026-11-24; local library tests only"
 
+  ESIGN_V3_MAIL_ENABLED:
+    owner: Ron
+    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "ESIGN_V3_MAIL_ENABLED must be exactly true at entry and dispatch; no automatic expiry (date is review metadata)"
+    org_override: "live organizations only; existing esign and effective brand_v3 admission; no extra DB flag"
+    activation: "Round 24 zh-TW copy approved for all locales; synchronous phase-2 notices with rollback, sender suppressed; OFF preserves in-app signing including sandbox; no activation in this change"
+
   ESIGN_ENABLED:
     owner: Ron
     expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"

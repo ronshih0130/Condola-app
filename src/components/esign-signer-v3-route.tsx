@@ -2,7 +2,7 @@ import { logServerError } from "../server/errors";
 import React from "react";
 import type { Session } from "../server/types";
 import { signerCanAct3, type SignerView3 } from "../lib/esign-signer-v3";
-import { actionEsignSign3, actionEsignStep3 } from "../server/esign/actions-v3";
+import { actionEsignEmail3, actionEsignSign3, actionEsignStep3 } from "../server/esign/actions-v3";
 import { signerTasksUI3, signerLeaseUI3, ownerLeaseFilesUI3 } from "../server/esign/signer-ui";
 import { SignerV3, SigningTaskV3 } from "./esign-signer-v3";
 import { signerCopy3 } from "../i18n/lanes/brand-v3-signer";
@@ -19,7 +19,7 @@ export function SignerStyle3() {
   return <link rel="stylesheet" href="/brand/v3/signer.css" />;
 }
 export function SignerRoute3({ view, party }: { view: SignerView3; party: "t" | "o" }) {
-  return <><SignerStyle3 /><SignerV3 key={view.versionId} view={view} party={party} actions={{ step: actionEsignStep3, sign: actionEsignSign3 }} /></>;
+  return <><SignerStyle3 /><SignerV3 key={view.versionId} view={view} party={party} actions={{ email: actionEsignEmail3, step: actionEsignStep3, sign: actionEsignSign3 }} /></>;
 }
 export async function SigningHome3({ session, leaseId }: { session: Session; leaseId?: string }) {
   const tasks = await signerTasksUI3(session, leaseId);

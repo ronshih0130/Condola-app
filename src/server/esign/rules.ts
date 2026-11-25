@@ -69,6 +69,8 @@ export type Signer = {
   represents?: { orgId: string; name: string };
   /** B001-S3a (3.0 only): code resends, with the org-timezone day each was issued on (TEN-60-AC5). */
   emailResends?: { at: string; day: string }[];
+  /** B001-S3a-mail: cumulative failed identity responses for this signer/version, never reset by resend. */
+  identityWrongAttempts?: number;
   status: "pending_consent" | "pending_identity" | "pending_review" | "pending_signature" | "completed";
   consent?: {
     kind: "explicit" | "presumed";
@@ -517,7 +519,7 @@ export function transition(state: SigningCase, event: Event): SigningCase {
               issuedAt: event.at,
               expiresAt: event.expiresAt,
               attemptCap: event.attemptCap,
-              attempts: 0,
+              attempts: v.v3 && s.identity?.method === "email" ? s.identity.attempts : 0,
             };
             entry.method = "email";
             break;
@@ -527,11 +529,12 @@ export function transition(state: SigningCase, event: Event): SigningCase {
               requireRule(s.status === "pending_identity" && s.identityMethods?.includes("line"), "Identity method not available");
               const attempts = (s.identity?.method === "line" ? s.identity.attempts : 0) + 1;
               const lineResult: IdentityResult = event.codeMatches === true ? "completed" : "failed";
+              if (lineResult === "failed") s.identityWrongAttempts = (s.identityWrongAttempts ?? (s.identity?.result === "failed" ? s.identity.attempts : 0)) + 1;
               s.identity = { method: "line", result: lineResult, at: event.at, attempts };
               entry.method = "line";
               entry.result = lineResult;
               if (lineResult === "completed") { s.status = "pending_review"; delete s.emailChallenge; }
-              else if (attempts >= 5) v.halted = "identity_failed";
+              else if (s.identityWrongAttempts! >= 5) v.halted = "identity_failed";
               break;
             }
             requireRule(event.method === "email", "Identity method not available");
@@ -546,13 +549,14 @@ export function transition(state: SigningCase, event: Event): SigningCase {
             challenge.attempts++;
             const expired = now >= instant(challenge.expiresAt);
             const result: IdentityResult = event.codeMatches === true && !expired ? "completed" : "failed";
+            if (v.v3 && result === "failed") s.identityWrongAttempts = (s.identityWrongAttempts ?? (s.identity?.result === "failed" ? s.identity.attempts : 0)) + 1;
             s.identity = { method: "email", result, at: event.at, attempts: challenge.attempts };
             entry.method = "email";
             entry.result = result;
             if (result === "completed") {
               s.status = "pending_review";
               delete s.emailChallenge;
-            } else if (expired || challenge.attempts >= challenge.attemptCap) {
+            } else if (expired || challenge.attempts >= challenge.attemptCap || (v.v3 && s.identityWrongAttempts! >= 5)) {
               v.halted = "identity_failed";
               delete s.emailChallenge;
             }
