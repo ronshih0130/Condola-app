@@ -332,6 +332,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261124130000_b001_s3a_30day.sql",
     "20261124140000_b001_s3b_void.sql",
     "20261124150000_b001_s3_bell_2.sql",
+    "20261124160000_b120_handoff_notifications.sql",
     "20261124180000_b128_repair_category.sql",
     "20261125120000_b011_s1c_settlement_evidence.sql", // Spec-Change: .s1c-ref/DESIGN-r2.md migration inventory
   ]);
