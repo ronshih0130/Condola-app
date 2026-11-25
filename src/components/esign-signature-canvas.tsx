@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type PointerEvent } from "react";
+import { useRef, useState, useEffect, type PointerEvent } from "react";
 import { acceptableSignature, type Stroke, type Point } from "../server/esign/rules";
 import { esignCopy } from "../server/esign/copy";
 
@@ -12,7 +12,7 @@ export type SignatureCanvasValue = {
 export type EsignSignatureCanvasProps = {
   locale?: keyof typeof esignCopy;
   disabled?: boolean;
-  presentation?: { help: string; instructions: string; clear: string; submit: string; submitting: string; clearClassName: string; submitClassName: string };
+  presentation?: { label: string; error: string; submitError: string; help: string; instructions: string; clear: string; submit: string; submitting: string; clearClassName: string; submitClassName: string };
   onSubmit: (value: SignatureCanvasValue) => void | Promise<void>;
 };
 
@@ -31,6 +31,8 @@ export default function EsignSignatureCanvas({
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const alert = useRef<HTMLParagraphElement>(null);
+  useEffect(() => { if (error && presentation) alert.current?.focus(); }, [error, presentation]);
   const copy = { ...esignCopy[locale]["ES-05"], ...presentation };
 
   function updateReady() {
@@ -132,12 +134,13 @@ export default function EsignSignatureCanvas({
           updateReady();
         }}
       />
-      <p id="esign-signature-instructions">{copy.instructions}</p>
+      {presentation ? null : <p id="esign-signature-instructions">{copy.instructions}</p>}
       <button className={presentation?.clearClassName} type="button" onClick={clear} disabled={disabled || busy}>{copy.clear}</button>
+      {presentation ? <p id="esign-signature-instructions">{copy.instructions}</p> : null}
       <button className={presentation?.submitClassName} type="button" onClick={submit} disabled={disabled || busy || !ready}>
         {busy ? copy.submitting : copy.submit}
       </button>
-      {error ? <p role="alert">{error}</p> : null}
+      {error ? <p ref={alert} tabIndex={-1} role="alert">{error}</p> : null}
     </div>
   );
 }

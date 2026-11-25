@@ -13,6 +13,6 @@ export const signerCopy3 = {
   signature: "手寫簽名", draw: "請在框內簽名。", clear: "清除", immutable: "送出後無法修改。", sign: "完成簽署",
   done: "你已完成簽署。", allDone: "租約已完成簽署。", download: "下載已簽署的租約",
   waiting: "所有簽署人完成後，即可在「我的租約」下載已簽署的租約。",
-  halted: "此份簽署已暫停，須先作廢，才能改用紙本或重新送出。",
-  expired: (date: string) => `簽署已過期（期限 ${date}）。`,
+  saveFailed: "沒有存成功，請再試一次。", readFailed: "目前無法載入，請再試一次。", retry: "再試一次",
+  page: (n: number) => `第 ${n} 頁`,
 };

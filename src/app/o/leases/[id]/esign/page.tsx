@@ -18,11 +18,11 @@ export default async function OwnerEsignPage({ params }: { params: Promise<{ id:
   const { id } = await params;
   try {
     const paper = await SignerPaper3({ session, leaseId: id });
-    if (paper) return paper;
     const signing = await signerLeaseUI3(session, id);
-    if (signing) return <SignerRoute3 view={signing} party="o" />;
+    if (signing && !paper) return <SignerRoute3 view={signing} party="o" />;
     const files = await ownerLeaseFilesUI3(session, { leaseId: id });
-    if (files?.completed) return <OwnerSignedFile3 lease={files} />;
+    if (files && (files.v3 || paper || files.completed)) return <OwnerSignedFile3 lease={files} paper={paper} />;
+    if (paper) return <section><h1>租約與合約</h1>{paper}</section>;
     return <EsignSection view={await esignFlow.list(session, id)} locale={session.locale} />;
   } catch (error) {
     if (error instanceof EsignDenied || error instanceof EsignUnavailable) notFound();

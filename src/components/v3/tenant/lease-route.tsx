@@ -1,5 +1,5 @@
-import { signerLeaseUI3 } from "../../../server/esign/signer-ui";
-import { SignerRoute3, SignerPaper3 } from "../../esign-signer-v3-route";
+import { signerLeaseUI3, signerCompletedUI3 } from "../../../server/esign/signer-ui";
+import { SignerRoute3, SignerPaper3, TenantSignedFile3 } from "../../esign-signer-v3-route";
 import React, { Suspense } from "react";
 import Link from "next/link";
 import { makeT } from "../../../i18n";
@@ -37,6 +37,7 @@ async function TenantLeaseBody({ session, leaseId }: Props) {
     </div> : null}
     after={<>
       {paper}
+      <TenantSignedFile3 view={await signerCompletedUI3(session, leaseId)} />
       <FirstPeriodSummary basis={money.lease.first_period_basis} locale={session.locale} />
       <div className="t-ls-card t-ls-docs">
         <p><PdfDownloadButton href={`/api/pdf/leases/${leaseId}`} label={t("s_874a842")} failed={t("pdf_failed")} fontFailed={t("pdf_font_missing")} testId="download-lease-pdf" /></p>

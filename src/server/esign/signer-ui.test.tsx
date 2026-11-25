@@ -1,3 +1,4 @@
+// Spec-Change: docs/b001-s3-signer-review-fixes.md (Ron review corrections B1, S1–S11).
 // TEN-60-AC1…AC7, OWN-37-AC1/AC2; approved R14/R15 + R22-BELL-DOCCHECK.
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -21,6 +22,7 @@ const base: SignerView3 = {
   maskedEmail: "c***@example.com", versionStatus: "sent", digest: "digest", status: "pending_consent", identityMethods: ["email"],
   signBy: "2026-12-01T16:00:00.000Z", halted: null, expired: false, pages: 2, secondsUntilResend: 0,
   resendsLeftToday: 5, documentCheckPending: false, challenge: null, identityFailed: false,
+  identityAvailable: { email: true, line: false }, tenantName: "陳怡君",
 };
 function compile(file: string, mocks: Record<string, unknown>) {
   const req = createRequire(resolve(file));
@@ -44,7 +46,7 @@ const render = (patch: Partial<SignerView3> = {}, party: "t" | "o" = "t") => ren
 for (const party of ["t", "o"] as const) {
   test(`TEN-60-AC1 / OWN-37-AC1 ${party}: home card has approved copy, property, deadline and text CTA`, () => {
     const html = renderToStaticMarkup(React.createElement(ui.SigningTaskV3, { view: base, party }));
-    for (const text of ["待簽署的租約", "信義路 2 樓・簽署期限", "前往簽署"]) assert.ok(html.includes(text));
+    for (const text of ["待簽署的租約", party === "o" ? "信義路 2 樓・租客陳怡君・簽署期限 12/01（二）" : "信義路 2 樓・簽署期限 12/01（二）", "前往簽署"]) assert.ok(html.includes(text));
     assert.match(html, party === "t" ? /href="\/t\/lease"/ : /href="\/o\/leases\/[^/]+\/esign"/);
     assert.doesNotMatch(html, /btn pri|去簽約|合約要你簽/);
   });
@@ -65,14 +67,9 @@ for (const party of ["t", "o"] as const) {
       if (step === 3 || step === 4) assert.match(html, /disabled=""[^>]*>(?:已閱讀，下一步|完成簽署)/);
     }
   });
-  test(`TEN-60-AC3 ${party}: personal done vs all done; completed signing never expires retroactively`, () => {
-    const html = render({ status: "completed" }, party);
-    assert.ok(html.includes("你已完成簽署。"));
-    assert.ok(html.includes("所有簽署人完成後，即可在「我的租約」下載已簽署的租約。"));
-    assert.match(html, new RegExp(`href="/${party}"`));
-    const all = render({ status: "completed", versionStatus: "completed", expired: true }, party);
-    assert.ok(all.includes("租約已完成簽署。")); assert.ok(all.includes("下載已簽署的租約"));
-    assert.match(all, /\?final=1/); assert.doesNotMatch(all, /簽署已過期/);
+  test(`TEN-60-AC3 ${party}: personal and global completion never render a signer frame`, () => {
+    assert.equal(render({ status: "completed" }, party), "");
+    assert.equal(render({ status: "completed", versionStatus: "completed", expired: true }, party), "");
   });
 }
 
@@ -87,13 +84,13 @@ test("TEN-60-AC5: resend 59/60 seconds, five/day, disabled countdown and verbati
   assert.ok(capped.includes("今天已重寄 5 次，請明天再試，或聯絡安居物業。"));
   assert.doesNotMatch(capped, /<button[^>]*>重寄驗證碼/);
   assert.match(render({ status: "pending_identity", secondsUntilResend: 1, challenge }), /disabled=""[^>]*>1 秒後可重新寄送/);
-  assert.match(render({ status: "pending_identity", challenge, identityFailed: true }), /Email 碼錯誤或已逾期，請重試或聯繫公司。/);
+  assert.match(render({ status: "pending_identity", challenge, identityFailed: true }), /沒有存成功，請再試一次。/);
   assert.doesNotMatch(render({ status: "pending_identity", challenge: null }), /驗證碼已寄至/);
 });
 
 test("TEN-60-AC6: LINE-only omits unavailable method; no invented success", () => {
   const html = render({ status: "pending_identity", identityMethods: ["line"] });
-  assert.match(html, /data-state="method-unavailable"/); assert.match(html, /回首頁/);
+  assert.equal(html, "");
   assert.doesNotMatch(html, /<button|驗證碼|以 LINE 驗證/);
 });
 
@@ -105,16 +102,10 @@ test("TEN-60-AC7: identity must finish before document wait, then checked state 
   assert.equal(signerState3({ ...base, status: "pending_review", documentCheckPending: false }), "review");
 });
 
-test("TEN-60-AC2 objection / identity halt / expiry / void never show active steps or completed claims", () => {
-  for (const halted of ["objection", "identity_failed"] as const) {
-    const html = render({ halted });
-    assert.ok(html.includes("此份簽署已暫停，須先作廢，才能改用紙本或重新送出。"));
-    assert.doesNotMatch(html, /<button|完成簽署|\?final=1/);
+test("TEN-60-AC2 B1: objection / identity halt / expiry / void fall through without staff text", () => {
+  for (const patch of [{ halted: "objection" }, { halted: "identity_failed" }, { expired: true }, { versionStatus: "voided" }] as Partial<SignerView3>[]) {
+    assert.equal(render(patch), "");
   }
-  const expired = render({ expired: true, status: "completed" });
-  assert.match(expired, /簽署已過期（期限 /); assert.doesNotMatch(expired, /你已完成簽署|<button/);
-  const voided = render({ versionStatus: "voided", expired: true });
-  assert.match(voided, /data-state="voided"/); assert.doesNotMatch(voided, /<button|完成簽署|\?final=1/);
 });
 
 test("Round 22: display the selected deadline date, not next-day exclusive expiry (including DST)", () => {
@@ -185,8 +176,8 @@ test("TEN-60-AC2: objection calls object once, consent calls consent then first 
   await elements(tree({}, writes)).find(n => n.props.children === "同意並開始簽署")!.props.onClick();
   assert.deepEqual(writes, ["consent", "email"]);
   writes.length = 0;
-  await elements(tree({ identityMethods: [] }, writes)).find(n => n.props.children === "同意並開始簽署")!.props.onClick();
-  assert.deepEqual(writes, ["consent"], "pending joiner cannot assume a method before lazy bind");
+  assert.equal(tree({ identityMethods: [] }, writes), null, "pending joiner cannot assume a method before lazy bind");
+  assert.deepEqual(writes, []);
 });
 
 test("legacy presentation is unchanged without optional v3 presentation props", () => {
@@ -209,7 +200,7 @@ test("TEN-60-AC4/AC9 / OWN-37-AC2: paper reader result only; voided/null hides a
   for (const view of [null, { contract: null, legacy: [{ id: "old", name: "old.pdf" }], voidedCount: 1 }]) {
     assert.equal(renderToStaticMarkup(React.createElement(route.SignerPaperFiles3, { leaseId: base.leaseId, view })), "");
   }
-  const pdf = renderToStaticMarkup(React.createElement(route.OwnerSignedFile3, { lease: { leaseId: base.leaseId, caseId: base.caseId, versionId: base.versionId } }));
+  const pdf = renderToStaticMarkup(React.createElement(route.OwnerSignedFile3, { lease: { leaseId: base.leaseId, caseId: base.caseId, versionId: base.versionId, completed: true, startDate: "2026-05-01", endDate: "2027-04-30", signedDate: "11/23", tenantName: "陳怡君", pages: 12 } }));
   assert.match(pdf, /租約與合約/); assert.match(pdf, /已簽署的租約/); assert.match(pdf, /final=1&amp;lease=/);
 });
 
@@ -300,4 +291,169 @@ test("OWN-37-AC3: unit entry has no links when read gate is off; exact approved 
     if (completed === null) assert.equal(html, "");
     else { assert.match(html, /租約與合約/); assert.ok(html.includes(`/o/leases/${base.leaseId}/esign`)); if (completed) assert.match(html, /已完成簽署・線上/); }
   }
+});
+
+test("TEN-60 S11/S4: no transport or first code means no frame/card; later verified steps remain usable", () => {
+  for (const status of ["pending_consent", "pending_identity"] as const) {
+    const view = { ...base, status, identityAvailable: { email: false, line: false } };
+    assert.equal(render(view), "");
+    assert.equal(renderToStaticMarkup(React.createElement(ui.SigningTaskV3, { view, party: "t" })), "");
+  }
+  assert.equal(render({ status: "pending_identity", challenge: null }), "", "never mislabel first send as resend");
+  assert.match(render({ status: "pending_review", identityAvailable: { email: false, line: false } }), /閱讀租約內容/);
+});
+
+test("OWN-37-AC3 S6: current lease metadata, completed date, final PDF pages and paper heading", () => {
+  const route = compile("src/components/esign-signer-v3-route.tsx", {
+    "../server/esign/actions-v3": {}, "../server/esign/signer-ui": {}, "./esign-signer-v3": ui,
+  });
+  const lease = { leaseId: base.leaseId, caseId: base.caseId, versionId: base.versionId, completed: true,
+    tenantName: "陳怡君", startDate: "2026-05-01", endDate: "2027-04-30", signedDate: "11/23", pages: 12 };
+  const html = renderToStaticMarkup(React.createElement(route.OwnerSignedFile3, { lease }));
+  for (const text of ["租約與合約", "目前租約", "租客", "陳怡君", "期間", "2026-05-01～2027-04-30", "簽署", "線上簽署・11/23 完成", "PDF・12 頁"]) assert.ok(html.includes(text), text);
+  assert.ok(html.indexOf("目前租約") < html.indexOf("已簽署的租約"));
+  const paper = renderToStaticMarkup(React.createElement(route.OwnerSignedFile3, { lease: { ...lease, completed: false }, paper: <p>已簽約（紙本）</p> }));
+  assert.match(paper, /<h1>租約與合約<\/h1>/); assert.match(paper, /已簽約（紙本）/);
+  assert.doesNotMatch(paper, /線上簽署|final=1/);
+});
+
+test("OWN-37-AC3 B1: owner who signed opens lease files, terminal versions never open signer", async () => {
+  for (const patch of [{ status: "completed" }, { versionStatus: "completed" }, { halted: "objection" }, { expired: true }, { versionStatus: "voided" }] as Partial<SignerView3>[]) {
+    const d = deps([]); d.flow.signerView = async () => ({ ...base, ...patch });
+    const files = { leaseId: base.leaseId, v3: true, completed: patch.versionStatus === "completed" };
+    const fileMarker = () => null, signMarker = () => null;
+    const page = compile("src/app/o/leases/[id]/esign/page.tsx", {
+      "@/server/esign/signer-ui": { signerLeaseUI3: (s: Session, id: string) => signerLeaseUI3(s, id, d), ownerLeaseFilesUI3: async () => files },
+      "@/components/esign-signer-v3-route": { SignerRoute3: signMarker, SignerPaper3: async () => null, OwnerSignedFile3: fileMarker },
+      "@/server/consent-gate": { requireCurrentConsent: async () => {} },
+      "@/server/session": { getSession: async () => ({ ...session, kind: "owner" }) },
+      "@/server/esign/access": { esignEnabled: () => true, esignAvailableFor: async () => true },
+      "@/server/esign/flow": { esignFlow: { list: async () => { throw new Error("legacy not expected for v3 files"); } } },
+      "@/components/esign-section": {},
+    });
+    const result = await page.default({ params: Promise.resolve({ id: base.leaseId }) });
+    assert.equal(result.type, fileMarker); assert.deepEqual(result.props.lease, files);
+  }
+});
+
+test("TEN-60-AC3 B1: RT-LEASE persists and contains final download only for completed version", async () => {
+  const signingRoute = compile("src/components/esign-signer-v3-route.tsx", {
+    "../server/esign/actions-v3": {}, "../server/esign/signer-ui": {}, "./esign-signer-v3": ui,
+  });
+  for (const patch of [{ status: "completed" }, { status: "completed", versionStatus: "completed" }, { halted: "objection" }, { expired: true }, { versionStatus: "voided" }] as Partial<SignerView3>[]) {
+    const view = { ...base, ...patch }, d = deps([]); d.flow.signerView = async () => view;
+    const leaseMarker = () => null;
+    const route = compile("src/components/v3/tenant/lease-route.tsx", {
+      "../../../server/esign/signer-ui": { signerLeaseUI3: (s: Session, id: string) => signerLeaseUI3(s, id, d),
+        signerCompletedUI3: async () => view.versionStatus === "completed" ? view : null },
+      "../../esign-signer-v3-route": { ...signingRoute, SignerPaper3: async () => null },
+      "../../../server/b090-tenant-lease-repair": { tenantLeaseView: async () => ({ state: "ready", terms: {}, signedPdfs: [], money: { lease: { place: "信義路", firm: "公司" } } }) },
+      "./lease": { TenantLeaseV3: leaseMarker },
+      "./handover-entry": { TenantHandoverLeaseEntry: () => null },
+      "../../first-period-summary": { FirstPeriodSummary: () => null },
+      "../../pdf-download-button": { PdfDownloadButton: () => <p>existing lease PDF</p> },
+    });
+    const shell = route.TenantLeaseV3Route({ session: { ...session, locale: "zh-TW" }, leaseId: base.leaseId });
+    const result = await shell.props.children.type(shell.props.children.props);
+    assert.equal(result.type, leaseMarker, JSON.stringify(patch));
+    const after = renderToStaticMarkup(result.props.after);
+    assert.match(after, /existing lease PDF/);
+    assert.equal(after.includes("下載已簽署的租約"), view.versionStatus === "completed");
+  }
+});
+
+test("S8 / OWN-37: optional RO-UNIT read errors hide the row; signed owner has no pending badge", async () => {
+  for (const kind of ["throw-files", "throw-signing", "signed"] as const) {
+    const route = compile("src/components/esign-signer-v3-route.tsx", {
+      "../server/esign/actions-v3": {}, "./esign-signer-v3": ui,
+      "../server/paper-contract-v3": { paperContractAvailableFor: async () => false },
+      "../server/esign/signer-ui": {
+        ownerLeaseFilesUI3: async () => { if (kind === "throw-files") throw new Error("read"); return { leaseId: base.leaseId, v3: true, completed: false }; },
+        signerLeaseUI3: async () => { if (kind === "throw-signing") throw new Error("read"); return null; },
+      },
+    });
+    const html = renderToStaticMarkup(await route.OwnerLeaseFilesEntry3({ session: { ...session, kind: "owner" }, unitId: "unit", roomId: null }));
+    if (kind === "signed") { assert.match(html, /租約與合約/); assert.doesNotMatch(html, /待簽署/); }
+    else assert.equal(html, "");
+  }
+});
+
+test("S5: approved PDF page indicator, read error and frame element order", () => {
+  const presentation = elements(tree({ status: "pending_review" }, [])).find(n => n.props.onReview)!.props.presentation;
+  for (const failed of [false, true]) {
+    const values = [["blob:synthetic"], failed, new Set([0]), true, 0];
+    const pdf = compile("src/components/esign-review.tsx", {
+      "@/server/esign/actions": {}, react: { ...React, useState: () => [values.shift(), () => {}], useRef: () => ({ current: null }), useEffect() {} },
+    });
+    const html = renderToStaticMarkup(React.createElement(pdf.EsignReview, { caseId: "c", versionId: "v", pages: 1, locale: "zh-TW", presentation }));
+    assert.match(html, /<p>第 1 頁<\/p>/); assert.doesNotMatch(html, /1 \/ 1/);
+    assert.ok(html.indexOf("第 1 頁") < html.indexOf("請閱讀至最後一頁"));
+    assert.ok(html.indexOf("下載 PDF") < html.indexOf("已閱讀，下一步"));
+    if (failed) assert.match(html, /目前無法載入，請再試一次。/);
+  }
+  const signature = render({ status: "pending_signature" });
+  assert.ok(signature.indexOf(">清除<") < signature.indexOf("送出後無法修改。"));
+});
+
+test("TEN-60 / OWN-37 S7: signing card is immediately after each home heading", () => {
+  const tenant = compile("src/components/v3/tenant/home.tsx", {});
+  const owner = compile("src/components/v3/owner/home.tsx", {
+    "next/navigation": { useRouter: () => ({}) }, "../../../app/o/approvals/decision-request": {},
+  });
+  const signing = <section data-testid="synthetic-signing-card">待簽署的租約</section>;
+  for (const html of [
+    renderToStaticMarkup(React.createElement(tenant.TenantHomeV3, { view: { headline: { kind: "paid", month: "2026-11" }, repairs: [], currency: "TWD", waiting: false }, name: "Tenant", company: "公司", locale: "zh-TW", signing })),
+    renderToStaticMarkup(React.createElement(owner.OwnerHomeV3, { name: "Owner", locale: "zh-TW", state: { status: "ready", rows: [] }, signing })),
+  ]) assert.match(html, /<\/h1><section data-testid="synthetic-signing-card">/);
+});
+
+test("TEN-60 S10: each actionable step heading is focusable and step change focuses it", () => {
+  for (const patch of [{}, { status: "pending_identity", challenge: { issuedAt: "2026-11-24T00:00:00Z", expiresAt: "2026-11-24T00:10:00Z" } }, { status: "pending_review", documentCheckPending: true }, { status: "pending_review" }, { status: "pending_signature" }] as Partial<SignerView3>[]) {
+    const effects: { run: () => void; deps: unknown[] }[] = [];
+    const comp = component({ useEffect: (run: () => void, deps: unknown[]) => effects.push({ run, deps }),
+      useState: (v: unknown) => [v, () => {}], useRef: (v: unknown) => ({ current: v }), useTransition: () => [false, () => {}] });
+    const nodes = elements(comp.SignerV3({ view: { ...base, ...patch }, party: "t", actions }));
+    const h1 = nodes.find(n => n.type === "h1")!;
+    assert.ok(h1.props.children); assert.equal(h1.props.tabIndex, -1);
+    let focused = false; h1.props.ref.current = { focus: () => { focused = true; } };
+    effects.find(e => e.deps[0] === signerState3({ ...base, ...patch }))!.run();
+    assert.equal(focused, true);
+  }
+});
+
+test("TEN-60-AC5: a successful resend immediately clears the previous identity failure", async () => {
+  const values: unknown[] = []; let index = 0;
+  const comp = component({ useEffect() {}, useState: (initial: unknown) => {
+    const slot = index++;
+    if (!(slot in values)) values[slot] = initial;
+    return [values[slot], (value: unknown) => { values[slot] = value; }];
+  }, useRef: (v: unknown) => ({ current: v }), useTransition: () => [false, () => {}] });
+  const view = { ...base, status: "pending_identity", identityFailed: true,
+    challenge: { issuedAt: "2026-11-24T00:00:00Z", expiresAt: "2026-11-24T00:10:00Z" } };
+  const draw = () => { index = 0; return elements(comp.SignerV3({ view, party: "t", actions })); };
+  let nodes = draw(); assert.ok(nodes.some(n => n.props.role === "alert"));
+  await nodes.find(n => n.props.children === "重寄驗證碼")!.props.onClick();
+  nodes = draw(); assert.equal(nodes.some(n => n.props.role === "alert"), false);
+});
+
+test("OWN-37 S9: lease version query selects latest before evaluating party membership", async () => {
+  let selected = false;
+  const flowModule = compile("src/server/esign/v3.ts", {
+    "./access": { requireEsign() {}, requireEsignOrganization: async () => {} },
+    "../brand-v3": { brandV3ReadForOrg: async () => true },
+  });
+  const connection = { query: async (sql: string, params: unknown[]) => {
+    if (sql.includes("FROM auth_sessions")) return { rowCount: 1, rows: [] };
+    assert.match(sql, /WITH latest AS/);
+    const latest = sql.slice(0, sql.indexOf("SELECT v.case_id::text"));
+    assert.match(latest, /ec.org_id=\$1 AND ec.lease_id=\$2/);
+    assert.match(latest, /ORDER BY v.created_at DESC, v.id DESC LIMIT 1/);
+    assert.doesNotMatch(latest, /esign_signers|pendingSigners|\$3|\$4/);
+    assert.match(sql.slice(latest.length), /FROM latest v[\s\S]*s.id=\$3 AND s.party_role=\$4/);
+    assert.equal(params[1], base.leaseId); selected = true;
+    return { rowCount: 0, rows: [] }; // Latest excludes this owner; never query an older version.
+  } };
+  const flow = new flowModule.EsignFlowV3({ enabled: () => true, run: async (_user: string, work: (c: unknown) => Promise<unknown>) => work(connection) });
+  assert.equal(await flow.signerLeaseVersion({ ...session, kind: "owner", userId: "owner", sessionId: base.caseId }, base.leaseId), null);
+  assert.equal(selected, true);
 });

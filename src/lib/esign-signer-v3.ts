@@ -1,3 +1,4 @@
+import { visitWhen } from "../server/b088-visit-rules";
 import type { EsignFlowV3 } from "../server/esign/v3";
 export type SignerView3 = Awaited<ReturnType<EsignFlowV3["signerView"]>>;
 export type SignerState3 = "consent" | "identity" | "method-unavailable" | "document" | "review" | "signature" | "done" | "complete" | "halted" | "expired" | "voided";
@@ -22,6 +23,23 @@ export function canResend3(view: Pick<SignerView3, "resendsLeftToday">, seconds:
 export function signingDate3(instant: string | null, timezone: string) {
   // S3a persists exclusive end-of-day. Subtract 1 ms to label the chosen org-local date.
   if (!instant) return "";
-  return new Intl.DateTimeFormat("zh-TW", { timeZone: timezone, month: "2-digit", day: "2-digit", weekday: "short" })
-    .format(new Date(Date.parse(instant) - 1));
+  return visitWhen(new Date(Date.parse(instant) - 1).toISOString(), timezone, "zh-TW").date
+    .replace(/^(\d+)\/(\d+)/, (_match, month, day) => `${month.padStart(2, "0")}/${day.padStart(2, "0")}`);
+}
+
+/** B1/S11: only actionable persisted steps with an available, supported identity path. */
+export function signerCanAct3(view: SignerView3) {
+  const state = signerState3(view);
+  if (state === "consent" || state === "identity") {
+    if (!view.identityMethods.includes("email") || !view.identityAvailable.email) return false;
+    // No approved first-send/recovery label: consent can issue automatically, but step 2 cannot.
+    return state === "consent" || !!view.challenge;
+  }
+  return state === "review" || state === "signature" || state === "document";
+}
+
+export function maskSignerEmail3(email: string | null | undefined) {
+  if (!email) return null;
+  const at = email.indexOf("@");
+  return at > 0 ? `${email[0]}***${email.slice(at)}` : "***";
 }

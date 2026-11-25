@@ -6,6 +6,8 @@
  * Zero outbound: mail goes ONLY through an injected `deps.mail`. This module never imports `sendMail`; with no
  * `deps.mail` the 3.0 invite mail is skipped (in-app only) and the 3.0 Email-code step is unavailable (P56).
  */
+import { brandV3ReadForOrg } from "../brand-v3";
+import { maskSignerEmail3 } from "../../lib/esign-signer-v3";
 import { isIP } from "node:net";
 import { PDFDocument } from "pdf-lib";
 import { svc } from "../db";
@@ -73,13 +75,17 @@ const methods = (email: string | null, line: boolean) =>
 export class EsignFlowV3 {
   private run: TransactionRunner;
   constructor(private deps: Dependencies = {}) { this.run = deps.run ?? svc; }
+  /** Actual adapters, not merely a signer's enrolled methods. S3a-line is not wired. */
+  identityAvailability() { return { email: !!this.deps.mail, line: false }; }
   private enabled() { return this.deps.enabled?.() ?? esignEnabled(); }
   private now() { return (this.deps.now?.() ?? new Date()).toISOString(); }
 
-  /** 3.0 detection: the DB's both-flags rule (S3-flags), fail closed. */
+  /** Shared effective-v3 predicate; the DB CHECK ensures v3 orgs also carry org v2. */
   private async v3Org(c: Connection, session: Session) {
-    const row = await c.query<{ v3: boolean }>("SELECT app.org_brand_v3_effective($1::uuid) AS v3", [session.orgId]);
-    if (row.rows[0]?.v3 !== true) throw new EsignUnavailable("3.0 signing unavailable");
+    const enabled = await brandV3ReadForOrg(session.orgId, undefined, async orgId =>
+      (await c.query<{ v2: unknown; v3: unknown }>(
+        "SELECT feature_flags->'brand_v2' AS v2, feature_flags->'brand_v3' AS v3 FROM organizations WHERE id=$1", [orgId])).rows[0]);
+    if (!enabled) throw new EsignUnavailable("3.0 signing unavailable");
   }
   /** Contract B (code r1 BLOCKING 2): the session row is still live, checked after every lock wait and in every
    * reader, so a revoked or expired session neither acts nor reads. Staff sessions also pass b017_authorize. */
@@ -520,10 +526,7 @@ export class EsignFlowV3 {
     });
   }
 
-  /** B001-S3 UI read wiring: latest version visible to this party, including a newly joined pending signer.
-   * Do not filter out legacy before LIMIT: an old 3.0 version must not replace a newer legacy version.
-   * signerView repeats live-session, organization and case authorization before returning any content.
-   */
+  /** Select the lease's latest version BEFORE party filtering, never an owner's stale version. */
   async signerLeaseVersion(session: Session, leaseId: string) {
     requireEsign(session, this.enabled());
     return this.run(session.userId, async (c) => {
@@ -532,16 +535,18 @@ export class EsignFlowV3 {
       await this.v3Org(c, session);
       ensure(session.kind === "tenant" || session.kind === "owner");
       const rows = await c.query<{ case_id: string; id: string; v3: boolean }>(
-        `SELECT v.case_id::text, v.id::text, v.state->>'v3'='true' AS v3
-           FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id
-          WHERE ec.org_id=$1 AND ec.lease_id=$2
-            AND (EXISTS (SELECT 1 FROM esign_signers s WHERE s.version_id=v.id AND s.id=$3 AND s.party_role=$4)
+        `WITH latest AS (
+           SELECT v.* FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id
+            WHERE ec.org_id=$1 AND ec.lease_id=$2
+            ORDER BY v.created_at DESC, v.id DESC LIMIT 1
+         )
+         SELECT v.case_id::text, v.id::text, v.state->>'v3'='true' AS v3 FROM latest v
+          WHERE (EXISTS (SELECT 1 FROM esign_signers s WHERE s.version_id=v.id AND s.id=$3 AND s.party_role=$4)
               OR EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(v.state->'pendingSigners','[]'::jsonb)) p
-                JOIN contacts c ON c.org_id=ec.org_id AND c.id::text=p->>'contactId'
+                JOIN contacts c ON c.org_id=$1 AND c.id::text=p->>'contactId'
                 WHERE p->>'role'=$4 AND c.user_id=$3 AND c.archived_at IS NULL))
-            AND NOT EXISTS (SELECT 1 FROM org_members m WHERE m.org_id=ec.org_id AND m.user_id=$3
-              AND m.status='active' AND m.role IN ('admin','manager'))
-          ORDER BY v.created_at DESC, v.id DESC LIMIT 1`,
+            AND NOT EXISTS (SELECT 1 FROM org_members m WHERE m.org_id=$1 AND m.user_id=$3
+              AND m.status='active' AND m.role IN ('admin','manager'))`,
         [session.orgId, uuid(leaseId), session.userId, session.kind]);
       const row = rows.rows[0];
       return row?.v3 === true ? { caseId: row.case_id, versionId: row.id } : null;
@@ -561,9 +566,13 @@ export class EsignFlowV3 {
       const day = (await c.query<{ day: string }>(
         "SELECT (clock_timestamp() AT TIME ZONE timezone)::date::text AS day FROM organizations WHERE id=$1", [session.orgId])).rows[0].day;
       const issued = s?.emailChallenge ? Date.parse(s.emailChallenge.issuedAt) : null;
-      const context = (await c.query<{ company: string; timezone: string; place: string }>(
+      const context = (await c.query<{ company: string; timezone: string; place: string; tenantName: string | null }>(
         `SELECT o.name AS company, o.timezone,
-                concat_ws(' ', p.name, u.label, r.label) AS place
+                concat_ws(' ', p.name, u.label, r.label) AS place,
+                (SELECT string_agg(tc.display_name, '、' ORDER BY tc.id) FROM lease_parties lp
+                  JOIN contacts tc ON tc.id=lp.contact_id AND tc.org_id=lp.org_id
+                 WHERE lp.lease_id=l.id AND lp.org_id=l.org_id AND lp.role IN ('primary','co_tenant')
+                   AND tc.archived_at IS NULL) AS "tenantName"
            FROM leases l JOIN organizations o ON o.id=l.org_id
            JOIN properties p ON p.id=l.property_id AND p.org_id=l.org_id
            JOIN units u ON u.id=l.unit_id AND u.org_id=l.org_id
@@ -574,12 +583,13 @@ export class EsignFlowV3 {
         "SELECT email FROM esign_signers WHERE version_id=$1 AND id=$2 AND party_role=$3",
         [versionId, s.id, s.role])).rows[0]?.email : null;
       // Only the current party's masked address crosses the client boundary.
-      const maskedEmail = email?.replace(/^(.).*(@.*)$/, "$1***$2") ?? null;
+      const maskedEmail = maskSignerEmail3(email);
       return {
         caseId, versionId, leaseId: loaded.leaseId, ...context, maskedEmail,
         versionStatus: loaded.state.status, digest: loaded.state.documentDigest,
         challenge: s?.emailChallenge ? { issuedAt: s.emailChallenge.issuedAt, expiresAt: s.emailChallenge.expiresAt } : null,
-        identityFailed: s?.identity?.result === "failed",
+        identityAvailable: this.identityAvailability(),
+        identityFailed: s?.identity?.result === "failed" && (!s.emailChallenge || Date.parse(s.identity.at) >= Date.parse(s.emailChallenge.issuedAt)),
         status: s?.status ?? "pending_consent", identityMethods: s?.identityMethods ?? [], signBy: loaded.state.signBy ?? null,
         halted: loaded.state.halted ?? null, expired: !!loaded.sign_by && loaded.sign_by.getTime() <= at,
         pages: (await PDFDocument.load(loaded.pdf_bytes)).getPageCount(),
@@ -601,9 +611,18 @@ export class EsignFlowV3 {
       await this.liveSession(c, session);
       await this.v3Org(c, session);
       const byLease = "leaseId" in target;
-      const row = (await c.query<{ lease_id: string; case_id: string | null; version_id: string | null; completed: boolean }>(
+      const row = (await c.query<{ lease_id: string; case_id: string | null; version_id: string | null; completed: boolean; v3: boolean; tenant_names: string | null;
+        start_date: string; end_date: string; signed_date: string | null; final_pdf_bytes: Buffer | null }>(
         `SELECT l.id::text AS lease_id, v.case_id::text, v.id::text AS version_id,
-                coalesce(v.state->>'v3'='true' AND v.status IN ('fully_signed','superseded'), false) AS completed
+                coalesce(v.state->>'v3'='true' AND v.status IN ('fully_signed','superseded'), false) AS completed,
+                coalesce(v.state->>'v3'='true', false) AS v3,
+                l.start_date::text, l.end_date::text,
+                to_char(v.completed_at AT TIME ZONE o.timezone, 'MM/DD') AS signed_date,
+                CASE WHEN v.status IN ('fully_signed','superseded') THEN v.final_pdf_bytes END AS final_pdf_bytes,
+                (SELECT string_agg(tc.display_name, '、' ORDER BY tc.id) FROM lease_parties lp
+                  JOIN contacts tc ON tc.id=lp.contact_id AND tc.org_id=lp.org_id
+                 WHERE lp.lease_id=l.id AND lp.org_id=l.org_id AND lp.role IN ('primary','co_tenant')
+                   AND tc.archived_at IS NULL) AS tenant_names
            FROM leases l JOIN organizations o ON o.id=l.org_id
            JOIN properties p ON p.id=l.property_id AND p.org_id=l.org_id
            LEFT JOIN LATERAL (SELECT ev.* FROM esign_versions ev JOIN esign_cases ec ON ec.id=ev.case_id
@@ -621,7 +640,9 @@ export class EsignFlowV3 {
         [session.orgId, session.userId, byLease ? uuid(target.leaseId) : null,
           byLease ? null : uuid(target.unitId), byLease || target.roomId === null ? null : uuid(target.roomId)])).rows[0];
       return row ? { leaseId: row.lease_id, completed: row.completed,
-        caseId: row.case_id, versionId: row.version_id } : null;
+        caseId: row.case_id, versionId: row.version_id, v3: row.v3, tenantName: row.tenant_names,
+        startDate: row.start_date, endDate: row.end_date, signedDate: row.signed_date,
+        pages: row.completed && row.final_pdf_bytes ? (await PDFDocument.load(row.final_pdf_bytes)).getPageCount() : null } : null;
     });
   }
 
