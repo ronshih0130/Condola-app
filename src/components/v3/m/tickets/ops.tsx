@@ -70,7 +70,10 @@ export function RepairsView({ data, locale, params, panel }: {
       <Link className="btn pri" href={repairsHref(base)}>{c.retry}</Link></div></section>;
   // R23-REPAIR-MNT-EMPTY: only maintenance cannot dispatch among the reader's admitted roles.
   // An empty filter with other assigned tickets is not the nothing-assigned state.
-  const maintenanceEmpty = !data.canDispatch && data.open === 0 && data.cancelled === 0;
+  // MGT-167-AC4: "nothing assigned" counts every assigned repair, closed (已完成) ones included.
+  const assignedTotal = data.filterCounts ? data.filterCounts.all + data.cancelled
+    : data.filter === "default" ? data.rows.length + data.cancelled : undefined;
+  const maintenanceEmpty = !data.canDispatch && data.open === 0 && data.cancelled === 0 && (assignedTotal ?? 0) === 0;
   const wide = !!data.wideReady && locale === "zh-TW" && !params.panel && !panel;
   const chips = !maintenanceEmpty && (data.cancelled > 0 || data.filter === "cancelled");
   // MGT-167 (hub #144/#146): a filter other than 全部 with no rows. Narrow's only filter is the 已取消 chip, which has

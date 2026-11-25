@@ -40,12 +40,12 @@ test("MGT-167-AC1/AC3: every role and selected filter shares the no-match state 
     assert.match(render(populated),/class="btn txt" href="\/m\/tickets\?new=1#new-ticket"/);
   }
   // A maintenance member with nothing assigned keeps B-125's copy even with a filter on (b057-s2.test.tsx R23-REPAIR-MNT-EMPTY).
-  const unassigned=render(listSlots(RepairsView({data:{...data("maintenance","dispatch"),open:0},locale:"zh-TW",params:{filter:"dispatch"}})).wide);
+  const unassigned=render(listSlots(RepairsView({data:{...data("maintenance","dispatch"),open:0,filterCounts:{all:0,dispatch:0,progress:0,cancelled:0}},locale:"zh-TW",params:{filter:"dispatch"}})).wide);
   assert.ok(unassigned.includes("尚無分派給你的工單。")); assert.ok(!unassigned.includes(title));
 });
 test("MGT-167-AC2: unfiltered empty including maintenance is identical to the existing view", () => {
   for (const role of roles) for(const wideReady of [false,true]) {
-    const props={data:{...data(role,"default"),open:0,wideReady},locale:"zh-TW" as const,params:{}};
+    const props={data:{...data(role,"default"),open:0,filterCounts:{all:0,dispatch:0,progress:0,cancelled:0},wideReady},locale:"zh-TW" as const,params:{}};
     const node=RepairsView(props), old=repairViews[1](props);
     const emptyMarkup = (html: string) => html.match(/<div class="v3-ops-empty" data-testid="repair-empty">[\s\S]*?<\/div>/)?.[0];
     assert.ok(emptyMarkup(render(old)));
@@ -117,7 +117,7 @@ test("MGT-167-AC1/AC2/AC3: real Chrome filtered-empty for each role across narro
     for(const role of roles) for(const width of [390,800,1280,1301,1302,1440]) {
       await page.setViewportSize({width,height:900});
       for(const filter of (width>=1302 ? ["cancelled","dispatch","progress","default"] : ["cancelled","default"]) as ("cancelled"|"dispatch"|"progress"|"default")[]) {
-        const node=RepairsView({data:{...data(role,filter),open:filter==="default" ? 0 : 2},locale:"zh-TW",params:{filter}});
+        const node=RepairsView({data:{...data(role,filter),...(filter==="default" ? {open:0,filterCounts:{all:0,dispatch:0,progress:0,cancelled:0}} : {open:2})},locale:"zh-TW",params:{filter}});
         const slots=listSlots(node), serialized:Record<string,unknown>={...slots};
         for(const key of ["before","narrowBefore","wide","children","after"] as const) serialized[key]=render(slots[key]);
         await page.setContent(shell(render(node),cssStack()));
@@ -138,4 +138,17 @@ test("MGT-167-AC1/AC2/AC3: real Chrome filtered-empty for each role across narro
       }
     }
   } finally {await browser.close();}
+});
+
+test("MGT-167-AC4: a maintenance member whose only repairs are closed gets the no-match state, not B-125's", () => {
+  const closed={id:"ticket",number:"1",title:"漏水",place:"單位",status:"closed" as const,bucket:"done" as const,handler:null};
+  for (const filter of ["dispatch","progress","cancelled"] as const) {
+    const view={...data("maintenance",filter),open:0,cancelled:0,rows:filter==="cancelled"?[]:[closed],wideRows:[],filterCounts:{all:1,dispatch:0,progress:0,cancelled:0}};
+    const html=render(listSlots(RepairsView({data:view,locale:"zh-TW",params:{filter}})).wide);
+    assert.ok(html.includes(`<h2>${title}</h2>`),`${filter}: ${html}`);
+    assert.ok(!html.includes("尚無分派給你的工單。"),filter);
+  }
+  // Nothing assigned at all still keeps B-125's copy (AC4).
+  const none={...data("maintenance","progress"),open:0,cancelled:0,rows:[],wideRows:[],filterCounts:{all:0,dispatch:0,progress:0,cancelled:0}};
+  assert.ok(render(listSlots(RepairsView({data:none,locale:"zh-TW",params:{filter:"progress"}})).wide).includes("尚無分派給你的工單。"));
 });
