@@ -1,0 +1,79 @@
+/** PLT-57-AC1/AC3, Round 26 grill Q2 A. Keep the legacy templates byte-identical. */
+import { MAIL_FOOTER, renderTemplate } from "./mail-copy";
+import type * as legacy from "./mail-copy";
+
+const STAFF_END = "此信依你的通知設定寄出，可在「設定 › 通知設定」關閉。";
+const TENANT_END = "此信由租多啦代{company}寄出。租多啦是{company}使用的管理軟體，不經手租金與押金；如有疑問，請聯絡{company}。\n\n通知可在租多啦的「通知」頁調整。";
+
+function render(subject: string, body: string, vars: Record<string, string | number>, tenant = false) {
+  let url: URL;
+  try { url = new URL(String(vars.url)); } catch { throw new Error("Reminder destination unavailable"); }
+  if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.pathname === "/")
+    throw new Error("Reminder destination unavailable");
+  return renderTemplate(subject, `${body}\n\n${tenant ? TENANT_END : STAFF_END}\n\n${MAIL_FOOTER}`,
+    Object.fromEntries(Object.entries(vars).map(([key, value]) => [key, String(value)])));
+}
+
+export function leaseAdminMail(v: Parameters<typeof legacy.leaseAdminMail>[0]) {
+  return render("租多啦｜{place} 的租約將於 {end} 到期", `{name}你好：
+
+以下租約將於 {days} 天後到期：
+
+- 物件：{place}
+- 租客：{tenant}
+- 屋主：{owner}
+- 租期：{start} 至 {end}
+- 月租：NT\${rent}
+
+請及早與租客、屋主確認是否續約，並安排押金退還或點交時間。
+
+[查看租約]({url})`, { ...v, place: [v.property, v.space].filter(Boolean).join(" ") });
+}
+
+export function leaseTenantMail(v: Parameters<typeof legacy.leaseTenantMail>[0]) {
+  return render("租多啦｜你的租約將於 {end} 到期", `{name}你好：
+
+你承租的 {place}，租約將於 {end} 到期。
+
+如需確認續約、退租或點交時間，請聯絡{company}：{contact}。
+
+[查看我的租約]({url})`, { ...v, place: [v.address, v.space].filter(Boolean).join(" ") }, true);
+}
+
+/** month is the numeric month (e.g. "12"), not the legacy "2026年12月". */
+export function overdueAdminMail(v: Parameters<typeof legacy.overdueAdminMail>[0]) {
+  return render("租多啦｜{place} {month} 月租金尚無繳款紀錄", `{name}你好：
+
+以下帳單已過繳款日，尚無繳款紀錄：
+
+- 物件：{place}
+- 租客：{tenant}
+- 帳單月份：{month} 月
+- 應繳金額：NT\${amount}
+- 繳款日：{due}（已逾期 {days} 天）
+
+如租客已繳款，請至「收款」記錄或確認，即不再提醒。
+
+[查看收款]({url})`, { ...v, place: [v.property, v.space].filter(Boolean).join(" ") });
+}
+
+type RentTenantVars = Parameters<typeof legacy.overdueTenantMail>[0];
+export function dueTenantMail(v: RentTenantVars) {
+  return render("租多啦｜{month} 月租金將於 {due} 到期", `{name}你好：
+
+{company}提醒你：{month} 月租金 NT\${amount} 將於 {due} 到期。
+
+如已繳款，可在租多啦回報已繳。
+
+[查看繳款]({url})`, v, true);
+}
+
+export function overdueTenantMail(v: RentTenantVars) {
+  return render("租多啦｜{month} 月租金已過繳款日", `{name}你好：
+
+{company}提醒你：{month} 月的租金 NT\${amount} 已過繳款日 {due}，尚無繳款紀錄。
+
+如已繳款，請在租多啦回報已繳，方便{company}核對；繳款問題請聯絡{company}：{contact}。
+
+[查看繳款]({url})`, v, true);
+}
