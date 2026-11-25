@@ -1,3 +1,4 @@
+import { logServerError } from "../server/errors";
 import React from "react";
 import type { Session } from "../server/types";
 import { signerCanAct3, type SignerView3 } from "../lib/esign-signer-v3";
@@ -25,7 +26,7 @@ export async function SignerPaper3({ session, leaseId }: { session: Session; lea
     if (!(await paperContractAvailableFor(session))) return null;
     const view = await paperContractView3(session, leaseId);
     return view?.contract ? <SignerPaperFiles3 view={view} leaseId={leaseId} /> : null;
-  } catch { return null; }
+  } catch (error) { logServerError("esign.signer.optional-files", error); return null; }
 }
 export function SignerPaperFiles3({ view, leaseId }: { view: import("../server/paper-contract-v3").PaperContractView | null; leaseId: string }) {
   if (!view?.contract) return null;
@@ -46,7 +47,7 @@ export async function OwnerLeaseFilesEntry3({ session, unitId, roomId }: { sessi
     if (!lease.v3 && !lease.completed && !signing && !paper) return null;
     return <section className="owner-unit-card card"><a className="owner-unit-lines" href={`/o/leases/${lease.leaseId}/esign`}>租約與合約</a>
       {lease.completed ? <p>已完成簽署・線上</p> : paper ? <p>已簽約（紙本）</p> : signing && signerCanAct3(signing) ? <p>待簽署</p> : null}</section>;
-  } catch { return null; }
+  } catch (error) { logServerError("esign.signer.optional-files", error); return null; }
 }
 export type OwnerLeaseFile3 = NonNullable<Awaited<ReturnType<typeof ownerLeaseFilesUI3>>>;
 export function OwnerSignedFile3({ lease, paper }: { lease: OwnerLeaseFile3; paper?: React.ReactNode }) {

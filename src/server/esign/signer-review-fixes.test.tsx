@@ -1,4 +1,4 @@
-// Spec-Change: docs/b001-s3-signer-review-fixes.md; TEN-60 / OWN-37 review B1, S1–S11.
+// Spec-Change: docs/b001-s3-signer-r2.md; PR-085 a and Round 24.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { signingDate3, maskSignerEmail3, type SignerView3 } from '../../lib/esign-signer-v3';
@@ -18,19 +18,19 @@ function deps(view = base): SignerReadDeps {
     tasks: async () => [{ caseId: 'case', versionId: 'version', leaseId: 'lease', signBy: '' }],
   } };
 }
-test('TEN-60-AC3 / OWN-37-AC2 B1: terminal and personally signed states fall through', async () => {
-  for (const patch of [{ status: 'completed' }, { versionStatus: 'completed' }, { versionStatus: 'superseded' },
-    { halted: 'objection' }, { halted: 'identity_failed' }, { expired: true }, { versionStatus: 'voided' }] as Partial<SignerView3>[]) {
+test('TEN-60-AC3 / OWN-37-AC2 B1: completed versions and halted/expired states fall through', async () => {
+  for (const patch of [{ versionStatus: 'completed' }, { versionStatus: 'superseded' },
+    { halted: 'objection' }, { halted: 'identity_failed' }, { expired: true }] as Partial<SignerView3>[]) {
     const d = deps({ ...base, ...patch });
     assert.equal(await signerLeaseUI3(session, 'lease', d), null, JSON.stringify(patch));
     assert.deepEqual(await signerTasksUI3(session, undefined, d), [], JSON.stringify(patch));
   }
 });
-test('TEN-60-AC2/5/6 S11: unavailable identity hides entry before consent and at step 2', async () => {
+test('TEN-60-AC2/5/6 S11: unavailable identity hides home entry; step 2 keeps recovery screen', async () => {
   for (const status of ['pending_consent', 'pending_identity'] as const) {
     for (const identityMethods of [['email'], ['line'], ['email', 'line'], []] as SignerView3['identityMethods'][]) {
       const d = deps({ ...base, status, identityMethods });
-      assert.equal(await signerLeaseUI3(session, 'lease', d), null);
+      assert.equal((await signerLeaseUI3(session, 'lease', d))?.status ?? null, status === 'pending_identity' ? status : null);
       assert.deepEqual(await signerTasksUI3(session, undefined, d), []);
     }
   }
@@ -72,4 +72,10 @@ test('TEN-60: malformed signer addresses are masked as well', () => {
   assert.equal(maskSignerEmail3('private-address'), '***');
   assert.equal(maskSignerEmail3('abc@example.invalid'), 'a***@example.invalid');
   assert.equal(maskSignerEmail3(null), null);
+});
+
+test('TEN-60-AC3: personally signed keeps waiting frame while other signers are pending, without home task', async () => {
+  const d = deps({ ...base, status: 'completed', versionStatus: 'signing' });
+  assert.equal((await signerLeaseUI3(session, 'lease', d))?.status, 'completed');
+  assert.deepEqual(await signerTasksUI3(session, undefined, d), []);
 });

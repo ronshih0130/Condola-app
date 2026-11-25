@@ -1,4 +1,5 @@
-import { signerCanAct3 } from "../../lib/esign-signer-v3";
+import { logServerError } from "../errors";
+import { signerCanAct3, signerHasFrame3 } from "../../lib/esign-signer-v3";
 /** B001-S3 signer UI read wiring only. No actions, sends, binding or state changes. */
 import { brandV3ReadForOrg } from "../brand-v3";
 import type { Session } from "../types";
@@ -15,14 +16,14 @@ async function admitted(session: Session, deps: SignerReadDeps) {
   if (session.kind !== "tenant" && session.kind !== "owner") return false;
   if (!deps.enabled()) return false;
   try { return await deps.brand(session.orgId) && await deps.available(session); }
-  catch { return false; }
+  catch (error) { logServerError("esign.signer.admission", error); return false; }
 }
 async function signerLeaseRead3(session: Session, leaseId: string, deps = defaults) {
   if (!(await admitted(session, deps))) return null;
   try {
     const version = await deps.flow.signerLeaseVersion(session, leaseId);
     return version ? await deps.flow.signerView(session, version.caseId, version.versionId) : null;
-  } catch { return null; }
+  } catch (error) { logServerError("esign.signer.optional-read", error); return null; }
 }
 export async function signerTasksUI3(session: Session, leaseId?: string, deps = defaults) {
   if (!(await admitted(session, deps))) return [];
@@ -37,12 +38,12 @@ export async function signerTasksUI3(session: Session, leaseId?: string, deps = 
     }
     // Re-check state after the task read: a completed/halted/expired signing no longer needs a home card.
     return views.filter(signerCanAct3);
-  } catch { return []; }
+  } catch (error) { logServerError("esign.signer.tasks", error); return []; }
 }
 
 export async function signerLeaseUI3(session: Session, leaseId: string, deps = defaults) {
   const view = await signerLeaseRead3(session, leaseId, deps);
-  return view && signerCanAct3(view) ? view : null;
+  return view && signerHasFrame3(view) ? view : null;
 }
 export async function signerCompletedUI3(session: Session, leaseId: string, deps = defaults) {
   const view = await signerLeaseRead3(session, leaseId, deps);
@@ -52,5 +53,5 @@ export async function ownerLeaseFilesUI3(session: Session, target: Parameters<ty
   deps: SignerReadDeps & { ownerFiles: typeof esignFlowV3.ownerLeaseFiles } = { ...defaults, ownerFiles: esignFlowV3.ownerLeaseFiles.bind(esignFlowV3) }) {
   if (!(await admitted(session, deps)) || session.kind !== "owner") return null;
   try { return await deps.ownerFiles(session, target); }
-  catch { return null; }
+  catch (error) { logServerError("esign.signer.optional-read", error); return null; }
 }

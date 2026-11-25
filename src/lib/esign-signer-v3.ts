@@ -30,12 +30,16 @@ export function signingDate3(instant: string | null, timezone: string) {
 /** B1/S11: only actionable persisted steps with an available, supported identity path. */
 export function signerCanAct3(view: SignerView3) {
   const state = signerState3(view);
-  if (state === "consent" || state === "identity") {
-    if (!view.identityMethods.includes("email") || !view.identityAvailable.email) return false;
-    // No approved first-send/recovery label: consent can issue automatically, but step 2 cannot.
-    return state === "consent" || !!view.challenge;
+  if (state === "consent" || state === "identity" || state === "method-unavailable") {
+    return view.identityMethods.some(method => view.identityAvailable[method]);
   }
   return state === "review" || state === "signature" || state === "document";
+}
+
+/** Recovery screens are reachable on a direct visit even when the home entry is unavailable. */
+export function signerHasFrame3(view: SignerView3) {
+  const state = signerState3(view);
+  return signerCanAct3(view) || state === "identity" || state === "method-unavailable" || state === "voided" || state === "done";
 }
 
 export function maskSignerEmail3(email: string | null | undefined) {
