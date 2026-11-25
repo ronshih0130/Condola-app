@@ -323,3 +323,90 @@ test("MGT-166-AC7 PR-092 a: URL identity and disconnected opener fallback preser
   restoreListFocus(doc,narrow as unknown as HTMLElement,'ticket-2:dispatch');
   assert.equal(focused,'ticket-2:dispatch');
 });
+
+// Ron A unpark: exercise the production mount effect without starting Chrome.
+import ts from "typescript";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
+test("MGT-166-AC7 unpark: saved opener requires a matching URL key and is consumed", () => {
+  const source = readFileSync("src/components/v3/m/ops-drawer.tsx", "utf8");
+  const code = ts.transpileModule(source, {compilerOptions:{module:ts.ModuleKind.CommonJS, jsx:ts.JsxEmit.ReactJSX}}).outputText;
+  const requireLocal = createRequire(resolve("src/components/v3/m/ops-drawer.tsx"));
+  for (const search of ["?lease=L1", "?confirm=other", "?confirm=report"]) {
+    const active = {dataset:{focusKey:search.includes("other") ? "other:confirm" : undefined}};
+    const captured = {dataset:{focusKey:"report:confirm:row"}};
+    let saved: unknown = captured, restored: unknown, cleanup: (()=>void) | undefined;
+    const doc = {activeElement:active, defaultView:{location:{search},requestAnimationFrame:(f:()=>void)=>f()}};
+    const exports: Record<string, (props: object)=>unknown> = {};
+    new Function("require","exports",code)((name: string) => {
+      if (name === "react") return {...React,useRef:()=>({current:{ownerDocument:doc,querySelector:()=>({focus(){}})}}),useEffect:(f:()=>()=>void)=>{cleanup=f();}};
+      if (name === "./list-focus") return {drawerFocusKey,takeListFocus:()=>{const value=saved;saved=undefined;return value;},restoreListFocus:(_doc:unknown,before:unknown)=>{restored=before;}};
+      return requireLocal(name);
+    }, exports);
+    exports.OpsDrawer({titleId:"test"}); cleanup?.();
+    assert.equal(saved,undefined,"drawer consumes capture");
+    assert.equal(restored,search === "?confirm=report" ? captured : active,search);
+  }
+});
+
+test("MGT-166-AC7 unpark: real Chrome stale capture, row-link and mouse openers", async () => {
+  const bundled = await build({bundle:true,write:false,platform:"browser",format:"iife",define:{"process.env.NODE_ENV":'"production"'},stdin:{resolveDir:process.cwd(),loader:"tsx",contents:`
+    import React,{useState} from 'react'; import {createRoot} from 'react-dom/client';
+    import {ResponsiveList} from './src/components/v3/m/responsive-list';
+    import {OpsDrawer} from './src/components/v3/m/ops-drawer';
+    import {takeListFocus} from './src/components/v3/m/list-focus';
+    window.captureConsumed=()=>takeListFocus(document)===undefined;
+    window.mountApp=(slots)=>{
+      function App(){
+        const [panel,setPanel]=useState(null); const [page,setPage]=useState('list');
+        window.__go=(p)=>setPage(p);
+        const open=(href)=>{history.pushState({},'',href); setPanel(href);};
+        function nodes(html){const t=document.createElement('template');t.innerHTML=html;
+          function conv(n,i){ if(n.nodeType===3) return n.textContent; if(n.nodeType!==1) return null; const p={key:i};
+            for(const a of n.attributes){ if(a.name==='style') continue; p[a.name==='class'?'className':a.name==='colspan'?'colSpan':a.name==='tabindex'?'tabIndex':a.name]=a.value; }
+            if(n.localName==='a'&&/[?&](confirm|ticket)=/.test(n.getAttribute('href')||'')) p.onClick=e=>{e.preventDefault();open(n.getAttribute('href'));};
+            if(n.localName==='form') p.onSubmit=e=>{e.preventDefault();window.__submitted=(window.__submitted||0)+1;};
+            return React.createElement(n.localName,p,...Array.from(n.childNodes,conv)); }
+          return Array.from(t.content.childNodes,conv);}
+        const close=e=>{e.preventDefault();history.pushState({},'','/');setPanel(null);};
+        const drawer=panel&&<OpsDrawer titleId="t"><h2 id="t">Panel</h2><a href="/" data-ops-close="" id="close" onClick={close}>關閉</a></OpsDrawer>;
+        if(page==='leases') return <><div className="card"><a id="lease-open" className="btn" href="?lease=L1" onClick={e=>{e.preventDefault();open('?lease=L1');}}>租約 L1</a></div>{drawer}</>;
+        return <><ResponsiveList as={slots.as} className={slots.className} enabled={slots.enabled && !panel}
+          before={nodes(slots.before)} narrowBefore={nodes(slots.narrowBefore)} wide={nodes(slots.wide)} after={nodes(slots.after)}>{nodes(slots.children)}</ResponsiveList>{drawer}</>;
+      }
+      createRoot(document.getElementById('root')).render(<App/>);
+    };`}});
+  const browser = await chromium.launch({channel:"chrome"});
+  try {
+    for (const width of [800,1400]) for (const mode of ["stale","row","mouse"]) {
+      const page=await browser.newPage({viewport:{width,height:900}});
+      await page.route("http://b131.test/**",r=>r.fulfill({body:shell('<div id="root"></div>',cssStack(false)),contentType:"text/html"}));
+      await page.goto("http://b131.test/");
+      await page.addScriptTag({content:bundled.outputFiles[0].text});
+      const slots=listSlots(mode === "stale" ? moneyViews[0]({...money,payConfirm:false}) : fixture("repair"));
+      const serialized:Record<string,unknown>={...slots};
+      for(const key of ["before","narrowBefore","wide","children","after"] as const) serialized[key]=render(slots[key]);
+      await page.evaluate(`window.mountApp(${JSON.stringify(serialized)})`);
+      await page.waitForFunction(`Boolean(document.querySelector('.v3-wide-table')) === ${width===1400} && Boolean(document.querySelector('.v3-money-table,.v3-ops-table')) === ${width!==1400}`);
+      let selector: string;
+      if (mode === "stale") {
+        await page.locator('button[data-focus-key="synthetic-report:confirm"]').click();
+        assert.equal(await page.locator('[role="dialog"]').count(),0);
+        assert.equal(await page.evaluate('window.__submitted'),1);
+        await page.evaluate("window.__go('leases')");
+        selector="#lease-open";
+        await page.locator(selector).focus(); await page.keyboard.press("Enter");
+      } else {
+        selector=`a[data-focus-key="ticket:progress${mode === "row" ? ":row" : ""}"]`;
+        if(mode === "row") {await page.locator(selector).focus(); await page.keyboard.press("Enter");}
+        else await page.locator(selector).click();
+      }
+      await page.waitForFunction("document.activeElement?.id === 'close'");
+      assert.equal(await page.evaluate('window.captureConsumed()'),true);
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(selector=>document.activeElement===document.querySelector(selector),selector);
+      assert.equal(await page.locator(selector).evaluate(el=>el===document.activeElement),true,`${width} ${mode}`);
+      await page.close();
+    }
+  } finally {await browser.close();}
+});

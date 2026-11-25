@@ -19,7 +19,8 @@ export function OpsDrawer({ titleId, children, testId }: {
     const captured = takeListFocus(doc);
     const routeKey = drawerFocusKey(doc.defaultView?.location.search ?? "");
     const active = doc.activeElement as HTMLElement | null;
-    const candidate = captured ?? active;
+    // A non-drawer action may leave a capture across client navigation (e.g. to ?lease=).
+    const candidate = routeKey && captured?.dataset.focusKey?.replace(/:row$/, "") === routeKey ? captured : active;
     // Direct URL navigation must not reuse an unrelated earlier list action.
     const before = routeKey && candidate?.dataset.focusKey?.replace(/:row$/, "") !== routeKey ? null : candidate;
     const key = before?.dataset.focusKey ?? routeKey;
