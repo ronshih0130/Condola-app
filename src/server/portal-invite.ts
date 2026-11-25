@@ -256,10 +256,21 @@ async function readLogin(client: Client, userId: string) {
 async function withServiceRole<T>(client: Client, fn: () => Promise<T>, restore: "authenticated" | "reset") {
   await client.query(`RESET ROLE`);
   await client.query(`SET LOCAL ROLE service_role`);
+  let failed = false;
   try {
     return await fn();
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    await client.query(restore === "authenticated" ? `SET LOCAL ROLE authenticated` : `RESET ROLE`);
+    try {
+      await client.query(restore === "authenticated" ? `SET LOCAL ROLE authenticated` : `RESET ROLE`);
+    } catch (error) {
+      // A SQL refusal aborts the transaction: SET/RESET then raises 25P02.
+      // Keep the original SQLSTATE for tx's rollback/mapDbError boundary.
+      // Cleanup failure after success still fails closed and rolls back.
+      if (!failed) throw error;
+    }
   }
 }
 
