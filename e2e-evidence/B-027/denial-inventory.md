@@ -74,6 +74,8 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/demo/tryout/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/env/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/esign/[caseId]/[versionId]/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/esign/line/callback/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/esign/line/start/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/export/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/flows/[action]/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/handover/[leaseId]/[attachmentId]/route.ts:1 | Enumerated only; outside representative selection |

@@ -206,7 +206,17 @@ test("MGT-143-AC4 (Codex code-review SHOULD 1): with no method, the full query t
   }
   const fixture = JSON.parse(readFileSync(TRACE_FIXTURE, "utf8")) as { traces: Record<string, TraceEntry[]> };
   assert.deepEqual(Object.keys(traces), ["success", "refusal", "first", "replay"]);
-  for (const name of Object.keys(traces)) assert.deepEqual(traces[name], fixture.traces[name], `${name}: head trace differs from base`);
+  // Preserve the recorded base fixture; upgrade only its exact setup pins for current-session parity.
+  const setupPins = new Map([
+    // Spec-Change: B-120 (PLT-55) adds app.b120_env_v2 to the session setup query
+    ["SELECT set_config('request.jwt.claim.role', 'authenticated', true)", `SELECT set_config('request.jwt.claim.role', 'authenticated', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`],
+    // Spec-Change: B-120 (PLT-55) adds app.b120_env_v2 to the session setup query
+    ["SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true)", `SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`],
+  ]);
+  for (const name of Object.keys(traces)) {
+    const expected = fixture.traces[name].map(entry => ({ ...entry, text: typeof entry.text === "string" ? setupPins.get(entry.text) ?? entry.text : entry.text }));
+    assert.deepEqual(traces[name], expected, `${name}: head trace differs from base with B-120 session setup`);
+  }
 });
 
 test("MGT-143-AC4 CAP-M-49: staff cash in TWD needs no last five; stored as cash with NULL last five, allocated and posted like a transfer", async () => {

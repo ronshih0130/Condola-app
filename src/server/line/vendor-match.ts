@@ -6,7 +6,7 @@ import { channelOn, type BrowserProof, type LineFlow } from "./login-link";
 /** Consumed OAuth flows authorize only V-LINK, never a token-only list or account session. */
 export async function vendorMatchContextOn(c: Client, handle: string, proof: BrowserProof, recovery = false) {
  const f = (await c.query<LineFlow>("SELECT * FROM app.b033_line_flows WHERE flow_hash=$1 FOR UPDATE", [lineHash(handle)])).rows[0];
- if (!f || f.return_path !== "/v/link" || f.persona !== "vendor" || f.kind !== "login"
+ if (!f || f.kind === "esign_identity" || f.return_path !== "/v/link" || f.persona !== "vendor" || f.kind !== "login"
   || !equalHash(proof.browser, f.browser_hash) || !equalHash(proof.csrf, f.csrf_hash)) rejectLine(404, "not_found");
  await channelOn(c, f.org_id, "vendor");
  if (!(await c.query("SELECT app.b101_enabled($1,$2) enabled", [f.org_id, brandV2Enabled()])).rows[0].enabled) rejectLine(404, "not_found");
@@ -20,6 +20,7 @@ export async function vendorMatchContextOn(c: Client, handle: string, proof: Bro
 export type VendorMatchReview = { jobs: { id: string; description: string }[]; userId: string; identityId: string; orgId: string; snapshot?: string };
 /** remove/confirm must carry the snapshot digest the rendered V-LINK received; app.b101_review rejects any other. */
 export async function vendorMatchReviewOn(c: Client, f: LineFlow, action: "list" | "remove" | "confirm", jobId?: string, snapshot?: string) {
+ if (f.kind === "esign_identity") rejectLine(404, "not_found");
  return (await c.query<{ result: VendorMatchReview }>("SELECT app.b101_review($1,$2,$3,$4,$5) result",
   [f.id, brandV2Enabled(), action, jobId ?? null, snapshot ?? null])).rows[0].result;
 }

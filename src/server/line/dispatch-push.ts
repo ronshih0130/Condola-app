@@ -1,3 +1,4 @@
+import { legacyLineAllowed } from "./handoff-policy";
 import type { Client } from "pg";
 import { svc } from "../db";
 import { FlowError } from "../errors";
@@ -125,6 +126,7 @@ export async function runVendorDispatchPushes(orgId: string, deps: {
 }): Promise<DispatchResult[]> {
   const env = deps.env ?? process.env;
   if (!readLineConfig(env).platformEnabled) return [];
+  if (!await legacyLineAllowed(orgId, env)) return [];
   const limit = Math.max(1, Math.min(deps.limit ?? 25, 100));
   const pending = await svc(null, async c => {
     if ((await c.query<{ ok: boolean }>("SELECT app.b039_dispatch_push_enabled($1) AS ok", [orgId])).rows[0]?.ok !== true) return [];

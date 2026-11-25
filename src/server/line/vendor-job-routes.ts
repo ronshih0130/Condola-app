@@ -22,7 +22,7 @@ async function scoped<T>(request: Request, write: boolean, work: (c: Client, job
   const row = (await c.query<LineFlow & { job_id: string; token_hash: string; claim_expires_at: Date; identity_id: string | null; link_id: string | null }>(
    `SELECT f.*,v.job_id,v.token_hash,v.claim_expires_at,v.identity_id,v.link_id FROM app.b035_vendor_flows v
     JOIN app.b033_line_flows f ON f.id=v.flow_id WHERE v.claim_hash=$1 FOR SHARE OF f,v`, [lineHash(claim)])).rows[0];
-  if (!row || row.persona !== "vendor" || !row.consumed_at || !row.verified_hash) rejectLine(404, "not_found");
+  if (!row || row.kind === "esign_identity" || row.persona !== "vendor" || !row.consumed_at || !row.verified_hash) rejectLine(404, "not_found");
   const channel = await channelOn(c, row.org_id, "vendor");
   const proof = browserProof(request);
   if (channel.id !== row.line_channel_id || !equalHash(proof.browser, row.browser_hash) || !equalHash(proof.csrf, row.csrf_hash)) rejectLine(401, "reauth_required");
