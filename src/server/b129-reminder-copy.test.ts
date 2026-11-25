@@ -1,0 +1,62 @@
+// PLT-57-AC1/AC3 — Round 26 Q2/Q7 A texts, zh-TW only. No providers or DB.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import test from "node:test";
+import * as legacy from "./mail-copy";
+import * as v3 from "./b129-reminder-copy";
+import { CLOUDFLARE_FROM, MAIL_FROM } from "./mail";
+
+const vars = { name: "小林", days: 30, property: "信義路", space: "2樓", tenant: "小陳", owner: "陳先生",
+  start: "2026年1月1日", end: "2026年12月31日", rent: "18,000", url: "https://app.example.test/m/leases/lease-1",
+  address: "台北市信義路", company: "安居物業", contact: "02-1234-5678", month: "12", amount: "18,000", due: "2026年12月5日" };
+const staffEnd = "此信依你的通知設定寄出，可在「設定 › 通知設定」關閉。";
+const tenantEnd = "此信由租多啦代安居物業寄出。租多啦是安居物業使用的管理軟體，不經手租金與押金；如有疑問，請聯絡安居物業。\n\n通知可在租多啦的「通知」頁調整。";
+const footer = "租多啦 Condola｜營運者：艾隆科技 Airon Tech（負責人 施振榮）｜403 台中市西區府後街38號｜service@condola.app｜0975-317-990";
+
+test("PLT-57-AC3 v2 subject, text and HTML are byte-identical to pre-change outputs", () => {
+  const frozen = {
+    leaseAdminMail: "da4bb7433957b2b68b4d93460520d510dc60db1bffac42a0fcc19e6d266a268e",
+    leaseTenantMail: "e9559afa81465068de73a0dfeb3603ebd027121c6f1413e0d471dd1127dfffd9",
+    overdueAdminMail: "5292e7a2595e0767d7803b76750cbaead8d7694d04d355ed60b8f02ccd420d4d",
+    overdueTenantMail: "d9eac26c6f5588774a20602be9a46c826aeeb8232fb1a4b7f98dc408afab7b22",
+  };
+  for (const kind of Object.keys(frozen) as (keyof typeof frozen)[]) {
+    const bytes = JSON.stringify(legacy[kind]({ ...vars, month: "2026年12月" }));
+    assert.equal(createHash("sha256").update(bytes).digest("hex"), frozen[kind], kind);
+  }
+});
+
+test("PLT-57-AC1 sender and footer stay unchanged", () => {
+  assert.equal(legacy.MAIL_FOOTER, footer);
+  assert.deepEqual(CLOUDFLARE_FROM, { email: "noreply@send.condola.app", name: "租多啦 Condola" });
+  assert.equal(MAIL_FROM, '"租多啦 Condola" <noreply@send.condola.app>');
+});
+
+const examples = [
+  ["leaseAdminMail", "租多啦｜信義路 2樓 的租約將於 2026年12月31日 到期",
+    `小林你好：\n\n以下租約將於 30 天後到期：\n\n- 物件：信義路 2樓\n- 租客：小陳\n- 屋主：陳先生\n- 租期：2026年1月1日 至 2026年12月31日\n- 月租：NT$18,000\n\n請及早與租客、屋主確認是否續約，並安排押金退還或點交時間。\n\n[查看租約](${vars.url})\n\n${staffEnd}`],
+  ["leaseTenantMail", "租多啦｜你的租約將於 2026年12月31日 到期",
+    `小林你好：\n\n你承租的 台北市信義路 2樓，租約將於 2026年12月31日 到期。\n\n如需確認續約、退租或點交時間，請聯絡安居物業：02-1234-5678。\n\n[查看我的租約](${vars.url})\n\n${tenantEnd}`],
+  ["overdueAdminMail", "租多啦｜信義路 2樓 12 月租金尚無繳款紀錄",
+    `小林你好：\n\n以下帳單已過繳款日，尚無繳款紀錄：\n\n- 物件：信義路 2樓\n- 租客：小陳\n- 帳單月份：12 月\n- 應繳金額：NT$18,000\n- 繳款日：2026年12月5日（已逾期 30 天）\n\n如租客已繳款，請至「收款」記錄或確認，即不再提醒。\n\n[查看收款](${vars.url})\n\n${staffEnd}`],
+  ["dueTenantMail", "租多啦｜12 月租金將於 2026年12月5日 到期",
+    `小林你好：\n\n安居物業提醒你：12 月租金 NT$18,000 將於 2026年12月5日 到期。\n\n如已繳款，可在租多啦回報已繳。\n\n[查看繳款](${vars.url})\n\n${tenantEnd}`],
+  ["overdueTenantMail", "租多啦｜12 月租金已過繳款日",
+    `小林你好：\n\n安居物業提醒你：12 月的租金 NT$18,000 已過繳款日 2026年12月5日，尚無繳款紀錄。\n\n如已繳款，請在租多啦回報已繳，方便安居物業核對；繳款問題請聯絡安居物業：02-1234-5678。\n\n[查看繳款](${vars.url})\n\n${tenantEnd}`],
+] as const;
+for (const [kind, subject, body] of examples) test(`PLT-57-AC3 verbatim ${kind}`, () => {
+  const mail = v3[kind](vars);
+  assert.equal(mail.subject, subject);
+  assert.equal(mail.text, `${body}\n\n${footer}`);
+  assert.doesNotMatch(mail.text, /您|租金總覽|帳號設定|尚未繳清/);
+  assert.ok(mail.html.includes(`<a href="${vars.url}">`));
+  assert.doesNotMatch(mail.html, /href="\//);
+});
+
+test("PLT-57-AC1 HTML escapes interpolated values and rejects non-absolute destinations", () => {
+  const mail = v3.leaseTenantMail({ ...vars, name: '<script>"&' });
+  assert.doesNotMatch(mail.html, /<script>/);
+  assert.match(mail.html, /&lt;script&gt;&quot;&amp;/);
+  for (const url of ["/t/pay", "javascript:alert(1)", "https://user:pass@example.test/t/pay", "https://example.test/"])
+    assert.throws(() => v3.dueTenantMail({ ...vars, url }), /destination/);
+});
