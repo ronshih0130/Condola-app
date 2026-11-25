@@ -308,6 +308,25 @@ BEGIN
   END IF;
  END LOOP;
 END $b001s3a$;
+-- B-120 PLT-55: all new tables private/RLS, public API roles cannot execute any helper.
+DO $b120$
+DECLARE f record; t text;
+BEGIN
+ FOREACH t IN ARRAY ARRAY['b120_handoff_events','b120_handoff_recipients','b120_handoff_deliveries','b120_handoff_preferences','b120_admission_epochs'] LOOP
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=('app.'||t)::regclass)
+   OR has_table_privilege('anon','app.'||t,'SELECT') OR has_table_privilege('authenticated','app.'||t,'SELECT')
+   OR has_table_privilege('service_role','app.'||t,'SELECT') THEN RAISE EXCEPTION 'B120 table ACL/RLS %',t; END IF;
+ END LOOP;
+ FOR f IN SELECT p.* FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='app' AND p.proname LIKE 'b120_%' LOOP
+  IF f.proconfig IS NULL OR NOT EXISTS(SELECT 1 FROM unnest(f.proconfig) x WHERE x LIKE 'search_path=%')
+   OR has_function_privilege('anon',f.oid,'EXECUTE') OR has_function_privilege('authenticated',f.oid,'EXECUTE')
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
+  THEN RAISE EXCEPTION 'B120 function ACL/config %',f.proname; END IF;
+  IF has_function_privilege('service_role',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname=ANY(ARRAY[
+   'b120_bell_content','b120_legacy_email_allowed','b120_expire','b120_brand','b120_email_cancel','b120_pending','b120_context','b120_authorized','b120_email','b120_email_start','b120_push_fallback','b120_sent','b120_withhold']))
+  THEN RAISE EXCEPTION 'B120 gateway allowlist %',f.proname; END IF;
+ END LOOP;
+END $b120$;
 -- B001-S3a-30d (20261124130000): trigger-only; no caller may execute it directly.
 DO $b001s3a30$
 DECLARE fn record; role_name text;

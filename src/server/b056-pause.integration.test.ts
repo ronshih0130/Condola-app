@@ -193,6 +193,12 @@ type Entry = { cls: Cls; active: number; guarded: number; fp: string };
 //           the planner support function, whether the owner is the owner of the core tables,
 //           and the ACL including grant options (r3 finding 2; r4 added support and grant option).
 const CLASSIFIED: Record<string, Entry> = {
+  // B-120 recipient snapshot/preference reads; effective permission and pause come from b120_staff.
+  "app.b120_recipient_current(p_org uuid, p_recipient uuid, p_env_v2 boolean, p_outbound boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "e7d891dad1485ecca48bdc181506d12e" },
+  // B-120 recipient snapshot/preference reads; effective permission and pause come from b120_staff.
+  "app.b120_emit(p_org uuid, p_source text, p_id uuid, p_env_v2 boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "d16decb986e5ad33034d6192ee2cd6db" },
+  // B-120: current custom-role permission + B-059 scope; pause checked for every candidate.
+  "app.b120_staff(p_org uuid, p_permission text, p_ticket uuid)": { cls: "predicate", active: 1, guarded: 1, fp: "6ab63ac6128996838e83aa4ec2601fc7" },
   // predicate: every test that authorises the ACTING user carries the pause predicate
   "app.is_member(p_org uuid)": { cls: "predicate", active: 2, guarded: 2, fp: "430fa5cba030081d3367d6598626569d" },
   "app.has_role(p_org uuid, p_roles org_role[])": { cls: "predicate", active: 1, guarded: 1, fp: "6a9bbafd11b9a457f432ef41ab165ff9" },
@@ -237,8 +243,9 @@ const CLASSIFIED: Record<string, Entry> = {
   "app.b017_member_admission()": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "eab0e86d03185c034b5d081aafc2c7a5" }, // admission bookkeeping on the member row itself
   // B001-S3-bell 20261124100000: same body plus an e-sign recipient branch (two more staff 'active' literals, on the
   // RECIPIENT's member row; no pause test, as for every other center kind).
-  // B001-S3-bell-2 / Round 22 Q4: tenant/owner document-checked kind added; same classification and active counts, re-pinned.
-  "app.b028_center_recipient_valid()": { cls: "not_a_caller_grant", active: 3, guarded: 0, fp: "c602ad34642fa8317fbc12b302c516ce" }, // validates the RECIPIENT of a notification row
+  // B001-S3-bell-2 / Round 22 Q4: tenant/owner document-checked kind retained with B-120 recipient validation.
+  // Same classification and active counts; fingerprint covers the final combined body and execution context.
+  "app.b028_center_recipient_valid()": { cls: "not_a_caller_grant", active: 3, guarded: 0, fp: "41cae8de4459b10bf4b9efe83566fe82" }, // validates the RECIPIENT of a notification row
   "app.b056_member_paused(p_org uuid, p_user uuid)": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "380a3da2d33fea4952879c16243c83fb" }, // the predicate itself (kept-member lookup)
   "public.fn_org_bootstrap()": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "6e55553fa6d14401368d74b850b5806f" }, // inserts the creator's own row with the literal 'active'
   // B-059 RLS helpers: they only NARROW ticket visibility for an active maintenance member while maint_unit_assign is

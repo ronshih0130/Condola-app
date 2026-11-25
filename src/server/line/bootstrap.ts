@@ -1,3 +1,4 @@
+import { handoffReturnPath } from "./handoff-return";
 import { brandV2Enabled } from "../brand-v2";
 import { NextResponse } from "next/server";
 import { SESSION_COOKIE } from "../auth";
@@ -11,7 +12,7 @@ import { browserProof, cookie, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, lineCookie
 
 function escape(value: string) { return value.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!); }
 type Bootstrap = { liffId: string | null; orgId: string; csrf: string; flow: string | null; persona: LinePersona;
- vendorMatch?: boolean; purpose?: string; company?: string; contactId?: string; verified?: boolean };
+ returnPath?: string; vendorMatch?: boolean; purpose?: string; company?: string; contactId?: string; verified?: boolean };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const toLogin = () => new NextResponse(null, { status: 303, headers: { ...privateHeaders, Location: "/login" } });
 /**
@@ -83,6 +84,10 @@ export function createLiffBootstrap(persona: LinePersona) {
   // Vendor generic entry (no flow/org hint) offers Email guidance only while some vendor portal is ON (B-035).
   const vendorGeneric = persona === "vendor" && platform && !config && !denied
    && Boolean(await lineTransaction(async c => (await c.query("SELECT 1 FROM organizations WHERE app.b033_portal_enabled(id,'vendor') LIMIT 1")).rowCount));
+  if (config && !flow) {
+   const next = handoffReturnPath(persona, url.searchParams.get("next") ?? undefined);
+   if (next) config.returnPath = next;
+  }
   const status = config || vendorGeneric ? 200 : 404;
   const data = config ? `<script type="application/json" id="line-bootstrap">${JSON.stringify(config).replace(/</g, "\\u003c")}</script><script src="/line-bootstrap.js" defer></script>` : "";
   let html: string, csp: string;

@@ -1,3 +1,29 @@
+const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+/** Syntax allowlist only. Portal readers still authorize the logged-in org, party, source and version. */
+function handoffReturnPath(persona, value) {
+ if (typeof value === "string" && value.startsWith("/consent/portal?next=") && value.length <= 1500) {
+  const encoded = value.slice("/consent/portal?next=".length);
+  if (/[&#?\\\r\n]/.test(encoded)) return null;
+  try {
+   const inner = decodeURIComponent(encoded);
+   // No recursion: a consent page may wrap one approved destination only.
+   if (inner.startsWith("/consent")) return null;
+   return handoffReturnPath(persona, inner) ? value : null;
+  } catch { return null; }
+ }
+ if (!value || value.length > 500 || /[%\\#\r\n]/.test(value) || !value.startsWith("/") || value.startsWith("//")) return null;
+ const [path, query = ""] = value.split("?");
+ if (value.split("?").length > 2) return null;
+ const params = new URLSearchParams(query);
+ if ([...params.keys()].length !== new Set(params.keys()).size) return null;
+ const exact = (keys) => [...params.keys()].every(k => keys.includes(k)) && keys.every(k => params.has(k));
+ const id = (key) => new RegExp(`^${uuid}$`, "i").test(params.get(key) ?? "");
+ if (persona === "tenant" && path === "/t/pay" && exact(["lease", "payment", "month"]) && id("lease") && id("payment") && /^\d{4}-(0[1-9]|1[0-2])$/.test(params.get("month"))) return value;
+ if (persona === "tenant" && new RegExp(`^/t/handover/${uuid}$`, "i").test(path) && exact(["phase", "version"]) && id("version") && ["move_in", "move_out"].includes(params.get("phase"))) return value;
+ if (persona === "owner" && path === "/o" && exact(["property", "ticket", "version"]) && id("property") && id("ticket") && id("version")) return value;
+ return null;
+}
+
 /* Host-provided LIFF adapter only. No SDK download, provider HTTP, analytics, token storage or token URLs.
  * The server-rendered config.persona selects that portal's reviewed flow: tenant (B-034), vendor (B-035)
  * or owner (B-036). An unknown persona does nothing, leaving the existing Email entry. */
@@ -28,7 +54,7 @@
     }
     function next(path) {
       // The server picks the landing route; guard navigation even against a malformed response.
-      if (["/t", "/o/statements", "/vendor-account", "/t/liff", "/v/liff", "/o/liff", "/login", "/consent/portal?next=%2Ft", "/consent/portal?next=%2Fo%2Fstatements", "/consent?next=%2Fvendor-account"].includes(path)) location.assign(path);
+      if (["/t", "/o/statements", "/vendor-account", "/t/liff", "/v/liff", "/o/liff", "/login", "/consent/portal?next=%2Ft", "/consent/portal?next=%2Fo%2Fstatements", "/consent?next=%2Fvendor-account"].includes(path) || handoffReturnPath(config.persona, path)) location.assign(path);
       else showError();
     }
     async function verifyPassword(form) {
@@ -83,7 +109,7 @@
       if (config.flow) { startOAuth(config.flow); return; }
       if (config.purpose === "login") {
         try {
-          const flow = (await post("/api/line/flows", { purpose: "login", orgId: config.orgId, persona: config.persona })).flow;
+          const flow = (await post("/api/line/flows", { purpose: "login", orgId: config.orgId, persona: config.persona, ...(config.returnPath ? { returnPath: config.returnPath } : {}) })).flow;
           startOAuth(flow);
         } catch {
           showError();
@@ -99,7 +125,7 @@
       history.replaceState(null, "", location.pathname);
       if (!liff.isLoggedIn() && config.purpose !== "manage") {
         const context = config.flow ? `flow=${encodeURIComponent(config.flow)}` : `org=${encodeURIComponent(config.orgId)}${config.purpose === "manage" ? "&mode=manage" : ""}`;
-        liff.login({ redirectUri: `${location.origin}${location.pathname}?${context}` });
+        liff.login({ redirectUri: `${location.origin}${location.pathname}?${context}${handoffReturnPath(config.persona, config.returnPath) ? "&next=" + encodeURIComponent(config.returnPath) : ""}` });
         return;
       }
       if (["invite", "bind", "manage"].includes(config.purpose)) {
@@ -132,7 +158,7 @@
         return;
       }
       let flow = config.flow;
-      if (!flow) flow = (await post("/api/line/flows", { purpose: "login", orgId: config.orgId, persona: config.persona })).flow;
+      if (!flow) flow = (await post("/api/line/flows", { purpose: "login", orgId: config.orgId, persona: config.persona, ...(config.returnPath ? { returnPath: config.returnPath } : {}) })).flow;
       const result = await post("/api/line/session", { flow, idToken: liff.getIDToken() });
       if (result.next) await confirmSession();
       next(result.next || "/login");
@@ -166,7 +192,7 @@
         if (config.flow) { if (!config.verified) startOAuth(config.flow); return; }
         if (config.orgId) {
           const response = await fetch("/api/line/flows", { method: "POST", credentials: "same-origin", cache: "no-store",
-            headers: { "Content-Type": "application/json" }, body: JSON.stringify({ purpose: "login", orgId: config.orgId, persona: config.persona, csrf: config.csrf }) });
+            headers: { "Content-Type": "application/json" }, body: JSON.stringify({ purpose: "login", orgId: config.orgId, persona: config.persona, ...(config.returnPath ? { returnPath: config.returnPath } : {}), csrf: config.csrf }) });
           if (response.ok) { const flow = (await response.json()).flow; if (flow) startOAuth(flow); }
         }
       } catch { /* Existing Email entry remains available; no tokens enter URLs/storage/logs. */ }
@@ -183,9 +209,9 @@
         if (!response.ok) throw new Error("authentication_required");
         return response.json();
       };
-      const flow = config.flow || (await post("/api/line/flows", { purpose: "login", orgId: config.orgId, persona: config.persona, csrf: config.csrf })).flow;
+      const flow = config.flow || (await post("/api/line/flows", { purpose: "login", orgId: config.orgId, persona: config.persona, ...(config.returnPath ? { returnPath: config.returnPath } : {}), csrf: config.csrf })).flow;
       const result = await post("/api/line/session", { flow, idToken: window.liff.getIDToken(), csrf: config.csrf });
-      if (landings.includes(result.next)) location.assign(result.next);
+      if (landings.includes(result.next) || handoffReturnPath(config.persona, result.next)) location.assign(result.next);
     } catch { /* Existing Email entry remains available; no tokens enter URLs/storage/logs. */ }
   }
 
@@ -200,7 +226,7 @@
       const navigate = function (result) {
         if (result && typeof result.next === "string" &&
             (/^\/(t|o\/statements|vendor-account)$/.test(result.next) ||
-             /^\/consent(?:\/portal)?\?next=%2F(?:t|o%2Fstatements|vendor-account)$/.test(result.next))) {
+             /^\/consent(?:\/portal)?\?next=%2F(?:t|o%2Fstatements|vendor-account)$/.test(result.next) || handoffReturnPath(config.persona, result.next))) {
           location.assign(result.next);
         }
       };
@@ -219,20 +245,20 @@
         // No LIFF SDK: owner login via the WEB OAuth redirect.
         if (config.flow) { if (!config.verified) startOAuth(config.flow); return; }
         if (config.orgId) {
-          const flow = await post("/api/line/flows", { purpose: "login", orgId: config.orgId, persona: config.persona, csrf: config.csrf });
+          const flow = await post("/api/line/flows", { purpose: "login", orgId: config.orgId, persona: config.persona, ...(config.returnPath ? { returnPath: config.returnPath } : {}), csrf: config.csrf });
           if (flow && flow.flow) startOAuth(flow.flow);
         }
         return;
       }
       await window.liff.init({ liffId: config.liffId });
-      const entry = location.pathname + (config.flow ? "?flow=" + encodeURIComponent(config.flow) : "");
+      const entry = location.pathname + (config.flow ? "?flow=" + encodeURIComponent(config.flow) : handoffReturnPath(config.persona, config.returnPath) ? "?org=" + encodeURIComponent(config.orgId) + "&next=" + encodeURIComponent(config.returnPath) : "");
       history.replaceState(null, "", entry);
       if (!window.liff.isLoggedIn()) {
         window.liff.login({ redirectUri: location.origin + entry });
         return;
       }
       const flow = config.flow ? { flow: config.flow } : await post("/api/line/flows", {
-        purpose: "login", orgId: config.orgId, persona: config.persona, csrf: config.csrf
+        purpose: "login", orgId: config.orgId, persona: config.persona, ...(config.returnPath ? { returnPath: config.returnPath } : {}), csrf: config.csrf
       });
       if (!flow) return;
       const result = await post("/api/line/session", { flow: flow.flow, idToken: window.liff.getIDToken(), csrf: config.csrf });
