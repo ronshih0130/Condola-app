@@ -8,7 +8,7 @@ export const signerCopy3 = {
   sent: (email: string, minutes: number) => `驗證碼已寄至 ${email}，請於 ${minutes} 分鐘內輸入。`,
   send: "寄送驗證碼", willSend: (email: string) => `驗證碼將寄至 ${email}。`,
   sendFailed: "驗證碼未能寄出，請再試一次。",
-  sendUnknown: (n: number) => `驗證碼可能已寄出，請先查看信箱（包含垃圾郵件）。如未收到，可於 ${n} 秒後重新寄送。`,
+  sendUnknown: (n: number) => `驗證碼可能已寄出，請先查看信箱（包含垃圾郵件）。${n > 0 ? `如未收到，可於 ${n} 秒後重新寄送。` : ""}`,
   paused: (company: string) => `目前無法寄送驗證碼，請稍後再試，或聯絡${company}。`,
   lineUnavailable: (company: string) => `目前尚無法以 LINE 確認你的身分。請聯絡${company}，改以 Email 驗證碼或紙本簽約。`,
   voided: (company: string) => `此份簽署已由${company}作廢，你無需再簽署。`,

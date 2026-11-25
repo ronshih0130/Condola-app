@@ -51,7 +51,8 @@ export function SignerV3({ view, party, actions }: { view: SignerView3; party: "
   const date = signingDate3(view.signBy, view.timezone), home = `/${party}`;
   const url = `/api/esign/${view.caseId}/${view.versionId}`;
   const step = state === "consent" ? 1 : ["identity", "method-unavailable", "document"].includes(state) ? 2 : state === "review" ? 3 : state === "signature" ? 4 : null;
-  const title = state === "consent" ? c.invite(view.company) : step === 2 ? c.identity : step === 3 ? c.review : step === 4 ? c.signature : c.signing;
+  const title = state === "done" ? c.done : state === "complete" ? c.allDone
+    : state === "consent" ? c.invite(view.company) : step === 2 ? c.identity : step === 3 ? c.review : step === 4 ? c.signature : c.signing;
 
   async function issue(data: FormData) {
     data.set("step", "email");
@@ -108,9 +109,8 @@ export function SignerV3({ view, party, actions }: { view: SignerView3; party: "
         </> : null}
         {state === "identity" && emailPaused ? <p>{c.paused(view.company)}</p> : null}
         {state === "method-unavailable" ? <p>{c.lineUnavailable(view.company)}</p> : null}
-        {state === "voided" ? <><p>{c.voided(view.company)}</p><p>{c.voidedNext(view.company)}</p></> : null}
-        {state === "done" ? <><p>{c.done}</p><p>{c.waiting}</p></> : null}
-        {state === "complete" ? <><p>{c.allDone}</p><a className="btn pri block" href={`${url}?final=1`} download>{c.download}</a></> : null}
+        {state === "done" ? <p>{c.waiting}</p> : null}
+        {state === "complete" ? <a className="btn pri block" href={`${url}?final=1`} download>{c.download}</a> : null}
         {state === "document" ? <p>{c.document(view.company)}</p> : null}
         {state === "review" ? <>
           <EsignReview caseId={view.caseId} versionId={view.versionId} pages={view.pages} locale="zh-TW"
@@ -124,7 +124,7 @@ export function SignerV3({ view, party, actions }: { view: SignerView3; party: "
           setCompletion(result.completion ?? "done");
         }} /> : null}
       </fieldset>
-      {(["document", "done", "method-unavailable", "voided"].includes(state) || (state === "identity" && emailPaused)) ? <a className="btn sec block" href={home}>{c.home}</a> : null}
+      {(["document", "done", "method-unavailable"].includes(state) || (state === "identity" && emailPaused)) ? <a className="btn sec block" href={home}>{c.home}</a> : null}
       {error && state !== "identity" ? <p ref={alert} tabIndex={-1} role="alert">{error}</p> : null}
     </div>
   </section>;

@@ -1,4 +1,4 @@
-// Spec-Change: docs/b001-s3-signer-r2.md (PR-085 a; Round 24 and r2 corrections).
+// Spec-Change: docs/b001-s3-signer-r3.md (PR-086 a; R3-B1, SHOULD, NIT).
 // TEN-60-AC1…AC7, OWN-37-AC1/AC2; approved R14/R15 + R22-BELL-DOCCHECK.
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -9,7 +9,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { canResend3, resendSeconds3, signerState3, signingDate3, type SignerView3 } from "../../lib/esign-signer-v3";
-import { signerLeaseUI3, signerTasksUI3, type SignerReadDeps } from "./signer-ui";
+import { signerLeaseUI3, signerVoidedUI3, signerTasksUI3, type SignerReadDeps } from "./signer-ui";
 import { sessionLanding } from "../b064-notification-landing";
 import type { CenterOpened } from "../notification-center";
 import type { Session } from "../types";
@@ -67,8 +67,8 @@ for (const party of ["t", "o"] as const) {
       if (step === 3 || step === 4) assert.match(html, /disabled=""[^>]*>(?:已閱讀，下一步|完成簽署)/);
     }
   });
-  test(`TEN-60-AC3 ${party}: personal completion waits for others; later global completion falls through`, () => {
-    assert.match(render({ status: "completed" }, party), /你已完成簽署。/);
+  test(`TEN-60-AC3 ${party}: persisted personal and global completion both fall through`, () => {
+    assert.equal(render({ status: "completed" }, party), "");
     assert.equal(render({ status: "completed", versionStatus: "completed", expired: true }, party), "");
   });
 }
@@ -129,6 +129,7 @@ test("TEN-60/OWN-37 gate OFF or failed lookup: no version/task/content reads; le
   ]) {
     const calls: string[] = [], d = deps(calls, override);
     assert.equal(await signerLeaseUI3(session, base.leaseId, d), null);
+    assert.equal(await signerVoidedUI3(session, base.leaseId, d), null);
     assert.deepEqual(await signerTasksUI3(session, base.leaseId, d), []);
     assert.deepEqual(calls, []);
   }
@@ -324,7 +325,7 @@ test("OWN-37-AC3 B1: globally completed/halted/expired signing opens lease files
     const files = { leaseId: base.leaseId, v3: true, completed: patch.versionStatus === "completed" };
     const fileMarker = () => null, signMarker = () => null;
     const page = compile("src/app/o/leases/[id]/esign/page.tsx", {
-      "@/server/esign/signer-ui": { signerLeaseUI3: (s: Session, id: string) => signerLeaseUI3(s, id, d), ownerLeaseFilesUI3: async () => files },
+      "@/server/esign/signer-ui": { signerVoidedUI3: async () => null, signerLeaseUI3: (s: Session, id: string) => signerLeaseUI3(s, id, d), ownerLeaseFilesUI3: async () => files },
       "@/components/esign-signer-v3-route": { SignerRoute3: signMarker, SignerPaper3: async () => null, OwnerSignedFile3: fileMarker },
       "@/server/consent-gate": { requireCurrentConsent: async () => {} },
       "@/server/session": { getSession: async () => ({ ...session, kind: "owner" }) },
@@ -345,7 +346,7 @@ test("TEN-60-AC3 B1: RT-LEASE persists and contains final download only for comp
     const view = { ...base, ...patch }, d = deps([]); d.flow.signerView = async () => view;
     const leaseMarker = () => null;
     const route = compile("src/components/v3/tenant/lease-route.tsx", {
-      "../../../server/esign/signer-ui": { signerLeaseUI3: (s: Session, id: string) => signerLeaseUI3(s, id, d),
+      "../../../server/esign/signer-ui": { signerVoidedUI3: async () => null, signerLeaseUI3: (s: Session, id: string) => signerLeaseUI3(s, id, d),
         signerCompletedUI3: async () => view.versionStatus === "completed" ? view : null },
       "../../esign-signer-v3-route": { ...signingRoute, SignerPaper3: async () => null },
       "../../../server/b090-tenant-lease-repair": { tenantLeaseView: async () => ({ state: "ready", terms: {}, signedPdfs: [], money: { lease: { place: "信義路", firm: "公司" } } }) },
@@ -506,13 +507,10 @@ test("TEN-60-AC12/13/14: first send, paused, LINE unavailable and void frames", 
   assert.match(render({ status: "pending_identity" }), /驗證碼將寄至 c\*\*\*@example.com。/);
   assert.doesNotMatch(render({ status: "pending_identity" }), /<input|重寄驗證碼/);
   for (const party of ["t", "o"] as const) {
-    const html = render({ versionStatus: "voided" }, party);
-    assert.match(html, /此份簽署已由安居物業作廢，你無需再簽署。/);
-    assert.match(html, /如安居物業重新送出，你會另外收到通知。/);
-    assert.match(html, /回首頁/); assert.doesNotMatch(html, /<button|<input/);
+    assert.equal(render({ versionStatus: "voided" }, party), "");
   }
   const d = deps([]); d.flow.signerView = async () => ({ ...base, versionStatus: "voided" });
-  assert.equal((await signerLeaseUI3(session, base.leaseId, d))?.versionStatus, "voided");
+  assert.equal(await signerLeaseUI3(session, base.leaseId, d), null);
   assert.deepEqual(await signerTasksUI3(session, undefined, d), []);
 });
 
@@ -643,4 +641,21 @@ test("TEN-60 S11: an unbound invitee with available email has an entry before la
   assert.equal(view.tenantName, null);
   const d = deps([]); d.flow.signerView = async () => view;
   assert.equal((await signerTasksUI3(session, undefined, d)).length, 1);
+});
+
+
+test("TEN-60-AC12 NIT: uncertain-send countdown sentence disappears at zero", async (t) => {
+  let now = Date.parse("2026-11-24T00:00:00Z");
+  t.mock.method(Date, "now", () => now);
+  const h = interactive({ status: "pending_identity" }, { step: async () => ({ ok: true, leaseId: base.leaseId, emailOutcome: "unknown" }) });
+  await h.draw().find(n => n.props.children === "寄送驗證碼")!.props.onClick();
+  h.draw();
+  now += 60_000;
+  const cleanup = h.effects[0]() as unknown;
+  if (typeof cleanup === "function") cleanup();
+  const nodes = h.draw();
+  const text = nodes.map(n => typeof n.props.children === "string" ? n.props.children : "").join(" ");
+  assert.match(text, /驗證碼可能已寄出，請先查看信箱（包含垃圾郵件）。/);
+  assert.doesNotMatch(text, /可於 0 秒後重新寄送/);
+  assert.equal(nodes.find(n => n.props.children === "重寄驗證碼")!.props.disabled, false);
 });

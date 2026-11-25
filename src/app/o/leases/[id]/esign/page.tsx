@@ -1,5 +1,5 @@
-import { signerLeaseUI3, ownerLeaseFilesUI3 } from "@/server/esign/signer-ui";
-import { SignerRoute3, SignerPaper3, OwnerSignedFile3 } from "@/components/esign-signer-v3-route";
+import { signerLeaseUI3, ownerLeaseFilesUI3, signerVoidedUI3 } from "@/server/esign/signer-ui";
+import { SignerRoute3, SignerPaper3, OwnerSignedFile3, SignerVoidedNotice3 } from "@/components/esign-signer-v3-route";
 import { notFound } from "next/navigation";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import { getSession } from "@/server/session";
@@ -20,10 +20,12 @@ export default async function OwnerEsignPage({ params }: { params: Promise<{ id:
     const paper = await SignerPaper3({ session, leaseId: id });
     const signing = await signerLeaseUI3(session, id);
     if (signing && !paper) return <SignerRoute3 view={signing} party="o" />;
+    const voided = await signerVoidedUI3(session, id);
     const files = await ownerLeaseFilesUI3(session, { leaseId: id });
-    if (files && (files.v3 || paper || files.completed)) return <OwnerSignedFile3 lease={files} paper={paper} />;
-    if (paper) return <section><h1>租約與合約</h1>{paper}</section>;
-    return <EsignSection view={await esignFlow.list(session, id)} locale={session.locale} />;
+    const lease = files && (files.v3 || paper || files.completed) ? <OwnerSignedFile3 lease={files} paper={paper} />
+      : paper ? <section><h1>租約與合約</h1>{paper}</section>
+      : <EsignSection view={await esignFlow.list(session, id)} locale={session.locale} />;
+    return voided ? <><SignerVoidedNotice3 view={voided} />{lease}</> : lease;
   } catch (error) {
     if (error instanceof EsignDenied || error instanceof EsignUnavailable) notFound();
     throw error;

@@ -45,6 +45,10 @@ export async function signerLeaseUI3(session: Session, leaseId: string, deps = d
   const view = await signerLeaseRead3(session, leaseId, deps);
   return view && signerHasFrame3(view) ? view : null;
 }
+export async function signerVoidedUI3(session: Session, leaseId: string, deps = defaults) {
+  const view = await signerLeaseRead3(session, leaseId, deps);
+  return view?.versionStatus === "voided" ? view : null;
+}
 export async function signerCompletedUI3(session: Session, leaseId: string, deps = defaults) {
   const view = await signerLeaseRead3(session, leaseId, deps);
   return view && ["completed", "superseded"].includes(view.versionStatus) ? view : null;

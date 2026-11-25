@@ -1,5 +1,5 @@
-import { signerLeaseUI3, signerCompletedUI3 } from "../../../server/esign/signer-ui";
-import { SignerRoute3, SignerPaper3, TenantSignedFile3 } from "../../esign-signer-v3-route";
+import { signerLeaseUI3, signerCompletedUI3, signerVoidedUI3 } from "../../../server/esign/signer-ui";
+import { SignerRoute3, SignerPaper3, TenantSignedFile3, SignerVoidedNotice3 } from "../../esign-signer-v3-route";
 import React, { Suspense } from "react";
 import Link from "next/link";
 import { makeT } from "../../../i18n";
@@ -23,13 +23,14 @@ async function TenantLeaseBody({ session, leaseId }: Props) {
   const paper = await SignerPaper3({ session, leaseId });
   const signing = await signerLeaseUI3(session, leaseId);
   if (signing && !paper) return <SignerRoute3 view={signing} party="t" />;
+  const voided = await signerVoidedUI3(session, leaseId);
   const t = makeT(session.locale);
   const view = await tenantLeaseView(session, leaseId);
   if (view.state === "error") return <TenantLeaseError locale={session.locale} />;
   if (view.state === "empty") return <p>{t("i_empty")}</p>;
   const { money, signedPdfs } = view;
   const signedCopy = tenantSignedPdfStrings(session.locale);
-  return <TenantLeaseV3 terms={view.terms} place={displaySampleName(money.lease.place)} locale={session.locale} calendar={session.calendar}
+  const lease = <TenantLeaseV3 terms={view.terms} place={displaySampleName(money.lease.place)} locale={session.locale} calendar={session.calendar}
     before={view.idGate ? <div className="card pad" id="idvGate" data-testid="idv-gate">
       <h3>{t("idv_gate_h")}</h3>
       <p>{t("idv_gate")}</p>
@@ -60,6 +61,7 @@ async function TenantLeaseBody({ session, leaseId }: Props) {
       <TenantHandoverLeaseEntry session={session} leaseId={leaseId} />
       <p className="fn">{t("i_firm_uses", { firm: money.lease.firm, brand: t("i_brand") })}</p>
     </>} />;
+  return voided ? <><SignerVoidedNotice3 view={voided} />{lease}</> : lease;
 }
 
 export function TenantLeaseV3Route(props: Props) {

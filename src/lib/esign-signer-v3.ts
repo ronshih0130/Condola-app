@@ -36,10 +36,10 @@ export function signerCanAct3(view: SignerView3) {
   return state === "review" || state === "signature" || state === "document";
 }
 
-/** Recovery screens are reachable on a direct visit even when the home entry is unavailable. */
+/** Only remaining steps take over a lease route, including unavailable-identity recovery. */
 export function signerHasFrame3(view: SignerView3) {
   const state = signerState3(view);
-  return signerCanAct3(view) || state === "identity" || state === "method-unavailable" || state === "voided" || state === "done";
+  return signerCanAct3(view) || state === "identity" || state === "method-unavailable";
 }
 
 export function maskSignerEmail3(email: string | null | undefined) {
