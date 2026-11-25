@@ -71,7 +71,7 @@ END $b120_constraints$;
 DROP TABLE pg_temp.b120_expected_center;
 
 INSERT INTO public.platform_settings(key,value) VALUES
- ('handoff_notifications_v3','{"enabled":false,"allowed_org_ids":[],"review_on":"2027-01-24"}'::jsonb)
+ ('handoff_notifications_v3','{"enabled":false,"allowed_org_ids":[]}'::jsonb)
  ON CONFLICT(key) DO NOTHING;
 
 -- Per-org admission epochs prevent old pending rows from coming back after OFF -> ON.
