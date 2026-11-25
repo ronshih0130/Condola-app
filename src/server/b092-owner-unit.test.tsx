@@ -148,6 +148,8 @@ async function runRoute(opts: { v3: boolean; result?: unknown; unitId?: string; 
     "next/navigation": { notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); } },
     "@/components/v3/paper-contract/owner-entry": { OwnerPaperEntry: () => null },
     "@/components/v3/owner/unit": unitView,
+    // B001-S3: no 3.0 signing in these legacy unit renders.
+    "@/components/esign-signer-v3-route": { OwnerLeaseFilesEntry3: () => null },
     "@/components/v3/owner/units": { ownerUnitHref: (row: { unitId: string; roomId: string | null }) => `/o/units/${row.unitId}${row.roomId ? `?room=${row.roomId}` : ""}` },
     // The real reader's id validation runs (bad ids → forbidden with no DB call); the gateway call is replaced.
     "@/server/b092-owner-unit": { ownerUnit: async (session: Session, unitId: unknown, roomId: unknown) => {
