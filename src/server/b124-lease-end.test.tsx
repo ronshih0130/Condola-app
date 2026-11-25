@@ -19,6 +19,7 @@ import { PENDING_TENANT_REPORT_SQL } from "./b3-payment-eligibility";
 import { FlowError } from "./errors";
 import type { Session } from "./types";
 import type { MoneyPage as View } from "../components/v3/m/money/money";
+import { isMoneySummaryTab, moneyReadStatus } from "./money-page";
 
 // B-124 S2a (MGT-157-AC4/AC7/AC8; R11-PAY-LEASEEND, R11-STOP-COLLECT, R11-STOPPED-ROW). Unit level: the TS gates, the
 // SQL variants, the render, the approved strings and the void-only reader tripwire. Messages start with "B-124 S2:".
@@ -175,7 +176,7 @@ const viewOf = () => compile("src/components/v3/m/money/money.tsx", {
   "next/link": { __esModule: true, default: "a" }, "../../../../i18n": i18n,
   "../../../../i18n/lanes/brand-v3-money": moneyCopy, "../../../../i18n/lanes/brand-v3": brand, "../../../../i18n/lanes/notification-center": center,
   "../../../../server/actions": { actionConfirmPayment: async () => {} },
-  "../../../../server/money-page": { adjacentMoneyMonth: () => "2026-10", moneyBillMatchesTab: (row: MoneyMonthBill, tab: string) => tab === "all" || row.status === tab,
+  "../../../../server/money-page": { isMoneySummaryTab, moneyReadStatus, adjacentMoneyMonth: () => "2026-10", moneyBillMatchesTab: (row: MoneyMonthBill, tab: string) => tab === "all" || row.status === tab,
     moneyHref: (m: string, t: string) => `/m/payments?month=${m}&tab=${t}` },
   "../../../../server/perms": perms, "../../../../server/format": format, "../../../../server/sandbox-data": { displaySampleName: (n: string) => n },
   "../../../ui": { ErrorBanner: () => null }, "../../role-avatar": { RoleAvatar: () => null }, "../../completion-check": { CompletionCheck: () => <i className="v3-check" /> },
