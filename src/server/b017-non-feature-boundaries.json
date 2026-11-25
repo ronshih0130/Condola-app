@@ -1,4 +1,8 @@
 {
+  "src/server/esign/self-signer3.ts#requireSelfManagingSigner": {
+    "reason": "Internal: S3a MGT-159-AC6 self-managing-owner rule helper; reads only organizations and org_members scoped to session.orgId. send3 preflight and v3 lease-locked send call it after existing e-sign/session/org admission and staff authorization (leases.edit); request callers remain scanned through this body. Requires company_tenant signing by the organization's creator with active admin membership for self-managed organizations; grants no entry authority.",
+    "sha256": "f633c7eff3f9c19e4f93b30ff1bb6ec6052b73e612f19888f602357e000bd124"
+  },
   "src/app/api/cron/purge-id-documents/route.ts#POST": {
     "reason": "Cron secret; retention operation without member session",
     "sha256": "b8a7f34810a2c792ae7421432a0a3ce2385387fe2e4909383853bab7dfb31668"
