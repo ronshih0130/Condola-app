@@ -88,11 +88,14 @@ CREATE TRIGGER s3line_no_truncate BEFORE TRUNCATE ON app.b033_line_flows
 
 INSERT INTO public.platform_settings(key,value) VALUES
  ('esign_line_identity','{"enabled":false,"allowed_org_ids":[]}') ON CONFLICT(key) DO NOTHING;
--- Platform table lock also prevents insertion/deletion of a missing gate during a write.
+-- S3 lock bounds: existing setting rows and the org are protected by row locks.
+-- A new unrelated setting cannot change these keyed gates. Missing required keys
+-- fail closed; b033_portal_enabled also reaches b033_line_enabled's existing
+-- bounded-retry settings lock before authorizing, covering concurrent key inserts.
+-- Do not add a second, single-shot table lock here.
 CREATE FUNCTION app.b001s3line_gate(p_org uuid,p_persona text) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
- LOCK TABLE public.platform_settings IN SHARE MODE NOWAIT;
  PERFORM 1 FROM public.platform_settings ORDER BY key FOR SHARE NOWAIT;
  PERFORM 1 FROM public.organizations WHERE id=p_org FOR SHARE NOWAIT;
  RETURN coalesce(p_persona IN ('tenant','owner') AND app.org_brand_v3_effective(p_org)
@@ -132,8 +135,10 @@ BEGIN
      UNION ALL SELECT 1 FROM app.b001s3a_current_owners(ec.lease_id) o WHERE p_persona='owner' AND o.user_id=p_user AND o.contact_id::text=s.state->>'contactId') THEN
    RAISE EXCEPTION 'S3ALINE changed' USING ERRCODE='42501';
  END IF;
- -- Freeze selection including platform-default insert/switch paths, without waiting on channel -> org writers.
- LOCK TABLE public.line_channels IN SHARE MODE NOWAIT;
+ -- The gate holds the org row, so INSERT cannot switch its channel pointer.
+ -- Lock the selected channel against config changes/deletion. For fallback,
+ -- line_channels_one_platform_default prevents a second active default INSERT;
+ -- no selected row fails STRICT. Unrelated channel inserts cannot replace it.
  SELECT * INTO STRICT ch FROM public.line_channels WHERE id=app.b033_selected_channel(p_org) FOR SHARE NOWAIT;
  IF ch.tenant_config_verified_at IS NULL OR ch.login_channel_id IS NULL OR ch.login_channel_secret_ref IS NULL
    OR ch.line_provider_id IS NULL THEN RAISE EXCEPTION 'S3ALINE unavailable' USING ERRCODE='42501'; END IF;

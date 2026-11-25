@@ -61,6 +61,15 @@ export async function helperAttack(c:Client,s:{orgId:string;userId:string;sessio
     state=state || jsonb_build_object('status','pending_review','identity',jsonb_build_object('method','line','result','completed','attempts',1,'at',moment.t)) FROM moment WHERE version_id=$1 AND id=$2`,[versionId,s.userId]);
 }
 
+test('S3ALINE-AUTH-4 migration keeps row locks without single-shot table NOWAIT',()=>{
+ const sql=readFileSync('supabase/migrations/20261124190000_b001_s3a_line.sql','utf8');
+ for(const name of ['gate','context']){
+   const body=sql.split(`CREATE FUNCTION app.b001s3line_${name}(`)[1].split('END $$;')[0];
+   assert.doesNotMatch(body,/LOCK\s+TABLE[^;]*NOWAIT/i);
+   assert.match(body,/FOR SHARE NOWAIT/);
+ }
+});
+
 test('S3ALINE-AUTH-5 hosted migration preserves ownership and grants',()=>{
  const sql=readFileSync('supabase/migrations/20261124190000_b001_s3a_line.sql','utf8');
  assert.doesNotMatch(sql,/CREATE ROLE|ALTER TABLE[^;]*OWNER TO/i);
