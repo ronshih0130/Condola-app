@@ -107,7 +107,13 @@ test('B001-S3a-mail production composition, rollback and recipient binding', asy
     let issueError: unknown;
     try { await step('email'); } catch (error) { issueError = error; }
     // Only the known base unavailable outcome may reach the marker. Unrelated fixture/DB failures aren't proof.
-    if (issueError) assert.equal((issueError as { reason?: string }).reason, 'Email code unavailable');
+    // Known base outcomes only: pre-#341 `EsignUnavailable('Email code unavailable')`, or #341's injected-only path
+    // refusing with FlowError 'esign.email.paused' when no `deps.mail` is wired. Anything else is not proof.
+    if (issueError) {
+      const known = (issueError as { reason?: string }).reason === 'Email code unavailable'
+        || (issueError as { key?: string }).key === 'esign.email.paused';
+      assert.ok(known, `unexpected base failure: ${String(issueError)}`);
+    }
     assert.equal(captured.length, 1, 'B001S3AMAIL-RED: default v3 composition did not synchronously dispatch one code');
     assert.equal(issueError, undefined);
     const firstCode = /TEST (\d{6}) /.exec(captured[0].text)![1];
