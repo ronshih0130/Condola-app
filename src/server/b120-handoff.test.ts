@@ -219,3 +219,46 @@ test('PLT-55 S1/S5: hook rejects before savepoint and vendor lookup binds curren
  for(const expected of ["j.id=e.source_id","j.expires_at>clock_timestamp()","j.scope='case_collaboration'","a.repair_vendor_job_id=j.id"]) assert.ok(vendor.includes(expected),expected);
  assert.doesNotMatch(context,/b010_owner|b028_owner/);
 });
+
+test('PLT-55 r2 S1: consent wraps exactly one allowed persona destination', () => {
+ const source=readFileSync('public/line-bootstrap.js','utf8');
+ const browser=runInNewContext(source.slice(0,source.indexOf('(async function'))+';handoffReturnPath',{URLSearchParams});
+ for(const [persona,path] of [['tenant',ctx.destination],['tenant',`/t/pay?lease=${id}&payment=${id}&month=2026-11`],['owner',`/o?property=${id}&ticket=${id}&version=${id}`]]) {
+  const wrapper='/consent/portal?next='+encodeURIComponent(path);
+  assert.equal(browser(persona,wrapper),wrapper);
+  for(const bad of [wrapper+'&extra=1',wrapper+'&next='+encodeURIComponent(path),wrapper+'#x',
+   '/consent/portal?next='+encodeURIComponent(wrapper),'/consent/portal?next='+encodeURIComponent(encodeURIComponent(path)),
+   '/consent/portal?next='+encodeURIComponent(path+'&next=/evil'),'/consent/portal?next=%ZZ',
+   '/consent/portal?next='+encodeURIComponent('//evil.test'),'/consent/portal?next='+encodeURIComponent(path+'\\x')])
+   assert.equal(browser(persona,bad),null,bad);
+  assert.equal(browser('vendor',wrapper),null);
+ }
+});
+
+test('PLT-55 r2 S3: legacy owner re-entry keeps its path without org or next',async()=>{
+ for(const returnPath of [undefined,'/o?next=//evil.test']) {
+  const redirects:string[]=[];
+  await runInNewContext(readFileSync('public/line-bootstrap.js','utf8'),{
+   URLSearchParams,document:{getElementById:()=>({textContent:JSON.stringify({persona:'owner',orgId:id,liffId:'synthetic',returnPath})}),querySelectorAll:()=>[]},
+   window:{liff:{init:async()=>undefined,isLoggedIn:()=>false,login:({redirectUri}:{redirectUri:string})=>redirects.push(redirectUri)}},
+   history:{replaceState:()=>undefined},location:{pathname:'/o/liff',origin:'https://example.invalid'},
+   fetch:()=>{throw new Error('unexpected network');},
+  });
+  assert.deepEqual(redirects,['https://example.invalid/o/liff']);
+ }
+});
+
+test('PLT-55 r2 N1: withheld worker results are closed durably',async t=>{
+ let pending=true,closed=0;
+ mockDb(t,query=>{
+  if(query.includes('app.b120_pending'))return pending?[{claim_id:id,recipient_id:id}]:[];
+  if(query.includes('app.b120_context'))return [{context:null}];
+  if(query.includes('app.b120_withhold')){pending=false;closed++;}
+  return [];
+ });
+ const transport=createCapturedLineTransport({mode:'accepted'});
+ const deps={transport,resolveRecipient:async()=>null,env:{BRAND_V2:'true'}};
+ assert.deepEqual(await runHandoffPushes(id,deps),[{claimId:id,status:'withheld'}]);
+ assert.deepEqual(await runHandoffPushes(id,deps),[]);
+ assert.equal(closed,1);assert.equal(transport.calls.length,0);
+});

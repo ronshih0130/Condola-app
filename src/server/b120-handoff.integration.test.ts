@@ -48,6 +48,51 @@ async function run(lineOn = true) {
 }
 async function counts() { return (await db.query("SELECT (SELECT count(*)::int FROM app.b120_handoff_events) events,(SELECT count(*)::int FROM app.b120_handoff_recipients) recipients,(SELECT count(*)::int FROM app.b028_delivery_attempts WHERE source_kind='b120_handoff') emails")).rows[0]; }
 
+// PLT-55 r2 N1: exercise the actual payment producer and both delivery workers.
+for(const scenario of ['en','unallocated','multi-month','deliverable'] as const) {
+ for(const legacyFirst of [true,false]) test(`PLT-55 r2 N1: ${scenario}, legacy first ${legacyFirst}`,async()=>{
+  await flag('payment_results_v2');await flag('notification_events_v2');
+  await db.query('UPDATE contacts SET locale=$2 WHERE id=$1',[contact,scenario==='en'?'en':'zh-TW']);
+  const months=scenario==='unallocated'?0:scenario==='multi-month'?2:1;
+  for(let month=4;month<4+Math.max(months,1);month++) {
+   const invoice=(await db.query("INSERT INTO invoices(org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,$5,'TWD',$6,$7,'open') RETURNING id",[ORG_ID,property,lease,contact,randomUUID(),`2090-0${month}-05`,`2090-0${month}-01`])).rows[0].id;
+   await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic r2',1000,1000)",[ORG_ID,invoice]);
+  }
+  const payment=(await db.query("INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by) VALUES($1,$2,$3,$4,'TWD',$5,'2090-12-01','bank_transfer','submitted','tenant_portal',$6) RETURNING id",[ORG_ID,property,lease,contact,Math.max(months,1)*1000,USERS.tenant])).rows[0].id;
+  await confirmPayment(await sessionFor(USERS.manager,'manager'),payment);
+  // Model an imported/legacy confirmed payment without allocation after the real
+  // producer has admitted both lanes; the UI confirmation itself requires a bill.
+  if(scenario==='unallocated')await db.query('DELETE FROM payment_allocations WHERE org_id=$1 AND payment_id=$2',[ORG_ID,payment]);
+  assert.equal((await db.query("SELECT count(DISTINCT to_char(i.period_start,'YYYY-MM'))::int n FROM payment_allocations a JOIN invoices i ON i.org_id=a.org_id AND i.id=a.invoice_id WHERE a.payment_id=$1 AND a.amount_minor>0",[payment])).rows[0].n,months);
+  const legacy=(await db.query("SELECT a.id FROM app.b028_delivery_attempts a JOIN app.b028_notification_events e ON e.org_id=a.org_id AND e.id=a.source_id WHERE a.source_kind='b028_event' AND e.source_row_id=$1 AND e.kind='payment_confirmed'",[payment])).rows;
+  assert.equal(legacy.length,1);
+  const email=createCaptureAdapter('email');
+  if(legacyFirst)await runDeliveryAttempts(ORG_ID,email,100,{env});
+  await run(false);await runDeliveryAttempts(ORG_ID,email,100,{env});
+  await run(false);await runDeliveryAttempts(ORG_ID,email,100,{env});
+  assert.equal(email.captures.length,1);
+  assert.equal(email.captures[0].sourceKind,scenario==='deliverable'?'b120_handoff':'b028_event');
+  assert.equal(email.captures.filter(c=>c.attemptId===legacy[0].id).length,scenario==='deliverable'?0:1);
+  const delivery=(await db.query('SELECT d.status,d.attempted_at FROM app.b120_handoff_deliveries d JOIN app.b120_handoff_recipients r ON r.id=d.recipient_id JOIN app.b120_handoff_events e ON e.id=r.event_id WHERE e.org_id=$1 AND e.source_id=$2',[ORG_ID,payment])).rows[0];
+  assert.equal(delivery.status,scenario==='deliverable'?'email':'withheld');
+  await run(false);
+  assert.deepEqual((await db.query('SELECT d.status,d.attempted_at FROM app.b120_handoff_deliveries d JOIN app.b120_handoff_recipients r ON r.id=d.recipient_id JOIN app.b120_handoff_events e ON e.id=r.event_id WHERE e.org_id=$1 AND e.source_id=$2',[ORG_ID,payment])).rows[0],delivery);
+ });
+}
+
+for(const enabled of [false,true])test(`PLT-55 r2 S2: repair-decision staff scope only with handoff ${enabled}`,async()=>{
+ const source=await approvalFixture(USERS.manager);
+ await flag('handoff_notifications_v3',enabled);
+ const decision=await decideEstimate(await sessionFor(source.owner.user_id,null,'owner'),{requestId:randomUUID(),versionId:source.version,decision:'approved'});
+ assert.equal(decision.status,'recorded');
+ const attempt=(await db.query("SELECT a.id FROM app.b028_delivery_attempts a JOIN app.b028_notification_events e ON e.org_id=a.org_id AND e.id=a.source_id WHERE a.source_kind='b028_event' AND e.kind='repair_decision_recorded' AND e.source_id=$1",[source.ticket])).rows[0];
+ assert.ok(attempt);
+ await db.query("UPDATE org_members SET role='maintenance' WHERE org_id=$1 AND user_id=$2",[ORG_ID,USERS.manager]);
+ assert.equal((await db.query('SELECT app.b120_legacy_email_allowed($1,$2,true) ok',[ORG_ID,attempt.id])).rows[0].ok,!enabled);
+ const email=createCaptureAdapter('email');await runDeliveryAttempts(ORG_ID,email,100,{env});await runDeliveryAttempts(ORG_ID,email,100,{env});
+ assert.equal(email.captures.filter(c=>c.attemptId===attempt.id).length,enabled?0:1);
+});
+
 test.before(async () => { clone = await cloneTestDatabase(); db = new Client({connectionString:process.env.DATABASE_URL}); await db.connect(); globalThis.fetch = async () => { fetchCalls++; throw new Error("B120 zero real sends"); }; });
 test.beforeEach(async () => {
  const demo=process.env.DEMO_MODE,key=process.env.ID_DOC_ENCRYPTION_KEY;

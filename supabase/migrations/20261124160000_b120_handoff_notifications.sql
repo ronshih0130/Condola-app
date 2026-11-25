@@ -164,7 +164,7 @@ CREATE TABLE app.b120_handoff_deliveries (
  claim_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),org_id uuid NOT NULL,recipient_id uuid NOT NULL,
  notification_id uuid,email_attempt_id uuid REFERENCES app.b028_delivery_attempts(id),
  attempted_at timestamptz,
- status text NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','sent','email','suppressed')),
+ status text NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','sent','email','suppressed','withheld')),
  reason text, UNIQUE(org_id,recipient_id),
  FOREIGN KEY(org_id,recipient_id) REFERENCES app.b120_handoff_recipients(org_id,id),
  FOREIGN KEY(org_id,notification_id) REFERENCES public.notifications(org_id,id)
@@ -389,6 +389,99 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
 $$;
 
 -- No fresh recipient discovery: only occurrences admitted by the committing source hook.
+-- Read-only eligibility shared by context creation and the B-028 ownership decision.
+-- Keep source queries below for rendering; all withholding predicates live here.
+CREATE FUNCTION app.b120_deliverable(p_org uuid,p_recipient uuid,p_env_v2 boolean) RETURNS boolean
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
+DECLARE r app.b120_handoff_recipients;e app.b120_handoff_events;s record;
+ locale text;email text;company text;required text[]:='{}';channel uuid;
+BEGIN
+ IF NOT app.b120_authorized(p_org,p_recipient,p_env_v2) THEN RETURN false; END IF;
+ IF NOT EXISTS(SELECT 1 FROM app.b120_handoff_deliveries d WHERE d.org_id=p_org AND d.recipient_id=p_recipient
+  AND d.status IN ('pending','email','sent')) THEN RETURN false; END IF;
+ SELECT * INTO r FROM app.b120_handoff_recipients WHERE org_id=p_org AND id=p_recipient;
+ SELECT * INTO e FROM app.b120_handoff_events WHERE org_id=p_org AND id=r.event_id;
+ SELECT name INTO company FROM public.organizations WHERE id=p_org;
+ IF r.persona='staff' THEN
+  SELECT coalesce(p.locale,'zh-TW'),coalesce(nullif(u.email,''),nullif(p.email,'')) INTO locale,email
+   FROM auth.users u LEFT JOIN public.profiles p ON p.id=u.id WHERE u.id=r.principal_id;
+ ELSE
+  SELECT coalesce(c.locale,'zh-TW'),nullif(c.email,'') INTO locale,email FROM public.contacts c WHERE c.org_id=p_org AND c.id=r.contact_id;
+ END IF;
+ IF locale IS DISTINCT FROM 'zh-TW' THEN RETURN false; END IF;
+ IF e.kind='payment_confirmed' THEN
+  SELECT p.amount_minor,p.currency,min(i.period_start) AS period_start,
+   count(DISTINCT to_char(i.period_start,'YYYY-MM')) AS months INTO s
+   FROM public.payments p JOIN public.payment_allocations a ON a.org_id=p.org_id AND a.payment_id=p.id
+   JOIN public.invoices i ON i.org_id=a.org_id AND i.id=a.invoice_id
+   WHERE p.org_id=p_org AND p.id=e.source_id AND a.amount_minor>0 GROUP BY p.id,p.amount_minor,p.currency;
+  IF NOT FOUND OR s.currency<>'TWD' OR s.period_start IS NULL OR s.months<>1
+   OR s.amount_minor::text !~ '^[0-9]{1,20}$' THEN RETURN false; END IF;
+  required:=ARRAY[company];
+ ELSIF e.kind='handover_published' THEN
+  SELECT h.phase INTO s FROM app.handover_versions v JOIN app.handover_records h ON h.org_id=v.org_id AND h.id=v.record_id WHERE v.org_id=p_org AND v.id=e.source_id;
+  IF NOT FOUND OR s.phase NOT IN ('move_in','move_out') THEN RETURN false; END IF;
+  required:=ARRAY[company,s.phase];
+ ELSIF e.kind='repair_approval_requested' THEN
+  SELECT v.amount_minor,v.currency,p.name AS property,t.title INTO s FROM app.b013_estimate_versions v
+   JOIN public.properties p ON p.org_id=v.org_id AND p.id=v.property_id
+   JOIN public.maintenance_tickets t ON t.org_id=v.org_id AND t.id=v.ticket_id WHERE v.org_id=p_org AND v.id=e.source_id;
+  IF NOT FOUND OR s.currency<>'TWD' OR s.amount_minor::text !~ '^[0-9]{1,20}$' THEN RETURN false; END IF;
+  required:=ARRAY[s.property,s.title];
+ ELSIF e.kind IN ('dispatch_assigned','vendor_time_confirmed') THEN
+  SELECT secret.token,p.address_display,p.timezone INTO s FROM public.repair_vendor_jobs j
+   JOIN public.repair_vendor_secrets secret ON secret.job_id=j.id
+   JOIN public.maintenance_tickets t ON t.org_id=j.org_id AND t.id=j.ticket_id
+   JOIN public.properties p ON p.org_id=t.org_id AND p.id=t.property_id
+   WHERE j.org_id=p_org AND j.ticket_id=e.ticket_id AND j.vendor_contact_id=r.contact_id AND j.active AND j.revoked_at IS NULL
+    AND j.expires_at>clock_timestamp() AND j.scope='case_collaboration' AND j.sharing_approved_at IS NOT NULL
+    AND t.assigned_vendor_contact_id=r.contact_id AND t.status NOT IN ('closed','cancelled')
+    AND ((e.kind='dispatch_assigned' AND j.id=e.source_id) OR (e.kind='vendor_time_confirmed' AND EXISTS(
+     SELECT 1 FROM app.b088_time_responses tr JOIN app.b013_repair_appointments a ON a.org_id=tr.org_id AND a.id=tr.appointment_id
+     WHERE tr.org_id=p_org AND tr.id=e.source_id AND tr.response='accepted' AND a.repair_vendor_job_id=j.id)));
+  IF NOT FOUND OR nullif(s.token,'') IS NULL OR s.token ~ '[\\#[:cntrl:]]' THEN RETURN false; END IF;
+  IF e.kind='dispatch_assigned' THEN required:=ARRAY[company];
+  ELSE
+   SELECT ARRAY[to_char(a.proposed_start AT TIME ZONE s.timezone,'YYYY-MM-DD'),
+    to_char(a.proposed_start AT TIME ZONE s.timezone,'HH24:MI'),s.address_display] INTO required
+    FROM app.b088_time_responses tr JOIN app.b013_repair_appointments a ON a.org_id=tr.org_id AND a.id=tr.appointment_id
+    WHERE tr.org_id=p_org AND tr.id=e.source_id;
+  END IF;
+ ELSIF e.kind='tenant_joined' THEN
+  IF e.source_table='invitations' THEN
+   SELECT c.display_name AS name,c.id INTO s FROM public.invitations i JOIN public.contacts c ON c.org_id=i.org_id AND c.id=i.contact_id WHERE i.org_id=p_org AND i.id=e.source_id;
+  ELSE
+   SELECT coalesce(c.display_name,b.entered_name,b.display_name) AS name,c.id INTO s FROM app.unit_bindings b
+    LEFT JOIN public.contacts c ON c.org_id=b.org_id AND c.id=b.contact_id WHERE b.org_id=p_org AND b.id=e.source_id;
+  END IF;
+  IF NOT FOUND OR s.id IS NULL THEN RETURN false; END IF;
+  required:=ARRAY[s.name];
+ ELSIF e.kind IN ('payment_report_edited','payment_report_withdrawn') THEN
+  IF NOT EXISTS(SELECT 1 FROM public.payments p WHERE p.org_id=p_org AND p.id=e.source_id AND p.paid_on IS NOT NULL) THEN RETURN false; END IF;
+ ELSE RETURN false;
+ END IF;
+ -- Same required-value/control-character rule as renderB120Copy; no guessed copy.
+ IF required IS NULL OR EXISTS(SELECT 1 FROM unnest(required) v WHERE nullif(v,'') IS NULL OR v ~ '[\x01-\x1f]') THEN RETURN false; END IF;
+ IF email IS NOT NULL AND app.b028_delivery_enabled(p_org) THEN RETURN true; END IF;
+ IF r.persona='staff' OR NOT app.b033_push_enabled(p_org) OR NOT app.b033_portal_enabled(p_org,r.persona)
+  OR (e.kind='payment_confirmed' AND NOT app.b120_flag(p_org,'line_rent_push'))
+  OR (e.kind IN ('repair_approval_requested','vendor_time_confirmed') AND NOT app.b120_flag(p_org,'line_repair_push'))
+  OR (r.persona='vendor' AND NOT app.b120_flag(p_org,'line_dispatch_push')) THEN RETURN false; END IF;
+ channel:=app.b033_selected_channel(p_org);
+ RETURN EXISTS(SELECT 1 FROM public.line_account_links al JOIN public.line_channels ch ON ch.id=al.line_channel_id
+  WHERE al.org_id=p_org AND al.contact_id=r.contact_id AND al.line_channel_id=channel AND al.persona=r.persona
+   AND al.status='linked' AND al.unlinked_at IS NULL AND al.is_friend AND al.notification_opt_in
+   AND nullif(CASE r.persona WHEN 'tenant' THEN ch.liff_id_tenant WHEN 'vendor' THEN ch.liff_id_vendor ELSE ch.liff_id_owner END,'') IS NOT NULL);
+END $$;
+
+CREATE FUNCTION app.b120_withhold(p_org uuid,p_recipient uuid,p_env_v2 boolean) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
+BEGIN
+ IF NOT app.b120_enabled(p_org,p_env_v2) THEN RETURN; END IF;
+ UPDATE app.b120_handoff_deliveries SET status='withheld',reason='b120_context_unavailable',attempted_at=clock_timestamp()
+  WHERE org_id=p_org AND recipient_id=p_recipient AND status='pending';
+END $$;
+
 CREATE FUNCTION app.b120_pending(p_org uuid,p_env_v2 boolean,p_limit integer DEFAULT 25)
 RETURNS TABLE(claim_id uuid,recipient_id uuid) LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
 BEGIN
@@ -404,6 +497,9 @@ DECLARE r app.b120_handoff_recipients;e app.b120_handoff_events;d app.b120_hando
  s record;company text;locale text;email text;vars jsonb:='{}';dest text;channel uuid;link uuid;liff text;n uuid;
 BEGIN
  IF NOT app.b120_authorized(p_org,p_recipient,p_env_v2) THEN RETURN NULL; END IF;
+ IF NOT app.b120_deliverable(p_org,p_recipient,p_env_v2) THEN
+  PERFORM app.b120_withhold(p_org,p_recipient,p_env_v2);RETURN NULL;
+ END IF;
  SELECT * INTO r FROM app.b120_handoff_recipients WHERE org_id=p_org AND id=p_recipient;
  SELECT * INTO e FROM app.b120_handoff_events WHERE org_id=p_org AND id=r.event_id;
  SELECT * INTO d FROM app.b120_handoff_deliveries WHERE org_id=p_org AND recipient_id=p_recipient FOR UPDATE;
@@ -416,8 +512,6 @@ BEGIN
  ELSE
   SELECT coalesce(c.locale,'zh-TW'),nullif(c.email,'') INTO locale,email FROM public.contacts c WHERE c.org_id=p_org AND c.id=r.contact_id;
  END IF;
- -- Unapproved locale must never silently use translated or v2 text.
- IF locale IS DISTINCT FROM 'zh-TW' THEN RETURN NULL; END IF;
  IF e.kind='payment_confirmed' THEN
   -- Bill period, not the date the tenant happened to pay. A multi-month allocation
   -- cannot truthfully use this singular-month approved sentence and stays unsent.
@@ -427,7 +521,6 @@ BEGIN
   JOIN public.invoices i ON i.org_id=a.org_id AND i.id=a.invoice_id
   WHERE p.org_id=p_org AND p.id=e.source_id AND a.amount_minor>0
   GROUP BY p.id,p.amount_minor,p.currency;
-  IF NOT FOUND OR s.currency<>'TWD' OR s.period_start IS NULL OR s.months<>1 THEN RETURN NULL; END IF;
   vars:=jsonb_build_object('month',extract(month FROM s.period_start)::text,'amount_minor',s.amount_minor::text);
   dest:='/t/pay?lease='||e.lease_id||'&payment='||e.source_id||'&month='||to_char(s.period_start,'YYYY-MM');
  ELSIF e.kind='handover_published' THEN
@@ -438,7 +531,6 @@ BEGIN
   SELECT v.amount_minor,v.currency,p.name AS property,t.title,v.property_id INTO s FROM app.b013_estimate_versions v
   JOIN public.properties p ON p.org_id=v.org_id AND p.id=v.property_id
   JOIN public.maintenance_tickets t ON t.org_id=v.org_id AND t.id=v.ticket_id WHERE v.org_id=p_org AND v.id=e.source_id;
-  IF s.currency<>'TWD' THEN RETURN NULL; END IF;
   vars:=jsonb_build_object('amount_minor',s.amount_minor::text,'property',s.property,'item',s.title);
   dest:='/o?property='||s.property_id||'&ticket='||e.ticket_id||'&version='||e.source_id;
  ELSIF e.kind IN ('dispatch_assigned','vendor_time_confirmed') THEN
@@ -452,8 +544,7 @@ BEGIN
    AND ((e.kind='dispatch_assigned' AND j.id=e.source_id) OR (e.kind='vendor_time_confirmed' AND EXISTS(
     SELECT 1 FROM app.b088_time_responses tr JOIN app.b013_repair_appointments a ON a.org_id=tr.org_id AND a.id=tr.appointment_id
     WHERE tr.org_id=p_org AND tr.id=e.source_id AND tr.response='accepted' AND a.repair_vendor_job_id=j.id)));
-  IF s.token IS NULL THEN RETURN NULL; END IF;
-  dest:='/v/'||s.token;
+  IF s.token IS NULL THEN dest:=NULL; ELSE dest:='/v/'||s.token; END IF;
   IF e.kind='vendor_time_confirmed' THEN
    SELECT jsonb_build_object('date',to_char(a.proposed_start AT TIME ZONE s.timezone,'YYYY-MM-DD'),
     'time',to_char(a.proposed_start AT TIME ZONE s.timezone,'HH24:MI'),'address',s.address_display) INTO vars
@@ -470,7 +561,6 @@ BEGIN
    SELECT coalesce(c.display_name,b.entered_name,b.display_name) AS name,c.id FROM app.unit_bindings b
    LEFT JOIN public.contacts c ON c.org_id=b.org_id AND c.id=b.contact_id WHERE b.org_id=p_org AND b.id=e.source_id INTO s;
   END IF;
-  IF s.name IS NULL OR s.id IS NULL THEN RETURN NULL; END IF;
   vars:=jsonb_build_object('tenant',s.name);dest:='/m/tenants/'||s.id;
  ELSE RETURN NULL;
  END IF;
@@ -812,11 +902,13 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
      ON hr.org_id=he.org_id AND hr.event_id=he.id
      WHERE he.org_id=ne.org_id AND he.kind=ne.kind AND he.source_id=ne.source_row_id
       AND he.source_table=ne.source_row_table AND hr.persona=nr.persona
-      AND (hr.contact_id=nr.contact_id OR hr.member_id=nr.member_id)))
-  -- The shipped repair-decision staff lane still requires current B-059 scope.
+      AND (hr.contact_id=nr.contact_id OR hr.member_id=nr.member_id)
+      AND app.b120_deliverable(p_org,hr.id,p_env_v2)))
+  -- B-059 scope tightening belongs only to the enabled B-120 rollout.
   AND NOT EXISTS(SELECT 1 FROM app.b028_notification_events ne JOIN app.b028_notification_event_recipients nr
     ON nr.org_id=ne.org_id AND nr.event_id=ne.id AND nr.recipient_key=a.recipient_key
-   WHERE ne.org_id=p_org AND ne.id=a.source_id AND ne.kind='repair_decision_recorded' AND nr.persona='staff'
+   WHERE ne.org_id=p_org AND ne.id=a.source_id AND app.b120_enabled(p_org,p_env_v2)
+    AND ne.kind='repair_decision_recorded' AND nr.persona='staff'
     AND NOT EXISTS(SELECT 1 FROM app.b120_staff(p_org,'tickets.update',ne.source_id) st
      WHERE st.member_id=nr.member_id AND st.user_id=nr.principal_user_id))
  ELSE true END
@@ -1341,7 +1433,7 @@ DO $$ DECLARE f regprocedure; BEGIN
   EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC,anon,authenticated,service_role',f);
  END LOOP;
 END $$;
-GRANT EXECUTE ON FUNCTION app.b120_bell_content(uuid,uuid[],text),app.b120_legacy_email_allowed(uuid,uuid,boolean),app.b120_expire(uuid,boolean),app.b120_brand(uuid,boolean),app.b120_email_cancel(uuid,uuid,text,text),app.b120_pending(uuid,boolean,integer),
+GRANT EXECUTE ON FUNCTION app.b120_withhold(uuid,uuid,boolean),app.b120_bell_content(uuid,uuid[],text),app.b120_legacy_email_allowed(uuid,uuid,boolean),app.b120_expire(uuid,boolean),app.b120_brand(uuid,boolean),app.b120_email_cancel(uuid,uuid,text,text),app.b120_pending(uuid,boolean,integer),
  app.b120_context(uuid,uuid,boolean),app.b120_authorized(uuid,uuid,boolean),app.b120_email(uuid,uuid,boolean,text),
  app.b120_email_start(uuid,uuid,text,boolean),app.b120_push_fallback(uuid,uuid,uuid,uuid,text,uuid),app.b120_sent(uuid,uuid) TO service_role;
 COMMIT;

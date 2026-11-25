@@ -1,6 +1,16 @@
 const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 /** Syntax allowlist only. Portal readers still authorize the logged-in org, party, source and version. */
 function handoffReturnPath(persona, value) {
+ if (typeof value === "string" && value.startsWith("/consent/portal?next=") && value.length <= 1500) {
+  const encoded = value.slice("/consent/portal?next=".length);
+  if (/[&#?\\\r\n]/.test(encoded)) return null;
+  try {
+   const inner = decodeURIComponent(encoded);
+   // No recursion: a consent page may wrap one approved destination only.
+   if (inner.startsWith("/consent")) return null;
+   return handoffReturnPath(persona, inner) ? value : null;
+  } catch { return null; }
+ }
  if (!value || value.length > 500 || /[%\\#\r\n]/.test(value) || !value.startsWith("/") || value.startsWith("//")) return null;
  const [path, query = ""] = value.split("?");
  if (value.split("?").length > 2) return null;
@@ -241,7 +251,7 @@ function handoffReturnPath(persona, value) {
         return;
       }
       await window.liff.init({ liffId: config.liffId });
-      const entry = location.pathname + (config.flow ? "?flow=" + encodeURIComponent(config.flow) : "?org=" + encodeURIComponent(config.orgId) + (handoffReturnPath(config.persona, config.returnPath) ? "&next=" + encodeURIComponent(config.returnPath) : ""));
+      const entry = location.pathname + (config.flow ? "?flow=" + encodeURIComponent(config.flow) : handoffReturnPath(config.persona, config.returnPath) ? "?org=" + encodeURIComponent(config.orgId) + "&next=" + encodeURIComponent(config.returnPath) : "");
       history.replaceState(null, "", entry);
       if (!window.liff.isLoggedIn()) {
         window.liff.login({ redirectUri: location.origin + entry });

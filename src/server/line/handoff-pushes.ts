@@ -35,7 +35,10 @@ export async function runHandoffPushes(orgId: string, deps: {
    const ctx = await transaction(null, async c => (await c.query<{ context: HandoffContext | null }>(
     "SELECT app.b120_context($1,$2,$3) AS context", [orgId, row.recipient_id, envV2])).rows[0]?.context);
    const content = ctx && handoffContent(ctx);
-   if (!ctx || !content) { results.push({ claimId: row.claim_id, status: "withheld" }); continue; }
+   if (!ctx || !content) {
+    await transaction(null, c => c.query("SELECT app.b120_withhold($1,$2,$3)", [orgId, row.recipient_id, envV2]));
+    results.push({ claimId: row.claim_id, status: "withheld" }); continue;
+   }
    const email = async () => transaction(null, c => c.query("SELECT app.b120_email($1,$2,$3,'line_unavailable')", [orgId, row.recipient_id, envV2]));
    if (!readLineConfig(env).platformEnabled || ctx.persona === "staff" || !ctx.channelId || !ctx.linkId || !ctx.liffId || !ctx.contactId) {
     await email(); results.push({ claimId: row.claim_id, status: "email_or_bell" }); continue;
