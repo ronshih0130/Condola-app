@@ -262,6 +262,16 @@ async function withServiceRole<T>(client: Client, fn: () => Promise<T>, restore:
   }
 }
 
+/** B001-S3a-mail: scoped protected-store read inside the already admitted service transaction.
+ * No role changes: the caller keeps its signing transaction's service_role. Never return this token to UI/audit. */
+export async function readPortalTokenForSigning(client: Pick<Client, "query">, orgId: string, invitationId: string) {
+  const row = await client.query<{ token: string }>(
+    `SELECT s.token FROM portal_invite_secrets s JOIN invitations i ON i.id=s.invitation_id
+      WHERE i.id=$1 AND i.org_id=$2 AND i.status='pending' AND i.expires_at > clock_timestamp()`,
+    [invitationId, orgId]);
+  return row.rows[0]?.token ?? null;
+}
+
 async function readPortalToken(client: Client, invitationId: string) {
   return withServiceRole(
     client,

@@ -104,10 +104,10 @@ async function sendCloudflare(message: MailMessage): Promise<MailResult> {
       console.warn("mail skipped: EMAIL binding returned no messageId");
       return { ok: false, skipped: true, reason: "no messageId" };
     }
-    console.info(`mail sent ${messageId}`);
+    console.info("mail sent");
     return { ok: true, messageId, provider: "cloudflare" };
-  } catch (error) {
-    console.error("mail send failed", error instanceof Error ? error.message : "failed");
+  } catch {
+    console.error("mail send failed");
     return { ok: false, skipped: true, reason: "send failed" };
   }
 }
@@ -138,10 +138,10 @@ async function sendBrevo(message: MailMessage, fetchImpl: typeof fetch): Promise
       console.warn("mail skipped: Brevo rejected the message");
       return { ok: false, skipped: true, reason: "brevo rejected" };
     }
-    console.info(`mail sent ${body.messageId}`);
+    console.info("mail sent");
     return { ok: true, messageId: body.messageId, provider: "brevo" };
-  } catch (error) {
-    console.error("mail send failed", error instanceof Error ? error.message : "failed");
+  } catch {
+    console.error("mail send failed");
     return { ok: false, skipped: true, reason: "send failed" };
   }
 }
@@ -170,10 +170,10 @@ async function sendResend(message: MailMessage, fetchImpl: typeof fetch): Promis
       console.warn("mail skipped: Resend rejected the message");
       return { ok: false, skipped: true, reason: "resend rejected" };
     }
-    console.info(`mail sent ${body.id}`);
+    console.info("mail sent");
     return { ok: true, messageId: body.id, provider: "resend" };
-  } catch (error) {
-    console.error("mail send failed", error instanceof Error ? error.message : "failed");
+  } catch {
+    console.error("mail send failed");
     return { ok: false, skipped: true, reason: "send failed" };
   }
 }

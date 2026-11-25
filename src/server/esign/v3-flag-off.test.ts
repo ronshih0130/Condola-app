@@ -9,8 +9,8 @@ import ts from "typescript";
 
 const requireHere = createRequire(import.meta.url);
 const FILE = "src/server/esign/actions-v3.ts";
-const ACTIONS = ["actionEsignSend3", "actionEsignStep3", "actionEsignSign3"];
-type Mode = "esignOff" | "orgOff" | "v3Off" | "v3Throws" | "on";
+const ACTIONS = ["actionEsignSend3", "actionEsignStep3", "actionEsignSign3", "actionEsignEmail3"];
+type Mode = "esignOff" | "orgOff" | "v3Off" | "v3Throws" | "mailOff" | "mailThrows" | "on";
 
 function load(mode: Mode, calls: string[], sends: unknown[] = []) {
   const code = ts.transpileModule(readFileSync(FILE, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
@@ -30,7 +30,7 @@ function load(mode: Mode, calls: string[], sends: unknown[] = []) {
       esignAvailableFor: async () => { calls.push("org"); return mode !== "orgOff"; },
     },
     "./send3": { sendSigning3: async (_session: unknown, input: unknown) => { sends.push(input); calls.push("flow"); return { leaseId: "l" }; } },
-    "./v3": { esignFlowV3: { step: async () => { calls.push("flow"); return { leaseId: "l" }; } } },
+    "./v3": { esignFlowV3: { signingMailAvailable: async () => { calls.push("noticeGate"); return mode !== "mailOff"; }, emailAvailable: async () => { calls.push("mailGate"); if (mode === "mailThrows") throw new Error("lookup"); return mode !== "mailOff"; }, step: async () => { calls.push("flow"); return { leaseId: "l" }; } } },
   };
   new Function("require", "exports", code)((name: string) => {
     if (name in mocks) return mocks[name];
@@ -74,4 +74,32 @@ test("3.0 send action passes an optional DATE without inventing a UTC instant", 
     assert.deepEqual(await actions.actionEsignSend3(form), { ok: true, leaseId: "l" });
     assert.equal((sends[0] as { signBy?: string }).signBy, date);
   }
+});
+
+// TEN-60-AC5 / B001-S3a-mail: the new mail endpoint is also in the complete action inventory above.
+test("mail OFF rejects poisoned FormData, generic email step is refused, consent remains available", async () => {
+  const calls: string[] = [];
+  await assert.rejects(load("mailOff", calls).actionEsignEmail3(poison()), /NEXT_NOT_FOUND/);
+  assert.ok(!calls.includes("flow") && !calls.includes("headers") && !calls.includes("revalidate"));
+  const form = new FormData();
+  form.set("caseId", "c"); form.set("versionId", "v"); form.set("step", "email");
+  await assert.rejects(load("on", calls).actionEsignStep3(form), /NEXT_NOT_FOUND/);
+  assert.ok(!calls.includes("flow"));
+  form.set("step", "consent");
+  await load("mailOff", calls).actionEsignStep3(form);
+  assert.ok(calls.includes("flow"));
+});
+
+test('retired generic email command refuses before case/version ID reads', async () => {
+  const calls: string[] = [];
+  const form = { get: (key: string) => { if (key === 'step') return 'email'; throw new Error('business input read'); } };
+  await assert.rejects(load('on', calls).actionEsignStep3(form), /NEXT_NOT_FOUND/);
+  assert.ok(!calls.includes('flow'));
+});
+
+
+test('unapproved signing notice returns unavailable before reading send FormData', async () => {
+  const calls: string[] = [];
+  await assert.rejects(load('mailOff', calls).actionEsignSend3(poison()), /NEXT_NOT_FOUND/);
+  assert.ok(!calls.includes('flow') && !calls.includes('headers') && !calls.includes('revalidate'));
 });

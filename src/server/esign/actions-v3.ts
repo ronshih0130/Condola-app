@@ -44,6 +44,7 @@ export async function actionEsignSend3(form: FormData): Promise<Result> {
   await requireCurrentConsent();
   const session = await admitted();
   try {
+    if (!(await esignFlowV3.signingMailAvailable(session))) throw new EsignUnavailable("Email unavailable");
     const pdf = form.get("pdf");
     if (!(pdf instanceof File) || pdf.size > 7 * 1024 * 1024) throw new Error("PDF required");
     const pair = text(form, "pair");
@@ -68,11 +69,12 @@ export async function actionEsignStep3(form: FormData): Promise<Result> {
   await requireCurrentConsent();
   const session = await admitted();
   try {
-    const base = { caseId: text(form, "caseId"), versionId: text(form, "versionId") };
     const step = text(form, "step");
+    if (step === "email") throw new EsignUnavailable("Use the Email request action");
+    const base = { caseId: text(form, "caseId"), versionId: text(form, "versionId") };
     let command: StepCommand3;
     switch (step) {
-      case "consent": case "object": case "email": case "review": command = { ...base, type: step }; break;
+      case "consent": case "object": case "review": command = { ...base, type: step }; break;
       case "confirm": command = { ...base, type: "confirm", response: text(form, "response") }; break;
       case "void": command = { ...base, type: "void", reason: text(form, "reason") }; break;
       case "document": command = { ...base, type: "document", signerId: text(form, "signerId"),
@@ -94,6 +96,18 @@ export async function actionEsignSign3(input: { caseId: string; versionId: strin
     const ip = h.get("cf-connecting-ip") ?? (process.env.NODE_ENV !== "production" ? "127.0.0.1" : "");
     const result = await esignFlowV3.step(session, { type: "sign", caseId: input.caseId, versionId: input.versionId,
       digest: input.digest, strokes: input.strokes, ip, userAgent: h.get("user-agent") ?? "" });
+    refresh(result.leaseId);
+    return { ok: true, leaseId: result.leaseId };
+  } catch (error) { return failed(error); }
+}
+
+/** TEN-60-AC5: mail-only admission before reading any FormData. Other signing steps stay independent. */
+export async function actionEsignEmail3(form: FormData): Promise<Result> {
+  await requireCurrentConsent();
+  const session = await admitted();
+  try {
+    if (!(await esignFlowV3.emailAvailable(session))) throw new EsignUnavailable("Email unavailable");
+    const result = await esignFlowV3.step(session, { type: "email", caseId: text(form, "caseId"), versionId: text(form, "versionId") });
     refresh(result.leaseId);
     return { ok: true, leaseId: result.leaseId };
   } catch (error) { return failed(error); }
