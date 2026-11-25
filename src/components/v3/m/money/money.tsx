@@ -2,11 +2,11 @@ import React from "react";
 import Link from "next/link";
 import { dictionary, makeT, translate, type Locale } from "../../../../i18n";
 import { centerCopy } from "../../../../i18n/lanes/notification-center";
-import { moneyPageCopy } from "../../../../i18n/lanes/brand-v3-money";
+import { moneyPageCopy, moneySummaryCopy } from "../../../../i18n/lanes/brand-v3-money";
 import { brandV3NavigationCopy, brandV3TodayCopy } from "../../../../i18n/lanes/brand-v3";
 import { actionConfirmPayment } from "../../../../server/actions";
 import type { MoneyMonthBill, MoneyMonthReport } from "../../../../server/b3-money-month";
-import { adjacentMoneyMonth, moneyBillMatchesTab, moneyHref, type MoneyBills, type MoneyReports, type MoneyTab } from "../../../../server/money-page";
+import { adjacentMoneyMonth, isMoneySummaryTab, moneyReadStatus, moneyBillMatchesTab, moneyHref, type MoneyBills, type MoneyReports, type MoneyTab } from "../../../../server/money-page";
 import type { MoneyChangeLines } from "../../../../server/b117-money-lines";
 import { formatDate, moneyLabel } from "../../../../server/format";
 import { displaySampleName } from "../../../../server/sandbox-data";
@@ -34,6 +34,9 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
   emptyMonth?: string | null;
 }) {
   const locale: Locale = session.locale, copy = moneyPageCopy(locale), t = makeT(locale);
+  const summaryCopy = moneySummaryCopy(locale);
+  const summarySelected = isMoneySummaryTab(tab);
+  const monthTab = summarySelected ? "all" : tab;
   const text = (key: keyof typeof copy, vars: Record<string, string | number>) => translate(copy, key, vars);
   const date = (value: string) => formatDate(value, locale, session.calendar, dictionary(locale));
   const returnTo = moneyHref(month, tab);
@@ -53,8 +56,13 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
   const attached = reportReady ? [...reports.attached].sort((a, b) => a.submittedAt.localeCompare(b.submittedAt) || a.id.localeCompare(b.id)) : [];
   const forBill = (bill: MoneyMonthBill) => attached.filter(report => report.billRows.some(target => target.leaseId === bill.leaseId && target.month === month));
   const count = (key: MoneyTab) => key === "yours" ? reportReady ? reports.yourTurn : undefined
-    : bills.state === "ready" ? bills.counts[key] : undefined;
-  const visible = bills.state === "ready" ? bills.rows.filter(row => moneyBillMatchesTab(row, tab)) : [];
+    : key === "needs_reported" && !reportReady ? undefined
+    : bills.state === "ready" ? bills.counts[moneyReadStatus(key) ?? "all"] : undefined;
+  const visible = bills.state === "ready" && (tab !== "needs_reported" || reportReady) ? bills.rows.filter(row => moneyBillMatchesTab(row, tab)) : [];
+  // MGT-165: the count and amount describe the whole month, never just this keyset page.
+  // Only the approved NT$ amount frame is available; do not relabel or combine other currencies.
+  const overdueAmount = bills.state === "ready" && bills.overdue && bills.overdue.every(item => item.currency === "TWD")
+    ? moneyLabel(bills.overdue.reduce((total, item) => total + BigInt(item.amountMinor), BigInt(0)).toString(), "TWD", locale) : null;
   const unmatched = tab === "yours" ? attached.filter(report => !visible.some(bill => report.billRows.some(target => target.month === month && target.leaseId === bill.leaseId))) : [];
   // Empty means nothing is displayed: B-124 stopped-only rows are shown but never counted (payment review 2 NIT).
   const displayed = visible.length + unmatched.length + (tab === "yours" && reportReady ? reports.other.length : 0);
@@ -88,9 +96,9 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
     {landingNotice}
     <div className="v3-money-title"><span>{brandV3NavigationCopy(locale).money}</span>
       <nav className="v3-money-month" aria-label={month}>
-        {month !== "0001-01" && <Link href={moneyHref(adjacentMoneyMonth(month, -1), tab)} aria-label={adjacentMoneyMonth(month, -1)}>‹</Link>}
+        {month !== "0001-01" && <Link href={moneyHref(adjacentMoneyMonth(month, -1), monthTab)} aria-label={adjacentMoneyMonth(month, -1)}>‹</Link>}
         <span>{text("month", { month: Number(month.slice(5)) })}</span>
-        {month !== "9999-12" && <Link href={moneyHref(adjacentMoneyMonth(month, 1), tab)} aria-label={adjacentMoneyMonth(month, 1)}>›</Link>}
+        {month !== "9999-12" && <Link href={moneyHref(adjacentMoneyMonth(month, 1), monthTab)} aria-label={adjacentMoneyMonth(month, 1)}>›</Link>}
       </nav>
     </div>
     <ErrorBanner t={t} error={error} />
@@ -99,6 +107,18 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
     <header className="v3-money-lead"><h1>{bills.state === "ready"
       ? text("headline", { month: Number(month.slice(5)), total: bills.counts.all, paid: bills.counts.paid })
       : brandV3NavigationCopy(locale).money}</h1>{supporting && <p data-testid="money-supporting">{supporting}</p>}</header>
+    {summaryCopy && bills.state === "ready" && <form className="v3-money-summary" action="/m/payments" method="get" role="group" aria-label={summaryCopy.group}>
+      <input type="hidden" name="month" value={month} />
+      {(["overdue", "reported", "due_today"] as const).filter(state => state === "reported" ? reportReady : state !== "overdue" || overdueAmount !== null).map(state => {
+        const selected = tab === `needs_${state}`;
+        const label = summaryCopy[state].replace("{amount}", overdueAmount ?? "").replace("{count}", String(bills.counts[state]));
+        const separator = label.indexOf(" ");
+        return <button key={state} type="submit" name="tab" value={selected ? "all" : `needs_${state}`} aria-pressed={selected}
+          className={`v3-money-summary-${state}`} data-testid={`money-summary-${state}`}>
+          <span>{label.slice(0, separator)}</span>{" "}<b>{label.slice(separator + 1)}</b>
+        </button>;
+      })}
+    </form>}
     {notice("bills", bills.state)}{reports.state !== "forbidden" && notice("reports", reports.state)}
     <section className="card v3-money-card">
       <nav className="v3-money-tabs" aria-label={copy.status}>{tabs.filter(key => key !== "yours" || reports.state !== "forbidden").map(key =>
@@ -139,7 +159,9 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
         {nextCursor && <Link href={moneyHref(month, tab, nextCursor)}>{copy.next}</Link>}
       </nav>}
       {/* MGT-126-AC6 (Round 10 batch 4 Q55, with daily_ops_pay_confirm): a month with no bills says so, with no button. */}
-      {emptyMonth && bills.state === "ready" && bills.counts.all === 0
+      {summarySelected && summaryCopy && count(tab) === 0 && displayed === 0
+        ? <p className="v3-money-notice" data-testid="money-empty-month">{summaryCopy.emptyMonth.replace("{month}", String(Number(month.slice(5))))}</p>
+        : emptyMonth && bills.state === "ready" && bills.counts.all === 0
         ? <p className="v3-money-notice" data-testid="money-empty-month">{emptyMonth}</p>
         : count(tab) === 0 && displayed === 0 && <p className="v3-money-notice" data-testid="money-empty">{t("i_empty")}</p>}
     </section>
