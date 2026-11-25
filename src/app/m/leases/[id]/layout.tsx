@@ -1,3 +1,4 @@
+import { paperContractAvailableFor } from "@/server/paper-contract-v3";
 import type { ReactNode } from "react";
 import { notFound } from "next/navigation";
 import { requireCurrentConsent } from "@/server/consent-gate";
@@ -15,6 +16,7 @@ export default async function LeaseEsignLayout({ children, params }: {
   if (!esignEnabled()) return children;
   const session = await getSession();
   if (!management(session)) return children;
+  if (await paperContractAvailableFor(session)) return children;
   if (!(await esignAvailableFor(session))) return children;
   const { id } = await params;
   if (!/^[0-9a-f-]{36}$/i.test(id)) notFound();

@@ -38,6 +38,9 @@ export type MoneyMonthBills = { state: "off" } | { state: "unavailable" } | {
   /** Counts retain the underlying due-state buckets; partial is a display status, not a new tab. */
   counts: Record<MoneyMonthFilterStatus, number> & { all: number }; filteredCount: number;
   totals: MoneyMonthCurrencyTotal[];
+  /** MGT-165: selected month's overdue remaining amounts, before status/cursor pagination.
+   * Optional for older injected snapshots; absence must never be presented as zero. */
+  overdue?: { currency: string; amountMinor: string }[];
   /** All periods, including ended/archived debt, just like dashboard. Count is leases, not people. */
   outstanding: { leaseCount: number; currencies: { currency: string; amountMinor: string; leaseCount: number }[] };
   rows: MoneyMonthBill[]; nextCursor: string | null;
@@ -188,6 +191,9 @@ SELECT c.today::text, c.timezone,
          SELECT currency, sum(total)::text AS "totalMinor", sum(confirmed)::text AS "confirmedMinor",
                 count(*)::int AS "billedRows", count(*) FILTER (WHERE status = 'paid')::int AS "paidRows"
            FROM selected_bills GROUP BY currency) t) AS totals,
+       (SELECT coalesce(jsonb_agg(o ORDER BY o.currency), '[]'::jsonb) FROM (
+         SELECT currency, sum(remaining)::text AS "amountMinor"
+           FROM selected_bills WHERE filter_status = 'overdue' GROUP BY currency) o) AS overdue,
        (SELECT count(DISTINCT lease_id)::int FROM invoices WHERE org_id = $1
           AND status IN ('open','partially_paid') AND balance_minor > 0) AS owing,
        (SELECT coalesce(jsonb_agg(o ORDER BY o.currency), '[]'::jsonb) FROM (
@@ -399,6 +405,7 @@ const cursorFor = (c: Cursor) => Buffer.from(JSON.stringify(c)).toString("base64
 type BillsSummary = {
   today: string; timezone: string; invalid_currencies: number; all_count: number;
   counts: Partial<Record<MoneyMonthFilterStatus, number>>; totals: MoneyMonthCurrencyTotal[];
+  overdue?: { currency: string; amountMinor: string }[];
   owing: number; outstanding: { currency: string; amountMinor: string; leaseCount: number }[];
 };
 type ReportsSummary = { today: string; timezone: string; count: number; attached: number; other: number; invalid_currencies: number };
@@ -478,6 +485,7 @@ export async function moneyMonthBills(session: Session, input: BillsInput, deps:
         return { state: "ready" as const, month: input.month, today: summary.today, timezone: summary.timezone,
           population: "rent_roll_active_unarchived" as const, counts, filteredCount: input.status ? counts[input.status] : counts.all,
           totals: summary.totals, outstanding: { leaseCount: summary.owing, currencies: summary.outstanding }, rows,
+          ...(summary.overdue ? { overdue: summary.overdue } : {}),
           nextCursor: page.length > MONEY_MONTH_LIST_LIMIT && last ? cursorFor({ v: 1, ...scope, date: last.dueDate, id: last.leaseId }) : null };
       });
     }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });

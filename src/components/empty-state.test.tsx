@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import ts from "typescript";
+import { brandV3EnabledForOrg } from "@/server/brand-v3";
+import { Illustration } from "./v3/illustrations";
+import { emptyPageAction } from "@/lib/empty-cta";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { LocaleProvider } from "./locale";
@@ -74,4 +80,50 @@ test("MGT-56-AC5/AC11: decorative approved SVG sizes and both approved copy repl
   const lease = render(<EmptyState id="LEASE" locale="zh-TW" />);
   assert.match(lease, /建租約時租客可以先略過，送簽前再加入並確認。/);
   assert.match(lease, /width="96" height="96"[^>]*aria-hidden="true"/);
+});
+
+// B-125: tone-formal-r16.md § 訊息 M6–M9; MGT-55 empty messages, joined and unjoined.
+// Exercise the shared renderer with the real effective-v3 helper and synthetic flag lookups.
+const requireHere = createRequire(import.meta.url);
+function compileEmptyState(mocks: Record<string, unknown>) {
+  const source = readFileSync("src/components/management-empty-state.tsx", "utf8");
+  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  const exports: Record<string, unknown> = {};
+  new Function("require", "exports", code)((name: string) => {
+    if (name in mocks) return mocks[name];
+    if (name === "react/jsx-runtime") return requireHere(name);
+    if (name === "@/i18n/lanes/brand-v3-messages") return requireHere("../i18n/lanes/brand-v3-messages");
+    throw new Error(`Unmocked dependency: ${name}`);
+  }, exports);
+  return exports.ManagementEmptyState as (props: { session: Session; page: "MSG"; progress: SetupProgress }) => Promise<React.ReactElement>;
+}
+test("B-125 M6–M9: messages select approved v3 copy only for effective brand_v3; v2 stays identical", async () => {
+  for (const tenantJoined of [false, true]) for (const locale of ["zh-TW", "en"] as const) {
+    const setup = { ...progress(tenantJoined ? 4 : 3), tenantJoined };
+    const actor = { ...session, orgId: "synthetic-org", locale };
+    const cta = resolveEmptyCta({ page: "MSG", setup, can: key => setup.permissions.includes(key), pageAction: emptyPageAction("MSG") });
+    const legacy = render(<EmptyState id={tenantJoined ? "MSG_joined" : "MSG"} locale={locale} cta={cta} />);
+    for (const [v2, v3, failure] of [[true, true, false], [true, false, false], [false, true, false], [true, true, true]]) {
+      const effective = v2 && v3 && !failure;
+      const Management = compileEmptyState({
+        "@/server/brand-v3": { brandV3EnabledForOrg: (org: string) => {
+          assert.equal(org, actor.orgId);
+          return brandV3EnabledForOrg(org, {}, async () => { if (failure) throw new Error("synthetic read failure"); return v3; }, async () => v2);
+        } },
+        "./v3/illustrations": { Illustration },
+        "@/lib/empty-cta": { emptyPageAction, resolveEmptyCta },
+        "@/server/onboarding-progress": { readSetupStep: () => { throw new Error("supplied progress must be used"); } },
+        "./empty-state": { EmptyState },
+      });
+      const html = render(await Management({ session: actor, page: "MSG", progress: setup }));
+      if (!effective) assert.equal(html, legacy, "v2 markup remains byte-identical");
+      const expected = locale === "en"
+        ? tenantJoined ? ["No messages yet", "Messages from tenants will appear here."] : ["Chat once tenants join", "No tenants have joined yet, so there are no messages. Share an invitation with your tenants."]
+        : effective
+          ? tenantJoined ? ["尚無訊息", "租客傳來的訊息將顯示於此。"] : ["租客加入後即可對話", "尚無租客加入，因此尚無訊息。請先將邀請傳給租客。"]
+          : tenantJoined ? ["還沒有訊息", "租客傳訊息給你時會出現在這裡。"] : ["租客加入後就能對話", "還沒有租客加入，所以還沒有訊息。先把邀請傳給租客。"];
+      for (const text of expected) assert.ok(html.includes(text), text);
+      assert.equal(primaryCount(html), primaryCount(legacy), "copy selection preserves the existing CTA");
+    }
+  }
 });
