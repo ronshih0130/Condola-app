@@ -205,6 +205,7 @@ test("AC25/AC9 V1–V5: void, retained staff history/download, portal removal, r
     const history = await paperVoidHistory3(staff, l.lease); assert.equal(history?.total, 1);
     assert.equal(history?.items[0].reason, form.reason); assert.equal(history?.items[0].voidedBy.id, admin.userId);
     assert.equal(history?.items[0].signedOn, old.form.signedOn); assert.ok(history?.items[0].recordedAt);
+    assert.equal(history?.items[0].uploadedBy?.id, admin.userId, "R22-PAPER-VOID-RECORD uploader comes from the scoped recording audit");
     assert.ok((await paperContractFile3(staff, l.lease, old.fileId))?.bytes.equals(PDF()));
     assert.equal((await paperContractView3(staff, l.lease))?.voidedCount, 1);
     assert.doesNotMatch(JSON.stringify(history), /sha256|digest|content/);
