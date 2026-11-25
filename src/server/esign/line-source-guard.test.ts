@@ -157,6 +157,8 @@ const LEGACY_ROLE_SQL:Record<string,string> = {
   "src/server/b112-vendor-address.integration.test.ts": "60c20cf966c91a64e63f5adb8360b19806f884080f0e8d0b8328684dd66a274b",
   "src/server/b117-money-lines.ts": "baf137f0ff07fb8eddcea6c24c324fe239200aab8f99a499e2a15e975c4201eb",
   "src/server/b117-report-change.integration.test.ts": "1c9d868d2c2bcd4196595dc928211457f7af9a2e4646aaa4fe8388b4246d46d3",
+  // UPDATE … SET role='maintenance' (a membership column, not a role switch); pinned as merged from main with B-120 (#340).
+  "src/server/b120-handoff.integration.test.ts": "c3f37b624e2f974292cd315c4d73b4bcdc3b6809d645279274d972eff738e7cb",
   "src/server/b124-bill-stop.integration.test.ts": "43712cd867f3be5219a0edd732ba989e353f095a5415b550c450c7081a882b5c",
   "src/server/b3-bank-month.integration.test.ts": "0908f260c58c4174f7235160814d8c269542af1e29e98aa0961740e37bf885e6",
   "src/server/b3-income-report.integration.test.ts": "dcddc6a384d000a88f11367404a1ac56a8b8c5087828afe29b5f8e7a0c1d367e",
