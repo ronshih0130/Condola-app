@@ -18,6 +18,7 @@ import { buildStoredConsent } from '../consent';
 import { insertTestAuthSession } from '../test-auth-session';
 import { useEmailBinding as setEmailBinding, type MailMessage } from '../mail';
 import type { Session } from '../types';
+import { issuePortalInvite } from '../portal-invite';
 import { esignFlowV3 } from './v3';
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
@@ -130,7 +131,6 @@ test('B001-S3a-mail production composition, rollback and recipient binding', asy
       const action = emailAction(signer), form = new FormData();
       form.set('caseId', sent.caseId); form.set('versionId', sent.versionId);
       let rejections = 0;
-      // Empty Cloudflare acceptance IDs are UNKNOWN, not definite rejections.
       // Exercise an actual provider rejection through sendMail using an offline HTTP response.
       process.env.MAIL_PROVIDER = 'brevo'; process.env.BREVO_API_KEY = 'synthetic-test-only';
       const blockedFetch = globalThis.fetch;
@@ -140,18 +140,23 @@ test('B001-S3a-mail production composition, rollback and recipient binding', asy
       } finally { process.env.MAIL_PROVIDER = 'cloudflare'; globalThis.fetch = blockedFetch; }
       assert.deepEqual(await state(), before); assert.equal(await auditCount(), beforeAudit);
       assert.equal(rejections, 1);
+      let bindingRejects = 0;
+      setEmailBinding({ send: async () => { bindingRejects++; return { error: 'Synthetic rejection' }; } });
+      assert.deepEqual(await action(form), { ok: false, error: 'errors.generic', emailOutcome: 'rejected' });
+      assert.deepEqual(await state(), before); assert.equal(await auditCount(), beforeAudit);
+      assert.equal(bindingRejects, 1);
       const rejectedView = await esignFlowV3.signerView(signer, sent.caseId, sent.versionId);
       assert.equal(rejectedView.secondsUntilResend, 0); assert.equal(rejectedView.remainingResends, 5);
       assert.equal(rejectedView.canRequestCode, true);
       let resends = 0;
-      for (const mode of ['missing-id', 'timeout', 'disconnect']) {
+      for (const mode of ['timeout', 'disconnect']) {
         let calls = 0;
         const prior = await state(), priorAudit = await auditCount();
         setEmailBinding({ send: async () => {
           calls++;
           if (mode === 'timeout') return new Promise(() => {});
           if (mode === 'disconnect') throw new Error('Synthetic disconnect');
-          return { messageId: '' };
+          throw new Error('Unexpected transport mode');
         } });
         assert.deepEqual(await action(form), { ok: true, leaseId: sent.leaseId, emailOutcome: 'unknown' });
         const current = await state(), currentSigner = current.signers.find(s => s.id === tenant)!;
@@ -175,16 +180,17 @@ test('B001-S3a-mail production composition, rollback and recipient binding', asy
       await assert.rejects(step('email', manager)); assert.equal(captured.length, count);
       await query('UPDATE auth.users SET email=$2 WHERE id=$1', [admin, `${admin}@example.invalid`]);
     });
-    await t.test('AC11 joined/pending notices include sender-signers after commit; mismatch rolls back; delivery failure preserves signing', async () => {
+    await t.test('AC11 joined/pending notices are synchronous, sender suppressed, all failures roll back', async t => {
       install(); capture();
       const joinedLease = await newLease(), start = captured.length;
-      const joined = await send(joinedLease);
-      assert.deepEqual(joined.signingMail, { sent: 2, rejected: 0, unknown: 0, paused: 0 });
-      assert.equal(captured.length, start + 2);
+      await query("UPDATE profiles SET locale='en' WHERE id=ANY($1::uuid[])", [users]);
+      await query("UPDATE contacts SET locale='en' WHERE id=$1", [contact]);
+      await send(joinedLease);
+      assert.equal(captured.length, start + 1);
       const joinedNotices = captured.slice(start);
-      assert.deepEqual(joinedNotices.map(m => m.to).sort(), [`${tenant}@example.invalid`, `${admin}@example.invalid`].sort());
+      assert.deepEqual(joinedNotices.map(m => m.to).sort(), [`${tenant}@example.invalid`]);
       assert.ok(joinedNotices.find(m => m.to === `${tenant}@example.invalid`)!.text.includes('https://staging.condola.app/t/lease?'));
-      assert.ok(joinedNotices.find(m => m.to === `${admin}@example.invalid`)!.text.includes(`https://staging.condola.app/m/leases/${joinedLease}?`));
+      assert.equal(joinedNotices.some(m => m.to === `${admin}@example.invalid`), false);
       const pending = randomUUID(), invitation = randomUUID(), token = randomUUID().replaceAll('-', '');
       await query(`INSERT INTO contacts(id,org_id,display_name,email,is_tenant) VALUES($1,$2,'Pending','pending@example.invalid',true)`, [pending, org]);
       const leaseId = await newLease(pending);
@@ -196,25 +202,65 @@ test('B001-S3a-mail production composition, rollback and recipient binding', asy
       await assert.rejects(send(leaseId)); assert.equal(captured.length, count);
       assert.equal((await query('SELECT id FROM esign_cases WHERE lease_id=$1', [leaseId])).rowCount, 0);
       await query("UPDATE invitations SET email='pending@example.invalid' WHERE id=$1", [invitation]);
-      await send(leaseId); assert.equal(captured.length, count + 2);
+      const pendingSigning = await send(leaseId); assert.equal(captured.length, count + 1);
       const pendingNotices = captured.slice(count);
-      assert.deepEqual(pendingNotices.map(m => m.to).sort(), ['pending@example.invalid', `${admin}@example.invalid`].sort());
+      assert.deepEqual(pendingNotices.map(m => m.to).sort(), ['pending@example.invalid']);
       assert.ok(pendingNotices.find(m => m.to === 'pending@example.invalid')!.text.includes(`/accept/${token}`));
-      const failedLease = await newLease();
-      let failedCalls = 0;
-      const committedAtDispatch: (number | null)[] = [];
-      setEmailBinding({ send: async () => {
-        failedCalls++;
-        // Separate DB connection sees the signing before the provider is invoked.
-        committedAtDispatch.push((await query(`SELECT v.id FROM esign_versions v JOIN esign_cases c ON c.id=v.case_id
-          WHERE c.lease_id=$1 AND v.status='sent'`, [failedLease])).rowCount);
-        return { messageId: '' };
-      } });
-      const failed = await send(failedLease);
-      assert.deepEqual(failed.signingMail, { sent: 0, rejected: 0, unknown: 2, paused: 0 });
-      assert.deepEqual(committedAtDispatch, [1, 1]);
-      assert.equal((await query('SELECT id FROM esign_cases WHERE lease_id=$1', [failedLease])).rowCount, 1);
-      await assert.rejects(send(failedLease)); assert.equal(failedCalls, 2, 'no retry or duplicate signing');
+      await t.test('migration runtime: invite validity, expiry, rotation, missing-token refusal, terminal revoke and ordinary rotation', async () => {
+        // Runtime migration coverage: expiry comes from the signing, not the generic invite TTL.
+        const bound = async () => (await query<{ status: string; signing_version_id: string; expires_at: Date; sign_by: Date }>(
+          `SELECT i.status,i.signing_version_id,i.expires_at,v.sign_by FROM invitations i
+            JOIN esign_versions v ON v.id=i.signing_version_id WHERE i.id=$1`, [invitation])).rows[0];
+        assert.equal((await bound()).signing_version_id, pendingSigning.versionId);
+        await assert.rejects(query("UPDATE invitations SET signing_version_id=$2 WHERE id=$1", [invitation, sent.versionId]), /Signing invitation binding is immutable/);
+        await assert.rejects(query("UPDATE invitations SET status='revoked' WHERE id=$1", [invitation]), /Signing invitation cannot rotate/);
+        const suppressed = await query<{ blocked: boolean; other_org: boolean }>(
+          `SELECT app.b001s3a_generic_invite_suppressed($1,'invitation',$2) AS blocked,
+            app.b001s3a_generic_invite_suppressed($3,'invitation',$2) AS other_org`, [org, invitation, randomUUID()]);
+        assert.deepEqual(suppressed.rows[0], { blocked: true, other_org: false });
+        assert.equal((await bound()).expires_at.toISOString(), (await bound()).sign_by.toISOString());
+        await query("UPDATE invitations SET expires_at=clock_timestamp()+interval '1 hour' WHERE id=$1", [invitation]);
+        assert.equal((await bound()).expires_at.toISOString(), (await bound()).sign_by.toISOString());
+        // Both rotate=true and a missing-token replacement refuse atomically. An unrelated signer can still progress.
+        const inviteInput = { kind: 'tenant' as const, contactId: pending, pageId: leaseId, leaseId, signing: true };
+        await assert.rejects(issuePortalInvite(manager, { ...inviteInput, rotate: true }, 'https://staging.condola.app'), (error: unknown) => (error as { cause?: { code?: string } }).cause?.code === '23514');
+        assert.equal((await bound()).status, 'pending');
+        assert.equal((await query('SELECT id FROM invitations WHERE org_id=$1 AND contact_id=$2', [org, pending])).rowCount, 1);
+        await query('DELETE FROM portal_invite_secrets WHERE invitation_id=$1', [invitation]);
+        await assert.rejects(issuePortalInvite(manager, inviteInput, 'https://staging.condola.app'), (error: unknown) => (error as { cause?: { code?: string } }).cause?.code === '23514');
+        assert.equal((await bound()).status, 'pending');
+        await query('INSERT INTO portal_invite_secrets(invitation_id,token) VALUES($1,$2)', [invitation, token]);
+        await esignFlowV3.step(manager, { type: 'consent', caseId: pendingSigning.caseId, versionId: pendingSigning.versionId });
+        await esignFlowV3.step(manager, { type: 'void', caseId: pendingSigning.caseId, versionId: pendingSigning.versionId, reason: 'Fixture void' });
+        assert.equal((await bound()).status, 'revoked');
+        await assert.rejects(query("UPDATE invitations SET status='accepted' WHERE id=$1", [invitation]), /Signing invitation expired/);
+        const ordinary = await issuePortalInvite(manager, inviteInput, 'https://staging.condola.app');
+        assert.equal(ordinary.activated, false);
+        const rotated = await issuePortalInvite(manager, { ...inviteInput, rotate: true }, 'https://staging.condola.app');
+        assert.equal(rotated.activated, false);
+        if (!ordinary.activated && !rotated.activated) assert.notEqual(rotated.token, ordinary.token);
+      });
+
+      for (const outcome of ['rejected', 'disconnect', 'timeout'] as const) {
+        const failedLease = await newLease();
+        let failedCalls = 0;
+        const committedAtDispatch: (number | null)[] = [];
+        setEmailBinding({ send: async () => {
+          failedCalls++;
+          // A separate connection must not see uncommitted phase-2 writes.
+          committedAtDispatch.push((await query(`SELECT v.id FROM esign_versions v JOIN esign_cases c ON c.id=v.case_id
+            WHERE c.lease_id=$1 AND v.status='sent'`, [failedLease])).rowCount);
+          if (outcome === 'disconnect') throw new Error('Synthetic disconnect');
+          if (outcome === 'timeout') return new Promise(() => {});
+          return { error: 'Synthetic rejection' };
+        } });
+        await assert.rejects(send(failedLease), (error: unknown) =>
+          (error as { outcome: string }).outcome === (outcome === 'rejected' ? 'rejected' : 'unknown'));
+        assert.deepEqual(committedAtDispatch, [0]);
+        assert.equal((await query('SELECT id FROM esign_cases WHERE lease_id=$1', [failedLease])).rowCount, 0);
+        assert.equal((await query('SELECT id FROM invitations WHERE signing_version_id IN (SELECT id FROM esign_versions WHERE case_id IN (SELECT id FROM esign_cases WHERE lease_id=$1))', [failedLease])).rowCount, 0);
+        assert.equal(failedCalls, 1, 'no automatic resend');
+      }
       const audit = await query(`SELECT a.payload FROM esign_audit_events a JOIN esign_cases c ON c.id=a.case_id WHERE c.org_id=$1`, [org]);
       const events = await query(`SELECT vars FROM app.b028_notification_events WHERE org_id=$1`, [org]);
       const output = JSON.stringify([audit.rows, events.rows, logs]);
@@ -234,8 +280,9 @@ test('B001-S3a-mail production composition, rollback and recipient binding', asy
         const versions = `SELECT v.id FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id WHERE ec.org_id=$1`;
         for (const table of ['esign_signature_images', 'esign_signers']) await c.query(`DELETE FROM ${table} WHERE version_id IN (${versions})`, [org]);
         for (const table of ['esign_audit_events', 'esign_retention_extensions']) await c.query(`DELETE FROM ${table} WHERE case_id IN (SELECT id FROM esign_cases WHERE org_id=$1)`, [org]);
-        await c.query(`DELETE FROM esign_versions WHERE id IN (${versions})`, [org]);
         await c.query('DELETE FROM portal_invite_secrets WHERE invitation_id IN (SELECT id FROM invitations WHERE org_id=$1)', [org]);
+        await c.query('DELETE FROM invitations WHERE org_id=$1', [org]);
+        await c.query(`DELETE FROM esign_versions WHERE id IN (${versions})`, [org]);
         const tables = await c.query<{ table_schema: string; table_name: string }>(`SELECT table_schema,table_name FROM information_schema.columns c
           WHERE table_schema IN ('public','app') AND column_name='org_id'
             AND EXISTS (SELECT 1 FROM pg_tables p WHERE p.schemaname=c.table_schema AND p.tablename=c.table_name)`);

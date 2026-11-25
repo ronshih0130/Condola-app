@@ -25,7 +25,7 @@ flags:
     ring: internal
     global_kill: "ESIGN_V3_MAIL_ENABLED must be exactly true at entry and dispatch; no automatic expiry (date is review metadata)"
     org_override: "live organizations only; existing esign and effective brand_v3 admission; no extra DB flag"
-    activation: "Round 24 approved-copy catalog required independently for code and signing notices; catalog empty; no activation in this change"
+    activation: "Round 24 zh-TW copy approved for all locales; synchronous phase-2 notices with rollback, sender suppressed; OFF preserves in-app signing including sandbox; no activation in this change"
 
   ESIGN_ENABLED:
     owner: Ron

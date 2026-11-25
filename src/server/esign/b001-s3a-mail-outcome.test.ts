@@ -80,8 +80,9 @@ test('AC12 definite failures roll back; timeout/disconnect keep challenge, resen
     assert.deepEqual(state, last);
     assert.equal((await flow.signerView(session, caseId, versionId)).canRequestCode, false);
     process.env.ESIGN_V3_MAIL_ENABLED = 'true';
-    await assert.rejects(flow.step({ ...session, locale: 'en' }, { type: 'email', get caseId(): string { throw new Error('ID read'); }, versionId }),
-      (e: unknown) => (e as { outcome: string }).outcome === 'paused');
+    now = '2026-11-24T00:02:02.000Z';
+    outcome = 'accepted';
+    assert.equal((await flow.step({ ...session, locale: 'en' }, { type: 'email', caseId, versionId })).emailOutcome, 'sent');
   } finally { if (old === undefined) delete process.env.ESIGN_V3_MAIL_ENABLED; else process.env.ESIGN_V3_MAIL_ENABLED = old; }
 });
 

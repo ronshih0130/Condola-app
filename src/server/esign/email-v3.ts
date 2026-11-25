@@ -7,6 +7,7 @@ export function emailCodeKeyReady(secret = process.env.ESIGN_EMAIL_SECRET ?? '')
 /** Rejection sampling: only a multiple of 1,000,000 uint32 values is accepted. */
 export async function emailCodeV3(binding: Binding, secret = process.env.ESIGN_EMAIL_SECRET ?? '') {
   if (!emailCodeKeyReady(secret)) throw new Error('Email code unavailable');
+  binding = { ...binding, email: binding.email.trim().toLowerCase() };
   const encoder = new TextEncoder();
   const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   for (let counter = 0; ; counter++) {

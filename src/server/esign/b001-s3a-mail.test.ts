@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 const esignMailCatalog = { code: null, signing: null }; // Explicit unapproved fixture after Round 24.
-import { useEmailBinding } from '../mail';
+import { useEmailBinding as setEmailBinding, sendMail } from '../mail';
 import type { Session } from '../types';
 import { buildStoredConsent } from '../consent';
 import { emailCode, matchesEmailCode } from './email';
@@ -20,7 +20,7 @@ const oldSwitch = process.env.ESIGN_V3_MAIL_ENABLED, oldProvider = process.env.M
 const fetchBefore = globalThis.fetch;
 test.before(() => { process.env.MAIL_PROVIDER = 'cloudflare'; globalThis.fetch = async () => { throw new Error('Network forbidden'); }; });
 test.after(() => {
-  globalThis.fetch = fetchBefore; useEmailBinding(undefined);
+  globalThis.fetch = fetchBefore; setEmailBinding(undefined);
   for (const [key, value] of [['ESIGN_V3_MAIL_ENABLED', oldSwitch], ['MAIL_PROVIDER', oldProvider]]) {
     if (value === undefined) delete process.env[key!]; else process.env[key!] = value;
   }
@@ -30,7 +30,7 @@ test.after(() => {
 test('signing readiness requires an HTTPS app destination; code readiness and OFF remain independent', async () => {
   const site = process.env.CONDOLA_SITE_URL, environment = process.env.CONDOLA_ENV;
   let sends = 0;
-  useEmailBinding({ send: async () => { sends++; return { messageId: 'capture' }; } });
+  setEmailBinding({ send: async () => { sends++; return { messageId: 'capture' }; } });
   const flow = new EsignFlowV3({ enabled: () => true, secret });
   try {
     delete process.env.CONDOLA_SITE_URL; delete process.env.CONDOLA_ENV;
@@ -55,8 +55,9 @@ test('signing readiness requires an HTTPS app destination; code readiness and OF
 test('empty approved-copy catalog: unavailable, zero sends, no transaction or command-ID read', async () => {
   process.env.ESIGN_V3_MAIL_ENABLED = 'true';
   let sends = 0;
-  useEmailBinding({ send: async () => { sends++; return { messageId: 'capture' }; } });
-  assert.deepEqual(esignMailCatalog, { code: null, signing: null });
+  setEmailBinding({ send: async () => { sends++; return { messageId: 'capture' }; } });
+  assert.throws(() => renderMail3('code', { code: '123456', minutes: '10', company: 'Fixture' }, { catalog: esignMailCatalog }));
+  assert.throws(() => renderMail3('signing', { company: 'Fixture', property: 'Fixture', deadline: '12/24（四）', url: 'https://example.invalid/' }, { catalog: esignMailCatalog }));
   assert.equal(await mailAvailable3(session, 'code', { secret, catalog: esignMailCatalog }), false);
   assert.equal(await mailAvailable3(session, 'signing', { catalog: esignMailCatalog }), false);
   const flow = new EsignFlowV3({ enabled: () => true, secret, catalog: esignMailCatalog, run: async () => { throw new Error('business DB read'); } });
@@ -70,7 +71,7 @@ test('empty approved-copy catalog: unavailable, zero sends, no transaction or co
 
 test('exact true required; sandbox and wrong live-org tuple refused even with approved copy', async () => {
   let sends = 0;
-  useEmailBinding({ send: async () => { sends++; return { messageId: 'capture' }; } });
+  setEmailBinding({ send: async () => { sends++; return { messageId: 'capture' }; } });
   for (const value of ['', 'false', 'TRUE', ' true ', '1']) {
     process.env.ESIGN_V3_MAIL_ENABLED = value;
     await assert.rejects(dispatchMail3(session, 'code', message, options));
@@ -90,10 +91,10 @@ test('approved fixture uses production sendMail/useEmailBinding synchronously, e
   const info = console.info, error = console.error;
   console.info = (...args) => { logs.push(args); }; console.error = (...args) => { logs.push(args); };
   try {
-    useEmailBinding({ send: async m => { captured.push(m); return { messageId: message.text }; } });
+    setEmailBinding({ send: async m => { captured.push(m); return { messageId: message.text }; } });
     await dispatchMail3(session, 'code', message, options);
     assert.equal(captured.length, 1);
-    useEmailBinding({ send: async () => { throw new Error(message.text); } });
+    setEmailBinding({ send: async () => { throw new Error(message.text); } });
     await assert.rejects(dispatchMail3(session, 'code', message, options));
     assert.ok(!JSON.stringify(logs).includes('123456') && !JSON.stringify(logs).includes('TOKEN') && !JSON.stringify(logs).includes('https://'));
   } finally { console.info = info; console.error = error; }
@@ -136,6 +137,7 @@ test('v3 zero-padding, binding and normalization; legacy derivation stays 32 hex
   assert.equal(await matchesEmailCodeV3(leading, ' \n' + [...leading].map(n => String.fromCharCode(0xff10 + Number(n))).join(' ') + '\t'), true);
   assert.equal(await matchesEmailCodeV3(leading, leading.slice(1)), false);
   const code = await emailCodeV3(binding, secret);
+  assert.equal(await emailCodeV3({ ...binding, email: " CAPTURE@EXAMPLE.INVALID " }, secret), code);
   assert.notEqual(await emailCodeV3({ ...binding, signerId: 'other' }, secret), code);
   assert.notEqual(await emailCodeV3({ ...binding, versionId: 'other' }, secret), code);
   const legacy = await emailCode(binding, secret);
@@ -157,5 +159,35 @@ test('mail defaults OFF in every Worker config and has no v3 legacy copy fallbac
   assert.equal(workerTest.vars.ESIGN_V3_MAIL_ENABLED, 'false');
   for (const path of ['src/server/esign/v3.ts', 'src/i18n/lanes/brand-v3-esign-mail.ts', 'src/server/esign/mail-v3.ts']) {
     assert.doesNotMatch(readFileSync(path, 'utf8'), /您|您可向公司表示反對|請於 10 分鐘內在簽約頁面輸入/);
+  }
+});
+
+// TEN-60-AC12: an explicit binding rejection is definite; a thrown call is ambiguous.
+test('Cloudflare explicit error/reject rolls back while throws remain unknown', async () => {
+  process.env.ESIGN_V3_MAIL_ENABLED = 'true';
+  for (const result of [{ error: 'rejected' }, { rejected: true }, { ok: false }, { messageId: '' }]) {
+    setEmailBinding({ send: async () => result });
+    await assert.rejects(dispatchMail3(session, 'code', message, options),
+      (error: unknown) => (error as { outcome: string }).outcome === 'rejected');
+  }
+});
+
+test('backup providers preserve rejection reasons and distinguish returned failure from thrown transport', async () => {
+  const saved = [process.env.MAIL_PROVIDER, process.env.BREVO_API_KEY, process.env.RESEND_API_KEY];
+  try {
+    process.env.BREVO_API_KEY = 'synthetic-test-only'; process.env.RESEND_API_KEY = 'synthetic-test-only';
+    for (const provider of ['brevo', 'resend']) {
+      process.env.MAIL_PROVIDER = provider;
+      for (const status of [400, 200]) {
+        const result = await sendMail(message, async () => new Response('{}', { status }));
+        assert.deepEqual(result, { ok: false, skipped: true, reason: provider + ' rejected', outcome: 'rejected' });
+      }
+      const thrown = await sendMail(message, async () => { throw new Error('Synthetic disconnect'); });
+      assert.deepEqual(thrown, { ok: false, skipped: true, reason: 'send failed', outcome: 'unknown' });
+    }
+  } finally {
+    for (const [key, value] of [['MAIL_PROVIDER', saved[0]], ['BREVO_API_KEY', saved[1]], ['RESEND_API_KEY', saved[2]]]) {
+      if (value === undefined) delete process.env[key!]; else process.env[key!] = value;
+    }
   }
 });

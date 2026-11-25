@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { bindPortalInviteForSigning, PORTAL_INVITE_DAYS } from '../portal-invite';
 import type { Client } from 'pg';
 
@@ -19,7 +20,7 @@ test('AC8 server expiry derives exclusively from the referenced signing and sess
 });
 test('AC8 SQL guards bind, expiry, terminal invalidation, direct accept, and no public execution', () => {
   const sql = readFileSync(migration, 'utf8');
-  for (const fragment of ['NEW.expires_at := v.sign_by', "NEW.status='accepted'", "SET status='revoked'", 'FOR SHARE OF ev NOWAIT', "NEW.signing_version_id IS DISTINCT FROM OLD.signing_version_id", "NEW.state->>'v3'", 'REVOKE ALL ON FUNCTION', 'FROM PUBLIC, anon, authenticated']) assert.ok(sql.includes(fragment), fragment);
+  for (const fragment of ['NEW.expires_at := v.sign_by', "NEW.status='accepted'", "SET status='revoked'", "SET lock_timeout='2s'", 'FOR SHARE OF ev;', "NEW.signing_version_id IS DISTINCT FROM OLD.signing_version_id", "NEW.state->>'v3'", 'REVOKE ALL ON FUNCTION', 'FROM PUBLIC, anon, authenticated']) assert.ok(sql.includes(fragment), fragment);
 });
 test('AC11 no generic invite in phase-1 gap, queued claim or final dispatch; ordinary invites unaffected', () => {
   const send = readFileSync('src/server/esign/send3.ts', 'utf8');
@@ -28,4 +29,17 @@ test('AC11 no generic invite in phase-1 gap, queued claim or final dispatch; ord
   const sql = readFileSync(migration, 'utf8');
   assert.match(sql, /p_channel='email'[\s\S]*b001s3a_generic_invite_suppressed/);
   assert.ok(readFileSync('src/server/notification-delivery.ts', 'utf8').includes('genericSigningInviteSuppressed'));
+});
+
+test('shared claim replacement preflight matches the prior body; migration and service grant registered', () => {
+  const previous = readFileSync('supabase/migrations/20261107080000_b028_notification_event_producers.sql', 'utf8');
+  const body = /CREATE OR REPLACE FUNCTION app.b028_delivery_claim\([\s\S]*?AS \$\$([\s\S]*?)\$\$;/.exec(previous)![1];
+  const hash = createHash('md5').update(body).digest('hex');
+  const sql = readFileSync(migration, 'utf8');
+  assert.ok(sql.indexOf(`IS DISTINCT FROM '${hash}'`) < sql.indexOf('ALTER TABLE'));
+  assert.ok(sql.includes(`IS DISTINCT FROM '${hash}'`));
+  const privileges = readFileSync('scripts/check-function-privileges.sh', 'utf8');
+  assert.match(privileges, /svc_ok text\[\] := ARRAY\[[^\n]*'b001s3a_generic_invite_suppressed'/);
+  assert.match(privileges, /LIKE 'b001s3a[^\n]*<> 15/);
+  assert.ok(readFileSync('scripts/write-pr-migrations.mjs', 'utf8').includes('"' + migration + '":'));
 });

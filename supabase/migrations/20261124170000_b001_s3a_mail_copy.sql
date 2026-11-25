@@ -1,4 +1,13 @@
--- Round 24 TEN-60-AC8/AC11, OWN-37-AC4. Additive; no flags are enabled.
+-- Round 24 TEN-60-AC8/AC11, OWN-37-AC4. Unmerged migration; no flags are enabled.
+-- Fail closed if the shared claim body has drifted from its last migration.
+DO $preflight$
+BEGIN
+  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid='app.b028_delivery_claim(uuid,text,integer,integer)'::regprocedure)
+      IS DISTINCT FROM '8972c2abbf44b4a6f1968e84d329d8be' THEN
+    RAISE EXCEPTION 'B001-S3a-mail preflight: b028_delivery_claim changed';
+  END IF;
+END $preflight$;
+
 -- sign_by is already the exclusive midnight after the org-local signing date (S3a-30day).
 ALTER TABLE public.invitations ADD COLUMN signing_version_id uuid REFERENCES public.esign_versions(id);
 CREATE INDEX invitations_signing_version_idx ON public.invitations(signing_version_id)
@@ -6,18 +15,33 @@ CREATE INDEX invitations_signing_version_idx ON public.invitations(signing_versi
 
 -- A durable reference survives pendingSigners removal. Existing invitation RLS still applies.
 CREATE FUNCTION app.b001s3a_signing_invite_guard() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
 DECLARE v record;
 BEGIN
   IF TG_OP='UPDATE' AND OLD.signing_version_id IS NOT NULL
      AND NEW.signing_version_id IS DISTINCT FROM OLD.signing_version_id THEN
     RAISE EXCEPTION 'Signing invitation binding is immutable' USING ERRCODE='23514';
   END IF;
+  -- issuePortalInvite rotates (also on a missing token) by revoking first. Refuse that
+  -- transaction while any open version references this invitation; later steps stay usable.
+  IF TG_OP='UPDATE' AND OLD.status='pending' AND NEW.status='revoked' THEN
+    PERFORM 1 FROM public.esign_versions ev JOIN public.esign_cases ec ON ec.id=ev.case_id
+      WHERE ec.org_id=OLD.org_id AND ev.state->>'v3'='true'
+        AND ev.status IN ('sent','partially_signed') AND coalesce(ev.state->>'halted','')=''
+        AND ev.sign_by>clock_timestamp()
+        AND EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(ev.state->'pendingSigners','[]'::jsonb)) p
+          WHERE p->>'invitationId'=OLD.id::text AND p->>'contactId'=OLD.contact_id::text
+            AND p->>'role'=OLD.kind::text)
+      FOR SHARE OF ev;
+    IF FOUND THEN
+      RAISE EXCEPTION 'Signing invitation cannot rotate while signing is open' USING ERRCODE='23514';
+    END IF;
+  END IF;
   IF NEW.signing_version_id IS NULL THEN RETURN NEW; END IF;
-  -- Fail closed on the opposite lock order of a concurrent signing transition.
+  -- Bound lock wait; a concurrent signing transition may finish before this guard reads it.
   SELECT ev.*, ec.org_id, ec.lease_id INTO v FROM public.esign_versions ev
     JOIN public.esign_cases ec ON ec.id=ev.case_id
-    WHERE ev.id=NEW.signing_version_id AND ec.org_id=NEW.org_id FOR SHARE OF ev NOWAIT;
+    WHERE ev.id=NEW.signing_version_id AND ec.org_id=NEW.org_id FOR SHARE OF ev;
   IF NOT FOUND OR v.state->>'v3' IS DISTINCT FROM 'true' OR v.sign_by IS NULL
      OR NEW.kind NOT IN ('tenant','owner') OR (NEW.kind='tenant' AND NEW.lease_id IS DISTINCT FROM v.lease_id) THEN
     RAISE EXCEPTION 'Invalid signing invitation' USING ERRCODE='23514';
@@ -97,7 +121,14 @@ UPDATE public.invitations i SET status='revoked'
     WHERE ec.org_id=i.org_id AND v.state->>'v3'='true' AND p->>'invitationId'=i.id::text
       AND p->>'contactId'=i.contact_id::text AND p->>'role'=i.kind::text
       AND (v.status NOT IN ('sent','partially_signed','draft') OR coalesce(v.state->>'halted','')<>''
-        OR v.sign_by<=clock_timestamp()));
+        OR v.sign_by<=clock_timestamp()))
+    AND NOT EXISTS (
+      SELECT 1 FROM public.esign_versions open_v JOIN public.esign_cases open_c ON open_c.id=open_v.case_id,
+        LATERAL jsonb_array_elements(coalesce(open_v.state->'pendingSigners','[]'::jsonb)) p
+      WHERE open_c.org_id=i.org_id AND open_v.state->>'v3'='true'
+        AND open_v.status IN ('sent','partially_signed') AND coalesce(open_v.state->>'halted','')=''
+        AND open_v.sign_by>clock_timestamp() AND p->>'invitationId'=i.id::text
+        AND p->>'contactId'=i.contact_id::text AND p->>'role'=i.kind::text);
 
 -- Suppress already queued generic invite events too. All inputs are scoped to the service's org.
 -- Bound terminal invites remain suppressed: never send a generic invitation for a dead signing link.

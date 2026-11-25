@@ -35,9 +35,9 @@ function refresh(leaseId: string) {
   revalidatePath("/o/leases/" + leaseId + "/esign");
 }
 type Result = { ok: true; leaseId: string; emailOutcome?: 'sent' | 'unknown' }
-  | { ok: false; error: string; emailOutcome?: 'rejected' | 'paused' };
+  | { ok: false; error: string; emailOutcome?: 'rejected' | 'paused' | 'unknown' };
 const failed = (error: unknown): Result => {
-  if (error instanceof MailDispatchError3 && error.outcome !== 'unknown') {
+  if (error instanceof MailDispatchError3) {
     return { ok: false, error: 'errors.generic', emailOutcome: error.outcome };
   }
   if (error instanceof EsignUnavailable) notFound();
@@ -49,7 +49,6 @@ export async function actionEsignSend3(form: FormData): Promise<Result> {
   await requireCurrentConsent();
   const session = await admitted();
   try {
-    if (!(await esignFlowV3.signingMailAvailable(session))) throw new EsignUnavailable("Email unavailable");
     const pdf = form.get("pdf");
     if (!(pdf instanceof File) || pdf.size > 7 * 1024 * 1024) throw new Error("PDF required");
     const pair = text(form, "pair");

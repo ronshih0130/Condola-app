@@ -14,7 +14,7 @@ export type MailOptions3 = {
   timeoutMs?: number;
 };
 export function mailCopy3(kind: MailKind3, options: MailOptions3 = {}) {
-  if (options.locale !== undefined && options.locale !== 'zh-TW') return null;
+  // Round 24 approves zh-TW for every signer, regardless of profile/session locale.
   const entry = (options.catalog ?? esignMailLocales['zh-TW'])?.[kind];
   if (!entry?.approved || !entry.approval || !entry.version || !entry.subject || !entry.body) return null;
   if (kind === 'signing' && (!('legalNotice' in entry) || !entry.legalNotice || !('cta' in entry) || !entry.cta)) return null;
@@ -63,11 +63,11 @@ export async function dispatchMail3(session: Session, kind: MailKind3, message: 
         if (!mailEnabled3(session)) throw new MailDispatchError3('paused');
         return (options.mail ?? sendMail)(message);
       }),
-      new Promise<MailResult>((resolve) => { timer = setTimeout(() => resolve({ ok: false, skipped: true, reason: 'timeout' }), options.timeoutMs ?? 5000); }),
+      new Promise<MailResult>((resolve) => { timer = setTimeout(() => resolve({ ok: false, skipped: true, reason: 'timeout', outcome: 'unknown' }), options.timeoutMs ?? 5000); }),
     ]);
     if (!result.ok) {
-      const definite = ['brevo rejected', 'resend rejected', 'EMAIL binding missing', 'BREVO_API_KEY missing', 'RESEND_API_KEY missing'];
-      throw new MailDispatchError3(definite.includes(result.reason) ? 'rejected' : 'unknown');
+      // Explicit non-ok results are definite. Older transports report caught throws with these reasons.
+      throw new MailDispatchError3(result.outcome ?? (['send failed', 'timeout'].includes(result.reason) ? 'unknown' : 'rejected'));
     }
   } catch (error) {
     if (error instanceof MailDispatchError3) throw error;
@@ -83,4 +83,12 @@ export async function codeMailOutcome3(send: () => Promise<void>): Promise<'sent
     if (error instanceof MailDispatchError3 && error.outcome === 'unknown') return 'unknown';
     throw error;
   }
+}
+
+/** The input is already the org-local date from the signing deadline query. */
+export function signingMailDeadline3(day: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new EsignUnavailable('Email unavailable');
+  const date = new Date(day + 'T00:00:00Z');
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== day) throw new EsignUnavailable('Email unavailable');
+  return `${date.getUTCMonth() + 1}/${date.getUTCDate()}（${'日一二三四五六'[date.getUTCDay()]}）`;
 }

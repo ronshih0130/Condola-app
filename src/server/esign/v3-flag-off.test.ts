@@ -29,7 +29,7 @@ function load(mode: Mode, calls: string[], sends: unknown[] = [], step = async (
       esignEnabled: () => { calls.push("esign"); return mode !== "esignOff"; },
       esignAvailableFor: async () => { calls.push("org"); return mode !== "orgOff"; },
     },
-    "./send3": { sendSigning3: async (_session: unknown, input: unknown) => { sends.push(input); calls.push("flow"); return { leaseId: "l" }; } },
+    "./send3": { sendSigning3: async (_session: unknown, input: unknown) => { sends.push(input); calls.push("flow"); return step(); } },
     "./v3": { esignFlowV3: { signingMailAvailable: async () => { calls.push("noticeGate"); return mode !== "mailOff"; }, emailAvailable: async () => { calls.push("mailGate"); if (mode === "mailThrows") throw new Error("lookup"); return mode !== "mailOff"; }, step: async () => { calls.push("flow"); return step(); } } },
   };
   new Function("require", "exports", code)((name: string) => {
@@ -98,10 +98,13 @@ test('retired generic email command refuses before case/version ID reads', async
 });
 
 
-test('unapproved signing notice returns unavailable before reading send FormData', async () => {
-  const calls: string[] = [];
-  await assert.rejects(load('mailOff', calls).actionEsignSend3(poison()), /NEXT_NOT_FOUND/);
-  assert.ok(!calls.includes('flow') && !calls.includes('headers') && !calls.includes('revalidate'));
+// Amendment 3: disabling mail must preserve the pre-mail send action.
+test('mail OFF still sends the signing in app', async () => {
+  const calls: string[] = [], sends: unknown[] = [];
+  const form = new FormData(); form.set('leaseId', 'l'); form.set('pair', 'company_tenant');
+  form.set('pdf', new File(['%PDF-'], 'contract.pdf'));
+  assert.deepEqual(await load('mailOff', calls, sends).actionEsignSend3(form), { ok: true, leaseId: 'l' });
+  assert.equal(sends.length, 1);
 });
 
 // TEN-60-AC12: the real action maps transaction outcomes to the UI's explicit send states.
@@ -120,5 +123,18 @@ test('Email action reports definite rejection/paused and committed sent/unknown 
     assert.deepEqual(await actions.actionEsignEmail3(form), { ok: true, leaseId: 'l', emailOutcome: outcome });
     assert.equal(calls.filter(call => call === 'flow').length, 1);
     assert.ok(calls.includes('revalidate'));
+  }
+});
+
+// MGT-158-AC24: mail failure is a generic save failure, not a 404 or success.
+test('send action surfaces rejected, unknown and paused phase-2 notices', async () => {
+  const { MailDispatchError3 } = requireHere('./mail-v3') as typeof import('./mail-v3');
+  for (const outcome of ['rejected', 'unknown', 'paused'] as const) {
+    const calls: string[] = [];
+    const form = new FormData(); form.set('leaseId', 'l'); form.set('pair', 'company_tenant');
+    form.set('pdf', new File(['%PDF-'], 'contract.pdf'));
+    const actions = load('on', calls, [], async () => { throw new MailDispatchError3(outcome); });
+    assert.deepEqual(await actions.actionEsignSend3(form), { ok: false, error: 'errors.generic', emailOutcome: outcome });
+    assert.ok(!calls.includes('revalidate') && !calls.includes('notFound'));
   }
 });
