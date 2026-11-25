@@ -1,3 +1,5 @@
+import { handoffContent, type HandoffContext } from "./line/handoff-pushes";
+import type { LineEnv } from "./line/config";
 import type { Client } from "pg";
 import { svc } from "./db";
 import { readLineConfig } from "./line/config";
@@ -15,6 +17,8 @@ export type DeliveryRequest = {
   sourceId: string;
   recipientKey: string;
   attempt: number;
+  /** B-120 renderer output, never persisted/logged; the adapter sends this exact approved text. */
+  message?: { to: string; text: string; path: string };
 };
 export interface DeliveryAdapter {
   channel: DeliveryChannel;
@@ -75,7 +79,7 @@ async function boundedDeliver(adapter: DeliveryAdapter, req: DeliveryRequest, ti
  * Never pass or log tokens.
  */
 export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapter, limit: number,
-  options: { adapterTimeoutMs?: number } = {}): Promise<number> {
+  options: { adapterTimeoutMs?: number; env?: LineEnv } = {}): Promise<number> {
   const timeoutMs = Math.min(options.adapterTimeoutMs ?? DELIVERY_ADAPTER_TIMEOUT_MS, DELIVERY_ADAPTER_TIMEOUT_MS);
   // OFF keeps the original B-028 query sequence. Maintenance has its own bounded
   // transaction: a failure rolls it back, leaves deadlines retryable, and never
@@ -100,11 +104,34 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
   }
   let processed = 0;
   for (let i = 0; i < limit; i++) {
-    const claim = (await deliverySvc(orgId, async (client) => (await client.query<Claim>(
+    const claim = (await deliverySvc(orgId, async (client) => {
+      if (options.env) await client.query("SELECT set_config('app.b120_env_v2',$1,true)", [String(options.env.BRAND_V2 === "true")]);
+      return (await client.query<Claim>(
       "SELECT * FROM app.b028_delivery_claim($1,$2,1,$3)", [orgId, adapter.channel, DELIVERY_CLAIM_TTL_SECONDS],
-    )).rows))[0];
+    )).rows; }))[0];
     if (!claim) break;
-    const outcome = await boundedDeliver(adapter, { attemptId: claim.attempt_id, sourceKind: claim.source_kind,
+    if (claim.source_kind === "line_notification" || claim.source_kind === "b028_event") {
+      const allowed = await deliverySvc(orgId, async c => (await c.query<{ ok: boolean }>(
+        "SELECT app.b120_legacy_email_allowed($1,$2,$3) AS ok", [orgId, claim.attempt_id, (options.env ?? process.env).BRAND_V2 === "true"],
+      )).rows[0]?.ok === true);
+      if (!allowed) {
+        await deliverySvc(orgId, c => c.query("SELECT app.b120_email_cancel($1,$2,$3,$4)", [orgId, claim.attempt_id, claim.token, "b120_policy_denied"]));
+        continue;
+      }
+    }
+    let message: DeliveryRequest["message"];
+    if (claim.source_kind === "b120_handoff") {
+      const ctx = await deliverySvc(orgId, async c => (await c.query<{ context: HandoffContext | null }>(
+        "SELECT app.b120_email_start($1,$2,$3,$4) AS context", [orgId, claim.attempt_id, claim.token, (options.env ?? process.env).BRAND_V2 === "true"],
+      )).rows[0]?.context);
+      const content = ctx && handoffContent(ctx);
+      if (!ctx || !content || !ctx.email) {
+        await deliverySvc(orgId, c => c.query("SELECT app.b120_email_cancel($1,$2,$3,$4)", [orgId, claim.attempt_id, claim.token, "b120_context_unavailable"]));
+        continue; // zero provider calls; started fence is never cleared
+      }
+      message = { to: ctx.email, text: content.text, path: content.path };
+    }
+    const outcome = await boundedDeliver(adapter, { ...(message ? { message } : {}), attemptId: claim.attempt_id, sourceKind: claim.source_kind,
       sourceId: claim.source_id, recipientKey: claim.recipient_key, attempt: claim.attempt }, timeoutMs);
     await deliverySvc(orgId, (client) => client.query(
       "SELECT app.b028_delivery_complete($1,$2,$3,$4,$5)",
