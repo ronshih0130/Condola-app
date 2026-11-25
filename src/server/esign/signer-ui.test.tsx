@@ -659,3 +659,92 @@ test("TEN-60-AC12 NIT: uncertain-send countdown sentence disappears at zero", as
   assert.doesNotMatch(text, /可於 0 秒後重新寄送/);
   assert.equal(nodes.find(n => n.props.children === "重寄驗證碼")!.props.disabled, false);
 });
+
+// Spec-Change: docs/b001-s3-owner-files-composition.md (OWN-37-AC3 / R15-OWN-FILES).
+test("OWN-37-AC3 merge: exactly one unit contracts slot on normal and notification landings", () => {
+  const source = readFileSync("src/app/o/units/[unitId]/page.tsx", "utf8");
+  assert.doesNotMatch(source, /<<<<<<<|=======|>>>>>>>|OwnerLeaseFilesEntry3|\{files\}/);
+  assert.equal((source.match(/const contracts = <OwnerPaperEntry/g) ?? []).length, 1);
+  assert.equal((source.match(/contracts=\{contracts\}/g) ?? []).length, 2);
+});
+
+test("OWN-37-AC3 merge: one contracts row reaches paper or online files with room targeting", async () => {
+  for (const mode of ["paper", "online", "off", "voided"] as const) {
+    const entry = compile("src/components/v3/paper-contract/owner-entry.tsx", {
+      "../../../server/paper-contract-v3": {
+        paperContractAvailableFor: async () => mode === "paper",
+        paperContractView3: async () => ({ contract: { files: [] }, legacy: [] }),
+      },
+      "../../../server/paper-contract-ui": { ownerPaperLease: async () => base.leaseId },
+      "../../../server/esign/signer-ui": {
+        ownerLeaseFilesUI3: async () => mode === "off" ? null : { leaseId: base.leaseId, completed: mode === "online", v3: true },
+        signerLeaseUI3: async () => null,
+      },
+    });
+    const html = renderToStaticMarkup(await entry.OwnerPaperEntry({ session: { ...session, kind: "owner" }, unitId: "unit", roomId: "room" }));
+    if (mode === "off") { assert.equal(html, ""); continue; }
+    assert.equal((html.match(/租約與合約/g) ?? []).length, 1);
+    assert.match(html, /href="\/o\/units\/unit\/contracts\?room=room"/);
+    if (mode === "paper") assert.match(html, /已簽約（紙本）/);
+    if (mode === "online") assert.match(html, /已完成簽署・線上/);
+    if (mode === "voided") assert.doesNotMatch(html, /已完成|已簽約|待簽署/);
+  }
+});
+
+test("OWN-37-AC3 merge: contracts destination composes live paper, online PDF, privacy and voided notice", async () => {
+  const owner = { ...session, kind: "owner" };
+  const components = compile("src/components/esign-signer-v3-route.tsx", {
+    "../server/esign/actions-v3": {}, "../server/esign/signer-ui": {}, "./esign-signer-v3": ui,
+  });
+  for (const mode of ["paper", "online", "paper-off", "hidden", "voided", "off", "failed", "forbidden"] as const) {
+    const calls: string[] = [];
+    const online = mode !== "off" && mode !== "failed";
+    const paper = !["paper-off", "off", "failed"].includes(mode);
+    const lease = { leaseId: base.leaseId, caseId: base.caseId, versionId: base.versionId, v3: true,
+      completed: mode !== "voided", tenantName: mode === "hidden" ? null : "陳怡君", startDate: "2026-05-01", endDate: "2027-04-30", signedDate: "11/23", pages: 12 };
+    const route = compile("src/app/o/units/[unitId]/contracts/page.tsx", {
+      "next/navigation": { notFound: () => { throw Error("NEXT_NOT_FOUND"); } },
+      "@/server/page-flag-gate": { withPageFlagGate: (gate: { flag: (s: unknown) => Promise<boolean> }, handler: (p: unknown, s: unknown) => unknown) => async (p: unknown) => {
+        if (!(await gate.flag(owner))) throw Error("NEXT_NOT_FOUND");
+        return handler(p, owner);
+      } },
+      "@/server/paper-contract-v3": {
+        paperContractAvailableFor: async () => paper,
+        paperContractView3: async () => { calls.push("paper"); return { contract: mode === "paper" ? { signedOn: "2026-11-23", files: [{ id: "file", name: "live.pdf" }] } : null, legacy: [], voidedCount: 0 }; },
+      },
+      "@/server/paper-contract-ui": { ownerPaperLease: async () => base.leaseId, paperDateContext: async () => ({ timezone: "Asia/Taipei" }) },
+      "@/server/esign/signer-ui": {
+        signerAvailableFor3: async () => online,
+        ownerLeaseFilesUI3: async () => { calls.push("files"); return lease; },
+        signerVoidedUI3: async () => mode === "voided" ? { ...base, versionStatus: "voided" } : null,
+      },
+      "@/server/b092-owner-unit": { ownerUnit: async () => { calls.push("unit"); return mode === "forbidden" ? { state: "forbidden" } : { state: "ready", unit: { vacant: false, tenant: mode === "hidden" ? null : "陳怡君" } }; } },
+      "@/components/esign-signer-v3-route": components,
+      "@/components/v3/owner/unit": { OwnerUnitNoPerm: () => <p>denied</p>, OwnerUnitError: () => <p>error</p>, termText: () => "2026-05-01～2027-04-30" },
+      "@/components/v3/paper-contract/owner-entry": { ownerPaperHref: () => "/contracts" },
+      "@/server/sandbox-data": { displaySampleName: (name: string) => name },
+    });
+    const props = { get params() { calls.push("params"); return Promise.resolve({ unitId: "unit" }); }, searchParams: Promise.resolve({ room: "room" }) };
+    if (mode === "off" || mode === "failed") {
+      await assert.rejects(route.default(props), /NEXT_NOT_FOUND/); assert.deepEqual(calls, []); continue;
+    }
+    const html = renderToStaticMarkup(await route.default(props));
+    if (mode === "forbidden") { assert.equal(html, "<p>denied</p>"); assert.deepEqual(calls, ["params", "unit"]); continue; }
+    assert.equal((html.match(/<h1>租約與合約<\/h1>/g) ?? []).length, 1);
+    if (mode === "paper") { assert.match(html, /owner-paper-contract.*live.pdf/); assert.doesNotMatch(html, /final=1|線上簽署/); }
+    else if (mode === "voided") { assert.match(html, /signer-voided-v3/); assert.doesNotMatch(html, /final=1|live.pdf/); }
+    else for (const text of ["目前租約", "期間", "線上簽署・11/23 完成", "PDF・12 頁", "final=1"]) assert.ok(html.includes(text), `${mode}: ${text}`);
+    if (mode === "hidden") assert.doesNotMatch(html, /陳怡君|<dt>租客<\/dt>/);
+    if (mode === "paper-off") assert.ok(!calls.includes("paper"));
+  }
+});
+
+test("OWN-37-AC3 merge: parity stripper removes only the two exact approved unit slots", async () => {
+  const { withoutPaperOwnerUi } = await import("../b001-s3-paper-ui-reviewed-edits");
+  const source = readFileSync("src/app/o/units/[unitId]/page.tsx", "utf8");
+  const stripped = withoutPaperOwnerUi(source);
+  assert.doesNotMatch(stripped, /OwnerPaperEntry|contracts=\{contracts\}/);
+  assert.match(stripped, /ownerUnitLanding/);
+  assert.throws(() => withoutPaperOwnerUi(source.replace('calendar={session.calendar} contracts={contracts}', 'calendar={session.calendar} unexpected contracts={contracts}')), /unexpected edit shape/);
+  assert.throws(() => withoutPaperOwnerUi(source.replace('contracts={contracts}', 'contracts={other}')), /unexpected edit shape/);
+});

@@ -18,6 +18,10 @@ async function admitted(session: Session, deps: SignerReadDeps) {
   try { return await deps.brand(session.orgId) && await deps.available(session); }
   catch (error) { logServerError("esign.signer.admission", error); return false; }
 }
+/** Shared contracts destination: admission only, before reading request input or lease data. */
+export async function signerAvailableFor3(session: Session, deps = defaults) {
+  return admitted(session, deps);
+}
 async function signerLeaseRead3(session: Session, leaseId: string, deps = defaults) {
   if (!(await admitted(session, deps))) return null;
   try {

@@ -1,4 +1,4 @@
-import { OwnerLeaseFilesEntry3 } from "@/components/esign-signer-v3-route";
+import { OwnerPaperEntry } from "@/components/v3/paper-contract/owner-entry";
 import { notFound, redirect } from "next/navigation";
 import { ownerHomeHref, ownerUnitLanding } from "@/components/v3/notifications/owner-landing";
 import { ownerPrivacy } from "@/server/auth";
@@ -44,9 +44,9 @@ export default withPageFlagGate({
     if (viaNotification && ownerUnitLanding(session, query, "vacant", false, company) === "home") redirect(ownerHomeHref(query));
     notFound();
   }
-  const files = <OwnerLeaseFilesEntry3 session={session} unitId={unitId} roomId={typeof roomId === "string" ? roomId : null} />;
-  if (!viaNotification) return <><OwnerUnitView unit={result.unit} locale={session.locale} calendar={session.calendar} />{files}</>;
+  const contracts = <OwnerPaperEntry session={session} unitId={unitId} roomId={typeof roomId === "string" ? roomId : null} />;
+  if (!viaNotification) return <OwnerUnitView unit={result.unit} locale={session.locale} calendar={session.calendar} contracts={contracts} />;
   const ticket = typeof query.ticket === "string" ? query.ticket.toLowerCase() : null;
   const notice = ownerUnitLanding(session, query, "ready", Boolean(ticket && result.unit.repairs.some(r => r.id === ticket)), company);
-  return <>{notice !== "home" ? notice : null}<OwnerUnitView unit={result.unit} locale={session.locale} calendar={session.calendar} />{files}</>;
+  return <>{notice !== "home" ? notice : null}<OwnerUnitView unit={result.unit} locale={session.locale} calendar={session.calendar} contracts={contracts} /></>;
 });

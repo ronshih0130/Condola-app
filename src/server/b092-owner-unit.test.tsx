@@ -146,6 +146,7 @@ async function runRoute(opts: { v3: boolean; result?: unknown; unitId?: string; 
   const reader = requireHere("./b092-owner-unit") as typeof import("./b092-owner-unit");
   const mocks = {
     "next/navigation": { notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); } },
+    "@/components/v3/paper-contract/owner-entry": { OwnerPaperEntry: () => null },
     "@/components/v3/owner/unit": unitView,
     // B001-S3: no 3.0 signing in these legacy unit renders.
     "@/components/esign-signer-v3-route": { OwnerLeaseFilesEntry3: () => null },
