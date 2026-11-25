@@ -73,8 +73,8 @@ export function NotificationErrorV3({ locale, party, retryHref }: { locale: Loca
 }
 
 /**
- * N-DEEP (PLT-43-AC2): a real permission loss only. Tenant, owner, vendor: drawing 26, 「你看不到這一頁」,
- * 「這一頁你目前看不到，需要的話請聯絡{公司}。」, 「回到首頁」. Staff (B1-NOPERM, GS-03): the staff sentence.
+ * N-DEEP (PLT-43-AC2): a real permission loss only. Tenant, owner, vendor: drawing 26, 「你無法查看此頁」,
+ * 「你目前無法查看此頁。如有需要，請聯絡{公司}。」, 「回到首頁」. Staff (B1-NOPERM, GS-03): the staff sentence.
  */
 export function NotificationDeniedV3({ locale, party, company, homeHref }: { locale: Locale; party: NotificationParty; company: string; homeHref: string }) {
   const copy = brandV3NotificationsCopy(locale);

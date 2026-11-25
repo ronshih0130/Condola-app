@@ -15,7 +15,7 @@ const copy = {
     current: "目前處理人", reassignHint: "單張工單仍可再指定處理人", progressLabel: "進度", saveProgress: "儲存進度",
     dispatchedTitle: "已派給{廠商}", linkHint: "系統不會代你寄出連結。請複製後自行傳送給廠商。", copyLink: "複製連結", copied: "已複製連結",
     failed: "資料載入失敗", retry: "再試一次", loading: "載入中", saveFailed: "沒有存成功，請再試一次。",
-    noPerm: "你沒有權限看這頁", noPermHint: "這裡只有管理員、經理和維修人員能看。", noPermDispatch: "這裡只有管理員和經理能看。",
+    noPerm: "你沒有查看此頁的權限", noPermHint: "此頁僅限管理員、經理和維修人員查看。", noPermDispatch: "此頁僅限管理員和經理查看。",
   },
   en: {
     lead: "{n} repairs are not closed yet.",

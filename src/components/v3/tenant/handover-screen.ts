@@ -4,7 +4,7 @@ import { tenantHandoverPhase, type TenantHandoverDetail, type TenantHandoverPhas
  * TEN-58-AC10 routing for /t/handover/[leaseId] (brand_v3): what one read renders.
  *  - a detail (the requested phase, or the only phase when none was requested) → RT-HO for that phase;
  *  - no / unknown phase and both phases → the R10-HO-PHASES list;
- *  - otherwise (no record, or a requested phase without one) → 「還沒有點交紀錄。」.
+ *  - otherwise (no record, or a requested phase without one) → 「尚無點交紀錄。」.
  */
 export type TenantHandoverScreen =
   | { kind: "record"; detail: TenantHandoverDetail }
