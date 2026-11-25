@@ -584,8 +584,8 @@
     "sha256": "f6aacd09dd20517f74faa326fc9850986865ae16262394c49dae92f255553ab6"
   },
   "src/components/management-empty-state.tsx#ManagementEmptyState": {
-    "reason": "Presentation adapter only; readSetupStep validates current staff authority and returns effective permissions. Resolves CTA with those permissions; no server action or independent business SQL. Brand v3 only substitutes a decorative illustration after a fail-closed organization presentation flag; CTA authority is unchanged.",
-    "sha256": "4fc7b8ba53b7d63e9ff1ba7b018c2853c186886b364f517d370f901b2e3c5e98"
+    "reason": "Presentation adapter only; readSetupStep validates current staff authority and returns effective permissions. Resolves CTA with those permissions; no server action or independent business SQL. Brand v3 only substitutes a decorative illustration after a fail-closed organization presentation flag; CTA authority is unchanged. B-125: on Brand 3.0 the MSG page also substitutes the approved static 訊息 empty-state copy (no data read).",
+    "sha256": "f8f85aecf5de229321e9a459e9575cadbe185037e847debda5e06d17840b9b81"
   },
   "src/server/brand-v3.ts#brandV3EnabledForOrg": {
     "reason": "Presentation-only organization brand flag reader: exact JSON opt-in plus effective v2; fails closed, reads no business records, grants no permission and performs no mutation.",

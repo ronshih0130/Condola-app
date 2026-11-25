@@ -53,3 +53,13 @@ for (const [file, name, operation, permission] of [
     }
   }
 });
+
+test("MGT-165-AC2: payment return preserves only exact local summary selections", () => {
+  for (const state of ["overdue", "reported", "due_today"]) {
+    const path = `/m/payments?month=2026-11&tab=needs_${state}`;
+    assert.equal(paymentReturnTo(path), path);
+    for (const suffix of ["&next=//evil", "&cursor=x", "#x", "\n", "\r\n"]) assert.equal(paymentReturnTo(path + suffix), "/m/payments");
+    assert.equal(paymentReturnTo(path.replace("/m/payments", "/m/payments/list")), "/m/payments");
+  }
+  assert.equal(paymentReturnTo("/m/payments?month=2026-11&tab=needs_paid"), "/m/payments");
+});

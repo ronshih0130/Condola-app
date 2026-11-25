@@ -393,7 +393,7 @@ export type PaperVoidCursor = { voidedAt: string; contractId: string };
 export type PaperVoidHistory = {
   total: number;
   items: { contractId: string; voidedAt: string; voidedBy: { id: string; name: string | null }; reason: string;
-    signedOn: string; recordedAt: string; files: PaperFileSummary[] }[];
+    signedOn: string; recordedAt: string; uploadedBy?: { id: string; name: string | null }; files: PaperFileSummary[] }[];
   next: PaperVoidCursor | null;
 };
 
@@ -429,9 +429,28 @@ export async function paperVoidHistory3(input: Session, leaseId: string,
   try {
     const value = await (deps.transaction ?? svc)(session.userId, async (client) => {
       await pin(client, session);
-      return (await client.query<{ result: unknown }>(
+      const result = (await client.query<{ result: unknown }>(
         "SELECT app.b001s3b_paper_void_history($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::timestamptz,$7::uuid,$8::integer) AS result",
         [...sessionArgs(session), leaseId, cursor?.voidedAt ?? null, cursor?.contractId ?? null, limit])).rows[0]?.result;
+      const page = result as { status?: string; items?: Record<string, unknown>[] } | null;
+      if (page?.status !== "ok" || !Array.isArray(page.items)) return result;
+      const ids = page.items.map(item => item.contractId).filter(isUuid);
+      if (ids.length) {
+        // Only gateway-admitted records, pinned to session org/lease. The record audit identifies the uploader;
+        // private contract tables have no service-role SELECT grant and must remain gateway-only.
+        const people = await client.query<{ id: string; uploaded_by: string; name: string | null }>(
+          `SELECT a.row_id AS id, a.actor_user_id::text AS uploaded_by, u.display_name AS name
+             FROM public.audit_log a LEFT JOIN public.profiles u ON u.id=a.actor_user_id
+            WHERE a.org_id=$1 AND a.new_row->>'leaseId'=$2::text AND a.row_id=ANY($3::text[])
+              AND a.table_name='lease_paper_contracts' AND a.event_type='paper_contract_recorded'
+              AND a.action='insert'`,
+          [session.orgId, leaseId, ids]);
+        for (const item of page.items) {
+          const person = people.rows.find(row => row.id === item.contractId);
+          if (person) item.uploadedBy = { id: person.uploaded_by, name: person.name };
+        }
+      }
+      return result;
     });
     const v = value as Record<string, unknown> | null;
     if (v?.status !== "ok" || !Number.isInteger(v.total) || (v.total as number) < 0 || !Array.isArray(v.items)) return null;
@@ -444,6 +463,7 @@ export async function paperVoidHistory3(input: Session, leaseId: string,
         || !Array.isArray(files) || !files.every(f => isUuid(f.id) && typeof f.name === "string" && typeof f.mime === "string" && MIMES.has(f.mime) && Number.isInteger(f.size))) return null;
       items.push({ contractId: item.contractId, voidedAt: item.voidedAt, voidedBy: { id: by.id, name: typeof by.name === "string" ? by.name : null },
         reason: item.reason, signedOn: item.signedOn, recordedAt: item.recordedAt,
+        uploadedBy: item.uploadedBy as { id: string; name: string | null } | undefined,
         files: files.map(f => ({ id: f.id as string, name: f.name as string, mime: f.mime as string, size: f.size as number })) });
     }
     const more = items.length > limit, result = items.slice(0, limit), last = result.at(-1);

@@ -441,3 +441,143 @@ test("B-117: readMoneyPage passes the shown report ids to the change-line reader
   assert.equal(failed.bills.state, "ready");
   assert.equal("changes" in await model.readMoneyPage(session, { month: "2026-11" }, deps), false, "no reader: no key");
 });
+
+// B-127 / MGT-165-AC1–AC3: approved Round 25 summary, using the same monthly bill population.
+const summaryBills = { ...bills, overdue: [{ currency: "TWD", amountMinor: "2200000" }] };
+const summaryDeps = { ...deps, bills: async () => summaryBills };
+const summaryGroup = (html: string) => html.match(/<form[^>]*aria-label="需要處理"[^>]*>[\s\S]*?<\/form>/)?.[0] ?? "";
+function summarySubmit(html: string, state: string) {
+  const group = summaryGroup(html);
+  const button = group.match(new RegExp(`<button[^>]*data-testid="money-summary-${state}"[^>]*>`))?.[0];
+  assert.ok(button, `missing ${state} button`);
+  return { month: group.match(/name="month" value="([^"]+)"/)![1], tab: button.match(/value="([^"]+)"/)![1] };
+}
+
+test("MGT-165-AC1: verbatim summary counts bill rows, amount is month overdue remainder, never reports or all-period balance", () => {
+  const html = render({ bills: summaryBills });
+  const group = summaryGroup(html).replace(/<[^>]*>/g, "");
+  assert.equal(group, "逾期未繳 NT$22,000・1 筆已回報・待確認 1 筆待繳 1 筆");
+  assert.doesNotMatch(group, /90,000|32,000|未到期|已繳|錢包|餘額/);
+  assert.equal((summaryGroup(html).match(/<button/g) ?? []).length, 3);
+  assert.ok(html.indexOf('class="v3-money-lead"') < html.indexOf('aria-label="需要處理"'));
+  assert.ok(html.indexOf('aria-label="需要處理"') < html.indexOf('class="card v3-money-card"'));
+  const paged = summaryGroup(render({ bills: { ...summaryBills, rows: [], nextCursor: "next", counts: { ...bills.counts, overdue: 61 } } }));
+  assert.match(paged, /NT\$22,000・61 筆/);
+});
+
+test("MGT-165-AC2: native GET button toggles, switches exclusively, and keeps the selected bucket through paging", async () => {
+  let data = await model.readMoneyPage(session, { month: "2026-11" }, summaryDeps);
+  for (const state of ["overdue", "reported", "due_today"] as const) {
+    const params = summarySubmit(render(data), state);
+    const inputs: unknown[] = [];
+    data = await model.readMoneyPage(session, params, { ...summaryDeps, bills: async (_s, input) => { inputs.push(input); return summaryBills; } });
+    assert.deepEqual(inputs, [{ month: "2026-11", status: state, cursor: undefined }]);
+    const html = render(data);
+    assert.equal((summaryGroup(html).match(/aria-pressed="true"/g) ?? []).length, 1);
+    assert.equal((html.match(/data-testid="money-bill"/g) ?? []).length, 1);
+    assert.match(html, new RegExp(`data-status="${state}"`));
+    assert.doesNotMatch(html, /data-testid="money-other"|data-testid="money-report-only"/);
+    const paging = render({ ...data, bills: { ...summaryBills, nextCursor: "next" } });
+    assert.ok(paging.includes(`tab=${params.tab}&amp;cursor=next`));
+  }
+  data = await model.readMoneyPage(session, summarySubmit(render(data), "due_today"), summaryDeps);
+  assert.equal(data.tab, "all");
+  assert.equal((summaryGroup(render(data)).match(/aria-pressed="true"/g) ?? []).length, 0);
+  assert.equal((render(data).match(/data-testid="money-bill"/g) ?? []).length, 5);
+});
+
+test("MGT-165-AC2: changing month clears every summary selection and cursor", async () => {
+  for (const state of ["overdue", "reported", "due_today"]) {
+    const data = await model.readMoneyPage(session, summarySubmit(render({ bills: summaryBills }), state), summaryDeps);
+    const html = render({ ...data, cursor: "old" });
+    const nav = html.match(/<nav class="v3-money-month"[\s\S]*?<\/nav>/)![0];
+    for (const month of ["2026-10", "2026-12"]) assert.ok(nav.includes(`month=${month}&amp;tab=all`));
+    assert.doesNotMatch(nav, /needs_|cursor=/);
+    const next = await model.readMoneyPage(session, { month: "2026-12", tab: "all" }, summaryDeps);
+    assert.doesNotMatch(summaryGroup(render(next)), /aria-pressed="true"/);
+  }
+});
+
+test("MGT-165-AC3: zero selected rows uses the approved month sentence and keeps the clear button", async () => {
+  for (const state of ["overdue", "reported", "due_today"] as const) {
+    const empty = { ...summaryBills, counts: { ...bills.counts, [state]: 0 }, rows: [], overdue: [] };
+    const data = await model.readMoneyPage(session, summarySubmit(render({ bills: summaryBills }), state), { ...deps, bills: async () => empty });
+    const html = render(data);
+    assert.match(html, /11 月沒有應繳的帳單。/);
+    assert.equal(summarySubmit(html, state).tab, "all");
+    assert.match(summaryGroup(html).replace(/<[^>]*>/g, ""), new RegExp(state === "overdue" ? "NT\\$0・0 筆" : `${state === "reported" ? "已回報・待確認" : "待繳"} 0 筆`));
+  }
+});
+
+test("MGT-165-AC1 permission parity: accountant/manager/admin and custom effective denial", async () => {
+  for (const role of ["admin", "manager", "accountant"] as const) {
+    const data = await model.readMoneyPage({ ...session, role }, { month: "2026-11" }, summaryDeps);
+    assert.equal((summaryGroup(render({ ...data, session: { ...session, role } })).match(/<button/g) ?? []).length, 3);
+  }
+  const billOnly: Session = { ...session, customRole: { orgId: "org", userId: "user", sessionId: "session", nativeRole: "admin", assigned: true, keys: ["stmt.view"], photos: false, audit: false } };
+  for (const actor of [session, billOnly]) {
+    let inputStatus: unknown = "not called";
+    const data = await model.readMoneyPage(actor, { month: "2026-11", tab: "needs_reported", cursor: "private" }, {
+      ...summaryDeps, bills: async (_s, input) => { inputStatus = input.status; assert.equal(input.cursor, undefined); return summaryBills; },
+      reports: async () => { assert.notEqual(actor, billOnly); throw new FlowError("errors.forbidden"); },
+    });
+    assert.equal(inputStatus, undefined); assert.equal(data.tab, "all");
+    const html = render({ ...data, session: actor });
+    assert.doesNotMatch(html, /money-summary-reported|已回報|data-status="reported"/);
+    assert.match(summaryGroup(html), /money-summary-overdue/);
+  }
+  const denied = render({ bills: { state: "forbidden" }, reports });
+  assert.equal(summaryGroup(denied), "");
+});
+
+test("MGT-165-AC1: unavailable reports never expose the reported summary or apply a hidden-status filter", async () => {
+  for (const state of ["off", "unavailable"] as const) {
+    const inputs: unknown[] = [];
+    const data = await model.readMoneyPage(session, { tab: "needs_reported", cursor: "old" }, { ...summaryDeps,
+      bills: async (_s, input) => { inputs.push(input); return summaryBills; }, reports: async () => ({ state }),
+    });
+    assert.equal(data.tab, "all");
+    assert.deepEqual(inputs, [{ month: "2026-11", status: undefined, cursor: undefined }]);
+    assert.doesNotMatch(summaryGroup(render(data)), /已回報|money-summary-reported/);
+  }
+  assert.equal(summaryGroup(render({ bills: { state: "unavailable" } })), "");
+});
+
+test("MGT-165-AC1: unapproved translations and non-TWD overdue presentation are omitted", () => {
+  assert.equal(summaryGroup(render({ session: { ...session, locale: "en" }, bills: summaryBills })), "");
+  assert.doesNotMatch(summaryGroup(render({ bills: { ...summaryBills, overdue: [{ currency: "USD", amountMinor: "2200000" }] } })), /money-summary-overdue|NT\$/);
+});
+
+test("MGT-165-AC2: due-today includes partial due today, excludes partial future and stopped rows", () => {
+  const rows = [
+    { ...bill("partial"), leaseId: "partial-due", dueDate: "2026-11-14" },
+    { ...bill("partial"), leaseId: "partial-future", dueDate: "2026-11-15" }, bill("stopped"),
+  ];
+  const html = render({ tab: "needs_due_today", bills: { ...summaryBills, rows } });
+  assert.equal((html.match(/data-testid="money-bill"/g) ?? []).length, 1);
+  assert.match(html, /id="bill-partial-due"/); assert.doesNotMatch(html, /id="bill-partial-future"|id="bill-stopped"/);
+});
+
+test("MGT-165-AC1: conflicting reports snapshot hides the selected reported list and summary", async () => {
+  const data = await model.readMoneyPage(session, { month: "2026-11", tab: "needs_reported" }, {
+    ...summaryDeps, reports: async () => ({ ...reports, attached: [], nextCursor: null }),
+  });
+  assert.equal(data.reports.state, "unavailable"); assert.equal(data.bills.state, "unavailable");
+  const html = render(data);
+  assert.doesNotMatch(html, /money-summary-reported|data-testid="money-bill"|data-status="reported"|沒有應繳的帳單/);
+  assert.match(html, /再試一次/);
+});
+
+test("MGT-165-AC1/AC2: summary buttons have the approved mobile wrap, 44px target and visible selected/focus states", () => {
+  const css = postcss.parse(source("public/brand/v3/money.css"));
+  const declarations = (selector: string) => {
+    const values: Record<string, string> = {};
+    css.walkRules(rule => { if (rule.selector === `html[data-brand="v2"][data-brand-v3] ${selector}`)
+      rule.walkDecls(decl => { values[decl.prop] = decl.value; }); });
+    return values;
+  };
+  assert.equal(declarations(".v3-money-summary")["flex-wrap"], "wrap");
+  assert.equal(declarations(".v3-money-summary button")["min-height"], "44px");
+  assert.equal(declarations('.v3-money-summary button[aria-pressed="true"]')["border-color"], "var(--c-primary)");
+  assert.ok(declarations(".v3-money :is(a, button):focus-visible").outline);
+});

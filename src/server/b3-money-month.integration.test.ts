@@ -655,3 +655,41 @@ test("LPQ-18 / PLT-54: an invalid properties.timezone makes the 收款 month pag
   await query("UPDATE properties SET timezone = 'Asia/Taipei' WHERE id = $1", [o.property]);
   assert.equal((await bills(o.staff.admin)).counts.all, 1);
 });
+
+// B-127 / MGT-165-AC1: prepared for the disposable-DB gate; executor must not run DB tests.
+test("MGT-165-AC1: monthly summary totals match all state rows across pages, roles and lease-end flag variants", async () => {
+  const o = await org();
+  const partialOverdue = await lease(o);
+  const partiallyPaid = await invoice(partialOverdue, { due: "2030-04-30", amount: "2000" });
+  await settle(partialOverdue, partiallyPaid, "500");
+  await invoice(partialOverdue, { due: "2030-04-30", amount: "1000" }); // two invoices, one month row; remaining 2500
+  for (let n = 0; n < 50; n++) await invoice(await lease(o), { due: "2030-04-30", amount: "100" });
+  const reported = await lease(o);
+  await invoice(reported, { due: "2030-04-30" }); await pay(reported); await pay(reported); // one reported row, not two reports
+  const due = await lease(o), dueInvoice = await invoice(due);
+  await settle(due, dueInvoice, "200"); // partial, in the due_today filter bucket
+  await invoice(await lease(o), { due: "2030-05-02" });
+  const paid = await lease(o), paidInvoice = await invoice(paid, { due: "2030-04-30" }); await settle(paid, paidInvoice);
+  await invoice(await lease(o), { due: "2030-04-30", status: "void" });
+  await invoice(await lease(o), { month: "2030-04", due: "2030-04-01", amount: "9999" });
+  const foreign = await org(); await invoice(await lease(foreign), { due: "2030-04-30", amount: "99999" });
+  const counts = { all: 55, overdue: 51, reported: 1, due_today: 1, future: 1, paid: 1 };
+  const overdue = [{ currency: "TWD", amountMinor: "7500" }];
+  for (const role of ["admin", "manager", "accountant"] as const) for (const leaseEnd of [false, true]) {
+    const deps = { ...ON, leaseEnd: async () => leaseEnd };
+    const first = await bills(o.staff[role], { month: MONTH, status: "overdue" }, deps);
+    assert.deepEqual(first.counts, counts); assert.deepEqual(first.overdue, overdue);
+    assert.equal(first.rows.length, 50); assert.ok(first.nextCursor);
+    const second = await bills(o.staff[role], { month: MONTH, status: "overdue", cursor: first.nextCursor }, deps);
+    assert.deepEqual(second.counts, counts); assert.deepEqual(second.overdue, overdue);
+    const allOverdue = [...first.rows, ...second.rows];
+    assert.equal(allOverdue.length, 51); assert.equal(new Set(allOverdue.map(row => row.leaseId)).size, 51);
+    assert.ok(allOverdue.every(row => row.status === "overdue"));
+    assert.equal(allOverdue.reduce((sum, row) => sum + BigInt(row.remainingMinor), BigInt(0)).toString(), "7500");
+    for (const status of ["reported", "due_today", "future", "paid"] as const) {
+      const filtered = await bills(o.staff[role], { month: MONTH, status }, deps);
+      assert.equal(filtered.rows.length, counts[status]);
+      assert.deepEqual(filtered.overdue, overdue); // selected state never narrows the month summary
+    }
+  }
+});

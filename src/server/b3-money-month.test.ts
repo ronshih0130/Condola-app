@@ -274,3 +274,19 @@ test("other-report page cursor stays in the other group, with full timestamp pre
     id: id(1), date: "2030-02-30T23:00:00.123456Z", group: 0 })).toString("base64url");
   assert.deepEqual(await moneyMonthReports(session, { month, cursor: bad }, { ...ON, transaction: never }), { state: "unavailable" });
 });
+
+test("MGT-165-AC1: overdue amount comes from the same complete month summary before pagination, under the existing read authority", async () => {
+  const overdue = [{ currency: "TWD", amountMinor: "9007199254740993" }];
+  const calls: string[] = [];
+  const result = await moneyMonthBills(session, { month, status: "overdue" }, { ...ON, leaseEnd: async () => false,
+    transaction: mockTx(sql => {
+      calls.push(sql);
+      return { rows: sql === BILLS_SUMMARY_SQL_FOR_TEST ? [{ ...summary, overdue }] : [] };
+    }),
+  });
+  assert.equal(result.state, "ready"); if (result.state !== "ready") return;
+  assert.deepEqual(result.overdue, overdue);
+  assert.deepEqual(result.rows, []);
+  assert.deepEqual(calls, [BILLS_SUMMARY_SQL_FOR_TEST, BILLS_LIST_SQL_FOR_TEST]);
+  assert.match(BILLS_SUMMARY_SQL_FOR_TEST, /SELECT currency, sum\(remaining\)::text AS "amountMinor"\s+FROM selected_bills WHERE filter_status = 'overdue' GROUP BY currency/);
+});

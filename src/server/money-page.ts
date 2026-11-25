@@ -1,4 +1,4 @@
-import { moneyMonthBills, moneyMonthReports, type MoneyMonthBill, type MoneyMonthBills, type MoneyMonthReports } from "./b3-money-month";
+import { moneyMonthBills, moneyMonthReports, type MoneyMonthBill, type MoneyMonthBills, type MoneyMonthReports, type MoneyMonthFilterStatus } from "./b3-money-month";
 import { FlowError, logServerError } from "./errors";
 import { can } from "./perms";
 import { moneyMonthChangeLines, type MoneyChangeLines } from "./b117-money-lines";
@@ -6,18 +6,29 @@ import type { Session } from "./types";
 
 export type MoneyBills = MoneyMonthBills | { state: "forbidden" };
 export type MoneyReports = MoneyMonthReports | { state: "forbidden" };
-export type MoneyTab = "all" | "yours" | "overdue" | "future" | "paid";
+export type MoneySummaryTab = "needs_overdue" | "needs_reported" | "needs_due_today";
+export type MoneyTab = "all" | "yours" | "overdue" | "future" | "paid" | MoneySummaryTab;
 export type MoneyParams = { month?: string; tab?: string; error?: string; cursor?: string };
+// MGT-165: distinguish summary selections from the existing tabs so only the summary resets on month change.
+export function isMoneySummaryTab(tab: string): tab is MoneySummaryTab {
+  return tab === "needs_overdue" || tab === "needs_reported" || tab === "needs_due_today";
+}
+export function moneyReadStatus(tab: MoneyTab): MoneyMonthFilterStatus | undefined {
+  if (tab === "needs_overdue") return "overdue";
+  if (tab === "needs_reported" || tab === "yours") return "reported";
+  if (tab === "needs_due_today") return "due_today";
+  return tab === "all" ? undefined : tab;
+}
 // MGT-141: keep the five tabs and the reader's underlying due-state buckets.
 // Partial on the due day appears in all (there is no due_today tab), never paid.
 // A pending report retains precedence and belongs to yours, even on a partial bill.
 // PLT-54: the partial bucket uses the row's own property date, the same one the reader classified with.
 export function moneyBillMatchesTab(row: MoneyMonthBill, tab: MoneyTab): boolean {
   const bucket = row.status === "partial" ? row.dueDate > row.propertyToday ? "future" : "due_today" : row.status;
-  return tab === "all" || bucket === (tab === "yours" ? "reported" : tab);
+  return tab === "all" || bucket === moneyReadStatus(tab);
 }
 export function moneyTab(value?: string): MoneyTab {
-  return value === "yours" || value === "overdue" || value === "future" || value === "paid" ? value : "all";
+  return value === "yours" || value === "overdue" || value === "future" || value === "paid" || (value !== undefined && isMoneySummaryTab(value)) ? value : "all";
 }
 export function validMoneyMonth(value?: string): value is string {
   return typeof value === "string" && /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(value);
@@ -53,23 +64,25 @@ export async function readMoneyPage(session: Session, params: MoneyParams, given
   // would otherwise tell a stmt.view-only viewer which bills have a pending report (Codex r2 I1).
   const requested = moneyTab(params.tab);
   let tab = requested;
-  if (tab === "yours" && !can(session, "pay.record")) tab = "all";
+  if ((tab === "yours" || tab === "needs_reported") && !can(session, "pay.record")) tab = "all";
   let month = validMoneyMonth(params.month) ? params.month : deps.now().toISOString().slice(0, 7);
   const reportCursor = () => tab === "yours" ? params.cursor : undefined;
   const readBills = () => safeRead(async (): Promise<MoneyBills> => can(session, "stmt.view")
-    ? deps.bills(session, { month, status: tab === "all" ? undefined : tab === "yours" ? "reported" : tab,
+    ? deps.bills(session, { month, status: moneyReadStatus(tab),
       cursor: tab === "yours" || tab !== requested ? undefined : params.cursor }, flag) : { state: "forbidden" });
   const readReports = () => safeRead(async (): Promise<MoneyReports> => can(session, "pay.record")
     ? deps.reports(session, { month, cursor: reportCursor() }, flag) : { state: "forbidden" });
   // Reports first: an effective denial (e.g. a custom role without pay.record) also drops 輪到你 before bills are filtered.
   let reports = await readReports();
   if (tab === "yours" && reports.state === "forbidden") tab = "all";
+  if (tab === "needs_reported" && reports.state !== "ready") tab = "all";
   let bills = await readBills();
   const calendar = bills.state === "ready" ? bills : reports.state === "ready" ? reports : undefined;
   if (!validMoneyMonth(params.month) && calendar && calendar.today.slice(0, 7) !== month) {
     month = calendar.today.slice(0, 7);
     reports = await readReports();
     if (tab === "yours" && reports.state === "forbidden") tab = "all";
+    if (tab === "needs_reported" && reports.state !== "ready") tab = "all";
     bills = await readBills();
   }
   if (bills.state === "ready" && reports.state === "ready") {
@@ -83,6 +96,9 @@ export async function readMoneyPage(session: Session, params: MoneyParams, given
     const completeReports = reportCursor() === undefined && reports.nextCursor === null;
     if (conflictingReport || (completeReports && bills.rows.some(row => row.status === "reported" && !attachedIds.has(row.leaseId)))) {
       reports = { state: "unavailable" };
+      // MGT-165: a conflicting snapshot cannot disclose a list filtered to a status we now hide.
+      // Keep the retry selection, but do not render its counts/rows as trustworthy data.
+      if (tab === "needs_reported") bills = { state: "unavailable" };
     }
   }
   // B-117 (TEN-53-AC9b, Q35): the 來源 lines for withdrawn and edited reports. Their own snapshot; a failed read only
