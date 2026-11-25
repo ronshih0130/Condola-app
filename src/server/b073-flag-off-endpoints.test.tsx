@@ -1,3 +1,4 @@
+import { withoutPaperOwnerUi } from "./b001-s3-paper-ui-reviewed-edits";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
@@ -1118,7 +1119,8 @@ async function runGatePage(source: string, page: GatePage, sc: PageScenario) {
 test("Lauren 2d withPageFlagGate pages: flag OFF and every other path behave exactly as before the migration", async () => {
   for (const page of gatePages) {
     const base = execFileSync("git", ["show", `${PAGE_GATE_BASE}:${page.path}`], { encoding: "utf8" });
-    const head = read(page.path);
+    // Spec-Change: OWN-37-AC3, hub 07-brand/brand-3.0-1113/stories.md. The new slot has separate paper admission tests.
+    const head = page.path === "src/app/o/units/[unitId]/page.tsx" ? withoutPaperOwnerUi(read(page.path)) : read(page.path);
     assert.notEqual(head, base, `${page.path} is migrated`);
     for (const sc of pageScenarios) {
       if (sc.itemOnly && !page.item) continue;
@@ -1218,5 +1220,31 @@ test("B-124 stopLeaseEndBillAction and stopReceiptAction: flag OFF and a failed 
       await assert.rejects(action(input), /^Error: NEXT_NOT_FOUND$/, `${name} ${label}`);
       assert.deepEqual(calls, ["consent", "session", "flag", "notFound"], `${name} ${label}: no input, gateway or write before the 404`);
     }
+  }
+});
+
+// B001-S3 paper UI / OWN-37-AC3. paperContractAvailableFor includes the env kill + org paper flag + brand_v3.
+const paperUiPages = ["src/app/o/units/[unitId]/contracts/page.tsx"];
+test("paper UI page registry: OFF or failed admission reads no input/data and writes nothing", async () => {
+  for (const path of paperUiPages) for (const fail of [false, true]) {
+    const calls: string[] = [];
+    const allowed = new Map<string, Record<string, unknown>>([
+      ["@/server/consent-gate", { requireCurrentConsent: async () => { calls.push("consent"); } }],
+      ["@/server/session", { getSession: async () => { calls.push("session"); return { orgId: ORG, kind: "owner" }; } }],
+      ["@/server/flag-gate", { FLAG_GATE }],
+      ["@/server/paper-contract-v3", { paperContractAvailableFor: async () => {
+        calls.push("paper-admission");
+        // Exercise the real predicate's fail-closed semantics with no DB/environment access.
+        const { paperContractAvailableFor } = await import("./paper-contract-v3");
+        return paperContractAvailableFor({ orgId: ORG }, { env: { PAPER_CONTRACT_V3_ENABLED: "true" },
+          lookupFlag: async () => { if (fail) throw new Error("lookup failed"); return false; }, brand: async () => { throw new Error("unexpected brand read"); } });
+      } }],
+      ["next/navigation", { notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); } }],
+    ]);
+    const route = compile(read(path), (name: string) => recordingDependency(name, calls, allowed.get(name)));
+    const Page = route.default as (props: unknown) => Promise<unknown>;
+    calls.length = 0;
+    await assert.rejects(() => Page({ params: trackPageInput("params", { unitId: UNIT }, calls), searchParams: trackPageInput("searchParams", {}, calls) }), /^Error: NEXT_NOT_FOUND$/);
+    assert.deepEqual(calls, ["consent", "session", "paper-admission", "notFound"]);
   }
 });
