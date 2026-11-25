@@ -95,10 +95,10 @@ export function RepairsView({ data, locale, params, panel }: {
         const action = repairAction(row, data.canDispatch, locale);
         const href = repairsHref({ ...base, panel: action.panel, ticket: row.id });
         return <tr key={row.id} data-testid="repair-row" data-bucket={row.bucket}>
-          <td><Link className="v3-ops-row-link" href={href} scroll={false}>
+          <td><Link data-focus-key={`${row.id}:${action.panel}:row`} className="v3-ops-row-link" href={href} scroll={false}>
             <strong>#{row.number} {row.title}</strong><span>{[displaySampleName(row.place), row.handler ? displaySampleName(row.handler) : ""].filter(Boolean).join("・")}</span></Link></td>
           <td data-label={t("i_status")}><span className="v3-ops-badges"><span className="v3-ops-badge">{repairChip(row, locale)}</span></span></td>
-          <td><Link className="btn v3-ops-action" href={href} scroll={false}>{action.label}</Link></td>
+          <td><Link data-focus-key={`${row.id}:${action.panel}`} className="btn v3-ops-action" href={href} scroll={false}>{action.label}</Link></td>
         </tr>;
       })}</tbody></table>}
     </ResponsiveList>

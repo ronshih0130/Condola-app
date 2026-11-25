@@ -34,6 +34,8 @@ const money: React.ComponentProps<typeof MoneyPage> = { session, month:bill.mont
   reports:{state:"ready",month:bill.month,today:bill.propertyToday,timezone:"Asia/Taipei",yourTurn:1,attachedCount:1,otherCount:0,otherScope:"all_pending",attached:[report],other:[],nextCursor:null} };
 const repair: React.ComponentProps<typeof RepairsView> = { locale:"zh-TW",params:{}, data:{state:"ready",filter:"default",open:1,cancelled:1,canCreate:true,canDispatch:true,notice:false,wideReady:true,
   rows:[{id:"ticket",number:"1",title:"浴室天花板滴水",place:"信義路 2 樓",status:"assigned",bucket:"progress",handler:"測試師傅",reportedDate:"2026-11-20",today:"2026-11-25",waitingDays:5,ownerApproval:"more_information"}],filterCounts:{all:1,dispatch:0,progress:1,cancelled:1}} };
+// PR-092 a permits only stable focus attributes in the otherwise exact narrow baseline.
+const withoutFocusKeys = (html: string) => html.replace(/ data-focus-key="[^"]*"/g, "");
 function fixture(kind: string, baseline = false, locale: "zh-TW" | "en" = "zh-TW", panel = false) {
   return kind === "money"
     ? moneyViews[Number(baseline)]({...money,session:{...session,locale},panel:panel ? <aside>panel</aside> : null})
@@ -43,7 +45,7 @@ function fixture(kind: string, baseline = false, locale: "zh-TW" | "en" = "zh-TW
 test("MGT-166-AC7: repairs wide-off render equals origin/main, without wrappers", () => {
   for (const locale of ["zh-TW","en"] as const) for (const panel of [false,true]) for (const empty of [false,true]) {
     const props = {...repair,locale,params:panel ? {panel:"progress"} : {},data:repair.data.state === "ready" ? {...repair.data,wideReady:false,rows:empty ? [] : repair.data.rows} : repair.data};
-    assert.equal(render(repairViews[0](props)), render(repairViews[1](props)));
+    assert.equal(withoutFocusKeys(render(repairViews[0](props))), render(repairViews[1](props)));
   }
 });
 test("MGT-166-AC7: eligible SSR includes both projections; narrow DOM differs only by responsive CSS classes", () => {
@@ -54,10 +56,10 @@ test("MGT-166-AC7: eligible SSR includes both projections; narrow DOM differs on
     assert.ok(wide.includes('v3-wide-only'));
     assert.equal(ssr.split(wide).length, 2, `${kind}: exactly one SSR wide slot`);
     const current = ssr.replace(wide, "").replace(" v3-wide-container", "").replaceAll(" v3-narrow-only", "");
-    assert.equal(current, render(fixture(kind, true)));
+    assert.equal(withoutFocusKeys(current), render(fixture(kind, true)));
     for (const locale of ["zh-TW", "en"] as const) for (const panel of [false, true]) {
       if (locale === "zh-TW" && !panel) continue;
-      assert.equal(render(fixture(kind, false, locale, panel)), render(fixture(kind, true, locale, panel)));
+      assert.equal(withoutFocusKeys(render(fixture(kind, false, locale, panel))), render(fixture(kind, true, locale, panel)));
     }
   }
 });
@@ -133,7 +135,8 @@ test("MGT-166-AC1/AC7: real Chrome/full stack exact thresholds, row overflow, ta
       for(const key of ["before","narrowBefore","wide","children","after"] as const) serialized[key]=render(props[key]);
       await page.evaluate(`window.mountList(${JSON.stringify(serialized)})`);
       await page.waitForFunction(() => !!document.querySelector('.v3-money-table,.v3-ops-table') && !document.querySelector('.v3-wide-only'));
-      const narrow=await page.evaluate(`(() => {const table=document.querySelector('.v3-money-table,.v3-ops-table');const cell=table.querySelector('tbody tr:last-child td:first-child');return {radius:getComputedStyle(cell).borderBottomLeftRadius,table:table.outerHTML.replace(' v3-narrow-only',''),tabs:document.querySelector('.v3-money-tabs')?.outerHTML};})()`);
+      const narrow=await page.evaluate<{radius:string;table:string;tabs?:string}>(`(() => {const table=document.querySelector('.v3-money-table,.v3-ops-table');const cell=table.querySelector('tbody tr:last-child td:first-child');return {radius:getComputedStyle(cell).borderBottomLeftRadius,table:table.outerHTML.replace(' v3-narrow-only',''),tabs:document.querySelector('.v3-money-tabs')?.outerHTML};})()`);
+      narrow.table = withoutFocusKeys(narrow.table);
       assert.deepEqual(narrow,baseline,`${kind}: narrow DOM and corners at 1100`);
       for(const width of [390,1100,1280,threshold-1,threshold,1440,threshold-1]) {
         await page.setViewportSize({width,height:900});
@@ -163,11 +166,160 @@ test("MGT-166-AC1/AC7: real Chrome/full stack exact thresholds, row overflow, ta
       for(const locale of ["zh-TW","en"] as const) for(const panel of [false,true]) {
         if(locale==="zh-TW"&&!panel) continue;
         const off=fixture(kind,false,locale,panel), old=fixture(kind,true,locale,panel);
-        assert.equal(render(off),render(old),`${kind} ${locale} panel=${panel}: exact off DOM`);
+        assert.equal(withoutFocusKeys(render(off)),render(old),`${kind} ${locale} panel=${panel}: exact off DOM`);
         await page.setViewportSize({width:1600,height:900});
         await page.setContent(shell(render(off),cssStack(false)));
         assert.equal(await page.locator('.v3-wide-table').count(),0);
       }
     }
   } finally {await browser.close();}
+});
+
+test("MGT-166-AC7 PR-092 a: stable row actions and other reports in both projections", () => {
+  const node = fixture("money");
+  const slots = listSlots(node);
+  for (const part of [slots.wide, slots.children]) assert.match(render(part), /data-focus-key="synthetic-report:confirm"/);
+  const repairs = listSlots(fixture("repair"));
+  for (const part of [repairs.wide, repairs.children]) assert.match(render(part), /data-focus-key="ticket:progress"/);
+  assert.equal(money.reports.state, "ready");
+  if (money.reports.state !== "ready") return;
+  const other = {...report, id:"other", billRows:[]};
+  const yours = moneyViews[0]({...money, tab:"yours", payConfirm:false, reports:{...money.reports, other:[other], otherCount:1}});
+  assert.match(render(listSlots(yours).wide), /name="paymentId" value="other"/);
+});
+test("MGT-166-AC1 PR-092 a: scroll instead of clipping, no dead panel guard", () => {
+  const css = readFileSync("public/brand/v3/shell.css", "utf8");
+  assert.match(css, /overflow-x:auto/);
+  assert.doesNotMatch(css, /data-panel-open/);
+  assert.doesNotMatch(readFileSync("src/components/v3/m/responsive-list.tsx", "utf8"), /panelOpen|data-panel-open/);
+});
+
+test("MGT-166-AC7 PR-092 a: history action keeps the bill anchor", () => {
+  const props = {...money, leaseEnd:{ui:{status:()=>null, Chip:()=>null, subline:()=>null, amount:()=>null,
+    Actions:({logHref}: {logHref:string})=><a href={logHref}>看紀錄</a>}, canStop:false, canRead:true, remind:false, history:null}};
+  if (props.bills.state !== "ready") return;
+  const stopped = {...bill, status:"stopped" as const, leaseEnd:{ended:true,endDate:"2026-11-20",canStop:false,canVoid:false,counted:false,bills:[],
+    stop:{count:1,kind:"void" as const,amountMinor:"1200000",items:[]}}};
+  const node = moneyViews[0]({...props, bills:{...props.bills,rows:[stopped]}, reports:{state:"forbidden"}});
+  for (const part of [listSlots(node).wide,listSlots(node).children])
+    assert.match(render(part), /&amp;log=synthetic-lease#bill-synthetic-lease/);
+});
+
+test("MGT-166-AC1/AC7 PR-092 a: real Chrome drawer focus on both lists at 1400 and 800", async () => {
+  const bundled = await build({bundle:true,write:false,platform:"browser",format:"iife",define:{"process.env.NODE_ENV":'"production"'},stdin:{resolveDir:process.cwd(),loader:"tsx",contents:`
+    import React, {useState} from 'react';
+    import {createRoot} from 'react-dom/client';
+    import {ResponsiveList} from './src/components/v3/m/responsive-list';
+    import {OpsDrawer} from './src/components/v3/m/ops-drawer';
+    window.mountFocus = (slots, query, direct) => {
+      function App() {
+        const [panel,setPanel] = useState(false);
+        function nodes(html) {
+          const t=document.createElement('template'); t.innerHTML=html;
+          function convert(n,i) {
+            if(n.nodeType===3) return n.textContent;
+            if(n.nodeType!==1) return null;
+            const p={key:i};
+            for(const a of n.attributes) {
+              if(a.name==='style') continue;
+              p[a.name==='class'?'className':a.name==='colspan'?'colSpan':a.name]=a.value;
+            }
+            if(n.matches('a[data-focus-key]')) p.onClick=e=>{
+              e.preventDefault(); history.replaceState({},'',query);
+              if(direct) { e.currentTarget.blur(); }
+              setPanel(true);
+            };
+            return React.createElement(n.localName,p,...Array.from(n.childNodes,convert));
+          }
+          return Array.from(t.content.childNodes,convert);
+        }
+        // Direct navigation exercises URL fallback, bypassing event capture.
+        window.openDirect=()=>{history.replaceState({},'',query); document.activeElement.blur(); setPanel(true);};
+        return <><ResponsiveList as={slots.as} className={slots.className} enabled={!panel}
+          before={nodes(slots.before)} wide={nodes(slots.wide)}>{nodes(slots.children)}</ResponsiveList>
+          {panel && <OpsDrawer titleId="focus-title"><h2 id="focus-title">Panel</h2><button data-ops-close="" id="close" onClick={()=>{history.replaceState({},'','/');setPanel(false);}}>Close</button></OpsDrawer>}</>;
+      }
+      createRoot(document.getElementById('focus-root')).render(<App/>);
+    };
+  `}});
+  const browser = await chromium.launch({channel:"chrome"});
+  try {
+    for (const kind of ["money","repair"]) for (const width of [1400,800]) for (const direct of [false,true]) {
+      const page=await browser.newPage({viewport:{width,height:900}});
+      await page.route("http://b131.test/**",route=>route.fulfill({body:shell('<div id="focus-root"></div>',cssStack(false)),contentType:"text/html"}));
+      await page.goto("http://b131.test/");
+      await page.addScriptTag({content:bundled.outputFiles[0].text});
+      const slots=listSlots(fixture(kind));
+      const serialized={as:slots.as,className:slots.className,before:render(slots.before),wide:render(slots.wide),children:render(slots.children)};
+      const query=kind==="money" ? "?confirm=synthetic-report" : "?panel=progress&ticket=ticket";
+      const key=kind==="money" ? "synthetic-report:confirm" : "ticket:progress";
+      await page.evaluate(`window.mountFocus(${JSON.stringify(serialized)},${JSON.stringify(query)},${direct})`);
+      // Wait for measurement: exactly one projection mounted (before it, SSR carries both).
+      await page.waitForFunction(`Boolean(document.querySelector('.v3-wide-table')) === ${width===1400} && Boolean(document.querySelector('.v3-money-table,.v3-ops-table')) === ${width!==1400}`);
+      const opener=page.locator(`a.btn[data-focus-key="${key}"]`);
+      await opener.focus();
+      if(direct) await page.evaluate('window.openDirect()'); else await page.keyboard.press('Enter');
+      await page.waitForFunction("document.activeElement?.id === 'close'");
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(`document.activeElement?.dataset.focusKey === ${JSON.stringify(key)}`);
+      assert.equal(await opener.evaluate(el=>el===document.activeElement),true,`${kind} ${width} direct=${direct}`);
+      await page.close();
+    }
+  } finally {await browser.close();}
+});
+
+test("MGT-166-AC1 PR-092 a: real Chrome 8-digit totals scroll, short totals do not", async () => {
+  const browser=await chromium.launch({channel:"chrome"});
+  try {
+    const page=await browser.newPage({viewport:{width:1302,height:900}});
+    const script=await clientHarness();
+    for(const large of [true,false]) {
+      if(money.bills.state!=="ready") throw new Error("fixture not ready");
+      const props={...money,bills:{...money.bills,filteredTotals:large ? [{status:"reported" as const,currency:"TWD",count:120,totalMinor:"2234567800",confirmedMinor:"1834567800",remainingMinor:"400000000"}] : money.bills.filteredTotals}};
+      const node=moneyViews[0](props), slots=listSlots(node);
+      await page.setContent(shell(render(node),cssStack(false)));
+      await page.addScriptTag({content:script});
+      const serialized:Record<string,unknown>={...slots};
+      for(const key of ["before","narrowBefore","wide","children","after"] as const) serialized[key]=render(slots[key]);
+      await page.evaluate(`window.mountList(${JSON.stringify(serialized)})`);
+      await page.waitForFunction("!!document.querySelector('.v3-wide-table') && !document.querySelector('.v3-money-table')");
+      const region=page.locator('.v3-wide-only');
+      if(large) {
+        await page.waitForFunction("document.querySelector('.v3-wide-only').getAttribute('tabindex') === '0'");
+        assert.equal(await region.getAttribute('aria-label'),await page.locator('.v3-wide-table').getAttribute('aria-label'));
+        assert.equal(await region.evaluate(el=>getComputedStyle(el).overflowX),'auto');
+        // Reach the action by keyboard, as a user would: Chrome scrolls the focused control into view.
+        await region.focus();
+        const action=page.locator('.v3-wide-action a.btn');
+        for(let i=0;i<40 && !(await action.evaluate(el=>el===document.activeElement));i++) await page.keyboard.press('Tab');
+        assert.equal(await action.evaluate(el=>el===document.activeElement),true,'action reachable by Tab');
+        assert.equal(await action.evaluate(el=>{
+          const region=el.closest('.v3-wide-only')!, r=region.getBoundingClientRect(), b=el.getBoundingClientRect();
+          return region.scrollWidth>region.clientWidth && b.left>=r.left && b.right<=r.right+1;
+        }),true,'button is fully reachable inside scroller');
+      } else {
+        assert.equal(await region.getAttribute('tabindex'),null);
+        assert.equal(await region.evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+      }
+    }
+  } finally {await browser.close();}
+});
+
+import { drawerFocusKey, restoreListFocus } from "../components/v3/m/list-focus";
+test("MGT-166-AC7 PR-092 a: URL identity and disconnected opener fallback preserve row action", () => {
+  assert.equal(drawerFocusKey('?confirm=report%3A1'), 'report:1:confirm');
+  assert.equal(drawerFocusKey('?panel=dispatch&ticket=ticket-2'), 'ticket-2:dispatch');
+  let focused = '';
+  const element = (key: string, connected = true, visible = true) => ({dataset:{focusKey:key}, isConnected:connected,
+    getClientRects:()=>visible ? [{}] : [], focus:()=>{focused=key;}});
+  const previous=element('report:1:confirm',false), wrongRow=element('other:confirm'), rowLink=element('report:1:confirm:row'), current=element('report:1:confirm');
+  const body=element('body');
+  const doc={body,querySelectorAll:()=>[wrongRow,rowLink,current]} as unknown as Document;
+  restoreListFocus(doc,previous as unknown as HTMLElement,'report:1:confirm');
+  assert.equal(focused,'report:1:confirm');
+  focused=''; restoreListFocus(doc,body as unknown as HTMLElement,'report:1:confirm');
+  assert.equal(focused,'report:1:confirm');
+  const narrow=element('ticket-2:dispatch');
+  restoreListFocus(doc,narrow as unknown as HTMLElement,'ticket-2:dispatch');
+  assert.equal(focused,'ticket-2:dispatch');
 });

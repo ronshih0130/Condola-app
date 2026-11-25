@@ -81,11 +81,11 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
   const reportDetails = (report: MoneyMonthReport) => <div className="v3-money-report" key={report.id} data-report-id={report.id}>
     <span>{moneyLabel(report.amountMinor, report.currency, locale)}・{edited(report) ?? <>{copy.tenantReport} {bills.state === "ready" ? date(new Intl.DateTimeFormat("en-CA", { timeZone: bills.timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(report.submittedAt))) : ""}</>}</span>
     <span className="v3-money-turn"><RoleAvatar role="m" locale={locale} decorative /><span>{copy.yours}</span>
-      {payConfirm ? <Link className="btn o" href={`${moneyHref(month, tab, cursor)}&confirm=${encodeURIComponent(report.id)}`} scroll={false}
+      {payConfirm ? <Link data-focus-key={`${report.id}:confirm`} className="btn o" href={`${moneyHref(month, tab, cursor)}&confirm=${encodeURIComponent(report.id)}`} scroll={false}
         data-testid="confirm-payment">{copy.confirm}</Link> : <form action={actionConfirmPayment}>
         <input type="hidden" name="paymentId" value={report.id} />
         <input type="hidden" name="returnTo" value={returnTo} />
-        <button type="submit" className="btn o" data-testid="confirm-payment">{copy.confirm}</button>
+        <button data-focus-key={`${report.id}:confirm`} type="submit" className="btn o" data-testid="confirm-payment">{copy.confirm}</button>
       </form>}
     </span>
   </div>;
@@ -133,9 +133,9 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
         extraReports={[...(tab === "yours" && reportReady ? reports.other : []), ...unmatched]}
         status={bill => leaseEnd?.ui.status(bill, locale, true)}
         billAction={bill => leaseEnd && bill.leaseEnd && ((leaseEnd.canStop && bill.leaseEnd.canStop && bill.leaseEnd.counted && bill.status !== "paid") || (leaseEnd.canRead && bill.leaseEnd.stop) || (leaseEnd.remind && bill.leaseEnd.ended && bill.leaseEnd.counted && bill.status !== "paid")) ? <leaseEnd.ui.Actions bill={bill} month={month} locale={locale} view={leaseEnd} oneAction
-          tenant={displaySampleName(bill.tenantName ?? "")} logHref={`${moneyHref(month, tab, cursor)}&log=${bill.leaseId}`} /> : null}
-        action={report => payConfirm ? <Link className="btn o" href={`${moneyHref(month, tab, cursor)}&confirm=${encodeURIComponent(report.id)}`} scroll={false}>{copy.confirm}</Link>
-          : <form action={actionConfirmPayment}><input type="hidden" name="paymentId" value={report.id} /><input type="hidden" name="returnTo" value={returnTo} /><button className="btn o" type="submit">{copy.confirm}</button></form>}
+          tenant={displaySampleName(bill.tenantName ?? "")} logHref={`${moneyHref(month, tab, cursor)}&log=${bill.leaseId}#bill-${bill.leaseId}`} /> : null}
+        action={report => payConfirm ? <Link data-focus-key={`${report.id}:confirm`} className="btn o" href={`${moneyHref(month, tab, cursor)}&confirm=${encodeURIComponent(report.id)}`} scroll={false}>{copy.confirm}</Link>
+          : <form action={actionConfirmPayment}><input type="hidden" name="paymentId" value={report.id} /><input type="hidden" name="returnTo" value={returnTo} /><button data-focus-key={`${report.id}:confirm`} className="btn o" type="submit">{copy.confirm}</button></form>}
         source={(bill, items) => <>{items.length ? (items.map(edited).find(Boolean) ?? copy.tenantReport) : "—"}
           {items.some(item => item.bankTransactionId) ? `・${copy.bank}` : ""}
           {changes?.withdrawn[bill.leaseId] && <span className="v3-money-sub">{when("withdrawnLine", changes.withdrawn[bill.leaseId])}</span>}

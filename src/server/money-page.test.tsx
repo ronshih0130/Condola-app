@@ -586,12 +586,12 @@ test("MGT-165-AC1/AC2: summary buttons have the approved mobile wrap, 44px targe
 });
 
 
-// Spec-Change: hub #135 / MGT-166-AC7: preserve original tabs; SSR carries both projections until measurement.
+// Spec-Change: Ron PR-092 a / MGT-166-AC7 permits data-focus-key only; hub #135: preserve original tabs; SSR carries both projections until measurement.
 test("MGT-166-AC7: narrow MoneyPage is origin/main rendered markup, including tabs and corners", () => {
   for (const locale of ["zh-TW", "en"] as const) for (const panel of [null, <aside key="panel">panel</aside>]) {
     const props = { session: { ...session, locale }, month: "2026-11", tab: "yours" as const, bills, reports, panel, payConfirm: true, highlight: "reported" };
     const [current, baseline] = moneyViews.map(view => renderFixture(view, props));
-    assert.equal(current, baseline);
+    assert.equal(current.replace(/ data-focus-key="[^"]*"/g, ""), baseline);
     assert.doesNotMatch(current, /v3-wide-filters|money-wide/);
     assert.equal((current.match(/id="bill-reported"/g) ?? []).length, 1);
   }
@@ -608,7 +608,8 @@ test("MGT-166-AC7: narrow MoneyPage is origin/main rendered markup, including ta
     return React.cloneElement(element, {}, React.Children.map(element.props.children, narrowOnly));
   }
   assert.match(ssr, /money-wide/);
+  assert.match(ssr.match(/<table[^>]*data-testid="money-wide"[\s\S]*?<\/table>/)?.[0] ?? "", /paymentId" value="other"/);
   const narrow = renderToStaticMarkup(narrowOnly(node));
-  assert.equal(narrow.replace(" v3-wide-container", "").replaceAll(" v3-narrow-only", ""), renderFixture(moneyViews[1], props));
+  assert.equal(narrow.replace(" v3-wide-container", "").replaceAll(" v3-narrow-only", "").replace(/ data-focus-key="[^"]*"/g, ""), renderFixture(moneyViews[1], props));
   assert.match(html, /<table class="v3-money-table v3-narrow-only"/);
 });

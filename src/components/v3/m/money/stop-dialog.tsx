@@ -109,7 +109,7 @@ export function StopBillButton({ locale, leaseId, month, line, bills, submit = s
     setOpen(true);
   }
   return <>
-    <button ref={opener} type="button" className="btn txt" data-testid="money-stop" onClick={openDialog}>{c.stop}</button>
+    <button ref={opener} type="button" className="btn txt" data-focus-key={`${leaseId}:stop`} data-testid="money-stop" onClick={openDialog}>{c.stop}</button>
     {open ? <div className="v3-money-stop-layer">
       <div className="v3-money-stop-dim" aria-hidden="true" onClick={() => { if (!saving) setOpen(false); }} />
       <StopBillForm locale={locale} line={line} bills={bills} ticked={ticked} kind={kind} reason={reason} saving={saving} failed={failed} ineligible={ineligible}
