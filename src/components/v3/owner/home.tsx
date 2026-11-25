@@ -27,10 +27,10 @@ export type OwnerHomeState = { status: "ready"; rows: EstimateRow[] } | { status
  * FE-OWNEMPTY: `summary` (the O-HOME summary row) renders only when its reader supplies data, and the
  * O-EMPTY 「看總覽」 link renders only when 總覽 is live (`overviewHref`); neither is invented here.
  */
-export function OwnerHomeV3({ name, locale, state, estimate, summary, overviewHref, firm = null }: {
+export function OwnerHomeV3({ name, locale, state, estimate, summary, overviewHref, firm = null, signing }: {
   name: string; locale: Locale; state: OwnerHomeState; estimate?: string; summary?: React.ReactNode; overviewHref?: string;
   /** The management company's name for the O-EST relay subs (GS-43: company, never a person). */
-  firm?: string | null;
+  firm?: string | null; signing?: React.ReactNode;
 }) {
   const router = useRouter();
   const copy = brandV3OwnerHomeCopy(locale);
@@ -66,6 +66,7 @@ export function OwnerHomeV3({ name, locale, state, estimate, summary, overviewHr
     : (named ? copy.lead : copy.leadNoName).replace("{name}", name.trim()).replace("{count}", String(rows.length));
   return <section className="v3-owner-home" data-testid="owner-home-v3">
     <h1 ref={heading} tabIndex={-1}>{title}</h1>
+    {signing}
     {state.status === "ready" && summary ? <div className="owner-summary" data-testid="owner-summary">{summary}</div> : null}
     <section className="owner-task-card" aria-labelledby="owner-tasks-title">
       <h2 id="owner-tasks-title">{copy.tasks}</h2>
