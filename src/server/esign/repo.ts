@@ -88,6 +88,11 @@ function requireValue(value: unknown, message: string): asserts value {
 
 /** Each operation locks the case before reading domain state. The injected runner
  * must provide a service_role transaction and set the authenticated actor claim.
+ * Exception: line-identity.ts injects its owner-login withClient transaction for
+ * recordLineIdentity. Its owner-only record/consume helpers cannot run as service_role.
+ * That runner sets actor/org/environment claims and holds signing locks; proof,
+ * signer/version projections and existing audits commit or roll back together.
+ * It does not use svcOn/withUsageTransaction: identity completion emits no usage event.
  * Actor IDs and org IDs must come from the authenticated server session.
  */
 export class EsignRepo {

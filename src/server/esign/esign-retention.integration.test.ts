@@ -533,16 +533,24 @@ test("e-sign retention extensions and gated post-retention disposal", async () =
 
 
 // S-B: use actual protected LINE evidence, not an FK-only surrogate.
-test("S3ALINE-AUTH-7 disposal purges LINE evidence before signers and retains minimal tombstone", async () => {
-  const { lineFixture } = await import("./line-test-fixture");
+for(const consumed of [false,true])test(`S3ALINE-AUTH-7 disposal purges ${consumed ? "CONSUMED" : "STARTED"} LINE evidence and retains minimal tombstone`, async () => {
+  const { lineFixture, LINE_TEST_SECRET, LINE_TEST_PEPPER, signedLineToken } = await import("./line-test-fixture");
   const { LineIdentity } = await import("./line-identity");
   await withClient(async c => {
     await c.query("BEGIN");
     try {
       const f=await lineFixture(c,false,true);
-      const flow=new LineIdentity({enabled:()=>true,callbackOrigin:"https://sign.example.test",
+      let nonce='';
+      const flow=new LineIdentity({resolve:async()=>({secret:LINE_TEST_SECRET,identityPepper:LINE_TEST_PEPPER,destination:'synthetic'}),
+        exchange:async()=>signedLineToken(nonce,{sub:'U'+'2'.repeat(32)}),enabled:()=>true,callbackOrigin:"https://sign.example.test",
         run:async(s,work)=>{await c.query("SELECT set_config('request.jwt.claim.sub',$1,true)",[s.userId]);return work(c);}});
-      await flow.start(f.parties[1],{caseId:f.caseId,versionId:f.versionId});
+      const input=await flow.start(f.parties[1],{caseId:f.caseId,versionId:f.versionId});
+      const url=new URL(input.url);nonce=url.searchParams.get('nonce')!;
+      if(consumed){
+        await flow.callback(f.parties[1],{...input,state:url.searchParams.get('state')!,code:'synthetic'});
+        const evidence=(await c.query('SELECT esign_outcome,esign_evidence_used_at FROM app.b033_line_flows WHERE esign_case_id=$1',[f.caseId])).rows[0];
+        assert.equal(evidence.esign_outcome,'success');assert.ok(evidence.esign_evidence_used_at);
+      }
       assert.equal((await c.query("SELECT count(*)::int n FROM app.b033_line_flows WHERE esign_case_id=$1",[f.caseId])).rows[0].n,1);
       await c.query("INSERT INTO platform_settings(key,value) VALUES('esign_disposal_enabled','true') ON CONFLICT(key) DO UPDATE SET value=excluded.value");
       await c.query("SELECT * FROM public.esign_dispose_expired(false,10000)");

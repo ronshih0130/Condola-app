@@ -1,5 +1,5 @@
 /** S3ALINE-AUTH-1..7 / TEN-60-AC6 / OWN-37. The sole trusted LINE evidence writer caller.
- * Every withClient path is trusted (S-A); never switch to the evidence owner.
+ * Runtime login is trusted (S-A); only DB helpers set the transaction-bound writer marker.
  * Provider exchange is injected only in slice 1. No production provider adapter is installed.
  */
 import { randomBytes } from "node:crypto";
@@ -24,6 +24,7 @@ export class LineIdentityError extends Error {
 /** Map only bounded known reasons; never return a database/provider message to the client. */
 export function lineIdentityFailure(error: unknown): LineIdentityError {
   if (error instanceof LineIdentityError) return error;
+  if (error instanceof LineError && error.code === "rate_limited") return new LineIdentityError("esign.line.retry","retry");
   if (error instanceof LineError && error.code === "invalid_line_token") return new LineIdentityError("esign.line.retry","invalid_proof");
   const e = error as { code?: string; message?: string } | null;
   if (e?.code === "55P03") return new LineIdentityError("esign.line.retry","retry");

@@ -22,7 +22,7 @@ function runner(url:string,errors:string[]=[]){return async<T>(session:Session,w
     const r=await work(c);await c.query('COMMIT');return r;
   }catch(e){errors.push((e as {code?:string}).code??'app');await c.query('ROLLBACK');throw e;}finally{await c.end();}
 };}
-test('S3ALINE-AUTH-4 two simultaneous callbacks and separate flows commit at most one identity audit',async()=>context(async(f,url)=>{
+test('S3ALINE-AUTH-4 two simultaneous callbacks and separate flows commit exactly one identity audit',async()=>context(async(f,url)=>{
   let exchanges=0;const nonces=new Map<string,string>();
   const flow=new LineIdentity({enabled:()=>true,callbackOrigin:'https://sign.example.test',run:runner(url),
     resolve:async()=>({secret:LINE_TEST_SECRET,identityPepper:LINE_TEST_PEPPER,destination:'synthetic'}),
@@ -30,9 +30,9 @@ test('S3ALINE-AUTH-4 two simultaneous callbacks and separate flows commit at mos
   const s=f.parties[1],starts=[await flow.start(s,f),await flow.start(s,f)];
   const inputs=starts.map((r,i)=>{const u=new URL(r.url);const code=`synthetic-${i}`;nonces.set(code,u.searchParams.get('nonce')!);return {...r,state:u.searchParams.get('state')!,code};});
   const results=await Promise.allSettled([flow.callback(s,inputs[0]),flow.callback(s,inputs[0]),flow.callback(s,inputs[1])]);
-  assert.ok(results.filter(r=>r.status==='fulfilled').length<=1);
+  assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
   const events=(await f.c.query("SELECT count(*)::int n FROM esign_audit_events WHERE case_id=$1 AND payload->>'type'='check_identity'",[f.caseId])).rows[0].n;
-  assert.ok(events<=1);assert.ok(exchanges<=2);
+  assert.equal(events,1);assert.ok(exchanges<=2);
   // Whichever claims succeeded are durable, even if competing completion locks caused refusal.
   for(const input of inputs){
     const claimed=(await f.c.query("SELECT esign_callback_claimed_at FROM app.b033_line_flows WHERE flow_hash=encode(digest($1,'sha256'),'hex')",[input.handle])).rows[0].esign_callback_claimed_at;
@@ -52,6 +52,7 @@ for(const race of ['revoke','unlink','channel-first','organization-first','sessi
       await blocker.query('SELECT id FROM app.b033_line_identities WHERE id=$1 FOR UPDATE',[f.identities[1]]);
     }else if(race==='channel-first')await blocker.query('SELECT id FROM line_channels WHERE id=$1 FOR UPDATE',[f.channel]);
     else if(race==='session-revoke')await blocker.query('UPDATE auth_sessions SET revoked_at=now() WHERE id=$1',[f.parties[1].sessionId]);
+    else if(race==='gate-disable')await blocker.query("UPDATE organizations SET feature_flags=jsonb_set(feature_flags,'{esign_line_identity}','false') WHERE id=$1",[f.parties[1].orgId]);
     else await blocker.query('SELECT id FROM organizations WHERE id=$1 FOR UPDATE',[f.parties[1].orgId]);
     const flow=new LineIdentity({enabled:()=>true,callbackOrigin:'https://sign.example.test',run:runner(url,errors)});
     await assert.rejects(flow.start(f.parties[1],f));
@@ -60,7 +61,8 @@ for(const race of ['revoke','unlink','channel-first','organization-first','sessi
     // Reverse-side acquisition is still possible after the refused signing transaction rolled back.
     await blocker.query("SET LOCAL lock_timeout='1s'");
     await blocker.query('SELECT id FROM leases WHERE id=$1 FOR UPDATE NOWAIT',[f.lease]);
-    await blocker.query('ROLLBACK');
+    await blocker.query(race==='gate-disable'?'COMMIT':'ROLLBACK');
+    if(race==='gate-disable')assert.equal(await flow.available(f.parties[1]),false,'committed concurrent disable remains OFF');
     assert.equal((await f.c.query('SELECT count(*)::int n FROM app.b033_line_flows WHERE esign_case_id=$1',[f.caseId])).rows[0].n,0);
   }finally{await blocker.query('ROLLBACK');await blocker.end();}
  }));

@@ -296,7 +296,7 @@ BEGIN
    RAISE EXCEPTION 'S3ALINE helper inventory changed';
  END IF;
  FOR fn IN SELECT * FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname LIKE 'b001s3line_%' LOOP
-   api:=fn.proname IN ('b001s3line_gate','b001s3line_start','b001s3line_claim','b001s3line_record','b001s3line_outcome');
+   api:=fn.proname='b001s3line_gate';
    IF fn.prosecdef IS DISTINCT FROM (fn.proname<>'b001s3line_fence')
      OR NOT coalesce(fn.proconfig @> ARRAY['search_path=pg_catalog, pg_temp'],false)
      OR has_function_privilege('service_role',fn.oid,'EXECUTE') IS DISTINCT FROM api
@@ -305,7 +305,7 @@ BEGIN
      RAISE EXCEPTION 'S3ALINE helper ACL/config mismatch: %',fn.proname;
    END IF;
  END LOOP;
- IF has_table_privilege('service_role','app.b033_line_flows','INSERT,UPDATE,TRUNCATE') THEN RAISE EXCEPTION 'S3ALINE broad flow DML'; END IF;
+ -- Legacy table grants remain unchanged; the invoker trigger fences e-sign rows.
 END $s3line$;
 
 DO $b001s3a$

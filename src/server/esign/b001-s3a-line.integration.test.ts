@@ -6,7 +6,7 @@ import { withClient } from '../db';
 import type { Session } from '../types';
 import { LineIdentity } from './line-identity';
 import { lineFixture,LINE_TEST_SECRET,LINE_TEST_PEPPER,signedLineToken } from './line-test-fixture';
-import { attemptWriterRole } from './line-source-guard.test';
+import { asApiRole, helperAttack, markerAttack, assertMarkerCleared } from './line-source-guard.test';
 
 disposableDbUrl(process.env.DATABASE_URL,process.env.CONDOLA_RLS_DISPOSABLE);
 const originalFetch=globalThis.fetch;let outboundCalls=0;
@@ -45,15 +45,18 @@ async function snapshot(f:Fx){return (await f.c.query(`SELECT (SELECT jsonb_agg(
  (SELECT count(*) FROM app.b033_line_identities) identities,(SELECT count(*) FROM line_account_links) links`,[f.versionId,f.caseId])).rows[0];}
 async function rejectSql(c:Client,sql:string,args:unknown[]=[],role:'service_role'|null=null){
   await c.query('SAVEPOINT attack');let error:unknown;
-  try{if(role)await c.query('SET LOCAL ROLE service_role');await c.query(sql,args);await c.query('SET CONSTRAINTS ALL IMMEDIATE');}catch(e){error=e;}
+  try{if(role)await asApiRole(c,role);await c.query(sql,args);await c.query('SET CONSTRAINTS ALL IMMEDIATE');}catch(e){error=e;}
   finally{await c.query('ROLLBACK TO SAVEPOINT attack');await c.query('RELEASE SAVEPOINT attack');}
-  assert.ok(error,`S3ALINE-AUTH-5 ${role??'runtime'} ordinary DML was accepted`);
+  assert.equal((error as {code?:string}|undefined)?.code,'42501',`S3ALINE-AUTH-5 ${role??'runtime'} must fail with insufficient_privilege`);
+  return error as {code:string;message:string};
 }
 test('S3ALINE-AUTH-1 owner, primary and co-tenant consume once; review/sign still required; zero provider outbound',async()=>rolled(async f=>{
   for(const s of f.parties){
     const a=adapter(f),beforeStart=await snapshot(f),input=await a.start(s),before=await snapshot(f);
     assert.deepEqual(before,beforeStart,'start writes private flow evidence only');
+    await assertMarkerCleared(f.c);
     await a.flow.callback(s,input);
+    await assertMarkerCleared(f.c);
     const row=(await f.c.query(`SELECT state,identity_method FROM esign_signers WHERE version_id=$1 AND id=$2`,[f.versionId,s.userId])).rows[0];
     assert.equal(row.state.status,'pending_review');assert.equal(row.identity_method,'line');assert.equal(row.state.signature,undefined);
     const evidence=(await f.c.query(`SELECT esign_outcome,esign_evidence_used_at FROM app.b033_line_flows WHERE esign_signer_id=$1`,[s.userId])).rows[0];
@@ -116,54 +119,76 @@ test('S3ALINE-AUTH-5 S-A runtime and service_role INSERT/UPDATE/DELETE/TRUNCATE 
     await rejectSql(f.c,'DELETE FROM app.b033_line_flows WHERE esign_signer_id=$1',[s.userId],role);
     await rejectSql(f.c,'TRUNCATE app.b033_line_flows CASCADE',[],role);
     await rejectSql(f.c,`INSERT INTO app.b033_line_flows SELECT (jsonb_populate_record(NULL::app.b033_line_flows,to_jsonb(f)||jsonb_build_object('id',gen_random_uuid(),'flow_hash',repeat('f',64)))).* FROM app.b033_line_flows f WHERE esign_signer_id=$1`,[s.userId],role);
-    for(const result of ['completed','failed'])await rejectSql(f.c,`UPDATE esign_signers SET identity_method=CASE WHEN $3='completed' THEN 'line' ELSE NULL END,
-      email_step_state=$3,email_step_at=clock_timestamp(),state=state || jsonb_build_object('status',CASE WHEN $3='completed' THEN 'pending_review' ELSE 'pending_identity' END,
-       'identity',jsonb_build_object('method','line','result',$3::text,'attempts',5,'at',clock_timestamp())) WHERE version_id=$1 AND id=$2`,[f.versionId,s.userId,result],role);
+    const at=(await f.c.query('SELECT clock_timestamp() t')).rows[0].t.toISOString();
+    const candidate=(await f.c.query(`SELECT party_role, state->>'status' old_status,
+      'pending_review'::text status, 'line'::text method, 'completed'::text result,
+      $1::timestamptz email_step_at, (jsonb_build_object('at',$1::timestamptz)->>'at')::timestamptz identity_at
+      FROM esign_signers WHERE version_id=$2 AND id=$3`,[at,f.versionId,s.userId])).rows[0];
+    assert.ok(['tenant','owner'].includes(candidate.party_role));assert.equal(candidate.old_status,'pending_identity');
+    assert.equal(candidate.status,'pending_review');assert.equal(candidate.method,'line');assert.equal(candidate.result,'completed');
+    assert.deepEqual(candidate.identity_at,candidate.email_step_at,'forgery satisfies signer guard shape, including identical timestamps');
+    for(const result of ['completed','failed']){
+      const error=await rejectSql(f.c,`UPDATE esign_signers SET identity_method=CASE WHEN $3='completed' THEN 'line' ELSE NULL END,
+        email_step_state=$3,email_step_at=$4::timestamptz,state=state || jsonb_build_object('status',CASE WHEN $3='completed' THEN 'pending_review' ELSE 'pending_identity' END,
+        'identity',jsonb_build_object('method','line','result',$3::text,'attempts',5,'at',$4::timestamptz)) WHERE version_id=$1 AND id=$2`,[f.versionId,s.userId,result,at],role);
+      if(result==='completed')assert.equal(error.message,'S3ALINE missing evidence','only proof absence refuses a shape-valid completion');
+    }
     await rejectSql(f.c,`UPDATE esign_versions SET state=jsonb_set(state,'{halted}','"identity_failed"') WHERE id=$1`,[f.versionId],role);
   }
-  await a.flow.callback(s,await a.start(s)); // A separate unused flow cannot reuse this consumed evidence.
+  await a.flow.callback(s,await a.start(s)); // Complete a fresh flow; the earlier STARTED flow has no verified evidence.
   for(const role of [null,'service_role'] as const){
     await rejectSql(f.c,"UPDATE esign_signers SET email_step_state='failed' WHERE version_id=$1 AND id=$2",[f.versionId,s.userId],role);
     await rejectSql(f.c,"UPDATE esign_signers SET email_step_at=clock_timestamp() WHERE version_id=$1 AND id=$2",[f.versionId,s.userId],role);
   }
   await rejectSql(f.c,"UPDATE app.b033_line_flows SET consumed_at=NULL,esign_evidence_used_at=NULL,esign_outcome=NULL WHERE esign_signer_id=$1",[s.userId]);
 }));
-test('S3ALINE-AUTH-5 exact helper ACLs, invoker fence, role attributes and service-role switching denied',async()=>rolled(async f=>{
+test('S3ALINE-AUTH-5 exact helper ACLs, migration ownership and unchanged legacy grants',async()=>rolled(async f=>{
+  const owner=(await f.c.query('SELECT current_user name')).rows[0].name;
   const helpers=(await f.c.query(`SELECT p.oid,p.proname,p.prosecdef,p.proconfig,r.rolname owner FROM pg_proc p JOIN pg_roles r ON r.oid=p.proowner
     WHERE p.pronamespace='app'::regnamespace AND p.proname LIKE 'b001s3line_%'`)).rows;
-  assert.ok(helpers.length>=10);
-  const exposed=['b001s3line_gate','b001s3line_start','b001s3line_claim','b001s3line_record','b001s3line_outcome'];
+  assert.equal(helpers.length,13);
   for(const p of helpers){
+    assert.equal(p.owner,owner);
     assert.equal(p.prosecdef,p.proname!=='b001s3line_fence');assert.ok(p.proconfig.includes('search_path=pg_catalog, pg_temp'));
-    for(const role of ['anon','authenticated','service_role'])assert.equal((await f.c.query('SELECT has_function_privilege($1,$2::oid,\'EXECUTE\') yes',[role,p.oid])).rows[0].yes,role==='service_role'&&exposed.includes(p.proname));
+    for(const role of ['anon','authenticated','service_role'])assert.equal((await f.c.query("SELECT has_function_privilege($1,$2::oid,'EXECUTE') yes",[role,p.oid])).rows[0].yes,role==='service_role'&&p.proname==='b001s3line_gate');
+    const acl=(await f.c.query(`SELECT a.grantee FROM pg_proc p, LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+      WHERE p.oid=$1 AND a.privilege_type='EXECUTE' AND a.grantee<>p.proowner
+      AND NOT (p.proname='b001s3line_gate' AND a.grantee='service_role'::regrole)`,[p.oid])).rows;
+    assert.deepEqual(acl,[],'no PUBLIC or other non-owner EXECUTE');
   }
-  for(const priv of ['INSERT','UPDATE','TRUNCATE'])assert.equal((await f.c.query("SELECT has_table_privilege('service_role','app.b033_line_flows',$1) yes",[priv])).rows[0].yes,false);
-  const cols=(await f.c.query(`SELECT column_name,privilege_type FROM information_schema.column_privileges WHERE table_schema='app' AND table_name='b033_line_flows' AND grantee='service_role' AND privilege_type IN ('INSERT','UPDATE') ORDER BY 1,2`)).rows;
-  const legacy=['id','flow_hash','kind','line_channel_id','persona','state_hash','nonce_hash','expires_at','consumed_at','org_id','contact_id','invitation_id','invitation_hash','user_id','browser_hash','csrf_hash','pkce_hash','oauth_started_at','verified_hash','verified_at','attempts','return_path'];
-  assert.deepEqual(cols.map(x=>`${x.column_name}:${x.privilege_type}`).sort(),legacy.flatMap(x=>[`${x}:INSERT`,`${x}:UPDATE`]).sort());
-  assert.equal((await f.c.query("SELECT rolcanlogin FROM pg_roles WHERE rolname='b001s3line_writer'")).rows[0].rolcanlogin,false);
-  for(const role of ['service_role','authenticated','anon'])assert.equal((await f.c.query("SELECT pg_has_role($1,'b001s3line_writer','MEMBER') yes",[role])).rows[0].yes,false);
-  await f.c.query('SAVEPOINT role_attack');let error:unknown;
-  await f.c.query('SET SESSION AUTHORIZATION service_role');
-  try{await attemptWriterRole(f.c);}catch(e){error=e;}
-  finally{await f.c.query('ROLLBACK TO SAVEPOINT role_attack');await f.c.query('RESET SESSION AUTHORIZATION');await f.c.query('RELEASE SAVEPOINT role_attack');}
-  assert.equal((error as {code?:string}|undefined)?.code,'42501','service_role writer-role switch must fail with insufficient_privilege');
+  for(const priv of ['SELECT','INSERT','UPDATE','DELETE'])assert.equal((await f.c.query("SELECT has_table_privilege('service_role','app.b033_line_flows',$1) yes",[priv])).rows[0].yes,true);
+}));
+test('S3ALINE-AUTH-5 service-role helper attack stops at start with 42501; marker cannot authorize API DML',async()=>rolled(async f=>{
+  const s=f.parties[1],a=adapter(f);await a.start(s);
+  await f.c.query('SAVEPOINT helper_attack');
+  try{
+    await asApiRole(f.c,'service_role');
+    await assert.rejects(helperAttack(f.c,s,f.caseId,f.versionId),{code:'42501',message:/permission denied for function b001s3line_start/});
+  }finally{await f.c.query('ROLLBACK TO SAVEPOINT helper_attack');await f.c.query('RELEASE SAVEPOINT helper_attack');}
+  for(const role of ['service_role','authenticated','anon'] as const){
+    await f.c.query('SAVEPOINT marker_attack');
+    try{
+      await asApiRole(f.c,role);
+      await assert.rejects(markerAttack(f.c,s.userId),{code:'42501'});
+    }finally{await f.c.query('ROLLBACK TO SAVEPOINT marker_attack');await f.c.query('RELEASE SAVEPOINT marker_attack');}
+  }
 }));
 
 test('S3ALINE-AUTH-5 legacy flow column DML still works; anon/authenticated cannot read evidence',async()=>rolled(async f=>{
   await f.c.query('SAVEPOINT legacy');
   try{
-    await f.c.query('SET LOCAL ROLE service_role');
+    await asApiRole(f.c,'service_role');
     const row=(await f.c.query(`INSERT INTO app.b033_line_flows(flow_hash,kind,line_channel_id,persona,state_hash,nonce_hash,expires_at)
       VALUES(repeat('d',64),'login',$1,'tenant',repeat('d',64),repeat('d',64),now()+interval '5 minutes') RETURNING id`,[f.channel])).rows[0];
+    await rejectSql(f.c,"UPDATE app.b033_line_flows SET kind='esign_identity' WHERE id=$1",[row.id]);
     assert.equal((await f.c.query('UPDATE app.b033_line_flows SET attempts=1 WHERE id=$1',[row.id])).rowCount,1);
     assert.equal((await f.c.query('DELETE FROM app.b033_line_flows WHERE id=$1',[row.id])).rowCount,1);
   }finally{await f.c.query('ROLLBACK TO SAVEPOINT legacy');}
   for(const role of ['anon','authenticated']){
     await f.c.query('SAVEPOINT client_role');let error:unknown;
-    try{await f.c.query(`SET LOCAL ROLE ${role}`);await f.c.query('SELECT * FROM app.b033_line_flows');}catch(e){error=e;}
+    try{await asApiRole(f.c,role as 'anon'|'authenticated');await f.c.query('SELECT * FROM app.b033_line_flows');}catch(e){error=e;}
     finally{await f.c.query('ROLLBACK TO SAVEPOINT client_role');}
-    assert.ok(error,`${role} cannot read private flow evidence`);
+    assert.equal((error as {code?:string}|undefined)?.code,'42501',`${role} cannot read private flow evidence`);
   }
 }));
 test('S3ALINE-AUTH-2 company signer cannot complete LINE by direct DB projection',async()=>rolled(async f=>{

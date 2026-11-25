@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import test from "node:test";
-import { lineHash,verifyFreshLoginToken,verifyLoginToken } from "../line/login-token";
-import { canonicalCallback, LINE_ERROR_COPY, LINE_ERROR_KEYS, lineIdentityEnv, LineIdentity } from "./line-identity";
+import { LineError,lineHash,verifyFreshLoginToken,verifyLoginToken } from "../line/login-token";
+import { lineIdentityFailure, canonicalCallback, LINE_ERROR_COPY, LINE_ERROR_KEYS, lineIdentityEnv, LineIdentity } from "./line-identity";
 import { lineAuthorizationUrl } from '../line/oauth-authorize';
 import type { Session } from "../types";
 const now=1_800_000_000_000, nonce='fixture-nonce', secret='synthetic-fixture-only';
@@ -54,4 +54,9 @@ test('S3ALINE-AUTH-4 shared OAuth builder preserves legacy and fresh PKCE withou
     assert.equal(u.searchParams.get('code_challenge'),Buffer.from(lineHash('verifier'),'hex').toString('base64url'));
     assert.equal(u.searchParams.has('prompt'),false);assert.equal(u.searchParams.has('bot_prompt'),false);
   }
+});
+
+test('S3ALINE-AUTH-3 rate limits return retry',()=>{
+  const failure=lineIdentityFailure(new LineError(429,'rate_limited'));
+  assert.equal(failure.key,'esign.line.retry');assert.equal(failure.reason,'retry');
 });

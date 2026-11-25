@@ -1,9 +1,8 @@
 -- B001 S3a-line slice 1. DESIGN-r2 §§4-9; PR-089 AUTH-1..7; integrator S-A resolution.
--- Residual trust: every withClient() code path and the runtime login (local/CI
--- superuser; production unverified) is trusted server code, as for existing DB guards.
--- Plain DML is fenced even for that superuser. Deliberately switching to the writer,
--- changing triggers/DDL, or a compromised trusted verifier is outside this boundary.
--- No bootstrap/login role attributes or membership are changed. All new controls OFF.
+-- Residual trust: the runtime login is trusted server code. Plain DML is refused.
+-- Deliberate transaction-marker setting is banned by the source guard; malicious
+-- trusted code, DDL/trigger changes or a compromised verifier remain outside this boundary.
+-- No roles, table ownership or legacy grants change. All new controls remain OFF.
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
@@ -18,19 +17,6 @@ DO $pre$ BEGIN
     RAISE EXCEPTION 'S3ALINE preflight: flow kinds changed';
   END IF;
 END $pre$;
-DO $role$ BEGIN
- IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='b001s3line_writer') THEN
-   CREATE ROLE b001s3line_writer NOLOGIN;
- ELSIF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='b001s3line_writer'
-   AND (rolcanlogin OR rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls)) THEN
-   RAISE EXCEPTION 'S3ALINE writer role has unexpected attributes';
- END IF;
-END $role$;
--- PUBLIC cannot hold role membership in PostgreSQL. Refuse any unexpected public
--- pseudo-role membership and revoke every real API role; do not touch the runtime login.
-REVOKE b001s3line_writer FROM service_role, authenticated, anon;
-GRANT USAGE ON SCHEMA app, public, auth TO b001s3line_writer;
-ALTER TABLE app.b033_line_flows OWNER TO b001s3line_writer;
 ALTER TABLE app.b033_line_flows DROP CONSTRAINT b033_line_flows_kind_check;
 ALTER TABLE app.b033_line_flows ADD CONSTRAINT b033_line_flows_kind_check
  CHECK(kind IN ('login','bind','invite','unlink','esign_identity'));
@@ -79,20 +65,13 @@ ALTER TABLE app.b033_line_flows
      AND esign_auth_time IS NULL AND esign_evidence_used_at IS NULL AND esign_outcome IS NULL AND esign_reason_code IS NULL
    END IS TRUE);
 CREATE INDEX s3line_evidence ON app.b033_line_flows(esign_version_id,esign_signer_id) WHERE kind='esign_identity';
-REVOKE INSERT,UPDATE,TRUNCATE ON app.b033_line_flows FROM PUBLIC,anon,authenticated,service_role;
-GRANT INSERT(id,flow_hash,kind,line_channel_id,persona,state_hash,nonce_hash,expires_at,consumed_at,
- org_id,contact_id,invitation_id,invitation_hash,user_id,browser_hash,csrf_hash,pkce_hash,oauth_started_at,
- verified_hash,verified_at,attempts,return_path),
- UPDATE(id,flow_hash,kind,line_channel_id,persona,state_hash,nonce_hash,expires_at,consumed_at,
- org_id,contact_id,invitation_id,invitation_hash,user_id,browser_hash,csrf_hash,pkce_hash,oauth_started_at,
- verified_hash,verified_at,attempts,return_path) ON app.b033_line_flows TO service_role;
-
 CREATE FUNCTION app.b001s3line_fence() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
  IF TG_OP='TRUNCATE' THEN RAISE EXCEPTION 'S3ALINE evidence cannot be truncated' USING ERRCODE='42501'; END IF;
  IF (TG_OP<>'INSERT' AND OLD.kind='esign_identity') OR (TG_OP<>'DELETE' AND NEW.kind='esign_identity') THEN
-   IF current_user<>'b001s3line_writer' THEN RAISE EXCEPTION 'S3ALINE protected evidence' USING ERRCODE='42501'; END IF;
+   IF current_user IN ('service_role','authenticated','anon')
+     OR current_setting('app.b001s3line_ctx',true) IS DISTINCT FROM txid_current()::text THEN RAISE EXCEPTION 'S3ALINE protected evidence' USING ERRCODE='42501'; END IF;
    IF TG_OP='UPDATE' AND (to_jsonb(NEW)-ARRAY['esign_callback_claimed_at','verified_hash','verified_at','esign_auth_time',
       'esign_evidence_used_at','esign_outcome','esign_reason_code','consumed_at']) IS DISTINCT FROM
      (to_jsonb(OLD)-ARRAY['esign_callback_claimed_at','verified_hash','verified_at','esign_auth_time',
@@ -179,10 +158,12 @@ DECLARE x record; f uuid; t timestamptz;
 BEGIN
  SELECT * INTO STRICT x FROM app.b001s3line_context(p_org,p_user,p_session,p_case,p_version,p_persona);
  t:=clock_timestamp();
+ PERFORM set_config('app.b001s3line_ctx', txid_current()::text, true);
  INSERT INTO app.b033_line_flows(kind,org_id,user_id,persona,line_channel_id,flow_hash,browser_hash,csrf_hash,state_hash,nonce_hash,pkce_hash,
  oauth_started_at,expires_at,return_path,esign_session_id,esign_case_id,esign_version_id,esign_signer_id,esign_identity_id,esign_channel_config)
  VALUES('esign_identity',p_org,p_user,p_persona,x.channel_id,p_handle,p_browser,p_csrf,p_state,p_nonce,p_pkce,t,
  least(t+interval '5 minutes',x.deadline),x.return_path,p_session,p_case,p_version,p_user,x.identity_id,x.channel_config) RETURNING id INTO f;
+ PERFORM set_config('app.b001s3line_ctx', '', true);
  RETURN f;
 END $$;
 CREATE FUNCTION app.b001s3line_claim(p_org uuid,p_user uuid,p_session uuid,p_persona text,p_handle text,p_browser text,p_csrf text,p_state text,p_pkce text)
@@ -200,7 +181,9 @@ BEGIN
    OR f.state_hash IS DISTINCT FROM p_state OR f.pkce_hash IS DISTINCT FROM p_pkce
    OR f.consumed_at IS NOT NULL OR f.esign_callback_claimed_at IS NOT NULL OR f.expires_at<=clock_timestamp() THEN
    RAISE EXCEPTION 'S3ALINE invalid proof' USING ERRCODE='42501'; END IF;
+ PERFORM set_config('app.b001s3line_ctx', txid_current()::text, true);
  UPDATE app.b033_line_flows SET esign_callback_claimed_at=clock_timestamp() WHERE id=f.id RETURNING * INTO f;
+ PERFORM set_config('app.b001s3line_ctx', '', true);
  RETURN f;
 END $$;
 CREATE FUNCTION app.b001s3line_session(p_user uuid,p_session uuid) RETURNS void
@@ -228,7 +211,9 @@ BEGIN
    OR p_auth<f.oauth_started_at-interval '30 seconds' OR p_auth>t+interval '30 seconds'
    OR p_auth<t-interval '300 seconds' OR p_auth>p_iat+interval '30 seconds' THEN
    RAISE EXCEPTION 'S3ALINE evidence refused' USING ERRCODE='42501'; END IF;
+ PERFORM set_config('app.b001s3line_ctx', txid_current()::text, true);
  UPDATE app.b033_line_flows SET verified_hash=p_hash,verified_at=t,esign_auth_time=p_auth WHERE id=p_flow;
+ PERFORM set_config('app.b001s3line_ctx', '', true);
 END $$;
 CREATE FUNCTION app.b001s3line_outcome(p_flow uuid,p_org uuid,p_user uuid,p_session uuid,p_reason text) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
@@ -242,14 +227,20 @@ BEGIN
    OR f.esign_callback_claimed_at IS NULL OR f.consumed_at IS NOT NULL OR f.verified_at IS NOT NULL
    OR p_reason IS NULL OR p_reason NOT IN ('cancelled','wrong_account','invalid_proof','expired','changed','unavailable','retry') THEN
    RAISE EXCEPTION 'S3ALINE outcome refused' USING ERRCODE='42501'; END IF;
+ PERFORM set_config('app.b001s3line_ctx', txid_current()::text, true);
  UPDATE app.b033_line_flows SET consumed_at=clock_timestamp(),esign_reason_code=p_reason WHERE id=p_flow;
+ PERFORM set_config('app.b001s3line_ctx', '', true);
 END $$;
 CREATE FUNCTION app.b001s3line_consume(p_version uuid,p_user uuid) RETURNS uuid
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE f app.b033_line_flows; x record; t timestamptz;
 BEGIN
+ BEGIN
  SELECT * INTO STRICT f FROM app.b033_line_flows WHERE esign_version_id=p_version AND esign_signer_id=p_user
    AND kind='esign_identity' AND verified_at IS NOT NULL AND consumed_at IS NULL AND esign_evidence_used_at IS NULL;
+ EXCEPTION WHEN no_data_found THEN
+   RAISE EXCEPTION 'S3ALINE missing evidence' USING ERRCODE='42501';
+ END;
  SELECT * INTO STRICT x FROM app.b001s3line_context(f.org_id,p_user,f.esign_session_id,f.esign_case_id,p_version,f.persona);
  SELECT * INTO STRICT f FROM app.b033_line_flows WHERE id=f.id FOR UPDATE NOWAIT;
  t:=clock_timestamp();
@@ -258,10 +249,12 @@ BEGIN
    OR f.esign_channel_config IS DISTINCT FROM x.channel_config
    OR f.line_channel_id IS DISTINCT FROM x.channel_id OR f.esign_callback_claimed_at IS NULL THEN
    RAISE EXCEPTION 'S3ALINE missing evidence' USING ERRCODE='42501'; END IF;
+ PERFORM set_config('app.b001s3line_ctx', txid_current()::text, true);
  UPDATE app.b033_line_flows SET consumed_at=t,esign_evidence_used_at=t,esign_outcome='success' WHERE id=f.id;
+ PERFORM set_config('app.b001s3line_ctx', '', true);
  RETURN f.id;
 END $$;
--- Runs independently of existing SECURITY DEFINER child guards. No caller-controlled GUC provenance.
+-- Runs independently of existing child guards; consume validates proof and scopes its writer marker.
 CREATE FUNCTION app.b001s3line_signer_guard() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE v public.esign_versions; proof uuid;
@@ -321,7 +314,9 @@ CREATE FUNCTION app.b001s3line_purge(p_case uuid) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
  IF NOT app.b001s3line_disposal_allowed(p_case) THEN RAISE EXCEPTION 'S3ALINE disposal refused' USING ERRCODE='42501'; END IF;
+ PERFORM set_config('app.b001s3line_ctx', txid_current()::text, true);
  DELETE FROM app.b033_line_flows WHERE kind='esign_identity' AND esign_case_id=p_case;
+ PERFORM set_config('app.b001s3line_ctx', '', true);
 END $$;
 CREATE FUNCTION app.b001s3line_disposal_allowed(p_case uuid) RETURNS boolean
 LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
@@ -344,15 +339,8 @@ DO $acl$ DECLARE p record; BEGIN
  FOR p IN SELECT oid::regprocedure AS sig,proname FROM pg_proc WHERE pronamespace='app'::regnamespace
    AND proname LIKE 'b001s3line_%' LOOP
    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC,anon,authenticated,service_role',p.sig);
-   IF p.proname IN ('b001s3line_start','b001s3line_claim','b001s3line_record','b001s3line_outcome','b001s3line_consume','b001s3line_purge') THEN
-     EXECUTE format('ALTER FUNCTION %s OWNER TO b001s3line_writer',p.sig);
-     -- Trigger/disposal owner may invoke internal helpers, never service_role.
-     EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %I',p.sig,current_user);
-   END IF;
-   IF p.proname IN ('b001s3line_context','b001s3line_gate','b001s3line_session','b001s3line_disposal_allowed') THEN
-     EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO b001s3line_writer',p.sig);
-   END IF;
-   IF p.proname IN ('b001s3line_gate','b001s3line_start','b001s3line_claim','b001s3line_record','b001s3line_outcome') THEN
+   EXECUTE format('ALTER FUNCTION %s OWNER TO CURRENT_USER',p.sig);
+   IF p.proname='b001s3line_gate' THEN
      EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role',p.sig);
    END IF;
  END LOOP;
