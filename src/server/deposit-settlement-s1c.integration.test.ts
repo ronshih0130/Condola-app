@@ -1,0 +1,383 @@
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import test from "node:test";
+import { Client } from "pg";
+import { ORG_ID, ORG2_ID, USERS } from "./ids";
+import { resetAndSeed } from "./seed";
+import { cloneTestDatabase } from "./test-database-clone";
+import { disposableDbUrl } from "./test-disposable-db";
+import { captureHandoverBeforeDemoReset } from "./handover-demo-reset";
+// DESIGN-r2; MGT-107-AC7, MGT-131-AC6, OWN-22, TEN-48; synthetic disposable DB only.
+disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
+let db: Client, lease: string;
+const sid: Record<string, string> = {};
+type Answer = Record<string, unknown>; // Dynamic SQL JSON answers are asserted at each boundary below.
+const denied = (e: unknown) => ["42501", "23514", "23502", "23503"].includes((e as { code?: string }).code ?? "");
+const clients = new Set<Client>();
+async function close(c?: Client) {
+  if (!c) return;
+  try { await c.query("ROLLBACK"); }
+  finally { await c.end(); clients.delete(c); }
+}
+async function cleanup(steps: (() => Promise<unknown>)[]) {
+  const errors: unknown[] = [];
+  for (const step of steps) { try { await step(); } catch (e) { errors.push(e); } }
+  if (errors.length) throw new AggregateError(errors, "S1c cleanup failed");
+}
+async function connection() {
+  const c = new Client({ connectionString: process.env.DATABASE_URL });
+  clients.add(c);
+  try { await c.connect(); return c; }
+  catch (e) { try { await c.end(); clients.delete(c); } finally { throw e; } }
+}
+async function gw(name: string, args: unknown[], who: keyof typeof USERS = "admin", client?: Client, org = ORG_ID, scope: { live?: string; env?: string; pin?: string; envPin?: string } = {}): Promise<Answer> {
+  let c = client;
+  try {
+    c ??= await connection();
+    await c.query("BEGIN");
+    await c.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env',$3,true)", [USERS[who], scope.pin ?? org, scope.envPin ?? scope.env ?? "live"]);
+    await c.query("SET LOCAL ROLE service_role");
+    const all = [org, scope.live ?? org, scope.env ?? "live", sid[who], ...args];
+    const out = (await c.query(`SELECT app.${name}(${all.map((_, i) => `$${i + 1}`).join(",")}) r`, all)).rows[0].r;
+    await c.query("COMMIT"); return out;
+  } catch (e) { await c?.query("ROLLBACK"); throw e; }
+  finally { if (!client) await close(c); }
+}
+async function flags(on: boolean) {
+  await db.query("UPDATE public.organizations SET feature_flags=feature_flags||jsonb_build_object('deposit_settlement',$2::boolean) WHERE id=$1", [ORG_ID, on]);
+  await db.query("UPDATE public.platform_settings SET value=jsonb_build_object('enabled',$1::boolean,'allowed_org_ids',jsonb_build_array($2::text)) WHERE key='deposit_settlement'", [on, ORG_ID]);
+}
+async function fixture() {
+  const o = await gw("b011_open", [randomUUID(), lease, "1000"]);
+  assert.equal(o.status, "saved");
+  const l = await gw("b011_edit_draft", [randomUUID(), lease, o.settlementId, 1, "save_line", null, "cleaning", "100", "", null, null]);
+  assert.equal(l.status, "saved"); return { id: o.settlementId as string, line: l.lineId as string, rev: Number(l.revision) };
+}
+type F = Awaited<ReturnType<typeof fixture>>;
+async function prepare(f: F, who: keyof typeof USERS = "admin", request = randomUUID()) {
+  const r = await gw("b011_prepare_evidence_upload", [request, lease, f.id, f.rev, f.line, "proof.pdf", "application/pdf", 9], who);
+  assert.equal(r.status, "prepared"); return r.intentId as string;
+}
+const verify = (f: F, i: string, who: keyof typeof USERS = "admin") => gw("b011_evidence_bytes", [lease, f.id, f.line, i, "a".repeat(64)], who);
+const attachArgs = (f: F, i: string, request = randomUUID(), evidence = randomUUID()) => [request, lease, f.id, f.rev, f.line, evidence, "settlement_upload", i, null, null, null];
+const attach = (f: F, i: string, who: keyof typeof USERS = "admin") => gw("b011_attach_evidence", attachArgs(f, i), who);
+const send = (f: F) => gw("b011_send", [randomUUID(), lease, f.id, f.rev, 1000, 100, 1]);
+async function source(phase = "move_out") {
+  const record = randomUUID(), version = randomUUID(), intent = randomUUID(), attachment = randomUUID();
+  await db.query("INSERT INTO app.handover_records(id,org_id,lease_id,phase) VALUES($1,$2,$3,$4)", [record, ORG_ID, lease, phase]);
+  await db.query("INSERT INTO app.handover_versions(id,org_id,lease_id,record_id,revision,note,created_by) VALUES($1,$2,$3,$4,1,'',$5)", [version, ORG_ID, lease, record, USERS.admin]);
+  const path = `org/${ORG_ID}/handover/${record}/${intent}`;
+  await db.query("INSERT INTO app.handover_upload_intents(id,org_id,lease_id,version_id,actor_id,session_id,file_name,mime,size_bytes,storage_path,status) VALUES($1,$2,$3,$4,$5,$6,'x.pdf','application/pdf',9,$7,'attached')", [intent, ORG_ID, lease, version, USERS.admin, sid.admin, path]);
+  await db.query("INSERT INTO app.handover_attachments(id,org_id,lease_id,intent_id,file_name,mime,size_bytes,sha256,storage_path,created_by) VALUES($1,$2,$3,$4,'x.pdf','application/pdf',9,$5,$6,$7)", [attachment, ORG_ID, lease, intent, "a".repeat(64), path + "/sealed", USERS.admin]);
+  await db.query("INSERT INTO app.handover_version_attachments(org_id,lease_id,version_id,attachment_id) VALUES($1,$2,$3,$4)", [ORG_ID, lease, version, attachment]);
+  return { record, version, attachment };
+}
+const handover = (f: F, s: Awaited<ReturnType<typeof source>>, who: keyof typeof USERS = "admin") => gw("b011_attach_evidence", [randomUUID(), lease, f.id, f.rev, f.line, randomUUID(), "handover_attachment", null, s.record, s.version, s.attachment], who);
+const tables = ["deposit_settlement_evidence", "b011_evidence_assets", "b011_settlement_upload_intents", "deposit_settlement_versions", "deposit_settlement_revisions", "b011_requests", "deposit_settlement_topups", "deposit_settlement_payments", "deposit_settlement_confirmations", "deposit_settlement_lines", "deposit_settlement_records", "handover_version_attachments", "handover_replies", "handover_attachments", "handover_upload_intents", "handover_versions", "handover_records"];
+test.before(async () => {
+  clone = await cloneTestDatabase(); db = await connection();
+  const demo = process.env.DEMO_MODE, key = process.env.ID_DOC_ENCRYPTION_KEY;
+  try { process.env.DEMO_MODE = "true"; process.env.ID_DOC_ENCRYPTION_KEY = randomBytes(32).toString("hex"); await resetAndSeed(); }
+  finally { if (demo === undefined) delete process.env.DEMO_MODE; else process.env.DEMO_MODE = demo; if (key === undefined) delete process.env.ID_DOC_ENCRYPTION_KEY; else process.env.ID_DOC_ENCRYPTION_KEY = key; }
+  lease = (await db.query(`SELECT lp.lease_id FROM public.lease_parties lp JOIN public.contacts c ON c.id=lp.contact_id AND c.org_id=lp.org_id JOIN public.leases l ON l.id=lp.lease_id WHERE lp.org_id=$1 AND c.user_id=$2 AND l.status='active' LIMIT 1`, [ORG_ID, USERS.tenant])).rows[0].lease_id;
+  for (const [who, user] of Object.entries(USERS)) { sid[who] = randomUUID(); await db.query("INSERT INTO public.auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '2 hours')", [sid[who], user, randomUUID()]); }
+});
+test.beforeEach(async () => {
+  try {
+    await db.query("BEGIN"); await db.query("SET LOCAL session_replication_role=replica"); for (const t of tables) await db.query(`DELETE FROM app.${t}`); await db.query("COMMIT"); } catch(e) { await db.query("ROLLBACK"); throw e; }
+  await flags(true);
+});
+test.after(async () => {
+  // seed uses withClient (no shared pool); drain every client owned by this file.
+  await cleanup([...Array.from(clients, c => () => close(c)), async () => { await clone?.cleanup(); }]);
+});
+
+test("E01 MGT-131-AC6: move-out membership only, exact source and a-prime authority", async () => {
+  const f = await fixture(), s = await source();
+  assert.equal((await handover(f, { ...s, version: randomUUID() })).status, "invalid");
+  await assert.rejects(handover(f, s, "accountant"), denied);
+  assert.equal((await handover(f, await source("move_in"))).status, "invalid");
+  const bound = await handover(f, s);
+  assert.equal(bound.status, "saved");
+  assert.ok(await gw("b011_evidence_read", ["staff", lease, f.id, 1, f.line, bound.evidenceId], "accountant"));
+  await assert.rejects(gw("b011_handover_evidence_picker", [lease, f.id, f.line], "accountant"), denied);
+  assert.ok(Array.isArray(await gw("b011_handover_evidence_picker", [lease, f.id, f.line])));
+});
+test("E02: cross-line/version and direct incomplete owner INSERT are refused", async () => {
+  const f = await fixture(), i = await prepare(f); await verify(f, i);
+  assert.equal((await attach({ ...f, line: randomUUID() }, i)).status, "state");
+  await assert.rejects(db.query("INSERT INTO app.deposit_settlement_evidence(org_id,lease_id,settlement_id,line_id,kind,storage_path,created_by) VALUES($1,$2,$3,$4,'settlement_upload','unverified',$5)", [ORG_ID, lease, f.id, f.line, USERS.admin]), denied);
+});
+test("E03: pending/foreign-session upload refused; verified metadata immutable; eight slots", async () => {
+  const f = await fixture(), i = await prepare(f);
+  assert.equal((await attach(f, i)).status, "invalid");
+  await assert.rejects(verify(f, i, "accountant"), denied);
+  await verify(f, i); assert.equal((await attach(f, i)).status, "saved");
+  await assert.rejects(db.query("UPDATE app.b011_evidence_assets SET sha256=$1", ["b".repeat(64)]), denied);
+  f.rev++;
+  for (let j = 0; j < 7; j++) await prepare(f);
+  assert.equal((await gw("b011_prepare_evidence_upload", [randomUUID(), lease, f.id, f.rev, f.line, "x", "application/pdf", 9])).status, "limit");
+});
+test("E04: prepare/attach ledger, exact replay and altered payload conflict", async () => {
+  const f = await fixture(), request = randomUUID();
+  const i = await prepare(f, "admin", request); assert.equal(await prepare(f, "admin", request), i); await verify(f, i);
+  const args = attachArgs(f, i); const a = await gw("b011_attach_evidence", args); const b = await gw("b011_attach_evidence", args);
+  assert.equal(a.status, "saved"); assert.equal(b.replayed, true); assert.equal(a.revision, b.revision);
+  const changed = [...args]; changed[5] = randomUUID(); assert.equal((await gw("b011_attach_evidence", changed)).status, "conflict");
+  assert.deepEqual((await db.query("SELECT op FROM app.b011_requests WHERE op LIKE '%evidence' ORDER BY op")).rows.map(r => r.op), ["attach_evidence", "prepare_evidence"]);
+});
+test("E05: send/correction shares assets and freezes old JSON", async () => {
+  const f = await fixture(), i = await prepare(f); await verify(f, i); await attach(f, i); f.rev++;
+  await send(f); f.rev++;
+  const before = (await db.query("SELECT lines FROM app.deposit_settlement_versions WHERE settlement_id=$1", [f.id])).rows[0].lines;
+  await gw("b011_edit_draft", [randomUUID(), lease, f.id, f.rev, "begin_correction", null, null, null, null, null, null]);
+  assert.equal((await db.query("SELECT count(DISTINCT asset_id)::int n,count(*)::int links FROM app.deposit_settlement_evidence")).rows[0].n, 1);
+  assert.equal((await db.query("SELECT count(*)::int n FROM app.deposit_settlement_evidence")).rows[0].n, 2);
+  const current = (await db.query("SELECT l.id,r.document_revision FROM app.deposit_settlement_lines l JOIN app.deposit_settlement_records r ON r.id=l.settlement_id WHERE l.settlement_id=$1 AND l.version_no=2", [f.id])).rows[0];
+  const next = { id: f.id, line: current.id as string, rev: Number(current.document_revision) };
+  const second = await prepare(next); await verify(next, second); assert.equal((await attach(next, second)).status, "saved"); next.rev++;
+  assert.equal((await send(next)).status, "saved");
+  assert.deepEqual((await db.query("SELECT lines FROM app.deposit_settlement_versions WHERE settlement_id=$1 AND version_no=1", [f.id])).rows[0].lines, before);
+  assert.equal((await db.query("SELECT count(*)::int n FROM app.b011_evidence_assets")).rows[0].n, 2);
+});
+test("E06: audit failure rolls back asset/link/intent/revision; service DML denied", async () => {
+  const f = await fixture(), i = await prepare(f); await verify(f, i);
+  await db.query("CREATE FUNCTION public.s1c_fail_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event_type='deposit_settlement_evidence_attached' THEN RAISE EXCEPTION 'injected'; END IF; RETURN NEW; END $$");
+  await db.query("CREATE TRIGGER s1c_fail_audit BEFORE INSERT ON public.audit_log FOR EACH ROW EXECUTE FUNCTION public.s1c_fail_audit()");
+  try { await assert.rejects(attach(f, i)); } finally { await db.query("DROP TRIGGER s1c_fail_audit ON public.audit_log"); await db.query("DROP FUNCTION public.s1c_fail_audit()"); }
+  assert.equal((await db.query("SELECT count(*)::int n FROM app.b011_evidence_assets")).rows[0].n, 0);
+  assert.equal((await db.query("SELECT status FROM app.b011_settlement_upload_intents WHERE id=$1", [i])).rows[0].status, "uploaded");
+  for (const t of ["b011_evidence_assets", "b011_settlement_upload_intents", "deposit_settlement_evidence"])
+    assert.equal((await db.query("SELECT has_table_privilege('service_role',$1,'INSERT,UPDATE,DELETE,TRUNCATE') ok", [`app.${t}`])).rows[0].ok, false);
+});
+test("E07 OWN-22/TEN-48: sent membership only; guarantor and occupant refuse photos", async () => {
+  const f = await fixture(), i = await prepare(f); await verify(f, i); const attached = await attach(f, i); f.rev++;
+  const args = ["tenant", lease, f.id, 1, f.line, attached.evidenceId];
+  assert.equal(await gw("b011_evidence_read", args, "tenant"), null);
+  await send(f);
+  assert.ok((await gw("b011_evidence_read", args, "tenant")).path);
+  const lp = (await db.query("SELECT lp.contact_id,lp.role FROM public.lease_parties lp JOIN public.contacts c ON c.id=lp.contact_id WHERE lp.lease_id=$1 AND c.user_id=$2", [lease, USERS.tenant])).rows[0];
+  try {
+    for (const role of ["guarantor", "occupant"]) {
+      await db.query("UPDATE public.lease_parties SET role=$1 WHERE lease_id=$2 AND contact_id=$3", [role, lease, lp.contact_id]);
+      await assert.rejects(gw("b011_evidence_read", args, "tenant"), denied);
+      const v = await gw("b011_view", ["tenant", lease], "tenant"); assert.equal(JSON.stringify(v).includes(String(attached.evidenceId)), false);
+    }
+  } finally { await db.query("UPDATE public.lease_parties SET role=$1 WHERE lease_id=$2 AND contact_id=$3", [lp.role, lease, lp.contact_id]); }
+});
+test("E08 MGT-107-AC7: accountant uploads/reads; maintenance and wrong org refused", async () => {
+  const f = await fixture(), i = await prepare(f, "accountant"); await verify(f, i, "accountant"); const a = await attach(f, i, "accountant");
+  assert.equal(a.status, "saved");
+  assert.ok(await gw("b011_evidence_read", ["staff", lease, f.id, 1, f.line, a.evidenceId], "accountant"));
+  await assert.rejects(gw("b011_attach_evidence", attachArgs(f, i), "maintenance"), denied);
+  const wrong = await gw("b011_attach_evidence", attachArgs(f, i), "admin", undefined, ORG2_ID).catch(() => null);
+  assert.notEqual(wrong?.status, "saved");
+});
+test("E09 MGT-107-AC2: no evidence or pending upload never blocks send", async () => {
+  const f = await fixture(); await prepare(f); assert.equal((await send(f)).status, "saved");
+});
+test("E10: OFF prepare/bytes/attach/read makes no evidence mutation", async () => {
+  const f = await fixture(); await flags(false);
+  assert.equal((await gw("b011_prepare_evidence_upload", [randomUUID(), lease, f.id, f.rev, f.line, "x", "application/pdf", 9])).status, "disabled");
+  assert.equal((await verify(f, randomUUID())).status, "disabled");
+  assert.equal((await attach(f, randomUUID())).status, "disabled");
+  assert.equal(await gw("b011_evidence_read", ["staff", lease, f.id, 1, f.line, randomUUID()]), null);
+  assert.equal((await db.query("SELECT count(*)::int n FROM app.b011_settlement_upload_intents")).rows[0].n, 0);
+});
+test("E11: local demo reset with handover and upload assets preserves both tombstones", async () => {
+  const f = await fixture(), s = await source(); await handover(f, s); f.rev++;
+  const i = await prepare(f); await verify(f, i); await attach(f, i);
+  const demo = process.env.DEMO_MODE; process.env.DEMO_MODE = "true";
+  try {
+    await db.query("BEGIN");
+    await captureHandoverBeforeDemoReset(db);
+    assert.equal((await db.query("SELECT count(*)::int n FROM app.b011_evidence_assets")).rows[0].n, 0);
+    assert.ok((await db.query("SELECT storage_path FROM app.handover_gc_tombstones WHERE storage_path LIKE $1", [`%/${i}/sealed`])).rowCount);
+  } finally { try { await db.query("ROLLBACK"); } finally { if (demo === undefined) delete process.env.DEMO_MODE; else process.env.DEMO_MODE = demo; } }
+});
+
+test("R01: concurrent same request creates one link and revision", async () => {
+  const f = await fixture(), i = await prepare(f); await verify(f, i); const args = attachArgs(f, i);
+  const both = await Promise.all([gw("b011_attach_evidence", args), gw("b011_attach_evidence", args)]);
+  assert.equal(both.filter(x => x.replayed).length, 1);
+  f.rev++;
+  const duplicate = await attach(f, i);
+  assert.equal(duplicate.status, "saved"); assert.equal(Number(duplicate.revision), f.rev);
+  assert.equal(duplicate.evidenceId, both[0].evidenceId);
+  assert.equal((await db.query("SELECT count(*)::int n FROM app.deposit_settlement_evidence")).rows[0].n, 1);
+});
+test("R02: attach vs send serializes on header; sent JSON cannot acquire a late link", async () => {
+  const f = await fixture(), i = await prepare(f); await verify(f, i);
+  const [a, s] = await Promise.all([attach(f, i), send(f)]);
+  assert.equal([a, s].filter(x => x.status === "saved").length, 1);
+  if (s.status === "saved") assert.equal((await db.query("SELECT count(*)::int n FROM app.deposit_settlement_evidence")).rows[0].n, 0);
+});
+async function hold(lock: string, params: unknown[], run: (c: Client) => Promise<Answer>, during: () => Promise<void>) {
+  let blocker: Client | undefined, caller: Client | undefined;
+  let pending: Promise<{ value: Answer } | { error: unknown }> | undefined;
+  try {
+    blocker = await connection(); caller = await connection();
+    const pid = (await caller.query("SELECT pg_backend_pid() p")).rows[0].p;
+    await blocker.query("BEGIN"); await blocker.query(lock, params);
+    pending = run(caller).then(value => ({ value }), error => ({ error }));
+    let waiting = false;
+    for (let j = 0; j < 80; j++) { if ((await db.query("SELECT wait_event_type FROM pg_stat_activity WHERE pid=$1", [pid])).rows[0]?.wait_event_type === "Lock") { waiting = true; break; } await new Promise(r => setTimeout(r, 20)); }
+    assert.ok(waiting, "caller must reach a real lock wait"); await during(); await blocker.query("COMMIT"); return await pending;
+  } finally { await cleanup([() => close(blocker), async () => { await pending; }, () => close(caller)]); }
+}
+test("R03: session expiry while waiting on header is rechecked", async () => {
+  const f = await fixture(), i = await prepare(f); await verify(f, i);
+  try {
+    const r = await hold("SELECT 1 FROM app.deposit_settlement_records WHERE id=$1 FOR UPDATE", [f.id], c => gw("b011_attach_evidence", attachArgs(f, i), "admin", c),
+      async () => { await db.query("UPDATE public.auth_sessions SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1", [sid.admin]); });
+    assert.ok("error" in r && denied(r.error));
+  } finally { await db.query("UPDATE public.auth_sessions SET expires_at=clock_timestamp()+interval '2 hours' WHERE id=$1", [sid.admin]); }
+});
+test("R05: handover record row lock does not block binding; archived context stays writable/readable", async () => {
+  const f = await fixture(), s = await source();
+  let blocker: Client | undefined;
+  const property = (await db.query("SELECT property_id FROM public.leases WHERE id=$1", [lease])).rows[0].property_id;
+  try {
+    blocker = await connection();
+    await blocker.query("BEGIN");
+    await blocker.query("SELECT 1 FROM app.handover_records WHERE id=$1 FOR UPDATE", [s.record]);
+    await db.query("UPDATE public.properties SET archived_at=clock_timestamp() WHERE id=$1", [property]);
+    assert.equal((await handover(f, s)).status, "saved");
+  } finally { await cleanup([() => close(blocker), () => db.query("UPDATE public.properties SET archived_at=NULL WHERE id=$1", [property])]); }
+});
+
+test("E07 OWN-22: owner current relationship reads sent only; archived contact and foreign link denied", async () => {
+  const f = await fixture(), i = await prepare(f); await verify(f, i); const a = await attach(f, i); f.rev++;
+  const owner = (await db.query(`SELECT c.id,c.user_id FROM public.leases l JOIN public.property_owners po ON po.org_id=l.org_id AND po.property_id=l.property_id
+    JOIN public.contacts c ON c.id=po.owner_contact_id AND c.org_id=po.org_id WHERE l.id=$1 AND c.user_id IS NOT NULL LIMIT 1`, [lease])).rows[0];
+  const who = Object.keys(USERS).find(k => USERS[k as keyof typeof USERS] === owner.user_id) as keyof typeof USERS;
+  assert.ok(who);
+  const args = ["owner", lease, f.id, 1, f.line, a.evidenceId];
+  assert.equal(await gw("b011_evidence_read", args, who), null);
+  await send(f); assert.ok(await gw("b011_evidence_read", args, who));
+  assert.equal(await gw("b011_evidence_read", ["owner", lease, f.id, 1, f.line, randomUUID()], who), null);
+  try {
+    await db.query("UPDATE public.contacts SET archived_at=clock_timestamp() WHERE id=$1", [owner.id]);
+    await assert.rejects(gw("b011_evidence_read", args, who), denied);
+  } finally { await db.query("UPDATE public.contacts SET archived_at=NULL WHERE id=$1", [owner.id]); }
+});
+test("E11: removed draft-only line never exposes evidence in portal history", async () => {
+  const f = await fixture(), i = await prepare(f); await verify(f, i); const a = await attach(f, i); f.rev++;
+  const removed = await gw("b011_edit_draft", [randomUUID(), lease, f.id, f.rev, "remove_line", f.line, null, null, null, null, null]);
+  assert.equal(removed.status, "saved");
+  assert.equal((await gw("b011_send", [randomUUID(), lease, f.id, removed.revision, 1000, 0, 0])).status, "saved");
+  assert.equal(JSON.stringify(await gw("b011_view", ["tenant", lease], "tenant")).includes(String(a.evidenceId)), false);
+  assert.equal(await gw("b011_evidence_read", ["tenant", lease, f.id, 1, f.line, a.evidenceId], "tenant"), null);
+  assert.equal(await gw("b011_evidence_read", ["staff", lease, f.id, 1, f.line, a.evidenceId]), null);
+});
+test("R03: source version, attachment, membership and upload-intent waits recheck session expiry", async () => {
+  const f = await fixture(), s = await source(), i = await prepare(f); await verify(f, i);
+  const sourceArgs = [randomUUID(), lease, f.id, f.rev, f.line, randomUUID(), "handover_attachment", null, s.record, s.version, s.attachment];
+  const cases: [string, unknown[], unknown[]][] = [
+    ["SELECT 1 FROM app.handover_versions WHERE id=$1 FOR UPDATE", [s.version], sourceArgs],
+    ["SELECT 1 FROM app.handover_attachments WHERE id=$1 FOR UPDATE", [s.attachment], sourceArgs],
+    ["SELECT 1 FROM app.handover_version_attachments WHERE version_id=$1 AND attachment_id=$2 FOR UPDATE", [s.version, s.attachment], sourceArgs],
+    ["SELECT 1 FROM app.b011_settlement_upload_intents WHERE id=$1 FOR UPDATE", [i], attachArgs(f, i)],
+  ];
+  for (const [sql, params, args] of cases) {
+    try {
+      const result = await hold(sql, params, c => gw("b011_attach_evidence", args, "admin", c), async () => {
+        await db.query("UPDATE public.auth_sessions SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1", [sid.admin]);
+      });
+      assert.ok("error" in result && denied(result.error), sql);
+    } finally { await db.query("UPDATE public.auth_sessions SET expires_at=clock_timestamp()+interval '2 hours' WHERE id=$1", [sid.admin]); }
+  }
+  assert.equal((await db.query("SELECT count(*)::int n FROM app.deposit_settlement_evidence")).rows[0].n, 0);
+});
+test("R02: remove_line vs attach has no partial mutation", async () => {
+  const f = await fixture(), i = await prepare(f); await verify(f, i);
+  const results = await Promise.all([attach(f, i), gw("b011_edit_draft", [randomUUID(), lease, f.id, f.rev, "remove_line", f.line, null, null, null, null, null])]);
+  assert.equal(results.filter(r => r.status === "saved").length, 1);
+  assert.equal(results.filter(r => r.status === "stale").length, 1);
+});
+
+test("E08: bad pins, revoked session and suspended membership refuse evidence", async () => {
+  const f = await fixture(), i = await prepare(f); await verify(f, i);
+  for (const scope of [{ pin: ORG2_ID }, { pin: "" }, { envPin: "sandbox" }, { env: "sandbox" }, { live: ORG2_ID }])
+    await assert.rejects(gw("b011_attach_evidence", attachArgs(f, i), "admin", undefined, ORG_ID, scope), denied);
+  try {
+    await db.query("UPDATE public.auth_sessions SET revoked_at=clock_timestamp() WHERE id=$1", [sid.admin]);
+    await assert.rejects(attach(f, i), denied);
+  } finally { await db.query("UPDATE public.auth_sessions SET revoked_at=NULL WHERE id=$1", [sid.admin]); }
+  try {
+    await db.query("UPDATE public.org_members SET status='suspended' WHERE org_id=$1 AND user_id=$2", [ORG_ID, USERS.accountant]);
+    await assert.rejects(prepare(f, "accountant"), denied);
+  } finally { await db.query("UPDATE public.org_members SET status='active' WHERE org_id=$1 AND user_id=$2", [ORG_ID, USERS.accountant]); }
+});
+test("E08: valid sandbox evidence uses sandbox rows and live membership", async () => {
+  const org = randomUUID(), property = randomUUID(), unit = randomUUID(), sandboxLease = randomUUID();
+  await db.query(`INSERT INTO public.organizations SELECT (jsonb_populate_record(NULL::public.organizations,to_jsonb(o)||jsonb_build_object('id',$2::uuid,'environment','sandbox','live_org_id',o.id))).* FROM public.organizations o WHERE id=$1`, [ORG_ID, org]);
+  await db.query("INSERT INTO public.properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,'Synthetic','TW','TWD','Asia/Taipei')", [property, org]);
+  await db.query("INSERT INTO public.units(id,org_id,property_id,label,rental_mode) VALUES($1,$2,$3,'Synthetic','whole_unit')", [unit, org, property]);
+  await db.query("INSERT INTO public.leases(id,org_id,property_id,unit_id,target_unit_id,status,start_date,currency,rent_amount_minor) VALUES($1,$2,$3,$4,$4,'active',current_date,'TWD',1000)", [sandboxLease, org, property, unit]);
+  await db.query("UPDATE public.platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text,$2::text)) WHERE key='deposit_settlement'", [ORG_ID, org]);
+  const call = (fn: string, args: unknown[]) => gw(fn, args, "admin", undefined, org, { live: ORG_ID, env: "sandbox" });
+  const o = await call("b011_open", [randomUUID(), sandboxLease, 1000]); assert.equal(o.status, "saved");
+  const l = await call("b011_edit_draft", [randomUUID(), sandboxLease, o.settlementId, 1, "save_line", null, "cleaning", 100, "", null, null]); assert.equal(l.status, "saved");
+  const p = await call("b011_prepare_evidence_upload", [randomUUID(), sandboxLease, o.settlementId, l.revision, l.lineId, "x.pdf", "application/pdf", 9]); assert.equal(p.status, "prepared");
+  assert.equal((await call("b011_evidence_bytes", [sandboxLease, o.settlementId, l.lineId, p.intentId, "a".repeat(64)])).status, "ready");
+  assert.equal((await call("b011_attach_evidence", [randomUUID(), sandboxLease, o.settlementId, l.revision, l.lineId, randomUUID(), "settlement_upload", p.intentId, null, null, null])).status, "saved");
+  assert.equal((await db.query("SELECT org_id FROM app.b011_evidence_assets WHERE settlement_id=$1", [o.settlementId])).rows[0].org_id, org);
+});
+
+test("E08/R03: custom-role OFF/ON, denied grant and NOWAIT assignment lock", async () => {
+  const f = await fixture(), role = randomUUID();
+  let blocker: Client | undefined;
+  const orgFlags = (await db.query("SELECT feature_flags FROM public.organizations WHERE id=$1", [ORG_ID])).rows[0].feature_flags;
+  const platform = (await db.query("SELECT value FROM public.platform_settings WHERE key='custom_roles'")).rows[0];
+  try {
+    await db.query("BEGIN");
+    await db.query("INSERT INTO app.b017_roles(org_id,id,current_revision) VALUES($1,$2,1)", [ORG_ID, role]);
+    await db.query("INSERT INTO app.b017_role_revisions(org_id,role_id,revision,grants,created_by) VALUES($1,$2,1,ARRAY['dash.view'],$3)", [ORG_ID, role, USERS.admin]);
+    await db.query("INSERT INTO app.b017_assignments(org_id,user_id,role_id,revision) VALUES($1,$2,$3,1) ON CONFLICT(org_id,user_id) DO UPDATE SET role_id=excluded.role_id,revision=1", [ORG_ID, USERS.manager, role]);
+    await db.query("COMMIT");
+    await db.query("UPDATE public.organizations SET feature_flags=feature_flags||'{\"custom_roles\":false}'::jsonb WHERE id=$1", [ORG_ID]);
+    assert.equal((await db.query("SELECT app.b017_enabled($1) enabled", [ORG_ID])).rows[0].enabled, false, "durable custom-role admission must be OFF");
+    await prepare(f, "manager"); // OFF: native pay.record still admits.
+    await db.query("INSERT INTO public.platform_settings(key,value) VALUES('custom_roles',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text))) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [ORG_ID]);
+    await db.query("UPDATE public.organizations SET feature_flags=feature_flags||'{\"custom_roles\":true}'::jsonb WHERE id=$1", [ORG_ID]);
+    assert.equal((await db.query("SELECT app.b017_enabled($1) enabled", [ORG_ID])).rows[0].enabled, true, "durable custom-role admission must be ON");
+    await assert.rejects(prepare(f, "manager"), denied);
+    await db.query("BEGIN");
+    await db.query("INSERT INTO app.b017_role_revisions(org_id,role_id,revision,grants,created_by) VALUES($1,$2,2,ARRAY['pay.record'],$3)", [ORG_ID, role, USERS.admin]);
+    await db.query("UPDATE app.b017_roles SET current_revision=2 WHERE org_id=$1 AND id=$2", [ORG_ID, role]);
+    await db.query("UPDATE app.b017_assignments SET revision=2 WHERE org_id=$1 AND user_id=$2", [ORG_ID, USERS.manager]);
+    await db.query("COMMIT");
+    await prepare(f, "manager");
+    blocker = await connection();
+    await blocker.query("BEGIN");
+    await blocker.query("SELECT 1 FROM app.b017_assignments WHERE org_id=$1 AND user_id=$2 FOR UPDATE", [ORG_ID, USERS.manager]);
+    await assert.rejects(prepare(f, "manager"), (e: unknown) => (e as { code?: string }).code === "55P03");
+  } finally {
+    await cleanup([
+      () => close(blocker),
+      () => db.query("ROLLBACK"),
+      () => db.query("UPDATE public.organizations SET feature_flags=$2 WHERE id=$1", [ORG_ID, orgFlags]),
+      () => platform
+        ? db.query("INSERT INTO public.platform_settings(key,value) VALUES('custom_roles',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [platform.value])
+        : db.query("DELETE FROM public.platform_settings WHERE key='custom_roles'"),
+      () => db.query("UPDATE app.b017_assignments SET role_id=NULL,revision=NULL WHERE org_id=$1 AND user_id=$2", [ORG_ID, USERS.manager]),
+    ]);
+  }
+});
+
+test("R03: intent deadline expiring behind header lock refuses attach", async () => {
+  const f = await fixture(), i = await prepare(f); await verify(f, i);
+  // Owner-only fixture clock setup, never a production expiry-mutating gateway.
+  try {
+    await db.query("BEGIN");
+    await db.query("ALTER TABLE app.b011_settlement_upload_intents DISABLE TRIGGER USER");
+    await db.query("UPDATE app.b011_settlement_upload_intents SET expires_at=clock_timestamp()+interval '300 milliseconds' WHERE id=$1", [i]);
+    await db.query("ALTER TABLE app.b011_settlement_upload_intents ENABLE TRIGGER USER");
+    await db.query("COMMIT");
+  } catch (e) { await db.query("ROLLBACK"); throw e; }
+  const result = await hold("SELECT 1 FROM app.deposit_settlement_records WHERE id=$1 FOR UPDATE", [f.id], c => gw("b011_attach_evidence", attachArgs(f, i), "admin", c), async () => { await new Promise(r => setTimeout(r, 400)); });
+  assert.ok("value" in result); assert.equal(result.value.status, "invalid");
+  assert.equal((await db.query("SELECT count(*)::int n FROM app.deposit_settlement_evidence")).rows[0].n, 0);
+});
