@@ -73,11 +73,16 @@ export function RepairsView({ data, locale, params, panel }: {
   const maintenanceEmpty = !data.canDispatch && data.open === 0 && data.cancelled === 0;
   const wide = !!data.wideReady && locale === "zh-TW" && !params.panel && !panel;
   const chips = !maintenanceEmpty && (data.cancelled > 0 || data.filter === "cancelled");
-  const empty = <div className="v3-ops-empty" data-testid="repair-empty">
-        <EmptyIllustration name="wrench" /><h2>{maintenanceEmpty ? c.maintenanceEmptyTitle : t("es_TIX_title")}</h2>
-        <p>{maintenanceEmpty ? c.maintenanceEmptyReason : t("es_TIX_reason")}</p>
-        {!maintenanceEmpty && data.canCreate && data.filter !== "cancelled" && <Link className="btn pri" href={NEW_REPAIR_HREF}>{t("es_TIX_action")}</Link>}
+  // MGT-167 (hub #144/#146): a filter other than 全部 with no rows. Narrow's only filter is the 已取消 chip, which has
+  // no 全部 control, so narrow shows the first line only. A maintenance member with nothing assigned keeps B-125's copy.
+  const emptyView = (wideView: boolean) => {
+    const filtered = !maintenanceEmpty && (wideView ? data.filter !== "default" : data.filter === "cancelled");
+    return <div className="v3-ops-empty" data-testid="repair-empty">
+        <EmptyIllustration name="wrench" /><h2>{filtered ? c.filteredEmptyTitle : maintenanceEmpty ? c.maintenanceEmptyTitle : t("es_TIX_title")}</h2>
+        {filtered ? (wideView ? <p>{c.filteredEmptyReason}</p> : null) : <p>{maintenanceEmpty ? c.maintenanceEmptyReason : t("es_TIX_reason")}</p>}
+        {!filtered && !maintenanceEmpty && data.canCreate && data.filter !== "cancelled" && <Link className="btn pri" href={NEW_REPAIR_HREF}>{t("es_TIX_action")}</Link>}
       </div>;
+  };
   return <section className="v3-ops" data-testid="v3-repair-list">
     <h1 className="sr-only">{t("i_repair_page")}</h1>
     <header className="v3-ops-head"><p className="v3-ops-lead" data-testid="repair-lead">{fill(c.lead, { n: data.open })}</p>
@@ -88,8 +93,8 @@ export function RepairsView({ data, locale, params, panel }: {
       narrowBefore={chips && <nav className={`v3-ops-chips${wide ? " v3-narrow-only" : ""}`} aria-label={c.cancelled}>
         <Link className="btn" href={repairsHref(data.filter === "cancelled" ? {} : { filter: "cancelled" })}
           aria-current={data.filter === "cancelled" ? "page" : undefined} data-testid="repair-cancelled-chip">{c.cancelled}</Link></nav>}
-      wide={wide && <WideRepairsTable data={data} params={params} empty={empty} />}>
-      {!data.rows.length ? empty : <table className={`v3-ops-table${wide ? " v3-narrow-only" : ""}`}><thead><tr>
+      wide={wide && <WideRepairsTable data={data} params={params} empty={emptyView(true)} />}>
+      {!data.rows.length ? emptyView(false) : <table className={`v3-ops-table${wide ? " v3-narrow-only" : ""}`}><thead><tr>
         <th scope="col">{t("i_repair_page")}</th><th scope="col">{t("i_status")}</th><th scope="col"><span className="sr-only">{c.view}</span></th>
       </tr></thead><tbody>{data.rows.map(row => {
         const action = repairAction(row, data.canDispatch, locale);
