@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { esignMailCatalog } from '../../i18n/lanes/brand-v3-esign-mail';
+const esignMailCatalog = { code: null, signing: null }; // Explicit unapproved fixture after Round 24.
 import { useEmailBinding } from '../mail';
 import type { Session } from '../types';
 import { buildStoredConsent } from '../consent';
@@ -31,14 +31,14 @@ test('empty approved-copy catalog: unavailable, zero sends, no transaction or co
   let sends = 0;
   useEmailBinding({ send: async () => { sends++; return { messageId: 'capture' }; } });
   assert.deepEqual(esignMailCatalog, { code: null, signing: null });
-  assert.equal(await mailAvailable3(session, 'code', { secret }), false);
-  assert.equal(await mailAvailable3(session, 'signing'), false);
-  const flow = new EsignFlowV3({ enabled: () => true, secret, run: async () => { throw new Error('business DB read'); } });
+  assert.equal(await mailAvailable3(session, 'code', { secret, catalog: esignMailCatalog }), false);
+  assert.equal(await mailAvailable3(session, 'signing', { catalog: esignMailCatalog }), false);
+  const flow = new EsignFlowV3({ enabled: () => true, secret, catalog: esignMailCatalog, run: async () => { throw new Error('business DB read'); } });
   const command = { type: 'email' as const, get caseId(): string { throw new Error('ID read'); }, get versionId(): string { throw new Error('ID read'); } };
   await assert.rejects(flow.step(session, command), (e: unknown) => (e as { reason: string }).reason === 'Email unavailable');
   assert.equal(await flow.emailAvailable(session), false);
   assert.equal(await flow.signingMailAvailable(session), false);
-  await assert.rejects(dispatchMail3(session, 'code', message, { secret }));
+  await assert.rejects(dispatchMail3(session, 'code', message, { secret, catalog: esignMailCatalog }));
   assert.equal(sends, 0);
 });
 

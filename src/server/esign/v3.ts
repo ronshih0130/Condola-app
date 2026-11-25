@@ -8,9 +8,10 @@
 import { isIP } from "node:net";
 import { PDFDocument } from "pdf-lib";
 import { svc } from "../db";
-import { portalInviteOrigin, portalInviteUrl, readPortalTokenForSigning } from "../portal-invite";
-import { dispatchMail3, mailAvailable3, renderMail3, type MailOptions3 } from "./mail-v3";
+import { portalInviteOrigin, portalInviteUrl, readPortalTokenForSigning, bindPortalInviteForSigning } from "../portal-invite";
+import { dispatchMail3, mailAvailable3, renderMail3, codeMailOutcome3, MailDispatchError3, type MailOptions3 } from "./mail-v3";
 import type { Session } from "../types";
+import type { MailMessage } from "../mail";
 import { EsignDenied, EsignUnavailable, esignEnabled, management, requireEsign, requireEsignOrganization, requireManagement } from "./access";
 import { signingDeadline3 } from "./deadline3";
 import { contractVersionDigest } from "./document";
@@ -148,7 +149,8 @@ export class EsignFlowV3 {
     requireEsign(session, this.enabled());
     requireManagement(session);
     const noticesAdmitted = await mailAvailable3(session, "signing", this.deps);
-    return this.run(session.userId, async (c) => {
+    const notices: { message: MailMessage; options: MailOptions3 }[] = [];
+    const sent = await this.run(session.userId, async (c) => {
       const leaseId = uuid(input.leaseId);
       await lockSigningLeaseForCreate(c, session, leaseId, this.enabled());
       await this.v3Org(c, session);
@@ -211,32 +213,41 @@ export class EsignFlowV3 {
       });
       await repo.apply(session, caseId, { type: "send", versionId, at, termsVersion: "esign-explicit-v1",
         presumedConsentDeadline: signBy });
+      // Round 24: the server binds the exact pending invitations, never a caller-supplied expiry.
+      for (const p of pending) await bindPortalInviteForSigning(c, session.orgId, p.invitationId, versionId);
       // Bell rows (S3-bell writers, esign_bell OFF ⇒ 0): every joined signer; the writer skips a sender-signer.
       for (const s of signers) await c.query("SELECT app.b001s3_bell_signer($1::uuid,$2::uuid,$3::uuid)", [session.orgId, versionId, s.id]);
-      // PR-081 / review B1-B2: synchronous phase-2 notices, no queue/retry. Empty copy suppresses this loop.
+      // AC11: validate and render every recipient inside phase 2; dispatch only after commit, once.
       if (noticesAdmitted) {
-        const labels = (await c.query<{ company: string; property: string }>(
-          `SELECT o.name AS company, p.name AS property FROM leases l JOIN organizations o ON o.id=l.org_id
+        const labels = (await c.query<{ company: string; property: string; deadline: string }>(
+          `SELECT o.name AS company, p.name AS property,
+            (($3::timestamptz - interval '1 microsecond') AT TIME ZONE o.timezone)::date::text AS deadline FROM leases l JOIN organizations o ON o.id=l.org_id
             JOIN properties p ON p.id=l.property_id AND p.org_id=l.org_id WHERE l.id=$1 AND l.org_id=$2`,
-          [leaseId, session.orgId])).rows[0];
+          [leaseId, session.orgId, signBy])).rows[0];
         ensure(labels, "Email unavailable");
-        const notice = async (to: string, url: string) => dispatchMail3(session, "signing", {
-          to, ...renderMail3("signing", { ...labels, deadline: signBy, url }, this.deps),
-        }, this.deps);
+        const notice = async (to: string, url: string, locale: string, pending = false) => {
+          const options = { ...this.deps, locale, pending };
+          if (!(await mailAvailable3(session, "signing", options))) return;
+          notices.push({ message: { to, ...renderMail3("signing", { ...labels, url }, options) }, options });
+        };
         for (const s of signers) {
-          if (!s.email || s.id === session.userId) continue;
+          if (!s.email) continue;
           const email = await this.signerEmail(c, session, versionId, s);
           const path = s.role === "owner" ? "/o/leases/" + leaseId + "/esign" : s.role === "tenant" ? "/t/lease" : "/m/leases/" + leaseId;
           const url = new URL(path, portalInviteOrigin(""));
           url.searchParams.set("caseId", caseId);
           url.searchParams.set("versionId", versionId);
-          await notice(email, url.toString());
+          const locale = (await c.query<{ locale: string }>(
+            `SELECT CASE WHEN p.locale<>'zh-TW' OR $3::uuid IS NULL THEN p.locale ELSE c.locale END AS locale
+               FROM profiles p LEFT JOIN contacts c ON c.id=$3 AND c.org_id=$1 AND c.user_id=p.id
+              WHERE p.id=$2`, [session.orgId, s.id, s.contactId ?? null])).rows[0]?.locale;
+          if (locale) await notice(email, url.toString(), locale);
         }
-        // B-028 follow-up: a future Email adapter must suppress invite_issued for open-signing invitations.
+        // Round 24: generic invitation delivery is suppressed by the binding and delivery guard.
         // This path never consumes MGT-160 resend usage.
         for (const p of pending) {
-          const recipient = (await c.query<{ contact_email: string | null; invitation_email: string | null }>(
-            `SELECT c.email::text AS contact_email, i.email::text AS invitation_email
+          const recipient = (await c.query<{ contact_email: string | null; invitation_email: string | null; locale: string }>(
+            `SELECT c.email::text AS contact_email, i.email::text AS invitation_email, c.locale
                FROM contacts c JOIN invitations i ON i.contact_id=c.id AND i.org_id=c.org_id
               WHERE c.org_id=$1 AND c.id=$2 AND c.archived_at IS NULL AND c.user_id IS NULL
                 AND i.id=$3 AND i.kind::text=$4 AND i.status='pending' AND i.expires_at > clock_timestamp()
@@ -248,11 +259,19 @@ export class EsignFlowV3 {
           ensure(email === realEmail(recipient.invitation_email), "Email unavailable");
           const token = await readPortalTokenForSigning(c, session.orgId, p.invitationId);
           ensure(token, "Email unavailable");
-          await notice(email, portalInviteUrl("", token));
+          await notice(email, portalInviteUrl("", token), recipient.locale, true);
         }
       }
       return { leaseId, caseId, versionId };
     });
+    // A committed signing is never rolled back/re-created because its notice failed or timed out.
+    // This bounded synchronous pass has no queue, provider fallback or automatic retry.
+    const signingMail = { sent: 0, rejected: 0, unknown: 0, paused: 0 };
+    for (const { message, options } of notices) {
+      try { await dispatchMail3(session, "signing", message, options); signingMail.sent++; }
+      catch (error) { signingMail[error instanceof MailDispatchError3 ? error.outcome : "unknown"]++; }
+    }
+    return { ...sent, signingMail };
   }
 
   /** Lock, admit and load one 3.0 version for a signer or staff command. */
@@ -311,12 +330,12 @@ export class EsignFlowV3 {
 
   async emailAvailable(session: Session) {
     requireEsign(session, this.enabled());
-    return mailAvailable3(session, "code", this.deps);
+    return mailAvailable3(session, "code", { ...this.deps, locale: session.locale });
   }
 
   async step(session: Session, command: StepCommand3) {
     requireEsign(session, this.enabled());
-    if (command.type === "email" && !(await this.emailAvailable(session))) throw new EsignUnavailable("Email unavailable");
+    if (command.type === "email" && !(await this.emailAvailable(session))) throw new MailDispatchError3("paused");
     return this.run(session.userId, async (c) => {
       const caseId = uuid(command.caseId), versionId = uuid(command.versionId);
       const active = command.type !== "void" && command.type !== "object";
@@ -370,7 +389,7 @@ export class EsignFlowV3 {
         }
         case "email": {
           // TEN-60-AC5: the first code, or a resend (60 s, 5 a day in the org timezone); a new code kills the old.
-          if (!(await this.emailAvailable(session))) throw new EsignUnavailable("Email unavailable");
+          if (!(await this.emailAvailable(session))) throw new MailDispatchError3("paused");
           const email = await this.signerEmail(c, session, versionId, signer);
           ensure(!state.halted && signer.status === "pending_identity", "Identity out of order");
           const day = (await c.query<{ day: string }>(
@@ -378,10 +397,14 @@ export class EsignFlowV3 {
           await repo.apply(session, caseId, { type: "issue_identity", versionId, signerId, at, day,
             method: "email", expiresAt: new Date(Date.parse(at) + 10 * 60 * 1000).toISOString(), attemptCap: 5 });
           const code = await emailCodeV3({ caseId, versionId, signerId, email, issuedAt: at }, this.deps.secret);
-          await dispatchMail3(session, "code", {
-            to: email, ...renderMail3("code", { code, minutes: "10" }, this.deps),
-          }, this.deps);
-          break;
+          const company = (await c.query<{ name: string }>("SELECT name FROM organizations WHERE id=$1", [session.orgId])).rows[0]?.name;
+          ensure(company, "Email unavailable");
+          const options = { ...this.deps, locale: session.locale };
+          const emailOutcome = await codeMailOutcome3(() => dispatchMail3(session, "code", {
+            to: email, ...renderMail3("code", { code, minutes: "10", company }, options),
+          }, options));
+          // Return normally on unknown: commit the challenge/budget/countdown, never auto-resend.
+          return { leaseId: loaded.leaseId, emailOutcome };
         }
         case "confirm": {
           ensure(typeof command.response === "string" && command.response.length <= 128);

@@ -1,4 +1,4 @@
-import { esignMailCatalog, type EsignMailCatalog } from '../../i18n/lanes/brand-v3-esign-mail';
+import { esignMailLocales, type EsignMailCatalog } from '../../i18n/lanes/brand-v3-esign-mail';
 import { mailReady, sendMail, type MailMessage, type MailResult } from '../mail';
 import type { Session } from '../types';
 import { EsignUnavailable } from './access';
@@ -7,12 +7,15 @@ import { emailCodeKeyReady } from './email-v3';
 export type MailKind3 = keyof EsignMailCatalog;
 export type MailOptions3 = {
   catalog?: EsignMailCatalog;
+  locale?: string;
+  pending?: boolean;
   mail?: (message: MailMessage) => Promise<MailResult>;
   secret?: string;
   timeoutMs?: number;
 };
 export function mailCopy3(kind: MailKind3, options: MailOptions3 = {}) {
-  const entry = (options.catalog ?? esignMailCatalog)[kind];
+  if (options.locale !== undefined && options.locale !== 'zh-TW') return null;
+  const entry = (options.catalog ?? esignMailLocales['zh-TW'])?.[kind];
   if (!entry?.approved || !entry.approval || !entry.version || !entry.subject || !entry.body) return null;
   if (kind === 'signing' && (!('legalNotice' in entry) || !entry.legalNotice || !('cta' in entry) || !entry.cta)) return null;
   return entry;
@@ -33,25 +36,51 @@ export function renderMail3(kind: MailKind3, values: Record<string, string>, opt
     return values[key];
   });
   const subject = interpolate(copy.subject).replace(/[\r\n]/g, ' ');
-  const body = interpolate(copy.body);
-  const notice = kind === 'signing' ? (options.catalog ?? esignMailCatalog).signing! : null;
+  const notice = kind === 'signing' ? (options.catalog ?? esignMailLocales['zh-TW'])!.signing! : null;
+  const body = interpolate(options.pending && notice ? notice.pendingBody ?? notice.body : copy.body);
   const text = notice ? `${body}\n\n${interpolate(notice.legalNotice)}\n\n${interpolate(notice.cta)}\n${values.url}` : body;
   const escape = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
-  return { subject, text, html: '<p>' + escape(text).replace(/\n/g, '<br>') + '</p>' };
+  let html = '<p>' + escape(body).replace(/\n/g, '<br>') + '</p>';
+  if (notice) {
+    const url = new URL(values.url);
+    if (url.protocol !== 'https:') throw new EsignUnavailable('Email unavailable');
+    html += '<p>' + escape(interpolate(notice.legalNotice)).replace(/\n/g, '<br>') + '</p>'
+      + '<a href="' + escape(url.toString()) + '">' + escape(interpolate(notice.cta)) + '</a>';
+  }
+  return { subject, text, html };
 }
+export class MailDispatchError3 extends EsignUnavailable {
+  constructor(readonly outcome: 'paused' | 'rejected' | 'unknown') { super('Email unavailable'); }
+}
+
 /** A timeout is ambiguous and cannot cancel binding.send. Never retry or fall back to another provider. */
 export async function dispatchMail3(session: Session, kind: MailKind3, message: MailMessage, options: MailOptions3 = {}) {
-  if (!(await mailAvailable3(session, kind, options)) || !mailEnabled3(session)) throw new EsignUnavailable('Email unavailable');
+  if (!(await mailAvailable3(session, kind, options)) || !mailEnabled3(session)) throw new MailDispatchError3('paused');
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const result = await Promise.race([
       Promise.resolve().then(() => {
-        if (!mailEnabled3(session)) throw new EsignUnavailable('Email unavailable');
+        if (!mailEnabled3(session)) throw new MailDispatchError3('paused');
         return (options.mail ?? sendMail)(message);
       }),
       new Promise<MailResult>((resolve) => { timer = setTimeout(() => resolve({ ok: false, skipped: true, reason: 'timeout' }), options.timeoutMs ?? 5000); }),
     ]);
-    if (!result.ok) throw new EsignUnavailable('Email unavailable');
-  } catch { throw new EsignUnavailable('Email unavailable'); }
+    if (!result.ok) {
+      const definite = ['brevo rejected', 'resend rejected', 'EMAIL binding missing', 'BREVO_API_KEY missing', 'RESEND_API_KEY missing'];
+      throw new MailDispatchError3(definite.includes(result.reason) ? 'rejected' : 'unknown');
+    }
+  } catch (error) {
+    if (error instanceof MailDispatchError3) throw error;
+    throw new MailDispatchError3('unknown');
+  }
   finally { if (timer) clearTimeout(timer); }
+}
+
+/** AC12: the caller's transaction commits an ambiguous challenge; definitive failures escape and roll back. */
+export async function codeMailOutcome3(send: () => Promise<void>): Promise<'sent' | 'unknown'> {
+  try { await send(); return 'sent'; }
+  catch (error) {
+    if (error instanceof MailDispatchError3 && error.outcome === 'unknown') return 'unknown';
+    throw error;
+  }
 }

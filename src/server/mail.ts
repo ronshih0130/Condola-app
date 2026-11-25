@@ -136,7 +136,7 @@ async function sendBrevo(message: MailMessage, fetchImpl: typeof fetch): Promise
     const body = (await response.json().catch(() => ({}))) as { messageId?: string };
     if (!response.ok || !body.messageId) {
       console.warn("mail skipped: Brevo rejected the message");
-      return { ok: false, skipped: true, reason: "brevo rejected" };
+      return { ok: false, skipped: true, reason: response.ok ? "no messageId" : "brevo rejected" };
     }
     console.info("mail sent");
     return { ok: true, messageId: body.messageId, provider: "brevo" };
@@ -168,7 +168,7 @@ async function sendResend(message: MailMessage, fetchImpl: typeof fetch): Promis
     const body = (await response.json().catch(() => ({}))) as { id?: string };
     if (!response.ok || !body.id) {
       console.warn("mail skipped: Resend rejected the message");
-      return { ok: false, skipped: true, reason: "resend rejected" };
+      return { ok: false, skipped: true, reason: response.ok ? "no messageId" : "resend rejected" };
     }
     console.info("mail sent");
     return { ok: true, messageId: body.id, provider: "resend" };

@@ -10,6 +10,7 @@ import { requireCurrentConsent } from "../consent-gate";
 import { getSession } from "../session";
 import { EsignUnavailable, esignAvailableFor, esignEnabled } from "./access";
 import type { Stroke } from "./rules";
+import { MailDispatchError3 } from "./mail-v3";
 import { sendSigning3 } from "./send3";
 import { esignFlowV3, type StepCommand3 } from "./v3";
 
@@ -33,8 +34,12 @@ function refresh(leaseId: string) {
   revalidatePath("/t/lease");
   revalidatePath("/o/leases/" + leaseId + "/esign");
 }
-type Result = { ok: true; leaseId: string } | { ok: false; error: string };
+type Result = { ok: true; leaseId: string; emailOutcome?: 'sent' | 'unknown' }
+  | { ok: false; error: string; emailOutcome?: 'rejected' | 'paused' };
 const failed = (error: unknown): Result => {
+  if (error instanceof MailDispatchError3 && error.outcome !== 'unknown') {
+    return { ok: false, error: 'errors.generic', emailOutcome: error.outcome };
+  }
   if (error instanceof EsignUnavailable) notFound();
   return { ok: false, error: error instanceof Error && "key" in error ? String((error as { key: string }).key) : "errors.generic" };
 };
@@ -109,6 +114,6 @@ export async function actionEsignEmail3(form: FormData): Promise<Result> {
     if (!(await esignFlowV3.emailAvailable(session))) throw new EsignUnavailable("Email unavailable");
     const result = await esignFlowV3.step(session, { type: "email", caseId: text(form, "caseId"), versionId: text(form, "versionId") });
     refresh(result.leaseId);
-    return { ok: true, leaseId: result.leaseId };
+    return { ok: true, leaseId: result.leaseId, emailOutcome: result.emailOutcome };
   } catch (error) { return failed(error); }
 }
