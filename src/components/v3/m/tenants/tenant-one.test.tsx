@@ -6,12 +6,22 @@ import { TenantOneView, TenantOneLoading, tenantOneLead } from "./tenant-one";
 import { TenantsView } from "./tenants";
 import type { TenantOneReady } from "../../../../server/b3-tenant-one";
 import { tenantsCopy } from "../../../../i18n/lanes/brand-v3-tenants";
+import { EmptyState } from "../../../empty-state";
 // The LINE column label comes from the lane (demo.test.ts flags hardcoded product names in components).
 const lineLabel = tenantsCopy("zh-TW").line;
 const data:TenantOneReady={state:"ready",id:"synthetic",name:"Alex",lineLinked:true,canViewContact:true,mobileRequired:true,
   phone:"+19995550123",email:"tenant@example.test",legacyPhoneNotice:true,
   leases:[{id:"lease",place:"Unit A",status:"active",endDate:"2031-01-01"}]};
 const render=(d:Parameters<typeof TenantOneView>[0]["data"]=data,canAddLease=false)=>renderToStaticMarkup(<TenantOneView data={d} locale="zh-TW" id="synthetic" canAddLease={canAddLease} />);
+test("B-125 R16-TONE / MGT-75: the empty-lease title changes only for Brand 3.0",()=>{
+  const legacy=renderToStaticMarkup(<EmptyState id="TENID" locale="zh-TW" />);
+  const v3=render({...data,leases:[]});
+  assert.match(legacy,/<h2>這位租客還沒有租約<\/h2>/);
+  assert.equal(v3.match(/<section class="empty-state" data-testid="empty-TENID">[\s\S]*?<\/section>/)?.[0],
+    legacy.replace("這位租客還沒有租約","此租客尚無租約"));
+  const en=renderToStaticMarkup(<TenantOneView data={{...data,leases:[]}} locale="en" id="synthetic" />);
+  assert.match(en,/<h2>This tenant has no lease yet<\/h2>/);
+});
 test("approved lead, contact and note copy; OQ-066 notice has no fabricated verified time",()=>{
   const html=render();
   for(const text of ["Alex住Unit A，租約到 2031-01-01。","聯絡資料","+19995550123","未驗證","管理方更新","已加入","Email","tenant@example.test",
@@ -38,7 +48,7 @@ test("lead variants retain shipped name/status for no active dated lease, never 
     assert.equal(tenantOneLead({...data,leases},"zh-TW"),"Alex");
     assert.ok(!render({...data,leases}).includes("Alex住"));
   }
-  const empty=render({...data,leases:[]},true);assert.ok(empty.includes("這位租客還沒有租約"));assert.ok(empty.includes("補上租約"));assert.ok(empty.includes('href="/m/leases/new"'));
+  const empty=render({...data,leases:[]},true);assert.ok(empty.includes("此租客尚無租約"));assert.ok(empty.includes("補上租約"));assert.ok(empty.includes('href="/m/leases/new"'));
   assert.ok(!render({...data,leases:[]}).includes('href="/m/leases/new"'));
   assert.equal(tenantOneLead(data,"en"),"Alex lives at Unit A; the lease ends on 2031-01-01.");
   assert.equal(tenantOneLead({...data,name:"Alex {unit}"},"zh-TW"),"Alex {unit}住Unit A，租約到 2031-01-01。");

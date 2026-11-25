@@ -22,7 +22,7 @@ import { POST as exchange } from "../app/api/line/session/route";
 import { GET as start } from "../app/api/line/login/start/route";
 import { GET as history } from "../app/api/vendor-account/route";
 import { GET as vendorLiff } from "../app/(line)/v/liff/route";
-import { vendorLineMatchCopy as copy } from "../i18n/lanes/vendor-line-match";
+import { vendorLineMatchCopy as copy } from "../i18n/lanes/brand-v3-vendor-line-match";
 
 // Operator only: migrate the full chain (including B101) into a disposable local DB first.
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);

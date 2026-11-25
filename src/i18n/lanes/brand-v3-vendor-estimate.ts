@@ -23,7 +23,7 @@ const copy = {
     rowApprovedVersion: "核准版本",
     rowStatus: "狀態",
     approvedRule: "若再改金額，須再送一版並重新確認，不會默默覆蓋已核准的版本。",
-    back: "回到這一案",
+    back: "回到本案",
     sendAgain: "再送一版",
     reason: "原因：{reason}",
     versionLine: "第 {n} 版 {amount}・{day}",

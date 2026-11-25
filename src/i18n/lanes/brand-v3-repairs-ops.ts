@@ -6,16 +6,16 @@ import type { Locale } from "../index";
 // R10-DISPATCH-LINK; GS-02 save error 「沒有存成功，請再試一次。」; MGT-112-AC8 「資料載入失敗」＋「再試一次」; R3-LIST 403 title; 「載入中」 (existing lanes).
 const copy = {
   "zh-TW": {
-    lead: "{n} 件報修還沒結案。",
+    lead: "{n} 件報修尚未結案。",
     dispatch: "待派工", progress: "處理中", done: "已完成", cancelled: "已取消", assigned: "已派工",
     actDispatch: "派工", actProgress: "更新進度", view: "查看",
     notice: "維修人員只會看到分派給自己單位的工單。",
     dispatchTitle: "派工", progressTitle: "維修進度", ticket: "報修", assign: "指定處理", internal: "內部維修", vendor: "廠商",
     window: "聯絡時段", note: "備註", optional: "選填", confirmDispatch: "確認派工", close: "關閉",
     current: "目前處理人", reassignHint: "單張工單仍可再指定處理人", progressLabel: "進度", saveProgress: "儲存進度",
-    dispatchedTitle: "已派給{廠商}", linkHint: "系統不會代你寄出連結。請複製後，自己傳給廠商。", copyLink: "複製連結", copied: "已複製連結",
+    dispatchedTitle: "已派給{廠商}", linkHint: "系統不會代你寄出連結。請複製後自行傳送給廠商。", copyLink: "複製連結", copied: "已複製連結",
     failed: "資料載入失敗", retry: "再試一次", loading: "載入中", saveFailed: "沒有存成功，請再試一次。",
-    noPerm: "你沒有權限看這頁", noPermHint: "這裡只有管理員、經理和維修人員能看。", noPermDispatch: "這裡只有管理員和經理能看。",
+    noPerm: "你沒有查看此頁的權限", noPermHint: "此頁僅限管理員、經理和維修人員查看。", noPermDispatch: "此頁僅限管理員和經理查看。",
   },
   en: {
     lead: "{n} repairs are not closed yet.",

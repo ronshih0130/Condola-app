@@ -31,7 +31,7 @@ function client(result: unknown, seen: { sql: string; args?: unknown[] }[]) {
 
 test("copy is verbatim from the approved frame and its new words", () => {
   const c = sharedMeterCopy("zh-TW");
-  assert.deepEqual([c.title, c.lead, c.rooms, c.count, c.method], ["公用電表", "樓梯、走廊這類大家一起用的電，每期度數依這裡的設定分給各間。", "分給哪幾間", "分給 {n} 間", "怎麼分"]);
+  assert.deepEqual([c.title, c.lead, c.rooms, c.count, c.method], ["公用電表", "樓梯、走廊等公共區域用電，每期度數依此處設定分攤至各間。", "分給哪幾間", "分給 {n} 間", "怎麼分"]);
   assert.deepEqual(c.methods, { even: "平均分", days_occupied: "依住的天數分", sub_meter: "依分表度數" });
   assert.deepEqual([c.start, c.startHelp, c.price, c.priceWhere], ["起始度數", "第一次抄表時的上期度數，之後每期自動接上。", "每度電價", "在金流設定的「電費規則」"]);
   assert.deepEqual([c.note, c.save, c.cancel, c.saved, c.errRooms, c.errStart], ["下一期起（{m} 月帳單）生效，不改已開出的帳單。", "儲存", "取消", "公用電表已儲存", "請至少選一間。", "請填起始度數。"]);
@@ -59,7 +59,7 @@ test("form helpers: all ticked by default, prefill from the saved revision, fiel
 
 test("ADV-METER frame: rooms all ticked + 分給 n 間, three method cards, 起始度數 + help, 每度電價 row, next-period note, 儲存/取消", () => {
   const html = render(<SharedMeterBody data={{ state: "ready", ...ready }} propertyId={P} locale="zh-TW" />), body = text(html);
-  for (const s of ["公用電表", "樓梯、走廊這類大家一起用的電，每期度數依這裡的設定分給各間。", "分給哪幾間", "3F A", "3F E", "分給 5 間", "怎麼分", "平均分", "依住的天數分", "依分表度數",
+  for (const s of ["公用電表", "樓梯、走廊等公共區域用電，每期度數依此處設定分攤至各間。", "分給哪幾間", "3F A", "3F E", "分給 5 間", "怎麼分", "平均分", "依住的天數分", "依分表度數",
     "起始度數", "第一次抄表時的上期度數，之後每期自動接上。", "每度電價在金流設定的「電費規則」", "下一期起（12 月帳單）生效，不改已開出的帳單。", "儲存", "取消", "未設定不影響建立單位或邀請租客。"])
     assert.ok(body.includes(s), s);
   assert.equal((html.match(/type="checkbox"[^>]*checked=""/g) ?? []).length, 5);

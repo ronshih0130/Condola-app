@@ -674,11 +674,11 @@ test("pages: the 開立類型 row on 我的帳號, the type page and the type-2 
     assert.equal(rows.length, 1); assert.equal(rows[0].props.issuerType, "exempt_business");
     const html = body(account);
     for (const text of [">固定資料<", ">開立類型<", "<small>免用統一發票之營業人</small>", "更改類型不會改已開出的舊 PDF。", ">管理印章<"]) assert.ok(html.includes(text), text);
-    assert.doesNotMatch(html, /回到這一案/, "回到這一案 is not part of this slice (GS-44)");
+    assert.doesNotMatch(html, /回到本案/, "回到本案 is not part of this slice (GS-44)");
     const typePage = await render("/vendor-account/account/issuer-type", VendorIssuerTypePage);
     const forms = find(typePage, IssuerTypeForm);
     assert.equal(forms.length, 1); assert.equal(forms[0].props.current, "exempt_business");
-    assert.doesNotMatch(body(typePage), /回到這一案/);
+    assert.doesNotMatch(body(typePage), /回到本案/);
     assert.equal(find(await render("/vendor-account/account/stamp", VendorStampPage), StampNotYet).length, 1, "type 2 has the stamp page");
     assert.deepEqual(await snapshot(), before, "page renders never write");
     for (const type of ["individual", "invoice_business"] as const) {

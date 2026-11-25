@@ -28,6 +28,19 @@ test("VEN-31-AC1: explicit match intent keeps token in POST bodies and uses exis
  const html = renderToStaticMarkup(<VendorLineMatchEntry token="private-job-token" />);
  assert.ok(html.includes(copy.entry)); assert.ok(!html.includes("private-job-token"));
 });
+test("VEN-31-AC1 / B-125 R16-TONE: failed Brand 3.0 entry renders the approved back link", () => {
+ const source = readFileSync("src/components/v3/vendor/line-match-entry.tsx", "utf8");
+ const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React } }).outputText;
+ const entryModule = { exports: {} as { VendorLineMatchEntry: typeof VendorLineMatchEntry } };
+ const localRequire = createRequire(`${process.cwd()}/src/components/v3/vendor/line-match-entry.tsx`);
+ let stateIndex = 0;
+ runInNewContext(compiled, { module: entryModule, exports: entryModule.exports, require: (id: string) => id === "react"
+  ? { ...React, default: React, useRef: () => ({ current: false }), useState: () => [stateIndex++ === 1, () => {}] }
+  : localRequire(id) });
+ const html = renderToStaticMarkup(<entryModule.exports.VendorLineMatchEntry token="test-token" />);
+ assert.match(html, /<a[^>]*href="\/v\/test-token"[^>]*>先回到本案<\/a>/);
+ assert.ok(!html.includes("先回這一案"));
+});
 for (const present of [true, false]) test(`VEN-31-AC2: OAuth state/nonce/PKCE path required with SDK present=${present}`, async () => {
  const next: string[] = [], posts: Record<string, string>[] = [];
  await runInNewContext(script, {

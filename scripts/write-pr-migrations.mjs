@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261124150000_b001_s3_bell_2.sql": {
+    addOnly: false,
+    reason: "B001-S3-bell-2 (TEN-60-AC7, Round 22 Q4 / MGT-158-AC20). Not add-only: extends both notice and center kind CHECKs, replaces the md5-preflighted recipient validator and session reader to admit the document-checked tenant/owner row. Adds one service_role-only SECURITY DEFINER writer with pinned search_path, private source facts and signer/version idempotency. Existing B064 dest_ref remains the version id. No backfill, flag or outbound change; legacy versions emit no row. Integrator orders after 20261124140000_b001_s3b_void.sql (PR #333).",
+  },
   "supabase/migrations/20261124140000_b001_s3b_void.sql": {
     addOnly: false,
     reason: "B001-S3b-void, MGT-158-AC25/TEN-60-AC9, PR-080 V1–V5: replaces six pinned bodies; replaces the asserted one-record UNIQUE with one-live-record partial UNIQUE; adds immutable void metadata and private signature snapshots. Admin-only void and admin/manager history gateways, service-only EXECUTE, RLS+FORCE/no table grants. Retains files, signed_at, ACTIVE tenancy, all finance and stored_bytes. No cap reader/new lease column, flag change or outbound. Record replay labels historical voided records; portal readers exclude them.",

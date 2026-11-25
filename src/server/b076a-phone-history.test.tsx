@@ -33,7 +33,7 @@ function client(result: unknown, seen: { sql: string; args?: unknown[] }[]) {
 
 test("copy is verbatim: batch 4 new words, login-phone history copy, the frame header and the empty text", () => {
   const c = phoneHistoryCopy("zh-TW");
-  assert.deepEqual([c.direct, c.by, c.empty], ["已直接更換", "{role} {name} 直接修改", "還沒有改號紀錄。"]);
+  assert.deepEqual([c.direct, c.by, c.empty], ["已直接更換", "{role} {name} 直接修改", "尚無改號紀錄。"]);
   assert.deepEqual([c.title, c.time, c.status, c.actor, c.numbers, c.entry, c.back, c.none], ["改號紀錄", "時間", "狀態", "操作者", "號碼", "查看改號紀錄", "返回租客詳情", "尚未填寫"]);
   assert.deepEqual([c.titleWith, c.sub], ["改號紀錄・{name}", "{name} · {place}。號碼已遮罩。"]);
   assert.deepEqual(Object.keys(phoneHistoryCopy("en")).sort(), Object.keys(c).sort());
@@ -52,7 +52,7 @@ test("view: the frame's table, newest first, masked numbers, 尚未填寫 for no
     const html2 = renderToStaticMarkup(<PhoneHistoryView data={{ state: "ready", ...data }} id={C} locale="zh-TW" />);
     assert.ok(!text(html2).includes("號碼已遮罩"), JSON.stringify(data.place));
     assert.doesNotMatch(html2, /<header[^>]*><h1>[^<]*<\/h1><p>/);
-    assert.equal(text(html2).includes("還沒有改號紀錄。"), data.rows.length === 0);
+    assert.equal(text(html2).includes("尚無改號紀錄。"), data.rows.length === 0);
   }
   const more = renderToStaticMarkup(<PhoneHistoryView data={{ state: "ready", ...page, next: "7" }} id={C} locale="zh-TW" />);
   assert.match(more, new RegExp(`href="/m/tenants/${C}/phone-history\\?after=7"[^>]*>下一頁<`));

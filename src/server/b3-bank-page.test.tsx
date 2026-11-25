@@ -53,7 +53,7 @@ test("R1-BANK labels/actions, exactly one solid primary, counts and upload scope
     { ...row, id: "bank3", candidates: sameDay, candidateState: bankCandidateState(sameDay) },
     { ...row, id: "bank4", candidates: [], candidateState: bankCandidateState([]) }];
   const html = renderToStaticMarkup(<View data={{ ...ready, rows }} locale="zh-TW" />);
-  for (const text of ["5 月的銀行明細有 42 筆，36 筆已經對上，4 筆要你看。", "三項皆相符，尚未確認", "有 2 筆可能", "同一天同金額有 2 筆", "沒有對得上的帳單", "確認配對", "不是這筆", "選一筆", "手動配對", "本組織未封存帳戶，不限月份。", "Synthetic memo", "INV-1", "2030-04"]) assert.ok(html.includes(text), text);
+  for (const text of ["5 月銀行明細共 42 筆，36 筆已對帳，4 筆待你查看。", "三項皆相符，尚未確認", "有 2 筆可能", "同一天同金額有 2 筆", "沒有對得上的帳單", "確認配對", "不是這筆", "選一筆", "手動配對", "本組織未封存帳戶，不限月份。", "Synthetic memo", "INV-1", "2030-04"]) assert.ok(html.includes(text), text);
   assert.equal((html.match(/class="btn pri"/g) ?? []).length, 1);
   assert.equal((html.match(/data-testid="bank-row"/g) ?? []).length, 4);
   assert.doesNotMatch(html, /onclick=|自動配對|自動確認/);
@@ -66,7 +66,7 @@ test("R1-BANK labels/actions, exactly one solid primary, counts and upload scope
 
 test("loading and failure have no figures; retry preserves context; empty uses shipped BANK copy", () => {
   const loading = renderToStaticMarkup(<Loading locale="zh-TW" />);
-  assert.match(loading, /aria-busy="true"/); assert.doesNotMatch(loading, /0 筆|NT\$|月的銀行明細有/);
+  assert.match(loading, /aria-busy="true"/); assert.doesNotMatch(loading, /0 筆|NT\$|月銀行明細共/);
   const error = renderToStaticMarkup(<View data={{ state: "unavailable" }} locale="zh-TW" month="2030-04" filter="all" cursor="abc" />);
   assert.match(error, /再試一次/); assert.match(error, /month=2030-04/); assert.match(error, /filter=all/); assert.match(error, /cursor=abc/);
   assert.doesNotMatch(error, /0 筆|NT\$|還沒有對帳建議/);

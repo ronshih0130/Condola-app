@@ -49,10 +49,10 @@ test("D4 guard G1–G4 over every status × target; options are exactly the acce
 const row = (n: number, status: TicketStatus, handler: string | null = null) => ({ id: id(n), number: String(n), title: `Synthetic ${n}`, place: "Unit 3F", status, bucket: repairBucket(status), handler });
 const list = (rows: ReturnType<typeof row>[], extra: Partial<Extract<RepairListResult, { state: "ready" }>> = {}): RepairListResult =>
   ({ state: "ready", filter: "default", open: 2, cancelled: 1, rows, notice: false, canDispatch: true, canCreate: true, ...extra });
-test("S2 list: lead 「{n} 件報修還沒結案。」, one chip and one outline action per row; rows open the drawer without a page jump", () => {
+test("S2 list: lead 「{n} 件報修尚未結案。」, one chip and one outline action per row; rows open the drawer without a page jump", () => {
   const rows = [row(1, "open"), row(2, "in_progress", "Synthetic tech"), row(3, "closed")];
   const html = renderToStaticMarkup(<RepairsView data={list(rows)} locale="zh-TW" params={{}} />);
-  for (const text of ["2 件報修還沒結案。", "待派工", "處理中", "已完成", "派工", "更新進度", "查看", "Unit 3F・Synthetic tech", "已取消"]) assert.ok(html.includes(text), text);
+  for (const text of ["2 件報修尚未結案。", "待派工", "處理中", "已完成", "派工", "更新進度", "查看", "Unit 3F・Synthetic tech", "已取消"]) assert.ok(html.includes(text), text);
   assert.equal(solid(html), 0, "no solid button in rows");
   assert.ok(anchors(html).some(([href, label]) => href === `/m/tickets?panel=dispatch&ticket=${id(1)}` && label === "派工"));
   assert.ok(anchors(html).some(([href, label]) => href === `/m/tickets?panel=progress&ticket=${id(2)}` && label === "更新進度"));
@@ -68,7 +68,7 @@ test("S2 list: lead 「{n} 件報修還沒結案。」, one chip and one outline
 });
 test("S2 MGT-116-AC7: TIX empty with one primary, skeleton, error in place, P-ACC 403 with the Q60 hint and no button", () => {
   const empty = renderToStaticMarkup(<RepairsView data={list([], { open: 0, cancelled: 0 })} locale="zh-TW" params={{}} />);
-  for (const text of ["沒有未結案的報修", "租客送出報修後會出現在這裡，你也可以幫租客新增。", "幫租客新增報修", "0 件報修還沒結案。"]) assert.ok(empty.includes(text), text);
+  for (const text of ["沒有未結案的報修", "租客送出報修後會出現在這裡，你也可以幫租客新增。", "幫租客新增報修", "0 件報修尚未結案。"]) assert.ok(empty.includes(text), text);
   // 幫租客新增報修 links to the existing full-page create form; there is no create drawer.
   assert.ok(anchors(empty).some(([href, label]) => href === "/m/tickets?new=1#new-ticket" && label === "幫租客新增報修"));
   assert.ok(!anchors(empty).some(([href]) => href.includes("panel=new")));
@@ -79,7 +79,7 @@ test("S2 MGT-116-AC7: TIX empty with one primary, skeleton, error in place, P-AC
   const failed = renderToStaticMarkup(<RepairsView data={{ state: "unavailable" }} locale="zh-TW" params={{ filter: "cancelled" }} />);
   assert.ok(failed.includes("資料載入失敗")); assert.ok(anchors(failed).some(([href, label]) => href === "/m/tickets?filter=cancelled" && label === "再試一次"));
   const forbidden = renderToStaticMarkup(<RepairsForbidden locale="zh-TW" />);
-  for (const text of ["你沒有權限看這頁", "這裡只有管理員、經理和維修人員能看。"]) assert.ok(forbidden.includes(text), text);
+  for (const text of ["你沒有查看此頁的權限", "此頁僅限管理員、經理和維修人員查看。"]) assert.ok(forbidden.includes(text), text);
   assert.doesNotMatch(forbidden, /<a |<button/);
 });
 
@@ -101,13 +101,13 @@ test("S2 fix-dispatch + R10-DISPATCH-VEN (D1/D6 = A): 指定處理, 內部維修
   const failed = renderToStaticMarkup(<DispatchDrawer panel={p} locale="zh-TW" params={{ failed: "1" }} closeHref="/m/tickets" vendors={null} action={noop} />);
   assert.ok(failed.includes("沒有存成功，請再試一次。"));
   const mnt = renderToStaticMarkup(<DispatchDrawer panel={{ state: "forbidden" }} locale="zh-TW" params={{}} closeHref="/m/tickets" vendors={null} action={noop} />);
-  assert.ok(mnt.includes("你沒有權限看這頁")); assert.doesNotMatch(mnt, /<form/);
+  assert.ok(mnt.includes("你沒有查看此頁的權限")); assert.doesNotMatch(mnt, /<form/);
   const err = renderToStaticMarkup(<DispatchDrawer panel={{ state: "unavailable" }} locale="zh-TW" params={{ panel: "dispatch", ticket: id(9) }} closeHref="/m/tickets" vendors={null} action={noop} />);
   assert.ok(err.includes("資料載入失敗")); assert.ok(anchors(err).some(([href, label]) => href === `/m/tickets?panel=dispatch&ticket=${id(9)}` && label === "再試一次"));
 });
 test("S2 R10-DISPATCH-LINK: 「已派給{廠商}」, the 0-outbound line, the link read only and 複製連結", () => {
   const html = renderToStaticMarkup(<DispatchedDrawer locale="zh-TW" closeHref="/m/tickets" dispatched={{ vendor: "Synthetic vendor", link: "http://localhost/v/abc" }} />);
-  for (const text of ["已派給Synthetic vendor", "系統不會代你寄出連結。請複製後，自己傳給廠商。", "複製連結", "關閉"]) assert.ok(html.includes(text), text);
+  for (const text of ["已派給Synthetic vendor", "系統不會代你寄出連結。請複製後自行傳送給廠商。", "複製連結", "關閉"]) assert.ok(html.includes(text), text);
   assert.match(html, /readOnly=""|readonly=""/); assert.match(html, /value="http:\/\/localhost\/v\/abc"/);
 });
 test("S2 fix-progress + R10-PROGRESS-REASSIGN: 目前處理人, 指定處理 for admin / manager only, the guarded options, 儲存進度", () => {

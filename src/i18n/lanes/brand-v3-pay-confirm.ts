@@ -7,7 +7,7 @@ const copy = {
   "zh-TW": {
     title: "確認已繳款", amount: "金額", date: "繳款日期", last5: "帳號末五碼", note: "備註",
     confirm: "確認已繳款", cancel: "取消", confirmed: "已確認繳款",
-    failed: "資料載入失敗", retry: "再試一次", forbidden: "你沒有權限看這頁",
+    failed: "資料載入失敗", retry: "再試一次", forbidden: "你沒有查看此頁的權限",
     emptyMonth: "{月} 月沒有應繳的帳單。",
   },
   en: {
