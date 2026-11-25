@@ -47,10 +47,13 @@ test("B-128 TEN-56-AC11 DB: nullable category round-trips through tenant create;
     const input = (value?: string | null, leaseId = own) => ({ leaseId, title: `B128 ${randomUUID()}`, description: "Synthetic", category: "other",
       ...(value === undefined ? {} : { repairCategory: value }) });
     let ticket = "";
-    for (const value of [undefined, null, "", "漏水", "電力", "冷氣", "熱水器", "門鎖", "其他"]) {
+    for (const [value, ticketCategory] of [
+      [undefined, "other"], [null, "other"], ["", "other"], ["漏水", "plumbing"], ["電力", "electrical"],
+      ["冷氣", "hvac"], ["熱水器", "appliance"], ["門鎖", "other"], ["其他", "other"],
+    ] as const) {
       ticket = await createTicket(session, input(value));
       const row = (await db.query("SELECT repair_category,category::text,org_id::text FROM public.maintenance_tickets WHERE id=$1", [ticket])).rows[0];
-      assert.deepEqual(row, { repair_category: value || null, category: "other", org_id: ORG_ID });
+      assert.deepEqual(row, { repair_category: value || null, category: ticketCategory, org_id: ORG_ID });
     }
     const count = async () => Number((await db.query("SELECT count(*) n FROM public.maintenance_tickets")).rows[0].n);
     const before = await count();

@@ -1,6 +1,14 @@
 /** B-128 / TEN-56-AC11. Approved Round 25 labels are also the persisted values. */
 export const REPAIR_CATEGORIES = ["漏水", "電力", "冷氣", "熱水器", "門鎖", "其他"] as const;
 export type RepairCategory = (typeof REPAIR_CATEGORIES)[number];
+export const REPAIR_CATEGORY_TICKET_CATEGORY: Record<RepairCategory, "plumbing" | "electrical" | "hvac" | "appliance" | "other"> = {
+  漏水: "plumbing",
+  電力: "electrical",
+  冷氣: "hvac",
+  熱水器: "appliance",
+  門鎖: "other",
+  其他: "other",
+};
 export function isRepairCategory(value: unknown): value is RepairCategory {
   return typeof value === "string" && (REPAIR_CATEGORIES as readonly string[]).includes(value);
 }

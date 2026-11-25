@@ -1,5 +1,7 @@
 # B-128 implementation note — TEN-56-AC11
 
+PR-087 a (Ron 2026-11-24): 類別 also fills the old category: 漏水→plumbing, 電力→electrical, 冷氣→hvac, 熱水器→appliance, 門鎖→other, 其他→other; null/empty keeps `input.category || "other"`, and undefined preserves legacy SQL and values.
+
 Source: hub `07-brand/brand-3.0-1113/stories.md` Round 25, `screens.md` R25-TEN-REPAIR-TIP, and `brand-3.0.html` 第二十五輪 (Ron O6 A). Product map repair creation is BUILT; no repair state transition changes.
 
 Both Brand 3.0 new-repair variants share six optional toggle chips and the five verbatim tips. The initial selection is empty; tapping the selected chip clears it. Tips are informational only. Existing title/description and visit validation stay intact. Keep the selected category across the visit form's failed-save recovery.

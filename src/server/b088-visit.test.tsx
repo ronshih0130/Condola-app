@@ -389,14 +389,15 @@ test("B-088 parity (r1 NIT): createTicket without a visit runs the pinned baseli
     assert.equal(stripped.split(line).length, 2, `exactly one ${JSON.stringify(line)}`);
     stripped = stripped.replace(line, "");
   }
-  // Spec-Change: Round 25 TEN-56-AC11. Remove only the optional B-128 branch;
+  // Spec-Change: Round 25 TEN-56-AC11 / PR-087 a (Ron 2026-11-24). Remove only the optional B-128 branch;
   // new runtime parity tests also compare the actual SQL/parameters for omitted fields.
   stripped = stripped.replace("; repairCategory?: unknown", "")
     .replace('  const repairCategory = parseRepairCategory(input.repairCategory);\n', '')
     .replace('  if (repairCategory !== undefined && (session.kind !== "tenant" || !(await brandV3EnabledForOrg(session.orgId)))) throw new FlowError("errors.notFound");\n', '')
     .replace('${repairCategory === undefined ? "" : ", repair_category"}', '')
     .replace('${repairCategory === undefined ? "" : ",$13"}', '')
-    .replace('          ...(repairCategory === undefined ? [] : [repairCategory]),\n', '');
+    .replace('          ...(repairCategory === undefined ? [] : [repairCategory]),\n', '')
+    .replace('repairCategory ? REPAIR_CATEGORY_TICKET_CATEGORY[repairCategory] : (input.category || "other")', 'input.category || "other"');
   assert.equal(stripped, base, "every other character of createTicket (all SQL text and parameters) equals the baseline");
   assert.ok(head.indexOf("if (visit) await recordInitialVisitOn") > head.indexOf("app.note_ticket_opened") && head.indexOf("if (visit) await recordInitialVisitOn") < head.indexOf("tryoutOrgId: lease.org_id"),
     "the visit write sits only in the tenant branch, after the opening comment");

@@ -37,6 +37,13 @@ function compile(source: string, mocks: Record<string, unknown>, globals: Record
 }
 const source = (path: string) => readFileSync(path, "utf8");
 
+test("TEN-56-AC11 / PR-087 a: all six repair categories map to the approved legacy ticket categories", () => {
+  assert.deepEqual(category.REPAIR_CATEGORY_TICKET_CATEGORY, {
+    漏水: "plumbing", 電力: "electrical", 冷氣: "hvac", 熱水器: "appliance", 門鎖: "other", 其他: "other",
+  });
+  assert.deepEqual(Object.keys(category.REPAIR_CATEGORY_TICKET_CATEGORY), [...category.REPAIR_CATEGORIES]);
+});
+
 test("TEN-56-AC11: six options and five tips match the approved R25 frame verbatim; no selection and 其他 have no tip", () => {
   assert.deepEqual(category.REPAIR_CATEGORIES, expected.map(([name]) => name));
   for (const [value, tip] of [...expected, ["", null] as const]) {
@@ -149,6 +156,7 @@ function domainHarness(text: string, on = true) {
   const client = { query: async (sql: string, args: unknown[] = []) => { statements.push({ sql, args }); } };
   const deps = {
     FlowError, parseRepairCategory: rules.parseRepairCategory,
+    REPAIR_CATEGORY_TICKET_CATEGORY: category.REPAIR_CATEGORY_TICKET_CATEGORY,
     brandV3EnabledForOrg: async () => { reads++; return on; },
     guardEffectiveSession: async (s: unknown) => s,
     tx: async (_u: unknown, fn: (c: typeof client) => unknown) => { transactions++; return fn(client); },
@@ -167,21 +175,30 @@ const input = { leaseId: "lease", category: "other", title: "Synthetic", descrip
 test("TEN-56-AC11: domain writes the category in the same tenant INSERT, before the visit; v2 SQL stays identical", async () => {
   const head = source("src/server/domain.ts");
   const before = execFileSync("git", ["show", `${BASE}:src/server/domain.ts`], { encoding: "utf8" });
-  for (const value of [null, ...expected.map(([name]) => name)]) {
+  for (const value of [null, "", ...expected.map(([name]) => name)]) {
     const h = domainHarness(head);
     assert.equal(await h.create(tenant, { ...input, repairCategory: value }, { choice: "authorised_entry" }), "ticket");
     const insert = h.statements.find(s => s.sql.includes("INSERT INTO maintenance_tickets"))!;
     assert.match(insert.sql, /reported_by_contact_id, repair_category/);
     assert.match(insert.sql, /\$12,\$13\)/);
-    assert.equal(insert.args[12], value);
+    assert.equal(insert.args[12], value || null);
+    assert.equal(insert.args[6], value ? category.REPAIR_CATEGORY_TICKET_CATEGORY[value as category.RepairCategory] : "other");
     assert.equal(insert.args[0], tenant.orgId);
     assert.equal(h.counts().transactions, 1);
     assert.ok(h.statements.indexOf(insert) < h.statements.findIndex(s => s.sql === "VISIT"));
   }
-  const old = domainHarness(before), current = domainHarness(head, false);
-  await old.create(tenant, input); await current.create(tenant, input);
-  assert.deepEqual(current.statements, old.statements);
-  assert.equal(current.counts().reads, 0, "legacy callers do not gain a brand lookup");
+  for (const legacyCategory of ["plumbing", ""]) {
+    for (const repairCategory of [null, ""]) {
+      const h = domainHarness(head);
+      await h.create(tenant, { ...input, category: legacyCategory, repairCategory });
+      assert.equal(h.statements.find(s => s.sql.includes("INSERT INTO maintenance_tickets"))!.args[6], legacyCategory || "other");
+    }
+    const old = domainHarness(before), current = domainHarness(head, false);
+    const legacyInput = { ...input, category: legacyCategory };
+    await old.create(tenant, legacyInput); await current.create(tenant, legacyInput);
+    assert.deepEqual(current.statements, old.statements);
+    assert.equal(current.counts().reads, 0, "legacy callers do not gain a brand lookup");
+  }
   for (const [actor, value, flag] of [[tenant, "bogus", true], [tenant, "漏水", false], [{ ...tenant, kind: "staff" }, "漏水", true]] as const) {
     const h = domainHarness(head, flag);
     await assert.rejects(h.create(actor, { ...input, repairCategory: value }), FlowError);

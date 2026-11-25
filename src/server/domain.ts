@@ -1,3 +1,4 @@
+import { REPAIR_CATEGORY_TICKET_CATEGORY } from "../lib/repair-category";
 import { parseRepairCategory } from "./b128-repair-category";
 import { brandV3EnabledForOrg, brandV3ReadForOrg } from "./brand-v3";
 import { recordUsage, recordStoredFileUsage, recordPaperSignatureUsage, usageDedupeKey } from './usage-events';
@@ -2697,7 +2698,7 @@ export async function createTicket(
           lease.unit_id,
           lease.target_room_id,
           input.leaseId,
-          input.category || "other",
+          repairCategory ? REPAIR_CATEGORY_TICKET_CATEGORY[repairCategory] : (input.category || "other"),
           input.priority || "normal",
           input.title.trim(),
           input.description.trim(),
