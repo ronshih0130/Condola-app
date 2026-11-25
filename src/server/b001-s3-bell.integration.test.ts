@@ -197,6 +197,7 @@ test("catalog: writers service-only definers; helpers, guard and table closed; c
        EXISTS(SELECT 1 FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE') pub
      FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='app' AND p.proname LIKE 'b001s3\\_%' ORDER BY 1`)).rows;
   assert.deepEqual(fns.map(f => [f.sig, f.definer, f.service, f.auth, f.anon, f.pub]), [
+    ["app.b001s3_bell_document_checked(uuid,uuid,uuid)", true, true, false, false, false],
     ["app.b001s3_bell_enabled(uuid)", true, false, false, false, false],
     ["app.b001s3_bell_expired(uuid,uuid)", true, true, false, false, false],
     ["app.b001s3_bell_halted(uuid,uuid,uuid)", true, true, false, false, false],

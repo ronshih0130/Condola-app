@@ -7,9 +7,9 @@ import type { Locale } from "../index";
 const copy = {
   "zh-TW": {
     active: "進行中", endingSoon: "即將到期", view: "查看",
-    empty: "還沒有租約", emptyHint: "建立第一筆租約就會出現在這裡。", create: "建立租約",
+    empty: "尚無租約", emptyHint: "建立第一筆租約後，將顯示於此。", create: "建立租約",
     noResult: "找不到符合的結果", noResultHint: "換個關鍵字，或清除搜尋看全部。", clearSearch: "清除搜尋",
-    permission: "你沒有權限看這頁", permissionHint: "這裡只有管理員和經理能看。",
+    permission: "你沒有查看此頁的權限", permissionHint: "此頁僅限管理員和經理查看。",
     failed: "資料載入失敗", retry: "再試一次",
     lead: "有 {n} 份租約，{k} 份還要補資料。", gap: "待補資料", fill: "補資料",
     panel: { title: "租約．{租客}", tenant: "租客", term: "租期", unit: "單位", gapsHead: "還要補的資料", gapsHint: "這些項目不影響日常作業",

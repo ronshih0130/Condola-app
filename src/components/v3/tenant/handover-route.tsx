@@ -11,8 +11,8 @@ type Props = { session: Session; leaseId: string; phase: unknown };
 
 /**
  * B-114 v3 branch of /t/handover/[leaseId] (TEN-58, TEN-58-AC10 routing):
- *  - no / unknown `phase`: none → 「還沒有點交紀錄。」; one phase → that phase directly; both → the R10-HO-PHASES list;
- *  - `phase=move_in|move_out`: that phase, or 「還沒有點交紀錄。」 when it has no record;
+ *  - no / unknown `phase`: none → 「尚無點交紀錄。」; one phase → that phase directly; both → the R10-HO-PHASES list;
+ *  - `phase=move_in|move_out`: that phase, or 「尚無點交紀錄。」 when it has no record;
  *  - another lease, a malformed id or the handover gate off → notFound() (TEN-58-AC7 amended: 404, as today).
  */
 async function TenantHandoverBody({ session, leaseId, phase }: Props) {

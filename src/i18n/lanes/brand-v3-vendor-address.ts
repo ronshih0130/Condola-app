@@ -5,7 +5,7 @@ import type { Locale } from "../index";
 const copy = {
   "zh-TW": {
     card: "固定資料", field: "地址", help: "一行輸入，系統解析後再請你確認。", save: "儲存",
-    title: "確認地址", lead: "系統這樣拆你的地址，對嗎？不對可以直接改。",
+    title: "確認地址", lead: "請確認系統解析的地址是否正確；如有錯誤，可直接修改。",
     city: "縣市", district: "鄉鎮市區", street: "街道", number: "門牌", cancel: "取消",
     unreadable: "系統讀不出這個地址，請分開填。",
     fix: "還有欄位要修正。", needCity: "請選擇縣市。", needStreet: "街道與門牌請至少填一項。",

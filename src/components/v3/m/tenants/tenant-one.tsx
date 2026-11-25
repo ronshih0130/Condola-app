@@ -6,7 +6,7 @@ import { tenantOneCopy } from "../../../../i18n/lanes/brand-v3-tenant-one";
 import type { TenantOneResult, TenantOneReady } from "../../../../server/b3-tenant-one";
 import { displaySampleName } from "../../../../server/sandbox-data";
 import { statusKey } from "../../../ui";
-import { EmptyState } from "../../../empty-state";
+import { EmptyIllustration } from "../../../empty-illustration";
 import { RoleAvatar } from "../../role-avatar";
 import { TenantsLoading } from "./tenants";
 import { phoneHistoryHref } from "./phone-history";
@@ -49,7 +49,11 @@ export function TenantOneView({ data,locale,id,canAddLease=false }: {
     {/* MGT-76 change / pending controls intentionally absent: this checkout has no such action.
         Never wire B-015's immediate name/email/phone editor into the OTP design or invent a send
         path. The history link above is B-076a (B-015 direct edits only). */}
-    {!data.leases.length ? <div className="v3-tenants-card v3-tenants-empty"><EmptyState id="TENID" locale={locale} />
+    {!data.leases.length ? <div className="v3-tenants-card v3-tenants-empty">
+      <section className="empty-state" data-testid="empty-TENID">
+        <EmptyIllustration name="doc" />
+        <h2>{d.emptyLease}</h2><p>{t("es_TENID_reason")}</p>
+      </section>
       {canAddLease && <Link className="btn" href="/m/leases/new">{t("es_TENID_action")}</Link>}
     </div> : <section className="v3-tenants-card v3-tenant-one-leases" aria-labelledby="tenant-leases-title">
       <h2 id="tenant-leases-title">{t("i_nav_leases")}</h2>
