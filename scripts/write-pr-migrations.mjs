@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261124180000_b128_repair_category.sql": {
+    addOnly: false,
+    reason: "B-128 TEN-56-AC11: nullable repair_category with a new six-value CHECK; conservatively not add-only under the constraint rule. No backfill, grants, SQL functions or legacy category changes.",
+  },
   "supabase/migrations/20261124160000_b120_handoff_notifications.sql": {
     addOnly: false,
     reason: "B-120 PLT-55 binding review amendments: private RLS occurrence/recipient/owner/preferences and admission epochs, source savepoint triggers, effective-brand legacy LINE suppression and matching B-028 Email ownership, single-attempt B-028 fence, shared B-033 fallback/expiry. Not add-only: replaces latest delivery/legacy enable functions, extends B-028 center source/kind constraints and preserves legacy job uniqueness with a partial index excluding B-120 event-keyed bells; preflights all 12 replaced bodies and all three changed constraints; replaces center validators and B-064 readers for bell-only availability independent of outbound. Defaults OFF. No migration application or outbound authorization implied.",
