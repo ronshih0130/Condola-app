@@ -362,6 +362,9 @@ function leaseRouteMocks(state: LeaseState) {
       money: (async () => fail("money" in state ? state.money : fullMoney)) as never, idCheck: (async () => fail({ ready: state.idReady ?? true })) as never,
       signed: (async () => fail(state.signed ?? signed)) as never, idRequired: (async () => true) as never }) },
     "../../../server/paper-lease-history-time": { signedPdfUploadedAt: (v: string) => ({ label: `T(${v})` }) },
+    // B001-S3: no 3.0 signing in these legacy lease renders.
+    "../../../server/esign/signer-ui": { signerLeaseUI3: async () => null, signerCompletedUI3: async () => null, signerVoidedUI3: async () => null },
+    "../../esign-signer-v3-route": { SignerRoute3: () => null, SignerPaper3: async () => null, TenantSignedFile3: () => null, SignerVoidedNotice3: () => null },
     "../../../server/sandbox-data": { displaySampleName: (s: string) => `«${s}»` },
     "../../../server/types": {},
     "../../first-period-summary": { FirstPeriodSummary: () => <i data-stub="first-period" /> },
