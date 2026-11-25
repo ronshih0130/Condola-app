@@ -1,5 +1,6 @@
 "use server";
 
+import { repairCategoryInput } from "./b128-repair-category";
 import { paymentReturnTo } from "./payment-return-to";
 
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
@@ -419,6 +420,7 @@ export async function actionTicket(formData: FormData) {
   try {
     const session = await guardEffectiveSession(await getSession(), "tickets.update");
     const id = await createTicket(session, {
+      ...repairCategoryInput(formData),
       leaseId,
       category: text(formData.get("category")) || "other",
       title: text(formData.get("title")),
