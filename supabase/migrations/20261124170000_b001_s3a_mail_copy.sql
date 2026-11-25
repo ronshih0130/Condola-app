@@ -3,7 +3,7 @@
 DO $preflight$
 BEGIN
   IF (SELECT md5(prosrc) FROM pg_proc WHERE oid='app.b028_delivery_claim(uuid,text,integer,integer)'::regprocedure)
-      IS DISTINCT FROM '8972c2abbf44b4a6f1968e84d329d8be' THEN
+      IS DISTINCT FROM '1ad4526c3f7a09c5e68df6a52dd957ba' THEN
     RAISE EXCEPTION 'B001-S3a-mail preflight: b028_delivery_claim changed';
   END IF;
 END $preflight$;
@@ -173,9 +173,18 @@ BEGIN
           AND (a.status='queued' OR (a.status='claimed' AND a.claim_expires_at<=clock_timestamp()))
         FOR UPDATE OF a SKIP LOCKED);
   END IF;
+  -- B-120: expired started Email is unknown, never another provider call.
+  UPDATE app.b028_delivery_attempts x SET status='unknown',failure_code='b120_started_expired',
+   claim_token_hash=NULL,claim_expires_at=NULL,updated_at=clock_timestamp()
+   WHERE x.org_id=p_org AND x.source_kind='b120_handoff' AND x.status='claimed'
+   AND x.claim_expires_at<=clock_timestamp() AND x.b120_provider_started_at IS NOT NULL;
   FOR v_row IN SELECT a.* FROM app.b028_delivery_attempts a
     WHERE a.org_id=p_org AND a.channel=p_channel
       AND NOT (p_channel='email' AND app.b001s3a_generic_invite_suppressed(p_org,a.source_kind,a.source_id))
+      AND (a.source_kind<>'b120_handoff' OR (a.b120_provider_started_at IS NULL
+       AND app.b120_authorized(p_org,a.source_id,current_setting('app.b120_env_v2',true)='true')))
+      AND NOT (a.source_kind='line_notification' AND app.b120_legacy_allowed(p_org) IS NOT TRUE
+       AND app.b120_legacy_notification(p_org,a.source_id))
       AND (a.status='queued' OR (a.status='claimed' AND a.claim_expires_at<=clock_timestamp()))
     ORDER BY a.created_at,a.id LIMIT p_limit FOR UPDATE OF a SKIP LOCKED
   LOOP

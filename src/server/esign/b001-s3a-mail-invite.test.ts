@@ -32,12 +32,18 @@ test('AC11 no generic invite in phase-1 gap, queued claim or final dispatch; ord
 });
 
 test('shared claim replacement preflight matches the prior body; migration and service grant registered', () => {
-  const previous = readFileSync('supabase/migrations/20261107080000_b028_notification_event_producers.sql', 'utf8');
+  const previous = readFileSync('supabase/migrations/20261124160000_b120_handoff_notifications.sql', 'utf8');
   const body = /CREATE OR REPLACE FUNCTION app.b028_delivery_claim\([\s\S]*?AS \$\$([\s\S]*?)\$\$;/.exec(previous)![1];
   const hash = createHash('md5').update(body).digest('hex');
+  assert.equal(hash, '1ad4526c3f7a09c5e68df6a52dd957ba');
   const sql = readFileSync(migration, 'utf8');
   assert.ok(sql.indexOf(`IS DISTINCT FROM '${hash}'`) < sql.indexOf('ALTER TABLE'));
   assert.ok(sql.includes(`IS DISTINCT FROM '${hash}'`));
+  // TEN-60-AC11: preserve every B-120 safeguard while suppressing generic signing email.
+  const replacement = /CREATE OR REPLACE FUNCTION app.b028_delivery_claim\([\s\S]*?AS \$\$([\s\S]*?)\$\$;/.exec(sql)![1];
+  const suppression = "      AND NOT (p_channel='email' AND app.b001s3a_generic_invite_suppressed(p_org,a.source_kind,a.source_id))\n";
+  assert.equal(replacement.split(suppression).length, 2);
+  assert.equal(replacement.replace(suppression, ''), body);
   const privileges = readFileSync('scripts/check-function-privileges.sh', 'utf8');
   assert.match(privileges, /svc_ok text\[\] := ARRAY\[[^\n]*'b001s3a_generic_invite_suppressed'/);
   assert.match(privileges, /LIKE 'b001s3a[^\n]*<> 15/);
