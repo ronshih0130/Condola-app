@@ -1,0 +1,39 @@
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
+import ts from "typescript";
+import type { MoneyPage } from "../components/v3/m/money/money";
+import type { RepairsView } from "../components/v3/m/tickets/ops";
+
+/** Live origin/main baseline, not a hand-maintained imitation. Transpile the git-show
+ * module in memory with its original relative module resolution; same mocks both sides. */
+export function baselineView(file: string, baseline: boolean) {
+  const source = baseline ? execFileSync("git", ["show", `origin/main:${file}`], { encoding: "utf8" }) : readFileSync(file, "utf8");
+  const localRequire = createRequire(resolve(file));
+  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  const exports: Record<string, unknown> = {};
+  new Function("require", "exports", code)((name: string) => {
+    if (name === "../../../../server/actions") return { actionConfirmPayment: async () => {} };
+    if (name === "next/link") return { __esModule: true, default: ({ scroll: _scroll, ...props }: Record<string, unknown>) => { void _scroll; return React.createElement("a", props); } };
+    return localRequire(name);
+  }, exports);
+  return exports;
+}
+export const moneyViews = [false, true].map(baseline => baselineView("src/components/v3/m/money/money.tsx", baseline).MoneyPage as typeof MoneyPage);
+export const repairViews = [false, true].map(baseline => baselineView("src/components/v3/m/tickets/ops.tsx", baseline).RepairsView as typeof RepairsView);
+export const renderFixture = (view: typeof MoneyPage, props: React.ComponentProps<typeof MoneyPage>) => renderToStaticMarkup(React.createElement(view, props));
+
+import { ResponsiveList } from "../components/v3/m/responsive-list";
+export function listSlots(node: React.ReactNode): React.ComponentProps<typeof ResponsiveList> {
+  if (React.isValidElement(node)) {
+    const element = node as React.ReactElement<React.ComponentProps<typeof ResponsiveList>>;
+    if (element.type === ResponsiveList) return element.props;
+    for (const child of React.Children.toArray(element.props.children)) {
+      try { return listSlots(child); } catch { /* search sibling */ }
+    }
+  }
+  throw new Error("ResponsiveList slot missing");
+}

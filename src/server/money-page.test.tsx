@@ -1,3 +1,5 @@
+import { ResponsiveList } from "../components/v3/m/responsive-list";
+import { moneyViews, renderFixture } from "./b131-render-fixtures";
 import { WideMoneyTable } from "../components/v3/m/money/wide-money";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -44,7 +46,7 @@ const session: Session = { kind: "staff", role: "admin", orgId: "org", liveOrgId
 const confirm = async () => {};
 const view = compile(source("src/components/v3/m/money/money.tsx"), {
   "next/link": { __esModule: true, default: "a" }, "../../../../i18n": i18n,
-  "./wide-money": { WideMoneyTable }, "../../../../i18n/lanes/brand-v3-money": copy, "../../../../i18n/lanes/brand-v3": brand,
+  "../responsive-list": { ResponsiveList }, "./wide-money": { WideMoneyTable }, "../../../../i18n/lanes/brand-v3-money": copy, "../../../../i18n/lanes/brand-v3": brand,
   "../../../../i18n/lanes/notification-center": center,
   "../../../../server/actions": { actionConfirmPayment: confirm }, "../../../../server/money-page": model,
   "../../../../server/perms": perms, "../../../../server/format": format, "../../../../server/sandbox-data": { displaySampleName: (name: string) => name },
@@ -584,18 +586,29 @@ test("MGT-165-AC1/AC2: summary buttons have the approved mobile wrap, 44px targe
 });
 
 
-test("MGT-166-AC3: MoneyPage wires yours bill totals, extra report rows and filter form", () => {
-  const filteredTotals = [{status:"reported" as const,currency:"TWD",count:45,totalMinor:"54000000",confirmedMinor:"9000000",remainingMinor:"45000000"},
-    {status:"paid" as const,currency:"TWD",count:2,totalMinor:"10000",confirmedMinor:"10000",remainingMinor:"0"}];
-  const html=render({tab:"yours",bills:{...bills,filteredTotals}});
-  const wide=html.match(/<table[^>]*data-testid="money-wide"[\s\S]*?<\/table>/)![0];
-  assert.match(wide,/合計（45 筆）/);
-  assert.match(wide,/NT\$540,000/);
-  assert.match(wide,/paymentId" value="other"/);
-  const form=html.match(/<form[^>]*class="v3-wide-filters"[^>]*>/)![0];
-  assert.match(form,/action="\/m\/payments"/); assert.match(form,/method="get"/);
-  const selected=html.match(/<button[^>]*aria-pressed="true"[^>]*>待你處理/);
-  assert.ok(selected); assert.match(selected[0],/name="tab"/); assert.match(selected[0],/value="all"/);
-  const empty=render({bills:{...bills,rows:[],filteredTotals:[],filteredCount:0}});
-  assert.doesNotMatch(empty,/<tfoot/);
+// Spec-Change: hub #135 / MGT-166-AC7: preserve original tabs; SSR carries both projections until measurement.
+test("MGT-166-AC7: narrow MoneyPage is origin/main rendered markup, including tabs and corners", () => {
+  for (const locale of ["zh-TW", "en"] as const) for (const panel of [null, <aside key="panel">panel</aside>]) {
+    const props = { session: { ...session, locale }, month: "2026-11", tab: "yours" as const, bills, reports, panel, payConfirm: true, highlight: "reported" };
+    const [current, baseline] = moneyViews.map(view => renderFixture(view, props));
+    assert.equal(current, baseline);
+    assert.doesNotMatch(current, /v3-wide-filters|money-wide/);
+    assert.equal((current.match(/id="bill-reported"/g) ?? []).length, 1);
+  }
+  const html = render({ bills: { ...bills, filteredTotals: [] } });
+  assert.match(html, /money-wide/); // CSS selects the first paint before measurement.
+  assert.doesNotMatch(html, /v3-wide-filters/);
+  const props = { session, month: "2026-11", tab: "yours" as const, bills: { ...bills, filteredTotals: [] }, reports };
+  const node = moneyViews[0](props);
+  const ssr = renderFixture(moneyViews[0], props);
+  function narrowOnly(node: React.ReactNode): React.ReactNode {
+    if (!React.isValidElement(node)) return node;
+    const element = node as React.ReactElement<React.ComponentProps<typeof ResponsiveList>>;
+    if (element.type === ResponsiveList) return React.cloneElement(element, { wide: null });
+    return React.cloneElement(element, {}, React.Children.map(element.props.children, narrowOnly));
+  }
+  assert.match(ssr, /money-wide/);
+  const narrow = renderToStaticMarkup(narrowOnly(node));
+  assert.equal(narrow.replace(" v3-wide-container", "").replaceAll(" v3-narrow-only", ""), renderFixture(moneyViews[1], props));
+  assert.match(html, /<table class="v3-money-table v3-narrow-only"/);
 });

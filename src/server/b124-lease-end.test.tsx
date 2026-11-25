@@ -1,3 +1,5 @@
+import { ResponsiveList } from "../components/v3/m/responsive-list";
+import { listSlots } from "./b131-render-fixtures";
 import { WideStatus } from "../components/v3/m/wide-status";
 import { WideMoneyTable } from "../components/v3/m/money/wide-money";
 import assert from "node:assert/strict";
@@ -177,7 +179,7 @@ const uiOf = () => compile("src/components/v3/m/money/lease-end.tsx", {
 }) as typeof import("../components/v3/m/money/lease-end");
 const viewOf = () => compile("src/components/v3/m/money/money.tsx", {
   "next/link": { __esModule: true, default: "a" }, "../../../../i18n": i18n,
-  "./wide-money": { WideMoneyTable }, "../../../../i18n/lanes/brand-v3-money": moneyCopy, "../../../../i18n/lanes/brand-v3": brand, "../../../../i18n/lanes/notification-center": center,
+  "../responsive-list": { ResponsiveList }, "./wide-money": { WideMoneyTable }, "../../../../i18n/lanes/brand-v3-money": moneyCopy, "../../../../i18n/lanes/brand-v3": brand, "../../../../i18n/lanes/notification-center": center,
   "../../../../server/actions": { actionConfirmPayment: async () => {} },
   "../../../../server/money-page": { isMoneySummaryTab, moneyReadStatus, adjacentMoneyMonth: () => "2026-10", moneyBillMatchesTab: (row: MoneyMonthBill, tab: string) => tab === "all" || row.status === tab,
     moneyHref: (m: string, t: string) => `/m/payments?month=${m}&tab=${t}` },
@@ -713,9 +715,11 @@ test("MGT-166-AC7: MoneyPage filteredTotals uses shared lease-end tone and exact
   const bills={state:"ready" as const,month:"2026-11",today:"2026-11-25",timezone:"Asia/Taipei",population:"rent_roll_active_unarchived" as const,
     counts:{all:1,paid:0,reported:0,overdue:0,due_today:1,future:0},filteredCount:1,totals:[],outstanding:{leaseCount:1,currencies:[]},rows,nextCursor:null,
     filteredTotals:[{status:"due_today" as const,currency:"TWD",count:1,totalMinor:"300000",confirmedMinor:"0",remainingMinor:"300000"}]};
-  const html=renderToStaticMarkup(React.createElement(viewOf(),{session:admin,month:"2026-11",tab:"all",bills,reports:{state:"forbidden"},
-    leaseEnd:{ui:uiOf().leaseEndUi,canStop:true,canRead:true,remind:true,history:null}}));
-  const wide=html.match(/<table[^>]*data-testid="money-wide"[\s\S]*?<\/table>/)![0];
+  // Spec-Change: hub #135 / MGT-166-AC7: only the selected table mounts.
+  const node=viewOf()({session:admin,month:"2026-11",tab:"all",bills,reports:{state:"forbidden"},
+    leaseEnd:{ui:uiOf().leaseEndUi,canStop:true,canRead:true,remind:true,history:null}});
+  const html=renderToStaticMarkup(node);
+  const wide=renderToStaticMarkup(listSlots(node).wide);
   assert.match(wide,/v3-wide-info/); assert.match(wide,/已退租・待收/);
   assert.equal((wide.match(/data-testid="money-stop"/g)??[]).length,1);
   assert.doesNotMatch(wide,/data-testid="money-remind"/);

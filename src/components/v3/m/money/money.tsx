@@ -1,4 +1,5 @@
 import React from "react";
+import { ResponsiveList } from "../responsive-list";
 import { WideMoneyTable } from "./wide-money";
 import Link from "next/link";
 import { dictionary, makeT, translate, type Locale } from "../../../../i18n";
@@ -51,7 +52,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
     return text(key, { date: date(day), time });
   };
   const edited = (report: MoneyMonthReport) => changes?.edited[report.id] ? when("editedLine", changes.edited[report.id]) : null;
-  const wide = locale === "zh-TW" && bills.state === "ready" && bills.filteredTotals !== undefined;
+  const wide = !panel && locale === "zh-TW" && bills.state === "ready" && bills.filteredTotals !== undefined;
   const primary = tab === "yours" ? reports : bills;
   const nextCursor = primary.state === "ready" ? primary.nextCursor : null;
   const reportReady = reports.state === "ready";
@@ -122,17 +123,12 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
       })}
     </form>}
     {notice("bills", bills.state)}{reports.state !== "forbidden" && notice("reports", reports.state)}
-    <section className={`card v3-money-card${wide ? " v3-wide-container" : ""}`} data-panel-open={panel ? "true" : undefined}>
-      {wide && <div className="v3-wide-only"><form className="v3-wide-filters" action="/m/payments" method="get" aria-label={copy.status}>
-        <input type="hidden" name="month" value={month} />
-        {tabs.filter(key => key !== "yours" || reports.state !== "forbidden").map(key => <button type="submit" key={key} name="tab"
-          value={key === tab ? "all" : key} aria-pressed={key === tab}>{copy[key]}{count(key) === undefined ? "" : ` ${count(key)}`}</button>)}
-      </form></div>}
-      <div className={wide ? "v3-narrow-only" : undefined}><nav className="v3-money-tabs" aria-label={copy.status}>{tabs.filter(key => key !== "yours" || reports.state !== "forbidden").map(key =>
+    <ResponsiveList as="section" className="card v3-money-card" enabled={wide}
+      before={<nav className="v3-money-tabs" aria-label={copy.status}>{tabs.filter(key => key !== "yours" || reports.state !== "forbidden").map(key =>
         <Link key={key} href={moneyHref(month, key)} aria-current={key === tab ? "page" : undefined} data-testid={`money-tab-${key}`}>
           {copy[key]} <span>{count(key) ?? "—"}</span>
-        </Link>)}</nav></div>
-      {wide && <WideMoneyTable rows={visible} totals={bills.state === "ready" ? bills.filteredTotals : undefined}
+        </Link>)}</nav>}
+      wide={wide && <WideMoneyTable rows={visible} totals={bills.state === "ready" ? bills.filteredTotals : undefined}
         month={month} tab={tab} cursor={cursor} reportsReady={reportReady} forBill={forBill} highlight={highlight} linkConfirm={payConfirm}
         extraReports={[...(tab === "yours" && reportReady ? reports.other : []), ...unmatched]}
         status={bill => leaseEnd?.ui.status(bill, locale, true)}
@@ -144,7 +140,19 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
           {items.some(item => item.bankTransactionId) ? `・${copy.bank}` : ""}
           {changes?.withdrawn[bill.leaseId] && <span className="v3-money-sub">{when("withdrawnLine", changes.withdrawn[bill.leaseId])}</span>}
           {leaseEnd && <div className="v3-wide-stop-notes"><leaseEnd.ui.Chip bill={bill} locale={locale} /></div>}</>} />}
-      <div className={wide ? "v3-narrow-only" : undefined}><table className="v3-money-table"><thead><tr>{[copy.property, copy.due, copy.status, copy.source, copy.turn].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+      after={<>
+      {(cursor !== undefined || nextCursor) && <nav className="v3-money-paging">
+        {cursor !== undefined && <Link href={returnTo}>{copy.first}</Link>}
+        {nextCursor && <Link href={moneyHref(month, tab, nextCursor)}>{copy.next}</Link>}
+      </nav>}
+      {/* MGT-126-AC6 (Round 10 batch 4 Q55, with daily_ops_pay_confirm): a month with no bills says so, with no button. */}
+      {summarySelected && summaryCopy && count(tab) === 0 && displayed === 0
+        ? <p className="v3-money-notice" data-testid="money-empty-month">{summaryCopy.emptyMonth.replace("{month}", String(Number(month.slice(5))))}</p>
+        : emptyMonth && bills.state === "ready" && bills.counts.all === 0
+        ? <p className="v3-money-notice" data-testid="money-empty-month">{emptyMonth}</p>
+        : count(tab) === 0 && displayed === 0 && <p className="v3-money-notice" data-testid="money-empty">{t("i_empty")}</p>}
+      </>}>
+      <table className={`v3-money-table${wide ? " v3-narrow-only" : ""}`}><thead><tr>{[copy.property, copy.due, copy.status, copy.source, copy.turn].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
         <tbody>
           {tab === "yours" && reportReady && reports.other.map(report => reportRow(report, true))}
           {visible.map(bill => {
@@ -172,18 +180,8 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
           {/* A visible report remains accessible when its bill is on another page or cannot be read. */}
           {unmatched.map(report => reportRow(report, false))}
         </tbody>
-      </table></div>
-      {(cursor !== undefined || nextCursor) && <nav className="v3-money-paging">
-        {cursor !== undefined && <Link href={returnTo}>{copy.first}</Link>}
-        {nextCursor && <Link href={moneyHref(month, tab, nextCursor)}>{copy.next}</Link>}
-      </nav>}
-      {/* MGT-126-AC6 (Round 10 batch 4 Q55, with daily_ops_pay_confirm): a month with no bills says so, with no button. */}
-      {summarySelected && summaryCopy && count(tab) === 0 && displayed === 0
-        ? <p className="v3-money-notice" data-testid="money-empty-month">{summaryCopy.emptyMonth.replace("{month}", String(Number(month.slice(5))))}</p>
-        : emptyMonth && bills.state === "ready" && bills.counts.all === 0
-        ? <p className="v3-money-notice" data-testid="money-empty-month">{emptyMonth}</p>
-        : count(tab) === 0 && displayed === 0 && <p className="v3-money-notice" data-testid="money-empty">{t("i_empty")}</p>}
-    </section>
+      </table>
+    </ResponsiveList>
     {panel}
   </div>;
 }

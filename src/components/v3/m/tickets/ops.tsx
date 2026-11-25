@@ -1,4 +1,5 @@
 import React from "react";
+import { ResponsiveList } from "../responsive-list";
 import { WideRepairsTable } from "./wide-repairs";
 import Link from "next/link";
 import { makeT, type Locale } from "../../../../i18n";
@@ -70,7 +71,7 @@ export function RepairsView({ data, locale, params, panel }: {
   // R23-REPAIR-MNT-EMPTY: only maintenance cannot dispatch among the reader's admitted roles.
   // An empty filter with other assigned tickets is not the nothing-assigned state.
   const maintenanceEmpty = !data.canDispatch && data.open === 0 && data.cancelled === 0;
-  const wide = data.wideReady && locale === "zh-TW";
+  const wide = !!data.wideReady && locale === "zh-TW" && !params.panel && !panel;
   const chips = !maintenanceEmpty && (data.cancelled > 0 || data.filter === "cancelled");
   const empty = <div className="v3-ops-empty" data-testid="repair-empty">
         <EmptyIllustration name="wrench" /><h2>{maintenanceEmpty ? c.maintenanceEmptyTitle : t("es_TIX_title")}</h2>
@@ -80,15 +81,15 @@ export function RepairsView({ data, locale, params, panel }: {
   return <section className="v3-ops" data-testid="v3-repair-list">
     <h1 className="sr-only">{t("i_repair_page")}</h1>
     <header className="v3-ops-head"><p className="v3-ops-lead" data-testid="repair-lead">{fill(c.lead, { n: data.open })}</p>
-      {data.canCreate && data.rows.length > 0 && <Link className="btn txt v3-repair-create" data-maintenance={!data.canDispatch ? "true" : undefined} href={NEW_REPAIR_HREF}>{t("es_TIX_action")}</Link>}
+      {data.canCreate && data.rows.length > 0 && <Link className="btn txt" href={NEW_REPAIR_HREF}>{t("es_TIX_action")}</Link>}
     </header>
     {data.notice && <p className="v3-ops-note" data-testid="repair-maint-notice">{c.notice}</p>}
-    <div className={`v3-ops-card${wide ? " v3-wide-container" : ""}`} data-panel-open={params.panel ? "true" : undefined}>
-      {chips && <nav className={`v3-ops-chips${wide ? " v3-narrow-only" : ""}`} aria-label={c.cancelled}>
+    <ResponsiveList className="v3-ops-card" enabled={wide}
+      narrowBefore={chips && <nav className={`v3-ops-chips${wide ? " v3-narrow-only" : ""}`} aria-label={c.cancelled}>
         <Link className="btn" href={repairsHref(data.filter === "cancelled" ? {} : { filter: "cancelled" })}
           aria-current={data.filter === "cancelled" ? "page" : undefined} data-testid="repair-cancelled-chip">{c.cancelled}</Link></nav>}
-      {wide && <WideRepairsTable data={data} params={params} empty={empty} />}
-      <div className={wide ? "v3-narrow-only" : undefined}>{!data.rows.length ? empty : <table className="v3-ops-table"><thead><tr>
+      wide={wide && <WideRepairsTable data={data} params={params} empty={empty} />}>
+      {!data.rows.length ? empty : <table className={`v3-ops-table${wide ? " v3-narrow-only" : ""}`}><thead><tr>
         <th scope="col">{t("i_repair_page")}</th><th scope="col">{t("i_status")}</th><th scope="col"><span className="sr-only">{c.view}</span></th>
       </tr></thead><tbody>{data.rows.map(row => {
         const action = repairAction(row, data.canDispatch, locale);
@@ -99,8 +100,8 @@ export function RepairsView({ data, locale, params, panel }: {
           <td data-label={t("i_status")}><span className="v3-ops-badges"><span className="v3-ops-badge">{repairChip(row, locale)}</span></span></td>
           <td><Link className="btn v3-ops-action" href={href} scroll={false}>{action.label}</Link></td>
         </tr>;
-      })}</tbody></table>}</div>
-    </div>
+      })}</tbody></table>}
+    </ResponsiveList>
     {panel}
   </section>;
 }

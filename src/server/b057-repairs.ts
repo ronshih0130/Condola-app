@@ -128,12 +128,18 @@ export async function brandRepairList(session: Session, input: RepairListInput =
     }));
     const filteredRows = all.filter(row => filter === "default" ? row.bucket !== "cancelled" : row.bucket === filter);
     // MGT-166-AC5: maintenance never reads owner/estimate state, including custom native roles.
-    if (manages(admitted) && filteredRows.length) {
+    if (admitted.locale === "zh-TW" && manages(admitted) && filteredRows.length) {
       try {
         const policy = await (deps.approvalPolicy ?? repairApprovalPanelPolicy)(admitted.orgId);
         if (policy.approvals) {
           const approvals = await (deps.approvals ?? managerApprovalList)(admitted, { ticketIds: filteredRows.map(row => row.id) });
-          for (const row of filteredRows) row.ownerApproval = ownerApprovalState(approvals.filter(approval => approval.ticket_id === row.id));
+          const byTicket = new Map<string, typeof approvals>();
+          for (const approval of approvals) {
+            const group = byTicket.get(approval.ticket_id);
+            if (group) group.push(approval);
+            else byTicket.set(approval.ticket_id, [approval]);
+          }
+          for (const row of filteredRows) row.ownerApproval = ownerApprovalState(byTicket.get(row.id) ?? []);
         }
       } catch { for (const row of filteredRows) row.ownerApproval = null; /* No approved failure copy. */ }
     }

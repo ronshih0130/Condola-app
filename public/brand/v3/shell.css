@@ -154,9 +154,11 @@ html[data-brand="v2"][data-brand-v3] .v3-wide-overdue-days { color:var(--c-dange
 }
 /* The threshold measures available list content, not the viewport. The existing drawer overlays
    rather than resizing its parent, so explicitly keep its background list in the narrow layout. */
-@container wide-list (min-width:60em) {
+/* MGT-166-AC1 / hub PR 135: 960px list; container em inherits 14px, not the intended 16px base. */
+@container wide-list (min-width:960px) {
   html[data-brand="v2"][data-brand-v3] .v3-wide-container:not([data-panel-open="true"]) > .v3-wide-only { overflow:clip; }
   html[data-brand="v2"][data-brand-v3] .v3-wide-container:not([data-panel-open="true"]) > .v3-wide-only { display:block; }
+  /* Before ResponsiveList measures, both projections are in the DOM; this keeps the first paint right. */
   html[data-brand="v2"][data-brand-v3] .v3-wide-container:not([data-panel-open="true"]) > .v3-narrow-only { display:none; }
 }
 

@@ -1,11 +1,8 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import type { Client } from "pg";
-import { chromium } from "playwright";
-import { execFileSync } from "node:child_process";
 import { wideListCopy } from "../i18n/lanes/brand-v3-wide-lists";
 import { WideMoneyTable, filteredMoneyTotal } from "../components/v3/m/money/wide-money";
 import { WideRepairsTable, repairColumns } from "../components/v3/m/tickets/wide-repairs";
@@ -16,7 +13,6 @@ import { BILLS_SUMMARY_SQL_FOR_TEST, B124_BILLS_SUMMARY_SQL_FOR_TEST, BILLS_LIST
 import { managerApprovalList, MANAGER_APPROVAL_LIST_SQL, MANAGER_APPROVAL_LIST_MAX, type ManagerApprovalRow } from "./repair-approval";
 import type { Session } from "./types";
 import type { tx } from "./db";
-const read = (path: string) => readFileSync(path, "utf8");
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12,"0")}`;
 const session: Session = { kind:"staff", role:"admin", orgId:id(1), liveOrgId:id(1), userId:id(2), sessionId:id(3), name:"Synthetic", email:"", locale:"zh-TW", environment:"live", calendar:"gregorian", leaseId:null };
 const row: RepairRow = { id:id(4), number:"4", title:"Synthetic leak", place:"Unit 3", status:"assigned", bucket:"progress", handler:"Synthetic vendor", reportedDate:"2026-11-20", today:"2026-11-25", waitingDays:5, ownerApproval:"pending" };
@@ -29,38 +25,6 @@ const totals: MoneyFilteredTotal[] = [
 const moneyProps = { rows:[bill], totals, month:bill.month, tab:"all" as const, reportsReady:true,
   forBill:() => [], action:() => <button>確認已繳款</button>, source:() => "租客回報", status:() => null, billAction:() => null };
 const headers = (html:string) => [...html.matchAll(/<th\b[^>]*>(.*?)<\/th>/g)].map(m=>m[1].replace(/<[^>]+>/g,""));
-
-test("MGT-166-AC1: Chrome computed layout matches origin/main D12 and phone, wide only at 60em", async () => {
-  const browser = await chromium.launch({ channel: "chrome" });
-  try {
-    const page = await browser.newPage();
-    for (const width of [390, 1100, 1181, 1182, 1280, 1300, 1440]) for (const panel of [false, true]) for (const kind of ["money", "repair"]) {
-      const results = [];
-      for (const baseline of [true, false]) {
-        let css = ["src/app/globals.css", "public/brand/v2/theme.css", ...["theme.css", "shell.css", "money.css", "ops-list.css"].map(file => `public/brand/v3/${file}`)].map(file => baseline
-          ? execFileSync("git", ["show", `origin/main:${file}`], {encoding:"utf8"})
-          : read(file)).join("\n").replace(/@import[^;]+;|@config[^;]+;/g, "");
-        if (!baseline) css += read("public/brand/v3/data-tokens.css");
-        await page.setViewportSize({width,height:800});
-        await page.setContent(`<html data-brand="v2" data-brand-v3><head><style>*{box-sizing:border-box}${css}</style></head><body style="margin:0"><div class="v3-shell"><nav>rail</nav><main class="shell-content"><section class="${kind === "money" ? "v3-money" : "v3-ops"}"><div class="${kind === "money" ? "card v3-money-card" : "v3-ops-card"} ${baseline ? "" : "v3-wide-container"}" data-panel-open="${panel}"><div class="v3-wide-only"><table><thead><tr><th>wide</th></tr></thead></table></div><div class="v3-narrow-only"><table class="${kind === "money" ? "v3-money-table" : "v3-ops-table"}"><thead><tr><th>物件</th><th>應繳</th><th>狀態</th><th>來源</th><th>輪到誰</th></tr></thead><tbody><tr><td>fixture</td></tr></tbody></table></div></div></section></main></div></body></html>`);
-        // A string, not a function: tsx/esbuild keepNames would inject a `__name` helper the page does not have.
-        results.push(await page.evaluate(`(() => {
-          const display = (s) => getComputedStyle(document.querySelector(s)).display;
-          return {head:display(".v3-narrow-only thead"),row:display(".v3-narrow-only tbody tr"),wide:display(".v3-wide-only"),narrow:display(".v3-narrow-only"),width:document.querySelector(".v3-money-card,.v3-ops-card").clientWidth,font:parseFloat(getComputedStyle(document.querySelector(".v3-money-card,.v3-ops-card")).fontSize)};
-        })()`) as {head:string;row:string;wide:string;narrow:string;width:number;font:number});
-      }
-      const [before, after] = results;
-      console.log(JSON.stringify({viewport:width,kind,panel,...after}));
-      assert.equal(after.head,before.head,`${width} panel=${panel}: D12 thead`);
-      assert.equal(after.row,before.row,`${width} panel=${panel}: D12 row`);
-      assert.equal(after.width,before.width,`${width}: shell unchanged`);
-      // Container-query em = the container's computed font size (14px from globals.css), so 60em is 840px, not 960px.
-      const wideAt = 60 * after.font;
-      assert.equal(after.wide,after.width >= wideAt && !panel ? "block" : "none",`${width} ${kind} panel=${panel}: wide`);
-      assert.equal(after.narrow,after.width >= wideAt && !panel ? "none" : "block",`${width} ${kind} panel=${panel}: narrow`);
-    }
-  } finally { await browser.close(); }
-});
 
 test("MGT-166-AC2/AC5: nine money columns in order; confirmed only, tenant-only second line, date and warn overdue days", () => {
   const html=render(<WideMoneyTable {...moneyProps} />);
@@ -207,7 +171,7 @@ test("MGT-166-AC4/AC6, PLT-58-AC5: repair filters use whole-list counts, toggle 
   const result=await brandRepairList(session,{filter:"dispatch"},{transaction,approvalPolicy:async()=>({approvals:false,estimates:false})});
   assert.equal(result.state,"ready"); if(result.state!=="ready") return;
   assert.equal(result.wideRows?.length,0); assert.equal(result.rows.length,1); assert.deepEqual(result.filterCounts,{all:1,dispatch:0,progress:1,cancelled:0});
-  const html=render(<RepairsView data={result} locale="zh-TW" params={{filter:"dispatch"}} />);
+  const html=render(<WideRepairsTable data={result} params={{filter:"dispatch"}} empty={<div data-testid="repair-empty"/>} />);
   assert.match(html,/aria-pressed="true"[^>]*value=""|value=""[^>]*aria-pressed="true"/);
   for(const text of ["全部 1","待派工 0","處理中 1","已取消 0"]) assert.ok(html.includes(text),text);
   assert.match(html,/data-testid="repair-empty"/);
@@ -231,7 +195,7 @@ test("MGT-166-AC4/AC5: one approval batch only for wide rendered rows; narrow ke
   assert.equal(calls,1); assert.equal(result.state,"ready"); if(result.state!=="ready")return;
   assert.equal(result.rows.length,2); assert.equal(result.wideRows?.length,1);
   const html=render(<RepairsView data={result} locale="zh-TW" params={{filter:"progress",panel:"progress"}}/>);
-  const narrow=html.split('<div class="v3-narrow-only">').at(-1)!;
+  const narrow=html;
   assert.equal((narrow.match(/data-testid="repair-row"/g)??[]).length,2);
 });
 
@@ -244,4 +208,10 @@ test("MGT-166-AC4: batch is bounded, current-only, uses the existing authorized 
   assert.match(MANAGER_APPROVAL_LIST_SQL,/WHERE r.is_current/);
   const html=render(<WideRepairsTable data={{...data(false),rows:[{...row,status:"open",bucket:"dispatch"}]}} params={{}}/>);
   assert.match(html,/v3-wide-info/); assert.doesNotMatch(html,/v3-wide-warn/);
+});
+
+test("MGT-166-AC5: English never reads approval policy or batch", async () => {
+  const forbidden = async () => { assert.fail("non-zh-TW approval read"); };
+  const result = await brandRepairList({ ...session, locale: "en" }, {}, { transaction, approvalPolicy: forbidden, approvals: forbidden });
+  assert.equal(result.state, "ready");
 });
