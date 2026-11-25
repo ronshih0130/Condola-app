@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261124180000_b128_repair_category.sql": {
+    addOnly: false,
+    reason: "B-128 TEN-56-AC11: nullable repair_category with a new six-value CHECK; conservatively not add-only under the constraint rule. No backfill, grants, SQL functions or legacy category changes.",
+  },
   "supabase/migrations/20261124170000_b001_s3a_mail_copy.sql": {
     addOnly: false,
     reason: "B001-S3a-mail Round 24: signing invitation binding/expiry triggers and backfill; refuses rotation during open signing, preserves invitations reused by open versions; three pinned-search-path functions with restricted grants; md5-preflighted replacement of b028_delivery_claim adds generic signing-email suppression. No flag activation. Apply after 20261124150000.",
