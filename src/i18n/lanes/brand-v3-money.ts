@@ -34,3 +34,11 @@ export const moneyPageCopy = (locale: Locale) => ({
   ...(locale === "en" ? en : zh),
   next: tenantPaymentHistoryCopy(locale).next, first: tenantPaymentHistoryCopy(locale).first,
 });
+
+// MGT-165 / R25-PAY-SUMMARY, R25-PAY-FILTERED: approved zh-TW frame text only.
+// Empty sentence reuses MGT-126-AC6 (Round 10 batch 4 Q55), also used by brand-v3-pay-confirm.
+// English summary copy has not been approved in Round 25; omit rather than invent a translation.
+export const moneySummaryCopy = (locale: Locale) => locale === "zh-TW" ? {
+  group: "需要處理", overdue: "逾期未繳 {amount}・{count} 筆", reported: "已回報・待確認 {count} 筆",
+  due_today: "待繳 {count} 筆", emptyMonth: "{month} 月沒有應繳的帳單。",
+} : null;

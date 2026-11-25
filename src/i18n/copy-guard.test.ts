@@ -106,11 +106,25 @@ function withoutV3StopNote(source: string, rel: string) {
   return source.replace(STOP_NOTE + "\n", "\n");
 }
 
+// B-129 PLT-57-AC1/AC3: 07-brand/brand-3.0-1113/grill-r26-email-copy.md Q2 A #3.
+// Keep the approved sentence and CTA verbatim; exempt each complete source line only once.
+function withoutR26ReminderCopy(source: string, rel: string) {
+  if (rel !== "src/server/b129-reminder-copy.ts") return source;
+  for (const exact of [
+    "如租客已繳款，請至「收款」記錄或確認，即不再提醒。",
+    '[查看收款]({url})`, { ...v, place: [v.property, v.space].filter(Boolean).join(" ") });',
+  ]) {
+    if (source.split(exact).length !== 2) continue;
+    source = source.split("\n").map(line => line === exact ? "" : line).join("\n");
+  }
+  return source;
+}
+
 function hitsFor(words: string[]) {
   const hits: string[] = [];
   for (const file of sourceFiles()) {
     const rel = relative(root, file);
-    const text = withoutR5TeamRole(withoutVendorDocsIssue(withoutApprovedReportRentNames(withoutOwnStatus(withoutManagerAreaName(withoutV3StopNote(decode(read(file)), rel), rel), rel), rel), rel), rel);
+    const text = withoutR26ReminderCopy(withoutR5TeamRole(withoutVendorDocsIssue(withoutApprovedReportRentNames(withoutOwnStatus(withoutManagerAreaName(withoutV3StopNote(decode(read(file)), rel), rel), rel), rel), rel), rel), rel);
     if (file.endsWith(".json")) {
       const data = JSON.parse(text) as Record<string, unknown>;
       for (const [key, value] of Object.entries(data)) {
@@ -132,6 +146,30 @@ function hitsFor(words: string[]) {
 
 test("rendered and i18n copy omit forbidden landlord, payment, and demo words", () => {
   assert.deepEqual(hitsFor(FORBIDDEN), []);
+});
+
+// PLT-57-AC1/AC3 edge case: Round 26 Q2 A approves these manager-area references,
+// once each in the reminder template only; duplicates, edits and other files remain forbidden.
+test("B-129 PLT-57-AC1/AC3: reminder exceptions are exact, single-occurrence and file-scoped", () => {
+  const lane = "src/server/b129-reminder-copy.ts";
+  const approved = [
+    "如租客已繳款，請至「收款」記錄或確認，即不再提醒。",
+    '[查看收款]({url})`, { ...v, place: [v.property, v.space].filter(Boolean).join(" ") });',
+  ];
+  for (const exact of approved) {
+    assert.equal(withoutR26ReminderCopy(exact + "\n", lane).includes("收款"), false);
+    for (const source of [exact + "\n" + exact + "\n", "extended" + exact + "\n",
+      exact + "extended\n", exact.replace("收款", "收款紀錄") + "\n",
+      exact + "\nconst other = \"收款\";", exact + "\n" + exact + "extended\n"]) {
+      assert.equal(withoutR26ReminderCopy(source, lane).includes("收款"), true, source);
+    }
+    for (const other of ["src/server/mail-copy.ts", "src/i18n/lanes/brand-v3.ts"]) {
+      assert.equal(withoutR26ReminderCopy(exact + "\n", other).includes("收款"), true, other);
+    }
+  }
+  const source = read(join(root, lane));
+  for (const exact of approved) assert.equal(source.split(exact).length - 1, 1);
+  assert.equal(withoutR26ReminderCopy(source, lane).includes("收款"), false);
 });
 
 test("retired sandbox and payment phrases stay out of rendered copy", () => {

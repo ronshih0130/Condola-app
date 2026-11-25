@@ -13,6 +13,7 @@ import {
   spaceLabel,
 } from "./mail-copy";
 import { localReminderDate, reminderClock, type ReminderClock } from "./reminder-foundation";
+import * as v3Copy from "./b129-reminder-copy";
 
 export const LEASE_THRESHOLDS = [60, 30, 7] as const;
 export const OVERDUE_ADMIN_THRESHOLDS = [1, 7] as const;
@@ -77,6 +78,8 @@ function people(value: unknown): Person[] {
 }
 
 export type LeaseReminderInput = {
+  /** Trusted effective flag, derived from the loader row's raw organization flags. */
+  brandV3?: boolean;
   orgId: string;
   leaseId: string;
   environment: string;
@@ -115,7 +118,7 @@ export function planLeaseReminders(row: LeaseReminderInput, today: string): Remi
   for (const member of row.staff) {
     const email = member.email.trim();
     if (!email || !readMemberPrefs(member.prefs).leaseExpiry) continue;
-    const rendered = leaseAdminMail({
+    const rendered = (row.brandV3 ? v3Copy.leaseAdminMail : leaseAdminMail)({
       name: member.name.trim() || "管理員",
       days,
       property: row.propertyName,
@@ -132,7 +135,10 @@ export function planLeaseReminders(row: LeaseReminderInput, today: string): Remi
   if (adminMessages.length) {
     plans.push({ orgId: row.orgId, kind: "lease_expiry_admin", targetId: row.leaseId, threshold: days, messages: adminMessages });
   }
-  if (days === 30 && readTenantToggles(row.settings).leaseExpiry) {
+  // B-129: the approved personal action switch + LINE/Email claim owner are not in
+  // this checkout. Never send v3 tenant mail via the legacy company-only switch.
+  // Pure tenant plans below are staged for the B-120/B-037 integration, not sent here.
+  if (!row.brandV3 && days === 30 && readTenantToggles(row.settings).leaseExpiry) {
     const contact = contactMethod(row.contactEmail, row.contactPhone);
     const messages: MailMessage[] = tenants.map((tenant) => {
       const rendered = leaseTenantMail({
@@ -154,11 +160,13 @@ export function planLeaseReminders(row: LeaseReminderInput, today: string): Remi
 }
 
 export type OverdueReminderInput = {
+  /** Trusted effective flag, derived from the loader row's raw organization flags. */
+  brandV3?: boolean;
   orgId: string;
   invoiceId: string;
   environment: string;
   dueDate: string;
-  periodStart: string;
+  periodStart: string | null;
   balanceMinor: number | string;
   orgName: string;
   contactEmail: string | null;
@@ -218,23 +226,24 @@ export function planOverdueReminders(row: OverdueReminderInput, today: string, a
   for (const member of row.staff) {
     const email = member.email.trim();
     if (!email || !readMemberPrefs(member.prefs).rentOverdue) continue;
-    const rendered = overdueAdminMail({
+    const rendered = (row.brandV3 ? v3Copy.overdueAdminMail : overdueAdminMail)({
       name: member.name.trim() || "管理員",
       property: row.propertyName,
       space,
       tenant: tenantName,
-      month,
+      month: row.brandV3 ? String(Number((row.periodStart || row.dueDate).slice(5, 7))) : month,
       amount,
       due,
       days,
-      url: `${row.origin}/m/rent`,
+      // The money page buckets by period_start and excludes invoices without a period.
+      url: row.brandV3 && row.periodStart ? `${row.origin}/m/rent?month=${encodeURIComponent(row.periodStart.slice(0, 7))}` : `${row.origin}/m/rent`,
     });
     adminMessages.push({ to: email, subject: rendered.subject, text: rendered.text, html: rendered.html, replyTo });
   }
   if (adminMessages.length) {
     plans.push({ orgId: row.orgId, kind: "rent_overdue_admin", targetId: row.invoiceId, threshold: days, messages: adminMessages });
   }
-  if (days === 1 && readTenantToggles(row.settings).rentOverdue) {
+  if (!row.brandV3 && days === 1 && readTenantToggles(row.settings).rentOverdue) {
     const contact = contactMethod(row.contactEmail, row.contactPhone);
     const messages: MailMessage[] = tenants.map((tenant) => {
       const rendered = overdueTenantMail({
@@ -255,6 +264,101 @@ export function planOverdueReminders(row: OverdueReminderInput, today: string, a
     }
   }
   return plans;
+}
+
+/** PLT-57-AC3 integration input, NOT a new preference store. The future B-120
+ * reader must resolve current org-scoped recipients and their own action switch.
+ * Missing facts suppress the intent; due_enabled is not an action-switch alias. */
+export type V3ReminderRecipient = {
+  contactId: string;
+  name: string;
+  email: string | null;
+  actionRequired: boolean | null;
+  lineLinked: boolean | null;
+};
+export type V3TenantReminderIntent = {
+  orgId: string;
+  targetId: string;
+  contactId: string;
+  kind: "lease_expiry_tenant" | "rent_due_tenant" | "rent_overdue_tenant";
+  offset: -30 | -3 | 1;
+  /** Stable across due-date edits and channel changes; NOT a durable claim. */
+  occurrenceKey: string;
+  channel: "email" | "line";
+  mail: ReturnType<typeof v3Copy.leaseTenantMail>;
+  email: string | null;
+  replyTo: string;
+};
+
+function tenantIntents(
+  row: Pick<LeaseReminderInput, "orgId" | "contactEmail">,
+  recipients: readonly V3ReminderRecipient[], targetId: string, kind: V3TenantReminderIntent["kind"],
+  offset: V3TenantReminderIntent["offset"], render: (recipient: V3ReminderRecipient) => V3TenantReminderIntent["mail"],
+): V3TenantReminderIntent[] {
+  const seen = new Set<string>();
+  return recipients.flatMap(recipient => {
+    if (!recipient.contactId || seen.has(recipient.contactId) || recipient.actionRequired !== true
+      || typeof recipient.lineLinked !== "boolean") return [];
+    const email = recipient.email?.trim() || null;
+    if (!recipient.lineLinked && !email) return [];
+    seen.add(recipient.contactId);
+    return [{ orgId: row.orgId, targetId, contactId: recipient.contactId, kind, offset,
+      occurrenceKey: `${row.orgId}:${targetId}:${recipient.contactId}:${kind}`,
+      channel: recipient.lineLinked ? "line" as const : "email" as const,
+      mail: render(recipient), email: recipient.lineLinked ? null : email, replyTo: replyToAddress(row.contactEmail) }];
+  });
+}
+
+/** Planning only. Deliberately not accepted by legacyReminderStore/deliverReminders:
+ * the durable B-037/B-120 bridge must own dispatch and recheck these facts. */
+export function planV3TenantLeaseReminders(row: LeaseReminderInput, today: string, recipients: readonly V3ReminderRecipient[]) {
+  if (row.brandV3 !== true || row.environment !== "live" || row.status !== "active" || row.renewalStatus === "renewed"
+    || !row.endDate || daysUntil(row.endDate, row.orgToday || today) !== 30 || !readTenantToggles(row.settings).leaseExpiry) return [];
+  return tenantIntents(row, recipients, row.leaseId, "lease_expiry_tenant", -30, recipient => v3Copy.leaseTenantMail({
+    name: recipient.name.trim() || "租客", address: row.address || row.propertyName,
+    space: spaceLabel(row.unitLabel, row.roomLabel), end: formatMailDate(row.endDate!), company: row.orgName,
+    contact: contactMethod(row.contactEmail, row.contactPhone), url: `${row.origin}/t/lease`,
+  }));
+}
+
+export function planV3TenantRentReminders(row: OverdueReminderInput, today: string, recipients: readonly V3ReminderRecipient[], at?: Date) {
+  if (row.brandV3 !== true || row.environment !== "live" || row.leaseStatus !== "active" || row.leaseTerminatedOn
+    || !(Number(row.balanceMinor) > 0) || !readTenantToggles(row.settings).rentOverdue) return [];
+  const decision = overdueDecisionDate(row, today, at);
+  if (decision === null || (row.leaseMovedOutOn && row.leaseMovedOutOn < decision)) return [];
+  const offset = daysUntil(decision, row.dueDate);
+  if (offset !== -3 && offset !== 1) return [];
+  return tenantIntents(row, recipients, row.invoiceId, offset === -3 ? "rent_due_tenant" : "rent_overdue_tenant", offset,
+    recipient => (offset === -3 ? v3Copy.dueTenantMail : v3Copy.overdueTenantMail)({
+      name: recipient.name.trim() || "租客", address: row.address || row.propertyName,
+      space: spaceLabel(row.unitLabel, row.roomLabel), month: String(Number((row.periodStart || row.dueDate).slice(5, 7))),
+      due: formatMailDate(row.dueDate), amount: formatMailAmount(row.balanceMinor), company: row.orgName,
+      contact: contactMethod(row.contactEmail, row.contactPhone), url: `${row.origin}/t/pay`,
+    }));
+}
+
+/** Explicit-lookup compatibility helper, NOT used by the cron. Failed orgs are
+ * omitted and logged; an entirely failed batch rejects. No default DB lookup.
+ * The cron instead derives the same predicate from its existing loader rows. */
+export async function reminderBrands(orgIds: string[], lookup: (orgId: string) => Promise<boolean>) {
+  const ids = [...new Set(orgIds)];
+  const results = await Promise.allSettled(ids.map(async orgId => [orgId, await lookup(orgId)] as const));
+  const brands = new Map<string, boolean>();
+  for (const [index, result] of results.entries()) {
+    if (result.status === "fulfilled") brands.set(...result.value);
+    else console.warn(`reminders skipped: brand read failed for org ${ids[index]}`);
+  }
+  if (results.length && brands.size === 0) {
+    const failed = results.find(result => result.status === "rejected");
+    if (failed?.status === "rejected") throw failed.reason;
+  }
+  return brands;
+}
+
+type ReminderBrandFlags = { brand_v2: unknown; brand_v3: unknown };
+
+function effectiveReminderBrand(row: ReminderBrandFlags, env: { BRAND_V2?: string }) {
+  return (env.BRAND_V2 === "true" || row.brand_v2 === true) && row.brand_v3 === true;
 }
 
 type ClaimStore = {
@@ -283,7 +387,7 @@ export async function deliverReminders(plans: ReminderPlan[], io: ClaimStore) {
   return sent;
 }
 
-type LeaseSqlRow = {
+type LeaseSqlRow = ReminderBrandFlags & {
   lease_id: string;
   org_id: string;
   environment: string;
@@ -305,7 +409,7 @@ type LeaseSqlRow = {
   tenants: unknown;
 };
 
-type InvoiceSqlRow = {
+type InvoiceSqlRow = ReminderBrandFlags & {
   invoice_id: string;
   org_id: string;
   environment: string;
@@ -315,7 +419,7 @@ type InvoiceSqlRow = {
   lease_moved_out_on: string | null;
   org_timezone: string;
   due_date: string;
-  period_start: string;
+  period_start: string | null;
   balance_minor: string;
   org_name: string;
   contact_email: string | null;
@@ -370,6 +474,7 @@ async function loadStaff(orgIds: string[]) {
 export async function loadLegacyLeaseRows(now: Date = new Date(), execute: typeof query = query) {
   const rows = await execute<LeaseSqlRow>(
     `SELECT l.id::text AS lease_id, l.org_id::text AS org_id, o.environment::text AS environment,
+            o.feature_flags -> 'brand_v2' AS brand_v2, o.feature_flags -> 'brand_v3' AS brand_v3,
             tz.org_today::text AS org_today,
             l.status::text AS status, l.renewal_status::text AS renewal_status,
             l.start_date::text AS start_date, l.end_date::text AS end_date, l.rent_amount_minor::text AS rent_minor,
@@ -413,10 +518,11 @@ export async function loadLegacyLeaseRows(now: Date = new Date(), execute: typeo
 export async function loadLegacyOverdueRows(now: Date = new Date(), execute: typeof query = query) {
   const rows = await execute<InvoiceSqlRow>(
     `SELECT i.id::text AS invoice_id, i.org_id::text AS org_id, o.environment::text AS environment,
+            o.feature_flags -> 'brand_v2' AS brand_v2, o.feature_flags -> 'brand_v3' AS brand_v3,
             tz.org_today::text AS org_today,
             l.status::text AS lease_status, l.terminated_on::text AS lease_terminated_on,
             l.moved_out_on::text AS lease_moved_out_on, o.timezone AS org_timezone,
-            i.due_date::text AS due_date, coalesce(i.period_start, i.due_date)::text AS period_start,
+            i.due_date::text AS due_date, i.period_start::text AS period_start,
             i.balance_minor::text AS balance_minor, o.name AS org_name,
             o.contact_email::text AS contact_email, o.contact_phone, o.settings,
             p.name AS property_name, coalesce(nullif(p.address_display, ''), p.name) AS address,
@@ -499,27 +605,42 @@ export function legacyReminderStore(execute: typeof query = query, send: ClaimSt
   };
 }
 
-export async function runDueReminders(at: ReminderClock = () => new Date()) {
+type ReminderRunDependencies = {
+  ready: typeof mailReady;
+  origin: () => string;
+  loadLeases: typeof loadLegacyLeaseRows;
+  loadInvoices: typeof loadLegacyOverdueRows;
+  loadStaff: typeof loadStaff;
+  env: { BRAND_V2?: string };
+  store: ClaimStore;
+};
+
+export async function runDueReminders(at: ReminderClock = () => new Date(), overrides: Partial<ReminderRunDependencies> = {}) {
+  const deps: ReminderRunDependencies = {
+    ready: mailReady, origin: () => publicSiteOrigin(""), loadLeases: loadLegacyLeaseRows,
+    loadInvoices: loadLegacyOverdueRows, loadStaff, env: { BRAND_V2: process.env.BRAND_V2 }, store: legacyReminderStore(), ...overrides,
+  };
   // B-124: a fixed Date keeps one instant (tests); the default clock is read again at every decision.
   const now = reminderClock(at);
   now();
-  const ready = await mailReady();
+  const ready = await deps.ready();
   if (!ready.ok) {
     console.warn(`reminders skipped: ${ready.reason}`);
     return { sent: 0, skipped: ready.reason };
   }
   // Fallback only: every row carries its organization's own date (org_today).
   const today = taipeiToday(now());
-  const origin = publicSiteOrigin("");
-  const [leases, invoices] = await Promise.all([loadLegacyLeaseRows(now()), loadLegacyOverdueRows(now())]);
+  const origin = deps.origin();
+  const [leases, invoices] = await Promise.all([deps.loadLeases(now()), deps.loadInvoices(now())]);
   const orgIds = [...new Set([...leases.map((row) => row.org_id), ...invoices.map((row) => row.org_id)])];
-  const staff = await loadStaff(orgIds);
+  const staff = await deps.loadStaff(orgIds);
   const plans: ReminderPlan[] = [];
   for (const row of leases) {
     plans.push(
       ...planLeaseReminders(
         {
           orgId: row.org_id,
+          brandV3: effectiveReminderBrand(row, deps.env),
           leaseId: row.lease_id,
           environment: row.environment,
           status: row.status,
@@ -550,10 +671,11 @@ export async function runDueReminders(at: ReminderClock = () => new Date()) {
       ...planOverdueReminders(
         {
           orgId: row.org_id,
+          brandV3: effectiveReminderBrand(row, deps.env),
           invoiceId: row.invoice_id,
           environment: row.environment,
           dueDate: row.due_date,
-          periodStart: row.period_start,
+          periodStart: row.period_start ?? "",
           balanceMinor: row.balance_minor,
           orgName: row.org_name,
           contactEmail: row.contact_email,
@@ -577,6 +699,6 @@ export async function runDueReminders(at: ReminderClock = () => new Date()) {
       ),
     );
   }
-  const sent = await deliverReminders(plans, legacyReminderStore());
+  const sent = await deliverReminders(plans, deps.store);
   return { sent, skipped: null as string | null };
 }
