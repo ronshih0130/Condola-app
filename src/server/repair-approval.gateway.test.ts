@@ -44,6 +44,8 @@ test("B-021 production callers are confined to the owner decision and scoped vie
     "components/v3/o/decided/decided.tsx",
     // B-066 m-est gate (CEO 2026-11-21 16:55 PST): the existing repairApprovalPanelPolicy only; reads, no decision path.
     "server/b066-estimate-versions.ts",
+    // MGT-166-AC4/AC5 (B-131 S2): bounded read-only batch; maintenance never calls it.
+    "server/b057-repairs.ts",
     "server/vendor-job.ts",
     "server/vendor-repair.ts",
     // MGT-150 TK-RELAY: the existing scoped manager view (managerApprovalView) only, for admin/manager estimate viewers.
@@ -63,6 +65,7 @@ test("B-021 service uses contracted gateways and the registered rendering contro
     "b013_record_vendor_appointment",
     "b013_emit_reminder",
     "b013_dispatch_allowed",
+    "b013_manager_view", // MGT-166-AC4/AC5: batch retains the same manager gateway.
   ];
   const seen = new Set<string>();
   for (const match of source.matchAll(/\b(app|public)\.([a-z_][a-z0-9_]*)\b/gi)) {

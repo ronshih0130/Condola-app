@@ -1,0 +1,6 @@
+
+/* Shared PLT-58 type and spacing scale (approved v2 scale, v3 scope). */
+html[data-brand="v2"][data-brand-v3] .v3-wide-only {
+  --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px; --sp-6:24px; --sp-8:32px; --sp-10:40px; --lh-zh:1.6;
+  --fs-body:1rem; --fs-small:.875rem; --fw-regular:400; --fw-medium:500; --fw-bold:700; --tap-min:44px;
+}

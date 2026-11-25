@@ -21,7 +21,7 @@ function isRedirect(error: unknown) {
 }
 function listHref(filter: string, extra: Record<string, string> = {}) {
   const p = new URLSearchParams();
-  if (filter === "cancelled") p.set("filter", "cancelled");
+  if (["cancelled", "dispatch", "progress"].includes(filter)) p.set("filter", filter);
   for (const [k, v] of Object.entries(extra)) p.set(k, v);
   return `/m/tickets${p.size ? `?${p}` : ""}`;
 }

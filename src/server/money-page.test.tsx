@@ -1,3 +1,4 @@
+import { WideMoneyTable } from "../components/v3/m/money/wide-money";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -43,7 +44,7 @@ const session: Session = { kind: "staff", role: "admin", orgId: "org", liveOrgId
 const confirm = async () => {};
 const view = compile(source("src/components/v3/m/money/money.tsx"), {
   "next/link": { __esModule: true, default: "a" }, "../../../../i18n": i18n,
-  "../../../../i18n/lanes/brand-v3-money": copy, "../../../../i18n/lanes/brand-v3": brand,
+  "./wide-money": { WideMoneyTable }, "../../../../i18n/lanes/brand-v3-money": copy, "../../../../i18n/lanes/brand-v3": brand,
   "../../../../i18n/lanes/notification-center": center,
   "../../../../server/actions": { actionConfirmPayment: confirm }, "../../../../server/money-page": model,
   "../../../../server/perms": perms, "../../../../server/format": format, "../../../../server/sandbox-data": { displaySampleName: (name: string) => name },
@@ -580,4 +581,21 @@ test("MGT-165-AC1/AC2: summary buttons have the approved mobile wrap, 44px targe
   assert.equal(declarations(".v3-money-summary button")["min-height"], "44px");
   assert.equal(declarations('.v3-money-summary button[aria-pressed="true"]')["border-color"], "var(--c-primary)");
   assert.ok(declarations(".v3-money :is(a, button):focus-visible").outline);
+});
+
+
+test("MGT-166-AC3: MoneyPage wires yours bill totals, extra report rows and filter form", () => {
+  const filteredTotals = [{status:"reported" as const,currency:"TWD",count:45,totalMinor:"54000000",confirmedMinor:"9000000",remainingMinor:"45000000"},
+    {status:"paid" as const,currency:"TWD",count:2,totalMinor:"10000",confirmedMinor:"10000",remainingMinor:"0"}];
+  const html=render({tab:"yours",bills:{...bills,filteredTotals}});
+  const wide=html.match(/<table[^>]*data-testid="money-wide"[\s\S]*?<\/table>/)![0];
+  assert.match(wide,/合計（45 筆）/);
+  assert.match(wide,/NT\$540,000/);
+  assert.match(wide,/paymentId" value="other"/);
+  const form=html.match(/<form[^>]*class="v3-wide-filters"[^>]*>/)![0];
+  assert.match(form,/action="\/m\/payments"/); assert.match(form,/method="get"/);
+  const selected=html.match(/<button[^>]*aria-pressed="true"[^>]*>待你處理/);
+  assert.ok(selected); assert.match(selected[0],/name="tab"/); assert.match(selected[0],/value="all"/);
+  const empty=render({bills:{...bills,rows:[],filteredTotals:[],filteredCount:0}});
+  assert.doesNotMatch(empty,/<tfoot/);
 });

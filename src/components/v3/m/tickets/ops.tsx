@@ -1,4 +1,5 @@
 import React from "react";
+import { WideRepairsTable } from "./wide-repairs";
 import Link from "next/link";
 import { makeT, type Locale } from "../../../../i18n";
 import { repairsOpsCopy } from "../../../../i18n/lanes/brand-v3-repairs-ops";
@@ -22,7 +23,7 @@ const fill = (text: string, vars: Record<string, string | number>) =>
 
 export function repairsHref(params: RepairsParams = {}) {
   const p = new URLSearchParams();
-  if (params.filter === "cancelled") p.set("filter", "cancelled");
+  if (params.filter && ["cancelled", "dispatch", "progress"].includes(params.filter)) p.set("filter", params.filter);
   if (params.panel) p.set("panel", params.panel);
   if (params.ticket) p.set("ticket", params.ticket);
   if (params.failed) p.set("failed", "1");
@@ -69,22 +70,25 @@ export function RepairsView({ data, locale, params, panel }: {
   // R23-REPAIR-MNT-EMPTY: only maintenance cannot dispatch among the reader's admitted roles.
   // An empty filter with other assigned tickets is not the nothing-assigned state.
   const maintenanceEmpty = !data.canDispatch && data.open === 0 && data.cancelled === 0;
+  const wide = data.wideReady && locale === "zh-TW";
   const chips = !maintenanceEmpty && (data.cancelled > 0 || data.filter === "cancelled");
-  return <section className="v3-ops" data-testid="v3-repair-list">
-    <h1 className="sr-only">{t("i_repair_page")}</h1>
-    <header className="v3-ops-head"><p className="v3-ops-lead" data-testid="repair-lead">{fill(c.lead, { n: data.open })}</p>
-      {data.canCreate && data.rows.length > 0 && <Link className="btn txt" href={NEW_REPAIR_HREF}>{t("es_TIX_action")}</Link>}
-    </header>
-    {data.notice && <p className="v3-ops-note" data-testid="repair-maint-notice">{c.notice}</p>}
-    <div className="v3-ops-card">
-      {chips && <nav className="v3-ops-chips" aria-label={c.cancelled}>
-        <Link className="btn" href={repairsHref(data.filter === "cancelled" ? {} : { filter: "cancelled" })}
-          aria-current={data.filter === "cancelled" ? "page" : undefined} data-testid="repair-cancelled-chip">{c.cancelled}</Link></nav>}
-      {!data.rows.length ? <div className="v3-ops-empty" data-testid="repair-empty">
+  const empty = <div className="v3-ops-empty" data-testid="repair-empty">
         <EmptyIllustration name="wrench" /><h2>{maintenanceEmpty ? c.maintenanceEmptyTitle : t("es_TIX_title")}</h2>
         <p>{maintenanceEmpty ? c.maintenanceEmptyReason : t("es_TIX_reason")}</p>
         {!maintenanceEmpty && data.canCreate && data.filter !== "cancelled" && <Link className="btn pri" href={NEW_REPAIR_HREF}>{t("es_TIX_action")}</Link>}
-      </div> : <table className="v3-ops-table"><thead><tr>
+      </div>;
+  return <section className="v3-ops" data-testid="v3-repair-list">
+    <h1 className="sr-only">{t("i_repair_page")}</h1>
+    <header className="v3-ops-head"><p className="v3-ops-lead" data-testid="repair-lead">{fill(c.lead, { n: data.open })}</p>
+      {data.canCreate && data.rows.length > 0 && <Link className="btn txt v3-repair-create" data-maintenance={!data.canDispatch ? "true" : undefined} href={NEW_REPAIR_HREF}>{t("es_TIX_action")}</Link>}
+    </header>
+    {data.notice && <p className="v3-ops-note" data-testid="repair-maint-notice">{c.notice}</p>}
+    <div className={`v3-ops-card${wide ? " v3-wide-container" : ""}`} data-panel-open={params.panel ? "true" : undefined}>
+      {chips && <nav className={`v3-ops-chips${wide ? " v3-narrow-only" : ""}`} aria-label={c.cancelled}>
+        <Link className="btn" href={repairsHref(data.filter === "cancelled" ? {} : { filter: "cancelled" })}
+          aria-current={data.filter === "cancelled" ? "page" : undefined} data-testid="repair-cancelled-chip">{c.cancelled}</Link></nav>}
+      {wide && <WideRepairsTable data={data} params={params} empty={empty} />}
+      <div className={wide ? "v3-narrow-only" : undefined}>{!data.rows.length ? empty : <table className="v3-ops-table"><thead><tr>
         <th scope="col">{t("i_repair_page")}</th><th scope="col">{t("i_status")}</th><th scope="col"><span className="sr-only">{c.view}</span></th>
       </tr></thead><tbody>{data.rows.map(row => {
         const action = repairAction(row, data.canDispatch, locale);
@@ -95,7 +99,7 @@ export function RepairsView({ data, locale, params, panel }: {
           <td data-label={t("i_status")}><span className="v3-ops-badges"><span className="v3-ops-badge">{repairChip(row, locale)}</span></span></td>
           <td><Link className="btn v3-ops-action" href={href} scroll={false}>{action.label}</Link></td>
         </tr>;
-      })}</tbody></table>}
+      })}</tbody></table>}</div>
     </div>
     {panel}
   </section>;
@@ -130,7 +134,7 @@ export function DispatchDrawer({ panel, locale, params, closeHref, vendors, acti
     {!panel.dispatchable ? <p className="v3-ops-note">{progressLabel(panel.value ?? "open", locale)}</p> :
     <form action={action} className="v3-ops-form">
       <input type="hidden" name="ticketId" value={panel.ticket.id} />
-      <input type="hidden" name="filter" value={params.filter === "cancelled" ? "cancelled" : ""} />
+      <input type="hidden" name="filter" value={params.filter && ["cancelled", "dispatch", "progress"].includes(params.filter) ? params.filter : ""} />
       <DispatchHandlerSwitch internalLabel={c.internal} vendorLabel={c.vendor} vendorAvailable={vendorAvailable}
         internal={<label className="v3-ops-field"><span>{c.assign}</span>
           <select name="memberId" required defaultValue="">{[<option key="" value="" disabled>{c.assign}</option>,
@@ -187,7 +191,7 @@ export function ProgressDrawer({ panel, locale, params, closeHref, action }: Pan
     </dl>
     {editable && <form action={action} className="v3-ops-form">
       <input type="hidden" name="ticketId" value={panel.ticket.id} />
-      <input type="hidden" name="filter" value={params.filter === "cancelled" ? "cancelled" : ""} />
+      <input type="hidden" name="filter" value={params.filter && ["cancelled", "dispatch", "progress"].includes(params.filter) ? params.filter : ""} />
       {panel.canReassign && <label className="v3-ops-field"><span>{c.assign}</span>
         <select name="memberId" defaultValue={panel.memberId ?? ""}>{[...(panel.memberId ? [] : [<option key="" value="">—</option>]),
           ...panel.members.map(m => <option key={m.id} value={m.id}>{displaySampleName(m.name)}</option>)]}</select>

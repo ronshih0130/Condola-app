@@ -26,6 +26,9 @@ export type MoneyMonthBill = {
   /** B-124 (lease_end_invoices ON only): lease-end and stop facts for this row. Absent while the flag is OFF. */
   leaseEnd?: MoneyLeaseEnd;
 };
+export type MoneyFilteredTotal = {
+  status: MoneyMonthFilterStatus; currency: string; count: number; totalMinor: string; confirmedMinor: string; remainingMinor: string;
+};
 export type MoneyMonthCurrencyTotal = {
   currency: string; totalMinor: string; confirmedMinor: string; billedRows: number; paidRows: number;
 };
@@ -38,6 +41,8 @@ export type MoneyMonthBills = { state: "off" } | { state: "unavailable" } | {
   /** Counts retain the underlying due-state buckets; partial is a display status, not a new tab. */
   counts: Record<MoneyMonthFilterStatus, number> & { all: number }; filteredCount: number;
   totals: MoneyMonthCurrencyTotal[];
+  /** MGT-166-AC3: all filtered rows, before keyset pagination. */
+  filteredTotals?: MoneyFilteredTotal[];
   /** MGT-165: selected month's overdue remaining amounts, before status/cursor pagination.
    * Optional for older injected snapshots; absence must never be presented as zero. */
   overdue?: { currency: string; amountMinor: string }[];
@@ -194,6 +199,11 @@ SELECT c.today::text, c.timezone,
        (SELECT coalesce(jsonb_agg(o ORDER BY o.currency), '[]'::jsonb) FROM (
          SELECT currency, sum(remaining)::text AS "amountMinor"
            FROM selected_bills WHERE filter_status = 'overdue' GROUP BY currency) o) AS overdue,
+       (SELECT coalesce(jsonb_agg(f ORDER BY f.status, f.currency), '[]'::jsonb) FROM (
+         SELECT filter_status AS status, currency, count(*)::int AS count,
+                sum(total)::text AS "totalMinor", sum(confirmed)::text AS "confirmedMinor",
+                sum(remaining)::text AS "remainingMinor"
+           FROM selected_bills GROUP BY filter_status, currency) f) AS filtered_totals,
        (SELECT count(DISTINCT lease_id)::int FROM invoices WHERE org_id = $1
           AND status IN ('open','partially_paid') AND balance_minor > 0) AS owing,
        (SELECT coalesce(jsonb_agg(o ORDER BY o.currency), '[]'::jsonb) FROM (
@@ -406,6 +416,7 @@ type BillsSummary = {
   today: string; timezone: string; invalid_currencies: number; all_count: number;
   counts: Partial<Record<MoneyMonthFilterStatus, number>>; totals: MoneyMonthCurrencyTotal[];
   overdue?: { currency: string; amountMinor: string }[];
+  filtered_totals?: MoneyFilteredTotal[];
   owing: number; outstanding: { currency: string; amountMinor: string; leaseCount: number }[];
 };
 type ReportsSummary = { today: string; timezone: string; count: number; attached: number; other: number; invalid_currencies: number };
@@ -485,6 +496,7 @@ export async function moneyMonthBills(session: Session, input: BillsInput, deps:
         return { state: "ready" as const, month: input.month, today: summary.today, timezone: summary.timezone,
           population: "rent_roll_active_unarchived" as const, counts, filteredCount: input.status ? counts[input.status] : counts.all,
           totals: summary.totals, outstanding: { leaseCount: summary.owing, currencies: summary.outstanding }, rows,
+          ...(summary.filtered_totals ? { filteredTotals: summary.filtered_totals } : {}),
           ...(summary.overdue ? { overdue: summary.overdue } : {}),
           nextCursor: page.length > MONEY_MONTH_LIST_LIMIT && last ? cursorFor({ v: 1, ...scope, date: last.dueDate, id: last.leaseId }) : null };
       });

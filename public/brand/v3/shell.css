@@ -1,3 +1,4 @@
+@import url("./data-tokens.css");
 /* Keep root controls mounted across client navigation and layout error fallbacks.
    Only a mounted v3 shell replaces them with its own account controls and sandbox banner. */
 html[data-brand="v2"][data-brand-v3] body:has([data-v3-shell]) > header.top,
@@ -117,6 +118,54 @@ html[data-brand="v2"][data-brand-v3] .v3-shell .shell-more-entry svg{ flex:none;
   html[data-brand="v2"][data-brand-v3] .v3-owner-shell .shell-phone-lead{ display:block; padding:16px 20px; margin:0 0 16px; border-radius:var(--r-lg); }
   html[data-brand="v2"][data-brand-v3] .v3-owner-shell .page-title-desk{ font-size:1rem; font-weight:600; color:var(--c-text-2); }
 }
+
+/* B-131 / MGT-166: shared theme scale. */
+html[data-brand="v2"][data-brand-v3] .v3-wide-container {
+  container: wide-list / inline-size; min-width:0;
+}
+html[data-brand="v2"][data-brand-v3] .v3-wide-only { display:none; }
+html[data-brand="v2"][data-brand-v3] .v3-wide-table { width:100%; border-collapse:collapse; font-size:var(--fs-body); line-height:var(--lh-zh); }
+html[data-brand="v2"][data-brand-v3] .v3-wide-table th { height:var(--tap-min); padding:0 var(--sp-3); text-align:start; font-size:var(--fs-small); font-weight:var(--fw-medium); color:var(--c-text-2); background:var(--c-surface); border-bottom:1px solid var(--c-border); position:sticky; top:calc(var(--sp-8) + var(--sp-6)); z-index:1; white-space:nowrap; }
+html[data-brand="v2"][data-brand-v3] .v3-wide-table td { height:calc(2 * var(--sp-8)); padding:var(--sp-2) var(--sp-3); border-bottom:1px solid var(--c-divider); vertical-align:middle; }
+html[data-brand="v2"][data-brand-v3] .v3-wide-money :is(th,td) { padding-inline:var(--sp-2); }
+html[data-brand="v2"][data-brand-v3] .v3-wide-table :is(th,td):first-child { padding-left:var(--sp-6); }
+html[data-brand="v2"][data-brand-v3] .v3-wide-table :is(th,td):last-child { padding-right:var(--sp-6); }
+html[data-brand="v2"][data-brand-v3] .v3-wide-table .v3-wide-number { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+html[data-brand="v2"][data-brand-v3] .v3-wide-table :is(strong,small) { display:block; }
+html[data-brand="v2"][data-brand-v3] .v3-wide-table strong { font-weight:var(--fw-bold); }
+html[data-brand="v2"][data-brand-v3] .v3-wide-table :is(small,.v3-wide-source) { font-size:var(--fs-small); color:var(--c-text-2); }
+html[data-brand="v2"][data-brand-v3] .v3-wide-table tfoot td { height:calc(var(--tap-min) + var(--sp-2)); border-top:1px solid var(--c-border-strong); border-bottom:0; font-weight:var(--fw-medium); }
+html[data-brand="v2"][data-brand-v3] .v3-wide-table tfoot .v3-wide-number { font-weight:var(--fw-bold); }
+html[data-brand="v2"][data-brand-v3] .v3-wide-table tr { position:relative; }
+html[data-brand="v2"][data-brand-v3] .v3-wide-row-link { color:inherit; text-decoration:none; display:block; }
+html[data-brand="v2"][data-brand-v3] .v3-wide-row-link::after { content:""; position:absolute; inset:0; }
+html[data-brand="v2"][data-brand-v3] .v3-wide-action :is(a,button,form) { position:relative; z-index:1; }
+html[data-brand="v2"][data-brand-v3] .v3-wide-action .btn { min-height:var(--tap-min); white-space:nowrap; }
+html[data-brand="v2"][data-brand-v3] .v3-wide-status { display:inline-flex; align-items:center; gap:var(--sp-1); min-height:var(--sp-6); padding:0 var(--sp-2); border-radius:var(--r-btn); font-size:var(--fs-small); font-weight:var(--fw-medium); white-space:nowrap; }
+html[data-brand="v2"][data-brand-v3] .v3-wide-status svg { width:var(--fs-small); height:var(--fs-small); flex:none; }
+html[data-brand="v2"][data-brand-v3] .v3-wide-danger { color:var(--c-danger); background:var(--c-danger-soft); }
+html[data-brand="v2"][data-brand-v3] .v3-wide-warn { color:var(--c-warning); background:var(--c-warning-soft); }
+html[data-brand="v2"][data-brand-v3] .v3-wide-info { color:var(--c-info); background:var(--c-info-soft); }
+html[data-brand="v2"][data-brand-v3] .v3-wide-ok { color:var(--c-success); background:var(--c-success-soft); }
+html[data-brand="v2"][data-brand-v3] .v3-wide-mute { color:var(--c-text-2); background:var(--c-surface-2); }
+html[data-brand="v2"][data-brand-v3] .v3-wide-overdue-days { color:var(--c-danger); }
+@media (hover:hover) {
+  html[data-brand="v2"][data-brand-v3] .v3-wide-table tbody tr:hover { background:var(--c-surface-2); }
+}
+/* The threshold measures available list content, not the viewport. The existing drawer overlays
+   rather than resizing its parent, so explicitly keep its background list in the narrow layout. */
+@container wide-list (min-width:60em) {
+  html[data-brand="v2"][data-brand-v3] .v3-wide-container:not([data-panel-open="true"]) > .v3-wide-only { overflow:clip; }
+  html[data-brand="v2"][data-brand-v3] .v3-wide-container:not([data-panel-open="true"]) > .v3-wide-only { display:block; }
+  html[data-brand="v2"][data-brand-v3] .v3-wide-container:not([data-panel-open="true"]) > .v3-narrow-only { display:none; }
+}
+
+html[data-brand="v2"][data-brand-v3] .v3-wide-filters { display:flex; flex-wrap:wrap; gap:var(--sp-2); padding:var(--sp-4) var(--sp-6); }
+html[data-brand="v2"][data-brand-v3] .v3-wide-filters button { min-height:var(--tap-min); padding:0 var(--sp-4); border:1px solid var(--c-border-strong); border-radius:var(--r-btn); background:var(--c-surface); color:var(--c-text); font:inherit; font-size:var(--fs-small); font-weight:var(--fw-medium); font-variant-numeric:tabular-nums; cursor:pointer; }
+html[data-brand="v2"][data-brand-v3] .v3-wide-filters button[aria-pressed="true"] { background:var(--c-primary); color:var(--c-on-primary); }
+html[data-brand="v2"][data-brand-v3] .v3-wide-filters button[aria-pressed="true"]:focus-visible { outline:2px solid var(--c-on-primary); outline-offset:calc(-1 * var(--sp-1)); }
+html[data-brand="v2"][data-brand-v3] .v3-wide-table .v3-wide-stop-notes .v3-money-status { display:block; background:none; color:var(--c-text-2); padding:0; border-radius:0; font-size:var(--fs-small); }
+html[data-brand="v2"][data-brand-v3] .v3-wide-action .btn { padding:var(--sp-2) var(--sp-4); font-size:var(--fs-body); border-radius:var(--r-btn); }
 
 /* R5-OWNVIEW (設定 › 規則與資料 › 屋主看得到什麼, MGT-138): the block and its side card; two columns when there is room. */
 html[data-brand="v2"][data-brand-v3] .v3-ownview{ display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr)); align-items:start; gap:16px; margin:16px 0; max-width:960px; }

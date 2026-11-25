@@ -1,3 +1,4 @@
+import { managerApprovalList, repairApprovalPanelPolicy, type ManagerApprovalRow } from "./repair-approval";
 import type { Client } from "pg";
 import { assertCustomAuthorityOn, guardEffectiveSession, withEffectiveAuthority, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { maintUnitAssignEnabledForOrg } from "./b059-maint-unit-assign";
@@ -23,14 +24,17 @@ import type { Session } from "./types";
  * (b026_work_guard estimate approval, b097_supersede_completion). 0 outbound: nothing here sends or queues anything.
  */
 
+export type OwnerApprovalState = "pending" | "approved" | "rejected" | "more_information";
 export type RepairRow = {
   id: string; number: string; title: string; place: string; status: TicketStatus; bucket: RepairBucket; handler: string | null;
+  reportedDate?: string | null; today?: string; waitingDays?: number | null;
+  ownerApproval?: OwnerApprovalState | null;
 };
 export type RepairListInput = { filter?: string };
 export type RepairListResult = { state: "unavailable" } | {
-  state: "ready"; filter: "default" | "cancelled"; open: number; cancelled: number; rows: RepairRow[];
+  state: "ready"; filter: "default" | "cancelled" | "dispatch" | "progress"; open: number; cancelled: number; rows: RepairRow[]; wideRows?: RepairRow[];
   /** MGT-116-AC4: shown to maintenance only while maint_unit_assign is ON, so the line is never false. */
-  notice: boolean; canDispatch: boolean; canCreate: boolean;
+  notice: boolean; canDispatch: boolean; canCreate: boolean; wideReady?: boolean; filterCounts?: { all: number; dispatch: number; progress: number; cancelled: number };
 };
 export type RepairMember = { id: string; name: string };
 export type RepairPanel = { state: "unavailable" | "not_found" | "forbidden" } | {
@@ -38,12 +42,16 @@ export type RepairPanel = { state: "unavailable" | "not_found" | "forbidden" } |
   handler: string | null; value: ProgressTarget | null; options: ProgressTarget[]; canReassign: boolean;
   memberId: string | null; members: RepairMember[]; dispatchable: boolean;
 };
-type Deps = { transaction?: typeof tx; maintNotice?: (orgId: string) => Promise<boolean>; estimate?: (session: Session, ticketId: string) => Promise<boolean> };
+type Deps = { approvalPolicy?: typeof repairApprovalPanelPolicy; approvals?: typeof managerApprovalList; transaction?: typeof tx; maintNotice?: (orgId: string) => Promise<boolean>; estimate?: (session: Session, ticketId: string) => Promise<boolean> };
 
 export const REPAIR_NOTE_MAX = 1000;
 
 /** $1 org. The legacy listTickets population (every ticket of the organisation, newest first) plus the handler. */
 export const REPAIR_LIST_SQL = `SELECT t.id::text, t.ticket_number::text AS number, t.title, t.status::text AS status,
+ (t.created_at AT TIME ZONE p.timezone)::date::text AS "reportedDate",
+ (current_timestamp AT TIME ZONE p.timezone)::date::text AS today,
+ CASE WHEN t.status IN ('closed','cancelled','resolved') THEN NULL
+ ELSE greatest((current_timestamp AT TIME ZONE p.timezone)::date - (t.created_at AT TIME ZONE p.timezone)::date, 0) END AS "waitingDays",
  p.name || coalesce(' ' || r.label, '') AS place,
  coalesce(nullif(btrim(pr.display_name), ''), CASE WHEN j.id IS NOT NULL THEN j.vendor_name END) AS handler
  FROM maintenance_tickets t
@@ -108,20 +116,37 @@ async function admit(session: Session): Promise<Session> {
 export async function brandRepairList(session: Session, input: RepairListInput = {}, deps: Deps = {}): Promise<RepairListResult> {
   const admitted = await admit(session);
   try {
-    const filter = input.filter === "cancelled" ? "cancelled" : "default";
+    const filter = input.filter === "cancelled" || input.filter === "dispatch" || input.filter === "progress" ? input.filter : "default";
     const rows = await (deps.transaction ?? tx)(admitted.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
       return withEffectiveReadAuthority(client, admitted, "tickets.update", async () =>
         (await client.query<Omit<RepairRow, "bucket">>(REPAIR_LIST_SQL, [admitted.orgId])).rows);
     }, requireOrgScope(admitted), READ);
-    const all = rows.filter(row => isTicketStatus(row.status)).map(row => ({ ...row, bucket: repairBucket(row.status) }));
+    const all = rows.filter(row => isTicketStatus(row.status)).map((row): RepairRow => ({
+      id: row.id, number: row.number, title: row.title, place: row.place, status: row.status, handler: row.handler,
+      reportedDate: row.reportedDate, today: row.today, waitingDays: row.waitingDays, bucket: repairBucket(row.status),
+    }));
+    const filteredRows = all.filter(row => filter === "default" ? row.bucket !== "cancelled" : row.bucket === filter);
+    // MGT-166-AC5: maintenance never reads owner/estimate state, including custom native roles.
+    if (manages(admitted) && filteredRows.length) {
+      try {
+        const policy = await (deps.approvalPolicy ?? repairApprovalPanelPolicy)(admitted.orgId);
+        if (policy.approvals) {
+          const approvals = await (deps.approvals ?? managerApprovalList)(admitted, { ticketIds: filteredRows.map(row => row.id) });
+          for (const row of filteredRows) row.ownerApproval = ownerApprovalState(approvals.filter(approval => approval.ticket_id === row.id));
+        }
+      } catch { for (const row of filteredRows) row.ownerApproval = null; /* No approved failure copy. */ }
+    }
     const notice = nativeRole(admitted) === "maintenance" && await (deps.maintNotice ?? maintUnitAssignEnabledForOrg)(admitted.orgId);
     return {
       state: "ready", filter,
       open: all.filter(row => row.status !== "closed" && row.status !== "cancelled").length,
       cancelled: all.filter(row => row.bucket === "cancelled").length,
       rows: all.filter(row => filter === "cancelled" ? row.bucket === "cancelled" : row.bucket !== "cancelled"),
-      notice, canDispatch: manages(admitted), canCreate: true,
+      wideRows: filteredRows,
+      filterCounts: { all: all.filter(row => row.bucket !== "cancelled").length, dispatch: all.filter(row => row.bucket === "dispatch").length,
+        progress: all.filter(row => row.bucket === "progress").length, cancelled: all.filter(row => row.bucket === "cancelled").length },
+      wideReady: true, notice, canDispatch: manages(admitted), canCreate: true,
     };
   } catch (error) {
     logServerError("b057_repair_list", error);
@@ -236,3 +261,11 @@ export async function opsInternalNote(session: Session, ticketId: string, note: 
 }
 
 export const canManageRepairs = (session: Session) => manages(session);
+
+/** MGT-166-AC4: only the current, threshold-qualified estimate controls this plain-text column. */
+export function ownerApprovalState(rows: Pick<ManagerApprovalRow, "is_current" | "requires_owner_decision" | "decision">[]): OwnerApprovalState | null {
+  const current = rows.filter(row => row.is_current);
+  if (current.length !== 1 || !current[0].requires_owner_decision) return null;
+  const decision = current[0].decision;
+  return decision === null ? "pending" : decision === "approved" || decision === "rejected" || decision === "more_information" ? decision : null;
+}
