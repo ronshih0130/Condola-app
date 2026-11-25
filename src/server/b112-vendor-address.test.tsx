@@ -14,7 +14,7 @@ test("P52 and approved words are verbatim (ven-addr-confirm, ven-account, R2-ADD
   const zh = vendorAddressCopy("zh-TW");
   const expected: Record<string, string> = {
     card: "固定資料", field: "地址", help: "一行輸入，系統解析後再請你確認。", save: "儲存", title: "確認地址",
-    lead: "系統這樣拆你的地址，對嗎？不對可以直接改。", city: "縣市", district: "鄉鎮市區", street: "街道", number: "門牌", cancel: "取消",
+    lead: "請確認系統解析的地址是否正確；如有錯誤，可直接修改。", city: "縣市", district: "鄉鎮市區", street: "街道", number: "門牌", cancel: "取消",
     unreadable: "系統讀不出這個地址，請分開填。", fix: "還有欄位要修正。", needCity: "請選擇縣市。", needStreet: "街道與門牌請至少填一項。",
     saveError: "沒有存成功，請再試一次。", retry: "再試一次",
   };
@@ -118,7 +118,7 @@ test("component flow: unchanged 儲存 is a no-op, 取消 keeps the typed line, 
 test("card and sheet: one solid per screen, R2-ADDR fields, 取消 is text; styles keep 44px targets", () => {
   const html = renderToStaticMarkup(<VendorAddressCard locale="zh-TW" version={2} address="台北市信義區信義路二段 1 號" />);
   for (const text of [">固定資料<", ">地址<", "台北市信義區信義路二段 1 號", "一行輸入，系統解析後再請你確認。", ">確認地址<",
-    "系統這樣拆你的地址，對嗎？不對可以直接改。", ">縣市<", ">鄉鎮市區<", ">街道<", ">門牌<", ">取消<"]) assert.ok(html.includes(text), text);
+    "請確認系統解析的地址是否正確；如有錯誤，可直接修改。", ">縣市<", ">鄉鎮市區<", ">街道<", ">門牌<", ">取消<"]) assert.ok(html.includes(text), text);
   const outside = html.replace(/<dialog[\s\S]*<\/dialog>/, ""), sheet = html.match(/<dialog[\s\S]*<\/dialog>/)?.[0] ?? "";
   assert.equal((outside.match(/class="v-addr-primary"/g) ?? []).length, 1);
   assert.equal((sheet.match(/class="v-addr-primary"/g) ?? []).length, 1);

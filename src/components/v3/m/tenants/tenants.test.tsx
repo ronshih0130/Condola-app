@@ -10,7 +10,7 @@ const data:Extract<TenantsResult,{state:"ready"}>={state:"ready",q:"",filter:"al
 const render=(d:Parameters<typeof TenantsView>[0]["data"], params={})=>renderToStaticMarkup(<TenantsView data={d} locale="zh-TW" params={params} canInvite />);
 test("approved lead, columns, source chips, accessible tooltip and existing detail link",()=>{
   const html=render(data);
-  for(const text of ["有 73 位租客，4 位還沒留手機。","搜尋姓名、單位、電話","未驗證","管理方更新","還沒用簡訊確認過，號碼可能有誤。","/m/tenants/test-id","已加入"])
+  for(const text of ["有 73 位租客，4 位尚未留手機。","搜尋姓名、單位、電話","未驗證","管理方更新","尚未以簡訊驗證，號碼可能有誤。","/m/tenants/test-id","已加入"])
     assert.ok(html.includes(text),text);
   assert.match(html,/role="tooltip"/);assert.match(html,/aria-describedby="phone-tip-test-id"/);assert.doesNotMatch(html,/btn pri/);
 });
@@ -41,7 +41,7 @@ test("permission, retry, loading and cursor navigation",()=>{
 test("item OFF omits badges, missing lead/chip and crafted filter links but retains permitted phone",()=>{
   const html=render({...data,mobileRequired:false,filter:"missing",rows:[{...data.rows[0],duplicateName:"Other tenant"}]},{filter:"missing"});
   assert.ok(html.includes("有 73 位租客。"));assert.ok(html.includes("+19995550123"));
-  for(const text of ["未驗證","管理方更新","缺手機","還沒留手機","filter=missing",'name="filter"',"Other tenant"])assert.ok(!html.includes(text),text);
+  for(const text of ["未驗證","管理方更新","缺手機","尚未留手機","filter=missing",'name="filter"',"Other tenant"])assert.ok(!html.includes(text),text);
 });
 test("same-number hint renders exact AC3 copy on each row and never for accountant",()=>{
   const rows=[{...data.rows[0],name:"Alex",duplicateName:"Blair"},{...data.rows[0],id:"second",name:"Blair",duplicateName:"Alex"}];
