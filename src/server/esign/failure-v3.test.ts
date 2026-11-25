@@ -52,6 +52,7 @@ test("action results carry reason codes for send, step and signature failures, n
     "../session": { getSession: async () => ({ orgId: "org" }) },
     "./access": { EsignUnavailable, esignEnabled: () => true, esignAvailableFor: async () => true },
     "./failure-v3": { signingFailure },
+    "./mail-v3": await import("./mail-v3"),
     "./send3": { sendSigning3: async () => { throw error; } },
     "./v3": { esignFlowV3: { step: async () => { throw error; } } },
   };
@@ -63,11 +64,18 @@ test("action results carry reason codes for send, step and signature failures, n
   for (const reason of ["Online signing already open", "Tenant required", "Owner required", "Signer not eligible: company", "Signing deadline over 30 days", "Resend limit", "private detail"]) {
     error = new EsignDenied(reason);
     for (const action of ["actionEsignSend3", "actionEsignStep3", "actionEsignSign3"]) {
-      assert.deepEqual(await actions[action](action.endsWith("Sign3") ? { caseId: "case", versionId: "version", strokes: [], digest: "digest" } : form), signingFailure(error));
+      assert.deepEqual(await actions[action](action.endsWith("Sign3") ? { caseId: "case", versionId: "version", strokes: [], digest: "digest" } : form), { ...signingFailure(error), error: "errors.forbidden" });
     }
   }
   error = new EsignUnavailable("Email code unavailable");
-  assert.deepEqual(await actions.actionEsignStep3(form), { ok: false, reason: "generic" });
+  assert.deepEqual(await actions.actionEsignStep3(form), { ok: false, reason: "generic", error: "errors.generic" });
+  const { MailDispatchError3 } = await import("./mail-v3");
+  for (const outcome of ["paused", "rejected", "unknown"] as const) {
+    error = new MailDispatchError3(outcome);
+    assert.deepEqual(await actions.actionEsignStep3(form), { ok: false, error: "errors.generic", emailOutcome: outcome });
+  }
+  error = new EsignUnavailable("3.0 signing unavailable");
+  await assert.rejects(actions.actionEsignStep3(form), /404/);
   assert.equal(refreshes, 0);
 });
 
@@ -80,4 +88,14 @@ test("locked flow preserves a database refusal through the transaction sanitizer
   Reflect.set(flow, "staffRead", async () => { throw new Error("Online signing already open"); });
   await assert.rejects(flow.sendForm({ consent: buildStoredConsent("reconsent") } as import("../types").Session, "lease"),
     (error: unknown) => signingFailure(error).reason === "open");
+});
+
+test("TEN-60-AC5 reducer cooldown survives transaction sanitization with remaining seconds", async () => {
+  const { EmailResendCooldownError } = await import("./rules");
+  try { preserveSigningFailure(new EmailResendCooldownError(23)); }
+  catch (error) {
+    assert.deepEqual(signingFailure(mapDbError(error)), { ok: false, reason: "resend_too_soon", retryAfterSeconds: 23 });
+    return;
+  }
+  assert.fail("cooldown must throw");
 });

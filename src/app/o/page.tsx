@@ -1,3 +1,4 @@
+import { SigningHome3 } from "@/components/esign-signer-v3-route";
 import { OwnerHomeV3 } from "@/components/v3/owner/home";
 import { OwnerUnitsView } from "@/components/v3/owner/units";
 import { ownerLanding } from "@/components/v3/notifications/owner-landing";
@@ -70,7 +71,7 @@ export default async function OwnerHomePage({ searchParams }: { searchParams: Pr
     {/* eslint-disable-next-line @next/next/no-css-tags -- ON-only stylesheet, scoped to html[data-brand-v3] */}
     <link rel="stylesheet" href="/brand/v3/ticket-relay.css" />
     <OwnerHomeV3 name={session.name} locale={session.locale} state={state} estimate={typeof estimate === "string" ? estimate : undefined}
-      firm={privacy.name} />
+      firm={privacy.name} signing={await SigningHome3({ session })} />
     {/* B-092 RO-UNITS (OWN-33, OQ-095): 「我的物件」 replaces the interim tenant card under v3 (首頁 until 總覽 exists).
         Unauthorised spaces are absent and no phone is shown (phones belong to the RO-UNIT panel). */}
     {state.status === "ready" ? <OwnerUnitsView result={await ownerUnits(session)} locale={session.locale}

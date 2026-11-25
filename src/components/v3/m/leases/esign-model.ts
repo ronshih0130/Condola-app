@@ -12,7 +12,7 @@ export type SendForm = Awaited<ReturnType<EsignFlowV3["sendForm"]>>;
 export type SigningLog = Awaited<ReturnType<EsignFlowV3["log"]>>;
 import type { SigningResult } from "../../../../server/esign/failure-v3";
 export type { SigningResult } from "../../../../server/esign/failure-v3";
-export type SigningAction = (form: FormData) => Promise<SigningResult>;
+export type SigningAction = (form: FormData) => Promise<SigningResult | Awaited<ReturnType<typeof import("../../../../server/esign/actions-v3").actionEsignSend3>>>;
 export const staffSigningRole = (role: OrgRole | null) => role === "admin" || role === "manager";
 export const deadlineHelp = esignCopy().deadlineHelp;
 
@@ -29,7 +29,7 @@ export function signingTime(at: string | null, timezone: string, calendar: Calen
 }
 export type Refusal = SigningFailureReason;
 /** MGT-158-AC24 / TEN-60-AC5; all other failures use GS-02, never error text. */
-export function refusalSentence(reason: string, name = "", company = "", seconds?: number, locale: Locale = "zh-TW"): string {
+export function refusalSentence(reason: string | undefined, name = "", company = "", seconds?: number, locale: Locale = "zh-TW"): string {
   const c = esignCopy(locale);
   switch (reason) {
     case "open": return c.openFailure;

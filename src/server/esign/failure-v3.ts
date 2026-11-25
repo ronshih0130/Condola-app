@@ -1,3 +1,4 @@
+import { EmailResendCooldownError } from "./rules";
 import { EsignDenied } from "./access";
 
 export type SigningFailureReason = "open" | "tenant" | "owner" | "company" | "deadline" | "resend_too_soon" | "resend_limit" | "generic";
@@ -18,6 +19,11 @@ export function signingFailure(error: unknown): SigningFailure {
 /** Preserve known database/domain refusals before svc's generic error sanitization. */
 export function preserveSigningFailure(error: unknown): never {
   if (error instanceof EsignDenied) throw error;
+  if (error instanceof EmailResendCooldownError) {
+    const denied = new EsignDenied(error.message);
+    denied.vars = { retryAfterSeconds: error.retryAfterSeconds };
+    throw denied;
+  }
   if (error instanceof Error && reasons[error.message]) throw new EsignDenied(error.message);
   throw error;
 }

@@ -31,6 +31,8 @@ export async function sessionLanding(session: Session, opened: CenterOpened | nu
     const switched = session.leaseId && session.leaseId !== dest.lease ? "1" : null;
     // B001-S3-bell: the tenant's lease page, which carries that lease's signing section.
     if (dest.kind === "esign") return { ...lease, location: withContext("/t/lease", opened, { lease: dest.lease, switched }) };
+    if (dest.kind === "handover_in" || dest.kind === "handover_out") return { ...lease, location: withContext(`/t/handover/${encodeURIComponent(dest.lease)}`, opened,
+      { phase: dest.kind === "handover_in" ? "move_in" : "move_out", version: dest.ref, switched }) };
     if (dest.kind === "repair") return { ...lease, location: withContext("/t/repair", opened, { id: dest.ref, lease: dest.lease, switched }) };
     if (dest.kind === "payment") return { ...lease, location: withContext("/t/pay", opened, { lease: dest.lease, payment: dest.ref, month: dest.month, switched }) };
     return { ...lease, location: withContext("/t/pay", opened, { lease: dest.lease, invoice: dest.ref, month: dest.month, switched }) };
@@ -41,6 +43,7 @@ export async function sessionLanding(session: Session, opened: CenterOpened | nu
     if (dest.kind !== "repair" || !dest.property) return { location: list("o", "denied=1") };
     return { location: withContext("/o", opened, { property: dest.property, ticket: dest.ref, unit: dest.unit, room: dest.room }) };
   }
+  if (dest.kind === "tenant") return { location: withContext(`/m/tenants/${encodeURIComponent(dest.ref)}`, opened, {}), noticeCookie: true };
   // Staff: the notice cookie lets a route-permission loss on the landing render the 3.0 B1-NOPERM (CEO 11/21).
   if (dest.kind === "repair") return { location: withContext(`/m/tickets/${encodeURIComponent(dest.ref)}`, opened, {}), noticeCookie: true };
   // B001-S3-bell: the lease page, whose 簽約 card shows the signing.

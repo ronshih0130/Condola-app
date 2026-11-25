@@ -22,7 +22,7 @@ function load(scenario: Scenario) {
       assert.match(sql, /EXISTS \(SELECT 1 FROM lease_signed_pdfs/);
       assert.deepEqual(args, [session.orgId, leaseId]);
       rows = [{ blocked: !!(scenario.signed || scenario.legacy) }];
-    } else if (sql.includes("AS v3")) rows = [{ v3: true }];
+    } else if (sql.includes("AS v3")) rows = [{ v2: true, v3: true }];
     else if (sql.includes("AS paused")) rows = [{ role: "admin", paused: false }];
     else if (sql.includes("SELECT 1 FROM leases")) rows = [{}];
     else if (sql.includes("SELECT name, timezone")) rows = [{ name: "Example", timezone: "Asia/Taipei" }];
@@ -31,6 +31,10 @@ function load(scenario: Scenario) {
     return { rows, rowCount: rows.length };
   };
   const mocks: Record<string, unknown> = {
+    "../brand-v3": { brandV3ReadForOrg: async (orgId: string, _unused: unknown, read: (id: string) => Promise<{ v2: boolean; v3: boolean }>) => {
+      const flags = await read(orgId); return flags.v2 && flags.v3;
+    } },
+    "./failure-v3": { preserveSigningFailure: (error: unknown) => { throw error; } },
     "../db": { svc: async (_actor: string, work: (c: unknown) => unknown) => work({ query }) },
     "./access": {
       requireEsign() {}, requireEsignOrganization() {}, requireManagement() {},

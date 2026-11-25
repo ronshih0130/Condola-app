@@ -8,10 +8,13 @@ import { OwnerPaperView } from "@/components/v3/paper-contract/views";
 import { OwnerUnitError, OwnerUnitNoPerm, termText } from "@/components/v3/owner/unit";
 import { ownerPaperHref } from "@/components/v3/paper-contract/owner-entry";
 import { displaySampleName } from "@/server/sandbox-data";
+import { signerAvailableFor3, ownerLeaseFilesUI3, signerVoidedUI3 } from "@/server/esign/signer-ui";
+import { OwnerSignedFile3, SignerVoidedNotice3 } from "@/components/esign-signer-v3-route";
 
 export const dynamic = "force-dynamic";
-// Paper admission includes brand_v3. No params, search params or data read before this gate.
-export default withPageFlagGate({ flagKey: "brand_v3", flag: session => paperContractAvailableFor(session) }, async ({ params, searchParams }: {
+// Both admissions include brand_v3. No params, search params or data read before this gate.
+export default withPageFlagGate({ flagKey: "brand_v3", flag: async session =>
+  await paperContractAvailableFor(session) || await signerAvailableFor3(session) }, async ({ params, searchParams }: {
   params: Promise<{ unitId: string }>; searchParams: Promise<{ room?: string | string[] }>;
 }, session) => {
   if (session.kind !== "owner") notFound();
@@ -24,12 +27,21 @@ export default withPageFlagGate({ flagKey: "brand_v3", flag: session => paperCon
   const failed = () => <OwnerUnitError locale={session.locale} retryHref={ownerPaperHref(unitId, roomId)} />;
   if (unit.state !== "ready") return failed();
   if (unit.unit.vacant) notFound();
-  const leaseId = await ownerPaperLease(session, unitId, roomId).catch(() => null);
+  const paper = await paperContractAvailableFor(session);
+  const files = paper ? null : await ownerLeaseFilesUI3(session, { unitId, roomId });
+  const leaseId = paper ? await ownerPaperLease(session, unitId, roomId).catch(() => null) : files?.leaseId;
   if (!leaseId) return failed();
-  const view = await paperContractView3(session, leaseId).catch(() => null);
+  const view = paper ? await paperContractView3(session, leaseId).catch(() => null) : null;
+  if (paper && !view) return failed();
+  const voided = await signerVoidedUI3(session, leaseId);
+  const notice = voided ? <SignerVoidedNotice3 view={voided} /> : null;
+  if (!view?.contract && !view?.legacy.length) {
+    const online = files ?? await ownerLeaseFilesUI3(session, { leaseId });
+    if (online && (online.completed || online.v3)) return <>{notice}<OwnerSignedFile3 lease={online} /></>;
+  }
   if (!view) return failed();
   const context = await paperDateContext(session).catch(() => null);
   if (!context) return failed();
-  return <OwnerPaperView dates={{ timezone: context.timezone, calendar: session.calendar, locale: session.locale }} leaseId={leaseId} view={view} tenant={unit.unit.tenant === null ? "" : displaySampleName(unit.unit.tenant)}
-    period={termText(unit.unit, session.locale, session.calendar) ?? ""} />;
+  return <>{notice}<OwnerPaperView dates={{ timezone: context.timezone, calendar: session.calendar, locale: session.locale }} leaseId={leaseId} view={view} tenant={unit.unit.tenant === null ? "" : displaySampleName(unit.unit.tenant)}
+    period={termText(unit.unit, session.locale, session.calendar) ?? ""} /></>;
 });

@@ -1,3 +1,4 @@
+import { legacyLineAllowed } from "./handoff-policy";
 import { svc } from "../db";
 import { lineRentPushStatusLabel, lineRentPushText, type RentPushKind } from "@/i18n/line-rent-push";
 import type { Locale } from "@/i18n";
@@ -61,6 +62,7 @@ export async function claimRentPushes(at: ReminderClock, env: LineEnv = process.
   "SELECT org_id::text,event_id::text FROM app.b037_pending($1,$2)", [now().toISOString(), limit])).rows);
  let claimed = 0;
  for (const item of pending) {
+  if (!await legacyLineAllowed(item.org_id, env)) continue;
   try {
    claimed += await svc(null, async c => (await c.query("SELECT * FROM app.b037_claim($1,$2,$3)",
     [item.org_id, item.event_id, now().toISOString()])).rowCount ?? 0);
@@ -77,6 +79,7 @@ async function terminal(orgId: string, claimId: string) {
 export async function dispatchRentPush(orgId: string, claimId: string, at: ReminderClock, transport: Pick<LineTransport, "push">,
  resolveRecipient: LineRecipientResolver, env: LineEnv = process.env, options: { timeoutMs?: number } = {}): Promise<RentPushResult> {
  if (!readLineConfig(env).platformEnabled) return { claimId, outcome: "disabled" };
+ if (!await legacyLineAllowed(orgId, env)) return { claimId, outcome: "disabled" };
  // B-124: the prepare decision reads its own instant, never one carried from the claim step.
  const p = await svc(null, async c => (await c.query<Prepared>("SELECT * FROM app.b037_prepare($1,$2,$3)",
   [orgId, claimId, reminderClock(at)().toISOString()])).rows[0]);

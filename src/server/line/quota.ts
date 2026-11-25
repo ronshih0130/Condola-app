@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Client } from "pg";
-import { svc } from "../db";
+import { handoffTransaction } from "./handoff-policy";
 import { readLineConfig, type LineEnv } from "./config";
 import type { LineMessage, LineTransport, PushOutcome } from "./transport";
 import { providerUserHash } from "./webhook";
@@ -52,6 +52,7 @@ export const LINE_TRANSPORT_TIMEOUT_MS = 10_000;
  * Never sends LINE or Email itself; only enqueues durable B-028 fallback claims. */
 export async function expireLinePushes(orgId: string, env: LineEnv = process.env) {
   if (!readLineConfig(env).platformEnabled) return 0;
+  const svc = handoffTransaction(env);
   return svc(null, async c => (await c.query<{ expired: number }>(
     "SELECT app.b033_push_expire($1) AS expired", [orgId])).rows[0].expired);
 }
@@ -79,9 +80,11 @@ export type LinePushAuthorizeCheck = { check: (c: Client) => Promise<"allow" | "
 const FALLBACK_SQL = {
   b033: "SELECT * FROM app.b033_push_fallback($1,$2,$3,$4,$5,$6)",
   b037: "SELECT * FROM app.b037_push_fallback($1,$2,$3,$4,$5,$6)",
+  b120: "SELECT * FROM app.b120_push_fallback($1,$2,$3,$4,$5,$6)",
 } as const;
 export async function dispatchLinePush(req: LinePush, transport: Pick<LineTransport, "push">, env: LineEnv = process.env,
   options: { timeoutMs?: number; authorize?: LinePushAuthorize | LinePushAuthorizeCheck; fallbackGateway?: keyof typeof FALLBACK_SQL } = {}) {
+  const svc = handoffTransaction(env);
   const config = readLineConfig(env), owner = randomUUID();
   let ctx: Context | undefined;
   let reservation: Reservation | undefined;
@@ -91,7 +94,7 @@ export async function dispatchLinePush(req: LinePush, transport: Pick<LineTransp
   let fallbackResult: Awaited<ReturnType<typeof fallback>> | undefined;
   async function fallback(c: Client, why: string, dispatchOwner: string | null = null) {
     const row = (await c.query<{ state: string; email_claim: string | null; reason: string | null }>(
-      FALLBACK_SQL[options.fallbackGateway === "b037" ? "b037" : "b033"],
+      FALLBACK_SQL[options.fallbackGateway ?? "b033"],
       [req.channelId, req.claimId, req.orgId, req.notificationId, why, dispatchOwner])).rows[0];
     return { status: row.state, ...(row.reason ? { reason: row.reason } : {}), ...(row.email_claim ? { emailClaim: row.email_claim } : {}) };
   }

@@ -236,6 +236,8 @@ function pageMocks(v3: boolean, pending = [row]) {
     "@/components/v3/owner/units": { OwnerUnitsView: ({ result }: { result: { state: string } }) => <section data-owner-units={result.state} /> },
     // B-064: the notification landing on 首頁 (via=n only); these renders carry no notification context.
     "@/components/v3/notifications/owner-landing": { ownerLanding: async () => ({ kind: "none" }) },
+    // B001-S3 signer UI: the 3.0 signing card on 首頁; these renders have no 3.0 signing (OFF parity unchanged).
+    "@/components/esign-signer-v3-route": { SigningHome3: async () => null },
   };
 }
 const pageFunction = (text: string, mocks: Record<string, unknown>) => compile(text, mocks).default as (props?: unknown) => Promise<React.ReactNode>;

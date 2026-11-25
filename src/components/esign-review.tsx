@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { actionEsignStep } from "@/server/esign/actions";
 import { esignCopy } from "@/server/esign/copy";
 import { esignUi } from "@/i18n/lanes/esign";
@@ -8,16 +8,20 @@ import { esignUi } from "@/i18n/lanes/esign";
 /** Each iframe contains exactly one PDF page. Scrolling the outer region reaches
  * every page, rather than treating a PDF plugin's load event as a scroll proof.
  */
-export function EsignReview({ caseId, versionId, pages, locale }: {
+export function EsignReview({ caseId, versionId, pages, locale, presentation, onReview }: {
   caseId: string; versionId: string; pages: number; locale: "zh-TW" | "en";
+  presentation?: { label: string; read: string; next: string; buttonClassName: string; page: (n: number) => string; loadError: string; retry: string; download: ReactNode };
+  onReview?: (form: FormData) => Promise<void>;
 }) {
   const [urls, setUrls] = useState<string[]>([]);
   const [error, setError] = useState(false);
   const [loaded, setLoaded] = useState<Set<number>>(new Set());
   const [end, setEnd] = useState(false);
   const [retry, setRetry] = useState(0);
+  const alert = useRef<HTMLParagraphElement>(null);
+  useEffect(() => { if (error && presentation) alert.current?.focus(); }, [error, presentation]);
   const region = useRef<HTMLDivElement>(null);
-  const c = esignUi[locale], copy = esignCopy[locale]["ES-04"];
+  const c = esignUi[locale], copy = { ...esignCopy[locale]["ES-04"], ...presentation };
   useEffect(() => {
     let active = true;
     const created: string[] = [];
@@ -42,24 +46,25 @@ export function EsignReview({ caseId, versionId, pages, locale }: {
         el.scrollHeight - el.scrollTop - el.clientHeight <= 4) setEnd(true);
   }
   return <div>
-    <h4>{copy.label}</h4><p>{c.read}</p>
-    {error ? <p role="alert">{copy.loadError} <button type="button" onClick={() => setRetry((n) => n + 1)}>{c.retry}</button></p> : null}
+    {presentation ? null : <><h4>{copy.label}</h4><p>{c.read}</p></>}
+    {error ? <p ref={alert} tabIndex={-1} role="alert">{copy.loadError} <button type="button" onClick={() => setRetry((n) => n + 1)}>{presentation?.retry ?? c.retry}</button></p> : null}
     <div ref={region} onScroll={scroll} tabIndex={0} aria-label={copy.label}
       style={{ height: 480, overflowY: "auto", overflowX: "hidden", width: "100%", border: "1px solid #aaa" }}>
       {urls.map((url, i) => <div key={url} style={{ width: "100%" }}>
-        <p>{c.page} {i + 1} / {pages}</p>
-        <iframe title={c.page + " " + (i + 1)} src={url + "#toolbar=0&navpanes=0&view=Fit"}
+        <p>{presentation ? presentation.page(i + 1) : `${c.page} ${i + 1} / ${pages}`}</p>
+        <iframe title={presentation?.page(i + 1) ?? c.page + " " + (i + 1)} src={url + "#toolbar=0&navpanes=0&view=Fit"}
           onLoad={() => setLoaded((old) => new Set([...old, i]))}
           onError={() => setError(true)}
           style={{ display: "block", width: "100%", height: 440, border: 0 }} />
       </div>)}
-      <p aria-hidden="true">—</p>
+      {presentation ? <div aria-hidden="true" /> : <p aria-hidden="true">—</p>}
     </div>
-    <form action={actionEsignStep}>
+    {presentation ? <><p>{presentation.read}</p>{presentation.download}</> : null}
+    <form action={onReview ?? actionEsignStep}>
       <input type="hidden" name="caseId" value={caseId} />
       <input type="hidden" name="versionId" value={versionId} />
       <input type="hidden" name="step" value="review" />
-      <button type="submit" disabled={!end || error}>{copy.next}</button>
+      <button className={presentation?.buttonClassName} type="submit" disabled={!end || error}>{copy.next}</button>
     </form>
   </div>;
 }

@@ -88,8 +88,8 @@ export async function sendSigning3(
   for (const party of unjoined) {
     try {
       await invite(session, party.role === "tenant"
-        ? { kind: "tenant", contactId: party.contact_id, pageId: input.leaseId, leaseId: input.leaseId }
-        : { kind: "owner", contactId: party.contact_id, pageId: party.contact_id }, requestOrigin);
+        ? { kind: "tenant", contactId: party.contact_id, pageId: input.leaseId, leaseId: input.leaseId, signing: true }
+        : { kind: "owner", contactId: party.contact_id, pageId: party.contact_id, signing: true }, requestOrigin);
     } catch (error) {
       // MGT-160-AC9 (pending elsewhere), timeouts and other refusals stop the send before phase 2.
       if (error instanceof FlowError) throw new EsignDenied("Invitation unavailable: " + error.key);

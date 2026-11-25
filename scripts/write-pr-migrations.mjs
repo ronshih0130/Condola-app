@@ -18,6 +18,18 @@ const added = {
     addOnly: false,
     reason: "B-128 TEN-56-AC11: nullable repair_category with a new six-value CHECK; conservatively not add-only under the constraint rule. No backfill, grants, SQL functions or legacy category changes.",
   },
+  "supabase/migrations/20261124160000_b120_handoff_notifications.sql": {
+    addOnly: false,
+    reason: "B-120 PLT-55 binding review amendments: private RLS occurrence/recipient/owner/preferences and admission epochs, source savepoint triggers, effective-brand legacy LINE suppression and matching B-028 Email ownership, single-attempt B-028 fence, shared B-033 fallback/expiry. Not add-only: replaces latest delivery/legacy enable functions, extends B-028 center source/kind constraints and preserves legacy job uniqueness with a partial index excluding B-120 event-keyed bells; preflights all 12 replaced bodies and all three changed constraints; replaces center validators and B-064 readers for bell-only availability independent of outbound. Defaults OFF. No migration application or outbound authorization implied.",
+  },
+  "supabase/migrations/20261124190000_b001_s3a_line.sql": {
+    addOnly: false,
+    reason: "B001 S3a-line AUTH-1..7: protected single-use LINE evidence, NOLOGIN writer, invoker plain-DML fence including runtime superuser, exact legacy column grants, signer/version guards and retention purge. md5 preflights; default-OFF gates. Runtime server code remains trusted (integrator S-A); no login role/bootstrap change or provider/outbound activation.",
+  },
+  "supabase/migrations/20261124170000_b001_s3a_mail_copy.sql": {
+    addOnly: false,
+    reason: "B001-S3a-mail Round 24: signing invitation binding/expiry triggers and backfill; refuses rotation during open signing, preserves invitations reused by open versions; three pinned-search-path functions with restricted grants; md5-preflighted replacement of b028_delivery_claim adds generic signing-email suppression. No flag activation. Apply after 20261124150000.",
+  },
   "supabase/migrations/20261124150000_b001_s3_bell_2.sql": {
     addOnly: false,
     reason: "B001-S3-bell-2 (TEN-60-AC7, Round 22 Q4 / MGT-158-AC20). Not add-only: extends both notice and center kind CHECKs, replaces the md5-preflighted recipient validator and session reader to admit the document-checked tenant/owner row. Adds one service_role-only SECURITY DEFINER writer with pinned search_path, private source facts and signer/version idempotency. Existing B064 dest_ref remains the version id. No backfill, flag or outbound change; legacy versions emit no row. Integrator orders after 20261124140000_b001_s3b_void.sql (PR #333).",

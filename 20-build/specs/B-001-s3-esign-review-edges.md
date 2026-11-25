@@ -13,3 +13,7 @@ This local edge-case addendum records the executor's authorized corrections; no 
 - Dates use paper helpers, org timezone and calendar. Locale resolves through the e-sign lane; unapproved English falls back to zh-TW. Invite controls are inline, without repeating the existing invitation cards.
 
 Verification: regression rendering / handler / action tests, paper-contract unit tests, typecheck and changed-file eslint. No network, migrations, commits, or external review in this executor task.
+
+Merge compatibility (TEN-60-AC5 / S3a-mail): the reducer is the sole resend cooldown/cap enforcement and budget writer. Its cooldown refusal carries ceil(remaining milliseconds / 1000) through transaction sanitization to the staff action. Production mail retains sent/unknown/rejected/paused outcomes; legacy delivery-unavailable remains a save failure, while admission unavailability remains 404.
+
+Action-result compatibility: retain main's success/failure union and required `error` on failures, adding the staff `reason` and `retryAfterSeconds` fields. Safe domain denials retain `errors.forbidden`; legacy delivery-unavailable uses `errors.generic`; mail dispatch failures retain the exact main `error`/`emailOutcome` payload. Existing assertions for these two staff action shapes gain the required `error` field without dropping any reason checks.
