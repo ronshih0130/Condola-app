@@ -10,7 +10,7 @@ const copy = {
   "zh-TW": {
     title: "核准紀錄",
     empty: "尚無已決定的估價。",
-    noPerm: "你目前的角色看不到這一頁，需要的話請公司管理員幫你開。",
+    noPerm: "你目前的角色無法查看此頁。如有需要，請公司管理員為你開啟權限。",
     home: "回到首頁",
     // OWN-35-AC4 (Round 9, LPQ-20 = A; Ron 2026-11-21): verbatim from frame 「屋主・核准紀錄：公司沒有開估價核准」.
     offEmpty: "{company}目前沒有待你核准的估價，因此尚無紀錄。",

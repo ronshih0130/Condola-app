@@ -2,14 +2,14 @@ import type { Locale } from "../index";
 // R2-TEN and Round 2 conflict choices, approved 2026-11-14; tenant-mobile m-list.
 const copy = {
   "zh-TW": {
-    title: "租客", area: "物件與租客", lead: "有 {n} 位租客，{k} 位還沒留手機。",
+    title: "租客", area: "物件與租客", lead: "有 {n} 位租客，{k} 位尚未留手機。",
     // Approved by Ron 2026-11-15 11:42 PT (PENDING-RON PR-018): first-clause fallback for the item flag OFF state.
     leadOff: "有 {n} 位租客。", duplicate: "和 {name} 的號碼相同",
     search: "搜尋姓名、單位、電話", searchPrivate: "搜尋姓名、單位", submit: "搜尋",
     // R12-ACC-TENANTS (hub 3ee27b8): the accountant view's search, P52 string as drawn.
     searchAccountant: "搜尋物件、單位",
     all: "全部租客", missing: "缺手機（{n}）", unit: "單位", phone: "手機", line: "LINE",
-    unverified: "未驗證", unverifiedTip: "還沒用簡訊確認過，號碼可能有誤。", staff: "管理方更新",
+    unverified: "未驗證", unverifiedTip: "尚未以簡訊驗證，號碼可能有誤。", staff: "管理方更新",
     absent: "尚未填寫", joined: "已加入", notJoined: "未加入",
     emptyFilter: "沒有缺手機號碼的租客", clearFilter: "清除篩選",
     noResult: "找不到符合的結果", noResultHint: "換個關鍵字，或清除搜尋看全部。", clearSearch: "清除搜尋",
