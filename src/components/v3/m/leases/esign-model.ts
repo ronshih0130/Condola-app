@@ -77,7 +77,7 @@ export function signingDeviceLabel(agent: string | null): string | null {
     : /\b(?:Macintosh|Mac OS X|Mac)\b/i.test(agent) ? "Mac"
     : /\bWindows\b/i.test(agent) ? "Windows" : null;
   // Embedded browsers and Chromium derivatives also contain Safari/Chrome tokens.
-  const browser = /\bLine\//i.test(agent) ? "LINE"
+  const browser = /\bLine\//i.test(agent) ? esignCopy().lineBrowser
     : /\b(?:Edg|Edge|EdgA|EdgiOS)\//i.test(agent) ? "Edge"
     : /\b(?:Firefox|FxiOS)\//i.test(agent) ? "Firefox"
     : /\b(?:Chrome|CriOS)\//i.test(agent) ? "Chrome"

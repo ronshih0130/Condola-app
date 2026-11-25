@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import ts from "typescript";
+import { esignCopy } from "../../../../i18n/lanes/brand-v3-esign";
 import { signingOwnerInviteTarget } from "./esign-invite-target";
 import { EsignCardV3 } from "./esign-card";
 import { SigningAlert, SigningSendForm, SigningStatus, SigningVoidForm, SigningDocumentForm, SigningLogContent } from "./esign-views";
@@ -39,7 +40,7 @@ test("R14-SIGN-SEND AC1/6/9: eligible staff choice, default sender and foreign c
   assert.equal((html.match(/name="foreign"/g) ?? []).length, 2);
   assert.ok(!html.includes("代表測試公司簽署，請改選"));
 });
-test("R22-SIGN-DEADLINE AC22: DATE default equals max, inclusive local today; verbatim help", () => {
+test("R22-SIGN deadline AC22: DATE default equals max, inclusive local today; verbatim help", () => {
   const html = send();
   assert.match(html, /type="date" min="2026-11-24" max="2026-12-24"[^>]*name="signBy" value="2026-12-24"/);
   assert.ok(html.includes("預設為 30 天，亦為最長期限；可改為較早的日期。期限過後，尚未簽署的人即無法簽署。"));
@@ -157,7 +158,7 @@ test("R14-SIGN-LOG AC4/16: readable names and labels, identity mapping, no hashe
     { userId: "tenant", role: "tenant", openedAt: null, identity: "line", signedAt: null, ip: null, device: null },
     { userId: "admin", role: "company", openedAt: null, identity: "email", signedAt: null, ip: "127.0.0.1", device: "session:must-not-leak" },
   ]} view={view} timezone="Asia/Taipei" />);
-  for (const text of ["測試租客", "測試管理員", "開啟時間", "身分驗證", "簽署時間", "IP", "LINE 登入", "Email 驗證碼", "關閉"]) assert.ok(html.includes(text));
+  for (const text of ["測試租客", "測試管理員", "開啟時間", "身分驗證", "簽署時間", "IP", esignCopy().line, "Email 驗證碼", "關閉"]) assert.ok(html.includes(text));
   assert.doesNotMatch(html, /session:|must-not-leak|<pre|digest|hash|裝置|needs copy/);
 });
 test("accountant / maintenance have no card actions or evidence", () => {
@@ -353,7 +354,7 @@ test("MGT-158-AC4 R14-SIGN-LOG parses common device/browser families and omits u
     ["Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15", "Mac・Safari"],
     ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36 Edg/131.0", "Windows・Edge"],
     ["Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Firefox/132.0", "Windows・Firefox"],
-    ["Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1 Line/14.0", "iPhone・LINE"],
+    ["Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1 Line/14.0", `iPhone・${esignCopy().lineBrowser}`],
     ["Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 FxiOS/132.0 Safari/605.1.15", "iPhone・Firefox"],
     ["Mozilla/5.0 (iPad) AppleWebKit/605.1.15 EdgiOS/131.0 Safari/605.1.15", "iPad・Edge"],
     ["Mozilla/5.0 (Linux; Android 14) Chrome/131.0 Safari/537.36 EdgA/131.0", "Android・Edge"],

@@ -22,7 +22,7 @@ const zh = {
   voidTitle: "確定作廢此份簽署？", voidBody: "作廢後，此份簽署即失效，已完成的簽名亦不生效。如需重新簽署，請重新送出。",
   reason: "原因", cancel: "取消", void: "作廢", documentTitle: "核對{name}的證件", foreignPerson: "外籍人士",
   passport: "護照", residencePermit: "居留證", documentHelp: "請核對證件正本與簽署人相符後再確認。", documentConfirm: "確認已核對",
-  openedAt: "開啟時間", identity: "身分驗證", line: "LINE 登入", email: "Email 驗證碼", signedAt: "簽署時間", ip: "IP", device: "裝置", close: "關閉",
+  openedAt: "開啟時間", identity: "身分驗證", line: "LINE 登入", lineBrowser: "LINE", email: "Email 驗證碼", signedAt: "簽署時間", ip: "IP", device: "裝置", close: "關閉",
   completedLead: "租約已完成簽署。", expiredLead: "簽署已過期（期限 {date}）。", objectionLead: "{name}不同意以電子方式簽署。",
   identityLead: "{name}的身分驗證未通過。", selfLead: "請代表{company}簽署租約。", joinLead: "待{name}加入並簽署・期限 {date}", waitingLead: "待{name}簽署・期限 {date}",
   openFailure: "此租約已有一份進行中的簽署。如需重新送出，請先作廢該份簽署。",
