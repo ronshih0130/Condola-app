@@ -369,7 +369,8 @@ test("AC4 concurrency: admin suspended while signing is refused or serialized", 
     await a.query("SET LOCAL lock_timeout = '10s'");
     // Explicitly reproduce svcOn(): no additional org/GUC scope is implicit.
     await a.query(
-      "SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true)",
+      // Spec-Change: B-120 (PLT-55) adds app.b120_env_v2 to the session setup query
+      `SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`,
       [user],
     );
     await a.query("SET LOCAL ROLE service_role");
