@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261124180000_b128_repair_category.sql": {
+    addOnly: false,
+    reason: "B-128 TEN-56-AC11: nullable repair_category with a new six-value CHECK; conservatively not add-only under the constraint rule. No backfill, grants, SQL functions or legacy category changes.",
+  },
   "supabase/migrations/20261124190000_b001_s3a_line.sql": {
     addOnly: false,
     reason: "B001 S3a-line AUTH-1..7: protected single-use LINE evidence, NOLOGIN writer, invoker plain-DML fence including runtime superuser, exact legacy column grants, signer/version guards and retention purge. md5 preflights; default-OFF gates. Runtime server code remains trusted (integrator S-A); no login role/bootstrap change or provider/outbound activation.",

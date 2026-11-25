@@ -650,6 +650,7 @@ test("B-088 visit actions: brand_v3 OFF, tenant_visit OFF or its lookup throwing
         respondTime: async () => { calls.push("WRITE:respond"); return "recorded"; },
         withdrawEntry: async () => { calls.push("WRITE:withdraw"); return "recorded"; },
       },
+      "./b128-repair-category": { repairCategoryInput: () => { calls.push("READ:repairCategory"); return {}; } },
       "./b088-visit-rules": await import("./b088-visit-rules"),
       "./audit": { writeAudit: async () => { calls.push("AUDIT"); } },
     }) as Record<string, (fd: FormData) => Promise<void>>;
