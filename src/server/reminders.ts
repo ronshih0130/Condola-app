@@ -13,7 +13,6 @@ import {
   spaceLabel,
 } from "./mail-copy";
 import { localReminderDate, reminderClock, type ReminderClock } from "./reminder-foundation";
-import { brandV3ReadForOrg } from "./brand-v3";
 import * as v3Copy from "./b129-reminder-copy";
 
 export const LEASE_THRESHOLDS = [60, 30, 7] as const;
@@ -79,7 +78,7 @@ function people(value: unknown): Person[] {
 }
 
 export type LeaseReminderInput = {
-  /** Trusted effective flag, resolved once per org with brandV3ReadForOrg. */
+  /** Trusted effective flag, derived from the loader row's raw organization flags. */
   brandV3?: boolean;
   orgId: string;
   leaseId: string;
@@ -161,13 +160,13 @@ export function planLeaseReminders(row: LeaseReminderInput, today: string): Remi
 }
 
 export type OverdueReminderInput = {
-  /** Trusted effective flag, resolved once per org with brandV3ReadForOrg. */
+  /** Trusted effective flag, derived from the loader row's raw organization flags. */
   brandV3?: boolean;
   orgId: string;
   invoiceId: string;
   environment: string;
   dueDate: string;
-  periodStart: string;
+  periodStart: string | null;
   balanceMinor: number | string;
   orgName: string;
   contactEmail: string | null;
@@ -236,7 +235,8 @@ export function planOverdueReminders(row: OverdueReminderInput, today: string, a
       amount,
       due,
       days,
-      url: row.brandV3 ? `${row.origin}/m/rent?month=${encodeURIComponent((row.periodStart || row.dueDate).slice(0, 7))}` : `${row.origin}/m/rent`,
+      // The money page buckets by period_start and excludes invoices without a period.
+      url: row.brandV3 && row.periodStart ? `${row.origin}/m/rent?month=${encodeURIComponent(row.periodStart.slice(0, 7))}` : `${row.origin}/m/rent`,
     });
     adminMessages.push({ to: email, subject: rendered.subject, text: rendered.text, html: rendered.html, replyTo });
   }
@@ -337,9 +337,28 @@ export function planV3TenantRentReminders(row: OverdueReminderInput, today: stri
     }));
 }
 
-/** One existing effective-brand predicate; a read error aborts before any send. */
-export async function reminderBrands(orgIds: string[], lookup: (orgId: string) => Promise<boolean> = brandV3ReadForOrg) {
-  return new Map(await Promise.all([...new Set(orgIds)].map(async orgId => [orgId, await lookup(orgId)] as const)));
+/** Explicit-lookup compatibility helper, NOT used by the cron. Failed orgs are
+ * omitted and logged; an entirely failed batch rejects. No default DB lookup.
+ * The cron instead derives the same predicate from its existing loader rows. */
+export async function reminderBrands(orgIds: string[], lookup: (orgId: string) => Promise<boolean>) {
+  const ids = [...new Set(orgIds)];
+  const results = await Promise.allSettled(ids.map(async orgId => [orgId, await lookup(orgId)] as const));
+  const brands = new Map<string, boolean>();
+  for (const [index, result] of results.entries()) {
+    if (result.status === "fulfilled") brands.set(...result.value);
+    else console.warn(`reminders skipped: brand read failed for org ${ids[index]}`);
+  }
+  if (results.length && brands.size === 0) {
+    const failed = results.find(result => result.status === "rejected");
+    if (failed?.status === "rejected") throw failed.reason;
+  }
+  return brands;
+}
+
+type ReminderBrandFlags = { brand_v2: unknown; brand_v3: unknown };
+
+function effectiveReminderBrand(row: ReminderBrandFlags, env: { BRAND_V2?: string }) {
+  return (env.BRAND_V2 === "true" || row.brand_v2 === true) && row.brand_v3 === true;
 }
 
 type ClaimStore = {
@@ -368,7 +387,7 @@ export async function deliverReminders(plans: ReminderPlan[], io: ClaimStore) {
   return sent;
 }
 
-type LeaseSqlRow = {
+type LeaseSqlRow = ReminderBrandFlags & {
   lease_id: string;
   org_id: string;
   environment: string;
@@ -390,7 +409,7 @@ type LeaseSqlRow = {
   tenants: unknown;
 };
 
-type InvoiceSqlRow = {
+type InvoiceSqlRow = ReminderBrandFlags & {
   invoice_id: string;
   org_id: string;
   environment: string;
@@ -400,7 +419,7 @@ type InvoiceSqlRow = {
   lease_moved_out_on: string | null;
   org_timezone: string;
   due_date: string;
-  period_start: string;
+  period_start: string | null;
   balance_minor: string;
   org_name: string;
   contact_email: string | null;
@@ -455,6 +474,7 @@ async function loadStaff(orgIds: string[]) {
 export async function loadLegacyLeaseRows(now: Date = new Date(), execute: typeof query = query) {
   const rows = await execute<LeaseSqlRow>(
     `SELECT l.id::text AS lease_id, l.org_id::text AS org_id, o.environment::text AS environment,
+            o.feature_flags -> 'brand_v2' AS brand_v2, o.feature_flags -> 'brand_v3' AS brand_v3,
             tz.org_today::text AS org_today,
             l.status::text AS status, l.renewal_status::text AS renewal_status,
             l.start_date::text AS start_date, l.end_date::text AS end_date, l.rent_amount_minor::text AS rent_minor,
@@ -498,10 +518,11 @@ export async function loadLegacyLeaseRows(now: Date = new Date(), execute: typeo
 export async function loadLegacyOverdueRows(now: Date = new Date(), execute: typeof query = query) {
   const rows = await execute<InvoiceSqlRow>(
     `SELECT i.id::text AS invoice_id, i.org_id::text AS org_id, o.environment::text AS environment,
+            o.feature_flags -> 'brand_v2' AS brand_v2, o.feature_flags -> 'brand_v3' AS brand_v3,
             tz.org_today::text AS org_today,
             l.status::text AS lease_status, l.terminated_on::text AS lease_terminated_on,
             l.moved_out_on::text AS lease_moved_out_on, o.timezone AS org_timezone,
-            i.due_date::text AS due_date, coalesce(i.period_start, i.due_date)::text AS period_start,
+            i.due_date::text AS due_date, i.period_start::text AS period_start,
             i.balance_minor::text AS balance_minor, o.name AS org_name,
             o.contact_email::text AS contact_email, o.contact_phone, o.settings,
             p.name AS property_name, coalesce(nullif(p.address_display, ''), p.name) AS address,
@@ -584,29 +605,42 @@ export function legacyReminderStore(execute: typeof query = query, send: ClaimSt
   };
 }
 
-export async function runDueReminders(at: ReminderClock = () => new Date()) {
+type ReminderRunDependencies = {
+  ready: typeof mailReady;
+  origin: () => string;
+  loadLeases: typeof loadLegacyLeaseRows;
+  loadInvoices: typeof loadLegacyOverdueRows;
+  loadStaff: typeof loadStaff;
+  env: { BRAND_V2?: string };
+  store: ClaimStore;
+};
+
+export async function runDueReminders(at: ReminderClock = () => new Date(), overrides: Partial<ReminderRunDependencies> = {}) {
+  const deps: ReminderRunDependencies = {
+    ready: mailReady, origin: () => publicSiteOrigin(""), loadLeases: loadLegacyLeaseRows,
+    loadInvoices: loadLegacyOverdueRows, loadStaff, env: { BRAND_V2: process.env.BRAND_V2 }, store: legacyReminderStore(), ...overrides,
+  };
   // B-124: a fixed Date keeps one instant (tests); the default clock is read again at every decision.
   const now = reminderClock(at);
   now();
-  const ready = await mailReady();
+  const ready = await deps.ready();
   if (!ready.ok) {
     console.warn(`reminders skipped: ${ready.reason}`);
     return { sent: 0, skipped: ready.reason };
   }
   // Fallback only: every row carries its organization's own date (org_today).
   const today = taipeiToday(now());
-  const origin = publicSiteOrigin("");
-  const [leases, invoices] = await Promise.all([loadLegacyLeaseRows(now()), loadLegacyOverdueRows(now())]);
+  const origin = deps.origin();
+  const [leases, invoices] = await Promise.all([deps.loadLeases(now()), deps.loadInvoices(now())]);
   const orgIds = [...new Set([...leases.map((row) => row.org_id), ...invoices.map((row) => row.org_id)])];
-  const brands = await reminderBrands(orgIds);
-  const staff = await loadStaff(orgIds);
+  const staff = await deps.loadStaff(orgIds);
   const plans: ReminderPlan[] = [];
   for (const row of leases) {
     plans.push(
       ...planLeaseReminders(
         {
           orgId: row.org_id,
-          brandV3: brands.get(row.org_id) === true,
+          brandV3: effectiveReminderBrand(row, deps.env),
           leaseId: row.lease_id,
           environment: row.environment,
           status: row.status,
@@ -637,11 +671,11 @@ export async function runDueReminders(at: ReminderClock = () => new Date()) {
       ...planOverdueReminders(
         {
           orgId: row.org_id,
-          brandV3: brands.get(row.org_id) === true,
+          brandV3: effectiveReminderBrand(row, deps.env),
           invoiceId: row.invoice_id,
           environment: row.environment,
           dueDate: row.due_date,
-          periodStart: row.period_start,
+          periodStart: row.period_start ?? "",
           balanceMinor: row.balance_minor,
           orgName: row.org_name,
           contactEmail: row.contact_email,
@@ -665,6 +699,6 @@ export async function runDueReminders(at: ReminderClock = () => new Date()) {
       ),
     );
   }
-  const sent = await deliverReminders(plans, legacyReminderStore());
+  const sent = await deliverReminders(plans, deps.store);
   return { sent, skipped: null as string | null };
 }

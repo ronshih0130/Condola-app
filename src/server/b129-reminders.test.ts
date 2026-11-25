@@ -1,8 +1,13 @@
 // PLT-57-AC1/AC3. Synthetic inputs and captures only; never opens a DB or provider.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { v2PlannerFixtureOutput } from "./b129-reminder-fixtures";
+import type { query } from "./db";
 import { deliverReminders, planLeaseReminders, planOverdueReminders, planV3TenantLeaseReminders, planV3TenantRentReminders,
-  reminderBrands, type LeaseReminderInput, type OverdueReminderInput, type V3ReminderRecipient } from "./reminders";
+  reminderBrands, loadLegacyLeaseRows, loadLegacyOverdueRows, runDueReminders,
+  type LeaseReminderInput, type OverdueReminderInput, type V3ReminderRecipient } from "./reminders";
 import { brandV3ReadForOrg } from "./brand-v3";
 import type { MailMessage } from "./mail";
 
@@ -142,4 +147,108 @@ test("PLT-57-AC3 unresolved v3 tenant integration cannot escape through legacy e
   assert.equal(await deliverReminders(plans, io), 0);
   assert.ok(captured.every(mail => mail.to === "staff@example.test"));
   assert.deepEqual(planV3TenantRentReminders(bill, "2026-12-02", []), []);
+  const v2Plans = [...planLeaseReminders({ ...lease, brandV3: false, leaseId: "v2-lease" }, "2026-12-01"),
+    ...planOverdueReminders({ ...bill, brandV3: false, invoiceId: "v2-invoice" }, "2026-12-06")];
+  assert.equal(await deliverReminders(v2Plans, io), 4, "v2 control retains staff and tenant mail");
+  assert.equal(captured.filter(mail => mail.to === "tenant@example.test").length, 2);
+});
+
+test("PLT-57-AC1 loaders carry raw brand flags in their existing queries (B1 repro)", async () => {
+  for (const load of [loadLegacyLeaseRows, loadLegacyOverdueRows]) {
+    const statements: string[] = [];
+    const execute = (async (sql: string) => { statements.push(sql); return { rows: [] }; }) as unknown as typeof query;
+    await load(new Date("2026-12-01T01:00:00Z"), execute);
+    assert.equal(statements.length, 1);
+    assert.match(statements[0], /o\.feature_flags\s*->\s*'brand_v2'\s+AS brand_v2/i);
+    assert.match(statements[0], /o\.feature_flags\s*->\s*'brand_v3'\s+AS brand_v3/i);
+    if (load === loadLegacyOverdueRows) assert.match(statements[0], /i\.period_start::text AS period_start/);
+  }
+});
+
+test("PLT-57-AC3 interim v2 full planner output matches the frozen origin/main hash", () => {
+  // origin/main b1a8fbe21cb83c832c3b78b8f6471670bb35ae7a; SHA-256 of UTF-8 JSON.stringify,
+  // with no projections: entire ordered plan/message objects including text and HTML.
+  assert.equal(createHash("sha256").update(JSON.stringify(v2PlannerFixtureOutput(planLeaseReminders, planOverdueReminders))).digest("hex"),
+    "a7e63ce4af02bcbbda12b6c0e5820eba529fa0fe112c079b6d669026fadd8407");
+});
+
+test("PLT-57-AC3 staff overdue link uses the money page's period month, not the due month", () => {
+  // The actual money-page query buckets by period_start and excludes missing periods.
+  const moneySql = readFileSync(new URL("./b3-money-month.ts", import.meta.url), "utf8");
+  assert.match(moneySql, /date_trunc\('month', i\.period_start\)::date AS month/);
+  const crossMonth = { ...bill, periodStart: "2026-11-01", dueDate: "2026-12-05" };
+  const mail = planOverdueReminders(crossMonth, "2026-12-06")[0].messages[0];
+  assert.match(mail.subject, /11 月/);
+  assert.match(mail.text, /https:\/\/app\.example\.test\/m\/rent\?month=2026-11/);
+  assert.match(mail.html, /href="https:\/\/app\.example\.test\/m\/rent\?month=2026-11"/);
+  const v2 = planOverdueReminders({ ...crossMonth, brandV3: false }, "2026-12-06")[0].messages[0];
+  assert.match(v2.html, /href="https:\/\/app\.example\.test\/m\/rent"/);
+  const missingPeriod = planOverdueReminders({ ...crossMonth, periodStart: "" }, "2026-12-06")[0].messages[0];
+  assert.match(missingPeriod.html, /href="https:\/\/app\.example\.test\/m\/rent"/,
+    "a missing period has no money-page bucket; do not invent one from due_date");
+});
+
+test("PLT-57-AC1 explicit lookup compatibility isolates a failed org and still delivers v2 mail", async t => {
+  const warnings: unknown[][] = [];
+  t.mock.method(console, "warn", (...args: unknown[]) => warnings.push(args));
+  const brands = await reminderBrands(["broken", "v2"], async org => {
+    if (org === "broken") throw new Error("synthetic failure");
+    return false;
+  });
+  assert.deepEqual([...brands], [["v2", false]]);
+  assert.deepEqual(warnings, [["reminders skipped: brand read failed for org broken"]]);
+  const captured: MailMessage[] = [];
+  const plans = [...brands].flatMap(([orgId, brandV3]) => planLeaseReminders({ ...lease, orgId, brandV3 }, "2026-12-01"));
+  assert.equal(await deliverReminders(plans, { claim: async p => `${p.orgId}:${p.kind}`, complete: async () => {},
+    release: async () => assert.fail("capture succeeds"), send: async mail => {
+      captured.push(mail); return { ok: true, provider: "cloudflare", messageId: String(captured.length) };
+    } }), 2);
+  assert.deepEqual(captured.map(mail => mail.to), ["staff@example.test", "tenant@example.test"]);
+});
+
+test("PLT-57-AC1/AC3 interim cron wires mixed brands; malformed org flags cannot stop v2 delivery", async () => {
+  for (const envV2 of [undefined, "false", "true"]) {
+    const flags = [
+      { org: "v3", v2: true, v3: true }, { org: "v2", v2: true, v3: false },
+      { org: "env-only", v2: false, v3: true }, { org: "malformed", v2: true, v3: { invalid: true } },
+      { org: "string", v2: "true", v3: "true" }, { org: "absent", v2: null, v3: null },
+    ];
+    const leases = flags.map(f => ({ lease_id: `lease-${f.org}`, org_id: f.org, brand_v2: f.v2, brand_v3: f.v3,
+      environment: "live", org_today: "2026-12-01", status: "active", renewal_status: "none", start_date: "2026-01-01",
+      end_date: "2026-12-31", rent_minor: "1800000", org_name: common.orgName, contact_email: common.contactEmail,
+      contact_phone: common.contactPhone, settings: {}, property_name: common.propertyName, address: common.address,
+      unit_label: common.unitLabel, room_label: null, owner_name: lease.ownerName,
+      tenants: [{ name: "小陳", email: `tenant-${f.org}@example.test` }] }));
+    const invoices = leases.map(row => ({ ...row, invoice_id: `invoice-${row.org_id}`, lease_status: "active",
+      lease_terminated_on: null, lease_moved_out_on: null, org_timezone: "Asia/Taipei",
+      due_date: "2026-11-30", period_start: "2026-11-01", balance_minor: "1800000" }));
+    const staff = new Map(flags.map(f => [f.org, [{ name: "小林", email: `staff-${f.org}@example.test`, prefs: {} }]]));
+    const captured: MailMessage[] = [];
+    const claims: string[] = [];
+    const reads: string[] = [];
+    const result = await runDueReminders(new Date("2026-12-01T01:00:00Z"), {
+      env: { BRAND_V2: envV2 }, ready: async () => ({ ok: true, provider: "cloudflare" }),
+      origin: () => common.origin,
+      loadLeases: async () => { reads.push("leases"); return leases; },
+      loadInvoices: async () => { reads.push("invoices"); return invoices; },
+      loadStaff: async orgIds => { assert.deepEqual(orgIds, flags.map(f => f.org)); reads.push("staff"); return staff; },
+      store: { claim: async plan => { claims.push(`${plan.orgId}:${plan.kind}`); return String(claims.length); },
+        complete: async () => {}, release: async () => assert.fail("capture succeeds"),
+        send: async mail => { captured.push(mail); return { ok: true, provider: "cloudflare", messageId: String(captured.length) }; } },
+    });
+    assert.deepEqual(reads, ["leases", "invoices", "staff"], "only the existing loaders run");
+    assert.deepEqual(result, { sent: envV2 === "true" ? 20 : 22, skipped: null });
+    for (const f of flags) {
+      const effective = (envV2 === "true" || f.v2 === true) && f.v3 === true;
+      const staffMail = captured.filter(mail => mail.to === `staff-${f.org}@example.test`);
+      assert.equal(staffMail.length, 2);
+      const expectedLease = planLeaseReminders({ ...lease, brandV3: effective, leaseId: `lease-${f.org}`,
+        staff: staff.get(f.org)! }, "2026-12-01")[0].messages;
+      const expectedBill = planOverdueReminders({ ...bill, brandV3: effective, periodStart: "2026-11-01",
+        dueDate: "2026-11-30", staff: staff.get(f.org)! }, "2026-12-01")[0].messages;
+      assert.deepEqual(staffMail, [...expectedLease, ...expectedBill]);
+      assert.equal(captured.filter(mail => mail.to === `tenant-${f.org}@example.test`).length, effective ? 0 : 2);
+      assert.equal(claims.filter(key => key.startsWith(`${f.org}:`) && key.endsWith("_tenant")).length, effective ? 0 : 2);
+    }
+  }
 });
