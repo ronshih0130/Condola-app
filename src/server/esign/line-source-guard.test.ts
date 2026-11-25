@@ -181,6 +181,8 @@ const LEGACY_ROLE_SQL:Record<string,string> = {
   "src/server/esign/b001-s3a-30day.integration.test.ts": "f7d1444ed857cee6c9d32a2106ad12ec1b5ab9ac2957c13c580e740ff16431a0",
   "src/server/esign/b001-s3a-esign.integration.test.ts": "a6b5409ec6f12c06f1c60a2e957963bfd5fca3ebfa7f72ee657c8d3631459bd9",
   "src/server/esign/b001-s3a-line-red.integration.test.ts": "090e50056dccc11e0bf95e4cedee5104c189d1f66da7bf84ccab00162be6b158",
+  // S3a-mail red test (#344): session_replication_role only to forge a fixture row; test-only.
+  "src/server/esign/b001-s3a-mail-red.integration.test.ts": "4b8ea3f1d110e0b26240a7b72d288688f882baf443410c361bde2f98c7418a53",
   "src/server/esign/b001-s3a-red.integration.test.ts": "3df66f2982b4cc071bf4359bec87cb1462baf2cea6307b5bccbe1b7b0336f57f",
   "src/server/esign/b001-s3a30-red.integration.test.ts": "f7d1444ed857cee6c9d32a2106ad12ec1b5ab9ac2957c13c580e740ff16431a0",
   "src/server/esign/esign-privileges.integration.test.ts": "f497662516ca137c1ce378c3015e5980446b61022dad3ee267f2cf905868b854",
@@ -223,6 +225,8 @@ const LEGACY_ROLE_SQL:Record<string,string> = {
   "src/server/payment-result-guard.integration.test.ts": "5fba438a35787c61ca8dc05582feff77ad03d8a74ab2077548187317642bfc7c",
   "src/server/payment-result-utility-locks.integration.test.ts": "43a3cdf5bd0ca1e2472e4c9c6642e147d108efefccea11c0c27152491583c283",
   "src/server/period-due-components.ts": "6f3269649f6c7cf7aead03d598921699ec57461e4ec04d09f2dac387bb287a1c",
+  // S3a-mail (#344): SET LOCAL ROLE authenticated/service_role to test invite RLS and purge grants; test-only.
+  "src/server/portal-invite-role.test.ts": "35455b23423d7382ba2ff57af894e894db39309673704691b12ed891fab74048",
   "src/server/portal-invite.integration.test.ts": "a6ba83325ba1f1470b98395d622d83a530d1913bc403ebc1d31ed3f582bf1c70",
   "src/server/portal-invite.test.ts": "e8a1c1c446e882a66b016d797750981a0898adc2e9153e55db5515c987395f2f",
   "src/server/portal-invite.ts": "2493eb99ce7779475541b015a25d2282dbd04e54a3cdbfe466e636c428ef7ec3",
