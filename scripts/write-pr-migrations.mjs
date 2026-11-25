@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261124180000_b128_repair_category.sql": {
+    addOnly: false,
+    reason: "B-128 TEN-56-AC11: nullable repair_category with a new six-value CHECK; conservatively not add-only under the constraint rule. No backfill, grants, SQL functions or legacy category changes.",
+  },
   "supabase/migrations/20261124150000_b001_s3_bell_2.sql": {
     addOnly: false,
     reason: "B001-S3-bell-2 (TEN-60-AC7, Round 22 Q4 / MGT-158-AC20). Not add-only: extends both notice and center kind CHECKs, replaces the md5-preflighted recipient validator and session reader to admit the document-checked tenant/owner row. Adds one service_role-only SECURITY DEFINER writer with pinned search_path, private source facts and signer/version idempotency. Existing B064 dest_ref remains the version id. No backfill, flag or outbound change; legacy versions emit no row. Integrator orders after 20261124140000_b001_s3b_void.sql (PR #333).",

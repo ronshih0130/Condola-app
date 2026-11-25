@@ -10,6 +10,7 @@ import { TenantRepairProgressV3, visitLead, type VisitControls } from "../compon
 import { TenantHomeV3 } from "../components/v3/tenant/home";
 import { keptVisit, newRepairLabels } from "../components/v3/tenant/repair-route";
 import { NewRepairVisitForm } from "../components/v3/tenant/repair-new-visit";
+import * as categoryModule from "./b128-repair-category";
 import * as errorsModule from "./errors";
 import * as repairRulesModule from "./repair-rules";
 import * as rulesModule from "./b088-visit-rules";
@@ -203,8 +204,10 @@ test("PR-008: the repair view reads visits only with tenant_visit ON; OFF is the
 const labels = newRepairLabels(((key: string) => key) as never, "zh-TW");
 test("TEN-56-AC1 RT-REPAIR-NEW (tenant_visit ON): today's fields, then the visit section (radios, note, three slot checkboxes, request id), then 送出報修", () => {
   const on = renderToStaticMarkup(<NewRepairVisitForm leaseId="lease-a" requestId={A1} action={(async () => null) as never} labels={labels} />);
-  assert.match(on, /^<form data-testid="repair-new-visit" action="[^"]*"><input type="hidden" name="leaseId" value="lease-a"\/><h3>i_repair_new<\/h3><div class="fg">/);
-  assert.ok(on.includes('<option value="plumbing">i_cat_plumbing</option><option value="electrical">i_cat_electrical</option><option value="appliance">i_cat_appliance</option><option value="hvac">i_cat_hvac</option><option value="other">i_cat_other</option>'));
+  assert.match(on, /^<form data-testid="repair-new-visit" action="[^"]*"><input type="hidden" name="leaseId" value="lease-a"\/><h3>i_repair_new<\/h3><div class="fg" data-testid="repair-category">/);
+  // Spec-Change: stories.md Round 25 TEN-56-AC11 replaces the v3 category select.
+  assert.match(on, /<legend class="f">類別（選填）<\/legend>/);
+  assert.deepEqual([...on.matchAll(/class="t-rp-category-chip" aria-pressed="false">([^<]+)</g)].map(m => m[1]), ["漏水", "電力", "冷氣", "熱水器", "門鎖", "其他"]);
   assert.match(on, /<fieldset class="fg t-rp-visit" data-testid="repair-visit"><legend class="f">師傅來的時候<\/legend><input type="hidden" name="requestId" value="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"\/>/);
   assert.match(on, /<input type="radio" required="" name="visit" value="home"\/> 我會在家，請先與我約定時間<\/label><label class="t-rp-option"><input type="radio" required="" name="visit" value="authorised_entry"\/> 我不在也可以進來（授權進入）<\/label><p class="t-rp-muted">僅限此件報修，可隨時取消。<\/p>/);
   assert.match(on, /<legend class="f">方便的時段（可以多選）<\/legend>/);
@@ -235,6 +238,7 @@ function compileActions(over: Record<string, unknown>) {
     "./brand-v3": { brandV3EnabledForOrg: async () => true },
     "./consent-gate": { requireCurrentConsent: async () => undefined },
     "./errors": errorsModule,
+    "./b128-repair-category": categoryModule,
     "./repair-rules": repairRulesModule,
     "./session": { getSession: async () => ({ kind: "tenant", orgId: "o", userId: "u" }) },
     "./b088-visit-rules": rulesModule,
@@ -263,7 +267,7 @@ test("GS-02 failed 新增報修: the action returns the typed draft; the form co
     visit: "home", slots: ["weekday_evening", "weekend"], requestId: A1 } });
   const out = renderToStaticMarkup(<NewRepairVisitForm leaseId="lease-a" requestId="ffffffff-ffff-4fff-8fff-ffffffffffff" action={(async () => null) as never} labels={labels} initial={state as never} />);
   assert.match(out, /data-testid="repair-visit-failed"><p>沒有存成功，請再試一次。<\/p><button class="t-rp-outline" type="submit" data-testid="repair-visit-retry">再試一次<\/button><\/div>/);
-  assert.match(out, /<option value="plumbing" selected="">i_cat_plumbing<\/option>/);
+  assert.match(out, /name="repairCategory" value=""/, "legacy draft has no R25 category");
   assert.match(out, /name="title"[^>]*value="浴室天花板滴水"/);
   assert.match(out, /<textarea class="inp" name="description">越來越嚴重。<\/textarea>/);
   const radios = [...out.matchAll(/<input type="radio"([^>]*)\/>/g)].map(m => `${/value="(\w+)"/.exec(m[1])![1]}:${/ checked=""/.test(m[1])}`);
@@ -385,6 +389,14 @@ test("B-088 parity (r1 NIT): createTicket without a visit runs the pinned baseli
     assert.equal(stripped.split(line).length, 2, `exactly one ${JSON.stringify(line)}`);
     stripped = stripped.replace(line, "");
   }
+  // Spec-Change: Round 25 TEN-56-AC11. Remove only the optional B-128 branch;
+  // new runtime parity tests also compare the actual SQL/parameters for omitted fields.
+  stripped = stripped.replace("; repairCategory?: unknown", "")
+    .replace('  const repairCategory = parseRepairCategory(input.repairCategory);\n', '')
+    .replace('  if (repairCategory !== undefined && (session.kind !== "tenant" || !(await brandV3EnabledForOrg(session.orgId)))) throw new FlowError("errors.notFound");\n', '')
+    .replace('${repairCategory === undefined ? "" : ", repair_category"}', '')
+    .replace('${repairCategory === undefined ? "" : ",$13"}', '')
+    .replace('          ...(repairCategory === undefined ? [] : [repairCategory]),\n', '');
   assert.equal(stripped, base, "every other character of createTicket (all SQL text and parameters) equals the baseline");
   assert.ok(head.indexOf("if (visit) await recordInitialVisitOn") > head.indexOf("app.note_ticket_opened") && head.indexOf("if (visit) await recordInitialVisitOn") < head.indexOf("tryoutOrgId: lease.org_id"),
     "the visit write sits only in the tenant branch, after the opening comment");

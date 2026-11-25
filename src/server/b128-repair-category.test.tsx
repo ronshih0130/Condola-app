@@ -1,0 +1,201 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
+import * as category from "../lib/repair-category";
+import * as rules from "./b128-repair-category";
+import * as visits from "./b088-visit-rules";
+import { FlowError } from "./errors";
+import { RepairCategoryField } from "../components/v3/tenant/repair-category";
+import { NewRepairVisitForm } from "../components/v3/tenant/repair-new-visit";
+import { newRepairLabels } from "../components/v3/tenant/repair-route";
+import { makeT } from "../i18n";
+
+const BASE = "184fedf5c4333778026282bbedf9a5338e1cdbbf";
+const expected = [
+  ["漏水", "請先關閉附近的水源開關，並移開怕濕的物品。"],
+  ["電力", "跳電時請先檢查總開關。"],
+  ["冷氣", "冷氣不冷時，請先確認遙控器為冷氣模式，並清洗濾網。"],
+  ["熱水器", "熱水器不熱時，請先確認瓦斯開關已打開；電熱水器請確認電源。"],
+  ["門鎖", "電子鎖沒有反應時，請先更換電池。"],
+  ["其他", null],
+] as const;
+const requireHere = createRequire(import.meta.url);
+function compile(source: string, mocks: Record<string, unknown>, globals: Record<string, unknown> = {}) {
+  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  const exports: Record<string, (...args: any[]) => any> = {}; // eslint-disable-line @typescript-eslint/no-explicit-any
+  new Function("require", "exports", ...Object.keys(globals), code)((name: string) => {
+    if (name in mocks) return mocks[name];
+    if (name === "react/jsx-runtime") return requireHere(name);
+    return {}; // unrelated imports are inert; every dependency used by these actions is supplied below
+  }, exports, ...Object.values(globals));
+  return exports;
+}
+const source = (path: string) => readFileSync(path, "utf8");
+
+test("TEN-56-AC11: six options and five tips match the approved R25 frame verbatim; no selection and 其他 have no tip", () => {
+  assert.deepEqual(category.REPAIR_CATEGORIES, expected.map(([name]) => name));
+  for (const [value, tip] of [...expected, ["", null] as const]) {
+    const html = renderToStaticMarkup(<RepairCategoryField initial={value} />);
+    assert.match(html, /<legend class="f">類別（選填）<\/legend>/);
+    assert.deepEqual([...html.matchAll(/class="t-rp-category-chip" aria-pressed="(?:true|false)">([^<]+)</g)].map(m => m[1]), expected.map(([name]) => name));
+    assert.equal((html.match(/aria-pressed="true"/g) ?? []).length, value ? 1 : 0);
+    assert.match(html, new RegExp(`name="repairCategory" value="${value}"`));
+    if (tip) assert.ok(html.includes(`data-testid="repair-category-tip">${tip}</p>`));
+    else assert.doesNotMatch(html, /repair-category-tip/);
+    assert.doesNotMatch(html, /required|disabled|type="submit"/);
+  }
+});
+
+test("TEN-56-AC11: clicking switches the actual chip state/tip; clicking again clears without any acknowledgement", () => {
+  let selection = "";
+  const { RepairCategoryField: Field } = compile(source("src/components/v3/tenant/repair-category.tsx"), {
+    react: { ...React, useState: () => [selection, (value: string) => { selection = value; }] },
+    "../../../lib/repair-category": category,
+  });
+  const buttons = (tree: React.ReactNode): React.ReactElement<{ onClick(): void; children: string }>[] => {
+    if (!React.isValidElement<{ children?: React.ReactNode }>(tree)) return [];
+    if (tree.type === "button") return [tree as React.ReactElement<{ onClick(): void; children: string }>];
+    return React.Children.toArray(tree.props.children).flatMap(buttons);
+  };
+  for (const [label, tip] of expected) {
+    buttons(Field({})).find(b => b.props.children === label)!.props.onClick();
+    const html = renderToStaticMarkup(Field({}));
+    assert.equal(selection, label);
+    if (tip) assert.ok(html.includes(tip));
+    else assert.doesNotMatch(html, /repair-category-tip/);
+  }
+  buttons(Field({})).find(b => b.props.children === "其他")!.props.onClick();
+  assert.equal(selection, "");
+  assert.doesNotMatch(renderToStaticMarkup(Field({})), /aria-pressed="true"|repair-category-tip/);
+});
+
+const form = (value?: string) => {
+  const f = new FormData();
+  for (const [key, text] of Object.entries({ leaseId: "lease", title: "Synthetic repair", description: "", visit: "authorised_entry", requestId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" })) f.set(key, text);
+  if (value !== undefined) f.set("repairCategory", value);
+  return f;
+};
+function actionHarness(visit: boolean, fail = false) {
+  const created: Record<string, unknown>[] = [];
+  const actions = compile(source(visit ? "src/server/b088-visit-actions.ts" : "src/server/actions.ts"), {
+    "./b128-repair-category": rules, "./b088-visit-rules": visits, "./errors": { FlowError },
+    "./repair-rules": { isUuid: () => true },
+    "./brand-v3": { brandV3EnabledForOrg: async () => true },
+    "./b088-visit": { tenantVisitEnabledForOrg: async () => true },
+    "./consent-gate": { requireCurrentConsent: async () => {} },
+    "./session": { getSession: async () => ({ kind: "tenant", orgId: "org", userId: "user" }) },
+    "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => s },
+    "./domain": { createTicket: async (_s: unknown, input: Record<string, unknown>) => {
+      created.push(input); if (fail) throw new FlowError("errors.required"); return "ticket";
+    } },
+    "next/navigation": { redirect: (url: string) => { throw Object.assign(new Error(url), { digest: `NEXT_REDIRECT;${url}` }); } },
+  });
+  return { created, call: (f: FormData) => visit ? actions.actionTenantRepairV3(null, f) : actions.actionTicket(f) };
+}
+
+test("TEN-56-AC11: both real server actions allow no category, persist every allowed value and refuse hostile fields before creating", async () => {
+  const quiet = console.error; console.error = () => {};
+  try {
+    for (const visit of [false, true]) {
+      for (const value of [undefined, "", ...expected.map(([name]) => name)]) {
+        const { created, call } = actionHarness(visit);
+        await assert.rejects(call(form(value)), /done=1&id=ticket/);
+        assert.equal(created.length, 1);
+        assert.equal(created[0].repairCategory, value === "" ? null : value);
+        assert.equal(created[0].category, "other", "legacy enum remains valid");
+      }
+      for (const bad of ["plumbing", "gas", "漏水 ", "__proto__", "<script>"]) {
+        const { created, call } = actionHarness(visit);
+        if (visit) assert.equal((await call(form(bad))).error, "errors.generic");
+        else await assert.rejects(call(form(bad)), /errors.generic/);
+        assert.equal(created.length, 0);
+      }
+      for (const mode of ["file", "duplicate"]) {
+        const f = form("漏水");
+        if (mode === "file") f.set("repairCategory", new Blob(["漏水"]), "category.txt");
+        else f.append("repairCategory", "電力");
+        const { created, call } = actionHarness(visit);
+        if (visit) assert.equal((await call(f)).error, "errors.generic");
+        else await assert.rejects(call(f), /errors.generic/);
+        assert.equal(created.length, 0);
+      }
+    }
+  } finally { console.error = quiet; }
+});
+
+test("TEN-56-AC11 / GS-02: a failed visit save retains the category, selection and tip", async () => {
+  const { call } = actionHarness(true, true);
+  const state = await call(form("熱水器"));
+  assert.equal(state.draft.repairCategory, "熱水器");
+  const html = renderToStaticMarkup(<NewRepairVisitForm leaseId="lease" requestId="request" action={async () => null}
+    labels={newRepairLabels(makeT("zh-TW"), "zh-TW")} initial={state} />);
+  assert.ok(html.includes(expected[3][1]));
+  assert.match(html, /name="repairCategory" value="熱水器"/);
+  assert.match(html, /aria-pressed="true">熱水器/);
+});
+
+function createBody(text: string) {
+  return text.slice(text.indexOf("export async function createTicket("), text.indexOf("\nexport async function updateTicket("));
+}
+function domainHarness(text: string, on = true) {
+  const statements: { sql: string; args: unknown[] }[] = [];
+  let reads = 0, transactions = 0;
+  const lease = { property_id: "property", unit_id: "unit", target_room_id: null, org_id: "org" };
+  const client = { query: async (sql: string, args: unknown[] = []) => { statements.push({ sql, args }); } };
+  const deps = {
+    FlowError, parseRepairCategory: rules.parseRepairCategory,
+    brandV3EnabledForOrg: async () => { reads++; return on; },
+    guardEffectiveSession: async (s: unknown) => s,
+    tx: async (_u: unknown, fn: (c: typeof client) => unknown) => { transactions++; return fn(client); },
+    withEffectiveAuthority: async (_c: unknown, _s: unknown, _p: unknown, fn: () => unknown) => fn(),
+    assertCustomAuthorityOn: async () => {}, assertCurrentArchiveCaller: async () => {},
+    one: async (_c: unknown, sql: string) => sql.includes("FROM leases") ? lease : { id: "ticket" },
+    maybe: async () => ({ id: "contact" }), admitLeaseArchiveAncestry: async () => lease,
+    nextTicketNumber: async () => 1001, requireOrgScope: () => "org", markTryout: async () => {},
+    recordInitialVisitOn: async () => { statements.push({ sql: "VISIT", args: [] }); },
+  };
+  return { create: compile(createBody(text), {}, deps).createTicket, statements, counts: () => ({ reads, transactions }) };
+}
+const tenant = { kind: "tenant", orgId: "org", userId: "user" };
+const input = { leaseId: "lease", category: "other", title: "Synthetic", description: "" };
+
+test("TEN-56-AC11: domain writes the category in the same tenant INSERT, before the visit; v2 SQL stays identical", async () => {
+  const head = source("src/server/domain.ts");
+  const before = execFileSync("git", ["show", `${BASE}:src/server/domain.ts`], { encoding: "utf8" });
+  for (const value of [null, ...expected.map(([name]) => name)]) {
+    const h = domainHarness(head);
+    assert.equal(await h.create(tenant, { ...input, repairCategory: value }, { choice: "authorised_entry" }), "ticket");
+    const insert = h.statements.find(s => s.sql.includes("INSERT INTO maintenance_tickets"))!;
+    assert.match(insert.sql, /reported_by_contact_id, repair_category/);
+    assert.match(insert.sql, /\$12,\$13\)/);
+    assert.equal(insert.args[12], value);
+    assert.equal(insert.args[0], tenant.orgId);
+    assert.equal(h.counts().transactions, 1);
+    assert.ok(h.statements.indexOf(insert) < h.statements.findIndex(s => s.sql === "VISIT"));
+  }
+  const old = domainHarness(before), current = domainHarness(head, false);
+  await old.create(tenant, input); await current.create(tenant, input);
+  assert.deepEqual(current.statements, old.statements);
+  assert.equal(current.counts().reads, 0, "legacy callers do not gain a brand lookup");
+  for (const [actor, value, flag] of [[tenant, "bogus", true], [tenant, "漏水", false], [{ ...tenant, kind: "staff" }, "漏水", true]] as const) {
+    const h = domainHarness(head, flag);
+    await assert.rejects(h.create(actor, { ...input, repairCategory: value }), FlowError);
+    assert.equal(h.counts().transactions, 0);
+  }
+});
+
+test("TEN-56-AC11: migration is transactional, bounded, nullable and constrained without privileges/functions/backfill; v2 page unchanged", () => {
+  const sql = source("supabase/migrations/20261124180000_b128_repair_category.sql");
+  assert.match(sql, /BEGIN;\s*SET LOCAL lock_timeout = '5s';/);
+  assert.match(sql, /ADD COLUMN repair_category text/);
+  assert.match(sql, /CHECK \(repair_category IS NULL OR repair_category IN \('漏水', '電力', '冷氣', '熱水器', '門鎖', '其他'\)\)/);
+  assert.match(sql, /COMMIT;\s*$/);
+  assert.doesNotMatch(sql, /\b(?:UPDATE|GRANT|REVOKE|FUNCTION|NOT NULL|DEFAULT|DISABLE)\b/i);
+  const page = "src/app/t/repair/page.tsx";
+  assert.equal(source(page), execFileSync("git", ["show", `${BASE}:${page}`], { encoding: "utf8" }));
+});

@@ -1,3 +1,4 @@
+import { RepairCategoryField } from "./repair-category";
 import React, { Suspense } from "react";
 import Link from "next/link";
 import { TenantLandingNotice, tenantLanding, type TenantLandingParams } from "../notifications/tenant-landing";
@@ -19,22 +20,12 @@ type FormAction = (formData: FormData) => void | Promise<void>;
 export type RepairParams = { error?: string; done?: string; id?: string; cancel?: string; cancelled?: string; change?: string; withdraw?: string; failed?: string; slots?: string };
 type Props = { session: Session; leaseId: string; company: string; params: RepairParams; actions: { ticket: FormAction; cancel: FormAction } };
 
-/** Today's 新增報修 form (same fields, names and action as the existing page), inside the v3 list's card. */
+/** Brand 3.0 form with TEN-56-AC11 optional category; legacy action remains shared. */
 function NewRepairForm({ t, leaseId, action }: { t: T; leaseId: string; action: FormAction }) {
   return <form action={action}>
     <input type="hidden" name="leaseId" value={leaseId} />
     <h3>{t("i_repair_new")}</h3>
-    <div className="fg">
-      <label className="f">{t("i_repair_type")}</label>
-      <select className="inp" name="category" data-testid="repair-category" defaultValue="">
-        <option value="">{t("i_choose")}</option>
-        <option value="plumbing">{t("i_cat_plumbing")}</option>
-        <option value="electrical">{t("i_cat_electrical")}</option>
-        <option value="appliance">{t("i_cat_appliance")}</option>
-        <option value="hvac">{t("i_cat_hvac")}</option>
-        <option value="other">{t("i_cat_other")}</option>
-      </select>
-    </div>
+    <RepairCategoryField />
     <div className="fg">
       <label className="f">{t("i_repair_short")}</label>
       <input className="inp" name="title" data-testid="repair-title" placeholder={t("i_ph_title")} defaultValue="" />
@@ -55,8 +46,7 @@ function NewRepairForm({ t, leaseId, action }: { t: T; leaseId: string; action: 
 export function newRepairLabels(t: T, locale: Session["locale"]): NewRepairLabels {
   const v = brandV3TenantVisitCopy(locale);
   return {
-    heading: t("i_repair_new"), type: t("i_repair_type"), choose: t("i_choose"),
-    categories: (["plumbing", "electrical", "appliance", "hvac", "other"] as const).map(value => ({ value, label: t(`i_cat_${value}`) })),
+    heading: t("i_repair_new"),
     short: t("i_repair_short"), titlePlaceholder: t("i_ph_title"), detail: t("i_repair_detail_optional"), submit: t("i_submit_repair"),
     required: t("i_required"), visitLabel: v.visitLabel, home: v.home, entry: v.entry, entryNote: v.entryNote, slotsLabel: v.slotsLabel,
     slots: SLOT_KINDS.map(value => ({ value, label: v.slots[value] })), saveFailed: v.saveFailed, retry: v.retry,

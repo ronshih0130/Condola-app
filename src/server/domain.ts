@@ -1,4 +1,5 @@
-import { brandV3ReadForOrg } from "./brand-v3";
+import { parseRepairCategory } from "./b128-repair-category";
+import { brandV3EnabledForOrg, brandV3ReadForOrg } from "./brand-v3";
 import { recordUsage, recordStoredFileUsage, recordPaperSignatureUsage, usageDedupeKey } from './usage-events';
 import { guardEffectiveSession, withEffectiveAuthority } from "@/server/b017-custom-role-governance";
 import { assertCustomAuthorityOn } from "./b017-custom-role-governance";
@@ -2652,12 +2653,14 @@ async function nextTicketNumber(orgId: string) {
 
 export async function createTicket(
   session: Session,
-  input: { leaseId: string; category: string; title: string; description: string; priority?: string },
+  input: { leaseId: string; category: string; title: string; description: string; priority?: string; repairCategory?: unknown },
   visit?: VisitInput & { requestId: string },
 ) {
   // B-088 (TEN-56-AC1): only the tenant 3.0 form passes a visit choice; without one, every statement below is unchanged.
   if (visit && session.kind !== "tenant") throw new FlowError("errors.forbidden");
   session = await guardEffectiveSession(session, "tickets.update");
+  const repairCategory = parseRepairCategory(input.repairCategory);
+  if (repairCategory !== undefined && (session.kind !== "tenant" || !(await brandV3EnabledForOrg(session.orgId)))) throw new FlowError("errors.notFound");
   if (!input.title.trim()) throw new FlowError("errors.required");
   const result = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "tickets.update", async () => {
     await assertCustomAuthorityOn(client, session, "tickets.update");
@@ -2685,8 +2688,8 @@ export async function createTicket(
       await client.query(
         `INSERT INTO maintenance_tickets (
            org_id, ticket_number, property_id, unit_id, room_id, lease_id, category, priority, status,
-           title, description, reported_by_user, reported_by_contact_id
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7::ticket_category,$8::ticket_priority,'open',$9,$10,$11,$12)`,
+           title, description, reported_by_user, reported_by_contact_id${repairCategory === undefined ? "" : ", repair_category"}
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7::ticket_category,$8::ticket_priority,'open',$9,$10,$11,$12${repairCategory === undefined ? "" : ",$13"})`,
         [
           lease.org_id,
           ticketNumber,
@@ -2700,6 +2703,7 @@ export async function createTicket(
           input.description.trim(),
           session.userId,
           contact.id,
+          ...(repairCategory === undefined ? [] : [repairCategory]),
         ],
       );
       // RETURNING is checked against SELECT policies before the new row is visible
