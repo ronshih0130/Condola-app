@@ -58,7 +58,7 @@ test("S4 states: already confirmed (no button), read error with retry inside the
   const failed = drawer({ state: "unavailable" });
   assert.ok(failed.includes("資料載入失敗")); assert.ok(anchors(failed).some(([href, label]) => href === `/m/payments?month=2026-11&tab=yours&confirm=${id(7)}` && label === "再試一次"));
   const forbidden = drawer({ state: "forbidden" });
-  assert.ok(forbidden.includes("你沒有權限看這頁")); assert.doesNotMatch(forbidden, /<form|btn pri/);
+  assert.ok(forbidden.includes("你沒有查看此頁的權限")); assert.doesNotMatch(forbidden, /<form|btn pri/);
   assert.doesNotMatch(renderToStaticMarkup(<MoneyLoading label="x" />).replace(/<[^>]+>/g, ""), /NT\$|\d/);
 });
 test("S4 reader SQL: a tenant-portal report of this organisation only; the reader never writes; actionConfirmPayment and confirmPayment are unchanged", () => {

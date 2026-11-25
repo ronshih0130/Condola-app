@@ -30,21 +30,21 @@ test("R3-LIST rows: tenant + address, 1–2 statuses, one outline 查看, no mon
 test("empty list: approved daily-ops wording and the existing create flow as the one primary", () => {
   const empty = { ...list, rows: [], total: 0, filteredCount: 0 };
   const html = renderList(empty);
-  for (const text of ["還沒有租約", "建立第一筆租約就會出現在這裡。", "建立租約"]) assert.ok(html.includes(text), text);
+  for (const text of ["尚無租約", "建立第一筆租約後，將顯示於此。", "建立租約"]) assert.ok(html.includes(text), text);
   assert.ok(anchors(html).some(([href, label]) => href === "/m/leases/new" && label === "建立租約"));
   assert.equal((html.match(/btn pri/g) ?? []).length, 1);
   const without = renderList(empty, {}, false);
-  assert.ok(without.includes("還沒有租約")); assert.ok(!without.includes("/m/leases/new")); assert.doesNotMatch(without, /btn pri/);
+  assert.ok(without.includes("尚無租約")); assert.ok(!without.includes("/m/leases/new")); assert.doesNotMatch(without, /btn pri/);
 });
 test("search with no result: MGT-112-AC6 copy and 清除搜尋 back to the full list", () => {
   const html = renderList({ ...list, q: "nobody", rows: [], filteredCount: 0 });
   for (const text of ["找不到符合的結果", "換個關鍵字，或清除搜尋看全部。", "清除搜尋"]) assert.ok(html.includes(text), text);
   assert.ok(anchors(html).some(([href, label]) => href === "/m/leases" && label === "清除搜尋"));
-  assert.ok(!html.includes("還沒有租約")); assert.match(html, /value="nobody"/);
+  assert.ok(!html.includes("尚無租約")); assert.match(html, /value="nobody"/);
 });
 test("list 403 (P-ACC): the row's own copy, no buttons; error keeps the typed search; loading has no numbers", () => {
   const denied = renderList({ state: "forbidden" });
-  assert.ok(denied.includes("你沒有權限看這頁")); assert.ok(denied.includes("這裡只有管理員和經理能看。"));
+  assert.ok(denied.includes("你沒有查看此頁的權限")); assert.ok(denied.includes("此頁僅限管理員和經理查看。"));
   assert.doesNotMatch(denied, /<a |<button|<input/);
   const failed = renderList({ state: "unavailable" }, { q: "a&b" });
   assert.ok(failed.includes("資料載入失敗")); assert.match(failed, /value="a&amp;b"/);
@@ -68,7 +68,7 @@ test("past the last page: 上一頁 opens the actual last page, never page 1 or 
   const html = renderList({ ...list, page: 7, lastPage: 3, filteredCount: 120, total: 120, rows: [] }, { page: "7" });
   assert.deepEqual(anchors(html), [["/m/leases?page=3", "上一頁"]]);
   assert.equal(navLabels(html).length, 0);
-  for (const text of ["還沒有租約", "找不到符合的結果"]) assert.ok(!html.includes(text), text);
+  for (const text of ["尚無租約", "找不到符合的結果"]) assert.ok(!html.includes(text), text);
   const searched = renderList({ ...list, q: "x", page: 4, lastPage: 1, filteredCount: 2, total: 120, rows: [] }, { q: "x", page: "4" });
   assert.deepEqual(anchors(searched).filter(([, label]) => label === "上一頁"), [["/m/leases?q=x", "上一頁"]]);
   assert.ok(!searched.includes("找不到符合的結果"));

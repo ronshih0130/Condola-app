@@ -69,7 +69,7 @@ test("S3 states: P-ACC read only (field names, no input or button), no gaps, for
     gaps: [{ contactId: id(11), name: "Synthetic A", primary: true, missingEmail: true }, { contactId: id(12), name: "Synthetic B", primary: false, missingEmail: true }] }));
   assert.ok(two.includes("租客 Email・Synthetic B")); assert.ok(two.includes("Synthetic A、Synthetic B"));
   const forbidden = panel({ state: "forbidden" });
-  for (const text of ["你沒有權限看這頁", "這裡只有管理員和經理能看。"]) assert.ok(forbidden.includes(text));
+  for (const text of ["你沒有查看此頁的權限", "此頁僅限管理員和經理查看。"]) assert.ok(forbidden.includes(text));
   const failed = panel({ state: "unavailable" });
   assert.ok(failed.includes("資料載入失敗")); assert.ok(anchors(failed).some(([href, label]) => href === `/m/leases?q=a&lease=${id(1)}` && label === "再試一次"));
 });

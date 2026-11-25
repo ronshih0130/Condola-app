@@ -80,7 +80,7 @@ test("OWN-33-AC4 states: error with retry to the same URL; B1-NOPERM names nothi
   const err = renderToStaticMarkup(<OwnerUnitError locale="zh-TW" retryHref={href} />);
   assert.match(err, /目前無法載入，請再試一次。.*href="\/o\/units\/[^"]+\?room=[^"]+">再試一次/);
   const noperm = renderToStaticMarkup(<OwnerUnitNoPerm locale="zh-TW" />);
-  assert.match(noperm, /你目前的角色看不到這一頁/); assert.doesNotMatch(noperm, /信義路|陳怡君/);
+  assert.match(noperm, /你目前的角色無法查看此頁/); assert.doesNotMatch(noperm, /信義路|陳怡君/);
 });
 
 test("RO-UNITS list: each leased line is one link to its panel (room carries ?room=); vacant lines stay plain", () => {
@@ -146,6 +146,7 @@ async function runRoute(opts: { v3: boolean; result?: unknown; unitId?: string; 
   const reader = requireHere("./b092-owner-unit") as typeof import("./b092-owner-unit");
   const mocks = {
     "next/navigation": { notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); } },
+    "@/components/v3/paper-contract/owner-entry": { OwnerPaperEntry: () => null },
     "@/components/v3/owner/unit": unitView,
     "@/components/v3/owner/units": { ownerUnitHref: (row: { unitId: string; roomId: string | null }) => `/o/units/${row.unitId}${row.roomId ? `?room=${row.roomId}` : ""}` },
     // The real reader's id validation runs (bad ids → forbidden with no DB call); the gateway call is replaced.

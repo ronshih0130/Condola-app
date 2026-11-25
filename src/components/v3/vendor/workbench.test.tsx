@@ -128,7 +128,7 @@ test("GS-02 / VEN-14-AC6: read error in place with one solid 再試一次 that r
 test("GS-03 / B1-NOPERM for a wrong persona: drawing 26, the approved sentence, one home action, scoped tokens", () => {
   const markup = html(<VendorNoPerm locale="zh-TW" />);
   assert.match(markup, /data-v3-illustration="26"/);
-  assert.ok(markup.includes("你目前的角色看不到這一頁，需要的話請公司管理員幫你開。"));
+  assert.ok(markup.includes("你目前的角色無法查看此頁。如有需要，請公司管理員為你開啟權限。"));
   assert.match(markup, /<a class="vendor-noperm-home" href="\/">回到首頁<\/a>/);
   assert.match(markup, /--c-primary:/); assert.match(markup, /href="\/brand\/v3\/vendor\.css"/);
   assert.doesNotMatch(markup, /工作台|未結案件|待收款/);

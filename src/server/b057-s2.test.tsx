@@ -79,8 +79,23 @@ test("S2 MGT-116-AC7: TIX empty with one primary, skeleton, error in place, P-AC
   const failed = renderToStaticMarkup(<RepairsView data={{ state: "unavailable" }} locale="zh-TW" params={{ filter: "cancelled" }} />);
   assert.ok(failed.includes("資料載入失敗")); assert.ok(anchors(failed).some(([href, label]) => href === "/m/tickets?filter=cancelled" && label === "再試一次"));
   const forbidden = renderToStaticMarkup(<RepairsForbidden locale="zh-TW" />);
-  for (const text of ["你沒有權限看這頁", "這裡只有管理員、經理和維修人員能看。"]) assert.ok(forbidden.includes(text), text);
+  for (const text of ["你沒有查看此頁的權限", "此頁僅限管理員、經理和維修人員查看。"]) assert.ok(forbidden.includes(text), text);
   assert.doesNotMatch(forbidden, /<a |<button/);
+});
+
+// Spec-Change: 07-brand/brand-3.0-1113/screens.md § Round 23 (R23-*).
+test("B-125 R23-REPAIR-MNT-EMPTY / MGT-116-AC7, MGT-118-AC3: maintenance empty copy has no button", () => {
+  // The reader admits only admin, manager and maintenance; only maintenance cannot dispatch.
+  for (const notice of [true, false]) for (const filter of ["default", "cancelled"] as const) {
+    const html = renderToStaticMarkup(<RepairsView data={list([], { open: 0, cancelled: 0, canDispatch: false, notice, filter })} locale="zh-TW" params={{ filter }} />);
+    assert.ok(html.includes("尚無分派給你的工單。"));
+    assert.ok(html.includes("管理員將單位分派給你之後，該單位的報修會出現在此處。"));
+    assert.doesNotMatch(html, /<a |<button|幫租客新增報修/);
+  }
+  const populated = renderToStaticMarkup(<RepairsView data={list([row(1, "in_progress")], { canDispatch: false, notice: true })} locale="zh-TW" params={{}} />);
+  assert.ok(!populated.includes("尚無分派給你的工單。"));
+  const filtered = renderToStaticMarkup(<RepairsView data={list([], { open: 2, cancelled: 0, canDispatch: false, filter: "cancelled" })} locale="zh-TW" params={{ filter: "cancelled" }} />);
+  assert.ok(!filtered.includes("尚無分派給你的工單。"), "an empty filter is not an unassigned maintenance member");
 });
 
 // ---- Drawers ----
@@ -99,9 +114,9 @@ test("S2 fix-dispatch + R10-DISPATCH-VEN (D1/D6 = A): 指定處理, 內部維修
   const noVendor = renderToStaticMarkup(<DispatchDrawer panel={p} locale="zh-TW" params={{}} closeHref="/m/tickets" vendors={null} action={noop} />);
   assert.ok(!noVendor.includes("聯絡時段")); assert.match(noVendor, /name="handler" value="internal"/);
   const failed = renderToStaticMarkup(<DispatchDrawer panel={p} locale="zh-TW" params={{ failed: "1" }} closeHref="/m/tickets" vendors={null} action={noop} />);
-  assert.ok(failed.includes("沒有存成功，請再試一次。"));
+  assert.ok(failed.includes("儲存未完成，請再試一次。"));
   const mnt = renderToStaticMarkup(<DispatchDrawer panel={{ state: "forbidden" }} locale="zh-TW" params={{}} closeHref="/m/tickets" vendors={null} action={noop} />);
-  assert.ok(mnt.includes("你沒有權限看這頁")); assert.doesNotMatch(mnt, /<form/);
+  assert.ok(mnt.includes("你沒有查看此頁的權限")); assert.ok(mnt.includes("此頁僅限管理員和經理查看。")); assert.doesNotMatch(mnt, /<form/);
   const err = renderToStaticMarkup(<DispatchDrawer panel={{ state: "unavailable" }} locale="zh-TW" params={{ panel: "dispatch", ticket: id(9) }} closeHref="/m/tickets" vendors={null} action={noop} />);
   assert.ok(err.includes("資料載入失敗")); assert.ok(anchors(err).some(([href, label]) => href === `/m/tickets?panel=dispatch&ticket=${id(9)}` && label === "再試一次"));
 });
@@ -243,6 +258,6 @@ test("Codex S2 r1: a committed vendor dispatch whose 備註 fails reports it, an
   assert.deepEqual(trace, ["note:gate 1234", `redirect:/m/tickets?panel=dispatched&ticket=${id(9)}`], "no second dispatch");
   const html = renderToStaticMarkup(<DispatchedDrawer locale="zh-TW" closeHref="/m/tickets" dispatched={{ vendor: "V", link: "http://localhost/v/abc" }}
     noteRetry={{ ticketId: id(9), filter: "", action: async () => {} }} />);
-  for (const text of ["沒有存成功，請再試一次。", "備註", "再試一次", "複製連結"]) assert.ok(html.includes(text), text);
+  for (const text of ["儲存未完成，請再試一次。", "備註", "再試一次", "複製連結"]) assert.ok(html.includes(text), text);
   assert.match(html, /name="note"/);
 });

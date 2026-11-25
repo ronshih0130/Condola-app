@@ -104,7 +104,7 @@ test("B-063 vendor workbench: own linked jobs only, amounts waiting, denial matr
           const html = renderToStaticMarkup(element);
           if (html === legacyHtml) return "panel";
           if (html.includes('data-testid="vendor-noperm"') && html.includes('data-v3-illustration="26"')
-            && html.includes("你目前的角色看不到這一頁，需要的話請公司管理員幫你開。") && html.includes(">回到首頁</a>")) return "noperm";
+            && html.includes("你目前的角色無法查看此頁。如有需要，請公司管理員為你開啟權限。") && html.includes(">回到首頁</a>")) return "noperm";
           return `unexpected html ${html.slice(0, 120)}`;
         }
         // The ON screen streams async server content (RSC only), so it is identified by its component.
