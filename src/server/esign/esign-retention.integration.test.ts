@@ -530,3 +530,27 @@ test("e-sign retention extensions and gated post-retention disposal", async () =
     }
   });
 });
+
+
+// S-B: use actual protected LINE evidence, not an FK-only surrogate.
+test("S3ALINE-AUTH-7 disposal purges LINE evidence before signers and retains minimal tombstone", async () => {
+  const { lineFixture } = await import("./line-test-fixture");
+  const { LineIdentity } = await import("./line-identity");
+  await withClient(async c => {
+    await c.query("BEGIN");
+    try {
+      const f=await lineFixture(c,false,true);
+      const flow=new LineIdentity({enabled:()=>true,callbackOrigin:"https://sign.example.test",
+        run:async(s,work)=>{await c.query("SELECT set_config('request.jwt.claim.sub',$1,true)",[s.userId]);return work(c);}});
+      await flow.start(f.parties[1],{caseId:f.caseId,versionId:f.versionId});
+      assert.equal((await c.query("SELECT count(*)::int n FROM app.b033_line_flows WHERE esign_case_id=$1",[f.caseId])).rows[0].n,1);
+      await c.query("INSERT INTO platform_settings(key,value) VALUES('esign_disposal_enabled','true') ON CONFLICT(key) DO UPDATE SET value=excluded.value");
+      await c.query("SELECT * FROM public.esign_dispose_expired(false,10000)");
+      assert.equal((await c.query("SELECT count(*)::int n FROM app.b033_line_flows WHERE esign_case_id=$1",[f.caseId])).rows[0].n,0);
+      assert.equal((await c.query("SELECT count(*)::int n FROM esign_cases WHERE id=$1",[f.caseId])).rows[0].n,0);
+      const tomb=(await c.query("SELECT * FROM esign_disposals WHERE case_id=$1",[f.caseId])).rows[0];
+      assert.equal(tomb.line_evidence_count,1);
+      assert.deepEqual(Object.keys(tomb).sort(),['case_id','org_id','lease_id','effective_retention','final_digests','disposed_at','disposed_by','line_evidence_count'].sort());
+    } finally { await c.query("ROLLBACK"); }
+  });
+});

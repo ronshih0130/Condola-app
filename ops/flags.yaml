@@ -1,5 +1,23 @@
 # Scope: explicit new Mode B controls; older source registry reconciliation remains incomplete.
 flags:
+  ESIGN_LINE_ENABLED:
+    owner: Ron
+    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "ESIGN_LINE_ENABLED, ESIGN_ENABLED and LINE_PLATFORM_ENABLED must all be true; platform_settings.esign_line_identity enabled plus org allowlist"
+    org_override: "esign_line_identity, esign, brand_v2, brand_v3 and the matching LINE portal must all be true"
+    activation: "OFF-only slice 1; injected provider only; no UI, outbound or hosted activation authorized"
+
+  esign_line_identity:
+    owner: Ron
+    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "ESIGN_LINE_ENABLED, ESIGN_ENABLED and LINE_PLATFORM_ENABLED must all be true; platform_settings.esign_line_identity enabled plus org allowlist"
+    org_override: "esign_line_identity, esign, brand_v2, brand_v3 and the matching LINE portal must all be true"
+    activation: "OFF-only slice 1; injected provider only; no UI, outbound or hosted activation authorized"
+
   brand_v3:
     owner: Ron
     expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"

@@ -327,6 +327,24 @@ export class EsignRepo {
     });
   }
 
+  /** Dedicated LINE adapter only. DB guard consumes protected evidence in this same transaction.
+   * No boolean verifier or public WorkflowEvent can bypass that guard. */
+  async recordLineIdentity(actor: Actor, caseId: string, versionId: string, at: string, proof: { flowId: string; sessionId: string }) {
+    return this.run(actor.userId, async (client) => {
+      requireValue(actor.kind === "tenant" || actor.kind === "owner", "LINE signer unavailable");
+      await this.lock(client, actor, caseId, versionId, true);
+      const { state } = await this.load(client, caseId);
+      const v = state.versions.find(x => x.id === versionId);
+      requireValue(v?.v3 && v.signers.some(s => s.id === actor.userId && s.role === actor.kind), "LINE signer unavailable");
+      const after = transition(state, { type: "check_identity", versionId, signerId: actor.userId,
+        actorId: actor.userId, role: actor.kind, method: "line", codeMatches: true, at });
+      after.audit[after.audit.length - 1].identityProof = proof;
+      await this.save(client, caseId, state, after);
+      await assertCurrentArchiveCaller(client, actor);
+      return after;
+    });
+  }
+
   async recordEmailStep(actor: Actor, caseId: string, input: {
     versionId: string; signerId: string; at: string; response: string;
   }): Promise<SigningCase> {
