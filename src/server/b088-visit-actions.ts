@@ -1,5 +1,6 @@
 "use server";
 
+import { repairCategoryInput } from "./b128-repair-category";
 import { redirect } from "next/navigation";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { brandV3EnabledForOrg } from "./brand-v3";
@@ -68,6 +69,7 @@ export async function actionTenantRepairV3(prev: RepairCreateState, formData: Fo
     if (visit === "required") throw new FlowError("errors.required");
     if (visit === "invalid") throw new FlowError("errors.generic");
     id = await createTicket(session, {
+      ...repairCategoryInput(formData),
       leaseId: text(formData.get("leaseId")),
       category: draft.category || "other",
       title: draft.title,

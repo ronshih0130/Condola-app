@@ -291,6 +291,7 @@ function repairRouteMocks(state: RepairState) {
     get "../../../i18n/lanes/brand-v3-tenant-visit"() { return requireHere("../i18n/lanes/brand-v3-tenant-visit"); },
     get "../../../server/b088-visit-rules"() { return requireHere("./b088-visit-rules"); },
     "../../../server/b088-visit-actions": { actionTenantRepairV3: "/ticket-v3", actionRespondTime: "/respond", actionWithdrawEntry: "/withdraw" },
+    get "./repair-category"() { return requireHere("../components/v3/tenant/repair-category"); },
     get "./repair-new-visit"() { return requireHere("../components/v3/tenant/repair-new-visit"); },
     "../../../server/repair-rules": repairRules,
     "../../../server/types": {},
@@ -309,11 +310,12 @@ test("TEN-56 ON: /t/repair shows the list or the own repair's progress with toda
   const list = await renderRepairRoute({});
   assert.match(list, /data-view="list"/);
   assert.match(list, /id="new-repair"><form action="\/ticket"><input type="hidden" name="leaseId" value="lease-a"\/><h3>i_repair_new<\/h3>/);
-  assert.ok(list.includes('<select class="inp" name="category" data-testid="repair-category"><option value="" selected="">i_choose</option><option value="plumbing">i_cat_plumbing</option>'
-    + '<option value="electrical">i_cat_electrical</option><option value="appliance">i_cat_appliance</option><option value="hvac">i_cat_hvac</option><option value="other">i_cat_other</option></select>'
-    + '</div><div class="fg"><label class="f">i_repair_short</label><input class="inp" data-testid="repair-title" placeholder="i_ph_title" name="title" value=""/></div>'
+  // Spec-Change: stories.md Round 25 TEN-56-AC11; the remaining form stays intact.
+  assert.match(list, /<legend class="f">類別（選填）<\/legend>/);
+  assert.deepEqual([...list.matchAll(/class="t-rp-category-chip" aria-pressed="false">([^<]+)</g)].map(m => m[1]), ["漏水", "電力", "冷氣", "熱水器", "門鎖", "其他"]);
+  assert.ok(list.includes('<div class="fg"><label class="f">i_repair_short</label><input class="inp" data-testid="repair-title" placeholder="i_ph_title" name="title" value=""/></div>'
     + '<div class="fg"><label class="f">i_repair_detail_optional</label><textarea class="inp" name="description"></textarea></div>'
-    + '<button class="btn pri block" type="submit" data-testid="submit-repair">i_submit_repair</button></form>'), "today's fields, names and options");
+    + '<button class="btn pri block" type="submit" data-testid="submit-repair">i_submit_repair</button></form>'));
   assert.equal((list.match(/btn pri/g) ?? []).length, 1, "the only solid button is today's 送出報修");
   assert.match(await renderRepairRoute({}, { repairs: [] }), /data-testid="repair-tenant-empty"><svg class="v3-illustration" data-v3-illustration="08"[^>]*>.*?<\/svg><p><b>i_repair_tenant_empty<\/b><\/p><p class="t-rp-muted">i_repair_tenant_empty_hint<\/p>/);
   assert.match(await renderRepairRoute({ done: "1" }), /data-testid="repair-sent"><p>i_repair_success_hint<\/p>/);

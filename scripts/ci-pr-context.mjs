@@ -27,7 +27,7 @@
 //     rules (R2 Spec-Change, R4 Verification) need a PR body.
 //
 // API reads use $GH_API_TOKEN when set (the workflow's read-only token) and
-// retry without it on 401/403 (the repository is public). Nothing is written
+// retry without it on 401/403 (the repository was public; it is private since 2026-11-23). Nothing is written
 // to the API; the token is never printed.
 import fs from 'node:fs';
 import path from 'node:path';

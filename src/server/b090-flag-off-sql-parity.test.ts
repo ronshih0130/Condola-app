@@ -430,7 +430,12 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
     // B-078 CEO ruling (a): queries.ts also carries exactly the two legacy /m/bank cash exclusions.
     // Spec-Change (B-117 PR-061 a; TEN-53-AC9a): ui.tsx statusKey also labels the two B-117 statuses (one edit).
     const expected = file === "src/server/queries.ts" ? withQueriesEdits(show(S3_BASE, file))
-      : file === "src/components/ui.tsx" ? withB117UiEdits(show(S3_BASE, file)) : show(S3_BASE, file);
+      : file === "src/components/ui.tsx" ? withB117UiEdits(show(S3_BASE, file))
+      // Spec-Change: Round 25 TEN-56-AC11 adds only optional category parsing to the shared create action.
+      : file === "src/server/actions.ts" ? show(S3_BASE, file)
+        .replace('import { paymentReturnTo }', 'import { repairCategoryInput } from "./b128-repair-category";\nimport { paymentReturnTo }')
+        .replace('    const id = await createTicket(session, {\n', '    const id = await createTicket(session, {\n      ...repairCategoryInput(formData),\n')
+      : show(S3_BASE, file);
     assert.equal(readFileSync(file, "utf8"), expected, `${file} is origin/main's`);
   }
   const callers = (pattern: string) => grep(pattern).filter(file => !/\.test\.tsx?$/.test(file));
