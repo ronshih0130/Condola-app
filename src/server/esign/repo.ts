@@ -88,6 +88,11 @@ function requireValue(value: unknown, message: string): asserts value {
 
 /** Each operation locks the case before reading domain state. The injected runner
  * must provide a service_role transaction and set the authenticated actor claim.
+ * Exception: line-identity.ts injects its owner-login withClient transaction for
+ * recordLineIdentity. Its owner-only record/consume helpers cannot run as service_role.
+ * That runner sets actor/org/environment claims and holds signing locks; proof,
+ * signer/version projections and existing audits commit or roll back together.
+ * It does not use svcOn/withUsageTransaction: identity completion emits no usage event.
  * Actor IDs and org IDs must come from the authenticated server session.
  */
 export class EsignRepo {
@@ -323,6 +328,24 @@ export class EsignRepo {
       const after = transition(state, { ...event, actorId: actor.userId, role: eventRole } as Event);
       await this.save(client, caseId, state, after);
       if(event.type!=='void' && event.type!=='object')await assertCurrentArchiveCaller(client,actor);
+      return after;
+    });
+  }
+
+  /** Dedicated LINE adapter only. DB guard consumes protected evidence in this same transaction.
+   * No boolean verifier or public WorkflowEvent can bypass that guard. */
+  async recordLineIdentity(actor: Actor, caseId: string, versionId: string, at: string, proof: { flowId: string; sessionId: string }) {
+    return this.run(actor.userId, async (client) => {
+      requireValue(actor.kind === "tenant" || actor.kind === "owner", "LINE signer unavailable");
+      await this.lock(client, actor, caseId, versionId, true);
+      const { state } = await this.load(client, caseId);
+      const v = state.versions.find(x => x.id === versionId);
+      requireValue(v?.v3 && v.signers.some(s => s.id === actor.userId && s.role === actor.kind), "LINE signer unavailable");
+      const after = transition(state, { type: "check_identity", versionId, signerId: actor.userId,
+        actorId: actor.userId, role: actor.kind, method: "line", codeMatches: true, at });
+      after.audit[after.audit.length - 1].identityProof = proof;
+      await this.save(client, caseId, state, after);
+      await assertCurrentArchiveCaller(client, actor);
       return after;
     });
   }

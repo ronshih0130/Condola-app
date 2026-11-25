@@ -22,6 +22,10 @@ const added = {
     addOnly: false,
     reason: "B-120 PLT-55 binding review amendments: private RLS occurrence/recipient/owner/preferences and admission epochs, source savepoint triggers, effective-brand legacy LINE suppression and matching B-028 Email ownership, single-attempt B-028 fence, shared B-033 fallback/expiry. Not add-only: replaces latest delivery/legacy enable functions, extends B-028 center source/kind constraints and preserves legacy job uniqueness with a partial index excluding B-120 event-keyed bells; preflights all 12 replaced bodies and all three changed constraints; replaces center validators and B-064 readers for bell-only availability independent of outbound. Defaults OFF. No migration application or outbound authorization implied.",
   },
+  "supabase/migrations/20261124190000_b001_s3a_line.sql": {
+    addOnly: false,
+    reason: "B001 S3a-line AUTH-1..7: protected single-use LINE evidence, NOLOGIN writer, invoker plain-DML fence including runtime superuser, exact legacy column grants, signer/version guards and retention purge. md5 preflights; default-OFF gates. Runtime server code remains trusted (integrator S-A); no login role/bootstrap change or provider/outbound activation.",
+  },
   "supabase/migrations/20261124170000_b001_s3a_mail_copy.sql": {
     addOnly: false,
     reason: "B001-S3a-mail Round 24: signing invitation binding/expiry triggers and backfill; refuses rotation during open signing, preserves invitations reused by open versions; three pinned-search-path functions with restricted grants; md5-preflighted replacement of b028_delivery_claim adds generic signing-email suppression. No flag activation. Apply after 20261124150000.",
