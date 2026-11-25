@@ -10,6 +10,7 @@ import { produceNotificationEvent } from "./notification-event-producers";
 import { publicSiteOrigin } from "./signup-gotrue";
 import { assertStaff, type Session } from "./types";
 
+// Ordinary invites only. Signing references are bound to sign_by by bindPortalInviteForSigning and the DB guard.
 export const PORTAL_INVITE_DAYS = 7;
 
 const APP_HOSTS = new Set(["app.condola.app", "staging.condola.app"]);
@@ -265,11 +266,49 @@ async function readLogin(client: Client, userId: string) {
 async function withServiceRole<T>(client: Client, fn: () => Promise<T>, restore: "authenticated" | "reset") {
   await client.query(`RESET ROLE`);
   await client.query(`SET LOCAL ROLE service_role`);
+  let failed = false;
   try {
     return await fn();
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    await client.query(restore === "authenticated" ? `SET LOCAL ROLE authenticated` : `RESET ROLE`);
+    try {
+      await client.query(restore === "authenticated" ? `SET LOCAL ROLE authenticated` : `RESET ROLE`);
+    } catch (error) {
+      // A SQL refusal aborts the transaction: SET/RESET then raises 25P02.
+      // Keep the original SQLSTATE for tx's rollback/mapDbError boundary.
+      // Cleanup failure after success still fails closed and rolls back.
+      if (!failed) throw error;
+    }
   }
+}
+
+/** Round 24 AC8/AC11: override the generic seven-day expiry only from a matching persisted signing.
+ * The additive DB guard validates org/contact/role/lease and fences terminal signing races. */
+export async function bindPortalInviteForSigning(client: Pick<Client, "query">, orgId: string, invitationId: string, versionId: string) {
+  const row = await client.query(
+    `UPDATE invitations i SET signing_version_id=v.id, expires_at=v.sign_by
+       FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id
+      WHERE i.id=$1 AND i.org_id=$2 AND ec.org_id=i.org_id AND v.id=$3
+        AND v.state->>'v3'='true' AND v.status IN ('sent','partially_signed')
+        AND coalesce(v.state->>'halted','')='' AND v.sign_by > clock_timestamp()
+        AND i.status='pending' AND EXISTS (
+          SELECT 1 FROM jsonb_array_elements(v.state->'pendingSigners') p
+           WHERE p->>'invitationId'=i.id::text AND p->>'contactId'=i.contact_id::text
+             AND p->>'role'=i.kind::text AND (i.kind='owner' OR i.lease_id=ec.lease_id))`,
+    [invitationId, orgId, versionId]);
+  if (row.rowCount !== 1) throw new FlowError("errors.portalRenew");
+}
+
+/** B001-S3a-mail: scoped protected-store read inside the already admitted service transaction.
+ * No role changes: the caller keeps its signing transaction's service_role. Never return this token to UI/audit. */
+export async function readPortalTokenForSigning(client: Pick<Client, "query">, orgId: string, invitationId: string) {
+  const row = await client.query<{ token: string }>(
+    `SELECT s.token FROM portal_invite_secrets s JOIN invitations i ON i.id=s.invitation_id
+      WHERE i.id=$1 AND i.org_id=$2 AND i.status='pending' AND i.expires_at > clock_timestamp()`,
+    [invitationId, orgId]);
+  return row.rows[0]?.token ?? null;
 }
 
 async function readPortalToken(client: Client, invitationId: string) {
@@ -311,7 +350,7 @@ export async function deletePortalInviteSecret(client: Client, invitationId: str
 
 export async function issuePortalInvite(
   session: Session,
-  input: { kind: "owner" | "tenant"; contactId: string; pageId: string; leaseId?: string; rotate?: boolean },
+  input: { kind: "owner" | "tenant"; contactId: string; pageId: string; leaseId?: string; rotate?: boolean; signing?: boolean },
   requestOrigin: string,
 ) {
   session = await guardEffectiveSession(session, "leases.edit");
@@ -424,7 +463,7 @@ export async function issuePortalInvite(
           ],
         );
         await savePortalInviteSecret(client, row.id, token);
-        await produceNotificationEvent(client, session.orgId, "invitation", row.id);
+        if (!input.signing) await produceNotificationEvent(client, session.orgId, "invitation", row.id);
         return {
           activated: false as const,
           reused: false as const,

@@ -1,5 +1,6 @@
 {
   "name": "condola-esign-evidence",
   "compatibility_date": "2026-10-26",
-  "compatibility_flags": ["nodejs_compat"]
+  "compatibility_flags": ["nodejs_compat"],
+  "vars": { "ESIGN_V3_MAIL_ENABLED": "false" }
 }

@@ -10,6 +10,7 @@ import { requireCurrentConsent } from "../consent-gate";
 import { getSession } from "../session";
 import { EsignUnavailable, esignAvailableFor, esignEnabled } from "./access";
 import type { Stroke } from "./rules";
+import { MailDispatchError3 } from "./mail-v3";
 import { sendSigning3 } from "./send3";
 import { esignFlowV3, type StepCommand3 } from "./v3";
 
@@ -33,8 +34,12 @@ function refresh(leaseId: string) {
   revalidatePath("/t/lease");
   revalidatePath("/o/leases/" + leaseId + "/esign");
 }
-type Result = { ok: true; leaseId: string; completion?: "done" | "complete"; emailOutcome?: "unknown" } | { ok: false; error: string };
+type Result = { ok: true; leaseId: string; completion?: "done" | "complete"; emailOutcome?: "sent" | "unknown" }
+  | { ok: false; error: string; emailOutcome?: "rejected" | "paused" | "unknown" };
 const failed = (error: unknown): Result => {
+  if (error instanceof MailDispatchError3) {
+    return { ok: false, error: 'errors.generic', emailOutcome: error.outcome };
+  }
   if (error instanceof EsignUnavailable) notFound();
   return { ok: false, error: error instanceof Error && "key" in error ? String((error as { key: string }).key) : "errors.generic" };
 };
@@ -68,11 +73,12 @@ export async function actionEsignStep3(form: FormData): Promise<Result> {
   await requireCurrentConsent();
   const session = await admitted();
   try {
-    const base = { caseId: text(form, "caseId"), versionId: text(form, "versionId") };
     const step = text(form, "step");
+    if (step === "email") throw new EsignUnavailable("Use the Email request action");
+    const base = { caseId: text(form, "caseId"), versionId: text(form, "versionId") };
     let command: StepCommand3;
     switch (step) {
-      case "consent": case "object": case "email": case "review": command = { ...base, type: step }; break;
+      case "consent": case "object": case "review": command = { ...base, type: step }; break;
       case "confirm": command = { ...base, type: "confirm", response: text(form, "response") }; break;
       case "void": command = { ...base, type: "void", reason: text(form, "reason") }; break;
       case "document": command = { ...base, type: "document", signerId: text(form, "signerId"),
@@ -96,5 +102,17 @@ export async function actionEsignSign3(input: { caseId: string; versionId: strin
       digest: input.digest, strokes: input.strokes, ip, userAgent: h.get("user-agent") ?? "" });
     // Dynamic routes read fresh on navigation; do not replace the current visit's done frame.
     return { ok: true, ...result };
+  } catch (error) { return failed(error); }
+}
+
+/** TEN-60-AC5: mail-only admission before reading any FormData. Other signing steps stay independent. */
+export async function actionEsignEmail3(form: FormData): Promise<Result> {
+  await requireCurrentConsent();
+  const session = await admitted();
+  try {
+    if (!(await esignFlowV3.emailAvailable(session))) throw new EsignUnavailable("Email unavailable");
+    const result = await esignFlowV3.step(session, { type: "email", caseId: text(form, "caseId"), versionId: text(form, "versionId") });
+    refresh(result.leaseId);
+    return { ok: true, leaseId: result.leaseId, emailOutcome: result.emailOutcome };
   } catch (error) { return failed(error); }
 }

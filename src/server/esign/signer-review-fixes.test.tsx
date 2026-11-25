@@ -14,6 +14,7 @@ import { signerLeaseUI3, signerTasksUI3, ownerLeaseFilesUI3, type SignerReadDeps
 import { EsignDenied, EsignUnavailable } from './access';
 import { brandV3ReadForOrg } from '../brand-v3';
 import { EsignFlowV3 } from './v3';
+import { buildStoredConsent } from '../consent';
 import type { Session } from '../types';
 
 const session = { kind: 'tenant', orgId: 'org' } as Session;
@@ -53,9 +54,16 @@ test('TEN-60 S1: deadline exactly matches the approved weekday format', () => {
   assert.equal(signingDate3('2026-12-01T16:00:00Z', 'Asia/Taipei'), '12/01（二）');
   assert.equal(signingDate3('2026-11-02T08:00:00Z', 'America/Los_Angeles'), '11/01（日）');
 });
-test('TEN-60 S11: transport availability is explicit and never sends', () => {
-  assert.deepEqual(new EsignFlowV3().identityAvailability(), { email: false, line: false });
-  assert.deepEqual(new EsignFlowV3({ mail: async () => { throw new Error('must not send'); } }).identityAvailability(), { email: true, line: false });
+test('TEN-60 S11: transport availability is explicit and never sends', async (t) => {
+  const old = process.env.ESIGN_V3_MAIL_ENABLED;
+  t.after(() => { if (old === undefined) delete process.env.ESIGN_V3_MAIL_ENABLED; else process.env.ESIGN_V3_MAIL_ENABLED = old; });
+  const live = { ...session, consent: buildStoredConsent('reconsent'), environment: 'live', liveOrgId: session.orgId } as Session;
+  const flow = new EsignFlowV3({ enabled: () => true, secret: 'synthetic-key-longer-than-thirty-two-characters', mail: async () => { throw new Error('must not send'); } });
+  process.env.ESIGN_V3_MAIL_ENABLED = 'false';
+  assert.equal(await flow.emailAvailable(live), false);
+  process.env.ESIGN_V3_MAIL_ENABLED = 'true';
+  assert.equal(await flow.emailAvailable(live), true);
+  assert.equal(await flow.emailAvailable({ ...live, environment: 'sandbox' } as Session), false);
 });
 
 test('TEN-60 / OWN-37 S9: a home task cannot link an obsolete version', async () => {
@@ -165,7 +173,7 @@ for (const party of ['t', 'o'] as const) {
         './esign-review': { EsignReview: () => null },
       });
       let calls = 0;
-      const actions: SignerActions3 = { step: async () => { throw new Error('unexpected step'); },
+      const actions: SignerActions3 = { email: async () => { throw new Error('unexpected email'); }, step: async () => { throw new Error('unexpected step'); },
         sign: async () => { calls++; return { ok: true, leaseId: 'lease', completion }; } };
       const draw = () => { index = 0; return elements(ui.SignerV3({
         view: { ...base, status: 'pending_signature', signBy: null }, party, actions })); };
