@@ -46,7 +46,7 @@ import { identityRequiredForSigning } from "./id-sign-gate";
 import { recordInitialVisitOn } from "./b088-visit";
 import type { VisitInput } from "./b088-visit-rules";
 import { authEmailTaken, portalLoginEmail } from "./portal-login";
-import { hashInviteToken, newInviteToken, PORTAL_INVITE_DAYS, savePortalInviteSecret } from "./portal-invite";
+import { hashInviteToken, lockPortalContact, newInviteToken, PORTAL_INVITE_DAYS, savePortalInviteSecret } from "./portal-invite";
 import { assertTicketStatus, isUuid } from "./repair-rules";
 import { assertTeamInvitesAllowed } from "./team-invites";
 import { assertStaff, type OrgRole, type Session } from "./types";
@@ -447,7 +447,7 @@ export async function createProperty(session: Session, input: PropertyInput) {
         [session.orgId, input.ownerName.trim(), ownerEmail, ownerPhone, session.locale],
       );
       ownerContactId = contact.id;
-      await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`portal-invite:${ownerContactId}`]);
+      await lockPortalContact(client, ownerContactId);
       const token = newInviteToken();
       const invite = await one<{ id: string }>(
         client,
