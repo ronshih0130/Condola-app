@@ -19,7 +19,7 @@ export const GET = withFlagGate({ flagKey: 'deposit_settlement', flag: s => r3mo
   return Response.json(result,{status:result.reason==='disabled'?404:result.reason==='forbidden'?403:404,headers});
  }
  const result = await loadR3mo(session, async () => new URL(request.url).searchParams.get('leaseId') ?? '');
- return Response.json(result, { status: result.state === 'off' ? 404 : result.state === 'forbidden' ? 403 : 200, headers });
+ return Response.json(result, { status: result.state === 'off' ? 404 : result.state === 'forbidden' ? 403 : result.state === 'invalid' ? 400 : result.state === 'ready' || result.state === 'none' ? 200 : 503, headers });
 });
 export const POST = withFlagGate({ flagKey: 'deposit_settlement', flag: s => r3moEnabled(s), tag: 'r3mo_write', sameOrigin: true }, async (request, input) => {
  let session;

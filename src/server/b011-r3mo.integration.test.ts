@@ -32,7 +32,7 @@ test.before(async () => {
 });
 test.after(async () => { try { await db?.end(); } finally { await clone?.cleanup(); } });
 
-test('MGT-168 all action adapters: roles, replay/conflict, partial draft, LPQ-69, stale, refund ceiling, correction/topup', async () => {
+test('MGT-107-AC2 / MGT-168-AC3 all action adapters: roles, replay/conflict, partial draft, LPQ-69, stale, refund ceiling, correction/topup', async () => {
  const open: R3moCommand={action:'open',form:{requestId:randomUUID(),leaseId}};
  assert.equal(reason(await run(open,'maintenance')),'forbidden');
  const opened=await run(open,'accountant'); assert.ok(opened.ok && 'settlementId' in opened && 'revision' in opened);
@@ -56,12 +56,16 @@ test('MGT-168 all action adapters: roles, replay/conflict, partial draft, LPQ-69
  const prepared=await run({action:'prepareUpload',form:{...target(),lineId,fileName:'proof.pdf',mime:'application/pdf',size:bytes.length}},'accountant');
  assert.ok('intentId' in prepared && typeof prepared.intentId==='string');
  const send=()=>({action:'send' as const,uploadsPending:false,form:{...target(),expectedDepositMinor:'100',expectedTotalDeductionMinor:'20',expectedLineCount:1}});
- // AC3 authoritative guard: lying about pending uploads cannot publish.
- assert.equal(reason(await run(send())),'uploads_pending');
+ // MGT-168-AC3: only the UI's active upload state blocks send.
+ assert.equal(reason(await run({...send(), uploadsPending:true})),'uploads_pending');
  const upload=await uploadR3mo(sessions.accountant,async()=>({...pick,intentId:prepared.intentId as string}),async()=>bytes,{...deps,seal:async()=>{}});
  assert.ok('status' in upload && upload.status==='uploaded');
  const attached=await run({action:'attach',form:{...target(),lineId,evidenceId:randomUUID(),source:{kind:'settlement_upload',completedUploadId:prepared.intentId}}},'accountant');
  assert.ok(attached.ok && 'revision' in attached && attached.revision); revision=attached.revision;
+ // MGT-107-AC2: a second prepared-but-never-uploaded intent cannot block send.
+ const abandoned=await run({action:'prepareUpload',form:{...target(),lineId,fileName:'abandoned.pdf',mime:'application/pdf',size:bytes.length}},'accountant');
+ assert.ok('intentId' in abandoned && typeof abandoned.intentId==='string');
+ assert.equal((await db.query('SELECT status FROM app.b011_settlement_upload_intents WHERE id=$1',[abandoned.intentId])).rows[0].status,'pending');
  const sendCommand=send();
  const sent=await run(sendCommand,'accountant'); assert.ok(sent.ok && 'revision' in sent && sent.revision); revision=sent.revision;
  const sendReplay=await run(sendCommand,'accountant'); assert.ok(sendReplay.ok && 'replayed' in sendReplay && sendReplay.replayed);

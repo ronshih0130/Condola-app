@@ -78,3 +78,27 @@ test('MGT-168-AC2 invalid line fields use approved keys and never write', async 
  assert.equal(r.ok,false); assert.ok('fields' in r && r.fields);
  assert.equal(r.fields.category?.key,'categoryRequired'); assert.equal(r.fields.amountMinor?.key,'amountRequired');
 });
+
+test('MGT-168-AC4 empty saveDraft is invalid and writes nothing', async () => {
+ let writes = 0;
+ const result = await r3moAction(s, async () => ({ action: 'saveDraft', lines: [] }), {
+  ...deps, transaction: async () => { writes++; throw Error('unexpected transaction'); },
+  gateways: { edit: async () => { writes++; return saved; } },
+ });
+ assert.equal(result.ok, false);
+ assert.equal(reason(result), 'invalid');
+ assert.notEqual(result.message?.key, 'draftSaved');
+ assert.equal(writes, 0);
+});
+test('MGT-168-AC3 UI upload state refuses send with uploading and zero writes', async () => {
+ let writes = 0, sends = 0;
+ const result = await r3moAction(s, async () => ({ action: 'send', uploadsPending: true,
+  form: { ...form, expectedDepositMinor: '0', expectedTotalDeductionMinor: '0', expectedLineCount: 0 } }), {
+  ...deps, transaction: async () => { writes++; throw Error('unexpected transaction'); },
+  gateways: { send: async () => { sends++; return saved; } },
+ });
+ assert.equal(result.ok, false);
+ assert.equal(reason(result), 'uploads_pending');
+ assert.equal(result.message?.key, 'uploading');
+ assert.equal(writes, 0); assert.equal(sends, 0);
+});

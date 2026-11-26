@@ -23,7 +23,7 @@ export type R3moCommand =
  | { action: 'topup'; form: Form<typeof recordDepositTopup> }
  | { action: 'saveDraft'; lines: Array<{ clientId: string; form: Exclude<Form<typeof ds.addOrUpdateLine>, { op: 'set_deposit' } | { op: 'begin_correction' }> }> };
 export type R3moCode = ds.SettlementFailure | 'stale' | 'over_refund' | 'off' | 'unavailable'
- | 'deposit_source_unavailable' | 'not_attempted' | 'upload_type' | 'upload_size' | 'partial_save';
+ | 'uploads_pending' | 'deposit_source_unavailable' | 'not_attempted' | 'upload_type' | 'upload_size' | 'partial_save';
 export type R3moFailure = { ok: false; reason: R3moCode; message?: R3moMessage; fields?: Partial<Record<'category'|'amountMinor',R3moMessage>> };
 export type R3moResult = (ds.DepositSettlementWriteResult | ds.RefundResult | Awaited<ReturnType<typeof recordDepositTopup>> | R3moFailure) & { message?: R3moMessage };
 /** A missing MF-2 source is distinct from an authoritative empty list. Never supplied by request input. */
@@ -85,7 +85,7 @@ export async function r3moAction(input: Session, readInput: () => Promise<R3moCo
   const s = await admission(input), command = await readInput(), g = deps.gateways ?? {};
   if (!command || typeof command !== 'object') return failure('invalid');
   if (command.action === 'saveDraft') {
-   if (!Array.isArray(command.lines) || command.lines.length > 100) return failure('invalid');
+   if (!Array.isArray(command.lines) || command.lines.length === 0 || command.lines.length > 100) return failure('invalid');
    // Caller retains each original requestId and expectedRevision on retry. Once saved, carry the returned
    // revision to the next row. A terminal failure leaves subsequent rows unattempted, never silently re-based.
    const rows: Array<{ clientId: string; result: R3moResult; message?: R3moMessage }> = [];
