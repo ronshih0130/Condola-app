@@ -8,10 +8,14 @@ import ts from "typescript";
 import type { MoneyPage } from "../components/v3/m/money/money";
 import type { RepairsView } from "../components/v3/m/tickets/ops";
 
-/** Live origin/main baseline, not a hand-maintained imitation. Transpile the git-show
+/** Pre-B-131 baseline: the main commit #350 merged onto. Pinned, because comparing against origin/main becomes
+ * self-referential once B-131 is on main (the LPQ-61 / #311 trap). */
+export const B131_BASELINE = "b2b7394bcc44c7c0a2dc8dc71425c480ae4c67bf";
+
+/** Pinned pre-B-131 baseline, not a hand-maintained imitation. Transpile the git-show
  * module in memory with its original relative module resolution; same mocks both sides. */
 export function baselineView(file: string, baseline: boolean) {
-  const source = baseline ? execFileSync("git", ["show", `origin/main:${file}`], { encoding: "utf8" }) : readFileSync(file, "utf8");
+  const source = baseline ? execFileSync("git", ["show", `${B131_BASELINE}:${file}`], { encoding: "utf8" }) : readFileSync(file, "utf8");
   const localRequire = createRequire(resolve(file));
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports: Record<string, unknown> = {};
