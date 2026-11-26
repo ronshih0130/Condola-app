@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261126170000_b011_r3mo_send_upload_guard.sql": {
+    addOnly: false,
+    reason: "MGT-168-AC3: forward-only replacement of b011_send rejects unexpired pending or unbound uploads under its existing lock. Replay, authority, history and ACLs preserved; no flag, outbound or data rewrite. Spec-Change: 20-build/specs/B-011.md R3-MO backend.",
+  },
   "supabase/migrations/20261126150000_b011_s1c_lpq69.sql": {
     addOnly: false,
     reason: "LPQ-69 B-011 S1c: forward-only gateway replacement for short upload authorization/seal transactions, evidence-read lock timeout, read-only latest-version picker and portal provenance redaction. Adds a private pure JSON projection helper; existing gateway signatures and ACLs retained. No table rewrite, data backfill, flag or outbound change. Requires the matching adapter for storage outside transactions; deposit_settlement remains OFF.",

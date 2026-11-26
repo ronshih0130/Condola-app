@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import test from 'node:test';
+import { Client } from 'pg';
+import { r3moAction, loadR3mo, uploadR3mo, type R3moCommand, type R3moDeps } from './b011-r3mo';
+import { ORG_ID, USERS } from './ids';
+import { resetAndSeed } from './seed';
+import { cloneTestDatabase } from './test-database-clone';
+import { disposableDbUrl } from './test-disposable-db';
+import type { Session } from './types';
+disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
+let db: Client, leaseId: string;
+const sessions = {} as Record<'admin'|'manager'|'accountant'|'maintenance', Session>;
+// MGT-110 is NOT BUILT on main. Synthetic receipt-source seam only; all settlement gateways use the real DB.
+const deps: R3moDeps = { v3: async () => true, receipts: async () => ({ state: 'ready', amountsMinor: ['60','40'] }) };
+const reason = (r: object) => 'reason' in r ? r.reason : undefined;
+const run = (command: R3moCommand, role: keyof typeof sessions = 'admin') => r3moAction(sessions[role], async () => command, deps);
+test.before(async () => {
+ clone = await cloneTestDatabase(); db = new Client({ connectionString: process.env.DATABASE_URL }); await db.connect();
+ const demo = process.env.DEMO_MODE, key = process.env.ID_DOC_ENCRYPTION_KEY;
+ try { process.env.DEMO_MODE='true'; process.env.ID_DOC_ENCRYPTION_KEY=randomBytes(32).toString('hex'); await resetAndSeed(); }
+ finally { if(demo===undefined) delete process.env.DEMO_MODE; else process.env.DEMO_MODE=demo; if(key===undefined) delete process.env.ID_DOC_ENCRYPTION_KEY; else process.env.ID_DOC_ENCRYPTION_KEY=key; }
+ leaseId = (await db.query("SELECT id FROM public.leases WHERE org_id=$1 AND status='active' ORDER BY id LIMIT 1",[ORG_ID])).rows[0].id;
+ for (const role of ['admin','manager','accountant','maintenance'] as const) {
+  const sessionId=randomUUID();
+  await db.query("INSERT INTO public.auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '2 hours')",[sessionId,USERS[role],randomUUID()]);
+  sessions[role]={userId:USERS[role],sessionId,orgId:ORG_ID,liveOrgId:ORG_ID,kind:'staff',role,environment:'live',locale:'zh-TW',calendar:'gregorian',name:'Synthetic',email:'',leaseId:null};
+ }
+ await db.query("UPDATE public.organizations SET feature_flags=feature_flags||'{\"deposit_settlement\":true}'::jsonb WHERE id=$1",[ORG_ID]);
+ await db.query("UPDATE public.platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key='deposit_settlement'",[ORG_ID]);
+});
+test.after(async () => { try { await db?.end(); } finally { await clone?.cleanup(); } });
+
+test('MGT-168 all action adapters: roles, replay/conflict, partial draft, LPQ-69, stale, refund ceiling, correction/topup', async () => {
+ const open: R3moCommand={action:'open',form:{requestId:randomUUID(),leaseId}};
+ assert.equal(reason(await run(open,'maintenance')),'forbidden');
+ const opened=await run(open,'accountant'); assert.ok(opened.ok && 'settlementId' in opened && 'revision' in opened);
+ const replay=await run(open,'accountant'); assert.ok(replay.ok && 'replayed' in replay && replay.replayed);
+ const settlementId=opened.settlementId;
+ let revision: string=opened.revision;
+ const target=()=>({requestId:randomUUID(),leaseId,settlementId,expectedRevision:revision});
+ const add: R3moCommand={action:'edit',form:{...target(),op:'save_line',category:'Cleaning',amountMinor:'20'}};
+ const added=await run(add,'manager'); assert.ok(added.ok && 'lineId' in added && added.lineId); assert.ok('revision' in added); revision=added.revision;
+ const lineId=added.lineId;
+ const duplicate=await run(add,'manager'); assert.ok(duplicate.ok && 'replayed' in duplicate && duplicate.replayed);
+ assert.ok(add.form.op === 'save_line');
+ assert.equal(reason(await run({...add,form:{...add.form,category:'Changed'}},'manager')),'conflict');
+ assert.equal(reason(await run({action:'edit',form:{...target(),expectedRevision:'1',op:'save_line',lineId,category:'Late',amountMinor:'2'}})),'stale');
+ const batch=await run({action:'saveDraft',lines:[{clientId:'one',form:{...target(),op:'save_line',lineId,category:'Cleaning',amountMinor:'20'}},{clientId:'two',form:{...target(),op:'save_line',category:'',amountMinor:'0'}}]});
+ assert.ok('rows' in batch && batch.rows); assert.equal(batch.ok,false); assert.ok(batch.revision); revision=batch.revision;
+ const pick={leaseId,settlementId,lineId};
+ assert.equal(reason(await run({action:'picker',form:pick},'accountant')),'forbidden');
+ assert.equal((await run({action:'picker',form:pick},'manager')).ok,true);
+ const bytes=new Uint8Array([0x25,0x50,0x44,0x46,0x2d,0x31,0x2e,0x37,0x0a,0x25,0x25,0x45,0x4f,0x46]);
+ const prepared=await run({action:'prepareUpload',form:{...target(),lineId,fileName:'proof.pdf',mime:'application/pdf',size:bytes.length}},'accountant');
+ assert.ok('intentId' in prepared && typeof prepared.intentId==='string');
+ const send=()=>({action:'send' as const,uploadsPending:false,form:{...target(),expectedDepositMinor:'100',expectedTotalDeductionMinor:'20',expectedLineCount:1}});
+ // AC3 authoritative guard: lying about pending uploads cannot publish.
+ assert.equal(reason(await run(send())),'uploads_pending');
+ const upload=await uploadR3mo(sessions.accountant,async()=>({...pick,intentId:prepared.intentId as string}),async()=>bytes,{...deps,seal:async()=>{}});
+ assert.ok('status' in upload && upload.status==='uploaded');
+ const attached=await run({action:'attach',form:{...target(),lineId,evidenceId:randomUUID(),source:{kind:'settlement_upload',completedUploadId:prepared.intentId}}},'accountant');
+ assert.ok(attached.ok && 'revision' in attached && attached.revision); revision=attached.revision;
+ const sendCommand=send();
+ const sent=await run(sendCommand,'accountant'); assert.ok(sent.ok && 'revision' in sent && sent.revision); revision=sent.revision;
+ const sendReplay=await run(sendCommand,'accountant'); assert.ok(sendReplay.ok && 'replayed' in sendReplay && sendReplay.replayed);
+ const refund: R3moCommand={action:'refund',form:{requestId:randomUUID(),leaseId,settlementId,amountMinor:'81',paidOn:'2026-11-20',method:'cash'}};
+ const over=await run(refund,'accountant'); assert.equal(reason(over),'over_refund'); assert.equal(over.message?.key,'overRefund');
+ const valid={...refund,form:{...refund.form,amountMinor:'10'}};
+ const refunded=await run(valid,'accountant'); assert.ok(refunded.ok && 'revision' in refunded && refunded.revision); revision=refunded.revision;
+ const refundReplay=await run(valid,'accountant'); assert.ok(refundReplay.ok && 'replayed' in refundReplay && refundReplay.replayed);
+ const correction=await run({action:'edit',form:{...target(),op:'begin_correction'}},'accountant'); assert.ok(correction.ok && 'revision' in correction && correction.revision); revision=correction.revision;
+ const read=await loadR3mo(sessions.admin,async()=>leaseId,deps); assert.equal(read.state,'ready');
+ const draftLine=(await db.query('SELECT id FROM app.deposit_settlement_lines WHERE settlement_id=$1 AND version_no=2 AND removed_at IS NULL',[settlementId])).rows[0].id;
+ const removed=await run({action:'edit',form:{...target(),op:'remove_line',lineId:draftLine}},'accountant'); assert.ok(removed.ok && 'revision' in removed && removed.revision); revision=removed.revision;
+ const debt=await run({action:'edit',form:{...target(),op:'save_line',category:'Repair',amountMinor:'200'}}); assert.ok(debt.ok && 'revision' in debt && debt.revision); revision=debt.revision;
+ const corrected=await run({action:'send',uploadsPending:false,form:{...target(),expectedDepositMinor:'100',expectedTotalDeductionMinor:'200',expectedLineCount:1}}); assert.ok(corrected.ok);
+ const topup: R3moCommand={action:'topup',form:{requestId:randomUUID(),leaseId,settlementId,amountMinor:'20',receivedOn:'2026-11-20'}};
+ assert.equal((await run(topup,'accountant')).ok,true); assert.equal((await run(topup,'accountant')).ok,true);
+ assert.equal(reason(await run(topup,'maintenance')),'forbidden');
+ const all: R3moCommand[]=[open,add,refund,topup,send(),{action:'edit',form:{...target(),op:'begin_correction'}},
+  {action:'edit',form:{...target(),op:'remove_line',lineId}},
+  {action:'saveDraft',lines:[{clientId:'one',form:{...target(),op:'save_line',category:'X',amountMinor:'1'}}]},
+  {action:'prepareUpload',form:{...target(),lineId,fileName:'proof.pdf',mime:'application/pdf',size:bytes.length}},
+  {action:'picker',form:pick},
+  {action:'attach',form:{...target(),lineId,evidenceId:randomUUID(),source:{kind:'settlement_upload',completedUploadId:prepared.intentId}}}];
+ for(const command of all) assert.equal(reason(await run(command,'maintenance')),'forbidden');
+ await db.query("UPDATE public.organizations SET feature_flags=feature_flags||'{\"deposit_settlement\":false}'::jsonb WHERE id=$1",[ORG_ID]);
+ for(const command of all) assert.equal(reason(await run(command)),'disabled');
+ assert.deepEqual(await loadR3mo(sessions.admin,async()=>{throw Error('read input');},deps),{state:'off'});
+});

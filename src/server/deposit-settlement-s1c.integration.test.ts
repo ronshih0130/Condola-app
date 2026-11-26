@@ -182,8 +182,23 @@ test("E08 MGT-107-AC7: accountant uploads/reads; maintenance and wrong org refus
   assert.equal(wrong.status, "disabled");
   assert.deepEqual(await counts(), before, "wrong-org attach must not write evidence links, assets or audit rows");
 });
-test("E09 MGT-107-AC2: no evidence or pending upload never blocks send", async () => {
-  const f = await fixture(); await prepare(f); assert.equal((await send(f)).status, "saved");
+test("E09 MGT-107-AC2: no evidence never blocks send", async () => {
+  const f = await fixture(); assert.equal((await send(f)).status, "saved");
+});
+// Spec-Change: hub 07-brand/brand-3.0-1113/stories.md, Round 30, MGT-168-AC3:
+// while uploading, pressing 「送出給租客和屋主」 sends nothing.
+// This amends the pending-upload case only; evidence remains optional.
+test("E09 MGT-168-AC3: pending upload blocks send without writes", async () => {
+  const f = await fixture(); await prepare(f);
+  const counts = async () => (await db.query(`SELECT
+    (SELECT count(*)::int FROM app.deposit_settlement_versions) AS versions,
+    (SELECT count(*)::int FROM app.deposit_settlement_revisions) AS revisions,
+    (SELECT count(*)::int FROM app.b011_requests) AS requests,
+    (SELECT count(*)::int FROM public.audit_log) AS audit,
+    (SELECT to_jsonb(r) FROM app.deposit_settlement_records r WHERE id=$1) AS draft`, [f.id])).rows[0];
+  const before = await counts();
+  assert.equal((await send(f)).status, "uploads_pending");
+  assert.deepEqual(await counts(), before);
 });
 test("E10: OFF prepare/bytes/attach/read makes no evidence mutation", async () => {
   const f = await fixture(); await flags(false);
