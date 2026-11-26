@@ -51,3 +51,10 @@ export async function launchListBrowser() {
   const executablePath = existsSync(chromium.executablePath()) ? undefined : system;
   return chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
 }
+
+// Spec-Change: 07-brand/brand-3.0-1113/data-components-spec.md §5: only status tag presentation may differ.
+// Retain all surrounding markup and status wording in the pre-B131 comparison.
+export function normalizeStatusTags(html: string): string {
+  return html.replace(/<span class="(?:v3-money-status|v3-wide-status|v3-ops-badge)(?: [^"]*)?"[^>]*>(?:<span class="v3-check"[^>]*>[^]*?<\/span>|<svg[^]*?<\/svg>)?([^<]*)<\/span>/g,
+    (_tag, label: string) => `<span data-status-text>${label.trim()}</span>`);
+}

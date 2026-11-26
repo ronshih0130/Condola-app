@@ -1,3 +1,4 @@
+import { ManagerStatusTag } from "../status-tag";
 import React from "react";
 import Link from "next/link";
 import { makeT } from "../../../../i18n";
@@ -54,7 +55,7 @@ export function PropertyLegacyControls({ session, detail, actionSetMeter, action
               {repair.completed_on ? ` · ${repair.completed_on}` : repair.scheduled_on ? ` · ${repair.scheduled_on}` : ""}
               {repair.final_cost ? ` · ${moneyLabel(repair.final_cost, repair.currency || detail.property.currency, session.locale)}` : ""}
             </div>
-            <span className={`chip ${statusClass(repair.status)}`}>{t(statusKey(repair.status))}</span>
+            <ManagerStatusTag status={makeT("zh-TW")(statusKey(repair.status))} fallback={<span className={`chip ${statusClass(repair.status)}`}>{t(statusKey(repair.status))}</span>}>{t(statusKey(repair.status))}</ManagerStatusTag>
           </div>
         ))}
         <p style={{ marginTop: 8 }}><Link href={`/m/tickets?property=${id}`}>{t("i_repair_open")}</Link></p>

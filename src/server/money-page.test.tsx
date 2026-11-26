@@ -1,3 +1,6 @@
+import { normalizeStatusTags } from "./b131-render-fixtures";
+import { WideStatus } from "../components/v3/m/wide-status";
+// Spec-Change: 07-brand/brand-3.0-1113/data-components-spec.md §5 (PLT-58-AC4 D2 icons).
 import { ResponsiveList } from "../components/v3/m/responsive-list";
 import { moneyViews, renderFixture } from "./b131-render-fixtures";
 import { WideMoneyTable } from "../components/v3/m/money/wide-money";
@@ -51,7 +54,7 @@ const view = compile(source("src/components/v3/m/money/money.tsx"), {
   "../../../../server/actions": { actionConfirmPayment: confirm }, "../../../../server/money-page": model,
   "../../../../server/perms": perms, "../../../../server/format": format, "../../../../server/sandbox-data": { displaySampleName: (name: string) => name },
   "../../../ui": { ErrorBanner: ({ error }: { error?: string }) => error ? <p>{error}</p> : null },
-  "../../role-avatar": { RoleAvatar }, "../../completion-check": { CompletionCheck },
+  "../../role-avatar": { RoleAvatar }, "../../completion-check": { CompletionCheck }, "../wide-status": { WideStatus },
 }).MoneyPage as typeof View;
 function bill(status: MoneyMonthBill["status"], leaseId = status): MoneyMonthBill {
   return { leaseId, status, month: "2026-11", place: `Property ${leaseId}`, tenantName: `Tenant ${leaseId}`, currency: "TWD", dueDate: "2026-11-10", propertyToday: "2026-11-14", totalMinor: "3200000", confirmedMinor: status === "paid" ? "3200000" : "1000000", remainingMinor: status === "paid" ? "0" : "2200000" };
@@ -101,8 +104,8 @@ test("其他回報 only at top of 輪到你; multiple attached reports oldest fi
 });
 
 test("paid is the only state with the existing completion mark; unpaid rows never animate confirmation", () => {
-  assert.match(render({ tab: "paid" }), /v3-check/);
-  for (const tab of ["yours", "overdue", "future"] as const) assert.doesNotMatch(render({ tab }), /v3-check/);
+  assert.match(render({ tab: "paid" }), /data-status-icon="i-ok"/);
+  for (const tab of ["yours", "overdue", "future"] as const) assert.doesNotMatch(render({ tab }), /data-status-icon="i-ok"/);
 });
 
 test("MGT-141: due-state tab membership, remaining line, headline and completion across the due boundary", () => {
@@ -123,9 +126,9 @@ test("MGT-141: due-state tab membership, remaining line, headline and completion
         assert.match(html, new RegExp(`11 月 1 筆應繳，${full ? 1 : 0} 筆已確認繳款。`));
         if (visible) {
           assert.match(html, new RegExp(`data-status="${status}"`));
-          if (full) { assert.match(html, /v3-check/); assert.doesNotMatch(html, /money-partial-amounts/); }
+          if (full) { assert.match(html, /data-status-icon="i-ok"/); assert.doesNotMatch(html, /money-partial-amounts/); }
           else {
-            assert.doesNotMatch(html, /v3-check/);
+            assert.doesNotMatch(html, /data-status-icon="i-ok"/);
             assert.match(html, /已繳 NT\$10,000・還差 NT\$22,000/);
             if (!pending && bucket !== "overdue") { assert.match(html, /部分已繳/); assert.match(html, /等租客繳款/); }
           }
@@ -387,8 +390,8 @@ test("reported bills need an attached report only when the report list is comple
       reports: async () => ({ ...reports, attached: [], other: [], nextCursor }),
     });
     assert.equal(data.reports.state, expected); assert.doesNotMatch(render(data), /confirm-payment/);
-    if (expected === "ready") assert.match(render(data), /v3-money-reported/);
-    if (expected === "unavailable") { assert.doesNotMatch(render(data), /v3-money-reported/); assert.match(render(data), /class="v3-money-status">—<\/span>/); }
+    if (expected === "ready") assert.match(render(data), /data-manager-status="已回報・待確認"/);
+    if (expected === "unavailable") { assert.doesNotMatch(render(data), /data-manager-status="已回報・待確認"/); assert.match(render(data), /class="v3-money-status">—<\/span>/); }
   }
 });
 
@@ -591,7 +594,7 @@ test("MGT-166-AC7: narrow MoneyPage is origin/main rendered markup, including ta
   for (const locale of ["zh-TW", "en"] as const) for (const panel of [null, <aside key="panel">panel</aside>]) {
     const props = { session: { ...session, locale }, month: "2026-11", tab: "yours" as const, bills, reports, panel, payConfirm: true, highlight: "reported" };
     const [current, baseline] = moneyViews.map(view => renderFixture(view, props));
-    assert.equal(current.replace(/ data-focus-key="[^"]*"/g, ""), baseline);
+    assert.equal(normalizeStatusTags(current.replace(/ data-focus-key="[^"]*"/g, "")), normalizeStatusTags(baseline));
     assert.doesNotMatch(current, /v3-wide-filters|money-wide/);
     assert.equal((current.match(/id="bill-reported"/g) ?? []).length, 1);
   }
@@ -610,6 +613,6 @@ test("MGT-166-AC7: narrow MoneyPage is origin/main rendered markup, including ta
   assert.match(ssr, /money-wide/);
   assert.match(ssr.match(/<table[^>]*data-testid="money-wide"[\s\S]*?<\/table>/)?.[0] ?? "", /paymentId" value="other"/);
   const narrow = renderToStaticMarkup(narrowOnly(node));
-  assert.equal(narrow.replace(" v3-wide-container", "").replaceAll(" v3-narrow-only", "").replace(/ data-focus-key="[^"]*"/g, ""), renderFixture(moneyViews[1], props));
+  assert.equal(normalizeStatusTags(narrow.replace(" v3-wide-container", "").replaceAll(" v3-narrow-only", "").replace(/ data-focus-key="[^"]*"/g, "")), normalizeStatusTags(renderFixture(moneyViews[1], props)));
   assert.match(html, /<table class="v3-money-table v3-narrow-only"/);
 });

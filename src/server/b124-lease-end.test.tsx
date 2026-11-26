@@ -1,3 +1,5 @@
+import { ManagerStatusTag } from "../components/v3/m/status-tag";
+// Spec-Change: 07-brand/brand-3.0-1113/data-components-spec.md §5 (PLT-58-AC4 overdue and icons).
 import { ResponsiveList } from "../components/v3/m/responsive-list";
 import { listSlots } from "./b131-render-fixtures";
 import { WideStatus } from "../components/v3/m/wide-status";
@@ -173,11 +175,12 @@ test("copy: every approved string is in the lane verbatim; the history line keep
 const stub = ({ line, bills }: { line: string; bills: { id: string; label: string; paid: boolean }[] }) =>
   <button data-testid="money-stop" data-line={line} data-bills={bills.map(b => `${b.id}|${b.label}|${b.paid}`).join(",")}>不再收這筆</button>;
 const uiOf = () => compile("src/components/v3/m/money/lease-end.tsx", {
-  "../wide-status": { WideStatus },
+  "../status-tag": { ManagerStatusTag }, "../../../../i18n/lanes/brand-v3-money": moneyCopy,
   "next/link": { __esModule: true, default: "a" }, "../../../../i18n/lanes/b124-lease-end": leaseEndLane,
   "../../../../server/b124-lease-end": b124, "../../../../server/format": format, "./stop-dialog": { StopBillButton: stub },
 }) as typeof import("../components/v3/m/money/lease-end");
 const viewOf = () => compile("src/components/v3/m/money/money.tsx", {
+  "../wide-status": { WideStatus },
   "next/link": { __esModule: true, default: "a" }, "../../../../i18n": i18n,
   "../responsive-list": { ResponsiveList }, "./wide-money": { WideMoneyTable }, "../../../../i18n/lanes/brand-v3-money": moneyCopy, "../../../../i18n/lanes/brand-v3": brand, "../../../../i18n/lanes/notification-center": center,
   "../../../../server/actions": { actionConfirmPayment: async () => {} },
@@ -205,14 +208,14 @@ test("render (flag ON): lease-end badge + sub-line + 寄提醒/不再收這筆 f
   need();
   const html = page([row("overdue", LEASE, ended())], {});
   assert.match(html, /陳怡君・2026年11月5日 到期・11\/30 已搬出/);
-  assert.match(html, /data-testid="money-lease-end">已退租・待收/);
-  assert.doesNotMatch(html, /逾期未繳</);
+  assert.match(html, /data-testid="money-lease-end">[^]*?逾期未繳/);
+  assert.doesNotMatch(html, /已退租・待收</);
   assert.match(html, /href="\/m\/rent\/remind\/30000000-0000-4000-8000-000000000001"[^>]*>寄提醒/);
   assert.match(html, /data-testid="money-stop" data-line="和平東路一段 5 樓・陳怡君" data-bills="60000000-0000-4000-8000-000000000001\|11 月租金・NT\$3,000\|false"/);
   const two = page([row("overdue", LEASE, ended({ bills: [RENT, { id: INV2, charge: "utility", amountMinor: "124000", paid: true }] }))], {});
   assert.match(two, /data-bills="[^"]*11 月租金・NT\$3,000\|false,60000000-0000-4000-8000-000000000002\|11 月電費・NT\$1,240\|true"/, "B-124 S2: the dialog does not list the row's bills");
   const acc = page([row("overdue", LEASE, ended({ stop: { count: 1, amountMinor: "100", kind: "written_off", items: [{ charge: "utility", kind: "written_off" }] } }))], { canStop: false, remind: false }, { ...admin, role: "accountant" });
-  assert.match(acc, /已退租・待收/); assert.match(acc, /data-testid="money-stop-chip">11 月電費 已轉呆帳/); assert.match(acc, /看紀錄/);
+  assert.match(acc, /逾期未繳/); assert.match(acc, /data-testid="money-stop-chip">11 月電費 已轉呆帳/); assert.match(acc, /看紀錄/);
   assert.doesNotMatch(acc, /money-stop"|寄提醒/);
 });
 
@@ -222,7 +225,7 @@ test("render: stopped-only shows the stop label and amount, no 寄提醒; paid +
   assert.match(stopped, /data-testid="money-stopped">已轉呆帳/); assert.match(stopped, /NT\$3,000/); assert.match(stopped, /看紀錄/);
   assert.doesNotMatch(stopped, /寄提醒|money-stop"/);
   const paid = page([row("paid", LEASE, ended({ canStop: false, bills: [], stop: { count: 1, amountMinor: "124000", kind: "void", items: [{ charge: "utility", kind: "void" }] } }))], {});
-  assert.match(paid, /v3-check/); assert.match(paid, /data-testid="money-stop-chip">11 月電費 已作廢/, "B-124 S2: stop hidden behind paid (R11-ROW-MIXED)");
+  assert.match(paid, /data-status-icon="i-ok"/); assert.match(paid, /data-testid="money-stop-chip">11 月電費 已作廢/, "B-124 S2: stop hidden behind paid (R11-ROW-MIXED)");
   assert.match(paid, /&amp;log=30000000-0000-4000-8000-000000000001#bill-/);
   const history = page([row("paid", LEASE, ended({ canStop: false, bills: [], stop: { count: 1, amountMinor: "124000", kind: "void", items: [{ charge: "utility", kind: "void" }] } }))], { history: { leaseId: LEASE, data: {
     state: "ready", lines: [{ kind: "void", reason: "租客已搬走，聯絡不上，金額不大。", amountMinor: "124000", currency: "TWD", month: "2026-11", charge: "utility", actor: "王怡君", at: "2026-12-02T10:15" }] } } });

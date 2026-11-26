@@ -1,3 +1,4 @@
+import { ManagerStatusTag } from "../status-tag";
 import React from "react";
 import Link from "next/link";
 import type { Locale } from "../../../../i18n";
@@ -37,7 +38,7 @@ export function RelayRail({ nodes, end, label, locale }: { nodes: RelayNode[]; e
       {node.subs.map((sub, j) => <span className={`v3-st-s${node.wait && j === 0 ? " v3-st-wait" : ""}`} key={j}>
         {node.wait && j === 0 ? <><WaitMark /><span className="v3-st-t">{subText(sub, locale)}</span></> : subText(sub, locale)}</span>)}
     </li>)}
-    {end && <li className="v3-st end" data-state="end"><span className="v3-end-pill">{c.end[end]}</span></li>}
+    {end && <li className="v3-st end" data-state="end"><ManagerStatusTag status={ticketRelayCopy("zh-TW").end[end]} fallback={<span className="v3-end-pill">{c.end[end]}</span>}>{c.end[end]}</ManagerStatusTag></li>}
   </ol>;
 }
 

@@ -1,3 +1,4 @@
+import { ManagerStatusTag } from "../status-tag";
 import React from "react";
 import { ResponsiveList } from "../responsive-list";
 import { WideRepairsTable } from "./wide-repairs";
@@ -105,7 +106,7 @@ export function RepairsView({ data, locale, params, panel }: {
         return <tr key={row.id} data-testid="repair-row" data-bucket={row.bucket}>
           <td><Link data-focus-key={`${row.id}:${action.panel}:row`} className="v3-ops-row-link" href={href} scroll={false}>
             <strong>#{row.number} {row.title}</strong><span>{[displaySampleName(row.place), row.handler ? displaySampleName(row.handler) : ""].filter(Boolean).join("・")}</span></Link></td>
-          <td data-label={t("i_status")}><span className="v3-ops-badges"><span className="v3-ops-badge">{repairChip(row, locale)}</span></span></td>
+          <td data-label={t("i_status")}><span className="v3-ops-badges"><ManagerStatusTag status={repairChip(row, "zh-TW")} fallback={<span className="v3-ops-badge">{repairChip(row, locale)}</span>}>{repairChip(row, locale)}</ManagerStatusTag></span></td>
           <td><Link data-focus-key={`${row.id}:${action.panel}`} className="btn v3-ops-action" href={href} scroll={false}>{action.label}</Link></td>
         </tr>;
       })}</tbody></table>}

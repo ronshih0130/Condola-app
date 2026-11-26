@@ -1,3 +1,4 @@
+import { ManagerStatusTag } from "../status-tag";
 import React from "react";
 import Link from "next/link";
 import { makeT, type Locale } from "../../../../i18n";
@@ -67,7 +68,7 @@ export function PropertyView({data,locale,id,invites=[],roomInviteAll=[],legacy,
               {saved && legacy && <span className="small muted v3-property-rent">{moneyLabel(Number(saved.base_rent_minor),legacy.detail.property.currency,locale)}</span>}
               {row.kind==="room" && saved && !leases?.length && <span className="chip bad">{t("i_vacant")}</span>}
               {leases?.map((room,index)=><Link className="v3-property-room-lease" key={`${room.lease_id}-${index}`} href={`/m/leases/${room.lease_id}`}>{displaySampleName(room.tenant || "")}</Link>)}</th>
-            <td data-label={c.type}>{roomType}</td><td data-label={c.status}><span className="v3-property-badge">{c[row.status]}</span></td>
+            <td data-label={c.type}>{roomType}</td><td data-label={c.status}><ManagerStatusTag status={propertyCopy("zh-TW")[row.status]} fallback={<span className="v3-property-badge">{c[row.status]}</span>}>{c[row.status]}</ManagerStatusTag></td>
             <td data-label={c.pending}><details open={row.pending.length>0 || row.unknown.length>0}>
               <summary>{row.unknown.length ? c.unknown : row.pending.length ? `${c.pending} ${row.pending.length}` : c.done}</summary>
               <ul aria-label={c.details}>{row.tasks.map(task=><li key={task.key}>

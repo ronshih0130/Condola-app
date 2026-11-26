@@ -207,7 +207,8 @@ test("MGT-166-AC4: batch is bounded, current-only, uses the existing authorized 
   assert.match(MANAGER_APPROVAL_LIST_SQL,/app\.b013_manager_view\(\$1::uuid,\$2::uuid,\$3::text,\$4::uuid,ids.ticket_id\)/);
   assert.match(MANAGER_APPROVAL_LIST_SQL,/WHERE r.is_current/);
   const html=render(<WideRepairsTable data={{...data(false),rows:[{...row,status:"open",bucket:"dispatch"}]}} params={{}}/>);
-  assert.match(html,/v3-wide-info/); assert.doesNotMatch(html,/v3-wide-warn/);
+  // Spec-Change: 07-brand/brand-3.0-1113/data-components-spec.md §5: 待派工 is always manager warn.
+  assert.match(html,/v3-wide-warn/); assert.doesNotMatch(html,/v3-wide-info/);
 });
 
 test("MGT-166-AC5: English never reads approval policy or batch", async () => {
