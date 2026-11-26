@@ -68,12 +68,26 @@ readAdapter(adapterSource);
 /** Reviewed baseline unknown/nonstatus tags are pinned to exact JSX, not a directory-wide exemption. */
 function localTags(file: string, text = readFileSync(file, "utf8")) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  // Resolve identifiers via TypeScript symbols so aliases respect lexical scope.
+  const host = ts.createCompilerHost({ noLib: true });
+  host.getSourceFile = name => name === file ? source : undefined;
+  const checker = ts.createProgram([file], { noLib: true }, host).getTypeChecker();
+  function resolvedText(node: ts.Node, seen = new Set<ts.Symbol>()): string {
+    if (ts.isIdentifier(node)) {
+      const symbol = checker.getSymbolAtLocation(node);
+      if (symbol && !seen.has(symbol)) {
+        const next = new Set(seen); next.add(symbol);
+        return (symbol.declarations ?? []).map(d => ts.isVariableDeclaration(d) && d.initializer ? resolvedText(d.initializer, next) : "").join(" ");
+      }
+    }
+    return node.getText(source) + " " + node.getChildren(source).map(child => resolvedText(child, seen)).join(" ");
+  }
   const found: string[] = [];
   function visit(node: ts.Node) {
     if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
       const open = ts.isJsxElement(node) ? node.openingElement : node;
       const name = open.tagName.getText(source);
-      const props = open.attributes.properties.filter(p => ts.isJsxAttribute(p) && p.name.getText(source) === "className").map(p => p.getText(source)).join(" ");
+      const props = open.attributes.properties.filter(p => ts.isJsxAttribute(p) && p.name.getText(source) === "className").map(p => resolvedText(p)).join(" ");
       if ((!file.startsWith("src/app/m/") || /v3-/.test(props)) && !/className="v3-(ops|leases|tenants)-badges"/.test(props) && /className=/.test(props) && /badge|\bchip\b|pill|v3-wide-(?:status|danger|warn|info|ok|mute|\$)|v3-money-status/.test(props)) found.push(node.getText(source));
       if ((name === "ManagerStatusTag" || name === "WideStatus") && ts.isJsxElement(node)) {
         const status = open.attributes.properties.find(p => ts.isJsxAttribute(p) && p.name.getText(source) === "status");
@@ -127,3 +141,9 @@ test("PLT-58-AC4 sweep rejects status different from visible label", () => {
   assert.throws(() => localTags("synthetic.tsx", '<ManagerStatusTag status="已繳">待繳</ManagerStatusTag>'), /visible label/);
   assert.throws(() => localTags("synthetic.tsx", '<WideStatus status="paid">待繳</WideStatus>'), /visible label/);
 });
+
+for (const declaration of ['const cls = "v3-wide-status v3-wide-danger";', 'let cls = "v3-wide-status v3-wide-danger";', 'const tone = "v3-wide-danger"; const cls = `v3-wide-status ${tone}`;']) {
+  test(`PLT-58-AC4 round 3 sweep variable probe: ${declaration}`, () => {
+    assert.notDeepEqual(localTags("src/app/m/probe.tsx", `${declaration}<span className={cls}>待派工</span>`), []);
+  });
+}

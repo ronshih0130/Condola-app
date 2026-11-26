@@ -446,3 +446,40 @@ test("PLT-58-AC4 Today real Chrome tag is content width", async () => {
     assert.ok(sizes.width <= sizes.content + sizes.padding + sizes.border + 1, JSON.stringify(sizes));
   } finally { await browser.close(); }
 });
+
+// Ron PR-093 a / PLT-58-AC4: extra classes cannot disappear in baseline comparison.
+test("PLT-58-AC4 round 3 normalizer preserves extra and invalid classes", async () => {
+  const { ManagerStatusTag } = await import("../components/v3/m/status-tag");
+  const tag = render(<ManagerStatusTag status="已繳">已繳</ManagerStatusTag>);
+  for (const extra of ["sr-only", "v3-narrow-only", "arbitrary", "v3-wide-danger", "v3-wide-ok"]) {
+    const probe = tag.replace('v3-wide-status v3-wide-ok', `v3-wide-status v3-wide-ok ${extra}`);
+    assert.notEqual(normalizeStatusTags(probe), normalizeStatusTags(tag), extra);
+  }
+  for (const tone of ["invented", ""]) {
+    assert.notEqual(normalizeStatusTags(tag.replace('v3-wide-ok', tone)), normalizeStatusTags(tag));
+  }
+});
+
+test("PLT-58-AC4 round 3 real Chrome completion fits the 24px tag with full stack", async () => {
+  const { ManagerStatusTag } = await import("../components/v3/m/status-tag");
+  const { CompletionCheck } = await import("../components/v3/completion-check");
+  const browser = await launchListBrowser();
+  try {
+    for (const width of [375, 1280]) {
+      const page = await browser.newPage({ viewport: { width, height: 800 } });
+      await page.setContent(shell(render(<ManagerStatusTag status="已繳"><CompletionCheck />已繳</ManagerStatusTag>), cssStack(false)));
+      // A string, not a function: tsx keepNames would inject a `__name` helper the page does not have.
+      const boxes = await page.evaluate(`(() => {
+        const pill = document.querySelector('[data-manager-status]'); const check = pill.querySelector('.v3-check');
+        const box = (el) => { const r = el.getBoundingClientRect(); return { x:r.x, y:r.y, width:r.width, height:r.height, right:r.right, bottom:r.bottom }; };
+        return { pill:box(pill), check:box(check), svg:box(check.querySelector('svg')), animation:getComputedStyle(check.querySelector('.v3-check-tick')).animationName };
+      })()`) as { pill: Record<string, number>; check: Record<string, number>; svg: Record<string, number>; animation: string };
+      assert.equal(boxes.pill.height, 24, `${width}: fixed pill`);
+      assert.equal(boxes.check.width, 20); assert.equal(boxes.check.height, 20);
+      assert.deepEqual(boxes.svg, boxes.check, `${width}: full completion SVG`);
+      assert.ok(boxes.check.x >= boxes.pill.x && boxes.check.y >= boxes.pill.y && boxes.check.right <= boxes.pill.right && boxes.check.bottom <= boxes.pill.bottom, `${width}: completion inside pill`);
+      assert.equal(boxes.animation, 'v3-tick');
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});

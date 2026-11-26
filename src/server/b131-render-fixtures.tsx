@@ -60,7 +60,7 @@ const d2Bodies: Record<string, string> = {
   "i-wait": '<path d="M8 4.7V8l2.3 1.5"></path>',
   "i-prog": '<path d="M8 1.8a6.2 6.2 0 0 1 0 12.4z" fill="currentColor" stroke="none"></path>',
 };
-const d2Icons = Object.entries(d2Bodies).map(([icon, body]) => `<svg data-status-icon="${icon}" viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.2"></circle>${body}</svg>`);
+const d2Icons = Object.entries(d2Bodies).map(([icon, body]) => `<svg class="v3-status-tone-icon" data-status-icon="${icon}" viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.2"></circle>${body}</svg>`);
 import { CompletionCheck } from "../components/v3/completion-check";
 const completion = renderToStaticMarkup(<CompletionCheck />);
 export function normalizeStatusTags(html: string): string {
@@ -70,7 +70,16 @@ export function normalizeStatusTags(html: string): string {
     const attributes = [...attrs.matchAll(/ ([a-zA-Z-]+)="([^"<>]*)"/g)];
     if (attributes.some(([, name]) => !["class", "data-manager-status", "data-testid"].includes(name))) return tag;
     const classes = attributes.find(([, name]) => name === "class")?.[2].split(" ") ?? [];
-    if (!classes.some(c => ["v3-money-status", "v3-wide-status", "v3-ops-badge"].includes(c))) return tag;
+    // Exact class sets only. Legacy neutral tags had no tone class; keep those
+    // two historical base-only forms, never arbitrary extra classes.
+    const allowed: Record<string, string[]> = {
+      "v3-wide-status": ["danger", "warn", "info", "ok", "mute"].map(t => `v3-wide-${t}`),
+      "v3-money-status": ["paid", "overdue", "reported", "partial", "due_today", "future", "lease-ended", "stopped"].map(t => `v3-money-${t}`),
+      "v3-ops-badge": [],
+    };
+    const base = classes[0];
+    if (!Object.hasOwn(allowed, base)) return tag;
+    if (classes.length === 1 ? base === "v3-wide-status" : classes.length !== 2 || !allowed[base].includes(classes[1])) return tag;
     let body = inner;
     const icon = d2Icons.find(svg => body.startsWith(svg));
     if (icon) body = body.slice(icon.length);

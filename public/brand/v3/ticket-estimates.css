@@ -10,7 +10,5 @@
 .v3-est .v3-est-card dd { margin: 0; }
 .v3-est .v3-est-scope { margin: 8px 0 0; color: var(--c-text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .v3-est .v3-est-num { font-variant-numeric: tabular-nums; white-space: nowrap; }
-.v3-est .v3-est-badge { display: inline-block; padding: 4px 10px; border-radius: var(--r-pill); background: var(--c-tint-soft); color: var(--c-primary); font-size: 13px; }
-.v3-est .v3-est-badge-warn { background: var(--c-warning-soft); color: var(--c-warning); }
 .v3-est .v3-est-warn { margin: 0; padding: 12px 16px; border-radius: var(--r-md); background: var(--c-warning-soft); color: var(--c-warning); font-weight: 600; }
 @media (min-width: 64em) { .v3-est .v3-est-cards { grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); } }
