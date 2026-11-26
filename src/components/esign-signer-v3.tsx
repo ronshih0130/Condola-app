@@ -7,7 +7,7 @@ import type { Stroke } from "../server/esign/rules";
 import EsignSignatureCanvas from "./esign-signature-canvas";
 import { EsignReview } from "./esign-review";
 
-type Result = { ok: true; leaseId: string; completion?: "done" | "complete"; emailOutcome?: "sent" | "unknown" } | { ok: false; error: string; emailOutcome?: "rejected" | "paused" | "unknown" };
+type Result = Awaited<ReturnType<typeof import("../server/esign/actions-v3").actionEsignSend3>>;
 export type SignerActions3 = {
   email: (form: FormData) => Promise<Result>;
   step: (form: FormData) => Promise<Result>;

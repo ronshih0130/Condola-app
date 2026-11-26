@@ -1,5 +1,6 @@
 "use client";
 import React, { useRef, useState } from "react";
+import { EsignCardV3, type EsignCardProps } from "../m/leases/esign-card";
 import { useRouter } from "next/navigation";
 import { actionEsignStep3 } from "../../../server/esign/actions-v3";
 import type { PaperContractView, PaperVoidHistory } from "../../../server/paper-contract-v3";
@@ -10,6 +11,7 @@ import { paperPost, readHistory, recordPaper, stageFile, validFiles, validReason
 
 type Upload = { file: File; requestId: string; stagedId?: string };
 export type PaperCardProps = {
+  electronic?: EsignCardProps;
   dates: PaperDateContext; subtitle: string;
   leaseId: string; view: PaperContractView; role: "admin" | "manager"; today: string; canUpload: boolean; canVoid: boolean;
   online: { caseId: string; versionId: string; halted: boolean; canVoid: boolean } | null;
@@ -99,7 +101,10 @@ export function PaperCard(props: PaperCardProps) {
     setHistory([]); historyDialog.current?.showModal();
     try { setHistory(await readHistory(leaseId)); } catch { setError("read"); } finally { end(); }
   }
-  return <PaperCardView {...props} halted={online?.halted && !onlineVoided} onUpload={openUpload} onVoid={() => startVoid(false)} onHistory={() => void openHistory()}>
+  const electronic = props.electronic && !view.contract && !view.legacy.length ? <EsignCardV3 key={JSON.stringify(props.electronic.view)} {...props.electronic}
+    paperEntry={canUpload ? <button type="button" className="btn txt" onClick={openUpload}>{c.entry}</button> : undefined}
+    onPaper={canUpload ? () => { setOnlineVoided(true); setError(""); uploadDialog.current?.showModal(); } : undefined} /> : undefined;
+  return <PaperCardView {...props} electronic={electronic} halted={online?.halted && !onlineVoided} onUpload={openUpload} onVoid={() => startVoid(false)} onHistory={() => void openHistory()}>
     {canUpload && <dialog ref={uploadDialog} className="v3-paper-dialog" aria-label={c.uploadTitle} onCancel={e => { if (busy) e.preventDefault(); }}>
       <h2>{c.uploadTitle}</h2>{!blocked && <p>{props.subtitle}</p>}
       {blocked ? <PaperBlocked admin={role === "admin"} canVoid={online!.canVoid} onVoid={() => startVoid(true)} onCancel={() => uploadDialog.current?.close()} /> : <form onSubmit={e => { e.preventDefault(); void record(); }} aria-busy={busy}>

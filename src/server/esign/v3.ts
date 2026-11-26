@@ -11,11 +11,14 @@ import { maskSignerEmail3 } from "../../lib/esign-signer-v3";
 import { isIP } from "node:net";
 import { PDFDocument } from "pdf-lib";
 import { svc } from "../db";
+import { paperContractAvailableFor, paperContractView3 } from "../paper-contract-v3";
 import { portalInviteOrigin, portalInviteUrl, readPortalTokenForSigning, bindPortalInviteForSigning } from "../portal-invite";
 import { dispatchMail3, mailAvailable3, mailEnabled3, mailCopy3, renderMail3, codeMailOutcome3, MailDispatchError3, signingMailDeadline3, type MailOptions3 } from "./mail-v3";
 import type { Session } from "../types";
 import type { MailMessage } from "../mail";
 import { EsignDenied, EsignUnavailable, esignEnabled, management, requireEsign, requireEsignOrganization, requireManagement } from "./access";
+import { preserveSigningFailure } from "./failure-v3";
+import { requireSelfManagingSigner } from "./self-signer3";
 import { signingDeadline3 } from "./deadline3";
 import { contractVersionDigest } from "./document";
 import { emailCodeV3, matchesEmailCodeV3 } from "./email-v3";
@@ -74,7 +77,12 @@ const methods = (email: string | null, line: boolean) =>
 
 export class EsignFlowV3 {
   private run: TransactionRunner;
-  constructor(private deps: Dependencies = {}) { this.run = deps.run ?? svc; }
+  constructor(private deps: Dependencies = {}) {
+    const run = deps.run ?? svc;
+    this.run = (actor, work) => run(actor, async c => {
+      try { return await work(c); } catch (error) { return preserveSigningFailure(error); }
+    });
+  }
   private enabled() { return this.deps.enabled?.() ?? esignEnabled(); }
   private now() { return (this.deps.now?.() ?? new Date()).toISOString(); }
 
@@ -165,6 +173,7 @@ export class EsignFlowV3 {
       await this.staff(c, session);
       const at = this.now(); // Send clock after lock waits; also persisted in state.sentNotice.
       ensure(input.pair === "company_tenant" || input.pair === "owner_tenant", "Signing pair required");
+      await requireSelfManagingSigner(c, session, input);
       const signBy = await signingDeadline3(c, session.orgId, input.signBy, at);
       ensure(input.pdf.length > 0 && input.pdf.length <= 7 * 1024 * 1024, "PDF size");
       ensure(new TextDecoder().decode(input.pdf.slice(0, 5)) === "%PDF-", "PDF required");
@@ -199,7 +208,8 @@ export class EsignFlowV3 {
       if (input.pair === "company_tenant") {
         const companySignerId = uuid(input.companySignerId ?? session.userId);
         const f = await this.facts(c, session.orgId, companySignerId);
-        ensure(f.loginEmail || f.lineLinked, "Signer not eligible");
+        const eligible = await c.query<{ ok: boolean }>("SELECT app.b001s3a_company_signer_ok($1::uuid,$2::uuid) AS ok", [session.orgId, companySignerId]);
+        ensure(eligible.rows[0]?.ok === true && (f.loginEmail || f.lineLinked), "Signer not eligible: company");
         const org = await c.query<{ name: string }>("SELECT name FROM organizations WHERE id=$1", [session.orgId]);
         signers.push({ id: companySignerId, role: "company", email: f.loginEmail, identityMethods: methods(f.loginEmail, f.lineLinked),
           documentCheckRequired: foreign.has(companySignerId), represents: { orgId: session.orgId, name: org.rows[0].name } });
@@ -396,6 +406,7 @@ export class EsignFlowV3 {
           ensure(!state.halted && signer.status === "pending_identity", "Identity out of order");
           const day = (await c.query<{ day: string }>(
             "SELECT (($1::timestamptz) AT TIME ZONE timezone)::date::text AS day FROM organizations WHERE id=$2", [at, session.orgId])).rows[0].day;
+          // The reducer enforces cooldown/cap and counts a resend exactly once.
           const expiresAt = new Date(Date.parse(at) + 10 * 60 * 1000).toISOString();
           await repo.apply(session, caseId, { type: "issue_identity", versionId, signerId, at, day,
             method: "email", expiresAt, attemptCap: 5 });
@@ -511,12 +522,15 @@ export class EsignFlowV3 {
             represents: s.represents?.name ?? null,
             status: s.status === "completed" ? "signed" : v.expired ? "expired" : "pending",
             signedAt: s.signature?.signedAt ?? null, foreign: s.documentCheckRequired,
+            haltedBy: v.state.halted === "objection" ? !!s.objectionAt
+              : v.state.halted === "identity_failed" && s.identity?.result === "failed"
+                && (s.identity.method === "line" ? s.identity.attempts >= 5 : !s.emailChallenge),
             documentCheckPending: s.documentCheckRequired && !s.foreignDocumentCheck,
           })),
           ...(v.state.pendingSigners ?? []).map((p) => ({
             userId: null, contactId: p.contactId, name: pendingNames.rows.find((r) => r.id === p.contactId)?.name ?? "", role: p.role,
             represents: null, status: v.expired ? "expired" : "pending_join", signedAt: null,
-            foreign: p.documentCheckRequired, documentCheckPending: p.documentCheckRequired,
+            foreign: p.documentCheckRequired, documentCheckPending: p.documentCheckRequired, haltedBy: false,
           })),
         ],
         selfSign: v.state.signers.some((s) => s.role === "company" && s.id === session.userId && s.status !== "completed") && open,
@@ -525,6 +539,8 @@ export class EsignFlowV3 {
           pair: v.state.signingPair ?? null,
           companySignerId: v.state.signers.find((s) => s.role === "company")?.id ?? null,
           previousVersionId: v.id,
+          foreign: [...v.state.signers.filter(s => s.documentCheckRequired).map(s => s.contactId ?? s.id),
+            ...(v.state.pendingSigners ?? []).filter(p => p.documentCheckRequired).map(p => p.contactId)],
         } : null,
       };
     });
@@ -543,8 +559,30 @@ export class EsignFlowV3 {
           WHERE m.org_id=$1 AND m.status='active' AND m.role IN ('admin','manager')
             AND app.b001s3a_company_signer_ok(m.org_id, m.user_id)
           ORDER BY name, id`, [session.orgId]);
+      // B001-S3 UI read wiring only: organization-local bounds and the recorded signup kind.
+      const org = (await c.query<{ name: string; timezone: string; firm_kind: string | null; created_by: string;
+        today: string; maximum: string }>(
+        `SELECT name, timezone, firm_kind, created_by::text,
+          (statement_timestamp() AT TIME ZONE timezone)::date::text AS today,
+          ((statement_timestamp() AT TIME ZONE timezone)::date + 30)::text AS maximum
+         FROM organizations WHERE id=$1`, [session.orgId])).rows[0];
+      ensure(org);
+      // AC11/14: only an online send eligibility bit; paper display belongs to the paper UI slice.
+      const recorded = (await c.query<{ blocked: boolean }>(
+        `SELECT (l.esign_status='fully_signed'
+          OR EXISTS (SELECT 1 FROM lease_signed_pdfs p WHERE p.org_id=l.org_id AND p.lease_id=l.id)) AS blocked
+         FROM leases l WHERE l.org_id=$1 AND l.id=$2`, [session.orgId, leaseId])).rows[0];
+      ensure(recorded);
+      let onlineSendBlocked = recorded.blocked === true;
+      if (!onlineSendBlocked && await paperContractAvailableFor(session)) {
+        // Private S3b tables are gateway-only. A denied/unavailable paper read contributes
+        // no UI block; the database guards still decide whether a real send is allowed.
+        const paper = await paperContractView3(session, leaseId).catch(() => null);
+        onlineSendBlocked = !!paper?.contract;
+      }
       const shape = (p: Party) => ({ contactId: p.contactId, name: p.name, joined: !!p.userId });
       return {
+        organization: org, onlineSendBlocked,
         tenants: tenants.map(shape), owners: owners.map(shape), ownerOption: owners.length > 0,
         companySigners: staff.rows,
         defaultCompanySigner: staff.rows.some((r) => r.id === session.userId) ? session.userId : null,
@@ -569,7 +607,7 @@ export class EsignFlowV3 {
         openedAt: opened.rows.find((r) => r.signer_id === s.id)?.at?.toISOString() ?? null,
         identity: s.identity?.result === "completed"
           ? (methodsRow.rows.find((r) => r.id === s.id)?.identity_method ?? s.identity.method) : null,
-        signedAt: s.signature?.signedAt ?? null, ip: s.signature?.ip ?? null, device: s.signature?.device ?? null,
+        signedAt: s.signature?.signedAt ?? null, ip: s.signature?.ip ?? null, device: s.signature?.userAgent?.trim() || (s.signature?.device?.startsWith("session:") ? null : s.signature?.device) || null,
       }));
     });
   }

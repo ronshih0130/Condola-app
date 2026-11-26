@@ -7,12 +7,14 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import * as i18n from "../../../i18n";
 import * as errors from "../../../i18n/errors";
+import * as esignLane from "../../../i18n/lanes/brand-v3-esign";
 import * as lane from "../../../i18n/lanes/brand-v3-invite-card";
 import * as resendCopy from "../../../i18n/portal-resend";
 import * as portalCopy from "../../../lib/portal-copy";
 import * as portalPage from "../../../lib/portal-page";
 import * as qr from "../../../lib/staff-invite-qr";
 import { inviteSentAt, maskInviteEmail, maskInvitePhone } from "../../../lib/invite-mask";
+import * as signingInviteTarget from "./leases/esign-invite-target";
 import type { InviteCardData } from "../../../server/invite-card";
 
 // B-005 S2a — R14-OWN-INVITE / R17-TEN-INVITE / R17-INVITE-NONE / R17-INVITE-RESENT / R17-REGEN (MGT-160-AC1…AC6).
@@ -31,9 +33,10 @@ function compile(text: string, mocks: Record<string, unknown>) {
 const card = compile(source("src/components/v3/m/invite-card.tsx"), {
   "next/navigation": { usePathname: () => "/m/owners/c1", useRouter: () => ({ refresh() {} }) },
   "next/link": { __esModule: true, default: ({ children, ...props }: React.PropsWithChildren<Record<string, unknown>>) => <a {...props}>{children}</a> },
-  "../../../i18n": i18n, "../../../i18n/errors": errors, "../../../i18n/lanes/brand-v3-invite-card": lane,
+  "../../../i18n/lanes/brand-v3-esign": esignLane, "../../../i18n": i18n, "../../../i18n/errors": errors, "../../../i18n/lanes/brand-v3-invite-card": lane,
   "../../../i18n/portal-resend": resendCopy, "../../../lib/portal-copy": portalCopy, "../../../lib/portal-page": portalPage,
   "../../../lib/staff-invite-qr": qr,
+  "./leases/esign-invite-target": signingInviteTarget,
   "../../../server/auth-actions": { actionIssuePortalInvite: async () => assert.fail("no issue during render") },
   "../../../server/portal-resend-actions": { actionResendPortalInvite: async () => assert.fail("no resend during render") },
 }) as { InviteCardV3: (props: Record<string, unknown>) => React.ReactElement };
@@ -164,4 +167,14 @@ test("invite-card.css: tokens only, 44px targets, scoped to the v3 brand", () =>
   for (const line of css.split("\n").filter(line => line.includes(" { ") && !line.startsWith("@media"))) {
     assert.ok(line.trim().startsWith('html[data-brand="v2"][data-brand-v3] '), line);
   }
+});
+
+test("MGT-158-AC17 inline controls do not duplicate the tenant card or its dialog IDs", () => {
+  const out = renderToStaticMarkup(<card.InviteCardV3 inline kind="tenant" contactId="c1" leaseId="l1"
+    title={lane.inviteCardCopy("zh-TW").tenantTitle.replace("{name}", "陳怡君")} name="陳怡君" data={pending()} requestId="r1" locale="zh-TW" />);
+  const visible = text(out);
+  for (const label of ["複製連結", "顯示 QR", "再寄一次"]) assert.ok(visible.includes(label));
+  assert.doesNotMatch(out, /data-testid="v3-invite-card"|<h2>租客邀請|邀請時間|寄到|v3-invite-regenerate/);
+  assert.match(out, /id="v3-invite-regen-signing-c1"/);
+  assert.doesNotMatch(visible, /再寄一次 Email|重新產生連結/);
 });

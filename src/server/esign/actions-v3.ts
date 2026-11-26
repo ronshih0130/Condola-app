@@ -9,6 +9,7 @@ import { brandV3ReadForOrg } from "../brand-v3";
 import { requireCurrentConsent } from "../consent-gate";
 import { getSession } from "../session";
 import { EsignUnavailable, esignAvailableFor, esignEnabled } from "./access";
+import { signingFailure, type SigningFailureReason } from "./failure-v3";
 import type { Stroke } from "./rules";
 import { MailDispatchError3 } from "./mail-v3";
 import { sendSigning3 } from "./send3";
@@ -35,13 +36,16 @@ function refresh(leaseId: string) {
   revalidatePath("/o/leases/" + leaseId + "/esign");
 }
 type Result = { ok: true; leaseId: string; completion?: "done" | "complete"; emailOutcome?: "sent" | "unknown" }
-  | { ok: false; error: string; emailOutcome?: "rejected" | "paused" | "unknown" };
+  | { ok: false; error: string; emailOutcome?: "rejected" | "paused" | "unknown"; reason?: SigningFailureReason; retryAfterSeconds?: number };
 const failed = (error: unknown): Result => {
   if (error instanceof MailDispatchError3) {
     return { ok: false, error: 'errors.generic', emailOutcome: error.outcome };
   }
-  if (error instanceof EsignUnavailable) notFound();
-  return { ok: false, error: error instanceof Error && "key" in error ? String((error as { key: string }).key) : "errors.generic" };
+  // Legacy delivery failures remain save failures; real admission failures still 404.
+  // The production transport now reports paused via MailDispatchError3 above.
+  if (error instanceof EsignUnavailable && error.reason !== "Email code unavailable") notFound();
+  return { ...signingFailure(error), error: error instanceof EsignUnavailable ? "errors.generic"
+    : error instanceof Error && "key" in error ? String((error as { key: string }).key) : "errors.generic" };
 };
 
 /** MGT-158-AC1 / AC17 / AC19: send a 3.0 signing (P-ADM, P-MGR). */
