@@ -41,7 +41,7 @@ for (const kind of ['tenant','owner','staff'] as const) test(`PLT-57-AC5 ${kind}
  if(kind !== 'staff') assert.ok(mail.text.includes('此信由租多啦代測試公司寄出。'));
  else assert.ok(mail.text.includes('邀請人邀請你以「經理」身分加入測試公司的租多啦。'));
  const resent=invitationMail({...base,kind},url,true,new Date('2026-11-28T00:00:00Z'),'resend')!;
- assert.ok(resent.text.includes('此邀請連結 1.5 天內有效。'));
+ assert.ok(resent.text.includes('此邀請連結有效到 11/29 20:00。'));
  assert.equal(invitationMail({...base,kind,signing_version_id:'synthetic'},url,true,now),null);
  for(const expiry of ['invalid','2026-11-26T12:00:00Z','2026-11-25T12:00:00Z'])
   assert.equal(invitationMail({...base,kind,expires_at:expiry},url,true,now),null);
@@ -84,14 +84,14 @@ test('PLT-57-AC5 reader uses real invitation row expiry and suppression, zero tr
  let suppressed=false;
  const client={query:async(sql:string,args:unknown[])=>{
   calls.push(sql); assert.equal(args[0],'org');
-  return {rows:sql.includes("feature_flags")?[{v2:true,v3:true}]:[{...base,kind:'tenant',locale:'zh-TW',email:'synthetic@example.invalid',token:'synthetic',status:'pending',suppressed}]};
+  return {rows:sql.includes("feature_flags")?[{v2:true,v3:true,org_timezone:'America/Los_Angeles'}]:[{...base,kind:'tenant',locale:'zh-TW',email:'synthetic@example.invalid',token:'synthetic',status:'pending',suppressed}]};
  }} as unknown as Client;
  const input={orgId:'org',sourceKind:'invitation',sourceId:'invite',origin:'https://app.condola.app',now,envV2:false};
  const ready=await prepareInvitationMail(client,input);assert.equal(ready.state,'ready');
  if(ready.state==='ready')assert.ok(ready.message.text.includes('7 天內有效'));
  const resent=await prepareInvitationMail(client,{...input,mode:'resend'});
  assert.equal(resent.state,'ready');
- if(resent.state==='ready')assert.ok(resent.message.text.includes('3 天內有效'));
+ if(resent.state==='ready')assert.ok(resent.message.text.includes('此邀請連結有效到 11/29 04:00。'));
  suppressed=true;assert.equal((await prepareInvitationMail(client,input)).state,'suppressed');
  assert.ok(calls.some(sql=>sql.includes('app.b129_invitation_labels')));
  const sql=readFileSync('supabase/migrations/20261126160000_b129_email_copy_context.sql','utf8');
@@ -179,16 +179,20 @@ test('PLT-55-AC6 fallback label requires an event Email queue AND a real org/env
  assert.notEqual((await lineRentPushStatus('org','notification')).label,'改以 Email 通知');
 });
 
-// Spec-Change: Ron fix round 2, PLT-57-AC5/6 regression edges.
-test('PLT-57 resend integer day boundaries and every second of seven days',()=>{
- for(let n=1;n<=7;n++) for(const delta of [-1,0,1]) {
-  const ms=n*86_400_000+delta;
-  const expected=Number(BigInt(ms)*BigInt(1_000_000)/BigInt(86_400_000))/1e6;
-  assert.equal(formatResendValidity(ms),`此邀請連結 ${expected} 天內有效。`);
- }
- for(let sec=1;sec<=604800;sec++) {
-  const expected=Number(BigInt(sec)*BigInt(1_000_000)/BigInt(86400))/1e6;
-  assert.equal(formatResendValidity(sec*1000),`此邀請連結 ${expected} 天內有效。`);
+// Spec-Change: hub #172, PLT-57-AC5; Ron final resend copy.
+test('PLT-57-AC5 final resend validity boundaries and org timezone',()=>{
+ const expiry = new Date('2026-12-03T01:05:00Z');
+ const day = 86_400_000;
+ for (const remaining of [7*day, 8*day])
+  assert.equal(formatResendValidity(remaining, expiry), '此邀請連結 7 天內有效。');
+ assert.equal(formatResendValidity(7*day-3_600_000, expiry), '此邀請連結有效到 12/3 09:05。');
+ assert.equal(formatResendValidity(day, new Date('2026-12-02T16:00:00Z')), '此邀請連結有效到 12/3 00:00。');
+ assert.equal(formatResendValidity(day, new Date('2026-01-02T01:05:00Z')), '此邀請連結有效到 1/2 09:05。');
+ assert.equal(formatResendValidity(day, expiry, 'America/Los_Angeles'), '此邀請連結有效到 12/2 17:05。');
+ for (const remaining of [0, -1, NaN, Infinity]) assert.equal(formatResendValidity(remaining, expiry), null);
+ for (const mode of ['fresh','resend'] as const) {
+  const mail = invitationMail({...base,kind:'tenant',expires_at:expiry},url,true,new Date(expiry.getTime()-7*day),mode)!;
+  assert.ok(mail.text.includes('此邀請連結 7 天內有效。'));
  }
 });
 for(const edge of ['en','no-token','no-email'] as const) test(`PLT-57 ${edge} retains legacy invitation preparation`,async()=>{

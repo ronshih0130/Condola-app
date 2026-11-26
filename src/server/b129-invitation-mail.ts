@@ -8,8 +8,8 @@ export async function prepareInvitationMail(client: Pick<Client, 'query'>, input
   orgId: string; sourceKind: string; sourceId: string; origin: string; now: Date;
   envV2: boolean; mode?: 'fresh' | 'resend';
 }) {
-  const flags = (await client.query<{ v2: unknown; v3: unknown }>(
-    "SELECT feature_flags->'brand_v2' AS v2,feature_flags->'brand_v3' AS v3 FROM public.organizations WHERE id=$1", [input.orgId])).rows[0];
+  const flags = (await client.query<{ v2: unknown; v3: unknown; org_timezone: string | null }>(
+    "SELECT feature_flags->'brand_v2' AS v2,feature_flags->'brand_v3' AS v3,timezone AS org_timezone FROM public.organizations WHERE id=$1", [input.orgId])).rows[0];
   if (!(input.envV2 || flags?.v2 === true) || flags?.v3 !== true) return { state: 'legacy' as const };
   const row = (await client.query<Omit<InvitationMailRow, "kind"> & { kind: string; invitation_id: string; email: string; locale: string; suppressed: boolean; status: string }>(
     "SELECT * FROM app.b129_invitation_labels($1,$2,$3,$4)",
@@ -27,7 +27,7 @@ export async function prepareInvitationMail(client: Pick<Client, 'query'>, input
   if (!token || !row.email) return { state: 'legacy' as const };
   if (row.email.endsWith('@demo.condola.local')) return { state: 'unavailable' as const };
   const url = portalInviteUrl(input.origin, token);
-  const rendered = invitationMail({ ...row, kind: row.kind as InvitationMailRow["kind"] }, url, true, input.now, input.mode);
+  const rendered = invitationMail({ ...row, org_timezone: flags?.org_timezone, kind: row.kind as InvitationMailRow["kind"] }, url, true, input.now, input.mode);
   if (!rendered) return { state: 'unavailable' as const };
   return { state: 'ready' as const, message: { to: row.email, ...rendered, path: url } };
 }

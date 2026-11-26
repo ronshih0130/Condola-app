@@ -29,20 +29,26 @@ export function accountMailV3(kind: keyof typeof accountCopy, url: string) {
 }
 export type InvitationMailRow = {
   kind: 'tenant' | 'owner' | 'staff'; company: string; property?: string; inviter?: string; role?: string;
-  expires_at: string | Date; signing_version_id?: string | null;
+  expires_at: string | Date; org_timezone?: string | null; signing_version_id?: string | null;
 };
-/** PENDING RON: resend validity wording. Interim fractional days, rounded down.
- * Replace only this formatter when the Design Session supplies final copy. */
-export function formatResendValidity(remainingMs: number): string | null {
-  const days = Math.floor(remainingMs * 1_000_000 / 86_400_000) / 1_000_000;
-  return Number.isFinite(days) && days > 0 ? emailShared.validity.replace('{days}', String(days)) : null;
+/** PLT-57-AC5: real persisted expiry, rendered in the company's timezone. */
+export function formatResendValidity(remainingMs: number, expiresAt: string | Date, timeZone = 'Asia/Taipei'): string | null {
+  if (!Number.isFinite(remainingMs) || remainingMs <= 0) return null;
+  if (remainingMs >= 7 * 86_400_000) return '此邀請連結 7 天內有效。';
+  const expiry = new Date(expiresAt);
+  if (!Number.isFinite(expiry.getTime())) return null;
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(expiry);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find(p => p.type === type)!.value;
+  return `此邀請連結有效到 ${part('month')}/${part('day')} ${part('hour')}:${part('minute')}。`;
 }
 export function invitationMail(row: InvitationMailRow, url: string, brandV3: boolean, now: Date, mode: 'fresh' | 'resend' = 'fresh') {
   // Legacy invitation flows are link-only. Signing is owned by S3a, never duplicated here.
   if (!brandV3 || row.signing_version_id) return null;
   const destination = mailDestination(url), remaining = new Date(row.expires_at).getTime() - now.getTime();
   if (!destination || !Number.isFinite(remaining) || remaining <= 0) return null;
-  const validity = mode === 'resend' ? formatResendValidity(remaining) : '此邀請連結 7 天內有效。';
+  const validity = mode === 'resend' ? formatResendValidity(remaining, row.expires_at, row.org_timezone ?? 'Asia/Taipei') : '此邀請連結 7 天內有效。';
   if (!validity) return null;
   const copy = invitationCopy[row.kind];
   return render(copy.subject, [copy.body, validity, emailShared.ignore,
