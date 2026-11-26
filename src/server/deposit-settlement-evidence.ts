@@ -97,21 +97,33 @@ export async function openSettlementEvidence(input: Session, form: Target & { ve
   const session = await guardEffectiveSession(input, "pay.record");
   scope(session, false); target(form);
   if (!uuids(form.evidenceId) || !Number.isInteger(form.versionNo) || form.versionNo < 1) throw new FlowError("errors.required");
-  return (deps.transaction ?? svc)(session.userId, async c => {
+  const args = [...pins(session), session.kind, form.leaseId, form.settlementId, form.versionNo, form.lineId, form.evidenceId];
+  const sql = "SELECT app.b011_evidence_read($1::uuid,$2::uuid,$3::text,$4::uuid,$5::text,$6::uuid,$7::uuid,$8::int,$9::uuid,$10::uuid) result";
+  const authorize = () => (deps.transaction ?? svc)(session.userId, async c => {
+    await c.query("SET LOCAL statement_timeout = '5s'");
+    await c.query("SET LOCAL idle_in_transaction_session_timeout = '5s'");
     await pin(c, session);
-    const args = [...pins(session), session.kind, form.leaseId, form.settlementId, form.versionNo, form.lineId, form.evidenceId];
-    const sql = "SELECT app.b011_evidence_read($1::uuid,$2::uuid,$3::text,$4::uuid,$5::text,$6::uuid,$7::uuid,$8::int,$9::uuid,$10::uuid) result";
-    const read = async () => (await c.query<{ result: unknown }>(sql, args)).rows[0]?.result;
-    const raw = await read();
-    if (raw == null) return null;
-    const meta = parseEvidenceObject(raw, session.orgId);
-    if (!meta?.sha256) throw new FlowError("errors.photoStorage");
-    const bytes = await (deps.read ?? readHandoverObject)(meta.path);
-    if (handoverBytes(bytes, meta.mime, meta.size) !== meta.sha256) throw new FlowError("errors.photoStorage");
-    const final = parseEvidenceObject(await read(), session.orgId);
-    if (!final || final.path !== meta.path || final.sha256 !== meta.sha256) throw new FlowError("errors.forbidden");
-    return { bytes, mime: meta.mime, fileName: meta.fileName };
+    return (await c.query<{ result: unknown }>(sql, args)).rows[0]?.result;
   });
+  const raw = await authorize();
+  if (raw == null) return null;
+  const meta = parseEvidenceObject(raw, session.orgId);
+  if (!meta?.sha256) throw new FlowError("errors.photoStorage");
+  const controller = new AbortController();
+  const deadlineMs = Math.max(1, Math.min(deps.deadlineMs ?? SETTLEMENT_EVIDENCE_IO_DEADLINE_MS, SETTLEMENT_EVIDENCE_IO_DEADLINE_MS));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => { controller.abort(); reject(new FlowError("errors.photoStorage")); }, deadlineMs);
+  });
+  let bytes: Uint8Array;
+  try {
+    bytes = await Promise.race([deadline, (deps.read ?? readHandoverObject)(meta.path, controller.signal)]);
+  } finally { clearTimeout(timer); }
+  if (handoverBytes(bytes, meta.mime, meta.size) !== meta.sha256) throw new FlowError("errors.photoStorage");
+  const final = parseEvidenceObject(await authorize(), session.orgId);
+  if (!final || final.path !== meta.path || final.sha256 !== meta.sha256 || final.mime !== meta.mime
+    || final.size !== meta.size || final.fileName !== meta.fileName) throw new FlowError("errors.forbidden");
+  return { bytes, mime: meta.mime, fileName: meta.fileName };
 }
 
 /** MGT-131-AC6 / PR-091 a-prime: the DB's named authority check gates both picker and bind. */

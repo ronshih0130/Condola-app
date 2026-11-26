@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
@@ -528,4 +528,69 @@ test("LPQ-69 S2: reset waiting on records leaves evidence readable (no inverted 
     try { await cleanup([() => close(reader), async () => { await pending; }, () => close(resetter)]); }
     finally { if (previous === undefined) delete process.env.DEMO_MODE; else process.env.DEMO_MODE = previous; }
   }
+});
+
+async function evidenceWriteCounts() {
+  return (await db.query(`SELECT
+    (SELECT count(*)::int FROM app.deposit_settlement_evidence) links,
+    (SELECT count(*)::int FROM app.b011_evidence_assets) assets,
+    (SELECT count(*)::int FROM app.b011_settlement_upload_intents) intents,
+    (SELECT count(*)::int FROM app.deposit_settlement_revisions) revisions,
+    (SELECT count(*)::int FROM app.b011_requests) requests,
+    (SELECT count(*)::int FROM public.audit_log) audit`)).rows[0];
+}
+test("LPQ-69 E08: allowlisted ORG2 cannot attach ORG_ID evidence and writes nothing", async () => {
+  const f = await fixture(), i = await prepare(f); await verify(f, i);
+  const old = (await db.query("SELECT feature_flags FROM public.organizations WHERE id=$1", [ORG2_ID])).rows[0].feature_flags;
+  try {
+    await db.query("UPDATE public.organizations SET feature_flags=feature_flags||'{\"deposit_settlement\":true}'::jsonb WHERE id=$1", [ORG2_ID]);
+    await db.query("UPDATE public.platform_settings SET value=jsonb_set(value,'{allowed_org_ids}',jsonb_build_array($1::text,$2::text)) WHERE key='deposit_settlement'", [ORG_ID, ORG2_ID]);
+    const before = await evidenceWriteCounts();
+    assert.equal((await gw("b011_attach_evidence", attachArgs(f, i), "coastAdmin", undefined, ORG2_ID)).status, "invalid");
+    assert.deepEqual(await evidenceWriteCounts(), before);
+  } finally {
+    await db.query("UPDATE public.organizations SET feature_flags=$2::jsonb WHERE id=$1", [ORG2_ID, old]);
+    await flags(true);
+  }
+});
+test("LPQ-69 MGT-131-AC6: attach refuses superseded move-out version without writes", async () => {
+  const f = await fixture(), s = await source();
+  const version = randomUUID();
+  await db.query("INSERT INTO app.handover_versions(id,org_id,lease_id,record_id,revision,note,created_by) VALUES($1,$2,$3,$4,2,'',$5)", [version, ORG_ID, lease, s.record, USERS.admin]);
+  await db.query("INSERT INTO app.handover_version_attachments(org_id,lease_id,version_id,attachment_id) VALUES($1,$2,$3,$4)", [ORG_ID, lease, version, s.attachment]);
+  const before = await evidenceWriteCounts();
+  assert.equal((await handover(f, s)).status, "invalid");
+  assert.deepEqual(await evidenceWriteCounts(), before);
+  assert.equal((await handover(f, { ...s, version })).status, "saved");
+});
+test("LPQ-69 OWN-22/TEN-48: session revocation commits during GET and denies delivery", async () => {
+  const { openSettlementEvidence } = await import("./deposit-settlement-evidence");
+  const f = await fixture(), i = await prepare(f), bytes = Buffer.from("%PDF-test");
+  await gw("b011_evidence_bytes", [lease, f.id, f.line, i, createHash("sha256").update(bytes).digest("hex")]);
+  const attached = await attach(f, i);
+  assert.equal(attached.status, "saved");
+  let changed = false;
+  const transaction: typeof import("./db").svc = async (userId, fn) => {
+    const c = await connection();
+    try {
+      await c.query("BEGIN");
+      await c.query("SELECT set_config('request.jwt.claim.sub',$1,true)", [userId]);
+      await serviceRole(c);
+      const out = await fn(c); await c.query("COMMIT"); return out;
+    } catch (error) { await c.query("ROLLBACK"); throw error; }
+    finally { await close(c); }
+  };
+  const session = { kind: "staff", role: "admin", orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", sessionId: sid.admin, userId: USERS.admin } as import("./types").Session;
+  try {
+    await assert.rejects(openSettlementEvidence(session, { leaseId: lease, settlementId: f.id, lineId: f.line, versionNo: 1, evidenceId: attached.evidenceId as string }, { transaction, read: async () => {
+      await db.query("BEGIN");
+      try {
+        await db.query("SET LOCAL lock_timeout='500ms'");
+        await db.query("UPDATE public.auth_sessions SET revoked_at=clock_timestamp() WHERE id=$1", [sid.admin]);
+        await db.query("COMMIT"); changed = true;
+      } catch (error) { await db.query("ROLLBACK"); throw error; }
+      return bytes;
+    } }), (e: unknown) => (e as { code?: string }).code === "42501");
+    assert.equal(changed, true, "revocation must commit before GET returns bytes");
+  } finally { await db.query("UPDATE public.auth_sessions SET revoked_at=NULL WHERE id=$1", [sid.admin]); }
 });

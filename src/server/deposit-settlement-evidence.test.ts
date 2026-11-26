@@ -146,3 +146,44 @@ test("LPQ-69 OWN-22/TEN-48: parser accepts redacted evidence and never restores 
   assert.deepEqual(parseSettlementEvidenceList([{ ...v, ...privateFields }], false), [v]);
   assert.throws(() => parseSettlementEvidenceList([v], true));
 });
+
+test("LPQ-69 OWN-22/TEN-48: GET runs without a transaction; revocation during GET denies", async () => {
+  let active = false, revoked = false, transactions = 0;
+  const queries: string[] = [];
+  const transaction = (async (_: unknown, fn: (c: unknown) => Promise<unknown>) => {
+    active = true; transactions++;
+    try { return await fn({ query: async (sql: string) => {
+      queries.push(sql);
+      return { rows: [{ result: sql.includes("b011_evidence_read") ? (revoked ? null : { ...meta, sha256: hash }) : null }] };
+    } }); } finally { active = false; }
+  }) as never;
+  await assert.rejects(openSettlementEvidence(session, { ...target, evidenceId: id, versionNo: 1 }, { transaction, read: async () => {
+    assert.equal(active, false, "storage GET must hold no transaction");
+    revoked = true; return bytes;
+  } }), /errors.forbidden/);
+  assert.equal(transactions, 2);
+  assert.equal(queries.filter(q => q === "SET LOCAL statement_timeout = '5s'").length, 2);
+  assert.equal(queries.filter(q => q === "SET LOCAL idle_in_transaction_session_timeout = '5s'").length, 2);
+});
+
+test("LPQ-69 OWN-22/TEN-48: GET deadline aborts and late bytes never reauthorize", async () => {
+  const s = stub([{ ...meta, sha256: hash }, { ...meta, sha256: hash }]);
+  let signal: AbortSignal | undefined, release!: (b: Uint8Array) => void;
+  await assert.rejects(openSettlementEvidence(session, { ...target, evidenceId: id, versionNo: 1 }, {
+    ...s, deadlineMs: 5, read: async (_, abort) => { signal = abort; return new Promise(resolve => { release = resolve; }); }
+  }), /errors.photoStorage/);
+  assert.equal(signal?.aborted, true);
+  release(bytes); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(s.calls.filter(c => c.sql.includes("b011_evidence_read")).length, 1);
+});
+
+test("LPQ-69 OWN-22/TEN-48: verified bytes return only after matching reauthorization", async () => {
+  const form = { ...target, evidenceId: id, versionNo: 1 };
+  const descriptor = { ...meta, sha256: hash };
+  const ok = await openSettlementEvidence(session, form, { ...stub([descriptor, descriptor]), read: async () => bytes });
+  assert.deepEqual(ok, { bytes, mime: meta.mime, fileName: meta.fileName });
+  const corrupt = stub([descriptor, descriptor]);
+  await assert.rejects(openSettlementEvidence(session, form, { ...corrupt, read: async () => Buffer.from("%PDF-fake") }), /errors.photoStorage/);
+  assert.equal(corrupt.calls.filter(c => c.sql.includes("b011_evidence_read")).length, 1);
+  await assert.rejects(openSettlementEvidence(session, form, { ...stub([descriptor, { ...descriptor, fileName: "changed.pdf" }]), read: async () => bytes }), /errors.forbidden/);
+});
