@@ -403,8 +403,12 @@ test("TEN-60-AC5 resend: 59 s refused, 60 s allowed, a new code kills the old, 6
     const admin = await f.member("admin");
     const l = await f.lease(); const t = await f.tenant(l.id);
     const sent = await f.send(admin.session, { leaseId: l.id });
-    const base = new Date(Date.now() + 60_000);
-    // Steps use the injected clock; keep within one Asia/Taipei day.
+    // Steps use the injected clock and must stay within one Asia/Taipei day (UTC+8, no DST): the 6th-resend
+    // refusal is per org-local day. Started near Taipei midnight, the steps (~7 min) used to cross into a new day.
+    const TAIPEI = 8 * 3_600_000, DAY = 86_400_000, SPAN = 10 * 60_000;
+    let base = new Date(Date.now() + 60_000);
+    const intoDay = (base.getTime() + TAIPEI) % DAY;
+    if (intoDay + SPAN >= DAY) base = new Date(base.getTime() + (DAY - intoDay) + 60_000);
     const at = (s: number) => new Date(base.getTime() + s * 1000);
     f.setClock(at(0));
     await f.v3.step(t.session!, { type: "consent", caseId: sent.caseId, versionId: sent.versionId });
