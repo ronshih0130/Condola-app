@@ -4,7 +4,7 @@ import React from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { RepairsView, RepairsLoading, RepairsForbidden } from "../components/v3/m/tickets/ops";
 import type { RepairListResult } from "./b057-repairs";
-import { listSlots, repairViews } from "./b131-render-fixtures";
+import { listSlots, repairViews, launchListBrowser } from "./b131-render-fixtures";
 import { makeT } from "../i18n";
 import { repairsOpsCopy } from "../i18n/lanes/brand-v3-repairs-ops";
 
@@ -69,7 +69,6 @@ test("MGT-167-AC1: existing locale lane has the approved copy and an English equ
   assert.equal(repairsOpsCopy("en").filteredEmptyReason,'Select “All” to see all repairs.');
 });
 
-import { chromium } from "playwright";
 import { build } from "esbuild";
 import { readFileSync } from "node:fs";
 import { brandRoot } from "../lib/brand-root";
@@ -111,7 +110,7 @@ async function clientHarness() {
 }
 
 test("MGT-167-AC1/AC2/AC3: real Chrome filtered-empty for each role across narrow, boundary and wide widths", async () => {
-  const browser=await chromium.launch({channel:"chrome"});
+  const browser=await launchListBrowser();
   try {
     const page=await browser.newPage(), script=await clientHarness();
     for(const role of roles) for(const width of [390,800,1280,1301,1302,1440]) {

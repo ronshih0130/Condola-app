@@ -17,10 +17,9 @@ test("MGT-166-AC7: no money pill filters or narrow table/nav wrappers", () => {
 import React from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { execFileSync } from "node:child_process";
-import { chromium } from "playwright";
 import { build } from "esbuild";
 import { brandRoot } from "../lib/brand-root";
-import { moneyViews, repairViews, listSlots } from "./b131-render-fixtures";
+import { moneyViews, repairViews, listSlots, launchListBrowser } from "./b131-render-fixtures";
 import type { Session } from "./types";
 import type { MoneyPage } from "../components/v3/m/money/money";
 import type { RepairsView } from "../components/v3/m/tickets/ops";
@@ -117,7 +116,7 @@ async function clientHarness() {
 
 test("MGT-166-AC1/AC7: real Chrome/full stack exact thresholds, row overflow, tabs and origin/main corners", async () => {
   const script=await clientHarness();
-  const browser=await chromium.launch({channel:"chrome"});
+  const browser=await launchListBrowser();
   try {
     const page=await browser.newPage();
     const firstPaint=await browser.newPage();
@@ -242,12 +241,12 @@ test("MGT-166-AC1/AC7 PR-092 a: real Chrome drawer focus on both lists at 1400 a
       createRoot(document.getElementById('focus-root')).render(<App/>);
     };
   `}});
-  const browser = await chromium.launch({channel:"chrome"});
+  const browser = await launchListBrowser();
   try {
     for (const kind of ["money","repair"]) for (const width of [1400,800]) for (const direct of [false,true]) {
       const page=await browser.newPage({viewport:{width,height:900}});
-      await page.route("http://b131.test/**",route=>route.fulfill({body:shell('<div id="focus-root"></div>',cssStack(false)),contentType:"text/html"}));
-      await page.goto("http://b131.test/");
+      await page.route("http://127.0.0.1/**",route=>route.fulfill({body:shell('<div id="focus-root"></div>',cssStack(false)),contentType:"text/html"}));
+      await page.goto("http://127.0.0.1/");
       await page.addScriptTag({content:bundled.outputFiles[0].text});
       const slots=listSlots(fixture(kind));
       const serialized={as:slots.as,className:slots.className,before:render(slots.before),wide:render(slots.wide),children:render(slots.children)};
@@ -269,7 +268,7 @@ test("MGT-166-AC1/AC7 PR-092 a: real Chrome drawer focus on both lists at 1400 a
 });
 
 test("MGT-166-AC1 PR-092 a: real Chrome 8-digit totals scroll, short totals do not", async () => {
-  const browser=await chromium.launch({channel:"chrome"});
+  const browser=await launchListBrowser();
   try {
     const page=await browser.newPage({viewport:{width:1302,height:900}});
     const script=await clientHarness();
@@ -376,12 +375,12 @@ test("MGT-166-AC7 unpark: real Chrome stale capture, row-link and mouse openers"
       }
       createRoot(document.getElementById('root')).render(<App/>);
     };`}});
-  const browser = await chromium.launch({channel:"chrome"});
+  const browser = await launchListBrowser();
   try {
     for (const width of [800,1400]) for (const mode of ["stale","row","mouse"]) {
       const page=await browser.newPage({viewport:{width,height:900}});
-      await page.route("http://b131.test/**",r=>r.fulfill({body:shell('<div id="root"></div>',cssStack(false)),contentType:"text/html"}));
-      await page.goto("http://b131.test/");
+      await page.route("http://127.0.0.1/**",r=>r.fulfill({body:shell('<div id="root"></div>',cssStack(false)),contentType:"text/html"}));
+      await page.goto("http://127.0.0.1/");
       await page.addScriptTag({content:bundled.outputFiles[0].text});
       const slots=listSlots(mode === "stale" ? moneyViews[0]({...money,payConfirm:false}) : fixture("repair"));
       const serialized:Record<string,unknown>={...slots};

@@ -37,3 +37,13 @@ export function listSlots(node: React.ReactNode): React.ComponentProps<typeof Re
   }
   throw new Error("ResponsiveList slot missing");
 }
+
+/** Same browser choice as the repo's existing mounted tests (b059, b077, b124): Playwright's bundled Chromium when
+ * installed, else system Chrome by path, always headless. Forcing `channel: "chrome"` crashes on the CI runner account. */
+export async function launchListBrowser() {
+  const { chromium } = await import("playwright");
+  const { existsSync } = await import("node:fs");
+  const system = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+  const executablePath = existsSync(chromium.executablePath()) ? undefined : system;
+  return chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
+}
