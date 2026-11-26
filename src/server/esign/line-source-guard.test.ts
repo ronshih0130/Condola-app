@@ -97,6 +97,10 @@ const LEGACY_ROLE_SQL:Record<string,string> = {
   "src/server/b001-s3b-void-red.integration.test.ts": "f7d1444ed857cee6c9d32a2106ad12ec1b5ab9ac2957c13c580e740ff16431a0",
   "src/server/b001-s3b-void.integration.test.ts": "9a850d6f82dbeacaa25fb0a85d4f61463bcf9e63629ab9a34677f58440eb09dd",
   "src/server/b004-paper-delivery.integration.test.ts": "60c20cf966c91a64e63f5adb8360b19806f884080f0e8d0b8328684dd66a274b",
+  // B-005 S2b (#348): lease_parties role-column updates and SET LOCAL ROLE service_role for grant checks; test-only.
+  "src/server/b005-s2b-lock-order.integration.test.ts": "80d8de1901330277d97ee2b991323b60186eda8292210a4e8b537386ff3be4e9",
+  // B-005 S2b (#348): UPDATE lease_parties SET role=… (party role column, not a role switch); test-only.
+  "src/server/b005-s2b-web-eligibility.integration.test.ts": "c43d8de7d92dc595c024d32a68d4fcff8cc113cfd68e502fe45a30d2f7097276",
   "src/server/b007-deposit.integration.test.ts": "18dc6f63d5ffa75030c64d06dc85dddf392286d86f0e8fb325c99221670f27ad",
   "src/server/b008-monthly-rent.integration.test.ts": "af0088fd11055f1c228d6baacf7d3925787c017b58d4082360192e31526b8cd5",
   "src/server/b010-lock-order.integration.test.ts": "f7d1444ed857cee6c9d32a2106ad12ec1b5ab9ac2957c13c580e740ff16431a0",
