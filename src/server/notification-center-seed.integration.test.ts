@@ -171,6 +171,9 @@ test("synthetic absence of 100214, 100215 and optional 100217 tables remains res
   await db.query(`DROP TABLE IF EXISTS app.deposit_settlement_confirmations`);
   await db.query(`DROP TABLE IF EXISTS app.deposit_settlement_revisions`);
   await db.query(`DROP TABLE IF EXISTS app.deposit_settlement_evidence`);
+  // B-011 S1c (20261125120000): its evidence assets/intents reference settlement lines and handover rows.
+  await db.query(`DROP TABLE IF EXISTS app.b011_evidence_assets`);
+  await db.query(`DROP TABLE IF EXISTS app.b011_settlement_upload_intents`);
   await db.query(`DROP TABLE IF EXISTS app.deposit_settlement_lines`);
   await db.query(`DROP TABLE IF EXISTS app.deposit_settlement_records`);
   await db.query(`DROP TABLE app.handover_gc_attempts,app.handover_gc_tombstones,app.handover_version_attachments,app.handover_replies,app.handover_attachments,app.handover_upload_intents,app.handover_versions,app.handover_records`);
