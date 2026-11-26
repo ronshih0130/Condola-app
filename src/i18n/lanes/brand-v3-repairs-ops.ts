@@ -7,6 +7,8 @@ import en from "../en.json";
 // R10-DISPATCH-LINK; Round 23 R23-PANEL-SAVEFAIL 「儲存未完成，請再試一次。」; MGT-112-AC8 「資料載入失敗」＋「再試一次」; R3-LIST 403 title; 「載入中」 (existing lanes).
 const copy = {
   "zh-TW": {
+    // MGT-167 / Round 29 (Ron A).
+    filteredEmptyTitle: "找不到符合的報修", filteredEmptyReason: "點「全部」看所有報修。",
     lead: "{n} 件報修尚未結案。",
     dispatch: "待派工", progress: "處理中", done: "已完成", cancelled: "已取消", assigned: "已派工",
     actDispatch: "派工", actProgress: "更新進度", view: "查看",
@@ -21,6 +23,8 @@ const copy = {
     noPerm: "你沒有查看此頁的權限", noPermHint: "此頁僅限管理員、經理和維修人員查看。", noPermDispatch: "此頁僅限管理員和經理查看。",
   },
   en: {
+    // MGT-167 English, approved by Ron 2026-11-25 (hub #150).
+    filteredEmptyTitle: "No matching repairs", filteredEmptyReason: 'Select “All” to see all repairs.',
     lead: "{n} repairs are not closed yet.",
     dispatch: "To dispatch", progress: "In progress", done: "Done", cancelled: "Cancelled", assigned: "Dispatched",
     actDispatch: "Dispatch", actProgress: "Update progress", view: "View",

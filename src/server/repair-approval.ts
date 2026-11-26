@@ -342,6 +342,26 @@ export function managerApprovalView(session: Session, input: { ticketId: string 
   return readApprovals(session, "b013_manager_view", input.ticketId);
 }
 
+/** One bounded round trip, only requested tickets, retaining the manager gateway's authorization.
+ * Current rows only: no estimate history or amounts are sent to the list renderer. */
+export type ManagerApprovalListRow = Pick<ManagerApprovalRow, "is_current" | "requires_owner_decision" | "decision"> & { ticket_id: string };
+export const MANAGER_APPROVAL_LIST_MAX = 1000;
+export function managerApprovalList(session: Session, input: { ticketIds: string[] }): Promise<ManagerApprovalListRow[]> {
+  assertIdentifiers(session.liveOrgId);
+  if (!["live", "sandbox"].includes(session.environment)) throw new FlowError("errors.forbidden");
+  const ids = [...new Set(input.ticketIds)];
+  if (ids.length > MANAGER_APPROVAL_LIST_MAX) throw new FlowError("errors.required");
+  ids.forEach(id => assertIdentifiers(id));
+  if (!ids.length) return Promise.resolve([]);
+  return run(session, MANAGER_APPROVAL_LIST_SQL,
+    [session.orgId, session.liveOrgId, session.environment, session.sessionId, ids], approvalRows<ManagerApprovalListRow>);
+}
+export const MANAGER_APPROVAL_LIST_SQL = `SELECT coalesce(jsonb_agg(to_jsonb(a)), '[]'::jsonb) AS r
+ FROM (SELECT ids.ticket_id, r.is_current, r.requires_owner_decision, r.decision
+ FROM unnest($5::uuid[]) AS ids(ticket_id)
+ CROSS JOIN LATERAL app.b013_manager_view($1::uuid,$2::uuid,$3::text,$4::uuid,ids.ticket_id) r
+ WHERE r.is_current) a`;
+
 /** Rendering hint only. Gateways independently recheck the registered control. */
 export async function repairApprovalsEnabled(orgId: string): Promise<boolean> {
   return (await repairApprovalPanelPolicy(orgId)).approvals;

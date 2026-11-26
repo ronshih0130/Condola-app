@@ -44,7 +44,7 @@ export async function RepairsV3Page({ session, params }: { session: Session; par
     const job = dispatch?.job;
     panel = <DispatchedDrawer locale={locale} closeHref={closeHref}
       dispatched={job && job.linkOpen && job.link ? { vendor: job.vendorName, link: job.link } : null}
-      noteRetry={params.note === "failed" ? { ticketId: ticket, filter: params.filter === "cancelled" ? "cancelled" : "", action: actionOpsDispatchNote } : null} />;
+      noteRetry={params.note === "failed" ? { ticketId: ticket, filter: params.filter && ["cancelled", "dispatch", "progress"].includes(params.filter) ? params.filter : "", action: actionOpsDispatchNote } : null} />;
   } else if (data.state === "ready" && params.panel === "progress" && ticket) {
     panel = <ProgressDrawer panel={await settle(brandRepairPanel(session, ticket, "progress"))} locale={locale} params={params}
       closeHref={closeHref} action={actionOpsProgress} />;
