@@ -23,7 +23,7 @@ const copy = {
     noPerm: "你沒有查看此頁的權限", noPermHint: "此頁僅限管理員、經理和維修人員查看。", noPermDispatch: "此頁僅限管理員和經理查看。",
   },
   en: {
-    // Required locale counterpart; R&D draft awaiting Ron (hub BLK-MAC-09).
+    // MGT-167 English, approved by Ron 2026-11-25 (hub #150).
     filteredEmptyTitle: "No matching repairs", filteredEmptyReason: 'Select “All” to see all repairs.',
     lead: "{n} repairs are not closed yet.",
     dispatch: "To dispatch", progress: "In progress", done: "Done", cancelled: "Cancelled", assigned: "Dispatched",
