@@ -1,3 +1,4 @@
+import { ManagerStatusTag } from "../status-tag";
 import React from "react";
 import Link from "next/link";
 import { makeT, type Locale } from "../../../../i18n";
@@ -89,7 +90,7 @@ export function PropertiesListView({ data, locale, params, actions }: {
             <strong>{displaySampleName(row.name)}</strong>
             <span>{[row.address, fill(l.rowOccupancy, { occupied: row.occupied, rooms: row.rooms })].filter(Boolean).join("・")}</span></Link></td>
           <td data-label={c.status}><span className="v3-ops-badges">
-            {propertyStatusLabels(row, locale).map(label => <span className="v3-ops-badge" key={label}>{label}</span>)}</span></td>
+            {propertyStatusLabels(row, locale).map((label, index) => <ManagerStatusTag status={propertyStatusLabels(row, "zh-TW")[index]} key={label}>{label}</ManagerStatusTag>)}</span></td>
           <td><Link className="btn v3-ops-action" href={`/m/properties/${row.id}`}>{l.view}</Link></td>
         </tr>)}</tbody>
       </table>}

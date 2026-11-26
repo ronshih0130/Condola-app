@@ -37,7 +37,7 @@ export function SigningSendForm({ data, leaseId, pair, companySigner, date, fore
     <fieldset disabled={busy}><legend>{c.signer}</legend>
       {people.map(p => <div key={`${p.label}:${p.contactId}`} className="v3-esign-person">
         <div><strong>{p.name}</strong><span className="v3-esign-note">{p.label}</span></div>
-        <ManagerStatusTag status={p.joined ? "已加入" : "未加入"} fallback={<span className="v3-esign-badge">{c.notJoined}</span>}>{p.joined ? c.joined : c.notJoined}</ManagerStatusTag>
+        <ManagerStatusTag status={p.joined ? "已加入" : "未加入"}>{p.joined ? c.joined : c.notJoined}</ManagerStatusTag>
         <label className="v3-esign-foreign"><input type="checkbox" name="foreign" value={p.contactId} checked={foreign.includes(p.contactId)} onChange={e => onForeign?.(p.contactId, e.target.checked)} />{c.foreign}</label>
         {!p.joined ? <p className="v3-esign-note">{esignText(c.inviteHelp, { name: p.name })}</p> : null}
       </div>)}
@@ -79,8 +79,7 @@ export function SigningStatus({ view, role, timezone, ownerSelf, onVoid, onLog, 
     <dl className="v3-esign-method"><dt>{c.method}</dt><dd>{c.online}{ownerSelf ? c.selfAndTenant : view.pair === "company_tenant" ? c.companyAndTenant : c.ownerAndTenant}</dd></dl>
     <ul className="v3-esign-people">{view.signers.map((s, i) => <li className="v3-esign-person" key={`${s.role}:${s.userId ?? s.contactId}:${i}`}>
       <div><strong>{s.name}</strong><span className="v3-esign-note">{s.role === "company" ? ownerSelf ? c.lessor : esignText(c.represents, { company: s.represents ?? "" }) : s.role === "owner" ? c.owner : c.tenant}</span></div>
-      <ManagerStatusTag status={halted && s.haltedBy ? view.halted === "objection" ? "不同意電子簽署" : "身分驗證未通過" : s.status === "signed" ? "已簽署" : view.state === "expired" ? "已過期" : s.status === "pending_join" ? "待加入並簽署" : s.documentCheckPending ? "待核對證件" : "待簽署"}
-        fallback={<span className="v3-esign-badge">{view.state === "expired" ? c.expired : c.pendingJoin}</span>}>{halted && s.haltedBy ? view.halted === "objection" ? c.objected : c.identityFailed
+      <ManagerStatusTag status={halted && s.haltedBy ? view.halted === "objection" ? "不同意電子簽署" : "身分驗證未通過" : s.status === "signed" ? "已簽署" : view.state === "expired" ? "已過期" : s.status === "pending_join" ? "待加入並簽署" : s.documentCheckPending ? "待核對證件" : "待簽署"}>{halted && s.haltedBy ? view.halted === "objection" ? c.objected : c.identityFailed
         : s.status === "signed" ? `${c.signed}${s.signedAt ? " " + signingTime(s.signedAt, timezone, calendar, locale) : ""}` : view.state === "expired" ? c.expired
         : s.status === "pending_join" ? c.pendingJoin : s.documentCheckPending ? c.pendingDocument : c.pendingSign}</ManagerStatusTag>
       {open && view.v3 && s.documentCheckPending && s.userId ? <button className="btn txt" onClick={() => onDocument?.(s.userId!)}>{c.checkDocument}</button> : null}

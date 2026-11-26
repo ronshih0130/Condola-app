@@ -4,6 +4,7 @@ import { ResponsiveList } from "../components/v3/m/responsive-list";
 import { listSlots } from "./b131-render-fixtures";
 import { WideStatus } from "../components/v3/m/wide-status";
 import { WideMoneyTable } from "../components/v3/m/money/wide-money";
+import { CompletionCheck } from "../components/v3/completion-check";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -180,14 +181,14 @@ const uiOf = () => compile("src/components/v3/m/money/lease-end.tsx", {
   "../../../../server/b124-lease-end": b124, "../../../../server/format": format, "./stop-dialog": { StopBillButton: stub },
 }) as typeof import("../components/v3/m/money/lease-end");
 const viewOf = () => compile("src/components/v3/m/money/money.tsx", {
-  "../wide-status": { WideStatus },
+  "../wide-status": { WideStatus }, "../../completion-check": { CompletionCheck },
   "next/link": { __esModule: true, default: "a" }, "../../../../i18n": i18n,
   "../responsive-list": { ResponsiveList }, "./wide-money": { WideMoneyTable }, "../../../../i18n/lanes/brand-v3-money": moneyCopy, "../../../../i18n/lanes/brand-v3": brand, "../../../../i18n/lanes/notification-center": center,
   "../../../../server/actions": { actionConfirmPayment: async () => {} },
   "../../../../server/money-page": { isMoneySummaryTab, moneyReadStatus, adjacentMoneyMonth: () => "2026-10", moneyBillMatchesTab: (row: MoneyMonthBill, tab: string) => tab === "all" || row.status === tab,
     moneyHref: (m: string, t: string) => `/m/payments?month=${m}&tab=${t}` },
   "../../../../server/perms": perms, "../../../../server/format": format, "../../../../server/sandbox-data": { displaySampleName: (n: string) => n },
-  "../../../ui": { ErrorBanner: () => null }, "../../role-avatar": { RoleAvatar: () => null }, "../../completion-check": { CompletionCheck: () => <i className="v3-check" /> },
+  "../../../ui": { ErrorBanner: () => null }, "../../role-avatar": { RoleAvatar: () => null },
 }).MoneyPage as typeof View;
 const row = (status: MoneyMonthBill["status"], leaseId: string, leaseEnd?: MoneyLeaseEnd): MoneyMonthBill => ({ leaseId, status, month: "2026-11", place: "和平東路一段 5 樓",
   tenantName: "陳怡君", currency: "TWD", dueDate: "2026-11-05", propertyToday: "2026-12-02", totalMinor: "300000", confirmedMinor: status === "paid" ? "300000" : "0",
@@ -225,7 +226,7 @@ test("render: stopped-only shows the stop label and amount, no 寄提醒; paid +
   assert.match(stopped, /data-testid="money-stopped">已轉呆帳/); assert.match(stopped, /NT\$3,000/); assert.match(stopped, /看紀錄/);
   assert.doesNotMatch(stopped, /寄提醒|money-stop"/);
   const paid = page([row("paid", LEASE, ended({ canStop: false, bills: [], stop: { count: 1, amountMinor: "124000", kind: "void", items: [{ charge: "utility", kind: "void" }] } }))], {});
-  assert.match(paid, /data-status-icon="i-ok"/); assert.match(paid, /data-testid="money-stop-chip">11 月電費 已作廢/, "B-124 S2: stop hidden behind paid (R11-ROW-MIXED)");
+  assert.match(paid, /v3-check-tick/); assert.match(paid, /data-status-icon="i-ok"/); assert.match(paid, /data-testid="money-stop-chip">11 月電費 已作廢/, "B-124 S2: stop hidden behind paid (R11-ROW-MIXED)");
   assert.match(paid, /&amp;log=30000000-0000-4000-8000-000000000001#bill-/);
   const history = page([row("paid", LEASE, ended({ canStop: false, bills: [], stop: { count: 1, amountMinor: "124000", kind: "void", items: [{ charge: "utility", kind: "void" }] } }))], { history: { leaseId: LEASE, data: {
     state: "ready", lines: [{ kind: "void", reason: "租客已搬走，聯絡不上，金額不大。", amountMinor: "124000", currency: "TWD", month: "2026-11", charge: "utility", actor: "王怡君", at: "2026-12-02T10:15" }] } } });

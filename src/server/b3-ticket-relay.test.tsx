@@ -187,7 +187,7 @@ test("MGT-150-AC4 R5 / TK-RELAY-MOREINFO: navy pill on 管 重新估價, 退回 
   assert.ok(!html({ state: "ready", view: "estimate", relay: unnamed }).includes("ticket-relay-lead"));
 });
 
-test("TK-RELAY-END / MGT-150-AC5: grey end pills 已結案 / 已解決 / 已取消, never a tick or a day count", () => {
+test("TK-RELAY-END / MGT-150-AC5: hub #155 end pills 已結案 / 已解決 ok, 已取消 mute, no day count", () => {
   const owner = { requiresOwner: true, decision: "approved" as const, emergency: false };
   const closed = estimateRelay(facts({ rule: "R1", holder: "none", step: "done", canAct: false, status: "closed", current: owner, jobs: job({ reported: true }) }));
   assert.deepEqual(shape(closed.nodes), ["t:report:done", "m:dispatch:done", "o:approve_estimate:done", "v:do_repair:done", "m:confirm_cost:done"]);
@@ -204,8 +204,13 @@ test("TK-RELAY-END / MGT-150-AC5: grey end pills 已結案 / 已解決 / 已取�
   assert.deepEqual(shape(dispatched.nodes), ["t:report:done", "m:dispatch:done"]);
   for (const [relay, pill] of [[closed, "已結案"], [resolved, "已解決"], [early, "已取消"]] as const) {
     const page = html({ state: "ready", view: "estimate", relay });
-    assert.ok(page.includes(`<li class="v3-st end" data-state="end"><span class="v3-end-pill">${pill}</span></li>`));
-    assert.doesNotMatch(page, /<svg|check|aria-current|v3-why|第|天/);
+    // Spec-Change: data-components-spec §5 / PLT-58-AC4, hub #155.
+    const tone = pill === "已取消" ? "mute" : "ok";
+    assert.ok(page.includes(`<li class="v3-st end" data-state="end"><span class="v3-wide-status v3-wide-${tone}" data-manager-status="${pill}">`));
+    assert.ok(page.includes(`${pill}</span></li>`));
+    if (tone === "mute") assert.doesNotMatch(page, /<svg/);
+    else assert.match(page, /data-status-icon="i-ok"/);
+    assert.doesNotMatch(page, /check|aria-current|v3-why|第|天/);
     assert.ok(page.includes('aria-label="報修進度"'));
   }
   // R8: the 管 step reads 處理中, then 廠 and 管 核對費用 as usual; 你 only when actionable.
@@ -349,9 +354,15 @@ test("TK-RELAY-MNT-STATES / MGT-150-AC2: every status draws a status-only relay;
     const page = html({ state: "ready", view: "maintenance", relay });
     assert.ok(page.includes(`<p data-testid="ticket-relay-lead">狀態：${word}</p>`), status);
     assert.ok(page.includes('aria-label="報修進度"'));
-    if (end) assert.ok(page.includes(`<span class="v3-end-pill">${end}</span>`)); else assert.ok(!page.includes("v3-end-pill"));
+    // Spec-Change: hub #155, same end tones for P-MNT.
+    if (end) {
+      assert.ok(page.includes(`class="v3-wide-status v3-wide-${end === "已取消" ? "mute" : "ok"}" data-manager-status="${end}"`));
+      assert.ok(page.includes(`${end}</span>`));
+    } else assert.ok(!page.includes("data-manager-status"));
+    if (end && end !== "已取消") assert.match(page, /data-status-icon="i-ok"/);
+    else assert.doesNotMatch(page, /<svg/);
     for (const m of relay.nodes.filter(x => x.party === "m")) assert.deepEqual(m.subs, [{ kind: "manager" }]);
-    for (const hidden of ["屋", "核准估價", "估價", "v3-why", "第", "天", ">你<", "<svg", "新進", "已完成"]) assert.ok(!page.includes(hidden), `${status}: ${hidden}`);
+    for (const hidden of ["屋", "核准估價", "估價", "v3-why", "第", "天", ">你<", "新進", "已完成"]) assert.ok(!page.includes(hidden), `${status}: ${hidden}`);
   }
 });
 

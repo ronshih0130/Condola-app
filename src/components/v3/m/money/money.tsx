@@ -16,6 +16,7 @@ import { can } from "../../../../server/perms";
 import type { Session } from "../../../../server/types";
 import { ErrorBanner } from "../../../ui";
 import { RoleAvatar } from "../../role-avatar";
+import { CompletionCheck } from "../../completion-check";
 import { WideStatus } from "../wide-status";
 import type { LeaseEndView } from "./lease-end";
 
@@ -131,7 +132,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
       wide={wide && <WideMoneyTable rows={visible} totals={bills.state === "ready" ? bills.filteredTotals : undefined}
         month={month} tab={tab} cursor={cursor} reportsReady={reportReady} forBill={forBill} highlight={highlight} linkConfirm={payConfirm}
         extraReports={[...(tab === "yours" && reportReady ? reports.other : []), ...unmatched]}
-        status={bill => leaseEnd?.ui.status(bill, locale, true)}
+        status={bill => leaseEnd?.ui.status(bill, locale)}
         billAction={bill => leaseEnd && bill.leaseEnd && ((leaseEnd.canStop && bill.leaseEnd.canStop && bill.leaseEnd.counted && bill.status !== "paid") || (leaseEnd.canRead && bill.leaseEnd.stop) || (leaseEnd.remind && bill.leaseEnd.ended && bill.leaseEnd.counted && bill.status !== "paid")) ? <leaseEnd.ui.Actions bill={bill} month={month} locale={locale} view={leaseEnd} oneAction
           tenant={displaySampleName(bill.tenantName ?? "")} logHref={`${moneyHref(month, tab, cursor)}&log=${bill.leaseId}#bill-${bill.leaseId}`} /> : null}
         action={report => payConfirm ? <Link data-focus-key={`${report.id}:confirm`} className="btn o" href={`${moneyHref(month, tab, cursor)}&confirm=${encodeURIComponent(report.id)}`} scroll={false}>{copy.confirm}</Link>
@@ -160,7 +161,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
             return <tr key={bill.leaseId} id={`bill-${bill.leaseId}`} {...(highlight === bill.leaseId ? { className: "noti-highlight", "aria-current": "true" as const } : {})} data-testid="money-bill" data-status={bill.status === "reported" && !reportReady ? undefined : bill.status}>
               <td><strong>{displaySampleName(bill.place)}</strong><span className="v3-money-sub">{[displaySampleName(bill.tenantName ?? ""), text("dueDate", { date: date(bill.dueDate) }), leaseEnd?.ui.subline(bill, locale)].filter(Boolean).join("・")}</span></td>
               <td data-label={copy.due} className="v3-money-amount">{moneyLabel(leaseEnd?.ui.amount(bill) ?? (bill.status === "paid" ? bill.totalMinor : bill.remainingMinor), bill.currency, locale)}</td>
-              <td data-label={copy.status}>{leaseEnd?.ui.status(bill, locale) ?? (bill.status === "stopped" ? null : bill.status === "reported" && !reportReady ? <span className="v3-money-status">—</span> : <WideStatus status={bill.status}>{copy[bill.status]}</WideStatus>)}{leaseEnd && <leaseEnd.ui.Chip bill={bill} locale={locale} />}{BigInt(bill.confirmedMinor) > BigInt(0) && BigInt(bill.confirmedMinor) < BigInt(bill.totalMinor) &&
+              <td data-label={copy.status}>{leaseEnd?.ui.status(bill, locale) ?? (bill.status === "stopped" ? null : bill.status === "reported" && !reportReady ? <span className="v3-money-status">—</span> : <WideStatus status={bill.status}>{bill.status === "paid" && <CompletionCheck />}{copy[bill.status]}</WideStatus>)}{leaseEnd && <leaseEnd.ui.Chip bill={bill} locale={locale} />}{BigInt(bill.confirmedMinor) > BigInt(0) && BigInt(bill.confirmedMinor) < BigInt(bill.totalMinor) &&
                 <span className="v3-money-sub" data-testid="money-partial-amounts">{text("partialAmounts", {
                   paid: moneyLabel(bill.confirmedMinor, bill.currency, locale), balance: moneyLabel(bill.remainingMinor, bill.currency, locale),
                 })}</span>}</td>

@@ -74,3 +74,6 @@ html[data-brand="v2"][data-brand-v3] .v3-today-all-snoozed > p { padding: 16px 2
   html[data-brand="v2"][data-brand-v3] .v3-today-group h2 { padding-inline: 16px; }
 }
 html[data-brand="v2"][data-brand-v3] .v3-today-setup .es-links a { display: inline-flex; align-items: center; justify-content: center; }
+
+/* PLT-58-AC4: shared status pills retain the old badge grid alignment. */
+html[data-brand="v2"][data-brand-v3] .v3-today-row > .v3-wide-status { justify-self: start; }

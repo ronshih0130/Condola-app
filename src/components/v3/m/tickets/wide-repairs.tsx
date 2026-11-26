@@ -1,3 +1,4 @@
+import type { StatusViewerRole } from "../../status-tone";
 import React from "react";
 import { makeT } from "../../../../i18n";
 import Link from "next/link";
@@ -11,7 +12,7 @@ import { WideStatus } from "../wide-status";
 import { repairAction, repairChip, repairsHref, type RepairsParams } from "./ops";
 
 export function repairColumns(manager: boolean) { return c.repairs.filter(label => manager || label !== c.repairs[4]); }
-export function WideRepairsTable({ data, params, empty }: { data: Extract<RepairListResult, { state: "ready" }>; params: RepairsParams; empty?: React.ReactNode }) {
+export function WideRepairsTable({ data, params, empty, viewerRole = "manager" }: { viewerRole?: StatusViewerRole; data: Extract<RepairListResult, { state: "ready" }>; params: RepairsParams; empty?: React.ReactNode }) {
   data = { ...data, rows: data.wideRows ?? data.rows };
   const copy = repairsOpsCopy("zh-TW");
   return <div className="v3-wide-only">
@@ -33,7 +34,7 @@ export function WideRepairsTable({ data, params, empty }: { data: Extract<Repair
       <td className="v3-wide-number">{row.bucket === "done" || row.bucket === "cancelled" || row.waitingDays == null ? "—" : c.days.replace("{n}", String(row.waitingDays))}</td>
       <td>{row.handler ? displaySampleName(row.handler) : "—"}</td>
       {data.canDispatch && <td className="v3-wide-source">{row.ownerApproval ? c.approval[row.ownerApproval] : "—"}</td>}
-      <td><WideStatus status={row.status === "assigned" ? "assigned" : row.bucket}>{row.status === "assigned" ? copy.assigned : repairChip(row, "zh-TW")}</WideStatus></td>
+      <td><WideStatus viewerRole={viewerRole} status={row.status === "assigned" ? "assigned" : row.bucket}>{row.status === "assigned" ? copy.assigned : repairChip(row, "zh-TW")}</WideStatus></td>
       <td className="v3-wide-action"><Link data-focus-key={`${row.id}:${action.panel}`} className={`btn ${row.bucket === "dispatch" && data.canDispatch ? "v3-ops-action" : "txt"}`} href={href} scroll={false}>{action.label}</Link></td>
     </tr>;
   })}</tbody></table>}</div>;

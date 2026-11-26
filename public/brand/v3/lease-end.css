@@ -1,5 +1,4 @@
 /* B-124 S2a lease-end rows and the 不再收這筆 dialog (R11-PAY-LEASEEND, R11-STOP-COLLECT, R11-STOPPED-ROW). Gated by the effective v3 root. */
-html[data-brand="v2"][data-brand-v3] .v3-money-lease-end { color: var(--c-warning); background: var(--c-warning-soft); }
 html[data-brand="v2"][data-brand-v3] .v3-money-stopped { color: var(--c-text-2); background: var(--c-surface-2); }
 html[data-brand="v2"][data-brand-v3] .v3-money-chip { margin-inline-start: 8px; }
 html[data-brand="v2"][data-brand-v3] .v3-money-lease-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block-start: 8px; }

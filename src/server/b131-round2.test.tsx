@@ -411,3 +411,38 @@ test("MGT-166-AC7 unpark: real Chrome stale capture, row-link and mouse openers"
     }
   } finally {await browser.close();}
 });
+
+// Fix round 1 / PLT-51-AC3: presentation normalization cannot erase behavior or completion.
+test("PLT-58-AC4 normalizer rejects exactly the four reviewer probe groups", async () => {
+  const { ManagerStatusTag } = await import("../components/v3/m/status-tag");
+  const { CompletionCheck } = await import("../components/v3/completion-check");
+  const tag = render(<ManagerStatusTag status="已繳"><CompletionCheck />已繳</ManagerStatusTag>);
+  const baseline = `<span class="v3-money-status v3-money-paid">${render(<CompletionCheck />)}已繳</span>`;
+  assert.equal(normalizeStatusTags(tag), normalizeStatusTags(baseline));
+  const probes = [
+    ['style="display:none"', 'aria-hidden="true"'].map(attr => tag.replace('<span ', `<span ${attr} `)),
+    ['role="button"', 'tabindex="0"', 'onclick="bad()"'].map(attr => tag.replace('<span ', `<span ${attr} `)),
+    [tag.replace('</svg>', '<a href="/bad">link</a></svg>')],
+    ['<span class="v3-money-status v3-money-overdue">已繳</span>'],
+  ];
+  for (const group of probes) for (const probe of group) assert.notEqual(normalizeStatusTags(probe), normalizeStatusTags(baseline), probe);
+});
+
+test("PLT-58-AC4 Today real Chrome tag is content width", async () => {
+  const { ManagerStatusTag } = await import("../components/v3/m/status-tag");
+  const browser = await launchListBrowser();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    const css = cssStack(false) + readFileSync("public/brand/v3/today.css", "utf8");
+    await page.setContent(shell(`<a class="v3-today-row"><span>測試房間</span>${render(<ManagerStatusTag status="待出租">待出租</ManagerStatusTag>)}<span>待你處理</span></a>`, css));
+    const sizes = await page.locator('[data-manager-status]').evaluate(el => {
+      const style = getComputedStyle(el);
+      const range = document.createRange(); range.selectNodeContents(el);
+      const content = range.getBoundingClientRect().width;
+      const padding = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+      const border = parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth);
+      return { width: el.getBoundingClientRect().width, content, padding, border };
+    });
+    assert.ok(sizes.width <= sizes.content + sizes.padding + sizes.border + 1, JSON.stringify(sizes));
+  } finally { await browser.close(); }
+});

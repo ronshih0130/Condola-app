@@ -104,8 +104,9 @@ test("其他回報 only at top of 輪到你; multiple attached reports oldest fi
 });
 
 test("paid is the only state with the existing completion mark; unpaid rows never animate confirmation", () => {
+  assert.match(render({ tab: "paid" }), /v3-check-tick/);
   assert.match(render({ tab: "paid" }), /data-status-icon="i-ok"/);
-  for (const tab of ["yours", "overdue", "future"] as const) assert.doesNotMatch(render({ tab }), /data-status-icon="i-ok"/);
+  for (const tab of ["yours", "overdue", "future"] as const) { assert.doesNotMatch(render({ tab }), /v3-check-tick/); assert.doesNotMatch(render({ tab }), /data-status-icon="i-ok"/); }
 });
 
 test("MGT-141: due-state tab membership, remaining line, headline and completion across the due boundary", () => {
@@ -126,8 +127,9 @@ test("MGT-141: due-state tab membership, remaining line, headline and completion
         assert.match(html, new RegExp(`11 月 1 筆應繳，${full ? 1 : 0} 筆已確認繳款。`));
         if (visible) {
           assert.match(html, new RegExp(`data-status="${status}"`));
-          if (full) { assert.match(html, /data-status-icon="i-ok"/); assert.doesNotMatch(html, /money-partial-amounts/); }
+          if (full) { assert.match(html, /v3-check-tick/); assert.match(html, /data-status-icon="i-ok"/); assert.doesNotMatch(html, /money-partial-amounts/); }
           else {
+            assert.doesNotMatch(html, /v3-check-tick/);
             assert.doesNotMatch(html, /data-status-icon="i-ok"/);
             assert.match(html, /已繳 NT\$10,000・還差 NT\$22,000/);
             if (!pending && bucket !== "overdue") { assert.match(html, /部分已繳/); assert.match(html, /等租客繳款/); }

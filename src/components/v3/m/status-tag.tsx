@@ -1,12 +1,12 @@
 import React from "react";
-import { managerStatusTone, statusIcons } from "../status-tone";
+import { managerStatusTone, statusIcons, type StatusViewerRole } from "../status-tone";
 
 /** Existing WideStatus tag, shared across manager screens. Unknowns retain their surveyed rendering.
  * D2 paths: brand-3.0-1113/mockup/round1-options.html symbols i-alert/i-wait/i-prog/i-ok. */
-export function ManagerStatusTag({ status, children, fallback, ...attributes }: {
-  status: string; children: React.ReactNode; fallback?: React.ReactNode; "data-testid"?: string;
+export function ManagerStatusTag({ status, children, fallback, viewerRole = "manager", ...attributes }: {
+  viewerRole?: StatusViewerRole; status: string; children: React.ReactNode; fallback?: React.ReactNode; "data-testid"?: string;
 }) {
-  const tone = managerStatusTone(status);
+  const tone = managerStatusTone(status, viewerRole);
   if (!tone) return <>{fallback ?? children}</>;
   const icon = statusIcons[tone];
   return <span className={`v3-wide-status v3-wide-${tone}`} data-manager-status={status} {...attributes}>

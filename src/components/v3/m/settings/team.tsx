@@ -48,9 +48,9 @@ export function TeamError({ locale }: { locale: Locale }) {
 
 function StatusCell({ locale, row }: { locale: Locale; row: TeamRowV3 }) {
   const c = brandV3TeamCopy(locale);
-  if (row.status === "paused") return <><span className="chip warn">{c.statusPaused}</span><span className="v3-team-sub">{c.pausedSub}</span></>;
+  if (row.status === "paused") return <><ManagerStatusTag status="暫停">{c.statusPaused}</ManagerStatusTag><span className="v3-team-sub">{c.pausedSub}</span></>;
   if (row.status === "invited") return <ManagerStatusTag status="邀請中">{c.statusInvited}</ManagerStatusTag>;
-  if (row.status === "disabled") return <span className="chip">{makeT(locale)("i_status_disabled")}</span>;
+  if (row.status === "disabled") return <ManagerStatusTag status="停用">{makeT(locale)("i_status_disabled")}</ManagerStatusTag>;
   return <ManagerStatusTag status="使用中">{c.statusActive}</ManagerStatusTag>;
 }
 

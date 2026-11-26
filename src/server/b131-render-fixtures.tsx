@@ -54,7 +54,29 @@ export async function launchListBrowser() {
 
 // Spec-Change: 07-brand/brand-3.0-1113/data-components-spec.md §5: only status tag presentation may differ.
 // Retain all surrounding markup and status wording in the pre-B131 comparison.
+const d2Bodies: Record<string, string> = {
+  "i-ok": '<path d="M5.2 8.3l1.9 1.9 3.7-3.9"></path>',
+  "i-alert": '<path d="M8 4.6v4M8 11.1v.2" stroke-width="1.8"></path>',
+  "i-wait": '<path d="M8 4.7V8l2.3 1.5"></path>',
+  "i-prog": '<path d="M8 1.8a6.2 6.2 0 0 1 0 12.4z" fill="currentColor" stroke="none"></path>',
+};
+const d2Icons = Object.entries(d2Bodies).map(([icon, body]) => `<svg data-status-icon="${icon}" viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.2"></circle>${body}</svg>`);
+import { CompletionCheck } from "../components/v3/completion-check";
+const completion = renderToStaticMarkup(<CompletionCheck />);
 export function normalizeStatusTags(html: string): string {
-  return html.replace(/<span class="(?:v3-money-status|v3-wide-status|v3-ops-badge)(?: [^"]*)?"[^>]*>(?:<span class="v3-check"[^>]*>[^]*?<\/span>|<svg[^]*?<\/svg>)?([^<]*)<\/span>/g,
-    (_tag, label: string) => `<span data-status-text>${label.trim()}</span>`);
+  // Protect the complete mark, but put its exact bytes back: absence must remain observable.
+  const protectedHtml = html.replaceAll(completion, "B130_COMPLETION_MARK");
+  return protectedHtml.replace(/<span(?=[^>]* class="(?:v3-money-status|v3-wide-status|v3-ops-badge)(?: |"))((?: [a-zA-Z-]+="[^"<>]*")*)>([^]*?)<\/span>/g, (tag, attrs: string, inner: string) => {
+    const attributes = [...attrs.matchAll(/ ([a-zA-Z-]+)="([^"<>]*)"/g)];
+    if (attributes.some(([, name]) => !["class", "data-manager-status", "data-testid"].includes(name))) return tag;
+    const classes = attributes.find(([, name]) => name === "class")?.[2].split(" ") ?? [];
+    if (!classes.some(c => ["v3-money-status", "v3-wide-status", "v3-ops-badge"].includes(c))) return tag;
+    let body = inner;
+    const icon = d2Icons.find(svg => body.startsWith(svg));
+    if (icon) body = body.slice(icon.length);
+    if (body.includes("<")) return tag;
+    // Modern tags must carry exactly their approved D2 icon (mute carries none).
+    if (classes.includes("v3-wide-status") && (classes.includes("v3-wide-mute") ? !!icon : !icon)) return tag;
+    return `<span data-status-text>${body.trim()}</span>`;
+  }).replaceAll("B130_COMPLETION_MARK", completion);
 }

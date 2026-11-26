@@ -43,8 +43,7 @@ export function billName(charge: StopCharge, month: string, locale: Locale): str
 }
 
 /** The status cell's text when B-124 owns it, else null (today's text renders). */
-export function leaseEndStatus(bill: MoneyMonthBill, locale: Locale, _wide = false): React.ReactNode | null {
-  void _wide; // Both responsive projections deliberately use the same status tag.
+export function leaseEndStatus(bill: MoneyMonthBill, locale: Locale): React.ReactNode | null {
   const view = moneyStopPresentation(bill.status, bill.leaseEnd);
   if (view.status === "stop" && bill.leaseEnd?.stop) {
     return <ManagerStatusTag status={stopLabel(bill.leaseEnd.stop.kind, "zh-TW")} data-testid="money-stopped">{stopLabel(bill.leaseEnd.stop.kind, locale)}</ManagerStatusTag>;
