@@ -148,7 +148,7 @@ test('flag-OFF DB gateways fail closed with no writes; private tables and helper
   assert.equal((await db.query('SELECT relrowsecurity r FROM pg_class WHERE oid=$1::regclass',['app.'+table])).rows[0].r,true);
   for(const role of ['anon','authenticated','service_role']) assert.equal((await db.query("SELECT has_table_privilege($1,$2,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') p",[role,'app.'+table])).rows[0].p,false);
  }
- for(const fn of ['app.b086_attach(uuid,uuid,uuid,uuid,uuid,text)','app.b086_admit(uuid,uuid,text,uuid)','app.b086_tenant(uuid,uuid,uuid)'])
+ for(const fn of ['app.b086_attach(uuid,uuid,uuid,uuid,uuid,text,boolean)','app.b086_admit(uuid,uuid,text,uuid)','app.b086_tenant(uuid,uuid,uuid)'])
   for(const role of ['anon','authenticated','service_role']) assert.equal((await db.query("SELECT has_function_privilege($1,$2,'EXECUTE') p",[role,fn])).rows[0].p,false);
 });
 
@@ -163,6 +163,40 @@ test('MGT-156-AC5 owner only through complete confirmed issued-statement provena
  const statement=(await db.query("INSERT INTO owner_statements(org_id,owner_contact_id,currency,period_start,period_end,status,rent_received_minor,closing_balance_minor,issued_at) VALUES($1,$2,'TWD','2090-04-01','2090-04-30','issued',100,100,clock_timestamp()) RETURNING id",[ORG_ID,owner])).rows[0].id;
  await db.query("INSERT INTO owner_statement_lines(org_id,statement_id,property_id,line_type,description,amount_minor,ledger_transaction_id) VALUES($1,$2,$3,'rent','Synthetic',100,$4)",[ORG_ID,statement,f.property,transaction]);
  assert.equal((await read(f.p,'owner','owner',statement))?.sha256,hash);
+ // TEN-53/MGT-156 trial pause must not remove tenant or owner evidence.
+ const paused=await connection();
+ try{
+  await paused.query('BEGIN');
+  await paused.query("UPDATE organizations SET feature_flags=feature_flags||'{\"pricing_trial\":true}'::jsonb WHERE id=$1",[ORG_ID]);
+  await paused.query("INSERT INTO platform_settings(key,value) VALUES('pricing_trial',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text))) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",[ORG_ID]);
+  await paused.query("INSERT INTO app.b056_org_trials(org_id,trial_plan,trial_source,trial_ends_at) VALUES($1,'standard','legacy',clock_timestamp()-interval '1 day') ON CONFLICT(org_id) DO UPDATE SET trial_plan='standard',trial_source='legacy',trial_started_at=NULL,trial_ends_at=EXCLUDED.trial_ends_at,paid_plan=NULL,paid_activated_at=NULL,paid_apply_request_id=NULL,paid_request_created_at=NULL,kept_member_id=NULL",[ORG_ID]);
+  for(const who of ['tenant','owner','manager'] as const) assert.equal((await paused.query('SELECT app.b056_member_paused($1,$2) paused',[ORG_ID,USERS[who]])).rows[0].paused,true);
+  for(const who of ['tenant','owner'] as const) {
+   await paused.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)",[USERS[who],ORG_ID]);
+   await paused.query('SET LOCAL ROLE service_role');
+   assert.equal((await call(paused,'b086_read',[who,f.p,who==='tenant'?'own':'owner',who==='owner'?statement:null],who))?.sha256,hash);
+   await paused.query('RESET ROLE');
+  }
+  await paused.query("SELECT set_config('request.jwt.claim.sub',$1,true)",[USERS.manager]);await paused.query('SET LOCAL ROLE service_role');
+  await assert.rejects(call(paused,'b086_read',['staff',f.p,'history',null],'manager'),/errors.forbidden/);
+ }finally{await close(paused);}
+
+
+ // Organization calendar boundary remains correct even when the DB session date differs.
+ const calendar=await begin('owner');
+ try{
+  await calendar.query('RESET ROLE');
+  await calendar.query("UPDATE organizations SET timezone='Asia/Taipei' WHERE id=$1",[ORG_ID]);
+  await calendar.query("SELECT set_config('TimeZone',CASE WHEN (clock_timestamp() AT TIME ZONE 'Etc/GMT+12')::date <> (clock_timestamp() AT TIME ZONE 'Asia/Taipei')::date THEN 'Etc/GMT+12' ELSE 'Etc/GMT-14' END,true)");
+  assert.equal((await calendar.query("SELECT current_date <> (clock_timestamp() AT TIME ZONE 'Asia/Taipei')::date different")).rows[0].different,true);
+  await calendar.query("UPDATE property_owners SET effective_from=(clock_timestamp() AT TIME ZONE 'Asia/Taipei')::date,effective_to=(clock_timestamp() AT TIME ZONE 'Asia/Taipei')::date+1 WHERE property_id=$1",[f.property]);
+  await calendar.query('SET LOCAL ROLE service_role');
+  assert.equal((await call(calendar,'b086_read',['owner',f.p,'owner',statement],'owner'))?.sha256,hash);
+  await calendar.query('RESET ROLE');
+  await calendar.query("UPDATE property_owners SET effective_from=(clock_timestamp() AT TIME ZONE 'Asia/Taipei')::date-1,effective_to=(clock_timestamp() AT TIME ZONE 'Asia/Taipei')::date WHERE property_id=$1",[f.property]);
+  await calendar.query('SET LOCAL ROLE service_role');
+  assert.equal(await call(calendar,'b086_read',['owner',f.p,'owner',statement],'owner'),null);
+ }finally{await close(calendar);}
  assert.equal(await read(f.p,'owner2','owner',statement),null);
  assert.equal(await read(f.p,'owner','owner',randomUUID()),null);
  assert.equal(await read(f.p,'accountant','confirm'),null);
@@ -225,4 +259,95 @@ test('malformed and missing flags fail closed, and expired sessions cannot read'
  await db.query("DELETE FROM platform_settings WHERE key='tenant_payment_screenshots'");assert.equal(await read(f.p),null);await flags();
  await db.query("UPDATE auth_sessions SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1",[sid.tenant]);
  try{await assert.rejects(read(f.p));}finally{await db.query("UPDATE auth_sessions SET expires_at=clock_timestamp()+interval '2 hours' WHERE id=$1",[sid.tenant]);}
+});
+
+test('TEN-53-AC8 B117 rejects other lease and other actor intents without replacing the report',async()=>{
+ const f=await attached(),other=await attached();
+ const foreignLease=await prepare(other.lease,other.p);await verify(foreignLease);
+ const ownOtherActor=await gw('b086_prepare',[randomUUID(),f.lease,null,'image/png',png.length],'tenant2');
+ const actorIntent=ownOtherActor!.intentId as string;await gw('b086_bytes',[actorIntent,hash],'tenant2');
+ // Isolate actor/session binding from edit-payment binding in this operator-only fixture.
+ await db.query('ALTER TABLE app.b086_upload_intents DISABLE TRIGGER USER');
+ try{await db.query('UPDATE app.b086_upload_intents SET edit_payment_id=$2 WHERE id=$1',[actorIntent,f.p]);}
+ finally{await db.query('ALTER TABLE app.b086_upload_intents ENABLE TRIGGER USER');}
+ for(const intent of [foreignLease,actorIntent]) {
+  await assert.rejects(edit(f.p,intent));
+  assert.equal((await db.query('SELECT status FROM payments WHERE id=$1',[f.p])).rows[0].status,'submitted');
+  assert.equal((await db.query('SELECT count(*)::int n FROM payments WHERE replaces_payment_id=$1',[f.p])).rows[0].n,0);
+  assert.equal((await db.query('SELECT status FROM app.b086_upload_intents WHERE id=$1',[intent])).rows[0].status,'verified');
+ }
+});
+
+test('TEN-53 effective v3 uses real org states with either env v2 value and retains item gates',async()=>{
+ const f=await fixture();
+ // brandV3ReadForOrg / b120_brand: (env v2 OR org v2) AND org v3.
+ // organizations_brand_v3_needs_v2 disallows org v3 ON with org v2 OFF.
+ for(const envV2 of [false,true]) {
+  const c=await begin();
+  const prepared=async(expected:string)=>assert.equal((await call(c,'b086_prepare',[randomUUID(),f.lease,null,'image/png',png.length,envV2]))?.status,expected);
+  const orgFlags=async(patch:Record<string,boolean>)=>{
+   await c.query('RESET ROLE');
+   await c.query('UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1',[ORG_ID,JSON.stringify(patch)]);
+   await c.query('SET LOCAL ROLE service_role');
+  };
+  const platform=async(enabled:boolean,allowed:string[])=>{
+   await c.query('RESET ROLE');
+   await c.query("UPDATE platform_settings SET value=$1::jsonb WHERE key='tenant_payment_screenshots'",[JSON.stringify({enabled,allowed_org_ids:allowed})]);
+   await c.query('SET LOCAL ROLE service_role');
+  };
+  try{
+   await orgFlags({brand_v2:true,brand_v3:true,tenant_payment_screenshots:true});
+   await platform(true,[ORG_ID]);await prepared('prepared');
+   await orgFlags({brand_v3:false});await prepared('disabled');
+   await orgFlags({brand_v3:true,tenant_payment_screenshots:false});await prepared('disabled');
+   await orgFlags({tenant_payment_screenshots:true});
+   await platform(false,[ORG_ID]);await prepared('disabled');
+   await platform(true,[]);await prepared('disabled');
+   await platform(true,[ORG_ID]);await prepared('prepared');
+  }finally{await close(c);}
+ }
+});
+
+test('TEN-53 demo reset with attached screenshots tombstones before deleting private rows',async()=>{
+ const {captureHandoverBeforeDemoReset}=await import('./handover-demo-reset');
+ const f=await attached(),c=await connection();const saved=process.env.DEMO_MODE;
+ try{
+  process.env.DEMO_MODE='true';await c.query('BEGIN');await captureHandoverBeforeDemoReset(c);
+  for(const table of ['b086_report_screenshot_links','b086_report_screenshots','b086_upload_intents'])assert.equal((await c.query(`SELECT count(*)::int n FROM app.${table}`)).rows[0].n,0);
+  assert.equal((await c.query('SELECT app.b086_gc_safe($1) safe',[`org/${ORG_ID}/payment-reports/${f.i}/sealed`])).rows[0].safe,true);
+  assert.equal((await c.query("SELECT count(*)::int n FROM app.handover_gc_tombstones WHERE storage_path=$1 AND reason='demo_reset'",[`org/${ORG_ID}/payment-reports/${f.i}/sealed`])).rows[0].n,1);
+ }finally{if(saved===undefined)delete process.env.DEMO_MODE;else process.env.DEMO_MODE=saved;await close(c);}
+});
+
+test('TEN-53 screenshot submit preserves tenant balance error keys and precedence',async()=>{
+ // Same open-invoice/line and pending-report balance fixture as B087/B117.
+ const f=await fixture(),i=await prepare(f.lease);await verify(i);
+ const balance=async()=>Number((await db.query('SELECT balance_minor FROM invoices WHERE id=$1',[f.invoice])).rows[0].balance_minor);
+ assert.equal(await balance(),100000);
+ const refused=async(intent:string,amount:number,key:string)=>{
+  const payments=(await db.query('SELECT id,status,amount_minor FROM payments WHERE lease_id=$1 ORDER BY id',[f.lease])).rows;
+  const links=(await db.query('SELECT count(*)::int n FROM app.b086_report_screenshots WHERE intent_id=$1',[intent])).rows[0].n;
+  await assert.rejects(submit(f.lease,intent,amount),(e:unknown)=>(e as Error).message===key);
+  assert.deepEqual((await db.query('SELECT id,status,amount_minor FROM payments WHERE lease_id=$1 ORDER BY id',[f.lease])).rows,payments);
+  assert.equal((await db.query('SELECT count(*)::int n FROM app.b086_report_screenshots WHERE intent_id=$1',[intent])).rows[0].n,links);
+  assert.equal((await db.query('SELECT status FROM app.b086_upload_intents WHERE id=$1',[intent])).rows[0].status,'verified');
+ };
+ await refused(i,100001,'errors.amountTooHigh');
+ assert.equal((await submit(f.lease,i,100))?.status,'submitted');
+ const next=await prepare(f.lease);await verify(next);
+ assert.equal(await balance(),100000);
+ // Both balance and unreported cap exceeded: balance wins, as in domain.recordPayment.
+ await refused(next,100001,'errors.amountTooHigh');
+ await refused(next,100000,'errors.amountOverUnreported');
+ // B117 fixture-only forceStatus pattern; no bill-stop gateway or permission changes.
+ await db.query('BEGIN');
+ try{
+  await db.query('SET LOCAL session_replication_role = replica');
+  await db.query("UPDATE invoices SET status='void',void_reason='Synthetic balance fixture' WHERE id=$1",[f.invoice]);
+  await db.query('COMMIT');
+ }catch(e){await db.query('ROLLBACK');throw e;}
+ // The gateway runs on a fresh service-role transaction with normal triggers.
+ // No open invoice wins over both amount-too-high and pending-report cap errors.
+ await refused(next,1,'errors.noInvoice');
+ await refused(next,100001,'errors.noInvoice');
 });

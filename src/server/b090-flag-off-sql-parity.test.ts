@@ -435,6 +435,8 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
       : file === "src/server/actions.ts" ? show(S3_BASE, file)
         .replace('import { paymentReturnTo }', 'import { repairCategoryInput } from "./b128-repair-category";\nimport { paymentReturnTo }')
         .replace('    const id = await createTicket(session, {\n', '    const id = await createTicket(session, {\n      ...repairCategoryInput(formData),\n')
+        // Spec-Change: TEN-53-AC2/8, hub stories at 8d26d2b; B086 accepts only the optional screenshot intent.
+        .replace('      requestId: text(formData.get("requestId")) || undefined,\n', '      requestId: text(formData.get("requestId")) || undefined,\n      ...(formData.has("screenshotIntentId") ? { screenshotIntentId: text(formData.get("screenshotIntentId")) } : {}),\n')
       : show(S3_BASE, file);
     assert.equal(readFileSync(file, "utf8"), expected, `${file} is origin/main's`);
   }

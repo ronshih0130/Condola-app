@@ -215,13 +215,21 @@ DO $b086$ DECLARE t text; r text; f record; BEGIN
    IF has_table_privilege(r,t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') THEN RAISE EXCEPTION 'B086 table grant: % %',r,t; END IF;
   END LOOP;
  END LOOP;
+ IF (SELECT count(*) FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname LIKE 'b086_%') <> 12 THEN RAISE EXCEPTION 'B086 function count'; END IF;
  FOR f IN SELECT * FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname LIKE 'b086_%' LOOP
-  IF f.proowner<>'postgres'::regrole OR NOT ('search_path=pg_catalog, pg_temp'=ANY(f.proconfig))
+  IF f.proowner<>'postgres'::regrole OR f.prosecdef IS DISTINCT FROM (f.proname <> 'b086_guard') OR NOT ('search_path=pg_catalog, pg_temp'=ANY(f.proconfig))
    OR has_function_privilege('anon',f.oid,'EXECUTE') OR has_function_privilege('authenticated',f.oid,'EXECUTE')
    OR EXISTS(SELECT 1 FROM aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
    OR has_function_privilege('service_role',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname IN ('b086_enabled','b086_prepare','b086_bytes','b086_submit','b086_discard','b086_read','b086_expire','b086_gc_safe'))
   THEN RAISE EXCEPTION 'B086 function ACL/config: %',f.proname; END IF;
  END LOOP;
+ SELECT * INTO f FROM pg_proc WHERE oid=to_regprocedure('app.b117_change_report(uuid,uuid,text,uuid,uuid,uuid,text,bigint,date,text,text,boolean,uuid)');
+ IF NOT FOUND THEN RAISE EXCEPTION 'B117 screenshot overload missing'; END IF;
+ IF NOT f.prosecdef OR f.proowner<>'postgres'::regrole OR NOT ('search_path=pg_catalog, pg_temp'=ANY(f.proconfig))
+  OR has_function_privilege('anon',f.oid,'EXECUTE') OR has_function_privilege('authenticated',f.oid,'EXECUTE')
+  OR NOT has_function_privilege('service_role',f.oid,'EXECUTE')
+  OR EXISTS(SELECT 1 FROM aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
+ THEN RAISE EXCEPTION 'B117 screenshot overload ACL/config'; END IF;
 END $b086$;
 
 -- B-011 deposit-settlement gateways (S1a 20261123160000, S1b 20261123180000): service-only, migration-owned, SECURITY DEFINER,

@@ -51,23 +51,25 @@ ALTER TABLE app.handover_gc_tombstones DROP CONSTRAINT handover_gc_tombstones_st
  storage_path ~ '^org/[0-9a-f-]{36}/handover/[0-9a-f-]{36}/[0-9a-f-]{36}(/sealed)?$' OR
  storage_path ~ '^org/[0-9a-f-]{36}/settlements/[0-9a-f-]{36}/lines/[0-9a-f-]{36}/[0-9a-f-]{36}/sealed$' OR
  storage_path ~ '^org/[0-9a-f-]{36}/payment-reports/[0-9a-f-]{36}/sealed$');
+ALTER TABLE app.handover_gc_attempts DROP CONSTRAINT handover_gc_attempts_outcome_check,
+ ADD CONSTRAINT handover_gc_attempts_outcome_check CHECK(outcome IN ('delete_accepted','storage_unavailable','skipped_unsafe'));
 ALTER TABLE app.handover_gc_tombstones DROP CONSTRAINT handover_gc_tombstones_reason_check,
  ADD CONSTRAINT handover_gc_tombstones_reason_check CHECK(reason IN ('demo_reset','b086_unbound'));
 
-CREATE FUNCTION app.b086_enabled(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+CREATE FUNCTION app.b086_enabled(p_org uuid,p_env_v2 boolean DEFAULT false) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  SELECT EXISTS(SELECT 1 FROM public.organizations o JOIN public.platform_settings f ON f.key='tenant_payment_screenshots'
- WHERE o.id=p_org AND o.feature_flags->'brand_v2'='true'::jsonb AND o.feature_flags->'brand_v3'='true'::jsonb
+ WHERE o.id=p_org AND (p_env_v2 IS TRUE OR o.feature_flags->'brand_v2'='true'::jsonb) AND o.feature_flags->'brand_v3'='true'::jsonb
  AND o.feature_flags->'tenant_payment_screenshots'='true'::jsonb AND f.value->'enabled'='true'::jsonb
  AND jsonb_typeof(f.value->'allowed_org_ids')='array' AND f.value->'allowed_org_ids' @> jsonb_build_array(o.id::text))
 $$;
--- All authority is re-read, including after storage I/O. No business locks here.
+-- All authority is re-read, including after storage I/O. No lease/payment locks here; session revocation waits for the short transaction.
 CREATE FUNCTION app.b086_admit(p_org uuid,p_live uuid,p_env text,p_session uuid) RETURNS uuid
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE a uuid;
 BEGIN
  PERFORM app.b011_scope(p_org,p_live,p_env);
- SELECT user_id INTO a FROM public.auth_sessions WHERE id=p_session AND revoked_at IS NULL AND expires_at>clock_timestamp();
- IF a IS NULL OR a IS DISTINCT FROM auth.uid() OR app.b056_member_paused(p_live,a) THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE='42501'; END IF;
+ SELECT user_id INTO a FROM public.auth_sessions WHERE id=p_session AND revoked_at IS NULL AND expires_at>clock_timestamp() FOR SHARE;
+ IF a IS NULL OR a IS DISTINCT FROM auth.uid() THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE='42501'; END IF;
  RETURN a;
 END $$;
 CREATE FUNCTION app.b086_tenant(p_org uuid,p_lease uuid,p_actor uuid) RETURNS boolean
@@ -118,11 +120,11 @@ CREATE TRIGGER b086_guard_truncate BEFORE TRUNCATE ON app.b086_upload_intents FO
 CREATE TRIGGER b086_guard_truncate BEFORE TRUNCATE ON app.b086_report_screenshots FOR EACH STATEMENT EXECUTE FUNCTION app.b086_guard();
 CREATE TRIGGER b086_guard_truncate BEFORE TRUNCATE ON app.b086_report_screenshot_links FOR EACH STATEMENT EXECUTE FUNCTION app.b086_guard();
 
-CREATE FUNCTION app.b086_prepare(p_org uuid,p_live uuid,p_env text,p_session uuid,p_request uuid,p_lease uuid,p_edit uuid,p_mime text,p_size int) RETURNS jsonb
+CREATE FUNCTION app.b086_prepare(p_org uuid,p_live uuid,p_env text,p_session uuid,p_request uuid,p_lease uuid,p_edit uuid,p_mime text,p_size int,p_env_v2 boolean DEFAULT false) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
 DECLARE a uuid; i app.b086_upload_intents; u uuid:=gen_random_uuid();
 BEGIN
- IF NOT app.b086_enabled(p_org) THEN RETURN '{"status":"disabled"}'; END IF;
+ IF NOT app.b086_enabled(p_org,p_env_v2) THEN RETURN '{"status":"disabled"}'; END IF;
  a:=app.b086_admit(p_org,p_live,p_env,p_session);
  IF NOT app.b086_tenant(p_org,p_lease,a) OR NOT EXISTS(SELECT 1 FROM public.leases WHERE org_id=p_org AND id=p_lease AND status IN ('active','pending_signature'))
  OR (p_edit IS NOT NULL AND NOT EXISTS(SELECT 1 FROM public.payments WHERE org_id=p_org AND lease_id=p_lease AND id=p_edit AND source='tenant_portal' AND submitted_by=a AND status='submitted'))
@@ -141,11 +143,11 @@ BEGIN
 END $$;
 
 -- Only intent locks; lease/payment are plain reads, never acquired after this lock.
-CREATE FUNCTION app.b086_bytes(p_org uuid,p_live uuid,p_env text,p_session uuid,p_intent uuid,p_hash text) RETURNS jsonb
+CREATE FUNCTION app.b086_bytes(p_org uuid,p_live uuid,p_env text,p_session uuid,p_intent uuid,p_hash text,p_env_v2 boolean DEFAULT false) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
 DECLARE a uuid; i app.b086_upload_intents;
 BEGIN
- IF NOT app.b086_enabled(p_org) THEN RETURN '{"status":"disabled"}'; END IF;
+ IF NOT app.b086_enabled(p_org,p_env_v2) THEN RETURN '{"status":"disabled"}'; END IF;
  a:=app.b086_admit(p_org,p_live,p_env,p_session);
  SELECT * INTO i FROM app.b086_upload_intents WHERE id=p_intent AND org_id=p_org FOR UPDATE;
  IF i.id IS NULL OR i.actor_id<>a OR i.session_id<>p_session OR i.status NOT IN ('pending','verified') OR i.expires_at<=clock_timestamp()
@@ -160,11 +162,11 @@ BEGIN
  RETURN jsonb_build_object('status','ready','path',i.storage_path,'mime',i.mime,'size',i.size_bytes,'sha256',i.sha256);
 END $$;
 -- Called only inside a payment transaction after lease/payment locks. No public EXECUTE.
-CREATE FUNCTION app.b086_attach(p_org uuid,p_session uuid,p_actor uuid,p_payment uuid,p_intent uuid,p_digest text) RETURNS void
+CREATE FUNCTION app.b086_attach(p_org uuid,p_session uuid,p_actor uuid,p_payment uuid,p_intent uuid,p_digest text,p_env_v2 boolean DEFAULT false) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE i app.b086_upload_intents; p public.payments;
 BEGIN
- IF NOT app.b086_enabled(p_org) THEN RAISE EXCEPTION 'errors.notFound'; END IF;
+ IF NOT app.b086_enabled(p_org,p_env_v2) THEN RAISE EXCEPTION 'errors.notFound'; END IF;
  SELECT * INTO p FROM public.payments WHERE org_id=p_org AND id=p_payment;
  SELECT * INTO i FROM app.b086_upload_intents WHERE org_id=p_org AND id=p_intent FOR UPDATE;
  IF p.id IS NULL OR p.status<>'submitted' OR p.source<>'tenant_portal' OR p.submitted_by IS DISTINCT FROM p_actor
@@ -178,11 +180,11 @@ BEGIN
 END $$;
 
 -- No separate receipt: the consumed intent is the retry record for screenshot-bearing submits.
-CREATE FUNCTION app.b086_submit(p_org uuid,p_live uuid,p_env text,p_session uuid,p_lease uuid,p_intent uuid,p_amount bigint,p_paid date,p_last5 text,p_ref text) RETURNS jsonb
+CREATE FUNCTION app.b086_submit(p_org uuid,p_live uuid,p_env text,p_session uuid,p_lease uuid,p_intent uuid,p_amount bigint,p_paid date,p_last5 text,p_ref text,p_env_v2 boolean DEFAULT false) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
 DECLARE a uuid; i app.b086_upload_intents; l public.leases; n uuid; c uuid; d text; bal bigint; pending bigint;
 BEGIN
- IF NOT app.b086_enabled(p_org) THEN RETURN '{"status":"disabled"}'; END IF;
+ IF NOT app.b086_enabled(p_org,p_env_v2) THEN RETURN '{"status":"disabled"}'; END IF;
  a:=app.b086_admit(p_org,p_live,p_env,p_session);
  IF NOT app.b086_tenant(p_org,p_lease,a) THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE='42501'; END IF;
  PERFORM pg_advisory_xact_lock(hashtextextended('b087:'||p_org||':'||p_lease,0));
@@ -200,22 +202,24 @@ BEGIN
  OR (nullif(p_last5,'') IS NOT NULL AND p_last5 !~ '^[0-9]{5}$') THEN RAISE EXCEPTION 'errors.amount'; END IF;
  SELECT (SELECT coalesce(sum(balance_minor),0) FROM public.invoices WHERE org_id=p_org AND lease_id=p_lease AND status IN ('open','partially_paid')),
  (SELECT coalesce(sum(amount_minor),0) FROM public.payments WHERE org_id=p_org AND lease_id=p_lease AND source='tenant_portal' AND status='submitted') INTO bal,pending;
+ IF bal<=0 THEN RAISE EXCEPTION 'errors.noInvoice'; END IF;
+ IF p_amount>bal THEN RAISE EXCEPTION 'errors.amountTooHigh'; END IF;
  IF p_amount>bal-pending THEN RAISE EXCEPTION 'errors.amountOverUnreported'; END IF;
  SELECT c0.id INTO c FROM public.lease_parties lp JOIN public.contacts c0 ON c0.org_id=lp.org_id AND c0.id=lp.contact_id
  WHERE lp.org_id=p_org AND lp.lease_id=p_lease AND c0.user_id=a AND c0.is_tenant AND c0.archived_at IS NULL LIMIT 1;
  INSERT INTO public.payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,reference,status,source,submitted_by)
  VALUES(p_org,l.property_id,p_lease,c,l.currency,p_amount,p_paid,CASE WHEN l.currency='USD' THEN 'zelle'::public.payment_method ELSE 'bank_transfer'::public.payment_method END,
  nullif(p_last5,''),nullif(p_ref,''),'submitted','tenant_portal',a) RETURNING id INTO n;
- PERFORM app.b086_attach(p_org,p_session,a,n,p_intent,d);
+ PERFORM app.b086_attach(p_org,p_session,a,n,p_intent,d,p_env_v2);
  PERFORM app.b086_admit(p_org,p_live,p_env,p_session);
  RETURN jsonb_build_object('status','submitted','paymentId',n,'replayed',false);
 END $$;
 
-CREATE FUNCTION app.b086_discard(p_org uuid,p_live uuid,p_env text,p_session uuid,p_intent uuid) RETURNS jsonb
+CREATE FUNCTION app.b086_discard(p_org uuid,p_live uuid,p_env text,p_session uuid,p_intent uuid,p_env_v2 boolean DEFAULT false) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE a uuid; i app.b086_upload_intents;
 BEGIN
- IF NOT app.b086_enabled(p_org) THEN RETURN '{"status":"disabled"}'; END IF;
+ IF NOT app.b086_enabled(p_org,p_env_v2) THEN RETURN '{"status":"disabled"}'; END IF;
  a:=app.b086_admit(p_org,p_live,p_env,p_session);
  SELECT * INTO i FROM app.b086_upload_intents WHERE org_id=p_org AND id=p_intent FOR UPDATE;
  IF i.id IS NULL OR i.actor_id<>a OR i.session_id<>p_session OR NOT app.b086_tenant(p_org,i.lease_id,a) THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE='42501'; END IF;
@@ -239,17 +243,18 @@ BEGIN
  RETURN n;
 END $$;
 
-CREATE FUNCTION app.b086_read(p_org uuid,p_live uuid,p_env text,p_session uuid,p_kind text,p_payment uuid,p_view text,p_statement uuid) RETURNS jsonb
+CREATE FUNCTION app.b086_read(p_org uuid,p_live uuid,p_env text,p_session uuid,p_kind text,p_payment uuid,p_view text,p_statement uuid,p_env_v2 boolean DEFAULT false) RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE a uuid; p public.payments; role_name text; allowed boolean:=false; x app.b086_report_screenshots;
 BEGIN
- IF NOT app.b086_enabled(p_org) THEN RETURN NULL; END IF;
+ IF NOT app.b086_enabled(p_org,p_env_v2) THEN RETURN NULL; END IF;
  a:=app.b086_admit(p_org,p_live,p_env,p_session);
  SELECT * INTO p FROM public.payments WHERE org_id=p_org AND id=p_payment AND source='tenant_portal';
  IF p.id IS NULL THEN RETURN NULL; END IF;
  IF p_kind='tenant' AND p_view='own' THEN
   allowed:=p.submitted_by=a AND p.status<>'withdrawn' AND app.b086_tenant(p_org,p.lease_id,a);
  ELSIF p_kind='staff' AND p_view IN ('confirm','history') THEN
+  IF app.b056_member_paused(p_live,a) THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE='42501'; END IF;
   SELECT m.role::text INTO role_name FROM public.org_members m WHERE m.org_id=p_live AND m.user_id=a AND m.status='active';
   allowed:=CASE p_view WHEN 'confirm' THEN role_name IN ('admin','manager','accountant') AND p.status='submitted' ELSE role_name IN ('admin','manager') END;
   IF allowed THEN PERFORM public.b017_authorize(p_org,a,p_session,'pay.record',false); END IF;
@@ -261,9 +266,9 @@ BEGIN
    AND NOT EXISTS(SELECT 1 FROM public.owner_statement_lines sl WHERE sl.org_id=p_org AND sl.statement_id=s.id AND sl.property_id IS NOT NULL
     AND NOT EXISTS(SELECT 1 FROM public.property_owners po JOIN public.contacts oc ON oc.org_id=po.org_id AND oc.id=po.owner_contact_id
      WHERE po.org_id=p_org AND po.property_id=sl.property_id AND oc.user_id=a AND oc.is_owner AND oc.archived_at IS NULL
-     AND po.effective_from<=current_date AND (po.effective_to IS NULL OR po.effective_to>current_date)))
+     AND po.effective_from<=(clock_timestamp() AT TIME ZONE (SELECT timezone FROM public.organizations WHERE id=p_org))::date AND (po.effective_to IS NULL OR po.effective_to>(clock_timestamp() AT TIME ZONE (SELECT timezone FROM public.organizations WHERE id=p_org))::date)))
    AND EXISTS(SELECT 1 FROM public.property_owners po WHERE po.org_id=p_org AND po.owner_contact_id=c.id AND po.property_id=p.property_id
-     AND po.effective_from<=current_date AND (po.effective_to IS NULL OR po.effective_to>current_date))
+     AND po.effective_from<=(clock_timestamp() AT TIME ZONE (SELECT timezone FROM public.organizations WHERE id=p_org))::date AND (po.effective_to IS NULL OR po.effective_to>(clock_timestamp() AT TIME ZONE (SELECT timezone FROM public.organizations WHERE id=p_org))::date))
    AND EXISTS(
     SELECT 1 FROM (
      SELECT sl.id,sl.amount_minor,q.id payment_id,q.amount_minor payment_amount,
@@ -313,7 +318,7 @@ BEGIN
   IF NOT app.b117_edit_enabled(p_org, p_env_v2) THEN
     RETURN jsonb_build_object('status', 'disabled');
   END IF;
-  IF p_intent IS NOT NULL AND (p_kind<>'edit' OR NOT app.b086_enabled(p_org)) THEN RETURN '{"status":"disabled"}'; END IF;
+  IF p_intent IS NOT NULL AND (p_kind<>'edit' OR NOT app.b086_enabled(p_org,p_env_v2)) THEN RETURN '{"status":"disabled"}'; END IF;
   IF p_request IS NULL OR p_payment IS NULL OR p_kind IS NULL OR p_kind NOT IN ('edit','withdraw')
      OR (p_kind = 'edit' AND (p_amount_minor IS NULL OR p_amount_minor <= 0 OR p_paid_on IS NULL
          OR (v_last5 IS NOT NULL AND v_last5 !~ '^[0-9]{5}$'))) THEN
@@ -378,7 +383,7 @@ BEGIN
         v_last5, v_ref, 'submitted', 'tenant_portal', v_actor, p_payment)
       RETURNING id INTO v_new;
     IF p_intent IS NOT NULL THEN
-      PERFORM app.b086_attach(p_org,p_session,v_actor,v_new,p_intent,v_digest);
+      PERFORM app.b086_attach(p_org,p_session,v_actor,v_new,p_intent,v_digest,p_env_v2);
     ELSE
       INSERT INTO app.b086_report_screenshot_links(org_id,lease_id,payment_id,asset_id)
         SELECT org_id,lease_id,v_new,asset_id FROM app.b086_report_screenshot_links WHERE org_id=p_org AND payment_id=p_payment;

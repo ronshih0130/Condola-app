@@ -61,7 +61,7 @@ test.after(async()=>{try{for(const c of [...owned])await close(c);}finally{await
 // Loadable on base: only existing imports. Missing capability becomes the semantic assertion,
 // never an undefined-function/import failure. The marker appears only in assertion text.
 test('TEN-53-AC2 verified report screenshot is readable by its submitting tenant',async()=>{
- const capability=(await db.query("SELECT to_regprocedure('app.b086_read(uuid,uuid,text,uuid,text,uuid,text,uuid)') IS NOT NULL present")).rows[0].present;
+ const capability=(await db.query("SELECT to_regprocedure('app.b086_read(uuid,uuid,text,uuid,text,uuid,text,uuid,boolean)') IS NOT NULL present")).rows[0].present;
  let readable=false;
  if(capability) {
   const f=await attached();const descriptor=await read(f.p);

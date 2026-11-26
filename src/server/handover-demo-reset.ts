@@ -61,16 +61,19 @@ export async function reconcileHandoverDemoObjects(client: Client, limit: number
 
 /** Trusted operator reconciliation for the shared append-only tombstones, including B-086.
  * No scheduler. Call expiry enrollment separately; attached assets are never eligible. */
-export async function reconcileHandoverTombstones(client: Client, limit: number) {
+export async function reconcileHandoverTombstones(client: Client, limit: number, deps = { screenshot: deleteScreenshotObject, handover: deleteHandoverObject }) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error("Invalid cleanup limit");
   const rows = await client.query<{id:string;storage_path:string}>(`SELECT t.id,t.storage_path FROM app.handover_gc_tombstones t
     LEFT JOIN LATERAL (SELECT max(attempted_at) AS last_attempt FROM app.handover_gc_attempts WHERE tombstone_id=t.id) a ON true
     ORDER BY a.last_attempt NULLS FIRST,t.recorded_at,t.id LIMIT $1`, [limit]);
   for (const row of rows.rows) {
     if (row.storage_path.includes("/payment-reports/") &&
-      (await client.query<{safe:boolean}>("SELECT app.b086_gc_safe($1) safe", [row.storage_path])).rows[0]?.safe !== true) continue;
+      (await client.query<{safe:boolean}>("SELECT app.b086_gc_safe($1) safe", [row.storage_path])).rows[0]?.safe !== true) {
+      await client.query(`INSERT INTO app.handover_gc_attempts(tombstone_id,outcome) VALUES($1,$2)`, [row.id,'skipped_unsafe']);
+      continue;
+    }
     let outcome = "delete_accepted";
-    try { await (row.storage_path.includes("/payment-reports/") ? deleteScreenshotObject : deleteHandoverObject)(row.storage_path); } catch { outcome = "storage_unavailable"; }
+    try { await (row.storage_path.includes("/payment-reports/") ? deps.screenshot : deps.handover)(row.storage_path); } catch { outcome = "storage_unavailable"; }
     await client.query(`INSERT INTO app.handover_gc_attempts(tombstone_id,outcome) VALUES($1,$2)`, [row.id,outcome]);
   }
   return rows.rowCount ?? 0;
