@@ -91,11 +91,99 @@ test("E11: reset awaits original handover admission before any private or parent
     assert.deepEqual(calls, ["LOCK TABLE public.platform_settings IN SHARE ROW EXCLUSIVE MODE"]);
     release(); await reset;
     assert.equal(calls[1], "LOCK TABLE public.platform_settings IN EXCLUSIVE MODE");
-    assert.match(calls[2], /^LOCK TABLE app\.handover_records,.* IN ACCESS EXCLUSIVE MODE$/);
-    assert.ok(calls.findIndex(q => q.includes("LOCK TABLE app.deposit_settlement_evidence")) > 2);
+    assert.equal(calls.filter(q => q.startsWith("LOCK TABLE app.")).length, 1);
+    const locks = calls.filter(q => q.startsWith("LOCK TABLE app.deposit_settlement_records"));
+    assert.equal(locks.length, 1);
+    for (const table of ["deposit_settlement_versions", "deposit_settlement_lines", "deposit_settlement_evidence", "b011_evidence_assets", "b011_settlement_upload_intents", "handover_records", "handover_versions", "handover_attachments"]) assert.ok(locks[0].includes(`app.${table}`));
     assert.ok(!calls.includes("LOCK TABLE public.platform_settings IN ACCESS EXCLUSIVE MODE"));
   } finally {
     release(); await reset;
     if (previous === undefined) delete process.env.DEMO_MODE; else process.env.DEMO_MODE = previous;
   }
+});
+
+test("LPQ-69 MGT-107-AC7: slow storage holds no transaction and final refusal cannot report success", async () => {
+  let active = false, transactions = 0;
+  const transaction = (async (_: unknown, fn: (c: unknown) => Promise<unknown>) => {
+    assert.equal(active, false); active = true; transactions++;
+    try { return await fn({ query: async (sql: string) => {
+      if (sql.includes("b011_evidence_bytes")) {
+        if (transactions === 2) throw new Error("Upload unavailable");
+        return { rows: [{ result: meta }] };
+      }
+      return { rows: [] };
+    } }); } finally { active = false; }
+  }) as never;
+  await assert.rejects(uploadSettlementEvidenceBytes(session, target, bytes, { transaction, seal: async () => {
+    assert.equal(active, false, "storage must run after COMMIT");
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(active, false);
+  } }), /Upload unavailable/);
+  assert.equal(transactions, 2);
+});
+
+test("LPQ-69 MGT-107-AC7: receive/storage deadline aborts and never seals DB state later", async () => {
+  for (const phase of ["receive", "storage"] as const) {
+    const s = stub([meta, { ...meta, sha256: hash }]);
+    let release!: () => void, signal: AbortSignal | undefined;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    let storageCalls = 0;
+    const receive = async (abort: AbortSignal) => { signal = abort; if (phase === "receive") await pending; return bytes; };
+    await assert.rejects(uploadSettlementEvidenceBytes(session, target, receive, { ...s, deadlineMs: 10, seal: async (_p, _b, _m, _h, abort) => {
+      storageCalls++; signal = abort; if (phase === "storage") await pending;
+    } }), { message: "errors.photoStorage" });
+    assert.equal(signal?.aborted, true);
+    release(); await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(s.calls.filter(c => c.sql.includes("b011_evidence_bytes")).length, 1);
+    assert.equal(storageCalls, phase === "receive" ? 0 : 1);
+  }
+});
+test("LPQ-69 OWN-22/TEN-48: parser accepts redacted evidence and never restores private fields", async () => {
+  const { parseSettlementEvidenceList } = await import("./deposit-settlement-evidence");
+  const v = { evidenceId: id, assetId: id, originLineId: id, createdAt: "2026-11-25T00:00:00Z", kind: "handover_attachment", fileName: "x.pdf", mime: "application/pdf", size: 9 };
+  assert.deepEqual(parseSettlementEvidenceList([v], false), [v]);
+  const privateFields = { createdBy: id, handoverRecordId: id, handoverVersionId: id, handoverAttachmentId: id };
+  assert.deepEqual(parseSettlementEvidenceList([{ ...v, ...privateFields }], false), [v]);
+  assert.throws(() => parseSettlementEvidenceList([v], true));
+});
+
+test("LPQ-69 OWN-22/TEN-48: GET runs without a transaction; revocation during GET denies", async () => {
+  let active = false, revoked = false, transactions = 0;
+  const queries: string[] = [];
+  const transaction = (async (_: unknown, fn: (c: unknown) => Promise<unknown>) => {
+    active = true; transactions++;
+    try { return await fn({ query: async (sql: string) => {
+      queries.push(sql);
+      return { rows: [{ result: sql.includes("b011_evidence_read") ? (revoked ? null : { ...meta, sha256: hash }) : null }] };
+    } }); } finally { active = false; }
+  }) as never;
+  await assert.rejects(openSettlementEvidence(session, { ...target, evidenceId: id, versionNo: 1 }, { transaction, read: async () => {
+    assert.equal(active, false, "storage GET must hold no transaction");
+    revoked = true; return bytes;
+  } }), /errors.forbidden/);
+  assert.equal(transactions, 2);
+  assert.equal(queries.filter(q => q === "SET LOCAL statement_timeout = '5s'").length, 2);
+  assert.equal(queries.filter(q => q === "SET LOCAL idle_in_transaction_session_timeout = '5s'").length, 2);
+});
+
+test("LPQ-69 OWN-22/TEN-48: GET deadline aborts and late bytes never reauthorize", async () => {
+  const s = stub([{ ...meta, sha256: hash }, { ...meta, sha256: hash }]);
+  let signal: AbortSignal | undefined, release!: (b: Uint8Array) => void;
+  await assert.rejects(openSettlementEvidence(session, { ...target, evidenceId: id, versionNo: 1 }, {
+    ...s, deadlineMs: 5, read: async (_, abort) => { signal = abort; return new Promise(resolve => { release = resolve; }); }
+  }), /errors.photoStorage/);
+  assert.equal(signal?.aborted, true);
+  release(bytes); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(s.calls.filter(c => c.sql.includes("b011_evidence_read")).length, 1);
+});
+
+test("LPQ-69 OWN-22/TEN-48: verified bytes return only after matching reauthorization", async () => {
+  const form = { ...target, evidenceId: id, versionNo: 1 };
+  const descriptor = { ...meta, sha256: hash };
+  const ok = await openSettlementEvidence(session, form, { ...stub([descriptor, descriptor]), read: async () => bytes });
+  assert.deepEqual(ok, { bytes, mime: meta.mime, fileName: meta.fileName });
+  const corrupt = stub([descriptor, descriptor]);
+  await assert.rejects(openSettlementEvidence(session, form, { ...corrupt, read: async () => Buffer.from("%PDF-fake") }), /errors.photoStorage/);
+  assert.equal(corrupt.calls.filter(c => c.sql.includes("b011_evidence_read")).length, 1);
+  await assert.rejects(openSettlementEvidence(session, form, { ...stub([descriptor, { ...descriptor, fileName: "changed.pdf" }]), read: async () => bytes }), /errors.forbidden/);
 });

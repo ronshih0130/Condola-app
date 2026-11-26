@@ -11,13 +11,22 @@ export async function captureHandoverBeforeDemoReset(client: Client) {
   // Settlement writers take ROW SHARE here. Drain them before private locks,
   // but allow ACCESS SHARE flag reads (unlike ACCESS EXCLUSIVE).
   await client.query("LOCK TABLE public.platform_settings IN EXCLUSIVE MODE");
-  // Fence app operations until private references have been snapshotted and removed.
-  await client.query(`LOCK TABLE app.handover_records, app.handover_versions, app.handover_upload_intents, app.handover_attachments, app.handover_version_attachments, app.handover_replies IN ACCESS EXCLUSIVE MODE`);
   // Synthetic operator reset only: tombstone before removing immutable references.
   const evidence = await client.query<{ present: boolean }>("SELECT to_regclass('app.b011_evidence_assets') IS NOT NULL AS present");
+  // One private-table lock statement, beginning where settlement readers begin.
+  // Keep the two admission/wait locks above ahead of every private table lock.
   if (evidence.rows[0].present) {
-    await client.query(`LOCK TABLE app.deposit_settlement_evidence, app.b011_evidence_assets,
-      app.b011_settlement_upload_intents IN ACCESS EXCLUSIVE MODE`);
+    await client.query(`LOCK TABLE app.deposit_settlement_records, app.deposit_settlement_versions,
+      app.deposit_settlement_lines, app.deposit_settlement_evidence, app.b011_evidence_assets,
+      app.b011_settlement_upload_intents, app.deposit_settlement_payments, app.deposit_settlement_topups,
+      app.deposit_settlement_confirmations, app.deposit_settlement_revisions, app.b011_requests,
+      app.handover_records, app.handover_versions, app.handover_upload_intents,
+      app.handover_attachments, app.handover_version_attachments, app.handover_replies
+      IN ACCESS EXCLUSIVE MODE`);
+  } else {
+    await client.query(`LOCK TABLE app.handover_records, app.handover_versions, app.handover_upload_intents, app.handover_attachments, app.handover_version_attachments, app.handover_replies IN ACCESS EXCLUSIVE MODE`);
+  }
+  if (evidence.rows[0].present) {
     await client.query(`INSERT INTO app.handover_gc_tombstones(storage_path,reason)
       SELECT storage_path,'demo_reset' FROM app.b011_settlement_upload_intents
       ON CONFLICT (storage_path) DO NOTHING`);

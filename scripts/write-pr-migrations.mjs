@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261126150000_b011_s1c_lpq69.sql": {
+    addOnly: false,
+    reason: "LPQ-69 B-011 S1c: forward-only gateway replacement for short upload authorization/seal transactions, evidence-read lock timeout, read-only latest-version picker and portal provenance redaction. Adds a private pure JSON projection helper; existing gateway signatures and ACLs retained. No table rewrite, data backfill, flag or outbound change. Requires the matching adapter for storage outside transactions; deposit_settlement remains OFF.",
+  },
   "supabase/migrations/20261125120000_b011_s1c_settlement_evidence.sql": {
     addOnly: false,
     reason: "B-011 S1c DESIGN-r2: verified server-received uploads and move-out handover bindings. Fences and requires legacy evidence empty, preserves populated money tables. Adds private RLS assets/intents, line/version/source constraints and immutable guards; replaces evidence source and ledger operation CHECKs, line snapshot/correction/reader functions; extends demo tombstone path CHECK. Service-only gateways, no flag or outbound change. Old Worker remains compatible while deposit_settlement is OFF. PR-091 a-prime pending policy decision.",

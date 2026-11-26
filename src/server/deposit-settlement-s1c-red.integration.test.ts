@@ -12,7 +12,7 @@ let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
 let db: Client, lease: string;
 const sid: Record<string, string> = {};
 type Answer = Record<string, unknown>; // Dynamic SQL JSON answers are asserted at each boundary below.
-const denied = (e: unknown) => ["42501", "23514", "23502", "23503"].includes((e as { code?: string }).code ?? "");
+const denied = (e: unknown) => (e as { code?: string }).code === "23514" && (e as Error).message === "Invalid evidence link";
 const clients = new Set<Client>();
 async function close(c?: Client) {
   if (!c) return;
