@@ -207,6 +207,23 @@ BEGIN
   END IF;
  END LOOP;
 END $mf3_topup$;
+-- B-086 TEN-53 / MGT-156: all three tables are private and all entrypoints are service-only.
+DO $b086$ DECLARE t text; r text; f record; BEGIN
+ FOREACH t IN ARRAY ARRAY['app.b086_upload_intents','app.b086_report_screenshots','app.b086_report_screenshot_links'] LOOP
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=t::regclass) THEN RAISE EXCEPTION 'B086 RLS off: %',t; END IF;
+  FOREACH r IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+   IF has_table_privilege(r,t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') THEN RAISE EXCEPTION 'B086 table grant: % %',r,t; END IF;
+  END LOOP;
+ END LOOP;
+ FOR f IN SELECT * FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname LIKE 'b086_%' LOOP
+  IF f.proowner<>'postgres'::regrole OR NOT ('search_path=pg_catalog, pg_temp'=ANY(f.proconfig))
+   OR has_function_privilege('anon',f.oid,'EXECUTE') OR has_function_privilege('authenticated',f.oid,'EXECUTE')
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
+   OR has_function_privilege('service_role',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname IN ('b086_enabled','b086_prepare','b086_bytes','b086_submit','b086_discard','b086_read','b086_expire','b086_gc_safe'))
+  THEN RAISE EXCEPTION 'B086 function ACL/config: %',f.proname; END IF;
+ END LOOP;
+END $b086$;
+
 -- B-011 deposit-settlement gateways (S1a 20261123160000, S1b 20261123180000): service-only, migration-owned, SECURITY DEFINER,
 -- search_path pinned; the private helpers have no application EXECUTE; every settlement table keeps RLS and no grants.
 DO $b011_gateways$

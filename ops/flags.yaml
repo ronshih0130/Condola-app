@@ -656,6 +656,15 @@ flags:
     org_override: "organizations.feature_flags.tenant_overview must be boolean true; organizations.feature_flags.brand_v3 must be boolean true and effective brand_v3 is also required (PR-008)"
     activation: "B-079 S1 (MGT-140-AC1, AC2, AC5, AC6; MGT-145-AC1, AC6; design note r2; Ron 2026-11-22 decision 2 and 2026-11-23 PR-063 QL = a): the shared tenant reader tenantOverview (R6-TENANT sections, per-role and per-section) and tenantContext (R4-CONTEXT chips) in src/server/b3-tenant-one.ts. No UI or route in this slice. OFF: both readers answer off before any guard or read. 0 outbound. First ON = after a UI slice with an approved frame, non-author QA and a CEO exact-SHA GO; rollback = platform_settings / org override to OFF"
 
+  tenant_payment_screenshots:
+    owner: Ron
+    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings enabled true and allowed_org_ids; missing or malformed is OFF; no row seeded"
+    org_override: "tenant_payment_screenshots, brand_v2 and brand_v3 must all be boolean true in organizations.feature_flags"
+    activation: "B-086 backend only; no UI pending MGT-168-AC8 approval. Routes 404 before input while OFF. SQL independently gates prepare, bytes, submit, attach and read. No outbound. Requires QA and separate CEO flag GO. Rollback OFF retains evidence."
+
   tenant_report_edit:
     owner: Ron
     expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"

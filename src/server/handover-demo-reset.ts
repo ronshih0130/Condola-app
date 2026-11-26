@@ -1,3 +1,4 @@
+import { deleteScreenshotObject } from "./b086-storage";
 import type { Client } from "pg";
 import { demoModeEnabled } from "./demo";
 import { deleteHandoverObject } from "./handover-storage";
@@ -14,6 +15,16 @@ export async function captureHandoverBeforeDemoReset(client: Client) {
   // Fence app operations until private references have been snapshotted and removed.
   await client.query(`LOCK TABLE app.handover_records, app.handover_versions, app.handover_upload_intents, app.handover_attachments, app.handover_version_attachments, app.handover_replies IN ACCESS EXCLUSIVE MODE`);
   // Synthetic operator reset only: tombstone before removing immutable references.
+  const screenshots = await client.query<{present:boolean}>("SELECT to_regclass('app.b086_upload_intents') IS NOT NULL AS present");
+  if (screenshots.rows[0].present) {
+    await client.query("LOCK TABLE app.b086_upload_intents,app.b086_report_screenshots,app.b086_report_screenshot_links IN ACCESS EXCLUSIVE MODE");
+    await client.query("INSERT INTO app.handover_gc_tombstones(storage_path,reason) SELECT storage_path,'demo_reset' FROM app.b086_upload_intents ON CONFLICT(storage_path) DO NOTHING");
+    for (const name of ["b086_report_screenshot_links","b086_report_screenshots","b086_upload_intents"]) {
+      await client.query(`ALTER TABLE app.${name} DISABLE TRIGGER USER`);
+      await client.query(`DELETE FROM app.${name}`);
+      await client.query(`ALTER TABLE app.${name} ENABLE TRIGGER USER`);
+    }
+  }
   const evidence = await client.query<{ present: boolean }>("SELECT to_regclass('app.b011_evidence_assets') IS NOT NULL AS present");
   if (evidence.rows[0].present) {
     await client.query(`LOCK TABLE app.deposit_settlement_evidence, app.b011_evidence_assets,
@@ -45,12 +56,21 @@ export async function captureHandoverBeforeDemoReset(client: Client) {
  * tombstone complete. No scheduler is registered by this module. */
 export async function reconcileHandoverDemoObjects(client: Client, limit: number) {
   if (!demoModeEnabled() || !Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error("Handover cleanup requires local demo mode");
+  return reconcileHandoverTombstones(client, limit);
+}
+
+/** Trusted operator reconciliation for the shared append-only tombstones, including B-086.
+ * No scheduler. Call expiry enrollment separately; attached assets are never eligible. */
+export async function reconcileHandoverTombstones(client: Client, limit: number) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error("Invalid cleanup limit");
   const rows = await client.query<{id:string;storage_path:string}>(`SELECT t.id,t.storage_path FROM app.handover_gc_tombstones t
     LEFT JOIN LATERAL (SELECT max(attempted_at) AS last_attempt FROM app.handover_gc_attempts WHERE tombstone_id=t.id) a ON true
     ORDER BY a.last_attempt NULLS FIRST,t.recorded_at,t.id LIMIT $1`, [limit]);
   for (const row of rows.rows) {
+    if (row.storage_path.includes("/payment-reports/") &&
+      (await client.query<{safe:boolean}>("SELECT app.b086_gc_safe($1) safe", [row.storage_path])).rows[0]?.safe !== true) continue;
     let outcome = "delete_accepted";
-    try { await deleteHandoverObject(row.storage_path); } catch { outcome = "storage_unavailable"; }
+    try { await (row.storage_path.includes("/payment-reports/") ? deleteScreenshotObject : deleteHandoverObject)(row.storage_path); } catch { outcome = "storage_unavailable"; }
     await client.query(`INSERT INTO app.handover_gc_attempts(tombstone_id,outcome) VALUES($1,$2)`, [row.id,outcome]);
   }
   return rows.rowCount ?? 0;

@@ -1302,3 +1302,33 @@ test("S3ALINE-AUTH-6 endpoint registry: every e-sign LINE route OFF/throwing ret
     assert.equal(business,0);
   }
 });
+
+// B-086 TEN-53-AC2; every HTTP export is independently gated before ANY request access.
+const B086_ROUTES = [
+  { path: 'src/app/api/payment-report-screenshots/route.ts', methods: ['POST'] },
+  { path: 'src/app/api/payment-report-screenshots/[id]/route.ts', methods: ['DELETE','GET','PUT'] },
+];
+test('B-086 screenshot registry: OFF and failed lookup touch no input, business data, storage or audit', async()=>{
+  const discovered=walk('src/app/api/payment-report-screenshots').filter(p=>p.endsWith('/route.ts')).sort();
+  assert.deepEqual(discovered,B086_ROUTES.map(r=>r.path).sort());
+  for(const row of B086_ROUTES) for(const fail of [false,true]) {
+    const die=()=>{throw new Error('input or business access before flag');};
+    const gate=compile(read('src/server/flag-gate.ts'),{
+      '@/server/consent-gate':{requireCurrentConsent:async()=>null},
+      '@/server/session':{readSession:async()=>({orgId:ORG})},
+      '@/server/errors':{logServerError:()=>undefined},
+    });
+    const route=compile(read(row.path),{
+      '@/server/flag-gate':gate,
+      '@/server/b086-screenshots':{screenshotsEnabledForOrg:async()=>{if(fail)throw new Error('lookup');return false;},
+        prepareScreenshot:die,uploadScreenshot:die,discardScreenshot:die,openScreenshot:die,receiveScreenshot:die},
+      '@/server/handover-input':{readHandoverJson:die},
+    });
+    assert.deepEqual(Object.keys(route).filter(k=>HTTP_METHODS.includes(k)).sort(),row.methods);
+    for(const method of row.methods) {
+      const fn=route[method] as (r:Request,c:unknown)=>Promise<Response>;
+      const poison=new Proxy({},{get:die});
+      assert.equal((await fn(poison as Request,poison)).status,404);
+    }
+  }
+});
