@@ -235,7 +235,10 @@ test("amendment 12: real B117 edit/withdraw emits only its result, never replace
  await run(false);const email=createCaptureAdapter('email');
  await runDeliveryAttempts(ORG_ID,email,100,{env});await runDeliveryAttempts(ORG_ID,email,100,{env});
  assert.equal(email.captures.length,2);assert.equal(new Set(email.captures.map(c=>c.attemptId)).size,2);
- assert.deepEqual(email.captures.map(c=>c.message?.text).sort(),['租客已修改回報','租客已撤回回報'].sort());
+ // Spec-Change: stories.md Round 26 PLT-57-AC2/4 (hub #110); complete mail replaces R8 bare sentence.
+ assert.deepEqual(email.captures.map(c=>c.message?.subject).sort(),['租多啦｜繳款回報已修改','租多啦｜繳款回報已撤回'].sort());
+ assert.ok(email.captures.some(c=>c.message?.text.includes('Synthetic修改了 4 月的繳款回報，請重新確認。')));
+ assert.ok(email.captures.some(c=>c.message?.text.includes('Synthetic撤回了 4 月的繳款回報。')));
 });
 
 test("amendments 6/10/14: OFF admission never backfills; approved copy only; 2027-01-24 review",async()=>{
@@ -469,17 +472,19 @@ test('PLT-55 S6: shipped repair-decision producer rechecks B059 scope, custom ro
 test('PLT-55 S7: committed tenant_joined reaches one staff provider call',async()=>{
  await staffEmailOnly();await join();await run(false);
  const email=createCaptureAdapter('email');await runDeliveryAttempts(ORG_ID,email,100,{env});await run(false);await runDeliveryAttempts(ORG_ID,email,100,{env});
- assert.equal(email.captures.length,1);assert.equal(email.captures[0].sourceKind,'b120_handoff');assert.match(email.captures[0].message!.text,/已加入$/);
+ assert.equal(email.captures.length,1);assert.equal(email.captures[0].sourceKind,'b120_handoff');assert.match(email.captures[0].message!.text,/已加入租多啦（信義松仁）/); // PLT-57-AC4 Q4, hub #110
 });
 
 for(const change of ["locale","email"] as const)test(`PLT-55 S2: queued B120 ${change} invalidation does not stall real B028 invitation Email`,async()=>{
  await version();await run(false);
  await db.query(change==='locale'?"UPDATE contacts SET locale='en' WHERE id=$1":"UPDATE contacts SET email=NULL WHERE id=$1",[contact]);
  await flag('notification_events_v2');
+ // Spec-Change: Ron fix round 2 restores the original incomplete invitation fixture.
  const invitation=(await db.query("INSERT INTO invitations(org_id,kind,contact_id,lease_id,code_hash,invited_by) VALUES($1,'tenant',$2,$3,$4,$5) RETURNING id",[ORG_ID,contact,lease,randomUUID(),USERS.admin])).rows[0].id;
  const event=(await db.query("SELECT app.b028_produce_event($1,'invitation',$2) id",[ORG_ID,invitation])).rows[0].id;assert.ok(event);
  const email=createCaptureAdapter('email');await runDeliveryAttempts(ORG_ID,email,100,{env});
  assert.equal(email.captures.length,1);assert.equal(email.captures[0].sourceKind,'b028_event');assert.equal(email.captures[0].sourceId,event);
+ assert.equal(email.captures[0].message,undefined); // Same legacy adapter request as origin/main.
  assert.equal((await db.query("SELECT count(*)::int n FROM app.b028_delivery_attempts WHERE source_kind='b120_handoff' AND status='failed' AND failure_code='b120_context_unavailable'")).rows[0].n,1);
 });
 
@@ -503,4 +508,60 @@ test('PLT-55 S5: dispatch target never adopts a replacement, expired or wrong-sc
  await db.query("UPDATE repair_vendor_jobs SET active=false WHERE id=$1",[job]);
  await db.query("INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,vendor_contact_id,scope) VALUES($1,$2,'Replacement','+886900000001','Synthetic',$3,now()+interval '1 day',$4,'case_collaboration')",[ORG_ID,ticket,randomBytes(32).toString('hex'),vendor]);
  assert.equal(await context(),null);
+});
+
+// Spec-Change: PLT-57-AC2/4/5 Round 26, hub #110; new read-only context gateways.
+test('PLT-57 copy context is service-only, brand gated and cannot read another org claim',async()=>{
+ const source=await version();
+ const claim=(await db.query('SELECT d.claim_id FROM app.b120_handoff_deliveries d JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id WHERE e.org_id=$1 AND e.source_id=$2',[ORG_ID,source])).rows[0].claim_id;
+ const labels=async(org:string)=>svc(null,c=>c.query('SELECT * FROM app.b129_handoff_labels($1,$2,true)',[org,claim]));
+ assert.equal((await labels(ORG_ID)).rows.length,1);
+ assert.equal((await labels(ORG2_ID)).rows.length,0);
+ await db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"brand_v3\":false}'::jsonb WHERE id=$1",[ORG_ID]);
+ assert.equal((await labels(ORG_ID)).rows.length,0);
+ for(const signature of ['app.b129_handoff_labels(uuid,uuid,boolean)','app.b129_invitation_labels(uuid,text,uuid,boolean)','app.b129_fallback_email_queued(uuid,uuid)']) {
+  const acl=(await db.query("SELECT has_function_privilege('anon',$1,'EXECUTE') a,has_function_privilege('authenticated',$1,'EXECUTE') u,has_function_privilege('service_role',$1,'EXECUTE') s",[signature])).rows[0];
+  assert.deepEqual(acl,{a:false,u:false,s:true});
+ }
+});
+
+// Spec-Change: Ron R26 fix round 1, PLT-55-AC6 / PLT-57-AC2.
+test('PLT-57 fallback label evidence is event/org scoped and excludes unsent terminal attempts',async()=>{
+ await version();await run(false);
+ const delivery=(await db.query("SELECT notification_id,email_attempt_id FROM app.b120_handoff_deliveries WHERE org_id=$1 AND email_attempt_id IS NOT NULL LIMIT 1",[ORG_ID])).rows[0];
+ assert.ok(delivery);
+ const queued=async(org=ORG_ID,notification=delivery.notification_id)=>
+  (await svc(null,c=>c.query('SELECT app.b129_fallback_email_queued($1,$2) queued',[org,notification]))).rows[0].queued;
+ assert.equal(await queued(),true);
+ assert.equal(await queued(ORG2_ID),false);
+ assert.equal(await queued(ORG_ID,randomUUID()),false);
+ for(const status of ['failed','captured']) {
+  await db.query("UPDATE app.b028_delivery_attempts SET status=$2,claim_token_hash=CASE WHEN $2='claimed' THEN repeat('a',64) END,claim_expires_at=CASE WHEN $2='claimed' THEN now()+interval '1 minute' END WHERE id=$1",[delivery.email_attempt_id,status]);
+  assert.equal(await queued(),false);
+ }
+ for(const status of ['queued','claimed','accepted','unknown']) {
+  await db.query("UPDATE app.b028_delivery_attempts SET status=$2,claim_token_hash=CASE WHEN $2='claimed' THEN repeat('a',64) END,claim_expires_at=CASE WHEN $2='claimed' THEN now()+interval '1 minute' END WHERE id=$1",[delivery.email_attempt_id,status]);
+  assert.equal(await queued(),true);
+ }
+ await flag('notification_delivery_v2',false);
+ assert.equal(await queued(),false);
+});
+
+// PLT-57-AC5/6: recipient locale is persisted context, never inferred from org brand.
+for(const locale of ['en','zh-TW'])test(`PLT-57 complete ${locale} invitation selects legacy or Q5 copy`,async()=>{
+ await version();await flag('notification_events_v2');
+ await db.query('UPDATE contacts SET locale=$2 WHERE id=$1',[contact,locale]);
+ const invitation=(await db.query("INSERT INTO invitations(org_id,kind,contact_id,lease_id,code_hash,invited_by,email,expires_at) VALUES($1,'tenant',$2,$3,$4,$5,'fixture@example.invalid','2090-12-31') RETURNING id",[ORG_ID,contact,lease,randomUUID(),USERS.admin])).rows[0].id;
+ await svc(null,c=>c.query('INSERT INTO portal_invite_secrets(invitation_id,token) VALUES($1,$2)',[invitation,randomBytes(32).toString('base64url')]));
+ const labels=await svc(null,async c=>{
+  await c.query("SELECT set_config('app.active_org_id',$1,true)",[ORG_ID]);
+  return (await c.query("SELECT * FROM app.b129_invitation_labels($1,'invitation',$2,true)",[ORG_ID,invitation])).rows[0];
+ });
+ assert.equal(labels.locale,locale);
+ const event=(await db.query("SELECT app.b028_produce_event($1,'invitation',$2) id",[ORG_ID,invitation])).rows[0].id;
+ const email=createCaptureAdapter('email');await runDeliveryAttempts(ORG_ID,email,100,{env});
+ const captures=email.captures.filter(c=>c.sourceKind==='b028_event'&&c.sourceId===event);
+ assert.equal(captures.length,1);
+ if(locale==='en')assert.equal(captures[0].message,undefined);
+ else assert.ok(captures[0].message?.text.includes('此邀請連結 7 天內有效。'));
 });

@@ -7,7 +7,8 @@ import { teamInviteBlocked } from "./consent-gate";
 import { query, withClient } from "./db";
 import { recordFunnel } from "./funnel";
 import { SERVICE_EMAIL, sendMail } from "./mail";
-import { passwordResetMail } from "./mail-copy";
+import { accountMail } from "./b129-email-copy";
+import { accountBrandV3 } from "./b129-account-brand";
 import { consumePasswordReset } from "./reset-limit";
 import { classifyPasswordGrant, gotrueVerifyBody, parseGenerateLink, parseGotrueUserId, passwordResetUrl } from "./signup-gotrue";
 import { lineLoginEnabled } from "./demo";
@@ -487,7 +488,8 @@ async function logPasswordReset(email: string, userId: string, messageId: string
 }
 
 async function deliverResetLink(email: string, link: string, userId: string) {
-  const rendered = passwordResetMail(link);
+  const rendered = accountMail("reset", link, await accountBrandV3(userId));
+  if (!rendered) return;
   const sent = await sendMail({
     to: email,
     subject: rendered.subject,

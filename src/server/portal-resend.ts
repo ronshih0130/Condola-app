@@ -1,6 +1,8 @@
 import type { Client } from "pg";
 import { simulatedResult, type ResendResult, type ResendStatus } from "../lib/portal-resend-state";
-import { tx } from "./db";
+import { tx, svc } from "./db";
+import { prepareInvitationMail } from "./b129-invitation-mail";
+import type { DeliveryRequest } from "./notification-delivery";
 import { can } from "./perms";
 import { guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-role-governance";
 import { portalResendMockTransport } from "./portal-resend-mock-transport";
@@ -20,7 +22,7 @@ export async function portalResendEnabled(client: Client, orgId: string) {
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 type Input = Readonly<{ sourceId: string; requestId: string }>;
 type Claim = { status: ResendStatus; claimed: boolean; deadline_at: Date | null };
-type Dependencies = { transport?: (signal: AbortSignal) => Promise<unknown>; timeoutMs?: number };
+type Dependencies = { transport?: (signal: AbortSignal, message?: DeliveryRequest["message"]) => Promise<unknown>; timeoutMs?: number; origin?: string };
 
 /** Session comes from the authenticated server entrypoint. Only identifiers are
  * accepted from the caller; the claim RPC derives eligibility and fingerprint.
@@ -45,10 +47,19 @@ export async function resendPortalInvite(session: Session, input: Input, depende
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
+      const prepared = await svc(null, async client => {
+        await client.query("SELECT set_config('app.active_org_id',$1,true)", [scope.orgId]);
+        return prepareInvitationMail(client, { orgId: scope.orgId, sourceKind: "invitation", sourceId: input.sourceId,
+          mode: "resend", origin: dependencies.origin ?? "", now: new Date(), envV2: process.env.BRAND_V2 === "true" });
+      });
+      // TEN-60-AC11 forbids generic signing mail, not local capture. Never call an injected sender here.
+      if (prepared.state === "suppressed") return await settle("captured");
+      if (prepared.state === "unavailable") return await settle("rejected");
+      const message = prepared.state === "ready" ? prepared.message : undefined;
       const remaining = Math.max(0, entry.deadline_at!.getTime() - Date.now());
       const outcome = await Promise.race([
         new Promise<"unknown">((resolve) => { timer = setTimeout(() => { controller.abort(); resolve("unknown"); }, remaining); }),
-        Promise.resolve().then(() => remaining > 0 ? (dependencies.transport ?? portalResendMockTransport)(controller.signal) : "unknown").catch(() => "unknown"),
+        Promise.resolve().then(() => remaining > 0 ? (dependencies.transport ?? portalResendMockTransport)(controller.signal, message) : "unknown").catch(() => "unknown"),
       ]);
       return await settle(outcome);
     } finally {

@@ -1,3 +1,4 @@
+import { realEmailLaneEnabled } from "../real-email-lane";
 import { legacyLineAllowed } from "./handoff-policy";
 import { svc } from "../db";
 import { lineRentPushStatusLabel, lineRentPushText, type RentPushKind } from "@/i18n/line-rent-push";
@@ -135,15 +136,20 @@ export async function runLineRentPushes(at: ReminderClock, transport: Pick<LineT
 }
 
 /** Staff/tenant-facing status. Provider acceptance is "sent" (送出); never delivered or read. */
-export async function lineRentPushStatus(orgId: string, notificationId: string, locale: Locale = "zh-TW") {
+export async function lineRentPushStatus(orgId: string, notificationId: string, locale: Locale = "zh-TW",
+ env: LineEnv = process.env, lanes: { realEmailLaneEnabled: typeof realEmailLaneEnabled } = { realEmailLaneEnabled }) {
  const rows = await svc(null, async c => (await c.query<{ channel: string; status: string; error: string | null }>(
   `SELECT channel::text,status::text,error FROM public.deliveries WHERE org_id=$1 AND notification_id=$2 AND b033_claim_id IS NOT NULL`,
   [orgId, notificationId])).rows);
  const line = rows.find(r => r.channel === "line"), email = rows.find(r => r.channel === "email");
  const cancelled = (await svc(null, async c => (await c.query<{ status: string }>(
   "SELECT status::text FROM public.notifications WHERE org_id=$1 AND id=$2", [orgId, notificationId])).rows[0]?.status)) === "cancelled";
- const fellBack = !!email || line?.status === "skipped" || (line?.status === "failed" && line.error !== "line_unknown_suppressed");
+ const v3 = await svc(null, async c => (await c.query<{ v3: boolean }>(
+  "SELECT app.b120_brand($1,$2) AS v3", [orgId, env.BRAND_V2 === "true"])).rows[0]?.v3 === true);
+ const emailQueued = v3 && (await svc(null, async c => (await c.query<{ queued: boolean }>(
+  "SELECT app.b129_fallback_email_queued($1,$2) AS queued", [orgId, notificationId])).rows[0]?.queued)) === true;
+ const fellBack = emailQueued || !!email || line?.status === "skipped" || (line?.status === "failed" && line.error !== "line_unknown_suppressed");
  const status = line?.status === "sent" ? "sent" as const : cancelled ? "suppressed" as const : fellBack ? "email_fallback" as const : "queued" as const;
  const reason = email?.error ?? line?.error;
- return { status, label: lineRentPushStatusLabel(status, locale), ...(status === "email_fallback" && reason ? { reason } : {}) };
+ return { status, label: v3 && status === "email_fallback" && !(emailQueued && lanes.realEmailLaneEnabled(orgId, env)) ? "" : lineRentPushStatusLabel(status, locale), ...(status === "email_fallback" && reason ? { reason } : {}) };
 }
