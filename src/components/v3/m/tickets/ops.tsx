@@ -1,3 +1,5 @@
+import type { StatusViewerRole } from "../../status-tone";
+import { ManagerStatusTag } from "../status-tag";
 import React from "react";
 import { ResponsiveList } from "../responsive-list";
 import { WideRepairsTable } from "./wide-repairs";
@@ -60,8 +62,8 @@ export function RepairsForbidden({ locale }: { locale: Locale }) {
     <h2>{c.noPerm}</h2><p>{c.noPermHint}</p></div></section>;
 }
 
-export function RepairsView({ data, locale, params, panel }: {
-  data: RepairListResult; locale: Locale; params: RepairsParams; panel?: React.ReactNode;
+export function RepairsView({ data, locale, params, panel, viewerRole = "manager" }: {
+  viewerRole?: StatusViewerRole; data: RepairListResult; locale: Locale; params: RepairsParams; panel?: React.ReactNode;
 }) {
   const c = repairsOpsCopy(locale), t = makeT(locale);
   const base = { filter: params.filter };
@@ -96,7 +98,7 @@ export function RepairsView({ data, locale, params, panel }: {
       narrowBefore={chips && <nav className={`v3-ops-chips${wide ? " v3-narrow-only" : ""}`} aria-label={c.cancelled}>
         <Link className="btn" href={repairsHref(data.filter === "cancelled" ? {} : { filter: "cancelled" })}
           aria-current={data.filter === "cancelled" ? "page" : undefined} data-testid="repair-cancelled-chip">{c.cancelled}</Link></nav>}
-      wide={wide && <WideRepairsTable data={data} params={params} empty={emptyView(true)} />}>
+      wide={wide && <WideRepairsTable viewerRole={viewerRole} data={data} params={params} empty={emptyView(true)} />}>
       {!data.rows.length ? emptyView(false) : <table className={`v3-ops-table${wide ? " v3-narrow-only" : ""}`}><thead><tr>
         <th scope="col">{t("i_repair_page")}</th><th scope="col">{t("i_status")}</th><th scope="col"><span className="sr-only">{c.view}</span></th>
       </tr></thead><tbody>{data.rows.map(row => {
@@ -105,7 +107,7 @@ export function RepairsView({ data, locale, params, panel }: {
         return <tr key={row.id} data-testid="repair-row" data-bucket={row.bucket}>
           <td><Link data-focus-key={`${row.id}:${action.panel}:row`} className="v3-ops-row-link" href={href} scroll={false}>
             <strong>#{row.number} {row.title}</strong><span>{[displaySampleName(row.place), row.handler ? displaySampleName(row.handler) : ""].filter(Boolean).join("・")}</span></Link></td>
-          <td data-label={t("i_status")}><span className="v3-ops-badges"><span className="v3-ops-badge">{repairChip(row, locale)}</span></span></td>
+          <td data-label={t("i_status")}><span className="v3-ops-badges"><ManagerStatusTag viewerRole={viewerRole} status={repairChip(row, "zh-TW")}>{repairChip(row, locale)}</ManagerStatusTag></span></td>
           <td><Link data-focus-key={`${row.id}:${action.panel}`} className="btn v3-ops-action" href={href} scroll={false}>{action.label}</Link></td>
         </tr>;
       })}</tbody></table>}

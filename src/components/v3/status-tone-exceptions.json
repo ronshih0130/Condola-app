@@ -1,0 +1,21 @@
+{
+  "src/components/v3/m/money/money.tsx": [
+    "<span className=\"v3-money-status\">—</span>"
+  ],
+  "src/components/v3/m/properties/property.tsx": [
+    "<span className=\"chip bad\">{t(\"i_vacant\")}</span>"
+  ],
+  "src/components/v3/m/settings/account-page.tsx": [
+    "<span className=\"chip\">{t(\"i_this_device\")}</span>"
+  ],
+  "src/components/v3/m/settings/account.tsx": [
+    "<span className=\"v3-acct-pill\">\n            {([\"zh-TW\", \"en\"] as const).map(option => <a key={option} href={accountLocaleHref(option)} lang={option}\n              aria-current={option === locale ? \"true\" : undefined} data-testid={`account-locale-${option}`}>{t(option === \"zh-TW\" ? \"i_lang_zh\" : \"i_lang_en\")}</a>)}\n          </span>"
+  ],
+  "src/components/v3/m/tenants/tenant-one.tsx": [
+    "<span className=\"v3-tenants-badge\">{c.unverified}</span>"
+  ],
+  "src/components/v3/m/tenants/tenants.tsx": [
+    "<span className=\"v3-tenants-badge\">{c.unverified}</span>",
+    "<span className=\"v3-tenants-badge\">{c.staff}</span>"
+  ]
+}

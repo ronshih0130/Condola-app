@@ -49,5 +49,5 @@ export async function RepairsV3Page({ session, params }: { session: Session; par
     panel = <ProgressDrawer panel={await settle(brandRepairPanel(session, ticket, "progress"))} locale={locale} params={params}
       closeHref={closeHref} action={actionOpsProgress} />;
   }
-  return <RepairsView data={data} locale={locale} params={params} panel={panel} />;
+  return <RepairsView viewerRole={session.role ?? "manager"} data={data} locale={locale} params={params} panel={panel} />;
 }

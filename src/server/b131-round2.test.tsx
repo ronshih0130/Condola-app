@@ -1,3 +1,5 @@
+import { normalizeStatusTags } from "./b131-render-fixtures";
+// Spec-Change: 07-brand/brand-3.0-1113/data-components-spec.md §5 (PLT-58-AC4 tags only).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -34,7 +36,7 @@ const money: React.ComponentProps<typeof MoneyPage> = { session, month:bill.mont
 const repair: React.ComponentProps<typeof RepairsView> = { locale:"zh-TW",params:{}, data:{state:"ready",filter:"default",open:1,cancelled:1,canCreate:true,canDispatch:true,notice:false,wideReady:true,
   rows:[{id:"ticket",number:"1",title:"浴室天花板滴水",place:"信義路 2 樓",status:"assigned",bucket:"progress",handler:"測試師傅",reportedDate:"2026-11-20",today:"2026-11-25",waitingDays:5,ownerApproval:"more_information"}],filterCounts:{all:1,dispatch:0,progress:1,cancelled:1}} };
 // PR-092 a permits only stable focus attributes in the otherwise exact narrow baseline.
-const withoutFocusKeys = (html: string) => html.replace(/ data-focus-key="[^"]*"/g, "");
+const withoutFocusKeys = (html: string) => normalizeStatusTags(html.replace(/ data-focus-key="[^"]*"/g, ""));
 function fixture(kind: string, baseline = false, locale: "zh-TW" | "en" = "zh-TW", panel = false) {
   return kind === "money"
     ? moneyViews[Number(baseline)]({...money,session:{...session,locale},panel:panel ? <aside>panel</aside> : null})
@@ -44,7 +46,7 @@ function fixture(kind: string, baseline = false, locale: "zh-TW" | "en" = "zh-TW
 test("MGT-166-AC7: repairs wide-off render equals origin/main, without wrappers", () => {
   for (const locale of ["zh-TW","en"] as const) for (const panel of [false,true]) for (const empty of [false,true]) {
     const props = {...repair,locale,params:panel ? {panel:"progress"} : {},data:repair.data.state === "ready" ? {...repair.data,wideReady:false,rows:empty ? [] : repair.data.rows} : repair.data};
-    assert.equal(withoutFocusKeys(render(repairViews[0](props))), render(repairViews[1](props)));
+    assert.equal(withoutFocusKeys(render(repairViews[0](props))), normalizeStatusTags(render(repairViews[1](props))));
   }
 });
 test("MGT-166-AC7: eligible SSR includes both projections; narrow DOM differs only by responsive CSS classes", () => {
@@ -55,10 +57,10 @@ test("MGT-166-AC7: eligible SSR includes both projections; narrow DOM differs on
     assert.ok(wide.includes('v3-wide-only'));
     assert.equal(ssr.split(wide).length, 2, `${kind}: exactly one SSR wide slot`);
     const current = ssr.replace(wide, "").replace(" v3-wide-container", "").replaceAll(" v3-narrow-only", "");
-    assert.equal(withoutFocusKeys(current), render(fixture(kind, true)));
+    assert.equal(withoutFocusKeys(current), normalizeStatusTags(render(fixture(kind, true))));
     for (const locale of ["zh-TW", "en"] as const) for (const panel of [false, true]) {
       if (locale === "zh-TW" && !panel) continue;
-      assert.equal(withoutFocusKeys(render(fixture(kind, false, locale, panel))), render(fixture(kind, true, locale, panel)));
+      assert.equal(withoutFocusKeys(render(fixture(kind, false, locale, panel))), normalizeStatusTags(render(fixture(kind, true, locale, panel))));
     }
   }
 });
@@ -136,7 +138,7 @@ test("MGT-166-AC1/AC7: real Chrome/full stack exact thresholds, row overflow, ta
       await page.waitForFunction(() => !!document.querySelector('.v3-money-table,.v3-ops-table') && !document.querySelector('.v3-wide-only'));
       const narrow=await page.evaluate<{radius:string;table:string;tabs?:string}>(`(() => {const table=document.querySelector('.v3-money-table,.v3-ops-table');const cell=table.querySelector('tbody tr:last-child td:first-child');return {radius:getComputedStyle(cell).borderBottomLeftRadius,table:table.outerHTML.replace(' v3-narrow-only',''),tabs:document.querySelector('.v3-money-tabs')?.outerHTML};})()`);
       narrow.table = withoutFocusKeys(narrow.table);
-      assert.deepEqual(narrow,baseline,`${kind}: narrow DOM and corners at 1100`);
+      assert.deepEqual({...narrow, table:normalizeStatusTags(narrow.table)}, {...baseline, table:normalizeStatusTags(baseline.table)},`${kind}: narrow DOM and corners at 1100`);
       for(const width of [390,1100,1280,threshold-1,threshold,1440,threshold-1]) {
         await page.setViewportSize({width,height:900});
         // Fresh SSR at each width, before any client script/mountList. Keep the
@@ -165,7 +167,7 @@ test("MGT-166-AC1/AC7: real Chrome/full stack exact thresholds, row overflow, ta
       for(const locale of ["zh-TW","en"] as const) for(const panel of [false,true]) {
         if(locale==="zh-TW"&&!panel) continue;
         const off=fixture(kind,false,locale,panel), old=fixture(kind,true,locale,panel);
-        assert.equal(withoutFocusKeys(render(off)),render(old),`${kind} ${locale} panel=${panel}: exact off DOM`);
+        assert.equal(withoutFocusKeys(render(off)),normalizeStatusTags(render(old)),`${kind} ${locale} panel=${panel}: exact off DOM`);
         await page.setViewportSize({width:1600,height:900});
         await page.setContent(shell(render(off),cssStack(false)));
         assert.equal(await page.locator('.v3-wide-table').count(),0);
@@ -408,4 +410,76 @@ test("MGT-166-AC7 unpark: real Chrome stale capture, row-link and mouse openers"
       await page.close();
     }
   } finally {await browser.close();}
+});
+
+// Fix round 1 / PLT-51-AC3: presentation normalization cannot erase behavior or completion.
+test("PLT-58-AC4 normalizer rejects exactly the four reviewer probe groups", async () => {
+  const { ManagerStatusTag } = await import("../components/v3/m/status-tag");
+  const { CompletionCheck } = await import("../components/v3/completion-check");
+  const tag = render(<ManagerStatusTag status="已繳"><CompletionCheck />已繳</ManagerStatusTag>);
+  const baseline = `<span class="v3-money-status v3-money-paid">${render(<CompletionCheck />)}已繳</span>`;
+  assert.equal(normalizeStatusTags(tag), normalizeStatusTags(baseline));
+  const probes = [
+    ['style="display:none"', 'aria-hidden="true"'].map(attr => tag.replace('<span ', `<span ${attr} `)),
+    ['role="button"', 'tabindex="0"', 'onclick="bad()"'].map(attr => tag.replace('<span ', `<span ${attr} `)),
+    [tag.replace('</svg>', '<a href="/bad">link</a></svg>')],
+    ['<span class="v3-money-status v3-money-overdue">已繳</span>'],
+  ];
+  for (const group of probes) for (const probe of group) assert.notEqual(normalizeStatusTags(probe), normalizeStatusTags(baseline), probe);
+});
+
+test("PLT-58-AC4 Today real Chrome tag is content width", async () => {
+  const { ManagerStatusTag } = await import("../components/v3/m/status-tag");
+  const browser = await launchListBrowser();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    const css = cssStack(false) + readFileSync("public/brand/v3/today.css", "utf8");
+    await page.setContent(shell(`<a class="v3-today-row"><span>測試房間</span>${render(<ManagerStatusTag status="待出租">待出租</ManagerStatusTag>)}<span>待你處理</span></a>`, css));
+    const sizes = await page.locator('[data-manager-status]').evaluate(el => {
+      const style = getComputedStyle(el);
+      const range = document.createRange(); range.selectNodeContents(el);
+      const content = range.getBoundingClientRect().width;
+      const padding = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+      const border = parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth);
+      return { width: el.getBoundingClientRect().width, content, padding, border };
+    });
+    assert.ok(sizes.width <= sizes.content + sizes.padding + sizes.border + 1, JSON.stringify(sizes));
+  } finally { await browser.close(); }
+});
+
+// Ron PR-093 a / PLT-58-AC4: extra classes cannot disappear in baseline comparison.
+test("PLT-58-AC4 round 3 normalizer preserves extra and invalid classes", async () => {
+  const { ManagerStatusTag } = await import("../components/v3/m/status-tag");
+  const tag = render(<ManagerStatusTag status="已繳">已繳</ManagerStatusTag>);
+  for (const extra of ["sr-only", "v3-narrow-only", "arbitrary", "v3-wide-danger", "v3-wide-ok"]) {
+    const probe = tag.replace('v3-wide-status v3-wide-ok', `v3-wide-status v3-wide-ok ${extra}`);
+    assert.notEqual(normalizeStatusTags(probe), normalizeStatusTags(tag), extra);
+  }
+  for (const tone of ["invented", ""]) {
+    assert.notEqual(normalizeStatusTags(tag.replace('v3-wide-ok', tone)), normalizeStatusTags(tag));
+  }
+});
+
+test("PLT-58-AC4 round 3 real Chrome completion fits the 24px tag with full stack", async () => {
+  const { ManagerStatusTag } = await import("../components/v3/m/status-tag");
+  const { CompletionCheck } = await import("../components/v3/completion-check");
+  const browser = await launchListBrowser();
+  try {
+    for (const width of [375, 1280]) {
+      const page = await browser.newPage({ viewport: { width, height: 800 } });
+      await page.setContent(shell(render(<ManagerStatusTag status="已繳"><CompletionCheck />已繳</ManagerStatusTag>), cssStack(false)));
+      // A string, not a function: tsx keepNames would inject a `__name` helper the page does not have.
+      const boxes = await page.evaluate(`(() => {
+        const pill = document.querySelector('[data-manager-status]'); const check = pill.querySelector('.v3-check');
+        const box = (el) => { const r = el.getBoundingClientRect(); return { x:r.x, y:r.y, width:r.width, height:r.height, right:r.right, bottom:r.bottom }; };
+        return { pill:box(pill), check:box(check), svg:box(check.querySelector('svg')), animation:getComputedStyle(check.querySelector('.v3-check-tick')).animationName };
+      })()`) as { pill: Record<string, number>; check: Record<string, number>; svg: Record<string, number>; animation: string };
+      assert.equal(boxes.pill.height, 24, `${width}: fixed pill`);
+      assert.equal(boxes.check.width, 20); assert.equal(boxes.check.height, 20);
+      assert.deepEqual(boxes.svg, boxes.check, `${width}: full completion SVG`);
+      assert.ok(boxes.check.x >= boxes.pill.x && boxes.check.y >= boxes.pill.y && boxes.check.right <= boxes.pill.right && boxes.check.bottom <= boxes.pill.bottom, `${width}: completion inside pill`);
+      assert.equal(boxes.animation, 'v3-tick');
+      await page.close();
+    }
+  } finally { await browser.close(); }
 });

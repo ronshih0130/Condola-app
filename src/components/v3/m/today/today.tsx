@@ -1,3 +1,4 @@
+import { ManagerStatusTag } from "../status-tag";
 import React from "react";
 import Link from "next/link";
 import { dictionary, makeT, translate, type Locale } from "../../../../i18n";
@@ -101,7 +102,7 @@ function TurnRow({ item, session, roomUnits, now, choices = [] }: { item: TodayR
   return <li data-turn-kind={kind}>
     <Link className="v3-today-row" href={todayRowHref(item, roomUnits)}>
       <span className="v3-today-row-main"><strong>{displaySampleName(main)}</strong>{subline && <span>{subline}</span>}</span>
-      {badge ? <span className={`v3-today-badge${item.type === "overdue" ? " v3-today-badge-overdue" : ""}`}>{badge}</span> : <span />}
+      {badge ? <ManagerStatusTag status={item.type === "overdue" ? "逾期 N 天" : badge === copy.reported ? "已回報・待確認" : badge === copy.vacantBadge ? "待出租" : badge === copy.earlyBadge ? "即將空出" : "續租倒數"}>{badge}</ManagerStatusTag> : <span />}
       <span className="v3-today-turn"><RoleAvatar role={avatar} locale={session.locale} /><span>{turn}</span></span>
     </Link>
     {/* B-077 / MGT-142-AC1: a sibling of the row link, so the row stays one link (T-ROWS-2). */}

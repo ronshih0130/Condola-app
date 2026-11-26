@@ -22,7 +22,6 @@ html[data-brand="v2"][data-brand-v3] .v3-property-table :is(th,td) { padding:16p
 html[data-brand="v2"][data-brand-v3] .v3-property-table tbody tr { border-top:1px solid var(--c-divider); }
 html[data-brand="v2"][data-brand-v3] .v3-property-table thead { color:var(--c-text-2); }
 html[data-brand="v2"][data-brand-v3] .v3-property-unit { display:block; color:var(--c-text-2); font-weight:400; }
-html[data-brand="v2"][data-brand-v3] .v3-property-badge { display:inline-block; border-radius:var(--r-btn); background:var(--c-surface-2); padding:4px 10px; }
 html[data-brand="v2"][data-brand-v3] .v3-property summary { min-height:44px; min-width:44px; padding-block:10px; cursor:pointer; }
 html[data-brand="v2"][data-brand-v3] .v3-property ul { margin:0; padding-inline-start:20px; line-height:1.8; }
 html[data-brand="v2"][data-brand-v3] .v3-property-empty { padding:32px 24px; text-align:center; }

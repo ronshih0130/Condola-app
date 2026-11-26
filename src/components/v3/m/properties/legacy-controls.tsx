@@ -1,3 +1,4 @@
+import { ManagerStatusTag } from "../status-tag";
 import React from "react";
 import Link from "next/link";
 import { makeT } from "../../../../i18n";
@@ -5,7 +6,7 @@ import { propertyCopy } from "../../../../i18n/lanes/brand-v3-property";
 import { can } from "../../../../server/perms";
 import { displaySampleName } from "../../../../server/sandbox-data";
 import { moneyLabel } from "../../../../server/format";
-import { statusClass, statusKey } from "../../../ui";
+import { statusKey } from "../../../ui";
 import { ArchiveEntry } from "../../../record-archive-entry";
 import type { Session } from "../../../../server/types";
 import type { propertyDetail } from "../../../../server/queries";
@@ -54,7 +55,7 @@ export function PropertyLegacyControls({ session, detail, actionSetMeter, action
               {repair.completed_on ? ` · ${repair.completed_on}` : repair.scheduled_on ? ` · ${repair.scheduled_on}` : ""}
               {repair.final_cost ? ` · ${moneyLabel(repair.final_cost, repair.currency || detail.property.currency, session.locale)}` : ""}
             </div>
-            <span className={`chip ${statusClass(repair.status)}`}>{t(statusKey(repair.status))}</span>
+            <ManagerStatusTag viewerRole={session.role ?? "manager"} status={makeT("zh-TW")(statusKey(repair.status))}>{t(statusKey(repair.status))}</ManagerStatusTag>
           </div>
         ))}
         <p style={{ marginTop: 8 }}><Link href={`/m/tickets?property=${id}`}>{t("i_repair_open")}</Link></p>

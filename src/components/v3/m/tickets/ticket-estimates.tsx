@@ -1,3 +1,4 @@
+import { ManagerStatusTag } from "../status-tag";
 import React from "react";
 import type { Locale } from "../../../../i18n";
 import { vendorCaseCopy } from "../../../../i18n/lanes/brand-v3-vendor-case";
@@ -48,11 +49,11 @@ export function TicketEstimatesV3({ locale, estimates }: { locale: Locale; estim
 
 function HeadState({ row, states }: { row: ManagerEstimateRow; states: ReturnType<typeof estimateStateCopy> }) {
   if (row.state === "pending_approval") return <>
-    <p><span className="v3-est-badge v3-est-badge-warn">{states.pending_approval}</span></p>
+    <p><ManagerStatusTag status="待屋主核准">{states.pending_approval}</ManagerStatusTag></p>
     <p className="v3-est-warn">{states.pendingLine}</p>
   </>;
-  if (isApproved(row.state)) return <p><span className="v3-est-badge">{states.approved}</span></p>;
-  if (isReturned(row.state)) return <p><span className="v3-est-badge">{states[row.state as "rejected" | "more_information"]}</span></p>;
+  if (isApproved(row.state)) return <p><ManagerStatusTag status="估價已核准">{states.approved}</ManagerStatusTag></p>;
+  if (isReturned(row.state)) return <p><ManagerStatusTag status={estimateStateCopy("zh-TW")[row.state as "rejected" | "more_information"]}>{states[row.state as "rejected" | "more_information"]}</ManagerStatusTag></p>;
   return null;
 }
 

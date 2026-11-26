@@ -40,7 +40,8 @@ test("S3 R3-LIST: lead 「有 {n} 份租約，{k} 份還要補資料。」, 待�
   assert.ok(anchors(html).some(([href, label]) => href === `/m/leases?q=a&page=2&lease=${id(1)}` && label === "補資料"));
   assert.ok(anchors(html).some(([href, label]) => href === `/m/leases?q=a&page=2&lease=${id(2)}` && label === "查看"));
   assert.ok(html.includes("待補資料")); assert.equal(solid(html), 0);
-  const badges = [...html.matchAll(/<span class="v3-leases-badges">(.*?)<\/span><\/td>/g)].map(m => (m[1].match(/v3-leases-badge"/g) ?? []).length);
+  // Spec-Change: 07-brand/brand-3.0-1113/data-components-spec.md §5: shared tag marker.
+  const badges = [...html.matchAll(/<span class="v3-leases-badges">(.*?)<\/span><\/td>/g)].map(m => (m[1].match(/v3-leases-badge"|data-manager-status=/g) ?? []).length);
   assert.ok(badges.every(n => n >= 1 && n <= 2), "1–2 statuses");
   const off = renderToStaticMarkup(<LeasesView data={list} locale="zh-TW" params={{}} />);
   assert.ok(!off.includes("待補資料") && !off.includes("份還要補資料")); assert.ok(anchors(off).some(([href]) => href === `/m/leases/${id(1)}`));

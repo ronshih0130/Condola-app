@@ -1,5 +1,6 @@
+import { ManagerStatusTag } from "../status-tag";
 import React from "react";
-import { WideStatus } from "../wide-status";
+import { moneyPageCopy } from "../../../../i18n/lanes/brand-v3-money";
 import Link from "next/link";
 import type { Locale } from "../../../../i18n";
 import { leaseEndCopy } from "../../../../i18n/lanes/b124-lease-end";
@@ -42,14 +43,13 @@ export function billName(charge: StopCharge, month: string, locale: Locale): str
 }
 
 /** The status cell's text when B-124 owns it, else null (today's text renders). */
-export function leaseEndStatus(bill: MoneyMonthBill, locale: Locale, wide = false): React.ReactNode | null {
+export function leaseEndStatus(bill: MoneyMonthBill, locale: Locale): React.ReactNode | null {
   const view = moneyStopPresentation(bill.status, bill.leaseEnd);
   if (view.status === "stop" && bill.leaseEnd?.stop) {
-    if (wide) return <WideStatus status="stopped">{stopLabel(bill.leaseEnd.stop.kind, locale)}</WideStatus>;
-    return <span className="v3-money-status v3-money-stopped" data-testid="money-stopped">{stopLabel(bill.leaseEnd.stop.kind, locale)}</span>;
+    return <ManagerStatusTag status={stopLabel(bill.leaseEnd.stop.kind, "zh-TW")} data-testid="money-stopped">{stopLabel(bill.leaseEnd.stop.kind, locale)}</ManagerStatusTag>;
   }
-  if (view.status === "leaseEnd" && wide) return <WideStatus status="due_today">{leaseEndCopy(locale).leaseEnded}</WideStatus>;
-  if (view.status === "leaseEnd") return <span className="v3-money-status v3-money-lease-end" data-testid="money-lease-end">{leaseEndCopy(locale).leaseEnded}</span>;
+  if (view.status === "leaseEnd") return <ManagerStatusTag status={bill.status === "overdue" ? "逾期未繳" : "已退租・待收"} data-testid="money-lease-end">
+    {bill.status === "overdue" ? moneyPageCopy(locale).overdue : leaseEndCopy(locale).leaseEnded}</ManagerStatusTag>;
   return null;
 }
 
@@ -60,8 +60,8 @@ export function LeaseEndChip({ bill, locale }: { bill: MoneyMonthBill; locale: L
   if (!chip) return null;
   const c = leaseEndCopy(locale);
   const items = bill.leaseEnd?.stop?.items ?? [];
-  return <>{items.map((item, n) => <span key={n} className="v3-money-status v3-money-stopped v3-money-chip" data-testid="money-stop-chip">
-    {c.stoppedBill.replace("{bill}", billName(item.charge, bill.month, locale)).replace("{label}", stopLabel(item.kind, locale))}</span>)}</>;
+  return <>{items.map((item, n) => <ManagerStatusTag key={n} status={stopLabel(item.kind, "zh-TW")} data-testid="money-stop-chip">
+    {c.stoppedBill.replace("{bill}", billName(item.charge, bill.month, locale)).replace("{label}", stopLabel(item.kind, locale))}</ManagerStatusTag>)}</>;
 }
 
 /** 「{M/D} 已搬出」 for a lease-ended row, appended to 「{租客}・{到期}」. */

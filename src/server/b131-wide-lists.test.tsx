@@ -206,7 +206,8 @@ test("MGT-166-AC4: batch is bounded, current-only, uses the existing authorized 
   assert.match(MANAGER_APPROVAL_LIST_SQL,/unnest\(\$5::uuid\[\]\)/);
   assert.match(MANAGER_APPROVAL_LIST_SQL,/app\.b013_manager_view\(\$1::uuid,\$2::uuid,\$3::text,\$4::uuid,ids.ticket_id\)/);
   assert.match(MANAGER_APPROVAL_LIST_SQL,/WHERE r.is_current/);
-  const html=render(<WideRepairsTable data={{...data(false),rows:[{...row,status:"open",bucket:"dispatch"}]}} params={{}}/>);
+  const html=render(<WideRepairsTable viewerRole="maintenance" data={{...data(false),rows:[{...row,status:"open",bucket:"dispatch"}]}} params={{}}/>);
+  // Spec-Change: 07-brand/brand-3.0-1113/data-components-spec.md §5 hub #155: P-MNT 待派工 is info.
   assert.match(html,/v3-wide-info/); assert.doesNotMatch(html,/v3-wide-warn/);
 });
 
@@ -214,4 +215,18 @@ test("MGT-166-AC5: English never reads approval policy or batch", async () => {
   const forbidden = async () => { assert.fail("non-zh-TW approval read"); };
   const result = await brandRepairList({ ...session, locale: "en" }, {}, { transaction, approvalPolicy: forbidden, approvals: forbidden });
   assert.equal(result.state, "ready");
+});
+
+// Spec-Change: hub #155, PLT-58-AC4: role is independent of dispatch permission.
+test("PLT-58-AC4: P-MNT uses info for dispatch in both repair views and inherits done", () => {
+  for (const viewerRole of ["maintenance", "manager"] as const) {
+    const result = {...data(false), wideReady: true, rows: [
+      {...row, id: "dispatch", status: "open" as const, bucket: "dispatch" as const},
+      {...row, id: "done", status: "resolved" as const, bucket: "done" as const},
+    ]};
+    const html = render(<RepairsView viewerRole={viewerRole} data={result} locale="zh-TW" params={{}} />);
+    const tone = viewerRole === "maintenance" ? "info" : "warn";
+    assert.equal((html.match(new RegExp(`v3-wide-${tone}\" data-manager-status=\"待派工\"`, "g")) ?? []).length, 2);
+    assert.equal((html.match(/v3-wide-ok" data-manager-status="已完成"/g) ?? []).length, 2);
+  }
 });

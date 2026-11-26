@@ -1,3 +1,4 @@
+import { ManagerStatusTag } from "../status-tag";
 import React from "react";
 import Link from "next/link";
 import { makeT, type Locale } from "../../../../i18n";
@@ -90,7 +91,7 @@ export function LeasesView({ data, locale, params, canCreate = false, ops = fals
           <td><Link className="v3-leases-row-link" href={href(row.id)} scroll={ops ? false : undefined}>
             <strong>{displaySampleName(row.tenant)}</strong><span>{displaySampleName(row.place)}</span></Link></td>
           <td data-label={t("i_status")}><span className="v3-leases-badges">
-            {labels.map(label => <span className="v3-leases-badge" key={label}>{label}</span>)}</span></td>
+            {labels.map((label, index) => <ManagerStatusTag key={label} status={(gap ? [leasesCopy("zh-TW").gap, leaseStatusLabels(row, "zh-TW")[0]] : leaseStatusLabels(row, "zh-TW"))[index]}>{label}</ManagerStatusTag>)}</span></td>
           <td><Link className="btn v3-leases-action" href={href(row.id)} scroll={ops ? false : undefined}>{gap ? c.fill : c.view}</Link></td>
         </tr>;
         })}</tbody>
