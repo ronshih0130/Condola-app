@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261126160000_b129_email_copy_context.sql": {
+    addOnly: false,
+    reason: "PLT-57 R26: three service-only read gateways for invitation/handoff copy and actual fallback Email queue evidence; private tables remain private. New EXECUTE grants; no flag, producer, expiry or delivery mutation.",
+  },
   "supabase/migrations/20261125120000_b011_s1c_settlement_evidence.sql": {
     addOnly: false,
     reason: "B-011 S1c DESIGN-r2: verified server-received uploads and move-out handover bindings. Fences and requires legacy evidence empty, preserves populated money tables. Adds private RLS assets/intents, line/version/source constraints and immutable guards; replaces evidence source and ledger operation CHECKs, line snapshot/correction/reader functions; extends demo tombstone path CHECK. Service-only gateways, no flag or outbound change. Old Worker remains compatible while deposit_settlement is OFF. PR-091 a-prime pending policy decision.",

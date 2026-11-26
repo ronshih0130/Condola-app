@@ -304,7 +304,8 @@ for (const scenario of ["line_unlinked", "line_unfollowed", "line_opt_out", "lin
   // A direct replay of the dispatcher creates no Email either.
   assert.equal((await dispatchRentPush(ORG_ID, claim.claim_id, at(0), transport, resolver, runEnv)).outcome, "fallback");
   assert.equal(await allEmails(event, rent.contact, claim.notification_id), 1);
-  assert.deepEqual(await lineRentPushStatus(ORG_ID, claim.notification_id), { status: "email_fallback", label: "改以 Email 通知", reason: scenario });
+  // Spec-Change: R26 fix 1, B010 ownership alone is not an Email send queue.
+  assert.deepEqual(await lineRentPushStatus(ORG_ID, claim.notification_id), { status: "email_fallback", label: "", reason: scenario });
   evidence.emails.push({ path: "rent_due with B-010 Email claim", reason: scenario, b010Claims: 1, lineFallbackEmails: 0, total: 1 });
   if (scenario === "line_quota") {
    assert.deepEqual((await db.query("SELECT pushed_count,reserved_count FROM line_push_usage WHERE line_channel_id=$1", [channel])).rows[0], { pushed_count: 180, reserved_count: 0 });
@@ -512,7 +513,7 @@ for (const kind of ["payment", "rent"] as const) test(`no usable OA (${kind}): t
   ...(kind === "payment" ? [{ channel: "email", status: "queued", error: "line_unavailable", counts_toward_quota: false }] : []),
   { channel: "line", status: "skipped", error: "line_unavailable", counts_toward_quota: false }]);
  assert.equal((await owner(claim.claim_id)).email_owner, kind === "rent" ? "b010_claim" : "line_fallback");
- assert.deepEqual(await lineRentPushStatus(ORG_ID, claim.notification_id), { status: "email_fallback", label: "改以 Email 通知", reason: "line_unavailable" });
+ assert.deepEqual(await lineRentPushStatus(ORG_ID, claim.notification_id), { status: "email_fallback", label: kind === "rent" ? "" : "改以 Email 通知", reason: "line_unavailable" });
  assert.deepEqual((await runLineRentPushes(when, transport, resolver, env)).results, []);
 });
 

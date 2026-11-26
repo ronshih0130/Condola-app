@@ -20,7 +20,7 @@ import { legacyLineAllowed } from "./line/handoff-policy";
 const id = "11111111-1111-4111-8111-111111111111";
 const ctx: HandoffContext = { kind: "handover_published", persona: "tenant", contactId: id, claimId: id,
  notificationId: id, channelId: null, linkId: null, liffId: null, email: "synthetic@example.invalid", locale: "zh-TW",
- company: "測試公司", vars: { phase: "move_in" }, destination: `/t/handover/${id}?phase=move_in&version=${id}` };
+ name: "測試收件人", company: "測試公司", vars: { phase: "move_in" }, destination: `/t/handover/${id}?phase=move_in&version=${id}` };
 const sql = readFileSync("supabase/migrations/20261124160000_b120_handoff_notifications.sql", "utf8");
 
 test("PLT-55 regression: bell producer writes only owned rows behind the rollout gate", () => {
@@ -66,7 +66,7 @@ test("PLT-55 AC3 target survives LIFF; persona, duplicate query and redirect for
 function mockDb(t: TestContext, answer: (sql: string, args: unknown[]) => unknown[]) {
  t.mock.method(Client.prototype, "connect", async () => undefined);
  t.mock.method(Client.prototype, "end", async () => undefined);
- t.mock.method(Client.prototype, "query", async (query: string, args: unknown[] = []) => ({ rows: answer(query, args), rowCount: 1 }));
+ t.mock.method(Client.prototype, "query", async (query: string, args: unknown[] = []) => ({ rows: query.includes("app.b129_handoff_labels") ? [{ name: "測試收件人" }] : answer(query, args), rowCount: 1 }));
  t.mock.method(globalThis, "fetch", () => { throw new Error("B120 unexpected network"); });
 }
 
@@ -261,4 +261,36 @@ test('PLT-55 r2 N1: withheld worker results are closed durably',async t=>{
  assert.deepEqual(await runHandoffPushes(id,deps),[{claimId:id,status:'withheld'}]);
  assert.deepEqual(await runHandoffPushes(id,deps),[]);
  assert.equal(closed,1);assert.equal(transport.calls.length,0);
+});
+
+// Spec-Change: PLT-57-AC1/2/4, Round 26 hub #110. R8 transport now receives the complete Email.
+test('PLT-57 B120 capture has subject, greeting, exact target, shared sentence and footer', async t => {
+ let claimed=false;
+ mockDb(t,query=>{
+  if(query.includes('app.b028_delivery_claim')) {if(claimed)return [];claimed=true;return [{attempt_id:id,token:'synthetic',source_kind:'b120_handoff',source_id:id,recipient_key:'handoff:'+id,attempt:1}];}
+  if(query.includes('app.b120_email_start'))return [{context:ctx}];
+  return [];
+ });
+ const email=createCaptureAdapter('email');
+ await runDeliveryAttempts(id,email,1,{origin:'https://app.condola.app'});
+ assert.equal(email.captures.length,1);
+ const mail=email.captures[0].message!;
+ assert.equal(mail.subject,'租多啦｜點交紀錄待你查看');
+ assert.ok(mail.text.startsWith('測試收件人你好：\n\n測試公司已留下入住點交紀錄，請查看。'));
+ assert.ok(mail.html?.includes('https://app.condola.app/t/handover/'));
+ assert.ok(mail.text.includes('此信由租多啦代測試公司寄出。'));
+});
+for(const signing of [false,true])test(`PLT-57/AC11 invitation worker pending-signing=${signing} never double sends`,async t=>{
+ let claimed=false;
+ mockDb(t,query=>{
+  if(query.includes('app.b028_delivery_claim')) {if(claimed)return [];claimed=true;return [{attempt_id:id,token:'synthetic',source_kind:'invitation',source_id:id,recipient_key:'tenant:'+id,attempt:1}];}
+  if(query.includes('feature_flags'))return [{v2:true,v3:true}];
+  if(query.includes('app.b129_invitation_labels'))return [{invitation_id:id,kind:'tenant',status:'pending',company:'測試公司',property:'測試物件',email:'synthetic@example.invalid',expires_at:'2099-01-01T00:00:00Z',suppressed:signing}];
+  if(query.includes('portal_invite_secrets'))return [{token:'synthetic'}];
+  if(query.includes('app.b001s3a_generic_invite_suppressed'))return [{suppressed:signing}];
+  return [];
+ });
+ const email=createCaptureAdapter('email');await runDeliveryAttempts(id,email,2,{origin:'https://app.condola.app'});
+ assert.equal(email.captures.length,signing?0:1);
+ if(!signing)assert.equal(email.captures[0].message?.subject,'租多啦｜測試公司邀請你加入租多啦');
 });

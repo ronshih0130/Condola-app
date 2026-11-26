@@ -142,8 +142,10 @@ export async function lineRentPushStatus(orgId: string, notificationId: string, 
  const line = rows.find(r => r.channel === "line"), email = rows.find(r => r.channel === "email");
  const cancelled = (await svc(null, async c => (await c.query<{ status: string }>(
   "SELECT status::text FROM public.notifications WHERE org_id=$1 AND id=$2", [orgId, notificationId])).rows[0]?.status)) === "cancelled";
- const fellBack = !!email || line?.status === "skipped" || (line?.status === "failed" && line.error !== "line_unknown_suppressed");
+ const emailQueued = (await svc(null, async c => (await c.query<{ queued: boolean }>(
+  "SELECT app.b129_fallback_email_queued($1,$2) AS queued", [orgId, notificationId])).rows[0]?.queued)) === true;
+ const fellBack = emailQueued || !!email || line?.status === "skipped" || (line?.status === "failed" && line.error !== "line_unknown_suppressed");
  const status = line?.status === "sent" ? "sent" as const : cancelled ? "suppressed" as const : fellBack ? "email_fallback" as const : "queued" as const;
  const reason = email?.error ?? line?.error;
- return { status, label: lineRentPushStatusLabel(status, locale), ...(status === "email_fallback" && reason ? { reason } : {}) };
+ return { status, label: status === "email_fallback" && !emailQueued ? "" : lineRentPushStatusLabel(status, locale), ...(status === "email_fallback" && reason ? { reason } : {}) };
 }

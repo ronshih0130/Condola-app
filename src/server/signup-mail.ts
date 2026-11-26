@@ -1,7 +1,8 @@
 import { query } from "./db";
 import type { SignupConsentMetadata } from "./legal-versions";
 import { sendMail, SERVICE_EMAIL } from "./mail";
-import { signupConfirmMail } from "./mail-copy";
+import { accountMail } from "./b129-email-copy";
+import { accountBrandV3 } from "./b129-account-brand";
 import { consumeMailAttempt, signupSendBlock } from "./reset-limit";
 import {
   classifySignupGenerateLink,
@@ -120,9 +121,10 @@ export async function createSignupLink(input: {
   }
 }
 
-export async function deliverSignupMail(email: string, hashedToken: string, origin: string) {
+export async function deliverSignupMail(email: string, hashedToken: string, origin: string, userId?: string) {
   if (!stagingSignupMailAllowed(email)) return false;
-  const rendered = signupConfirmMail(signupConfirmLink(origin, hashedToken));
+  const rendered = accountMail("signup", signupConfirmLink(origin, hashedToken), userId ? await accountBrandV3(userId) : false);
+  if (!rendered) return false;
   const sent = await sendMail({
     to: email,
     subject: rendered.subject,

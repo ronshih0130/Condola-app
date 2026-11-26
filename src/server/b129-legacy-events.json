@@ -1,0 +1,454 @@
+[
+  {
+    "input": {
+      "kind": "invite_issued",
+      "vars": {
+        "invite_kind": "tenant",
+        "expires_on": "2026-11-14"
+      },
+      "persona": "tenant",
+      "locale": "zh-TW",
+      "recipientName": "Synthetic",
+      "firmName": "Synthetic firm"
+    },
+    "output": {
+      "subject": "邀請您使用租客頁",
+      "text": "Synthetic，「Synthetic firm」邀請您查看租約與回報繳租。2026-11-14 到期。請使用管理方提供的連結開啟。"
+    }
+  },
+  {
+    "input": {
+      "kind": "invite_issued",
+      "vars": {
+        "invite_kind": "tenant",
+        "expires_on": "2026-11-14"
+      },
+      "persona": "tenant",
+      "locale": "en",
+      "recipientName": "Synthetic",
+      "firmName": "Synthetic firm"
+    },
+    "output": {
+      "subject": "Your tenant portal invitation",
+      "text": "Synthetic, \"Synthetic firm\" invites you to view your lease and record rent payments. Expires 2026-11-14. Open the link your property manager shared with you."
+    }
+  },
+  {
+    "input": {
+      "kind": "invite_issued",
+      "vars": {
+        "invite_kind": "owner",
+        "expires_on": "2026-11-14"
+      },
+      "persona": "owner",
+      "locale": "zh-TW",
+      "recipientName": "Synthetic",
+      "firmName": "Synthetic firm"
+    },
+    "output": {
+      "subject": "邀請您使用屋主頁",
+      "text": "Synthetic，Synthetic firm 邀請您查看物件的出租與月結報表。2026-11-14 到期。請使用管理方提供的連結開啟。"
+    }
+  },
+  {
+    "input": {
+      "kind": "invite_issued",
+      "vars": {
+        "invite_kind": "owner",
+        "expires_on": "2026-11-14"
+      },
+      "persona": "owner",
+      "locale": "en",
+      "recipientName": "Synthetic",
+      "firmName": "Synthetic firm"
+    },
+    "output": {
+      "subject": "Your owner portal invitation",
+      "text": "Synthetic, Synthetic firm invited you to view your properties and monthly statements. Expires 2026-11-14. Open the link your property manager shared with you."
+    }
+  },
+  {
+    "input": {
+      "kind": "rent_due",
+      "vars": {
+        "due_date": "2026-11-03",
+        "balance_minor": "2800000",
+        "currency": "TWD"
+      },
+      "persona": "tenant",
+      "locale": "zh-TW",
+      "recipientName": "Synthetic",
+      "firmName": "Synthetic firm"
+    },
+    "output": {
+      "subject": "帳單到期提醒",
+      "text": "Synthetic，Synthetic firm：帳單到期日 2026-11-03，尚有 NT$28,000。請至租客頁查看帳單。"
+    }
+  },
+  {
+    "input": {
+      "kind": "rent_due",
+      "vars": {
+        "due_date": "2026-11-03",
+        "balance_minor": "2800000",
+        "currency": "TWD"
+      },
+      "persona": "tenant",
+      "locale": "en",
+      "recipientName": "Synthetic",
+      "firmName": "Synthetic firm"
+    },
+    "output": {
+      "subject": "Bill due reminder",
+      "text": "Synthetic, Synthetic firm: bill due 2026-11-03; outstanding NT$28,000. View your bill in the tenant portal."
+    }
+  },
+  {
+    "input": {
+      "kind": "rent_overdue",
+      "vars": {
+        "due_date": "2026-11-03",
+        "balance_minor": "2800000",
+        "currency": "TWD"
+      },
+      "persona": "staff",
+      "locale": "zh-TW",
+      "recipientName": "Synthetic",
+      "firmName": "Synthetic firm"
+    },
+    "output": {
+      "subject": "帳單逾期提醒",
+      "text": "Synthetic，Synthetic firm：帳單到期日 2026-11-03，尚有 NT$28,000。請至租金總覽查看帳單。"
+    }
+  },
+  {
+    "input": {
+      "kind": "rent_overdue",
+      "vars": {
+        "due_date": "2026-11-03",
+        "balance_minor": "2800000",
+        "currency": "TWD"
+      },
+      "persona": "staff",
+      "locale": "en",
+      "recipientName": "Synthetic",
+      "firmName": "Synthetic firm"
+    },
+    "output": {
+      "subject": "Overdue bill reminder",
+      "text": "Synthetic, Synthetic firm: bill due 2026-11-03; outstanding NT$28,000. View the rent overview."
+    }
+  },
+  {
+    "input": {
+      "kind": "rent_manual",
+      "vars": {
+        "due_date": "2026-11-03",
+        "balance_minor": "2800000",
+        "currency": "TWD"
+      },
+      "persona": "tenant",
+      "locale": "zh-TW",
+      "recipientName": "Synthetic",
+      "firmName": "Synthetic firm"
+    },
+    "output": {
+      "subject": "帳單提醒",
+      "text": "Synthetic，Synthetic firm：帳單到期日 2026-11-03，尚有 NT$28,000。請至租客頁查看帳單。"
+    }
+  },
+  {
+    "input": {
+      "kind": "rent_manual",
+      "vars": {
+        "due_date": "2026-11-03",
+        "balance_minor": "2800000",
+        "currency": "TWD"
+      },
+      "persona": "tenant",
+      "locale": "en",
+      "recipientName": "Synthetic",
+      "firmName": "Synthetic firm"
+    },
+    "output": {
+      "subject": "Bill reminder",
+      "text": "Synthetic, Synthetic firm: bill due 2026-11-03; outstanding NT$28,000. View your bill in the tenant portal."
+    }
+  },
+  {
+    "input": {
+      "kind": "payment_confirmed",
+      "vars": {
+        "amount_minor": "100",
+        "currency": "TWD"
+      },
+      "persona": "tenant",
+      "locale": "zh-TW",
+      "recipientName": "Synthetic",
+      "firmName": "Synthetic firm"
+    },
+    "output": {
+      "subject": "付款紀錄已確認",
+      "text": "Synthetic，Synthetic firm：付款紀錄已確認，金額 NT$1。請至租客頁查看繳款紀錄。"
+    }
+  },
+  {
+    "input": {
+      "kind": "payment_confirmed",
+      "vars": {
+        "amount_minor": "100",
+        "currency": "TWD"
+      },
+      "persona": "tenant",
+      "locale": "en",
+      "recipientName": "Synthetic",
+      "firmName": "Synthetic firm"
+    },
+    "output": {
+      "subject": "Payment record confirmed",
+      "text": "Synthetic, Synthetic firm: Payment record confirmed for NT$1. View your payment history in the tenant portal."
+    }
+  },
+  {
+    "input": {
+      "kind": "payment_rejected",
+      "vars": {
+        "amount_minor": "100",
+        "currency": "TWD"
+      },
+      "persona": "tenant",
+      "locale": "zh-TW",
+      "recipientName": "Synthetic",
+      "firmName": "Synthetic firm"
+    },
+    "output": {
+      "subject": "付款回報已退回",
+      "text": "Synthetic，Synthetic firm：付款回報已退回，金額 NT$1。請至租客頁查看繳款紀錄。"
+    }
+  },
+  {
+    "input": {
+      "kind": "payment_rejected",
+      "vars": {
+        "amount_minor": "100",
+        "currency": "TWD"
+      },
+      "persona": "tenant",
+      "locale": "en",
+      "recipientName": "Synthetic",
+      "firmName": "Synthetic firm"
+    },
+    "output": {
+      "subject": "Payment report returned",
+      "text": "Synthetic, Synthetic firm: Payment report returned for NT$1. View your payment history in the tenant portal."
+    }
+  },
+  {
+    "input": {
+      "kind": "payment_reversed",
+      "vars": {
+        "amount_minor": "100",
+        "currency": "TWD"
+      },
+      "persona": "tenant",
+      "locale": "zh-TW",
+      "recipientName": "Synthetic",
+      "firmName": "Synthetic firm"
+    },
+    "output": {
+      "subject": "付款紀錄已撤銷",
+      "text": "Synthetic，Synthetic firm：付款紀錄已撤銷，金額 NT$1。請至租客頁查看繳款紀錄。"
+    }
+  },
+  {
+    "input": {
+      "kind": "payment_reversed",
+      "vars": {
+        "amount_minor": "100",
+        "currency": "TWD"
+      },
+      "persona": "tenant",
+      "locale": "en",
+      "recipientName": "Synthetic",
+      "firmName": "Synthetic firm"
+    },
+    "output": {
+      "subject": "Payment record reversed",
+      "text": "Synthetic, Synthetic firm: Payment record reversed for NT$1. View your payment history in the tenant portal."
+    }
+  },
+  {
+    "input": {
+      "kind": "handover_published",
+      "vars": {
+        "phase": "move_out",
+        "revision": 2
+      },
+      "persona": "tenant",
+      "locale": "zh-TW",
+      "recipientName": "Synthetic",
+      "firmName": "Synthetic firm"
+    },
+    "output": {
+      "subject": "點交紀錄",
+      "text": "Synthetic，Synthetic firm：退租點交已發布第 2 版，請至租客頁查看並回覆。"
+    }
+  },
+  {
+    "input": {
+      "kind": "handover_published",
+      "vars": {
+        "phase": "move_out",
+        "revision": 2
+      },
+      "persona": "tenant",
+      "locale": "en",
+      "recipientName": "Synthetic",
+      "firmName": "Synthetic firm"
+    },
+    "output": {
+      "subject": "Handover",
+      "text": "Synthetic, Synthetic firm: Move-out version 2 was published. Review and reply in the tenant portal."
+    }
+  },
+  {
+    "input": {
+      "kind": "report_version_recorded",
+      "vars": {
+        "version_no": 2,
+        "period_start": "2095-01-01",
+        "period_end": "2095-01-31"
+      },
+      "persona": "owner",
+      "locale": "zh-TW",
+      "recipientName": "Synthetic",
+      "firmName": "Synthetic firm"
+    },
+    "output": {
+      "subject": "淨額帳與報表版本",
+      "text": "Synthetic，Synthetic firm：2095-01-01 至 2095-01-31 的月結報表已產生第 2 版，請至屋主頁查看。"
+    }
+  },
+  {
+    "input": {
+      "kind": "report_version_recorded",
+      "vars": {
+        "version_no": 2,
+        "period_start": "2095-01-01",
+        "period_end": "2095-01-31"
+      },
+      "persona": "owner",
+      "locale": "en",
+      "recipientName": "Synthetic",
+      "firmName": "Synthetic firm"
+    },
+    "output": {
+      "subject": "Net ledger and report versions",
+      "text": "Synthetic, Synthetic firm: the monthly statement for 2095-01-01 to 2095-01-31 now has Version 2. View it in the owner portal."
+    }
+  },
+  {
+    "input": {
+      "kind": "repair_approval_requested",
+      "vars": {
+        "version_no": 1,
+        "amount_minor": "600000",
+        "currency": "TWD"
+      },
+      "persona": "owner",
+      "locale": "zh-TW",
+      "recipientName": "Synthetic",
+      "firmName": "Synthetic firm"
+    },
+    "output": {
+      "subject": "修繕決定",
+      "text": "Synthetic，Synthetic firm：有一筆修繕估價（NT$6,000）需要您決定，請至屋主頁查看。"
+    }
+  },
+  {
+    "input": {
+      "kind": "repair_approval_requested",
+      "vars": {
+        "version_no": 1,
+        "amount_minor": "600000",
+        "currency": "TWD"
+      },
+      "persona": "owner",
+      "locale": "en",
+      "recipientName": "Synthetic",
+      "firmName": "Synthetic firm"
+    },
+    "output": {
+      "subject": "Repair decisions",
+      "text": "Synthetic, Synthetic firm: a repair estimate (NT$6,000) needs your decision. Review it in the owner portal."
+    }
+  },
+  {
+    "input": {
+      "kind": "repair_emergency_notice",
+      "vars": {
+        "version_no": 1,
+        "category": "electricity"
+      },
+      "persona": "owner",
+      "locale": "zh-TW",
+      "recipientName": "Synthetic",
+      "firmName": "Synthetic firm"
+    },
+    "output": {
+      "subject": "緊急例外",
+      "text": "Synthetic，Synthetic firm：管理方已就電力問題使用緊急例外並先行安排修繕，請至屋主頁查看。"
+    }
+  },
+  {
+    "input": {
+      "kind": "repair_emergency_notice",
+      "vars": {
+        "version_no": 1,
+        "category": "electricity"
+      },
+      "persona": "owner",
+      "locale": "en",
+      "recipientName": "Synthetic",
+      "firmName": "Synthetic firm"
+    },
+    "output": {
+      "subject": "Emergency exception",
+      "text": "Synthetic, Synthetic firm: the management team used an emergency exception for a electricity issue and arranged the repair. Review it in the owner portal."
+    }
+  },
+  {
+    "input": {
+      "kind": "repair_decision_recorded",
+      "vars": {
+        "version_no": 2,
+        "decision": "more_information"
+      },
+      "persona": "staff",
+      "locale": "zh-TW",
+      "recipientName": "Synthetic",
+      "firmName": "Synthetic firm"
+    },
+    "output": {
+      "subject": "修繕決定",
+      "text": "Synthetic，Synthetic firm：屋主已對第 2 版估價做出決定（要求補充資料），請至維修案件查看。"
+    }
+  },
+  {
+    "input": {
+      "kind": "repair_decision_recorded",
+      "vars": {
+        "version_no": 2,
+        "decision": "more_information"
+      },
+      "persona": "staff",
+      "locale": "en",
+      "recipientName": "Synthetic",
+      "firmName": "Synthetic firm"
+    },
+    "output": {
+      "subject": "Repair decisions",
+      "text": "Synthetic, Synthetic firm: the owner recorded a decision on estimate version 2 (More information requested). View the repair ticket."
+    }
+  }
+]

@@ -1,0 +1,13 @@
+{
+  "url": "https://example.invalid/confirm?token=synthetic&kind=fixture",
+  "signup": {
+    "subject": "請確認您的租多啦 Condola 帳號",
+    "text": "您好：\n\n請在 60 分鐘內點下方按鈕確認您的電子郵件，完成租多啦帳號註冊。\n\n[確認電子郵件](https://example.invalid/confirm?token=synthetic&kind=fixture)\n\n如果不是您本人註冊，請忽略這封信。\n\n租多啦 Condola 只提供管理軟體，不經手任何款項。\n\n租多啦 Condola｜營運者：艾隆科技 Airon Tech（負責人 施振榮）｜403 台中市西區府後街38號｜service@condola.app｜0975-317-990",
+    "html": "<p>您好：</p><p>請在 60 分鐘內點下方按鈕確認您的電子郵件，完成租多啦帳號註冊。</p><p><a href=\"https://example.invalid/confirm?token=synthetic&amp;kind=fixture\">確認電子郵件</a></p><p>如果不是您本人註冊，請忽略這封信。</p><p>租多啦 Condola 只提供管理軟體，不經手任何款項。</p><p>租多啦 Condola｜營運者：艾隆科技 Airon Tech（負責人 施振榮）｜403 台中市西區府後街38號｜service@condola.app｜0975-317-990</p>"
+  },
+  "reset": {
+    "subject": "重設您的租多啦密碼",
+    "text": "您好：\n\n我們收到重設租多啦帳號密碼的申請。請在 60 分鐘內點下方連結設定新密碼：\n\n[設定新密碼](https://example.invalid/confirm?token=synthetic&kind=fixture)\n\n如果不是您本人申請，請忽略此信，您的密碼不會改變。\n\n租多啦 Condola 只提供管理軟體，不經手任何款項。\n\n租多啦 Condola｜營運者：艾隆科技 Airon Tech（負責人 施振榮）｜403 台中市西區府後街38號｜service@condola.app｜0975-317-990",
+    "html": "<p>您好：</p><p>我們收到重設租多啦帳號密碼的申請。請在 60 分鐘內點下方連結設定新密碼：</p><p><a href=\"https://example.invalid/confirm?token=synthetic&amp;kind=fixture\">設定新密碼</a></p><p>如果不是您本人申請，請忽略此信，您的密碼不會改變。</p><p>租多啦 Condola 只提供管理軟體，不經手任何款項。</p><p>租多啦 Condola｜營運者：艾隆科技 Airon Tech（負責人 施振榮）｜403 台中市西區府後街38號｜service@condola.app｜0975-317-990</p>"
+  }
+}
