@@ -359,6 +359,22 @@ BEGIN
   END IF;
  END LOOP;
 END $b001s3a$;
+-- B-129 PLT-57: read-only, service-only copy context; no table grants.
+DO $b129$
+DECLARE f record;
+BEGIN
+ IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+     WHERE n.nspname='app' AND p.proname IN ('b129_handoff_labels','b129_invitation_labels','b129_fallback_email_queued')) <> 3 THEN
+  RAISE EXCEPTION 'B129 gateways missing'; END IF;
+ FOR f IN SELECT p.* FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+  WHERE n.nspname='app' AND p.proname LIKE 'b129_%' LOOP
+  IF NOT f.prosecdef OR f.proconfig IS NULL OR NOT EXISTS(SELECT 1 FROM unnest(f.proconfig) x WHERE x LIKE 'search_path=%')
+   OR has_function_privilege('anon',f.oid,'EXECUTE') OR has_function_privilege('authenticated',f.oid,'EXECUTE')
+   OR NOT has_function_privilege('service_role',f.oid,'EXECUTE')
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
+  THEN RAISE EXCEPTION 'B129 function ACL/config %',f.proname; END IF;
+ END LOOP;
+END $b129$;
 -- B-120 PLT-55: all new tables private/RLS, public API roles cannot execute any helper.
 DO $b120$
 DECLARE f record; t text;

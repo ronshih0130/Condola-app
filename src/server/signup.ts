@@ -362,7 +362,7 @@ export async function startSignup(input: {
     return { ok: true, status: "firm", token, ...(input.unitQrHandle ? { unitQrBound: true as const } : {}) };
   }
   if (hashedToken) {
-    const delivered = await deliverSignupMail(email, hashedToken, input.origin);
+    const delivered = await deliverSignupMail(email, hashedToken, input.origin, userId);
     if (!delivered) mail = "failed";
   }
   return { ok: true, status: "verify", email, devToken: signupLinksExposed() ? saved : null, ...(mail ? { mail } : {}), ...(input.unitQrHandle ? { unitQrBound: true as const } : {}) };
@@ -392,7 +392,7 @@ export async function resendSignup(emailRaw: string, origin: string, ip?: string
       return { devToken: null as string | null, mail: "failed" as const };
     }
     const token = await inTx((client) => rotateVerification(client, userId, email));
-    const delivered = await deliverSignupMail(email, issued.hashedToken, origin);
+    const delivered = await deliverSignupMail(email, issued.hashedToken, origin, userId);
     return { devToken: signupLinksExposed() ? token : null, ...(delivered ? {} : { mail: "failed" as const }) };
   }
   // A rejected or ambiguous remote request must not invalidate the local token.
@@ -471,7 +471,7 @@ export async function changeSignupEmail(input: {
     return rotateVerification(client, checked.id, next);
   });
   if (appMail && hashedToken) {
-    const delivered = await deliverSignupMail(next, hashedToken, input.origin);
+    const delivered = await deliverSignupMail(next, hashedToken, input.origin, checked.id);
     return {
       ok: true as const,
       email: next,

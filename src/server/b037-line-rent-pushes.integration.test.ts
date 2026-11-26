@@ -304,6 +304,7 @@ for (const scenario of ["line_unlinked", "line_unfollowed", "line_opt_out", "lin
   // A direct replay of the dispatcher creates no Email either.
   assert.equal((await dispatchRentPush(ORG_ID, claim.claim_id, at(0), transport, resolver, runEnv)).outcome, "fallback");
   assert.equal(await allEmails(event, rent.contact, claim.notification_id), 1);
+  // Spec-Change: Ron fix round 2, legacy v2 status copy stays unchanged.
   assert.deepEqual(await lineRentPushStatus(ORG_ID, claim.notification_id), { status: "email_fallback", label: "改以 Email 通知", reason: scenario });
   evidence.emails.push({ path: "rent_due with B-010 Email claim", reason: scenario, b010Claims: 1, lineFallbackEmails: 0, total: 1 });
   if (scenario === "line_quota") {

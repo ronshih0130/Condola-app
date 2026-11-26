@@ -1,3 +1,7 @@
+import { prepareInvitationMail } from "./b129-invitation-mail";
+import { eventMail } from "./b129-email-copy";
+import { enrichHandoffContext } from "./b129-handoff-context";
+import { publicSiteOrigin } from "./signup-gotrue";
 import { handoffContent, type HandoffContext } from "./line/handoff-pushes";
 import type { LineEnv } from "./line/config";
 import type { Client } from "pg";
@@ -18,7 +22,7 @@ export type DeliveryRequest = {
   recipientKey: string;
   attempt: number;
   /** B-120 renderer output, never persisted/logged; the adapter sends this exact approved text. */
-  message?: { to: string; text: string; path: string };
+  message?: { to: string; text: string; path: string; subject?: string; html?: string };
 };
 export interface DeliveryAdapter {
   channel: DeliveryChannel;
@@ -85,10 +89,10 @@ async function boundedDeliver(adapter: DeliveryAdapter, req: DeliveryRequest, ti
  * while its adapter call is in flight. `attemptId` is stable across retries: transports use it
  * as their idempotency key. A timed-out adapter is recorded as `unknown` and is never
  * automatically retried (the provider may still accept it); it needs reconciliation first.
- * Never pass or log tokens.
+ * Never pass claim tokens to adapters or log invitation links.
  */
 export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapter, limit: number,
-  options: { adapterTimeoutMs?: number; env?: LineEnv } = {}): Promise<number> {
+  options: { adapterTimeoutMs?: number; env?: LineEnv; origin?: string } = {}): Promise<number> {
   const timeoutMs = Math.min(options.adapterTimeoutMs ?? DELIVERY_ADAPTER_TIMEOUT_MS, DELIVERY_ADAPTER_TIMEOUT_MS);
   // OFF keeps the original B-028 query sequence. Maintenance has its own bounded
   // transaction: a failure rolls it back, leaves deadlines retryable, and never
@@ -130,20 +134,30 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
     }
     let message: DeliveryRequest["message"];
     if (claim.source_kind === "b120_handoff") {
-      const ctx = await deliverySvc(orgId, async c => (await c.query<{ context: HandoffContext | null }>(
+      const ctx = await deliverySvc(orgId, async c => enrichHandoffContext(c, orgId, (await c.query<{ context: HandoffContext | null }>(
         "SELECT app.b120_email_start($1,$2,$3,$4) AS context", [orgId, claim.attempt_id, claim.token, (options.env ?? process.env).BRAND_V2 === "true"],
-      )).rows[0]?.context);
-      const content = ctx && handoffContent(ctx);
+      )).rows[0]?.context, (options.env ?? process.env).BRAND_V2 === "true"));
+      const content = ctx && handoffContent(ctx) && eventMail({ ...ctx, name: ctx.name ?? "", url: new URL(ctx.destination, publicSiteOrigin(options.origin ?? "")).href });
       if (!ctx || !content || !ctx.email) {
         await deliverySvc(orgId, c => c.query("SELECT app.b120_email_cancel($1,$2,$3,$4)", [orgId, claim.attempt_id, claim.token, "b120_context_unavailable"]));
         continue; // zero provider calls; started fence is never cleared
       }
-      message = { to: ctx.email, text: content.text, path: content.path };
+      message = { to: ctx.email, ...content, path: ctx.destination };
+    }
+    let invitationFailure: string | undefined;
+    if (adapter.channel === "email" && ["invitation", "b028_event"].includes(claim.source_kind)) {
+      const prepared = await deliverySvc(orgId, c => prepareInvitationMail(c, {
+        orgId, sourceKind: claim.source_kind, sourceId: claim.source_id, origin: options.origin ?? "",
+        now: new Date(), envV2: (options.env ?? process.env).BRAND_V2 === "true",
+      }));
+      if (prepared.state === "ready") message = prepared.message;
+      if (prepared.state === "unavailable") invitationFailure = "invitation_context_unavailable";
+      if (prepared.state === "suppressed") invitationFailure = "signing_invitation";
     }
     // B001-S3a-mail: a signing email replaces the generic invitation email (runs after B-120's legacy-email gate).
     const suppressed = adapter.channel === "email" && ["b028_event", "invitation"].includes(claim.source_kind)
       && await deliverySvc(orgId, client => genericSigningInviteSuppressed(client, orgId, adapter.channel, claim.source_kind, claim.source_id));
-    const outcome: DeliveryResult = suppressed ? { result: "failed", failureCode: "signing_invitation" } : await boundedDeliver(adapter, { ...(message ? { message } : {}), attemptId: claim.attempt_id, sourceKind: claim.source_kind,
+    const outcome: DeliveryResult = invitationFailure ? { result: "failed", failureCode: invitationFailure } : suppressed ? { result: "failed", failureCode: "signing_invitation" } : await boundedDeliver(adapter, { ...(message ? { message } : {}), attemptId: claim.attempt_id, sourceKind: claim.source_kind,
       sourceId: claim.source_id, recipientKey: claim.recipient_key, attempt: claim.attempt }, timeoutMs);
     await deliverySvc(orgId, (client) => client.query(
       "SELECT app.b028_delivery_complete($1,$2,$3,$4,$5)",
