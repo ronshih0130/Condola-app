@@ -19,7 +19,7 @@ import { renderToStaticMarkup as render } from "react-dom/server";
 import { execFileSync } from "node:child_process";
 import { build } from "esbuild";
 import { brandRoot } from "../lib/brand-root";
-import { moneyViews, repairViews, listSlots, launchListBrowser } from "./b131-render-fixtures";
+import { moneyViews, repairViews, listSlots, launchListBrowser, B131_BASELINE } from "./b131-render-fixtures";
 import type { Session } from "./types";
 import type { MoneyPage } from "../components/v3/m/money/money";
 import type { RepairsView } from "../components/v3/m/tickets/ops";
@@ -75,7 +75,7 @@ function cssStack(baseline: boolean) {
   const files = ["src/app/globals.css", ...brandRoot({v2:true,v3:true}).stylesheets.map(href=>`public${href}`),
     "public/brand/v3/ops-list.css", "public/brand/v3/ops-drawer.css"];
   return files.map(file => {
-    let css=baseline ? execFileSync("git",["show",`origin/main:${file}`],{encoding:"utf8"}) : readFileSync(file,"utf8");
+    let css=baseline ? execFileSync("git",["show",`${B131_BASELINE}:${file}`],{encoding:"utf8"}) : readFileSync(file,"utf8");
     if(!baseline) css=css.replace(/@import url\("\.\/data-tokens\.css"\);/,readFileSync("public/brand/v3/data-tokens.css","utf8"));
     return css;
   }).join("\n").replace(/@import[^;]+;|@config[^;]+;|@tailwind[^;]+;/g,"");
