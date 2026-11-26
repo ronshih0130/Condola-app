@@ -5,6 +5,7 @@ import { PDFDocument } from 'pdf-lib';
 import { buildStoredConsent } from '../consent';
 import type { Session } from '../types';
 import { EsignFlowV3 } from './v3';
+import { EsignDenied } from './access';
 import { createCase, transition, type Event } from './rules';
 import type { Connection } from './repo';
 import type { MailResult } from '../mail';
@@ -84,6 +85,15 @@ test('AC12 definite failures roll back; timeout/disconnect keep challenge, resen
     const committed = structuredClone(state);
     const calls = sends;
     await assert.rejects(request()); assert.equal(sends, calls); assert.deepEqual(state, committed);
+    // TEN-60-AC5: reducer-only enforcement retains staff countdown, with no send or budget write.
+    now = '2026-11-24T00:00:36.500Z';
+    await assert.rejects(request(), (error: unknown) => {
+      assert.ok(error instanceof EsignDenied);
+      assert.equal(error.reason, 'Resend too soon');
+      assert.deepEqual(error.vars, { retryAfterSeconds: 24 });
+      return true;
+    });
+    assert.equal(sends, calls); assert.deepEqual(state, committed);
     now = '2026-11-24T00:01:01.000Z';
     outcome = 'rejected'; await assert.rejects(request()); assert.deepEqual(state, committed);
     view = await flow.signerView(session, caseId, versionId);

@@ -1,3 +1,5 @@
+import { EsignPanelV3 } from "@/components/v3/m/leases/esign-panel";
+import { esignV3PresentationFor } from "@/server/esign/ui-v3";
 import { PaperContractEntry } from "@/components/v3/paper-contract/entry";
 import { paperContractAvailableFor } from "@/server/paper-contract-v3";
 import { randomUUID } from "node:crypto";
@@ -61,6 +63,8 @@ export default async function LeasePage({
   const query = await searchParams;
   const tab = query.tab || "summary";
   const session = await getSession();
+  // MGT-158-AC7/14: replace click-sign only when covered; keep legacy paper when S3b is OFF.
+  const signingV3 = await esignV3PresentationFor(session);
   const paperV3 = await paperContractAvailableFor(session);
   const t = makeT(session.locale);
   const dict = dictionary(session.locale);
@@ -151,7 +155,7 @@ export default async function LeasePage({
       ) : null}
       <div className="tabsx">
         {tabs.map(([key, label]) => (
-          <Link key={key} className={tab === key ? "on" : ""} href={`/m/leases/${id}?tab=${key}`}>
+          <Link key={key} className={tab === key ? "on" : ""} href={key === "sign" && signingV3 ? `/m/leases/${id}?tab=sign#esign` : `/m/leases/${id}?tab=${key}`}>
             {t(label)}
           </Link>
         ))}
@@ -340,7 +344,9 @@ export default async function LeasePage({
           </div>
         </div>
       ) : null}
-      {paperV3 && (tab === "summary" || tab === "sign") ? <PaperContractEntry place={displaySampleName(lease.place)} tenant={displaySampleName(lease.tenant)} session={session} leaseId={id} esign={lease.esign} status={lease.status} archived={lease.archiveState !== "active"} /> : null}
+      {signingV3 && (tab === "summary" || tab === "sign") ? <EsignPanelV3 session={session} leaseId={id}
+        paper={{ place: displaySampleName(lease.place), tenant: displaySampleName(lease.tenant), esign: lease.esign, status: lease.status, archived: lease.archiveState !== "active" }} /> : null}
+      {paperV3 && !signingV3 && (tab === "summary" || tab === "sign") ? <PaperContractEntry place={displaySampleName(lease.place)} tenant={displaySampleName(lease.tenant)} session={session} leaseId={id} esign={lease.esign} status={lease.status} archived={lease.archiveState !== "active"} /> : null}
       {tab === "sign" && !paperV3 ? (
         <div className="grid2">
           {idBlocked ? (
@@ -352,7 +358,7 @@ export default async function LeasePage({
           {!idBlocked ? (
           <>
           <div className="card pad">
-            {lease.esign === "imported" ? (
+            {signingV3 ? null : lease.esign === "imported" ? (
               <p data-testid="lease-imported-sign">{t("i_esign_imported")}</p>
             ) : (
               <>
@@ -403,7 +409,7 @@ export default async function LeasePage({
             </div>
             )}
           </div>
-          {lease.esign === "imported" ? null : (
+          {signingV3 || lease.esign === "imported" ? null : (
           <div className="card pad">
             <h3>{t("i_manager_sign")}</h3>
             {managerSig?.status === "signed" ? (

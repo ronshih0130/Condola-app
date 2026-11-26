@@ -40,22 +40,22 @@ export function PaperHistory({ leaseId, items, dates }: { leaseId: string; items
     <PaperFiles leaseId={leaseId} files={item.files} attribution={[item.uploadedBy?.name, paperTime(item.recordedAt, dates)].filter(Boolean).join("・")} />
   </section>)}</>;
 }
-export function PaperCardView({ leaseId, view, dates, role, canUpload, canVoid, halted, onUpload, onVoid, onHistory, children }: {
+export function PaperCardView({ leaseId, view, dates, role, canUpload, canVoid, halted, onUpload, onVoid, onHistory, children, electronic }: {
   leaseId: string; view: PaperContractView; dates: PaperDateContext; role: string; canUpload: boolean; canVoid: boolean; halted?: boolean;
-  onUpload?: () => void; onVoid?: () => void; onHistory?: () => void; children?: React.ReactNode;
+  electronic?: React.ReactNode; onUpload?: () => void; onVoid?: () => void; onHistory?: () => void; children?: React.ReactNode;
 }) {
   if (role !== "admin" && role !== "manager") return null;
   const recorded = !!view.contract || view.legacy.length > 0;
   return <section className="v3-paper" id="paper-contract" data-testid="paper-contract-card">
     {recorded && <div className="v3-paper-lead"><h2>{c.done}</h2></div>}
-    <section className="v3-paper-card card"><h2>{c.title}</h2>
+    {electronic ?? <section className="v3-paper-card card"><h2>{c.title}</h2>
       <PaperRecorded leaseId={leaseId} view={view} dates={dates} staff />
       {view.contract && (role === "manager" ? <p>{c.manager}</p> : canVoid ? <button className="btn txt" onClick={onVoid}>{c.voidEntry}</button> : null)}
       {!recorded && <>
         {halted && <p>{c.halted}</p>}
         {canUpload && !(halted && role === "manager") && <button className="btn txt" onClick={onUpload}>{halted && role === "admin" ? c.haltVoid : c.entry}</button>}
       </>}
-    </section>
+    </section>}
     {!!view.voidedCount && <section className="v3-paper-card card"><h2>{c.history}</h2><p>{`已作廢紙本租約 ${view.voidedCount} 份`}</p>
       <button className="btn txt" onClick={onHistory}>{c.historyEntry}</button></section>}
     {children}

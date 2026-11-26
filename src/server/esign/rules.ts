@@ -13,6 +13,10 @@ export type SignerRole = "owner" | "tenant" | "company";
 export type PendingSigner = { contactId: string; role: "owner" | "tenant"; invitationId: string; documentCheckRequired: boolean };
 export const RESEND_AFTER_MS = 60_000;
 export const RESENDS_PER_DAY = 5;
+/** Domain refusal; the action adapter preserves this safe countdown across svc. */
+export class EmailResendCooldownError extends Error {
+  constructor(readonly retryAfterSeconds: number) { super("Resend too soon"); }
+}
 export type IdentityResult = "completed" | "failed";
 export const EMAIL_IDENTITY_LABEL = "已完成 Email 身分確認步驟";
 
@@ -503,7 +507,8 @@ export function transition(state: SigningCase, event: Event): SigningCase {
               if (s.emailChallenge) {
                 // TEN-60-AC5: resend after 60 s, at most 5 a day; the new challenge replaces (kills) the old code.
                 requireRule(typeof event.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(event.day), "Resend day required");
-                requireRule(now - instant(s.emailChallenge.issuedAt) >= RESEND_AFTER_MS, "Resend too soon");
+                const seconds = Math.ceil((instant(s.emailChallenge.issuedAt) + RESEND_AFTER_MS - now) / 1000);
+                if (seconds > 0) throw new EmailResendCooldownError(seconds);
                 requireRule((s.emailResends ?? []).filter((r) => r.day === event.day).length < RESENDS_PER_DAY, "Resend limit");
                 s.emailResends = [...(s.emailResends ?? []), { at: event.at, day: event.day }];
                 delete s.emailChallenge;

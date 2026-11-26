@@ -39,6 +39,8 @@ test('phase 2 awaits every notice before commit, suppresses sender, and rolls ba
       const events: string[] = [];
       process.env.ESIGN_V3_MAIL_ENABLED = mode === 'off' ? 'false' : 'true';
       const client = { query: async (sql: string) => {
+        if (sql.includes('SELECT o.firm_kind')) return { rows: [{ firm_kind: 'company', created_by: admin, admin: true }] };
+        if (sql.includes('b001s3a_company_signer_ok')) return { rows: [{ ok: true }] };
         if (sql.includes(' AS today')) return { rows: [{ today: '2026-11-24', maximum: '2026-12-24', timezone: 'Asia/Taipei' }] };
         if (sql.includes(' AS sign_by')) return { rows: [{ sign_by: new Date('2026-12-24T16:00:00Z') }] };
         if (sql === 'SELECT name FROM organizations WHERE id=$1') return { rows: [{ name: '安居物業' }] };
