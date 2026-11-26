@@ -1,0 +1,123 @@
+// Disposable DB helpers only; no production hooks. MGT-160 / PLT-56 S2B-G6 / S2B-LOCK.
+import assert from "node:assert/strict";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import type { Client } from "pg";
+import { acceptInvite, describeInviteForPage } from "./auth";
+import { query, withClient } from "./db";
+import { ORG_ID, USERS } from "./ids";
+import { acceptInviteV3Core } from "./invite-accept-v3";
+import { acceptLineLink, callbackLineLogin, createLineFlow, randomProof, startLineLogin } from "./line/login-link";
+import { LineError } from "./line/login-token";
+import { hashInviteToken, issuePortalInvite, savePortalInviteSecret } from "./portal-invite";
+import { resetAndSeed } from "./seed";
+import { disposableDbUrl } from "./test-disposable-db";
+import { insertTestAuthSession } from "./test-auth-session";
+import type { Session } from "./types";
+
+export const password = "ValidLocalPass903";
+export const meta = { ua: "s2b", ip: null };
+export const staff: Session = { userId: USERS.admin, sessionId: "s2b", email: "staff@example.com", name: "Staff", kind: "staff", role: "admin", orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null };
+export type Fixture = { token: string; id: string; contact: string; lease: string; email: string; kind: "owner" | "tenant" };
+export async function setup() {
+  disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+  const prior = { ...process.env }, fetch = globalThis.fetch;
+  process.env.DEMO_MODE = "true";
+  process.env.ID_DOC_ENCRYPTION_KEY = randomBytes(32).toString("hex");
+  await resetAndSeed();
+  staff.sessionId = await withClient(c=>insertTestAuthSession(c,staff.userId));
+  process.env.DEMO_MODE = "false";
+  process.env.LINE_PLATFORM_ENABLED = "true";
+  globalThis.fetch = async () => { throw new Error("S2b forbids external HTTP"); };
+  for (const key of ["line_platform", "line_tenant_portal", "line_owner_portal"]) {
+    await query("UPDATE platform_settings SET value=$2 WHERE key=$1", [key, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
+    await query("UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID,key]);
+  }
+  const channel = (await query("SELECT id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0].id;
+  await query("SELECT app.b033_liff_configure($1,'local-tenant','local-vendor','local-owner')",[channel]);
+  await query("UPDATE line_channels SET login_channel_id='local-login',login_channel_secret_ref='local-ref' WHERE id=$1",[channel]);
+  await query("SELECT app.b033_channel_verify($1)",[channel]);
+  return () => {
+    globalThis.fetch = fetch;
+    for (const key of ["DEMO_MODE","ID_DOC_ENCRYPTION_KEY","LINE_PLATFORM_ENABLED"]) {
+      if (prior[key] === undefined) delete process.env[key]; else process.env[key] = prior[key];
+    }
+  };
+}
+export async function fixture(kind: Fixture["kind"] = "tenant"): Promise<Fixture> {
+  const token=randomProof(), email=`s2b-${randomUUID()}@local.test`;
+  const lease=(await query(`SELECT lp.lease_id FROM lease_parties lp JOIN contacts c ON c.id=lp.contact_id WHERE c.org_id=$1 AND c.user_id=$2 AND lp.role='primary' LIMIT 1`,[ORG_ID,USERS.tenant])).rows[0].lease_id;
+  const contact=(await query(`INSERT INTO contacts(org_id,is_owner,is_tenant,display_name,email) VALUES($1,$2,$3,'S2b',$4) RETURNING id`,[ORG_ID,kind==="owner",kind==="tenant",email])).rows[0].id;
+  if(kind==="tenant") await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')",[ORG_ID,lease,contact]);
+  const id=(await query(`INSERT INTO invitations(org_id,kind,contact_id,lease_id,email,code_hash,expires_at,invited_by) VALUES($1,$2,$3,$4,$5,$6,now()+interval '1 day',$7) RETURNING id`,[ORG_ID,kind,contact,kind==="tenant"?lease:null,email,hashInviteToken(token),USERS.admin])).rows[0].id;
+  await withClient(async c=>{ await c.query("BEGIN"); try { await savePortalInviteSecret(c,id,token); await c.query("COMMIT"); } catch(e) { await c.query("ROLLBACK"); throw e; } });
+  return {token,id,contact,lease,email,kind};
+}
+export const web = (f: Fixture, pass=password, email="") => acceptInvite(f.token,"",pass,"",meta,"",email);
+export const issue = (f: Fixture, rotate=true) => issuePortalInvite(staff,{kind:f.kind,contactId:f.contact,pageId:f.kind==="tenant"?f.lease:f.contact,leaseId:f.kind==="tenant"?f.lease:undefined,rotate},"https://app.condola.app");
+export async function brand(on: boolean) {
+  await query("UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object('brand_v2',true,'brand_v3',$2::boolean) WHERE id=$1",[ORG_ID,on]);
+}
+export async function v3(f: Fixture, consent=true) {
+  const form=new FormData();
+  for(const [k,v] of Object.entries({token:f.token,mode:"create",password,confirm:password,...(consent?{consent:"on"}:{})})) form.set(k,v);
+  return acceptInviteV3Core(form,{describe:describeInviteForPage,accept:acceptInvite,meta:async()=>meta,currentEmail:async()=>""});
+}
+export async function line(f: Fixture) {
+  const proof={browser:randomProof(),csrf:randomProof()};
+  const created=await createLineFlow({purpose:"invite",inviteToken:f.token},proof);
+  const secret="local-login-secret", sub=`U${randomBytes(16).toString("hex")}`;
+  const jwt=(nonce?:string)=>{
+    const now=Math.floor(Date.now()/1000);
+    const raw=[{alg:"HS256",typ:"JWT"},{iss:"https://access.line.me",aud:"local-login",sub,iat:now-1,exp:now+300,...(nonce?{nonce}:{})}].map(v=>Buffer.from(JSON.stringify(v)).toString("base64url")).join(".");
+    return `${raw}.${createHmac("sha256",secret).update(raw).digest("base64url")}`;
+  };
+  const resolve=async()=>({secret,identityPepper:"local-identity-pepper",destination:"local-bot"});
+  return {flow:created.flow, proof,
+    start:()=>startLineLogin(created.flow,proof,"https://app.condola.app"),
+    callback:async(started:{url:string;verifier:string})=>{
+      const url=new URL(started.url);
+      await callbackLineLogin({flow:created.flow,state:url.searchParams.get("state")!,code:"local-code",verifier:started.verifier,origin:"https://app.condola.app"},
+        proof,resolve,async()=>jwt(url.searchParams.get("nonce")!),meta,{});
+      return 200;
+    },
+    run:async(verified=false)=> {
+      try { await acceptLineLink({flow:created.flow,...(verified?{}:{idToken:jwt()}),password,consentTextKey:"line.binding.v1"},proof,resolve,meta,"invite"); return 200; }
+      catch(e) { if(e instanceof LineError) return e.status; throw e; }
+    }
+  };
+}
+
+/** Includes all relevant refusal side effects without printing credentials. */
+export async function facts(f: Fixture) {
+  return (await query(`SELECT
+    (SELECT row_to_json(i) FROM invitations i WHERE id=$1) AS invitation,
+    (SELECT row_to_json(c) FROM contacts c WHERE id=$2) AS contact,
+    (SELECT count(*)::int FROM portal_invite_secrets WHERE invitation_id=$1) AS secrets,
+    (SELECT md5(coalesce(string_agg(row_to_json(u)::text,'' ORDER BY id),'')) FROM auth.users u) AS logins,
+    (SELECT count(*)::int FROM profiles) AS profiles,
+    (SELECT count(*)::int FROM auth_sessions) AS sessions,
+    (SELECT count(*)::int FROM consents) AS consents,
+    (SELECT count(*)::int FROM audit_log) AS audits,
+    (SELECT coalesce(jsonb_agg(to_jsonb(a) ORDER BY ip),'[]') FROM portal_invite_attempts a) AS attempts`,[f.id,f.contact])).rows[0];
+}
+/** Observe a real ungranted lock and its blocker, never a sleep as proof. */
+export async function blocked(blocker: number, pattern: RegExp, timeout=750): Promise<number> {
+  const until=Date.now()+timeout;
+  while(Date.now()<until) {
+    const rows=(await query(`SELECT DISTINCT a.pid,a.query FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE NOT l.granted AND a.datname=current_database() AND $1=ANY(pg_blocking_pids(a.pid))`,[blocker])).rows;
+    const found=rows.find(r=>pattern.test(r.query));
+    if(found) return found.pid;
+    await new Promise(r=>setTimeout(r,5));
+  }
+  assert.fail(`S2b barrier missing: ${pattern.source}`);
+}
+export async function pid(c: Client) { return (await c.query("SELECT pg_backend_pid() AS pid")).rows[0].pid as number; }
+export async function gone(pids: number[]) {
+  const until=Date.now()+1000;
+  while(Date.now()<until) {
+    const r=await query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE pid=ANY($1::int[])",[pids]);
+    if(r.rows[0].n===0) return;
+    await new Promise(r=>setTimeout(r,5));
+  }
+  assert.fail("S2b worker connection survived completion");
+}

@@ -1,4 +1,6 @@
 import React from "react";
+import { ResponsiveList } from "../responsive-list";
+import { WideMoneyTable } from "./wide-money";
 import Link from "next/link";
 import { dictionary, makeT, translate, type Locale } from "../../../../i18n";
 import { centerCopy } from "../../../../i18n/lanes/notification-center";
@@ -50,6 +52,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
     return text(key, { date: date(day), time });
   };
   const edited = (report: MoneyMonthReport) => changes?.edited[report.id] ? when("editedLine", changes.edited[report.id]) : null;
+  const wide = !panel && locale === "zh-TW" && bills.state === "ready" && bills.filteredTotals !== undefined;
   const primary = tab === "yours" ? reports : bills;
   const nextCursor = primary.state === "ready" ? primary.nextCursor : null;
   const reportReady = reports.state === "ready";
@@ -78,11 +81,11 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
   const reportDetails = (report: MoneyMonthReport) => <div className="v3-money-report" key={report.id} data-report-id={report.id}>
     <span>{moneyLabel(report.amountMinor, report.currency, locale)}・{edited(report) ?? <>{copy.tenantReport} {bills.state === "ready" ? date(new Intl.DateTimeFormat("en-CA", { timeZone: bills.timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(report.submittedAt))) : ""}</>}</span>
     <span className="v3-money-turn"><RoleAvatar role="m" locale={locale} decorative /><span>{copy.yours}</span>
-      {payConfirm ? <Link className="btn o" href={`${moneyHref(month, tab, cursor)}&confirm=${encodeURIComponent(report.id)}`} scroll={false}
+      {payConfirm ? <Link data-focus-key={`${report.id}:confirm`} className="btn o" href={`${moneyHref(month, tab, cursor)}&confirm=${encodeURIComponent(report.id)}`} scroll={false}
         data-testid="confirm-payment">{copy.confirm}</Link> : <form action={actionConfirmPayment}>
         <input type="hidden" name="paymentId" value={report.id} />
         <input type="hidden" name="returnTo" value={returnTo} />
-        <button type="submit" className="btn o" data-testid="confirm-payment">{copy.confirm}</button>
+        <button data-focus-key={`${report.id}:confirm`} type="submit" className="btn o" data-testid="confirm-payment">{copy.confirm}</button>
       </form>}
     </span>
   </div>;
@@ -120,12 +123,36 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
       })}
     </form>}
     {notice("bills", bills.state)}{reports.state !== "forbidden" && notice("reports", reports.state)}
-    <section className="card v3-money-card">
-      <nav className="v3-money-tabs" aria-label={copy.status}>{tabs.filter(key => key !== "yours" || reports.state !== "forbidden").map(key =>
+    <ResponsiveList as="section" className="card v3-money-card" enabled={wide}
+      before={<nav className="v3-money-tabs" aria-label={copy.status}>{tabs.filter(key => key !== "yours" || reports.state !== "forbidden").map(key =>
         <Link key={key} href={moneyHref(month, key)} aria-current={key === tab ? "page" : undefined} data-testid={`money-tab-${key}`}>
           {copy[key]} <span>{count(key) ?? "—"}</span>
-        </Link>)}</nav>
-      <table className="v3-money-table"><thead><tr>{[copy.property, copy.due, copy.status, copy.source, copy.turn].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+        </Link>)}</nav>}
+      wide={wide && <WideMoneyTable rows={visible} totals={bills.state === "ready" ? bills.filteredTotals : undefined}
+        month={month} tab={tab} cursor={cursor} reportsReady={reportReady} forBill={forBill} highlight={highlight} linkConfirm={payConfirm}
+        extraReports={[...(tab === "yours" && reportReady ? reports.other : []), ...unmatched]}
+        status={bill => leaseEnd?.ui.status(bill, locale, true)}
+        billAction={bill => leaseEnd && bill.leaseEnd && ((leaseEnd.canStop && bill.leaseEnd.canStop && bill.leaseEnd.counted && bill.status !== "paid") || (leaseEnd.canRead && bill.leaseEnd.stop) || (leaseEnd.remind && bill.leaseEnd.ended && bill.leaseEnd.counted && bill.status !== "paid")) ? <leaseEnd.ui.Actions bill={bill} month={month} locale={locale} view={leaseEnd} oneAction
+          tenant={displaySampleName(bill.tenantName ?? "")} logHref={`${moneyHref(month, tab, cursor)}&log=${bill.leaseId}#bill-${bill.leaseId}`} /> : null}
+        action={report => payConfirm ? <Link data-focus-key={`${report.id}:confirm`} className="btn o" href={`${moneyHref(month, tab, cursor)}&confirm=${encodeURIComponent(report.id)}`} scroll={false}>{copy.confirm}</Link>
+          : <form action={actionConfirmPayment}><input type="hidden" name="paymentId" value={report.id} /><input type="hidden" name="returnTo" value={returnTo} /><button data-focus-key={`${report.id}:confirm`} className="btn o" type="submit">{copy.confirm}</button></form>}
+        source={(bill, items) => <>{items.length ? (items.map(edited).find(Boolean) ?? copy.tenantReport) : "—"}
+          {items.some(item => item.bankTransactionId) ? `・${copy.bank}` : ""}
+          {changes?.withdrawn[bill.leaseId] && <span className="v3-money-sub">{when("withdrawnLine", changes.withdrawn[bill.leaseId])}</span>}
+          {leaseEnd && <div className="v3-wide-stop-notes"><leaseEnd.ui.Chip bill={bill} locale={locale} /></div>}</>} />}
+      after={<>
+      {(cursor !== undefined || nextCursor) && <nav className="v3-money-paging">
+        {cursor !== undefined && <Link href={returnTo}>{copy.first}</Link>}
+        {nextCursor && <Link href={moneyHref(month, tab, nextCursor)}>{copy.next}</Link>}
+      </nav>}
+      {/* MGT-126-AC6 (Round 10 batch 4 Q55, with daily_ops_pay_confirm): a month with no bills says so, with no button. */}
+      {summarySelected && summaryCopy && count(tab) === 0 && displayed === 0
+        ? <p className="v3-money-notice" data-testid="money-empty-month">{summaryCopy.emptyMonth.replace("{month}", String(Number(month.slice(5))))}</p>
+        : emptyMonth && bills.state === "ready" && bills.counts.all === 0
+        ? <p className="v3-money-notice" data-testid="money-empty-month">{emptyMonth}</p>
+        : count(tab) === 0 && displayed === 0 && <p className="v3-money-notice" data-testid="money-empty">{t("i_empty")}</p>}
+      </>}>
+      <table className={`v3-money-table${wide ? " v3-narrow-only" : ""}`}><thead><tr>{[copy.property, copy.due, copy.status, copy.source, copy.turn].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
         <tbody>
           {tab === "yours" && reportReady && reports.other.map(report => reportRow(report, true))}
           {visible.map(bill => {
@@ -154,17 +181,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
           {unmatched.map(report => reportRow(report, false))}
         </tbody>
       </table>
-      {(cursor !== undefined || nextCursor) && <nav className="v3-money-paging">
-        {cursor !== undefined && <Link href={returnTo}>{copy.first}</Link>}
-        {nextCursor && <Link href={moneyHref(month, tab, nextCursor)}>{copy.next}</Link>}
-      </nav>}
-      {/* MGT-126-AC6 (Round 10 batch 4 Q55, with daily_ops_pay_confirm): a month with no bills says so, with no button. */}
-      {summarySelected && summaryCopy && count(tab) === 0 && displayed === 0
-        ? <p className="v3-money-notice" data-testid="money-empty-month">{summaryCopy.emptyMonth.replace("{month}", String(Number(month.slice(5))))}</p>
-        : emptyMonth && bills.state === "ready" && bills.counts.all === 0
-        ? <p className="v3-money-notice" data-testid="money-empty-month">{emptyMonth}</p>
-        : count(tab) === 0 && displayed === 0 && <p className="v3-money-notice" data-testid="money-empty">{t("i_empty")}</p>}
-    </section>
+    </ResponsiveList>
     {panel}
   </div>;
 }

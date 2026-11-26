@@ -20,9 +20,11 @@ import { EsignFlow } from "./flow";
 import { EsignRepo, type TransactionRunner } from "./repo";
 import { sendSigning3 } from "./send3";
 import { EsignFlowV3 } from "./v3";
+import { testMailCatalog } from "./mail-v3-fixture";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 process.env.ESIGN_ENABLED = "true";
+process.env.ESIGN_V3_MAIL_ENABLED = "true";
 const SECRET = "b001-s3a-synthetic-email-secret-0123456789abcdef";
 let realMailCalls = 0;
 // The real mail binding is replaced by a counting spy: any 3.0 path reaching sendMail would increment it.
@@ -47,10 +49,10 @@ async function fixture(c: Client, options: { bell?: boolean } = {}) {
     await c.query("SET LOCAL ROLE service_role");
     try { return await work(c); } finally { await c.query("RESET ROLE").catch(() => undefined); }
   };
-  const deps = { enabled: () => true, run, secret: SECRET, font: () => FONT, now: () => clock ?? new Date(),
+  const deps = { catalog: { code: testMailCatalog.code, signing: null }, enabled: () => true, run, secret: SECRET, font: () => FONT, now: () => clock ?? new Date(),
     mail: async (m: MailMessage) => { mails.push(m); return { ok: true } as never; } };
   const v3 = new EsignFlowV3(deps);
-  const v3NoMail = new EsignFlowV3({ ...deps, mail: undefined });
+  const v3NoMail = new EsignFlowV3({ ...deps, mail: undefined, catalog: { code: null, signing: null } });
   const legacy = new EsignFlow({ enabled: () => true, run, secret: SECRET, font: () => FONT });
   const legacyNoMail = new EsignFlow({ enabled: () => true, run, secret: SECRET });
   const user = async (name: string, email: string | null = `s3a.${randomUUID()}@example.com`) => {
@@ -109,7 +111,7 @@ async function fixture(c: Client, options: { bell?: boolean } = {}) {
   const signAll = async (s: Session, caseId: string, versionId: string) => {
     await v3.step(s, { type: "consent", caseId, versionId });
     await v3.step(s, { type: "email", caseId, versionId });
-    const code = /輸入：([0-9a-f]{32})/.exec(mails.at(-1)!.text!)![1];
+    const code = /TEST ([0-9]{6})/.exec(mails.at(-1)!.text!)![1];
     await v3.step(s, { type: "confirm", caseId, versionId, response: code });
     const pages = (await PDFDocument.load((await c.query<{ pdf_bytes: Buffer }>("SELECT pdf_bytes FROM esign_versions WHERE id=$1", [versionId])).rows[0].pdf_bytes)).getPageCount();
     for (let page = 1; page <= pages; page++) await legacy.pdf(s, caseId, versionId, false, page);
@@ -311,7 +313,7 @@ test("unjoined tenant and owner (MGT-158-AC17/AC19): pending at send, lazy bind 
     assert.equal(bound.rows[0].state.documentCheckRequired, true, "the bind carries the pending entry's document flag");
     assert.equal(bound.rows[0].state.contactId, co.id);
     await f.v3.step(coSession, { type: "email", caseId: sent.caseId, versionId: sent.versionId });
-    const code = /輸入：([0-9a-f]{32})/.exec(f.mails.at(-1)!.text!)![1];
+    const code = /TEST ([0-9]{6})/.exec(f.mails.at(-1)!.text!)![1];
     await f.v3.step(coSession, { type: "confirm", caseId: sent.caseId, versionId: sent.versionId, response: code });
     await f.legacy.pdf(coSession, sent.caseId, sent.versionId, false, 1);
     denied(await f.savepoint(() => f.v3.step(coSession, { type: "review", caseId: sent.caseId, versionId: sent.versionId })), /Document check required/, "review before the check");
@@ -407,7 +409,7 @@ test("TEN-60-AC5 resend: 59 s refused, 60 s allowed, a new code kills the old, 6
     f.setClock(at(0));
     await f.v3.step(t.session!, { type: "consent", caseId: sent.caseId, versionId: sent.versionId });
     await f.v3.step(t.session!, { type: "email", caseId: sent.caseId, versionId: sent.versionId });
-    const first = /輸入：([0-9a-f]{32})/.exec(f.mails.at(-1)!.text!)![1];
+    const first = /TEST ([0-9]{6})/.exec(f.mails.at(-1)!.text!)![1];
     f.setClock(at(59));
     denied(await f.savepoint(() => f.v3.step(t.session!, { type: "email", caseId: sent.caseId, versionId: sent.versionId })), /Resend too soon/, "59 s");
     let s = 60;

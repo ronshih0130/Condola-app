@@ -1,3 +1,4 @@
+import { lineAuthorizationUrl } from "./oauth-authorize";
 import { brandV2Enabled } from "../brand-v2";
 import { inviteBrandV3 } from "../invite-brand";
 import { finishVendorFlowOn, vendorScopeOn } from "./vendor-scope";
@@ -9,7 +10,7 @@ import { requireEffectivePerm } from "../b017-custom-role-governance";
 import { FlowError } from "../errors";
 import { createSessionOn, normalizeEmail, provisionAcceptedLogin, type RequestMeta } from "../auth";
 import { consentCoversCurrent, type StoredConsent } from "../consent";
-import { hashInviteToken, mintedLoginEmail, portalShownEmail } from "../portal-invite";
+import { hashInviteToken, lockPortalContact, mintedLoginEmail, portalShownEmail } from "../portal-invite";
 import { lockActive } from "../lockout";
 import { passwordAcceptable } from "../password";
 import { verifyTotp } from "../totp";
@@ -20,7 +21,7 @@ import { equalHash, lineHash, LineError, rejectLine, returnPath, type LinePerson
 export const randomProof = () => randomBytes(32).toString("base64url");
 export type BrowserProof = { browser: string; csrf: string };
 export type LineFlow = {
- id: string; flow_hash: string; kind: "login" | "invite" | "bind" | "unlink"; persona: LinePersona;
+ id: string; flow_hash: string; kind: "login" | "invite" | "bind" | "unlink" | "esign_identity"; persona: LinePersona;
  org_id: string; contact_id: string | null; invitation_id: string | null; invitation_hash: string | null;
  user_id: string | null; line_channel_id: string; browser_hash: string; csrf_hash: string;
  state_hash: string; nonce_hash: string; pkce_hash: string | null; oauth_started_at: Date | null;
@@ -88,7 +89,7 @@ async function inviteOn(c: Client, id: string, hash: string): Promise<Invite> {
 }
 export async function flowOn(c: Client, handle: string, proof: BrowserProof, lock = false): Promise<LineFlow> {
  const f = (await c.query<LineFlow>(`SELECT * FROM app.b033_line_flows WHERE flow_hash=$1${lock ? " FOR UPDATE" : ""}`, [lineHash(handle)])).rows[0];
- if (!f || !f.org_id || !equalHash(proof.browser, f.browser_hash) || !equalHash(proof.csrf, f.csrf_hash)) rejectLine(404, "not_found");
+ if (!f || f.kind === "esign_identity" || !f.org_id || !equalHash(proof.browser, f.browser_hash) || !equalHash(proof.csrf, f.csrf_hash)) rejectLine(404, "not_found");
  const ch = await channelOn(c, f.org_id, f.persona);
  if (ch.id !== f.line_channel_id) rejectLine(404, "not_found");
  // B101 OFF must stop before OAuth start, attempt admission, verification or writes.
@@ -108,8 +109,9 @@ export async function admit(c: Client, scope: string, limit = 30) {
   WHERE b033_line_limits.reset_at<=now() OR b033_line_limits.attempts<$2 RETURNING attempts`, [lineHash(scope), limit]);
  if (!r.rows[0]) rejectLine(429, "rate_limited");
 }
-export async function createLineFlow(input: { purpose: LineFlow["kind"]; inviteToken?: string; orgId?: string; contactId?: string;
+export async function createLineFlow(input: { purpose: Exclude<LineFlow["kind"], "esign_identity">; inviteToken?: string; orgId?: string; contactId?: string;
  persona?: LinePersona; returnPath?: string; sessionToken?: string; jobToken?: string; vendorMatch?: string }, proof: BrowserProof) {
+ if (!["login", "bind", "invite", "unlink"].includes(input.purpose)) rejectLine(404, "not_found");
  return lineTransaction(async c => {
   if (!readLineConfig().platformEnabled) rejectLine(404, "not_found");
   let org = input.orgId, contact = input.contactId ?? null, persona = input.persona, invitation: Invite | undefined;
@@ -175,6 +177,7 @@ export async function admitFlow(handle: string, proof: BrowserProof) {
  });
 }
 export async function verifyFlowOn(c: Client, f: LineFlow, idToken: string, resolve: SecretResolver, oauth = false) {
+ if (f.kind === "esign_identity") rejectLine(404, "not_found");
  const ch = await channelOn(c, f.org_id, f.persona);
  const secrets = await resolve(ch.login_channel_secret_ref);
  if (!secrets?.secret || !secrets.identityPepper) rejectLine(503, "line_unavailable");
@@ -245,6 +248,7 @@ async function auditOn(c: Client, f: LineFlow, userId: string, event: string, li
   [f.org_id, userId, linkId ?? f.id, event, JSON.stringify({ persona: f.persona, ...(linkId ? { linkId } : {}) })]);
 }
 export async function lineSessionOn(c: Client, f: LineFlow, userId: string, identityId: string, meta: RequestMeta, sessionToken?: string) {
+ if (f.kind === "esign_identity") rejectLine(404, "not_found");
  const existing = await sessionOn(c, sessionToken);
  if (existing && existing.user_id !== userId) rejectLine(409, "account_mismatch");
  // Reuse a valid same-user Condola session across entry and QR/invite paths. Never mint a second one.
@@ -256,6 +260,7 @@ export async function lineSessionOn(c: Client, f: LineFlow, userId: string, iden
  return token;
 }
 export async function sessionFromFlowOn(c: Client, f: LineFlow, meta: RequestMeta, auth: AuthInput) {
+ if (f.kind === "esign_identity") rejectLine(404, "not_found");
  if (f.return_path === "/v/link") {
   // B101 only accepts the existing OAuth state/nonce/PKCE path; no bare LIFF ID-token binding.
   const result = (await c.query<{ result: { userId: string; identityId: string } }>(
@@ -305,10 +310,16 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
  proof: BrowserProof, resolve: SecretResolver, meta: RequestMeta, purpose: "invite" | "bind") {
  await admitFlow(input.flow, proof);
  return lineTransaction(async c => {
-  // Canonical lock order: invitation -> flow -> user/contact -> provider identity/link -> session.
+  // S2B-LOCK: contact key -> invitation -> flow -> contact; downstream order unchanged.
   const peek = await flowOn(c, input.flow, proof);
+  if (purpose === "invite") {
+   if (!peek.contact_id || !peek.invitation_id || !peek.invitation_hash) rejectLine(404, "not_found");
+   await lockPortalContact(c, peek.contact_id);
+  }
   const invitation = peek.invitation_id && peek.invitation_hash ? await inviteOn(c, peek.invitation_id, peek.invitation_hash) : null;
   const f = await flowOn(c, input.flow, proof, true);
+  if (purpose === "invite" && (f.contact_id !== peek.contact_id || f.org_id !== peek.org_id ||
+   f.invitation_id !== peek.invitation_id || f.invitation_hash !== peek.invitation_hash)) rejectLine(404, "not_found");
   if (f.kind !== purpose || (purpose === "invite" && !invitation)) rejectLine(400, "invalid_request");
   if (input.orgId && input.orgId !== f.org_id || input.contactId && input.contactId !== f.contact_id) rejectLine(404, "not_found");
   if (input.consentTextKey !== "line.binding.v1") rejectLine(403, "consent_required");
@@ -326,7 +337,7 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
     AND CASE $3 WHEN 'tenant' THEN c.is_tenant WHEN 'owner' THEN c.is_owner ELSE false END FOR UPDATE OF c`, [f.org_id, f.contact_id, f.persona])).rows[0];
    if (!contact) rejectLine(404, "not_found");
    // B-005 S2a (Ron PR-075, PR-077; MGT-158-AC18): every current tenant, primary or co_tenant; never occupant or guarantor.
-   if (f.persona === "tenant" && !(await c.query("SELECT 1 FROM lease_parties WHERE org_id=$1 AND contact_id=$2 AND lease_id=$3 AND role IN ('primary','co_tenant')", [f.org_id, f.contact_id, invitation!.lease_id])).rows[0]) rejectLine(404, "not_found");
+   if (f.persona === "tenant" && !(await c.query("SELECT 1 FROM lease_parties WHERE org_id=$1 AND contact_id=$2 AND lease_id=$3 AND role IN ('primary','co_tenant') FOR SHARE", [f.org_id, f.contact_id, invitation!.lease_id])).rows[0]) rejectLine(404, "not_found");
    const pinnedEmail = portalShownEmail(contact.login_email, invitation!.email ?? contact.email);
    const target = normalizeEmail(pinnedEmail || input.email || "");
    if (!target || mintedLoginEmail(target) || input.email && normalizeEmail(input.email) !== target) rejectLine(409, "account_mismatch");
@@ -367,11 +378,8 @@ export async function startLineLogin(handle: string, proof: BrowserProof, origin
   const state = randomProof(), nonce = randomProof(), verifier = randomProof();
   await c.query(`UPDATE app.b033_line_flows SET state_hash=$2,nonce_hash=$3,pkce_hash=$4,oauth_started_at=now() WHERE id=$1`,
    [f.id, lineHash(state), lineHash(nonce), lineHash(verifier)]);
-  const url = new URL("https://access.line.me/oauth2/v2.1/authorize");
-  url.search = new URLSearchParams({ response_type: "code", client_id: channel.login_channel_id,
-   redirect_uri: `${origin}/api/line/login/callback`, state, nonce, scope: "openid",
-   code_challenge: Buffer.from(lineHash(verifier), "hex").toString("base64url"), code_challenge_method: "S256" }).toString();
-  return { url: url.toString(), verifier };
+  return { url: lineAuthorizationUrl({ channelId: channel.login_channel_id,
+   redirectUri: `${origin}/api/line/login/callback`, state, nonce, verifier }), verifier };
  });
 }
 /** Token-endpoint exchange contract; the live implementation is createLineCodeExchange in oauth-exchange.ts. */

@@ -21,6 +21,7 @@ const base: SignerView3 = {
   leaseId: "00000000-0000-4000-8000-000000000003", company: "安居物業", timezone: "Asia/Taipei", place: "信義路 2 樓",
   maskedEmail: "c***@example.com", versionStatus: "sent", digest: "digest", status: "pending_consent", identityMethods: ["email"],
   signBy: "2026-12-01T16:00:00.000Z", halted: null, expired: false, pages: 2, secondsUntilResend: 0,
+  emailAvailable: true, canRequestCode: true, challengeExpiresAt: null, retryAt: null, remainingResends: 5,
   resendsLeftToday: 5, documentCheckPending: false, challenge: null, identityFailed: false,
   identityAvailable: { email: true, line: false }, tenantName: "陳怡君",
 };
@@ -40,7 +41,7 @@ function component(hooks: Record<string, unknown> = {}) {
   });
 }
 const ui = component();
-const actions: SignerActions3 = { step: async () => ({ ok: true, leaseId: base.leaseId }), sign: async () => ({ ok: true, leaseId: base.leaseId }) };
+const actions: SignerActions3 = { email: async () => ({ ok: true, leaseId: base.leaseId }), step: async () => ({ ok: true, leaseId: base.leaseId }), sign: async () => ({ ok: true, leaseId: base.leaseId }) };
 const render = (patch: Partial<SignerView3> = {}, party: "t" | "o" = "t") => renderToStaticMarkup(React.createElement(ui.SignerV3, { view: { ...base, ...patch }, party, actions }));
 
 for (const party of ["t", "o"] as const) {
@@ -160,6 +161,7 @@ function tree(patch: Partial<SignerView3>, record: string[], sign = actions.sign
     useTransition: () => [false, (fn: () => void) => fn()] };
   const c = component(hooks);
   return c.SignerV3({ view: { ...base, ...patch }, party: "t", actions: {
+    email: async () => { record.push("email"); return { ok: true, leaseId: base.leaseId }; },
     step: async (form: FormData) => { assert.equal(form.get("caseId"), base.caseId); assert.equal(form.get("versionId"), base.versionId); record.push(String(form.get("step"))); return { ok: true, leaseId: base.leaseId }; },
     sign,
   } });
@@ -526,11 +528,12 @@ function interactive(patch: Partial<SignerView3>, overrides: Partial<SignerActio
 }
 
 test("TEN-60-AC12: definite failure retries immediately; unknown keeps code/countdown and never auto-resends", async () => {
-  for (const outcome of ["failed", "unknown", "paused", "throw"] as const) {
+  for (const structured of [false, true]) for (const outcome of ["failed", "unknown", "paused", "throw"] as const) {
     let calls = 0;
-    const h = interactive({ status: "pending_identity" }, { step: async () => {
+    const h = interactive({ status: "pending_identity" }, { email: async () => {
       calls++; if (outcome === "throw") throw new Error("disconnect");
-      return { ok: false, error: `esign.email.${outcome}` };
+      return structured ? { ok: false, error: "errors.generic", emailOutcome: outcome === "failed" ? "rejected" : outcome }
+        : { ok: false, error: `esign.email.${outcome}` };
     } });
     await h.draw().find(n => n.props.children === "寄送驗證碼")!.props.onClick();
     const nodes = h.draw(); const html = nodes.map(n => typeof n.props.children === "string" ? n.props.children : "").join(" ");
@@ -562,14 +565,17 @@ test("TEN-60-AC3: own signature shows approved personal or global completion unt
   }
 });
 
-test("TEN-60-AC12: server preserves an uncertain challenge, rolls back rejection, and reports commit uncertainty", async () => {
+test("TEN-60-AC12: server preserves an uncertain challenge, rolls back rejection, and reports commit uncertainty", async (t) => {
+  const old = process.env.ESIGN_V3_MAIL_ENABLED;
+  process.env.ESIGN_V3_MAIL_ENABLED = "true";
+  t.after(() => { if (old === undefined) delete process.env.ESIGN_V3_MAIL_ENABLED; else process.env.ESIGN_V3_MAIL_ENABLED = old; });
   for (const outcome of ["sent", "rejected", "unknown", "paused", "commit-unknown"] as const) {
     const events: string[] = [];
     const compiled = compile("src/server/esign/v3.ts", {
-      "./access": { requireEsign() {} }, "./email": { emailCode: async () => "synthetic-code" },
+      "./access": { requireEsign() {} }, "./email-v3": { emailCodeV3: async () => "synthetic-code" },
     });
-    const connection = { query: async (sql: string) => ({ rows: [sql.includes("SELECT email") ? { email: "test@example.invalid" } : { day: "2026-11-24" }] }) };
-    const flow = new compiled.EsignFlowV3({ enabled: () => true,
+    const connection = { query: async (sql: string) => ({ rows: [sql.includes("SELECT email") ? { email: "test@example.invalid" } : { day: "2026-11-24", name: "Test company" }] }) };
+    const flow = new compiled.EsignFlowV3({ enabled: () => true, secret: "synthetic-key-longer-than-thirty-two-characters",
       mail: outcome === "paused" ? undefined : async () => {
         events.push("send");
         if (outcome === "unknown") throw new Error("synthetic disconnect");
@@ -580,15 +586,17 @@ test("TEN-60-AC12: server preserves an uncertain challenge, rolls back rejection
         catch (error) { events.push("rollback-or-unknown"); throw error; }
       },
     });
+    flow.emailAvailable = async () => outcome !== "paused";
+    flow.signerEmail = async () => "test@example.invalid";
     flow.load = async () => ({ leaseId: base.leaseId, state: { signers: [{ id: "user", role: "tenant", status: "pending_identity" }] } });
     flow.repo = () => ({ apply: async () => { events.push("challenge"); } });
-    const run = () => flow.step({ ...session, userId: "user" }, { type: "email", caseId: base.caseId, versionId: base.versionId });
+    const run = () => flow.step({ ...session, userId: "user", environment: "live", liveOrgId: session.orgId }, { type: "email", caseId: base.caseId, versionId: base.versionId });
     if (outcome === "sent" || outcome === "unknown") {
-      const result = await run(); assert.equal(result.emailOutcome, outcome === "unknown" ? "unknown" : undefined);
+      const result = await run(); assert.equal(result.emailOutcome, outcome === "unknown" ? "unknown" : "sent");
       assert.deepEqual(events, ["challenge", "send", "commit"]);
     } else {
-      await assert.rejects(run, (error: { key: string }) => error.key === `esign.email.${outcome === "commit-unknown" ? "unknown" : outcome === "rejected" ? "failed" : "paused"}`);
-      assert.deepEqual(events, outcome === "paused" ? ["rollback-or-unknown"] : ["challenge", "send", "rollback-or-unknown"]);
+      await assert.rejects(run, (error: { outcome: string }) => error.outcome === (outcome === "commit-unknown" ? "unknown" : outcome));
+      assert.deepEqual(events, outcome === "paused" ? [] : ["challenge", "send", "rollback-or-unknown"]);
     }
   }
 });
@@ -634,6 +642,7 @@ test("TEN-60 S11: an unbound invitee with available email has an entry before la
   } };
   const flow = new compiled.EsignFlowV3({ enabled: () => true, mail: async () => { throw new Error("never send on read"); }, run: async (_user: string, work: (c: unknown) => Promise<unknown>) => work(connection) });
   flow.load = async () => ({ leaseId: base.leaseId, pdf_bytes: Buffer.from([]), state: { status: "sent", signers: [] } });
+  flow.emailAvailable = async () => true;
   flow.pendingFor = async () => ({ pending: { contactId: "contact" }, contactEmail: "invitee@example.invalid" });
   flow.facts = async () => ({ loginEmail: null, lineLinked: false });
   const view = await flow.signerView({ ...session, userId: "user" }, base.caseId, base.versionId);
@@ -647,7 +656,7 @@ test("TEN-60 S11: an unbound invitee with available email has an entry before la
 test("TEN-60-AC12 NIT: uncertain-send countdown sentence disappears at zero", async (t) => {
   let now = Date.parse("2026-11-24T00:00:00Z");
   t.mock.method(Date, "now", () => now);
-  const h = interactive({ status: "pending_identity" }, { step: async () => ({ ok: true, leaseId: base.leaseId, emailOutcome: "unknown" }) });
+  const h = interactive({ status: "pending_identity" }, { email: async () => ({ ok: true, leaseId: base.leaseId, emailOutcome: "unknown" }) });
   await h.draw().find(n => n.props.children === "寄送驗證碼")!.props.onClick();
   h.draw();
   now += 60_000;

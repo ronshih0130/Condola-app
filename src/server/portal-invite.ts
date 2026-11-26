@@ -10,6 +10,7 @@ import { produceNotificationEvent } from "./notification-event-producers";
 import { publicSiteOrigin } from "./signup-gotrue";
 import { assertStaff, type Session } from "./types";
 
+// Ordinary invites only. Signing references are bound to sign_by by bindPortalInviteForSigning and the DB guard.
 export const PORTAL_INVITE_DAYS = 7;
 
 const APP_HOSTS = new Set(["app.condola.app", "staging.condola.app"]);
@@ -190,6 +191,16 @@ export async function noteTokenInviteAttempt(token: string) {
   await noteAttempt(tokenAttemptKey(token), PORTAL_TOKEN_ATTEMPT_LIMIT);
 }
 
+// S2B-LOCK (MGT-160 / PLT-56): separate two-int key spaces from each other
+// and from PostgreSQL's one-bigint advisory keys. No existing two-int users
+// reserve these namespaces. UUID casting makes casing irrelevant.
+export const INVITE_TOKEN_LOCK_NS = 50051;
+export const INVITE_CONTACT_LOCK_NS = 50052;
+export async function lockPortalContact(client: Client, contactId: string) {
+  await client.query(`SELECT pg_advisory_xact_lock($1::integer, hashtext('portal-invite:' || $2::uuid::text))`,
+    [INVITE_CONTACT_LOCK_NS, contactId]);
+}
+
 /**
  * One accept at a time for a token. The lock lives in this transaction, so a
  * transaction pooler cannot keep it after the request. Waiters give up in 8s
@@ -202,7 +213,7 @@ export async function withInviteLock<T>(token: string, fn: () => Promise<T>): Pr
     try {
       await client.query(`SET LOCAL lock_timeout = '8s'`);
       await client.query(`SET LOCAL statement_timeout = '8s'`);
-      await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [key]);
+      await client.query(`SELECT pg_advisory_xact_lock($1::integer, hashtext($2))`, [INVITE_TOKEN_LOCK_NS, key]);
       const result = await fn();
       await client.query(`COMMIT`);
       return result;
@@ -255,11 +266,49 @@ async function readLogin(client: Client, userId: string) {
 async function withServiceRole<T>(client: Client, fn: () => Promise<T>, restore: "authenticated" | "reset") {
   await client.query(`RESET ROLE`);
   await client.query(`SET LOCAL ROLE service_role`);
+  let failed = false;
   try {
     return await fn();
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    await client.query(restore === "authenticated" ? `SET LOCAL ROLE authenticated` : `RESET ROLE`);
+    try {
+      await client.query(restore === "authenticated" ? `SET LOCAL ROLE authenticated` : `RESET ROLE`);
+    } catch (error) {
+      // A SQL refusal aborts the transaction: SET/RESET then raises 25P02.
+      // Keep the original SQLSTATE for tx's rollback/mapDbError boundary.
+      // Cleanup failure after success still fails closed and rolls back.
+      if (!failed) throw error;
+    }
   }
+}
+
+/** Round 24 AC8/AC11: override the generic seven-day expiry only from a matching persisted signing.
+ * The additive DB guard validates org/contact/role/lease and fences terminal signing races. */
+export async function bindPortalInviteForSigning(client: Pick<Client, "query">, orgId: string, invitationId: string, versionId: string) {
+  const row = await client.query(
+    `UPDATE invitations i SET signing_version_id=v.id, expires_at=v.sign_by
+       FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id
+      WHERE i.id=$1 AND i.org_id=$2 AND ec.org_id=i.org_id AND v.id=$3
+        AND v.state->>'v3'='true' AND v.status IN ('sent','partially_signed')
+        AND coalesce(v.state->>'halted','')='' AND v.sign_by > clock_timestamp()
+        AND i.status='pending' AND EXISTS (
+          SELECT 1 FROM jsonb_array_elements(v.state->'pendingSigners') p
+           WHERE p->>'invitationId'=i.id::text AND p->>'contactId'=i.contact_id::text
+             AND p->>'role'=i.kind::text AND (i.kind='owner' OR i.lease_id=ec.lease_id))`,
+    [invitationId, orgId, versionId]);
+  if (row.rowCount !== 1) throw new FlowError("errors.portalRenew");
+}
+
+/** B001-S3a-mail: scoped protected-store read inside the already admitted service transaction.
+ * No role changes: the caller keeps its signing transaction's service_role. Never return this token to UI/audit. */
+export async function readPortalTokenForSigning(client: Pick<Client, "query">, orgId: string, invitationId: string) {
+  const row = await client.query<{ token: string }>(
+    `SELECT s.token FROM portal_invite_secrets s JOIN invitations i ON i.id=s.invitation_id
+      WHERE i.id=$1 AND i.org_id=$2 AND i.status='pending' AND i.expires_at > clock_timestamp()`,
+    [invitationId, orgId]);
+  return row.rows[0]?.token ?? null;
 }
 
 async function readPortalToken(client: Client, invitationId: string) {
@@ -301,7 +350,7 @@ export async function deletePortalInviteSecret(client: Client, invitationId: str
 
 export async function issuePortalInvite(
   session: Session,
-  input: { kind: "owner" | "tenant"; contactId: string; pageId: string; leaseId?: string; rotate?: boolean },
+  input: { kind: "owner" | "tenant"; contactId: string; pageId: string; leaseId?: string; rotate?: boolean; signing?: boolean },
   requestOrigin: string,
 ) {
   session = await guardEffectiveSession(session, "leases.edit");
@@ -322,14 +371,24 @@ export async function issuePortalInvite(
         // Opening a link still runs the purge.
         await client.query(`SET LOCAL lock_timeout = '1s'`);
         await client.query(`SET LOCAL statement_timeout = '2s'`);
-        await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`portal-invite:${input.contactId}`]);
+        await lockPortalContact(client, input.contactId);
+        // Lock even expired pending rows: rotation revokes those too.
+        const lockedPending = await maybe<{ id: string; email: string | null; kind: string; lease_id: string | null; live: boolean }>(
+          client,
+          `SELECT id::text, email::text AS email, kind::text, lease_id::text AS lease_id, expires_at > now() AS live
+             FROM invitations
+            WHERE org_id = $1 AND contact_id = $2 AND status = 'pending'
+              AND kind IN ('owner', 'tenant') FOR UPDATE`,
+          [session.orgId, input.contactId],
+        );
+        const pending = lockedPending?.live ? lockedPending : null;
         const contact = await maybe<ContactLogin>(
           client,
           `SELECT id::text, user_id::text AS user_id, display_name, email::text AS email, phone_e164,
                   is_owner, is_tenant
              FROM contacts
             WHERE id = $1 AND org_id = $2 AND archived_at IS NULL
-            FOR UPDATE`,
+            FOR NO KEY UPDATE`,
           [input.contactId, session.orgId],
         );
         if (!contact) throw new FlowError("errors.notFound");
@@ -344,7 +403,7 @@ export async function issuePortalInvite(
             client,
             `SELECT lease_id::text AS id
                FROM lease_parties
-              WHERE org_id = $1 AND lease_id = $2 AND contact_id = $3 AND role IN ('primary', 'co_tenant')`,
+              WHERE org_id = $1 AND lease_id = $2 AND contact_id = $3 AND role IN ('primary', 'co_tenant') FOR SHARE`,
             [session.orgId, input.leaseId, contact.id],
           );
           if (!party) throw new FlowError("errors.portalMismatch");
@@ -353,15 +412,6 @@ export async function issuePortalInvite(
         const contactEmail = inviteStoredEmail(contact.email);
         const loginEmail = login?.email && !mintedLoginEmail(login.email) ? login.email : null;
         const shown = portalShownEmail(contactEmail, loginEmail);
-        const pending = await maybe<{ id: string; email: string | null; kind: string; lease_id: string | null }>(
-          client,
-          `SELECT id::text, email::text AS email, kind::text, lease_id::text AS lease_id
-             FROM invitations
-            WHERE org_id = $1 AND contact_id = $2 AND status = 'pending'
-              AND kind IN ('owner', 'tenant') AND expires_at > now()
-            FOR UPDATE`,
-          [session.orgId, contact.id],
-        );
         // A ready login with no live invite has already accepted. A pending invite,
         // including one stored before the secret table existed, can still be copied.
         if (login?.ready && !pending) return { activated: true as const, contactId: contact.id };
@@ -413,7 +463,7 @@ export async function issuePortalInvite(
           ],
         );
         await savePortalInviteSecret(client, row.id, token);
-        await produceNotificationEvent(client, session.orgId, "invitation", row.id);
+        if (!input.signing) await produceNotificationEvent(client, session.orgId, "invitation", row.id);
         return {
           activated: false as const,
           reused: false as const,

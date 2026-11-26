@@ -1,5 +1,6 @@
 "use client";
 
+import { drawerFocusKey, restoreListFocus, takeListFocus } from "./list-focus";
 import React, { useEffect, useRef, useState } from "react";
 
 // B-057 shared drawer shell (MGT-112-AC4, MGT-113-AC6/AC7): a right-hand panel (~400px) at 1280 and a bottom sheet at
@@ -13,9 +14,21 @@ export function OpsDrawer({ titleId, children, testId }: {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const root = ref.current;
-    const before = root?.ownerDocument.activeElement as HTMLElement | null;
+    if (!root) return;
+    const doc = root.ownerDocument;
+    const captured = takeListFocus(doc);
+    const routeKey = drawerFocusKey(doc.defaultView?.location.search ?? "");
+    const active = doc.activeElement as HTMLElement | null;
+    // A non-drawer action may leave a capture across client navigation (e.g. to ?lease=).
+    const candidate = routeKey && captured?.dataset.focusKey?.replace(/:row$/, "") === routeKey ? captured : active;
+    // Direct URL navigation must not reuse an unrelated earlier list action.
+    const before = routeKey && candidate?.dataset.focusKey?.replace(/:row$/, "") !== routeKey ? null : candidate;
+    const key = before?.dataset.focusKey ?? routeKey;
     root?.querySelector<HTMLElement>("input, select, textarea, button, [href]")?.focus();
-    return () => { before?.focus?.(); };
+    return () => {
+      // The URL close commits the replacement list before the next paint.
+      doc.defaultView?.requestAnimationFrame(() => restoreListFocus(doc, before, key));
+    };
   }, []);
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") { event.preventDefault(); ref.current?.querySelector<HTMLElement>("[data-ops-close]")?.click(); return; }

@@ -1,4 +1,5 @@
 import React from "react";
+import { WideStatus } from "../wide-status";
 import Link from "next/link";
 import type { Locale } from "../../../../i18n";
 import { leaseEndCopy } from "../../../../i18n/lanes/b124-lease-end";
@@ -41,11 +42,13 @@ export function billName(charge: StopCharge, month: string, locale: Locale): str
 }
 
 /** The status cell's text when B-124 owns it, else null (today's text renders). */
-export function leaseEndStatus(bill: MoneyMonthBill, locale: Locale): React.ReactNode | null {
+export function leaseEndStatus(bill: MoneyMonthBill, locale: Locale, wide = false): React.ReactNode | null {
   const view = moneyStopPresentation(bill.status, bill.leaseEnd);
   if (view.status === "stop" && bill.leaseEnd?.stop) {
+    if (wide) return <WideStatus status="stopped">{stopLabel(bill.leaseEnd.stop.kind, locale)}</WideStatus>;
     return <span className="v3-money-status v3-money-stopped" data-testid="money-stopped">{stopLabel(bill.leaseEnd.stop.kind, locale)}</span>;
   }
+  if (view.status === "leaseEnd" && wide) return <WideStatus status="due_today">{leaseEndCopy(locale).leaseEnded}</WideStatus>;
   if (view.status === "leaseEnd") return <span className="v3-money-status v3-money-lease-end" data-testid="money-lease-end">{leaseEndCopy(locale).leaseEnded}</span>;
   return null;
 }
@@ -72,8 +75,8 @@ export function leaseEndAmount(bill: MoneyMonthBill): string | null {
   return bill.leaseEnd && !bill.leaseEnd.counted && bill.leaseEnd.stop ? bill.leaseEnd.stop.amountMinor : null;
 }
 
-export function LeaseEndActions({ bill, month, locale, view, logHref, tenant }: {
-  bill: MoneyMonthBill; month: string; locale: Locale; view: LeaseEndView; logHref: string; tenant: string;
+export function LeaseEndActions({ bill, month, locale, view, logHref, tenant, oneAction = false }: {
+  bill: MoneyMonthBill; month: string; locale: Locale; view: LeaseEndView; logHref: string; tenant: string; oneAction?: boolean;
 }) {
   const end = bill.leaseEnd;
   if (!end) return null;
@@ -82,12 +85,14 @@ export function LeaseEndActions({ bill, month, locale, view, logHref, tenant }: 
   const collectible = end.counted && bill.status !== "paid";
   const history = view.history?.leaseId === bill.leaseId ? view.history.data : null;
   const remaining = moneyLabel(bill.remainingMinor, bill.currency, locale);
+  const stop = view.canStop && end.canStop && collectible;
+  const historyAction = view.canRead && presentation.history;
   return <span className="v3-money-lease-actions" data-testid="money-lease-actions">
-    {view.remind && end.ended && collectible ? <Link className="btn txt" href={`/m/rent/remind/${bill.leaseId}`} data-testid="money-remind">{c.remind}</Link> : null}
+    {view.remind && end.ended && collectible && (!oneAction || (!stop && !historyAction)) ? <Link className="btn txt" href={`/m/rent/remind/${bill.leaseId}`} data-focus-key={`${bill.leaseId}:remind`} data-testid="money-remind">{c.remind}</Link> : null}
     {view.canStop && end.canStop && collectible ? <StopBillButton locale={locale} leaseId={bill.leaseId} month={month}
       bills={end.bills.map(b => ({ id: b.id, paid: b.paid, label: `${billName(b.charge, month, locale)}・${moneyLabel(b.amountMinor, bill.currency, locale)}` }))}
       line={[bill.place, tenant, end.bills.length === 1 ? "" : remaining].filter(Boolean).join("・")} /> : null}
-    {view.canRead && presentation.history ? <Link className="btn txt" href={logHref} data-testid="money-history">{c.history}</Link> : null}
+    {historyAction && (!oneAction || !stop) ? <Link className="btn txt" href={logHref} data-focus-key={`${bill.leaseId}:history`} data-testid="money-history">{c.history}</Link> : null}
     {history ? <LeaseEndHistory data={history} locale={locale} /> : null}
   </span>;
 }

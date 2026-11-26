@@ -1276,3 +1276,29 @@ test("paper UI page registry: OFF or failed admission reads no input/data and wr
     assert.deepEqual(calls, ["consent", "session", "paper-admission", "notFound"]);
   }
 });
+
+// S3ALINE-AUTH-6: dedicated routes have no request, cookie, provider or business access before the gate.
+const s3lineRoutes = [
+  {path:"src/app/api/esign/line/start/route.ts",method:"POST"},
+  {path:"src/app/api/esign/line/callback/route.ts",method:"GET"},
+] as const;
+test("S3ALINE-AUTH-6 endpoint registry: every e-sign LINE route OFF/throwing returns 404 before input",async()=>{
+  const actual=readdirSync('src/app/api/esign/line').map(x=>`src/app/api/esign/line/${x}/route.ts`).sort();
+  assert.deepEqual(actual,s3lineRoutes.map(x=>x.path).sort());
+  for(const route of s3lineRoutes)for(const mode of ['off','throw']){
+    let business=0;
+    const mod=compile(read(route.path),{
+      '@/server/consent-gate':{requireCurrentConsent:async()=>null},
+      '@/server/session':{readSession:async()=>({kind:'tenant',role:null})},
+      '@/server/errors':{logServerError:()=>{}},
+      '@/server/b017-custom-role-governance':{guardEffectiveSession:async(s:unknown)=>s},
+      '@/server/esign/line-identity':{lineIdentity:{available:async()=>{if(mode==='throw')throw new Error('lookup');return false;}}},
+      '@/server/esign/line-routes':{esignLineHandlers:{start:()=>{business++;},callback:()=>{business++;}}},
+    });
+    const fn=mod[route.method] as ((r:Request,ctx:unknown)=>Promise<Response>) & {[FLAG_GATE]:string};
+    assert.equal(fn[FLAG_GATE],'esign_line_identity');
+    const poison=new Proxy({},{get(){throw new Error('input read');}}) as Request;
+    assert.equal((await fn(poison,{})).status,404);
+    assert.equal(business,0);
+  }
+});

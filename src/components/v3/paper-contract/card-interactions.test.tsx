@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import ts from "typescript";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as views from "./views";
+import { EsignCardV3 } from "../m/leases/esign-card";
 import * as dates from "./dates";
 import * as request from "./request";
 import { paperCopy } from "./copy";
@@ -28,7 +29,7 @@ function harness(overrides: Record<string, unknown> = {}, initial = props) {
       return [cells[at], (value: unknown) => { cells[at] = typeof value === "function" ? value(cells[at]) : value; }]; },
     useRef(initial: unknown) { const at = cursor++; if (!(at in cells)) cells[at] = { current: initial }; return cells[at]; },
   };
-  const mocks: Record<string, unknown> = { react: hooks, "./views": views, "./copy": { paperCopy }, "./dates": dates,
+  const mocks: Record<string, unknown> = { "../m/leases/esign-card": { EsignCardV3 }, react: hooks, "./views": views, "./copy": { paperCopy }, "./dates": dates,
     "./request": { ...request, ...overrides }, "next/navigation": { useRouter: () => ({ refresh() { refreshed++; } }) },
     "../../../server/esign/actions-v3": { actionEsignStep3: async () => { throw Error("unexpected online write"); } } };
   const code = ts.transpileModule(readFileSync("src/components/v3/paper-contract/card.tsx", "utf8"), {

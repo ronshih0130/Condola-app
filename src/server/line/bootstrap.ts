@@ -34,8 +34,8 @@ export function createLiffBootstrap(persona: LinePersona) {
     if (flow) {
      // Vendor gates are checked before the browser proof is read (B-035 strict OFF order).
      if (persona === "vendor") await lineTransaction(async c => {
-      const f = (await c.query("SELECT org_id,persona FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(flow)])).rows[0];
-      if (!f || f.persona !== "vendor") throw new LineError(404, "not_found");
+      const f = (await c.query("SELECT org_id,persona,kind FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(flow)])).rows[0];
+      if (!f || f.kind === "esign_identity" || f.persona !== "vendor") throw new LineError(404, "not_found");
       await channelOn(c, f.org_id, "vendor");
      });
      proof = browserProof(request);

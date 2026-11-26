@@ -1,3 +1,7 @@
+import { ResponsiveList } from "../components/v3/m/responsive-list";
+import { listSlots } from "./b131-render-fixtures";
+import { WideStatus } from "../components/v3/m/wide-status";
+import { WideMoneyTable } from "../components/v3/m/money/wide-money";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -169,12 +173,13 @@ test("copy: every approved string is in the lane verbatim; the history line keep
 const stub = ({ line, bills }: { line: string; bills: { id: string; label: string; paid: boolean }[] }) =>
   <button data-testid="money-stop" data-line={line} data-bills={bills.map(b => `${b.id}|${b.label}|${b.paid}`).join(",")}>不再收這筆</button>;
 const uiOf = () => compile("src/components/v3/m/money/lease-end.tsx", {
+  "../wide-status": { WideStatus },
   "next/link": { __esModule: true, default: "a" }, "../../../../i18n/lanes/b124-lease-end": leaseEndLane,
   "../../../../server/b124-lease-end": b124, "../../../../server/format": format, "./stop-dialog": { StopBillButton: stub },
 }) as typeof import("../components/v3/m/money/lease-end");
 const viewOf = () => compile("src/components/v3/m/money/money.tsx", {
   "next/link": { __esModule: true, default: "a" }, "../../../../i18n": i18n,
-  "../../../../i18n/lanes/brand-v3-money": moneyCopy, "../../../../i18n/lanes/brand-v3": brand, "../../../../i18n/lanes/notification-center": center,
+  "../responsive-list": { ResponsiveList }, "./wide-money": { WideMoneyTable }, "../../../../i18n/lanes/brand-v3-money": moneyCopy, "../../../../i18n/lanes/brand-v3": brand, "../../../../i18n/lanes/notification-center": center,
   "../../../../server/actions": { actionConfirmPayment: async () => {} },
   "../../../../server/money-page": { isMoneySummaryTab, moneyReadStatus, adjacentMoneyMonth: () => "2026-10", moneyBillMatchesTab: (row: MoneyMonthBill, tab: string) => tab === "all" || row.status === tab,
     moneyHref: (m: string, t: string) => `/m/payments?month=${m}&tab=${t}` },
@@ -690,4 +695,34 @@ test("money page (payment review 2 NIT): a stopped-only month shows its stopped 
   assert.equal(stoppedOnly.empty, false, "B-124 S2: a stopped-only month showed 目前沒有資料。 next to its stopped bill");
   const nothing = await renderMoneyPage([true], []);
   assert.equal(nothing.rows, 0); assert.equal(nothing.empty, true, "B-124 S2: an empty month lost 目前沒有資料。");
+});
+
+test("MGT-166-AC1/AC7: wide lease-end row has one action, narrow projection keeps all approved actions", () => {
+  const ui = uiOf();
+  const view = { ui: ui.leaseEndUi, canStop: true, canRead: true, remind: true, history: null };
+  const props = { bill: row("overdue", LEASE, ended()), month: "2026-11", locale: "zh-TW" as const, view, logHref: "/m/payments?log=synthetic", tenant: "Synthetic" };
+  const wide = renderToStaticMarkup(<ui.LeaseEndActions {...props} oneAction />);
+  assert.match(wide, /data-testid="money-stop"/);
+  assert.doesNotMatch(wide, /data-testid="money-remind"|data-testid="money-history"/);
+  const narrow = renderToStaticMarkup(<ui.LeaseEndActions {...props} />);
+  assert.match(narrow, /data-testid="money-stop"/);
+  assert.match(narrow, /data-testid="money-remind"/);
+});
+
+
+test("MGT-166-AC7: MoneyPage filteredTotals uses shared lease-end tone and exactly one wide action", () => {
+  need();
+  const rows=[row("due_today",LEASE,ended())];
+  const bills={state:"ready" as const,month:"2026-11",today:"2026-11-25",timezone:"Asia/Taipei",population:"rent_roll_active_unarchived" as const,
+    counts:{all:1,paid:0,reported:0,overdue:0,due_today:1,future:0},filteredCount:1,totals:[],outstanding:{leaseCount:1,currencies:[]},rows,nextCursor:null,
+    filteredTotals:[{status:"due_today" as const,currency:"TWD",count:1,totalMinor:"300000",confirmedMinor:"0",remainingMinor:"300000"}]};
+  // Spec-Change: hub #135 / MGT-166-AC7: only the selected table mounts.
+  const node=viewOf()({session:admin,month:"2026-11",tab:"all",bills,reports:{state:"forbidden"},
+    leaseEnd:{ui:uiOf().leaseEndUi,canStop:true,canRead:true,remind:true,history:null}});
+  const html=renderToStaticMarkup(node);
+  const wide=renderToStaticMarkup(listSlots(node).wide);
+  assert.match(wide,/v3-wide-info/); assert.match(wide,/已退租・待收/);
+  assert.equal((wide.match(/data-testid="money-stop"/g)??[]).length,1);
+  assert.doesNotMatch(wide,/data-testid="money-remind"/);
+  assert.match(html,/data-testid="money-remind"/); // unchanged narrow action
 });

@@ -1,0 +1,33 @@
+/* Approved R14/R15/R18/R19/R22 signing frames; isolated from the v2 section. */
+html[data-brand="v2"][data-brand-v3] :is(.v3-esign,.v3-esign-dialog) { color:var(--c-text); background:var(--c-surface); border:1px solid var(--c-border); border-radius:var(--r-lg); padding:24px; min-width:0; }
+html[data-brand="v2"][data-brand-v3] .v3-esign { margin-block:24px; }
+html[data-brand="v2"][data-brand-v3] :is(.v3-esign,.v3-esign-dialog) :is(h2,h3,p) { margin:0; }
+html[data-brand="v2"][data-brand-v3] :is(.v3-esign,.v3-esign-dialog) h2 { font-size:20px; margin-bottom:20px; }
+html[data-brand="v2"][data-brand-v3] :is(.v3-esign,.v3-esign-dialog) h3 { font-size:18px; }
+html[data-brand="v2"][data-brand-v3] :is(.v3-esign-send,.v3-esign-dialog form) { display:grid; gap:20px; }
+html[data-brand="v2"][data-brand-v3] :is(.v3-esign,.v3-esign-dialog) fieldset { margin:0; padding:16px; border:1px solid var(--c-border); border-radius:var(--r-lg); min-width:0; }
+html[data-brand="v2"][data-brand-v3] :is(.v3-esign,.v3-esign-dialog) legend { padding-inline:8px; font-weight:600; }
+html[data-brand="v2"][data-brand-v3] :is(.v3-esign,.v3-esign-dialog) .btn { display:inline-flex; align-items:center; justify-content:center; min-height:44px; border:1px solid var(--c-border); border-radius:var(--r-btn); padding:10px 18px; color:var(--c-brand-ink); background:transparent; font:inherit; text-decoration:none; cursor:pointer; }
+html[data-brand="v2"][data-brand-v3] :is(.v3-esign,.v3-esign-dialog) .btn.pri { background:var(--c-primary); border-color:var(--c-primary); color:var(--c-on-primary); }
+html[data-brand="v2"][data-brand-v3] :is(.v3-esign,.v3-esign-dialog) .btn.txt { border-color:transparent; }
+html[data-brand="v2"][data-brand-v3] :is(.v3-esign,.v3-esign-dialog) :disabled { opacity:.55; cursor:default; }
+html[data-brand="v2"][data-brand-v3] :is(.v3-esign,.v3-esign-dialog) :is(a,button,input,select,textarea,summary):focus-visible { outline:2px solid var(--c-focus); outline-offset:3px; }
+html[data-brand="v2"][data-brand-v3] .v3-esign-note, html[data-brand="v2"][data-brand-v3] .v3-esign-choice small { display:block; color:var(--c-text-2); font-size:14px; line-height:1.6; }
+html[data-brand="v2"][data-brand-v3] .v3-esign-choice { display:flex; align-items:center; gap:12px; min-height:44px; padding-block:8px; }
+html[data-brand="v2"][data-brand-v3] .v3-esign-person { display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding-block:16px; border-bottom:1px solid var(--c-divider); }
+html[data-brand="v2"][data-brand-v3] .v3-esign-person > div:first-child { flex:1; min-width:10em; }
+html[data-brand="v2"][data-brand-v3] .v3-esign-person > p, html[data-brand="v2"][data-brand-v3] .v3-esign-foreign { flex-basis:100%; }
+html[data-brand="v2"][data-brand-v3] .v3-esign-foreign { display:flex; align-items:center; gap:8px; min-height:44px; font-size:14px; }
+html[data-brand="v2"][data-brand-v3] .v3-esign-badge { background:var(--c-surface-2); color:var(--c-text-2); border-radius:var(--r-btn); padding:4px 10px; font-size:14px; }
+html[data-brand="v2"][data-brand-v3] .v3-esign-field { display:grid; gap:8px; }
+html[data-brand="v2"][data-brand-v3] :is(.v3-esign,.v3-esign-dialog) :is(input:not([type=radio]):not([type=checkbox]):not([type=hidden]),select,textarea) { display:block; width:100%; min-width:0; box-sizing:border-box; min-height:44px; padding:10px 14px; border:1px solid var(--c-border); border-radius:var(--r-md); background:var(--c-surface); color:var(--c-text); font:inherit; }
+html[data-brand="v2"][data-brand-v3] .v3-esign-lead { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:16px; padding:20px; background:var(--c-surface-2); border-radius:var(--r-lg); }
+html[data-brand="v2"][data-brand-v3] .v3-esign-people { list-style:none; margin:0; padding:0; }
+html[data-brand="v2"][data-brand-v3] :is(.v3-esign-method,.v3-esign-log) { display:grid; grid-template-columns:auto minmax(0,1fr); gap:12px; }
+html[data-brand="v2"][data-brand-v3] :is(.v3-esign-method,.v3-esign-log) dd { margin:0; overflow-wrap:anywhere; }
+html[data-brand="v2"][data-brand-v3] .v3-esign-actions { display:flex; flex-wrap:wrap; gap:12px; margin-block:16px; }
+html[data-brand="v2"][data-brand-v3] .v3-esign-alert { color:var(--c-danger); }
+html[data-brand="v2"][data-brand-v3] .v3-esign-dialog { width:min(540px,calc(100vw - 32px)); max-height:calc(100dvh - 32px); box-sizing:border-box; overflow:auto; }
+html[data-brand="v2"][data-brand-v3] .v3-esign-dialog::backdrop { background:rgb(0 0 0 / .35); }
+html[data-brand="v2"][data-brand-v3] .v3-esign-dialog section { padding-block:16px; border-bottom:1px solid var(--c-divider); }
+@media (max-width:50em) { html[data-brand="v2"][data-brand-v3] :is(.v3-esign,.v3-esign-dialog) { padding:16px; } }

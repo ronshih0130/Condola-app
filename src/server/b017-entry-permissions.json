@@ -528,5 +528,7 @@
   "src/server/b057-lease-actions.ts#actionOpsLeaseGap": "leases.edit",
   "src/server/b057-pay-confirm.ts#brandPayConfirm": "pay.record",
   "src/server/b057-actions.ts#actionOpsDispatchNote": "tickets.update",
-  "src/server/b057-repairs.ts#estimatePending": "tickets.update"
+  "src/server/b057-repairs.ts#estimatePending": "tickets.update",
+  "src/app/api/esign/line/start/route.ts#POST": null,
+  "src/app/api/esign/line/callback/route.ts#GET": null
 }
