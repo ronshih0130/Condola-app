@@ -12,18 +12,10 @@ export async function captureHandoverBeforeDemoReset(client: Client) {
   // Settlement writers take ROW SHARE here. Drain them before private locks,
   // but allow ACCESS SHARE flag reads (unlike ACCESS EXCLUSIVE).
   await client.query("LOCK TABLE public.platform_settings IN EXCLUSIVE MODE");
-  // Synthetic operator reset only: tombstone before removing immutable references.
-  const screenshots = await client.query<{present:boolean}>("SELECT to_regclass('app.b086_upload_intents') IS NOT NULL AS present");
-  if (screenshots.rows[0].present) {
-    await client.query("LOCK TABLE app.b086_upload_intents,app.b086_report_screenshots,app.b086_report_screenshot_links IN ACCESS EXCLUSIVE MODE");
-    await client.query("INSERT INTO app.handover_gc_tombstones(storage_path,reason) SELECT storage_path,'demo_reset' FROM app.b086_upload_intents ON CONFLICT(storage_path) DO NOTHING");
-    for (const name of ["b086_report_screenshot_links","b086_report_screenshots","b086_upload_intents"]) {
-      await client.query(`ALTER TABLE app.${name} DISABLE TRIGGER USER`);
-      await client.query(`DELETE FROM app.${name}`);
-      await client.query(`ALTER TABLE app.${name} ENABLE TRIGGER USER`);
-    }
-  }
   const evidence = await client.query<{ present: boolean }>("SELECT to_regclass('app.b011_evidence_assets') IS NOT NULL AS present");
+  const screenshots = await client.query<{ present: boolean }>("SELECT to_regclass('app.b086_upload_intents') IS NOT NULL AS present");
+  // B-086 tables join the same single statement, last: no settlement or handover reader touches them.
+  const b086Tables = screenshots.rows[0].present ? ", app.b086_upload_intents, app.b086_report_screenshots, app.b086_report_screenshot_links" : "";
   // One private-table lock statement, beginning where settlement readers begin.
   // Keep the two admission/wait locks above ahead of every private table lock.
   if (evidence.rows[0].present) {
@@ -32,10 +24,19 @@ export async function captureHandoverBeforeDemoReset(client: Client) {
       app.b011_settlement_upload_intents, app.deposit_settlement_payments, app.deposit_settlement_topups,
       app.deposit_settlement_confirmations, app.deposit_settlement_revisions, app.b011_requests,
       app.handover_records, app.handover_versions, app.handover_upload_intents,
-      app.handover_attachments, app.handover_version_attachments, app.handover_replies
+      app.handover_attachments, app.handover_version_attachments, app.handover_replies${b086Tables}
       IN ACCESS EXCLUSIVE MODE`);
   } else {
-    await client.query(`LOCK TABLE app.handover_records, app.handover_versions, app.handover_upload_intents, app.handover_attachments, app.handover_version_attachments, app.handover_replies IN ACCESS EXCLUSIVE MODE`);
+    await client.query(`LOCK TABLE app.handover_records, app.handover_versions, app.handover_upload_intents, app.handover_attachments, app.handover_version_attachments, app.handover_replies${b086Tables} IN ACCESS EXCLUSIVE MODE`);
+  }
+  if (screenshots.rows[0].present) {
+    // Synthetic operator reset only: tombstone before removing immutable references.
+    await client.query("INSERT INTO app.handover_gc_tombstones(storage_path,reason) SELECT storage_path,'demo_reset' FROM app.b086_upload_intents ON CONFLICT(storage_path) DO NOTHING");
+    for (const name of ["b086_report_screenshot_links","b086_report_screenshots","b086_upload_intents"]) {
+      await client.query(`ALTER TABLE app.${name} DISABLE TRIGGER USER`);
+      await client.query(`DELETE FROM app.${name}`);
+      await client.query(`ALTER TABLE app.${name} ENABLE TRIGGER USER`);
+    }
   }
   if (evidence.rows[0].present) {
     await client.query(`INSERT INTO app.handover_gc_tombstones(storage_path,reason)
