@@ -24,13 +24,13 @@ function config() {
   return { url, key };
 }
 function encoded(path: string) { return path.split("/").map(encodeURIComponent).join("/"); }
-async function request(method: string, path: string) {
+async function request(method: string, path: string, signal?: AbortSignal) {
   const { url, key } = config();
-  try { return await fetch(`${url}/storage/v1${path}`, { method, cache: "no-store", signal: AbortSignal.timeout(10000), headers: { authorization: `Bearer ${key}`, apikey: key } }); }
+  try { return await fetch(`${url}/storage/v1${path}`, { method, cache: "no-store", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000), headers: { authorization: `Bearer ${key}`, apikey: key } }); }
   catch { throw new FlowError("errors.photoStorage"); }
 }
-export async function readHandoverObject(path: string): Promise<Uint8Array> {
-  const response = await request("GET", `/object/${HANDOVER_BUCKET}/${encoded(path)}`);
+export async function readHandoverObject(path: string, signal?: AbortSignal): Promise<Uint8Array> {
+  const response = await request("GET", `/object/${HANDOVER_BUCKET}/${encoded(path)}`, signal);
   if (!response.ok || !response.body) throw new FlowError("errors.photoStorage");
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -52,12 +52,12 @@ export async function deleteHandoverObject(path: string) {
 }
 
 /** Store verified bytes under a path for which no client upload grant exists. */
-export async function sealHandoverObject(path: string, bytes: Uint8Array, mime: string, hash: string) {
+export async function sealHandoverObject(path: string, bytes: Uint8Array, mime: string, hash: string, signal?: AbortSignal) {
   const { url, key } = config();
   let response: Response;
   try {
     response = await fetch(`${url}/storage/v1/object/${HANDOVER_BUCKET}/${encoded(path)}`, {
-      method: "POST", cache: "no-store", signal: AbortSignal.timeout(10000),
+      method: "POST", cache: "no-store", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000),
       headers: { authorization: `Bearer ${key}`, apikey: key, "content-type": mime, "x-upsert": "false" },
       body: Buffer.from(bytes),
     });
@@ -66,6 +66,7 @@ export async function sealHandoverObject(path: string, bytes: Uint8Array, mime: 
   // accept an existing object only after independently reading matching bytes.
   // This also avoids depending on a particular duplicate-object status code.
   if (!response.ok) await response.body?.cancel().catch(() => undefined);
-  const stored = await readHandoverObject(path);
+  signal?.throwIfAborted();
+  const stored = await readHandoverObject(path, signal);
   if (handoverBytes(stored, mime, bytes.length) !== hash) throw new FlowError("errors.photoStorage");
 }
