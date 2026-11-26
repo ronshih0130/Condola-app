@@ -31,13 +31,14 @@ async function connection() {
   try { await c.connect(); return c; }
   catch (e) { try { await c.end(); clients.delete(c); } finally { throw e; } }
 }
+async function serviceRole(c: Client) { await c.query("SET LOCAL ROLE service_role"); }
 async function gw(name: string, args: unknown[], who: keyof typeof USERS = "admin", client?: Client, org = ORG_ID, scope: { live?: string; env?: string; pin?: string; envPin?: string } = {}): Promise<Answer> {
   let c = client;
   try {
     c ??= await connection();
     await c.query("BEGIN");
     await c.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env',$3,true)", [USERS[who], scope.pin ?? org, scope.envPin ?? scope.env ?? "live"]);
-    await c.query("SET LOCAL ROLE service_role");
+    await serviceRole(c);
     const all = [org, scope.live ?? org, scope.env ?? "live", sid[who], ...args];
     const out = (await c.query(`SELECT app.${name}(${all.map((_, i) => `$${i + 1}`).join(",")}) r`, all)).rows[0].r;
     await c.query("COMMIT"); return out;
@@ -171,8 +172,15 @@ test("E08 MGT-107-AC7: accountant uploads/reads; maintenance and wrong org refus
   assert.equal(a.status, "saved");
   assert.ok(await gw("b011_evidence_read", ["staff", lease, f.id, 1, f.line, a.evidenceId], "accountant"));
   await assert.rejects(gw("b011_attach_evidence", attachArgs(f, i), "maintenance"), denied);
-  const wrong = await gw("b011_attach_evidence", attachArgs(f, i), "admin", undefined, ORG2_ID).catch(() => null);
-  assert.notEqual(wrong?.status, "saved");
+  const counts = async () => (await db.query(`SELECT
+    (SELECT count(*)::int FROM app.deposit_settlement_evidence) AS links,
+    (SELECT count(*)::int FROM app.b011_evidence_assets) AS assets,
+    (SELECT count(*)::int FROM public.audit_log) AS audit`)).rows[0];
+  const before = await counts();
+  // ORG2 is outside flags()'s allowlist: refusal precedes admission and all writes.
+  const wrong = await gw("b011_attach_evidence", attachArgs(f, i), "admin", undefined, ORG2_ID);
+  assert.equal(wrong.status, "disabled");
+  assert.deepEqual(await counts(), before, "wrong-org attach must not write evidence links, assets or audit rows");
 });
 test("E09 MGT-107-AC2: no evidence or pending upload never blocks send", async () => {
   const f = await fixture(); await prepare(f); assert.equal((await send(f)).status, "saved");
@@ -380,4 +388,144 @@ test("R03: intent deadline expiring behind header lock refuses attach", async ()
   const result = await hold("SELECT 1 FROM app.deposit_settlement_records WHERE id=$1 FOR UPDATE", [f.id], c => gw("b011_attach_evidence", attachArgs(f, i), "admin", c), async () => { await new Promise(r => setTimeout(r, 400)); });
   assert.ok("value" in result); assert.equal(result.value.status, "invalid");
   assert.equal((await db.query("SELECT count(*)::int n FROM app.deposit_settlement_evidence")).rows[0].n, 0);
+});
+
+const guardError = (message: string) => (e: unknown) => (e as { code?: string }).code === "23514" && (e as Error).message === message;
+test("LPQ-69 S3 MGT-107-AC7: owner asset INSERT requires uploaded intent and matching hash", async () => {
+  assert.equal((await db.query("SELECT current_user=pg_get_userbyid(proowner) AS owner FROM pg_proc WHERE oid='app.b011_open'::regproc")).rows[0].owner, true);
+  const f = await fixture(), i = await prepare(f);
+  const insert = () => db.query(`INSERT INTO app.b011_evidence_assets(org_id,lease_id,settlement_id,origin_line_id,kind,upload_intent_id,file_name,mime,size_bytes,sha256,storage_path,created_by,created_at,verified_at)
+    SELECT org_id,lease_id,settlement_id,line_id,'settlement_upload',id,file_name,mime,size_bytes,$2,storage_path,actor_id,created_at,coalesce(verified_at,clock_timestamp())
+    FROM app.b011_settlement_upload_intents WHERE id=$1`, [i, "b".repeat(64)]);
+  await assert.rejects(insert(), guardError("Unverified upload asset"));
+  await verify(f, i);
+  await assert.rejects(insert(), guardError("Unverified upload asset"));
+});
+test("LPQ-69 S3: owner cannot delete/truncate sent links/assets or insert cross-version links", async () => {
+  const f = await fixture(), i = await prepare(f); await verify(f, i); const a = await attach(f, i); f.rev++; await send(f);
+  for (const table of ["deposit_settlement_evidence", "b011_evidence_assets"]) {
+    await assert.rejects(db.query(`DELETE FROM app.${table} WHERE settlement_id=$1`, [f.id]), guardError("Evidence is immutable"));
+    // Include referencing tables to reach the trigger rather than PostgreSQL's FK truncate check.
+    await db.query("BEGIN");
+    try { await assert.rejects(db.query(`TRUNCATE app.${table} CASCADE`), guardError(table === "deposit_settlement_evidence" ? "Deposit settlement history is append-only" : "Evidence is immutable")); }
+    finally { await db.query("ROLLBACK"); }
+  }
+  const correction = await gw("b011_edit_draft", [randomUUID(), lease, f.id, f.rev + 1, "begin_correction", null, null, null, null, null, null]);
+  assert.equal(correction.status, "saved");
+  await assert.rejects(db.query(`INSERT INTO app.deposit_settlement_evidence(org_id,lease_id,settlement_id,line_id,version_no,asset_id,kind,created_by)
+    VALUES($1,$2,$3,$4,1,$5,'settlement_upload',$6)`, [ORG_ID, lease, f.id, f.line, a.assetId, USERS.admin]), guardError("Invalid evidence link"));
+});
+test("LPQ-69 OWN-22/TEN-48: sent JSON hides staff and raw handover provenance", async () => {
+  const f = await fixture(), s = await source(); await handover(f, s); f.rev++; await send(f);
+  const tenant = JSON.stringify(await gw("b011_view", ["tenant", lease], "tenant"));
+  for (const key of ["createdBy", "handoverRecordId", "handoverVersionId", "handoverAttachmentId"]) assert.equal(tenant.includes(key), false, key);
+  const staff = JSON.stringify(await gw("b011_view", ["staff", lease]));
+  assert.ok(staff.includes("createdBy")); assert.ok(staff.includes(s.record));
+});
+test("LPQ-69 MGT-131-AC6: picker omits superseded handover versions", async () => {
+  const f = await fixture(), s = await source();
+  assert.equal((await gw("b011_handover_evidence_picker", [lease, f.id, f.line]) as unknown as unknown[]).length, 1);
+  await db.query("INSERT INTO app.handover_versions(org_id,lease_id,record_id,revision,note,created_by) VALUES($1,$2,$3,2,'',$4)", [ORG_ID, lease, s.record, USERS.admin]);
+  assert.deepEqual(await gw("b011_handover_evidence_picker", [lease, f.id, f.line]), []);
+});
+
+// Exercise the actual upload adapter with real transactions, but no real storage/outbound.
+async function adapterUpload(f: F, intentId: string, duringStorage: () => Promise<void>) {
+  const { uploadSettlementEvidenceBytes } = await import("./deposit-settlement-evidence");
+  const transaction: typeof import("./db").svc = async (userId, fn) => {
+    const c = await connection();
+    try {
+      await c.query("BEGIN");
+      await c.query("SELECT set_config('request.jwt.claim.sub',$1,true)", [userId]);
+      await serviceRole(c);
+      const out = await fn(c); await c.query("COMMIT"); return out;
+    } catch (error) { await c.query("ROLLBACK"); throw error; }
+    finally { await close(c); }
+  };
+  const session = { kind: "staff", role: "admin", orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", sessionId: sid.admin, userId: USERS.admin } as import("./types").Session;
+  return uploadSettlementEvidenceBytes(session, { leaseId: lease, settlementId: f.id, lineId: f.line, intentId }, Buffer.from("%PDF-test"), { transaction, seal: duringStorage });
+}
+test("LPQ-69 S1 MGT-107-AC7: slow storage permits org update/session revocation; final seal refuses", async () => {
+  const f = await fixture(), i = await prepare(f); let changed = false;
+  try {
+    await assert.rejects(adapterUpload(f, i, async () => {
+      await db.query("BEGIN");
+      try {
+        await db.query("SET LOCAL lock_timeout='500ms'");
+        await db.query("UPDATE public.organizations SET name=name WHERE id=$1", [ORG_ID]);
+        await db.query("UPDATE public.auth_sessions SET revoked_at=clock_timestamp() WHERE id=$1", [sid.admin]);
+        await db.query("COMMIT"); changed = true;
+      } catch (error) { await db.query("ROLLBACK"); throw error; }
+    }), (e: unknown) => (e as { code?: string }).code === "42501");
+    assert.equal(changed, true, "both updates must finish while storage is pending");
+    assert.equal((await db.query("SELECT status FROM app.b011_settlement_upload_intents WHERE id=$1", [i])).rows[0].status, "pending");
+  } finally { await db.query("UPDATE public.auth_sessions SET revoked_at=NULL WHERE id=$1", [sid.admin]); }
+});
+test("LPQ-69 S1: line removed during storage cannot be sealed", async () => {
+  const f = await fixture(), i = await prepare(f);
+  await assert.rejects(adapterUpload(f, i, async () => {
+    const r = await gw("b011_edit_draft", [randomUUID(), lease, f.id, f.rev, "remove_line", f.line, null, null, null, null, null]);
+    assert.equal(r.status, "saved");
+  }), (e: unknown) => (e as { code?: string }).code === "42501");
+  assert.equal((await db.query("SELECT status FROM app.b011_settlement_upload_intents WHERE id=$1", [i])).rows[0].status, "pending");
+  assert.equal((await db.query("SELECT count(*)::int n FROM app.b011_evidence_assets WHERE settlement_id=$1", [f.id])).rows[0].n, 0);
+});
+test("LPQ-69 S1: concurrent hashes retain exactly one winning intent hash", async () => {
+  const f = await fixture(), i = await prepare(f);
+  const hashes = ["a".repeat(64), "b".repeat(64)];
+  const results = await Promise.allSettled(hashes.map(hash => gw("b011_evidence_bytes", [lease, f.id, f.line, i, hash])));
+  assert.equal(results.filter(r => r.status === "fulfilled").length, 1);
+  const loser = results.find(r => r.status === "rejected") as PromiseRejectedResult;
+  assert.ok(guardError("Upload hash conflict")(loser.reason));
+  const winner = results.findIndex(r => r.status === "fulfilled");
+  assert.equal((await db.query("SELECT sha256 FROM app.b011_settlement_upload_intents WHERE id=$1", [i])).rows[0].sha256, hashes[winner]);
+});
+
+test("LPQ-69 NIT: owner portal projection also removes provenance from sent evidence", async () => {
+  const f = await fixture(), s = await source(); await handover(f, s); f.rev++; await send(f);
+  const owner = (await db.query(`SELECT c.user_id FROM public.leases l JOIN public.property_owners po ON po.org_id=l.org_id AND po.property_id=l.property_id
+    JOIN public.contacts c ON c.id=po.owner_contact_id AND c.org_id=po.org_id WHERE l.id=$1 AND c.user_id IS NOT NULL LIMIT 1`, [lease])).rows[0];
+  const who = Object.keys(USERS).find(k => USERS[k as keyof typeof USERS] === owner.user_id) as keyof typeof USERS;
+  assert.ok(who);
+  const view = JSON.stringify(await gw("b011_view", ["owner", lease], who));
+  for (const key of ["createdBy", "handoverRecordId", "handoverVersionId", "handoverAttachmentId"]) assert.equal(view.includes(key), false, key);
+  assert.ok(view.includes("evidenceId"));
+});
+test("LPQ-69 NIT: picker does not wait for settlement header or line row locks", async () => {
+  const f = await fixture(); await source(); let blocker: Client | undefined;
+  try {
+    blocker = await connection(); await blocker.query("BEGIN");
+    await blocker.query("SELECT 1 FROM app.deposit_settlement_records WHERE id=$1 FOR UPDATE", [f.id]);
+    await blocker.query("SELECT 1 FROM app.deposit_settlement_lines WHERE id=$1 FOR UPDATE", [f.line]);
+    const result = await gw("b011_handover_evidence_picker", [lease, f.id, f.line]);
+    assert.ok(Array.isArray(result)); assert.equal(result.length, 1);
+  } finally { await close(blocker); }
+});
+test("LPQ-69 S2: reset waiting on records leaves evidence readable (no inverted table lock)", async () => {
+  const f = await fixture(), i = await prepare(f); await verify(f, i); await attach(f, i);
+  let reader: Client | undefined, resetter: Client | undefined, pending: Promise<void> | undefined;
+  const previous = process.env.DEMO_MODE; process.env.DEMO_MODE = "true";
+  try {
+    reader = await connection(); resetter = await connection();
+    await reader.query("BEGIN");
+    await reader.query("SELECT id FROM app.deposit_settlement_records WHERE id=$1", [f.id]);
+    await resetter.query("BEGIN");
+    await resetter.query("SET LOCAL statement_timeout='5s'");
+    const pid = (await resetter.query("SELECT pg_backend_pid() p")).rows[0].p;
+    pending = captureHandoverBeforeDemoReset(resetter);
+    // Attach a handler immediately; still await the original promise for its verdict.
+    void pending.catch(() => undefined);
+    let waiting = false;
+    for (let n = 0; n < 100; n++) {
+      if ((await db.query("SELECT wait_event_type FROM pg_stat_activity WHERE pid=$1", [pid])).rows[0]?.wait_event_type === "Lock") { waiting = true; break; }
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(waiting, true);
+    await reader.query("SET LOCAL lock_timeout='500ms'");
+    assert.equal((await reader.query("SELECT id FROM app.deposit_settlement_evidence WHERE settlement_id=$1", [f.id])).rowCount, 1);
+    await reader.query("COMMIT"); await pending;
+  } finally {
+    try { await cleanup([() => close(reader), async () => { await pending; }, () => close(resetter)]); }
+    finally { if (previous === undefined) delete process.env.DEMO_MODE; else process.env.DEMO_MODE = previous; }
+  }
 });

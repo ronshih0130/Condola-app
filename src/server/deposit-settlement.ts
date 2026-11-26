@@ -328,7 +328,7 @@ export async function depositSettlementView(input: Session, leaseId: string, dep
       if (!Array.isArray(lines)) throw new Error("Invalid settlement lines");
       return lines.map((line: Record<string, unknown>) => {
         if (!line || typeof line !== "object") throw new Error("Invalid settlement line");
-        return { ...line, evidence: parseSettlementEvidenceList(line.evidence) };
+        return { ...line, evidence: parseSettlementEvidenceList(line.evidence, session.kind === "staff") };
       });
     };
     const versions = v.versions.map((version: Record<string, unknown>) => ({ ...version, lines: normalizeLines(version.lines) }));
