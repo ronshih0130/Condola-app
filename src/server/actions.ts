@@ -331,6 +331,7 @@ export async function actionRecordPayment(formData: FormData) {
       last5: text(formData.get("last5")).trim(),
       reference: text(formData.get("reference")),
       requestId: text(formData.get("requestId")) || undefined,
+      ...(formData.has("screenshotIntentId") ? { screenshotIntentId: text(formData.get("screenshotIntentId")) } : {}),
     });
     redirect(staff ? `/m/leases/${leaseId}?tab=ledger` : "/t/pay?done=1");
   } catch (error) {

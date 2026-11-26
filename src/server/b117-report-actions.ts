@@ -39,6 +39,7 @@ export async function actionEditTenantReport(formData: FormData) {
     outcome = await changeTenantReport(session, {
       kind: "edit", paymentId, requestId: field(formData, "requestId"), amountMajor: Number(field(formData, "amount")),
       paidOn: field(formData, "paidOn"), last5: field(formData, "last5").trim(), reference: field(formData, "reference"),
+      ...(formData.has("screenshotIntentId") ? { screenshotIntentId: field(formData, "screenshotIntentId") } : {}),
     });
   } catch (error) {
     back(`/t/pay?edit=${encodeURIComponent(paymentId)}`, error);

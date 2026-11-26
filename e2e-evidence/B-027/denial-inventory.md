@@ -118,6 +118,8 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/paper-contract/[leaseId]/void/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/paper-contract/[leaseId]/voided/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/payee/[leaseId]/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/payment-report-screenshots/[id]/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/payment-report-screenshots/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/payments/request-status/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/pdf/leases/[id]/route.ts:1 | HTTP handler executed above |
 | src/app/api/pdf/statements/[id]/route.ts:1 | HTTP handler executed above |

@@ -82,6 +82,9 @@ test('S3ALINE-AUTH-5 hosted migration preserves ownership and grants',()=>{
 });
 
 const LEGACY_ROLE_SQL:Record<string,string> = {
+  // TEN-53 fix round 1: exact disposable-DB role fixtures; no LINE writer capability.
+  "src/server/b086-screenshot-red.integration.test.ts": "13152d24dd13d43d490d235288c80713df3aef17dbdbffa7c95711b220e3a3fb",
+  "src/server/b086-screenshots.integration.test.ts": "542ff34da521dc5c23b4ced37008991e08b44ad5f4d98ba7dec6525da9ae3ddc",
   "scripts/check-function-privileges.sh": "21084c8da6506f148816c5b19e20b8456746dd15231985c2ab671a1bd0b03ca5",
   "src/app/api/owner-repair-decision/request-id.test.ts": "f7d1444ed857cee6c9d32a2106ad12ec1b5ab9ac2957c13c580e740ff16431a0",
   "src/app/api/vendor-job/http-retry-fixture.ts": "f7d1444ed857cee6c9d32a2106ad12ec1b5ab9ac2957c13c580e740ff16431a0",

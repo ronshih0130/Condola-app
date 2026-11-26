@@ -1,3 +1,4 @@
+import { submitScreenshotReport } from "./b086-screenshots";
 import { REPAIR_CATEGORY_TICKET_CATEGORY } from "../lib/repair-category";
 import { parseRepairCategory } from "./b128-repair-category";
 import { brandV3EnabledForOrg, brandV3ReadForOrg } from "./brand-v3";
@@ -1946,7 +1947,7 @@ export async function allocateAndLedger(
 
 export async function recordPayment(
   session: Session,
-  input: { leaseId: string; amountMajor: number; paidOn: string; last5: string; reference: string; requestId?: string; method?: RecordMethod },
+  input: { leaseId: string; amountMajor: number; paidOn: string; last5: string; reference: string; requestId?: string; method?: RecordMethod; screenshotIntentId?: string },
 ) {
   session = await guardEffectiveSession(session, "pay.record");
   const amount = toMinor(input.amountMajor);
@@ -1954,6 +1955,7 @@ export async function recordPayment(
   // B-078 MGT-143-AC4: a method is staff only; an absent method keeps the legacy path byte for byte.
   if (session.kind === "tenant" && input.method !== undefined) throw new FlowError("errors.forbidden");
   const method = parseRecordMethod(input.method);
+  if (input.screenshotIntentId !== undefined) return submitScreenshotReport(session, { ...input, screenshotIntentId: input.screenshotIntentId, amountMinor: amount });
 
   if (session.kind === "tenant") {
     const paymentId = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "pay.record", async () => {

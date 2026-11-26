@@ -44,7 +44,7 @@ export async function tenantReportEditEnabledForOrg(orgId: string | null | undef
 export type ReportChangeKind = "edit" | "withdraw";
 export type ReportChangeInput = {
   paymentId: string; kind: ReportChangeKind; requestId: string;
-  amountMajor?: number; paidOn?: string; last5?: string; reference?: string;
+  screenshotIntentId?: string; amountMajor?: number; paidOn?: string; last5?: string; reference?: string;
 };
 /** changed: done (or replayed). gone: the report is no longer the caller's pending one (rejected or already changed): the
  * page then shows its current state (TEN-53-AC5 for a rejected one). Every other outcome is thrown as a FlowError. */
@@ -75,6 +75,7 @@ export function reportChangeOutcome(result: Gateway, input: Pick<ReportChangeInp
 /** Pure: the form values to the gateway's arguments (null when malformed; the gateway re-checks every rule). */
 export function reportChangeArgs(input: ReportChangeInput) {
   if (!input || !isUuid(input.paymentId) || !isUuid(input.requestId) || (input.kind !== "edit" && input.kind !== "withdraw")) return null;
+  if (input.screenshotIntentId !== undefined && (!isUuid(input.screenshotIntentId) || input.kind !== "edit")) return null;
   if (input.kind === "withdraw") return { amountMinor: null, paidOn: null, last5: null, reference: null };
   const amountMinor = toMinor(Number(input.amountMajor));
   const last5 = (input.last5 ?? "").trim();
@@ -100,10 +101,10 @@ export async function changeTenantReport(input: Session, form: ReportChangeInput
     await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [session.orgId, session.environment]);
     if (!await enabled(client, session.orgId, deps.env ?? process.env)) return { status: "disabled" } as Gateway;
     return (await client.query<{ result: Gateway }>(
-      `SELECT app.b117_change_report($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::text,$8::bigint,$9::date,$10::text,$11::text,$12::boolean) AS result`,
+      `SELECT app.b117_change_report($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::text,$8::bigint,$9::date,$10::text,$11::text,$12::boolean,$13::uuid) AS result`,
       [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.requestId, form.paymentId, form.kind,
         // PR-056 a: the gateway re-applies the effective Brand 3 rule (b087Enabled) with the env half passed in.
-        args.amountMinor, args.paidOn, args.last5, args.reference, brandV2Enabled(deps.env ?? process.env)],
+        args.amountMinor, args.paidOn, args.last5, args.reference, brandV2Enabled(deps.env ?? process.env), form.screenshotIntentId ?? null],
     )).rows[0]?.result ?? null;
   })), deps.waits ?? [100, 300]);
   } catch (error) {
