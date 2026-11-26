@@ -179,6 +179,10 @@ const LEGACY_ROLE_SQL:Record<string,string> = {
   "src/server/deposit-settlement-red.integration.test.ts": "43a3cdf5bd0ca1e2472e4c9c6642e147d108efefccea11c0c27152491583c283",
   "src/server/deposit-settlement-s1b-red.integration.test.ts": "f7d1444ed857cee6c9d32a2106ad12ec1b5ab9ac2957c13c580e740ff16431a0",
   "src/server/deposit-settlement-s1b.integration.test.ts": "f7d1444ed857cee6c9d32a2106ad12ec1b5ab9ac2957c13c580e740ff16431a0",
+  // B-011 S1c (#349): SET LOCAL ROLE service_role for a grant check; test-only.
+  "src/server/deposit-settlement-s1c-red.integration.test.ts": "f7d1444ed857cee6c9d32a2106ad12ec1b5ab9ac2957c13c580e740ff16431a0",
+  // B-011 S1c (#349): service_role grant checks, lease_parties role-column updates, session_replication_role only in fixture cleanup; test-only.
+  "src/server/deposit-settlement-s1c.integration.test.ts": "7b96298a56054a54ab4ffd6a4bff1a5780bb54e211a1e32a9deb5a1520e80ca4",
   "src/server/deposit-settlement.integration.test.ts": "43a3cdf5bd0ca1e2472e4c9c6642e147d108efefccea11c0c27152491583c283",
   "src/server/domain.ts": "e2eac49922f119379e1ac96cadba32530dbe3aa8957f19393660c255dc9dfd89",
   "src/server/esign/b001-s2-item12-esign-rls.integration.test.ts": "8b649d528fc30b040951b1a3a357948bc3eef428d6aebf437e79e4f276f3f751",

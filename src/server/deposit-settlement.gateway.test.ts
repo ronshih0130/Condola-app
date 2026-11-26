@@ -143,9 +143,10 @@ test("money rules (G7, PR-071): refund never negative, excess is 應補, remaini
   }
 });
 
-test("S1c evidence stays disabled", async () => {
-  assert.deepEqual(await attachEvidence(staff("admin"), { ...target, evidenceId: target.settlementId,
-    source: { kind: "handover_attachment", attachmentId: target.leaseId } }), { ok: false, reason: "disabled" });
+// Spec-Change: .s1c-ref/DESIGN-r2.md (S1c real gateway; OFF still fails closed).
+test("S1c evidence gateway respects disabled result", async () => {
+  assert.deepEqual(await attachEvidence(staff("admin"), { ...target, evidenceId: target.settlementId, lineId: target.leaseId,
+    source: { kind: "handover_attachment", recordId: target.leaseId, versionId: target.leaseId, attachmentId: target.leaseId } }, stub({ status: "disabled" })), { ok: false, reason: "disabled" });
 });
 
 // S1b (MGT-107-AC6): recordPayment records a refund. Permission and input are refused before any SQL; answers parse strictly.

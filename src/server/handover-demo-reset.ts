@@ -6,11 +6,30 @@ import { deleteHandoverObject } from "./handover-storage";
  * before public demo data is wiped. Does not itself change the reset policy. */
 export async function captureHandoverBeforeDemoReset(client: Client) {
   if (!demoModeEnabled()) throw new Error("Handover reset requires local demo mode");
-  // The app takes SHARE on this table before any org/lease/private locks.
-  // Reset must take the conflicting admission lock first to avoid inversion.
+  // Preserve handover's original admission/wait point before any other lock.
   await client.query("LOCK TABLE public.platform_settings IN SHARE ROW EXCLUSIVE MODE");
+  // Settlement writers take ROW SHARE here. Drain them before private locks,
+  // but allow ACCESS SHARE flag reads (unlike ACCESS EXCLUSIVE).
+  await client.query("LOCK TABLE public.platform_settings IN EXCLUSIVE MODE");
   // Fence app operations until private references have been snapshotted and removed.
   await client.query(`LOCK TABLE app.handover_records, app.handover_versions, app.handover_upload_intents, app.handover_attachments, app.handover_version_attachments, app.handover_replies IN ACCESS EXCLUSIVE MODE`);
+  // Synthetic operator reset only: tombstone before removing immutable references.
+  const evidence = await client.query<{ present: boolean }>("SELECT to_regclass('app.b011_evidence_assets') IS NOT NULL AS present");
+  if (evidence.rows[0].present) {
+    await client.query(`LOCK TABLE app.deposit_settlement_evidence, app.b011_evidence_assets,
+      app.b011_settlement_upload_intents IN ACCESS EXCLUSIVE MODE`);
+    await client.query(`INSERT INTO app.handover_gc_tombstones(storage_path,reason)
+      SELECT storage_path,'demo_reset' FROM app.b011_settlement_upload_intents
+      ON CONFLICT (storage_path) DO NOTHING`);
+    // Same trusted operator capability used by seed.wipe; never exposed as a gateway.
+    for (const name of ["deposit_settlement_evidence", "b011_evidence_assets", "b011_settlement_upload_intents",
+      "deposit_settlement_confirmations", "deposit_settlement_payments", "deposit_settlement_topups",
+      "deposit_settlement_versions", "deposit_settlement_revisions", "b011_requests", "deposit_settlement_lines", "deposit_settlement_records"]) {
+      await client.query(`ALTER TABLE app.${name} DISABLE TRIGGER USER`);
+      await client.query(`DELETE FROM app.${name}`);
+      await client.query(`ALTER TABLE app.${name} ENABLE TRIGGER USER`);
+    }
+  }
   await client.query(`INSERT INTO app.handover_gc_tombstones(storage_path,reason)
     SELECT path,'demo_reset' FROM (
       SELECT storage_path AS path FROM app.handover_upload_intents

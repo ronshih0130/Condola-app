@@ -219,7 +219,12 @@ BEGIN
   'app.b011_view(uuid,uuid,text,uuid,text,uuid)',
   'app.b011_record_refund(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,date,text)',
   'app.b011_record_topup(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,date,text)',
-  'app.b011_topup_view(uuid,uuid,text,uuid,text,uuid)'
+  'app.b011_topup_view(uuid,uuid,text,uuid,text,uuid)',
+  'app.b011_prepare_evidence_upload(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,uuid,text,text,integer)',
+  'app.b011_evidence_bytes(uuid,uuid,text,uuid,uuid,uuid,uuid,uuid,text)',
+  'app.b011_attach_evidence(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,uuid,uuid,text,uuid,uuid,uuid,uuid)',
+  'app.b011_evidence_read(uuid,uuid,text,uuid,text,uuid,uuid,integer,uuid,uuid)',
+  'app.b011_handover_evidence_picker(uuid,uuid,text,uuid,uuid,uuid,uuid)'
  ] LOOP
   SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
   IF NOT fn.prosecdef OR fn.provolatile<>'v' OR fn.proowner<>'postgres'::regrole
@@ -234,7 +239,8 @@ BEGIN
  END LOOP;
  FOREACH signature IN ARRAY ARRAY['app.b011_scope(uuid,uuid,text)','app.b011_enabled(uuid,uuid,text)','app.b011_recheck(uuid,uuid,uuid)',
   'app.b011_admit(uuid,uuid,text,uuid)','app.b011_replay(uuid,uuid,text,uuid,uuid,jsonb)','app.b011_lines_json(uuid,integer,boolean)',
-  'app.b011_position(uuid)','app.b011_snapshot(uuid,integer)','app.b011_money(uuid)','app.b011_write_guard()'] LOOP
+  'app.b011_position(uuid)','app.b011_snapshot(uuid,integer)','app.b011_money(uuid)','app.b011_write_guard()','app.b011_can_bind_handover_evidence(text)','app.b011_evidence_guard()',
+  'app.b011_evidence_lock(uuid,uuid,text,uuid,uuid,uuid,uuid,uuid)','app.b011_evidence_json(uuid)'] LOOP
   FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
    IF has_function_privilege(role_name,signature::regprocedure,'EXECUTE') THEN
     RAISE EXCEPTION 'B-011 helper EXECUTE to %: %',role_name,signature;
@@ -243,7 +249,7 @@ BEGIN
  END LOOP;
  FOREACH t IN ARRAY ARRAY['app.deposit_settlement_records','app.deposit_settlement_lines','app.deposit_settlement_evidence',
   'app.deposit_settlement_confirmations','app.deposit_settlement_payments','app.deposit_settlement_revisions',
-  'app.deposit_settlement_versions','app.b011_requests','app.deposit_settlement_topups'] LOOP
+  'app.deposit_settlement_versions','app.b011_requests','app.deposit_settlement_topups','app.b011_evidence_assets','app.b011_settlement_upload_intents'] LOOP
   IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=t::regclass) THEN RAISE EXCEPTION 'B-011 table RLS is off: %',t; END IF;
   FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
    IF has_table_privilege(role_name,t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') THEN
