@@ -34,7 +34,7 @@ export type InvitationMailRow = {
 /** PENDING RON: resend validity wording. Interim fractional days, rounded down.
  * Replace only this formatter when the Design Session supplies final copy. */
 export function formatResendValidity(remainingMs: number): string | null {
-  const days = Math.floor(remainingMs / 86.4) / 1_000_000;
+  const days = Math.floor(remainingMs * 1_000_000 / 86_400_000) / 1_000_000;
   return Number.isFinite(days) && days > 0 ? emailShared.validity.replace('{days}', String(days)) : null;
 }
 export function invitationMail(row: InvitationMailRow, url: string, brandV3: boolean, now: Date, mode: 'fresh' | 'resend' = 'fresh') {

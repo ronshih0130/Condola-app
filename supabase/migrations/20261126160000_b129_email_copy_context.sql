@@ -37,7 +37,7 @@ SELECT CASE WHEN r.persona='staff' THEN pr.display_name ELSE recipient.display_n
      WHERE d.org_id=p_org AND d.claim_id=p_claim AND d.status IN ('pending','email') AND app.b120_authorized(p_org,r.id,p_env_v2);
 END $$;
 CREATE FUNCTION app.b129_invitation_labels(p_org uuid,p_source_kind text,p_source_id uuid,p_env_v2 boolean)
-RETURNS TABLE(invitation_id uuid,kind text,status text,email text,expires_at timestamptz,signing_version_id uuid,company text,inviter text,role text,property text,suppressed boolean)
+RETURNS TABLE(invitation_id uuid,kind text,status text,email text,expires_at timestamptz,signing_version_id uuid,company text,inviter text,role text,property text,suppressed boolean,locale text)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
 BEGIN
  IF current_setting('app.active_org_id',true) IS DISTINCT FROM p_org::text
@@ -46,21 +46,22 @@ BEGIN
  IF p_source_kind='b028_event' AND EXISTS(SELECT 1 FROM app.b028_notification_events e
    WHERE e.org_id=p_org AND e.id=p_source_id AND e.kind<>'invite_issued') THEN
   RETURN QUERY SELECT NULL::uuid,'other'::text,NULL::text,NULL::text,NULL::timestamptz,
-    NULL::uuid,NULL::text,NULL::text,NULL::text,NULL::text,false;
+    NULL::uuid,NULL::text,NULL::text,NULL::text,NULL::text,false,NULL::text;
   RETURN;
  END IF;
  RETURN QUERY
 SELECT i.id AS invitation_id,CASE i.kind WHEN 'team_member' THEN 'staff' ELSE i.kind::text END AS kind,
       i.status::text AS status,i.email::text AS email,i.expires_at,i.signing_version_id,o.name AS company,
-      inviter.display_name AS inviter,i.role::text AS role,
+      inviter.display_name AS inviter,CASE i.role::text WHEN 'admin' THEN '管理員' WHEN 'manager' THEN '經理' WHEN 'accountant' THEN '會計' WHEN 'maintenance' THEN '維修' END AS role,
       CASE WHEN i.kind='tenant' THEN (SELECT p.name FROM public.leases l
         JOIN public.properties p ON p.org_id=l.org_id AND p.id=l.property_id WHERE l.org_id=i.org_id AND l.id=i.lease_id)
       WHEN i.kind='owner' THEN (SELECT string_agg(p.name,'、' ORDER BY p.name,p.id)
         FROM public.property_owners po JOIN public.properties p ON p.org_id=po.org_id AND p.id=po.property_id
         WHERE po.org_id=i.org_id AND po.owner_contact_id=i.contact_id AND p.archived_at IS NULL) END AS property,
-      app.b001s3a_generic_invite_suppressed(i.org_id,'invitation',i.id) AS suppressed
+      app.b001s3a_generic_invite_suppressed(i.org_id,'invitation',i.id) AS suppressed,recipient.locale::text AS locale
      FROM public.invitations i JOIN public.organizations o ON o.id=i.org_id
      LEFT JOIN public.profiles inviter ON inviter.id=i.invited_by
+     LEFT JOIN public.contacts recipient ON recipient.org_id=i.org_id AND recipient.id=i.contact_id
      WHERE i.org_id=p_org
        AND ((p_source_kind='invitation' AND i.id=p_source_id) OR (p_source_kind='b028_event' AND EXISTS(
          SELECT 1 FROM app.b028_notification_events e WHERE e.org_id=i.org_id AND e.id=p_source_id

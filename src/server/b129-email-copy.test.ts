@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import type { Client } from 'pg';
-import { accountMail, accountMailV3, eventMail, eventSentence, invitationMail } from './b129-email-copy';
+import { accountMail, accountMailV3, eventMail, eventSentence, invitationMail, formatResendValidity } from './b129-email-copy';
 import { accountBrandV3 } from './b129-account-brand';
 import { prepareInvitationMail } from './b129-invitation-mail';
 import { MAIL_FOOTER } from './mail-copy';
@@ -84,7 +84,7 @@ test('PLT-57-AC5 reader uses real invitation row expiry and suppression, zero tr
  let suppressed=false;
  const client={query:async(sql:string,args:unknown[])=>{
   calls.push(sql); assert.equal(args[0],'org');
-  return {rows:sql.includes("feature_flags")?[{v2:true,v3:true}]:[{...base,kind:'tenant',email:'synthetic@example.invalid',token:'synthetic',status:'pending',suppressed}]};
+  return {rows:sql.includes("feature_flags")?[{v2:true,v3:true}]:[{...base,kind:'tenant',locale:'zh-TW',email:'synthetic@example.invalid',token:'synthetic',status:'pending',suppressed}]};
  }} as unknown as Client;
  const input={orgId:'org',sourceKind:'invitation',sourceId:'invite',origin:'https://app.condola.app',now,envV2:false};
  const ready=await prepareInvitationMail(client,input);assert.equal(ready.state,'ready');
@@ -121,11 +121,11 @@ test('PLT-57 v2 B028 invite/event messages match origin/main bytes in both local
  for(const fixture of frozenEvents) assert.deepEqual(renderNotificationMessage(fixture.input as NotificationMessageInput),fixture.output);
 });
 
-test('PLT-57 missing invitation cannot fall back to legacy; only known other events pass through',async()=>{
+test('PLT-57 missing B028 event retains legacy adapter path',async()=>{
  const state: {row?: Record<string,unknown>} = {};
  const client={query:async(sql:string)=>({rows:sql.includes('feature_flags')?[{v2:true,v3:true}]:state.row?[state.row]:[]})} as unknown as Client;
  const input={orgId:'org',sourceKind:'b028_event',sourceId:'event',origin:'https://app.condola.app',now,envV2:false};
- assert.equal((await prepareInvitationMail(client,input)).state,'unavailable');
+ assert.equal((await prepareInvitationMail(client,input)).state,'legacy');
  state.row={kind:'other'};assert.equal((await prepareInvitationMail(client,input)).state,'other');
 });
 
@@ -153,20 +153,102 @@ test('PLT-57 staff invitation cannot enter mail preparation', async () => {
  const result=await prepareInvitationMail(client,{orgId:'org',sourceKind:'invitation',sourceId:'invite',origin:'https://app.condola.app',now,envV2:false, ...{issuedTeamToken:'synthetic'}});
  assert.equal(result.state,'unavailable');
 });
-test('PLT-55-AC6 fallback label requires an actual event Email queue, not LINE failure or B010 ownership', async t => {
+// Spec-Change: .b129-ref/BCD-DESIGN.md Fix round 3 (Ron option a).
+test('PLT-55-AC6 fallback label requires an event Email queue AND a real org/environment lane', async t => {
+ const env = {};
+ const enabledLane = { realEmailLaneEnabled: (org: string, actualEnv: Record<string, string | undefined>) => {
+  assert.equal(org, 'org'); assert.equal(actualEnv, env); return true;
+ } };
  let queued=false;
  let lineRows: {channel:string;status:string;error:string}[]=[{channel:'line',status:'skipped',error:'line_unavailable'}];
  t.mock.method(PgClient.prototype,'connect',async()=>{});
  t.mock.method(PgClient.prototype,'end',async()=>{});
  t.mock.method(PgClient.prototype,'query',async(sql:string)=>({rows:
+  sql.includes('b120_brand')?[{v3:true}]:
   sql.includes('b129_fallback_email_queued')?[{queued}]:
   sql.includes('FROM public.deliveries')?lineRows:
   sql.includes('FROM public.notifications')?[{status:'pending'}]:[]}));
  assert.equal((await lineRentPushStatus('org','notification')).label,'');
+ assert.equal((await lineRentPushStatus('org','notification','zh-TW',env,enabledLane)).label,'');
  queued=true;
- assert.equal((await lineRentPushStatus('org','notification')).label,'改以 Email 通知');
+ assert.equal((await lineRentPushStatus('org','notification')).label,'');
+ assert.equal((await lineRentPushStatus('org','notification','zh-TW',env,enabledLane)).label,'改以 Email 通知');
  lineRows=[]; // B120 has a real queue without legacy deliveries bookkeeping.
- assert.equal((await lineRentPushStatus('org','notification')).label,'改以 Email 通知');
+ assert.equal((await lineRentPushStatus('org','notification','zh-TW',env,enabledLane)).label,'改以 Email 通知');
  queued=false;
  assert.notEqual((await lineRentPushStatus('org','notification')).label,'改以 Email 通知');
+});
+
+// Spec-Change: Ron fix round 2, PLT-57-AC5/6 regression edges.
+test('PLT-57 resend integer day boundaries and every second of seven days',()=>{
+ for(let n=1;n<=7;n++) for(const delta of [-1,0,1]) {
+  const ms=n*86_400_000+delta;
+  const expected=Number(BigInt(ms)*BigInt(1_000_000)/BigInt(86_400_000))/1e6;
+  assert.equal(formatResendValidity(ms),`此邀請連結 ${expected} 天內有效。`);
+ }
+ for(let sec=1;sec<=604800;sec++) {
+  const expected=Number(BigInt(sec)*BigInt(1_000_000)/BigInt(86400))/1e6;
+  assert.equal(formatResendValidity(sec*1000),`此邀請連結 ${expected} 天內有效。`);
+ }
+});
+for(const edge of ['en','no-token','no-email'] as const) test(`PLT-57 ${edge} retains legacy invitation preparation`,async()=>{
+ const client={query:async(sql:string)=>({rows:sql.includes('feature_flags')?[{v2:true,v3:true}]:
+  sql.includes('portal_invite_secrets')?(edge==='no-token'?[]:[{token:'synthetic'}]):
+  [{...base,kind:'tenant',locale:edge==='en'?'en':'zh-TW',email:edge==='no-email'?null:'synthetic@example.invalid',status:'pending',suppressed:false}]})} as unknown as Client;
+ assert.equal((await prepareInvitationMail(client,{orgId:'org',sourceKind:'invitation',sourceId:'invite',origin:'https://app.condola.app',now,envV2:false})).state,'legacy');
+});
+test('PLT-55 v2 fallback status retains origin/main label without v3 queue query',async t=>{
+ t.mock.method(PgClient.prototype,'connect',async()=>{});
+ t.mock.method(PgClient.prototype,'end',async()=>{});
+ t.mock.method(PgClient.prototype,'query',async(sql:string)=>{
+  assert.ok(!sql.includes('b129_fallback_email_queued'));
+  return {rows:sql.includes('b120_brand')?[{v3:false}]:sql.includes('FROM public.deliveries')?[{channel:'line',status:'skipped',error:'line_unavailable'}]:[]};
+ });
+ assert.deepEqual(await lineRentPushStatus('org','notification'),{status:'email_fallback',label:'改以 Email 通知',reason:'line_unavailable'});
+});
+
+for(const edge of ['no-token','no-email','en','missing-event','signing'] as const) test(`PLT-57 delivery ${edge} preserves adapter and signing boundaries`,async t=>{
+ const {createCaptureAdapter,runDeliveryAttempts}=await import('./notification-delivery');
+ const completions:unknown[][]=[];
+ t.mock.method(PgClient.prototype,'connect',async()=>{});
+ t.mock.method(PgClient.prototype,'end',async()=>{});
+ t.mock.method(PgClient.prototype,'query',async(sql:string,args:unknown[]=[])=>{
+  if(sql.includes('b028_delivery_complete')) completions.push(args);
+  return {rows:
+   sql.includes('b028_delivery_claim')?[{attempt_id:'attempt',token:'opaque',source_kind:'b028_event',source_id:'event',recipient_key:'contact:opaque',attempt:1}]:
+   sql.includes('b120_legacy_email_allowed')?[{ok:true}]:
+   sql.includes('feature_flags')?[{v2:true,v3:true}]:
+   sql.includes('b129_invitation_labels')?(edge==='missing-event'?[]:[{...base,kind:'tenant',locale:edge==='en'?'en':'zh-TW',email:edge==='no-email'?null:'synthetic@example.invalid',status:'pending',suppressed:edge==='signing'}]):
+   sql.includes('portal_invite_secrets')?(edge==='no-token'?[]:[{token:'synthetic'}]):
+   sql.includes('b001s3a_generic_invite_suppressed')?[{suppressed:edge==='signing'}]:[]};
+ });
+ const adapter=createCaptureAdapter('email');
+ assert.equal(await runDeliveryAttempts('org',adapter,1,{env:{},origin:'https://app.condola.app'}),1);
+ assert.equal(adapter.captures.length,edge==='signing'?0:1);
+ if(edge!=='signing')assert.equal(adapter.captures[0].message,undefined);
+ assert.equal(completions[0][2],edge==='signing'?'failed':'captured');
+ assert.equal(completions[0][4],edge==='signing'?'signing_invitation':null);
+});
+test('MGT-160 / TEN-60-AC11 signing resend captures locally without a generic send',async t=>{
+ const {resendPortalInvite}=await import('./portal-resend');
+ const {simulatedResult}=await import('../lib/portal-resend-state');
+ t.mock.method(PgClient.prototype,'connect',async()=>{});
+ t.mock.method(PgClient.prototype,'end',async()=>{});
+ t.mock.method(PgClient.prototype,'query',async(sql:string,args:unknown[]=[])=>({rows:
+  sql.includes('b005_resend_claim')?[{claimed:true,status:'processing',deadline_at:new Date(Date.now()+2000)}]:
+  sql.includes('b005_resend_settle')?[{status:args[2]}]:
+  sql.includes('feature_flags')?[{v2:true,v3:true}]:
+  sql.includes('b129_invitation_labels')?[{...base,kind:'tenant',locale:'zh-TW',status:'pending',suppressed:true}]:[]}));
+ const session={kind:'staff',role:'admin',orgId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',userId:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',environment:'live',liveOrgId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',sessionId:'session',email:'',name:'',locale:'zh-TW',calendar:'gregorian',leaseId:null} as const;
+ let calls=0;
+ assert.deepEqual(await resendPortalInvite(session,{sourceId:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',requestId:'dddddddd-dddd-4ddd-8ddd-dddddddddddd'},{transport:async()=>{calls++;return 'captured';}}),simulatedResult('captured'));
+ assert.equal(calls,0);
+});
+
+test('PLT-57 staff context localizes every persisted org_role using existing labels',()=>{
+ const sql=readFileSync('supabase/migrations/20261126160000_b129_email_copy_context.sql','utf8');
+ const translations=JSON.parse(readFileSync('src/i18n/zh-TW.json','utf8'));
+ for(const role of ['admin','manager','accountant','maintenance'])assert.ok(sql.includes(`WHEN '${role}' THEN '${translations['i_role_'+role]}'`));
+ assert.match(sql,/recipient\.org_id=i\.org_id AND recipient\.id=i\.contact_id/);
+ assert.match(sql,/recipient\.locale::text AS locale/);
 });

@@ -285,7 +285,7 @@ for(const signing of [false,true])test(`PLT-57/AC11 invitation worker pending-si
  mockDb(t,query=>{
   if(query.includes('app.b028_delivery_claim')) {if(claimed)return [];claimed=true;return [{attempt_id:id,token:'synthetic',source_kind:'invitation',source_id:id,recipient_key:'tenant:'+id,attempt:1}];}
   if(query.includes('feature_flags'))return [{v2:true,v3:true}];
-  if(query.includes('app.b129_invitation_labels'))return [{invitation_id:id,kind:'tenant',status:'pending',company:'測試公司',property:'測試物件',email:'synthetic@example.invalid',expires_at:'2099-01-01T00:00:00Z',suppressed:signing}];
+  if(query.includes('app.b129_invitation_labels'))return [{invitation_id:id,kind:'tenant',locale:'zh-TW',status:'pending',company:'測試公司',property:'測試物件',email:'synthetic@example.invalid',expires_at:'2099-01-01T00:00:00Z',suppressed:signing}];
   if(query.includes('portal_invite_secrets'))return [{token:'synthetic'}];
   if(query.includes('app.b001s3a_generic_invite_suppressed'))return [{suppressed:signing}];
   return [];

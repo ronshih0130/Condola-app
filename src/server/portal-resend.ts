@@ -52,7 +52,9 @@ export async function resendPortalInvite(session: Session, input: Input, depende
         return prepareInvitationMail(client, { orgId: scope.orgId, sourceKind: "invitation", sourceId: input.sourceId,
           mode: "resend", origin: dependencies.origin ?? "", now: new Date(), envV2: process.env.BRAND_V2 === "true" });
       });
-      if (prepared.state === "suppressed" || prepared.state === "unavailable") return await settle("rejected");
+      // TEN-60-AC11 forbids generic signing mail, not local capture. Never call an injected sender here.
+      if (prepared.state === "suppressed") return await settle("captured");
+      if (prepared.state === "unavailable") return await settle("rejected");
       const message = prepared.state === "ready" ? prepared.message : undefined;
       const remaining = Math.max(0, entry.deadline_at!.getTime() - Date.now());
       const outcome = await Promise.race([
