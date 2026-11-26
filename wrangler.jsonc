@@ -23,6 +23,7 @@
   // Secret values are not stored here. Set each name with:
   //   npx wrangler secret put <NAME> --env staging
   //   npx wrangler secret put <NAME> --env production
+  "vars": { "ESIGN_V3_MAIL_ENABLED": "false" },
   "env": {
     "staging": {
       "compatibility_flags": ["nodejs_compat"],
@@ -37,7 +38,8 @@
         "CONDOLA_SITE_URL": "https://staging.condola.app",
         "DEMO_MODE": "false",
         "LINE_LOGIN_ENABLED": "false",
-        "MAIL_PROVIDER": "cloudflare"
+        "MAIL_PROVIDER": "cloudflare",
+        "ESIGN_V3_MAIL_ENABLED": "false"
       },
       "send_email": [{ "name": "EMAIL", "remote": true, "allowed_destination_addresses": ["probe@example.invalid", "airontech.co@gmail.com"] }],
       "secrets": {
@@ -82,7 +84,8 @@
         "DEMO_MODE": "false",
         "LINE_LOGIN_ENABLED": "false",
         "STAGING_AUTODEPLOY": "false",
-        "MAIL_PROVIDER": "cloudflare"
+        "MAIL_PROVIDER": "cloudflare",
+        "ESIGN_V3_MAIL_ENABLED": "false"
       },
       "send_email": [{ "name": "EMAIL", "remote": true }],
       "secrets": {

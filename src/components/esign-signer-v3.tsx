@@ -7,8 +7,9 @@ import type { Stroke } from "../server/esign/rules";
 import EsignSignatureCanvas from "./esign-signature-canvas";
 import { EsignReview } from "./esign-review";
 
-type Result = { ok: true; leaseId: string; completion?: "done" | "complete"; emailOutcome?: "unknown" } | { ok: false; error: string };
+type Result = Awaited<ReturnType<typeof import("../server/esign/actions-v3").actionEsignSend3>>;
 export type SignerActions3 = {
+  email: (form: FormData) => Promise<Result>;
   step: (form: FormData) => Promise<Result>;
   sign: (input: { caseId: string; versionId: string; digest: string; strokes: readonly Stroke[] }) => Promise<Result>;
 };
@@ -59,9 +60,9 @@ export function SignerV3({ view, party, actions }: { view: SignerView3; party: "
     const at = Date.now();
     let outcome: "sent" | "failed" | "unknown" | "paused";
     try {
-      const result = await actions.step(data);
+      const result = await actions.email(data);
       outcome = result.ok ? (result.emailOutcome ?? "sent") :
-        result.error === "esign.email.paused" ? "paused" : result.error === "esign.email.unknown" ? "unknown" : "failed";
+        result.emailOutcome === "paused" || result.error === "esign.email.paused" ? "paused" : result.emailOutcome === "unknown" || result.error === "esign.email.unknown" ? "unknown" : "failed";
     } catch { outcome = "unknown"; }
     setEmailAttempt({ outcome, at });
     if (outcome === "failed") { setError(c.sendFailed); setSeconds(0); }

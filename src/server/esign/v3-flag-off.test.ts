@@ -9,10 +9,10 @@ import ts from "typescript";
 
 const requireHere = createRequire(import.meta.url);
 const FILE = "src/server/esign/actions-v3.ts";
-const ACTIONS = ["actionEsignSend3", "actionEsignStep3", "actionEsignSign3"];
-type Mode = "esignOff" | "orgOff" | "v3Off" | "v3Throws" | "on";
+const ACTIONS = ["actionEsignSend3", "actionEsignStep3", "actionEsignSign3", "actionEsignEmail3"];
+type Mode = "esignOff" | "orgOff" | "v3Off" | "v3Throws" | "mailOff" | "mailThrows" | "on";
 
-function load(mode: Mode, calls: string[], sends: unknown[] = []) {
+function load(mode: Mode, calls: string[], sends: unknown[] = [], step = async (): Promise<{ leaseId: string; emailOutcome?: 'sent' | 'unknown' }> => ({ leaseId: 'l' })) {
   const code = ts.transpileModule(readFileSync(FILE, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const exports: Record<string, (arg: unknown) => Promise<unknown>> = {};
   const notFound = () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); };
@@ -29,8 +29,8 @@ function load(mode: Mode, calls: string[], sends: unknown[] = []) {
       esignEnabled: () => { calls.push("esign"); return mode !== "esignOff"; },
       esignAvailableFor: async () => { calls.push("org"); return mode !== "orgOff"; },
     },
-    "./send3": { sendSigning3: async (_session: unknown, input: unknown) => { sends.push(input); calls.push("flow"); return { leaseId: "l" }; } },
-    "./v3": { esignFlowV3: { step: async () => { calls.push("flow"); return { leaseId: "l" }; } } },
+    "./send3": { sendSigning3: async (_session: unknown, input: unknown) => { sends.push(input); calls.push("flow"); return step(); } },
+    "./v3": { esignFlowV3: { signingMailAvailable: async () => { calls.push("noticeGate"); return mode !== "mailOff"; }, emailAvailable: async () => { calls.push("mailGate"); if (mode === "mailThrows") throw new Error("lookup"); return mode !== "mailOff"; }, step: async () => { calls.push("flow"); return step(); } } },
   };
   new Function("require", "exports", code)((name: string) => {
     if (name in mocks) return mocks[name];
@@ -73,5 +73,68 @@ test("3.0 send action passes an optional DATE without inventing a UTC instant", 
     if (date !== undefined) form.set("signBy", date);
     assert.deepEqual(await actions.actionEsignSend3(form), { ok: true, leaseId: "l" });
     assert.equal((sends[0] as { signBy?: string }).signBy, date);
+  }
+});
+
+// TEN-60-AC5 / B001-S3a-mail: the new mail endpoint is also in the complete action inventory above.
+test("mail OFF rejects poisoned FormData, generic email step is refused, consent remains available", async () => {
+  const calls: string[] = [];
+  await assert.rejects(load("mailOff", calls).actionEsignEmail3(poison()), /NEXT_NOT_FOUND/);
+  assert.ok(!calls.includes("flow") && !calls.includes("headers") && !calls.includes("revalidate"));
+  const form = new FormData();
+  form.set("caseId", "c"); form.set("versionId", "v"); form.set("step", "email");
+  await assert.rejects(load("on", calls).actionEsignStep3(form), /NEXT_NOT_FOUND/);
+  assert.ok(!calls.includes("flow"));
+  form.set("step", "consent");
+  await load("mailOff", calls).actionEsignStep3(form);
+  assert.ok(calls.includes("flow"));
+});
+
+test('retired generic email command refuses before case/version ID reads', async () => {
+  const calls: string[] = [];
+  const form = { get: (key: string) => { if (key === 'step') return 'email'; throw new Error('business input read'); } };
+  await assert.rejects(load('on', calls).actionEsignStep3(form), /NEXT_NOT_FOUND/);
+  assert.ok(!calls.includes('flow'));
+});
+
+
+// Amendment 3: disabling mail must preserve the pre-mail send action.
+test('mail OFF still sends the signing in app', async () => {
+  const calls: string[] = [], sends: unknown[] = [];
+  const form = new FormData(); form.set('leaseId', 'l'); form.set('pair', 'company_tenant');
+  form.set('pdf', new File(['%PDF-'], 'contract.pdf'));
+  assert.deepEqual(await load('mailOff', calls, sends).actionEsignSend3(form), { ok: true, leaseId: 'l' });
+  assert.equal(sends.length, 1);
+});
+
+// TEN-60-AC12: the real action maps transaction outcomes to the UI's explicit send states.
+test('Email action reports definite rejection/paused and committed sent/unknown outcomes', async () => {
+  const { MailDispatchError3 } = requireHere('./mail-v3') as typeof import('./mail-v3');
+  const form = new FormData(); form.set('caseId', 'c'); form.set('versionId', 'v');
+  for (const outcome of ['rejected', 'paused'] as const) {
+    const calls: string[] = [];
+    const actions = load('on', calls, [], async () => { throw new MailDispatchError3(outcome); });
+    assert.deepEqual(await actions.actionEsignEmail3(form), { ok: false, error: 'errors.generic', emailOutcome: outcome });
+    assert.ok(calls.includes('flow')); assert.ok(!calls.includes('notFound') && !calls.includes('revalidate'));
+  }
+  for (const outcome of ['sent', 'unknown'] as const) {
+    const calls: string[] = [];
+    const actions = load('on', calls, [], async () => ({ leaseId: 'l', emailOutcome: outcome }));
+    assert.deepEqual(await actions.actionEsignEmail3(form), { ok: true, leaseId: 'l', emailOutcome: outcome });
+    assert.equal(calls.filter(call => call === 'flow').length, 1);
+    assert.ok(calls.includes('revalidate'));
+  }
+});
+
+// MGT-158-AC24: mail failure is a generic save failure, not a 404 or success.
+test('send action surfaces rejected, unknown and paused phase-2 notices', async () => {
+  const { MailDispatchError3 } = requireHere('./mail-v3') as typeof import('./mail-v3');
+  for (const outcome of ['rejected', 'unknown', 'paused'] as const) {
+    const calls: string[] = [];
+    const form = new FormData(); form.set('leaseId', 'l'); form.set('pair', 'company_tenant');
+    form.set('pdf', new File(['%PDF-'], 'contract.pdf'));
+    const actions = load('on', calls, [], async () => { throw new MailDispatchError3(outcome); });
+    assert.deepEqual(await actions.actionEsignSend3(form), { ok: false, error: 'errors.generic', emailOutcome: outcome });
+    assert.ok(!calls.includes('revalidate') && !calls.includes('notFound'));
   }
 });

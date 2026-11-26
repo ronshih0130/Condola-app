@@ -7,6 +7,7 @@ import ts from "typescript";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import type { PaperContractView } from "../../../server/paper-contract-v3";
 import * as views from "./views";
+import { EsignCardV3 } from "../m/leases/esign-card";
 import * as requests from "./request";
 import * as datesModule from "./dates";
 import { paperCopy as c } from "./copy";
@@ -23,6 +24,7 @@ function compile(path: string, mocks: Record<string, unknown>) {
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((name: string) => {
     if (name in mocks) return mocks[name];
+    if (name === "../m/leases/esign-card") return { EsignCardV3 };
     if (["react", "react/jsx-runtime"].includes(name)) return requireHere(name);
     throw new Error(`Unmocked ${name}`);
   }, exports);
@@ -136,7 +138,7 @@ test("MGT-158-AC7 paper entry OFF/failed admission and non-native staff do not r
 test("MGT-158-AC7 old signing panel and appended v2 EsignSection are bypassed only with paper admission", () => {
   const page = readFileSync("src/app/m/leases/[id]/page.tsx", "utf8");
   assert.match(page, /tab === "sign" && !paperV3/);
-  assert.match(page, /paperV3 && \(tab === "summary" \|\| tab === "sign"\)/);
+  assert.match(page, /paperV3 && !signingV3 && \(tab === "summary" \|\| tab === "sign"\)/);
   assert.match(readFileSync("src/app/m/leases/[id]/layout.tsx", "utf8"), /if \(await paperContractAvailableFor\(session\)\) return children/);
 });
 
@@ -308,5 +310,27 @@ test("MGT-158-AC25 history uploader read is scoped to gateway-admitted IDs, org 
     assert.equal(attributionReads, admitted ? 1 : 0);
     if (admitted) assert.deepEqual(result?.items[0].uploadedBy, { id, name: "王怡君" });
     else assert.equal(result, null);
+  }
+});
+
+test("AC7/AC10 composite has one signing card, paper action inside the send form, and keeps history", async () => {
+  const { AppRouterContext } = await import("next/dist/shared/lib/app-router-context.shared-runtime");
+  const electronic: import("../m/leases/esign-card").EsignCardProps = {
+    leaseId: id, role: "admin", view: { mode: "none", canVoid: false }, log: [],
+    send: async () => { throw Error("no mutation during rendering"); }, step: async () => { throw Error("no mutation during rendering"); },
+    data: { organization: { name: "安居物業", timezone: "Asia/Taipei", today: "2026-11-24", maximum: "2026-12-24", firm_kind: "firm", created_by: id },
+      onlineSendBlocked: false, tenants: [{ name: "租客", contactId: id, joined: true }], owners: [], ownerOption: false, companySigners: [{ id, name: "管理員" }], defaultCompanySigner: id },
+  };
+  const router = { refresh() {} } as NonNullable<React.ContextType<typeof AppRouterContext>>;
+  const html = render(<AppRouterContext.Provider value={router}><PaperCard {...base} electronic={electronic} view={{ ...empty, voidedCount: 1 }} /></AppRouterContext.Provider>);
+  assert.equal((html.match(/<h2>簽約<\/h2>/g) ?? []).length, 1);
+  assert.match(html, /<form[^>]*class="v3-esign-send"[\s\S]*改用紙本：上傳已簽署的租約<\/button><\/form>/);
+  assert.ok(html.includes("已作廢紙本租約 1 份"));
+  assert.doesNotMatch(html, /needs copy/);
+  for (const view of [live, { ...empty, legacy: [{ ...file, uploadedAt: "2026-11-01T16:00:00Z" }] }]) {
+    const recorded = render(<AppRouterContext.Provider value={router}><PaperCard {...base} canUpload={false} electronic={electronic} view={view} /></AppRouterContext.Provider>);
+    assert.equal((recorded.match(/<h2>簽約<\/h2>/g) ?? []).length, 1);
+    assert.ok(recorded.includes("已簽約（紙本）"));
+    assert.doesNotMatch(recorded, /v3-esign-send|送出簽署/);
   }
 });

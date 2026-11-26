@@ -287,7 +287,6 @@ BEGIN
  END LOOP;
 END $b001s3_bell$;
 -- B001-S3a (20261124110000): every new e-sign 3.0 helper and trigger function is SECURITY DEFINER with a pinned search_path and
--- no anon/authenticated/PUBLIC EXECUTE; only the two read helpers the server needs are EXECUTE to service_role.
 -- S3ALINE-AUTH-5 exact app-schema helper ACLs (not public RPCs).
 DO $s3line$
 DECLARE fn record; api boolean;
@@ -308,10 +307,12 @@ BEGIN
  -- Legacy table grants remain unchanged; the invoker trigger fences e-sign rows.
 END $s3line$;
 
+-- no anon/authenticated/PUBLIC EXECUTE; service_role may execute the two signer readers and generic-invite suppression.
+-- S3a-mail adds signing_invite_guard, sync_signing_invites and generic_invite_suppressed (15 total).
 DO $b001s3a$
-DECLARE fn record; role_name text; svc_ok text[] := ARRAY['b001s3a_signer_facts','b001s3a_company_signer_ok'];
+DECLARE fn record; role_name text; svc_ok text[] := ARRAY['b001s3a_signer_facts','b001s3a_company_signer_ok','b001s3a_generic_invite_suppressed'];
 BEGIN
- IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='app' AND p.proname LIKE 'b001s3a\_%') <> 12 THEN
+ IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='app' AND p.proname LIKE 'b001s3a\_%') <> 15 THEN
   RAISE EXCEPTION 'B001-S3a functions missing';
  END IF;
  FOR fn IN SELECT p.* FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='app' AND p.proname LIKE 'b001s3a\_%' LOOP

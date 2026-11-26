@@ -18,6 +18,7 @@ import { authEmailTaken } from "./portal-login";
 import {
   deletePortalInviteSecret,
   hashInviteToken,
+  lockPortalContact,
   inviteAttemptLocked,
   mintedLoginEmail,
   noteBadInvite,
@@ -1131,19 +1132,25 @@ async function acceptPortalInvite(
     id: string;
     org_id: string;
     contact_id: string;
+    lease_id: string | null;
     user_id: string | null;
     login_email: string | null;
     contact_email: string | null;
     display_name: string;
     phone_e164: string | null;
   }>(
-    `SELECT i.id::text, i.org_id::text, i.contact_id::text, c.user_id::text AS user_id,
+    `SELECT i.id::text, i.org_id::text, i.contact_id::text, i.lease_id::text, c.user_id::text AS user_id,
             u.email::text AS login_email, c.email::text AS contact_email, c.display_name, c.phone_e164
        FROM invitations i
        JOIN contacts c ON c.id = i.contact_id AND c.org_id = i.org_id
        LEFT JOIN auth.users u ON u.id = c.user_id
       WHERE i.code_hash = $1 AND i.kind = $2::invitation_kind
-        AND i.status = 'pending' AND i.expires_at > now()`,
+        AND i.status = 'pending' AND i.expires_at > now()
+        AND c.archived_at IS NULL
+        AND CASE i.kind WHEN 'owner' THEN c.is_owner WHEN 'tenant' THEN c.is_tenant AND EXISTS (
+          SELECT 1 FROM lease_parties lp WHERE lp.org_id = i.org_id AND lp.contact_id = i.contact_id
+            AND lp.lease_id = i.lease_id AND lp.role IN ('primary', 'co_tenant')
+        ) ELSE false END`,
     [hashInviteToken(token), kind],
   );
   const row = pending.rows[0];
@@ -1201,20 +1208,46 @@ async function acceptPortalInvite(
         await client.query("SELECT set_config('app.b120_env_v2',$1,true)", [String(process.env.BRAND_V2 === "true")]);
         await client.query(`SET LOCAL statement_timeout = '8s'`);
         await client.query(`SET LOCAL lock_timeout = '3s'`);
-        const invite = await client.query(
-          `SELECT id FROM invitations WHERE id = $1 AND status = 'pending' AND expires_at > now() FOR UPDATE`,
-          [row.id],
+        // S2B-G6 / S2B-LOCK (MGT-160 / PLT-56; PR-090 a): all orgs.
+        await lockPortalContact(client, row.contact_id);
+        const invite = await client.query<{ lease_id: string | null; expires_at: Date }>(
+          `SELECT lease_id::text, expires_at FROM invitations WHERE id = $1 AND code_hash = $2
+             AND org_id = $3 AND contact_id = $4 AND kind = $5::invitation_kind
+             AND status = 'pending' AND expires_at > clock_timestamp() FOR UPDATE`,
+          [row.id, hashInviteToken(token), row.org_id, row.contact_id, kind],
         );
-        if (!invite.rows[0]) {
+        if (!invite.rows[0] || invite.rows[0].expires_at.getTime() <= Date.now()) {
           await client.query("ROLLBACK");
           return null;
         }
-        let userId = existing?.id ?? row.user_id ?? "";
+        const contact = (await client.query<{ user_id: string | null; display_name: string; phone_e164: string | null }>(
+          `SELECT user_id::text, display_name, phone_e164 FROM contacts
+            WHERE id = $1 AND org_id = $2 AND archived_at IS NULL
+              AND CASE $3 WHEN 'owner' THEN is_owner WHEN 'tenant' THEN is_tenant ELSE false END
+            FOR NO KEY UPDATE`, [row.contact_id, row.org_id, kind],
+        )).rows[0];
+        // A changed binding is not authority to overwrite a different login.
+        if (!contact || contact.user_id !== row.user_id) {
+          await client.query("ROLLBACK");
+          return null;
+        }
+        if (kind === "tenant") {
+          const party = await client.query(
+            `SELECT 1 FROM lease_parties WHERE org_id = $1 AND contact_id = $2
+               AND lease_id = $3 AND role IN ('primary', 'co_tenant') FOR SHARE`,
+            [row.org_id, row.contact_id, invite.rows[0].lease_id],
+          );
+          if (!party.rows[0]) {
+            await client.query("ROLLBACK");
+            return null;
+          }
+        }
+        let userId = existing?.id ?? contact.user_id ?? "";
         if (!userId) {
           const created = await provisionAcceptedLogin(client, {
             email: target,
-            name: row.display_name,
-            phone: row.phone_e164,
+            name: contact.display_name,
+            phone: contact.phone_e164,
             password,
           });
           if (!created) {
@@ -1232,7 +1265,7 @@ async function acceptPortalInvite(
           );
           // Without its password, a login that already serves another contact is not rewritten or rebound.
           const elsewhere = await client.query(
-            `SELECT 1 FROM contacts WHERE user_id = $1 AND id <> $2 LIMIT 1 FOR SHARE`,
+            `SELECT 1 FROM contacts WHERE user_id = $1 AND id <> $2 LIMIT 1 FOR SHARE NOWAIT`,
             [userId, row.contact_id],
           );
           if (!login.rows[0] || login.rows[0].has_password || elsewhere.rows[0]) {
@@ -1261,7 +1294,7 @@ async function acceptPortalInvite(
             WHERE id = $1
               AND org_id = $4
               AND (user_id IS NULL OR user_id = $2 OR user_id = $5)`,
-          [row.contact_id, userId, target, row.org_id, row.user_id],
+          [row.contact_id, userId, target, row.org_id, contact.user_id],
         );
         if (bound.rowCount !== 1) {
           await client.query("ROLLBACK");

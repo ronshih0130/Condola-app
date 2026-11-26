@@ -10,7 +10,7 @@ import { requireEffectivePerm } from "../b017-custom-role-governance";
 import { FlowError } from "../errors";
 import { createSessionOn, normalizeEmail, provisionAcceptedLogin, type RequestMeta } from "../auth";
 import { consentCoversCurrent, type StoredConsent } from "../consent";
-import { hashInviteToken, mintedLoginEmail, portalShownEmail } from "../portal-invite";
+import { hashInviteToken, lockPortalContact, mintedLoginEmail, portalShownEmail } from "../portal-invite";
 import { lockActive } from "../lockout";
 import { passwordAcceptable } from "../password";
 import { verifyTotp } from "../totp";
@@ -310,10 +310,16 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
  proof: BrowserProof, resolve: SecretResolver, meta: RequestMeta, purpose: "invite" | "bind") {
  await admitFlow(input.flow, proof);
  return lineTransaction(async c => {
-  // Canonical lock order: invitation -> flow -> user/contact -> provider identity/link -> session.
+  // S2B-LOCK: contact key -> invitation -> flow -> contact; downstream order unchanged.
   const peek = await flowOn(c, input.flow, proof);
+  if (purpose === "invite") {
+   if (!peek.contact_id || !peek.invitation_id || !peek.invitation_hash) rejectLine(404, "not_found");
+   await lockPortalContact(c, peek.contact_id);
+  }
   const invitation = peek.invitation_id && peek.invitation_hash ? await inviteOn(c, peek.invitation_id, peek.invitation_hash) : null;
   const f = await flowOn(c, input.flow, proof, true);
+  if (purpose === "invite" && (f.contact_id !== peek.contact_id || f.org_id !== peek.org_id ||
+   f.invitation_id !== peek.invitation_id || f.invitation_hash !== peek.invitation_hash)) rejectLine(404, "not_found");
   if (f.kind !== purpose || (purpose === "invite" && !invitation)) rejectLine(400, "invalid_request");
   if (input.orgId && input.orgId !== f.org_id || input.contactId && input.contactId !== f.contact_id) rejectLine(404, "not_found");
   if (input.consentTextKey !== "line.binding.v1") rejectLine(403, "consent_required");
@@ -331,7 +337,7 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
     AND CASE $3 WHEN 'tenant' THEN c.is_tenant WHEN 'owner' THEN c.is_owner ELSE false END FOR UPDATE OF c`, [f.org_id, f.contact_id, f.persona])).rows[0];
    if (!contact) rejectLine(404, "not_found");
    // B-005 S2a (Ron PR-075, PR-077; MGT-158-AC18): every current tenant, primary or co_tenant; never occupant or guarantor.
-   if (f.persona === "tenant" && !(await c.query("SELECT 1 FROM lease_parties WHERE org_id=$1 AND contact_id=$2 AND lease_id=$3 AND role IN ('primary','co_tenant')", [f.org_id, f.contact_id, invitation!.lease_id])).rows[0]) rejectLine(404, "not_found");
+   if (f.persona === "tenant" && !(await c.query("SELECT 1 FROM lease_parties WHERE org_id=$1 AND contact_id=$2 AND lease_id=$3 AND role IN ('primary','co_tenant') FOR SHARE", [f.org_id, f.contact_id, invitation!.lease_id])).rows[0]) rejectLine(404, "not_found");
    const pinnedEmail = portalShownEmail(contact.login_email, invitation!.email ?? contact.email);
    const target = normalizeEmail(pinnedEmail || input.email || "");
    if (!target || mintedLoginEmail(target) || input.email && normalizeEmail(input.email) !== target) rejectLine(409, "account_mismatch");

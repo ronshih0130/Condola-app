@@ -5,9 +5,11 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { makeT, type Locale } from "../../../i18n";
 import { errorText } from "../../../i18n/errors";
+import { esignCopy } from "../../../i18n/lanes/brand-v3-esign";
 import { inviteCardCopy } from "../../../i18n/lanes/brand-v3-invite-card";
 import { resendText } from "../../../i18n/portal-resend";
 import { portalIssueFailureKey, startPortalCopy } from "../../../lib/portal-copy";
+import { signingOwnerInviteTarget } from "./leases/esign-invite-target";
 import { portalPageTarget, sameId } from "../../../lib/portal-page";
 import { inviteQrSvg } from "../../../lib/staff-invite-qr";
 import { actionIssuePortalInvite } from "../../../server/auth-actions";
@@ -16,19 +18,19 @@ import { actionResendPortalInvite } from "../../../server/portal-resend-actions"
 
 type CardData = Exclude<InviteCardData, { state: "joined" }>;
 type Props = {
-  kind: "owner" | "tenant"; contactId: string; leaseId?: string; title: string; name: string;
+  inline?: boolean; kind: "owner" | "tenant"; contactId: string; leaseId?: string; title: string; name: string;
   /** Tenant cards (R20-TEN-INVITE-MULTI): the party role shown on the 身分 row. */
   partyRole?: "primary" | "co_tenant";
   data: CardData; requestId: string; locale: Locale;
 };
 
 /** MGT-160-AC9 (R20-INVITE-ELSEWHERE-L / -O): only the line and the link; no action that could revoke the other one. */
-function InviteElsewhere({ title, name, data, locale }: { title: string; name: string; data: Extract<CardData, { state: "elsewhere" }>; locale: Locale }) {
+function InviteElsewhere({ title, name, data, locale, inline }: { inline?: boolean; title: string; name: string; data: Extract<CardData, { state: "elsewhere" }>; locale: Locale }) {
   const c = inviteCardCopy(locale);
   const line = c.elsewhere.replace("{name}", name).replace("{role}", data.role === "owner" ? c.roleOwner : c.roleTenant)
     .replace("{sep}", data.place ? c.sep : "").replace("{place}", data.place);
-  return <section className="v3-invite" data-testid="v3-invite-card" data-state="elsewhere">
-    <h2>{title}</h2>
+  return <section className={inline ? "v3-invite-inline" : "v3-invite"} aria-label={inline ? [title, name].filter(Boolean).join("・") : undefined} data-testid={inline ? "v3-signing-invite" : "v3-invite-card"} data-state="elsewhere">
+    {!inline && <h2>{title}</h2>}
     <p className="v3-invite-line" data-testid="v3-invite-elsewhere">{line}</p>
     <Link className="v3-invite-text" href={data.href} data-testid="v3-invite-elsewhere-link">{c.elsewhereLink}</Link>
   </section>;
@@ -43,11 +45,11 @@ function InviteElsewhere({ title, name, data, locale }: { title: string; name: s
  * router.refresh(); only the resend form is keyed by its invitation (sourceId).
  */
 export function InviteCardV3(props: Props) {
-  if (props.data.state === "elsewhere") return <InviteElsewhere title={props.title} name={props.name} data={props.data} locale={props.locale} />;
+  if (props.data.state === "elsewhere") return <InviteElsewhere inline={props.inline} title={props.title} name={props.name} data={props.data} locale={props.locale} />;
   return <InviteActions {...props} data={props.data} />;
 }
 
-function InviteActions({ kind, contactId, leaseId, title, partyRole, data, requestId, locale }: Props & { data: Extract<CardData, { state: "none" | "pending" }> }) {
+function InviteActions({ inline = false, kind, contactId, leaseId, title, name, partyRole, data, requestId, locale }: Props & { data: Extract<CardData, { state: "none" | "pending" }> }) {
   const c = inviteCardCopy(locale), t = makeT(locale);
   const router = useRouter();
   const pathname = usePathname() || "";
@@ -71,7 +73,9 @@ function InviteActions({ kind, contactId, leaseId, title, partyRole, data, reque
   /** Issue or reuse the link for the live page target. `clipboard` false is 顯示 QR (no copy). */
   async function issue(rotate: boolean, clipboard: boolean): Promise<string | null> {
     const current = propsRef.current;
-    const live = portalPageTarget(window.location.pathname);
+    // B001-S3 AC19: the lease's owner row uses the existing owner action only while this lease is still open.
+    const live = (current.kind === "owner" ? signingOwnerInviteTarget(window.location.pathname, current.contactId, current.leaseId) : null)
+      ?? portalPageTarget(window.location.pathname);
     if (!live || live.kind !== current.kind) { setError(t(rotate ? "i_portal_link_mismatch" : "i_portal_copy_failed")); return null; }
     const pageId = live.pageId;
     const contact = live.kind === "owner" ? live.pageId : current.contactId;
@@ -133,24 +137,24 @@ function InviteActions({ kind, contactId, leaseId, title, partyRole, data, reque
 
   const pending = data.state === "pending" ? data : null;
   const resend = pending && pending.channel && pending.resend ? pending.resend : null;
-  return <section className="v3-invite" data-testid="v3-invite-card" data-state={pending ? (resend?.used ? "resent" : "pending") : "none"}>
-    <h2>{title}</h2>
-    {kind === "tenant" && partyRole ? <dl className="v3-invite-kv">
+  return <section className={inline ? "v3-invite-inline" : "v3-invite"} aria-label={inline ? [title, name].filter(Boolean).join("・") : undefined} data-testid={inline ? "v3-signing-invite" : "v3-invite-card"} data-state={pending ? (resend?.used ? "resent" : "pending") : "none"}>
+    {!inline && <h2>{title}</h2>}
+    {!inline && kind === "tenant" && partyRole ? <dl className="v3-invite-kv">
       <div><dt>{c.identity}</dt><dd data-testid="v3-invite-role">{partyRole === "primary" ? c.primary : c.coTenant}</dd></div>
     </dl> : null}
-    {pending ? <dl className="v3-invite-kv">
+    {!inline && (pending ? <dl className="v3-invite-kv">
       <div><dt>{c.sentAt}</dt><dd className="num" data-testid="v3-invite-sent-at">{pending.sentAt}</dd></div>
       {pending.to ? <div><dt>{c.sentTo}</dt><dd className="num" data-testid="v3-invite-sent-to">{pending.to}</dd></div> : null}
-    </dl> : <p className="v3-invite-line" data-testid="v3-invite-none">{c.none}</p>}
+    </dl> : <p className="v3-invite-line" data-testid="v3-invite-none">{c.none}</p>)}
     {resend?.used ? <p className="v3-invite-line" data-testid="v3-invite-resent">{c.resent}</p> : null}
     <div className="v3-invite-actions">
       <button type="button" className="v3-invite-text" disabled={busy} aria-busy={busy || undefined} onClick={() => void issue(false, true)} data-testid="v3-invite-copy">{busy ? t("i_portal_issuing") : c.copy}</button>
       {pending ? <button ref={qrTrigger} type="button" className="v3-invite-text" disabled={busy} onClick={() => void openQr()} data-testid="v3-invite-qr">{c.qr}</button> : null}
       {resend && !resend.used ? <InviteResend key={resend.sourceId} sourceId={resend.sourceId} requestId={requestId}
-        label={pending?.channel === "phone" ? c.resendSms : c.resendEmail} locale={locale} onDone={() => router.refresh()} /> : null}
-      {pending ? <button ref={regenTrigger} type="button" className="v3-invite-text" disabled={busy} onClick={openRegen} data-testid="v3-invite-regenerate">{c.regenerate}</button> : null}
+        label={inline ? esignCopy(locale).resendInvite : pending?.channel === "phone" ? c.resendSms : c.resendEmail} locale={locale} onDone={() => router.refresh()} /> : null}
+      {pending && !inline ? <button ref={regenTrigger} type="button" className="v3-invite-text" disabled={busy} onClick={openRegen} data-testid="v3-invite-regenerate">{c.regenerate}</button> : null}
     </div>
-    {pending && !resend?.used ? <p className="v3-invite-note" data-testid="v3-invite-regen-line">{c.regenLine}</p> : null}
+    {pending && !resend?.used && !inline ? <p className="v3-invite-note" data-testid="v3-invite-regen-line">{c.regenLine}</p> : null}
     {copied && url && !failed ? <p className="v3-invite-feedback" role="status" data-testid="v3-invite-copied" data-url={url}>
       {t("i_portal_copied_for", { name: recipient.name, email: recipient.email })}</p> : null}
     {failed && url ? <div className="v3-invite-fallback" data-testid="v3-invite-fallback">
@@ -159,9 +163,9 @@ function InviteActions({ kind, contactId, leaseId, title, partyRole, data, reque
       <button type="button" className="v3-invite-text" onClick={copyVisibleLink} data-testid="v3-invite-manual-copy">{t("i_portal_copy_manual")}</button>
     </div> : null}
     {error ? <p className="v3-invite-error" role="alert" data-testid="v3-invite-error">{error}</p> : null}
-    <dialog ref={regenDialog} className="v3-invite-dialog" aria-labelledby={`v3-invite-regen-${contactId}`} data-testid="v3-invite-regen-dialog"
+    <dialog ref={regenDialog} className="v3-invite-dialog" aria-labelledby={`v3-invite-regen-${inline ? "signing-" : ""}${contactId}`} data-testid="v3-invite-regen-dialog"
       onCancel={event => { event.preventDefault(); closeRegen(); }}>
-      <h2 id={`v3-invite-regen-${contactId}`}>{c.dialogTitle}</h2>
+      <h2 id={`v3-invite-regen-${inline ? "signing-" : ""}${contactId}`}>{c.dialogTitle}</h2>
       <p>{c.dialogBody}</p>
       <div className="v3-invite-dialog-actions">
         <button type="button" className="v3-invite-text" onClick={closeRegen} data-testid="v3-invite-regen-cancel">{c.cancel}</button>

@@ -58,6 +58,15 @@ type Claim = { attempt_id: string; token: string; source_kind: string; source_id
 export const DELIVERY_CLAIM_TTL_SECONDS = 120;
 export const DELIVERY_ADAPTER_TIMEOUT_MS = (DELIVERY_CLAIM_TTL_SECONDS * 1000) / 2;
 
+/** AC11 final check for claims admitted before a signing acquired the invitation. */
+export async function genericSigningInviteSuppressed(client: Pick<Client, "query">, orgId: string,
+  channel: DeliveryChannel, sourceKind: string, sourceId: string): Promise<boolean> {
+  if (channel !== "email" || !["b028_event", "invitation"].includes(sourceKind)) return false;
+  const row = await client.query<{ suppressed: boolean }>(
+    "SELECT app.b001s3a_generic_invite_suppressed($1,$2,$3) AS suppressed", [orgId, sourceKind, sourceId]);
+  return row.rows[0]?.suppressed === true;
+}
+
 async function boundedDeliver(adapter: DeliveryAdapter, req: DeliveryRequest, timeoutMs: number): Promise<DeliveryResult> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -131,7 +140,10 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
       }
       message = { to: ctx.email, text: content.text, path: content.path };
     }
-    const outcome = await boundedDeliver(adapter, { ...(message ? { message } : {}), attemptId: claim.attempt_id, sourceKind: claim.source_kind,
+    // B001-S3a-mail: a signing email replaces the generic invitation email (runs after B-120's legacy-email gate).
+    const suppressed = adapter.channel === "email" && ["b028_event", "invitation"].includes(claim.source_kind)
+      && await deliverySvc(orgId, client => genericSigningInviteSuppressed(client, orgId, adapter.channel, claim.source_kind, claim.source_id));
+    const outcome: DeliveryResult = suppressed ? { result: "failed", failureCode: "signing_invitation" } : await boundedDeliver(adapter, { ...(message ? { message } : {}), attemptId: claim.attempt_id, sourceKind: claim.source_kind,
       sourceId: claim.source_id, recipientKey: claim.recipient_key, attempt: claim.attempt }, timeoutMs);
     await deliverySvc(orgId, (client) => client.query(
       "SELECT app.b028_delivery_complete($1,$2,$3,$4,$5)",
