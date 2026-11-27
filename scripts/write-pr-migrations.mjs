@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261127090000_b041_sa1_foundation.sql": {
+    addOnly: false,
+    reason: "B-041 S-a1 / PLT-34, PR-100 a/a, design r3 section 8.1: inert foundation with four empty private RLS tables, nullable columns, CHECKs, FKs and indexes. Conservatively not add-only under the manifest constraint/REVOKE rule. No functions, triggers, inserts, grants, flag rows or caller changes; all FK/ALTER locks share bounded timeouts (r3.1).",
+  },
   "supabase/migrations/20261126150000_b011_s1c_lpq69.sql": {
     addOnly: false,
     reason: "LPQ-69 B-011 S1c: forward-only gateway replacement for short upload authorization/seal transactions, evidence-read lock timeout, read-only latest-version picker and portal provenance redaction. Adds a private pure JSON projection helper; existing gateway signatures and ACLs retained. No table rewrite, data backfill, flag or outbound change. Requires the matching adapter for storage outside transactions; deposit_settlement remains OFF.",
