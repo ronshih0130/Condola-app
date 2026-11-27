@@ -10,7 +10,7 @@ disposableDbUrl(process.env.DATABASE_URL,process.env.CONDOLA_RLS_DISPOSABLE);
 let clone:Awaited<ReturnType<typeof cloneTestDatabase>>|undefined, db:Client, lease:string;
 const sessions:Record<string,string>={};
 type Answer={status:string;[k:string]:unknown};
-const signatures={write:'app.b011_receipt_write(uuid,uuid,text,uuid,uuid,uuid,uuid,int,text,text,text,uuid,boolean,bigint,bigint)',access:'app.b011_receipt_access(uuid,uuid,text,uuid,uuid,text,jsonb)',open:'app.b011_open(uuid,uuid,text,uuid,uuid,uuid,bigint)',send:'app.b011_send(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,bigint,bigint,int,bigint)',edit:'app.b011_edit_draft(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,text,uuid,text,bigint,text,uuid,bigint)'};
+const signatures={void:'app.b011_receipt_void(uuid,uuid,text,uuid,uuid,uuid,uuid,int,text)',write:'app.b011_receipt_write(uuid,uuid,text,uuid,uuid,uuid,uuid,int,text,text,text,uuid,boolean,bigint,bigint)',access:'app.b011_receipt_access(uuid,uuid,text,uuid,uuid,text,jsonb)',open:'app.b011_open(uuid,uuid,text,uuid,uuid,uuid,bigint)',send:'app.b011_send(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,bigint,bigint,int,bigint)',edit:'app.b011_edit_draft(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,text,uuid,text,bigint,text,uuid,bigint)'};
 async function begin(c:Client,role='admin') {
  await c.query('BEGIN');
  await c.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)",[USERS[role as keyof typeof USERS],ORG_ID]);
@@ -28,22 +28,22 @@ const read=()=>gw('access',[lease,'read',{}]);
 const open=()=>gw('open',[randomUUID(),lease,null]);
 async function header() {return (await db.query('SELECT * FROM app.deposit_settlement_records WHERE org_id=$1 AND lease_id=$2 AND status<>\'void\'',[ORG_ID,lease])).rows[0];}
 async function sendArgs() {const h=await header();return [randomUUID(),lease,h.id,h.document_revision,h.draft_deposit_minor,'0',0,h.receipt_source_revision];}
-async function freshLease() {
+async function freshLease(status='ended') {
  const original=(await db.query("SELECT * FROM public.leases WHERE org_id=$1 AND status='active' ORDER BY id LIMIT 1",[ORG_ID])).rows[0];
  lease=randomUUID();
  await db.query(`INSERT INTO public.leases(id,org_id,property_id,unit_id,target_unit_id,target_room_id,status,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor,created_by)
- VALUES($1,$2,$3,$4,$5,$6,'ended','2020-01-01','2020-12-31',$7,100,100,$8)`,[lease,ORG_ID,original.property_id,original.unit_id,original.target_unit_id,original.target_room_id,original.currency,USERS.admin]);
+ VALUES($1,$2,$3,$4,$5,$6,$9::public.lease_status,'2020-01-01','2020-12-31',$7,100,100,$8)`,[lease,ORG_ID,original.property_id,original.unit_id,original.target_unit_id,original.target_room_id,original.currency,USERS.admin,status]);
 }
 test.before(async()=>{
  clone=await cloneTestDatabase();db=new Client({connectionString:process.env.DATABASE_URL});await db.connect();
  const demo=process.env.DEMO_MODE,key=process.env.ID_DOC_ENCRYPTION_KEY;
  try{process.env.DEMO_MODE='true';process.env.ID_DOC_ENCRYPTION_KEY=randomBytes(32).toString('hex');await resetAndSeed();}finally{if(demo===undefined)delete process.env.DEMO_MODE;else process.env.DEMO_MODE=demo;if(key===undefined)delete process.env.ID_DOC_ENCRYPTION_KEY;else process.env.ID_DOC_ENCRYPTION_KEY=key;}
- for(const role of ['admin','manager','accountant','maintenance'] as const){sessions[role]=randomUUID();await db.query("INSERT INTO public.auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '2 hours')",[sessions[role],USERS[role],randomUUID()]);}
+ for(const role of ['admin','manager','accountant','maintenance','tenant','owner'] as const){sessions[role]=randomUUID();await db.query("INSERT INTO public.auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '2 hours')",[sessions[role],USERS[role],randomUUID()]);}
  await db.query("UPDATE public.organizations SET feature_flags=feature_flags||'{\"deposit_settlement\":true}'::jsonb WHERE id=$1",[ORG_ID]);
  await db.query("UPDATE public.platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key='deposit_settlement'",[ORG_ID]);
 });
 test.after(async()=>{try{await db?.end();}finally{await clone?.cleanup();}});
-test.beforeEach(freshLease);
+test.beforeEach(async()=>{await freshLease();});
 
 test('PR-097(a) MGT-110-AC1/2/3/6 empty=0, partial/multiple, correction lineage, replay and draft refresh',async()=>{
  assert.equal((await read()).amountMinor,'0');
@@ -151,7 +151,7 @@ test('PR-097(a) MGT-110-AC6/AC7 append-only history, private tables and pinned g
  assert.equal((await db.query('SELECT relrowsecurity FROM pg_class WHERE oid=$1::regclass',[`app.${table}`])).rows[0].relrowsecurity,true);
  for(const role of ['anon','authenticated','service_role'])assert.equal((await db.query("SELECT has_table_privilege($1,$2,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE') allowed",[role,`app.${table}`])).rows[0].allowed,false);
  }
- for(const sig of [signatures.write,signatures.access,signatures.send]) {
+ for(const sig of [signatures.write,signatures.void,signatures.access,signatures.send]) {
  const fn=(await db.query('SELECT prosecdef,proconfig FROM pg_proc WHERE oid=$1::regprocedure',[sig])).rows[0];assert.equal(fn.prosecdef,true);assert.ok(fn.proconfig.includes('search_path=pg_catalog, pg_temp'));
  for(const role of ['anon','authenticated'])assert.equal((await db.query("SELECT has_function_privilege($1,$2,'EXECUTE') allowed",[role,sig])).rows[0].allowed,false);
  }
@@ -166,4 +166,119 @@ test('PR-097(a) MGT-110-AC6 audit failure rolls back receipt, head, source and d
  CREATE TRIGGER mgt110_test_audit_failure BEFORE INSERT ON public.audit_log FOR EACH ROW EXECUTE FUNCTION public.mgt110_test_audit_failure()`);
  try{await assert.rejects(()=>gw('write',writeArgs('1')),/synthetic audit failure/);assert.equal((await read()).sourceRevision,'0');assert.deepEqual(await header(),before);}
  finally{await db.query('DROP TRIGGER mgt110_test_audit_failure ON public.audit_log; DROP FUNCTION public.mgt110_test_audit_failure()');}
+});
+
+// Round 33 MGT-110-AC9/AC10. DB-only tests; no external sends.
+const voidArgs=(receipt:string,revision=1,reason:unknown='重複記錄',request=randomUUID())=>[request,lease,receipt,revision,reason];
+test('Round 33 MGT-110-AC10 void appends, excludes only its lineage, refreshes draft and replays once',async()=>{
+ const r=await gw('write',writeArgs('20'));await gw('write',writeArgs('30'));await open();
+ const before=await header();
+ const old=(await db.query('SELECT to_jsonb(r) r FROM app.deposit_receipts r WHERE receipt_id=$1',[r.receiptId])).rows[0].r;
+ const args=voidArgs(r.receiptId as string),v=await gw('void',args);
+ assert.equal(v.status,'saved');assert.equal(v.revision,2);assert.equal(v.amountMinor,'30');
+ assert.deepEqual(await gw('void',args),{...v,replayed:true});
+ const changed=[...args];changed[4]='另一原因';assert.equal((await gw('void',changed)).status,'conflict');
+ assert.equal((await gw('write',writeArgs('1',{request:args[0] as string}))).status,'conflict');
+ assert.equal((await read()).amountMinor,'30');assert.equal((await read()).sourceRevision,'3');
+ const h=await header();assert.equal(h.draft_deposit_minor,'30');assert.equal(h.receipt_source_revision,'3');assert.equal(BigInt(h.document_revision),BigInt(before.document_revision)+BigInt(1));
+ const history=(await db.query('SELECT to_jsonb(r) r FROM app.deposit_receipts r WHERE receipt_id=$1 ORDER BY revision_no',[r.receiptId])).rows.map(x=>x.r);
+ assert.equal(history.length,2);assert.deepEqual(history[0],old);
+ assert.equal(history[1].event_type,'void');assert.equal(history[1].void_reason,'重複記錄');assert.equal(history[1].amount_minor,old.amount_minor);assert.equal(history[1].supersedes_id,old.id);
+ const rows=(await read()).receipts as {eventType:string;voidReason:string|null}[];
+ assert.equal(rows.filter(x=>x.eventType==='void' && x.voidReason==='重複記錄').length,1);
+ assert.equal((await db.query("SELECT count(*) FROM public.audit_log WHERE request_id=$1 AND event_type='deposit_receipt_voided'",[args[0]])).rows[0].count,'1');
+ assert.equal((await db.query("SELECT count(*) FROM app.deposit_settlement_revisions WHERE settlement_id=$1 AND operation='void_deposit_receipt'",[h.id])).rows[0].count,'1');
+});
+test('Round 33 MGT-110-AC10 reason bound, current head only, terminal void cannot be corrected',async()=>{
+ const r=await gw('write',writeArgs('20')),id=r.receiptId as string;
+ for(const reason of [null,'',' \t\n','字'.repeat(501)]) assert.equal((await gw('void',voidArgs(id,1,reason))).status,'invalid');
+ assert.equal((await read()).sourceRevision,'1');
+ assert.equal((await gw('write',writeArgs('25',{receipt:id,revision:1}))).status,'saved');
+ assert.equal((await gw('void',voidArgs(id,1))).status,'stale');
+ assert.equal((await gw('void',voidArgs(randomUUID()))).status,'not_found');
+ assert.equal((await gw('void',voidArgs(id,2,'字'.repeat(500)))).status,'saved');
+ assert.equal((await gw('void',voidArgs(id,2))).status,'stale');
+ assert.equal((await gw('void',voidArgs(id,3))).status,'state');
+ assert.equal((await gw('write',writeArgs('20',{receipt:id,revision:3}))).status,'state');
+ assert.equal((await read()).sourceRevision,'3');assert.equal((await read()).amountMinor,'0');
+});
+test('Round 33 MGT-110-AC10 sent version stays byte-for-byte unchanged after void; correction uses zero',async()=>{
+ const r=await gw('write',writeArgs('20'));await open();const args=await sendArgs();assert.equal((await gw('send',args)).status,'saved');
+ const before=(await db.query('SELECT to_jsonb(v) v FROM app.deposit_settlement_versions v WHERE lease_id=$1',[lease])).rows;
+ assert.equal((await gw('void',voidArgs(r.receiptId as string))).status,'saved');
+ assert.deepEqual((await db.query('SELECT to_jsonb(v) v FROM app.deposit_settlement_versions v WHERE lease_id=$1',[lease])).rows,before);
+ assert.equal((await gw('send',args)).replayed,true);
+ const h=await header();assert.equal(h.draft_version,null);assert.equal(h.deposit_held_minor,'20');
+ assert.equal((await gw('edit',[randomUUID(),lease,h.id,h.document_revision,'begin_correction',null,null,null,null,null,null])).status,'saved');
+ assert.equal((await header()).draft_deposit_minor,'0');
+});
+test('Round 33 MGT-110-AC10 void role matrix, cross-org, disabled replay and scope precedence',async()=>{
+ for(const role of ['admin','manager','accountant']){
+ const r=await gw('write',writeArgs('1'),role);assert.equal((await gw('void',voidArgs(r.receiptId as string),role)).status,'saved');
+ }
+ const r=await gw('write',writeArgs('1')),args=voidArgs(r.receiptId as string);
+ for(const role of ['maintenance','tenant','owner']) await assert.rejects(()=>gw('void',args,role),(e:unknown)=>(e as {code:string}).code==='42501');
+ const other=(await db.query('SELECT id FROM public.leases WHERE org_id=$1 LIMIT 1',[ORG2_ID])).rows[0].id;
+ const foreign=[...args];foreign[1]=other;assert.equal((await gw('void',foreign)).status,'not_found');
+ assert.equal((await gw('void',args)).status,'saved');
+ await db.query("UPDATE public.organizations SET feature_flags=feature_flags||'{\"deposit_settlement\":false}'::jsonb WHERE id=$1",[ORG_ID]);
+ try{
+ assert.equal((await gw('void',args)).status,'disabled');
+ assert.equal((await gw('void',[null,lease,null,null,null])).status,'disabled');
+ await begin(db);await db.query("SELECT set_config('app.active_org_id',$1,true)",[ORG2_ID]);
+ try{await assert.rejects(()=>call(db,'void',args),(e:unknown)=>(e as {code:string}).code==='42501');}finally{await db.query('ROLLBACK');}
+ }finally{await db.query("UPDATE public.organizations SET feature_flags=feature_flags||'{\"deposit_settlement\":true}'::jsonb WHERE id=$1",[ORG_ID]);}
+});
+test('Round 33 MGT-110-AC9 allowed/rejected lease states and required/invalid/unbounded dates',async()=>{
+ for(const status of ['pending_signature','active','ended','terminated','draft','cancelled']){
+ // Insert a fresh fixture in its target state, avoiding lifecycle transition triggers.
+ await freshLease(status);
+ const allowed=!['draft','cancelled'].includes(status);
+ assert.equal((await gw('write',writeArgs('1',{date:'0001-01-01'}))).status,allowed?'saved':'state',status);
+ assert.equal((await gw('write',writeArgs('1',{date:'9999-12-31'}))).status,allowed?'saved':'state',status);
+ if(status==='pending_signature' || status==='active') await db.query("UPDATE public.leases SET status='ended' WHERE id=$1",[lease]);
+ }
+ await freshLease();
+ for(const date of ['', ' \t', null]){
+ const args=writeArgs();args[4]=date;
+ assert.deepEqual(await gw('write',args),{status:'invalid',field:'receivedOn',key:'dateRequired'});
+ }
+ for(const date of ['0000-01-01','2023-02-29','2024-04-31','infinity','2024-1-01','2024-02-29T00:00:00Z'])assert.deepEqual(await gw('write',writeArgs('1',{date})),{status:'invalid',field:'receivedOn',key:'dateInvalid'});
+ assert.equal((await gw('write',writeArgs('1',{date:'2000-02-29'}))).status,'saved');
+});
+test('Round 33 MGT-110-AC10 two connections: void-first stales send; send-first preserves pre-void snapshot',async()=>{
+ for(const voidFirst of [true,false]){
+ if(!voidFirst)await freshLease();
+ const receipt=await gw('write',writeArgs('10'));await open();const send=await sendArgs(),cancel=voidArgs(receipt.receiptId as string);
+ const first=new Client({connectionString:process.env.DATABASE_URL}),second=new Client({connectionString:process.env.DATABASE_URL});await first.connect();await second.connect();
+ let pending:Promise<Answer>|undefined;
+ try{
+ const pid=(await second.query('SELECT pg_backend_pid() pid')).rows[0].pid;
+ await begin(first);await begin(second);
+ assert.equal((await call(first,voidFirst?'void':'send',voidFirst?cancel:send)).status,'saved');
+ pending=call(second,voidFirst?'send':'void',voidFirst?send:cancel);
+ // Attach rejection handling while observing the blocked connection.
+ void pending.catch(()=>{});
+ await waitForAdvisory(db,pid);await first.query('COMMIT');const r=await pending;await second.query('COMMIT');
+ assert.equal(r.status,voidFirst?'stale':'saved');
+ const versions=(await db.query('SELECT deposit_held_minor FROM app.deposit_settlement_versions WHERE lease_id=$1',[lease])).rows;
+ if(voidFirst){assert.equal(versions.length,0);assert.equal((await header()).draft_deposit_minor,'0');}
+ else assert.equal(versions[0].deposit_held_minor,'10');
+ assert.equal((await read()).amountMinor,'0');
+ }finally{await first.query('ROLLBACK');await pending?.catch(()=>{});await second.query('ROLLBACK');await first.end();await second.end();}
+ }
+});
+
+test('Round 33 MGT-110-AC10 void audit failure rolls back event, head, source, draft and replay',async()=>{
+ const r=await gw('write',writeArgs('10'));await open();const before=await header(),args=voidArgs(r.receiptId as string);
+ const receipts=await read();
+ await db.query(`CREATE FUNCTION public.mgt110_void_audit_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+ IF NEW.event_type='deposit_receipt_voided' THEN RAISE EXCEPTION 'synthetic void audit failure'; END IF;RETURN NEW;END $$;
+ CREATE TRIGGER mgt110_void_audit_failure BEFORE INSERT ON public.audit_log FOR EACH ROW EXECUTE FUNCTION public.mgt110_void_audit_failure()`);
+ try{
+ await assert.rejects(()=>gw('void',args),/synthetic void audit failure/);
+ assert.deepEqual(await read(),receipts);assert.deepEqual(await header(),before);
+ assert.equal((await db.query('SELECT count(*) FROM app.b011_requests WHERE org_id=$1 AND request_id=$2',[ORG_ID,args[0]])).rows[0].count,'0');
+ }finally{await db.query('DROP TRIGGER mgt110_void_audit_failure ON public.audit_log; DROP FUNCTION public.mgt110_void_audit_failure()');}
+ assert.equal((await gw('void',args)).status,'saved');
 });

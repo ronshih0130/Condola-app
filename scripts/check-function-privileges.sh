@@ -243,6 +243,7 @@ BEGIN
   'app.b011_send(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,bigint,bigint,integer)',
   'app.b011_view(uuid,uuid,text,uuid,text,uuid)',
   'app.b011_receipt_write(uuid,uuid,text,uuid,uuid,uuid,uuid,integer,text,text,text,uuid,boolean,bigint,bigint)',
+  'app.b011_receipt_void(uuid,uuid,text,uuid,uuid,uuid,uuid,integer,text)',
   'app.b011_receipt_access(uuid,uuid,text,uuid,uuid,text,jsonb)',
   'app.b011_send(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,bigint,bigint,integer,bigint)',
   'app.b011_record_refund(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,date,text)',
@@ -267,7 +268,7 @@ BEGIN
  END LOOP;
  FOREACH signature IN ARRAY ARRAY['app.b011_scope(uuid,uuid,text)','app.b011_enabled(uuid,uuid,text)','app.b011_recheck(uuid,uuid,uuid)',
   'app.b011_admit(uuid,uuid,text,uuid)','app.b011_replay(uuid,uuid,text,uuid,uuid,jsonb)','app.b011_lines_json(uuid,integer,boolean)',
-  'app.b011_receipt_total(uuid,uuid)','app.b011_receipt_lease_state_recommended(text)','app.b011_receipt_guard()',
+  'app.b011_receipt_total(uuid,uuid)','app.b011_receipt_lease_state_allowed(text)','app.b011_receipt_guard()',
   'app.b011_position(uuid)','app.b011_snapshot(uuid,integer)','app.b011_money(uuid)','app.b011_write_guard()','app.b011_can_bind_handover_evidence(text)','app.b011_evidence_guard()',
   'app.b011_evidence_lock(uuid,uuid,text,uuid,uuid,uuid,uuid,uuid)','app.b011_evidence_json(uuid)'] LOOP
   FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP

@@ -11,21 +11,30 @@ export type ReceiptForm = { requestId: string; leaseId: string; receivedOn: stri
  method?: 'bank_transfer'|'cash'|'other'|null; proofId?: string|null;
  receiptId?: string; expectedRevision?: number;
  confirm?: { allowOver: true; sourceRevision: string; agreedMinor: string } };
+export type VoidReceiptForm = { requestId:string; leaseId:string; receiptId:string; expectedRevision:number; reason:string };
+export type ReceiptCommand = {action:'record'|'correct';form:ReceiptForm}|{action:'void';form:VoidReceiptForm};
+export function validateReceiptVoid(f:VoidReceiptForm):ReceiptAnswer|null {
+ if(!f || !isUuid(f.requestId) || !isUuid(f.leaseId) || !isUuid(f.receiptId) || !Number.isInteger(f.expectedRevision) || f.expectedRevision<1 || f.expectedRevision>2147483647) return {status:'invalid'};
+ if(typeof f.reason!=='string' || !f.reason.trim() || [...f.reason].length>500) return {status:'invalid',field:'reason'};
+ return null;
+}
 type Deps = { transaction?: typeof svc; enabled?: (s: Session) => Promise<boolean>; seal?: typeof sealHandoverObject; read?: typeof readHandoverObject };
 export type ReceiptAnswer = { status: string; [key: string]: unknown };
 const minor = (v: unknown) => typeof v === 'string' && /^(0|[1-9][0-9]{0,15})$/.test(v) && BigInt(v)<=BigInt('1000000000000000');
 export function validReceiptDate(v: unknown): v is string {
  if(typeof v!=='string' || !/^\d{4}-\d{2}-\d{2}$/.test(v) || v.startsWith('0000')) return false;
  const d=new Date(`${v}T00:00:00.000Z`);
- // TODO(Round 33): no future-date or lease-date bounds until approved.
+ // MGT-110-AC9: any valid date; no future-date or lease-date bounds.
  return Number.isFinite(d.getTime()) && d.toISOString().slice(0,10)===v;
 }
 /** MGT-110-AC2/AC7, PR-097(a): minor-unit strings, no rounding or currency assumptions. */
 export function validateReceipt(f: ReceiptForm): ReceiptAnswer|null {
  if(!f || typeof f!=='object') return {status:'invalid'};
- if(typeof f.amountMinor!=='string' || !f.amountMinor.trim()) return {status:'invalid',field:'amountMinor',message:'請填金額。'};
- if(/^-?\d+$/.test(f.amountMinor) && BigInt(f.amountMinor)<=BigInt(0)) return {status:'invalid',field:'amountMinor',message:'金額要大於 0。'};
- if(!minor(f.amountMinor) || f.amountMinor==='0' || !isUuid(f.requestId) || !isUuid(f.leaseId) || !validReceiptDate(f.receivedOn)
+ if(typeof f.amountMinor!=='string' || !f.amountMinor.trim()) return {status:'invalid',field:'amountMinor',message:R3MO_COPY.amountRequired};
+ if(/^-?\d+$/.test(f.amountMinor) && BigInt(f.amountMinor)<=BigInt(0)) return {status:'invalid',field:'amountMinor',message:R3MO_COPY.amountPositive};
+ if(f.receivedOn==null || (typeof f.receivedOn==='string' && !f.receivedOn.trim())) return {status:'invalid',field:'receivedOn',key:'dateRequired',message:R3MO_COPY.dateRequired};
+ if(!validReceiptDate(f.receivedOn)) return {status:'invalid',field:'receivedOn',key:'dateInvalid',message:R3MO_COPY.dateInvalid};
+ if(!minor(f.amountMinor) || f.amountMinor==='0' || !isUuid(f.requestId) || !isUuid(f.leaseId)
  || (f.method!=null && !['bank_transfer','cash','other'].includes(f.method))
  || (f.proofId!=null && !isUuid(f.proofId)) || (f.receiptId!==undefined && (!isUuid(f.receiptId) || !Number.isInteger(f.expectedRevision) || f.expectedRevision!<1 || f.expectedRevision!>2147483647))
  || (f.confirm!==undefined && (f.confirm?.allowOver!==true || !minor(f.confirm.agreedMinor) || !minor(f.confirm.sourceRevision)))) return {status:'invalid'};
@@ -46,7 +55,9 @@ async function query(s:Session,sql:string,args:unknown[],deps:Deps):Promise<Rece
  await c.query("SET LOCAL statement_timeout='5s'");
  await c.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)",[s.orgId,s.environment]);
  const r=(await c.query<{result:ReceiptAnswer}>(sql,args)).rows[0]?.result;
- if(!r || typeof r.status!=='string') throw new Error('Invalid receipt gateway answer'); return r;
+ if(!r || typeof r.status!=='string') throw new Error('Invalid receipt gateway answer');
+ if(r.key==='dateRequired' || r.key==='dateInvalid') return {...r,message:R3MO_COPY[r.key]};
+ return r;
  });
 }
 const pins=(s:Session)=>[s.orgId,s.liveOrgId,s.environment,s.sessionId];
@@ -62,11 +73,15 @@ async function access(s:Session,leaseId:string,op:string,data:object,deps:Deps) 
  return query(s,'SELECT app.b011_receipt_access($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::text,$7::jsonb) result',[...pins(s),leaseId,op,JSON.stringify(data)],deps);
 }
 /** Lazy boundary: flag OFF/failure precedes authority, input, business reads and bytes. */
-export async function receiptAction(input:Session,read:()=>Promise<{action:'record'|'correct';form:ReceiptForm}>,deps:Deps={}):Promise<ReceiptAnswer> {
+export async function receiptAction(input:Session,read:()=>Promise<ReceiptCommand>,deps:Deps={}):Promise<ReceiptAnswer> {
  if(!await receiptsEnabled(input,deps)) return {status:'disabled'};
  try {
  const s=await admission(input), command=await read();
- if(!command || !['record','correct'].includes(command.action)) return {status:'invalid'};
+ if(!command || !['record','correct','void'].includes(command.action)) return {status:'invalid'};
+ if(command.action==='void') {
+ const f=command.form, invalid=validateReceiptVoid(f); if(invalid) return invalid;
+ return await query(s,'SELECT app.b011_receipt_void($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::int,$9::text) result',[...pins(s),f.requestId,f.leaseId,f.receiptId,f.expectedRevision,f.reason],deps);
+ }
  const f=command.form, invalid=validateReceipt(f); if(invalid) return invalid;
  if((command.action==='correct') !== (f.receiptId!==undefined)) return {status:'invalid'};
  return await query(s,'SELECT app.b011_receipt_write($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::int,$9::text,$10::text,$11::text,$12::uuid,$13::boolean,$14::bigint,$15::bigint) result',

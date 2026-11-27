@@ -1376,3 +1376,21 @@ test('MGT-110-AC7 PR-097(a) receipt route GET/POST return 404 before request inp
   assert.deepEqual(calls, []);
  }
 });
+
+test('Round 33 MGT-110-AC10 receipt void POST stays inside flag-before-input registry boundary', async () => {
+ for(const throws of [false,true]) {
+ const calls:string[]=[];
+ const mod=compile(read('src/app/api/deposit-receipts/route.ts'),{
+ '@/server/consent-gate':{requireCurrentConsent:async()=>null},
+ '@/server/session':{readSession:async()=>({orgId:ORG})},
+ '@/server/errors':{logServerError:()=>{}},
+ '@/server/b017-custom-role-governance':{guardEffectiveSession:()=>{calls.push('authority');throw Error('unexpected');}},
+ '@/server/b011-r3mo':{receiveR3moBytes:()=>{calls.push('bytes');}},
+ '@/server/b011-receipts':{receiptsEnabled:async()=>{if(throws)throw Error('lookup');return false;},receiptAction:()=>{calls.push('void');}},
+ '@/server/read-capped-json':{readCappedJson:()=>{calls.push('body');}},
+ });
+ const route=mod.POST as (r:Request,c:unknown)=>Promise<Response>;
+ const request=new Request('http://localhost/api/deposit-receipts',{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:JSON.stringify({action:'void',form:{receiptId:UNIT,reason:'重複記錄'}})});
+ assert.equal((await route(request,{})).status,404);assert.equal(request.bodyUsed,false);assert.deepEqual(calls,[]);
+ }
+});

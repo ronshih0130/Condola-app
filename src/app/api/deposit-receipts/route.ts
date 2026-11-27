@@ -1,7 +1,7 @@
 import { FlowError } from '@/server/errors';
 import { withFlagGate } from '@/server/flag-gate';
 import { guardEffectiveSession } from '@/server/b017-custom-role-governance';
-import { receiptsEnabled, receiptAction, readReceipts, prepareReceiptProof, receiptProofIO, type ReceiptAnswer, type ReceiptForm } from '@/server/b011-receipts';
+import { receiptsEnabled, receiptAction, readReceipts, prepareReceiptProof, receiptProofIO, type ReceiptAnswer, type ReceiptForm, type ReceiptCommand } from '@/server/b011-receipts';
 import { receiveR3moBytes } from '@/server/b011-r3mo';
 import { readCappedJson } from '@/server/read-capped-json';
 const headers={'Cache-Control':'private, no-store',Vary:'Cookie'};
@@ -30,7 +30,7 @@ export const POST=withFlagGate({flagKey:'deposit_settlement',flag:s=>receiptsEna
  const q=new URL(request.url).searchParams; return {leaseId:q.get('leaseId')??'',intentId:q.get('intentId')??''};
  },signal=>receiveR3moBytes(request,signal)));
  const body=await readCappedJson(request,16384); if(!body.ok) return response({status:'invalid'});
- const command=body.value as {action:'record'|'correct'|'prepare';form:ReceiptForm & {fileName:string;mime:string;size:number}};
+ const command=body.value as ReceiptCommand | {action:'prepare';form:ReceiptForm & {fileName:string;mime:string;size:number}};
  if(command?.action==='prepare') return response(await prepareReceiptProof(session,async()=>command.form));
- return response(await receiptAction(session,async()=>command as {action:'record'|'correct';form:ReceiptForm}));
+ return response(await receiptAction(session,async()=>command));
 });

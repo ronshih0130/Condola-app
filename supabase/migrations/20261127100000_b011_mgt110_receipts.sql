@@ -1,9 +1,13 @@
 -- MGT-110-AC1..4/AC6/AC7; Spec-Change: PR-097 (a), design r2.
--- No AC5, void, backfill, outbound, flag activation or migration application.
+-- Round 33 MGT-110-AC9/AC10: final dates/states and append-only void.
+-- No AC5, backfill, outbound, flag activation or migration application.
 BEGIN;
 SET LOCAL lock_timeout='5s';
 CREATE TABLE app.deposit_receipts (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), org_id uuid NOT NULL, lease_id uuid NOT NULL,
+ event_type text NOT NULL DEFAULT 'receipt' CHECK(event_type IN ('receipt','void')),
+ void_reason text,
+ CHECK((event_type='receipt' AND void_reason IS NULL) OR (event_type='void' AND supersedes_id IS NOT NULL AND void_reason IS NOT NULL AND void_reason ~ '[^[:space:]]' AND char_length(void_reason) BETWEEN 1 AND 500)),
  receipt_id uuid NOT NULL, revision_no int NOT NULL CHECK(revision_no>0), supersedes_id uuid UNIQUE,
  received_on date NOT NULL CHECK(isfinite(received_on)), amount_minor bigint NOT NULL CHECK(amount_minor BETWEEN 1 AND 1000000000000000),
  currency char(3) NOT NULL REFERENCES public.currencies(code), minor_unit smallint NOT NULL CHECK(minor_unit BETWEEN 0 AND 4),
@@ -14,7 +18,7 @@ CREATE TABLE app.deposit_receipts (
  FOREIGN KEY(org_id,lease_id) REFERENCES public.leases(org_id,id),
  FOREIGN KEY(org_id,lease_id,receipt_id,supersedes_id) REFERENCES app.deposit_receipts(org_id,lease_id,receipt_id,id)
 );
--- TODO(Round 33): future void is a separate append-only event; no void operation or constraint value is reserved now.
+-- A void appends the prior monetary/proof values; only non-void heads contribute.
 CREATE TABLE app.deposit_receipt_heads (
  org_id uuid NOT NULL, lease_id uuid NOT NULL, receipt_id uuid NOT NULL, current_revision_id uuid NOT NULL,
  PRIMARY KEY(org_id,lease_id,receipt_id),
@@ -66,21 +70,21 @@ CREATE TRIGGER receipt_truncate BEFORE TRUNCATE ON app.b011_receipt_proofs FOR E
 ALTER TABLE app.deposit_settlement_records ADD COLUMN receipt_source_revision bigint NOT NULL DEFAULT 0;
 ALTER TABLE app.deposit_settlement_versions ADD COLUMN receipt_source_revision bigint NOT NULL DEFAULT 0;
 ALTER TABLE app.deposit_settlement_revisions DROP CONSTRAINT b011_revision_operation,
- ADD CONSTRAINT b011_revision_operation CHECK(operation IN ('open','save_line','remove_line','set_deposit','begin_correction','send','record_refund','record_topup','attach_evidence','add_line','update_line','record_deposit_receipt','correct_deposit_receipt','refresh_deposit'));
+ ADD CONSTRAINT b011_revision_operation CHECK(operation IN ('open','save_line','remove_line','set_deposit','begin_correction','send','record_refund','record_topup','attach_evidence','add_line','update_line','record_deposit_receipt','correct_deposit_receipt','void_deposit_receipt','refresh_deposit'));
 ALTER TABLE app.b011_requests DROP CONSTRAINT b011_requests_op_check,
- ADD CONSTRAINT b011_requests_op_check CHECK(op IN ('open','save_line','remove_line','set_deposit','begin_correction','send','record_refund','record_topup','prepare_evidence','attach_evidence','record_deposit_receipt','correct_deposit_receipt','refresh_deposit','prepare_receipt_proof'));
-CREATE FUNCTION app.b011_receipt_lease_state_recommended(p_status text) RETURNS boolean LANGUAGE sql IMMUTABLE SET search_path=pg_catalog,pg_temp AS $$
- -- TODO(Round 33): replace recommendation only after lease-state ruling.
- SELECT p_status NOT IN ('draft','cancelled')
+ ADD CONSTRAINT b011_requests_op_check CHECK(op IN ('open','save_line','remove_line','set_deposit','begin_correction','send','record_refund','record_topup','prepare_evidence','attach_evidence','record_deposit_receipt','correct_deposit_receipt','void_deposit_receipt','refresh_deposit','prepare_receipt_proof'));
+CREATE FUNCTION app.b011_receipt_lease_state_allowed(p_status text) RETURNS boolean LANGUAGE sql IMMUTABLE SET search_path=pg_catalog,pg_temp AS $$
+ -- MGT-110-AC9: fail closed for null and future states.
+ SELECT coalesce(p_status IN ('pending_signature','active','ended','terminated'),false)
 $$;
 CREATE FUNCTION app.b011_receipt_total(p_org uuid,p_lease uuid,OUT amount bigint,OUT revision bigint)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  SELECT coalesce((SELECT sum(r.amount_minor::numeric)::bigint FROM app.deposit_receipt_heads h
  JOIN app.deposit_receipts r ON (r.org_id,r.lease_id,r.receipt_id,r.id)=(h.org_id,h.lease_id,h.receipt_id,h.current_revision_id)
- WHERE h.org_id=p_org AND h.lease_id=p_lease),0),
+ WHERE h.org_id=p_org AND h.lease_id=p_lease AND r.event_type='receipt'),0),
  coalesce((SELECT source_revision FROM app.deposit_receipt_state WHERE org_id=p_org AND lease_id=p_lease),0)
 $$;
-REVOKE ALL ON FUNCTION app.b011_receipt_lease_state_recommended(text),app.b011_receipt_total(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
+REVOKE ALL ON FUNCTION app.b011_receipt_lease_state_allowed(text),app.b011_receipt_total(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
 CREATE FUNCTION app.b011_receipt_write(p_org uuid,p_live uuid,p_env text,p_session uuid,p_request uuid,p_lease uuid,
  p_receipt uuid,p_expected int,p_date text,p_amount text,p_method text,p_proof uuid,p_confirm boolean,p_source bigint,p_agreed bigint)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
@@ -110,15 +114,18 @@ BEGIN
  op:=CASE WHEN p_receipt IS NULL THEN 'record_deposit_receipt' ELSE 'correct_deposit_receipt' END;
  payload:=jsonb_build_object('lease',p_lease,'receipt',p_receipt,'expected',p_expected,'date',p_date,'amount',p_amount,'method',p_method,'proof',p_proof,'confirm',p_confirm,'source',p_source,'agreed',p_agreed);
  prior:=app.b011_replay(p_org,p_request,op,a.actor,NULL,payload); IF prior IS NOT NULL THEN RETURN prior; END IF;
- IF p_request IS NULL OR p_date IS NULL OR p_date !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' OR p_amount IS NULL OR p_amount !~ '^[1-9][0-9]{0,15}$'
+ IF p_date IS NULL OR p_date !~ '[^[:space:]]' THEN RETURN '{"status":"invalid","field":"receivedOn","key":"dateRequired"}'; END IF;
+ IF p_date !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' OR left(p_date,4)='0000' THEN RETURN '{"status":"invalid","field":"receivedOn","key":"dateInvalid"}'; END IF;
+ BEGIN day:=p_date::date; EXCEPTION WHEN datetime_field_overflow OR invalid_datetime_format THEN RETURN '{"status":"invalid","field":"receivedOn","key":"dateInvalid"}'; END;
+ -- MGT-110-AC9: any valid calendar date, with no lease or current-date bound.
+ IF NOT isfinite(day) OR to_char(day,'YYYY-MM-DD')<>p_date THEN RETURN '{"status":"invalid","field":"receivedOn","key":"dateInvalid"}'; END IF;
+ IF p_request IS NULL OR p_amount IS NULL OR p_amount !~ '^[1-9][0-9]{0,15}$'
  OR (p_method IS NOT NULL AND p_method NOT IN ('bank_transfer','cash','other')) THEN RETURN '{"status":"invalid"}'; END IF;
- BEGIN day:=p_date::date; EXCEPTION WHEN datetime_field_overflow OR invalid_datetime_format THEN RETURN '{"status":"invalid"}'; END;
- -- TODO(Round 33): only valid calendar dates; no future/start/end bounds.
- IF NOT isfinite(day) OR to_char(day,'YYYY-MM-DD')<>p_date THEN RETURN '{"status":"invalid"}'; END IF;
  amount:=p_amount::bigint; IF amount>1000000000000000 THEN RETURN '{"status":"invalid"}'; END IF;
- IF NOT app.b011_receipt_lease_state_recommended(l.status::text) THEN RETURN '{"status":"state"}'; END IF;
+ IF NOT app.b011_receipt_lease_state_allowed(l.status::text) THEN RETURN '{"status":"state"}'; END IF;
  IF p_receipt IS NOT NULL AND old.id IS NULL THEN RETURN '{"status":"not_found"}'; END IF;
  IF p_receipt IS NOT NULL AND (old.revision_no IS DISTINCT FROM p_expected OR old.currency<>l.currency) THEN RETURN '{"status":"stale"}'; END IF;
+ IF old.event_type='void' THEN RETURN '{"status":"state"}'; END IF;
  IF p_proof IS NOT NULL AND (proof.id IS NULL OR proof.actor_id<>a.actor OR proof.session_id<>p_session OR proof.status<>'uploaded' OR proof.expires_at<=clock_timestamp()) THEN RETURN '{"status":"not_found"}'; END IF;
  candidate:=total.amount::numeric-coalesce(old.amount_minor,0)+amount;
  IF candidate>1000000000000000 THEN RETURN '{"status":"limit"}'; END IF;
@@ -145,6 +152,61 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION app.b011_receipt_write(uuid,uuid,text,uuid,uuid,uuid,uuid,int,text,text,text,uuid,boolean,bigint,bigint) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION app.b011_receipt_write(uuid,uuid,text,uuid,uuid,uuid,uuid,int,text,text,text,uuid,boolean,bigint,bigint) TO service_role;
+-- MGT-110-AC10: current-head-only terminal event; exact replay precedes head checks.
+CREATE FUNCTION app.b011_receipt_void(p_org uuid,p_live uuid,p_env text,p_session uuid,p_request uuid,p_lease uuid,
+ p_receipt uuid,p_expected int,p_reason text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
+DECLARE a record; l public.leases; old app.deposit_receipts; h app.deposit_settlement_records;
+ total record; candidate bigint; rowid uuid; rn int; payload jsonb; prior jsonb; answer jsonb;
+BEGIN
+ PERFORM app.b011_scope(p_org,p_live,p_env); -- scope/pin mismatch stays 42501, as in b011_admit
+ IF NOT app.b011_enabled(p_org,p_live,p_env) THEN RETURN '{"status":"disabled"}'; END IF;
+ IF p_request IS NOT NULL THEN PERFORM pg_advisory_xact_lock(hashtextextended('b011/request/'||p_org||'/'||p_request,0)); END IF;
+ PERFORM 1 FROM public.platform_settings WHERE key='deposit_settlement' FOR SHARE;
+ PERFORM 1 FROM public.organizations WHERE id=p_org FOR SHARE;
+ PERFORM app.b011_scope(p_org,p_live,p_env); -- scope/pin mismatch stays 42501, as in b011_admit
+ IF NOT app.b011_enabled(p_org,p_live,p_env) THEN RETURN '{"status":"disabled"}'; END IF;
+ PERFORM pg_advisory_xact_lock(hashtextextended('b011/lease/'||p_org||'/'||p_lease,0));
+ SELECT * INTO l FROM public.leases WHERE org_id=p_org AND id=p_lease FOR SHARE;
+ PERFORM 1 FROM app.deposit_receipt_state WHERE org_id=p_org AND lease_id=p_lease FOR UPDATE;
+ PERFORM 1 FROM app.deposit_receipt_heads WHERE org_id=p_org AND lease_id=p_lease ORDER BY receipt_id FOR UPDATE;
+ SELECT * INTO total FROM app.b011_receipt_total(p_org,p_lease);
+ SELECT r.* INTO old FROM app.deposit_receipt_heads x JOIN app.deposit_receipts r ON r.id=x.current_revision_id
+ WHERE x.org_id=p_org AND x.lease_id=p_lease AND x.receipt_id=p_receipt;
+ SELECT * INTO h FROM app.deposit_settlement_records WHERE org_id=p_org AND lease_id=p_lease AND status<>'void' FOR UPDATE;
+ PERFORM 1 FROM public.currencies WHERE code=l.currency FOR KEY SHARE;
+ SELECT * INTO a FROM app.b011_admit(p_org,p_live,p_env,p_session);
+ IF a.actor IS NULL THEN RETURN '{"status":"disabled"}'; END IF;
+ IF l.id IS NULL THEN RETURN '{"status":"not_found"}'; END IF;
+ payload:=jsonb_build_object('lease',p_lease,'receipt',p_receipt,'expected',p_expected,'reason',p_reason);
+ prior:=app.b011_replay(p_org,p_request,'void_deposit_receipt',a.actor,NULL,payload);
+ IF prior IS NOT NULL THEN RETURN prior; END IF;
+ IF p_request IS NULL OR p_receipt IS NULL OR p_expected IS NULL OR p_expected<1 THEN RETURN '{"status":"invalid"}'; END IF;
+ IF p_reason IS NULL OR p_reason !~ '[^[:space:]]' OR char_length(p_reason)>500 THEN RETURN '{"status":"invalid","field":"reason"}'; END IF;
+ IF NOT app.b011_receipt_lease_state_allowed(l.status::text) THEN RETURN '{"status":"state"}'; END IF;
+ IF old.id IS NULL THEN RETURN '{"status":"not_found"}'; END IF;
+ IF old.revision_no IS DISTINCT FROM p_expected THEN RETURN '{"status":"stale"}'; END IF;
+ IF old.event_type='void' THEN RETURN '{"status":"state"}'; END IF;
+ candidate:=total.amount-old.amount_minor; rn:=old.revision_no+1;
+ INSERT INTO app.deposit_receipts(org_id,lease_id,receipt_id,revision_no,supersedes_id,received_on,amount_minor,currency,minor_unit,method,proof_file_id,created_by,actor_role,request_id,event_type,void_reason)
+ VALUES(p_org,p_lease,p_receipt,rn,old.id,old.received_on,old.amount_minor,old.currency,old.minor_unit,old.method,old.proof_file_id,a.actor,a.native_role,p_request,'void',p_reason) RETURNING id INTO rowid;
+ UPDATE app.deposit_receipt_heads SET current_revision_id=rowid WHERE org_id=p_org AND lease_id=p_lease AND receipt_id=p_receipt;
+ UPDATE app.deposit_receipt_state SET source_revision=total.revision+1 WHERE org_id=p_org AND lease_id=p_lease;
+ IF h.draft_version IS NOT NULL THEN
+ UPDATE app.deposit_settlement_records SET draft_deposit_minor=candidate,receipt_source_revision=total.revision+1,document_revision=document_revision+1 WHERE id=h.id;
+ INSERT INTO app.deposit_settlement_revisions(org_id,lease_id,settlement_id,revision,operation,snapshot,created_by,version_no)
+ VALUES(p_org,p_lease,h.id,h.document_revision+1,'void_deposit_receipt',app.b011_snapshot(h.id,h.draft_version),a.actor,h.draft_version);
+ END IF;
+ INSERT INTO public.audit_log(org_id,actor_user_id,actor_role,table_name,row_id,action,event_type,old_row,new_row,request_id,occurred_at)
+ VALUES(p_org,a.actor,a.native_role,'deposit_receipts',rowid::text,'insert','deposit_receipt_voided',to_jsonb(old)-'proof_file_id',
+ jsonb_build_object('leaseId',p_lease,'receiptId',p_receipt,'revision',rn,'reason',p_reason,'sourceRevision',total.revision+1),p_request::text,clock_timestamp());
+ answer:=jsonb_build_object('status','saved','receiptId',p_receipt,'revision',rn,'sourceRevision',(total.revision+1)::text,'amountMinor',candidate::text,'eventType','void');
+ INSERT INTO app.b011_requests(org_id,request_id,op,actor_user_id,payload,answer) VALUES(p_org,p_request,'void_deposit_receipt',a.actor,payload,answer);
+ PERFORM app.b011_recheck(p_live,p_session,a.actor);
+ RETURN answer||'{"replayed":false}'::jsonb;
+END $$;
+REVOKE ALL ON FUNCTION app.b011_receipt_void(uuid,uuid,text,uuid,uuid,uuid,uuid,int,text) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION app.b011_receipt_void(uuid,uuid,text,uuid,uuid,uuid,uuid,int,text) TO service_role;
 CREATE OR REPLACE FUNCTION app.b011_open(p_org uuid, p_live uuid, p_env text, p_session uuid, p_request uuid, p_lease uuid, p_deposit_minor bigint)
 RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
 DECLARE a record; l record; unit smallint; existing uuid; sid uuid; payload jsonb; prior jsonb; answer jsonb; source record; legacy app.b011_requests;
@@ -380,9 +442,12 @@ BEGIN
 END $$;
 CREATE OR REPLACE FUNCTION app.b011_send(p_org uuid,p_live uuid,p_env text,p_session uuid,p_request uuid,p_lease uuid,
  p_settlement uuid,p_expected_revision bigint,p_expected_deposit_minor bigint,p_expected_total_minor bigint,p_expected_line_count int)
-RETURNS jsonb LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
- SELECT CASE WHEN NOT app.b011_enabled(p_org,p_live,p_env) THEN '{"status":"disabled"}'::jsonb ELSE '{"status":"invalid"}'::jsonb END
-$$;
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+ PERFORM app.b011_scope(p_org,p_live,p_env);
+ IF NOT app.b011_enabled(p_org,p_live,p_env) THEN RETURN '{"status":"disabled"}'::jsonb; END IF;
+ RETURN '{"status":"invalid"}'::jsonb;
+END $$;
 REVOKE ALL ON FUNCTION app.b011_send(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,bigint,bigint,int,bigint) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION app.b011_send(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,bigint,bigint,int,bigint) TO service_role;
 CREATE OR REPLACE FUNCTION app.b011_view(p_org uuid, p_live uuid, p_env text, p_session uuid, p_kind text, p_lease uuid)
@@ -488,12 +553,12 @@ BEGIN
  IF p_op='read' THEN
  SELECT * INTO total FROM app.b011_receipt_total(p_org,p_lease);
  RETURN jsonb_build_object('status','ready','amountMinor',total.amount::text,'sourceRevision',total.revision::text,'agreedMinor',l.deposit_amount_minor::text,'currency',btrim(l.currency),
- 'receipts',coalesce((SELECT jsonb_agg(jsonb_build_object('receiptId',r.receipt_id,'revision',r.revision_no,'amountMinor',r.amount_minor::text,'receivedOn',r.received_on::text,'method',r.method,'proofId',r.proof_file_id,'createdBy',r.created_by,'createdAt',r.created_at) ORDER BY r.created_at,r.id) FROM app.deposit_receipts r WHERE r.org_id=p_org AND r.lease_id=p_lease),'[]'::jsonb));
+ 'receipts',coalesce((SELECT jsonb_agg(jsonb_build_object('receiptId',r.receipt_id,'revision',r.revision_no,'eventType',r.event_type,'voidReason',r.void_reason,'amountMinor',r.amount_minor::text,'receivedOn',r.received_on::text,'method',r.method,'proofId',r.proof_file_id,'createdBy',r.created_by,'createdAt',r.created_at) ORDER BY r.created_at,r.id) FROM app.deposit_receipts r WHERE r.org_id=p_org AND r.lease_id=p_lease),'[]'::jsonb));
  ELSIF p_op='prepare' THEN
  IF req IS NULL THEN RETURN '{"status":"invalid"}'; END IF;
  prior:=app.b011_replay(p_org,req,'prepare_receipt_proof',a.actor,NULL,jsonb_build_object('lease',p_lease,'data',p_data));
  IF prior IS NOT NULL THEN RETURN prior; END IF;
- IF NOT app.b011_receipt_lease_state_recommended(l.status::text) THEN RETURN '{"status":"state"}'; END IF;
+ IF NOT app.b011_receipt_lease_state_allowed(l.status::text) THEN RETURN '{"status":"state"}'; END IF;
  IF p_data->>'mime' IS NULL OR p_data->>'mime' NOT IN ('image/jpeg','image/png','image/webp','application/pdf')
  OR coalesce(p_data->>'size','') !~ '^[0-9]{1,7}$' OR (p_data->>'size')::int NOT BETWEEN 1 AND 5242880
  OR coalesce(length(p_data->>'fileName'),0) NOT BETWEEN 1 AND 180 THEN RETURN '{"status":"invalid"}'; END IF;
