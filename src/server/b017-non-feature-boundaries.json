@@ -177,7 +177,7 @@
   },
   "src/server/signup-actions.ts#actionPreviewCode": {
     "reason": "Public signup or firm creation before staff membership exists",
-    "sha256": "c9dd2a3f86ffb206f8a7042fe3c1f5eeb82f3c8fcbaf74855a783e8fec1ef090"
+    "sha256": "bfde3408bcae324c92bd16656e313c30db94a2ecda4d07459cb04212b533e3f5"
   },
   "src/server/signup-actions.ts#actionStartSignup": {
     "reason": "Public signup or firm creation before staff membership exists",

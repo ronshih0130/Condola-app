@@ -1,3 +1,4 @@
+import { previewPartnerCodeLimited } from "./partner-code-limit";
 import { createHash, randomBytes } from "node:crypto";
 import type { Client } from "pg";
 import { cookies } from "next/headers";
@@ -6,7 +7,7 @@ import { createSession, normalizeEmail, SESSION_COOKIE, type RequestMeta } from 
 import { firmDisplayName, normalizePartnerCode } from "./billing";
 import { query, withClient } from "./db";
 import { recordFunnel } from "./funnel";
-import { previewPartnerCodeOn, redeemPartnerCode } from "./partners";
+import { redeemPartnerCode } from "./partners";
 import { countryByCode } from "@/countries";
 import { normalizePhone } from "./lease-rules";
 import { passwordAcceptable } from "./password";
@@ -118,8 +119,8 @@ async function passwordMatches(client: Client, userId: string, password: string)
   return Boolean(row.rows[0]?.ok);
 }
 
-async function draftCode(client: Client, raw: string) {
-  const preview = await previewPartnerCodeOn(client, raw);
+async function draftCode(client: Client, raw: string, ip: string | null) {
+  const preview = await previewPartnerCodeLimited(raw, ip, client);
   return preview.state === "valid" ? preview.code : null;
 }
 
@@ -253,7 +254,7 @@ export async function startSignup(input: {
     if (input.password !== input.confirm) return { kind: "mismatch" as const };
     if (!passwordAcceptable(input.password)) return { kind: "weak" as const };
     const existing = await findUser(client, email);
-    const code = await draftCode(client, input.partnerCode);
+    const code = await draftCode(client, input.partnerCode, input.meta.ip);
     if (!existing) return { kind: "new" as const, code };
     const matches = await passwordMatches(client, existing.id, input.password);
     return { kind: "existing" as const, existing, matches, code };
