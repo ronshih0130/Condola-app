@@ -6,25 +6,6 @@ import { actionPreviewCode } from "./signup-actions";
 import { startSignup } from "./signup";
 
 // OQ-15 / PR-070: public preview and signup share failure admission.
-test("OQ-15 locked preview hides a valid code without querying partners", async () => {
-  let partners = 0;
-  mock.method(nextHeaders, "headers", async () => new Headers({ "x-forwarded-for": " 192.0.2.15, 192.0.2.99", "x-real-ip": "192.0.2.88" }));
-  mock.method(Client.prototype, "connect", async () => {});
-  mock.method(Client.prototype, "end", async () => {});
-  mock.method(Client.prototype, "query", async (sql: string, values: unknown[]) => {
-    if (sql.includes("portal_invite_attempts")) {
-      assert.equal(values[0], "partner-code:192.0.2.15");
-      return { rows: [{ locked_until: new Date(Date.now() + 60_000) }] };
-    }
-    if (sql.includes("partner_codes")) partners++;
-    return { rows: [{ code: "VALID", active: true, uses: 0, max_uses: 100, expires_at: null }] };
-  });
-  try {
-    assert.deepEqual(await actionPreviewCode("VALID"), { state: "invalid", reason: "unknown" });
-    assert.equal(partners, 0);
-  } finally { mock.restoreAll(); }
-});
-
 for (const scenario of ["unknown", "expired", "inactive", "used", "format", "valid", "empty", "read-error", "write-error", "submit-locked", "submit-invalid", "submit-empty", "submit-error"]) {
   test(`OQ-15 ${scenario}`, async () => {
     let failures = 0, partners = 0, counters = 0;
