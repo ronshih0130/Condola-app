@@ -43,6 +43,7 @@ export const statusTones = {
     "已作廢": "mute",
     "已轉呆帳": "mute",
     "已撤回": "mute",
+    "已刪除": "mute",
     "已過期": "danger",
     "即將到期": "warn",
     "待出租": "warn",

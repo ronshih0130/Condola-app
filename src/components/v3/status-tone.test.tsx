@@ -11,12 +11,13 @@ import { leaseEndStatus } from "./m/money/lease-end";
 import { moneyMonthStatus, type MoneyMonthBill } from "../../server/b3-money-month";
 
 // Spec-Change: 07-brand/brand-3.0-1113/data-components-spec.md §5 / stories.md PLT-58-AC4.
+// Spec-Change: hub #172 Round 30, MGT-168-AC5: 已刪除 (settlement 更正紀錄) joins the §5 mute row.
 const table = {
   danger: ["已過期", "逾期未繳", "逾期 N 天", "不同意電子簽署", "簽署已過期", "身分驗證未通過"],
   warn: ["即將到期", "待出租", "即將空出", "續租倒數", "屋主退回了估價", "屋主要求補充資料", "新進", "已分類", "已回報・待確認", "待派工", "待補", "待補資料", "待核對證件", "待你回覆・N 小時", "待你簽署", "尚未確認"],
   info: ["未加入", "招租中", "待簽約", "待加入並簽署", "已指派", "待繳", "部分已繳", "已退租・待收", "處理中", "已派工", "待到場", "待約時間", "待租客確認", "等師傅提時間", "待屋主核准", "待簽署", "邀請中", "已送出", "進行中", "待接單"],
   ok: ["出租中", "估價已核准", "已解決", "已結案", "已繳", "已簽署", "已完成", "已核准", "使用中", "已加入", "已付清"],
-  mute: ["已取消", "租約草稿", "待確認", "暫停", "停用", "提前結束", "未到期", "草稿", "已結束", "已作廢", "已轉呆帳", "已撤回"],
+  mute: ["已取消", "租約草稿", "待確認", "暫停", "停用", "提前結束", "未到期", "草稿", "已結束", "已作廢", "已轉呆帳", "已撤回", "已刪除"],
 };
 test("PLT-58-AC4: entire manager table and maintenance override, no inferred aliases", () => {
   assert.deepEqual(statusTones, { maintenance: { "待派工": "info" }, manager: Object.fromEntries(Object.entries(table).flatMap(([tone, statuses]) => statuses.map(status => [status, tone]))) });

@@ -640,5 +640,9 @@
   "src/app/vendor-account/notifications/open/route.ts#POST": {
     "reason": "B-064 VEN-16-AC1 open route: vendor account self-service by auth-cookie identity; vendorNotificationAccess (B-026 actor, consent, organization, brand_v3, the vendor-account center gate) before the body; then app.b064_center_vendor_account (locks and re-checks the account, contact, link, ticket and job; deferred commit re-check); no staff role or member session",
     "sha256": "47fdef7ff9ca38455db755cc332943acd78c001a0d8c18a893e88d473a0565c0"
+  },
+  "src/server/b011-r3mo.ts#r3moEnabled": {
+    "reason": "Feature-flag predicate only: reads org-scoped brand and deposit_settlement configuration before business admission. No lease, settlement, receipt, storage or audit read/write. OFF must precede input; action/loader gateways independently enforce pay.record.",
+    "sha256": "bca87b0102589455fede0eedf1bc2734e46831c9d490f5a4239d7b6aded4a79d"
   }
 }
