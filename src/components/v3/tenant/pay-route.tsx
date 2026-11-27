@@ -1,3 +1,4 @@
+import { screenshotsEnabledForOrg } from "../../../server/b086-screenshots";
 import React, { Suspense, type ReactNode } from "react";
 import { tenantPayView } from "../../../server/b090-tenant-pay";
 import type { Session } from "../../../server/types";
@@ -29,6 +30,7 @@ async function TenantPayBody({ session, leaseId: pageLease, place: pagePlace, co
   // A fresh id per server render remounts the report form after each send, so a failed send restores its draft.
   const mode: TenantPayMode = { report, errorKey, renderId: globalThis.crypto.randomUUID(), edit, withdraw };
   return <>{landed?.state === "ok" ? <TenantLandingNotice session={session} landing={landed} line={Boolean(landed.context) && !own} /> : null}<TenantPayState view={view} locale={session.locale} place={place} company={company} brand={brand} owner={{ userId: session.userId, orgId: session.orgId, leaseId }} mode={mode} action={action} change={change}
+    screenshots={view.state === "ready" && (report || Boolean(errorKey)) ? await screenshotsEnabledForOrg(session.orgId) : false}
     legacy={view.state === "off" ? await legacy() : null} anchorMonth={month} /></>;
 }
 

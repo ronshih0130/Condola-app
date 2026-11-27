@@ -3,6 +3,8 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useFormStatus } from "react-dom";
 import Link from "next/link";
+import { ScreenshotField, type ScreenshotState } from "./screenshot-field";
+import { b086Copy } from "../../../i18n/lanes/brand-v3-b086";
 import { parseAmountMinor, reportProblems, type ReportField, type ReportProblem } from "../../../server/b090-tenant-pay-form";
 
 /** The existing tenant report action (actionRecordPayment), passed in by the page. */
@@ -86,12 +88,17 @@ function SubmitButton({ labels, failed, sending, onSettled }: { labels: Labels; 
  * Errors (client checks, or the server's refusal after a send) go to an assertive live region, and focus moves to the
  * first invalid field after the error markup has committed (effect), never straight after setState.
  */
-export function TenantReportForm({ action, owner, currency, restMinor, defaults, lastUsed, needsLast5, serverError, messages, labels, extra }: {
+export function TenantReportForm({ action, owner, currency, restMinor, defaults, lastUsed, needsLast5, serverError, messages, labels, extra, screenshot }: {
   action: ReportAction; owner: DraftOwner; currency: string; restMinor: number; defaults: Values; lastUsed: boolean; needsLast5: boolean;
   serverError: { field: ReportField | null; message: string } | null; messages: Record<ReportProblem, string>; labels: Labels;
   /** B-117 edit form: the report being edited and the request id (hidden fields). */
   extra?: Record<string, string>;
+  screenshot?: { company: string };
 }) {
+  const shot = useRef<ScreenshotState>({ status: "empty" });
+  const [shotState, setShotState] = useState<ScreenshotState>(shot.current);
+  const [shotNotice, setShotNotice] = useState<string | null>(null);
+  const updateShot = useCallback((state: ScreenshotState) => { shot.current = state; setShotState(state); setShotNotice(null); }, []);
   const [values, setValues] = useState<Values>(defaults);
   const [problems, setProblems] = useState<Partial<Record<ReportField, string>>>(serverError?.field ? { [serverError.field]: serverError.message } : {});
   const [notice, setNotice] = useState<{ id: number; focus: ReportField | null; text: string } | null>(null);
@@ -128,6 +135,10 @@ export function TenantReportForm({ action, owner, currency, restMinor, defaults,
   const set = (k: keyof Values) => (e: React.ChangeEvent<HTMLInputElement>) => setValues(v => ({ ...v, [k]: e.target.value }));
   const settled = useCallback(() => { gate.current.release(); setSending(false); }, []);
   function onSubmit(event: React.FormEvent<HTMLFormElement>) {
+    // MGT-168-AC8: only an upload in progress blocks 送出回報; a failed (optional) screenshot does not.
+    if (screenshot && shot.current.status === "uploading") {
+      event.preventDefault(); setShotNotice(b086Copy.busy); return;
+    }
     if (sending || !gate.current.take()) { event.preventDefault(); return; }
     const found = reportProblems({ ...values, last5: needsLast5 ? values.last5 : "00000" }, restMinor, currency);
     const fields = Object.keys(found) as ReportField[];
@@ -162,8 +173,11 @@ export function TenantReportForm({ action, owner, currency, restMinor, defaults,
     {needsLast5 ? <label className="t-pay-field"><span>{labels.last5}　<span className="t-pay-badge t-pay-warn">{labels.required}</span></span>
       <input data-field="last5" name="last5" inputMode="numeric" autoComplete="off" maxLength={5} className="num" value={values.last5} onChange={set("last5")} {...aria("last5")} />
       {lastUsed && values.last5 === defaults.last5 ? <small data-testid="tenant-report-last-used">{labels.lastUsed}</small> : null}{err("last5")}</label> : null}
+    {screenshot ? <ScreenshotField leaseId={leaseId} company={screenshot.company} onState={updateShot} /> : null}
+    {screenshot && shotState.status === "ready" ? <input type="hidden" name="screenshotIntentId" value={shotState.intentId} /> : null}
     <label className="t-pay-field"><span>{labels.note}</span>
       <input name="reference" maxLength={200} placeholder={labels.notePlaceholder} value={values.note} onChange={set("note")} /></label>
+    {shotNotice ? <p className="t-pay-alert" role="alert">{shotNotice}</p> : null}
     <SubmitButton labels={labels} sending={sending} failed={Boolean(serverError && !serverError.field)} onSettled={settled} />
     <Link className="t-pay-text t-pay-cancel" href="/t/pay">{labels.cancel}</Link>
   </form>;

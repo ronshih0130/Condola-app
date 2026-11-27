@@ -1,0 +1,29 @@
+"use client";
+import React, { useEffect, useRef, useState } from "react";
+import { b086Copy as c } from "../../../../i18n/lanes/brand-v3-b086";
+/** R10-PAY-SHOT-PANEL / full-size frame; MGT-156-AC3, AC7. */
+export function ConfirmScreenshot({ paymentId }: { paymentId: string }) {
+  const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
+  const [attempt, setAttempt] = useState(0);
+  const [expanded, setExpanded] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null), opener = useRef<HTMLButtonElement>(null);
+  useEffect(() => { const node = dialog.current; return () => node?.close(); }, []);
+  const src = `/api/payment-report-screenshots/${encodeURIComponent(paymentId)}?view=confirm&retry=${attempt}`;
+  return <div data-testid="confirm-screenshot">
+    <div style={{ minHeight: "12em", padding: ".6em", background: "var(--c-surface-2)", borderRadius: "var(--r-md)", display: "grid", placeItems: "center" }} aria-busy={state === "loading" || undefined}>
+      {state === "failed" ? <div role="alert"><p>{c.readFailed}</p><button type="button" className="btn sec" onClick={() => { setState("loading"); setAttempt(n => n + 1); }}>{c.retry}</button></div>
+        : <button ref={opener} type="button" className="btn txt" style={{ display: "flex", flexDirection: "column", gap: ".35em" }} disabled={state !== "ready"} onClick={() => { setExpanded(true); dialog.current?.showModal(); }}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img key={attempt} src={src} alt={c.thumbnail} onLoad={() => setState("ready")} onError={() => setState("failed")}
+            style={{ width: "6em", height: "10em", objectFit: "contain", visibility: state === "loading" ? "hidden" : "visible" }} />
+          {state === "ready" ? c.enlarge : null}
+        </button>}
+    </div>
+    <style>{".b086-image-dialog::backdrop{background:rgba(10,16,26,.82)}"}</style>
+    <dialog className="b086-image-dialog" ref={dialog} aria-label={c.thumbnail} onClose={() => { setExpanded(false); opener.current?.focus(); }} onKeyDown={event => { if (event.key === "Escape" || event.key === "Tab") event.stopPropagation(); }} style={{ maxWidth: "95vw", maxHeight: "90vh", overflow: "auto", border: 0, borderRadius: 12 }}>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      {expanded && state === "ready" && <img src={src} alt={c.thumbnail} onError={() => { setState("failed"); setExpanded(false); dialog.current?.close(); }} style={{ display: "block", maxWidth: "none" }} />}
+      <button type="button" className="btn sec" disabled={!expanded} onClick={() => { setExpanded(false); dialog.current?.close(); }}>{c.close}</button>
+    </dialog>
+  </div>;
+}

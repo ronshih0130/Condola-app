@@ -1,3 +1,5 @@
+import { openScreenshot, screenshotsEnabledForOrg } from "../../../../server/b086-screenshots";
+import { ConfirmScreenshot } from "./screenshot";
 import React, { Suspense } from "react";
 import { readMoneyPage, moneyHref, type MoneyParams } from "../../../../server/money-page";
 import { canReadStops, canStopBills, leaseEndEnabledForOrg, stopHistory } from "../../../../server/b124-lease-end";
@@ -58,7 +60,14 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
     let panel: React.ReactNode = null;
     if (params.confirm && isUuid(params.confirm)) {
       const closeHref = moneyHref(data.month, data.tab, data.cursor);
-      panel = <PayConfirmDrawer session={session} panel={await settle(brandPayConfirm(session, params.confirm))} closeHref={closeHref}
+      const confirmedPanel = await settle(brandPayConfirm(session, params.confirm));
+      let screenshot: React.ReactNode;
+      if (confirmedPanel.state === "ready" && confirmedPanel.status === "submitted" && await screenshotsEnabledForOrg(session.orgId)) {
+        // Existing authorized reader distinguishes no attachment from a storage failure. Never query raw asset tables.
+        const attached = await openScreenshot(session, { paymentId: confirmedPanel.id, view: "confirm" }).then(file => file !== null).catch(() => true);
+        if (attached) screenshot = <ConfirmScreenshot key={confirmedPanel.id} paymentId={confirmedPanel.id} />;
+      }
+      panel = <PayConfirmDrawer screenshot={screenshot} session={session} panel={confirmedPanel} closeHref={closeHref}
         retryHref={`${closeHref}&confirm=${encodeURIComponent(params.confirm)}`} returnTo={moneyHref(data.month, data.tab)} action={actionConfirmPayment} />;
     }
     ops = { payConfirm: true, panel, emptyMonth: payConfirmCopy(session.locale).emptyMonth.replace("{月}", String(Number(data.month.slice(5)))) };
