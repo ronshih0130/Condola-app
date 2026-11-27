@@ -1,5 +1,5 @@
 import { receiptAction, readReceipts } from './b011-receipts';
-import { receiptBackedFixture, clearReceiptFixtures } from './fixtures/b011-receipts.test';
+import { receiptBackedFixture, clearReceiptFixtures } from './fixtures/b011-receipts';
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";

@@ -1,4 +1,4 @@
-import { receiptBackedFixture } from './fixtures/b011-receipts.test';
+import { receiptBackedFixture } from './fixtures/b011-receipts';
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
