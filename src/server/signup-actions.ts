@@ -13,10 +13,10 @@ import { PORTAL_ROLE_COOKIE } from "./portal-role";
 import {
   clearFirmOverride,
   createPartnerCode,
-  previewPartnerCode,
   requestUpgrade,
   setFirmOverride,
 } from "./partners";
+import { previewPartnerCodeLimited } from "./partner-code-limit";
 import { isPlatformAdmin } from "./platform";
 import { FREE_UNITS } from "./billing";
 import { appCookieOptions } from "./public-origin";
@@ -73,7 +73,11 @@ function bounce(path: string, error: unknown): never {
 }
 
 export async function actionPreviewCode(code: string) {
-  return previewPartnerCode(code);
+  try {
+    return await previewPartnerCodeLimited(code, (await meta()).ip);
+  } catch {
+    return { state: "invalid" as const, reason: "unknown" as const };
+  }
 }
 
 export async function actionStartSignup(formData: FormData) {
