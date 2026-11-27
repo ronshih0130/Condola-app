@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261127090000_b041_sa1_foundation.sql": {
+    addOnly: false,
+    reason: "B-041 S-a1 / PLT-34, PR-100 a/a, design r3 section 8.1: inert foundation with four empty private RLS tables, nullable columns, CHECKs, FKs and indexes. Conservatively not add-only under the manifest constraint/REVOKE rule. No functions, triggers, inserts, grants, flag rows or caller changes; all FK/ALTER locks share bounded timeouts (r3.1).",
+  },
   "supabase/migrations/20261127100000_b011_mgt110_receipts.sql": { addOnly: false, reason: "PR-097(a) MGT-110: private append-only receipt history, proof intents and source provenance; replaces settlement gateways and operation constraints, retires arbitrary deposit writes. New service-only grants. No backfill, flag or outbound changes; coordinated Worker required, migration apply separately gated." },
   "supabase/migrations/20261126150000_b011_s1c_lpq69.sql": {
     addOnly: false,
