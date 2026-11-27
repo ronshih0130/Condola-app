@@ -1,3 +1,4 @@
+import { receiptBackedFixture } from './fixtures/b011-receipts.test';
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
@@ -99,10 +100,14 @@ test.before(async () => {
   }
   // B-011 S1a (20261123160000): sent settlements are created only through the B-011 gateways (open, one line, send);
   // the write guard refuses a directly inserted confirmed header.
-  const b011 = (fn: string, args: unknown[]) => svc(USERS.admin, async client => {
+  // Spec-Change: PR-097(a), seed receipt source before the service transaction.
+  const b011 = async (fn: string, args: unknown[]) => {
+    args=await receiptBackedFixture(db,fn,args,USERS.admin);
+    return svc(USERS.admin, async client => {
     await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env','live',true)", [ORG_ID]);
     return (await client.query(`SELECT app.${fn}(${args.map((_, i) => `$${i + 1}`).join(",")}) r`, args)).rows[0].r as Record<string, unknown>;
   });
+  };
   const sent = async (target: string, deductions: number) => {
     const opened = await b011("b011_open", [ORG_ID, ORG_ID, "live", sid.admin, randomUUID(), target, "2400000"]);
     assert.equal(opened.status, "saved");

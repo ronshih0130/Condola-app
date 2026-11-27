@@ -1,3 +1,4 @@
+import { receiptBackedFixture, clearReceiptFixtures } from './fixtures/b011-receipts.test';
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
@@ -26,7 +27,7 @@ const v3 = async () => true;
 const SIGS = {
   open: "app.b011_open(uuid,uuid,text,uuid,uuid,uuid,bigint)",
   edit: "app.b011_edit_draft(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,text,uuid,text,bigint,text,uuid,bigint)",
-  send: "app.b011_send(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,bigint,bigint,int)",
+  send: "app.b011_send(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,bigint,bigint,int,bigint)",
   view: "app.b011_view(uuid,uuid,text,uuid,text,uuid)",
   refund: "app.b011_record_refund(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,date,text)",
   topup: "app.b011_record_topup(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,date,text)",
@@ -46,6 +47,7 @@ type Opts = { org?: string; live?: string; env?: string; pin?: string; envPin?: 
 /** One gateway call in its own service_role transaction (as svc), with the org/env pins and the session-user claim. */
 async function gw(fn: keyof typeof SIGS, who: string, args: unknown[], o: Opts = {}): Promise<Answer> {
   const org = o.org ?? ORG_ID;
+  const prepared = await receiptBackedFixture(db, SIGS[fn].split('(')[0].replace('app.',''), [org,o.live??org,o.env??'live',sid[who],...args],USERS.admin);
   const sub = o.sub === undefined ? (who in USERS ? USERS[who as keyof typeof USERS] : null) : o.sub;
   const run = async (client: Client) => {
     await client.query("BEGIN");
@@ -53,7 +55,7 @@ async function gw(fn: keyof typeof SIGS, who: string, args: unknown[], o: Opts =
       await client.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('request.jwt.claim.role','service_role',true)", [sub ?? ""]);
       await client.query("SET LOCAL ROLE service_role");
       await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [o.pin ?? org, o.envPin ?? o.env ?? "live"]);
-      const all = [org, o.live ?? org, o.env ?? "live", sid[who], ...args];
+      const all = prepared;
       const r = (await client.query(`SELECT ${SIGS[fn].split("(")[0]}(${all.map((_, i) => `$${i + 1}`).join(",")}) r`, all)).rows[0].r;
       await client.query("COMMIT");
       return r as Answer;
@@ -98,6 +100,7 @@ async function sentSettlement(target: string, d: string, lines: string[]) {
 }
 /** Superuser state reset for this suite: drop every settlement row (guard bypassed for the cleanup only). */
 async function clean() {
+  await clearReceiptFixtures(db);
   await db.query("BEGIN");
   try {
     for (const t of [...TABLES, "app.deposit_settlement_topups"]) await db.query(`ALTER TABLE ${t} DISABLE TRIGGER USER`);

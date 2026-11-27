@@ -1354,3 +1354,25 @@ test('R3-MO registered route GET/POST return 404 before request input on OFF or 
   assert.deepEqual(calls, []);
  }
 });
+
+test('MGT-110-AC7 PR-097(a) receipt route GET/POST return 404 before request input on OFF or failed lookup', async () => {
+ for (const throws of [false, true]) {
+  const calls: string[] = [];
+  const mod = compile(read('src/app/api/deposit-receipts/route.ts'), {
+   '@/server/consent-gate': { requireCurrentConsent: async () => null },
+   '@/server/session': { readSession: async () => ({ orgId: ORG }) },
+   '@/server/errors': { logServerError: () => {} },
+   '@/server/b017-custom-role-governance': { guardEffectiveSession: () => { calls.push('permission'); throw Error('unexpected'); } },
+   '@/server/b011-r3mo': { receiveR3moBytes: () => { calls.push('bytes'); } },
+   '@/server/b011-receipts': { receiptsEnabled: async () => { if (throws) throw Error('lookup'); return false; },
+    receiptAction: () => { calls.push('write'); }, readReceipts: () => { calls.push('read'); } },
+   '@/server/read-capped-json': { readCappedJson: () => { calls.push('body'); } },
+  });
+  for (const method of ['GET','POST']) {
+   const route = mod[method] as (r: Request, c: unknown) => Promise<Response>;
+   const response = await route(new Request('http://localhost/api/deposit-receipts', { method, headers: { origin: 'http://localhost' } }), {});
+   assert.equal(response.status, 404);
+  }
+  assert.deepEqual(calls, []);
+ }
+});

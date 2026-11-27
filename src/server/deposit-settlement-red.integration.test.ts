@@ -1,3 +1,4 @@
+import { receiptBackedFixture } from './fixtures/b011-receipts.test';
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
@@ -25,6 +26,7 @@ async function asServiceRole<T>(fn: () => Promise<T>): Promise<T> {
 }
 /** Head only: a sent settlement through the real gateways. */
 async function gw(fn: string, args: unknown[]) {
+  args=await receiptBackedFixture(db,fn,args,USERS.admin);
   await db.query("BEGIN");
   try {
     await db.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)", [USERS.admin, ORG_ID]);

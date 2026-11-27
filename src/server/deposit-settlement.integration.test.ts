@@ -1,3 +1,5 @@
+import { receiptAction, readReceipts } from './b011-receipts';
+import { receiptBackedFixture, clearReceiptFixtures } from './fixtures/b011-receipts.test';
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
@@ -25,7 +27,7 @@ const code = (c: string) => (e: unknown) => ((e as { code?: string }).code ?? (e
 const SIGS = {
   open: "app.b011_open(uuid,uuid,text,uuid,uuid,uuid,bigint)",
   edit: "app.b011_edit_draft(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,text,uuid,text,bigint,text,uuid,bigint)",
-  send: "app.b011_send(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,bigint,bigint,int)",
+  send: "app.b011_send(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,bigint,bigint,int,bigint)",
   view: "app.b011_view(uuid,uuid,text,uuid,text,uuid)",
 };
 const HELPERS = ["app.b011_scope(uuid,uuid,text)", "app.b011_enabled(uuid,uuid,text)", "app.b011_recheck(uuid,uuid,uuid)",
@@ -44,6 +46,7 @@ type Opts = { org?: string; live?: string; env?: string; pin?: string; envPin?: 
 /** One gateway call in its own service_role transaction (as svc), with the org/env pins and the session-user claim. */
 async function gw(fn: keyof typeof SIGS, who: string, args: unknown[], o: Opts = {}): Promise<Answer> {
   const org = o.org ?? ORG_ID;
+  const prepared = await receiptBackedFixture(db, SIGS[fn].split('(')[0].replace('app.',''), [org,o.live??org,o.env??'live',sid[who],...args],USERS.admin);
   const sub = o.sub === undefined ? (who in USERS ? USERS[who as keyof typeof USERS] : null) : o.sub;
   const run = async (client: Client) => {
     await client.query("BEGIN");
@@ -51,7 +54,7 @@ async function gw(fn: keyof typeof SIGS, who: string, args: unknown[], o: Opts =
       await client.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('request.jwt.claim.role','service_role',true)", [sub ?? ""]);
       await client.query("SET LOCAL ROLE service_role");
       await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [o.pin ?? org, o.envPin ?? o.env ?? "live"]);
-      const all = [org, o.live ?? org, o.env ?? "live", sid[who], ...args];
+      const all = prepared;
       const r = (await client.query(`SELECT ${SIGS[fn].split("(")[0]}(${all.map((_, i) => `$${i + 1}`).join(",")}) r`, all)).rows[0].r;
       await client.query("COMMIT");
       return r as Answer;
@@ -72,7 +75,7 @@ const view = (who: string, kind: string, target: string, o: Opts = {}) => gw("vi
 const counts = async () => (await db.query(`SELECT
   (SELECT count(*) FROM app.deposit_settlement_records)::int AS records, (SELECT count(*) FROM app.deposit_settlement_lines)::int AS lines,
   (SELECT count(*) FROM app.deposit_settlement_versions)::int AS versions, (SELECT count(*) FROM app.deposit_settlement_revisions)::int AS revisions,
-  (SELECT count(*) FROM app.b011_requests)::int AS requests, (SELECT count(*) FROM public.audit_log WHERE event_type LIKE 'deposit_settlement_%')::int AS audit`)).rows[0];
+  (SELECT count(*) FROM app.b011_requests)::int AS requests, (SELECT count(*) FROM public.audit_log WHERE (event_type LIKE 'deposit_settlement_%' OR event_type LIKE 'deposit_receipt_%'))::int AS audit`)).rows[0];
 /** Every outbound or money table a settlement must never touch (zero outbound; Ron PR-071 OQ-11: no ledger / owner report). */
 const untouched = async () => (await db.query(`SELECT
   (SELECT count(*) FROM public.notifications)::int AS notifications, (SELECT count(*) FROM public.ledger_transactions)::int AS ledger_tx,
@@ -96,6 +99,7 @@ async function sentSettlement(target: string, d: string, lines: string[]) {
 }
 /** Superuser state reset for this suite: drop every settlement row (guard bypassed for the cleanup only). */
 async function clean() {
+  await clearReceiptFixtures(db);
   await db.query("BEGIN");
   try {
     for (const t of [...TABLES, "app.deposit_settlement_topups"]) await db.query(`ALTER TABLE ${t} DISABLE TRIGGER USER`);
@@ -307,7 +311,8 @@ test("idempotency (#4): same key + payload replays; another payload, op or actor
   const first = await open("admin", lease, "1000000", key);
   const again = await open("admin", lease, "1000000", key);
   assert.deepEqual(again, { ...first, replayed: true });
-  assert.deepEqual(await open("admin", lease, "999999", key), { status: "conflict" });
+  // Spec-Change: PR-097(a): new open replay compares command identity, never a derived amount.
+  assert.deepEqual(await open("admin", lease, "999999", key), { ...first, replayed: true });
   assert.deepEqual(await open("manager", lease, "1000000", key), { status: "conflict" });
   const id = first.settlementId as string;
   assert.deepEqual(await edit("admin", lease, id, 1, "set_deposit", { deposit: "1", request: key }), { status: "conflict" });
@@ -494,13 +499,18 @@ test("audit (#3): one audit row and one revision per accepted write, none per re
   const id = opened.settlementId as string;
   const a = await edit("admin", lease, id, 1, "save_line", { category: "a", amount: "10" });
   await edit("admin", lease, id, 1, "save_line", { category: "b", amount: "10" }); // stale
-  const b = await edit("admin", lease, id, a.revision as number, "set_deposit", { deposit: "2000" });
-  const s = await send("admin", lease, id, b.revision as number, "2000", "10", 1);
+  // Spec-Change: PR-097(a), MGT-110-AC6: only a receipt can refresh the deposit.
+  assert.equal((await edit("admin", lease, id, a.revision as number, "set_deposit", { deposit: "2000" })).status,"invalid");
+  const staff=session("admin","staff","admin"), source=await readReceipts(staff,async()=>lease);
+  const receipt=await receiptAction(staff,async()=>({action:'record',form:{requestId:randomUUID(),leaseId:lease,amountMinor:'1000',receivedOn:'2026-11-26',confirm:{allowOver:true,sourceRevision:source.sourceRevision as string,agreedMinor:source.agreedMinor as string}}}));
+  assert.equal(receipt.status,'saved');
+  const revision=(await db.query('SELECT document_revision FROM app.deposit_settlement_records WHERE id=$1',[id])).rows[0].document_revision;
+  const s = await send("admin", lease, id, revision, "2000", "10", 1);
   assert.equal(s.status, "saved");
   const c1 = await counts();
   assert.deepEqual([c1.audit - c0.audit, c1.revisions - c0.revisions, c1.requests - c0.requests], [4, 4, 4]);
-  const audits = (await db.query(`SELECT event_type,actor_user_id,actor_role,request_id IS NOT NULL k FROM public.audit_log WHERE event_type LIKE 'deposit_settlement_%' AND id>$1 ORDER BY id`, [auditFloor])).rows;
-  assert.deepEqual(audits.map(x => x.event_type), ["deposit_settlement_opened", "deposit_settlement_line_saved", "deposit_settlement_deposit_set", "deposit_settlement_sent"]);
+  const audits = (await db.query(`SELECT event_type,actor_user_id,actor_role,request_id IS NOT NULL k FROM public.audit_log WHERE (event_type LIKE 'deposit_settlement_%' OR event_type LIKE 'deposit_receipt_%') AND id>$1 ORDER BY id`, [auditFloor])).rows;
+  assert.deepEqual(audits.map(x => x.event_type), ["deposit_settlement_opened", "deposit_settlement_line_saved", "deposit_receipt_recorded", "deposit_settlement_sent"]);
   assert.ok(audits.every(x => x.actor_user_id === USERS.admin && x.actor_role === "admin" && x.k));
   const snaps = (await db.query("SELECT revision,snapshot FROM app.deposit_settlement_revisions WHERE settlement_id=$1 ORDER BY revision", [id])).rows;
   assert.deepEqual(snaps.map(x => x.snapshot.totals.totalMinor), ["0", "10", "10", "10"]);
@@ -510,7 +520,9 @@ test("audit (#3): one audit row and one revision per accepted write, none per re
 test("TS wrappers: staff writers and the reader map gateway answers; maintenance is forbidden before SQL", async () => {
   await clean(); await flag(true);
   const admin = session("admin", "staff", "admin");
-  const o = await openSettlement(admin, { requestId: randomUUID(), leaseId: lease, depositHeldMinor: "1000000" });
+  // Spec-Change: PR-097(a): seed source separately; adapter sends no deposit.
+  await receiptBackedFixture(db,"b011_open",[ORG_ID,ORG_ID,"live",sid.admin,randomUUID(),lease,"1000000"],USERS.admin);
+  const o = await openSettlement(admin, { requestId: randomUUID(), leaseId: lease });
   assert.equal(o.ok, true);
   if (!o.ok) return;
   const l = await addOrUpdateLine(session("accountant", "staff", "accountant"), { requestId: randomUUID(), leaseId: lease, settlementId: o.settlementId,
@@ -518,7 +530,7 @@ test("TS wrappers: staff writers and the reader map gateway answers; maintenance
   assert.equal(l.ok, true);
   if (!l.ok) return;
   const f = await finalizeSettlement(session("manager", "staff", "manager"), { requestId: randomUUID(), leaseId: lease, settlementId: o.settlementId,
-    expectedRevision: l.revision, expectedDepositMinor: "1000000", expectedTotalDeductionMinor: "1200000", expectedLineCount: 1 });
+    expectedReceiptSourceRevision: "1", expectedRevision: l.revision, expectedDepositMinor: "1000000", expectedTotalDeductionMinor: "1200000", expectedLineCount: 1 });
   assert.equal(f.ok, true);
   if (f.ok) assert.equal(f.position?.remainingTopupMinor, "200000");
   const read = await depositSettlementView(session("owner", "owner"), lease);
