@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { existsSync } from "node:fs";
@@ -189,6 +189,21 @@ const mountedNames = [
   "MGT-168-AC8: replacement ignores stale result and unmount aborts upload",
   "MGT-156-AC3/AC7: mounted staff loading, failure, retry and full-size close"
 ];
+// One bundle and one browser for all mounted cases: per-case esbuild + Chrome launches timed out under a loaded
+// parallel test:unit batch. Each case still gets a fresh page.
+let shared: Promise<{ code: string; browser: Awaited<ReturnType<typeof launchListBrowser>> }> | null = null;
+const sharedMount = () => shared ??= (async () => {
+  const { build } = await import("esbuild");
+  const bundle = await build({
+    stdin: { contents: mountedSource, resolveDir: process.cwd(), loader: "tsx" },
+    bundle: true, write: false, platform: "browser", jsx: "automatic",
+    define: { "process.env.NODE_ENV": '"test"' },
+    // Bundled modules read process.env beyond NODE_ENV; the page has no Node globals.
+    banner: { js: 'var process = { env: { NODE_ENV: "test" } };' },
+  });
+  return { code: bundle.outputFiles[0].text, browser: await launchListBrowser() };
+})();
+after(async () => { if (shared) await (await shared).browser.close(); });
 for (const [index, name] of mountedNames.entries()) {
   test(name, { timeout: 120000 }, async t => {
     const { chromium } = await import("playwright");
@@ -196,21 +211,13 @@ for (const [index, name] of mountedNames.entries()) {
     if (!existsSync(chromium.executablePath()) && !existsSync(system)) {
       t.skip("No local Chromium or Chrome for the mounted form test"); return;
     }
-    const { build } = await import("esbuild");
-    const bundle = await build({
-      stdin: { contents: mountedSource, resolveDir: process.cwd(), loader: "tsx" },
-      bundle: true, write: false, platform: "browser", jsx: "automatic",
-      define: { "process.env.NODE_ENV": '"test"' },
-      // Bundled modules read process.env beyond NODE_ENV; the page has no Node globals.
-      banner: { js: 'var process = { env: { NODE_ENV: "test" } };' },
-    });
-    const browser = await launchListBrowser();
-    t.after(() => browser.close());
+    const { code, browser } = await sharedMount();
     const page = await browser.newPage();
+    t.after(() => page.close());
     await page.route("**/*", route => route.request().url() === "http://127.0.0.1/"
       ? route.fulfill({ contentType: "text/html", body: "<html><body></body></html>" }) : route.abort());
     await page.goto("http://127.0.0.1/");
-    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    await page.addScriptTag({ content: code });
     await page.evaluate(i => (window as unknown as { runMountedCase: (index: number) => Promise<void> }).runMountedCase(i), index);
   });
 }
