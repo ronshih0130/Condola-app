@@ -389,8 +389,7 @@ CREATE OR REPLACE FUNCTION app.b011_view(p_org uuid, p_live uuid, p_env text, p_
 RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE actor uuid; staff boolean; h app.deposit_settlement_records; versions jsonb; refunds jsonb; topups jsonb; draft jsonb; agreed bigint;
 BEGIN
- IF NOT app.b011_enabled(p_org,p_live,p_env) THEN RETURN NULL; END IF;
- PERFORM app.b011_scope(p_org, p_live, p_env);
+ PERFORM app.b011_scope(p_org, p_live, p_env); -- scope/pin mismatch stays 42501 (as merged in lpq69); flag checked below
  SELECT x.user_id INTO actor FROM public.auth_sessions x
  WHERE x.id=p_session AND x.revoked_at IS NULL AND x.expires_at>clock_timestamp() FOR SHARE;
  IF actor IS NULL OR actor IS DISTINCT FROM auth.uid() THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE='42501'; END IF;
