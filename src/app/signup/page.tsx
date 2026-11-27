@@ -1,3 +1,5 @@
+import { brandV3SignupEnabled } from "@/server/signup-admission";
+import { AccountV3 } from "@/components/v3/signup/account";
 import type { Metadata } from "next";
 import { makeT } from "@/i18n";
 import { AuthBrand } from "@/components/brand";
@@ -13,6 +15,7 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default async function SignupPage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
+  if (await brandV3SignupEnabled()) return <AccountV3 />;
   const params = await searchParams;
   const prefs = await requestPrefs();
   const t = makeT(prefs.locale);

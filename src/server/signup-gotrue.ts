@@ -79,8 +79,8 @@ export function publicSiteOrigin(requestOrigin: string) {
 }
 
 /** Confirmation links land on /signup/confirm of the allow-listed origin. */
-export function signupConfirmUrl(requestOrigin: string) {
-  return `${publicSiteOrigin(requestOrigin)}${CONFIRM_PATH}`;
+export function signupConfirmUrl(requestOrigin: string, v3 = false) {
+  return `${publicSiteOrigin(requestOrigin)}${CONFIRM_PATH}${v3 ? "?lane=v3" : ""}`;
 }
 
 /** Recovery links land on /reset of the same allow-listed origin. */
@@ -107,8 +107,8 @@ export function signupMailVia(env?: { SIGNUP_MAIL_VIA?: string }): "app" | "supa
 }
 
 /** Confirm link the signup mail carries. The confirm page already accepts this shape. */
-export function signupConfirmLink(requestOrigin: string, hashedToken: string) {
-  const url = new URL(signupConfirmUrl(requestOrigin));
+export function signupConfirmLink(requestOrigin: string, hashedToken: string, v3 = false) {
+  const url = new URL(signupConfirmUrl(requestOrigin, v3));
   url.searchParams.set("token_hash", hashedToken);
   url.searchParams.set("type", "signup");
   return url.toString();

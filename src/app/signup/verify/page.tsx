@@ -1,3 +1,4 @@
+import { VerifyV3 } from "@/components/v3/signup/verify";
 import type { Metadata } from "next";
 import React from "react";
 import { makeT } from "@/i18n";
@@ -18,9 +19,10 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function VerifyPage({
   searchParams,
 }: {
-  searchParams: Promise<{ email?: string; dev?: string; resent?: string; error?: string; mail?: string; ack?: string }>;
+  searchParams: Promise<{ lane?: string; changed?: string; email?: string; dev?: string; resent?: string; error?: string; mail?: string; ack?: string }>;
 }) {
   const params = await searchParams;
+  if (params.lane === "v3") return <VerifyV3 email={params.email || ""} changed={params.changed === "1"} error={Boolean(params.error)} />;
   const prefs = await requestPrefs();
   const t = makeT(prefs.locale);
   const email = params.email || "";

@@ -973,3 +973,11 @@ test("B-011 S1a/S1b gateways and helpers are in the function-privilege probe; th
   assert.match(sql, /REVOKE EXECUTE ON FUNCTION app\.mf3_topup_record\(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,date,text\),\n app\.mf3_topup_view\(uuid,uuid,text,uuid,text,uuid\) FROM service_role;/);
   assert.doesNotMatch(sql.replace(/--[^\n]*/g, ""), /CREATE OR REPLACE FUNCTION app\.mf3_|GRANT[^;]*TO (anon|authenticated)|\bCASCADE\b/);
 });
+
+test("B-005 S4a enablement is owner-only with pinned search path and no service-role grant", () => {
+  const sql=read("supabase/migrations/20261127110000_b005_s4a_signup.sql");
+  assert.match(sql,/REVOKE ALL ON FUNCTION app\.b005_enable_firm\(uuid,uuid,text,text,text,text,boolean\) FROM PUBLIC,anon,authenticated,service_role/);
+  assert.match(sql,/RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp/);
+  assert.doesNotMatch(sql,/GRANT[^;]*b005_enable_firm/);
+  assert.doesNotMatch(sql,/b005_revert/);
+});

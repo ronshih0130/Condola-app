@@ -1,3 +1,7 @@
+import { brandV3SignupEnabled, signupCohort, readOwnSignupAdmission } from "@/server/signup-admission";
+import { firmContinuation } from "@/server/signup-v3-policy";
+import { FirmV3 } from "@/components/v3/signup/firm";
+import { SignupUnavailable } from "@/components/v3/signup/signup-shell";
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { makeT } from "@/i18n";
@@ -22,7 +26,14 @@ export default async function FirmPage({ searchParams }: { searchParams: Promise
   const identity = await readSignupIdentity();
   if (!identity) redirect("/signup");
   if (!identity.confirmed) redirect(`/signup/verify?email=${encodeURIComponent(identity.email)}`);
-  if (identity.org_id) redirect("/m");
+  const cohort = await signupCohort(identity.user_id);
+  if (identity.org_id) {
+    if (cohort && (await readOwnSignupAdmission(identity.user_id))?.status === "pending") redirect("/signup/waiting");
+    redirect("/m");
+  }
+  const continuation = firmContinuation(Boolean(cohort), await brandV3SignupEnabled());
+  if (continuation === "start") redirect("/signup");
+  if (continuation === "unavailable") return <SignupUnavailable />;
   const prefs = await requestPrefs();
   const t = makeT(prefs.locale);
   if (!consentCoversCurrent(await readConsent(identity.user_id))) {
@@ -33,6 +44,7 @@ export default async function FirmPage({ searchParams }: { searchParams: Promise
       </div>
     );
   }
+  if (continuation === "v3") return <FirmV3 partnerDocuments={await (await import("@/server/partner-consent")).signupPartnerDocuments(prefs.locale)} />;
   return (
     <div className="auth-wrap">
       <AuthBrand name={t("i_brand")} v2={brandV2Enabled()} />

@@ -1,0 +1,25 @@
+"use client";
+import React, { useActionState, useState } from "react";
+import { signupV3Copy as c } from "@/i18n/lanes/brand-v3-signup";
+import { changeSignupEmailV3, resendSignupV3 } from "@/server/signup-v3";
+import { SignupShell } from "./signup-shell";
+export function VerifyV3({email,changed=false,error=false}: {email:string;changed?:boolean;error?:boolean}) {
+  const [nextEmail,setNextEmail]=useState("");
+  const [expanded,setExpanded]=useState(false);
+  const [resent,resend,resending]=useActionState(resendSignupV3,"");
+  const [failure,change,changing]=useActionState(changeSignupEmailV3,"");
+  return <SignupShell step={2} title={c.verify}>
+    <p>{resent ? c.acknowledgement : c.verifyBody(email)}</p>
+    {changed && <p role="status">{c.changed}</p>}{error && <p role="alert">{c.saveFailed}</p>}
+    <form action={resend}><input type="hidden" name="email" value={email}/><button className="btn" disabled={resending}>{c.resend}</button></form>
+    <button type="button" className="btn" onClick={()=>setExpanded(true)} disabled={expanded}>{c.change}</button>
+    {expanded && <form action={change}>
+      <input type="hidden" name="email" value={email}/>
+      <label>{c.nextEmail}<input name="nextEmail" value={nextEmail} onChange={e=>setNextEmail(e.target.value)} type="email" required autoFocus/></label>
+      <label>{c.password}<input name="password" type="password" required autoComplete="current-password"/></label>
+      {failure && <p role="alert">{c.saveFailed}</p>}
+      <button className="btn" disabled={changing}>{c.resend}</button>
+      <button type="button" className="btn" disabled={changing} onClick={()=>setExpanded(false)}>{c.cancel}</button>
+    </form>}
+  </SignupShell>;
+}
