@@ -108,7 +108,7 @@ export async function resolveStaffOrg(
       WHERE m.user_id = $1 AND m.status = 'active' AND o.environment = 'live'
         AND NOT app.b056_member_paused(m.org_id, m.user_id)
         AND ($2::uuid IS NULL OR m.org_id=$2::uuid)
-      ORDER BY CASE WHEN m.org_id::text = $2 THEN 0 ELSE 1 END, m.created_at
+      ORDER BY CASE WHEN m.org_id = $2::uuid THEN 0 ELSE 1 END, m.created_at
       LIMIT 1`,
     [userId, preferredOrg],
   );

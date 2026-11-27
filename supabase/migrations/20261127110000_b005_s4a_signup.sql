@@ -63,19 +63,56 @@ CREATE TRIGGER b005_protect_admission BEFORE UPDATE ON public.organizations
 -- Deferred cross-table invariant: no committed pending organization without its complete provenance.
 CREATE FUNCTION app.b005_admission_consistent() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+ v_orgs uuid[] := ARRAY[]::uuid[];
+ v_users uuid[] := ARRAY[]::uuid[];
+ v_org uuid;
+ v_user uuid;
 BEGIN
- IF EXISTS (
-  SELECT 1 FROM public.organizations o
-  FULL JOIN app.b005_signup_cohorts c ON c.live_org_id=o.id
-  FULL JOIN app.b005_firm_admissions a ON a.org_id=o.id
-  WHERE (o.signup_admission_state IS NOT NULL OR c.live_org_id IS NOT NULL OR a.org_id IS NOT NULL)
-   AND (o.id IS NULL OR o.environment <> 'live' OR o.signup_admission_state IS NULL
-    OR c.user_id IS NULL OR a.signup_user_id IS DISTINCT FROM c.user_id
-    OR NOT EXISTS (SELECT 1 FROM app.b005_firm_admission_events e WHERE e.org_id=o.id AND e.from_status IS NULL AND e.to_status='pending')
-    OR (o.signup_admission_state='pending' AND a.enable_event_id IS NOT NULL)
-    OR (o.signup_admission_state='enabled' AND (a.enabled_at IS NULL OR NOT EXISTS (
-      SELECT 1 FROM app.b005_firm_admission_events e WHERE e.id=a.enable_event_id AND e.org_id=o.id AND e.to_status='enabled'))))
- ) THEN RAISE EXCEPTION 'inconsistent signup admission' USING ERRCODE='23514'; END IF;
+ -- At most OLD/NEW keys plus their indexed counterpart lookups, never a table scan.
+ IF TG_TABLE_NAME = 'organizations' THEN
+  IF TG_OP <> 'INSERT' THEN v_orgs := array_append(v_orgs,OLD.id); END IF;
+  IF TG_OP <> 'DELETE' THEN v_orgs := array_append(v_orgs,NEW.id); END IF;
+ ELSIF TG_TABLE_NAME = 'b005_signup_cohorts' THEN
+  IF TG_OP <> 'INSERT' THEN
+   v_orgs := array_append(v_orgs,OLD.live_org_id); v_users := array_append(v_users,OLD.user_id);
+  END IF;
+  IF TG_OP <> 'DELETE' THEN
+   v_orgs := array_append(v_orgs,NEW.live_org_id); v_users := array_append(v_users,NEW.user_id);
+  END IF;
+ ELSIF TG_TABLE_NAME = 'b005_firm_admissions' THEN
+  IF TG_OP <> 'INSERT' THEN
+   v_orgs := array_append(v_orgs,OLD.org_id); v_users := array_append(v_users,OLD.signup_user_id);
+  END IF;
+  IF TG_OP <> 'DELETE' THEN
+   v_orgs := array_append(v_orgs,NEW.org_id); v_users := array_append(v_users,NEW.signup_user_id);
+  END IF;
+ ELSE -- admission events
+  IF TG_OP <> 'INSERT' THEN v_orgs := array_append(v_orgs,OLD.org_id); END IF;
+  IF TG_OP <> 'DELETE' THEN v_orgs := array_append(v_orgs,NEW.org_id); END IF;
+ END IF;
+ FOREACH v_user IN ARRAY v_users LOOP
+  v_orgs := array_append(v_orgs,(SELECT live_org_id FROM app.b005_signup_cohorts WHERE user_id=v_user));
+  v_orgs := array_append(v_orgs,(SELECT org_id FROM app.b005_firm_admissions WHERE signup_user_id=v_user));
+ END LOOP;
+ FOREACH v_org IN ARRAY v_orgs LOOP
+  IF v_org IS NULL THEN CONTINUE; END IF;
+  IF EXISTS (
+   SELECT 1 FROM (SELECT v_org AS id) target
+   LEFT JOIN public.organizations o ON o.id=target.id
+   LEFT JOIN app.b005_signup_cohorts c ON c.live_org_id=target.id
+   LEFT JOIN app.b005_firm_admissions a ON a.org_id=target.id
+   -- Sandbox admission is always resolved through its live parent by B-056.
+   WHERE o.environment IS DISTINCT FROM 'sandbox'
+    AND (o.signup_admission_state IS NOT NULL OR c.live_org_id IS NOT NULL OR a.org_id IS NOT NULL)
+    AND (o.id IS NULL OR o.environment <> 'live' OR o.signup_admission_state IS NULL
+     OR c.user_id IS NULL OR a.org_id IS NULL OR a.signup_user_id IS DISTINCT FROM c.user_id
+     OR NOT EXISTS (SELECT 1 FROM app.b005_firm_admission_events e WHERE e.org_id=target.id AND e.from_status IS NULL AND e.to_status='pending')
+     OR (o.signup_admission_state='pending' AND a.enable_event_id IS NOT NULL)
+     OR (o.signup_admission_state='enabled' AND (a.enabled_at IS NULL OR NOT EXISTS (
+       SELECT 1 FROM app.b005_firm_admission_events e WHERE e.id=a.enable_event_id AND e.org_id=target.id AND e.to_status='enabled'))))
+  ) THEN RAISE EXCEPTION 'inconsistent signup admission' USING ERRCODE='23514'; END IF;
+ END LOOP;
  RETURN NULL;
 END $$;
 CREATE CONSTRAINT TRIGGER b005_org_pair AFTER INSERT OR UPDATE OR DELETE ON public.organizations

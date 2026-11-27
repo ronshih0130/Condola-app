@@ -5,6 +5,7 @@ import { Client } from "pg";
 import { disposableDbUrl } from "./test-disposable-db";
 import { guardSignupUser, lockSignupUser } from "./signup-admission";
 import { resolveStaffOrg } from "./org-scope";
+import { insertSandboxOrg } from "./sandbox";
 
 // MGT-159 AC1–5/7, MGT-161 AC1; disposable migrated database only. No providers/mail.
 disposableDbUrl(process.env.DATABASE_URL,process.env.CONDOLA_RLS_DISPOSABLE);
@@ -14,9 +15,9 @@ test.after(async()=>{await db?.end();});
 async function fixture() {
   const user=randomUUID(),org=randomUUID(),sandbox=randomUUID();
   await db.query("INSERT INTO auth.users(id,email,encrypted_password,email_confirmed_at) VALUES($1,$2,crypt('Fresh1234',gen_salt('bf')),now())",[user,`${user}@example.test`]);
-  await db.query("INSERT INTO organizations(id,name,environment,firm_kind,created_by) VALUES($1,'S4 test','live','firm',$2)",[org,user]);
+  await db.query("INSERT INTO organizations(id,name,country_code,default_currency,environment,firm_kind,created_by) VALUES($1,'S4 test','TW','TWD','live','firm',$2)",[org,user]);
   await db.query("INSERT INTO org_members(org_id,user_id,role,status,is_billing_owner) VALUES($1,$2,'admin','active',true)",[org,user]);
-  await db.query("INSERT INTO organizations(id,name,environment,live_org_id) VALUES($1,'S4 sandbox','sandbox',$2)",[sandbox,org]);
+  await db.query("INSERT INTO organizations(id,name,country_code,default_currency,environment,live_org_id) VALUES($1,'S4 sandbox','TW','TWD','sandbox',$2)",[sandbox,org]);
   await db.query("INSERT INTO app.b005_signup_cohorts(user_id,live_org_id) VALUES($1,$2)",[user,org]);
   await db.query("INSERT INTO app.b005_firm_admissions(org_id,signup_user_id) VALUES($1,$2)",[org,user]);
   await db.query("INSERT INTO app.b005_firm_admission_events(org_id,request_id,to_status,executor,reason,authorization_ref) VALUES($1,$2,'pending',session_user,'signup','MGT-159')",[org,randomUUID()]);
@@ -78,10 +79,15 @@ test("MGT-159 AC2: service role cannot mutate admission column or invoke enable,
   await rejectsSql("DELETE FROM app.b005_firm_admission_events WHERE org_id=$1",[f.org]);
 }));
 
-test("MGT-159 AC2: deferred pairing rejects missing admission and copied sandbox state",async()=>rollback(async()=>{
+test("MGT-159 AC2: deferred pairing rejects missing live admission; sandbox state is not authority",async()=>rollback(async()=>{
   const f=await fixture();await db.query("SET CONSTRAINTS ALL IMMEDIATE");
   await rejectsSql("UPDATE app.b005_signup_cohorts SET live_org_id=NULL WHERE user_id=$1",[f.user]);
-  await rejectsSql("UPDATE organizations SET signup_admission_state='pending' WHERE id=$1",[f.sandbox]);
+  await rejectsSql("DELETE FROM app.b005_signup_cohorts WHERE user_id=$1",[f.user]);
+  const other=randomUUID();
+  await db.query("INSERT INTO auth.users(id,email) VALUES($1,$2)",[other,`${other}@example.test`]);
+  await rejectsSql("UPDATE app.b005_signup_cohorts SET user_id=$2 WHERE user_id=$1",[f.user,other]);
+  await rejectsSql("UPDATE app.b005_firm_admissions SET signup_user_id=$2 WHERE org_id=$1",[f.org,other]);
+  await db.query("UPDATE organizations SET signup_admission_state='pending' WHERE id=$1",[f.sandbox]);
   await rejectsSql("UPDATE organizations SET signup_admission_state=NULL WHERE id=$1",[f.org]);
 }));
 
@@ -154,7 +160,7 @@ test("MGT-159 MAJOR-1: barrier-controlled legacy/enrollment race in both lock or
       const blocked=await otherWaiter(db,other);
       assert.equal(blocked,true);assert.equal(released,false);
       if(first==='legacy'){
-        const org=randomUUID();await db.query("INSERT INTO organizations(id,name,created_by,environment) VALUES($1,'Legacy race',$2,'live')",[org,user]);
+        const org=randomUUID();await db.query("INSERT INTO organizations(id,name,country_code,default_currency,created_by,environment) VALUES($1,'Legacy race','TW','TWD',$2,'live')",[org,user]);
         await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'admin','active')",[org,user]);
       }
       await db.query("COMMIT");await waiting;
@@ -249,4 +255,32 @@ test("MGT-159 AC2: every staff role denied by shared SQL helpers; enable does no
   assert.equal((await db.query("SELECT app.b056_member_paused($1,$2) AS blocked",[f.org,f.user])).rows[0].blocked,false);
   // Existing trial behavior is covered by b056-pause.integration.test.ts; no trial field is modified by enable.
   assert.equal((await db.query("SELECT count(*)::int AS n FROM app.b056_org_trials WHERE org_id=$1",[f.org])).rows[0].n,0);
+}));
+
+// Spec-Change: .s4-ref/S4A-AMENDMENTS.md, DB fix r1 (MGT-159 AC2).
+test("MGT-159 AC2: legacy live/sandbox lifecycle ignores unrelated reset orphans, OFF and ON", async()=>rollback(async()=>{
+  const stale=await fixture();
+  await db.query("SET CONSTRAINTS ALL IMMEDIATE");
+  // Reproduce the former seed wipe: public parents deleted with triggers disabled,
+  // private provenance retained. This bypass is confined to a rolled-back fixture.
+  await db.query("SET LOCAL session_replication_role=replica");
+  await db.query("DELETE FROM organizations WHERE id=ANY($1::uuid[])",[[stale.sandbox,stale.org]]);
+  await db.query("SET LOCAL session_replication_role=origin");
+  for(const on of [false,true]) {
+    await db.query("UPDATE platform_settings SET value=jsonb_build_object('enabled',$1::boolean) WHERE key='brand_v3_signup'",[on]);
+    const user=randomUUID(),org=randomUUID();
+    await db.query("INSERT INTO auth.users(id,email) VALUES($1,$2)",[user,`${user}@example.test`]);
+    await db.query("INSERT INTO organizations(id,name,country_code,default_currency,environment,created_by) VALUES($1,'Legacy lifecycle','TW','TWD','live',$2)",[org,user]);
+    await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'admin','active') ON CONFLICT(org_id,user_id) DO NOTHING",[org,user]);
+    const sandbox=await insertSandboxOrg(db,org,user);
+    await db.query("UPDATE organizations SET name=name || ' updated' WHERE id=ANY($1::uuid[])",[[org,sandbox]]);
+    const rows=(await db.query("SELECT signup_admission_state FROM organizations WHERE id=ANY($1::uuid[])",[[org,sandbox]])).rows;
+    assert.equal(rows.length,2);assert.ok(rows.every(row=>row.signup_admission_state===null));
+    assert.ok(await resolveStaffOrg(db,user,org,'live'));
+    assert.equal((await resolveStaffOrg(db,user,org,'sandbox'))?.orgId,sandbox);
+    await db.query("DELETE FROM org_members WHERE org_id=ANY($1::uuid[])",[[org,sandbox]]);
+    await db.query("DELETE FROM organizations WHERE id=$1",[sandbox]);
+    await db.query("DELETE FROM organizations WHERE id=$1",[org]);
+    await db.query("SET CONSTRAINTS ALL IMMEDIATE");
+  }
 }));
