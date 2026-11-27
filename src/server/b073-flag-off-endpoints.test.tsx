@@ -1332,3 +1332,25 @@ test('B-086 screenshot registry: OFF and failed lookup touch no input, business 
     }
   }
 });
+
+// MGT-168: the backend-only settlement loader/action/upload entry points share a lazy-input gate.
+test('R3-MO registered route GET/POST return 404 before request input on OFF or failed lookup', async () => {
+ for (const throws of [false, true]) {
+  const calls: string[] = [];
+  const mod = compile(read('src/app/api/settlement-r3mo/route.ts'), {
+   '@/server/consent-gate': { requireCurrentConsent: async () => null },
+   '@/server/session': { readSession: async () => ({ orgId: ORG }) },
+   '@/server/errors': { logServerError: () => {} },
+   '@/server/b017-custom-role-governance': { guardEffectiveSession: () => { calls.push('permission'); throw Error('unexpected'); } },
+   '@/server/b011-r3mo': { r3moEnabled: async () => { if (throws) throw Error('lookup'); return false; },
+    r3moAction: () => { calls.push('write'); }, loadR3mo: () => { calls.push('read'); } },
+   '@/server/read-capped-json': { readCappedJson: () => { calls.push('body'); } },
+  });
+  for (const method of ['GET','POST']) {
+   const route = mod[method] as (r: Request, c: unknown) => Promise<Response>;
+   const response = await route(new Request('http://localhost/api/settlement-r3mo', { method, headers: { origin: 'http://localhost' } }), {});
+   assert.equal(response.status, 404);
+  }
+  assert.deepEqual(calls, []);
+ }
+});
