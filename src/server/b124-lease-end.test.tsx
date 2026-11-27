@@ -539,6 +539,8 @@ test("money page: a viewer without tenants.contact keeps the page (remind:false)
   const ended = { ended: true, endDate: "2026-11-30", stop: null, bills: [RENT], canStop: true, canVoid: true, counted: true };
   const data = { month: "2026-11", tab: "all", bills: { state: "ready", rows: [{ leaseId: LEASE, status: "overdue", leaseEnd: ended }] }, reports: { state: "forbidden" } };
   const pageModule = compile("src/components/v3/m/money/page.tsx", {
+    "../../../../server/b086-screenshots": { screenshotsEnabledForOrg: async () => false, openScreenshot: async () => assert.fail("OFF") },
+    "./screenshot": { ConfirmScreenshot: () => null },
     "../../../../server/money-page": { readMoneyPage: async () => data },
     "../../../../server/b124-lease-end": { ...b124, leaseEndEnabledForOrg: async () => true, stopHistory: async () => ({ state: "ready", lines: [] }) },
     "../../../../server/manual-reminders": reminders, "../../../../server/repair-rules": { isUuid: () => true },
