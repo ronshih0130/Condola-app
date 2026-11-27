@@ -183,7 +183,7 @@ BEGIN
  IF prior IS NOT NULL THEN RETURN prior; END IF;
  IF p_request IS NULL OR p_receipt IS NULL OR p_expected IS NULL OR p_expected<1 THEN RETURN '{"status":"invalid"}'; END IF;
  IF p_reason IS NULL OR p_reason !~ '[^[:space:]]' OR char_length(p_reason)>500 THEN RETURN '{"status":"invalid","field":"reason"}'; END IF;
- IF NOT app.b011_receipt_lease_state_allowed(l.status::text) THEN RETURN '{"status":"state"}'; END IF;
+ -- MGT-110-AC10 clarification (hub #194): 作廢 works in any lease state; only recording/更正 keep the Q2 rule.
  IF old.id IS NULL THEN RETURN '{"status":"not_found"}'; END IF;
  IF old.revision_no IS DISTINCT FROM p_expected THEN RETURN '{"status":"stale"}'; END IF;
  IF old.event_type='void' THEN RETURN '{"status":"state"}'; END IF;

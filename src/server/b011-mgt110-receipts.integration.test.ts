@@ -229,6 +229,15 @@ test('Round 33 MGT-110-AC10 void role matrix, cross-org, disabled replay and sco
  try{await assert.rejects(()=>call(db,'void',args),(e:unknown)=>(e as {code:string}).code==='42501');}finally{await db.query('ROLLBACK');}
  }finally{await db.query("UPDATE public.organizations SET feature_flags=feature_flags||'{\"deposit_settlement\":true}'::jsonb WHERE id=$1",[ORG_ID]);}
 });
+test('MGT-110-AC10 clarification (hub #194): a receipt on a lease later cancelled can still be voided, never recorded or corrected',async()=>{
+ await freshLease('pending_signature');
+ const r=await gw('write',writeArgs('30')),id=r.receiptId as string; assert.equal(r.status,'saved');
+ await db.query("UPDATE public.leases SET status='cancelled' WHERE id=$1",[lease]);
+ assert.equal((await gw('write',writeArgs('5'))).status,'state');
+ assert.equal((await gw('write',writeArgs('31',{receipt:id,revision:1}))).status,'state');
+ assert.equal((await gw('void',voidArgs(id,1))).status,'saved');
+ assert.equal((await read()).amountMinor,'0');
+});
 test('Round 33 MGT-110-AC9 allowed/rejected lease states and required/invalid/unbounded dates',async()=>{
  for(const status of ['pending_signature','active','ended','terminated','draft','cancelled']){
  // Insert a fresh fixture in its target state, avoiding lifecycle transition triggers.
