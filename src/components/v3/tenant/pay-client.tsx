@@ -135,8 +135,9 @@ export function TenantReportForm({ action, owner, currency, restMinor, defaults,
   const set = (k: keyof Values) => (e: React.ChangeEvent<HTMLInputElement>) => setValues(v => ({ ...v, [k]: e.target.value }));
   const settled = useCallback(() => { gate.current.release(); setSending(false); }, []);
   function onSubmit(event: React.FormEvent<HTMLFormElement>) {
-    if (screenshot && ["uploading", "failed"].includes(shot.current.status)) {
-      event.preventDefault(); setShotNotice(shot.current.status === "uploading" ? b086Copy.busy : b086Copy.failed); return;
+    // MGT-168-AC8: only an upload in progress blocks 送出回報; a failed (optional) screenshot does not.
+    if (screenshot && shot.current.status === "uploading") {
+      event.preventDefault(); setShotNotice(b086Copy.busy); return;
     }
     if (sending || !gate.current.take()) { event.preventDefault(); return; }
     const found = reportProblems({ ...values, last5: needsLast5 ? values.last5 : "00000" }, restMinor, currency);

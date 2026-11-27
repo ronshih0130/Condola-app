@@ -42,7 +42,7 @@ test("TEN-53-AC2: transport sends metadata then raw bytes; only a verified match
   } finally { globalThis.fetch = saved; }
 });
 test("MGT-168-AC8: flag OFF form markup equals baseline; ON field is between last5 and note", () => {
-  const code = ts.transpileModule(execFileSync("git", ["show", "HEAD:src/components/v3/tenant/pay-client.tsx"], { encoding: "utf8" }),
+  const code = ts.transpileModule(execFileSync("git", ["show", "origin/main:src/components/v3/tenant/pay-client.tsx"], { encoding: "utf8" }),
     { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports: Record<string, React.FC<typeof props>> = {};
   new Function("require", "exports", code)((name: string) => name === "../../../server/b090-tenant-pay-form" ? rules : here(name), exports);
@@ -128,6 +128,19 @@ const cases = [];
       await m.close(); assert.ok(revoked.length > 0);
     });
     cases.push(async () => {
+      const sent: FormData[] = [];
+      globalThis.fetch = async (_url, init) => {
+        if (init?.method === "POST") return Response.json({ status: "prepared", intentId: uid });
+        throw new Error("offline");
+      };
+      const m = await mount(<TenantReportForm {...props} action={async data => { sent.push(data); }} screenshot={{ company: "公司" }} />);
+      await choose(m.container, file()); assert.ok(m.container.textContent.includes(c.failed));
+      await act(async () => m.container.querySelector("form")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })));
+      assert.equal(sent.length, 1, "a failed optional screenshot does not block 送出回報");
+      assert.equal(sent[0].get("screenshotIntentId"), null, "no unverified intent is sent");
+      assert.ok(!m.container.textContent.includes(c.busy)); await m.close();
+    });
+    cases.push(async () => {
       const ids: string[] = []; let fail = true;
       globalThis.fetch = async (_url, init) => {
         if (init?.method === "POST") { ids.push(JSON.parse(init.body as string).requestId); return Response.json({ status: "prepared", intentId: uid }); }
@@ -135,7 +148,6 @@ const cases = [];
       };
       const m = await mount(<TenantReportForm {...props} screenshot={{ company: "公司" }} />);
       await choose(m.container, file()); assert.ok(m.container.textContent.includes(c.failed)); assert.ok(m.container.textContent.includes("轉帳.png")); assert.ok(m.container.querySelector("img"));
-      const e = new window.Event("submit", { bubbles: true, cancelable: true }); await act(async () => m.container.querySelector("form")!.dispatchEvent(e)); assert.equal(e.defaultPrevented, true);
       fail = false; await click(find(m.container, c.retryUpload));
       await until(() => m.container.querySelector('[name="screenshotIntentId"]')?.getAttribute("value") === uid);
       assert.equal(ids.length, 2); assert.equal(ids[0], ids[1]);
@@ -172,7 +184,8 @@ window.runMountedCase = index => cases[index]();
 const mountedNames = [
   "MGT-168-AC8: empty, invalid type, oversize, picker cancel, OFF sends zero upload requests",
   "MGT-168-AC8: chosen thumbnail, uploading blocks send, ready intent, cancel preserves file",
-  "MGT-168-AC8: failed file retained; failed submit blocked; retry uses same request ID",
+  "MGT-168-AC8: failed upload does not block send; no unverified intent sent",
+  "MGT-168-AC8: failed file retained; retry uses same request ID",
   "MGT-168-AC8: replacement ignores stale result and unmount aborts upload",
   "MGT-156-AC3/AC7: mounted staff loading, failure, retry and full-size close"
 ];

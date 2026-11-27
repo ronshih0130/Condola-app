@@ -42,7 +42,7 @@ export function ScreenshotField({ leaseId, company, onState }: { leaseId: string
       {url && <img src={url} alt={c.thumbnail} style={{ width: "4.2em", height: "7em", flex: "none", objectFit: "contain", borderRadius: 6 }} />}
       <div style={{ minWidth: 0, overflowWrap: "anywhere" }}>{file.name}<br />
         {status === "uploading" ? <span role="status">{c.uploading}</span> : null}
-        <button type="button" className="t-pay-text" onClick={() => picker.current?.click()}>{c.replace}</button>
+        {status === "uploading" ? null : <button type="button" className="t-pay-text" onClick={() => picker.current?.click()}>{c.replace}</button>}
       </div>
     </div> : <button type="button" className="t-pay-outline" style={{ alignSelf: "flex-start" }} onClick={() => picker.current?.click()}>{c.choose}</button>}
     {error && <small className="t-pay-err" role="alert">{error}</small>}
