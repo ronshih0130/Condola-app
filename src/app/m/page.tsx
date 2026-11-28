@@ -9,13 +9,12 @@ import { brandV2EnabledForOrg } from "@/server/brand-v2";
 import { readSetupStep } from "@/server/onboarding-progress";
 import { resolveEmptyCta } from "@/lib/empty-cta";
 import { dashboard } from "@/server/queries";
-import { getSession } from "@/server/staff-entry-session";
+import { getSession } from "@/server/session";
 
 export const dynamic = "force-dynamic";
 export default async function DashboardPage({ searchParams }: { searchParams: Promise<{ dupFirm?: string; code?: string }> }) {
-  const entrySession = await getSession();
-  await requireCurrentConsent(entrySession, "page");
-  const session = await guardEffectiveSession(entrySession, "dash.view");
+  await requireCurrentConsent(undefined, "page");
+  const session = await guardEffectiveSession(await getSession(), "dash.view");
   if (await brandV3EnabledForOrg(session.orgId)) {
     // B3A-TODAY-NUM interim rule: 未結餘額, 報修 and 出租 stay below the large number until their destination pages show them.
     const [turns, monthly, setup, query, legacy] = await Promise.all([
