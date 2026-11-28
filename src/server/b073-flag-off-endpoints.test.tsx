@@ -1588,3 +1588,92 @@ test('R30-MO page passes the verified owner; denies non-staff before any busines
   assert.match(html,sourceOrg===ORG?/<span>張先生<\/span>/:/<span>—<\/span>/);
  }
 });
+
+// MGT-131-AC9 S2: public server actions, actual backend admission, poisoned arguments.
+test('R34 schedule actions registry: either flag OFF or lookup failure is notFound before input/data/write/audit', async () => {
+ for (const mode of ['brand-off','brand-failure','schedule-off','schedule-failure','schedule-off-identity-42501']) {
+  const calls:string[]=[];
+  const die=()=>{throw Error('unexpected input/business access');};
+  const session={orgId:ORG,liveOrgId:ORG,sessionId:UNIT,userId:UNIT,environment:'live',kind:'staff',role:'admin'};
+  const backend=compile(read('src/server/r34-handover-schedule.ts'),{
+   '../i18n/lanes/brand-v3-handover-schedule':{},
+   './brand-v2':{brandV2Enabled:()=>true},
+   './b017-custom-role-governance':{guardEffectiveSession:die},
+   './errors':{FlowError:(await import('./errors')).FlowError},
+   './db':{svc:die,tx:async(_u:unknown,run:(c:unknown)=>Promise<unknown>)=>run({query:async(sql:string)=>{
+    assert.match(sql,/SELECT app.r34_admission/);assert.fail('identity admission reached while presentation OFF');
+    if(mode==='schedule-failure')throw Error('lookup');return {rows:[{enabled:false}]};
+   }})},
+  });
+  const uiGate=compile(read('src/server/r34-handover-schedule-ui.ts'),{
+   './brand-v3':{brandV3EnabledForOrg:async()=>{calls.push('brand');return brandV3EnabledForOrg(ORG,{BRAND_V2:'true'},async()=>{if(mode==='brand-failure')throw Error('lookup');return mode!=='brand-off';},async()=>true);}},
+   './b057-daily-ops-flags':{DAILY_OPS_FLAG_SQL:(await import('./b057-daily-ops-flags')).DAILY_OPS_FLAG_SQL},
+   './r34-handover-schedule':{},'../lib/handover-schedule-ui':{},
+   './db':{query:async()=>{calls.push('schedule');if(mode==='schedule-failure')throw Error('lookup');return {rows:[{on:false}]};}},
+  });
+  const actions=compile(read('src/server/r34-handover-schedule-actions.ts'),{
+   'next/navigation':{notFound:()=>{calls.push('404');throw Error('NEXT_NOT_FOUND');}},
+   './consent-gate':{requireCurrentConsent:async()=>{calls.push('consent');}},
+   './session':{getSession:async()=>{calls.push('session');return session;}},
+   './brand-v3':{brandV3EnabledForOrg:async()=>{calls.push('brand');return brandV3EnabledForOrg(ORG,{BRAND_V2:'true'},async()=>{if(mode==='brand-failure')throw Error('lookup');return mode!=='brand-off';},async()=>true);}},
+   './errors':{FlowError:(await import('./errors')).FlowError},
+   './r34-handover-schedule':backend,
+   './r34-handover-schedule-ui':uiGate,
+   './b017-custom-role-governance':{guardEffectiveSession:die},
+  });
+  for(const name of ['readHandoverScheduleAction','saveHandoverScheduleAction']) {
+   calls.length=0;
+   await assert.rejects((actions[name] as (input:unknown)=>Promise<unknown>)(new Proxy({},{get:die})),/NEXT_NOT_FOUND/);
+   assert.deepEqual(calls,['consent','session','brand',...(mode.startsWith('schedule')?['schedule']:[]),'404']);
+  }
+ }
+});
+
+test('R34 schedule entry registry: OFF adds empty markup and no business read; maintenance is absent', async () => {
+ for(const mode of ['brand-off','schedule-off','schedule-failure','maintenance']) {
+  let reads=0;
+  const {FlowError}=await import('./errors');
+  const mod=compile(read('src/components/v3/handover-schedule/entry.tsx'),{
+   './schedule.css':{},
+   '../../../server/brand-v3':{brandV3EnabledForOrg:async()=>mode!=='brand-off'},
+   '../../../server/r34-handover-schedule-ui':{handoverScheduleUiEnabled:async()=>false},
+   '../../../server/b017-custom-role-governance':{guardEffectiveSession:()=>assert.fail('permission while OFF')},
+   '../../../server/queries':{leaseDetail:()=>assert.fail('business read while OFF')},
+   '../../../server/r34-handover-schedule':{readHandoverSchedule:async(_s:unknown,input:()=>unknown)=>{
+    reads++;assert.equal(typeof input,'function');throw new FlowError('errors.notFound');}},
+   '../../../server/errors':{FlowError},
+   '../../../lib/handover-schedule-ui':{scheduleState:()=>assert.fail('business data')},
+   './editor':{HandoverScheduleEditor:()=>assert.fail('UI')},
+  });
+  const entry=await (mod.HandoverScheduleEntry as (p:unknown)=>Promise<React.ReactNode>)({session:{kind:'staff',role:mode==='maintenance'?'maintenance':'manager'},leaseId:UNIT});
+  assert.equal(renderToStaticMarkup(<>{entry}</>),'');
+  // Spec-Change: UI review r1 m2: flag-only gate precedes identity admission.
+  assert.equal(reads,0);
+ }
+});
+
+// Spec-Change: .r34ui-ref/R34-DESIGN-r1.md UI review r1, m2.
+test('R34 entry OFF precedes identity 42501: no schedule, input, data, write or audit',async()=>{
+ const {FlowError}=await import('./errors');
+ for(const failure of [false,true]){
+  const calls:string[]=[];
+  const gate=compile(read('src/server/r34-handover-schedule-ui.ts'),{
+   './brand-v3':{brandV3EnabledForOrg:async()=>true},
+   './b057-daily-ops-flags':{DAILY_OPS_FLAG_SQL:(await import('./b057-daily-ops-flags')).DAILY_OPS_FLAG_SQL},
+   './r34-handover-schedule':{}, '../lib/handover-schedule-ui':{},
+   './db':{query:async()=>{calls.push('flags');if(failure)throw Error('lookup');return {rows:[{on:false}]};}},
+  });
+  const mod=compile(read('src/components/v3/handover-schedule/entry.tsx'),{
+   './schedule.css':{},'../../../server/brand-v3':{brandV3EnabledForOrg:async()=>true},
+   '../../../server/r34-handover-schedule-ui':gate,
+   '../../../server/r34-handover-schedule':{readHandoverSchedule:async()=>{calls.push('identity 42501');throw new FlowError('errors.forbidden');}},
+   '../../../server/b017-custom-role-governance':{guardEffectiveSession:()=>assert.fail('permission/data read while OFF')},
+   '../../../server/queries':{leaseDetail:()=>assert.fail('business read while OFF')},
+   '../../../lib/handover-schedule-ui':{scheduleState:()=>assert.fail('business projection while OFF')},
+   '../../../server/errors':{FlowError},'./editor':{HandoverScheduleEditor:()=>assert.fail('UI while OFF')},
+  });
+  // The feature lookup models either OFF or a failed lookup (both fail closed).
+  const element=await (mod.HandoverScheduleEntry as (p:unknown)=>Promise<unknown>)({session:{kind:'staff',role:'manager'},leaseId:UNIT});
+  assert.equal(element,null);assert.deepEqual(calls,['flags']);
+ }
+});

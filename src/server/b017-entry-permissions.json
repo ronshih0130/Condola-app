@@ -548,5 +548,7 @@
   "src/server/signup-v3.ts#startSignupV3": null,
   "src/server/signup-v3.ts#resendSignupV3": null,
   "src/server/signup-v3.ts#changeSignupEmailV3": null,
-  "src/server/signup-v3.ts#createFirmV3": null
+  "src/server/signup-v3.ts#createFirmV3": null,
+  "src/server/r34-handover-schedule-actions.ts#readHandoverScheduleAction": "leases.edit",
+  "src/server/r34-handover-schedule-actions.ts#saveHandoverScheduleAction": "leases.edit"
 }
