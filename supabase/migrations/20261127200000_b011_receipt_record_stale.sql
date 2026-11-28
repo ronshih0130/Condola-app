@@ -55,7 +55,8 @@ BEGIN
  IF p_receipt IS NOT NULL AND old.id IS NULL THEN RETURN '{"status":"not_found"}'; END IF;
  IF p_receipt IS NOT NULL AND (old.revision_no IS DISTINCT FROM p_expected OR old.currency<>l.currency) THEN RETURN '{"status":"stale"}'; END IF;
  -- MGT-110-AC11: compare the displayed source under the existing lease lock, after exact replay.
- IF p_receipt IS NULL AND p_expected_source IS DISTINCT FROM total.revision THEN RETURN '{"status":"stale"}'; END IF;
+ -- MGT-110-AC11: the check applies when the caller sends the revision it displayed (the 押金 page always does); server callers without it keep the merged #363 behaviour.
+ IF p_receipt IS NULL AND p_expected_source IS NOT NULL AND p_expected_source IS DISTINCT FROM total.revision THEN RETURN '{"status":"stale"}'; END IF;
  IF old.event_type='void' THEN RETURN '{"status":"state"}'; END IF;
  IF p_proof IS NOT NULL AND (proof.id IS NULL OR proof.actor_id<>a.actor OR proof.session_id<>p_session OR proof.status<>'uploaded' OR proof.expires_at<=clock_timestamp()) THEN RETURN '{"status":"not_found"}'; END IF;
  candidate:=total.amount::numeric-coalesce(old.amount_minor,0)+amount;

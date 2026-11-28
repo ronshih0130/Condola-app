@@ -334,10 +334,14 @@ test('MGT-110-AC11 two writers displayed N: blocked second returns stale with ze
   await first.end();await second.end();
  }
 });
-test('MGT-110-AC11 legacy signature and missing revision fail closed; scope mismatch stays 42501 while OFF',async()=>{
+test('MGT-110-AC11 legacy signature fails closed; a sent revision is checked, an absent one keeps merged #363 behaviour; scope mismatch stays 42501 while OFF',async()=>{
  assert.deepEqual(await gw('legacyWrite',writeArgs()),{status:'stale'});
- assert.deepEqual(await gw('write',[...writeArgs(),null]),{status:'stale'});
  assert.equal((await read()).amountMinor,'0');
+ // A displayed revision that no longer matches is stale and writes nothing (the 押金 page always sends it).
+ assert.deepEqual(await gw('write',[...writeArgs(),'99']),{status:'stale'});
+ assert.equal((await read()).amountMinor,'0');
+ // No revision sent: server callers keep the merged behaviour (b011-r3mo integration relies on it).
+ assert.equal((await gw('write',[...writeArgs(),null])).status,'saved');
  await db.query("UPDATE public.organizations SET feature_flags=feature_flags||'{\"deposit_settlement\":false}'::jsonb WHERE id=$1",[ORG_ID]);
  try {
   for(const fn of ['write','legacyWrite'] as const) {
