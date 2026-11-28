@@ -56,7 +56,7 @@ export type SettlementPositionView = {
 };
 export type DepositSettlementWriteResult =
   | { ok: true; settlementId: string; revision: string; draftVersion?: number; lineId?: string | null; versionNo?: number;
-      evidenceId?: string; assetId?: string; position?: SettlementPositionView; replayed: boolean }
+      cancelled?: true; evidenceId?: string; assetId?: string; position?: SettlementPositionView; replayed: boolean }
   | { ok: false; reason: "stale"; revision: string; depositMinor?: string; totalMinor?: string; lineCount?: number; lastEditorName?: string }
   | { ok: false; reason: SettlementFailure; settlementId?: string };
 type Deps = { transaction?: typeof svc };
@@ -104,6 +104,8 @@ export function parseWriteAnswer(op: "open" | "edit" | "send" | "attach", value:
       return { ok: true, settlementId: v.settlementId, revision, draftVersion: v.draftVersion as number, lineId: v.lineId,
         evidenceId: v.evidenceId, assetId: v.assetId, replayed: v.replayed };
     }
+    if (op === "edit" && v.cancelled === true && v.draftVersion === null && Number.isInteger(v.versionNo) && (v.versionNo as number) > 0)
+      return { ok: true, settlementId: v.settlementId, revision, versionNo: v.versionNo as number, cancelled: true, replayed: v.replayed };
     if (!Number.isInteger(v.draftVersion) || (v.draftVersion as number) < 1) return { ok: false, reason: "failed" };
     if (op === "edit" && !(v.lineId === null || v.lineId === undefined || uuid(v.lineId))) return { ok: false, reason: "failed" };
     return { ok: true, settlementId: v.settlementId, revision, draftVersion: v.draftVersion as number,
@@ -187,7 +189,7 @@ export type DraftEdit =
   | { op: "save_line"; lineId?: string | null; category: string; amountMinor: string; note?: string | null; sourceLeaseChargeId?: string | null }
   | { op: "remove_line"; lineId: string }
   | { op: "set_deposit"; depositHeldMinor: string }
-  | { op: "begin_correction" };
+  | { op: "begin_correction" | "cancel_correction" };
 type Target = { requestId: string; leaseId: string; settlementId: string; expectedRevision: string };
 
 /** MGT-107-AC1/AC5: edit the open draft, or open a correction (version N+1) of a sent settlement. */
@@ -214,7 +216,7 @@ export async function addOrUpdateLine(input: Session, form: Target & DraftEdit, 
     } else if (form.op === "set_deposit") {
       if (!settlementMinor(form.depositHeldMinor)) return { ok: false, reason: "invalid" };
       deposit = form.depositHeldMinor;
-    } else if (form.op !== "begin_correction") return { ok: false, reason: "invalid" };
+    } else if (form.op !== "begin_correction" && form.op !== "cancel_correction") return { ok: false, reason: "invalid" };
     return call(session, `SELECT app.b011_edit_draft($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,$9::text,
         $10::uuid,$11::text,$12::bigint,$13::text,$14::uuid,$15::bigint) AS result`,
       [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.requestId, form.leaseId, form.settlementId,
@@ -291,20 +293,20 @@ export function parseRefundAnswer(value: unknown): RefundResult {
  * net of recorded money (Ron PR-071). A top-up goes through the MO-TOPUP writer (recordDepositTopup, MGT-151).
  */
 export async function recordPayment(input: Session, form: { leaseId: string; settlementId: string; requestId: string;
-  amountMinor: string; paidOn: string; method: (typeof REFUND_METHODS)[number] }, deps: Deps = {}): Promise<RefundResult> {
+  amountMinor: string; paidOn: string; method: (typeof REFUND_METHODS)[number]; proofIntentId?: string | null }, deps: Deps = {}): Promise<RefundResult> {
   const guard = guardEffectiveSession(input, "pay.record");
   const session = staffScope(await guard.catch(denied));
   if (!session) return { ok: false, reason: "forbidden" };
   if (!form || !uuid(form.requestId) || !uuid(form.leaseId) || !uuid(form.settlementId) || !settlementMinor(form.amountMinor) || form.amountMinor === "0"
-    || typeof form.paidOn !== "string" || !isoDay.test(form.paidOn) || !REFUND_METHODS.includes(form.method)) return { ok: false, reason: "invalid" };
+    || typeof form.paidOn !== "string" || !isoDay.test(form.paidOn) || !REFUND_METHODS.includes(form.method) || (form.proofIntentId != null && !uuid(form.proofIntentId))) return { ok: false, reason: "invalid" };
   try {
     const result = await (deps.transaction ?? svc)(session.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '5s'");
       await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [session.orgId, session.environment]);
       return (await client.query<{ result: unknown }>(
-        "SELECT app.b011_record_refund($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,$9::date,$10::text) AS result",
+        form.proofIntentId ? "SELECT app.b011_record_refund_with_proof($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,$9::date,$10::text,$11::uuid) AS result" : "SELECT app.b011_record_refund($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,$9::date,$10::text) AS result",
         [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.requestId, form.leaseId, form.settlementId,
-          form.amountMinor, form.paidOn, form.method])).rows[0]?.result ?? null;
+          form.amountMinor, form.paidOn, form.method, ...(form.proofIntentId ? [form.proofIntentId] : [])])).rows[0]?.result ?? null;
     });
     return parseRefundAnswer(result);
   } catch (error) {

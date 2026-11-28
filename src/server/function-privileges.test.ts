@@ -973,3 +973,24 @@ test("B-011 S1a/S1b gateways and helpers are in the function-privilege probe; th
   assert.match(sql, /REVOKE EXECUTE ON FUNCTION app\.mf3_topup_record\(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,date,text\),\n app\.mf3_topup_view\(uuid,uuid,text,uuid,text,uuid\) FROM service_role;/);
   assert.doesNotMatch(sql.replace(/--[^\n]*/g, ""), /CREATE OR REPLACE FUNCTION app\.mf3_|GRANT[^;]*TO (anon|authenticated)|\bCASCADE\b/);
 });
+
+test('MGT-168-AC5/AC6 cancellation helpers and proof gateways keep narrow privileges',()=>{
+ const sql=read('supabase/migrations/20261127170000_b011_r3mo_cancel_and_refund_proof.sql');
+ const script=read('scripts/check-function-privileges.sh');
+ for(const name of ['b011_prepare_refund_proof','b011_refund_proof_bytes','b011_refund_proof_read','b011_record_refund_with_proof']){
+  assert.ok(script.includes(`app.${name}(`));
+  assert.ok(read('supabase/rpc-allowlist.txt').includes(`# service-only: app.${name}(`));
+  assert.match(sql,new RegExp(`REVOKE ALL ON FUNCTION app\\.${name}\\([^;]+FROM PUBLIC,anon,authenticated,service_role;`));
+  assert.match(sql,new RegExp(`GRANT EXECUTE ON FUNCTION app\\.${name}\\([^;]+TO service_role;`));
+ }
+ for(const name of ['b011_cancelling','b011_refund_proof_guard']){
+  assert.ok(script.includes(`app.${name}(`));
+  assert.doesNotMatch(sql,new RegExp(`GRANT EXECUTE ON FUNCTION app\\.${name}\\(`));
+ }
+ for(const table of ['b011_refund_proofs','b011_cancelled_uploads']){
+  assert.ok(sql.includes(`ALTER TABLE app.${table} ENABLE ROW LEVEL SECURITY;`));
+  assert.ok(sql.includes(`REVOKE ALL ON app.${table} FROM PUBLIC,anon,authenticated,service_role;`));
+ }
+ assert.doesNotMatch(sql,/CREATE CONSTRAINT TRIGGER|DISABLE TRIGGER|GRANT[^;]+TO (?:anon|authenticated)/);
+ assert.ok(sql.includes("'app.b011_open'::regproc"));
+});

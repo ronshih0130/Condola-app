@@ -656,3 +656,13 @@ test("all runtime server exports, routes and protected pages are classified", ()
     }
   }
 });
+
+// MGT-168-AC6 reuses the existing GET/POST boundary; proof branches must remain inside both consent-aware gates.
+test('R3-MO refund-proof download/upload keep the shared consent and flag boundary',()=>{
+ const source=readFileSync(resolve('src/app/api/settlement-r3mo/route.ts'),'utf8');
+ assert.match(source,/export const GET = withFlagGate\(/);
+ assert.match(source,/export const POST = withFlagGate\(/);
+ assert.match(source,/sameOrigin: true/);
+ assert.match(source,/readR3moRefundProof\(session/);
+ assert.match(source,/=== 'refundProof' \? uploadR3moRefundProof : uploadR3mo/);
+});

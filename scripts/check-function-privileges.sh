@@ -238,6 +238,11 @@ DO $b011_gateways$
 DECLARE signature text; fn record; role_name text; t text;
 BEGIN
  FOREACH signature IN ARRAY ARRAY[
+  'app.b011_stale_editor(uuid,uuid,text,uuid,uuid,uuid,bigint)',
+  'app.b011_prepare_refund_proof(uuid,uuid,text,uuid,uuid,uuid,uuid,text,text,integer)',
+  'app.b011_refund_proof_bytes(uuid,uuid,text,uuid,uuid,uuid,uuid,text)',
+  'app.b011_refund_proof_read(uuid,uuid,text,uuid,uuid,uuid,uuid)',
+  'app.b011_record_refund_with_proof(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,date,text,uuid)',
   'app.b011_open(uuid,uuid,text,uuid,uuid,uuid,bigint)',
   'app.b011_edit_draft(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,text,uuid,text,bigint,text,uuid,bigint)',
   'app.b011_send(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,bigint,bigint,integer)',
@@ -262,7 +267,7 @@ BEGIN
    RAISE EXCEPTION 'B-011 gateway ACL/config mismatch: %',signature;
   END IF;
  END LOOP;
- FOREACH signature IN ARRAY ARRAY['app.b011_scope(uuid,uuid,text)','app.b011_enabled(uuid,uuid,text)','app.b011_recheck(uuid,uuid,uuid)',
+ FOREACH signature IN ARRAY ARRAY['app.b011_cancelling(uuid,uuid,integer)','app.b011_refund_proof_guard()','app.b011_scope(uuid,uuid,text)','app.b011_enabled(uuid,uuid,text)','app.b011_recheck(uuid,uuid,uuid)',
   'app.b011_admit(uuid,uuid,text,uuid)','app.b011_replay(uuid,uuid,text,uuid,uuid,jsonb)','app.b011_lines_json(uuid,integer,boolean)',
   'app.b011_position(uuid)','app.b011_snapshot(uuid,integer)','app.b011_money(uuid)','app.b011_write_guard()','app.b011_can_bind_handover_evidence(text)','app.b011_evidence_guard()',
   'app.b011_evidence_lock(uuid,uuid,text,uuid,uuid,uuid,uuid,uuid)','app.b011_evidence_json(uuid)'] LOOP
@@ -272,7 +277,7 @@ BEGIN
    END IF;
   END LOOP;
  END LOOP;
- FOREACH t IN ARRAY ARRAY['app.deposit_settlement_records','app.deposit_settlement_lines','app.deposit_settlement_evidence',
+ FOREACH t IN ARRAY ARRAY['app.b011_cancelled_uploads','app.b011_refund_proofs','app.deposit_settlement_records','app.deposit_settlement_lines','app.deposit_settlement_evidence',
   'app.deposit_settlement_confirmations','app.deposit_settlement_payments','app.deposit_settlement_revisions',
   'app.deposit_settlement_versions','app.b011_requests','app.deposit_settlement_topups','app.b011_evidence_assets','app.b011_settlement_upload_intents'] LOOP
   IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=t::regclass) THEN RAISE EXCEPTION 'B-011 table RLS is off: %',t; END IF;

@@ -1343,13 +1343,19 @@ test('R3-MO registered route GET/POST return 404 before request input on OFF or 
    '@/server/errors': { logServerError: () => {} },
    '@/server/b017-custom-role-governance': { guardEffectiveSession: () => { calls.push('permission'); throw Error('unexpected'); } },
    '@/server/b011-r3mo': { r3moEnabled: async () => { if (throws) throw Error('lookup'); return false; },
-    r3moAction: () => { calls.push('write'); }, loadR3mo: () => { calls.push('read'); } },
+    r3moAction: () => { calls.push('write'); }, loadR3mo: () => { calls.push('read'); },
+    uploadR3moRefundProof: () => { calls.push('proofUpload'); }, readR3moRefundProof: () => { calls.push('proofRead'); } },
    '@/server/read-capped-json': { readCappedJson: () => { calls.push('body'); } },
   });
   for (const method of ['GET','POST']) {
    const route = mod[method] as (r: Request, c: unknown) => Promise<Response>;
    const response = await route(new Request('http://localhost/api/settlement-r3mo', { method, headers: { origin: 'http://localhost' } }), {});
    assert.equal(response.status, 404);
+  }
+  for (const method of ['GET','POST']) {
+   const route = mod[method] as (r: Request, c: unknown) => Promise<Response>;
+   const response = await route(new Request('http://localhost/api/settlement-r3mo?action=refundProof', {method,headers:{origin:'http://localhost','content-type':'application/octet-stream'}}), {});
+   assert.equal(response.status,404);
   }
   assert.deepEqual(calls, []);
  }

@@ -1,6 +1,6 @@
 import { withFlagGate } from '@/server/flag-gate';
 import { guardEffectiveSession } from '@/server/b017-custom-role-governance';
-import { r3moEnabled, r3moAction, loadR3mo, uploadR3mo, readR3moEvidence, receiveR3moBytes, type R3moCommand } from '@/server/b011-r3mo';
+import { r3moEnabled, r3moAction, loadR3mo, uploadR3mo, readR3moEvidence, receiveR3moBytes, uploadR3moRefundProof, readR3moRefundProof, type R3moCommand } from '@/server/b011-r3mo';
 import { FlowError } from '@/server/errors';
 import { readCappedJson } from '@/server/read-capped-json';
 
@@ -10,6 +10,14 @@ export const GET = withFlagGate({ flagKey: 'deposit_settlement', flag: s => r3mo
  let session;
  try { session = await guardEffectiveSession(input, 'pay.record'); }
  catch (e) { if(e instanceof FlowError && e.key === 'errors.forbidden') return Response.json({ok:false,reason:'forbidden',message:{key:'noPermission'}},{status:403,headers}); throw e; }
+ if (new URL(request.url).searchParams.get('action') === 'refundProof') {
+  const result = await readR3moRefundProof(session, async () => {
+   const q=new URL(request.url).searchParams;
+   return {leaseId:q.get('leaseId')??'',settlementId:q.get('settlementId')??'',paymentId:q.get('paymentId')??''};
+  });
+  if ('bytes' in result) return new Response(new Uint8Array(result.bytes), {headers:{...headers,'Content-Type':result.mime,'X-Content-Type-Options':'nosniff','Content-Disposition':'attachment'}});
+  return Response.json(result,{status:result.reason==='forbidden'?403:404,headers});
+ }
  if (new URL(request.url).searchParams.get('action') === 'evidence') {
   const result = await readR3moEvidence(session, async () => {
    const q=new URL(request.url).searchParams;
@@ -26,7 +34,8 @@ export const POST = withFlagGate({ flagKey: 'deposit_settlement', flag: s => r3m
  try { session = await guardEffectiveSession(input, 'pay.record'); }
  catch (e) { if(e instanceof FlowError && e.key === 'errors.forbidden') return Response.json({ok:false,reason:'forbidden',message:{key:'noPermission'}},{status:403,headers}); throw e; }
  if (request.headers.get('content-type') === 'application/octet-stream') {
-  const result=await uploadR3mo(session,async()=>{
+  const upload = new URL(request.url).searchParams.get('action') === 'refundProof' ? uploadR3moRefundProof : uploadR3mo;
+  const result=await upload(session,async()=>{
    const q=new URL(request.url).searchParams;
    return {leaseId:q.get('leaseId')??'',settlementId:q.get('settlementId')??'',lineId:q.get('lineId')??'',intentId:q.get('intentId')??''};
   }, signal=>receiveR3moBytes(request,signal));

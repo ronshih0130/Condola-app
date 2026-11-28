@@ -30,6 +30,10 @@ test("migration manifest includes every changed SQL file and classifies unsafe c
     for (const file of ["20261030150400_ticket_job_type_reserve.sql", "20261030150500_revoke_public_function_execute.sql", "20261030151200_id_purge_dry_run_guard.sql", "20261030151500_paper_lease_versions.sql", "20261031100201_b001_esign_internal_helpers.sql"]) {
       assert.match(manifest, new RegExp(`\\| ${file.replaceAll(".", "\\.")} \\| A \\| no \\|`));
     }
+    const r3mo = manifest.split("\n").find(line => line.startsWith("| 20261127170000_b011_r3mo_cancel_and_refund_proof.sql |"));
+    assert.ok(r3mo);
+    assert.match(r3mo, /\| A \| no \|/);
+    assert.match(r3mo, /MGT-168-AC5\/AC6/);
     // B-041 S-a1 / PLT-34: inert DDL still contains constraints and revokes.
     const b041 = manifest.split("\n").find(line => line.startsWith("| 20261127090000_b041_sa1_foundation.sql |"));
     assert.ok(b041);
