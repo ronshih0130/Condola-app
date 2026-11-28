@@ -239,7 +239,7 @@ const CLASSIFIED: Record<string, Entry> = {
   // guarded app.b017_effective, so a paused admin does not count as usable.
   "app.b017_preserve_admin(p_org uuid)": { cls: "invariant", active: 2, guarded: 0, fp: "d79c4ec436784e12e988a94cd5b626e9" },
   // B-089 indirect membership reader: authenticated projection delegates admission to is_member.
-  "app.b089_effective_move_out_notices(p_org uuid, p_today date)": { cls: "via_is_member", active: 0, guarded: 0, fp: "c91a90714d605fca7e063c65c8b194dc" },
+  "app.b089_effective_move_out_notices(p_org uuid, p_today date)": { cls: "via_is_member", active: 0, guarded: 0, fp: "6d3af61a85eeafce31cbae329612f5f6" },
   // via_is_member: gated by app.is_member; the inline reads match ids only.
   "app.prop04_my_consent_records()": { cls: "via_is_member", active: 0, guarded: 0, fp: "6166331fbf1c1f9994362854df6d15bd" },
   // not_a_caller_grant: reads org_members without authorising the acting user.
