@@ -1792,11 +1792,12 @@ function closedHandoverHarness(mode: string) {
   return { run: () => get(request), calls, session };
 }
 
-test('TEN-58 r1 closed selection: either flag OFF/failed lookup gives 404 without consent/business/input reads or cookie', async () => {
+test('TEN-58 r1 closed selection: either flag OFF/failed lookup gives 404 after consent, without business/input reads or cookie', async () => {
   for (const mode of ['brand-off','brand-throws','intent-off','intent-throws']) {
     const h = closedHandoverHarness(mode), r = await h.run();
     assert.equal(r.status,404,mode); assert.equal(r.headers.get('set-cookie'),null);
-    assert.deepEqual(h.calls,mode.startsWith('brand') ? ['session','brand'] : ['session','brand','intent']);
+    // Consent precedes flags, as in every other flag-gated tenant entry (review r2).
+    assert.deepEqual(h.calls,mode.startsWith('brand') ? ['session','consent','brand'] : ['session','consent','brand','intent']);
   }
 });
 
@@ -1805,7 +1806,7 @@ test('TEN-58 r1 closed selection: consent/current lease/reader/admission failure
     const h = closedHandoverHarness(mode), r = await h.run();
     assert.equal(r.status,303,mode); assert.equal(r.headers.get('location'),'/t/lease',mode);
     assert.equal(r.headers.get('set-cookie'),null,mode);
-    if (mode.startsWith('consent')) assert.deepEqual(h.calls,['session','brand','intent','consent']);
+    if (mode.startsWith('consent')) assert.deepEqual(h.calls,['session','consent']);
     if (mode === 'current-lease') assert.equal(h.calls.includes('admission'),false);
   }
 });
@@ -1820,5 +1821,5 @@ test('TEN-58 r1 closed selection: server choice, real notification cookie shape,
   assert.equal(r.headers.get('cache-control'),'private, no-store');
   assert.equal(r.headers.get('vary'),'Cookie');
   assert.equal(h.session.leaseId,null);
-  assert.deepEqual(h.calls,['session','brand','intent','consent','guard','reader','current','admission']);
+  assert.deepEqual(h.calls,['session','consent','brand','intent','guard','reader','current','admission']);
 });

@@ -270,11 +270,11 @@ function guarded(body: ts.Node, route: boolean, label: string, typeChecker = che
     assert.equal(priorCalls.length, 0, label + ": side effect before guard");
   }
   else {
-    // TEN-58 r1 explicitly requires flag-first 404; only this GET may read these two flags before consent.
-    // Its runtime cases cover OFF, throwing flags, denied/throwing consent and no cookie on failure.
+    // TEN-58 DS-2 closed selection: its no-session exit uses the local `empty()` redirect helper (same role as `redirect`).
+    // Flags are read only after consent (review r2), so no flag call is exempt.
+    const flagFirstCalls: string[] = [];
     const closedSelection = label === "app/t/lease/closed-handover/route.ts#GET";
-    const flagFirstCalls = closedSelection ? ["brandV3EnabledForOrg", "tenantIntentEnabledForOrg"] : [];
-    const safe = new Set([...flagFirstCalls, ...(closedSelection ? ["empty"] : []), "readSession", "getSession", "guardEffectiveSession", "demoModeEnabled", "can",
+    const safe = new Set([...(closedSelection ? ["empty"] : []), "readSession", "getSession", "guardEffectiveSession", "demoModeEnabled", "can",
       "NextResponse.json", "redirect", "UUID.test", "teamInviteAllowlistConfigured", "teamInvitesAllowedForOrg"]);
     for (const call of priorCalls) {
       assert.ok(safe.has(call.expression.getText()), label + ": call before guard: " + call.expression.getText());

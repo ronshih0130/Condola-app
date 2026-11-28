@@ -17,15 +17,16 @@ export async function GET() {
   let current;
   try { current = await readSession(); } catch { return empty(); }
   if (!current) return empty();
-  // B-073: only session/flag reads before the gate; failed lookups are OFF.
+  // Consent first, like every other flag-gated tenant entry; then flags (B-073: failed lookups are OFF).
+  let denied;
+  try { denied = await requireCurrentConsent(current, 'api'); } catch { return empty(); }
+  if (denied) return empty();
   try {
     if (!await brandV3EnabledForOrg(current.orgId) || !await tenantIntentEnabledForOrg(current.orgId)) {
       return new Response(null, { status: 404, headers });
     }
   } catch { return new Response(null, { status: 404, headers }); }
   try {
-    const denied = await requireCurrentConsent(current, 'api');
-    if (denied) return empty();
     if (current.kind !== 'tenant') return empty();
     const session = await guardEffectiveSession(current, null);
     const latest = await tenantLatestClosedLeaseForHandover(session);
