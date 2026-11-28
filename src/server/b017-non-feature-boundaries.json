@@ -645,6 +645,10 @@
     "reason": "Feature-flag predicate only: reads org-scoped brand and deposit_settlement configuration before business admission. No lease, settlement, receipt, storage or audit read/write. OFF must precede input; action/loader gateways independently enforce pay.record.",
     "sha256": "bca87b0102589455fede0eedf1bc2734e46831c9d490f5a4239d7b6aded4a79d"
   },
+  "src/server/b089-tenant-intent.ts#tenantIntentEnabledForOrg": {
+    "reason": "Feature flag predicate only: app.b089_enabled reads org-scoped strict brand, tenant_intent, move_out_notice and activation configuration. No lease or tenant business data; no write. OFF precedes lazy input and each gateway independently enforces current authority.",
+    "sha256": "7fe3ed31cd56b6bc4b015aac87bc866ef297b7086363b38597eb10b124606e91"
+  },
   "src/server/b011-receipts.ts#receiptsEnabled": {
     "reason": "Feature-flag predicate only: reads org-scoped brand and deposit_settlement configuration before business admission. No lease, settlement, receipt, storage or audit read/write. OFF must precede input; action/loader gateways independently enforce pay.record.",
     "sha256": "79a2dd8d7206342bc80a866566396de902ad90541da2a559706569db4c889a7f"

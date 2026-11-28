@@ -1,0 +1,20 @@
+/** Round 31 / TEN-57; approved strings, frame text and existing r16 lanes only. */
+export const B089_COPY = {
+  question: '你的租約將於 {date} 到期，是否續約？',
+  helper: '你的回覆將直接通知{company}，無需另行致電。選擇「不續約」後，請接著填寫預計搬出日。',
+  renew: '要續約', decline: '不續約', undecided: '尚未決定',
+  date: '預計搬出日', dateHelp: '可選擇今天至 {date} 之間的日期。', dateError: '請選擇今天至 {date} 之間的日期。',
+  send: '送出', cancel: '取消', modify: '修改', withdraw: '撤回',
+  notice: '你已告知將於 {date} 搬出，{company}將與你約定點交時間。',
+  renewed: '你已回覆要續約，{company}將與你聯絡續約事宜。',
+  uncertain: '你已回覆尚未決定，決定後可在此修改。',
+  withdrawTitle: '撤回退租通知？', withdrawHelp: '撤回後此通知不計入，{company}會看到你已撤回。', confirmWithdraw: '確定撤回',
+  coNotice: '{名字}已於 {M/D} 回覆：不續約，預計 {date} 搬出。如需更改，請傳訊息給{company}。',
+  coRenew: '{名字}已於 {M/D} 回覆：要續約。如需更改，請傳訊息給{company}。',
+  coUndecided: '{名字}已於 {M/D} 回覆：尚未決定。如需更改，請傳訊息給{company}。',
+  locked: '{company}已開始處理。如需更改，請傳訊息給{company}。',
+  noLease: '目前沒有進行中的租約。',
+  title: '我的租約', loading: '載入中', readFailed: '目前無法載入，請再試一次。',
+  saveFailed: '沒有存成功，請再試一次。', retry: '再試一次', stale: '狀態已變更，請重新整理。',
+  comparisonDisclaimer: '看過不代表同意，續約要另外簽約。',
+} as const;

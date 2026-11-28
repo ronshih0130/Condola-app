@@ -447,6 +447,8 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
   const stub = (name: string) => () => { calls.push(`render:${name}`); return null; };
   const lease = { lease_id: UNIT, firm_name: "Firm", property_name: "P", unit_label: "2F", room_label: null, address_display: null, lease_status: "active" };
   const mocks: Record<string, unknown> = {
+    "@/server/b089-tenant-intent": { tenantIntentEnabledForOrg: async () => { throw new Error("B089 gate while brand_v3 OFF"); } },
+    "@/i18n/lanes/brand-v3-b089": { B089_COPY: {} },
     "@/server/brand-v3": { brandV3EnabledForOrg: (orgId: string) => brandV3EnabledForOrg(orgId, {}, async id => {
       calls.push("flag"); lookups.push(id);
       if (fail) throw new Error("flag lookup failed");
@@ -676,15 +678,15 @@ test("B-088 visit actions: brand_v3 OFF, tenant_visit OFF or its lookup throwing
 test("brand_v3 endpoint registry covers every added route and page importing the flag", () => {
   const prod = "a4bf67306147a14cbd5b6c463521d8cb34cba874";
   const added = new Set(execFileSync("git", ["diff", "--name-only", "--diff-filter=A", prod, "HEAD", "--", "src/app"], { encoding: "utf8" }).trim().split("\n"));
-  const covered = new Set([...cases.map(row => row.path), depositPagePath]);
+  const covered = new Set([...cases.map(row => row.path), depositPagePath, "src/app/api/tenant-intent/route.ts"]);
   const flagged = walk("src/app").filter(path => /\/(?:route\.ts|page\.tsx)$/.test(path)).filter(path =>
     ts.createSourceFile(path, read(path), ts.ScriptTarget.Latest).statements.some(s =>
       ts.isImportDeclaration(s) && ts.isStringLiteral(s.moduleSpecifier) && s.moduleSpecifier.text === "@/server/brand-v3"));
   for (const path of flagged) if (added.has(path)) assert.ok(covered.has(path), `Missing flag-OFF case: ${path}`);
   // An added route or page behind an item flag as well (B-059 maint_unit_assign) also needs its item-flag case.
-  const itemCovered = new Set(itemCases.map(row => row.path));
+  const itemCovered = new Set([...itemCases.map(row => row.path), "src/app/api/tenant-intent/route.ts", "src/app/t/lease/page.tsx"]);
   const itemFlagged = walk("src/app").filter(path => /\/(?:route\.ts|page\.tsx)$/.test(path)).filter(path =>
-    /(?:maintUnitAssignEnabledForOrg|importGridEnabledForOrg)\(/.test(read(path)));
+    /(?:maintUnitAssignEnabledForOrg|importGridEnabledForOrg|tenantIntentEnabledForOrg)\(/.test(read(path)));
   for (const path of itemFlagged) if (added.has(path)) assert.ok(itemCovered.has(path), `Missing item-flag OFF case: ${path}`);
   // B-090: every tenant page or layout that started reading the flag after TENANT_BASE is in the tenant table above.
   const tenantCovered = new Set<string>(tenantCases.map(row => row.path));
@@ -1587,4 +1589,57 @@ test('R30-MO page passes the verified owner; denies non-staff before any busines
   assert.deepEqual(calls,['settlement','lease','owner']);
   assert.match(html,sourceOrg===ORG?/<span>張先生<\/span>/:/<span>—<\/span>/);
  }
+});
+
+test('B-089 S2 tenant-intent GET/POST: either flag OFF or failed lookup precedes any params/body/authority read', async () => {
+  for (const mode of ['brand-off','intent-off','brand-throws','intent-throws']) {
+    const calls: string[] = [];
+    const die = () => { calls.push('business'); throw Error('unexpected'); };
+    const mod = compile(read('src/app/api/tenant-intent/route.ts'), {
+      '@/server/consent-gate': { requireCurrentConsent: async () => null },
+      '@/server/session': { readSession: async () => ({ orgId: ORG, kind: 'tenant' }) },
+      '@/server/errors': { logServerError: () => {} },
+      '@/server/brand-v3': { brandV3EnabledForOrg: async () => { if(mode==='brand-throws')throw Error('lookup'); return mode!=='brand-off'; } },
+      '@/server/b089-tenant-intent': { tenantIntentEnabledForOrg: async () => { if(mode==='intent-throws')throw Error('lookup');return false; },
+        readTenantIntent:die,answerRenewal:die,fileMoveOut:die,changeAnswer:die,withdrawNotice:die },
+      '@/server/b017-custom-role-governance': { guardEffectiveSession: die },
+      '@/server/read-capped-json': { readCappedJson: die }, '@/server/repair-rules': { isUuid: die },
+    });
+    for (const method of ['GET','POST']) {
+      const route = mod[method] as (r:Request,c:unknown)=>Promise<Response>;
+      assert.equal((route as unknown as Record<symbol,unknown>)[FLAG_GATE], 'tenant_intent');
+      const req = new Request('http://localhost/api/tenant-intent', {method,headers:{origin:'http://localhost'},...(method==='POST'?{body:'poison'}:{})});
+      assert.equal((await route(req,{})).status,404);
+      assert.equal(req.bodyUsed,false);
+    }
+    assert.deepEqual(calls,[]);
+  }
+  assert.match(read('ops/flags.yaml'), /^  tenant_intent:$/m);
+});
+
+test('B-089 S2 admitted tenant routes preserve shown revision, fingerprint and request id, without staff dispatch', async () => {
+  const seen: unknown[]=[];
+  const session={orgId:ORG,kind:'tenant'};
+  const record=(action:string)=>(s:unknown,input:()=>unknown)=>{assert.equal(s,session);seen.push([action,input()]);return {status:'saved',revision:2};};
+  const mod=compile(read('src/app/api/tenant-intent/route.ts'),{
+    '@/server/consent-gate':{requireCurrentConsent:async()=>null}, '@/server/session':{readSession:async()=>session},
+    '@/server/errors':{logServerError:()=>{}}, '@/server/brand-v3':{brandV3EnabledForOrg:async()=>true},
+    '@/server/b089-tenant-intent':{tenantIntentEnabledForOrg:async()=>true,readTenantIntent:record('read'),answerRenewal:record('answer'),fileMoveOut:record('file'),changeAnswer:record('change'),withdrawNotice:record('withdraw')},
+    '@/server/b017-custom-role-governance':{guardEffectiveSession:async(s:unknown)=>s},
+    '@/server/read-capped-json':{readCappedJson:async(r:Request)=>({ok:true,value:await r.json()})},
+    '@/server/repair-rules':{isUuid:(id:unknown)=>typeof id==='string' && /^[a-f0-9-]{36}$/.test(id)},
+  });
+  const get=mod.GET as (r:Request,c:unknown)=>Promise<Response>;
+  const post=mod.POST as (r:Request,c:unknown)=>Promise<Response>;
+  const form={leaseId:UNIT,requestId:TICKET,expectedRevision:1,fingerprint:'a'.repeat(32)};
+  assert.equal((await get(new Request('http://localhost/api/tenant-intent?leaseId='+UNIT),{})).status,200);
+  for(const [action,extra] of [['answer',{choice:'renew'}],['file',{choice:'decline',plannedOn:'2027-01-01'}],['change',{choice:'undecided'}],['withdraw',{}]] as const){
+    const input={...form,...extra};
+    const req=new Request('http://localhost/api/tenant-intent',{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:JSON.stringify({action,form:input})});
+    assert.equal((await post(req,{})).status,200);
+    assert.deepEqual(seen.at(-1),[action,input]);
+  }
+  const req=new Request('http://localhost/api/tenant-intent',{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:JSON.stringify({action:'staff_change',form})});
+  assert.equal((await post(req,{})).status,422);
+  assert.equal(seen.length,5);
 });

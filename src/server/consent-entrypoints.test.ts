@@ -701,3 +701,11 @@ test('R3-MO refund-proof download/upload keep the shared consent and flag bounda
  assert.match(source,/readR3moRefundProof\(session/);
  assert.match(source,/=== 'refundProof' \? uploadR3moRefundProof : uploadR3mo/);
 });
+
+test('TEN-57 B-089 S2 read and write are consent-classified with the real flag gate; writes require same origin',()=>{
+ const source=readFileSync(resolve('src/app/api/tenant-intent/route.ts'),'utf8');
+ assert.match(source,/export const GET = withFlagGate\(\{ flagKey: 'tenant_intent'/);
+ assert.match(source,/export const POST = withFlagGate\(\{ flagKey: 'tenant_intent'/);
+ assert.match(source,/sameOrigin: true/);
+ assert.match(source,/guardEffectiveSession\(input, 'leases.edit'\)/);
+});

@@ -59,3 +59,15 @@ test('TEN-57 AC8: producer contract is private, unseeded and checked dynamically
  assert.match(activation,/app\.b089_action_fact_producers/);
  assert.doesNotMatch(sql,/move_out_handover_scheduled/);
 });
+
+test('TEN-57 S2 presentation read stays behind S1 authorization and never queries private intent tables directly',()=>{
+ const source=readFileSync('src/server/b089-tenant-intent.ts','utf8');
+ const view=source.slice(source.indexOf('export async function readTenantIntent'),source.indexOf('async function write'));
+ assert.match(view,/const s = await admitted\(session,false,deps\);\s*const lease = input\(\);/);
+ assert.match(view,/SELECT app\.b089_read/);
+ assert.match(view,/if \(result.status !== 'ready'\) return result;\s*\/\/ TEN-57/);
+ assert.doesNotMatch(view,/\b(?:FROM|JOIN)\s+app\.(?:lease_party_intent|lease_move_out_notice)/i);
+ assert.match(view,/WHERE l\.org_id=\$1 AND l\.id=\$2/);
+ assert.match(view,/l\.date_calendar::text calendar/);
+ assert.match(view,/AT TIME ZONE p\.timezone/);
+});

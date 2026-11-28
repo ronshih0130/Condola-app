@@ -358,6 +358,7 @@ function leaseRouteMocks(state: LeaseState) {
   const fail = async <T,>(value: T) => { if (state.fail) throw new Error("db"); return value; };
   return {
     "next/link": link,
+    "../../../i18n/lanes/brand-v3-b089": { B089_COPY: {} },
     "../../../i18n": { makeT: tFn },
     "../../../i18n/tenant-signed-pdf": { tenantSignedPdfStrings: () => ({ title: "已簽署", notice: "n", current: "目前", historical: "舊", uploaded: "上傳", view: "看", download: "下載" }) },
     "../../../server/b090-tenant-lease-repair": { tenantLeaseView: (s: Session, l: string) => tenantLeaseView(s, l, {
@@ -367,6 +368,7 @@ function leaseRouteMocks(state: LeaseState) {
     // B001-S3: no 3.0 signing in these legacy lease renders.
     "../../../server/esign/signer-ui": { signerLeaseUI3: async () => null, signerCompletedUI3: async () => null, signerVoidedUI3: async () => null },
     "../../esign-signer-v3-route": { SignerRoute3: () => null, SignerPaper3: async () => null, TenantSignedFile3: () => null, SignerVoidedNotice3: () => null },
+    "./intent-entry": { tenantIntentEntry: async () => null },
     "../../../server/sandbox-data": { displaySampleName: (s: string) => `«${s}»` },
     "../../../server/types": {},
     "../../first-period-summary": { FirstPeriodSummary: () => <i data-stub="first-period" /> },
@@ -435,6 +437,8 @@ async function runPageOn(path: string, params: Record<string, string>, lease: un
     "@/i18n/tenant-signed-pdf": { tenantSignedPdfStrings: () => ({}) },
     "@/server/paper-lease-history-time": { signedPdfUploadedAt: () => null },
     "@/components/v3/tenant/repair-route": { TenantRepairV3Route: (p: Record<string, unknown>) => { routeProps = p; return <i data-route="repair" />; } },
+    "@/server/b089-tenant-intent": { tenantIntentEnabledForOrg: async () => false },
+    "@/i18n/lanes/brand-v3-b089": { B089_COPY: {} },
     "@/components/v3/tenant/lease-route": { TenantLeaseV3Route: (p: Record<string, unknown>) => { routeProps = p; return <i data-route="lease" />; } },
   };
   const page = compile(source(path), mocks).default as (p: unknown) => Promise<React.ReactElement>;

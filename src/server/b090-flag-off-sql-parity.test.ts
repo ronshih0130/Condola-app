@@ -330,6 +330,8 @@ async function runS3Page(pageSource: string, libSource: string, c: S3Case, param
   const mocks: Record<string, unknown> = {
     ...shared,
     "@/lib/tenant-lease": lib,
+    "@/server/b089-tenant-intent": { tenantIntentEnabledForOrg: async () => { throw new Error("B089 gate while brand_v3 OFF"); } },
+    "@/i18n/lanes/brand-v3-b089": { B089_COPY: {} },
     "@/server/brand-v3": { brandV3EnabledForOrg: async (orgId: string) => { log.push(["flag", orgId]); return false; } },
     "@/server/consent-gate": { requireCurrentConsent: record("consent", undefined) },
     "@/i18n": { makeT: () => (key: string, vars?: unknown) => vars ? `${key}:${JSON.stringify(vars)}` : key, dictionary: () => ({ dict: true }) },
@@ -440,7 +442,8 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
       : show(S3_BASE, file);
     assert.equal(readFileSync(file, "utf8"), expected, `${file} is origin/main's`);
   }
-  const callers = (pattern: string) => grep(pattern).filter(file => !/\.test\.tsx?$/.test(file));
+  // B-089 exact-once reviewed edits contain the prior/current JSX as inert strings, not runtime callers.
+  const callers = (pattern: string) => grep(pattern).filter(file => !/\.test\.tsx?$/.test(file) && file !== "src/server/b089-tenant-reviewed-edits.ts");
   assert.deepEqual(callers("tenantRepairView\\("), ["src/components/v3/tenant/repair-route.tsx", "src/server/b090-tenant-lease-repair.ts"]);
   assert.deepEqual(callers("tenantLeaseView\\("), ["src/components/v3/tenant/lease-route.tsx", "src/server/b090-tenant-lease-repair.ts"]);
   assert.deepEqual(callers("TenantRepairV3Route"), ["src/app/t/repair/page.tsx", "src/components/v3/tenant/repair-route.tsx"]);
@@ -448,4 +451,10 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
   // The slice-3 view issues no SQL of its own and writes nothing: it only calls the existing readers.
   const view = readFileSync("src/server/b090-tenant-lease-repair.ts", "utf8");
   assert.doesNotMatch(view, /from "\.\/db"|\bquery\(|\btx\(|SELECT|INSERT|UPDATE|DELETE|writeAudit/);
+});
+
+test('TEN-57 B-089 S2 lease page: exact-once reversal matches the fixed pre-S2 source', async () => {
+  const {withoutB089TenantLeasePageEdits}=await import('./b089-tenant-reviewed-edits');
+  const baseline = '0247ca58e8b5c92c7fe7ac0853e966e83f0ac1a6';
+  assert.equal(withoutB089TenantLeasePageEdits(readFileSync(S3_PAGES.lease,'utf8')),show(baseline,S3_PAGES.lease));
 });

@@ -4,13 +4,14 @@ import { tenantHomeView } from "../../../server/b090-tenant-home";
 import { FlowError, logServerError } from "../../../server/errors";
 import { tenantHandoverCards } from "../../../server/handover";
 import type { Session } from "../../../server/types";
+import { tenantIntentEntry } from "./intent-entry";
 import { TenantHomeLoading, TenantHomeState } from "./home";
 
 /** RT-HOME data in its own boundary so the skeleton shows while the readers run (TEN-54-AC4). */
 async function TenantHomeBody({ session, leaseId, company, legacy }: { session: Session; leaseId: string; company: string; legacy: () => Promise<ReactNode> }) {
   const [view, handover] = await Promise.all([tenantHomeView(session, leaseId), handoverCards(session, leaseId)]);
   return <TenantHomeState view={view} locale={session.locale} name={session.name} company={company} legacy={view.state === "off" ? await legacy() : null}
-    handover={handover} leaseId={leaseId} signing={await SigningHome3({ session, leaseId })} />;
+    handover={handover} leaseId={leaseId} intent={view.state !== "error" ? (await tenantIntentEntry(session, leaseId, company, true))?.node : null} signing={await SigningHome3({ session, leaseId })} />;
 }
 
 /** B-114 TEN-58-AC1: an optional read. The handover gate being off (notFound) hides the card; any other failure is logged and also only hides it. */
