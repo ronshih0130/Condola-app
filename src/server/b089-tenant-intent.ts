@@ -35,8 +35,24 @@ const pins = (s: Session) => [s.orgId,s.liveOrgId,s.environment,s.sessionId];
 export async function readTenantIntent(session: Session, input: () => string, deps: Deps = {}) {
   const s = await admitted(session,false,deps);
   const lease = input();
-  return run(s,deps,async c => (await c.query<{ r: IntentResult }>(
-    'SELECT app.b089_read($1,$2,$3,$4,$5,$6,$7) r',[...pins(s),lease,isMoveOutNoticeGloballyEnabled(),brandV2Enabled()])).rows[0].r);
+  return run(s,deps,async c => {
+    const result = (await c.query<{ r: IntentResult }>(
+      'SELECT app.b089_read($1,$2,$3,$4,$5,$6,$7) r',[...pins(s),lease,isMoveOutNoticeGloballyEnabled(),brandV2Enabled()])).rows[0].r;
+    if (result.status !== 'ready') return result;
+    // TEN-57: only enrich the already authorized lease, scoped to the session org.
+    // S1 revokes all direct access to its app tables, even for service_role.
+    // Use only the gateway result and public lease/property/contact presentation fields.
+    const presentation = (await c.query<{ calendar: string; active: boolean; recordedOn: string | null; isAnswerer: boolean }>(
+      `SELECT l.date_calendar::text calendar,
+        (l.status='active' AND l.start_date <= $3::date AND (l.end_date IS NULL OR l.end_date >= $3::date)
+          AND l.terminated_on IS NULL AND (l.moved_out_on IS NULL OR l.moved_out_on > $3::date)) IS TRUE AS active,
+        ($4::timestamptz AT TIME ZONE p.timezone)::date::text AS "recordedOn",
+        EXISTS (SELECT 1 FROM public.contacts ct WHERE ct.org_id=l.org_id AND ct.id=$5::uuid AND ct.user_id=$6::uuid) AS "isAnswerer"
+        FROM public.leases l JOIN public.properties p ON p.org_id=l.org_id AND p.id=l.property_id
+        WHERE l.org_id=$1 AND l.id=$2`, [s.orgId, lease, result.today, result.recordedAt, result.answerer, s.userId])).rows[0];
+    if (!presentation) return {status:'not_found'};
+    return {...result, ...presentation};
+  });
 }
 async function write(session: Session, input: () => IntentInput, op: string, staff: boolean, deps: Deps) {
   const s = await admitted(session,staff,deps);

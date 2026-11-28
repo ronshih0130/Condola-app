@@ -1,0 +1,21 @@
+/* TEN-57 Round 31: scoped to the admitted tenant intent entry. */
+html[data-brand="v2"][data-brand-v3] .t-b089-card { display:flex; flex-direction:column; gap:var(--sp-3, 12px); background:var(--c-tint-soft); padding:var(--sp-4, 16px); border-radius:var(--r-lg); }
+html[data-brand="v2"][data-brand-v3] .t-b089-card.t-home-card { background:var(--c-surface); }
+html[data-brand="v2"][data-brand-v3] .t-b089-card h2, html[data-brand="v2"][data-brand-v3] .t-b089-sheet h2 { margin:0; font-size:var(--fs-h2, 1.125rem); line-height:1.4; }
+html[data-brand="v2"][data-brand-v3] .t-b089-card p, html[data-brand="v2"][data-brand-v3] .t-b089-sheet p { margin:0; line-height:1.6; }
+html[data-brand="v2"][data-brand-v3] .t-b089-help { font-size:var(--fs-small, .875rem); color:var(--c-text-2); }
+html[data-brand="v2"][data-brand-v3] .t-b089-actions { display:flex; align-items:center; flex-wrap:wrap; gap:var(--sp-2, 8px); }
+html[data-brand="v2"][data-brand-v3] .t-b089-primary, html[data-brand="v2"][data-brand-v3] .t-b089-outline, html[data-brand="v2"][data-brand-v3] .t-b089-text { min-height:44px; min-width:44px; padding:8px 16px; border:1px solid var(--c-primary); border-radius:var(--r-pill); color:var(--c-primary); background:var(--c-surface); font:inherit; font-weight:500; cursor:pointer; }
+html[data-brand="v2"][data-brand-v3] .t-b089-primary { background:var(--c-primary); color:var(--c-on-primary); }
+html[data-brand="v2"][data-brand-v3] .t-b089-text { border-color:transparent; background:transparent; text-decoration:underline; }
+html[data-brand="v2"][data-brand-v3] .t-b089-primary:focus-visible, html[data-brand="v2"][data-brand-v3] .t-b089-outline:focus-visible, html[data-brand="v2"][data-brand-v3] .t-b089-text:focus-visible { outline:2px solid var(--c-focus); outline-offset:2px; }
+html[data-brand="v2"][data-brand-v3] .t-b089-card button:disabled { opacity:.6; cursor:default; }
+html[data-brand="v2"][data-brand-v3] .t-b089-sheet { position:fixed; inset:auto 0 0; margin:0 auto; width:min(100%, 32rem); max-width:100%; border:0; border-radius:var(--r-lg) var(--r-lg) 0 0; padding:var(--sp-6, 24px); background:var(--c-surface); color:var(--c-text); }
+html[data-brand="v2"][data-brand-v3] .t-b089-sheet[open] { display:flex; flex-direction:column; gap:var(--sp-4, 16px); }
+html[data-brand="v2"][data-brand-v3] .t-b089-sheet::backdrop { background:rgb(0 0 0 / .4); }
+html[data-brand="v2"][data-brand-v3] .t-b089-sheet input { width:100%; min-height:44px; }
+html[data-brand="v2"][data-brand-v3] .t-b089-sheet input[aria-invalid="true"] { border-color:var(--c-danger); }
+html[data-brand="v2"][data-brand-v3] .t-b089-card [role="alert"], html[data-brand="v2"][data-brand-v3] .t-b089-sheet [role="alert"] { color:var(--c-danger); }
+html[data-brand="v2"][data-brand-v3] .t-b089-loading { display:flex; flex-direction:column; gap:12px; }
+html[data-brand="v2"][data-brand-v3] .t-b089-loading > div { background:var(--c-surface-2); border-radius:var(--r-lg); min-height:72px; }
+html[data-brand="v2"][data-brand-v3] .t-b089-card:has(.t-b089-sheet[open]) > .t-b089-actions { visibility:hidden; }

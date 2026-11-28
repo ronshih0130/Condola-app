@@ -33,8 +33,8 @@ export function TenantLeaseV3({ terms, locale, calendar, place, before, after }:
 }
 
 /** G-LOAD (GS-02 = A): skeleton only, no amount. */
-export function TenantLeaseLoading() {
-  return <section className="v3-tenant-lease" data-testid="tenant-lease-loading" aria-busy="true">
+export function TenantLeaseLoading({ label }: { label?: string } = {}) {
+  return <section className="v3-tenant-lease" data-testid="tenant-lease-loading" aria-busy="true" aria-label={label}>
     <div className="t-ls-skel t-ls-skel-lead" aria-hidden="true" />
     <div className="t-ls-skel t-ls-skel-card" aria-hidden="true" />
   </section>;

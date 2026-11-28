@@ -36,20 +36,21 @@ export function tenantHomeSentence(headline: TenantHomeHeadline, currency: strin
  * RT-HOME. No solid button on this page: cards carry text links only. The tick shows only for 已繳清, which the
  * bill reaches only through staff-confirmed payments (PLT-51); the clock shows beside the waiting line.
  */
-export function TenantHomeV3({ view, locale, name, company, handover = [], leaseId = "", signing }: {
+export function TenantHomeV3({ view, locale, name, company, handover = [], leaseId = "", signing, intent }: {
   view: Ready; locale: Locale; name: string; company: string;
   /** B-114 TEN-58-AC1 (amends TEN-54-AC2): the phases with a handover record waiting for this tenant. */
-  handover?: readonly ("move_in" | "move_out")[]; leaseId?: string; signing?: ReactNode;
+  handover?: readonly ("move_in" | "move_out")[]; leaseId?: string; signing?: ReactNode; intent?: ReactNode;
 }) {
   const copy = brandV3TenantHomeCopy(locale), visit = brandV3TenantVisitCopy(locale);
   const { headline } = view;
   // TEN-54-AC3: drawing 07 only when nothing is due AND no card applies (an open repair's card replaces it).
-  const nothingToDo = (headline.kind === "paid" || headline.kind === "none") && view.repairs.length === 0 && handover.length === 0 && !signing;
+  const nothingToDo = (headline.kind === "paid" || headline.kind === "none") && view.repairs.length === 0 && handover.length === 0 && !signing && !intent;
   return <section className="v3-tenant-home" data-testid="tenant-home-v3" data-headline={headline.kind}>
     <h1 className="t-home-lead">{tenantHomeSentence(headline, view.currency, locale, name, company)}
       {headline.kind === "paid" ? <> <span className="t-home-ok" data-testid="tenant-home-tick"><CompletionCheck />{tenantPaymentHistoryCopy(locale).confirmed}</span></> : null}
     </h1>
     {signing}
+    {intent}
     {view.waiting ? <p className="t-home-wait" data-testid="tenant-home-wait"><WaitMark />{copy.waiting.replace("{company}", company)}</p> : null}
     {view.repairs.map(repair => {
       const href = `/t/repair?id=${encodeURIComponent(repair.id)}`, time = repair.time;
@@ -83,11 +84,11 @@ export function TenantHomeError({ locale }: { locale: Locale }) {
   </section>;
 }
 
-export function TenantHomeState({ view, locale, name, company, legacy, handover, leaseId, signing }: {
+export function TenantHomeState({ view, locale, name, company, legacy, handover, leaseId, signing, intent }: {
   view: TenantHomeView; locale: Locale; name: string; company: string; legacy: ReactNode;
-  handover?: readonly ("move_in" | "move_out")[]; leaseId?: string; signing?: ReactNode;
+  handover?: readonly ("move_in" | "move_out")[]; leaseId?: string; signing?: ReactNode; intent?: ReactNode;
 }) {
-  if (view.state === "off") return <>{legacy}</>;
+  if (view.state === "off") return <>{legacy}{intent}</>;
   if (view.state === "error") return <TenantHomeError locale={locale} />;
-  return <TenantHomeV3 view={view} locale={locale} name={name} company={company} handover={handover} leaseId={leaseId} signing={signing} />;
+  return <TenantHomeV3 view={view} locale={locale} name={name} company={company} handover={handover} leaseId={leaseId} signing={signing} intent={intent} />;
 }

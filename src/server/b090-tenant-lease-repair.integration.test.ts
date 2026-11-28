@@ -5,6 +5,7 @@ import { tenantLeaseTerms, tenantLeaseView, tenantRepairView } from "./b090-tena
 import { buildStoredConsent } from "./consent";
 import { query } from "./db";
 import { tenantLeaseMoney, tenantLeases } from "./queries";
+import { tenantEndedLeaseList } from "./tenant-lease-history";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
 
@@ -53,6 +54,28 @@ async function makeLease(o: Org, parties: Tenant[], dueDay = 5) {
   return { lease, o };
 }
 type L = Awaited<ReturnType<typeof makeLease>>;
+
+// DS-2, hub #210: the current picker cannot discover a single ended lease, but
+// the existing history reader must authorize it without a selection cookie.
+test("TEN-58-AC1/AC2 r2: single ended lease is discoverable without a cookie, with tenant and org isolation", async () => {
+  const org = await makeOrg();
+  const tenant = await makeTenant(org.orgId), stranger = await makeTenant(org.orgId);
+  const mine = await makeLease(org, [tenant]);
+  await query("UPDATE leases SET status='ended' WHERE id=$1", [mine.lease]);
+  assert.equal(tenant.s.leaseId, null);
+  assert.deepEqual(await tenantLeases(tenant.s), []);
+  const history = await tenantEndedLeaseList(tenant.s);
+  assert.equal(history.state, "ready");
+  if (history.state !== "ready") return;
+  assert.deepEqual(history.items.map(item => item.leaseId), [mine.lease]);
+  assert.equal(history.nextCursor, null);
+  const otherOrg = await makeOrg();
+  const elsewhere = await makeTenant(otherOrg.orgId, tenant.userId);
+  for (const s of [stranger.s, elsewhere.s]) {
+    assert.deepEqual(await tenantEndedLeaseList(s), { state: "ready", items: [], nextCursor: null });
+  }
+});
+
 let ticketNo = 1;
 async function ticket(l: L, status: string, title: string, extra: { description?: string; completedOn?: string } = {}) {
   const id = (await query<{ id: string }>(

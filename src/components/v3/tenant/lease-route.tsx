@@ -2,6 +2,7 @@ import { signerLeaseUI3, signerCompletedUI3, signerVoidedUI3 } from "../../../se
 import { SignerRoute3, SignerPaper3, TenantSignedFile3, SignerVoidedNotice3 } from "../../esign-signer-v3-route";
 import React, { Suspense } from "react";
 import Link from "next/link";
+import { B089_COPY } from "../../../i18n/lanes/brand-v3-b089";
 import { makeT } from "../../../i18n";
 import { tenantSignedPdfStrings } from "../../../i18n/tenant-signed-pdf";
 import { tenantLeaseView } from "../../../server/b090-tenant-lease-repair";
@@ -11,15 +12,16 @@ import type { Session } from "../../../server/types";
 import { FirstPeriodSummary } from "../../first-period-summary";
 import { PdfDownloadButton } from "../../pdf-download-button";
 import { TenantHandoverLeaseEntry } from "./handover-entry";
+import { tenantIntentEntry } from "./intent-entry";
 import { TenantLeaseError, TenantLeaseLoading, TenantLeaseV3 } from "./lease";
 
-type Props = { session: Session; leaseId: string };
+type Props = { session: Session; leaseId: string; intentEnabled?: boolean };
 
 /**
  * RT-LEASE body in its own boundary so the skeleton shows while the readers run (G-LOAD); a failed read is G-ERR.
  * Today's ID check (above the terms), lease PDF, signed copies (same links), first-period summary and firm line stay.
  */
-async function TenantLeaseBody({ session, leaseId }: Props) {
+async function TenantLeaseBody({ session, leaseId, intentEnabled = false }: Props) {
   const paper = await SignerPaper3({ session, leaseId });
   const signing = await signerLeaseUI3(session, leaseId);
   if (signing && !paper) return <SignerRoute3 view={signing} party="t" />;
@@ -27,15 +29,23 @@ async function TenantLeaseBody({ session, leaseId }: Props) {
   const t = makeT(session.locale);
   const view = await tenantLeaseView(session, leaseId);
   if (view.state === "error") return <TenantLeaseError locale={session.locale} />;
-  if (view.state === "empty") return <p>{t("i_empty")}</p>;
+  if (view.state === "empty") return <p>{intentEnabled ? B089_COPY.noLease : t("i_empty")}</p>;
   const { money, signedPdfs } = view;
   const signedCopy = tenantSignedPdfStrings(session.locale);
+  const intent = intentEnabled ? await tenantIntentEntry(session, leaseId, money.lease.firm) : null;
+  // DS-2: inactive includes future leases, not just ended/moved-out leases. Use the
+  // already-admitted S1 property-local today; preserve today's pre-start lease contents.
+  const future = intent?.noLease && money.lease.status === "active" && money.lease.start_date > intent.today;
+  const closed = money.lease.status === "ended" || money.lease.status === "terminated";
+  if (intentEnabled && (closed || (intent?.noLease && !future && money.lease.status !== "pending_signature"))) {
+    return <TenantLeaseHandoverOnly session={session} leaseId={leaseId} />;
+  }
   const lease = <TenantLeaseV3 terms={view.terms} place={displaySampleName(money.lease.place)} locale={session.locale} calendar={session.calendar}
-    before={view.idGate ? <div className="card pad" id="idvGate" data-testid="idv-gate">
+    before={<>{intent?.noLease ? null : intent?.node}{view.idGate ? <div className="card pad" id="idvGate" data-testid="idv-gate">
       <h3>{t("idv_gate_h")}</h3>
       <p>{t("idv_gate")}</p>
       <Link className="btn pri" href="/t/id">{t("idv_start")}</Link>
-    </div> : null}
+    </div> : null}</>}
     after={<>
       {paper}
       <TenantSignedFile3 view={await signerCompletedUI3(session, leaseId)} />
@@ -64,6 +74,11 @@ async function TenantLeaseBody({ session, leaseId }: Props) {
   return voided ? <><SignerVoidedNotice3 view={voided} />{lease}</> : lease;
 }
 
+/** DS-2: keep only the already-authorized TEN-58 handover entry for the closed lease. */
+export function TenantLeaseHandoverOnly({ session, leaseId }: Pick<Props, "session" | "leaseId">) {
+  return <><p>{B089_COPY.noLease}</p><TenantHandoverLeaseEntry session={session} leaseId={leaseId} /></>;
+}
+
 export function TenantLeaseV3Route(props: Props) {
-  return <Suspense fallback={<TenantLeaseLoading />}><TenantLeaseBody {...props} /></Suspense>;
+  return <Suspense fallback={<TenantLeaseLoading label={props.intentEnabled ? B089_COPY.loading : undefined} />}><TenantLeaseBody {...props} /></Suspense>;
 }

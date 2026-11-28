@@ -710,3 +710,11 @@ test('R34 schedule actions require consent before session and lazy backend input
  assert.match(source,/readHandoverSchedule\(session, \(\) => \(\{ leaseId: input.leaseId \}\)\)/);
  assert.match(source,/saveHandoverSchedule\(session, \(\) => input\)/);
 });
+
+test('TEN-57 B-089 S2 read and write are consent-classified with the real flag gate; writes require same origin',()=>{
+ const source=readFileSync(resolve('src/app/api/tenant-intent/route.ts'),'utf8');
+ assert.match(source,/export const GET = withFlagGate\(\{ flagKey: 'tenant_intent'/);
+ assert.match(source,/export const POST = withFlagGate\(\{ flagKey: 'tenant_intent'/);
+ assert.match(source,/sameOrigin: true/);
+ assert.match(source,/guardEffectiveSession\(input, 'leases.edit'\)/);
+});
