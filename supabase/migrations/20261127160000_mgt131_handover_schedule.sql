@@ -111,8 +111,10 @@ BEGIN
   d:=p_date::date;
   IF d NOT BETWEEN DATE '0001-01-01' AND DATE '9999-12-31' OR to_char(d,'YYYY-MM-DD')<>p_date THEN RETURN '{"status":"invalid","key":"date_invalid"}'; END IF;
  EXCEPTION WHEN datetime_field_overflow OR invalid_datetime_format THEN RETURN '{"status":"invalid","key":"date_invalid"}'; END;
- IF char_length(coalesce(p_note,''))>2000 THEN RETURN '{"status":"invalid","key":"noteTooLong"}'; END IF;
- p_note:=btrim(coalesce(p_note,'')); p_time:=nullif(p_time,'');
+ -- Unicode White_Space plus BOM; keep in sync with TS normalization.
+ p_note:=btrim(coalesce(p_note,''), U&'\0009\000A\000B\000C\000D\0020\0085\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF');
+ IF char_length(p_note)>2000 THEN RETURN '{"status":"invalid","key":"noteTooLong"}'; END IF;
+ p_time:=nullif(p_time,'');
  IF p_time IS NOT NULL THEN
   IF p_time !~ '^([01][0-9]|2[0-3]):[0-5][0-9]$' THEN RETURN '{"status":"invalid","key":"date_invalid"}'; END IF;
   t:=p_time::time; wall:=d+t;
@@ -139,10 +141,29 @@ BEGIN
  END IF;
  SELECT * INTO old FROM app.handover_schedule_revisions WHERE org_id=p_org AND lease_id=p_lease ORDER BY revision DESC LIMIT 1;
  ctx:=app.r34_context(p_org,p_lease);
- IF p_expected IS DISTINCT FROM coalesce(old.revision,0) OR p_fingerprint IS DISTINCT FROM ctx->>'contextFingerprint'
- OR p_intent IS DISTINCT FROM (ctx->>'intentRevision')::integer OR p_notice IS DISTINCT FROM (ctx->>'noticeRevision')::integer THEN
-  SELECT display_name INTO actor_name FROM public.profiles WHERE id=old.actor_user_id;
-  RETURN jsonb_build_object('status','stale','editorName',actor_name);
+ -- Tenant/context changes must never be attributed to the previous schedule editor.
+ IF p_intent IS DISTINCT FROM (ctx->>'intentRevision')::integer OR p_notice IS DISTINCT FROM (ctx->>'noticeRevision')::integer THEN
+  RETURN jsonb_build_object('status','stale','reason','tenant');
+ END IF;
+ IF p_fingerprint IS DISTINCT FROM ctx->>'contextFingerprint' THEN
+  RETURN jsonb_build_object('status','stale','reason','context');
+ END IF;
+ IF p_expected IS DISTINCT FROM coalesce(old.revision,0) THEN
+  IF old.actor_user_id<>a THEN
+   SELECT p.display_name INTO actor_name FROM public.org_members m
+   JOIN public.profiles p ON p.id=m.user_id
+   WHERE m.org_id=p_org AND m.user_id=old.actor_user_id AND m.status='active' AND NOT app.b056_member_paused(m.org_id,m.user_id);
+  END IF;
+  RETURN jsonb_build_object('status','stale','reason','schedule') ||
+   CASE WHEN nullif(btrim(actor_name),'') IS NOT NULL THEN jsonb_build_object('editorName',actor_name) ELSE '{}'::jsonb END;
+ END IF;
+ IF old.id IS NOT NULL AND old.scheduled_on=d AND old.scheduled_time IS NOT DISTINCT FROM t AND old.note=p_note THEN
+  result:=jsonb_build_object('status','unchanged','revision',old.revision,'current',to_jsonb(old),
+   'date',old.scheduled_on,'time',p_time,'timezone',old.scheduled_timezone,'replayed',false);
+  INSERT INTO app.handover_schedule_receipts(org_id,actor_user_id,request_id,lease_id,revision_id,payload,result)
+  VALUES(p_org,a,p_request,p_lease,old.id,payload,result);
+  PERFORM app.b089_context(p_org,p_live,p_env,p_session,true);
+  RETURN result;
  END IF;
  INSERT INTO app.handover_schedule_revisions(org_id,lease_id,revision,scheduled_on,scheduled_time,scheduled_timezone,note,actor_user_id,request_id)
  VALUES(p_org,p_lease,coalesce(old.revision,0)+1,d,t,z,p_note,a,p_request) RETURNING * INTO saved;

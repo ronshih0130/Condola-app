@@ -9,7 +9,8 @@ export type HandoverScheduleInput = {
   intentRevision: number; noticeRevision: number; date: string; time?: string; note?: string;
 };
 export type HandoverScheduleResult = {
-  status: 'ready' | 'saved' | 'stale' | 'conflict' | 'invalid' | 'disabled' | 'not_found';
+  status: 'ready' | 'saved' | 'unchanged' | 'stale' | 'conflict' | 'invalid' | 'disabled' | 'not_found';
+  reason?: 'schedule' | 'tenant' | 'context';
   key?: string; editorName?: string | null; expectedRevision?: number; contextFingerprint?: string;
   intentRevision?: number; noticeRevision?: number; canWrite?: boolean; revision?: number;
   [key: string]: unknown;
@@ -71,8 +72,9 @@ export async function saveHandoverSchedule(session: Session, input: () => Handov
     || typeof form.contextFingerprint !== 'string' || typeof form.date !== 'string'
     || (form.time !== undefined && typeof form.time !== 'string') || (form.note !== undefined && typeof form.note !== 'string'))
     return { status: 'invalid', key: 'invalid_input' } as HandoverScheduleResult;
-  // Reject the original length, before normalization; SQL repeats every validation.
-  if ([...(form.note ?? '')].length > 2000) return { status: 'invalid', key: 'noteTooLong' } as HandoverScheduleResult;
+  // Unicode White_Space plus BOM, identical to the explicit SQL btrim set.
+  const note = (form.note ?? '').replace(/^[\p{White_Space}\uFEFF]+|[\p{White_Space}\uFEFF]+$/gu, '');
+  if ([...note].length > 2000) return { status: 'invalid', key: 'noteTooLong' } as HandoverScheduleResult;
   return (deps.writeTransaction ?? svc)(s.userId, async c => {
     await c.query("SET LOCAL lock_timeout='3s'");
     await c.query("SET LOCAL statement_timeout='8s'");
@@ -80,7 +82,7 @@ export async function saveHandoverSchedule(session: Session, input: () => Handov
     return result((await c.query<{ r: HandoverScheduleResult }>(
       'SELECT app.r34_save_handover_schedule($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) r',
       [...pins(s), form.leaseId, form.requestId, form.expectedRevision, form.contextFingerprint, form.intentRevision, form.noticeRevision,
-        form.date, form.time ?? null, form.note ?? '', brandV2Enabled()],
+        form.date, form.time ?? null, note, brandV2Enabled()],
     )).rows[0].r);
   }).catch(authorityError);
 }
@@ -90,5 +92,13 @@ export const HANDOVER_SCHEDULE_COPY = {
   date_required: '請填日期。',
   date_invalid: '日期格式不正確，請再檢查一次。',
   stale: '{名字}剛才修改了點交時間。請先查看最新內容，你尚未儲存的修改會保留。',
+  staleGeneric: '狀態已變更，請重新整理。',
   handoverScheduled: '已排定點交時間',
 } as const;
+
+/** Central S2 mapping; generic stale copy awaits Design Session confirmation. */
+export function handoverScheduleStaleMessage(r: Pick<HandoverScheduleResult, 'reason' | 'editorName'>): string {
+  return r.reason === 'schedule' && r.editorName?.trim()
+    ? HANDOVER_SCHEDULE_COPY.stale.replace('{名字}', () => r.editorName!)
+    : HANDOVER_SCHEDULE_COPY.staleGeneric;
+}

@@ -58,8 +58,8 @@ test('MGT-131-AC9 two-connection first-save and edit races have exactly one winn
  for(let round=0;round<2;round++) {
   const v=await h.read(l),a=await h.begin(),b=await h.begin('manager');
   try {
-   assert.equal((await h.call(a,'r34_save_handover_schedule',h.args(l,v))).status,'saved');
-   const waiting=h.call(b,'r34_save_handover_schedule',h.args(l,v),'manager');
+   assert.equal((await h.call(a,'r34_save_handover_schedule',h.args(l,v,`2026-12-0${round+1}`))).status,'saved');
+   const waiting=h.call(b,'r34_save_handover_schedule',h.args(l,v,`2026-12-0${round+1}`),'manager');
    await a.query('COMMIT');assert.equal((await waiting).status,'stale');await b.query('COMMIT');
    assert.equal(await count('handover_schedule_revisions',l),round+1);assert.equal(await count('lease_intent_staff_actions',l),round+1);
   } finally {await h.close(a);await h.close(b);}
@@ -157,4 +157,69 @@ test('MGT-131-AC9 audit failure rolls back schedule and AC8 fact; exact source m
   await h.db.query("INSERT INTO app.lease_intent_staff_actions(org_id,lease_id,kind,source_record_id,actor_user_id,scheduled_on,scheduled_timezone) VALUES($1,$2,'handover_scheduled',$3,$4,'2026-12-01','Asia/Taipei')",[ORG_ID,l,randomUUID(),USERS.admin]);
   await assert.rejects(h.db.query('SET CONSTRAINTS ALL IMMEDIATE'),{code:'23514'});
  }finally{await h.db.query('ROLLBACK');}
+});
+
+test('MGT-131-AC9 review r1 stale reasons never misattribute tenant/context or own-tab edits',async()=>{
+ for(const first of [true,false]) {
+  const l=await h.fixture();
+  if(!first) await h.save(l,await h.read(l),'2026-12-01',null,'B schedule','manager');
+  const v=await h.read(l);
+  // Simulate stale optimistic tokens independently; no invented tenant transition around AC8 lock.
+  for(const token of ['intentRevision','noticeRevision'] as const) {
+   const r=await h.save(l,{...v,[token]:v[token]+1});
+   assert.deepEqual(r,{status:'stale',reason:'tenant'});
+  }
+  assert.deepEqual(await h.save(l,{...v,contextFingerprint:'old context'}),{status:'stale',reason:'context'});
+ }
+ const l=await h.fixture(),v=await h.read(l);
+ await h.save(l,v);
+ assert.deepEqual(await h.save(l,v),{status:'stale',reason:'schedule'});
+ const next=await h.read(l);await h.save(l,next,'2026-12-02',null,'B','manager');
+ const named=await h.save(l,next);assert.equal(named.reason,'schedule');assert.equal(typeof named.editorName,'string');
+ for(const mutation of ["UPDATE org_members SET status='suspended' WHERE org_id=$1 AND user_id=$2",'DELETE FROM org_members WHERE org_id=$1 AND user_id=$2']) {
+  const c=await h.begin();try {
+   await c.query('RESET ROLE');await c.query(mutation,[ORG_ID,USERS.manager]);await c.query('SET LOCAL ROLE service_role');
+   assert.deepEqual(await h.call(c,'r34_save_handover_schedule',h.args(l,next)),{status:'stale',reason:'schedule'});
+  }finally{await h.close(c);}
+ }
+});
+test('MGT-131-AC9 review r1 normalized identical values return unchanged state without revision/fact/audit',async()=>{
+ for(const time of [null,'10:00']) {
+  const l=await h.fixture(),boundary='\t\n\u0085\u00a0\u1680\u2003\u2028\u2029\u202f\u205f\u3000\ufeff';
+  const note='😀'.repeat(2000);
+  assert.equal((await h.save(l,await h.read(l),'2026-12-01',time,boundary+note+boundary)).status,'saved');
+  const v=await h.read(l),request=randomUUID();
+  const r=await h.save(l,v,'2026-12-01',time,boundary+note+boundary,'admin',request);
+  assert.equal(r.status,'unchanged');assert.equal(r.revision,1);assert.deepEqual(r.current,v.current);
+  assert.equal((r.current as {note:string}).note,note);
+  assert.equal(await count('handover_schedule_revisions',l),1);assert.equal(await count('lease_intent_staff_actions',l),1);
+  assert.equal((await h.db.query("SELECT count(*)::int n FROM audit_log WHERE event_type='handover_schedule_saved' AND new_row->>'leaseId'=$1",[l])).rows[0].n,1);
+  assert.equal((await h.save(l,v,'2026-12-01',time,note,'admin',request)).replayed,true);
+  assert.equal((await h.save(l,v,'2026-12-02',time,note,'admin',request)).status,'conflict');
+ }
+});
+
+test('MGT-131-AC9 review r1 tenant answer advances after B schedule / before first save: no B name',async()=>{
+ for(const scheduled of [false,true]) {
+  const l=await h.fixture();
+  await h.db.query('BEGIN');try {
+   await h.db.query(`INSERT INTO app.lease_party_intents(org_id,lease_id,answerer_user_id,answerer_contact_id,current_revision)
+    SELECT $1,$2,$3,id,1 FROM contacts WHERE org_id=$1 AND user_id=$3 AND is_tenant`,[ORG_ID,l,USERS.tenant]);
+   await h.db.query(`INSERT INTO app.lease_party_intent_versions(org_id,lease_id,revision,choice,operation,source,recorder_user_id,stated_on)
+    VALUES($1,$2,1,'undecided','answer','tenant_app',$3,current_date)`,[ORG_ID,l,USERS.tenant]);
+   await h.db.query('COMMIT');
+  }catch(error){await h.db.query('ROLLBACK');throw error;}
+  if(scheduled) await h.save(l,await h.read(l),'2026-12-01',null,'B schedule','manager');
+  const v=await h.read(l);
+  // Defensive fixture for changed upstream history; B089 normally locks tenant writes after a fact.
+  // Do not weaken that writer's lock merely to exercise the stale response.
+  await h.db.query('BEGIN');try {
+   await h.db.query(`INSERT INTO app.lease_party_intent_versions(org_id,lease_id,revision,choice,operation,source,recorder_user_id,stated_on,predecessor)
+    VALUES($1,$2,2,'renew','change','tenant_app',$3,current_date,1)`,[ORG_ID,l,USERS.tenant]);
+   await h.db.query('UPDATE app.lease_party_intents SET current_revision=2 WHERE org_id=$1 AND lease_id=$2',[ORG_ID,l]);
+   await h.db.query('COMMIT');
+  }catch(error){await h.db.query('ROLLBACK');throw error;}
+  assert.deepEqual(await h.save(l,v),{status:'stale',reason:'tenant'});
+  assert.equal(await count('handover_schedule_revisions',l),scheduled?1:0);
+ }
 });
