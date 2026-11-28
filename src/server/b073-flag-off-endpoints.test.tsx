@@ -1442,7 +1442,8 @@ test('B005 S4a shared dispatch and status continuation are explicitly inventorie
 
 test('B005 S4a OFF /signup matches baseline render and adds exactly one settings read',async()=>{
   let flagReads=0;
-  const base=execFileSync('git',['show','origin/main:src/app/signup/page.tsx'],{encoding:'utf8'});
+  // Baseline = main just before B-005 S4a (#365 merge). A moving origin/main stops being "before" once S4a merges.
+  const base=execFileSync('git',['show','69ae3a9dbd5a89dbd87f02e393f5dff9e4cbd13f:src/app/signup/page.tsx'],{encoding:'utf8'});
   const mocks={
     '@/server/signup-admission':{brandV3SignupEnabled:async()=>{flagReads++;return false;}},
     '@/components/v3/signup/account':{AccountV3:()=>{throw Error('OFF v3 rendered');}},
