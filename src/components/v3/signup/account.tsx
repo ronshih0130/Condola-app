@@ -3,6 +3,7 @@ import React, { useActionState, useRef, useState } from "react";
 import { LegalConsentCheckbox } from "@/components/consent-check";
 import { signupV3Copy as c } from "@/i18n/lanes/brand-v3-signup";
 import { startSignupV3, previewSignupV3 } from "@/server/signup-v3";
+import { ImplicitSubmitSink, blockImplicitEnter } from "@/components/form-enter";
 import { SignupShell } from "./signup-shell";
 export function AccountV3() {
   const [error,action,pending] = useActionState(startSignupV3, "");
@@ -11,7 +12,17 @@ export function AccountV3() {
   const [code,setCode] = useState("");
   const [note,setNote] = useState("");
   const revision = useRef(0), checked = useRef("");
-  return <SignupShell step={1} title={c.account}><form action={action}>
+  return <SignupShell step={1} title={c.account}><form action={action} onKeyDownCapture={event => {
+      // Keep explicit keyboard activation of the primary submit button.
+      if (event.target instanceof HTMLButtonElement && event.target.dataset.testid === "signup-primary") return;
+      blockImplicitEnter(event);
+    }} onSubmit={event => {
+      const submitter = (event.nativeEvent as SubmitEvent).submitter;
+      if (!(submitter instanceof HTMLButtonElement) || submitter.dataset.testid !== "signup-primary") {
+        event.preventDefault();
+      }
+    }}>
+    <ImplicitSubmitSink />
     {error && <p role="alert">{c.saveFailed}</p>}
     <label>{c.email}<input name="email" value={email} onChange={e=>setEmail(e.target.value)} type="email" autoComplete="email" required autoFocus /></label>
     <label>{c.password}<input name="password" type="password" autoComplete="new-password" required /></label>
@@ -24,7 +35,7 @@ export function AccountV3() {
     }} /></label>
     <p className="hint">{c.codeHint}</p><p aria-live="polite">{note}</p>
     <LegalConsentCheckbox variant="service" labelTestId="signup-consent-label" inputTestId="signup-consent" termsTestId="signup-terms" privacyTestId="signup-privacy" errorTestId="signup-consent-error" checked={agreed} onChange={setAgreed} />
-    <button className="btn pri" disabled={pending || !agreed}>{error ? c.retry : c.createAccount}</button>
+    <button type="submit" data-testid="signup-primary" className="btn pri" disabled={pending || !agreed}>{error ? c.retry : c.createAccount}</button>
     <a href="/login">{c.login}</a>
   </form></SignupShell>;
 }

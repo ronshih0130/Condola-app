@@ -22,7 +22,7 @@ test("S4a mounted signup: stale blur, password change/cancel, explicit confirm, 
     b.onResolve({filter:/server\/signup-(v3|actions)$/},()=>({path:"actions",namespace:"stub"}));
     b.onResolve({filter:/components\/locale$/},()=>({path:"locale",namespace:"stub"}));
     b.onResolve({filter:/components\/consent-check$/},()=>({path:"consent",namespace:"stub"}));
-    b.onLoad({filter:/.*/,namespace:"stub"},args=>({loader:"tsx",contents:args.path==="navigation"?`export const useRouter=()=>({replace:href=>window.calls.push(href)});`:args.path==="actions"?`
+    b.onLoad({filter:/.*/,namespace:"stub"},args=>({loader:"tsx",resolveDir:process.cwd(),contents:args.path==="navigation"?`export const useRouter=()=>({replace:href=>window.calls.push(href)});`:args.path==="actions"?`
       export const previewSignupV3=code=>new Promise(resolve=>window.previews.push({code,resolve}));
       export const startSignupV3=async()=>{window.calls.push('start');return 'save'};
       export const resendSignupV3=async()=>{window.calls.push('resend');return 'ack'};
@@ -53,7 +53,8 @@ test("S4a mounted signup: stale blur, password change/cancel, explicit confirm, 
     await mount('firm');assert.equal(await page.getByText('你的身分').count(),0);assert.equal(await page.locator('[name=kind]').count(),0);
     await page.getByLabel('公司名稱').fill('Retained');await page.getByLabel('聯絡人').fill('Tester');await page.getByLabel('電話').fill('0912345678');
     await page.getByLabel('公司名稱').press('Enter');assert.equal((await page.evaluate(()=>(window as unknown as {calls:string[]}).calls)).includes('create'),false);
-    await mount('waiting');assert.equal(await page.locator('button').count(),0);assert.equal(await page.getByText('t***@example.test',{exact:true}).count(),1);
-    assert.equal((await page.content()).includes('test@example.test'),false);
+    await mount('waiting');await page.getByText('已收到你的註冊').first().waitFor();assert.equal(await page.locator('button').count(),0);assert.equal(await page.getByText('t***@example.test',{exact:true}).count(),1);
+    // Rendered page only: page.content() also includes the inline bundle, which contains the harness's literal email.
+    assert.equal((await page.locator('#root').innerHTML()).includes('test@example.test'),false);
   }
 });

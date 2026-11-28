@@ -7,7 +7,7 @@ import { useRouter } from "next/navigation";
 import { offeredCountries } from "@/countries";
 import { signupV3Copy as c } from "@/i18n/lanes/brand-v3-signup";
 import { createFirmV3 } from "@/server/signup-v3";
-import { blockImplicitEnter } from "@/components/form-enter";
+import { ImplicitSubmitSink, blockImplicitEnter } from "@/components/form-enter";
 import { SignupShell } from "./signup-shell";
 export function FirmV3({partnerDocuments=[]}:{partnerDocuments?:SelectedPartnerDocument[]|null}) {
   const t=useT();const locale=useLocale();
@@ -21,7 +21,17 @@ export function FirmV3({partnerDocuments=[]}:{partnerDocuments?:SelectedPartnerD
     const timer=setTimeout(()=>router.replace("/signup/waiting"),3000);
     return ()=>clearTimeout(timer);
   },[created,router]);
-  return <SignupShell step={3} title={c.firm}><form action={action} onKeyDownCapture={blockImplicitEnter}>
+  return <SignupShell step={3} title={c.firm}><form action={action} onKeyDownCapture={event => {
+      // Keep explicit keyboard activation of the primary submit button.
+      if (event.target instanceof HTMLButtonElement && event.target.dataset.testid === "signup-primary") return;
+      blockImplicitEnter(event);
+    }} onSubmit={event => {
+      const submitter = (event.nativeEvent as SubmitEvent).submitter;
+      if (!(submitter instanceof HTMLButtonElement) || submitter.dataset.testid !== "signup-primary") {
+        event.preventDefault();
+      }
+    }}>
+    <ImplicitSubmitSink />
     <label>{c.name}<input name="name" value={name} onChange={e=>setName(e.target.value)} required autoFocus/></label>
     <label>{c.country}<select name="country" defaultValue="TW">{offeredCountries().map(country => <option key={country.code} value={country.code}>{t(country.nameKey)}</option>)}</select></label>
     <label>{c.contact}<input name="contactName" value={contact} onChange={e=>setContact(e.target.value)} autoComplete="name" required/></label>
@@ -31,6 +41,6 @@ export function FirmV3({partnerDocuments=[]}:{partnerDocuments?:SelectedPartnerD
     {Boolean(partnerDocuments?.length) && <PartnerConsentFields locale={locale} documents={partnerDocuments!} checked={partnerChecked} authority={partnerAuthority} onChange={setPartnerChecked} onAuthorityChange={setPartnerAuthority}/>}
 {error && !created && <p role="alert">{c.saveFailed}</p>}
     {created && <div role="status">{error.includes("duplicate") && <p>{c.duplicate}</p>}{error.includes("lost") && <p>{c.lost}</p>}</div>}
-    <button className="btn pri" disabled={pending || created || partnerDocuments === null || (Boolean(partnerDocuments?.length) && !(partnerChecked && partnerAuthority))}>{error && !created ? c.retry : c.createFirm}</button>
+    <button type="submit" data-testid="signup-primary" className="btn pri" disabled={pending || created || partnerDocuments === null || (Boolean(partnerDocuments?.length) && !(partnerChecked && partnerAuthority))}>{error && !created ? c.retry : c.createFirm}</button>
   </form></SignupShell>;
 }
