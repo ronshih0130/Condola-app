@@ -1409,6 +1409,56 @@ test('B-089 TEN-57 AC2/5/6 server gateway registry: OFF or throwing lookup prece
   }
 });
 
+// MGT-159 AC1/2: global acquisition gate precedes even poisoned input. Waiting is deliberately unflagged.
+const B005_ACQUISITION = ['previewSignupV3','startSignupV3','resendSignupV3','changeSignupEmailV3','createFirmV3'] as const;
+for (const failure of [false,true]) test(`B005 S4a new-only wrappers stop before input (lookup failure=${failure})`,async()=>{
+  const disabled=Symbol('not-found');let reads=0;
+  const policy=compile(read('src/server/signup-v3-policy.ts'),{});
+  const admission=compile(read('src/server/signup-admission.ts'),{
+    './db':{query:async()=>{reads++;if(failure)throw new Error('settings unavailable');return {rows:[{value:{enabled:false}}]};}},
+    './signup-v3-policy':policy,
+  });
+  const functions=compile(read('src/server/signup-v3.ts'),name=>{
+    if(name==='./signup-admission')return admission;
+    if(name==='next/navigation')return {notFound:()=>{throw disabled;}};
+    return new Proxy({}, {get:()=>()=>{throw new Error('OFF touched downstream dependency');}});
+  });
+  const poison=new Proxy({}, {get:()=>{throw new Error('OFF parsed input');}});
+  for(const name of B005_ACQUISITION){
+    const fn=functions[name] as (...args:unknown[])=>Promise<unknown>;
+    // Spec-Change: .s4-ref/S4A-AMENDMENTS.md code review fix: stale verify tabs show GS-02.
+    if(name==='resendSignupV3'||name==='changeSignupEmailV3') assert.equal(await fn('',poison),'load');
+    else await assert.rejects(fn(...(name==='previewSignupV3'?[poison]:['',poison])),e=>e===disabled);
+  }
+  assert.equal(reads,B005_ACQUISITION.length);
+});
+test('B005 S4a shared dispatch and status continuation are explicitly inventoried',()=>{
+  assert.match(read('src/app/signup/page.tsx'),/if \(await brandV3SignupEnabled\(\)\) return <AccountV3/);
+  const waiting=read('src/app/signup/waiting/page.tsx');
+  assert.doesNotMatch(waiting,/brandV3SignupEnabled|\bgetSession\(/);
+  assert.ok(waiting.indexOf('if(firm) redirect')<waiting.indexOf('await readOwnSignupAdmission'));
+  assert.match(read('src/app/signup/firm/page.tsx'),/continuation === "start"\) redirect\("\/signup"\)/);
+});
+
+test('B005 S4a OFF /signup matches baseline render and adds exactly one settings read',async()=>{
+  let flagReads=0;
+  const base=execFileSync('git',['show','origin/main:src/app/signup/page.tsx'],{encoding:'utf8'});
+  const mocks={
+    '@/server/signup-admission':{brandV3SignupEnabled:async()=>{flagReads++;return false;}},
+    '@/components/v3/signup/account':{AccountV3:()=>{throw Error('OFF v3 rendered');}},
+    '@/i18n':{makeT:()=> (key:string)=>key},
+    '@/components/brand':{AuthBrand:()=>React.createElement('span',null,'brand')},
+    '@/server/brand-v2':{brandV2Enabled:()=>false},
+    '@/components/signup-form':{SignupForm:()=>React.createElement('form')},
+    '@/server/session':{requestPrefs:async()=>({locale:'zh-TW'})},
+  };
+  const props={searchParams:Promise.resolve({})};
+  const old=compile(base,mocks).default as (p:typeof props)=>Promise<React.ReactElement>;
+  const current=compile(read('src/app/signup/page.tsx'),mocks).default as typeof old;
+  assert.equal(renderToStaticMarkup(await current(props)),renderToStaticMarkup(await old(props)));
+  assert.equal(flagReads,1);
+});
+
 test('MGT-131-AC9 schedule S1 read/write registry: OFF and lookup error before input',async()=>{
  const r34=await import('./r34-handover-schedule');
  const session={orgId:'10000000-0000-4000-8000-000000000001',liveOrgId:'10000000-0000-4000-8000-000000000001',environment:'live',userId:'actor',sessionId:'session',kind:'staff',role:'admin'} as import('./types').Session;

@@ -95,13 +95,14 @@ export async function createSignupLink(input: {
   password?: string;
   data?: SignupConsentMetadata;
   origin: string;
+  v3?: boolean;
 }): Promise<SignupGenerateLink> {
   const { url, service } = auth();
   if (!url || !service) return { ok: false, error: "unavailable" };
   const body: Record<string, unknown> = {
     type: "signup",
     email: input.email,
-    redirect_to: signupConfirmUrl(input.origin),
+    redirect_to: signupConfirmUrl(input.origin, input.v3),
   };
   if (input.password) body.password = input.password;
   if (input.data) body.data = input.data;
@@ -121,9 +122,9 @@ export async function createSignupLink(input: {
   }
 }
 
-export async function deliverSignupMail(email: string, hashedToken: string, origin: string, userId?: string) {
+export async function deliverSignupMail(email: string, hashedToken: string, origin: string, userId?: string, v3 = false) {
   if (!stagingSignupMailAllowed(email)) return false;
-  const rendered = accountMail("signup", signupConfirmLink(origin, hashedToken), userId ? await accountBrandV3(userId) : false);
+  const rendered = accountMail("signup", signupConfirmLink(origin, hashedToken, v3), userId ? await accountBrandV3(userId) : false);
   if (!rendered) return false;
   const sent = await sendMail({
     to: email,

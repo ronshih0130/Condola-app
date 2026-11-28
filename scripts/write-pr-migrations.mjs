@@ -14,7 +14,7 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
-  "supabase/migrations/20261127160000_mgt131_handover_schedule.sql": {
+  "supabase/migrations/20261127190000_mgt131_handover_schedule.sql": {
     addOnly: false,
     reason: "MGT-131-AC9 / TEN-57-AC8: private immutable schedules and receipts, exact transactional B-089 facts, authenticated reader and service-only writer. New constraints and EXECUTE grants; no sends or UI. handover_schedule OFF; renewal_drafted still missing.",
   },
@@ -27,6 +27,10 @@ const added = {
     reason: "B-041 S-a1 / PLT-34, PR-100 a/a, design r3 section 8.1: inert foundation with four empty private RLS tables, nullable columns, CHECKs, FKs and indexes. Conservatively not add-only under the manifest constraint/REVOKE rule. No functions, triggers, inserts, grants, flag rows or caller changes; all FK/ALTER locks share bounded timeouts (r3.1).",
   },
   "supabase/migrations/20261127100000_b011_mgt110_receipts.sql": { addOnly: false, reason: "PR-097(a) MGT-110: private append-only receipt history, proof intents and source provenance; replaces settlement gateways and operation constraints, retires arbitrary deposit writes. New service-only grants. No backfill, flag or outbound changes; coordinated Worker required, migration apply separately gated." },
+  "supabase/migrations/20261127180000_b005_s4a_signup.sql": {
+    addOnly: false,
+    reason: "B-005 S4a: OFF acquisition flag, admission invariants and owner-only enablement; replaces B-056 membership predicate and restricts admission writes. No backfill, activation, outbound or revert. Matching Worker required before ON.",
+  },
   "supabase/migrations/20261126150000_b011_s1c_lpq69.sql": {
     addOnly: false,
     reason: "LPQ-69 B-011 S1c: forward-only gateway replacement for short upload authorization/seal transactions, evidence-read lock timeout, read-only latest-version picker and portal provenance redaction. Adds a private pure JSON projection helper; existing gateway signatures and ACLs retained. No table rewrite, data backfill, flag or outbound change. Requires the matching adapter for storage outside transactions; deposit_settlement remains OFF.",

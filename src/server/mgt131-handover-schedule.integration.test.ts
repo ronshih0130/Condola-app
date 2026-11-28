@@ -102,7 +102,7 @@ test('MGT-131-AC9 immutable history and rollback of revision/fact/audit/receipt'
 });
 test('TEN-57-AC8 / MGT-131-AC9 producer registration and actual save lock change/withdraw only when B-089 otherwise ready',async()=>{
  assert.deepEqual((await h.db.query('SELECT app.b089_activation() a')).rows[0].a,{ready:false,missing:['renewal_drafted']});
- assert.equal((await h.db.query("SELECT registered_by_migration FROM app.b089_action_fact_producers WHERE kind='handover_scheduled'")).rows[0].registered_by_migration,'20261127160000_mgt131_handover_schedule.sql');
+ assert.equal((await h.db.query("SELECT registered_by_migration FROM app.b089_action_fact_producers WHERE kind='handover_scheduled'")).rows[0].registered_by_migration,'20261127190000_mgt131_handover_schedule.sql');
  for(const time of [null,'10:00']) {
   const l=await h.fixture(),c=await h.begin('tenant');
   try {

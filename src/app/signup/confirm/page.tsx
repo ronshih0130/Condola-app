@@ -1,3 +1,5 @@
+import { brandV3SignupEnabled } from "@/server/signup-admission";
+import { ConfirmV3 } from "@/components/v3/signup/confirm";
 import type { Metadata } from "next";
 import { makeT } from "@/i18n";
 import { AuthBrand } from "@/components/brand";
@@ -18,9 +20,10 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function ConfirmPage({
   searchParams,
 }: {
-  searchParams: Promise<{ token?: string; expired?: string; token_hash?: string; type?: string }>;
+  searchParams: Promise<{ lane?: string; token?: string; expired?: string; token_hash?: string; type?: string }>;
 }) {
   const params = await searchParams;
+  if (params.lane === "v3" || await brandV3SignupEnabled()) return <ConfirmV3 token={params.token} tokenHash={params.token_hash} type={signupVerifyType(params.type) || "signup"} expired={params.expired === "1"} />;
   const prefs = await requestPrefs();
   const t = makeT(prefs.locale);
   const token = params.token || "";

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { readHandoverSchedule, saveHandoverSchedule, handoverScheduleStaleMessage, HANDOVER_SCHEDULE_COPY } from './r34-handover-schedule';
 import type { Session } from './types';
 const s = { orgId:'10000000-0000-4000-8000-000000000001',liveOrgId:'10000000-0000-4000-8000-000000000001',userId:'20000000-0000-4000-8000-000000000001',sessionId:'30000000-0000-4000-8000-000000000001',environment:'live',kind:'staff',role:'admin' } as Session;
-const sql = readFileSync('supabase/migrations/20261127160000_mgt131_handover_schedule.sql','utf8');
+const sql = readFileSync('supabase/migrations/20261127190000_mgt131_handover_schedule.sql','utf8');
 test('MGT-131-AC9 flag OFF / lookup failure refuses every lazy input and business transaction',async()=>{
  for(const admission of [async()=>false,async()=>{throw new Error('lookup');}]) {
   const deps={admission,readTransaction:async()=>assert.fail('read'),writeTransaction:async()=>assert.fail('write')};
@@ -28,7 +28,7 @@ test('MGT-131-AC9 2000 Unicode code points; approved noteTooLong and conflict co
 });
 test('MGT-131-AC9 / TEN-57-AC8 migration has private history, keyed facts, OFF seed, no sends or lifecycle mutation',()=>{
  assert.match(sql,/VALUES\('handover_schedule','\{"enabled":false,"allowed_org_ids":\[\]\}'\)/);
- assert.match(sql,/VALUES\('handover_scheduled','20261127160000_mgt131_handover_schedule.sql'\)/);
+ assert.match(sql,/VALUES\('handover_scheduled','20261127190000_mgt131_handover_schedule.sql'\)/);
  assert.doesNotMatch(sql,/VALUES\('renewal_drafted'/);
  assert.doesNotMatch(sql,/INSERT INTO[^;]*(notification|outbox|queue)|UPDATE\s+(public\.)?leases\s+SET/i);
  assert.match(sql,/f.source_record_id=source_id/);

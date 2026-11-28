@@ -83,7 +83,7 @@ test.before(async()=>{
  // baseline in its disposable clone; post-R34 producer/writer is covered separately.
  // No production migration, assertion or application role gains a bypass.
  await db.query("DROP TRIGGER IF EXISTS r34_matching_fact ON app.lease_intent_staff_actions");
- await db.query("DELETE FROM app.b089_action_fact_producers WHERE kind='handover_scheduled' AND registered_by_migration='20261127160000_mgt131_handover_schedule.sql'");
+ await db.query("DELETE FROM app.b089_action_fact_producers WHERE kind='handover_scheduled' AND registered_by_migration='20261127190000_mgt131_handover_schedule.sql'");
  const old=process.env.DEMO_MODE,key=process.env.ID_DOC_ENCRYPTION_KEY;
  try {process.env.DEMO_MODE='true';process.env.ID_DOC_ENCRYPTION_KEY=randomBytes(32).toString('hex');await resetAndSeed();}
  finally {if(old===undefined)delete process.env.DEMO_MODE;else process.env.DEMO_MODE=old;if(key===undefined)delete process.env.ID_DOC_ENCRYPTION_KEY;else process.env.ID_DOC_ENCRYPTION_KEY=key;}

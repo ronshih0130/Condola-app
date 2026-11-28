@@ -201,5 +201,5 @@ REVOKE ALL ON FUNCTION app.r34_enabled(uuid,boolean),app.r34_identity(uuid,uuid,
 REVOKE ALL ON FUNCTION app.r34_admission(uuid,uuid,text,uuid,boolean,boolean),app.r34_read_handover_schedule(uuid,uuid,text,uuid,uuid,integer,boolean),app.r34_save_handover_schedule(uuid,uuid,text,uuid,uuid,uuid,integer,text,integer,integer,text,text,text,boolean) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.r34_admission(uuid,uuid,text,uuid,boolean,boolean),app.r34_read_handover_schedule(uuid,uuid,text,uuid,uuid,integer,boolean) TO authenticated;
 GRANT EXECUTE ON FUNCTION app.r34_save_handover_schedule(uuid,uuid,text,uuid,uuid,uuid,integer,text,integer,integer,text,text,text,boolean) TO service_role;
-INSERT INTO app.b089_action_fact_producers(kind,registered_by_migration) VALUES('handover_scheduled','20261127160000_mgt131_handover_schedule.sql');
+INSERT INTO app.b089_action_fact_producers(kind,registered_by_migration) VALUES('handover_scheduled','20261127190000_mgt131_handover_schedule.sql');
 COMMIT;
