@@ -109,7 +109,7 @@ for (const mode of ['renew','date','cotenant','locked','lost','unknown','invalid
     if(mode==='cotenant'||mode==='locked'){await page.getByTestId('b089-intent').waitFor();assert.equal(await page.getByRole('button').count(),0);return;}
     if(mode==='error'){await button(c.retry).click();await button(c.renew).waitFor();return;}
     if(mode==='date'){
-      await button(c.decline).click();const field=page.getByLabel(c.date,{exact:true});
+      await button(c.decline).click();const field=page.getByRole('textbox',{name:c.date,exact:true});
       assert.equal(await field.inputValue(),'');
       await field.fill('2027-01-16');await button(c.send).click();await page.getByRole('alert').waitFor();assert.equal(writes.length,0);
       assert.equal(await field.inputValue(),'2027-01-16');
