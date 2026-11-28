@@ -82,6 +82,7 @@ test('S3ALINE-AUTH-5 hosted migration preserves ownership and grants',()=>{
 });
 
 const LEGACY_ROLE_SQL:Record<string,string> = {
+  "src/server/b011-mgt110-receipts.integration.test.ts": "13152d24dd13d43d490d235288c80713df3aef17dbdbffa7c95711b220e3a3fb", // PR-097(a): integration-only service role admission.
   "src/server/b089-ten-intent.integration.test.ts": "f04ca34fb9ae51dbbe74ee9224e8f7857a5eab8da63a3dda707564bfec34a244",
   // TEN-53 fix round 1: exact disposable-DB role fixtures; no LINE writer capability.
   "src/server/b086-screenshot-red.integration.test.ts": "13152d24dd13d43d490d235288c80713df3aef17dbdbffa7c95711b220e3a3fb",

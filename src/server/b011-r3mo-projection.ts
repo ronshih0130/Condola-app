@@ -18,7 +18,7 @@ export function projectR3mo(view: Extract<SettlementRead,{state:'ready'}>['view'
  const versions=array(view.versions).map(x=>{
   const v=object(x);
   if(!Number.isInteger(v.versionNo) || typeof v.sentAt!=='string') throw Error('Invalid version');
-  return {versionNo:v.versionNo as number,sentAt:v.sentAt,depositMinor:money(v.depositMinor),totalMinor:money(v.totalMinor),lines:lines(v.lines),removed:array(v.removed)};
+  return {receiptSourceRevision:v.receiptSourceRevision??null,versionNo:v.versionNo as number,sentAt:v.sentAt,depositMinor:money(v.depositMinor),totalMinor:money(v.totalMinor),lines:lines(v.lines),removed:array(v.removed)};
  });
  const draft=view.draft==null?null:object(view.draft), snapshot=draft?object(draft.snapshot):null;
  const totals=snapshot?object(snapshot.totals):versions.at(-1);
@@ -27,7 +27,7 @@ export function projectR3mo(view: Extract<SettlementRead,{state:'ready'}>['view'
  const refundedMinor=view.position?.refundedMinor??'0', toppedUpMinor=view.position?.toppedUpMinor??'0';
  const net=depositMinor===null||totalMinor===null?null:BigInt(depositMinor)-BigInt(totalMinor)-BigInt(refundedMinor)+BigInt(toppedUpMinor);
  return {settlementId:view.settlementId,revision:String(view.revision),currency:view.currency,minorUnit:view.minorUnit,
-  draftVersion:draft?.versionNo??null,sentVersion:view.sentVersion,lines:activeLines,versions,
+  receiptSourceRevision:draft?.receiptSourceRevision??null,draftVersion:draft?.versionNo??null,sentVersion:view.sentVersion,lines:activeLines,versions,
   totals:{depositMinor,totalMinor,refundedMinor,toppedUpMinor,remainingRefundMinor:net===null?null:(net>BigInt(0)?net:BigInt(0)).toString(),remainingTopupMinor:net===null?null:(net<BigInt(0)?-net:BigInt(0)).toString()},
   publishedPosition:view.position,refunds:view.refunds,topups:view.topups};
 }
