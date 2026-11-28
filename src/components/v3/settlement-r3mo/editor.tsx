@@ -97,6 +97,8 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
   async function run(send:boolean) {
     if(uploadsPending){setUploadBlocked(true);return;}
     if(lock.current||conflict||!view||unavailable||!editable||!validate())return;
+    // A new action supersedes any pending correction retry (review r2 R2-2).
+    correctionOp.current=null;correctionAttempt.current=null;
     lock.current=true;setBusy(true);setToast('');setSaveFailed(false);setConfirm(false);
     try {
       const saved=await save();if(!saved)return;
@@ -126,6 +128,7 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
   }
   async function evidenceBegin(clientId:string):Promise<EvidenceTarget|null>{
     if(lock.current||conflict||!view)return null;
+    correctionOp.current=null;correctionAttempt.current=null;
     lock.current=true;setUploadsPending(true);setSaveFailed(false);
     try{const saved=await save();if(!saved)return null;const line=saved.lines.find(l=>l.clientId===clientId);if(!line?.lineId)return null;
       evidenceRevision.current=saved.revision;return {leaseId,settlementId:view.settlementId,lineId:line.lineId,expectedRevision:saved.revision};

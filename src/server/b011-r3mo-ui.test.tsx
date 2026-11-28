@@ -239,6 +239,13 @@ test('review r1 M2 definitive refusals release refund values and cancellation; l
  await assert.rejects(settleAttempt(attempt,()=>({requestId:'uncertain'}),async()=>{throw Error('lost');}));
  const retry=await settleAttempt(attempt,()=>({requestId:'new'}),async()=>({ok:true}));assert.equal(retry.command.requestId,'uncertain');assert.equal(attempt.current,null);
 });
+test('review r2 R2-1 a failed (unknown-outcome) refund keeps its request ID so a retry replays instead of recording twice',async()=>{
+ const attempt:{current:{requestId:string}|null}={current:null};let seq=0;
+ const first=await settleAttempt(attempt,()=>({requestId:String(++seq)}),async()=>({ok:false,reason:'failed'}));
+ assert.ok(attempt.current,'failed must keep the command frozen');
+ const retry=await settleAttempt(attempt,()=>({requestId:String(++seq)}),async()=>({ok:true}));
+ assert.equal(retry.command.requestId,first.command.requestId);assert.equal(attempt.current,null);
+});
 test('review r1 m2 definitive restore limit uses existing eight-file error',()=>{
  assert.equal(new DefinitiveReplyError({reason:'limit'}).message,'每個項目最多附 8 個檔案。');
  assert.equal(new DefinitiveReplyError({reason:'state'}).message,'沒有存成功，請再試一次。');
