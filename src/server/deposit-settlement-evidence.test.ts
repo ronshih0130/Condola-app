@@ -76,6 +76,18 @@ test("E04: attach returns the stable existing evidence identity on duplicate-sou
   assert.ok(out.ok); assert.equal(out.evidenceId, id); assert.equal(out.assetId, id);
 });
 
+test("LPQ-75 MGT-168-AC3: handover re-attach maps restored identity and replay without using the proposed ID", async () => {
+  const existingId = "10000000-0000-4000-8000-000000000002";
+  for (const replayed of [false, true]) {
+    const out = await attachEvidence({ ...session, role: "admin" }, {
+      ...target, requestId: id, expectedRevision: "3", evidenceId: id,
+      source: { kind: "handover_attachment", recordId: id, versionId: id, attachmentId: id },
+    }, stub([{ status: "saved", settlementId: id, lineId: id, evidenceId: existingId, assetId: existingId, revision: 4, draftVersion: 1, replayed }]));
+    assert.ok(out.ok); assert.equal(out.evidenceId, existingId); assert.equal(out.assetId, existingId);
+    assert.equal(out.revision, "4"); assert.equal(out.replayed, replayed);
+  }
+});
+
 test("E11: reset awaits original handover admission before any private or parent lock", async () => {
   const previous = process.env.DEMO_MODE; process.env.DEMO_MODE = "true";
   const calls: string[] = [];
