@@ -552,3 +552,12 @@ test('B005 S4a status exception is narrow and independent of business entry',()=
   assert.doesNotMatch(text,/SELECT \*|partner_codes|standard_price/);
   assert.ok((permissions as Record<string,unknown>)['src/app/signup/waiting/page.tsx#WaitingPage']===null);
 });
+
+test('MGT-131-AC9 S1 service classification: native read matrix, effective writer authority before input',()=>{
+ const source=ts.sys.readFile('src/server/r34-handover-schedule.ts')!;
+ assert.match(source,/guardEffectiveSession\(s, 'leases.edit'\)/);
+ assert.match(source,/const s = await admitted\(session, true, deps\);\s*const form = input\(\)/);
+ assert.match(source,/const s = await admitted\(session, false, deps\);\s*const form = input\(\)/);
+ assert.match(source,/\['admin', 'manager', 'accountant'\]/);
+ // S1 has no route/action export. S2 must add its own entry permission mapping.
+});

@@ -1459,3 +1459,14 @@ test('B005 S4a OFF /signup matches baseline render and adds exactly one settings
   assert.equal(renderToStaticMarkup(await current(props)),renderToStaticMarkup(await old(props)));
   assert.equal(flagReads,1);
 });
+
+test('MGT-131-AC9 schedule S1 read/write registry: OFF and lookup error before input',async()=>{
+ const r34=await import('./r34-handover-schedule');
+ const session={orgId:'10000000-0000-4000-8000-000000000001',liveOrgId:'10000000-0000-4000-8000-000000000001',environment:'live',userId:'actor',sessionId:'session',kind:'staff',role:'admin'} as import('./types').Session;
+ for(const admission of [async()=>false,async()=>{throw new Error('lookup');}]) {
+  const deps={admission,readTransaction:async()=>assert.fail('read'),writeTransaction:async()=>assert.fail('write')};
+  const input=()=>assert.fail('input');
+  await assert.rejects(r34.readHandoverSchedule(session,input,deps),/errors.notFound/);
+  await assert.rejects(r34.saveHandoverSchedule(session,input,deps),/errors.notFound/);
+ }
+});
