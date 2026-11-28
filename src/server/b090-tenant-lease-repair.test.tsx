@@ -4,6 +4,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { B089_COPY } from "../i18n/lanes/brand-v3-b089";
 import { launchListBrowser } from "./b131-render-fixtures";
 import { createRequire } from "node:module";
+import { execFileSync } from "node:child_process";
+import type { TenantEndedLeaseList, TenantEndedLeaseSummary } from "./tenant-lease-history";
 import React, { Suspense } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { prerenderToNodeStream } from "react-dom/static";
@@ -355,7 +357,7 @@ test("TEN-56 ON: /t/repair shows the list or the own repair's progress with toda
   assert.equal(renderToStaticMarkup((element.props as { fallback: React.ReactElement }).fallback), renderToStaticMarkup(<TenantRepairLoading />));
 });
 
-type LeaseState = { money?: unknown; idReady?: boolean; signed?: unknown[]; fail?: boolean; intentEnabled?: boolean; inactive?: boolean; handover?: boolean; paper?: boolean };
+type LeaseState = { money?: unknown; idReady?: boolean; signed?: unknown[]; fail?: boolean; intentEnabled?: boolean; inactive?: boolean; handover?: boolean; paper?: boolean; onIntentRead?: () => void };
 function leaseRouteMocks(state: LeaseState) {
   const fail = async <T,>(value: T) => { if (state.fail) throw new Error("db"); return value; };
   return {
@@ -371,10 +373,10 @@ function leaseRouteMocks(state: LeaseState) {
     "../../../server/esign/signer-ui": { signerLeaseUI3: async () => null, signerCompletedUI3: async () => null, signerVoidedUI3: async () => null },
     "../../esign-signer-v3-route": { SignerRoute3: () => null, SignerPaper3: async () => state.paper ? <i data-stub="paper" /> : null, TenantSignedFile3: () => null, SignerVoidedNotice3: () => null },
     "./intent-entry": compile(source("src/components/v3/tenant/intent-entry.tsx"), {
-      "../../../server/b089-tenant-intent": { tenantIntentEnabledForOrg: async () => !!state.intentEnabled, readTenantIntent: async () => ({
+      "../../../server/b089-tenant-intent": { tenantIntentEnabledForOrg: async () => !!state.intentEnabled, readTenantIntent: async () => { state.onIntentRead?.(); return ({
         status: "ready", today: "2026-11-28", endDate: "2027-01-15", calendar: "gregorian", active: !state.inactive,
         eligible: false, editable: false, staffActed: false, isAnswerer: false, choice: null, notice: null,
-      }) },
+      }); } },
       "../../../server/b017-custom-role-governance": { guardEffectiveSession: async (s: Session) => s },
       "../../../server/errors": requireHere("./errors"), "./intent": requireHere("../components/v3/tenant/intent"),
       "./intent-model": requireHere("../components/v3/tenant/intent-model"),
@@ -470,7 +472,7 @@ test("TEN-57/TEN-58 DS-2 mounted SSR lease page", {timeout:120000}, async t => {
 });
 
 // ---------- the pages, brand_v3 ON: consent → session → flag → lease, then only the v3 route ----------
-async function runPageOn(path: string, params: Record<string, string>, lease: unknown, options: {intentEnabled?: boolean; selected?: string; handover?: boolean} = {}) {
+async function runPageOn(path: string, params: Record<string, string>, lease: unknown, options: {intentEnabled?: boolean; selected?: string; handover?: boolean; brandV3?: boolean; ended?: (cursor?: string) => Promise<TenantEndedLeaseList>; pageSource?: string} = {}) {
   const currentSession = options.selected ? {...session, leaseId: options.selected} : session;
   const calls: string[] = [];
   let routeProps: Record<string, unknown> | null = null;
@@ -479,7 +481,7 @@ async function runPageOn(path: string, params: Record<string, string>, lease: un
   const mocks: Record<string, unknown> = {
     "@/server/consent-gate": { requireCurrentConsent: rec("consent", undefined) },
     "@/server/session": { getSession: rec("session", currentSession) },
-    "@/server/brand-v3": { brandV3EnabledForOrg: rec("flag", true) },
+    "@/server/brand-v3": { brandV3EnabledForOrg: rec("flag", options.brandV3 ?? true) },
     "@/lib/tenant-lease": { selectedLease: async (s: unknown) => { calls.push(s === currentSession ? "lease(session)" : "lease(?)"); return { session: currentSession, lease }; } },
     // B-064: not a notification landing (no via=n) → the page uses selectedLease as before.
     "@/components/v3/notifications/tenant-landing": { tenantNotificationScope: async () => ({ state: "none" }) },
@@ -503,11 +505,16 @@ async function runPageOn(path: string, params: Record<string, string>, lease: un
     "@/server/paper-lease-history-time": { signedPdfUploadedAt: () => null },
     "@/components/v3/tenant/repair-route": { TenantRepairV3Route: (p: Record<string, unknown>) => { routeProps = p; return <i data-route="repair" />; } },
     "@/server/b089-tenant-intent": { tenantIntentEnabledForOrg: async () => !!options.intentEnabled },
+    "@/server/tenant-lease-history": { tenantEndedLeaseList: async (s: Session, cursor?: string) => {
+      assert.equal(s, currentSession);
+      calls.push("ended-history");
+      return options.ended ? options.ended(cursor) : { state: "ready", items: options.selected ? [endedSummary(options.selected)] : [], nextCursor: null };
+    } },
     "@/i18n/lanes/brand-v3-b089": { B089_COPY },
     "@/components/v3/tenant/lease-route": { TenantLeaseV3Route: (p: Record<string, unknown>) => { routeProps = p; return <i data-route="lease" />; },
       ...Object.fromEntries(Object.entries(compile(source("src/components/v3/tenant/lease-route.tsx"), leaseRouteMocks({handover: options.handover}))).filter(([name]) => name === "TenantLeaseHandoverOnly")) },
   };
-  const page = compile(source(path), mocks).default as (p: unknown) => Promise<React.ReactElement>;
+  const page = compile(options.pageSource ?? source(path), mocks).default as (p: unknown) => Promise<React.ReactElement>;
   const html = await prerender(await page({ searchParams: Promise.resolve(params) }));
   return { calls, html, routeProps: routeProps as Record<string, unknown> | null };
 }
@@ -526,6 +533,87 @@ test("TEN-56 / TEN-57 ON pages: consent → session → flag → lease, then the
     const none = await runPageOn(path, {}, null);
     assert.equal(none.html, "<p>i_empty</p>", `${path}: no lease, today's empty line`);
     assert.equal(none.routeProps, null);
+  }
+});
+
+const endedSummary = (leaseId = "lease-a", endsOn: string | null = "2026-11-27", startsOn = "2026-05-01"): TenantEndedLeaseSummary => ({
+  leaseId, status: "ended", startsOn, endsOn, propertyLabel: "", unitLabel: "", roomLabel: null,
+  archive: { property: false, unit: false, room: false },
+});
+test("TEN-58-AC1/AC2 r2: single ended lease without a selection cookie keeps only its admitted handover", async () => {
+  assert.equal(session.leaseId, null);
+  const result = await runPageOn("src/app/t/lease/page.tsx", {}, null, {
+    intentEnabled: true, handover: true,
+    ended: async () => ({ state: "ready", items: [endedSummary()], nextCursor: null }),
+  });
+  assert.match(result.html, /目前沒有進行中的租約。.*href="\/t\/handover\/lease-a"[^>]*>點交<\/a>/);
+  assert.equal((result.html.match(/<a /g) ?? []).length, 1);
+  assert.doesNotMatch(result.html, /tenant-lease-terms|idv-gate|b089-intent|<button/);
+  assert.deepEqual(result.calls, ["consent", "session", "flag", "lease(session)", "ended-history"]);
+});
+
+test("TEN-58-AC1/AC2 r2: no ended leases, unavailable, thrown read or denied admission stays empty without a cookie", async () => {
+  const readers: Array<() => Promise<TenantEndedLeaseList>> = [
+    async () => ({ state: "ready", items: [], nextCursor: null }),
+    async () => ({ state: "unavailable" }),
+    async () => { throw new Error("db"); },
+    async () => ({ state: "ready", items: [endedSummary()], nextCursor: null }),
+  ];
+  for (const ended of readers) {
+    const result = await runPageOn("src/app/t/lease/page.tsx", {}, null, { intentEnabled: true, ended });
+    assert.equal(result.html, `<p>${B089_COPY.noLease}</p>`);
+    assert.ok(result.calls.includes("ended-history"));
+  }
+});
+
+test("TEN-58-AC1/AC2 r2: select the most recent ended lease across UUID pages and fail closed on later failure", async () => {
+  for (const fails of [false, true]) {
+    const cursors: Array<string | undefined> = [];
+    const result = await runPageOn("src/app/t/lease/page.tsx", {}, null, { intentEnabled: true, handover: true,
+      ended: async cursor => {
+        cursors.push(cursor);
+        if (!cursor) return { state: "ready", items: [endedSummary("lease-a", "2026-10-01")], nextCursor: "lease-a" };
+        if (fails) return { state: "unavailable" };
+        return { state: "ready", items: [endedSummary("lease-b"), endedSummary("lease-c", "2026-09-01")], nextCursor: null };
+      },
+    });
+    assert.deepEqual(cursors, [undefined, "lease-a"]);
+    if (fails) assert.equal(result.html, `<p>${B089_COPY.noLease}</p>`);
+    else { assert.match(result.html, /href="\/t\/handover\/lease-b"/); assert.doesNotMatch(result.html, /handover\/lease-[ac]/); }
+  }
+});
+
+test("TEN-58-AC1/AC2 r2: either flag OFF matches 0247ca58 and current leases never read ended history", async () => {
+  const path = "src/app/t/lease/page.tsx";
+  const baseline = execFileSync("git", ["show", `0247ca58:${path}`], { encoding: "utf8" });
+  const ended = async (): Promise<TenantEndedLeaseList> => { assert.fail("ended history must not be read"); };
+  for (const brandV3 of [false, true]) for (const intentEnabled of [false, true]) {
+    if (brandV3 && intentEnabled) continue;
+    const options = { brandV3, intentEnabled, ended };
+    const result = await runPageOn(path, {}, null, options);
+    const before = await runPageOn(path, {}, null, { ...options, pageSource: baseline });
+    assert.equal(result.html, before.html);
+    assert.deepEqual(result.calls, before.calls);
+  }
+  const current = await runPageOn(path, {}, { lease_id: "lease-a" }, { intentEnabled: true, ended });
+  assert.equal(current.html, '<i data-route="lease"></i>');
+});
+
+test("TEN-57-AC1 r2: signer precedes failing lease and intent readers even with intent ON", async () => {
+  for (const failedReader of ["intent", "lease"]) {
+    const calls: string[] = [];
+    const mocks = leaseRouteMocks({ intentEnabled: true, onIntentRead: () => { calls.push("intent"); throw new Error("db"); } });
+    mocks["../../../server/esign/signer-ui"].signerLeaseUI3 = async () => ({}) as never;
+    mocks["../../esign-signer-v3-route"].SignerRoute3 = () => <i data-route="signer" /> as never;
+    const readLease = mocks["../../../server/b090-tenant-lease-repair"].tenantLeaseView;
+    mocks["../../../server/b090-tenant-lease-repair"].tenantLeaseView = async (s: Session, l: string) => {
+      calls.push("lease");
+      if (failedReader === "lease") throw new Error("db");
+      return readLease(s, l);
+    };
+    const { TenantLeaseV3Route } = compile(source("src/components/v3/tenant/lease-route.tsx"), mocks) as { TenantLeaseV3Route: React.FC<Record<string, unknown>> };
+    assert.equal(await prerender(<TenantLeaseV3Route session={session} leaseId="lease-a" intentEnabled />), '<i data-route="signer"></i>');
+    assert.deepEqual(calls, []);
   }
 });
 

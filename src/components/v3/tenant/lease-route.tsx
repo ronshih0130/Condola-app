@@ -24,7 +24,7 @@ type Props = { session: Session; leaseId: string; intentEnabled?: boolean };
 async function TenantLeaseBody({ session, leaseId, intentEnabled = false }: Props) {
   const paper = await SignerPaper3({ session, leaseId });
   const signing = await signerLeaseUI3(session, leaseId);
-  if (signing && !paper && !intentEnabled) return <SignerRoute3 view={signing} party="t" />;
+  if (signing && !paper) return <SignerRoute3 view={signing} party="t" />;
   const voided = await signerVoidedUI3(session, leaseId);
   const t = makeT(session.locale);
   const view = await tenantLeaseView(session, leaseId);
@@ -40,7 +40,6 @@ async function TenantLeaseBody({ session, leaseId, intentEnabled = false }: Prop
   if (intentEnabled && (closed || (intent?.noLease && !future && money.lease.status !== "pending_signature"))) {
     return <TenantLeaseHandoverOnly session={session} leaseId={leaseId} />;
   }
-  if (signing && !paper) return <SignerRoute3 view={signing} party="t" />;
   const lease = <TenantLeaseV3 terms={view.terms} place={displaySampleName(money.lease.place)} locale={session.locale} calendar={session.calendar}
     before={<>{intent?.noLease ? null : intent?.node}{view.idGate ? <div className="card pad" id="idvGate" data-testid="idv-gate">
       <h3>{t("idv_gate_h")}</h3>

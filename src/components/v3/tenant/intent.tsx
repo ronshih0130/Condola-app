@@ -129,7 +129,7 @@ export function TenantIntent({ initial, leaseId, company, locale, home = false }
     {error === 'stale' && <p role="alert">{c.stale}</p>}
     {!sheet && saveError}
     {ask ? <>
-      <h2>{text(c.question)}</h2>
+      <h2>{savedText(c.question)}</h2>
       <div className="t-b089-actions">
         <button className={home ? 't-b089-outline' : 't-b089-primary'} disabled={busy || frozen} onClick={e => choose('renew',e)}>{c.renew}</button>
         <button className="t-b089-outline" disabled={busy || frozen} onClick={e => choose('decline',e)}>{c.decline}</button>

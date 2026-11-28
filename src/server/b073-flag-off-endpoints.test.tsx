@@ -450,6 +450,7 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
   const lease = { lease_id: UNIT, firm_name: "Firm", property_name: "P", unit_label: "2F", room_label: null, address_display: null, lease_status: "active" };
   const mocks: Record<string, unknown> = {
     "@/server/b089-tenant-intent": { tenantIntentEnabledForOrg: async () => { throw new Error("B089 gate while brand_v3 OFF"); } },
+    "@/server/tenant-lease-history": { tenantEndedLeaseList: async () => { assert.fail("ended history while brand_v3 OFF"); } },
     "@/i18n/lanes/brand-v3-b089": { B089_COPY: {} },
     "@/server/brand-v3": { brandV3EnabledForOrg: (orgId: string) => brandV3EnabledForOrg(orgId, {}, async id => {
       calls.push("flag"); lookups.push(id);

@@ -14,6 +14,7 @@ import { signedPdfUploadedAt } from "@/server/paper-lease-history-time";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { getSession } from "@/server/session";
 import { tenantIntentEnabledForOrg } from "@/server/b089-tenant-intent";
+import { tenantEndedLeaseList, type TenantEndedLeaseSummary } from "@/server/tenant-lease-history";
 import { B089_COPY } from "@/i18n/lanes/brand-v3-b089";
 import { TenantLeaseHandoverOnly, TenantLeaseV3Route } from "@/components/v3/tenant/lease-route";
 
@@ -28,9 +29,22 @@ export default async function TenantLeasePage() {
   const { session, lease } = await selectedLease(current);
   const t = makeT(session.locale);
   const dict = dictionary(session.locale);
-  // The picker omits ended leases. Keep the selected lease's existing handover gate,
-  // which independently verifies the session, lease party, scope and handover flags.
-  if (intentEnabled && !lease && session.leaseId) return <TenantLeaseHandoverOnly session={session} leaseId={session.leaseId} />;
+  // DS-2: the current picker omits ended leases and a single-lease tenant has no selection cookie.
+  // History is tenant-authorized but paged by UUID; compare dates across every page.
+  if (intentEnabled && !lease) {
+    try {
+      let latest: TenantEndedLeaseSummary | undefined;
+      let cursor: string | undefined;
+      const rank = (item: TenantEndedLeaseSummary) => [item.endsOn ?? item.startsOn, item.startsOn, item.leaseId].join("/");
+      do {
+        const history = await tenantEndedLeaseList(session, cursor);
+        if (history.state !== "ready") return <p>{B089_COPY.noLease}</p>;
+        for (const item of history.items) if (!latest || rank(item) > rank(latest)) latest = item;
+        cursor = history.nextCursor ?? undefined;
+      } while (cursor);
+      if (latest) return <TenantLeaseHandoverOnly session={session} leaseId={latest.leaseId} />;
+    } catch { return <p>{B089_COPY.noLease}</p>; }
+  }
   if (!lease) return <p>{intentEnabled ? B089_COPY.noLease : t("i_empty")}</p>;
   // B-090 slice 3, RT-LEASE read part (TEN-57-AC1): under brand_v3 the 我的租約 terms card, with today's ID check, PDF,
   // signed copies, first-period summary and firm line kept. brand_v3 OFF: the page below, unchanged.

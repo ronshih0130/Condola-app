@@ -47,7 +47,9 @@ test('TEN-57 AC2/3/6/8 R31 mapping and verbatim copy; TEN-54 home only open ques
   assert.equal(render({...ready,active:false}),'<p data-testid="b089-nolease">目前沒有進行中的租約。</p>');
   assert.equal(render({...ready,eligible:false}),'');
   assert.equal(render({...notice,choice:null,editable:false,isAnswerer:false}),'');
-  assert.match(render({...ready,calendar:'roc'}), /民國/);
+  // Spec-Change: hub #211 (Design Session 2026-11-28): the question's {date} is M/D in every calendar.
+  assert.match(render({...ready,calendar:'roc'}), /你的租約將於 1\/15 到期，是否續約？/);
+  assert.doesNotMatch(render({...ready,calendar:'roc'}), /民國/);
 });
 test('TEN-57 AC5/7 R31 loading and error, real inclusive property date range and retry identity', () => {
   const state = (state:'off'|'loading'|'error') => renderToStaticMarkup(<TenantIntent initial={{state}} {...props}/>);
