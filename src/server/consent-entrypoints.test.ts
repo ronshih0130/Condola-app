@@ -36,6 +36,13 @@ const openActions: Record<string, Record<string, string>> = {
     actionConfirmToken: "Verify identity", actionConfirmSupabaseHash: "Verify identity",
     actionConfirmSupabase: "Verify identity", actionCreateFirm: "createFirm checks acceptance",
   },
+  "server/signup-v3.ts": {
+    previewSignupV3: "Public signup partner-code preview, acquisition flag and rate limit",
+    startSignupV3: "Public signup, acquisition flag and signup identity/consent checks",
+    resendSignupV3: "Verify identity, acquisition flag and resend acknowledgement",
+    changeSignupEmailV3: "Verify identity, acquisition flag and password proof",
+    createFirmV3: "Confirmed signup identity; shared createFirm checks acceptance and records partner consent",
+  },
   "server/actions.ts": {
     actionVendorReport: "Vendor link token, no user session",
   },

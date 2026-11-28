@@ -5,11 +5,12 @@ import ts from "typescript";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { signupV3Copy } from "../i18n/lanes/brand-v3-signup";
+import * as enterKey from "../components/enter-key";
 const read = (p: string) => readFileSync(p, "utf8");
 function compile(path: string, mocks: Record<string, unknown>) {
   const code = ts.transpileModule(read(path), {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React,esModuleInterop:true}}).outputText;
   const exports: Record<string, (...args: any[]) => any> = {}; // eslint-disable-line @typescript-eslint/no-explicit-any
-  new Function('require','exports',code)((name:string)=>mocks[name] ?? {},exports);
+  new Function('require','exports','React',code)((name:string)=>mocks[name] ?? {},exports,React);
   return exports;
 }
 test('MGT-159 AC2: org preference is text ordering only over active live unpaused memberships',async()=>{
@@ -71,10 +72,11 @@ test('MGT-159 AC4: stale v3 tab returns load failure before input',async()=>{
   for(const name of ['resendSignupV3','changeSignupEmailV3'])assert.equal(await actions(false,{} )[name]('',poison),'load');
 });
 test('MGT-159 AC4: verify renders throttle and GS-02 retry copy',()=>{
+  const formEnter=compile('src/components/form-enter.tsx',{'./enter-key':enterKey});
   for(const [resent,failure,expected] of [['','wait',signupV3Copy.throttle],['load','',signupV3Copy.loadFailed],['','load',signupV3Copy.loadFailed]]) {
     let action=0,state=0;
     const react={...React,useState:()=>[state++===0?'':true,()=>{}],useActionState:()=>[action++===0?resent:failure,()=>{},false]};
-    const {VerifyV3}=compile('src/components/v3/signup/verify.tsx',{'react':react,'@/i18n/lanes/brand-v3-signup':{signupV3Copy},'./signup-shell':{SignupShell:({children}:{children:React.ReactNode})=>children}});
+    const {VerifyV3}=compile('src/components/v3/signup/verify.tsx',{'react':react,'@/i18n/lanes/brand-v3-signup':{signupV3Copy},'@/components/form-enter':formEnter,'./signup-shell':{SignupShell:({children}:{children:React.ReactNode})=>children}});
     const html=renderToStaticMarkup(React.createElement(VerifyV3,{email:'u@example.test'}));
     assert.ok(html.includes(expected),html);
     if(resent==='load'||failure==='load') {assert.ok(html.includes(signupV3Copy.retry));assert.ok(!html.includes(signupV3Copy.acknowledgement));}

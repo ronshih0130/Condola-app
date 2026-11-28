@@ -737,12 +737,12 @@ export async function createFirm(input: {
 
   const created = await withClient(async (client) => {
     await client.query("BEGIN");
-    try {
+    // Both a new firm and an idempotent retry finish at the shared commit below.
+    const createOrReadFirm = async () => {
       const existingOrg = await guardSignupUser(client, input.userId, input.v3 === true);
       if (existingOrg) {
         const prior = await client.query<{name: string; sandbox_id: string}>(`SELECT o.name,s.id::text AS sandbox_id FROM organizations o
           LEFT JOIN organizations s ON s.live_org_id=o.id AND s.environment='sandbox' WHERE o.id=$1`, [existingOrg]);
-        await client.query("COMMIT");
         return { orgId: existingOrg, sandboxId: prior.rows[0]?.sandbox_id, firmName: prior.rows[0]?.name ?? "", dupName: false, redeemed: null, requestedCode: null };
       }
       const identity = await client.query("SELECT email FROM auth.users WHERE id=$1 AND email_confirmed_at IS NOT NULL", [input.userId]);
@@ -817,8 +817,12 @@ export async function createFirm(input: {
         await client.query("UPDATE app.b005_signup_cohorts SET live_org_id=$2 WHERE user_id=$1", [input.userId,orgId]);
         await client.query("UPDATE organizations SET signup_admission_state='pending' WHERE id=$1", [orgId]);
       }
-      await client.query("COMMIT");
       return { orgId, sandboxId, firmName, dupName: Boolean(dup.rows[0]), redeemed, requestedCode: input.partnerCode.trim() || null };
+    };
+    try {
+      const result = await createOrReadFirm();
+      await client.query("COMMIT");
+      return result;
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;
