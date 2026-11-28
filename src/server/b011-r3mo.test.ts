@@ -102,3 +102,13 @@ test('MGT-168-AC3 UI upload state refuses send with uploading and zero writes', 
  assert.equal(result.message?.key, 'uploading');
  assert.equal(writes, 0); assert.equal(sends, 0);
 });
+
+// MGT-168-AC4: the adapter carries the verified gateway name through a partial draft save or a direct send.
+test('MGT-168-AC4 verified stale actor survives the R3mo response mapping', async () => {
+ const stale={ok:false as const,reason:'stale' as const,revision:'2',lastEditorName:'王怡君'};
+ const d:R3moDeps={...deps,gateways:{edit:async()=>stale,send:async()=>stale}};
+ const batch=await r3moAction(s,async()=>({action:'saveDraft',lines:[{clientId:'one',form}]}),d);
+ assert.ok('rows' in batch&&batch.rows);assert.deepEqual(batch.rows[0].result,stale);
+ const sent=await r3moAction(s,async()=>({action:'send',form:{...form,expectedDepositMinor:'100',expectedTotalDeductionMinor:'10',expectedLineCount:1},uploadsPending:false}),d);
+ assert.deepEqual(sent,stale);
+});

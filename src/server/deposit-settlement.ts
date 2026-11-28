@@ -11,7 +11,8 @@ import { settlementBigint, settlementMinor, SETTLEMENT_MAX_LINES } from "../lib/
 /**
  * B-011 S1a deposit-settlement writers (design note r3, hub 20-build/receipts/b011/): open, edit the draft and send.
  * Each call is one service_role transaction around one SQL gateway (app.b011_open / app.b011_edit_draft / app.b011_send /
- * app.b011_view). The gateways repeat every admission themselves (env/live tuple, live session, b017 'pay.record', the
+ * app.b011_view). A stale answer may additionally read its verified last editor in that same transaction.
+ * The gateways repeat every admission themselves (env/live tuple, live session, b017 'pay.record', the
  * deposit_settlement flag) after taking their locks; this module adds the effective-permission gate and strict parsing.
  * MGT-107-AC7: admin, manager and accountant write (pay.record); maintenance, tenants and owners are refused.
  * S1b money and S1c evidence gateways remain behind deposit_settlement; no UI in S1c.
@@ -56,7 +57,7 @@ export type SettlementPositionView = {
 export type DepositSettlementWriteResult =
   | { ok: true; settlementId: string; revision: string; draftVersion?: number; lineId?: string | null; versionNo?: number;
       evidenceId?: string; assetId?: string; position?: SettlementPositionView; replayed: boolean }
-  | { ok: false; reason: "stale"; revision: string; depositMinor?: string; totalMinor?: string; lineCount?: number }
+  | { ok: false; reason: "stale"; revision: string; depositMinor?: string; totalMinor?: string; lineCount?: number; lastEditorName?: string }
   | { ok: false; reason: SettlementFailure; settlementId?: string };
 type Deps = { transaction?: typeof svc };
 
@@ -135,15 +136,33 @@ function staffScope(session: Session | null): Session | null {
   return session;
 }
 
-async function call(session: Session, sql: string, params: unknown[], op: "open" | "edit" | "send" | "attach", deps: Deps): Promise<DepositSettlementWriteResult> {
+async function call(session: Session, sql: string, params: unknown[], op: "open" | "edit" | "send" | "attach", deps: Deps, target?: Target): Promise<DepositSettlementWriteResult> {
+  let staleWithoutName: Extract<DepositSettlementWriteResult, { reason: "stale" }> | undefined;
   try {
     const result = await (deps.transaction ?? svc)(session.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '5s'");
       await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [session.orgId, session.environment]);
-      return (await client.query<{ result: unknown }>(sql, params)).rows[0]?.result ?? null;
+      const answer = parseWriteAnswer(op, (await client.query<{ result: unknown }>(sql, params)).rows[0]?.result ?? null);
+      // The gateway admitted and locked this settlement. Only a newer revision establishes someone changed it;
+      // replay-key conflicts and same-revision figure mismatches do not establish a last editor.
+      if (!answer.ok && answer.reason === "stale" && target && BigInt(answer.revision) > BigInt(target.expectedRevision)) {
+        staleWithoutName = answer;
+        const name = (await client.query<{ name: string | null }>(
+          "SELECT app.b011_stale_editor($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::bigint) AS name",
+          [session.orgId, session.liveOrgId, session.environment, session.sessionId, target.leaseId, target.settlementId, answer.revision],
+        )).rows[0]?.name;
+        if (typeof name === "string" && name.trim()) return { ...answer, lastEditorName: name.trim() };
+      }
+      return answer;
     });
-    return parseWriteAnswer(op, result);
+    return result;
   } catch (error) {
+    // An optional name lookup must not turn an already admitted stale answer into a generic write failure.
+    // svc has rolled back the transaction; a stale gateway answer did not write anything.
+    if (staleWithoutName) {
+      logServerError("b011_stale_editor", error);
+      return staleWithoutName;
+    }
     const code = sqlCode(error);
     if (code === "42501") return { ok: false, reason: "forbidden" };
     if (code === "55P03") return { ok: false, reason: "busy" };
@@ -199,7 +218,7 @@ export async function addOrUpdateLine(input: Session, form: Target & DraftEdit, 
     return call(session, `SELECT app.b011_edit_draft($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,$9::text,
         $10::uuid,$11::text,$12::bigint,$13::text,$14::uuid,$15::bigint) AS result`,
       [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.requestId, form.leaseId, form.settlementId,
-        form.expectedRevision, form.op, line, category, amount, note, charge, deposit], "edit", deps);
+        form.expectedRevision, form.op, line, category, amount, note, charge, deposit], "edit", deps, form);
   }
 }
 
@@ -222,7 +241,7 @@ export async function attachEvidence(input: Session, form: Target & {
     [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.requestId, form.leaseId, form.settlementId,
       form.expectedRevision, form.lineId, form.evidenceId, source.kind, source.kind === "settlement_upload" ? source.completedUploadId : null,
       source.kind === "handover_attachment" ? source.recordId : null, source.kind === "handover_attachment" ? source.versionId : null,
-      source.kind === "handover_attachment" ? source.attachmentId : null], "attach", deps);
+      source.kind === "handover_attachment" ? source.attachmentId : null], "attach", deps, form);
 }
 
 /** MGT-107-AC3/AC4/AC7: send 「送出給租客和屋主」. The figures the user saw must equal the locked recomputation. */
@@ -239,7 +258,7 @@ export async function finalizeSettlement(input: Session, form: Omit<Target, "exp
       return { ok: false, reason: "invalid" };
     return call(session, `SELECT app.b011_send($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,$9::bigint,$10::bigint,$11::int) AS result`,
       [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.requestId, form.leaseId, form.settlementId,
-        form.expectedRevision, form.expectedDepositMinor, form.expectedTotalDeductionMinor, form.expectedLineCount], "send", deps);
+        form.expectedRevision, form.expectedDepositMinor, form.expectedTotalDeductionMinor, form.expectedLineCount], "send", deps, form);
   }
 }
 

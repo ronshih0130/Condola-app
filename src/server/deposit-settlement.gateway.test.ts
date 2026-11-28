@@ -178,3 +178,40 @@ test("recordPayment (refund): answers map strictly; an inconsistent position is 
   assert.deepEqual(await recordPayment(staff("manager"), refund, s), { ok: true, paymentId: target.requestId, settlementId: target.settlementId, revision: "5", position, replayed: false });
   assert.match(s.calls[2].sql, /^SELECT app\.b011_record_refund\(/);
 });
+
+// MGT-168-AC4: only an admitted stale revision can supply a verified staff name.
+test("stale edit/send resolve the last editor in the same scoped transaction; replay conflict and figure-only mismatch do not", async () => {
+  for (const [answer, name, expectedLookups] of [
+    [{ status: "stale", revision: 2 }, "王怡君", 1],
+    [{ status: "stale", revision: 2 }, null, 1],
+    [{ status: "stale", revision: 1 }, "王怡君", 0],
+    [{ status: "conflict" }, "王怡君", 0],
+    [{ status: "disabled" }, "王怡君", 0],
+  ] as const) {
+    for (const op of ["edit", "send"] as const) {
+      const lookups: unknown[][] = [];
+      const transaction = (async (_user: string, fn: (client: { query: (sql: string, params?: unknown[]) => Promise<unknown> }) => Promise<unknown>) =>
+        fn({ query: async (sql, params = []) => {
+          if (sql.includes("app.b011_stale_editor(")) { lookups.push(params); return { rows: [{ name }] }; }
+          return { rows: [{ result: { ...answer, lastEditorName: "unverified" } }] };
+        } })) as never;
+      const session = staff("accountant");
+      const result = op === "edit"
+        ? await addOrUpdateLine(session, { ...target, op: "begin_correction" }, { transaction })
+        : await finalizeSettlement(session, { ...target, expectedDepositMinor: "0", expectedTotalDeductionMinor: "0", expectedLineCount: 0 }, { transaction });
+      assert.equal(lookups.length, expectedLookups);
+      if (expectedLookups) assert.deepEqual(lookups[0], [ORG, ORG, "live", session.sessionId, target.leaseId, target.settlementId, "2"]);
+      assert.equal("lastEditorName" in result ? result.lastEditorName : undefined, expectedLookups && name ? name : undefined);
+      assert.equal(!result.ok && result.reason, answer.status);
+    }
+  }
+});
+
+test("MGT-168-AC4 a failed optional name lookup retains stale status and figures", async () => {
+  const transaction = (async (_user: string, fn: (client: { query: (sql: string) => Promise<unknown> }) => Promise<unknown>) => fn({ query: async sql => {
+    if (sql.includes("app.b011_stale_editor(")) throw Error("Synthetic lookup unavailable");
+    return { rows: [{ result: { status: "stale", revision: 2, depositMinor: "100", totalMinor: "20", lineCount: 1 } }] };
+  } })) as never;
+  const result = await finalizeSettlement(staff("accountant"), { ...target, expectedDepositMinor: "0", expectedTotalDeductionMinor: "0", expectedLineCount: 0 }, { transaction });
+  assert.deepEqual(result, { ok: false, reason: "stale", revision: "2", depositMinor: "100", totalMinor: "20", lineCount: 1 });
+});

@@ -1368,7 +1368,7 @@ test('R30-MO page registry: deposit_settlement OFF or failed lookup returns 404 
    './flag-gate':{FLAG_GATE},
    '@/server/b011-r3mo':{r3moEnabled:async()=>{calls.push('flag');if(throws)throw Error('lookup');return false;},loadR3mo:die},
    '@/server/b017-custom-role-governance':{guardEffectiveSession:die},
-   '@/server/errors':{}, '@/server/repair-rules':{isUuid:die}, '@/server/queries':{leaseDetail:die},
+   '@/server/errors':{}, '@/server/repair-rules':{isUuid:die}, '@/server/queries':{leaseDetail:die,leasePdfSource:die},
    '@/components/v3/settlement-r3mo/editor':{SettlementEditor:die}, '@/server/sandbox-data':{displaySampleName:die},
   });
   assert.equal((mod.default as Record<symbol,unknown>)[FLAG_GATE],'deposit_settlement');
@@ -1390,5 +1390,26 @@ test('MGT-168 AC1/7: OFF entry has identical empty markup; maintenance never see
   if(!enabled||role==='maintenance')assert.equal(renderToStaticMarkup(<>{entry}</>),'');
   else assert.match(renderToStaticMarkup(<>{entry}</>),/退租結算/);
   if(role==='maintenance')assert.equal(flags,0);
+ }
+});
+
+// R30-MO-PAGE: only the admitted staff lease reader's scoped primary owner is passed to the editor.
+test('R30-MO page passes the verified owner; denies non-staff before any business read', async () => {
+ for(const [kind,role,sourceOrg] of [['staff','admin',ORG],['staff','manager',ORG],['staff','accountant',ORG],['staff','admin',UNIT],['staff','maintenance',ORG],['owner',null,ORG],['tenant',null,ORG]] as const) {
+  const session={orgId:ORG,kind,role}; const calls:string[]=[];
+  const allowed=kind==='staff'&&role!=='maintenance';
+  const mod=compile(read('src/app/m/settlement-r3mo/[id]/page.tsx'),{
+   'next/navigation':{notFound:()=>{throw Error('NEXT_NOT_FOUND');},redirect:()=>{throw Error('NEXT_REDIRECT');}},
+   '@/server/consent-gate':{requireCurrentConsent:async()=>{}}, '@/server/session':{getSession:async()=>session},
+   './flag-gate':{FLAG_GATE}, '@/server/b011-r3mo':{r3moEnabled:async()=>true,loadR3mo:async()=>{calls.push('settlement');return {state:'none'};}},
+   '@/server/b017-custom-role-governance':{guardEffectiveSession:async()=>session}, '@/server/errors':{}, '@/server/repair-rules':{isUuid},
+   '@/server/queries':{leaseDetail:async()=>{calls.push('lease');return {lease:{place:'地址',tenant:'租客'}};},leasePdfSource:async(s:unknown,id:string)=>{calls.push('owner');assert.equal(s,session);assert.equal(id,UNIT);return {id,orgId:sourceOrg,ownerName:'張先生'};}},
+   '@/components/v3/settlement-r3mo/editor':{SettlementEditor:({owner}:{owner:string|null})=><span>{owner??'—'}</span>}, '@/server/sandbox-data':{displaySampleName:(v:string)=>v},
+  });
+  const page=mod.default as (props:unknown)=>Promise<React.ReactElement>;
+  if(!allowed){await assert.rejects(page({params:Promise.resolve({id:UNIT})}),/NEXT_REDIRECT/);assert.deepEqual(calls,[]);continue;}
+  const html=renderToStaticMarkup(await page({params:Promise.resolve({id:UNIT})}));
+  assert.deepEqual(calls,['settlement','lease','owner']);
+  assert.match(html,sourceOrg===ORG?/<span>張先生<\/span>/:/<span>—<\/span>/);
  }
 });

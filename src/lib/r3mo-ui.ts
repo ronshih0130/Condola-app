@@ -32,3 +32,9 @@ export function mergeLatest(view:R3moView, local:EditableLine[]) {
   const changed=local.filter(l=>l.dirty);
   return [...fresh.map(l=>changed.find(d=>d.lineId===l.lineId)??l),...changed.filter(l=>!fresh.some(f=>f.lineId===l.lineId))];
 }
+
+/** AC4 has named copy only. A missing verified name keeps the existing GS-02 fallback and reload action. */
+export function conflictBanner(result: {reason?:string;lastEditorName?:unknown}) {
+  return result.reason==='stale'&&typeof result.lastEditorName==='string'&&result.lastEditorName.trim()
+    ? R3MO_COPY.conflict.replace('{名字}',()=>String(result.lastEditorName).trim()) : R3MO_COPY.saveFailed;
+}

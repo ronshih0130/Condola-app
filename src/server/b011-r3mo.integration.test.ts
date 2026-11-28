@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { Client } from 'pg';
 import { r3moAction, loadR3mo, uploadR3mo, type R3moCommand, type R3moDeps } from './b011-r3mo';
+import { leasePdfSource } from './queries';
 import { ORG_ID, USERS } from './ids';
 import { resetAndSeed } from './seed';
 import { cloneTestDatabase } from './test-database-clone';
@@ -47,6 +48,35 @@ test('MGT-107-AC2 / MGT-168-AC3 all action adapters: roles, replay/conflict, par
  assert.ok(add.form.op === 'save_line');
  assert.equal(reason(await run({...add,form:{...add.form,category:'Changed'}},'manager')),'conflict');
  assert.equal(reason(await run({action:'edit',form:{...target(),expectedRevision:'1',op:'save_line',lineId,category:'Late',amountMinor:'2'}})),'stale');
+ // MGT-168-AC4: the most recent stored revision belongs to the manager, not the caller's supplied name.
+ const managerName=(await db.query('SELECT display_name FROM public.profiles WHERE id=$1',[USERS.manager])).rows[0].display_name;
+ assert.ok(managerName?.trim());
+ const staleEdit=()=>({action:'edit' as const,form:{...target(),expectedRevision:'1',op:'save_line' as const,lineId,category:'Late',amountMinor:'2',lastEditorName:'unverified browser'}});
+ const stale=await run(staleEdit());
+ assert.equal(reason(stale),'stale'); assert.ok('lastEditorName' in stale); assert.equal(stale.lastEditorName,managerName.trim());
+ const staleSend=await run({action:'send',uploadsPending:false,form:{...target(),expectedRevision:'1',expectedDepositMinor:'100',expectedTotalDeductionMinor:'20',expectedLineCount:1}},'accountant');
+ assert.equal(reason(staleSend),'stale');assert.ok('lastEditorName' in staleSend);assert.equal(staleSend.lastEditorName,managerName.trim());
+ const staleBatch=await run({action:'saveDraft',lines:[{clientId:'one',form:staleEdit().form}]});
+ assert.ok('rows' in staleBatch&&staleBatch.rows);const staleRow=staleBatch.rows[0].result;
+ assert.equal(reason(staleRow),'stale');assert.ok('lastEditorName' in staleRow);assert.equal(staleRow.lastEditorName,managerName.trim());
+ // An unavailable profile or membership no longer active must not be guessed from another org or history.
+ await db.query('UPDATE public.profiles SET display_name=NULL WHERE id=$1',[USERS.manager]);
+ try {const missing=await run(staleEdit());assert.equal(reason(missing),'stale');assert.ok(!('lastEditorName' in missing));}
+ finally {await db.query('UPDATE public.profiles SET display_name=$1 WHERE id=$2',[managerName,USERS.manager]);}
+ await db.query("UPDATE public.org_members SET status='suspended' WHERE org_id=$1 AND user_id=$2",[ORG_ID,USERS.manager]);
+ try {const missing=await run(staleEdit());assert.equal(reason(missing),'stale');assert.ok(!('lastEditorName' in missing));}
+ finally {await db.query("UPDATE public.org_members SET status='active' WHERE org_id=$1 AND user_id=$2",[ORG_ID,USERS.manager]);}
+ const grants=(await db.query(`SELECT has_function_privilege('service_role','app.b011_stale_editor(uuid,uuid,text,uuid,uuid,uuid,bigint)','EXECUTE') AS svc,
+ has_function_privilege('authenticated','app.b011_stale_editor(uuid,uuid,text,uuid,uuid,uuid,bigint)','EXECUTE') AS auth,
+ has_function_privilege('anon','app.b011_stale_editor(uuid,uuid,text,uuid,uuid,uuid,bigint)','EXECUTE') AS anon,
+ has_table_privilege('service_role','app.deposit_settlement_revisions','SELECT') AS direct`)).rows[0];
+ assert.deepEqual(grants,{svc:true,auth:false,anon:false,direct:false});
+ // R30-MO-PAGE uses the existing RLS-authorized lease metadata reader.
+ const owner=(await db.query(`SELECT c.display_name FROM public.leases l JOIN public.property_owners po ON po.org_id=l.org_id AND po.property_id=l.property_id AND po.is_primary
+ JOIN public.contacts c ON c.org_id=po.org_id AND c.id=po.owner_contact_id WHERE l.org_id=$1 AND l.id=$2`,[ORG_ID,leaseId])).rows[0].display_name;
+ assert.ok(owner);
+ for(const role of ['admin','manager','accountant'] as const){const metadata=await leasePdfSource(sessions[role],leaseId);assert.equal(metadata?.orgId,ORG_ID);assert.equal(metadata?.ownerName,owner);}
+
  const batch=await run({action:'saveDraft',lines:[{clientId:'one',form:{...target(),op:'save_line',lineId,category:'Cleaning',amountMinor:'20'}},{clientId:'two',form:{...target(),op:'save_line',category:'',amountMinor:'0'}}]});
  assert.ok('rows' in batch && batch.rows); assert.equal(batch.ok,false); assert.ok(batch.revision); revision=batch.revision;
  const pick={leaseId,settlementId,lineId};
