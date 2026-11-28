@@ -9,5 +9,6 @@ export const HANDOVER_SCHEDULE_COPY = {
 } as const;
 export const SCHEDULE_UI_COPY = {
   schedule: '排定點交時間', date: '點交日期', time: '時間', note: '備註',
+  optional: '（選填）', // R34-HO-SHEET #r36-sec, exact suffix.
   save: '儲存', evidenceSave: '儲存點交紀錄', cancel: '取消', edit: '修改', scheduled: '點交時間：',
 } as const;

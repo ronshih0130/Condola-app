@@ -5,6 +5,7 @@
 .r34-sheet{box-sizing:border-box;width:min(480px,calc(100vw - 32px));max-height:calc(100dvh - 32px);overflow:auto;padding:24px;border:1px solid var(--c-border,#dedbd4);border-radius:20px;background:var(--c-surface,#fffdf8);color:inherit;box-shadow:0 14px 36px #14284640}
 .r34-sheet::backdrop{background:#14284666}
 .r34-sheet h2{margin:0 0 20px;font-size:1.25rem}
+.r34-subtitle{margin:0 0 20px;color:var(--c-text-2,#6a6258)}
 .r34-sheet form,.r34-sheet label{display:flex;flex-direction:column;gap:8px}
 .r34-sheet form{gap:16px}
 .r34-sheet input,.r34-sheet textarea{box-sizing:border-box;width:100%;min-width:0;min-height:44px;padding:10px 12px;border:1px solid var(--c-border-strong,#b4b5b3);border-radius:10px;background:white;color:inherit;font:inherit}
