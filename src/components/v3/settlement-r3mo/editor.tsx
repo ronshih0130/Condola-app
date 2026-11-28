@@ -2,9 +2,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { R3MO_COPY as c } from '../../../i18n/lanes/brand-v3-r3mo';
 import { ImplicitSubmitSink, blockImplicitEnter } from '../../form-enter';
-import { editableLines, mergeLatest, validateLines, conflictBanner, type EditableLine, type R3moRead, type R3moView } from '../../../lib/r3mo-ui';
+import { editableLines, removedInLaterVersion, mergeLatest, validateLines, conflictBanner, type EditableLine, type R3moRead, type R3moView } from '../../../lib/r3mo-ui';
 import { parseR3moAmount } from '../../../lib/r3mo-amount';
 import { topupMoney } from '../../../lib/deposit-topup';
+import { EvidenceField, type EvidenceTarget } from './evidence';
+import { ManagerStatusTag } from '../m/status-tag';
+import { RefundSheet } from './refund';
+import { r3moPost } from '../../../lib/r3mo-files';
 import type { R3moCommand, R3moResult } from '../../../server/b011-r3mo';
 
 type SaveResult = {ok:boolean;reason?:string;revision?:string;lastEditorName?:string;rows?:{clientId:string;result:R3moResult}[]};
@@ -28,6 +32,10 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
   const [busy,setBusy]=useState(false), [saveFailed,setSaveFailed]=useState(false), [conflict,setConflict]=useState<string|null>(null);
   const [fields,setFields]=useState<ReturnType<typeof validateLines>['fields']>({});
   const [confirm,setConfirm]=useState(false), [toast,setToast]=useState('');
+  const [uploadsPending,setUploadsPending]=useState(false), [uploadBlocked,setUploadBlocked]=useState(false), [refund,setRefund]=useState(false);
+  const linkCommands=useRef(new Map<string,Extract<R3moCommand,{action:'evidenceLink'}>>());
+  const attachCommands=useRef(new Map<string,Extract<R3moCommand,{action:'attach'}>>());
+  const evidenceRevision=useRef(''), correctionAttempt=useRef<R3moCommand|null>(null);
   const [sent,setSent]=useState(false);
   const lock=useRef(false), openId=useRef(''), sendId=useRef(''), initialized=useRef(false);
   async function refresh(open:boolean) {
@@ -68,7 +76,7 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
     const result=await post({action:'saveDraft',lines:rows});
     let stale: string|null=null;
     const updated=prepared.map(l=>{
-      const row=result.rows?.find(r=>r.clientId===l.clientId)?.result;
+  const row=result.rows?.find(r=>r.clientId===l.clientId)?.result;
       if(!row)return l;
       if(!row.ok){if(row.reason==='stale'||row.reason==='conflict')stale=conflictBanner(row);return {...l,failed:row.reason!=='not_attempted'};}
       if('lineId' in row&&row.lineId)return {...l,lineId:row.lineId,dirty:false,failed:false,requestId:undefined};
@@ -82,13 +90,14 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
     return {revision,lines:updated};
   }
   async function run(send:boolean) {
+    if(uploadsPending){setUploadBlocked(true);return;}
     if(lock.current||conflict||!view||unavailable||!editable||!validate())return;
     lock.current=true;setBusy(true);setToast('');setSaveFailed(false);setConfirm(false);
     try {
       const saved=await save();if(!saved)return;
       if(!send){setToast(c.draftSaved);return;}
       sendId.current ||= uid();
-      const result=await post({action:'send',uploadsPending:false,form:{requestId:sendId.current,leaseId,settlementId:view.settlementId,expectedRevision:saved.revision,expectedDepositMinor:deposit!,expectedTotalDeductionMinor:total,expectedLineCount:saved.lines.length}});
+      const result=await post({action:'send',uploadsPending,form:{requestId:sendId.current,leaseId,settlementId:view.settlementId,expectedRevision:saved.revision,expectedDepositMinor:deposit!,expectedTotalDeductionMinor:total,expectedLineCount:saved.lines.length}});
       if(!result.ok){if(result.reason==='stale'||result.reason==='conflict')setConflict(conflictBanner(result));setSaveFailed(true);return;}
       setSent(true);setToast(c.sent);
       try {const latest=await read(leaseId);if(latest.state==='ready'){setView(latest.view);setLines(editableLines(latest.view));}else setError(true);}catch{setError(true);}
@@ -105,22 +114,63 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
       setLines(mergeLatest(fresh.view,lines).map(l=>({...l,requestId:undefined})));setView(fresh.view);setConflict(null);setSaveFailed(false);sendId.current='';
     }catch{setSaveFailed(true);}finally{setBusy(false);lock.current=false;}
   }
+  async function evidenceBegin(clientId:string):Promise<EvidenceTarget|null>{
+    if(lock.current||conflict||!view)return null;
+    lock.current=true;setUploadsPending(true);setSaveFailed(false);
+    try{const saved=await save();if(!saved)return null;const line=saved.lines.find(l=>l.clientId===clientId);if(!line?.lineId)return null;
+      evidenceRevision.current=saved.revision;return {leaseId,settlementId:view.settlementId,lineId:line.lineId,expectedRevision:saved.revision};
+    }catch{setSaveFailed(true);return null;}
+  }
+  function evidenceFinish(){lock.current=false;setUploadsPending(false);}
+  async function evidenceAttach(command:Extract<R3moCommand,{action:'attach'}>){
+    // Freeze each request's revision for uncertain retries; successive attachments use the last reply.
+    let frozen=attachCommands.current.get(command.form.requestId);
+    if(!frozen){frozen={...command,form:{...command.form,expectedRevision:evidenceRevision.current}};attachCommands.current.set(command.form.requestId,frozen);}
+    const result=await r3moPost(frozen);
+    if(!result.ok){if(result.reason==='stale'||result.reason==='conflict')setConflict(conflictBanner(result));return false;}
+    evidenceRevision.current=result.revision??evidenceRevision.current;
+    const latest=await read(leaseId);if(latest.state!=='ready')throw Error('read failed');
+    setView(latest.view);return true;
+  }
+  async function evidenceLink(lineId:string|undefined,op:'detach_evidence'|'restore_evidence',evidenceId:string,requestId:string){
+    if(lock.current||conflict||!view||!lineId)return false;
+    lock.current=true;setBusy(true);
+    try{
+      let command=linkCommands.current.get(requestId);
+      if(!command){command={action:'evidenceLink',form:{op,leaseId,settlementId:view.settlementId,lineId,evidenceId,requestId,expectedRevision:view.revision}};linkCommands.current.set(requestId,command);}
+      const result=await post(command);
+      if(!result.ok){if(result.reason==='stale'||result.reason==='conflict')setConflict(conflictBanner(result));return false;}
+      const latest=await read(leaseId);if(latest.state!=='ready')throw Error('read failed');
+      setLines(ls=>mergeLatest(latest.view,ls));setView(latest.view);sendId.current='';return true;
+    }finally{lock.current=false;setBusy(false);}
+  }
+  async function correction(op:'begin_correction'|'cancel_correction'){
+    if(lock.current||!view||conflict)return;lock.current=true;setBusy(true);setSaveFailed(false);
+    try{correctionAttempt.current??={action:'edit',form:{op,leaseId,settlementId:view.settlementId,expectedRevision:view.revision,requestId:uid()}};
+      const result=await post(correctionAttempt.current);if(!result.ok){if(result.reason==='stale'||result.reason==='conflict')setConflict(conflictBanner(result));setSaveFailed(true);return;}
+      const next=await read(leaseId);if(next.state!=='ready')throw Error('read failed');setView(next.view);setLines(editableLines(next.view));setSent(false);sendId.current='';correctionAttempt.current=null;
+    }catch{setSaveFailed(true);}finally{lock.current=false;setBusy(false);}
+  }
   const row=(label:string,value:string)=><p className="r3mo-kv"><span>{label}</span><b>{value}</b></p>;
   return <main className="r3mo"><div className="r3mo-crumb"><a href={`/m/leases/${leaseId}`}>{c.lease}</a> › {address}</div><h1>{c.title}・{tenant}</h1><p className="r3mo-muted">{c.owner}：{owner??'—'}</p>
     {loading?<div className="r3mo-skeleton" aria-busy="true"><span/><span/><span/></div>:unavailable?<div className="r3mo-card" role="alert">{c.readFailed} <button type="button" onClick={()=>void refresh(true)}>{c.retry}</button></div>:<>
     {conflict&&<div className="r3mo-banner" role="alert">{conflict}<button type="button" disabled={busy} onClick={()=>void latest()}>{c.latest}</button></div>}
+    {editable&&!!view?.sentVersion&&<div className="r3mo-banner" role="status">{c.correcting.replaceAll('{N}',String(view.sentVersion)).replace('{N+1}',String(Number(view.sentVersion)+1))}<button type="button" disabled={busy||uploadsPending} onClick={()=>void correction('cancel_correction')}>{c.cancelCorrection}</button></div>}
     <div className="r3mo-grid"><form className="r3mo-card" onSubmit={e=>e.preventDefault()} onKeyDownCapture={blockImplicitEnter}><ImplicitSubmitSink/>
       <h2>{c.deductions}</h2><p className="r3mo-muted">{c.guidance}</p>
       {editable?lines.map(l=><div key={l.clientId} className={`r3mo-line ${l.failed?'r3mo-failed':''}`}><div className="r3mo-fields">
-        <label>{c.category} <small>{c.required}</small><input value={l.category} disabled={busy||confirm} onChange={e=>change(l.clientId,'category',e.target.value)} aria-invalid={!!fields[l.clientId]?.category}/>{fields[l.clientId]?.category&&<span role="alert">{fields[l.clientId].category}</span>}</label>
-        <label>{c.amount}（{currency==='TWD'?'NT$':currency}） <small>{c.required}</small><input inputMode="decimal" value={l.amount} disabled={busy||confirm} onChange={e=>change(l.clientId,'amount',e.target.value)} aria-invalid={!!fields[l.clientId]?.amount}/>{fields[l.clientId]?.amount&&<span role="alert">{fields[l.clientId].amount}</span>}</label></div>{l.failed&&<p role="alert">{c.lineFailed}</p>}</div>):lines.map(l=><div key={l.clientId} className="r3mo-kv"><span>{l.category}</span><b>{amount(BigInt(l.amount.replace('.','')).toString())}</b></div>)}
-      {editable&&<button type="button" disabled={busy||confirm} onClick={()=>{sendId.current='';setLines(ls=>[...ls,{clientId:uid(),category:'',amount:'',note:null,dirty:true}]);}}>{c.add}</button>}
+        <label>{c.category} <small>{c.required}</small><input value={l.category} disabled={busy||confirm||uploadsPending} onChange={e=>change(l.clientId,'category',e.target.value)} aria-invalid={!!fields[l.clientId]?.category}/>{fields[l.clientId]?.category&&<span role="alert">{fields[l.clientId].category}</span>}</label>
+        <label>{c.amount}（{currency==='TWD'?'NT$':currency}） <small>{c.required}</small><input inputMode="decimal" value={l.amount} disabled={busy||confirm||uploadsPending} onChange={e=>change(l.clientId,'amount',e.target.value)} aria-invalid={!!fields[l.clientId]?.amount}/>{fields[l.clientId]?.amount&&<span role="alert">{fields[l.clientId].amount}</span>}</label></div><EvidenceField evidence={view?.lines.find(row=>row.lineId===l.lineId)?.evidence??[]} versionNo={Number(view?.draftVersion)} leaseId={leaseId} settlementId={view!.settlementId} lineId={l.lineId} canPick={view!.canPickHandover} editable disabled={busy||confirm||uploadsPending||!!conflict} begin={()=>evidenceBegin(l.clientId)} finish={evidenceFinish} attach={evidenceAttach} changeLink={(op,id,request)=>evidenceLink(l.lineId,op,id,request)}/>{l.failed&&<p role="alert">{c.lineFailed}</p>}</div>):lines.map(l=><div key={l.clientId}><div className="r3mo-kv"><span>{l.category}</span><b>{amount(BigInt(l.amount.replace('.','')).toString())}</b></div><EvidenceField evidence={view?.lines.find(row=>row.lineId===l.lineId)?.evidence??[]} versionNo={Number(view?.sentVersion)} leaseId={leaseId} settlementId={view!.settlementId} lineId={l.lineId} canPick={false} editable={false} disabled begin={async()=>null} finish={()=>{}} attach={async()=>false}/></div>)}
+      {editable&&<button type="button" disabled={busy||confirm||uploadsPending} onClick={()=>{sendId.current='';setLines(ls=>[...ls,{clientId:uid(),category:'',amount:'',note:null,dirty:true}]);}}>{c.add}</button>}
       <h2>{c.settlement}</h2>{deposit==='0'&&lines.length===0?<p>{c.empty}</p>:net!==null&&<>{row(c.deposit,amount(deposit!))}{row(c.total,`−${amount(total)}`)}{row(net<0?c.topupDue:c.refundDue,amount((net<0?-net:net).toString()))}{net>0&&<p className="r3mo-muted">{c.refundHint}</p>}</>}
       {!!Object.keys(fields).length&&<p role="alert">{c.invalidFields}</p>}
-      {saveFailed&&<div className="r3mo-banner" role="alert">{c.saveFailed}<button type="button" disabled={busy||!!conflict} onClick={()=>void run(false)}>{c.retry}</button></div>}
-      {editable&&<div className="r3mo-actions"><button className="r3mo-primary" type="button" disabled={busy||confirm} onClick={()=>{if(!conflict&&validate())setConfirm(true);}}>{c.sendAction}</button><button type="button" disabled={busy||confirm} onClick={()=>void run(false)}>{busy?c.saving:c.draft}</button></div>}
+      {saveFailed&&<div className="r3mo-banner" role="alert">{c.saveFailed}<button type="button" disabled={busy||!!conflict} onClick={()=>{const attempt=correctionAttempt.current;if(attempt?.action==='edit'&&(attempt.form.op==='begin_correction'||attempt.form.op==='cancel_correction'))void correction(attempt.form.op);else void run(false);}}>{c.retry}</button></div>}
+      {uploadBlocked&&uploadsPending&&<p role="alert">{c.uploading}</p>}
+      {editable&&<div className="r3mo-actions"><button className="r3mo-primary" type="button" disabled={busy||confirm} onClick={()=>{if(uploadsPending){setUploadBlocked(true);return;}if(!conflict&&validate())setConfirm(true);}}>{c.sendAction}</button><button type="button" disabled={busy||confirm||uploadsPending} onClick={()=>void run(false)}>{busy?c.saving:c.draft}</button></div>}
+      {!editable&&!!view?.sentVersion&&<><button type="button" disabled={busy} onClick={()=>void correction('begin_correction')}>{c.correct}</button><p>{c.refundPosition.replace('{a}',amount((net!==null&&net>0?net:BigInt(0)).toString())).replace('{b}',amount(view.totals.refundedMinor))}</p><button type="button" disabled={busy} onClick={()=>setRefund(true)}>{c.refund}</button></>}
       {toast&&<p role="status">{toast}</p>}
-    </form><aside className="r3mo-card"><h2>{c.sharedVersion}</h2>{row(c.tenant,tenant)}{row(c.owner,owner??'—')}{row(c.version,view?.sentVersion?String(view.sentVersion):c.unpublished)}<p className="r3mo-muted">{c.sharedHint}</p></aside></div>
+    </form><aside className="r3mo-card"><h2>{c.sharedVersion}</h2>{row(c.tenant,tenant)}{row(c.owner,owner??'—')}{row(c.version,view?.sentVersion?String(view.sentVersion):c.unpublished)}<p className="r3mo-muted">{c.sharedHint}</p>{view&&view.versions.length>0&&<><h2>{c.history}</h2>{[...view.versions].reverse().map(version=><section key={version.versionNo}><h3>{c.version} {version.versionNo}</h3>{version.lines.map(line=>{const removed=removedInLaterVersion(view,version.versionNo,line.lineId);return <div className="r3mo-kv" key={line.lineId}><span>{removed?<><s>{line.category}</s> <ManagerStatusTag status={c.deleted}>{c.deleted}</ManagerStatusTag></>:line.category}</span>{removed?<s>{amount(line.amountMinor)}</s>:<b>{amount(line.amountMinor)}</b>}</div>;})}</section>)}</>}</aside></div>
+    {refund&&view&&<RefundSheet leaseId={leaseId} view={view} context={`${address}・${tenant}`} close={()=>setRefund(false)} saved={async text=>{setRefund(false);setToast(text);await refresh(false);}}/>}
     {confirm&&<div className="r3mo-scrim"><section role="dialog" aria-modal="true" aria-labelledby="r3mo-confirm" className="r3mo-card r3mo-dialog"><h2 id="r3mo-confirm">{c.sendTitle}</h2><p className="r3mo-muted">{address}・{tenant}</p><p>{c.sendBody}</p><div className="r3mo-actions"><button type="button" onClick={()=>setConfirm(false)}>{c.cancel}</button><button className="r3mo-primary" type="button" onClick={()=>void run(true)}>{c.send}</button></div></section></div>}
     </>}
   </main>;

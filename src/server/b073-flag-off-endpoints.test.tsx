@@ -1357,6 +1357,10 @@ test('R3-MO registered route GET/POST return 404 before request input on OFF or 
    const response = await route(new Request('http://localhost/api/settlement-r3mo?action=refundProof', {method,headers:{origin:'http://localhost','content-type':'application/octet-stream'}}), {});
    assert.equal(response.status,404);
   }
+  for(const op of ['detach_evidence','restore_evidence']){
+   const response=await (mod.POST as (r:Request,c:unknown)=>Promise<Response>)(new Request('http://localhost/api/settlement-r3mo',{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:JSON.stringify({action:'evidenceLink',form:{op}})}),{});
+   assert.equal(response.status,404);
+  }
   assert.deepEqual(calls, []);
  }
 });

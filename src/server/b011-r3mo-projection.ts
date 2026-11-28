@@ -4,12 +4,13 @@ import { isUuid } from './repair-rules';
 const object = (x: unknown): Record<string, unknown> => { if(!x || typeof x !== 'object' || Array.isArray(x)) throw Error('Invalid projection'); return x as Record<string,unknown>; };
 const money = (x: unknown): string => { if(typeof x !== 'string' || !/^(0|[1-9][0-9]{0,18})$/.test(x)) throw Error('Invalid money'); return x; };
 const array = (x: unknown): unknown[] => { if(!Array.isArray(x)) throw Error('Invalid rows'); return x; };
-export type R3moLine = { lineId: string; category: string; amountMinor: string; note: string | null; evidence: ReturnType<typeof parseSettlementEvidenceList>; evidenceCount: number };
+export type R3moLine = { lineId: string; copiedFromLineId?: string | null; category: string; amountMinor: string; note: string | null; evidence: ReturnType<typeof parseSettlementEvidenceList>; evidenceCount: number };
 function lines(value: unknown): R3moLine[] {
  return array(value).map(x=>{
   const l=object(x); if(typeof l.lineId !== 'string' || !isUuid(l.lineId) || typeof l.category !== 'string' || !(l.note===null || typeof l.note==='string')) throw Error('Invalid line');
   const evidence=parseSettlementEvidenceList(l.evidence);
-  return {lineId:l.lineId,category:l.category,amountMinor:money(l.amountMinor),note:l.note,evidence,evidenceCount:evidence.length};
+  if(l.copiedFromLineId!=null&&(typeof l.copiedFromLineId!=='string'||!isUuid(l.copiedFromLineId)))throw Error('Invalid line ancestry');
+  return {...('copiedFromLineId' in l?{copiedFromLineId:l.copiedFromLineId as string|null}:{}),lineId:l.lineId,category:l.category,amountMinor:money(l.amountMinor),note:l.note,evidence,evidenceCount:evidence.length};
  });
 }
 /** MGT-168: display projection, exact string minor units, sent history distinct from the editable draft. */

@@ -246,6 +246,20 @@ export async function attachEvidence(input: Session, form: Target & {
       source.kind === "handover_attachment" ? source.attachmentId : null], "attach", deps, form);
 }
 
+/** MGT-168-AC3: audited draft-only detach/restore of the same evidence link. */
+export async function changeEvidence(input: Session, form: Target & {
+  op: "detach_evidence" | "restore_evidence"; lineId: string; evidenceId: string;
+}, deps: Deps = {}): Promise<DepositSettlementWriteResult> {
+  const guard = guardEffectiveSession(input, "pay.record");
+  const session = staffScope(await guard.catch(denied));
+  if (!session) return { ok: false, reason: "forbidden" };
+  if (!form || ![form.requestId,form.leaseId,form.settlementId,form.lineId,form.evidenceId].every(uuid)
+    || !revisionText(form.expectedRevision) || !["detach_evidence","restore_evidence"].includes(form.op)) return { ok: false, reason: "invalid" };
+  return call(session, `SELECT app.b011_change_evidence($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,$9::uuid,$10::uuid,$11::text) AS result`,
+    [session.orgId,session.liveOrgId,session.environment,session.sessionId,form.requestId,form.leaseId,form.settlementId,
+      form.expectedRevision,form.lineId,form.evidenceId,form.op], "attach", deps, form);
+}
+
 /** MGT-107-AC3/AC4/AC7: send 「送出給租客和屋主」. The figures the user saw must equal the locked recomputation. */
 export async function finalizeSettlement(input: Session, form: Omit<Target, "expectedRevision"> & {
   expectedRevision: string; expectedDepositMinor: string; expectedTotalDeductionMinor: string; expectedLineCount: number;

@@ -18,6 +18,7 @@ const program = ts.createProgram(paths, {
 const checker = program.getTypeChecker();
 // actionResendPortalInvite in server/portal-resend-actions.ts uses the default guarded classification.
 // Staff exports in server/vendor-link-actions.ts use the default guarded classification.
+// MGT-168-AC3 evidenceLink reuses settlement-r3mo POST and its existing consent gate; no new entrypoint exemption.
 // vendor-onboarding.ts and vendor-receipt.ts are services, not entrypoints.
 const openActions: Record<string, Record<string, string>> = {
   "server/auth-actions.ts": {

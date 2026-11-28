@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
 import { parseEvidenceObject, prepareSettlementEvidenceUpload, uploadSettlementEvidenceBytes, openSettlementEvidence } from "./deposit-settlement-evidence";
-import { attachEvidence } from "./deposit-settlement";
+import { attachEvidence, changeEvidence } from "./deposit-settlement";
 import { captureHandoverBeforeDemoReset } from "./handover-demo-reset";
 import type { Session } from "./types";
 const id = "10000000-0000-4000-8000-000000000001";
@@ -186,4 +186,14 @@ test("LPQ-69 OWN-22/TEN-48: verified bytes return only after matching reauthoriz
   await assert.rejects(openSettlementEvidence(session, form, { ...corrupt, read: async () => Buffer.from("%PDF-fake") }), /errors.photoStorage/);
   assert.equal(corrupt.calls.filter(c => c.sql.includes("b011_evidence_read")).length, 1);
   await assert.rejects(openSettlementEvidence(session, form, { ...stub([descriptor, { ...descriptor, fileName: "changed.pdf" }]), read: async () => bytes }), /errors.forbidden/);
+});
+
+test('MGT-168-AC3 changeEvidence validates and carries the session-scoped detach/restore contract',async()=>{
+ for(const op of ['detach_evidence','restore_evidence'] as const){
+  const s=stub([{status:'saved',settlementId:id,lineId:id,evidenceId:id,assetId:id,revision:3,draftVersion:1,replayed:false}]);
+  const r=await changeEvidence(session,{...target,evidenceId:id,requestId:id,expectedRevision:'2',op},s);
+  assert.equal(r.ok,true);assert.match(s.calls.at(-1)!.sql,/app.b011_change_evidence/);
+  assert.deepEqual(s.calls.at(-1)!.args,[id,id,'live',id,id,id,id,'2',id,id,op]);
+ }
+ const s=stub([]);assert.deepEqual(await changeEvidence(session,{...target,evidenceId:'bad',requestId:id,expectedRevision:'2',op:'detach_evidence'},s),{ok:false,reason:'invalid'});assert.deepEqual(s.calls,[]);
 });

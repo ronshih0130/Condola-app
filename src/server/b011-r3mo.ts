@@ -16,6 +16,7 @@ type Form<F extends (...args: never[]) => unknown> = Parameters<F>[1];
 export type R3moCommand =
  | { action: 'open'; form: { requestId: string; leaseId: string } }
  | { action: 'edit'; form: Exclude<Form<typeof ds.addOrUpdateLine>, { op: 'set_deposit' }> }
+ | { action: 'evidenceLink'; form: Form<typeof ds.changeEvidence> }
  | { action: 'attach'; form: Form<typeof ds.attachEvidence> }
  | { action: 'prepareRefundProof'; form: Form<typeof proof.prepareRefundProofUpload> }
  | { action: 'prepareUpload'; form: Form<typeof ev.prepareSettlementEvidenceUpload> }
@@ -34,7 +35,7 @@ export type R3moDeps = {
  transaction?: typeof svc; v3?: typeof brandV3EnabledForOrg;
  enabled?: (session: Session) => Promise<boolean>;
  receipts?: ReceiptSource;
- gateways?: Partial<{ open: typeof ds.openSettlement; edit: typeof ds.addOrUpdateLine; attach: typeof ds.attachEvidence;
+ gateways?: Partial<{ open: typeof ds.openSettlement; edit: typeof ds.addOrUpdateLine; attach: typeof ds.attachEvidence; evidenceLink: typeof ds.changeEvidence;
  send: typeof ds.finalizeSettlement; refund: typeof ds.recordPayment; topup: typeof recordDepositTopup;
  view: typeof ds.depositSettlementView; prepare: typeof ev.prepareSettlementEvidenceUpload; picker: typeof ev.settlementHandoverEvidencePicker }>;
 };
@@ -118,6 +119,7 @@ export async function r3moAction(input: Session, readInput: () => Promise<R3moCo
    case 'edit':
     if (!['save_line','remove_line','begin_correction','cancel_correction'].includes(command.form.op)) return failure('invalid');
     return validateLine(command.form) ?? mapped(await (g.edit ?? ds.addOrUpdateLine)(s, command.form, deps));
+   case 'evidenceLink': return mapped(await (g.evidenceLink ?? ds.changeEvidence)(s, command.form, deps));
    case 'attach':
     if (command.form.source?.kind === 'handover_attachment' && s.role === 'accountant') return failure('forbidden');
     return mapped(await (g.attach ?? ds.attachEvidence)(s, command.form, deps));

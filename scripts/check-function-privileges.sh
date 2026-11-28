@@ -252,6 +252,7 @@ BEGIN
   'app.b011_topup_view(uuid,uuid,text,uuid,text,uuid)',
   'app.b011_prepare_evidence_upload(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,uuid,text,text,integer)',
   'app.b011_evidence_bytes(uuid,uuid,text,uuid,uuid,uuid,uuid,uuid,text)',
+  'app.b011_change_evidence(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,uuid,uuid,text)',
   'app.b011_attach_evidence(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,uuid,uuid,text,uuid,uuid,uuid,uuid)',
   'app.b011_evidence_read(uuid,uuid,text,uuid,text,uuid,uuid,integer,uuid,uuid)',
   'app.b011_handover_evidence_picker(uuid,uuid,text,uuid,uuid,uuid,uuid)'

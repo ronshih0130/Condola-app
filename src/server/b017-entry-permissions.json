@@ -147,6 +147,7 @@
   "src/server/deposit-settlement-evidence.ts#uploadSettlementEvidenceBytes": "pay.record",
   "src/server/deposit-settlement-evidence.ts#settlementHandoverEvidencePicker": "pay.record",
   "src/server/deposit-settlement-evidence.ts#openSettlementEvidence": "pay.record",
+  "src/server/deposit-settlement.ts#changeEvidence": "pay.record",
   "src/server/deposit-settlement.ts#attachEvidence": "pay.record",
   "src/server/deposit-settlement.ts#finalizeSettlement": "pay.record",
   "src/server/deposit-settlement.ts#recordPayment": "pay.record",

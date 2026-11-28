@@ -594,3 +594,63 @@ test("LPQ-69 OWN-22/TEN-48: session revocation commits during GET and denies del
     assert.equal(changed, true, "revocation must commit before GET returns bytes");
   } finally { await db.query("UPDATE public.auth_sessions SET revoked_at=NULL WHERE id=$1", [sid.admin]); }
 });
+
+// MGT-168-AC3 / R30-MO-EVID: real service-role gateways, no mocked DB transitions.
+const changeLink = (f:F,evidence:unknown,op='detach_evidence',who:keyof typeof USERS='admin',request=randomUUID()) =>
+ gw('b011_change_evidence',[request,lease,f.id,f.rev,f.line,evidence,op],who);
+async function attachedFixture(){const f=await fixture(),i=await prepare(f);await verify(f,i);const a=await attach(f,i);f.rev=Number(a.revision);return {f,a};}
+test('MGT-168-AC3 detach/restore retains link and asset; audit, replay, conflict and stale',async()=>{
+ const {f,a}=await attachedFixture(),request=randomUUID(),before={...f};
+ const d=await changeLink(f,a.evidenceId,'detach_evidence','admin',request);assert.equal(d.status,'saved');
+ const replay=await changeLink(before,a.evidenceId,'detach_evidence','admin',request);assert.equal(replay.replayed,true);assert.equal(replay.revision,d.revision);
+ assert.equal((await changeLink(before,randomUUID(),'detach_evidence','admin',request)).status,'conflict');
+ assert.equal((await changeLink(before,a.evidenceId,'restore_evidence')).status,'stale');
+ assert.equal((await db.query('SELECT detached_at IS NOT NULL detached,asset_id FROM app.deposit_settlement_evidence WHERE id=$1',[a.evidenceId])).rows[0].detached,true);
+ assert.equal((await db.query('SELECT count(*)::int n FROM app.b011_evidence_assets WHERE id=$1',[a.assetId])).rows[0].n,1);
+ assert.equal(await gw('b011_evidence_read',['staff',lease,f.id,1,f.line,a.evidenceId]),null);
+ f.rev=Number(d.revision);const restoreRequest=randomUUID();const restoreBefore={...f};const r=await changeLink(f,a.evidenceId,'restore_evidence','admin',restoreRequest);assert.equal(r.status,'saved');
+ const restoredReplay=await changeLink(restoreBefore,a.evidenceId,'restore_evidence','admin',restoreRequest);assert.equal(restoredReplay.replayed,true);assert.equal(restoredReplay.revision,r.revision);assert.equal(r.assetId,a.assetId);assert.equal(r.evidenceId,a.evidenceId);
+ assert.ok(await gw('b011_evidence_read',['staff',lease,f.id,1,f.line,a.evidenceId]));
+ assert.equal((await db.query("SELECT count(*)::int n FROM public.audit_log WHERE row_id=$1 AND event_type IN ('deposit_settlement_evidence_detached','deposit_settlement_evidence_restored')",[a.evidenceId])).rows[0].n,2);
+ f.rev=Number(r.revision);const noop=await changeLink(f,a.evidenceId,'restore_evidence');assert.equal(noop.revision,r.revision);
+});
+test('MGT-168-AC3 restore refuses removed line and a full eight-file line',async()=>{
+ const {f,a}=await attachedFixture();const d=await changeLink(f,a.evidenceId);f.rev=Number(d.revision);
+ for(let n=0;n<8;n++){const i=await prepare(f);await verify(f,i);const attached=await attach(f,i);assert.equal(attached.status,'saved');f.rev=Number(attached.revision);}
+ assert.equal((await changeLink(f,a.evidenceId,'restore_evidence')).status,'limit');
+ const removed=await gw('b011_edit_draft',[randomUUID(),lease,f.id,f.rev,'remove_line',f.line,null,null,null,null,null]);assert.equal(removed.status,'saved');f.rev=Number(removed.revision);
+ assert.equal((await changeLink(f,a.evidenceId,'restore_evidence')).status,'state');
+});
+test('MGT-168-AC3 sent version and sent link never change; correction detaches only its own link',async()=>{
+ const {f,a}=await attachedFixture();const sent=await send(f);assert.equal(sent.status,'saved');f.rev=Number(sent.revision);
+ const snapshot=(await db.query('SELECT lines FROM app.deposit_settlement_versions WHERE settlement_id=$1',[f.id])).rows;
+ assert.equal((await changeLink(f,a.evidenceId)).status,'state');
+ const corrected=await gw('b011_edit_draft',[randomUUID(),lease,f.id,f.rev,'begin_correction',null,null,null,null,null,null]);assert.equal(corrected.status,'saved');
+ const copy=(await db.query('SELECT line_id,id FROM app.deposit_settlement_evidence WHERE copied_from_evidence_id=$1',[a.evidenceId])).rows[0];
+ const draft={...f,line:copy.line_id,rev:Number(corrected.revision)};assert.equal((await changeLink(draft,copy.id)).status,'saved');
+ assert.deepEqual((await db.query('SELECT lines FROM app.deposit_settlement_versions WHERE settlement_id=$1',[f.id])).rows,snapshot);
+ assert.equal((await db.query('SELECT detached_at FROM app.deposit_settlement_evidence WHERE id=$1',[a.evidenceId])).rows[0].detached_at,null);
+});
+test('MGT-168-AC3 role matrix, handover authority, cross-scope and OFF',async()=>{
+ const {f,a}=await attachedFixture();
+ for(const who of ['maintenance','tenant','owner'] as const)await assert.rejects(changeLink(f,a.evidenceId,'detach_evidence',who),denied);
+ for(const who of ['admin','manager','accountant'] as const){for(const op of ['detach_evidence','restore_evidence']){const r=await changeLink(f,a.evidenceId,op,who);assert.equal(r.status,'saved');f.rev=Number(r.revision);}}
+ const bound=await handover(f,await source());assert.equal(bound.status,'saved');f.rev=Number(bound.revision);
+ await assert.rejects(changeLink(f,bound.evidenceId,'detach_evidence','accountant'),denied);
+ const d=await changeLink(f,bound.evidenceId,'detach_evidence','manager');assert.equal(d.status,'saved');f.rev=Number(d.revision);
+ await assert.rejects(changeLink(f,bound.evidenceId,'restore_evidence','accountant'),denied);
+ await flags(false);
+ assert.equal((await changeLink(f,a.evidenceId)).status,'disabled');
+ await assert.rejects(gw('b011_change_evidence',[randomUUID(),lease,f.id,f.rev,f.line,a.evidenceId,'detach_evidence'],'admin',undefined,ORG_ID,{pin:ORG2_ID}),denied);
+});
+
+test('MGT-168-AC3 restoring excludes stale drafts and respects pending upload reservations',async()=>{
+ const {f,a}=await attachedFixture();const d=await changeLink(f,a.evidenceId);f.rev=Number(d.revision);
+ for(let n=0;n<8;n++)await prepare(f);
+ assert.equal((await changeLink(f,a.evidenceId,'restore_evidence')).status,'limit');
+ const sent=await send(f);assert.equal(sent.status,'saved');f.rev=Number(sent.revision);
+ assert.equal((await changeLink(f,a.evidenceId,'restore_evidence')).status,'state');
+ const correction=await gw('b011_edit_draft',[randomUUID(),lease,f.id,f.rev,'begin_correction',null,null,null,null,null,null]);assert.equal(correction.status,'saved');f.rev=Number(correction.revision);
+ assert.equal((await changeLink(f,a.evidenceId,'restore_evidence')).status,'state');
+ assert.equal((await db.query('SELECT count(*)::int n FROM app.deposit_settlement_evidence WHERE copied_from_evidence_id=$1',[a.evidenceId])).rows[0].n,0);
+});

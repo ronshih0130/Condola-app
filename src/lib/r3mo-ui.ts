@@ -38,3 +38,14 @@ export function conflictBanner(result: {reason?:string;lastEditorName?:unknown})
   return result.reason==='stale'&&typeof result.lastEditorName==='string'&&result.lastEditorName.trim()
     ? R3MO_COPY.conflict.replace('{名字}',()=>String(result.lastEditorName).trim()) : R3MO_COPY.saveFailed;
 }
+
+/** AC5: trace copied line identities across versions, never infer removal from a category name. */
+export function removedInLaterVersion(view:R3moView,versionNo:number,lineId:string):boolean {
+ const descendants=new Set([lineId]);
+ for(const version of [...view.versions].sort((a,b)=>a.versionNo-b.versionNo)){
+  if(version.versionNo<=versionNo)continue;
+  for(const raw of version.removed)if(raw&&typeof raw==='object'&&'copiedFromLineId' in raw&&typeof raw.copiedFromLineId==='string'&&descendants.has(raw.copiedFromLineId))return true;
+  for(const line of version.lines)if(line.copiedFromLineId&&descendants.has(line.copiedFromLineId))descendants.add(line.lineId);
+ }
+ return false;
+}

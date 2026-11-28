@@ -1,5 +1,11 @@
 /** MGT-168 AC2–6 / tone-formal-r16. No speculative copy or unapproved translations. */
 export const R3MO_COPY = {
+  upload: '上傳照片或檔案', uploadingFile: '上傳中…', removeFile: '移除此檔案', removedFile: '已移除檔案', undo: '復原',
+  pick: '從點交照片選取', pickTitle: '選取點交照片', pickAdd: '加入 {n} 張', pickEmpty: '本次退租點交沒有照片。',
+  correct: '更正', cancelCorrection: '取消更正', history: '更正紀錄', deleted: '已刪除',
+  correcting: '正在更正版本 {N}。送出後將成為版本 {N+1}，版本 {N} 會保留在更正紀錄。',
+  refund: '記錄已退', date: '日期', method: '方式', proof: '證明（選填）', transfer: '轉帳', cash: '現金', other: '其他',
+  refundPosition: '應退 {a}・已退 {b}', duplicate: '此筆已記錄，剛才的修改未儲存。',
   lease: '租約', title: '退租結算', deductions: '扣款明細',
   guidance: '一般來說，正常使用的耗損不建議扣；常見可扣的是損壞、逾期未繳的租金、沒繳的費用等。系統不會幫你判斷，但會留下你填的明細。',
   category: '類別', amount: '金額', required: '必填', add: '＋ 新增扣款',

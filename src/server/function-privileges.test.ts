@@ -994,3 +994,17 @@ test('MGT-168-AC5/AC6 cancellation helpers and proof gateways keep narrow privil
  assert.doesNotMatch(sql,/CREATE CONSTRAINT TRIGGER|DISABLE TRIGGER|GRANT[^;]+TO (?:anon|authenticated)/);
  assert.ok(sql.includes("'app.b011_open'::regproc"));
 });
+
+test('MGT-168-AC3 detach/restore gateway privilege inventory and immutable projections',()=>{
+ const sql=read('supabase/migrations/20261127170000_b011_r3mo_cancel_and_refund_proof.sql');
+ const signature='app.b011_change_evidence(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,uuid,uuid,text)';
+ assert.ok(read('scripts/check-function-privileges.sh').includes(signature));
+ assert.ok(read('supabase/rpc-allowlist.txt').includes('# service-only: '+signature));
+ assert.ok(sql.includes('REVOKE ALL ON FUNCTION '+signature+' FROM PUBLIC,anon,authenticated,service_role;'));
+ assert.ok(sql.includes('GRANT EXECUTE ON FUNCTION '+signature+' TO service_role;'));
+ const body=sql.slice(sql.indexOf('CREATE FUNCTION app.b011_change_evidence'));
+ assert.match(body,/SET search_path=pg_catalog,pg_temp/);
+ assert.ok(body.indexOf('PERFORM app.b011_scope')<body.indexOf('PERFORM app.b011_evidence_lock'));
+ assert.doesNotMatch(body,/DELETE FROM|UPDATE app.b011_evidence_assets/);
+ assert.match(sql,/e.detached_at IS NULL ORDER BY l.id,e.id/);
+});
