@@ -23,7 +23,7 @@ const read=(path:string)=>readFileSync(path,"utf8");
 test("MGT-159 AC2: sandbox insert cannot copy admission; authoritative gate is metadata-independent",()=>{
   const sandbox=read('src/server/sandbox.ts');
   assert.doesNotMatch(sandbox,/signup_admission_state/);
-  const sql=read('supabase/migrations/20261127110000_b005_s4a_signup.sql');
+  const sql=read('supabase/migrations/20261127180000_b005_s4a_signup.sql');
   const body=sql.split('CREATE OR REPLACE FUNCTION app.b056_member_paused')[1].split('$$')[1];
   assert.doesNotMatch(body,/b005_signup_cohorts|b005_firm_admissions|app\.is_member/);
   assert.ok(body.indexOf("v_admission = 'pending'")<body.indexOf("f.key = 'pricing_trial'"));

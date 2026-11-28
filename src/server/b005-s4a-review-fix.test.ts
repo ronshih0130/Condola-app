@@ -101,7 +101,7 @@ test('MGT-161 AC1: getSession waiting redirect is page-only and valid sessions b
 });
 
 test('MGT-159 AC2: INSERT guard treats missing OLD as NULL and rejects unknown transitions',()=>{
-  const sql=read('supabase/migrations/20261127110000_b005_s4a_signup.sql');
+  const sql=read('supabase/migrations/20261127180000_b005_s4a_signup.sql');
   assert.match(sql,/b005_protect_admission BEFORE INSERT OR UPDATE ON/);
   const guard=sql.split('CREATE FUNCTION app.b005_protect_admission()')[1].split('END $$;')[0];
   assert.match(guard,/IF TG_OP = 'UPDATE' THEN v_old := OLD.signup_admission_state/);

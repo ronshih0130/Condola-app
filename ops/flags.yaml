@@ -1,5 +1,14 @@
 # Scope: explicit new Mode B controls; older source registry reconciliation remains incomplete.
 flags:
+  tenant_intent:
+    owner: Ron
+    expires_at: "2026-12-26T23:59:59-08:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "MOVE_OUT_NOTICE_ENABLED exactly true; platform_settings.tenant_intent and platform_settings.move_out_notice strict enabled and selected-org allowlists"
+    org_override: "brand_v2, brand_v3, tenant_intent and move_out_notice boolean true"
+    activation: "BLOCKED: B-071 linked renewal producer, Round 34 MGT-131-AC9 scheduled move-out producer, AC4 durable proposal adapter and producer race evidence required"
+
   ESIGN_LINE_ENABLED:
     owner: Ron
     expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"

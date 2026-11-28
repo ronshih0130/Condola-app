@@ -1,3 +1,5 @@
+import { brandV2Enabled } from './brand-v2';
+
 type Environment = { readonly [key: string]: string | undefined };
 
 type SqlClient = {
@@ -16,7 +18,7 @@ export type MoveOutNoticeInput = {
 
 export type MoveOutNoticeResult =
   | { ok: true }
-  | { ok: false; reason: "disabled" | "not_found" | "forbidden" };
+  | { ok: false; reason: "disabled" | "not_found" | "forbidden" | "conflict" };
 
 // Same shape b002-move-out-actions.ts validates lease ids against.
 const UUID_RE =
@@ -145,6 +147,21 @@ export async function recordMoveOutNotice(
     if (!authorized.rows.length) {
       await client.query("ROLLBACK");
       return { ok: false, reason: "forbidden" };
+    }
+    // TEN-57 AC6/8, r3.1: authority -> parent lease -> notice. A stale legacy form
+    // cannot overwrite an active tenant notice while B-089 is admitted (astra r1).
+    const locked = await client.query(
+      "SELECT id, to_regprocedure('app.b089_legacy_notice_unmanaged(uuid,uuid)') AS notice_guard FROM leases WHERE org_id=$1 AND id=$2 FOR UPDATE",
+      [input.orgId,input.leaseId],
+    );
+    // Do not even parse a call to an optional function on a pre-B-089 schema.
+    if ((locked.rows[0] as { notice_guard: string | null } | undefined)?.notice_guard) {
+      await client.query("SET LOCAL ROLE service_role");
+      const notice = await client.query("SELECT (NOT app.b089_enabled($1,$3,$4) OR app.b089_legacy_notice_unmanaged($1,$2)) AS unmanaged", [input.orgId,input.leaseId,isMoveOutNoticeGloballyEnabled(),brandV2Enabled()]);
+      if ((notice.rows[0] as { unmanaged: boolean } | undefined)?.unmanaged !== true) {
+        await client.query("ROLLBACK");
+        return { ok: false, reason: "conflict" };
+      }
     }
     await client.query("SET LOCAL ROLE authenticated");
 

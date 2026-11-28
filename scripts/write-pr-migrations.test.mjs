@@ -30,6 +30,11 @@ test("migration manifest includes every changed SQL file and classifies unsafe c
     for (const file of ["20261030150400_ticket_job_type_reserve.sql", "20261030150500_revoke_public_function_execute.sql", "20261030151200_id_purge_dry_run_guard.sql", "20261030151500_paper_lease_versions.sql", "20261031100201_b001_esign_internal_helpers.sql"]) {
       assert.match(manifest, new RegExp(`\\| ${file.replaceAll(".", "\\.")} \\| A \\| no \\|`));
     }
+    // TEN-57 r3.1 shared planned notices: private constraints and grants are not add-only.
+    const b089 = manifest.split("\n").find(line => line.startsWith("| 20261127130000_b089_tenant_intent.sql |"));
+    assert.ok(b089);
+    assert.match(b089, /\| A \| no \|/);
+    assert.match(b089, /No actual move-out write-through/);
     // B-041 S-a1 / PLT-34: inert DDL still contains constraints and revokes.
     const b041 = manifest.split("\n").find(line => line.startsWith("| 20261127090000_b041_sa1_foundation.sql |"));
     assert.ok(b041);
@@ -84,5 +89,5 @@ test("historical migration changes examine additions and deletions before classi
 
 test("B-005 S4a admission gate and privileges are not add-only",()=>{
   const source=readFileSync("scripts/write-pr-migrations.mjs","utf8");
-  assert.match(source,/"supabase\/migrations\/20261127110000_b005_s4a_signup.sql": \{\s+addOnly: false/);
+  assert.match(source,/"supabase\/migrations\/20261127180000_b005_s4a_signup.sql": \{\s+addOnly: false/);
 });
