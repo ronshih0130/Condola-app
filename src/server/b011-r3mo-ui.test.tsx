@@ -1,6 +1,6 @@
 import test,{after} from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SettlementEditor } from '../components/v3/settlement-r3mo/editor';
@@ -34,15 +34,16 @@ const source=`import React from 'react'; import {createRoot} from 'react-dom/cli
 const fixture=${JSON.stringify(fixture)};
 const scenario=new URL(location.href).searchParams.get('scenario');
 const attached={evidenceId:fixture.settlementId,fileName:'proof.pdf',mime:'application/pdf',kind:'settlement_upload'};
-if(scenario==='detach')fixture.lines[0].evidence=[attached];
+if(scenario==='detach'||scenario==='r1-link')fixture.lines[0].evidence=[attached];
 if(scenario==='accountant')fixture.canPickHandover=false;
-if(['correction','refund'].includes(scenario)){fixture.draftVersion=null;fixture.sentVersion=1;fixture.versions=[{versionNo:1,sentAt:'2026-11-27T00:00:00Z',depositMinor:'1000',totalMinor:'500',lines:fixture.lines,removed:[]}];}
+if(['correction','refund','r1-correction','r1-refund'].includes(scenario)){fixture.draftVersion=null;fixture.sentVersion=1;fixture.versions=[{versionNo:1,sentAt:'2026-11-27T00:00:00Z',depositMinor:'1000',totalMinor:'500',lines:fixture.lines,removed:[]}];}
 if(scenario==='usd'){fixture.currency='USD';fixture.minorUnit=2;fixture.draftVersion=null;fixture.sentVersion=1;}
 
-window.calls=[];window.response='success';
+window.calls=[];window.response='success';window.serverView=fixture;window.refusals={};window.prepared=0;
 window.fetch=async (url,init)=>{if(init?.method==='POST'){if(init.headers['Content-Type']==='application/octet-stream'){window.calls.push({action:'bytes'});return Response.json({status:'uploaded'});}
 const command=JSON.parse(init.body);window.calls.push(command);
-if(command.action==='prepareUpload'||command.action==='prepareRefundProof')return Response.json({ok:true,status:'prepared',intentId:fixture.settlementId});
+const refusal=window.refusals[command.action]?.shift();if(refusal==='lost')throw Error('lost reply');if(refusal)return Response.json({ok:false,reason:refusal});
+if(command.action==='prepareUpload'||command.action==='prepareRefundProof')return Response.json({ok:true,status:'prepared',intentId:scenario==='r1-refund'?'10000000-0000-4000-8000-'+String(++window.prepared).padStart(12,'0'):fixture.settlementId});
 if(command.action==='attach'){await new Promise(resolve=>{window.finishAttach=resolve});fixture.revision=String(Number(fixture.revision)+1);return Response.json({ok:true,revision:fixture.revision});}
 if(command.action==='evidenceLink'){fixture.lines[0].evidence=command.form.op==='detach_evidence'?[]:[attached];fixture.revision=String(Number(fixture.revision)+1);return Response.json({ok:true,revision:fixture.revision});}
 if(command.action==='picker')return Response.json({ok:true,items:[{recordId:fixture.settlementId,versionId:fixture.settlementId,attachmentId:fixture.settlementId,fileName:'點交.jpg',mime:'image/jpeg',size:3}]});
@@ -155,4 +156,98 @@ test('MGT-168 slice2b mounted detach and restore', {timeout:120000},async t=>{
  assert.deepEqual(calls.map(c=>[c.action,c.form.op]),[['evidenceLink','detach_evidence'],['evidenceLink','restore_evidence']]);
  assert.equal(calls[0].form.evidenceId,calls[1].form.evidenceId);assert.notEqual(calls[0].form.requestId,calls[1].form.requestId);
  assert.equal(BigInt(calls[1].form.expectedRevision),BigInt(calls[0].form.expectedRevision)+BigInt(1));
+});
+
+// Review r1: source-only SQL regression checks complement (do not replace) DB coverage.
+const r1sql=readFileSync('supabase/migrations/20261127170000_b011_r3mo_cancel_and_refund_proof.sql','utf8');
+const lpq69=readFileSync('supabase/migrations/20261126150000_b011_s1c_lpq69.sql','utf8');
+function sqlFunction(sql:string,name:string){const start=sql.indexOf(`FUNCTION app.${name}(`);assert.ok(start>=0,name);const end=sql.indexOf('$$;',sql.indexOf('AS $$',start));assert.ok(end>start);return sql.slice(start,end+3);}
+test('review r1 B1 LPQ-69 whole attach/read carry-forward allows only detach deltas',()=>{
+ const attach=sqlFunction(r1sql,'b011_attach_evidence').replace(" IF existing.id IS NOT NULL AND existing.detached_at IS NOT NULL THEN RETURN '{\"status\":\"state\"}'; END IF;\n",'').replaceAll(' AND detached_at IS NULL','');
+ assert.equal(attach,sqlFunction(lpq69,'b011_attach_evidence'));
+ assert.equal(sqlFunction(r1sql,'b011_evidence_read').replace(' OR e.detached_at IS NOT NULL',''),sqlFunction(lpq69,'b011_evidence_read'));
+});
+test('review r1 m1 picker excludes detached links on this line and preserves LPQ-69 eligibility',()=>{
+ const picker=sqlFunction(r1sql,'b011_handover_evidence_picker');
+ assert.match(picker,/e\.line_id=p_line AND e\.detached_at IS NOT NULL/);
+ assert.match(picker,/asset\.handover_version_id=v\.id AND asset\.handover_attachment_id=x\.id/);
+ assert.match(picker,/newer\.revision>v\.revision/);
+});
+test('review r1 m3 proof read has scope before admission without writer locks',()=>{
+ const read=sqlFunction(r1sql,'b011_refund_proof_read');
+ assert.doesNotMatch(read,/b011_evidence_lock|FOR UPDATE|pg_advisory/);
+ assert.ok(read.indexOf('app.b011_scope(')<read.indexOf('app.b011_admit('));
+ assert.match(read,/app\.deposit_settlement_records WHERE org_id=p_org AND lease_id=p_lease AND id=p_settlement/);
+ assert.match(read,/app\.b011_recheck/);
+});
+for(const scenario of ['correction','replaced','refund','link','restore-limit','picker','upload'] as const)test(`review r1 mounted ${scenario}`,{timeout:120000},async t=>{
+ const {code,browser}=await mount();const page=await browser.newPage();t.after(()=>page.close());
+ await page.route('**/*',route=>route.request().resourceType()==='document'?route.fulfill({contentType:'text/html',body:'<div id="root"></div>'}):route.abort());
+ const mode=scenario==='refund'?'refund':scenario==='correction'?'correction':scenario==='picker'||scenario==='upload'?'picker':'link';
+ await page.goto(`http://127.0.0.1/?scenario=r1-${mode}`);await page.addScriptTag({content:code});const root=page.locator('#root');await root.getByRole('heading',{name:'退租結算・林小美'}).waitFor();
+ const click=(name:string)=>root.getByRole('button',{name,exact:true}).click();
+ const refuse=async(action:string,reason:string)=>page.evaluate(({action,reason})=>{(window as unknown as {refusals:Record<string,string[]>}).refusals[action]=[reason];},{action,reason});
+ const advance=async(replaced=false)=>page.evaluate(replaced=>{const view=(window as unknown as {serverView:R3moView}).serverView;view.revision='9';if(replaced){view.draftVersion=null;view.sentVersion=1;view.lines[0].category='最新清潔';}},replaced);
+ const calls=()=>page.evaluate(()=>(window as unknown as {calls:Array<{action:string;form:Record<string,unknown>}>}).calls);
+ if(scenario==='correction'){
+  await refuse('edit','stale');await click('更正');await root.getByRole('button',{name:'查看最新內容'}).waitFor();await advance();await click('查看最新內容');await root.getByRole('button',{name:'查看最新內容'}).waitFor({state:'hidden'});await click('更正');await root.getByRole('button',{name:'取消更正'}).waitFor();
+  const edits=(await calls()).filter(c=>c.action==='edit');assert.equal(edits.length,2);assert.equal(edits[1].form.expectedRevision,'9');assert.notEqual(edits[0].form.requestId,edits[1].form.requestId);
+ }
+ if(scenario==='replaced'){
+  await refuse('evidenceLink','stale');await click('移除此檔案');await root.getByRole('button',{name:'查看最新內容'}).waitFor();await advance(true);await click('查看最新內容');await root.getByRole('button',{name:'更正',exact:true}).waitFor();await root.getByText('最新清潔',{exact:true}).waitFor();assert.equal(await root.getByRole('button',{name:'查看最新內容'}).count(),0);
+ }
+ if(scenario==='refund'){
+  await click('記錄已退');const dialog=root.getByRole('dialog',{name:'記錄已退'});await dialog.locator('input[inputmode=decimal]').fill('100');await dialog.locator('input[type=date]').fill('2000-01-02');
+  await dialog.locator('input[type=file]').setInputFiles({name:'first.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-first')});await page.waitForFunction(()=>(window as unknown as {calls:Array<{action:string}>}).calls.filter(c=>c.action==='bytes').length===1);
+  await refuse('refund','invalid');await dialog.getByRole('button',{name:'記錄已退',exact:true}).click();await dialog.getByText('沒有存成功，請再試一次。').waitFor();assert.equal(await dialog.getByRole('button',{name:'取消',exact:true}).isEnabled(),true);
+  await dialog.locator('input[inputmode=decimal]').fill('200');await dialog.locator('input[type=date]').fill('2000-01-03');await dialog.getByRole('radio',{name:'現金'}).check();await dialog.locator('input[type=file]').setInputFiles({name:'second.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-second')});await page.waitForFunction(()=>(window as unknown as {calls:Array<{action:string}>}).calls.filter(c=>c.action==='bytes').length===2);await dialog.getByRole('button',{name:'記錄已退',exact:true}).click();await root.getByText('已記錄退款').waitFor();
+  const refunds=(await calls()).filter(c=>c.action==='refund');assert.equal(refunds[1].form.amountMinor,'200');assert.equal(refunds[1].form.paidOn,'2000-01-03');assert.equal(refunds[1].form.method,'cash');assert.notEqual(refunds[0].form.requestId,refunds[1].form.requestId);assert.notEqual(refunds[0].form.proofIntentId,refunds[1].form.proofIntentId);const prepares=(await calls()).filter(c=>c.action==='prepareRefundProof');assert.notEqual(prepares[0].form.requestId,prepares[1].form.requestId);
+ }
+ if(scenario==='link'||scenario==='restore-limit'){
+  if(scenario==='link'){await refuse('evidenceLink','stale');await click('移除此檔案');await root.getByRole('button',{name:'查看最新內容'}).waitFor();await advance();await click('查看最新內容');await root.getByRole('button',{name:'查看最新內容'}).waitFor({state:'hidden'});}
+  await click('移除此檔案');await root.getByRole('button',{name:'復原'}).waitFor();
+  await refuse('evidenceLink',scenario==='restore-limit'?'limit':'invalid');await click('復原');await root.getByText(scenario==='restore-limit'?'每個項目最多附 8 個檔案。':'沒有存成功，請再試一次。',{exact:true}).waitFor();await click('復原');await root.getByRole('link',{name:'proof.pdf'}).waitFor();
+  const links=(await calls()).filter(c=>c.action==='evidenceLink');assert.notEqual(links.at(-1)!.form.requestId,links.at(-2)!.form.requestId);if(scenario==='link'){assert.equal(links[1].form.expectedRevision,'9');assert.notEqual(links[0].form.requestId,links[1].form.requestId);}
+ }
+ if(scenario==='upload'){
+  await refuse('attach','stale');await root.locator('input[type=file]').setInputFiles({name:'retry.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-retry')});await root.getByRole('button',{name:'查看最新內容'}).waitFor();await advance();await click('查看最新內容');await root.getByRole('button',{name:'查看最新內容'}).waitFor({state:'hidden'});await click('再試一次');await page.waitForFunction(()=>(window as unknown as {finishAttach?:unknown}).finishAttach!=null);await page.evaluate(()=>(window as unknown as {finishAttach:()=>void}).finishAttach());await root.getByText('上傳中…').waitFor({state:'hidden'});
+  const requests=await calls(),attaches=requests.filter(c=>c.action==='attach');assert.equal(attaches.length,2);assert.notEqual(attaches[0].form.requestId,attaches[1].form.requestId);assert.equal(attaches[1].form.expectedRevision,'9');assert.equal(requests.filter(c=>c.action==='prepareUpload').length,1,'reuse completed upload rather than reserving another slot');
+ }
+ if(scenario==='picker'){
+  await click('從點交照片選取');const dialog=root.getByRole('dialog',{name:'選取點交照片'});await dialog.getByRole('button',{name:'點交.jpg'}).click();await refuse('attach','stale');await dialog.getByRole('button',{name:'加入 1 張'}).click();await root.getByRole('button',{name:'查看最新內容'}).waitFor();await dialog.getByRole('button',{name:'取消',exact:true}).click();await advance();await click('查看最新內容');await root.getByRole('button',{name:'查看最新內容'}).waitFor({state:'hidden'});await click('從點交照片選取');await dialog.getByRole('button',{name:'點交.jpg'}).click();await dialog.getByRole('button',{name:'加入 1 張'}).click();await page.waitForFunction(()=>(window as unknown as {finishAttach?:unknown}).finishAttach!=null);await page.evaluate(()=>(window as unknown as {finishAttach:()=>void}).finishAttach());await dialog.waitFor({state:'hidden'});
+  const attaches=(await calls()).filter(c=>c.action==='attach');assert.equal(attaches[1].form.expectedRevision,'9');assert.notEqual(attaches[0].form.requestId,attaches[1].form.requestId);
+ }
+});
+
+import { settleAttempt, DefinitiveReplyError } from '../lib/r3mo-attempt';
+test('review r1 M1 stale then latest then correction retry uses fresh revision and request ID',async()=>{
+ const attempt:{current:{requestId:string;revision:string}|null}={current:null};let revision='1',seq=0;
+ const create=()=>({requestId:String(++seq),revision});
+ const first=await settleAttempt(attempt,create,async()=>({ok:false,reason:'stale'}));assert.equal(attempt.current,null);
+ revision='9';const second=await settleAttempt(attempt,create,async()=>({ok:true}));
+ assert.notEqual(first.command.requestId,second.command.requestId);assert.equal(second.command.revision,'9');
+});
+test('review r1 M2 definitive refusals release refund values and cancellation; lost reply retains them',async()=>{
+ for(const reason of ['invalid','state','limit','stale','conflict','notFound','over_refund']){
+  const attempt:{current:{requestId:string;paidOn:string;amount:string;proof:string}|null}={current:null};
+  const first=await settleAttempt(attempt,()=>({requestId:'first',paidOn:'2000-01-02',amount:'100',proof:'old'}),async()=>({ok:false,reason}));
+  assert.equal(!!attempt.current,false,'Cancel must be enabled after refusal');
+  const second=await settleAttempt(attempt,()=>({requestId:'second',paidOn:'2000-01-03',amount:'200',proof:'new'}),async()=>({ok:true}));
+  assert.notDeepEqual(second.command,first.command);assert.equal(second.command.paidOn,'2000-01-03');assert.equal(second.command.proof,'new');
+ }
+ const attempt:{current:{requestId:string}|null}={current:null};
+ await assert.rejects(settleAttempt(attempt,()=>({requestId:'uncertain'}),async()=>{throw Error('lost');}));
+ const retry=await settleAttempt(attempt,()=>({requestId:'new'}),async()=>({ok:true}));assert.equal(retry.command.requestId,'uncertain');assert.equal(attempt.current,null);
+});
+test('review r1 m2 definitive restore limit uses existing eight-file error',()=>{
+ assert.equal(new DefinitiveReplyError({reason:'limit'}).message,'每個項目最多附 8 個檔案。');
+ assert.equal(new DefinitiveReplyError({reason:'state'}).message,'沒有存成功，請再試一次。');
+});
+test('review r1 M1/M2 HTTP refusal is definitive but malformed or failed transport remains uncertain',async()=>{
+ const {r3moPost}=await import('../lib/r3mo-files');const prior=globalThis.fetch;
+ const command={action:'refund' as const,form:{leaseId:id,settlementId:id,requestId:id,amountMinor:'1',paidOn:'2000-01-01',method:'cash' as const}};
+ try{
+  globalThis.fetch=async()=>Response.json({ok:false,reason:'forbidden'},{status:403});assert.equal((await r3moPost(command)).reason,'forbidden');
+  globalThis.fetch=async()=>new Response('unavailable',{status:503});await assert.rejects(r3moPost(command));
+ }finally{globalThis.fetch=prior;}
 });

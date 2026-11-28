@@ -124,9 +124,9 @@ BEGIN
 
  IF TG_TABLE_NAME='deposit_settlement_evidence' AND TG_OP='UPDATE' THEN
   IF (to_jsonb(NEW)-'detached_at') IS DISTINCT FROM (to_jsonb(OLD)-'detached_at')
-   OR NOT EXISTS(SELECT 1 FROM app.deposit_settlement_records r JOIN app.deposit_settlement_lines l ON l.settlement_id=r.id
+   OR NOT EXISTS(SELECT 1 FROM app.deposit_settlement_records r JOIN app.deposit_settlement_lines dl ON dl.settlement_id=r.id
     WHERE r.id=OLD.settlement_id AND r.org_id=OLD.org_id AND r.lease_id=OLD.lease_id
-     AND r.draft_version=OLD.version_no AND l.id=OLD.line_id AND l.version_no=r.draft_version AND l.removed_at IS NULL)
+     AND r.draft_version=OLD.version_no AND dl.id=OLD.line_id AND dl.version_no=r.draft_version AND dl.removed_at IS NULL)
   THEN RAISE EXCEPTION 'Sent evidence is immutable' USING ERRCODE='23514'; END IF;
   RETURN NEW;
  END IF;
@@ -232,8 +232,8 @@ BEGIN
   SELECT id,org_id,settlement_id,storage_path FROM app.b011_settlement_upload_intents
    WHERE org_id=p_org AND settlement_id=h.id AND version_no=v;
   DELETE FROM app.deposit_settlement_evidence WHERE org_id=p_org AND settlement_id=h.id AND version_no=v;
-  DELETE FROM app.b011_evidence_assets a WHERE a.org_id=p_org AND a.settlement_id=h.id
-   AND EXISTS(SELECT 1 FROM app.deposit_settlement_lines l WHERE l.id=a.origin_line_id AND l.settlement_id=h.id AND l.version_no=v);
+  DELETE FROM app.b011_evidence_assets ea WHERE ea.org_id=p_org AND ea.settlement_id=h.id
+   AND EXISTS(SELECT 1 FROM app.deposit_settlement_lines dl WHERE dl.id=ea.origin_line_id AND dl.settlement_id=h.id AND dl.version_no=v);
   DELETE FROM app.b011_settlement_upload_intents WHERE org_id=p_org AND settlement_id=h.id AND version_no=v;
   DELETE FROM app.deposit_settlement_lines WHERE org_id=p_org AND settlement_id=h.id AND version_no=v;
   UPDATE app.deposit_settlement_records SET draft_version=NULL,draft_deposit_minor=NULL,document_revision=rev WHERE id=h.id;
@@ -409,9 +409,10 @@ CREATE FUNCTION app.b011_refund_proof_read(p_org uuid,p_live uuid,p_env text,p_s
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
 DECLARE a record; i app.b011_refund_proofs;
 BEGIN
- PERFORM app.b011_evidence_lock(p_org,p_live,p_env,p_session,NULL,p_lease,p_settlement,NULL);
+ PERFORM app.b011_scope(p_org,p_live,p_env);
  SELECT * INTO a FROM app.b011_admit(p_org,p_live,p_env,p_session);
  IF a.actor IS NULL THEN RETURN NULL; END IF;
+ IF NOT EXISTS(SELECT 1 FROM app.deposit_settlement_records WHERE org_id=p_org AND lease_id=p_lease AND id=p_settlement) THEN RETURN NULL; END IF;
  SELECT * INTO i FROM app.b011_refund_proofs WHERE org_id=p_org AND lease_id=p_lease AND settlement_id=p_settlement AND payment_id=p_payment AND status='attached';
  IF i.id IS NULL THEN RETURN NULL; END IF;
  PERFORM app.b011_recheck(p_live,p_session,a.actor);
@@ -556,6 +557,7 @@ BEGIN
    JOIN app.handover_version_attachments m ON m.version_id=v.id AND m.attachment_id=src.id
    JOIN app.handover_upload_intents u ON u.id=src.intent_id AND u.status='attached'
    WHERE v.id=p_version AND r.id=p_record AND r.phase='move_out' AND r.org_id=p_org AND r.lease_id=p_lease
+    AND NOT EXISTS(SELECT 1 FROM app.handover_versions newer WHERE newer.record_id=r.id AND newer.revision>v.revision)
     AND (h.source_handover_record_id IS NULL OR h.source_handover_record_id=r.id) AND src.storage_path='org/'||p_org||'/handover/'||r.id||'/'||u.id||'/sealed') THEN RETURN '{"status":"invalid"}'; END IF;
   SELECT * INTO asset FROM app.b011_evidence_assets WHERE settlement_id=h.id AND handover_version_id=p_version AND handover_attachment_id=p_attachment;
  END IF;
@@ -598,6 +600,31 @@ BEGIN
  IF p_kind='settlement_upload' AND i.expires_at<=clock_timestamp() THEN RAISE EXCEPTION 'Upload expired' USING ERRCODE='42501'; END IF;
  RETURN answer||'{"replayed":false}'::jsonb;
 END $$;
+-- MGT-168-AC3: a detached link is restored via undo, never by picker attach.
+CREATE OR REPLACE FUNCTION app.b011_handover_evidence_picker(p_org uuid,p_live uuid,p_env text,p_session uuid,p_lease uuid,p_settlement uuid,p_line uuid)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
+DECLARE a record; result jsonb;
+BEGIN
+ PERFORM app.b011_scope(p_org,p_live,p_env);
+ SELECT * INTO a FROM app.b011_admit(p_org,p_live,p_env,p_session);
+ IF a.actor IS NULL THEN RETURN NULL; END IF;
+ IF NOT app.b011_can_bind_handover_evidence(a.native_role) THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE='42501'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM app.deposit_settlement_records h JOIN app.deposit_settlement_lines l ON l.settlement_id=h.id AND l.version_no=h.draft_version
+  WHERE h.org_id=p_org AND h.lease_id=p_lease AND h.id=p_settlement AND l.id=p_line AND l.removed_at IS NULL) THEN RETURN NULL; END IF;
+ SELECT coalesce(jsonb_agg(jsonb_build_object('recordId',r.id,'versionId',v.id,'attachmentId',x.id,'fileName',x.file_name,'mime',x.mime,'size',x.size_bytes) ORDER BY v.revision,x.id),'[]'::jsonb)
+ INTO result FROM app.handover_records r JOIN app.handover_versions v ON v.record_id=r.id
+ JOIN app.handover_version_attachments m ON m.version_id=v.id JOIN app.handover_attachments x ON x.id=m.attachment_id
+ JOIN app.handover_upload_intents i ON i.id=x.intent_id AND i.status='attached'
+ JOIN app.deposit_settlement_records h ON h.id=p_settlement
+ WHERE r.org_id=p_org AND r.lease_id=p_lease AND r.phase='move_out' AND NOT EXISTS(SELECT 1 FROM app.handover_versions newer WHERE newer.record_id=r.id AND newer.revision>v.revision) AND x.storage_path='org/'||p_org||'/handover/'||r.id||'/'||i.id||'/sealed'
+  AND (h.source_handover_record_id IS NULL OR h.source_handover_record_id=r.id)
+  AND NOT EXISTS(SELECT 1 FROM app.deposit_settlement_evidence e JOIN app.b011_evidence_assets asset ON asset.id=e.asset_id
+   WHERE e.org_id=p_org AND e.settlement_id=p_settlement AND e.line_id=p_line AND e.detached_at IS NOT NULL
+    AND asset.handover_version_id=v.id AND asset.handover_attachment_id=x.id);
+ PERFORM app.b011_recheck(p_live,p_session,a.actor);
+ RETURN result;
+END $$;
+
 CREATE OR REPLACE FUNCTION app.b011_evidence_json(p_line uuid) RETURNS jsonb
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  SELECT coalesce(jsonb_agg(jsonb_build_object('evidenceId',e.id,'assetId',a.id,'kind',a.kind,'fileName',a.file_name,'mime',a.mime,'size',a.size_bytes,
@@ -605,7 +632,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
   ORDER BY e.created_at,e.id),'[]'::jsonb) FROM app.deposit_settlement_evidence e JOIN app.b011_evidence_assets a ON a.id=e.asset_id WHERE e.line_id=p_line AND e.detached_at IS NULL
 $$;
 CREATE OR REPLACE FUNCTION app.b011_evidence_read(p_org uuid,p_live uuid,p_env text,p_session uuid,p_kind text,p_lease uuid,p_settlement uuid,p_version int,p_line uuid,p_evidence uuid)
-RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
 DECLARE view jsonb; e app.deposit_settlement_evidence; a app.b011_evidence_assets;
 BEGIN
  PERFORM app.b011_scope(p_org,p_live,p_env);

@@ -8,6 +8,7 @@ import { topupMoney } from '../../../lib/deposit-topup';
 import { EvidenceField, type EvidenceTarget } from './evidence';
 import { ManagerStatusTag } from '../m/status-tag';
 import { RefundSheet } from './refund';
+import { settleAttempt, DefinitiveReplyError } from '../../../lib/r3mo-attempt';
 import { r3moPost } from '../../../lib/r3mo-files';
 import type { R3moCommand, R3moResult } from '../../../server/b011-r3mo';
 
@@ -15,8 +16,10 @@ type SaveResult = {ok:boolean;reason?:string;revision?:string;lastEditorName?:st
 const endpoint='/api/settlement-r3mo';
 async function post(command:R3moCommand):Promise<SaveResult> {
   const response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(command)});
-  if(!response.ok) throw Error('write failed');
-  return response.json();
+  const reply:SaveResult=await response.json();
+  if(!response.ok&&!(reply.ok===false&&typeof reply.reason==='string'))throw Error('write failed');
+  if(typeof reply.ok!=='boolean')throw Error('unknown write outcome');
+  return reply;
 }
 async function read(leaseId:string):Promise<R3moRead> {
   const response=await fetch(`${endpoint}?leaseId=${encodeURIComponent(leaseId)}`,{cache:'no-store'});
@@ -36,7 +39,9 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
   const linkCommands=useRef(new Map<string,Extract<R3moCommand,{action:'evidenceLink'}>>());
   const attachCommands=useRef(new Map<string,Extract<R3moCommand,{action:'attach'}>>());
   const evidenceRevision=useRef(''), correctionAttempt=useRef<R3moCommand|null>(null);
-  const [sent,setSent]=useState(false);
+  const [sent,setSent]=useState(false), [commandEpoch,setCommandEpoch]=useState(0);
+  const [retainedEdits,setRetainedEdits]=useState<EditableLine[]>([]);
+  const correctionOp=useRef<'begin_correction'|'cancel_correction'|null>(null);
   const lock=useRef(false), openId=useRef(''), sendId=useRef(''), initialized=useRef(false);
   async function refresh(open:boolean) {
     if(lock.current)return; lock.current=true;setLoading(true);setError(false);
@@ -78,7 +83,7 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
     const updated=prepared.map(l=>{
   const row=result.rows?.find(r=>r.clientId===l.clientId)?.result;
       if(!row)return l;
-      if(!row.ok){if(row.reason==='stale'||row.reason==='conflict')stale=conflictBanner(row);return {...l,failed:row.reason!=='not_attempted'};}
+      if(!row.ok){if(row.reason==='stale'||row.reason==='conflict')stale=conflictBanner(row);return {...l,requestId:undefined,failed:row.reason!=='not_attempted'};}
       if('lineId' in row&&row.lineId)return {...l,lineId:row.lineId,dirty:false,failed:false,requestId:undefined};
       if(l.lineId)return {...l,dirty:false,failed:false,requestId:undefined};
       return {...l,failed:true};
@@ -98,20 +103,25 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
       if(!send){setToast(c.draftSaved);return;}
       sendId.current ||= uid();
       const result=await post({action:'send',uploadsPending,form:{requestId:sendId.current,leaseId,settlementId:view.settlementId,expectedRevision:saved.revision,expectedDepositMinor:deposit!,expectedTotalDeductionMinor:total,expectedLineCount:saved.lines.length}});
+      sendId.current='';
       if(!result.ok){if(result.reason==='stale'||result.reason==='conflict')setConflict(conflictBanner(result));setSaveFailed(true);return;}
       setSent(true);setToast(c.sent);
       try {const latest=await read(leaseId);if(latest.state==='ready'){setView(latest.view);setLines(editableLines(latest.view));}else setError(true);}catch{setError(true);}
     }catch{setSaveFailed(true);}finally{setBusy(false);lock.current=false;}
   }
   async function latest(){
-    if(lock.current)return;lock.current=true;setBusy(true);
+    if(lock.current||uploadsPending)return;lock.current=true;setBusy(true);
+    // Explicit latest-content recovery abandons frozen retries in both parent and evidence fields.
+    correctionAttempt.current=null;correctionOp.current=null;linkCommands.current.clear();attachCommands.current.clear();
+    sendId.current='';openId.current='';evidenceRevision.current='';setCommandEpoch(n=>n+1);
     try{const fresh=await read(leaseId);if(fresh.state!=='ready')throw Error('read failed');
-      // Do not drop unsaved edits. If a different version is now published, keep editing locked.
-      if(fresh.view.draftVersion!==view?.draftVersion||fresh.view.settlementId!==view?.settlementId){setSaveFailed(true);return;}
-      // An overlapping edit needs a design-approved resolution, not a silent overwrite.
-      const overlap=lines.some(l=>l.dirty&&l.lineId&&(!fresh.view.lines.some(f=>f.lineId===l.lineId)||fresh.view.lines.some(f=>f.lineId===l.lineId&&view?.lines.some(old=>old.lineId===l.lineId&&(old.category!==f.category||old.amountMinor!==f.amountMinor)))));
-      if(overlap){setSaveFailed(true);return;}
-      setLines(mergeLatest(fresh.view,lines).map(l=>({...l,requestId:undefined})));setView(fresh.view);setConflict(null);setSaveFailed(false);sendId.current='';
+      const replaced=fresh.view.draftVersion!==view?.draftVersion||fresh.view.settlementId!==view?.settlementId
+        || lines.some(l=>l.dirty&&l.lineId&&(!fresh.view.lines.some(f=>f.lineId===l.lineId)
+          || fresh.view.lines.some(f=>f.lineId===l.lineId&&view?.lines.some(old=>old.lineId===l.lineId&&(old.category!==f.category||old.amountMinor!==f.amountMinor||old.note!==f.note)))));
+      // Old line IDs must never be sent into a replacement draft. Keep their values visible for recovery.
+      if(replaced){setRetainedEdits(ls=>[...ls,...lines.filter(l=>l.dirty).map(l=>({...l,requestId:undefined}))]);setLines(editableLines(fresh.view));}
+      else setLines(mergeLatest(fresh.view,lines).map(l=>({...l,requestId:undefined})));
+      setView(fresh.view);setSent(false);setConflict(null);setSaveFailed(false);setError(false);setFields({});setConfirm(false);
     }catch{setSaveFailed(true);}finally{setBusy(false);lock.current=false;}
   }
   async function evidenceBegin(clientId:string):Promise<EvidenceTarget|null>{
@@ -127,10 +137,11 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
     let frozen=attachCommands.current.get(command.form.requestId);
     if(!frozen){frozen={...command,form:{...command.form,expectedRevision:evidenceRevision.current}};attachCommands.current.set(command.form.requestId,frozen);}
     const result=await r3moPost(frozen);
-    if(!result.ok){if(result.reason==='stale'||result.reason==='conflict')setConflict(conflictBanner(result));return false;}
+    attachCommands.current.delete(command.form.requestId);
+    if(!result.ok){if(result.reason==='stale'||result.reason==='conflict')setConflict(conflictBanner(result));throw new DefinitiveReplyError(result);}
     evidenceRevision.current=result.revision??evidenceRevision.current;
-    const latest=await read(leaseId);if(latest.state!=='ready')throw Error('read failed');
-    setView(latest.view);return true;
+    try{const latest=await read(leaseId);if(latest.state!=='ready')throw Error('read failed');setView(latest.view);}catch{setError(true);}
+    return true;
   }
   async function evidenceLink(lineId:string|undefined,op:'detach_evidence'|'restore_evidence',evidenceId:string,requestId:string){
     if(lock.current||conflict||!view||!lineId)return false;
@@ -139,16 +150,20 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
       let command=linkCommands.current.get(requestId);
       if(!command){command={action:'evidenceLink',form:{op,leaseId,settlementId:view.settlementId,lineId,evidenceId,requestId,expectedRevision:view.revision}};linkCommands.current.set(requestId,command);}
       const result=await post(command);
-      if(!result.ok){if(result.reason==='stale'||result.reason==='conflict')setConflict(conflictBanner(result));return false;}
-      const latest=await read(leaseId);if(latest.state!=='ready')throw Error('read failed');
-      setLines(ls=>mergeLatest(latest.view,ls));setView(latest.view);sendId.current='';return true;
+      linkCommands.current.delete(requestId);
+      if(!result.ok){if(result.reason==='stale'||result.reason==='conflict')setConflict(conflictBanner(result));throw new DefinitiveReplyError(result);}
+      try{const latest=await read(leaseId);if(latest.state!=='ready')throw Error('read failed');
+        setLines(ls=>mergeLatest(latest.view,ls));setView(latest.view);
+      }catch{setError(true);}
+      sendId.current='';return true;
     }finally{lock.current=false;setBusy(false);}
   }
   async function correction(op:'begin_correction'|'cancel_correction'){
     if(lock.current||!view||conflict)return;lock.current=true;setBusy(true);setSaveFailed(false);
-    try{correctionAttempt.current??={action:'edit',form:{op,leaseId,settlementId:view.settlementId,expectedRevision:view.revision,requestId:uid()}};
-      const result=await post(correctionAttempt.current);if(!result.ok){if(result.reason==='stale'||result.reason==='conflict')setConflict(conflictBanner(result));setSaveFailed(true);return;}
-      const next=await read(leaseId);if(next.state!=='ready')throw Error('read failed');setView(next.view);setLines(editableLines(next.view));setSent(false);sendId.current='';correctionAttempt.current=null;
+    try{correctionOp.current=op;
+      const {result}=await settleAttempt(correctionAttempt,()=>({action:'edit',form:{op,leaseId,settlementId:view.settlementId,expectedRevision:view.revision,requestId:uid()}} as R3moCommand),post);if(!result.ok){if(result.reason==='stale'||result.reason==='conflict')setConflict(conflictBanner(result));setSaveFailed(true);return;}
+      correctionOp.current=null;
+      try{const next=await read(leaseId);if(next.state!=='ready')throw Error('read failed');setView(next.view);setLines(editableLines(next.view));setSent(false);sendId.current='';}catch{setError(true);}
     }catch{setSaveFailed(true);}finally{lock.current=false;setBusy(false);}
   }
   const row=(label:string,value:string)=><p className="r3mo-kv"><span>{label}</span><b>{value}</b></p>;
@@ -160,11 +175,12 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
       <h2>{c.deductions}</h2><p className="r3mo-muted">{c.guidance}</p>
       {editable?lines.map(l=><div key={l.clientId} className={`r3mo-line ${l.failed?'r3mo-failed':''}`}><div className="r3mo-fields">
         <label>{c.category} <small>{c.required}</small><input value={l.category} disabled={busy||confirm||uploadsPending} onChange={e=>change(l.clientId,'category',e.target.value)} aria-invalid={!!fields[l.clientId]?.category}/>{fields[l.clientId]?.category&&<span role="alert">{fields[l.clientId].category}</span>}</label>
-        <label>{c.amount}（{currency==='TWD'?'NT$':currency}） <small>{c.required}</small><input inputMode="decimal" value={l.amount} disabled={busy||confirm||uploadsPending} onChange={e=>change(l.clientId,'amount',e.target.value)} aria-invalid={!!fields[l.clientId]?.amount}/>{fields[l.clientId]?.amount&&<span role="alert">{fields[l.clientId].amount}</span>}</label></div><EvidenceField evidence={view?.lines.find(row=>row.lineId===l.lineId)?.evidence??[]} versionNo={Number(view?.draftVersion)} leaseId={leaseId} settlementId={view!.settlementId} lineId={l.lineId} canPick={view!.canPickHandover} editable disabled={busy||confirm||uploadsPending||!!conflict} begin={()=>evidenceBegin(l.clientId)} finish={evidenceFinish} attach={evidenceAttach} changeLink={(op,id,request)=>evidenceLink(l.lineId,op,id,request)}/>{l.failed&&<p role="alert">{c.lineFailed}</p>}</div>):lines.map(l=><div key={l.clientId}><div className="r3mo-kv"><span>{l.category}</span><b>{amount(BigInt(l.amount.replace('.','')).toString())}</b></div><EvidenceField evidence={view?.lines.find(row=>row.lineId===l.lineId)?.evidence??[]} versionNo={Number(view?.sentVersion)} leaseId={leaseId} settlementId={view!.settlementId} lineId={l.lineId} canPick={false} editable={false} disabled begin={async()=>null} finish={()=>{}} attach={async()=>false}/></div>)}
+        <label>{c.amount}（{currency==='TWD'?'NT$':currency}） <small>{c.required}</small><input inputMode="decimal" value={l.amount} disabled={busy||confirm||uploadsPending} onChange={e=>change(l.clientId,'amount',e.target.value)} aria-invalid={!!fields[l.clientId]?.amount}/>{fields[l.clientId]?.amount&&<span role="alert">{fields[l.clientId].amount}</span>}</label></div><EvidenceField commandEpoch={commandEpoch} evidence={view?.lines.find(row=>row.lineId===l.lineId)?.evidence??[]} versionNo={Number(view?.draftVersion)} leaseId={leaseId} settlementId={view!.settlementId} lineId={l.lineId} canPick={view!.canPickHandover} editable disabled={busy||confirm||uploadsPending||!!conflict} begin={()=>evidenceBegin(l.clientId)} finish={evidenceFinish} attach={evidenceAttach} changeLink={(op,id,request)=>evidenceLink(l.lineId,op,id,request)}/>{l.failed&&<p role="alert">{c.lineFailed}</p>}</div>):lines.map(l=><div key={l.clientId}><div className="r3mo-kv"><span>{l.category}</span><b>{amount(BigInt(l.amount.replace('.','')).toString())}</b></div><EvidenceField commandEpoch={commandEpoch} evidence={view?.lines.find(row=>row.lineId===l.lineId)?.evidence??[]} versionNo={Number(view?.sentVersion)} leaseId={leaseId} settlementId={view!.settlementId} lineId={l.lineId} canPick={false} editable={false} disabled begin={async()=>null} finish={()=>{}} attach={async()=>false}/></div>)}
+      {retainedEdits.map((l,i)=><div className="r3mo-line r3mo-failed" key={`${l.clientId}-${i}`}><p>{c.lineFailed}</p><label>{c.category}<input readOnly value={l.category}/></label><label>{c.amount}<input readOnly value={l.amount}/></label></div>)}
       {editable&&<button type="button" disabled={busy||confirm||uploadsPending} onClick={()=>{sendId.current='';setLines(ls=>[...ls,{clientId:uid(),category:'',amount:'',note:null,dirty:true}]);}}>{c.add}</button>}
       <h2>{c.settlement}</h2>{deposit==='0'&&lines.length===0?<p>{c.empty}</p>:net!==null&&<>{row(c.deposit,amount(deposit!))}{row(c.total,`−${amount(total)}`)}{row(net<0?c.topupDue:c.refundDue,amount((net<0?-net:net).toString()))}{net>0&&<p className="r3mo-muted">{c.refundHint}</p>}</>}
       {!!Object.keys(fields).length&&<p role="alert">{c.invalidFields}</p>}
-      {saveFailed&&<div className="r3mo-banner" role="alert">{c.saveFailed}<button type="button" disabled={busy||!!conflict} onClick={()=>{const attempt=correctionAttempt.current;if(attempt?.action==='edit'&&(attempt.form.op==='begin_correction'||attempt.form.op==='cancel_correction'))void correction(attempt.form.op);else void run(false);}}>{c.retry}</button></div>}
+      {saveFailed&&<div className="r3mo-banner" role="alert">{c.saveFailed}<button type="button" disabled={busy||!!conflict} onClick={()=>{if(correctionOp.current)void correction(correctionOp.current);else void run(false);}}>{c.retry}</button></div>}
       {uploadBlocked&&uploadsPending&&<p role="alert">{c.uploading}</p>}
       {editable&&<div className="r3mo-actions"><button className="r3mo-primary" type="button" disabled={busy||confirm} onClick={()=>{if(uploadsPending){setUploadBlocked(true);return;}if(!conflict&&validate())setConfirm(true);}}>{c.sendAction}</button><button type="button" disabled={busy||confirm||uploadsPending} onClick={()=>void run(false)}>{busy?c.saving:c.draft}</button></div>}
       {!editable&&!!view?.sentVersion&&<><button type="button" disabled={busy} onClick={()=>void correction('begin_correction')}>{c.correct}</button><p>{c.refundPosition.replace('{a}',amount((net!==null&&net>0?net:BigInt(0)).toString())).replace('{b}',amount(view.totals.refundedMinor))}</p><button type="button" disabled={busy} onClick={()=>setRefund(true)}>{c.refund}</button></>}

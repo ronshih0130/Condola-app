@@ -6,6 +6,7 @@ import {parseR3moAmount} from '../../../lib/r3mo-amount';
 import {message,type R3moView} from '../../../lib/r3mo-ui';
 import {topupMoney,validTopupDate} from '../../../lib/deposit-topup';
 import {evidenceProblem,r3moPost,uploadR3moFile} from '../../../lib/r3mo-files';
+import {settleAttempt,DefinitiveReplyError} from '../../../lib/r3mo-attempt';
 import type {R3moCommand} from '../../../server/b011-r3mo';
 type Refund=Extract<R3moCommand,{action:'refund'}>;
 export function refundError(remaining:string,currency:string,unit:number){return c.overRefund.replace('NT${c}',topupMoney(remaining,currency,unit));}
@@ -16,16 +17,15 @@ export function RefundSheet({leaseId,view,context,close,saved}:{leaseId:string;v
  const picker=useRef<HTMLInputElement>(null),active=useRef<AbortController|null>(null),uploadId=useRef(''),lock=useRef(false),attempt=useRef<Refund|null>(null);
  useEffect(()=>()=>active.current?.abort(),[]);
  async function upload(chosen:File){const problem=evidenceProblem(chosen);if(problem){setFileError(problem);return;}setFile(chosen);setProof(null);setUploading(true);setFileError('');const controller=new AbortController();active.current=controller;
-  try{uploadId.current ||= crypto.randomUUID();setProof(await uploadR3moFile(chosen,{leaseId,settlementId:view.settlementId},uploadId.current,controller.signal));}catch{if(!controller.signal.aborted)setFileError(c.saveFailed);}finally{setUploading(false);}}
+  try{uploadId.current ||= crypto.randomUUID();setProof(await uploadR3moFile(chosen,{leaseId,settlementId:view.settlementId},uploadId.current,controller.signal));}catch(e){if(e instanceof DefinitiveReplyError)uploadId.current='';if(!controller.signal.aborted)setFileError(c.saveFailed);}finally{setUploading(false);}}
  async function submit(){if(lock.current||uploading||file&&!proof)return;const parsed=parseR3moAmount(amount,unit);if(!parsed.ok){setError(parsed.message?message(parsed.message):c.saveFailed);return;}
   if(!validTopupDate(date)){setError(c.invalidFields);return;}
   const remaining=view.totals.remainingRefundMinor??'0';if(!attempt.current&&BigInt(parsed.amountMinor)>BigInt(remaining)){setError(refundError(remaining,currency,unit));return;}
   lock.current=true;setBusy(true);setError('');
   const form={leaseId,settlementId:view.settlementId,requestId:crypto.randomUUID(),amountMinor:parsed.amountMinor,paidOn:date,method,proofIntentId:proof};
-  attempt.current ??={action:'refund',form};const command=attempt.current;
-  const changed=command.form.amountMinor!==form.amountMinor||command.form.paidOn!==form.paidOn||command.form.method!==form.method||command.form.proofIntentId!==proof;
-  try{let result;try{result=await r3moPost(command);}catch{result=await r3moPost(command);}
-   if(!result.ok){if(result.reason==='over_refund'){setError(refundError(result.remainingRefundMinor??remaining,currency,unit));attempt.current=null;}else setError(c.saveFailed);return;}
+  try{const {command,result}=await settleAttempt(attempt,():Refund=>({action:'refund',form}),async command=>{try{return await r3moPost(command);}catch{return await r3moPost(command);}});
+   const changed=command.form.amountMinor!==form.amountMinor||command.form.paidOn!==form.paidOn||command.form.method!==form.method||command.form.proofIntentId!==proof;
+   if(!result.ok){if(result.reason==='over_refund'){setError(refundError(result.remainingRefundMinor??remaining,currency,unit));}else setError(c.saveFailed);return;}
    await saved(changed?c.duplicate:c.refundSaved);
   }catch{setError(c.saveFailed);}finally{setBusy(false);lock.current=false;}
  }

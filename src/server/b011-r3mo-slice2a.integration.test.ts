@@ -10,6 +10,10 @@ import { resetAndSeed } from './seed';
 import { cloneTestDatabase } from './test-database-clone';
 import { disposableDbUrl } from './test-disposable-db';
 import type { Session } from './types';
+// Direct gateway calls need the same org/env scope the adapter sets; without it b011_scope
+// rejects first and every direct assertion would pass for the wrong reason.
+const scopedSvc=<T,>(userId:string,fn:(c:Client)=>Promise<T>)=>svc(userId,async c=>{await c.query(`SELECT set_config('app.active_org_id',$1,true), set_config('app.env','live',true)`,[ORG_ID]);return fn(c);});
+const directCode=(userId:string,sql:string,params:unknown[])=>scopedSvc(userId,async c=>{try{await c.query(sql,params);return 'ok';}catch(e){return (e as {code?:string}).code??'unknown';}});
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
 let db: Client, leaseId: string;
@@ -98,13 +102,13 @@ test('MGT-168-AC5/AC6 cancel, draft evidence release, immutable sent history, pr
  }
  for(const bad of [{mime:'text/html',size:10},{mime:'application/pdf',size:5242881}]){
   await assert.rejects(prepareRefundProofUpload(sessions.admin,{leaseId,settlementId,requestId:randomUUID(),fileName:'x',...bad}));
-  const direct=await svc(sessions.admin.userId,async c=>(await c.query(`SELECT app.b011_prepare_refund_proof($1,$1,'live',$2,$3,$4,$5,'x',$6,$7) result`,[ORG_ID,sessions.admin.sessionId,randomUUID(),leaseId,settlementId,bad.mime,bad.size])).rows[0].result);
+  const direct=await scopedSvc(sessions.admin.userId,async c=>(await c.query(`SELECT app.b011_prepare_refund_proof($1,$1,'live',$2,$3,$4,$5,'x',$6,$7) result`,[ORG_ID,sessions.admin.sessionId,randomUUID(),leaseId,settlementId,bad.mime,bad.size])).rows[0].result);
   assert.equal(direct.status,'invalid');
  }
  for(const role of ['maintenance','tenant','owner'] as const){
   const userId=USERS[role], sessionId=randomUUID();
   await db.query("INSERT INTO public.auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')",[sessionId,userId,randomUUID()]);
-  await assert.rejects(svc(userId,async c=>c.query(`SELECT app.b011_prepare_refund_proof($1,$1,'live',$2,$3,$4,$5,'x.pdf','application/pdf',8)`,[ORG_ID,sessionId,randomUUID(),leaseId,settlementId])),(e:unknown)=>(e as {code?:string}).code==='42501');
+  assert.equal(await directCode(userId,`SELECT app.b011_prepare_refund_proof($1,$1,'live',$2,$3,$4,$5,'x.pdf','application/pdf',8)`,[ORG_ID,sessionId,randomUUID(),leaseId,settlementId]),'42501');
  }
  const before=(await db.query('SELECT count(*)::int n FROM public.audit_log WHERE org_id=$1',[ORG_ID])).rows[0].n;
  await db.query("UPDATE public.organizations SET feature_flags=feature_flags||'{\"deposit_settlement\":false}'::jsonb WHERE id=$1",[ORG_ID]);
@@ -112,6 +116,6 @@ test('MGT-168-AC5/AC6 cancel, draft evidence release, immutable sent history, pr
  const disabled=await prepareRefundProofUpload(sessions.admin,{leaseId,settlementId,requestId:randomUUID(),fileName:'x.pdf',mime:'application/pdf',size:bytes.length});assert.equal(disabled.status,'disabled');
  assert.equal((await uploadRefundProofBytes(sessions.admin,{leaseId,settlementId,intentId:randomUUID()},async()=>assert.fail('OFF receives bytes'),storage)).status,'disabled');
  assert.equal(await openRefundProof(sessions.admin,{leaseId,settlementId,paymentId:randomUUID()},storage),null);
- await assert.rejects(svc(sessions.admin.userId,async c=>c.query(`SELECT app.b011_prepare_refund_proof($1,$2,'live',$3,$4,$5,$6,'x.pdf','application/pdf',8)`,[ORG_ID,randomUUID(),sessions.admin.sessionId,randomUUID(),leaseId,settlementId])),(e:unknown)=>(e as {code?:string}).code==='42501');
+ assert.equal(await directCode(sessions.admin.userId,`SELECT app.b011_prepare_refund_proof($1,$2,'live',$3,$4,$5,$6,'x.pdf','application/pdf',8)`,[ORG_ID,randomUUID(),sessions.admin.sessionId,randomUUID(),leaseId,settlementId]),'42501');
  assert.equal((await db.query('SELECT count(*)::int n FROM public.audit_log WHERE org_id=$1',[ORG_ID])).rows[0].n,before);
 });
