@@ -8,12 +8,12 @@ import { displaySampleName } from "../../../../server/sandbox-data";
 import type { Session } from "../../../../server/types";
 import { OpsDrawer } from "../ops-drawer";
 
-// B-057 S4 確認已繳款 panel (MGT-114-AC1/AC2/AC4/AC5; R10-PAY-SHOT-PANEL without the thumbnail, B-086 not built;
+// B-057 S4 確認已繳款 panel (MGT-114-AC1/AC2/AC4/AC5; R10-PAY-SHOT-PANEL, thumbnail supplied only behind B-086;
 // Round 10 Q14 繳款日期, batch 4 Q54 「確認已繳款」). Read-only rows (D2 = A). 「取消」 and Escape only change the URL;
 // 「確認已繳款」 posts to the unchanged actionConfirmPayment, whose returnTo is the month page, so success closes the
 // panel and the row turns 已繳 with the tick. It never posts the proxy-owner flag (D3 = A).
-export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnTo, action }: {
-  session: Session; panel: PayConfirmPanel; closeHref: string; retryHref: string; returnTo: string; action: (formData: FormData) => void | Promise<void>;
+export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnTo, action, screenshot }: {
+  screenshot?: React.ReactNode; session: Session; panel: PayConfirmPanel; closeHref: string; retryHref: string; returnTo: string; action: (formData: FormData) => void | Promise<void>;
 }) {
   const locale: Locale = session.locale, c = payConfirmCopy(locale);
   const title = panel.state === "ready" && panel.tenant ? `${c.title}．${displaySampleName(panel.tenant)}` : c.title;
@@ -23,6 +23,7 @@ export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnT
     {panel.state !== "ready" ? <div className="v3-ops-empty" role="alert"><p>{panel.state === "forbidden" ? c.forbidden : c.failed}</p>
       {panel.state === "unavailable" && <Link className="btn pri" href={retryHref} scroll={false}>{c.retry}</Link>}</div> : <>
       <p className="v3-ops-note">{[displaySampleName(panel.place), panel.tenant ? displaySampleName(panel.tenant) : ""].filter(Boolean).join("・")}</p>
+      {screenshot}
       <dl className="v3-ops-kv" data-testid="pay-confirm-rows">
         <dt>{c.amount}</dt><dd>{moneyLabel(panel.amountMinor, panel.currency, locale)}</dd>
         <dt>{c.date}</dt><dd>{formatDate(panel.paidOn, locale, session.calendar, dictionary(locale))}</dd>
