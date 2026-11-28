@@ -1,0 +1,14 @@
+.signup-v3 { min-height:100dvh; background:#faf7f0; }
+.signup-v3 .inv-v3-pad { max-width:480px; margin:auto; }
+.signup-v3 .inv-v3-top { text-align:center; }
+.signup-v3-steps { display:flex; gap:8px; list-style:none; padding:0; font-size:12px; }
+.signup-v3-steps li { flex:1; padding:8px; border-radius:24px; background:#eee8dc; text-align:center; }
+.signup-v3-steps [aria-current=step] { background:#172b46; color:white; }
+.signup-v3 form { display:flex; flex-direction:column; gap:16px; }
+.signup-v3 label { display:flex; flex-direction:column; gap:6px; }
+.signup-v3 input,.signup-v3 select { min-height:44px; max-width:100%; border:1px solid #bcb8af; border-radius:12px; padding:10px; background:white; }
+.signup-v3 button,.signup-v3 .btn { min-height:44px; border-radius:24px; }
+.signup-v3 input:focus-visible,.signup-v3 button:focus-visible,.signup-v3 a:focus-visible { outline:3px solid #537b94; outline-offset:3px; }
+.signup-v3 [role=alert] { color:#8d3434; }
+.signup-v3 .signup-v3-waiting dd { margin:0 0 16px; overflow-wrap:anywhere; }
+@media(max-width:480px) { .signup-v3 .inv-v3-pad { padding:16px; } }

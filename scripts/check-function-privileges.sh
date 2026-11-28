@@ -208,6 +208,25 @@ BEGIN
  END LOOP;
 END $mf3_topup$;
 -- B-086 TEN-53 / MGT-156: all three tables are private and all entrypoints are service-only.
+-- B-089 service-only notice/intent ACL and phase0 probe (TEN-57 AC6).
+DO $b089$ DECLARE t text; f record; BEGIN
+ FOREACH t IN ARRAY ARRAY['b089_action_fact_producers','lease_party_intents','lease_party_intent_versions','lease_move_out_notices','lease_move_out_notice_versions','lease_intent_receipts','lease_intent_staff_actions','lease_intent_audit'] LOOP
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=('app.'||t)::regclass)
+    OR has_table_privilege('anon','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+    OR has_table_privilege('authenticated','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+    OR has_table_privilege('service_role','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE') THEN
+   RAISE EXCEPTION 'B089 private table privilege leaked: %',t;
+  END IF;
+ END LOOP;
+ FOR f IN SELECT * FROM pg_proc WHERE pronamespace='app'::regnamespace AND (proname LIKE 'b089_%' OR proname='read_effective_move_out_notice') LOOP
+  IF f.proowner<>'postgres'::regrole OR f.prosecdef IS DISTINCT FROM (f.proname<>'b089_immutable')
+   OR NOT ('search_path=pg_catalog, pg_temp'=ANY(f.proconfig))
+   OR has_function_privilege('anon',f.oid,'EXECUTE')
+   OR has_function_privilege('authenticated',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname='b089_effective_move_out_notices')
+   OR has_function_privilege('service_role',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname NOT IN ('b089_immutable','b089_effective_move_out_notices'))
+  THEN RAISE EXCEPTION 'B089 function privilege: %',f.proname; END IF;
+ END LOOP;
+END $b089$;
 DO $b086$ DECLARE t text; r text; f record; BEGIN
  FOREACH t IN ARRAY ARRAY['app.b086_upload_intents','app.b086_report_screenshots','app.b086_report_screenshot_links'] LOOP
   IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=t::regclass) THEN RAISE EXCEPTION 'B086 RLS off: %',t; END IF;

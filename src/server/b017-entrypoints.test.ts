@@ -543,3 +543,12 @@ test('R4 malformed allowlist entry cannot disable another admitted organization;
     assert.doesNotThrow(()=>assertCustomRoleAdmission(org,false));
   } finally {if(previous===undefined)delete process.env.CUSTOM_ROLES_ORG_ALLOWLIST;else process.env.CUSTOM_ROLES_ORG_ALLOWLIST=previous;}
 });
+
+test('B005 S4a status exception is narrow and independent of business entry',()=>{
+  const status=program.getSourceFile('src/server/signup-admission.ts');assert.ok(status);
+  const text=status.getFullText();
+  assert.match(text,/m\.user_id=c\.user_id AND m\.status='active'/);
+  assert.match(text,/maskSignupEmail\(row.email\)/);
+  assert.doesNotMatch(text,/SELECT \*|partner_codes|standard_price/);
+  assert.ok((permissions as Record<string,unknown>)['src/app/signup/waiting/page.tsx#WaitingPage']===null);
+});

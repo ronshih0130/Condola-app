@@ -1395,6 +1395,71 @@ test('Round 33 MGT-110-AC10 receipt void POST stays inside flag-before-input reg
  }
 });
 
+// S1 has no HTTP or server-action module; these are the complete lazy server gateway surface.
+// S2 must additionally register each concrete route/action when it is introduced.
+test('B-089 TEN-57 AC2/5/6 server gateway registry: OFF or throwing lookup precedes all input', async () => {
+  const b089 = await import('./b089-tenant-intent');
+  const session = { orgId: '00000000-0000-4000-8000-000000000001', kind: 'tenant' } as import('./types').Session;
+  for (const enabled of [async () => false, async () => { throw new Error('lookup'); }]) {
+    const input = () => { throw new Error('B089_INPUT_READ_WHILE_OFF'); };
+    const deps = { enabled, transaction: async () => { throw new Error('B089_DB_WHILE_OFF'); } };
+    for (const fn of [b089.answerRenewal,b089.fileMoveOut,b089.changeAnswer,b089.withdrawNotice,b089.correctTenantIntent])
+      await assert.rejects(fn(session,input,deps), /errors.notFound/);
+    await assert.rejects(b089.readTenantIntent(session,input,deps), /errors.notFound/);
+  }
+});
+
+// MGT-159 AC1/2: global acquisition gate precedes even poisoned input. Waiting is deliberately unflagged.
+const B005_ACQUISITION = ['previewSignupV3','startSignupV3','resendSignupV3','changeSignupEmailV3','createFirmV3'] as const;
+for (const failure of [false,true]) test(`B005 S4a new-only wrappers stop before input (lookup failure=${failure})`,async()=>{
+  const disabled=Symbol('not-found');let reads=0;
+  const policy=compile(read('src/server/signup-v3-policy.ts'),{});
+  const admission=compile(read('src/server/signup-admission.ts'),{
+    './db':{query:async()=>{reads++;if(failure)throw new Error('settings unavailable');return {rows:[{value:{enabled:false}}]};}},
+    './signup-v3-policy':policy,
+  });
+  const functions=compile(read('src/server/signup-v3.ts'),name=>{
+    if(name==='./signup-admission')return admission;
+    if(name==='next/navigation')return {notFound:()=>{throw disabled;}};
+    return new Proxy({}, {get:()=>()=>{throw new Error('OFF touched downstream dependency');}});
+  });
+  const poison=new Proxy({}, {get:()=>{throw new Error('OFF parsed input');}});
+  for(const name of B005_ACQUISITION){
+    const fn=functions[name] as (...args:unknown[])=>Promise<unknown>;
+    // Spec-Change: .s4-ref/S4A-AMENDMENTS.md code review fix: stale verify tabs show GS-02.
+    if(name==='resendSignupV3'||name==='changeSignupEmailV3') assert.equal(await fn('',poison),'load');
+    else await assert.rejects(fn(...(name==='previewSignupV3'?[poison]:['',poison])),e=>e===disabled);
+  }
+  assert.equal(reads,B005_ACQUISITION.length);
+});
+test('B005 S4a shared dispatch and status continuation are explicitly inventoried',()=>{
+  assert.match(read('src/app/signup/page.tsx'),/if \(await brandV3SignupEnabled\(\)\) return <AccountV3/);
+  const waiting=read('src/app/signup/waiting/page.tsx');
+  assert.doesNotMatch(waiting,/brandV3SignupEnabled|\bgetSession\(/);
+  assert.ok(waiting.indexOf('if(firm) redirect')<waiting.indexOf('await readOwnSignupAdmission'));
+  assert.match(read('src/app/signup/firm/page.tsx'),/continuation === "start"\) redirect\("\/signup"\)/);
+});
+
+test('B005 S4a OFF /signup matches baseline render and adds exactly one settings read',async()=>{
+  let flagReads=0;
+  // Baseline = main just before B-005 S4a (#365 merge). A moving origin/main stops being "before" once S4a merges.
+  const base=execFileSync('git',['show','69ae3a9dbd5a89dbd87f02e393f5dff9e4cbd13f:src/app/signup/page.tsx'],{encoding:'utf8'});
+  const mocks={
+    '@/server/signup-admission':{brandV3SignupEnabled:async()=>{flagReads++;return false;}},
+    '@/components/v3/signup/account':{AccountV3:()=>{throw Error('OFF v3 rendered');}},
+    '@/i18n':{makeT:()=> (key:string)=>key},
+    '@/components/brand':{AuthBrand:()=>React.createElement('span',null,'brand')},
+    '@/server/brand-v2':{brandV2Enabled:()=>false},
+    '@/components/signup-form':{SignupForm:()=>React.createElement('form')},
+    '@/server/session':{requestPrefs:async()=>({locale:'zh-TW'})},
+  };
+  const props={searchParams:Promise.resolve({})};
+  const old=compile(base,mocks).default as (p:typeof props)=>Promise<React.ReactElement>;
+  const current=compile(read('src/app/signup/page.tsx'),mocks).default as typeof old;
+  assert.equal(renderToStaticMarkup(await current(props)),renderToStaticMarkup(await old(props)));
+  assert.equal(flagReads,1);
+});
+
 // MGT-110-AC7/8: new page has no old counterpart. Compare the old lease
 // summary source at the fixed pre-UI SHA as well as exercising the actual lazy page gate.
 const depositPagePath = "src/app/m/leases/[id]/deposit/page.tsx";

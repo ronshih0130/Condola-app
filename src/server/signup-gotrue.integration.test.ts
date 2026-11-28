@@ -312,6 +312,8 @@ test("token_hash confirmation and recovery verify only run when POSTed", async (
   const userId = inserted.rows[0].id;
   global.fetch = async (input, init) => {
     calls.push({ url: String(input), body: String(init?.body ?? "") });
+    // GoTrue persists confirmation before its successful /verify response.
+    await query("UPDATE auth.users SET email_confirmed_at=now() WHERE id=$1", [userId]);
     return new Response(JSON.stringify({ user: { id: userId, email } }), {
       status: 200,
       headers: { "content-type": "application/json" },

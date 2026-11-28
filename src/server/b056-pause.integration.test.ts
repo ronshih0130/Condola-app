@@ -192,6 +192,7 @@ type Entry = { cls: Cls; active: number; guarded: number; fp: string };
 //           argument defaults, function-local settings (search_path and any other SET),
 //           the planner support function, whether the owner is the owner of the core tables,
 //           and the ACL including grant options (r3 finding 2; r4 added support and grant option).
+// S4a Spec-Change: S4-DESIGN-r3 / S4A-AMENDMENTS; body md5 a63cb3b96118eb38c4b64bd3a21de396; context/ACL unchanged.
 const CLASSIFIED: Record<string, Entry> = {
   // B-120 recipient snapshot/preference reads; effective permission and pause come from b120_staff.
   "app.b120_recipient_current(p_org uuid, p_recipient uuid, p_env_v2 boolean, p_outbound boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "e7d891dad1485ecca48bdc181506d12e" },
@@ -238,6 +239,8 @@ const CLASSIFIED: Record<string, Entry> = {
   // invariant: raises when no usable native admin would remain; grants nothing. It calls the
   // guarded app.b017_effective, so a paused admin does not count as usable.
   "app.b017_preserve_admin(p_org uuid)": { cls: "invariant", active: 2, guarded: 0, fp: "d79c4ec436784e12e988a94cd5b626e9" },
+  // B-089 indirect membership reader: authenticated projection delegates admission to is_member.
+  "app.b089_effective_move_out_notices(p_org uuid, p_today date)": { cls: "via_is_member", active: 0, guarded: 0, fp: "6d3af61a85eeafce31cbae329612f5f6" },
   // via_is_member: gated by app.is_member; the inline reads match ids only.
   "app.prop04_my_consent_records()": { cls: "via_is_member", active: 0, guarded: 0, fp: "6166331fbf1c1f9994362854df6d15bd" },
   // not_a_caller_grant: reads org_members without authorising the acting user.
@@ -247,7 +250,7 @@ const CLASSIFIED: Record<string, Entry> = {
   // B001-S3-bell-2 / Round 22 Q4: tenant/owner document-checked kind retained with B-120 recipient validation.
   // Same classification and active counts; fingerprint covers the final combined body and execution context.
   "app.b028_center_recipient_valid()": { cls: "not_a_caller_grant", active: 3, guarded: 0, fp: "41cae8de4459b10bf4b9efe83566fe82" }, // validates the RECIPIENT of a notification row
-  "app.b056_member_paused(p_org uuid, p_user uuid)": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "380a3da2d33fea4952879c16243c83fb" }, // the predicate itself (kept-member lookup)
+  "app.b056_member_paused(p_org uuid, p_user uuid)": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "f602004a04b778feb545a5f935379207" }, // the predicate itself (kept-member lookup)
   "public.fn_org_bootstrap()": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "6e55553fa6d14401368d74b850b5806f" }, // inserts the creator's own row with the literal 'active'
   // B-059 RLS helpers: they only NARROW ticket visibility for an active maintenance member while maint_unit_assign is
   // ON (restrictive policy); they grant nothing. A paused member stays scoped (is_member already denies them), so the
@@ -368,7 +371,9 @@ async function inventoryProblems(): Promise<string[]> {
     if (r.lang === "plpgsql" && /\bexecute\b/i.test(body) && DYNAMIC_SQL_REVIEWED[r.name] !== r.md5) {
       problems.push(`dynamic SQL not reviewed: ${r.name}`);
     }
-    if (!/org_members/i.test(body)) continue;
+    // Pin this indirect reader too; it reads membership only through is_member.
+    // This does not add a root or suppress any call-graph edge.
+    if (!/org_members/i.test(body) && r.name !== "app.b089_effective_move_out_notices(p_org uuid, p_today date)") continue;
     seen.add(r.name);
     const entry = CLASSIFIED[r.name];
     if (!entry) { problems.push(`unclassified org_members reader: ${r.name}`); continue; }

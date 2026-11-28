@@ -1,3 +1,4 @@
+import { brandV3SignupEnabled, guardSignupUser, signupCohort, lockSignupUser, signupSchemaReady, SIGNUP_ENTRY_CHECKED } from "./signup-admission";
 import { previewPartnerCodeLimited } from "./partner-code-limit";
 import { createHash, randomBytes } from "node:crypto";
 import type { Client } from "pg";
@@ -125,7 +126,7 @@ async function draftCode(client: Client, raw: string, ip: string | null) {
 }
 
 /** New confirm token only. Does not send mail and does not touch the partner draft. */
-async function rotateVerification(client: Client, userId: string, email: string) {
+async function rotateVerification(client: Client, userId: string, email: string, v3?: boolean) {
   const token = newToken();
   await client.query(
     `WITH closed AS (
@@ -135,7 +136,7 @@ async function rotateVerification(client: Client, userId: string, email: string)
      INSERT INTO signup_verifications (user_id, email, token_hash, expires_at)
      SELECT $1, $2, $3, now() + make_interval(hours => $4::int)
       WHERE (SELECT count(*) FROM closed) >= 0`,
-    [userId, email, sha256(token), VERIFY_HOURS],
+    [userId, email, sha256(token), (v3 ?? Boolean(await signupCohort(userId))) ? 1 : VERIFY_HOURS],
   );
   return token;
 }
@@ -144,7 +145,7 @@ async function rotateVerification(client: Client, userId: string, email: string)
  * Profile, funnel row, partner draft, and the confirm token. One statement.
  * Does not send mail.
  */
-async function finishUnconfirmed(client: Client, userId: string, email: string, partnerCode: string | null) {
+async function finishUnconfirmed(client: Client, userId: string, email: string, partnerCode: string | null, v3?: boolean) {
   const token = newToken();
   await client.query(
     `WITH profile AS (
@@ -173,15 +174,15 @@ async function finishUnconfirmed(client: Client, userId: string, email: string, 
           + (SELECT count(*) FROM funnel)
           + (SELECT count(*) FROM draft)
           + (SELECT count(*) FROM closed) >= 0`,
-    [userId, email.split("@")[0], email, partnerCode, sha256(token), VERIFY_HOURS],
+    [userId, email.split("@")[0], email, partnerCode, sha256(token), (v3 ?? Boolean(await signupCohort(userId))) ? 1 : VERIFY_HOURS],
   );
   return token;
 }
 
-async function supabaseSignUp(email: string, password: string, requestOrigin: string, metadata: SignupConsentMetadata) {
+async function supabaseSignUp(email: string, password: string, requestOrigin: string, metadata: SignupConsentMetadata, v3 = false) {
   const { url, anon } = supabaseAuth();
   if (!url || !anon) return null;
-  const redirectTo = signupConfirmUrl(requestOrigin);
+  const redirectTo = signupConfirmUrl(requestOrigin, v3);
   const response = await fetch(gotrueEndpoint(url, "/auth/v1/signup", redirectTo), {
     method: "POST",
     headers: { apikey: anon, "Content-Type": "application/json" },
@@ -193,10 +194,10 @@ async function supabaseSignUp(email: string, password: string, requestOrigin: st
   return parsed;
 }
 
-export async function supabaseResend(email: string, requestOrigin: string, send: typeof fetch = fetch, auth = supabaseAuth()): Promise<boolean> {
+export async function supabaseResend(email: string, requestOrigin: string, send: typeof fetch = fetch, auth = supabaseAuth(), v3 = false): Promise<boolean> {
   const { url, anon } = auth;
   if (!url || !anon) return false;
-  const redirectTo = signupConfirmUrl(requestOrigin);
+  const redirectTo = signupConfirmUrl(requestOrigin, v3);
   try {
     const response = await send(gotrueEndpoint(url, "/auth/v1/resend", redirectTo), {
       method: "POST",
@@ -238,13 +239,17 @@ export async function startSignup(input: {
   meta: RequestMeta;
   consent?: boolean;
   unitQrHandle?: string;
+  v3?: boolean;
+  entryCheck?: typeof SIGNUP_ENTRY_CHECKED;
 }): Promise<
   | { ok: true; status: "verify"; email: string; devToken: string | null; mail?: SignupMailFlag; unitQrBound?: true }
   | { ok: true; status: "firm"; token: string; unitQrBound?: true }
   | { ok: false; error: SignupError }
 > {
-  if (input.unitQrHandle && !await readUnitQrContext(input.unitQrHandle)) return { ok: false, error: "required" };
   if (input.consent !== true) return { ok: false, error: "consent" };
+  if (input.entryCheck !== SIGNUP_ENTRY_CHECKED && await brandV3SignupEnabled() !== (input.v3 === true)) return { ok: false, error: "required" };
+  if (input.v3 && !await signupSchemaReady()) return { ok: false, error: "required" };
+  if (input.unitQrHandle && !await readUnitQrContext(input.unitQrHandle)) return { ok: false, error: "required" };
   const acceptedAt = new Date();
   const metadata = signupConsentMetadata(acceptedAt);
   const email = normalizeEmail(input.email);
@@ -254,9 +259,10 @@ export async function startSignup(input: {
     if (input.password !== input.confirm) return { kind: "mismatch" as const };
     if (!passwordAcceptable(input.password)) return { kind: "weak" as const };
     const existing = await findUser(client, email);
-    const code = await draftCode(client, input.partnerCode, input.meta.ip);
+    const code = input.v3 ? await draftCode(client, input.partnerCode, input.meta.ip).catch(() => null) : await draftCode(client, input.partnerCode, input.meta.ip);
     if (!existing) return { kind: "new" as const, code };
     const matches = await passwordMatches(client, existing.id, input.password);
+    if (input.v3 && !matches) return { kind: "weak" as const };
     return { kind: "existing" as const, existing, matches, code };
   });
   if (looked.kind === "email" || !email) return { ok: false, error: "email" };
@@ -267,16 +273,15 @@ export async function startSignup(input: {
     const { existing, matches, code } = looked;
     if (existing.has_firm || existing.email_confirmed_at) {
       if (existing.email_confirmed_at && matches && !existing.has_firm) {
-        if (input.unitQrHandle && !await inTx((client) => bindUnitQrOn(client, input.unitQrHandle!, existing.id))) {
-          return { ok: false, error: "required" };
-        }
-        await inTx((client) =>
-          client.query(
+        await inTx(async (client) => {
+          await guardSignupUser(client, existing.id, input.v3 === true, true);
+          if (input.unitQrHandle && !await bindUnitQrOn(client, input.unitQrHandle, existing.id)) throw new UnitQrContextUnavailableError();
+          return client.query(
             `INSERT INTO signup_drafts (user_id, partner_code) VALUES ($1, $2)
              ON CONFLICT (user_id) DO UPDATE SET partner_code = EXCLUDED.partner_code`,
             [existing.id, code],
-          ),
-        );
+          );
+        });
         await writeConsent(existing.id, "signup", acceptedAt);
         const token = await createSession(existing.id, true, input.meta);
         return { ok: true, status: "firm", token, ...(input.unitQrHandle ? { unitQrBound: true as const } : {}) };
@@ -288,12 +293,14 @@ export async function startSignup(input: {
     // Consent only after the password matches. A wrong password still returns the verify
     // page, so knowing an unconfirmed email cannot stamp this account. That person's
     // own first login hits the re-consent gate.
-    if (matches) await writeConsent(existing.id, "signup", acceptedAt);
     const token = await inTx(async (client) => {
+      if (matches) await guardSignupUser(client, existing.id, input.v3 === true, true);
+      else if (await brandV3SignupEnabled(client)) throw new Error("signup lane unavailable");
       if (matches && input.unitQrHandle && !await bindUnitQrOn(client, input.unitQrHandle, existing.id)) return null;
-      return finishUnconfirmed(client, existing.id, email, code);
+      return finishUnconfirmed(client, existing.id, email, code, matches ? input.v3 === true : undefined);
     });
     if (token === null) return { ok: false, error: "required" };
+    if (matches) await writeConsent(existing.id, "signup", acceptedAt);
     return { ok: true, status: "verify", email, devToken: signupLinksExposed() ? token : null, ...(matches && input.unitQrHandle ? { unitQrBound: true as const } : {}) };
   }
 
@@ -309,7 +316,7 @@ export async function startSignup(input: {
   if (!auth.url) {
     remote = null;
   } else if (!appMail) {
-    const legacy = await supabaseSignUp(email, input.password, input.origin, metadata);
+    const legacy = input.v3 ? await supabaseSignUp(email, input.password, input.origin, metadata, true) : await supabaseSignUp(email, input.password, input.origin, metadata);
     if (legacy === "duplicate") return { ok: false, error: "duplicate" };
     if (legacy === "unavailable") return { ok: false, error: "required" };
     remote = legacy;
@@ -324,6 +331,7 @@ export async function startSignup(input: {
       password: input.password,
       data: metadata,
       origin: input.origin,
+      v3: input.v3,
     });
     if (!issued.ok) {
       if (issued.error === "duplicate") return { ok: false, error: "duplicate" };
@@ -345,8 +353,9 @@ export async function startSignup(input: {
       );
       userId = inserted.rows[0].id;
     }
+    await guardSignupUser(client, userId, input.v3 === true, true);
     if (input.unitQrHandle && !await bindUnitQrOn(client, input.unitQrHandle, userId)) throw new UnitQrContextUnavailableError();
-    return finishUnconfirmed(client, userId, email, looked.code);
+    return finishUnconfirmed(client, userId, email, looked.code, input.v3 === true);
   }).catch((error: unknown) => {
     if (error instanceof UnitQrContextUnavailableError) return "qr-unavailable" as const;
     const code = typeof error === "object" && error && "code" in error ? String((error as { code: unknown }).code) : "";
@@ -363,7 +372,7 @@ export async function startSignup(input: {
     return { ok: true, status: "firm", token, ...(input.unitQrHandle ? { unitQrBound: true as const } : {}) };
   }
   if (hashedToken) {
-    const delivered = await deliverSignupMail(email, hashedToken, input.origin, userId);
+    const delivered = await deliverSignupMail(email, hashedToken, input.origin, userId, input.v3);
     if (!delivered) mail = "failed";
   }
   return { ok: true, status: "verify", email, devToken: signupLinksExposed() ? saved : null, ...(mail ? { mail } : {}), ...(input.unitQrHandle ? { unitQrBound: true as const } : {}) };
@@ -378,6 +387,7 @@ export async function resendSignup(emailRaw: string, origin: string, ip?: string
     return existing.id;
   });
   if (!userId) return { devToken: null as string | null };
+  const v3 = Boolean(await signupCohort(userId));
   if (!stagingSignupMailAllowed(email)) {
     return { devToken: null as string | null, mail: "failed" as const };
   }
@@ -387,21 +397,21 @@ export async function resendSignup(emailRaw: string, origin: string, ip?: string
     // generate_link rotates the confirmation token. Do that only when a send is allowed.
     const gate = await gateSignupMail(userId, email, ip);
     if (gate !== "ok") return { devToken: null as string | null, mail: (gate === "wait" ? "wait" : "failed") as SignupMailFlag };
-    const issued = await createSignupLink({ email, origin });
+    const issued = await createSignupLink({ email, origin, v3 });
     if (!issued.ok) {
       console.warn(`signup mail failed ${issued.error}`);
       return { devToken: null as string | null, mail: "failed" as const };
     }
-    const token = await inTx((client) => rotateVerification(client, userId, email));
-    const delivered = await deliverSignupMail(email, issued.hashedToken, origin, userId);
+    const token = await inTx((client) => rotateVerification(client, userId, email, v3));
+    const delivered = await deliverSignupMail(email, issued.hashedToken, origin, userId, v3);
     return { devToken: signupLinksExposed() ? token : null, ...(delivered ? {} : { mail: "failed" as const }) };
   }
   // A rejected or ambiguous remote request must not invalidate the local token.
   // The provider controls its own token and may already have rotated it on a timeout.
-  if (auth.url && !(await supabaseResend(email, origin))) {
+  if (auth.url && !(await supabaseResend(email, origin, fetch, auth, v3))) {
     return { devToken: null as string | null, mail: "failed" as const };
   }
-  const token = await inTx((client) => rotateVerification(client, userId, email));
+  const token = await inTx((client) => rotateVerification(client, userId, email, v3));
   return { devToken: signupLinksExposed() ? token : null };
 }
 
@@ -433,7 +443,12 @@ export async function changeSignupEmail(input: {
     if (taken && taken.id !== existing.id) return { ok: false as const, error: "duplicate" as const };
     return { ok: true as const, id: existing.id };
   });
-  if (!checked.ok) return checked;
+  if (!checked.ok) {
+    const reconciled = await inTx(client => findUser(client, next));
+    if (reconciled && await signupCohort(reconciled.id)) return changeSignupEmailV3Core(input);
+    return checked;
+  }
+  if (await signupCohort(checked.id)) return changeSignupEmailV3Core(input);
   if (!stagingSignupMailAllowed(next)) {
     return { ok: true as const, email: current, devToken: null, mail: "failed" as const };
   }
@@ -469,7 +484,7 @@ export async function changeSignupEmail(input: {
       await client.query(`UPDATE auth.users SET email = $2, email_confirmed_at = NULL, updated_at = now() WHERE id = $1`, [checked.id, next]);
     }
     await client.query(`UPDATE profiles SET email = $2 WHERE id = $1`, [checked.id, next]);
-    return rotateVerification(client, checked.id, next);
+    return rotateVerification(client, checked.id, next, false);
   });
   if (appMail && hashedToken) {
     const delivered = await deliverSignupMail(next, hashedToken, input.origin, checked.id);
@@ -486,21 +501,96 @@ export async function changeSignupEmail(input: {
   return { ok: true as const, email: next, devToken: signupLinksExposed() ? token : null };
 }
 
+
+async function changeSignupEmailV3Core(input: {
+  currentEmail: string; password: string; nextEmail: string; origin: string; ip?: string | null;
+}) {
+  const current = normalizeEmail(input.currentEmail), next = normalizeEmail(input.nextEmail);
+  if (!current || !next) return { ok: false as const, error: "email" as const };
+  return inTx(async client => {
+    // Reconcile a previous remote-success/local-failure by checking the target identity too.
+    const candidate = await findUser(client, current) ?? await findUser(client, next);
+    if (!candidate) return { ok: false as const, error: "duplicate" as const };
+    await lockSignupUser(client, candidate.id);
+    const existing = await findUser(client, current) ?? await findUser(client, next);
+    if (!existing || existing.id !== candidate.id || existing.email_confirmed_at || existing.has_firm
+      || !await passwordMatches(client, existing.id, input.password)) return { ok: false as const, error: "duplicate" as const };
+    const taken = await findUser(client, next);
+    if (taken && taken.id !== existing.id) return { ok: false as const, error: "duplicate" as const };
+    if (!stagingSignupMailAllowed(next)) return { ok: true as const, email: current, devToken: null, mail: "failed" as const };
+    const {url,service} = supabaseAuth();
+    const appMail = Boolean(url) && signupMailVia() !== "supabase";
+    if (url && !service) return { ok: false as const, error: "required" as const };
+    if (appMail) {
+      const gate = await gateSignupMail(existing.id,next,input.ip);
+      if(gate!=="ok") return {ok:true as const,email:current,devToken:null,mail: gate==="wait" ? "wait" as const : "failed" as const};
+    }
+    let actual = current;
+    if(url) {
+      // Read provider identity before retry, never infer remote success from the posted email.
+      let remote;
+      try {
+        const response=await fetch(`${url}/auth/v1/admin/users/${existing.id}`,{headers:{apikey:service,Authorization:`Bearer ${service}`}});
+        if(!response.ok) return {ok:false as const,error:"required" as const};
+        remote=await response.json() as {id?:string;email?:string;email_confirmed_at?:string};
+      } catch {return {ok:false as const,error:"required" as const};}
+      if(remote.id!==existing.id || remote.email_confirmed_at || ![current,next].includes(normalizeEmail(remote.email || "") || "")) return {ok:false as const,error:"required" as const};
+      actual=normalizeEmail(remote.email || "")!;
+      if(actual!==next) {
+        try {
+          const response=await fetch(`${url}/auth/v1/admin/users/${existing.id}`,{method:"PUT",headers:{apikey:service,Authorization:`Bearer ${service}`,"Content-Type":"application/json"},body:JSON.stringify({email:next,email_confirm:false})});
+          // On an unknown outcome invalidate local links; no automatic mail retry.
+          if(!response.ok) return {ok:false as const,error:"required" as const};
+        } catch {
+          await client.query("UPDATE signup_verifications SET used_at=now() WHERE user_id=$1 AND used_at IS NULL",[existing.id]);
+          return {ok:true as const,email:current,devToken:null,mail:"failed" as const};
+        }
+      }
+    } else {
+      await client.query("UPDATE auth.users SET email=$2,updated_at=now() WHERE id=$1 AND email_confirmed_at IS NULL",[existing.id,next]);
+    }
+    await client.query("UPDATE profiles SET email=$2 WHERE id=$1",[existing.id,next]);
+    await client.query("UPDATE signup_verifications SET used_at=now() WHERE user_id=$1 AND used_at IS NULL",[existing.id]);
+    // Provider confirmation can race the network request. Refuse local rotation if it won.
+    const latest=await findUser(client,next);
+    if(!latest || latest.id!==existing.id || latest.email_confirmed_at || latest.has_firm) return {ok:false as const,error:"required" as const};
+    let hashedToken:string|null=null;
+    if(appMail) {
+      try {
+        const issued=await createSignupLink({email:next,origin:input.origin,v3:true});
+        if(!issued.ok) return {ok:true as const,email:next,devToken:null,mail:"failed" as const};
+        hashedToken=issued.hashedToken;
+      } catch {return {ok:true as const,email:next,devToken:null,mail:"failed" as const};}
+    }
+    const token=await rotateVerification(client,existing.id,next,true);
+    if(hashedToken) {
+      const delivered=await deliverSignupMail(next,hashedToken,input.origin,existing.id,true).catch(()=>false);
+      return {ok:true as const,email:next,devToken:signupLinksExposed()?token:null,...(delivered?{}:{mail:"failed" as const})};
+    }
+    if(url && !await supabaseResend(next,input.origin,fetch,supabaseAuth(),true)) return {ok:true as const,email:next,devToken:null,mail:"failed" as const};
+    return {ok:true as const,email:next,devToken:signupLinksExposed()?token:null};
+  });
+}
+
 export async function confirmSignupToken(token: string, meta: RequestMeta) {
-  const raw = token.trim();
-  if (!raw) return { ok: false as const, error: "expired" as const };
-  const row = await query<{ user_id: string; email: string }>(
-    `UPDATE signup_verifications
-        SET used_at = now()
-      WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now()
-      RETURNING user_id::text, email`,
-    [sha256(raw)],
-  );
-  const hit = row.rows[0];
-  if (!hit) return { ok: false as const, error: "expired" as const };
-  await markConfirmed(hit.user_id, hit.email);
-  const sessionToken = await createSession(hit.user_id, true, meta);
-  return { ok: true as const, token: sessionToken };
+  const raw=token.trim();
+  if(!raw) return {ok:false as const,error:"expired" as const};
+  const hit=await inTx(async client=>{
+    const candidate=await client.query<{user_id:string}>("SELECT user_id::text FROM signup_verifications WHERE token_hash=$1",[sha256(raw)]);
+    if(!candidate.rows[0]) return null;
+    await lockSignupUser(client,candidate.rows[0].user_id);
+    const used=await client.query<{user_id:string;email:string}>(`UPDATE signup_verifications SET used_at=now()
+      WHERE token_hash=$1 AND used_at IS NULL AND expires_at>now()
+      AND EXISTS(SELECT 1 FROM auth.users u WHERE u.id=signup_verifications.user_id AND lower(u.email)=lower(signup_verifications.email))
+      RETURNING user_id::text,email`,[sha256(raw)]);
+    const row=used.rows[0]; if(!row)return null;
+    await client.query("UPDATE auth.users SET email_confirmed_at=coalesce(email_confirmed_at,now()),updated_at=now() WHERE id=$1",[row.user_id]);
+    await recordFunnel("email_confirmed",{userId:row.user_id,email:row.email},client);
+    await writeAudit(null,row.user_id,"email_confirmed",{email:row.email},client);
+    return row;
+  });
+  if(!hit)return {ok:false as const,error:"expired" as const};
+  return {ok:true as const,token:await createSession(hit.user_id,true,meta)};
 }
 
 /** Record a confirm JWT so a second presentation is rejected. The raw token is not stored. */
@@ -547,6 +637,8 @@ export async function confirmSupabaseAccessToken(accessToken: string, meta: Requ
   const body = (await response.json()) as { id?: string; email?: string; email_confirmed_at?: string | null };
   if (!body.id || !body.email_confirmed_at) return { ok: false as const, error: "expired" as const };
   const email = normalizeEmail(body.email || "") || body.email || "";
+  const current = await query("SELECT 1 FROM auth.users WHERE id=$1 AND lower(email)=lower($2) AND email_confirmed_at IS NOT NULL", [body.id,email]);
+  if (!current.rows[0]) return {ok:false as const,error:"expired" as const};
   await markConfirmed(body.id, email);
   const sessionToken = await createSession(body.id, true, meta);
   return { ok: true as const, token: sessionToken };
@@ -565,6 +657,8 @@ export async function confirmSupabaseTokenHash(tokenHash: string, type: "signup"
   const user = parseGotrueUserId(await response.json().catch(() => ({})));
   if (!user) return { ok: false as const, error: "expired" as const };
   const email = normalizeEmail(user.email) || user.email;
+  const current = await query("SELECT 1 FROM auth.users WHERE id=$1 AND lower(email)=lower($2) AND email_confirmed_at IS NOT NULL", [user.id,email]);
+  if (!current.rows[0]) return {ok:false as const,error:"expired" as const};
   await markConfirmed(user.id, email);
   const sessionToken = await createSession(user.id, true, meta);
   return { ok: true as const, token: sessionToken };
@@ -615,9 +709,15 @@ export async function createFirm(input: {
   partnerLocale?: string;
   partnerMeta?: PartnerRequestMeta;
   partnerRuntime?: PartnerRuntime;
+  v3?: boolean;
+  entryCheck?: typeof SIGNUP_ENTRY_CHECKED;
+  ip?: string | null;
 }) {
+  if (input.entryCheck !== SIGNUP_ENTRY_CHECKED && await brandV3SignupEnabled() !== (input.v3 === true)) return { ok: false as const, error: "required" as const };
+  if (input.v3 && input.kind !== "firm") return { ok: false as const, error: "required" as const };
   const gate = await passConsentGate(input.userId, "reconsent", input.consent === true, input.consentRepo);
   if (!gate.ok) return { ok: false as const, error: "consent" as const };
+  if (!input.v3 && input.entryCheck !== SIGNUP_ENTRY_CHECKED && await signupCohort(input.userId)) return { ok: false as const, error: "required" as const };
   const partnerDocuments = await signupPartnerDocuments(
     input.partnerLocale ?? countryByCode(input.country).locale, input.partnerRuntime,
   );
@@ -637,7 +737,18 @@ export async function createFirm(input: {
 
   const created = await withClient(async (client) => {
     await client.query("BEGIN");
-    try {
+    // Both a new firm and an idempotent retry finish at the shared commit below.
+    const createOrReadFirm = async () => {
+      const existingOrg = await guardSignupUser(client, input.userId, input.v3 === true);
+      if (existingOrg) {
+        const prior = await client.query<{name: string; sandbox_id: string}>(`SELECT o.name,s.id::text AS sandbox_id FROM organizations o
+          LEFT JOIN organizations s ON s.live_org_id=o.id AND s.environment='sandbox' WHERE o.id=$1`, [existingOrg]);
+        return { orgId: existingOrg, sandboxId: prior.rows[0]?.sandbox_id, firmName: prior.rows[0]?.name ?? "", dupName: false, redeemed: null, requestedCode: null };
+      }
+      const identity = await client.query("SELECT email FROM auth.users WHERE id=$1 AND email_confirmed_at IS NOT NULL", [input.userId]);
+      if (input.v3 && (!identity.rows[0] || identity.rows[0].email.toLowerCase() !== input.email.toLowerCase())) throw new Error("confirmed identity required");
+      const preview = input.v3 ? await previewPartnerCodeLimited(input.partnerCode, input.ip ?? null, client).catch(() => ({state: "invalid" as const})) : null;
+      const finalCode = input.v3 ? preview?.state === "valid" ? preview.code : null : usableCode;
       const dup = await client.query(
         `SELECT 1 FROM organizations WHERE environment = 'live' AND lower(btrim(name)) = lower(btrim($1)) LIMIT 1`,
         [firmName],
@@ -651,7 +762,7 @@ export async function createFirm(input: {
          ) VALUES (
            $1, $2, $3, $4, $5, $6,
            $7, 'free', $8::jsonb, $9,
-           $10, $11, $12, $13, $14, 'v2'
+           $10, $11, $12, $13, $14, $15
          ) RETURNING id::text`,
         [
           firmName,
@@ -661,16 +772,18 @@ export async function createFirm(input: {
           profile.locale,
           profile.timezone,
           kind === "firm",
-          JSON.stringify({ plan: { tier: "free", trialUntil: null }, signup: { source: "v2" }, country: profile.code }),
+          JSON.stringify({ plan: { tier: "free", trialUntil: null }, ...(input.v3 ? {} : { signup: { source: "v2" } }), country: profile.code }),
           input.userId,
           kind,
           contactName,
           normalizePhone(input.phone, callingCode) ?? (input.phone.trim() || null),
           input.email,
           Boolean(dup.rows[0]),
+          input.v3 ? null : "v2",
         ],
       );
       const orgId = inserted.rows[0].id;
+      if (input.v3) await client.query(`UPDATE organizations SET feature_flags=feature_flags || '{"brand_v2":true,"brand_v3":true}'::jsonb WHERE id=$1`, [orgId]);
       await client.query(
         `INSERT INTO org_members (org_id, user_id, role, is_billing_owner, status)
          VALUES ($1, $2, 'admin', true, 'active')`,
@@ -679,7 +792,7 @@ export async function createFirm(input: {
       await client.query(`UPDATE profiles SET display_name = $2, email = $3 WHERE id = $1`, [input.userId, contactName, input.email]);
       await insertSignupPartnerConsentOn(client, orgId, input.userId, partnerDocuments, input.partnerMeta ?? { ip: null, ua: null });
       let redeemed = null as Awaited<ReturnType<typeof redeemPartnerCode>>;
-      if (usableCode) redeemed = await redeemPartnerCode(client, { orgId, code: usableCode, where: "signup" });
+      if (finalCode) redeemed = await redeemPartnerCode(client, { orgId, code: finalCode, where: "signup" });
       await client.query(`DELETE FROM signup_drafts WHERE user_id = $1`, [input.userId]);
       const sandboxId = await seedSandboxForNewFirm(client, orgId, input.userId);
       await writeAudit(orgId, input.userId, "firm_created", {
@@ -697,8 +810,19 @@ export async function createFirm(input: {
         email: input.email,
         detail: { kind, dupName: Boolean(dup.rows[0]) },
       }, client);
-      await client.query("COMMIT");
+      if (input.v3) {
+        await client.query("INSERT INTO app.b005_firm_admissions(org_id,signup_user_id) VALUES($1,$2)", [orgId,input.userId]);
+        await client.query(`INSERT INTO app.b005_firm_admission_events(org_id,request_id,from_status,to_status,executor,reason,authorization_ref)
+          VALUES($1,gen_random_uuid(),NULL,'pending',session_user,'company signup','MGT-159/PR-099')`, [orgId]);
+        await client.query("UPDATE app.b005_signup_cohorts SET live_org_id=$2 WHERE user_id=$1", [input.userId,orgId]);
+        await client.query("UPDATE organizations SET signup_admission_state='pending' WHERE id=$1", [orgId]);
+      }
       return { orgId, sandboxId, firmName, dupName: Boolean(dup.rows[0]), redeemed, requestedCode: input.partnerCode.trim() || null };
+    };
+    try {
+      const result = await createOrReadFirm();
+      await client.query("COMMIT");
+      return result;
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;

@@ -129,7 +129,7 @@ test('MGT-110-AC11 ordinary record forwards displayed source revision independen
 test('MGT-110-AC11 overload preserves merged lock order, validation and writes byte-for-byte except source contract',async()=>{
  const {readFileSync}=await import('node:fs');
  const original=readFileSync('supabase/migrations/20261127100000_b011_mgt110_receipts.sql','utf8').match(/CREATE FUNCTION app\.b011_receipt_write\([\s\S]*?END \$\$;/)![0];
- const sql=readFileSync('supabase/migrations/20261127150000_b011_receipt_record_stale.sql','utf8');
+ const sql=readFileSync('supabase/migrations/20261127200000_b011_receipt_record_stale.sql','utf8');
  const current=sql.match(/CREATE FUNCTION app\.b011_receipt_write\([\s\S]*?END \$\$;/)![0];
  const check=" IF p_receipt IS NULL AND p_expected_source IS DISTINCT FROM total.revision THEN RETURN '{\"status\":\"stale\"}'; END IF;\n";
  assert.ok(current.includes(check));

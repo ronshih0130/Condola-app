@@ -974,8 +974,34 @@ test("B-011 S1a/S1b gateways and helpers are in the function-privilege probe; th
   assert.doesNotMatch(sql.replace(/--[^\n]*/g, ""), /CREATE OR REPLACE FUNCTION app\.mf3_|GRANT[^;]*TO (anon|authenticated)|\bCASCADE\b/);
 });
 
+// TEN-57 AC6 / design r3.1: all new callable SQL is service-only; phase0 baselines remain frozen.
+test("B-089 gateways and private tables are included in the catalog privilege probe", () => {
+  const sql = read("supabase/migrations/20261127130000_b089_tenant_intent.sql");
+  assert.equal((sql.match(/ENABLE ROW LEVEL SECURITY/g) ?? []).length, 8);
+  assert.doesNotMatch(sql, /GRANT (?:ALL|SELECT|INSERT|UPDATE|DELETE) ON /);
+  assert.match(read("scripts/check-function-privileges.sh"), /B-089 service-only notice\/intent ACL/);
+});
+
+
+test("TEN-57 AC6/7: authenticated notice projection has a narrow catalog ACL exception", () => {
+  const sql = read("supabase/migrations/20261127130000_b089_tenant_intent.sql");
+  assert.match(sql, /REVOKE ALL ON FUNCTION app\.b089_effective_move_out_notices\(uuid,date\) FROM PUBLIC,anon,authenticated,service_role;/);
+  assert.match(sql, /GRANT EXECUTE ON FUNCTION app\.b089_effective_move_out_notices\(uuid,date\) TO authenticated;/);
+  const probe = read("scripts/check-function-privileges.sh");
+  assert.ok(probe.includes("has_function_privilege('authenticated',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname='b089_effective_move_out_notices')"));
+  assert.ok(probe.includes("has_function_privilege('service_role',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname NOT IN ('b089_immutable','b089_effective_move_out_notices'))"));
+});
+
+test("B-005 S4a enablement is owner-only with pinned search path and no service-role grant", () => {
+  const sql=read("supabase/migrations/20261127180000_b005_s4a_signup.sql");
+  assert.match(sql,/REVOKE ALL ON FUNCTION app\.b005_enable_firm\(uuid,uuid,text,text,text,text,boolean\) FROM PUBLIC,anon,authenticated,service_role/);
+  assert.match(sql,/RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp/);
+  assert.doesNotMatch(sql,/GRANT[^;]*b005_enable_firm/);
+  assert.doesNotMatch(sql,/b005_revert/);
+});
+
 test("MGT-110-AC11 both receipt signatures are pinned service-only; legacy is inert",()=>{
- const sql=read("supabase/migrations/20261127150000_b011_receipt_record_stale.sql");
+ const sql=read("supabase/migrations/20261127200000_b011_receipt_record_stale.sql");
  assert.equal((sql.match(/SECURITY DEFINER SET search_path=pg_catalog,pg_temp/g)??[]).length,2);
  assert.equal((sql.match(/FROM PUBLIC,anon,authenticated;/g)??[]).length,2);
  assert.equal((sql.match(/TO service_role;/g)??[]).length,2);
