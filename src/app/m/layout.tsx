@@ -11,7 +11,7 @@ import { requireCurrentConsent } from "@/server/consent-gate";
 import { demoModeEnabled } from "@/server/demo";
 import { can, hasPersonalReminders, noPermHref } from "@/server/perms";
 import { loadManagerChrome } from "@/server/queries";
-import { getSession } from "@/server/session";
+import { getSession } from "@/server/staff-entry-session";
 import { trialBannerFor } from "@/server/b056-trial";
 import { TrialBanner } from "@/components/b056-trial-banner";
 

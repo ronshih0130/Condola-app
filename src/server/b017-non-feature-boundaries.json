@@ -249,7 +249,7 @@
   },
   "src/app/signup/firm/page.tsx#FirmPage": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants",
-    "sha256": "9a1aa991d46725e8ed788ec441ba7a65797936302fc9f1dbd5489c000d0414ab"
+    "sha256": "8d8a9e091a7aad00811e18bf57096ba8aa3f82fa4a8bd3782b04455ebdb3e11e"
   },
   "src/app/reset/[token]/page.tsx#ResetPage": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants",
@@ -691,7 +691,7 @@
   },
   "src/app/signup/waiting/page.tsx#WaitingPage": {
     "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
-    "sha256": "e6be93a236998fdad6d8eb398129f59ce683f9df8d9962c1f4899224a8d5b179"
+    "sha256": "f15fd85ce58de0d19a5ac5c41f4d89d5e00b0985812442619c8c69a70c84144e"
   },
   "src/server/signup-v3.ts#previewSignupV3": {
     "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",

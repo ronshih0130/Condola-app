@@ -87,11 +87,11 @@ test('MGT-161 AC1: getSession waiting redirect is page-only and valid sessions b
     let admissionReads=0;
     const h=new Headers({'x-pathname':scenario.path,...(scenario.action?{'next-action':'x'}:{})});
     const valid={kind:'tenant',orgId:'A'};
-    const {getSession}=compile('src/server/session.ts',{
-      'react':{cache:()=>async()=>scenario.valid?valid:null},'next/headers':{headers:async()=>h},
+    const {getSession}=compile('src/server/staff-entry-session.ts',{
+      './session':{readSession:async()=>scenario.valid?valid:null},'next/headers':{headers:async()=>h},
       'next/navigation':{redirect:(path:string)=>{throw Error(path);}},
       './org-scope':{readEnvChoice:async()=>({preferred:'pending-B'})},
-      './signup':{readSignupIdentity:async()=>({user_id:'u'})},
+      './signup':{readSignupIdentity:async()=>({user_id:'u',confirmed:new Date()})},
       './signup-admission':{readOwnSignupAdmission:async()=>{admissionReads++;return {status:scenario.pending?'pending':'enabled'};}},
     });
     if(scenario.valid){assert.equal(await getSession(),valid);assert.equal(admissionReads,0);}
@@ -106,4 +106,69 @@ test('MGT-159 AC2: INSERT guard treats missing OLD as NULL and rejects unknown t
   const guard=sql.split('CREATE FUNCTION app.b005_protect_admission()')[1].split('END $$;')[0];
   assert.match(guard,/IF TG_OP = 'UPDATE' THEN v_old := OLD.signup_admission_state/);
   assert.match(guard,/IS NOT TRUE THEN/);
+});
+
+test('MGT-161 AC1 / Reads fix: staff-entry never probes resolved roles or non-entry paths',async()=>{
+  for(const kind of ['staff','tenant','owner','vendor']) {
+    const session={kind,orgId:'A'};
+    const {getSession}=compile('src/server/staff-entry-session.ts',{
+      './session':{readSession:async()=>session},
+      'next/headers':{headers:()=>{throw Error('extra headers');}},
+      './signup':{readSignupIdentity:()=>{throw Error('extra identity');}},
+      './signup-admission':{readOwnSignupAdmission:()=>{throw Error('extra admission');}},
+    });
+    assert.equal(await getSession(),session);
+  }
+  for(const path of ['/t/pay','/o','/v/token','/vendor-account','/missing','/mischief','/api/data','/m']) {
+    let reads=0;
+    const {getSession}=compile('src/server/staff-entry-session.ts',{
+      './session':{readSession:async()=>null},
+      'next/headers':{headers:async()=>new Headers({'x-pathname':path})},
+      'next/navigation':{redirect:(to:string)=>{throw Error(to);}},
+      './org-scope':{readEnvChoice:async()=>null},
+      './signup':{readSignupIdentity:async()=>({user_id:'u',confirmed:null})},
+      './signup-admission':{readOwnSignupAdmission:async()=>{reads++;return {status:'pending'};}},
+    });
+    await assert.rejects(getSession(),{message:'/login'});
+    assert.equal(reads,0,path);
+  }
+});
+
+test('MGT-161 AC1 / Reads fix: waiting resolves access before admission, confirmed pending only',async()=>{
+  for(const kind of ['staff','tenant','owner',null]) {
+    let reads=0;
+    const page=compile('src/app/signup/waiting/page.tsx',{
+      'next/navigation':{redirect:(to:string)=>{throw Error(to);},notFound:()=>{throw Error('404');}},
+      'next/headers':{cookies:async()=>({get:()=>undefined})},
+      '@/server/signup':{readSignupIdentity:async()=>({user_id:'u',confirmed:new Date()})},
+      '@/server/org-scope':{readEnvChoice:async()=>null},
+      '@/server/session':{requestPrefs:async()=>({leaseId:null})},
+      '@/server/db':{withClient:async(fn:(c:unknown)=>unknown)=>fn({})},
+      '@/server/identity':{resolveIdentity:async()=>kind?{kind}:null},
+      '@/server/signup-admission':{readOwnSignupAdmission:async()=>{reads++;return {status:'pending',name:'Firm',email:'u***@example.test'};}},
+      '@/components/v3/signup/waiting':{WaitingV3:()=>null},
+    });
+    if(kind) await assert.rejects(page.default(),{message:kind==='staff'?'/m':kind==='owner'?'/o':'/t'});
+    else assert.ok(await page.default());
+    assert.equal(reads,kind?0:1);
+  }
+});
+
+test('MGT-161 AC1 / Reads fix: firm continuation bypasses cohort and admission for resolved access',async()=>{
+  for(const kind of ['staff','tenant','owner']) {
+    const page=compile('src/app/signup/firm/page.tsx',{
+      'next/navigation':{redirect:(to:string)=>{throw Error(to);}},
+      'next/headers':{cookies:async()=>({get:()=>undefined})},
+      '@/server/signup':{readSignupIdentity:async()=>({user_id:'u',confirmed:new Date(),org_id:'pending'})},
+      '@/server/org-scope':{readEnvChoice:async()=>null},
+      '@/server/session':{requestPrefs:async()=>({leaseId:null})},
+      '@/server/db':{withClient:async(fn:(c:unknown)=>unknown)=>fn({})},
+      '@/server/identity':{resolveIdentity:async()=>({kind})},
+      '@/server/signup-admission':{
+        signupCohort:()=>{throw Error('extra cohort');},
+        readOwnSignupAdmission:()=>{throw Error('extra admission');},
+      },
+    });
+    await assert.rejects(page.default({searchParams:Promise.resolve({})}),{message:kind==='staff'?'/m':kind==='owner'?'/o':'/t'});
+  }
 });

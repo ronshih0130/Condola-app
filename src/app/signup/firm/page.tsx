@@ -12,6 +12,11 @@ import { FirmSteps } from "@/components/firm-steps";
 import { actionAcceptReconsent } from "@/server/consent-actions";
 import { consentCoversCurrent, readConsent } from "@/server/consent";
 import { readSignupIdentity } from "@/server/signup";
+import { cookies } from "next/headers";
+import { resolveIdentity } from "@/server/identity";
+import { readEnvChoice } from "@/server/org-scope";
+import { PORTAL_ROLE_COOKIE } from "@/server/portal-role";
+import { withClient } from "@/server/db";
 import { requestPrefs } from "@/server/session";
 
 export const dynamic = "force-dynamic";
@@ -26,6 +31,14 @@ export default async function FirmPage({ searchParams }: { searchParams: Promise
   const identity = await readSignupIdentity();
   if (!identity) redirect("/signup");
   if (!identity.confirmed) redirect(`/signup/verify?email=${encodeURIComponent(identity.email)}`);
+  const prefs = await requestPrefs();
+  const choice = await readEnvChoice();
+  const jar = await cookies();
+  const resolved = await withClient(client => resolveIdentity(client, identity.user_id, {
+    preferredOrg: choice?.preferred ?? null, envCookie: choice?.environment ?? null,
+    path: "/signup/firm", portalCookie: jar.get(PORTAL_ROLE_COOKIE)?.value ?? null, leaseId: prefs.leaseId,
+  }));
+  if (resolved) redirect(resolved.kind === "staff" ? "/m" : resolved.kind === "owner" ? "/o" : "/t");
   const cohort = await signupCohort(identity.user_id);
   if (identity.org_id) {
     if (cohort && (await readOwnSignupAdmission(identity.user_id))?.status === "pending") redirect("/signup/waiting");
@@ -34,7 +47,6 @@ export default async function FirmPage({ searchParams }: { searchParams: Promise
   const continuation = firmContinuation(Boolean(cohort), await brandV3SignupEnabled());
   if (continuation === "start") redirect("/signup");
   if (continuation === "unavailable") return <SignupUnavailable />;
-  const prefs = await requestPrefs();
   const t = makeT(prefs.locale);
   if (!consentCoversCurrent(await readConsent(identity.user_id))) {
     return (

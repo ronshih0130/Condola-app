@@ -10,7 +10,7 @@ import { withClient } from "./db";
 import { resolveIdentity, type IdentityResolveCtx } from "./identity";
 import { readPartnerStateOn } from "./partner-consent";
 import { SESSION_COOKIE } from "./auth";
-import { readEnvChoice, ENV_COOKIE, ORG_COOKIE, type OrgEnvironment } from "./org-scope";
+import { ENV_COOKIE, ORG_COOKIE, type OrgEnvironment } from "./org-scope";
 import { PORTAL_ROLE_COOKIE } from "./portal-role";
 import { correctRetiredSampleAddresses, ensureSampleLoaded, ensureSandbox } from "./sandbox";
 import type { CalendarMode, Session } from "./types";
@@ -204,17 +204,6 @@ export const readSession = cache(readSessionOnce);
 
 export async function getSession(): Promise<Session> {
   const session = await readSession();
-  if (!session) {
-    // Only page navigations route to waiting; API/action denial contracts stay unchanged.
-    const path = (await headers()).get("x-pathname") || "";
-    if (!(await headers()).get("next-action") && (path.startsWith("/m") || path === "/auth/continue")) {
-      const { readSignupIdentity } = await import("./signup");
-      const { readOwnSignupAdmission } = await import("./signup-admission");
-      const identity = await readSignupIdentity();
-      const choice = await readEnvChoice();
-      if (identity && (await readOwnSignupAdmission(identity.user_id, choice?.preferred))?.status === "pending") redirect("/signup/waiting");
-    }
-    redirect("/login");
-  }
+  if (!session) redirect("/login");
   return session;
 }
