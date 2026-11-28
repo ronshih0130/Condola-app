@@ -177,7 +177,8 @@ for (const mode of ["record", "correct", "void", "conflict", "proof", "record-st
         assert.equal(writes.length, 0);
       }
       await button("儲存").click();
-      await page.getByText("已更正", { exact: true }).waitFor();
+      // Wait for the success toast itself: the historical 「已更正」 badge on the latest receipt row matches the same text.
+      await page.locator('[role="status"].v3-topup-toast').filter({ hasText: "已更正" }).waitFor();
       assert.equal(writes[0].form.expectedRevision, mode === "conflict" ? 2 : 1);
     }
   });

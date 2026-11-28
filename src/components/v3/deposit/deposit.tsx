@@ -162,7 +162,7 @@ export function DepositView({ initial, leaseId }: Props) {
     if (!conflict) return;
     const latestRow = draft?.row ? conflict.receipts.filter(row => row.receiptId === draft.row?.receiptId).sort((a, b) => b.revision - a.revision)[0] : undefined;
     if (draft?.row && (!latestRow || latestRow.eventType === "void")) { setView(conflict); setFailure(true); return; }
-    setView(conflict); setConflict(null); setWarning(null); setFailure(false);
+    setView(conflict); setConflict(null); setWarning(null);
     if (draft) setDraft({ ...draft, row: latestRow, requestId: freshId() });
   }
   const groups = view ? receiptHeads(view.receipts) : [];
@@ -184,11 +184,9 @@ export function DepositView({ initial, leaseId }: Props) {
         {!groups.length && <div className="deposit-empty"><p>尚無收到押金的紀錄。</p><p>租約上的 {money(view.agreedMinor)} 是約定金額。收到後在此處記一筆，可以分次記。</p></div>}
         {groups.map(group => {
           const head = group[group.length - 1], original = group[0], voided = head.eventType === "void", current = voided ? group[group.length - 2] ?? original : head;
-          // A historical correction is not completion of the correction still in the sheet.
-          const correcting = draft?.mode === "correct" && draft.row?.receiptId === head.receiptId;
           const label = <>{day(current.receivedOn)} 收到 {money(current.amountMinor)}</>;
           return <div className="deposit-row" key={head.receiptId}>
-            <div><b>{voided ? <s>{label}</s> : label} {voided ? <span className="deposit-mute">已作廢</span> : head.revision > 1 ? <span className="deposit-mute" hidden={correcting}>已更正</span> : null}</b>
+            <div><b>{voided ? <s>{label}</s> : label} {voided ? <span className="deposit-mute">已作廢</span> : head.revision > 1 ? <span className="deposit-mute">已更正</span> : null}</b>
               <p>{current.method ? methods[current.method] + "・" : ""}{actor(original)} 記錄</p>
               {voided ? <p>原因：{head.voidReason}・{actor(head)} {day(head.createdAt)} 作廢</p> : head.revision > 1 && <p>原本 {money(original.amountMinor)}，{actor(head)} {day(head.createdAt)} 更正</p>}
               {group.length > 1 && <details><summary>紀錄</summary>{group.map(row => <p key={row.revision}>{day(row.createdAt)}・{actor(row)}・{money(row.amountMinor)} {row.eventType === "void" ? "作廢" : row.eventType === "correct" ? "更正" : "記錄"} {row.proofId && <a href={query + "&action=proof&intentId=" + encodeURIComponent(row.proofId)}>收款證明</a>}</p>)}</details>}
