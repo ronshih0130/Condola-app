@@ -122,8 +122,24 @@ BEGIN
  END LOOP;
  RETURN NULL;
 END $$;
-CREATE CONSTRAINT TRIGGER b005_org_pair AFTER INSERT OR UPDATE OR DELETE ON public.organizations
- DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.b005_admission_consistent();
+-- WHEN is evaluated before queueing: legacy NULL-state writes must leave no
+-- deferred org event behind (backfills may ALTER organizations in the same tx).
+-- The check reads org id, environment and admission state, not org live_org_id.
+-- All updates with admission state, including id/environment changes, are covered;
+-- state removal is covered by IS DISTINCT FROM even when NEW state is NULL.
+CREATE CONSTRAINT TRIGGER b005_org_pair_insert AFTER INSERT ON public.organizations
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+ WHEN (NEW.signup_admission_state IS NOT NULL)
+ EXECUTE FUNCTION app.b005_admission_consistent();
+CREATE CONSTRAINT TRIGGER b005_org_pair_update AFTER UPDATE ON public.organizations
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+ WHEN (OLD.signup_admission_state IS DISTINCT FROM NEW.signup_admission_state
+       OR NEW.signup_admission_state IS NOT NULL)
+ EXECUTE FUNCTION app.b005_admission_consistent();
+CREATE CONSTRAINT TRIGGER b005_org_pair_delete AFTER DELETE ON public.organizations
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+ WHEN (OLD.signup_admission_state IS NOT NULL)
+ EXECUTE FUNCTION app.b005_admission_consistent();
 CREATE CONSTRAINT TRIGGER b005_cohort_pair AFTER INSERT OR UPDATE OR DELETE ON app.b005_signup_cohorts
  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.b005_admission_consistent();
 CREATE CONSTRAINT TRIGGER b005_admission_pair AFTER INSERT OR UPDATE OR DELETE ON app.b005_firm_admissions

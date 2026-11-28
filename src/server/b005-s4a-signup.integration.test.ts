@@ -311,3 +311,36 @@ test("MGT-159 AC2: tenant, removed, malformed and pending cookies preserve anoth
     assert.equal((await db.query("SELECT app.b056_member_paused($1,$2) AS blocked",[f.org,f.user])).rows[0].blocked,true);
   }
 }));
+
+// Spec-Change: .s4-ref/S4A-AMENDMENTS.md, Deferred trigger fix.
+for (const operation of ['INSERT', 'UPDATE', 'DELETE'] as const) {
+  test(`MGT-159 AC2: legacy ${operation} does not queue admission events before organizations DDL`,async()=>rollback(async()=>{
+    const org=randomUUID();
+    await db.query("INSERT INTO public.organizations(id,name,country_code,default_currency) VALUES($1,'Legacy DDL','TW','TWD')",[org]);
+    if(operation!=='INSERT') {
+      // Flush setup only, then restore deferred mode before the write under test.
+      await db.query("SET CONSTRAINTS ALL IMMEDIATE");
+      await db.query("SET CONSTRAINTS ALL DEFERRED");
+      if(operation==='UPDATE') await db.query("UPDATE public.organizations SET name='Legacy updated' WHERE id=$1",[org]);
+      else await db.query("DELETE FROM public.organizations WHERE id=$1",[org]);
+    }
+    await db.query("ALTER TABLE public.organizations ADD COLUMN b005_legacy_ddl_probe boolean");
+    // rollback() removes both fixture and column; no constraint flush before DDL.
+  }));
+}
+
+test("MGT-159 AC2: admitted org update still queues a deferred event and rejects inconsistent COMMIT",async()=>rollback(async()=>{
+  const f=await fixture();
+  await db.query("SET CONSTRAINTS ALL IMMEDIATE");
+  await db.query("SET CONSTRAINTS ALL DEFERRED");
+  await db.query("UPDATE public.organizations SET name='Admitted updated' WHERE id=$1",[f.org]);
+  await db.query("SAVEPOINT admitted_ddl");
+  await assert.rejects(db.query("ALTER TABLE public.organizations ADD COLUMN b005_admitted_ddl_probe boolean"),{
+    code:"55006",message:'cannot ALTER TABLE "organizations" because it has pending trigger events',
+  });
+  await db.query("ROLLBACK TO SAVEPOINT admitted_ddl");
+  // The owner transition guard permits this write; only deferred provenance
+  // validation rejects the missing enable event at the actual COMMIT boundary.
+  await db.query("UPDATE public.organizations SET signup_admission_state='enabled' WHERE id=$1",[f.org]);
+  await assert.rejects(db.query("COMMIT"),{code:"23514",message:"inconsistent signup admission"});
+}));
