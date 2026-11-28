@@ -1460,10 +1460,22 @@ test('B005 S4a OFF /signup matches baseline render and adds exactly one settings
   assert.equal(flagReads,1);
 });
 
+test('MGT-131-AC9 schedule S1 read/write registry: OFF and lookup error before input',async()=>{
+ const r34=await import('./r34-handover-schedule');
+ const session={orgId:'10000000-0000-4000-8000-000000000001',liveOrgId:'10000000-0000-4000-8000-000000000001',environment:'live',userId:'actor',sessionId:'session',kind:'staff',role:'admin'} as import('./types').Session;
+ for(const admission of [async()=>false,async()=>{throw new Error('lookup');}]) {
+  const deps={admission,readTransaction:async()=>assert.fail('read'),writeTransaction:async()=>assert.fail('write')};
+  const input=()=>assert.fail('input');
+  await assert.rejects(r34.readHandoverSchedule(session,input,deps),/errors.notFound/);
+  await assert.rejects(r34.saveHandoverSchedule(session,input,deps),/errors.notFound/);
+ }
+});
+
 // MGT-110-AC7/8: new page has no old counterpart. Compare the old lease
 // summary source at the fixed pre-UI SHA as well as exercising the actual lazy page gate.
 const depositPagePath = "src/app/m/leases/[id]/deposit/page.tsx";
 const DEPOSIT_UI_BASE = "174ca5541bb3637adc13e29060ca9e0f7fa75011";
+
 test("Round 33 deposit page registry: OFF or failed lookup precedes params, authority and receipt reads", async () => {
   const session = { orgId: ORG, kind: "staff", role: "admin" };
   for (const scenario of ["brand OFF", "brand failed", "deposit OFF", "deposit failed"]) {

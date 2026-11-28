@@ -736,5 +736,13 @@
   "src/server/signup-admission.ts#signupSchemaReady": {
     "reason": "MGT-159/161 internal auth/status-only helper: verified session user or password proof, no business-data authority; acquisition guard and shared admission deny remain mandatory.",
     "sha256": "270fd5731a4fd1be8322c35b7b5e6cbee4ad89a0ecc1e34f3dff56016ad73699"
+  },
+  "src/server/r34-handover-schedule.ts#readHandoverSchedule": {
+    "reason": "MGT-131-AC9 S1 service gateway, no route/action. Shared lazy admission calls r34_admission with scope, current session/consent and flags before input; SQL enforces live membership and native roles. Authenticated read projection admits accountant without leases.edit; writes additionally require effective leases.edit in admission, guardEffectiveSession and locked b089_context, rechecked after waits. Tests: r34-handover-schedule.test.ts and mgt131-handover-schedule.integration.test.ts. No tenant or owner projection.",
+    "sha256": "eafeafd34ae4713d1768a12240ac70c71aaff52c0f5d818be5b673ece38ca5a9"
+  },
+  "src/server/r34-handover-schedule.ts#saveHandoverSchedule": {
+    "reason": "MGT-131-AC9 S1 service gateway, no route/action. Shared lazy admission calls r34_admission with scope, current session/consent and flags before input; SQL enforces live membership and native roles. Authenticated read projection admits accountant without leases.edit; writes additionally require effective leases.edit in admission, guardEffectiveSession and locked b089_context, rechecked after waits. Tests: r34-handover-schedule.test.ts and mgt131-handover-schedule.integration.test.ts. No tenant or owner projection.",
+    "sha256": "961a1c64b0b9c144b1f16f53204fe8116e4cd2d5957f78877a793da5ba1b1d17"
   }
 }

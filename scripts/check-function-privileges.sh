@@ -209,6 +209,24 @@ BEGIN
 END $mf3_topup$;
 -- B-086 TEN-53 / MGT-156: all three tables are private and all entrypoints are service-only.
 -- B-089 service-only notice/intent ACL and phase0 probe (TEN-57 AC6).
+-- MGT-131-AC9: authenticated read projection; service-only write; helpers private.
+DO $r34$ DECLARE t text; f record; BEGIN
+ FOREACH t IN ARRAY ARRAY['handover_schedule_revisions','handover_schedule_receipts'] LOOP
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=('app.'||t)::regclass)
+   OR has_table_privilege('anon','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+   OR has_table_privilege('authenticated','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+   OR has_table_privilege('service_role','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+  THEN RAISE EXCEPTION 'R34 private table privilege leaked: %',t; END IF;
+ END LOOP;
+ FOR f IN SELECT * FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname LIKE 'r34_%' LOOP
+  IF f.proowner<>'postgres'::regrole OR NOT f.prosecdef
+   OR NOT ('search_path=pg_catalog, pg_temp'=ANY(f.proconfig))
+   OR has_function_privilege('anon',f.oid,'EXECUTE')
+   OR has_function_privilege('authenticated',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname IN ('r34_admission','r34_read_handover_schedule'))
+   OR has_function_privilege('service_role',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname='r34_save_handover_schedule')
+  THEN RAISE EXCEPTION 'R34 function privilege: %',f.proname; END IF;
+ END LOOP;
+END $r34$;
 DO $b089$ DECLARE t text; f record; BEGIN
  FOREACH t IN ARRAY ARRAY['b089_action_fact_producers','lease_party_intents','lease_party_intent_versions','lease_move_out_notices','lease_move_out_notice_versions','lease_intent_receipts','lease_intent_staff_actions','lease_intent_audit'] LOOP
   IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=('app.'||t)::regclass)
