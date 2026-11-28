@@ -14,7 +14,7 @@ import { signedPdfUploadedAt } from "@/server/paper-lease-history-time";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { getSession } from "@/server/session";
 import { tenantIntentEnabledForOrg } from "@/server/b089-tenant-intent";
-import { tenantEndedLeaseList, type TenantEndedLeaseSummary } from "@/server/tenant-lease-history";
+import { tenantLatestClosedLeaseForHandover } from "@/server/tenant-lease-history";
 import { B089_COPY } from "@/i18n/lanes/brand-v3-b089";
 import { TenantLeaseHandoverOnly, TenantLeaseV3Route } from "@/components/v3/tenant/lease-route";
 
@@ -29,20 +29,12 @@ export default async function TenantLeasePage() {
   const { session, lease } = await selectedLease(current);
   const t = makeT(session.locale);
   const dict = dictionary(session.locale);
-  // DS-2: the current picker omits ended leases and a single-lease tenant has no selection cookie.
-  // History is tenant-authorized but paged by UUID; compare dates across every page.
+  // DS-2: the current picker omits closed leases and a single-lease tenant has no selection cookie.
   if (intentEnabled && !lease) {
     try {
-      let latest: TenantEndedLeaseSummary | undefined;
-      let cursor: string | undefined;
-      const rank = (item: TenantEndedLeaseSummary) => [item.endsOn ?? item.startsOn, item.startsOn, item.leaseId].join("/");
-      do {
-        const history = await tenantEndedLeaseList(session, cursor);
-        if (history.state !== "ready") return <p>{B089_COPY.noLease}</p>;
-        for (const item of history.items) if (!latest || rank(item) > rank(latest)) latest = item;
-        cursor = history.nextCursor ?? undefined;
-      } while (cursor);
-      if (latest) return <TenantLeaseHandoverOnly session={session} leaseId={latest.leaseId} />;
+      const latest = await tenantLatestClosedLeaseForHandover(session);
+      if (latest.state !== "ready") return <p>{B089_COPY.noLease}</p>;
+      if (latest.leaseId) return <TenantLeaseHandoverOnly session={session} leaseId={latest.leaseId} />;
     } catch { return <p>{B089_COPY.noLease}</p>; }
   }
   if (!lease) return <p>{intentEnabled ? B089_COPY.noLease : t("i_empty")}</p>;

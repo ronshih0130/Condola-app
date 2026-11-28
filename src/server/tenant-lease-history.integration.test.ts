@@ -7,7 +7,7 @@ import { archiveCommand,archiveScope,archiveView } from './record-archive';
 import { uploadSignedLeasePdf } from './domain';
 import { writeSignedPdfDownload } from './audit';
 import { tenantSignedPdfDownload } from './tenant-signed-pdf-download';
-import { tenantEndedLeaseDetail,tenantEndedLeaseList,tenantEndedLeaseSignedPdf } from './tenant-lease-history';
+import { tenantEndedLeaseDetail,tenantEndedLeaseList,tenantEndedLeaseSignedPdf,tenantLatestClosedLeaseForHandover } from './tenant-lease-history';
 import { ORG_ID,ORG2_ID,USERS } from './ids';
 import { cloneTestDatabase } from './test-database-clone';
 import { disposableDbUrl } from './test-disposable-db';
@@ -117,4 +117,34 @@ test('more than 50 ended leases paginate without duplicates while another active
  const wanted=new Set([f.lease,...ids]),seen=new Set<string>();let cursor:string|undefined,pages=0;
  do{const result=await tenantEndedLeaseList(selected,cursor);assert.equal(result.state,'ready');if(result.state!=='ready')throw new Error('List unavailable');pages++;assert.ok(pages<10);for(const row of result.items){assert.equal(seen.has(row.leaseId),false);seen.add(row.leaseId);}cursor=result.nextCursor??undefined;}while(cursor!==undefined);
  assert.ok(pages>=2);for(const id of wanted)assert.ok(seen.has(id));assert.equal(seen.has(active),false);assert.equal(selected.leaseId,active);for(const bad of ['','bad','AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA'])assert.equal((await tenantEndedLeaseList(selected,bad)).state,'unavailable');
+});
+
+// TEN-58-AC1/AC2, hub #212 / approved DS-2 hub #215. Ron runs these DB tests.
+test('TEN-58-AC1/AC2 DS-2: closed handover reader admits a single terminated lease and isolates tenant/org',async()=>{
+ const actor=await tenant(),other=await tenant(),closed=await fixture(actor.contact,ORG_ID,'terminated');
+ assert.equal(actor.s.leaseId,null);
+ assert.deepEqual(await tenantLatestClosedLeaseForHandover(actor.s),{state:'ready',leaseId:closed.lease});
+ assert.deepEqual(await tenantLatestClosedLeaseForHandover(other.s),{state:'ready',leaseId:null});
+ // Same user has a valid tenant context in another org, but no lease there.
+ await query(`INSERT INTO contacts(org_id,user_id,is_tenant,display_name) VALUES($1,$2,true,'Synthetic tenant')`,[ORG2_ID,actor.s.userId]);
+ const foreign={...actor.s,orgId:ORG2_ID,liveOrgId:ORG2_ID};
+ assert.deepEqual(await tenantLatestClosedLeaseForHandover(foreign),{state:'ready',leaseId:null});
+ assert.deepEqual(await tenantEndedLeaseList(actor.s),{state:'ready',items:[],nextCursor:null});
+});
+
+test('TEN-58-AC1/AC2 DS-2: latest end date then id wins; active/pending excluded; history stays ended-only',async()=>{
+ const actor=await tenant();
+ const active=await fixture(actor.contact,ORG_ID,'active'),pending=await fixture(actor.contact,ORG_ID,'pending_signature');
+ await query(`UPDATE leases SET end_date='2099-12-31' WHERE id=ANY($1::uuid[])`,[[active.lease,pending.lease]]);
+ assert.deepEqual(await tenantLatestClosedLeaseForHandover(actor.s),{state:'ready',leaseId:null});
+ const ended=await fixture(actor.contact),terminated=await fixture(actor.contact,ORG_ID,'terminated');
+ await query(`UPDATE leases SET end_date='2091-12-31' WHERE id=$1`,[ended.lease]);
+ assert.deepEqual(await tenantLatestClosedLeaseForHandover(actor.s),{state:'ready',leaseId:ended.lease});
+ await query(`UPDATE leases SET end_date='2092-12-31' WHERE id=$1`,[terminated.lease]);
+ assert.deepEqual(await tenantLatestClosedLeaseForHandover(actor.s),{state:'ready',leaseId:terminated.lease});
+ await query(`UPDATE leases SET end_date='2092-12-31' WHERE id=$1`,[ended.lease]);
+ assert.deepEqual(await tenantLatestClosedLeaseForHandover(actor.s),{state:'ready',leaseId:[ended.lease,terminated.lease].sort().at(-1)});
+ const history=await tenantEndedLeaseList(actor.s);
+ assert.equal(history.state,'ready');if(history.state!=='ready')throw new Error('List unavailable');
+ assert.deepEqual(history.items.map(row=>[row.leaseId,row.status]),[[ended.lease,'ended']]);
 });

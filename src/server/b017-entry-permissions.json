@@ -367,6 +367,7 @@
   "src/server/tenant-directory.ts#tenantDirectory": "props.view",
   "src/server/tenant-directory.ts#tenantDirectoryHistory": "props.view",
   "src/server/tenant-lease-history.ts#tenantEndedLeaseList": null,
+  "src/server/tenant-lease-history.ts#tenantLatestClosedLeaseForHandover": null,
   "src/server/tenant-lease-history.ts#tenantEndedLeaseDetail": null,
   "src/server/tenant-lease-history.ts#tenantEndedLeaseSignedPdf": null,
   "src/server/tenant-payment-history.ts#tenantPaymentHistory": null,

@@ -331,7 +331,7 @@ async function runS3Page(pageSource: string, libSource: string, c: S3Case, param
     ...shared,
     "@/lib/tenant-lease": lib,
     "@/server/b089-tenant-intent": { tenantIntentEnabledForOrg: async () => { throw new Error("B089 gate while brand_v3 OFF"); } },
-    "@/server/tenant-lease-history": { tenantEndedLeaseList: async () => { assert.fail("ended history while brand_v3 OFF"); } },
+    "@/server/tenant-lease-history": { tenantLatestClosedLeaseForHandover: async () => { assert.fail("closed handover history while brand_v3 OFF"); }, tenantEndedLeaseList: async () => { assert.fail("ended history while brand_v3 OFF"); } },
     "@/i18n/lanes/brand-v3-b089": { B089_COPY: {} },
     "@/server/brand-v3": { brandV3EnabledForOrg: async (orgId: string) => { log.push(["flag", orgId]); return false; } },
     "@/server/consent-gate": { requireCurrentConsent: record("consent", undefined) },
