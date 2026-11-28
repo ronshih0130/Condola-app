@@ -185,10 +185,10 @@ export function TenantPayV3({ view, locale, place, company, brand, notice, ancho
 
 /**
  * RT-REPORT 「回報已繳・只報還差的」. Only the not-yet-reported rest can be sent (prefilled and the maximum). When
- * everything is reported there is no form, only the waiting line. 轉帳截圖 is hidden until attachments ship (B-086).
+ * everything is reported there is no form, only the waiting line. 轉帳截圖 is present only when B-086 is enabled.
  */
-export function TenantReportV3({ view, locale, company, owner, errorKey, renderId, action }: {
-  view: Ready; locale: Locale; company: string; owner: DraftOwner; errorKey: string | undefined; renderId: string; action: ReportAction;
+export function TenantReportV3({ view, locale, company, owner, errorKey, renderId, action, screenshots = false }: {
+  screenshots?: boolean; view: Ready; locale: Locale; company: string; owner: DraftOwner; errorKey: string | undefined; renderId: string; action: ReportAction;
 }) {
   const copy = brandV3TenantPayCopy(locale), t = makeT(locale);
   const { pay } = view;
@@ -201,7 +201,7 @@ export function TenantReportV3({ view, locale, company, owner, errorKey, renderI
     <h1 className="t-pay-lead">{copy.formTitle}</h1>
     <TenantPayRedo view={view} locale={locale} />
     <TenantPayWaiting view={view} locale={locale} company={company} />
-    {pay.canReport ? <TenantReportForm key={renderId} action={action} owner={owner} currency={view.currency} restMinor={pay.restMinor}
+    {pay.canReport ? <TenantReportForm key={renderId} screenshot={screenshots ? { company } : undefined} action={action} owner={owner} currency={view.currency} restMinor={pay.restMinor}
       defaults={{ amount: groupedMajor(pay.restMinor, view.currency), paidOn: view.today, last5: view.lastLast5 ?? "", note: "" }}
       lastUsed={view.lastLast5 !== null} needsLast5={view.currency.trim().toUpperCase() === "TWD"}
       serverError={errorKey ? { field: field as ReportField | null, message } : null} messages={messages}
@@ -282,9 +282,9 @@ export function TenantWithdrawV3({ view, report, locale, company, errorKey, rend
 }
 
 /** RT-REPORT opens on 「回報已繳」 (?report=1) or after a failed send (the action bounces back with ?error). */
-export function TenantPayState({ view, locale, place, company, brand, owner, mode, action, legacy, change, anchorMonth }: {
+export function TenantPayState({ view, locale, place, company, brand, owner, mode, action, legacy, change, anchorMonth, screenshots = false }: {
   view: TenantPayView; locale: Locale; place: string; company: string; brand: string; owner: DraftOwner; mode: TenantPayMode; action: ReportAction; legacy: ReactNode;
-  change?: ChangeActions; anchorMonth?: string;
+  change?: ChangeActions; anchorMonth?: string; screenshots?: boolean;
 }) {
   if (view.state === "off") return <>{legacy}</>;
   if (view.state === "error") return <TenantPayError locale={locale} />;
@@ -302,7 +302,7 @@ export function TenantPayState({ view, locale, place, company, brand, owner, mod
       notice={confirmed ? copy.confirmedLine.replace("{company}", company) : undefined} />;
   }
   if ((mode.report || mode.errorKey) && (view.pay.canReport || mode.errorKey)) {
-    return <TenantReportV3 view={view} locale={locale} company={company} owner={owner} errorKey={mode.errorKey} renderId={mode.renderId} action={action} />;
+    return <TenantReportV3 screenshots={screenshots} view={view} locale={locale} company={company} owner={owner} errorKey={mode.errorKey} renderId={mode.renderId} action={action} />;
   }
   return <TenantPayV3 view={view} locale={locale} place={place} company={company} brand={brand} anchorMonth={anchorMonth} />;
 }

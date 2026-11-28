@@ -324,6 +324,8 @@ test("TEN-53-AC6: no double submit — one send per press, and the button is dis
   const mocks = (pending: boolean) => ({
     "react-dom": { useFormStatus: () => ({ pending }) }, "next/link": { __esModule: true, default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => <a href={href} {...rest}>{children}</a> },
     "../../../server/b090-tenant-pay-form": formRules,
+    "./screenshot-field": { ScreenshotField: () => null },
+    "../../../i18n/lanes/brand-v3-b086": { b086Copy: {} },
   });
   const labels = { amount: "金額", max: "最多", paidOn: "匯款日期", last5: "帳號末五碼", required: "必填", lastUsed: "上次", note: "備註", notePlaceholder: "例", submit: "送出回報", saving: "處理中…", cancel: "取消", retry: "再試一次", errorItem: "{field}：{message}" };
   const render = (pending: boolean) => {

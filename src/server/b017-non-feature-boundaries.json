@@ -645,6 +645,10 @@
     "reason": "Feature-flag predicate only: reads org-scoped brand and deposit_settlement configuration before business admission. No lease, settlement, receipt, storage or audit read/write. OFF must precede input; action/loader gateways independently enforce pay.record.",
     "sha256": "bca87b0102589455fede0eedf1bc2734e46831c9d490f5a4239d7b6aded4a79d"
   },
+  "src/server/b011-receipts.ts#receiptsEnabled": {
+    "reason": "Feature-flag predicate only: reads org-scoped brand and deposit_settlement configuration before business admission. No lease, settlement, receipt, storage or audit read/write. OFF must precede input; action/loader gateways independently enforce pay.record.",
+    "sha256": "79a2dd8d7206342bc80a866566396de902ad90541da2a559706569db4c889a7f"
+  },
   "src/server/signup-actions.ts#actionRequestUpgrade": {
     "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
     "sha256": "7ca596984bb0d59325dce8132a990d0cce825f88d1c339d1ca21461b26fd6868"

@@ -152,15 +152,15 @@ async function call(session: Session, sql: string, params: unknown[], op: "open"
   }
 }
 
-/** MGT-107-AC1/AC7: open the move-out settlement draft (version 1) with the deposit received (minor units). */
-export async function openSettlement(input: Session, form: { requestId: string; leaseId: string; depositHeldMinor: string }, deps: Deps = {}): Promise<DepositSettlementWriteResult> {
+/** PR-097(a): SQL owns the received deposit. depositHeldMinor is accepted only for exact legacy request replay. */
+export async function openSettlement(input: Session, form: { requestId: string; leaseId: string; depositHeldMinor?: string }, deps: Deps = {}): Promise<DepositSettlementWriteResult> {
   const guard = guardEffectiveSession(input, "pay.record");
   const session = staffScope(await guard.catch(denied));
   if (!session) return { ok: false, reason: "forbidden" };
   {
-    if (!form || !uuid(form.requestId) || !uuid(form.leaseId) || !settlementMinor(form.depositHeldMinor)) return { ok: false, reason: "invalid" };
+    if (!form || !uuid(form.requestId) || !uuid(form.leaseId) || (form.depositHeldMinor !== undefined && !settlementMinor(form.depositHeldMinor))) return { ok: false, reason: "invalid" };
     return call(session, "SELECT app.b011_open($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::bigint) AS result",
-      [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.requestId, form.leaseId, form.depositHeldMinor], "open", deps);
+      [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.requestId, form.leaseId, form.depositHeldMinor ?? null], "open", deps);
   }
 }
 
@@ -180,7 +180,8 @@ export async function addOrUpdateLine(input: Session, form: Target & DraftEdit, 
     if (!form || !uuid(form.requestId) || !uuid(form.leaseId) || !uuid(form.settlementId) || !revisionText(form.expectedRevision))
       return { ok: false, reason: "invalid" };
     let line: string | null = null, category: string | null = null, amount: string | null = null, note: string | null = null;
-    let charge: string | null = null, deposit: string | null = null;
+    let charge: string | null = null;
+    const deposit = null;
     if (form.op === "save_line") {
       category = typeof form.category === "string" ? form.category.trim() : "";
       note = form.note === undefined || form.note === null ? "" : typeof form.note === "string" ? form.note.trim() : "\u0000";
@@ -194,7 +195,7 @@ export async function addOrUpdateLine(input: Session, form: Target & DraftEdit, 
       line = form.lineId;
     } else if (form.op === "set_deposit") {
       if (!settlementMinor(form.depositHeldMinor)) return { ok: false, reason: "invalid" };
-      deposit = form.depositHeldMinor;
+      return { ok: false, reason: "invalid" }; // Spec-Change: PR-097(a), receipt source only.
     } else if (form.op !== "begin_correction") return { ok: false, reason: "invalid" };
     return call(session, `SELECT app.b011_edit_draft($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,$9::text,
         $10::uuid,$11::text,$12::bigint,$13::text,$14::uuid,$15::bigint) AS result`,
@@ -227,19 +228,19 @@ export async function attachEvidence(input: Session, form: Target & {
 
 /** MGT-107-AC3/AC4/AC7: send 「送出給租客和屋主」. The figures the user saw must equal the locked recomputation. */
 export async function finalizeSettlement(input: Session, form: Omit<Target, "expectedRevision"> & {
-  expectedRevision: string; expectedDepositMinor: string; expectedTotalDeductionMinor: string; expectedLineCount: number;
+  expectedReceiptSourceRevision?: string; expectedRevision: string; expectedDepositMinor: string; expectedTotalDeductionMinor: string; expectedLineCount: number;
 }, deps: Deps = {}): Promise<DepositSettlementWriteResult> {
   const guard = guardEffectiveSession(input, "pay.record");
   const session = staffScope(await guard.catch(denied));
   if (!session) return { ok: false, reason: "forbidden" };
   {
     if (!form || !uuid(form.requestId) || !uuid(form.leaseId) || !uuid(form.settlementId) || !revisionText(form.expectedRevision)
-      || !settlementMinor(form.expectedDepositMinor) || !settlementMinor(form.expectedTotalDeductionMinor)
+      || !settlementMinor(form.expectedReceiptSourceRevision) || !settlementMinor(form.expectedDepositMinor) || !settlementMinor(form.expectedTotalDeductionMinor)
       || !Number.isInteger(form.expectedLineCount) || form.expectedLineCount < 0 || form.expectedLineCount > SETTLEMENT_MAX_LINES)
       return { ok: false, reason: "invalid" };
-    return call(session, `SELECT app.b011_send($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,$9::bigint,$10::bigint,$11::int) AS result`,
+    return call(session, `SELECT app.b011_send($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,$9::bigint,$10::bigint,$11::int,$12::bigint) AS result`,
       [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.requestId, form.leaseId, form.settlementId,
-        form.expectedRevision, form.expectedDepositMinor, form.expectedTotalDeductionMinor, form.expectedLineCount], "send", deps);
+        form.expectedRevision, form.expectedDepositMinor, form.expectedTotalDeductionMinor, form.expectedLineCount, form.expectedReceiptSourceRevision], "send", deps);
   }
 }
 
