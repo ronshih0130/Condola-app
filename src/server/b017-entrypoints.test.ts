@@ -543,3 +543,12 @@ test('R4 malformed allowlist entry cannot disable another admitted organization;
     assert.doesNotThrow(()=>assertCustomRoleAdmission(org,false));
   } finally {if(previous===undefined)delete process.env.CUSTOM_ROLES_ORG_ALLOWLIST;else process.env.CUSTOM_ROLES_ORG_ALLOWLIST=previous;}
 });
+
+test('MGT-131-AC9 S1 service classification: native read matrix, effective writer authority before input',()=>{
+ const source=ts.sys.readFile('src/server/r34-handover-schedule.ts')!;
+ assert.match(source,/guardEffectiveSession\(s, 'leases.edit'\)/);
+ assert.match(source,/const s = await admitted\(session, true, deps\);\s*const form = input\(\)/);
+ assert.match(source,/const s = await admitted\(session, false, deps\);\s*const form = input\(\)/);
+ assert.match(source,/\['admin', 'manager', 'accountant'\]/);
+ // S1 has no route/action export. S2 must add its own entry permission mapping.
+});

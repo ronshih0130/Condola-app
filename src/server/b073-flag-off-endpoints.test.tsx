@@ -1408,3 +1408,14 @@ test('B-089 TEN-57 AC2/5/6 server gateway registry: OFF or throwing lookup prece
     await assert.rejects(b089.readTenantIntent(session,input,deps), /errors.notFound/);
   }
 });
+
+test('MGT-131-AC9 schedule S1 read/write registry: OFF and lookup error before input',async()=>{
+ const r34=await import('./r34-handover-schedule');
+ const session={orgId:'10000000-0000-4000-8000-000000000001',liveOrgId:'10000000-0000-4000-8000-000000000001',environment:'live',userId:'actor',sessionId:'session',kind:'staff',role:'admin'} as import('./types').Session;
+ for(const admission of [async()=>false,async()=>{throw new Error('lookup');}]) {
+  const deps={admission,readTransaction:async()=>assert.fail('read'),writeTransaction:async()=>assert.fail('write')};
+  const input=()=>assert.fail('input');
+  await assert.rejects(r34.readHandoverSchedule(session,input,deps),/errors.notFound/);
+  await assert.rejects(r34.saveHandoverSchedule(session,input,deps),/errors.notFound/);
+ }
+});

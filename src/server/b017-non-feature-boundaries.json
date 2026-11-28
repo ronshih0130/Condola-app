@@ -648,5 +648,13 @@
   "src/server/b011-receipts.ts#receiptsEnabled": {
     "reason": "Feature-flag predicate only: reads org-scoped brand and deposit_settlement configuration before business admission. No lease, settlement, receipt, storage or audit read/write. OFF must precede input; action/loader gateways independently enforce pay.record.",
     "sha256": "79a2dd8d7206342bc80a866566396de902ad90541da2a559706569db4c889a7f"
+  },
+  "src/server/r34-handover-schedule.ts#readHandoverSchedule": {
+    "reason": "MGT-131-AC9 S1 service gateway, no route/action. Shared lazy admission calls r34_admission with scope, current session/consent and flags before input; SQL enforces live membership and native roles. Authenticated read projection admits accountant without leases.edit; writes additionally require effective leases.edit in admission, guardEffectiveSession and locked b089_context, rechecked after waits. Tests: r34-handover-schedule.test.ts and mgt131-handover-schedule.integration.test.ts. No tenant or owner projection.",
+    "sha256": "eafeafd34ae4713d1768a12240ac70c71aaff52c0f5d818be5b673ece38ca5a9"
+  },
+  "src/server/r34-handover-schedule.ts#saveHandoverSchedule": {
+    "reason": "MGT-131-AC9 S1 service gateway, no route/action. Shared lazy admission calls r34_admission with scope, current session/consent and flags before input; SQL enforces live membership and native roles. Authenticated read projection admits accountant without leases.edit; writes additionally require effective leases.edit in admission, guardEffectiveSession and locked b089_context, rechecked after waits. Tests: r34-handover-schedule.test.ts and mgt131-handover-schedule.integration.test.ts. No tenant or owner projection.",
+    "sha256": "2c120fe3eeb3bd43bad00f068faa6afb3dd3fa092e837ba85dffa81853c30170"
   }
 }

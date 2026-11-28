@@ -656,3 +656,13 @@ test("all runtime server exports, routes and protected pages are classified", ()
     }
   }
 });
+
+test('MGT-131-AC9 S1 service classification: DB consent/session admission precedes lazy input',()=>{
+ const source=readFileSync('src/server/r34-handover-schedule.ts','utf8');
+ assert.doesNotMatch(source,/^["']use server["']/m);
+ assert.match(source,/app\.r34_admission/);
+ for(const write of ['true','false']) assert.ok(source.includes(`const s = await admitted(session, ${write}, deps);\n  const form = input();`));
+ const migration=readFileSync('supabase/migrations/20261127160000_mgt131_handover_schedule.sql','utf8');
+ assert.match(migration,/consent_required/);
+ assert.match(migration,/PERFORM app\.r34_identity\(p_org,p_live,p_env,p_session\);\s*IF NOT app\.r34_enabled/);
+});

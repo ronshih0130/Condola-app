@@ -30,6 +30,11 @@ test("migration manifest includes every changed SQL file and classifies unsafe c
     for (const file of ["20261030150400_ticket_job_type_reserve.sql", "20261030150500_revoke_public_function_execute.sql", "20261030151200_id_purge_dry_run_guard.sql", "20261030151500_paper_lease_versions.sql", "20261031100201_b001_esign_internal_helpers.sql"]) {
       assert.match(manifest, new RegExp(`\\| ${file.replaceAll(".", "\\.")} \\| A \\| no \\|`));
     }
+    // MGT-131-AC9 / TEN-57-AC8: new grants and constraints are not add-only.
+    const r34 = manifest.split("\n").find(line => line.startsWith("| 20261127160000_mgt131_handover_schedule.sql |"));
+    assert.ok(r34);
+    assert.match(r34, /\| A \| no \|/);
+    assert.match(r34, /renewal_drafted still missing/);
     // TEN-57 r3.1 shared planned notices: private constraints and grants are not add-only.
     const b089 = manifest.split("\n").find(line => line.startsWith("| 20261127130000_b089_tenant_intent.sql |"));
     assert.ok(b089);

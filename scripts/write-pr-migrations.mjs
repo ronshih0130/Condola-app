@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261127160000_mgt131_handover_schedule.sql": {
+    addOnly: false,
+    reason: "MGT-131-AC9 / TEN-57-AC8: private immutable schedules and receipts, exact transactional B-089 facts, authenticated reader and service-only writer. New constraints and EXECUTE grants; no sends or UI. handover_schedule OFF; renewal_drafted still missing.",
+  },
   "supabase/migrations/20261127130000_b089_tenant_intent.sql": {
     addOnly: false,
     reason: "TEN-57 AC1-8 design r3.1: private RLS intent/notice versions, receipts, audit and staff-action facts; constrained heads, service-only gateways and disabled flag. No actual move-out write-through. Requires matching today reader; activation blocked pending producers.",

@@ -799,3 +799,12 @@ flags:
     global_kill: "platform_settings.paper_stage_sweep absent, or enabled not JSON boolean true, or mode not dry_run/delete = OFF (app.b001s3b_paper_stage_sweep returns {disabled:true})"
     org_override: "none (platform-wide)"
     activation: "B001-S3b (OQ-R2-3, P16 / P56, S3-R21): removes staged paper files older than 24 h (never recorded contracts). mode dry_run only counts; deleting needs mode delete in the setting AND the call's mode delete, and needs Ron's own P56 words for that scope plus QA approval first (Tier 3). No scheduler ships: the first P16 run is a manual service_role dry run (SELECT app.b001s3b_paper_stage_sweep('dry_run')). Rollback: set enabled false (stops the runner, read on every call) and stop the scheduler (none ships here; the PR that adds a cron must remove it in its own rollback)"
+
+  handover_schedule:
+    owner: Ron
+    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.handover_schedule enabled boolean true and allowed_org_ids including the organization; handover_records parent must also admit"
+    org_override: "organizations.feature_flags.handover_schedule boolean true; effective brand_v3 and handover_records required"
+    activation: "MGT-131-AC9 S1 only; OFF everywhere; no UI or outbound. Registers only handover_scheduled; B-089 still needs renewal_drafted"
