@@ -112,6 +112,9 @@ function signupProbe() {
       return {ok:true,status:"verify",email:"synthetic@example.invalid",devToken:null};
     }},
     "@/server/session": {requestPrefs:async()=>({locale:"en"})},
+    // B-005 S4a: signup now checks brand_v3_signup; this test exercises the flag-OFF legacy path.
+    "@/server/signup-admission": {brandV3SignupEnabled:async()=>false},
+    "./signup-admission": {brandV3SignupEnabled:async()=>false,signupCohort:async()=>null,SIGNUP_ENTRY_CHECKED:Symbol("server signup entry checked")},
     "@/server/brand-v2": {brandV2Enabled:()=>false},
     "@/i18n": {makeT:()=> (key:string)=>key},
     "@/i18n/lanes/unit-qr": {unitQrCopy},
