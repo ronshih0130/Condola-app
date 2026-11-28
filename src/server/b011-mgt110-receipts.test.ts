@@ -131,7 +131,7 @@ test('MGT-110-AC11 overload preserves merged lock order, validation and writes b
  const original=readFileSync('supabase/migrations/20261127100000_b011_mgt110_receipts.sql','utf8').match(/CREATE FUNCTION app\.b011_receipt_write\([\s\S]*?END \$\$;/)![0];
  const sql=readFileSync('supabase/migrations/20261127200000_b011_receipt_record_stale.sql','utf8');
  const current=sql.match(/CREATE FUNCTION app\.b011_receipt_write\([\s\S]*?END \$\$;/)![0];
- const check=" IF p_receipt IS NULL AND p_expected_source IS DISTINCT FROM total.revision THEN RETURN '{\"status\":\"stale\"}'; END IF;\n";
+ const check=" IF p_receipt IS NULL AND p_expected_source IS NOT NULL AND p_expected_source IS DISTINCT FROM total.revision THEN RETURN '{\"status\":\"stale\"}'; END IF;\n";
  assert.ok(current.includes(check));
  assert.ok(current.indexOf('pg_advisory_xact_lock(hashtextextended(\'b011/lease/')<current.indexOf(check));
  assert.ok(current.indexOf('prior:=app.b011_replay')<current.indexOf(check));
@@ -139,6 +139,7 @@ test('MGT-110-AC11 overload preserves merged lock order, validation and writes b
  assert.equal(current.replace(',p_expected_source bigint)',')')
  .replace(",'expectedSourceRevision',p_expected_source","")
  .replace(' -- MGT-110-AC11: compare the displayed source under the existing lease lock, after exact replay.\n','')
+ .replace(' -- MGT-110-AC11: the check applies when the caller sends the revision it displayed (the 押金 page always does); server callers without it keep the merged #363 behaviour.\n','')
  .replace(check,''),original);
 });
 test('MGT-110-AC11 malformed source cannot reach bigint cast',()=>{

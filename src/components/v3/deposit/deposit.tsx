@@ -25,6 +25,11 @@ const day = (date: string) => topupDay(date.slice(0, 10));
 const actor = (row: ReceiptRow) => row.actorName ?? "";
 const canRecord = (state: string) => ["pending_signature", "active", "ended", "terminated"].includes(state);
 
+export function receiptConflictMessage(rows: ReceiptRow[]) {
+  const name = rows.at(-1)?.actorName?.trim();
+  return name ? `${name}剛才修改了押金紀錄。請先查看最新內容，你尚未儲存的修改會保留。` : "狀態已變更，請重新整理。";
+}
+
 export function receiptHeads(rows: ReceiptRow[]) {
   const groups = new Map<string, ReceiptRow[]>();
   for (const row of rows) groups.set(row.receiptId, [...(groups.get(row.receiptId) ?? []), row]);
@@ -167,7 +172,7 @@ export function DepositView({ initial, leaseId }: Props) {
   }
   const groups = view ? receiptHeads(view.receipts) : [];
   const difference = view ? BigInt(view.agreedMinor) - BigInt(view.amountMinor) : BigInt(0);
-  const banner = conflict && <div className="v3-topup-warn" role="alert">{(conflict.receipts.length ? actor(conflict.receipts[conflict.receipts.length - 1]) : "")}剛才修改了押金紀錄。請先查看最新內容，你尚未儲存的修改會保留。 <button type="button" className="btn sec" onClick={acceptLatest}>查看最新內容</button></div>;
+  const banner = conflict && <div className="v3-topup-warn" role="alert">{receiptConflictMessage(conflict.receipts)} <button type="button" className="btn sec" onClick={acceptLatest}>查看最新內容</button></div>;
   return <section className="v3-topup" data-testid="deposit-page">
     <div className="v3-topup-crumb"><Link href="/m/leases">租約</Link> › <Link href={"/m/leases/" + leaseId}>{address}</Link></div>
     <header className="v3-topup-head"><h1>押金・{tenant}</h1></header>
@@ -181,7 +186,7 @@ export function DepositView({ initial, leaseId }: Props) {
         <p className="v3-topup-kv"><span>已收</span><b>{money(view.amountMinor)}</b></p>
         <p className="v3-topup-kv"><span>{difference < BigInt(0) ? "多收" : "還差"}</span><b>{money((difference < BigInt(0) ? -difference : difference).toString())}</b></p>
         <p>{day(start)} 起租。少收可以先存，之後再補記。</p>
-        {!groups.length && <div className="deposit-empty"><p>尚無收到押金的紀錄。</p><p>租約上的 {money(view.agreedMinor)} 是約定金額。收到後在此處記一筆，可以分次記。</p></div>}
+        {!groups.length && <div className="deposit-empty"><p>尚無收到押金的紀錄。</p></div>}
         {groups.map(group => {
           const head = group[group.length - 1], original = group[0], voided = head.eventType === "void", current = voided ? group[group.length - 2] ?? original : head;
           const label = <>{day(current.receivedOn)} 收到 {money(current.amountMinor)}</>;
@@ -227,7 +232,7 @@ export function DepositView({ initial, leaseId }: Props) {
           </>}
           {Object.keys(errors).length > 0 && <p role="alert">{copy.invalidFields}</p>}
           {failure && <p role="alert">{copy.saveFailed}</p>}
-          {warning && <div className="v3-topup-warn" role="alert">比約定多收 {money(warning.excessMinor)}，確定嗎？多收的部分還是會記成押金。</div>}
+          {warning && <div className="v3-topup-warn" role="alert">比約定多收 {money(warning.excessMinor)}，確定嗎？</div>}
           <button type="button" className="btn pri block" disabled={!!conflict} onClick={() => void save(!!warning)}>{busy ? "儲存中…" : warning ? "仍要儲存" : failure ? "再試一次" : draft.mode === "void" ? "作廢" : "儲存"}</button>
           <button type="button" className="btn txt block" onClick={warning ? () => setWarning(null) : close}>{warning ? "改金額" : "取消"}</button>
         </fieldset>

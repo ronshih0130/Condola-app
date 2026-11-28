@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { DepositView, receiptDateError, receiptHeads, type ReceiptRow, type ReceiptView } from "../components/v3/deposit/deposit";
+import { DepositView, receiptConflictMessage, receiptDateError, receiptHeads, type ReceiptRow, type ReceiptView } from "../components/v3/deposit/deposit";
 import { launchListBrowser } from "./b131-render-fixtures";
 
 const leaseId = "10000000-0000-4000-8000-000000000001";
@@ -21,6 +21,7 @@ test("MGT-110-AC1/AC7/AC8: authoritative zero, empty, unavailable and lease curr
   const empty = render(ready);
   assert.match(empty, /押金・林小美/);
   assert.match(empty, /尚無收到押金的紀錄。/);
+  assert.doesNotMatch(empty, /租約上的|收到後在此處記一筆/);
   assert.match(empty, /NT\$37,000/);
   assert.match(render({ ...ready, currency: "USD" }), /USD 37,000/);
   const failed = render({ status: "unavailable" });
@@ -42,6 +43,14 @@ test("MGT-110-AC9/10: real dates, latest lineage head and void on cancelled leas
   assert.match(html, /<s>11\/25 收到 NT\$2,000<\/s>/);
   assert.match(html, /已作廢/);
   assert.match(html, /原因：重複記錄/);
+});
+
+test("MGT-110-AC11: conflict without a verified actor uses approved generic copy", () => {
+  for (const actorName of [undefined, null, "", "   "]) {
+    assert.equal(receiptConflictMessage([{ ...row, actorName }]), "狀態已變更，請重新整理。");
+  }
+  assert.equal(receiptConflictMessage([]), "狀態已變更，請重新整理。");
+  assert.equal(receiptConflictMessage([row]), "王怡君剛才修改了押金紀錄。請先查看最新內容，你尚未儲存的修改會保留。");
 });
 
 const source = `
@@ -125,6 +134,7 @@ for (const mode of ["record", "correct", "void", "conflict", "proof", "record-st
       await page.getByLabel("金額（NT$）").press("Enter");
       assert.equal(writes.length, 0);
       await button("儲存").click();
+      await page.getByText("比約定多收 NT$1,000，確定嗎？", { exact: true }).waitFor();
       await button("仍要儲存").click();
       await page.getByText("已記錄收到押金").waitFor();
       assert.equal(writes[0].form.requestId, writes[1].form.requestId);
