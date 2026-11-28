@@ -86,3 +86,8 @@ test("historical migration changes examine additions and deletions before classi
   assert.throws(() => classifyMigration("A", "", undefined), /no add-only classification/);
   assert.throws(() => classifyMigration("D", "", { addOnly: true }), /no add-only classification/);
 });
+
+test("B-005 S4a admission gate and privileges are not add-only",()=>{
+  const source=readFileSync("scripts/write-pr-migrations.mjs","utf8");
+  assert.match(source,/"supabase\/migrations\/20261127180000_b005_s4a_signup.sql": \{\s+addOnly: false/);
+});

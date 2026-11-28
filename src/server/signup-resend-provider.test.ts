@@ -35,6 +35,8 @@ test("resend keeps unknown and confirmed users as no-ops and does not rotate on 
   mock.method(Client.prototype, "end", async () => {});
   mock.method(Client.prototype, "query", async (sql: string) => {
     if (/^(BEGIN|COMMIT|ROLLBACK)$/.test(sql)) return { rows: [] };
+    // Spec-Change: S4-DESIGN-r3 section 4: one server-owned cohort lookup; legacy fixture has none.
+    if (sql.includes("FROM app.b005_signup_cohorts")) return { rows: [] };
     if (sql.includes("FROM auth.users u")) return { rows: state === "unknown" ? [] : [{ id: "synthetic-user", email_confirmed_at: state === "confirmed" ? new Date() : null, has_firm: false }] };
     if (sql.includes("UPDATE signup_verifications SET used_at")) { rotations++; return { rows: [] }; }
     throw new Error("Unexpected SQL in synthetic resend test");

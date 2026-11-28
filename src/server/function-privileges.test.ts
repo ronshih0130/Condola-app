@@ -991,3 +991,11 @@ test("TEN-57 AC6/7: authenticated notice projection has a narrow catalog ACL exc
   assert.ok(probe.includes("has_function_privilege('authenticated',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname='b089_effective_move_out_notices')"));
   assert.ok(probe.includes("has_function_privilege('service_role',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname NOT IN ('b089_immutable','b089_effective_move_out_notices'))"));
 });
+
+test("B-005 S4a enablement is owner-only with pinned search path and no service-role grant", () => {
+  const sql=read("supabase/migrations/20261127180000_b005_s4a_signup.sql");
+  assert.match(sql,/REVOKE ALL ON FUNCTION app\.b005_enable_firm\(uuid,uuid,text,text,text,text,boolean\) FROM PUBLIC,anon,authenticated,service_role/);
+  assert.match(sql,/RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp/);
+  assert.doesNotMatch(sql,/GRANT[^;]*b005_enable_firm/);
+  assert.doesNotMatch(sql,/b005_revert/);
+});

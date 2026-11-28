@@ -181,7 +181,7 @@
   },
   "src/server/signup-actions.ts#actionStartSignup": {
     "reason": "Public signup or firm creation before staff membership exists",
-    "sha256": "66f802663b1c7e97ceb86d38b17128b1da5a8717c69bb6a32a71e1011313d7c0"
+    "sha256": "1d7cae4243cfb0f628da7f0bd7ee7efedded6e985c74b37b52febf687e76208d"
   },
   "src/server/signup-actions.ts#actionResendSignup": {
     "reason": "Public signup or firm creation before staff membership exists",
@@ -205,7 +205,7 @@
   },
   "src/server/signup-actions.ts#actionCreateFirm": {
     "reason": "Public signup or firm creation before staff membership exists",
-    "sha256": "7c308e08a85ce39f0a5e205f6b4231e820e2b87c1e682be33936b62b6ff3477d"
+    "sha256": "34af0fe1e8e52c8992239c501f374df8132f8f37137c5e4740af2389751a5fda"
   },
   "src/server/auth-actions.ts#actionAccept": {
     "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token",
@@ -249,7 +249,7 @@
   },
   "src/app/signup/firm/page.tsx#FirmPage": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants",
-    "sha256": "8bc48110d455bf97ed06e7620af77496b8bbd12949b93516bac4aeb25bfd22b2"
+    "sha256": "47fa9872f5a068810e82612ff8a2e16cdb1e61cda210d405a26170ab555ca7e7"
   },
   "src/app/reset/[token]/page.tsx#ResetPage": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants",
@@ -417,7 +417,7 @@
   },
   "src/app/signup/page.tsx#SignupPage": {
     "reason": "Public signup or firm creation before staff membership exists",
-    "sha256": "4a47c9a2ed80f86d26872194801f6c41970f7fb8f3d31bec95d1d1b841f45988"
+    "sha256": "cdca3129b26a39b38598c3b9d3ef443d2755b9a742fe2918f6ce3df0e33e6edc"
   },
   "src/app/api/vendor-account/route.ts#GET": {
     "reason": "Vendor account self-service by auth-cookie identity; vendor-owned records only, no member session",
@@ -648,5 +648,93 @@
   "src/server/b011-receipts.ts#receiptsEnabled": {
     "reason": "Feature-flag predicate only: reads org-scoped brand and deposit_settlement configuration before business admission. No lease, settlement, receipt, storage or audit read/write. OFF must precede input; action/loader gateways independently enforce pay.record.",
     "sha256": "79a2dd8d7206342bc80a866566396de902ad90541da2a559706569db4c889a7f"
+  },
+  "src/server/signup-actions.ts#actionRequestUpgrade": {
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
+    "sha256": "7ca596984bb0d59325dce8132a990d0cce825f88d1c339d1ca21461b26fd6868"
+  },
+  "src/server/signup-actions.ts#actionCreatePartnerCode": {
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
+    "sha256": "5cf9e4824db19eade6ce214f2d4239032f1a4d8de95bb459c996d38b07319a50"
+  },
+  "src/server/signup-actions.ts#actionSetPriceOverride": {
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
+    "sha256": "59ce437323fccb332e8d43416d350d3a460603a05045f56e070ff25d69b22754"
+  },
+  "src/server/signup-actions.ts#actionClearPriceOverride": {
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
+    "sha256": "64deb69ad3e746bfb749c71c0f422ccc5a64509ab4f8af70c4d1a862f8fd638d"
+  },
+  "src/app/signup/firm/page.tsx#generateMetadata": {
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
+    "sha256": "2b5a4d64434052e185ccca3e1ba3686fff770554227452dc260e6be6cd929df6"
+  },
+  "src/app/signup/page.tsx#generateMetadata": {
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
+    "sha256": "2b5a4d64434052e185ccca3e1ba3686fff770554227452dc260e6be6cd929df6"
+  },
+  "src/app/signup/confirm/page.tsx#generateMetadata": {
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
+    "sha256": "2b5a4d64434052e185ccca3e1ba3686fff770554227452dc260e6be6cd929df6"
+  },
+  "src/app/signup/confirm/page.tsx#ConfirmPage": {
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
+    "sha256": "a554661c671b2b489622e2ead6727e960e08bbcca436117a2b38b3add8bdd5ba"
+  },
+  "src/app/signup/verify/page.tsx#generateMetadata": {
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
+    "sha256": "2b5a4d64434052e185ccca3e1ba3686fff770554227452dc260e6be6cd929df6"
+  },
+  "src/app/signup/verify/page.tsx#VerifyPage": {
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
+    "sha256": "a35e5c440bf57273dec3acb243cbb81c031b104bff641af475219676c42ef9e5"
+  },
+  "src/app/signup/waiting/page.tsx#WaitingPage": {
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
+    "sha256": "f15fd85ce58de0d19a5ac5c41f4d89d5e00b0985812442619c8c69a70c84144e"
+  },
+  "src/server/signup-v3.ts#previewSignupV3": {
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
+    "sha256": "fc860056791d5716360f2a2eaa5b4d829fe222b3d33e70657ab0ecdb7db172f7"
+  },
+  "src/server/signup-v3.ts#startSignupV3": {
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
+    "sha256": "30ef963d08030dea5b1ab6a05c969fa2e1d25941730fcb091ad4debbb0469812"
+  },
+  "src/server/signup-v3.ts#resendSignupV3": {
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
+    "sha256": "d5dab17e28323de4a78733c814b2cee79a948a1dfce65acbbddae5694770dffa"
+  },
+  "src/server/signup-v3.ts#changeSignupEmailV3": {
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
+    "sha256": "79da983aa71e11b7cc48f768611280ae5f7c8078c13cf8d8ccd95302335dd55e"
+  },
+  "src/server/signup-v3.ts#createFirmV3": {
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
+    "sha256": "5160f585f227bd3de97fc6e55af73c254806481268dd4f4c9a2e96b83637d4d9"
+  },
+  "src/server/signup-admission.ts#brandV3SignupEnabled": {
+    "reason": "MGT-159/161 internal auth/status-only helper: verified session user or password proof, no business-data authority; acquisition guard and shared admission deny remain mandatory.",
+    "sha256": "719b00bff4f15bf9c08a8fe3a1425c3509061973cac337439db86e368cebce89"
+  },
+  "src/server/signup-admission.ts#signupCohort": {
+    "reason": "MGT-159/161 internal auth/status-only helper: verified session user or password proof, no business-data authority; acquisition guard and shared admission deny remain mandatory.",
+    "sha256": "a7d687b59f018662d498de34b29085e60c7595562d4232c93a89a2509f6e32b1"
+  },
+  "src/server/signup-admission.ts#lockSignupUser": {
+    "reason": "MGT-159/161 internal auth/status-only helper: verified session user or password proof, no business-data authority; acquisition guard and shared admission deny remain mandatory.",
+    "sha256": "59db09f9aa55fe2d96cf6198101e802c3c3c8d88ce232000b0ca989abe41af06"
+  },
+  "src/server/signup-admission.ts#guardSignupUser": {
+    "reason": "MGT-159/161 internal auth/status-only helper: verified session user or password proof, no business-data authority; acquisition guard and shared admission deny remain mandatory.",
+    "sha256": "45da6abfb2944283603444c3131083f7ada8056c1b13869575bfc13c5f5e9a30"
+  },
+  "src/server/signup-admission.ts#readOwnSignupAdmission": {
+    "reason": "MGT-159/161 internal auth/status-only helper: verified session user or password proof, no business-data authority; acquisition guard and shared admission deny remain mandatory.",
+    "sha256": "ad02c064d165038ad240de869971125bf2af9d02746bde6f2681035a59154b12"
+  },
+  "src/server/signup-admission.ts#signupSchemaReady": {
+    "reason": "MGT-159/161 internal auth/status-only helper: verified session user or password proof, no business-data authority; acquisition guard and shared admission deny remain mandatory.",
+    "sha256": "270fd5731a4fd1be8322c35b7b5e6cbee4ad89a0ecc1e34f3dff56016ad73699"
   }
 }

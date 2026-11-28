@@ -192,6 +192,7 @@ type Entry = { cls: Cls; active: number; guarded: number; fp: string };
 //           argument defaults, function-local settings (search_path and any other SET),
 //           the planner support function, whether the owner is the owner of the core tables,
 //           and the ACL including grant options (r3 finding 2; r4 added support and grant option).
+// S4a Spec-Change: S4-DESIGN-r3 / S4A-AMENDMENTS; body md5 a63cb3b96118eb38c4b64bd3a21de396; context/ACL unchanged.
 const CLASSIFIED: Record<string, Entry> = {
   // B-120 recipient snapshot/preference reads; effective permission and pause come from b120_staff.
   "app.b120_recipient_current(p_org uuid, p_recipient uuid, p_env_v2 boolean, p_outbound boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "e7d891dad1485ecca48bdc181506d12e" },
@@ -249,7 +250,7 @@ const CLASSIFIED: Record<string, Entry> = {
   // B001-S3-bell-2 / Round 22 Q4: tenant/owner document-checked kind retained with B-120 recipient validation.
   // Same classification and active counts; fingerprint covers the final combined body and execution context.
   "app.b028_center_recipient_valid()": { cls: "not_a_caller_grant", active: 3, guarded: 0, fp: "41cae8de4459b10bf4b9efe83566fe82" }, // validates the RECIPIENT of a notification row
-  "app.b056_member_paused(p_org uuid, p_user uuid)": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "380a3da2d33fea4952879c16243c83fb" }, // the predicate itself (kept-member lookup)
+  "app.b056_member_paused(p_org uuid, p_user uuid)": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "f602004a04b778feb545a5f935379207" }, // the predicate itself (kept-member lookup)
   "public.fn_org_bootstrap()": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "6e55553fa6d14401368d74b850b5806f" }, // inserts the creator's own row with the literal 'active'
   // B-059 RLS helpers: they only NARROW ticket visibility for an active maintenance member while maint_unit_assign is
   // ON (restrictive policy); they grant nothing. A paused member stays scoped (is_member already denies them), so the
