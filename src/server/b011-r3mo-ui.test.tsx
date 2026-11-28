@@ -7,7 +7,7 @@ import { SettlementEditor } from '../components/v3/settlement-r3mo/editor';
 import { validateLines, editableLines, mergeLatest, conflictBanner, type R3moView } from '../lib/r3mo-ui';
 import { launchListBrowser } from './b131-render-fixtures';
 const id='10000000-0000-4000-8000-000000000001';
-const fixture={settlementId:id,revision:'1',currency:'TWD',minorUnit:0,draftVersion:1,sentVersion:0,lines:[{lineId:id,category:'清潔',amountMinor:'500',note:null,evidence:[],evidenceCount:0}],versions:[],totals:{depositMinor:'1000',totalMinor:'500',refundedMinor:'0',toppedUpMinor:'0',remainingRefundMinor:'500',remainingTopupMinor:'0'},publishedPosition:null,refunds:[],topups:[],actualDeposit:{state:'ready',amountMinor:'1000'},canPickHandover:true} satisfies R3moView;
+const fixture={settlementId:id,revision:'1',currency:'TWD',minorUnit:0,receiptSourceRevision:'1',draftVersion:1,sentVersion:0,lines:[{lineId:id,category:'清潔',amountMinor:'500',note:null,evidence:[],evidenceCount:0}],versions:[],totals:{depositMinor:'1000',totalMinor:'500',refundedMinor:'0',toppedUpMinor:'0',remainingRefundMinor:'500',remainingTopupMinor:'0'},publishedPosition:null,refunds:[],topups:[],actualDeposit:{state:'ready',amountMinor:'1000'},canPickHandover:true} satisfies R3moView;
 test('MGT-168 AC2/4 exact view mapping, validation and dirty edits preserved',()=>{
  const local=editableLines(fixture);assert.equal(local[0].amount,'500');
  const invalid=validateLines([{...local[0],category:'',amount:'0'}],0);assert.deepEqual(invalid.fields[id],{category:'請填類別。',amount:'金額要大於 0。'});
@@ -129,7 +129,7 @@ test('MGT-168 AC3/6 upload transport uses prepare and binary routes, including r
 });
 test('MGT-168 AC5 history renders removed old lines struck through with canonical mute tag',()=>{
  const runtime=globalThis as typeof globalThis & {React?:typeof React};const previous=runtime.React;runtime.React=React;
- try{const view:R3moView={...fixture,draftVersion:3,sentVersion:2,versions:[{versionNo:1,sentAt:'2026-11-20T00:00:00Z',depositMinor:'1000',totalMinor:'500',lines:fixture.lines,removed:[]},{versionNo:2,sentAt:'2026-11-21T00:00:00Z',depositMinor:'1000',totalMinor:'0',lines:[],removed:[{copiedFromLineId:id}]}]};
+ try{const view:R3moView={...fixture,draftVersion:3,sentVersion:2,versions:[{receiptSourceRevision:"1",versionNo:1,sentAt:'2026-11-20T00:00:00Z',depositMinor:'1000',totalMinor:'500',lines:fixture.lines,removed:[]},{receiptSourceRevision:"1",versionNo:2,sentAt:'2026-11-21T00:00:00Z',depositMinor:'1000',totalMinor:'0',lines:[],removed:[{copiedFromLineId:id}]}]};
   const html=renderToStaticMarkup(<SettlementEditor leaseId={id} address="信義路 2 樓" tenant="林小美" owner="張先生" initial={{state:'ready',view}}/>);
   assert.match(html,/正在更正版本 2。送出後將成為版本 3，版本 2 會保留在更正紀錄。/);assert.match(html,/<s>清潔<\/s>/);assert.match(html,/v3-wide-mute[^>]*data-manager-status="已刪除"/);assert.match(html,/<s>NT\$500<\/s>/);
  }finally{runtime.React=previous;}
@@ -138,7 +138,7 @@ import {removedInLaterVersion} from '../lib/r3mo-ui';
 test('MGT-168 AC5 history follows line ancestry through multiple corrections',()=>{
  const copy='10000000-0000-4000-8000-000000000002';
  const base={sentAt:'2026-11-20T00:00:00Z',depositMinor:'1000',totalMinor:'500',removed:[]};
- const view:R3moView={...fixture,versions:[{...base,versionNo:1,lines:fixture.lines},{...base,versionNo:2,lines:[{...fixture.lines[0],lineId:copy,copiedFromLineId:id}]},{...base,versionNo:3,lines:[],removed:[{copiedFromLineId:copy}]}]};
+ const view:R3moView={...fixture,versions:[{...base,receiptSourceRevision:"1",versionNo:1,lines:fixture.lines},{...base,receiptSourceRevision:"1",versionNo:2,lines:[{...fixture.lines[0],lineId:copy,copiedFromLineId:id}]},{...base,receiptSourceRevision:"1",versionNo:3,lines:[],removed:[{copiedFromLineId:copy}]}]};
  assert.equal(removedInLaterVersion(view,1,id),true);assert.equal(removedInLaterVersion(view,2,copy),true);assert.equal(removedInLaterVersion(view,1,'unrelated'),false);
 });
 
@@ -159,7 +159,7 @@ test('MGT-168 slice2b mounted detach and restore', {timeout:120000},async t=>{
 });
 
 // Review r1: source-only SQL regression checks complement (do not replace) DB coverage.
-const r1sql=readFileSync('supabase/migrations/20261127170000_b011_r3mo_cancel_and_refund_proof.sql','utf8');
+const r1sql=readFileSync('supabase/migrations/20261127220000_b011_r3mo_cancel_and_refund_proof.sql','utf8');
 const lpq69=readFileSync('supabase/migrations/20261126150000_b011_s1c_lpq69.sql','utf8');
 function sqlFunction(sql:string,name:string){const start=sql.indexOf(`FUNCTION app.${name}(`);assert.ok(start>=0,name);const end=sql.indexOf('$$;',sql.indexOf('AS $$',start));assert.ok(end>start);return sql.slice(start,end+3);}
 test('review r1 B1 LPQ-69 whole attach/read carry-forward allows only detach deltas',()=>{

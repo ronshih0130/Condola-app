@@ -37,6 +37,13 @@ const openActions: Record<string, Record<string, string>> = {
     actionConfirmToken: "Verify identity", actionConfirmSupabaseHash: "Verify identity",
     actionConfirmSupabase: "Verify identity", actionCreateFirm: "createFirm checks acceptance",
   },
+  "server/signup-v3.ts": {
+    previewSignupV3: "Public signup partner-code preview, acquisition flag and rate limit",
+    startSignupV3: "Public signup, acquisition flag and signup identity/consent checks",
+    resendSignupV3: "Verify identity, acquisition flag and resend acknowledgement",
+    changeSignupEmailV3: "Verify identity, acquisition flag and password proof",
+    createFirmV3: "Confirmed signup identity; shared createFirm checks acceptance and records partner consent",
+  },
   "server/actions.ts": {
     actionVendorReport: "Vendor link token, no user session",
   },
@@ -656,6 +663,33 @@ test("all runtime server exports, routes and protected pages are classified", ()
       assert.match(readFileSync(path, "utf8"), /force-dynamic/, name + ": dynamic rendering required");
     }
   }
+});
+
+// MGT-161 AC1: this exact export establishes a session; it does not grant consent.
+// Like server/session.ts, it is internal infrastructure, not a remotely callable action.
+test("staff-entry-session#getSession is an internal session helper, not a consent exemption", () => {
+  const file = program.getSourceFile(resolve("src/server/staff-entry-session.ts"));
+  assert.ok(file);
+  assert.equal(file.statements.some(directive), false, "session helper must not become a server action");
+  const symbol = checker.getSymbolAtLocation(file);
+  assert.ok(symbol);
+  assert.deepEqual(checker.getExportsOfModule(symbol).filter((s) => unalias(s).flags & ts.SymbolFlags.Value).map((s) => s.name), ["getSession"]);
+  const fn = file.statements.find((s): s is ts.FunctionDeclaration => ts.isFunctionDeclaration(s) && s.name?.text === "getSession");
+  assert.ok(fn?.body);
+  const read = nodes(fn.body).find((n): n is ts.CallExpression => ts.isCallExpression(n) && n.expression.getText() === "readSession");
+  assert.ok(read && ts.isAwaitExpression(read.parent));
+  const reader = checker.getSymbolAtLocation(read.expression);
+  assert.ok(reader && unalias(reader).declarations?.some((d) => d.getSourceFile().fileName.endsWith("/server/session.ts")), "shared session admission remains authoritative");
+});
+
+test('MGT-131-AC9 S1 service classification: DB consent/session admission precedes lazy input',()=>{
+ const source=readFileSync('src/server/r34-handover-schedule.ts','utf8');
+ assert.doesNotMatch(source,/^["']use server["']/m);
+ assert.match(source,/app\.r34_admission/);
+ for(const write of ['true','false']) assert.ok(source.includes(`const s = await admitted(session, ${write}, deps);\n  const form = input();`));
+ const migration=readFileSync('supabase/migrations/20261127190000_mgt131_handover_schedule.sql','utf8');
+ assert.match(migration,/consent_required/);
+ assert.match(migration,/PERFORM app\.r34_identity\(p_org,p_live,p_env,p_session\);\s*IF NOT app\.r34_enabled/);
 });
 
 // MGT-168-AC6 reuses the existing GET/POST boundary; proof branches must remain inside both consent-aware gates.

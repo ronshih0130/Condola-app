@@ -12,6 +12,7 @@ import type { Session } from "./types";
 import { withoutB124LeasePageEdits } from "./b124-reviewed-edits";
 import { withoutPaperLeaseUi, withoutEsignLeaseUi, withoutSigningLayoutUi } from "./b001-s3-paper-ui-reviewed-edits";
 import { withoutB005S2aLeasePageEdits } from "./b005-s2a-reviewed-edits";
+import { withoutB011DepositEntryEdits, withoutB011R3moEntryEdits } from "./b011-deposit-reviewed-edits";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const session: Session = { userId: id(1), sessionId: id(2), orgId: id(3), liveOrgId: id(3), environment: "live", kind: "staff", role: "manager",
@@ -102,7 +103,10 @@ test("/m/leases/[id] OFF parity after approved paper and invite UI deltas: byte-
   // Spec-Change: MGT-158-AC7/AC14 and 20-build/specs/B-001-s3-esign-review-edges.md; remove only exact approved composition edits.
   // B-124 S2a (MGT-157-AC7): minus exactly the flag-gated 「已退租・待收」 chip edits (withoutB124LeasePageEdits).
   // B-005 S2a (MGT-160-AC2, AC7…AC9): minus exactly the brand_v3 invite-card edits (withoutB005S2aLeasePageEdits).
-  const reviewed = withoutB005S2aLeasePageEdits(withoutB124LeasePageEdits(withoutPaperLeaseUi(withoutEsignLeaseUi(current))));
+  // B-011 MGT-110 S-b (MGT-110-AC1, Round 33): minus exactly the flag-gated 押金 entry edits (withoutB011DepositEntryEdits).
+  // B-011 R3-MO (MGT-168, Round 30): minus exactly the self-gated settlement entry lines (withoutB011R3moEntryEdits).
+  // Spec-Change: Round 33 / MGT-110-AC1 (Ron 2026-11-26/28).
+  const reviewed = withoutB005S2aLeasePageEdits(withoutB124LeasePageEdits(withoutPaperLeaseUi(withoutEsignLeaseUi(withoutB011R3moEntryEdits(withoutB011DepositEntryEdits(current))))));
   assert.equal(createHash("sha256").update(reviewed).digest("hex"), "7e563b7c2dfc90f9e7d6c7b0e59e433aa25419c4252dae906249dbc86f7718ee");
   assert.doesNotMatch(reviewed, /brand-v3|brandV3|components\/v3/);
   assert.equal(existsSync("src/components/v3/m/leases/lease.tsx"), false);

@@ -121,11 +121,12 @@ WITH spaces AS (
        AND l.status IN ('active','pending_signature'))
 ), current_leases AS (
   SELECT s.*, l.id AS lease_id, l.end_date, l.moved_out_on, l.renewal_status,
-         CASE WHEN l.moved_out_on > $2::date THEN l.moved_out_on
-              WHEN l.moved_out_on IS NULL AND l.renewal_status = 'declined' THEN l.end_date END AS departure,
+         CASE WHEN notice.planned_on IS NOT NULL THEN notice.planned_on
+              WHEN NOT notice.managed AND l.moved_out_on IS NULL AND notice.declined THEN l.end_date END AS departure,
          -- R4: a recorded future move-out date is a notice; otherwise the departure comes from a declined renewal.
-         CASE WHEN l.moved_out_on > $2::date THEN 'notice' ELSE 'declined' END AS departure_reason
+         CASE WHEN notice.declined THEN 'declined' ELSE 'notice' END AS departure_reason
     FROM spaces s JOIN scoped_leases l ON l.target_kind = s.target_kind AND l.target_id = s.target_id
+    JOIN app.b089_effective_move_out_notices($1,$2::date) notice ON notice.lease_id=l.id
    WHERE l.status = 'active' AND l.start_date <= $2::date AND l.terminated_on IS NULL
      AND NOT EXISTS (
        SELECT 1 FROM scoped_leases next

@@ -208,6 +208,43 @@ BEGIN
  END LOOP;
 END $mf3_topup$;
 -- B-086 TEN-53 / MGT-156: all three tables are private and all entrypoints are service-only.
+-- B-089 service-only notice/intent ACL and phase0 probe (TEN-57 AC6).
+-- MGT-131-AC9: authenticated read projection; service-only write; helpers private.
+DO $r34$ DECLARE t text; f record; BEGIN
+ FOREACH t IN ARRAY ARRAY['handover_schedule_revisions','handover_schedule_receipts'] LOOP
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=('app.'||t)::regclass)
+   OR has_table_privilege('anon','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+   OR has_table_privilege('authenticated','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+   OR has_table_privilege('service_role','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+  THEN RAISE EXCEPTION 'R34 private table privilege leaked: %',t; END IF;
+ END LOOP;
+ FOR f IN SELECT * FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname LIKE 'r34_%' LOOP
+  IF f.proowner<>'postgres'::regrole OR NOT f.prosecdef
+   OR NOT ('search_path=pg_catalog, pg_temp'=ANY(f.proconfig))
+   OR has_function_privilege('anon',f.oid,'EXECUTE')
+   OR has_function_privilege('authenticated',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname IN ('r34_admission','r34_read_handover_schedule'))
+   OR has_function_privilege('service_role',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname='r34_save_handover_schedule')
+  THEN RAISE EXCEPTION 'R34 function privilege: %',f.proname; END IF;
+ END LOOP;
+END $r34$;
+DO $b089$ DECLARE t text; f record; BEGIN
+ FOREACH t IN ARRAY ARRAY['b089_action_fact_producers','lease_party_intents','lease_party_intent_versions','lease_move_out_notices','lease_move_out_notice_versions','lease_intent_receipts','lease_intent_staff_actions','lease_intent_audit'] LOOP
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=('app.'||t)::regclass)
+    OR has_table_privilege('anon','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+    OR has_table_privilege('authenticated','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+    OR has_table_privilege('service_role','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE') THEN
+   RAISE EXCEPTION 'B089 private table privilege leaked: %',t;
+  END IF;
+ END LOOP;
+ FOR f IN SELECT * FROM pg_proc WHERE pronamespace='app'::regnamespace AND (proname LIKE 'b089_%' OR proname='read_effective_move_out_notice') LOOP
+  IF f.proowner<>'postgres'::regrole OR f.prosecdef IS DISTINCT FROM (f.proname<>'b089_immutable')
+   OR NOT ('search_path=pg_catalog, pg_temp'=ANY(f.proconfig))
+   OR has_function_privilege('anon',f.oid,'EXECUTE')
+   OR has_function_privilege('authenticated',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname='b089_effective_move_out_notices')
+   OR has_function_privilege('service_role',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname NOT IN ('b089_immutable','b089_effective_move_out_notices'))
+  THEN RAISE EXCEPTION 'B089 function privilege: %',f.proname; END IF;
+ END LOOP;
+END $b089$;
 DO $b086$ DECLARE t text; r text; f record; BEGIN
  FOREACH t IN ARRAY ARRAY['app.b086_upload_intents','app.b086_report_screenshots','app.b086_report_screenshot_links'] LOOP
   IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=t::regclass) THEN RAISE EXCEPTION 'B086 RLS off: %',t; END IF;
@@ -247,6 +284,11 @@ BEGIN
   'app.b011_edit_draft(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,text,uuid,text,bigint,text,uuid,bigint)',
   'app.b011_send(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,bigint,bigint,integer)',
   'app.b011_view(uuid,uuid,text,uuid,text,uuid)',
+  'app.b011_receipt_write(uuid,uuid,text,uuid,uuid,uuid,uuid,integer,text,text,text,uuid,boolean,bigint,bigint)',
+  'app.b011_receipt_write(uuid,uuid,text,uuid,uuid,uuid,uuid,integer,text,text,text,uuid,boolean,bigint,bigint,bigint)',
+  'app.b011_receipt_void(uuid,uuid,text,uuid,uuid,uuid,uuid,integer,text)',
+  'app.b011_receipt_access(uuid,uuid,text,uuid,uuid,text,jsonb)',
+  'app.b011_send(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,bigint,bigint,integer,bigint)',
   'app.b011_record_refund(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,date,text)',
   'app.b011_record_topup(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,date,text)',
   'app.b011_topup_view(uuid,uuid,text,uuid,text,uuid)',
@@ -270,6 +312,7 @@ BEGIN
  END LOOP;
  FOREACH signature IN ARRAY ARRAY['app.b011_cancelling(uuid,uuid,integer)','app.b011_refund_proof_guard()','app.b011_scope(uuid,uuid,text)','app.b011_enabled(uuid,uuid,text)','app.b011_recheck(uuid,uuid,uuid)',
   'app.b011_admit(uuid,uuid,text,uuid)','app.b011_replay(uuid,uuid,text,uuid,uuid,jsonb)','app.b011_lines_json(uuid,integer,boolean)',
+  'app.b011_receipt_total(uuid,uuid)','app.b011_receipt_lease_state_allowed(text)','app.b011_receipt_guard()',
   'app.b011_position(uuid)','app.b011_snapshot(uuid,integer)','app.b011_money(uuid)','app.b011_write_guard()','app.b011_can_bind_handover_evidence(text)','app.b011_evidence_guard()',
   'app.b011_evidence_lock(uuid,uuid,text,uuid,uuid,uuid,uuid,uuid)','app.b011_evidence_json(uuid)'] LOOP
   FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
@@ -280,6 +323,7 @@ BEGIN
  END LOOP;
  FOREACH t IN ARRAY ARRAY['app.b011_cancelled_uploads','app.b011_refund_proofs','app.deposit_settlement_records','app.deposit_settlement_lines','app.deposit_settlement_evidence',
   'app.deposit_settlement_confirmations','app.deposit_settlement_payments','app.deposit_settlement_revisions',
+  'app.deposit_receipts','app.deposit_receipt_heads','app.deposit_receipt_state','app.b011_receipt_proofs',
   'app.deposit_settlement_versions','app.b011_requests','app.deposit_settlement_topups','app.b011_evidence_assets','app.b011_settlement_upload_intents'] LOOP
   IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=t::regclass) THEN RAISE EXCEPTION 'B-011 table RLS is off: %',t; END IF;
   FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP

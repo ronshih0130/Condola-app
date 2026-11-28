@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { Client } from 'pg';
+import { receiptAction } from './b011-receipts';
 import { r3moAction, loadR3mo, uploadR3mo, type R3moCommand, type R3moDeps } from './b011-r3mo';
 import { leasePdfSource } from './queries';
 import { ORG_ID, USERS } from './ids';
@@ -13,8 +14,8 @@ disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
 let db: Client, leaseId: string;
 const sessions = {} as Record<'admin'|'manager'|'accountant'|'maintenance', Session>;
-// MGT-110 is NOT BUILT on main. Synthetic receipt-source seam only; all settlement gateways use the real DB.
-const deps: R3moDeps = { v3: async () => true, receipts: async () => ({ state: 'ready', amountsMinor: ['60','40'] }) };
+// Spec-Change: PR-097(a), MGT-110-AC1..4: real receipt source; SQL owns the open amount.
+const deps: R3moDeps = { v3: async () => true };
 const reason = (r: object) => 'reason' in r ? r.reason : undefined;
 const run = (command: R3moCommand, role: keyof typeof sessions = 'admin') => r3moAction(sessions[role], async () => command, deps);
 test.before(async () => {
@@ -34,6 +35,8 @@ test.before(async () => {
 test.after(async () => { try { await db?.end(); } finally { await clone?.cleanup(); } });
 
 test('MGT-107-AC2 / MGT-168-AC3 all action adapters: roles, replay/conflict, partial draft, LPQ-69, stale, refund ceiling, correction/topup', async () => {
+ await db.query('UPDATE public.leases SET deposit_amount_minor=greatest(deposit_amount_minor,100) WHERE id=$1',[leaseId]);
+ assert.equal((await receiptAction(sessions.admin,async()=>({action:'record',form:{requestId:randomUUID(),leaseId,amountMinor:'100',receivedOn:'2026-11-26'}}))).status,'saved');
  const open: R3moCommand={action:'open',form:{requestId:randomUUID(),leaseId}};
  assert.equal(reason(await run(open,'maintenance')),'forbidden');
  const opened=await run(open,'accountant'); assert.ok(opened.ok && 'settlementId' in opened && 'revision' in opened);
@@ -85,7 +88,7 @@ test('MGT-107-AC2 / MGT-168-AC3 all action adapters: roles, replay/conflict, par
  const bytes=new Uint8Array([0x25,0x50,0x44,0x46,0x2d,0x31,0x2e,0x37,0x0a,0x25,0x25,0x45,0x4f,0x46]);
  const prepared=await run({action:'prepareUpload',form:{...target(),lineId,fileName:'proof.pdf',mime:'application/pdf',size:bytes.length}},'accountant');
  assert.ok('intentId' in prepared && typeof prepared.intentId==='string');
- const send=()=>({action:'send' as const,uploadsPending:false,form:{...target(),expectedDepositMinor:'100',expectedTotalDeductionMinor:'20',expectedLineCount:1}});
+ const send=()=>({action:'send' as const,uploadsPending:false,form:{...target(),expectedReceiptSourceRevision:'1',expectedDepositMinor:'100',expectedTotalDeductionMinor:'20',expectedLineCount:1}});
  // MGT-168-AC3: only the UI's active upload state blocks send.
  assert.equal(reason(await run({...send(), uploadsPending:true})),'uploads_pending');
  const upload=await uploadR3mo(sessions.accountant,async()=>({...pick,intentId:prepared.intentId as string}),async()=>bytes,{...deps,seal:async()=>{}});
@@ -109,7 +112,7 @@ test('MGT-107-AC2 / MGT-168-AC3 all action adapters: roles, replay/conflict, par
  const draftLine=(await db.query('SELECT id FROM app.deposit_settlement_lines WHERE settlement_id=$1 AND version_no=2 AND removed_at IS NULL',[settlementId])).rows[0].id;
  const removed=await run({action:'edit',form:{...target(),op:'remove_line',lineId:draftLine}},'accountant'); assert.ok(removed.ok && 'revision' in removed && removed.revision); revision=removed.revision;
  const debt=await run({action:'edit',form:{...target(),op:'save_line',category:'Repair',amountMinor:'200'}}); assert.ok(debt.ok && 'revision' in debt && debt.revision); revision=debt.revision;
- const corrected=await run({action:'send',uploadsPending:false,form:{...target(),expectedDepositMinor:'100',expectedTotalDeductionMinor:'200',expectedLineCount:1}}); assert.ok(corrected.ok);
+ const corrected=await run({action:'send',uploadsPending:false,form:{...target(),expectedReceiptSourceRevision:'1',expectedDepositMinor:'100',expectedTotalDeductionMinor:'200',expectedLineCount:1}}); assert.ok(corrected.ok);
  const topup: R3moCommand={action:'topup',form:{requestId:randomUUID(),leaseId,settlementId,amountMinor:'20',receivedOn:'2026-11-20'}};
  assert.equal((await run(topup,'accountant')).ok,true); assert.equal((await run(topup,'accountant')).ok,true);
  assert.equal(reason(await run(topup,'maintenance')),'forbidden');

@@ -1,3 +1,4 @@
+import { readReceipts } from './b011-receipts';
 import { projectR3mo } from './b011-r3mo-projection';
 import { brandV3EnabledForOrg } from './brand-v3';
 import { svc } from './db';
@@ -70,7 +71,7 @@ export function sumDepositReceipts(amounts: string[]): string {
  return total.toString();
 }
 async function actualDeposit(s: Session, leaseId: string, deps: R3moDeps) {
- const source = await deps.receipts?.(s, leaseId);
+ const source = deps.receipts ? await deps.receipts(s, leaseId) : await readReceipts(s, async()=>leaseId, deps).then(r=>r.status==='ready' && typeof r.amountMinor==='string' ? {state:'ready' as const,amountsMinor:[r.amountMinor]} : {state:'unavailable' as const});
  return source?.state === 'ready' ? sumDepositReceipts(source.amountsMinor) : null;
 }
 function validateLine(form: Form<typeof ds.addOrUpdateLine>): R3moFailure | null {
@@ -112,9 +113,8 @@ export async function r3moAction(input: Session, readInput: () => Promise<R3moCo
   if (!f || !isUuid(f.leaseId)) return failure('invalid');
   switch (command.action) {
    case 'open': {
-    const deposit = await actualDeposit(s, f.leaseId, deps);
-    if (deposit === null) return failure('deposit_source_unavailable');
-    return mapped(await (g.open ?? ds.openSettlement)(s, { ...command.form, depositHeldMinor: deposit }, deps));
+    // PR-097(a): SQL derives the source inside its lease lock; no pre-open amount read.
+    return mapped(await (g.open ?? ds.openSettlement)(s, { requestId:command.form.requestId, leaseId:command.form.leaseId }, deps));
    }
    case 'edit':
     if (!['save_line','remove_line','begin_correction','cancel_correction'].includes(command.form.op)) return failure('invalid');

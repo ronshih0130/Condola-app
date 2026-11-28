@@ -104,7 +104,7 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
       const saved=await save();if(!saved)return;
       if(!send){setToast(c.draftSaved);return;}
       sendId.current ||= uid();
-      const result=await post({action:'send',uploadsPending,form:{requestId:sendId.current,leaseId,settlementId:view.settlementId,expectedRevision:saved.revision,expectedDepositMinor:deposit!,expectedTotalDeductionMinor:total,expectedLineCount:saved.lines.length}});
+      const result=await post({action:'send',uploadsPending,form:{requestId:sendId.current,leaseId,settlementId:view.settlementId,expectedRevision:saved.revision,expectedDepositMinor:deposit!,expectedTotalDeductionMinor:total,expectedLineCount:saved.lines.length,expectedReceiptSourceRevision:view.receiptSourceRevision==null?undefined:String(view.receiptSourceRevision)}});
       sendId.current='';
       if(!result.ok){if(result.reason==='stale'||result.reason==='conflict')setConflict(conflictBanner(result));setSaveFailed(true);return;}
       setSent(true);setToast(c.sent);

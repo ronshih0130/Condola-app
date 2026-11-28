@@ -311,6 +311,8 @@ const REVIEWED: Record<string, [number, string]> = {
   "supabase/migrations/20261123160000_b011_s1a_deposit_settlement.sql": [3, "deposit_settlement_records status (one live settlement per lease), not invoices"],
   "supabase/migrations/20261123180000_b011_s1b_refund_topup.sql": [1, "app.b011_view's deposit_settlement_records status (unchanged S1a line), not invoices"],
   "supabase/migrations/20261125120000_b011_s1c_settlement_evidence.sql": [1, "app.b011_view's r.status filter on app.deposit_settlement_records (unchanged S1a/S1b); no invoice read"],
+  "supabase/migrations/20261127200000_b011_receipt_record_stale.sql": [1, "MGT-110-AC11: unchanged settlement-record filter in new overload; no invoice read"],
+  "supabase/migrations/20261127100000_b011_mgt110_receipts.sql": [4, "Spec-Change: PR-097(a), Round 33 MGT-110-AC10; settlement-record status only (including void draft refresh), no invoice reads"],
   "supabase/migrations/20261126150000_b011_s1c_lpq69.sql": [1, "Spec-Change: 20-build/specs/B-011.md LPQ-69; same settlement-record filter, no invoice read"],
 };
 test("T-SWEEP: no new void-only invoice reader outside the reviewed list", () => {

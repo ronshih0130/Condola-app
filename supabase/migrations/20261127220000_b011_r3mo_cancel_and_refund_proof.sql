@@ -181,21 +181,28 @@ BEGIN
  END IF;
  RETURN NEW;
 END $$;
+-- Rebased on 20261127100000_b011_mgt110_receipts.sql (receipt-sourced deposit); R3-MO adds cancel_correction
+-- and skips detached evidence when copying into a correction.
 CREATE OR REPLACE FUNCTION app.b011_edit_draft(p_org uuid, p_live uuid, p_env text, p_session uuid, p_request uuid, p_lease uuid,
  p_settlement uuid, p_expected_revision bigint, p_op text, p_line uuid, p_category text, p_amount_minor bigint, p_note text,
  p_source_charge uuid, p_deposit_minor bigint)
 RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
 DECLARE a record; h app.deposit_settlement_records; ln app.deposit_settlement_lines; src app.deposit_settlement_lines;
  charge_ok boolean := false; payload jsonb; prior jsonb; answer jsonb; v int; rev bigint; cat text; note text; live_count int;
- new_line uuid; next_seq int; event text; old_row jsonb; new_row jsonb; row_table text := 'deposit_settlement_lines'; row_key text;
+ new_line uuid; next_seq int; event text; old_row jsonb; new_row jsonb; row_table text := 'deposit_settlement_lines'; row_key text; source record;
 BEGIN
- PERFORM app.b011_scope(p_org,p_live,p_env);
+ PERFORM app.b011_scope(p_org,p_live,p_env); -- scope/pin mismatch stays 42501, as in b011_admit
+ IF NOT app.b011_enabled(p_org,p_live,p_env) THEN RETURN '{"status":"disabled"}'; END IF;
  IF p_org IS NULL OR p_live IS NULL OR p_env IS NULL OR p_session IS NULL THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE='42501'; END IF;
  IF p_request IS NOT NULL THEN PERFORM pg_advisory_xact_lock(hashtextextended('b011/request/'||p_org::text||'/'||p_request::text,0)); END IF;
  PERFORM 1 FROM public.platform_settings f WHERE f.key='deposit_settlement' FOR SHARE;
  PERFORM 1 FROM public.organizations o WHERE o.id=p_org FOR SHARE;
+ PERFORM app.b011_scope(p_org,p_live,p_env); -- scope/pin mismatch stays 42501, as in b011_admit
+ IF NOT app.b011_enabled(p_org,p_live,p_env) THEN RETURN '{"status":"disabled"}'; END IF;
  IF p_lease IS NOT NULL THEN PERFORM pg_advisory_xact_lock(hashtextextended('b011/lease/'||p_org::text||'/'||p_lease::text,0)); END IF;
  PERFORM 1 FROM public.leases x WHERE x.org_id=p_org AND x.id=p_lease FOR KEY SHARE;
+ PERFORM 1 FROM app.deposit_receipt_state WHERE org_id=p_org AND lease_id=p_lease FOR SHARE;
+ PERFORM 1 FROM app.deposit_receipt_heads WHERE org_id=p_org AND lease_id=p_lease ORDER BY receipt_id FOR SHARE;
  SELECT * INTO h FROM app.deposit_settlement_records r WHERE r.org_id=p_org AND r.lease_id=p_lease AND r.id=p_settlement FOR UPDATE;
  IF h.draft_version IS NOT NULL THEN
   PERFORM 1 FROM app.deposit_settlement_lines x WHERE x.settlement_id=h.id AND x.version_no=h.draft_version ORDER BY x.id FOR UPDATE;
@@ -218,6 +225,8 @@ BEGIN
   'amount',p_amount_minor::text,'note',note,'sourceCharge',p_source_charge,'deposit',p_deposit_minor::text);
  prior := app.b011_replay(p_org, p_request, p_op, a.actor, p_settlement, payload);
  IF prior IS NOT NULL THEN RETURN prior; END IF;
+ SELECT * INTO source FROM app.b011_receipt_total(p_org,p_lease);
+ IF p_op='set_deposit' THEN RETURN '{"status":"invalid"}'; END IF;
  IF h.id IS NULL THEN RETURN '{"status":"invalid"}'::jsonb; END IF;
  IF p_expected_revision IS DISTINCT FROM h.document_revision THEN
   RETURN jsonb_build_object('status','stale','revision',h.document_revision); END IF;
@@ -248,7 +257,7 @@ BEGIN
  ELSIF p_op='begin_correction' THEN
   IF h.status <> 'confirmed' OR h.draft_version IS NOT NULL THEN RETURN '{"status":"state"}'::jsonb; END IF;
   v := h.sent_version + 1;
-  UPDATE app.deposit_settlement_records SET draft_version=v, draft_deposit_minor=h.deposit_held_minor, document_revision=rev
+  UPDATE app.deposit_settlement_records SET draft_version=v, draft_deposit_minor=source.amount, receipt_source_revision=source.revision, document_revision=rev
    WHERE id=h.id;
   INSERT INTO app.deposit_settlement_lines(org_id,lease_id,settlement_id,seq,item_key,amount_minor,currency,reason,
    source_lease_charge_id,prior_amount_minor,created_by,version_no,copied_from_line_id)
@@ -261,7 +270,7 @@ BEGIN
   FROM app.deposit_settlement_lines l JOIN app.deposit_settlement_evidence e ON e.line_id=l.copied_from_line_id
   WHERE l.settlement_id=h.id AND l.version_no=v AND e.detached_at IS NULL ORDER BY l.id,e.id;
   event := 'deposit_settlement_correction_started'; row_table := 'deposit_settlement_records'; row_key := h.id::text;
-  new_row := jsonb_build_object('draftVersion',v,'depositMinor',h.deposit_held_minor::text,'revision',rev);
+  new_row := jsonb_build_object('draftVersion',v,'depositMinor',source.amount::text,'revision',rev);
  ELSE
   IF h.draft_version IS NULL THEN RETURN '{"status":"state"}'::jsonb; END IF;
   v := h.draft_version;

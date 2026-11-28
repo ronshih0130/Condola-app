@@ -51,3 +51,19 @@ test("wizard forms use the Enter split and still guard the create button", () =>
   assert.equal(chrome.includes("list-search"), false);
   assert.equal(chrome.includes("ListSearch"), false);
 });
+
+// B-005 S4a: S4-DESIGN-r3 §9 explicit submission edge case.
+test("S4a signup forms require the visible submitter and put the implicit sink first", () => {
+  for (const [file, action] of [["firm", "action"], ["account", "action"], ["verify", "change"]]) {
+    const source = readFileSync(new URL(`./v3/signup/${file}.tsx`, import.meta.url), "utf8");
+    const form = source.slice(source.indexOf(`<form action={${action}}`));
+    assert.match(form, /<ImplicitSubmitSink \/>/);
+    assert.ok(form.indexOf("<ImplicitSubmitSink />") < form.indexOf("<input"));
+    assert.match(form, /submitter instanceof HTMLButtonElement/);
+    assert.match(form, /submitter.dataset.testid !== "signup-primary"/);
+    assert.match(form, /event.preventDefault\(\)/);
+    assert.match(form, /data-testid="signup-primary"/);
+    assert.match(form, /event.target instanceof HTMLButtonElement/);
+    assert.match(form, /blockImplicitEnter\(event\)/);
+  }
+});

@@ -30,7 +30,17 @@ test("migration manifest includes every changed SQL file and classifies unsafe c
     for (const file of ["20261030150400_ticket_job_type_reserve.sql", "20261030150500_revoke_public_function_execute.sql", "20261030151200_id_purge_dry_run_guard.sql", "20261030151500_paper_lease_versions.sql", "20261031100201_b001_esign_internal_helpers.sql"]) {
       assert.match(manifest, new RegExp(`\\| ${file.replaceAll(".", "\\.")} \\| A \\| no \\|`));
     }
-    const r3mo = manifest.split("\n").find(line => line.startsWith("| 20261127170000_b011_r3mo_cancel_and_refund_proof.sql |"));
+    // MGT-131-AC9 / TEN-57-AC8: new grants and constraints are not add-only.
+    const r34 = manifest.split("\n").find(line => line.startsWith("| 20261127190000_mgt131_handover_schedule.sql |"));
+    assert.ok(r34);
+    assert.match(r34, /\| A \| no \|/);
+    assert.match(r34, /renewal_drafted still missing/);
+    // TEN-57 r3.1 shared planned notices: private constraints and grants are not add-only.
+    const b089 = manifest.split("\n").find(line => line.startsWith("| 20261127130000_b089_tenant_intent.sql |"));
+    assert.ok(b089);
+    assert.match(b089, /\| A \| no \|/);
+    assert.match(b089, /No actual move-out write-through/);
+    const r3mo = manifest.split("\n").find(line => line.startsWith("| 20261127220000_b011_r3mo_cancel_and_refund_proof.sql |"));
     assert.ok(r3mo);
     assert.match(r3mo, /\| A \| no \|/);
     assert.match(r3mo, /MGT-168-AC5\/AC6/);
@@ -39,6 +49,8 @@ test("migration manifest includes every changed SQL file and classifies unsafe c
     assert.ok(b041);
     assert.match(b041, /\| A \| no \|/);
     assert.match(b041, /No functions, triggers, inserts, grants, flag rows/);
+    assert.match(manifest, /20261127100000_b011_mgt110_receipts\.sql \| A \| no \|/);
+    assert.match(manifest, /20261127200000_b011_receipt_record_stale\.sql \| A \| no \|/);
     const b030 = manifest.split("\n").find(line => line.startsWith("| 20261107070000_b030_usage_subscription_state.sql |"));
     assert.ok(b030);
     assert.match(b030, /\| A \| no \|/);
@@ -83,4 +95,9 @@ test("historical migration changes examine additions and deletions before classi
   assert.throws(() => classifyMigration("M", "", { addOnly: true }), /explicit re-review/);
   assert.throws(() => classifyMigration("A", "", undefined), /no add-only classification/);
   assert.throws(() => classifyMigration("D", "", { addOnly: true }), /no add-only classification/);
+});
+
+test("B-005 S4a admission gate and privileges are not add-only",()=>{
+  const source=readFileSync("scripts/write-pr-migrations.mjs","utf8");
+  assert.match(source,/"supabase\/migrations\/20261127180000_b005_s4a_signup.sql": \{\s+addOnly: false/);
 });

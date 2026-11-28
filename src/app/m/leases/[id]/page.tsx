@@ -1,4 +1,5 @@
 import { SettlementEntry } from "@/components/v3/settlement-r3mo/entry";
+import { receiptsEnabled } from "@/server/b011-receipts";
 import { EsignPanelV3 } from "@/components/v3/m/leases/esign-panel";
 import { esignV3PresentationFor } from "@/server/esign/ui-v3";
 import { PaperContractEntry } from "@/components/v3/paper-contract/entry";
@@ -77,6 +78,9 @@ export default async function LeasePage({
   // B-124 MGT-157-AC7: 「已退租・待收」 on the 帳單 tab while lease_end_invoices is ON (and only then).
   const leaseEndBadge = tab === "ledger" && await leaseEndOwing(session, id);
   const canInvite = session.role === "admin" || session.role === "manager";
+  // MGT-110-AC8: no deposit entry while either presentation or deposit flag is OFF.
+  const depositEntry = tab === "summary" && session.kind === "staff" && can(session, "pay.record")
+    && await brandV3EnabledForOrg(session.orgId) && await receiptsEnabled(session);
   const billingEnabled = canInvite && lease.rent_frequency === "monthly" ? await tx(session.userId, (client) => billingPreviewsEnabled(client, session.orgId), { orgId: session.orgId, environment: session.environment }, { readOnly: true }) : false;
   const tenantActivated = canInvite ? await portalLoginReady(lease.tenant_user_id) : false;
   // B-005 S2a (R17-TEN-INVITE, R20-TEN-INVITE-MULTI, R20-INVITE-ELSEWHERE-L; MGT-160-AC2, AC7…AC9): under brand_v3 the
@@ -133,6 +137,7 @@ export default async function LeasePage({
       <FirstPeriodSummary basis={lease.first_period_basis} locale={session.locale} />
       {firstInvoicePreview ? <MoveInInvoicePreview preview={firstInvoicePreview} locale={session.locale} calendar={session.calendar} /> : null}
       {tab === "summary" ? <SettlementEntry session={session} leaseId={id} /> : null}
+      {depositEntry && <Link className="btn sec" href={`/m/leases/${id}/deposit`}>押金</Link>}
       {tab === "summary" ? <HandoverEntry session={session} leaseId={id} /> : null}
       {tab === "summary" ? <RenewalComparisonEntry session={session} leaseId={id} /> : null}
       {query.created === "1" ? (

@@ -1,3 +1,4 @@
+import { receiptBackedFixture } from './fixtures/b011-receipts';
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
@@ -31,13 +32,14 @@ async function connection() {
   catch (e) { try { await c.end(); clients.delete(c); } finally { throw e; } }
 }
 async function gw(name: string, args: unknown[], who: keyof typeof USERS = "admin", client?: Client, org = ORG_ID): Promise<Answer> {
+  const prepared=await receiptBackedFixture(db,name,[org,org,"live",sid[who],...args],USERS.admin);
   let c = client;
   try {
     c ??= await connection();
     await c.query("BEGIN");
     await c.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)", [USERS[who], org]);
     await c.query("SET LOCAL ROLE service_role");
-    const all = [org, org, "live", sid[who], ...args];
+    const all = prepared;
     const out = (await c.query(`SELECT app.${name}(${all.map((_, i) => `$${i + 1}`).join(",")}) r`, all)).rows[0].r;
     await c.query("COMMIT"); return out;
   } catch (e) { await c?.query("ROLLBACK"); throw e; }

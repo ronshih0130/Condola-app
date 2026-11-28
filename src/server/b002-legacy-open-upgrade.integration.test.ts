@@ -67,6 +67,7 @@ test("pre-migration active open lease gains a move-out retention clock", async (
     assert.equal((await db.query(`SELECT id_retention_auto_end FROM leases WHERE id=$1`, [openLease])).rows[0].id_retention_auto_end, null);
     await db.query(`INSERT INTO platform_settings(key, value) VALUES ('move_out_notice', jsonb_build_object('enabled', true, 'allowed_org_ids', jsonb_build_array($1::text))) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [org]);
     await db.query(`UPDATE organizations SET feature_flags = jsonb_set(coalesce(feature_flags, '{}'::jsonb), '{move_out_notice}', 'true'::jsonb, true) WHERE id IN ($1)`, [org]);
+    assert.equal((await db.query("SELECT to_regprocedure('app.b089_legacy_notice_unmanaged(uuid,uuid)') AS guard")).rows[0].guard, null, 'B-002 writer fixture must have no B-089 guard');
     const oldFlag = process.env.MOVE_OUT_NOTICE_ENABLED;
     process.env.MOVE_OUT_NOTICE_ENABLED = "true";
     try {

@@ -31,8 +31,8 @@ test('MGT-168 P-MNT denied before input, P-ACC edits but cannot pick/bind handov
 test('MGT-110 source unavailable is not zero; sums receipts exactly and ignores browser deposit', async () => {
  assert.equal(sumDepositReceipts(['90071992547409','11']), '90071992547420');
  assert.throws(() => sumDepositReceipts(['1.2']));
- assert.equal(reason(await r3moAction(s, async () => ({ action: 'open', form }), deps)), 'deposit_source_unavailable');
- await r3moAction(s, async () => ({ action: 'open', form }), { ...deps, receipts: async () => ({ state: 'ready', amountsMinor: ['20','30'] }), gateways: { open: async (_, f) => { assert.equal(f.depositHeldMinor, '50'); assert.equal(f.requestId, id); return saved; } } });
+ // Spec-Change: PR-097(a): open derives receipts atomically in SQL, never passes a caller amount.
+ await r3moAction(s, async () => ({ action:'open',form }), {...deps,gateways:{open:async(_,f)=>{assert.equal(f.depositHeldMinor,undefined);assert.equal(f.requestId,id);return saved;}}});
 });
 test('MGT-168-AC4 partial saves keep results and chain revisions; retries retain request ids', async () => {
  const seen: string[] = [];

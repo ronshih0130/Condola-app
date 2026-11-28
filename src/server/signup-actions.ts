@@ -1,11 +1,12 @@
 "use server";
+import { brandV3SignupEnabled, signupCohort, SIGNUP_ENTRY_CHECKED } from "./signup-admission";
 
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 
 import { requireCurrentConsent } from "./consent-gate";
 
 import { cookies, headers } from "next/headers";
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { sessionCookie, type RequestMeta } from "./auth";
 import { FlowError } from "./errors";
 import { clearStoredEnvChoice, ENV_COOKIE_MAX_AGE, ORG_COOKIE } from "./org-scope";
@@ -81,7 +82,9 @@ export async function actionPreviewCode(code: string) {
 }
 
 export async function actionStartSignup(formData: FormData) {
+  if (await brandV3SignupEnabled()) notFound();
   const result = await startSignup({
+    entryCheck: SIGNUP_ENTRY_CHECKED,
     email: text(formData.get("email")),
     password: String(formData.get("password") ?? ""),
     confirm: String(formData.get("confirm") ?? ""),
@@ -158,12 +161,15 @@ export async function actionConfirmSupabase(accessToken: string) {
 }
 
 export async function actionCreateFirm(formData: FormData) {
+  if (await brandV3SignupEnabled()) notFound();
   const identity = await readSignupIdentity();
   if (!identity) redirect("/signup");
   if (!identity.confirmed) redirect(`/signup/verify?email=${encodeURIComponent(identity.email)}`);
+  if (await signupCohort(identity.user_id)) notFound();
   if (identity.org_id) redirect("/m");
   try {
     const created = await createFirm({
+      entryCheck: SIGNUP_ENTRY_CHECKED,
       userId: identity.user_id,
       email: identity.email,
       kind: text(formData.get("kind")),

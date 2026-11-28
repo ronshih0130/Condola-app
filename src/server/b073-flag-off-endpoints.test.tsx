@@ -16,6 +16,7 @@ import { FLAG_GATE } from "./flag-gate";
 import { NOTIFY_BLOCKS } from "./b073-notify-settings";
 import { readCappedJson } from "./read-capped-json";
 import { isUuid } from "./repair-rules";
+import { withoutB011R3moEntryEdits } from "./b011-deposit-reviewed-edits";
 
 const requireHere = createRequire(import.meta.url);
 const read = (p: string) => readFileSync(p, "utf8");
@@ -675,7 +676,7 @@ test("B-088 visit actions: brand_v3 OFF, tenant_visit OFF or its lookup throwing
 test("brand_v3 endpoint registry covers every added route and page importing the flag", () => {
   const prod = "a4bf67306147a14cbd5b6c463521d8cb34cba874";
   const added = new Set(execFileSync("git", ["diff", "--name-only", "--diff-filter=A", prod, "HEAD", "--", "src/app"], { encoding: "utf8" }).trim().split("\n"));
-  const covered = new Set(cases.map(row => row.path));
+  const covered = new Set([...cases.map(row => row.path), depositPagePath]);
   const flagged = walk("src/app").filter(path => /\/(?:route\.ts|page\.tsx)$/.test(path)).filter(path =>
     ts.createSourceFile(path, read(path), ts.ScriptTarget.Latest).statements.some(s =>
       ts.isImportDeclaration(s) && ts.isStringLiteral(s.moduleSpecifier) && s.moduleSpecifier.text === "@/server/brand-v3"));
@@ -1363,6 +1364,170 @@ test('R3-MO registered route GET/POST return 404 before request input on OFF or 
   }
   assert.deepEqual(calls, []);
  }
+});
+
+test('MGT-110-AC7 PR-097(a) receipt route GET/POST return 404 before request input on OFF or failed lookup', async () => {
+ for (const throws of [false, true]) {
+  const calls: string[] = [];
+  const mod = compile(read('src/app/api/deposit-receipts/route.ts'), {
+   '@/server/consent-gate': { requireCurrentConsent: async () => null },
+   '@/server/session': { readSession: async () => ({ orgId: ORG }) },
+   '@/server/errors': { logServerError: () => {} },
+   '@/server/b017-custom-role-governance': { guardEffectiveSession: () => { calls.push('permission'); throw Error('unexpected'); } },
+   '@/server/b011-r3mo': { receiveR3moBytes: () => { calls.push('bytes'); } },
+   '@/server/b011-receipts': { receiptsEnabled: async () => { if (throws) throw Error('lookup'); return false; },
+    receiptAction: () => { calls.push('write'); }, readReceipts: () => { calls.push('read'); } },
+   '@/server/read-capped-json': { readCappedJson: () => { calls.push('body'); } },
+  });
+  for (const method of ['GET','POST']) {
+   const route = mod[method] as (r: Request, c: unknown) => Promise<Response>;
+   const response = await route(new Request('http://localhost/api/deposit-receipts', { method, headers: { origin: 'http://localhost' } }), {});
+   assert.equal(response.status, 404);
+  }
+  assert.deepEqual(calls, []);
+ }
+});
+
+test('Round 33 MGT-110-AC10 receipt void POST stays inside flag-before-input registry boundary', async () => {
+ for(const throws of [false,true]) {
+ const calls:string[]=[];
+ const mod=compile(read('src/app/api/deposit-receipts/route.ts'),{
+ '@/server/consent-gate':{requireCurrentConsent:async()=>null},
+ '@/server/session':{readSession:async()=>({orgId:ORG})},
+ '@/server/errors':{logServerError:()=>{}},
+ '@/server/b017-custom-role-governance':{guardEffectiveSession:()=>{calls.push('authority');throw Error('unexpected');}},
+ '@/server/b011-r3mo':{receiveR3moBytes:()=>{calls.push('bytes');}},
+ '@/server/b011-receipts':{receiptsEnabled:async()=>{if(throws)throw Error('lookup');return false;},receiptAction:()=>{calls.push('void');}},
+ '@/server/read-capped-json':{readCappedJson:()=>{calls.push('body');}},
+ });
+ const route=mod.POST as (r:Request,c:unknown)=>Promise<Response>;
+ const request=new Request('http://localhost/api/deposit-receipts',{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:JSON.stringify({action:'void',form:{receiptId:UNIT,reason:'重複記錄'}})});
+ assert.equal((await route(request,{})).status,404);assert.equal(request.bodyUsed,false);assert.deepEqual(calls,[]);
+ }
+});
+
+// S1 has no HTTP or server-action module; these are the complete lazy server gateway surface.
+// S2 must additionally register each concrete route/action when it is introduced.
+test('B-089 TEN-57 AC2/5/6 server gateway registry: OFF or throwing lookup precedes all input', async () => {
+  const b089 = await import('./b089-tenant-intent');
+  const session = { orgId: '00000000-0000-4000-8000-000000000001', kind: 'tenant' } as import('./types').Session;
+  for (const enabled of [async () => false, async () => { throw new Error('lookup'); }]) {
+    const input = () => { throw new Error('B089_INPUT_READ_WHILE_OFF'); };
+    const deps = { enabled, transaction: async () => { throw new Error('B089_DB_WHILE_OFF'); } };
+    for (const fn of [b089.answerRenewal,b089.fileMoveOut,b089.changeAnswer,b089.withdrawNotice,b089.correctTenantIntent])
+      await assert.rejects(fn(session,input,deps), /errors.notFound/);
+    await assert.rejects(b089.readTenantIntent(session,input,deps), /errors.notFound/);
+  }
+});
+
+// MGT-159 AC1/2: global acquisition gate precedes even poisoned input. Waiting is deliberately unflagged.
+const B005_ACQUISITION = ['previewSignupV3','startSignupV3','resendSignupV3','changeSignupEmailV3','createFirmV3'] as const;
+for (const failure of [false,true]) test(`B005 S4a new-only wrappers stop before input (lookup failure=${failure})`,async()=>{
+  const disabled=Symbol('not-found');let reads=0;
+  const policy=compile(read('src/server/signup-v3-policy.ts'),{});
+  const admission=compile(read('src/server/signup-admission.ts'),{
+    './db':{query:async()=>{reads++;if(failure)throw new Error('settings unavailable');return {rows:[{value:{enabled:false}}]};}},
+    './signup-v3-policy':policy,
+  });
+  const functions=compile(read('src/server/signup-v3.ts'),name=>{
+    if(name==='./signup-admission')return admission;
+    if(name==='next/navigation')return {notFound:()=>{throw disabled;}};
+    return new Proxy({}, {get:()=>()=>{throw new Error('OFF touched downstream dependency');}});
+  });
+  const poison=new Proxy({}, {get:()=>{throw new Error('OFF parsed input');}});
+  for(const name of B005_ACQUISITION){
+    const fn=functions[name] as (...args:unknown[])=>Promise<unknown>;
+    // Spec-Change: .s4-ref/S4A-AMENDMENTS.md code review fix: stale verify tabs show GS-02.
+    if(name==='resendSignupV3'||name==='changeSignupEmailV3') assert.equal(await fn('',poison),'load');
+    else await assert.rejects(fn(...(name==='previewSignupV3'?[poison]:['',poison])),e=>e===disabled);
+  }
+  assert.equal(reads,B005_ACQUISITION.length);
+});
+test('B005 S4a shared dispatch and status continuation are explicitly inventoried',()=>{
+  assert.match(read('src/app/signup/page.tsx'),/if \(await brandV3SignupEnabled\(\)\) return <AccountV3/);
+  const waiting=read('src/app/signup/waiting/page.tsx');
+  assert.doesNotMatch(waiting,/brandV3SignupEnabled|\bgetSession\(/);
+  assert.ok(waiting.indexOf('if(firm) redirect')<waiting.indexOf('await readOwnSignupAdmission'));
+  assert.match(read('src/app/signup/firm/page.tsx'),/continuation === "start"\) redirect\("\/signup"\)/);
+});
+
+test('B005 S4a OFF /signup matches baseline render and adds exactly one settings read',async()=>{
+  let flagReads=0;
+  // Baseline = main just before B-005 S4a (#365 merge). A moving origin/main stops being "before" once S4a merges.
+  const base=execFileSync('git',['show','69ae3a9dbd5a89dbd87f02e393f5dff9e4cbd13f:src/app/signup/page.tsx'],{encoding:'utf8'});
+  const mocks={
+    '@/server/signup-admission':{brandV3SignupEnabled:async()=>{flagReads++;return false;}},
+    '@/components/v3/signup/account':{AccountV3:()=>{throw Error('OFF v3 rendered');}},
+    '@/i18n':{makeT:()=> (key:string)=>key},
+    '@/components/brand':{AuthBrand:()=>React.createElement('span',null,'brand')},
+    '@/server/brand-v2':{brandV2Enabled:()=>false},
+    '@/components/signup-form':{SignupForm:()=>React.createElement('form')},
+    '@/server/session':{requestPrefs:async()=>({locale:'zh-TW'})},
+  };
+  const props={searchParams:Promise.resolve({})};
+  const old=compile(base,mocks).default as (p:typeof props)=>Promise<React.ReactElement>;
+  const current=compile(read('src/app/signup/page.tsx'),mocks).default as typeof old;
+  assert.equal(renderToStaticMarkup(await current(props)),renderToStaticMarkup(await old(props)));
+  assert.equal(flagReads,1);
+});
+
+test('MGT-131-AC9 schedule S1 read/write registry: OFF and lookup error before input',async()=>{
+ const r34=await import('./r34-handover-schedule');
+ const session={orgId:'10000000-0000-4000-8000-000000000001',liveOrgId:'10000000-0000-4000-8000-000000000001',environment:'live',userId:'actor',sessionId:'session',kind:'staff',role:'admin'} as import('./types').Session;
+ for(const admission of [async()=>false,async()=>{throw new Error('lookup');}]) {
+  const deps={admission,readTransaction:async()=>assert.fail('read'),writeTransaction:async()=>assert.fail('write')};
+  const input=()=>assert.fail('input');
+  await assert.rejects(r34.readHandoverSchedule(session,input,deps),/errors.notFound/);
+  await assert.rejects(r34.saveHandoverSchedule(session,input,deps),/errors.notFound/);
+ }
+});
+
+// MGT-110-AC7/8: new page has no old counterpart. Compare the old lease
+// summary source at the fixed pre-UI SHA as well as exercising the actual lazy page gate.
+const depositPagePath = "src/app/m/leases/[id]/deposit/page.tsx";
+const DEPOSIT_UI_BASE = "174ca5541bb3637adc13e29060ca9e0f7fa75011";
+
+test("Round 33 deposit page registry: OFF or failed lookup precedes params, authority and receipt reads", async () => {
+  const session = { orgId: ORG, kind: "staff", role: "admin" };
+  for (const scenario of ["brand OFF", "brand failed", "deposit OFF", "deposit failed"]) {
+    const calls: string[] = [];
+    const mod = compile(read(depositPagePath), {
+      "@/server/flag-gate": { FLAG_GATE },
+      "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
+      "@/server/session": { getSession: async () => { calls.push("session"); return session; } },
+      "@/server/brand-v3": { brandV3EnabledForOrg: async () => { calls.push("brand"); if (scenario === "brand failed") throw Error("lookup"); return !scenario.startsWith("brand"); } },
+      "@/server/b011-receipts": {
+        receiptsEnabled: async () => { calls.push("deposit"); if (scenario === "deposit failed") throw Error("lookup"); return false; },
+        readReceipts: () => { assert.fail("business read while OFF"); },
+      },
+      "@/server/repair-rules": { isUuid },
+      "@/components/v3/deposit/deposit": { DepositView: () => { assert.fail("render while OFF"); } },
+      "next/navigation": { notFound: () => { calls.push("404"); throw Error("NEXT_NOT_FOUND"); }, redirect: () => assert.fail("redirect before flag") },
+    });
+    const page = mod.default as ((props: unknown) => Promise<unknown>) & { [FLAG_GATE]: string };
+    assert.equal(page[FLAG_GATE], "deposit_settlement");
+    const props = new Proxy({}, { get() { assert.fail("params read while OFF"); } });
+    await assert.rejects(page(props), /NEXT_NOT_FOUND/);
+    assert.deepEqual(calls, ["consent", "session", "brand", ...(scenario.startsWith("deposit") ? ["deposit"] : []), "404"]);
+  }
+  const previous = execFileSync("git", ["show", `${DEPOSIT_UI_BASE}:src/app/m/leases/[id]/page.tsx`], { encoding: "utf8" });
+  assert.doesNotMatch(previous, /\/deposit\x60/);
+  const current = read("src/app/m/leases/[id]/page.tsx");
+  const entry = current.match(/^      \{depositEntry && <Link[^\n]+\n/m)?.[0];
+  const gate = current.match(/^  \/\/ MGT-110-AC8:[^\n]+\n  const depositEntry =[^;]+;\n/m)?.[0];
+  assert.ok(entry && gate, "only the conditional entry and its gate are added");
+  // MGT-168 R3-MO: its entry component gates itself (OFF test below); strip exactly its lines.
+  assert.equal(withoutB011R3moEntryEdits(current).replace('import { receiptsEnabled } from "@/server/b011-receipts";\n', "").replace(gate, "").replace(entry, ""), previous,
+    "the flag-OFF lease summary preserves the entire pre-UI source apart from the gated addition");
+  const entrySource = `import React from "react"; export async function render(session: unknown, tab: string, brandV3EnabledForOrg: () => Promise<boolean>, receiptsEnabled: () => Promise<boolean>, can: () => boolean) {
+    const id = "lease"; const Link = (props: React.ComponentProps<"a">) => <a {...props} />;
+    ${gate} return <>${entry.trim()}</>;
+  }`;
+  const render = compile(entrySource, { react: React }).render as (session: unknown, tab: string, brand: () => Promise<boolean>, deposit: () => Promise<boolean>, can: () => boolean) => Promise<React.ReactElement>;
+  for (const [brand, deposit, permit] of [[false,true,true],[true,false,true],[true,true,false]] as const)
+    assert.equal(renderToStaticMarkup(await render(session,"summary",async()=>brand,async()=>deposit,()=>permit)), "");
+  assert.match(renderToStaticMarkup(await render(session,"summary",async()=>true,async()=>true,()=>true)), /href="\/m\/leases\/lease\/deposit"/);
+  assert.match(read("ops/flags.yaml"), /^  deposit_settlement:$/m);
 });
 
 // MGT-168 AC1: standalone R30-MO page. Unlike the migrated Lauren 2d pages, it has no pre-feature baseline.
