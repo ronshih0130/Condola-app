@@ -154,21 +154,47 @@ test('MGT-161 AC1 / Reads fix: waiting resolves access before admission, confirm
   }
 });
 
-test('MGT-161 AC1 / Reads fix: firm continuation bypasses cohort and admission for resolved access',async()=>{
-  for(const kind of ['staff','tenant','owner']) {
+// Spec-Change: .s4-ref/S4A-AMENDMENTS.md, Firm page fix (Ron 2026-11-28).
+test('MGT-159 AC2 / Firm page fix: portal users render firm forms without extra identity resolution',async()=>{
+  for(const kind of ['tenant','owner','vendor']) for(const enabled of [false,true]) {
+    let cohorts=0;
     const page=compile('src/app/signup/firm/page.tsx',{
       'next/navigation':{redirect:(to:string)=>{throw Error(to);}},
-      'next/headers':{cookies:async()=>({get:()=>undefined})},
-      '@/server/signup':{readSignupIdentity:async()=>({user_id:'u',confirmed:new Date(),org_id:'pending'})},
-      '@/server/org-scope':{readEnvChoice:async()=>null},
-      '@/server/session':{requestPrefs:async()=>({leaseId:null})},
-      '@/server/db':{withClient:async(fn:(c:unknown)=>unknown)=>fn({})},
-      '@/server/identity':{resolveIdentity:async()=>({kind})},
+      'next/headers':{cookies:()=>{throw Error('extra cookies');}},
+      '@/server/signup':{readSignupIdentity:async()=>({user_id:kind,confirmed:new Date(),org_id:null})},
+      '@/server/org-scope':{readEnvChoice:()=>{throw Error('extra env choice');}},
+      '@/server/session':{requestPrefs:async()=>({locale:'en',leaseId:null})},
+      '@/server/identity':{resolveIdentity:()=>{throw Error('extra identity resolution');}},
       '@/server/signup-admission':{
-        signupCohort:()=>{throw Error('extra cohort');},
+        signupCohort:async()=>{cohorts++;return enabled?{}:null;},
+        brandV3SignupEnabled:async()=>enabled,
         readOwnSignupAdmission:()=>{throw Error('extra admission');},
       },
+      '@/server/signup-v3-policy':await import('./signup-v3-policy'),
+      '@/server/consent':{readConsent:async()=>({}),consentCoversCurrent:()=>true},
+      '@/server/partner-consent':{signupPartnerDocuments:async()=>[]},
+      '@/i18n':{makeT:()=>()=> 'Brand'},
+      '@/server/brand-v2':{brandV2Enabled:()=>false},
+      '@/components/brand':{AuthBrand:()=>null},
+      '@/components/firm-steps':{FirmSteps:()=>React.createElement('form',{'data-firm':'legacy'})},
+      '@/components/v3/signup/firm':{FirmV3:()=>React.createElement('form',{'data-firm':'v3'})},
     });
-    await assert.rejects(page.default({searchParams:Promise.resolve({})}),{message:kind==='staff'?'/m':kind==='owner'?'/o':'/t'});
+    const html=renderToStaticMarkup(await page.default({searchParams:Promise.resolve({})}));
+    assert.match(html,new RegExp(`data-firm="${enabled?'v3':'legacy'}"`),kind);
+    assert.equal(cohorts,1);
+  }
+});
+test('MGT-161 AC1 / Firm page fix: active staff retain home and pending waiting routing',async()=>{
+  for(const pending of [false,true]) {
+    const page=compile('src/app/signup/firm/page.tsx',{
+      'next/navigation':{redirect:(to:string)=>{throw Error(to);}},
+      '@/server/signup':{readSignupIdentity:async()=>({user_id:'staff',confirmed:new Date(),org_id:'firm'})},
+      '@/server/session':{requestPrefs:async()=>({})},
+      '@/server/signup-admission':{
+        signupCohort:async()=>pending?{}:null,
+        readOwnSignupAdmission:async()=>({status:'pending'}),
+      },
+    });
+    await assert.rejects(page.default({searchParams:Promise.resolve({})}),{message:pending?'/signup/waiting':'/m'});
   }
 });

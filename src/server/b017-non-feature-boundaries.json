@@ -249,7 +249,7 @@
   },
   "src/app/signup/firm/page.tsx#FirmPage": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants",
-    "sha256": "8d8a9e091a7aad00811e18bf57096ba8aa3f82fa4a8bd3782b04455ebdb3e11e"
+    "sha256": "47fa9872f5a068810e82612ff8a2e16cdb1e61cda210d405a26170ab555ca7e7"
   },
   "src/app/reset/[token]/page.tsx#ResetPage": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants",
