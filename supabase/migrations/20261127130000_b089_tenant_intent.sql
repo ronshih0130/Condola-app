@@ -110,7 +110,7 @@ CREATE TRIGGER b089_no_truncate BEFORE TRUNCATE ON app.lease_intent_staff_action
 CREATE TRIGGER b089_immutable BEFORE UPDATE OR DELETE ON app.lease_intent_audit FOR EACH ROW EXECUTE FUNCTION app.b089_immutable();
 CREATE TRIGGER b089_no_truncate BEFORE TRUNCATE ON app.lease_intent_audit FOR EACH STATEMENT EXECUTE FUNCTION app.b089_immutable();
 
-INSERT INTO public.platform_settings(key,value) VALUES('tenant_intent','{"enabled":false,"allowed_org_ids":[],"expires_on":"2026-12-26"}') ON CONFLICT(key) DO NOTHING;
+INSERT INTO public.platform_settings(key,value) VALUES('tenant_intent','{"enabled":false,"allowed_org_ids":[]}') ON CONFLICT(key) DO NOTHING;
 -- Producer readiness only; b089_enabled combines this with Worker/platform/org gates.
 CREATE FUNCTION app.b089_activation() RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  WITH missing AS (
