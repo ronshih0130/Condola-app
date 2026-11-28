@@ -602,6 +602,113 @@ test("LPQ-69 OWN-22/TEN-48: session revocation commits during GET and denies del
 const changeLink = (f:F,evidence:unknown,op='detach_evidence',who:keyof typeof USERS='admin',request=randomUUID()) =>
  gw('b011_change_evidence',[request,lease,f.id,f.rev,f.line,evidence,op],who);
 async function attachedFixture(){const f=await fixture(),i=await prepare(f);await verify(f,i);const a=await attach(f,i);f.rev=Number(a.revision);return {f,a};}
+// LPQ-75 / MGT-168-AC3: each gateway call opens a fresh transaction, as after reload.
+async function detachedHandoverFixture() {
+  const f = await fixture(), s = await source(), a = await handover(f, s);
+  assert.equal(a.status, "saved"); f.rev = Number(a.revision);
+  const detached = await changeLink(f, a.evidenceId);
+  assert.equal(detached.status, "saved"); f.rev = Number(detached.revision);
+  return { f, s, a };
+}
+const reattachArgs = (f: F, s: Awaited<ReturnType<typeof source>>, evidence: string = randomUUID()) =>
+  [randomUUID(), lease, f.id, f.rev, f.line, evidence, "handover_attachment", null, s.record, s.version, s.attachment];
+test("LPQ-75 MGT-168-AC3: reload picker and re-attach restore identity, revision, snapshot and one audit; replay before stale", async () => {
+  const { f, s, a } = await detachedHandoverFixture();
+  const picks = await gw("b011_handover_evidence_picker", [lease, f.id, f.line]);
+  assert.ok(Array.isArray(picks));
+  assert.ok(picks.some(p => p.attachmentId === s.attachment && p.versionId === s.version));
+  const before = await evidenceWriteCounts();
+  const linkBefore = (await db.query("SELECT * FROM app.deposit_settlement_evidence WHERE id=$1", [a.evidenceId])).rows[0];
+  const assetBefore = (await db.query("SELECT * FROM app.b011_evidence_assets WHERE id=$1", [a.assetId])).rows[0];
+  const args = reattachArgs(f, s), restored = await gw("b011_attach_evidence", args);
+  assert.equal(restored.status, "saved"); assert.equal(restored.replayed, false);
+  assert.equal(restored.evidenceId, a.evidenceId); assert.equal(restored.assetId, a.assetId);
+  assert.equal(Number(restored.revision), f.rev + 1);
+  assert.deepEqual((await db.query("SELECT * FROM app.deposit_settlement_evidence WHERE id=$1", [a.evidenceId])).rows[0], { ...linkBefore, detached_at: null });
+  assert.deepEqual((await db.query("SELECT * FROM app.b011_evidence_assets WHERE id=$1", [a.assetId])).rows[0], assetBefore);
+  assert.deepEqual(await evidenceWriteCounts(), { ...before, revisions: before.revisions + 1, requests: before.requests + 1, audit: before.audit + 1 });
+  const revision = (await db.query("SELECT operation,snapshot FROM app.deposit_settlement_revisions WHERE settlement_id=$1 AND revision=$2", [f.id, restored.revision])).rows[0];
+  assert.equal(revision.operation, "attach_evidence");
+  assert.ok(JSON.stringify(revision.snapshot).includes(String(a.evidenceId)));
+  assert.equal(Number((await db.query("SELECT document_revision FROM app.deposit_settlement_records WHERE id=$1", [f.id])).rows[0].document_revision), f.rev + 1);
+  const audit = (await db.query("SELECT action,event_type,row_id,old_row,new_row FROM public.audit_log WHERE request_id=$1", [args[0]])).rows;
+  assert.equal(audit.length, 1); assert.equal(audit[0].action, "update");
+  assert.equal(audit[0].event_type, "deposit_settlement_evidence_restored");
+  assert.equal(audit[0].row_id, a.evidenceId); assert.ok(audit[0].old_row.detachedAt);
+  assert.equal(audit[0].new_row.detachedAt, null);
+  assert.equal(audit[0].new_row.assetId, a.assetId);
+  assert.equal((await db.query("SELECT op FROM app.b011_requests WHERE request_id=$1", [args[0]])).rows[0].op, "attach_evidence");
+  const after = await evidenceWriteCounts();
+  assert.deepEqual(await gw("b011_attach_evidence", args), { ...restored, replayed: true });
+  assert.equal((await gw("b011_attach_evidence", reattachArgs(f, s))).status, "stale");
+  const conflict = [...args]; conflict[5] = randomUUID();
+  assert.equal((await gw("b011_attach_evidence", conflict)).status, "conflict");
+  assert.deepEqual(await evidenceWriteCounts(), after);
+});
+for (const pending of [false, true]) test(`LPQ-75 MGT-168-AC3: re-attach counts eight ${pending ? "pending reservations" : "live links"}`, async () => {
+  const { f, s, a } = await detachedHandoverFixture();
+  for (let n = 0; n < 8; n++) {
+    const i = await prepare(f);
+    if (!pending) { await verify(f, i); const added = await attach(f, i); assert.equal(added.status, "saved"); f.rev = Number(added.revision); }
+  }
+  const before = await evidenceWriteCounts();
+  assert.equal((await gw("b011_attach_evidence", reattachArgs(f, s))).status, "limit");
+  assert.deepEqual(await evidenceWriteCounts(), before);
+  assert.ok((await db.query("SELECT detached_at FROM app.deposit_settlement_evidence WHERE id=$1", [a.evidenceId])).rows[0].detached_at);
+});
+test("LPQ-75 MGT-168-AC3 / LPQ-69: superseded detached source remains hidden and refused", async () => {
+  const { f, s } = await detachedHandoverFixture(), version = randomUUID();
+  await db.query("INSERT INTO app.handover_versions(id,org_id,lease_id,record_id,revision,note,created_by) VALUES($1,$2,$3,$4,2,'',$5)", [version, ORG_ID, lease, s.record, USERS.admin]);
+  await db.query("INSERT INTO app.handover_version_attachments(org_id,lease_id,version_id,attachment_id) VALUES($1,$2,$3,$4)", [ORG_ID, lease, version, s.attachment]);
+  const before = await evidenceWriteCounts(), picks = await gw("b011_handover_evidence_picker", [lease, f.id, f.line]);
+  assert.ok(Array.isArray(picks)); assert.ok(!picks.some(p => p.versionId === s.version));
+  assert.ok(picks.some(p => p.versionId === version));
+  assert.equal((await gw("b011_attach_evidence", reattachArgs(f, s))).status, "invalid");
+  assert.deepEqual(await evidenceWriteCounts(), before);
+});
+test("LPQ-75 MGT-168-AC3: foreign-line evidence identity and removed line stay refused", async () => {
+  const { f, s, a } = await detachedHandoverFixture();
+  const other = await gw("b011_edit_draft", [randomUUID(), lease, f.id, f.rev, "save_line", null, "cleaning", "100", "", null, null]);
+  assert.equal(other.status, "saved"); f.rev = Number(other.revision);
+  const before = await evidenceWriteCounts();
+  // Existing attach refuses reuse of another line's evidence primary key.
+  await assert.rejects(gw("b011_attach_evidence", reattachArgs({ ...f, line: other.lineId as string }, s, a.evidenceId as string)),
+    (e: unknown) => (e as { code?: string }).code === "23505");
+  assert.equal((await changeLink({ ...f, line: other.lineId as string }, a.evidenceId, "restore_evidence")).status, "invalid");
+  assert.deepEqual(await evidenceWriteCounts(), before);
+  assert.ok((await db.query("SELECT detached_at FROM app.deposit_settlement_evidence WHERE id=$1", [a.evidenceId])).rows[0].detached_at);
+  const removed = await gw("b011_edit_draft", [randomUUID(), lease, f.id, f.rev, "remove_line", f.line, null, null, null, null, null]);
+  assert.equal(removed.status, "saved"); f.rev = Number(removed.revision);
+  const after = await evidenceWriteCounts();
+  assert.equal((await gw("b011_attach_evidence", reattachArgs(f, s))).status, "state");
+  assert.equal(await gw("b011_handover_evidence_picker", [lease, f.id, f.line]), null);
+  assert.deepEqual(await evidenceWriteCounts(), after);
+});
+test("LPQ-75 MGT-168-AC3: re-attach authority, OFF and scope-before-flag make no writes", async () => {
+  const { f, s } = await detachedHandoverFixture(), args = reattachArgs(f, s);
+  const before = await evidenceWriteCounts();
+  await assert.rejects(gw("b011_attach_evidence", args, "accountant"), denied);
+  await flags(false);
+  assert.equal((await gw("b011_attach_evidence", args)).status, "disabled");
+  assert.equal(await gw("b011_handover_evidence_picker", [lease, f.id, f.line]), null);
+  for (const enabled of [false, true]) {
+    await flags(enabled);
+    await assert.rejects(gw("b011_attach_evidence", args, "admin", undefined, ORG_ID, { pin: ORG2_ID }), denied);
+    await assert.rejects(gw("b011_handover_evidence_picker", [lease, f.id, f.line], "admin", undefined, ORG_ID, { pin: ORG2_ID }), denied);
+  }
+  assert.deepEqual(await evidenceWriteCounts(), before);
+});
+test("LPQ-75 MGT-168-AC3: failed restore audit rolls back detached metadata, revision and request", async () => {
+  const { f, s, a } = await detachedHandoverFixture(), before = await evidenceWriteCounts();
+  const linkBefore = (await db.query("SELECT * FROM app.deposit_settlement_evidence WHERE id=$1", [a.evidenceId])).rows[0];
+  await db.query("CREATE FUNCTION public.lpq75_fail_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event_type='deposit_settlement_evidence_restored' THEN RAISE EXCEPTION 'lpq75 injected'; END IF; RETURN NEW; END $$");
+  await db.query("CREATE TRIGGER lpq75_fail_audit BEFORE INSERT ON public.audit_log FOR EACH ROW EXECUTE FUNCTION public.lpq75_fail_audit()");
+  try { await assert.rejects(gw("b011_attach_evidence", reattachArgs(f, s)), /lpq75 injected/); }
+  finally { await db.query("DROP TRIGGER lpq75_fail_audit ON public.audit_log"); await db.query("DROP FUNCTION public.lpq75_fail_audit()"); }
+  assert.deepEqual(await evidenceWriteCounts(), before);
+  assert.deepEqual((await db.query("SELECT * FROM app.deposit_settlement_evidence WHERE id=$1", [a.evidenceId])).rows[0], linkBefore);
+  assert.equal(Number((await db.query("SELECT document_revision FROM app.deposit_settlement_records WHERE id=$1", [f.id])).rows[0].document_revision), f.rev);
+});
 test('MGT-168-AC3 detach/restore retains link and asset; audit, replay, conflict and stale',async()=>{
  const {f,a}=await attachedFixture(),request=randomUUID(),before={...f};
  const d=await changeLink(f,a.evidenceId,'detach_evidence','admin',request);assert.equal(d.status,'saved');

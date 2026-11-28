@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261128100000_b011_lpq75_reattach.sql": {
+    addOnly: false,
+    reason: "LPQ-75 / MGT-168-AC3: replaces the latest attach and picker bodies so a detached handover photo can be selected after reload and restored on the same line with stable evidence/asset identity, cap, revision, audit and request replay. Not add-only: changes existing function behavior. Same signatures and grants; no new function, CHECK op, data backfill, flag or outbound change.",
+  },
   "supabase/migrations/20261127190000_mgt131_handover_schedule.sql": {
     addOnly: false,
     reason: "MGT-131-AC9 / TEN-57-AC8: private immutable schedules and receipts, exact transactional B-089 facts, authenticated reader and service-only writer. New constraints and EXECUTE grants; no sends or UI. handover_schedule OFF; renewal_drafted still missing.",
