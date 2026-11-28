@@ -62,7 +62,7 @@ test("writers refuse non-pay.record sessions before any database call (MGT-107-A
     const s = stub({ status: "saved" });
     assert.deepEqual(await openSettlement(session, { requestId: target.requestId, leaseId: target.leaseId, depositHeldMinor: "100" }, s), { ok: false, reason: "forbidden" });
     assert.deepEqual(await addOrUpdateLine(session, { ...target, op: "begin_correction" }, s), { ok: false, reason: "forbidden" });
-    assert.deepEqual(await finalizeSettlement(session, { ...target, expectedDepositMinor: "0", expectedTotalDeductionMinor: "0", expectedLineCount: 0 }, s), { ok: false, reason: "forbidden" });
+    assert.deepEqual(await finalizeSettlement(session, { ...target, expectedReceiptSourceRevision: "0", expectedDepositMinor: "0", expectedTotalDeductionMinor: "0", expectedLineCount: 0 }, s), { ok: false, reason: "forbidden" });
     assert.equal(s.calls.length, 0);
   }
 });
@@ -198,7 +198,7 @@ test("stale edit/send resolve the last editor in the same scoped transaction; re
       const session = staff("accountant");
       const result = op === "edit"
         ? await addOrUpdateLine(session, { ...target, op: "begin_correction" }, { transaction })
-        : await finalizeSettlement(session, { ...target, expectedDepositMinor: "0", expectedTotalDeductionMinor: "0", expectedLineCount: 0 }, { transaction });
+        : await finalizeSettlement(session, { ...target, expectedReceiptSourceRevision: "0", expectedDepositMinor: "0", expectedTotalDeductionMinor: "0", expectedLineCount: 0 }, { transaction });
       assert.equal(lookups.length, expectedLookups);
       if (expectedLookups) assert.deepEqual(lookups[0], [ORG, ORG, "live", session.sessionId, target.leaseId, target.settlementId, "2"]);
       assert.equal("lastEditorName" in result ? result.lastEditorName : undefined, expectedLookups && name ? name : undefined);
@@ -212,6 +212,6 @@ test("MGT-168-AC4 a failed optional name lookup retains stale status and figures
     if (sql.includes("app.b011_stale_editor(")) throw Error("Synthetic lookup unavailable");
     return { rows: [{ result: { status: "stale", revision: 2, depositMinor: "100", totalMinor: "20", lineCount: 1 } }] };
   } })) as never;
-  const result = await finalizeSettlement(staff("accountant"), { ...target, expectedDepositMinor: "0", expectedTotalDeductionMinor: "0", expectedLineCount: 0 }, { transaction });
+  const result = await finalizeSettlement(staff("accountant"), { ...target, expectedReceiptSourceRevision: "0", expectedDepositMinor: "0", expectedTotalDeductionMinor: "0", expectedLineCount: 0 }, { transaction });
   assert.deepEqual(result, { ok: false, reason: "stale", revision: "2", depositMinor: "100", totalMinor: "20", lineCount: 1 });
 });

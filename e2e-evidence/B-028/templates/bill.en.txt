@@ -3,12 +3,12 @@
 
 [rent_overdue -> staff]
 Subject: Overdue bill reminder
-林雅婷, 松信住宅管理: bill due 2026-11-18; outstanding $1,800.00. View the rent overview.
+林雅婷, 松信住宅管理: bill due 2026-11-25; outstanding $1,800.00. View the rent overview.
 
 [rent_overdue -> tenant]
 Subject: Overdue bill reminder
-Alex Kim, 松信住宅管理: bill due 2026-11-18; outstanding $1,800.00. View your bill in the tenant portal.
+Alex Kim, 松信住宅管理: bill due 2026-11-25; outstanding $1,800.00. View your bill in the tenant portal.
 
 [rent_manual -> tenant]
 Subject: Bill reminder
-李愛玲, 松信住宅管理: bill due 2026-11-18; outstanding NT$28,000. View your bill in the tenant portal.
+李愛玲, 松信住宅管理: bill due 2026-11-25; outstanding NT$28,000. View your bill in the tenant portal.
