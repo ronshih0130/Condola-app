@@ -532,5 +532,11 @@
   "src/app/api/esign/line/start/route.ts#POST": null,
   "src/app/api/esign/line/callback/route.ts#GET": null,
   "src/app/api/settlement-r3mo/route.ts#GET": "pay.record",
-  "src/app/api/settlement-r3mo/route.ts#POST": "pay.record"
+  "src/app/api/settlement-r3mo/route.ts#POST": "pay.record",
+  "src/server/b011-receipts.ts#receiptAction": "pay.record",
+  "src/server/b011-receipts.ts#readReceipts": "pay.record",
+  "src/server/b011-receipts.ts#prepareReceiptProof": "pay.record",
+  "src/server/b011-receipts.ts#receiptProofIO": "pay.record",
+  "src/app/api/deposit-receipts/route.ts#GET": "pay.record",
+  "src/app/api/deposit-receipts/route.ts#POST": "pay.record"
 }
