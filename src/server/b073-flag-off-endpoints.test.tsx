@@ -1354,3 +1354,17 @@ test('R3-MO registered route GET/POST return 404 before request input on OFF or 
   assert.deepEqual(calls, []);
  }
 });
+
+// S1 has no HTTP or server-action module; these are the complete lazy server gateway surface.
+// S2 must additionally register each concrete route/action when it is introduced.
+test('B-089 TEN-57 AC2/5/6 server gateway registry: OFF or throwing lookup precedes all input', async () => {
+  const b089 = await import('./b089-tenant-intent');
+  const session = { orgId: '00000000-0000-4000-8000-000000000001', kind: 'tenant' } as import('./types').Session;
+  for (const enabled of [async () => false, async () => { throw new Error('lookup'); }]) {
+    const input = () => { throw new Error('B089_INPUT_READ_WHILE_OFF'); };
+    const deps = { enabled, transaction: async () => { throw new Error('B089_DB_WHILE_OFF'); } };
+    for (const fn of [b089.answerRenewal,b089.fileMoveOut,b089.changeAnswer,b089.withdrawNotice,b089.correctTenantIntent])
+      await assert.rejects(fn(session,input,deps), /errors.notFound/);
+    await assert.rejects(b089.readTenantIntent(session,input,deps), /errors.notFound/);
+  }
+});

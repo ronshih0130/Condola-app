@@ -973,3 +973,21 @@ test("B-011 S1a/S1b gateways and helpers are in the function-privilege probe; th
   assert.match(sql, /REVOKE EXECUTE ON FUNCTION app\.mf3_topup_record\(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,date,text\),\n app\.mf3_topup_view\(uuid,uuid,text,uuid,text,uuid\) FROM service_role;/);
   assert.doesNotMatch(sql.replace(/--[^\n]*/g, ""), /CREATE OR REPLACE FUNCTION app\.mf3_|GRANT[^;]*TO (anon|authenticated)|\bCASCADE\b/);
 });
+
+// TEN-57 AC6 / design r3.1: all new callable SQL is service-only; phase0 baselines remain frozen.
+test("B-089 gateways and private tables are included in the catalog privilege probe", () => {
+  const sql = read("supabase/migrations/20261127130000_b089_tenant_intent.sql");
+  assert.equal((sql.match(/ENABLE ROW LEVEL SECURITY/g) ?? []).length, 8);
+  assert.doesNotMatch(sql, /GRANT (?:ALL|SELECT|INSERT|UPDATE|DELETE) ON /);
+  assert.match(read("scripts/check-function-privileges.sh"), /B-089 service-only notice\/intent ACL/);
+});
+
+
+test("TEN-57 AC6/7: authenticated notice projection has a narrow catalog ACL exception", () => {
+  const sql = read("supabase/migrations/20261127130000_b089_tenant_intent.sql");
+  assert.match(sql, /REVOKE ALL ON FUNCTION app\.b089_effective_move_out_notices\(uuid,date\) FROM PUBLIC,anon,authenticated,service_role;/);
+  assert.match(sql, /GRANT EXECUTE ON FUNCTION app\.b089_effective_move_out_notices\(uuid,date\) TO authenticated;/);
+  const probe = read("scripts/check-function-privileges.sh");
+  assert.ok(probe.includes("has_function_privilege('authenticated',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname='b089_effective_move_out_notices')"));
+  assert.ok(probe.includes("has_function_privilege('service_role',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname NOT IN ('b089_immutable','b089_effective_move_out_notices'))"));
+});

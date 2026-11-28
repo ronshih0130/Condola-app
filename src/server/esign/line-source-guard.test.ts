@@ -82,6 +82,7 @@ test('S3ALINE-AUTH-5 hosted migration preserves ownership and grants',()=>{
 });
 
 const LEGACY_ROLE_SQL:Record<string,string> = {
+  "src/server/b089-ten-intent.integration.test.ts": "f04ca34fb9ae51dbbe74ee9224e8f7857a5eab8da63a3dda707564bfec34a244",
   // TEN-53 fix round 1: exact disposable-DB role fixtures; no LINE writer capability.
   "src/server/b086-screenshot-red.integration.test.ts": "13152d24dd13d43d490d235288c80713df3aef17dbdbffa7c95711b220e3a3fb",
   "src/server/b086-screenshots.integration.test.ts": "542ff34da521dc5c23b4ced37008991e08b44ad5f4d98ba7dec6525da9ae3ddc",
@@ -216,7 +217,7 @@ const LEGACY_ROLE_SQL:Record<string,string> = {
   "src/server/monthly-rent-writer.ts": "6f3269649f6c7cf7aead03d598921699ec57461e4ec04d09f2dac387bb287a1c",
   "src/server/move-in-preview.integration.test.ts": "08e8b65a5b2227e6b67d984f6da3b5b7d0b30165a2df7d0b4bde7863b630b138",
   "src/server/move-out-notice.test.ts": "6f3269649f6c7cf7aead03d598921699ec57461e4ec04d09f2dac387bb287a1c",
-  "src/server/move-out-notice.ts": "6f3269649f6c7cf7aead03d598921699ec57461e4ec04d09f2dac387bb287a1c",
+  "src/server/move-out-notice.ts": "baf137f0ff07fb8eddcea6c24c324fe239200aab8f99a499e2a15e975c4201eb",
   "src/server/notification-center-busy.integration.test.ts": "f48735067c16350781348246b83a6c7ce9a9a802215ebfbeaca4fb15dbc521fd",
   "src/server/notification-center-seed.integration.test.ts": "f98e8ac2ce869d382e5fb9e928e992c1b1ec40ca7b41175c01793c08c099e29f",
   "src/server/notification-center.integration.test.ts": "8e6d857d324417b0c2ce0d4955b1a6135809dbb69e9cbba0bd3d544886c9d7e4",

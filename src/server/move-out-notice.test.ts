@@ -21,7 +21,10 @@ const input = {
 class FakeClient {
   readonly calls: Call[] = [];
   found = true;
+  managed = false;
+  b089Admitted = false;
   admitted = true;
+  guardPresent = true;
   missingOrg = false;
   failAt?: "config" | "update" | "commit";
   readonly failure = new Error("database failure");
@@ -51,6 +54,8 @@ class FakeClient {
         ],
       };
     }
+    if (sql.includes('to_regprocedure')) return { rows: [{ notice_guard: this.guardPresent ? 'present' : null }] };
+    if (sql.includes('b089_legacy_notice_unmanaged')) return { rows: [{ unmanaged: !(this.managed && (sql.includes('b089_enabled') ? this.b089Admitted : true)) }] };
     return {
       rows: sql.includes("FROM organizations o JOIN organizations live")
         ? [{}]
@@ -157,7 +162,8 @@ test("move-out notice", { concurrency: false }, async (t) => {
     process.env.MOVE_OUT_NOTICE_ENABLED = "true";
     const client = new FakeClient();
     assert.deepEqual(await recordMoveOutNotice(client, input), { ok: true });
-    assert.equal(client.calls.length, 7);
+    // Spec-Change: TEN-57 design r3.1, parent lock and private managed-notice guard.
+    assert.equal(client.calls.length, 10);
     assert.match(client.calls[0]!.sql, /key='move_out_notice'/);
     assert.deepEqual(client.calls[0]!.params, [input.orgId]);
     assert.equal(client.calls[1]!.sql, "BEGIN");
@@ -172,8 +178,8 @@ test("move-out notice", { concurrency: false }, async (t) => {
       input.environment,
     ]);
     assert.match(client.calls[2]!.sql, /request\.jwt\.claim\.sub/);
-    assert.equal(client.calls[4]!.sql, "SET LOCAL ROLE authenticated");
-    const update = client.calls[5]!;
+    assert.equal(client.calls[7]!.sql, "SET LOCAL ROLE authenticated");
+    const update = client.calls[8]!;
     assert.match(
       update.sql.replace(/\s+/g, " ").trim(),
       /^UPDATE leases SET moved_out_on = \$1::date WHERE id = \$2 AND org_id = \$3 RETURNING id$/,
@@ -183,7 +189,7 @@ test("move-out notice", { concurrency: false }, async (t) => {
       input.leaseId,
       input.orgId,
     ]);
-    assert.equal(client.calls[6]!.sql, "COMMIT");
+    assert.equal(client.calls[9]!.sql, "COMMIT");
   });
 
   await t.test("accepts leap day and preserves an explicit reason", async () => {
@@ -204,7 +210,7 @@ test("move-out notice", { concurrency: false }, async (t) => {
       input.orgId,
       input.environment,
     ]);
-    assert.equal(client.calls[5]!.params![0], "2028-02-29");
+    assert.equal(client.calls[8]!.params![0], "2028-02-29");
   });
 
   await t.test("returns not_found and rolls back when no lease matches", async () => {
@@ -280,4 +286,34 @@ test("move-out notice", { concurrency: false }, async (t) => {
     assert.match(client.calls[0]!.sql, /key='move_out_notice'/);
     assert.equal(client.calls.some((call) => call.sql === "BEGIN"), false);
   });
+});
+
+// Spec-Change: .b089-ref/B089-DESIGN-r3.md — Review fix (astra r1).
+for (const [name, admitted, active, conflict] of [
+  ['OFF with existing active head', false, true, false],
+  ['ON with withdrawn head', true, false, false],
+  ['ON with active tenant head', true, true, true],
+] as const) test('TEN-57 AC6/8 legacy B-002: '+name, async () => {
+  const old=process.env.MOVE_OUT_NOTICE_ENABLED;process.env.MOVE_OUT_NOTICE_ENABLED='true';
+  try {
+    const c=new FakeClient();c.managed=active;c.b089Admitted=admitted;
+    assert.deepEqual(await recordMoveOutNotice(c,input),conflict?{ok:false,reason:'conflict'}:{ok:true});
+    assert.equal(c.calls.some(x=>x.sql.includes('UPDATE leases')),!conflict);
+    assert.match(c.calls[4].sql,/FOR UPDATE/);
+    assert.match(c.calls[6].sql,/b089_enabled/);
+    assert.deepEqual(c.calls[6].params?.slice(0,3),[input.orgId,input.leaseId,true]);
+  } finally {if(old===undefined)delete process.env.MOVE_OUT_NOTICE_ENABLED;else process.env.MOVE_OUT_NOTICE_ENABLED=old;}
+});
+
+ test('B-002 writes without the optional B-089 migration', async () => {
+  const old = process.env.MOVE_OUT_NOTICE_ENABLED;
+  process.env.MOVE_OUT_NOTICE_ENABLED = 'true';
+  try {
+    const client = new FakeClient(); client.guardPresent = false;
+    assert.deepEqual(await recordMoveOutNotice(client, input), { ok: true });
+    assert.equal(client.calls.some(c => c.sql.includes('SELECT app.b089_legacy_notice_unmanaged')), false);
+  } finally {
+    if (old === undefined) delete process.env.MOVE_OUT_NOTICE_ENABLED;
+    else process.env.MOVE_OUT_NOTICE_ENABLED = old;
+  }
 });
