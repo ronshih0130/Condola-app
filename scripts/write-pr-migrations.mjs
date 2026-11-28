@@ -18,6 +18,7 @@ const added = {
     addOnly: false,
     reason: "B-041 S-a1 / PLT-34, PR-100 a/a, design r3 section 8.1: inert foundation with four empty private RLS tables, nullable columns, CHECKs, FKs and indexes. Conservatively not add-only under the manifest constraint/REVOKE rule. No functions, triggers, inserts, grants, flag rows or caller changes; all FK/ALTER locks share bounded timeouts (r3.1).",
   },
+  "supabase/migrations/20261127150000_b011_receipt_record_stale.sql": { addOnly: false, reason: "MGT-110-AC11: service-only receipt writer overload checks displayed source under lease lock; old signature fails closed. Coordinated Worker required; no flag, backfill or outbound changes." },
   "supabase/migrations/20261127100000_b011_mgt110_receipts.sql": { addOnly: false, reason: "PR-097(a) MGT-110: private append-only receipt history, proof intents and source provenance; replaces settlement gateways and operation constraints, retires arbitrary deposit writes. New service-only grants. No backfill, flag or outbound changes; coordinated Worker required, migration apply separately gated." },
   "supabase/migrations/20261126150000_b011_s1c_lpq69.sql": {
     addOnly: false,

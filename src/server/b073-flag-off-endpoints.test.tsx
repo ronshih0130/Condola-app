@@ -675,7 +675,7 @@ test("B-088 visit actions: brand_v3 OFF, tenant_visit OFF or its lookup throwing
 test("brand_v3 endpoint registry covers every added route and page importing the flag", () => {
   const prod = "a4bf67306147a14cbd5b6c463521d8cb34cba874";
   const added = new Set(execFileSync("git", ["diff", "--name-only", "--diff-filter=A", prod, "HEAD", "--", "src/app"], { encoding: "utf8" }).trim().split("\n"));
-  const covered = new Set(cases.map(row => row.path));
+  const covered = new Set([...cases.map(row => row.path), depositPagePath]);
   const flagged = walk("src/app").filter(path => /\/(?:route\.ts|page\.tsx)$/.test(path)).filter(path =>
     ts.createSourceFile(path, read(path), ts.ScriptTarget.Latest).statements.some(s =>
       ts.isImportDeclaration(s) && ts.isStringLiteral(s.moduleSpecifier) && s.moduleSpecifier.text === "@/server/brand-v3"));
@@ -1393,4 +1393,50 @@ test('Round 33 MGT-110-AC10 receipt void POST stays inside flag-before-input reg
  const request=new Request('http://localhost/api/deposit-receipts',{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:JSON.stringify({action:'void',form:{receiptId:UNIT,reason:'重複記錄'}})});
  assert.equal((await route(request,{})).status,404);assert.equal(request.bodyUsed,false);assert.deepEqual(calls,[]);
  }
+});
+
+// MGT-110-AC7/8: new page has no old counterpart. Compare the old lease
+// summary source at the fixed pre-UI SHA as well as exercising the actual lazy page gate.
+const depositPagePath = "src/app/m/leases/[id]/deposit/page.tsx";
+const DEPOSIT_UI_BASE = "174ca5541bb3637adc13e29060ca9e0f7fa75011";
+test("Round 33 deposit page registry: OFF or failed lookup precedes params, authority and receipt reads", async () => {
+  const session = { orgId: ORG, kind: "staff", role: "admin" };
+  for (const scenario of ["brand OFF", "brand failed", "deposit OFF", "deposit failed"]) {
+    const calls: string[] = [];
+    const mod = compile(read(depositPagePath), {
+      "@/server/flag-gate": { FLAG_GATE },
+      "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
+      "@/server/session": { getSession: async () => { calls.push("session"); return session; } },
+      "@/server/brand-v3": { brandV3EnabledForOrg: async () => { calls.push("brand"); if (scenario === "brand failed") throw Error("lookup"); return !scenario.startsWith("brand"); } },
+      "@/server/b011-receipts": {
+        receiptsEnabled: async () => { calls.push("deposit"); if (scenario === "deposit failed") throw Error("lookup"); return false; },
+        readReceipts: () => { assert.fail("business read while OFF"); },
+      },
+      "@/server/repair-rules": { isUuid },
+      "@/components/v3/deposit/deposit": { DepositView: () => { assert.fail("render while OFF"); } },
+      "next/navigation": { notFound: () => { calls.push("404"); throw Error("NEXT_NOT_FOUND"); }, redirect: () => assert.fail("redirect before flag") },
+    });
+    const page = mod.default as ((props: unknown) => Promise<unknown>) & { [FLAG_GATE]: string };
+    assert.equal(page[FLAG_GATE], "deposit_settlement");
+    const props = new Proxy({}, { get() { assert.fail("params read while OFF"); } });
+    await assert.rejects(page(props), /NEXT_NOT_FOUND/);
+    assert.deepEqual(calls, ["consent", "session", "brand", ...(scenario.startsWith("deposit") ? ["deposit"] : []), "404"]);
+  }
+  const previous = execFileSync("git", ["show", `${DEPOSIT_UI_BASE}:src/app/m/leases/[id]/page.tsx`], { encoding: "utf8" });
+  assert.doesNotMatch(previous, /\/deposit\x60/);
+  const current = read("src/app/m/leases/[id]/page.tsx");
+  const entry = current.match(/^      \{depositEntry && <Link[^\n]+\n/m)?.[0];
+  const gate = current.match(/^  \/\/ MGT-110-AC8:[^\n]+\n  const depositEntry =[^;]+;\n/m)?.[0];
+  assert.ok(entry && gate, "only the conditional entry and its gate are added");
+  assert.equal(current.replace('import { receiptsEnabled } from "@/server/b011-receipts";\n', "").replace(gate, "").replace(entry, ""), previous,
+    "the flag-OFF lease summary preserves the entire pre-UI source apart from the gated addition");
+  const entrySource = `import React from "react"; export async function render(session: unknown, tab: string, brandV3EnabledForOrg: () => Promise<boolean>, receiptsEnabled: () => Promise<boolean>, can: () => boolean) {
+    const id = "lease"; const Link = (props: React.ComponentProps<"a">) => <a {...props} />;
+    ${gate} return <>${entry.trim()}</>;
+  }`;
+  const render = compile(entrySource, { react: React }).render as (session: unknown, tab: string, brand: () => Promise<boolean>, deposit: () => Promise<boolean>, can: () => boolean) => Promise<React.ReactElement>;
+  for (const [brand, deposit, permit] of [[false,true,true],[true,false,true],[true,true,false]] as const)
+    assert.equal(renderToStaticMarkup(await render(session,"summary",async()=>brand,async()=>deposit,()=>permit)), "");
+  assert.match(renderToStaticMarkup(await render(session,"summary",async()=>true,async()=>true,()=>true)), /href="\/m\/leases\/lease\/deposit"/);
+  assert.match(read("ops/flags.yaml"), /^  deposit_settlement:$/m);
 });

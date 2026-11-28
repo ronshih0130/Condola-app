@@ -41,6 +41,7 @@ export const statusTones = {
     "草稿": "mute",
     "已結束": "mute",
     "已作廢": "mute",
+    "已更正": "mute",
     "已轉呆帳": "mute",
     "已撤回": "mute",
     "已刪除": "mute",

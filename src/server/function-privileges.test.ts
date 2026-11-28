@@ -973,3 +973,16 @@ test("B-011 S1a/S1b gateways and helpers are in the function-privilege probe; th
   assert.match(sql, /REVOKE EXECUTE ON FUNCTION app\.mf3_topup_record\(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,date,text\),\n app\.mf3_topup_view\(uuid,uuid,text,uuid,text,uuid\) FROM service_role;/);
   assert.doesNotMatch(sql.replace(/--[^\n]*/g, ""), /CREATE OR REPLACE FUNCTION app\.mf3_|GRANT[^;]*TO (anon|authenticated)|\bCASCADE\b/);
 });
+
+test("MGT-110-AC11 both receipt signatures are pinned service-only; legacy is inert",()=>{
+ const sql=read("supabase/migrations/20261127150000_b011_receipt_record_stale.sql");
+ assert.equal((sql.match(/SECURITY DEFINER SET search_path=pg_catalog,pg_temp/g)??[]).length,2);
+ assert.equal((sql.match(/FROM PUBLIC,anon,authenticated;/g)??[]).length,2);
+ assert.equal((sql.match(/TO service_role;/g)??[]).length,2);
+ const stub=sql.slice(sql.indexOf('CREATE OR REPLACE'),sql.indexOf('REVOKE'));
+ assert.doesNotMatch(stub,/\b(?:INSERT|UPDATE|DELETE)\b/);
+ assert.ok(stub.indexOf('PERFORM app.b011_scope')<stub.indexOf('IF NOT app.b011_enabled'));
+ assert.match(stub,/RETURN '\{"status":"stale"\}'/);
+ assert.doesNotMatch(sql,/public\.org_members/); // B056 CLASSIFIED fingerprints unchanged.
+ assert.match(read("scripts/check-function-privileges.sh"),/b011_receipt_write\(uuid,uuid,text,uuid,uuid,uuid,uuid,integer,text,text,text,uuid,boolean,bigint,bigint,bigint\)/);
+});

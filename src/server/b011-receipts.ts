@@ -9,7 +9,7 @@ import type { Session } from './types';
 
 export type ReceiptForm = { requestId: string; leaseId: string; receivedOn: string; amountMinor: string;
  method?: 'bank_transfer'|'cash'|'other'|null; proofId?: string|null;
- receiptId?: string; expectedRevision?: number;
+ receiptId?: string; expectedRevision?: number; expectedSourceRevision?: string;
  confirm?: { allowOver: true; sourceRevision: string; agreedMinor: string } };
 export type VoidReceiptForm = { requestId:string; leaseId:string; receiptId:string; expectedRevision:number; reason:string };
 export type ReceiptCommand = {action:'record'|'correct';form:ReceiptForm}|{action:'void';form:VoidReceiptForm};
@@ -36,6 +36,7 @@ export function validateReceipt(f: ReceiptForm): ReceiptAnswer|null {
  if(!validReceiptDate(f.receivedOn)) return {status:'invalid',field:'receivedOn',key:'dateInvalid',message:R3MO_COPY.dateInvalid};
  if(!minor(f.amountMinor) || f.amountMinor==='0' || !isUuid(f.requestId) || !isUuid(f.leaseId)
  || (f.method!=null && !['bank_transfer','cash','other'].includes(f.method))
+ || (f.expectedSourceRevision!==undefined && (typeof f.expectedSourceRevision!=='string' || !/^(0|[1-9][0-9]{0,18})$/.test(f.expectedSourceRevision) || BigInt(f.expectedSourceRevision)>BigInt('9223372036854775807')))
  || (f.proofId!=null && !isUuid(f.proofId)) || (f.receiptId!==undefined && (!isUuid(f.receiptId) || !Number.isInteger(f.expectedRevision) || f.expectedRevision!<1 || f.expectedRevision!>2147483647))
  || (f.confirm!==undefined && (f.confirm?.allowOver!==true || !minor(f.confirm.agreedMinor) || !minor(f.confirm.sourceRevision)))) return {status:'invalid'};
  return null;
@@ -56,6 +57,22 @@ async function query(s:Session,sql:string,args:unknown[],deps:Deps):Promise<Rece
  await c.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)",[s.orgId,s.environment]);
  const r=(await c.query<{result:ReceiptAnswer}>(sql,args)).rows[0]?.result;
  if(!r || typeof r.status!=='string') throw new Error('Invalid receipt gateway answer');
+ // MGT-110-AC8/10: only enrich an already-authorized receipt read, inside
+ // the same transaction as b011_receipt_access (its org/lease/authority locks still hold).
+ if(r.status==='ready' && args[5]==='read' && Array.isArray(r.receipts)) {
+  const lease=(await c.query<{address:string;tenant:string;start:string;state:string;minorUnit:number}>(`SELECT coalesce(nullif(p.address_display,''),p.name) AS address, ct.display_name AS tenant, l.start_date::text AS start,
+ l.status::text AS state, cu.minor_unit AS "minorUnit"
+ FROM public.leases l JOIN public.properties p ON p.id=l.property_id AND p.org_id=l.org_id
+ JOIN public.lease_parties lp ON lp.lease_id=l.id AND lp.role='primary'
+ JOIN public.contacts ct ON ct.id=lp.contact_id AND ct.org_id=l.org_id
+ JOIN public.currencies cu ON cu.code=l.currency WHERE l.org_id=$1 AND l.id=$2`,[s.orgId,args[4]])).rows[0];
+  if(!lease) return {status:'unavailable'};
+  const ids=[...new Set(r.receipts.map((row:{createdBy:string})=>row.createdBy))];
+  const names=ids.length ? (await c.query<{id:string;name:string}>(`SELECT p.id::text AS id,p.display_name AS name FROM public.profiles p
+   JOIN public.org_members m ON m.user_id=p.id WHERE m.org_id=$1 AND p.id=ANY($2::uuid[])`,[s.orgId,ids])).rows : [];
+  const byId=new Map(names.map(n=>[n.id,n.name]));
+  return {...r,lease,receipts:r.receipts.map((row:{createdBy:string})=>({...row,actorName:byId.get(row.createdBy)??null}))};
+ }
  if(r.key==='dateRequired' || r.key==='dateInvalid') return {...r,message:R3MO_COPY[r.key]};
  return r;
  });
@@ -84,8 +101,8 @@ export async function receiptAction(input:Session,read:()=>Promise<ReceiptComman
  }
  const f=command.form, invalid=validateReceipt(f); if(invalid) return invalid;
  if((command.action==='correct') !== (f.receiptId!==undefined)) return {status:'invalid'};
- return await query(s,'SELECT app.b011_receipt_write($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::int,$9::text,$10::text,$11::text,$12::uuid,$13::boolean,$14::bigint,$15::bigint) result',
- [...pins(s),f.requestId,f.leaseId,f.receiptId??null,f.expectedRevision??null,f.receivedOn,f.amountMinor,f.method??null,f.proofId??null,f.confirm?.allowOver??false,f.confirm?.sourceRevision??null,f.confirm?.agreedMinor??null],deps);
+ return await query(s,'SELECT app.b011_receipt_write($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::int,$9::text,$10::text,$11::text,$12::uuid,$13::boolean,$14::bigint,$15::bigint,$16::bigint) result',
+ [...pins(s),f.requestId,f.leaseId,f.receiptId??null,f.expectedRevision??null,f.receivedOn,f.amountMinor,f.method??null,f.proofId??null,f.confirm?.allowOver??false,f.confirm?.sourceRevision??null,f.confirm?.agreedMinor??null,f.expectedSourceRevision??null],deps);
  } catch(e) {return failed(e);}
 }
 export async function readReceipts(input:Session,read:()=>Promise<string>,deps:Deps={}):Promise<ReceiptAnswer> {
