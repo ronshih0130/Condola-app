@@ -176,3 +176,11 @@ public.resolve_deposit_rule(p_org uuid, p_property uuid, p_on date)
 # service-only: app.b077_snooze_list(uuid,uuid,text,uuid,jsonb)
 # service-only: app.b077_snooze_save(uuid,uuid,text,uuid,text,uuid,text,integer,text,date)
 # service-only: app.b077_snooze_clear(uuid,uuid,text,uuid,text)
+
+# MGT-168-AC5/AC6 slice 2a
+# service-only: app.b011_prepare_refund_proof(uuid,uuid,text,uuid,uuid,uuid,uuid,text,text,integer)
+# service-only: app.b011_refund_proof_bytes(uuid,uuid,text,uuid,uuid,uuid,uuid,text)
+# service-only: app.b011_refund_proof_read(uuid,uuid,text,uuid,uuid,uuid,uuid)
+# service-only: app.b011_record_refund_with_proof(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,date,text,uuid)
+
+# service-only: app.b011_change_evidence(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,uuid,uuid,text)

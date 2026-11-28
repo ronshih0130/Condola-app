@@ -17,3 +17,20 @@ export function withoutB011DepositEntryEdits(text: string): string {
     return out.replace(to, from);
   }, text);
 }
+
+/**
+ * B-011 R3-MO (MGT-168, Round 30): the settlement entry on the lease summary. The component gates itself
+ * on deposit_settlement + brand_v3 (OFF test: b073 'settlement-r3mo/entry'); reverse exactly these lines.
+ */
+export const B011_R3MO_ENTRY_EDITS: ReadonlyArray<readonly [string, string]> = [
+  ["", 'import { SettlementEntry } from "@/components/v3/settlement-r3mo/entry";\n'],
+  ["", '      {tab === "summary" ? <SettlementEntry session={session} leaseId={id} /> : null}\n'],
+];
+
+/** The lease page minus exactly the R3-MO settlement entry lines (each must be present once). */
+export function withoutB011R3moEntryEdits(text: string): string {
+  return B011_R3MO_ENTRY_EDITS.reduce((out, [from, to]) => {
+    if (out.split(to).length - 1 !== 1) throw new Error(`B-011 R3-MO entry edit does not apply exactly once: ${to.trim().slice(0, 60)}`);
+    return out.replace(to, from);
+  }, text);
+}

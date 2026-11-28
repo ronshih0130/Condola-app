@@ -1012,3 +1012,38 @@ test("MGT-110-AC11 both receipt signatures are pinned service-only; legacy is in
  assert.doesNotMatch(sql,/public\.org_members/); // B056 CLASSIFIED fingerprints unchanged.
  assert.match(read("scripts/check-function-privileges.sh"),/b011_receipt_write\(uuid,uuid,text,uuid,uuid,uuid,uuid,integer,text,text,text,uuid,boolean,bigint,bigint,bigint\)/);
 });
+
+test('MGT-168-AC5/AC6 cancellation helpers and proof gateways keep narrow privileges',()=>{
+ const sql=read('supabase/migrations/20261127220000_b011_r3mo_cancel_and_refund_proof.sql');
+ const script=read('scripts/check-function-privileges.sh');
+ for(const name of ['b011_prepare_refund_proof','b011_refund_proof_bytes','b011_refund_proof_read','b011_record_refund_with_proof']){
+  assert.ok(script.includes(`app.${name}(`));
+  assert.ok(read('supabase/rpc-allowlist.txt').includes(`# service-only: app.${name}(`));
+  assert.match(sql,new RegExp(`REVOKE ALL ON FUNCTION app\\.${name}\\([^;]+FROM PUBLIC,anon,authenticated,service_role;`));
+  assert.match(sql,new RegExp(`GRANT EXECUTE ON FUNCTION app\\.${name}\\([^;]+TO service_role;`));
+ }
+ for(const name of ['b011_cancelling','b011_refund_proof_guard']){
+  assert.ok(script.includes(`app.${name}(`));
+  assert.doesNotMatch(sql,new RegExp(`GRANT EXECUTE ON FUNCTION app\\.${name}\\(`));
+ }
+ for(const table of ['b011_refund_proofs','b011_cancelled_uploads']){
+  assert.ok(sql.includes(`ALTER TABLE app.${table} ENABLE ROW LEVEL SECURITY;`));
+  assert.ok(sql.includes(`REVOKE ALL ON app.${table} FROM PUBLIC,anon,authenticated,service_role;`));
+ }
+ assert.doesNotMatch(sql,/CREATE CONSTRAINT TRIGGER|DISABLE TRIGGER|GRANT[^;]+TO (?:anon|authenticated)/);
+ assert.ok(sql.includes("'app.b011_open'::regproc"));
+});
+
+test('MGT-168-AC3 detach/restore gateway privilege inventory and immutable projections',()=>{
+ const sql=read('supabase/migrations/20261127220000_b011_r3mo_cancel_and_refund_proof.sql');
+ const signature='app.b011_change_evidence(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,uuid,uuid,text)';
+ assert.ok(read('scripts/check-function-privileges.sh').includes(signature));
+ assert.ok(read('supabase/rpc-allowlist.txt').includes('# service-only: '+signature));
+ assert.ok(sql.includes('REVOKE ALL ON FUNCTION '+signature+' FROM PUBLIC,anon,authenticated,service_role;'));
+ assert.ok(sql.includes('GRANT EXECUTE ON FUNCTION '+signature+' TO service_role;'));
+ const body=sql.slice(sql.indexOf('CREATE FUNCTION app.b011_change_evidence'));
+ assert.match(body,/SET search_path=pg_catalog,pg_temp/);
+ assert.ok(body.indexOf('PERFORM app.b011_scope')<body.indexOf('PERFORM app.b011_evidence_lock'));
+ assert.doesNotMatch(body,/DELETE FROM|UPDATE app.b011_evidence_assets/);
+ assert.match(sql,/e.detached_at IS NULL ORDER BY l.id,e.id/);
+});

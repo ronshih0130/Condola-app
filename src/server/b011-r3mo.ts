@@ -9,6 +9,7 @@ import { isUuid } from './repair-rules';
 import type { Session } from './types';
 import * as ds from './deposit-settlement';
 import * as ev from './deposit-settlement-evidence';
+import * as proof from './deposit-settlement-refund-proof';
 import { recordDepositTopup } from './mf3-deposit-topup';
 import { r3moMessage, type R3moMessage } from './b011-r3mo-copy';
 
@@ -16,13 +17,15 @@ type Form<F extends (...args: never[]) => unknown> = Parameters<F>[1];
 export type R3moCommand =
  | { action: 'open'; form: { requestId: string; leaseId: string } }
  | { action: 'edit'; form: Exclude<Form<typeof ds.addOrUpdateLine>, { op: 'set_deposit' }> }
+ | { action: 'evidenceLink'; form: Form<typeof ds.changeEvidence> }
  | { action: 'attach'; form: Form<typeof ds.attachEvidence> }
+ | { action: 'prepareRefundProof'; form: Form<typeof proof.prepareRefundProofUpload> }
  | { action: 'prepareUpload'; form: Form<typeof ev.prepareSettlementEvidenceUpload> }
  | { action: 'picker'; form: Form<typeof ev.settlementHandoverEvidencePicker> }
  | { action: 'send'; form: Form<typeof ds.finalizeSettlement>; uploadsPending: boolean }
  | { action: 'refund'; form: Form<typeof ds.recordPayment> }
  | { action: 'topup'; form: Form<typeof recordDepositTopup> }
- | { action: 'saveDraft'; lines: Array<{ clientId: string; form: Exclude<Form<typeof ds.addOrUpdateLine>, { op: 'set_deposit' } | { op: 'begin_correction' }> }> };
+ | { action: 'saveDraft'; lines: Array<{ clientId: string; form: Exclude<Form<typeof ds.addOrUpdateLine>, { op: 'set_deposit' } | { op: 'begin_correction' | 'cancel_correction' }> }> };
 export type R3moCode = ds.SettlementFailure | 'stale' | 'over_refund' | 'off' | 'unavailable'
  | 'uploads_pending' | 'deposit_source_unavailable' | 'not_attempted' | 'upload_type' | 'upload_size' | 'partial_save';
 export type R3moFailure = { ok: false; reason: R3moCode; message?: R3moMessage; fields?: Partial<Record<'category'|'amountMinor',R3moMessage>> };
@@ -33,7 +36,7 @@ export type R3moDeps = {
  transaction?: typeof svc; v3?: typeof brandV3EnabledForOrg;
  enabled?: (session: Session) => Promise<boolean>;
  receipts?: ReceiptSource;
- gateways?: Partial<{ open: typeof ds.openSettlement; edit: typeof ds.addOrUpdateLine; attach: typeof ds.attachEvidence;
+ gateways?: Partial<{ open: typeof ds.openSettlement; edit: typeof ds.addOrUpdateLine; attach: typeof ds.attachEvidence; evidenceLink: typeof ds.changeEvidence;
  send: typeof ds.finalizeSettlement; refund: typeof ds.recordPayment; topup: typeof recordDepositTopup;
  view: typeof ds.depositSettlementView; prepare: typeof ev.prepareSettlementEvidenceUpload; picker: typeof ev.settlementHandoverEvidencePicker }>;
 };
@@ -114,11 +117,14 @@ export async function r3moAction(input: Session, readInput: () => Promise<R3moCo
     return mapped(await (g.open ?? ds.openSettlement)(s, { requestId:command.form.requestId, leaseId:command.form.leaseId }, deps));
    }
    case 'edit':
-    if (!['save_line','remove_line','begin_correction'].includes(command.form.op)) return failure('invalid');
+    if (!['save_line','remove_line','begin_correction','cancel_correction'].includes(command.form.op)) return failure('invalid');
     return validateLine(command.form) ?? mapped(await (g.edit ?? ds.addOrUpdateLine)(s, command.form, deps));
+   case 'evidenceLink': return mapped(await (g.evidenceLink ?? ds.changeEvidence)(s, command.form, deps));
    case 'attach':
     if (command.form.source?.kind === 'handover_attachment' && s.role === 'accountant') return failure('forbidden');
     return mapped(await (g.attach ?? ds.attachEvidence)(s, command.form, deps));
+   case 'prepareRefundProof':
+    { const r = await proof.prepareRefundProofUpload(s, command.form, deps); return { ok: r.status === 'prepared', ...r }; }
    case 'prepareUpload': {
     const f = command.form;
     if (!['image/jpeg','image/png','image/webp','application/pdf'].includes(f.mime)) return { ...failure('upload_type'), message: { key: 'uploadType' } satisfies R3moMessage };
@@ -142,8 +148,9 @@ export async function r3moAction(input: Session, readInput: () => Promise<R3moCo
   }
  } catch (e) { return failure(e instanceof FlowError && e.key === 'errors.forbidden' ? 'forbidden' : 'failed'); }
 }
+export type R3moRead = { state: 'off'|'none'|'forbidden'|'unavailable'|'invalid'; message?: R3moMessage } | { state:'ready'; view: ReturnType<typeof projectR3mo> & { actualDeposit: {state:'ready';amountMinor:string}|{state:'unavailable'}; canPickHandover:boolean } };
 /** Page loader, no React. It never creates a draft. */
-export async function loadR3mo(input: Session, readLease: () => Promise<string>, deps: R3moDeps = {}) {
+export async function loadR3mo(input: Session, readLease: () => Promise<string>, deps: R3moDeps = {}): Promise<R3moRead> {
  if (!await r3moEnabled(input, deps)) return { state: 'off' as const };
  try {
   const s = await admission(input), leaseId = await readLease();
@@ -189,4 +196,17 @@ export async function receiveR3moBytes(request: Request, signal: AbortSignal): P
   for(const chunk of chunks) { bytes.set(chunk,offset); offset+=chunk.length; }
   return bytes;
  } finally { signal.removeEventListener('abort',abort); reader.releaseLock(); }
+}
+
+/** MGT-168-AC6: lazy OFF gate before reading proof metadata or bytes. */
+export async function uploadR3moRefundProof(input: Session, readForm: () => Promise<Form<typeof proof.uploadRefundProofBytes>>,
+ receive: (signal: AbortSignal) => Promise<Uint8Array>, deps: R3moDeps & Parameters<typeof proof.uploadRefundProofBytes>[3] = {}) {
+ if (!await r3moEnabled(input, deps)) return failure('disabled');
+ try { return await proof.uploadRefundProofBytes(await admission(input), await readForm(), receive, deps); }
+ catch (e) { return failure(e instanceof FlowError && e.key === 'errors.forbidden' ? 'forbidden' : 'failed'); }
+}
+export async function readR3moRefundProof(input: Session, readForm: () => Promise<Form<typeof proof.openRefundProof>>, deps: R3moDeps & Parameters<typeof proof.openRefundProof>[2] = {}) {
+ if (!await r3moEnabled(input, deps)) return failure('disabled');
+ try { return await proof.openRefundProof(await admission(input), await readForm(), deps) ?? failure('unavailable', true); }
+ catch (e) { return failure(e instanceof FlowError && e.key === 'errors.forbidden' ? 'forbidden' : 'unavailable', true); }
 }

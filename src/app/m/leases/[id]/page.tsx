@@ -1,3 +1,4 @@
+import { SettlementEntry } from "@/components/v3/settlement-r3mo/entry";
 import { receiptsEnabled } from "@/server/b011-receipts";
 import { EsignPanelV3 } from "@/components/v3/m/leases/esign-panel";
 import { esignV3PresentationFor } from "@/server/esign/ui-v3";
@@ -135,6 +136,7 @@ export default async function LeasePage({
       <ErrorBanner t={t} error={query.error} />
       <FirstPeriodSummary basis={lease.first_period_basis} locale={session.locale} />
       {firstInvoicePreview ? <MoveInInvoicePreview preview={firstInvoicePreview} locale={session.locale} calendar={session.calendar} /> : null}
+      {tab === "summary" ? <SettlementEntry session={session} leaseId={id} /> : null}
       {depositEntry && <Link className="btn sec" href={`/m/leases/${id}/deposit`}>押金</Link>}
       {tab === "summary" ? <HandoverEntry session={session} leaseId={id} /> : null}
       {tab === "summary" ? <RenewalComparisonEntry session={session} leaseId={id} /> : null}

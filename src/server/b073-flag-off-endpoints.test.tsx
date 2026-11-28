@@ -16,6 +16,7 @@ import { FLAG_GATE } from "./flag-gate";
 import { NOTIFY_BLOCKS } from "./b073-notify-settings";
 import { readCappedJson } from "./read-capped-json";
 import { isUuid } from "./repair-rules";
+import { withoutB011R3moEntryEdits } from "./b011-deposit-reviewed-edits";
 
 const requireHere = createRequire(import.meta.url);
 const read = (p: string) => readFileSync(p, "utf8");
@@ -1343,13 +1344,23 @@ test('R3-MO registered route GET/POST return 404 before request input on OFF or 
    '@/server/errors': { logServerError: () => {} },
    '@/server/b017-custom-role-governance': { guardEffectiveSession: () => { calls.push('permission'); throw Error('unexpected'); } },
    '@/server/b011-r3mo': { r3moEnabled: async () => { if (throws) throw Error('lookup'); return false; },
-    r3moAction: () => { calls.push('write'); }, loadR3mo: () => { calls.push('read'); } },
+    r3moAction: () => { calls.push('write'); }, loadR3mo: () => { calls.push('read'); },
+    uploadR3moRefundProof: () => { calls.push('proofUpload'); }, readR3moRefundProof: () => { calls.push('proofRead'); } },
    '@/server/read-capped-json': { readCappedJson: () => { calls.push('body'); } },
   });
   for (const method of ['GET','POST']) {
    const route = mod[method] as (r: Request, c: unknown) => Promise<Response>;
    const response = await route(new Request('http://localhost/api/settlement-r3mo', { method, headers: { origin: 'http://localhost' } }), {});
    assert.equal(response.status, 404);
+  }
+  for (const method of ['GET','POST']) {
+   const route = mod[method] as (r: Request, c: unknown) => Promise<Response>;
+   const response = await route(new Request('http://localhost/api/settlement-r3mo?action=refundProof', {method,headers:{origin:'http://localhost','content-type':'application/octet-stream'}}), {});
+   assert.equal(response.status,404);
+  }
+  for(const op of ['detach_evidence','restore_evidence']){
+   const response=await (mod.POST as (r:Request,c:unknown)=>Promise<Response>)(new Request('http://localhost/api/settlement-r3mo',{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:JSON.stringify({action:'evidenceLink',form:{op}})}),{});
+   assert.equal(response.status,404);
   }
   assert.deepEqual(calls, []);
  }
@@ -1505,7 +1516,8 @@ test("Round 33 deposit page registry: OFF or failed lookup precedes params, auth
   const entry = current.match(/^      \{depositEntry && <Link[^\n]+\n/m)?.[0];
   const gate = current.match(/^  \/\/ MGT-110-AC8:[^\n]+\n  const depositEntry =[^;]+;\n/m)?.[0];
   assert.ok(entry && gate, "only the conditional entry and its gate are added");
-  assert.equal(current.replace('import { receiptsEnabled } from "@/server/b011-receipts";\n', "").replace(gate, "").replace(entry, ""), previous,
+  // MGT-168 R3-MO: its entry component gates itself (OFF test below); strip exactly its lines.
+  assert.equal(withoutB011R3moEntryEdits(current).replace('import { receiptsEnabled } from "@/server/b011-receipts";\n', "").replace(gate, "").replace(entry, ""), previous,
     "the flag-OFF lease summary preserves the entire pre-UI source apart from the gated addition");
   const entrySource = `import React from "react"; export async function render(session: unknown, tab: string, brandV3EnabledForOrg: () => Promise<boolean>, receiptsEnabled: () => Promise<boolean>, can: () => boolean) {
     const id = "lease"; const Link = (props: React.ComponentProps<"a">) => <a {...props} />;
@@ -1516,4 +1528,63 @@ test("Round 33 deposit page registry: OFF or failed lookup precedes params, auth
     assert.equal(renderToStaticMarkup(await render(session,"summary",async()=>brand,async()=>deposit,()=>permit)), "");
   assert.match(renderToStaticMarkup(await render(session,"summary",async()=>true,async()=>true,()=>true)), /href="\/m\/leases\/lease\/deposit"/);
   assert.match(read("ops/flags.yaml"), /^  deposit_settlement:$/m);
+});
+
+// MGT-168 AC1: standalone R30-MO page. Unlike the migrated Lauren 2d pages, it has no pre-feature baseline.
+test('R30-MO page registry: deposit_settlement OFF or failed lookup returns 404 without params or business reads', async () => {
+ const path='src/app/m/settlement-r3mo/[id]/page.tsx';
+ for(const throws of [false,true]) {
+  const calls:string[]=[];
+  const die=()=>{throw Error('unexpected business access');};
+  const mod=compile(read(path),{
+   'next/navigation':{notFound:()=>{calls.push('404');throw Error('NEXT_NOT_FOUND');},redirect:die},
+   '@/server/consent-gate':{requireCurrentConsent:async()=>{calls.push('consent');}},
+   '@/server/session':{getSession:async()=>{calls.push('session');return {orgId:ORG};}},
+   './flag-gate':{FLAG_GATE},
+   '@/server/b011-r3mo':{r3moEnabled:async()=>{calls.push('flag');if(throws)throw Error('lookup');return false;},loadR3mo:die},
+   '@/server/b017-custom-role-governance':{guardEffectiveSession:die},
+   '@/server/errors':{}, '@/server/repair-rules':{isUuid:die}, '@/server/queries':{leaseDetail:die,leasePdfSource:die},
+   '@/components/v3/settlement-r3mo/editor':{SettlementEditor:die}, '@/server/sandbox-data':{displaySampleName:die},
+  });
+  assert.equal((mod.default as Record<symbol,unknown>)[FLAG_GATE],'deposit_settlement');
+  await assert.rejects((mod.default as (p:unknown)=>Promise<unknown>)(new Proxy({},{get:die})),/NEXT_NOT_FOUND/);
+  assert.deepEqual(calls,['consent','session','flag','404']);
+ }
+});
+
+test('MGT-168 AC1/7: OFF entry has identical empty markup; maintenance never sees it', async()=>{
+ const path='src/components/v3/settlement-r3mo/entry.tsx';
+ for(const enabled of [false,true]) for(const role of ['admin','manager','accountant','maintenance']) {
+  let flags=0;
+  const mod=compile(read(path),{
+   '../../../server/b011-r3mo':{r3moEnabled:async()=>{flags++;return enabled;}},
+   '../../../server/perms':{can:()=>true},
+   '../../../i18n/lanes/brand-v3-r3mo':{R3MO_COPY:{title:'退租結算'}},
+  });
+  const entry=await (mod.SettlementEntry as (p:unknown)=>Promise<React.ReactNode>)({session:{kind:'staff',role},leaseId:UNIT});
+  if(!enabled||role==='maintenance')assert.equal(renderToStaticMarkup(<>{entry}</>),'');
+  else assert.match(renderToStaticMarkup(<>{entry}</>),/退租結算/);
+  if(role==='maintenance')assert.equal(flags,0);
+ }
+});
+
+// R30-MO-PAGE: only the admitted staff lease reader's scoped primary owner is passed to the editor.
+test('R30-MO page passes the verified owner; denies non-staff before any business read', async () => {
+ for(const [kind,role,sourceOrg] of [['staff','admin',ORG],['staff','manager',ORG],['staff','accountant',ORG],['staff','admin',UNIT],['staff','maintenance',ORG],['owner',null,ORG],['tenant',null,ORG]] as const) {
+  const session={orgId:ORG,kind,role}; const calls:string[]=[];
+  const allowed=kind==='staff'&&role!=='maintenance';
+  const mod=compile(read('src/app/m/settlement-r3mo/[id]/page.tsx'),{
+   'next/navigation':{notFound:()=>{throw Error('NEXT_NOT_FOUND');},redirect:()=>{throw Error('NEXT_REDIRECT');}},
+   '@/server/consent-gate':{requireCurrentConsent:async()=>{}}, '@/server/session':{getSession:async()=>session},
+   './flag-gate':{FLAG_GATE}, '@/server/b011-r3mo':{r3moEnabled:async()=>true,loadR3mo:async()=>{calls.push('settlement');return {state:'none'};}},
+   '@/server/b017-custom-role-governance':{guardEffectiveSession:async()=>session}, '@/server/errors':{}, '@/server/repair-rules':{isUuid},
+   '@/server/queries':{leaseDetail:async()=>{calls.push('lease');return {lease:{place:'地址',tenant:'租客'}};},leasePdfSource:async(s:unknown,id:string)=>{calls.push('owner');assert.equal(s,session);assert.equal(id,UNIT);return {id,orgId:sourceOrg,ownerName:'張先生'};}},
+   '@/components/v3/settlement-r3mo/editor':{SettlementEditor:({owner}:{owner:string|null})=><span>{owner??'—'}</span>}, '@/server/sandbox-data':{displaySampleName:(v:string)=>v},
+  });
+  const page=mod.default as (props:unknown)=>Promise<React.ReactElement>;
+  if(!allowed){await assert.rejects(page({params:Promise.resolve({id:UNIT})}),/NEXT_REDIRECT/);assert.deepEqual(calls,[]);continue;}
+  const html=renderToStaticMarkup(await page({params:Promise.resolve({id:UNIT})}));
+  assert.deepEqual(calls,['settlement','lease','owner']);
+  assert.match(html,sourceOrg===ORG?/<span>張先生<\/span>/:/<span>—<\/span>/);
+ }
 });

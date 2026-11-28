@@ -18,6 +18,7 @@ const program = ts.createProgram(paths, {
 const checker = program.getTypeChecker();
 // actionResendPortalInvite in server/portal-resend-actions.ts uses the default guarded classification.
 // Staff exports in server/vendor-link-actions.ts use the default guarded classification.
+// MGT-168-AC3 evidenceLink reuses settlement-r3mo POST and its existing consent gate; no new entrypoint exemption.
 // vendor-onboarding.ts and vendor-receipt.ts are services, not entrypoints.
 const openActions: Record<string, Record<string, string>> = {
   "server/auth-actions.ts": {
@@ -689,4 +690,14 @@ test('MGT-131-AC9 S1 service classification: DB consent/session admission preced
  const migration=readFileSync('supabase/migrations/20261127190000_mgt131_handover_schedule.sql','utf8');
  assert.match(migration,/consent_required/);
  assert.match(migration,/PERFORM app\.r34_identity\(p_org,p_live,p_env,p_session\);\s*IF NOT app\.r34_enabled/);
+});
+
+// MGT-168-AC6 reuses the existing GET/POST boundary; proof branches must remain inside both consent-aware gates.
+test('R3-MO refund-proof download/upload keep the shared consent and flag boundary',()=>{
+ const source=readFileSync(resolve('src/app/api/settlement-r3mo/route.ts'),'utf8');
+ assert.match(source,/export const GET = withFlagGate\(/);
+ assert.match(source,/export const POST = withFlagGate\(/);
+ assert.match(source,/sameOrigin: true/);
+ assert.match(source,/readR3moRefundProof\(session/);
+ assert.match(source,/=== 'refundProof' \? uploadR3moRefundProof : uploadR3mo/);
 });

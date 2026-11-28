@@ -4,7 +4,7 @@ import { areasFor, tabsFor } from "@/server/nav-v3";
 import { maintUnitAssignEnabledForOrg } from "@/server/b059-maint-unit-assign";
 import { ManagerShellV3 } from "@/components/v3/shell/manager-shell";
 import { cookies, headers } from "next/headers";
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { BUILD_SHA } from "@/build-info";
 import { Sidebar, TaskPanel } from "@/components/chrome";
 import { requireCurrentConsent } from "@/server/consent-gate";
@@ -23,6 +23,10 @@ export default async function ManagerLayout({ children }: { children: React.Reac
   if (session.kind === "owner") redirect("/o");
   const path = (await headers()).get("x-pathname") || "";
   await requireCurrentConsent(session, "page", path || "/m");
+  if (/^\/m\/settlement-r3mo(?:\/|$)/.test(path)) {
+    const { r3moEnabled } = await import("@/server/b011-r3mo");
+    if (!await r3moEnabled(session).catch(() => false)) notFound();
+  }
   const routeDenied = noPermHref(path, session);
   // Brand 3.0 money month page: the two exact month routes have independent bill (stmt.view) and report
   // (pay.record) readers, so either key admits them under brand_v3. Nested routes keep their gates. The flag
