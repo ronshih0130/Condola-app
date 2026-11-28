@@ -167,6 +167,8 @@ test("synthetic absence of 100214, 100215 and optional 100217 tables remains res
   await db.query(`DROP TABLE IF EXISTS app.b011_requests`);
   await db.query(`DROP TABLE IF EXISTS app.deposit_settlement_versions`);
   await db.query(`DROP TABLE IF EXISTS app.deposit_settlement_topups`);
+  // B-011 R3-MO (20261127220000): private refund proofs reference settlement payments.
+  await db.query(`DROP TABLE IF EXISTS app.b011_refund_proofs`);
   await db.query(`DROP TABLE IF EXISTS app.deposit_settlement_payments`);
   await db.query(`DROP TABLE IF EXISTS app.deposit_settlement_confirmations`);
   await db.query(`DROP TABLE IF EXISTS app.deposit_settlement_revisions`);
