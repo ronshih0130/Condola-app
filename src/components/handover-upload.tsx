@@ -37,7 +37,7 @@ export function HandoverDiscard({ leaseId, intentId, locale }: { leaseId: string
   return <div><button className="btn" type="button" disabled={busy} onClick={discard}>{copy.discard}</button>{error && <p role="alert" className="alert bad">{copy.failed}</p>}</div>;
 }
 
-export function HandoverForm({ leaseId, phase, versionId, requestId, locale, note }: { leaseId:string; phase?:string; versionId:string; requestId?:string; locale:string; note?:string }) {
+export function HandoverForm({ leaseId, phase, versionId, requestId, locale, note, saveLabel }: { leaseId:string; phase?:string; versionId:string; requestId?:string; locale:string; note?:string; saveLabel?:string }) {
   const [busy,setBusy] = useState(false); const [error,setError] = useState(false); const guard=useRef(false); const router=useRouter(); const copy=handoverCopy(locale);
   return <form onSubmit={async event => {
     event.preventDefault(); if (guard.current) return; guard.current=true; setBusy(true); setError(false);
@@ -50,6 +50,6 @@ export function HandoverForm({ leaseId, phase, versionId, requestId, locale, not
     {!phase && <><p className="small muted">{copy.details}</p><div className="fg"><label className="f">{copy.replies}<select className="inp" name="response" defaultValue="confirm"><option value="confirm">{copy.confirm}</option><option value="disagree">{copy.disagree}</option></select></label></div></>}
     <div className="fg"><label className="f">{copy.condition}<textarea className="inp" name="note" maxLength={phase ? 4000 : 2000} defaultValue={note ?? ""} /></label></div>
     {error && <p className="alert bad" role="alert">{copy.failed}</p>}
-    <button className="btn pri" type="submit" disabled={busy}>{phase ? copy.save : copy.reply}</button>
+    <button className="btn pri" type="submit" disabled={busy}>{phase ? saveLabel ?? copy.save : copy.reply}</button>
   </form>;
 }

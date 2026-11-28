@@ -702,6 +702,15 @@ test('R3-MO refund-proof download/upload keep the shared consent and flag bounda
  assert.match(source,/=== 'refundProof' \? uploadR3moRefundProof : uploadR3mo/);
 });
 
+// MGT-131-AC9 S2: both public actions use the normal consent scan, with no exemption.
+test('R34 schedule actions require consent before session and lazy backend input', () => {
+ const source=readFileSync(resolve('src/server/r34-handover-schedule-actions.ts'),'utf8');
+ assert.equal((source.match(/await requireCurrentConsent\(\);/g)??[]).length,2);
+ assert.equal((source.match(/await requireCurrentConsent\(\);\s*const session = await getSession\(\);/g)??[]).length,2);
+ assert.match(source,/readHandoverSchedule\(session, \(\) => \(\{ leaseId: input.leaseId \}\)\)/);
+ assert.match(source,/saveHandoverSchedule\(session, \(\) => input\)/);
+});
+
 test('TEN-57 B-089 S2 read and write are consent-classified with the real flag gate; writes require same origin',()=>{
  const source=readFileSync(resolve('src/app/api/tenant-intent/route.ts'),'utf8');
  assert.match(source,/export const GET = withFlagGate\(\{ flagKey: 'tenant_intent'/);
