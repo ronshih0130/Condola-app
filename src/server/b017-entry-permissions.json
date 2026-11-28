@@ -543,6 +543,7 @@
   "src/server/b011-receipts.ts#prepareReceiptProof": "pay.record",
   "src/server/b011-receipts.ts#receiptProofIO": "pay.record",
   "src/components/v3/tenant/intent-entry.tsx#tenantIntentEntry": "leases.edit",
+  "src/app/t/lease/closed-handover/route.ts#GET": null,
   "src/app/api/tenant-intent/route.ts#GET": "leases.edit",
   "src/app/api/tenant-intent/route.ts#POST": "leases.edit",
   "src/app/api/deposit-receipts/route.ts#GET": "pay.record",

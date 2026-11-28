@@ -16,7 +16,7 @@ import { getSession } from "@/server/session";
 import { tenantIntentEnabledForOrg } from "@/server/b089-tenant-intent";
 import { tenantLatestClosedLeaseForHandover } from "@/server/tenant-lease-history";
 import { B089_COPY } from "@/i18n/lanes/brand-v3-b089";
-import { TenantLeaseHandoverOnly, TenantLeaseV3Route } from "@/components/v3/tenant/lease-route";
+import { TenantLeaseHandoverSelection, TenantLeaseV3Route } from "@/components/v3/tenant/lease-route";
 
 export const dynamic = "force-dynamic";
 
@@ -34,7 +34,7 @@ export default async function TenantLeasePage() {
     try {
       const latest = await tenantLatestClosedLeaseForHandover(session);
       if (latest.state !== "ready") return <p>{B089_COPY.noLease}</p>;
-      if (latest.leaseId) return <TenantLeaseHandoverOnly session={session} leaseId={latest.leaseId} />;
+      if (latest.leaseId) return <TenantLeaseHandoverSelection session={session} />;
     } catch { return <p>{B089_COPY.noLease}</p>; }
   }
   if (!lease) return <p>{intentEnabled ? B089_COPY.noLease : t("i_empty")}</p>;

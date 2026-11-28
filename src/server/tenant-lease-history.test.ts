@@ -9,7 +9,7 @@ import type { Session } from './types';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const session: Session = { userId: id(1), sessionId: id(2), orgId: id(3), liveOrgId: id(3), environment: 'live', kind: 'tenant', role: null, leaseId: null, locale: 'en', calendar: 'gregorian', name: '', email: '', consent: buildStoredConsent('signup') };
-type Lease = { lease_id: string; status: string; end_date: string | null };
+type Lease = { lease_id: string; status: string; end_date: string | null; terminated_on?: string | null; role?: string };
 function harness(options: { rows?: Lease[]; contexts?: boolean[]; fail?: 'guard' | 'tx' | 'query' | 'authority' } = {}) {
   const calls: string[] = [], sql: string[] = [], errors: unknown[] = [];
   let contexts = 0;
@@ -21,15 +21,20 @@ function harness(options: { rows?: Lease[]; contexts?: boolean[]; fail?: 'guard'
     assert.match(text, /l\.status IN \('ended',\s*'terminated'\)/);
     assert.match(text, /app\.is_lease_tenant\(l\.id\)/);
     assert.match(text, /lp\.org_id=l\.org_id/);
+    assert.match(text, /lp\.role IN \('primary',\s*'co_tenant'\)/);
+    assert.match(text, /o\.feature_flags->'handover_records'='true'::jsonb/);
+    assert.match(text, /p\.key='handover_records'/);
+    assert.match(text, /p\.value->'enabled'='true'::jsonb/);
+    assert.match(text, /p\.value->'allowed_org_ids' @> jsonb_build_array\(o\.id::text\)/);
     assert.match(text, /c\.user_id=\$2::uuid AND c\.is_tenant AND c\.archived_at IS NULL/);
     assert.match(text, /l\.org_id=o\.id/);
     assert.match(text, /o\.environment::text=\$5/);
-    assert.match(text, /ORDER BY l\.end_date DESC NULLS LAST,\s*l\.id DESC LIMIT 1/);
+    assert.match(text, /ORDER BY coalesce\(l\.terminated_on,\s*l\.end_date\) DESC NULLS LAST,\s*l\.id DESC LIMIT 1/);
     assert.match(text, /^SELECT l\.id::text lease_id FROM/);
     assert.doesNotMatch(text, /service_role|INSERT|UPDATE|DELETE/);
     // Model just the asserted SQL ordering/filtering; actual RLS is covered by DB integration.
-    const rows = (options.rows ?? []).filter(r => ['ended', 'terminated'].includes(r.status)).sort((a, b) =>
-      (b.end_date ?? '').localeCompare(a.end_date ?? '') || b.lease_id.localeCompare(a.lease_id));
+    const rows = (options.rows ?? []).filter(r => ['ended', 'terminated'].includes(r.status) && ['primary','co_tenant'].includes(r.role ?? 'primary')).sort((a, b) =>
+      (b.terminated_on ?? b.end_date ?? '').localeCompare(a.terminated_on ?? a.end_date ?? '') || b.lease_id.localeCompare(a.lease_id));
     return { rows: rows.slice(0, 1).map(({ lease_id }) => ({ lease_id })) };
   } };
   const mocks: Record<string, unknown> = {
@@ -96,4 +101,14 @@ test('TEN-58-AC1/AC2: guard, transaction, query and authority errors log and ret
     assert.deepEqual(await h.read(), { state: 'unavailable' });
     assert.equal(h.errors.length, 1);
   }
+});
+
+// Spec-Change: Ron review r1, 2026-11-28; TEN-58-AC1/AC2 actual closure date and admission roles.
+test('TEN-58-AC1/AC2 r1: actual termination beats contract end; occupants cannot win', async () => {
+  const h = harness({ rows: [
+    { lease_id: id(10), status: 'ended', end_date: '2026-11-01', role: 'co_tenant' },
+    { lease_id: id(20), status: 'terminated', end_date: '2099-12-31', terminated_on: '2026-10-01' },
+    { lease_id: id(30), status: 'ended', end_date: '2099-12-31', role: 'occupant' },
+  ] });
+  assert.deepEqual(await h.read(), { state: 'ready', leaseId: id(10) });
 });

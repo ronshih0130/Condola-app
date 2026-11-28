@@ -386,17 +386,17 @@ function leaseRouteMocks(state: LeaseState) {
     "../../first-period-summary": { FirstPeriodSummary: () => <i data-stub="first-period" /> },
     "../../pdf-download-button": { PdfDownloadButton: (p: { href: string; testId: string }) => <i data-stub="pdf" data-href={p.href} data-testid={p.testId} /> },
     "./lease": leaseComponents,
-    // B-114 admission is mocked; the actual handover entry renders the existing link.
+    // UI-only admission double preserves the production selected-lease invariant; real admission is covered by DB integration.
     "./handover-entry": compile(source("src/components/v3/tenant/handover-entry.tsx"), {
       "next/link": link, "../../../i18n/lanes/brand-v3-tenant-handover": requireHere("../i18n/lanes/brand-v3-tenant-handover"),
       "./handover-card": requireHere("../components/v3/tenant/handover-card"),
-      "../../../server/handover": { assertTenantHandoverAdmitted: async () => { if (!state.handover) throw new Error("errors.notFound"); } },
+      "../../../server/handover": { assertTenantHandoverAdmitted: async (s: Session, leaseId: string) => { if (!state.handover || s.leaseId !== leaseId) throw new Error("errors.notFound"); } },
     }),
   };
 }
 const renderLeaseRoute = async (state: LeaseState = {}) => {
   const { TenantLeaseV3Route } = compile(source("src/components/v3/tenant/lease-route.tsx"), leaseRouteMocks(state)) as { TenantLeaseV3Route: React.FC<Record<string, unknown>> };
-  return prerender(<TenantLeaseV3Route session={session} leaseId="lease-a" intentEnabled={state.intentEnabled} />);
+  return prerender(<TenantLeaseV3Route session={{...session, leaseId: "lease-a"}} leaseId="lease-a" intentEnabled={state.intentEnabled} />);
 };
 
 test("TEN-57-AC1 ON: the terms card with today's ID check, PDF, signed copies, first-period summary and firm line; G-ERR on a failed read", async () => {
@@ -508,11 +508,11 @@ async function runPageOn(path: string, params: Record<string, string>, lease: un
     "@/server/tenant-lease-history": { tenantLatestClosedLeaseForHandover: async (s: Session) => {
       assert.equal(s, currentSession);
       calls.push("closed-handover");
-      return options.closed ? options.closed() : { state: "ready", leaseId: options.selected ?? null };
+      return options.closed ? options.closed() : { state: "ready", leaseId: options.handover ? options.selected ?? null : null };
     }, tenantEndedLeaseList: async () => { assert.fail("ended-only history must not be called by the lease page"); } },
     "@/i18n/lanes/brand-v3-b089": { B089_COPY },
     "@/components/v3/tenant/lease-route": { TenantLeaseV3Route: (p: Record<string, unknown>) => { routeProps = p; return <i data-route="lease" />; },
-      ...Object.fromEntries(Object.entries(compile(source("src/components/v3/tenant/lease-route.tsx"), leaseRouteMocks({handover: options.handover}))).filter(([name]) => name === "TenantLeaseHandoverOnly")) },
+      ...Object.fromEntries(Object.entries(compile(source("src/components/v3/tenant/lease-route.tsx"), leaseRouteMocks({handover: options.handover}))).filter(([name]) => ["TenantLeaseHandoverOnly", "TenantLeaseHandoverSelection"].includes(name))) },
   };
   const page = compile(options.pageSource ?? source(path), mocks).default as (p: unknown) => Promise<React.ReactElement>;
   const html = await prerender(await page({ searchParams: Promise.resolve(params) }));
@@ -536,6 +536,7 @@ test("TEN-56 / TEN-57 ON pages: consent → session → flag → lease, then the
   }
 });
 
+// Spec-Change: Ron review r1 2026-11-28 replaces impossible cookie-less admission with server selection.
 // Spec-Change: hub #212 / approved DS-2 hub #215: one closed-lease query replaces ended-history paging.
 test("TEN-58-AC1/AC2 r2: single ended lease without a selection cookie keeps only its admitted handover", async () => {
   assert.equal(session.leaseId, null);
@@ -543,18 +544,17 @@ test("TEN-58-AC1/AC2 r2: single ended lease without a selection cookie keeps onl
     intentEnabled: true, handover: true,
     closed: async () => ({ state: "ready", leaseId: "lease-a" }),
   });
-  assert.match(result.html, /目前沒有進行中的租約。.*href="\/t\/handover\/lease-a"[^>]*>點交<\/a>/);
+  assert.match(result.html, /目前沒有進行中的租約。.*href="\/t\/lease\/closed-handover"[^>]*>點交<\/a>/);
   assert.equal((result.html.match(/<a /g) ?? []).length, 1);
   assert.doesNotMatch(result.html, /tenant-lease-terms|idv-gate|b089-intent|<button/);
   assert.deepEqual(result.calls, ["consent", "session", "flag", "lease(session)", "closed-handover"]);
 });
 
-test("TEN-58-AC1/AC2 r2: no ended leases, unavailable, thrown read or denied admission stays empty without a cookie", async () => {
+test("TEN-58-AC1/AC2 r2: no eligible closed leases, unavailable or thrown read stays empty without a cookie", async () => {
   const readers: Array<() => Promise<TenantLatestClosedLeaseForHandover>> = [
     async () => ({ state: "ready", leaseId: null }),
     async () => ({ state: "unavailable" }),
     async () => { throw new Error("db"); },
-    async () => ({ state: "ready", leaseId: "lease-a" }),
   ];
   for (const closed of readers) {
     const result = await runPageOn("src/app/t/lease/page.tsx", {}, null, { intentEnabled: true, closed });
@@ -569,7 +569,7 @@ test("TEN-58-AC1/AC2 DS-2: page uses the latest closed lease from one bounded re
     closed: async () => { reads++; return { state: "ready", leaseId: "lease-b" }; },
   });
   assert.equal(reads, 1);
-  assert.match(result.html, /href="\/t\/handover\/lease-b"/);
+  assert.match(result.html, /href="\/t\/lease\/closed-handover"/);
   assert.doesNotMatch(result.html, /handover\/lease-[ac]/);
 });
 
@@ -613,7 +613,7 @@ test("TEN-57/TEN-58 DS-2 SSR page: expired selection keeps the admitted handover
   assert.equal((await runPageOn(path, {}, null, {intentEnabled: true})).html, `<p>${B089_COPY.noLease}</p>`);
   assert.equal((await runPageOn(path, {}, null, {intentEnabled: true, selected: "lease-a", handover: false})).html, `<p>${B089_COPY.noLease}</p>`);
   const closed = await runPageOn(path, {}, null, {intentEnabled: true, selected: "lease-a", handover: true});
-  assert.match(closed.html, /目前沒有進行中的租約。.*href="\/t\/handover\/lease-a"[^>]*>點交<\/a>/);
+  assert.match(closed.html, /目前沒有進行中的租約。.*href="\/t\/lease\/closed-handover"[^>]*>點交<\/a>/);
   assert.equal((closed.html.match(/<a /g) ?? []).length, 1);
   assert.doesNotMatch(closed.html, /tenant-lease-terms|idv-gate|b089-intent|<button/);
   assert.equal((await runPageOn(path, {}, null, {selected: "lease-a", handover: true})).html, "<p>i_empty</p>");
@@ -626,7 +626,7 @@ test("TEN-58-AC1/AC2 DS-2: single terminated lease without selected injection ke
     intentEnabled: true, handover: true,
     closed: async () => ({ state: "ready", leaseId: "terminated-lease" }),
   });
-  assert.match(result.html, /目前沒有進行中的租約。.*href="\/t\/handover\/terminated-lease"[^>]*>點交<\/a>/);
+  assert.match(result.html, /目前沒有進行中的租約。.*href="\/t\/lease\/closed-handover"[^>]*>點交<\/a>/);
   assert.equal((result.html.match(/<a /g) ?? []).length, 1);
   assert.doesNotMatch(result.html, /tenant-lease-terms|idv-gate|b089-intent|<button/);
   assert.deepEqual(result.calls, ["consent", "session", "flag", "lease(session)", "closed-handover"]);

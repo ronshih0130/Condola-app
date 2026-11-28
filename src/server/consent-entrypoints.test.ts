@@ -270,7 +270,11 @@ function guarded(body: ts.Node, route: boolean, label: string, typeChecker = che
     assert.equal(priorCalls.length, 0, label + ": side effect before guard");
   }
   else {
-    const safe = new Set(["readSession", "getSession", "guardEffectiveSession", "demoModeEnabled", "can",
+    // TEN-58 r1 explicitly requires flag-first 404; only this GET may read these two flags before consent.
+    // Its runtime cases cover OFF, throwing flags, denied/throwing consent and no cookie on failure.
+    const closedSelection = label === "app/t/lease/closed-handover/route.ts#GET";
+    const flagFirstCalls = closedSelection ? ["brandV3EnabledForOrg", "tenantIntentEnabledForOrg"] : [];
+    const safe = new Set([...flagFirstCalls, ...(closedSelection ? ["empty"] : []), "readSession", "getSession", "guardEffectiveSession", "demoModeEnabled", "can",
       "NextResponse.json", "redirect", "UUID.test", "teamInviteAllowlistConfigured", "teamInvitesAllowedForOrg"]);
     for (const call of priorCalls) {
       assert.ok(safe.has(call.expression.getText()), label + ": call before guard: " + call.expression.getText());
@@ -278,7 +282,7 @@ function guarded(body: ts.Node, route: boolean, label: string, typeChecker = che
     for (const node of all) {
       if (ts.isAwaitExpression(node) && node.getStart() < guard.parent.getStart()) {
         assert.ok(ts.isCallExpression(node.expression)
-          ? ["readSession", "getSession", "guardEffectiveSession"].includes(node.expression.expression.getText())
+          ? [...flagFirstCalls, "readSession", "getSession", "guardEffectiveSession"].includes(node.expression.expression.getText())
           : node.expression.getText() === "context.params", label + ": await before guard");
       }
     }
@@ -717,4 +721,13 @@ test('TEN-57 B-089 S2 read and write are consent-classified with the real flag g
  assert.match(source,/export const POST = withFlagGate\(\{ flagKey: 'tenant_intent'/);
  assert.match(source,/sameOrigin: true/);
  assert.match(source,/guardEffectiveSession\(input, 'leases.edit'\)/);
+});
+
+
+test('TEN-58 r1 closed selection checks current consent before guarded reader and cookie', () => {
+ const source=readFileSync(resolve('src/app/t/lease/closed-handover/route.ts'),'utf8');
+ assert.match(source,/requireCurrentConsent\(current, 'api'\)/);
+ assert.ok(source.indexOf("requireCurrentConsent(current, 'api')") < source.indexOf('guardEffectiveSession(current, null)'));
+ assert.ok(source.indexOf('guardEffectiveSession(current, null)') < source.indexOf('tenantLatestClosedLeaseForHandover(session)'));
+ assert.ok(source.indexOf('assertTenantHandoverAdmitted({ ...session') < source.indexOf('leaseCookie: latest.leaseId'));
 });

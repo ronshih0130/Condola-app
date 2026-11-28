@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import { randomBytes,randomUUID } from 'node:crypto';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+import ts from 'typescript';
+import { assertTenantHandoverAdmitted } from './handover';
+import { tenantLeases } from './queries';
+import { landingResponse } from './b064-notification-landing';
+const requireHere=createRequire(import.meta.url);
 import { query,tx } from './db';
 import { buildStoredConsent } from './consent';
 import { archiveCommand,archiveScope,archiveView } from './record-archive';
@@ -121,6 +129,7 @@ test('more than 50 ended leases paginate without duplicates while another active
 
 // TEN-58-AC1/AC2, hub #212 / approved DS-2 hub #215. Ron runs these DB tests.
 test('TEN-58-AC1/AC2 DS-2: closed handover reader admits a single terminated lease and isolates tenant/org',async()=>{
+ await enableClosedHandover();
  const actor=await tenant(),other=await tenant(),closed=await fixture(actor.contact,ORG_ID,'terminated');
  assert.equal(actor.s.leaseId,null);
  assert.deepEqual(await tenantLatestClosedLeaseForHandover(actor.s),{state:'ready',leaseId:closed.lease});
@@ -133,6 +142,7 @@ test('TEN-58-AC1/AC2 DS-2: closed handover reader admits a single terminated lea
 });
 
 test('TEN-58-AC1/AC2 DS-2: latest end date then id wins; active/pending excluded; history stays ended-only',async()=>{
+ await enableClosedHandover();
  const actor=await tenant();
  const active=await fixture(actor.contact,ORG_ID,'active'),pending=await fixture(actor.contact,ORG_ID,'pending_signature');
  await query(`UPDATE leases SET end_date='2099-12-31' WHERE id=ANY($1::uuid[])`,[[active.lease,pending.lease]]);
@@ -147,4 +157,124 @@ test('TEN-58-AC1/AC2 DS-2: latest end date then id wins; active/pending excluded
  const history=await tenantEndedLeaseList(actor.s);
  assert.equal(history.state,'ready');if(history.state!=='ready')throw new Error('List unavailable');
  assert.deepEqual(history.items.map(row=>[row.leaseId,row.status]),[[ended.lease,'ended']]);
+});
+
+// TEN-58-AC1/AC2 review r1. Only request-scoped session acquisition is supplied by the fixture;
+// flags, consent, picker, reader, authority, cookie serializer and handover admission are REAL.
+// This file's existing disposable clone guard/setup applies to every query below.
+async function enableClosedHandover() {
+ // Fixture-only activation evidence, confined to the disposable clone; no production producer registration.
+ await query(`INSERT INTO app.b089_action_fact_producers(kind,registered_by_migration) VALUES('renewal_drafted','ds2-r1-disposable-test'),('handover_scheduled','ds2-r1-disposable-test') ON CONFLICT(kind) DO NOTHING`);
+ await query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true,"tenant_intent":true,"move_out_notice":true,"handover_records":true}'::jsonb WHERE id IN ($1,$2)`,[ORG_ID,ORG2_ID]);
+ for(const key of ['tenant_intent','move_out_notice','handover_records']) await query(`INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text,$3::text))) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`,[key,ORG_ID,ORG2_ID]);
+}
+function selectionRoute(s:Session) {
+ const counts:Record<string,number>={};
+ const code=ts.transpileModule(readFileSync('src/app/t/lease/closed-handover/route.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+ const exports:Record<string,()=>Promise<Response>>={};
+ new Function('require','exports',code)((name:string)=>{
+  if(name==='@/server/session')return {readSession:async()=>s};
+  const real=requireHere(name.startsWith('@/')?resolve('src',name.slice(2)):name);
+  const watched:Record<string,string>={
+   '@/server/tenant-lease-history':'tenantLatestClosedLeaseForHandover',
+   '@/server/queries':'tenantLeases',
+   '@/server/handover':'assertTenantHandoverAdmitted',
+  };
+  const fn=watched[name];
+  if(!fn)return real;
+  return {...real,[fn]:(...args:unknown[])=>{counts[fn]=(counts[fn]??0)+1;return real[fn](...args);}};
+ },exports);
+ return {get:exports.GET,counts};
+}
+function assertNoSelection(response:Response) {
+ assert.equal(response.status,303);assert.equal(response.headers.get('location'),'/t/lease');assert.equal(response.headers.get('set-cookie'),null);
+}
+
+test('TEN-58 r1 REAL route: single terminated tenant without cookie selects then passes real admission; other/current tenants refused',async()=>{
+ const old=process.env.MOVE_OUT_NOTICE_ENABLED;process.env.MOVE_OUT_NOTICE_ENABLED='true';
+ try {
+  await enableClosedHandover();
+  const actor=await tenant(),other=await tenant(),closed=await fixture(actor.contact,ORG_ID,'terminated');
+  assert.equal(actor.s.leaseId,null);
+  assert.deepEqual(await tenantLeases(actor.s),[]);
+  await assert.rejects(()=>assertTenantHandoverAdmitted(actor.s,closed.lease)); // The original failure, without a stub.
+  const route=selectionRoute(actor.s),response=await route.get();
+  assert.equal(response.status,303);assert.equal(response.headers.get('location'),`/t/handover/${closed.lease}`);
+  const expected=landingResponse({location:'/',leaseCookie:closed.lease},{}).headers.get('set-cookie');
+  assert.equal(response.headers.get('set-cookie'),expected);
+  const selected=decodeURIComponent(/^condola_lease=([^;]+)/.exec(response.headers.get('set-cookie')!)![1]);
+  await assertTenantHandoverAdmitted({...actor.s,leaseId:selected},closed.lease);
+  assert.equal(actor.s.leaseId,null); // The request session was not changed in memory.
+  assert.deepEqual(route.counts,{tenantLatestClosedLeaseForHandover:1,tenantLeases:1,assertTenantHandoverAdmitted:1});
+  assert.deepEqual(await tenantLeases({...actor.s,leaseId:selected}),[]); // Closed cookie cannot enter pay/repair/home picker.
+  assertNoSelection(await selectionRoute(other.s).get());
+  await assert.rejects(()=>assertTenantHandoverAdmitted({...other.s,leaseId:closed.lease},closed.lease));
+  for(const status of ['active','pending_signature']) {
+   const held=await fixture(actor.contact,ORG_ID,status);
+   const refused=selectionRoute({...actor.s,leaseId:closed.lease});assertNoSelection(await refused.get());
+   assert.equal(refused.counts.assertTenantHandoverAdmitted,undefined);
+   await query(`UPDATE leases SET status='ended' WHERE id=$1`,[held.lease]);
+  }
+ } finally {if(old===undefined)delete process.env.MOVE_OUT_NOTICE_ENABLED;else process.env.MOVE_OUT_NOTICE_ENABLED=old;}
+});
+
+test('TEN-58 r1 REAL route/reader: party roles, removed party, archived contact, ORG2 and handover gates',async()=>{
+ const old=process.env.MOVE_OUT_NOTICE_ENABLED;process.env.MOVE_OUT_NOTICE_ENABLED='true';
+ try {
+  await enableClosedHandover();
+  const actor=await tenant(),f=await fixture(actor.contact,ORG_ID,'terminated');
+  const foreignContact=(await query<{id:string}>(`INSERT INTO contacts(org_id,user_id,is_tenant,display_name) VALUES($1,$2,true,'Synthetic tenant') RETURNING id::text`,[ORG2_ID,actor.s.userId])).rows[0].id;
+  const foreign=await fixture(foreignContact,ORG2_ID,'terminated');
+  await query(`UPDATE leases SET end_date='2099-12-31' WHERE id=$1`,[foreign.lease]);
+  assert.deepEqual(await tenantLatestClosedLeaseForHandover(actor.s),{state:'ready',leaseId:f.lease});
+  await assert.rejects(()=>assertTenantHandoverAdmitted({...actor.s,leaseId:foreign.lease},foreign.lease));
+  await query(`UPDATE lease_parties SET (role)=ROW('occupant') WHERE lease_id=$1 AND contact_id=$2`,[f.lease,actor.contact]);
+  assert.deepEqual(await tenantLatestClosedLeaseForHandover(actor.s),{state:'ready',leaseId:null});
+  assertNoSelection(await selectionRoute(actor.s).get());
+  await assert.rejects(()=>assertTenantHandoverAdmitted({...actor.s,leaseId:f.lease},f.lease));
+  await query(`UPDATE lease_parties SET (role)=ROW('co_tenant') WHERE lease_id=$1 AND contact_id=$2`,[f.lease,actor.contact]);
+  assert.deepEqual(await tenantLatestClosedLeaseForHandover(actor.s),{state:'ready',leaseId:f.lease});
+  assert.equal((await selectionRoute(actor.s).get()).headers.get('location'),`/t/handover/${f.lease}`);
+  await query(`DELETE FROM lease_parties WHERE lease_id=$1 AND contact_id=$2`,[f.lease,actor.contact]);
+  assert.deepEqual(await tenantLatestClosedLeaseForHandover(actor.s),{state:'ready',leaseId:null});
+  assertNoSelection(await selectionRoute(actor.s).get());
+  await query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')`,[ORG_ID,f.lease,actor.contact]);
+  await query(`UPDATE contacts SET archived_at=clock_timestamp() WHERE id=$1`,[actor.contact]);
+  assert.deepEqual(await tenantLatestClosedLeaseForHandover(actor.s),{state:'unavailable'});
+  assertNoSelection(await selectionRoute(actor.s).get());
+  await query(`UPDATE contacts SET archived_at=NULL WHERE id=$1`,[actor.contact]);
+  for(const orgFlag of [true,false]) {
+   await query(`UPDATE organizations SET feature_flags=jsonb_set(feature_flags,'{handover_records}',$2::jsonb) WHERE id=$1`,[ORG_ID,JSON.stringify(orgFlag)]);
+   await query(`UPDATE platform_settings SET value=jsonb_set(value,'{enabled}',$1::jsonb) WHERE key='handover_records'`,[JSON.stringify(!orgFlag)]);
+   assert.deepEqual(await tenantLatestClosedLeaseForHandover(actor.s),{state:'ready',leaseId:null});
+   assertNoSelection(await selectionRoute(actor.s).get());
+  }
+ } finally {await enableClosedHandover();if(old===undefined)delete process.env.MOVE_OUT_NOTICE_ENABLED;else process.env.MOVE_OUT_NOTICE_ENABLED=old;}
+});
+
+test('TEN-58 r1 REAL reader: actual terminated_on wins over contract end; fallback and tie-break',async()=>{
+ await enableClosedHandover();
+ const actor=await tenant(),ended=await fixture(actor.contact),terminated=await fixture(actor.contact,ORG_ID,'terminated');
+ await query(`UPDATE leases SET end_date='2092-12-31' WHERE id=$1`,[ended.lease]);
+ await query(`UPDATE leases SET end_date='2099-12-31',terminated_on='2091-12-31' WHERE id=$1`,[terminated.lease]);
+ assert.deepEqual(await tenantLatestClosedLeaseForHandover(actor.s),{state:'ready',leaseId:ended.lease});
+ await query(`UPDATE leases SET terminated_on='2093-12-31' WHERE id=$1`,[terminated.lease]);
+ assert.deepEqual(await tenantLatestClosedLeaseForHandover(actor.s),{state:'ready',leaseId:terminated.lease});
+ await query(`UPDATE leases SET terminated_on='2092-12-31' WHERE id=$1`,[terminated.lease]);
+ assert.deepEqual(await tenantLatestClosedLeaseForHandover(actor.s),{state:'ready',leaseId:[ended.lease,terminated.lease].sort().at(-1)});
+ await query(`UPDATE leases SET terminated_on=NULL WHERE id=$1`,[terminated.lease]);
+ assert.deepEqual(await tenantLatestClosedLeaseForHandover(actor.s),{state:'ready',leaseId:terminated.lease});
+});
+
+test('TEN-58 r1 REAL route: either flag OFF returns 404 without business reads or cookie',async()=>{
+ const old=process.env.MOVE_OUT_NOTICE_ENABLED;process.env.MOVE_OUT_NOTICE_ENABLED='true';
+ try {
+  await enableClosedHandover();const actor=await tenant();await fixture(actor.contact,ORG_ID,'terminated');
+  for(const flag of ['brand_v3','tenant_intent']) {
+   await query(`UPDATE organizations SET feature_flags=jsonb_set(feature_flags,ARRAY[$2::text],'false'::jsonb) WHERE id=$1`,[ORG_ID,flag]);
+   const route=selectionRoute(actor.s),r=await route.get();
+   assert.equal(r.status,404);assert.equal(r.headers.get('set-cookie'),null);assert.deepEqual(route.counts,{});
+   await query(`UPDATE organizations SET feature_flags=jsonb_set(feature_flags,ARRAY[$2::text],'true'::jsonb) WHERE id=$1`,[ORG_ID,flag]);
+  }
+ } finally {await enableClosedHandover();if(old===undefined)delete process.env.MOVE_OUT_NOTICE_ENABLED;else process.env.MOVE_OUT_NOTICE_ENABLED=old;}
 });
