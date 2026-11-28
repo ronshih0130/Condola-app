@@ -686,7 +686,8 @@ test("LPQ-75 MGT-168-AC3: foreign-line evidence identity and removed line stay r
 });
 test("LPQ-75 MGT-168-AC3: re-attach authority, OFF and scope-before-flag make no writes", async () => {
   const { f, s } = await detachedHandoverFixture(), args = reattachArgs(f, s);
-  const before = await evidenceWriteCounts();
+  const settlementAudit = async () => Number((await db.query("SELECT count(*) n FROM public.audit_log WHERE event_type LIKE 'deposit_settlement%'")).rows[0].n);
+  const before = await evidenceWriteCounts(), auditBefore = await settlementAudit();
   await assert.rejects(gw("b011_attach_evidence", args, "accountant"), denied);
   await flags(false);
   assert.equal((await gw("b011_attach_evidence", args)).status, "disabled");
@@ -696,7 +697,9 @@ test("LPQ-75 MGT-168-AC3: re-attach authority, OFF and scope-before-flag make no
     await assert.rejects(gw("b011_attach_evidence", args, "admin", undefined, ORG_ID, { pin: ORG2_ID }), denied);
     await assert.rejects(gw("b011_handover_evidence_picker", [lease, f.id, f.line], "admin", undefined, ORG_ID, { pin: ORG2_ID }), denied);
   }
-  assert.deepEqual(await evidenceWriteCounts(), before);
+  // flags() itself writes organization/platform-setting audit rows; the refusals must write no settlement row or audit.
+  assert.deepEqual({ ...(await evidenceWriteCounts()), audit: before.audit }, before);
+  assert.equal(await settlementAudit(), auditBefore);
 });
 test("LPQ-75 MGT-168-AC3: failed restore audit rolls back detached metadata, revision and request", async () => {
   const { f, s, a } = await detachedHandoverFixture(), before = await evidenceWriteCounts();
