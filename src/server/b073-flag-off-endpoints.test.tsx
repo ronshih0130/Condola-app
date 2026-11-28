@@ -1393,6 +1393,8 @@ test('Round 33 MGT-110-AC10 receipt void POST stays inside flag-before-input reg
  const request=new Request('http://localhost/api/deposit-receipts',{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:JSON.stringify({action:'void',form:{receiptId:UNIT,reason:'重複記錄'}})});
  assert.equal((await route(request,{})).status,404);assert.equal(request.bodyUsed,false);assert.deepEqual(calls,[]);
  }
+});
+
 // S1 has no HTTP or server-action module; these are the complete lazy server gateway surface.
 // S2 must additionally register each concrete route/action when it is introduced.
 test('B-089 TEN-57 AC2/5/6 server gateway registry: OFF or throwing lookup precedes all input', async () => {
