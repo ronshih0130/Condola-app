@@ -238,6 +238,8 @@ const CLASSIFIED: Record<string, Entry> = {
   // invariant: raises when no usable native admin would remain; grants nothing. It calls the
   // guarded app.b017_effective, so a paused admin does not count as usable.
   "app.b017_preserve_admin(p_org uuid)": { cls: "invariant", active: 2, guarded: 0, fp: "d79c4ec436784e12e988a94cd5b626e9" },
+  // B-089 indirect membership reader: authenticated projection delegates admission to is_member.
+  "app.b089_effective_move_out_notices(p_org uuid, p_today date)": { cls: "via_is_member", active: 0, guarded: 0, fp: "6d3af61a85eeafce31cbae329612f5f6" },
   // via_is_member: gated by app.is_member; the inline reads match ids only.
   "app.prop04_my_consent_records()": { cls: "via_is_member", active: 0, guarded: 0, fp: "6166331fbf1c1f9994362854df6d15bd" },
   // not_a_caller_grant: reads org_members without authorising the acting user.
@@ -368,7 +370,9 @@ async function inventoryProblems(): Promise<string[]> {
     if (r.lang === "plpgsql" && /\bexecute\b/i.test(body) && DYNAMIC_SQL_REVIEWED[r.name] !== r.md5) {
       problems.push(`dynamic SQL not reviewed: ${r.name}`);
     }
-    if (!/org_members/i.test(body)) continue;
+    // Pin this indirect reader too; it reads membership only through is_member.
+    // This does not add a root or suppress any call-graph edge.
+    if (!/org_members/i.test(body) && r.name !== "app.b089_effective_move_out_notices(p_org uuid, p_today date)") continue;
     seen.add(r.name);
     const entry = CLASSIFIED[r.name];
     if (!entry) { problems.push(`unclassified org_members reader: ${r.name}`); continue; }
