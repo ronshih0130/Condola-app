@@ -1,3 +1,4 @@
+import { SettlementEntry } from "@/components/v3/settlement-r3mo/entry";
 import { EsignPanelV3 } from "@/components/v3/m/leases/esign-panel";
 import { esignV3PresentationFor } from "@/server/esign/ui-v3";
 import { PaperContractEntry } from "@/components/v3/paper-contract/entry";
@@ -131,6 +132,7 @@ export default async function LeasePage({
       <ErrorBanner t={t} error={query.error} />
       <FirstPeriodSummary basis={lease.first_period_basis} locale={session.locale} />
       {firstInvoicePreview ? <MoveInInvoicePreview preview={firstInvoicePreview} locale={session.locale} calendar={session.calendar} /> : null}
+      {tab === "summary" ? <SettlementEntry session={session} leaseId={id} /> : null}
       {tab === "summary" ? <HandoverEntry session={session} leaseId={id} /> : null}
       {tab === "summary" ? <RenewalComparisonEntry session={session} leaseId={id} /> : null}
       {query.created === "1" ? (

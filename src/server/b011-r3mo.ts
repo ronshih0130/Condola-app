@@ -142,8 +142,9 @@ export async function r3moAction(input: Session, readInput: () => Promise<R3moCo
   }
  } catch (e) { return failure(e instanceof FlowError && e.key === 'errors.forbidden' ? 'forbidden' : 'failed'); }
 }
+export type R3moRead = { state: 'off'|'none'|'forbidden'|'unavailable'|'invalid'; message?: R3moMessage } | { state:'ready'; view: ReturnType<typeof projectR3mo> & { actualDeposit: {state:'ready';amountMinor:string}|{state:'unavailable'}; canPickHandover:boolean } };
 /** Page loader, no React. It never creates a draft. */
-export async function loadR3mo(input: Session, readLease: () => Promise<string>, deps: R3moDeps = {}) {
+export async function loadR3mo(input: Session, readLease: () => Promise<string>, deps: R3moDeps = {}): Promise<R3moRead> {
  if (!await r3moEnabled(input, deps)) return { state: 'off' as const };
  try {
   const s = await admission(input), leaseId = await readLease();

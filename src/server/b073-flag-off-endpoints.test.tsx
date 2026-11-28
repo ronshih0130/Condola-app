@@ -1354,3 +1354,41 @@ test('R3-MO registered route GET/POST return 404 before request input on OFF or 
   assert.deepEqual(calls, []);
  }
 });
+
+// MGT-168 AC1: standalone R30-MO page. Unlike the migrated Lauren 2d pages, it has no pre-feature baseline.
+test('R30-MO page registry: deposit_settlement OFF or failed lookup returns 404 without params or business reads', async () => {
+ const path='src/app/m/settlement-r3mo/[id]/page.tsx';
+ for(const throws of [false,true]) {
+  const calls:string[]=[];
+  const die=()=>{throw Error('unexpected business access');};
+  const mod=compile(read(path),{
+   'next/navigation':{notFound:()=>{calls.push('404');throw Error('NEXT_NOT_FOUND');},redirect:die},
+   '@/server/consent-gate':{requireCurrentConsent:async()=>{calls.push('consent');}},
+   '@/server/session':{getSession:async()=>{calls.push('session');return {orgId:ORG};}},
+   './flag-gate':{FLAG_GATE},
+   '@/server/b011-r3mo':{r3moEnabled:async()=>{calls.push('flag');if(throws)throw Error('lookup');return false;},loadR3mo:die},
+   '@/server/b017-custom-role-governance':{guardEffectiveSession:die},
+   '@/server/errors':{}, '@/server/repair-rules':{isUuid:die}, '@/server/queries':{leaseDetail:die},
+   '@/components/v3/settlement-r3mo/editor':{SettlementEditor:die}, '@/server/sandbox-data':{displaySampleName:die},
+  });
+  assert.equal((mod.default as Record<symbol,unknown>)[FLAG_GATE],'deposit_settlement');
+  await assert.rejects((mod.default as (p:unknown)=>Promise<unknown>)(new Proxy({},{get:die})),/NEXT_NOT_FOUND/);
+  assert.deepEqual(calls,['consent','session','flag','404']);
+ }
+});
+
+test('MGT-168 AC1/7: OFF entry has identical empty markup; maintenance never sees it', async()=>{
+ const path='src/components/v3/settlement-r3mo/entry.tsx';
+ for(const enabled of [false,true]) for(const role of ['admin','manager','accountant','maintenance']) {
+  let flags=0;
+  const mod=compile(read(path),{
+   '../../../server/b011-r3mo':{r3moEnabled:async()=>{flags++;return enabled;}},
+   '../../../server/perms':{can:()=>true},
+   '../../../i18n/lanes/brand-v3-r3mo':{R3MO_COPY:{title:'退租結算'}},
+  });
+  const entry=await (mod.SettlementEntry as (p:unknown)=>Promise<React.ReactNode>)({session:{kind:'staff',role},leaseId:UNIT});
+  if(!enabled||role==='maintenance')assert.equal(renderToStaticMarkup(<>{entry}</>),'');
+  else assert.match(renderToStaticMarkup(<>{entry}</>),/退租結算/);
+  if(role==='maintenance')assert.equal(flags,0);
+ }
+});

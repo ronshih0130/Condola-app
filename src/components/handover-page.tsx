@@ -1,3 +1,4 @@
+import { SettlementEntry } from "@/components/v3/settlement-r3mo/entry";
 /* eslint-disable @next/next/no-img-element -- Private evidence must bypass the shared image optimizer. */
 import { randomUUID } from "node:crypto";
 import { handoverCopy } from "@/i18n/handover";
@@ -20,6 +21,7 @@ export async function HandoverPage({ session, leaseId }: { session: Session; lea
       const versions = data.versions.filter(v => v.phase === phase); const current = versions[0];
       return <section key={phase} className="card pad" aria-label={phase === "move_in" ? copy.in : copy.out}><h2>{phase === "move_in" ? copy.in : copy.out}</h2>
         {!current && <p>{copy.empty}</p>}
+        {phase === "move_out" && current && session.kind === "staff" && <SettlementEntry session={session} leaseId={leaseId} />}
         {session.kind === "staff" && <HandoverForm leaseId={leaseId} phase={phase} versionId={current?.version_id ?? ""} locale={session.locale} note={current?.note ?? ""} />}
         {current && <HandoverUpload leaseId={leaseId} versionId={current.version_id} locale={session.locale} />}
         <h3>{copy.versions}</h3>{versions.map(v => <article key={v.version_id} className="card pad" style={{marginBottom:12,overflowWrap:"anywhere"}} data-current={v.version_id === current?.version_id ? "true" : "false"}><h4>{copy.version} {v.revision}</h4><p className="small muted">{copy.authored}: {v.author_name || copy.unknownActor} {copy.at} <time dateTime={new Date(v.created_at).toISOString()}>{stamp(v.created_at)}</time></p><p style={{whiteSpace:"pre-wrap"}}>{v.note}</p>

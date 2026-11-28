@@ -1,7 +1,6 @@
 import type { SettlementRead } from './deposit-settlement';
 import { parseSettlementEvidenceList } from './deposit-settlement-evidence';
 import { isUuid } from './repair-rules';
-import type { R3moMessage } from './b011-r3mo-copy';
 const object = (x: unknown): Record<string, unknown> => { if(!x || typeof x !== 'object' || Array.isArray(x)) throw Error('Invalid projection'); return x as Record<string,unknown>; };
 const money = (x: unknown): string => { if(typeof x !== 'string' || !/^(0|[1-9][0-9]{0,18})$/.test(x)) throw Error('Invalid money'); return x; };
 const array = (x: unknown): unknown[] => { if(!Array.isArray(x)) throw Error('Invalid rows'); return x; };
@@ -31,15 +30,4 @@ export function projectR3mo(view: Extract<SettlementRead,{state:'ready'}>['view'
   totals:{depositMinor,totalMinor,refundedMinor,toppedUpMinor,remainingRefundMinor:net===null?null:(net>BigInt(0)?net:BigInt(0)).toString(),remainingTopupMinor:net===null?null:(net<BigInt(0)?-net:BigInt(0)).toString()},
   publishedPosition:view.position,refunds:view.refunds,topups:view.topups};
 }
-/** UI may send a decimal amount through this pure mapper; the write contract itself is integer minor units. */
-export function parseR3moAmount(raw: string, minorUnit: number): {ok:true;amountMinor:string}|{ok:false;code:string;message?:R3moMessage} {
- if(!Number.isInteger(minorUnit)||minorUnit<0||minorUnit>4) return {ok:false,code:'invalid_currency'};
- const value=raw.trim();
- if(!value) return {ok:false,code:'required',message:{key:'amountRequired'}};
- if(!/^\d+(?:\.\d+)?$/.test(value)||!/[1-9]/.test(value)) return {ok:false,code:'positive',message:{key:'amountPositive'}};
- const [whole,part='']=value.split('.');
- if(part.length>minorUnit) return {ok:false,code:'precision',message:minorUnit===0?{key:'noDecimals'}:{key:'decimals',params:{n:minorUnit}}};
- const amount=BigInt(whole+part.padEnd(minorUnit,'0'));
- if(amount>BigInt('1000000000000000')) return {ok:false,code:'amount_limit'};
- return {ok:true,amountMinor:amount.toString()};
-}
+export { parseR3moAmount } from '../lib/r3mo-amount';

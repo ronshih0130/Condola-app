@@ -1,0 +1,127 @@
+"use client";
+import React, { useEffect, useRef, useState } from 'react';
+import { R3MO_COPY as c } from '../../../i18n/lanes/brand-v3-r3mo';
+import { ImplicitSubmitSink, blockImplicitEnter } from '../../form-enter';
+import { editableLines, mergeLatest, validateLines, type EditableLine, type R3moRead, type R3moView } from '../../../lib/r3mo-ui';
+import { parseR3moAmount } from '../../../lib/r3mo-amount';
+import { topupMoney } from '../../../lib/deposit-topup';
+import type { R3moCommand, R3moResult } from '../../../server/b011-r3mo';
+
+type SaveResult = {ok:boolean;reason?:string;revision?:string;rows?:{clientId:string;result:R3moResult}[]};
+const endpoint='/api/settlement-r3mo';
+async function post(command:R3moCommand):Promise<SaveResult> {
+  const response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(command)});
+  if(!response.ok) throw Error('write failed');
+  return response.json();
+}
+async function read(leaseId:string):Promise<R3moRead> {
+  const response=await fetch(`${endpoint}?leaseId=${encodeURIComponent(leaseId)}`,{cache:'no-store'});
+  if(!response.ok) throw Error('read failed');
+  return response.json();
+}
+const uid=()=>crypto.randomUUID();
+export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId:string;address:string;tenant:string;owner?:string;initial:R3moRead}) {
+  const [view,setView]=useState<R3moView|null>(initial.state==='ready'?initial.view:null);
+  const [lines,setLines]=useState<EditableLine[]>(initial.state==='ready'?editableLines(initial.view):[]);
+  const [loading,setLoading]=useState(initial.state==='none');
+  const [error,setError]=useState(initial.state!=='ready'&&initial.state!=='none');
+  const [busy,setBusy]=useState(false), [saveFailed,setSaveFailed]=useState(false), [conflict,setConflict]=useState(false);
+  const [fields,setFields]=useState<ReturnType<typeof validateLines>['fields']>({});
+  const [confirm,setConfirm]=useState(false), [toast,setToast]=useState('');
+  const [sent,setSent]=useState(false);
+  const lock=useRef(false), openId=useRef(''), sendId=useRef(''), initialized=useRef(false);
+  async function refresh(open:boolean) {
+    if(lock.current)return; lock.current=true;setLoading(true);setError(false);
+    try {
+      let next=await read(leaseId);
+      if(next.state==='none'&&open) {
+        openId.current ||= uid();
+        const result=await post({action:'open',form:{requestId:openId.current,leaseId}});
+        if(!result.ok&&result.reason!=='exists')throw Error('open failed');
+        next=await read(leaseId);
+      }
+      if(next.state!=='ready')throw Error('read failed');
+      setView(next.view);setLines(editableLines(next.view));
+    } catch {setError(true);} finally {setLoading(false);lock.current=false;}
+  }
+  useEffect(()=>{if(initial.state==='none'&&!initialized.current){initialized.current=true;void refresh(true);}},[]); // eslint-disable-line react-hooks/exhaustive-deps
+  const unit=Number(view?.minorUnit??0), currency=String(view?.currency??'');
+  const amount=(n:string)=>topupMoney(n,currency,unit);
+  const editable=!!view&&view.draftVersion!=null&&!sent;
+  const deposit=view?(editable?view.actualDeposit.state==='ready'?view.actualDeposit.amountMinor:null:view.totals.depositMinor):null;
+  const total=validateLines(lines,unit).total;
+  const net=deposit===null?null:BigInt(deposit)-BigInt(total);
+  const unavailable=error||(!loading&&(!view||deposit===null|| (editable&&view.totals.depositMinor!==deposit)));
+  function change(id:string,key:'category'|'amount',value:string){sendId.current='';setLines(ls=>ls.map(l=>l.clientId===id?{...l,[key]:value,dirty:true,requestId:undefined}:l));setToast('');}
+  function validate(){const v=validateLines(lines,unit);setFields(v.fields);return Object.keys(v.fields).length===0;}
+  async function save():Promise<{revision:string;lines:EditableLine[]}|null> {
+    if(!view||deposit===null||conflict||!validate())return null;
+    const dirty=lines.filter(l=>l.dirty);
+    if(!dirty.length)return {revision:view.revision,lines};
+    const prepared=lines.map(l=>l.dirty?{...l,requestId:l.requestId??uid()}:l);
+    setLines(prepared);
+    const rows=prepared.filter(l=>l.dirty).map(l=>{
+      const parsed=parseR3moAmount(l.amount,unit);
+      if(!parsed.ok)throw Error('invalid');
+      return {clientId:l.clientId,form:{op:'save_line' as const,requestId:l.requestId!,leaseId,settlementId:view.settlementId,expectedRevision:view.revision,lineId:l.lineId??null,category:l.category.trim(),amountMinor:parsed.amountMinor,note:l.note}};
+    });
+    const result=await post({action:'saveDraft',lines:rows});
+    let stale=false;
+    const updated=prepared.map(l=>{
+      const row=result.rows?.find(r=>r.clientId===l.clientId)?.result;
+      if(!row)return l;
+      if(!row.ok){if(row.reason==='stale'||row.reason==='conflict')stale=true;return {...l,failed:row.reason!=='not_attempted'};}
+      if('lineId' in row&&row.lineId)return {...l,lineId:row.lineId,dirty:false,failed:false,requestId:undefined};
+      if(l.lineId)return {...l,dirty:false,failed:false,requestId:undefined};
+      return {...l,failed:true};
+    });
+    setLines(updated);
+    const revision=result.revision??view.revision;setView({...view,revision});
+    if(stale||result.reason==='stale'||result.reason==='conflict')setConflict(true);
+    if(!result.ok||updated.some(l=>l.dirty)){setSaveFailed(true);return null;}
+    return {revision,lines:updated};
+  }
+  async function run(send:boolean) {
+    if(lock.current||conflict||!view||unavailable||!editable||!validate())return;
+    lock.current=true;setBusy(true);setToast('');setSaveFailed(false);setConfirm(false);
+    try {
+      const saved=await save();if(!saved)return;
+      if(!send){setToast(c.draftSaved);return;}
+      sendId.current ||= uid();
+      const result=await post({action:'send',uploadsPending:false,form:{requestId:sendId.current,leaseId,settlementId:view.settlementId,expectedRevision:saved.revision,expectedDepositMinor:deposit!,expectedTotalDeductionMinor:total,expectedLineCount:saved.lines.length}});
+      if(!result.ok){if(result.reason==='stale'||result.reason==='conflict')setConflict(true);setSaveFailed(true);return;}
+      setSent(true);setToast(c.sent);
+      try {const latest=await read(leaseId);if(latest.state==='ready'){setView(latest.view);setLines(editableLines(latest.view));}else setError(true);}catch{setError(true);}
+    }catch{setSaveFailed(true);}finally{setBusy(false);lock.current=false;}
+  }
+  async function latest(){
+    if(lock.current)return;lock.current=true;setBusy(true);
+    try{const fresh=await read(leaseId);if(fresh.state!=='ready')throw Error('read failed');
+      // Do not drop unsaved edits. If a different version is now published, keep editing locked.
+      if(fresh.view.draftVersion!==view?.draftVersion||fresh.view.settlementId!==view?.settlementId){setSaveFailed(true);return;}
+      // An overlapping edit needs a design-approved resolution, not a silent overwrite.
+      const overlap=lines.some(l=>l.dirty&&l.lineId&&(!fresh.view.lines.some(f=>f.lineId===l.lineId)||fresh.view.lines.some(f=>f.lineId===l.lineId&&view?.lines.some(old=>old.lineId===l.lineId&&(old.category!==f.category||old.amountMinor!==f.amountMinor)))));
+      if(overlap){setSaveFailed(true);return;}
+      setLines(mergeLatest(fresh.view,lines).map(l=>({...l,requestId:undefined})));setView(fresh.view);setConflict(false);setSaveFailed(false);sendId.current='';
+    }catch{setSaveFailed(true);}finally{setBusy(false);lock.current=false;}
+  }
+  const row=(label:string,value:string)=><p className="r3mo-kv"><span>{label}</span><b>{value}</b></p>;
+  return <main className="r3mo"><div className="r3mo-crumb"><a href={`/m/leases/${leaseId}`}>{c.lease}</a> › {address}</div><h1>{c.title}・{tenant}</h1>
+    {loading?<div className="r3mo-skeleton" aria-busy="true"><span/><span/><span/></div>:unavailable?<div className="r3mo-card" role="alert">{c.readFailed} <button type="button" onClick={()=>void refresh(true)}>{c.retry}</button></div>:<>
+    {conflict&&<div className="r3mo-banner" role="alert">{c.saveFailed}<button type="button" disabled={busy} onClick={()=>void latest()}>{c.latest}</button></div>}
+    <div className="r3mo-grid"><form className="r3mo-card" onSubmit={e=>e.preventDefault()} onKeyDownCapture={blockImplicitEnter}><ImplicitSubmitSink/>
+      <h2>{c.deductions}</h2><p className="r3mo-muted">{c.guidance}</p>
+      {editable?lines.map(l=><div key={l.clientId} className={`r3mo-line ${l.failed?'r3mo-failed':''}`}><div className="r3mo-fields">
+        <label>{c.category} <small>{c.required}</small><input value={l.category} disabled={busy||confirm} onChange={e=>change(l.clientId,'category',e.target.value)} aria-invalid={!!fields[l.clientId]?.category}/>{fields[l.clientId]?.category&&<span role="alert">{fields[l.clientId].category}</span>}</label>
+        <label>{c.amount}（{currency==='TWD'?'NT$':currency}） <small>{c.required}</small><input inputMode="decimal" value={l.amount} disabled={busy||confirm} onChange={e=>change(l.clientId,'amount',e.target.value)} aria-invalid={!!fields[l.clientId]?.amount}/>{fields[l.clientId]?.amount&&<span role="alert">{fields[l.clientId].amount}</span>}</label></div>{l.failed&&<p role="alert">{c.lineFailed}</p>}</div>):lines.map(l=><div key={l.clientId} className="r3mo-kv"><span>{l.category}</span><b>{amount(BigInt(l.amount.replace('.','')).toString())}</b></div>)}
+      {editable&&<button type="button" disabled={busy||confirm} onClick={()=>{sendId.current='';setLines(ls=>[...ls,{clientId:uid(),category:'',amount:'',note:null,dirty:true}]);}}>{c.add}</button>}
+      <h2>{c.settlement}</h2>{deposit==='0'&&lines.length===0?<p>{c.empty}</p>:net!==null&&<>{row(c.deposit,amount(deposit!))}{row(c.total,`−${amount(total)}`)}{row(net<0?c.topupDue:c.refundDue,amount((net<0?-net:net).toString()))}{net>0&&<p className="r3mo-muted">{c.refundHint}</p>}</>}
+      {!!Object.keys(fields).length&&<p role="alert">{c.invalidFields}</p>}
+      {saveFailed&&<div className="r3mo-banner" role="alert">{c.saveFailed}<button type="button" disabled={busy||conflict} onClick={()=>void run(false)}>{c.retry}</button></div>}
+      {editable&&<div className="r3mo-actions"><button className="r3mo-primary" type="button" disabled={busy||confirm} onClick={()=>{if(!conflict&&validate())setConfirm(true);}}>{c.sendAction}</button><button type="button" disabled={busy||confirm} onClick={()=>void run(false)}>{busy?c.saving:c.draft}</button></div>}
+      {toast&&<p role="status">{toast}</p>}
+    </form><aside className="r3mo-card"><h2>{c.sharedVersion}</h2>{row(c.tenant,tenant)}{owner&&row(c.owner,owner)}{row(c.version,view?.sentVersion?String(view.sentVersion):c.unpublished)}<p className="r3mo-muted">{c.sharedHint}</p></aside></div>
+    {confirm&&<div className="r3mo-scrim"><section role="dialog" aria-modal="true" aria-labelledby="r3mo-confirm" className="r3mo-card r3mo-dialog"><h2 id="r3mo-confirm">{c.sendTitle}</h2><p className="r3mo-muted">{address}・{tenant}</p><p>{c.sendBody}</p><div className="r3mo-actions"><button type="button" onClick={()=>setConfirm(false)}>{c.cancel}</button><button className="r3mo-primary" type="button" onClick={()=>void run(true)}>{c.send}</button></div></section></div>}
+    </>}
+  </main>;
+}
