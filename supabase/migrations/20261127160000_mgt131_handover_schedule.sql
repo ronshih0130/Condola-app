@@ -171,7 +171,7 @@ BEGIN
  VALUES(p_org,p_lease,'handover_scheduled',saved.id,a,d,t,z);
  INSERT INTO public.audit_log(org_id,actor_user_id,actor_role,table_name,row_id,action,event_type,new_row,request_id)
  VALUES(p_org,a,CASE WHEN app.has_role(p_org,'{admin}'::public.org_role[]) THEN 'admin' ELSE 'manager' END,
- 'handover_schedule_revisions',saved.id,'INSERT','handover_schedule_saved',
+ 'handover_schedule_revisions',saved.id,'insert','handover_schedule_saved',
  jsonb_build_object('leaseId',p_lease,'oldRevisionId',old.id,'newRevisionId',saved.id,'requestId',p_request,
  'changedFields',(SELECT jsonb_agg(field) FROM (VALUES ('date',old.scheduled_on IS DISTINCT FROM d),('time',old.scheduled_time IS DISTINCT FROM t),('timezone',old.scheduled_timezone IS DISTINCT FROM z),('note',old.note IS DISTINCT FROM p_note)) fields(field,changed) WHERE changed)),p_request);
  result:=jsonb_build_object('status','saved','revision',saved.revision,'date',d,'time',p_time,'timezone',z,'replayed',false,'toastKey','handoverScheduled');
