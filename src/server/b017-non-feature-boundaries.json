@@ -699,11 +699,11 @@
   },
   "src/server/signup-v3.ts#resendSignupV3": {
     "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
-    "sha256": "7e7d11971815f3141c66501f1f1f738ae9c2e51679350a34ad1cc89cd067344d"
+    "sha256": "d5dab17e28323de4a78733c814b2cee79a948a1dfce65acbbddae5694770dffa"
   },
   "src/server/signup-v3.ts#changeSignupEmailV3": {
     "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
-    "sha256": "830bdc7bacbd51c11b5198ab4b82df62900f955d947592aa12eec308d13c1948"
+    "sha256": "79da983aa71e11b7cc48f768611280ae5f7c8078c13cf8d8ccd95302335dd55e"
   },
   "src/server/signup-v3.ts#createFirmV3": {
     "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
@@ -731,6 +731,6 @@
   },
   "src/server/signup-admission.ts#signupSchemaReady": {
     "reason": "MGT-159/161 internal auth/status-only helper: verified session user or password proof, no business-data authority; acquisition guard and shared admission deny remain mandatory.",
-    "sha256": "2dc28c1c490a4e527678b0b55e00aac431507ed32574e3247d51461da8a0d5ab"
+    "sha256": "270fd5731a4fd1be8322c35b7b5e6cbee4ad89a0ecc1e34f3dff56016ad73699"
   }
 }

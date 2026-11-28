@@ -42,22 +42,29 @@ ALTER TABLE app.b005_firm_admission_events ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON app.b005_signup_cohorts,app.b005_firm_admissions,app.b005_firm_admission_events FROM PUBLIC,anon,authenticated,service_role;
 
 -- Invoker trigger: current_user is the calling definer owner inside the enable function.
--- No session GUC can spoof authorization. Runtime roles cannot mutate this column.
+-- No session GUC can spoof authorization. B-056 runs the hosted app as the owning
+-- login: this is NOT role separation between the runtime and enable-function owner.
+-- Only app.b005_enable_firm and the v3 createFirm pending write may change admission,
+-- enforced by code ownership plus this owner-context/transition trigger. The owning
+-- login can issue SQL directly; the trigger does not authenticate a call site.
 CREATE FUNCTION app.b005_protect_admission() RETURNS trigger
 LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+ v_old text;
 BEGIN
- IF NEW.signup_admission_state IS DISTINCT FROM OLD.signup_admission_state THEN
+ IF TG_OP = 'UPDATE' THEN v_old := OLD.signup_admission_state; END IF;
+ IF NEW.signup_admission_state IS DISTINCT FROM v_old THEN
   IF current_user <> pg_get_userbyid((SELECT proowner FROM pg_proc WHERE oid='app.b005_enable_firm(uuid,uuid,text,text,text,text,boolean)'::regprocedure)) THEN
    RAISE EXCEPTION 'admission owner required' USING ERRCODE='42501';
   END IF;
-  IF NOT ((OLD.signup_admission_state IS NULL AND NEW.signup_admission_state='pending') OR
-          (OLD.signup_admission_state='pending' AND NEW.signup_admission_state='enabled')) THEN
+  IF ((v_old IS NULL AND NEW.signup_admission_state='pending') OR
+      (v_old='pending' AND NEW.signup_admission_state='enabled')) IS NOT TRUE THEN
    RAISE EXCEPTION 'invalid admission transition' USING ERRCODE='23514';
   END IF;
  END IF;
  RETURN NEW;
 END $$;
-CREATE TRIGGER b005_protect_admission BEFORE UPDATE ON public.organizations
+CREATE TRIGGER b005_protect_admission BEFORE INSERT OR UPDATE ON public.organizations
  FOR EACH ROW EXECUTE FUNCTION app.b005_protect_admission();
 
 -- Deferred cross-table invariant: no committed pending organization without its complete provenance.

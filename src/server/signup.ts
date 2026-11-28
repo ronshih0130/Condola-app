@@ -586,6 +586,7 @@ export async function confirmSignupToken(token: string, meta: RequestMeta) {
     const row=used.rows[0]; if(!row)return null;
     await client.query("UPDATE auth.users SET email_confirmed_at=coalesce(email_confirmed_at,now()),updated_at=now() WHERE id=$1",[row.user_id]);
     await recordFunnel("email_confirmed",{userId:row.user_id,email:row.email},client);
+    await writeAudit(null,row.user_id,"email_confirmed",{email:row.email},client);
     return row;
   });
   if(!hit)return {ok:false as const,error:"expired" as const};

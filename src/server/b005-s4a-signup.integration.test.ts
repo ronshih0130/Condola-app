@@ -72,8 +72,11 @@ test("MGT-159 AC2: service role cannot mutate admission column or invoke enable,
     await assert.rejects(db.query(enable,args(f.org)));
     await db.query("ROLLBACK TO SAVEPOINT role_probe");
   }
-  await db.query("SAVEPOINT column_probe");await db.query("SET LOCAL ROLE service_role");
-  await assert.rejects(db.query("UPDATE organizations SET signup_admission_state='enabled' WHERE id=$1",[f.org]));
+  await db.query("SAVEPOINT column_probe");
+  // Spec-Change: .s4-ref/S4A-AMENDMENTS.md code review fix. Reach the trigger, not the table ACL.
+  await db.query("GRANT SELECT, UPDATE ON public.organizations TO service_role");
+  await db.query("SET LOCAL ROLE service_role");
+  await assert.rejects(db.query("UPDATE organizations SET signup_admission_state='enabled' WHERE id=$1",[f.org]), {code:"42501",message:"admission owner required"});
   await db.query("ROLLBACK TO SAVEPOINT column_probe");
   await rejectsSql("UPDATE app.b005_firm_admission_events SET reason='rewrite' WHERE org_id=$1",[f.org]);
   await rejectsSql("DELETE FROM app.b005_firm_admission_events WHERE org_id=$1",[f.org]);
@@ -282,5 +285,29 @@ test("MGT-159 AC2: legacy live/sandbox lifecycle ignores unrelated reset orphans
     await db.query("DELETE FROM organizations WHERE id=$1",[sandbox]);
     await db.query("DELETE FROM organizations WHERE id=$1",[org]);
     await db.query("SET CONSTRAINTS ALL IMMEDIATE");
+  }
+}));
+
+
+test("MGT-159 AC2: INSERT admission guard rejects non-owner pending and direct enabled",async()=>rollback(async()=>{
+  await db.query("SAVEPOINT insert_probe");
+  await db.query("GRANT INSERT ON public.organizations TO service_role");
+  await db.query("SET LOCAL ROLE service_role");
+  await assert.rejects(db.query("INSERT INTO organizations(id,name,country_code,default_currency,signup_admission_state) VALUES($1,'probe','TW','TWD','pending')",[randomUUID()]),{code:"42501",message:"admission owner required"});
+  await db.query("ROLLBACK TO SAVEPOINT insert_probe");
+  await assert.rejects(db.query("INSERT INTO organizations(id,name,country_code,default_currency,signup_admission_state) VALUES($1,'probe','TW','TWD','enabled')",[randomUUID()]),{code:"23514",message:"invalid admission transition"});
+}));
+
+test("MGT-159 AC2: tenant, removed, malformed and pending cookies preserve another active firm",async()=>rollback(async()=>{
+  const f=await fixture(),active=randomUUID(),tenant=randomUUID(),removed=randomUUID();
+  for(const id of [active,tenant,removed])await db.query("INSERT INTO organizations(id,name,country_code,default_currency) VALUES($1,'other','TW','TWD')",[id]);
+  await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'admin','active')",[active,f.user]);
+  // Tenant-only portal membership has no org_members row; removed membership has no eligible row either.
+  for(const on of [false,true]) {
+    await db.query("UPDATE platform_settings SET value=jsonb_build_object('enabled',$1::boolean) WHERE key='brand_v3_signup'",[on]);
+    for(const cookie of [tenant,removed,'not-a-uuid',f.org,active,null]) {
+      assert.equal((await resolveStaffOrg(db,f.user,cookie,null))?.orgId,active);
+    }
+    assert.equal((await db.query("SELECT app.b056_member_paused($1,$2) AS blocked",[f.org,f.user])).rows[0].blocked,true);
   }
 }));

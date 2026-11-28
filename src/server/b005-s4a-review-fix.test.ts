@@ -1,0 +1,107 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readFileSync, readdirSync } from "node:fs";
+import ts from "typescript";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { signupV3Copy } from "../i18n/lanes/brand-v3-signup";
+const read = (p: string) => readFileSync(p, "utf8");
+function compile(path: string, mocks: Record<string, unknown>) {
+  const code = ts.transpileModule(read(path), {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React,esModuleInterop:true}}).outputText;
+  const exports: Record<string, (...args: any[]) => any> = {}; // eslint-disable-line @typescript-eslint/no-explicit-any
+  new Function('require','exports',code)((name:string)=>mocks[name] ?? {},exports);
+  return exports;
+}
+test('MGT-159 AC2: org preference is text ordering only over active live unpaused memberships',async()=>{
+  const {resolveStaffOrg}=compile('src/server/org-scope.ts',{'./b017-admission':{assertCustomRoleAdmission:()=>{}}});
+  for(const cookie of ['tenant-B','removed-B','not-a-uuid','pending-B',null]) {
+    const sql={query:async(query:string,params:unknown[])=>{
+      assert.deepEqual(params,['user',cookie]);
+      const [where,order]=query.split('WHERE m.user_id')[1].split('ORDER BY');
+      assert.doesNotMatch(where,/\$2/);
+      assert.match(where,/m.status = 'active'.*o.environment = 'live'/);
+      assert.match(where,/NOT app.b056_member_paused/);
+      assert.match(order,/m.org_id::text = \$2/);
+      assert.doesNotMatch(query,/\$2::uuid/);
+      return {rows:[{org_id:'active-A',role:'admin',live_enabled:true}]};
+    }};
+    assert.equal((await resolveStaffOrg(sql,'user',cookie,null)).orgId,'active-A');
+  }
+});
+test('MGT-161 AC1: no src caller may enable admission',()=>{
+  for(const entry of readdirSync('src',{recursive:true,withFileTypes:true})) {
+    if(!entry.isFile())continue;
+    const path=`${entry.parentPath}/${entry.name}`;
+    // Test fixtures/probes mention the function but cannot be production callers.
+    if(/\.test\.[cm]?[jt]sx?$/.test(path))continue;
+    const source=read(path);
+    assert.doesNotMatch(source,/b005_enable_firm/,path);
+    assert.doesNotMatch(source,/signup_admission_state\s*(?:=|:)\s*['"`]enabled['"`]/i,path);
+  }
+});
+test('MGT-159 AC1: legacy local confirmation audits once, never on replay',async()=>{
+  let used=false;const audits:unknown[][]=[];
+  const client={query:async(sql:string)=>({rows:sql.startsWith('SELECT user_id')?[{user_id:'u'}]:sql.startsWith('UPDATE signup_verifications')?(used?[]:(used=true,[{user_id:'u',email:'u@example.test'}])):[]})};
+  const {confirmSignupToken}=compile('src/server/signup.ts',{
+    'node:crypto':{createHash:()=>({update:()=>({digest:()=> 'hash'})})},
+    './db':{withClient:async(fn:(c:unknown)=>unknown)=>fn(client)},
+    './signup-admission':{lockSignupUser:async()=>{}},
+    './funnel':{recordFunnel:async()=>{}}, './audit':{writeAudit:async(...args:unknown[])=>audits.push(args)},
+    './auth':{createSession:async()=> 'session'},
+  });
+  assert.equal((await confirmSignupToken('token',{})).ok,true);
+  assert.deepEqual(audits,[[null,'u','email_confirmed',{email:'u@example.test'},client]]);
+  assert.equal((await confirmSignupToken('token',{})).ok,false);
+  assert.equal(audits.length,1);
+});
+function actions(enabled:boolean, result:unknown) {
+  return compile('src/server/signup-v3.ts',{
+    './signup-admission':{brandV3SignupEnabled:async()=>enabled},
+    'next/navigation':{notFound:()=>{throw Error('404');}},
+    'next/headers':{headers:async()=>new Headers()},
+    './signup':{changeSignupEmail:async()=>result},
+  });
+}
+test('MGT-159 AC4: proven change-email throttle survives wrapper',async()=>{
+  assert.equal(await actions(true,{ok:true,mail:'wait'}).changeSignupEmailV3('',new FormData()),'wait');
+  assert.equal(await actions(true,{ok:false,error:'duplicate'}).changeSignupEmailV3('',new FormData()),'save');
+});
+test('MGT-159 AC4: stale v3 tab returns load failure before input',async()=>{
+  const poison=new Proxy({}, {get:()=>{throw Error('input read');}});
+  for(const name of ['resendSignupV3','changeSignupEmailV3'])assert.equal(await actions(false,{} )[name]('',poison),'load');
+});
+test('MGT-159 AC4: verify renders throttle and GS-02 retry copy',()=>{
+  for(const [resent,failure,expected] of [['','wait',signupV3Copy.throttle],['load','',signupV3Copy.loadFailed],['','load',signupV3Copy.loadFailed]]) {
+    let action=0,state=0;
+    const react={...React,useState:()=>[state++===0?'':true,()=>{}],useActionState:()=>[action++===0?resent:failure,()=>{},false]};
+    const {VerifyV3}=compile('src/components/v3/signup/verify.tsx',{'react':react,'@/i18n/lanes/brand-v3-signup':{signupV3Copy},'./signup-shell':{SignupShell:({children}:{children:React.ReactNode})=>children}});
+    const html=renderToStaticMarkup(React.createElement(VerifyV3,{email:'u@example.test'}));
+    assert.ok(html.includes(expected),html);
+    if(resent==='load'||failure==='load') {assert.ok(html.includes(signupV3Copy.retry));assert.ok(!html.includes(signupV3Copy.acknowledgement));}
+  }
+});
+test('MGT-161 AC1: getSession waiting redirect is page-only and valid sessions bypass status',async()=>{
+  for(const scenario of [{path:'/m',pending:true},{path:'/auth/continue',pending:true},{path:'/api/data',pending:true},{path:'/m',pending:true,action:true},{path:'/m',pending:false},{path:'/m',pending:true,valid:true}]) {
+    let admissionReads=0;
+    const h=new Headers({'x-pathname':scenario.path,...(scenario.action?{'next-action':'x'}:{})});
+    const valid={kind:'tenant',orgId:'A'};
+    const {getSession}=compile('src/server/session.ts',{
+      'react':{cache:()=>async()=>scenario.valid?valid:null},'next/headers':{headers:async()=>h},
+      'next/navigation':{redirect:(path:string)=>{throw Error(path);}},
+      './org-scope':{readEnvChoice:async()=>({preferred:'pending-B'})},
+      './signup':{readSignupIdentity:async()=>({user_id:'u'})},
+      './signup-admission':{readOwnSignupAdmission:async()=>{admissionReads++;return {status:scenario.pending?'pending':'enabled'};}},
+    });
+    if(scenario.valid){assert.equal(await getSession(),valid);assert.equal(admissionReads,0);}
+    else await assert.rejects(getSession(),{message:scenario.pending&&!scenario.action&&scenario.path!=='/api/data'?'/signup/waiting':'/login'});
+    if(scenario.action||scenario.path==='/api/data')assert.equal(admissionReads,0);
+  }
+});
+
+test('MGT-159 AC2: INSERT guard treats missing OLD as NULL and rejects unknown transitions',()=>{
+  const sql=read('supabase/migrations/20261127110000_b005_s4a_signup.sql');
+  assert.match(sql,/b005_protect_admission BEFORE INSERT OR UPDATE ON/);
+  const guard=sql.split('CREATE FUNCTION app.b005_protect_admission()')[1].split('END $$;')[0];
+  assert.match(guard,/IF TG_OP = 'UPDATE' THEN v_old := OLD.signup_admission_state/);
+  assert.match(guard,/IS NOT TRUE THEN/);
+});

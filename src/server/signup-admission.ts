@@ -70,7 +70,6 @@ export async function signupSchemaReady(): Promise<boolean> {
   try {
     const result=await query<{ready:boolean}>(`SELECT to_regclass('app.b005_signup_cohorts') IS NOT NULL
       AND to_regclass('app.b005_firm_admissions') IS NOT NULL
-      AND to_regprocedure('app.b005_enable_firm(uuid,uuid,text,text,text,text,boolean)') IS NOT NULL
       AND EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='public.organizations'::regclass
         AND attname='signup_admission_state' AND NOT attisdropped) AS ready`);
     return result.rows[0]?.ready===true;

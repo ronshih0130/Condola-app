@@ -9,16 +9,17 @@ export function VerifyV3({email,changed=false,error=false}: {email:string;change
   const [resent,resend,resending]=useActionState(resendSignupV3,"");
   const [failure,change,changing]=useActionState(changeSignupEmailV3,"");
   return <SignupShell step={2} title={c.verify}>
-    <p>{resent ? c.acknowledgement : c.verifyBody(email)}</p>
+    <p>{resent === "ack" ? c.acknowledgement : c.verifyBody(email)}</p>
     {changed && <p role="status">{c.changed}</p>}{error && <p role="alert">{c.saveFailed}</p>}
-    <form action={resend}><input type="hidden" name="email" value={email}/><button className="btn" disabled={resending}>{c.resend}</button></form>
+    {resent === "load" && <p role="alert">{c.loadFailed}</p>}
+    <form action={resend}><input type="hidden" name="email" value={email}/><button className="btn" disabled={resending}>{resent === "load" ? c.retry : c.resend}</button></form>
     <button type="button" className="btn" onClick={()=>setExpanded(true)} disabled={expanded}>{c.change}</button>
     {expanded && <form action={change}>
       <input type="hidden" name="email" value={email}/>
       <label>{c.nextEmail}<input name="nextEmail" value={nextEmail} onChange={e=>setNextEmail(e.target.value)} type="email" required autoFocus/></label>
       <label>{c.password}<input name="password" type="password" required autoComplete="current-password"/></label>
-      {failure && <p role="alert">{c.saveFailed}</p>}
-      <button className="btn" disabled={changing}>{c.resend}</button>
+      {failure && <p role="alert">{failure === "load" ? c.loadFailed : failure === "wait" ? c.throttle : c.saveFailed}</p>}
+      <button className="btn" disabled={changing}>{failure === "load" ? c.retry : c.resend}</button>
       <button type="button" className="btn" disabled={changing} onClick={()=>setExpanded(false)}>{c.cancel}</button>
     </form>}
   </SignupShell>;

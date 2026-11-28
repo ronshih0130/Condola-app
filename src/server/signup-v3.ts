@@ -44,18 +44,20 @@ export async function startSignupV3(_previous: string, form: FormData): Promise<
   redirect(`/signup/verify?${new URLSearchParams({ email: result.email, lane: "v3", ...(result.mail ? {error:"save"} : {}) })}`);
 }
 export async function resendSignupV3(_previous: string, form: FormData): Promise<string> {
-  await gate();
+  if (!await brandV3SignupEnabled()) return "load";
   const {origin,meta} = await request();
   await signupResendAcknowledgement(value(form,"email"),origin,meta.ip);
   return "ack";
 }
 export async function changeSignupEmailV3(_previous: string, form: FormData): Promise<string> {
-  await gate();
+  if (!await brandV3SignupEnabled()) return "load";
   const {origin,meta} = await request();
   let result;
   try { result = await changeSignupEmail({ currentEmail:value(form,"email"), nextEmail:value(form,"nextEmail"), password:String(form.get("password") ?? ""),origin,ip:meta.ip }); }
   catch { return "save"; }
-  if (!result.ok || result.mail) return "save";
+  if (!result.ok) return "save";
+  if (result.mail === "wait") return "wait";
+  if (result.mail) return "save";
   redirect(`/signup/verify?${new URLSearchParams({email:result.email,lane:"v3",changed:"1"})}`);
 }
 export async function createFirmV3(_previous: string, form: FormData): Promise<string> {

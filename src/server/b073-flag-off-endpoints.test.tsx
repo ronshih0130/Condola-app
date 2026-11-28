@@ -1372,7 +1372,9 @@ for (const failure of [false,true]) test(`B005 S4a new-only wrappers stop before
   const poison=new Proxy({}, {get:()=>{throw new Error('OFF parsed input');}});
   for(const name of B005_ACQUISITION){
     const fn=functions[name] as (...args:unknown[])=>Promise<unknown>;
-    await assert.rejects(fn(...(name==='previewSignupV3'?[poison]:['',poison])),e=>e===disabled);
+    // Spec-Change: .s4-ref/S4A-AMENDMENTS.md code review fix: stale verify tabs show GS-02.
+    if(name==='resendSignupV3'||name==='changeSignupEmailV3') assert.equal(await fn('',poison),'load');
+    else await assert.rejects(fn(...(name==='previewSignupV3'?[poison]:['',poison])),e=>e===disabled);
   }
   assert.equal(reads,B005_ACQUISITION.length);
 });
