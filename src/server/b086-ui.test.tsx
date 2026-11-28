@@ -42,7 +42,8 @@ test("TEN-53-AC2: transport sends metadata then raw bytes; only a verified match
   } finally { globalThis.fetch = saved; }
 });
 test("MGT-168-AC8: flag OFF form markup equals baseline; ON field is between last5 and note", () => {
-  const code = ts.transpileModule(execFileSync("git", ["show", "origin/main:src/components/v3/tenant/pay-client.tsx"], { encoding: "utf8" }),
+  // Baseline = main just before B-086 (#361 merge). A moving ref like origin/main stops being "before" once B-086 merges.
+  const code = ts.transpileModule(execFileSync("git", ["show", "7417bafeaccf04011867661668298a67bffc345d:src/components/v3/tenant/pay-client.tsx"], { encoding: "utf8" }),
     { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports: Record<string, React.FC<typeof props>> = {};
   new Function("require", "exports", code)((name: string) => name === "../../../server/b090-tenant-pay-form" ? rules : here(name), exports);
