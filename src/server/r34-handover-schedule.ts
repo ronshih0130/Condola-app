@@ -1,3 +1,4 @@
+import { HANDOVER_SCHEDULE_COPY } from "../i18n/lanes/brand-v3-handover-schedule";
 import { brandV2Enabled } from './brand-v2';
 import { guardEffectiveSession } from './b017-custom-role-governance';
 import { svc, tx } from './db';
@@ -87,18 +88,16 @@ export async function saveHandoverSchedule(session: Session, input: () => Handov
   }).catch(authorityError);
 }
 /** Approved §9 UPDATE copy; S2 retains the draft and offers 查看最新內容. */
-export const HANDOVER_SCHEDULE_COPY = {
-  noteTooLong: '備註最多 2000 字。',
-  date_required: '請填日期。',
-  date_invalid: '日期格式不正確，請再檢查一次。',
-  stale: '{名字}剛才修改了點交時間。請先查看最新內容，你尚未儲存的修改會保留。',
-  staleGeneric: '狀態已變更，請重新整理。',
-  handoverScheduled: '已排定點交時間',
-} as const;
+export { HANDOVER_SCHEDULE_COPY } from "../i18n/lanes/brand-v3-handover-schedule";
 
-/** Central S2 mapping; generic stale copy awaits Design Session confirmation. */
+/** Approved Round 34 / r16 mapping for schedule, tenant and context conflicts. */
 export function handoverScheduleStaleMessage(r: Pick<HandoverScheduleResult, 'reason' | 'editorName'>): string {
   return r.reason === 'schedule' && r.editorName?.trim()
     ? HANDOVER_SCHEDULE_COPY.stale.replace('{名字}', () => r.editorName!)
     : HANDOVER_SCHEDULE_COPY.staleGeneric;
+}
+
+/** S2 entry admission only: no request input or business projection is accessed here. */
+export async function requireHandoverScheduleAdmission(session: Session, write: boolean) {
+  return admitted(session, write, {});
 }

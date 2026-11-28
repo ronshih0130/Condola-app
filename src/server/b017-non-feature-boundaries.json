@@ -744,5 +744,9 @@
   "src/server/r34-handover-schedule.ts#saveHandoverSchedule": {
     "reason": "MGT-131-AC9 S1 service gateway, no route/action. Shared lazy admission calls r34_admission with scope, current session/consent and flags before input; SQL enforces live membership and native roles. Authenticated read projection admits accountant without leases.edit; writes additionally require effective leases.edit in admission, guardEffectiveSession and locked b089_context, rechecked after waits. Tests: r34-handover-schedule.test.ts and mgt131-handover-schedule.integration.test.ts. No tenant or owner projection.",
     "sha256": "961a1c64b0b9c144b1f16f53204fe8116e4cd2d5957f78877a793da5ba1b1d17"
+  },
+  "src/server/r34-handover-schedule.ts#requireHandoverScheduleAdmission": {
+    "reason": "MGT-131-AC9 S2 pre-input admission only. Calls the existing app.r34_admission with session scope, consent and both flags before request input or business reads. Native roles and effective write permission are enforced by admitted and SQL. Actions then explicitly guard null read / leases.edit write before invoking the unchanged S1 services. OFF tests: b073-flag-off-endpoints.test.tsx R34 schedule actions registry.",
+    "sha256": "c044a9853d914a18601be56738c952385c96d231e8ddb05bd1a2d888a6dff4f6"
   }
 }
