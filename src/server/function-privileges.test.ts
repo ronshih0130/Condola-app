@@ -999,3 +999,16 @@ test("B-005 S4a enablement is owner-only with pinned search path and no service-
   assert.doesNotMatch(sql,/GRANT[^;]*b005_enable_firm/);
   assert.doesNotMatch(sql,/b005_revert/);
 });
+
+test("MGT-110-AC11 both receipt signatures are pinned service-only; legacy is inert",()=>{
+ const sql=read("supabase/migrations/20261127200000_b011_receipt_record_stale.sql");
+ assert.equal((sql.match(/SECURITY DEFINER SET search_path=pg_catalog,pg_temp/g)??[]).length,2);
+ assert.equal((sql.match(/FROM PUBLIC,anon,authenticated;/g)??[]).length,2);
+ assert.equal((sql.match(/TO service_role;/g)??[]).length,2);
+ const stub=sql.slice(sql.indexOf('CREATE OR REPLACE'),sql.indexOf('REVOKE'));
+ assert.doesNotMatch(stub,/\b(?:INSERT|UPDATE|DELETE)\b/);
+ assert.ok(stub.indexOf('PERFORM app.b011_scope')<stub.indexOf('IF NOT app.b011_enabled'));
+ assert.match(stub,/RETURN '\{"status":"stale"\}'/);
+ assert.doesNotMatch(sql,/public\.org_members/); // B056 CLASSIFIED fingerprints unchanged.
+ assert.match(read("scripts/check-function-privileges.sh"),/b011_receipt_write\(uuid,uuid,text,uuid,uuid,uuid,uuid,integer,text,text,text,uuid,boolean,bigint,bigint,bigint\)/);
+});

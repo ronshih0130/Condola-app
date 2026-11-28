@@ -32,5 +32,6 @@ export const POST=withFlagGate({flagKey:'deposit_settlement',flag:s=>receiptsEna
  const body=await readCappedJson(request,16384); if(!body.ok) return response({status:'invalid'});
  const command=body.value as ReceiptCommand | {action:'prepare';form:ReceiptForm & {fileName:string;mime:string;size:number}};
  if(command?.action==='prepare') return response(await prepareReceiptProof(session,async()=>command.form));
+ // AC11: forward the displayed expectedSourceRevision unchanged; never replace it with a fresh read.
  return response(await receiptAction(session,async()=>command));
 });

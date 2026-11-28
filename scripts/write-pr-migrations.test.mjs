@@ -46,6 +46,7 @@ test("migration manifest includes every changed SQL file and classifies unsafe c
     assert.match(b041, /\| A \| no \|/);
     assert.match(b041, /No functions, triggers, inserts, grants, flag rows/);
     assert.match(manifest, /20261127100000_b011_mgt110_receipts\.sql \| A \| no \|/);
+    assert.match(manifest, /20261127200000_b011_receipt_record_stale\.sql \| A \| no \|/);
     const b030 = manifest.split("\n").find(line => line.startsWith("| 20261107070000_b030_usage_subscription_state.sql |"));
     assert.ok(b030);
     assert.match(b030, /\| A \| no \|/);

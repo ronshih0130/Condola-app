@@ -280,6 +280,7 @@ BEGIN
   'app.b011_send(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,bigint,bigint,integer)',
   'app.b011_view(uuid,uuid,text,uuid,text,uuid)',
   'app.b011_receipt_write(uuid,uuid,text,uuid,uuid,uuid,uuid,integer,text,text,text,uuid,boolean,bigint,bigint)',
+  'app.b011_receipt_write(uuid,uuid,text,uuid,uuid,uuid,uuid,integer,text,text,text,uuid,boolean,bigint,bigint,bigint)',
   'app.b011_receipt_void(uuid,uuid,text,uuid,uuid,uuid,uuid,integer,text)',
   'app.b011_receipt_access(uuid,uuid,text,uuid,uuid,text,jsonb)',
   'app.b011_send(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,bigint,bigint,integer,bigint)',

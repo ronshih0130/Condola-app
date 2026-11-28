@@ -10,17 +10,26 @@ disposableDbUrl(process.env.DATABASE_URL,process.env.CONDOLA_RLS_DISPOSABLE);
 let clone:Awaited<ReturnType<typeof cloneTestDatabase>>|undefined, db:Client, lease:string;
 const sessions:Record<string,string>={};
 type Answer={status:string;[k:string]:unknown};
-const signatures={void:'app.b011_receipt_void(uuid,uuid,text,uuid,uuid,uuid,uuid,int,text)',write:'app.b011_receipt_write(uuid,uuid,text,uuid,uuid,uuid,uuid,int,text,text,text,uuid,boolean,bigint,bigint)',access:'app.b011_receipt_access(uuid,uuid,text,uuid,uuid,text,jsonb)',open:'app.b011_open(uuid,uuid,text,uuid,uuid,uuid,bigint)',send:'app.b011_send(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,bigint,bigint,int,bigint)',edit:'app.b011_edit_draft(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,text,uuid,text,bigint,text,uuid,bigint)'};
+const signatures={void:'app.b011_receipt_void(uuid,uuid,text,uuid,uuid,uuid,uuid,int,text)',write:'app.b011_receipt_write(uuid,uuid,text,uuid,uuid,uuid,uuid,int,text,text,text,uuid,boolean,bigint,bigint,bigint)',legacyWrite:'app.b011_receipt_write(uuid,uuid,text,uuid,uuid,uuid,uuid,int,text,text,text,uuid,boolean,bigint,bigint)',access:'app.b011_receipt_access(uuid,uuid,text,uuid,uuid,text,jsonb)',open:'app.b011_open(uuid,uuid,text,uuid,uuid,uuid,bigint)',send:'app.b011_send(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,bigint,bigint,int,bigint)',edit:'app.b011_edit_draft(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,text,uuid,text,bigint,text,uuid,bigint)'};
 async function begin(c:Client,role='admin') {
  await c.query('BEGIN');
  await c.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)",[USERS[role as keyof typeof USERS],ORG_ID]);
  await c.query('SET LOCAL ROLE service_role');
 }
 async function call(c:Client,fn:keyof typeof signatures,args:unknown[],role='admin'):Promise<Answer> {
+ // Existing scenarios explicitly capture a displayed revision once per command; retries reuse it.
+ if(fn==='write' && args.length===11) {
+ const source=(await db.query('SELECT source_revision FROM app.deposit_receipt_state WHERE org_id=$1 AND lease_id=$2',[ORG_ID,args[1]])).rows[0];
+ args.push(String(source?.source_revision??'0'));
+ }
  const sig=signatures[fn],types=sig.slice(sig.indexOf('(')+1,-1).split(',');
  return (await c.query(`SELECT ${sig.split('(')[0]}(${types.map((t,i)=>`$${i+1}::${t}`).join(',')}) r`,[ORG_ID,ORG_ID,'live',sessions[role],...args])).rows[0].r;
 }
 async function gw(fn:keyof typeof signatures,args:unknown[],role='admin') {
+ if(fn==='write' && args.length===11) {
+ const source=(await db.query('SELECT source_revision FROM app.deposit_receipt_state WHERE org_id=$1 AND lease_id=$2',[ORG_ID,args[1]])).rows[0];
+ args.push(String(source?.source_revision??'0'));
+ }
  await begin(db,role);try {const r=await call(db,fn,args,role);await db.query('COMMIT');return r;}catch(e){await db.query('ROLLBACK');throw e;}
 }
 const writeArgs=(amount='10',extra:Partial<{request:string;receipt:string;revision:number;date:string;confirm:boolean;source:string;agreed:string;proof:string}>={})=>[extra.request??randomUUID(),lease,extra.receipt??null,extra.revision??null,extra.date??'2026-11-26',amount,null,extra.proof??null,extra.confirm??false,extra.source??null,extra.agreed??null];
@@ -290,4 +299,57 @@ test('Round 33 MGT-110-AC10 void audit failure rolls back event, head, source, d
  assert.equal((await db.query('SELECT count(*) FROM app.b011_requests WHERE org_id=$1 AND request_id=$2',[ORG_ID,args[0]])).rows[0].count,'0');
  }finally{await db.query('DROP TRIGGER mgt110_void_audit_failure ON public.audit_log; DROP FUNCTION public.mgt110_void_audit_failure()');}
  assert.equal((await gw('void',args)).status,'saved');
+});
+
+test('MGT-110-AC11 two writers displayed N: blocked second returns stale with zero mutations',async()=>{
+ await open();
+ const n=(await read()).sourceRevision;
+ const firstArgs=[...writeArgs('10'),n],secondArgs=[...writeArgs('15'),n];
+ const first=new Client({connectionString:process.env.DATABASE_URL}),second=new Client({connectionString:process.env.DATABASE_URL});
+ await first.connect();await second.connect();let pending:Promise<Answer>|undefined;
+ const snapshot=async()=> (await db.query(`SELECT
+ (SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM app.deposit_receipts r WHERE lease_id=$1) receipts,
+ (SELECT jsonb_agg(to_jsonb(r) ORDER BY receipt_id) FROM app.deposit_receipt_heads r WHERE lease_id=$1) heads,
+ (SELECT jsonb_agg(to_jsonb(r)) FROM app.deposit_receipt_state r WHERE lease_id=$1) source,
+ (SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM app.deposit_settlement_records r WHERE lease_id=$1) settlement,
+ (SELECT jsonb_agg(to_jsonb(r) ORDER BY revision) FROM app.deposit_settlement_revisions r WHERE lease_id=$1) revisions,
+ (SELECT count(*) FROM public.audit_log WHERE org_id=$2) audits,
+ (SELECT count(*) FROM app.b011_requests WHERE org_id=$2) requests,
+ (SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM app.b011_receipt_proofs r WHERE lease_id=$1) proofs`,[lease,ORG_ID])).rows[0];
+ try {
+  const pid=(await second.query('SELECT pg_backend_pid() pid')).rows[0].pid;
+  await begin(first);await begin(second);
+  assert.equal((await call(first,'write',firstArgs)).status,'saved');
+  pending=call(second,'write',secondArgs);
+  await waitForAdvisory(db,pid);await first.query('COMMIT');
+  assert.deepEqual(await pending,{status:'stale'});
+  const before=await snapshot();
+  await second.query('COMMIT');
+  assert.deepEqual(await snapshot(),before);
+  assert.equal((await read()).amountMinor,'10');
+  assert.equal((await gw('write',firstArgs)).replayed,true);
+  assert.equal((await gw('write',[...firstArgs.slice(0,11),'99'])).status,'conflict');
+ } finally {
+  await first.query('ROLLBACK');await second.query('ROLLBACK');await pending?.catch(()=>{});
+  await first.end();await second.end();
+ }
+});
+test('MGT-110-AC11 legacy signature fails closed; a sent revision is checked, an absent one keeps merged #363 behaviour; scope mismatch stays 42501 while OFF',async()=>{
+ assert.deepEqual(await gw('legacyWrite',writeArgs()),{status:'stale'});
+ assert.equal((await read()).amountMinor,'0');
+ // A displayed revision that no longer matches is stale and writes nothing (the 押金 page always sends it).
+ assert.deepEqual(await gw('write',[...writeArgs(),'99']),{status:'stale'});
+ assert.equal((await read()).amountMinor,'0');
+ // No revision sent: server callers keep the merged behaviour (b011-r3mo integration relies on it).
+ assert.equal((await gw('write',[...writeArgs(),null])).status,'saved');
+ await db.query("UPDATE public.organizations SET feature_flags=feature_flags||'{\"deposit_settlement\":false}'::jsonb WHERE id=$1",[ORG_ID]);
+ try {
+  for(const fn of ['write','legacyWrite'] as const) {
+   await begin(db);
+   try {
+    await db.query("SELECT set_config('app.active_org_id',$1,true)",[ORG2_ID]);
+    await assert.rejects(()=>call(db,fn,fn==='write'?[...writeArgs(),'0']:writeArgs()),(e:unknown)=>(e as {code:string}).code==='42501');
+   } finally {await db.query('ROLLBACK');}
+  }
+ } finally {await db.query("UPDATE public.organizations SET feature_flags=feature_flags||'{\"deposit_settlement\":true}'::jsonb WHERE id=$1",[ORG_ID]);}
 });

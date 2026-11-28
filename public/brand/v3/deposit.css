@@ -1,0 +1,12 @@
+/* R33-DEP: scoped additions to the approved v3 money page and sheet layout. */
+html[data-brand="v2"][data-brand-v3] .deposit-heading,
+html[data-brand="v2"][data-brand-v3] .deposit-row { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+html[data-brand="v2"][data-brand-v3] .deposit-row { padding:12px 0; border-top:1px solid var(--c-divider); overflow-wrap:anywhere; }
+html[data-brand="v2"][data-brand-v3] .deposit-row p { color:var(--c-text-2); font-size:.9em; margin:4px 0; }
+html[data-brand="v2"][data-brand-v3] .deposit-actions { display:flex; flex-wrap:wrap; align-items:center; gap:4px; }
+html[data-brand="v2"][data-brand-v3] .deposit-mute { color:var(--c-text-2); background:var(--c-tint-soft); border-radius:var(--r-md); padding:2px 6px; font-size:.8em; }
+html[data-brand="v2"][data-brand-v3] .deposit-empty { text-align:center; padding:24px 12px; color:var(--c-text-2); border-top:1px solid var(--c-divider); }
+html[data-brand="v2"][data-brand-v3] .deposit-skeleton { background:var(--c-tint-soft); height:24px; border-radius:var(--r-md); }
+html[data-brand="v2"][data-brand-v3] .deposit-fields { display:grid; gap:12px; margin:0; padding:0; border:0; min-width:0; }
+html[data-brand="v2"][data-brand-v3] .deposit-fields :is(select,textarea) { min-height:44px; padding:8px 12px; font:inherit; background:var(--c-surface); border:1px solid var(--c-border-strong); border-radius:var(--r-md); color:var(--c-text); }
+html[data-brand="v2"][data-brand-v3] .deposit-fields [aria-invalid="true"] { border-color:var(--c-danger); }

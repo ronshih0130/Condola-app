@@ -69,6 +69,23 @@ function withoutApprovedReportRentNames(source: string, rel: string) {
   return source;
 }
 
+// Round 33: 07-brand/brand-3.0-1113/stories.md, MGT-110-AC10 (P52, 2026-11-26).
+// MGT-110 R3-DEP: 10-product/moneyflow-followups-1111/screens.md, dep-record proof label.
+// Only complete literals / link text in this file; the extended optional label is not approved here.
+function withoutApprovedDepositCopy(source: string, rel: string) {
+  if (rel !== "src/components/v3/deposit/deposit.tsx") return source;
+  for (const [exact, count] of [
+    ['"更正收款紀錄"', 1], // Round 33 correction sheet title.
+    ['"作廢此筆收款紀錄？"', 1], // Round 33 void confirmation.
+    [">收款證明</a>", 3], // MGT-110 R3-DEP proof links, including history.
+    ['"收款證明"', 1], // MGT-110 R3-DEP proof filename fallback.
+    ['>收款證明（選填）<', 1], // Round 33 frames (brand-3.0.html 「第三十三輪」, approved 2026-11-28): the optional proof field label.
+  ] as const) {
+    if (source.split(exact).length - 1 === count) source = source.split(exact).join(exact.replace("收款", ""));
+  }
+  return source;
+}
+
 // PENDING-RON PR-016 (Ron 2026-11-15 11:42 PT): exact owner/vendor own-status strings, in their own lane only.
 const OWN_STATUS_LANE = "src/i18n/lanes/brand-v3-own-status.ts";
 // B-063 adds two approved vendor empty-state strings (VEN-14-AC4 V-EMPTY; V-RECV empty, PR-018).
@@ -124,7 +141,7 @@ function hitsFor(words: string[]) {
   const hits: string[] = [];
   for (const file of sourceFiles()) {
     const rel = relative(root, file);
-    const text = withoutR26ReminderCopy(withoutR5TeamRole(withoutVendorDocsIssue(withoutApprovedReportRentNames(withoutOwnStatus(withoutManagerAreaName(withoutV3StopNote(decode(read(file)), rel), rel), rel), rel), rel), rel), rel);
+    const text = withoutR26ReminderCopy(withoutR5TeamRole(withoutVendorDocsIssue(withoutApprovedReportRentNames(withoutOwnStatus(withoutManagerAreaName(withoutV3StopNote(withoutApprovedDepositCopy(decode(read(file)), rel), rel), rel), rel), rel), rel), rel), rel);
     if (file.endsWith(".json")) {
       const data = JSON.parse(text) as Record<string, unknown>;
       for (const [key, value] of Object.entries(data)) {
@@ -464,4 +481,17 @@ test("B-125 R16-TONE: the stop-collection note exception is exact and v3-only", 
     assert.equal(withoutV3StopNote(source, STOP_NOTE_LANE).includes("收款"), true);
   }
   assert.equal(withoutV3StopNote(STOP_NOTE + "\n", "src/i18n/zh-TW.json").includes("收款"), true);
+});
+
+// Round 33 / MGT-110 R3-DEP: exact copy only, with no file-wide or substring exemption.
+test("MGT-110: deposit copy exemptions preserve unapproved labels and other files", () => {
+  const lane = "src/components/v3/deposit/deposit.tsx";
+  for (const exact of ['"更正收款紀錄"', '"作廢此筆收款紀錄？"', '"收款證明"', '>收款證明</a>'.repeat(3), '>收款證明（選填）<']) {
+    assert.equal(withoutApprovedDepositCopy(exact, lane).includes("收款"), false);
+    assert.equal(withoutApprovedDepositCopy(exact + exact, lane).includes("收款"), true);
+    assert.equal(withoutApprovedDepositCopy(exact, "src/components/other.tsx"), exact);
+  }
+  for (const other of ['"收款證明（選填）"', '>收款證明（選填）延伸<', 'const 收款證明 = true;', '"更正收款紀錄延伸"', '"作廢此筆收款紀錄？延伸"']) {
+    assert.equal(withoutApprovedDepositCopy(other, lane), other);
+  }
 });
