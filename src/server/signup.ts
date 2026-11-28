@@ -715,9 +715,9 @@ export async function createFirm(input: {
 }) {
   if (input.entryCheck !== SIGNUP_ENTRY_CHECKED && await brandV3SignupEnabled() !== (input.v3 === true)) return { ok: false as const, error: "required" as const };
   if (input.v3 && input.kind !== "firm") return { ok: false as const, error: "required" as const };
-  if (!input.v3 && input.entryCheck !== SIGNUP_ENTRY_CHECKED && await signupCohort(input.userId)) return { ok: false as const, error: "required" as const };
   const gate = await passConsentGate(input.userId, "reconsent", input.consent === true, input.consentRepo);
   if (!gate.ok) return { ok: false as const, error: "consent" as const };
+  if (!input.v3 && input.entryCheck !== SIGNUP_ENTRY_CHECKED && await signupCohort(input.userId)) return { ok: false as const, error: "required" as const };
   const partnerDocuments = await signupPartnerDocuments(
     input.partnerLocale ?? countryByCode(input.country).locale, input.partnerRuntime,
   );

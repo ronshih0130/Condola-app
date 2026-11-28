@@ -711,7 +711,7 @@
   },
   "src/server/signup-v3.ts#createFirmV3": {
     "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
-    "sha256": "fc8d21f1baac19899a60f24f21f22baa2feca61ab913fcd326b11d2cd4ece145"
+    "sha256": "5160f585f227bd3de97fc6e55af73c254806481268dd4f4c9a2e96b83637d4d9"
   },
   "src/server/signup-admission.ts#brandV3SignupEnabled": {
     "reason": "MGT-159/161 internal auth/status-only helper: verified session user or password proof, no business-data authority; acquisition guard and shared admission deny remain mandatory.",
