@@ -167,7 +167,7 @@ export function DepositView({ initial, leaseId }: Props) {
     if (!conflict) return;
     const latestRow = draft?.row ? conflict.receipts.filter(row => row.receiptId === draft.row?.receiptId).sort((a, b) => b.revision - a.revision)[0] : undefined;
     if (draft?.row && (!latestRow || latestRow.eventType === "void")) { setView(conflict); setFailure(true); return; }
-    setView(conflict); setConflict(null); setWarning(null);
+    setView(conflict); setConflict(null); setWarning(null); setFailure(false);
     if (draft) setDraft({ ...draft, row: latestRow, requestId: freshId() });
   }
   const groups = view ? receiptHeads(view.receipts) : [];
