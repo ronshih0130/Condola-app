@@ -15,7 +15,7 @@ import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { getSession } from "@/server/session";
 import { tenantIntentEnabledForOrg } from "@/server/b089-tenant-intent";
 import { B089_COPY } from "@/i18n/lanes/brand-v3-b089";
-import { TenantLeaseV3Route } from "@/components/v3/tenant/lease-route";
+import { TenantLeaseHandoverOnly, TenantLeaseV3Route } from "@/components/v3/tenant/lease-route";
 
 export const dynamic = "force-dynamic";
 
@@ -28,6 +28,9 @@ export default async function TenantLeasePage() {
   const { session, lease } = await selectedLease(current);
   const t = makeT(session.locale);
   const dict = dictionary(session.locale);
+  // The picker omits ended leases. Keep the selected lease's existing handover gate,
+  // which independently verifies the session, lease party, scope and handover flags.
+  if (intentEnabled && !lease && session.leaseId) return <TenantLeaseHandoverOnly session={session} leaseId={session.leaseId} />;
   if (!lease) return <p>{intentEnabled ? B089_COPY.noLease : t("i_empty")}</p>;
   // B-090 slice 3, RT-LEASE read part (TEN-57-AC1): under brand_v3 the 我的租約 terms card, with today's ID check, PDF,
   // signed copies, first-period summary and firm line kept. brand_v3 OFF: the page below, unchanged.

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { B089_COPY } from "../i18n/lanes/brand-v3-b089";
+import { launchListBrowser } from "./b131-render-fixtures";
 import { createRequire } from "node:module";
 import React, { Suspense } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -353,12 +355,12 @@ test("TEN-56 ON: /t/repair shows the list or the own repair's progress with toda
   assert.equal(renderToStaticMarkup((element.props as { fallback: React.ReactElement }).fallback), renderToStaticMarkup(<TenantRepairLoading />));
 });
 
-type LeaseState = { money?: unknown; idReady?: boolean; signed?: unknown[]; fail?: boolean };
+type LeaseState = { money?: unknown; idReady?: boolean; signed?: unknown[]; fail?: boolean; intentEnabled?: boolean; inactive?: boolean; handover?: boolean; paper?: boolean };
 function leaseRouteMocks(state: LeaseState) {
   const fail = async <T,>(value: T) => { if (state.fail) throw new Error("db"); return value; };
   return {
     "next/link": link,
-    "../../../i18n/lanes/brand-v3-b089": { B089_COPY: {} },
+    "../../../i18n/lanes/brand-v3-b089": { B089_COPY },
     "../../../i18n": { makeT: tFn },
     "../../../i18n/tenant-signed-pdf": { tenantSignedPdfStrings: () => ({ title: "已簽署", notice: "n", current: "目前", historical: "舊", uploaded: "上傳", view: "看", download: "下載" }) },
     "../../../server/b090-tenant-lease-repair": { tenantLeaseView: (s: Session, l: string) => tenantLeaseView(s, l, {
@@ -367,20 +369,32 @@ function leaseRouteMocks(state: LeaseState) {
     "../../../server/paper-lease-history-time": { signedPdfUploadedAt: (v: string) => ({ label: `T(${v})` }) },
     // B001-S3: no 3.0 signing in these legacy lease renders.
     "../../../server/esign/signer-ui": { signerLeaseUI3: async () => null, signerCompletedUI3: async () => null, signerVoidedUI3: async () => null },
-    "../../esign-signer-v3-route": { SignerRoute3: () => null, SignerPaper3: async () => null, TenantSignedFile3: () => null, SignerVoidedNotice3: () => null },
-    "./intent-entry": { tenantIntentEntry: async () => null },
+    "../../esign-signer-v3-route": { SignerRoute3: () => null, SignerPaper3: async () => state.paper ? <i data-stub="paper" /> : null, TenantSignedFile3: () => null, SignerVoidedNotice3: () => null },
+    "./intent-entry": compile(source("src/components/v3/tenant/intent-entry.tsx"), {
+      "../../../server/b089-tenant-intent": { tenantIntentEnabledForOrg: async () => !!state.intentEnabled, readTenantIntent: async () => ({
+        status: "ready", today: "2026-11-28", endDate: "2027-01-15", calendar: "gregorian", active: !state.inactive,
+        eligible: false, editable: false, staffActed: false, isAnswerer: false, choice: null, notice: null,
+      }) },
+      "../../../server/b017-custom-role-governance": { guardEffectiveSession: async (s: Session) => s },
+      "../../../server/errors": requireHere("./errors"), "./intent": requireHere("../components/v3/tenant/intent"),
+      "./intent-model": requireHere("../components/v3/tenant/intent-model"),
+    }),
     "../../../server/sandbox-data": { displaySampleName: (s: string) => `«${s}»` },
     "../../../server/types": {},
     "../../first-period-summary": { FirstPeriodSummary: () => <i data-stub="first-period" /> },
     "../../pdf-download-button": { PdfDownloadButton: (p: { href: string; testId: string }) => <i data-stub="pdf" data-href={p.href} data-testid={p.testId} /> },
     "./lease": leaseComponents,
-    // B-114 (TEN-58-AC1/AC10): the 我的租約 「點交」 entry has its own tests (b114-tenant-handover.test.tsx); here it renders nothing.
-    "./handover-entry": { TenantHandoverLeaseEntry: () => null },
+    // B-114 admission is mocked; the actual handover entry renders the existing link.
+    "./handover-entry": compile(source("src/components/v3/tenant/handover-entry.tsx"), {
+      "next/link": link, "../../../i18n/lanes/brand-v3-tenant-handover": requireHere("../i18n/lanes/brand-v3-tenant-handover"),
+      "./handover-card": requireHere("../components/v3/tenant/handover-card"),
+      "../../../server/handover": { assertTenantHandoverAdmitted: async () => { if (!state.handover) throw new Error("errors.notFound"); } },
+    }),
   };
 }
 const renderLeaseRoute = async (state: LeaseState = {}) => {
   const { TenantLeaseV3Route } = compile(source("src/components/v3/tenant/lease-route.tsx"), leaseRouteMocks(state)) as { TenantLeaseV3Route: React.FC<Record<string, unknown>> };
-  return prerender(<TenantLeaseV3Route session={session} leaseId="lease-a" />);
+  return prerender(<TenantLeaseV3Route session={session} leaseId="lease-a" intentEnabled={state.intentEnabled} />);
 };
 
 test("TEN-57-AC1 ON: the terms card with today's ID check, PDF, signed copies, first-period summary and firm line; G-ERR on a failed read", async () => {
@@ -405,17 +419,68 @@ test("TEN-57-AC1 ON: the terms card with today's ID check, PDF, signed copies, f
   assert.equal(renderToStaticMarkup((element.props as { fallback: React.ReactElement }).fallback), renderToStaticMarkup(<TenantLeaseLoading />));
 });
 
+// DS-2: hub #210 af845ed5, TEN-57 / TEN-58 AC1/AC2.
+const ds2LeaseState = (kind: "future" | "ended" | "expired" | "moved-out"): LeaseState => ({
+  idReady: false, handover: true, intentEnabled: true, inactive: true, paper: kind !== "future",
+  money: { currency: "TWD", lease: { ...leaseMoney,
+    ...(kind === "future" ? { start_date: "2026-12-01", end_date: "2027-01-15" } : {}),
+    ...(kind === "ended" ? { status: "ended" } : {}),
+    ...(kind === "expired" ? { end_date: "2026-11-27" } : {}),
+  } },
+});
+test("TEN-57/TEN-58 DS-2 SSR: no lease, future lease parity, and ended/moved-out handover only", async () => {
+  assert.equal(await renderLeaseRoute({ money: null, intentEnabled: true }), `<p>${B089_COPY.noLease}</p>`);
+  const future = ds2LeaseState("future");
+  const html = await renderLeaseRoute(future);
+  assert.equal(html, await renderLeaseRoute({ ...future, intentEnabled: false }));
+  assert.match(html, /我的租約.*idv-gate.*tenant-lease-terms.*href="\/t\/handover\/lease-a"/);
+  assert.doesNotMatch(html, /b089-intent|b089-nolease/);
+  for (const kind of ["ended", "expired", "moved-out"] as const) {
+    const closed = await renderLeaseRoute(ds2LeaseState(kind));
+    assert.match(closed, /目前沒有進行中的租約。.*href="\/t\/handover\/lease-a"[^>]*>點交<\/a>/, kind);
+    assert.equal((closed.match(/<a /g) ?? []).length, 1, kind);
+    assert.doesNotMatch(closed, /tenant-lease-terms|idv-gate|b089-intent|<button|data-stub|i_firm_uses/, kind);
+  }
+});
+
+test("TEN-57/TEN-58 DS-2 mounted SSR lease page", {timeout:120000}, async t => {
+  const { chromium } = await import("playwright");
+  if (!existsSync(chromium.executablePath()) && !existsSync("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")) { t.skip("No local Chromium/Chrome"); return; }
+  const browser = await launchListBrowser(); t.after(() => browser.close());
+  const page = await browser.newPage();
+  for (const state of [{ money: null, intentEnabled: true }, ds2LeaseState("future"), ds2LeaseState("ended"), ds2LeaseState("moved-out")]) {
+    await page.setContent(await renderLeaseRoute(state));
+    if (state.money === null) {
+      assert.equal(await page.locator("body").innerText(), B089_COPY.noLease);
+      assert.equal(await page.getByRole("link").count(), 0);
+    } else if (!state.paper) {
+      assert.equal(await page.getByTestId("idv-gate").count(), 1);
+      assert.equal(await page.getByTestId("tenant-lease-terms").count(), 1);
+      assert.equal(await page.getByRole("link", { name: "點交", exact: true }).getAttribute("href"), "/t/handover/lease-a");
+    } else {
+      assert.match(await page.locator("body").innerText(), /目前沒有進行中的租約。/);
+      assert.equal(await page.getByRole("link").count(), 1);
+      assert.equal(await page.getByRole("link", { name: "點交", exact: true }).getAttribute("href"), "/t/handover/lease-a");
+      assert.equal(await page.getByTestId("tenant-lease-terms").count(), 0);
+      assert.equal(await page.getByTestId("idv-gate").count(), 0);
+    }
+    assert.equal(await page.getByRole("button").count(), 0);
+    assert.equal(await page.getByTestId("b089-intent").count(), 0);
+  }
+});
+
 // ---------- the pages, brand_v3 ON: consent → session → flag → lease, then only the v3 route ----------
-async function runPageOn(path: string, params: Record<string, string>, lease: unknown) {
+async function runPageOn(path: string, params: Record<string, string>, lease: unknown, options: {intentEnabled?: boolean; selected?: string; handover?: boolean} = {}) {
+  const currentSession = options.selected ? {...session, leaseId: options.selected} : session;
   const calls: string[] = [];
   let routeProps: Record<string, unknown> | null = null;
   const rec = <V,>(name: string, value: V) => async () => { calls.push(name); return value; };
   const legacyRead = (name: string) => async () => { calls.push(`legacy:${name}`); return null; };
   const mocks: Record<string, unknown> = {
     "@/server/consent-gate": { requireCurrentConsent: rec("consent", undefined) },
-    "@/server/session": { getSession: rec("session", session) },
+    "@/server/session": { getSession: rec("session", currentSession) },
     "@/server/brand-v3": { brandV3EnabledForOrg: rec("flag", true) },
-    "@/lib/tenant-lease": { selectedLease: async (s: unknown) => { calls.push(s === session ? "lease(session)" : "lease(?)"); return { session, lease }; } },
+    "@/lib/tenant-lease": { selectedLease: async (s: unknown) => { calls.push(s === currentSession ? "lease(session)" : "lease(?)"); return { session: currentSession, lease }; } },
     // B-064: not a notification landing (no via=n) → the page uses selectedLease as before.
     "@/components/v3/notifications/tenant-landing": { tenantNotificationScope: async () => ({ state: "none" }) },
     "@/i18n": { makeT: tFn, dictionary: () => ({}) },
@@ -437,12 +502,13 @@ async function runPageOn(path: string, params: Record<string, string>, lease: un
     "@/i18n/tenant-signed-pdf": { tenantSignedPdfStrings: () => ({}) },
     "@/server/paper-lease-history-time": { signedPdfUploadedAt: () => null },
     "@/components/v3/tenant/repair-route": { TenantRepairV3Route: (p: Record<string, unknown>) => { routeProps = p; return <i data-route="repair" />; } },
-    "@/server/b089-tenant-intent": { tenantIntentEnabledForOrg: async () => false },
-    "@/i18n/lanes/brand-v3-b089": { B089_COPY: {} },
-    "@/components/v3/tenant/lease-route": { TenantLeaseV3Route: (p: Record<string, unknown>) => { routeProps = p; return <i data-route="lease" />; } },
+    "@/server/b089-tenant-intent": { tenantIntentEnabledForOrg: async () => !!options.intentEnabled },
+    "@/i18n/lanes/brand-v3-b089": { B089_COPY },
+    "@/components/v3/tenant/lease-route": { TenantLeaseV3Route: (p: Record<string, unknown>) => { routeProps = p; return <i data-route="lease" />; },
+      ...Object.fromEntries(Object.entries(compile(source("src/components/v3/tenant/lease-route.tsx"), leaseRouteMocks({handover: options.handover}))).filter(([name]) => name === "TenantLeaseHandoverOnly")) },
   };
   const page = compile(source(path), mocks).default as (p: unknown) => Promise<React.ReactElement>;
-  const html = renderToStaticMarkup(await page({ searchParams: Promise.resolve(params) }));
+  const html = await prerender(await page({ searchParams: Promise.resolve(params) }));
   return { calls, html, routeProps: routeProps as Record<string, unknown> | null };
 }
 
@@ -461,4 +527,16 @@ test("TEN-56 / TEN-57 ON pages: consent → session → flag → lease, then the
     assert.equal(none.html, "<p>i_empty</p>", `${path}: no lease, today's empty line`);
     assert.equal(none.routeProps, null);
   }
+});
+
+// The picker only exposes pending_signature/active leases, so ended selection must also work at page entry.
+test("TEN-57/TEN-58 DS-2 SSR page: expired selection keeps the admitted handover, absent or denied selection stays empty", async () => {
+  const path = "src/app/t/lease/page.tsx";
+  assert.equal((await runPageOn(path, {}, null, {intentEnabled: true})).html, `<p>${B089_COPY.noLease}</p>`);
+  assert.equal((await runPageOn(path, {}, null, {intentEnabled: true, selected: "lease-a", handover: false})).html, `<p>${B089_COPY.noLease}</p>`);
+  const closed = await runPageOn(path, {}, null, {intentEnabled: true, selected: "lease-a", handover: true});
+  assert.match(closed.html, /目前沒有進行中的租約。.*href="\/t\/handover\/lease-a"[^>]*>點交<\/a>/);
+  assert.equal((closed.html.match(/<a /g) ?? []).length, 1);
+  assert.doesNotMatch(closed.html, /tenant-lease-terms|idv-gate|b089-intent|<button/);
+  assert.equal((await runPageOn(path, {}, null, {selected: "lease-a", handover: true})).html, "<p>i_empty</p>");
 });

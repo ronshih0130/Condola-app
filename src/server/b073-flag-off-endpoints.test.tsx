@@ -12,6 +12,7 @@ import { brandV3EnabledForOrg } from "./brand-v3";
 import { ASSIGN_BODY_LIMIT, maintUnitAssignEnabledForOrg } from "./b059-maint-unit-assign";
 import { importGridEnabledForOrg } from "./b058-import-grid";
 import { tenantVisitEnabledForOrg } from "./b088-visit";
+import { asIntentView } from "../components/v3/tenant/intent-model";
 import { FLAG_GATE } from "./flag-gate";
 import { NOTIFY_BLOCKS } from "./b073-notify-settings";
 import { readCappedJson } from "./read-capped-json";
@@ -31,6 +32,7 @@ function compile(source: string, mocks: Record<string, unknown> | ((name: string
     if (name === "@/server/flag-gate" && (typeof mocks === "function" || !(name in mocks))) return compile(read("src/server/flag-gate.ts"), mocks);
     // Lauren 2d: migrated gate pages import the real page wrapper, compiled with the same mocks (consent, session, notFound).
     if (name === "@/server/page-flag-gate" && (typeof mocks === "function" || !(name in mocks))) return compile(read("src/server/page-flag-gate.ts"), mocks);
+    if (name === "@/components/v3/tenant/intent-model") return { asIntentView };
     if (typeof mocks === "function") return mocks(name);
     if (name in mocks) return mocks[name];
     if (["react", "react/jsx-runtime"].includes(name)) return requireHere(name);
@@ -1615,6 +1617,38 @@ test('B-089 S2 tenant-intent GET/POST: either flag OFF or failed lookup precedes
     assert.deepEqual(calls,[]);
   }
   assert.match(read('ops/flags.yaml'), /^  tenant_intent:$/m);
+});
+
+test('TEN-57 AC2/6/8 GET serializes only the view and tokens for writable frames', async () => {
+  const common = {status:'ready', revision:1, fingerprint:'a'.repeat(32), today:'2026-11-26', endDate:'2027-01-15',
+    calendar:'gregorian', active:true, eligible:false, editable:true, staffActed:false, isAnswerer:true,
+    choice:'decline', answererName:'Synthetic tenant', recordedOn:'2026-11-26', recordedAt:'2026-11-25T18:30:00Z',
+    answerer:TICKET, leaseId:UNIT, activation:{ready:true,missing:[]}, modified:true, currentTerms:{}, proposal:null,
+    notice:{planned_on:'2027-01-10',source:'tenant_app',revision:1,managed:true,declined:true,lease_id:UNIT}};
+  const keys = ['status','today','endDate','calendar','active','eligible','editable','staffActed','isAnswerer','choice','answererName','recordedOn','notice'];
+  for (const [name, result, writable] of [
+    ['unanswered primary', {...common,revision:0,eligible:true,editable:false,isAnswerer:false,choice:null,answererName:null,recordedOn:null,notice:null}, true],
+    ['answered primary', common, true],
+    ['co-tenant', {...common,editable:false,isAnswerer:false}, false],
+    ['locked', {...common,editable:false,staffActed:true}, false],
+  ] as const) {
+    const mod = compile(read('src/app/api/tenant-intent/route.ts'), {
+      '@/server/consent-gate':{requireCurrentConsent:async()=>null}, '@/server/session':{readSession:async()=>({orgId:ORG,kind:'tenant'})},
+      '@/server/errors':{logServerError:()=>{}}, '@/server/brand-v3':{brandV3EnabledForOrg:async()=>true},
+      '@/server/b089-tenant-intent':{tenantIntentEnabledForOrg:async()=>true,readTenantIntent:async()=>result},
+      '@/server/b017-custom-role-governance':{guardEffectiveSession:async(s:unknown)=>s},
+      '@/server/read-capped-json':{readCappedJson:()=>assert.fail('GET reads body')}, '@/server/repair-rules':{isUuid},
+    });
+    const get = mod.GET as (r:Request,c:unknown)=>Promise<Response>;
+    const reply = await get(new Request('http://localhost/api/tenant-intent?leaseId='+UNIT),{});
+    assert.equal(reply.status,200,name);
+    const json = await reply.json();
+    assert.deepEqual(Object.keys(json).sort(), [...keys,...(writable?['revision','fingerprint']:[])].sort(),name);
+    assert.deepEqual(json.notice,result.notice ? {planned_on:result.notice.planned_on,source:result.notice.source} : null,name);
+    assert.equal(json.recordedOn,result.recordedOn,name);
+    if (writable) {assert.equal(json.revision,result.revision);assert.equal(json.fingerprint,result.fingerprint);}
+    assert.doesNotMatch(JSON.stringify(json),/"(?:answerer|activation|recordedAt|modified|leaseId|lease_id|managed|declined)"|2026-11-25T18:30:00Z/);
+  }
 });
 
 test('B-089 S2 admitted tenant routes preserve shown revision, fingerprint and request id, without staff dispatch', async () => {

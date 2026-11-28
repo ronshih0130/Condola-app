@@ -130,6 +130,54 @@ test('TEN-57 AC1/2/4: terms untouched, 0/60/61 days, no fabricated proposal or r
   const l=await fixture();await db.query('UPDATE leases SET status=$2::lease_status WHERE id=$1',[l,status]);assert.equal((await read(l)).eligible,false);
  }
 });
+// Exercise the actual TypeScript ready-path enrichment in the same disposable
+// transaction/producer fixture used by the S1 gateway cases above.
+async function readPresented(lease:string,who:'tenant'|'tenant2'='tenant') {
+ const c=await begin(who);const old=process.env.MOVE_OUT_NOTICE_ENABLED;
+ try {
+  await registerProducers(c);process.env.MOVE_OUT_NOTICE_ENABLED='true';
+  const session:Session={orgId:ORG_ID,liveOrgId:ORG_ID,environment:'live',kind:'tenant',userId:USERS[who],
+   sessionId:sessions[who]!,email:'',name:'',role:null,locale:'zh-TW',calendar:'gregorian',leaseId:lease};
+  return await readTenantIntent(session,()=>lease,{
+   enabled:async org=>(await c.query('SELECT app.b089_enabled($1,true,false) e',[org])).rows[0].e,
+   transaction:async <T>(userId:string|null,fn:(client:Client)=>Promise<T>)=>{assert.equal(userId,USERS[who]);return fn(c);},
+  });
+ } finally {
+  if(old===undefined)delete process.env.MOVE_OUT_NOTICE_ENABLED;else process.env.MOVE_OUT_NOTICE_ENABLED=old;
+  await close(c);
+ }
+}
+test('TEN-57 AC2/6 S2 ready presentation: primary answers and both tenants read the property-local date',async()=>{
+ // Choose a zone where the local day differs from UTC at this time of day.
+ const zone=new Date().getUTCHours()<11?'Etc/GMT+12':'Pacific/Kiritimati';
+ const l=await fixture(30,zone);
+ const initial=await readPresented(l);
+ assert.equal(initial.status,'ready');assert.equal(initial.active,true);assert.equal(initial.calendar,'gregorian');
+ assert.equal(initial.isAnswerer,false);assert.equal(initial.recordedOn,null);
+ assert.equal((await write(l,await read(l),'renew',null)).status,'saved');
+ const primary=await readPresented(l),co=await readPresented(l,'tenant2');
+ assert.equal(primary.status,'ready');assert.equal(primary.choice,'renew');assert.equal(primary.isAnswerer,true);
+ assert.equal(primary.active,true);assert.equal(primary.editable,true);assert.equal(primary.calendar,'gregorian');
+ assert.equal(co.status,'ready');assert.equal(co.choice,'renew');assert.equal(co.isAnswerer,false);
+ assert.equal(co.active,true);assert.equal(co.editable,false);assert.equal(co.calendar,'gregorian');
+ assert.ok(typeof primary.recordedAt==='string');
+ const instant=new Date(primary.recordedAt);
+ const parts=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(instant);
+ const part=(type:string)=>parts.find(p=>p.type===type)?.value;
+ const expected=`${part('year')}-${part('month')}-${part('day')}`;
+ assert.notEqual(expected,instant.toISOString().slice(0,10));
+ assert.equal(primary.recordedOn,expected);assert.equal(co.recordedOn,expected);
+ assert.equal(co.answererName,primary.answererName);
+});
+test('TEN-57 AC1/6 S2 ready presentation: ROC lease keeps its persisted calendar',async()=>{
+ const l=await fixture();await db.query("UPDATE leases SET date_calendar='roc' WHERE id=$1",[l]);
+ assert.equal((await write(l,await read(l),'renew',null)).status,'saved');
+ for(const who of ['tenant','tenant2'] as const) {
+  const v=await readPresented(l,who);
+  assert.equal(v.status,'ready');assert.equal(v.calendar,'roc');assert.equal(v.active,true);
+  assert.equal(v.isAnswerer,who==='tenant');assert.match(String(v.recordedOn),/^\d{4}-\d{2}-\d{2}$/);
+ }
+});
 test('TEN-57 AC3/7 r3.1: date bounds in property timezone; filing/withdrawal leaves lifecycle, rent, reminder and retention bytes identical',async()=>{
  const l=await fixture(30,'America/Los_Angeles'), v=await read(l), before=await snapshot(l);
  for(const d of ['', '2026-02-30','2000-01-01','2099-01-01']) {

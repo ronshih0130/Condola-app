@@ -24,7 +24,7 @@ type Props = { session: Session; leaseId: string; intentEnabled?: boolean };
 async function TenantLeaseBody({ session, leaseId, intentEnabled = false }: Props) {
   const paper = await SignerPaper3({ session, leaseId });
   const signing = await signerLeaseUI3(session, leaseId);
-  if (signing && !paper) return <SignerRoute3 view={signing} party="t" />;
+  if (signing && !paper && !intentEnabled) return <SignerRoute3 view={signing} party="t" />;
   const voided = await signerVoidedUI3(session, leaseId);
   const t = makeT(session.locale);
   const view = await tenantLeaseView(session, leaseId);
@@ -33,7 +33,14 @@ async function TenantLeaseBody({ session, leaseId, intentEnabled = false }: Prop
   const { money, signedPdfs } = view;
   const signedCopy = tenantSignedPdfStrings(session.locale);
   const intent = intentEnabled ? await tenantIntentEntry(session, leaseId, money.lease.firm) : null;
-  if (intent?.noLease && !paper && !voided && money.lease.status !== "pending_signature") return intent.node;
+  // DS-2: inactive includes future leases, not just ended/moved-out leases. Use the
+  // already-admitted S1 property-local today; preserve today's pre-start lease contents.
+  const future = intent?.noLease && money.lease.status === "active" && money.lease.start_date > intent.today;
+  const closed = money.lease.status === "ended" || money.lease.status === "terminated";
+  if (intentEnabled && (closed || (intent?.noLease && !future && money.lease.status !== "pending_signature"))) {
+    return <TenantLeaseHandoverOnly session={session} leaseId={leaseId} />;
+  }
+  if (signing && !paper) return <SignerRoute3 view={signing} party="t" />;
   const lease = <TenantLeaseV3 terms={view.terms} place={displaySampleName(money.lease.place)} locale={session.locale} calendar={session.calendar}
     before={<>{intent?.noLease ? null : intent?.node}{view.idGate ? <div className="card pad" id="idvGate" data-testid="idv-gate">
       <h3>{t("idv_gate_h")}</h3>
@@ -66,6 +73,11 @@ async function TenantLeaseBody({ session, leaseId, intentEnabled = false }: Prop
       <p className="fn">{t("i_firm_uses", { firm: money.lease.firm, brand: t("i_brand") })}</p>
     </>} />;
   return voided ? <><SignerVoidedNotice3 view={voided} />{lease}</> : lease;
+}
+
+/** DS-2: keep only the already-authorized TEN-58 handover entry for the closed lease. */
+export function TenantLeaseHandoverOnly({ session, leaseId }: Pick<Props, "session" | "leaseId">) {
+  return <><p>{B089_COPY.noLease}</p><TenantHandoverLeaseEntry session={session} leaseId={leaseId} /></>;
 }
 
 export function TenantLeaseV3Route(props: Props) {

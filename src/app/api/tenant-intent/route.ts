@@ -4,6 +4,7 @@ import { guardEffectiveSession } from '@/server/b017-custom-role-governance';
 import { answerRenewal, fileMoveOut, changeAnswer, withdrawNotice, readTenantIntent, tenantIntentEnabledForOrg, type IntentInput, type IntentResult } from '@/server/b089-tenant-intent';
 import { readCappedJson } from '@/server/read-capped-json';
 import { FlowError } from '@/server/errors';
+import { asIntentView } from '@/components/v3/tenant/intent-model';
 import { isUuid } from '@/server/repair-rules';
 
 export const dynamic = 'force-dynamic';
@@ -24,7 +25,8 @@ export const GET = withFlagGate({ flagKey: 'tenant_intent', flag: async s => awa
     const session = await guardEffectiveSession(input, 'leases.edit');
     const leaseId = new URL(request.url).searchParams.get('leaseId') ?? '';
     if (!isUuid(leaseId)) return response({ status: 'invalid' });
-    return response(await readTenantIntent(session, () => leaseId));
+    const result = await readTenantIntent(session, () => leaseId);
+    return response(asIntentView(result) ?? { status: result.status === 'ready' ? 'unavailable' : result.status });
   } catch (error) { return failure(error); }
 });
 export const POST = withFlagGate({ flagKey: 'tenant_intent', flag: async s => await brandV3EnabledForOrg(s.orgId) && await tenantIntentEnabledForOrg(s.orgId), tag: 'b089_write', sameOrigin: true }, async (request, input) => {

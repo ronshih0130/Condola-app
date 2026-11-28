@@ -3,16 +3,18 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { TenantIntent } from '../components/v3/tenant/intent';
+import { TenantIntent, intentDateRangeText } from '../components/v3/tenant/intent';
 import { asIntentView, intentFrame, makeIntentCommand, retainRequest, validMoveOutDate, type IntentCommand, type TenantIntentView } from '../components/v3/tenant/intent-model';
+import { formatDate } from '../server/format';
+import { dictionary } from '../i18n';
 import { B089_COPY as c } from '../i18n/lanes/brand-v3-b089';
 import { launchListBrowser } from './b131-render-fixtures';
 const leaseId = '10000000-0000-4000-8000-000000000001';
-const ready: TenantIntentView = {
+const ready: TenantIntentView & {revision:number;fingerprint:string} = {
   status:'ready', revision:0, fingerprint:'a'.repeat(32), today:'2026-11-28', endDate:'2027-01-15', calendar:'gregorian',
   active:true, eligible:true, editable:false, staffActed:false, isAnswerer:false, choice:null, answererName:null, recordedOn:null, notice:null,
 };
-const notice: TenantIntentView = {...ready, revision:1, eligible:false, editable:true, isAnswerer:true, choice:'decline', answererName:'林小美', recordedOn:'2026-11-28', notice:{planned_on:'2027-01-10',source:'tenant_app'}};
+const notice: typeof ready = {...ready, revision:1, eligible:false, editable:true, isAnswerer:true, choice:'decline', answererName:'林小美', recordedOn:'2026-11-28', notice:{planned_on:'2027-01-10',source:'tenant_app'}};
 const props = {leaseId, company:'安居物業', locale:'zh-TW'} as const;
 const render = (view: TenantIntentView, home = false) => renderToStaticMarkup(<TenantIntent initial={{state:'ready',view}} {...props} home={home}/>);
 
@@ -64,6 +66,38 @@ test('TEN-57 AC5/7 R31 loading and error, real inclusive property date range and
   assert.equal(c.comparisonDisclaimer,'看過不代表同意，續約要另外簽約。');
 });
 
+test('TEN-57 AC2/6/8 read-only JSON remains renderable after reload without write tokens', () => {
+  for (const raw of [{...notice,editable:false,isAnswerer:false},{...notice,editable:false,staffActed:true}, {...ready,active:false}, {...ready,eligible:false}]) {
+    const projected = asIntentView(raw);
+    assert.ok(projected);
+    assert.equal('revision' in projected,false);assert.equal('fingerprint' in projected,false);
+    assert.deepEqual(asIntentView(projected),projected);
+    assert.doesNotMatch(render(projected),/<button/);
+  }
+  assert.equal(asIntentView({...ready,revision:undefined,fingerprint:undefined}),null);
+});
+
+test('TEN-57 AC6 shared answer uses property-local M/D in both calendars', () => {
+  for (const calendar of ['gregorian','roc'] as const) {
+    for (const choice of ['renew','undecided','decline'] as const) {
+      const view = {...notice,calendar,choice,editable:false,isAnswerer:false,recordedOn:'2026-01-09'};
+      assert.match(render(view), /林小美已於 1\/9 回覆：/);
+    }
+  }
+});
+
+test('TEN-57 AC3/6 DS-2 saved and co-tenant dates are M/D in both lease calendars', () => {
+  for (const calendar of ['gregorian','roc'] as const) {
+    const view = {...notice,calendar};
+    const fullDate = formatDate(view.endDate,props.locale,calendar,dictionary(props.locale));
+    assert.notEqual(fullDate,'1/15');
+    for (const line of [c.dateHelp,c.dateError]) assert.equal(intentDateRangeText(line,view,props.locale), line.replace('{date}',fullDate));
+    assert.match(render(view), /你已告知將於 1\/10 搬出/);
+    assert.match(render({...view,staffActed:true,editable:false}), /你已告知將於 1\/10 搬出/);
+    assert.match(render({...view,editable:false,isAnswerer:false}), /林小美已於 11\/28 回覆：不續約，預計 1\/10 搬出/);
+  }
+});
+
 const source = `
 import React from 'react';
 import { createRoot } from 'react-dom/client';
@@ -77,19 +111,20 @@ const mount = () => shared ??= (async () => {
   return {code:bundle.outputFiles[0].text,browser:await launchListBrowser()};
 })();
 after(async()=>{if(shared) await shared.then(({browser})=>browser.close(),()=>{});});
-for (const mode of ['renew','date','cotenant','locked','lost','unknown','invalid','conflict','error','off','home'] as const) {
+for (const mode of ['renew','date','date-roc','same-answer','cotenant','locked','lost','unknown','invalid','conflict','error','off','home'] as const) {
   test(`TEN-57 mounted ${mode}`, {timeout:120000}, async t => {
     const {chromium}=await import('playwright');
     if (!existsSync(chromium.executablePath()) && !existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')) {t.skip('No local Chromium/Chrome');return;}
     const {code,browser}=await mount(), page=await browser.newPage();
     t.after(()=>page.close());
-    let current = mode==='cotenant' ? {...notice,editable:false,isAnswerer:false} : mode==='locked' ? {...notice,editable:false,staffActed:true} : ready;
+    let current: typeof ready = mode==='cotenant' ? {...notice,editable:false,isAnswerer:false} : mode==='locked' ? {...notice,editable:false,staffActed:true} : mode==='date-roc' ? {...ready,calendar:'roc'} : ready;
     const writes:IntentCommand[]=[];
+    let reads=0;
     await page.route('**/*', async route=>{
       const req=route.request();
       if(req.url()==='http://127.0.0.1/') return route.fulfill({contentType:'text/html',body:'<div id="root"></div>'});
       if(!req.url().includes('/api/tenant-intent')) return route.abort();
-      if(req.method()==='GET') return route.fulfill({json:current});
+      if(req.method()==='GET') {reads++;return route.fulfill({json:current});}
       const cmd=req.postDataJSON() as IntentCommand;writes.push(cmd);
       if(writes.length===1) {
         if(mode==='lost')return route.abort();
@@ -97,8 +132,8 @@ for (const mode of ['renew','date','cotenant','locked','lost','unknown','invalid
         if(mode==='invalid')return route.fulfill({status:422,json:{status:'invalid'}});
         if(mode==='conflict'){current={...ready,revision:2,fingerprint:'b'.repeat(32)};return route.fulfill({status:409,json:{status:'conflict'}});}
       }
-      current=cmd.action==='withdraw' ? {...ready,revision:current.revision+1,isAnswerer:true} :
-        {...notice,choice:cmd.form.choice??'renew',revision:current.revision+1,notice:cmd.form.choice==='decline'?{planned_on:cmd.form.plannedOn??null,source:'tenant_app'}:null};
+      current=cmd.action==='withdraw' ? {...ready,calendar:current.calendar,revision:current.revision+1,isAnswerer:true} :
+        {...notice,calendar:current.calendar,choice:cmd.form.choice??'renew',revision:current.revision+1,notice:cmd.form.choice==='decline'?{planned_on:cmd.form.plannedOn??null,source:'tenant_app'}:null};
       return route.fulfill({json:{status:'saved',revision:current.revision}});
     });
     await page.goto('http://127.0.0.1/');await page.addScriptTag({content:code});
@@ -106,14 +141,37 @@ for (const mode of ['renew','date','cotenant','locked','lost','unknown','invalid
     await page.evaluate(({initial,home})=>(window as unknown as {mountIntent:(x:unknown,h:boolean)=>void}).mountIntent(initial,home),{initial,home:mode==='home'});
     const button=(name:string)=>page.getByRole('button',{name,exact:true});
     if(mode==='off'){await page.waitForTimeout(100);assert.equal(await page.locator('#root').innerHTML(),'');return;}
-    if(mode==='cotenant'||mode==='locked'){await page.getByTestId('b089-intent').waitFor();assert.equal(await page.getByRole('button').count(),0);return;}
+    if(mode==='cotenant'||mode==='locked'){await page.getByTestId('b089-intent').waitFor();assert.equal(await page.getByRole('button').count(),0);assert.match((await page.getByTestId('b089-intent').textContent())!,/1\/10 搬出/);return;}
     if(mode==='error'){await button(c.retry).click();await button(c.renew).waitFor();return;}
-    if(mode==='date'){
-      await button(c.decline).click();const field=page.getByRole('textbox',{name:c.date,exact:true});
+    if(mode==='same-answer') {
+      for (const choice of [c.renew,c.undecided]) {
+        await button(choice).click();await button(c.modify).waitFor();
+        const count=writes.length, readCount=reads;
+        await button(c.modify).click();await button(c.cancel).waitFor();
+        assert.equal(await button(c.cancel).getAttribute('class'),'t-b089-text');
+        await button(c.cancel).click();await button(c.modify).waitFor();
+        assert.equal(writes.length,count);assert.equal(reads,readCount);
+        await button(c.modify).click();await button(choice).click();await button(c.modify).waitFor();
+        assert.equal(writes.length,count);assert.equal(reads,readCount);assert.equal(await button(c.cancel).count(),0);
+        await button(c.modify).click();
+      }
+      await button(c.decline).click();
+      const field=page.locator('input[type=date]');await field.fill('2027-01-10');await button(c.send).click();await button(c.modify).waitFor();
+      const count=writes.length, readCount=reads;
+      await button(c.modify).click();await button(c.decline).click();
+      assert.equal(await field.inputValue(),'2027-01-10');await button(c.send).click();await button(c.modify).waitFor();
+      assert.equal(writes.length,count);assert.equal(reads,readCount);assert.equal(await button(c.cancel).count(),0);return;
+    }
+    if(mode==='date'||mode==='date-roc'){
+      const fullDate=formatDate(current.endDate,props.locale,current.calendar,dictionary(props.locale));
+      await button(c.decline).click();const field=page.locator('input[type=date]');
+      assert.equal(await page.locator('#b089-date-help').textContent(),c.dateHelp.replace('{date}',fullDate));
       assert.equal(await field.inputValue(),'');
       await field.fill('2027-01-16');await button(c.send).click();await page.getByRole('alert').waitFor();assert.equal(writes.length,0);
       assert.equal(await field.inputValue(),'2027-01-16');
+      assert.equal(await page.locator('#b089-date-help').textContent(),c.dateError.replace('{date}',fullDate));
       await field.fill('2027-01-10');await button(c.send).click();await button(c.modify).waitFor();
+      assert.equal(await page.getByTestId('b089-intent').locator('h2').textContent(),c.notice.replace('{date}','1/10').replace('{company}',props.company));
       assert.equal(writes[0].action,'file');assert.equal(writes[0].form.plannedOn,'2027-01-10');
       await button(c.modify).click();await button(c.decline).click();await field.fill('2027-01-12');await button(c.send).click();await button(c.withdraw).waitFor();
       assert.equal(writes[1].action,'change');assert.equal(writes[1].form.expectedRevision,1);

@@ -11,6 +11,10 @@ type Load = { state: 'ready'; view: TenantIntentView } | { state: 'error' | 'loa
 type Props = { initial: Load; leaseId: string; company: string; locale: Locale; home?: boolean };
 const fill = (line: string, values: Record<string,string>) => line.replace(/\{([^}]+)\}/g, (match, key) => values[key] ?? match);
 const endpoint = '/api/tenant-intent';
+const monthDay = (d: string) => `${Number(d.slice(5,7))}/${Number(d.slice(8,10))}`;
+export function intentDateRangeText(line: string, view: Pick<TenantIntentView, 'calendar' | 'endDate'>, locale: Locale) {
+  return fill(line, {date:formatDate(view.endDate, locale, view.calendar, dictionary(locale))});
+}
 export function TenantIntentLoading() {
   return <div className="t-b089-loading" aria-busy="true" aria-label={c.loading}><div className="t-ls-skel t-ls-skel-lead" aria-hidden="true"/><div className="t-ls-skel t-ls-skel-card" aria-hidden="true"/></div>;
 }
@@ -105,13 +109,15 @@ export function TenantIntent({ initial, leaseId, company, locale, home = false }
   const choose = (choice: IntentChoice, event: React.MouseEvent<HTMLButtonElement>) => {
     setRetryCommand(null);
     if (choice === 'decline') openSheet('date', event, editing && view.choice === 'decline' ? plannedOn ?? '' : '');
+    else if (editing && choice === view.choice) {setEditing(false);setError(null);}
     else void submit(command(view.choice ? 'change' : 'answer', choice));
   };
-  const saved = view.choice === 'renew' ? text(c.renewed) : view.choice === 'undecided' ? c.uncertain :
-    plannedOn ? text(c.notice, plannedOn) : null;
+  const savedText = (line: string, d = view.endDate) => fill(line, {company, date:monthDay(d)});
+  const saved = view.choice === 'renew' ? savedText(c.renewed) : view.choice === 'undecided' ? savedText(c.uncertain) :
+    plannedOn ? savedText(c.notice, plannedOn) : null;
   const co = view.answererName && view.recordedOn && view.choice && (view.choice !== 'decline' || plannedOn)
     ? fill(view.choice === 'renew' ? c.coRenew : view.choice === 'undecided' ? c.coUndecided : c.coNotice,
-      { '名字':view.answererName, 'M/D':format(view.recordedOn), date:plannedOn ? format(plannedOn) : '', company }) : null;
+      { '名字':view.answererName, 'M/D':monthDay(view.recordedOn), date:plannedOn ? monthDay(plannedOn) : '', company }) : null;
   const retry = () => {
     if (!retryCommand) return;
     void submit(pending.current ?? command(retryCommand.action, retryCommand.form.choice, retryCommand.form.plannedOn));
@@ -144,11 +150,12 @@ export function TenantIntent({ initial, leaseId, company, locale, home = false }
       {sheet === 'date' ? <>
         <input ref={field} type="date" aria-label={c.date} aria-describedby="b089-date-help" aria-invalid={error === 'date'} value={date} min={view.today} max={view.endDate}
           disabled={busy || frozen} onChange={e => {setDate(e.target.value);setError(null);setRetryCommand(null);}}/>
-        <p id="b089-date-help" role={error === 'date' ? 'alert' : undefined}>{text(error === 'date' ? c.dateError : c.dateHelp)}</p>
+        <p id="b089-date-help" role={error === 'date' ? 'alert' : undefined}>{intentDateRangeText(error === 'date' ? c.dateError : c.dateHelp, view, locale)}</p>
       </> : <p>{text(c.withdrawHelp)}</p>}
       <div className="t-b089-actions">
         <button className="t-b089-primary" disabled={busy || frozen} onClick={() => {
           if (sheet === 'withdraw') void submit(command('withdraw'));
+          else if (editing && view.choice === 'decline' && date === plannedOn) {closeSheet();setEditing(false);setRetryCommand(null);}
           else if (!validMoveOutDate(date, view)) {setError('date');field.current?.focus();}
           else void submit(command(view.choice ? 'change' : 'file','decline',date));
         }}>{sheet === 'date' ? c.send : c.confirmWithdraw}</button>
