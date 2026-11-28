@@ -5,6 +5,7 @@ import { Client } from 'pg';
 import { r3moAction, uploadR3mo, type R3moCommand, type R3moDeps } from './b011-r3mo';
 import { prepareRefundProofUpload, uploadRefundProofBytes, openRefundProof } from './deposit-settlement-refund-proof';
 import { svc } from './db';
+import { receiptAction } from './b011-receipts';
 import { ORG_ID, USERS } from './ids';
 import { resetAndSeed } from './seed';
 import { cloneTestDatabase } from './test-database-clone';
@@ -18,8 +19,8 @@ disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
 let db: Client, leaseId: string;
 const sessions = {} as Record<'admin'|'manager'|'accountant'|'maintenance', Session>;
-// MGT-110 is NOT BUILT on main. Synthetic receipt-source seam only; all settlement gateways use the real DB.
-const deps: R3moDeps = { v3: async () => true, receipts: async () => ({ state: 'ready', amountsMinor: ['60','40'] }) };
+// Spec-Change: PR-097(a), MGT-110-AC1..4: real receipt source (recorded below); SQL owns the open amount.
+const deps: R3moDeps = { v3: async () => true };
 const reason = (r: object) => 'reason' in r ? r.reason : undefined;
 const run = (command: R3moCommand, role: keyof typeof sessions = 'admin') => r3moAction(sessions[role], async () => command, deps);
 test.before(async () => {
@@ -40,6 +41,8 @@ test.after(async () => { try { await db?.end(); } finally { await clone?.cleanup
 
 // These are real DB gateways with an in-memory private-object seam: no external upload or send.
 test('MGT-168-AC5/AC6 cancel, draft evidence release, immutable sent history, proof attach/download and staff matrix',async()=>{
+ await db.query('UPDATE public.leases SET deposit_amount_minor=greatest(deposit_amount_minor,100) WHERE id=$1',[leaseId]);
+ assert.equal((await receiptAction(sessions.admin,async()=>({action:'record',form:{requestId:randomUUID(),leaseId,amountMinor:'100',receivedOn:'2026-11-26'}}))).status,'saved');
  const opened=await run({action:'open',form:{leaseId,requestId:randomUUID()}});assert.ok(opened.ok&&'settlementId' in opened&&'revision' in opened&&opened.revision);
  const settlementId=opened.settlementId;let revision=opened.revision;
  const target=()=>({leaseId,settlementId,requestId:randomUUID(),expectedRevision:revision});
@@ -55,7 +58,7 @@ test('MGT-168-AC5/AC6 cancel, draft evidence release, immutable sent history, pr
  await uploadR3mo(sessions.admin,async()=>({leaseId,settlementId,lineId:originalLine,intentId:initial.intentId as string}),async()=>bytes,{...deps,...storage});
  const initialLink=await run({action:'attach',form:{...target(),lineId:originalLine,evidenceId:randomUUID(),source:{kind:'settlement_upload',completedUploadId:initial.intentId}}});
  assert.ok(initialLink.ok&&'revision' in initialLink&&initialLink.revision);revision=initialLink.revision;
- const sent=await run({action:'send',uploadsPending:false,form:{...target(),expectedDepositMinor:'100',expectedTotalDeductionMinor:'10',expectedLineCount:1}});
+ const sent=await run({action:'send',uploadsPending:false,form:{...target(),expectedReceiptSourceRevision:'1',expectedDepositMinor:'100',expectedTotalDeductionMinor:'10',expectedLineCount:1}});
  assert.ok(sent.ok&&'revision' in sent&&sent.revision);revision=sent.revision;
  const original=(await db.query('SELECT to_jsonb(v) value FROM app.deposit_settlement_versions v WHERE settlement_id=$1',[settlementId])).rows;
 

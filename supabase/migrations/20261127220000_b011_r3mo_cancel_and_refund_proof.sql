@@ -5,10 +5,11 @@
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
+-- Superset of 20261127100000_b011_mgt110_receipts.sql (receipt ops) plus R3-MO cancel/detach/restore/refund-proof ops.
 ALTER TABLE app.b011_requests DROP CONSTRAINT b011_requests_op_check,
- ADD CONSTRAINT b011_requests_op_check CHECK(op IN ('open','save_line','remove_line','set_deposit','begin_correction','cancel_correction','send','record_refund','record_topup','prepare_evidence','attach_evidence','detach_evidence','restore_evidence','prepare_refund_proof'));
+ ADD CONSTRAINT b011_requests_op_check CHECK(op IN ('open','save_line','remove_line','set_deposit','begin_correction','send','record_refund','record_topup','prepare_evidence','attach_evidence','record_deposit_receipt','correct_deposit_receipt','void_deposit_receipt','refresh_deposit','prepare_receipt_proof','cancel_correction','detach_evidence','restore_evidence','prepare_refund_proof'));
 ALTER TABLE app.deposit_settlement_revisions DROP CONSTRAINT b011_revision_operation,
- ADD CONSTRAINT b011_revision_operation CHECK(operation IN ('open','save_line','remove_line','set_deposit','begin_correction','cancel_correction','send','record_refund','record_topup','attach_evidence','detach_evidence','restore_evidence','add_line','update_line'));
+ ADD CONSTRAINT b011_revision_operation CHECK(operation IN ('open','save_line','remove_line','set_deposit','begin_correction','send','record_refund','record_topup','attach_evidence','add_line','update_line','record_deposit_receipt','correct_deposit_receipt','void_deposit_receipt','refresh_deposit','cancel_correction','detach_evidence','restore_evidence'));
 ALTER TABLE app.deposit_settlement_evidence ADD COLUMN detached_at timestamptz;
 CREATE INDEX b011_evidence_asset_links ON app.deposit_settlement_evidence(asset_id);
 -- Private release ledger: storage deletion is deliberately not performed in a transaction.

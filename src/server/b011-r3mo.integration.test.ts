@@ -57,7 +57,7 @@ test('MGT-107-AC2 / MGT-168-AC3 all action adapters: roles, replay/conflict, par
  const staleEdit=()=>({action:'edit' as const,form:{...target(),expectedRevision:'1',op:'save_line' as const,lineId,category:'Late',amountMinor:'2',lastEditorName:'unverified browser'}});
  const stale=await run(staleEdit());
  assert.equal(reason(stale),'stale'); assert.ok('lastEditorName' in stale); assert.equal(stale.lastEditorName,managerName.trim());
- const staleSend=await run({action:'send',uploadsPending:false,form:{...target(),expectedRevision:'1',expectedDepositMinor:'100',expectedTotalDeductionMinor:'20',expectedLineCount:1}},'accountant');
+ const staleSend=await run({action:'send',uploadsPending:false,form:{...target(),expectedRevision:'1',expectedReceiptSourceRevision:'1',expectedDepositMinor:'100',expectedTotalDeductionMinor:'20',expectedLineCount:1}},'accountant');
  assert.equal(reason(staleSend),'stale');assert.ok('lastEditorName' in staleSend);assert.equal(staleSend.lastEditorName,managerName.trim());
  const staleBatch=await run({action:'saveDraft',lines:[{clientId:'one',form:staleEdit().form}]});
  assert.ok('rows' in staleBatch&&staleBatch.rows);const staleRow=staleBatch.rows[0].result;
