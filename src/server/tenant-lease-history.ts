@@ -44,6 +44,28 @@ export async function tenantEndedLeaseList(s:Session,cursor?:string):Promise<Ten
  }),{orgId:s.orgId,environment:s.environment},{readOnly:true});}catch(error){logServerError('tenant_ended_lease_list',error);return unavailable;}
 }
 
+export type TenantLatestClosedLeaseForHandover = {state:'ready';leaseId:string|null}|{state:'unavailable'};
+
+/** Handover only: latest actual closure date first (unknown dates last), then latest id as a stable tie-break. */
+export async function tenantLatestClosedLeaseForHandover(s:Session):Promise<TenantLatestClosedLeaseForHandover> {
+ try {
+  s = await guardEffectiveSession(s, null);
+  if(!valid(s))return unavailable;
+  return await tx(s.userId,async c=>withEffectiveAuthority(c, s, null, async () => {
+   if(!await currentContext(c,s))return unavailable;
+   const result=await c.query<{lease_id:string}>(`SELECT l.id::text lease_id FROM public.leases l JOIN public.organizations o ON o.id=l.org_id
+    WHERE ${context} AND l.org_id=o.id AND l.status IN ('ended','terminated') AND app.is_lease_tenant(l.id)
+    AND EXISTS (SELECT 1 FROM public.lease_parties lp JOIN public.contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id WHERE lp.org_id=l.org_id AND lp.lease_id=l.id AND lp.role IN ('primary','co_tenant') AND c.user_id=$2::uuid AND c.is_tenant AND c.archived_at IS NULL)
+    AND o.feature_flags->'handover_records'='true'::jsonb
+    AND EXISTS (SELECT 1 FROM public.platform_settings p WHERE p.key='handover_records' AND p.value->'enabled'='true'::jsonb
+      AND jsonb_typeof(p.value->'allowed_org_ids')='array' AND p.value->'allowed_org_ids' @> jsonb_build_array(o.id::text))
+    ORDER BY coalesce(l.terminated_on,l.end_date) DESC NULLS LAST,l.id DESC LIMIT 1`,args(s));
+   if(!await currentContext(c,s))return unavailable;
+   return {state:'ready',leaseId:result.rows[0]?.lease_id??null};
+  }),{orgId:s.orgId,environment:s.environment},{readOnly:true});
+ }catch(error){logServerError('tenant_latest_closed_lease_for_handover',error);return unavailable;}
+}
+
 export async function tenantEndedLeaseDetail(s:Session,leaseId:string):Promise<TenantEndedLeaseDetail> {
   s = await guardEffectiveSession(s, null);
  if(!valid(s)||typeof leaseId!=='string'||!isUuid(leaseId))return unavailable;

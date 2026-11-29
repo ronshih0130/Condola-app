@@ -11,7 +11,7 @@ import { displaySampleName } from "../../../server/sandbox-data";
 import type { Session } from "../../../server/types";
 import { FirstPeriodSummary } from "../../first-period-summary";
 import { PdfDownloadButton } from "../../pdf-download-button";
-import { TenantHandoverLeaseEntry } from "./handover-entry";
+import { TenantClosedLeaseHandoverEntry, TenantHandoverLeaseEntry } from "./handover-entry";
 import { tenantIntentEntry } from "./intent-entry";
 import { TenantLeaseError, TenantLeaseLoading, TenantLeaseV3 } from "./lease";
 
@@ -77,6 +77,11 @@ async function TenantLeaseBody({ session, leaseId, intentEnabled = false }: Prop
 /** DS-2: keep only the already-authorized TEN-58 handover entry for the closed lease. */
 export function TenantLeaseHandoverOnly({ session, leaseId }: Pick<Props, "session" | "leaseId">) {
   return <><p>{B089_COPY.noLease}</p><TenantHandoverLeaseEntry session={session} leaseId={leaseId} /></>;
+}
+
+/** NOLEASE entry: selection is deferred to the server GET, never cookie-less admission here. */
+export function TenantLeaseHandoverSelection({ session }: Pick<Props, "session">) {
+  return <><p>{B089_COPY.noLease}</p><TenantClosedLeaseHandoverEntry locale={session.locale} /></>;
 }
 
 export function TenantLeaseV3Route(props: Props) {
