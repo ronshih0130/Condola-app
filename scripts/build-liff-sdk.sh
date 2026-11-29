@@ -15,7 +15,8 @@ got="$(node -e "const l=require('$tmp/package-lock.json');const p=l.packages['no
 [ "$got" = "$LIFF_VERSION $LIFF_INTEGRITY" ] || { echo "build-liff-sdk: lockfile does not pin @line/liff@${LIFF_VERSION} with the reviewed integrity" >&2; exit 1; }
 printf "export { default } from '@line/liff';\n" > "$tmp/entry.mjs"
 # esbuild ships a native binary in an optional dependency; with --ignore-scripts it is resolved directly.
-"$tmp/node_modules/.bin/esbuild" "$tmp/entry.mjs" --bundle --format=esm --platform=browser --target=es2019 --minify \
+# Unset ESBUILD_BINARY_PATH so the launcher cannot be pointed at a different binary.
+env -u ESBUILD_BINARY_PATH "$tmp/node_modules/.bin/esbuild" "$tmp/entry.mjs" --bundle --format=esm --platform=browser --target=es2019 --minify \
   --legal-comments=eof --log-level=warning --outfile="$tmp/out.js"
 { printf '/* LINE LIFF SDK @line/liff@%s (%s), bundled by scripts/build-liff-sdk.sh. Do not edit by hand. */\n' "$LIFF_VERSION" "$LIFF_INTEGRITY"; cat "$tmp/out.js"; } > public/line-liff-sdk.js
 echo "built public/line-liff-sdk.js ($(wc -c < public/line-liff-sdk.js | tr -d ' ') bytes) from @line/liff@${LIFF_VERSION}"
