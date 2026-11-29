@@ -52,21 +52,12 @@ async function delivery(c: Client, req: LinePush, ctx: Context, channel: "line" 
     channel === "line" ? req.channelId : null, channel, channel === "line" ? "line_captured" : "b028_email",
     status, reason, counted, claim]);
 }
-/** Bound every decision, fallback, expiry and settlement transaction before any push SQL. */
-function pushTransaction(env: LineEnv) {
-  const transaction = handoffTransaction(env);
-  return <T>(userId: string | null, fn: (c: Client) => Promise<T>) => transaction(userId, async c => {
-    await c.query("SET LOCAL lock_timeout='3s'");
-    await c.query("SET LOCAL statement_timeout='8s'");
-    return fn(c);
-  });
-}
 export const LINE_TRANSPORT_TIMEOUT_MS = 10_000;
 /** Called by the authorized local notification worker even when no retry is requested.
  * Never sends LINE or Email itself; only enqueues durable B-028 fallback claims. */
 export async function expireLinePushes(orgId: string, env: LineEnv = process.env) {
   if (!readLineConfig(env).platformEnabled) return 0;
-  const svc = pushTransaction(env);
+  const svc = handoffTransaction(env);
   return svc(null, async c => (await c.query<{ expired: number }>(
     "SELECT app.b033_push_expire($1) AS expired", [orgId])).rows[0].expired);
 }
@@ -98,7 +89,7 @@ const FALLBACK_SQL = {
 } as const;
 export async function dispatchLinePush(req: LinePush, transport: Pick<LineTransport, "push">, env: LineEnv = process.env,
   options: { timeoutMs?: number; authorize?: LinePushAuthorize | LinePushAuthorizeCheck; fallbackGateway?: keyof typeof FALLBACK_SQL } = {}) {
-  const svc = pushTransaction(env);
+  const svc = handoffTransaction(env);
   const config = readLineConfig(env), owner = randomUUID();
   let ctx: Context | undefined;
   let reservation: Reservation | undefined;
