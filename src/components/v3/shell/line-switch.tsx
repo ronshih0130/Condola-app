@@ -27,7 +27,7 @@ export function useLineSwitch(enabled: boolean, onAutoOpen: () => void, initial?
  }, [view]);
  return { view, failed, load, close };
 }
-export async function selectLineSwitch(row: SwitchRow, csrf: string, deps = { fetch, navigate: (path: string) => window.location.assign(path) }) {
+export async function selectLineSwitch(row: SwitchRow, csrf: string, deps = { fetch: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init), navigate: (path: string) => window.location.assign(path) }) {
  const response = await deps.fetch("/api/line/switch", { method: "POST", credentials: "same-origin", cache: "no-store", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "select", ref: row.ref, csrf }) });
  if (!response.ok) throw new Error("unavailable");
  const result = await response.json();
