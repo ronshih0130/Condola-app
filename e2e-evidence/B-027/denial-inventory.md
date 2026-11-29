@@ -56,6 +56,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 
 | Route source | Coverage |
 |---|---|
+| src/app/(line)/liff/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/(line)/o/liff/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/(line)/t/liff/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/(line)/v/liff/job/route.ts:1 | Enumerated only; outside representative selection |
@@ -88,6 +89,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/import/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/join/accept/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/line/bind/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/line/entry/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/line/flows/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/line/identity/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/line/invites/accept/route.ts:1 | Enumerated only; outside representative selection |
@@ -98,6 +100,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/line/portal/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/line/reauth/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/line/session/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/line/switch/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/line/vendor-job/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/line/webhook/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/m/rooms/[roomId]/staff-invite/[[...view]]/route.ts:1 | Enumerated only; outside representative selection |
