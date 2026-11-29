@@ -23,7 +23,7 @@ BEGIN
  RETURN NEW;
 END $$;
 CREATE FUNCTION app.b033_liff_configure_unified(p_channel uuid,p_liff_id text) RETURNS void
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app SET lock_timeout='3s' SET statement_timeout='8s' AS $$
 BEGIN
  IF p_liff_id IS NULL OR p_liff_id !~ '^[0-9]{6,20}-[A-Za-z0-9_-]{1,64}$' THEN
   RAISE EXCEPTION 'invalid_request' USING ERRCODE='P0033'; END IF;
@@ -54,7 +54,7 @@ EXCEPTION WHEN invalid_datetime_format OR datetime_field_overflow THEN RETURN fa
 END $$;
 CREATE FUNCTION app.b033_liff_entry_config(p_org uuid,p_persona text)
 RETURNS TABLE(channel_id uuid,liff_id text,mode text)
-LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,public,app SET lock_timeout='3s' SET statement_timeout='8s' AS $$
  SELECT ch.id,CASE WHEN app.b033_unified_enabled(p_org) THEN ch.liff_id
   ELSE CASE p_persona WHEN 'tenant' THEN ch.liff_id_tenant WHEN 'owner' THEN ch.liff_id_owner WHEN 'vendor' THEN ch.liff_id_vendor END END,
   CASE WHEN app.b033_unified_enabled(p_org) THEN 'unified' ELSE 'legacy' END
@@ -74,7 +74,7 @@ REVOKE ALL ON app.b033_liff_preferences FROM PUBLIC,anon,authenticated,service_r
 -- No client policy or table grant: all reads/writes use the service-only gateways below.
 CREATE FUNCTION app.b033_liff_bound(p_channel uuid,p_hash text)
 RETURNS TABLE(identity_id uuid,user_id uuid,org_id uuid,persona text)
-LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,public,app SET lock_timeout='3s' SET statement_timeout='8s' AS $$
  SELECT DISTINCT i.id,i.user_id,al.org_id,al.persona
  FROM app.b033_line_identities i JOIN public.line_account_links al ON al.login_identity_id=i.id AND al.line_channel_id=i.line_channel_id
  WHERE i.line_channel_id=p_channel AND i.provider_user_hash=p_hash AND i.status='linked' AND i.unlinked_at IS NULL
@@ -85,14 +85,14 @@ LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
 $$;
 CREATE FUNCTION app.b033_liff_preference(p_channel uuid,p_hash text)
 RETURNS TABLE(org_id uuid,persona text,show_switch boolean)
-LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,public,app SET lock_timeout='3s' SET statement_timeout='8s' AS $$
  SELECT pref.org_id,pref.persona,pref.show_switch FROM app.b033_liff_preferences pref
  JOIN app.b033_liff_bound(p_channel,p_hash) ctx ON ctx.identity_id=pref.identity_id
   AND ctx.org_id=pref.org_id AND ctx.persona=pref.persona
 $$;
 -- Called only after an ordinary B-033 admission. Rechecks identity/link/portal and the real session.
 CREATE FUNCTION app.b033_liff_remember(p_session_hash text,p_flow uuid,p_identity uuid) RETURNS void
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app SET lock_timeout='3s' SET statement_timeout='8s' AS $$
 DECLARE v_flow app.b033_line_flows%ROWTYPE; v_session public.auth_sessions%ROWTYPE;
 BEGIN
  SELECT f.* INTO v_flow FROM app.b033_line_flows f WHERE f.id=p_flow AND f.entry_unified AND f.kind<>'esign_identity';
@@ -112,7 +112,7 @@ BEGIN
  ON CONFLICT(session_id) DO UPDATE SET identity_id=excluded.identity_id,flow_id=excluded.flow_id;
 END $$;
 CREATE FUNCTION app.b033_liff_dismiss(p_session_hash text) RETURNS void
-LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,public,app SET lock_timeout='3s' SET statement_timeout='8s' AS $$
  UPDATE app.b033_liff_preferences pref SET show_switch=false
  FROM public.auth_sessions s JOIN app.b033_line_sessions ls ON ls.session_id=s.id
  JOIN app.b033_line_identities i ON i.id=ls.identity_id AND i.user_id=s.user_id
@@ -121,7 +121,9 @@ LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
    WHERE ctx.org_id=pref.org_id AND ctx.persona=pref.persona)
 $$;
 
--- Latest merged body: 20261107090000_b037_line_rent_pushes.sql; only LIFF ID/mode projection changes.
+-- Preserve main exactly: unified link selection happens in linePushEntryOn after prepare.
+-- The legacy ID must survive a rollout change between prepare and URL construction.
+-- Latest merged body: 20261107090000_b037_line_rent_pushes.sql.
 CREATE OR REPLACE FUNCTION app.b037_prepare(p_org uuid,p_claim uuid,p_instant timestamptz)
 RETURNS TABLE(state text,reason text,notification_id uuid,channel_id uuid,link_id uuid,recipient_contact_id uuid,
  kind text,locale text,company text,amount_minor bigint,currency text,due_date text,liff_id text,line_reason text)
@@ -212,7 +214,7 @@ BEGIN
   WHEN v_friend IS NOT TRUE THEN 'line_unfollowed' WHEN v_opt IS NOT TRUE THEN 'line_opt_out' END;
  RETURN QUERY SELECT 'eligible'::text,NULL::text,c.notification_id,v_channel,v_link,c.recipient_contact_id,c.kind,n.locale,o.name::text,
   CASE WHEN e.invoice_id IS NULL THEN p.amount_minor ELSE iv.balance_minor END::bigint,
-  coalesce(iv.currency,p.currency)::text,iv.due_date::text,(SELECT cfg.liff_id FROM app.b033_liff_entry_config(p_org,'tenant') cfg),v_line
+  coalesce(iv.currency,p.currency)::text,iv.due_date::text,ch.liff_id_tenant,v_line
   FROM public.notifications n JOIN public.organizations o ON o.id=n.org_id
   LEFT JOIN public.invoices iv ON iv.id=e.invoice_id AND iv.org_id=n.org_id
   LEFT JOIN public.payments p ON p.id=e.payment_id AND p.org_id=n.org_id
@@ -220,7 +222,8 @@ BEGIN
   WHERE n.org_id=p_org AND n.id=c.notification_id;
 END $$;
 
--- Latest merged body: 20261107100000_b038_line_repair_pushes.sql; only LIFF ID/mode projection changes.
+-- Preserve main exactly; keep the legacy ID for the bounded push-only entry resolver.
+-- Latest merged body: 20261107100000_b038_line_repair_pushes.sql.
 CREATE OR REPLACE FUNCTION app.b038_repair_context(p_org uuid, p_notification uuid, p_token text)
 RETURNS TABLE(authority text, channel_id uuid, liff_id text, locale text, kind text,
  ticket_number int, status_to text, version_no bigint)
@@ -241,7 +244,7 @@ BEGIN
   RETURN QUERY SELECT 'superseded'::text,v_channel,NULL::text,NULL::text,r.source_kind,NULL::int,NULL::text,NULL::bigint; RETURN;
  END IF;
  RETURN QUERY SELECT 'ok'::text, v_channel,
-  (SELECT cfg.liff_id FROM app.b033_liff_entry_config(p_org,r.persona) cfg),
+  (SELECT CASE r.persona WHEN 'tenant' THEN ch.liff_id_tenant ELSE ch.liff_id_owner END FROM public.line_channels ch WHERE ch.id=v_channel),
   n.locale, r.source_kind, t.ticket_number,
   (SELECT tc.status_to::text FROM public.ticket_comments tc WHERE r.source_kind='ticket_status' AND tc.org_id=p_org AND tc.id=r.source_id),
   (SELECT v.version_no FROM app.b013_estimate_versions v WHERE v.org_id=p_org AND v.id=r.version_id)

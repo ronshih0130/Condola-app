@@ -61,7 +61,7 @@ export function vendorShellArea(current: ReturnType<typeof vendorShellCurrent>, 
   return vendorShellTitle(current, locale);
 }
 
-export function VendorShellV3({ children, initialLineSwitch, locale, name, company, notifications = false }: { children: ReactNode; initialLineSwitch?: LineSwitchView | null; locale: Locale; name: string; company: string; notifications?: boolean }) {
+export function VendorShellV3({ children, initialLineSwitch, lineSwitchEnabled, locale, name, company, notifications = false }: { children: ReactNode; initialLineSwitch?: LineSwitchView | null; lineSwitchEnabled?: boolean; locale: Locale; name: string; company: string; notifications?: boolean }) {
   const path = usePathname() || VENDOR_WORKBENCH.home;
   const token = vendorTokenCopy(locale);
   const navCopy = brandV3NavigationCopy(locale);
@@ -72,7 +72,7 @@ export function VendorShellV3({ children, initialLineSwitch, locale, name, compa
   return <>
     {/* eslint-disable-next-line @next/next/no-css-tags -- ON-only vendor workbench stylesheet, scoped like the other v3 page sheets */}
     <link rel="stylesheet" href="/brand/v3/vendor.css" />
-    <ShellV3 initialLineSwitch={initialLineSwitch} areas={[...areas, ...more]} tabs={tabs} path={path} currentId={current} moreOn={current === "account"} moreEntries={more}
+    <ShellV3 lineSwitchEnabled={lineSwitchEnabled} initialLineSwitch={initialLineSwitch} areas={[...areas, ...more]} tabs={tabs} path={path} currentId={current} moreOn={current === "account"} moreEntries={more}
       locale={locale} name={name} party="v" company={company} brand={token.brand}
       context={(name.trim() ? token.context : token.contextNoName).replace("{name}", name.trim()).replace("{company}", company)}
       title={vendorShellArea(current, locale)}

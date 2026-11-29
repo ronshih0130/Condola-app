@@ -1,3 +1,5 @@
+import { lineStaffContexts, sortSwitchContexts } from "./context-order";
+export { sortSwitchContexts } from "./context-order";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import type { Client } from "pg";
@@ -51,20 +53,12 @@ async function switchContexts(c: Client, sessionToken: string, channelId: string
    WHERE lp.org_id=$1 AND lp.role IN ('primary','co_tenant') AND l.status='active' ORDER BY unit`, [ctx.org_id, session.user_id])).rows.map(row => row.unit).join(" / ") : undefined;
   contexts.push({ ...ctx, company, unit: units, staff: false });
  }
- const staff = (await c.query<{ org_id: string; persona: string; company: string; sample_allowed: boolean }>(`SELECT m.org_id,m.role::text persona,o.name company,
-  (m.role IN ('admin','manager','accountant') AND NOT EXISTS(SELECT 1 FROM app.b017_assignments a WHERE a.org_id=m.org_id AND a.user_id=m.user_id AND a.role_id IS NOT NULL)) sample_allowed
-  FROM org_members m JOIN organizations o ON o.id=m.org_id WHERE m.user_id=$1 AND m.status='active' AND o.environment='live'
-  ORDER BY o.name,m.role`, [session.user_id])).rows;
+ const staff = await lineStaffContexts(c, session.user_id);
  contexts.push(...staff.map(row => ({ ...row, identity_id: identity.id, user_id: session.user_id, staff: true })));
  const sample = staff.find(row => row.sample_allowed);
  if (sample) contexts.push({ ...sample, persona: "staff-sample", identity_id: identity.id, user_id: session.user_id, staff: true, sample: true });
  const preference = (await c.query<{ org_id: string; persona: string; show_switch: boolean }>("SELECT * FROM app.b033_liff_preference($1,$2)", [identity.line_channel_id, identity.provider_user_hash])).rows[0];
  return { contexts, preference };
-}
-export function sortSwitchContexts<T extends { staff: boolean; persona: string; org_id: string; company: string; sample?: boolean }>(rows: T[], currentOrg?: string) {
- const order: Record<string, number> = { tenant: 1, owner: 2, vendor: 3 };
- return [...rows].sort((a, b) => (a.sample ? 4 : a.staff ? 0 : order[a.persona]) - (b.sample ? 4 : b.staff ? 0 : order[b.persona])
-  || Number(b.org_id === currentOrg) - Number(a.org_id === currentOrg) || a.company.localeCompare(b.company) || a.persona.localeCompare(b.persona));
 }
 export type LineSwitchView = { rows: SwitchRow[]; autoOpen: boolean; csrf: string };
 export async function readLineSwitchView(request: Request, admission: NonNullable<Awaited<ReturnType<typeof unifiedEntryAdmission>>>, proof: BrowserProof): Promise<LineSwitchView> {

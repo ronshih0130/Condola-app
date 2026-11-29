@@ -33,7 +33,7 @@ export function tenantShellContext(view: Pick<TenantShellView, "name" | "place">
   return name ? copy.contextNoPlace.replace("{name}", name) : "";
 }
 
-export function TenantShellV3({ children, initialLineSwitch, locale, view }: { children: ReactNode; initialLineSwitch?: LineSwitchView | null; locale: Locale; view: TenantShellView }) {
+export function TenantShellV3({ children, initialLineSwitch, lineSwitchEnabled, locale, view }: { children: ReactNode; initialLineSwitch?: LineSwitchView | null; lineSwitchEnabled?: boolean; locale: Locale; view: TenantShellView }) {
   const path = usePathname() || "/t";
   const copy = brandV3TenantHomeCopy(locale);
   const t = makeT(locale);
@@ -45,7 +45,7 @@ export function TenantShellV3({ children, initialLineSwitch, locale, view }: { c
   return <>
     {/* eslint-disable-next-line @next/next/no-css-tags -- ON-only tenant stylesheet, scoped like the other v3 page sheets */}
     <link rel="stylesheet" href="/brand/v3/tenant.css" />
-    <ShellV3 initialLineSwitch={initialLineSwitch} areas={areas} tabs={[...tabs, { id: "more", href: "", label: copy.tabs.more, icon: "more" }]} path={path} currentId={current}
+    <ShellV3 lineSwitchEnabled={lineSwitchEnabled} initialLineSwitch={initialLineSwitch} areas={areas} tabs={[...tabs, { id: "more", href: "", label: copy.tabs.more, icon: "more" }]} path={path} currentId={current}
       moreOn={more.some(entry => entry.id === current)} moreEntries={more}
       locale={locale} name={view.name} party="t" company={view.company}
       brand={brandV3NavigationCopy(locale).brandParty.replace("{brand}", t("i_brand")).replace("{party}", party)}

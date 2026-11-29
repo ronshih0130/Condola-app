@@ -8,8 +8,8 @@ import { brandV3Copy, brandV3NavigationCopy, brandV3OwnerShellCopy, brandV3Shell
 import { pathWithin, type OwnerNavigationV3 } from "../../../server/nav-v3";
 import { ShellV3, type ShellEntry } from "./shared-shell";
 
-export function OwnerShellV3({ children, initialLineSwitch, locale, name, firm, navigation, canSwitchToTenant = false }: {
-  children: ReactNode; initialLineSwitch?: LineSwitchView | null; locale: Locale; name: string; firm: string; navigation: OwnerNavigationV3; canSwitchToTenant?: boolean;
+export function OwnerShellV3({ children, initialLineSwitch, lineSwitchEnabled, locale, name, firm, navigation, canSwitchToTenant = false }: {
+  children: ReactNode; initialLineSwitch?: LineSwitchView | null; lineSwitchEnabled?: boolean; locale: Locale; name: string; firm: string; navigation: OwnerNavigationV3; canSwitchToTenant?: boolean;
 }) {
   const path = usePathname() || "/o";
   const copy = brandV3OwnerShellCopy(locale);
@@ -23,7 +23,7 @@ export function OwnerShellV3({ children, initialLineSwitch, locale, name, firm, 
     ?? (pathWithin(path, "/o/repair-policy") ? areas.find(area => area.id === "rules") : undefined);
   const tabs: ShellEntry[] = [...navigation.areas];
   if (navigation.more.length) tabs.push({ id: "more", href: "", label: navCopy.more, icon: "more" });
-  return <ShellV3 initialLineSwitch={initialLineSwitch} areas={areas} tabs={tabs} path={path} currentId={current?.id}
+  return <ShellV3 lineSwitchEnabled={lineSwitchEnabled} initialLineSwitch={initialLineSwitch} areas={areas} tabs={tabs} path={path} currentId={current?.id}
     moreOn={navigation.more.some(item => item.id === current?.id)} moreEntries={navigation.more}
     locale={locale} name={name} party="o" company={firm}
     brand={navCopy.brandParty.replace("{brand}", makeT(locale)("i_brand")).replace("{party}", party)}

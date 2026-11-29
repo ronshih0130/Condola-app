@@ -7,8 +7,8 @@ test("PLT-34-AC4 migration preserves flags, old IDs, CHECK supersets and latest 
  assert.doesNotMatch(sql, /(?:UPDATE|INSERT INTO|DELETE FROM)\s+(?:public\.)?platform_settings/i);
  assert.doesNotMatch(sql, /DROP\s+(COLUMN|CONSTRAINT)|SET\s+liff_id_(tenant|owner|vendor)|SET\s+(LOCAL\s+)?ROLE/i);
  const replacements: Record<string, [string,string][]> = {
-  b037_prepare: [["ch.liff_id_tenant", "(SELECT cfg.liff_id FROM app.b033_liff_entry_config(p_org,'tenant') cfg)"]],
-  b038_repair_context: [["(SELECT CASE r.persona WHEN 'tenant' THEN ch.liff_id_tenant ELSE ch.liff_id_owner END FROM public.line_channels ch WHERE ch.id=v_channel)", "(SELECT cfg.liff_id FROM app.b033_liff_entry_config(p_org,r.persona) cfg)"]],
+  b037_prepare: [],
+  b038_repair_context: [],
   b120_deliverable: [["CASE r.persona WHEN 'tenant' THEN ch.liff_id_tenant WHEN 'vendor' THEN ch.liff_id_vendor ELSE ch.liff_id_owner END", "(SELECT cfg.liff_id FROM app.b033_liff_entry_config(p_org,r.persona) cfg)"]],
   b120_context: [["CASE r.persona WHEN 'tenant' THEN ch.liff_id_tenant WHEN 'vendor' THEN ch.liff_id_vendor ELSE ch.liff_id_owner END", "(SELECT cfg.liff_id FROM app.b033_liff_entry_config(p_org,r.persona) cfg)"], ["'liffId',liff,", "'liffId',liff,'liffMode',CASE WHEN app.b033_unified_enabled(p_org) THEN 'unified' ELSE 'legacy' END,"]],
  };

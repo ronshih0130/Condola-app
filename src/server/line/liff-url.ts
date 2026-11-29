@@ -32,6 +32,18 @@ export async function lineEntryConfigOn(c: Client, orgId: string, persona: LineP
  if (!row) rejectLine(404, "not_found");
  return row;
 }
+/** Pushes preserve the legacy ID even with portal OFF or a reservation's unselected channel.
+ * Missing unified configuration is an unavailable link, not an exception before B-033 fallback. */
+export async function linePushEntryOn(c: Client, orgId: string, persona: LinePersona, channelId: string | null, legacyId: string | null) {
+ // Producer transactions may have no statement limit; bound the new metadata/config reads too.
+ await c.query("SET LOCAL lock_timeout='3s'");
+ await c.query("SET LOCAL statement_timeout='8s'");
+ const enabled = (await c.query<{ enabled: boolean }>("SELECT app.b033_unified_enabled($1) AS enabled", [orgId])).rows[0]?.enabled === true;
+ if (!enabled) return { mode: "legacy" as const, liffId: legacyId };
+ const row = (await c.query<{ channelId: string; liffId: string | null }>(
+  'SELECT channel_id AS "channelId",liff_id AS "liffId" FROM app.b033_liff_entry_config($1,$2)', [orgId, persona])).rows[0];
+ return { mode: "unified" as const, liffId: row?.channelId === channelId && LIFF_ID.test(row.liffId ?? "") ? row.liffId : null };
+}
 export type LiffSelectors = { kind: "bare" } | { kind: "flow"; portal: LinePersona; flow: string }
  | { kind: "portal"; portal: LinePersona; org: string; next?: string; mode?: "manage" };
 /** Parse restored app parameters once, only AFTER SDK init. SDK keys are not routing authority. */

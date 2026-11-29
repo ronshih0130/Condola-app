@@ -1,3 +1,4 @@
+import { lineStaffContexts, sortSwitchContexts } from "./context-order";
 import { NextResponse } from "next/server";
 import { makeT, type Locale } from "../../i18n";
 import { lineTenantCopy } from "../../i18n/line-tenant";
@@ -16,13 +17,14 @@ import { providerUserHash, type SecretResolver } from "./webhook";
 export type EntryAdmission = { scopes: { org_id: string; persona: LinePersona }[];
  channel: { id: string; liff_id: string; login_channel_id: string; login_channel_secret_ref: string; line_provider_id: string } };
 /** Shared OFF boundary: metadata only until an effective rollout + platform + portal scope exists. */
-export async function unifiedEntryAdmission(): Promise<EntryAdmission | null> {
+export async function unifiedEntryAdmission(scope?: { orgId: string; persona: LinePersona }): Promise<EntryAdmission | null> {
  if (!readLineConfig().platformEnabled) return null;
  try {
   return await lineTransaction(async c => {
    const scopes = (await c.query<EntryAdmission["scopes"][number]>(`SELECT o.id org_id,p.persona FROM organizations o
     CROSS JOIN (VALUES('tenant'),('owner'),('vendor')) p(persona)
-    WHERE app.b033_unified_enabled(o.id) AND app.b033_portal_enabled(o.id,p.persona)`)).rows;
+    WHERE ($1::uuid IS NULL OR o.id=$1) AND ($2::text IS NULL OR p.persona=$2)
+     AND app.b033_unified_enabled(o.id) AND app.b033_portal_enabled(o.id,p.persona)`, [scope?.orgId ?? null, scope?.persona ?? null])).rows;
    if (!scopes.length) return null;
    const channels = (await c.query<EntryAdmission["channel"]>(`SELECT id,liff_id,login_channel_id,login_channel_secret_ref,line_provider_id
     FROM line_channels WHERE mode='platform_default' AND is_active AND tenant_config_verified_at IS NOT NULL LIMIT 2`)).rows;
@@ -31,15 +33,14 @@ export async function unifiedEntryAdmission(): Promise<EntryAdmission | null> {
   });
  } catch { return null; }
 }
-export type BoundContext = { identity_id: string; user_id: string; org_id: string; persona: LinePersona };
-export function chooseBoundContext(rows: BoundContext[], last?: { org_id: string; persona: string }) {
- const order: Record<LinePersona, number> = { tenant: 0, owner: 1, vendor: 2 };
- const contexts = [...new Map(rows.map(row => [`${row.user_id}:${row.org_id}:${row.persona}`, row])).values()]
-  .sort((a, b) => order[a.persona] - order[b.persona] || a.org_id.localeCompare(b.org_id));
+export type BoundContext = { identity_id: string; user_id: string; org_id: string; persona: LinePersona; company?: string };
+export function chooseBoundContext(rows: BoundContext[], last?: { org_id: string; persona: string }, staffCount = 0) {
+ const contexts = [...new Map(rows.map(row => [`${row.user_id}:${row.org_id}:${row.persona}`, row])).values()];
  // Distinct principals cannot be merged, even if an unexpected database state exposes them.
  if (!contexts.length || new Set(contexts.map(row => row.user_id)).size !== 1) return null;
+ const ordered = sortSwitchContexts(contexts.map(context => ({ ...context, company: context.company ?? "", staff: false, context })));
  const previous = last && contexts.find(row => row.org_id === last.org_id && row.persona === last.persona);
- return { context: previous || contexts[0], showSwitch: contexts.length > 1 && !previous };
+ return { context: previous || ordered[0].context, showSwitch: contexts.length + staffCount > 1 && !previous };
 }
 export async function resolveBoundLineEntry(admission: EntryAdmission, idToken: string, sessionToken?: string, resolve: SecretResolver = resolveLocalLineSecret) {
  const ch = admission.channel;
@@ -48,10 +49,11 @@ export async function resolveBoundLineEntry(admission: EntryAdmission, idToken: 
  const subject = verifyLoginToken(idToken, secret.secret, ch.login_channel_id);
  const hash = providerUserHash(ch.line_provider_id, subject, secret.identityPepper);
  return lineTransaction(async c => {
-  const rows = (await c.query<BoundContext>('SELECT * FROM app.b033_liff_bound($1,$2)', [ch.id, hash])).rows;
+  const rows = (await c.query<BoundContext>('SELECT ctx.*,o.name AS company FROM app.b033_liff_bound($1,$2) ctx JOIN organizations o ON o.id=ctx.org_id', [ch.id, hash])).rows;
   const last = (await c.query<{ org_id: string; persona: LinePersona }>('SELECT * FROM app.b033_liff_preference($1,$2)', [ch.id, hash])).rows[0];
-  const selected = chooseBoundContext(rows, last);
-  if (!selected) return null;
+  if (!chooseBoundContext(rows, last)) return null;
+  const staff = await lineStaffContexts(c, rows[0].user_id);
+  const selected = chooseBoundContext(rows, last, staff.length)!;
   const session = await sessionOn(c, sessionToken);
   if (session && session.user_id !== selected.context.user_id) rejectLine(409, "account_mismatch");
   return selected;
@@ -92,7 +94,7 @@ export async function resolveLiffEntry(input: { selectors: LiffSelectors; admiss
   if (route.kind === "portal" && route.mode === "manage") {
    const session = await sessionOn(c, input.sessionToken);
    if (!session) rejectLine(401, "reauth_required");
-   contactId = (await c.query(`SELECT ct.id FROM contacts ct WHERE ct.org_id=$1 AND app.b033_contact_user(ct.org_id,ct.id,'tenant')=$2 ORDER BY ct.id LIMIT 1`, [org, session.user_id])).rows[0]?.id;
+   contactId = (await c.query(`SELECT ct.id FROM contacts ct WHERE ct.org_id=$1 AND ct.archived_at IS NULL AND app.b033_contact_user(ct.org_id,ct.id,'tenant')=$2 ORDER BY ct.id LIMIT 1`, [org, session.user_id])).rows[0]?.id;
    if (!contactId) rejectLine(404, "not_found");
   }
   const company = (await c.query("SELECT name FROM organizations WHERE id=$1", [org])).rows[0]?.name ?? "";

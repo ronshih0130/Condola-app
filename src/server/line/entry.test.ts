@@ -185,7 +185,7 @@ test("PLT-34-AC4 old URLs forward only validated fixed-persona links and initial
  const proofError = () => { throw new (requireHere("./login-token").LineError)(403, "csrf"); };
  const code = ts.transpileModule(readFileSync("src/server/line/alias.ts", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
  new Function("require", "exports", code)((name: string) => {
-  if (name === "./login-link") return { ...requireHere(name), lineTransaction: async (fn: (c: unknown) => Promise<unknown>) => fn({}),
+  if (name === "./login-link") return { ...requireHere(name), lineTransaction: async (fn: (c: unknown) => Promise<unknown>) => fn({ query: async () => ({ rows: [{ org_id: org, persona, kind: "login", enabled: true }] }) }),
    flowOn: async () => { flowReads++; if (lost) proofError(); return { org_id: org, persona }; }, channelOn: async () => ({ mode: "unified" }) };
   if (name === "./entry") return { ...requireHere(name), createUnifiedLiffHandlers: (options: { legacyPersona: string }) => ({ GET: async () => new Response(options.legacyPersona) }) };
   return requireHere(name);

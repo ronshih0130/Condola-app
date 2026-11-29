@@ -16,6 +16,7 @@ export type ShellV3Props = {
   children: ReactNode; areas: ShellEntry[]; tabs: ShellEntry[]; path: string; currentId?: string; moreOn: boolean;
   locale: Locale; name: string; party: "m" | "o" | "v" | "t"; brand: string; context: string; company: string; title: string; menuContext: string;
   initialLineSwitch?: LineSwitchView | null;
+  lineSwitchEnabled?: boolean;
   canSwitchCompany?: boolean; orgMenu?: ReactNode; account?: ReactNode; menuExtra?: ReactNode; banner?: ReactNode;
   buildSha?: string; notification?: ShellEntry; moreEntries?: ShellEntry[];
   /**
@@ -27,16 +28,16 @@ export type ShellV3Props = {
 
 /** Shared phone/desktop chrome and the single focus-managed menu used by the manager, owner, (B-063) vendor and (B-090) tenant portals. */
 export function ShellV3({ children, areas, tabs, path, currentId, moreOn, locale, name, party, brand, context, company, title, menuContext,
-  initialLineSwitch, canSwitchCompany, orgMenu, account, menuExtra, banner, buildSha, notification, moreEntries, lead }: ShellV3Props) {
+  initialLineSwitch, lineSwitchEnabled = false, canSwitchCompany, orgMenu, account, menuExtra, banner, buildSha, notification, moreEntries, lead }: ShellV3Props) {
   const t = makeT(locale);
   const copy = brandV3NavigationCopy(locale);
   const hasName = name.trim() !== "";
   const current = areas.find(area => area.id === currentId);
-  const [popup, setPopup] = useState<null | { kind: "avatar" | "org" | "more"; top: number; left: number }>(initialLineSwitch?.autoOpen && initialLineSwitch.rows.filter(row => !row.sample).length > 1 ? { kind: "org", top: 64, left: 8 } : null);
+  const [popup, setPopup] = useState<null | { kind: "avatar" | "org" | "more"; top: number; left: number }>(lineSwitchEnabled && initialLineSwitch?.autoOpen && initialLineSwitch.rows.filter(row => !row.sample).length > 1 ? { kind: "org", top: 64, left: 8 } : null);
   const lineClose = useRef<(() => void) | null>(null);
   const popupState = useRef(popup); popupState.current = popup;
   const autoOpen = useCallback(() => setPopup({ kind: "org", top: 64, left: 8 }), []);
-  const lineSwitch = useLineSwitch(party !== "m", autoOpen, initialLineSwitch);
+  const lineSwitch = useLineSwitch(lineSwitchEnabled && party !== "m", autoOpen, initialLineSwitch);
   lineClose.current = lineSwitch.close;
   const lineSwitchOn = Boolean(lineSwitch.view && lineSwitch.view.rows.filter(row => !row.sample).length > 1);
   const trigger = useRef<HTMLButtonElement | null>(null);

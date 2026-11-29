@@ -254,20 +254,32 @@ async function auditOn(c: Client, f: LineFlow, userId: string, event: string, li
   VALUES($1,$2,'app','b033_line_events',$3,'insert',$4,$5::jsonb)`,
   [f.org_id, userId, linkId ?? f.id, event, JSON.stringify({ persona: f.persona, ...(linkId ? { linkId } : {}) })]);
 }
+/** Preference persistence is advisory; SQL errors must not poison the sign-in transaction. */
+async function rememberLineSessionOn(c: Client, token: string, flow: string, identity: string) {
+ await c.query("SAVEPOINT line_last_used");
+ try {
+  await c.query("SELECT app.b033_liff_remember($1,$2,$3)", [lineHash(token), flow, identity]);
+ } catch {
+  await c.query("ROLLBACK TO SAVEPOINT line_last_used");
+  console.error("line_last_used_write_skipped");
+ } finally {
+  await c.query("RELEASE SAVEPOINT line_last_used");
+ }
+}
 export async function lineSessionOn(c: Client, f: LineFlow, userId: string, identityId: string, meta: RequestMeta, sessionToken?: string) {
  if (f.kind === "esign_identity") rejectLine(404, "not_found");
  const existing = await sessionOn(c, sessionToken);
  if (existing && existing.user_id !== userId) rejectLine(409, "account_mismatch");
  // Reuse a valid same-user Condola session across entry and QR/invite paths. Never mint a second one.
  if (existing) {
-  if (f.entry_unified) await c.query("SELECT app.b033_liff_remember($1,$2,$3)", [lineHash(sessionToken!), f.id, identityId]);
+  if (f.entry_unified) await rememberLineSessionOn(c, sessionToken!, f.id, identityId);
   return sessionToken!;
  }
  const token = await createSessionOn(c, userId, false, meta);
  await c.query(`INSERT INTO app.b033_line_sessions(session_id,identity_id,flow_id)
   SELECT id,$2,$3 FROM auth_sessions WHERE token_hash=$1`, [lineHash(token), identityId, f.id]);
  await auditOn(c, f, userId, "line_sign_in");
- if (f.entry_unified) await c.query("SELECT app.b033_liff_remember($1,$2,$3)", [lineHash(token), f.id, identityId]);
+ if (f.entry_unified) await rememberLineSessionOn(c, token, f.id, identityId);
  return token;
 }
 export async function sessionFromFlowOn(c: Client, f: LineFlow, meta: RequestMeta, auth: AuthInput) {

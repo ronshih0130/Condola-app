@@ -1,4 +1,4 @@
-import { buildLiffUrl, lineEntryConfigOn, type LiffMode } from "./liff-url";
+import { buildLiffUrl, linePushEntryOn, type LiffMode } from "./liff-url";
 import { legacyLineAllowed } from "./handoff-policy";
 import { svc } from "../db";
 import { lineRepairLocale, lineRepairMessage, type LineRepairKind } from "@/i18n/line-repair-push";
@@ -24,7 +24,9 @@ if (REPAIR_PUSH_CLAIM_TTL_SECONDS * 1000 < 4 * (REPAIR_TARGET_TIMEOUT_MS + LINE_
 
 /** LIFF entry for the recipient persona. Carries only the organization id: no token, ticket content or LINE id. */
 export function repairLiffLink(liffId: string, orgId: string, persona: RepairPersona = "tenant", mode: LiffMode = "legacy") {
-  if (mode === "unified") return buildLiffUrl({ liffId, orgId, portal: persona });
+  if (mode === "unified") {
+    try { return liffId ? buildLiffUrl({ liffId, orgId, portal: persona }) : ""; } catch { return ""; }
+  }
   return `https://liff.line.me/${encodeURIComponent(liffId)}?org=${encodeURIComponent(orgId)}`;
 }
 
@@ -87,8 +89,7 @@ export async function runLineRepairPushes(orgId: string, options: {
       const ctx = await svc(null, async c => {
         const row = (await c.query<Context>("SELECT * FROM app.b038_repair_context($1,$2,$3)", [orgId, claim.notification_id, claim.token])).rows[0];
         if (row?.authority === "ok") {
-          const entry = await lineEntryConfigOn(c, orgId, claim.persona);
-          if (entry.channelId !== row.channel_id) throw new Error("line_unavailable");
+          const entry = await linePushEntryOn(c, orgId, claim.persona, row.channel_id, row.liff_id);
           row.liffMode = entry.mode; row.liff_id = entry.liffId;
         }
         return row;

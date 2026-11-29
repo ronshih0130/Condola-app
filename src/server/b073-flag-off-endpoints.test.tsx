@@ -1874,6 +1874,6 @@ test("PLT-34-AC4 initial shell sheet OFF or failed gate reads no cookies or iden
   assert.equal(await helper(), null);
  }
  for (const file of ["src/app/t/layout.tsx", "src/app/o/layout.tsx", "src/components/v3/vendor/workbench-page.tsx"]) {
-  assert.match(read(file), /initialLineSwitch=\{await readLineSwitchForShell\(\)\}/, file);
+  assert.match(read(file), /\{\.\.\.await readLineSwitchForShell\((session|scope)\.orgId, "(tenant|owner|vendor)"\)\}/, file);
  }
 });

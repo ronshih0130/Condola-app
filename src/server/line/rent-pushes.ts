@@ -1,4 +1,4 @@
-import { buildLiffUrl, lineEntryConfigOn, type LiffMode } from "./liff-url";
+import { buildLiffUrl, linePushEntryOn, type LiffMode } from "./liff-url";
 import { realEmailLaneEnabled } from "../real-email-lane";
 import { legacyLineAllowed } from "./handoff-policy";
 import { svc } from "../db";
@@ -42,7 +42,9 @@ function date(iso: string | null, locale: Locale) {
 /** LIFF deep link only: no invite/flow/session token, contact or claim id. /t/liff re-authenticates
  * and the tenant portal rechecks bill/lease permission after login. */
 export function rentPushLiffUrl(liffId: string, orgId: string, mode: LiffMode = "legacy") {
- if (mode === "unified") return buildLiffUrl({ liffId, orgId, portal: "tenant" });
+ if (mode === "unified") {
+  try { return liffId ? buildLiffUrl({ liffId, orgId, portal: "tenant" }) : ""; } catch { return ""; }
+ }
  return `https://liff.line.me/${encodeURIComponent(liffId)}?org=${encodeURIComponent(orgId)}`;
 }
 export function rentPushMessage(p: Pick<Prepared, "kind" | "locale" | "company" | "amount_minor" | "currency" | "due_date" | "liff_id" | "liffMode">, orgId: string) {
@@ -87,8 +89,7 @@ export async function dispatchRentPush(orgId: string, claimId: string, at: Remin
  const p = await svc(null, async c => {
   const row = (await c.query<Prepared>("SELECT * FROM app.b037_prepare($1,$2,$3)", [orgId, claimId, reminderClock(at)().toISOString()])).rows[0];
   if (row?.state === "eligible") {
-   const entry = await lineEntryConfigOn(c, orgId, "tenant");
-   if (entry.channelId !== row.channel_id) throw new Error("line_unavailable");
+   const entry = await linePushEntryOn(c, orgId, "tenant", row.channel_id, row.liff_id);
    row.liffMode = entry.mode; row.liff_id = entry.liffId;
   }
   return row;

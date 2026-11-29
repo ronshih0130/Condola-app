@@ -1,4 +1,4 @@
-import { lineEntryConfigOn, type LiffMode } from "./liff-url";
+import { linePushEntryOn, type LiffMode } from "./liff-url";
 import { randomUUID } from "node:crypto";
 import type { Client } from "pg";
 import { handoffTransaction } from "./handoff-policy";
@@ -24,7 +24,10 @@ async function context(c: Client, req: LinePush): Promise<Context | undefined> {
     (app.b033_push_enabled(n.org_id) IS TRUE AND ch.id=app.b033_selected_channel(n.org_id)
       AND ch.is_active AND ch.tenant_config_verified_at IS NOT NULL
       AND $4 IN ('tenant','owner','vendor')
-      AND (SELECT cfg.liff_id IS NOT NULL FROM app.b033_liff_entry_config(n.org_id,$4) cfg) AND i.id IS NOT NULL AND i.status='linked' AND i.unlinked_at IS NULL
+      AND CASE WHEN app.b033_unified_enabled(n.org_id)
+        THEN (SELECT cfg.liff_id IS NOT NULL FROM app.b033_liff_entry_config(n.org_id,$4) cfg)
+        ELSE CASE $4 WHEN 'tenant' THEN ch.liff_id_tenant IS NOT NULL WHEN 'owner' THEN ch.liff_id_owner IS NOT NULL
+          WHEN 'vendor' THEN ch.liff_id_vendor IS NOT NULL ELSE false END END AND i.id IS NOT NULL AND i.status='linked' AND i.unlinked_at IS NULL
       AND CASE WHEN l.persona IS NULL THEN i.user_id=ct.user_id AND i.persona=$4
         ELSE l.persona=$4 AND i.user_id=app.b033_contact_user(l.org_id,l.contact_id,l.persona) END
       AND i.friend_state AND l.is_friend
@@ -49,12 +52,21 @@ async function delivery(c: Client, req: LinePush, ctx: Context, channel: "line" 
     channel === "line" ? req.channelId : null, channel, channel === "line" ? "line_captured" : "b028_email",
     status, reason, counted, claim]);
 }
+/** Bound every decision, fallback, expiry and settlement transaction before any push SQL. */
+function pushTransaction(env: LineEnv) {
+  const transaction = handoffTransaction(env);
+  return <T>(userId: string | null, fn: (c: Client) => Promise<T>) => transaction(userId, async c => {
+    await c.query("SET LOCAL lock_timeout='3s'");
+    await c.query("SET LOCAL statement_timeout='8s'");
+    return fn(c);
+  });
+}
 export const LINE_TRANSPORT_TIMEOUT_MS = 10_000;
 /** Called by the authorized local notification worker even when no retry is requested.
  * Never sends LINE or Email itself; only enqueues durable B-028 fallback claims. */
 export async function expireLinePushes(orgId: string, env: LineEnv = process.env) {
   if (!readLineConfig(env).platformEnabled) return 0;
-  const svc = handoffTransaction(env);
+  const svc = pushTransaction(env);
   return svc(null, async c => (await c.query<{ expired: number }>(
     "SELECT app.b033_push_expire($1) AS expired", [orgId])).rows[0].expired);
 }
@@ -86,7 +98,7 @@ const FALLBACK_SQL = {
 } as const;
 export async function dispatchLinePush(req: LinePush, transport: Pick<LineTransport, "push">, env: LineEnv = process.env,
   options: { timeoutMs?: number; authorize?: LinePushAuthorize | LinePushAuthorizeCheck; fallbackGateway?: keyof typeof FALLBACK_SQL } = {}) {
-  const svc = handoffTransaction(env);
+  const svc = pushTransaction(env);
   const config = readLineConfig(env), owner = randomUUID();
   let ctx: Context | undefined;
   let reservation: Reservation | undefined;
@@ -120,11 +132,12 @@ export async function dispatchLinePush(req: LinePush, transport: Pick<LineTransp
       if (prior?.status === "expired") { fallbackResult = await fallback(c, "line_unknown_possible_duplicate"); return; }
       // PLT-34-AC4: do not send a URL built for a different rollout/channel snapshot.
       // Keep terminal replay semantics above; a fresh/midflight mode change defers without writes.
-      if (req.entry) {
+      if (req.entry && ctx.eligible) {
         authorizeFailed = true;
-        const entry = await lineEntryConfigOn(c, req.orgId, req.persona);
+        const entry = await linePushEntryOn(c, req.orgId, req.persona, req.channelId, req.entry.liffId);
         authorizeFailed = false;
-        if (entry.channelId !== req.channelId || entry.mode !== req.entry.mode || entry.liffId !== req.entry.liffId) { state = "deferred"; return; }
+        if (entry.mode === "unified" && !entry.liffId) ctx.eligible = false;
+        else if (entry.mode !== req.entry.mode || entry.liffId !== req.entry.liffId) { state = "deferred"; return; }
       }
       if (options.authorize) {
         const hook = options.authorize;

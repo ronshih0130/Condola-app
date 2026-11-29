@@ -6,11 +6,12 @@ import { brandV3OwnerStateCopy } from "../../../i18n/lanes/brand-v3";
 import type { LineSwitchView, SwitchRow } from "../../../server/line/switch";
 
 export type { LineSwitchView } from "../../../server/line/switch";
-/** Fetch is absent (404) before any request input is read when the LINE rollout is OFF. */
+/** Server admission controls every switch request, including hydration, retry and close. */
 export function useLineSwitch(enabled: boolean, onAutoOpen: () => void, initial?: LineSwitchView | null) {
  const [view, setView] = useState<LineSwitchView | null>(initial ?? null);
  const [failed, setFailed] = useState(false);
  const load = useCallback(async () => {
+  if (!enabled) return;
   try {
    const response = await fetch("/api/line/switch", { credentials: "same-origin", cache: "no-store" });
    if (!response.ok) { if (response.status !== 404) setFailed(true); return; }
@@ -18,14 +19,14 @@ export function useLineSwitch(enabled: boolean, onAutoOpen: () => void, initial?
    setView(data); setFailed(false);
    if (data.autoOpen && data.rows.filter(row => !row.sample).length > 1) onAutoOpen();
   } catch { setFailed(true); }
- }, [onAutoOpen]);
+ }, [enabled, onAutoOpen]);
  useEffect(() => { if (enabled && !initial) void load(); }, [enabled, load, initial]);
  const close = useCallback(() => {
-  if (!view) return;
+  if (!enabled || !view) return;
   void fetch("/api/line/switch", { method: "POST", credentials: "same-origin", cache: "no-store", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "close", csrf: view.csrf }) }).catch(() => {});
   setView(current => current ? { ...current, autoOpen: false } : current);
- }, [view]);
- return { view, failed, load, close };
+ }, [enabled, view]);
+ return { view: enabled ? view : null, failed: enabled && failed, load, close };
 }
 export async function selectLineSwitch(row: SwitchRow, csrf: string, deps = { fetch: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init), navigate: (path: string) => window.location.assign(path) }) {
  const response = await deps.fetch("/api/line/switch", { method: "POST", credentials: "same-origin", cache: "no-store", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "select", ref: row.ref, csrf }) });

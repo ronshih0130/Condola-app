@@ -29,10 +29,10 @@ test("PLT-34-AC4 SSR renders the first-open sheet together with the admitted por
  new Function("require", "module", "exports", result.outputFiles[0].text)(createRequire(import.meta.url), mod, mod.exports);
  const Shell = mod.exports.ShellV3!;
  const props = { areas: [], tabs: [], path: "/t", moreOn: false, locale: "zh-TW", name: "Test", party: "t", brand: "Brand", context: "乙公司", company: "乙公司", title: "Home", menuContext: "租客・乙公司" };
- const html = renderToStaticMarkup(<Shell {...props} initialLineSwitch={view}><p>tenant portal</p></Shell>);
+ const html = renderToStaticMarkup(<Shell lineSwitchEnabled {...props} initialLineSwitch={view}><p>tenant portal</p></Shell>);
  assert.match(html, /data-testid="line-switch-sheet"/); assert.match(html, /tenant portal/);
  assert.match(html, /aria-expanded="true"/); assert.match(html, /租客・乙公司/);
- const closed = renderToStaticMarkup(<Shell {...props} initialLineSwitch={{ ...view, autoOpen: false }}><p>tenant portal</p></Shell>);
+ const closed = renderToStaticMarkup(<Shell lineSwitchEnabled {...props} initialLineSwitch={{ ...view, autoOpen: false }}><p>tenant portal</p></Shell>);
  assert.doesNotMatch(closed, /data-testid="line-switch-sheet"/); assert.match(closed, /data-testid="org-switch"/);
  const avatarModule = { exports: {} as { ShellV3?: React.ComponentType<Record<string, unknown>> } };
  let states = 0;
@@ -41,7 +41,7 @@ test("PLT-34-AC4 SSR renders the first-open sheet together with the admitted por
   useState: (initial: unknown) => { const state = React.useState(initial); return ++states === 1 ? [{ kind: "avatar", top: 64, left: 8 }, () => {}] : state; },
  } : requireHere(name), avatarModule, avatarModule.exports);
  const Avatar = avatarModule.exports.ShellV3!;
- const avatarHtml = renderToStaticMarkup(<Avatar {...props} initialLineSwitch={view} menuExtra={<a href="/o">legacy role shortcut</a>}><p>tenant portal</p></Avatar>);
+ const avatarHtml = renderToStaticMarkup(<Avatar lineSwitchEnabled {...props} initialLineSwitch={view} menuExtra={<a href="/o">legacy role shortcut</a>}><p>tenant portal</p></Avatar>);
  assert.match(avatarHtml, /data-testid="avatar-menu"/); assert.doesNotMatch(avatarHtml, /legacy role shortcut/);
 });
 test("PLT-34-AC4 mounted first-open sheet, close-stays, context-line reopening and staff continuation at phone/desktop", { timeout: 120000 }, async t => {
@@ -51,7 +51,7 @@ test("PLT-34-AC4 mounted first-open sheet, close-stays, context-line reopening a
  if (executablePath === null) { t.skip("No installed browser; no dependency installation authorized"); return; }
  const bundle = await build({ stdin: { contents: `
   import React from 'react'; import {createRoot} from 'react-dom/client'; import {ShellV3} from './src/components/v3/shell/shared-shell';
-  createRoot(document.getElementById('root')).render(<ShellV3 areas={[]} tabs={[]} path='/t' moreOn={false} locale='zh-TW' name='Test' party='t' brand='Brand' context='乙公司｜Test（租客）' company='乙公司' title='Home' menuContext='租客・乙公司'><p id='portal-content'>tenant portal</p></ShellV3>);
+  createRoot(document.getElementById('root')).render(<ShellV3 lineSwitchEnabled areas={[]} tabs={[]} path='/t' moreOn={false} locale='zh-TW' name='Test' party='t' brand='Brand' context='乙公司｜Test（租客）' company='乙公司' title='Home' menuContext='租客・乙公司'><p id='portal-content'>tenant portal</p></ShellV3>);
  `, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' }, plugins: [{ name: "shell-fixtures", setup(b) {
   b.onResolve({ filter: /^next\/link$/ }, () => ({ path: "link", namespace: "stub" }));
   b.onResolve({ filter: /\/chrome$/ }, () => ({ path: "chrome", namespace: "stub" }));
