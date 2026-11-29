@@ -696,10 +696,12 @@ LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS
 DECLARE prior app.lease_renewal_receipts; view_row jsonb; handoff app.b071_renewal_handoffs;
 BEGIN
  IF NOT app.b071_admission(p_org,p_live,p_env,p_session,p_v2,true) THEN RETURN '{"status":"disabled"}'; END IF;
+ -- Consent-bearing session context precedes any handoff access; it locks no property/lease rows,
+ -- so the archive advisory below still precedes every physical lease/row lock (F1).
+ PERFORM app.b089_context(p_org,p_live,p_env,p_session,true);
  SELECT * INTO handoff FROM app.b071_renewal_handoffs WHERE id=p_handoff AND org_id=p_org
  AND live_org_id=p_live AND environment=p_env AND actor_user_id=auth.uid();
  PERFORM app.b071_lock_archive(p_org,handoff.lease_id);
- PERFORM app.b089_context(p_org,p_live,p_env,p_session,true);
  PERFORM 1 FROM public.platform_settings WHERE key IN ('lease_renewal','owner_rules') ORDER BY key FOR SHARE;
  SELECT * INTO handoff FROM app.b071_renewal_handoffs WHERE id=p_handoff AND org_id=p_org
  AND live_org_id=p_live AND environment=p_env AND actor_user_id=auth.uid() FOR UPDATE;
@@ -732,10 +734,11 @@ DECLARE snapshot jsonb; fresh jsonb; old_id uuid; request_key uuid; source_row p
  handoff app.b071_renewal_handoffs; terms_row app.lease_renewal_term_revisions;
 BEGIN
  IF NOT app.b071_admission(p_org,p_live,p_env,p_session,p_v2,true) THEN RAISE EXCEPTION 'errors.notFound'; END IF;
+ -- Consent-bearing session context precedes any handoff access (share locks on org/session/member rows only).
+ PERFORM app.b089_context(p_org,p_live,p_env,p_session,true);
  SELECT * INTO handoff FROM app.b071_renewal_handoffs WHERE id=p_handoff AND org_id=p_org
  AND live_org_id=p_live AND environment=p_env AND actor_user_id=auth.uid();
  PERFORM app.b071_lock_archive(p_org,handoff.lease_id);
- PERFORM app.b089_context(p_org,p_live,p_env,p_session,true);
  SELECT * INTO handoff FROM app.b071_renewal_handoffs WHERE id=p_handoff AND org_id=p_org
  AND live_org_id=p_live AND environment=p_env AND actor_user_id=auth.uid() FOR UPDATE;
  IF handoff.id IS NULL OR handoff.consumed_at IS NOT NULL OR handoff.expires_at<=clock_timestamp()

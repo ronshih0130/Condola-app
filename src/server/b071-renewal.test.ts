@@ -148,9 +148,15 @@ test('MGT-130 AC2 F1 archive advisory precedes every B071 writer row lock',()=>{
  for(const name of ['b071_record_party_intent','b071_save_renewal_terms','b071_issue_handoff','b071_prepare_create','b071_record_renewal_created','b071_intent_core','b071_lock_context']) {
   const source=body(name),advisory=source.indexOf('app.b071_lock_archive(');
   assert.ok(advisory>=0,name+' missing archive lock');
-  for(const token of ['app.b089_context(', 'FOR UPDATE', 'FOR SHARE']) {
+  // Handoff-discovered gateways learn the lease (and so the property) only from the handoff row, and the
+  // consent rule requires b089_context before any handoff access. b089_context takes only SHARE locks on
+  // organizations/auth_sessions/consents/org_members, which no record-archive holder locks exclusively,
+  // so it may precede the advisory there; every physical row lock still follows the advisory.
+  const handoffDiscovered=['b071_prepare_create','b071_record_renewal_created'].includes(name);
+  for(const token of [...(handoffDiscovered ? [] : ['app.b089_context(']), 'FOR UPDATE', 'FOR SHARE']) {
    const row=source.indexOf(token);if(row>=0)assert.ok(advisory<row,name+' row lock before archive: '+token);
   }
+  if(handoffDiscovered) assert.ok(source.indexOf('app.b089_context(')<source.indexOf('FROM app.b071_renewal_handoffs'),name+' consent context before handoff access');
  }
 });
 test('TEN-57 Design #223 L1 non-tenant notice is absent and question hidden in S2',async()=>{

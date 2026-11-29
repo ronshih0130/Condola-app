@@ -1716,7 +1716,8 @@ test('TEN-57 AC2/6/8 GET serializes only the view and tokens for writable frames
     choice:'decline', answererName:'Synthetic tenant', recordedOn:'2026-11-26', recordedAt:'2026-11-25T18:30:00Z',
     answerer:TICKET, leaseId:UNIT, activation:{ready:true,missing:[]}, modified:true, currentTerms:{}, proposal:null,
     notice:{planned_on:'2027-01-10',source:'tenant_app',revision:1,managed:true,declined:true,lease_id:UNIT}};
-  const keys = ['status','today','endDate','calendar','active','eligible','editable','staffActed','isAnswerer','choice','answererName','recordedOn','notice'];
+  // Spec-Change: Design #223 L1 adds the boolean questionHidden (no notice detail) to the tenant view.
+  const keys = ['status','today','endDate','calendar','active','eligible','editable','staffActed','isAnswerer','choice','answererName','recordedOn','notice','questionHidden'];
   for (const [name, result, writable] of [
     ['unanswered primary', {...common,revision:0,eligible:true,editable:false,isAnswerer:false,choice:null,answererName:null,recordedOn:null,notice:null}, true],
     ['answered primary', common, true],

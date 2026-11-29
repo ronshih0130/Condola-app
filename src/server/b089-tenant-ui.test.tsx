@@ -13,6 +13,8 @@ const leaseId = '10000000-0000-4000-8000-000000000001';
 const ready: TenantIntentView & {revision:number;fingerprint:string} = {
   status:'ready', revision:0, fingerprint:'a'.repeat(32), today:'2026-11-28', endDate:'2027-01-15', calendar:'gregorian',
   active:true, eligible:true, editable:false, staffActed:false, isAnswerer:false, choice:null, answererName:null, recordedOn:null, notice:null,
+  // Spec-Change: Design #223 L1 — the projected view always carries questionHidden.
+  questionHidden:false,
 };
 const notice: typeof ready = {...ready, revision:1, eligible:false, editable:true, isAnswerer:true, choice:'decline', answererName:'林小美', recordedOn:'2026-11-28', notice:{planned_on:'2027-01-10',source:'tenant_app'}};
 const props = {leaseId, company:'安居物業', locale:'zh-TW'} as const;
