@@ -14,6 +14,8 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261128110000_b071_renewal_s1.sql": { addOnly: false, reason: "MGT-130 AC1-9 / TEN-57 AC6-8, design r2 + #221: shared party keys, staff-first intent, private renewal terms/receipts and same-transaction createLease producer with deferred integrity. Replaces latest B089/R34 bodies and constraints. Matching Worker required; no flags or outbound changes." },
+  },
   "supabase/migrations/20261128120000_line_one_liff.sql": {
     addOnly: false,
     reason: "PLT-34-AC4 / one-LIFF design r1: shared LIFF ID, private RLS last-used preference and service-only gateways; replaces latest configuration guard and LINE ID projections only. Legacy IDs retained. No flag writes, backfill, outbound or deployment. Apply after B-071 20261128110000; matching Worker and SDK acceptance required before rollout.",

@@ -4,12 +4,14 @@ import type { CalendarMode } from '../../../server/types';
 export type TenantIntentView = {
   status: 'ready'; revision?: number; fingerprint?: string; today: string; endDate: string;
   calendar: CalendarMode; active: boolean; eligible: boolean; editable: boolean; staffActed: boolean; isAnswerer: boolean;
+  questionHidden?: boolean;
   choice: IntentChoice | null; answererName: string | null; recordedOn: string | null;
   notice: { planned_on: string | null; source: string | null } | null;
 };
 export type IntentFrame = 'ask' | 'notice' | 'renew' | 'undecided' | 'cotenant' | 'locked' | 'nolease' | 'none';
 export type IntentCommand = { action: 'answer' | 'file' | 'change' | 'withdraw'; form: IntentInput };
 export function intentFrame(view: TenantIntentView, home = false): IntentFrame {
+  if (view.questionHidden) return 'none';
   if (home) return view.active && view.eligible && !view.choice && !view.staffActed ? 'ask' : 'none';
   if (!view.active) return 'nolease';
   if (view.eligible && !view.choice && !view.staffActed) return 'ask';
@@ -42,12 +44,13 @@ export function asIntentView(result: IntentResult): TenantIntentView | null {
   const view: TenantIntentView = {
     status:'ready', today: result.today,
     endDate: typeof result.endDate === 'string' ? result.endDate : '', calendar: result.calendar as CalendarMode,
-    active: result.active === true, eligible: result.eligible === true, editable: result.editable === true,
+    active: result.active === true, eligible: result.questionHidden !== true && result.eligible === true, editable: result.questionHidden !== true && result.editable === true,
+    questionHidden: result.questionHidden === true,
     staffActed: result.staffActed === true, isAnswerer: result.isAnswerer === true,
     choice: result.choice as IntentChoice | null,
     answererName: typeof result.answererName === 'string' ? result.answererName : null,
     recordedOn: typeof result.recordedOn === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(result.recordedOn) ? result.recordedOn : null,
-    notice: result.notice && typeof result.notice === 'object' ? {
+    notice: result.questionHidden !== true && result.notice && typeof result.notice === 'object' ? {
       planned_on: typeof (result.notice as TenantIntentView['notice'])?.planned_on === 'string' ? (result.notice as NonNullable<TenantIntentView['notice']>).planned_on : null,
       source: typeof (result.notice as TenantIntentView['notice'])?.source === 'string' ? (result.notice as NonNullable<TenantIntentView['notice']>).source : null,
     } : null,

@@ -1,3 +1,6 @@
+import { renewalHandoffId, renewalLeaseInput } from './b071-renewal-context';
+import { readRenewalPrefill } from './b071-renewal';
+import { prepareRenewalSave, recordRenewalCreated } from './b071-renewal-save';
 import { submitScreenshotReport } from "./b086-screenshots";
 import { REPAIR_CATEGORY_TICKET_CATEGORY } from "../lib/repair-category";
 import { parseRepairCategory } from "./b128-repair-category";
@@ -881,9 +884,11 @@ async function insertPortalUserUnlessEmailTaken(
   }
 }
 
-export async function createLease(session: Session, input: LeaseInput) {
+export async function createLease(session: Session, input: LeaseInput, handoffId?: string) {
   session = await guardEffectiveSession(session, "leases.edit");
   assertStaff(session, ["admin", "manager"], "leases.edit");
+  const renewal = handoffId === undefined ? undefined : await readRenewalPrefill(session,()=>({handoffId:renewalHandoffId(handoffId)}));
+  if (renewal) input = renewalLeaseInput(input,renewal);
   if (input.firstPeriodProrate !== undefined && typeof input.firstPeriodProrate !== "boolean") throw new FlowError("errors.required");
   if (!input.roomId || !input.startDate || !input.endDate) throw new FlowError("errors.required", { field: "s_8569bc8" });
   const tenantContactId = existingTenantId(input.tenantContactId);
@@ -926,7 +931,14 @@ export async function createLease(session: Session, input: LeaseInput) {
       await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`lease-key:${session.orgId}:${idempotencyKey.value}`]);
     }
     await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`lease:${input.roomId}`]);
-    const replay = idempotencyKey.value ? await leaseForIdempotencyKey(client, session.orgId, idempotencyKey.value) : null;
+    if (renewal) {
+      // MGT-130 AC6: archive/advisory ancestry precedes old-lease/contact locks.
+      await assertCurrentArchiveCaller(client, session);
+      await admitFreshLeaseAncestry(client, session.orgId, input.roomId);
+      const prepared = await prepareRenewalSave(client,session,renewal,input);
+      if (prepared.status === 'saved') return {...prepared,reused:true};
+    }
+    const replay = !renewal && idempotencyKey.value ? await leaseForIdempotencyKey(client, session.orgId, idempotencyKey.value) : null;
     if (replay?.tenantUserId) {
       return {
         leaseId: replay.id,
@@ -982,17 +994,22 @@ export async function createLease(session: Session, input: LeaseInput) {
          FROM leases l
         WHERE l.org_id = $1
           AND l.status IN ('pending_signature','active')
-          AND daterange(l.start_date, coalesce(l.end_date, l.start_date), '[]') && daterange($2::date, $3::date, '[]')
+          AND daterange(l.start_date, CASE WHEN $7::boolean THEN l.end_date ELSE coalesce(l.end_date,l.start_date) END, '[]') && daterange($2::date, $3::date, '[]')
           AND (
             ($4 = 'room' AND (l.target_room_id = $5::uuid OR l.target_unit_id = $6::uuid))
             OR ($4 = 'whole_unit' AND (l.target_unit_id = $5::uuid OR (l.unit_id = $6::uuid AND l.target_room_id IS NOT NULL)))
           )
         ORDER BY l.start_date, l.id
         LIMIT 1`,
-      [session.orgId, input.startDate, input.endDate, space.kind, space.id, space.unit_id],
+      [session.orgId, input.startDate, input.endDate, space.kind, space.id, space.unit_id, Boolean(renewal)],
     );
     if (clash) throw new FlowError("errors.roomLease", { start: clash.start_date, end: clash.end_date });
-    const linked = await linkTenant(client, session, {
+    const linked = renewal ? await one<{tenantUserId:string;contactId:string}>(client,
+      `SELECT ct.user_id::text AS "tenantUserId",ct.id::text AS "contactId" FROM public.contacts ct
+       JOIN public.lease_parties lp ON lp.org_id=ct.org_id AND lp.contact_id=ct.id
+       WHERE ct.org_id=$1 AND ct.id=$2 AND ct.user_id=$3 AND ct.is_tenant AND ct.archived_at IS NULL
+       AND lp.lease_id=$4 AND lp.role='primary' FOR SHARE OF ct,lp`,
+      [session.orgId,renewal.tenantContactId,renewal.tenantUserId,renewal.leaseId]) : await linkTenant(client, session, {
       tenantContactId,
       name: input.tenantName.trim(),
       email,
@@ -1013,7 +1030,7 @@ export async function createLease(session: Session, input: LeaseInput) {
       }),
     );
     await noteChange(client, override.reason);
-    await client.query("SAVEPOINT lease_idempotency");
+    if (!renewal) await client.query("SAVEPOINT lease_idempotency");
     let lease: { id: string };
     try {
       lease = await one<{ id: string }>(
@@ -1022,9 +1039,9 @@ export async function createLease(session: Session, input: LeaseInput) {
            org_id, unit_id, target_unit_id, target_room_id, status, esign_status, start_date, end_date, currency,
            rent_amount_minor, due_day, prorate_first_period, deposit_amount_minor, deposit_months,
            deposit_override_reason, deposit_overridden_by, deposit_overridden_at,
-           document_sha256, idempotency_key, created_by
+           document_sha256, idempotency_key, created_by, previous_lease_id
          ) VALUES (
-           $1,$2,$3,$4,'pending_signature','sent',$5,$6,$7,$8,$9,false,$10,$11,$12,$13,$14,$15,$16,$17
+           $1,$2,$3,$4,'pending_signature','sent',$5,$6,$7,$8,$9,false,$10,$11,$12,$13,$14,$15,$16,$17,$18
          ) RETURNING id`,
         [
           session.orgId,
@@ -1044,10 +1061,12 @@ export async function createLease(session: Session, input: LeaseInput) {
           documentHash,
           idempotencyKey.value,
           session.userId,
+          renewal?.leaseId ?? null,
         ],
       );
-      await client.query("RELEASE SAVEPOINT lease_idempotency");
+      if (!renewal) await client.query("RELEASE SAVEPOINT lease_idempotency");
     } catch (error) {
+      if (renewal) throw error;
       await client.query("ROLLBACK TO SAVEPOINT lease_idempotency");
       if (!isIdempotencyConflict(error) || !idempotencyKey.value) throw error;
       const existing = await leaseForIdempotencyKey(client, session.orgId, idempotencyKey.value);
@@ -1331,7 +1350,7 @@ export async function createLease(session: Session, input: LeaseInput) {
     }
 
     await assertCurrentArchiveCaller(client, session);
-    return {
+    const saved = {
       leaseId: lease.id,
       tenantUserId,
       depositWarn: await savedDepositWarn(client, lease.id, depositMonths, depositReasonOk(depositMonths, override.reason ?? ""), depositPolicy),
@@ -1342,13 +1361,15 @@ export async function createLease(session: Session, input: LeaseInput) {
       utilityKept,
       billKept,
     };
+    if (renewal) await recordRenewalCreated(client,session,renewal,input,saved);
+    return saved;
   }), { orgId: session.orgId, environment: session.environment }));
   } catch (error) {
     if (error instanceof FlowError && error.key === "errors.generic") throw new FlowError("errors.leaseFailed");
     throw error;
   }
 
-  if (!result.reused) {
+  if (!renewal && !result.reused) {
     await svc(session.userId, (client) => queueDemoNotice(client, result.leaseId, "lease_to_sign"));
   }
   return result;

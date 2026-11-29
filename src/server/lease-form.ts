@@ -71,3 +71,19 @@ export async function createLeaseFromForm(session: Session, formData: FormData) 
   session = await guardEffectiveSession(session, "leases.edit");
   return createLease(session, leaseInputFromForm(formData));
 }
+
+/** MGT-130 AC5/6: opaque id only; linked values are resolved by createLease. */
+export async function createRenewalLeaseFromForm(session: Session, lazyFormData: () => FormData) {
+  const { requireRenewalAdmission } = await import('./b071-renewal');
+  const { renewalHandoffId } = await import('./b071-renewal-context');
+  session = await requireRenewalAdmission(session,true);
+  const formData = lazyFormData();
+  const handoffId = renewalHandoffId(formData.get('renewalHandoffId'));
+  // Do not even parse client terms: only non-linked wizard options cross this boundary.
+  const options = new FormData();
+  for (const field of ['splitMethod','billTotal','usage','rate','overrideReason','firstPeriodProrate']) {
+    const value = formData.get(field);
+    if (value !== null) options.set(field,value);
+  }
+  return createLease(session,leaseInputFromForm(options),handoffId);
+}

@@ -734,3 +734,19 @@ test('TEN-58 r1 closed selection checks current consent before guarded reader an
  assert.ok(source.indexOf('guardEffectiveSession(current, null)') < source.indexOf('tenantLatestClosedLeaseForHandover(session)'));
  assert.ok(source.indexOf('assertTenantHandoverAdmitted({ ...session') < source.indexOf('leaseCookie: latest.leaseId'));
 });
+
+test('MGT-130 AC9 B071 lazy admission uses scope/session/consent before flags and input',()=>{
+ const source=readFileSync('src/server/b071-renewal.ts','utf8'),sql=readFileSync('supabase/migrations/20261128110000_b071_renewal_s1.sql','utf8');
+ assert.match(source,/await requireRenewalAdmission\(session,true,deps\);\s*const form = input\(\)/);
+ assert.match(sql,/PERFORM app\.r34_identity\(p_org,p_live,p_env,p_session\);\s*IF NOT app\.b071_enabled/);
+});
+
+test('MGT-130 AC6 handoff issue/read/prepare/consume repeat consent-bearing admission before row access',()=>{
+ const sql=readFileSync('supabase/migrations/20261128110000_b071_renewal_s1.sql','utf8');
+ for(const name of ['b071_issue_handoff','b071_read_handoff','b071_prepare_create','b071_record_renewal_created']) {
+  const body=sql.slice(sql.indexOf('CREATE FUNCTION app.'+name+'(')).split('END $$;')[0];
+  assert.ok(body.indexOf('app.b071_admission(')<body.indexOf('app.b089_context('));
+  const access=body.search(/FROM app\.b071_renewal_handoffs|PERFORM app\.b071_lock_context|RETURN app\.b071_handoff_context/);
+  assert.ok(access>body.indexOf('app.b089_context('),name);
+ }
+});

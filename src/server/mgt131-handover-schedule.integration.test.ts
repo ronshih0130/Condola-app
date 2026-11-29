@@ -101,11 +101,14 @@ test('MGT-131-AC9 immutable history and rollback of revision/fact/audit/receipt'
  }
 });
 test('TEN-57-AC8 / MGT-131-AC9 producer registration and actual save lock change/withdraw only when B-089 otherwise ready',async()=>{
- assert.deepEqual((await h.db.query('SELECT app.b089_activation() a')).rows[0].a,{ready:false,missing:['renewal_drafted']});
+ // Spec-Change: B071 r2 §4.4 installs the second real producer.
+ assert.deepEqual((await h.db.query('SELECT app.b089_activation() a')).rows[0].a,{ready:true,missing:[]});
  assert.equal((await h.db.query("SELECT registered_by_migration FROM app.b089_action_fact_producers WHERE kind='handover_scheduled'")).rows[0].registered_by_migration,'20261127190000_mgt131_handover_schedule.sql');
  for(const time of [null,'10:00']) {
   const l=await h.fixture(),c=await h.begin('tenant');
   try {
+   // Exercise the one-producer case transactionally without changing the installed registry.
+   await c.query('RESET ROLE');await c.query("DELETE FROM app.b089_action_fact_producers WHERE kind='renewal_drafted'");await c.query('SET LOCAL ROLE service_role');
    assert.equal((await h.call(c,'b089_read',[l,true,false],'tenant')).status,'disabled');
    await c.query('RESET ROLE');await c.query("INSERT INTO app.b089_action_fact_producers(kind,registered_by_migration) VALUES('renewal_drafted','test-only-rollback')");await c.query('SET LOCAL ROLE service_role');
    const v=await h.call(c,'b089_read',[l,true,false],'tenant');

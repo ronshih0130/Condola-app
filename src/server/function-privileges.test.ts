@@ -1047,3 +1047,13 @@ test('MGT-168-AC3 detach/restore gateway privilege inventory and immutable proje
  assert.doesNotMatch(body,/DELETE FROM|UPDATE app.b011_evidence_assets/);
  assert.match(sql,/e.detached_at IS NULL ORDER BY l.id,e.id/);
 });
+
+test('MGT-130 AC9 B071 service-only gateways and private cores have pinned paths and inventory',()=>{
+ const sql=read('supabase/migrations/20261128110000_b071_renewal_s1.sql'),probe=read('scripts/check-function-privileges.sh'),list=read('supabase/rpc-allowlist.txt');
+ for(const name of ['b071_admission','b071_read_renewal','b071_record_party_intent','b071_save_renewal_terms','b071_issue_handoff','b071_read_handoff','b071_prepare_create','b071_record_renewal_created']) {
+  assert.ok(list.includes('# service-only: app.'+name+'('));assert.ok(probe.includes("'"+name+"'"));
+ }
+ for(const m of sql.matchAll(/CREATE(?: OR REPLACE)? FUNCTION app\.b071_\w+[\s\S]*?\$\$;/g)) assert.match(m[0],/SECURITY DEFINER SET search_path=pg_catalog,pg_temp/);
+ assert.match(sql,/FROM PUBLIC,anon,authenticated,service_role;/);assert.doesNotMatch(sql,/GRANT[^;]*TO authenticated/);
+ for(const table of ['lease_renewal_term_revisions','lease_renewal_receipts','lease_renewal_audit','b071_renewal_handoffs']) assert.ok(sql.includes('ALTER TABLE app.'+table+' ENABLE ROW LEVEL SECURITY'));
+});
