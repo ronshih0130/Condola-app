@@ -169,6 +169,9 @@ function shell(locale: i18n.Locale, path: string, open: "avatar" | "more" | null
   const sharedMocks = {
     ...base, "../../../i18n": i18n, "../../../i18n/lanes/brand-v3": copy, "../../../server/nav-v3": nav,
     "../../chrome": chrome, "../role-avatar": { RoleAvatar }, "./icon": { ShellIcon },
+    // PLT-34-AC4: the shared shell imports the LINE identity switcher; OFF (no lineSwitchEnabled) renders nothing.
+    "./line-switch": { useLineSwitch: () => ({ view: null, close: () => {}, load: async () => {} }), LineSwitchRows: () => null },
+    "../../../i18n/lanes/line-switch": { lineSwitchCopy: { title: "", hint: "", close: "" } },
     ...(open ? { react: { ...React, useState: () => [{ kind: open, top: 64, left: 8 }, () => {}] } } : {}),
   };
   const shared = compile(source("src/components/v3/shell/shared-shell.tsx"), sharedMocks);
@@ -317,6 +320,8 @@ test("VEN-14-AC7 / GS-03: /vendor-account/* sends no session to sign-in, stale t
       "../../../lib/vendor-workbench-paths": paths,
       "../../../server/vendor-workbench": { currentVendorWorkbench: async () => access, currentVendorWorkbenchView: async () => assert.fail("no read before admission") },
       "./account-sync": { VendorAccountSync: () => null }, "./workbench-shell": { VendorShellV3: ({ children }: React.PropsWithChildren) => <>{children}</> },
+      // PLT-34-AC4: the LINE switch read happens only after vendor admission succeeds.
+      "../../../server/line/shell-switch": { readLineSwitchForShell: async () => state === "on" ? null : assert.fail("LINE switch read before admission") },
       "../../../server/vendor-notification-access": { vendorBellAdmitted: async () => assert.fail("no read before admission") },
       "./workbench": { VendorNoPerm: () => <p>noperm</p>, VendorHome: () => null, VendorJobs: () => null, VendorPayments: () => null, VendorWorkbenchError: () => null, VendorWorkbenchLoading: () => null },
     });
