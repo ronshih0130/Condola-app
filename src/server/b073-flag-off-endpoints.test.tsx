@@ -451,7 +451,7 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
   const lease = { lease_id: UNIT, firm_name: "Firm", property_name: "P", unit_label: "2F", room_label: null, address_display: null, lease_status: "active" };
   const mocks: Record<string, unknown> = {
     "@/server/b089-tenant-intent": { tenantIntentEnabledForOrg: async () => { throw new Error("B089 gate while brand_v3 OFF"); } },
-    "@/server/tenant-lease-history": { tenantEndedLeaseList: async () => { assert.fail("ended history while brand_v3 OFF"); } },
+    "@/server/tenant-lease-history": { tenantLatestClosedLeaseForHandover: async () => { assert.fail("closed handover history while brand_v3 OFF"); }, tenantEndedLeaseList: async () => { assert.fail("ended history while brand_v3 OFF"); } },
     "@/i18n/lanes/brand-v3-b089": { B089_COPY: {} },
     "@/server/brand-v3": { brandV3EnabledForOrg: (orgId: string) => brandV3EnabledForOrg(orgId, {}, async id => {
       calls.push("flag"); lookups.push(id);
@@ -682,13 +682,13 @@ test("B-088 visit actions: brand_v3 OFF, tenant_visit OFF or its lookup throwing
 test("brand_v3 endpoint registry covers every added route and page importing the flag", () => {
   const prod = "a4bf67306147a14cbd5b6c463521d8cb34cba874";
   const added = new Set(execFileSync("git", ["diff", "--name-only", "--diff-filter=A", prod, "HEAD", "--", "src/app"], { encoding: "utf8" }).trim().split("\n"));
-  const covered = new Set([...cases.map(row => row.path), depositPagePath, "src/app/api/tenant-intent/route.ts"]);
+  const covered = new Set([...cases.map(row => row.path), depositPagePath, closedHandoverRoute, "src/app/api/tenant-intent/route.ts"]);
   const flagged = walk("src/app").filter(path => /\/(?:route\.ts|page\.tsx)$/.test(path)).filter(path =>
     ts.createSourceFile(path, read(path), ts.ScriptTarget.Latest).statements.some(s =>
       ts.isImportDeclaration(s) && ts.isStringLiteral(s.moduleSpecifier) && s.moduleSpecifier.text === "@/server/brand-v3"));
   for (const path of flagged) if (added.has(path)) assert.ok(covered.has(path), `Missing flag-OFF case: ${path}`);
   // An added route or page behind an item flag as well (B-059 maint_unit_assign) also needs its item-flag case.
-  const itemCovered = new Set([...itemCases.map(row => row.path), "src/app/api/tenant-intent/route.ts", "src/app/t/lease/page.tsx"]);
+  const itemCovered = new Set([...itemCases.map(row => row.path), closedHandoverRoute, "src/app/api/tenant-intent/route.ts", "src/app/t/lease/page.tsx"]);
   const itemFlagged = walk("src/app").filter(path => /\/(?:route\.ts|page\.tsx)$/.test(path)).filter(path =>
     /(?:maintUnitAssignEnabledForOrg|importGridEnabledForOrg|tenantIntentEnabledForOrg)\(/.test(read(path)));
   for (const path of itemFlagged) if (added.has(path)) assert.ok(itemCovered.has(path), `Missing item-flag OFF case: ${path}`);
@@ -1768,6 +1768,62 @@ test('B-089 S2 admitted tenant routes preserve shown revision, fingerprint and r
   const req=new Request('http://localhost/api/tenant-intent',{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:JSON.stringify({action:'staff_change',form})});
   assert.equal((await post(req,{})).status,422);
   assert.equal(seen.length,5);
+});
+
+// TEN-58-AC1/AC2, Ron review r1: selecting a closed lease is a server-only GET transition.
+const closedHandoverRoute = 'src/app/t/lease/closed-handover/route.ts';
+function closedHandoverHarness(mode: string) {
+  const calls: string[] = [];
+  const session = { orgId: ORG, kind: 'tenant', leaseId: null };
+  const step = (name: string) => { calls.push(name); if (mode === `${name}-throws`) throw Error(name); };
+  const mod = compile(read(closedHandoverRoute), {
+    '@/server/session': { readSession: async () => { step('session'); return mode === 'no-session' ? null : session; } },
+    '@/server/consent-gate': { requireCurrentConsent: async (s: unknown, kind: string) => { step('consent'); assert.equal(s, session); assert.equal(kind, 'api'); return mode === 'consent-denied' ? new Response(null, {status:403}) : null; } },
+    '@/server/brand-v3': { brandV3EnabledForOrg: async () => { step('brand'); return mode !== 'brand-off'; } },
+    '@/server/b089-tenant-intent': { tenantIntentEnabledForOrg: async () => { step('intent'); return mode !== 'intent-off'; } },
+    '@/server/b017-custom-role-governance': { guardEffectiveSession: async (s: unknown, key: unknown) => { step('guard'); assert.equal(key,null); return s; } },
+    '@/server/tenant-lease-history': { tenantLatestClosedLeaseForHandover: async (s: unknown) => { step('reader'); assert.equal(s,session); return mode === 'unavailable' ? {state:'unavailable'} : {state:'ready',leaseId:mode === 'empty' ? null : UNIT}; } },
+    '@/server/queries': { tenantLeases: async (s: unknown) => { step('current'); assert.equal(s,session); return mode === 'current-lease' ? [{lease_id:'current'}] : []; } },
+    '@/server/handover': { assertTenantHandoverAdmitted: async (s: unknown, id: string) => { step('admission'); assert.deepEqual(s,{...session,leaseId:UNIT}); assert.equal(id,UNIT); } },
+    // Use the exact production serializer, including public-origin cookie options.
+    '@/server/b064-notification-landing': requireHere('./b064-notification-landing'),
+  });
+  const get = mod.GET as (r: Request) => Promise<Response>;
+  // All request fields (including client-supplied lease IDs) are forbidden, even ON.
+  const request = new Proxy({} as Request, {get: () => { assert.fail('closed selection read client input'); }});
+  return { run: () => get(request), calls, session };
+}
+
+test('TEN-58 r1 closed selection: either flag OFF/failed lookup gives 404 after consent, without business/input reads or cookie', async () => {
+  for (const mode of ['brand-off','brand-throws','intent-off','intent-throws']) {
+    const h = closedHandoverHarness(mode), r = await h.run();
+    assert.equal(r.status,404,mode); assert.equal(r.headers.get('set-cookie'),null);
+    // Consent precedes flags, as in every other flag-gated tenant entry (review r2).
+    assert.deepEqual(h.calls,mode.startsWith('brand') ? ['session','consent','brand'] : ['session','consent','brand','intent']);
+  }
+});
+
+test('TEN-58 r1 closed selection: consent/current lease/reader/admission failures return empty page without cookie', async () => {
+  for (const mode of ['no-session','session-throws','consent-denied','consent-throws','guard-throws','reader-throws','unavailable','empty','current-lease','current-throws','admission-throws']) {
+    const h = closedHandoverHarness(mode), r = await h.run();
+    assert.equal(r.status,303,mode); assert.equal(r.headers.get('location'),'/t/lease',mode);
+    assert.equal(r.headers.get('set-cookie'),null,mode);
+    if (mode.startsWith('consent')) assert.deepEqual(h.calls,['session','consent']);
+    if (mode === 'current-lease') assert.equal(h.calls.includes('admission'),false);
+  }
+});
+
+test('TEN-58 r1 closed selection: server choice, real notification cookie shape, admission before cookie', async () => {
+  const h = closedHandoverHarness('ok'), r = await h.run();
+  assert.equal(r.status,303); assert.equal(r.headers.get('location'),`/t/handover/${UNIT}`);
+  const {landingResponse} = requireHere('./b064-notification-landing');
+  assert.equal(r.headers.get('set-cookie'),landingResponse({location:'/',leaseCookie:UNIT},{}).headers.get('set-cookie'));
+  assert.match(r.headers.get('set-cookie')!,/condola_lease=.*; Path=\/; SameSite=Lax/);
+  assert.doesNotMatch(r.headers.get('set-cookie')!,/HttpOnly|Max-Age|Expires/i);
+  assert.equal(r.headers.get('cache-control'),'private, no-store');
+  assert.equal(r.headers.get('vary'),'Cookie');
+  assert.equal(h.session.leaseId,null);
+  assert.deepEqual(h.calls,['session','consent','brand','intent','guard','reader','current','admission']);
 });
 
 test('MGT-130 AC9 B071 S1 entry registry: all lazy services OFF/failed lookup and scope mismatch',async()=>{
