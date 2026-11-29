@@ -301,7 +301,9 @@ test("privilege catalog: RLS, no client grants, service-only pinned gateways; qu
     has_function_privilege('anon',p.oid,'EXECUTE') a,has_function_privilege('authenticated',p.oid,'EXECUTE') u,
     EXISTS(SELECT 1 FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE') public
     FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='app' AND p.proname LIKE 'b033_%'`)).rows;
-  assert.equal(functions.length, 22);
+  // Spec-Change: one-LIFF (PLT-34-AC4) adds 7 b033_ gateways (entry config, last-used preference, switch); the
+  // per-function assertions below still hold for every one of them.
+  assert.equal(functions.length, 29);
   for (const f of functions) {
     assert.equal(f.prosecdef, !["b033_channel_verified_guard", "b033_liff_config_guard"].includes(f.proname)); assert.ok(f.proconfig.includes("search_path=pg_catalog, public, app"));
     assert.equal(f.a || f.u || f.public, false); assert.equal(f.s, !["b033_link_verified_guard", "b033_line_audit", "b033_channel_verified_guard", "b033_liff_config_guard"].includes(f.proname));

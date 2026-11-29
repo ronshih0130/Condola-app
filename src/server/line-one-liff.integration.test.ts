@@ -132,7 +132,11 @@ test("PLT-34-AC4 missing, malformed and expired rollout metadata fail closed wit
 
 test("PLT-34-AC4 two bound companies: first ordered identity opens sheet, dismissal stays, next login remembers last", async () => {
  const secondOrg = "10000000-0000-4000-8000-000000000003";
- await db.query("INSERT INTO organizations(id,name,country_code,default_currency) VALUES($1,'PLT-34 second company','TW','TWD')", [secondOrg]);
+ // Spec-Change: review r1 L6 — the server orders same-role companies by name like the SH-SWITCH sheet, so the
+ // second company is named to sort after the seed org (its name plus a suffix) and ORG_ID stays the first identity.
+ const seedName=(await db.query("SELECT name FROM organizations WHERE id=$1",[ORG_ID])).rows[0].name as string;
+ await db.query("INSERT INTO organizations(id,name,country_code,default_currency) VALUES($1,$2,'TW','TWD')", [secondOrg, seedName+'（第二）']);
+ assert.ok(seedName.localeCompare(seedName+'（第二）')<0);
  for (const flag of ["line_platform", "line_tenant_portal", "line_unified_entry"]) {
   await db.query("UPDATE platform_settings SET value=jsonb_set(value,'{allowed_org_ids}',$2::jsonb) WHERE key=$1", [flag, JSON.stringify([ORG_ID, secondOrg])]);
   await db.query("UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object($2::text,true) WHERE id=$1", [secondOrg, flag]);
