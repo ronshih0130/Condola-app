@@ -101,7 +101,7 @@ test('MGT-130 AC6 DB handoff replaces signed payload and locks consumption atomi
  assert.doesNotMatch(source,/createHmac|timingSafeEqual|process\.env/);
 });
 
-test('MGT-130 AC6 SQL handoff revalidates identity/expiry before replay and revisions before fresh save',()=>{
+test('MGT-130 AC6 SQL handoff revalidates identity before replay and expiry/revisions before fresh save',()=>{
  const sql=readFileSync('supabase/migrations/20261128110000_b071_renewal_s1.sql','utf8');
  const body=(name:string)=>sql.slice(sql.indexOf('CREATE FUNCTION app.'+name+'(')).split('END $$;')[0];
  for(const name of ['b071_prepare_create','b071_record_renewal_created']) {
@@ -111,11 +111,68 @@ test('MGT-130 AC6 SQL handoff revalidates identity/expiry before replay and revi
  }
  const prepare=body('b071_prepare_create');
  assert.ok(prepare.indexOf('FOR UPDATE')<prepare.indexOf('FROM app.lease_renewal_receipts'));
- assert.ok(prepare.indexOf('handoff.expires_at<=clock_timestamp()')<prepare.indexOf('FROM app.lease_renewal_receipts'));
+ // Spec-Change: REPORT.md Review r1 fixes (L2): consumed exact replay survives expiry.
+ assert.ok(prepare.indexOf('FROM app.lease_renewal_receipts')<prepare.indexOf('handoff.expires_at<=clock_timestamp()'));
+ assert.match(body('b071_handoff_context'),/handoff.consumed_at IS NULL AND handoff.expires_at<=clock_timestamp\(\)/);
  assert.match(prepare,/prior.payload=jsonb_build_object\('context',view_row,'input',p_payload\)/);
  assert.match(body('b071_handoff_context'),/termsRevision.*IS DISTINCT FROM handoff.terms_revision/);
  const consume=body('b071_record_renewal_created');
  assert.match(consume,/occupied.id<>p_new/); // Own just-inserted successor is not a competing lease.
  assert.match(consume,/fresh->>'fingerprint' IS DISTINCT FROM handoff.snapshot->>'fingerprint'/);
  assert.ok(consume.indexOf("'renewal_drafted'")<consume.indexOf('UPDATE app.b071_renewal_handoffs'));
+});
+
+// Review r1 F1/L4: static regression proof complements the unexecuted DB races.
+test('MGT-130 AC2 context locks contacts before bindings without a table lock',()=>{
+ const sql=readFileSync('supabase/migrations/20261128110000_b071_renewal_s1.sql','utf8');
+ const body=sql.slice(sql.indexOf('CREATE FUNCTION app.b071_lock_context(')).split('END $$;')[0];
+ assert.doesNotMatch(body,/LOCK TABLE/i);
+ const lease=body.indexOf('FOR UPDATE'),contacts=body.indexOf('id=ANY(contact_ids) ORDER BY id FOR SHARE'),bindings=body.indexOf('id=ANY(binding_ids) ORDER BY id FOR SHARE');
+ assert.ok(lease>=0 && contacts>lease && bindings>contacts);
+ assert.match(body,/binding_ids IS DISTINCT FROM/);assert.match(body,/contact_ids IS DISTINCT FROM/);
+});
+test('MGT-130 AC2/7 owner eligibility and notice use property civil day',()=>{
+ const sql=readFileSync('supabase/migrations/20261128110000_b071_renewal_s1.sql','utf8');
+ assert.doesNotMatch(sql,/current_date/i);
+ assert.match(sql,/po.effective_from<=d AND \(po.effective_to IS NULL OR po.effective_to>=d\)/);
+ assert.match(sql,/binding.effective_from<=\(clock_timestamp\(\) AT TIME ZONE property.timezone\)::date/);
+ assert.match(sql,/read_effective_move_out_notice\(p_org,p_lease,\(clock_timestamp\(\) AT TIME ZONE zone\)::date\)/);
+});
+
+test('MGT-130 AC2 F1 archive advisory precedes every B071 writer row lock',()=>{
+ const sql=readFileSync('supabase/migrations/20261128110000_b071_renewal_s1.sql','utf8');
+ const body=(name:string)=>sql.match(new RegExp('CREATE(?: OR REPLACE)? FUNCTION app\\.'+name+'\\([\\s\\S]*?END \\$\\$;'))?.[0] ?? '';
+ const archive=body('b071_lock_archive');
+ assert.match(archive,/pg_advisory_xact_lock_shared\(hashtextextended\('condola:record-archive:'\|\|lower\(p_org::text\)\|\|':property:'\|\|property_key::text,0\)\)/);
+ assert.doesNotMatch(archive,/FOR (?:UPDATE|SHARE)/);
+ for(const name of ['b071_record_party_intent','b071_save_renewal_terms','b071_issue_handoff','b071_prepare_create','b071_record_renewal_created','b071_intent_core','b071_lock_context']) {
+  const source=body(name),advisory=source.indexOf('app.b071_lock_archive(');
+  assert.ok(advisory>=0,name+' missing archive lock');
+  for(const token of ['app.b089_context(', 'FOR UPDATE', 'FOR SHARE']) {
+   const row=source.indexOf(token);if(row>=0)assert.ok(advisory<row,name+' row lock before archive: '+token);
+  }
+ }
+});
+test('TEN-57 Design #223 L1 non-tenant notice is absent and question hidden in S2',async()=>{
+ const {asIntentView,intentFrame}=await import('../components/v3/tenant/intent-model');
+ for(const source of ['owner_app','staff','legacy_unknown'])for(const choice of [null,'renew','undecided','decline']) {
+  const dto={status:'ready',revision:1,fingerprint:'f',today:'2026-11-28',endDate:'2026-12-30',calendar:'gregorian',active:true,eligible:true,editable:true,staffActed:false,isAnswerer:true,choice,questionHidden:true,notice:{planned_on:'2026-12-30',source,giver_side:'owner'}};
+  const view=asIntentView(dto)!;
+  assert.equal(view.notice,null);assert.equal(view.eligible,false);assert.equal(view.editable,false);
+  assert.equal(intentFrame(view),'none');assert.equal(intentFrame(view,true),'none');
+  assert.equal(JSON.stringify(view).includes('planned_on'),false);assert.equal(JSON.stringify(view).includes(JSON.stringify(source)),false);
+ }
+});
+test('MGT-130 AC6 / TEN-57 AC8 Design #223 L3 closure is private append-only and participates in lock/readiness',()=>{
+ const sql=readFileSync('supabase/migrations/20261128110000_b071_renewal_s1.sql','utf8');
+ assert.match(sql,/CREATE TABLE app\.b071_renewal_fact_closures/);
+ assert.match(sql,/ALTER TABLE app\.b071_renewal_fact_closures ENABLE ROW LEVEL SECURITY/);
+ assert.match(sql,/BEFORE UPDATE OR DELETE ON app\.b071_renewal_fact_closures/);
+ assert.match(sql,/BEFORE TRUNCATE ON app\.b071_renewal_fact_closures/);
+ assert.match(sql,/CREATE TRIGGER b071_close_successor BEFORE UPDATE ON public\.leases/);
+ for(const name of ['b089_read','b071_intent_core','b071_mutable','b071_snapshot']) {
+  const source=sql.match(new RegExp('CREATE(?: OR REPLACE)? FUNCTION app\\.'+name+'\\([\\s\\S]*?\\$\\$;'))?.[0] ?? '';
+  assert.match(source,/b071_open_staff_actions/,name+' must ignore closed facts');
+ }
+ assert.doesNotMatch(sql,/DELETE FROM app\.lease_intent_staff_actions/);
 });

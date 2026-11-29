@@ -52,9 +52,42 @@ ALTER TABLE app.lease_move_out_notice_versions ADD CHECK((intent_revision IS NUL
 CREATE INDEX b071_party_side ON app.lease_party_intents(org_id,lease_id,side);
 CREATE INDEX b071_previous_lease ON public.leases(org_id,previous_lease_id) WHERE previous_lease_id IS NOT NULL;
 CREATE UNIQUE INDEX b071_fact_source ON app.lease_intent_staff_actions(org_id,source_record_id) WHERE kind='renewal_drafted';
+-- Design #223 L3: facts remain immutable; lifecycle closure is separate evidence.
+CREATE TABLE app.b071_renewal_fact_closures (
+ org_id uuid NOT NULL, lease_id uuid NOT NULL, kind text NOT NULL DEFAULT 'renewal_drafted' CHECK(kind='renewal_drafted'),
+ source_record_id uuid NOT NULL, closed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ actor_user_id uuid REFERENCES auth.users(id), reason text NOT NULL CHECK(reason IN ('cancelled','voided')),
+ PRIMARY KEY(org_id,source_record_id),
+ FOREIGN KEY(org_id,lease_id,kind,source_record_id)
+ REFERENCES app.lease_intent_staff_actions(org_id,lease_id,kind,source_record_id)
+);
+ALTER TABLE app.b071_renewal_fact_closures ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON app.b071_renewal_fact_closures FROM PUBLIC,anon,authenticated,service_role;
+CREATE TRIGGER b071_immutable BEFORE UPDATE OR DELETE ON app.b071_renewal_fact_closures FOR EACH ROW EXECUTE FUNCTION app.b089_immutable();
+CREATE TRIGGER b071_no_truncate BEFORE TRUNCATE ON app.b071_renewal_fact_closures FOR EACH STATEMENT EXECUTE FUNCTION app.b089_immutable();
+CREATE VIEW app.b071_open_staff_actions AS
+ SELECT fact.* FROM app.lease_intent_staff_actions fact
+ WHERE NOT EXISTS(SELECT 1 FROM app.b071_renewal_fact_closures closed
+ WHERE closed.org_id=fact.org_id AND closed.lease_id=fact.lease_id AND closed.kind=fact.kind AND closed.source_record_id=fact.source_record_id);
+REVOKE ALL ON app.b071_open_staff_actions FROM PUBLIC,anon,authenticated,service_role;
+
+-- Archive ancestry advisories precede ALL physical locks, including authority rows.
+-- Discover without a row lock; callers recheck ancestry after locking the lease.
+CREATE FUNCTION app.b071_lock_archive(p_org uuid,p_lease uuid) RETURNS uuid
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE property_key uuid;
+BEGIN
+ SELECT property_id INTO property_key FROM public.leases WHERE org_id=p_org AND id=p_lease;
+ IF property_key IS NOT NULL THEN
+  PERFORM pg_advisory_xact_lock_shared(hashtextextended('condola:record-archive:'||lower(p_org::text)||':property:'||property_key::text,0));
+ END IF;
+ RETURN property_key;
+END $$;
+REVOKE ALL ON FUNCTION app.b071_lock_archive(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
+
 CREATE OR REPLACE FUNCTION app.b089_read(p_org uuid,p_live uuid,p_env text,p_session uuid,p_lease uuid,p_worker boolean,p_v2 boolean)
 RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
-DECLARE a uuid; l public.leases; c uuid; z text; d date; h app.lease_party_intents; v app.lease_party_intent_versions; n record; acted boolean; fp text;
+DECLARE a uuid; l public.leases; c uuid; z text; d date; h app.lease_party_intents; v app.lease_party_intent_versions; n record; acted boolean; fp text; question_hidden boolean;
 BEGIN
  PERFORM app.b011_scope(p_org,p_live,p_env);
  IF NOT app.b089_enabled(p_org,p_worker,p_v2) THEN RETURN '{"status":"disabled"}'; END IF;
@@ -70,18 +103,19 @@ BEGIN
  SELECT * INTO h FROM app.lease_party_intents WHERE org_id=p_org AND lease_id=p_lease AND party_key='tenant';
  SELECT * INTO v FROM app.lease_party_intent_versions WHERE org_id=p_org AND lease_id=p_lease AND party_key='tenant' AND revision=h.current_revision;
  SELECT * INTO n FROM app.read_effective_move_out_notice(p_org,p_lease,d);
- acted:=EXISTS(SELECT 1 FROM app.lease_intent_staff_actions WHERE org_id=p_org AND lease_id=p_lease AND kind IN ('renewal_drafted','handover_scheduled'));
+ question_hidden:=n.planned_on IS NOT NULL AND NOT coalesce(n.declined,false);
+ acted:=EXISTS(SELECT 1 FROM app.b071_open_staff_actions WHERE org_id=p_org AND lease_id=p_lease AND kind IN ('renewal_drafted','handover_scheduled'));
  fp:=md5(jsonb_build_array(l.id,l.start_date,l.end_date,l.status,l.terminated_on,l.moved_out_on,z)::text);
  RETURN jsonb_build_object('status','ready','revision',coalesce(h.current_revision,0),'fingerprint',fp,'today',d,'endDate',l.end_date,
  'currentTerms',jsonb_build_object('startDate',l.start_date,'endDate',l.end_date,'rentMinor',l.rent_amount_minor,'currency',l.currency),
  'choice',v.choice,'answererName',(SELECT display_name FROM public.contacts WHERE org_id=p_org AND id=h.answerer_contact_id),'answerer',h.answerer_contact_id,'recordedAt',v.recorded_at,'modified',coalesce(h.current_revision>1,false),
  'isAnswerer',(h.answerer_user_id=a OR (h.origin='staff' AND h.answerer_user_id IS NULL)),
- 'notice',jsonb_build_object('managed',n.managed,'planned_on',n.planned_on,'declined',n.declined,'revision',n.revision,
- 'source',CASE WHEN n.declined AND (h.origin='tenant_app' OR h.answerer_user_id IS NOT NULL) THEN 'tenant_app' END),'withdrawable',v.choice='decline' AND n.declined AND NOT acted AND (h.answerer_user_id=a OR (h.origin='staff' AND h.answerer_user_id IS NULL)),'staffActed',acted,'activation',app.b089_activation(),'proposal',NULL,
+ 'questionHidden',question_hidden,'notice',CASE WHEN NOT question_hidden THEN jsonb_build_object('managed',n.managed,'planned_on',n.planned_on,'declined',n.declined,'revision',n.revision,
+ 'source',CASE WHEN n.declined AND (h.origin='tenant_app' OR h.answerer_user_id IS NOT NULL) THEN 'tenant_app' END) END,'withdrawable',NOT question_hidden AND v.choice='decline' AND n.declined AND NOT acted AND (h.answerer_user_id=a OR (h.origin='staff' AND h.answerer_user_id IS NULL)),'staffActed',acted,'activation',app.b089_activation(),'proposal',NULL,
  'eligible',l.status='active' AND l.start_date<=d AND l.end_date BETWEEN d AND d+60 AND l.terminated_on IS NULL
  AND (l.moved_out_on IS NULL OR l.moved_out_on>d) AND v.choice IS NULL AND (h.answerer_user_id IS NULL OR h.answerer_user_id=a)
  AND NOT acted AND n.planned_on IS NULL,
- 'editable',l.status='active' AND l.start_date<=d AND l.end_date>=d AND l.terminated_on IS NULL
+ 'editable',NOT question_hidden AND l.status='active' AND l.start_date<=d AND l.end_date>=d AND l.terminated_on IS NULL
  AND (l.moved_out_on IS NULL OR l.moved_out_on>d) AND (h.answerer_user_id=a OR (h.origin='staff' AND h.answerer_user_id IS NULL)) AND NOT acted);
 END $$;
 CREATE OR REPLACE FUNCTION app.read_effective_move_out_notice(p_org uuid,p_lease uuid,p_today date)
@@ -222,8 +256,10 @@ BEGIN
   IF NOT app.b071_admission(p_org,p_live,p_env,p_session,p_v2,true) THEN RETURN '{"status":"disabled"}'; END IF;
  ELSIF NOT app.b089_enabled(p_org,p_worker,p_v2) THEN RETURN '{"status":"disabled"}'; END IF;
  PERFORM set_config('lock_timeout','3s',true); PERFORM set_config('statement_timeout','8s',true);
+ PERFORM app.b071_lock_archive(p_org,p_lease);
  a:=app.b089_context(p_org,p_live,p_env,p_session,p_staff);
- -- Same parent lock as B-002 UPDATE: all authority precedes this; no document lock precedes a lease.
+ PERFORM app.b071_lock_context(p_org,p_lease);
+ -- The context helper stabilized archive ancestry and the complete party set.
  SELECT * INTO l FROM public.leases WHERE org_id=p_org AND id=p_lease FOR UPDATE;
  IF l.id IS NULL THEN RETURN '{"status":"not_found"}'; END IF;
  SELECT ct.id INTO c FROM public.contacts ct JOIN public.lease_parties lp ON lp.org_id=ct.org_id AND lp.contact_id=ct.id
@@ -249,7 +285,7 @@ BEGIN
  IF p_request IS NULL OR p_staff IS NULL OR p_op IS NULL OR p_op NOT IN ('answer','change','withdraw','staff_change')
  OR (p_staff AND p_op<>'staff_change') OR (NOT p_staff AND p_op='staff_change') THEN RETURN '{"status":"invalid"}'; END IF;
  IF NOT p_staff AND h.answerer_user_id IS NOT NULL AND h.answerer_user_id<>a THEN RETURN '{"status":"answered"}'; END IF;
- IF NOT p_staff AND EXISTS(SELECT 1 FROM app.lease_intent_staff_actions WHERE org_id=p_org AND lease_id=p_lease AND kind IN ('renewal_drafted','handover_scheduled')) THEN RETURN '{"status":"locked"}'; END IF;
+ IF NOT p_staff AND EXISTS(SELECT 1 FROM app.b071_open_staff_actions WHERE org_id=p_org AND lease_id=p_lease AND kind IN ('renewal_drafted','handover_scheduled')) THEN RETURN '{"status":"locked"}'; END IF;
  IF p_staff AND NOT p_b071 AND h.lease_id IS NULL THEN RETURN '{"status":"not_found"}'; END IF;
  IF NOT p_staff AND (l.status<>'active' OR l.start_date>d OR l.end_date IS NULL OR l.end_date<d OR l.terminated_on IS NOT NULL OR l.moved_out_on<=d)
  THEN RETURN '{"status":"not_found"}'; END IF;
@@ -283,7 +319,7 @@ BEGIN
   IF p_party<>'tenant' THEN
    SELECT ct.id INTO party_contact FROM public.contacts ct JOIN public.property_owners po ON po.org_id=ct.org_id AND po.owner_contact_id=ct.id
    WHERE ct.org_id=p_org AND 'owner:'||ct.id::text=p_party AND ct.is_owner AND ct.archived_at IS NULL
-   AND po.property_id=l.property_id AND po.effective_from<=current_date AND (po.effective_to IS NULL OR po.effective_to>=current_date)
+   AND po.property_id=l.property_id AND po.effective_from<=d AND (po.effective_to IS NULL OR po.effective_to>=d)
    ORDER BY ct.id LIMIT 1 FOR SHARE OF ct,po;
    IF party_contact IS NULL THEN RETURN '{"status":"not_found"}'; END IF;
   END IF;
@@ -409,7 +445,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  AND oldrow.end_date BETWEEN (clock_timestamp() AT TIME ZONE 'Asia/Taipei')::date AND (clock_timestamp() AT TIME ZONE 'Asia/Taipei')::date+60
  AND oldrow.terminated_on IS NULL AND (oldrow.moved_out_on IS NULL OR oldrow.moved_out_on>(clock_timestamp() AT TIME ZONE 'Asia/Taipei')::date)
  AND oldrow.renewal_status IS DISTINCT FROM 'renewed'
- AND NOT EXISTS(SELECT 1 FROM app.lease_intent_staff_actions fact WHERE fact.org_id=p_org AND fact.lease_id=p_lease AND fact.kind='renewal_drafted'))
+ AND NOT EXISTS(SELECT 1 FROM app.b071_open_staff_actions fact WHERE fact.org_id=p_org AND fact.lease_id=p_lease AND fact.kind='renewal_drafted'))
 $$;
 -- Private exact wizard tuple validator. All minor-unit calculations are numeric integers.
 CREATE FUNCTION app.b071_terms(p_inputs jsonb,p_currency text,p_unit integer) RETURNS jsonb
@@ -445,9 +481,10 @@ CREATE FUNCTION app.b071_owner_renewal_context(p_org uuid,p_lease uuid,p_rent te
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  WITH owners AS (
  SELECT DISTINCT ct.id,ct.display_name FROM public.leases oldrow
+ JOIN public.properties property ON property.org_id=oldrow.org_id AND property.id=oldrow.property_id
  JOIN public.property_owners binding ON binding.org_id=oldrow.org_id AND binding.property_id=oldrow.property_id
  JOIN public.contacts ct ON ct.org_id=binding.org_id AND ct.id=binding.owner_contact_id AND ct.is_owner AND ct.archived_at IS NULL
- WHERE oldrow.org_id=p_org AND oldrow.id=p_lease AND binding.effective_from<=current_date AND (binding.effective_to IS NULL OR binding.effective_to>=current_date)
+ WHERE oldrow.org_id=p_org AND oldrow.id=p_lease AND binding.effective_from<=(clock_timestamp() AT TIME ZONE property.timezone)::date AND (binding.effective_to IS NULL OR binding.effective_to>=(clock_timestamp() AT TIME ZONE property.timezone)::date)
  ), cards AS (
  SELECT owners.id,owners.display_name,hi.current_revision,vi.choice,rr.revision rule_revision,rr.renewal_rule,rr.created_at,
  EXISTS(SELECT 1 FROM public.organizations orgrow JOIN public.platform_settings flagrow ON flagrow.key='owner_rules'
@@ -497,7 +534,7 @@ BEGIN
  SELECT timezone INTO zone FROM public.properties WHERE org_id=p_org AND id=oldrow.property_id;
  SELECT max(revision) INTO last_terms FROM app.lease_renewal_term_revisions WHERE org_id=p_org AND lease_id=p_lease;
  snapshot:=jsonb_build_object('leaseId',p_lease,'targetId',coalesce(oldrow.target_room_id,oldrow.target_unit_id),'propertyId',oldrow.property_id,
- 'successorLeaseId',(SELECT fact.source_record_id FROM app.lease_intent_staff_actions fact WHERE fact.org_id=p_org AND fact.lease_id=p_lease AND fact.kind='renewal_drafted' LIMIT 1),
+ 'successorLeaseId',(SELECT fact.source_record_id FROM app.b071_open_staff_actions fact WHERE fact.org_id=p_org AND fact.lease_id=p_lease AND fact.kind='renewal_drafted' LIMIT 1),
  'tenantContactId',primary_row.id,'tenantUserId',primary_row.user_id,'tenantChoice',tenant_choice,'intentRevision',coalesce(tenant_revision,0),
  'depositPolicy',to_jsonb(deposit_rule),'depositState',deposit_state,
  'noticeRevision',coalesce(notice_revision,0),'termsRevision',coalesce(last_terms,0),'owners',owner_cards,
@@ -515,30 +552,34 @@ BEGIN
 END $$;
 CREATE FUNCTION app.b071_read_renewal(p_org uuid,p_live uuid,p_env text,p_session uuid,p_lease uuid,p_inputs jsonb,p_cursor integer,p_v2 boolean) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
-DECLARE snapshot jsonb; histories jsonb; saved_terms jsonb;
+DECLARE snapshot jsonb; histories jsonb; saved_terms jsonb; zone text;
 BEGIN
  IF NOT app.b071_admission(p_org,p_live,p_env,p_session,p_v2,false) THEN RETURN '{"status":"disabled"}'; END IF;
  SELECT to_jsonb(termrow) INTO saved_terms FROM app.lease_renewal_term_revisions termrow WHERE org_id=p_org AND lease_id=p_lease ORDER BY revision DESC LIMIT 1;
  p_inputs:=coalesce(p_inputs,saved_terms->'inputs');
  snapshot:=app.b071_snapshot(p_org,p_lease,p_inputs);
  IF snapshot IS NULL THEN RETURN '{"status":"not_found"}'; END IF;
+ SELECT p.timezone INTO zone FROM public.properties p JOIN public.leases l ON l.org_id=p.org_id AND l.property_id=p.id WHERE l.org_id=p_org AND l.id=p_lease;
  SELECT coalesce(jsonb_agg(to_jsonb(vrow) ORDER BY vrow.party_key,vrow.revision DESC),'[]'::jsonb) INTO histories FROM
  (SELECT * FROM app.lease_party_intent_versions WHERE org_id=p_org AND lease_id=p_lease AND (p_cursor IS NULL OR revision<p_cursor) ORDER BY revision DESC,party_key LIMIT 50) vrow;
  RETURN snapshot||jsonb_build_object('status','ready','history',histories,'savedTerms',saved_terms,
  'currentTerms',(SELECT jsonb_build_object('startDate',start_date,'endDate',end_date,'rentMinor',rent_amount_minor::text,'frequency',rent_frequency,'dueDay',due_day,'depositMinor',deposit_amount_minor::text,'currency',currency,
  'minorUnit',(SELECT minor_unit FROM public.currencies WHERE code=currency)) FROM public.leases WHERE org_id=p_org AND id=p_lease),
- 'notice',(SELECT to_jsonb(effective) FROM app.read_effective_move_out_notice(p_org,p_lease,current_date) effective));
+ 'notice',(SELECT to_jsonb(effective) FROM app.read_effective_move_out_notice(p_org,p_lease,(clock_timestamp() AT TIME ZONE zone)::date) effective));
 END $$;
--- Locks are SHARE on the sorted tenant/owner contact union, bindings and property.
--- B091 takes contact UPDATE before its downstream SHARE locks and never a lease lock.
+-- Order: archive property advisory SHARED -> lease UPDATE -> sorted DISTINCT
+-- tenant/owner contacts SHARE -> bindings SHARE -> property/parties/heads -> recheck.
+-- updateProperty and seedPortfolio take the matching EXCLUSIVE advisory first;
+-- B091 and updateOwner take contacts before bindings. Never take a table lock or
+-- follow a newly discovered member after waiting: changed sets fail with 40001.
+-- Row locks do not predicate-lock an empty set or prevent later binding inserts.
 CREATE FUNCTION app.b071_lock_context(p_org uuid,p_lease uuid) RETURNS void
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
-DECLARE property_key uuid; binding_ids uuid[]; contact_ids uuid[];
+DECLARE property_key uuid; archive_property uuid; binding_ids uuid[]; contact_ids uuid[];
 BEGIN
- -- Binding insert phantoms cannot be prevented by FK KEY SHARE versus SHARE.
- -- A bounded SHARE table lock blocks binding mutations, not B091's read locks.
- LOCK TABLE public.property_owners IN SHARE MODE;
+ archive_property:=app.b071_lock_archive(p_org,p_lease);
  SELECT property_id INTO property_key FROM public.leases WHERE org_id=p_org AND id=p_lease FOR UPDATE;
+ IF property_key IS DISTINCT FROM archive_property THEN RAISE EXCEPTION 'renewal ancestry changed' USING ERRCODE='40001'; END IF;
  SELECT coalesce(array_agg(id ORDER BY id),'{}') INTO binding_ids FROM public.property_owners WHERE org_id=p_org AND property_id=property_key;
  SELECT coalesce(array_agg(DISTINCT contact_key ORDER BY contact_key),'{}') INTO contact_ids FROM (
  SELECT contact_id contact_key FROM public.lease_parties WHERE org_id=p_org AND lease_id=p_lease
@@ -561,6 +602,7 @@ LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS
 BEGIN
  IF NOT app.b071_admission(p_org,p_live,p_env,p_session,p_v2,true) THEN RETURN '{"status":"disabled"}'; END IF;
  IF p_party IS NULL OR (p_party<>'tenant' AND p_party !~ '^owner:[0-9a-f-]{36}$') THEN RETURN '{"status":"invalid"}'; END IF;
+ PERFORM app.b071_lock_archive(p_org,p_lease);
  PERFORM app.b089_context(p_org,p_live,p_env,p_session,true);
  PERFORM 1 FROM public.platform_settings WHERE key IN ('lease_renewal','owner_rules') ORDER BY key FOR SHARE;
  PERFORM app.b071_lock_context(p_org,p_lease);
@@ -571,6 +613,7 @@ LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS
 DECLARE snapshot jsonb; prior app.lease_renewal_receipts; payload jsonb; result jsonb; next_rev integer;
 BEGIN
  IF NOT app.b071_admission(p_org,p_live,p_env,p_session,p_v2,true) THEN RETURN '{"status":"disabled"}'; END IF;
+ PERFORM app.b071_lock_archive(p_org,p_lease);
  PERFORM app.b089_context(p_org,p_live,p_env,p_session,true);
  PERFORM 1 FROM public.platform_settings WHERE key IN ('lease_renewal','owner_rules') ORDER BY key FOR SHARE;
  PERFORM app.b071_lock_context(p_org,p_lease);
@@ -605,6 +648,7 @@ LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS
 DECLARE terms_row app.lease_renewal_term_revisions; view_row jsonb; handoff_id uuid;
 BEGIN
  IF NOT app.b071_admission(p_org,p_live,p_env,p_session,p_v2,true) THEN RETURN '{"status":"disabled"}'; END IF;
+ PERFORM app.b071_lock_archive(p_org,p_lease);
  PERFORM app.b089_context(p_org,p_live,p_env,p_session,true);
  PERFORM 1 FROM public.platform_settings WHERE key IN ('lease_renewal','owner_rules') ORDER BY key FOR SHARE;
  PERFORM app.b071_lock_context(p_org,p_lease);
@@ -621,7 +665,7 @@ BEGIN
  RETURN jsonb_build_object('status','issued','handoffId',handoff_id);
 END $$;
 -- Private resolver: admission is repeated by each service gateway before this function.
--- Consumed projections are only useful to prepare's exact, unexpired receipt replay.
+-- Consumed projections are only useful to prepare's exact receipt replay, even after expiry.
 CREATE FUNCTION app.b071_handoff_context(p_org uuid,p_live uuid,p_env text,p_handoff uuid) RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE handoff app.b071_renewal_handoffs; terms_row app.lease_renewal_term_revisions; view_row jsonb;
@@ -629,7 +673,7 @@ BEGIN
  SELECT * INTO handoff FROM app.b071_renewal_handoffs WHERE id=p_handoff AND org_id=p_org
  AND live_org_id=p_live AND environment=p_env AND actor_user_id=auth.uid();
  IF handoff.id IS NULL THEN RETURN '{"status":"invalid"}'; END IF;
- IF handoff.expires_at<=clock_timestamp() THEN RETURN '{"status":"expired"}'; END IF;
+ IF handoff.consumed_at IS NULL AND handoff.expires_at<=clock_timestamp() THEN RETURN '{"status":"expired"}'; END IF;
  SELECT * INTO terms_row FROM app.lease_renewal_term_revisions WHERE org_id=p_org AND lease_id=handoff.lease_id AND revision=handoff.terms_revision;
  IF handoff.consumed_at IS NULL THEN
   view_row:=app.b071_snapshot(p_org,handoff.lease_id,terms_row.inputs);
@@ -652,24 +696,32 @@ LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS
 DECLARE prior app.lease_renewal_receipts; view_row jsonb; handoff app.b071_renewal_handoffs;
 BEGIN
  IF NOT app.b071_admission(p_org,p_live,p_env,p_session,p_v2,true) THEN RETURN '{"status":"disabled"}'; END IF;
+ SELECT * INTO handoff FROM app.b071_renewal_handoffs WHERE id=p_handoff AND org_id=p_org
+ AND live_org_id=p_live AND environment=p_env AND actor_user_id=auth.uid();
+ PERFORM app.b071_lock_archive(p_org,handoff.lease_id);
  PERFORM app.b089_context(p_org,p_live,p_env,p_session,true);
  PERFORM 1 FROM public.platform_settings WHERE key IN ('lease_renewal','owner_rules') ORDER BY key FOR SHARE;
  SELECT * INTO handoff FROM app.b071_renewal_handoffs WHERE id=p_handoff AND org_id=p_org
  AND live_org_id=p_live AND environment=p_env AND actor_user_id=auth.uid() FOR UPDATE;
  IF handoff.id IS NULL THEN RETURN '{"status":"invalid"}'; END IF;
- IF handoff.expires_at<=clock_timestamp() THEN RETURN '{"status":"expired"}'; END IF;
- IF handoff.consumed_at IS NULL THEN PERFORM app.b071_lock_context(p_org,handoff.lease_id); END IF;
  PERFORM app.b089_context(p_org,p_live,p_env,p_session,true);
  IF NOT app.b071_admission(p_org,p_live,p_env,p_session,p_v2,true) THEN RETURN '{"status":"disabled"}'; END IF;
- view_row:=app.b071_handoff_context(p_org,p_live,p_env,p_handoff);
- IF view_row->>'status'<>'ready' THEN RETURN view_row; END IF;
  IF handoff.consumed_at IS NOT NULL THEN
+  view_row:=app.b071_handoff_context(p_org,p_live,p_env,p_handoff);
+  IF view_row->>'status'<>'ready' THEN RETURN view_row; END IF;
   SELECT * INTO prior FROM app.lease_renewal_receipts WHERE org_id=p_org AND actor_user_id=auth.uid() AND request_id=p_handoff;
   IF prior.operation='create' AND prior.lease_id=handoff.lease_id AND prior.new_lease_id=handoff.new_lease_id
    AND prior.payload=jsonb_build_object('context',view_row,'input',p_payload)
   THEN RETURN prior.result||'{"replayed":true}'; END IF;
   RETURN '{"status":"conflict"}';
  END IF;
+ -- Expiry limits fresh creation, not recovery of an already committed result.
+ IF handoff.expires_at<=clock_timestamp() THEN RETURN '{"status":"expired"}'; END IF;
+ PERFORM app.b071_lock_context(p_org,handoff.lease_id);
+ PERFORM app.b089_context(p_org,p_live,p_env,p_session,true);
+ IF NOT app.b071_admission(p_org,p_live,p_env,p_session,p_v2,true) THEN RETURN '{"status":"disabled"}'; END IF;
+ view_row:=app.b071_handoff_context(p_org,p_live,p_env,p_handoff);
+ IF view_row->>'status'<>'ready' THEN RETURN view_row; END IF;
  IF EXISTS(SELECT 1 FROM public.leases existing WHERE existing.org_id=p_org AND existing.idempotency_key=p_handoff::text)
  THEN RETURN '{"status":"conflict"}'; END IF;
  RETURN view_row;
@@ -680,6 +732,9 @@ DECLARE snapshot jsonb; fresh jsonb; old_id uuid; request_key uuid; source_row p
  handoff app.b071_renewal_handoffs; terms_row app.lease_renewal_term_revisions;
 BEGIN
  IF NOT app.b071_admission(p_org,p_live,p_env,p_session,p_v2,true) THEN RAISE EXCEPTION 'errors.notFound'; END IF;
+ SELECT * INTO handoff FROM app.b071_renewal_handoffs WHERE id=p_handoff AND org_id=p_org
+ AND live_org_id=p_live AND environment=p_env AND actor_user_id=auth.uid();
+ PERFORM app.b071_lock_archive(p_org,handoff.lease_id);
  PERFORM app.b089_context(p_org,p_live,p_env,p_session,true);
  SELECT * INTO handoff FROM app.b071_renewal_handoffs WHERE id=p_handoff AND org_id=p_org
  AND live_org_id=p_live AND environment=p_env AND actor_user_id=auth.uid() FOR UPDATE;
@@ -756,6 +811,40 @@ END $$;
 -- Fact integrity is enforced from the receipt and the fact side (both must match a real linked lease).
 CREATE CONSTRAINT TRIGGER b071_matching_fact AFTER INSERT ON app.lease_renewal_receipts DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.b071_matching_fact();
 CREATE CONSTRAINT TRIGGER b071_matching_fact AFTER INSERT ON app.lease_intent_staff_actions DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.b071_matching_fact();
+-- This is a lease lifecycle hook, not an e-sign version or paper-document void hook.
+-- Runs in the writer's transaction; existing lease/version gateways already lock
+-- their lease. Do not lock the predecessor here (avoids successor -> predecessor inversion).
+CREATE FUNCTION app.b071_close_successor() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM app.lease_intent_staff_actions fact
+ WHERE fact.org_id=OLD.org_id AND fact.source_record_id=OLD.id AND fact.kind='renewal_drafted') THEN RETURN NEW; END IF;
+ IF EXISTS(SELECT 1 FROM app.b071_renewal_fact_closures WHERE org_id=OLD.org_id AND source_record_id=OLD.id) THEN
+  IF NEW.status<>'cancelled' OR NEW.esign_status='fully_signed' OR NEW.signed_at IS NOT NULL THEN
+   RAISE EXCEPTION 'closed renewal successor cannot reopen' USING ERRCODE='23514';
+  END IF;
+  RETURN NEW;
+ END IF;
+ IF (NEW.status IS NOT DISTINCT FROM OLD.status OR NEW.status<>'cancelled')
+ AND (NEW.esign_status IS NOT DISTINCT FROM OLD.esign_status OR NEW.esign_status<>'voided') THEN RETURN NEW; END IF;
+ -- Historical signed evidence counts even after a paper contract/version is voided.
+ IF OLD.signed_at IS NOT NULL OR NEW.signed_at IS NOT NULL OR OLD.esign_status='fully_signed' OR NEW.esign_status='fully_signed'
+ OR EXISTS(SELECT 1 FROM app.lease_paper_contracts WHERE org_id=OLD.org_id AND lease_id=OLD.id)
+ OR EXISTS(SELECT 1 FROM public.lease_signed_pdfs WHERE org_id=OLD.org_id AND lease_id=OLD.id)
+ OR EXISTS(SELECT 1 FROM public.esign_versions v JOIN public.esign_cases c ON c.id=v.case_id
+   WHERE c.org_id=OLD.org_id AND c.lease_id=OLD.id AND (v.status IN ('fully_signed','superseded') OR v.completed_at IS NOT NULL))
+ OR EXISTS(SELECT 1 FROM public.lease_signatures sig JOIN public.lease_signature_events ev ON ev.org_id=sig.org_id AND ev.signature_id=sig.id
+   WHERE sig.org_id=OLD.org_id AND sig.lease_id=OLD.id AND ev.event='signed') THEN RETURN NEW; END IF;
+ INSERT INTO app.b071_renewal_fact_closures(org_id,lease_id,source_record_id,actor_user_id,reason)
+ SELECT fact.org_id,fact.lease_id,fact.source_record_id,auth.uid(),CASE WHEN NEW.esign_status='voided' THEN 'voided' ELSE 'cancelled' END
+ FROM app.lease_intent_staff_actions fact WHERE fact.org_id=OLD.org_id AND fact.source_record_id=OLD.id AND fact.kind='renewal_drafted';
+ -- Existing occupancy exclusions key on lease.status, not esign_status.
+ NEW.status:='cancelled';
+ RETURN NEW;
+END $$;
+CREATE TRIGGER b071_close_successor BEFORE UPDATE ON public.leases FOR EACH ROW EXECUTE FUNCTION app.b071_close_successor();
+REVOKE ALL ON FUNCTION app.b071_close_successor() FROM PUBLIC,anon,authenticated,service_role;
+
 CREATE FUNCTION app.b071_contract_guard() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
