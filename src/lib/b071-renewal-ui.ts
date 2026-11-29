@@ -18,6 +18,12 @@ export type RenewalNotice = {
 export type RenewalView = {
   leaseId: string; address: string; tenantName: string; endDate: string | null; daysLeft: number | null;
   mutable: boolean; canWrite: boolean; ready: boolean; bothRenew: boolean;
+  /** Review r1 #1: candidate terms are needed to resolve a conditional owner rule (租金不降就交給管理方) while the tenant renews. */
+  termsNeeded: boolean;
+  /** Prefill for the staff intent date: today in the organisation's own timezone (hub #232); null = leave blank. */
+  orgToday: string | null;
+  /** The open (not voided/cancelled) B-071 successor lease; drives 「查看新租約」 (hub #233). */
+  successorLeaseId: string | null;
   intentFingerprint: string; fingerprint: string; noticeRevision: number; termsRevision: number;
   parties: RenewalParty[]; notice: RenewalNotice | null;
   currentTerms: RenewalTerms; savedTerms: RenewalTerms | null; savedRevision: number | null;
@@ -93,6 +99,7 @@ export function initialInputs(current: RenewalTerms, depositMonths: string | nul
 export type RenewalExtras = {
   address: string; tenantName: string; threadId: string | null; canWrite: boolean; today: string;
   recorderNames: Record<string, string>; depositMonths: string | null; targetLeases: { start: string; end: string }[];
+  orgToday: string | null;
 };
 /** Strict allowlist over the S1 b071_read_renewal DTO. Malformed input is an error state, never a guess. */
 export function projectRenewal(dto: unknown, extras: RenewalExtras): RenewalView | null {
@@ -120,6 +127,9 @@ export function projectRenewal(dto: unknown, extras: RenewalExtras): RenewalView
   }
   // OQ-4: tenant AND every owner (a rule-derived owner renew counts); no owners → the tenant alone.
   const bothRenew = tenantChoice === 'renew' && (r.owners as Record<string, unknown>[]).every(o => o.choice === 'renew');
+  // A revision-0 owner on delegate_unless_lower resolves only once a candidate monthly rent exists (OQ-4, OWN-36).
+  const conditional = (o: Record<string, unknown>) => o.revision === 0 && o.rule === 'delegate_unless_lower';
+  const termsNeeded = tenantChoice === 'renew' && (r.owners as Record<string, unknown>[]).every(o => o.choice === 'renew' || conditional(o));
   const saved = r.savedTerms as Record<string, unknown> | null;
   const savedInputs = saved && typeof saved === 'object' ? inputsOf(saved.inputs) : null;
   const savedTerms = savedInputs ? renewalTerms(savedInputs, current.currency, current.minorUnit) : null;
@@ -129,9 +139,11 @@ export function projectRenewal(dto: unknown, extras: RenewalExtras): RenewalView
   const end = current.endDate;
   return {
     leaseId: String(r.leaseId).toLowerCase(), address: extras.address, tenantName: extras.tenantName, endDate: end,
-    daysLeft: end ? daysBetween(extras.today, end) : null, mutable: r.mutable, canWrite: extras.canWrite, ready: r.ready, bothRenew,
+    daysLeft: end ? daysBetween(extras.today, end) : null, mutable: r.mutable, canWrite: extras.canWrite, ready: r.ready, bothRenew, termsNeeded,
+    orgToday: extras.orgToday && DATE.test(extras.orgToday) ? extras.orgToday : null,
+    successorLeaseId: str(r.successorLeaseId) && UUID.test(String(r.successorLeaseId)) ? String(r.successorLeaseId).toLowerCase() : null,
     intentFingerprint: String(r.intentFingerprint), fingerprint: String(r.fingerprint), noticeRevision: Number(r.noticeRevision), termsRevision: Number(r.termsRevision),
-    parties, notice: deriveNotice(r.notice, parties, all),
+    parties, notice: deriveNotice(r.notice, r.noticeVersion, parties),
     currentTerms: current, savedTerms, savedRevision: savedTerms && saved && int(saved.revision) ? Number(saved.revision) : null,
     initialInputs: initialInputs(current, extras.depositMonths, savedInputs),
     depositReason: saved && typeof saved.deposit_override_reason === 'string' ? saved.deposit_override_reason : '',
@@ -140,32 +152,22 @@ export function projectRenewal(dto: unknown, extras: RenewalExtras): RenewalView
 }
 
 /**
- * The single effective notice (OQ-5), attributed from the shared streams. Giver = the party whose current intent is
- * 不續約 (S1 refuses a second giver). A withdrawn notice is the latest 不續約 version followed by another answer.
- * Unknown giver (legacy) is never guessed: 誰提的 stays hidden.
+ * The single effective notice (OQ-5) from the staff read's current notice version (hub #232: a withdrawn notice keeps
+ * its planned date, as on R31-STAFF). Giver = the party the version names; an unknown (legacy) giver is never guessed.
+ * Without a managed head, a legacy effective notice shows only its date.
  */
-export function deriveNotice(raw: unknown, parties: RenewalParty[], all: RenewalVersion[]): RenewalNotice | null {
-  const n = raw as Record<string, unknown> | null;
-  if (!n || typeof n !== 'object') return null;
-  const planned = civil(n.planned_on);
-  const named = (key: string | null) => parties.find(p => p.partyKey === key) ?? null;
-  if (planned) {
-    const giver = n.managed === true ? parties.find(p => p.choice === 'decline' && p.source !== 'rule') ?? null : null;
-    const head = giver ? latest(all, giver.partyKey) : [];
-    return { status: 'active', giverKey: giver?.partyKey ?? null, giverSide: giver?.side ?? null, giverName: giver?.name ?? null,
-      source: head[0]?.source ?? null, channel: head[0]?.source === 'staff' ? head[0].channel : null, noticeOn: head[0]?.statedOn ?? null,
-      plannedOn: planned, modified: head.length > 1 && head[1].choice === 'decline' };
+export function deriveNotice(effective: unknown, version: unknown, parties: RenewalParty[]): RenewalNotice | null {
+  const v = version as Record<string, unknown> | null;
+  if (v && typeof v === 'object' && (v.status === 'active' || v.status === 'withdrawn')) {
+    const giver = str(v.giverPartyKey) ? parties.find(p => p.partyKey === v.giverPartyKey) ?? null : null;
+    const source = v.source === 'staff' || v.source === 'tenant_app' || v.source === 'owner_app' ? v.source : null;
+    return { status: v.status, giverKey: giver?.partyKey ?? null, giverSide: giver?.side ?? null, giverName: giver?.name ?? null,
+      source, channel: source === 'staff' ? channelOf(v.channel) : null, noticeOn: civil(v.noticeOn), plannedOn: civil(v.plannedOn),
+      modified: v.status === 'active' && v.corrected === true };
   }
-  if (n.managed !== true || !int(n.revision) || Number(n.revision) < 1) return null;
-  let found: RenewalVersion | null = null;
-  for (const p of parties) {
-    const list = latest(all, p.partyKey);
-    for (let i = 1; i < list.length; i++) if (list[i].choice === 'decline' && list[i - 1].choice !== 'decline' && (!found || list[i].recordedAt > found.recordedAt)) { found = list[i]; break; }
-  }
-  if (!found) return null;
-  const giver = named(found.partyKey);
-  return { status: 'withdrawn', giverKey: found.partyKey, giverSide: giver?.side ?? null, giverName: giver?.name ?? null, source: found.source,
-    channel: found.source === 'staff' ? found.channel : null, noticeOn: found.statedOn, plannedOn: null, modified: false };
+  const n = effective as Record<string, unknown> | null;
+  const planned = n && typeof n === 'object' ? civil(n.planned_on) : null;
+  return planned ? { status: 'active', giverKey: null, giverSide: null, giverName: null, source: null, channel: null, noticeOn: null, plannedOn: planned, modified: false } : null;
 }
 
 /** AC5: which existing wizard message applies to each field. Validation is the shared S1 renewalInputErrors. */
@@ -187,14 +189,18 @@ export const RENEWAL_CHOICES = CHOICES;
 
 /** Client-visible action reply only: status words, field codes and revision; never the database result. */
 export type RenewalReply = {
-  status: 'saved' | 'conflict' | 'invalid' | 'invalid_date' | 'not_ready' | 'denied' | 'error';
+  status: 'saved' | 'ready' | 'conflict' | 'invalid' | 'invalid_date' | 'not_ready' | 'denied' | 'error';
   fields?: Partial<Record<keyof RenewalInputs, RenewalFieldCode>>; deposit?: 'reason' | 'block'; revision?: number;
+  /** compare step only: the S1 fingerprint for exactly these inputs, saved with them. */
+  fingerprint?: string; reason?: 'owner';
 };
-export type RenewalTermsForm = {
-  leaseId: string; requestId: string; inputs: RenewalInputs; depositReason: string;
-  /** What the page showed, so a lost update is refused instead of silently adopted. */
+/** compare step: what the page showed, so a lost update is refused instead of silently adopted. */
+export type RenewalTermsCheck = {
+  leaseId: string; inputs: RenewalInputs; depositReason: string;
   base: { termsRevision: number; noticeRevision: number; parties: string };
 };
+/** save step: the compared S1 fingerprint and one request id, reused unchanged for a lost-reply retry. */
+export type RenewalTermsForm = { leaseId: string; requestId: string; fingerprint: string; inputs: RenewalInputs; depositReason: string };
 export function renewalStatusReply(status: unknown, revision?: unknown): RenewalReply {
   if (status === 'saved') return { status: 'saved', ...(Number.isInteger(revision) ? { revision: Number(revision) } : {}) };
   if (status === 'conflict' || status === 'locked' || status === 'stale') return { status: 'conflict' };

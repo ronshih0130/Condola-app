@@ -1928,7 +1928,7 @@ test("PLT-34-AC4 initial shell sheet OFF or failed gate reads no cookies or iden
 // [id]/layout.tsx branch. lease_renewal OFF, malformed or a failed lookup → 404 before params, FormData or any business
 // read; brand_v3 OFF/failed → the legacy lane only (its own positive gate). Completeness: the action registry equals the
 // module's exports, and every app file importing the lane module is listed here.
-const B071_S2_ACTIONS = ["actionReadRenewal", "actionRecordRenewalIntent", "actionSaveRenewalTerms"] as const;
+const B071_S2_ACTIONS = ["actionCompareRenewalTerms", "actionReadRenewal", "actionRecordRenewalIntent", "actionSaveRenewalTerms"] as const;
 const B071_S2_LANE_FILES = ["src/app/m/leases/[id]/layout.tsx", "src/app/m/leases/[id]/renewal/page.tsx", "src/app/m/leases/new/renewal/[id]/page.tsx"] as const;
 function b071Lane(mode: "off" | "malformed" | "throws" | "legacy" | "brand-throws" | "v3", calls: string[], path = "/m/leases/" + UNIT + "/renewal") {
   return compile(read("src/server/b071-renewal-lane.ts"), {
@@ -1968,7 +1968,7 @@ test("B-071 S2 actions registry: lane off/failed or legacy → notFound after co
       "./b017-custom-role-governance": { guardEffectiveSession: die }, "./errors": { FlowError },
       "./b071-renewal-lane": b071Lane(mode, calls),
       "./b071-renewal": { requireRenewalAdmission: die },
-      "./b071-renewal-ui": { loadRenewalState: die, recordRenewalIntentFor: die, saveRenewalTermsFor: die },
+      "./b071-renewal-ui": { compareRenewalTermsFor: die, loadRenewalState: die, recordRenewalIntentFor: die, saveRenewalTermsFor: die },
     });
     for (const name of B071_S2_ACTIONS) {
       calls.length = 0;

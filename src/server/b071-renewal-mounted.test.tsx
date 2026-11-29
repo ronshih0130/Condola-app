@@ -10,7 +10,7 @@ import { launchListBrowser } from './b131-render-fixtures';
 const LEASE = '10000000-0000-4000-8000-000000000002', STAFF = '20000000-0000-4000-8000-000000000001', OWNER = 'owner:30000000-0000-4000-8000-000000000003';
 const HANDOFF = '50000000-0000-4000-8000-000000000005';
 const current = { startDate: '2026-01-01', endDate: '2026-12-31', rentMinor: '1800000', frequency: 'monthly', dueDay: 5, depositMinor: '3600000', currency: 'TWD', minorUnit: 2 };
-const extras: RenewalExtras = { address: '信義路四段 120 號 2 樓', tenantName: '陳怡君', threadId: null, canWrite: true, today: '2026-11-14', recorderNames: { [STAFF]: '王怡君' }, depositMonths: '2', targetLeases: [{ start: '2026-01-01', end: '2026-12-31' }] };
+const extras: RenewalExtras = { address: '信義路四段 120 號 2 樓', tenantName: '陳怡君', threadId: null, canWrite: true, today: '2026-11-14', recorderNames: { [STAFF]: '王怡君' }, depositMonths: '2', targetLeases: [{ start: '2026-01-01', end: '2026-12-31' }], orgToday: '2026-11-13' };
 const ver = (party: string, revision: number, choice: string) => ({ party_key: party, revision, choice, source: 'staff', staff_channel: 'phone', stated_on: '2026-11-12', recorded_at: '2026-11-12T00:00:00Z', recorder_user_id: STAFF });
 function state(dto: Record<string, unknown>, more: Partial<RenewalExtras> = {}): RenewalState {
   const view = projectRenewal({ status: 'ready', leaseId: LEASE, mutable: true, ready: false, intentFingerprint: 'i', fingerprint: 'f', intentRevision: 1, noticeRevision: 0, termsRevision: 0,
@@ -25,13 +25,14 @@ const scenarios: Record<string, RenewalState> = {
   terms: state({ owners: ruleOwner }), create: state({ owners: ruleOwner, savedTerms: saved, ready: true }), error: { state: 'error' },
 };
 const source = `import React from 'react';import {createRoot} from 'react-dom/client';import {RenewalScreen} from './src/components/v3/m/renewal/screen';
-window.calls=[];window.responses=[];window.reads=0;window.scenarios=${JSON.stringify(scenarios)};
+window.calls=[];window.responses=[];window.checks=[];window.reads=0;window.scenarios=${JSON.stringify(scenarios)};
 const scenario=new URL(location.href).searchParams.get('scenario');window.scenario=scenario;
 function Mounted(){React.useEffect(()=>{window.mounted=true;},[]);return <RenewalScreen leaseId="${LEASE}" locale="zh-TW" calendar="gregorian" homeHref="/m" initial={window.scenarios[scenario==='phone'?'create':scenario]}/>;}
 createRoot(document.getElementById('root')).render(<Mounted/>);`;
 const transport = `const next=async(kind,input)=>{window.calls.push({kind,input:structuredClone(input)});const r=window.responses.shift();if(r==='lost')throw Error('lost reply');return r??{status:'saved',revision:2};};
 export async function actionRecordRenewalIntent(input){return next('intent',input);}
 export async function actionSaveRenewalTerms(input){return next('terms',input);}
+export async function actionCompareRenewalTerms(input){window.calls.push({kind:'check',input:structuredClone(input)});return window.checks.shift()??{status:'ready',fingerprint:'fp-'+window.calls.length};}
 export async function actionReadRenewal(input){window.reads++;window.calls.push({kind:'read',input});return window.scenarios.create;}
 export async function actionOpenRenewalCreate(input){window.calls.push({kind:'open',input});sessionStorage.setItem('open',JSON.stringify(input));const r=window.responses.shift();return r??{error:'',handoffId:'${HANDOFF}'};}
 export async function actionCreateRenewalLease(){throw Error('not on this page');}`;
@@ -45,20 +46,20 @@ const bundle = () => bundled ??= (async () => {
 })();
 let browser: Awaited<ReturnType<typeof launchListBrowser>> | undefined;
 after(async () => { await browser?.close(); });
-type W = { mounted: boolean; calls: { kind: string; input: Record<string, unknown> }[]; responses: unknown[]; reads: number };
+type W = { mounted: boolean; calls: { kind: string; input: Record<string, unknown> }[]; responses: unknown[]; checks: unknown[]; reads: number };
 
 test('MGT-130-AC9 browser bundle contains no server database code', async () => {
   const code = await bundle();
   assert.match(code, /v3-rnw/); assert.doesNotMatch(code, /b071_record_party_intent|b071_save_renewal_terms|SELECT app\./);
 });
-for (const mode of ['intent', 'decline', 'lost', 'terms', 'create', 'create-stale', 'accountant', 'error', 'phone'] as const)
+for (const mode of ['intent', 'decline', 'lost', 'terms', 'lost-terms', 'create', 'create-stale', 'accountant', 'error', 'phone'] as const)
 test(`MGT-130 mounted ${mode}`, { timeout: 60000 }, async t => {
   const code = await bundle();
   browser ??= await launchListBrowser();
   const page = await browser.newPage({ viewport: mode === 'phone' ? { width: 375, height: 812 } : { width: 1280, height: 900 } });
   t.after(() => page.close());
   await page.route('**/*', r => r.request().url().startsWith('http://127.0.0.1/') ? r.fulfill({ contentType: 'text/html', body: '<!doctype html><html lang="zh-Hant" data-brand="v2" data-brand-v3=""><body><div id="root"></div></body></html>' }) : r.abort());
-  const scenario = mode === 'decline' || mode === 'lost' ? 'intent' : mode === 'create-stale' ? 'create' : mode;
+  const scenario = mode === 'decline' || mode === 'lost' ? 'intent' : mode === 'create-stale' ? 'create' : mode === 'lost-terms' ? 'terms' : mode;
   await page.goto('http://127.0.0.1/?scenario=' + scenario);
   for (const sheet of ['theme.css', 'data-tokens.css', 'renewal.css']) await page.addStyleTag({ content: readFileSync('public/brand/v3/' + sheet, 'utf8') });
   await page.addScriptTag({ content: code });
@@ -119,7 +120,7 @@ test(`MGT-130 mounted ${mode}`, { timeout: 60000 }, async t => {
     await form.getByText('此房間在 2026-01-01–2026-12-31 已有租約').waitFor();
     assert.deepEqual(await calls(), [], 'overlap with the old lease is refused before any write');
     await form.getByLabel('起租日', { exact: true }).fill('2027-01-01'); await form.getByLabel('月租', { exact: true }).fill('18500');
-    await respond({ status: 'invalid', fields: { rent: 'amountRequired' } }, { status: 'conflict' });
+    await page.evaluate(() => { (window as unknown as W).checks.push({ status: 'invalid', fields: { rent: 'amountRequired' } }, { status: 'conflict' }); });
     await form.getByRole('button', { name: '儲存' }).click();
     await form.getByText('請填金額。').waitFor();
     assert.equal(await form.getByLabel('月租', { exact: true }).getAttribute('aria-invalid'), 'true', 'server AC5 error under its field');
@@ -128,9 +129,28 @@ test(`MGT-130 mounted ${mode}`, { timeout: 60000 }, async t => {
     assert.equal(await form.getByLabel('月租', { exact: true }).inputValue(), '18500');
     await form.getByRole('button', { name: '儲存' }).click();
     await page.waitForFunction(() => (window as unknown as W).reads === 1);
-    const terms = (await calls()).filter(c => c.kind === 'terms');
-    assert.deepEqual(terms[0].input.inputs, { startDate: '2027-01-01', months: '12', rent: '18500', dueDay: '5', depositMonths: '2' });
-    assert.deepEqual(terms[0].input.base, { termsRevision: 0, noticeRevision: 0, parties: `tenant:1,${OWNER}:0` });
+    const checks = (await calls()).filter(c => c.kind === 'check'), terms = (await calls()).filter(c => c.kind === 'terms');
+    assert.equal(checks.length, 3); assert.equal(terms.length, 1, 'refused checks never reach the save');
+    assert.deepEqual(checks[2].input, { leaseId: LEASE, inputs: { startDate: '2027-01-01', months: '12', rent: '18500', dueDay: '5', depositMonths: '2' }, depositReason: '', base: { termsRevision: 0, noticeRevision: 0, parties: `tenant:1,${OWNER}:0` } });
+    assert.deepEqual({ ...terms[0].input, requestId: undefined }, { leaseId: LEASE, requestId: undefined, fingerprint: 'fp-3', inputs: checks[2].input.inputs, depositReason: '' });
+    return;
+  }
+  if (mode === 'lost-terms') {
+    // Review r1 #2 regression (mounted): the save commits but its reply is lost; the retry re-sends the SAME request id
+    // and the SAME compared fingerprint (no new compare), so S1 replays instead of reporting a conflict.
+    const form = root.getByTestId('renewal-terms-form');
+    await form.getByLabel('起租日', { exact: true }).fill('2027-01-01'); await form.getByLabel('租期（月）', { exact: true }).fill('12');
+    await respond('lost');
+    await form.getByRole('button', { name: '儲存' }).click();
+    await form.getByText('沒有存成功，請再試一次。').waitFor();
+    assert.equal(await form.getByLabel('起租日', { exact: true }).inputValue(), '2027-01-01', 'input kept');
+    await form.getByRole('button', { name: '儲存' }).click();
+    await page.waitForFunction(() => (window as unknown as W).reads === 1);
+    const all = await calls();
+    const [first, second] = all.filter(c => c.kind === 'terms');
+    assert.equal(all.filter(c => c.kind === 'check').length, 1, 'the retry does not re-compare');
+    assert.equal(second.input.requestId, first.input.requestId); assert.equal(second.input.fingerprint, first.input.fingerprint);
+    assert.deepEqual(second.input.inputs, first.input.inputs);
     return;
   }
   // create / create-stale: the CTA issues the opaque handoff, then opens only the adapter URL.

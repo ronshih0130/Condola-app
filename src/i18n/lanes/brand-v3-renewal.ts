@@ -5,6 +5,7 @@ import type { Locale } from "../index";
 // 318/1503, brand-3.0.html H:10538-10555/16337-16342, tone-formal-r16). Strings in none of those sources are NOT added
 // here: the element is hidden and listed for the Design Session (P52). Field labels and AC5 field errors reuse the
 // existing 新增租約 wizard keys in src/i18n/{zh-TW,en}.json. EN is a translation.
+// hub #233 (Ron 2026-11-29, P52): 「查看新租約」 and the 「／季」「／年」 rent units.
 const copy = {
   "zh-TW": {
     entry: "續約",
@@ -55,6 +56,9 @@ const copy = {
     changed: "有變動",
     dueDayValue: "每月 {n} 日",
     perMonth: "{amount}／月",
+    perQuarter: "{amount}／季",
+    perYear: "{amount}／年",
+    viewNewLease: "查看新租約",
     next: "接下來",
     editTerms: "修改新條件",
     nextBody: "按「建立續約租約」會打開新增租約，帶入這些條件和同一位租客。送簽前照樣檢查租客資料。",
@@ -117,6 +121,9 @@ const copy = {
     changed: "Changed",
     dueDayValue: "Day {n} of each month",
     perMonth: "{amount}/month",
+    perQuarter: "{amount}/quarter",
+    perYear: "{amount}/year",
+    viewNewLease: "View new lease",
     next: "Next",
     editTerms: "Edit new terms",
     nextBody: "\"Create renewal lease\" opens New lease with these terms and the same tenant. The tenant's details are still checked before signing.",

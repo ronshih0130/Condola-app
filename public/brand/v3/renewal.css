@@ -52,3 +52,4 @@ html[data-brand="v2"][data-brand-v3] .v3-rnw-denied { align-items:flex-start; }
   html[data-brand="v2"][data-brand-v3] .v3-rnw-head { padding:var(--sp-3, 12px); }
   html[data-brand="v2"][data-brand-v3] .v3-rnw-table { font-size:var(--fs-small, .875rem); }
 }
+html[data-brand="v2"][data-brand-v3] .v3-rnw-successor { margin:0; }

@@ -13,7 +13,7 @@ function dto(over: Record<string, unknown> = {}) {
     depositPolicy: { regional_enabled: false, max_months: null }, tenantUserId: 'secret-user', bindings: ['secret'], baseline: 'secret', ...over };
 }
 const extras: RenewalExtras = { address: '信義路 2 樓', tenantName: '陳怡君', threadId: '40000000-0000-4000-8000-000000000004', canWrite: true, today: '2026-11-14',
-  recorderNames: { [STAFF]: '王怡君' }, depositMonths: '2.0', targetLeases: [{ start: '2026-01-01', end: '2026-12-31' }] };
+  recorderNames: { [STAFF]: '王怡君' }, depositMonths: '2.0', targetLeases: [{ start: '2026-01-01', end: '2026-12-31' }], orgToday: '2026-11-13' };
 
 test('MGT-130-AC1 Taipei civil date and inclusive day counts (UTC midnight is still the Taipei date)', () => {
   assert.equal(taipeiDate(new Date('2026-11-13T16:00:00Z')), '2026-11-14');
@@ -62,22 +62,39 @@ test('MGT-130 OQ-4: explicit owner intent beats rule; revision 0 rule has no dat
   assert.equal(partyRevisions(2, owners), `tenant:2,${OWNER}:0,${OWNER2}:0`);
 });
 
-test('R31-STAFF: tenant app answer then change shows 租客 App + 已修改; notice is 已撤回 with its giver and date', () => {
+test('R31-STAFF / hub #232: tenant app answer then change shows 租客 App + 已修改; the withdrawn notice keeps its giver, dates and 預計搬出日', () => {
   const history = [version('tenant', 2, 'renew', 'tenant_app', null, '2026-11-26'), version('tenant', 1, 'decline', 'tenant_app', null, '2026-11-20')];
-  const view = projectRenewal(dto({ intentRevision: 2, history, noticeRevision: 2, notice: { managed: true, planned_on: null, source: 'tenant_app', declined: false, revision: 2 } }), extras)!;
+  const noticeVersion = { status: 'withdrawn', plannedOn: '2027-01-10', noticeOn: '2026-11-20', source: 'tenant_app', channel: null, giverSide: 'tenant', giverPartyKey: 'tenant', revision: 2, corrected: false };
+  const view = projectRenewal(dto({ intentRevision: 2, history, noticeRevision: 2, notice: { managed: true, planned_on: null, source: 'tenant_app', declined: false, revision: 2 }, noticeVersion }), extras)!;
   assert.equal(view.parties[0].source, 'tenant_app'); assert.equal(view.parties[0].modified, true); assert.equal(view.parties[0].recorderName, null);
-  assert.deepEqual(view.notice, { status: 'withdrawn', giverKey: 'tenant', giverSide: 'tenant', giverName: '陳怡君', source: 'tenant_app', channel: null, noticeOn: '2026-11-20', plannedOn: null, modified: false });
+  assert.deepEqual(view.notice, { status: 'withdrawn', giverKey: 'tenant', giverSide: 'tenant', giverName: '陳怡君', source: 'tenant_app', channel: null, noticeOn: '2026-11-20', plannedOn: '2027-01-10', modified: false });
 });
 
-test('MGT-130-AC7 / OQ-5 one effective notice: giver is the declining party; same-giver correction is 已修改; legacy giver is never guessed', () => {
+test('MGT-130-AC7 / OQ-5 one effective notice: giver is the version\'s party; same-giver correction is 已修改; legacy giver is never guessed', () => {
   const parties = projectRenewal(dto({ tenantChoice: 'decline', intentRevision: 2, history: [version('tenant', 2, 'decline', 'staff', 'in_person', '2026-11-13'), version('tenant', 1, 'decline')] }), extras)!.parties;
-  const all = versions([version('tenant', 2, 'decline', 'staff', 'in_person', '2026-11-13'), version('tenant', 1, 'decline')]);
-  assert.deepEqual(deriveNotice({ managed: true, planned_on: '2027-01-10', revision: 2 }, parties, all),
+  const active = { status: 'active', plannedOn: '2027-01-10', noticeOn: '2026-11-13', source: 'staff', channel: 'in_person', giverSide: 'tenant', giverPartyKey: 'tenant', revision: 2, corrected: true };
+  assert.deepEqual(deriveNotice({ managed: true, planned_on: '2027-01-10', revision: 2 }, active, parties),
     { status: 'active', giverKey: 'tenant', giverSide: 'tenant', giverName: '陳怡君', source: 'staff', channel: 'in_person', noticeOn: '2026-11-13', plannedOn: '2027-01-10', modified: true });
-  const legacy = deriveNotice({ managed: false, planned_on: '2027-01-10', source: 'legacy_unknown', revision: null }, parties, all)!;
+  const unknownGiver = deriveNotice({ managed: true, planned_on: '2027-01-10' }, { ...active, giverSide: null, giverPartyKey: null, corrected: false }, parties)!;
+  assert.equal(unknownGiver.giverKey, null); assert.equal(unknownGiver.giverName, null);
+  const legacy = deriveNotice({ managed: false, planned_on: '2027-01-10', source: 'legacy_unknown', revision: null }, null, parties)!;
   assert.equal(legacy.giverKey, null); assert.equal(legacy.giverName, null); assert.equal(legacy.plannedOn, '2027-01-10');
-  assert.equal(deriveNotice(null, parties, all), null);
-  assert.equal(deriveNotice({ managed: false, planned_on: null }, parties, all), null);
+  assert.equal(deriveNotice(null, null, parties), null);
+  assert.equal(deriveNotice({ managed: false, planned_on: null }, null, parties), null);
+  assert.equal(versions([{ junk: true }]).length, 0);
+});
+
+test('hub #232/#233 + review r1 #1: org-timezone prefill, open successor link, conditional owner rule needs candidate terms', () => {
+  assert.equal(projectRenewal(dto(), extras)!.orgToday, '2026-11-13');
+  assert.equal(projectRenewal(dto(), { ...extras, orgToday: null })!.orgToday, null);
+  assert.equal(projectRenewal(dto({ successorLeaseId: OWNER.slice(6) }), extras)!.successorLeaseId, OWNER.slice(6));
+  assert.equal(projectRenewal(dto({ successorLeaseId: null }), extras)!.successorLeaseId, null);
+  const conditional = { partyKey: OWNER, name: '張先生', revision: 0, choice: 'undecided', rule: 'delegate_unless_lower', ruleRevision: 1, ruleDate: null };
+  const v = projectRenewal(dto({ owners: [conditional] }), extras)!;
+  assert.deepEqual([v.bothRenew, v.termsNeeded], [false, true]);
+  assert.equal(projectRenewal(dto({ owners: [{ ...conditional, rule: 'ask_every_time' }] }), extras)!.termsNeeded, false);
+  assert.equal(projectRenewal(dto({ owners: [{ ...conditional, revision: 1 }] }), extras)!.termsNeeded, false, 'an explicit owner answer is not overridden');
+  assert.equal(projectRenewal(dto({ owners: [conditional], tenantChoice: 'undecided' }), extras)!.termsNeeded, false);
 });
 
 test('MGT-130-AC5 / r2 §5 initial inputs copy only lossless stored values: no today, no 12, no rounded deposit', () => {

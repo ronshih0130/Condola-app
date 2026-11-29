@@ -7,7 +7,7 @@ import { formatDate, moneyLabel } from '@/server/format';
 import { dictionary } from '@/i18n';
 import { overlappingLease } from '@/server/lease-rules';
 import { renewalV3Copy, fill, type RenewalV3Copy } from '@/i18n/lanes/brand-v3-renewal';
-import { actionRecordRenewalIntent, actionSaveRenewalTerms, actionReadRenewal } from '@/server/b071-renewal-ui-actions';
+import { actionCompareRenewalTerms, actionRecordRenewalIntent, actionSaveRenewalTerms, actionReadRenewal } from '@/server/b071-renewal-ui-actions';
 import { actionOpenRenewalCreate } from '@/server/b071-renewal-actions';
 import { RENEWAL_CHANNELS, RENEWAL_CHOICES, partyRevisions, renewalComparison, renewalFieldCodes, type RenewalReply, type RenewalChannel, type RenewalFieldCode, type RenewalNotice, type RenewalParty, type RenewalState, type RenewalView } from '@/lib/b071-renewal-ui';
 import { RENEWAL_REPLY_KEYS, type RenewalChoice, type RenewalInputs } from '@/lib/b071-renewal';
@@ -37,7 +37,6 @@ function sourceLabel(c: RenewalV3Copy, source: RenewalParty['source'] | RenewalN
   return null;
 }
 const partyTitle = (c: RenewalV3Copy, side: 'tenant' | 'owner', name: string) => side === 'tenant' ? fill(c.tenantCard, { 租客: name }) : fill(c.ownerCard, { 屋主: name });
-function taipeiToday() { return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei' }).format(new Date()); }
 const validDate = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s + 'T00:00:00Z')) && new Date(s + 'T00:00:00Z').toISOString().slice(0, 10) === s;
 function newKey(ref: React.MutableRefObject<{ key: string; payload: string } | null>, payload: unknown) {
   const text = JSON.stringify(payload);
@@ -80,7 +79,8 @@ export function RenewalScreen({ leaseId, initial, locale, calendar, homeHref }: 
     </div>
     {view.notice ? <NoticeCard key={`notice:${view.noticeRevision}`} ctx={ctx} notice={view.notice} /> : null}
     {view.mutable && !view.bothRenew && owners.length === 1 ? <div className="v3-rnw-card v3-rnw-help"><p>{c.twoPartyHelp}</p></div> : null}
-    {view.bothRenew || view.savedTerms ? <Comparison key={`terms:${view.termsRevision}:${view.fingerprint}`} ctx={ctx} /> : null}
+    {view.successorLeaseId ? <p className="v3-rnw-successor"><Link className="v3-rnw-text" href={`/m/leases/${view.successorLeaseId}`} data-testid="renewal-successor">{c.viewNewLease}</Link></p> : null}
+    {view.bothRenew || view.savedTerms || (view.termsNeeded && view.mutable && view.canWrite) ? <Comparison key={`terms:${view.termsRevision}:${view.fingerprint}`} ctx={ctx} /> : null}
   </section>;
 }
 
@@ -117,7 +117,7 @@ type Draft = { choice: RenewalChoice | null; channel: RenewalChannel | null; sta
 function IntentForm({ ctx, party, initialChoice, onCancel }: { ctx: Ctx; party: RenewalParty; initialChoice: RenewalChoice | null; onCancel?: () => void }) {
   const { c, t, view } = ctx;
   const plannedBefore = view.notice?.status === 'active' && view.notice.giverKey === party.partyKey ? view.notice.plannedOn ?? '' : '';
-  const [draft, setDraft] = useState<Draft>({ choice: initialChoice, channel: null, statedOn: taipeiToday(), plannedOn: plannedBefore });
+  const [draft, setDraft] = useState<Draft>({ choice: initialChoice, channel: null, statedOn: view.orgToday ?? '', plannedOn: plannedBefore });
   const [errors, setErrors] = useState<{ statedOn?: string; plannedOn?: string }>({});
   const [message, setMessage] = useState(''), [busy, setBusy] = useState(false);
   const request = useRef<{ key: string; payload: string } | null>(null), id = useId();
@@ -246,7 +246,9 @@ function termValue(ctx: Ctx, terms: RenewalTerms) {
   return {
     term: `${civil(terms.startDate, locale, calendar)}～${terms.endDate ? civil(terms.endDate, locale, calendar) : ''}`,
     // Only the monthly suffix is approved; other stored frequencies show the amount with the existing legacy label.
-    rent: terms.frequency === 'monthly' ? fill(c.perMonth, { amount: money(terms.rentMinor) }) : money(terms.rentMinor),
+    // hub #233: the stored amount with the lease's own unit (／月 ／季 ／年).
+    rent: terms.frequency === 'monthly' ? fill(c.perMonth, { amount: money(terms.rentMinor) }) : terms.frequency === 'quarterly' ? fill(c.perQuarter, { amount: money(terms.rentMinor) })
+      : terms.frequency === 'yearly' ? fill(c.perYear, { amount: money(terms.rentMinor) }) : money(terms.rentMinor),
     dueDay: fill(c.dueDayValue, { n: terms.dueDay }),
     deposit: money(terms.depositMinor),
   };
@@ -261,14 +263,16 @@ const FIELDS: { key: keyof RenewalInputs; label: string; type: 'date' | 'text'; 
 function Comparison({ ctx }: { ctx: Ctx }) {
   const { c, t, view } = ctx;
   const saved = view.savedTerms;
-  const [editing, setEditing] = useState(view.canWrite && view.bothRenew && !saved);
+  // Review r1 #1: a conditional owner rule needs candidate terms, so the editor also opens when the outcome depends on them.
+  const open = view.bothRenew || view.termsNeeded;
+  const [editing, setEditing] = useState(view.canWrite && view.mutable && open && !saved);
   const [inputs, setInputs] = useState<RenewalInputs>(view.initialInputs);
   const [depositReason, setDepositReason] = useState(view.depositReason);
   const [deposit, setDeposit] = useState<'reason' | 'block' | null>(view.depositState === 'reason' || view.depositState === 'block' ? view.depositState : null);
   const [errors, setErrors] = useState<Partial<Record<keyof RenewalInputs, string>>>({});
   const [message, setMessage] = useState(''), [busy, setBusy] = useState(false);
   const [createMessage, setCreateMessage] = useState(''), [creating, setCreating] = useState(false);
-  const request = useRef<{ key: string; payload: string } | null>(null), id = useId();
+  const request = useRef<{ key: string; payload: string; fingerprint?: string } | null>(null), id = useId();
   const fieldText = (key: keyof RenewalInputs, code: RenewalFieldCode, label: string) => code === 'dateRequired' ? c.dateRequired : code === 'dateInvalid' ? t('i_date_invalid')
     : code === 'amountRequired' ? c.amountRequired : code === 'halfStep' ? t('i_deposit_half_step') : t('i_step_incomplete', { field: t(label) });
   function show(codes: Partial<Record<keyof RenewalInputs, RenewalFieldCode>>) {
@@ -288,19 +292,31 @@ function Comparison({ ctx }: { ctx: Ctx }) {
     const overlap = overlapError();
     if (overlap) { setErrors({ startDate: overlap }); return; }
     setErrors({});
-    const parties = partyRevisions(view.parties[0]?.revision ?? 0, view.parties.filter(p => p.side === 'owner').map(p => ({ partyKey: p.partyKey, revision: p.revision })));
-    const payload = { leaseId: view.leaseId, inputs, depositReason, base: { termsRevision: view.termsRevision, noticeRevision: view.noticeRevision, parties } };
-    const requestId = newKey(request, payload);
+    const key = JSON.stringify([inputs, depositReason]);
     setBusy(true);
     try {
-      const reply = await actionSaveRenewalTerms({ ...payload, requestId });
-      if (reply.status === 'saved') { request.current = null; await ctx.reload(); return; }
-      if (reply.status !== 'error') request.current = null;
-      if (reply.fields) show(reply.fields);
-      else if (reply.deposit) setDeposit(reply.deposit);
+      // Review r1 #2: an unanswered save is retried with the SAME request id and the SAME compared fingerprint, so S1
+      // replays its receipt instead of the page's advanced revision turning the retry into a conflict.
+      let pending = request.current && request.current.payload === key ? request.current : null;
+      if (!pending) {
+        const parties = partyRevisions(view.parties[0]?.revision ?? 0, view.parties.filter(p => p.side === 'owner').map(p => ({ partyKey: p.partyKey, revision: p.revision })));
+        const checked = await actionCompareRenewalTerms({ leaseId: view.leaseId, inputs, depositReason, base: { termsRevision: view.termsRevision, noticeRevision: view.noticeRevision, parties } });
+        if (checked.status !== 'ready' || !checked.fingerprint) {
+          if (checked.fields) show(checked.fields);
+          else if (checked.deposit) setDeposit(checked.deposit);
+          else if (checked.status === 'not_ready') setMessage(checked.reason === 'owner' ? '' : overlapError() ?? c.saveFailed);
+          else setMessage(replyMessage(c, checked));
+          return;
+        }
+        pending = request.current = { key: crypto.randomUUID(), payload: key, fingerprint: checked.fingerprint };
+      }
+      const reply = await actionSaveRenewalTerms({ leaseId: view.leaseId, requestId: pending.key, fingerprint: pending.fingerprint!, inputs, depositReason });
+      request.current = null;
+      if (reply.status === 'saved') { await ctx.reload(); return; }
+      if (reply.deposit) setDeposit(reply.deposit);
       else if (reply.status === 'not_ready') setMessage(overlapError() ?? c.saveFailed);
       else setMessage(replyMessage(c, reply));
-    } catch { setMessage(c.saveFailed); }
+    } catch { setMessage(c.saveFailed); /* Lost reply: keep request id + fingerprint for the exact retry. */ }
     finally { setBusy(false); }
   }
   async function create() {
@@ -315,7 +331,8 @@ function Comparison({ ctx }: { ctx: Ctx }) {
   }
   const before = termValue(ctx, view.currentTerms), after = saved ? termValue(ctx, saved) : null;
   const diff = saved ? renewalComparison(view.currentTerms, view.initialInputs)?.diff ?? null : null;
-  const changed = { term: Boolean(diff && (diff.startDate || diff.endDate)), rent: Boolean(diff?.rent), dueDay: Boolean(diff?.dueDay), deposit: Boolean(diff?.deposit) };
+  // A frequency change (e.g. 現在 ／季 → 續約後 ／月) is a change of the rent row (hub #233).
+  const changed = { term: Boolean(diff && (diff.startDate || diff.endDate)), rent: Boolean(diff?.rent || diff?.frequency), dueDay: Boolean(diff?.dueDay), deposit: Boolean(diff?.deposit) };
   const canCreate = view.canWrite && view.mutable && view.bothRenew && view.ready && Boolean(saved) && !editing;
   return <section className="v3-rnw-cmp" data-testid="renewal-cmp">
     {view.mutable && view.bothRenew && view.canWrite ? <header className="v3-rnw-head v3-rnw-cmp-head"><h2>{c.cmpLead}</h2>
@@ -333,6 +350,8 @@ function Comparison({ ctx }: { ctx: Ctx }) {
         {view.canWrite && !editing ? <div className="v3-rnw-actions"><button type="button" className="v3-rnw-text" onClick={() => setEditing(true)}>{c.editTerms}</button></div> : null}
       </div> : null}
     </div>
+    {!view.bothRenew && view.termsNeeded && view.mutable && view.canWrite && !editing ? <div className="v3-rnw-actions">
+      <button type="button" className="v3-rnw-text" onClick={() => setEditing(true)}>{c.editTerms}</button></div> : null}
     {editing && view.canWrite ? <form className="v3-rnw-card v3-rnw-form" onSubmit={save} noValidate data-testid="renewal-terms-form">
       <div className="v3-rnw-grid">{FIELDS.map(field => <div className="v3-rnw-field" key={field.key}>
         <label htmlFor={`${id}-${field.key}`}>{t(field.label)}</label>

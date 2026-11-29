@@ -14,6 +14,7 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261129090000_b071_s2_notice_read.sql": { addOnly: false, reason: "MGT-130 hub #232 (B-071 S2 withdrawn notice card): replaces the latest app.b071_read_renewal body with one added staff-only key, noticeVersion (the notice head's current version incl. a withdrawn notice's planned date). Same signature, admission and grants; tenant app.b089_read unchanged. No table, flag, write or outbound change. Apply after 20261128110000 with the matching Worker." },
   "supabase/migrations/20261128110000_b071_renewal_s1.sql": { addOnly: false, reason: "MGT-130 AC1-9 / TEN-57 AC6-8, design r2 + #221: shared party keys, staff-first intent, private renewal terms/receipts and same-transaction createLease producer with deferred integrity. Replaces latest B089/R34 bodies and constraints. Matching Worker required; no flags or outbound changes." },
   "supabase/migrations/20261128120000_line_one_liff.sql": {
     addOnly: false,

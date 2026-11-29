@@ -7,8 +7,8 @@ import { guardEffectiveSession } from './b017-custom-role-governance';
 import { FlowError } from './errors';
 import { renewalLane } from './b071-renewal-lane';
 import { requireRenewalAdmission, type PartyIntentInput } from './b071-renewal';
-import { loadRenewalState, recordRenewalIntentFor, saveRenewalTermsFor } from './b071-renewal-ui';
-import type { RenewalReply, RenewalState, RenewalTermsForm } from '../lib/b071-renewal-ui';
+import { compareRenewalTermsFor, loadRenewalState, recordRenewalIntentFor, saveRenewalTermsFor } from './b071-renewal-ui';
+import type { RenewalReply, RenewalState, RenewalTermsCheck, RenewalTermsForm } from '../lib/b071-renewal-ui';
 
 function isNotFound(error: unknown) {
   return typeof error === 'object' && error !== null && 'digest' in error && String((error as { digest: unknown }).digest).startsWith('NEXT_HTTP_ERROR_FALLBACK;404');
@@ -53,7 +53,19 @@ export async function actionRecordRenewalIntent(input: PartyIntentInput): Promis
   } catch (error) { return failure(error); }
 }
 
-/** MGT-130-AC4/AC5: 修改新條件 save (compare, stale check, then the explicit terms save). */
+/** MGT-130-AC4/AC5: 修改新條件 step 1, read-only check (field errors, stale page, deposit, readiness). */
+export async function actionCompareRenewalTerms(input: RenewalTermsCheck): Promise<RenewalReply> {
+  await requireCurrentConsent();
+  const session = await getSession();
+  if (await renewalLane(session.orgId) !== 'v3') notFound();
+  try {
+    await requireRenewalAdmission(session, true);
+    const admitted = await guardEffectiveSession(session, 'leases.edit');
+    return await compareRenewalTermsFor(admitted, () => input);
+  } catch (error) { return failure(error); }
+}
+
+/** MGT-130-AC4: 修改新條件 step 2, the explicit receipt-aware S1 terms save (lost-reply retry replays). */
 export async function actionSaveRenewalTerms(input: RenewalTermsForm): Promise<RenewalReply> {
   await requireCurrentConsent();
   const session = await getSession();

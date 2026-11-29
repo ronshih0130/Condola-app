@@ -69,6 +69,13 @@ export const statusTones = {
     "暫停": "mute",
     "停用": "mute",
     "提前結束": "mute",
+    // data-components-spec §5, 2026-11-29 rows (hub #232, B-071 續約頁).
+    "要續約": "ok",
+    "依授權規則：交給管理方": "ok",
+    "尚未決定": "warn",
+    "不續約": "warn",
+    "有變動": "warn",
+    "已修改": "mute",
   },
   maintenance: { "待派工": "info" },
 } as const;
