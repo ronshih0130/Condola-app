@@ -22,7 +22,8 @@ const ruleOwner = [{ partyKey: OWNER, name: '張先生', revision: 0, choice: 'r
 const saved = { inputs: { startDate: '2027-01-01', months: '12', rent: '18500', dueDay: '5', depositMonths: '2' }, revision: 1, deposit_override_reason: null };
 const scenarios: Record<string, RenewalState> = {
   intent: state({}), accountant: state({ owners: ruleOwner, savedTerms: saved, ready: true }, { canWrite: false }),
-  terms: state({ owners: ruleOwner }), create: state({ owners: ruleOwner, savedTerms: saved, ready: true }), error: { state: 'error' },
+  terms: state({ owners: ruleOwner }),
+  rule: state({ owners: [{ partyKey: OWNER, name: '張先生', revision: 0, choice: 'undecided', rule: 'delegate_unless_lower', ruleRevision: 1 }] }), create: state({ owners: ruleOwner, savedTerms: saved, ready: true }), error: { state: 'error' },
 };
 const source = `import React from 'react';import {createRoot} from 'react-dom/client';import {RenewalScreen} from './src/components/v3/m/renewal/screen';
 window.calls=[];window.responses=[];window.checks=[];window.reads=0;window.scenarios=${JSON.stringify(scenarios)};
@@ -52,14 +53,14 @@ test('MGT-130-AC9 browser bundle contains no server database code', async () => 
   const code = await bundle();
   assert.match(code, /v3-rnw/); assert.doesNotMatch(code, /b071_record_party_intent|b071_save_renewal_terms|SELECT app\./);
 });
-for (const mode of ['intent', 'decline', 'lost', 'error-intent', 'terms', 'lost-terms', 'error-terms', 'create', 'create-stale', 'accountant', 'error', 'phone'] as const)
+for (const mode of ['intent', 'decline', 'lost', 'error-intent', 'terms', 'lost-terms', 'error-terms', 'rule-lower', 'create', 'create-stale', 'accountant', 'error', 'phone'] as const)
 test(`MGT-130 mounted ${mode}`, { timeout: 60000 }, async t => {
   const code = await bundle();
   browser ??= await launchListBrowser();
   const page = await browser.newPage({ viewport: mode === 'phone' ? { width: 375, height: 812 } : { width: 1280, height: 900 } });
   t.after(() => page.close());
   await page.route('**/*', r => r.request().url().startsWith('http://127.0.0.1/') ? r.fulfill({ contentType: 'text/html', body: '<!doctype html><html lang="zh-Hant" data-brand="v2" data-brand-v3=""><body><div id="root"></div></body></html>' }) : r.abort());
-  const scenario = mode === 'decline' || mode === 'lost' || mode === 'error-intent' ? 'intent' : mode === 'create-stale' ? 'create' : mode === 'lost-terms' || mode === 'error-terms' ? 'terms' : mode;
+  const scenario = mode === 'decline' || mode === 'lost' || mode === 'error-intent' ? 'intent' : mode === 'create-stale' ? 'create' : mode === 'lost-terms' || mode === 'error-terms' ? 'terms' : mode === 'rule-lower' ? 'rule' : mode;
   await page.goto('http://127.0.0.1/?scenario=' + scenario);
   for (const sheet of ['theme.css', 'data-tokens.css', 'renewal.css']) await page.addStyleTag({ content: readFileSync('public/brand/v3/' + sheet, 'utf8') });
   await page.addScriptTag({ content: code });
@@ -133,6 +134,26 @@ test(`MGT-130 mounted ${mode}`, { timeout: 60000 }, async t => {
     assert.equal(checks.length, 3); assert.equal(terms.length, 1, 'refused checks never reach the save');
     assert.deepEqual(checks[2].input, { leaseId: LEASE, inputs: { startDate: '2027-01-01', months: '12', rent: '18500', dueDay: '5', depositMonths: '2' }, depositReason: '', base: { termsRevision: 0, noticeRevision: 0, parties: `tenant:1,${OWNER}:0` } });
     assert.deepEqual({ ...terms[0].input, requestId: undefined }, { leaseId: LEASE, requestId: undefined, fingerprint: 'fp-3', inputs: checks[2].input.inputs, depositReason: '' });
+    return;
+  }
+  if (mode === 'rule-lower') {
+    // hub #234 (b): the checked new rent is lower than now → inputs kept, owner stays 尚未決定, the approved line moves
+    // from above the editor to the owner card above 記下意向; nothing is saved and there is no skip button.
+    const form = root.getByTestId('renewal-terms-form');
+    await root.getByText('依屋主的規則，新租金不低於現在就交給管理方。請先填新條件。').waitFor();
+    await form.getByLabel('起租日', { exact: true }).fill('2027-01-01'); await form.getByLabel('租期（月）', { exact: true }).fill('12');
+    await form.getByLabel('月租', { exact: true }).fill('17000');
+    const buttons = await root.getByRole('button').count();
+    await page.evaluate(owner => { (window as unknown as W).checks.push({ status: 'not_ready', reason: 'owner', ruleOwners: [owner] }); }, OWNER);
+    await form.getByRole('button', { name: '儲存' }).click();
+    await owner.getByText('新租金比現在低，依屋主的規則需由屋主決定。如屋主已同意，請記下意向。').waitFor();
+    assert.equal(await root.getByText('依屋主的規則，新租金不低於現在就交給管理方。請先填新條件。').count(), 0);
+    assert.equal(await form.getByLabel('月租', { exact: true }).inputValue(), '17000', 'inputs kept');
+    assert.equal(await owner.locator('[data-manager-status="尚未決定"]').count(), 1);
+    assert.equal(await root.getByRole('button').count(), buttons, 'no new (skip) button');
+    assert.equal((await calls()).filter(c => c.kind === 'terms').length, 0, 'nothing saved');
+    const line = await owner.getByTestId('renewal-rule-lower').boundingBox(), record = await owner.getByRole('button', { name: '記下意向' }).boundingBox();
+    assert.ok(line && record && line.y < record.y, 'the line is above 記下意向');
     return;
   }
   if (mode === 'lost-terms' || mode === 'error-terms') {

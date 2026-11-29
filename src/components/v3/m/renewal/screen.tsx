@@ -16,7 +16,9 @@ import { ManagerStatusTag } from '../status-tag';
 import { Illustration } from '../../illustrations';
 
 type Calendar = 'gregorian' | 'roc';
-type Ctx = { c: RenewalV3Copy; t: ReturnType<typeof makeT>; locale: Locale; calendar: Calendar; view: RenewalView; reload: () => Promise<void> };
+type Ctx = { c: RenewalV3Copy; t: ReturnType<typeof makeT>; locale: Locale; calendar: Calendar; view: RenewalView; reload: () => Promise<void>;
+  /** hub #234: owners whose rule did not accept the last checked terms (new rent lower than now). */
+  ruleLower: ReadonlySet<string>; setRuleLower: (keys: string[]) => void };
 
 /** Full-year civil dates, as the approved staff frames (ROC calendar keeps its existing formatter). */
 function civil(date: string | null, locale: Locale, calendar: Calendar) {
@@ -52,6 +54,8 @@ export function RenewalScreen({ leaseId, initial, locale, calendar, homeHref }: 
   const c = renewalV3Copy(locale), t = makeT(locale);
   const [state, setState] = useState<RenewalState>(initial);
   const [reloading, setReloading] = useState(false), [reloadFailed, setReloadFailed] = useState(false);
+  const [ruleLowerKeys, setRuleLowerKeys] = useState<string[]>([]);
+  const ruleLower = new Set(ruleLowerKeys);
   async function reload() {
     setReloading(true); setReloadFailed(false);
     try {
@@ -64,7 +68,7 @@ export function RenewalScreen({ leaseId, initial, locale, calendar, homeHref }: 
     <div className="v3-rnw-alert" role="alert"><p>{c.readFailed}</p>
       <button type="button" className="v3-rnw-outline" disabled={reloading} onClick={() => leaseId ? void reload() : window.location.reload()}>{c.retry}</button></div>
   </section>;
-  const view = state.view, ctx: Ctx = { c, t, locale, calendar, view, reload };
+  const view = state.view, ctx: Ctx = { c, t, locale, calendar, view, reload, ruleLower, setRuleLower: keys => setRuleLowerKeys(keys) };
   const owners = view.parties.filter(p => p.side === 'owner');
   return <section className="v3-rnw" data-testid="renewal-v3" aria-busy={reloading || undefined}>
     <p className="v3-rnw-crumb"><Link href="/m/leases">{c.lease}</Link><span aria-hidden="true">›</span><Link href={`/m/leases/${view.leaseId}`}>{view.address}</Link></p>
@@ -160,6 +164,7 @@ function IntentForm({ ctx, party, initialChoice, onCancel }: { ctx: Ctx; party: 
       <p className="v3-rnw-help">{c.noticeHelp}</p>
     </> : null}
     {message ? <p className="v3-rnw-error" role="alert">{message}</p> : null}
+    {party.ruleConditional && (party.ruleLower || ctx.ruleLower.has(party.partyKey)) ? <p className="v3-rnw-help" data-testid="renewal-rule-lower">{c.ruleOwnerLower}</p> : null}
     <div className="v3-rnw-actions">
       <button type="submit" className="v3-rnw-primary" disabled={busy || !draft.choice || !draft.channel} aria-busy={busy || undefined}>{c.record}</button>
       {party.threadHref ? <a className="v3-rnw-outline" href={party.threadHref}>{c.ask}</a> : null}
@@ -304,10 +309,12 @@ function Comparison({ ctx }: { ctx: Ctx }) {
         if (checked.status !== 'ready' || !checked.fingerprint) {
           if (checked.fields) show(checked.fields);
           else if (checked.deposit) setDeposit(checked.deposit);
+          else if (checked.status === 'not_ready' && checked.ruleOwners?.length) ctx.setRuleLower(checked.ruleOwners); // inputs kept; owner card explains
           else if (checked.status === 'not_ready') setMessage(checked.reason === 'owner' ? '' : overlapError() ?? c.saveFailed);
           else setMessage(replyMessage(c, checked));
           return;
         }
+        ctx.setRuleLower([]);
         pending = request.current = { key: crypto.randomUUID(), payload: key, fingerprint: checked.fingerprint };
       }
       const reply = await actionSaveRenewalTerms({ leaseId: view.leaseId, requestId: pending.key, fingerprint: pending.fingerprint!, inputs, depositReason });
@@ -354,6 +361,8 @@ function Comparison({ ctx }: { ctx: Ctx }) {
     </div>
     {!view.bothRenew && view.termsNeeded && view.mutable && view.canWrite && !editing ? <div className="v3-rnw-actions">
       <button type="button" className="v3-rnw-text" onClick={() => setEditing(true)}>{c.editTerms}</button></div> : null}
+    {editing && view.canWrite && !view.bothRenew && view.termsNeeded && !saved && ctx.ruleLower.size === 0
+      ? <p className="v3-rnw-help" data-testid="renewal-rule-terms-first">{c.ruleTermsFirst}</p> : null}
     {editing && view.canWrite ? <form className="v3-rnw-card v3-rnw-form" onSubmit={save} noValidate data-testid="renewal-terms-form">
       <div className="v3-rnw-grid">{FIELDS.map(field => <div className="v3-rnw-field" key={field.key}>
         <label htmlFor={`${id}-${field.key}`}>{t(field.label)}</label>

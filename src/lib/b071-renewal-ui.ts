@@ -10,6 +10,10 @@ export type RenewalParty = {
   source: RenewalSource | null; channel: RenewalChannel | null; statedOn: string | null; recorderName: string | null; ruleDate: string | null;
   /** An existing, authorised thread only (MGT-130-AC3). Absent when there is none or the viewer cannot write. */
   threadHref: string | null;
+  /** hub #234: revision-0 owner on 租金不降就交給管理方 (delegate_unless_lower), not yet resolved by terms. */
+  ruleConditional: boolean;
+  /** hub #234: the saved new rent is lower than now, so the rule is not consent and the owner decides. */
+  ruleLower: boolean;
 };
 export type RenewalNotice = {
   status: 'active' | 'withdrawn'; giverKey: string | null; giverSide: 'tenant' | 'owner' | null; giverName: string | null;
@@ -116,7 +120,8 @@ export function projectRenewal(dto: unknown, extras: RenewalExtras): RenewalView
       source: ruleDerived ? 'rule' : head?.source ?? null, channel: head?.source === 'staff' ? head.channel : null, statedOn: head?.statedOn ?? null,
       recorderName: head?.source === 'staff' ? extras.recorderNames[head.recorderUserId] ?? null : null,
       ruleDate: ruleDerived && int(rule!.ruleRevision) && Number(rule!.ruleRevision) > 0 ? taipeiCivil(rule!.ruleDate) : null,
-      threadHref: side === 'tenant' && extras.canWrite && extras.threadId && UUID.test(extras.threadId) ? `/m/messages/${extras.threadId}` : null };
+      threadHref: side === 'tenant' && extras.canWrite && extras.threadId && UUID.test(extras.threadId) ? `/m/messages/${extras.threadId}` : null,
+      ruleConditional: side === 'owner' && revision === 0 && rule?.rule === 'delegate_unless_lower' && choice !== 'renew', ruleLower: false };
   };
   const tenantChoice = choiceOf(r.tenantChoice);
   const parties: RenewalParty[] = [party('tenant', 'tenant', extras.tenantName, Number(r.intentRevision), tenantChoice, null)];
@@ -133,6 +138,8 @@ export function projectRenewal(dto: unknown, extras: RenewalExtras): RenewalView
   const saved = r.savedTerms as Record<string, unknown> | null;
   const savedInputs = saved && typeof saved === 'object' ? inputsOf(saved.inputs) : null;
   const savedTerms = savedInputs ? renewalTerms(savedInputs, current.currency, current.minorUnit) : null;
+  // With saved terms in the read, a still-unresolved conditional owner means that saved rent is lower than now.
+  if (savedTerms) for (const p of parties) p.ruleLower = p.ruleConditional;
   const policy = r.depositPolicy as Record<string, unknown> | null;
   const depositState = (['none', 'reason', 'block', 'warn'] as const).find(s => s === r.depositState) ?? 'none';
   const cap = policy && policy.regional_enabled === true ? (policy.max_months === null || policy.max_months === undefined ? null : Number(policy.max_months)) : 2;
@@ -193,6 +200,8 @@ export type RenewalReply = {
   fields?: Partial<Record<keyof RenewalInputs, RenewalFieldCode>>; deposit?: 'reason' | 'block'; revision?: number;
   /** compare step only: the S1 fingerprint for exactly these inputs, saved with them. */
   fingerprint?: string; reason?: 'owner';
+  /** hub #234: owners whose 租金不降就交給管理方 rule does not accept these terms (new rent lower than now). */
+  ruleOwners?: string[];
 };
 /** compare step: what the page showed, so a lost update is refused instead of silently adopted. */
 export type RenewalTermsCheck = {

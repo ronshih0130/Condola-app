@@ -97,8 +97,10 @@ export async function compareRenewalTermsFor(admitted: Session, input: () => Ren
   if (compared.depositState === 'block') return { status: 'invalid', deposit: 'block' };
   if (compared.depositState === 'reason' && !String(form.depositReason ?? '').trim()) return { status: 'invalid', deposit: 'reason' };
   if (compared.ready !== true) {
-    const owners = Array.isArray(compared.owners) ? compared.owners as { choice?: unknown }[] : [];
-    return { status: 'not_ready', ...(owners.some(o => o.choice !== 'renew') ? { reason: 'owner' as const } : {}) };
+    const owners = Array.isArray(compared.owners) ? compared.owners as { partyKey?: unknown; revision?: unknown; rule?: unknown; choice?: unknown }[] : [];
+    // hub #234: a revision-0 owner on delegate_unless_lower still not renew under THESE terms = new rent lower than now.
+    const ruleOwners = owners.filter(o => o.revision === 0 && o.rule === 'delegate_unless_lower' && o.choice !== 'renew').map(o => String(o.partyKey));
+    return { status: 'not_ready', ...(owners.some(o => o.choice !== 'renew') ? { reason: 'owner' as const } : {}), ...(ruleOwners.length ? { ruleOwners } : {}) };
   }
   return { status: 'ready', fingerprint: String(compared.fingerprint) };
 }
