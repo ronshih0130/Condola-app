@@ -9,11 +9,18 @@ test.after(async()=>{await h?.cleanup();});
 const count=async(lease:string)=>(await h.db.query('SELECT count(*)::int n FROM app.lease_party_intent_versions WHERE lease_id=$1',[lease])).rows[0].n;
 async function tenant(lease:string,who:'tenant'|'tenant2'='tenant') {const c=await h.begin(who);try{return await h.call(c,'b089_read',[lease,true,false],who);}finally{await h.close(c);}}
 test('MGT-130 AC2 / TEN-57 AC6 #221 staff-first read is own saved answer, claim and acted lock',async()=>{
- const lease=await h.fixture('Asia/Taipei');assert.equal((await h.record(lease)).status,'saved');
+ const lease=await h.fixture('Asia/Taipei');
+ // The shared R34 fixture adds only the primary tenant; #221 is about every tenant on the lease, so add tenant2 as co-tenant.
+ const co=await h.db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) SELECT $1,$2,id,'co_tenant' FROM contacts WHERE org_id=$1 AND user_id=$3 AND is_tenant",[ORG_ID,lease,USERS.tenant2]);
+ assert.equal(co.rowCount,1,'tenant2 needs a tenant contact in ORG_ID');
+ assert.equal((await h.record(lease)).status,'saved');
  for(const who of ['tenant','tenant2'] as const) {
   const v=await tenant(lease,who);assert.equal(v.choice,'renew');assert.equal(v.isAnswerer,true);assert.equal(v.editable,true);assert.equal(v.answerer,null);assert.equal(v.proposal,null);
   assert.equal(JSON.stringify(v).includes('phone'),false);assert.equal(JSON.stringify(v).includes(USERS.admin),false);
-  const adapter=await readTenantIntent(h.session(who),()=>lease,{enabled:async()=>true});assert.equal(adapter.isAnswerer,true);
+  // The adapter reads the move-out-notice global switch from env, as in b089-ten-intent.integration.test.ts.
+  const old=process.env.MOVE_OUT_NOTICE_ENABLED;process.env.MOVE_OUT_NOTICE_ENABLED='true';
+  try{const adapter=await readTenantIntent(h.session(who),()=>lease,{enabled:async()=>true});assert.equal(adapter.isAnswerer,true);}
+  finally{if(old===undefined)delete process.env.MOVE_OUT_NOTICE_ENABLED;else process.env.MOVE_OUT_NOTICE_ENABLED=old;}
  }
  const before=await tenant(lease,'tenant2'),c=await h.begin('tenant2');
  try{assert.equal((await h.call(c,'b089_write',[lease,randomUUID(),before.revision,before.fingerprint,'change','undecided',null,false,true,false],'tenant2')).status,'saved');await c.query('COMMIT');}finally{await h.close(c);}
