@@ -100,8 +100,10 @@ for (const entry of [false, true]) for (const settle of [false, true]) test(`PLT
  } }, { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true" });
  assert.ok(events.includes("transport"), "legacy portal-OFF transport must start (DB test's started promise)");
  assert.equal(result.status, settle ? "accepted" : "unknown"); assert.equal(events.includes("sent"), settle);
- assert.ok(sqls.some(sql => /lock_timeout/.test(sql)), "dispatcher transactions need bounded lock waits");
- assert.ok(sqls.some(sql => /statement_timeout/.test(sql)), "dispatcher transactions need bounded statements");
+ // Spec-Change: review r2 — push transactions keep main's unbounded semantics (no lock/statement timeout
+ // after a LINE accept that could later cause a duplicate Email); the b033 hang was the transport-start guard.
+ // With entry=true only the new entry-config read (decision phase) sets its own local bounds.
+ if (!entry) assert.ok(!sqls.some(sql => /lock_timeout|statement_timeout/.test(sql)), "push transactions keep main's unbounded semantics");
 });
 
 test("PLT-34-AC4 L1 manage skips archived contacts", async () => {
