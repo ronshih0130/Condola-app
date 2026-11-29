@@ -740,9 +740,7 @@ BEGIN
  ELSIF TG_TABLE_NAME='lease_renewal_receipts' THEN
   IF NEW.operation<>'create' THEN RETURN NULL; END IF; source_id:=NEW.new_lease_id;
  ELSE
-  IF NEW.previous_lease_id IS NULL THEN RETURN NULL; END IF;
-  IF TG_OP='UPDATE' AND NEW.previous_lease_id IS NOT DISTINCT FROM OLD.previous_lease_id THEN RETURN NULL; END IF;
-  source_id:=NEW.id;
+  RETURN NULL;
  END IF;
  IF NOT EXISTS(SELECT 1 FROM public.leases newrow JOIN app.lease_renewal_receipts receipt ON receipt.org_id=newrow.org_id AND receipt.new_lease_id=newrow.id AND receipt.operation='create'
  JOIN app.lease_intent_staff_actions fact ON fact.org_id=receipt.org_id AND fact.lease_id=receipt.lease_id AND fact.kind='renewal_drafted' AND fact.source_record_id=newrow.id AND fact.actor_user_id=receipt.actor_user_id
@@ -754,7 +752,8 @@ BEGIN
  THEN RAISE EXCEPTION 'renewal fact mismatch' USING ERRCODE='23514'; END IF;
  RETURN NULL;
 END $$;
-CREATE CONSTRAINT TRIGGER b071_matching_fact AFTER INSERT OR UPDATE ON public.leases DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.b071_matching_fact();
+-- No trigger on public.leases: previous_lease_id predates B-071 and other writers/fixtures may set it.
+-- Fact integrity is enforced from the receipt and the fact side (both must match a real linked lease).
 CREATE CONSTRAINT TRIGGER b071_matching_fact AFTER INSERT ON app.lease_renewal_receipts DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.b071_matching_fact();
 CREATE CONSTRAINT TRIGGER b071_matching_fact AFTER INSERT ON app.lease_intent_staff_actions DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.b071_matching_fact();
 CREATE FUNCTION app.b071_contract_guard() RETURNS trigger
