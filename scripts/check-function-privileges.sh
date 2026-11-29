@@ -228,7 +228,7 @@ DO $r34$ DECLARE t text; f record; BEGIN
  END LOOP;
 END $r34$;
 DO $b071$ DECLARE t text; f record; BEGIN
- FOREACH t IN ARRAY ARRAY['lease_renewal_term_revisions','lease_renewal_receipts','lease_renewal_audit','b071_renewal_handoffs'] LOOP
+ FOREACH t IN ARRAY ARRAY['lease_renewal_term_revisions','lease_renewal_receipts','lease_renewal_audit','b071_renewal_handoffs','b071_renewal_fact_closures'] LOOP
   IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=('app.'||t)::regclass)
    OR has_table_privilege('anon','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
    OR has_table_privilege('authenticated','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
