@@ -52,14 +52,14 @@ test('MGT-130-AC9 browser bundle contains no server database code', async () => 
   const code = await bundle();
   assert.match(code, /v3-rnw/); assert.doesNotMatch(code, /b071_record_party_intent|b071_save_renewal_terms|SELECT app\./);
 });
-for (const mode of ['intent', 'decline', 'lost', 'terms', 'lost-terms', 'create', 'create-stale', 'accountant', 'error', 'phone'] as const)
+for (const mode of ['intent', 'decline', 'lost', 'error-intent', 'terms', 'lost-terms', 'error-terms', 'create', 'create-stale', 'accountant', 'error', 'phone'] as const)
 test(`MGT-130 mounted ${mode}`, { timeout: 60000 }, async t => {
   const code = await bundle();
   browser ??= await launchListBrowser();
   const page = await browser.newPage({ viewport: mode === 'phone' ? { width: 375, height: 812 } : { width: 1280, height: 900 } });
   t.after(() => page.close());
   await page.route('**/*', r => r.request().url().startsWith('http://127.0.0.1/') ? r.fulfill({ contentType: 'text/html', body: '<!doctype html><html lang="zh-Hant" data-brand="v2" data-brand-v3=""><body><div id="root"></div></body></html>' }) : r.abort());
-  const scenario = mode === 'decline' || mode === 'lost' ? 'intent' : mode === 'create-stale' ? 'create' : mode === 'lost-terms' ? 'terms' : mode;
+  const scenario = mode === 'decline' || mode === 'lost' || mode === 'error-intent' ? 'intent' : mode === 'create-stale' ? 'create' : mode === 'lost-terms' || mode === 'error-terms' ? 'terms' : mode;
   await page.goto('http://127.0.0.1/?scenario=' + scenario);
   for (const sheet of ['theme.css', 'data-tokens.css', 'renewal.css']) await page.addStyleTag({ content: readFileSync('public/brand/v3/' + sheet, 'utf8') });
   await page.addScriptTag({ content: code });
@@ -81,7 +81,7 @@ test(`MGT-130 mounted ${mode}`, { timeout: 60000 }, async t => {
     for (const box of await root.locator('button, a').evaluateAll(els => els.map(e => e.getBoundingClientRect().height))) assert.ok(box >= 44, `44px target (${box})`);
     return;
   }
-  if (mode === 'intent' || mode === 'decline' || mode === 'lost') {
+  if (mode === 'intent' || mode === 'decline' || mode === 'lost' || mode === 'error-intent') {
     const record = owner.getByRole('button', { name: '記下意向' });
     assert.equal(await record.isDisabled(), true, 'needs an intent and a source first');
     await owner.getByRole('radio', { name: mode === 'decline' ? '不續約' : '要續約', exact: true }).check();
@@ -94,9 +94,9 @@ test(`MGT-130 mounted ${mode}`, { timeout: 60000 }, async t => {
     assert.deepEqual(await calls(), [], 'client validation sends nothing');
     await owner.getByLabel(mode === 'decline' ? '通知日期' : '日期', { exact: true }).fill('2026-11-13');
     if (mode === 'decline') await owner.getByLabel('預計搬出日', { exact: true }).fill('2027-01-10');
-    await respond(mode === 'lost' ? 'lost' : { status: 'conflict' });
+    await respond(mode === 'lost' ? 'lost' : mode === 'error-intent' ? { status: 'error' } : { status: 'conflict' });
     await record.click();
-    await owner.getByText(mode === 'lost' ? '沒有存成功，請再試一次。' : '狀態已變更，請重新整理。').waitFor();
+    await owner.getByText(mode === 'lost' || mode === 'error-intent' ? '沒有存成功，請再試一次。' : '狀態已變更，請重新整理。').waitFor();
     assert.equal(await owner.getByLabel(mode === 'decline' ? '通知日期' : '日期', { exact: true }).inputValue(), '2026-11-13', 'input kept');
     assert.equal(await owner.locator('input[value="phone"]').isChecked(), true);
     await record.click();
@@ -104,7 +104,7 @@ test(`MGT-130 mounted ${mode}`, { timeout: 60000 }, async t => {
     const [first, second] = (await calls()).filter(c => c.kind === 'intent');
     assert.deepEqual({ ...first.input, requestId: undefined }, { leaseId: LEASE, partyKey: OWNER, expectedRevision: 0, noticeRevision: 0, fingerprint: 'i', choice: mode === 'decline' ? 'decline' : 'renew',
       staffChannel: 'phone', statedOn: '2026-11-13', ...(mode === 'decline' ? { plannedOn: '2027-01-10' } : {}), requestId: undefined });
-    if (mode === 'lost') assert.equal(second.input.requestId, first.input.requestId, 'lost reply: same key for the exact retry');
+    if (mode === 'lost' || mode === 'error-intent') assert.equal(second.input.requestId, first.input.requestId, 'lost reply or uncertain {status:error}: same key for the exact retry');
     else assert.notEqual(second.input.requestId, first.input.requestId, 'a definitive refusal releases the key');
     return;
   }
@@ -135,12 +135,14 @@ test(`MGT-130 mounted ${mode}`, { timeout: 60000 }, async t => {
     assert.deepEqual({ ...terms[0].input, requestId: undefined }, { leaseId: LEASE, requestId: undefined, fingerprint: 'fp-3', inputs: checks[2].input.inputs, depositReason: '' });
     return;
   }
-  if (mode === 'lost-terms') {
+  if (mode === 'lost-terms' || mode === 'error-terms') {
     // Review r1 #2 regression (mounted): the save commits but its reply is lost; the retry re-sends the SAME request id
     // and the SAME compared fingerprint (no new compare), so S1 replays instead of reporting a conflict.
     const form = root.getByTestId('renewal-terms-form');
     await form.getByLabel('起租日', { exact: true }).fill('2027-01-01'); await form.getByLabel('租期（月）', { exact: true }).fill('12');
-    await respond('lost');
+    // lost-terms: the browser promise rejects. error-terms (review r2): the server returns {status:'error'} after an
+    // uncertain commit; both keep the request id + compared fingerprint for the identical retry.
+    await respond(mode === 'lost-terms' ? 'lost' : { status: 'error' });
     await form.getByRole('button', { name: '儲存' }).click();
     await form.getByText('沒有存成功，請再試一次。').waitFor();
     assert.equal(await form.getByLabel('起租日', { exact: true }).inputValue(), '2027-01-01', 'input kept');

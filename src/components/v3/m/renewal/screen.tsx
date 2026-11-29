@@ -311,7 +311,9 @@ function Comparison({ ctx }: { ctx: Ctx }) {
         pending = request.current = { key: crypto.randomUUID(), payload: key, fingerprint: checked.fingerprint };
       }
       const reply = await actionSaveRenewalTerms({ leaseId: view.leaseId, requestId: pending.key, fingerprint: pending.fingerprint!, inputs, depositReason });
-      request.current = null;
+      // Review r2: {status:'error'} is an uncertain commit outcome (server exception), like a lost reply: keep the request id
+      // and compared fingerprint so the identical retry reaches the receipt-aware save. Clear only on a definite outcome.
+      if (reply.status !== 'error') request.current = null;
       if (reply.status === 'saved') { await ctx.reload(); return; }
       if (reply.deposit) setDeposit(reply.deposit);
       else if (reply.status === 'not_ready') setMessage(overlapError() ?? c.saveFailed);
