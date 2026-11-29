@@ -14,7 +14,15 @@ test("PLT-34-AC4 LIFF SDK bundle is the pinned, reviewed @line/liff@2.32.0 build
   assert.match(bytes.subarray(0, 240).toString("utf8"), /^\/\* LINE LIFF SDK @line\/liff@2\.32\.0 \(sha512-fMNXNCkSjmH\+ZVvQmb9P8eoGcx8LH2uf76\+kwVdxvTt4TnWlF3UffKzeSdxvIjXvSVTYZIqHvfsROrEtqAcmUQ==\)/);
   const script = readFileSync("scripts/build-liff-sdk.sh", "utf8");
   assert.match(script, /LIFF_VERSION="2\.32\.0"/);
-  assert.match(script, /--ignore-scripts/);
+  assert.match(script, /npm ci --ignore-scripts/);
+  // Inputs are pinned by the committed lockfile: exact @line/liff (reviewed integrity) and esbuild.
+  const lock = JSON.parse(readFileSync("scripts/liff-sdk/package-lock.json", "utf8"));
+  assert.equal(lock.packages["node_modules/@line/liff"].version, "2.32.0");
+  assert.equal(lock.packages["node_modules/@line/liff"].integrity, "sha512-fMNXNCkSjmH+ZVvQmb9P8eoGcx8LH2uf76+kwVdxvTt4TnWlF3UffKzeSdxvIjXvSVTYZIqHvfsROrEtqAcmUQ==");
+  assert.match(lock.packages["node_modules/esbuild"].version, /^\d+\.\d+\.\d+$/);
+  const manifest = JSON.parse(readFileSync("scripts/liff-sdk/package.json", "utf8"));
+  assert.equal(manifest.dependencies["@line/liff"], "2.32.0");
+  assert.match(manifest.dependencies.esbuild, /^\d+\.\d+\.\d+$/);
 });
 
 test("PLT-34-AC4 LIFF SDK bundle exposes the default SDK object with init", async () => {

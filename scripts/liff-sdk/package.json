@@ -1,0 +1,9 @@
+{
+  "name": "condola-liff-sdk-build",
+  "private": true,
+  "description": "Pinned inputs for scripts/build-liff-sdk.sh (LINE LIFF SDK bundle). Not an app dependency.",
+  "dependencies": {
+    "@line/liff": "2.32.0",
+    "esbuild": "0.28.2"
+  }
+}
