@@ -1,3 +1,4 @@
+import { buildLiffUrl, lineEntryConfigOn, type LiffMode } from "./liff-url";
 import { legacyLineAllowed } from "./handoff-policy";
 import { svc } from "../db";
 import { lineRepairLocale, lineRepairMessage, type LineRepairKind } from "@/i18n/line-repair-push";
@@ -13,7 +14,7 @@ export type RepairPushResult = { notificationId: string; status: string; reason?
 
 type Claim = { notification_id: string; claim_id: string; token: string; persona: RepairPersona; recipient_contact_id: string;
   source_kind: LineRepairKind; channel_id: string | null };
-type Context = { authority: "ok" | "revoked" | "superseded" | "disabled"; channel_id: string | null; liff_id: string | null;
+type Context = { liffMode?: LiffMode; authority: "ok" | "revoked" | "superseded" | "disabled"; channel_id: string | null; liff_id: string | null;
   locale: string | null; kind: LineRepairKind; ticket_number: number | null; status_to: string | null; version_no: string | null };
 
 export const REPAIR_TARGET_TIMEOUT_MS = 5_000;
@@ -22,7 +23,8 @@ export const REPAIR_PUSH_CLAIM_TTL_SECONDS = 120;
 if (REPAIR_PUSH_CLAIM_TTL_SECONDS * 1000 < 4 * (REPAIR_TARGET_TIMEOUT_MS + LINE_TRANSPORT_TIMEOUT_MS)) throw new Error("claim TTL too short");
 
 /** LIFF entry for the recipient persona. Carries only the organization id: no token, ticket content or LINE id. */
-export function repairLiffLink(liffId: string, orgId: string) {
+export function repairLiffLink(liffId: string, orgId: string, persona: RepairPersona = "tenant", mode: LiffMode = "legacy") {
+  if (mode === "unified") return buildLiffUrl({ liffId, orgId, portal: persona });
   return `https://liff.line.me/${encodeURIComponent(liffId)}?org=${encodeURIComponent(orgId)}`;
 }
 
@@ -82,8 +84,15 @@ export async function runLineRepairPushes(orgId: string, options: {
       // Resolve the transient target first; both authority checks follow it.
       const target = claim.channel_id ? await boundedTarget(options.resolveTarget, { orgId,
         contactId: claim.recipient_contact_id, persona: claim.persona, channelId: claim.channel_id }) : null;
-      const ctx = (await svc(null, async c => (await c.query<Context>(
-        "SELECT * FROM app.b038_repair_context($1,$2,$3)", [orgId, claim.notification_id, claim.token])).rows))[0];
+      const ctx = await svc(null, async c => {
+        const row = (await c.query<Context>("SELECT * FROM app.b038_repair_context($1,$2,$3)", [orgId, claim.notification_id, claim.token])).rows[0];
+        if (row?.authority === "ok") {
+          const entry = await lineEntryConfigOn(c, orgId, claim.persona);
+          if (entry.channelId !== row.channel_id) throw new Error("line_unavailable");
+          row.liffMode = entry.mode; row.liff_id = entry.liffId;
+        }
+        return row;
+      });
       if (!ctx || ctx.authority === "disabled") { await finish(orgId, claim, "requeue"); push("disabled"); break; }
       if (ctx.authority === "ok" && ctx.channel_id && ctx.channel_id !== claim.channel_id) {
         await finish(orgId, claim, "requeue"); push("channel_changed"); continue; // re-resolve next run
@@ -98,11 +107,11 @@ export async function runLineRepairPushes(orgId: string, options: {
       // Built in memory only after the authority recheck; never persisted.
       const text = lineRepairMessage(lineRepairLocale(ctx.locale), { kind: ctx.kind, ticketNumber: Number(ctx.ticket_number ?? 0),
         status: ctx.status_to, versionNo: ctx.version_no === null ? null : Number(ctx.version_no),
-        link: repairLiffLink(ctx.liff_id ?? "", orgId) });
+        link: repairLiffLink(ctx.liff_id ?? "", orgId, claim.persona, ctx.liffMode) });
       if (options.beforeDispatch) await options.beforeDispatch(claim.notification_id);
       // A missing/mismatched target fails the B-033 identity guard: no push, line_guard Email fallback.
       const outcome: { status: string; reason?: string; emailClaim?: string } = await dispatchLinePush({ orgId,
-        notificationId: claim.notification_id, claimId: claim.claim_id, channelId: ctx.channel_id, persona: claim.persona,
+        notificationId: claim.notification_id, claimId: claim.claim_id, channelId: ctx.channel_id, persona: claim.persona, entry: { liffId: ctx.liff_id, mode: ctx.liffMode ?? "legacy" },
         to: target?.to ?? "", identityPepper: target?.identityPepper ?? "", messages: [{ type: "text", text }] },
       options.transport, env, { timeoutMs: options.timeoutMs, authorize: { deniedReason: "repair_authority_revoked",
         check: async c => (await c.query<{ a: "allow" | "deny" | "skip" }>(

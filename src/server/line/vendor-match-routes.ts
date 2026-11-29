@@ -1,3 +1,4 @@
+import { buildLiffFlowPath } from "./liff-url";
 import { NextResponse } from "next/server";
 import { SESSION_COOKIE, sessionCookie } from "../auth";
 import { ORG_COOKIE } from "../org-scope";
@@ -57,7 +58,7 @@ export const vendorMatchPOST = (request: Request) => lineResponse(async () => {
  if (b.action === "retry") {
   const { f, jobToken } = await lineTransaction(async c => { const r = await vendorMatchContextOn(c, handle, proof, true); rendered(r.f); return r; });
   const flow = await createLineFlow({ purpose: "login", persona: "vendor", orgId: f.org_id, jobToken, vendorMatch: "true" }, proof);
-  const res = NextResponse.json({ next: `/v/liff?flow=${flow.flow}` }, { headers: privateHeaders });
+  const res = NextResponse.json({ next: buildLiffFlowPath("vendor", flow.flow, flow.mode) }, { headers: privateHeaders });
   lineCookie(res, LINE_FLOW_COOKIE, flow.flow); return res;
  }
  const result = await lineTransaction(async c => {

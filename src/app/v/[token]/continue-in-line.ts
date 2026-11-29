@@ -7,7 +7,7 @@ export type ContinueInLineDeps = {
   navigate: (path: string) => void;
 };
 
-const LIFF_URL = /^\/v\/liff\?flow=[\w-]{43}$/;
+const LIFF_URL = /^(?:\/v\/liff\?flow=|\/liff\?portal=vendor&flow=)[\w-]{43}$/;
 
 export async function continueInLine(jobToken: string, deps: ContinueInLineDeps, vendorMatch = false): Promise<boolean> {
   const post = async (path: string, value: Record<string, string>) => {

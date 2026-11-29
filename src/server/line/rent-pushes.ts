@@ -1,3 +1,4 @@
+import { buildLiffUrl, lineEntryConfigOn, type LiffMode } from "./liff-url";
 import { realEmailLaneEnabled } from "../real-email-lane";
 import { legacyLineAllowed } from "./handoff-policy";
 import { svc } from "../db";
@@ -17,7 +18,7 @@ function clockOrNull(at: ReminderClock): (() => Date) | null {
 /** Transient trusted service input. The address is hash-checked by B-033 and never stored or logged. */
 export type LineRecipientResolver = (input: { orgId: string; channelId: string; linkId: string; contactId: string })
  => Promise<{ to: string; identityPepper: string } | null>;
-type Prepared = { state: string; reason: string | null; notification_id: string | null; channel_id: string | null;
+type Prepared = { liffMode?: LiffMode; state: string; reason: string | null; notification_id: string | null; channel_id: string | null;
  link_id: string | null; recipient_contact_id: string | null; kind: RentPushKind | null; locale: string | null; company: string | null;
  amount_minor: string | null; currency: string | null; due_date: string | null; liff_id: string | null; line_reason: string | null };
 export type RentPushResult = { claimId: string; outcome: "sent" | "fallback" | "suppressed" | "retry" | "busy" | "disabled" | "unavailable"; reason?: string };
@@ -40,13 +41,14 @@ function date(iso: string | null, locale: Locale) {
 }
 /** LIFF deep link only: no invite/flow/session token, contact or claim id. /t/liff re-authenticates
  * and the tenant portal rechecks bill/lease permission after login. */
-export function rentPushLiffUrl(liffId: string, orgId: string) {
+export function rentPushLiffUrl(liffId: string, orgId: string, mode: LiffMode = "legacy") {
+ if (mode === "unified") return buildLiffUrl({ liffId, orgId, portal: "tenant" });
  return `https://liff.line.me/${encodeURIComponent(liffId)}?org=${encodeURIComponent(orgId)}`;
 }
-export function rentPushMessage(p: Pick<Prepared, "kind" | "locale" | "company" | "amount_minor" | "currency" | "due_date" | "liff_id">, orgId: string) {
+export function rentPushMessage(p: Pick<Prepared, "kind" | "locale" | "company" | "amount_minor" | "currency" | "due_date" | "liff_id" | "liffMode">, orgId: string) {
  const locale: Locale = p.locale === "en" ? "en" : "zh-TW";
  return lineRentPushText(p.kind!, locale, { company: p.company ?? "", amount: rentPushAmount(p.amount_minor, p.currency, locale),
-  dueDate: date(p.due_date, locale), url: rentPushLiffUrl(p.liff_id ?? "", orgId) });
+  dueDate: date(p.due_date, locale), url: rentPushLiffUrl(p.liff_id ?? "", orgId, p.liffMode) });
 }
 
 function limitOf(value: number | undefined) {
@@ -82,8 +84,15 @@ export async function dispatchRentPush(orgId: string, claimId: string, at: Remin
  if (!readLineConfig(env).platformEnabled) return { claimId, outcome: "disabled" };
  if (!await legacyLineAllowed(orgId, env)) return { claimId, outcome: "disabled" };
  // B-124: the prepare decision reads its own instant, never one carried from the claim step.
- const p = await svc(null, async c => (await c.query<Prepared>("SELECT * FROM app.b037_prepare($1,$2,$3)",
-  [orgId, claimId, reminderClock(at)().toISOString()])).rows[0]);
+ const p = await svc(null, async c => {
+  const row = (await c.query<Prepared>("SELECT * FROM app.b037_prepare($1,$2,$3)", [orgId, claimId, reminderClock(at)().toISOString()])).rows[0];
+  if (row?.state === "eligible") {
+   const entry = await lineEntryConfigOn(c, orgId, "tenant");
+   if (entry.channelId !== row.channel_id) throw new Error("line_unavailable");
+   row.liffMode = entry.mode; row.liff_id = entry.liffId;
+  }
+  return row;
+ });
  if (!p || p.state === "disabled") return { claimId, outcome: "disabled" };
  if (p.state === "suppressed") return { claimId, outcome: "suppressed", reason: p.reason ?? undefined };
  if (p.state === "sent") return { claimId, outcome: "sent" };
@@ -98,7 +107,7 @@ export async function dispatchRentPush(orgId: string, claimId: string, at: Remin
   const address = p.link_id && p.recipient_contact_id
    ? await resolveRecipient({ orgId, channelId: p.channel_id, linkId: p.link_id, contactId: p.recipient_contact_id }).catch(() => null)
    : null;
-  const result = await dispatchLinePush({ orgId, notificationId: p.notification_id, claimId, channelId: p.channel_id, persona: "tenant",
+  const result = await dispatchLinePush({ orgId, notificationId: p.notification_id, claimId, channelId: p.channel_id, persona: "tenant", entry: { liffId: p.liff_id, mode: p.liffMode ?? "legacy" },
    to: address?.to ?? "", identityPepper: address?.identityPepper ?? "", messages: [{ type: "text", text: rentPushMessage(p, orgId) }] },
   transport, env, { ...options, fallbackGateway: "b037" });
   if (result.status === "busy") return { claimId, outcome: "busy" };

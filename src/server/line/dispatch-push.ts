@@ -1,3 +1,4 @@
+import { buildLiffUrl, lineEntryConfigOn } from "./liff-url";
 import { legacyLineAllowed } from "./handoff-policy";
 import type { Client } from "pg";
 import { svc } from "../db";
@@ -156,7 +157,8 @@ export async function runVendorDispatchPushes(orgId: string, deps: {
             SELECT 1 FROM app.b033_push_reservations WHERE claim_id=$1 AND line_channel_id<>$2
             UNION ALL SELECT 1 FROM app.b033_push_fallbacks WHERE claim_id=$1 AND line_channel_id<>$2) AS moved`,
           [e.claim_id, channel])).rows[0].moved : false;
-        return { channel, moved, dependency, link, secret };
+        const entry = channel ? await lineEntryConfigOn(c, orgId, "vendor") : null;
+        return { channel, moved, dependency, link, secret, entry };
       });
       if (e.kind !== "assigned" && (!target.dependency || target.dependency === "pending")) { result("deferred"); continue; }
       if (e.kind === "cancelled" && !announced(target.dependency)) {
@@ -182,9 +184,11 @@ export async function runVendorDispatchPushes(orgId: string, deps: {
         result(outcome, await closedReason(e)); continue;
       }
       const recipient = target.link ? await deps.resolveRecipient({ orgId, channelId: target.channel, linkId: target.link }).catch(() => null) : null;
-      const link = target.secret ? vendorJobUrl(deps.origin, target.secret) : null;
+      const link = target.secret ? target.entry?.mode === "unified"
+        ? target.entry.liffId ? buildLiffUrl({ liffId: target.entry.liffId, orgId, portal: "vendor", next: `/v/${target.secret}` }) : null
+        : vendorJobUrl(deps.origin, target.secret) : null;
       const outcome = await dispatchLinePush({
-        orgId, notificationId: e.notification_id, claimId: e.claim_id, channelId: target.channel, persona: "vendor",
+        orgId, notificationId: e.notification_id, claimId: e.claim_id, channelId: target.channel, persona: "vendor", ...(target.entry ? { entry: { liffId: target.entry.liffId, mode: target.entry.mode } } : {}),
         to: recipient?.to ?? "", identityPepper: recipient?.identityPepper ?? "",
         messages: vendorDispatchMessages(copyKind, e.locale, link),
       }, deps.transport, env, { timeoutMs: deps.timeoutMs, authorize });

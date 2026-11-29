@@ -25,6 +25,11 @@ function compile(source: string, mocks: Record<string, unknown>) {
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((name: string) => {
     if (name in mocks) return mocks[name];
+    // PLT-34-AC4: these existing shell cases exercise the unified rollout OFF.
+    if (name === "./line-switch") return { useLineSwitch: () => ({ view: null, close: () => {}, load: async () => {} }), LineSwitchRows: () => null };
+    if (name === "../../../i18n/lanes/line-switch") return requireHere("../i18n/lanes/line-switch");
+    if (name === "@/server/line/shell-switch") return { readLineSwitchForShell: async () => null };
+
     // Lauren 2d: a migrated gate page imports the real page wrapper, compiled with the same mocks.
     if (name === "@/server/page-flag-gate") return compile(readFileSync("src/server/page-flag-gate.ts", "utf8"), mocks);
     if (name === "@/server/flag-gate") return { FLAG_GATE };

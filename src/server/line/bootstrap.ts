@@ -42,7 +42,7 @@ export function createLiffBootstrap(persona: LinePersona) {
      config = await lineTransaction(async c => {
       const f = await flowOn(c, flow, proof!);
       if (f.persona !== persona) throw new LineError(404, "not_found");
-      const channel = await channelOn(c, f.org_id, persona);
+      const channel = await channelOn(c, f.org_id, persona, true);
       const base = { ...(f.return_path === "/v/link" ? { vendorMatch: true } : {}), liffId: channel.liff_id, orgId: f.org_id, csrf: proof!.csrf, flow, persona, verified: Boolean(f.verified_hash) };
       if (persona === "vendor") return base;
       const company = (await c.query("SELECT name FROM organizations WHERE id=$1", [f.org_id])).rows[0].name;
@@ -52,7 +52,7 @@ export function createLiffBootstrap(persona: LinePersona) {
      const org = url.searchParams.get("org");
      if (org && UUID.test(org)) {
       config = await lineTransaction(async c => {
-       const channel = await channelOn(c, org, persona);
+       const channel = await channelOn(c, org, persona, true);
        if (persona !== "tenant") {
         proof = { browser: randomProof(), csrf: randomProof() };
         const vendorMatch = persona === "vendor" && (await c.query("SELECT app.b101_enabled($1,$2) enabled", [org, brandV2Enabled()])).rows[0].enabled === true;

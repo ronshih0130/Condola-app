@@ -1,3 +1,4 @@
+import { readLineSwitchForShell } from "@/server/line/shell-switch";
 import { tenantLineEntryEnabled } from "@/server/line/tenant-entry";
 import { lineTenantCopy } from "@/i18n/line-tenant";
 import { headers } from "next/headers";
@@ -31,7 +32,7 @@ export default async function TenantLayout({ children }: { children: React.React
   const backHref = path === "/t/id/notice" || path.startsWith("/t/id/notice/") ? "/t/id" : "/t";
   // B-090 slice 1 (TEN-55-AC1): under brand_v3 the tenant pages sit in the v3 shell with the five phone tabs. The ID
   // task pages keep their focused legacy frame (back link, no tabs). brand_v3 OFF: the legacy frame below, unchanged.
-  if (v3 && !task) return <TenantShellV3 locale={session.locale} view={await tenantShellView(session, lineEnabled)}>{children}</TenantShellV3>;
+  if (v3 && !task) return <TenantShellV3 initialLineSwitch={await readLineSwitchForShell()} locale={session.locale} view={await tenantShellView(session, lineEnabled)}>{children}</TenantShellV3>;
   const tiles = [
     ["/t/pay", "tenant-tile-pay", "i_rich_pay"],
     ["/t/repair", "tenant-tile-repair", "i_rich_repair"],

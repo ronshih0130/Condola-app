@@ -33,8 +33,10 @@ function compile(source: string, mocks: Record<string, unknown> | ((name: string
     // Lauren 2d: migrated gate pages import the real page wrapper, compiled with the same mocks (consent, session, notFound).
     if (name === "@/server/page-flag-gate" && (typeof mocks === "function" || !(name in mocks))) return compile(read("src/server/page-flag-gate.ts"), mocks);
     if (name === "@/components/v3/tenant/intent-model") return { asIntentView };
+    if (name === "@/server/line/shell-switch" && typeof mocks === "function") return { readLineSwitchForShell: async () => null };
     if (typeof mocks === "function") return mocks(name);
     if (name in mocks) return mocks[name];
+    if (name === "@/server/line/shell-switch") return { readLineSwitchForShell: async () => null };
     if (["react", "react/jsx-runtime"].includes(name)) return requireHere(name);
     throw new Error(`Unmocked dependency: ${name}`);
   }, exports);
@@ -1822,4 +1824,56 @@ test('TEN-58 r1 closed selection: server choice, real notification cookie shape,
   assert.equal(r.headers.get('vary'),'Cookie');
   assert.equal(h.session.leaseId,null);
   assert.deepEqual(h.calls,['session','consent','brand','intent','guard','reader','current','admission']);
+});
+
+/** PLT-34-AC4: shared LINE OFF boundary, separate from brand-v3 and selected-portal admission. */
+const ONE_LIFF_ENDPOINTS = [
+ ["src/app/(line)/liff/route.ts", "GET"], ["src/app/api/line/entry/route.ts", "POST"],
+ ["src/app/api/line/switch/route.ts", "GET"], ["src/app/api/line/switch/route.ts", "POST"],
+ ["src/app/(line)/t/liff/route.ts", "GET"], ["src/app/(line)/o/liff/route.ts", "GET"], ["src/app/(line)/v/liff/route.ts", "GET"],
+] as const;
+test("PLT-34-AC4 shared/alias OFF and failed lookup precede every input, cookie, business read and write", async () => {
+ const { createUnifiedLiffHandlers } = await import("./line/entry");
+ const { createLineSwitchHandlers } = await import("./line/switch");
+ const { createLegacyLiffAlias } = await import("./line/alias");
+ for (const failed of [false, true]) {
+  const gate = async () => { if (failed) throw new Error("flag lookup failed"); return null; };
+  const entries = createUnifiedLiffHandlers({ admission: gate, resolve: async () => { throw new Error("business read while OFF"); } });
+  const switches = createLineSwitchHandlers({ admission: gate });
+  const handlers = [entries.GET, entries.POST, switches.GET, switches.POST,
+   ...(["tenant", "owner", "vendor"] as const).map(persona => createLegacyLiffAlias(persona, { admission: async () => Boolean(await gate()), legacy: async () => { throw new Error("legacy work while OFF"); } }))];
+  for (const handler of handlers) {
+   const request = new Proxy({}, { get(_target, key) { throw new Error(`OFF read ${String(key)}`); } }) as Request;
+   const response = await handler(request); assert.equal(response.status, 404); assert.equal(response.headers.get("set-cookie"), null);
+   assert.doesNotMatch(await response.text(), /<script|line-bootstrap|line-confirm/);
+  }
+ }
+});
+test("PLT-34-AC4 new LINE entry handlers and changed aliases are complete in the OFF inventory", () => {
+ const discovered: string[] = [];
+ function routes(dir: string) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+   const p = `${dir}/${entry.name}`; if (entry.isDirectory()) routes(p);
+   else if (entry.name === "route.ts" && /unifiedLiffHandlers|lineSwitchHandlers|createLegacyLiffAlias/.test(read(p))) {
+    for (const match of read(p).matchAll(/export const (GET|POST)\s*=\s*(unifiedLiffHandlers|lineSwitchHandlers|createLegacyLiffAlias)/g)) discovered.push(`${p}#${match[1]}`);
+   }
+  }
+ }
+ routes("src/app");
+ assert.deepEqual(discovered.sort(), ONE_LIFF_ENDPOINTS.map(([file, method]) => `${file}#${method}`).sort());
+});
+
+test("PLT-34-AC4 initial shell sheet OFF or failed gate reads no cookies or identity data", async () => {
+ for (const failed of [false, true]) {
+  const fail = () => assert.fail("OFF accessed request or identity data");
+  const helper = compile(read("src/server/line/shell-switch.ts"), {
+   "next/headers": { cookies: fail },
+   "./entry": { unifiedEntryAdmission: async () => { if (failed) throw new Error("lookup failed"); return null; } },
+   "./login-routes": { browserProof: fail }, "./switch": { readLineSwitchView: fail },
+  }).readLineSwitchForShell as () => Promise<unknown>;
+  assert.equal(await helper(), null);
+ }
+ for (const file of ["src/app/t/layout.tsx", "src/app/o/layout.tsx", "src/components/v3/vendor/workbench-page.tsx"]) {
+  assert.match(read(file), /initialLineSwitch=\{await readLineSwitchForShell\(\)\}/, file);
+ }
 });

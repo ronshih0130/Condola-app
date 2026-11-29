@@ -1,3 +1,4 @@
+import { readLineSwitchForShell } from "@/server/line/shell-switch";
 import { OwnerShellV3 } from "@/components/v3/shell/owner-shell";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { ownerPrivacy } from "@/server/auth";
@@ -33,7 +34,7 @@ export default async function OwnerLayout({ children }: { children: React.ReactN
     const decided = await repairApprovalsEnabled(session.orgId).catch(() => false);
     // RO-MORE: 授權規則 only while owner_rules is live for this owner; a failed read hides it.
     const rules = await ownerRulesAvailable(session);
-    return <OwnerShellV3 locale={session.locale} name={session.name} firm={firm.name}
+    return <OwnerShellV3 initialLineSwitch={await readLineSwitchForShell()} locale={session.locale} name={session.name} firm={firm.name}
       canSwitchToTenant={Boolean(session.portals?.owner && session.portals.tenant)}
       navigation={ownerNavigationV3(session, properties, repairPolicyIds, admission, Boolean(receiptTitle), decided, rules)}>{children}</OwnerShellV3>;
   }

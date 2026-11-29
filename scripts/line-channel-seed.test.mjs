@@ -3,6 +3,7 @@ import test from "node:test";
 import { buildSeedSql } from "./line-channel-seed.mjs";
 
 const env = {
+  LINE_LIFF_ID: "1234567890-UnifiedTest", // PLT-34-AC4; design r1 §2 (public fixture).
   LINE_LOGIN_CHANNEL_ID: "1234567890",
   LINE_MESSAGING_CHANNEL_ID: "9876543210",
   LINE_OA_BASIC_ID: "@condola",
@@ -69,4 +70,15 @@ test("emits only public identifier env values, never secret values", () => {
 
 test("buildSeedSql throws when --enable is set without any orgs", () => {
   assert.throws(() => buildSeedSql(env, { orgs: [], enable: true }), /--enable requires --orgs/);
+});
+
+test("PLT-34-AC4 requires the single public LIFF ID and configures before verification without rollout enablement", () => {
+ assert.throws(() => buildSeedSql({ ...env, LINE_LIFF_ID: undefined }, { orgs, enable: false }), /LINE_LIFF_ID/);
+ for (const id of ["", "bad", "1234567890-bad'", "1234567890-bad\n"]) assert.throws(() => buildSeedSql({ ...env, LINE_LIFF_ID: id }, { orgs, enable: false }));
+ const sql = buildSeedSql(env, { orgs, enable: false });
+ assert.ok(sql.indexOf("b033_liff_configure_unified") > sql.indexOf("ON CONFLICT (messaging_channel_id)"));
+ assert.ok(sql.indexOf("b033_channel_verify") > sql.indexOf("b033_liff_configure_unified"));
+ assert.doesNotMatch(sql, /liff_id_(tenant|owner|vendor)|line_unified_entry/);
+ assert.doesNotMatch(buildSeedSql(env, { orgs, enable: true }), /line_unified_entry/);
+ assert.equal(sql, buildSeedSql(env, { orgs, enable: false }));
 });

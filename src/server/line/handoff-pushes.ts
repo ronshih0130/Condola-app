@@ -1,3 +1,5 @@
+import { buildLiffUrl, type LiffMode } from "./liff-url";
+import type { LinePersona } from "./login-token";
 import { eventSentence } from "../b129-email-copy";
 import { enrichHandoffContext } from "../b129-handoff-context";
 import { vendorScopeOn } from "./vendor-scope";
@@ -10,7 +12,7 @@ import { dispatchLinePush } from "./quota";
 import type { LineTransport } from "./transport";
 import type { LineRecipientResolver } from "./rent-pushes";
 
-export type HandoffContext = {
+export type HandoffContext = { liffMode?: LiffMode;
  kind: string; persona: "staff" | "tenant" | "owner" | "vendor"; contactId: string | null;
  claimId: string; notificationId: string; channelId: string | null; linkId: string | null; liffId: string | null;
  name?: string; email: string | null; locale: string; company: string; vars: Record<string, string>; destination: string;
@@ -21,7 +23,8 @@ export function handoffContent(ctx: HandoffContext): { text: string; path: strin
  if (!text || !/^\/(t|o|m|v|vendor-account)(\/|\?)/.test(ctx.destination) || /[\\\r\n#]/.test(ctx.destination)) return null;
  return { text, path: ctx.destination };
 }
-export function handoffLiffUrl(liffId: string, orgId: string, path: string) {
+export function handoffLiffUrl(liffId: string, orgId: string, path: string, persona: LinePersona = "tenant", mode: LiffMode = "legacy") {
+ if (mode === "unified") return buildLiffUrl({ liffId, orgId, portal: persona, next: path });
  return `https://liff.line.me/${encodeURIComponent(liffId)}?${new URLSearchParams({ org: orgId, next: path })}`;
 }
 /** PLT-55. Explicit mockable transport; Email workers run independently of LINE configuration. */
@@ -47,8 +50,8 @@ export async function runHandoffPushes(orgId: string, deps: {
    }
    const target = await deps.resolveRecipient({ orgId, channelId: ctx.channelId, linkId: ctx.linkId, contactId: ctx.contactId }).catch(() => null);
    const outcome = await dispatchLinePush({ orgId, claimId: ctx.claimId, notificationId: ctx.notificationId,
-    channelId: ctx.channelId, persona: ctx.persona, to: target?.to ?? "", identityPepper: target?.identityPepper ?? "",
-    messages: [{ type: "text", text: `${content.text}\n${b120Copy.open}\n${(ctx.persona === "vendor" ? vendorJobUrl(deps.origin ?? "https://app.condola.app", content.path.slice(3)) : handoffLiffUrl(ctx.liffId, orgId, content.path))}` }] },
+    channelId: ctx.channelId, persona: ctx.persona, entry: { liffId: ctx.liffId, mode: ctx.liffMode ?? "legacy" }, to: target?.to ?? "", identityPepper: target?.identityPepper ?? "",
+    messages: [{ type: "text", text: `${content.text}\n${b120Copy.open}\n${(ctx.persona === "vendor" && ctx.liffMode !== "unified" ? vendorJobUrl(deps.origin ?? "https://app.condola.app", content.path.slice(3)) : handoffLiffUrl(ctx.liffId, orgId, content.path, ctx.persona, ctx.liffMode))}` }] },
    deps.transport, env, { timeoutMs: deps.timeoutMs, fallbackGateway: "b120", authorize: async c => {
     if (ctx.persona === "vendor") await vendorScopeOn(c, hashVendorToken(content.path.slice(3)), orgId, true);
     return (await c.query<{ ok: boolean }>("SELECT app.b120_authorized($1,$2,$3) AS ok", [orgId, row.recipient_id, envV2])).rows[0]?.ok ? "ok" : "off"; } });

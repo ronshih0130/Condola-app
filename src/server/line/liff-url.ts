@@ -1,0 +1,61 @@
+import type { Client } from "pg";
+import { liffPath, rejectLine, returnPath, type LinePersona } from "./login-token";
+import { vendorTokenAcceptable } from "../vendor-repair-rules";
+
+export type LiffMode = "legacy" | "unified";
+export const LINE_PERSONAS = ["tenant", "owner", "vendor"] as const;
+export const LINE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const LIFF_ID = /^[0-9]{6,20}-[A-Za-z0-9_-]{1,64}$/;
+export function vendorJobPath(value: string): boolean {
+ return /^\/v\/[A-Za-z0-9_-]{43,497}$/.test(value) && vendorTokenAcceptable(value.slice(3)) && !/[?%#\\\r\n]/.test(value);
+}
+export function liffReturnPath(portal: LinePersona, value?: string) {
+ if (value !== undefined && (value.length > 500 || /[%#\\\r\n]/.test(value))) rejectLine(400, "invalid_request");
+ if (portal === "vendor" && value && vendorJobPath(value)) return value;
+ return returnPath(portal, value);
+}
+/** A routing hint only. The entry and the destination independently recheck authority. */
+export function buildLiffUrl(input: { liffId: string; portal: LinePersona; orgId: string; next?: string; mode?: LiffMode }) {
+ if (!LIFF_ID.test(input.liffId) || !LINE_PERSONAS.includes(input.portal) || !LINE_UUID.test(input.orgId)) rejectLine(400, "invalid_request");
+ if (input.next !== undefined) liffReturnPath(input.portal, input.next);
+ const params = new URLSearchParams({ ...(input.mode === "legacy" ? {} : { portal: input.portal }), org: input.orgId });
+ if (input.next !== undefined) params.set("next", input.next);
+ return `https://liff.line.me/${input.liffId}?${params}`;
+}
+export function buildLiffFlowPath(persona: LinePersona, flow: string, mode: LiffMode = "unified") {
+ if (!LINE_PERSONAS.includes(persona) || !/^[\w-]{43}$/.test(flow)) rejectLine(400, "invalid_request");
+ return mode === "unified" ? `/liff?${new URLSearchParams({ portal: persona, flow })}` : `${liffPath(persona)}?flow=${encodeURIComponent(flow)}`;
+}
+export async function lineEntryConfigOn(c: Client, orgId: string, persona: LinePersona) {
+ const row = (await c.query<{ channelId: string; liffId: string | null; mode: LiffMode }>(
+  'SELECT channel_id AS "channelId",liff_id AS "liffId",mode FROM app.b033_liff_entry_config($1,$2)', [orgId, persona])).rows[0];
+ if (!row) rejectLine(404, "not_found");
+ return row;
+}
+export type LiffSelectors = { kind: "bare" } | { kind: "flow"; portal: LinePersona; flow: string }
+ | { kind: "portal"; portal: LinePersona; org: string; next?: string; mode?: "manage" };
+/** Parse restored app parameters once, only AFTER SDK init. SDK keys are not routing authority. */
+export function parseLiffSelectors(query: string, alias?: LinePersona): LiffSelectors {
+ if (query.length > 4096 || /[\r\n#]/.test(query)) rejectLine(400, "invalid_request");
+ const params = new URLSearchParams(query);
+ for (const key of params.keys()) {
+  if (key.startsWith("liff.")) continue;
+  if (!["portal", "org", "next", "flow", "mode"].includes(key) || params.getAll(key).length !== 1) rejectLine(400, "invalid_request");
+ }
+ if (params.has("liff.state")) rejectLine(400, "invalid_request");
+ const portal = params.get("portal") ?? alias;
+ if (portal === undefined) {
+  if (["org", "next", "flow", "mode"].some(key => params.has(key))) rejectLine(400, "invalid_request");
+  return { kind: "bare" };
+ }
+ if (!LINE_PERSONAS.includes(portal as LinePersona) || alias && alias !== portal) rejectLine(400, "invalid_request");
+ if (params.has("flow")) {
+  if (["org", "next", "mode"].some(key => params.has(key)) || !/^[\w-]{43}$/.test(params.get("flow")!)) rejectLine(400, "invalid_request");
+  return { kind: "flow", portal: portal as LinePersona, flow: params.get("flow")! };
+ }
+ const org = params.get("org");
+ if (!org || !LINE_UUID.test(org) || params.has("mode") && (portal !== "tenant" || params.get("mode") !== "manage")) rejectLine(400, "invalid_request");
+ const next = params.get("next") ?? undefined;
+ if (next !== undefined) liffReturnPath(portal as LinePersona, next);
+ return { kind: "portal", portal: portal as LinePersona, org, ...(next !== undefined ? { next } : {}), ...(params.has("mode") ? { mode: "manage" } : {}) };
+}
