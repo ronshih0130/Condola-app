@@ -14,6 +14,7 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261128110000_b071_renewal_s1.sql": { addOnly: false, reason: "MGT-130 AC1-9 / TEN-57 AC6-8, design r2 + #221: shared party keys, staff-first intent, private renewal terms/receipts and same-transaction createLease producer with deferred integrity. Replaces latest B089/R34 bodies and constraints. Matching Worker required; no flags or outbound changes." },
   "supabase/migrations/20261128100000_b011_lpq75_reattach.sql": {
     addOnly: false,
     reason: "LPQ-75 / MGT-168-AC3: replaces the latest attach and picker bodies so a detached handover photo can be selected after reload and restored on the same line with stable evidence/asset identity, cap, revision, audit and request replay. Not add-only: changes existing function behavior. Same signatures and grants; no new function, CHECK op, data backfill, flag or outbound change.",

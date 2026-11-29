@@ -349,6 +349,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261127210000_b011_stale_editor.sql", // Spec-Change: MGT-168-AC4 slice 1b
     "20261127220000_b011_r3mo_cancel_and_refund_proof.sql", // Spec-Change: MGT-168-AC5/AC6 slice 2a
     "20261128100000_b011_lpq75_reattach.sql", // Spec-Change: LPQ-75 / MGT-168-AC3, .lpq75-ref/LPQ-75-SPEC.md
+    "20261128110000_b071_renewal_s1.sql", // Spec-Change: MGT-130 design r2 + #221
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);

@@ -553,5 +553,7 @@
   "src/server/signup-v3.ts#changeSignupEmailV3": null,
   "src/server/signup-v3.ts#createFirmV3": null,
   "src/server/r34-handover-schedule-actions.ts#readHandoverScheduleAction": "leases.edit",
-  "src/server/r34-handover-schedule-actions.ts#saveHandoverScheduleAction": "leases.edit"
+  "src/server/r34-handover-schedule-actions.ts#saveHandoverScheduleAction": "leases.edit",
+  "src/server/b071-renewal-actions.ts#actionCreateRenewalLease": "leases.edit",
+  "src/server/b071-renewal-actions.ts#actionOpenRenewalCreate": "leases.edit"
 }

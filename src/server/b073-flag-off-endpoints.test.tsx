@@ -1,3 +1,4 @@
+import { FlowError } from "./errors";
 import { withoutPaperOwnerUi } from "./b001-s3-paper-ui-reviewed-edits";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -1766,4 +1767,47 @@ test('B-089 S2 admitted tenant routes preserve shown revision, fingerprint and r
   const req=new Request('http://localhost/api/tenant-intent',{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:JSON.stringify({action:'staff_change',form})});
   assert.equal((await post(req,{})).status,422);
   assert.equal(seen.length,5);
+});
+
+test('MGT-130 AC9 B071 S1 entry registry: all lazy services OFF/failed lookup and scope mismatch',async()=>{
+ const b071=await import('./b071-renewal');
+ const session={orgId:'10000000-0000-4000-8000-000000000001',liveOrgId:'10000000-0000-4000-8000-000000000001',environment:'live',userId:'actor',sessionId:'session',kind:'staff',role:'admin'} as import('./types').Session;
+ const registry=[b071.readRenewal,b071.recordPartyIntent,b071.compareRenewalTerms,b071.saveRenewalTerms,b071.readRenewalPrefill,b071.openRenewalCreate];
+ for(const admission of [async()=>false,async()=>{throw Error('lookup');}]) for(const entry of registry)
+  await assert.rejects(entry(session,()=>assert.fail('input'),{admission,transaction:async()=>assert.fail('business')}),/errors.notFound/);
+ for(const entry of registry) await assert.rejects(entry({...session,liveOrgId:'other'},()=>assert.fail('input'),{admission:async()=>assert.fail('flag')}),/errors.forbidden/);
+});
+test('MGT-130 AC9 renewal create action returns 404 before FormData or create on OFF',async()=>{
+ const deny=()=>assert.fail('business or input');
+ const action=compile(read('src/server/b071-renewal-actions.ts'),{
+  'next/navigation':{notFound:()=>{throw Error('404');}},'next/cache':{revalidatePath:deny},
+  './consent-gate':{requireCurrentConsent:async()=>{}},'./session':{getSession:async()=>({})},
+  './b017-custom-role-governance':{guardEffectiveSession:deny},
+  './b071-renewal':{requireRenewalAdmission:async()=>{throw new FlowError('errors.notFound');},openRenewalCreate:deny},
+  './lease-form':{createRenewalLeaseFromForm:deny},'./errors':{FlowError},'../lib/b071-renewal':{RENEWAL_ERRORS:{}},
+ });
+ const form=new Proxy({},{get:deny});
+ await assert.rejects((action.actionCreateRenewalLease as (p:unknown,f:unknown)=>Promise<unknown>)({error:''},form),/404/);
+ await assert.rejects((action.actionOpenRenewalCreate as (p:unknown)=>Promise<unknown>)(form),/404/);
+});
+
+test('MGT-130 AC6 renewal form never reads linked client fields and OFF/failed admission never reads any input',async()=>{
+ const money=await import('./money'),rules=await import('./lease-rules'),context=await import('./b071-renewal-context');
+ const handoffId='10000000-0000-4000-8000-000000000001';
+ for(const mode of ['on','off','failed']) {
+  const compiledForm=compile(read('src/server/lease-form.ts'),{
+   '@/server/b017-custom-role-governance':{guardEffectiveSession:async(s:unknown)=>s},
+   './domain':{createLease:async(_s:unknown,input:{rentMajor:unknown;roomId:string;idempotencyKey:string},id:string)=>{
+    assert.equal(mode,'on');assert.equal(id,handoffId);assert.equal(input.rentMajor,null);assert.equal(input.roomId,'');assert.equal(input.idempotencyKey,'');return {leaseId:ORG};
+   }},'./lease-rules':rules,'./money':money,'./b071-renewal-context':context,
+   './b071-renewal':{requireRenewalAdmission:async(s:unknown)=>{if(mode!=='on')throw new FlowError('errors.notFound');return s;}},
+  });
+  const run=(compiledForm.createRenewalLeaseFromForm as (s:unknown,lazy:()=>unknown)=>Promise<{leaseId:string}>)({},()=>{
+   assert.equal(mode,'on');return {get:(field:string)=>{
+    if(field==='renewalHandoffId')return handoffId;
+    assert.ok(['splitMethod','billTotal','usage','rate','overrideReason','firstPeriodProrate'].includes(field),field);return null;
+   }};
+  });
+  if(mode==='on')assert.equal((await run).leaseId,ORG);else await assert.rejects(run,/errors.notFound/);
+ }
 });

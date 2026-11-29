@@ -51,7 +51,7 @@ export async function readTenantIntent(session: Session, input: () => string, de
         FROM public.leases l JOIN public.properties p ON p.org_id=l.org_id AND p.id=l.property_id
         WHERE l.org_id=$1 AND l.id=$2`, [s.orgId, lease, result.today, result.recordedAt, result.answerer, s.userId])).rows[0];
     if (!presentation) return {status:'not_found'};
-    return {...result, ...presentation};
+    return {...result, ...presentation, isAnswerer: result.isAnswerer === true || presentation.isAnswerer};
   });
 }
 async function write(session: Session, input: () => IntentInput, op: string, staff: boolean, deps: Deps) {

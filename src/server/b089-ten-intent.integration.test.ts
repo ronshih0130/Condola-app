@@ -83,6 +83,9 @@ test.before(async()=>{
  // baseline in its disposable clone; post-R34 producer/writer is covered separately.
  // No production migration, assertion or application role gains a bypass.
  await db.query("DROP TRIGGER IF EXISTS r34_matching_fact ON app.lease_intent_staff_actions");
+ // Spec-Change: B071 r2 §8 / #221: retain this PRE-producer fixture; real producer integrity is tested in b071-renewal-producer.integration.test.ts.
+ await db.query("DROP TRIGGER IF EXISTS b071_matching_fact ON app.lease_intent_staff_actions");
+ await db.query("DELETE FROM app.b089_action_fact_producers WHERE kind='renewal_drafted' AND registered_by_migration='20261128110000_b071_renewal_s1.sql'");
  await db.query("DELETE FROM app.b089_action_fact_producers WHERE kind='handover_scheduled' AND registered_by_migration='20261127190000_mgt131_handover_schedule.sql'");
  const old=process.env.DEMO_MODE,key=process.env.ID_DOC_ENCRYPTION_KEY;
  try {process.env.DEMO_MODE='true';process.env.ID_DOC_ENCRYPTION_KEY=randomBytes(32).toString('hex');await resetAndSeed();}
