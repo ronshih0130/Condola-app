@@ -1,0 +1,439 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
+import { FlowError } from './errors';
+import { RenewalScreen } from '../components/v3/m/renewal/screen';
+import { projectRenewal, type RenewalExtras, type RenewalState } from '../lib/b071-renewal-ui';
+import { B071_HOST_BASE, B071_HOST_EDITS, withoutB071HostEdits } from './b071-renewal-reviewed-edits';
+
+// Spec-Change: 07-brand/brand-3.0-1113/stories.md MGT-130 + Design Session #219/#220/#221/#223 (OQ-2: the 3.0 page
+// supersedes the legacy lane on the same URL only when brand_v3 AND lease_renewal are both ON).
+const read = (p: string) => readFileSync(p, 'utf8');
+const base = (p: string) => execFileSync('git', ['show', `${B071_HOST_BASE}:${p}`], { encoding: 'utf8' });
+const requireHere = createRequire(import.meta.url);
+const ORG = '10000000-0000-4000-8000-000000000001', LEASE = '10000000-0000-4000-8000-000000000002', STAFF = '20000000-0000-4000-8000-000000000001';
+const OWNER = 'owner:30000000-0000-4000-8000-000000000003', THREAD = '40000000-0000-4000-8000-000000000004';
+function compile(source: string, mocks: Record<string, unknown>, dir = 'src') {
+  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }).outputText;
+  const exports: Record<string, unknown> = {};
+  new Function('require', 'exports', code)((name: string) => {
+    if (name in mocks) return mocks[name];
+    if (['react', 'react/jsx-runtime'].includes(name)) return requireHere(name);
+    if (name.startsWith('@/')) return requireHere(path.resolve('src', name.slice(2)));
+    if (name.startsWith('.')) return requireHere(path.resolve(dir, name));
+    throw new Error(`Unmocked dependency: ${name}`);
+  }, exports);
+  return exports;
+}
+const thenable = (calls: string[], id = LEASE) => ({ then: (resolve: (v: unknown) => void) => { calls.push('params'); resolve({ id }); } });
+const notFound = (calls: string[]) => () => { calls.push('404'); throw Error('NEXT_NOT_FOUND'); };
+
+/* ---------- §6 lane matrix through the REAL host page and the REAL parent layout ---------- */
+type Lane = 'off' | 'legacy' | 'v3';
+function hostMocks(lane: Lane, calls: string[], withLane: boolean) {
+  return {
+    'next/link': { __esModule: true, default: ({ href, children }: { href: string; children: React.ReactNode }) => <a href={href}>{children}</a> },
+    'next/navigation': { notFound: notFound(calls) },
+    '@/components/renewal-comparison': { RenewalComparison: (p: { leaseId: string; fingerprint: string }) => <div data-legacy={p.leaseId} data-fp={p.fingerprint} /> },
+    '@/server/consent-gate': { requireCurrentConsent: async () => { calls.push('consent'); } },
+    '@/server/renewal-comparison': { renewalComparisonView: async (_s: unknown, id: string) => { calls.push('legacy-view'); return { terms: {}, fingerprint: 'f'.repeat(64) + id.slice(0, 1) }; } },
+    '@/server/session': { getSession: async () => { calls.push('session'); return { orgId: ORG, kind: 'staff', role: 'admin', locale: 'zh-TW', calendar: 'gregorian' }; } },
+    ...(withLane ? {
+      '@/server/b071-renewal-lane': { renewalLane: async () => { calls.push('lane'); return lane; } },
+      '@/components/v3/m/renewal/page': { RenewalPageV3: ({ params }: { params: unknown }) => { calls.push('v3'); return <section data-v3={String(Boolean(params))} />; } },
+    } : {}),
+  };
+}
+const PAGE = 'src/app/m/leases/[id]/renewal/page.tsx', LAYOUT = 'src/app/m/leases/[id]/layout.tsx', LEASE_PAGE = 'src/app/m/leases/[id]/page.tsx';
+async function runPage(source: string, lane: Lane, withLane: boolean, calls: string[]) {
+  const mod = compile(source, hostMocks(lane, calls, withLane));
+  return (mod.default as (p: unknown) => Promise<React.ReactElement>)({ params: thenable(calls) });
+}
+function layoutMocks(lane: Lane, renewalPath: boolean, calls: string[], withLane: boolean) {
+  return {
+    'next/navigation': { notFound: notFound(calls) },
+    '@/server/consent-gate': { requireCurrentConsent: async () => { calls.push('consent'); } },
+    '@/server/session': { getSession: async () => { calls.push('session'); return { orgId: ORG, kind: 'staff', role: 'admin', locale: 'zh-TW' }; } },
+    '@/server/esign/access': { EsignUnavailable: class extends Error {}, esignEnabled: () => true, management: () => true, esignAvailableFor: async () => { calls.push('esign-available'); return true; } },
+    '@/server/esign/flow': { esignFlow: { list: async () => { calls.push('esign-list'); return {}; } } },
+    '@/server/brand-v3': { brandV3EnabledForOrg: async () => { calls.push('brand'); return lane === 'v3'; } },
+    '@/components/esign-section': { EsignSection: () => <aside data-esign="" /> },
+    '@/server/paper-contract-v3': { paperContractAvailableFor: async () => { calls.push('paper'); return false; } },
+    ...(withLane ? { '@/server/b071-renewal-lane': compile(read('src/server/b071-renewal-lane.ts'), {
+      react: { cache: <T,>(fn: T) => fn },
+      'next/headers': { headers: async () => new Headers({ 'x-pathname': renewalPath ? `/m/leases/${LEASE}/renewal` : `/m/leases/${LEASE}` }) },
+      './session': { getSession: async () => { calls.push('session'); return { orgId: ORG }; } },
+      './db': { query: async () => { calls.push('lane-flag'); return { rows: [{ on: lane !== 'off' }] }; } },
+      './brand-v3': { brandV3EnabledForOrg: async () => { calls.push('lane-brand'); return lane === 'v3'; } },
+    }) } : {}),
+  };
+}
+async function runLayout(source: string, lane: Lane, renewalPath: boolean, calls: string[], withLane: boolean, children: React.ReactNode) {
+  const mod = compile(source, layoutMocks(lane, renewalPath, calls, withLane));
+  return (mod.default as (p: unknown) => Promise<React.ReactNode>)({ children, params: thenable(calls) });
+}
+const html = (node: React.ReactNode) => renderToStaticMarkup(<>{node}</>);
+const laneCalls = (calls: string[]) => calls.filter(c => !['lane', 'lane-flag', 'lane-brand'].includes(c));
+
+test('B-071 §6 host page: off → 404 before params; legacy byte-identical to c22020a6; v3 supersedes legacy exactly once', async () => {
+  const before: string[] = [], legacyBase = await runPage(base(PAGE), 'legacy', false, before);
+  for (const lane of ['off', 'legacy', 'v3'] as const) {
+    const calls: string[] = [];
+    if (lane === 'off') { await assert.rejects(runPage(read(PAGE), lane, true, calls), /NEXT_NOT_FOUND/); assert.deepEqual(calls, ['consent', 'session', 'lane', '404']); continue; }
+    const out = await runPage(read(PAGE), lane, true, calls);
+    if (lane === 'legacy') { assert.equal(html(out), html(legacyBase)); assert.deepEqual(laneCalls(calls), before); assert.ok(calls.indexOf('lane') < calls.indexOf('params')); }
+    else { assert.equal(html(out), '<section data-v3="true"></section>'); assert.deepEqual(calls, ['consent', 'session', 'lane', 'v3']); }
+  }
+});
+
+test('B-071 §6 real parent layout + page composition: renewal route isolated before params/e-sign for off and v3; legacy and other routes unchanged', async () => {
+  for (const lane of ['off', 'legacy', 'v3'] as const) for (const renewalPath of [true, false]) {
+    const calls: string[] = [], was: string[] = [];
+    const out = await runLayout(read(LAYOUT), lane, renewalPath, calls, true, <p>page</p>);
+    const prior = await runLayout(base(LAYOUT), lane, renewalPath, was, false, <p>page</p>);
+    if (renewalPath && lane !== 'legacy') {
+      assert.equal(html(out), '<p>page</p>');
+      assert.deepEqual(calls, ['consent', 'session', 'lane-flag', ...(lane === 'v3' ? ['lane-brand'] : [])], `${lane}: nothing read before the lane`);
+    } else {
+      assert.equal(html(out), html(prior), `${lane} ${renewalPath}`);
+      assert.deepEqual(calls.filter((c, i) => !(renewalPath && c === 'session' && i < calls.indexOf('lane-flag'))).filter(c => !['lane', 'lane-flag', 'lane-brand'].includes(c)), was);
+      if (!renewalPath) assert.ok(!calls.includes('lane-flag'), 'non-renewal routes never consult the renewal lane');
+    }
+  }
+  // Composition, both selected lanes: the page rendered inside the real layout.
+  for (const lane of ['legacy', 'v3'] as const) {
+    const calls: string[] = [], was: string[] = [];
+    const composed = html(await runLayout(read(LAYOUT), lane, true, calls, true, await runPage(read(PAGE), lane, true, calls)));
+    if (lane === 'v3') { assert.equal(composed, '<section data-v3="true"></section>'); assert.ok(!calls.includes('esign-list') && !calls.includes('legacy-view')); }
+    else assert.equal(composed, html(await runLayout(base(LAYOUT), lane, true, was, false, await runPage(base(PAGE), lane, false, was))));
+  }
+});
+
+test('B-071 host edits are exact, once each, and restore c22020a6 (page, layout, lease page)', () => {
+  for (const file of Object.keys(B071_HOST_EDITS)) {
+    const current = read(file);
+    assert.equal(withoutB071HostEdits(file, current), base(file), file);
+    for (const [, added] of B071_HOST_EDITS[file]) {
+      assert.throws(() => withoutB071HostEdits(file, current.replace(added, '')), /exactly once/);
+      assert.throws(() => withoutB071HostEdits(file, current + added), /exactly once/);
+    }
+  }
+  assert.deepEqual(Object.keys(B071_HOST_EDITS).sort(), [LAYOUT, LEASE_PAGE, PAGE].sort());
+  // Ordinary 新增租約 is untouched.
+  assert.equal(read('src/app/m/leases/new/page.tsx'), base('src/app/m/leases/new/page.tsx'));
+});
+
+/* ---------- MGT-130-AC1 entry and AC9 roles ---------- */
+test('MGT-130-AC1/AC9 entry: off none; legacy = existing component; v3 only when AC1 holds; P-MNT and failures none', async () => {
+  const run = async (lane: Lane, role: string, mutable: boolean | 'throw', kind = 'staff') => {
+    const calls: string[] = [];
+    const mod = compile(read('src/components/v3/m/renewal/entry.tsx'), {
+      react: React, 'next/link': { __esModule: true, default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => <a href={href} {...rest}>{children}</a> },
+      '../../../renewal-comparison-entry': { RenewalComparisonEntry: () => { calls.push('legacy'); return <i>legacy</i>; } },
+      '../../../../server/b071-renewal-lane': { renewalLane: async () => lane },
+      '../../../../server/b071-renewal': { readRenewal: async (_s: unknown, input: () => unknown) => { calls.push('read'); assert.deepEqual(input(), { leaseId: LEASE }); if (mutable === 'throw') throw new FlowError('errors.forbidden'); return { mutable }; } },
+    }, 'src/components/v3/m/renewal');
+    const out = await (mod.RenewalEntry as (p: unknown) => Promise<React.ReactNode>)({ session: { orgId: ORG, kind, role, locale: 'zh-TW' }, leaseId: LEASE });
+    return { html: html(out), calls };
+  };
+  assert.deepEqual(await run('off', 'admin', true), { html: '', calls: [] });
+  assert.deepEqual(await run('legacy', 'admin', true), { html: '<i>legacy</i>', calls: ['legacy'] });
+  for (const role of ['admin', 'manager', 'accountant']) assert.match((await run('v3', role, true)).html, new RegExp(`href="/m/leases/${LEASE}/renewal"[^>]*>續約<`));
+  assert.equal((await run('v3', 'admin', false)).html, '', 'outside 60 days, ended, renewed or linked: no entry');
+  assert.deepEqual(await run('v3', 'maintenance', true), { html: '', calls: [] });
+  assert.deepEqual(await run('v3', 'admin', true, 'tenant'), { html: '', calls: [] });
+  assert.equal((await run('v3', 'admin', 'throw')).html, '');
+  assert.equal((html(await (async () => (await run('v3', 'admin', true)).html)()).match(/續約/g) ?? []).length, 1, 'exactly one entry');
+});
+
+/* ---------- RenewalPageV3: lazy input, B1-NOPERM, non-enumerating 404 ---------- */
+test('MGT-130-AC9 v3 page: admission precedes params; P-MNT B1-NOPERM; foreign/missing lease notFound; read error in place', async () => {
+  const run = async (admission: 'ok' | 'notFound' | 'forbidden' | 'error', dto: 'ok' | 'not_found' | 'denied' | 'error', id = LEASE) => {
+    const calls: string[] = [];
+    const mod = compile(read('src/components/v3/m/renewal/page.tsx'), {
+      react: React, 'next/navigation': { notFound: notFound(calls) },
+      '../../../../server/b071-renewal': { requireRenewalAdmission: async (s: unknown, write: boolean) => { calls.push('admission:' + write);
+        if (admission === 'notFound') throw new FlowError('errors.notFound'); if (admission === 'forbidden') throw new FlowError('errors.forbidden'); if (admission === 'error') throw Error('db'); return s; } },
+      '../../../../server/b071-renewal-ui': { isState: (v: { state?: unknown; status?: unknown }) => typeof v.state === 'string' && !('status' in v),
+        readRenewalDto: async () => { calls.push('read'); return dto === 'ok' ? { status: 'ready' } : dto === 'not_found' ? 'not_found' : { state: dto }; },
+        renewalStateFrom: async () => { calls.push('details'); return { state: 'loading' }; } },
+      '../../../../server/errors': { FlowError }, '../../../../server/nav-v3': { landingV3: () => '/m/tickets' },
+      '../../../../server/repair-rules': { isUuid: (v: string) => /^[0-9a-f-]{36}$/.test(v) },
+      './screen': { RenewalScreen: ({ initial, homeHref }: { initial: { state: string }; homeHref: string }) => <b data-state={initial.state} data-home={homeHref} />, RenewalSkeleton: () => <i>skeleton</i> },
+    }, 'src/components/v3/m/renewal');
+    const page = mod.RenewalPageV3 as (p: unknown) => Promise<React.ReactNode>;
+    try { return { html: html(await page({ session: { orgId: ORG, locale: 'zh-TW', calendar: 'gregorian' }, params: thenable(calls, id) })), calls }; }
+    catch (error) { return { html: String(error), calls }; }
+  };
+  assert.deepEqual(await run('notFound', 'ok'), { html: 'Error: NEXT_NOT_FOUND', calls: ['admission:false', '404'] });
+  const denied = await run('forbidden', 'ok');
+  assert.match(denied.html, /data-state="denied" data-home="\/m\/tickets"/); assert.deepEqual(denied.calls, ['admission:false']);
+  assert.match((await run('error', 'ok')).html, /data-state="error"/);
+  assert.deepEqual((await run('ok', 'not_found')).calls, ['admission:false', 'params', 'read', '404']);
+  assert.deepEqual((await run('ok', 'ok', 'not-a-uuid')).calls, ['admission:false', 'params', '404']);
+  assert.match((await run('ok', 'denied')).html, /data-state="denied"/);
+  assert.match((await run('ok', 'error')).html, /data-state="error"/);
+  const ok = await run('ok', 'ok');
+  assert.deepEqual(ok.calls.slice(0, 3), ['admission:false', 'params', 'read']);
+  assert.match(ok.html, /renewal\.css/);
+});
+
+/* ---------- SSR of the approved frames ---------- */
+const current = { startDate: '2026-01-01', endDate: '2026-12-31', rentMinor: '1800000', frequency: 'monthly', dueDay: 5, depositMinor: '3600000', currency: 'TWD', minorUnit: 2 };
+const v = (party: string, revision: number, choice: string, source = 'staff', channel: string | null = 'phone', stated = '2026-11-12') =>
+  ({ party_key: party, revision, choice, source, staff_channel: channel, stated_on: stated, recorded_at: `2026-11-${10 + revision}T00:00:00Z`, recorder_user_id: STAFF });
+const extras: RenewalExtras = { address: '信義路四段 120 號 2 樓', tenantName: '陳怡君', threadId: THREAD, canWrite: true, today: '2026-11-14', recorderNames: { [STAFF]: '王怡君' }, depositMonths: '2', targetLeases: [{ start: '2026-01-01', end: '2026-12-31' }] };
+const ownerUndecided = { partyKey: OWNER, name: '張先生', revision: 0, choice: 'undecided', rule: null, ruleRevision: null, ruleDate: null };
+const ownerRule = { ...ownerUndecided, choice: 'renew', rule: 'delegate_notify', ruleRevision: 0 };
+function state(dto: Record<string, unknown>, more: Partial<RenewalExtras> = {}): RenewalState {
+  const view = projectRenewal({ status: 'ready', leaseId: LEASE, mutable: true, ready: false, intentFingerprint: 'i', fingerprint: 'f', intentRevision: 1, noticeRevision: 0, termsRevision: 0,
+    tenantChoice: 'renew', owners: [ownerUndecided], history: [v('tenant', 1, 'renew')], currentTerms: current, savedTerms: null, notice: null, depositState: 'none', depositPolicy: { regional_enabled: false }, ...dto }, { ...extras, ...more });
+  assert.ok(view); return { state: 'ready', view };
+}
+const render = (initial: RenewalState, locale: 'zh-TW' | 'en' = 'zh-TW') => renderToStaticMarkup(<RenewalScreen leaseId={LEASE} initial={initial} locale={locale} calendar="gregorian" homeHref="/m" />);
+const saved = { inputs: { startDate: '2027-01-01', months: '12', rent: '18500', dueDay: '5', depositMonths: '2' }, revision: 1, deposit_override_reason: null };
+
+test('R3-RNW-INTENT (MGT-130-AC1–AC3): title, lead, per-party cards, 記下意向 / 修改 / 在訊息問, approved copy only', () => {
+  const out = render(state({}));
+  assert.match(out, />租約<\/a><span aria-hidden="true">›<\/span><a href="\/m\/leases\/[^"]+">信義路四段 120 號 2 樓</);
+  assert.match(out, /<h1>陳怡君的租約 2026-12-31 到期，還有 47 天。<\/h1><p>租客和屋主的意向分開記，一方要續約不代表另一方同意。<\/p>/);
+  assert.match(out, /<h2>租客・陳怡君<\/h2>.*要續約.*來源<\/span><b>電話<\/b>.*日期<\/span><b>2026-11-12<\/b>.*記錄<\/span><b>王怡君<\/b>.*>修改</);
+  assert.match(out, /<h2>屋主・張先生<\/h2>.*尚未決定.*<legend>意向<\/legend>.*要續約.*不續約.*尚未決定.*<legend>從哪裡得知<\/legend>.*當面.*電話.*訊息.*其他.*>記下意向</);
+  assert.match(out, /兩方都要續約時，下面才會出現新舊條件對照。/, 'exactly one owner: the two-party helper is accurate');
+  // AC3: owners have no existing thread → no 在訊息問; the tenant's existing thread shows it only on 尚未決定.
+  assert.doesNotMatch(out, /在訊息問/);
+  const ask = render(state({ tenantChoice: 'undecided', history: [v('tenant', 1, 'undecided')] }));
+  assert.match(ask, new RegExp(`href="/m/messages/${THREAD}">在訊息問</a>`));
+  assert.match(ask, /「在訊息問」只打開你和陳怡君現有的對話，不會自動寄出任何東西。/);
+  assert.doesNotMatch(render(state({ tenantChoice: 'undecided', history: [v('tenant', 1, 'undecided')] }, { threadId: null })), /在訊息問/);
+  // No fabricated intent for a tenant who never answered; two owners → no two-party sentence, one card each.
+  const fresh = render(state({ tenantChoice: null, intentRevision: 0, history: [], owners: [ownerUndecided, { ...ownerUndecided, partyKey: 'owner:30000000-0000-4000-8000-000000000009', name: '李小姐' }] }));
+  assert.equal((fresh.match(/<h2>屋主・/g) ?? []).length, 2);
+  assert.doesNotMatch(fresh, /兩方都要續約時/);
+  assert.match(fresh, /<h2>租客・陳怡君<\/h2><span class="v3-rnw-tags"><\/span>/, 'no tag for a tenant who never answered');
+  // No owner contact → no owner card.
+  assert.doesNotMatch(render(state({ owners: [] })), /屋主・/);
+  // The rule fallback (OQ-4): text + source 授權規則 + no date for revision 0.
+  const rule = render(state({ owners: [ownerRule] }));
+  assert.match(rule, /依授權規則：交給管理方.*來源<\/span><b>授權規則<\/b>/);
+  assert.doesNotMatch(rule.split('屋主・張先生')[1], /日期<\/span>/);
+});
+
+test('MGT-130-AC9 P-ACC reads only: no 記下意向, 修改, 在訊息問, 建立續約租約, 修改新條件 or any button', () => {
+  for (const dto of [{}, { owners: [ownerRule], savedTerms: saved, ready: true }]) {
+    const out = render(state(dto, { canWrite: false }));
+    assert.doesNotMatch(out, /<button|記下意向|>修改<|在訊息問|建立續約租約|修改新條件|<form/);
+    assert.match(out, /租客・陳怡君/);
+  }
+});
+
+test('OQ-8 historical URL: read-only, no lead line or countdown, no controls; history and old terms remain', () => {
+  const out = render(state({ mutable: false, owners: [ownerRule], savedTerms: saved }, { canWrite: false }));
+  assert.doesNotMatch(out, /到期，還有|租客和屋主的意向分開記|<button|<form|兩方都要續約：/);
+  assert.match(out, /租客・陳怡君.*要續約/);
+  assert.match(out, /NT\$18,000／月/);
+});
+
+test('R3-RNW-CMP (MGT-130-AC4/AC6/AC8): 現在 → 續約後 with 有變動, 接下來, 修改新條件, 建立續約租約; credit line omitted (OQ-7)', () => {
+  const out = render(state({ owners: [ownerRule], savedTerms: saved, ready: true }));
+  assert.match(out, /<h2>兩方都要續約：確認新條件，再建立續約租約。<\/h2><button type="button" class="v3-rnw-primary" data-testid="renewal-create">建立續約租約<\/button>/);
+  assert.match(out, /<th scope="col">項目<\/th><th scope="col">現在<\/th><th scope="col">續約後<\/th>/);
+  assert.match(out, /<th scope="row">租期<\/th><td>2026-01-01～2026-12-31<\/td><td>→ 2027-01-01～2027-12-31<\/td><td><span class="v3-rnw-label">有變動<\/span>/);
+  assert.match(out, /<th scope="row">租金<\/th><td>NT\$18,000／月<\/td><td>→ NT\$18,500／月<\/td><td><span class="v3-rnw-label">有變動/);
+  assert.match(out, /<th scope="row">繳租日<\/th><td>每月 5 日<\/td><td>→ 每月 5 日<\/td><td><\/td>/);
+  assert.match(out, /<th scope="row">押金<\/th><td>NT\$36,000<\/td><td>→ NT\$37,000<\/td><td><span class="v3-rnw-label">有變動/);
+  assert.match(out, /<h2>接下來<\/h2><p>按「建立續約租約」會打開新增租約，帶入這些條件和同一位租客。送簽前照樣檢查租客資料。<\/p><p class="v3-rnw-help">看對照、記意向都不算簽名。新租約簽完才算續約；舊租約唯讀，會連到新租約。<\/p>.*>修改新條件</);
+  assert.doesNotMatch(out, /溢繳|帶到新租約|NT\$0|NT\$500/, 'OQ-7: no credit line, no placeholder amount');
+  // Not ready (e.g. overlap) or no saved tuple: the hand-off stays disabled; no saved terms → the wizard-shaped editor.
+  assert.match(render(state({ owners: [ownerRule], savedTerms: saved, ready: false })), /data-testid="renewal-create" disabled=""/);
+  const editor = render(state({ owners: [ownerRule] }));
+  assert.match(editor, /data-testid="renewal-create" disabled=""/);
+  for (const label of ['起租日', '租期（月）', '月租', '每月繳租日', '幾個月租金']) assert.match(editor, new RegExp(`>${label.replace(/[()（）]/g, '.')}</label>`));
+  assert.match(editor, /value="18000"/); assert.match(editor, /type="date" value=""/);
+  assert.doesNotMatch(editor, /限制|limitation/i);
+  // Not both renew → no comparison at all.
+  assert.doesNotMatch(render(state({})), /renewal-cmp/);
+});
+
+test('R31-STAFF (TEN-57-AC6/AC8): tenant intent from 租客 App with 已修改; notice kept and shown as 已撤回', () => {
+  const out = render(state({ intentRevision: 2, noticeRevision: 2, history: [v('tenant', 2, 'renew', 'tenant_app', null, '2026-11-26'), v('tenant', 1, 'decline', 'tenant_app', null, '2026-11-20')],
+    notice: { managed: true, planned_on: null, source: 'tenant_app', declined: false, revision: 2 } }));
+  assert.match(out, /<h2>租客・陳怡君<\/h2><span class="v3-rnw-tags"><span class="v3-rnw-label">要續約<\/span><span class="v3-rnw-label">已修改<\/span>/);
+  assert.match(out, /來源<\/span><b>租客 App<\/b>.*日期<\/span><b>2026-11-26<\/b>/);
+  assert.doesNotMatch(out.split('屋主・')[0], /記錄<\/span>/, 'app answers have no staff recorder');
+  assert.match(out, /<h2>退租通知<\/h2><span class="v3-rnw-tags"><span class="v3-wide-status v3-wide-mute" data-manager-status="已撤回">已撤回<\/span>/);
+  assert.match(out, /誰提的<\/span><b>租客・陳怡君<\/b>.*從哪裡得知<\/span><b>租客 App<\/b>.*通知日期<\/span><b>2026-11-20<\/b>/);
+  // Active staff-recorded notice by the same giver, corrected: 已修改, all four rows, editable by writers.
+  const active = render(state({ tenantChoice: 'decline', intentRevision: 2, noticeRevision: 2, history: [v('tenant', 2, 'decline', 'staff', 'in_person', '2026-11-13'), v('tenant', 1, 'decline')],
+    notice: { managed: true, planned_on: '2027-01-10', source: 'staff', declined: true, revision: 2 } }));
+  assert.match(active, /<h2>退租通知<\/h2><span class="v3-rnw-tags"><span class="v3-rnw-label">已修改<\/span>.*誰提的<\/span><b>租客・陳怡君<\/b>.*從哪裡得知<\/span><b>當面<\/b>.*通知日期<\/span><b>2026-11-13<\/b>.*預計搬出日<\/span><b>2027-01-10<\/b>.*>修改</);
+});
+
+test('MGT-130-AC9 shared states: skeleton has no values, read error + 再試一次, B1-NOPERM + 回到首頁; EN lane', () => {
+  const loading = render({ state: 'loading' });
+  assert.match(loading, /aria-busy="true"/); assert.doesNotMatch(loading.replace(/<[^>]+>/g, ''), /\d|NT\$|要續約|尚未決定/);
+  assert.match(render({ state: 'error' }), /目前無法載入，請再試一次。.*>再試一次</);
+  const denied = render({ state: 'denied' });
+  assert.match(denied, /data-v3-illustration="26"/); assert.match(denied, /你目前的角色無法查看此頁。如有需要，請公司管理員為你開啟權限。/); assert.match(denied, /href="\/m">回到首頁</);
+  const en = render(state({ owners: [ownerRule], savedTerms: saved, ready: true }), 'en');
+  assert.match(en, /Tenant・陳怡君/); assert.match(en, /Create renewal lease/); assert.match(en, /Day 5 of each month/);
+  assert.doesNotMatch(en, /[要續約租客屋主記下意向]{3}/u);
+});
+
+test('MGT-130-AC9 zero outbound and no draft: the S2 modules import no sender, notifier, outbox or thread creator', () => {
+  for (const file of ['src/components/v3/m/renewal/screen.tsx', 'src/components/v3/m/renewal/page.tsx', 'src/components/v3/m/renewal/entry.tsx', 'src/components/v3/m/renewal/wizard.tsx',
+    'src/server/b071-renewal-ui.ts', 'src/server/b071-renewal-ui-actions.ts', 'src/server/b071-renewal-lane.ts']) {
+    const text = read(file);
+    assert.doesNotMatch(text, /from ['"][^'"]*(?:line|sms|email|mail|notif|outbox|reminder|queueDemo|messages?|thread)[^'"]*['"]/i, file);
+    assert.doesNotMatch(text, /actionMessage|insertMessage|createThread|sendLine|queueDemoNotice|fetch\(/, file);
+  }
+  // 「在訊息問」 is only a link to the existing lease thread.
+  assert.match(read('src/lib/b071-renewal-ui.ts'), /threadHref: side === 'tenant' && extras\.canWrite && extras\.threadId && UUID\.test\(extras\.threadId\) \? `\/m\/messages\/\$\{extras\.threadId\}` : null/);
+});
+
+/* ---------- Actions: order, 403 for P-ACC writes, AC5 errors, stale ---------- */
+test('MGT-130-AC9 actions: consent → session → lane → admission → input; P-ACC/P-MNT write is forbidden (403) with no input read', async () => {
+  for (const name of ['actionRecordRenewalIntent', 'actionSaveRenewalTerms', 'actionReadRenewal'] as const) for (const role of ['admin', 'accountant', 'maintenance']) {
+    const calls: string[] = [];
+    const write = name !== 'actionReadRenewal';
+    const actions = compile(read('src/server/b071-renewal-ui-actions.ts'), {
+      'next/navigation': { notFound: notFound(calls) },
+      './consent-gate': { requireCurrentConsent: async () => { calls.push('consent'); } },
+      './session': { getSession: async () => { calls.push('session'); return { orgId: ORG, kind: 'staff', role }; } },
+      './b017-custom-role-governance': { guardEffectiveSession: async (s: unknown, key: string) => { calls.push('guard:' + key); return s; } }, './errors': { FlowError },
+      './b071-renewal-lane': { renewalLane: async () => { calls.push('lane'); return 'v3'; } },
+      './b071-renewal': { requireRenewalAdmission: async (_s: unknown, w: boolean) => { calls.push('admission:' + w);
+        if (role === 'maintenance' || (w && role === 'accountant')) throw new FlowError('errors.forbidden'); } },
+      './b071-renewal-ui': {
+        loadRenewalState: async () => { calls.push('read'); return { state: 'loading' }; },
+        recordRenewalIntentFor: async (_s: unknown, input: () => unknown) => { calls.push('input'); input(); return { status: 'saved' }; },
+        saveRenewalTermsFor: async (_s: unknown, input: () => unknown) => { calls.push('input'); input(); return { status: 'saved' }; },
+      },
+    });
+    const result = await (actions[name] as (i: unknown) => Promise<{ status?: string; state?: string }>)({ leaseId: LEASE });
+    const denied = role === 'maintenance' || (write && role === 'accountant');
+    assert.equal(result.status ?? result.state, denied ? 'denied' : write ? 'saved' : 'loading', `${name} ${role}`);
+    assert.deepEqual(calls.slice(0, 4), ['consent', 'session', 'lane', 'admission:' + write]);
+    if (denied) assert.ok(!calls.includes('input') && !calls.includes('read'));
+    if (write && !denied) assert.ok(calls.indexOf('guard:leases.edit') < calls.indexOf('input'));
+  }
+});
+
+test('MGT-130-AC5 terms save: shared field errors before any write; stale page refused; compared fingerprint saved; deposit reason', async () => {
+  const run = async (inputs: Record<string, string>, over: Record<string, unknown> = {}, form: Record<string, unknown> = {}) => {
+    const calls: string[] = [];
+    const ui = compile(read('src/server/b071-renewal-ui.ts'), {
+      './b017-custom-role-governance': { guardEffectiveSession: async (s: unknown) => s }, './db': { tx: () => assert.fail('db') }, './errors': { FlowError },
+      './perms': { can: () => true }, './queries': { leaseDetail: () => assert.fail('detail'), vacantRooms: () => assert.fail('rooms') },
+      './b071-renewal': {
+        readRenewal: () => assert.fail('read'), recordPartyIntent: () => assert.fail('intent'),
+        compareRenewalTerms: async (_s: unknown, input: () => { inputs: unknown }) => { calls.push('compare'); assert.deepEqual(input().inputs, inputs);
+          return { currentTerms: { currency: 'TWD', minorUnit: 2 }, mutable: true, ready: true, termsRevision: 1, noticeRevision: 0, intentRevision: 1, owners: [], fingerprint: 'compared', depositState: 'none', ...over }; },
+        saveRenewalTerms: async (_s: unknown, input: () => { fingerprint: string; depositReason: string }) => { calls.push('save:' + input().fingerprint + ':' + input().depositReason); return { status: 'saved', revision: 2 }; },
+      },
+    }, 'src/server');
+    const save = ui.saveRenewalTermsFor as (s: unknown, i: () => unknown) => Promise<unknown>;
+    return { reply: await save({}, () => ({ leaseId: LEASE, requestId: STAFF, inputs, depositReason: '', base: { termsRevision: 1, noticeRevision: 0, parties: 'tenant:1' }, ...form })), calls };
+  };
+  const good = { startDate: '2027-01-01', months: '12', rent: '18500', dueDay: '5', depositMonths: '2' };
+  assert.deepEqual(await run({ startDate: '', months: '', rent: '', dueDay: '40', depositMonths: '1.2' }),
+    { reply: { status: 'invalid', fields: { startDate: 'dateRequired', months: 'incomplete', rent: 'amountRequired', dueDay: 'incomplete', depositMonths: 'halfStep' } }, calls: ['compare'] });
+  assert.deepEqual((await run(good, { termsRevision: 2 })).reply, { status: 'conflict' });
+  assert.deepEqual((await run(good, { owners: [{ partyKey: OWNER, revision: 1 }] })).reply, { status: 'conflict' });
+  assert.deepEqual((await run(good, { mutable: false })).reply, { status: 'conflict' });
+  assert.deepEqual((await run(good, { depositState: 'block' })).reply, { status: 'invalid', deposit: 'block' });
+  assert.deepEqual((await run(good, { depositState: 'reason' })).reply, { status: 'invalid', deposit: 'reason' });
+  assert.deepEqual((await run(good, { ready: false })).reply, { status: 'not_ready' });
+  assert.deepEqual(await run(good, { depositState: 'reason' }, { depositReason: 'Synthetic reason' }), { reply: { status: 'saved', revision: 2 }, calls: ['compare', 'save:compared:Synthetic reason'] });
+});
+
+/* ---------- AC6 hand-off: S1 action replies, the gated adapter and the unchanged ordinary wizard ---------- */
+test('MGT-130-AC6 S1 actions reply with locale-neutral keys and keep createLease field errors (actual overlap dates)', async () => {
+  for (const [thrown, expected] of [
+    [new FlowError('errors.roomLease', { start: '2026-01-01', end: '2026-12-31' }), { error: 'errors.roomLease', vars: { start: '2026-01-01', end: '2026-12-31' } }],
+    [new FlowError('b071.conflict'), { error: 'b071.conflict' }], [new FlowError('errors.forbidden'), { error: 'b071.denied' }], [Error('db'), { error: 'b071.saveFailed' }],
+  ] as const) {
+    const actions = compile(read('src/server/b071-renewal-actions.ts'), {
+      'next/navigation': { notFound: () => assert.fail('404') }, 'next/cache': { revalidatePath: () => {} },
+      './consent-gate': { requireCurrentConsent: async () => {} }, './session': { getSession: async () => ({}) },
+      './b017-custom-role-governance': { guardEffectiveSession: async (s: unknown) => s },
+      './b071-renewal': { requireRenewalAdmission: async (s: unknown) => s, openRenewalCreate: async () => { throw thrown; } },
+      './lease-form': { createRenewalLeaseFromForm: async () => { throw thrown; } }, './errors': { FlowError },
+      '../lib/b071-renewal': await import('../lib/b071-renewal'),
+    });
+    assert.deepEqual(await (actions.actionCreateRenewalLease as (p: unknown, f: unknown) => Promise<unknown>)({ error: '' }, new FormData()), expected);
+    const open = await (actions.actionOpenRenewalCreate as (p: unknown) => Promise<{ error: string }>)({ leaseId: LEASE, termsRevision: 1, fingerprint: 'f' });
+    assert.equal(open.error, expected.error === 'errors.roomLease' ? 'b071.saveFailed' : expected.error);
+  }
+});
+
+test('MGT-130-AC6 adapter: write admission before params; forged/expired/stale handoff never reaches ordinary create; exact prefill', async () => {
+  const handoff = { handoffId: STAFF, leaseId: LEASE, targetId: 'room-1', tenantContactId: 'contact-1', tenantUserId: 'u', inputs: { startDate: '2027-01-01', months: '12', rent: '18500', dueDay: '5', depositMonths: '2' }, fingerprint: 'f', termsRevision: 1, depositReason: '' };
+  const run = async (admission: 'ok' | 'notFound' | 'forbidden', prefill: 'ok' | 'conflict' | 'forged' | 'expired') => {
+    const calls: string[] = [];
+    let props: Record<string, unknown> | null = null;
+    const createRenewal = async () => ({ error: '' }), createOrdinary = () => assert.fail('ordinary create');
+    const mod = compile(read('src/components/v3/m/renewal/wizard.tsx'), {
+      react: React, 'next/navigation': { notFound: notFound(calls) },
+      '../../../lease-wizard': { LeaseWizard: (p: Record<string, unknown>) => { props = p; return <form data-wizard="" />; } },
+      '../../../ui': { PageHeader: ({ title }: { title: string }) => <h1>{title}</h1> },
+      '../../../../server/b071-renewal': { requireRenewalAdmission: async (_s: unknown, write: boolean) => { calls.push('admission:' + write);
+        if (admission === 'notFound') throw new FlowError('errors.notFound'); if (admission === 'forbidden') throw new FlowError('errors.forbidden'); },
+        readRenewalPrefill: async (_s: unknown, input: () => { handoffId: string }) => { calls.push('prefill:' + input().handoffId);
+          if (prefill === 'conflict' || prefill === 'expired') throw new FlowError('b071.conflict'); if (prefill === 'forged') throw new FlowError('errors.leaseFailed'); return handoff; } },
+      '../../../../server/b017-custom-role-governance': { guardEffectiveSession: async (s: unknown, key: string) => { calls.push('guard:' + key); return s; } },
+      '../../../../server/b071-renewal-actions': { actionCreateRenewalLease: createRenewal, actionCreateLease: createOrdinary },
+      '../../../../server/billing-preview-rules': { billingPreviewsEnabled: async () => false }, '../../../../server/db': { tx: async () => false },
+      '../../../../server/demo': { showDemoLineCopy: () => false }, '../../../../server/errors': { FlowError }, '../../../../server/nav-v3': { landingV3: () => '/m' },
+      '../../../../server/org-country': { loadOrgCountry: async () => ({ callingCode: '+886' }) },
+      '../../../../server/queries': { vacantRooms: async () => { calls.push('rooms'); return [{ id: 'room-1' }]; }, listTenants: async () => [{ id: 'contact-1', name: '陳怡君' }], loadFirm: async () => ({ defaultLocale: 'zh-TW' }) },
+      './screen': { RenewalDenied: () => <b>denied</b> }, './page': { RenewalStyles: () => null },
+    }, 'src/components/v3/m/renewal');
+    try { return { html: html(await (mod.RenewalWizardPage as (p: unknown) => Promise<React.ReactNode>)({ session: { orgId: ORG, locale: 'zh-TW' }, params: thenable(calls, STAFF) })), calls, props, createRenewal }; }
+    catch (error) { return { html: String(error), calls, props, createRenewal }; }
+  };
+  assert.deepEqual((await run('notFound', 'ok')).calls, ['admission:true', '404']);
+  assert.match((await run('forbidden', 'ok')).html, /denied/);
+  const forged = await run('ok', 'forged'); assert.equal(forged.html, 'Error: NEXT_NOT_FOUND'); assert.equal(forged.props, null);
+  for (const mode of ['conflict', 'expired'] as const) { const stale = await run('ok', mode); assert.match(stale.html, /狀態已變更，請重新整理。/); assert.equal(stale.props, null); }
+  const ok = await run('ok', 'ok');
+  assert.deepEqual(ok.calls.slice(0, 4), ['admission:true', 'guard:leases.edit', 'params', `prefill:${STAFF}`]);
+  const renewal = (ok.props as unknown as { renewal: Record<string, unknown> }).renewal;
+  assert.equal(renewal.action, ok.createRenewal);
+  assert.deepEqual({ ...renewal, action: undefined, messages: undefined }, { handoffId: STAFF, roomId: 'room-1', tenantContactId: 'contact-1', tenantName: '陳怡君', start: '2027-01-01', months: '12',
+    rent: '18500', dueDay: '5', depositMonths: '2', depositReason: '', action: undefined, messages: undefined });
+  assert.deepEqual(renewal.messages, { 'b071.conflict': '狀態已變更，請重新整理。', 'b071.saveFailed': '沒有存成功，請再試一次。', 'b071.denied': '你目前的角色無法查看此頁。如有需要，請公司管理員為你開啟權限。' });
+});
+
+function wizardMocks(saves: string[]) {
+  return {
+    'next/navigation': { useRouter: () => ({ push: () => {} }) }, 'next/link': { __esModule: true, default: ({ href, children }: { href: string; children: React.ReactNode }) => <a href={href}>{children}</a> },
+    '@/server/actions': { actionCreateLease: async () => { saves.push('ordinary'); return { error: '' }; } },
+    '@/server/deposit-rules-actions': { actionDepositPolicy: async () => null },
+  };
+}
+test('MGT-130-AC6: ordinary 新增租約 wizard markup is unchanged; renewal mode is prefilled, read-only on linked fields, carries only the opaque id', () => {
+  const rooms = [{ id: 'room-1', label: 'A', unitLabel: '2F', propertyName: '信義', currency: 'TWD', baseRentMinor: 1800000, unitRooms: [], leases: [{ start: '2026-01-01', end: '2026-12-31' }] }];
+  const tenants = [{ id: 'contact-1', name: '陳怡君', phone: null, email: null }];
+  const props = { rooms, tenants, firmLocale: 'zh-TW' as const };
+  (globalThis as { React?: typeof React }).React = React; // classic-runtime helpers (form-enter) under tsx
+  const ssr = (source: string, extra: Record<string, unknown> = {}) => {
+    const Wizard = compile(source, wizardMocks([]), 'src/components').LeaseWizard as React.FC<Record<string, unknown>>;
+    return renderToStaticMarkup(<Wizard {...props} {...extra} />);
+  };
+  assert.equal(ssr(read('src/components/lease-wizard.tsx')), ssr(base('src/components/lease-wizard.tsx')), 'no renewal prop: byte-identical SSR');
+  const out = ssr(read('src/components/lease-wizard.tsx'), { renewal: { handoffId: STAFF, roomId: 'room-1', tenantContactId: 'contact-1', tenantName: '陳怡君', start: '2027-01-01', months: '12',
+    rent: '18500', dueDay: '5', depositMonths: '2', depositReason: '', action: async () => ({ error: '' }), messages: {} } });
+  assert.match(out, new RegExp(`<input type="hidden" name="renewalHandoffId" value="${STAFF}"/>`));
+  for (const [testid, value] of [['start-date', '2027-01-01'], ['term-months', '12'], ['rent', '18500'], ['due-day', '5'], ['deposit-months', '2']])
+    assert.match(out, new RegExp(`data-testid="${testid}"[^>]*readOnly=""[^>]*value="${value}"|data-testid="${testid}"[^>]*value="${value}"[^>]*readOnly=""|readOnly=""[^>]*data-testid="${testid}"[^>]*value="${value}"`), testid);
+  assert.match(out, /data-testid="lease-room" disabled=""/);
+  assert.match(out, /<input type="hidden" name="roomId" value="room-1"\/>/);
+  assert.match(out, /<input type="hidden" name="tenantMode" value="contact-1"\/>/);
+});

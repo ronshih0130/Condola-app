@@ -7,6 +7,7 @@ import { EsignUnavailable, esignAvailableFor, esignEnabled, management } from "@
 import { esignFlow } from "@/server/esign/flow";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { EsignSection } from "@/components/esign-section";
+import { renewalLayoutBypass } from "@/server/b071-renewal-lane";
 
 export const dynamic = "force-dynamic";
 
@@ -15,6 +16,8 @@ export default async function LeaseEsignLayout({ children, params }: {
 }) {
   await requireCurrentConsent(undefined, "page");
   if (!esignEnabled()) return children;
+  // B-071 S2 (design r2 §6): static renewal route identity, before params, e-sign or lease reads. Legacy lane unchanged.
+  if (await renewalLayoutBypass()) return children;
   const session = await getSession();
   if (!management(session)) return children;
   if (!(await esignAvailableFor(session))) return children;

@@ -8,7 +8,7 @@ import { requireRenewalAdmission, openRenewalCreate } from './b071-renewal';
 import { createRenewalLeaseFromForm } from './lease-form';
 import { FlowError } from './errors';
 import type { ActionState } from './actions';
-import { RENEWAL_ERRORS } from '../lib/b071-renewal';
+import { RENEWAL_REPLY_KEYS } from '../lib/b071-renewal';
 
 /** MGT-130 AC6/9. Actual input access occurs only after scope, flags and authority. */
 export async function actionCreateRenewalLease(prev: ActionState, formData: FormData): Promise<ActionState> {
@@ -27,7 +27,7 @@ export async function actionCreateRenewalLease(prev: ActionState, formData: Form
     return {error:'',leaseHref:`/m/leases/${created.leaseId}?created=1${notice.size ? '&'+notice.toString() : ''}`};
   } catch (error) {
     if (error instanceof FlowError && error.key === 'errors.notFound') notFound();
-    return {error:error instanceof FlowError && error.key === 'errors.forbidden' ? RENEWAL_ERRORS.denied : error instanceof FlowError && error.key === 'b071.conflict' ? RENEWAL_ERRORS.conflict : RENEWAL_ERRORS.error};
+    return renewalActionError(error,true);
   }
 }
 
@@ -41,6 +41,21 @@ export async function actionOpenRenewalCreate(input: {leaseId: string; termsRevi
     return {error:'',...await openRenewalCreate(session,()=>({leaseId:input.leaseId,termsRevision:input.termsRevision,fingerprint:input.fingerprint}))};
   } catch (error) {
     if (error instanceof FlowError && error.key === 'errors.notFound') notFound();
-    return {error:error instanceof FlowError && error.key === 'errors.forbidden' ? RENEWAL_ERRORS.denied : error instanceof FlowError && error.key === 'b071.conflict' ? RENEWAL_ERRORS.conflict : RENEWAL_ERRORS.error};
+    return renewalActionError(error,false);
   }
+}
+
+/**
+ * S2: reply with keys the client renders in its own locale (B-071 lane copy for b071.*; the existing wizard
+ * messages for createLease's field errors such as errors.roomLease with its actual dates). Never raw SQL text.
+ */
+function renewalActionError(error: unknown, wizard: boolean): {error: string; field?: string; vars?: Record<string,string>} {
+  if (error instanceof FlowError && error.key === 'errors.forbidden') return {error:RENEWAL_REPLY_KEYS.denied};
+  if (error instanceof FlowError && error.key === 'b071.conflict') return {error:RENEWAL_REPLY_KEYS.conflict};
+  if (wizard && error instanceof FlowError && error.key.startsWith('errors.') && !['errors.generic','errors.leaseFailed'].includes(error.key)) {
+    const vars: Record<string,string> = {};
+    for (const [name,value] of Object.entries(error.vars ?? {})) if (name !== 'field' && name !== 'step') vars[name] = String(value);
+    return {error:error.key,...(typeof error.vars?.field === 'string' ? {field:error.vars.field} : {}),...(Object.keys(vars).length ? {vars} : {})};
+  }
+  return {error:RENEWAL_REPLY_KEYS.error};
 }

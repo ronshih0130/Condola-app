@@ -11,7 +11,7 @@ import { inviteCardCopy } from "@/i18n/lanes/brand-v3-invite-card";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { leaseInviteCardsV3, type TenantInviteCard } from "@/server/invite-card";
 import { HandoverEntry } from "@/components/handover-entry";
-import { RenewalComparisonEntry } from "@/components/renewal-comparison-entry";
+import { RenewalEntry } from "@/components/v3/m/renewal/entry";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import { staffRoleMayDownloadSignedPdf } from "@/server/signed-pdf-http";
 import Link from "next/link";
@@ -139,7 +139,7 @@ export default async function LeasePage({
       {tab === "summary" ? <SettlementEntry session={session} leaseId={id} /> : null}
       {depositEntry && <Link className="btn sec" href={`/m/leases/${id}/deposit`}>押金</Link>}
       {tab === "summary" ? <HandoverEntry session={session} leaseId={id} /> : null}
-      {tab === "summary" ? <RenewalComparisonEntry session={session} leaseId={id} /> : null}
+      {tab === "summary" ? <RenewalEntry session={session} leaseId={id} /> : null}
       {query.created === "1" ? (
         <div className="alert ok" data-testid="lease-created">
           {t("i_lease_created")}

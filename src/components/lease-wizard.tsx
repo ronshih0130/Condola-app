@@ -30,6 +30,27 @@ function money(major: number, currency: string, locale: string) {
   return formatMajor(major, currency, locale);
 }
 
+/**
+ * B-071 S2 / MGT-130-AC6 (design r2 §5): the gated renewal adapter renders this same wizard, prefilled from the
+ * server-verified handoff, with the renewal save action. The negotiated five inputs, the space and the primary tenant
+ * are the server's values (createLease ignores client copies), so they are shown read-only here. Absent → unchanged.
+ */
+export type LeaseWizardRenewal = {
+  handoffId: string;
+  roomId: string;
+  tenantContactId: string;
+  tenantName: string;
+  start: string;
+  months: string;
+  rent: string;
+  dueDay: string;
+  depositMonths: string;
+  depositReason: string;
+  action: (prev: ActionState, formData: FormData) => Promise<ActionState>;
+  /** Locale copy for the renewal action's own replies (b071.conflict / b071.saveFailed / b071.denied). */
+  messages: Record<string, string>;
+};
+
 export function LeaseWizard({
   rooms,
   tenants,
@@ -37,6 +58,7 @@ export function LeaseWizard({
   showLine = false,
   callingCode = "+886",
   billingEnabled = false,
+  renewal,
 }: {
   rooms: RoomOption[];
   tenants: TenantOption[];
@@ -44,6 +66,7 @@ export function LeaseWizard({
   showLine?: boolean;
   callingCode?: string;
   billingEnabled?: boolean;
+  renewal?: LeaseWizardRenewal;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -54,7 +77,7 @@ export function LeaseWizard({
     (prev: ActionState, formData: FormData) =>
       callSubmitAction(
         submitGuard,
-        () => actionCreateLease(prev, formData),
+        () => (renewal ? renewal.action : actionCreateLease)(prev, formData),
         (): ActionState => ({ error: "errors.leaseNetwork" }),
       ),
     { error: "" },
@@ -93,6 +116,24 @@ export function LeaseWizard({
   const [depositPolicy, setDepositPolicy] = useState<DepositPolicy | null>(null);
   const [policyLoading, setPolicyLoading] = useState(false);
   const [dueDay, setDueDay] = useState("5");
+  // B-071 S2: seed the server-verified renewal prefill once, during the first render (no effect, nothing persisted).
+  const [seeded, setSeeded] = useState(!renewal);
+  if (renewal && !seeded) {
+    setSeeded(true);
+    setRoomId(renewal.roomId);
+    setSpace(rooms.find((item) => item.id === renewal.roomId) ?? null);
+    setTenantMode("existing");
+    setTenantContactId(renewal.tenantContactId);
+    setTenantQuery(renewal.tenantName);
+    setTenant(renewal.tenantName);
+    setRent(renewal.rent);
+    setMonths(renewal.months);
+    setStart(renewal.start);
+    setDepositMonths(renewal.depositMonths);
+    setDepositReason(renewal.depositReason);
+    setDueDay(renewal.dueDay);
+  }
+  const locked = Boolean(renewal);
   const [templateLang, setTemplateLang] = useState<"zh-TW" | "en">(firmLocale === "en" ? "en" : "zh-TW");
   const [bilingual, setBilingual] = useState(false);
   const [tenantError, setTenantError] = useState(false);
@@ -320,7 +361,9 @@ export function LeaseWizard({
       <Stepper steps={steps} current={step} />
       {state.error && state.error !== "errors.leaseNetwork" ? (
         <div className="alert bad" data-testid="lease-error" role="alert" tabIndex={-1} style={{ marginBottom: 12 }}>
-          {!showLine && state.error === "errors.lineId"
+          {renewal && renewal.messages[state.error]
+            ? renewal.messages[state.error]
+            : !showLine && state.error === "errors.lineId"
             ? t("i_generic")
             : state.error === "errors.roomLease"
               ? t("i_room_lease_exists", { start: state.vars?.start ?? "", end: state.vars?.end ?? "" })
@@ -341,6 +384,7 @@ export function LeaseWizard({
         </div>
       ) : null}
       <input type="hidden" name="idempotencyKey" defaultValue="" />
+      {renewal ? <input type="hidden" name="renewalHandoffId" value={renewal.handoffId} /> : null}
       <input type="hidden" name="roomId" value={roomId} />
       <input type="hidden" name="tenantName" value={tenant} />
       <input type="hidden" name="tenantPhone" value={phone} />
@@ -361,6 +405,7 @@ export function LeaseWizard({
           <select
             className="inp"
             data-testid="lease-room"
+            disabled={locked}
             value={roomId}
             onChange={(event) => chooseRoom(event.currentTarget.value)}
             onBlur={(event) => {
@@ -379,11 +424,11 @@ export function LeaseWizard({
       <div hidden={step !== 2}>
         <div className="card pad" style={{ maxWidth: 760 }}>
           <label className="radio">
-            <input type="radio" data-testid="tenant-mode-new" checked={tenantMode === "new"} onChange={chooseNewTenant} />
+            <input type="radio" data-testid="tenant-mode-new" checked={tenantMode === "new"} disabled={locked} onChange={chooseNewTenant} />
             <span>{t("i_new_tenant")}</span>
           </label>
           <label className="radio">
-            <input type="radio" data-testid="tenant-mode-existing" checked={tenantMode === "existing"} onChange={chooseExistingTenant} />
+            <input type="radio" data-testid="tenant-mode-existing" checked={tenantMode === "existing"} disabled={locked} onChange={chooseExistingTenant} />
             <span>{t("i_existing_tenant")}</span>
           </label>
           {tenantMode === "existing" ? (
@@ -394,6 +439,7 @@ export function LeaseWizard({
                 className="inp"
                 data-testid="tenant-search"
                 placeholder={t("i_tenant_search")}
+                readOnly={locked}
                 value={tenantQuery}
                 role="combobox"
                 aria-expanded={true}
@@ -418,6 +464,7 @@ export function LeaseWizard({
                     className={`radio${item.id === pickedId ? " on" : ""}`}
                     style={{ width: "100%", textAlign: "left", font: "inherit" }}
                     data-testid="tenant-option"
+                    disabled={locked}
                     onClick={() => {
                       setTenantContactId(item.id);
                       setTenant(item.name);
@@ -487,15 +534,15 @@ export function LeaseWizard({
           <div className="grid3">
             <div className="fg">
               <label className="f">{t("s_28aabc4")}</label>
-              <input className="inp" type="date" data-testid="start-date" value={start} onChange={(event) => setStart(event.target.value)} />
+              <input className="inp" type="date" data-testid="start-date" readOnly={locked} value={start} onChange={(event) => setStart(event.target.value)} />
             </div>
             <div className="fg">
               <label className="f">{t("s_02229b6")}</label>
-              <input className="inp" data-testid="term-months" inputMode="numeric" placeholder={t("i_ph_term")} value={months} onChange={(event) => setMonths(event.target.value)} />
+              <input className="inp" data-testid="term-months" inputMode="numeric" placeholder={t("i_ph_term")} readOnly={locked} value={months} onChange={(event) => setMonths(event.target.value)} />
             </div>
             <div className="fg">
               <label className="f">{t("i_base_rent")}</label>
-              <input className="inp" data-testid="rent" inputMode="decimal" placeholder={t("i_ph_rent")} value={rent} onChange={(event) => { setRent(event.target.value); setRentError(false); }} />
+              <input className="inp" data-testid="rent" inputMode="decimal" placeholder={t("i_ph_rent")} readOnly={locked} value={rent} onChange={(event) => { setRent(event.target.value); setRentError(false); }} />
               {rentError ? <p className="hint" data-testid="rent-error">{t("i_step_incomplete", { field: t("i_base_rent") })}</p> : null}
               <div className="hint">{t("s_759b7ba")}</div>
               {room ? <div className="hint">{t("i_base_hint", { amount: money(room.baseRentMinor / 100, currency, locale) })}</div> : null}
@@ -509,7 +556,7 @@ export function LeaseWizard({
         <div className="card pad" style={{ maxWidth: 760 }}>
           <div className="fg">
             <label className="f">{t("s_8ed103e")}</label>
-            <input className="inp" data-testid="deposit-months" inputMode="decimal" placeholder={t("i_ph_dep")} value={depositMonths} onChange={(event) => { setDepositMonths(event.target.value); setDepositError(false); }} />
+            <input className="inp" data-testid="deposit-months" inputMode="decimal" placeholder={t("i_ph_dep")} readOnly={locked} value={depositMonths} onChange={(event) => { setDepositMonths(event.target.value); setDepositError(false); }} />
             {depositError ? (
               <p className="hint" data-testid="deposit-error">
                 {depositError === "step" ? t("i_deposit_half_step") : t("i_step_incomplete", { field: t("s_8ed103e") })}
@@ -527,6 +574,7 @@ export function LeaseWizard({
                 className="inp"
                 data-testid="deposit-reason"
                 placeholder={t("lease_ph_deposit_reason")}
+                readOnly={locked}
                 value={depositReason}
                 onChange={(event) => setDepositReason(event.target.value)}
               />
@@ -538,7 +586,7 @@ export function LeaseWizard({
         <div className="card pad" style={{ maxWidth: 760 }}>
           <div className="fg">
             <label className="f">{t("s_aa47e23")}</label>
-            <input className="inp" data-testid="due-day" inputMode="numeric" placeholder={t("i_ph_due")} value={dueDay} onChange={(event) => { setDueDay(event.target.value); setDueError(false); }} />
+            <input className="inp" data-testid="due-day" inputMode="numeric" placeholder={t("i_ph_due")} readOnly={locked} value={dueDay} onChange={(event) => { setDueDay(event.target.value); setDueError(false); }} />
             {dueError ? <p className="hint" data-testid="due-error">{t("i_step_incomplete", { field: t("s_aa47e23") })}</p> : null}
           </div>
           <p className="hint">{t("s_c6a6031")}</p>
