@@ -227,6 +227,21 @@ DO $r34$ DECLARE t text; f record; BEGIN
   THEN RAISE EXCEPTION 'R34 function privilege: %',f.proname; END IF;
  END LOOP;
 END $r34$;
+DO $b071$ DECLARE t text; f record; BEGIN
+ FOREACH t IN ARRAY ARRAY['lease_renewal_term_revisions','lease_renewal_receipts','lease_renewal_audit','b071_renewal_handoffs','b071_renewal_fact_closures'] LOOP
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=('app.'||t)::regclass)
+   OR has_table_privilege('anon','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+   OR has_table_privilege('authenticated','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+   OR has_table_privilege('service_role','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+  THEN RAISE EXCEPTION 'B071 private table privilege leaked: %',t; END IF;
+ END LOOP;
+ FOR f IN SELECT * FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname LIKE 'b071_%' LOOP
+  IF f.proowner<>'postgres'::regrole OR NOT f.prosecdef OR NOT ('search_path=pg_catalog, pg_temp'=ANY(f.proconfig))
+   OR has_function_privilege('anon',f.oid,'EXECUTE') OR has_function_privilege('authenticated',f.oid,'EXECUTE')
+   OR has_function_privilege('service_role',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname IN ('b071_admission','b071_read_renewal','b071_record_party_intent','b071_save_renewal_terms','b071_issue_handoff','b071_read_handoff','b071_prepare_create','b071_record_renewal_created'))
+  THEN RAISE EXCEPTION 'B071 function privilege: %',f.proname; END IF;
+ END LOOP;
+END $b071$;
 DO $b089$ DECLARE t text; f record; BEGIN
  FOREACH t IN ARRAY ARRAY['b089_action_fact_producers','lease_party_intents','lease_party_intent_versions','lease_move_out_notices','lease_move_out_notice_versions','lease_intent_receipts','lease_intent_staff_actions','lease_intent_audit'] LOOP
   IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=('app.'||t)::regclass)

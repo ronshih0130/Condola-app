@@ -184,3 +184,14 @@ public.resolve_deposit_rule(p_org uuid, p_property uuid, p_on date)
 # service-only: app.b011_record_refund_with_proof(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,date,text,uuid)
 
 # service-only: app.b011_change_evidence(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,uuid,uuid,text)
+
+# B-071 S1 private service-only gateways (not authenticated RPC allowlist entries).
+# service-only: app.b071_admission(uuid,uuid,text,uuid,boolean,boolean)
+# service-only: app.b071_read_renewal(uuid,uuid,text,uuid,uuid,jsonb,integer,boolean)
+# service-only: app.b071_record_party_intent(uuid,uuid,text,uuid,uuid,uuid,text,integer,integer,text,text,text,text,text,boolean)
+# service-only: app.b071_save_renewal_terms(uuid,uuid,text,uuid,uuid,uuid,text,jsonb,text,boolean)
+# service-only: app.b071_prepare_create(uuid,uuid,text,uuid,uuid,jsonb,boolean)
+# service-only: app.b071_record_renewal_created(uuid,uuid,text,uuid,uuid,jsonb,uuid,jsonb,boolean)
+
+# service-only: app.b071_issue_handoff(uuid,uuid,text,uuid,uuid,integer,text,boolean)
+# service-only: app.b071_read_handoff(uuid,uuid,text,uuid,uuid,boolean)

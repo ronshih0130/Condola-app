@@ -756,5 +756,41 @@
   "src/server/r34-handover-schedule-ui.ts#readHandoverScheduleUiGate": {
     "reason": "MGT-131-AC9 UI presentation flag-only preflight: reads brand_v3 and the existing organization/platform flag predicate for handover_schedule and handover_records. No request input, identity or business data is accessed, and no authority granted. Consent/session run first in actions; current r34_admission and effective leases.edit still gate all backend reads/writes. OFF/lookup/42501 proofs: b073-flag-off-endpoints.test.tsx R34 registry; full gate truth table: r34-handover-ui.test.tsx.",
     "sha256": "123da96d727c872d3bca709f9ba0301382a9cb8c1287097ed854b3e7fb94cd8b"
+  },
+  "src/server/b071-renewal.ts#requireRenewalAdmission": {
+    "reason": "MGT-130 AC9 lazy service: scope validation then b071_admission performs session/consent before strict flags and native/effective authority; accountant read allowed, writes require leases.edit. Every business RPC repeats admission. OFF registry and b071-renewal.test.ts prove no input or business access before admission.",
+    "sha256": "fcf74e478e5fa38c948735572d0009c159e3c8e080308f7ab8861fdcb54d04a3"
+  },
+  "src/server/b071-renewal.ts#readRenewal": {
+    "reason": "MGT-130 AC9 lazy service: scope validation then b071_admission performs session/consent before strict flags and native/effective authority; accountant read allowed, writes require leases.edit. Every business RPC repeats admission. OFF registry and b071-renewal.test.ts prove no input or business access before admission.",
+    "sha256": "671c22734a037d3106e1e0aa2fc87f35f3555d1144e576b7a8b60c4f5335a239"
+  },
+  "src/server/b071-renewal.ts#recordPartyIntent": {
+    "reason": "MGT-130 AC9 lazy service: scope validation then b071_admission performs session/consent before strict flags and native/effective authority; accountant read allowed, writes require leases.edit. Every business RPC repeats admission. OFF registry and b071-renewal.test.ts prove no input or business access before admission.",
+    "sha256": "b2453e4adf722820dc52898d75f2433a4d421a9ccf689333b030f8dcfee60995"
+  },
+  "src/server/b071-renewal.ts#compareRenewalTerms": {
+    "reason": "MGT-130 AC9 lazy service: scope validation then b071_admission performs session/consent before strict flags and native/effective authority; accountant read allowed, writes require leases.edit. Every business RPC repeats admission. OFF registry and b071-renewal.test.ts prove no input or business access before admission.",
+    "sha256": "e7777eddbe8274c231e2efe1022acb3eca2d793bcb692cef4fac7a439b995137"
+  },
+  "src/server/b071-renewal.ts#saveRenewalTerms": {
+    "reason": "MGT-130 AC9 lazy service: scope validation then b071_admission performs session/consent before strict flags and native/effective authority; accountant read allowed, writes require leases.edit. Every business RPC repeats admission. OFF registry and b071-renewal.test.ts prove no input or business access before admission.",
+    "sha256": "c0adec57a7a92624aa514b59615fb05732ec2526458ad6579fd2dec0ec239318"
+  },
+  "src/server/b071-renewal.ts#readRenewalPrefill": {
+    "reason": "MGT-130 AC9 lazy service: scope validation then b071_admission performs session/consent before strict flags and native/effective authority; accountant read allowed, writes require leases.edit. Every business RPC repeats admission. OFF registry and b071-renewal.test.ts prove no input or business access before admission.",
+    "sha256": "1194c0f22c02f58733b929e158a765f88ab74ee5e451d3a5f785041f17a0c3f3"
+  },
+  "src/server/b071-renewal.ts#openRenewalCreate": {
+    "reason": "MGT-130 AC9 lazy service: scope validation then b071_admission performs session/consent before strict flags and native/effective authority; accountant read allowed, writes require leases.edit. Every business RPC repeats admission. OFF registry and b071-renewal.test.ts prove no input or business access before admission.",
+    "sha256": "8567e82aaf47c9d1b019fd33df2f942ebb1d6ec914ed50651a3c5ea9b4ebe055"
+  },
+  "src/server/b071-renewal-save.ts#prepareRenewalSave": {
+    "reason": "MGT-130 AC6 private transaction helper: opaque DB handoff id, called only inside createLease with effective leases.edit and archive ancestry admission. Same-connection service RPC repeats scope/session/consent/flags/native/effective authority, locks the private handoff and validates actor, expiry, terms and replay. No standalone route; B071 source/provenance tests cover its calls.",
+    "sha256": "bace0ce4715cb935a7599e5606eabed8d213b5acb3e9d0f26f054134707b529d"
+  },
+  "src/server/b071-renewal-save.ts#recordRenewalCreated": {
+    "reason": "MGT-130 AC6 private transaction helper: opaque DB handoff id, called only inside createLease with effective leases.edit and archive ancestry admission. Same-connection service RPC repeats scope/session/consent/flags/native/effective authority, locks the private handoff and validates actor, expiry, terms and replay. No standalone route; B071 source/provenance tests cover its calls.",
+    "sha256": "82dbcf7ba9388f75c4fe6b4b627e3da70f28b6528bfd563636d22aa2b558b7a4"
   }
 }

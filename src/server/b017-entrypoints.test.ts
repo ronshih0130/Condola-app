@@ -561,3 +561,11 @@ test('MGT-131-AC9 S1 service classification: native read matrix, effective write
  assert.match(source,/\['admin', 'manager', 'accountant'\]/);
  // S1 has no route/action export. S2 must add its own entry permission mapping.
 });
+
+test('MGT-130 AC9 B071 read/accountant and effective write admission precedes lazy inputs',()=>{
+ const source=ts.sys.readFile('src/server/b071-renewal.ts')!;
+ assert.match(source,/guardEffectiveSession\(s,'leases.edit'\)/);
+ assert.match(source,/\['admin','manager','accountant'\]/);
+ assert.equal(permissions['src/server/b071-renewal-actions.ts#actionCreateRenewalLease'],'leases.edit');
+ assert.equal(permissions['src/server/b071-renewal-actions.ts#actionOpenRenewalCreate'],'leases.edit');
+});

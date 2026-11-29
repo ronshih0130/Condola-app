@@ -205,7 +205,7 @@ flags:
     ring: internal
     global_kill: "platform_settings.lease_renewal requires boolean true enabled and an allowed_org_ids array containing the selected organization; missing or malformed is OFF"
     org_override: "organizations.feature_flags.lease_renewal must be boolean true"
-    activation: "local read-only comparison only; no staging activation or saved renewal"
+    activation: "local B-071 S1 renewal backend and legacy comparison; OFF, no staging activation; signed renewal save requires protected context key and matching migration/Worker"
 
   notification_center_v2:
     owner: Ron

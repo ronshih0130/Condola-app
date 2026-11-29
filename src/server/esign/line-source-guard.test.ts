@@ -82,7 +82,12 @@ test('S3ALINE-AUTH-5 hosted migration preserves ownership and grants',()=>{
 });
 
 const LEGACY_ROLE_SQL:Record<string,string> = {
-  "src/server/mgt131-handover-schedule.integration.test.ts": "43087622b8a9cd63f060a333b9d5a55a8f6130f2c7aaf77852962f141077ea08", // MGT-131-AC9 disposable test roles only.
+  "src/server/mgt131-handover-schedule.integration.test.ts": "d7db027a270ecaa646b54cb26bb89a17cf7ed41455808bb8a294597623f18d20", // MGT-131-AC9 disposable tests; B-071 adds one RESET/SET LOCAL ROLE pair around the renewal producer fixture
+  // Spec-Change: B-071 renewal S1 (MGT-130-AC6). The save adapter elevates to service_role only for the narrow
+  // b071 prepare/record gateways on the SAME createLease transaction and returns to authenticated (db.ts svcOn pattern).
+  "src/server/b071-renewal-save.ts": "2b4a07784d0abd78375ecd9f0eef6c709a65ec8c241a58fed8260fb9b8074d6b",
+  "src/server/b071-renewal.integration.test.ts": "7482cede85012ee82a8ac479153e6f91e732b8c14c3bc130f0b71a5bef73d730", // disposable-DB fixtures
+  "src/server/b071-renewal.test.ts": "b3d1676996b1c3e0dd2c403939c5f63f3dc7eeca63965bf76c22cb11b435cf62", // static adapter-shape assertion
   "src/server/r34-handover-schedule-fixtures.ts": "4fe9ea4fb74a075ed9d6ff8ec6f9bc8b689f1dab3bc04e55014a84e45a3fd478", // MGT-131-AC9 disposable test roles only.
   "src/server/b011-mgt110-receipts.integration.test.ts": "13152d24dd13d43d490d235288c80713df3aef17dbdbffa7c95711b220e3a3fb", // PR-097(a): integration-only service role admission.
   "src/server/b089-ten-intent.integration.test.ts": "f04ca34fb9ae51dbbe74ee9224e8f7857a5eab8da63a3dda707564bfec34a244",
