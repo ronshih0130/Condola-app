@@ -255,7 +255,7 @@ test("B-064 landings: real POST → Location → GET; own page, PLT-43-AC8 paren
       } finally { await sql(`UPDATE property_owners SET effective_from=current_date-10,effective_to=NULL WHERE property_id=$1 AND owner_contact_id=$2`, [lease.property_id, lease.owner_id]); }
     });
 
-    await t.test("staff ticket: own ticket page; role loses the route → 3.0 B1-NOPERM via the notice cookie", async () => {
+    await t.test("staff ticket: own ticket page; role loses the route → 3.0 B1-NOPERM (always under brand_v3, hub #232)", async () => {
       const ticket = await repair(vendorContact);
       const ids = await announce(ticket, await rawJob(ticket, vendorContact), ["staff"]);
       const location = await open("staff", ids.staff);
@@ -267,7 +267,14 @@ test("B-064 landings: real POST → Location → GET; own page, PLT-43-AC8 paren
       const noperm = await visit(NoPerm, "/m/noperm?need=tickets.update");
       assert.ok(noperm.includes(DEEP) && noperm.includes("你目前的角色無法查看此頁。如有需要，請公司管理員為你開啟權限。"));
       jar.delete("condola_notice");
-      assert.ok(!(await visit(NoPerm, "/m/noperm?need=tickets.update")).includes(DEEP), "without the notice cookie: today's page");
+      // Hub #232 (Design Session, 2026-11-29): under brand_v3 every /m refusal is B1-NOPERM, with or without the cookie.
+      const plain = await visit(NoPerm, "/m/noperm?need=tickets.update");
+      assert.ok(plain.includes(DEEP) && plain.includes("你目前的角色無法查看此頁。如有需要，請公司管理員為你開啟權限。"), "without the notice cookie: still B1-NOPERM under brand_v3");
+      await sql(`UPDATE organizations SET feature_flags=feature_flags-'brand_v3' WHERE id=$1`, [ORG_ID]);
+      try {
+        const legacy = await visit(NoPerm, "/m/noperm?need=tickets.update");
+        assert.ok(!legacy.includes(DEEP) && legacy.includes('data-testid="forbidden"'), "brand_v3 off: the legacy page, unchanged");
+      } finally { await sql(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v3":true}' WHERE id=$1`, [ORG_ID]); }
     });
 
     // Vendor account: a real dispatch, sharing approval, invite and claim (B-026), as B-063's integration test.
