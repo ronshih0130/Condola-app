@@ -24,14 +24,84 @@ function handoffReturnPath(persona, value) {
  return null;
 }
 
-/* Host-provided LIFF adapter only. No SDK download, provider HTTP, analytics, token storage or token URLs.
- * The server-rendered config.persona selects that portal's reviewed flow: tenant (B-034), vendor (B-035)
- * or owner (B-036). An unknown persona does nothing, leaving the existing Email entry. */
+/** PLT-34-AC4 neutral startup. The reviewed SDK bundle must export its instance from the same-origin asset.
+ * No token in URLs/storage; primary redirects are left entirely to the SDK. */
+async function runUnifiedEntry(config, sdk) {
+ await sdk.init({ liffId: config.liffId });
+ if (config.externalStaff) {
+  if (sdk.isInClient()) sdk.openWindow({ url: location.origin + "/m", external: true });
+  else location.assign("/m");
+  return null;
+ }
+ const restored = new URL(location.href);
+ if (restored.searchParams.has("liff.state")) return null;
+ if (!sdk.isLoggedIn() && !restored.searchParams.has("flow") && restored.searchParams.get("mode") !== "manage") {
+  sdk.login({ redirectUri: location.origin + (config.alias ? location.pathname : "/liff") + restored.search });
+  return null;
+ }
+ const response = await fetch("/api/line/entry", { method: "POST", credentials: "same-origin", cache: "no-store",
+  headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: restored.search, csrf: config.csrf, idToken: sdk.isLoggedIn() ? sdk.getIDToken() || "" : "", ...(config.alias ? { alias: config.alias } : {}) }) });
+ if (!response.ok) return null;
+ const result = await response.json();
+ if (result.kind === "vendor_job") {
+  if (/^\/v\/[A-Za-z0-9_-]{43,497}$/.test(result.next)) location.assign(result.next);
+  return null;
+ }
+ if (result.kind !== "portal" || !["tenant", "owner", "vendor"].includes(result.config?.persona)) return null;
+ if (config.alias) {
+  const params = new URLSearchParams({ portal: result.config.persona });
+  if (result.config.flow) params.set("flow", result.config.flow);
+  else {
+   params.set("org", result.config.orgId);
+   if (result.config.returnPath) params.set("next", result.config.returnPath);
+   if (result.config.purpose === "manage") params.set("mode", "manage");
+  }
+  location.assign("/liff?" + params);
+  return null;
+ }
+ const panel = document.getElementById("line-panel");
+ if (!panel || typeof result.panel !== "string" || /<script\b/i.test(result.panel)) return null;
+ // Same-origin, server-escaped HTML only. Scripts from panels are never executed.
+ panel.innerHTML = result.panel;
+ return { ...result.config, unified: true };
+}
+function cleanLineAppQuery() {
+ const url = new URL(location.href);
+ for (const key of ["portal", "org", "next", "flow", "mode"]) url.searchParams.delete(key);
+ history.replaceState(null, "", url.pathname + url.search + url.hash);
+}
+function unifiedRedirect(config) {
+ const params = new URLSearchParams({ portal: config.persona });
+ if (config.flow) params.set("flow", config.flow);
+ else {
+  params.set("org", config.orgId);
+  if (config.purpose === "manage") params.set("mode", "manage");
+  if (config.returnPath) params.set("next", config.returnPath);
+ }
+ return location.origin + "/liff?" + params;
+}
+
 (async function () {
   const node = document.getElementById("line-bootstrap");
   if (!node) return;
   let config;
   try { config = JSON.parse(node.textContent); } catch { return; }
+  let sdk = window.liff; // Compatibility endpoints retain their existing SDK adapter.
+  if (config.unified) {
+    try {
+      // Deliberately fails closed until the separately approved SDK bundle is supplied. No CDN fallback.
+      sdk = (await import("/line-liff-sdk.js")).default;
+      config = await runUnifiedEntry(config, sdk);
+      if (!config) return;
+    } catch {
+      try { config = await resumeUnifiedFlow(config); sdk = null; if (!config) return; } catch { return; }
+    }
+  }
+  await runLinePortal(config, sdk);
+})();
+
+async function runLinePortal(config, sdk) {
+  const init = async value => { if (!value.unified) await sdk.init({ liffId: value.liffId }); };
   // LINE Login v2.1 WEB OAuth fallback used whenever the host did not inject a LIFF SDK.
   function startOAuth(flow) { location.assign("/api/line/login/start?flow=" + encodeURIComponent(flow)); }
   if (config.persona === "tenant" || (config.persona === "owner" && config.purpose === "invite")) await tenant(config);
@@ -39,7 +109,7 @@ function handoffReturnPath(persona, value) {
   else if (config.persona === "owner") await owner(config);
 
   async function tenant(config) {
-    const liff = window.liff;
+    const liff = config.verified && ["invite", "bind"].includes(config.purpose) ? null : sdk;
     const status = document.getElementById("line-status");
     const showError = () => { if (status) status.hidden = false; };
     async function post(path, body, method = "POST") {
@@ -53,6 +123,7 @@ function handoffReturnPath(persona, value) {
       if (!response.ok) throw new Error("cookie_unavailable");
     }
     function next(path) {
+      if (config.unified) { if (lineLandingAllowed(config.persona, path)) location.assign(path); else showError(); return; }
       // The server picks the landing route; guard navigation even against a malformed response.
       if (["/t", "/o/statements", "/vendor-account", "/t/liff", "/v/liff", "/o/liff", "/login", "/consent/portal?next=%2Ft", "/consent/portal?next=%2Fo%2Fstatements", "/consent?next=%2Fvendor-account"].includes(path) || handoffReturnPath(config.persona, path)) location.assign(path);
       else showError();
@@ -120,12 +191,12 @@ function handoffReturnPath(persona, value) {
       return;
     }
     try {
-      await liff.init({ liffId: config.liffId });
+      await init(config);
       // SDK redirect processing must finish first. Strip every provider/query fragment afterward.
-      history.replaceState(null, "", location.pathname);
+      if (config.unified) cleanLineAppQuery(); else history.replaceState(null, "", location.pathname);
       if (!liff.isLoggedIn() && config.purpose !== "manage") {
         const context = config.flow ? `flow=${encodeURIComponent(config.flow)}` : `org=${encodeURIComponent(config.orgId)}${config.purpose === "manage" ? "&mode=manage" : ""}`;
-        liff.login({ redirectUri: `${location.origin}${location.pathname}?${context}${handoffReturnPath(config.persona, config.returnPath) ? "&next=" + encodeURIComponent(config.returnPath) : ""}` });
+        liff.login({ redirectUri: config.unified ? unifiedRedirect(config) : `${location.origin}${location.pathname}?${context}${handoffReturnPath(config.persona, config.returnPath) ? "&next=" + encodeURIComponent(config.returnPath) : ""}` });
         return;
       }
       if (["invite", "bind", "manage"].includes(config.purpose)) {
@@ -134,7 +205,7 @@ function handoffReturnPath(persona, value) {
           return once(async () => {
             if (!form.elements.consent.checked) return;
             if (!liff.isLoggedIn()) {
-              liff.login({ redirectUri: `${location.origin}${location.pathname}?org=${encodeURIComponent(config.orgId)}&mode=manage` });
+              liff.login({ redirectUri: config.unified ? unifiedRedirect(config) : `${location.origin}${location.pathname}?org=${encodeURIComponent(config.orgId)}&mode=manage` });
               return;
             }
             let handle = config.flow;
@@ -186,7 +257,7 @@ function handoffReturnPath(persona, value) {
     // Exactly the landings /api/line/session can return for a vendor flow: job claim, return path
     // (/vendor-account or /v/liff), or the vendor consent entry wrapping either return path.
     const landings = ["/v/liff/job", "/vendor-account", "/v/liff", "/consent?next=%2Fvendor-account", "/consent?next=%2Fv%2Fliff"];
-    if (!window.liff) {
+    if (!sdk) {
       // No LIFF SDK: start the WEB OAuth redirect from an existing or freshly minted login flow.
       try {
         if (config.flow) { if (!config.verified) startOAuth(config.flow); return; }
@@ -199,19 +270,22 @@ function handoffReturnPath(persona, value) {
       return;
     }
     try {
-      await window.liff.init({ liffId: config.liffId });
+      await init(config);
       // SDK redirect processing must finish before the URL is normalized to the opaque flow/org hint.
       const redirect = location.pathname + (config.flow ? "?flow=" + encodeURIComponent(config.flow) : config.orgId ? "?org=" + encodeURIComponent(config.orgId) : "");
-      history.replaceState(null, "", redirect);
-      if (!window.liff.isLoggedIn()) { window.liff.login({ redirectUri: location.origin + redirect }); return; }
+      if (config.unified) cleanLineAppQuery(); else history.replaceState(null, "", redirect);
+      if (!sdk.isLoggedIn()) { sdk.login({ redirectUri: config.unified ? unifiedRedirect(config) : location.origin + redirect }); return; }
       const post = async (path, value) => {
         const response = await fetch(path, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(value) });
         if (!response.ok) throw new Error("authentication_required");
         return response.json();
       };
       const flow = config.flow || (await post("/api/line/flows", { purpose: "login", orgId: config.orgId, persona: config.persona, ...(config.returnPath ? { returnPath: config.returnPath } : {}), csrf: config.csrf })).flow;
-      const result = await post("/api/line/session", { flow, idToken: window.liff.getIDToken(), csrf: config.csrf });
-      if (landings.includes(result.next) || handoffReturnPath(config.persona, result.next)) location.assign(result.next);
+      const result = await post("/api/line/session", { flow, idToken: sdk.getIDToken(), csrf: config.csrf });
+      if (landings.includes(result.next) || handoffReturnPath(config.persona, result.next)) {
+        if (config.unified && result.next !== "/v/liff/job" && !(await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) return;
+        location.assign(result.next);
+      }
     } catch { /* Existing Email entry remains available; no tokens enter URLs/storage/logs. */ }
   }
 
@@ -224,13 +298,14 @@ function handoffReturnPath(persona, value) {
         return response.json();
       };
       const navigate = function (result) {
+        if (config.unified) { if (lineLandingAllowed(config.persona, result?.next)) location.assign(result.next); return; }
         if (result && typeof result.next === "string" &&
             (/^\/(t|o\/statements|vendor-account)$/.test(result.next) ||
              /^\/consent(?:\/portal)?\?next=%2F(?:t|o%2Fstatements|vendor-account)$/.test(result.next) || handoffReturnPath(config.persona, result.next))) {
           location.assign(result.next);
         }
       };
-      const buttons = document.querySelectorAll ? document.querySelectorAll("[data-line-portal]") : [];
+      const buttons = !config.unified && document.querySelectorAll ? document.querySelectorAll("[data-line-portal]") : [];
       for (const button of buttons) button.addEventListener("click", async function () {
         button.disabled = true;
         try {
@@ -241,7 +316,7 @@ function handoffReturnPath(persona, value) {
       });
       // An existing account can select its portal without another SDK login.
       if (buttons.length) return;
-      if (!window.liff) {
+      if (!sdk) {
         // No LIFF SDK: owner login via the WEB OAuth redirect.
         if (config.flow) { if (!config.verified) startOAuth(config.flow); return; }
         if (config.orgId) {
@@ -250,22 +325,44 @@ function handoffReturnPath(persona, value) {
         }
         return;
       }
-      await window.liff.init({ liffId: config.liffId });
+      await init(config);
       const entry = location.pathname + (config.flow ? "?flow=" + encodeURIComponent(config.flow) : handoffReturnPath(config.persona, config.returnPath) ? "?org=" + encodeURIComponent(config.orgId) + "&next=" + encodeURIComponent(config.returnPath) : "");
-      history.replaceState(null, "", entry);
-      if (!window.liff.isLoggedIn()) {
-        window.liff.login({ redirectUri: location.origin + entry });
+      if (config.unified) cleanLineAppQuery(); else history.replaceState(null, "", entry);
+      if (!sdk.isLoggedIn()) {
+        sdk.login({ redirectUri: config.unified ? unifiedRedirect(config) : location.origin + entry });
         return;
       }
       const flow = config.flow ? { flow: config.flow } : await post("/api/line/flows", {
         purpose: "login", orgId: config.orgId, persona: config.persona, ...(config.returnPath ? { returnPath: config.returnPath } : {}), csrf: config.csrf
       });
       if (!flow) return;
-      const result = await post("/api/line/session", { flow: flow.flow, idToken: window.liff.getIDToken(), csrf: config.csrf });
+      const result = await post("/api/line/session", { flow: flow.flow, idToken: sdk.getIDToken(), csrf: config.csrf });
       // Server and client allowlists apply; never copy tokens to navigation or storage.
+      if (config.unified && result?.next && !(await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) return;
       navigate(result);
     } catch {
       // Existing Email entry remains available after SDK/cookie failures.
     }
   }
-})();
+}
+
+/** No cross-portal landing, even if a malformed server response reaches the adapter. */
+function lineLandingAllowed(persona, value) {
+ const landings = persona === "tenant" ? ["/t", "/t/liff"] : persona === "owner" ? ["/o/statements", "/o/liff"] : persona === "vendor" ? ["/vendor-account", "/v/liff", "/v/liff/job"] : [];
+ if (value === "/login" || landings.includes(value) || handoffReturnPath(persona, value)) return true;
+ const prefix = persona === "vendor" ? "/consent?next=" : "/consent/portal?next=";
+ return landings.some(path => value === prefix + encodeURIComponent(path) || (persona !== "vendor" && value === prefix + encodeURIComponent(path) + "&v=3"));
+}
+/** A known flow can retain the existing web OAuth path when the SDK is unavailable.
+ * Pending SDK state and bare discovery must stay on the neutral fallback. */
+async function resumeUnifiedFlow(config) {
+ const url = new URL(location.href);
+ if ([...url.searchParams.keys()].some(key => key.startsWith("liff.")) || !/^[\w-]{43}$/.test(url.searchParams.get("flow") || "")) return null;
+ const response = await fetch("/api/line/entry", { method: "POST", credentials: "same-origin", cache: "no-store", headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ query: url.search, csrf: config.csrf, ...(config.alias ? { alias: config.alias } : {}) }) });
+ if (!response.ok) return null;
+ const result = await response.json(), panel = document.getElementById("line-panel");
+ if (result.kind !== "portal" || !["tenant", "owner", "vendor"].includes(result.config?.persona) || !panel || typeof result.panel !== "string" || /<script\b/i.test(result.panel)) return null;
+ panel.innerHTML = result.panel;
+ return { ...result.config, unified: true };
+}

@@ -170,6 +170,16 @@ html[data-brand="v2"][data-brand-v3] .v3-wide-filters button[aria-pressed="true"
 html[data-brand="v2"][data-brand-v3] .v3-wide-table .v3-wide-stop-notes .v3-money-status { display:block; background:none; color:var(--c-text-2); padding:0; border-radius:0; font-size:var(--fs-small); }
 html[data-brand="v2"][data-brand-v3] .v3-wide-action .btn { padding:var(--sp-2) var(--sp-4); font-size:var(--fs-body); border-radius:var(--r-btn); }
 
+/* SH-SWITCH / PLT-34-AC4: existing context line, desktop menu and phone bottom sheet. */
+html[data-brand="v2"][data-brand-v3] .v3-shell .line-switch-row{width:100%;min-height:44px;padding:10px 12px;border:0;background:transparent;justify-content:space-between;text-align:left;gap:12px;box-shadow:none;}
+html[data-brand="v2"][data-brand-v3] .v3-shell .line-switch-row small{display:block;color:var(--c-text-2);font-size:.85em;}
+html[data-brand="v2"][data-brand-v3] .v3-shell .line-switch-close{width:100%;justify-content:center;border:0;background:transparent;box-shadow:none;}
+html[data-brand="v2"][data-brand-v3] .v3-shell .line-switch-grab{display:none;}
+@media(max-width:63.99em){
+ html[data-brand="v2"][data-brand-v3] .v3-shell .shell-popup-identity{left:0;right:0;top:auto;bottom:0;max-height:calc(100dvh - 24px);border-bottom-left-radius:0;border-bottom-right-radius:0;padding-bottom:calc(16px + env(safe-area-inset-bottom,0px));}
+ html[data-brand="v2"][data-brand-v3] .v3-shell .line-switch-grab{display:flex;width:100%;justify-content:center;min-height:24px;border:0;background:transparent;box-shadow:none;}
+ html[data-brand="v2"][data-brand-v3] .v3-shell .line-switch-grab span{display:block;width:40px;height:4px;border-radius:4px;background:var(--c-border);}
+}
 /* R5-OWNVIEW (設定 › 規則與資料 › 屋主看得到什麼, MGT-138): the block and its side card; two columns when there is room. */
 html[data-brand="v2"][data-brand-v3] .v3-ownview{ display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr)); align-items:start; gap:16px; margin:16px 0; max-width:960px; }
 html[data-brand="v2"][data-brand-v3] .v3-ownview-card{ display:grid; gap:12px; align-content:start; min-width:0; padding:20px 24px; background:var(--c-surface); border:1px solid var(--c-border); border-radius:var(--r-lg); }

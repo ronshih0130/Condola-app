@@ -1,3 +1,3 @@
-import { createLiffBootstrap } from "@/server/line/bootstrap";
+import { createLegacyLiffAlias } from "@/server/line/alias";
 
-export const GET = createLiffBootstrap("owner");
+export const GET = createLegacyLiffAlias("owner");

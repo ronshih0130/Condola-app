@@ -185,6 +185,15 @@ public.resolve_deposit_rule(p_org uuid, p_property uuid, p_on date)
 
 # service-only: app.b011_change_evidence(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,uuid,uuid,text)
 
+# PLT-34-AC4 one-LIFF service-only inventory; no authenticated RPC grants.
+# service-only: app.b033_liff_configure_unified(uuid,text)
+# service-only: app.b033_unified_enabled(uuid)
+# service-only: app.b033_liff_entry_config(uuid,text)
+# service-only: app.b033_liff_bound(uuid,text)
+# service-only: app.b033_liff_preference(uuid,text)
+# service-only: app.b033_liff_remember(text,uuid,uuid)
+# service-only: app.b033_liff_dismiss(text)
+
 # B-071 S1 private service-only gateways (not authenticated RPC allowlist entries).
 # service-only: app.b071_admission(uuid,uuid,text,uuid,boolean,boolean)
 # service-only: app.b071_read_renewal(uuid,uuid,text,uuid,uuid,jsonb,integer,boolean)

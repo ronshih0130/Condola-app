@@ -26,6 +26,7 @@ function setup(opts: { failedList?: boolean; conflict?: boolean; next?: string; 
   "../org-scope": { ORG_COOKIE: "condola_org" }, "../portal-role": { PORTAL_ROLE_COOKIE: "condola_portal_role" },
   "../../i18n/lanes/brand-v3-vendor-line-match": { vendorLineMatchCopy: copy },
   "./login-token": requireHere("./login-token"),
+  "./liff-url": requireHere("./liff-url"), // PLT-34-AC4: real URL validator; existing legacy assertions retained.
   "./login-routes": { ...http, envGate: () => {} },
   "./vendor-match": {
    // Expired 5-minute window: only proof-bound recovery (back/retry) still resolves the committed binding's entry.
@@ -51,7 +52,7 @@ function setup(opts: { failedList?: boolean; conflict?: boolean; next?: string; 
    consentNextOn: async () => opts.next ?? "/vendor-account",
    createLineFlow: async (input: { jobToken: string; orgId: string; vendorMatch: string }) => {
     assert.equal(input.jobToken, "original-token"); assert.equal(input.orgId, "org-a"); assert.equal(input.vendorMatch, "true");
-    calls.push("retry"); return { flow: "f".repeat(43) };
+    calls.push("retry"); return { flow: "f".repeat(43), mode: "legacy" };
    },
   },
  };

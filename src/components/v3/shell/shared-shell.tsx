@@ -2,6 +2,8 @@
 
 import { Fragment, useCallback, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import Link from "next/link";
+import { LineSwitchRows, useLineSwitch, type LineSwitchView } from "./line-switch";
+import { lineSwitchCopy } from "../../../i18n/lanes/line-switch";
 import { makeT, type Locale } from "../../../i18n";
 import { brandV3NavigationCopy } from "../../../i18n/lanes/brand-v3";
 import { pathWithin } from "../../../server/nav-v3";
@@ -13,6 +15,8 @@ export type ShellEntry = { id: string; href: string; label: string; icon: React.
 export type ShellV3Props = {
   children: ReactNode; areas: ShellEntry[]; tabs: ShellEntry[]; path: string; currentId?: string; moreOn: boolean;
   locale: Locale; name: string; party: "m" | "o" | "v" | "t"; brand: string; context: string; company: string; title: string; menuContext: string;
+  initialLineSwitch?: LineSwitchView | null;
+  lineSwitchEnabled?: boolean;
   canSwitchCompany?: boolean; orgMenu?: ReactNode; account?: ReactNode; menuExtra?: ReactNode; banner?: ReactNode;
   buildSha?: string; notification?: ShellEntry; moreEntries?: ShellEntry[];
   /**
@@ -24,18 +28,26 @@ export type ShellV3Props = {
 
 /** Shared phone/desktop chrome and the single focus-managed menu used by the manager, owner, (B-063) vendor and (B-090) tenant portals. */
 export function ShellV3({ children, areas, tabs, path, currentId, moreOn, locale, name, party, brand, context, company, title, menuContext,
-  canSwitchCompany, orgMenu, account, menuExtra, banner, buildSha, notification, moreEntries, lead }: ShellV3Props) {
+  initialLineSwitch, lineSwitchEnabled = false, canSwitchCompany, orgMenu, account, menuExtra, banner, buildSha, notification, moreEntries, lead }: ShellV3Props) {
   const t = makeT(locale);
   const copy = brandV3NavigationCopy(locale);
   const hasName = name.trim() !== "";
   const current = areas.find(area => area.id === currentId);
-  const [popup, setPopup] = useState<null | { kind: "avatar" | "org" | "more"; top: number; left: number }>(null);
+  const [popup, setPopup] = useState<null | { kind: "avatar" | "org" | "more"; top: number; left: number }>(lineSwitchEnabled && initialLineSwitch?.autoOpen && initialLineSwitch.rows.filter(row => !row.sample).length > 1 ? { kind: "org", top: 64, left: 8 } : null);
+  const lineClose = useRef<(() => void) | null>(null);
+  const popupState = useRef(popup); popupState.current = popup;
+  const autoOpen = useCallback(() => setPopup({ kind: "org", top: 64, left: 8 }), []);
+  const lineSwitch = useLineSwitch(lineSwitchEnabled && party !== "m", autoOpen, initialLineSwitch);
+  lineClose.current = lineSwitch.close;
+  const lineSwitchOn = Boolean(lineSwitch.view && lineSwitch.view.rows.filter(row => !row.sample).length > 1);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const panel = useRef<HTMLDivElement | null>(null);
   const menuId = useId();
   const close = useCallback(() => {
+    if (popupState.current?.kind === "org") lineClose.current?.();
     setPopup(null);
-    trigger.current?.focus();
+    const origin = trigger.current ?? Array.from(document.querySelectorAll<HTMLButtonElement>('[data-testid="org-switch"]')).find(button => button.getClientRects().length > 0);
+    origin?.focus();
   }, []);
   useEffect(() => {
     if (!popup) return;
@@ -81,7 +93,7 @@ export function ShellV3({ children, areas, tabs, path, currentId, moreOn, locale
   const avatar = <button type="button" className="shell-avatar" data-testid="avatar-menu-trigger" aria-label={t("i_account")}
     aria-haspopup="menu" aria-expanded={popup?.kind === "avatar"} aria-controls={popup?.kind === "avatar" ? menuId : undefined}
     onClick={event => open("avatar", event.currentTarget)}>{hasName ? <RoleAvatar role={party} locale={locale} name={name} decorative /> : <span className={`party party-${party} party-name shell-avatar-noname`} data-testid="avatar-noname" aria-hidden="true"><ShellIcon name="user" /></span>}</button>;
-  const identity = canSwitchCompany ? <button type="button" className="cap shell-context" data-testid="org-switch"
+  const identity = canSwitchCompany || lineSwitchOn ? <button type="button" className="cap shell-context" data-testid="org-switch"
     aria-haspopup="menu" aria-expanded={popup?.kind === "org"} aria-controls={popup?.kind === "org" ? menuId : undefined}
     onClick={event => open("org", event.currentTarget)}>{context}<span aria-hidden="true"> ▾</span></button> : <div className="cap">{context}</div>;
   const bell = notification ? <Link className="shell-bell" data-testid="shell-bell" href={notification.href} aria-label={notification.label}><ShellIcon name="bell" /></Link> : null;
@@ -108,11 +120,11 @@ export function ShellV3({ children, areas, tabs, path, currentId, moreOn, locale
     </div>
     {popup ? <>
       <div className={`shell-dim shell-dim-${popup.kind}`} data-testid="shell-dim" aria-hidden="true" onClick={close} />
-      <div ref={panel} id={menuId} role="menu" aria-label={popup.kind === "avatar" ? t("i_account") : popup.kind === "more" ? copy.more : company}
-        className={`shell-popup shell-popup-${popup.kind}`} data-testid={`${popup.kind}-menu`}
+      <div ref={panel} id={menuId} role="menu" aria-label={popup.kind === "avatar" ? t("i_account") : popup.kind === "more" ? copy.more : lineSwitchOn ? lineSwitchCopy.title : company}
+        className={`shell-popup shell-popup-${popup.kind}${popup.kind === "org" && lineSwitchOn ? " shell-popup-identity" : ""}`} data-testid={`${popup.kind}-menu`}
         style={{ "--shell-popup-top": `${popup.top}px`, "--shell-popup-left": `${popup.left}px` } as CSSProperties}
         onClick={event => {
-          if ((event.target as HTMLElement).closest("a,button")) {
+          if (!(popup.kind === "org" && lineSwitchOn) && (event.target as HTMLElement).closest("a,button")) {
             // Let native form submission and ResetButton's confirmation run before unmounting.
             window.setTimeout(close, 0);
           }
@@ -124,11 +136,11 @@ export function ShellV3({ children, areas, tabs, path, currentId, moreOn, locale
             <span data-testid="avatar-language">{t("s_ae41d00")}</span><LocaleLinks currentLocale={locale} />
           </div>
           <SignOutButton shellMenu />
-          {menuExtra}
+          {lineSwitchOn && party !== "m" ? null : menuExtra}
         </> : popup.kind === "more" ? <>
           <div className="shell-menu-heading" role="presentation"><b>{copy.more}</b></div>
           {moreEntries?.map(item => <Link role="menuitem" key={item.id} href={item.href} className="shell-more-entry" aria-current={currentId === item.id ? "page" : undefined}><ShellIcon name={item.icon} /><span>{item.label}</span></Link>)}
-        </> : orgMenu}
+        </> : lineSwitchOn && lineSwitch.view ? <LineSwitchRows view={lineSwitch.view} readFailed={lineSwitch.failed} locale={locale} onClose={close} reload={() => { void lineSwitch.load(); }} /> : orgMenu}
       </div>
     </> : null}
     <nav className="tabbar" aria-label={copy.navigation} data-testid="v3-phone-tabs">

@@ -1,0 +1,300 @@
+// PLT-34-AC4 — Ron's review-r1 edge cases, .oneliff-ref/ONE-LIFF-DESIGN-r1.md.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import test from "node:test";
+import ts from "typescript";
+import type { Client } from "pg";
+import { providerUserHash } from "./webhook";
+import { chooseBoundContext, type BoundContext } from "./entry";
+import { LineError } from "./login-token";
+const requireHere = createRequire(import.meta.url);
+function load<T>(path: string, mocks: Record<string, unknown> = {}, globals: Record<string, unknown> = {}): T {
+ const exports = {};
+ const code = ts.transpileModule(readFileSync(path, "utf8"), { fileName: path, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+ new Function("require", "exports", ...Object.keys(globals), code)((name: string) => mocks[name] ?? requireHere(name), exports, ...Object.values(globals));
+ return exports as T;
+}
+const org = "00000000-0000-4000-8000-000000000001", other = "00000000-0000-4000-8000-000000000002";
+const admission = { scopes: [{ org_id: org, persona: "tenant" as const }], channel: { id: "channel", liff_id: "1234567890-Shared", login_channel_id: "public", login_channel_secret_ref: "ref", line_provider_id: "provider" } };
+const proof = { browser: "b".repeat(43), csrf: "c".repeat(43) };
+const fromRows = (rows: unknown[]) => ({ rows, rowCount: rows.length });
+
+for (const unified of [false, true]) for (const missing of ["portal off", "channel unselected with a reservation"]) {
+ test(`PLT-34-AC4 M1 rent ${unified ? "ON" : "OFF"}: ${missing}`, async () => {
+  let dispatched: import("./quota").LinePush | undefined, configReads = 0;
+  const query = async (sql: string) => {
+   if (sql.startsWith("SET LOCAL")) return fromRows([]);
+   if (sql.includes("b037_prepare")) return fromRows([{ state: "eligible", channel_id: "channel", notification_id: "notice", link_id: "link", recipient_contact_id: "contact", liff_id: "legacy tenant", kind: "rent_due", locale: "en" }]);
+   if (sql.includes("b033_unified_enabled")) return fromRows([{ enabled: unified }]);
+   if (sql.includes("b033_liff_entry_config")) { configReads++; return fromRows([]); }
+   if (sql.includes("b037_mark")) return fromRows([{ state: unified ? "fallback" : "sent" }]);
+   if (sql.includes("SELECT error")) return fromRows([{ reason: "line_guard" }]);
+   throw new Error(`unexpected query: ${sql}`);
+  };
+  const mod = load<typeof import("./rent-pushes")>("src/server/line/rent-pushes.ts", {
+   "../db": { svc: async (_: unknown, fn: (c: unknown) => unknown) => fn({ query }) },
+   "./handoff-policy": { legacyLineAllowed: async () => true },
+   "./quota": { dispatchLinePush: async (req: import("./quota").LinePush) => { dispatched = req; return { status: unified ? "skipped" : "accepted" }; } },
+  });
+  const result = await mod.dispatchRentPush(org, "claim", () => new Date(), { push: async () => { throw new Error("real transport forbidden"); } }, async () => ({ to: "fixture", identityPepper: "fixture" }), { LINE_PLATFORM_ENABLED: "true" });
+  assert.equal(result.outcome, unified ? "fallback" : "sent");
+  assert.ok(dispatched);
+  assert.equal(configReads, unified ? 1 : 0);
+  const text = (dispatched.messages[0] as { text: string }).text;
+  if (unified) assert.doesNotMatch(text, /liff\.line\.me/);
+  else assert.ok(text.includes(`https://liff.line.me/legacy%20tenant?org=${org}`));
+ });
+}
+for (const unified of [false, true]) test(`PLT-34-AC4 M1 repair ${unified ? "ON" : "OFF"}: portal off preserves dispatch/fallback`, async () => {
+ let dispatches = 0, configReads = 0;
+ const query = async (sql: string) => {
+   if (sql.startsWith("SET LOCAL")) return fromRows([]);
+  if (sql.includes("b038_repair_enqueue")) return fromRows([{ n: 1 }]);
+  if (sql.includes("b038_repair_claim")) return fromRows([{ notification_id: "notice", claim_id: "claim", token: "token", persona: "owner", recipient_contact_id: "contact", channel_id: "channel" }]);
+  if (sql.includes("b038_repair_context")) return fromRows([{ authority: "ok", channel_id: "channel", liff_id: "legacy owner", kind: "ticket_status", locale: "en", ticket_number: 1, status_to: "completed", version_no: null }]);
+  if (sql.includes("b033_unified_enabled")) return fromRows([{ enabled: unified }]);
+  if (sql.includes("b033_liff_entry_config")) { configReads++; return fromRows([]); }
+  if (sql.includes("b038_repair_complete")) return fromRows([]);
+  throw new Error(`unexpected query: ${sql}`);
+ };
+ const mod = load<typeof import("./repair-push")>("src/server/line/repair-push.ts", {
+  "../db": { svc: async (_: unknown, fn: (c: unknown) => unknown) => fn({ query }) }, "./handoff-policy": { legacyLineAllowed: async () => true },
+  "./quota": { LINE_TRANSPORT_TIMEOUT_MS: 10_000, dispatchLinePush: async (req: import("./quota").LinePush) => {
+   dispatches++; const text = (req.messages[0] as { text: string }).text;
+   if (unified) assert.doesNotMatch(text, /liff\.line\.me/); else assert.ok(text.includes(`https://liff.line.me/legacy%20owner?org=${org}`));
+   return { status: unified ? "skipped" : "accepted", emailClaim: "email" };
+  } },
+ });
+ const result = await mod.runLineRepairPushes(org, { limit: 1, env: { LINE_PLATFORM_ENABLED: "true" }, resolveTarget: async () => null, transport: { push: async () => { throw new Error("real transport forbidden"); } } });
+ assert.equal(result.results[0].status, unified ? "skipped" : "accepted"); assert.equal(dispatches, 1); assert.equal(configReads, unified ? 1 : 0);
+});
+
+for (const entry of [false, true]) for (const settle of [false, true]) test(`PLT-34-AC4 B-033 OFF portal reaches transport; entry=${entry} settlement=${settle}`, { timeout: 2000 }, async () => {
+ const events: string[] = [], sqls: string[] = [];
+ const to = `U${"c".repeat(32)}`;
+ const query = async (sql: string, params: unknown[] = []) => {
+  sqls.push(sql);
+  if (sql.includes("AS eligible")) {
+   // Reproduce the legacy fixture: portal OFF => entry-config has no row; old per-portal ID exists.
+   const legacy = /CASE WHEN app\.b033_unified_enabled\(n\.org_id\)/.test(sql);
+   return fromRows([{ eligible: legacy, enabled: true, fallback_ready: true, recipient_contact_id: "contact", link_id: "link", line_provider_id: "provider", provider_user_hash: providerUserHash("provider", to, "pepper") }]);
+  }
+  if (sql.includes("b033_unified_enabled")) return fromRows([{ enabled: false }]);
+  if (sql.includes("b033_liff_entry_config")) throw new Error("OFF must not query portal config");
+  if (sql.includes("b033_push_reservations") || sql.includes("b033_push_fallbacks")) return fromRows([]);
+  if (sql.includes("b033_push_reserve(")) return fromRows([{ status: "reserved", period_month: "2026-11-01", pushed_count: 0, reserved_count: 1 }]);
+  if (sql.includes("b033_push_start")) return fromRows([{ state: "dispatching" }]);
+  if (sql.includes("b033_push_settle")) { events.push("settle"); return fromRows([{ done: settle }]); }
+  if (sql.includes("INSERT INTO public.deliveries")) { events.push(String(params[7])); return fromRows([]); }
+  if (sql.includes("b033_push_fallback(")) return fromRows([{ state: "skipped", reason: "line_guard", email_claim: "email" }]);
+  if (sql.startsWith("SET LOCAL") || sql.includes("pg_advisory_xact_lock")) return fromRows([]);
+  throw new Error(`unexpected query: ${sql}`);
+ };
+ let active = false;
+ const mod = load<typeof import("./quota")>("src/server/line/quota.ts", { "./handoff-policy": { handoffTransaction: () => async (_: unknown, fn: (c: unknown) => unknown) => {
+  active = true; try { return await fn({ query }); } finally { active = false; events.push("commit"); }
+ } } });
+ const result = await mod.dispatchLinePush({ orgId: org, channelId: "channel", notificationId: "notice", claimId: "claim", persona: "tenant", to, identityPepper: "pepper", messages: [], ...(entry ? { entry: { mode: "legacy", liffId: "old" } as const } : {}) }, { push: async () => {
+  assert.equal(active, false, "transport must run after decision transaction releases locks"); events.push("transport"); return { status: "accepted" };
+ } }, { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true" });
+ assert.ok(events.includes("transport"), "legacy portal-OFF transport must start (DB test's started promise)");
+ assert.equal(result.status, settle ? "accepted" : "unknown"); assert.equal(events.includes("sent"), settle);
+ // Spec-Change: review r2 — push transactions keep main's unbounded semantics (no lock/statement timeout
+ // after a LINE accept that could later cause a duplicate Email); the b033 hang was the transport-start guard.
+ // With entry=true only the new entry-config read (decision phase) sets its own local bounds.
+ if (!entry) assert.ok(!sqls.some(sql => /lock_timeout|statement_timeout/.test(sql)), "push transactions keep main's unbounded semantics");
+});
+
+test("PLT-34-AC4 L1 manage skips archived contacts", async () => {
+ const mod = load<typeof import("./entry")>("src/server/line/entry.ts", { "./login-link": {
+  lineTransaction: async (fn: (c: unknown) => unknown) => fn({ query: async (sql: string) => sql.includes("FROM contacts") ? fromRows([{ id: sql.includes("ct.archived_at IS NULL") ? "active" : "archived" }]) : fromRows([{ name: "Company" }]) }),
+  channelOn: async () => ({ id: "channel", mode: "unified", liff_id: admission.channel.liff_id }), sessionOn: async () => ({ user_id: "user" }),
+ } });
+ const result = await mod.resolveLiffEntry({ selectors: { kind: "portal", portal: "tenant", org, mode: "manage" }, admission, proof, sessionToken: "session" });
+ assert.equal(result.kind, "portal"); if (result.kind === "portal") assert.equal(result.config.contactId, "active");
+});
+for (const persona of ["tenant", "owner", "vendor"] as const) test(`PLT-34-AC4 L2 ${persona} legacy org ignores unknown selectors while another org is unified`, async () => {
+ let proofReads = 0;
+ const mod = load<typeof import("./alias")>("src/server/line/alias.ts", {
+  "./login-link": { ...requireHere("./login-link"), lineTransaction: async (fn: (c: unknown) => unknown) => fn({ query: async () => fromRows([{ org_id: other, persona, kind: "login", enabled: false }]) }), channelOn: async () => ({ mode: "legacy" }), flowOn: async () => ({ org_id: other, persona }) },
+  "./login-routes": { ...requireHere("./login-routes"), browserProof: () => { proofReads++; throw new LineError(403, "csrf"); } },
+ });
+ const handler = mod.createLegacyLiffAlias(persona, { admission: async () => true, unified: async () => admission, legacy: async () => new Response("legacy") });
+ for (const suffix of [`?org=${other}&unknown=yes&portal=staff`, `?flow=${"a".repeat(43)}&unknown=yes`]) {
+  const res = await handler(new Request(`https://local.test/t/liff${suffix}`)); assert.equal(await res.text(), "legacy");
+ }
+ assert.equal(proofReads, 0, "legacy adapter owns B-035 channel/proof ordering");
+});
+for (const reuse of [false, true]) test(`PLT-34-AC4 L3 last-used failure preserves ${reuse ? "reused" : "new"} sign-in transaction`, async () => {
+ const events: string[] = [], logs: unknown[][] = []; let aborted = false;
+ const c = { query: async (sql: string) => {
+  events.push(sql);
+  if (sql.startsWith("ROLLBACK TO")) { aborted = false; return fromRows([]); }
+  assert.equal(aborted, false, "failed preference SQL must be rolled back before continuing");
+  if (sql.includes("b033_liff_remember")) { aborted = true; throw new Error("private fixture detail"); }
+  if (sql.includes("FROM auth_sessions s")) return fromRows(reuse ? [{ id: "session", user_id: "user" }] : []);
+  return fromRows([]);
+ } } as unknown as Client;
+ const mod = load<typeof import("./login-link")>("src/server/line/login-link.ts", { "../auth": { ...requireHere("../auth"), createSessionOn: async () => "new-session" } }, { console: { error: (...args: unknown[]) => logs.push(args) } });
+ const flow = { id: "flow", kind: "login", entry_unified: true, org_id: org, persona: "tenant" } as import("./login-link").LineFlow;
+ assert.equal(await mod.lineSessionOn(c, flow, "user", "identity", {} as import("../auth").RequestMeta, reuse ? "old-session" : undefined), reuse ? "old-session" : "new-session");
+ await c.query("SELECT 1"); assert.equal(logs.length, 1); assert.doesNotMatch(JSON.stringify(logs), /private fixture detail/);
+ assert.ok(events.some(sql => sql.startsWith("SAVEPOINT"))); assert.ok(events.some(sql => sql.startsWith("RELEASE SAVEPOINT")));
+});
+
+test("PLT-34-AC4 L4 OFF hook guards explicit reload and close, including stale initial view", async () => {
+ let fetches = 0;
+ const mod = load<typeof import("../../components/v3/shell/line-switch")>("src/components/v3/shell/line-switch.tsx", {
+  react: { useState: (value: unknown) => [value, () => {}], useCallback: (fn: unknown) => fn, useEffect: (fn: () => void) => fn() },
+  "../../../i18n/lanes/line-switch": {}, "../../../i18n/lanes/brand-v3": {},
+ }, { fetch: async () => { fetches++; return { ok: false, status: 404 }; } });
+ const hook = mod.useLineSwitch(false, () => {}, { rows: [], csrf: "fixture", autoOpen: false });
+ await hook.load(); hook.close(); assert.equal(fetches, 0);
+});
+test("PLT-34-AC4 L4 shell passes explicit server admission to the hook", () => {
+ assert.match(readFileSync("src/components/v3/shell/shared-shell.tsx", "utf8"), /useLineSwitch\(lineSwitchEnabled\s*&&\s*party !== "m"/);
+});
+test("PLT-34-AC4 L6 first bound portal follows company-name order, not UUID", () => {
+ const rows: BoundContext[] = [{ org_id: org, persona: "tenant", identity_id: "identity", user_id: "user", company: "Zulu" }, { org_id: other, persona: "tenant", identity_id: "identity", user_id: "user", company: "Alpha" }];
+ assert.equal(chooseBoundContext(rows)?.context.org_id, other);
+});
+test("PLT-34-AC4 M1 SQL push projections preserve legacy columns for the push-only resolver", () => {
+ const sql = readFileSync("supabase/migrations/20261128120000_line_one_liff.sql", "utf8");
+ for (const name of ["b037_prepare", "b038_repair_context"]) {
+  const body = sql.match(new RegExp(`CREATE OR REPLACE FUNCTION app\\.${name}\\([\\s\\S]*?END \\$\\$;`))![0];
+  assert.doesNotMatch(body, /b033_liff_entry_config/);
+  assert.match(body, /ch\.liff_id_tenant/);
+ }
+});
+
+test("PLT-34-AC4 L6 staff counts toward first-open two identities; valid preference stays closed", () => {
+ const row: BoundContext = { org_id: org, persona: "tenant", identity_id: "identity", user_id: "user" };
+ assert.equal(chooseBoundContext([row], undefined, 1)?.showSwitch, true);
+ assert.equal(chooseBoundContext([row], row, 1)?.showSwitch, false);
+ assert.equal(chooseBoundContext([row], undefined, 0)?.showSwitch, false);
+});
+
+for (const unified of [false, true]) test(`PLT-34-AC4 M1 repair ${unified ? "ON" : "OFF"}: unselected channel keeps immediate withhold`, async () => {
+ let withheld = 0, dispatches = 0;
+ const mod = load<typeof import("./repair-push")>("src/server/line/repair-push.ts", {
+  "../db": { svc: async (_: unknown, fn: (c: unknown) => unknown) => fn({ query: async (sql: string) => {
+   if (sql.startsWith("SET LOCAL")) return fromRows([]);
+   if (sql.includes("b038_repair_enqueue")) return fromRows([{ n: 1 }]);
+   if (sql.includes("b038_repair_claim")) return fromRows([{ notification_id: "notice", claim_id: "reserved-claim", token: "token", persona: "tenant", channel_id: "original-channel" }]);
+   if (sql.includes("b038_repair_context")) return fromRows([{ authority: "ok", channel_id: null, liff_id: null }]);
+   if (sql.includes("b033_unified_enabled")) return fromRows([{ enabled: unified }]);
+   if (sql.includes("b033_liff_entry_config")) { assert.equal(unified, true); return fromRows([]); }
+   if (sql.includes("b038_repair_withhold")) { withheld++; return fromRows([{ state: "fallback", reason: "line_unavailable" }]); }
+   throw new Error(`unexpected query: ${sql}`);
+  } }) }, "./handoff-policy": { legacyLineAllowed: async () => true },
+  "./quota": { LINE_TRANSPORT_TIMEOUT_MS: 10000, dispatchLinePush: async () => { dispatches++; } },
+ });
+ const result = await mod.runLineRepairPushes(org, { limit: 1, env: { LINE_PLATFORM_ENABLED: "true" }, resolveTarget: async () => null, transport: { push: async () => { throw new Error("real transport forbidden"); } } });
+ assert.deepEqual(result.results, [{ notificationId: "notice", status: "fallback", reason: "line_unavailable" }]);
+ assert.equal(withheld, 1); assert.equal(dispatches, 0);
+});
+for (const prior of [undefined, "unknown", "settled"]) test(`PLT-34-AC4 B-033 missing config: authorize/fallback and settled replay (${prior})`, async () => {
+ const events: string[] = [];
+ const mod = load<typeof import("./quota")>("src/server/line/quota.ts", {
+  "./handoff-policy": { handoffTransaction: () => async (_: unknown, fn: (c: unknown) => unknown) => fn({ query: async (sql: string, params: unknown[]) => {
+   if (sql.includes("AS eligible")) return fromRows([{ eligible: false, enabled: true, fallback_ready: true }]);
+   if (sql.includes("b033_push_reservations")) return fromRows(prior ? [{ status: prior, org_id: org, notification_id: "notice", line_channel_id: "original-channel" }] : []);
+   if (sql.includes("b033_push_fallbacks")) return fromRows([]);
+   if (sql.includes("b033_push_fallback(")) { events.push("fallback"); assert.equal(params[4], "line_guard"); return fromRows([{ state: "skipped", email_claim: "email", reason: "line_guard" }]); }
+   if (sql.startsWith("SET LOCAL") || sql.includes("pg_advisory_xact_lock")) return fromRows([]);
+   throw new Error(`unexpected query: ${sql}`);
+  } }) },
+ });
+ const result = await mod.dispatchLinePush({ orgId: org, channelId: "original-channel", notificationId: "notice", claimId: "claim", persona: "tenant", entry: { mode: "unified", liffId: null }, to: "", identityPepper: "", messages: [] }, { push: async () => { throw new Error("no link, no transport"); } }, { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true" }, { authorize: { check: async () => { events.push("authorize"); return "allow"; }, deniedReason: "revoked" } });
+ assert.equal(result.status, prior === "settled" ? "accepted" : "skipped");
+ assert.deepEqual(events, prior === "settled" ? [] : ["authorize", "fallback"]);
+});
+
+test("PLT-34-AC4 L2 B-035 legacy channel denial precedes browser proof even with another unified org", async () => {
+ const events: string[] = [];
+ const login = { ...requireHere("./login-link"), lineTransaction: async (fn: (c: unknown) => unknown) => fn({ query: async () => fromRows([{ org_id: other, persona: "vendor", kind: "login", enabled: false }]) }), channelOn: async () => { events.push("channel"); throw new LineError(404, "not_found"); } };
+ const routes = { ...requireHere("./login-routes"), browserProof: () => { events.push("proof"); throw new LineError(403, "csrf"); } };
+ const bootstrap = load<typeof import("./bootstrap")>("src/server/line/bootstrap.ts", { "./login-link": login, "./login-routes": routes, "./config": { readLineConfig: () => ({ platformEnabled: true }) } });
+ const alias = load<typeof import("./alias")>("src/server/line/alias.ts", { "./login-link": login, "./login-routes": routes });
+ const res = await alias.createLegacyLiffAlias("vendor", { admission: async () => true, unified: async () => admission, legacy: bootstrap.createLiffBootstrap("vendor") })(new Request(`https://local.test/v/liff?flow=${"a".repeat(43)}&extra=ignored`));
+ assert.equal(res.status, 404); assert.equal(res.headers.get("set-cookie"), null); assert.deepEqual(events, ["channel"]);
+});
+
+for (const enabled of [false, true]) test(`PLT-34-AC4 L4 hydration requires server enable=${enabled}`, async () => {
+ let fetches = 0;
+ const mod = load<typeof import("../../components/v3/shell/line-switch")>("src/components/v3/shell/line-switch.tsx", {
+  react: { useState: (value: unknown) => [value, () => {}], useCallback: (fn: unknown) => fn, useEffect: (fn: () => void) => fn() },
+  "../../../i18n/lanes/line-switch": {}, "../../../i18n/lanes/brand-v3": {},
+ }, { fetch: async () => { fetches++; return { ok: false, status: 404 }; } });
+ mod.useLineSwitch(enabled, () => {}, null); await Promise.resolve(); assert.equal(fetches, enabled ? 1 : 0);
+});
+test("PLT-34-AC4 L4 server passes only current org/persona admission and can enable proof refresh", async () => {
+ for (const enabled of [false, true]) {
+  let reads = 0;
+  const mod = load<typeof import("./shell-switch")>("src/server/line/shell-switch.ts", {
+   "./entry": { unifiedEntryAdmission: async (scope: unknown) => { assert.deepEqual(scope, { orgId: org, persona: "tenant" }); return enabled ? admission : null; } },
+   "next/headers": { cookies: async () => { reads++; return { toString: () => "" }; } },
+   "./login-routes": { browserProof: () => { throw new Error("missing proof"); } },
+   "./switch": { readLineSwitchView: () => assert.fail("missing proof cannot read business data") },
+  });
+  assert.deepEqual(await mod.readLineSwitchForShell(org, "tenant"), enabled ? { lineSwitchEnabled: true, initialLineSwitch: null } : null);
+  assert.equal(reads, enabled ? 1 : 0);
+ }
+});
+
+test("PLT-34-AC4 L6 verified server entry loads company order and active live staff for the sheet count", async () => {
+ let staffReads = 0;
+ const mod = load<typeof import("./entry")>("src/server/line/entry.ts", {
+  "./login-token": { ...requireHere("./login-token"), verifyLoginToken: () => `U${"a".repeat(32)}` },
+  "./login-link": { sessionOn: async () => null, lineTransaction: async (fn: (c: unknown) => unknown) => fn({ query: async (sql: string, params: unknown[]) => {
+   if (sql.includes("b033_liff_bound")) { assert.match(sql, /o\.name AS company/); return fromRows([{ org_id: org, persona: "tenant", identity_id: "identity", user_id: "user", company: "Company" }]); }
+   if (sql.includes("b033_liff_preference")) return fromRows([]);
+   if (sql.includes("FROM org_members")) {
+    staffReads++; assert.match(sql, /m\.status='active' AND o\.environment='live'/); assert.deepEqual(params, ["user"]);
+    return fromRows([{ org_id: other, persona: "manager", company: "Staff company", sample_allowed: true }]);
+   }
+   throw new Error(`unexpected query: ${sql}`);
+  } }) },
+ });
+ const selected = await mod.resolveBoundLineEntry(admission, "verified fixture", undefined, async () => ({ secret: "fixture", identityPepper: "fixture", destination: "fixture" }));
+ assert.equal(selected?.showSwitch, true); assert.equal(selected?.context.persona, "tenant"); assert.equal(staffReads, 1);
+});
+
+test("PLT-34-AC4 push builders never throw on missing/invalid unified configuration", async () => {
+ const { rentPushLiffUrl } = await import("./rent-pushes"), { repairLiffLink } = await import("./repair-push");
+ for (const id of ["", "invalid ID"]) {
+  assert.equal(rentPushLiffUrl(id, org, "unified"), "");
+  assert.equal(repairLiffLink(id, org, "tenant", "unified"), "");
+ }
+});
+
+test("PLT-34-AC4 push config reads are bounded and mismatched unified channels supply no link", async () => {
+ const { linePushEntryOn } = await import("./liff-url");
+ for (const channelId of ["channel", "other-channel"]) {
+  const sqls: string[] = [];
+  const c = { query: async (sql: string) => {
+   sqls.push(sql);
+   if (sql.includes("b033_unified_enabled")) return fromRows([{ enabled: true }]);
+   if (sql.includes("b033_liff_entry_config")) return fromRows([{ channelId, liffId: admission.channel.liff_id }]);
+   return fromRows([]);
+  } } as unknown as Client;
+  assert.deepEqual(await linePushEntryOn(c, org, "tenant", "channel", "legacy"), { mode: "unified", liffId: channelId === "channel" ? admission.channel.liff_id : null });
+  assert.match(sqls[0], /SET LOCAL lock_timeout/); assert.match(sqls[1], /SET LOCAL statement_timeout/);
+ }
+});
+test("PLT-34-AC4 L3 unified OFF never writes a last-used preference or adds a savepoint", async () => {
+ const sqls: string[] = [];
+ const c = { query: async (sql: string) => { sqls.push(sql); return fromRows([{ id: "session", user_id: "user" }]); } } as unknown as Client;
+ const mod = load<typeof import("./login-link")>("src/server/line/login-link.ts");
+ assert.equal(await mod.lineSessionOn(c, { kind: "login", entry_unified: false } as import("./login-link").LineFlow, "user", "identity", {} as import("../auth").RequestMeta, "old-session"), "old-session");
+ assert.equal(sqls.length, 1); assert.doesNotMatch(sqls.join("\n"), /b033_liff_remember|SAVEPOINT/);
+});
+
+test("PLT-34-AC4 M1 prepare retains a legacy ID if rollout turns OFF before link selection", () => {
+ const sql = readFileSync("supabase/migrations/20261128120000_line_one_liff.sql", "utf8");
+ for (const name of ["b037_prepare", "b038_repair_context"]) {
+  const body = sql.match(new RegExp(`CREATE OR REPLACE FUNCTION app\\.${name}\\([\\s\\S]*?END \\$\\$;`))![0];
+  assert.doesNotMatch(body, /b033_liff_entry_config/, "prepare must retain the legacy per-portal ID, not a possibly stale unified projection");
+ }
+});

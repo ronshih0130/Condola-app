@@ -1,0 +1,174 @@
+import { lineStaffContexts, sortSwitchContexts } from "./context-order";
+import { NextResponse } from "next/server";
+import { makeT, type Locale } from "../../i18n";
+import { lineTenantCopy } from "../../i18n/line-tenant";
+import { SESSION_COOKIE } from "../auth";
+import { brandV2Enabled } from "../brand-v2";
+import { hashVendorToken } from "../vendor-repair-rules";
+import { readLineConfig } from "./config";
+import { channelOn, createLineFlow, flowOn, lineTransaction, randomProof, sessionOn, type BrowserProof } from "./login-link";
+import { body, browserProof, cookie, csrfCheck, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, lineCookie, lineResponse, privateHeaders } from "./login-routes";
+import { rejectLine, verifyLoginToken, type LinePersona } from "./login-token";
+import { LIFF_ID, parseLiffSelectors, type LiffSelectors } from "./liff-url";
+import { resolveLocalLineSecret } from "./secrets";
+import { vendorScopeOn } from "./vendor-scope";
+import { providerUserHash, type SecretResolver } from "./webhook";
+
+export type EntryAdmission = { scopes: { org_id: string; persona: LinePersona }[];
+ channel: { id: string; liff_id: string; login_channel_id: string; login_channel_secret_ref: string; line_provider_id: string } };
+/** Shared OFF boundary: metadata only until an effective rollout + platform + portal scope exists. */
+export async function unifiedEntryAdmission(scope?: { orgId: string; persona: LinePersona }): Promise<EntryAdmission | null> {
+ if (!readLineConfig().platformEnabled) return null;
+ try {
+  return await lineTransaction(async c => {
+   const scopes = (await c.query<EntryAdmission["scopes"][number]>(`SELECT o.id org_id,p.persona FROM organizations o
+    CROSS JOIN (VALUES('tenant'),('owner'),('vendor')) p(persona)
+    WHERE ($1::uuid IS NULL OR o.id=$1) AND ($2::text IS NULL OR p.persona=$2)
+     AND app.b033_unified_enabled(o.id) AND app.b033_portal_enabled(o.id,p.persona)`, [scope?.orgId ?? null, scope?.persona ?? null])).rows;
+   if (!scopes.length) return null;
+   const channels = (await c.query<EntryAdmission["channel"]>(`SELECT id,liff_id,login_channel_id,login_channel_secret_ref,line_provider_id
+    FROM line_channels WHERE mode='platform_default' AND is_active AND tenant_config_verified_at IS NOT NULL LIMIT 2`)).rows;
+   if (channels.length !== 1 || !LIFF_ID.test(channels[0].liff_id ?? "")) return null;
+   return { scopes, channel: channels[0] };
+  });
+ } catch { return null; }
+}
+export type BoundContext = { identity_id: string; user_id: string; org_id: string; persona: LinePersona; company?: string };
+export function chooseBoundContext(rows: BoundContext[], last?: { org_id: string; persona: string }, staffCount = 0) {
+ const contexts = [...new Map(rows.map(row => [`${row.user_id}:${row.org_id}:${row.persona}`, row])).values()];
+ // Distinct principals cannot be merged, even if an unexpected database state exposes them.
+ if (!contexts.length || new Set(contexts.map(row => row.user_id)).size !== 1) return null;
+ const ordered = sortSwitchContexts(contexts.map(context => ({ ...context, company: context.company ?? "", staff: false, context })));
+ const previous = last && contexts.find(row => row.org_id === last.org_id && row.persona === last.persona);
+ return { context: previous || ordered[0].context, showSwitch: contexts.length + staffCount > 1 && !previous };
+}
+export async function resolveBoundLineEntry(admission: EntryAdmission, idToken: string, sessionToken?: string, resolve: SecretResolver = resolveLocalLineSecret) {
+ const ch = admission.channel;
+ const secret = await resolve(ch.login_channel_secret_ref);
+ if (!secret?.secret || !secret.identityPepper) rejectLine(503, "line_unavailable");
+ const subject = verifyLoginToken(idToken, secret.secret, ch.login_channel_id);
+ const hash = providerUserHash(ch.line_provider_id, subject, secret.identityPepper);
+ return lineTransaction(async c => {
+  const rows = (await c.query<BoundContext>('SELECT ctx.*,o.name AS company FROM app.b033_liff_bound($1,$2) ctx JOIN organizations o ON o.id=ctx.org_id', [ch.id, hash])).rows;
+  const last = (await c.query<{ org_id: string; persona: LinePersona }>('SELECT * FROM app.b033_liff_preference($1,$2)', [ch.id, hash])).rows[0];
+  if (!chooseBoundContext(rows, last)) return null;
+  const staff = await lineStaffContexts(c, rows[0].user_id);
+  const selected = chooseBoundContext(rows, last, staff.length)!;
+  const session = await sessionOn(c, sessionToken);
+  if (session && session.user_id !== selected.context.user_id) rejectLine(409, "account_mismatch");
+  return selected;
+ });
+}
+export const escapeLineHtml = (value: string) => value.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+export type PortalBootstrap = { liffId: string; orgId: string; persona: LinePersona; csrf: string; flow: string | null;
+ purpose?: string; company?: string; contactId?: string; verified?: boolean; vendorMatch?: boolean; returnPath?: string; unified: true };
+/** Same approved B-034 binding controls. No owner existing-session chooser on explicit entry. */
+export function lineEntryPanel(config: PortalBootstrap, locale: Locale) {
+ const t = makeT(locale), copy = lineTenantCopy(locale), esc = escapeLineHtml;
+ const confirm = ["invite", "bind", "manage"].includes(config.purpose ?? "");
+ return `<h1>${esc(confirm ? copy.bind : t("i_login_title"))}</h1><a id="email-login" href="/login">${esc(copy.fallback)}</a>`
+  + (confirm ? `<p>${esc(config.company ?? "")}</p><form id="line-confirm" method="post" action="/api/line/bind"><label>${esc(t("i_password"))}<input name="password" type="password" autocomplete="current-password" required></label><label>${esc(t("i_mfa_code"))}<input name="secondFactor" inputmode="numeric" autocomplete="one-time-code"></label><label><input type="checkbox" name="consent" required>${esc(copy.consent)}</label><button id="line-submit" type="submit" disabled>${esc(copy.bind)}</button></form>` : "")
+  + (config.purpose === "manage" ? `<button id="line-unlink" type="button">${esc(copy.unlink)}</button><button id="line-revoke" type="button">${esc(copy.revoke)}</button>` : "")
+  + `<p id="line-status" role="status" hidden>${esc(copy.unavailable)}</p>`;
+}
+export async function resolveLiffEntry(input: { selectors: LiffSelectors; admission: EntryAdmission; proof: BrowserProof; idToken?: string; sessionToken?: string }) {
+ let selectors = input.selectors, selected: Awaited<ReturnType<typeof resolveBoundLineEntry>> = null;
+ if (selectors.kind === "bare") {
+  selected = await resolveBoundLineEntry(input.admission, input.idToken ?? "", input.sessionToken);
+  if (!selected) return { kind: "unavailable" as const };
+  selectors = { kind: "portal", portal: selected.context.persona, org: selected.context.org_id };
+ }
+ const route = selectors;
+ const config = await lineTransaction(async c => {
+  const f = route.kind === "flow" ? await flowOn(c, route.flow, input.proof) : null;
+  if (f && f.persona !== route.portal) rejectLine(404, "not_found");
+  const org = f?.org_id ?? (route.kind === "portal" ? route.org : "");
+  if (!input.admission.scopes.some(scope => scope.org_id === org && scope.persona === route.portal)) rejectLine(404, "not_found");
+  const ch = await channelOn(c, org, route.portal);
+  if (ch.id !== input.admission.channel.id || ch.mode !== "unified" || !ch.liff_id) rejectLine(404, "not_found");
+  if (route.kind === "portal" && route.portal === "vendor" && route.next?.startsWith("/v/")) {
+   await vendorScopeOn(c, hashVendorToken(route.next.slice(3)), org);
+   return { kind: "vendor_job" as const, next: route.next };
+  }
+  let contactId: string | undefined;
+  if (route.kind === "portal" && route.mode === "manage") {
+   const session = await sessionOn(c, input.sessionToken);
+   if (!session) rejectLine(401, "reauth_required");
+   contactId = (await c.query(`SELECT ct.id FROM contacts ct WHERE ct.org_id=$1 AND ct.archived_at IS NULL AND app.b033_contact_user(ct.org_id,ct.id,'tenant')=$2 ORDER BY ct.id LIMIT 1`, [org, session.user_id])).rows[0]?.id;
+   if (!contactId) rejectLine(404, "not_found");
+  }
+  const company = (await c.query("SELECT name FROM organizations WHERE id=$1", [org])).rows[0]?.name ?? "";
+  const vendorMatch = f ? f.return_path === "/v/link" : route.portal === "vendor" && (await c.query("SELECT app.b101_enabled($1,$2) enabled", [org, brandV2Enabled()])).rows[0]?.enabled === true;
+  const bootstrap: PortalBootstrap = { unified: true, liffId: ch.liff_id, orgId: org, persona: route.portal, csrf: input.proof.csrf,
+   flow: route.kind === "flow" ? route.flow : null, purpose: f?.kind ?? (route.kind === "portal" && route.mode === "manage" ? "manage" : "login"),
+   company, contactId, verified: Boolean(f?.verified_hash), vendorMatch, ...(route.kind === "portal" && route.next ? { returnPath: route.next } : {}) };
+  return { kind: "portal" as const, config: bootstrap };
+ });
+ if (config.kind === "portal" && selected) {
+  const f = await createLineFlow({ purpose: "login", orgId: selected.context.org_id, persona: selected.context.persona,
+   ...(config.config.vendorMatch ? { vendorMatch: "true" } : {}) }, input.proof,
+   { identityId: selected.context.identity_id, showSwitch: selected.showSwitch });
+  config.config.flow = f.flow;
+ }
+ return config;
+}
+const absent = () => new NextResponse(null, { status: 404, headers: privateHeaders });
+export function createUnifiedLiffHandlers(deps: { admission?: typeof unifiedEntryAdmission; resolve?: typeof resolveLiffEntry; legacyPersona?: LinePersona } = {}) {
+ const admit = deps.admission ?? unifiedEntryAdmission, resolve = deps.resolve ?? resolveLiffEntry;
+ return {
+  GET: (request: Request) => lineResponse(async () => {
+   const admission = await admit().catch(() => null); if (!admission) return absent();
+   let liffId = admission.channel.liff_id;
+   if (deps.legacyPersona) {
+    const legacy = await lineTransaction(async c => (await c.query<{ liff_id: string }>(`SELECT CASE $2 WHEN 'tenant' THEN liff_id_tenant WHEN 'owner' THEN liff_id_owner WHEN 'vendor' THEN liff_id_vendor END liff_id FROM line_channels WHERE id=$1`, [admission.channel.id, deps.legacyPersona])).rows[0]);
+    if (!legacy?.liff_id) return absent();
+    liffId = legacy.liff_id;
+   }
+   // Never parse/normalize the primary URL. Reuse valid cookies across SDK redirects.
+   let proof: BrowserProof | undefined;
+   try { proof = browserProof(request); } catch { /* Fresh proof waits until restored, non-flow POST. */ }
+   let externalStaff = false;
+   const externalMarker = cookie(request, "condola_line_external");
+   if (externalMarker && proof) {
+    const { staffExternalProof } = await import("./switch");
+    const token = cookie(request, SESSION_COOKIE) ?? "";
+    if (externalMarker === staffExternalProof(proof, token)) externalStaff = await lineTransaction(async c => {
+     const session = await sessionOn(c, token);
+     return !!session && Boolean((await c.query("SELECT 1 FROM org_members WHERE user_id=$1 AND status='active' LIMIT 1", [session.user_id])).rowCount);
+    });
+   }
+   const locale = cookie(request, "condola_locale") === "en" ? "en" : "zh-TW", copy = lineTenantCopy(locale);
+   const payload = JSON.stringify({ unified: true, externalStaff, liffId, ...(deps.legacyPersona ? { alias: deps.legacyPersona } : {}), csrf: proof?.csrf ?? "" }).replace(/</g, "\\u003c");
+   const html = `<!doctype html><html lang="${locale}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><link rel="stylesheet" href="/brand/v2/theme.css"><link rel="stylesheet" href="/line-bootstrap.css"><title>${escapeLineHtml(makeT(locale)("i_login_title"))}</title></head><body><main class="auth-wrap"><div class="card pad" id="line-panel"><a href="/login">${escapeLineHtml(copy.fallback)}</a><p id="line-status" role="status">${escapeLineHtml(copy.unavailable)}</p></div></main><script type="application/json" id="line-bootstrap">${payload}</script><script src="/line-bootstrap.js" defer></script></body></html>`;
+   const response = new NextResponse(html, { headers: { ...privateHeaders, "Content-Type": "text/html; charset=utf-8",
+    // LIFF SDK (Ron 2026-11-28): allow only the LINE paths the pinned SDK loads itself (its extension scripts and
+    // LUI bundle) and its translation host. LINE's analytics endpoint (uts) stays blocked on purpose.
+    "Content-Security-Policy": "default-src 'none'; script-src 'self' https://static.line-scdn.net/liff/edge/2/ https://static.line-scdn.net/lui/edge/versions/1.13.0/; style-src 'self'; img-src 'self'; connect-src 'self' https://api.line.me https://access.line.me https://liff.line.me https://liffsdk.line-scdn.net; base-uri 'none'; frame-ancestors 'none'; form-action 'self'" } });
+   if (externalMarker) response.cookies.set("condola_line_external", "", { path: "/liff", maxAge: 0, secure: true, httpOnly: true, sameSite: "lax" });
+   if (proof) { lineCookie(response, LINE_BROWSER_COOKIE, proof.browser); lineCookie(response, LINE_CSRF_COOKIE, proof.csrf, false); }
+   return response;
+  }),
+  POST: (request: Request) => lineResponse(async () => {
+   const admission = await admit().catch(() => null); if (!admission) return absent();
+   const b = await body(request);
+   if (Object.keys(b).some(key => !["query", "csrf", "idToken", "alias"].includes(key))) rejectLine(400, "invalid_request");
+   if (b.alias !== undefined && !["tenant", "owner", "vendor"].includes(b.alias)) rejectLine(400, "invalid_request");
+   const selectors = parseLiffSelectors(b.query ?? "", b.alias as LinePersona | undefined);
+   let proof: BrowserProof, fresh = false;
+   try { proof = browserProof(request); } catch {
+    if (selectors.kind === "flow" || b.csrf !== "") rejectLine(403, "csrf");
+    // A same-origin JSON request may establish fresh entry proof, never recover a stored flow.
+    if (request.headers.get("origin") !== new URL(request.url).origin
+     || (request.headers.get("sec-fetch-site") && !["same-origin", "none"].includes(request.headers.get("sec-fetch-site")!))) rejectLine(403, "csrf");
+    proof = { browser: randomProof(), csrf: randomProof() }; fresh = true;
+   }
+   if (!fresh) csrfCheck(request, proof, b.csrf);
+   const result = await resolve({ selectors, admission, proof, idToken: b.idToken, sessionToken: cookie(request, SESSION_COOKIE) });
+   const locale = cookie(request, "condola_locale") === "en" ? "en" : "zh-TW";
+   const response = NextResponse.json(result.kind === "portal" ? { ...result, panel: lineEntryPanel(result.config, locale) } : result, { headers: privateHeaders });
+   if (fresh && result.kind === "portal") { lineCookie(response, LINE_BROWSER_COOKIE, proof.browser); lineCookie(response, LINE_CSRF_COOKIE, proof.csrf, false); }
+   return response;
+  }),
+ };
+}
+export const unifiedLiffHandlers = createUnifiedLiffHandlers();

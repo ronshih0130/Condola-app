@@ -1,3 +1,4 @@
+import { readLineSwitchForShell } from "../../../server/line/shell-switch";
 import React, { Suspense } from "react";
 import { notFound, redirect } from "next/navigation";
 import type { Locale } from "../../../i18n";
@@ -23,7 +24,7 @@ export async function VendorWorkbenchScreen({ scope, screen, locale, notice, hid
   notice?: React.ReactNode; hideContent?: boolean;
 }) {
   // B-064 OV-SH-NOTI: the bell and 通知 tab only when the vendor's notification center admits this account.
-  return <VendorShellV3 locale={locale} name={scope.name} company={scope.company} notifications={await vendorBellAdmitted(scope.orgId)}>
+  return <VendorShellV3 {...await readLineSwitchForShell(scope.orgId, "vendor")} locale={locale} name={scope.name} company={scope.company} notifications={await vendorBellAdmitted(scope.orgId)}>
     {notice}
     {hideContent ? null : <Suspense fallback={<VendorWorkbenchLoading screen={screen} locale={locale} />}>
       <VendorWorkbenchContent scope={scope} screen={screen} locale={locale} />

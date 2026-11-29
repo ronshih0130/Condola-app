@@ -136,6 +136,28 @@ BEGIN
 END $p015_owner_gateways$;
 SQL
 
+# PLT-34-AC4: private preference store and service-only configuration/discovery gateways.
+psql -X "$scratch_url" -v ON_ERROR_STOP=1 -q <<'SQL'
+DO $one_liff$
+DECLARE sig text; fn record;
+BEGIN
+ FOREACH sig IN ARRAY ARRAY['app.b033_liff_configure_unified(uuid,text)','app.b033_unified_enabled(uuid)','app.b033_liff_entry_config(uuid,text)','app.b033_liff_bound(uuid,text)','app.b033_liff_preference(uuid,text)','app.b033_liff_remember(text,uuid,uuid)','app.b033_liff_dismiss(text)'] LOOP
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid=sig::regprocedure;
+  IF NOT fn.prosecdef OR NOT coalesce(fn.proconfig @> ARRAY['search_path=pg_catalog, public, app'],false)
+   OR NOT has_function_privilege('service_role',fn.oid,'EXECUTE')
+   OR has_function_privilege('anon',fn.oid,'EXECUTE') OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) acl WHERE acl.grantee=0 AND acl.privilege_type='EXECUTE')
+  THEN RAISE EXCEPTION 'one LIFF gateway ACL/config mismatch: %',sig; END IF;
+ END LOOP;
+ IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid='app.b033_liff_preferences'::regclass)
+  OR EXISTS(SELECT 1 FROM pg_policy WHERE polrelid='app.b033_liff_preferences'::regclass)
+  OR has_table_privilege('anon','app.b033_liff_preferences','SELECT,INSERT,UPDATE,DELETE')
+  OR has_table_privilege('authenticated','app.b033_liff_preferences','SELECT,INSERT,UPDATE,DELETE')
+  OR has_table_privilege('service_role','app.b033_liff_preferences','SELECT,INSERT,UPDATE,DELETE')
+ THEN RAISE EXCEPTION 'one LIFF preference RLS/ACL mismatch'; END IF;
+END $one_liff$;
+SQL
+
 # B-104 service-only helper ACL/config probe (app is deliberately not RPC-exposed).
 psql -X "$scratch_url" -v ON_ERROR_STOP=1 -q <<'SQL'
 -- B3b service-only gateway ACL/config probe, migration-owned VOLATILE readers.

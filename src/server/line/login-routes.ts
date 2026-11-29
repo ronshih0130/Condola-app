@@ -1,3 +1,4 @@
+import { buildLiffFlowPath } from "./liff-url";
 import { vendorMatchContextOn } from "./vendor-match";
 import { LINE_JOB_COOKIE } from "./vendor-scope";
 import { NextResponse } from "next/server";
@@ -9,7 +10,7 @@ import { readLineConfig } from "./config";
 import { resolveLocalLineSecret } from "./secrets";
 import { createLineCodeExchange } from "./oauth-exchange";
 import type { SecretResolver } from "./webhook";
-import { LineError, rejectLine, liffPath, type LinePersona } from "./login-token";
+import { LineError, rejectLine, type LinePersona } from "./login-token";
 import { acceptLineLink, callbackLineLogin, createLineFlow, exchangeLineSession, flowOn, lineTransaction,
  listLineLinks, revokeLineIdentity, startLineLogin, stepUpLine, unlinkLine, type BrowserProof, type LineCodeExchange } from "./login-link";
 
@@ -100,7 +101,7 @@ export function createLineHandlers(deps: { resolveSecret?: SecretResolver; excha
    csrfCheck(request, proof, b.csrf);
    const result = await createLineFlow({ ...b, purpose: b.purpose as "login" | "invite" | "bind" | "unlink",
     persona: b.persona as LinePersona, sessionToken: cookie(request, SESSION_COOKIE) }, proof);
-   return response({ flow: result.flow, expiresAt: result.expiresAt, liffUrl: `${liffPath(result.persona)}?flow=${encodeURIComponent(result.flow)}` }, 201);
+   return response({ flow: result.flow, expiresAt: result.expiresAt, liffUrl: buildLiffFlowPath(result.persona, result.flow, result.mode) }, 201);
   }),
   start: (request: Request) => lineResponse(async () => {
    envGate(); const url = new URL(request.url), proof = browserProof(request), handle = url.searchParams.get("flow") ?? "";

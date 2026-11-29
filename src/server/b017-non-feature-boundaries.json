@@ -474,12 +474,12 @@
   "src/app/(line)/o/liff/route.ts#GET": {
     "classification": "identity-establishment",
     "reason": "LIFF owner entry bootstrap; the chooser lists only the session user's own portal contacts; no staff authority",
-    "sha256": "fef0c3700f98987f241cd60855ade29a6a13101bce0766fc31d10026dc0b9065"
+    "sha256": "645dfe62f05e68a4aa0e161bd90dbe254c5a9301f7b3269ffa92417e4f5b7558"
   },
   "src/app/(line)/t/liff/route.ts#GET": {
     "classification": "identity-establishment",
     "reason": "LIFF tenant entry bootstrap: flow handle and browser proof; manage mode resolves only the session user's own contact; no staff authority",
-    "sha256": "c5c89ad009a959b571f10691491e369f8fd8cebaed86e1a58ed4679ca51ae819"
+    "sha256": "f3af8d17f2828a062feb7b6300704b3d1d32122f4d2273a0747aef282281b334"
   },
   "src/app/(line)/v/liff/job/route.ts#GET": {
     "classification": "bearer",
@@ -489,7 +489,7 @@
   "src/app/(line)/v/liff/route.ts#GET": {
     "classification": "identity-establishment",
     "reason": "LIFF vendor entry bootstrap: flow handle and browser proof only; no staff authority",
-    "sha256": "49c77255ef296c20c0c678313ce1f7d936b6fc1bc3d5d46c472a63a5e6b10b9f"
+    "sha256": "9c54f2b302ea7e5d864fc2443cb593d9d76b3000b8491961fac8e0551af56961"
   },
   "src/app/(line)/v/liff/route.ts#POST": {
     "classification": "bearer",
@@ -792,5 +792,25 @@
   "src/server/b071-renewal-save.ts#recordRenewalCreated": {
     "reason": "MGT-130 AC6 private transaction helper: opaque DB handoff id, called only inside createLease with effective leases.edit and archive ancestry admission. Same-connection service RPC repeats scope/session/consent/flags/native/effective authority, locks the private handoff and validates actor, expiry, terms and replay. No standalone route; B071 source/provenance tests cover its calls.",
     "sha256": "82dbcf7ba9388f75c4fe6b4b627e3da70f28b6528bfd563636d22aa2b558b7a4"
+  },
+  "src/app/(line)/liff/route.ts#GET": {
+    "classification": "identity-establishment",
+    "reason": "PLT-34-AC4: gate before input, browser/session proof and current per-portal authority; no staff LINE session or merged permissions",
+    "sha256": "5218bd8d85118ebacf761ae1c27d9ecc3b7833e923b0adc6542cb6cf7d3d4b0b"
+  },
+  "src/app/api/line/entry/route.ts#POST": {
+    "classification": "identity-establishment",
+    "reason": "PLT-34-AC4: gate before input, browser/session proof and current per-portal authority; no staff LINE session or merged permissions",
+    "sha256": "c78f87b31d4750e8235a6b697679ad9671b1c3e64ae4f66a5fe0f4b68d067cfd"
+  },
+  "src/app/api/line/switch/route.ts#GET": {
+    "classification": "portal-self-service",
+    "reason": "PLT-34-AC4: gate before input, browser/session proof and current per-portal authority; no staff LINE session or merged permissions",
+    "sha256": "4572f0221b2ec57b2f04e55875813fb056fd128d43b023359f4fdc52c5759904"
+  },
+  "src/app/api/line/switch/route.ts#POST": {
+    "classification": "portal-self-service",
+    "reason": "PLT-34-AC4: gate before input, browser/session proof and current per-portal authority; no staff LINE session or merged permissions",
+    "sha256": "f574f155de22cf03d30d83ef98c86b69774fc04c479a37e487fa72c46254eac7"
   }
 }

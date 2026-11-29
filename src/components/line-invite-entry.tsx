@@ -14,7 +14,16 @@ export async function startLineInvite(
  const liff = persona === "owner" ? "/o/liff" : "/t/liff";
  const bootstrap = await fetch(`${liff}?org=${encodeURIComponent(orgId)}`, { credentials: "same-origin", cache: "no-store" });
  if (!bootstrap.ok) throw new Error("unavailable");
- const csrf = document.cookie.split(";").map(v => v.trim()).find(v => v.startsWith("condola_line_csrf="))?.split("=")[1];
+ const readCsrf = () => document.cookie.split(";").map(v => v.trim()).find(v => v.startsWith("condola_line_csrf="))?.split("=")[1];
+ let csrf = readCsrf();
+ // The neutral GET never replaces lost flow proof. A fresh invite has no flow yet, so
+ // establish its proof explicitly; fetching the HTML cannot execute LIFF initialization.
+ if (!csrf && bootstrap.url && new URL(bootstrap.url).pathname === "/liff") {
+  const entry = await fetch("/api/line/entry", { method: "POST", credentials: "same-origin", cache: "no-store", headers: { "Content-Type": "application/json" },
+   body: JSON.stringify({ query: new URLSearchParams({ portal: persona, org: orgId }).toString(), csrf: "" }) });
+  if (!entry.ok) throw new Error("unavailable");
+  csrf = readCsrf();
+ }
  if (!csrf) throw new Error("unavailable");
  const response = await fetch("/api/line/flows", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ purpose: "invite", inviteToken: token, csrf }) });

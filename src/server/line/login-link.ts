@@ -1,3 +1,4 @@
+import { buildLiffFlowPath, type LiffMode } from "./liff-url";
 import { lineAuthorizationUrl } from "./oauth-authorize";
 import { brandV2Enabled } from "../brand-v2";
 import { inviteBrandV3 } from "../invite-brand";
@@ -25,9 +26,10 @@ export type LineFlow = {
  org_id: string; contact_id: string | null; invitation_id: string | null; invitation_hash: string | null;
  user_id: string | null; line_channel_id: string; browser_hash: string; csrf_hash: string;
  state_hash: string; nonce_hash: string; pkce_hash: string | null; oauth_started_at: Date | null;
+ entry_unified?: boolean; entry_show_switch?: boolean; entry_identity_id?: string | null;
  expires_at: Date; consumed_at: Date | null; verified_hash: string | null; attempts: number; return_path: string;
 };
-type Channel = { id: string; login_channel_id: string; login_channel_secret_ref: string; line_provider_id: string; liff_id: string | null; tenant_config_verified_at: Date | null };
+export type Channel = { mode: LiffMode; id: string; login_channel_id: string; login_channel_secret_ref: string; line_provider_id: string; liff_id: string | null; tenant_config_verified_at: Date | null };
 type Invite = { id: string; org_id: string; contact_id: string; kind: LinePersona; code_hash: string;
  status: string; expires_at: Date; email: string | null; lease_id: string | null };
 type Account = { id: string; email: string; email_confirmed_at: Date | null; has_password: boolean; matches: boolean };
@@ -54,13 +56,16 @@ export async function lineTransaction<T>(fn: (c: Client) => Promise<T>): Promise
   }
  });
 }
-export async function channelOn(c: Client, orgId: string, persona: LinePersona): Promise<Channel> {
+export async function channelOn(c: Client, orgId: string, persona: LinePersona, legacy = false): Promise<Channel> {
  if (!readLineConfig().platformEnabled) rejectLine(404, "not_found");
  const row = (await c.query<Channel>(`SELECT ch.id,ch.login_channel_id,ch.login_channel_secret_ref,ch.line_provider_id,ch.tenant_config_verified_at,
-  CASE $2 WHEN 'tenant' THEN ch.liff_id_tenant WHEN 'owner' THEN ch.liff_id_owner WHEN 'vendor' THEN ch.liff_id_vendor END AS liff_id
-  FROM line_channels ch WHERE app.b033_portal_enabled($1,$2) AND ch.id=app.b033_selected_channel($1) FOR SHARE OF ch`, [orgId, persona])).rows[0];
+  CASE WHEN NOT $3 AND app.b033_unified_enabled($1) THEN ch.liff_id ELSE
+   CASE $2 WHEN 'tenant' THEN ch.liff_id_tenant WHEN 'owner' THEN ch.liff_id_owner WHEN 'vendor' THEN ch.liff_id_vendor END END AS liff_id,
+  CASE WHEN NOT $3 AND app.b033_unified_enabled($1) THEN 'unified' ELSE 'legacy' END AS mode
+  FROM line_channels ch WHERE app.b033_portal_enabled($1,$2) AND ch.id=app.b033_selected_channel($1) FOR SHARE OF ch`, [orgId, persona, legacy])).rows[0];
  if (!row) rejectLine(404, "not_found");
  if (!row.tenant_config_verified_at || !row.login_channel_id || !row.login_channel_secret_ref) rejectLine(503, "line_unavailable");
+ if (row.mode === "unified" && !row.liff_id) rejectLine(503, "line_unavailable");
  return row;
 }
 export async function sessionOn(c: Client, token?: string, recent = false) {
@@ -110,7 +115,7 @@ export async function admit(c: Client, scope: string, limit = 30) {
  if (!r.rows[0]) rejectLine(429, "rate_limited");
 }
 export async function createLineFlow(input: { purpose: Exclude<LineFlow["kind"], "esign_identity">; inviteToken?: string; orgId?: string; contactId?: string;
- persona?: LinePersona; returnPath?: string; sessionToken?: string; jobToken?: string; vendorMatch?: string }, proof: BrowserProof) {
+ persona?: LinePersona; returnPath?: string; sessionToken?: string; jobToken?: string; vendorMatch?: string }, proof: BrowserProof, entry?: { identityId?: string; showSwitch?: boolean }) {
  if (!["login", "bind", "invite", "unlink"].includes(input.purpose)) rejectLine(404, "not_found");
  return lineTransaction(async c => {
   if (!readLineConfig().platformEnabled) rejectLine(404, "not_found");
@@ -162,7 +167,9 @@ export async function createLineFlow(input: { purpose: Exclude<LineFlow["kind"],
    [result.rows[0].id, job.job_id, hashVendorToken(input.jobToken!)]);
   else if (job) await c.query("INSERT INTO app.b035_vendor_flows(flow_id,job_id,token_hash) VALUES($1,$2,$3)",
    [result.rows[0].id, job.job_id, hashVendorToken(input.jobToken!)]);
-  return { flow, expiresAt: result.rows[0].expires_at.toISOString(), persona, liffId: ch.liff_id };
+  if (ch.mode === "unified") await c.query("UPDATE app.b033_line_flows SET entry_unified=true,entry_identity_id=$2,entry_show_switch=$3 WHERE id=$1",
+   [result.rows[0].id, entry?.identityId ?? null, entry?.showSwitch === true]);
+  return { mode: ch.mode, flow, expiresAt: result.rows[0].expires_at.toISOString(), persona, liffId: ch.liff_id };
  });
 }
 export async function admitFlow(handle: string, proof: BrowserProof) {
@@ -247,16 +254,32 @@ async function auditOn(c: Client, f: LineFlow, userId: string, event: string, li
   VALUES($1,$2,'app','b033_line_events',$3,'insert',$4,$5::jsonb)`,
   [f.org_id, userId, linkId ?? f.id, event, JSON.stringify({ persona: f.persona, ...(linkId ? { linkId } : {}) })]);
 }
+/** Preference persistence is advisory; SQL errors must not poison the sign-in transaction. */
+async function rememberLineSessionOn(c: Client, token: string, flow: string, identity: string) {
+ await c.query("SAVEPOINT line_last_used");
+ try {
+  await c.query("SELECT app.b033_liff_remember($1,$2,$3)", [lineHash(token), flow, identity]);
+ } catch {
+  await c.query("ROLLBACK TO SAVEPOINT line_last_used");
+  console.error("line_last_used_write_skipped");
+ } finally {
+  await c.query("RELEASE SAVEPOINT line_last_used");
+ }
+}
 export async function lineSessionOn(c: Client, f: LineFlow, userId: string, identityId: string, meta: RequestMeta, sessionToken?: string) {
  if (f.kind === "esign_identity") rejectLine(404, "not_found");
  const existing = await sessionOn(c, sessionToken);
  if (existing && existing.user_id !== userId) rejectLine(409, "account_mismatch");
  // Reuse a valid same-user Condola session across entry and QR/invite paths. Never mint a second one.
- if (existing) return sessionToken!;
+ if (existing) {
+  if (f.entry_unified) await rememberLineSessionOn(c, sessionToken!, f.id, identityId);
+  return sessionToken!;
+ }
  const token = await createSessionOn(c, userId, false, meta);
  await c.query(`INSERT INTO app.b033_line_sessions(session_id,identity_id,flow_id)
   SELECT id,$2,$3 FROM auth_sessions WHERE token_hash=$1`, [lineHash(token), identityId, f.id]);
  await auditOn(c, f, userId, "line_sign_in");
+ if (f.entry_unified) await rememberLineSessionOn(c, token, f.id, identityId);
  return token;
 }
 export async function sessionFromFlowOn(c: Client, f: LineFlow, meta: RequestMeta, auth: AuthInput) {
@@ -286,6 +309,7 @@ export async function sessionFromFlowOn(c: Client, f: LineFlow, meta: RequestMet
  const link = ident && (await c.query(`SELECT l.id FROM line_account_links l WHERE l.login_identity_id=$1
   AND l.org_id=$2 AND l.persona=$3 AND l.status='linked' AND l.unlinked_at IS NULL
   AND app.b033_contact_user(l.org_id,l.contact_id,l.persona)=$4 FOR SHARE`, [ident.id, f.org_id, f.persona, ident.user_id])).rows[0];
+ if (f.entry_identity_id && ident?.id !== f.entry_identity_id) rejectLine(409, "identity_conflict");
  if (!ident || ident.status !== "linked" || ident.unlinked_at || !link) return { action: "account_required" as const };
  // B101-managed identities must use V-LINK only while B101 is enabled for their org; OFF they sign in here as ordinary linked vendors.
  if (f.persona === "vendor" && (await c.query("SELECT app.b101_identity_managed($1,$2) managed", [ident.id, brandV2Enabled()])).rows[0].managed) rejectLine(404, "not_found");
@@ -404,7 +428,7 @@ export async function callbackLineLogin(input: { flow: string; state: string; co
   const idToken = await exchange({ code: input.code, verifier: input.verifier, redirectUri: `${input.origin}/api/line/login/callback`,
    channelId: ch.login_channel_id, secretRef: ch.login_channel_secret_ref });
   await verifyFlowOn(c, f, idToken, resolve, true);
-  if (f.kind !== "login") return { next: `${f.persona === "tenant" ? "/t" : f.persona === "vendor" ? "/v" : "/o"}/liff?flow=${encodeURIComponent(input.flow)}` };
+  if (f.kind !== "login") return { next: buildLiffFlowPath(f.persona, input.flow, ch.mode) };
   const result = await sessionFromFlowOn(c, f, meta, auth);
   if ("action" in result) { await c.query("UPDATE app.b033_line_flows SET consumed_at=now() WHERE id=$1", [f.id]); return { next: "/login" }; }
   return result;

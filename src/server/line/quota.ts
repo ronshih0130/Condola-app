@@ -1,3 +1,4 @@
+import { linePushEntryOn, type LiffMode } from "./liff-url";
 import { randomUUID } from "node:crypto";
 import type { Client } from "pg";
 import { handoffTransaction } from "./handoff-policy";
@@ -6,6 +7,7 @@ import type { LineMessage, LineTransport, PushOutcome } from "./transport";
 import { providerUserHash } from "./webhook";
 
 export type LinePush = {
+  entry?: { liffId: string | null; mode: LiffMode };
   orgId: string; notificationId: string; claimId: string; channelId: string;
   persona: "tenant" | "owner" | "vendor";
   // Transient trusted service input. Never persisted in new tables or log output.
@@ -21,8 +23,11 @@ async function context(c: Client, req: LinePush): Promise<Context | undefined> {
     app.b033_push_enabled(n.org_id) AS enabled,
     (app.b033_push_enabled(n.org_id) IS TRUE AND ch.id=app.b033_selected_channel(n.org_id)
       AND ch.is_active AND ch.tenant_config_verified_at IS NOT NULL
-      AND CASE $4 WHEN 'tenant' THEN ch.liff_id_tenant IS NOT NULL WHEN 'owner' THEN ch.liff_id_owner IS NOT NULL
-        WHEN 'vendor' THEN ch.liff_id_vendor IS NOT NULL ELSE false END AND i.id IS NOT NULL AND i.status='linked' AND i.unlinked_at IS NULL
+      AND $4 IN ('tenant','owner','vendor')
+      AND CASE WHEN app.b033_unified_enabled(n.org_id)
+        THEN (SELECT cfg.liff_id IS NOT NULL FROM app.b033_liff_entry_config(n.org_id,$4) cfg)
+        ELSE CASE $4 WHEN 'tenant' THEN ch.liff_id_tenant IS NOT NULL WHEN 'owner' THEN ch.liff_id_owner IS NOT NULL
+          WHEN 'vendor' THEN ch.liff_id_vendor IS NOT NULL ELSE false END END AND i.id IS NOT NULL AND i.status='linked' AND i.unlinked_at IS NULL
       AND CASE WHEN l.persona IS NULL THEN i.user_id=ct.user_id AND i.persona=$4
         ELSE l.persona=$4 AND i.user_id=app.b033_contact_user(l.org_id,l.contact_id,l.persona) END
       AND i.friend_state AND l.is_friend
@@ -116,6 +121,15 @@ export async function dispatchLinePush(req: LinePush, transport: Pick<LineTransp
       if (terminal || prior?.status === "released") { fallbackResult = await fallback(c, "line_failed"); return; }
       if (prior?.status === "settled") { state = "settled"; return; }
       if (prior?.status === "expired") { fallbackResult = await fallback(c, "line_unknown_possible_duplicate"); return; }
+      // PLT-34-AC4: do not send a URL built for a different rollout/channel snapshot.
+      // Keep terminal replay semantics above; a fresh/midflight mode change defers without writes.
+      if (req.entry && ctx.eligible) {
+        authorizeFailed = true;
+        const entry = await linePushEntryOn(c, req.orgId, req.persona, req.channelId, req.entry.liffId);
+        authorizeFailed = false;
+        if (entry.mode === "unified" && !entry.liffId) ctx.eligible = false;
+        else if (entry.mode !== req.entry.mode || entry.liffId !== req.entry.liffId) { state = "deferred"; return; }
+      }
       if (options.authorize) {
         const hook = options.authorize;
         if (typeof hook === "function") {

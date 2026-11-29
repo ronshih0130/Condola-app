@@ -25,6 +25,8 @@ export function buildSeedSql(env, opts) {
   if (opts && opts.enable && orgs.length === 0) throw new Error("--enable requires --orgs <uuid,...>");
   const enable = Boolean(opts && opts.enable);
 
+  const liffId = required(env.LINE_LIFF_ID, "LINE_LIFF_ID");
+  if (!/^[0-9]{6,20}-[A-Za-z0-9_-]{1,64}$/.test(liffId)) throw new Error("invalid LINE_LIFF_ID");
   const loginChannelId = required(env.LINE_LOGIN_CHANNEL_ID, "LINE_LOGIN_CHANNEL_ID");
   const messagingChannelId = required(env.LINE_MESSAGING_CHANNEL_ID, "LINE_MESSAGING_CHANNEL_ID");
   const oaBasicId = env.LINE_OA_BASIC_ID ? env.LINE_OA_BASIC_ID : null;
@@ -49,6 +51,7 @@ export function buildSeedSql(env, opts) {
     "  login_channel_secret_ref = EXCLUDED.login_channel_secret_ref, oa_basic_id = EXCLUDED.oa_basic_id,",
     "  webhook_url = NULL, is_active = true;",
   );
+  lines.push(`SELECT app.b033_liff_configure_unified(id, ${sqlStr(liffId)}) FROM public.line_channels WHERE messaging_channel_id = ${sqlStr(messagingChannelId)};`);
   // Verification MUST follow the upsert: the guard trigger clears tenant_config_verified_at on any content change.
   lines.push(`SELECT app.b033_channel_verify(id) FROM public.line_channels WHERE messaging_channel_id = ${sqlStr(messagingChannelId)};`);
 

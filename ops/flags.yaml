@@ -1,5 +1,14 @@
 # Scope: explicit new Mode B controls; older source registry reconciliation remains incomplete.
 flags:
+  line_unified_entry:
+    owner: Ron
+    expires_at: "2026-12-31T23:59:59-08:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "LINE_PLATFORM_ENABLED exactly true; strict platform_settings.line_unified_entry enabled, allowed_org_ids and future ISO expires_at; existing LINE platform and portal gates still apply"
+    org_override: "line_unified_entry boolean true; missing or malformed is OFF"
+    activation: "No flag writes in migration or seed. SDK bundle, DB suites and phone acceptance required before a separately approved rollout."
+
   tenant_intent:
     owner: Ron
     expires_at: "2026-12-26T23:59:59-08:00 PT (America/Los_Angeles)"

@@ -1,0 +1,52 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { buildLiffFlowPath, buildLiffUrl, parseLiffSelectors } from "./liff-url";
+import { rentPushLiffUrl } from "./rent-pushes";
+import { repairLiffLink } from "./repair-push";
+import { handoffLiffUrl } from "./handoff-pushes";
+const org = "00000000-0000-4000-8000-000000000001", id = "1234567890-Shared", handle = "a".repeat(43);
+test("PLT-34-AC4 all producer personas use one ID with an explicit portal", () => {
+ for (const portal of ["tenant", "owner", "vendor"] as const) {
+  const next = portal === "tenant" ? "/t" : portal === "owner" ? "/o/statements" : `/v/${handle}`;
+  const link = buildLiffUrl({ liffId: id, portal, orgId: org, next });
+  const url = new URL(link); assert.equal(url.pathname, `/${id}`);
+  assert.deepEqual(parseLiffSelectors(url.search), { kind: "portal", portal, org, next });
+ }
+ assert.equal(new URL(rentPushLiffUrl(id, org, "unified")).searchParams.get("portal"), "tenant");
+ for (const portal of ["tenant", "owner"] as const) assert.equal(new URL(repairLiffLink(id, org, portal, "unified")).searchParams.get("portal"), portal);
+ assert.equal(new URL(handoffLiffUrl(id, org, "/o/statements", "owner", "unified")).searchParams.get("portal"), "owner");
+});
+test("PLT-34-AC4 nested payment destinations survive exactly one query encoding", () => {
+ const next = `/t/pay?lease=${org}&payment=${org}&month=2026-11`;
+ const url = new URL(buildLiffUrl({ liffId: id, portal: "tenant", orgId: org, next }));
+ assert.equal(url.searchParams.get("next"), next); assert.equal(parseLiffSelectors(url.search).kind, "portal");
+});
+test("PLT-34-AC4 explicit malformed selectors never become bare discovery", () => {
+ assert.deepEqual(parseLiffSelectors(""), { kind: "bare" });
+ for (const query of ["?portal=", "?portal=staff", "?portal=tenant&portal=owner", `?org=${org}`, "?next=/t", "?flow=x", "?wat=x", "?liff.state=%3Fportal%3Dtenant",
+  `?portal=tenant&org=${org}&flow=${handle}`, `?portal=owner&org=${org}&mode=manage`, `?portal=tenant&org=${org}&mode=other`]) assert.throws(() => parseLiffSelectors(query), query);
+});
+test("PLT-34-AC4 next rejects cross-portal, absolute, encoded and ambiguous redirects", () => {
+ for (const next of ["https://evil.test/", "//evil.test/", "/\\evil", "/t#x", "/t\r\nLocation:x", "/o/statements", "/t/../o", "/%74", "/%252ft", "/t?next=https://evil.test", `/v/${handle}`]) {
+  assert.throws(() => buildLiffUrl({ liffId: id, portal: "tenant", orgId: org, next }), next);
+ }
+ for (const next of ["/vendor-account?next=//evil", `/v/${handle}?x=1`, `/v/${handle} `]) assert.throws(() => buildLiffUrl({ liffId: id, portal: "vendor", orgId: org, next }));
+});
+test("PLT-34-AC4 flow continuations stay persona-bound; legacy URLs remain valid", () => {
+ for (const [persona, prefix] of [["tenant", "t"], ["owner", "o"], ["vendor", "v"]] as const) {
+  assert.equal(buildLiffFlowPath(persona, handle), `/liff?portal=${persona}&flow=${handle}`);
+  assert.equal(buildLiffFlowPath(persona, handle, "legacy"), `/${prefix}/liff?flow=${handle}`);
+  assert.deepEqual(parseLiffSelectors(`?org=${org}`, persona), { kind: "portal", portal: persona, org });
+  assert.throws(() => parseLiffSelectors(`?portal=staff&org=${org}`, persona));
+ }
+ assert.throws(() => parseLiffSelectors(`?portal=owner&org=${org}`, "tenant"));
+});
+
+test("PLT-34-AC4 vendor job client accepts canonical and legacy opaque continuations only", async () => {
+ const { continueInLine } = await import("../../app/v/[token]/continue-in-line");
+ for (const [url, accepted] of [[`/liff?portal=vendor&flow=${handle}`, true], [`/v/liff?flow=${handle}`, true], [`/liff?portal=tenant&flow=${handle}`, false], [`//evil.test/liff?portal=vendor&flow=${handle}`, false], [`/liff?portal=vendor&flow=${handle}&next=//evil`, false]] as const) {
+  const navigations: string[] = [];
+  const ok = await continueInLine(handle, { fetch: async path => ({ ok: true, json: async () => path === "/v/liff" ? { csrf: "proof" } : { liffUrl: url } }), navigate: path => navigations.push(path) });
+  assert.equal(ok, accepted); assert.deepEqual(navigations, accepted ? [url] : []);
+ }
+});

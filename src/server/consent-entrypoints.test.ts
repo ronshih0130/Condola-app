@@ -70,6 +70,9 @@ const openPages: Record<string, Record<string, string>> = {
   "app/v/documents/[token]/page.tsx": { default: "B-025 vendor document grant token, no human user session" },
 };
 const openRoutes: Record<string, Record<string, string>> = {
+  "(line)/liff/route.ts": { GET: "PLT-34-AC4 neutral identity establishment; gate before input, private proof cookies, no portal data" },
+  "api/line/entry/route.ts": { POST: "PLT-34-AC4 verified LINE discovery; CSRF, portal gates and normal B-033 admission/consent; no principal merge" },
+  "api/line/switch/route.ts": { GET: "PLT-34-AC4 own identity labels only after valid session and current table consent; LINE-bound contexts rechecked", POST: "PLT-34-AC4 current consent, session, browser-bound expiring reference and CSRF; creates an ordinary portal flow or external staff handoff, never staff LINE authority" },
   "api/line/vendor-job/route.ts": { GET: "B-035 browser-bound single-job claim and strict LINE gates; no account session", POST: "B-035 same-origin CSRF and original locked vendor job capability; no account session" },
   "(line)/v/liff/job/route.ts": { GET: "B-035 browser-bound single-job claim; no human account authority" },
   "(line)/v/link/route.ts": { GET: "B-101 V-LINK review: browser-bound verified LINE flow, gates checked, no account session before confirmation", POST: "B-101 V-LINK remove/confirm: same-origin CSRF + browser-bound flow; session minted only on confirm, then existing consent routing (/consent?next=…)" },

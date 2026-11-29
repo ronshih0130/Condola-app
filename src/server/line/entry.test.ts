@@ -1,0 +1,227 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { runInNewContext } from "node:vm";
+import { chooseBoundContext, createUnifiedLiffHandlers, lineEntryPanel, type BoundContext, type EntryAdmission } from "./entry";
+import { switchReference, switchReferenceMatches, sortSwitchContexts } from "./switch";
+import { LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE } from "./login-routes";
+const org = "00000000-0000-4000-8000-000000000001", otherOrg = "00000000-0000-4000-8000-000000000002";
+const ctx = (persona: BoundContext["persona"], org_id = org): BoundContext => ({ persona, org_id, user_id: "user", identity_id: "identity" });
+const proof = { browser: "b".repeat(43), csrf: "c".repeat(43) };
+const admission: EntryAdmission = { scopes: [{ org_id: org, persona: "tenant" }], channel: { id: "channel", liff_id: "1234567890-Shared", login_channel_id: "public", login_channel_secret_ref: "ref", line_provider_id: "provider" } };
+test("PLT-34-AC4 single, last-used, first open and stale preference route only current contexts", () => {
+ assert.equal(chooseBoundContext([]), null);
+ assert.deepEqual(chooseBoundContext([ctx("owner")]), { context: ctx("owner"), showSwitch: false });
+ assert.deepEqual(chooseBoundContext([ctx("vendor"), ctx("owner"), ctx("tenant")]), { context: ctx("tenant"), showSwitch: true });
+ assert.deepEqual(chooseBoundContext([ctx("owner"), ctx("tenant")], ctx("owner")), { context: ctx("owner"), showSwitch: false });
+ assert.equal(chooseBoundContext([ctx("tenant"), ctx("tenant")])?.showSwitch, false);
+ assert.equal(chooseBoundContext([ctx("tenant"), ctx("tenant", otherOrg)])?.showSwitch, true);
+ assert.equal(chooseBoundContext([ctx("tenant"), ctx("owner")], ctx("vendor"))?.context.persona, "tenant");
+ assert.equal(chooseBoundContext([ctx("tenant"), { ...ctx("owner"), user_id: "foreign" }]), null);
+});
+test("PLT-34-AC4 opaque selection references expire and isolate browser, session and identity", () => {
+ const at = 1_700_000_000_000, row = ctx("tenant"), reference = switchReference(row, proof, "session", at);
+ assert.equal(switchReferenceMatches(reference, row, proof, "session", at + 1000), true);
+ for (const [scope, browser, session, now] of [[{ ...row, identity_id: "foreign" }, proof, "session", at], [row, { ...proof, browser: "z".repeat(43) }, "session", at], [row, proof, "foreign-session", at], [row, proof, "session", at + 300_000]] as const) assert.equal(switchReferenceMatches(reference, scope, browser, session, now), false);
+});
+test("PLT-34-AC4 SH-SWITCH order is staff, tenant, owner, vendor; current company first within role", () => {
+ const rows = [ctx("vendor"), ctx("owner"), ctx("tenant", otherOrg), ctx("tenant")].map(row => ({ ...row, staff: false, sample: false, company: row.org_id }));
+ assert.deepEqual(sortSwitchContexts([...rows, { ...ctx("owner"), persona: "manager", staff: true, company: "staff" }], org).map(row => [row.persona,row.org_id]), [["manager",org],["tenant",org],["tenant",otherOrg],["owner",org],["vendor",org]]);
+ assert.equal(sortSwitchContexts([{ ...rows[0], staff: true, sample: true }, ...rows], org).at(-1)?.sample, true);
+});
+test("PLT-34-AC4 neutral GET ignores primary query and reuses proof cookies", async () => {
+ const request = new Request("https://local.test/liff", { headers: { cookie: `${LINE_BROWSER_COOKIE}=${proof.browser}; ${LINE_CSRF_COOKIE}=${proof.csrf}` } });
+ Object.defineProperty(request, "url", { get() { throw new Error("primary URL read before SDK init"); } });
+ const response = await createUnifiedLiffHandlers({ admission: async () => admission }).GET(request);
+ assert.equal(response.status, 200); assert.match(response.headers.get("set-cookie")!, new RegExp(proof.browser));
+ const html = await response.text(); assert.match(html, /1234567890-Shared/); assert.doesNotMatch(html, /data-line-portal|line-confirm/);
+ assert.equal(response.headers.get("cache-control"), "no-store");
+});
+test("PLT-34-AC4 neutral GET never replaces missing flow proof, including an SDK primary URL", async () => {
+ for (const suffix of [`?portal=tenant&flow=${"a".repeat(43)}`, "?liff.state=opaque", ""]) {
+  const request = new Request(`https://local.test/liff${suffix}`);
+  Object.defineProperty(request, "url", { get() { throw new Error("primary URL inspection"); } });
+  const response = await createUnifiedLiffHandlers({ admission: async () => admission }).GET(request);
+  assert.equal(response.status, 200); assert.equal(response.headers.get("set-cookie"), null);
+ }
+});
+test("PLT-34-AC4 fresh proof starts after restored non-flow input with same-origin JSON; lost flow and foreign origin deny", async () => {
+ let calls = 0;
+ const handler = createUnifiedLiffHandlers({ admission: async () => admission, resolve: async input => {
+  calls++; assert.match(input.proof.browser, /^[\w-]{43}$/);
+  return { kind: "portal", config: { unified: true, persona: "tenant", orgId: org, flow: null, csrf: input.proof.csrf, liffId: "1234567890-Shared" } };
+ } });
+ for (const [query, origin, allowed] of [[`?portal=tenant&org=${org}`, "https://local.test", true],
+  [`?portal=tenant&flow=${"a".repeat(43)}`, "https://local.test", false], [`?portal=tenant&org=${org}`, "https://foreign.test", false],
+  ["?liff.state=opaque", "https://local.test", false]] as const) {
+  const response = await handler.POST(new Request("https://local.test/api/line/entry", { method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify({ query, csrf: "" }) }));
+  assert.equal(response.status === 200, allowed);
+  if (allowed) assert.match(response.headers.get("set-cookie")!, /condola_line_browser=.*HttpOnly/);
+  else assert.equal(response.headers.get("set-cookie"), null);
+ }
+ assert.equal(calls, 1);
+});
+test("PLT-34-AC4 explicit links go directly to the requested portal and never invoke discovery", async () => {
+ let resolved = false;
+ const response = await createUnifiedLiffHandlers({ admission: async () => admission, resolve: async input => {
+  assert.deepEqual(input.selectors, { kind: "portal", portal: "tenant", org }); resolved = true;
+  return { kind: "portal", config: { unified: true, liffId: admission.channel.liff_id, orgId: org, persona: "tenant", csrf: proof.csrf, flow: null } };
+ } }).POST(new Request("https://local.test/api/line/entry", { method: "POST", headers: { origin: "https://local.test", "content-type": "application/json", cookie: `${LINE_BROWSER_COOKIE}=${proof.browser}; ${LINE_CSRF_COOKIE}=${proof.csrf}` }, body: JSON.stringify({ query: `?portal=tenant&org=${org}`, csrf: proof.csrf }) }));
+ assert.equal(response.status, 200); assert.equal(resolved, true); assert.equal((await response.json()).config.persona, "tenant");
+});
+test("PLT-34-AC4 panel escapes company text and retains approved invite form without role picker", () => {
+ const html = lineEntryPanel({ unified: true, persona: "owner", liffId: "id", orgId: org, flow: "flow", csrf: "csrf", purpose: "invite", company: '<script>alert(1)</script>' }, "zh-TW");
+ assert.match(html, /&lt;script&gt;/); assert.match(html, /line-confirm/); assert.doesNotMatch(html, /<script|data-line-portal/);
+});
+const script = readFileSync("public/line-bootstrap.js", "utf8");
+function client(config: Record<string, unknown>, sdk: Record<string, unknown>, search = "") {
+ const events: string[] = [], panel = { innerHTML: "" };
+ const sandbox = { URL, URLSearchParams, document: { getElementById: (id: string) => id === "line-panel" ? panel : null }, window: {},
+  location: { href: `https://local.test/liff${search}`, origin: "https://local.test", assign: (path: string) => events.push(path) },
+  fetch: async (path: string, options: { body: string }) => { events.push(path); const b = JSON.parse(options.body); assert.equal(b.query, search); return { ok: true, json: async () => ({ kind: "portal", config: { persona: "tenant" }, panel: "<p>existing copy</p>" }) }; }, config, sdk,
+ };
+ runInNewContext(script, sandbox);
+ return { events, panel, run: () => runInNewContext("runUnifiedEntry(config,sdk)", sandbox) };
+}
+test("PLT-34-AC4 primary SDK redirect never becomes bare discovery; secondary resolves after init", async () => {
+ for (const search of ["?liff.state=%3Fportal%3Dtenant", `?portal=tenant&org=${org}`]) {
+  const events: string[] = []; const fixture = client({ liffId: "id", csrf: "proof" }, { init: async () => { events.push("init"); }, isLoggedIn: () => true, getIDToken: () => "in-memory" }, search);
+  await fixture.run(); assert.deepEqual(events, ["init"]);
+  assert.deepEqual(fixture.events, search.includes("liff.state") ? [] : ["/api/line/entry"]);
+ }
+});
+test("PLT-34-AC4 staff opens the constant /m externally after endpoint SDK initialization", async () => {
+ const events: unknown[] = [];
+ const fixture = client({ liffId: "id", externalStaff: true }, { init: async () => { events.push("init"); }, isInClient: () => true, openWindow: (input: unknown) => events.push(JSON.parse(JSON.stringify(input))) });
+ await fixture.run(); assert.deepEqual(events, ["init", { url: "https://local.test/m", external: true }]); assert.deepEqual(fixture.events, []);
+});
+test("PLT-34-AC4 SDK failure performs no discovery or navigation", async () => {
+ const fixture = client({ liffId: "id" }, { init: async () => { throw new Error("SDK unavailable"); } });
+ await assert.rejects(fixture.run()); assert.deepEqual(fixture.events, []);
+});
+
+test("PLT-34-AC4 unified owner adapter does not initialize twice and rejects tenant landing", async () => {
+ const calls: string[] = [], navigations: string[] = [];
+ const sandbox = { URL, URLSearchParams, document: { getElementById: () => null, querySelectorAll: () => [] }, window: {},
+  location: { href: "https://local.test/liff?portal=owner", pathname: "/liff", origin: "https://local.test", assign: (path: string) => navigations.push(path) }, history: { replaceState() {} },
+  fetch: async () => ({ ok: true, json: async () => ({ next: "/t" }) }),
+  config: { unified: true, persona: "owner", csrf: "proof", flow: "opaque", liffId: "id" },
+  sdk: { init: async () => { calls.push("init"); }, isLoggedIn: () => true, getIDToken: () => "memory-only" },
+ };
+ runInNewContext(readFileSync("public/line-bootstrap.js", "utf8"), sandbox);
+ await runInNewContext("runLinePortal(config,sdk)", sandbox);
+ assert.deepEqual(calls, []); assert.deepEqual(navigations, []);
+});
+test("PLT-34-AC4 OAuth-verified invitation reuses verified flow without sending an SDK token", async () => {
+ const sent: Record<string, unknown>[] = [];
+ const form = { elements: { consent: { checked: true }, password: { value: "local-test-password" }, secondFactor: { value: "" } }, onsubmit: undefined as undefined | ((event: { preventDefault(): void }) => Promise<void>) };
+ const sandbox = { URL, URLSearchParams, document: { getElementById: (id: string) => id === "line-confirm" ? form : null }, window: {},
+  location: { href: "https://local.test/liff", pathname: "/liff", origin: "https://local.test", assign() {} }, history: { replaceState() {} },
+  fetch: async (_path: string, options: { body?: string }) => { if (options.body) sent.push(JSON.parse(options.body)); return { ok: true, json: async () => ({ next: "/t" }) }; },
+  config: { unified: true, persona: "tenant", purpose: "invite", verified: true, csrf: "proof", flow: "opaque", liffId: "id" },
+  sdk: { init: async () => {}, isLoggedIn: () => true, getIDToken: () => "should-not-send" },
+ };
+ runInNewContext(readFileSync("public/line-bootstrap.js", "utf8"), sandbox);
+ await runInNewContext("runLinePortal(config,sdk)", sandbox); assert.ok(form.onsubmit); await form.onsubmit({ preventDefault() {} });
+ assert.equal("idToken" in sent[0], false);
+});
+
+test("PLT-34-AC4 consent wrappers remain single-layer and persona-specific, including approved invite v3", () => {
+ const sandbox = { document: { getElementById: () => null }, window: {} };
+ runInNewContext(readFileSync("public/line-bootstrap.js", "utf8"), sandbox);
+ for (const [persona, path, allowed] of [["tenant", "/consent/portal?next=%2Ft&v=3", true], ["tenant", "/consent/portal?next=%2Fo%2Fstatements", false], ["owner", "/consent/portal?next=%2Fo%2Fstatements", true], ["vendor", "/consent?next=%2Fvendor-account", true], ["tenant", "/consent/portal?next=%2F%2Fevil.test", false], ["tenant", "/consent/portal?next=%2Fconsent%3Fnext%3D%2Ft", false]] as const) {
+  assert.equal(runInNewContext(`lineLandingAllowed(${JSON.stringify(persona)},${JSON.stringify(path)})`, sandbox), allowed);
+ }
+});
+test("PLT-34-AC4 missing SDK cannot reinterpret primary state or bare open as web OAuth", async () => {
+ for (const query of ["", "?liff.state=%3Fflow%3Dx", `?portal=tenant&flow=${"a".repeat(43)}&liff.state=x`]) {
+  const sandbox = { URL, URLSearchParams, document: { getElementById: () => null }, window: {}, location: { href: `https://local.test/liff${query}` }, fetch: () => { throw new Error("unexpected fallback request"); } };
+  runInNewContext(readFileSync("public/line-bootstrap.js", "utf8"), sandbox);
+  assert.equal(await runInNewContext("resumeUnifiedFlow({csrf:'proof'})", sandbox), null);
+ }
+});
+
+test("PLT-34-AC4 stored flow can resume without SDK, using proof-bound server config only", async () => {
+ const events: string[] = [], panel = { innerHTML: "" };
+ const query = `?portal=owner&flow=${"a".repeat(43)}`;
+ const sandbox = { URL, URLSearchParams, document: { getElementById: (id: string) => id === "line-panel" ? panel : null }, window: {}, location: { href: `https://local.test/liff${query}` },
+  fetch: async (path: string, options: { body: string }) => {
+   events.push(path); assert.deepEqual(JSON.parse(options.body), { query, csrf: "proof" });
+   return { ok: true, json: async () => ({ kind: "portal", config: { persona: "owner", flow: "a".repeat(43), verified: true }, panel: "<p>approved existing fallback</p>" }) };
+  },
+ };
+ runInNewContext(readFileSync("public/line-bootstrap.js", "utf8"), sandbox);
+ const result = await runInNewContext("resumeUnifiedFlow({csrf:'proof'})", sandbox);
+ assert.equal(result.persona, "owner"); assert.equal(result.verified, true); assert.deepEqual(events, ["/api/line/entry"]);
+});
+
+test("PLT-34-AC4 selected-portal OFF denies before channel, identity or business work while another portal is ON", async () => {
+ const ts = await import("typescript"), { createRequire } = await import("node:module");
+ const requireHere = createRequire(import.meta.url), exports: Record<string, unknown> = {};
+ const code = ts.transpileModule(readFileSync("src/server/line/entry.ts", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+ let channelReads = 0, reads = 0;
+ const real = await import("./login-link");
+ new Function("require", "exports", code)((name: string) => name === "./login-link" ? { ...real,
+  lineTransaction: async (fn: (c: unknown) => Promise<unknown>) => fn({ query: async () => { reads++; throw new Error("business lookup before selected-portal admission"); } }),
+  channelOn: async () => { channelReads++; throw new Error("channel lookup before selected-portal admission"); },
+ } : requireHere(name), exports);
+ const resolve = exports.resolveLiffEntry as typeof import("./entry").resolveLiffEntry;
+ await assert.rejects(resolve({ selectors: { kind: "portal", portal: "owner", org }, admission, proof }), /not_found/);
+ assert.equal(channelReads, 0); assert.equal(reads, 0);
+});
+test("PLT-34-AC4 rollout OFF aliases retain their legacy adapter with no unified input parsing", async () => {
+ const { createLegacyLiffAlias } = await import("./alias");
+ for (const persona of ["tenant", "owner", "vendor"] as const) {
+  let calls = 0;
+  const response = await createLegacyLiffAlias(persona, { admission: async () => true, unified: async () => null, legacy: async () => { calls++; return new Response("legacy", { status: 200 }); } })(new Proxy({}, { get() { throw new Error("new unified work while rollout OFF"); } }) as Request);
+  assert.equal(response.status, 200); assert.equal(calls, 1);
+ }
+});
+
+test("PLT-34-AC4 old URLs forward only validated fixed-persona links and initialize old SDK redirects before forwarding", async () => {
+ const ts = await import("typescript"), { createRequire } = await import("node:module");
+ const requireHere = createRequire(import.meta.url), exports: Record<string, unknown> = {};
+ let persona = "tenant", flowReads = 0, lost = false;
+ const proofError = () => { throw new (requireHere("./login-token").LineError)(403, "csrf"); };
+ const code = ts.transpileModule(readFileSync("src/server/line/alias.ts", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+ new Function("require", "exports", code)((name: string) => {
+  if (name === "./login-link") return { ...requireHere(name), lineTransaction: async (fn: (c: unknown) => Promise<unknown>) => fn({ query: async () => ({ rows: [{ org_id: org, persona, kind: "login", enabled: true }] }) }),
+   flowOn: async () => { flowReads++; if (lost) proofError(); return { org_id: org, persona }; }, channelOn: async () => ({ mode: "unified" }) };
+  if (name === "./entry") return { ...requireHere(name), createUnifiedLiffHandlers: (options: { legacyPersona: string }) => ({ GET: async () => new Response(options.legacyPersona) }) };
+  return requireHere(name);
+ }, exports);
+ const factory = exports.createLegacyLiffAlias as typeof import("./alias").createLegacyLiffAlias;
+ for (const [role, prefix] of [["tenant", "t"], ["owner", "o"], ["vendor", "v"]] as const) {
+  persona = role;
+  const handle = factory(role, { admission: async () => true, unified: async () => admission, legacy: async () => new Response("legacy") });
+  const request = (query: string) => new Request(`https://local.test/${prefix}/liff${query}`, { headers: { cookie: `${LINE_BROWSER_COOKIE}=${proof.browser}; ${LINE_CSRF_COOKIE}=${proof.csrf}` } });
+  const response = await handle(request(`?org=${org}`)); assert.equal(response.status, 303);
+  assert.equal(response.headers.get("location"), `/liff?org=${org}&portal=${role}`);
+  const flow = await handle(request(`?flow=${"a".repeat(43)}`)); assert.equal(flow.status, 303);
+  const readsBefore = flowReads;
+  const primary = await handle(request("?liff.state=opaque")); assert.equal(await primary.text(), role); assert.equal(flowReads, readsBefore);
+  assert.equal((await handle(request(`?portal=staff&org=${org}`))).status, 400);
+  assert.equal((await handle(request(`?org=${org}&next=//evil.test`))).status, 400);
+  lost = true; const denied = await handle(request(`?flow=${"a".repeat(43)}`)); lost = false;
+  assert.equal(denied.headers.get("location"), "/login"); assert.equal(denied.headers.get("set-cookie"), null);
+ }
+});
+
+test("PLT-34-AC4 invitation starts after neutral fetch without SDK, keeping the invitation credential body-only", async () => {
+ const ts = await import("typescript"), exports: Record<string, unknown> = {};
+ const document = { cookie: "" }, calls: { path: string; body?: Record<string, string> }[] = [], destinations: string[] = [];
+ const fetch = async (path: string, options?: { body?: string }) => {
+  const body = options?.body ? JSON.parse(options.body) : undefined; calls.push({ path, body });
+  if (path.startsWith("/t/liff")) return { ok: true, url: `https://local.test/liff?portal=tenant&org=${org}` };
+  if (path === "/api/line/entry") { document.cookie = `condola_line_csrf=${proof.csrf}`; return { ok: true }; }
+  return { ok: true, json: async () => ({ flow: "a".repeat(43) }) };
+ };
+ const code = ts.transpileModule(readFileSync("src/components/line-invite-entry.tsx", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+ new Function("require", "exports", "fetch", "document", "window", code)(() => ({}), exports, fetch, document, { location: { assign: (path: string) => destinations.push(path) } });
+ await (exports.startLineInvite as (args: { token: string; orgId: string }) => Promise<void>)({ token: "fixture-invitation", orgId: org });
+ assert.deepEqual(calls.map(call => call.path), [`/t/liff?org=${org}`, "/api/line/entry", "/api/line/flows"]);
+ assert.deepEqual(calls[1].body, { query: `portal=tenant&org=${org}`, csrf: "" });
+ assert.equal(calls[2].body?.inviteToken, "fixture-invitation");
+ assert.deepEqual(destinations, [`/api/line/login/start?flow=${"a".repeat(43)}`]);
+ assert.equal(calls.some(call => call.path.includes("fixture-invitation")), false);
+});
