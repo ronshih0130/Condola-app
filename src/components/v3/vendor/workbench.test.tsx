@@ -321,7 +321,7 @@ test("VEN-14-AC7 / GS-03: /vendor-account/* sends no session to sign-in, stale t
       "../../../server/vendor-workbench": { currentVendorWorkbench: async () => access, currentVendorWorkbenchView: async () => assert.fail("no read before admission") },
       "./account-sync": { VendorAccountSync: () => null }, "./workbench-shell": { VendorShellV3: ({ children }: React.PropsWithChildren) => <>{children}</> },
       // PLT-34-AC4: the LINE switch read happens only after vendor admission succeeds.
-      "../../../server/line/shell-switch": { readLineSwitchForShell: async () => state === "on" ? null : assert.fail("LINE switch read before admission") },
+      "../../../server/line/shell-switch": { readLineSwitchForShell: async () => state === "on" ? null : assert.fail("identity switch read before admission") },
       "../../../server/vendor-notification-access": { vendorBellAdmitted: async () => assert.fail("no read before admission") },
       "./workbench": { VendorNoPerm: () => <p>noperm</p>, VendorHome: () => null, VendorJobs: () => null, VendorPayments: () => null, VendorWorkbenchError: () => null, VendorWorkbenchLoading: () => null },
     });
