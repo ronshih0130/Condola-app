@@ -19,6 +19,7 @@ import { NOTIFY_BLOCKS } from "./b073-notify-settings";
 import { readCappedJson } from "./read-capped-json";
 import { isUuid } from "./repair-rules";
 import { withoutB011R3moEntryEdits } from "./b011-deposit-reviewed-edits";
+import { withoutB071HostEdits } from "./b071-renewal-reviewed-edits";
 
 const requireHere = createRequire(import.meta.url);
 const read = (p: string) => readFileSync(p, "utf8");
@@ -1525,7 +1526,7 @@ test("Round 33 deposit page registry: OFF or failed lookup precedes params, auth
   const gate = current.match(/^  \/\/ MGT-110-AC8:[^\n]+\n  const depositEntry =[^;]+;\n/m)?.[0];
   assert.ok(entry && gate, "only the conditional entry and its gate are added");
   // MGT-168 R3-MO: its entry component gates itself (OFF test below); strip exactly its lines.
-  assert.equal(withoutB011R3moEntryEdits(current).replace('import { receiptsEnabled } from "@/server/b011-receipts";\n', "").replace(gate, "").replace(entry, ""), previous,
+  assert.equal(withoutB011R3moEntryEdits(withoutB071HostEdits("src/app/m/leases/[id]/page.tsx", current)).replace('import { receiptsEnabled } from "@/server/b011-receipts";\n', "").replace(gate, "").replace(entry, ""), previous,
     "the flag-OFF lease summary preserves the entire pre-UI source apart from the gated addition");
   const entrySource = `import React from "react"; export async function render(session: unknown, tab: string, brandV3EnabledForOrg: () => Promise<boolean>, receiptsEnabled: () => Promise<boolean>, can: () => boolean) {
     const id = "lease"; const Link = (props: React.ComponentProps<"a">) => <a {...props} />;
@@ -1843,7 +1844,7 @@ test('MGT-130 AC9 renewal create action returns 404 before FormData or create on
   './consent-gate':{requireCurrentConsent:async()=>{}},'./session':{getSession:async()=>({})},
   './b017-custom-role-governance':{guardEffectiveSession:deny},
   './b071-renewal':{requireRenewalAdmission:async()=>{throw new FlowError('errors.notFound');},openRenewalCreate:deny},
-  './lease-form':{createRenewalLeaseFromForm:deny},'./errors':{FlowError},'../lib/b071-renewal':{RENEWAL_ERRORS:{}},
+  './lease-form':{createRenewalLeaseFromForm:deny},'./errors':{FlowError},'../lib/b071-renewal':{RENEWAL_REPLY_KEYS:{}},
  });
  const form=new Proxy({},{get:deny});
  await assert.rejects((action.actionCreateRenewalLease as (p:unknown,f:unknown)=>Promise<unknown>)({error:''},form),/404/);
@@ -1921,4 +1922,120 @@ test("PLT-34-AC4 initial shell sheet OFF or failed gate reads no cookies or iden
  for (const file of ["src/app/t/layout.tsx", "src/app/o/layout.tsx", "src/components/v3/vendor/workbench-page.tsx"]) {
   assert.match(read(file), /\{\.\.\.await readLineSwitchForShell\((session|scope)\.orgId, "(tenant|owner|vendor)"\)\}/, file);
  }
+});
+
+// B-071 S2 / MGT-130 AC9 (design r2 §6 lane matrix): every S2 action, page, route, entry and the inherited
+// [id]/layout.tsx branch. lease_renewal OFF, malformed or a failed lookup → 404 before params, FormData or any business
+// read; brand_v3 OFF/failed → the legacy lane only (its own positive gate). Completeness: the action registry equals the
+// module's exports, and every app file importing the lane module is listed here.
+const B071_S2_ACTIONS = ["actionCompareRenewalTerms", "actionReadRenewal", "actionRecordRenewalIntent", "actionSaveRenewalTerms"] as const;
+const B071_S2_LANE_FILES = ["src/app/m/leases/[id]/layout.tsx", "src/app/m/leases/[id]/renewal/page.tsx", "src/app/m/leases/new/renewal/[id]/page.tsx"] as const;
+function b071Lane(mode: "off" | "malformed" | "throws" | "legacy" | "brand-throws" | "v3", calls: string[], path = "/m/leases/" + UNIT + "/renewal") {
+  return compile(read("src/server/b071-renewal-lane.ts"), {
+    react: { cache: <T,>(fn: T) => fn },
+    "next/headers": { headers: async () => { calls.push("path"); return new Headers({ "x-pathname": path }); } },
+    "./session": { getSession: async () => { calls.push("session"); return { orgId: ORG, kind: "staff", role: "admin" }; } },
+    "./db": { query: async (sql: string, args: unknown[]) => {
+      calls.push("renewal-flag"); assert.match(sql, /key='lease_renewal'/); assert.deepEqual(args, [ORG]);
+      if (mode === "throws") throw Error("lookup");
+      return { rows: [{ on: mode !== "off" && mode !== "malformed" }] };
+    } },
+    "./brand-v3": { brandV3EnabledForOrg: async () => { calls.push("brand"); return brandV3EnabledForOrg(ORG, { BRAND_V2: "true" }, async () => { if (mode === "brand-throws") throw Error("lookup"); return mode === "v3"; }, async () => true); } },
+  });
+}
+test("B-071 S2 lane predicate: strict lease_renewal (OFF/malformed/throwing → off, no brand read); brand OFF/throwing → legacy; both → v3", async () => {
+  for (const [mode, lane] of [["off", "off"], ["malformed", "off"], ["throws", "off"], ["legacy", "legacy"], ["brand-throws", "legacy"], ["v3", "v3"]] as const) {
+    const calls: string[] = [];
+    assert.equal(await (b071Lane(mode, calls).renewalLane as (org: string) => Promise<string>)(ORG), lane, mode);
+    assert.deepEqual(calls, ["renewal-flag", ...(lane === "off" ? [] : ["brand"])], mode);
+  }
+  // The SQL keeps the strict allowlist semantics of app.b071_enabled and the legacy gate (every element a UUID string).
+  const sql = (await import("./b071-renewal-lane")).LEASE_RENEWAL_FLAG_SQL;
+  assert.match(sql, /jsonb_typeof\(item\.value\)<>'string'/); assert.match(sql, /feature_flags->'lease_renewal'='true'::jsonb/);
+  assert.equal((b071Lane("v3", []).renewalLane as (org: string) => Promise<string>)("not-a-uuid") instanceof Promise, true);
+  assert.equal(await (b071Lane("v3", []).renewalLane as (org: string) => Promise<string>)("not-a-uuid"), "off");
+});
+test("B-071 S2 actions registry: lane off/failed or legacy → notFound after consent → session → lane, before admission or any input", async () => {
+  const exported = [...read("src/server/b071-renewal-ui-actions.ts").matchAll(/^export async function (\w+)/gm)].map(m => m[1]).sort();
+  assert.deepEqual(exported, [...B071_S2_ACTIONS].sort(), "every B-071 S2 action is in the flag-OFF registry");
+  for (const mode of ["off", "malformed", "throws", "legacy", "brand-throws"] as const) {
+    const calls: string[] = [];
+    const die = () => assert.fail("admission, input or business access while OFF");
+    const actions = compile(read("src/server/b071-renewal-ui-actions.ts"), {
+      "next/navigation": { notFound: () => { calls.push("404"); throw Error("NEXT_NOT_FOUND"); } },
+      "./consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
+      "./session": { getSession: async () => { calls.push("session"); return { orgId: ORG, kind: "staff", role: "admin" }; } },
+      "./b017-custom-role-governance": { guardEffectiveSession: die }, "./errors": { FlowError },
+      "./b071-renewal-lane": b071Lane(mode, calls),
+      "./b071-renewal": { requireRenewalAdmission: die },
+      "./b071-renewal-ui": { compareRenewalTermsFor: die, loadRenewalState: die, recordRenewalIntentFor: die, saveRenewalTermsFor: die },
+    });
+    for (const name of B071_S2_ACTIONS) {
+      calls.length = 0;
+      await assert.rejects((actions[name] as (input: unknown) => Promise<unknown>)(new Proxy({}, { get: die })), /NEXT_NOT_FOUND/);
+      assert.deepEqual(calls, ["consent", "session", "renewal-flag", ...(mode === "legacy" || mode === "brand-throws" ? ["brand"] : []), "404"], `${name} ${mode}`);
+    }
+  }
+});
+test("B-071 S2 pages, entry and inherited layout branch: OFF reads no params, no lease/e-sign data and adds no entry", async () => {
+  const importsLane = walk("src/app").filter(p => /\.tsx?$/.test(p) && /b071-renewal-lane/.test(read(p))).sort();
+  assert.deepEqual(importsLane, [...B071_S2_LANE_FILES].sort(), "every app file selecting the B-071 lane is in this registry");
+  const params = (calls: string[]) => ({ then: (resolve: (v: unknown) => void) => { calls.push("params"); resolve({ id: UNIT }); } });
+  for (const mode of ["off", "malformed", "throws"] as const) {
+    // Host page: one lane decision, notFound, no params and no legacy reader.
+    const calls: string[] = [];
+    const host = compile(read("src/app/m/leases/[id]/renewal/page.tsx"), {
+      "next/link": { default: () => null }, "next/navigation": { notFound: () => { calls.push("404"); throw Error("NEXT_NOT_FOUND"); } },
+      "@/components/renewal-comparison": { RenewalComparison: () => assert.fail("legacy UI while OFF") }, "@/i18n/renewal": { renewalCopy: () => ({}) },
+      "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
+      "@/server/renewal-comparison": { renewalComparisonView: () => assert.fail("legacy read while OFF") },
+      "@/server/session": { getSession: async () => { calls.push("session"); return { orgId: ORG, kind: "staff", role: "admin" }; } },
+      "@/server/b071-renewal-lane": b071Lane(mode, calls), "@/components/v3/m/renewal/page": { RenewalPageV3: () => assert.fail("v3 while OFF") },
+    });
+    await assert.rejects((host.default as (p: unknown) => Promise<unknown>)({ params: params(calls) }), /NEXT_NOT_FOUND/);
+    assert.deepEqual(calls, ["consent", "session", "renewal-flag", "404"], `host ${mode}`);
+    // Wizard adapter route: withPageFlagGate → notFound before params.
+    calls.length = 0;
+    const gateMocks = {
+      "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
+      "@/server/session": { getSession: async () => { calls.push("session"); return { orgId: ORG, kind: "staff", role: "admin" }; } },
+      "next/navigation": { notFound: () => { calls.push("404"); throw Error("NEXT_NOT_FOUND"); } },
+      "@/server/flag-gate": { FLAG_GATE },
+    };
+    const wizard = compile(read("src/app/m/leases/new/renewal/[id]/page.tsx"), {
+      ...gateMocks, "@/server/b071-renewal-lane": b071Lane(mode, calls),
+      "@/components/v3/m/renewal/wizard": { RenewalWizardPage: () => assert.fail("wizard while OFF") },
+    });
+    assert.equal((wizard.default as Record<symbol, unknown>)[FLAG_GATE], "lease_renewal");
+    await assert.rejects((wizard.default as (p: unknown) => Promise<unknown>)({ params: params(calls) }), /NEXT_NOT_FOUND/);
+    assert.deepEqual(calls, ["consent", "session", "renewal-flag", "404"], `wizard ${mode}`);
+    // Inherited [id]/layout.tsx: the static renewal route identity returns the page alone before params or e-sign reads.
+    calls.length = 0;
+    const layout = compile(read("src/app/m/leases/[id]/layout.tsx"), {
+      "next/navigation": { notFound: () => assert.fail("layout 404") },
+      "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
+      "@/server/session": { getSession: async () => assert.fail("layout session read while OFF") },
+      "@/server/esign/access": { EsignUnavailable: class extends Error {}, esignEnabled: () => true, management: () => assert.fail("management while OFF"), esignAvailableFor: async () => assert.fail("e-sign read while OFF") },
+      "@/server/esign/flow": { esignFlow: { list: async () => assert.fail("lease e-sign data while OFF") } },
+      "@/server/brand-v3": { brandV3EnabledForOrg: async () => assert.fail("layout brand read while OFF") },
+      "@/components/esign-section": { EsignSection: () => null }, "@/server/paper-contract-v3": { paperContractAvailableFor: async () => assert.fail("paper read while OFF") },
+      "@/server/b071-renewal-lane": b071Lane(mode, calls),
+    });
+    const out = await (layout.default as (p: unknown) => Promise<React.ReactNode>)({ children: <p>page</p>, params: params(calls) });
+    assert.equal(renderToStaticMarkup(<>{out}</>), "<p>page</p>");
+    assert.deepEqual(calls, ["consent", "path", "session", "renewal-flag"], `layout ${mode}`);
+    // Lease page entry: no entry, no renewal read, no legacy reader.
+    calls.length = 0;
+    const entry = compile(read("src/components/v3/m/renewal/entry.tsx"), {
+      react: React, "next/link": { default: () => assert.fail("entry while OFF") },
+      "../../../renewal-comparison-entry": { RenewalComparisonEntry: () => assert.fail("legacy entry while OFF") },
+      "../../../../server/b071-renewal-lane": b071Lane(mode, calls),
+      "../../../../server/b071-renewal": { readRenewal: () => assert.fail("renewal read while OFF") },
+      "../../../../i18n/lanes/brand-v3-renewal": { renewalV3Copy: () => ({ entry: "續約" }) },
+    });
+    assert.equal(await (entry.RenewalEntry as (p: unknown) => Promise<unknown>)({ session: { orgId: ORG, kind: "staff", role: "admin" }, leaseId: UNIT }), null);
+    assert.deepEqual(calls, ["renewal-flag"], `entry ${mode}`);
+  }
+  assert.match(read("ops/flags.yaml"), /^  lease_renewal:$/m);
+  assert.match(read("ops/flags.yaml"), /lease_renewal:\n(?:    .+\n)*    default: false\n/);
 });

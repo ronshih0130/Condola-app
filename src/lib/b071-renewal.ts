@@ -45,6 +45,8 @@ export const RENEWAL_ERRORS = {
   load: '目前無法載入，請再試一次。', dateRequired: '請填日期。', amountRequired: '請填金額。',
   denied: '你目前的角色無法查看此頁。如有需要，請公司管理員為你開啟權限。',
 } as const;
+/** S2: action replies carry these keys; the client renders them from the B-071 lane copy in its locale. */
+export const RENEWAL_REPLY_KEYS = { conflict: 'b071.conflict', error: 'b071.saveFailed', denied: 'b071.denied' } as const;
 
 /** r2 §7: existing wizard field-template copy, plus the two approved missing-field messages. */
 export function renewalInputErrors(inputs: RenewalInputs, currency: string, minorUnit: number): Partial<Record<keyof RenewalInputs,string>> {

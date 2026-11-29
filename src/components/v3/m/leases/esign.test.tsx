@@ -190,6 +190,8 @@ test("AC7 layout boundary: flag OFF skips all signing readers, v2 unchanged, v3 
       "@/server/brand-v3": { brandV3EnabledForOrg: async () => mode === "v3" },
       "@/components/esign-section": { EsignSection: Legacy },
       "@/server/paper-contract-v3": { paperContractAvailableFor: async () => false },
+      // B-071 S2: not the renewal route here; the renewal branch has its own composition test (b071-renewal-ui.test.tsx).
+      "@/server/b071-renewal-lane": { renewalLayoutBypass: async () => false },
     });
     const result = await api.default({ children: <p>child</p>, params: Promise.resolve({ id: "00000000-0000-4000-8000-000000000001" }) });
     const html = render(result);

@@ -557,5 +557,9 @@
   "src/server/r34-handover-schedule-actions.ts#readHandoverScheduleAction": "leases.edit",
   "src/server/r34-handover-schedule-actions.ts#saveHandoverScheduleAction": "leases.edit",
   "src/server/b071-renewal-actions.ts#actionCreateRenewalLease": "leases.edit",
-  "src/server/b071-renewal-actions.ts#actionOpenRenewalCreate": "leases.edit"
+  "src/server/b071-renewal-actions.ts#actionOpenRenewalCreate": "leases.edit",
+  "src/server/b071-renewal-ui-actions.ts#actionCompareRenewalTerms": "leases.edit",
+  "src/server/b071-renewal-ui-actions.ts#actionReadRenewal": "props.view",
+  "src/server/b071-renewal-ui-actions.ts#actionRecordRenewalIntent": "leases.edit",
+  "src/server/b071-renewal-ui-actions.ts#actionSaveRenewalTerms": "leases.edit"
 }

@@ -214,7 +214,7 @@ flags:
     ring: internal
     global_kill: "platform_settings.lease_renewal requires boolean true enabled and an allowed_org_ids array containing the selected organization; missing or malformed is OFF"
     org_override: "organizations.feature_flags.lease_renewal must be boolean true"
-    activation: "local B-071 S1 renewal backend and legacy comparison; OFF, no staging activation; signed renewal save requires protected context key and matching migration/Worker"
+    activation: "local only, OFF, no staging activation. With effective brand_v3 ON it selects the B-071 3.0 renewal page (S1 backend + S2 UI: intents, notice, terms, opaque DB handoff into the existing 新增租約 wizard; the renewal save needs the matching 20261128110000 migration/Worker); with brand_v3 OFF it is the legacy read-only comparison lane; OFF or a failed lookup is a 404 with no entry"
 
   notification_center_v2:
     owner: Ron
