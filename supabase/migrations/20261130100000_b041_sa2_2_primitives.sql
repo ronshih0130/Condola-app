@@ -13,8 +13,16 @@
 --  * app.require_active_line_owner: defined, NOT called anywhere yet.
 --  * write guards on app.staff_line_bindings and app.session_contexts.
 -- LOCK ORDER: canonical owner lock first, then the org_members row, then the
--- principal (app.b041_lock_principal), then the owner row. Member-before-principal
--- is S-a2.1's binding rule (20261130090000 header) for every S-a2 writer.
+-- principal (app.b041_lock_principal), then the owner row, then the target
+-- binding/context row. Member-before-principal is S-a2.1's binding rule
+-- (20261130090000 header) for every S-a2 writer; suspension then reaches the
+-- binding/context rows last (its cleanup DELETE/UPDATE).
+-- ROW-HELD RULE: a BEFORE UPDATE guard already holds its target row when it runs,
+-- so it NEVER waits: every lock it takes (canonical, member, principal, owner) is
+-- NOWAIT and raises 55P03 at once (whole-transaction retry; never swallowed).
+-- Writers that UPDATE a binding or context must take canonical -> member ->
+-- principal themselves BEFORE the UPDATE; the guard then only re-enters locks the
+-- transaction holds. INSERT guards hold no row first and may wait in this order.
 -- CREATE TRIGGER takes SHARE ROW EXCLUSIVE on the two empty app tables and the
 -- flag INSERT takes ROW EXCLUSIVE on public.platform_settings; one bounded
 -- transaction-wide lock_timeout covers them. On contention, abort and retry the
@@ -30,16 +38,22 @@ INSERT INTO public.platform_settings(key,value) VALUES
 
 -- Canonical provider identity lock (§3). No org or channel component: two
 -- channels of one provider identity serialize even before an owner row exists.
--- Key v1 = 'b041-line-owner/v1/' || len(provider) || ':' || provider || '/' || len(hash) || ':' || hash.
-CREATE FUNCTION app.lock_line_owner(p_provider text, p_hash text) RETURNS void
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
+-- Key v1 = hashtextextended('b041-line-owner/v1/' || len(provider) || ':' || provider
+-- || '/' || len(hash) || ':' || hash, 41). One key function for the waiting lock and
+-- the guards' NOWAIT form, so the two can never diverge.
+CREATE FUNCTION app.line_owner_lock_key(p_provider text, p_hash text) RETURNS bigint
+LANGUAGE plpgsql IMMUTABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
  IF p_provider IS NULL OR length(p_provider)=0 OR p_hash IS NULL OR p_hash !~ '^[0-9a-f]{64}$' THEN
   RAISE EXCEPTION 'invalid_request' USING ERRCODE='22023';
  END IF;
- PERFORM pg_advisory_xact_lock(hashtextextended(
-  'b041-line-owner/v1/'||length(p_provider)::text||':'||p_provider||'/'||length(p_hash)::text||':'||p_hash, 41));
+ RETURN hashtextextended('b041-line-owner/v1/'||length(p_provider)::text||':'||p_provider||'/'||length(p_hash)::text||':'||p_hash, 41);
 END $$;
+REVOKE ALL ON FUNCTION app.line_owner_lock_key(text,text) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION app.line_owner_lock_key(text,text) TO service_role;
+CREATE FUNCTION app.lock_line_owner(p_provider text, p_hash text) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
+BEGIN PERFORM pg_advisory_xact_lock(app.line_owner_lock_key(p_provider,p_hash)); END $$;
 REVOKE ALL ON FUNCTION app.lock_line_owner(text,text) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.lock_line_owner(text,text) TO service_role;
 
@@ -64,6 +78,7 @@ GRANT EXECUTE ON FUNCTION app.require_active_line_owner(text,text,uuid,bigint) T
 -- staff_line_bindings: org/member/user consistency with org_members, active member
 -- only, active canonical owner of the same principal. Scope (org, member) is
 -- immutable. Order: canonical lock, member row FOR SHARE, principal, owner row.
+-- INSERT waits (bounded 3s); UPDATE holds the binding row already, so NOWAIT only.
 CREATE FUNCTION app.b041_staff_binding_guard() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
 DECLARE m record; o record; locked record;
@@ -73,15 +88,29 @@ BEGIN
  END IF;
  SELECT provider_namespace,provider_user_hash INTO o FROM app.line_identity_owners WHERE id=NEW.owner_id;
  IF NOT FOUND THEN RAISE EXCEPTION 'identity_conflict' USING ERRCODE='P0033'; END IF;
- PERFORM app.lock_line_owner(o.provider_namespace,o.provider_user_hash);
- SELECT user_id,status::text AS status INTO m FROM public.org_members
-  WHERE org_id=NEW.org_id AND id=NEW.member_id FOR SHARE;
+ IF TG_OP='INSERT' THEN
+  PERFORM app.lock_line_owner(o.provider_namespace,o.provider_user_hash);
+  SELECT user_id,status::text AS status INTO m FROM public.org_members
+   WHERE org_id=NEW.org_id AND id=NEW.member_id FOR SHARE;
+ ELSE
+  IF NOT pg_try_advisory_xact_lock(app.line_owner_lock_key(o.provider_namespace,o.provider_user_hash)) THEN
+   RAISE EXCEPTION 'B041 binding lock busy' USING ERRCODE='55P03';
+  END IF;
+  SELECT user_id,status::text AS status INTO m FROM public.org_members
+   WHERE org_id=NEW.org_id AND id=NEW.member_id FOR SHARE NOWAIT;
+ END IF;
  IF NOT FOUND OR m.user_id<>NEW.user_id OR m.status<>'active' THEN
   RAISE EXCEPTION 'B041 binding member' USING ERRCODE='42501';
  END IF;
- PERFORM app.b041_lock_principal(NEW.user_id);
- SELECT provider_namespace,provider_user_hash,principal_snapshot,live_user_id,state INTO locked
-  FROM app.line_identity_owners WHERE id=NEW.owner_id FOR SHARE;
+ IF TG_OP='INSERT' THEN
+  PERFORM app.b041_lock_principal(NEW.user_id);
+  SELECT provider_namespace,provider_user_hash,principal_snapshot,live_user_id,state INTO locked
+   FROM app.line_identity_owners WHERE id=NEW.owner_id FOR SHARE;
+ ELSE
+  PERFORM 1 FROM auth.users WHERE id=NEW.user_id FOR UPDATE NOWAIT;
+  SELECT provider_namespace,provider_user_hash,principal_snapshot,live_user_id,state INTO locked
+   FROM app.line_identity_owners WHERE id=NEW.owner_id FOR SHARE NOWAIT;
+ END IF;
  IF NOT FOUND OR locked.state<>'active' OR locked.principal_snapshot<>NEW.user_id
    OR locked.live_user_id IS DISTINCT FROM NEW.user_id
    OR (locked.provider_namespace,locked.provider_user_hash) IS DISTINCT FROM (o.provider_namespace,o.provider_user_hash) THEN
@@ -99,7 +128,8 @@ CREATE TRIGGER b041_staff_binding_guard BEFORE INSERT OR UPDATE ON app.staff_lin
 -- for staff or vendor, unit/lease in the same org (and the lease on that unit),
 -- and for LINE an active owner of the same principal at the stated generation.
 -- UPDATE: a revoked context is immutable; scope columns never change; revision
--- strictly increases; a non-revoking update re-checks the staff membership.
+-- strictly increases; a non-revoking update re-checks the staff membership with
+-- NOWAIT, because the context row is already held (never row -> member waits).
 CREATE FUNCTION app.b041_session_context_guard() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
 DECLARE m record;
@@ -130,9 +160,14 @@ BEGIN
       AND o.state='active' AND o.principal_snapshot=NEW.user_id AND o.live_user_id=NEW.user_id AND o.generation=NEW.owner_generation)
   THEN RAISE EXCEPTION 'identity_conflict' USING ERRCODE='P0033'; END IF;
  END IF;
- IF NEW.active_role='staff' THEN
+ IF NEW.active_role='staff' AND TG_OP='INSERT' THEN
   SELECT user_id,status::text AS status INTO m FROM public.org_members
    WHERE org_id=NEW.org_id AND id=NEW.member_id FOR SHARE;
+ ELSIF NEW.active_role='staff' THEN
+  SELECT user_id,status::text AS status INTO m FROM public.org_members
+   WHERE org_id=NEW.org_id AND id=NEW.member_id FOR SHARE NOWAIT;
+ END IF;
+ IF NEW.active_role='staff' THEN
   IF NOT FOUND OR m.user_id<>NEW.user_id OR m.status<>'active' THEN
    RAISE EXCEPTION 'B041 context member' USING ERRCODE='42501';
   END IF;

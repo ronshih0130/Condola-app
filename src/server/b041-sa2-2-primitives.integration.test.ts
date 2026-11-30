@@ -86,13 +86,14 @@ test("B-041 S-a2.2 catalog: pinned definer primitives, service-only EXECUTE, gua
       has_function_privilege('anon',p.oid,'EXECUTE') anon_exec,has_function_privilege('authenticated',p.oid,'EXECUTE') auth_exec,
       has_function_privilege('service_role',p.oid,'EXECUTE') service_exec
     FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-    WHERE n.nspname='app' AND p.proname IN ('lock_line_owner','require_active_line_owner','b041_staff_binding_guard','b041_session_context_guard') ORDER BY p.proname`)).rows;
+    WHERE n.nspname='app' AND p.proname IN ('lock_line_owner','line_owner_lock_key','require_active_line_owner','b041_staff_binding_guard','b041_session_context_guard') ORDER BY p.proname`)).rows;
   assert.deepEqual(functions.map(f => [f.proname, f.service_exec]), [
-    ["b041_session_context_guard", false], ["b041_staff_binding_guard", false], ["lock_line_owner", true], ["require_active_line_owner", true]]);
+    ["b041_session_context_guard", false], ["b041_staff_binding_guard", false], ["line_owner_lock_key", true], ["lock_line_owner", true], ["require_active_line_owner", true]]);
   for (const f of functions) {
     assert.equal(f.prosecdef, true, f.proname);
     assert.ok(f.proconfig.some((c: string) => /^search_path=pg_catalog, ?pg_temp$/.test(c)), f.proname);
-    assert.ok(f.proconfig.includes("lock_timeout=3s"), f.proname);
+    // The pure key function takes no lock; every locking function bounds its waits.
+    if (f.proname !== "line_owner_lock_key") assert.ok(f.proconfig.includes("lock_timeout=3s"), f.proname);
     assert.deepEqual([f.public_exec, f.anon_exec, f.auth_exec], [false, false, false], f.proname);
   }
   const triggers = (await db.query(`SELECT tgname,tgrelid::regclass::text rel,tgtype::int,tgenabled,tgfoid::regproc::text fn FROM pg_trigger
@@ -104,11 +105,12 @@ test("B-041 S-a2.2 catalog: pinned definer primitives, service-only EXECUTE, gua
     { key: "multi_login_context", value: { enabled: false, allowed_org_ids: [] } }, { key: "multi_login_methods", value: { enabled: false, allowed_org_ids: [] } }]);
   // Inert: require_active_line_owner has no caller; lock_line_owner is used only by the new primitives.
   const users = (await db.query(`SELECT p.proname,
-      p.prosrc LIKE '%require_active_line_owner%' calls_require,p.prosrc LIKE '%lock_line_owner(%' calls_lock
-    FROM pg_proc p WHERE (p.prosrc LIKE '%require_active_line_owner%' OR p.prosrc LIKE '%lock_line_owner(%') ORDER BY 1`)).rows;
+      p.prosrc LIKE '%require_active_line_owner%' calls_require,p.prosrc LIKE '%lock_line_owner(%' calls_lock,p.prosrc LIKE '%line_owner_lock_key(%' calls_key
+    FROM pg_proc p WHERE (p.prosrc LIKE '%require_active_line_owner%' OR p.prosrc LIKE '%lock_line_owner(%' OR p.prosrc LIKE '%line_owner_lock_key(%') ORDER BY 1`)).rows;
   assert.deepEqual(users, [
-    { proname: "b041_staff_binding_guard", calls_require: false, calls_lock: true },
-    { proname: "require_active_line_owner", calls_require: false, calls_lock: true }]);
+    { proname: "b041_staff_binding_guard", calls_require: false, calls_lock: true, calls_key: true },
+    { proname: "lock_line_owner", calls_require: false, calls_lock: false, calls_key: true },
+    { proname: "require_active_line_owner", calls_require: false, calls_lock: true, calls_key: false }]);
   const root = new URL("../..", import.meta.url).pathname;
   const files = (dir: string): string[] => readdirSync(join(root, dir), { withFileTypes: true })
     .flatMap(e => e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]);
@@ -126,7 +128,9 @@ test("lock_line_owner: versioned length-delimited key with seed 41 is stable, di
     for (const [provider, hash] of pairs) {
       await c1.query("SELECT app.lock_line_owner($1,$2)", [provider, hash]);
       await c1.query("SELECT app.lock_line_owner($1,$2)", [provider, hash]); // re-entrant, same key
-      keys.push((await db.query("SELECT hashtextextended($1,$2)::text k", [keyText(provider, hash), SEED])).rows[0].k);
+      const pinned = (await db.query("SELECT hashtextextended($1,$2)::text k,app.line_owner_lock_key($3,$4)::text f", [keyText(provider, hash), SEED, provider, hash])).rows[0];
+      assert.equal(pinned.f, pinned.k, "key function matches the pinned v1 formula");
+      keys.push(pinned.k);
     }
     const held = (await db.query(`SELECT ((classid::bigint<<32)|objid::bigint)::text k FROM pg_locks
       WHERE locktype='advisory' AND objsubid=1 AND pid=$1 ORDER BY 1`, [(c1 as Client & { processID: number }).processID])).rows.map(r => r.k);
@@ -141,6 +145,7 @@ test("lock_line_owner: versioned length-delimited key with seed 41 is stable, di
   } finally { await c1.query("ROLLBACK"); await c1.end(); await c2.end(); }
   for (const [provider, hash] of [["", h1], ["line", "A".repeat(64)], ["line", "a".repeat(63)], [null, h1], ["line", null]] as const) {
     await rejects("SELECT app.lock_line_owner($1,$2)", [provider, hash], "22023");
+    await rejects("SELECT app.line_owner_lock_key($1,$2)", [provider, hash], "22023");
   }
 });
 
@@ -242,4 +247,68 @@ test("session context guard: inconsistent rows are rejected; consistent staff/te
   await rejects("UPDATE app.session_contexts SET revoked_at=NULL,revision=revision+1 WHERE session_id=$1", [staff], "42501"); // revoked is final
   await db.query("UPDATE org_members SET status='active' WHERE id=$1", [memberA]);
   await rejects("UPDATE app.session_contexts SET revoked_at=NULL,revision=revision+1 WHERE session_id=$1", [staff], "42501");
+});
+
+// Row-held rule (Codex S-a2.2 r1 BLOCKING): an UPDATE locks its binding/context row before the
+// guard runs, while suspension goes member -> principal -> binding/context row. The guard must
+// not wait on the member: on 2ae1e3e5 this cycle deadlocks (40P01); now the UPDATE fails at once
+// with 55P03, leaves nothing behind, and the suspension completes.
+for (const target of ["binding generation", "context revision"] as const) {
+  test(`row-held rule: ${target} UPDATE against a suspension holding the member row never deadlocks`, async t => {
+    const o = await owner(U);
+    const staff = await authSession(U);
+    if (target === "binding generation") await db.query("INSERT INTO app.staff_line_bindings(org_id,member_id,user_id,owner_id) VALUES($1,$2,$3,$4)", [A, memberA, U, o.id]);
+    else await db.query(contextSql, await contextArgs({ session: staff }));
+    const suspender = await connect(), writer = await connect();
+    let wrote: unknown, suspended: unknown, writerSettled = false, elapsed = 0;
+    try {
+      await suspender.query("BEGIN");
+      await suspender.query("SELECT 1 FROM org_members WHERE id=$1 FOR UPDATE", [memberA]);
+      await writer.query("BEGIN");
+      const started = Date.now();
+      const writing = (target === "binding generation"
+        ? writer.query("UPDATE app.staff_line_bindings SET generation=generation+1 WHERE member_id=$1", [memberA])
+        : writer.query("UPDATE app.session_contexts SET revision=revision+1 WHERE session_id=$1", [staff]))
+        .then(() => "ok", (e: unknown) => e).finally(() => { writerSettled = true; elapsed = Date.now() - started; });
+      await blocked(writer, () => writerSettled); // 2ae1e3e5: the guard waits on the member row
+      const suspending = suspender.query("UPDATE org_members SET status='suspended' WHERE id=$1", [memberA]).then(() => "ok", (e: unknown) => e);
+      wrote = await writing;
+      await writer.query("ROLLBACK");
+      suspended = await suspending;
+      await suspender.query(suspended === "ok" ? "COMMIT" : "ROLLBACK");
+    } finally {
+      for (const c of [suspender, writer]) { await c.query("ROLLBACK").catch(() => undefined); await c.end(); }
+    }
+    const code = (e: unknown) => e === "ok" ? "ok" : (e as { code?: string }).code;
+    t.diagnostic(`writer=${String(code(wrote))} after ${elapsed}ms, suspension=${String(code(suspended))}`);
+    assert.ok(code(wrote) !== "40P01" && code(suspended) !== "40P01", `deadlock (40P01): writer=${String(wrote)} suspension=${String(suspended)}`);
+    assert.equal(code(wrote), "55P03", String(wrote));
+    assert.ok(elapsed < 1000, `writer failed promptly (${elapsed}ms), not after a lock timeout`);
+    assert.equal(suspended, "ok", String(suspended));
+    assert.equal((await db.query("SELECT status::text FROM org_members WHERE id=$1", [memberA])).rows[0].status, "suspended");
+    // No partial state: the failed writer's change is gone and the cleanup ran exactly once.
+    assert.equal((await db.query("SELECT count(*)::int n FROM app.staff_line_bindings WHERE member_id=$1", [memberA])).rows[0].n, 0);
+    if (target === "context revision") {
+      assert.deepEqual((await db.query("SELECT revoked_at IS NOT NULL revoked,revision::int FROM app.session_contexts WHERE session_id=$1", [staff])).rows,
+        [{ revoked: true, revision: 2 }]);
+    }
+  });
+}
+
+test("row-held rule: a writer that takes member then principal before its UPDATE succeeds; the guard only re-enters", async () => {
+  const o = await owner(U);
+  const staff = await authSession(U);
+  await db.query("INSERT INTO app.staff_line_bindings(org_id,member_id,user_id,owner_id) VALUES($1,$2,$3,$4)", [A, memberA, U, o.id]);
+  await db.query(contextSql, await contextArgs({ session: staff }));
+  await db.query("BEGIN");
+  try {
+    await db.query("SELECT app.lock_line_owner('line',$1)", [o.hash]);
+    await db.query("SELECT 1 FROM org_members WHERE id=$1 FOR UPDATE", [memberA]);
+    await db.query("SELECT app.b041_lock_principal($1)", [U]);
+    await db.query("UPDATE app.staff_line_bindings SET generation=generation+1 WHERE member_id=$1", [memberA]);
+    await db.query("UPDATE app.session_contexts SET revision=revision+1 WHERE session_id=$1", [staff]);
+    await db.query("COMMIT");
+  } catch (e) { await db.query("ROLLBACK"); throw e; }
+  assert.equal((await db.query("SELECT generation::int g FROM app.staff_line_bindings WHERE member_id=$1", [memberA])).rows[0].g, 2);
+  assert.equal((await db.query("SELECT revision::int r FROM app.session_contexts WHERE session_id=$1", [staff])).rows[0].r, 2);
 });
