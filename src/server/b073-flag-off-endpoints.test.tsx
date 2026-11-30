@@ -20,6 +20,7 @@ import { readCappedJson } from "./read-capped-json";
 import { isUuid } from "./repair-rules";
 import { withoutB011R3moEntryEdits } from "./b011-deposit-reviewed-edits";
 import { withoutB071HostEdits } from "./b071-renewal-reviewed-edits";
+import { withoutKitGalleryLayoutEdit } from "./kit-gallery-reviewed-edits";
 
 const requireHere = createRequire(import.meta.url);
 const read = (p: string) => readFileSync(p, "utf8");
@@ -2040,4 +2041,81 @@ test("B-071 S2 pages, entry and inherited layout branch: OFF reads no params, no
   }
   assert.match(read("ops/flags.yaml"), /^  lease_renewal:$/m);
   assert.match(read("ops/flags.yaml"), /lease_renewal:\n(?:    .+\n)*    default: false\n/);
+});
+
+// components-basic-spec §8 / Codex r1 finding 1 on #7: the components gallery's INHERITED /m layout branch. With
+// brand_v3 OFF, a failed lookup or a session that is not a native company administrator, /m/settings/components
+// stops in the layout after session, path and consent: no cookie, permission, chrome, trial or other business read.
+// Admitted, the layout continues exactly as for any v3 page. Every other path runs the layout as before the edit
+// (src/server/kit-gallery-reviewed-edits.ts; byte-for-byte reversal proven in src/server/brand-v3-kit.test.tsx).
+async function runManagerLayout(source: string, path: string, session: Record<string, unknown>, flag: "on" | "off" | "throw") {
+  const calls: string[] = [];
+  const allowed = new Map<string, Record<string, unknown>>([
+    ["@/server/session", { getSession: async () => { calls.push("session"); return session; } }],
+    ["next/headers", {
+      headers: async () => { calls.push("headers"); return { get: () => path }; },
+      cookies: async () => { calls.push("BUSINESS:cookies"); return { get: () => undefined }; },
+    }],
+    ["next/navigation", {
+      notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); },
+      redirect: (to: string) => { calls.push(`redirect:${to}`); throw new Error("NEXT_REDIRECT"); },
+    }],
+    ["@/server/consent-gate", { requireCurrentConsent: async () => { calls.push("consent"); } }],
+    ["@/server/brand-v3", { brandV3EnabledForOrg: (orgId: string) => brandV3EnabledForOrg(orgId, {}, async () => {
+      calls.push("flag");
+      if (flag === "throw") throw new Error("flag lookup failed");
+      return flag === "on";
+    }, async () => true) }],
+    ["@/server/perms", { can: () => true, hasPersonalReminders: () => false, noPermHref: () => { calls.push("BUSINESS:permission"); return null; } }],
+    ["@/server/queries", { loadManagerChrome: async () => { calls.push("BUSINESS:loadManagerChrome"); return { flags: {}, firm: { name: "fixture" }, badge: { pending: 0, tickets: 0 } }; } }],
+    ["@/server/b056-trial", { trialBannerFor: async () => { calls.push("BUSINESS:trialBannerFor"); return null; } }],
+    ["@/server/b059-maint-unit-assign", { maintUnitAssignEnabledForOrg: async () => { calls.push("BUSINESS:maintUnitAssign"); return false; } }],
+    ["@/server/demo", { demoModeEnabled: () => false }],
+    ["@/build-info", { BUILD_SHA: "fixture" }],
+    ["@/i18n/lanes/brand-v3", { shellTodayTitle: () => "fixture" }],
+    ["@/server/nav-v3", { areasFor: () => [], tabsFor: () => [] }],
+    ["@/components/v3/shell/manager-shell", { ManagerShellV3: () => null }],
+    ["@/components/chrome", { Sidebar: () => null, TaskPanel: () => null }],
+    ["@/components/b056-trial-banner", { TrialBanner: () => null }],
+  ]);
+  const layout = compile(source, (name: string) => ["react", "react/jsx-runtime"].includes(name) ? requireHere(name)
+    : recordingDependency(name, calls, allowed.get(name))).default as (props: { children: React.ReactNode }) => Promise<unknown>;
+  calls.length = 0;
+  let outcome = "rendered";
+  try { await layout({ children: null }); } catch (error) { outcome = (error as Error).message; }
+  return { calls, outcome };
+}
+
+test("components gallery (inherited /m layout branch): brand_v3 OFF, a failed lookup or a non-admin 404 before any cookie, permission or business read", async () => {
+  const layout = read("src/app/m/layout.tsx");
+  const staffSession = (role: string, extra: Record<string, unknown> = {}) => ({ kind: "staff", role, orgId: ORG, liveOrgId: ORG, environment: "live", locale: "zh-TW", name: "fixture", ...extra });
+  for (const path of ["/m/settings/components", "/m/settings/components/"]) {
+    for (const flag of ["off", "throw"] as const) {
+      const { calls, outcome } = await runManagerLayout(layout, path, staffSession("admin"), flag);
+      assert.equal(outcome, "NEXT_NOT_FOUND", `${path} ${flag}`);
+      assert.deepEqual(calls, ["session", "headers", "consent", "flag", "notFound"], `${path} ${flag}`);
+    }
+    for (const session of [staffSession("manager"), staffSession("accountant"), staffSession("maintenance"), staffSession("admin", { customRole: { assigned: true, nativeRole: "admin" } })]) {
+      const { calls, outcome } = await runManagerLayout(layout, path, session, "on");
+      assert.equal(outcome, "NEXT_NOT_FOUND", JSON.stringify(session));
+      assert.deepEqual(calls, ["session", "headers", "consent", "notFound"], `${JSON.stringify(session)}: refused on the session alone, no flag read`);
+    }
+    // Admitted: the layout goes on as for any v3 page; every business read comes after admission.
+    const admitted = await runManagerLayout(layout, path, staffSession("admin"), "on");
+    assert.equal(admitted.outcome, "rendered");
+    assert.deepEqual(admitted.calls.slice(0, 4), ["session", "headers", "consent", "flag"]);
+    assert.ok(admitted.calls.includes("BUSINESS:loadManagerChrome"));
+  }
+  // Every other path (including neighbours of the gallery) never takes the branch: same calls and outcome as the layout
+  // without the reviewed edit, for every flag state and role.
+  const base = withoutKitGalleryLayoutEdit(layout);
+  for (const path of ["/m", "/m/settings", "/m/settings/components-x", "/m/settings/components/x", "/m/assign"]) {
+    for (const flag of ["on", "off", "throw"] as const) for (const role of ["admin", "manager", "maintenance"]) {
+      const head = await runManagerLayout(layout, path, staffSession(role), flag), before = await runManagerLayout(base, path, staffSession(role), flag);
+      assert.deepEqual(head, before, `${path} ${flag} ${role}`);
+    }
+  }
+  // The defect this branch closes (Codex r1 #1): without it, the OFF gallery path reached cookies, chrome and trial reads.
+  const unfixed = await runManagerLayout(base, "/m/settings/components", staffSession("admin"), "off");
+  for (const read of ["BUSINESS:cookies", "BUSINESS:loadManagerChrome", "BUSINESS:trialBannerFor"]) assert.ok(unfixed.calls.includes(read), read);
 });

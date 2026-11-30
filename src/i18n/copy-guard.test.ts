@@ -4,6 +4,7 @@ import { dirname, join, relative, sep } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { pinProblem } from "../server/exemption-pins";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -556,6 +557,8 @@ test("R16-TONE: strings tone-formal-r16 replaced stay out of rendered copy; ever
     if (value.includes(old)) hits.add(`${relative(root, file)} :: ${old}`);
   }
   assert.deepEqual([...hits].sort(), [...R16_REPLACED_PENDING].sort(), "A new r16-replaced string: use the r16 「改成」 wording. A fixed one: drop it from R16_REPLACED_PENDING.");
+  // The list itself only shrinks without approval (src/server/exemption-pins.ts).
+  assert.equal(pinProblem("r16ReplacedPending", R16_REPLACED_PENDING), null);
 });
 
 // The r16 rules themselves, on Brand 3.0 copy (the brand-v3 lanes and src/components/v3). R16_RULE_PENDING lists the
@@ -606,6 +609,7 @@ test("R16-TONE rules: Brand 3.0 lanes and v3 components follow r16; only the lis
     if (R16_RULES.some(([, rule]) => rule.test(value))) hits.add(`${relative(root, file)}: ${value}`);
   }
   assert.deepEqual([...hits].sort(), [...R16_RULE_PENDING].sort(), "New Brand 3.0 copy follows tone-formal-r16; a fixed string leaves R16_RULE_PENDING.");
+  assert.equal(pinProblem("r16RulePending", R16_RULE_PENDING), null);
   assert.ok(brandV3CopyFiles().some(file => file.endsWith(join("lanes", "brand-v3-kit.ts"))), "the components lane is scanned");
 });
 
@@ -617,4 +621,18 @@ test("R16-TONE rules catch each colloquial form and pass the formal ones", () =>
     "即可登入", "無需回覆", "請確認", "租客已加入", "輪到誰", "了解", "已處理完成。"]) assert.deepEqual(hit(good), [], good);
   for (const old of ["輪到你的事都先收起來了。", "還沒決定", "不用提醒"]) assert.ok(R16_REPLACED.includes(old), old);
   assert.equal(R16_REPLACED.includes("待你回覆"), false, "「不變」 rows are not replaced strings");
+});
+
+test("R16-TONE, mutation: a new violation fails, and so does adding it to a pending list", () => {
+  // A new colloquial Brand 3.0 string is a rule hit that the pending list does not hold…
+  const added = "src/i18n/lanes/brand-v3-synthetic.ts: 還沒有資料";
+  assert.ok(R16_RULES.some(([, rule]) => rule.test("還沒有資料")));
+  assert.notDeepEqual([...R16_RULE_PENDING, added].sort(), [...R16_RULE_PENDING].sort());
+  // …and listing it in the same change fails the pin: growth, or a swap at the same size.
+  assert.match(pinProblem("r16RulePending", [...R16_RULE_PENDING, added]) ?? "", /grew .*needs approval/);
+  assert.match(pinProblem("r16RulePending", [...R16_RULE_PENDING.slice(1), added]) ?? "", /swapped/);
+  assert.match(pinProblem("r16ReplacedPending", [...R16_REPLACED_PENDING, "src/i18n/zh-TW.json :: 還沒決定"]) ?? "", /grew .*needs approval/);
+  // A fix (the list shrinks) only asks for the pin to be lowered.
+  assert.match(pinProblem("r16ReplacedPending", R16_REPLACED_PENDING.slice(1)) ?? "", /shrank .*no approval needed/);
+  assert.match(pinProblem("r16RulePending", R16_RULE_PENDING.slice(1)) ?? "", /shrank .*no approval needed/);
 });

@@ -9,6 +9,9 @@ import ts from "typescript";
 import { brandRoot } from "../lib/brand-root";
 import v2 from "../brand/v2/tokens.json";
 import v3 from "../brand/v3/tokens.json";
+import { execFileSync } from "node:child_process";
+import { KIT_GALLERY_ROUTE, KIT_LAYOUT_ANCHOR, KIT_LAYOUT_BASE, KIT_LAYOUT_EDIT, KIT_LAYOUT_PATH, withoutKitGalleryLayoutEdit } from "./kit-gallery-reviewed-edits";
+import { kitGalleryAdmitted } from "../components/v3/kit/admission";
 
 // Brand 3.0 basic components (hub 07-brand/brand-3.0-1113/components-basic-spec.md, PROPOSED until Ron approves the
 // gallery once): stylesheet contract (§1), isolation from every existing page, the admin-only gallery page (§8),
@@ -390,4 +393,23 @@ test("§2.1 / §6.2 / §7 mounted: disabled and busy refuse clicks; toast timing
   await page.evaluate(undoToast(6));
   await region.getByRole("button", { name: "I" }).click();
   assert.deepEqual([await page.evaluate(() => (window as unknown as { undone?: number }).undone), await region.locator(".v3k-toast").count()], [1, 0]);
+});
+
+test("§8 inherited /m layout: minus exactly the reviewed gallery edit, the layout is byte-identical to its base", () => {
+  const current = read(KIT_LAYOUT_PATH);
+  const base = execFileSync("git", ["show", `${KIT_LAYOUT_BASE}:${KIT_LAYOUT_PATH}`], { encoding: "utf8" });
+  assert.equal(withoutKitGalleryLayoutEdit(current), base);
+  assert.throws(() => withoutKitGalleryLayoutEdit(base), /exactly once/);
+  assert.throws(() => withoutKitGalleryLayoutEdit(current + KIT_LAYOUT_ANCHOR + KIT_LAYOUT_EDIT), /exactly once/);
+  // The inline route test and admission rule are the shared ones (the layout cannot import the kit module without
+  // changing every test that compiles it): same route identity, same native-admin rule.
+  assert.ok(KIT_LAYOUT_EDIT.includes(`/${KIT_GALLERY_ROUTE.source}/.test(path)`));
+  for (const path of ["/m/settings/components", "/m/settings/components/"]) assert.match(path, KIT_GALLERY_ROUTE);
+  for (const path of ["/m/settings", "/m/settings/components/x", "/m/settings/componentsx"]) assert.doesNotMatch(path, KIT_GALLERY_ROUTE);
+  const inline = new Function("session", `return session.kind === "staff" && session.role === "admin" && session.customRole?.assigned !== true;`) as (s: unknown) => boolean;
+  assert.match(KIT_LAYOUT_EDIT, /session\.kind === "staff" && session\.role === "admin" && session\.customRole\?\.assigned !== true && await brandV3EnabledForOrg\(session\.orgId\)/);
+  for (const kind of ["staff", "owner", "tenant"]) for (const role of ["admin", "manager", "accountant", "maintenance", null]) for (const assigned of [undefined, false, true]) {
+    const session = { kind, role, customRole: assigned === undefined ? undefined : { assigned } } as Parameters<typeof kitGalleryAdmitted>[0];
+    assert.equal(inline(session), kitGalleryAdmitted(session), JSON.stringify(session));
+  }
 });
