@@ -1,6 +1,10 @@
+import { Suspense } from "react";
 import { SigningHome3 } from "@/components/esign-signer-v3-route";
 import { OwnerHomeV3 } from "@/components/v3/owner/home";
 import { OwnerUnitsView } from "@/components/v3/owner/units";
+import { OWNER_OVERVIEW_HREF, OwnerSummaryLoading, ownerOverviewLandingHref } from "@/components/v3/owner/overview";
+import { OwnerSummaryRow } from "@/components/v3/o/overview/page";
+import { ownerHomeV1EnabledForOrg } from "@/server/b062-owner-overview";
 import { ownerLanding } from "@/components/v3/notifications/owner-landing";
 import { ownerUnits } from "@/server/b092-owner-units";
 import { ownerHomeEstimates } from "@/server/owner-home-v3";
@@ -15,6 +19,7 @@ import { moneyLabel } from "@/server/format";
 import { ownerHome } from "@/server/queries";
 import { displaySampleName } from "@/server/sandbox-data";
 import { getSession } from "@/server/session";
+import { redirect } from "next/navigation";
 
 export const dynamic = "force-dynamic";
 
@@ -60,21 +65,31 @@ export default async function OwnerHomePage({ searchParams }: { searchParams: Pr
   );
   if (!v3) return legacy;
   const state = await ownerHomeEstimates(session);
+  // B-062 (PENDING-RON PR-008 a): owner_home_v1 OFF, or a failed lookup, renders 首頁 exactly as before.
+  const overview = await ownerHomeV1EnabledForOrg(session.orgId);
   const params = (await searchParams) ?? {};
   // B-064 notification landing (via=n only): N-DEEP, O-EST, the unit page, or 首頁 with the PLT-43-AC8 line.
   const landing = await ownerLanding(session, params, state.status === "ready" ? state.rows.map(row => row.ticketId) : null, privacy.name);
   if (landing.kind === "denied") return landing.page;
+  // B-062 OWN-29-AC6 / OWN-33-AC1: while 總覽 is live the property parent is 總覽, scrolled to that property's 我的物件.
+  if (overview && landing.kind === "parent") redirect(ownerOverviewLandingHref(params, landing.property));
   const estimate = landing.kind === "estimate" ? landing.ticket : landing.kind === "parent" ? undefined : params.estimate;
   return <>
     {landing.kind === "parent" ? landing.notice : null}
     {/* PLT-52-AC6…AC8: the O-EST relay reuses the TK-RELAY rail styles (ON-only asset, like /m/tickets/[id]). */}
     {/* eslint-disable-next-line @next/next/no-css-tags -- ON-only stylesheet, scoped to html[data-brand-v3] */}
     <link rel="stylesheet" href="/brand/v3/ticket-relay.css" />
+    {/* eslint-disable-next-line @next/next/no-css-tags -- ON-only stylesheet, scoped to html[data-brand-v3] */}
+    {overview ? <link rel="stylesheet" href="/brand/v3/owner-overview.css" /> : null}
+    {/* B-062 O-HOME / O-EMPTY / O-STATES: the summary row streams in (a skeleton with no amount meanwhile) and shows
+        only with data; 「看總覽」 on O-EMPTY while 總覽 is live (owner_home_v1). */}
     <OwnerHomeV3 name={session.name} locale={session.locale} state={state} estimate={typeof estimate === "string" ? estimate : undefined}
-      firm={privacy.name} signing={await SigningHome3({ session })} />
+      firm={privacy.name} signing={await SigningHome3({ session })} overviewHref={overview ? OWNER_OVERVIEW_HREF : undefined}
+      summary={overview ? <Suspense fallback={<OwnerSummaryLoading />}><OwnerSummaryRow session={session} /></Suspense> : undefined} />
     {/* B-092 RO-UNITS (OWN-33, OQ-095): 「我的物件」 replaces the interim tenant card under v3 (首頁 until 總覽 exists).
         Unauthorised spaces are absent and no phone is shown (phones belong to the RO-UNIT panel). */}
-    {state.status === "ready" ? <OwnerUnitsView result={await ownerUnits(session)} locale={session.locale}
+    {/* B-062 OWN-33-AC1/AC3: while 總覽 is live (owner_home_v1) 「我的物件」 sits below its cards and leaves 首頁. */}
+    {state.status === "ready" && !overview ? <OwnerUnitsView result={await ownerUnits(session)} locale={session.locale}
       anchorProperty={landing.kind === "parent" ? landing.property : undefined} /> : null}
   </>;
 }
