@@ -21,6 +21,7 @@ import { WideStatus } from "../wide-status";
 import type { LeaseEndView } from "./lease-end";
 import { fill, mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
 import { RejectedToast } from "./rejected-toast";
+import { ConfirmScreenshot } from "./screenshot";
 import type { RejectedHistory } from "../../../../server/b169-history";
 import { ManagerStatusTag } from "../status-tag";
 
@@ -78,7 +79,8 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
       {open ? open.state !== "ready" ? <span className="v3-money-sub" role="status" data-testid="money-rejected-history-failed">{c169.readFailed}</span>
         : <span className="v3-r169-history" data-testid="money-rejected-history"><span className="v3-money-sub">{c169.historyLead}</span>
           {open.lines.map(line => { const t = historyTime(line.at); return <span className="v3-r169-history-line" key={line.id} data-report-id={line.id}>
-            <b>{fill(c169.historyLine, { tenant: displaySampleName(line.tenant ?? ""), amount: moneyLabel(line.amountMinor, line.currency, locale) })}</b>{" "}
+            {line.screenshot ? <ConfirmScreenshot paymentId={line.id} view="history" /> : null}
+            <b>{fill(c169.historyLine, { tenant: displaySampleName(line.tenant ?? ""), amount: moneyLabel(line.amountMinor, line.currency, locale) })}{line.screenshot ? c169.historyShot : ""}</b>{" "}
             <ManagerStatusTag status="未通過" data-testid="money-rejected-tag">{c169.rejectedTag}</ManagerStatusTag>
             <span className="v3-money-sub" data-testid="money-rejected-reason">{line.reason}</span>
             <span className="v3-money-sub">{`${t.month}/${t.day} ${t.hour}:${t.minute}`}</span></span>; })}</span> : null}

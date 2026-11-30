@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261130130000_mgt169_rejection_row.sql": {
+    addOnly: false,
+    reason: "MGT-169-AC3 (Codex r3 / Ron PR-103): one nullable payments.rejected_row_invoice_id with a same-organization FK to invoices, a CHECK that only a rejected payment carries it, and a partial index. Conservatively not add-only under the manifest constraint rule; every existing row is NULL. Written only by the 3.0 quiet rejection in the same UPDATE; no trigger, function, grant, policy, flag, backfill or outbound change.",
+  },
   "supabase/migrations/20261130100000_b041_sa2_2_primitives.sql": {
     addOnly: false,
     reason: "B-041 S-a2.2 / PLT-34, design r3 sections 3, 5, 8.2 and 9: inert primitives. Adds app.lock_line_owner (seed 41 canonical provider/hash advisory lock) and its key function app.line_owner_lock_key and app.require_active_line_owner (defined, not called), service_role-only EXECUTE grants, BEFORE INSERT OR UPDATE write guards on the empty app.staff_line_bindings and app.session_contexts (UPDATE path NOWAIT only: the row is held first), and two disabled flag rows (multi_login_context, multi_login_methods). Not add-only: new grants and flag-row inserts, and the guards add constraints on writes. No caller, existing-function, existing-row or outbound change.",

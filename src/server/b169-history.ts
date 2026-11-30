@@ -6,6 +6,7 @@ import { can } from "./perms";
 import { isUuid } from "./repair-rules";
 import type { Session } from "./types";
 import { rejectedTargetsCte } from "./b3-money-month";
+import { screenshotListed, screenshotsEnabledForOrg } from "./b086-screenshots";
 
 /**
  * MGT-169-AC3 (R35-REJ-DONE; R10-PAY-SHOT-HIST pattern): one money month row's 看紀錄 of reports that were not accepted
@@ -14,7 +15,9 @@ import { rejectedTargetsCte } from "./b3-money-month";
  * P-ACC (pay.record, the key that confirms or rejects); everyone else, tenants included, is forbidden. Read only, as the
  * signed-in staff member (RLS), scoped to the session's organization; nothing is written or sent.
  */
-export type RejectedHistoryLine = { id: string; tenant: string | null; amountMinor: string; currency: string; at: string; reason: string };
+export type RejectedHistoryLine = { id: string; tenant: string | null; amountMinor: string; currency: string; at: string; reason: string;
+  /** R10-PAY-SHOT-HIST / MGT-156-AC6: this viewer may see the report's screenshot (B-086 'history' rules). */
+  screenshot?: boolean };
 export type RejectedHistory = { state: "forbidden" | "unavailable" } | { state: "ready"; lines: RejectedHistoryLine[] };
 export const REJECTED_HISTORY_LIMIT = 20;
 
@@ -30,7 +33,8 @@ SELECT p.id::text, c.display_name AS tenant, p.amount_minor::text AS "amountMino
    AND p.id IN (SELECT t.id FROM rejected_targets t WHERE t.lease_id = $2 AND t.month = $3::date)
  ORDER BY p.updated_at DESC, p.id DESC LIMIT $4`;
 
-export async function rejectedReportHistory(input: Session, leaseId: string, month: string, deps: { transaction?: typeof tx } = {}): Promise<RejectedHistory> {
+type HistoryDeps = { transaction?: typeof tx; shots?: (orgId: string) => Promise<boolean>; listed?: typeof screenshotListed };
+export async function rejectedReportHistory(input: Session, leaseId: string, month: string, deps: HistoryDeps = {}): Promise<RejectedHistory> {
   try {
     const session = await guardEffectiveSession(input, "pay.record");
     if (session.kind !== "staff" || session.needsSandbox || !can(session, "pay.record")) return { state: "forbidden" };
@@ -39,6 +43,11 @@ export async function rejectedReportHistory(input: Session, leaseId: string, mon
       await client.query("SET LOCAL statement_timeout = '2s'");
       return (await client.query<RejectedHistoryLine>(REJECTED_HISTORY_SQL, [session.orgId, leaseId, `${month}-01`, REJECTED_HISTORY_LIMIT])).rows;
     }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
+    // The screenshot (MGT-156-AC6: a rejected report keeps its image) only while tenant_payment_screenshots is ON, under
+    // B-086's own read rules; a failed check shows the entry without it.
+    if (lines.length && await (deps.shots ?? screenshotsEnabledForOrg)(session.orgId)) {
+      for (const line of lines) line.screenshot = await (deps.listed ?? screenshotListed)(session, line.id).catch(() => false);
+    }
     return { state: "ready", lines };
   } catch (error) {
     if (error instanceof FlowError && error.key === "errors.forbidden") return { state: "forbidden" };

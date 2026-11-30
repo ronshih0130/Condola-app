@@ -375,3 +375,103 @@ test("Codex r2 #4: a stale preview is rejected_conflict, writes nothing, and its
   assert.equal(await invoicesFor(f.one), 0);
   await flags();
 });
+
+// ---- Codex r3 (Ron PR-103 「Fix + 4th round」) ---------------------------------------------------------------------
+
+const storedRow = async (id: string) => (await db.query<{ invoice: string | null }>("SELECT rejected_row_invoice_id::text AS invoice FROM payments WHERE id=$1", [id])).rows[0].invoice;
+const aprilInvoice = async (lease: string) => (await db.query<{ id: string }>("SELECT id::text FROM invoices WHERE lease_id=$1 AND period_start='2090-04-01'", [lease])).rows[0].id;
+
+test("Codex r3 #1: the row is stored at rejection; B-124-stopping that bill later never moves the rejection to the next month", async () => {
+  await flags();
+  const f = await reportLease();
+  const id = await report(f.a.s, f.lease);
+  assert.deepEqual(await rejectReport(staff.manager, { paymentId: id, reason: "Synthetic: wrong amount" }), { ok: true });
+  const april = await aprilInvoice(f.lease);
+  assert.equal(await storedRow(id), april, "stored in the rejecting transaction: the oldest unpaid bill (April)");
+  const log = async (month: string) => (await moneyMonthChangeLines(staff.manager, { month, reportIds: [], rejected: true })).rejectedLog?.includes(f.lease) ?? false;
+  const history = async (month: string) => { const h = await rejectedReportHistory(staff.admin, f.lease, month); if (h.state !== "ready") throw new Error(h.state); return h.lines.map(l => l.id); };
+  assert.deepEqual([await log("2090-04"), await log("2090-05")], [true, false]);
+  // Repro: the April bill is stopped (void) afterwards. The B-124 stop gateway also needs an ended lease, so this
+  // fixture writes exactly the rows it writes, in one transaction (stop command, stop row with this txid, then the bill),
+  // which the real b124_invoice_stop_guard admits. No guard is bypassed.
+  await db.query("BEGIN");
+  try {
+    const request = randomUUID(), actor = staff.admin.userId;
+    await db.query(`INSERT INTO app.b124_stop_commands(org_id,actor_id,request_id,lease_id,bill_month,kind,reason_digest,invoice_ids,outcome)
+      VALUES($1,$2,$3,$4,'2090-04-01','void',$5,ARRAY[$6::uuid],'stopped')`, [ORG_ID, actor, request, f.lease, "a".repeat(64), april]);
+    await db.query(`INSERT INTO app.b124_invoice_stops(org_id,lease_id,invoice_id,bill_month,actor_id,request_id,kind,reason,amount_minor,currency,tx_id)
+      VALUES($1,$2,$3,'2090-04-01',$4,$5,'void','Synthetic: billed in error',100000,'TWD',txid_current())`, [ORG_ID, f.lease, april, actor, request]);
+    await db.query("UPDATE invoices SET status='void', voided_at=clock_timestamp(), void_reason='b124:stopped' WHERE id=$1", [april]);
+    await db.query("COMMIT");
+  } catch (error) { await db.query("ROLLBACK"); throw error; }
+  assert.equal(await storedRow(id), april, "never recomputed");
+  assert.deepEqual([await log("2090-04"), await log("2090-05")], [true, false], "the stopped bill keeps its own 看紀錄; May never shows it");
+  assert.deepEqual(await history("2090-04"), [id]);
+  assert.deepEqual(await history("2090-05"), [], "the newer month does not show the rejection");
+  assert.equal((await moneyMonthChangeLines(staff.manager, { month: "2090-05", reportIds: [], rejected: true })).rejected?.[f.lease], undefined, "nor its temporary line");
+});
+
+test("Codex r3 #1: a legacy rejection stores no row and is shown in no row's 看紀錄 (rule: no stored bill, no entry)", async () => {
+  await flags();
+  const f = await reportLease();
+  const id = await report(f.a.s, f.lease);
+  await rejectPayment(staff.manager, id, "Synthetic: legacy");
+  assert.equal(await storedRow(id), null);
+  for (const month of ["2090-04", "2090-05"]) {
+    assert.ok(!(await moneyMonthChangeLines(staff.manager, { month, reportIds: [], rejected: true })).rejectedLog?.includes(f.lease), month);
+    assert.deepEqual(await rejectedReportHistory(staff.admin, f.lease, month), { state: "ready", lines: [] });
+  }
+  await assert.rejects(db.query("UPDATE payments SET rejected_row_invoice_id=$2 WHERE id=$1", [await report(f.a.s, f.lease), await aprilInvoice(f.lease)]),
+    (e: unknown) => (e as { code?: string }).code === "23514", "only a rejected payment carries a row");
+});
+
+test("Codex r3 #2 (MGT-156-AC6): 看紀錄 keeps the rejected report's screenshot for P-ADM / P-MGR; P-ACC, maintenance, the tenant and another organization cannot fetch it", async () => {
+  await flags();
+  await db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"tenant_payment_screenshots\":true}'::jsonb WHERE id=$1", [ORG_ID]);
+  await db.query(`INSERT INTO platform_settings(key,value) VALUES('tenant_payment_screenshots',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text,$2::text)))
+    ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`, [ORG_ID, ORG2_ID]);
+  const { createHash } = await import("node:crypto");
+  const { openScreenshot, screenshotListed } = await import("./b086-screenshots");
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]), hash = createHash("sha256").update(png).digest("hex");
+  // A tenant report with a screenshot through the real B-086 gateways (prepare, bytes, submit).
+  const f = await reportLease();
+  const gw = async (name: string, args: unknown[]) => {
+    const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect();
+    try {
+      await c.query("BEGIN");
+      // As the gateways' owner (the migration role), with the tenant's identity claims: no role switch.
+      await c.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)", [f.a.s.userId, ORG_ID]);
+      const all = [ORG_ID, ORG_ID, "live", f.a.s.sessionId, ...args];
+      const r = (await c.query(`SELECT app.${name}(${all.map((_, n) => `$${n + 1}`).join(",")}) r`, all)).rows[0].r;
+      await c.query("COMMIT"); return r as Record<string, unknown>;
+    } finally { await c.end(); }
+  };
+  const intent = (await gw("b086_prepare", [randomUUID(), f.lease, null, "image/png", png.length])).intentId as string;
+  await gw("b086_bytes", [intent, hash]);
+  const id = (await gw("b086_submit", [f.lease, intent, 50000, "2090-04-03", "12345", ""])).paymentId as string;
+  assert.deepEqual(await rejectReport(staff.manager, { paymentId: id, reason: "Synthetic: unreadable transfer" }), { ok: true });
+  const read = async () => png;
+  for (const role of ["admin", "manager"] as const) {
+    const h = await rejectedReportHistory(staff[role], f.lease, "2090-04");
+    assert.equal(h.state, "ready"); if (h.state !== "ready") return;
+    assert.deepEqual(h.lines.map(l => [l.id, l.screenshot]), [[id, true]], role);
+    const file = await openScreenshot(staff[role], { paymentId: id, view: "history" }, { read });
+    assert.ok(file && Buffer.from(file.bytes).equals(png), `${role} fetches the image`);
+  }
+  // P-ACC sees the entry without the image (MGT-136-AC4: never the screenshot).
+  const acc = await rejectedReportHistory(staff.accountant, f.lease, "2090-04");
+  assert.equal(acc.state === "ready" && acc.lines[0]?.screenshot, false);
+  assert.equal(await screenshotListed(staff.accountant, id), false);
+  assert.equal(await openScreenshot(staff.accountant, { paymentId: id, view: "history" }, { read }), null);
+  assert.equal(await screenshotListed(staff.maintenance, id).catch(() => false), false);
+  assert.equal(await openScreenshot(staff.maintenance, { paymentId: id, view: "history" }, { read }).catch(() => null), null, "maintenance");
+  assert.equal(await openScreenshot(f.a.s, { paymentId: id, view: "history" }, { read }).catch(() => null), null, "the tenant has no history view");
+  const sid = randomUUID(), consent = buildStoredConsent("signup");
+  await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [sid, USERS.coastAdmin, randomUUID()]);
+  const other: Session = { userId: USERS.coastAdmin, sessionId: sid, email: "", name: "coast", kind: "staff", role: "admin", orgId: ORG2_ID, liveOrgId: ORG2_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null, consent };
+  assert.equal(await openScreenshot(other, { paymentId: id, view: "history" }, { read }).catch(() => null), null, "another organization");
+  assert.deepEqual(await rejectedReportHistory(other, f.lease, "2090-04"), { state: "ready", lines: [] });
+  await db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"tenant_payment_screenshots\":false}'::jsonb WHERE id=$1", [ORG_ID]);
+  const off = await rejectedReportHistory(staff.admin, f.lease, "2090-04");
+  assert.equal(off.state === "ready" && off.lines[0]?.screenshot, undefined, "screenshots OFF: the entry without the image");
+});

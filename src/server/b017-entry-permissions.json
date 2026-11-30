@@ -484,6 +484,7 @@
   "src/server/b169-bills.ts#readBillPreview": "stmt.generate",
   "src/server/b169-bills.ts#generateBills": "stmt.generate",
   "src/server/b169-history.ts#rejectedReportHistory": "pay.record",
+  "src/server/b086-screenshots.ts#screenshotListed": "pay.record",
   "src/server/b059-maint-unit-assign.ts#assignList": "props.edit",
   "src/server/b059-maint-unit-assign.ts#assignEdit": "props.edit",
   "src/server/b059-maint-unit-assign.ts#saveAssign": "props.edit",

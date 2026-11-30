@@ -318,3 +318,30 @@ test("Codex r1 #3 / r2 #1 (MGT-169-AC3): 看紀錄 stays on the row whenever the
   assert.doesNotMatch(money({ changes: { ...changes, rejectedLog: [id(9)] }, rejectedHistory: history }), /看紀錄|未通過/, "without daily_ops_pay_confirm nothing shows");
   assert.doesNotMatch(money({ payConfirm: true }), />看紀錄</, "no rejected report on the lease: no link");
 });
+
+// ---- Codex r3 ---------------------------------------------------------------------------------------------------------
+test("Codex r3 #1: the quiet writer stores the row's bill in the rejecting UPDATE; the readers read it and never recompute", () => {
+  const writer = readFileSync("src/server/domain.ts", "utf8");
+  assert.match(writer, /UPDATE payments SET status='rejected',rejected_reason=\$2,rejected_row_invoice_id=\(\$\{REJECTED_ROW_SQL\}\) WHERE id=\$1 AND org_id=\$3 AND status='submitted'/);
+  assert.match(writer, /: await client\.query\(`UPDATE payments SET status='rejected',rejected_reason=\$2 WHERE id=\$1 AND org_id=\$3 AND status='submitted'`/, "the legacy UPDATE is unchanged");
+  const readers = readFileSync("src/server/b3-money-month.ts", "utf8");
+  const cte = readers.slice(readers.indexOf("export const rejectedTargetsCte"), readers.indexOf("/** R35-REJ-DONE"));
+  assert.match(cte, /p\.rejected_row_invoice_id IS NOT NULL/); assert.match(cte, /i\.id = r\.rejected_row_invoice_id/);
+  assert.doesNotMatch(cte, /payment_allocations|confirmed_at|sum\(/, "no attachment is recomputed at read time");
+  const sql = readFileSync("supabase/migrations/20261130130000_mgt169_rejection_row.sql", "utf8");
+  assert.match(sql, /ADD COLUMN IF NOT EXISTS rejected_row_invoice_id uuid;/);
+  assert.match(sql, /FOREIGN KEY \(org_id, rejected_row_invoice_id\) REFERENCES public\.invoices\(org_id, id\)/);
+  assert.doesNotMatch(sql.replace(/^--.*$/gm, ""), /(?<!IS )NOT NULL|GRANT|CREATE (OR REPLACE )?FUNCTION|CREATE TRIGGER|UPDATE |INSERT /, "additive DDL only");
+});
+test("Codex r3 #2 (R10-PAY-SHOT-HIST, MGT-156-AC2/AC6): a line with a viewable screenshot shows the image (history view) and 「・附截圖」; without, neither", () => {
+  const line = { id: id(11), tenant: "王小明", amountMinor: "1000000", currency: "TWD", at: "2026-11-13T02:05:00.000000Z", reason: "金額不符。" };
+  const render = (screenshot?: boolean) => money({ payConfirm: true, changes: { ...changes, rejectedLog: [id(9)] },
+    rejectedHistory: { leaseId: id(9), data: { state: "ready", lines: [{ ...line, ...(screenshot === undefined ? {} : { screenshot }) }] } } });
+  const shot = render(true);
+  assert.match(strip(shot), /王小明送出回報 NT\$10,000・附截圖 未通過/);
+  assert.ok(shot.includes(`/api/payment-report-screenshots/${id(11)}?view=history&amp;retry=0`), "the existing B-086 route, history view");
+  for (const html of [render(false), render()]) {
+    assert.doesNotMatch(html, /附截圖|payment-report-screenshots/);
+    assert.match(strip(html), /王小明送出回報 NT\$10,000 未通過/);
+  }
+});
