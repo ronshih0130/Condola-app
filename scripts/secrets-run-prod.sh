@@ -27,8 +27,9 @@
 # condola-prod-*.env.age cannot be told apart. Cloudflare tokens and account ids are
 # opaque, so only the file name and the condola-staging value check guard it. The
 # effect is bounded: wr-prod always pins --env production and this repo's
-# wrangler.jsonc, so a staging token can only fail against production, never target
-# staging. Bundle provenance rests on the operator's file handling.
+# wrangler.jsonc, so it still targets production, never staging; authentication
+# with a mixed-up token may succeed or fail depending on that token's permissions.
+# Bundle provenance rests on the operator's file handling.
 set -euo pipefail
 set +x
 umask 077
