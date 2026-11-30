@@ -162,10 +162,10 @@ const snoozeCopy = {
 export type SnoozeCopy = typeof snoozeCopy["zh-TW"];
 export function brandV3SnoozeCopy(locale: Locale): SnoozeCopy { return snoozeCopy[locale]; }
 
-// OV-SH-PHONE / OV-SH-NONAME. Interim owner navigation until O-HOME and the overview ship.
+// OV-SH-PHONE / OV-SH-NONAME. Owner navigation; 總覽 is the OWN-27-AC5 tab (B-062 O-OVW).
 const ownerShellCopy = {
-  "zh-TW": { home: "首頁", statements: "月報", context: "{name} 你好｜管理方：{company}", contextNoName: "管理方：{company}" },
-  en: { home: "Home", statements: "Monthly statements", context: "Hello {name} · Managed by: {company}", contextNoName: "Managed by: {company}" },
+  "zh-TW": { home: "首頁", overview: "總覽", statements: "月報", context: "{name} 你好｜管理方：{company}", contextNoName: "管理方：{company}" },
+  en: { home: "Home", overview: "Overview", statements: "Monthly statements", context: "Hello {name} · Managed by: {company}", contextNoName: "Managed by: {company}" },
 };
 export function brandV3OwnerShellCopy(locale: Locale) { return ownerShellCopy[locale]; }
 

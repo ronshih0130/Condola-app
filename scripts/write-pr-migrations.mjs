@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261130120000_b062_owner_home_v1_flag.sql": {
+    addOnly: false,
+    reason: "B-062 O-HOME summary row / O-OVW 總覽 (OWN-27), PENDING-RON PR-008 option a: one disabled flag row (owner_home_v1, enabled false, empty allowlist, ON CONFLICT DO NOTHING). Not add-only: a flag-row insert. No table, function, grant, existing-row, data or outbound change; the Worker reads it fail-closed, so either order of apply is safe.",
+  },
   "supabase/migrations/20261130110000_b041_sa2_3_line_writer_locks.sql": {
     addOnly: false,
     reason: "B-041 S-a2.3 / PLT-34, design r3 sections 3 and 8.2: replaces the latest bodies of app.b033_link, app.b101_match, app.b101_review and app.b033_liff_remember so they take the one canonical app.lock_line_owner provider/hash lock (retiring the seed 33 channel+hash and seed 101 hash keys) and, only when an owner row exists, the owner gate; adds app.line_owner_gate and a BEFORE INSERT OR UPDATE owner guard on public.line_account_links. Not add-only: rewrites existing function behavior and adds a trigger on an existing table. Same signatures and grants; no flag, data or outbound change; with no owner rows every result is unchanged. Matching Worker (vendor-scope/vendor-job-routes lock) required.",

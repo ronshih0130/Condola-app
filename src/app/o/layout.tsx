@@ -14,6 +14,7 @@ import { requireCurrentConsent } from "@/server/consent-gate";
 import { ownerPropertyNames } from "@/server/queries";
 import { repairApprovalsEnabled } from "@/server/repair-approval";
 import { ownerRulesAvailable } from "@/server/b094-owner-rules";
+import { ownerHomeV1EnabledForOrg, ownerOverviewLayoutBypass } from "@/server/b062-owner-overview";
 import { getSession } from "@/server/session";
 
 export const dynamic = "force-dynamic";
@@ -24,6 +25,8 @@ export default async function OwnerLayout({ children }: { children: React.ReactN
   if (session.kind !== "owner") redirect("/m");
   const path = (await headers()).get("x-pathname") || "";
   await requireCurrentConsent(session, "page", path || "/o");
+  // B-062 (B-071 S2 precedent): static 總覽 route identity before any layout data read; OFF → the page alone (its 404).
+  if (await ownerOverviewLayoutBypass(session.orgId, path)) return children;
   const properties = await ownerPropertyNames(session);
   const repairPolicyIds = await ownerRepairPolicyEntryIds(session, properties.map(property => property.id));
   if (await brandV3EnabledForOrg(session.orgId)) {
@@ -34,9 +37,11 @@ export default async function OwnerLayout({ children }: { children: React.ReactN
     const decided = await repairApprovalsEnabled(session.orgId).catch(() => false);
     // RO-MORE: 授權規則 only while owner_rules is live for this owner; a failed read hides it.
     const rules = await ownerRulesAvailable(session);
+    // B-062 O-OVW: the 總覽 tab only while owner_home_v1 is on (brand_v3 is already on here); a failed read hides it.
+    const overview = await ownerHomeV1EnabledForOrg(session.orgId);
     return <OwnerShellV3 {...await readLineSwitchForShell(session.orgId, "owner")} locale={session.locale} name={session.name} firm={firm.name}
       canSwitchToTenant={Boolean(session.portals?.owner && session.portals.tenant)}
-      navigation={ownerNavigationV3(session, properties, repairPolicyIds, admission, Boolean(receiptTitle), decided, rules)}>{children}</OwnerShellV3>;
+      navigation={ownerNavigationV3(session, properties, repairPolicyIds, admission, Boolean(receiptTitle), decided, rules, overview)}>{children}</OwnerShellV3>;
   }
   return <OwnerNav properties={properties} repairPolicyIds={repairPolicyIds} {...(v2 ? { v2: true } : {})}>{children}</OwnerNav>;
 }

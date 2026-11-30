@@ -17,6 +17,7 @@ import * as partyRelay from "../components/v3/party-relay";
 import * as ticketRelayLane from "../i18n/lanes/brand-v3-ticket-relay";
 import * as partyRelayLane from "../i18n/lanes/brand-v3-party-relay";
 import type { EstimateRow, OwnerHomeState } from "../components/v3/owner/home";
+import * as overviewFlag from "./b062-owner-overview";
 
 const requireHere = createRequire(import.meta.url);
 const source = (path: string) => readFileSync(path, "utf8");
@@ -211,7 +212,7 @@ test("O-HOME / O-EST-DONE: removal after a decided close; pending deep link admi
 
 const actor = { kind: "owner", name: "林小姐", locale: "zh-TW", orgId: "org" };
 const Stub = () => <span />;
-function pageMocks(v3: boolean, pending = [row]) {
+function pageMocks(v3: boolean, pending = [row], overview: boolean | "throws" = false, reads: string[] = []) {
   return {
     "@/server/session": { getSession: async () => actor },
     "@/server/consent-gate": { requireCurrentConsent: async () => {} },
@@ -238,6 +239,13 @@ function pageMocks(v3: boolean, pending = [row]) {
     "@/components/v3/notifications/owner-landing": { ownerLanding: async () => ({ kind: "none" }) },
     // B001-S3 signer UI: the 3.0 signing card on 首頁; these renders have no 3.0 signing (OFF parity unchanged).
     "@/components/esign-signer-v3-route": { SigningHome3: async () => null },
+    // B-062 O-HOME summary row (OWN-27-AC1/AC2) and the live 總覽 link on O-EMPTY.
+    "@/components/v3/owner/overview": { OWNER_OVERVIEW_HREF: "/o/overview", OwnerSummaryLoading: () => <i data-summary-loading="" />,
+      ownerOverviewLandingHref: (_params: unknown, property: string) => `/o/overview?property=${property}#owner-property-${property}` },
+    "@/components/v3/o/overview/page": { OwnerSummaryRow: ({ session }: { session: unknown }) => { reads.push("summary"); return <a data-summary-row={session === actor ? "actor" : "other"} href="/o/overview" />; } },
+    // B-062 (PENDING-RON PR-008 a): the real fail-closed predicate over a recording lookup.
+    "@/server/b062-owner-overview": { ownerHomeV1EnabledForOrg: (orgId: string) => overviewFlag.ownerHomeV1EnabledForOrg(orgId, async id => {
+      reads.push(`owner_home_v1:${id}`); if (overview === "throws") throw new Error("flag lookup failed"); return overview; }) },
   };
 }
 const pageFunction = (text: string, mocks: Record<string, unknown>) => compile(text, mocks).default as (props?: unknown) => Promise<React.ReactNode>;
@@ -264,12 +272,52 @@ test("FE-OWNEMPTY: no interim tenant box without tenants; one 首頁 at most; OF
     assert.match(html, /data-owner-units="ready"/);
     assert.equal(html.includes("林小姐，目前沒有待你處理的事項。"), pending.length === 0);
     assert.equal(html.includes('data-testid="owner-empty"'), pending.length === 0);
+    // Spec-Change: B-062 O-HOME / O-EMPTY (screens.md; OWN-26-AC6, OWN-27-AC1/AC2, OWN-33-AC1/AC3), owner_home_v1 ON:
+    // the summary row sits in the owner-summary slot before the task card, O-EMPTY's 「看總覽」 links to the live 總覽,
+    // and 「我的物件」 has left 首頁 for 總覽.
+    const on = renderToStaticMarkup(await pageFunction(source("src/app/o/page.tsx"), { ...pageMocks(true, pending, true), ...noTenants })({ searchParams: Promise.resolve({}) }));
+    assert.ok(on.indexOf('data-summary-row="actor"') > -1 && on.indexOf('data-testid="owner-summary"') < on.indexOf("owner-task-card"));
+    assert.equal(on.includes('<a class="owner-text-link" href="/o/overview">看總覽</a>'), pending.length === 0);
+    assert.match(on, /href="\/brand\/v3\/owner-overview\.css"/);
+    assert.doesNotMatch(on, /data-owner-units/);
   }
   const before = execFileSync("git", ["show", "7adc7c343dd3f408655a815cf19b49b669e9f6ad:src/app/o/page.tsx"], { encoding: "utf8" });
   const off = { ...pageMocks(false), ...noTenants };
   const baseline = renderToStaticMarkup(await pageFunction(before, off)({ searchParams: Promise.resolve({}) }));
   assert.equal(renderToStaticMarkup(await pageFunction(source("src/app/o/page.tsx"), off)({ searchParams: Promise.resolve({}) })), baseline);
   assert.match(baseline, /<table class="t"><tbody><\/tbody><\/table>/);
+});
+test("B-062 / PR-008 a: brand_v3 ON with owner_home_v1 OFF or a failed lookup renders 首頁 byte-identical to origin/main", async () => {
+  // Spec-Change: PENDING-RON PR-008 option a (coordinator 2026-11-29): the summary row, 「看總覽」 and the stylesheet only while ON.
+  const base = execFileSync("git", ["show", "135bb2ea8da6cdfb2a2e280b0e9f440f070bbdda:src/app/o/page.tsx"], { encoding: "utf8" });
+  for (const pending of [[], [row]]) for (const overview of [false, "throws"] as const) {
+    const reads: string[] = [];
+    const before = renderToStaticMarkup(await pageFunction(base, pageMocks(true, pending, overview, reads))({ searchParams: Promise.resolve({}) }));
+    assert.deepEqual(reads, [], "the base page reads no flag");
+    const after = renderToStaticMarkup(await pageFunction(source("src/app/o/page.tsx"), pageMocks(true, pending, overview, reads))({ searchParams: Promise.resolve({}) }));
+    assert.equal(after, before, `owner_home_v1 ${overview}, ${pending.length} rows`);
+    assert.deepEqual(reads, ["owner_home_v1:org"], "one flag lookup, no summary read");
+    assert.doesNotMatch(after, /owner-summary|owner-overview\.css|\/o\/overview/);
+  }
+  const reads: string[] = [];
+  const on = renderToStaticMarkup(await pageFunction(source("src/app/o/page.tsx"), pageMocks(true, [], true, reads))({ searchParams: Promise.resolve({}) }));
+  assert.deepEqual(reads, ["owner_home_v1:org", "summary"]);
+  assert.match(on, /data-summary-row="actor"/);
+  // B-064 OWN-29-AC6: a property parent landing goes to 總覽 (scrolled to the property) only while ON; OFF is unchanged.
+  const P = "66666666-6666-4666-8666-666666666666";
+  const parent = { "@/components/v3/notifications/owner-landing": { ownerLanding: async () => ({ kind: "parent", property: P, notice: <i data-notice="" /> }) } };
+  for (const overview of [false, "throws"] as const) {
+    const props = { searchParams: Promise.resolve({ via: "n", property: P }) };
+    const before = renderToStaticMarkup(await pageFunction(base, { ...pageMocks(true, [], overview), ...parent })(props));
+    assert.equal(renderToStaticMarkup(await pageFunction(source("src/app/o/page.tsx"), { ...pageMocks(true, [], overview), ...parent })(props)), before);
+    assert.match(before, /data-notice=""/);
+  }
+  await assert.rejects(pageFunction(source("src/app/o/page.tsx"), { ...pageMocks(true, [], true), ...parent })({ searchParams: Promise.resolve({ via: "n", property: P }) }),
+    new RegExp(`REDIRECT:/o/overview\\?property=${P}#owner-property-${P}`));
+  // brand_v3 OFF never reads owner_home_v1.
+  const offReads: string[] = [];
+  await pageFunction(source("src/app/o/page.tsx"), pageMocks(false, [row], true, offReads))({ searchParams: Promise.resolve({}) });
+  assert.deepEqual(offReads, []);
 });
 test("OQ-055 / O-EST: ON redirects list and pending detail; decided and unknown stay read-only", async () => {
   await assert.rejects(pageFunction(source("src/app/o/approvals/page.tsx"), pageMocks(true))(), /REDIRECT:\/o$/);
