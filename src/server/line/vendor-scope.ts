@@ -33,7 +33,8 @@ export async function finishVendorFlowOn(c: Client, f: LineFlow) {
  const scope = (await c.query("SELECT * FROM app.b035_vendor_flows WHERE flow_id=$1", [f.id])).rows[0];
  if (!scope) return null;
  if (!f.verified_hash || f.persona !== "vendor" || f.kind !== "login") rejectLine(404, "not_found");
- await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1::text||$2::text,33))", [f.line_channel_id,f.verified_hash]);
+ // B-041 S-a2.3: the one canonical provider/hash lock (same key as app.b033_link and app.b101_match).
+ await c.query("SELECT app.lock_line_owner('line',$1)", [f.verified_hash]);
  const job = await vendorScopeOn(c, scope.token_hash, f.org_id);
  if (job.job_id !== scope.job_id) rejectLine(404, "not_found");
  const identity = (await c.query(`SELECT * FROM app.b033_line_identities

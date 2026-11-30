@@ -121,7 +121,9 @@ test("B-125 M6–M9: messages select approved v3 copy only for effective brand_v
         ? tenantJoined ? ["No messages yet", "Messages from tenants will appear here."] : ["Chat once tenants join", "No tenants have joined yet, so there are no messages. Share an invitation with your tenants."]
         : effective
           ? tenantJoined ? ["尚無訊息", "租客傳來的訊息將顯示於此。"] : ["租客加入後即可對話", "尚無租客加入，因此尚無訊息。請先將邀請傳給租客。"]
-          : tenantJoined ? ["還沒有訊息", "租客傳訊息給你時會出現在這裡。"] : ["租客加入後就能對話", "還沒有租客加入，所以還沒有訊息。先把邀請傳給租客。"];
+          // Spec-Change: hub tone-formal-r16.md (Ron 2026-11-23 「A擴大」/「A」): r16 replaces these strings on built pages too,
+          // so the v2 catalog now carries the same r16 wording (M6–M9) as the v3 lane.
+          : tenantJoined ? ["尚無訊息", "租客傳來的訊息將顯示於此。"] : ["租客加入後即可對話", "尚無租客加入，因此尚無訊息。請先將邀請傳給租客。"];
       for (const text of expected) assert.ok(html.includes(text), text);
       assert.equal(primaryCount(html), primaryCount(legacy), "copy selection preserves the existing CTA");
     }

@@ -18,6 +18,10 @@ const added = {
     addOnly: false,
     reason: "B-062 O-HOME summary row / O-OVW 總覽 (OWN-27), PENDING-RON PR-008 option a: one disabled flag row (owner_home_v1, enabled false, empty allowlist, ON CONFLICT DO NOTHING). Not add-only: a flag-row insert. No table, function, grant, existing-row, data or outbound change; the Worker reads it fail-closed, so either order of apply is safe.",
   },
+  "supabase/migrations/20261130110000_b041_sa2_3_line_writer_locks.sql": {
+    addOnly: false,
+    reason: "B-041 S-a2.3 / PLT-34, design r3 sections 3 and 8.2: replaces the latest bodies of app.b033_link, app.b101_match, app.b101_review and app.b033_liff_remember so they take the one canonical app.lock_line_owner provider/hash lock (retiring the seed 33 channel+hash and seed 101 hash keys) and, only when an owner row exists, the owner gate; adds app.line_owner_gate and a BEFORE INSERT OR UPDATE owner guard on public.line_account_links. Not add-only: rewrites existing function behavior and adds a trigger on an existing table. Same signatures and grants; no flag, data or outbound change; with no owner rows every result is unchanged. Matching Worker (vendor-scope/vendor-job-routes lock) required.",
+  },
   "supabase/migrations/20261130100000_b041_sa2_2_primitives.sql": {
     addOnly: false,
     reason: "B-041 S-a2.2 / PLT-34, design r3 sections 3, 5, 8.2 and 9: inert primitives. Adds app.lock_line_owner (seed 41 canonical provider/hash advisory lock) and its key function app.line_owner_lock_key and app.require_active_line_owner (defined, not called), service_role-only EXECUTE grants, BEFORE INSERT OR UPDATE write guards on the empty app.staff_line_bindings and app.session_contexts (UPDATE path NOWAIT only: the row is held first), and two disabled flag rows (multi_login_context, multi_login_methods). Not add-only: new grants and flag-row inserts, and the guards add constraints on writes. No caller, existing-function, existing-row or outbound change.",
