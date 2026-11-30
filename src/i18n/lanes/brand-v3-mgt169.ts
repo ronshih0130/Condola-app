@@ -23,6 +23,11 @@ const zh = {
   rejectedToast: "此筆回報未通過，租客會在 App 看到原因。",
   rejectedLine: "回報未通過・{date}",
   rejectedTag: "未通過",
+  // 看紀錄 (R10-PAY-SHOT-HIST, Round 10, approved; 看紀錄 also R11-STOPPED-ROW): the lead and the report line. The frame's
+  // 「・附截圖」 suffix is left out because this list shows no screenshot.
+  history: "看紀錄",
+  historyLead: "看紀錄：這筆回報改過什麼。",
+  historyLine: "{tenant}送出回報 {amount}",
   // R35-TODAY-NOBILL (MGT-169-AC5). The label is drawn in the approved frame.
   todayLabel: "{month} 月帳單",
   todayNoBills: "{month} 月帳單尚未產生",
@@ -59,6 +64,9 @@ const en: typeof zh = {
   rejectedToast: "This report was not accepted. The tenant will see the reason in the app.",
   rejectedLine: "Report not accepted · {date}",
   rejectedTag: "Not accepted",
+  history: "View log",
+  historyLead: "Log: what changed in this report.",
+  historyLine: "{tenant} sent a report of {amount}",
   todayLabel: "Month {month} bills",
   todayNoBills: "Month {month} bills are not generated yet",
   previewLink: "Preview bills",

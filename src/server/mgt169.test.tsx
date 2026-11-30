@@ -13,7 +13,7 @@ import { statusTones } from "../components/v3/status-tone";
 import { mgt169Copy } from "../i18n/lanes/brand-v3-mgt169";
 import { billPostingEnabledForOrg, billPreviewEnabledForOrg, billsView, generateBills, todayBillsNotice, type BillLease, type BillPreview } from "./b169-bills";
 import { BILLS_PATH, REJECT_REASON_MAX, reasonLength } from "./b169-paths";
-import { rejectReport } from "./b169-reject";
+import { quietRejectAvailable, rejectReport } from "./b169-reject";
 import type { PayConfirmPanel } from "./b057-pay-confirm";
 import type { MoneyMonthBill, MoneyMonthBills } from "./b3-money-month";
 import { FlowError } from "./errors";
@@ -82,10 +82,11 @@ test("MGT-169-AC2/AC4 command: required, at most 500 characters (code points), r
   const emoji = "🙂".repeat(REJECT_REASON_MAX);
   assert.equal(emoji.length, 1000); assert.equal(reasonLength(emoji), 500);
   assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: ` ${emoji} ` }, { reject: reject as never }), { ok: true });
-  assert.deepEqual(calls.at(-1)?.slice(1), [id(7), emoji]);
+  assert.deepEqual(calls.at(-1)?.slice(1), [id(7), emoji, { quiet: true }], "Codex r1 #1: the 3.0 path always asks for the quiet writer");
   const failing = (key: string) => async () => { throw new FlowError(key); };
   assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: "r" }, { reject: failing("errors.paymentChangedByTenant") }), { ok: false, reason: "changed" });
   assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: "r" }, { reject: failing("errors.generic") }), { ok: false, reason: "failed" });
+  assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: "r" }, { reject: failing("errors.paymentResultsActive") }), { ok: false, reason: "failed" });
   assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: "r" }, { reject: async () => { throw new Error("db down"); } }), { ok: false, reason: "failed" });
   for (const [status, expected] of [["rejected", { ok: true }], ["withdrawn", { ok: false, reason: "changed" }], ["replaced", { ok: false, reason: "changed" }], ["confirmed", { ok: false, reason: "failed" }]] as const) {
     const read = async () => ready({ status });
@@ -248,4 +249,41 @@ test("MGT-169 CSS is wholly v3-scoped, token-only, and loaded only by the ON pie
   const css = postcss.parse(readFileSync("public/brand/v3/mgt169.css", "utf8"));
   css.walkRules(rule => { for (const selector of rule.selectors) assert.ok(selector.startsWith('html[data-brand="v2"][data-brand-v3]'), selector); });
   css.walkDecls(decl => assert.doesNotMatch(decl.value, /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i, decl.toString()));
+});
+
+// ---- Codex r1 regressions ---------------------------------------------------------------------------------------------
+test("Codex r1 #1: 不通過 is offered only where the quiet rejection can succeed (payment_results_v2 OFF); a failed lookup hides it", async () => {
+  assert.equal(await quietRejectAvailable(ORG, async () => false), true);
+  for (const answer of [async () => true, async () => { throw new Error("lookup"); }, async () => "false", async () => undefined])
+    assert.equal(await quietRejectAvailable(ORG, answer as never), false);
+  assert.equal(await quietRejectAvailable(null, async () => false), false);
+  // The writer's quiet branch: no center ticket, no producer, refused under payment_results_v2 (source pin).
+  const writer = readFileSync("src/server/domain.ts", "utf8");
+  const body = writer.slice(writer.indexOf("export async function rejectPayment"), writer.indexOf("// Property and owner spreadsheets"));
+  assert.match(body, /if \(options\.quiet && enabled\) throw new FlowError\("errors\.paymentResultsActive"\);/);
+  assert.match(body, /const center=options\.quiet \? null : await beginPaymentCenter\(/);
+  assert.match(body, /if \(!options\.quiet\) await producePaymentResultEvent\(client,session,paymentId\);/);
+});
+test("Codex r1 #2: a generated bill without its amount is never totalled or shown as NT$0", () => {
+  const view = billsView(preview([row(1, "generated", null)]), false);
+  assert.deepEqual([view.mode, view.generated], ["done", { count: 1, amounts: [] }]);
+  const html = page([row(1, "generated", null)], true);
+  assert.doesNotMatch(html, /NT\$0\b/);
+  assert.match(html, /12 月帳單已產生：1 份租約，應繳 —。/);
+  assert.doesNotMatch(page([], false), /NT\$0\b/, "an empty month shows no NT$0 either");
+});
+test("Codex r1 #3 (MGT-169-AC3): the row's 看紀錄 link and the open list: lead, report line, grey 「未通過」, the reason and the time; OFF none", () => {
+  const history = { leaseId: id(9), data: { state: "ready" as const, lines: [{ id: id(11), tenant: "王小明", amountMinor: "1000000", currency: "TWD", at: "2026-11-13T02:05:00.000000Z", reason: "金額不符，請補繳差額。" }] } };
+  const closed = money({ payConfirm: true });
+  assert.match(closed, /data-testid="money-rejected-history-link"[^>]*>看紀錄<\/a>|>看紀錄<\/a>/);
+  assert.ok(closed.includes(`rlog=${id(9)}#bill-${id(9)}`));
+  assert.doesNotMatch(closed, /money-rejected-history"/);
+  const open = money({ payConfirm: true, rejectedHistory: history });
+  assert.match(open, /看紀錄：這筆回報改過什麼。/);
+  assert.match(strip(open), /王小明送出回報 NT\$10,000 未通過金額不符，請補繳差額。11\/13 10:05/);
+  assert.match(open, /class="v3-wide-status v3-wide-mute" data-manager-status="未通過" data-testid="money-rejected-tag">未通過</);
+  assert.doesNotMatch(open.slice(open.indexOf("money-rejected-tag")), /^[^<]*<svg/, "grey tags carry no icon");
+  const failed = money({ payConfirm: true, rejectedHistory: { leaseId: id(9), data: { state: "unavailable" } } });
+  assert.match(failed, /data-testid="money-rejected-history-failed">目前無法載入，請再試一次。</);
+  assert.doesNotMatch(money({ rejectedHistory: history }), /看紀錄|未通過/, "without daily_ops_pay_confirm nothing shows");
 });

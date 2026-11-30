@@ -4,20 +4,35 @@ import { FlowError, logServerError } from "./errors";
 import { guardEffectiveSession } from "./b017-custom-role-governance";
 import { can } from "./perms";
 import { isUuid } from "./repair-rules";
+import { DAILY_OPS_FLAG_SQL } from "./b057-daily-ops-flags";
+import { svc } from "./db";
 import type { Session } from "./types";
 import { REJECT_REASON_MAX, reasonLength } from "./b169-paths";
 
 /**
  * MGT-169-AC2…AC4 (R35-REJ-REASON, R35-REJ-ERR): the 「確認不通過」 command of the 3.0 confirm panel. It validates the
  * reason (required; at most 500 characters, counted as characters a person sees) and then calls the unchanged
- * rejectPayment writer, which keeps its own guards (guardEffectiveSession + pay.record, P-ADM / P-MGR / P-ACC), its
- * B-117 race refusal and its payment-result hooks. Those hooks emit nothing while payment_results_v2 and
- * notification_center_v2 are OFF, so nothing is sent (P56); the tenant reads the result in the app (TEN-53-AC5).
+ * rejectPayment writer in its quiet mode, which keeps its own guards (guardEffectiveSession + pay.record, P-ADM /
+ * P-MGR / P-ACC) and its B-117 race refusal, and writes nothing beyond the payment: no B-028 center ticket and no
+ * notification event, whatever the notification flags say (P56). Under payment_results_v2 it is refused before any
+ * write (B-010 requires a result source event), and the panel does not offer 不通過 there (quietRejectAvailable).
+ * The tenant reads the result on 繳款 and 首頁 (TEN-53-AC5).
  * A retry after a lost reply re-reads the payment: a report that is already rejected is a success, never a second write.
  */
 export type RejectReportResult = { ok: true } | { ok: false; reason: "required" | "too_long" | "changed" | "failed" };
 
 type Deps = { reject?: typeof rejectPayment; read?: typeof brandPayConfirm };
+
+/** payment_results_v2 for the organization (the strict B-057 item predicate). A failed read THROWS. */
+export async function paymentResultsOn(orgId: string): Promise<boolean> {
+  if (!isUuid(orgId)) return false;
+  return svc(null, async client => (await client.query<{ on: boolean }>(DAILY_OPS_FLAG_SQL, [orgId, "payment_results_v2"])).rows[0]?.on === true);
+}
+/** The panel offers 「不通過」 only where a quiet rejection can succeed: payment_results_v2 OFF. A failed lookup hides it. */
+export async function quietRejectAvailable(orgId: string | null | undefined, lookup?: (orgId: string) => Promise<unknown>): Promise<boolean> {
+  if (!orgId) return false;
+  try { return (await (lookup ?? paymentResultsOn)(orgId)) === false; } catch { return false; }
+}
 
 export async function rejectReport(input: Session, body: unknown, deps: Deps = {}): Promise<RejectReportResult> {
   // A refused effective session throws (the client shows the save error); a native role without pay.record is refused here.
@@ -31,13 +46,14 @@ export async function rejectReport(input: Session, body: unknown, deps: Deps = {
   if (!reason) return { ok: false, reason: "required" };
   if (reasonLength(reason) > REJECT_REASON_MAX) return { ok: false, reason: "too_long" };
   try {
-    await (deps.reject ?? rejectPayment)(session, paymentId, reason);
+    await (deps.reject ?? rejectPayment)(session, paymentId, reason, { quiet: true });
     return { ok: true };
   } catch (error) {
     if (error instanceof FlowError) {
       if (error.key === "errors.paymentChangedByTenant") return { ok: false, reason: "changed" };
       if (error.key === "errors.required") return { ok: false, reason: "required" };
       if (error.key === "errors.reasonTooLong") return { ok: false, reason: "too_long" };
+      if (error.key === "errors.paymentResultsActive") return { ok: false, reason: "failed" };
       if (error.key === "errors.paymentState") {
         // The report is no longer waiting: an earlier attempt whose reply was lost succeeded, or someone else acted.
         const now = await (deps.read ?? brandPayConfirm)(session, paymentId).catch(() => null);

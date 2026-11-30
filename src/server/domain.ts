@@ -2226,7 +2226,14 @@ export async function confirmPayment(session: Session, paymentId: string, option
   return {paymentId,status:"confirmed" as const};
 }
 
-export async function rejectPayment(session: Session, paymentId: string, reason: string) {
+/**
+ * options.quiet (MGT-169, the 3.0 「確認不通過」 only; P56): the rejection writes the payment and nothing else. It never
+ * opens the B-028 center ticket and never calls the B-028 notification-event producer, whatever notification_center_v2
+ * or notification_events_v2 say. Under payment_results_v2 the database requires a B-010 result source event for every
+ * rejection, so a quiet rejection is refused there (errors.paymentResultsActive) before the row changes. Every other
+ * caller omits the option and keeps today's path unchanged.
+ */
+export async function rejectPayment(session: Session, paymentId: string, reason: string, options: { quiet?: boolean } = {}) {
   session = await guardEffectiveSession(session, "pay.record");
   assertStaff(session, ["admin", "manager", "accountant"], "pay.record");
   if (!reason.trim()) throw new FlowError("errors.required");
@@ -2237,7 +2244,8 @@ export async function rejectPayment(session: Session, paymentId: string, reason:
     const initial=await maybe<{lease_id:string}>(client,`SELECT lease_id::text FROM payments WHERE id=$1 AND org_id=$2`,[paymentId,session.orgId]);
     if (!initial) throw new FlowError("errors.paymentState");
     const enabled=await lockPaymentResultContext(client,session,initial.lease_id);
-    const center=await beginPaymentCenter(client,session,{leaseId:initial.lease_id,paymentId:paymentId,action:"reject"});
+    if (options.quiet && enabled) throw new FlowError("errors.paymentResultsActive");
+    const center=options.quiet ? null : await beginPaymentCenter(client,session,{leaseId:initial.lease_id,paymentId:paymentId,action:"reject"});
     if (enabled) {
       const locked=await maybe<{lease_id:string}>(client,`SELECT lease_id::text FROM payments WHERE id=$1 AND org_id=$2 FOR UPDATE`,[paymentId,session.orgId]);
       if (!locked || locked.lease_id !== initial.lease_id || !await lockPaymentResultContext(client,session,initial.lease_id)) throw new FlowError("errors.paymentState");
@@ -2250,7 +2258,7 @@ export async function rejectPayment(session: Session, paymentId: string, reason:
     }
     const source=enabled ? await emitPaymentResult(client,paymentId,"payment_rejected") : null;
     await finalizePaymentCenter(client,center,source);
-    await producePaymentResultEvent(client,session,paymentId);
+    if (!options.quiet) await producePaymentResultEvent(client,session,paymentId);
   }), requireOrgScope(session)));
 }
 

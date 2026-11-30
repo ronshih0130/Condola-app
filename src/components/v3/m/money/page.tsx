@@ -16,8 +16,10 @@ import { dailyOpsPayConfirmEnabledForOrg } from "../../../../server/b057-daily-o
 import { FlowError } from "../../../../server/errors";
 import { MoneyLoading, PayConfirmDrawer } from "./confirm-panel";
 import { payConfirmCopy } from "../../../../i18n/lanes/brand-v3-pay-confirm";
+import { quietRejectAvailable } from "../../../../server/b169-reject";
+import { rejectedReportHistory, type RejectedHistory } from "../../../../server/b169-history";
 
-type Params = MoneyParams & { log?: string; confirm?: string; done?: string };
+type Params = MoneyParams & { log?: string; confirm?: string; done?: string; rlog?: string };
 
 /** B-057 S4: a 403 from the panel reader is its no-permission state; anything else its read error. */
 function settle(read: Promise<PayConfirmPanel>): Promise<PayConfirmPanel> {
@@ -56,7 +58,8 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
     history: log ? { leaseId: log, data: await stopHistory(session, log, data.month) } : null,
   } : undefined;
   // B-057 S4 (daily_ops_pay_confirm ON only): the 確認已繳款 panel for ?confirm=, and the empty-month line.
-  let ops: { payConfirm: true; panel: React.ReactNode; emptyMonth: string; rejectedToast: boolean } | null = null;
+  let ops: { payConfirm: true; panel: React.ReactNode; emptyMonth: string; rejectedToast: boolean;
+    rejectedHistory: { leaseId: string; data: RejectedHistory } | null } | null = null;
   if (payConfirm) {
     let panel: React.ReactNode = null;
     if (params.confirm && isUuid(params.confirm)) {
@@ -68,12 +71,16 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
         const attached = await openScreenshot(session, { paymentId: confirmedPanel.id, view: "confirm" }).then(file => file !== null).catch(() => true);
         if (attached) screenshot = <ConfirmScreenshot key={confirmedPanel.id} paymentId={confirmedPanel.id} />;
       }
+      // MGT-169 (P56): 「不通過」 only where the quiet rejection can succeed (payment_results_v2 OFF; a failed lookup hides it).
+      const rejectable = confirmedPanel.state === "ready" && confirmedPanel.status === "submitted" && await quietRejectAvailable(session.orgId);
       panel = <PayConfirmDrawer screenshot={screenshot} session={session} panel={confirmedPanel} closeHref={closeHref}
         retryHref={`${closeHref}&confirm=${encodeURIComponent(params.confirm)}`} returnTo={moneyHref(data.month, data.tab)} action={actionConfirmPayment}
-        reject={{ doneHref: `${closeHref}&done=rejected` }} />;
+        reject={rejectable ? { doneHref: `${closeHref}&done=rejected` } : undefined} />;
     }
     ops = { payConfirm: true, panel, emptyMonth: payConfirmCopy(session.locale).emptyMonth.replace("{月}", String(Number(data.month.slice(5)))),
-      rejectedToast: params.done === "rejected" };
+      rejectedToast: params.done === "rejected",
+      // MGT-169-AC3: the 看紀錄 of a row's reports that were not accepted, read only for ?rlog=<leaseId>.
+      rejectedHistory: params.rlog && isUuid(params.rlog) ? { leaseId: params.rlog.toLowerCase(), data: await rejectedReportHistory(session, params.rlog) } : null };
   }
   const page = ops
     ? <MoneyPage session={session} {...data} error={params.error} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...ops} />

@@ -25,8 +25,9 @@ export function BillsPage({ view, locale, posting, action }: {
 }) {
   const c = mgt169Copy(locale), reasons = monthlyRentCopy(locale).reasons;
   const month = Number(view.month.slice(5));
+  // No known amount (nothing counted, or a counted bill without its amount) is —, never NT$0 (T-NUM-ZERO).
   const amount = (totals: BillTotals) => totals.amounts.length
-    ? totals.amounts.map(item => moneyLabel(item.amountMinor, item.currency, locale)).join("・") : moneyLabel("0", view.rows[0]?.currency ?? "TWD", locale);
+    ? totals.amounts.map(item => moneyLabel(item.amountMinor, item.currency, locale)).join("・") : "—";
   const money = (row: BillLease) => row.amountMinor === null ? "—" : moneyLabel(row.amountMinor, row.currency, locale);
   const generatedTotal = view.mode === "preview" ? view.ready : view.generated;
   const lead = view.mode === "preview" ? fill(c.previewLead, { month, n: view.ready.count, amount: amount(view.ready) })

@@ -8,9 +8,13 @@ import { changeTenantReport } from "./b117-report-change";
 import { moneyMonthChangeLines } from "./b117-money-lines";
 import { moneyMonthBills } from "./b3-money-month";
 import { tenantPayView } from "./b090-tenant-pay";
-import { rejectReport } from "./b169-reject";
+import { quietRejectAvailable, rejectReport } from "./b169-reject";
+import { rejectedReportHistory } from "./b169-history";
+import { rejectPayment } from "./domain";
+import { monthlyRentPreview } from "./monthly-rent-preview";
+import { writeMonthlyRent } from "./monthly-rent-writer";
 import { billPostingEnabledForOrg, billPreviewEnabledForOrg, billsView, generateBills, readBillPreview, type BillPreview } from "./b169-bills";
-import { ORG_ID, USERS } from "./ids";
+import { ORG2_ID, ORG_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -25,11 +29,12 @@ let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
 let db: Client;
 const staff = {} as Record<"admin" | "manager" | "accountant" | "maintenance", Session>;
 
-async function flags(over: { report?: boolean; previews?: boolean; posting?: boolean } = {}) {
+async function flags(over: { report?: boolean; previews?: boolean; posting?: boolean; results?: boolean; center?: boolean; events?: boolean } = {}) {
   const on = { brand_v2: true, brand_v3: true, tenant_report_edit: over.report ?? true, tenant_payment_history: true,
-    payment_results_v2: false, notification_center_v2: false, billing_previews: over.previews ?? false, monthly_rent_posting: over.posting ?? false };
+    payment_results_v2: over.results ?? false, notification_center_v2: over.center ?? false, notification_events_v2: over.events ?? false,
+    billing_previews: over.previews ?? false, monthly_rent_posting: over.posting ?? false };
   await db.query("UPDATE organizations SET feature_flags = feature_flags || $2::jsonb WHERE id = $1", [ORG_ID, JSON.stringify(on)]);
-  for (const key of ["tenant_report_edit", "tenant_payment_history", "payment_results_v2", "notification_center_v2", "billing_previews", "monthly_rent_posting"] as const)
+  for (const key of ["tenant_report_edit", "tenant_payment_history", "payment_results_v2", "notification_center_v2", "notification_events_v2", "billing_previews", "monthly_rent_posting"] as const)
     await db.query(`INSERT INTO platform_settings(key, value) VALUES ($3, jsonb_build_object('enabled', $2::boolean, 'allowed_org_ids', jsonb_build_array($1::text)))
       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [ORG_ID, on[key], key]);
 }
@@ -64,7 +69,7 @@ async function reportLease() {
 }
 const report = async (s: Session, leaseId: string) => (await recordPayment(s, { leaseId, amountMajor: 500, paidOn: "2090-04-03", last5: "12345", reference: "" })).paymentId;
 const payment = async (id: string) => (await db.query<{ status: string; reason: string | null }>("SELECT status::text, rejected_reason AS reason FROM payments WHERE id=$1", [id])).rows[0];
-const OUTBOUND = ["app.b028_notification_events", "app.b028_delivery_attempts", "app.b028_center_events", "app.b028_center_recipients", "app.b033_push_reservations",
+const OUTBOUND = ["app.b028_notification_events", "app.b028_notification_event_recipients", "app.b028_delivery_attempt_events", "app.b028_recipient_claims", "app.b033_push_fallbacks", "app.b010_payment_requirements", "app.b028_delivery_attempts", "app.b028_center_events", "app.b028_center_recipients", "app.b033_push_reservations",
   "app.b010_source_events", "app.b017_occurrences", "public.line_push_usage", "public.notifications", "public.deliveries", "public.email_log"];
 async function outbound() {
   const out: Record<string, number> = {};
@@ -238,4 +243,79 @@ test("MGT-169-AC7: generating creates one rent bill per lease equal to the previ
   assert.equal(done.mode, "done"); assert.equal(done.generated.count, 2);
   assert.deepEqual(await outbound(), before, "generating sends nothing (MGT-169-AC6)");
   await flags();
+});
+
+// ---- Codex r1 fixes -----------------------------------------------------------------------------------------------
+
+test("Codex r1 #1 (P56): with notification_events_v2 and notification_center_v2 ON, a 3.0 rejection queues nothing; the legacy writer still does", async t => {
+  await flags({ events: true, center: true, results: false });
+  const f = await reportLease();
+  const before = await outbound();
+  const quiet = await report(f.a.s, f.lease);
+  assert.equal(await quietRejectAvailable(ORG_ID), true);
+  assert.deepEqual(await rejectReport(staff.manager, { paymentId: quiet, reason: "Synthetic: not received" }), { ok: true });
+  assert.deepEqual(await payment(quiet), { status: "rejected", reason: "Synthetic: not received" });
+  assert.deepEqual(await outbound(), before, "no notification, center, event, delivery, push or email row after the 3.0 rejection");
+  // Control: the same flags are effective for the unchanged legacy path, which does produce its rows.
+  const legacy = await report(f.a.s, f.lease);
+  const mid = await outbound();
+  await rejectPayment(staff.manager, legacy, "Synthetic: legacy");
+  const after = await outbound();
+  const grew = OUTBOUND.filter(table => after[table] > mid[table]);
+  t.diagnostic(`legacy rejection with the same flags wrote: ${grew.join(", ")}`);
+  assert.ok(grew.includes("app.b028_notification_events"), `the legacy writer reaches the producer with these flags: ${grew}`);
+  await flags();
+});
+
+test("Codex r1 #1: under payment_results_v2 the quiet rejection is refused before any write and 不通過 is not offered", async () => {
+  await flags({ results: true, events: true, center: true });
+  const f = await reportLease();
+  const id = await report(f.a.s, f.lease);
+  assert.equal(await quietRejectAvailable(ORG_ID), false);
+  const before = await outbound();
+  assert.deepEqual(await rejectReport(staff.admin, { paymentId: id, reason: "Synthetic" }), { ok: false, reason: "failed" });
+  assert.deepEqual(await payment(id), { status: "submitted", reason: null });
+  assert.deepEqual(await outbound(), before);
+  await flags();
+});
+
+test("Codex r1 #2: a bill committed between the list read and its preview keeps its own amount (never NT$0)", async () => {
+  await flags({ previews: true, posting: true });
+  const f = await billLeases();
+  const interleave = async (s: Session, leaseId: string, month: string) => {
+    if (leaseId === f.one) {
+      const plan = await monthlyRentPreview(s, leaseId, month);
+      if (!plan || plan.kind !== "supported") throw new Error("fixture");
+      assert.equal((await writeMonthlyRent(s, { leaseId, month, requestId: randomUUID(), expectedDigest: plan.operation.digest })).status, "created");
+    }
+    return monthlyRentPreview(s, leaseId, month);
+  };
+  const p = mine(await readBillPreview(staff.admin, MONTH, { preview: interleave }), [f.one, f.two]);
+  assert.deepEqual(p.rows.map(r => [r.leaseId, r.state, r.amountMinor]), [[f.one, "generated", "3000000"], [f.two, "ready", "2800000"]]);
+  const view = billsView(p, true);
+  assert.deepEqual(view.generated, { count: 1, amounts: [{ currency: "TWD", amountMinor: "3000000" }] });
+  await flags();
+});
+
+test("Codex r1 #3 (MGT-169-AC3): 看紀錄 keeps the rejected report with its reason for P-ADM / P-MGR / P-ACC; a tenant and another organization cannot read it", async () => {
+  await flags();
+  const f = await reportLease();
+  const id = await report(f.a.s, f.lease);
+  const reason = "金額不符，請補繳差額後重新回報。";
+  assert.deepEqual(await rejectReport(staff.accountant, { paymentId: id, reason }), { ok: true });
+  for (const role of ["admin", "manager", "accountant"] as const) {
+    const h = await rejectedReportHistory(staff[role], f.lease);
+    assert.equal(h.state, "ready", role); if (h.state !== "ready") return;
+    assert.deepEqual(h.lines.map(l => [l.id, l.reason, l.amountMinor, l.currency, l.tenant]), [[id, reason, "50000", "TWD", "Synthetic tenant"]], role);
+    assert.match(h.lines[0].at, /^\d{4}-\d{2}-\d{2}T/);
+  }
+  assert.deepEqual(await rejectedReportHistory(staff.maintenance, f.lease), { state: "forbidden" });
+  assert.deepEqual(await rejectedReportHistory(f.a.s, f.lease), { state: "forbidden" }, "the tenant reads the reason on 繳款, never the staff log");
+  const sid = randomUUID(), consent = buildStoredConsent("signup");
+  await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [sid, USERS.coastAdmin, randomUUID()]);
+  const other: Session = { userId: USERS.coastAdmin, sessionId: sid, email: "", name: "coast", kind: "staff", role: "admin", orgId: ORG2_ID, liveOrgId: ORG2_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null, consent };
+  assert.deepEqual(await rejectedReportHistory(other, f.lease), { state: "ready", lines: [] }, "another organization sees nothing");
+  // A spoofed org on the session is refused by the org-scoped transaction.
+  const spoof = await rejectedReportHistory({ ...other, orgId: ORG_ID, liveOrgId: ORG_ID }, f.lease);
+  assert.ok(spoof.state !== "ready" || spoof.lines.length === 0, JSON.stringify(spoof));
 });

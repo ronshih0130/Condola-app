@@ -77,21 +77,25 @@ export type BillLease = {
 export type BillPreview = { state: "forbidden" | "unavailable" } | { state: "ready"; month: string; rows: BillLease[] };
 
 const CAP = 2000;
-/** $1 org, $2 first day of the month, $3 cap + 1. Active leases on non-archived properties (the writer bills only
- * active leases), named like the money month rows; `existing` is the amount of a rent line covering exactly this
- * month on a bill that still counts (the B-008 receipt's own line, or one issued before). */
+/** $1 org, $2 cap + 1. Active leases on non-archived properties (the writer bills only active
+ * leases), named like the money month rows. */
 export const BILL_LEASES_SQL = `SELECT l.id::text AS "leaseId", pr.name || ' ' || u.label || coalesce(' ' || r.label, '') AS place, l.currency::text AS currency,
   (SELECT c.display_name FROM lease_parties lp JOIN contacts c ON c.id = lp.contact_id AND c.org_id = $1
-    WHERE lp.org_id = $1 AND lp.lease_id = l.id AND lp.role = 'primary' ORDER BY lp.id LIMIT 1) AS tenant,
-  (SELECT sum(il.amount_minor)::text FROM invoices i JOIN invoice_lines il ON il.org_id = i.org_id AND il.invoice_id = i.id
-    WHERE i.org_id = $1 AND i.lease_id = l.id AND il.charge_type = 'rent' AND i.status NOT IN ('void','written_off')
-      AND il.service_period = daterange($2::date, ($2::date + interval '1 month')::date, '[)')) AS existing
+    WHERE lp.org_id = $1 AND lp.lease_id = l.id AND lp.role = 'primary' ORDER BY lp.id LIMIT 1) AS tenant
   FROM leases l
   JOIN properties pr ON pr.id = l.property_id AND pr.org_id = $1 AND pr.archived_at IS NULL
   JOIN units u ON u.id = l.unit_id AND u.org_id = $1
   LEFT JOIN rooms r ON r.id = l.target_room_id AND r.org_id = $1
  WHERE l.org_id = $1 AND l.status = 'active'
- ORDER BY pr.name, u.label, r.label NULLS FIRST, l.id LIMIT $3`;
+ ORDER BY pr.name, u.label, r.label NULLS FIRST, l.id LIMIT $2`;
+
+/** $1 org, $2 first day of the month, $3 lease ids: the amount of the rent line covering exactly this month on a bill
+ * that still counts (the B-008 receipt's own line, or one issued before). */
+export const BILL_EXISTING_SQL = `SELECT l.id::text AS "leaseId",
+  (SELECT sum(il.amount_minor)::text FROM invoices i JOIN invoice_lines il ON il.org_id = i.org_id AND il.invoice_id = i.id
+    WHERE i.org_id = $1 AND i.lease_id = l.id AND il.charge_type = 'rent' AND i.status NOT IN ('void','written_off')
+      AND il.service_period = daterange($2::date, ($2::date + interval '1 month')::date, '[)')) AS existing
+  FROM leases l WHERE l.org_id = $1 AND l.id = ANY($3::uuid[])`;
 
 type PreviewDeps = { transaction?: typeof tx; preview?: typeof monthlyRentPreview };
 
@@ -106,8 +110,8 @@ export async function readBillPreview(input: Session, month: string | undefined,
       const selected = validBillMonth(month) ? month : (await client.query<{ month: string }>(
         "SELECT to_char((now() AT TIME ZONE timezone)::date, 'YYYY-MM') AS month FROM organizations WHERE id = $1", [session.orgId])).rows[0]?.month;
       if (!validBillMonth(selected)) return null;
-      const rows = (await client.query<{ leaseId: string; place: string; currency: string; tenant: string | null; existing: string | null }>(
-        BILL_LEASES_SQL, [session.orgId, `${selected}-01`, CAP + 1])).rows;
+      const rows = (await client.query<{ leaseId: string; place: string; currency: string; tenant: string | null }>(
+        BILL_LEASES_SQL, [session.orgId, CAP + 1])).rows;
       return { month: selected, rows };
     }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
     if (!base || base.rows.length > CAP) return { state: "unavailable" };
@@ -118,8 +122,21 @@ export async function readBillPreview(input: Session, month: string | undefined,
       if (!plan) return { state: "unavailable" };
       const common = { leaseId: row.leaseId, place: row.place, tenant: row.tenant, currency: row.currency.trim() };
       if (plan.kind === "supported") rows.push({ ...common, currency: plan.operation.currency, state: "ready", amountMinor: plan.operation.amountMinor, digest: plan.operation.digest, reason: null });
-      else if (plan.reason === "existing_rent") rows.push({ ...common, state: "generated", amountMinor: row.existing, digest: null, reason: null });
+      else if (plan.reason === "existing_rent") rows.push({ ...common, state: "generated", amountMinor: null, digest: null, reason: null });
       else rows.push({ ...common, state: "unsupported", amountMinor: null, digest: null, reason: plan.reason });
+    }
+    // Codex r1 #2: the generated amounts are read AFTER every classification, so a bill committed between the list
+    // read and its lease's preview still shows its own amount. A generated bill whose amount cannot be read makes the
+    // page a read failure: a missing amount is never shown as NT$0.
+    const generated = rows.filter(row => row.state === "generated").map(row => row.leaseId);
+    if (generated.length) {
+      const amounts = await (deps.transaction ?? tx)(session.userId, client => withEffectiveReadAuthority(client, session, "stmt.generate", async () => {
+        await client.query("SET LOCAL statement_timeout = '3s'");
+        return new Map((await client.query<{ leaseId: string; existing: string | null }>(BILL_EXISTING_SQL, [session.orgId, `${base.month}-01`, generated])).rows
+          .map(r => [r.leaseId, r.existing]));
+      }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
+      for (const row of rows) if (row.state === "generated") row.amountMinor = amounts.get(row.leaseId) ?? null;
+      if (rows.some(row => row.state === "generated" && (row.amountMinor === null || !/^[0-9]+$/.test(row.amountMinor)))) return { state: "unavailable" };
     }
     return { state: "ready", month: base.month, rows };
   } catch (error) {
@@ -138,6 +155,8 @@ export type BillsView = { mode: BillsMode; month: string; rows: BillLease[]; gen
 function totals(rows: BillLease[]): BillTotals {
   const sums = new Map<string, bigint>();
   for (const row of rows) if (row.amountMinor !== null) sums.set(row.currency, (sums.get(row.currency) ?? BigInt(0)) + BigInt(row.amountMinor));
+  // A counted row without an amount makes the total unknown (shown as —), never a smaller or zero sum.
+  if (rows.some(row => row.amountMinor === null)) return { count: rows.length, amounts: [] };
   return { count: rows.length, amounts: [...sums].sort(([a], [b]) => a.localeCompare(b)).map(([currency, sum]) => ({ currency, amountMinor: sum.toString() })) };
 }
 
