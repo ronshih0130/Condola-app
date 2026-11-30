@@ -1,4 +1,4 @@
-/** Approved screens.md V-LINK / FE-VLOGIN / V-TOKEN-TABS (VEN-31); title and body per tone-formal-r16 § 報修與廠商
+/** Approved screens.md V-LINK / FE-VLOGIN / V-TOKEN-TABS (VEN-31); title, body and back per tone-formal-r16 § 報修與廠商
  * (Ron 2026-11-23 「A」: built pages too). */
 export const vendorLineMatchCopy = {
  entry: "登入後看全部未結案件",
@@ -10,5 +10,5 @@ export const vendorLineMatchCopy = {
  note: "拿掉的紀錄會留下來，管理方看得到。",
  error: "現在沒辦法完成歸戶，請再試一次。不會看到其他公司的案子。",
  retry: "再試一次",
- back: "先回這一案",
+ back: "先回到本案",
 } as const;
