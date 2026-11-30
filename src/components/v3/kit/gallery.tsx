@@ -48,22 +48,24 @@ export const LAB_REFS = {
 } as const;
 type SectionId = keyof typeof LAB_REFS;
 
-function State({ label, children, stack = false, className }: { label: string; children: React.ReactNode; stack?: boolean; className?: string }) {
+/** One state: its Chinese spec label, and (for developers) the prop value in a separate code element, never in the label. */
+function State({ label, code, children, stack = false, className }: { label: string; code?: string; children: React.ReactNode; stack?: boolean; className?: string }) {
   return <div className="v3k-gal-state" data-gallery-state={label}>
     <p className="v3k-gal-label">{label}</p>
+    {code ? <code className="v3k-gal-code">{code}</code> : null}
     <div className={["v3k-gal-demo", stack ? "v3k-gal-stack" : "", className ?? ""].filter(Boolean).join(" ")}>{children}</div>
   </div>;
 }
 
 function Buttons({ id }: { id: string }) {
   return <>
-    <State label={s.solid}><Button>{pay.confirm}</Button></State>
-    <State label={s.outline}><Button variant="outline">{renewal.ask}</Button></State>
-    <State label={s.text}><Button variant="text">{renewal.modify}</Button><Button variant="text">{pay.cancel}</Button></State>
-    <State label={s.danger}><Button variant="danger">{R3MO_COPY.removeFile}</Button></State>
+    <State label={s.solid} code="solid"><Button>{pay.confirm}</Button></State>
+    <State label={s.outline} code="outline"><Button variant="outline">{renewal.ask}</Button></State>
+    <State label={s.text} code="text"><Button variant="text">{renewal.modify}</Button><Button variant="text">{pay.cancel}</Button></State>
+    <State label={s.danger} code="danger"><Button variant="danger">{R3MO_COPY.removeFile}</Button></State>
     <State label={s.regular}><Button>{pay.confirm}</Button><Button variant="outline">{renewal.ask}</Button></State>
-    <State label={s.block} stack><Button block>{pay.confirm}</Button></State>
-    <State label={s.sm}><Button size="sm" variant="outline">{renewal.modify}</Button></State>
+    <State label={s.block} code="block" stack><Button block>{pay.confirm}</Button></State>
+    <State label={s.sm} code="sm"><Button size="sm" variant="outline">{renewal.modify}</Button></State>
     <State label={s.hover} className="v3k-gal-hover"><Button>{pay.confirm}</Button><Button variant="outline">{renewal.ask}</Button></State>
     <State label={s.disabled}><Button disabled describedBy={`${id}-reason`}>{pay.confirm}</Button><p className="v3k-gal-note" id={`${id}-reason`}>{esign.incomplete}</p></State>
     <State label={s.busy}><Button variant="outline" busy busyLabel={R3MO_COPY.saving}>{R3MO_COPY.draft}</Button><Button variant="outline" busyLabel={R3MO_COPY.saving}>{R3MO_COPY.draft}</Button></State>
@@ -80,7 +82,7 @@ function Pills({ id }: { id: string }) {
       <OptionPills labelledBy={`${id}-intent`} options={options} defaultValue="renew" idPrefix={`${id}-intent`} /></State>
     <State label={s.focus} stack className="v3k-gal-focus"><span className="v3k-gal-note" id={`${id}-intent-f`}>{renewal.intent}</span>
       <OptionPills labelledBy={`${id}-intent-f`} options={options} defaultValue="decline" /></State>
-    <State label={s.mark}><Mark>{kitCopy.markPlaceholder}</Mark></State>
+    <State label={s.mark}><Mark>{kitCopy.currentMark}</Mark></State>
   </>;
 }
 
@@ -91,7 +93,7 @@ function Cards({ id }: { id: string }) {
       <Divider />
       <ReadOnlyField id={`${id}-date`} label={pay.date}>2026-11-05</ReadOnlyField>
     </Card></State>
-    <State label={s.flush} stack><Card flush label={esign.tenantData}><ListRows>
+    <State label={s.flush} code="flush" stack><Card flush label={esign.tenantData}><ListRows>
       <ListRow title="陳怡君" />
       <ListRow title="信義路四段 120 號 2 樓" sub="陳怡君" />
     </ListRows></Card></State>
@@ -122,7 +124,7 @@ function FocusErrorDemo({ id }: { id: string }) {
 
 function Fields({ id }: { id: string }) {
   return <>
-    <State label={`${s.label}・${s.input}`} stack><Field id={`${id}-amount`} label={pay.amount} mark={kitCopy.required} input={{ inputMode: "numeric" }} /></State>
+    <State label={s.input} stack><Field id={`${id}-amount`} label={pay.amount} mark={kitCopy.required} input={{ inputMode: "numeric" }} /></State>
     <State label={s.help} stack><Field id={`${id}-last5h`} label={pay.last5} help={fieldText.last5Help} input={{ inputMode: "numeric" }} /></State>
     <State label={s.error} stack><Field id={`${id}-last5e`} label={pay.last5} error={fieldText.last5Error} input={{ inputMode: "numeric", defaultValue: "123" }} /></State>
     <State label={s.focus} stack className="v3k-gal-focus"><Field id={`${id}-notef`} label={pay.note} mark={kitCopy.optional} input={{}} /></State>
@@ -132,7 +134,7 @@ function Fields({ id }: { id: string }) {
     <State label={s.formError} stack><KitForm aria-label={pay.title} formError={{ message: esign.saveFailure, retryLabel: pay.retry, onRetry: () => undefined }}>
       <Field id={`${id}-note`} label={pay.note} mark={kitCopy.optional} multiline area={{ defaultValue: "" }} />
     </KitForm></State>
-    <State label={`${s.spacing}・${s.focusError}`} stack><FocusErrorDemo id={`${id}-fe`} /></State>
+    <State label={s.focusError} stack><FocusErrorDemo id={`${id}-fe`} /></State>
   </>;
 }
 
@@ -176,10 +178,10 @@ function Toasts() {
 
 function Notices() {
   return <>
-    <State label={s.info} stack><Notice tone="info">{notify.footer}</Notice></State>
-    <State label={s.warn} stack><Notice tone="warn">{g.warnSample}</Notice></State>
-    <State label={s.dangerTone} stack><Notice tone="danger" actions={<Button variant="text">{pay.retry}</Button>}>{esign.saveFailure}</Notice></State>
-    <State label={s.ok} stack><Notice tone="ok">{pay.confirmed}</Notice></State>
+    <State label={s.info} code="info" stack><Notice tone="info">{notify.footer}</Notice></State>
+    <State label={s.warn} code="warn" stack><Notice tone="warn">{g.warnSample}</Notice></State>
+    <State label={s.dangerTone} code="danger" stack><Notice tone="danger" actions={<Button variant="text">{pay.retry}</Button>}>{esign.saveFailure}</Notice></State>
+    <State label={s.ok} code="ok" stack><Notice tone="ok">{pay.confirmed}</Notice></State>
   </>;
 }
 

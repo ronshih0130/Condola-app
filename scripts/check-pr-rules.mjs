@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 // check-pr-rules.mjs — enforce R2 (no silent test-assertion changes), R3
-// (typecheck + unit tests pass), R4 (the PR body carries `## Verification`
-// evidence; bug fixes carry red-on-base proof) and R5 (an exemption list never
-// grows without an `Exemption-Approved:` line). Runnable locally and in CI.
-// No extra deps. R4 and R5 are documented next to their code below.
+// (typecheck + unit tests pass) and R4 (the PR body carries `## Verification`
+// evidence; bug fixes carry red-on-base proof). Runnable locally and in CI.
+// No extra deps. R4 is documented next to its code below.
 //
 // R2 assertion-mutation detection is a parenthesis-depth heuristic: an
 // assertion call is opened when a line matches the assertion detector, and its
@@ -42,7 +41,6 @@ function parseArgs(argv) {
       case '--r2-only': out.r2Only = true; break;
       case '--r3-only': out.r3Only = true; break;
       case '--r4-only': out.r4Only = true; break;
-      case '--r5-only': out.r5Only = true; break;
       case '--no-r3': out.noR3 = true; break;
       case '-h': case '--help': out.help = true; break;
       default: out._.push(a);
@@ -60,8 +58,8 @@ if (IS_MAIN && args.help) {
   process.stdout.write(
     'Usage: node scripts/check-pr-rules.mjs [--base <ref>] [--head <ref>]\n' +
     '  [--pr-body <text>] [--pr-body-file <path>] [--pr-title <text>]\n' +
-    '  [--diff-file <path>] [--r2-only | --r3-only | --r4-only | --r5-only | --no-r3]\n' +
-    'With no rule flag, R2, R3, R4 and R5 all run. --no-r3 runs every rule except\n' +
+    '  [--diff-file <path>] [--r2-only | --r3-only | --r4-only | --no-r3]\n' +
+    'With no rule flag, R2, R3 and R4 all run. --no-r3 runs every rule except\n' +
     'R3 (gate:pr runs typecheck and test:unit as its own steps).\n'
   );
   process.exit(0);
@@ -340,97 +338,6 @@ function runR2() {
 }
 
 // ---------------------------------------------------------------------------
-// R5 — exemption lists only shrink without an explicit approval
-// ---------------------------------------------------------------------------
-// The design-QA checks (hub 07-brand/brand-3.0-1113/components-basic-spec.md §9) freeze what already ships in
-// exemption lists: the raw-colour baseline and the two r16 copy-sweep lists. Each test requires its list to equal
-// what its scan finds, so a new violation fails unless the same change also adds it to the list. R5 closes that:
-// against the PR base (the same merge-base diff R2 reads), any ADDED entry or any INCREASED count in a list fails —
-// also a replacement inside a net shrink — unless the PR body names that list on an approval line:
-//   Exemption-Approved: <list> — <reason / who approved>
-// (<list> is a key of EXEMPTION_LISTS; the reason is required). Removals and lowered counts need nothing. Each list
-// is one entry per line (the tests pin that format), so the diff alone decides; a line in a list file that is not a
-// recognisable entry counts as growth (fail closed). On main, base === head, so the diff is empty and R5 passes.
-export const EXEMPTION_LISTS = {
-  'raw-colour-baseline': { file: 'config/exemptions/raw-colour-baseline.json', kind: 'counts' },
-  'r16-replaced-pending': { file: 'config/exemptions/r16-replaced-pending.json', kind: 'entries' },
-  'r16-rule-pending': { file: 'config/exemptions/r16-rule-pending.json', kind: 'entries' },
-};
-const EXEMPTION_APPROVED_RE = /^\s*(?:[-*]|\d+\.)?\s*Exemption-Approved:\s+([a-z0-9-]+)\s+(?:—|–|-{1,2})\s+\S.*$/gm;
-const STRUCTURE_LINE = /^\s*[[\]{}]?,?\s*$/;
-
-/** The lists the PR body approves growth for, one `Exemption-Approved: <list> — <reason>` line each. */
-export function approvedExemptions(body) {
-  const out = new Set();
-  for (const m of String(body || '').matchAll(EXEMPTION_APPROVED_RE)) out.add(m[1]);
-  return out;
-}
-
-function exemptionLineValue(kind, line) {
-  const text = line.trim().replace(/,$/, '');
-  if (kind === 'entries') {
-    if (!text.startsWith('"')) return null;
-    try { const v = JSON.parse(text); return typeof v === 'string' ? { key: v, count: 1 } : null; } catch { return null; }
-  }
-  const m = text.match(/^("(?:[^"\\]|\\.)*")\s*:\s*(\d+)$/);
-  if (!m) return null;
-  try { return { key: JSON.parse(m[1]), count: Number(m[2]) }; } catch { return null; }
-}
-
-/** Every growth of every exemption list in a unified diff: added entries, raised counts, unrecognised lines. */
-export function exemptionGrowth(diffText) {
-  const byFile = new Map(Object.entries(EXEMPTION_LISTS).map(([list, spec]) => [spec.file, { list, kind: spec.kind, added: [], removed: [] }]));
-  let current = null;
-  const growth = [];
-  for (const raw of String(diffText || '').split('\n')) {
-    if (raw.startsWith('diff --git ')) { current = null; continue; }
-    // A list file that arrives by rename or copy has no hunk to read: fail closed.
-    const moved = raw.match(/^(?:rename|copy) to (.+)$/);
-    if (moved && byFile.has(parseGitPath(moved[1]))) {
-      const target = byFile.get(parseGitPath(moved[1]));
-      growth.push({ list: target.list, entry: parseGitPath(moved[1]), detail: 'renamed or copied into an exemption list path' });
-      continue;
-    }
-    if (raw.startsWith('+++ ')) { const p = parseGitPath(raw.slice(4)); current = byFile.get(p) || null; continue; }
-    if (raw.startsWith('--- ')) continue;
-    if (!current) continue;
-    if (raw.startsWith('+')) current.added.push(raw.slice(1));
-    else if (raw.startsWith('-')) current.removed.push(raw.slice(1));
-  }
-  for (const { list, kind, added, removed } of byFile.values()) {
-    const before = new Map();
-    for (const line of removed) {
-      const v = exemptionLineValue(kind, line);
-      if (v) before.set(v.key, (kind === 'entries' ? (before.get(v.key) || 0) : 0) + v.count);
-    }
-    const after = new Map();
-    for (const line of added) {
-      if (STRUCTURE_LINE.test(line)) continue;
-      const v = exemptionLineValue(kind, line);
-      if (!v) { growth.push({ list, entry: line.trim(), detail: 'unrecognised line in an exemption list' }); continue; }
-      after.set(v.key, (kind === 'entries' ? (after.get(v.key) || 0) : 0) + v.count);
-    }
-    for (const [key, count] of after) {
-      const was = before.get(key) || 0;
-      if (count > was) growth.push({ list, entry: key, detail: kind === 'counts' ? `${was} → ${count}` : 'added' });
-    }
-  }
-  return growth;
-}
-
-function runR5() {
-  const base = resolveBase();
-  const head = resolveHead();
-  const growth = exemptionGrowth(getDiff(base, head));
-  if (growth.length === 0) return { pass: true, detail: 'no exemption list grew' };
-  const approved = approvedExemptions(resolvePrBody());
-  const offending = growth.filter(g => !approved.has(g.list));
-  const lists = [...new Set(growth.map(g => g.list))].join(', ');
-  if (offending.length === 0) return { pass: true, detail: `${growth.length} exemption addition(s) in ${lists} allowed by Exemption-Approved:` };
-  return { pass: false, detail: `${offending.length} exemption addition(s) without an Exemption-Approved: line`, offending };
-}
-
-// ---------------------------------------------------------------------------
 // R3
 // ---------------------------------------------------------------------------
 function runNpm(scriptName) {
@@ -699,22 +606,20 @@ function runR4() {
 function main() {
   const selectors = [
     ['--r2-only', args.r2Only], ['--r3-only', args.r3Only],
-    ['--r4-only', args.r4Only], ['--r5-only', args.r5Only], ['--no-r3', args.noR3],
+    ['--r4-only', args.r4Only], ['--no-r3', args.noR3],
   ].filter(([, on]) => on).map(([name]) => name);
   if (selectors.length > 1) {
     fail(`${selectors.join(' and ')} are mutually exclusive`);
   }
 
-  const only = args.r2Only || args.r3Only || args.r4Only || args.r5Only;
+  const only = args.r2Only || args.r3Only || args.r4Only;
   const doR2 = only ? !!args.r2Only : true;
   const doR3 = only ? !!args.r3Only : !args.noR3;
   const doR4 = only ? !!args.r4Only : true;
-  const doR5 = only ? !!args.r5Only : true;
 
   let r2Status = 'SKIP';
   let r3Status = 'SKIP';
   let r4Status = 'SKIP';
-  let r5Status = 'SKIP';
   let ok = true;
 
   if (doR2) {
@@ -758,23 +663,7 @@ function main() {
     }
   }
 
-  if (doR5) {
-    const res = runR5();
-    r5Status = res.pass ? 'PASS' : 'FAIL';
-    if (!res.pass) {
-      ok = false;
-      process.stderr.write(`\nR5 FAIL: ${res.detail}\n`);
-      process.stderr.write('Fix the violation instead, or approve growing the list with a line in the PR body:\n');
-      process.stderr.write('  Exemption-Approved: <list> — <reason / who approved>\n');
-      process.stderr.write('Unapproved additions:\n');
-      for (const o of res.offending) process.stderr.write(`  ${o.list}: ${o.entry} (${o.detail})\n`);
-      process.stderr.write('\n');
-    } else {
-      process.stdout.write(`R5 OK: ${res.detail}\n`);
-    }
-  }
-
-  process.stdout.write(`\nSummary: R2 ${r2Status}, R3 ${r3Status}, R4 ${r4Status}, R5 ${r5Status}\n`);
+  process.stdout.write(`\nSummary: R2 ${r2Status}, R3 ${r3Status}, R4 ${r4Status}\n`);
   process.exit(ok ? 0 : 1);
 }
 

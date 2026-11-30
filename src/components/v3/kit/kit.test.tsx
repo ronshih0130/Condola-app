@@ -11,9 +11,9 @@ import { Notice } from "./notice";
 import { Mark, OptionPills, StatusPill } from "./pill";
 import { nextRadioIndex, tabStopIndex } from "./roving";
 import { Skeleton, SkeletonRegion } from "./skeleton";
-import { TOAST_MS, ToastRegion, ToastView } from "./toast";
+import { TOAST_MS, ToastRegion, ToastView, isNavigationKey } from "./toast";
 import { kitGalleryAdmitted } from "./admission";
-import { kitCopy } from "../../../i18n/lanes/brand-v3-kit";
+import { kitCopy, kitGalleryCopy } from "../../../i18n/lanes/brand-v3-kit";
 
 // Brand 3.0 basic components: hub 07-brand/brand-3.0-1113/components-basic-spec.md §2–§7 (PROPOSED). Server-rendered
 // markup and attribute contracts; keyboard, focus, timer and layout behaviour run mounted in
@@ -60,8 +60,11 @@ test("§2.2 status tag reuses the one status → tone map (icon per tone, grey w
   assert.match(mute, /v3-wide-mute/);
   assert.doesNotMatch(mute, /svg/);
   assert.equal(render(<StatusPill status="未列狀態" fallback={<span>原文字</span>} />), "<span>原文字</span>");
-  const mark = render(<Mark>{kitCopy.markPlaceholder}</Mark>);
-  assert.match(mark, /^<span class="v3k v3-wide-status v3-wide-mute" data-kit-mark="">—<\/span>$/);
+  // Ron via the Design Session (hub #251): 「目前此筆」, grey, no icon.
+  const mark = render(<Mark>{kitCopy.currentMark}</Mark>);
+  assert.equal(kitCopy.currentMark, "目前此筆");
+  assert.match(mark, /^<span class="v3k v3-wide-status v3-wide-mute" data-kit-mark="">目前此筆<\/span>$/);
+  assert.doesNotMatch(mark, /svg/);
   assert.doesNotMatch(mark + mute, /<(button|a)\b|tabindex/);
 });
 
@@ -235,4 +238,14 @@ test("§8 gallery admission: native company administrators only", () => {
   assert.equal(kitGalleryAdmitted(staff("admin", { assigned: true })), false);
   for (const role of ["manager", "accountant", "maintenance", null]) assert.equal(kitGalleryAdmitted(staff(role)), false, String(role));
   for (const kind of ["tenant", "owner"] as const) assert.equal(kitGalleryAdmitted({ kind, role: "admin" as const }), false, kind);
+});
+
+test("§6.2 toast: focus navigation keys are never 'the next action'; other keys are", () => {
+  for (const key of ["Tab", "Shift", "Control", "Alt", "Meta", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]) assert.equal(isNavigationKey(key), true, key);
+  for (const key of ["Enter", " ", "Escape", "x", "Backspace", "Delete"]) assert.equal(isNavigationKey(key), false, key);
+});
+
+test("§8 gallery labels: Chinese spec wording only, never mixed with code identifiers", () => {
+  const strings = [kitGalleryCopy.title, ...Object.values(kitGalleryCopy.sections), ...Object.values(kitGalleryCopy.states)];
+  for (const value of strings) assert.doesNotMatch(value, /[A-Za-z]/, value);
 });

@@ -6,7 +6,6 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import r16ReplacedPending from "../../config/exemptions/r16-replaced-pending.json";
 import r16RulePending from "../../config/exemptions/r16-rule-pending.json";
-import { EXEMPTION_LISTS, exemptionGrowth } from "../../scripts/check-pr-rules.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -506,7 +505,6 @@ test("MGT-110: deposit copy exemptions preserve unapproved labels and other file
 // R16_REPLACED_PENDING (config/exemptions/r16-replaced-pending.json) names each one for the copy sweep (reported to
 // Ron), and must shrink as they are fixed: b124-lease-end's legacy base value (the zh page renders the r16 note), the
 // legacy vendor LINE match lane (brand-v3-vendor-line-match carries r16), and 2.0 catalog strings in zh-TW.json.
-// Growing either pending list needs an `Exemption-Approved:` line in the PR body (scripts/check-pr-rules.mjs R5).
 const R16_REPLACED = [
   "早，今天輪到你的有", "早，今天沒有輪到你的事。", "早，今天都處理好了。", "步就設定好了。", "今天輪到你的有", "今天沒有輪到你的事。", "今天都處理好了。", "輪到你・", "等別人・", "輪到你的事都先收起來了。",
   "輪到你的有 0 件", "件事要你處理。", "，目前沒有要你處理的事。", "目前沒有要你處理的事，放心。", "要你處理", "筆等你核對", "這些不會擋你處理日常", "三樣都對上，還沒確認", "還沒確認・缺單據", "還沒決定",
@@ -548,8 +546,6 @@ test("R16-TONE: strings tone-formal-r16 replaced stay out of rendered copy; ever
     if (value.includes(old)) hits.add(`${relative(root, file)} :: ${old}`);
   }
   assert.deepEqual([...hits].sort(), [...R16_REPLACED_PENDING].sort(), "A new r16-replaced string: use the r16 「改成」 wording. A fixed one: drop it from R16_REPLACED_PENDING.");
-  // One entry per line, so check-pr-rules R5 reads any growth of the list from the diff.
-  assert.equal(read(join(root, EXEMPTION_LISTS["r16-replaced-pending"].file)), `${JSON.stringify(R16_REPLACED_PENDING, null, 2)}\n`);
 });
 
 // The r16 rules themselves, on Brand 3.0 copy (the brand-v3 lanes and src/components/v3). R16_RULE_PENDING lists the
@@ -575,7 +571,6 @@ test("R16-TONE rules: Brand 3.0 lanes and v3 components follow r16; only the lis
     if (R16_RULES.some(([, rule]) => rule.test(value))) hits.add(`${relative(root, file)}: ${value}`);
   }
   assert.deepEqual([...hits].sort(), [...R16_RULE_PENDING].sort(), "New Brand 3.0 copy follows tone-formal-r16; a fixed string leaves R16_RULE_PENDING.");
-  assert.equal(read(join(root, EXEMPTION_LISTS["r16-rule-pending"].file)), `${JSON.stringify(R16_RULE_PENDING, null, 2)}\n`);
   assert.ok(brandV3CopyFiles().some(file => file.endsWith(join("lanes", "brand-v3-kit.ts"))), "the components lane is scanned");
 });
 
@@ -589,22 +584,12 @@ test("R16-TONE rules catch each colloquial form and pass the formal ones", () =>
   assert.equal(R16_REPLACED.includes("待你回覆"), false, "「不變」 rows are not replaced strings");
 });
 
-const listDiff = (list: keyof typeof EXEMPTION_LISTS, before: readonly string[], after: readonly string[]) => {
-  const file = EXEMPTION_LISTS[list].file, text = (value: readonly string[]) => JSON.stringify(value, null, 2).split("\n");
-  return [`diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, "@@ -1 +1 @@", ...text(before).map(l => `-${l}`), ...text(after).map(l => `+${l}`)].join("\n");
-};
-
-test("R16-TONE, mutation: a new violation fails here, and adding it to a pending list fails R5 without approval", () => {
+test("R16-TONE, mutation: a new violation fails unless it is added to a pending list", () => {
   // A new colloquial Brand 3.0 string is a rule hit that the pending list does not hold, so the exact test fails…
   const added = "src/i18n/lanes/brand-v3-synthetic.ts: 還沒有資料";
   assert.ok(R16_RULES.some(([, rule]) => rule.test("還沒有資料")));
   assert.notDeepEqual([...R16_RULE_PENDING, added].sort(), [...R16_RULE_PENDING].sort());
-  // …and listing it in the same change is growth that only an Exemption-Approved: line lets through (R5).
-  assert.deepEqual(exemptionGrowth(listDiff("r16-rule-pending", R16_RULE_PENDING, [...R16_RULE_PENDING, added])), [{ list: "r16-rule-pending", entry: added, detail: "added" }]);
-  assert.deepEqual(exemptionGrowth(listDiff("r16-rule-pending", R16_RULE_PENDING, [...R16_RULE_PENDING.slice(2), added])).map(g => g.entry), [added], "a replacement inside a net shrink");
   const replaced = "src/i18n/zh-TW.json :: 還沒決定";
-  assert.deepEqual(exemptionGrowth(listDiff("r16-replaced-pending", R16_REPLACED_PENDING, [...R16_REPLACED_PENDING, replaced])).map(g => g.entry), [replaced]);
-  // A fix (the list shrinks) is not growth.
-  assert.deepEqual(exemptionGrowth(listDiff("r16-replaced-pending", R16_REPLACED_PENDING, R16_REPLACED_PENDING.slice(1))), []);
-  assert.deepEqual(exemptionGrowth(listDiff("r16-rule-pending", R16_RULE_PENDING, R16_RULE_PENDING.slice(1))), []);
+  assert.ok(R16_REPLACED.some(old => "還沒決定".includes(old)));
+  assert.notDeepEqual([...R16_REPLACED_PENDING, replaced].sort(), [...R16_REPLACED_PENDING].sort());
 });

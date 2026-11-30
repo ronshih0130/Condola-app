@@ -196,6 +196,7 @@ function Harness() {
   window.setToast = setToast;
   React.useEffect(() => { window.mounted = true; }, []);
   return <div className="v3k v3k-region" id="harness">
+    <button type="button" id="h-before">C</button>
     <ToastRegion toast={toast} onDone={() => setToast(null)} />
     <form id="h-form" onSubmit={e => { e.preventDefault(); window.submits++; }}>
       <Button type="submit" disabled data-testid="h-disabled">A</Button>
@@ -217,12 +218,17 @@ const bundle = () => bundled ??= (async () => {
 })();
 let browser: import("playwright").Browser | undefined;
 after(async () => { await browser?.close(); });
-async function open(width: number, mode = "gallery") {
+// Same browser rule as the repo's other mounted suites in test:unit (b077, b124, b114 …): Playwright's Chromium when
+// installed, else system Chrome by path; with neither (hosted CI runs test:unit before it installs Chromium for e2e),
+// each mounted test skips with a reason instead of failing.
+async function open(t: { skip: (message: string) => void }, width: number, mode = "gallery") {
   if (!browser) {
     const { chromium } = await import("playwright");
     const { existsSync } = await import("node:fs");
     const system = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-    browser = await chromium.launch({ headless: true, ...(existsSync(chromium.executablePath()) ? {} : { executablePath: system }) });
+    const executablePath = existsSync(chromium.executablePath()) ? undefined : existsSync(system) ? system : null;
+    if (executablePath === null) { t.skip("No local Chromium or Chrome for the mounted components gallery test"); return null; }
+    browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
   }
   const page = await browser.newPage({ viewport: { width, height: 900 } });
   const html = `<!doctype html><html lang="zh-Hant-TW" data-brand="v2" data-brand-v3="1"><head><title>kit</title><style>${cssStack()}</style></head><body><main id="root"></main></body></html>`;
@@ -234,7 +240,8 @@ async function open(width: number, mode = "gallery") {
 }
 
 for (const width of [390, 1280]) test(`§9 axe: every gallery state at a ${width} viewport has 0 serious or critical violations`, { timeout: 120000 }, async t => {
-  const page = await open(width);
+  const page = await open(t, width);
+  if (!page) return;
   t.after(() => page.close());
   await page.addScriptTag({ content: read(requireHere.resolve("axe-core/axe.min.js")) });
   const result = await page.evaluate(async () => {
@@ -255,7 +262,8 @@ for (const width of [390, 1280]) test(`§9 axe: every gallery state at a ${width
 });
 
 test("§2–§7 mounted layout: phone rules follow the 390 frame, desktop rules the 1280 frame", { timeout: 120000 }, async t => {
-  const page = await open(1440);
+  const page = await open(t, 1440);
+  if (!page) return;
   t.after(() => page.close());
   const box = (frame: string, selector: string) => page.locator(`[data-testid="${frame}"] ${selector}`).first().evaluate(node => {
     const style = getComputedStyle(node), rect = node.getBoundingClientRect();
@@ -299,7 +307,8 @@ test("§2–§7 mounted layout: phone rules follow the 390 frame, desktop rules 
 });
 
 test("§2.2 / §4 mounted keyboard: radiogroups rove with arrows, Home/End, one Tab stop; Space selects", { timeout: 120000 }, async t => {
-  const page = await open(1440);
+  const page = await open(t, 1440);
+  if (!page) return;
   t.after(() => page.close());
   const group = page.locator('[data-testid="gal-pill-1280"] [data-gallery-state="選項膠囊"] [role="radiogroup"]');
   const state = () => group.locator('[role="radio"]').evaluateAll(nodes => nodes.map(node => `${node.getAttribute("aria-checked")}/${node.getAttribute("tabindex")}/${node === document.activeElement}`));
@@ -331,7 +340,8 @@ test("§2.2 / §4 mounted keyboard: radiogroups rove with arrows, Home/End, one 
 });
 
 test("§4 mounted: a failed submit focuses the first error field; inputs keep their values", { timeout: 120000 }, async t => {
-  const page = await open(1440);
+  const page = await open(t, 1440);
+  if (!page) return;
   t.after(() => page.close());
   const form = page.locator('[data-testid="gal-field-1280-fe-form"]');
   await form.locator('button[type="submit"]').click();
@@ -348,7 +358,8 @@ test("§4 mounted: a failed submit focuses the first error field; inputs keep th
 });
 
 test("§2.1 / §6.2 / §7 mounted: disabled and busy refuse clicks; toast timing, pause and undo; skeleton waits 300ms", { timeout: 120000 }, async t => {
-  const page = await open(1280, "harness");
+  const page = await open(t, 1280, "harness");
+  if (!page) return;
   t.after(() => page.close());
   type W = { submits: number; clicks: number; setToast: (toast: unknown) => void };
   // Playwright treats aria-disabled as not enabled; force the real pointer click through.
@@ -393,6 +404,41 @@ test("§2.1 / §6.2 / §7 mounted: disabled and busy refuse clicks; toast timing
   await page.evaluate(undoToast(6));
   await region.getByRole("button", { name: "I" }).click();
   assert.deepEqual([await page.evaluate(() => (window as unknown as { undone?: number }).undone), await region.locator(".v3k-toast").count()], [1, 0]);
+});
+
+test("§6.2 mounted keyboard: Tab and other focus moves never close the 復原 toast; Tab reaches 復原 and Enter runs it", { timeout: 120000 }, async t => {
+  const page = await open(t, 1280, "harness");
+  if (!page) return;
+  t.after(() => page.close());
+  const undoToast = (id: number) => `window.undone = 0; window.setToast({ id: ${id}, text: "H", action: { label: "I", onAction: function () { window.undone = 1; } } })`;
+  const region = page.locator(".v3k-toast-region");
+  const active = () => page.evaluate(() => document.activeElement?.id || document.activeElement?.textContent || "");
+  // Focus sits before the toast's region: Tab is navigation, the toast stays, and the next stop is 復原.
+  await page.locator("#h-before").focus();
+  await page.evaluate(undoToast(1));
+  await region.locator(".v3k-toast").waitFor();
+  await page.keyboard.press("Tab");
+  assert.equal(await region.locator(".v3k-toast").count(), 1, "Tab did not close it");
+  assert.equal(await active(), "I", "復原 is the next Tab stop");
+  await page.keyboard.press("Enter");
+  assert.deepEqual([await page.evaluate(() => (window as unknown as { undone: number }).undone), await region.locator(".v3k-toast").count()], [1, 0], "Enter runs 復原 and closes it");
+  // Focus elsewhere on the page: Tab, Shift+Tab, arrows and a lone modifier are not actions either; Shift+Tab walks back to 復原.
+  await page.locator("#h-outside").focus();
+  await page.evaluate(undoToast(2));
+  await region.locator(".v3k-toast").waitFor();
+  for (const key of ["Tab", "Shift+Tab", "Shift", "ArrowDown", "PageDown", "Home"]) {
+    await page.keyboard.press(key);
+    assert.equal(await region.locator(".v3k-toast").count(), 1, `${key} did not close it`);
+  }
+  await page.locator("#h-outside").focus();
+  for (let step = 0; step < 6 && await active() !== "I"; step++) await page.keyboard.press("Shift+Tab");
+  assert.equal(await active(), "I", "復原 is reachable by keyboard from later on the page");
+  assert.equal(await region.locator(".v3k-toast").count(), 1);
+  // A key that is an action, outside the toast, still closes it (the next action).
+  await page.locator("#h-outside").focus();
+  await page.keyboard.press("x");
+  assert.equal(await region.locator(".v3k-toast").count(), 0, "a non-navigation key outside is the next action");
+  assert.equal(await page.evaluate(() => (window as unknown as { undone: number }).undone), 0);
 });
 
 test("§8 inherited /m layout: minus exactly the reviewed gallery edit, the layout is byte-identical to its base", () => {
