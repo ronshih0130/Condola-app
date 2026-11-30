@@ -1,0 +1,9 @@
+{
+  "$comment": "components-basic-spec §9 效能 (hub 07-brand/brand-3.0-1113/components-basic-spec.md, PROPOSED). ADOPTED-DEFAULT (PRINCIPLES 97): the numbers are the dev session's proposal; the switch ships OFF, so src/server/perf-budget.test.ts only reports. It goes on Ron's daily veto list; enforcing it is a separate, approved change of `enforce` to true.",
+  "status": "ADOPTED-DEFAULT",
+  "enforce": false,
+  "budgets": {
+    "brandCssGzipBytesPerPage": 24576,
+    "brandCssRawBytesPerPage": 163840
+  }
+}
