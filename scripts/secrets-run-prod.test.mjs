@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
@@ -29,7 +29,18 @@ const tools = {
   node: which("node", trustedPath), keygen: which("age-keygen"),
 };
 const missing = Object.entries(tools).filter(([, p]) => !p).map(([name]) => name);
-const skip = missing.length ? `requires ${missing.join(", ")} (age, python3, git, node in ${trustedPath})` : false;
+// The scripts refuse a tool not owned by root or this user, or group/world-writable. On the CI
+// runner (its own macOS user) Homebrew's tools belong to another user, so the scripts correctly
+// refuse them there; skip with that reason rather than fail. The checks still run on the Mac.
+const uid = process.getuid();
+const untrusted = Object.entries(tools).filter(([name, p]) => {
+  if (!p || name === "keygen") return false;
+  const st = statSync(p);
+  return (st.uid !== 0 && st.uid !== uid) || (st.mode & 0o022) !== 0;
+}).map(([name]) => name);
+const skip = missing.length ? `requires ${missing.join(", ")} (age, python3, git, node in ${trustedPath})`
+  : untrusted.length ? `tools in ${trustedPath} not owned by root or this user (or group/world-writable): ${untrusted.join(", ")}`
+  : false;
 // Probes run on the real interpreter: Apple's /usr/bin/python3 is an xcrun shim that adds
 // SDKROOT, CPATH, LIBRARY_PATH and MANPATH to the environment of the Python it launches.
 const realPython = tools.python ? execFileSync(tools.python, ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).trim() : "";
