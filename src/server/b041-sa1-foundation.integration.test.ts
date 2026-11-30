@@ -70,7 +70,7 @@ async function fixture() {
   return { identity, flow, session, challenge, audit };
 }
 
-test("PLT-34 S-a1: empty private RLS foundation; no B041 functions or triggers", async () => {
+test("PLT-34 S-a1: empty private RLS foundation; only the S-a2.1 B041 functions and trigger", async () => {
   for (const name of tables) {
     const table = `app.${name}`;
     assert.deepEqual((await db.query("SELECT relrowsecurity FROM pg_class WHERE oid=to_regclass($1)", [table])).rows,
@@ -86,8 +86,10 @@ test("PLT-34 S-a1: empty private RLS foundation; no B041 functions or triggers",
       }
     }
   }
-  for (const [catalog, name] of [["pg_proc", "proname"], ["pg_trigger", "tgname"]]) {
-    assert.equal((await db.query(`SELECT count(*)::int n FROM ${catalog} WHERE ${name} LIKE '%b041%'`)).rows[0].n, 0);
+  // Spec-Change: 20-build/receipts/b041/DESIGN-r3.md §8.2 (r3.1): S-a2.1 adds exactly these.
+  for (const [catalog, name, expected] of [["pg_proc", "proname", ["b041_lock_principal", "b041_member_status_cleanup"]],
+    ["pg_trigger", "tgname", ["b041_member_status_cleanup"]]] as const) {
+    assert.deepEqual((await db.query(`SELECT ${name}::text AS n FROM ${catalog} WHERE ${name} LIKE '%b041%' ORDER BY 1`)).rows.map(r => r.n), expected);
   }
 });
 
