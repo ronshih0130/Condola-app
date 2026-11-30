@@ -2227,18 +2227,21 @@ export async function confirmPayment(session: Session, paymentId: string, option
 }
 
 /**
- * options.quiet (MGT-169, the 3.0 「確認不通過」 only; P56): the rejection writes the payment and nothing else. It never
+ * options.quiet (MGT-169, the 3.0 「確認不通過」 only; P56): the rejection changes the payment and nothing else. It never
  * opens the B-028 center ticket and never calls the B-028 notification-event producer, whatever notification_center_v2
- * or notification_events_v2 say. Under payment_results_v2 the database requires a B-010 result source event for every
- * rejection, so a quiet rejection is refused there (errors.paymentResultsActive) before the row changes. Every other
- * caller omits the option and keeps today's path unchanged.
+ * or notification_events_v2 say, and it caps the reason at 500 characters. Under payment_results_v2 the database
+ * requires a B-010 result source event for every rejection, so a quiet rejection is refused there
+ * (errors.paymentResultsActive). The caller (rejectReport) checks that flag before this writer runs; this check is the
+ * backstop for a flag turned on in between, and it runs after lockPaymentResultContext has inserted its
+ * app.b010_payment_contexts row, which the transaction's rollback removes. Every other caller omits the option and
+ * keeps today's behaviour.
  */
 export async function rejectPayment(session: Session, paymentId: string, reason: string, options: { quiet?: boolean } = {}) {
   session = await guardEffectiveSession(session, "pay.record");
   assertStaff(session, ["admin", "manager", "accountant"], "pay.record");
   if (!reason.trim()) throw new FlowError("errors.required");
-  // MGT-169-AC2: the tenant sees the reason (TEN-53-AC5); at most 500 characters, as people count them (code points).
-  if (Array.from(reason.trim()).length > 500) throw new FlowError("errors.reasonTooLong");
+  // MGT-169-AC2 (3.0 path only): at most 500 characters, as people count them. Other callers keep today's rule.
+  if (options.quiet && Array.from(reason.trim()).length > 500) throw new FlowError("errors.reasonTooLong");
   await retryPaymentRowBusy(() => tx(session.userId, async (client) => withEffectiveAuthority(client, session, "pay.record", async () => {
     await assertCustomAuthorityOn(client, session, "pay.record");
     const initial=await maybe<{lease_id:string}>(client,`SELECT lease_id::text FROM payments WHERE id=$1 AND org_id=$2`,[paymentId,session.orgId]);

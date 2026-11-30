@@ -65,11 +65,14 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
   const rejectedAt = (bill: MoneyMonthBill) => payConfirm && zone && changes?.rejected?.[bill.leaseId] ? changes.rejected[bill.leaseId] : null;
   const historyTime = (at: string) => new Intl.DateTimeFormat("en-GB", { timeZone: zone!, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
     .formatToParts(new Date(at)).reduce((parts, p) => ({ ...parts, [p.type]: p.value }), {} as Record<string, string>);
-  // R35-REJ-DONE: 「回報未通過・{日期}」, its 看紀錄 link and, when open, the grey 「未通過」 lines with the reason.
-  const rejectedSource = (bill: MoneyMonthBill) => {
-    const at = rejectedAt(bill)!, c169 = mgt169Copy(locale), open = rejectedHistory?.leaseId === bill.leaseId ? rejectedHistory.data : null;
-    return <span className="v3-r169-rejected">
-      <span data-testid="money-rejected">{rejectedLine(at)}</span>{" "}
+  // R35-REJ-DONE: the temporary 「回報未通過・{日期}」 (until a newer report or payment).
+  const rejectedSource = (bill: MoneyMonthBill) => <span className="v3-r169-rejected" data-testid="money-rejected">{rejectedLine(rejectedAt(bill)!)}</span>;
+  // MGT-169-AC3 / R10-PAY-SHOT-HIST: the row's 看紀錄 of rejected reports STAYS whenever the lease has one, whatever came
+  // after; open (?rlog=), the grey 「未通過」 lines with the reason and the time.
+  const rejectedLog = (bill: MoneyMonthBill) => {
+    if (!payConfirm || !zone || !changes?.rejectedLog?.includes(bill.leaseId)) return null;
+    const c169 = mgt169Copy(locale), open = rejectedHistory?.leaseId === bill.leaseId ? rejectedHistory.data : null;
+    return <span className="v3-r169-log">
       <Link className="v3-r169-history-link" href={`${moneyHref(month, tab, cursor)}&rlog=${bill.leaseId}#bill-${bill.leaseId}`} scroll={false}
         data-focus-key={`${bill.leaseId}:rlog`} data-testid="money-rejected-history-link">{c169.history}</Link>
       {open ? open.state !== "ready" ? <span className="v3-money-sub" role="status" data-testid="money-rejected-history-failed">{c169.readFailed}</span>
@@ -169,6 +172,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
         source={(bill, items) => <>{items.length ? (items.map(edited).find(Boolean) ?? copy.tenantReport) : rejectedAt(bill) ? rejectedSource(bill) : "—"}
           {items.some(item => item.bankTransactionId) ? `・${copy.bank}` : ""}
           {changes?.withdrawn[bill.leaseId] && <span className="v3-money-sub">{when("withdrawnLine", changes.withdrawn[bill.leaseId])}</span>}
+          {rejectedLog(bill)}
           {leaseEnd && <div className="v3-wide-stop-notes"><leaseEnd.ui.Chip bill={bill} locale={locale} /></div>}</>} />}
       after={<>
       {(cursor !== undefined || nextCursor) && <nav className="v3-money-paging">
@@ -198,7 +202,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
                   days); an earlier report still pending on the row keeps its own line and the notice shows beside it. */}
               <td data-label={copy.source}>{items.length ? (items.map(edited).find(Boolean) ?? copy.tenantReport) : rejectedAt(bill) ? rejectedSource(bill) : changes?.withdrawn[bill.leaseId] ? null : "—"}
                 {items.some(item => item.bankTransactionId) ? `・${copy.bank}` : ""}
-                {changes?.withdrawn[bill.leaseId] ? <span className={items.length ? "v3-money-sub" : undefined} data-testid="money-withdrawn">{when("withdrawnLine", changes.withdrawn[bill.leaseId])}</span> : null}</td>
+                {changes?.withdrawn[bill.leaseId] ? <span className={items.length ? "v3-money-sub" : undefined} data-testid="money-withdrawn">{when("withdrawnLine", changes.withdrawn[bill.leaseId])}</span> : null}{rejectedLog(bill)}</td>
               <td data-label={copy.turn}>{items.map(reportDetails)}{reportReady && !items.length && (bill.status === "overdue" || bill.status === "due_today" || bill.status === "partial") &&
                 <span className="v3-money-turn"><RoleAvatar role="t" locale={locale} decorative /><span>{copy.waiting}</span></span>}
                 {leaseEnd && <leaseEnd.ui.Actions bill={bill} month={month} locale={locale} view={leaseEnd} tenant={displaySampleName(bill.tenantName ?? "")}
@@ -211,7 +215,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
       </table>
     </ResponsiveList>
     {panel}
-    {payConfirm && (rejectedToast || (changes?.rejected && Object.keys(changes.rejected).length > 0)) ? <>
+    {payConfirm && (rejectedToast || (changes?.rejected && Object.keys(changes.rejected).length > 0) || (changes?.rejectedLog?.length ?? 0) > 0) ? <>
       {/* eslint-disable-next-line @next/next/no-css-tags */}
       <link rel="stylesheet" href="/brand/v3/mgt169.css" />{rejectedToast ? <RejectedToast message={mgt169Copy(locale).rejectedToast} /> : null}</> : null}
   </div>;

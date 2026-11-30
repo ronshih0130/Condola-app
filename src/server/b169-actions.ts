@@ -33,13 +33,14 @@ export async function generateBillsAction(formData: FormData): Promise<void> {
   const session = await getSession();
   if (!(await brandV3EnabledForOrg(session.orgId)) || !(await billPostingEnabledForOrg(session.orgId))) notFound();
   const month = formData.get("month");
-  let denied = false;
+  let denied = false, conflicts: string[] = [];
   try {
-    await generateBills(session, { month, entries: formData.getAll("lease") });
+    const result = await generateBills(session, { month, entries: formData.getAll("lease") });
+    conflicts = result.outcomes.filter(outcome => outcome.status === "rejected_conflict").map(outcome => outcome.leaseId);
   } catch (error) {
     if (!(error instanceof FlowError && error.key === "errors.forbidden")) throw error;
     denied = true;
   }
   if (denied) redirect("/m/noperm?need=stmt.generate");
-  redirect(validBillMonth(month) ? billsHref(month, true) : BILLS_PATH);
+  redirect(validBillMonth(month) ? billsHref(month, true, conflicts) : BILLS_PATH);
 }

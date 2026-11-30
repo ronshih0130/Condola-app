@@ -139,9 +139,8 @@ test("MGT-169-AC2: an empty or over-500-character reason writes nothing; 500 cha
   assert.deepEqual(await rejectReport(staff.admin, { paymentId: id, reason: "字".repeat(501) }), { ok: false, reason: "too_long" });
   assert.deepEqual(await rejectReport(staff.maintenance, { paymentId: id, reason: "x" }), { ok: false, reason: "failed" });
   assert.deepEqual(await payment(id), { status: "submitted", reason: null });
-  // The server writer itself refuses over 500 too (legacy callers): errors.reasonTooLong.
-  const { rejectPayment } = await import("./domain");
-  await assert.rejects(rejectPayment(staff.admin, id, "x".repeat(501)), (e: unknown) => (e as { key?: string }).key === "errors.reasonTooLong");
+  // The quiet writer refuses over 500 itself (a direct 3.0 caller): errors.reasonTooLong, nothing written.
+  await assert.rejects(rejectPayment(staff.admin, id, "x".repeat(501), { quiet: true }), (e: unknown) => (e as { key?: string }).key === "errors.reasonTooLong");
   assert.deepEqual(await payment(id), { status: "submitted", reason: null });
   const emoji = "🙂".repeat(500);
   assert.deepEqual(await rejectReport(staff.accountant, { paymentId: id, reason: emoji }), { ok: true });
@@ -228,19 +227,19 @@ test("MGT-169-AC7: generating creates one rent bill per lease equal to the previ
   let view = billsView(mine(await readBillPreview(staff.accountant, MONTH), ids), true);
   assert.equal(view.mode, "part");
   assert.equal(view.generated.count, 1); assert.deepEqual(view.generated.amounts, [{ currency: "TWD", amountMinor: "3000000" }]);
-  assert.equal(view.missing, 2);
+  assert.equal(view.missing, 1, "k counts only the lease that can still be generated");
   assert.deepEqual(view.rows.map(r => r.state), ["generated", "ready", "unsupported"]);
   assert.deepEqual(view.entries.map(e => e.split(":")[0]), [f.two], "再試一次 sends only the missing lease that can be generated");
   // 再試一次, plus a stale resend of the first lease: the first is already_issued, never a second bill.
   const retry = await generateBills(staff.admin, { month: MONTH, entries: [...view.entries, first.entries[0]] });
   assert.deepEqual(retry.outcomes.map(o => [o.leaseId, o.status]), [[f.two, "created"], [f.one, "already_issued"]]);
   for (const [id, n] of [[f.one, 1], [f.two, 1], [f.part, 0]] as const) assert.equal(await invoicesFor(id), n);
+  // Ron 2026-11-30: the part-month lease is refused in the pilot and left out of every count, so this is 「已產生：2 份租約」.
   view = billsView(mine(await readBillPreview(staff.admin, MONTH), ids), true);
-  assert.equal(view.mode, "part"); assert.equal(view.missing, 1); assert.deepEqual(view.entries, []);
+  assert.equal(view.mode, "done"); assert.equal(view.missing, 0); assert.deepEqual(view.entries, []);
+  assert.equal(view.generated.count, 2);
   assert.deepEqual(view.generated.amounts, [{ currency: "TWD", amountMinor: "5800000" }]);
-  // Without the part-month lease every bill exists: 「已產生：2 份租約」.
-  const done = billsView(mine(await readBillPreview(staff.admin, MONTH), [f.one, f.two]), true);
-  assert.equal(done.mode, "done"); assert.equal(done.generated.count, 2);
+  assert.deepEqual(view.rows.map(r => r.state), ["generated", "generated", "unsupported"]);
   assert.deepEqual(await outbound(), before, "generating sends nothing (MGT-169-AC6)");
   await flags();
 });
@@ -304,18 +303,75 @@ test("Codex r1 #3 (MGT-169-AC3): 看紀錄 keeps the rejected report with its re
   const reason = "金額不符，請補繳差額後重新回報。";
   assert.deepEqual(await rejectReport(staff.accountant, { paymentId: id, reason }), { ok: true });
   for (const role of ["admin", "manager", "accountant"] as const) {
-    const h = await rejectedReportHistory(staff[role], f.lease);
+    const h = await rejectedReportHistory(staff[role], f.lease, "2090-04");
     assert.equal(h.state, "ready", role); if (h.state !== "ready") return;
     assert.deepEqual(h.lines.map(l => [l.id, l.reason, l.amountMinor, l.currency, l.tenant]), [[id, reason, "50000", "TWD", "Synthetic tenant"]], role);
     assert.match(h.lines[0].at, /^\d{4}-\d{2}-\d{2}T/);
   }
-  assert.deepEqual(await rejectedReportHistory(staff.maintenance, f.lease), { state: "forbidden" });
-  assert.deepEqual(await rejectedReportHistory(f.a.s, f.lease), { state: "forbidden" }, "the tenant reads the reason on 繳款, never the staff log");
+  assert.deepEqual(await rejectedReportHistory(staff.maintenance, f.lease, "2090-04"), { state: "forbidden" });
+  assert.deepEqual(await rejectedReportHistory(f.a.s, f.lease, "2090-04"), { state: "forbidden" }, "the tenant reads the reason on 繳款, never the staff log");
   const sid = randomUUID(), consent = buildStoredConsent("signup");
   await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [sid, USERS.coastAdmin, randomUUID()]);
   const other: Session = { userId: USERS.coastAdmin, sessionId: sid, email: "", name: "coast", kind: "staff", role: "admin", orgId: ORG2_ID, liveOrgId: ORG2_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null, consent };
-  assert.deepEqual(await rejectedReportHistory(other, f.lease), { state: "ready", lines: [] }, "another organization sees nothing");
+  assert.deepEqual(await rejectedReportHistory(other, f.lease, "2090-04"), { state: "ready", lines: [] }, "another organization sees nothing");
   // A spoofed org on the session is refused by the org-scoped transaction.
-  const spoof = await rejectedReportHistory({ ...other, orgId: ORG_ID, liveOrgId: ORG_ID }, f.lease);
+  const spoof = await rejectedReportHistory({ ...other, orgId: ORG_ID, liveOrgId: ORG_ID }, f.lease, "2090-04");
   assert.ok(spoof.state !== "ready" || spoof.lines.length === 0, JSON.stringify(spoof));
+});
+
+// ---- Codex r2 -----------------------------------------------------------------------------------------------------
+
+test("Codex r2 #2: through the legacy path a 501-character reason behaves exactly as on origin/main (accepted, stored)", async () => {
+  await flags();
+  const f = await reportLease();
+  const id = await report(f.a.s, f.lease);
+  const long = "x".repeat(501);
+  await rejectPayment(staff.admin, id, long);
+  assert.deepEqual(await payment(id), { status: "rejected", reason: long });
+});
+
+test("Codex r2 #1 + Design Session (MGT-169-AC3): the row's 看紀錄 keeps its own rejected report after a newer report and a payment; another bill's rejected report stays on that bill's row; the temporary line follows its own rule", async () => {
+  await flags();
+  const f = await reportLease();
+  const first = await report(f.a.s, f.lease);
+  const reason = "金額不符，請補繳差額後重新回報。";
+  assert.deepEqual(await rejectReport(staff.manager, { paymentId: first, reason }), { ok: true });
+  const lines = (month: string) => moneyMonthChangeLines(staff.manager, { month, reportIds: [], rejected: true });
+  let april = await lines("2090-04");
+  assert.ok(april.rejected?.[f.lease]); assert.ok(april.rejectedLog?.includes(f.lease));
+  assert.ok(!(await lines("2090-05")).rejectedLog?.includes(f.lease), "May's row has no rejected report of its own");
+  // A newer tenant report: the temporary line goes, April's log stays.
+  await report(f.a.s, f.lease);
+  april = await lines("2090-04");
+  assert.equal(april.rejected?.[f.lease], undefined);
+  assert.ok(april.rejectedLog?.includes(f.lease));
+  // Staff record a payment that settles April; April keeps its log.
+  await recordPayment(staff.admin, { leaseId: f.lease, amountMajor: 1000, paidOn: "2090-04-05", last5: "11111", reference: "" });
+  assert.ok((await lines("2090-04")).rejectedLog?.includes(f.lease));
+  // The next report now belongs to May; rejecting it puts it on May's row only.
+  const pending = (await db.query<{ id: string }>("SELECT id::text FROM payments WHERE lease_id=$1 AND status='submitted' ORDER BY created_at", [f.lease])).rows.map(r => r.id);
+  for (const id of pending) await db.query("BEGIN").then(() => db.query("SELECT set_config('app.b117_change',$1,true)", [id]))
+    .then(() => db.query("UPDATE payments SET status='withdrawn', tenant_changed_at=clock_timestamp() WHERE id=$1", [id])).then(() => db.query("COMMIT"));
+  const second = await report(f.a.s, f.lease);
+  assert.deepEqual(await rejectReport(staff.manager, { paymentId: second, reason: "May: wrong account" }), { ok: true });
+  const aprilLog = await rejectedReportHistory(staff.accountant, f.lease, "2090-04"), mayLog = await rejectedReportHistory(staff.accountant, f.lease, "2090-05");
+  if (aprilLog.state !== "ready" || mayLog.state !== "ready") throw new Error("history");
+  assert.deepEqual(aprilLog.lines.map(l => [l.id, l.reason]), [[first, reason]], "April's 看紀錄: only April's report");
+  assert.deepEqual(mayLog.lines.map(l => [l.id, l.reason]), [[second, "May: wrong account"]], "May's 看紀錄: only May's report");
+  assert.ok((await lines("2090-04")).rejectedLog?.includes(f.lease)); assert.ok((await lines("2090-05")).rejectedLog?.includes(f.lease));
+  assert.equal((await moneyMonthChangeLines(staff.manager, { month: "2090-04", reportIds: [] })).rejectedLog, undefined, "OFF: not read");
+});
+
+test("Codex r2 #4: a stale preview is rejected_conflict, writes nothing, and its row carries 「狀態已變更，請重新整理。」", async () => {
+  await flags({ previews: true, posting: true });
+  const f = await billLeases();
+  const pre = mine(await readBillPreview(staff.admin, MONTH), [f.one]);
+  const stale = `${f.one}:${"0".repeat(64)}`;
+  const result = await generateBills(staff.admin, { month: MONTH, entries: [stale] });
+  assert.deepEqual(result.outcomes.map(o => o.status), ["rejected_conflict"]);
+  const view = billsView(mine(await readBillPreview(staff.admin, MONTH), [f.one]), true, result.outcomes.filter(o => o.status === "rejected_conflict").map(o => o.leaseId));
+  assert.deepEqual([view.mode, view.conflicts], ["part", [f.one]]);
+  assert.equal(pre.rows[0].state, "ready");
+  assert.equal(await invoicesFor(f.one), 0);
+  await flags();
 });

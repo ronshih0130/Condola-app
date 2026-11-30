@@ -80,7 +80,7 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
     ops = { payConfirm: true, panel, emptyMonth: payConfirmCopy(session.locale).emptyMonth.replace("{月}", String(Number(data.month.slice(5)))),
       rejectedToast: params.done === "rejected",
       // MGT-169-AC3: the 看紀錄 of a row's reports that were not accepted, read only for ?rlog=<leaseId>.
-      rejectedHistory: params.rlog && isUuid(params.rlog) ? { leaseId: params.rlog.toLowerCase(), data: await rejectedReportHistory(session, params.rlog) } : null };
+      rejectedHistory: params.rlog && isUuid(params.rlog) ? { leaseId: params.rlog.toLowerCase(), data: await rejectedReportHistory(session, params.rlog, data.month) } : null };
   }
   const page = ops
     ? <MoneyPage session={session} {...data} error={params.error} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...ops} />

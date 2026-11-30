@@ -14,14 +14,15 @@ import { REJECT_REASON_MAX, reasonLength } from "./b169-paths";
  * reason (required; at most 500 characters, counted as characters a person sees) and then calls the unchanged
  * rejectPayment writer in its quiet mode, which keeps its own guards (guardEffectiveSession + pay.record, P-ADM /
  * P-MGR / P-ACC) and its B-117 race refusal, and writes nothing beyond the payment: no B-028 center ticket and no
- * notification event, whatever the notification flags say (P56). Under payment_results_v2 it is refused before any
- * write (B-010 requires a result source event), and the panel does not offer 不通過 there (quietRejectAvailable).
+ * notification event, whatever the notification flags say (P56). Under payment_results_v2 (B-010 requires a result
+ * source event) it is refused before the writer runs, and the panel does not offer 不通過 there (quietRejectAvailable);
+ * the writer's own check is a backstop whose context row is rolled back.
  * The tenant reads the result on 繳款 and 首頁 (TEN-53-AC5).
  * A retry after a lost reply re-reads the payment: a report that is already rejected is a success, never a second write.
  */
 export type RejectReportResult = { ok: true } | { ok: false; reason: "required" | "too_long" | "changed" | "failed" };
 
-type Deps = { reject?: typeof rejectPayment; read?: typeof brandPayConfirm };
+type Deps = { reject?: typeof rejectPayment; read?: typeof brandPayConfirm; available?: (orgId: string) => Promise<boolean> };
 
 /** payment_results_v2 for the organization (the strict B-057 item predicate). A failed read THROWS. */
 export async function paymentResultsOn(orgId: string): Promise<boolean> {
@@ -45,6 +46,8 @@ export async function rejectReport(input: Session, body: unknown, deps: Deps = {
   const reason = raw.trim();
   if (!reason) return { ok: false, reason: "required" };
   if (reasonLength(reason) > REJECT_REASON_MAX) return { ok: false, reason: "too_long" };
+  // P56: refused before the writer runs (no write of any kind) while payment_results_v2 is ON or its lookup fails.
+  if (!(await (deps.available ?? quietRejectAvailable)(session.orgId))) return { ok: false, reason: "failed" };
   try {
     await (deps.reject ?? rejectPayment)(session, paymentId, reason, { quiet: true });
     return { ok: true };

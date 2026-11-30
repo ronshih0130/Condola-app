@@ -48,6 +48,12 @@ const zh = {
   leases: "{n} 份租約",
   generated: "{n} 份已產生",
   readFailed: "目前無法載入，請再試一次。",
+  // MGT-169 build clarifications (hub 2e495c11, Ron 2026-11-30): rejected_conflict uses the approved 「狀態已變更，請重新
+  // 整理。」 (b071 lane); a month with no active lease is the approved R1-BILL empty frame (lab 「12 月沒有要產生的帳單」).
+  conflict: "狀態已變更，請重新整理。",
+  emptyTitle: "{month} 月沒有要產生的帳單",
+  emptyReason: "有生效中的租約，才會產生帳單。",
+  addLease: "補上租約",
 };
 const en: typeof zh = {
   reject: "Not accepted",
@@ -85,6 +91,10 @@ const en: typeof zh = {
   leases: "{n} leases",
   generated: "{n} generated",
   readFailed: "We couldn't load this. Please try again.",
+  conflict: "Something changed. Please refresh.",
+  emptyTitle: "No bills to generate for month {month}",
+  emptyReason: "Bills are generated only for active leases.",
+  addLease: "Add a lease",
 };
 export const mgt169Copy = (locale: Locale) => locale === "en" ? en : zh;
 export type Mgt169Copy = typeof zh;

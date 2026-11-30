@@ -6,7 +6,7 @@ import { requireOrgScope } from "./org-guard";
 import { assertPerm } from "./perms";
 import { isUuid } from "./repair-rules";
 import type { Session } from "./types";
-import { REJECTED_LINES_SQL } from "./b3-money-month";
+import { REJECTED_LINES_SQL, REJECTED_LOG_LEASES_SQL } from "./b3-money-month";
 
 /**
  * B-117 staff money-page row lines (not flag-gated: readers show B-117 states truthfully whatever the flag, PR-061 a) (TEN-53-AC9b R10-PAY-WD-ROW; TEN-53-AC8 Q35 R10-PAY-EDITED), read for the bills and reports the
@@ -18,8 +18,10 @@ import { REJECTED_LINES_SQL } from "./b3-money-month";
  *  - edited: per pending report that replaced an earlier one, when the tenant edited it (the old row's tenant_changed_at).
  */
 export type MoneyChangeLines = { withdrawn: Record<string, string>; edited: Record<string, string>;
-  /** MGT-169-AC3: per lease, when its report was not accepted (REJECTED_LINES_SQL). Present only when asked for. */
-  rejected?: Record<string, string> };
+  /** MGT-169-AC3: per lease, when its report was not accepted (REJECTED_LINES_SQL; temporary). Present only when asked for. */
+  rejected?: Record<string, string>;
+  /** MGT-169-AC3: leases whose rows keep a 看紀錄 of rejected reports (REJECTED_LOG_LEASES_SQL; stays). Only when asked for. */
+  rejectedLog?: string[] };
 type Deps = { v3?: (orgId: string) => Promise<boolean>; transaction?: typeof tx; now?: () => Date };
 const iso = `to_char($X AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 
@@ -45,7 +47,8 @@ export async function moneyMonthChangeLines(session: Session, input: { month: st
         WHERE q.org_id = $1::uuid AND q.id = ANY($2::uuid[]) AND q.status = 'submitted'`, [admitted.orgId, input.reportIds]) : { rows: [] };
     const lines: MoneyChangeLines = { withdrawn: Object.fromEntries(notices.rows.map(r => [r.lease_id, r.at])), edited: Object.fromEntries(edited.rows.map(r => [r.id, r.at])) };
     if (input.rejected !== true) return lines;
-    const rejected = await client.query<{ lease_id: string; at: string }>(REJECTED_LINES_SQL, [admitted.orgId, `${input.month}-01`, now]);
-    return { ...lines, rejected: Object.fromEntries(rejected.rows.map(r => [r.lease_id, r.at])) };
+    const rejected = await client.query<{ lease_id: string; at: string }>(REJECTED_LINES_SQL, [admitted.orgId, `${input.month}-01`]);
+    const logs = await client.query<{ lease_id: string }>(REJECTED_LOG_LEASES_SQL, [admitted.orgId, `${input.month}-01`]);
+    return { ...lines, rejected: Object.fromEntries(rejected.rows.map(r => [r.lease_id, r.at])), rejectedLog: logs.rows.map(r => r.lease_id) };
   }), requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
 }

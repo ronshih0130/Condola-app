@@ -213,35 +213,55 @@ SELECT c.today::text, c.timezone,
   FROM calendar c`;
 
 /**
- * MGT-169-AC3 (R35-REJ-DONE; daily_ops_pay_confirm ON only): 「回報未通過・{日期}」 on the 來源 cell. Per bill row of the
- * selected month: the lease's latest rejected tenant report, attached the way a pending one is (its own allocations,
- * else the lease's oldest unpaid row in its currency), until a newer report or payment arrives on that lease. The
- * date is when it was rejected: a rejected payment is terminal, so its updated_at is the rejection time.
- * Read only, on the same population as the month page. $1 org, $2 first day of the month, $3 one captured instant.
+ * MGT-169-AC3 (daily_ops_pay_confirm ON only): which month row a rejected tenant report belongs to, fixed at the moment
+ * it was rejected so the row keeps it whatever comes later (Design Session 2026-11-30: 看紀錄 is one row's history).
+ * A rejected payment is terminal, so updated_at is the rejection time. The row is the report's own allocations if it has
+ * any, else the lease's oldest bill row in the report's currency that was still unpaid then: bills issued by that time
+ * (draft, void, written-off and nonpositive excluded, as on the month page), minus allocations of payments confirmed by
+ * that time. $1 is the organization; `leaseFilter` narrows the reports (a fixed SQL fragment, never input).
  */
-export const REJECTED_LINES_SQL = `${POPULATION_SQL}, rejected_reports AS (
-  SELECT DISTINCT ON (p.lease_id) p.id, p.lease_id, p.currency::text AS currency, p.updated_at
-    FROM payments p WHERE p.org_id = $1 AND p.source = 'tenant_portal' AND p.status = 'rejected'
-   ORDER BY p.lease_id, p.updated_at DESC, p.id DESC
+export const rejectedTargetsCte = (leaseFilter = "") => `rejected_all AS (
+  SELECT p.id, p.lease_id, p.currency::text AS currency, p.updated_at FROM payments p
+   WHERE p.org_id = $1 AND p.source = 'tenant_portal' AND p.status = 'rejected'${leaseFilter}
 ), rejected_targets AS (
-  SELECT r.id, r.lease_id AS report_lease, r.updated_at, i.lease_id, i.month
-    FROM rejected_reports r JOIN payment_allocations pa ON pa.payment_id = r.id AND pa.org_id = $1
-    JOIN eligible_invoices i ON i.id = pa.invoice_id
+  SELECT DISTINCT r.id, r.lease_id AS report_lease, r.updated_at, i.lease_id, date_trunc('month', i.period_start)::date AS month
+    FROM rejected_all r JOIN payment_allocations pa ON pa.payment_id = r.id AND pa.org_id = $1
+    JOIN invoices i ON i.id = pa.invoice_id AND i.org_id = $1 AND i.period_start IS NOT NULL
   UNION ALL
-  SELECT r.id, r.lease_id, r.updated_at, b.lease_id, b.month
-    FROM rejected_reports r
+  SELECT r.id, r.lease_id, r.updated_at, r.lease_id, b.month
+    FROM rejected_all r
     CROSS JOIN LATERAL (
-      SELECT b.lease_id, b.month FROM bill_rows b
-       WHERE b.lease_id = r.lease_id AND b.currency = r.currency AND b.confirmed < b.total
-       ORDER BY b.due_date, b.month, b.lease_id LIMIT 1
+      SELECT m.month FROM (
+        SELECT date_trunc('month', i.period_start)::date AS month, sum(i.total_minor) AS total, min(i.due_date) AS due
+          FROM invoices i
+         WHERE i.org_id = $1 AND i.lease_id = r.lease_id AND i.currency::text = r.currency AND i.created_at <= r.updated_at
+           AND i.status NOT IN ('draft','void','written_off') AND i.total_minor > 0 AND i.period_start IS NOT NULL
+         GROUP BY 1
+      ) m
+       WHERE m.total > coalesce((SELECT sum(pa.amount_minor) FROM payment_allocations pa
+          JOIN payments q ON q.id = pa.payment_id AND q.org_id = $1 AND q.confirmed_at IS NOT NULL AND q.confirmed_at <= r.updated_at
+          JOIN invoices i2 ON i2.id = pa.invoice_id AND i2.org_id = $1
+         WHERE pa.org_id = $1 AND i2.lease_id = r.lease_id AND date_trunc('month', i2.period_start)::date = m.month), 0)
+       ORDER BY m.due, m.month LIMIT 1
     ) b
    WHERE NOT EXISTS (SELECT 1 FROM payment_allocations pa WHERE pa.org_id = $1 AND pa.payment_id = r.id)
+)`;
+
+/** R35-REJ-DONE 「回報未通過・{日期}」 (temporary): per row of the selected month, the lease's latest rejected report if it
+ * belongs to that row, until a newer report or payment arrives on the lease. $1 org, $2 first day of the month. */
+export const REJECTED_LINES_SQL = `WITH ${rejectedTargetsCte()}, latest AS (
+  SELECT DISTINCT ON (r.lease_id) r.id, r.lease_id, r.updated_at FROM rejected_all r ORDER BY r.lease_id, r.updated_at DESC, r.id DESC
 )
-SELECT DISTINCT ON (t.lease_id) t.lease_id::text AS lease_id, to_char(t.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at
-  FROM rejected_targets t
+SELECT DISTINCT ON (t.lease_id) t.lease_id::text AS lease_id, to_char(l.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at
+  FROM latest l JOIN rejected_targets t ON t.id = l.id
  WHERE t.month = $2::date
-   AND NOT EXISTS (SELECT 1 FROM payments q WHERE q.org_id = $1 AND q.lease_id = t.report_lease AND q.id <> t.id AND q.created_at > t.updated_at)
- ORDER BY t.lease_id, t.updated_at DESC`;
+   AND NOT EXISTS (SELECT 1 FROM payments q WHERE q.org_id = $1 AND q.lease_id = l.lease_id AND q.id <> l.id AND q.created_at > l.updated_at)
+ ORDER BY t.lease_id, l.updated_at DESC`;
+
+/** MGT-169-AC3 看紀錄 (stays): rows of the selected month that own at least one rejected report, whatever came after.
+ * $1 org, $2 first day of the month. */
+export const REJECTED_LOG_LEASES_SQL = `WITH ${rejectedTargetsCte()}
+SELECT DISTINCT t.lease_id::text AS lease_id FROM rejected_targets t WHERE t.month = $2::date`;
 
 // $4 status, $5 last due date, $6 last lease id, $7 lookahead limit.
 export const BILLS_LIST_SQL_FOR_TEST = `${POPULATION_SQL}

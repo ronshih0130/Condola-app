@@ -9,6 +9,7 @@ import { moneyLabel } from "../../../../server/format";
 import { moneyHref } from "../../../../server/money-page";
 import { displaySampleName } from "../../../../server/sandbox-data";
 import { ManagerStatusTag } from "../status-tag";
+import { EmptyIllustration } from "../../../empty-illustration";
 
 /**
  * R1-BILL, rent only for the J3 pilot (MGT-169-AC6/AC7; R35-BILL-RENT, R35-BILL-DONE, R35-BILL-PART). Columns 物件・租客,
@@ -20,17 +21,31 @@ import { ManagerStatusTag } from "../status-tag";
  *    which sends only the leases that can still be generated.
  * The solid button exists only while monthly_rent_posting is ON too (posting); otherwise the page is a preview.
  */
-export function BillsPage({ view, locale, posting, action }: {
+export function BillsPage({ view, locale, posting, action, addLease = false }: {
   view: BillsView; locale: Locale; posting: boolean; action: (formData: FormData) => void | Promise<void>;
+  /** R1-BILL empty frame: 「補上租約」 for admins only (Ron 2026-11-30). */
+  addLease?: boolean;
 }) {
   const c = mgt169Copy(locale), reasons = monthlyRentCopy(locale).reasons;
   const month = Number(view.month.slice(5));
-  // No known amount (nothing counted, or a counted bill without its amount) is —, never NT$0 (T-NUM-ZERO).
+  const title = <div className="v3-money-title"><span>{brandV3NavigationCopy(locale).money} › {c.billsTitle}</span></div>;
+  // R1-BILL empty frame (no active lease): illustration, the sentence and 「補上租約」 for admins; never NT$0 or 0 份租約.
+  if (view.mode === "empty") return <div className="v3-money v3-r169-bills" data-testid="bills-v3" data-mode="empty" data-month={view.month}>
+    {title}
+    <section className="card v3-r169-empty" data-testid="bills-empty">
+      <EmptyIllustration name="doc" />
+      <h1>{fill(c.emptyTitle, { month })}</h1>
+      <p>{c.emptyReason}</p>
+      {addLease && <Link className="btn pri" href="/m/leases/new" data-testid="bills-add-lease">{c.addLease}</Link>}
+    </section>
+  </div>;
+  // No known amount (a counted bill without its amount) is —, never NT$0 (T-NUM-ZERO).
   const amount = (totals: BillTotals) => totals.amounts.length
     ? totals.amounts.map(item => moneyLabel(item.amountMinor, item.currency, locale)).join("・") : "—";
   const money = (row: BillLease) => row.amountMinor === null ? "—" : moneyLabel(row.amountMinor, row.currency, locale);
-  const generatedTotal = view.mode === "preview" ? view.ready : view.generated;
-  const lead = view.mode === "preview" ? fill(c.previewLead, { month, n: view.ready.count, amount: amount(view.ready) })
+  const counted = view.mode === "preview" ? view.ready : view.generated;
+  const lead = view.mode === "nothing" ? fill(c.emptyTitle, { month })
+    : view.mode === "preview" ? fill(c.previewLead, { month, n: view.ready.count, amount: amount(view.ready) })
     : view.mode === "done" ? fill(c.doneLead, { month, n: view.generated.count, amount: amount(view.generated) })
     : fill(c.partLead, { month, n: view.generated.count, k: view.missing });
   const form = (label: string) => posting && view.entries.length > 0 ? <form action={action} className="v3-r169-generate">
@@ -40,11 +55,12 @@ export function BillsPage({ view, locale, posting, action }: {
   </form> : null;
   const primary = view.mode === "preview" ? form(fill(c.generate, { month }))
     : view.mode === "done" ? <Link className="btn o" href={moneyHref(view.month, "all")} data-testid="bills-to-money">{c.toMoney}</Link>
-    : form(c.retry);
-  // A failed row's message: the planner's existing reason, else the approved GS-02 save failure.
-  const failure = (row: BillLease) => row.state === "unsupported" && row.reason ? reasons[row.reason] : c.saveFailed;
+    : view.mode === "part" ? form(c.retry) : null;
+  // Ron 2026-11-30: a lease that could be generated and was not says why: 「狀態已變更，請重新整理。」 after
+  // rejected_conflict, else 「沒有存成功，請再試一次。」 (rejected_disabled, an unexpected error, or no answer).
+  const failure = (row: BillLease) => view.conflicts.includes(row.leaseId) ? c.conflict : c.saveFailed;
   return <div className="v3-money v3-r169-bills" data-testid="bills-v3" data-mode={view.mode} data-month={view.month}>
-    <div className="v3-money-title"><span>{brandV3NavigationCopy(locale).money} › {c.billsTitle}</span></div>
+    {title}
     <header className="v3-money-lead v3-r169-lead">
       <div><h1 data-testid="bills-lead">{lead}</h1>
         {view.mode === "preview" ? <p data-testid="bills-rent-only">{c.rentOnly}</p> : view.mode === "part" ? <p data-testid="bills-part-hint">{c.partHint}</p> : null}</div>
@@ -55,22 +71,24 @@ export function BillsPage({ view, locale, posting, action }: {
         <thead><tr>{[c.property, c.rent, c.total].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
         <tbody>
           {view.rows.map(row => {
-            const missing = view.mode !== "preview" && row.state !== "generated";
-            const blocked = view.mode === "preview" && row.state === "unsupported";
+            // A lease the pilot cannot bill: its B-008 reason and 「—」, never counted, never 「未產生」.
+            const refused = row.state === "unsupported";
+            const missing = view.mode === "part" && row.state === "ready";
             return <tr key={row.leaseId} data-testid="bills-row" data-state={row.state}>
               <td><strong>{displaySampleName(row.place)}</strong>{row.tenant && <span className="v3-money-sub">{displaySampleName(row.tenant)}</span>}
                 {missing && <span className="v3-r169-tag"><ManagerStatusTag status="未產生" data-testid="bills-not-generated">{c.notGenerated}</ManagerStatusTag></span>}
-                {(missing || blocked) && <span className="v3-money-sub" data-testid="bills-reason">{failure(row)}</span>}</td>
-              <td data-label={c.rent} className="v3-money-amount">{row.state === "unsupported" ? "—" : money(row)}</td>
-              <td data-label={c.total} className="v3-money-amount">{missing || row.state === "unsupported" ? "—" : money(row)}</td>
+                {missing && <span className="v3-money-sub" data-testid="bills-reason">{failure(row)}</span>}
+                {refused && row.reason && <span className="v3-money-sub" data-testid="bills-reason">{reasons[row.reason]}</span>}</td>
+              <td data-label={c.rent} className="v3-money-amount">{refused ? "—" : money(row)}</td>
+              <td data-label={c.total} className="v3-money-amount">{refused || missing ? "—" : money(row)}</td>
             </tr>;
           })}
         </tbody>
-        <tfoot><tr className="v3-r169-total" data-testid="bills-total">
-          <td>{view.mode === "part" ? fill(c.generated, { n: view.generated.count }) : fill(c.leases, { n: generatedTotal.count })}</td>
-          <td data-label={c.rent} className="v3-money-amount">{amount(generatedTotal)}</td>
-          <td data-label={c.total} className="v3-money-amount">{amount(generatedTotal)}</td>
-        </tr></tfoot>
+        {view.mode === "nothing" ? null : <tfoot><tr className="v3-r169-total" data-testid="bills-total">
+          <td>{view.mode === "part" ? fill(c.generated, { n: view.generated.count }) : fill(c.leases, { n: counted.count })}</td>
+          <td data-label={c.rent} className="v3-money-amount">{amount(counted)}</td>
+          <td data-label={c.total} className="v3-money-amount">{amount(counted)}</td>
+        </tr></tfoot>}
       </table>
     </section>
   </div>;

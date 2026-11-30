@@ -49,7 +49,7 @@ const ready = (extra: Partial<Extract<PayConfirmPanel, { state: "ready" }>> = {}
 const drawer = (panel: PayConfirmPanel, role: Session["role"] = "manager", reject = true) => renderToStaticMarkup(<AppRouterContext.Provider value={router as never}>
   <PayConfirmDrawer session={staff(role)} panel={panel}
   closeHref="/m/payments?month=2026-11&tab=all" retryHref={`/m/payments?month=2026-11&tab=all&confirm=${id(7)}`} returnTo="/m/payments?month=2026-11&tab=all"
-  action={async () => {}} {...(reject ? { reject: { doneHref: "/m/payments?month=2026-11&tab=all&done=rejected" } } : {})} /></AppRouterContext.Provider>);
+  action={async () => {}} {...(reject ? { available: yes, reject: { doneHref: "/m/payments?month=2026-11&tab=all&done=rejected" } } : {})} /></AppRouterContext.Provider>);
 
 test("R35-REJ-ENTRY (MGT-169-AC1): P-ADM / P-MGR / P-ACC see 「不通過」 bottom left; 「確認已繳款」 stays the only solid button and the confirm form is unchanged", () => {
   for (const role of ["admin", "manager", "accountant"] as const) {
@@ -70,31 +70,36 @@ test("R35-REJ-ENTRY: no 「不通過」 without the wiring, on a report that is 
 });
 
 // ---- R35-REJ-REASON / R35-REJ-ERR: the command ------------------------------------------------------------------------
+const yes = async () => true;
 test("MGT-169-AC2/AC4 command: required, at most 500 characters (code points), race and lost-reply mapping; the writer gets the trimmed reason", async () => {
   const calls: unknown[][] = [];
   const reject = async (...args: unknown[]) => { calls.push(args); };
   const s = staff("manager");
-  assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: "  \n " }, { reject: reject as never }), { ok: false, reason: "required" });
-  assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: "字".repeat(REJECT_REASON_MAX + 1) }, { reject: reject as never }), { ok: false, reason: "too_long" });
+  assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: "  \n " }, { available: yes, reject: reject as never }), { ok: false, reason: "required" });
+  assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: "字".repeat(REJECT_REASON_MAX + 1) }, { available: yes, reject: reject as never }), { ok: false, reason: "too_long" });
   for (const bad of [null, [], { paymentId: "x", reason: "r" }, { paymentId: id(7) }, { paymentId: id(7), reason: 5 }])
-    assert.deepEqual(await rejectReport(s, bad, { reject: reject as never }), { ok: false, reason: "failed" }, JSON.stringify(bad));
+    assert.deepEqual(await rejectReport(s, bad, { available: yes, reject: reject as never }), { ok: false, reason: "failed" }, JSON.stringify(bad));
   assert.equal(calls.length, 0, "nothing reaches the writer before validation passes");
   const emoji = "🙂".repeat(REJECT_REASON_MAX);
   assert.equal(emoji.length, 1000); assert.equal(reasonLength(emoji), 500);
-  assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: ` ${emoji} ` }, { reject: reject as never }), { ok: true });
+  assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: ` ${emoji} ` }, { available: yes, reject: reject as never }), { ok: true });
   assert.deepEqual(calls.at(-1)?.slice(1), [id(7), emoji, { quiet: true }], "Codex r1 #1: the 3.0 path always asks for the quiet writer");
   const failing = (key: string) => async () => { throw new FlowError(key); };
-  assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: "r" }, { reject: failing("errors.paymentChangedByTenant") }), { ok: false, reason: "changed" });
-  assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: "r" }, { reject: failing("errors.generic") }), { ok: false, reason: "failed" });
-  assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: "r" }, { reject: failing("errors.paymentResultsActive") }), { ok: false, reason: "failed" });
-  assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: "r" }, { reject: async () => { throw new Error("db down"); } }), { ok: false, reason: "failed" });
+  assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: "r" }, { available: yes, reject: failing("errors.paymentChangedByTenant") }), { ok: false, reason: "changed" });
+  assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: "r" }, { available: yes, reject: failing("errors.generic") }), { ok: false, reason: "failed" });
+  assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: "r" }, { available: yes, reject: failing("errors.paymentResultsActive") }), { ok: false, reason: "failed" });
+  assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: "r" }, { available: yes, reject: async () => { throw new Error("db down"); } }), { ok: false, reason: "failed" });
   for (const [status, expected] of [["rejected", { ok: true }], ["withdrawn", { ok: false, reason: "changed" }], ["replaced", { ok: false, reason: "changed" }], ["confirmed", { ok: false, reason: "failed" }]] as const) {
     const read = async () => ready({ status });
-    assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: "r" }, { reject: failing("errors.paymentState"), read: read as never }), expected, status);
+    assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: "r" }, { available: yes, reject: failing("errors.paymentState"), read: read as never }), expected, status);
   }
+  // Codex r2 #3: payment_results_v2 ON (or its lookup failing) refuses before the writer runs.
+  const before = calls.length;
+  assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: "r" }, { available: async () => false, reject: reject as never }), { ok: false, reason: "failed" });
+  assert.equal(calls.length, before, "the writer was never called");
   // P-MNT has no pay.record: refused before the writer.
-  assert.deepEqual(await rejectReport(staff("maintenance"), { paymentId: id(7), reason: "r" }, { reject: reject as never }), { ok: false, reason: "failed" });
-  assert.equal(calls.length, 1);
+  assert.deepEqual(await rejectReport(staff("maintenance"), { paymentId: id(7), reason: "r" }, { available: yes, reject: reject as never }), { ok: false, reason: "failed" });
+  assert.equal(calls.length, before);
 });
 
 // ---- R35-REJ-DONE: the row, the toast -------------------------------------------------------------------------------
@@ -167,14 +172,19 @@ const preview = (rows: BillLease[]): Extract<BillPreview, { state: "ready" }> =>
 const page = (rows: BillLease[], tried = false, posting = true) => renderToStaticMarkup(<BillsPage view={billsView(preview(rows), tried)} locale="zh-TW" posting={posting} action={async () => {}} />);
 const headers = (html: string) => [...html.matchAll(/<th scope="col">([^<]*)<\/th>/g)].map(m => m[1]);
 
-test("billsView: preview before any bill, done when all exist, part when some do not (or after an attempt); entries only for leases that can be generated", () => {
+test("billsView (Ron 2026-11-30): empty / nothing / preview / done / part; refused leases are never counted or 未產生; entries only for leases that can be generated", () => {
   const p = billsView(preview([row(1, "ready", "3000000"), row(2, "ready", "2800000"), row(3, "unsupported", null)]), false);
   assert.equal(p.mode, "preview"); assert.equal(p.ready.count, 2); assert.deepEqual(p.ready.amounts, [{ currency: "TWD", amountMinor: "5800000" }]);
   assert.deepEqual(p.entries, [`${id(1)}:${"1".repeat(64)}`, `${id(2)}:${"2".repeat(64)}`]);
   assert.equal(billsView(preview([row(1, "ready", "3000000")]), true).mode, "part", "an attempt that generated nothing is a result");
   assert.equal(billsView(preview([row(1, "generated", "3000000"), row(2, "generated", "2800000")]), false).mode, "done");
-  const part = billsView(preview([row(1, "generated", "3000000"), row(2, "ready", "900000"), row(3, "unsupported", null)]), false);
-  assert.equal(part.mode, "part"); assert.equal(part.missing, 2); assert.equal(part.generated.count, 1); assert.deepEqual(part.entries, [`${id(2)}:${"2".repeat(64)}`]);
+  const done = billsView(preview([row(1, "generated", "3000000"), row(3, "unsupported", null)]), true);
+  assert.deepEqual([done.mode, done.missing, done.generated.count], ["done", 0, 1], "a refused part-month lease does not make the result partial");
+  const part = billsView(preview([row(1, "generated", "3000000"), row(2, "ready", "900000"), row(3, "unsupported", null)]), true, [id(2), id(3), "x"]);
+  assert.deepEqual([part.mode, part.missing, part.generated.count], ["part", 1, 1]); assert.deepEqual(part.entries, [`${id(2)}:${"2".repeat(64)}`]);
+  assert.deepEqual(part.conflicts, [id(2)], "only a lease that can still be generated carries the conflict line");
+  assert.equal(billsView(preview([]), false).mode, "empty");
+  assert.equal(billsView(preview([row(3, "unsupported", null)]), true).mode, "nothing");
 });
 test("R35-BILL-RENT (MGT-169-AC6): only 租金 and 合計 (電費/其他 hidden, never —), the 尚未 lead and the rent-only line, one solid 「產生 12 月帳單」", () => {
   const html = page([row(1, "ready", "3000000"), row(2, "ready", "2800000"), row(3, "unsupported", null)]);
@@ -201,17 +211,31 @@ test("R35-BILL-DONE (MGT-169-AC7): the lead with the total and the outline 「�
   assert.doesNotMatch(html, /btn pri|<form|此次僅產生租金/);
   assert.match(strip(html), /NT\$30,000NT\$30,000[\s\S]*2 份租約NT\$58,000NT\$58,000$/);
 });
-test("R35-BILL-PART (MGT-169-AC7): 「已產生 n 份，k 份未產生。」, the hint, danger 「未產生」 with the existing message, 「{n} 份已產生」 totals, solid 「再試一次」 for the missing only", () => {
-  const html = page([row(1, "generated", "3000000"), row(2, "ready", "900000"), row(3, "unsupported", null)], true);
+test("R35-BILL-PART (MGT-169-AC7 + Ron 2026-11-30): 「已產生 n 份，k 份未產生。」, danger 「未產生」 with 「狀態已變更，請重新整理。」 or 「沒有存成功，請再試一次。」, refused rows with their B-008 reason and —, 「{n} 份已產生」, solid 「再試一次」", () => {
+  const rows = [row(1, "generated", "3000000"), row(2, "ready", "900000"), row(4, "ready", "800000"), row(3, "unsupported", null)];
+  const html = renderToStaticMarkup(<BillsPage view={billsView(preview(rows), true, [id(4)])} locale="zh-TW" posting action={async () => {}} />);
   assert.match(html, /<h1 data-testid="bills-lead">12 月帳單已產生 1 份，2 份未產生。<\/h1>/);
   assert.match(html, /data-testid="bills-part-hint">請查看原因後再試一次。</);
-  assert.equal((html.match(/class="v3-wide-status v3-wide-danger"[^>]*data-testid="bills-not-generated"/g) ?? []).length, 2);
-  assert.ok(html.includes("租約只涵蓋本月部分期間或記錄了搬離日期。"), "the planner's existing reason");
-  assert.ok(html.includes("沒有存成功，請再試一次。"), "a lease that could be generated but was not: the GS-02 save failure");
-  assert.match(strip(html), /八德路 2F蔡先生2未產生沒有存成功，請再試一次。NT\$9,000—/, "租金 as previewed, 合計 —");
+  assert.equal((html.match(/data-testid="bills-not-generated"/g) ?? []).length, 2, "only leases that could be generated");
+  assert.match(strip(html), /八德路 2F蔡先生2未產生沒有存成功，請再試一次。NT\$9,000—/, "rejected_disabled, an error or no answer: GS-02; 租金 as previewed, 合計 —");
+  assert.match(strip(html), /八德路 4F蔡先生4未產生狀態已變更，請重新整理。NT\$8,000—/, "rejected_conflict");
+  assert.match(strip(html), /八德路 3F蔡先生3租約只涵蓋本月部分期間或記錄了搬離日期。——/, "a refused lease: its B-008 reason and —, no 未產生 tag");
   assert.match(strip(html), /1 份已產生NT\$30,000NT\$30,000$/, "the total counts generated bills only");
   assert.equal((html.match(/class="btn pri"/g) ?? []).length, 1); assert.match(html, />再試一次<\/button>/);
-  assert.deepEqual([...html.matchAll(/name="lease" value="([^"]+)"/g)].map(m => m[1].split(":")[0]), [id(2)], "再試一次 never resends a generated lease");
+  assert.deepEqual([...html.matchAll(/name="lease" value="([^"]+)"/g)].map(m => m[1].split(":")[0]), [id(2), id(4)], "再試一次 never resends a generated or refused lease");
+});
+test("R1-BILL empty frame (Ron 2026-11-30): no active lease → 「12 月沒有要產生的帳單」, 「有生效中的租約，才會產生帳單。」, 「補上租約」 for admins only; no NT$0, no 0 份租約", () => {
+  const empty = (addLease: boolean) => renderToStaticMarkup(<BillsPage view={billsView(preview([]), false)} locale="zh-TW" posting action={async () => {}} addLease={addLease} />);
+  const adm = empty(true);
+  assert.match(adm, /<h1>12 月沒有要產生的帳單<\/h1><p>有生效中的租約，才會產生帳單。<\/p>/);
+  assert.match(adm, /<a class="btn pri"[^>]*data-testid="bills-add-lease"[^>]*>補上租約<\/a>/); assert.ok(adm.includes('href="/m/leases/new"'));
+  assert.doesNotMatch(empty(false), /補上租約|btn pri/, "accountants see no button");
+  for (const html of [adm, empty(false)]) assert.doesNotMatch(html, /NT\$|0 份租約|<table|<form/);
+  // Leases exist but none can be billed: the frame's headline, the rows with their reasons, no count, no total, no button.
+  const nothing = renderToStaticMarkup(<BillsPage view={billsView(preview([row(3, "unsupported", null)]), false)} locale="zh-TW" posting action={async () => {}} />);
+  assert.match(nothing, /<h1 data-testid="bills-lead">12 月沒有要產生的帳單<\/h1>/);
+  assert.doesNotMatch(nothing, /NT\$|份租約|bills-total|<form|未產生/);
+  assert.ok(nothing.includes("租約只涵蓋本月部分期間或記錄了搬離日期。"));
 });
 test("MGT-169-AC8: skeleton without numbers, read failure 「目前無法載入，請再試一次。」 with 「再試一次」", () => {
   const loading = renderToStaticMarkup(<BillsLoading label="帳單預覽" />);
@@ -263,6 +287,7 @@ test("Codex r1 #1: 不通過 is offered only where the quiet rejection can succe
   assert.match(body, /if \(options\.quiet && enabled\) throw new FlowError\("errors\.paymentResultsActive"\);/);
   assert.match(body, /const center=options\.quiet \? null : await beginPaymentCenter\(/);
   assert.match(body, /if \(!options\.quiet\) await producePaymentResultEvent\(client,session,paymentId\);/);
+  assert.match(body, /if \(options\.quiet && Array\.from\(reason\.trim\(\)\)\.length > 500\) throw new FlowError\("errors\.reasonTooLong"\);/, "Codex r2 #2: the cap is 3.0-only");
 });
 test("Codex r1 #2: a generated bill without its amount is never totalled or shown as NT$0", () => {
   const view = billsView(preview([row(1, "generated", null)]), false);
@@ -270,20 +295,26 @@ test("Codex r1 #2: a generated bill without its amount is never totalled or show
   const html = page([row(1, "generated", null)], true);
   assert.doesNotMatch(html, /NT\$0\b/);
   assert.match(html, /12 月帳單已產生：1 份租約，應繳 —。/);
-  assert.doesNotMatch(page([], false), /NT\$0\b/, "an empty month shows no NT$0 either");
 });
-test("Codex r1 #3 (MGT-169-AC3): the row's 看紀錄 link and the open list: lead, report line, grey 「未通過」, the reason and the time; OFF none", () => {
+test("Codex r1 #3 / r2 #1 (MGT-169-AC3): 看紀錄 stays on the row whenever the lease has a rejected report, also after a newer report; the temporary line follows its own rule; OFF none", () => {
   const history = { leaseId: id(9), data: { state: "ready" as const, lines: [{ id: id(11), tenant: "王小明", amountMinor: "1000000", currency: "TWD", at: "2026-11-13T02:05:00.000000Z", reason: "金額不符，請補繳差額。" }] } };
-  const closed = money({ payConfirm: true });
-  assert.match(closed, /data-testid="money-rejected-history-link"[^>]*>看紀錄<\/a>|>看紀錄<\/a>/);
-  assert.ok(closed.includes(`rlog=${id(9)}#bill-${id(9)}`));
+  const closed = money({ payConfirm: true, changes: { ...changes, rejectedLog: [id(9)] } });
+  assert.match(closed, />看紀錄<\/a>/); assert.ok(closed.includes(`rlog=${id(9)}#bill-${id(9)}`));
   assert.doesNotMatch(closed, /money-rejected-history"/);
-  const open = money({ payConfirm: true, rejectedHistory: history });
-  assert.match(open, /看紀錄：這筆回報改過什麼。/);
-  assert.match(strip(open), /王小明送出回報 NT\$10,000 未通過金額不符，請補繳差額。11\/13 10:05/);
-  assert.match(open, /class="v3-wide-status v3-wide-mute" data-manager-status="未通過" data-testid="money-rejected-tag">未通過</);
-  assert.doesNotMatch(open.slice(open.indexOf("money-rejected-tag")), /^[^<]*<svg/, "grey tags carry no icon");
-  const failed = money({ payConfirm: true, rejectedHistory: { leaseId: id(9), data: { state: "unavailable" } } });
+  // The temporary line is gone (a newer report or payment arrived) but the log stays.
+  const later = money({ payConfirm: true, changes: { withdrawn: {}, edited: {}, rejected: {}, rejectedLog: [id(9)] }, rejectedHistory: history });
+  assert.doesNotMatch(later, /回報未通過・/);
+  assert.match(later, /看紀錄：這筆回報改過什麼。/);
+  assert.match(strip(later), /王小明送出回報 NT\$10,000 未通過金額不符，請補繳差額。11\/13 10:05/);
+  assert.match(later, /class="v3-wide-status v3-wide-mute" data-manager-status="未通過" data-testid="money-rejected-tag">未通過</);
+  // A pending report on the row: 租客回報 in 來源, and the log is still there.
+  const pending = renderToStaticMarkup(<MoneyPage session={staff("manager")} month="2026-11" tab="all" bills={bills([bill("reported", id(9))])}
+    reports={{ ...reports, attached: [{ id: id(12), leaseId: id(9), place: "民生 3F 房間 A", tenantName: "王小明", amountMinor: "1000000", currency: "TWD", paidOn: "2026-11-14",
+      submittedAt: "2026-11-14T01:00:00Z", source: "tenant_portal", bankTransactionId: null, proofFileId: null, billRows: [{ leaseId: id(9), month: "2026-11" }], attachment: "oldest_unpaid" }], yourTurn: 1 }}
+    changes={{ withdrawn: {}, edited: {}, rejected: {}, rejectedLog: [id(9)] }} payConfirm />);
+  assert.match(pending, /租客回報/); assert.match(pending, />看紀錄<\/a>/);
+  const failed = money({ payConfirm: true, changes: { ...changes, rejectedLog: [id(9)] }, rejectedHistory: { leaseId: id(9), data: { state: "unavailable" } } });
   assert.match(failed, /data-testid="money-rejected-history-failed">目前無法載入，請再試一次。</);
-  assert.doesNotMatch(money({ rejectedHistory: history }), /看紀錄|未通過/, "without daily_ops_pay_confirm nothing shows");
+  assert.doesNotMatch(money({ changes: { ...changes, rejectedLog: [id(9)] }, rejectedHistory: history }), /看紀錄|未通過/, "without daily_ops_pay_confirm nothing shows");
+  assert.doesNotMatch(money({ payConfirm: true }), />看紀錄</, "no rejected report on the lease: no link");
 });

@@ -146,11 +146,22 @@ export async function readBillPreview(input: Session, month: string | undefined,
   }
 }
 
-export type BillsMode = "preview" | "done" | "part";
+/**
+ * empty: no active lease at all (the approved R1-BILL empty frame); nothing: leases exist but none can be billed and
+ * none is billed (the frame's headline only, no count); preview / done / part as in R35-BILL-RENT / DONE / PART.
+ * Ron 2026-11-30 (stories.md § MGT-169 build clarifications): a lease the pilot cannot bill (part-month, move-out or
+ * any planner refusal) is a row with its B-008 reason and 「—」, left out of every count and total, before and after
+ * generating; it is never 「未產生」, which is only for a lease that could be generated and was not.
+ */
+export type BillsMode = "empty" | "nothing" | "preview" | "done" | "part";
 export type BillTotals = { count: number; amounts: { currency: string; amountMinor: string }[] };
-export type BillsView = { mode: BillsMode; month: string; rows: BillLease[]; generated: BillTotals; ready: BillTotals; missing: number;
+export type BillsView = { mode: BillsMode; month: string; rows: BillLease[]; generated: BillTotals; ready: BillTotals;
+  /** Leases that can still be generated (ready), the k of 「{k} 份未產生」. */
+  missing: number;
   /** "leaseId:digest" for each lease the solid button may generate (never a generated or unsupported one). */
-  entries: string[] };
+  entries: string[];
+  /** Leases whose last attempt answered rejected_conflict (「狀態已變更，請重新整理。」). */
+  conflicts: string[] };
 
 function totals(rows: BillLease[]): BillTotals {
   const sums = new Map<string, bigint>();
@@ -160,15 +171,15 @@ function totals(rows: BillLease[]): BillTotals {
   return { count: rows.length, amounts: [...sums].sort(([a], [b]) => a.localeCompare(b)).map(([currency, sum]) => ({ currency, amountMinor: sum.toString() })) };
 }
 
-/** The page state from the database alone: before any bill exists (and no attempt) the preview; afterwards the
- * result (all generated, or some not). A reload shows the same truth. */
-export function billsView(preview: Extract<BillPreview, { state: "ready" }>, tried: boolean): BillsView {
+/** The page state from the database alone (plus the last attempt's conflict list): a reload shows the same truth. */
+export function billsView(preview: Extract<BillPreview, { state: "ready" }>, tried: boolean, conflicts: readonly string[] = []): BillsView {
   const generated = preview.rows.filter(row => row.state === "generated");
   const ready = preview.rows.filter(row => row.state === "ready");
-  const missing = preview.rows.length - generated.length;
-  const mode: BillsMode = tried || generated.length > 0 ? missing > 0 ? "part" : "done" : "preview";
-  return { mode, month: preview.month, rows: preview.rows, generated: totals(generated), ready: totals(ready), missing,
-    entries: ready.map(row => `${row.leaseId}:${row.digest}`) };
+  const mode: BillsMode = preview.rows.length === 0 ? "empty"
+    : generated.length === 0 && ready.length === 0 ? "nothing"
+    : tried || generated.length > 0 ? ready.length > 0 ? "part" : "done" : "preview";
+  return { mode, month: preview.month, rows: preview.rows, generated: totals(generated), ready: totals(ready), missing: ready.length,
+    entries: ready.map(row => `${row.leaseId}:${row.digest}`), conflicts: ready.filter(row => conflicts.includes(row.leaseId)).map(row => row.leaseId) };
 }
 
 export type GenerateOutcome = { leaseId: string; status: IssuanceResult["status"] | "error" };
