@@ -64,6 +64,8 @@ const cases = [
   { path: "src/app/api/import/mapping/route.ts", input: { headerSignature: "0".repeat(64) } },
   // B-114 (TEN-58, code r2): the v3 tenant's session-bound upload discard.
   { path: "src/app/api/handover/[leaseId]/discard/route.ts", input: { intentId: UNIT } },
+  // components-basic-spec §8: the admin-only components gallery; brand_v3 OFF or a failed lookup 404s before admission.
+  { path: "src/app/m/settings/components/page.tsx" },
 ];
 /** Routes behind brand_v3 AND their own flag: with brand_v3 ON, the item flag OFF (or a throwing lookup) is the 404. */
 const itemCases = [

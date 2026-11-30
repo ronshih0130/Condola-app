@@ -495,3 +495,126 @@ test("MGT-110: deposit copy exemptions preserve unapproved labels and other file
     assert.equal(withoutApprovedDepositCopy(other, lane), other);
   }
 });
+
+// ---------- tone-formal-r16 (hub 07-brand/brand-3.0-1113/tone-formal-r16.md, APPROVED 2026-11-23, option A) ----------
+// components-basic-spec §9 adds r16 to this copy guard, over the same files it already scans. R16_REPLACED is the
+// 「現在」 column of every r16 table row (「不變」 rows left out), each reduced to its longest literal piece with the
+// placeholders removed; Ron's option A replaces them on built pages too. Hits that remain are NOT silently allowed:
+// R16_REPLACED_PENDING names each one for the copy sweep (reported to Ron), and must shrink as they are fixed.
+const R16_REPLACED = [
+  "早，今天輪到你的有", "早，今天沒有輪到你的事。", "早，今天都處理好了。", "步就設定好了。", "今天輪到你的有", "今天沒有輪到你的事。", "今天都處理好了。", "輪到你・", "等別人・", "輪到你的事都先收起來了。",
+  "輪到你的有 0 件", "件事要你處理。", "，目前沒有要你處理的事。", "目前沒有要你處理的事，放心。", "要你處理", "筆等你核對", "這些不會擋你處理日常", "三樣都對上，還沒確認", "還沒確認・缺單據", "還沒決定",
+  "狀態已經變了，請重新整理。", "這裡暫時讀不到，請再試一次。", "你的資料都還在，稍後再看一次。", "有結果了", "輪到我處理時，用 LINE 或 Email 告訴我。", "我處理過的事有結果時，用 LINE 或 Email 告訴我。",
+  "關掉也不會漏：App 裡的鈴鐺照樣會有。", "輪到你、有結果了會用 LINE 告訴你，也可以用 LINE 登入。", "回覆你了", "用 LINE 加入了", "LINE 通知會改寄到你的 Email。",
+  "沒綁定時，通知會寄到你的 Email。", "在這之前，通知會寄到你的 Email。", "已綁定，但 LINE 收不到：你封鎖了或刪除了租多啦官方帳號。", "LINE：還沒綁定", "通知設定：決定你自己收哪些提醒，也決定租客收哪些。",
+  "這一頁只存設定，改了不會因此多寄任何東西。", "掃完後，LINE 會請你把租多啦官方帳號加為好友，加了才收得到通知。", "打開租多啦", "系統不會再自動提醒；要提醒的話由你決定寄不寄。", "不用提醒", "租約已終止：不用提醒",
+  "月租金還沒繳，已經過了", "，收到了就按一下。", "已停止向你收這筆", "已記下你確認收到這筆租金。", "已經確認了，要更正請傳訊息給", "撤回了，不算進已繳。", "撤回這筆回報？撤回後不算數，可以重新回報。",
+  "金額超過還沒回報的部分", "這筆已經確認過了，不能再按。", "這筆已經記錄過了，剛剛的修改沒有存。", "之後就不會再算進要收的錢。租客看得到這筆已經不收了，看不到原因。", "還沒繳清的帳單", "還沒有確認的繳款",
+  "租客應補的錢由你在系統外收；收到後記一筆。", "管理方還沒提供匯款帳戶，請直接問他們。", "筆還沒確認", "筆還沒確認。", "筆銀行明細還沒對上", "月的銀行明細有", "月帳單還沒產生：", "位屋主在等報表", "份還沒做",
+  "去收款看這一筆", "這不是帳單，點一下看總覽", "這是已記錄的實收，不是稅務證明，也不會幫你算稅。", "還沒有一次性費用", "還沒有待收款紀錄", "還沒有月報", "這筆還沒有改過。",
+  "樓梯、走廊這類大家一起用的電，每期度數依這裡的設定分給各間。", "重開了這一案：", "重開了這一案，會再安排處理。", "記下你已接這一件。", "派了這一件給你，下一步：決定要不要接。", "不接這一件？", "你沒有接這一件，",
+  "廠商沒有接這一件。", "要求補充資料，輪到你重新估價。", "退回了估價，輪到你重新估價。", "沒有接，輪到你重新派工。", "件報修沒結案，停用前先交給別人。", "件報修還沒結案。", "先處理這一案，想看全部可以登入。",
+  "這一案等安居物業派工。", "這一案已結案，照片不能再改。要補照片，請", "工作台還沒開放。請先處理這一案，或等管理方通知你。", "單案連結只能處理這一張工單，不會因此看到歷史清單。", "我們把還開著的工單歸到你的帳號，確認一下。",
+  "確認要歸到你帳號的工單", "每一筆都會先問你", "超過你設的 NT", "超過預設的 NT", "尚未設定金額上限，任何維修都會先問你", "你還沒設定，目前用預設：NT", "還沒設定上限，請先設定，廠商才能送估價",
+  "這筆超過管理公司門檻。你核准前，廠商不能把工單標成施工中。", "目前沒有請你核准估價，所以這裡沒有紀錄。", "還沒有決定過的估價。", "師傅會來", "從你方便的時段挑，師傅會再提一個時間。",
+  "這個時間在你勾的時段內，所以直接約好了。不方便可以換。", "取消後，師傅要先跟你約時間。請勾你方便的時段。", "我會在家，請先跟我約時間", "只限這一件報修，隨時可以取消。", "寫下你看到的情況", "會到場開門，",
+  "過了這天還沒完工，管理方會看到逾期。沒填也可以接單。", "系統不會代你寄出連結。請複製後，自己傳給需要的人", "這個連結 90 天沒有再複製、也沒有新文件，就會過期；再複製一次會重新算。", "，等租客確認。", "租客想換時間，方便",
+  "這是電話約好的時間。", "師傅說：", "會跟你約點交。", "到期，要續約嗎？", "你的回答會直接告訴", "留了{入住", "退租}點交紀錄，請你看一下。", "在現場確認了點交", "同意了 NT", "還沒有點交紀錄",
+  "・點交完成，押金還沒結算", "你有一份還沒完成的租約", "你有一筆還沒完成的單位", "這位租客還沒有租約", "還沒有租約", "建立第一筆租約就會出現在這裡。", "只要補齊租客這幾項就能送簽，租約條件已在建立時確認過。",
+  "確認租金和可入住日，就能開始招租。", "個物件沒封存，先封存物件或換給別的屋主。", "還沒有可檢視的物件。請管理者完成設定後，這裡就會出現物件與帳務。", "位租客還沒加入", "位還沒加入", "還沒加入", "位還沒留手機。",
+  "還沒有手機號碼", "還沒有改號紀錄。", "還沒用簡訊確認過，號碼可能有誤。", "請在 3 天內完成驗證。逾期這次改號會失效，你目前的號碼不變。", "管理公司想更新你的手機號碼", "才聯絡得到你。",
+  "系統這樣拆你的地址，對嗎？不對可以直接改。", "則在等你回覆。", "沒有在等你回覆的訊息。", "等你回覆・", "新訊息：選一位租客，就會打開你們的對話。", "已經有對話的租客，會直接打開原本那一則。", "租客傳訊息給你時會出現在這裡。",
+  "租客加入後就能對話", "還沒有租客加入，所以還沒有訊息。先把邀請傳給租客。", "還沒有對話", "還沒有訊息", "不用回覆", "標記不用回覆・", "也可以直接打電話或傳 LINE 給你的管理公司。", "你沒有權限看這頁",
+  "你看不到這一頁", "你目前的角色看不到這一頁，需要的話請公司管理員幫你開。", "這一頁你目前看不到，需要的話請聯絡", "這裡只有管理員、經理和維修人員能看。", "這裡只有管理員和經理能看。", "找不到這一頁",
+  "連結可能已經過期，或網址打錯了。", "要切換身分，點左上角有你名字的那一行。", "切換後只會看到該身分能看的資料，不會把權限加在一起。", "解除後就不能再用", "至少要留一種登入方式，這一種不能解除。",
+  "這裡可以解除某一種登入方式。至少要留一種，才能登入。", "重新產生後，舊連結就不能用了。", "。點信裡的連結後，就能用這個 email 登入。", "，他用 LINE 打開就能加入。系統不會發簡訊給他。",
+  "填手機的話，系統不發簡訊；送出後你會拿到一個加入連結，自己傳給他，他用 LINE 加入。", "另一位同事的帳號。請用你自己的 LINE 加入。", "這個 LINE 沒有加入任何管理公司。請用 Email 登入，或請管理員給你加入連結。",
+  "這個加入連結已經失效。請", "之後可以在「登入方式」加上其他方式，都是同一個帳號。", "已經有帳號？登入後加入", "每一件工單都有自己的連結，在 LINE 收到的派工訊息裡，點那則訊息就會打開。",
+];
+const R16_REPLACED_PENDING = [
+  // The zh-TW page renders brand-v3-lease-end's r16 note (B-125); this legacy base value is still in the source.
+  "src/i18n/lanes/b124-lease-end.ts :: 之後就不會再算進要收的錢。租客看得到這筆已經不收了，看不到原因。",
+  // Legacy vendor LINE match lane; brand-v3-vendor-line-match.ts carries the r16 strings.
+  "src/i18n/lanes/vendor-line-match.ts :: 我們把還開著的工單歸到你的帳號，確認一下。",
+  "src/i18n/lanes/vendor-line-match.ts :: 確認要歸到你帳號的工單",
+  // Shared catalog (2.0 strings that r16 lists): rendered wherever a page still reads these catalog keys.
+  "src/i18n/zh-TW.json :: 租客傳訊息給你時會出現在這裡。",
+  "src/i18n/zh-TW.json :: 租客加入後就能對話",
+  "src/i18n/zh-TW.json :: 這位租客還沒有租約",
+  "src/i18n/zh-TW.json :: 還沒有租客加入，所以還沒有訊息。先把邀請傳給租客。",
+  "src/i18n/zh-TW.json :: 還沒有租約",
+  "src/i18n/zh-TW.json :: 還沒有訊息",
+  "src/i18n/zh-TW.json :: 金額超過還沒回報的部分",
+];
+const r16Values = (file: string) => copyValues(decode(read(file)), file);
+
+test("R16-TONE: strings tone-formal-r16 replaced stay out of rendered copy; every remaining hit is a listed copy-sweep item", () => {
+  assert.equal(R16_REPLACED.length, new Set(R16_REPLACED).size);
+  assert.ok(R16_REPLACED.length >= 170, "the whole r16 table");
+  const hits = new Set<string>();
+  for (const file of sourceFiles()) for (const value of r16Values(file)) for (const old of R16_REPLACED) {
+    if (value.includes(old)) hits.add(`${relative(root, file)} :: ${old}`);
+  }
+  assert.deepEqual([...hits].sort(), [...R16_REPLACED_PENDING].sort(), "A new r16-replaced string: use the r16 「改成」 wording. A fixed one: drop it from R16_REPLACED_PENDING.");
+});
+
+// The r16 rules themselves, on Brand 3.0 copy (the brand-v3 lanes and src/components/v3). R16_RULE_PENDING lists the
+// approved strings that predate r16 and are not in its table (so r16 did not replace them); they are reported to
+// Ron for a decision instead of being allowed silently, and new strings may not join them.
+const R16_RULES: [string, RegExp][] = [
+  ["輪到你／輪到我 → 待你處理／待我處理", /輪到[你我]/], ["要你處理／要你看 → 待你處理／待你查看", /要你(?:處理|看)|待你看/],
+  ["還沒 → 尚未／尚無", /還沒/], ["這一案／這一頁／這筆／這裡 → 本案／此頁／此筆／此處", /這一[案頁件張]|這筆|這裡/],
+  ["告訴你／問你／點這裡／看一下／就能／不用 → 通知你／徵詢你／點此／查看／即可／無需", /告訴[你我]|問你|點這裡|看一下|就能|不用/],
+  ["人稱維持「你」", /您/], ["句尾「了」 → 「已…」", /了(?=[。！」]|$)/],
+];
+const R16_RULE_PENDING = [
+  "src/i18n/lanes/brand-v3-archive.ts: 屋主封存尚未提供，這裡只顯示既有封存紀錄。",
+  "src/i18n/lanes/brand-v3-assign.ts: 還沒有維修人員",
+  "src/i18n/lanes/brand-v3-assign.ts: 還沒有維修人員，請管理員先加入。",
+  "src/i18n/lanes/brand-v3-case-share.ts: 這一案沒有分享照片。",
+  "src/i18n/lanes/brand-v3-import-grid.ts: 紅底：確定有錯，要改。黃底：AI 不太確定，請你看一下。",
+  "src/i18n/lanes/brand-v3-import-grid.ts: 一次匯很多筆，用電腦比較好操作，手機上我們就不做了。",
+  "src/i18n/lanes/brand-v3-leases.ts: 補這筆資料",
+  "src/i18n/lanes/brand-v3-notifications.ts: 目前沒有新通知，有事會在這裡提醒你。",
+  "src/i18n/lanes/brand-v3-own-status.ts: 已代{屋主}記下這筆收款。",
+  "src/i18n/lanes/brand-v3-property.ts: 都處理好了",
+  "src/i18n/lanes/brand-v3-r5-ownview.ts: 這一頁的其他設定",
+  "src/i18n/lanes/brand-v3-r5-team.ts: 開啟後，還沒設定的同事下次登入時要先完成。",
+  "src/i18n/lanes/brand-v3-tenant-home.ts: 等{company}確認，確認後這裡會打勾。",
+  "src/i18n/lanes/brand-v3-tenant-pay.ts: {company}剛確認了這筆，不能再改。",
+  "src/i18n/lanes/brand-v3-vendor-activation.ts: 你還沒辦稅籍、不是營業人，系統幫你開簽收單或完工明細，上面會標示「本文件非稅務憑證」。",
+  "src/i18n/lanes/brand-v3-vendor-activation.ts: 還沒有印章，開第一張收據前會先請你預覽並同意。",
+  "src/i18n/lanes/brand-v3-vendor-case.ts: 這一組還沒有照片。",
+  "src/i18n/lanes/brand-v3-vendor-docs.ts: 這是預覽，還沒開立，因此還沒有編號。",
+  "src/i18n/lanes/brand-v3-vendor-docs.ts: 點這裡上傳收據照片或 PDF",
+  "src/i18n/lanes/brand-v3-vendor-estimate.ts: 這一案還沒有估價。",
+  "src/i18n/lanes/brand-v3-vendor-workbench.ts: 管理方派工給你後，案件會出現在這裡。",
+  "src/i18n/lanes/brand-v3.ts: 這裡的人名、地址和金額都是範例。",
+  "src/i18n/lanes/brand-v3.ts: 核准這筆估價",
+  "src/i18n/lanes/brand-v3.ts: 不是這筆",
+];
+function brandV3CopyFiles() {
+  return sourceFiles().filter(file => {
+    const rel = relative(root, file);
+    return rel.startsWith("src/components/v3/") || /^src\/i18n\/lanes\/brand-v3[^/]*\.ts$/.test(rel);
+  });
+}
+
+test("R16-TONE rules: Brand 3.0 lanes and v3 components follow r16; only the listed pre-r16 strings remain", () => {
+  const hits = new Set<string>();
+  for (const file of brandV3CopyFiles()) for (const value of r16Values(file)) {
+    if (R16_RULES.some(([, rule]) => rule.test(value))) hits.add(`${relative(root, file)}: ${value}`);
+  }
+  assert.deepEqual([...hits].sort(), [...R16_RULE_PENDING].sort(), "New Brand 3.0 copy follows tone-formal-r16; a fixed string leaves R16_RULE_PENDING.");
+  assert.ok(brandV3CopyFiles().some(file => file.endsWith(join("lanes", "brand-v3-kit.ts"))), "the components lane is scanned");
+});
+
+test("R16-TONE rules catch each colloquial form and pass the formal ones", () => {
+  const hit = (value: string) => R16_RULES.filter(([, rule]) => rule.test(value)).map(([name]) => name);
+  for (const bad of ["輪到你・派工", "要你處理", "待你看", "還沒確認", "還沒有訊息", "這一案", "這一頁", "這筆", "這裡", "告訴你", "問你", "點這裡",
+    "看一下", "就能登入", "不用回覆", "請您確認", "租客加入了", "都處理好了。"]) assert.ok(hit(bad).length >= 1, bad);
+  for (const good of ["待你處理・派工", "待你查看", "尚未確認", "尚無訊息", "本案", "此頁", "此筆", "此處", "通知你", "徵詢你", "點此", "查看",
+    "即可登入", "無需回覆", "請確認", "租客已加入", "輪到誰", "了解", "已處理完成。"]) assert.deepEqual(hit(good), [], good);
+  for (const old of ["輪到你的事都先收起來了。", "還沒決定", "不用提醒"]) assert.ok(R16_REPLACED.includes(old), old);
+  assert.equal(R16_REPLACED.includes("待你回覆"), false, "「不變」 rows are not replaced strings");
+});

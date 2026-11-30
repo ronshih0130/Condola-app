@@ -1,0 +1,31 @@
+/* The admin-only components gallery (components-basic-spec §8). Gallery layout only; the components themselves are
+   styled by components.css. Tokens only. The forced hover and focus blocks copy the component rules declaration for
+   declaration so a static screenshot shows those states (src/server/brand-v3-kit.test.tsx keeps them equal). */
+html[data-brand="v2"][data-brand-v3] .v3k-gallery { display: grid; gap: var(--sp-8); min-width: 0; padding-block: var(--sp-4); color: var(--c-text); }
+html[data-brand="v2"][data-brand-v3] .v3k-gal-title { margin: 0; font-size: var(--fs-h1); line-height: var(--lh-h1); font-weight: var(--fw-bold); }
+html[data-brand="v2"][data-brand-v3] .v3k-gal-section { display: grid; gap: var(--sp-3); min-width: 0; }
+html[data-brand="v2"][data-brand-v3] .v3k-gal-section > h2 { margin: 0; font-size: var(--fs-h2); line-height: var(--lh-h2); font-weight: var(--fw-bold); }
+html[data-brand="v2"][data-brand-v3] .v3k-gal-ref { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); margin: 0; font-size: var(--fs-small); color: var(--c-text-2); }
+html[data-brand="v2"][data-brand-v3] .v3k-gal-frames { display: grid; gap: var(--sp-4); min-width: 0; }
+html[data-brand="v2"][data-brand-v3] .v3k-gal-figure { display: grid; gap: var(--sp-2); min-width: 0; margin: 0; }
+html[data-brand="v2"][data-brand-v3] .v3k-gal-figure > figcaption { font-size: var(--fs-small); font-weight: var(--fw-medium); color: var(--c-text-2); font-variant-numeric: tabular-nums; }
+html[data-brand="v2"][data-brand-v3] .v3k-gal-scroll { max-width: 100%; overflow-x: auto; border: 1px dashed var(--c-border-strong); border-radius: var(--r-md); background: var(--c-bg); }
+html[data-brand="v2"][data-brand-v3] .v3k-gal-scroll:focus-visible { outline: 2px solid var(--c-focus); outline-offset: 2px; }
+html[data-brand="v2"][data-brand-v3] .v3k-gal-frame { display: grid; align-content: start; gap: var(--sp-6); box-sizing: border-box; padding: var(--sp-4); }
+html[data-brand="v2"][data-brand-v3] .v3k-gal-state { display: grid; gap: var(--sp-2); min-width: 0; }
+html[data-brand="v2"][data-brand-v3] .v3k-gal-label { margin: 0; font-size: var(--fs-small); font-weight: var(--fw-medium); color: var(--c-text-2); }
+html[data-brand="v2"][data-brand-v3] .v3k-gal-demo { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); min-width: 0; }
+html[data-brand="v2"][data-brand-v3] .v3k-gal-stack { display: grid; align-items: stretch; }
+html[data-brand="v2"][data-brand-v3] .v3k-gal-note { margin: 0; font-size: var(--fs-small); color: var(--c-text-2); }
+html[data-brand="v2"][data-brand-v3] .v3k-gal-pad { padding: var(--sp-4) var(--sp-6); }
+/* A toast is drawn in place inside its frame. */
+html[data-brand="v2"][data-brand-v3] .v3k-gal-frame .v3k-toast-region { position: static; transform: none; }
+
+/* Forced states: mirrors of the @media (hover: hover) and :focus-visible rules in components.css. */
+html[data-brand="v2"][data-brand-v3] .v3k-gal-hover .v3k-btn-solid { background: var(--c-primary-hover); border-color: var(--c-primary-hover); }
+html[data-brand="v2"][data-brand-v3] .v3k-gal-hover .v3k-btn-outline { background: var(--c-surface-2); }
+html[data-brand="v2"][data-brand-v3] .v3k-gal-focus .v3k-btn { outline: 2px solid var(--c-focus); outline-offset: 2px; box-shadow: none; }
+html[data-brand="v2"][data-brand-v3] .v3k-gal-focus .v3k-btn-solid { outline: 2px solid var(--c-on-primary); outline-offset: -4px; }
+html[data-brand="v2"][data-brand-v3] .v3k-gal-focus .v3k-opt { outline: 2px solid var(--c-focus); outline-offset: 2px; }
+html[data-brand="v2"][data-brand-v3] .v3k-gal-focus .v3k-opt[aria-checked="true"] { outline: 2px solid var(--c-on-primary); outline-offset: -4px; }
+html[data-brand="v2"][data-brand-v3] .v3k-gal-focus .v3k-input { outline: 2px solid var(--c-focus); outline-offset: 2px; }
