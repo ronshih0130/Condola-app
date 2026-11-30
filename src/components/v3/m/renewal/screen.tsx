@@ -55,12 +55,12 @@ export function RenewalScreen({ leaseId, initial, locale, calendar, homeHref }: 
   const [state, setState] = useState<RenewalState>(initial);
   const [reloading, setReloading] = useState(false), [reloadFailed, setReloadFailed] = useState(false);
   const [ruleLowerKeys, setRuleLowerKeys] = useState<string[]>([]);
-  const ruleLower = new Set(ruleLowerKeys);
   async function reload() {
     setReloading(true); setReloadFailed(false);
     try {
       const next = await actionReadRenewal({ leaseId });
-      if (next.state === 'ready') setState(next); else { setReloadFailed(true); if (state.state !== 'ready') setState(next); }
+      // Review r2: reconcile the local lower-rent override with the fresh server read (see ruleLower below).
+      if (next.state === 'ready') { setState(next); setRuleLowerKeys(keys => keys.filter(k => next.view.parties.some(p => p.partyKey === k && p.revision === 0))); } else { setReloadFailed(true); if (state.state !== 'ready') setState(next); }
     } catch { setReloadFailed(true); }
     finally { setReloading(false); }
   }
@@ -68,6 +68,10 @@ export function RenewalScreen({ leaseId, initial, locale, calendar, homeHref }: 
     <div className="v3-rnw-alert" role="alert"><p>{c.readFailed}</p>
       <button type="button" className="v3-rnw-outline" disabled={reloading} onClick={() => leaseId ? void reload() : window.location.reload()}>{c.retry}</button></div>
   </section>;
+  // The lower-rent override is derived from the LATEST server state: it applies only while that owner still has no
+  // explicit intent (revision 0, i.e. only the 租金不降 rule speaks for them). A recorded 要續約 (or any explicit answer)
+  // always wins, and CMP / 建立續約租約 then follow the server's own eligibility.
+  const ruleLower: ReadonlySet<string> = new Set(ruleLowerKeys.filter(k => state.view.parties.some(p => p.partyKey === k && p.side === 'owner' && p.revision === 0)));
   const view = state.view, ctx: Ctx = { c, t, locale, calendar, view, reload, ruleLower, setRuleLower: keys => setRuleLowerKeys(keys) };
   const owners = view.parties.filter(p => p.side === 'owner');
   return <section className="v3-rnw" data-testid="renewal-v3" aria-busy={reloading || undefined}>
