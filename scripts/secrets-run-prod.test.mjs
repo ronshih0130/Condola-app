@@ -8,25 +8,34 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 // Fixture-only checks for the production loader and wrangler wrapper.
-// No network, no real bundles: a throwaway age key and fake values are made in a temp dir,
-// HOME points at that dir, and wrangler is replaced by a stub `npx` placed first on PATH.
+// No network, no real bundles: a throwaway age key and fake values are made in a temp dir and
+// HOME points at that dir. Both scripts only search a fixed trusted_path for tools, so the wrangler
+// stub cannot be planted through PATH. Instead, tests that need the stub run COPIES of the scripts
+// whose single trusted_path line is replaced; the first test proves that is the only difference.
 const repo = realpathSync(fileURLToPath(new URL("../", import.meta.url)));
 const loader = path.join(repo, "scripts/secrets-run-prod.sh");
 const wrapper = path.join(repo, "scripts/wr-prod.sh");
+const trustedLine = "trusted_path=/opt/homebrew/bin:/usr/bin:/bin";
+const trustedPath = trustedLine.slice("trusted_path=".length);
 
-function which(tool) {
-  const found = spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" });
+function which(tool, searchPath = process.env.PATH) {
+  const found = spawnSync("/bin/sh", ["-c", `command -v ${tool}`], { encoding: "utf8", env: { PATH: searchPath } });
   return found.status === 0 ? found.stdout.trim() : "";
 }
-const tools = { age: which("age"), keygen: which("age-keygen"), python: which("python3"), git: which("git") };
+// The scripts only use tools found in trusted_path; skip where this machine has them elsewhere.
+const tools = {
+  age: which("age", trustedPath), python: which("python3", trustedPath), git: which("git", trustedPath),
+  node: which("node", trustedPath), npx: which("npx", trustedPath), keygen: which("age-keygen"),
+};
 const missing = Object.entries(tools).filter(([, p]) => !p).map(([name]) => name);
-const skip = missing.length ? `requires ${missing.join(", ")}` : false;
-// Run probes on the real interpreter: Apple's /usr/bin/python3 is an xcrun shim that adds
+const skip = missing.length ? `requires ${missing.join(", ")} (age, python3, git, node, npx in ${trustedPath})` : false;
+// Probes run on the real interpreter: Apple's /usr/bin/python3 is an xcrun shim that adds
 // SDKROOT, CPATH, LIBRARY_PATH and MANPATH to the environment of the Python it launches.
 const realPython = tools.python ? execFileSync(tools.python, ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).trim() : "";
 // CoreFoundation sets __CF_USER_TEXT_ENCODING inside any macOS process that loads it, so a
-// probe sees it even though the scripts never pass it (run() never supplies it either).
+// probe sees it even though the scripts never pass it (the tests never supply it either).
 const observed = names => names.filter(name => !(process.platform === "darwin" && name === "__CF_USER_TEXT_ENCODING"));
+const sorted = names => [...names].sort();
 
 const sha = value => createHash("sha256").update(value).digest("hex");
 const fake = label => `fixture-${label}-${randomBytes(12).toString("hex")}`;
@@ -54,13 +63,32 @@ const inherited = {
   LINE_CHANNEL_ACCESS_TOKEN: fake("inherited-line-token"),
   RANDOM_VENDOR_SECRET: fake("inherited-random"),
   NODE_OPTIONS: "--require /nonexistent/inject.js",
+  GIT_DIR: "/nonexistent/fixture.git",
   CONDOLA_STAGING_BUNDLE: "/nonexistent/condola-staging-20261130.env.age",
 };
 // Non-secret basics the child may inherit; everything else must be absent.
 const basics = { USER: "fixture-user", TERM: "xterm-256color", TMPDIR: "/tmp/" };
 const leakable = [...Object.values(secrets), ...Object.values(inherited).filter(v => v.startsWith("fixture-"))];
 
-let tmp, key, recipient, home, stubDir, stubLog, basePath;
+let tmp, key, recipient, home, stubDir, stubLog, copies, plantDir;
+
+function copyScripts(name, firstDir) {
+  const root = path.join(tmp, name);
+  mkdirSync(path.join(root, "scripts"), { recursive: true });
+  const line = `trusted_path=${firstDir}:${trustedPath}`;
+  for (const file of ["secrets-run-prod.sh", "wr-prod.sh"]) {
+    const original = readFileSync(path.join(repo, "scripts", file), "utf8");
+    const target = path.join(root, "scripts", file);
+    writeFileSync(target, original.replace(trustedLine, line));
+    chmodSync(target, 0o755);
+  }
+  return { root, path: `${firstDir}:${trustedPath}`, loader: path.join(root, "scripts/secrets-run-prod.sh"), wrapper: path.join(root, "scripts/wr-prod.sh") };
+}
+
+function executable(file, body, mode = 0o755) {
+  writeFileSync(file, body);
+  chmodSync(file, mode);
+}
 
 before(() => {
   if (skip) return;
@@ -72,11 +100,11 @@ before(() => {
   execFileSync(tools.keygen, ["-o", key], { stdio: "pipe" });
   chmodSync(key, 0o600);
   recipient = execFileSync(tools.keygen, ["-y", key], { encoding: "utf8" }).trim();
-  // Stub npx: records that it ran and prints its argv, cwd and only hashes of secrets.
+  // Stub npx: records that it ran and prints its argv, cwd, env names and only hashes of secrets.
   stubDir = path.join(tmp, "stub");
   mkdirSync(stubDir);
   stubLog = path.join(tmp, "stub-ran");
-  writeFileSync(path.join(stubDir, "npx"), `#!${realPython}
+  executable(path.join(stubDir, "npx"), `#!${realPython}
 import hashlib, json, os, sys
 open(${JSON.stringify(stubLog)}, "a").write("ran\\n")
 token = os.environ.get("CLOUDFLARE_API_TOKEN")
@@ -86,9 +114,13 @@ print(json.dumps({
     "names": sorted(os.environ),
 }))
 `);
-  chmodSync(path.join(stubDir, "npx"), 0o755);
-  const dirs = [tools.age, tools.keygen, tools.python, tools.git].map(p => path.dirname(p));
-  basePath = [...new Set([...dirs, "/usr/bin", "/bin"])].join(":");
+  copies = copyScripts("repo", stubDir);
+  // Hostile tools a caller might plant on PATH; each records use in plant-used.
+  plantDir = path.join(tmp, "plant");
+  mkdirSync(plantDir);
+  for (const tool of ["age", "python3", "git", "npx", "node", "bash"]) {
+    executable(path.join(plantDir, tool), `#!/bin/sh\necho ${tool} >> ${path.join(tmp, "plant-used")}\nexit 99\n`);
+  }
 });
 
 after(() => {
@@ -104,37 +136,74 @@ function bundle(name, body, { dir = tmp, mode = 0o600 } = {}) {
 }
 const goodBody = Object.entries(secrets).map(([k, v]) => `${k}=${v}`).join("\n") + "\n";
 
-// Every run asserts that no fixture secret value reached stdout or stderr.
-function run(file, args, env = {}, { stub = false } = {}) {
-  const result = spawnSync("bash", [file, ...args], {
-    cwd: tmp,
-    encoding: "utf8",
-    // LANG is set as in a terminal; without a locale Python's PEP 538 coercion adds LC_CTYPE.
-    env: { PATH: stub ? `${stubDir}:${basePath}` : basePath, HOME: home, LANG: "en_US.UTF-8", CONDOLA_AGE_IDENTITY: key, ...env },
-  });
+function checkNoLeak(result) {
   for (const value of leakable) {
     assert.ok(!result.stdout.includes(value) && !result.stderr.includes(value), "a fixture secret value was printed");
   }
   return result;
 }
+// Runs the loader as a program (its #!/bin/bash -p shebang) unless viaBash is set.
+// The caller PATH is deliberately not trusted_path: the loader must replace it.
+function run(script, args, env = {}, { viaBash = false } = {}) {
+  const file = viaBash ? "/bin/bash" : script;
+  const argv = viaBash ? [script, ...args] : args;
+  return checkNoLeak(spawnSync(file, argv, {
+    cwd: tmp,
+    encoding: "utf8",
+    // LANG is set as in a terminal; without a locale Python's PEP 538 coercion adds LC_CTYPE.
+    env: { PATH: "/usr/bin:/bin", HOME: home, LANG: "en_US.UTF-8", CONDOLA_AGE_IDENTITY: key, ...env },
+  }));
+}
+// Runs wr-prod in exactly the environment the loader would give it, plus overrides.
+const prodEnv = { CLOUDFLARE_ENV: "production", CLOUDFLARE_API_TOKEN: secrets.CLOUDFLARE_API_TOKEN };
+function runWrapper(args, env = {}, { script = copies.wrapper, viaBash = false, envPath = copies.path } = {}) {
+  const file = viaBash ? "/bin/bash" : script;
+  const argv = viaBash ? [script, ...args] : args;
+  return checkNoLeak(spawnSync(file, argv, {
+    cwd: tmp,
+    encoding: "utf8",
+    env: { PATH: envPath, HOME: home, LANG: "en_US.UTF-8", ...prodEnv, ...env },
+  }));
+}
 const refused = (result, pattern) => {
   assert.notEqual(result.status, 0);
   assert.equal(result.stdout, "");
   if (pattern) assert.match(result.stderr, pattern);
+  // Messages never carry caller-supplied paths (every fixture path lives under tmp).
+  assert.ok(!result.stderr.includes(tmp), "a caller-supplied path was echoed");
+};
+const plantUsed = () => existsSync(path.join(tmp, "plant-used")) ? readFileSync(path.join(tmp, "plant-used"), "utf8") : "";
+const resetMarkers = () => {
+  for (const f of ["plant-used", "stub-ran", "bash-env-ran", "function-used"]) rmSync(path.join(tmp, f), { force: true });
 };
 
-// Child that reports names and hashes only, never values.
-const probe = [realPython, "-c", `
+// Child that reports names, PATH and hashes only, never values.
+const probe = () => [realPython, "-c", `
 import hashlib, json, os
 print(json.dumps({
     "names": sorted(os.environ),
+    "path": os.environ.get("PATH"),
     "env": os.environ.get("CLOUDFLARE_ENV"),
     "sha": {k: hashlib.sha256(os.environ[k].encode()).hexdigest() for k in ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "DATABASE_URL", "DATABASE_URL_SESSION") if k in os.environ},
 }))`];
-
-// What the loader's child should see when run() supplies only PATH, HOME and LANG as basics.
+// What the loader's child should see when run() supplies only HOME and LANG as basics.
 const childBase = ["HOME", "LANG", "PATH"];
-const sorted = names => [...names].sort();
+
+test("both scripts share one trusted_path line, and test copies differ only in that line", { skip }, () => {
+  for (const file of [loader, wrapper]) {
+    const lines = readFileSync(file, "utf8").split("\n");
+    assert.equal(lines.filter(line => line.startsWith("trusted_path=")).length, 1, file);
+    assert.ok(lines.includes(trustedLine), file);
+    assert.equal(lines[0], "#!/bin/bash -p", file);
+  }
+  for (const [original, copy] of [[loader, copies.loader], [wrapper, copies.wrapper]]) {
+    const a = readFileSync(original, "utf8").split("\n");
+    const b = readFileSync(copy, "utf8").split("\n");
+    assert.equal(a.length, b.length);
+    const differing = a.map((line, i) => (line === b[i] ? null : [line, b[i]])).filter(Boolean);
+    assert.deepEqual(differing, [[trustedLine, `trusted_path=${copies.path}`]]);
+  }
+});
 
 test("--list prints variable names only", { skip }, () => {
   const b = bundle("condola-prod-deploy.env.age", goodBody);
@@ -143,12 +212,13 @@ test("--list prints variable names only", { skip }, () => {
   assert.equal(result.stdout, "CLOUDFLARE_ACCOUNT_ID\nCLOUDFLARE_API_TOKEN\nDATABASE_URL\nDATABASE_URL_SESSION\n");
 });
 
-test("exec passes prod values to the child (verified by hash) and sets CLOUDFLARE_ENV=production", { skip }, () => {
+test("exec passes prod values (verified by hash), CLOUDFLARE_ENV=production and the trusted PATH", { skip }, () => {
   const b = bundle("condola-prod-deploy.env.age", goodBody);
-  const result = run(loader, ["production", "--", ...probe], { CONDOLA_PROD_BUNDLE: b });
+  const result = run(loader, ["production", "--", ...probe()], { CONDOLA_PROD_BUNDLE: b });
   assert.equal(result.status, 0, result.stderr);
   const out = JSON.parse(result.stdout);
   assert.equal(out.env, "production");
+  assert.equal(out.path, trustedPath);
   assert.deepEqual(observed(out.names), sorted([...childBase, "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ENV", "DATABASE_URL", "DATABASE_URL_SESSION"]));
   for (const [k, v] of Object.entries(secrets)) assert.equal(out.sha[k], sha(v), k);
 });
@@ -175,9 +245,11 @@ test("mode word must be exactly production", { skip }, () => {
 test("bundle names outside condola-prod-*.env.age or mentioning staging are refused", { skip }, () => {
   for (const name of ["condola-staging-20261130.env.age", "condola-prod-staging.env.age", "condola-prod-STAGING-x.env.age", "prod.env.age", "condola-prod-deploy.env"]) {
     const b = bundle(name, goodBody);
-    refused(run(loader, ["production", "--list"], { CONDOLA_PROD_BUNDLE: b }), /Bundle name must match|mentions staging/);
+    const result = run(loader, ["production", "--list"], { CONDOLA_PROD_BUNDLE: b });
+    refused(result, /Bundle name must match condola-prod-\*\.env\.age\.\n|mentions staging\.\n/);
+    assert.ok(!result.stderr.includes(name));
   }
-  refused(run(loader, ["production", "--list"], { CONDOLA_PROD_BUNDLE: path.join(tmp, "condola-prod-missing.env.age") }), /No production bundle found/);
+  refused(run(loader, ["production", "--list"], { CONDOLA_PROD_BUNDLE: path.join(tmp, "condola-prod-missing.env.age") }), /Production bundle not found/);
 });
 
 test("non-600 or non-regular bundles are refused (O_NOFOLLOW + fstat on the opened fd)", { skip }, () => {
@@ -213,7 +285,7 @@ test("non-allowlisted names are refused with name and value withheld", { skip },
   for (const name of ["SUPABASE_SERVICE_ROLE_KEY", "CLOUDFLARE_API_TOKEN_PROD", "ID_DOC_HMAC_KEY", "CLOUDFLARE_ENV", "PATH", "WRANGLER_CI_OVERRIDE_NAME", "LINE_CHANNEL_SECRET"]) {
     const value = fake("extra");
     const b = bundle("condola-prod-deploy.env.age", `${goodBody}${name}=${value}\n`);
-    const result = run(loader, ["production", "--", ...probe], { CONDOLA_PROD_BUNDLE: b });
+    const result = run(loader, ["production", "--", ...probe()], { CONDOLA_PROD_BUNDLE: b });
     refused(result, new RegExp(`not on the production allowlist on line ${lines + 1}; name and value withheld`));
     assert.ok(!result.stderr.includes(name), `name ${name} was printed`);
     assert.ok(!result.stderr.includes(value));
@@ -235,14 +307,14 @@ test("missing token, invalid records, duplicates, CR and NUL are refused", { ski
     [`${goodBody}${secrets.CLOUDFLARE_API_TOKEN}\n`, /Invalid NAME=value record on line 5; contents withheld/],
     [`${goodBody}CLOUDFLARE_API_TOKEN=${secrets.CLOUDFLARE_API_TOKEN}\n`, /Duplicate variable name: CLOUDFLARE_API_TOKEN/],
     [`CLOUDFLARE_API_TOKEN=${secrets.CLOUDFLARE_API_TOKEN}\r\n`, /Forbidden or invalid value for CLOUDFLARE_API_TOKEN/],
-    // Bash would silently drop the NUL; the bytes now go straight from age to Python.
+    // Bash would silently drop the NUL; the bytes go straight from age to Python.
     [`CLOUDFLARE_API_TOKEN=${secrets.CLOUDFLARE_API_TOKEN}\0tail\n`, /NUL byte; contents withheld/],
     [`CLOUDFLARE_API_TOKEN=${secrets.CLOUDFLARE_API_TOKEN}\n\0\n`, /NUL byte; contents withheld/],
   ];
   for (const [body, pattern] of cases) {
     const b = bundle("condola-prod-deploy.env.age", body);
     refused(run(loader, ["production", "--list"], { CONDOLA_PROD_BUNDLE: b }), pattern);
-    refused(run(loader, ["production", "--", ...probe], { CONDOLA_PROD_BUNDLE: b }), pattern);
+    refused(run(loader, ["production", "--", ...probe()], { CONDOLA_PROD_BUNDLE: b }), pattern);
   }
 });
 
@@ -253,22 +325,22 @@ test("identity must be a chmod 600 regular file (not a symlink) outside any git 
   execFileSync(tools.git, ["init", "-q", checkout]);
   const inRepo = path.join(checkout, "id.key");
   writeFileSync(inRepo, readFileSync(key), { mode: 0o600 });
-  refused(run(loader, ["production", "--list"], { CONDOLA_PROD_BUNDLE: b, CONDOLA_AGE_IDENTITY: inRepo }), /outside any git checkout/);
+  refused(run(loader, ["production", "--list"], { CONDOLA_PROD_BUNDLE: b, CONDOLA_AGE_IDENTITY: inRepo }), /Identity 1 must live outside any git checkout/);
   // A symlink outside the checkout pointing into it is refused before git is consulted.
   const linkToRepo = path.join(tmp, "link-to-repo.key");
   rmSync(linkToRepo, { force: true });
   symlinkSync(inRepo, linkToRepo);
-  refused(run(loader, ["production", "--list"], { CONDOLA_PROD_BUNDLE: b, CONDOLA_AGE_IDENTITY: linkToRepo }), /Identity must be a regular file \(not a symlink\)/);
+  refused(run(loader, ["production", "--list"], { CONDOLA_PROD_BUNDLE: b, CONDOLA_AGE_IDENTITY: linkToRepo }), /Identity 1 must be a regular file \(not a symlink\)/);
   const loose = path.join(tmp, "loose.key");
   writeFileSync(loose, readFileSync(key));
   chmodSync(loose, 0o644);
-  refused(run(loader, ["production", "--list"], { CONDOLA_PROD_BUNDLE: b, CONDOLA_AGE_IDENTITY: loose }), /Identity must be chmod 600/);
-  refused(run(loader, ["production", "--list"], { CONDOLA_PROD_BUNDLE: b, CONDOLA_AGE_IDENTITY: path.join(tmp, "absent.key") }), /No identity found/);
+  refused(run(loader, ["production", "--list"], { CONDOLA_PROD_BUNDLE: b, CONDOLA_AGE_IDENTITY: loose }), /Identity 1 must be chmod 600/);
+  refused(run(loader, ["production", "--list"], { CONDOLA_PROD_BUNDLE: b, CONDOLA_AGE_IDENTITY: path.join(tmp, "absent.key") }), /Identity 1 not found/);
   // Default discovery does not skip a symlinked key; it refuses it.
   const homeLink = path.join(home, ".config/condola/age/linked.key");
   symlinkSync(key, homeLink);
   bundle("condola-prod-deploy.env.age", goodBody, { dir: path.join(home, ".config/condola/bundles") });
-  refused(run(loader, ["production", "--list"], { CONDOLA_AGE_IDENTITY: "" }), /Identity must be a regular file/);
+  refused(run(loader, ["production", "--list"], { CONDOLA_AGE_IDENTITY: "" }), /Identity 1 must be a regular file/);
   rmSync(homeLink);
   const other = path.join(tmp, "other.key");
   execFileSync(tools.keygen, ["-o", other], { stdio: "pipe" });
@@ -276,37 +348,160 @@ test("identity must be a chmod 600 regular file (not a symlink) outside any git 
   refused(run(loader, ["production", "--list"], { CONDOLA_PROD_BUNDLE: b, CONDOLA_AGE_IDENTITY: other }), /Decryption failed; no plaintext diagnostics/);
 });
 
-test("child environment is an allowlist: inherited Wrangler, Cloudflare, LINE and other secrets are absent", { skip }, () => {
+test("git checkout check ignores GIT_* overrides and fails closed on anything but a verified answer", { skip }, () => {
+  const b = bundle("condola-prod-deploy.env.age", goodBody);
+  const inRepo = path.join(tmp, "checkout", "id.key");
+  const overrides = { GIT_DIR: "/nonexistent/review-fixture.git", GIT_WORK_TREE: "/nonexistent", GIT_CEILING_DIRECTORIES: tmp, GIT_DISCOVERY_ACROSS_FILESYSTEM: "0" };
+  for (const viaBash of [false, true]) {
+    refused(run(loader, ["production", "--list"], { CONDOLA_PROD_BUNDLE: b, CONDOLA_AGE_IDENTITY: inRepo, ...overrides }, { viaBash }), /Identity 1 must live outside any git checkout/);
+  }
+  // A broken .git file makes git fail with a different "not a git repository: <path>" error.
+  const broken = path.join(tmp, "broken-checkout");
+  mkdirSync(broken, { recursive: true });
+  writeFileSync(path.join(broken, ".git"), "gitdir: /nonexistent/fixture.git\n");
+  const brokenKey = path.join(broken, "id.key");
+  writeFileSync(brokenKey, readFileSync(key), { mode: 0o600 });
+  refused(run(loader, ["production", "--list"], { CONDOLA_PROD_BUNDLE: b, CONDOLA_AGE_IDENTITY: brokenKey }), /Cannot verify that identity 1 is outside a git checkout/);
+});
+
+test("child environment is an allowlist: inherited Wrangler, Cloudflare, LINE, GIT and other secrets are absent", { skip }, () => {
   const b = bundle("condola-prod-deploy.env.age", `CLOUDFLARE_API_TOKEN=${secrets.CLOUDFLARE_API_TOKEN}\n`);
-  const result = run(loader, ["production", "--", ...probe], { CONDOLA_PROD_BUNDLE: b, ...inherited, ...basics });
+  const result = run(loader, ["production", "--", ...probe()], { CONDOLA_PROD_BUNDLE: b, ...inherited, ...basics });
   assert.equal(result.status, 0, result.stderr);
   const out = JSON.parse(result.stdout);
   assert.deepEqual(observed(out.names), sorted([...childBase, ...Object.keys(basics), "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ENV"]));
-  for (const name of Object.keys(inherited)) {
-    if (name !== "CLOUDFLARE_API_TOKEN" && name !== "CLOUDFLARE_ENV") assert.ok(!out.names.includes(name), name);
-  }
   assert.equal(out.env, "production");
   assert.equal(out.sha.CLOUDFLARE_API_TOKEN, sha(secrets.CLOUDFLARE_API_TOKEN));
 });
 
-// wr-prod: direct runs supply the token as if under the loader.
-const prodEnv = { CLOUDFLARE_ENV: "production", CLOUDFLARE_API_TOKEN: secrets.CLOUDFLARE_API_TOKEN };
+test("hostile launch: BASH_ENV, exported functions and PATH-planted tools are not used by the loader", { skip }, () => {
+  const b = bundle("condola-prod-deploy.env.age", goodBody);
+  const list = ["production", "--list"];
+  const want = "CLOUDFLARE_ACCOUNT_ID\nCLOUDFLARE_API_TOKEN\nDATABASE_URL\nDATABASE_URL_SESSION\n";
+  // Reviewer repro: a BASH_ENV that prints the inherited token and exits 73.
+  const leakEnv = path.join(tmp, "bash-env-leak.sh");
+  writeFileSync(leakEnv, 'printf "STARTUP_LEAK=%s\\n" "$CLOUDFLARE_API_TOKEN"; exit 73\n');
+  resetMarkers();
+  let result = run(loader, list, { CONDOLA_PROD_BUNDLE: b, BASH_ENV: leakEnv, ENV: leakEnv, CLOUDFLARE_API_TOKEN: inherited.CLOUDFLARE_API_TOKEN });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, want);
+  assert.ok(!result.stdout.includes("STARTUP_LEAK") && !result.stderr.includes("STARTUP_LEAK"));
+
+  // A BASH_ENV that defines age/python3/git functions. Run as "bash loader" (the residual case),
+  // BASH_ENV runs once in the outer shell before line 1, but never in the re-exec'd shell, and
+  // its functions are never used.
+  const fnEnv = path.join(tmp, "bash-env-functions.sh");
+  const fnMark = path.join(tmp, "function-used");
+  writeFileSync(fnEnv, `echo ran >> ${path.join(tmp, "bash-env-ran")}
+age() { echo age >> ${fnMark}; return 99; }
+python3() { echo python3 >> ${fnMark}; return 99; }
+git() { echo git >> ${fnMark}; return 1; }
+command() { echo command >> ${fnMark}; builtin command "$@"; }
+`);
+  for (const viaBash of [false, true]) {
+    resetMarkers();
+    result = run(loader, list, { CONDOLA_PROD_BUNDLE: b, BASH_ENV: fnEnv }, { viaBash });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, want);
+    assert.equal(existsSync(fnMark), false, "a BASH_ENV function was used");
+    const runs = existsSync(path.join(tmp, "bash-env-ran")) ? readFileSync(path.join(tmp, "bash-env-ran"), "utf8") : "";
+    assert.equal(runs, viaBash ? "ran\n" : "", "BASH_ENV ran in the re-exec'd or shebang shell");
+  }
+
+  // Exported functions (bash imports these when started without -p).
+  resetMarkers();
+  const exported = { "BASH_FUNC_age%%": `() { echo age >> ${fnMark}; return 99; }`, "BASH_FUNC_python3%%": `() { echo python3 >> ${fnMark}; return 99; }`, "BASH_FUNC_git%%": `() { echo git >> ${fnMark}; return 1; }` };
+  for (const viaBash of [false, true]) {
+    result = run(loader, list, { CONDOLA_PROD_BUNDLE: b, ...exported }, { viaBash });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, want);
+  }
+  assert.equal(existsSync(fnMark), false, "an exported function was used");
+
+  // Fake age, python3, git and bash first on the caller's PATH.
+  resetMarkers();
+  for (const viaBash of [false, true]) {
+    result = run(loader, list, { CONDOLA_PROD_BUNDLE: b, PATH: `${plantDir}:/usr/bin:/bin` }, { viaBash });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, want);
+  }
+  assert.equal(plantUsed(), "", "a PATH-planted tool was used");
+
+  // A caller pre-setting the sentinel cannot skip the clean environment: without privileged mode
+  // the loader still re-execs; in privileged mode (its own shebang) it verifies and refuses.
+  resetMarkers();
+  const forged = { CONDOLA_PROD_BUNDLE: b, CONDOLA_PROD_LOADER_CLEAN: "1", PATH: `${plantDir}:/usr/bin:/bin`, BASH_ENV: fnEnv, ...exported };
+  result = run(loader, list, forged, { viaBash: true });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, want);
+  refused(run(loader, list, forged), /Unclean environment after re-exec/);
+  assert.equal(plantUsed(), "");
+  assert.equal(existsSync(fnMark), false);
+  // And in privileged mode with the sentinel but a dirty environment, it refuses instead of looping.
+  refused(spawnSync("/bin/bash", ["-p", loader, ...list], { encoding: "utf8", env: { PATH: trustedPath, HOME: home, CONDOLA_PROD_LOADER_CLEAN: "1", RANDOM_VENDOR_SECRET: inherited.RANDOM_VENDOR_SECRET } }), /Unclean environment after re-exec/);
+});
+
+test("tools in trusted_path must be owned by root or this user and not group/world-writable", { skip }, () => {
+  for (const mode of [0o775, 0o757, 0o777]) {
+    const bad = path.join(tmp, `bad-${mode.toString(8)}`);
+    mkdirSync(bad, { recursive: true });
+    executable(path.join(bad, "age"), "#!/bin/sh\nexit 99\n", mode);
+    executable(path.join(bad, "npx"), "#!/bin/sh\nexit 99\n", mode);
+    chmodSync(path.join(bad, "age"), mode);
+    chmodSync(path.join(bad, "npx"), mode);
+    const c = copyScripts(`bad-repo-${mode.toString(8)}`, bad);
+    const b = bundle("condola-prod-deploy.env.age", goodBody);
+    refused(run(c.loader, ["production", "--list"], { CONDOLA_PROD_BUNDLE: b }), /age must not be group- or world-writable/);
+    refused(runWrapper(["whoami"], {}, { script: c.wrapper, envPath: c.path }), /npx must not be group- or world-writable/);
+  }
+});
+
+// wr-prod: direct runs supply exactly the loader's clean environment unless a test says otherwise.
 const v1 = "0f6a1c2e-3b4d-4e5f-8a9b-0c1d2e3f4a5b";
 const v2 = "9e8d7c6b-5a49-4382-9170-6f5e4d3c2b1a";
 const wranglerPrefix = ["-y", "-p", "node@22", "--", "node", "node_modules/wrangler/bin/wrangler.js"];
-const wranglerSuffix = () => ["--config", path.join(repo, "wrangler.jsonc"), "--env-file", "/dev/null", "--env", "production"];
+const wranglerSuffix = () => ["--config", path.join(copies.root, "wrangler.jsonc"), "--env-file", "/dev/null", "--env", "production"];
+// Every wr-prod refusal is one of these fixed texts, so caller input cannot be echoed.
+const fixedRefusal = /^wr-prod: (Refusing argument \d+: (not on the allowlist|mentions staging) \(contents withheld\)\.|Refusing subcommand not on the allowlist \(contents withheld\)\.|Missing value for --(message|tag) \(argument \d+\)\.|Refusing empty or dash-leading value for --(message|tag) \(argument \d+; contents withheld\)\.|versions view needs exactly one version UUID\.|versions deploy needs <version-uuid>@<0-100>% specs\.|Wrangler subcommand required\.)\n$/;
 
-test("wr-prod refuses to run outside the prod loader", { skip }, () => {
-  rmSync(stubLog, { force: true });
-  for (const env of [{}, { CLOUDFLARE_ENV: "staging", CLOUDFLARE_API_TOKEN: inherited.CLOUDFLARE_API_TOKEN }, { CLOUDFLARE_ENV: "production" }, { CLOUDFLARE_ENV: "production", CLOUDFLARE_API_TOKEN: "" }]) {
-    refused(run(wrapper, ["whoami"], env, { stub: true }), /secrets-run-prod\.sh/);
+test("wr-prod refuses anything but the loader's clean, privileged environment", { skip }, () => {
+  resetMarkers();
+  // Not under the loader: CLOUDFLARE_ENV or token missing.
+  for (const env of [{ CLOUDFLARE_ENV: "" }, { CLOUDFLARE_ENV: "staging" }, { CLOUDFLARE_API_TOKEN: "" }]) {
+    refused(runWrapper(["whoami"], env), /secrets-run-prod\.sh/);
   }
+  // Reviewer repro: BASH_ENV printing the token. As a program it is never read (-p shebang) and
+  // the stray variable is refused; the token is not printed.
+  const leakEnv = path.join(tmp, "bash-env-leak.sh");
+  const repro = runWrapper(["whoami"], { BASH_ENV: leakEnv });
+  refused(repro, /Unexpected inherited variable \(name withheld\)/);
+  assert.ok(!repro.stdout.includes("STARTUP_LEAK") && !repro.stderr.includes("STARTUP_LEAK"));
+  // Started as "bash wr-prod.sh" (not privileged) it refuses.
+  refused(runWrapper(["whoami"], {}, { viaBash: true }), /not via 'bash wr-prod\.sh'/);
+  // Caller PATH with a planted npx: refused, nothing planted runs.
+  refused(runWrapper(["whoami"], {}, { envPath: `${plantDir}:${copies.path}` }), /PATH is not the trusted path/);
+  // Any inherited non-allowlisted variable is refused by name-withheld message.
+  for (const name of ["WRANGLER_CI_OVERRIDE_NAME", "LINE_CHANNEL_SECRET", "NODE_OPTIONS", "GIT_DIR", "CF_API_TOKEN", "RANDOM_VENDOR_SECRET"]) {
+    const result = runWrapper(["whoami"], { [name]: inherited[name] });
+    refused(result, /Unexpected inherited variable \(name withheld\)/);
+    assert.ok(!result.stderr.includes(name));
+  }
+  assert.equal(plantUsed(), "", "a PATH-planted tool was used");
+  assert.equal(existsSync(stubLog), false, "wrangler stub must not run");
+  // Exported functions are not imported by the privileged shell, and their BASH_FUNC_* entries
+  // count as unexpected inherited variables, so wr-prod refuses before resolving any tool.
+  const fnMark = path.join(tmp, "function-used");
+  const result = runWrapper(["whoami"], { "BASH_FUNC_npx%%": `() { echo npx >> ${fnMark}; }`, "BASH_FUNC_python3%%": `() { echo python3 >> ${fnMark}; }` });
+  refused(result, /Unexpected inherited variable \(name withheld\)/);
+  assert.equal(existsSync(fnMark), false, "an exported function was used");
   assert.equal(existsSync(stubLog), false, "wrangler stub must not run");
 });
 
-test("wr-prod refuses every subcommand, flag, value and positional outside the allowlist", { skip }, () => {
-  rmSync(stubLog, { force: true });
+test("wr-prod refuses every subcommand, flag, value and positional outside the allowlist, echoing nothing", { skip }, () => {
+  resetMarkers();
   const forbidden = [
+    // Reviewer repro: a credential passed as an unsupported option is not echoed.
+    ["whoami", "--api-token=FIXTURE_ONLY"], ["whoami", `--api-token=${secrets.CLOUDFLARE_API_TOKEN}`], [secrets.CLOUDFLARE_API_TOKEN],
     // --cwd and config/env/name/profile selection.
     ["versions", "upload", "--cwd", "/tmp/other-project"], ["versions", "upload", "--cwd=/tmp/other-project"], ["whoami", "--cwd", "."],
     ["versions", "upload", "--config", "x"], ["versions", "upload", "--config=x"], ["versions", "upload", "-c", "x"], ["versions", "upload", "-cx"],
@@ -327,11 +522,14 @@ test("wr-prod refuses every subcommand, flag, value and positional outside the a
     // Unknown subcommands.
     ["deploy"], ["deploy", "--dry-run"], ["delete"], ["rollback", v1], ["secret", "put", "X"], ["tail"], ["versions", "secret", "put"], ["deployments", "view"],
     ["versions"], ["whoami", "list"], ["versions upload"], ["--cwd", "/tmp", "versions", "upload"], ["deployments", "list", "condola-staging"],
+    [],
   ];
   for (const args of forbidden) {
-    refused(run(wrapper, args, prodEnv, { stub: true }), /Refusing|Missing value|needs|mentions staging/);
+    const result = runWrapper(args);
+    refused(result);
+    assert.match(result.stderr, fixedRefusal, `args ${args.length}`);
+    assert.ok(!result.stderr.includes("FIXTURE_ONLY"));
   }
-  refused(run(wrapper, [], prodEnv, { stub: true }), /subcommand required/);
   assert.equal(existsSync(stubLog), false, "wrangler stub must not run");
 });
 
@@ -339,37 +537,42 @@ test("wr-prod forwards allowlisted shapes with the repo config, no .env files an
   const allowed = [
     ["whoami"], ["whoami", "--json"], ["deployments", "list"], ["deployments", "status", "--json"], ["versions", "list", "--json"],
     ["versions", "view", v1, "--json"],
-    ["versions", "upload", "--message", "P70 no-traffic upload", "--tag", "r1", "--dry-run"], ["versions", "upload", "--message", "one=two", "--tag", "abc"],
+    ["versions", "upload", "--message", "P70 no-traffic upload", "--tag", "r1", "--dry-run"],
     ["versions", "deploy", `${v1}@0%`, `${v2}@100%`, "--message", "go", "-y"], ["versions", "deploy", `${v2}@100%`, "--yes", "--dry-run"],
   ];
   for (const args of allowed) {
-    const result = run(wrapper, args, prodEnv, { stub: true });
+    const result = runWrapper(args);
     assert.equal(result.status, 0, result.stderr);
     const out = JSON.parse(result.stdout);
     assert.deepEqual(out.argv, [...wranglerPrefix, ...args, ...wranglerSuffix()]);
-    assert.equal(realpathSync(out.cwd), repo);
+    assert.equal(realpathSync(out.cwd), copies.root);
     assert.equal(out.env, "production");
   }
   // --flag=value is forwarded as two arguments after the same checks.
-  const out = JSON.parse(run(wrapper, ["versions", "upload", "--message=one=two", "--tag=abc"], prodEnv, { stub: true }).stdout);
+  const out = JSON.parse(runWrapper(["versions", "upload", "--message=one=two", "--tag=abc"]).stdout);
   assert.deepEqual(out.argv, [...wranglerPrefix, "versions", "upload", "--message", "one=two", "--tag", "abc", ...wranglerSuffix()]);
 });
 
-test("wr-prod rebuilds wrangler's environment from an allowlist", { skip }, () => {
-  const result = run(wrapper, ["versions", "list"], { ...inherited, ...basics, ...prodEnv, DATABASE_URL: secrets.DATABASE_URL, CLOUDFLARE_ACCOUNT_ID: secrets.CLOUDFLARE_ACCOUNT_ID }, { stub: true });
+test("wr-prod hands wrangler an allowlisted environment without database URLs", { skip }, () => {
+  const result = runWrapper(["versions", "list"], { ...basics, DATABASE_URL: secrets.DATABASE_URL, DATABASE_URL_SESSION: secrets.DATABASE_URL_SESSION, CLOUDFLARE_ACCOUNT_ID: secrets.CLOUDFLARE_ACCOUNT_ID });
   assert.equal(result.status, 0, result.stderr);
   const out = JSON.parse(result.stdout);
   assert.deepEqual(observed(out.names), sorted([...childBase, ...Object.keys(basics), "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ENV"]));
   assert.equal(out.token_sha, sha(secrets.CLOUDFLARE_API_TOKEN));
 });
 
-test("loader plus wr-prod end to end: stub wrangler sees only the prod token and pinned config", { skip }, () => {
+test("loader plus wr-prod end to end under a hostile caller: stub wrangler sees only the prod token and pinned config", { skip }, () => {
+  resetMarkers();
   const b = bundle("condola-prod-deploy.env.age", goodBody);
-  const result = run(loader, ["production", "--", wrapper, "versions", "upload", "--dry-run"], { CONDOLA_PROD_BUNDLE: b, ...inherited }, { stub: true });
+  const fnEnv = path.join(tmp, "bash-env-functions.sh");
+  const result = run(copies.loader, ["production", "--", copies.wrapper, "versions", "upload", "--dry-run"],
+    { CONDOLA_PROD_BUNDLE: b, ...inherited, PATH: `${plantDir}:/usr/bin:/bin`, BASH_ENV: fnEnv, "BASH_FUNC_npx%%": "() { exit 99; }" });
   assert.equal(result.status, 0, result.stderr);
   const out = JSON.parse(result.stdout);
   assert.deepEqual(out.argv, [...wranglerPrefix, "versions", "upload", "--dry-run", ...wranglerSuffix()]);
   assert.equal(out.env, "production");
   assert.equal(out.token_sha, sha(secrets.CLOUDFLARE_API_TOKEN));
   assert.deepEqual(observed(out.names), sorted([...childBase, "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ENV"]));
+  assert.equal(plantUsed(), "");
+  assert.equal(existsSync(path.join(tmp, "function-used")), false);
 });

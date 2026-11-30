@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 # Production deploy credentials loader for the Mac.
 # Hub DECISIONS 2026-11-30 (hub #259/#260): the Mac may deploy prod until Condola
 # has real users; an account-level Workers token is accepted for that period only.
@@ -10,9 +10,52 @@
 #   loader (and scripts/wr-prod.sh is only the wrangler wrapper).
 # Everything is an allowlist: bundle variable names, and the environment the child
 # inherits (a few non-secret basics plus the bundle values; nothing else).
+#
+# Launch boundary: the first step below re-executes this script as
+#   /usr/bin/env -i <non-secret allowlisted names> PATH=<trusted_path> /bin/bash -p
+# so BASH_ENV/ENV, exported functions and the caller's PATH are not used past it.
+# age, python3 and git are then resolved inside trusted_path only and must be owned
+# by root or the current user and not group- or world-writable.
+# Residual risk, out of scope: running "bash secrets-run-prod.sh" with BASH_ENV set
+# lets that file run in the first, pre-re-exec shell (bash reads it before line 1).
+# Whoever sets BASH_ENV in their own shell already runs code as this user. Run the
+# script directly (its #!/bin/bash -p shebang never reads BASH_ENV). Directory
+# write access (Homebrew's /opt/homebrew/bin is admin-group writable) and the npx
+# cache wr-prod uses are trusted as this user's own toolchain.
 set -euo pipefail
 set +x
 umask 077
+
+# The only directories searched for tools, whatever PATH the caller had.
+trusted_path=/opt/homebrew/bin:/usr/bin:/bin
+
+pass_names=(HOME USER LOGNAME SHELL TERM LANG LC_ALL LC_CTYPE TMPDIR CONDOLA_PROD_BUNDLE CONDOLA_AGE_IDENTITY)
+case "$-" in *p*) privileged=yes ;; *) privileged=no ;; esac
+if [ "$privileged" = yes ] && [ "${CONDOLA_PROD_LOADER_CLEAN:-}" = 1 ]; then
+  # Already the clean re-exec. Verify instead of trusting the sentinel: a caller who
+  # pre-sets it must also have supplied exactly this clean environment, or we stop.
+  if [ "${PATH:-}" != "$trusted_path" ]; then
+    printf 'secrets-run-prod: Unclean environment after re-exec; refusing.\n' >&2
+    exit 1
+  fi
+  for name in $(compgen -e); do
+    case " ${pass_names[*]} PATH PWD SHLVL OLDPWD CONDOLA_PROD_LOADER_CLEAN " in
+      *" $name "*) ;;
+      *) printf 'secrets-run-prod: Unclean environment after re-exec; refusing.\n' >&2; exit 1 ;;
+    esac
+  done
+else
+  # Builtins only before the re-exec (the caller's PATH is not trusted). Forward only
+  # names the caller actually exported, not shell-only variables bash sets itself.
+  exported=" $(compgen -e) "
+  exported=${exported//$'\n'/ }
+  clean=()
+  for name in "${pass_names[@]}"; do
+    case "$exported" in *" $name "*) clean+=("$name=${!name}") ;; esac
+  done
+  exec /usr/bin/env -i ${clean[@]+"${clean[@]}"} PATH="$trusted_path" CONDOLA_PROD_LOADER_CLEAN=1 \
+    /bin/bash -p "$0" "$@"
+fi
 
 usage() {
   cat <<'EOF'
@@ -24,7 +67,23 @@ Decrypt production deploy credentials into memory and execute a command.
 Requires age and python3. No shell evaluation of bundle contents.
 EOF
 }
+# Messages are fixed text: caller-supplied arguments, paths and values are never echoed.
 die() { printf 'secrets-run-prod: %s\n' "$*" >&2; exit 1; }
+
+# Resolve a tool inside trusted_path; refuse one not owned by root or this user, or writable by others.
+trusted_tool() {
+  local path owner_mode owner mode
+  path=$(command -v "$1" 2>/dev/null) || die "$1 is required in $trusted_path."
+  case "$path" in /*) ;; *) die "$1 did not resolve to an absolute path." ;; esac
+  owner_mode=$(/usr/bin/stat -L -c '%u %a' "$path" 2>/dev/null || /usr/bin/stat -L -f '%u %Lp' "$path" 2>/dev/null) ||
+    die "Cannot stat $1."
+  case "$owner_mode" in *[!0-9\ ]*|''|*' '*' '*) die "Cannot stat $1." ;; esac
+  owner=${owner_mode% *}
+  mode=${owner_mode#* }
+  [ "$owner" = 0 ] || [ "$owner" = "$EUID" ] || die "$1 must be owned by root or the current user."
+  [ $((8#$mode & 8#022)) -eq 0 ] || die "$1 must not be group- or world-writable."
+  printf '%s\n' "$path"
+}
 
 case "${1:-}" in
   -h|--help) usage; exit 0 ;;
@@ -38,9 +97,9 @@ case "${1:-}" in
   --) shift; [ "$#" -gt 0 ] || die "Command required." ;;
   *) usage >&2; exit 2 ;;
 esac
-command -v age >/dev/null 2>&1 || die "age is required."
-command -v python3 >/dev/null 2>&1 || die "python3 is required."
-command -v git >/dev/null 2>&1 || die "git is required to check the identity location."
+age_bin=$(trusted_tool age)
+python_bin=$(trusted_tool python3)
+git_bin=$(trusted_tool git)
 
 bundle=${CONDOLA_PROD_BUNDLE:-${HOME:?HOME is required}/.config/condola/bundles/condola-prod-deploy.env.age}
 
@@ -68,52 +127,68 @@ def fail(message):
     sys.exit(1)
 
 list_only = sys.argv[1] == "yes"
-bundle = sys.argv[2]
-count = int(sys.argv[3])
-identities = sys.argv[4:4 + count]
-if sys.argv[4 + count] != "--":
+age_bin, git_bin, bundle = sys.argv[2], sys.argv[3], sys.argv[4]
+count = int(sys.argv[5])
+identities = sys.argv[6:6 + count]
+if sys.argv[6 + count] != "--":
     fail("Internal argument error.")
-command = sys.argv[5 + count:]
+command = sys.argv[7 + count:]
 
+# Messages name the file by role ("Production bundle", "Identity 1"), never by path.
 def open_checked(path, what):
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
     try:
         fd = os.open(path, flags)
     except OSError as error:
         if error.errno == errno.ELOOP:
-            fail(what + " must be a regular file (not a symlink): " + path)
+            fail(what + " must be a regular file (not a symlink).")
         if error.errno == errno.ENOENT:
-            fail("No " + what.lower() + " found: " + path)
-        fail("Cannot open " + what.lower() + ": " + path)
+            fail(what + " not found.")
+        fail("Cannot open " + what.lower() + ".")
     st = os.fstat(fd)
     if not stat.S_ISREG(st.st_mode):
-        fail(what + " must be a regular file (not a symlink): " + path)
+        fail(what + " must be a regular file (not a symlink).")
     if stat.S_IMODE(st.st_mode) != 0o600:
-        fail(what + " must be chmod 600: " + path)
+        fail(what + " must be chmod 600.")
     if st.st_uid != os.getuid():
-        fail(what + " must be owned by the current user: " + path)
+        fail(what + " must be owned by the current user.")
     fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) & ~os.O_NONBLOCK)
     return fd
 
 name = os.path.basename(bundle)
 if not fnmatch.fnmatchcase(name, "condola-prod-*.env.age"):
-    fail("Bundle name must match condola-prod-*.env.age: " + name)
+    fail("Bundle name must match condola-prod-*.env.age.")
 if "staging" in name.lower():
-    fail("Refusing a bundle whose name mentions staging: " + name)
+    fail("Refusing a bundle whose name mentions staging.")
 bundle_fd = open_checked(bundle, "Production bundle")
 
 # Decided 2026-10-27 (Ron): plain age key file, chmod 600, under ~/.config/condola/, outside any repo.
+# Git runs with a scrubbed environment (no GIT_* overrides, no system config, C locale).
+# Only a verified "not a git repository" answer, or rev-parse printing false, counts as
+# outside a checkout; any other result or failure refuses.
+git_env = {"PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", ""),
+           "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C", "LANG": "C"}
+not_a_repo = "fatal: not a git repository (or any of the parent directories): .git"
 identity_fds = []
-for path in identities:
-    fd = open_checked(path, "Identity")
+for index, path in enumerate(identities, 1):
+    label = "Identity %d" % index
+    fd = open_checked(path, label)
     directory = os.path.dirname(os.path.realpath(path))
-    inside = subprocess.run(["git", "-C", directory, "rev-parse", "--is-inside-work-tree"],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if inside.returncode == 0:
-        fail("Identity must live outside any git checkout: " + path)
+    try:
+        probe = subprocess.run([git_bin, "-C", directory, "rev-parse", "--is-inside-work-tree"],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               env=git_env)
+    except OSError:
+        fail("Cannot verify that " + label.lower() + " is outside a git checkout.")
+    out = probe.stdout.decode("utf-8", "replace").strip()
+    err = probe.stderr.decode("utf-8", "replace").strip()
+    if probe.returncode == 0 and out == "true":
+        fail(label + " must live outside any git checkout.")
+    if not ((probe.returncode == 0 and out == "false") or (probe.returncode == 128 and err == not_a_repo)):
+        fail("Cannot verify that " + label.lower() + " is outside a git checkout.")
     identity_fds.append(fd)
 
-age_args = ["age", "-d"]
+age_args = [age_bin, "-d"]
 for fd in identity_fds:
     age_args += ["-i", "/dev/fd/%d" % fd]
 basics = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR") if k in os.environ}
@@ -167,4 +242,4 @@ except OSError:
     fail("Command execution failed; arguments withheld.")
 PY
 
-exec python3 -c "$program" "$list" "$bundle" "${#identities[@]}" "${identities[@]}" -- "$@"
+exec "$python_bin" -I -c "$program" "$list" "$age_bin" "$git_bin" "$bundle" "${#identities[@]}" "${identities[@]}" -- "$@"
