@@ -1,11 +1,11 @@
 import type { Locale } from "../index";
 
-// B-062 O-HOME summary row and O-OVW 總覽 (screens.md O-HOME, O-OVW; OWN-27-AC1…AC3, AC6; D15 欠租明細 → 逾期未繳明細;
-// 本月實收 → 本月已確認繳款, 欠租 → 逾期未繳 per BUILD-ORDER B-062). zh-TW is the approved frame copy verbatim, with the
+// B-062 O-HOME summary row and O-OVW 總覽 (screens.md O-HOME, O-OVW; OWN-27-AC1…AC3, AC6; D15 → 逾期未繳明細; the
+// BUILD-ORDER B-062 word rule → 本月已確認繳款 / 逾期未繳). zh-TW is the approved frame copy verbatim, with the
 // APPROVED round-16 formal-tone replacements where the table lists the string (tone-formal-r16.md 繳款與帳務):
 // 「這不是帳單，點一下看總覽」 → 「此列不是帳單，點選查看總覽」; 「這是已記錄的實收，不是稅務證明，也不會幫你算稅。」 →
-// 「此為已記錄的實收金額，不是稅務證明，也不代為計稅。」. 「{n} 月」 and 「租客」 reuse the
-// RO-UNITS words; read errors reuse O-STATES. EN is a plain-language translation.
+// 「此為已記錄的實收金額，不是稅務證明，也不代為計稅。」. 「{n} 月」 and 「租客」 reuse the RO-UNITS words; read errors
+// reuse O-STATES. EN is a plain-language translation.
 const copy = {
   "zh-TW": {
     summary: "本月已確認繳款 {amount}，逾期未繳 {count} 筆。",
