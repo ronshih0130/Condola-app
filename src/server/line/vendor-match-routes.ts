@@ -18,7 +18,7 @@ const page = (html: string) => new NextResponse(html, { headers: { ...privateHea
  "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'" } });
 // Pre-flow failure (tokenless /v/liff?org= could not mint a flow): static approved error only. No flow is read or
 // trusted, no data or script; 「再試一次」 restarts the same entry, rebuilt from a validated org UUID (never a caller URL).
-// No proof-bound job exists, so 「先回這一案」 is not offered.
+// No proof-bound job exists, so 「先回到本案」 is not offered.
 const preFlowError = (org: string | null) => page(shell(`<div id="match-error"><p role="alert">${copy.error}</p><a id="match-retry" class="v-token-secondary" href="${org && uuid.test(org) ? `/v/liff?org=${org.toLowerCase()}` : "/v/liff"}" referrerpolicy="no-referrer">${copy.retry}</a></div>`));
 
 export const vendorMatchGET = (request: Request) => lineResponse(async () => {
@@ -42,7 +42,7 @@ export const vendorMatchGET = (request: Request) => lineResponse(async () => {
  const data = JSON.stringify({ csrf: proof.csrf, flow: recovery.f.id, snapshot }).replace(/</g, "\\u003c");
  // screens.md V-LINK: the removal note appears only after a removal, together with its toast.
  const rows = jobs.map(j => `<li data-job="${escape(j.id)}"><span>${escape(j.description)}</span><button type="button" data-remove="${escape(j.id)}" class="v-token-secondary">${copy.remove}</button></li>`).join("");
- // 「先回這一案」 only when the proof-bound flow has its original job token to return to.
+ // 「先回到本案」 only when the proof-bound flow has its original job token to return to.
  const back = recovery.jobToken ? `<a href="${escape(recovery.back)}" referrerpolicy="no-referrer">${copy.back}</a>` : "";
  return page(shell(`<div id="match-review"${failed ? " hidden" : ""}><p>${copy.body}</p><ul id="match-jobs">${rows}</ul><button type="button" id="match-confirm" class="v-token-primary">${copy.continue}</button><p id="match-toast" role="status" data-template="${copy.removed}"></p><p id="match-note" hidden>${copy.note}</p></div><div id="match-error"${failed ? "" : " hidden"}><p role="alert">${copy.error}</p><button type="button" id="match-retry" class="v-token-secondary">${copy.retry}</button>${back}</div><script type="application/json" id="match-bootstrap">${data}</script><script src="/vendor-line-match.js" defer></script>`));
 });

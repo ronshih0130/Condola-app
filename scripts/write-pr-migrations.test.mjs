@@ -55,6 +55,12 @@ test("migration manifest includes every changed SQL file and classifies unsafe c
     assert.match(sa2, /\| A \| no \|/);
     assert.match(sa2, /BEFORE UPDATE OF status trigger on public\.org_members that changes existing writer locking/);
     assert.match(sa2, /No flag, data or outbound change/);
+    // B-041 S-a2.3: rewritten LINE gateway bodies and a new trigger on an existing table are not add-only.
+    const sa23 = manifest.split("\n").find(line => line.startsWith("| 20261130110000_b041_sa2_3_line_writer_locks.sql |"));
+    assert.ok(sa23);
+    assert.match(sa23, /\| A \| no \|/);
+    assert.match(sa23, /retiring the seed 33 channel\+hash and seed 101 hash keys/);
+    assert.match(sa23, /with no owner rows every result is unchanged/);
     // B-041 S-a2.2: inert, but new grants, flag rows and write guards are not add-only.
     const sa22 = manifest.split("\n").find(line => line.startsWith("| 20261130100000_b041_sa2_2_primitives.sql |"));
     assert.ok(sa22);

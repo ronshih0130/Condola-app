@@ -194,6 +194,8 @@ function scripted(opts: { jobs?: number; managed?: boolean }) {
   if (sql.includes("app.b101_review")) return { rows: [{ result: { jobs: params![2] === "list" ? Array.from({ length: opts.jobs ?? 0 }, (_, n) => ({ id: `job-${n}`, description: "d" })) : [],
    userId: "user-a", identityId: "identity-a", orgId: "org-a" } }] };
   if (sql.includes("FROM app.b035_vendor_flows")) return { rows: [] };
+  // Spec-Change: B-041 S-a2.3 (DESIGN-r3 §3): ordinary sign-in takes the canonical provider/hash lock first.
+  if (sql === "SELECT app.lock_line_owner('line',$1)") return { rows: [] };
   if (sql.includes("SELECT * FROM app.b033_line_identities")) return { rows: [{ id: "identity-a", user_id: "user-a", status: "linked", unlinked_at: null }] };
   if (sql.includes("FROM line_account_links l")) return { rows: [{ id: "link-a" }] };
   if (sql.includes("app.b101_identity_managed")) return { rows: [{ managed: opts.managed }] };
@@ -230,6 +232,9 @@ for (const managed of [true, false]) test(`finding 3: legacy B033 vendor sign-in
   if (managed) await assert.rejects(run, (e: unknown) => (e as { status: number }).status === 404);
   else assert.equal((await run as { next: string }).next, "/consent?next=%2Fvendor-account");
   assert.deepEqual(calls.find(c => c.sql.includes("app.b101_identity_managed"))!.params, ["identity-a", true]);
+  // B-041 S-a2.3: canonical lock strictly before the identity row lock (canonical -> identity).
+  const lock = calls.findIndex(c => c.sql.startsWith("SELECT app.lock_line_owner(")), ident = calls.findIndex(c => c.sql.includes("SELECT * FROM app.b033_line_identities"));
+  assert.ok(lock >= 0 && lock < ident); assert.deepEqual(calls[lock].params, ["h"]);
   assert.equal(issued(calls), managed ? 0 : 1);
  } finally { if (previous === undefined) delete process.env.BRAND_V2; else process.env.BRAND_V2 = previous; }
 });
