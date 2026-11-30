@@ -141,7 +141,7 @@ test("OV-SH-ORG / OV-SH-NOTI: ON uses session firm and actual admission; read fa
 });
 
 test("OV-SH-PHONE / OV-SH-DESK / OV-SH-ORG / PLT-44: shared markup, plain context and nested current area", () => {
-  for (const path of ["/o", "/o/statements", "/o/statements/statement-id", "/o/notifications", "/o/repair-policy/allowed"]) {
+  for (const path of ["/o", "/o/overview", "/o/statements", "/o/statements/statement-id", "/o/notifications", "/o/repair-policy/allowed"]) {
     const html = renderOwner({ path });
     assert.match(html, /租多啦・屋主/); assert.match(html, /<div class="cap">林小姐 你好｜管理方：安居代管<\/div>/);
     assert.match(html, /class="appbar navy"/); assert.match(html, /class="sidebar"/); assert.match(html, /class="deskbar"/);
@@ -149,9 +149,13 @@ test("OV-SH-PHONE / OV-SH-DESK / OV-SH-ORG / PLT-44: shared markup, plain contex
     assert.equal(html.includes('class="shell-phone-lead"'), path !== "/o", path); assert.match(html, /existing owner content/);
     assert.equal((html.match(/data-testid="shell-bell"/g) ?? []).length, 2);
     assert.equal((html.match(/data-testid="avatar-menu-trigger"/g) ?? []).length, 2);
-    const active = path === "/o" ? "home" : path.startsWith("/o/statements") ? "statements" : path === "/o/notifications" ? "notifications" : "more";
+    const active = path === "/o" ? "home" : path === "/o/overview" ? "overview" : path.startsWith("/o/statements") ? "statements" : path === "/o/notifications" ? "notifications" : "more";
     assert.match(html.split('data-testid="v3-phone-tabs"')[1], new RegExp(`data-area="${active}" class="on" aria-current="page"`));
-    assert.doesNotMatch(html, /▾|org-switch|href="\/m|env-banner|trial-banner|avatar-menu"|總覽|待入帳|欠租/);
+    // Spec-Change: B-062 O-OVW (OWN-27-AC5, screens.md O-OVW): 總覽 is now a live tab, so it is no longer forbidden here.
+    assert.doesNotMatch(html, /▾|org-switch|href="\/m|env-banner|trial-banner|avatar-menu"|待入帳|欠租/);
+    const tabs = html.split('data-testid="v3-phone-tabs"')[1].split("</nav>")[0];
+    assert.deepEqual([...tabs.matchAll(/data-area="([^"]+)"/g)].map(m => m[1]).slice(0, 3), ["home", "overview", "statements"]);
+    assert.match(tabs, /href="\/o\/overview"[^>]*>[\s\S]*?總覽/);
   }
 });
 
@@ -195,7 +199,7 @@ test("OV-SH-MORE / OWN-27-AC5: only live entries, authorized property names, inl
     assert.ok(menu.includes(`松山公寓 · ${repairCopy.ownerRepairCopy(locale).entry}`));
     assert.doesNotMatch(html, /信義公寓|unassigned|\/o\/(account|invoices|documents|export|ledger|prepay)|請款單|預付與押金|款項紀錄|年度匯出|文件/);
     const sidebar = html.split('data-testid="v3-sidebar-nav"')[1].split("</nav>")[0];
-    assert.deepEqual([...sidebar.matchAll(/data-area="([^"]+)"/g)].map(m => m[1]), ["home", "statements", "notifications", ...(receiptTitleAvailable ? ["receipt-title"] : []), "repair-policy-allowed"]);
+    assert.deepEqual([...sidebar.matchAll(/data-area="([^"]+)"/g)].map(m => m[1]), ["home", "overview", "statements", "notifications", ...(receiptTitleAvailable ? ["receipt-title"] : []), "repair-policy-allowed"]);
     const empty = renderOwner({ navigation: { areas: nav.ownerNavigationV3(owner, [], [], "disabled").areas, more: [] } });
     assert.doesNotMatch(empty, /data-area="more"|href=""/);
   }
@@ -240,7 +244,8 @@ test("RO-MORE / OV-SH-MORE / OWN-35 (B-093): 核准紀錄 tops 更多 only when 
     const navigation = nav.ownerNavigationV3({ ...owner, locale }, properties, ["allowed"], "enabled", true, decided);
     const ids = navigation.more.map(item => item.id);
     assert.deepEqual(ids, [...(decided ? ["decided"] : []), "receipt-title", "repair-policy-allowed"]);
-    assert.deepEqual(navigation.areas.map(area => area.id), ["home", "statements", "notifications"]);
+    // Spec-Change: B-062 O-OVW (OWN-27-AC5): 首頁, 總覽, 月報, 通知.
+    assert.deepEqual(navigation.areas.map(area => area.id), ["home", "overview", "statements", "notifications"]);
     if (!decided) { assert.ok(!navigation.more.some(item => item.href === "/o/decided")); continue; }
     const title = locale === "en" ? "Approval history" : "核准紀錄";
     assert.deepEqual(navigation.more[0], { id: "decided", href: "/o/decided", label: title, icon: "doc" });

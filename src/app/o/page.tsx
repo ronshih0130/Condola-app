@@ -1,6 +1,9 @@
+import { Suspense } from "react";
 import { SigningHome3 } from "@/components/esign-signer-v3-route";
 import { OwnerHomeV3 } from "@/components/v3/owner/home";
 import { OwnerUnitsView } from "@/components/v3/owner/units";
+import { OWNER_OVERVIEW_HREF, OwnerSummaryLoading } from "@/components/v3/owner/overview";
+import { OwnerSummaryRow } from "@/components/v3/o/overview/page";
 import { ownerLanding } from "@/components/v3/notifications/owner-landing";
 import { ownerUnits } from "@/server/b092-owner-units";
 import { ownerHomeEstimates } from "@/server/owner-home-v3";
@@ -70,8 +73,13 @@ export default async function OwnerHomePage({ searchParams }: { searchParams: Pr
     {/* PLT-52-AC6…AC8: the O-EST relay reuses the TK-RELAY rail styles (ON-only asset, like /m/tickets/[id]). */}
     {/* eslint-disable-next-line @next/next/no-css-tags -- ON-only stylesheet, scoped to html[data-brand-v3] */}
     <link rel="stylesheet" href="/brand/v3/ticket-relay.css" />
+    {/* eslint-disable-next-line @next/next/no-css-tags -- ON-only stylesheet, scoped to html[data-brand-v3] */}
+    <link rel="stylesheet" href="/brand/v3/owner-overview.css" />
+    {/* B-062 O-HOME / O-EMPTY / O-STATES: the summary row streams in (a skeleton with no amount meanwhile) and shows
+        only with data; 「看總覽」 on O-EMPTY now that 總覽 is live. */}
     <OwnerHomeV3 name={session.name} locale={session.locale} state={state} estimate={typeof estimate === "string" ? estimate : undefined}
-      firm={privacy.name} signing={await SigningHome3({ session })} />
+      firm={privacy.name} signing={await SigningHome3({ session })} overviewHref={OWNER_OVERVIEW_HREF}
+      summary={<Suspense fallback={<OwnerSummaryLoading />}><OwnerSummaryRow session={session} /></Suspense>} />
     {/* B-092 RO-UNITS (OWN-33, OQ-095): 「我的物件」 replaces the interim tenant card under v3 (首頁 until 總覽 exists).
         Unauthorised spaces are absent and no phone is shown (phones belong to the RO-UNIT panel). */}
     {state.status === "ready" ? <OwnerUnitsView result={await ownerUnits(session)} locale={session.locale}

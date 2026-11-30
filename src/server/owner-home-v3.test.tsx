@@ -238,6 +238,9 @@ function pageMocks(v3: boolean, pending = [row]) {
     "@/components/v3/notifications/owner-landing": { ownerLanding: async () => ({ kind: "none" }) },
     // B001-S3 signer UI: the 3.0 signing card on 首頁; these renders have no 3.0 signing (OFF parity unchanged).
     "@/components/esign-signer-v3-route": { SigningHome3: async () => null },
+    // B-062 O-HOME summary row (OWN-27-AC1/AC2) and the live 總覽 link on O-EMPTY.
+    "@/components/v3/owner/overview": { OWNER_OVERVIEW_HREF: "/o/overview", OwnerSummaryLoading: () => <i data-summary-loading="" /> },
+    "@/components/v3/o/overview/page": { OwnerSummaryRow: ({ session }: { session: unknown }) => <a data-summary-row={session === actor ? "actor" : "other"} href="/o/overview" /> },
   };
 }
 const pageFunction = (text: string, mocks: Record<string, unknown>) => compile(text, mocks).default as (props?: unknown) => Promise<React.ReactNode>;
@@ -264,6 +267,11 @@ test("FE-OWNEMPTY: no interim tenant box without tenants; one 首頁 at most; OF
     assert.match(html, /data-owner-units="ready"/);
     assert.equal(html.includes("林小姐，目前沒有待你處理的事項。"), pending.length === 0);
     assert.equal(html.includes('data-testid="owner-empty"'), pending.length === 0);
+    // Spec-Change: B-062 O-HOME / O-EMPTY (screens.md; OWN-26-AC6, OWN-27-AC1/AC2): the summary row for this session
+    // sits in the owner-summary slot before the task card, and O-EMPTY's 「看總覽」 links to the live 總覽.
+    assert.ok(html.indexOf('data-summary-row="actor"') > -1 && html.indexOf('data-testid="owner-summary"') < html.indexOf("owner-task-card"));
+    assert.equal(html.includes('<a class="owner-text-link" href="/o/overview">看總覽</a>'), pending.length === 0);
+    assert.match(html, /href="\/brand\/v3\/owner-overview\.css"/);
   }
   const before = execFileSync("git", ["show", "7adc7c343dd3f408655a815cf19b49b669e9f6ad:src/app/o/page.tsx"], { encoding: "utf8" });
   const off = { ...pageMocks(false), ...noTenants };

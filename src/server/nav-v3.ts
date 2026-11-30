@@ -131,7 +131,7 @@ export function crumbFor(pathname: string, session: Session) {
   return crumbsForAreas(pathname, areasFor(session), session.locale);
 }
 
-export type OwnerEntryV3 = { id: string; href: string; label: string; icon: "today" | "doc" | "bell" | "more" | "tool" };
+export type OwnerEntryV3 = { id: string; href: string; label: string; icon: "today" | "box" | "doc" | "bell" | "more" | "tool" };
 export type OwnerNavigationV3 = { areas: OwnerEntryV3[]; more: OwnerEntryV3[] };
 
 /** OWN-27-AC5: local interim live entries only; do not infer access from property membership alone. */
@@ -140,6 +140,8 @@ export function ownerNavigationV3(session: Session, properties: { id: string; na
   const copy = brandV3OwnerShellCopy(session.locale);
   const areas: OwnerEntryV3[] = [
     { id: "home", href: "/o", label: copy.home, icon: "today" },
+    // B-062 O-OVW (OWN-27-AC5): 首頁, 總覽, 月報, 通知 + 更多; 總覽 is live wherever this 3.0 shell renders (brand_v3).
+    { id: "overview", href: "/o/overview", label: copy.overview, icon: "box" },
     { id: "statements", href: "/o/statements", label: copy.statements, icon: "doc" },
   ];
   // Exactly NotificationCenterEntry's admission rule, including its busy/retry destination.

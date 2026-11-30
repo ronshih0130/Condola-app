@@ -1,0 +1,23 @@
+import { Suspense } from "react";
+import { OwnerOverviewPage } from "@/components/v3/o/overview/page";
+import { OwnerOverviewLoading } from "@/components/v3/owner/overview";
+import { brandV3EnabledForOrg } from "@/server/brand-v3";
+import { withPageFlagGate } from "@/server/page-flag-gate";
+
+export const dynamic = "force-dynamic";
+
+/**
+ * B-062 / O-OVW (屋主・總覽, OWN-27). Exists only under brand_v3; OFF or a failed lookup is a 404 before any read.
+ * P-OWN-E only: the owner layout sends every other session to /m, and the readers admit owner sessions only
+ * (OWN-26-AC10). Reads no params or searchParams.
+ */
+export default withPageFlagGate({
+  flagKey: "brand_v3",
+  flag: async session => brandV3EnabledForOrg(session.orgId),
+}, async (_props: unknown, session) => <>
+  {/* eslint-disable-next-line @next/next/no-css-tags -- ON-only stylesheet, scoped to html[data-brand-v3] */}
+  <link rel="stylesheet" href="/brand/v3/owner-overview.css" />
+  <Suspense fallback={<OwnerOverviewLoading />}>
+    <OwnerOverviewPage session={session} />
+  </Suspense>
+</>);

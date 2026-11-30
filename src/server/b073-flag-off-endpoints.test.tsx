@@ -56,6 +56,8 @@ const cases = [
   { path: "src/app/m/assign/[id]/page.tsx" },
   // B-094 RO-RULES (B-113 / OWN-34-AC6 adds the no-limit lines): brand_v3 OFF or a failed lookup 404s before any rule or limit read.
   { path: "src/app/o/rules/page.tsx" },
+  // B-062 O-OVW (屋主・總覽, OWN-27): brand_v3 OFF or a failed lookup 404s before the units or money reads, params or input.
+  { path: "src/app/o/overview/page.tsx" },
   // B-064 (PLT-43-AC2): open = mark + landing; brand_v3 (and the session kind) before the body, any gateway call or write.
   { path: "src/app/api/notification-center/open/route.ts", input: { recipientId: UNIT } },
   // B-077 / MGT-142 今天「稍後再說」: brand_v3 OFF or a failed lookup 404s before permission, body, re-read or write.

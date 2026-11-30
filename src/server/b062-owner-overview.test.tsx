@@ -1,0 +1,204 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
+import * as overviewUi from "../components/v3/owner/overview";
+import { OwnerOverviewError, OwnerOverviewLoading, OwnerOverviewNoPerm, OwnerOverviewView, OwnerSummaryLink, OwnerSummaryLoading } from "../components/v3/owner/overview";
+import { brandV3OwnerOverviewCopy } from "../i18n/lanes/brand-v3-owner-overview";
+import { brandV3OwnerShellCopy } from "../i18n/lanes/brand-v3";
+import { ownerMoney, ownerSummary, parseOwnerMoney, trendMonths, type OwnerMoney } from "./b062-owner-overview";
+import type { OwnerUnitRow } from "./b092-owner-units";
+import { ownerNavigationV3 } from "./nav-v3";
+import type { Session } from "./types";
+Object.assign(globalThis, { React });
+
+// B-062 O-HOME summary row and O-OVW 總覽 (screens.md O-HOME, O-EMPTY, O-STATES, O-OVW; OWN-26-AC6…AC8, AC10;
+// OWN-27-AC1…AC7; tone-formal-r16 APPROVED). Synthetic data only.
+const P = "00000000-0000-4000-8000-0000000000a1", U = "00000000-0000-4000-8000-0000000000b1", R = "00000000-0000-4000-8000-0000000000c1";
+const I1 = "00000000-0000-4000-8000-0000000000d1", I2 = "00000000-0000-4000-8000-0000000000d2";
+const owner: Session = { kind: "owner", role: null, orgId: P, liveOrgId: P, userId: U, sessionId: R, name: "", email: "", environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null };
+const overdueRow = { invoiceId: I1, propertyId: P, property: "和平東路", space: "5 樓", tenant: "王小明", month: "2026-10", currency: "TWD", outstandingMinor: "2400000", dueDate: "2026-10-05" };
+const money: OwnerMoney = {
+  month: "2026-11", currencies: ["TWD"], confirmed: [{ currency: "TWD", minor: "8000000" }],
+  receipts: [{ month: "2026-06", currency: "TWD", minor: "4000000" }, { month: "2026-09", currency: "TWD", minor: "6000000" }, { month: "2026-11", currency: "TWD", minor: "8000000" }],
+  overdue: [overdueRow, { ...overdueRow, invoiceId: I2, tenant: null, month: "2026-11", outstandingMinor: "350000", dueDate: "2026-11-05" }],
+};
+const unit = (over: Partial<OwnerUnitRow>): OwnerUnitRow => ({ propertyId: P, property: "松山路", unitId: U, roomId: null, space: "套房", tenant: "周小姐", rentMinor: "15000", currency: "TWD", status: "paid", remainingMinor: null, vacantDays: null, ...over });
+const units = [unit({}), unit({ roomId: R, space: "3F 房間 C", tenant: null, rentMinor: null, currency: null, status: "vacant", vacantDays: 21 }), unit({ unitId: I1, status: "overdue" })];
+
+test("copy: approved frame strings with the APPROVED round-16 formal tone; no 欠租 / 實收 headline / colloquial forms", () => {
+  const c = brandV3OwnerOverviewCopy("zh-TW");
+  assert.deepEqual(c, {
+    summary: "本月已確認繳款 {amount}，逾期未繳 {count} 筆。", summaryNone: "本月已確認繳款 {amount}，沒有逾期未繳。",
+    summaryNote: "此列不是帳單，點選查看總覽", vacancy: "空租率", vacancyLead: "{total} 戶裡有 {count} 戶空著",
+    trend: "收入趨勢", trendNote: "此為已記錄的實收金額，不是稅務證明，也不代為計稅。", trendEmpty: "紀錄還不夠，暫時畫不出趨勢。",
+    overdue: "逾期未繳明細", overdueLead: "目前有 {count} 筆逾期未繳", report: "看月報",
+  });
+  assert.doesNotMatch(JSON.stringify(c), /欠租|本月實收|這不是帳單|點一下|也不會幫你算稅|要你|還沒|您/);
+  assert.deepEqual(Object.keys(brandV3OwnerOverviewCopy("en")).sort(), Object.keys(c).sort());
+  assert.equal(brandV3OwnerShellCopy("zh-TW").overview, "總覽");
+});
+
+test("parser: strict shapes only; an extra field, a zero overdue balance or a stray row is a read failure", () => {
+  assert.deepEqual(parseOwnerMoney(money), money);
+  assert.deepEqual(parseOwnerMoney({ month: null, currencies: [], confirmed: [], receipts: [], overdue: [] }).overdue, []);
+  for (const bad of [null, {}, { ...money, extra: 1 }, { ...money, month: "2026-13" }, { ...money, currencies: ["twd"] },
+    { ...money, confirmed: [{ currency: "TWD", minor: "-1" }] }, { ...money, receipts: [{ month: "2026-11", currency: "TWD" }] },
+    { ...money, overdue: [{ ...overdueRow, phone: "0912345678" }] }, { ...money, overdue: [{ ...overdueRow, outstandingMinor: "0" }] },
+    { ...money, overdue: [{ ...overdueRow, invoiceId: "x" }] }, { ...money, overdue: [{ ...overdueRow, tenant: 1 }] },
+    { month: null, currencies: [], confirmed: [{ currency: "TWD", minor: "1" }], receipts: [], overdue: [] }])
+    assert.throws(() => parseOwnerMoney(bad), JSON.stringify(bad));
+});
+
+test("trendMonths: the current month and the five before it, oldest first, across a year boundary", () => {
+  assert.deepEqual(trendMonths("2026-11"), ["2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"]);
+  assert.deepEqual(trendMonths("2027-02"), ["2026-09", "2026-10", "2026-11", "2026-12", "2027-01", "2027-02"]);
+});
+
+test("OWN-27-AC1 / LPQ-14: the summary row only with data; k = 0; NT$0 only beside a real overdue count; one currency", () => {
+  assert.deepEqual(ownerSummary(money), { currency: "TWD", confirmedMinor: "8000000", overdue: 2 });
+  assert.deepEqual(ownerSummary({ ...money, overdue: [] }), { currency: "TWD", confirmedMinor: "8000000", overdue: 0 });
+  assert.deepEqual(ownerSummary({ ...money, confirmed: [] }), { currency: "TWD", confirmedMinor: "0", overdue: 2 });
+  assert.equal(ownerSummary({ ...money, confirmed: [], overdue: [] }), null, "no data: no row");
+  assert.equal(ownerSummary({ ...money, confirmed: [{ currency: "TWD", minor: "0" }], overdue: [] }), null);
+  assert.equal(ownerSummary({ ...money, currencies: ["TWD", "USD"] }), null, "never a mixed or partial figure");
+  assert.equal(ownerSummary({ month: null, currencies: [], confirmed: [], receipts: [], overdue: [] }), null);
+});
+
+test("O-HOME summary row: whole-row link to 總覽, both sentences, the formal note; loading has no amount or count", () => {
+  const k = renderToStaticMarkup(<OwnerSummaryLink summary={{ currency: "TWD", confirmedMinor: "8000000", overdue: 1 }} locale="zh-TW" />);
+  assert.match(k, /^<a class="owner-summary-row"[^>]*>/); assert.match(k, /^<a [^>]*href="\/o\/overview"/); assert.match(k, /^<a [^>]*data-testid="owner-summary-row"/);
+  assert.match(k, /<b>本月已確認繳款 <span class="owner-num">NT\$80,000<\/span>，逾期未繳 1 筆。<\/b><span class="owner-summary-note">此列不是帳單，點選查看總覽<\/span>/);
+  assert.equal((k.match(/<a /g) ?? []).length, 1, "one link, the whole row");
+  const zero = renderToStaticMarkup(<OwnerSummaryLink summary={{ currency: "TWD", confirmedMinor: "8000000", overdue: 0 }} locale="zh-TW" />);
+  assert.match(zero, /本月已確認繳款 <span class="owner-num">NT\$80,000<\/span>，沒有逾期未繳。/); assert.doesNotMatch(zero, /0 筆/);
+  const en = renderToStaticMarkup(<OwnerSummaryLink summary={{ currency: "TWD", confirmedMinor: "8000000", overdue: 2 }} locale="en" />);
+  assert.match(en, /Payments confirmed this month: <span class="owner-num">NT\$80,000<\/span>\. 2 overdue\./);
+  const loading = renderToStaticMarkup(<OwnerSummaryLoading />);
+  assert.match(loading, /aria-busy="true"/); assert.doesNotMatch(loading, /NT\$|>\s*\d|<a /);
+});
+
+test("O-OVW: 空租率, 收入趨勢 (six flat bars + note) and 逾期未繳明細 with 看月報; no solid primary; names follow ownerPrivacy", () => {
+  const html = renderToStaticMarkup(<OwnerOverviewView units={units} money={money} locale="zh-TW" />);
+  const at = (needle: string) => html.indexOf(needle);
+  assert.ok(at('data-testid="owner-vacancy"') < at('data-testid="owner-trend"') && at('data-testid="owner-trend"') < at('data-testid="owner-overdue"'));
+  assert.match(html, /<h2 id="owner-vacancy-title">空租率<\/h2><p class="owner-overview-lead">3 戶裡有 1 戶空著<\/p>/);
+  assert.match(html, /<span class="owner-overview-place">松山路 3F 房間 C<\/span><span class="owner-overview-value">空租 21 天<\/span>/);
+  assert.equal((html.match(/空租 \d+ 天/g) ?? []).length, 1, "one row per vacancy only");
+  const bars = html.split('class="owner-trend-bars"')[1].split("</ul>")[0];
+  assert.deepEqual([...bars.matchAll(/owner-trend-label">([^<]+)</g)].map(m => m[1]), ["6 月", "7 月", "8 月", "9 月", "10 月", "11 月"]);
+  assert.deepEqual([...bars.matchAll(/height:([\d.]+)%/g)].map(m => m[1]), ["50", "0", "0", "75", "0", "100"]);
+  assert.match(bars, /owner-sr-only">NT\$40,000</);
+  assert.match(html, /<p class="owner-overview-note">此為已記錄的實收金額，不是稅務證明，也不代為計稅。<\/p>/);
+  assert.match(html, /<h2 id="owner-overdue-title">逾期未繳明細<\/h2><p class="owner-overview-lead owner-overdue-lead">目前有 2 筆逾期未繳<\/p>/);
+  assert.match(html, /<b>王小明・和平東路 5 樓<\/b><span class="owner-overview-meta">10 月・<span class="owner-num">NT\$24,000<\/span><\/span>/);
+  assert.match(html, /<b>租客・和平東路 5 樓<\/b><span class="owner-overview-meta">11 月・<span class="owner-num">NT\$3,500/);
+  assert.match(html, /<a class="owner-action" href="\/o\/statements\?month=2026-10">看月報<\/a>/);
+  assert.doesNotMatch(html, /owner-primary|<button|<form|欠租|09\d{8}|tel:/);
+});
+
+test("O-OVW states: k = 0 hides 逾期未繳明細; no units hides 空租率; OWN-27-AC6 empty draws no chart; loading, error, no-perm", () => {
+  const quiet = renderToStaticMarkup(<OwnerOverviewView units={units} money={{ ...money, overdue: [] }} locale="zh-TW" />);
+  assert.doesNotMatch(quiet, /owner-overdue|逾期未繳明細|目前有 0/);
+  const empty = renderToStaticMarkup(<OwnerOverviewView units={[]} money={{ month: "2026-11", currencies: ["TWD"], confirmed: [], receipts: [], overdue: [] }} locale="zh-TW" />);
+  assert.doesNotMatch(empty, /空租率|owner-trend-bars|owner-overview-note|NT\$/);
+  assert.match(empty, /<h2 id="owner-trend-title">收入趨勢<\/h2><p class="owner-overview-blank" data-testid="owner-trend-empty">紀錄還不夠，暫時畫不出趨勢。<\/p>/);
+  const zeros = renderToStaticMarkup(<OwnerOverviewView units={units} money={{ ...money, receipts: [{ month: "2026-11", currency: "TWD", minor: "0" }] }} locale="zh-TW" />);
+  assert.match(zeros, /owner-trend-empty/, "all-zero months are not a trend");
+  const none = renderToStaticMarkup(<OwnerOverviewView units={[]} money={{ month: null, currencies: [], confirmed: [], receipts: [], overdue: [] }} locale="zh-TW" />);
+  assert.match(none, /owner-trend-empty/);
+  const multi = renderToStaticMarkup(<OwnerOverviewView units={units} money={{ ...money, currencies: ["TWD", "USD"], receipts: [...money.receipts, { month: "2026-10", currency: "USD", minor: "50000" }] }} locale="zh-TW" />);
+  assert.deepEqual([...multi.matchAll(/data-currency="([A-Z]+)"/g)].map(m => m[1]), ["TWD", "USD"], "one bar set per currency, never mixed");
+  const loading = renderToStaticMarkup(<OwnerOverviewLoading />);
+  assert.match(loading, /aria-busy="true"/); assert.doesNotMatch(loading, /NT\$|空租|筆|\d+ 月|>\s*\d/);
+  const error = renderToStaticMarkup(<OwnerOverviewError locale="zh-TW" />);
+  assert.match(error, /role="alert"><p>目前無法載入，請再試一次。<\/p><a class="owner-action owner-primary" href="\/o\/overview">再試一次<\/a>/);
+  assert.equal((error.match(/<a /g) ?? []).length, 1, "the only action on the page");
+  const noPerm = renderToStaticMarkup(<OwnerOverviewNoPerm locale="zh-TW" />);
+  assert.match(noPerm, /你目前的角色無法查看此頁。.*href="\/o">回到首頁/);
+});
+
+test("reader: OFF is off and P-OWN-S (a staff session) forbidden before any read; a bad payload is unavailable; RLS + org pin", async () => {
+  const never = (async () => { throw new Error("no transaction expected"); }) as never;
+  const privacy = async () => { throw new Error("no privacy read expected"); };
+  const orgToday = async () => { throw new Error("no date read expected"); };
+  assert.deepEqual(await ownerMoney(owner, { v3: async () => false, transaction: never, privacy, orgToday }), { state: "off" });
+  for (const role of ["admin", "manager", "accountant", "maintenance"] as const)
+    assert.deepEqual(await ownerMoney({ ...owner, kind: "staff", role }, { v3: async () => true, transaction: never, privacy, orgToday }), { state: "forbidden" });
+  assert.deepEqual(await ownerMoney({ ...owner, kind: "tenant" }, { v3: async () => true, transaction: never, privacy, orgToday }), { state: "forbidden" });
+  const seen: unknown[] = [];
+  const fake = (payload: unknown) => (async (userId: string, cb: (c: unknown) => Promise<unknown>, scope: unknown, options: unknown) => {
+    seen.push({ userId, scope, options });
+    return cb({ query: async (sql: string, params?: unknown[]) => { if (params) seen.push(params); return { rows: sql.includes("jsonb_build_object") ? [{ result: payload }] : [] }; } });
+  }) as never;
+  assert.deepEqual(await ownerMoney(owner, { v3: async () => true, transaction: fake({ ...money, extra: true }), privacy: async () => ({ showName: true }), orgToday: async () => "2026-11-29" }), { state: "unavailable" });
+  seen.length = 0;
+  assert.deepEqual(await ownerMoney(owner, { v3: async () => true, transaction: fake(money), privacy: async () => ({ showName: false }), orgToday: async () => "2026-11-29" }), { state: "ready", money });
+  assert.deepEqual(seen, [{ userId: U, scope: { orgId: P, environment: "live" }, options: { isolation: "repeatable read", readOnly: true } }, [P, false, "2026-11-29"]]);
+  const sql = readFileSync("src/server/b062-owner-overview.ts", "utf8");
+  // PR-015 on the organization's date (as b092), over the RLS floor (owner_invoice_read / is_property_owner).
+  assert.match(sql, /c\.user_id=auth\.uid\(\) AND c\.is_owner AND c\.archived_at IS NULL\n\s+AND po\.effective_from<=\$3::date AND \(po\.effective_to IS NULL OR po\.effective_to>\$3::date\)/);
+  assert.match(sql, /p\.org_id=\$1 AND p\.archived_at IS NULL/); assert.match(sql, /SELECT \* FROM owned WHERE since IS NOT NULL/);
+  assert.match(sql, /i\.org_id=\$1 AND i\.property_id=o\.id/); assert.match(sql, /date_trunc\('month', i\.period_start\)::date >= o\.since/);
+  assert.match(sql, /'tenant',CASE WHEN \$2::boolean THEN tenant_name END/);
+  assert.doesNotMatch(sql, /svc\(|phone|email/);
+});
+
+const requireHere = createRequire(import.meta.url);
+function compile(path: string, mocks: Record<string, unknown>) {
+  const code = ts.transpileModule(readFileSync(path, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  const exports: Record<string, unknown> = {};
+  new Function("require", "exports", code)((name: string) => {
+    if (name in mocks) return mocks[name];
+    if (["react", "react/jsx-runtime"].includes(name)) return requireHere(name);
+    throw new Error(`Unmocked dependency: ${name}`);
+  }, exports);
+  return exports;
+}
+test("O-OVW page: either read forbidden → B1-NOPERM; either unavailable/off → O-STATES error; both ready → the cards", async () => {
+  const run = async (u: unknown, m: unknown) => {
+    const page = compile("src/components/v3/o/overview/page.tsx", {
+      "../../../../server/b062-owner-overview": { ownerMoney: async () => m, ownerSummary: () => null },
+      "../../../../server/b092-owner-units": { ownerUnits: async () => u },
+      "../../owner/overview": overviewUi,
+    });
+    return renderToStaticMarkup(await (page.OwnerOverviewPage as (p: { session: Session }) => Promise<React.ReactElement>)({ session: owner }));
+  };
+  const ready = { state: "ready", money };
+  assert.match(await run({ state: "ready", rows: units }, ready), /data-testid="owner-overview"/);
+  assert.match(await run({ state: "forbidden" }, ready), /owner-overview-noperm/);
+  assert.match(await run({ state: "ready", rows: units }, { state: "forbidden" }), /owner-overview-noperm/);
+  for (const [u, m] of [[{ state: "unavailable" }, ready], [{ state: "ready", rows: units }, { state: "unavailable" }], [{ state: "off" }, ready]]) {
+    const html = await run(u, m);
+    assert.match(html, /owner-overview-error/); assert.doesNotMatch(html, /NT\$|空租率/);
+  }
+  const summary = compile("src/components/v3/o/overview/page.tsx", {
+    "../../../../server/b062-owner-overview": { ownerMoney: async () => ({ state: "unavailable" }), ownerSummary: () => { throw new Error("not reached"); } },
+    "../../../../server/b092-owner-units": { ownerUnits: async () => { throw new Error("not read on 首頁"); } }, "../../owner/overview": overviewUi,
+  });
+  assert.equal(await (summary.OwnerSummaryRow as (p: { session: Session }) => Promise<unknown>)({ session: owner }), null, "a failed read shows no row");
+});
+
+test("O-OVW route: brand_v3 gate page, owner stylesheet, Suspense skeleton; nav tab 總覽 after 首頁 with the box icon", () => {
+  const page = readFileSync("src/app/o/overview/page.tsx", "utf8");
+  assert.match(page, /export default withPageFlagGate\(\{\n {2}flagKey: "brand_v3",\n {2}flag: async session => brandV3EnabledForOrg\(session\.orgId\),\n\}/);
+  assert.match(page, /<Suspense fallback=\{<OwnerOverviewLoading \/>\}>/); assert.match(page, /href="\/brand\/v3\/owner-overview\.css"/);
+  assert.match(page, /async \(_props: unknown, session\) =>/); assert.doesNotMatch(page, /_props\.|await (params|searchParams)/);
+  const nav = ownerNavigationV3(owner, [], [], "disabled");
+  assert.deepEqual(nav.areas.slice(0, 3), [
+    { id: "home", href: "/o", label: "首頁", icon: "today" }, { id: "overview", href: "/o/overview", label: "總覽", icon: "box" },
+    { id: "statements", href: "/o/statements", label: "月報", icon: "doc" }]);
+  assert.deepEqual(ownerNavigationV3({ ...owner, kind: "staff", role: "admin" }, [], [], "enabled"), { areas: [], more: [] }, "P-OWN-S gets no owner tabs");
+});
+
+test("CSS: its own file, every rule scoped to html[data-brand=v2][data-brand-v3], tokens only, 44px targets", () => {
+  const css = readFileSync("public/brand/v3/owner-overview.css", "utf8");
+  assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgb\(|hsl\(/i);
+  for (const line of css.split("\n").filter(line => line.includes(" { "))) assert.ok(line.trim().startsWith('html[data-brand="v2"][data-brand-v3]'), line);
+  assert.match(css, /\.owner-summary-row \{[^}]*min-height:44px/); assert.match(css, /\.owner-overview-rows > li \{[^}]*min-height:44px/);
+  assert.match(css, /\.owner-summary:empty \{ display:none; \}/);
+  assert.doesNotMatch(readFileSync("public/brand/v3/owner.css", "utf8"), /owner-overview|owner-summary-row|owner-trend/);
+});
