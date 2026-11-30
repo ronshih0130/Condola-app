@@ -218,25 +218,29 @@ async function withInvites<T>(fn: () => Promise<T>) {
 }
 const generic = (e: unknown) => e instanceof FlowError && e.key === "errors.generic";
 
-test("B-041 S-a2.1 catalog: two pinned definer functions, no client EXECUTE, one WHEN-guarded BEFORE UPDATE OF status trigger", async () => {
+test("B-041 S-a2.1 catalog: pinned definer functions, no client EXECUTE, one WHEN-guarded BEFORE UPDATE OF status trigger on org_members", async () => {
   const functions = (await db.query(`SELECT p.proname,p.prosecdef,p.proconfig,
       EXISTS(SELECT 1 FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) x WHERE x.grantee=0 AND x.privilege_type='EXECUTE') public_exec,
       has_function_privilege('anon',p.oid,'EXECUTE') anon_exec,has_function_privilege('authenticated',p.oid,'EXECUTE') auth_exec,
       has_function_privilege('service_role',p.oid,'EXECUTE') service_exec
     FROM pg_proc p WHERE p.proname LIKE '%b041%' ORDER BY p.proname`)).rows;
-  assert.deepEqual(functions.map(f => f.proname), ["b041_lock_principal", "b041_member_status_cleanup"]);
+  // Spec-Change: DESIGN-r3 §3/§5/§8.2 B-041 S-a2.2 adds the two write-guard trigger functions.
+  assert.deepEqual(functions.map(f => f.proname), ["b041_lock_principal", "b041_member_status_cleanup", "b041_session_context_guard", "b041_staff_binding_guard"]);
   for (const f of functions) {
     assert.equal(f.prosecdef, true, f.proname);
     assert.ok(f.proconfig.some((c: string) => /^search_path=pg_catalog, ?pg_temp$/.test(c)), f.proname);
     assert.ok(f.proconfig.includes("lock_timeout=3s"), f.proname);
     assert.deepEqual([f.public_exec, f.anon_exec, f.auth_exec], [false, false, false], f.proname);
   }
-  assert.deepEqual(functions.map(f => f.service_exec), [true, false]);
+  assert.deepEqual(functions.map(f => f.service_exec), [true, false, false, false]);
   const triggers = (await db.query(`SELECT t.tgname,t.tgrelid::regclass::text rel,t.tgtype::int,t.tgenabled,t.tgqual IS NOT NULL guarded,
       t.tgattr::int2[] attrs,(SELECT array_agg(attnum) FROM pg_attribute WHERE attrelid=t.tgrelid AND attname='status') status_attr,
       t.tgfoid::regproc::text fn,pg_get_triggerdef(t.oid) def
-    FROM pg_trigger t WHERE NOT t.tgisinternal AND (t.tgname LIKE '%b041%' OR t.tgfoid::regproc::text LIKE '%b041%')`)).rows;
-  assert.equal(triggers.length, 1);
+    FROM pg_trigger t WHERE NOT t.tgisinternal AND (t.tgname LIKE '%b041%' OR t.tgfoid::regproc::text LIKE '%b041%') ORDER BY t.tgname`)).rows;
+  // Spec-Change: B-041 S-a2.2 adds guards on app.staff_line_bindings / app.session_contexts; org_members keeps exactly one.
+  assert.deepEqual(triggers.map(x => [x.tgname, x.rel]), [["b041_member_status_cleanup", "org_members"],
+    ["b041_session_context_guard", "app.session_contexts"], ["b041_staff_binding_guard", "app.staff_line_bindings"]]);
+  triggers.splice(1);
   const [t] = triggers;
   assert.deepEqual([t.tgname, t.rel, t.fn, t.tgenabled], ["b041_member_status_cleanup", "org_members", "app.b041_member_status_cleanup", "O"]);
   assert.equal(t.tgtype, 1 | 2 | 16, "ROW + BEFORE + UPDATE only");
@@ -405,7 +409,16 @@ test("r3.1 repeated suspension: suspended->removed cleans a binding written whil
   const f = await fixture();
   await raw("UPDATE org_members SET status='suspended' WHERE id=$1", [memberA]);
   assertScopedCleanup(await state(f));
-  await binding(A, memberA, f.owner); // stale binding written while suspended
+  // Spec-Change: B-041 S-a2.2 guard refuses a new binding for a suspended member; simulate a
+  // pre-guard stale row by disabling the guard for this one insert only.
+  await assert.rejects(binding(A, memberA, f.owner), (e: unknown) => (e as { code?: string }).code === "42501");
+  await db.query("BEGIN");
+  try {
+    await db.query("ALTER TABLE app.staff_line_bindings DISABLE TRIGGER b041_staff_binding_guard");
+    await binding(A, memberA, f.owner); // stale binding written while suspended
+    await db.query("ALTER TABLE app.staff_line_bindings ENABLE TRIGGER b041_staff_binding_guard");
+    await db.query("COMMIT");
+  } catch (e) { await db.query("ROLLBACK"); throw e; }
   await raw("UPDATE org_members SET status='suspended' WHERE id=$1", [memberA]);
   assert.deepEqual((await state(f)).bindings, [A, B].sort(), "r3.1: no transition, no trigger");
   await raw("UPDATE org_members SET status='removed' WHERE id=$1", [memberA]);

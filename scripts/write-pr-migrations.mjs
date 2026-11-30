@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261130100000_b041_sa2_2_primitives.sql": {
+    addOnly: false,
+    reason: "B-041 S-a2.2 / PLT-34, design r3 sections 3, 5, 8.2 and 9: inert primitives. Adds app.lock_line_owner (seed 41 canonical provider/hash advisory lock) and app.require_active_line_owner (defined, not called), service_role-only EXECUTE grants, BEFORE INSERT OR UPDATE write guards on the empty app.staff_line_bindings and app.session_contexts, and two disabled flag rows (multi_login_context, multi_login_methods). Not add-only: new grants and flag-row inserts, and the guards add constraints on writes. No caller, existing-function, existing-row or outbound change.",
+  },
   "supabase/migrations/20261130090000_b041_sa2_member_status_cleanup.sql": {
     addOnly: false,
     reason: "B-041 S-a2.1 / PLT-34 MGT-154-AC5, design r3 section 8.2 (r3.1): new BEFORE UPDATE OF status trigger on public.org_members that changes existing writer locking (principal lock with bounded lock_timeout on a real transition into suspended/removed; deletes that org's staff binding, consumes its staff flows, revokes only its staff-context sessions), plus two service-only definer functions. No flag, data or outbound change; broad session revokes kept until S-a2.9.",
