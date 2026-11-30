@@ -6,6 +6,7 @@ import type { Locale } from "../index";
 // here: the element is hidden and listed for the Design Session (P52). Field labels and AC5 field errors reuse the
 // existing 新增租約 wizard keys in src/i18n/{zh-TW,en}.json. EN is a translation.
 // hub #233 (Ron 2026-11-29, P52): 「查看新租約」 and the 「／季」「／年」 rent units.
+// hub #234 (Ron 2026-11-29 「照 A 定案」, P52): the two owner-rule lines for 「租金不降就交給管理方」 before it resolves.
 const copy = {
   "zh-TW": {
     entry: "續約",
@@ -59,6 +60,8 @@ const copy = {
     perQuarter: "{amount}／季",
     perYear: "{amount}／年",
     viewNewLease: "查看新租約",
+    ruleTermsFirst: "依屋主的規則，新租金不低於現在就交給管理方。請先填新條件。",
+    ruleOwnerLower: "新租金比現在低，依屋主的規則需由屋主決定。如屋主已同意，請記下意向。",
     next: "接下來",
     editTerms: "修改新條件",
     nextBody: "按「建立續約租約」會打開新增租約，帶入這些條件和同一位租客。送簽前照樣檢查租客資料。",
@@ -124,6 +127,8 @@ const copy = {
     perQuarter: "{amount}/quarter",
     perYear: "{amount}/year",
     viewNewLease: "View new lease",
+    ruleTermsFirst: "Under the owner's rule, it is left to the manager if the new rent is not lower than now. Enter the new terms first.",
+    ruleOwnerLower: "The new rent is lower than now, so under the owner's rule the owner decides. If the owner has already agreed, record the intent.",
     next: "Next",
     editTerms: "Edit new terms",
     nextBody: "\"Create renewal lease\" opens New lease with these terms and the same tenant. The tenant's details are still checked before signing.",

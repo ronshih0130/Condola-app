@@ -16,7 +16,9 @@ import { ManagerStatusTag } from '../status-tag';
 import { Illustration } from '../../illustrations';
 
 type Calendar = 'gregorian' | 'roc';
-type Ctx = { c: RenewalV3Copy; t: ReturnType<typeof makeT>; locale: Locale; calendar: Calendar; view: RenewalView; reload: () => Promise<void> };
+type Ctx = { c: RenewalV3Copy; t: ReturnType<typeof makeT>; locale: Locale; calendar: Calendar; view: RenewalView; reload: () => Promise<void>;
+  /** hub #234: owners whose rule did not accept the last checked terms (new rent lower than now). */
+  ruleLower: ReadonlySet<string>; setRuleLower: (keys: string[]) => void };
 
 /** Full-year civil dates, as the approved staff frames (ROC calendar keeps its existing formatter). */
 function civil(date: string | null, locale: Locale, calendar: Calendar) {
@@ -52,11 +54,13 @@ export function RenewalScreen({ leaseId, initial, locale, calendar, homeHref }: 
   const c = renewalV3Copy(locale), t = makeT(locale);
   const [state, setState] = useState<RenewalState>(initial);
   const [reloading, setReloading] = useState(false), [reloadFailed, setReloadFailed] = useState(false);
+  const [ruleLowerKeys, setRuleLowerKeys] = useState<string[]>([]);
   async function reload() {
     setReloading(true); setReloadFailed(false);
     try {
       const next = await actionReadRenewal({ leaseId });
-      if (next.state === 'ready') setState(next); else { setReloadFailed(true); if (state.state !== 'ready') setState(next); }
+      // Review r2: reconcile the local lower-rent override with the fresh server read (see ruleLower below).
+      if (next.state === 'ready') { setState(next); setRuleLowerKeys(keys => keys.filter(k => next.view.parties.some(p => p.partyKey === k && p.revision === 0))); } else { setReloadFailed(true); if (state.state !== 'ready') setState(next); }
     } catch { setReloadFailed(true); }
     finally { setReloading(false); }
   }
@@ -64,7 +68,11 @@ export function RenewalScreen({ leaseId, initial, locale, calendar, homeHref }: 
     <div className="v3-rnw-alert" role="alert"><p>{c.readFailed}</p>
       <button type="button" className="v3-rnw-outline" disabled={reloading} onClick={() => leaseId ? void reload() : window.location.reload()}>{c.retry}</button></div>
   </section>;
-  const view = state.view, ctx: Ctx = { c, t, locale, calendar, view, reload };
+  // The lower-rent override is derived from the LATEST server state: it applies only while that owner still has no
+  // explicit intent (revision 0, i.e. only the 租金不降 rule speaks for them). A recorded 要續約 (or any explicit answer)
+  // always wins, and CMP / 建立續約租約 then follow the server's own eligibility.
+  const ruleLower: ReadonlySet<string> = new Set(ruleLowerKeys.filter(k => state.view.parties.some(p => p.partyKey === k && p.side === 'owner' && p.revision === 0)));
+  const view = state.view, ctx: Ctx = { c, t, locale, calendar, view, reload, ruleLower, setRuleLower: keys => setRuleLowerKeys(keys) };
   const owners = view.parties.filter(p => p.side === 'owner');
   return <section className="v3-rnw" data-testid="renewal-v3" aria-busy={reloading || undefined}>
     <p className="v3-rnw-crumb"><Link href="/m/leases">{c.lease}</Link><span aria-hidden="true">›</span><Link href={`/m/leases/${view.leaseId}`}>{view.address}</Link></p>
@@ -86,8 +94,11 @@ export function RenewalScreen({ leaseId, initial, locale, calendar, homeHref }: 
 
 function PartyCard({ ctx, party }: { ctx: Ctx; party: RenewalParty }) {
   const { c, view, locale, calendar } = ctx;
-  const display: RenewalChoice | null = party.choice ?? (party.side === 'owner' ? 'undecided' : null);
-  const recorded = party.revision > 0 || party.source === 'rule';
+  // hub #234 / review: the server rejected the checked (lower) rent for this owner's 租金不降就交給管理方 rule, even if an
+  // earlier saved rent had been rule-approved. The rule is not consent for these terms: present 尚未決定 with the form.
+  const lowered = ctx.ruleLower.has(party.partyKey);
+  const display: RenewalChoice | null = lowered ? 'undecided' : party.choice ?? (party.side === 'owner' ? 'undecided' : null);
+  const recorded = !lowered && (party.revision > 0 || party.source === 'rule');
   const [editing, setEditing] = useState(false);
   const formOpen = view.canWrite && (editing || !recorded);
   const source = sourceLabel(c, party.source, party.channel);
@@ -95,7 +106,7 @@ function PartyCard({ ctx, party }: { ctx: Ctx; party: RenewalParty }) {
   return <article className="v3-rnw-card" data-party={party.partyKey} data-testid="renewal-party">
     <div className="v3-rnw-row"><h2>{partyTitle(c, party.side, party.name)}</h2>
       <span className="v3-rnw-tags">
-        {party.source === 'rule' ? <Tag status="依授權規則：交給管理方">{c.ruleIntent}</Tag> : display ? <Tag status={CHOICE_KEY[display]}>{choiceLabel(c, display)}</Tag> : null}
+        {party.source === 'rule' && !lowered ? <Tag status="依授權規則：交給管理方">{c.ruleIntent}</Tag> : display ? <Tag status={CHOICE_KEY[display]}>{choiceLabel(c, display)}</Tag> : null}
         {party.modified ? <Tag status="已修改">{c.modified}</Tag> : null}
       </span></div>
     {recorded && !editing ? <>
@@ -160,6 +171,7 @@ function IntentForm({ ctx, party, initialChoice, onCancel }: { ctx: Ctx; party: 
       <p className="v3-rnw-help">{c.noticeHelp}</p>
     </> : null}
     {message ? <p className="v3-rnw-error" role="alert">{message}</p> : null}
+    {(party.ruleConditional && party.ruleLower) || ctx.ruleLower.has(party.partyKey) ? <p className="v3-rnw-help" data-testid="renewal-rule-lower">{c.ruleOwnerLower}</p> : null}
     <div className="v3-rnw-actions">
       <button type="submit" className="v3-rnw-primary" disabled={busy || !draft.choice || !draft.channel} aria-busy={busy || undefined}>{c.record}</button>
       {party.threadHref ? <a className="v3-rnw-outline" href={party.threadHref}>{c.ask}</a> : null}
@@ -304,10 +316,12 @@ function Comparison({ ctx }: { ctx: Ctx }) {
         if (checked.status !== 'ready' || !checked.fingerprint) {
           if (checked.fields) show(checked.fields);
           else if (checked.deposit) setDeposit(checked.deposit);
+          else if (checked.status === 'not_ready' && checked.ruleOwners?.length) ctx.setRuleLower(checked.ruleOwners); // inputs kept; owner card explains
           else if (checked.status === 'not_ready') setMessage(checked.reason === 'owner' ? '' : overlapError() ?? c.saveFailed);
           else setMessage(replyMessage(c, checked));
           return;
         }
+        ctx.setRuleLower([]);
         pending = request.current = { key: crypto.randomUUID(), payload: key, fingerprint: checked.fingerprint };
       }
       const reply = await actionSaveRenewalTerms({ leaseId: view.leaseId, requestId: pending.key, fingerprint: pending.fingerprint!, inputs, depositReason });
@@ -337,7 +351,7 @@ function Comparison({ ctx }: { ctx: Ctx }) {
   const changed = { term: Boolean(diff && (diff.startDate || diff.endDate)), rent: Boolean(diff?.rent || diff?.frequency), dueDay: Boolean(diff?.dueDay), deposit: Boolean(diff?.deposit) };
   const canCreate = view.canWrite && view.mutable && view.bothRenew && view.ready && Boolean(saved) && !editing;
   return <section className="v3-rnw-cmp" data-testid="renewal-cmp">
-    {view.mutable && view.bothRenew && view.canWrite ? <header className="v3-rnw-head v3-rnw-cmp-head"><h2>{c.cmpLead}</h2>
+    {view.mutable && view.bothRenew && view.canWrite && ctx.ruleLower.size === 0 ? <header className="v3-rnw-head v3-rnw-cmp-head"><h2>{c.cmpLead}</h2>
       {view.canWrite ? <button type="button" className="v3-rnw-primary" data-testid="renewal-create" disabled={!canCreate || creating} aria-busy={creating || undefined} onClick={() => void create()}>{c.create}</button> : null}
     </header> : null}
     {createMessage ? <p className="v3-rnw-error" role="alert">{createMessage}</p> : null}
@@ -348,12 +362,14 @@ function Comparison({ ctx }: { ctx: Ctx }) {
           <th scope="row">{c[key]}</th><td>{before[key]}</td><td>→ {after[key]}</td><td>{changed[key] ? <Tag status="有變動">{c.changed}</Tag> : null}</td>
         </tr>)}</tbody>
       </table></div> : null}
-      {view.mutable && view.bothRenew && view.canWrite ? <div className="v3-rnw-card"><h2>{c.next}</h2><p>{c.nextBody}</p><p className="v3-rnw-help">{c.nextNote}</p>
+      {view.mutable && view.bothRenew && view.canWrite && ctx.ruleLower.size === 0 ? <div className="v3-rnw-card"><h2>{c.next}</h2><p>{c.nextBody}</p><p className="v3-rnw-help">{c.nextNote}</p>
         {view.canWrite && !editing ? <div className="v3-rnw-actions"><button type="button" className="v3-rnw-text" onClick={() => setEditing(true)}>{c.editTerms}</button></div> : null}
       </div> : null}
     </div>
     {!view.bothRenew && view.termsNeeded && view.mutable && view.canWrite && !editing ? <div className="v3-rnw-actions">
       <button type="button" className="v3-rnw-text" onClick={() => setEditing(true)}>{c.editTerms}</button></div> : null}
+    {editing && view.canWrite && !view.bothRenew && view.termsNeeded && !saved && ctx.ruleLower.size === 0
+      ? <p className="v3-rnw-help" data-testid="renewal-rule-terms-first">{c.ruleTermsFirst}</p> : null}
     {editing && view.canWrite ? <form className="v3-rnw-card v3-rnw-form" onSubmit={save} noValidate data-testid="renewal-terms-form">
       <div className="v3-rnw-grid">{FIELDS.map(field => <div className="v3-rnw-field" key={field.key}>
         <label htmlFor={`${id}-${field.key}`}>{t(field.label)}</label>
@@ -371,7 +387,7 @@ function Comparison({ ctx }: { ctx: Ctx }) {
       {message ? <p className="v3-rnw-error" role="alert">{message}</p> : null}
       <div className="v3-rnw-actions">
         <button type="submit" className="v3-rnw-primary" disabled={busy} aria-busy={busy || undefined}>{c.save}</button>
-        {saved ? <button type="button" className="v3-rnw-text" disabled={busy} onClick={() => { setEditing(false); setErrors({}); setMessage(''); }}>{c.cancel}</button> : null}
+        {saved ? <button type="button" className="v3-rnw-text" disabled={busy} onClick={() => { setEditing(false); setErrors({}); setMessage(''); ctx.setRuleLower([]); }}>{c.cancel}</button> : null}
       </div>
     </form> : null}
   </section>;
