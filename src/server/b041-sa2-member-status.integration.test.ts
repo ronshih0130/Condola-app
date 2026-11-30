@@ -36,7 +36,10 @@ mock.method(nextHeaders, "cookies", async () => ({ get(name: string) {
 mock.method(nextHeaders, "headers", async () => new Headers({ "x-pathname": "/m/team" }));
 
 const hex = () => randomBytes(32).toString("hex");
-type Fixture = { owner: string; flowA: string; flowB: string; sA: string; sB: string; sT: string; sP: string };
+type Fixture = { owner: string; flowA: string; flowB: string; sA: string; sB: string; sT: string; sO: string; sV: string; sP: string };
+const SESSIONS = ["sA", "sB", "sT", "sO", "sV", "sP"] as const;
+/** Expected auth_sessions revocation for every fixture session. */
+const revoked = (...keys: (typeof SESSIONS)[number][]) => Object.fromEntries(SESSIONS.map(k => [k, keys.includes(k)]));
 
 test.before(async () => {
   clone = await cloneTestDatabase();
@@ -62,14 +65,23 @@ test.after(async () => { await db?.end(); await clone?.cleanup(); mock.restoreAl
 test.beforeEach(async () => {
   process.env.CUSTOM_ROLES_ORG_ALLOWLIST = JSON.stringify([A, B]);
   await flag(false);
-  await db.query("DELETE FROM app.session_contexts; DELETE FROM app.staff_line_bindings");
-  await db.query("DELETE FROM app.b033_line_flows WHERE staff_member_id IS NOT NULL; DELETE FROM app.line_identity_owners");
+  await clearFixtures();
   await db.query(`UPDATE org_members SET status='active',role='manager' WHERE user_id=$1 AND org_id=ANY($2::uuid[])`, [U, [A, B]]);
   await db.query("UPDATE auth_sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL", [U]);
   admin = await session(USERS.admin, "admin");
   cookie = "";
 });
 
+async function clearFixtures() {
+  await db.query("DELETE FROM app.session_contexts; DELETE FROM app.staff_line_bindings");
+  await db.query("DELETE FROM app.b033_line_flows WHERE staff_member_id IS NOT NULL; DELETE FROM app.line_identity_owners");
+}
+/** Fresh fixtures with company A's membership active again. */
+async function refixture() {
+  await flag(false); await clearFixtures();
+  await db.query("UPDATE org_members SET status='active' WHERE id=$1", [memberA]);
+  return fixture();
+}
 async function flag(on: boolean) {
   await db.query(`INSERT INTO platform_settings(key,value) VALUES('custom_roles',jsonb_build_object('enabled',$1::boolean,'allowed_org_ids',jsonb_build_array($2::text,$3::text)))
     ON CONFLICT(key) DO UPDATE SET value=excluded.value`, [on, A, B]);
@@ -96,25 +108,28 @@ async function flow(org: string, member: string) {
 async function binding(org: string, member: string, owner: string) {
   await db.query("INSERT INTO app.staff_line_bindings(org_id,member_id,user_id,owner_id) VALUES($1,$2,$3,$4)", [org, member, U, owner]);
 }
-async function context(sessionId: string, role: "staff" | "tenant", org: string, member: string | null) {
+async function context(sessionId: string, role: "staff" | "tenant" | "owner" | "vendor", org: string, member: string | null) {
   await db.query(`INSERT INTO app.session_contexts(session_id,user_id,active_role,org_id,environment,member_id,auth_method)
     VALUES($1,$2,$3,$4,'live',$5,'email')`, [sessionId, U, role, org, member]);
 }
-/** U: A and B staff bindings, open A/B staff flows, A staff / B staff / A tenant contexts and one context-less session. */
+/** U: A and B staff bindings, open A/B staff flows, A staff / B staff / A tenant / A owner / A vendor contexts and one context-less session. */
 async function fixture(): Promise<Fixture> {
   const owner = (await db.query(`INSERT INTO app.line_identity_owners(provider_namespace,provider_user_hash,hash_version,principal_snapshot,live_user_id)
     VALUES('line',$1,'v1',$2,$2) RETURNING id`, [hex(), U])).rows[0].id as string;
   await binding(A, memberA, owner); await binding(B, memberB, owner);
   const flowA = await flow(A, memberA), flowB = await flow(B, memberB);
-  const sA = (await authSession(U)).id, sB = (await authSession(U)).id, sT = (await authSession(U)).id, sP = (await authSession(U)).id;
-  await context(sA, "staff", A, memberA); await context(sB, "staff", B, memberB); await context(sT, "tenant", A, null);
-  return { owner, flowA, flowB, sA, sB, sT, sP };
+  const ids: string[] = [];
+  for (let i = 0; i < SESSIONS.length; i++) ids.push((await authSession(U)).id);
+  const f = { owner, flowA, flowB, ...Object.fromEntries(SESSIONS.map((k, i) => [k, ids[i]])) } as Fixture;
+  await context(f.sA, "staff", A, memberA); await context(f.sB, "staff", B, memberB); await context(f.sT, "tenant", A, null);
+  await context(f.sO, "owner", A, null); await context(f.sV, "vendor", A, null);
+  return f;
 }
 async function state(f: Fixture) {
   const bindings = (await db.query("SELECT org_id::text FROM app.staff_line_bindings WHERE user_id=$1 ORDER BY org_id", [U])).rows.map(r => r.org_id);
   const flows = Object.fromEntries((await db.query("SELECT id::text,consumed_at IS NOT NULL consumed FROM app.b033_line_flows WHERE id=ANY($1::uuid[])", [[f.flowA, f.flowB]])).rows
     .map(r => [r.id === f.flowA ? "A" : "B", r.consumed]));
-  const ids = { sA: f.sA, sB: f.sB, sT: f.sT, sP: f.sP };
+  const ids = Object.fromEntries(SESSIONS.map(k => [k, f[k]]));
   const contexts: Record<string, { revoked: boolean; revision: number }> = {};
   for (const r of (await db.query("SELECT session_id::text,revoked_at IS NOT NULL revoked,revision::int FROM app.session_contexts WHERE user_id=$1", [U])).rows) {
     contexts[Object.entries(ids).find(([, id]) => id === r.session_id)![0]] = { revoked: r.revoked, revision: r.revision };
@@ -127,13 +142,14 @@ async function state(f: Fixture) {
   const audits = (await db.query("SELECT count(*)::int n FROM audit_log WHERE event_type='deactivate' AND new_row->>'memberId'=$1", [memberA])).rows[0].n;
   return { status, bindings, flows, contexts, sessions, audits };
 }
+const live = { revoked: false, revision: 1 };
 const untouched = () => ({ bindings: [A, B].sort(), flows: { A: false, B: false },
-  contexts: { sA: { revoked: false, revision: 1 }, sB: { revoked: false, revision: 1 }, sT: { revoked: false, revision: 1 } } });
-/** Only company A's staff binding, staff flow and staff context are cleaned. */
+  contexts: { sA: live, sB: live, sT: live, sO: live, sV: live } });
+/** Only company A's staff binding, staff flow and staff context are cleaned; B staff and A tenant/owner/vendor contexts survive. */
 function assertScopedCleanup(s: Awaited<ReturnType<typeof state>>) {
   assert.deepEqual(s.bindings, [B]);
   assert.deepEqual(s.flows, { A: true, B: false });
-  assert.deepEqual(s.contexts, { sA: { revoked: true, revision: 2 }, sB: { revoked: false, revision: 1 }, sT: { revoked: false, revision: 1 } });
+  assert.deepEqual(s.contexts, { sA: { revoked: true, revision: 2 }, sB: live, sT: live, sO: live, sV: live });
   assert.equal(s.sessions.sA, true);
 }
 async function withHolder<T>(lock: "update" | "keyshare", fn: (holder: Client) => Promise<T>) {
@@ -150,15 +166,46 @@ async function quick<T>(label: string, fn: () => Promise<T>) {
   assert.ok(Date.now() - started < 2000, `${label} waited ${Date.now() - started}ms on the principal lock`);
   return result;
 }
-async function waitingOnPrincipal() {
-  for (let i = 0; i < 200; i++) {
+/** A real server lock wait (ungranted pg_locks row) blocked by the given backend. */
+async function waitingOn(blocker: Client, settled: () => boolean = () => false) {
+  const pid = (blocker as Client & { processID: number }).processID;
+  for (let i = 0; i < 300; i++) {
+    if (settled()) return false;
     const waiting = (await db.query(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid AND NOT l.granted
-      WHERE a.datname=current_database() AND a.pid<>pg_backend_pid() AND a.wait_event_type='Lock' AND a.query LIKE '%b041_lock_principal%') waiting`)).rows[0].waiting;
+      WHERE a.datname=current_database() AND a.pid<>pg_backend_pid() AND $1=ANY(pg_blocking_pids(a.pid))) waiting`, [pid])).rows[0].waiting;
     if (waiting) return true;
     await new Promise(resolve => setTimeout(resolve, 10));
   }
   return false;
 }
+/** The given backend is itself in a real lock wait (blocked by another backend). */
+async function blocked(waiter: Client, settled: () => boolean) {
+  const pid = (waiter as Client & { processID: number }).processID;
+  for (let i = 0; i < 300; i++) {
+    if (settled()) return false;
+    if ((await db.query("SELECT cardinality(pg_blocking_pids($1))>0 blocked", [pid])).rows[0].blocked) return true;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  return false;
+}
+/** Barrier: pause the first server query matching pattern right after it completes (its locks held). */
+function pauseAfter(pattern: RegExp) {
+  let reached!: () => void, open!: () => void;
+  const atBarrier = new Promise<void>(resolve => { reached = resolve; });
+  const gate = new Promise<void>(resolve => { open = resolve; });
+  let armed = true;
+  const original = Client.prototype.query;
+  const tracker = mock.method(Client.prototype, "query", function (this: Client, ...args: unknown[]) {
+    const first = args[0], sql = typeof first === "string" ? first : String((first as { text?: unknown } | null)?.text ?? "");
+    const result = Reflect.apply(original, this, args) as Promise<unknown>;
+    if (!armed || this === db || !pattern.test(sql)) return result;
+    armed = false;
+    return result.then(async value => { reached(); await gate; return value; }, async error => { reached(); await gate; throw error; });
+  });
+  return { atBarrier, release: () => open(), restore: () => tracker.mock.restore() };
+}
+const codeOf = (e: unknown) => (e as { code?: string }).code ?? (e as { cause?: { code?: string } }).cause?.code;
+async function connect() { const c = new Client({ connectionString: clone!.url }); await c.connect(); return c; }
 async function invite() {
   const token = randomUUID();
   await db.query(`INSERT INTO invitations(org_id,kind,role,email,code_hash,expires_at,invited_by)
@@ -241,15 +288,15 @@ test("r3.1 reactivation: native and B-017 reactivation take no principal lock", 
   assert.equal((await db.query("SELECT status::text FROM org_members WHERE id=$1", [memberA])).rows[0].status, "active");
 });
 
-test("MGT-154-AC5 scoped cleanup: a direct status write cleans only company A's binding, staff flows and staff-context sessions", async () => {
+test("MGT-154-AC5 scoped cleanup: a direct status write cleans only company A's binding, staff flows and staff-context sessions; B staff and A tenant/owner/vendor contexts survive", async () => {
   const f = await fixture();
   assert.deepEqual((({ bindings, flows, contexts }) => ({ bindings, flows, contexts }))(await state(f)), untouched());
   await db.query("UPDATE org_members SET status='suspended' WHERE id=$1", [memberA]);
   const s = await state(f);
   assert.equal(s.status, "suspended");
   assertScopedCleanup(s);
-  // A direct writer has no user-wide revoke: B staff, A tenant and context-less sessions survive.
-  assert.deepEqual(s.sessions, { sA: true, sB: false, sT: false, sP: false });
+  // A direct writer has no user-wide revoke: B staff, A tenant/owner/vendor and context-less sessions survive.
+  assert.deepEqual(s.sessions, revoked("sA"));
   assert.equal((await db.query("SELECT count(*)::int n FROM app.line_identity_owners WHERE id=$1", [f.owner])).rows[0].n, 1);
 });
 
@@ -260,18 +307,14 @@ test("MGT-154-AC5 paths: native, B-017 and removed all clean up; the interim use
     ["removed", () => db.query("UPDATE org_members SET status='removed' WHERE id=$1", [memberA]), false],
   ];
   for (const [name, run, userWide] of cases) {
-    await flag(false);
-    await db.query("DELETE FROM app.session_contexts; DELETE FROM app.staff_line_bindings");
-    await db.query("DELETE FROM app.b033_line_flows WHERE staff_member_id IS NOT NULL; DELETE FROM app.line_identity_owners");
-    await db.query("UPDATE org_members SET status='active' WHERE id=$1", [memberA]);
-    const f = await fixture();
+    const f = await refixture();
     const before = (await state(f)).audits;
     await run();
     const s = await state(f);
     assert.equal(s.status, name === "removed" ? "removed" : "suspended", name);
     assertScopedCleanup(s);
     // Interim (until S-a2.9): governed callers still revoke every U session; contexts other than A staff stay unrevoked.
-    assert.deepEqual(s.sessions, userWide ? { sA: true, sB: true, sT: true, sP: true } : { sA: true, sB: false, sT: false, sP: false }, name);
+    assert.deepEqual(s.sessions, userWide ? revoked(...SESSIONS) : revoked("sA"), name);
     assert.equal(s.audits, before + (name === "removed" ? 0 : 1), name);
     if (name === "native") {
       // The deactivate audit row commits in the suspension's own transaction.
@@ -290,11 +333,7 @@ test("MGT-154-AC5 no restore: native, B-017 and invite reactivation restore no b
       assert.equal((await withInvites(() => acceptTeamInvite(db, token, "Fixture", DEMO_PASSWORD, meta, email))).ok, true); }],
   ];
   for (const [name, reactivate] of reactivations) {
-    await flag(false);
-    await db.query("DELETE FROM app.session_contexts; DELETE FROM app.staff_line_bindings");
-    await db.query("DELETE FROM app.b033_line_flows WHERE staff_member_id IS NOT NULL; DELETE FROM app.line_identity_owners");
-    await db.query("UPDATE org_members SET status='active' WHERE id=$1", [memberA]);
-    const f = await fixture();
+    const f = await refixture();
     await db.query("UPDATE org_members SET status='suspended' WHERE id=$1", [memberA]);
     const suspended = await state(f);
     await reactivate();
@@ -310,17 +349,14 @@ test("lock wait: native suspension waits for a KEY SHARE holder, then succeeds; 
   const audited = (await state(f)).audits;
   await withHolder("keyshare", async holder => {
     const pending = setMemberActive(admin, memberA, false, true);
-    assert.equal(await waitingOnPrincipal(), true, "suspension waits on the principal lock in pg_locks");
+    assert.equal(await waitingOn(holder), true, "suspension waits on the KEY SHARE holder in pg_locks");
     await holder.query("COMMIT");
     await pending;
   });
   let s = await state(f);
   assert.equal(s.status, "suspended"); assertScopedCleanup(s); assert.equal(s.audits, audited + 1);
 
-  await db.query("DELETE FROM app.session_contexts; DELETE FROM app.staff_line_bindings");
-  await db.query("DELETE FROM app.b033_line_flows WHERE staff_member_id IS NOT NULL; DELETE FROM app.line_identity_owners");
-  await db.query("UPDATE org_members SET status='active' WHERE id=$1", [memberA]);
-  f = await fixture();
+  f = await refixture();
   const before = await state(f);
   const errors: unknown[] = [];
   await withHolder("keyshare", async () => {
@@ -333,7 +369,7 @@ test("lock wait: native suspension waits for a KEY SHARE holder, then succeeds; 
   s = await state(f);
   assert.deepEqual(s, before);
   assert.equal(s.status, "active");
-  assert.deepEqual(s.sessions, { sA: false, sB: false, sT: false, sP: false });
+  assert.deepEqual(s.sessions, revoked());
 });
 
 test("audit failure rolls back the native suspension and its cleanup", async () => {
@@ -351,7 +387,7 @@ test("audit failure rolls back the native suspension and its cleanup", async () 
   const s = await state(f);
   assert.deepEqual(s, before);
   assert.equal(s.status, "active");
-  assert.deepEqual(s.sessions, { sA: false, sB: false, sT: false, sP: false });
+  assert.deepEqual(s.sessions, revoked());
 });
 
 test("rollback: rolling back a direct writer restores the binding and context", async () => {
@@ -375,3 +411,90 @@ test("r3.1 repeated suspension: suspended->removed cleans a binding written whil
   await raw("UPDATE org_members SET status='removed' WHERE id=$1", [memberA]);
   assert.deepEqual((await state(f)).bindings, [B]);
 });
+
+test("lock wait: B-017 suspension past a 3s principal holder gives one mapped error and no partial state", async () => {
+  const f = await fixture();
+  await flag(true);
+  assert.ok((await resolveCustomRoleSession(admin)).customRole, "B-017 path is active");
+  const before = await state(f);
+  const errors: unknown[] = [];
+  await withHolder("keyshare", async () => {
+    const started = Date.now();
+    await setMemberActive(admin, memberA, false, true).catch(e => { errors.push(e); });
+    assert.ok(Date.now() - started >= 2900, "bounded wait of about 3s");
+  });
+  // governanceError keeps its 55P03 -> forbidden mapping.
+  assert.equal(errors.length, 1);
+  assert.ok(errors[0] instanceof FlowError && errors[0].key === "errors.forbidden", String(errors[0]));
+  const s = await state(f);
+  assert.deepEqual(s, before);
+  assert.equal(s.status, "active");
+  assert.deepEqual(s.sessions, revoked());
+});
+
+// One lock order for status transitions: member row, then principal (the trigger's).
+// Barrier regression for the review's cycle: the governed caller pauses holding its
+// first lock while a direct writer starts; neither side may deadlock (40P01).
+for (const path of ["native", "B-017"] as const) {
+  test(`lock order: governed ${path} suspension paused on its first lock vs a direct status writer never deadlocks`, async t => {
+    const f = await fixture();
+    if (path === "B-017") { await flag(true); assert.ok((await resolveCustomRoleSession(admin)).customRole, "B-017 path is active"); }
+    const before = await state(f);
+    // First lock of the governed suspension transaction (principal on fcee8caf; member/org row after the fix).
+    const barrier = pauseAfter(path === "native"
+      ? /b041_lock_principal|FROM org_members WHERE org_id = \$1 AND id = \$2 FOR UPDATE/
+      : /b041_lock_principal|FROM organizations WHERE id = \$1 FOR UPDATE/);
+    const writer = await connect();
+    let governed: unknown, written: unknown, writerSettled = false;
+    try {
+      const pending = setMemberActive(admin, memberA, false, true).then(() => "ok", (e: unknown) => e);
+      await barrier.atBarrier;
+      await writer.query("BEGIN");
+      const writing = writer.query("UPDATE org_members SET status='suspended' WHERE id=$1", [memberA])
+        .then(() => "ok", (e: unknown) => e).finally(() => { writerSettled = true; });
+      // Writer waits behind the governed caller (true) or fails fast (settled).
+      const writerBlocked = await blocked(writer, () => writerSettled);
+      assert.ok(writerBlocked || writerSettled, "direct writer neither blocked nor settled");
+      if (writerSettled) {
+        written = await writing;
+        assert.equal(codeOf(written), "55P03", String(written));
+        await writer.query("ROLLBACK");
+        assert.deepEqual(await state(f), before, "a failed direct writer leaves no partial state");
+      }
+      barrier.release();
+      governed = await pending;
+      if (written === undefined) {
+        written = await writing;
+        await writer.query(written === "ok" ? "COMMIT" : "ROLLBACK");
+      }
+    } finally { barrier.release(); barrier.restore(); await writer.query("ROLLBACK").catch(() => undefined); await writer.end(); }
+    t.diagnostic(`governed=${String(governed)} writer=${written === "ok" ? "waited then ok" : String(codeOf(written))}`);
+    const codes = [governed, written].filter(o => o !== "ok").map(codeOf);
+    assert.ok(!codes.includes("40P01"), `deadlock (40P01): governed=${String(governed)} writer=${String(written)}`);
+    assert.equal(governed, "ok", String(governed));
+    assert.ok(written === "ok" || codeOf(written) === "55P03", String(written));
+    const s = await state(f);
+    assert.equal(s.status, "suspended"); assertScopedCleanup(s); assert.equal(s.audits, before.audits + 1);
+  });
+
+  test(`lock order: a direct status writer holding member and principal, then governed ${path} suspension waits and completes`, async () => {
+    const f = await fixture();
+    if (path === "B-017") { await flag(true); assert.ok((await resolveCustomRoleSession(admin)).customRole, "B-017 path is active"); }
+    const before = await state(f);
+    const writer = await connect();
+    let governed: unknown;
+    try {
+      await writer.query("BEGIN");
+      await writer.query("UPDATE org_members SET status='suspended' WHERE id=$1", [memberA]);
+      let settled = false;
+      const pending = setMemberActive(admin, memberA, false, true).then(() => "ok", (e: unknown) => e).finally(() => { settled = true; });
+      assert.equal(await waitingOn(writer, () => settled), true, "governed suspension waits behind the direct writer");
+      await writer.query("COMMIT");
+      governed = await pending;
+    } finally { await writer.query("ROLLBACK").catch(() => undefined); await writer.end(); }
+    assert.notEqual(codeOf(governed), "40P01", String(governed));
+    assert.equal(governed, "ok", String(governed));
+    const s = await state(f);
+    assert.equal(s.status, "suspended"); assertScopedCleanup(s); assert.equal(s.audits, before.audits + 1);
+  });
+}

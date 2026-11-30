@@ -8,6 +8,13 @@
 -- take the principal lock. It locks auth.users FOR UPDATE with a bounded 3s
 -- lock_timeout (not NOWAIT), then deletes the org's staff binding, consumes its
 -- open staff flows and revokes only that member's staff-context sessions.
+-- LOCK ORDER (binding for every later S-a2 writer): a status transition, or any
+-- writer touching both an org_members row and the principal, takes the MEMBER ROW
+-- FIRST, THEN the principal (auth.users FOR UPDATE), i.e. this trigger's order.
+-- Never take app.b041_lock_principal before the member row: a direct status UPDATE
+-- holds the member row and then waits here for the principal, so principal-first
+-- callers form a deadlock cycle. Governed callers lock the member row (native) or
+-- org/member rows in SQL (B-017) and let this trigger take the principal.
 -- CREATE TRIGGER takes SHARE ROW EXCLUSIVE on public.org_members; one bounded
 -- transaction-wide lock_timeout covers it. On contention, abort and retry the
 -- whole migration later; never terminate blocking sessions.
@@ -15,8 +22,8 @@ BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
 
--- Canonical principal-authority lock (design §3). Governed callers take it before
--- org/seat and member rows; the trigger re-enters it in the same transaction.
+-- Principal-authority lock (design §3), used by the trigger below and later slices.
+-- Callers that also lock an org_members row must take that row first (see header).
 CREATE FUNCTION app.b041_lock_principal(p_user uuid) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
 BEGIN PERFORM 1 FROM auth.users WHERE id=p_user FOR UPDATE; END $$;
