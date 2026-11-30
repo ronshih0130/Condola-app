@@ -90,8 +90,11 @@ export function RenewalScreen({ leaseId, initial, locale, calendar, homeHref }: 
 
 function PartyCard({ ctx, party }: { ctx: Ctx; party: RenewalParty }) {
   const { c, view, locale, calendar } = ctx;
-  const display: RenewalChoice | null = party.choice ?? (party.side === 'owner' ? 'undecided' : null);
-  const recorded = party.revision > 0 || party.source === 'rule';
+  // hub #234 / review: the server rejected the checked (lower) rent for this owner's 租金不降就交給管理方 rule, even if an
+  // earlier saved rent had been rule-approved. The rule is not consent for these terms: present 尚未決定 with the form.
+  const lowered = ctx.ruleLower.has(party.partyKey);
+  const display: RenewalChoice | null = lowered ? 'undecided' : party.choice ?? (party.side === 'owner' ? 'undecided' : null);
+  const recorded = !lowered && (party.revision > 0 || party.source === 'rule');
   const [editing, setEditing] = useState(false);
   const formOpen = view.canWrite && (editing || !recorded);
   const source = sourceLabel(c, party.source, party.channel);
@@ -99,7 +102,7 @@ function PartyCard({ ctx, party }: { ctx: Ctx; party: RenewalParty }) {
   return <article className="v3-rnw-card" data-party={party.partyKey} data-testid="renewal-party">
     <div className="v3-rnw-row"><h2>{partyTitle(c, party.side, party.name)}</h2>
       <span className="v3-rnw-tags">
-        {party.source === 'rule' ? <Tag status="依授權規則：交給管理方">{c.ruleIntent}</Tag> : display ? <Tag status={CHOICE_KEY[display]}>{choiceLabel(c, display)}</Tag> : null}
+        {party.source === 'rule' && !lowered ? <Tag status="依授權規則：交給管理方">{c.ruleIntent}</Tag> : display ? <Tag status={CHOICE_KEY[display]}>{choiceLabel(c, display)}</Tag> : null}
         {party.modified ? <Tag status="已修改">{c.modified}</Tag> : null}
       </span></div>
     {recorded && !editing ? <>
@@ -164,7 +167,7 @@ function IntentForm({ ctx, party, initialChoice, onCancel }: { ctx: Ctx; party: 
       <p className="v3-rnw-help">{c.noticeHelp}</p>
     </> : null}
     {message ? <p className="v3-rnw-error" role="alert">{message}</p> : null}
-    {party.ruleConditional && (party.ruleLower || ctx.ruleLower.has(party.partyKey)) ? <p className="v3-rnw-help" data-testid="renewal-rule-lower">{c.ruleOwnerLower}</p> : null}
+    {(party.ruleConditional && party.ruleLower) || ctx.ruleLower.has(party.partyKey) ? <p className="v3-rnw-help" data-testid="renewal-rule-lower">{c.ruleOwnerLower}</p> : null}
     <div className="v3-rnw-actions">
       <button type="submit" className="v3-rnw-primary" disabled={busy || !draft.choice || !draft.channel} aria-busy={busy || undefined}>{c.record}</button>
       {party.threadHref ? <a className="v3-rnw-outline" href={party.threadHref}>{c.ask}</a> : null}
@@ -344,7 +347,7 @@ function Comparison({ ctx }: { ctx: Ctx }) {
   const changed = { term: Boolean(diff && (diff.startDate || diff.endDate)), rent: Boolean(diff?.rent || diff?.frequency), dueDay: Boolean(diff?.dueDay), deposit: Boolean(diff?.deposit) };
   const canCreate = view.canWrite && view.mutable && view.bothRenew && view.ready && Boolean(saved) && !editing;
   return <section className="v3-rnw-cmp" data-testid="renewal-cmp">
-    {view.mutable && view.bothRenew && view.canWrite ? <header className="v3-rnw-head v3-rnw-cmp-head"><h2>{c.cmpLead}</h2>
+    {view.mutable && view.bothRenew && view.canWrite && ctx.ruleLower.size === 0 ? <header className="v3-rnw-head v3-rnw-cmp-head"><h2>{c.cmpLead}</h2>
       {view.canWrite ? <button type="button" className="v3-rnw-primary" data-testid="renewal-create" disabled={!canCreate || creating} aria-busy={creating || undefined} onClick={() => void create()}>{c.create}</button> : null}
     </header> : null}
     {createMessage ? <p className="v3-rnw-error" role="alert">{createMessage}</p> : null}
@@ -355,7 +358,7 @@ function Comparison({ ctx }: { ctx: Ctx }) {
           <th scope="row">{c[key]}</th><td>{before[key]}</td><td>→ {after[key]}</td><td>{changed[key] ? <Tag status="有變動">{c.changed}</Tag> : null}</td>
         </tr>)}</tbody>
       </table></div> : null}
-      {view.mutable && view.bothRenew && view.canWrite ? <div className="v3-rnw-card"><h2>{c.next}</h2><p>{c.nextBody}</p><p className="v3-rnw-help">{c.nextNote}</p>
+      {view.mutable && view.bothRenew && view.canWrite && ctx.ruleLower.size === 0 ? <div className="v3-rnw-card"><h2>{c.next}</h2><p>{c.nextBody}</p><p className="v3-rnw-help">{c.nextNote}</p>
         {view.canWrite && !editing ? <div className="v3-rnw-actions"><button type="button" className="v3-rnw-text" onClick={() => setEditing(true)}>{c.editTerms}</button></div> : null}
       </div> : null}
     </div>
@@ -380,7 +383,7 @@ function Comparison({ ctx }: { ctx: Ctx }) {
       {message ? <p className="v3-rnw-error" role="alert">{message}</p> : null}
       <div className="v3-rnw-actions">
         <button type="submit" className="v3-rnw-primary" disabled={busy} aria-busy={busy || undefined}>{c.save}</button>
-        {saved ? <button type="button" className="v3-rnw-text" disabled={busy} onClick={() => { setEditing(false); setErrors({}); setMessage(''); }}>{c.cancel}</button> : null}
+        {saved ? <button type="button" className="v3-rnw-text" disabled={busy} onClick={() => { setEditing(false); setErrors({}); setMessage(''); ctx.setRuleLower([]); }}>{c.cancel}</button> : null}
       </div>
     </form> : null}
   </section>;
