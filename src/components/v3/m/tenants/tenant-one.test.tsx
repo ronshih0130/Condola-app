@@ -16,9 +16,10 @@ const render=(d:Parameters<typeof TenantOneView>[0]["data"]=data,canAddLease=fal
 test("B-125 R16-TONE / MGT-75: the empty-lease title changes only for Brand 3.0",()=>{
   const legacy=renderToStaticMarkup(<EmptyState id="TENID" locale="zh-TW" />);
   const v3=render({...data,leases:[]});
-  assert.match(legacy,/<h2>這位租客還沒有租約<\/h2>/);
-  assert.equal(v3.match(/<section class="empty-state" data-testid="empty-TENID">[\s\S]*?<\/section>/)?.[0],
-    legacy.replace("這位租客還沒有租約","此租客尚無租約"));
+  // Spec-Change: hub tone-formal-r16.md (Ron 2026-11-23 「A擴大」/「A」): r16 replaces the title on built pages too, so the
+  // legacy catalog title is now the r16 wording and the Brand 3.0 section equals it.
+  assert.match(legacy,/<h2>此租客尚無租約<\/h2>/);
+  assert.equal(v3.match(/<section class="empty-state" data-testid="empty-TENID">[\s\S]*?<\/section>/)?.[0], legacy);
   const en=renderToStaticMarkup(<TenantOneView data={{...data,leases:[]}} locale="en" id="synthetic" />);
   assert.match(en,/<h2>This tenant has no lease yet<\/h2>/);
 });

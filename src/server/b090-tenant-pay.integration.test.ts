@@ -176,7 +176,7 @@ test("TEN-53-AC4: the page's rest is exactly what the server's B-087 guard accep
   if (view.state !== "ready") return;
   assert.deepEqual([view.pay.restMinor, view.pay.canReport, view.pay.waiting], [350_000, true, { pendingMinor: 1_500_000, restMinor: 350_000 }]);
   assert.deepEqual(view.account, { kind: "none" }, "no payee account set: 「管理方還沒提供匯款帳戶」");
-  // one dollar over the rest: refused by the server (「金額超過還沒回報的部分」), nothing written
+  // one dollar over the rest: refused by the server (「金額超過尚未回報的部分」), nothing written
   const before = (await query(`SELECT count(*)::int n FROM payments WHERE lease_id = $1`, [l.lease])).rows[0];
   await assert.rejects(recordPayment(alice.s, { leaseId: l.lease, amountMajor: 3_501, paidOn: view.today, last5: "54321", reference: "" }), (e: unknown) => (e as { key?: string }).key === "errors.amountOverUnreported");
   assert.deepEqual((await query(`SELECT count(*)::int n FROM payments WHERE lease_id = $1`, [l.lease])).rows[0], before);
