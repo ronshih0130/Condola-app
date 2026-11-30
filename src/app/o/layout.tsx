@@ -14,7 +14,7 @@ import { requireCurrentConsent } from "@/server/consent-gate";
 import { ownerPropertyNames } from "@/server/queries";
 import { repairApprovalsEnabled } from "@/server/repair-approval";
 import { ownerRulesAvailable } from "@/server/b094-owner-rules";
-import { ownerHomeV1EnabledForOrg } from "@/server/b062-owner-overview";
+import { ownerHomeV1EnabledForOrg, ownerOverviewLayoutBypass } from "@/server/b062-owner-overview";
 import { getSession } from "@/server/session";
 
 export const dynamic = "force-dynamic";
@@ -25,6 +25,8 @@ export default async function OwnerLayout({ children }: { children: React.ReactN
   if (session.kind !== "owner") redirect("/m");
   const path = (await headers()).get("x-pathname") || "";
   await requireCurrentConsent(session, "page", path || "/o");
+  // B-062 (B-071 S2 precedent): static 總覽 route identity before any layout data read; OFF → the page alone (its 404).
+  if (await ownerOverviewLayoutBypass(session.orgId, path)) return children;
   const properties = await ownerPropertyNames(session);
   const repairPolicyIds = await ownerRepairPolicyEntryIds(session, properties.map(property => property.id));
   if (await brandV3EnabledForOrg(session.orgId)) {

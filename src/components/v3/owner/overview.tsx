@@ -12,6 +12,16 @@ import { displaySampleName } from "../../../server/sandbox-data";
 import { Illustration } from "../illustrations";
 
 export const OWNER_OVERVIEW_HREF = "/o/overview";
+/**
+ * B-064 OWN-29-AC6 under B-062: the property parent of a notification is 總覽 scrolled to that property's 我的物件
+ * line (the RO-UNITS anchor). Carries only the notification context keys and the (already held) property.
+ */
+export function ownerOverviewLandingHref(params: Record<string, string | string[] | undefined>, property: string) {
+  const query = new URLSearchParams();
+  for (const key of ["via", "nk", "nt", "nz"]) { const v = params[key]; if (typeof v === "string") query.set(key, v); }
+  query.set("property", property);
+  return `${OWNER_OVERVIEW_HREF}?${query.toString()}#owner-property-${encodeURIComponent(property)}`;
+}
 const fill = (text: string, values: Record<string, string | number>) => text.replace(/\{(\w+)\}/g, (all, key: string) => key in values ? String(values[key]) : all);
 const monthNumber = (month: string) => Number(month.slice(5, 7));
 

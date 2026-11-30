@@ -1,4 +1,5 @@
 import { ownerPrivacy } from "./auth";
+import { brandV3EnabledForOrg } from "./brand-v3";
 import { admit, ownerUnits, sqlDenied, type Deps as UnitDeps, type OwnerUnitRow } from "./b092-owner-units";
 import { query, tx } from "./db";
 import { FlowError, logServerError } from "./errors";
@@ -142,6 +143,21 @@ export function parseOwnerMoney(value: unknown): OwnerMoney {
   }
   if (m === null && (confirmed.length || receipts.length || overdue.length)) throw new Error("Invalid owner money");
   return v as unknown as OwnerMoney;
+}
+
+/** The 總覽 route's static identity, matched on the middleware-set path only. */
+export const OWNER_OVERVIEW_ROUTE = /^\/o\/overview\/?$/;
+/**
+ * B-062 (B-071 S2 precedent, b071-renewal-lane): the owner layout's route-identity branch, before any layout data
+ * read. Any other path answers false with no lookup, so every other /o page is unchanged. On /o/overview, brand_v3
+ * AND owner_home_v1 ON (each fail-closed) keep the normal layout; otherwise true: the layout returns the page alone,
+ * which 404s at its own gate, so OFF reads no property, policy, privacy, admission or receipt data.
+ */
+export async function ownerOverviewLayoutBypass(orgId: string, path: string, deps: {
+  v3?: (orgId: string) => Promise<boolean>; flag?: (orgId: string) => Promise<boolean>;
+} = {}): Promise<boolean> {
+  if (!OWNER_OVERVIEW_ROUTE.test(path)) return false;
+  return !((await (deps.v3 ?? brandV3EnabledForOrg)(orgId)) && (await (deps.flag ?? ownerHomeV1EnabledForOrg)(orgId)));
 }
 
 /**

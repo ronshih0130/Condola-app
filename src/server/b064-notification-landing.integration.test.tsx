@@ -12,6 +12,7 @@ import TenantRepairPage from "../app/t/repair/page";
 import TenantPayPage from "../app/t/pay/page";
 import OwnerHomePage from "../app/o/page";
 import OwnerUnitPage from "../app/o/units/[unitId]/page";
+import OwnerOverviewPage from "../app/o/overview/page";
 import VendorJobsPage from "../app/vendor-account/jobs/page";
 import VendorNotificationsPage from "../app/vendor-account/notifications/page";
 import StaffTicketPage from "../app/m/tickets/[id]/page";
@@ -253,6 +254,40 @@ test("B-064 landings: real POST → Location → GET; own page, PLT-43-AC8 paren
         path = "/o";
         assert.ok((await visit(OwnerHomePage, location)).includes(DEEP), "O-EST / 首頁 landing: the property is no longer held → N-DEEP");
       } finally { await sql(`UPDATE property_owners SET effective_from=current_date-10,effective_to=NULL WHERE property_id=$1 AND owner_contact_id=$2`, [lease.property_id, lease.owner_id]); }
+    });
+
+    // Spec-Change: B-062 OWN-29-AC6 / OWN-33-AC1 (coordinator 2026-11-30, Codex r1 on 299c082e): with owner_home_v1 ON the
+    // property parent of an owner notification is 總覽 scrolled to that property's 我的物件; OFF it stays 首頁 (unchanged).
+    await t.test("owner property parent: OFF → 首頁 + line at 我的物件; owner_home_v1 ON → 總覽 + line at 我的物件 (OWN-29-AC6)", async () => {
+      const ticket = await repair(vendorContact);
+      const ids = await announce(ticket, await rawJob(ticket, vendorContact), ["owner"]);
+      const opened = new URL(await open("owner", ids.owner), origin);
+      for (const key of ["unit", "room", "ticket"]) opened.searchParams.delete(key);
+      const parentUrl = `/o?${opened.searchParams.toString()}`;
+      const anchor = `id="owner-property-${lease.property_id}"`;
+      path = "/o";
+      const off = await visit(OwnerHomePage, parentUrl);
+      assert.ok(off.includes(LINE) && off.includes(anchor) && off.includes('data-testid="owner-units"'), "OFF: 首頁, the line, 我的物件 at the property");
+      await sql(`UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key='owner_home_v1'`, [ORG_ID]);
+      await sql(`UPDATE organizations SET feature_flags=feature_flags || '{"owner_home_v1":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+      try {
+        const moved = await visit(OwnerHomePage, parentUrl);
+        const target = moved.replace(/^redirect /, "");
+        assert.match(target, new RegExp(`^/o/overview\\?via=n&nk=vendor_job_assigned&[^#]*property=${lease.property_id}#owner-property-${lease.property_id}$`), moved);
+        path = "/o/overview";
+        const overview = await visit(OwnerOverviewPage, target.split("#")[0], { params: Promise.resolve({}) });
+        assert.ok(overview.includes(LINE) && overview.includes(anchor), "總覽: the line and the anchor at the property");
+        assert.ok(overview.indexOf('data-testid="owner-overview"') < overview.indexOf('data-testid="owner-units"'), "我的物件 below the 總覽 cards");
+        path = "/o";
+        const home = await visit(OwnerHomePage, "/o");
+        assert.ok(!home.includes('data-testid="owner-units"') && !home.startsWith("redirect"), "ON: 我的物件 has left 首頁");
+      } finally {
+        await sql(`UPDATE organizations SET feature_flags=feature_flags-'owner_home_v1' WHERE id=$1`, [ORG_ID]);
+        await sql(`UPDATE platform_settings SET value='{"enabled":false,"allowed_org_ids":[]}'::jsonb WHERE key='owner_home_v1'`);
+      }
+      path = "/o";
+      const again = await visit(OwnerHomePage, parentUrl);
+      assert.ok(again.includes(LINE) && again.includes(anchor) && again.includes('data-testid="owner-units"'), "OFF again: 首頁 as before");
     });
 
     await t.test("staff ticket: own ticket page; role loses the route → 3.0 B1-NOPERM (always under brand_v3, hub #232)", async () => {

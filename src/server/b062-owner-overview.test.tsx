@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { B062_HOST_BASE, B062_HOST_EDITS, withoutB062HostEdits } from "./b062-owner-overview-reviewed-edits";
 import { createRequire } from "node:module";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import * as overviewUi from "../components/v3/owner/overview";
+import * as unitsUi from "../components/v3/owner/units";
+import * as notificationsUi from "../components/v3/notifications/notifications";
+import * as notificationContext from "../lib/notification-context";
+import { isUuid } from "./repair-rules";
 import { OwnerOverviewError, OwnerOverviewLoading, OwnerOverviewNoPerm, OwnerOverviewView, OwnerSummaryLink, OwnerSummaryLoading } from "../components/v3/owner/overview";
 import { brandV3OwnerOverviewCopy } from "../i18n/lanes/brand-v3-owner-overview";
 import { brandV3OwnerShellCopy } from "../i18n/lanes/brand-v3";
@@ -186,15 +192,31 @@ function compile(path: string, mocks: Record<string, unknown>) {
   }, exports);
   return exports;
 }
+const pageDeps = { "../../owner/overview": overviewUi, "../../owner/units": unitsUi, "../../notifications/notifications": notificationsUi,
+  "../../../../lib/notification-context": notificationContext, "../../../../server/repair-rules": { isUuid } };
 test("O-OVW page: one admitted read; forbidden (a revoked session included) → B1-NOPERM; unavailable/off → O-STATES error; ready → the cards", async () => {
   const run = async (result: unknown) => {
     const page = compile("src/components/v3/o/overview/page.tsx", {
       "../../../../server/b062-owner-overview": { ownerOverview: async () => result, ownerMoney: async () => { throw new Error("not on 總覽"); }, ownerSummary: () => null },
-      "../../owner/overview": overviewUi,
+      ...pageDeps,
     });
-    return renderToStaticMarkup(await (page.OwnerOverviewPage as (p: { session: Session }) => Promise<React.ReactElement>)({ session: owner }));
+    return renderToStaticMarkup(await (page.OwnerOverviewPage as (p: { session: Session; params?: Record<string, string> }) => Promise<React.ReactElement>)({ session: owner, params }));
   };
-  assert.match(await run({ state: "ready", units, money }), /data-testid="owner-overview"/);
+  let params: Record<string, string> = {};
+  // OWN-33-AC1: 「我的物件」 (RO-UNITS with its RO-UNIT links) below the cards; no notice without via=n.
+  const ready = await run({ state: "ready", units, money });
+  assert.ok(ready.indexOf('data-testid="owner-overview"') < ready.indexOf('data-testid="owner-units"'));
+  assert.match(ready, /<h2>我的物件<\/h2>/); assert.match(ready, /href="\/o\/units\//); assert.doesNotMatch(ready, /notification-context|owner-property-/);
+  // B-064 OWN-29-AC6: via=n for a listed property → the line and the anchor; an unlisted property → neither.
+  params = { via: "n", property: P.toUpperCase(), nk: "vendor_job_assigned", nt: "2026-11-29T01:00:00Z", nz: "Asia/Taipei" };
+  const landed = await run({ state: "ready", units, money });
+  assert.match(landed, /data-testid="notification-context"/); assert.match(landed, new RegExp(`id="owner-property-${P}"`));
+  assert.equal((landed.match(/id="owner-property-/g) ?? []).length, 1, "the property's first line only");
+  params = { via: "n", property: I2 };
+  assert.doesNotMatch(await run({ state: "ready", units, money }), /notification-context|owner-property-/);
+  params = { property: P };
+  assert.doesNotMatch(await run({ state: "ready", units, money }), /notification-context|owner-property-/, "no landing without via=n");
+  params = {};
   assert.match(await run({ state: "forbidden" }), /owner-overview-noperm/);
   for (const state of ["unavailable", "off"]) {
     const html = await run({ state });
@@ -204,7 +226,7 @@ test("O-OVW page: one admitted read; forbidden (a revoked session included) → 
     [{ state: "ready", money: { ...money, overdue: [], confirmed: [] } }, false], [{ state: "ready", money }, true]] as const) {
     const summary = compile("src/components/v3/o/overview/page.tsx", {
       "../../../../server/b062-owner-overview": { ownerMoney: async () => result, ownerOverview: async () => { throw new Error("not on 首頁"); }, ownerSummary },
-      "../../owner/overview": overviewUi,
+      ...pageDeps,
     });
     const node = await (summary.OwnerSummaryRow as (p: { session: Session }) => Promise<React.ReactElement | null>)({ session: owner });
     assert.equal(node !== null, shown, JSON.stringify(result));
@@ -216,7 +238,9 @@ test("O-OVW route: brand_v3 + owner_home_v1 gate page, owner stylesheet, Suspens
   const page = readFileSync("src/app/o/overview/page.tsx", "utf8");
   assert.match(page, /export default withPageFlagGate\(\{\n {2}flagKey: "owner_home_v1",\n {2}flag: async session => \(await brandV3EnabledForOrg\(session\.orgId\)\) && \(await ownerHomeV1EnabledForOrg\(session\.orgId\)\),\n\}/);
   assert.match(page, /<Suspense fallback=\{<OwnerOverviewLoading \/>\}>/); assert.match(page, /href="\/brand\/v3\/owner-overview\.css"/);
-  assert.match(page, /async \(_props: unknown, session\) =>/); assert.doesNotMatch(page, /_props\.|await (params|searchParams)/);
+  // searchParams are read only inside the page body, after the gate (b073 proves OFF reads none).
+  assert.match(page, /async \(\{ searchParams \}: \{ searchParams: Promise<Record<string, string \| string\[\] \| undefined>> \}, session\) =>/);
+  assert.match(page, /params=\{\(await searchParams\) \?\? \{\}\}/);
   // PENDING-RON PR-008 a: no 總覽 tab unless owner_home_v1 is on.
   assert.ok(!ownerNavigationV3(owner, [], [], "disabled").areas.some(area => area.id === "overview"));
   const nav = ownerNavigationV3(owner, [], [], "disabled", false, false, false, true);
@@ -233,4 +257,21 @@ test("CSS: its own file, every rule scoped to html[data-brand=v2][data-brand-v3]
   assert.match(css, /\.owner-summary-row \{[^}]*min-height:44px/); assert.match(css, /\.owner-overview-rows > li \{[^}]*min-height:44px/);
   assert.match(css, /\.owner-summary:empty \{ display:none; \}/);
   assert.doesNotMatch(readFileSync("public/brand/v3/owner.css", "utf8"), /owner-overview|owner-summary-row|owner-trend/);
+});
+
+test("host files: /o layout and /o page differ from origin/main only by the reviewed B-062 edits, each exactly once", () => {
+  for (const file of Object.keys(B062_HOST_EDITS)) {
+    const current = readFileSync(file, "utf8");
+    const base = execFileSync("git", ["show", `${B062_HOST_BASE}:${file}`], { encoding: "utf8" });
+    assert.equal(withoutB062HostEdits(file, current), base, file);
+    for (const [, added] of B062_HOST_EDITS[file]) {
+      assert.throws(() => withoutB062HostEdits(file, current.replace(added, "")), /exactly once/);
+      assert.throws(() => withoutB062HostEdits(file, current + added), /exactly once/);
+    }
+  }
+  // The layout branch sits after consent and before the first data read (B-071 S2 order).
+  const layout = readFileSync("src/app/o/layout.tsx", "utf8");
+  const at = (needle: string) => layout.indexOf(needle);
+  assert.ok(at('await requireCurrentConsent(session, "page", path || "/o");') < at("if (await ownerOverviewLayoutBypass(session.orgId, path)) return children;"));
+  assert.ok(at("if (await ownerOverviewLayoutBypass(session.orgId, path)) return children;") < at("await ownerPropertyNames(session)"));
 });

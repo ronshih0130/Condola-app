@@ -11,7 +11,7 @@ import ts from "typescript";
 import { brandV2EnabledForOrg } from "./brand-v2";
 import { brandV3EnabledForOrg } from "./brand-v3";
 import { ASSIGN_BODY_LIMIT, maintUnitAssignEnabledForOrg } from "./b059-maint-unit-assign";
-import { ownerHomeV1EnabledForOrg } from "./b062-owner-overview";
+import { ownerHomeV1EnabledForOrg, ownerOverviewLayoutBypass } from "./b062-owner-overview";
 import { importGridEnabledForOrg } from "./b058-import-grid";
 import { tenantVisitEnabledForOrg } from "./b088-visit";
 import { asIntentView } from "../components/v3/tenant/intent-model";
@@ -415,6 +415,53 @@ test("brand_v3 + item-flag endpoints: brand_v3 ON with the item flag OFF or its 
     }
     assert.deepEqual(lookups, [ORG], label);
   }
+});
+
+test("B-062 composed /o/overview (owner layout + page): brand_v3 or owner_home_v1 OFF, or a failed lookup, is a 404 with no layout business read", async () => {
+  // Codex r1 BLOCKING (299c082e): the page gate alone left the parent layout's property, policy, privacy, admission and
+  // receipt reads before the flag. The layout's static route-identity branch (B-071 S2 precedent) now runs first.
+  const layoutSource = read("src/app/o/layout.tsx"), pageSource = read("src/app/o/overview/page.tsx");
+  for (const sc of [{ brand: "off" }, { brand: "throw" }, { item: "off" }, { item: "throw" }, { on: true }] as const) {
+    const label = JSON.stringify(sc);
+    const calls: string[] = [];
+    const brandOff = "brand" in sc, itemOff = "item" in sc;
+    const brand = { brandV3EnabledForOrg: (orgId: string) => brandV3EnabledForOrg(orgId, {}, async () => {
+      calls.push("flag"); if (brandOff && sc.brand === "throw") throw new Error("brand lookup failed"); return !brandOff; }, async () => true) };
+    const item = { ownerHomeV1EnabledForOrg: (orgId: string) => ownerHomeV1EnabledForOrg(orgId, async () => {
+      calls.push("item-flag"); if (itemOff && sc.item === "throw") throw new Error("item lookup failed"); return !itemOff; }) };
+    const session = { orgId: ORG, kind: "owner", role: null, locale: "zh-TW", name: "" };
+    const allowed = new Map<string, Record<string, unknown>>([
+      ["@/server/session", { getSession: async () => { calls.push("session"); return session; } }],
+      ["@/server/brand-v2", { brandV2EnabledForOrg: async () => { calls.push("v2"); return true; } }],
+      ["next/headers", { headers: async () => { calls.push("headers"); return { get: () => "/o/overview" }; } }],
+      ["@/server/consent-gate", { requireCurrentConsent: async () => { calls.push("consent"); return null; } }],
+      ["@/server/brand-v3", brand],
+      ["@/server/b062-owner-overview", { ...item, ownerOverviewLayoutBypass: (orgId: string, path: string) =>
+        ownerOverviewLayoutBypass(orgId, path, { v3: brand.brandV3EnabledForOrg, flag: item.ownerHomeV1EnabledForOrg }) }],
+      ["next/navigation", { notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); }, redirect: () => { calls.push("redirect"); throw new Error("REDIRECT"); } }],
+    ]);
+    const Layout = compile(layoutSource, (name: string) => recordingDependency(name, calls, allowed.get(name))).default as (p: { children: React.ReactNode }) => Promise<unknown>;
+    const Page = compile(pageSource, (name: string) => recordingDependency(name, calls, allowed.get(name))).default as (p: unknown) => Promise<unknown>;
+    calls.length = 0;
+    const child = <i data-page="" />;
+    if ("on" in sc) {
+      // ON keeps the normal layout: it goes on to its data reads (here recording stubs), proving the branch is the gate.
+      await Layout({ children: child }).catch(() => undefined);
+      assert.deepEqual(calls.slice(0, 6), ["session", "v2", "headers", "consent", "flag", "item-flag"], label);
+      assert.ok(calls.includes("read:@/server/queries.ownerPropertyNames"), label);
+      continue;
+    }
+    assert.equal(await Layout({ children: child }), child, `${label}: the layout returns the page alone`);
+    assert.deepEqual(calls, ["session", "v2", "headers", "consent", "flag", ...(brandOff ? [] : ["item-flag"])], `${label}: ${calls.join(",")}`);
+    calls.length = 0;
+    await assert.rejects(() => Page({ params: trackPageInput("params", {}, calls), searchParams: trackPageInput("searchParams", { via: "n" }, calls) }),
+      /^Error: NEXT_NOT_FOUND$/, label);
+    assert.deepEqual(calls, ["consent", "session", "flag", ...(brandOff ? [] : ["item-flag"]), "notFound"], `${label}: ${calls.join(",")}`);
+  }
+  // Every other /o path takes no lookup in the branch (the owner-shell OFF/ON layout tests pin their calls and markup).
+  for (const path of ["/o", "/o/statements", "/o/overview/x", "/o/overviews", "/o/units/x"])
+    assert.equal(await ownerOverviewLayoutBypass(ORG, path, { v3: () => assert.fail(path), flag: () => assert.fail(path) }), false, path);
+  assert.equal(await ownerOverviewLayoutBypass(ORG, "/o/overview/", { v3: async () => true, flag: async () => true }), false);
 });
 
 // B-090 slice 1 re-land (PENDING-RON PR-043, OQ-107, REVIEW-CHECKLIST 13): existing tenant pages that gained a brand_v3
