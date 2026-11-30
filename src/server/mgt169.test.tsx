@@ -322,7 +322,14 @@ test("Codex r1 #3 / r2 #1 (MGT-169-AC3): 看紀錄 stays on the row whenever the
 // ---- Codex r3 ---------------------------------------------------------------------------------------------------------
 test("Codex r3 #1: the quiet writer stores the row's bill in the rejecting UPDATE; the readers read it and never recompute", () => {
   const writer = readFileSync("src/server/domain.ts", "utf8");
-  assert.match(writer, /UPDATE payments SET status='rejected',rejected_reason=\$2,rejected_row_invoice_id=\(\$\{REJECTED_ROW_SQL\}\) WHERE id=\$1 AND org_id=\$3 AND status='submitted'/);
+  assert.match(writer, /UPDATE payments SET status='rejected',rejected_reason=\$2,rejected_row_invoice_id=\$4 WHERE id=\$1 AND org_id=\$3 AND status='submitted'/);
+  // Codex r4 / Ron 「Fix + 5th round」: one rule, the month page's own SQL; no second copy of the attachment logic.
+  assert.match(writer, /maybe<\{invoice_id:string\}>\(client,reportRowSql\(leaseEnd\),/);
+  assert.doesNotMatch(writer, /REJECTED_ROW_SQL/);
+  const page = readFileSync("src/server/b3-money-month.ts", "utf8");
+  const rowSql = page.slice(page.indexOf("export function reportRowSql"));
+  assert.match(rowSql, /\$\{leaseEnd \? B124_POPULATION_SQL : POPULATION_SQL\}/);
+  assert.match(rowSql, /FROM attachments a\s+JOIN payments r ON r\.org_id = \$1 AND r\.id = a\.report_id AND r\.lease_id = a\.lease_id/);
   assert.match(writer, /: await client\.query\(`UPDATE payments SET status='rejected',rejected_reason=\$2 WHERE id=\$1 AND org_id=\$3 AND status='submitted'`/, "the legacy UPDATE is unchanged");
   const readers = readFileSync("src/server/b3-money-month.ts", "utf8");
   const cte = readers.slice(readers.indexOf("export const rejectedTargetsCte"), readers.indexOf("/** R35-REJ-DONE"));
@@ -330,7 +337,8 @@ test("Codex r3 #1: the quiet writer stores the row's bill in the rejecting UPDAT
   assert.doesNotMatch(cte, /payment_allocations|confirmed_at|sum\(/, "no attachment is recomputed at read time");
   const sql = readFileSync("supabase/migrations/20261130130000_mgt169_rejection_row.sql", "utf8");
   assert.match(sql, /ADD COLUMN IF NOT EXISTS rejected_row_invoice_id uuid;/);
-  assert.match(sql, /FOREIGN KEY \(org_id, rejected_row_invoice_id\) REFERENCES public\.invoices\(org_id, id\)/);
+  assert.match(sql, /FOREIGN KEY \(org_id, lease_id, rejected_row_invoice_id\) REFERENCES public\.invoices\(org_id, lease_id, id\)/);
+  assert.match(sql, /ADD CONSTRAINT invoices_org_lease_identity UNIQUE \(org_id, lease_id, id\);/);
   assert.doesNotMatch(sql.replace(/^--.*$/gm, ""), /(?<!IS )NOT NULL|GRANT|CREATE (OR REPLACE )?FUNCTION|CREATE TRIGGER|UPDATE |INSERT /, "additive DDL only");
 });
 test("Codex r3 #2 (R10-PAY-SHOT-HIST, MGT-156-AC2/AC6): a line with a viewable screenshot shows the image (history view) and 「・附截圖」; without, neither", () => {

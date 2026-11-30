@@ -16,7 +16,7 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 const added = {
   "supabase/migrations/20261130130000_mgt169_rejection_row.sql": {
     addOnly: false,
-    reason: "MGT-169-AC3 (Codex r3 / Ron PR-103): one nullable payments.rejected_row_invoice_id with a same-organization FK to invoices, a CHECK that only a rejected payment carries it, and a partial index. Conservatively not add-only under the manifest constraint rule; every existing row is NULL. Written only by the 3.0 quiet rejection in the same UPDATE; no trigger, function, grant, policy, flag, backfill or outbound change.",
+    reason: "MGT-169-AC3 (Codex r3 / Ron PR-103): one nullable payments.rejected_row_invoice_id with a same-organization, same-lease FK to invoices (anchored on a new trivially unique invoices (org_id, lease_id, id) key), a CHECK that only a rejected payment carries it, and a partial index. Conservatively not add-only under the manifest constraint rule; every existing row is NULL. Written only by the 3.0 quiet rejection in the same UPDATE; no trigger, function, grant, policy, flag, backfill or outbound change.",
   },
   "supabase/migrations/20261130100000_b041_sa2_2_primitives.sql": {
     addOnly: false,

@@ -6,7 +6,7 @@ import { buildStoredConsent } from "./consent";
 import { recordPayment } from "./domain";
 import { changeTenantReport } from "./b117-report-change";
 import { moneyMonthChangeLines } from "./b117-money-lines";
-import { moneyMonthBills } from "./b3-money-month";
+import { moneyMonthBills, moneyMonthReports } from "./b3-money-month";
 import { tenantPayView } from "./b090-tenant-pay";
 import { quietRejectAvailable, rejectReport } from "./b169-reject";
 import { rejectedReportHistory } from "./b169-history";
@@ -474,4 +474,99 @@ test("Codex r3 #2 (MGT-156-AC6): 看紀錄 keeps the rejected report's screensho
   await db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"tenant_payment_screenshots\":false}'::jsonb WHERE id=$1", [ORG_ID]);
   const off = await rejectedReportHistory(staff.admin, f.lease, "2090-04");
   assert.equal(off.state === "ready" && off.lines[0]?.screenshot, undefined, "screenshots OFF: the entry without the image");
+});
+
+// ---- Codex r4 (Ron 「Fix + 5th round」): the stored row is the month page's own row ------------------------------------
+
+type Bill = { period: string; due: string; status?: "open" | "written_off" | "void"; amount?: number };
+/** A by-room TWD lease with one primary tenant and the given rent bills (each one rent line). */
+async function rowLease(bills: Bill[]) {
+  const a = await tenant();
+  const p = (await db.query<{ id: string }>("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW','TWD','Asia/Taipei') RETURNING id::text", [ORG_ID, `R35 rows ${randomUUID()}`])).rows[0].id;
+  const u = (await db.query<{ id: string }>("INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,'Floor','by_room') RETURNING id::text", [ORG_ID, p])).rows[0].id;
+  const room = (await db.query<{ id: string }>("INSERT INTO rooms(org_id,unit_id,label) VALUES($1,$2,'A') RETURNING id::text", [ORG_ID, u])).rows[0].id;
+  const lease = (await db.query<{ id: string }>("INSERT INTO leases(org_id,property_id,unit_id,target_room_id,status,esign_status,start_date,end_date,currency,rent_amount_minor) VALUES($1,$2,$3,$4,'active','imported','2090-01-01','2090-12-31','TWD',0) RETURNING id::text", [ORG_ID, p, u, room])).rows[0].id;
+  await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, lease, a.contact]);
+  const ids: string[] = [];
+  for (const b of bills) {
+    const id = (await db.query<{ id: string }>("INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status,voided_at,void_reason) VALUES($1,$2,$3,$4,'TWD',$5,$6,$7::invoice_status,CASE WHEN $7='void' THEN now() END,CASE WHEN $7='void' THEN 'Synthetic' END) RETURNING id::text",
+      [ORG_ID, p, lease, randomUUID(), b.due, b.period, b.status ?? "open"])).rows[0].id;
+    await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic rent',$3::numeric,$3::bigint)", [ORG_ID, id, b.amount ?? 100000]);
+    ids.push(id);
+  }
+  return { a, lease, property: p, ids };
+}
+/** A confirmed staff payment allocated to `invoice` (no B-010 result flag is ON, so no result event is required). */
+async function confirmedAllocation(lease: string, property: string, invoice: string, amount = 100000) {
+  const pay = (await db.query<{ id: string }>(`INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status,source,confirmed_by,confirmed_at)
+    VALUES($1,$2,$3,'TWD',$4,'2090-04-02','bank_transfer','confirmed','manager_entry',$5,now()) RETURNING id::text`, [ORG_ID, property, lease, amount, USERS.admin])).rows[0].id;
+  await db.query("INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor) VALUES($1,$2,$3,$4)", [ORG_ID, pay, invoice, amount]);
+}
+const monthOf = async (invoice: string | null) => invoice === null ? null
+  : (await db.query<{ m: string }>("SELECT to_char(period_start,'YYYY-MM') m FROM invoices WHERE id=$1", [invoice])).rows[0].m;
+/** The row the month page shows a pending report on right now (moneyMonthReports' billRows for its own lease). */
+async function pageRow(report: string, lease: string): Promise<string | null> {
+  for (const month of ["2090-03", "2090-04", "2090-05", "2090-06"]) {
+    const r = await moneyMonthReports(staff.manager, { month });
+    if (r.state !== "ready") throw new Error(r.state);
+    const hit = r.attached.find(x => x.id === report);
+    if (hit) return hit.billRows.find(t => t.leaseId === lease)?.month ?? null;
+  }
+  return null;
+}
+
+test("Codex r4 #1: an allocation to another lease's bill never stores that bill; the database refuses a cross-lease row", async () => {
+  await flags();
+  const A = await rowLease([{ period: "2090-04-01", due: "2090-04-05" }, { period: "2090-05-01", due: "2090-05-05" }]);
+  const B = await rowLease([{ period: "2090-04-01", due: "2090-04-05" }]);
+  const id = await report(A.a.s, A.lease);
+  // Same organization and currency: the allocation constraints allow it (the repro).
+  await db.query("INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor) VALUES($1,$2,$3,50000)", [ORG_ID, id, B.ids[0]]);
+  assert.deepEqual(await rejectReport(staff.manager, { paymentId: id, reason: "Synthetic: cross-lease" }), { ok: true });
+  assert.equal(await storedRow(id), null, "never lease B's bill (on 09b9e7da this stored it)");
+  await assert.rejects(db.query("UPDATE payments SET rejected_row_invoice_id=$2 WHERE id=$1", [id, B.ids[0]]),
+    (e: unknown) => (e as { code?: string }).code === "23503", "the same-lease FK refuses it at the database");
+  await db.query("UPDATE payments SET rejected_row_invoice_id=$2 WHERE id=$1", [id, A.ids[0]]);
+});
+
+test("Codex r4 #2: a stopped bill's allocation does not hide an unpaid month; the stored row is April, as on the month page", async () => {
+  await flags();
+  const L = await rowLease([
+    { period: "2090-04-01", due: "2090-04-03", status: "written_off" }, { period: "2090-04-01", due: "2090-04-05" }, { period: "2090-05-01", due: "2090-05-05" }]);
+  await confirmedAllocation(L.lease, L.property, L.ids[0]);
+  const id = await report(L.a.s, L.lease);
+  assert.equal(await pageRow(id, L.lease), "2090-04", "the month page shows the report on April");
+  assert.deepEqual(await rejectReport(staff.manager, { paymentId: id, reason: "Synthetic: stopped bill" }), { ok: true });
+  assert.equal(await storedRow(id), L.ids[1], "April's open bill (on 09b9e7da this stored May)");
+});
+
+test("Codex r4 property: for each fixture state the stored row equals the row the month page shows at reject time", async () => {
+  await flags();
+  const cases: { name: string; bills: Bill[]; setup?: (l: Awaited<ReturnType<typeof rowLease>>, report: string) => Promise<void> }[] = [
+    { name: "two unpaid months → the older", bills: [{ period: "2090-04-01", due: "2090-04-05" }, { period: "2090-05-01", due: "2090-05-05" }] },
+    { name: "April paid by a confirmed payment → May", bills: [{ period: "2090-04-01", due: "2090-04-05" }, { period: "2090-05-01", due: "2090-05-05" }],
+      setup: async l => confirmedAllocation(l.lease, l.property, l.ids[0]) },
+    { name: "stopped April bill with money, April still owes → April", bills: [{ period: "2090-04-01", due: "2090-04-03", status: "written_off" }, { period: "2090-04-01", due: "2090-04-05" }, { period: "2090-05-01", due: "2090-05-05" }],
+      setup: async l => confirmedAllocation(l.lease, l.property, l.ids[0]) },
+    { name: "only a void April bill → May", bills: [{ period: "2090-04-01", due: "2090-04-05", status: "void" }, { period: "2090-05-01", due: "2090-05-05" }] },
+    { name: "the report allocated to May → May", bills: [{ period: "2090-04-01", due: "2090-04-05" }, { period: "2090-05-01", due: "2090-05-05" }],
+      setup: async (l, r) => { await db.query("INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor) VALUES($1,$2,$3,50000)", [ORG_ID, r, l.ids[1]]); } },
+    { name: "two bills in the oldest month → its earliest-due bill", bills: [{ period: "2090-04-01", due: "2090-04-09" }, { period: "2090-04-01", due: "2090-04-02" }, { period: "2090-05-01", due: "2090-05-05" }] },
+    { name: "nothing unpaid → no row", bills: [{ period: "2090-04-01", due: "2090-04-05" }], setup: async l => confirmedAllocation(l.lease, l.property, l.ids[0]) },
+  ];
+  for (const c of cases) {
+    const l = await rowLease(c.bills);
+    const id = await report(l.a.s, l.lease);
+    await c.setup?.(l, id);
+    const expected = await pageRow(id, l.lease);
+    assert.deepEqual(await rejectReport(staff.manager, { paymentId: id, reason: `Synthetic: ${c.name}` }), { ok: true }, c.name);
+    const stored = await storedRow(id);
+    assert.equal(await monthOf(stored), expected, `${c.name}: stored row = the month page's row`);
+    if (stored) {
+      const same = (await db.query<{ ok: boolean }>(`SELECT i.lease_id = p.lease_id AND i.status NOT IN ('draft','void','written_off') AND i.due_date = (
+          SELECT min(j.due_date) FROM invoices j WHERE j.lease_id = i.lease_id AND date_trunc('month', j.period_start) = date_trunc('month', i.period_start)
+            AND j.status NOT IN ('draft','void','written_off')) AS ok FROM payments p JOIN invoices i ON i.id = p.rejected_row_invoice_id WHERE p.id=$1`, [id])).rows[0].ok;
+      assert.equal(same, true, `${c.name}: an eligible bill of the report's own lease, the row's earliest due`);
+    }
+  }
 });

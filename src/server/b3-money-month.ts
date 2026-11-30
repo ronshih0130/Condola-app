@@ -618,3 +618,23 @@ export async function moneyMonthBillCursor(session: Session, month: string, leas
     });
   }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
 }
+
+/**
+ * MGT-169-AC3 (Codex r4; Ron 「Fix + 5th round」: reuse, never a second copy): the month row a pending report is on,
+ * as THIS page attaches it. It is the page's own population SQL, chosen by the same lease_end_invoices decision as the
+ * page (POPULATION_SQL or B124_POPULATION_SQL), and its `attachments`: the same eligibility, the same per-month
+ * aggregation of eligible bills only, the same confirmed-allocation rule; the report's allocations to eligible bills,
+ * else the lease's oldest unpaid row in the report's currency. Only a row of the report's own lease is returned (an
+ * allocation to another lease's bill yields none; the payments FK repeats that rule). The bill stored is that row's
+ * earliest-due eligible bill. $1 org, $2 any first-of-month (unused by these parts), $3 the captured instant, $4 report.
+ */
+export function reportRowSql(leaseEnd: boolean): string {
+  return `${leaseEnd ? B124_POPULATION_SQL : POPULATION_SQL}
+SELECT i.id::text AS invoice_id
+  FROM attachments a
+  JOIN payments r ON r.org_id = $1 AND r.id = a.report_id AND r.lease_id = a.lease_id
+  JOIN bill_rows b ON b.lease_id = a.lease_id AND b.month = a.month
+  JOIN eligible_invoices i ON i.lease_id = a.lease_id AND i.month = a.month
+ WHERE a.report_id = $4::uuid
+ ORDER BY b.due_date, b.month, i.due_date, i.id LIMIT 1`;
+}
