@@ -32,7 +32,8 @@ test("B-087 is wired into the tenant report path only, after the legacy ceiling 
 test("B-087 copy: zh-TW matches TEN-53-AC4 and never says 收款 or 入帳", () => {
   const zh = JSON.parse(readFileSync("src/i18n/zh-TW.json", "utf8")) as Record<string, string>;
   const en = JSON.parse(readFileSync("src/i18n/en.json", "utf8")) as Record<string, string>;
-  assert.equal(zh.i_amount_over_unreported, "金額超過還沒回報的部分。");
+  // Spec-Change: hub tone-formal-r16.md (Ron 2026-11-23 「A擴大」/「A」): 「金額超過還沒回報的部分」 → 「金額超過尚未回報的部分」.
+  assert.equal(zh.i_amount_over_unreported, "金額超過尚未回報的部分。");
   assert.doesNotMatch(zh.i_amount_over_unreported, /收款|入帳/);
   assert.ok(en.i_amount_over_unreported);
   assert.match(readFileSync("src/i18n/errors.ts", "utf8"), /"errors\.amountOverUnreported": "i_amount_over_unreported"/);

@@ -1,8 +1,9 @@
-/** Approved screens.md V-LINK / FE-VLOGIN / V-TOKEN-TABS (VEN-31). */
+/** Approved screens.md V-LINK / FE-VLOGIN / V-TOKEN-TABS (VEN-31); title and body per tone-formal-r16 § 報修與廠商
+ * (Ron 2026-11-23 「A」: built pages too). */
 export const vendorLineMatchCopy = {
  entry: "登入後看全部未結案件",
- title: "確認要歸到你帳號的工單",
- body: "我們把還開著的工單歸到你的帳號，確認一下。",
+ title: "確認要歸入你帳號的工單",
+ body: "以下尚未結案的工單將歸入你的帳號，請確認。",
  remove: "這不是我的",
  continue: "繼續到工作台",
  removed: "已把「{工單}」從這次歸戶拿掉。",

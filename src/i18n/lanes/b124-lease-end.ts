@@ -18,7 +18,7 @@ const zh = {
   partPaid: "這張帳單已經收過一部分，不能作廢，只能轉呆帳。",
   // R11-ROW-MIXED (Q16 = A): 「{帳單} 已作廢」／「{帳單} 已轉呆帳」.
   stoppedBill: "{bill} {label}",
-  note: "之後就不會再算進要收的錢。租客看得到這筆已經不收了，看不到原因。",
+  // The stop-collection note lives in brand-v3-lease-end.ts (tone-formal-r16; its only reader is the stop dialog).
   confirm: "確定",
   cancel: "取消",
   saveFailed: "沒有存成功，請再試一次。",
@@ -48,7 +48,6 @@ const en: typeof zh = {
   reasonPlaceholder: "Write why it is no longer collected",
   partPaid: "Part of this bill has been paid, so it can't be voided, only written off.",
   stoppedBill: "{bill}: {label}",
-  note: "It will no longer count as money to collect. The tenant can see it is no longer asked for, not the reason.",
   confirm: "Confirm",
   cancel: "Cancel",
   saveFailed: "Not saved. Please try again.",
