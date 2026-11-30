@@ -1,19 +1,18 @@
 import React from "react";
-import { ownerMoney, ownerSummary } from "../../../../server/b062-owner-overview";
-import { ownerUnits } from "../../../../server/b092-owner-units";
+import { ownerMoney, ownerOverview, ownerSummary } from "../../../../server/b062-owner-overview";
 import type { Session } from "../../../../server/types";
 import { OwnerOverviewError, OwnerOverviewNoPerm, OwnerOverviewView, OwnerSummaryLink } from "../../owner/overview";
 
 /**
  * O-OVW 總覽 (B-062; OWN-27-AC2, AC3, AC6, AC7). 空租率 comes from the B-092 owner units gateway; 收入趨勢 and 逾期未繳明細
- * from the B-062 owner money read. Either read failing is the O-STATES error (never a partial page of numbers);
- * a session that is not an admitted owner is B1-NOPERM.
+ * from the B-062 owner money read, both behind one admission (ownerOverview). Any failure is the O-STATES error (never
+ * a partial page of numbers); a session that is not an admitted owner (a revoked session included) is B1-NOPERM.
  */
 export async function OwnerOverviewPage({ session }: { session: Session }) {
-  const [units, money] = await Promise.all([ownerUnits(session), ownerMoney(session)]);
-  if (units.state === "forbidden" || money.state === "forbidden") return <OwnerOverviewNoPerm locale={session.locale} />;
-  if (units.state !== "ready" || money.state !== "ready") return <OwnerOverviewError locale={session.locale} />;
-  return <OwnerOverviewView units={units.rows} money={money.money} locale={session.locale} />;
+  const result = await ownerOverview(session);
+  if (result.state === "forbidden") return <OwnerOverviewNoPerm locale={session.locale} />;
+  if (result.state !== "ready") return <OwnerOverviewError locale={session.locale} />;
+  return <OwnerOverviewView units={result.units} money={result.money} locale={session.locale} />;
 }
 
 /** O-HOME / O-EMPTY summary row: only with data; a failed or forbidden read shows no row (never a guessed number). */

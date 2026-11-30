@@ -1,5 +1,5 @@
 import { ownerPrivacy } from "./auth";
-import { admit, sqlDenied, type Deps as UnitDeps } from "./b092-owner-units";
+import { admit, ownerUnits, sqlDenied, type Deps as UnitDeps, type OwnerUnitRow } from "./b092-owner-units";
 import { query, tx } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { requireOrgScope } from "./org-guard";
@@ -12,7 +12,8 @@ import type { Session } from "./types";
  * owner_lease_tenants definer view for the tenant name), plus the session-org pin, the current-owner predicate on the
  * organization's own date (PR-015, as b092: is_owner, not archived, effective that day) and, per property, only invoice periods from the
  * month this owner's current ownership began: a previous owner's months are never shown. brand_v3 gates it (b092
- * admission: P-OWN-E only; a staff session, so P-OWN-S, is forbidden before any read). Read-only, no migration.
+ * admission: P-OWN-E only; a staff session, so P-OWN-S, is forbidden before any read), then owner_home_v1 and the
+ * B-092 gateway admission (live session). Read-only.
  *
  * 已確認繳款 / 收入 are confirmed allocations against an invoice period month (invoices.paid_minor is maintained from
  * confirmed allocations only), as the manager's 「已確認繳款」 counts them (3a spec r4 §8 note 2; void and written-off
@@ -36,9 +37,34 @@ export type OwnerMoney = {
   overdue: OwnerOverdueRow[];
 };
 export type OwnerMoneyResult = { state: "off" | "forbidden" | "unavailable" } | { state: "ready"; money: OwnerMoney };
+export type OwnerOverviewResult = { state: "off" | "forbidden" | "unavailable" } | { state: "ready"; units: OwnerUnitRow[]; money: OwnerMoney };
 export type Deps = Pick<UnitDeps, "v3"> & {
   transaction?: typeof tx; privacy?: (orgId: string) => Promise<{ showName: boolean }>; orgToday?: (orgId: string) => Promise<string>;
+  /** owner_home_v1 lookup for the reader: a failed read THROWS (→ unavailable), never a silent off. */
+  flag?: (orgId: string) => Promise<boolean>;
+  /** The B-092 gateway: its admission (env/live tuple, app.b013_actor live session, PR-015 owner) runs first. */
+  units?: typeof ownerUnits;
 };
+
+const ORG = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** owner_home_v1 (PENDING-RON PR-008 a): org override + platform enabled + a strict all-UUID allowlist holding the org. */
+export const OWNER_HOME_V1_FLAG_SQL = `SELECT EXISTS (SELECT 1 FROM public.organizations o JOIN public.platform_settings f ON f.key='owner_home_v1'
+ WHERE o.id=$1 AND o.feature_flags->'owner_home_v1'='true'::jsonb AND f.value->'enabled'='true'::jsonb
+   AND jsonb_typeof(f.value->'allowed_org_ids')='array'
+   AND CASE WHEN jsonb_typeof(f.value->'allowed_org_ids')='array' THEN NOT EXISTS (SELECT 1 FROM jsonb_array_elements(f.value->'allowed_org_ids') AS item(value)
+     WHERE jsonb_typeof(item.value)<>'string' OR (item.value #>> '{}') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') ELSE false END
+   AND f.value->'allowed_org_ids' @> jsonb_build_array(o.id::text)) AS on`;
+/** The item flag alone. A failed read THROWS. */
+export async function ownerHomeV1FlagOn(orgId: string): Promise<boolean> {
+  if (!ORG.test(orgId ?? "")) return false;
+  return (await query<{ on: boolean }>(OWNER_HOME_V1_FLAG_SQL, [orgId])).rows[0]?.on === true;
+}
+/** Pages, the layout tab and the 首頁 summary row: fail closed (a lookup failure is OFF). Callers check brand_v3 first. */
+export async function ownerHomeV1EnabledForOrg(orgId: string | null | undefined,
+  lookup: (orgId: string) => Promise<boolean> = ownerHomeV1FlagOn): Promise<boolean> {
+  if (!orgId) return false;
+  try { return (await lookup(orgId)) === true; } catch { return false; }
+}
 
 /** PR-015: ownership is judged on the organization's own date (b092 does the same inside its gateway). */
 async function organizationToday(orgId: string): Promise<string> {
@@ -118,23 +144,38 @@ export function parseOwnerMoney(value: unknown): OwnerMoney {
   return v as unknown as OwnerMoney;
 }
 
-/** O-HOME / O-OVW money for the signed-in owner; unauthorised properties and other owners' months are absent. */
-export async function ownerMoney(input: Session, deps: Deps = {}): Promise<OwnerMoneyResult> {
+/**
+ * O-OVW / O-HOME admission and reads, in order: brand_v3 and the owner session (b092 `admit`), owner_home_v1, then
+ * the B-092 gateway itself (the same admission the b092 readers use: env/live tuple, app.b013_actor's live,
+ * unrevoked session, PR-015 current owner); only then the money read under RLS. A revoked session is forbidden
+ * before any money row is read.
+ */
+export async function ownerOverview(input: Session, deps: Deps = {}): Promise<OwnerOverviewResult> {
   try {
     const session = await admit(input, { v3: deps.v3 });
     if ("state" in session) return session;
+    if (!(await (deps.flag ?? ownerHomeV1FlagOn)(session.orgId))) return { state: "off" };
+    const units = await (deps.units ?? ownerUnits)(session, { v3: deps.v3 });
+    if (units.state !== "ready") return { state: units.state };
     const { showName } = await (deps.privacy ?? ownerPrivacy)(session.orgId);
     const day = await (deps.orgToday ?? organizationToday)(session.orgId);
-    return await (deps.transaction ?? tx)(session.userId, async client => {
+    const money = await (deps.transaction ?? tx)(session.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
       const row = (await client.query<{ result: unknown }>(MONEY_SQL, [session.orgId, showName === true, day])).rows[0];
-      return { state: "ready" as const, money: parseOwnerMoney(row?.result) };
+      return parseOwnerMoney(row?.result);
     }, requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
+    return { state: "ready", units: units.rows, money };
   } catch (error) {
     if (sqlDenied(error) || (error instanceof FlowError && error.key === "errors.forbidden")) return { state: "forbidden" };
     logServerError("b062_owner_money", error);
     return { state: "unavailable" };
   }
+}
+
+/** O-HOME summary row: the same admission and read as 總覽, without the unit lines. */
+export async function ownerMoney(input: Session, deps: Deps = {}): Promise<OwnerMoneyResult> {
+  const result = await ownerOverview(input, deps);
+  return result.state === "ready" ? { state: "ready", money: result.money } : result;
 }
 
 /** The six invoice-period months ending at `current` (YYYY-MM), oldest first. */

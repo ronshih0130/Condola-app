@@ -11,6 +11,7 @@ import ts from "typescript";
 import { brandV2EnabledForOrg } from "./brand-v2";
 import { brandV3EnabledForOrg } from "./brand-v3";
 import { ASSIGN_BODY_LIMIT, maintUnitAssignEnabledForOrg } from "./b059-maint-unit-assign";
+import { ownerHomeV1EnabledForOrg } from "./b062-owner-overview";
 import { importGridEnabledForOrg } from "./b058-import-grid";
 import { tenantVisitEnabledForOrg } from "./b088-visit";
 import { asIntentView } from "../components/v3/tenant/intent-model";
@@ -73,11 +74,14 @@ const itemCases = [
   { path: "src/app/m/assign/page.tsx", guard: "maintUnitAssignEnabledForOrg" },
   { path: "src/app/m/assign/[id]/page.tsx", guard: "maintUnitAssignEnabledForOrg" },
   { path: "src/app/api/import/mapping/route.ts", input: { headerSignature: "0".repeat(64) }, guard: "importGridEnabledForOrg" },
+  // B-062 O-OVW (PENDING-RON PR-008 a): brand_v3 ON with owner_home_v1 OFF or a failed lookup 404s before any read.
+  { path: "src/app/o/overview/page.tsx", guard: "ownerHomeV1EnabledForOrg" },
 ];
 /** The real fail-closed item predicate behind each guard name (so a throwing lookup is exercised through it). */
 const ITEM_PREDICATES: Record<string, (orgId: string, lookup: (orgId: string) => Promise<unknown>) => Promise<boolean>> = {
   maintUnitAssignEnabledForOrg: (orgId, lookup) => maintUnitAssignEnabledForOrg(orgId, lookup as (orgId: string) => Promise<boolean>),
   importGridEnabledForOrg,
+  ownerHomeV1EnabledForOrg: (orgId, lookup) => ownerHomeV1EnabledForOrg(orgId, lookup as (orgId: string) => Promise<boolean>),
 };
 const encode = (text: string) => new TextEncoder().encode(text);
 function streamed(chunks: Uint8Array[], contentLength?: string, path = "/api/owner-view") {
@@ -399,6 +403,7 @@ test("brand_v3 + item-flag endpoints: brand_v3 ON with the item flag OFF or its 
         ["@/server/session", { getSession: async () => { calls.push("session"); return session; } }],
         ["@/server/brand-v3", brand],
         ["@/server/b059-maint-unit-assign", item],
+        ["@/server/b062-owner-overview", item],
         ["next/navigation", { notFound }],
       ]);
       const route = compile(source, (name: string) => recordingDependency(name, calls, allowed.get(name)));
@@ -695,7 +700,7 @@ test("brand_v3 endpoint registry covers every added route and page importing the
   // An added route or page behind an item flag as well (B-059 maint_unit_assign) also needs its item-flag case.
   const itemCovered = new Set([...itemCases.map(row => row.path), closedHandoverRoute, "src/app/api/tenant-intent/route.ts", "src/app/t/lease/page.tsx"]);
   const itemFlagged = walk("src/app").filter(path => /\/(?:route\.ts|page\.tsx)$/.test(path)).filter(path =>
-    /(?:maintUnitAssignEnabledForOrg|importGridEnabledForOrg|tenantIntentEnabledForOrg)\(/.test(read(path)));
+    /(?:maintUnitAssignEnabledForOrg|importGridEnabledForOrg|tenantIntentEnabledForOrg|ownerHomeV1EnabledForOrg)\(/.test(read(path)));
   for (const path of itemFlagged) if (added.has(path)) assert.ok(itemCovered.has(path), `Missing item-flag OFF case: ${path}`);
   // B-090: every tenant page or layout that started reading the flag after TENANT_BASE is in the tenant table above.
   const tenantCovered = new Set<string>(tenantCases.map(row => row.path));

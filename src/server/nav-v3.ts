@@ -135,13 +135,13 @@ export type OwnerEntryV3 = { id: string; href: string; label: string; icon: "tod
 export type OwnerNavigationV3 = { areas: OwnerEntryV3[]; more: OwnerEntryV3[] };
 
 /** OWN-27-AC5: local interim live entries only; do not infer access from property membership alone. */
-export function ownerNavigationV3(session: Session, properties: { id: string; name: string }[], repairPolicyIds: string[], admission: CenterAdmission, receiptTitleAvailable = false, decidedAvailable = false, rulesAvailable = false): OwnerNavigationV3 {
+export function ownerNavigationV3(session: Session, properties: { id: string; name: string }[], repairPolicyIds: string[], admission: CenterAdmission, receiptTitleAvailable = false, decidedAvailable = false, rulesAvailable = false, overviewAvailable = false): OwnerNavigationV3 {
   if (session.kind !== "owner") return { areas: [], more: [] };
   const copy = brandV3OwnerShellCopy(session.locale);
   const areas: OwnerEntryV3[] = [
     { id: "home", href: "/o", label: copy.home, icon: "today" },
-    // B-062 O-OVW (OWN-27-AC5): 首頁, 總覽, 月報, 通知 + 更多; 總覽 is live wherever this 3.0 shell renders (brand_v3).
-    { id: "overview", href: "/o/overview", label: copy.overview, icon: "box" },
+    // B-062 O-OVW (OWN-27-AC5): 首頁, 總覽, 月報, 通知 + 更多; 總覽 only while owner_home_v1 is on (PR-008 a).
+    ...(overviewAvailable ? [{ id: "overview", href: "/o/overview", label: copy.overview, icon: "box" as const }] : []),
     { id: "statements", href: "/o/statements", label: copy.statements, icon: "doc" },
   ];
   // Exactly NotificationCenterEntry's admission rule, including its busy/retry destination.

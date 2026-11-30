@@ -9,7 +9,7 @@ import * as overviewUi from "../components/v3/owner/overview";
 import { OwnerOverviewError, OwnerOverviewLoading, OwnerOverviewNoPerm, OwnerOverviewView, OwnerSummaryLink, OwnerSummaryLoading } from "../components/v3/owner/overview";
 import { brandV3OwnerOverviewCopy } from "../i18n/lanes/brand-v3-owner-overview";
 import { brandV3OwnerShellCopy } from "../i18n/lanes/brand-v3";
-import { ownerMoney, ownerSummary, parseOwnerMoney, trendMonths, type OwnerMoney } from "./b062-owner-overview";
+import { OWNER_HOME_V1_FLAG_SQL, ownerHomeV1EnabledForOrg, ownerHomeV1FlagOn, ownerMoney, ownerSummary, parseOwnerMoney, trendMonths, type OwnerMoney } from "./b062-owner-overview";
 import type { OwnerUnitRow } from "./b092-owner-units";
 import { ownerNavigationV3 } from "./nav-v3";
 import type { Session } from "./types";
@@ -121,23 +121,34 @@ test("O-OVW states: k = 0 hides 逾期未繳明細; no units hides 空租率; OW
   assert.match(noPerm, /你目前的角色無法查看此頁。.*href="\/o">回到首頁/);
 });
 
-test("reader: OFF is off and P-OWN-S (a staff session) forbidden before any read; a bad payload is unavailable; RLS + org pin", async () => {
+test("reader: brand_v3 OFF, P-OWN-S (staff) and tenants stop before any read; owner_home_v1 OFF is off; a bad payload is unavailable; RLS + org pin", async () => {
   const never = (async () => { throw new Error("no transaction expected"); }) as never;
   const privacy = async () => { throw new Error("no privacy read expected"); };
   const orgToday = async () => { throw new Error("no date read expected"); };
-  assert.deepEqual(await ownerMoney(owner, { v3: async () => false, transaction: never, privacy, orgToday }), { state: "off" });
+  const unitsNever = (async () => { throw new Error("no gateway read expected"); }) as never;
+  const flagNever = async () => { throw new Error("no flag read expected"); };
+  const stop = { transaction: never, privacy, orgToday, units: unitsNever };
+  assert.deepEqual(await ownerMoney(owner, { v3: async () => false, flag: flagNever, ...stop }), { state: "off" });
   for (const role of ["admin", "manager", "accountant", "maintenance"] as const)
-    assert.deepEqual(await ownerMoney({ ...owner, kind: "staff", role }, { v3: async () => true, transaction: never, privacy, orgToday }), { state: "forbidden" });
-  assert.deepEqual(await ownerMoney({ ...owner, kind: "tenant" }, { v3: async () => true, transaction: never, privacy, orgToday }), { state: "forbidden" });
+    assert.deepEqual(await ownerMoney({ ...owner, kind: "staff", role }, { v3: async () => true, flag: flagNever, ...stop }), { state: "forbidden" });
+  assert.deepEqual(await ownerMoney({ ...owner, kind: "tenant" }, { v3: async () => true, flag: flagNever, ...stop }), { state: "forbidden" });
+  // PENDING-RON PR-008 a: owner_home_v1 OFF is off before the gateway; a failed flag read is unavailable, never a guess.
+  assert.deepEqual(await ownerMoney(owner, { v3: async () => true, flag: async () => false, ...stop }), { state: "off" });
+  assert.deepEqual(await ownerMoney(owner, { v3: async () => true, flag: async () => { throw new Error("flag read failed"); }, ...stop }), { state: "unavailable" });
+  // The B-092 gateway admission runs before the money read: forbidden (a revoked session, say) or unavailable stops it.
+  for (const state of ["forbidden", "unavailable", "off"] as const)
+    assert.deepEqual(await ownerMoney(owner, { v3: async () => true, flag: async () => true, ...stop, units: (async () => ({ state })) as never }), { state });
   const seen: unknown[] = [];
+  const units = (async (session: Session) => { seen.push(`units:${session.userId}`); return { state: "ready", rows: [] }; }) as never;
   const fake = (payload: unknown) => (async (userId: string, cb: (c: unknown) => Promise<unknown>, scope: unknown, options: unknown) => {
     seen.push({ userId, scope, options });
     return cb({ query: async (sql: string, params?: unknown[]) => { if (params) seen.push(params); return { rows: sql.includes("jsonb_build_object") ? [{ result: payload }] : [] }; } });
   }) as never;
-  assert.deepEqual(await ownerMoney(owner, { v3: async () => true, transaction: fake({ ...money, extra: true }), privacy: async () => ({ showName: true }), orgToday: async () => "2026-11-29" }), { state: "unavailable" });
+  const on = { v3: async () => true, flag: async () => true, units, orgToday: async () => "2026-11-29" };
+  assert.deepEqual(await ownerMoney(owner, { ...on, transaction: fake({ ...money, extra: true }), privacy: async () => ({ showName: true }) }), { state: "unavailable" });
   seen.length = 0;
-  assert.deepEqual(await ownerMoney(owner, { v3: async () => true, transaction: fake(money), privacy: async () => ({ showName: false }), orgToday: async () => "2026-11-29" }), { state: "ready", money });
-  assert.deepEqual(seen, [{ userId: U, scope: { orgId: P, environment: "live" }, options: { isolation: "repeatable read", readOnly: true } }, [P, false, "2026-11-29"]]);
+  assert.deepEqual(await ownerMoney(owner, { ...on, transaction: fake(money), privacy: async () => ({ showName: false }) }), { state: "ready", money });
+  assert.deepEqual(seen, [`units:${U}`, { userId: U, scope: { orgId: P, environment: "live" }, options: { isolation: "repeatable read", readOnly: true } }, [P, false, "2026-11-29"]]);
   const sql = readFileSync("src/server/b062-owner-overview.ts", "utf8");
   // PR-015 on the organization's date (as b092), over the RLS floor (owner_invoice_read / is_property_owner).
   assert.match(sql, /c\.user_id=auth\.uid\(\) AND c\.is_owner AND c\.archived_at IS NULL\n\s+AND po\.effective_from<=\$3::date AND \(po\.effective_to IS NULL OR po\.effective_to>\$3::date\)/);
@@ -145,6 +156,23 @@ test("reader: OFF is off and P-OWN-S (a staff session) forbidden before any read
   assert.match(sql, /i\.org_id=\$1 AND i\.property_id=o\.id/); assert.match(sql, /date_trunc\('month', i\.period_start\)::date >= o\.since/);
   assert.match(sql, /'tenant',CASE WHEN \$2::boolean THEN tenant_name END/);
   assert.doesNotMatch(sql, /svc\(|phone|email/);
+});
+
+test("owner_home_v1 predicate: strict org override + platform allowlist SQL; fail-closed for pages, throwing for the reader", async () => {
+  assert.equal(await ownerHomeV1EnabledForOrg(null, async () => true), false);
+  assert.equal(await ownerHomeV1EnabledForOrg(P, async () => true), true);
+  assert.equal(await ownerHomeV1EnabledForOrg(P, async () => false), false);
+  assert.equal(await ownerHomeV1EnabledForOrg(P, async () => { throw new Error("lookup failed"); }), false);
+  assert.equal(await ownerHomeV1FlagOn("not-a-uuid"), false);
+  assert.match(OWNER_HOME_V1_FLAG_SQL, /f\.key='owner_home_v1'/);
+  assert.match(OWNER_HOME_V1_FLAG_SQL, /o\.feature_flags->'owner_home_v1'='true'::jsonb AND f\.value->'enabled'='true'::jsonb/);
+  assert.match(OWNER_HOME_V1_FLAG_SQL, /f\.value->'allowed_org_ids' @> jsonb_build_array\(o\.id::text\)/);
+  const yaml = readFileSync("ops/flags.yaml", "utf8");
+  const block = yaml.split(/\n(?=  [A-Za-z0-9_]+:\n)/).find(b => b.startsWith("\n  owner_home_v1:") || b.startsWith("  owner_home_v1:")) ?? "";
+  for (const line of ["    owner: Ron", "    default: false", "    global_kill: \"platform_settings.owner_home_v1 ", "    expires_at: \"2026-12-31"]) assert.ok(block.includes(line), line);
+  const seed = readFileSync("supabase/migrations/20261130120000_b062_owner_home_v1_flag.sql", "utf8");
+  assert.match(seed, /INSERT INTO public\.platform_settings\(key,value\) VALUES\('owner_home_v1','\{"enabled":false,"allowed_org_ids":\[\]\}'\) ON CONFLICT\(key\) DO NOTHING;/);
+  assert.doesNotMatch(seed.replace(/--[^\n]*/g, ""), /CREATE|ALTER|GRANT|REVOKE|UPDATE|DELETE/i);
 });
 
 const requireHere = createRequire(import.meta.url);
@@ -158,36 +186,40 @@ function compile(path: string, mocks: Record<string, unknown>) {
   }, exports);
   return exports;
 }
-test("O-OVW page: either read forbidden → B1-NOPERM; either unavailable/off → O-STATES error; both ready → the cards", async () => {
-  const run = async (u: unknown, m: unknown) => {
+test("O-OVW page: one admitted read; forbidden (a revoked session included) → B1-NOPERM; unavailable/off → O-STATES error; ready → the cards", async () => {
+  const run = async (result: unknown) => {
     const page = compile("src/components/v3/o/overview/page.tsx", {
-      "../../../../server/b062-owner-overview": { ownerMoney: async () => m, ownerSummary: () => null },
-      "../../../../server/b092-owner-units": { ownerUnits: async () => u },
+      "../../../../server/b062-owner-overview": { ownerOverview: async () => result, ownerMoney: async () => { throw new Error("not on 總覽"); }, ownerSummary: () => null },
       "../../owner/overview": overviewUi,
     });
     return renderToStaticMarkup(await (page.OwnerOverviewPage as (p: { session: Session }) => Promise<React.ReactElement>)({ session: owner }));
   };
-  const ready = { state: "ready", money };
-  assert.match(await run({ state: "ready", rows: units }, ready), /data-testid="owner-overview"/);
-  assert.match(await run({ state: "forbidden" }, ready), /owner-overview-noperm/);
-  assert.match(await run({ state: "ready", rows: units }, { state: "forbidden" }), /owner-overview-noperm/);
-  for (const [u, m] of [[{ state: "unavailable" }, ready], [{ state: "ready", rows: units }, { state: "unavailable" }], [{ state: "off" }, ready]]) {
-    const html = await run(u, m);
+  assert.match(await run({ state: "ready", units, money }), /data-testid="owner-overview"/);
+  assert.match(await run({ state: "forbidden" }), /owner-overview-noperm/);
+  for (const state of ["unavailable", "off"]) {
+    const html = await run({ state });
     assert.match(html, /owner-overview-error/); assert.doesNotMatch(html, /NT\$|空租率/);
   }
-  const summary = compile("src/components/v3/o/overview/page.tsx", {
-    "../../../../server/b062-owner-overview": { ownerMoney: async () => ({ state: "unavailable" }), ownerSummary: () => { throw new Error("not reached"); } },
-    "../../../../server/b092-owner-units": { ownerUnits: async () => { throw new Error("not read on 首頁"); } }, "../../owner/overview": overviewUi,
-  });
-  assert.equal(await (summary.OwnerSummaryRow as (p: { session: Session }) => Promise<unknown>)({ session: owner }), null, "a failed read shows no row");
+  for (const [result, shown] of [[{ state: "unavailable" }, false], [{ state: "forbidden" }, false], [{ state: "off" }, false],
+    [{ state: "ready", money: { ...money, overdue: [], confirmed: [] } }, false], [{ state: "ready", money }, true]] as const) {
+    const summary = compile("src/components/v3/o/overview/page.tsx", {
+      "../../../../server/b062-owner-overview": { ownerMoney: async () => result, ownerOverview: async () => { throw new Error("not on 首頁"); }, ownerSummary },
+      "../../owner/overview": overviewUi,
+    });
+    const node = await (summary.OwnerSummaryRow as (p: { session: Session }) => Promise<React.ReactElement | null>)({ session: owner });
+    assert.equal(node !== null, shown, JSON.stringify(result));
+    if (node) assert.match(renderToStaticMarkup(node), /逾期未繳 2 筆/);
+  }
 });
 
-test("O-OVW route: brand_v3 gate page, owner stylesheet, Suspense skeleton; nav tab 總覽 after 首頁 with the box icon", () => {
+test("O-OVW route: brand_v3 + owner_home_v1 gate page, owner stylesheet, Suspense skeleton; nav tab 總覽 after 首頁 with the box icon", () => {
   const page = readFileSync("src/app/o/overview/page.tsx", "utf8");
-  assert.match(page, /export default withPageFlagGate\(\{\n {2}flagKey: "brand_v3",\n {2}flag: async session => brandV3EnabledForOrg\(session\.orgId\),\n\}/);
+  assert.match(page, /export default withPageFlagGate\(\{\n {2}flagKey: "owner_home_v1",\n {2}flag: async session => \(await brandV3EnabledForOrg\(session\.orgId\)\) && \(await ownerHomeV1EnabledForOrg\(session\.orgId\)\),\n\}/);
   assert.match(page, /<Suspense fallback=\{<OwnerOverviewLoading \/>\}>/); assert.match(page, /href="\/brand\/v3\/owner-overview\.css"/);
   assert.match(page, /async \(_props: unknown, session\) =>/); assert.doesNotMatch(page, /_props\.|await (params|searchParams)/);
-  const nav = ownerNavigationV3(owner, [], [], "disabled");
+  // PENDING-RON PR-008 a: no 總覽 tab unless owner_home_v1 is on.
+  assert.ok(!ownerNavigationV3(owner, [], [], "disabled").areas.some(area => area.id === "overview"));
+  const nav = ownerNavigationV3(owner, [], [], "disabled", false, false, false, true);
   assert.deepEqual(nav.areas.slice(0, 3), [
     { id: "home", href: "/o", label: "首頁", icon: "today" }, { id: "overview", href: "/o/overview", label: "總覽", icon: "box" },
     { id: "statements", href: "/o/statements", label: "月報", icon: "doc" }]);

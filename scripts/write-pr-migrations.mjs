@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261130120000_b062_owner_home_v1_flag.sql": {
+    addOnly: false,
+    reason: "B-062 O-HOME summary row / O-OVW 總覽 (OWN-27), PENDING-RON PR-008 option a: one disabled flag row (owner_home_v1, enabled false, empty allowlist, ON CONFLICT DO NOTHING). Not add-only: a flag-row insert. No table, function, grant, existing-row, data or outbound change; the Worker reads it fail-closed, so either order of apply is safe.",
+  },
   "supabase/migrations/20261130100000_b041_sa2_2_primitives.sql": {
     addOnly: false,
     reason: "B-041 S-a2.2 / PLT-34, design r3 sections 3, 5, 8.2 and 9: inert primitives. Adds app.lock_line_owner (seed 41 canonical provider/hash advisory lock) and its key function app.line_owner_lock_key and app.require_active_line_owner (defined, not called), service_role-only EXECUTE grants, BEFORE INSERT OR UPDATE write guards on the empty app.staff_line_bindings and app.session_contexts (UPDATE path NOWAIT only: the row is held first), and two disabled flag rows (multi_login_context, multi_login_methods). Not add-only: new grants and flag-row inserts, and the guards add constraints on writes. No caller, existing-function, existing-row or outbound change.",

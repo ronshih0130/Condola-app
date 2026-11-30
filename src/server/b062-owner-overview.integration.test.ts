@@ -7,14 +7,27 @@ import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { cloneTestDatabase } from "./test-database-clone";
 import { insertTestAuthSession } from "./test-auth-session";
 import type { Session } from "./types";
-import { ownerMoney, ownerSummary, type OwnerMoney } from "./b062-owner-overview";
+import { ownerHomeV1EnabledForOrg, ownerHomeV1FlagOn, ownerMoney, ownerSummary, type OwnerMoney } from "./b062-owner-overview";
+import { OwnerSummaryRow } from "../components/v3/o/overview/page";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 
 // B-062 O-HOME summary row / O-OVW money cards (OWN-27-AC1…AC3; OWN-26-AC9, AC10) on a cloned disposable database:
 // the real read under RLS as the authenticated owner, the session-org pin, the current-owner predicate and the
 // ownership-start month. Another owner's or another org's properties and payments never appear; a staff session
 // (P-OWN-S) is forbidden. Synthetic data only.
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
-test.before(async () => { clone = await cloneTestDatabase(); });
+const flag = async (on: boolean) => {
+  await query("UPDATE organizations SET feature_flags = coalesce(feature_flags,'{}'::jsonb) || jsonb_build_object('owner_home_v1', true, 'brand_v2', true, 'brand_v3', true) WHERE id = ANY($1::uuid[])", [[ORG_ID, ORG2_ID]]);
+  await query("UPDATE platform_settings SET value = jsonb_build_object('enabled', $1::boolean, 'allowed_org_ids', jsonb_build_array($2::text, $3::text)) WHERE key = 'owner_home_v1'", [on, ORG_ID, ORG2_ID]);
+};
+let seeded: unknown;
+test.before(async () => {
+  clone = await cloneTestDatabase();
+  // The migration's own seed, before this file turns the flag on for its fixtures.
+  seeded = (await query<{ value: unknown }>("SELECT value FROM platform_settings WHERE key='owner_home_v1'")).rows[0]?.value;
+  await flag(true);
+});
 test.after(async () => { await clone?.cleanup(); });
 const v3 = async () => true;
 const TZ = "Asia/Taipei";
@@ -149,19 +162,18 @@ test("OWN-26-AC9 / RLS: another owner's, a former owner's and another org's prop
   assert.deepEqual(rb.money.confirmed, [{ currency: "TWD", minor: "2400000" }]);
   assert.deepEqual(rb.money.overdue.map(row => row.invoiceId), [bOverdue], "B sees only B's property");
 
-  const rf = await ownerMoney(former.s, { v3 });
-  assert.equal(rf.state, "ready"); if (rf.state !== "ready") return;
-  assert.deepEqual(rf.money, { month: null, currencies: [], confirmed: [], receipts: [], overdue: [] }, "a former owner sees nothing");
-  assert.equal(ownerSummary(rf.money), null, "and so no summary row");
-  // A future owner and an archived owner contact of g see nothing of it either (PR-015).
+  // A former owner, a future owner and an archived owner contact of g (and nothing else) are not owners of this org
+  // at all: the B-092 gateway admission (app.b013_actor, PR-015) refuses them before any money read.
   const future = await person(ORG_ID); await own(ORG_ID, g.p, future.contact, "2099-01-01");
   const archived = await person(ORG_ID); await own(ORG_ID, g.p, archived.contact);
   await query("UPDATE contacts SET archived_at = now() WHERE id = $1", [archived.contact]);
-  for (const who of [future, archived]) {
-    const res = await ownerMoney(who.s, { v3 });
-    assert.equal(res.state, "ready"); if (res.state !== "ready") continue;
-    assert.deepEqual(res.money.overdue, []); assert.deepEqual(res.money.confirmed, []);
-  }
+  for (const who of [former, future, archived]) assert.deepEqual(await ownerMoney(who.s, { v3 }), { state: "forbidden" });
+  // The same former owner, admitted through a current ownership of another property, still sees nothing of g.
+  const h = await property(ORG_ID); await own(ORG_ID, h.p, former.contact);
+  const rf = await ownerMoney(former.s, { v3 });
+  assert.equal(rf.state, "ready"); if (rf.state !== "ready") return;
+  assert.deepEqual(rf.money, { month: await monthKey(0), currencies: ["TWD"], confirmed: [], receipts: [], overdue: [] }, "nothing of g");
+  assert.equal(ownerSummary(rf.money), null, "and so no summary row");
 
   // The same user in the other org sees only that org's property; pointed at ORG_ID with ORG2 data it sees ORG_ID's.
   const rc = await ownerMoney({ ...a.s, orgId: ORG2_ID, liveOrgId: ORG2_ID }, { v3 });
@@ -195,4 +207,31 @@ test("RLS floor: as the authenticated owner (the app's own tx), the raw tables e
     payments: (await c.query<{ property_id: string }>("SELECT DISTINCT property_id::text FROM payments")).rows.map(r => r.property_id),
   }), requireOrgScope(a.s), { readOnly: true });
   assert.deepEqual(seen.invoices, [f.p]); assert.deepEqual(seen.payments, [f.p]);
+});
+
+test("owner_home_v1 (PENDING-RON PR-008 a): the seeded row is OFF; platform OFF or an org without the override is off", async () => {
+  const { a } = await scenario();
+  assert.equal(await ownerHomeV1FlagOn(ORG_ID), true);
+  await flag(false);
+  try {
+    assert.equal(await ownerHomeV1FlagOn(ORG_ID), false);
+    assert.equal(await ownerHomeV1EnabledForOrg(ORG_ID), false);
+    assert.deepEqual(await ownerMoney(a.s, { v3 }), { state: "off" });
+  } finally { await flag(true); }
+  await query("UPDATE organizations SET feature_flags = feature_flags - 'owner_home_v1' WHERE id = $1", [ORG_ID]);
+  try { assert.deepEqual(await ownerMoney(a.s, { v3 }), { state: "off" }); }
+  finally { await flag(true); }
+  // The migration's own seed: disabled, empty allowlist.
+  assert.deepEqual(seeded, { enabled: false, allowed_org_ids: [] });
+});
+
+test("首頁 summary row: a revoked or unknown session gets no summary data (the B-092 gateway admission runs first)", async () => {
+  const { a } = await scenario();
+  const live = await OwnerSummaryRow({ session: a.s });
+  assert.ok(live); assert.match(renderToStaticMarkup(live as React.ReactElement), /本月已確認繳款 .*，逾期未繳 2 筆。/);
+  const revoked = { ...a.s, sessionId: await withClient(c => insertTestAuthSession(c, a.user)) };
+  await query("UPDATE auth_sessions SET revoked_at = now() WHERE id = $1", [revoked.sessionId]);
+  assert.deepEqual(await ownerMoney(revoked, { v3 }), { state: "forbidden" });
+  assert.equal(await OwnerSummaryRow({ session: revoked }), null);
+  assert.deepEqual(await ownerMoney({ ...a.s, sessionId: randomUUID() }, { v3 }), { state: "forbidden" }, "unknown session");
 });
