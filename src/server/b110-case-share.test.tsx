@@ -17,7 +17,8 @@ test("approved and P52 words are verbatim (ven-copy-link, share-expired, share-r
   const expected: Record<string, string> = {
     entry: "複製唯讀連結", title: "本案的唯讀連結", noSend: "系統不會代你寄出連結。請複製後自行傳送給需要的人。", link: "連結",
     scope: "對方只會看到已准許的照片，以及已開立或已作廢的文件。內部備註不會出現。", copy: "複製連結", close: "關閉", copied: "已複製連結",
-    sharedBy: "{company}分享的唯讀頁", status: "狀態", done: "已完成", vendor: "廠商", photos: "已准許的照片", noPhotos: "這一案沒有分享照片。", documents: "文件",
+    // Spec-Change: hub tone-formal-r16.md § 第 16b 輪 (Ron 2026-11-30 「A 全部照建議改 (Recommended)」): pre-r16 3.0 strings, built pages too.
+    sharedBy: "{company}分享的唯讀頁", status: "狀態", done: "已完成", vendor: "廠商", photos: "已准許的照片", noPhotos: "本案沒有分享照片。", documents: "文件",
     markReceipt: "收據", markStatement: "完工明細（非稅務憑證）", markVoid: "已作廢",
     expiredTitle: "這個分享已過期", expiredBody: "這個連結已過期，文件內容不會再顯示。需要的話請聯絡{company}。",
     revokedTitle: "這個分享已撤銷", revokedBody: "管理方已停止這個連結，文件內容不會再顯示。",
@@ -121,6 +122,6 @@ test("clipboard missing or refused: still a success, no server retry, the 連結
 test("share page with no approved photos keeps the heading and says so", () => {
   const html = renderToStaticMarkup(<SharePage locale="zh-TW" token={"t".repeat(43)} view={{ state: "ok", company: "安居物業", title: "浴室天花板滴水",
     status: "closed", vendor: "王師傅水電", currency: "TWD", photos: [], documents: [] }} />);
-  assert.ok(html.includes(">已准許的照片<") && html.includes(">這一案沒有分享照片。<"));
+  assert.ok(html.includes(">已准許的照片<") && html.includes(">本案沒有分享照片。<"));
   assert.doesNotMatch(html, /<img|v-share-tiles/);
 });

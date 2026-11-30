@@ -71,7 +71,8 @@ test("MGT-133 copy: zh-TW verbatim from the approved frames (PR-018); GS-02 stat
   assert.deepEqual([zh.add, zh.colName, zh.colRole, zh.colStatus], ["新增同事", "同事", "角色", "狀態"]);
   assert.deepEqual([zh.statusActive, zh.statusInvited, zh.statusPaused, zh.pausedSub], ["使用中", "邀請中", "暫停", "試用結束，升級後恢復"]);
   assert.deepEqual([zh.more, zh.resend, zh.perms], ["更多", "重寄邀請", "看完整權限表"]);
-  assert.deepEqual([zh.securityTitle, zh.require2fa, zh.require2faSub], ["全公司的安全規則", "要求全體成員啟用兩步驟驗證", "開啟後，還沒設定的同事下次登入時要先完成。"]);
+  // Spec-Change: hub tone-formal-r16.md § 第 16b 輪 (Ron 2026-11-30 「A 全部照建議改 (Recommended)」): pre-r16 3.0 strings, built pages too.
+  assert.deepEqual([zh.securityTitle, zh.require2fa, zh.require2faSub], ["全公司的安全規則", "要求全體成員啟用兩步驟驗證", "開啟後，尚未設定的同事下次登入時需先完成設定。"]);
   assert.equal(zh.fullTitle, "團隊人數已滿");
   assert.equal(fill(zh.fullBody, { used: 5, limit: 5 }), "團隊人數已滿（5／5）。升級到進階方案就不限人數，或先停用一位同事。");
   assert.deepEqual([zh.plans, zh.close, zh.cancel], ["看方案", "關閉", "取消"]);
@@ -242,7 +243,7 @@ test("MGT-133-AC1/AC4/AC6/AC7 page: lead + note + solid 「新增同事」 link;
   assert.match(html, /<tr data-status="invited"><td><b>chou@example.invalid<\/b><\/td><td>經理<\/td><td><span class="v3-wide-status v3-wide-info" data-manager-status="邀請中"><svg[^]*?<\/svg>邀請中<\/span>/);
   assert.match(html, /<tr data-status="disabled">[^]*?<span class="v3-wide-status v3-wide-mute" data-manager-status="停用">已停用<\/span>/);
   assert.equal((html.match(/data-actions=/g) ?? []).length, ready.length);
-  assert.ok(t.includes("全公司的安全規則") && t.includes("要求全體成員啟用兩步驟驗證") && t.includes("開啟後，還沒設定的同事下次登入時要先完成。"));
+  assert.ok(t.includes("全公司的安全規則") && t.includes("要求全體成員啟用兩步驟驗證") && t.includes("開啟後，尚未設定的同事下次登入時需先完成設定。"));
   assert.match(html, /role="switch" class="v3-team-switch" aria-checked="false"/);
   assert.ok(t.includes("看完整權限表"));
   assert.doesNotMatch(t, /團隊人數已滿|看方案/);

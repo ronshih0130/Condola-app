@@ -75,7 +75,8 @@ test("MGT-54-AC2/AC5: collapsed checklist is an expandable, read-only details el
 });
 test("MGT-56-AC5/AC11: decorative approved SVG sizes and both approved copy replacements", () => {
   const html = dashboard(progress(2));
-  assert.match(html, /租約生效後就會開始記錄。/);
+  // Spec-Change: hub tone-formal-r16.md § 第 16b 輪 (Ron 2026-11-30 「A 全部照建議改 (Recommended)」): es_DASH_pay_reason.
+  assert.match(html, /租約生效後即會開始記錄。/);
   assert.match(html, /width="56" height="56"[^>]*aria-hidden="true"/);
   const lease = render(<EmptyState id="LEASE" locale="zh-TW" />);
   assert.match(lease, /建租約時租客可以先略過，送簽前再加入並確認。/);

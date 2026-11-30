@@ -11,7 +11,7 @@ export function StatusPill({ status, viewerRole, fallback }: { status: string; v
   return <ManagerStatusTag status={status} viewerRole={viewerRole} fallback={fallback}>{status}</ManagerStatusTag>;
 }
 
-/** §2.2 small marker (e.g. 「目前這筆」): the same tag shape as a status, never a second kind; grey, no icon. */
+/** §2.2 small marker (e.g. 「目前此筆」): the same tag shape as a status, never a second kind; grey, no icon. */
 export function Mark({ children }: { children: React.ReactNode }) {
   return <span className="v3k v3-wide-status v3-wide-mute" data-kit-mark="">{children}</span>;
 }

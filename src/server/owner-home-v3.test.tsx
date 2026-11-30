@@ -82,7 +82,8 @@ test("FE-OWNEMPTY / O-EMPTY / O-STATES / OWN-26-AC6…8 / P52: zero lead sentenc
 test("O-EST / OWN-31-AC1 / P52: fields, optional version and unlabeled management explanation", () => {
   for (const version of ["1", "2"]) {
     const html = renderToStaticMarkup(<Panel row={{ ...row, version }} locale="zh-TW" onClose={() => {}} />);
-    for (const label of ["核准這筆估價", "物件", "項目", "估價", "廠商", "說明", row.scope, row.managementExplanation!]) assert.ok(html.includes(label));
+    // Spec-Change: hub tone-formal-r16.md § 第 16b 輪 (Ron 2026-11-30 「A 全部照建議改 (Recommended)」): pre-r16 3.0 strings, built pages too.
+    for (const label of ["核准此筆估價", "物件", "項目", "估價", "廠商", "說明", row.scope, row.managementExplanation!]) assert.ok(html.includes(label));
     assert.equal(html.includes("第 2 版"), version === "2");
     assert.doesNotMatch(html, /管理方說明|填收據抬頭|v3-completion/);
     assert.match(html, /<dd><p>更換進水零件<\/p><p>請依這個範圍施工<\/p><\/dd>/);
@@ -157,7 +158,7 @@ test("O-EST / O-EST-BACK / OWN-31-AC1…5: all outcomes post existing API, reaso
       // PLT-52-AC8 / O-EST-BACK-DONE: the panel stays with the recorded decision, reason and relay until 關閉.
       tree = h.render(); const html = renderToStaticMarkup(tree);
       assert.equal(closed, undefined);
-      assert.match(html, /<h2[^>]*>核准這筆估價<\/h2>/); assert.match(html, /決定已記錄。/);
+      assert.match(html, /<h2[^>]*>核准此筆估價<\/h2>/); assert.match(html, /決定已記錄。/);
       const word = outcome === "rejected" ? "退回" : "補資料";
       assert.match(html, new RegExp(`<dt>你的決定</dt><dd>${word}</dd>`)); assert.match(html, /<dt>原因<\/dt><dd>請補充規格<\/dd>/);
       assert.match(html, new RegExp(`aria-label="報修進度，你已${word}，交給管理方重新估價"`));
@@ -185,7 +186,7 @@ test("O-EST-BACK: whitespace and over-limit reasons never write; cancel/close ne
   click(h.render(), "退回");
   for (const value of ["   ", "長".repeat(4001)]) { changeReason(h.render(), value); await submit(h.render()); }
   assert.equal(writes, 0);
-  click(h.render(), "取消"); assert.match(renderToStaticMarkup(h.render()), /核准這筆估價/);
+  click(h.render(), "取消"); assert.match(renderToStaticMarkup(h.render()), /核准此筆估價/);
   click(h.render(), "關閉"); assert.equal(closes, 1); assert.equal(writes, 0);
 });
 

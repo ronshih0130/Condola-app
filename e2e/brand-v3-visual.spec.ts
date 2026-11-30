@@ -616,7 +616,8 @@ for (const size of SIZES) {
     let writes = 0;
     await page.route("**/api/owner-repair-decision", route => { writes++; return route.abort(); });
     await trigger.click();
-    const panel = page.getByRole("dialog", { name: "核准這筆估價" });
+    // Spec-Change: hub tone-formal-r16.md § 第 16b 輪 (Ron 2026-11-30 「A 全部照建議改 (Recommended)」): pre-r16 3.0 strings, built pages too.
+    const panel = page.getByRole("dialog", { name: "核准此筆估價" });
     await expect(panel).toBeVisible();
     await expect(panel.locator("h2")).toBeFocused();
     await expect(panel.locator(".owner-primary")).toHaveCount(1);

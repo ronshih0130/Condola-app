@@ -50,7 +50,8 @@ test("MGT-138 copy: zh-TW verbatim from the approved frame (PR-018); GS-02 state
   assert.equal(zh.description, "全公司一個設定，對所有屋主都一樣。");
   assert.deepEqual([zh.showName, zh.showNameSub], ["租客姓名", "屋主在月報和首頁看得到租客的名字。"]);
   assert.deepEqual([zh.showPhone, zh.showPhoneSub], ["租客電話", "屋主看得到租客的手機號碼。"]);
-  assert.equal(zh.others, "這一頁的其他設定");
+  // Spec-Change: hub tone-formal-r16.md § 第 16b 輪 (Ron 2026-11-30 「A 全部照建議改 (Recommended)」): pre-r16 3.0 strings, built pages too.
+  assert.equal(zh.others, "此頁的其他設定");
   assert.equal(zh.companyTaxId("安居物業", "12345678"), "安居物業・統編 12345678");
   assert.deepEqual([zh.company, zh.notify, zh.notifyWhere], ["公司資料", "提醒租客", "在「通知設定」"]);
   assert.deepEqual([zh.readFailed, zh.retry, zh.saveFailed], ["目前無法載入，請再試一次。", "再試一次", "沒有存成功，請再試一次。"]);
@@ -82,7 +83,7 @@ test("MGT-138-AC1 ready: block, both accessible switches with the stored values,
     </OwnerViewLayout>);
     const t = text(html);
     for (const s of ["屋主看得到什麼", "全公司一個設定，對所有屋主都一樣。", "租客姓名", "屋主在月報和首頁看得到租客的名字。", "租客電話",
-      "屋主看得到租客的手機號碼。", "這一頁的其他設定", "公司資料", "安居物業・統編 12345678", "提醒租客", "在「通知設定」"]) assert.ok(t.includes(s), s);
+      "屋主看得到租客的手機號碼。", "此頁的其他設定", "公司資料", "安居物業・統編 12345678", "提醒租客", "在「通知設定」"]) assert.ok(t.includes(s), s);
     assert.equal(switches(html).length, 2);
     assert.equal(checked(html, "showName"), String(privacy.showName));
     assert.equal(checked(html, "showPhone"), String(privacy.showPhone));

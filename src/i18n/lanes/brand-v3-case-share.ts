@@ -9,7 +9,7 @@ const copy = {
     copy: "複製連結", close: "關閉", copied: "已複製連結",
     readError: "目前無法載入，請再試一次。", saveError: "沒有存成功，請再試一次。", retry: "再試一次",
     brand: "租多啦", sharedBy: "{company}分享的唯讀頁", status: "狀態", done: "已完成", working: "處理中", vendor: "廠商",
-    photos: "已准許的照片", noPhotos: "這一案沒有分享照片。", documents: "文件", markReceipt: "收據", markStatement: "完工明細（非稅務憑證）", markVoid: "已作廢",
+    photos: "已准許的照片", noPhotos: "本案沒有分享照片。", documents: "文件", markReceipt: "收據", markStatement: "完工明細（非稅務憑證）", markVoid: "已作廢",
     receiptTitle: "收據", statementTitle: "完工明細",
     expiredTitle: "這個分享已過期", expiredBody: "這個連結已過期，文件內容不會再顯示。需要的話請聯絡{company}。",
     revokedTitle: "這個分享已撤銷", revokedBody: "管理方已停止這個連結，文件內容不會再顯示。",

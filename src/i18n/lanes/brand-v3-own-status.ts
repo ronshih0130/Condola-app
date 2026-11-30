@@ -11,7 +11,7 @@ const copy = {
   "zh-TW": {
     proxyTitle: "代屋主確認收款",
     proxyNote: "收款帳戶是屋主的，你只是代他在系統裡記下「已收到」，不是代他收錢。",
-    proxyDone: "已代{屋主}記下這筆收款。",
+    proxyDone: "已代{屋主}記下此筆收款。",
     vendorTab: "收款",
     vendorStatus: "待收款",
     vendorListTitle: "待收款紀錄",

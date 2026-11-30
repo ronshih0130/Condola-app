@@ -20,7 +20,7 @@ const copy = {
     due: "{name}你好，{month} 月租金 {amount}，{date} 前繳。",
     dueNoName: "{month} 月租金 {amount}，{date} 前繳。",
     reported: "已回報 {amount}，等{company}確認。",
-    waiting: "等{company}確認，確認後這裡會打勾。",
+    waiting: "待{company}確認，確認後此處會打勾。",
     paid: "{month} 月已繳清。",
     overdue: "{month} 月租金尚未繳納，已逾期 {days} 天。",
     partial: "{month} 月還差 {amount}。",

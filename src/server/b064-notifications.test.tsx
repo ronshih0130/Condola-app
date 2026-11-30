@@ -95,7 +95,8 @@ test("OWN-29-AC4 / TEN-50-AC4 / VEN-16-AC3 / PLT-43-AC7: drawing 16, the approve
   assert.match(drawing, /data-v3-illustration="16"/); assert.doesNotMatch(drawing, /#[0-9a-f]{3,8}|<title|aria-label/i);
   for (const [party, href, label] of [["o", "/o", "回到首頁"], ["t", "/t", "回到首頁"], ["v", "/vendor-account", "回到工作台"]] as const) {
     const out = html(<NotificationEmptyV3 locale="zh-TW" party={party} />);
-    assert.equal(out, `<div class="noti-empty" data-testid="notifications-empty">${drawing}<h2>目前沒有新通知</h2><p>目前沒有新通知，有事會在這裡提醒你。</p><a class="noti-primary" href="${href}">${label}</a></div>`);
+    // Spec-Change: hub tone-formal-r16.md § 第 16b 輪 (Ron 2026-11-30 「A 全部照建議改 (Recommended)」): pre-r16 3.0 strings, built pages too.
+    assert.equal(out, `<div class="noti-empty" data-testid="notifications-empty">${drawing}<h2>目前沒有新通知</h2><p>目前沒有新通知，有新事項時會在此處通知你。</p><a class="noti-primary" href="${href}">${label}</a></div>`);
   }
 });
 
@@ -121,7 +122,7 @@ test("P52: every reused string equals its source lane", () => {
   assert.equal(zh.readFailed, brandV3AcctCopy("zh-TW").readFailed);
   assert.equal(zh.retry, brandV3AcctCopy("zh-TW").retry);
   assert.deepEqual([zh.emptyTitle, zh.emptyBody, zh.workbench, zh.deniedTitle, zh.deniedBody, zh.context, zh.switched],
-    ["目前沒有新通知", "目前沒有新通知，有事會在這裡提醒你。", "回到工作台", "你無法查看此頁", "你目前無法查看此頁。如有需要，請聯絡{company}。", "通知：{sentence}・{time}", "已切換到 {address}"]);
+    ["目前沒有新通知", "目前沒有新通知，有新事項時會在此處通知你。", "回到工作台", "你無法查看此頁", "你目前無法查看此頁。如有需要，請聯絡{company}。", "通知：{sentence}・{time}", "已切換到 {address}"]);
 });
 
 const session = (kind: Session["kind"], over: Partial<Session> = {}): Session => ({ userId: ID, sessionId: ID, kind, role: kind === "staff" ? "manager" : null,
