@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { query, withClient } from "./db";
+import { query, tx, withClient } from "./db";
+import { requireOrgScope } from "./org-guard";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { cloneTestDatabase } from "./test-database-clone";
 import { insertTestAuthSession } from "./test-auth-session";
@@ -54,19 +55,13 @@ async function bill(org: string, p: string, l: string, offset: number, total: nu
   const start = await monthStart(offset);
   const inv = (await query<{ id: string }>(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,period_end,status)
     VALUES($1,$2,$3,$4,'TWD',CASE WHEN $6::int = 0 THEN (clock_timestamp() AT TIME ZONE '${TZ}')::date + 5 ELSE $5::date + 4 END,
-      $5::date,($5::date + interval '1 month - 1 day')::date,'open') RETURNING id::text`, [org, p, l, randomUUID(), start, offset])).rows[0].id;
+      $5::date,($5::date + interval '1 month - 1 day')::date,$7::invoice_status) RETURNING id::text`, [org, p, l, randomUUID(), start, offset, status ?? "open"])).rows[0].id;
   await query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic rent',$3::bigint,$3::bigint)", [org, inv, total]);
   if (confirmed > 0) {
     const pay = (await query<{ id: string }>(`INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status,source,confirmed_by,confirmed_at)
       VALUES($1,$2,$3,'TWD',$4,(clock_timestamp() AT TIME ZONE '${TZ}')::date,'bank_transfer','confirmed','manager_entry',$5,now()) RETURNING id::text`, [org, p, l, confirmed, org === ORG_ID ? USERS.admin : USERS.coastAdmin])).rows[0].id;
     await query("INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor) VALUES($1,$2,$3,$4)", [org, pay, inv, confirmed]);
   }
-  // Fixture-only status change (as b117-report-change): replica role skips the bill-stop guard triggers.
-  if (status) await withClient(async c => {
-    await c.query("BEGIN");
-    try { await c.query("SET LOCAL session_replication_role = replica"); await c.query("UPDATE invoices SET status = $2::invoice_status WHERE id = $1", [inv, status]); await c.query("COMMIT"); }
-    catch (error) { await c.query("ROLLBACK"); throw error; }
-  });
   return inv;
 }
 const mine = (money: OwnerMoney, invoices: string[]) => money.overdue.filter(row => invoices.includes(row.invoiceId));
@@ -189,21 +184,15 @@ test("OWN-26-AC10: a staff session (P-OWN-S, even one listed as an owner contact
   assert.deepEqual(await ownerMoney(a.s, { v3: async () => false }), { state: "off" });
 });
 
-test("RLS floor: as the authenticated owner, the raw tables expose no other owner's invoices or payments", async () => {
+test("RLS floor: as the authenticated owner (the app's own tx), the raw tables expose no other owner's invoices or payments", async () => {
   const { a, f } = await scenario();
   const g = await property(ORG_ID), b = await person(ORG_ID);
   await own(ORG_ID, g.p, b.contact);
   const lg = await lease(ORG_ID, g.p, g.whole, null, "林先生");
   await bill(ORG_ID, g.p, lg, 0, 2400000, 2400000);
-  const seen = await withClient(async c => {
-    await c.query("BEGIN");
-    try {
-      await c.query("SELECT set_config('request.jwt.claim.sub',$1,true), set_config('request.jwt.claim.role','authenticated',true)", [a.user]);
-      await c.query("SET LOCAL ROLE authenticated");
-      const invoices = (await c.query<{ property_id: string }>("SELECT DISTINCT property_id::text FROM invoices")).rows.map(r => r.property_id);
-      const payments = (await c.query<{ property_id: string }>("SELECT DISTINCT property_id::text FROM payments")).rows.map(r => r.property_id);
-      return { invoices, payments };
-    } finally { await c.query("ROLLBACK"); }
-  });
+  const seen = await tx(a.user, async c => ({
+    invoices: (await c.query<{ property_id: string }>("SELECT DISTINCT property_id::text FROM invoices")).rows.map(r => r.property_id),
+    payments: (await c.query<{ property_id: string }>("SELECT DISTINCT property_id::text FROM payments")).rows.map(r => r.property_id),
+  }), requireOrgScope(a.s), { readOnly: true });
   assert.deepEqual(seen.invoices, [f.p]); assert.deepEqual(seen.payments, [f.p]);
 });
