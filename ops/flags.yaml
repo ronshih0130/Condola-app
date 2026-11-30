@@ -826,3 +826,21 @@ flags:
     global_kill: "platform_settings.handover_schedule enabled boolean true and allowed_org_ids including the organization; handover_records parent must also admit"
     org_override: "organizations.feature_flags.handover_schedule boolean true; effective brand_v3 and handover_records required"
     activation: "MGT-131-AC9 S1 only; OFF everywhere; no UI or outbound. Registers only handover_scheduled; B-089 still needs renewal_drafted"
+
+  multi_login_context:
+    owner: Ron
+    expires_at: "2027-03-31T23:59:59-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.multi_login_context requires strict boolean enabled true and allowed_org_ids containing the organization; missing, malformed or read error is OFF (seeded disabled with an empty allowlist and ON CONFLICT DO NOTHING)"
+    org_override: "none yet; nothing reads this flag in S-a2.2"
+    activation: "B-041 S-a2 / PLT-34, design r3 §9: protected session context and switcher prerequisites. S-a2.2 registers and seeds only; inert. Enrollment unavailable without all prerequisite gates; exact-SHA GO and QA required before any ON"
+
+  multi_login_methods:
+    owner: Ron
+    expires_at: "2027-03-31T23:59:59-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.multi_login_methods requires strict boolean enabled true and allowed_org_ids containing the organization; missing, malformed or read error is OFF (seeded disabled with an empty allowlist and ON CONFLICT DO NOTHING)"
+    org_override: "none yet; nothing reads this flag in S-a2.2"
+    activation: "B-041 S-a2 / PLT-34 / TEN-26, design r3 §9: account login-method binding. S-a2.2 registers and seeds only; inert. Requires multi_login_context and provider readiness; zero real outbound; exact-SHA GO and QA required before any ON"

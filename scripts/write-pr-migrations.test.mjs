@@ -55,6 +55,12 @@ test("migration manifest includes every changed SQL file and classifies unsafe c
     assert.match(sa2, /\| A \| no \|/);
     assert.match(sa2, /BEFORE UPDATE OF status trigger on public\.org_members that changes existing writer locking/);
     assert.match(sa2, /No flag, data or outbound change/);
+    // B-041 S-a2.2: inert, but new grants, flag rows and write guards are not add-only.
+    const sa22 = manifest.split("\n").find(line => line.startsWith("| 20261130100000_b041_sa2_2_primitives.sql |"));
+    assert.ok(sa22);
+    assert.match(sa22, /\| A \| no \|/);
+    assert.match(sa22, /app\.require_active_line_owner \(defined, not called\)/);
+    assert.match(sa22, /No caller, existing-function, existing-row or outbound change/);
     assert.match(manifest, /20261127100000_b011_mgt110_receipts\.sql \| A \| no \|/);
     assert.match(manifest, /20261127200000_b011_receipt_record_stale\.sql \| A \| no \|/);
     const b030 = manifest.split("\n").find(line => line.startsWith("| 20261107070000_b030_usage_subscription_state.sql |"));

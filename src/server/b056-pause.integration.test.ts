@@ -245,6 +245,12 @@ const CLASSIFIED: Record<string, Entry> = {
   "app.prop04_my_consent_records()": { cls: "via_is_member", active: 0, guarded: 0, fp: "6166331fbf1c1f9994362854df6d15bd" },
   // not_a_caller_grant: reads org_members without authorising the acting user.
   "app.b017_member_admission()": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "eab0e86d03185c034b5d081aafc2c7a5" }, // admission bookkeeping on the member row itself
+  // B-041 S-a2.2 (PLT-34, DESIGN-r3 §3/§5) write guards on app.staff_line_bindings / app.session_contexts: they read
+  // the TARGET member row's persisted status (and owner state) to refuse an inconsistent binding/context row. They
+  // authorise no acting user and grant nothing; pause/admission belongs to the S-a2 context accessors. Not executable
+  // by any API role; 'active' literals = member status + owner state.
+  "app.b041_staff_binding_guard()": { cls: "not_a_caller_grant", active: 2, guarded: 0, fp: "9b66913c345d90e9bd9e0e3df6a1381d" },
+  "app.b041_session_context_guard()": { cls: "not_a_caller_grant", active: 2, guarded: 0, fp: "75f7693ba5e614619b2bd9ec212af972" },
   // B001-S3-bell 20261124100000: same body plus an e-sign recipient branch (two more staff 'active' literals, on the
   // RECIPIENT's member row; no pause test, as for every other center kind).
   // B001-S3-bell-2 / Round 22 Q4: tenant/owner document-checked kind retained with B-120 recipient validation.

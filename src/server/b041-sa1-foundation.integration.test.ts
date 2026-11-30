@@ -70,7 +70,7 @@ async function fixture() {
   return { identity, flow, session, challenge, audit };
 }
 
-test("PLT-34 S-a1: empty private RLS foundation; only the S-a2.1 B041 functions and trigger", async () => {
+test("PLT-34 S-a1: empty private RLS foundation; only the S-a2 B041 functions and triggers", async () => {
   for (const name of tables) {
     const table = `app.${name}`;
     assert.deepEqual((await db.query("SELECT relrowsecurity FROM pg_class WHERE oid=to_regclass($1)", [table])).rows,
@@ -86,9 +86,11 @@ test("PLT-34 S-a1: empty private RLS foundation; only the S-a2.1 B041 functions 
       }
     }
   }
-  // Spec-Change: 20-build/receipts/b041/DESIGN-r3.md §8.2 (r3.1): S-a2.1 adds exactly these.
-  for (const [catalog, name, expected] of [["pg_proc", "proname", ["b041_lock_principal", "b041_member_status_cleanup"]],
-    ["pg_trigger", "tgname", ["b041_member_status_cleanup"]]] as const) {
+  // Spec-Change: 20-build/receipts/b041/DESIGN-r3.md §8.2 (r3.1): S-a2.1 adds the lock/cleanup pair;
+  // Spec-Change: DESIGN-r3 §3/§5/§8.2 B-041 S-a2.2 adds the two write guards (lock_line_owner and
+  // require_active_line_owner carry no b041 prefix; their catalog test is in b041-sa2-2-primitives).
+  for (const [catalog, name, expected] of [["pg_proc", "proname", ["b041_lock_principal", "b041_member_status_cleanup", "b041_session_context_guard", "b041_staff_binding_guard"]],
+    ["pg_trigger", "tgname", ["b041_member_status_cleanup", "b041_session_context_guard", "b041_staff_binding_guard"]]] as const) {
     assert.deepEqual((await db.query(`SELECT ${name}::text AS n FROM ${catalog} WHERE ${name} LIKE '%b041%' ORDER BY 1`)).rows.map(r => r.n), expected);
   }
 });
@@ -145,6 +147,11 @@ test("PLT-34 S-a1: every lineage/member/projection tuple rejects partial values;
 });
 
 test("PLT-34 S-a1: new-table CHECKs and every foundation FK enforce the designed shape", async () => {
+  // Spec-Change: DESIGN-r3 §3/§5 B-041 S-a2.2. BEFORE row guards run ahead of CHECK/FK
+  // enforcement, so this DDL-shape proof disables them inside its rolled-back
+  // transaction. The guards are proven in b041-sa2-2-primitives.integration.test.ts.
+  await db.query("ALTER TABLE app.staff_line_bindings DISABLE TRIGGER b041_staff_binding_guard");
+  await db.query("ALTER TABLE app.session_contexts DISABLE TRIGGER b041_session_context_guard");
   const f = await fixture();
   const member = (await db.query("SELECT id FROM public.org_members WHERE org_id=$1 AND user_id=$2", [ORG_ID, USERS.admin])).rows[0].id;
   const owner = (await db.query(`INSERT INTO app.line_identity_owners(provider_namespace,provider_user_hash,hash_version,principal_snapshot,live_user_id)
