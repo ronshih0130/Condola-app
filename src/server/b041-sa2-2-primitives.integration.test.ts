@@ -103,19 +103,28 @@ test("B-041 S-a2.2 catalog: pinned definer primitives, service-only EXECUTE, gua
     { tgname: "b041_staff_binding_guard", rel: "app.staff_line_bindings", tgtype: 1 | 2 | 4 | 16, tgenabled: "O", fn: "app.b041_staff_binding_guard" }]);
   assert.deepEqual((await db.query("SELECT key,value FROM platform_settings WHERE key LIKE 'multi_login_%' ORDER BY key")).rows, [
     { key: "multi_login_context", value: { enabled: false, allowed_org_ids: [] } }, { key: "multi_login_methods", value: { enabled: false, allowed_org_ids: [] } }]);
-  // Inert: require_active_line_owner has no caller; lock_line_owner is used only by the new primitives.
+  // S-a2.2 was inert; S-a2.3 adds exactly the callers pinned below.
   const users = (await db.query(`SELECT p.proname,
       p.prosrc LIKE '%require_active_line_owner%' calls_require,p.prosrc LIKE '%lock_line_owner(%' calls_lock,p.prosrc LIKE '%line_owner_lock_key(%' calls_key
     FROM pg_proc p WHERE (p.prosrc LIKE '%require_active_line_owner%' OR p.prosrc LIKE '%lock_line_owner(%' OR p.prosrc LIKE '%line_owner_lock_key(%') ORDER BY 1`)).rows;
+  // Spec-Change: B-041 S-a2.3 (DESIGN-r3 §3/§8.2) wires the existing LINE writers to the canonical lock and,
+  // through app.line_owner_gate only, to require_active_line_owner.
   assert.deepEqual(users, [
+    { proname: "b033_liff_remember", calls_require: false, calls_lock: true, calls_key: false },
+    { proname: "b033_link", calls_require: false, calls_lock: true, calls_key: false },
     { proname: "b041_staff_binding_guard", calls_require: false, calls_lock: true, calls_key: true },
+    { proname: "b101_match", calls_require: false, calls_lock: true, calls_key: false },
+    { proname: "b101_review", calls_require: false, calls_lock: true, calls_key: false },
+    { proname: "line_link_owner_guard", calls_require: false, calls_lock: true, calls_key: true },
+    { proname: "line_owner_gate", calls_require: true, calls_lock: false, calls_key: false },
     { proname: "lock_line_owner", calls_require: false, calls_lock: false, calls_key: true },
     { proname: "require_active_line_owner", calls_require: false, calls_lock: true, calls_key: false }]);
   const root = new URL("../..", import.meta.url).pathname;
   const files = (dir: string): string[] => readdirSync(join(root, dir), { withFileTypes: true })
     .flatMap(e => e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]);
-  const callers = files("src").filter(p => !/\.test\.tsx?$/.test(p) && /lock_line_owner|require_active_line_owner|staff_line_bindings|session_contexts/.test(readFileSync(join(root, p), "utf8")));
-  assert.deepEqual(callers, []);
+  const callers = files("src").filter(p => !/\.test\.tsx?$/.test(p) && /lock_line_owner|require_active_line_owner|staff_line_bindings|session_contexts/.test(readFileSync(join(root, p), "utf8"))).sort();
+  // Spec-Change: B-041 S-a2.3: the two vendor LINE server paths take the canonical lock.
+  assert.deepEqual(callers, ["src/server/line/vendor-job-routes.ts", "src/server/line/vendor-scope.ts"]);
 });
 
 test("lock_line_owner: versioned length-delimited key with seed 41 is stable, distinct per provider/hash, and serializes holders", async () => {
