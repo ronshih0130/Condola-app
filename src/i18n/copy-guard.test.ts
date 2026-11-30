@@ -4,7 +4,9 @@ import { dirname, join, relative, sep } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { pinProblem } from "../server/exemption-pins";
+import r16ReplacedPending from "../../config/exemptions/r16-replaced-pending.json";
+import r16RulePending from "../../config/exemptions/r16-rule-pending.json";
+import { EXEMPTION_LISTS, exemptionGrowth } from "../../scripts/check-pr-rules.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -501,7 +503,10 @@ test("MGT-110: deposit copy exemptions preserve unapproved labels and other file
 // components-basic-spec §9 adds r16 to this copy guard, over the same files it already scans. R16_REPLACED is the
 // 「現在」 column of every r16 table row (「不變」 rows left out), each reduced to its longest literal piece with the
 // placeholders removed; Ron's option A replaces them on built pages too. Hits that remain are NOT silently allowed:
-// R16_REPLACED_PENDING names each one for the copy sweep (reported to Ron), and must shrink as they are fixed.
+// R16_REPLACED_PENDING (config/exemptions/r16-replaced-pending.json) names each one for the copy sweep (reported to
+// Ron), and must shrink as they are fixed: b124-lease-end's legacy base value (the zh page renders the r16 note), the
+// legacy vendor LINE match lane (brand-v3-vendor-line-match carries r16), and 2.0 catalog strings in zh-TW.json.
+// Growing either pending list needs an `Exemption-Approved:` line in the PR body (scripts/check-pr-rules.mjs R5).
 const R16_REPLACED = [
   "早，今天輪到你的有", "早，今天沒有輪到你的事。", "早，今天都處理好了。", "步就設定好了。", "今天輪到你的有", "今天沒有輪到你的事。", "今天都處理好了。", "輪到你・", "等別人・", "輪到你的事都先收起來了。",
   "輪到你的有 0 件", "件事要你處理。", "，目前沒有要你處理的事。", "目前沒有要你處理的事，放心。", "要你處理", "筆等你核對", "這些不會擋你處理日常", "三樣都對上，還沒確認", "還沒確認・缺單據", "還沒決定",
@@ -532,21 +537,7 @@ const R16_REPLACED = [
   "填手機的話，系統不發簡訊；送出後你會拿到一個加入連結，自己傳給他，他用 LINE 加入。", "另一位同事的帳號。請用你自己的 LINE 加入。", "這個 LINE 沒有加入任何管理公司。請用 Email 登入，或請管理員給你加入連結。",
   "這個加入連結已經失效。請", "之後可以在「登入方式」加上其他方式，都是同一個帳號。", "已經有帳號？登入後加入", "每一件工單都有自己的連結，在 LINE 收到的派工訊息裡，點那則訊息就會打開。",
 ];
-const R16_REPLACED_PENDING = [
-  // The zh-TW page renders brand-v3-lease-end's r16 note (B-125); this legacy base value is still in the source.
-  "src/i18n/lanes/b124-lease-end.ts :: 之後就不會再算進要收的錢。租客看得到這筆已經不收了，看不到原因。",
-  // Legacy vendor LINE match lane; brand-v3-vendor-line-match.ts carries the r16 strings.
-  "src/i18n/lanes/vendor-line-match.ts :: 我們把還開著的工單歸到你的帳號，確認一下。",
-  "src/i18n/lanes/vendor-line-match.ts :: 確認要歸到你帳號的工單",
-  // Shared catalog (2.0 strings that r16 lists): rendered wherever a page still reads these catalog keys.
-  "src/i18n/zh-TW.json :: 租客傳訊息給你時會出現在這裡。",
-  "src/i18n/zh-TW.json :: 租客加入後就能對話",
-  "src/i18n/zh-TW.json :: 這位租客還沒有租約",
-  "src/i18n/zh-TW.json :: 還沒有租客加入，所以還沒有訊息。先把邀請傳給租客。",
-  "src/i18n/zh-TW.json :: 還沒有租約",
-  "src/i18n/zh-TW.json :: 還沒有訊息",
-  "src/i18n/zh-TW.json :: 金額超過還沒回報的部分",
-];
+const R16_REPLACED_PENDING: readonly string[] = r16ReplacedPending;
 const r16Values = (file: string) => copyValues(decode(read(file)), file);
 
 test("R16-TONE: strings tone-formal-r16 replaced stay out of rendered copy; every remaining hit is a listed copy-sweep item", () => {
@@ -557,8 +548,8 @@ test("R16-TONE: strings tone-formal-r16 replaced stay out of rendered copy; ever
     if (value.includes(old)) hits.add(`${relative(root, file)} :: ${old}`);
   }
   assert.deepEqual([...hits].sort(), [...R16_REPLACED_PENDING].sort(), "A new r16-replaced string: use the r16 「改成」 wording. A fixed one: drop it from R16_REPLACED_PENDING.");
-  // The list itself only shrinks without approval (src/server/exemption-pins.ts).
-  assert.equal(pinProblem("r16ReplacedPending", R16_REPLACED_PENDING), null);
+  // One entry per line, so check-pr-rules R5 reads any growth of the list from the diff.
+  assert.equal(read(join(root, EXEMPTION_LISTS["r16-replaced-pending"].file)), `${JSON.stringify(R16_REPLACED_PENDING, null, 2)}\n`);
 });
 
 // The r16 rules themselves, on Brand 3.0 copy (the brand-v3 lanes and src/components/v3). R16_RULE_PENDING lists the
@@ -570,32 +561,7 @@ const R16_RULES: [string, RegExp][] = [
   ["告訴你／問你／點這裡／看一下／就能／不用 → 通知你／徵詢你／點此／查看／即可／無需", /告訴[你我]|問你|點這裡|看一下|就能|不用/],
   ["人稱維持「你」", /您/], ["句尾「了」 → 「已…」", /了(?=[。！」]|$)/],
 ];
-const R16_RULE_PENDING = [
-  "src/i18n/lanes/brand-v3-archive.ts: 屋主封存尚未提供，這裡只顯示既有封存紀錄。",
-  "src/i18n/lanes/brand-v3-assign.ts: 還沒有維修人員",
-  "src/i18n/lanes/brand-v3-assign.ts: 還沒有維修人員，請管理員先加入。",
-  "src/i18n/lanes/brand-v3-case-share.ts: 這一案沒有分享照片。",
-  "src/i18n/lanes/brand-v3-import-grid.ts: 紅底：確定有錯，要改。黃底：AI 不太確定，請你看一下。",
-  "src/i18n/lanes/brand-v3-import-grid.ts: 一次匯很多筆，用電腦比較好操作，手機上我們就不做了。",
-  "src/i18n/lanes/brand-v3-leases.ts: 補這筆資料",
-  "src/i18n/lanes/brand-v3-notifications.ts: 目前沒有新通知，有事會在這裡提醒你。",
-  "src/i18n/lanes/brand-v3-own-status.ts: 已代{屋主}記下這筆收款。",
-  "src/i18n/lanes/brand-v3-property.ts: 都處理好了",
-  "src/i18n/lanes/brand-v3-r5-ownview.ts: 這一頁的其他設定",
-  "src/i18n/lanes/brand-v3-r5-team.ts: 開啟後，還沒設定的同事下次登入時要先完成。",
-  "src/i18n/lanes/brand-v3-tenant-home.ts: 等{company}確認，確認後這裡會打勾。",
-  "src/i18n/lanes/brand-v3-tenant-pay.ts: {company}剛確認了這筆，不能再改。",
-  "src/i18n/lanes/brand-v3-vendor-activation.ts: 你還沒辦稅籍、不是營業人，系統幫你開簽收單或完工明細，上面會標示「本文件非稅務憑證」。",
-  "src/i18n/lanes/brand-v3-vendor-activation.ts: 還沒有印章，開第一張收據前會先請你預覽並同意。",
-  "src/i18n/lanes/brand-v3-vendor-case.ts: 這一組還沒有照片。",
-  "src/i18n/lanes/brand-v3-vendor-docs.ts: 這是預覽，還沒開立，因此還沒有編號。",
-  "src/i18n/lanes/brand-v3-vendor-docs.ts: 點這裡上傳收據照片或 PDF",
-  "src/i18n/lanes/brand-v3-vendor-estimate.ts: 這一案還沒有估價。",
-  "src/i18n/lanes/brand-v3-vendor-workbench.ts: 管理方派工給你後，案件會出現在這裡。",
-  "src/i18n/lanes/brand-v3.ts: 這裡的人名、地址和金額都是範例。",
-  "src/i18n/lanes/brand-v3.ts: 核准這筆估價",
-  "src/i18n/lanes/brand-v3.ts: 不是這筆",
-];
+const R16_RULE_PENDING: readonly string[] = r16RulePending;
 function brandV3CopyFiles() {
   return sourceFiles().filter(file => {
     const rel = relative(root, file);
@@ -609,7 +575,7 @@ test("R16-TONE rules: Brand 3.0 lanes and v3 components follow r16; only the lis
     if (R16_RULES.some(([, rule]) => rule.test(value))) hits.add(`${relative(root, file)}: ${value}`);
   }
   assert.deepEqual([...hits].sort(), [...R16_RULE_PENDING].sort(), "New Brand 3.0 copy follows tone-formal-r16; a fixed string leaves R16_RULE_PENDING.");
-  assert.equal(pinProblem("r16RulePending", R16_RULE_PENDING), null);
+  assert.equal(read(join(root, EXEMPTION_LISTS["r16-rule-pending"].file)), `${JSON.stringify(R16_RULE_PENDING, null, 2)}\n`);
   assert.ok(brandV3CopyFiles().some(file => file.endsWith(join("lanes", "brand-v3-kit.ts"))), "the components lane is scanned");
 });
 
@@ -623,16 +589,22 @@ test("R16-TONE rules catch each colloquial form and pass the formal ones", () =>
   assert.equal(R16_REPLACED.includes("待你回覆"), false, "「不變」 rows are not replaced strings");
 });
 
-test("R16-TONE, mutation: a new violation fails, and so does adding it to a pending list", () => {
-  // A new colloquial Brand 3.0 string is a rule hit that the pending list does not hold…
+const listDiff = (list: keyof typeof EXEMPTION_LISTS, before: readonly string[], after: readonly string[]) => {
+  const file = EXEMPTION_LISTS[list].file, text = (value: readonly string[]) => JSON.stringify(value, null, 2).split("\n");
+  return [`diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, "@@ -1 +1 @@", ...text(before).map(l => `-${l}`), ...text(after).map(l => `+${l}`)].join("\n");
+};
+
+test("R16-TONE, mutation: a new violation fails here, and adding it to a pending list fails R5 without approval", () => {
+  // A new colloquial Brand 3.0 string is a rule hit that the pending list does not hold, so the exact test fails…
   const added = "src/i18n/lanes/brand-v3-synthetic.ts: 還沒有資料";
   assert.ok(R16_RULES.some(([, rule]) => rule.test("還沒有資料")));
   assert.notDeepEqual([...R16_RULE_PENDING, added].sort(), [...R16_RULE_PENDING].sort());
-  // …and listing it in the same change fails the pin: growth, or a swap at the same size.
-  assert.match(pinProblem("r16RulePending", [...R16_RULE_PENDING, added]) ?? "", /grew .*needs approval/);
-  assert.match(pinProblem("r16RulePending", [...R16_RULE_PENDING.slice(1), added]) ?? "", /swapped/);
-  assert.match(pinProblem("r16ReplacedPending", [...R16_REPLACED_PENDING, "src/i18n/zh-TW.json :: 還沒決定"]) ?? "", /grew .*needs approval/);
-  // A fix (the list shrinks) only asks for the pin to be lowered.
-  assert.match(pinProblem("r16ReplacedPending", R16_REPLACED_PENDING.slice(1)) ?? "", /shrank .*no approval needed/);
-  assert.match(pinProblem("r16RulePending", R16_RULE_PENDING.slice(1)) ?? "", /shrank .*no approval needed/);
+  // …and listing it in the same change is growth that only an Exemption-Approved: line lets through (R5).
+  assert.deepEqual(exemptionGrowth(listDiff("r16-rule-pending", R16_RULE_PENDING, [...R16_RULE_PENDING, added])), [{ list: "r16-rule-pending", entry: added, detail: "added" }]);
+  assert.deepEqual(exemptionGrowth(listDiff("r16-rule-pending", R16_RULE_PENDING, [...R16_RULE_PENDING.slice(2), added])).map(g => g.entry), [added], "a replacement inside a net shrink");
+  const replaced = "src/i18n/zh-TW.json :: 還沒決定";
+  assert.deepEqual(exemptionGrowth(listDiff("r16-replaced-pending", R16_REPLACED_PENDING, [...R16_REPLACED_PENDING, replaced])).map(g => g.entry), [replaced]);
+  // A fix (the list shrinks) is not growth.
+  assert.deepEqual(exemptionGrowth(listDiff("r16-replaced-pending", R16_REPLACED_PENDING, R16_REPLACED_PENDING.slice(1))), []);
+  assert.deepEqual(exemptionGrowth(listDiff("r16-rule-pending", R16_RULE_PENDING, R16_RULE_PENDING.slice(1))), []);
 });

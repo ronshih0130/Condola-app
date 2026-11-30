@@ -4,15 +4,16 @@ import { join } from "node:path";
 import test from "node:test";
 import postcss from "postcss";
 import ts from "typescript";
-import baseline from "./fixtures/raw-colour-baseline.json";
-import { EXEMPTION_PINS, pinProblem } from "./exemption-pins";
+import baseline from "../../config/exemptions/raw-colour-baseline.json";
+import { EXEMPTION_LISTS, exemptionGrowth } from "../../scripts/check-pr-rules.mjs";
 
 // components-basic-spec §1 / §9 (hub 07-brand/brand-3.0-1113, PROPOSED): no raw hex, rgb()/hsl() or `white` outside
 // the token files. Scope: every stylesheet under public/brand and src/app, and every string in src/components and
 // src/app (inline styles, SVG fills). Token files may declare colour custom properties; their other declarations
-// count like any file's. Existing occurrences are frozen per file in fixtures/raw-colour-baseline.json, so nothing
+// count like any file's. Existing occurrences are frozen per file in config/exemptions/raw-colour-baseline.json, so nothing
 // that ships today breaks and any NEW occurrence fails. The baseline is exact: a file that drops a colour lowers its
-// count in the same change (there is no write switch). Email/PDF builders in src/server are out of scope: mail
+// count in the same change (there is no write switch); growing it needs an `Exemption-Approved:` line in the PR body
+// (scripts/check-pr-rules.mjs R5). Email/PDF builders in src/server are out of scope: mail
 // clients and PDF renderers cannot resolve CSS custom properties.
 const TOKEN_FILES = new Set(["src/app/tokens.css", "public/brand/v2/theme.css", "public/brand/v3/theme.css", "public/brand/v3/data-tokens.css"]);
 // Only explicit third-party paths are excluded (by path prefix, never by a directory name: first-party code such as
@@ -76,38 +77,43 @@ export function rawColourCounts(): Record<string, number> {
 export function grownOver(current: Record<string, number>, frozen: Record<string, number>): string[] {
   return Object.entries(current).filter(([file, n]) => n > (frozen[file] ?? 0)).map(([file, n]) => `${file}: ${n} (baseline ${frozen[file] ?? 0})`);
 }
-export const baselineEntries = (frozen: Record<string, number>) => Object.entries(frozen).map(([file, n]) => `${file}:${n}`);
-export const baselineTotal = (frozen: Record<string, number>) => Object.values(frozen).reduce((sum, n) => sum + n, 0);
+const BASELINE_FILE = "config/exemptions/raw-colour-baseline.json";
+/** A whole-file unified diff of the baseline, as git would show a rewrite of it. */
+export function baselineDiff(before: Record<string, number>, after: Record<string, number>, extra = "") {
+  const text = (value: Record<string, number>) => JSON.stringify(value, null, 2).split("\n");
+  return [`diff --git a/${BASELINE_FILE} b/${BASELINE_FILE}`, `--- a/${BASELINE_FILE}`, `+++ b/${BASELINE_FILE}`, "@@ -1 +1 @@",
+    ...text(before).map(line => `-${line}`), ...text(after).map(line => `+${line}`), extra].join("\n");
+}
 
 test("§9 raw colours: no new hex, rgb()/hsl() or white outside the token files; existing ones are frozen per file", () => {
   const current = rawColourCounts();
   assert.deepEqual(grownOver(current, baseline as Record<string, number>), [], "New raw colour: use a token (var(--c-…)); a new colour token belongs in public/brand/v3/theme.css");
   assert.deepEqual(current, baseline, `The baseline is exact. If you removed raw colours, lower their counts:\n${JSON.stringify(current, null, 2)}`);
-  // The baseline itself can only shrink without approval: it must match its pin (src/server/exemption-pins.ts).
-  assert.equal(pinProblem("rawColourBaseline", baselineEntries(baseline), baselineTotal(baseline)), null);
+  // One entry per line, so scripts/check-pr-rules.mjs R5 reads growth from the diff (Exemption-Approved: gate).
+  assert.equal(readFileSync(BASELINE_FILE, "utf8"), `${JSON.stringify(baseline, null, 2)}\n`);
+  assert.equal(EXEMPTION_LISTS["raw-colour-baseline"].file, BASELINE_FILE);
 });
 
-test("§9 raw colours, mutation: a new violation fails, and so does growing the baseline to hide it", () => {
+test("§9 raw colours, mutation: a new violation fails here, and growing the baseline to hide it fails R5 without approval", () => {
   const frozen = baseline as Record<string, number>;
   // A new violation in a first-party file (also under a directory named vendor) is caught by the scan…
   const file = "src/components/v3/vendor/synthetic.tsx";
   const hits = sourceColours(file, 'export const X = () => <svg><path fill="#14325C" /></svg>;');
   assert.deepEqual(hits, ["#14325C"]);
-  const withViolation = { ...frozen, [file]: hits.length };
-  assert.deepEqual(grownOver(withViolation, frozen), [`${file}: 1 (baseline 0)`], "a new file with a raw colour");
+  assert.deepEqual(grownOver({ ...frozen, [file]: hits.length }, frozen), [`${file}: 1 (baseline 0)`], "a new file with a raw colour");
   const busiest = Object.keys(frozen)[0];
   assert.deepEqual(grownOver({ ...frozen, [busiest]: frozen[busiest] + 1 }, frozen), [`${busiest}: ${frozen[busiest] + 1} (baseline ${frozen[busiest]})`], "one more in a listed file");
-  // …and adding it to the baseline in the same change fails the pin (growth, or a swap at the same size).
-  const grown = { ...frozen, [file]: 1 };
-  assert.match(pinProblem("rawColourBaseline", baselineEntries(grown), baselineTotal(grown)) ?? "", /grew .*needs approval/);
-  const swapped = { ...frozen, [busiest]: frozen[busiest] - 1, [file]: 1 };
-  assert.match(pinProblem("rawColourBaseline", baselineEntries(swapped), baselineTotal(swapped)) ?? "", /grew|swapped/);
-  const bumped = { ...frozen, [busiest]: frozen[busiest] + 1 };
-  assert.match(pinProblem("rawColourBaseline", baselineEntries(bumped), baselineTotal(bumped)) ?? "", /grew .*needs approval/);
-  // A fix only asks for the pin to be lowered.
-  const fixed = { ...frozen, [busiest]: frozen[busiest] - 1 };
-  assert.match(pinProblem("rawColourBaseline", baselineEntries(fixed), baselineTotal(fixed)) ?? "", /shrank .*no approval needed/);
-  assert.equal(EXEMPTION_PINS.rawColourBaseline.total, baselineTotal(frozen));
+  // …and listing it in the baseline is growth that only an Exemption-Approved: line lets through (R5).
+  const sorted = (value: Record<string, number>) => Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)));
+  assert.deepEqual(exemptionGrowth(baselineDiff(frozen, sorted({ ...frozen, [file]: 1 }))), [{ list: "raw-colour-baseline", entry: file, detail: "0 → 1" }]);
+  assert.deepEqual(exemptionGrowth(baselineDiff(frozen, { ...frozen, [busiest]: frozen[busiest] + 1 })), [{ list: "raw-colour-baseline", entry: busiest, detail: `${frozen[busiest]} → ${frozen[busiest] + 1}` }]);
+  const swapped = sorted({ ...frozen, [busiest]: frozen[busiest] - 1, [file]: 1 });
+  assert.deepEqual(exemptionGrowth(baselineDiff(frozen, swapped)).map(g => g.entry), [file], "a replacement inside a net-neutral change");
+  // A fix (a lowered count or a dropped file) is not growth.
+  const { [busiest]: _dropped, ...withoutBusiest } = frozen;
+  void _dropped;
+  assert.deepEqual(exemptionGrowth(baselineDiff(frozen, { ...frozen, [busiest]: frozen[busiest] - 1 })), []);
+  assert.deepEqual(exemptionGrowth(baselineDiff(frozen, withoutBusiest)), []);
 });
 
 test("§9 raw colours: only explicit third-party paths are skipped; first-party vendor code is scanned", () => {

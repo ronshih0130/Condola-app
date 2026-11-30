@@ -3,7 +3,7 @@
 // The script runs main() on load, so these tests run it as a subprocess, like CI and gate:pr do.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -180,4 +180,106 @@ test("the PR template has the required sections and its hints never satisfy R2 (
   const r = rules(template, ["--r2-only", "--diff-file", diff]);
   assert.equal(r.status, 1, r.out);
   assert.match(r.out, /R2 FAIL/);
+});
+
+// R5 (components-basic-spec §9; Codex r2 on #7): an exemption list (the raw-colour baseline, the r16 copy-sweep lists)
+// grows only with an `Exemption-Approved: <list> — <reason>` line in the PR body; shrinks need nothing.
+const RAW = "config/exemptions/raw-colour-baseline.json", RULE = "config/exemptions/r16-rule-pending.json";
+const listDiff = (file, before, after, extra = []) => [`diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, "@@ -1 +1 @@",
+  ...JSON.stringify(before, null, 2).split("\n").map(l => `-${l}`), ...JSON.stringify(after, null, 2).split("\n").map(l => `+${l}`), ...extra].join("\n") + "\n";
+function r5(diffText, prBody = "") {
+  const diff = join(dir, `r5-${n++}.diff`);
+  writeFileSync(diff, diffText);
+  return rules(prBody, ["--r5-only", "--diff-file", diff]);
+}
+const FROZEN = { "public/brand/v3/theme.css": 8, "src/app/globals.css": 103 };
+const APPROVE_RAW = "## Summary\nx\n\nExemption-Approved: raw-colour-baseline — Ron approved 2026-11-30 (hub DECISIONS)\n";
+
+test("R5: an added exemption entry without an Exemption-Approved: line fails; with the line it passes", () => {
+  const grown = listDiff(RAW, FROZEN, { ...FROZEN, "src/components/v3/vendor/synthetic.tsx": 1 });
+  let r = r5(grown);
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /R5 FAIL: 1 exemption addition\(s\) without an Exemption-Approved: line/);
+  assert.match(r.out, /raw-colour-baseline: src\/components\/v3\/vendor\/synthetic\.tsx \(0 → 1\)/);
+  assert.match(r.out, /Summary: R2 SKIP, R3 SKIP, R4 SKIP, R5 FAIL/);
+  r = r5(grown, APPROVE_RAW);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /R5 OK: 1 exemption addition\(s\) in raw-colour-baseline allowed by Exemption-Approved:/);
+  // A raised count is growth too; an approval names its list (another list's line, or no reason, does not count).
+  const raised = listDiff(RAW, FROZEN, { ...FROZEN, "src/app/globals.css": 104 });
+  assert.match(r5(raised).out, /raw-colour-baseline: src\/app\/globals\.css \(103 → 104\)/);
+  assert.equal(r5(raised, "Exemption-Approved: r16-rule-pending — Ron 2026-11-30\n").status, 1);
+  assert.equal(r5(raised, "Exemption-Approved: raw-colour-baseline\n").status, 1, "a reason / approver is required");
+  assert.equal(r5(raised, "Exemption-Approved: raw-colour-baseline - Ron 2026-11-30\n").status, 0);
+  const rule = listDiff(RULE, ["a", "b"], ["a", "b", "c"]);
+  assert.match(r5(rule).out, /r16-rule-pending: c \(added\)/);
+  assert.equal(r5(rule, "- Exemption-Approved: r16-rule-pending — Design Session ask, Ron 2026-11-30\n").status, 0);
+});
+
+test("R5: a replacement inside a net shrink fails without approval; a pure shrink passes with no line", () => {
+  let r = r5(listDiff(RULE, ["a", "b", "c"], ["a", "d"]));
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /r16-rule-pending: d \(added\)/);
+  assert.doesNotMatch(r.out, /r16-rule-pending: a /);
+  r = r5(listDiff(RAW, FROZEN, { "public/brand/v3/theme.css": 7, "src/components/v3/vendor/x.tsx": 1 }));
+  assert.equal(r.status, 1, "a lower total that still adds a file");
+  for (const shrink of [listDiff(RULE, ["a", "b", "c"], ["a", "c"]), listDiff(RAW, FROZEN, { "public/brand/v3/theme.css": 7, "src/app/globals.css": 100 }),
+    listDiff(RAW, FROZEN, { "src/app/globals.css": 103 }), listDiff(RULE, ["b", "a"], ["a", "b"])]) {
+    r = r5(shrink);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /R5 OK: no exemption list grew/);
+  }
+});
+
+test("R5: Codex r2 repro — a synthetic first-party vendor file with a raw colour, its baseline entry and a matching pin bump fail without approval", () => {
+  const repro = [
+    "diff --git a/src/components/v3/vendor/synthetic.tsx b/src/components/v3/vendor/synthetic.tsx", "new file mode 100644",
+    "--- /dev/null", "+++ b/src/components/v3/vendor/synthetic.tsx", "@@ -0,0 +1 @@", '+export const X = () => <svg><path fill="#14325C" /></svg>;',
+    listDiff(RAW, FROZEN, { ...FROZEN, "src/components/v3/vendor/synthetic.tsx": 1 }).trimEnd(),
+    "diff --git a/src/server/exemption-pins.ts b/src/server/exemption-pins.ts", "--- a/src/server/exemption-pins.ts", "+++ b/src/server/exemption-pins.ts", "@@ -1 +1 @@",
+    '-  rawColourBaseline: { entries: 24, total: 189, sha256: "1a51240954887cb65dfea6b8b98a9d61e9cfe6b0316bea4936eb58e601ded8f2" },',
+    '+  rawColourBaseline: { entries: 25, total: 190, sha256: "0000000000000000000000000000000000000000000000000000000000000000" },', "",
+  ].join("\n");
+  const r = r5(repro);
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /R5 FAIL/);
+  assert.match(r.out, /raw-colour-baseline: src\/components\/v3\/vendor\/synthetic\.tsx \(0 → 1\)/);
+  assert.equal(r5(repro, APPROVE_RAW).status, 0, "only an explicit approval line lets it through");
+});
+
+test("R5 fails closed: a reformatted or unrecognised list line, or a list renamed/copied into place, is growth", () => {
+  const oneLine = [`diff --git a/${RULE} b/${RULE}`, `--- a/${RULE}`, `+++ b/${RULE}`, "@@ -1,4 +1 @@", "-[", '-  "a",', '-  "b"', "-]", '+["a", "b", "c"]', ""].join("\n");
+  let r = r5(oneLine);
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /unrecognised line in an exemption list/);
+  r = r5(["diff --git a/x.json b/config/exemptions/r16-rule-pending.json", "similarity index 100%", "rename from x.json", `rename to ${RULE}`, ""].join("\n"));
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /renamed or copied into an exemption list path/);
+  // A list file that is deleted, or a file that is not a list, never counts.
+  assert.equal(r5(["diff --git a/src/a.json b/src/a.json", "--- a/src/a.json", "+++ b/src/a.json", "@@ -1 +1 @@", '-  "a": 1', '+  "a": 9', ""].join("\n")).status, 0);
+});
+
+test("R5 on a real git history: HEAD against the merge-base with the base branch; base === head passes", () => {
+  const repo = mkdtempSync(join(tmpdir(), "check-pr-rules-r5-"));
+  const g = (...a) => spawnSync("git", ["-C", repo, ...a], { encoding: "utf8" });
+  g("init", "-q", "-b", "main"); g("config", "user.email", "t@example.com"); g("config", "user.name", "t");
+  mkdirSync(join(repo, "scripts")); mkdirSync(join(repo, "config/exemptions"), { recursive: true });
+  copyFileSync("scripts/check-pr-rules.mjs", join(repo, "scripts/check-pr-rules.mjs"));
+  writeFileSync(join(repo, RAW), `${JSON.stringify(FROZEN, null, 2)}\n`);
+  g("add", "-A"); g("commit", "-qm", "base");
+  const run = (base, prBody) => spawnSync("node", ["scripts/check-pr-rules.mjs", "--r5-only", "--base", base, "--head", "HEAD", "--pr-body", prBody], { cwd: repo, encoding: "utf8" });
+  assert.equal(run("main", "").status, 0, "base === head: nothing to compare");
+  g("checkout", "-qb", "feat");
+  writeFileSync(join(repo, RAW), `${JSON.stringify({ ...FROZEN, "src/app/x.css": 2 }, null, 2)}\n`);
+  g("commit", "-qam", "grow");
+  // main moves on independently; the merge-base, not main's tip, is the comparison point.
+  g("checkout", "-q", "main"); writeFileSync(join(repo, "other.txt"), "x\n"); g("add", "-A"); g("commit", "-qm", "main moves"); g("checkout", "-q", "feat");
+  let r = run("main", "");
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout + r.stderr, /raw-colour-baseline: src\/app\/x\.css \(0 → 2\)/);
+  r = run("main", "Exemption-Approved: raw-colour-baseline — Ron 2026-11-30\n");
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  writeFileSync(join(repo, RAW), `${JSON.stringify({ "src/app/globals.css": 103 }, null, 2)}\n`);
+  g("commit", "-qam", "shrink below base");
+  assert.equal(run("main", "").status, 0, "net of the branch: a shrink against the merge-base");
 });
