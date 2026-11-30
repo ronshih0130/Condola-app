@@ -7,7 +7,7 @@ import type { Locale } from "../index";
 const copy = {
   "zh-TW": {
     fill: "填估價",
-    empty: "這一案還沒有估價。",
+    empty: "本案尚無估價。",
     amount: "金額",
     submittedAt: "送出時間",
     content: "內容",

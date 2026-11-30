@@ -195,7 +195,8 @@ test("SH-NONAME ready and SH-SANDBOX supporting line; English copy remains reada
   const html = render({ session: { ...session, name: "  " } });
   assert.match(html, /<h1[^>]*>今天有 4 件待你處理。<\/h1>/); assert.doesNotMatch(html, /早，|fixture@/);
   const sandbox = render({ session: { ...session, environment: "sandbox" } });
-  assert.match(sandbox, /這裡的人名、地址和金額都是範例。/); assert.doesNotMatch(sandbox, /另外 2 件在等租客/);
+  // Spec-Change: hub tone-formal-r16.md § 第 16b 輪 (Ron 2026-11-30 「A 全部照建議改 (Recommended)」): pre-r16 3.0 strings, built pages too.
+  assert.match(sandbox, /此處的人名、地址和金額皆為範例。/); assert.doesNotMatch(sandbox, /另外 2 件在等租客/);
   const english = render({ session: { ...session, locale: "en" } });
   assert.match(english, /Good morning, 王怡君/); assert.match(english, /Waiting for the tenant 陳先生 to report again/);
   assert.doesNotMatch(english, /\{count\}|\{name\}|\{month\}|\{amount\}/);

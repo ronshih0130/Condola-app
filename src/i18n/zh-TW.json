@@ -2327,7 +2327,7 @@
  "es_SRCH_reason": "換個關鍵字，或清除搜尋。",
  "es_SRCH_action": "清除搜尋",
  "es_DASH_pay_title": "還沒有繳租紀錄",
- "es_DASH_pay_reason": "還沒有租約，所以還沒有人要繳租。租約生效後就會開始記錄。",
+ "es_DASH_pay_reason": "尚無租約，因此尚無應繳租金。租約生效後即會開始記錄。",
  "es_DASH_lease_title": "尚無租約",
  "es_DASH_lease_reason": "補上租約後，快到期的租約會提早出現在這裡。",
  "es_DASH_C_pay_title": "這個月都繳清了",

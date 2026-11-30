@@ -21,7 +21,8 @@ const DROPPED = /這筆估價超過公司門檻|可依約定開工|>範圍<|>送
 
 test("P52: every new string is verbatim from the approved frames and ACs, with en key parity", () => {
   const expected = {
-    fill: "填估價", empty: "這一案還沒有估價。", amount: "金額", submittedAt: "送出時間", content: "內容",
+    // Spec-Change: hub tone-formal-r16.md § 第 16b 輪 (Ron 2026-11-30 「A 全部照建議改 (Recommended)」): pre-r16 3.0 strings, built pages too.
+    fill: "填估價", empty: "本案尚無估價。", amount: "金額", submittedAt: "送出時間", content: "內容",
     hint: "金額超過公司門檻的話，送出後會先給屋主核准。", submit: "送出估價", submitVersion: "送出第 {n} 版", cancel: "取消",
     compareLead: "核准前可以再送一版，兩版都可以對照。", version: "第 {n} 版", vendorVersion: "{vendor} 第 {n} 版", current: "（目前）",
     rowVersion: "版本", rowApprovedVersion: "核准版本", rowStatus: "狀態",
@@ -34,7 +35,7 @@ test("P52: every new string is verbatim from the approved frames and ACs, with e
   assert.deepEqual(Object.keys(vendorEstimateCopy("en")).sort(), Object.keys(zh).sort());
   assert.deepEqual(Object.keys(estimateStateCopy("en")).sort(), Object.keys(states).sort());
   for (const [key, value] of Object.entries({ leadFill: "已接案。先填估價，或直接處理。", beforePhoto: "拍處理前照片",
-    leadApproved: "估價已核准，下一步：跟租客約時間。", photosEmpty: "這一組還沒有照片。" })) assert.equal(caseZh[key as keyof typeof caseZh], value, key);
+    leadApproved: "估價已核准，下一步：跟租客約時間。", photosEmpty: "此組尚無照片。" })) assert.equal(caseZh[key as keyof typeof caseZh], value, key);
 });
 
 const estimateView = (props: Partial<VendorEstimateViewProps> = {}) => renderToStaticMarkup(<VendorEstimateView locale="zh-TW" token={token}
@@ -47,7 +48,7 @@ const cards = [
 
 test("VEN-19-AC5: est-empty, est-loading (no amount, never NT$0) and est-error in place", () => {
   const empty = estimateView();
-  for (const text of ["這一案還沒有估價。", ">填估價<", `/v/${token}/estimate?compose=1`, "<svg"]) assert.ok(empty.includes(text), text);
+  for (const text of ["本案尚無估價。", ">填估價<", `/v/${token}/estimate?compose=1`, "<svg"]) assert.ok(empty.includes(text), text);
   assert.equal(solids(empty), 1);
   assert.doesNotMatch(empty, /送出金額和範圍後/);
   const loading = renderToStaticMarkup(<EstimateSkeleton />);
@@ -144,7 +145,7 @@ test("VEN-20-AC3: an empty photo group says so on an open case; a closed case ke
   const base = { company: "安居物業", closed: false, decision: "accepted" as const, agreedCompletionOn: null, scheduledOn: null, ownerWaitVersion: null,
     estimates: true, photos: [], estimate: null };
   const open = renderToStaticMarkup(<VendorCasePhotos locale="zh-TW" token={token} heading="h" phase="before" value={base} messages={messages} />);
-  assert.ok(open.includes("這一組還沒有照片。"));
+  assert.ok(open.includes("此組尚無照片。"));
   const closed = renderToStaticMarkup(<VendorCasePhotos locale="zh-TW" token={token} heading="h" phase="before" value={{ ...base, closed: true }} messages={messages} />);
   assert.doesNotMatch(closed, /這一組還沒有照片/);
 });

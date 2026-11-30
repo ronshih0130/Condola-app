@@ -6,7 +6,7 @@ const copy = {
   "zh-TW": {
     // rec-type1-preview
     previewTitle: "預覽簽收單", previewHeading: "簽收單／完工明細預覽", notTax: "本文件非稅務憑證",
-    markStatement: "完工明細（非稅務憑證）", previewNote: "這是預覽，還沒開立，因此還沒有編號。",
+    markStatement: "完工明細（非稅務憑證）", previewNote: "此為預覽，尚未開立，因此尚無編號。",
     issuer: "開立人", buyer: "買受人", amount: "金額", number: "編號", noNumber: "（預覽不占號）",
     signLine: "開立人：{name}（簽收單不蓋章）",
     withholding: "若付款方是公司：扣繳與列單是公司在系統外的義務，系統不代為處理，也不開扣繳憑單。我們不收、不印身分證。",
@@ -15,7 +15,7 @@ const copy = {
     receiptTitle: "普通收據", receiptCrumb: "{job} › 收據", evidence: "已關聯的證據", markReceipt: "收據", billedTo: "開給",
     paperCard: "紙本收據", paperEntry: "上傳紙本收據", paperCrumb: "{job} › 上傳紙本收據",
     paperSibling: "紙本收據會和電子收據 {number} 放在一起，不會取代它，也不會多算一筆費用。",
-    paperZone: "點這裡上傳收據照片或 PDF", paperFile: "檔案 {name}", upload: "上傳", cancel: "取消", paperDone: "已上傳紙本收據",
+    paperZone: "點此上傳收據照片或 PDF", paperFile: "檔案 {name}", upload: "上傳", cancel: "取消", paperDone: "已上傳紙本收據",
     // DOC-VOID (m-docs)
     documents: "文件", markVoid: "已作廢", statementTitle: "完工明細",
     // GS-02

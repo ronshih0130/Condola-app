@@ -53,14 +53,15 @@ test("R1-BANK labels/actions, exactly one solid primary, counts and upload scope
     { ...row, id: "bank3", candidates: sameDay, candidateState: bankCandidateState(sameDay) },
     { ...row, id: "bank4", candidates: [], candidateState: bankCandidateState([]) }];
   const html = renderToStaticMarkup(<View data={{ ...ready, rows }} locale="zh-TW" />);
-  for (const text of ["5 月銀行明細共 42 筆，36 筆已對帳，4 筆待你查看。", "三項皆相符，尚未確認", "有 2 筆可能", "同一天同金額有 2 筆", "沒有對得上的帳單", "確認配對", "不是這筆", "選一筆", "手動配對", "本組織未封存帳戶，不限月份。", "Synthetic memo", "INV-1", "2030-04"]) assert.ok(html.includes(text), text);
+  // Spec-Change: hub tone-formal-r16.md § 第 16b 輪 (Ron 2026-11-30 「A 全部照建議改 (Recommended)」): pre-r16 3.0 strings, built pages too.
+  for (const text of ["5 月銀行明細共 42 筆，36 筆已對帳，4 筆待你查看。", "三項皆相符，尚未確認", "有 2 筆可能", "同一天同金額有 2 筆", "沒有對得上的帳單", "確認配對", "不是此筆", "選一筆", "手動配對", "本組織未封存帳戶，不限月份。", "Synthetic memo", "INV-1", "2030-04"]) assert.ok(html.includes(text), text);
   assert.equal((html.match(/class="btn pri"/g) ?? []).length, 1);
   assert.equal((html.match(/data-testid="bank-row"/g) ?? []).length, 4);
   assert.doesNotMatch(html, /onclick=|自動配對|自動確認/);
   const en = renderToStaticMarkup(<View data={ready} locale="en" />); assert.match(en, /All three match, not confirmed yet/);
   for (const status of ["matched", "ignored"] as const) {
     const done = renderToStaticMarkup(<View data={{ ...ready, rows: [{ ...row, status }] }} locale="zh-TW" />);
-    assert.doesNotMatch(done, /<button[^>]*>確認配對|<button[^>]*>不是這筆/);
+    assert.doesNotMatch(done, /<button[^>]*>確認配對|<button[^>]*>不是此筆/);
   }
 });
 

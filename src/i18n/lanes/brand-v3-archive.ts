@@ -12,7 +12,7 @@ export function archiveV3Copy(locale:string) {
   confirm:'封存後不會出現在日常列表、今天和搜尋中。歷史都還在，管理者可以還原。',
   inherit:'封存物件後，底下的單位和房間也會因上層封存而隱藏。',
   unknownActor:'未確認的成員',unknownDate:'日期尚未確認',
-  ownerUnavailable:'屋主封存尚未提供，這裡只顯示既有封存紀錄。',
+  ownerUnavailable:'屋主封存尚未提供，此處僅顯示既有封存紀錄。',
   // P52 (PENDING-RON PR-018): non-lease blocker action labels; sentences reuse archiveCopy.
   signingAction:'查看簽署',repairAction:'查看維修',dispatchAction:'查看派工',utilityAction:'查看水電作業',
   // MGT-112 loading/error conventions, reused by the adjacent property page.
