@@ -1,4 +1,5 @@
 import React from "react";
+import { launchMountedBrowser } from "./mounted-browser";
 import { renderToStaticMarkup } from "react-dom/server";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -43,13 +44,10 @@ export function listSlots(node: React.ReactNode): React.ComponentProps<typeof Re
 }
 
 /** Same browser choice as the repo's existing mounted tests (b059, b077, b124): Playwright's bundled Chromium when
- * installed, else system Chrome by path, always headless. Forcing `channel: "chrome"` crashes on the CI runner account. */
+ * installed, else system Chrome by path, always headless. Forcing `channel: "chrome"` crashes on the CI runner account.
+ * LPQ-77: the shared launcher (mounted-browser.ts) adds the code-sign-clone fix and a bounded launch. */
 export async function launchListBrowser() {
-  const { chromium } = await import("playwright");
-  const { existsSync } = await import("node:fs");
-  const system = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-  const executablePath = existsSync(chromium.executablePath()) ? undefined : system;
-  return chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
+  return launchMountedBrowser();
 }
 
 // Spec-Change: 07-brand/brand-3.0-1113/data-components-spec.md §5: only status tag presentation may differ.
