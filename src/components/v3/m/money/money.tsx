@@ -19,9 +19,11 @@ import { RoleAvatar } from "../../role-avatar";
 import { CompletionCheck } from "../../completion-check";
 import { WideStatus } from "../wide-status";
 import type { LeaseEndView } from "./lease-end";
+import { fill, mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
+import { RejectedToast } from "./rejected-toast";
 
 const tabs = ["all", "yours", "overdue", "future", "paid"] as const;
-export function MoneyPage({ session, month, tab, bills, reports, error, cursor, notice: landingNotice, highlight, changes, leaseEnd, payConfirm = false, panel = null, emptyMonth = null }: {
+export function MoneyPage({ session, month, tab, bills, reports, error, cursor, notice: landingNotice, highlight, changes, leaseEnd, payConfirm = false, panel = null, emptyMonth = null, rejectedToast = false }: {
   session: Session; month: string; tab: MoneyTab; bills: MoneyBills; reports: MoneyReports; error?: string; cursor?: string;
   /** B-064 PLT-43-AC8: a notification landing's line and the bill row (lease) to highlight; absent → unchanged. */
   notice?: React.ReactNode; highlight?: string;
@@ -35,6 +37,8 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
   panel?: React.ReactNode;
   /** B-057 S4 (MGT-126-AC6): the line for a month with no bills, e.g. 「11 月沒有應繳的帳單。」 (set with payConfirm). */
   emptyMonth?: string | null;
+  /** MGT-169-AC3 (R35-REJ-DONE, set with payConfirm): the one-shot 「此筆回報未通過，租客會在 App 看到原因。」. */
+  rejectedToast?: boolean;
 }) {
   const locale: Locale = session.locale, copy = moneyPageCopy(locale), t = makeT(locale);
   const summaryCopy = moneySummaryCopy(locale);
@@ -53,6 +57,9 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
     return text(key, { date: date(day), time });
   };
   const edited = (report: MoneyMonthReport) => changes?.edited[report.id] ? when("editedLine", changes.edited[report.id]) : null;
+  // MGT-169-AC3: 「回報未通過・{日期}」 (organization calendar) on a row with no pending report; only with payConfirm.
+  const rejectedAt = (bill: MoneyMonthBill) => payConfirm && zone && changes?.rejected?.[bill.leaseId] ? changes.rejected[bill.leaseId] : null;
+  const rejectedLine = (at: string) => fill(mgt169Copy(locale).rejectedLine, { date: date(new Intl.DateTimeFormat("en-CA", { timeZone: zone!, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(at))) });
   const wide = !panel && locale === "zh-TW" && bills.state === "ready" && bills.filteredTotals !== undefined;
   const primary = tab === "yours" ? reports : bills;
   const nextCursor = primary.state === "ready" ? primary.nextCursor : null;
@@ -137,7 +144,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
           tenant={displaySampleName(bill.tenantName ?? "")} logHref={`${moneyHref(month, tab, cursor)}&log=${bill.leaseId}#bill-${bill.leaseId}`} /> : null}
         action={report => payConfirm ? <Link data-focus-key={`${report.id}:confirm`} className="btn o" href={`${moneyHref(month, tab, cursor)}&confirm=${encodeURIComponent(report.id)}`} scroll={false}>{copy.confirm}</Link>
           : <form action={actionConfirmPayment}><input type="hidden" name="paymentId" value={report.id} /><input type="hidden" name="returnTo" value={returnTo} /><button data-focus-key={`${report.id}:confirm`} className="btn o" type="submit">{copy.confirm}</button></form>}
-        source={(bill, items) => <>{items.length ? (items.map(edited).find(Boolean) ?? copy.tenantReport) : "—"}
+        source={(bill, items) => <>{items.length ? (items.map(edited).find(Boolean) ?? copy.tenantReport) : rejectedAt(bill) ? <span data-testid="money-rejected">{rejectedLine(rejectedAt(bill)!)}</span> : "—"}
           {items.some(item => item.bankTransactionId) ? `・${copy.bank}` : ""}
           {changes?.withdrawn[bill.leaseId] && <span className="v3-money-sub">{when("withdrawnLine", changes.withdrawn[bill.leaseId])}</span>}
           {leaseEnd && <div className="v3-wide-stop-notes"><leaseEnd.ui.Chip bill={bill} locale={locale} /></div>}</>} />}
@@ -167,7 +174,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
                 })}</span>}</td>
               {/* B-117 AC9b: the reader (app.b117_withdrawn_notices) alone decides suppression (a later report for this row, or 7
                   days); an earlier report still pending on the row keeps its own line and the notice shows beside it. */}
-              <td data-label={copy.source}>{items.length ? (items.map(edited).find(Boolean) ?? copy.tenantReport) : changes?.withdrawn[bill.leaseId] ? null : "—"}
+              <td data-label={copy.source}>{items.length ? (items.map(edited).find(Boolean) ?? copy.tenantReport) : rejectedAt(bill) ? <span data-testid="money-rejected">{rejectedLine(rejectedAt(bill)!)}</span> : changes?.withdrawn[bill.leaseId] ? null : "—"}
                 {items.some(item => item.bankTransactionId) ? `・${copy.bank}` : ""}
                 {changes?.withdrawn[bill.leaseId] ? <span className={items.length ? "v3-money-sub" : undefined} data-testid="money-withdrawn">{when("withdrawnLine", changes.withdrawn[bill.leaseId])}</span> : null}</td>
               <td data-label={copy.turn}>{items.map(reportDetails)}{reportReady && !items.length && (bill.status === "overdue" || bill.status === "due_today" || bill.status === "partial") &&
@@ -182,5 +189,8 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
       </table>
     </ResponsiveList>
     {panel}
+    {payConfirm && rejectedToast ? <>
+      {/* eslint-disable-next-line @next/next/no-css-tags */}
+      <link rel="stylesheet" href="/brand/v3/mgt169.css" /><RejectedToast message={mgt169Copy(locale).rejectedToast} /></> : null}
   </div>;
 }

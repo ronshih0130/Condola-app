@@ -2230,6 +2230,8 @@ export async function rejectPayment(session: Session, paymentId: string, reason:
   session = await guardEffectiveSession(session, "pay.record");
   assertStaff(session, ["admin", "manager", "accountant"], "pay.record");
   if (!reason.trim()) throw new FlowError("errors.required");
+  // MGT-169-AC2: the tenant sees the reason (TEN-53-AC5); at most 500 characters, as people count them (code points).
+  if (Array.from(reason.trim()).length > 500) throw new FlowError("errors.reasonTooLong");
   await retryPaymentRowBusy(() => tx(session.userId, async (client) => withEffectiveAuthority(client, session, "pay.record", async () => {
     await assertCustomAuthorityOn(client, session, "pay.record");
     const initial=await maybe<{lease_id:string}>(client,`SELECT lease_id::text FROM payments WHERE id=$1 AND org_id=$2`,[paymentId,session.orgId]);

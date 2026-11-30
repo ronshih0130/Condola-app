@@ -949,6 +949,7 @@
  "i_occupied": "這個房間在該期間已經有租約。",
  "i_pay_state": "這筆繳款不能再變更。",
  "i_pay_changed_by_tenant": "租客剛改了這筆回報，請重新整理再看一次。",
+ "i_reject_reason_too_long": "原因最多 500 字。",
  "i_report_confirmed": "{company}剛確認了這筆，不能再改。",
  "i_room_lease_exists": "此房間在 {start}–{end} 已有租約",
  "i_match_state": "這筆建議不能核准。",

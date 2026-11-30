@@ -212,6 +212,37 @@ SELECT c.today::text, c.timezone,
            FROM invoices WHERE org_id = $1 AND status IN ('open','partially_paid') GROUP BY currency) o) AS outstanding
   FROM calendar c`;
 
+/**
+ * MGT-169-AC3 (R35-REJ-DONE; daily_ops_pay_confirm ON only): 「回報未通過・{日期}」 on the 來源 cell. Per bill row of the
+ * selected month: the lease's latest rejected tenant report, attached the way a pending one is (its own allocations,
+ * else the lease's oldest unpaid row in its currency), until a newer report or payment arrives on that lease. The
+ * date is when it was rejected: a rejected payment is terminal, so its updated_at is the rejection time.
+ * Read only, on the same population as the month page. $1 org, $2 first day of the month, $3 one captured instant.
+ */
+export const REJECTED_LINES_SQL = `${POPULATION_SQL}, rejected_reports AS (
+  SELECT DISTINCT ON (p.lease_id) p.id, p.lease_id, p.currency::text AS currency, p.updated_at
+    FROM payments p WHERE p.org_id = $1 AND p.source = 'tenant_portal' AND p.status = 'rejected'
+   ORDER BY p.lease_id, p.updated_at DESC, p.id DESC
+), rejected_targets AS (
+  SELECT r.id, r.lease_id AS report_lease, r.updated_at, i.lease_id, i.month
+    FROM rejected_reports r JOIN payment_allocations pa ON pa.payment_id = r.id AND pa.org_id = $1
+    JOIN eligible_invoices i ON i.id = pa.invoice_id
+  UNION ALL
+  SELECT r.id, r.lease_id, r.updated_at, b.lease_id, b.month
+    FROM rejected_reports r
+    CROSS JOIN LATERAL (
+      SELECT b.lease_id, b.month FROM bill_rows b
+       WHERE b.lease_id = r.lease_id AND b.currency = r.currency AND b.confirmed < b.total
+       ORDER BY b.due_date, b.month, b.lease_id LIMIT 1
+    ) b
+   WHERE NOT EXISTS (SELECT 1 FROM payment_allocations pa WHERE pa.org_id = $1 AND pa.payment_id = r.id)
+)
+SELECT DISTINCT ON (t.lease_id) t.lease_id::text AS lease_id, to_char(t.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at
+  FROM rejected_targets t
+ WHERE t.month = $2::date
+   AND NOT EXISTS (SELECT 1 FROM payments q WHERE q.org_id = $1 AND q.lease_id = t.report_lease AND q.id <> t.id AND q.created_at > t.updated_at)
+ ORDER BY t.lease_id, t.updated_at DESC`;
+
 // $4 status, $5 last due date, $6 last lease id, $7 lookahead limit.
 export const BILLS_LIST_SQL_FOR_TEST = `${POPULATION_SQL}
 SELECT b.lease_id::text AS "leaseId", to_char(b.month, 'YYYY-MM') AS month, b.place,

@@ -35,6 +35,8 @@ export const ERRORS: Record<string, string> = {
   "errors.paymentState": "i_pay_state",
   // B-117 Round 10 batch 2 Q39 (staff, confirm and reject) and TEN-53-AC8 (tenant); Ron 2026-11-21 ~18:45 PT 「all choose A」.
   "errors.paymentChangedByTenant": "i_pay_changed_by_tenant",
+  // MGT-169-AC2 (Ron 2026-11-29, Round 35 「A 全部核准 (Recommended)」): a 不通過 reason over 500 characters.
+  "errors.reasonTooLong": "i_reject_reason_too_long",
   "errors.reportConfirmed": "i_report_confirmed",
   "errors.proxyOwnerConfirmRequired": "i_forbidden",
   // P52 approved by Ron 2026-11-15 20:44 PT (PENDING-RON PR-023); #181 proxy key removed by revert.

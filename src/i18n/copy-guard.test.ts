@@ -137,11 +137,19 @@ function withoutR26ReminderCopy(source: string, rel: string) {
   return source;
 }
 
+// MGT-169 R35-BILL-DONE (07-brand/brand-3.0-1113/screens.md § Round 35; stories.md MGT-169-AC7; Ron 2026-11-29
+// 「A 全部核准 (Recommended)」): the outline button 「前往收款」, one exact line in its lane only.
+function withoutR35ToMoney(source: string, rel: string) {
+  const exact = '  toMoney: "前往收款",';
+  if (rel !== "src/i18n/lanes/brand-v3-mgt169.ts" || source.split(exact).length !== 2) return source;
+  return source.split("\n").map(line => line === exact ? "" : line).join("\n");
+}
+
 function hitsFor(words: string[]) {
   const hits: string[] = [];
   for (const file of sourceFiles()) {
     const rel = relative(root, file);
-    const text = withoutR26ReminderCopy(withoutR5TeamRole(withoutVendorDocsIssue(withoutApprovedReportRentNames(withoutOwnStatus(withoutManagerAreaName(withoutV3StopNote(withoutApprovedDepositCopy(decode(read(file)), rel), rel), rel), rel), rel), rel), rel), rel);
+    const text = withoutR35ToMoney(withoutR26ReminderCopy(withoutR5TeamRole(withoutVendorDocsIssue(withoutApprovedReportRentNames(withoutOwnStatus(withoutManagerAreaName(withoutV3StopNote(withoutApprovedDepositCopy(decode(read(file)), rel), rel), rel), rel), rel), rel), rel), rel), rel);
     if (file.endsWith(".json")) {
       const data = JSON.parse(text) as Record<string, unknown>;
       for (const [key, value] of Object.entries(data)) {

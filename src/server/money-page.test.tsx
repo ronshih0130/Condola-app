@@ -16,6 +16,7 @@ import postcss from "postcss";
 import * as i18n from "../i18n";
 import * as copy from "../i18n/lanes/brand-v3-money";
 import * as brand from "../i18n/lanes/brand-v3";
+import * as mgt169 from "../i18n/lanes/brand-v3-mgt169";
 import * as center from "../i18n/lanes/notification-center";
 import * as format from "./format";
 import * as perms from "./perms";
@@ -55,6 +56,8 @@ const view = compile(source("src/components/v3/m/money/money.tsx"), {
   "../../../../server/perms": perms, "../../../../server/format": format, "../../../../server/sandbox-data": { displaySampleName: (name: string) => name },
   "../../../ui": { ErrorBanner: ({ error }: { error?: string }) => error ? <p>{error}</p> : null },
   "../../role-avatar": { RoleAvatar }, "../../completion-check": { CompletionCheck }, "../wide-status": { WideStatus },
+  // MGT-169-AC3 (harness only, no assertion changed): the 來源 line copy and the toast, both ON-only.
+  "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "./rejected-toast": { RejectedToast: () => null },
 }).MoneyPage as typeof View;
 function bill(status: MoneyMonthBill["status"], leaseId = status): MoneyMonthBill {
   return { leaseId, status, month: "2026-11", place: `Property ${leaseId}`, tenantName: `Tenant ${leaseId}`, currency: "TWD", dueDate: "2026-11-10", propertyToday: "2026-11-14", totalMinor: "3200000", confirmedMinor: status === "paid" ? "3200000" : "1000000", remainingMinor: status === "paid" ? "0" : "2200000" };

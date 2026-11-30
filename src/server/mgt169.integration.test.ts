@@ -1,0 +1,241 @@
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import test from "node:test";
+import { Client } from "pg";
+import { buildStoredConsent } from "./consent";
+import { recordPayment } from "./domain";
+import { changeTenantReport } from "./b117-report-change";
+import { moneyMonthChangeLines } from "./b117-money-lines";
+import { moneyMonthBills } from "./b3-money-month";
+import { tenantPayView } from "./b090-tenant-pay";
+import { rejectReport } from "./b169-reject";
+import { billPostingEnabledForOrg, billPreviewEnabledForOrg, billsView, generateBills, readBillPreview, type BillPreview } from "./b169-bills";
+import { ORG_ID, USERS } from "./ids";
+import { resetAndSeed } from "./seed";
+import { cloneTestDatabase } from "./test-database-clone";
+import { disposableDbUrl } from "./test-disposable-db";
+import type { Session } from "./types";
+
+// MGT-169 (J3 rent pilot gaps; Round 35) on a cloned disposable database: the real rejectPayment writer behind
+// rejectReport (reason stored, the tenant reads it in the app, the 來源 line, zero outbound, the B-117 race), and the real
+// B-008 preview and writer behind 帳單預覽 (P-ADM / P-ACC only, flags OFF write nothing, retry generates only the missing
+// leases, never a duplicate, zero outbound). Synthetic data only.
+disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
+let db: Client;
+const staff = {} as Record<"admin" | "manager" | "accountant" | "maintenance", Session>;
+
+async function flags(over: { report?: boolean; previews?: boolean; posting?: boolean } = {}) {
+  const on = { brand_v2: true, brand_v3: true, tenant_report_edit: over.report ?? true, tenant_payment_history: true,
+    payment_results_v2: false, notification_center_v2: false, billing_previews: over.previews ?? false, monthly_rent_posting: over.posting ?? false };
+  await db.query("UPDATE organizations SET feature_flags = feature_flags || $2::jsonb WHERE id = $1", [ORG_ID, JSON.stringify(on)]);
+  for (const key of ["tenant_report_edit", "tenant_payment_history", "payment_results_v2", "notification_center_v2", "billing_previews", "monthly_rent_posting"] as const)
+    await db.query(`INSERT INTO platform_settings(key, value) VALUES ($3, jsonb_build_object('enabled', $2::boolean, 'allowed_org_ids', jsonb_build_array($1::text)))
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [ORG_ID, on[key], key]);
+}
+async function staffSession(role: keyof typeof staff): Promise<Session> {
+  const sessionId = randomUUID(), consent = buildStoredConsent("signup");
+  await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [sessionId, USERS[role], randomUUID()]);
+  await db.query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5)", [USERS[role], consent.accepted_at, consent.terms_version, consent.privacy_version, consent.source]);
+  return { userId: USERS[role], sessionId, email: "", name: role, kind: "staff", role, orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null, consent };
+}
+async function tenant() {
+  const userId = randomUUID(), sessionId = randomUUID(), consent = buildStoredConsent("signup");
+  await db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [userId, `${randomUUID()}@example.test`]);
+  await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [sessionId, userId, randomUUID()]);
+  await db.query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5)", [userId, consent.accepted_at, consent.terms_version, consent.privacy_version, consent.source]);
+  const contact = (await db.query<{ id: string }>("INSERT INTO contacts(org_id,user_id,is_tenant,display_name) VALUES($1,$2,true,'Synthetic tenant') RETURNING id::text", [ORG_ID, userId])).rows[0].id;
+  const s: Session = { userId, sessionId, email: "", name: "Synthetic", kind: "tenant", role: null, orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null, consent };
+  return { s, contact };
+}
+/** A TWD by-room lease with one primary tenant and two open NT$1,000 rent bills, April and May 2090 (not due yet). */
+async function reportLease() {
+  const a = await tenant();
+  const p = (await db.query<{ id: string }>("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW','TWD','Asia/Taipei') RETURNING id::text", [ORG_ID, `R35 ${randomUUID()}`])).rows[0].id;
+  const u = (await db.query<{ id: string }>("INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,'Floor','by_room') RETURNING id::text", [ORG_ID, p])).rows[0].id;
+  const room = (await db.query<{ id: string }>("INSERT INTO rooms(org_id,unit_id,label) VALUES($1,$2,'A') RETURNING id::text", [ORG_ID, u])).rows[0].id;
+  const l = (await db.query<{ id: string }>("INSERT INTO leases(org_id,property_id,unit_id,target_room_id,status,esign_status,start_date,end_date,currency,rent_amount_minor) VALUES($1,$2,$3,$4,'active','imported','2090-01-01','2090-12-31','TWD',0) RETURNING id::text", [ORG_ID, p, u, room])).rows[0].id;
+  await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, l, a.contact]);
+  for (const [period, due] of [["2090-04-01", "2090-04-05"], ["2090-05-01", "2090-05-05"]]) {
+    const id = (await db.query<{ id: string }>("INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,'TWD',$5,$6,'open') RETURNING id::text", [ORG_ID, p, l, randomUUID(), due, period])).rows[0].id;
+    await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic rent',100000,100000)", [ORG_ID, id]);
+  }
+  return { a, lease: l };
+}
+const report = async (s: Session, leaseId: string) => (await recordPayment(s, { leaseId, amountMajor: 500, paidOn: "2090-04-03", last5: "12345", reference: "" })).paymentId;
+const payment = async (id: string) => (await db.query<{ status: string; reason: string | null }>("SELECT status::text, rejected_reason AS reason FROM payments WHERE id=$1", [id])).rows[0];
+const OUTBOUND = ["app.b028_notification_events", "app.b028_delivery_attempts", "app.b028_center_events", "app.b028_center_recipients", "app.b033_push_reservations",
+  "app.b010_source_events", "app.b017_occurrences", "public.line_push_usage", "public.notifications", "public.deliveries", "public.email_log"];
+async function outbound() {
+  const out: Record<string, number> = {};
+  for (const t of OUTBOUND) out[t] = (await db.query<{ n: number }>(`SELECT count(*)::int n FROM ${t}`)).rows[0].n;
+  return out;
+}
+const lines = (s: Session, month: string) => moneyMonthChangeLines(s, { month, reportIds: [], rejected: true });
+
+test.before(async () => {
+  clone = await cloneTestDatabase();
+  db = new Client({ connectionString: process.env.DATABASE_URL });
+  await db.connect();
+  const demo = process.env.DEMO_MODE, k = process.env.ID_DOC_ENCRYPTION_KEY;
+  try {
+    process.env.DEMO_MODE = "true";
+    process.env.ID_DOC_ENCRYPTION_KEY = randomBytes(32).toString("hex");
+    await resetAndSeed();
+  } finally {
+    if (demo === undefined) delete process.env.DEMO_MODE; else process.env.DEMO_MODE = demo;
+    if (k === undefined) delete process.env.ID_DOC_ENCRYPTION_KEY; else process.env.ID_DOC_ENCRYPTION_KEY = k;
+  }
+  delete process.env.BRAND_V2;
+  for (const role of ["admin", "manager", "accountant", "maintenance"] as const) staff[role] = await staffSession(role);
+});
+test.after(async () => { try { if (db) await db.end(); } finally { await clone?.cleanup(); } });
+
+test("MGT-169-AC3: 確認不通過 stores the reason, the tenant reads it in the app, the row returns to its status with 回報未通過, and nothing is sent", async () => {
+  await flags();
+  const f = await reportLease();
+  const id = await report(f.a.s, f.lease);
+  const april = async () => (await moneyMonthBills(staff.manager, { month: "2090-04" })) as Extract<Awaited<ReturnType<typeof moneyMonthBills>>, { state: "ready" }>;
+  assert.equal((await april()).rows.find(r => r.leaseId === f.lease)?.status, "reported");
+  const before = await outbound();
+  const reason = "金額是 NT$500，本月應繳 NT$1,000，請補繳差額後重新回報。";
+  assert.deepEqual(await rejectReport(staff.manager, { paymentId: id, reason: `  ${reason}  ` }), { ok: true });
+  assert.deepEqual(await payment(id), { status: "rejected", reason });
+  assert.deepEqual(await outbound(), before, "P56: no notification, delivery, push, email or source event is queued");
+  // The row is back to its own status by precedence (no new status: 2090 is not due yet, so 未到期) and the 來源 line
+  // names the rejection.
+  assert.equal((await april()).rows.find(r => r.leaseId === f.lease)?.status, "future");
+  const changes = await lines(staff.accountant, "2090-04");
+  assert.ok(changes.rejected?.[f.lease], "回報未通過・{日期} on the April row");
+  assert.equal((await lines(staff.accountant, "2090-05")).rejected?.[f.lease], undefined, "only on the row the report was attached to");
+  assert.equal((await moneyMonthChangeLines(staff.accountant, { month: "2090-04", reportIds: [] })).rejected, undefined, "OFF: the reader does not run the query");
+  // TEN-53-AC5: 待你處理・重新回報 with the reason, in the app only.
+  const view = await tenantPayView(f.a.s, f.lease);
+  assert.equal(view.state, "ready"); if (view.state !== "ready") return;
+  assert.equal(view.redo?.reason, reason);
+  assert.equal(view.pay.canReport, true);
+  // A retry after a lost reply is a success and writes nothing again.
+  const audit = async () => Number((await db.query<{ n: string }>("SELECT count(*)::text n FROM audit_log WHERE table_name='payments' AND row_id=$1", [id])).rows[0].n);
+  const audited = await audit();
+  assert.deepEqual(await rejectReport(staff.admin, { paymentId: id, reason: "another" }), { ok: true });
+  assert.deepEqual(await payment(id), { status: "rejected", reason }, "the first reason is kept");
+  assert.equal(await audit(), audited);
+  // A new report replaces the line until it is handled.
+  await report(f.a.s, f.lease);
+  assert.equal((await lines(staff.accountant, "2090-04")).rejected?.[f.lease], undefined, "a newer report hides 回報未通過");
+  assert.deepEqual(await outbound(), before);
+});
+
+test("MGT-169-AC2: an empty or over-500-character reason writes nothing; 500 characters (emoji count once) are accepted; maintenance cannot reject", async () => {
+  await flags();
+  const f = await reportLease();
+  const id = await report(f.a.s, f.lease);
+  assert.deepEqual(await rejectReport(staff.admin, { paymentId: id, reason: "   " }), { ok: false, reason: "required" });
+  assert.deepEqual(await rejectReport(staff.admin, { paymentId: id, reason: "字".repeat(501) }), { ok: false, reason: "too_long" });
+  assert.deepEqual(await rejectReport(staff.maintenance, { paymentId: id, reason: "x" }), { ok: false, reason: "failed" });
+  assert.deepEqual(await payment(id), { status: "submitted", reason: null });
+  // The server writer itself refuses over 500 too (legacy callers): errors.reasonTooLong.
+  const { rejectPayment } = await import("./domain");
+  await assert.rejects(rejectPayment(staff.admin, id, "x".repeat(501)), (e: unknown) => (e as { key?: string }).key === "errors.reasonTooLong");
+  assert.deepEqual(await payment(id), { status: "submitted", reason: null });
+  const emoji = "🙂".repeat(500);
+  assert.deepEqual(await rejectReport(staff.accountant, { paymentId: id, reason: emoji }), { ok: true });
+  assert.deepEqual(await payment(id), { status: "rejected", reason: emoji });
+});
+
+test("MGT-169-AC4 (Q39): a report the tenant just withdrew or edited is refused with the race result and stays as the tenant left it", async () => {
+  await flags({ report: true });
+  const f = await reportLease();
+  const change = (kind: "edit" | "withdraw", paymentId: string) => changeTenantReport(f.a.s, { requestId: randomUUID(), paidOn: "2090-04-04", last5: "54321", reference: "", kind, paymentId,
+    ...(kind === "edit" ? { amountMajor: 400 } : {}) }, { waits: [20, 40] });
+  const withdrawn = await report(f.a.s, f.lease);
+  assert.equal((await change("withdraw", withdrawn)).state, "changed");
+  const before = await outbound();
+  assert.deepEqual(await rejectReport(staff.manager, { paymentId: withdrawn, reason: "Synthetic" }), { ok: false, reason: "changed" });
+  assert.equal((await payment(withdrawn)).status, "withdrawn");
+  const edited = await report(f.a.s, f.lease);
+  assert.equal((await change("edit", edited)).state, "changed");
+  assert.deepEqual(await rejectReport(staff.manager, { paymentId: edited, reason: "Synthetic" }), { ok: false, reason: "changed" });
+  assert.equal((await payment(edited)).status, "replaced");
+  assert.deepEqual(await outbound(), before);
+});
+
+/** Leases for an empty future month (2091-02) on their own property: two supported, one part-month (unsupported). */
+async function billLeases() {
+  const p = (await db.query<{ id: string }>("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW','TWD','Asia/Taipei') RETURNING id::text", [ORG_ID, `R35 bills ${randomUUID()}`])).rows[0].id;
+  const make = async (label: string, start: string, rent: number) => {
+    const u = (await db.query<{ id: string }>("INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,$3,'whole_unit') RETURNING id::text", [ORG_ID, p, label])).rows[0].id;
+    const l = (await db.query<{ id: string }>(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,currency,rent_amount_minor,due_day)
+      VALUES($1,$2,$3,$3,'active','imported',$4,'TWD',$5,5) RETURNING id::text`, [ORG_ID, p, u, start, rent])).rows[0].id;
+    const c = (await db.query<{ id: string }>("INSERT INTO contacts(org_id,is_tenant,display_name) VALUES($1,true,$2) RETURNING id::text", [ORG_ID, `Synthetic ${label}`])).rows[0].id;
+    await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, l, c]);
+    return l;
+  };
+  return { one: await make("2F", "2091-01-01", 3000000), two: await make("3F", "2091-01-01", 2800000), part: await make("5F", "2091-02-16", 2400000) };
+}
+const MONTH = "2091-02";
+const invoicesFor = async (lease: string) => Number((await db.query<{ n: string }>(`SELECT count(*)::text n FROM invoices i JOIN invoice_lines il ON il.invoice_id=i.id
+  WHERE i.lease_id=$1 AND il.charge_type='rent' AND il.service_period = daterange('2091-02-01','2091-03-01','[)')`, [lease])).rows[0].n);
+const mine = (preview: BillPreview, ids: string[]) => {
+  if (preview.state !== "ready") throw new Error(`preview ${preview.state}`);
+  return { ...preview, rows: preview.rows.filter(r => ids.includes(r.leaseId)) };
+};
+
+test("MGT-169-AC6/AC8: billing_previews OFF is off for the page and writes nothing; P-ADM / P-ACC read the rent-only preview, P-MGR is forbidden", async () => {
+  await flags({ previews: false, posting: false });
+  const f = await billLeases(), ids = [f.one, f.two, f.part];
+  assert.equal(await billPreviewEnabledForOrg(ORG_ID), false);
+  assert.equal(await billPostingEnabledForOrg(ORG_ID), false);
+  assert.deepEqual(await readBillPreview(staff.admin, MONTH), { state: "unavailable" }, "the preview authority is OFF");
+  await flags({ previews: true, posting: false });
+  assert.equal(await billPreviewEnabledForOrg(ORG_ID), true);
+  assert.equal(await billPostingEnabledForOrg(ORG_ID), false, "posting needs monthly_rent_posting too");
+  for (const role of ["admin", "accountant"] as const) {
+    const p = mine(await readBillPreview(staff[role], MONTH), ids);
+    assert.deepEqual(p.rows.map(r => [r.leaseId, r.state, r.amountMinor, r.reason]), [
+      [f.one, "ready", "3000000", null], [f.two, "ready", "2800000", null], [f.part, "unsupported", null, "partial_or_moveout"]], role);
+    assert.ok(p.rows.every(r => r.state !== "ready" || /^[0-9a-f]{64}$/.test(r.digest ?? "")));
+  }
+  for (const role of ["manager", "maintenance"] as const) assert.deepEqual(await readBillPreview(staff[role], MONTH), { state: "forbidden" }, role);
+  // Posting OFF: the writer refuses every lease and nothing is written.
+  const p = mine(await readBillPreview(staff.admin, MONTH), ids);
+  const before = await outbound();
+  const result = await generateBills(staff.admin, { month: MONTH, entries: billsView(p, false).entries });
+  assert.deepEqual(result.outcomes.map(o => o.status), ["rejected_disabled", "rejected_disabled"]);
+  for (const id of ids) assert.equal(await invoicesFor(id), 0);
+  await assert.rejects(generateBills(staff.manager, { month: MONTH, entries: billsView(p, false).entries }), (e: unknown) => (e as { key?: string }).key === "errors.forbidden");
+  assert.deepEqual(await outbound(), before);
+});
+
+test("MGT-169-AC7: generating creates one rent bill per lease equal to the preview; retry generates only the missing ones and never a duplicate; nothing is sent", async () => {
+  await flags({ previews: true, posting: true });
+  const f = await billLeases(), ids = [f.one, f.two, f.part];
+  const before = await outbound();
+  const preview = mine(await readBillPreview(staff.accountant, MONTH), ids);
+  const first = billsView(preview, false);
+  assert.equal(first.mode, "preview");
+  assert.deepEqual(first.entries.map(e => e.split(":")[0]), [f.one, f.two], "only leases that can be generated are sent");
+  // Only the first lease is sent: the result is 「已產生 1 份，2 份未產生」.
+  const one = await generateBills(staff.accountant, { month: MONTH, entries: [first.entries[0], first.entries[0], "not-an-entry"] });
+  assert.deepEqual(one.outcomes.map(o => [o.leaseId, o.status]), [[f.one, "created"]], "duplicates and malformed entries are dropped");
+  const amount = (await db.query<{ total: string }>("SELECT total_minor::text total FROM invoices WHERE lease_id=$1", [f.one])).rows[0].total;
+  assert.equal(amount, "3000000", "the generated bill equals the preview (MGT-12)");
+  let view = billsView(mine(await readBillPreview(staff.accountant, MONTH), ids), true);
+  assert.equal(view.mode, "part");
+  assert.equal(view.generated.count, 1); assert.deepEqual(view.generated.amounts, [{ currency: "TWD", amountMinor: "3000000" }]);
+  assert.equal(view.missing, 2);
+  assert.deepEqual(view.rows.map(r => r.state), ["generated", "ready", "unsupported"]);
+  assert.deepEqual(view.entries.map(e => e.split(":")[0]), [f.two], "再試一次 sends only the missing lease that can be generated");
+  // 再試一次, plus a stale resend of the first lease: the first is already_issued, never a second bill.
+  const retry = await generateBills(staff.admin, { month: MONTH, entries: [...view.entries, first.entries[0]] });
+  assert.deepEqual(retry.outcomes.map(o => [o.leaseId, o.status]), [[f.two, "created"], [f.one, "already_issued"]]);
+  for (const [id, n] of [[f.one, 1], [f.two, 1], [f.part, 0]] as const) assert.equal(await invoicesFor(id), n);
+  view = billsView(mine(await readBillPreview(staff.admin, MONTH), ids), true);
+  assert.equal(view.mode, "part"); assert.equal(view.missing, 1); assert.deepEqual(view.entries, []);
+  assert.deepEqual(view.generated.amounts, [{ currency: "TWD", amountMinor: "5800000" }]);
+  // Without the part-month lease every bill exists: 「已產生：2 份租約」.
+  const done = billsView(mine(await readBillPreview(staff.admin, MONTH), [f.one, f.two]), true);
+  assert.equal(done.mode, "done"); assert.equal(done.generated.count, 2);
+  assert.deepEqual(await outbound(), before, "generating sends nothing (MGT-169-AC6)");
+  await flags();
+});

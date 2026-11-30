@@ -1,0 +1,194 @@
+import { randomUUID } from "node:crypto";
+import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
+import { DAILY_OPS_FLAG_SQL } from "./b057-daily-ops-flags";
+import { brandV3EnabledForOrg } from "./brand-v3";
+import { billingPreviewAuthorityOn } from "./billing-preview-authority";
+import { svc, tx } from "./db";
+import { FlowError, logServerError } from "./errors";
+import type { IssuanceResult } from "./monthly-bill-types";
+import { monthlyRentPreview } from "./monthly-rent-preview";
+import type { MonthlyRentUnsupportedReason } from "./monthly-rent-operation-plan";
+import { writeMonthlyRent } from "./monthly-rent-writer";
+import { requireOrgScope } from "./org-guard";
+import { can } from "./perms";
+import { isUuid } from "./repair-rules";
+import { validBillMonth } from "./b169-paths";
+import type { Session } from "./types";
+import { hasMonthlyFigure, type TodayMonthly } from "../lib/b3-today";
+
+/**
+ * MGT-169-AC5…AC8 (R35-TODAY-NOBILL, R35-BILL-RENT, R35-BILL-DONE, R35-BILL-PART; R1-BILL, MGT-12). The pilot's
+ * rent-only 帳單預覽 page and its 「產生 {月} 月帳單」 command, behind brand_v3 and the existing J3 flags:
+ *  - billing_previews (the preview, the 今天 sentence and its link);
+ *  - monthly_rent_posting as well (the solid button and the command; app.b008 receipts make it idempotent).
+ * Both are the existing strict predicates (organization override === true, platform_settings enabled === true and
+ * allowed_org_ids containing the organization); a failed lookup is OFF. No new flag, migration or seed.
+ * Every amount is the existing B-008 preview (monthlyRentPreview), so what is generated equals what was shown; each
+ * lease goes through the unchanged per-lease writer writeMonthlyRent with the digest the viewer saw. Generating sends
+ * nothing: no notification, delivery or message is written; tenants see their bills in the app only.
+ */
+export type BillFlag = "billing_previews" | "monthly_rent_posting";
+type Lookup = (orgId: string, key: BillFlag) => Promise<unknown>;
+
+/** The item predicate alone (no brand check). A failed read THROWS; callers below fail closed. */
+export async function billFlagOn(orgId: string, key: BillFlag): Promise<boolean> {
+  if (!isUuid(orgId) || (key !== "billing_previews" && key !== "monthly_rent_posting")) return false;
+  return svc(null, async client => (await client.query<{ on: boolean }>(DAILY_OPS_FLAG_SQL, [orgId, key])).rows[0]?.on === true);
+}
+
+/** billing_previews for the organization. A missing org or a failed lookup is OFF. */
+export async function billPreviewEnabledForOrg(orgId: string | null | undefined, lookup?: Lookup): Promise<boolean> {
+  if (!orgId) return false;
+  try {
+    return (await (lookup ?? billFlagOn)(orgId, "billing_previews")) === true;
+  } catch {
+    return false;
+  }
+}
+
+/** billing_previews AND monthly_rent_posting (the writer's own pair). Any failure is OFF. */
+export async function billPostingEnabledForOrg(orgId: string | null | undefined, lookup?: Lookup): Promise<boolean> {
+  if (!orgId) return false;
+  try {
+    return (await (lookup ?? billFlagOn)(orgId, "billing_previews")) === true
+      && (await (lookup ?? billFlagOn)(orgId, "monthly_rent_posting")) === true;
+  } catch {
+    return false;
+  }
+}
+
+
+/** The 帳單預覽 route gate (manager layout and page): brand_v3, then billing_previews. Never rejects. */
+export async function billsRouteEnabledForOrg(orgId: string | null | undefined, deps: { v3?: (orgId: string) => Promise<boolean>; lookup?: Lookup } = {}): Promise<boolean> {
+  if (!orgId) return false;
+  try {
+    return (await (deps.v3 ?? brandV3EnabledForOrg)(orgId)) === true && await billPreviewEnabledForOrg(orgId, deps.lookup);
+  } catch {
+    return false;
+  }
+}
+
+export type BillLease = {
+  leaseId: string; place: string; tenant: string | null; currency: string;
+  /** generated: this month's rent bill exists; ready: the preview can generate it; unsupported: it cannot (reason). */
+  state: "generated" | "ready" | "unsupported";
+  amountMinor: string | null; digest: string | null; reason: MonthlyRentUnsupportedReason | null;
+};
+export type BillPreview = { state: "forbidden" | "unavailable" } | { state: "ready"; month: string; rows: BillLease[] };
+
+const CAP = 2000;
+/** $1 org, $2 first day of the month, $3 cap + 1. Active leases on non-archived properties (the writer bills only
+ * active leases), named like the money month rows; `existing` is the amount of a rent line covering exactly this
+ * month on a bill that still counts (the B-008 receipt's own line, or one issued before). */
+export const BILL_LEASES_SQL = `SELECT l.id::text AS "leaseId", pr.name || ' ' || u.label || coalesce(' ' || r.label, '') AS place, l.currency::text AS currency,
+  (SELECT c.display_name FROM lease_parties lp JOIN contacts c ON c.id = lp.contact_id AND c.org_id = $1
+    WHERE lp.org_id = $1 AND lp.lease_id = l.id AND lp.role = 'primary' ORDER BY lp.id LIMIT 1) AS tenant,
+  (SELECT sum(il.amount_minor)::text FROM invoices i JOIN invoice_lines il ON il.org_id = i.org_id AND il.invoice_id = i.id
+    WHERE i.org_id = $1 AND i.lease_id = l.id AND il.charge_type = 'rent' AND i.status NOT IN ('void','written_off')
+      AND il.service_period = daterange($2::date, ($2::date + interval '1 month')::date, '[)')) AS existing
+  FROM leases l
+  JOIN properties pr ON pr.id = l.property_id AND pr.org_id = $1 AND pr.archived_at IS NULL
+  JOIN units u ON u.id = l.unit_id AND u.org_id = $1
+  LEFT JOIN rooms r ON r.id = l.target_room_id AND r.org_id = $1
+ WHERE l.org_id = $1 AND l.status = 'active'
+ ORDER BY pr.name, u.label, r.label NULLS FIRST, l.id LIMIT $3`;
+
+type PreviewDeps = { transaction?: typeof tx; preview?: typeof monthlyRentPreview };
+
+/** P-ADM and P-ACC (stmt.generate); everyone else is forbidden. Read only. */
+export async function readBillPreview(input: Session, month: string | undefined, deps: PreviewDeps = {}): Promise<BillPreview> {
+  try {
+    const session = await guardEffectiveSession(input, "stmt.generate");
+    if (session.kind !== "staff" || session.needsSandbox || !can(session, "stmt.generate")) return { state: "forbidden" };
+    const base = await (deps.transaction ?? tx)(session.userId, client => withEffectiveReadAuthority(client, session, "stmt.generate", async () => {
+      await client.query("SET LOCAL statement_timeout = '3s'");
+      if (!(await billingPreviewAuthorityOn(client, session))) return null;
+      const selected = validBillMonth(month) ? month : (await client.query<{ month: string }>(
+        "SELECT to_char((now() AT TIME ZONE timezone)::date, 'YYYY-MM') AS month FROM organizations WHERE id = $1", [session.orgId])).rows[0]?.month;
+      if (!validBillMonth(selected)) return null;
+      const rows = (await client.query<{ leaseId: string; place: string; currency: string; tenant: string | null; existing: string | null }>(
+        BILL_LEASES_SQL, [session.orgId, `${selected}-01`, CAP + 1])).rows;
+      return { month: selected, rows };
+    }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
+    if (!base || base.rows.length > CAP) return { state: "unavailable" };
+    const preview = deps.preview ?? monthlyRentPreview;
+    const rows: BillLease[] = [];
+    for (const row of base.rows) {
+      const plan = await preview(session, row.leaseId, base.month);
+      if (!plan) return { state: "unavailable" };
+      const common = { leaseId: row.leaseId, place: row.place, tenant: row.tenant, currency: row.currency.trim() };
+      if (plan.kind === "supported") rows.push({ ...common, currency: plan.operation.currency, state: "ready", amountMinor: plan.operation.amountMinor, digest: plan.operation.digest, reason: null });
+      else if (plan.reason === "existing_rent") rows.push({ ...common, state: "generated", amountMinor: row.existing, digest: null, reason: null });
+      else rows.push({ ...common, state: "unsupported", amountMinor: null, digest: null, reason: plan.reason });
+    }
+    return { state: "ready", month: base.month, rows };
+  } catch (error) {
+    if (error instanceof FlowError && error.key === "errors.forbidden") return { state: "forbidden" };
+    logServerError("b169_bill_preview", error);
+    return { state: "unavailable" };
+  }
+}
+
+export type BillsMode = "preview" | "done" | "part";
+export type BillTotals = { count: number; amounts: { currency: string; amountMinor: string }[] };
+export type BillsView = { mode: BillsMode; month: string; rows: BillLease[]; generated: BillTotals; ready: BillTotals; missing: number;
+  /** "leaseId:digest" for each lease the solid button may generate (never a generated or unsupported one). */
+  entries: string[] };
+
+function totals(rows: BillLease[]): BillTotals {
+  const sums = new Map<string, bigint>();
+  for (const row of rows) if (row.amountMinor !== null) sums.set(row.currency, (sums.get(row.currency) ?? BigInt(0)) + BigInt(row.amountMinor));
+  return { count: rows.length, amounts: [...sums].sort(([a], [b]) => a.localeCompare(b)).map(([currency, sum]) => ({ currency, amountMinor: sum.toString() })) };
+}
+
+/** The page state from the database alone: before any bill exists (and no attempt) the preview; afterwards the
+ * result (all generated, or some not). A reload shows the same truth. */
+export function billsView(preview: Extract<BillPreview, { state: "ready" }>, tried: boolean): BillsView {
+  const generated = preview.rows.filter(row => row.state === "generated");
+  const ready = preview.rows.filter(row => row.state === "ready");
+  const missing = preview.rows.length - generated.length;
+  const mode: BillsMode = tried || generated.length > 0 ? missing > 0 ? "part" : "done" : "preview";
+  return { mode, month: preview.month, rows: preview.rows, generated: totals(generated), ready: totals(ready), missing,
+    entries: ready.map(row => `${row.leaseId}:${row.digest}`) };
+}
+
+export type GenerateOutcome = { leaseId: string; status: IssuanceResult["status"] | "error" };
+
+/**
+ * 「產生 {月} 月帳單」／「再試一次」: one writeMonthlyRent call per submitted lease, each with a fresh request id and the
+ * digest the viewer saw. The writer's per-lease occurrence receipt makes a repeat (double click, retry, a lost reply)
+ * return already_issued, never a second bill; a changed preview is rejected_conflict and writes nothing.
+ */
+export async function generateBills(input: Session, form: { month: unknown; entries: unknown[] }, deps: { write?: typeof writeMonthlyRent } = {}) {
+  const session = await guardEffectiveSession(input, "stmt.generate");
+  if (session.kind !== "staff" || session.needsSandbox || !can(session, "stmt.generate")) throw new FlowError("errors.forbidden");
+  if (!validBillMonth(form.month)) return { month: null, outcomes: [] as GenerateOutcome[] };
+  const month = form.month;
+  const seen = new Set<string>(), work: { leaseId: string; digest: string }[] = [];
+  for (const entry of form.entries.slice(0, CAP)) {
+    const match = typeof entry === "string" ? /^([0-9a-f-]{36}):([0-9a-f]{64})$/.exec(entry) : null;
+    if (!match || !isUuid(match[1]) || seen.has(match[1])) continue;
+    seen.add(match[1]); work.push({ leaseId: match[1], digest: match[2] });
+  }
+  const outcomes: GenerateOutcome[] = [];
+  for (const item of work) {
+    try {
+      const result = await (deps.write ?? writeMonthlyRent)(session, { leaseId: item.leaseId, month, requestId: randomUUID(), expectedDigest: item.digest });
+      outcomes.push({ leaseId: item.leaseId, status: result.status });
+    } catch (error) {
+      logServerError("b169_generate", error);
+      outcomes.push({ leaseId: item.leaseId, status: "error" });
+    }
+  }
+  return { month, outcomes };
+}
+
+export type TodayBillsNotice = { preview: boolean };
+/** R35-TODAY-NOBILL: the current month has active leases on the rent roll but no bill yet. P-ADM / P-ACC
+ * (stmt.generate) also get 「預覽帳單」. Absent when billing_previews is OFF, so 今天 is unchanged. */
+export async function todayBillsNotice(session: Session, monthly: TodayMonthly, lookup?: Lookup): Promise<TodayBillsNotice | undefined> {
+  const rows: unknown[] = monthly.rows;
+  if (hasMonthlyFigure(monthly) || !rows.some(row => !!(row as { lease_id?: string | null }).lease_id)) return undefined;
+  if (!(await billPreviewEnabledForOrg(session.orgId, lookup))) return undefined;
+  return { preview: session.kind === "staff" && can(session, "stmt.generate") };
+}

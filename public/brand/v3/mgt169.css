@@ -1,0 +1,37 @@
+/* MGT-169 (J3 rent pilot gaps; Round 35): the 不通過 panel, its toast, the 今天 no-bill block and the rent-only 帳單預覽.
+   Loaded only by those ON-only pieces; every selector sits under the effective v3 root. Tokens only. */
+/* R35-REJ-ENTRY / R35-REJ-REASON: 「不通過」 bottom left, 取消 and the one solid button bottom right. */
+html[data-brand="v2"][data-brand-v3] .v3-ops-drawer .v3-r169-foot { flex-direction:row; flex-wrap:wrap; align-items:center; justify-content:space-between; }
+html[data-brand="v2"][data-brand-v3] .v3-ops-drawer .v3-r169-end { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:8px; margin-inline-start:auto; }
+html[data-brand="v2"][data-brand-v3] .v3-ops-drawer .v3-r169-reject { margin-inline-start:-8px; }
+html[data-brand="v2"][data-brand-v3] .v3-ops-drawer .v3-r169-form { gap:16px; }
+html[data-brand="v2"][data-brand-v3] .v3-ops-drawer .v3-r169-form textarea { min-height:7.5em; border-width:1.5px; border-color:var(--c-border-strong); border-radius:var(--r-md); resize:vertical; }
+html[data-brand="v2"][data-brand-v3] .v3-ops-drawer .v3-r169-form textarea[aria-invalid="true"] { border-color:var(--c-danger); }
+html[data-brand="v2"][data-brand-v3] .v3-ops-drawer .v3-r169-form label { font-size:14px; font-weight:500; color:var(--c-text); }
+html[data-brand="v2"][data-brand-v3] .v3-ops-drawer .v3-r169-required { color:var(--c-text-2); font-weight:400; }
+html[data-brand="v2"][data-brand-v3] .v3-ops-drawer .v3-r169-form .v3-ops-err { display:inline-flex; align-items:center; gap:4px; color:var(--c-danger); }
+html[data-brand="v2"][data-brand-v3] .v3-ops-drawer .v3-r169-alert { width:16px; height:16px; flex:none; }
+/* R35-REJ-DONE (components spec §6.2): below the top bar, centred, at most 90% wide; dark ink, light text. */
+html[data-brand="v2"][data-brand-v3] .v3-r169-toast { position:fixed; top:72px; left:50%; transform:translateX(-50%); z-index:70; max-width:90%; padding:12px 16px; border-radius:var(--r-md); background:var(--c-text); color:var(--c-surface); font-size:14px; font-weight:500; text-align:center; }
+html[data-brand="v2"][data-brand-v3] .v3-r169-toast:empty { display:none; }
+/* R35-TODAY-NOBILL: the large-number card with one sentence and the text link; no progress column. */
+html[data-brand="v2"][data-brand-v3] .v3-today-bills.v3-r169-nobills { grid-template-columns:minmax(0, 1fr); }
+html[data-brand="v2"][data-brand-v3] .v3-r169-nobills .btn.txt { min-height:44px; padding-inline:0; margin-top:8px; color:var(--c-brand-ink); }
+/* R35-BILL-RENT / DONE / PART. */
+html[data-brand="v2"][data-brand-v3] .v3-r169-lead { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:16px; }
+html[data-brand="v2"][data-brand-v3] .v3-r169-lead > div { min-width:0; flex:1 1 20em; }
+html[data-brand="v2"][data-brand-v3] .v3-r169-generate { margin:0; }
+html[data-brand="v2"][data-brand-v3] .v3-r169-bills .btn { display:inline-flex; align-items:center; justify-content:center; min-height:44px; padding:10px 16px; border-radius:var(--r-btn); font:inherit; text-decoration:none; cursor:pointer; }
+html[data-brand="v2"][data-brand-v3] .v3-r169-bills .btn.pri { border:1px solid var(--c-primary); background:var(--c-primary); color:var(--c-on-primary); }
+html[data-brand="v2"][data-brand-v3] .v3-r169-bills :is(a, button):focus-visible { outline:2px solid var(--c-focus); outline-offset:3px; }
+html[data-brand="v2"][data-brand-v3] .v3-r169-table th:first-child { width:auto; }
+html[data-brand="v2"][data-brand-v3] .v3-r169-table th:nth-child(2), html[data-brand="v2"][data-brand-v3] .v3-r169-table th:last-child { width:9em; text-align:end; }
+html[data-brand="v2"][data-brand-v3] .v3-r169-table td:not(:first-child) { text-align:end; }
+html[data-brand="v2"][data-brand-v3] .v3-r169-table tfoot td { font-weight:700; border-block-end:0; }
+html[data-brand="v2"][data-brand-v3] .v3-r169-tag { display:block; margin-block:6px 2px; }
+html[data-brand="v2"][data-brand-v3] .v3-r169-skeleton { height:.9em; margin-block:16px; border-radius:var(--r-btn); background:var(--c-surface-2); }
+html[data-brand="v2"][data-brand-v3] .v3-r169-skeleton:first-child { height:96px; border-radius:var(--r-lg); }
+@media (max-width: 63.999em) {
+  html[data-brand="v2"][data-brand-v3] .v3-r169-table :is(tfoot, tfoot tr, tfoot td) { display:block; width:auto; }
+  html[data-brand="v2"][data-brand-v3] .v3-r169-table td:not(:first-child) { text-align:start; }
+}
