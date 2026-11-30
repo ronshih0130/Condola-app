@@ -254,13 +254,19 @@ async function auditOn(c: Client, f: LineFlow, userId: string, event: string, li
   VALUES($1,$2,'app','b033_line_events',$3,'insert',$4,$5::jsonb)`,
   [f.org_id, userId, linkId ?? f.id, event, JSON.stringify({ persona: f.persona, ...(linkId ? { linkId } : {}) })]);
 }
-/** Preference persistence is advisory; SQL errors must not poison the sign-in transaction. */
+/** Preference persistence is advisory; its own refusals (e.g. a unified-entry rollout race) must not poison
+ * the sign-in transaction. B-041 S-a2.3: a lock or statement timeout, a deadlock, a serialization failure or
+ * an owner-gate identity_conflict is NOT advisory: it fails the whole sign-in transaction (retryable 503, or
+ * the opaque 409), so the session/identity projection is never silently skipped by a lock failure. */
+const REMEMBER_FATAL = new Set(["55P03", "57014", "40P01", "40001"]);
 async function rememberLineSessionOn(c: Client, token: string, flow: string, identity: string) {
  await c.query("SAVEPOINT line_last_used");
  try {
   await c.query("SELECT app.b033_liff_remember($1,$2,$3)", [lineHash(token), flow, identity]);
- } catch {
+ } catch (error) {
   await c.query("ROLLBACK TO SAVEPOINT line_last_used");
+  const db = error as { code?: string; message?: string };
+  if (REMEMBER_FATAL.has(db.code ?? "") || (db.code === "P0033" && db.message === "identity_conflict")) throw error;
   console.error("line_last_used_write_skipped");
  } finally {
   await c.query("RELEASE SAVEPOINT line_last_used");
@@ -304,6 +310,9 @@ export async function sessionFromFlowOn(c: Client, f: LineFlow, meta: RequestMet
  }
  const job = await finishVendorFlowOn(c, f);
  if (job) return job;
+ // B-041 S-a2.3: canonical provider/hash lock BEFORE the identity row (canonical -> identity, as app.b033_link);
+ // lineSessionOn's b033_liff_remember then only re-enters it.
+ if (f.verified_hash) await c.query("SELECT app.lock_line_owner('line',$1)", [f.verified_hash]);
  const ident = (await c.query(`SELECT * FROM app.b033_line_identities WHERE line_channel_id=$1 AND provider_user_hash=$2 FOR UPDATE`,
   [f.line_channel_id, f.verified_hash])).rows[0];
  const link = ident && (await c.query(`SELECT l.id FROM line_account_links l WHERE l.login_identity_id=$1
