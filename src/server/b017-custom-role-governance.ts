@@ -93,6 +93,12 @@ export async function changeCustomRoleMember(session: Session, memberId: string,
     try {
       // Flag admission precedes the seat/org lock, then SQL takes the remaining locks.
       await client.query("SELECT 1 FROM platform_settings WHERE key='custom_roles' FOR SHARE");
+      if (change.active === false) {
+        // B-041 S-a2.1 / MGT-154-AC5: principal lock before org/seat and member rows;
+        // the status trigger re-enters the lock this transaction already holds.
+        const target = (await client.query<{ user_id: string }>("SELECT user_id::text FROM org_members WHERE org_id=$1 AND id=$2", [actor.orgId, memberId])).rows[0];
+        if (target) await client.query("SELECT app.b041_lock_principal($1)", [target.user_id]);
+      }
       const org = await lockSeatOrganization(client, actor.orgId);
       if (change.active === true) {
         const current = (await client.query<{ status: string }>("SELECT status::text FROM org_members WHERE org_id=$1 AND id=$2", [actor.orgId, memberId])).rows[0];

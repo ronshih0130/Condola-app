@@ -12,7 +12,7 @@ import { accountBrandV3 } from "./b129-account-brand";
 import { consumePasswordReset } from "./reset-limit";
 import { classifyPasswordGrant, gotrueVerifyBody, parseGenerateLink, parseGotrueUserId, passwordResetUrl } from "./signup-gotrue";
 import { lineLoginEnabled } from "./demo";
-import { FlowError } from "./errors";
+import { FlowError, mapDbError } from "./errors";
 import { LOCKOUT_LIMIT, lockActive, nextFailure } from "./lockout";
 import { passwordAcceptable } from "./password";
 import { authEmailTaken } from "./portal-login";
@@ -852,9 +852,23 @@ export async function setMemberActive(session: Session, memberId: string, active
   if (!active) {
     await assertLastAdmin(session.orgId, row.user_id, null);
     if (row.user_id === session.userId) throw new FlowError("errors.ownRole");
-    await query(`UPDATE org_members SET status = 'suspended' WHERE id = $1 AND org_id = $2`, [memberId, session.orgId]);
-    await query(`UPDATE auth_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`, [row.user_id]);
-    await writeAudit(session.orgId, session.userId, "deactivate", { memberId });
+    // B-041 S-a2.1 / MGT-154-AC5: principal lock first (canonical order), then the
+    // status write whose trigger cleans up A's binding/flows/staff contexts, the
+    // interim user-wide revoke (kept until S-a2.9) and the audit, all in one transaction.
+    await withClient(async (client) => {
+      await client.query("BEGIN");
+      try {
+        await client.query("SET LOCAL lock_timeout = '3s'");
+        await client.query("SELECT app.b041_lock_principal($1)", [row.user_id]);
+        await client.query(`UPDATE org_members SET status = 'suspended' WHERE id = $1 AND org_id = $2`, [memberId, session.orgId]);
+        await client.query(`UPDATE auth_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`, [row.user_id]);
+        await writeAudit(session.orgId, session.userId, "deactivate", { memberId }, client);
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw mapDbError(error);
+      }
+    });
     return;
   }
   await withClient(async (client) => {

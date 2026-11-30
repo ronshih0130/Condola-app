@@ -49,6 +49,12 @@ test("migration manifest includes every changed SQL file and classifies unsafe c
     assert.ok(b041);
     assert.match(b041, /\| A \| no \|/);
     assert.match(b041, /No functions, triggers, inserts, grants, flag rows/);
+    // B-041 S-a2.1 / MGT-154-AC5: a new trigger changing existing writer locking is not add-only.
+    const sa2 = manifest.split("\n").find(line => line.startsWith("| 20261130090000_b041_sa2_member_status_cleanup.sql |"));
+    assert.ok(sa2);
+    assert.match(sa2, /\| A \| no \|/);
+    assert.match(sa2, /BEFORE UPDATE OF status trigger on public\.org_members that changes existing writer locking/);
+    assert.match(sa2, /No flag, data or outbound change/);
     assert.match(manifest, /20261127100000_b011_mgt110_receipts\.sql \| A \| no \|/);
     assert.match(manifest, /20261127200000_b011_receipt_record_stale\.sql \| A \| no \|/);
     const b030 = manifest.split("\n").find(line => line.startsWith("| 20261107070000_b030_usage_subscription_state.sql |"));
