@@ -139,6 +139,6 @@ The CEO reviews afterwards and can order a revert. A revert goes to `main` the n
 - new runners or spend;
 - outbound email or SMS.
 
-Prod releases still need QA exact-SHA sign-off plus a CEO GO.
+Prod releases still need QA exact-SHA sign-off plus a CEO GO, except during lightweight pre-partner mode, when the prod-deploy bullet above applies (Mac CI green on the exact SHA plus a non-author review, with the CEO reviewing afterwards).
 
 This supersedes, for non-exception cases only, the 2026-11-18 12:48 PST rule that every `.github/workflows` PR needs a CEO exact-SHA GO. The 2026-11-21 16:46 PST change removes migrations and payments from the GO list (hub DECISIONS row of that time).
