@@ -20,8 +20,15 @@
 # lets that file run in the first, pre-re-exec shell (bash reads it before line 1).
 # Whoever sets BASH_ENV in their own shell already runs code as this user. Run the
 # script directly (its #!/bin/bash -p shebang never reads BASH_ENV). Directory
-# write access (Homebrew's /opt/homebrew/bin is admin-group writable) and the npx
-# cache wr-prod uses are trusted as this user's own toolchain.
+# write access (Homebrew's /opt/homebrew/bin is admin-group writable) and the repo's
+# node_modules that wr-prod runs are trusted as this user's own toolchain.
+#
+# Known limit (hub review round 3, Ron 2026-11-30): a staging bundle renamed to
+# condola-prod-*.env.age cannot be told apart. Cloudflare tokens and account ids are
+# opaque, so only the file name and the condola-staging value check guard it. The
+# effect is bounded: wr-prod always pins --env production and this repo's
+# wrangler.jsonc, so a staging token can only fail against production, never target
+# staging. Bundle provenance rests on the operator's file handling.
 set -euo pipefail
 set +x
 umask 077
@@ -164,8 +171,16 @@ bundle_fd = open_checked(bundle, "Production bundle")
 
 # Decided 2026-10-27 (Ron): plain age key file, chmod 600, under ~/.config/condola/, outside any repo.
 # Git runs with a scrubbed environment (no GIT_* overrides, no system config, C locale).
-# Only a verified "not a git repository" answer, or rev-parse printing false, counts as
-# outside a checkout; any other result or failure refuses.
+# Only a verified "not a git repository" answer, or rev-parse printing false for both
+# --is-inside-work-tree and --is-inside-git-dir, counts as outside a checkout; any other
+# result or failure refuses. The directory checked is the one holding the file that is
+# actually open: its path is read back from the descriptor (F_GETPATH on macOS,
+# /proc/self/fd on Linux) and must equal the realpath of the given path.
+def opened_path(fd):
+    if hasattr(fcntl, "F_GETPATH"):
+        raw = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))
+        return os.fsdecode(raw.split(b"\0", 1)[0])
+    return os.readlink("/proc/self/fd/%d" % fd)
 git_env = {"PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", ""),
            "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C", "LANG": "C"}
 not_a_repo = "fatal: not a git repository (or any of the parent directories): .git"
@@ -173,18 +188,24 @@ identity_fds = []
 for index, path in enumerate(identities, 1):
     label = "Identity %d" % index
     fd = open_checked(path, label)
-    directory = os.path.dirname(os.path.realpath(path))
     try:
-        probe = subprocess.run([git_bin, "-C", directory, "rev-parse", "--is-inside-work-tree"],
+        actual = opened_path(fd)
+    except OSError:
+        fail("Cannot read back the path of " + label.lower() + ".")
+    if actual != os.path.realpath(path):
+        fail(label + " path changed while it was being opened; refusing.")
+    directory = os.path.dirname(actual)
+    try:
+        probe = subprocess.run([git_bin, "-C", directory, "rev-parse", "--is-inside-work-tree", "--is-inside-git-dir"],
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                env=git_env)
     except OSError:
         fail("Cannot verify that " + label.lower() + " is outside a git checkout.")
-    out = probe.stdout.decode("utf-8", "replace").strip()
+    out = probe.stdout.decode("utf-8", "replace").split()
     err = probe.stderr.decode("utf-8", "replace").strip()
-    if probe.returncode == 0 and out == "true":
-        fail(label + " must live outside any git checkout.")
-    if not ((probe.returncode == 0 and out == "false") or (probe.returncode == 128 and err == not_a_repo)):
+    if probe.returncode == 0 and "true" in out:
+        fail(label + " must live outside any git checkout (work tree or git directory).")
+    if not ((probe.returncode == 0 and out == ["false", "false"]) or (probe.returncode == 128 and err == not_a_repo)):
         fail("Cannot verify that " + label.lower() + " is outside a git checkout.")
     identity_fds.append(fd)
 

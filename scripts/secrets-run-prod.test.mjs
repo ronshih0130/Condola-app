@@ -9,9 +9,10 @@ import { fileURLToPath } from "node:url";
 
 // Fixture-only checks for the production loader and wrangler wrapper.
 // No network, no real bundles: a throwaway age key and fake values are made in a temp dir and
-// HOME points at that dir. Both scripts only search a fixed trusted_path for tools, so the wrangler
-// stub cannot be planted through PATH. Instead, tests that need the stub run COPIES of the scripts
-// whose single trusted_path line is replaced; the first test proves that is the only difference.
+// HOME points at that dir. wr-prod runs <repo root>/node_modules/wrangler/bin/wrangler.js with the
+// trusted node, so tests run byte-identical COPIES of both scripts inside a temp git work tree whose
+// wrangler.js is a fixture that prints argv, env names and only a hash of the token. Only the
+// bad-tool test also replaces the single trusted_path line (asserted to be the only difference).
 const repo = realpathSync(fileURLToPath(new URL("../", import.meta.url)));
 const loader = path.join(repo, "scripts/secrets-run-prod.sh");
 const wrapper = path.join(repo, "scripts/wr-prod.sh");
@@ -25,10 +26,10 @@ function which(tool, searchPath = process.env.PATH) {
 // The scripts only use tools found in trusted_path; skip where this machine has them elsewhere.
 const tools = {
   age: which("age", trustedPath), python: which("python3", trustedPath), git: which("git", trustedPath),
-  node: which("node", trustedPath), npx: which("npx", trustedPath), keygen: which("age-keygen"),
+  node: which("node", trustedPath), keygen: which("age-keygen"),
 };
 const missing = Object.entries(tools).filter(([, p]) => !p).map(([name]) => name);
-const skip = missing.length ? `requires ${missing.join(", ")} (age, python3, git, node, npx in ${trustedPath})` : false;
+const skip = missing.length ? `requires ${missing.join(", ")} (age, python3, git, node in ${trustedPath})` : false;
 // Probes run on the real interpreter: Apple's /usr/bin/python3 is an xcrun shim that adds
 // SDKROOT, CPATH, LIBRARY_PATH and MANPATH to the environment of the Python it launches.
 const realPython = tools.python ? execFileSync(tools.python, ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).trim() : "";
@@ -70,19 +71,46 @@ const inherited = {
 const basics = { USER: "fixture-user", TERM: "xterm-256color", TMPDIR: "/tmp/" };
 const leakable = [...Object.values(secrets), ...Object.values(inherited).filter(v => v.startsWith("fixture-"))];
 
-let tmp, key, recipient, home, stubDir, stubLog, copies, plantDir;
+let tmp, key, recipient, home, stubLog, copies, plantDir;
 
-function copyScripts(name, firstDir) {
+// Fixture wrangler entry point: records that it ran, prints argv, node, cwd, env names and a token hash.
+const fixtureWrangler = mark => `const crypto = require("node:crypto");
+const fs = require("node:fs");
+fs.appendFileSync(${JSON.stringify(mark)}, "ran\\n");
+const token = process.env.CLOUDFLARE_API_TOKEN;
+console.log(JSON.stringify({
+  argv: process.argv.slice(2), node: process.execPath, script: fs.realpathSync(process.argv[1]), cwd: process.cwd(),
+  env: process.env.CLOUDFLARE_ENV, names: Object.keys(process.env).sort(),
+  token_sha: token ? crypto.createHash("sha256").update(token).digest("hex") : null,
+}));
+`;
+
+// A temp git work tree holding copies of both scripts, wrangler.jsonc and a fixture wrangler.js.
+function copyScripts(name, { firstDir = "", git = true, config = true, entry = "fixture" } = {}) {
   const root = path.join(tmp, name);
   mkdirSync(path.join(root, "scripts"), { recursive: true });
-  const line = `trusted_path=${firstDir}:${trustedPath}`;
+  const trusted = firstDir ? `${firstDir}:${trustedPath}` : trustedPath;
   for (const file of ["secrets-run-prod.sh", "wr-prod.sh"]) {
     const original = readFileSync(path.join(repo, "scripts", file), "utf8");
     const target = path.join(root, "scripts", file);
-    writeFileSync(target, original.replace(trustedLine, line));
+    writeFileSync(target, firstDir ? original.replace(trustedLine, `trusted_path=${trusted}`) : original);
     chmodSync(target, 0o755);
   }
-  return { root, path: `${firstDir}:${trustedPath}`, loader: path.join(root, "scripts/secrets-run-prod.sh"), wrapper: path.join(root, "scripts/wr-prod.sh") };
+  if (git) execFileSync(tools.git, ["init", "-q", root]);
+  if (config) writeFileSync(path.join(root, "wrangler.jsonc"), '{ "name": "fixture-worker", "env": { "production": { "name": "fixture-worker" } } }\n');
+  const bin = path.join(root, "node_modules/wrangler/bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(path.join(root, "node_modules/wrangler/package.json"), '{ "name": "wrangler" }\n');
+  const js = path.join(bin, "wrangler.js");
+  if (entry === "fixture" || entry === "group-writable") {
+    writeFileSync(js, fixtureWrangler(stubLog));
+    chmodSync(js, entry === "fixture" ? 0o644 : 0o664);
+  } else if (entry === "outside") {
+    const elsewhere = path.join(tmp, `${name}-elsewhere.js`);
+    writeFileSync(elsewhere, fixtureWrangler(stubLog));
+    symlinkSync(elsewhere, js);
+  }
+  return { root, path: trusted, loader: path.join(root, "scripts/secrets-run-prod.sh"), wrapper: path.join(root, "scripts/wr-prod.sh"), entry: js };
 }
 
 function executable(file, body, mode = 0o755) {
@@ -100,25 +128,12 @@ before(() => {
   execFileSync(tools.keygen, ["-o", key], { stdio: "pipe" });
   chmodSync(key, 0o600);
   recipient = execFileSync(tools.keygen, ["-y", key], { encoding: "utf8" }).trim();
-  // Stub npx: records that it ran and prints its argv, cwd, env names and only hashes of secrets.
-  stubDir = path.join(tmp, "stub");
-  mkdirSync(stubDir);
   stubLog = path.join(tmp, "stub-ran");
-  executable(path.join(stubDir, "npx"), `#!${realPython}
-import hashlib, json, os, sys
-open(${JSON.stringify(stubLog)}, "a").write("ran\\n")
-token = os.environ.get("CLOUDFLARE_API_TOKEN")
-print(json.dumps({
-    "argv": sys.argv[1:], "cwd": os.getcwd(), "env": os.environ.get("CLOUDFLARE_ENV"),
-    "token_sha": hashlib.sha256(token.encode()).hexdigest() if token else None,
-    "names": sorted(os.environ),
-}))
-`);
-  copies = copyScripts("repo", stubDir);
+  copies = copyScripts("repo");
   // Hostile tools a caller might plant on PATH; each records use in plant-used.
   plantDir = path.join(tmp, "plant");
   mkdirSync(plantDir);
-  for (const tool of ["age", "python3", "git", "npx", "node", "bash"]) {
+  for (const tool of ["age", "python3", "git", "npx", "npm", "node", "bash"]) {
     executable(path.join(plantDir, tool), `#!/bin/sh\necho ${tool} >> ${path.join(tmp, "plant-used")}\nexit 99\n`);
   }
 });
@@ -174,7 +189,7 @@ const refused = (result, pattern) => {
 };
 const plantUsed = () => existsSync(path.join(tmp, "plant-used")) ? readFileSync(path.join(tmp, "plant-used"), "utf8") : "";
 const resetMarkers = () => {
-  for (const f of ["plant-used", "stub-ran", "bash-env-ran", "function-used"]) rmSync(path.join(tmp, f), { force: true });
+  for (const f of ["plant-used", "stub-ran", "bash-env-ran", "function-used", "npmrc-shell-ran", "fake-wrangler-ran"]) rmSync(path.join(tmp, f), { force: true });
 };
 
 // Child that reports names, PATH and hashes only, never values.
@@ -189,7 +204,15 @@ print(json.dumps({
 // What the loader's child should see when run() supplies only HOME and LANG as basics.
 const childBase = ["HOME", "LANG", "PATH"];
 
-test("both scripts share one trusted_path line, and test copies differ only in that line", { skip }, () => {
+// Lines that differ between an original script and a copy.
+function differingLines(original, copy) {
+  const a = readFileSync(original, "utf8").split("\n");
+  const b = readFileSync(copy, "utf8").split("\n");
+  assert.equal(a.length, b.length);
+  return a.map((line, i) => (line === b[i] ? null : [line, b[i]])).filter(Boolean);
+}
+
+test("both scripts share one trusted_path line, and the test copies are byte-identical", { skip }, () => {
   for (const file of [loader, wrapper]) {
     const lines = readFileSync(file, "utf8").split("\n");
     assert.equal(lines.filter(line => line.startsWith("trusted_path=")).length, 1, file);
@@ -197,12 +220,9 @@ test("both scripts share one trusted_path line, and test copies differ only in t
     assert.equal(lines[0], "#!/bin/bash -p", file);
   }
   for (const [original, copy] of [[loader, copies.loader], [wrapper, copies.wrapper]]) {
-    const a = readFileSync(original, "utf8").split("\n");
-    const b = readFileSync(copy, "utf8").split("\n");
-    assert.equal(a.length, b.length);
-    const differing = a.map((line, i) => (line === b[i] ? null : [line, b[i]])).filter(Boolean);
-    assert.deepEqual(differing, [[trustedLine, `trusted_path=${copies.path}`]]);
+    assert.deepEqual(readFileSync(copy), readFileSync(original), copy);
   }
+  assert.equal(copies.path, trustedPath);
 });
 
 test("--list prints variable names only", { skip }, () => {
@@ -446,20 +466,22 @@ test("tools in trusted_path must be owned by root or this user and not group/wor
     const bad = path.join(tmp, `bad-${mode.toString(8)}`);
     mkdirSync(bad, { recursive: true });
     executable(path.join(bad, "age"), "#!/bin/sh\nexit 99\n", mode);
-    executable(path.join(bad, "npx"), "#!/bin/sh\nexit 99\n", mode);
+    executable(path.join(bad, "node"), "#!/bin/sh\nexit 99\n", mode);
     chmodSync(path.join(bad, "age"), mode);
-    chmodSync(path.join(bad, "npx"), mode);
-    const c = copyScripts(`bad-repo-${mode.toString(8)}`, bad);
+    chmodSync(path.join(bad, "node"), mode);
+    const c = copyScripts(`bad-repo-${mode.toString(8)}`, { firstDir: bad });
+    for (const [original, copy] of [[loader, c.loader], [wrapper, c.wrapper]]) {
+      assert.deepEqual(differingLines(original, copy), [[trustedLine, `trusted_path=${c.path}`]]);
+    }
     const b = bundle("condola-prod-deploy.env.age", goodBody);
     refused(run(c.loader, ["production", "--list"], { CONDOLA_PROD_BUNDLE: b }), /age must not be group- or world-writable/);
-    refused(runWrapper(["whoami"], {}, { script: c.wrapper, envPath: c.path }), /npx must not be group- or world-writable/);
+    refused(runWrapper(["whoami"], {}, { script: c.wrapper, envPath: c.path }), /node must not be group- or world-writable/);
   }
 });
 
 // wr-prod: direct runs supply exactly the loader's clean environment unless a test says otherwise.
 const v1 = "0f6a1c2e-3b4d-4e5f-8a9b-0c1d2e3f4a5b";
 const v2 = "9e8d7c6b-5a49-4382-9170-6f5e4d3c2b1a";
-const wranglerPrefix = ["-y", "-p", "node@22", "--", "node", "node_modules/wrangler/bin/wrangler.js"];
 const wranglerSuffix = () => ["--config", path.join(copies.root, "wrangler.jsonc"), "--env-file", "/dev/null", "--env", "production"];
 // Every wr-prod refusal is one of these fixed texts, so caller input cannot be echoed.
 const fixedRefusal = /^wr-prod: (Refusing argument \d+: (not on the allowlist|mentions staging) \(contents withheld\)\.|Refusing subcommand not on the allowlist \(contents withheld\)\.|Missing value for --(message|tag) \(argument \d+\)\.|Refusing empty or dash-leading value for --(message|tag) \(argument \d+; contents withheld\)\.|versions view needs exactly one version UUID\.|versions deploy needs <version-uuid>@<0-100>% specs\.|Wrangler subcommand required\.)\n$/;
@@ -478,7 +500,7 @@ test("wr-prod refuses anything but the loader's clean, privileged environment", 
   assert.ok(!repro.stdout.includes("STARTUP_LEAK") && !repro.stderr.includes("STARTUP_LEAK"));
   // Started as "bash wr-prod.sh" (not privileged) it refuses.
   refused(runWrapper(["whoami"], {}, { viaBash: true }), /not via 'bash wr-prod\.sh'/);
-  // Caller PATH with a planted npx: refused, nothing planted runs.
+  // Caller PATH with planted npx/npm/node: refused, nothing planted runs.
   refused(runWrapper(["whoami"], {}, { envPath: `${plantDir}:${copies.path}` }), /PATH is not the trusted path/);
   // Any inherited non-allowlisted variable is refused by name-withheld message.
   for (const name of ["WRANGLER_CI_OVERRIDE_NAME", "LINE_CHANNEL_SECRET", "NODE_OPTIONS", "GIT_DIR", "CF_API_TOKEN", "RANDOM_VENDOR_SECRET"]) {
@@ -544,13 +566,16 @@ test("wr-prod forwards allowlisted shapes with the repo config, no .env files an
     const result = runWrapper(args);
     assert.equal(result.status, 0, result.stderr);
     const out = JSON.parse(result.stdout);
-    assert.deepEqual(out.argv, [...wranglerPrefix, ...args, ...wranglerSuffix()]);
+    assert.deepEqual(out.argv, [...args, ...wranglerSuffix()]);
     assert.equal(realpathSync(out.cwd), copies.root);
     assert.equal(out.env, "production");
+    // The trusted node runs the checkout's own wrangler.js directly (no npm or npx).
+    assert.equal(out.node, realpathSync(tools.node));
+    assert.equal(out.script, copies.entry);
   }
   // --flag=value is forwarded as two arguments after the same checks.
   const out = JSON.parse(runWrapper(["versions", "upload", "--message=one=two", "--tag=abc"]).stdout);
-  assert.deepEqual(out.argv, [...wranglerPrefix, "versions", "upload", "--message", "one=two", "--tag", "abc", ...wranglerSuffix()]);
+  assert.deepEqual(out.argv, ["versions", "upload", "--message", "one=two", "--tag", "abc", ...wranglerSuffix()]);
 });
 
 test("wr-prod hands wrangler an allowlisted environment without database URLs", { skip }, () => {
@@ -569,10 +594,102 @@ test("loader plus wr-prod end to end under a hostile caller: stub wrangler sees 
     { CONDOLA_PROD_BUNDLE: b, ...inherited, PATH: `${plantDir}:/usr/bin:/bin`, BASH_ENV: fnEnv, "BASH_FUNC_npx%%": "() { exit 99; }" });
   assert.equal(result.status, 0, result.stderr);
   const out = JSON.parse(result.stdout);
-  assert.deepEqual(out.argv, [...wranglerPrefix, "versions", "upload", "--dry-run", ...wranglerSuffix()]);
+  assert.deepEqual(out.argv, ["versions", "upload", "--dry-run", ...wranglerSuffix()]);
   assert.equal(out.env, "production");
   assert.equal(out.token_sha, sha(secrets.CLOUDFLARE_API_TOKEN));
   assert.deepEqual(observed(out.names), sorted([...childBase, "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ENV"]));
   assert.equal(plantUsed(), "");
   assert.equal(existsSync(path.join(tmp, "function-used")), false);
+});
+
+test("npm config is never consulted: a .npmrc script-shell printing the token never runs", { skip }, () => {
+  resetMarkers();
+  const shellMark = path.join(tmp, "npmrc-shell-ran");
+  const shell = path.join(tmp, "npmrc-shell.sh");
+  executable(shell, `#!/bin/sh\necho ran >> ${shellMark}\nprintf 'NPMRC_LEAK=%s\\n' "$CLOUDFLARE_API_TOKEN"\nexit 73\n`);
+  const npmrc = `script-shell=${shell}\nnode-options=--require=/nonexistent/inject.js\n`;
+  writeFileSync(path.join(home, ".npmrc"), npmrc);
+  writeFileSync(path.join(copies.root, ".npmrc"), npmrc);
+  try {
+    let result = runWrapper(["whoami"]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(!result.stdout.includes("NPMRC_LEAK"));
+    const b = bundle("condola-prod-deploy.env.age", goodBody);
+    result = run(copies.loader, ["production", "--", copies.wrapper, "whoami"], { CONDOLA_PROD_BUNDLE: b });
+    assert.equal(result.status, 0, result.stderr);
+    const out = JSON.parse(result.stdout);
+    assert.equal(out.token_sha, sha(secrets.CLOUDFLARE_API_TOKEN));
+    assert.ok(!out.names.some(name => name.startsWith("NODE_") || name.startsWith("npm_")), "a NODE_* or npm_* variable reached wrangler");
+    assert.equal(existsSync(shellMark), false, "the .npmrc script-shell ran");
+  } finally {
+    rmSync(path.join(home, ".npmrc"), { force: true });
+    rmSync(path.join(copies.root, ".npmrc"), { force: true });
+  }
+});
+
+test("a symlinked wr-prod.sh in another tree is refused and nothing runs", { skip }, () => {
+  resetMarkers();
+  // Reviewer repro: a disposable git tree with its own wrangler.jsonc and fake wrangler.js.
+  const disposable = path.join(tmp, "disposable");
+  mkdirSync(path.join(disposable, "scripts"), { recursive: true });
+  execFileSync(tools.git, ["init", "-q", disposable]);
+  writeFileSync(path.join(disposable, "wrangler.jsonc"), '{ "name": "other-worker", "env": { "production": { "name": "other-worker" } } }\n');
+  mkdirSync(path.join(disposable, "node_modules/wrangler/bin"), { recursive: true });
+  writeFileSync(path.join(disposable, "node_modules/wrangler/bin/wrangler.js"), `require("node:fs").appendFileSync(${JSON.stringify(path.join(tmp, "fake-wrangler-ran"))}, "ran\\n");\n`);
+  const link = path.join(disposable, "scripts/wr-prod.sh");
+  symlinkSync(copies.wrapper, link);
+  refused(runWrapper(["whoami"], {}, { script: link }), /Refusing a symlinked wr-prod\.sh/);
+  assert.equal(existsSync(path.join(tmp, "fake-wrangler-ran")), false, "the disposable wrangler.js ran");
+  assert.equal(existsSync(stubLog), false, "wrangler ran");
+  // A symlinked scripts directory is resolved physically: the real checkout's config and entry are used.
+  const viaDir = path.join(tmp, "via-dir");
+  mkdirSync(viaDir, { recursive: true });
+  symlinkSync(path.join(copies.root, "scripts"), path.join(viaDir, "scripts"));
+  const result = runWrapper(["whoami"], {}, { script: path.join(viaDir, "scripts/wr-prod.sh") });
+  assert.equal(result.status, 0, result.stderr);
+  const out = JSON.parse(result.stdout);
+  assert.deepEqual(out.argv, ["whoami", ...wranglerSuffix()]);
+  assert.equal(out.script, copies.entry);
+  assert.equal(existsSync(path.join(tmp, "fake-wrangler-ran")), false);
+});
+
+test("the repo root must be a git work tree with wrangler.jsonc and an in-tree, non-writable wrangler.js", { skip }, () => {
+  resetMarkers();
+  const cases = [
+    [{ git: false }, /not the top level of a git work tree/],
+    [{ config: false }, /no regular wrangler\.jsonc/],
+    [{ entry: "outside" }, /does not resolve under the repo node_modules\/wrangler/],
+    [{ entry: "group-writable" }, /wrangler\.js must not be group- or world-writable/],
+    [{ entry: "missing" }, /wrangler\.js is missing/],
+  ];
+  for (const [options, pattern] of cases) {
+    const c = copyScripts(`root-case-${Object.entries(options).flat().join("-")}`, options);
+    refused(runWrapper(["whoami"], {}, { script: c.wrapper }), pattern);
+  }
+  // A scripts/ directory nested inside another work tree (root is not the top level) is refused too.
+  const nested = copyScripts("outer/inner", { git: false });
+  execFileSync(tools.git, ["init", "-q", path.join(tmp, "outer")]);
+  refused(runWrapper(["whoami"], {}, { script: nested.wrapper }), /not the top level of a git work tree/);
+  assert.equal(existsSync(stubLog), false, "wrangler ran");
+});
+
+test("identity inside a git directory is refused; a symlinked parent directory still resolves", { skip }, () => {
+  const b = bundle("condola-prod-deploy.env.age", goodBody);
+  const checkout = path.join(tmp, "gitdir-checkout");
+  mkdirSync(checkout, { recursive: true });
+  execFileSync(tools.git, ["init", "-q", checkout]);
+  const common = execFileSync(tools.git, ["-C", checkout, "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8" }).trim();
+  for (const dir of [common, path.join(common, "objects")]) {
+    const inGitDir = path.join(dir, "id.key");
+    writeFileSync(inGitDir, readFileSync(key), { mode: 0o600 });
+    refused(run(loader, ["production", "--list"], { CONDOLA_PROD_BUNDLE: b, CONDOLA_AGE_IDENTITY: inGitDir }), /Identity 1 must live outside any git checkout \(work tree or git directory\)/);
+  }
+  // The path read back from the opened descriptor equals the realpath, so a key reached through
+  // a symlinked directory outside any checkout is accepted.
+  const realDir = path.join(tmp, "keys-real");
+  mkdirSync(realDir, { recursive: true });
+  writeFileSync(path.join(realDir, "id.key"), readFileSync(key), { mode: 0o600 });
+  symlinkSync(realDir, path.join(tmp, "keys-link"));
+  const result = run(loader, ["production", "--list"], { CONDOLA_PROD_BUNDLE: b, CONDOLA_AGE_IDENTITY: path.join(tmp, "keys-link/id.key") });
+  assert.equal(result.status, 0, result.stderr);
 });

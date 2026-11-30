@@ -8,9 +8,10 @@
 # - It never creates, rotates or widens a token.
 # - Prod deploy steps are a no-traffic version upload -> preview check -> 100%
 #   rollout, with a receipt. Those steps are not implemented here.
-# wrangler 4 needs Node >= 22 while the Mac default is Node 20, so this runs the
-# repo's local wrangler under Node 22 the same way the staging dry-run did
-# (hub 20-build/receipts/phase0/mac-staging-creds.md).
+# It runs the checkout's own node_modules/wrangler/bin/wrangler.js with the node found
+# in trusted_path. npm and npx are never used: npm reads user and project .npmrc files
+# (for example script-shell) that would see the token. wrangler 4 needs Node >= 22 and
+# its own bin script refuses older versions.
 #
 # Allowlist (everything else is refused, including --cwd, --config, --env*, --name,
 # --profile, path positionals, --assets, --var, --define and --compatibility-*):
@@ -25,11 +26,15 @@
 # the loader builds: privileged bash (#!/bin/bash -p: no BASH_ENV/ENV, no imported
 # functions), PATH exactly trusted_path, and only allowlisted variables exported. It
 # refuses rather than re-executing because a re-exec under env -i would have to put
-# the token in argv. npx, node and python3 are resolved inside trusted_path only and
+# the token in argv. node and python3 are resolved inside trusted_path only and
 # must be owned by root or the current user and not group- or world-writable.
+# The repo root is derived from the physical path of this script (a symlinked
+# wr-prod.sh is refused) and must be a git work tree holding wrangler.jsonc; the
+# wrangler entry point must resolve under that root's node_modules/wrangler/.
 # Residual risk, out of scope: "bash wr-prod.sh" with BASH_ENV set runs that file
 # before line 1; such a caller already holds the token and runs code as this user.
-# The npx cache that provides node@22 is trusted as this user's own toolchain.
+# A hard link to this script inside another git work tree is not detected, and the
+# rest of node_modules (installed by npm ci from the lockfile) is trusted as is.
 set -euo pipefail
 set +x
 umask 077
@@ -71,8 +76,8 @@ trusted_tool() {
   printf '%s\n' "$path"
 }
 python_bin=$(trusted_tool python3)
-npx_bin=$(trusted_tool npx)
-trusted_tool node >/dev/null # npx runs through "#!/usr/bin/env node" on trusted_path.
+node_bin=$(trusted_tool node)
+git_bin=$(trusted_tool git)
 
 [ "$#" -gt 0 ] || die "Wrangler subcommand required."
 
@@ -147,24 +152,81 @@ case "$positional" in
   spec) [ "$positionals" -ge 1 ] || die "versions deploy needs <version-uuid>@<0-100>% specs." ;;
 esac
 
-root=$(cd "$(dirname "$0")/.." && pwd -P)
+# Repo root and wrangler entry point, checked in Python (no plaintext or secrets in argv):
+# - $0 must not be a symlink; the root is the parent of the real script's directory;
+# - the root must be a git work tree's top level (scrubbed git) and hold a regular
+#   wrangler.jsonc;
+# - wrangler.js must resolve (realpath) under <root>/node_modules/wrangler/ and be a
+#   regular file owned by root or this user, not group- or world-writable.
+# It prints the root and the resolved wrangler.js, one per line.
+paths=$("$python_bin" -I -c '
+import os, stat, subprocess, sys
+def fail(message):
+    print("wr-prod: " + message, file=sys.stderr)
+    sys.exit(1)
+script, git_bin = sys.argv[1], sys.argv[2]
+try:
+    if stat.S_ISLNK(os.lstat(script).st_mode):
+        fail("Refusing a symlinked wr-prod.sh; run the script in the checkout itself.")
+except OSError:
+    fail("Cannot inspect this script.")
+root = os.path.dirname(os.path.dirname(os.path.realpath(script)))
+if "\n" in root:
+    fail("Refusing a repo root path containing a newline.")
+env = {"PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", ""),
+       "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C", "LANG": "C"}
+try:
+    top = subprocess.run([git_bin, "-C", root, "rev-parse", "--show-toplevel"], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+except OSError:
+    fail("Cannot verify the repo root with git.")
+if top.returncode != 0 or os.path.realpath(top.stdout.decode("utf-8", "replace").strip()) != root:
+    fail("The repo root is not the top level of a git work tree.")
+config = os.path.join(root, "wrangler.jsonc")
+try:
+    if not stat.S_ISREG(os.lstat(config).st_mode):
+        fail("The repo root has no regular wrangler.jsonc.")
+except OSError:
+    fail("The repo root has no regular wrangler.jsonc.")
+entry = os.path.realpath(os.path.join(root, "node_modules", "wrangler", "bin", "wrangler.js"))
+if not entry.startswith(os.path.join(root, "node_modules", "wrangler") + os.sep):
+    fail("wrangler.js does not resolve under the repo node_modules/wrangler/.")
+try:
+    st = os.stat(entry)
+except OSError:
+    fail("wrangler.js is missing; run npm ci in the checkout.")
+if not stat.S_ISREG(st.st_mode):
+    fail("wrangler.js must be a regular file.")
+if st.st_uid not in (0, os.getuid()):
+    fail("wrangler.js must be owned by root or the current user.")
+if stat.S_IMODE(st.st_mode) & 0o022:
+    fail("wrangler.js must not be group- or world-writable.")
+print(root)
+print(entry)
+' "$0" "$git_bin")
+root=${paths%%$'\n'*}
+wrangler_js=${paths#*$'\n'}
 cd "$root"
 # --config pins this repo's wrangler.jsonc (no --cwd, script-dir or redirect discovery).
 # --env-file /dev/null stops wrangler loading .env, .env.local or .env.production*
 # from the repo into its own environment.
 # The final exec rebuilds the environment from an allowlist (same basics as the loader
-# plus the Cloudflare token, account id and env); DATABASE_URL* and everything else
-# are dropped. Secrets stay in the environment, never in argv.
+# plus the Cloudflare token, account id and env); DATABASE_URL*, NODE_* and everything
+# else are dropped. Secrets stay in the environment, never in argv.
 exec "$python_bin" -I -c '
 import os, sys
 inherit = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR",
            "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID")
 env = {k: os.environ[k] for k in inherit if k in os.environ}
 env["CLOUDFLARE_ENV"] = "production"
+# The allowlist already excludes them; assert that no NODE_* (for example NODE_OPTIONS) reaches node.
+if any(k.startswith("NODE_") for k in env):
+    print("wr-prod: Refusing a NODE_* variable in the wrangler environment.", file=sys.stderr)
+    sys.exit(1)
 try:
     os.execve(sys.argv[1], sys.argv[1:], env)
 except OSError:
     print("wr-prod: Command execution failed; arguments withheld.", file=sys.stderr)
     sys.exit(1)
-' "$npx_bin" -y -p node@22 -- node node_modules/wrangler/bin/wrangler.js "${args[@]}" \
+' "$node_bin" "$wrangler_js" "${args[@]}" \
   --config "$root/wrangler.jsonc" --env-file /dev/null --env production
