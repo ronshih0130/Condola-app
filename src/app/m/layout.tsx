@@ -23,6 +23,9 @@ export default async function ManagerLayout({ children }: { children: React.Reac
   if (session.kind === "owner") redirect("/o");
   const path = (await headers()).get("x-pathname") || "";
   await requireCurrentConsent(session, "page", path || "/m");
+  // components-basic-spec §8 (kit-gallery-reviewed-edits.ts): the gallery's admission, effective brand_v3 and a native
+  // company administrator, before any cookie, permission or business read in this layout. Other paths skip this line.
+  if (/^\/m\/settings\/components\/?$/.test(path) && !(session.kind === "staff" && session.role === "admin" && session.customRole?.assigned !== true && await brandV3EnabledForOrg(session.orgId))) notFound();
   if (/^\/m\/settlement-r3mo(?:\/|$)/.test(path)) {
     const { r3moEnabled } = await import("@/server/b011-r3mo");
     if (!await r3moEnabled(session).catch(() => false)) notFound();

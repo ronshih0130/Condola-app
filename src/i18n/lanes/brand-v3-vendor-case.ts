@@ -35,7 +35,7 @@ const copy = {
     leadFill: "已接案。先填估價，或直接處理。",
     beforePhoto: "拍處理前照片",
     leadApproved: "估價已核准，下一步：跟租客約時間。",
-    photosEmpty: "這一組還沒有照片。",
+    photosEmpty: "此組尚無照片。",
   },
   en: {
     leadAccept: "{company} sent you this job. Next: decide whether to take it.",

@@ -102,9 +102,10 @@ test("RT-PAY-WD: the 撤回 sheet words, 確定撤回／取消; a failure keeps 
   assert.match(stateHtml(view, { withdraw: "p1", errorKey: "errors.generic" }), /tenant-withdraw-failed[^]*?data-testid="tenant-withdraw-confirm">再試一次</);
 });
 
-test("AC8-6: the race answers 「{company}剛確認了這筆，不能再改。」; a stale link to a confirmed report shows the AC8-4 line", () => {
+// Spec-Change: hub tone-formal-r16.md § 第 16b 輪 (Ron 2026-11-30 「A 全部照建議改 (Recommended)」): pre-r16 3.0 strings, built pages too.
+test("AC8-6: the race answers 「{company}已確認此筆，無法再修改。」; a stale link to a confirmed report shows the AC8-4 line", () => {
   const lines = payHistoryLines([month("2026-10", [rep("c", "confirmed", "2026-10-05", 1_850_000)])]);
-  assert.match(stateHtml(ready(0, { history: lines }), { edit: "c", errorKey: "errors.reportConfirmed" }), /data-testid="tenant-pay-notice">安居物業剛確認了這筆，不能再改。</);
+  assert.match(stateHtml(ready(0, { history: lines }), { edit: "c", errorKey: "errors.reportConfirmed" }), /data-testid="tenant-pay-notice">安居物業已確認此筆，無法再修改。</);
   assert.match(stateHtml(ready(0, { history: lines }), { withdraw: "c" }), /data-testid="tenant-pay-notice">已確認。如需更正，請傳訊息給安居物業。</);
   assert.doesNotMatch(stateHtml(ready(0), { edit: "gone" }), /tenant-pay-notice|tenant-edit-v3/, "anything else: the normal page");
 });

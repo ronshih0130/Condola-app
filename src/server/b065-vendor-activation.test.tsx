@@ -16,11 +16,12 @@ test("approved words are verbatim (issuer-types.md, ven-account, 開立類型, v
     fixed: "固定資料", row: "開立類型", rowNote: "更改類型不會改已開出的舊 PDF。", manageStamp: "管理印章", title: "開立類型",
     crumb: "我的帳號 › 開立類型", question: "你要開哪一種文件？", selfDeclared: "類型由你自己聲明，管理公司不會代你勾選。我們不收身分證。",
     save: "儲存", cancel: "取消", saveError: "沒有存成功，請再試一次。", retry: "再試一次",
-    stampTitle: "印章", stampCard: "收據印章", noStamp: "還沒有印章，開第一張收據前會先請你預覽並同意。",
+    // Spec-Change: hub tone-formal-r16.md § 第 16b 輪 (Ron 2026-11-30 「A 全部照建議改 (Recommended)」): pre-r16 3.0 strings, built pages too.
+    stampTitle: "印章", stampCard: "收據印章", noStamp: "尚無印章，開立第一張收據前會先請你預覽並同意。",
   };
   for (const [key, value] of Object.entries(flat)) assert.equal((zh as unknown as Record<string, unknown>)[key], value, key);
   assert.deepEqual(zh.types, {
-    individual: { title: "個人（非營業人）師傅", desc: "你還沒辦稅籍、不是營業人，系統幫你開簽收單或完工明細，上面會標示「本文件非稅務憑證」。" },
+    individual: { title: "個人（非營業人）師傅", desc: "你尚未辦理稅籍、非營業人，系統會為你開立簽收單或完工明細，並標示「本文件非稅務憑證」。" },
     exempt_business: { title: "免用統一發票之營業人", desc: "你已辦稅籍、依規定免開統一發票，系統可以幫你開普通收據，也可以讓你上傳自己開的紙本收據。" },
     invoice_business: { title: "使用統一發票之營業人", desc: "你依法要自己開統一發票，系統不幫你開，只接受你上傳；需要時可另存完工明細給你對帳。" },
   });
@@ -129,7 +130,7 @@ test("after a failed save (GS-02): the alert keeps the page and offers 再試一
 
 test("stamp page (a): the 'not yet' card only; 產生印章 and the preview/consent are not part of this slice", () => {
   const html = renderToStaticMarkup(<StampNotYet locale="zh-TW" />);
-  assert.ok(html.includes(">收據印章<") && html.includes("還沒有印章，開第一張收據前會先請你預覽並同意。"));
+  assert.ok(html.includes(">收據印章<") && html.includes("尚無印章，開立第一張收據前會先請你預覽並同意。"));
   assert.doesNotMatch(html, /<button|產生印章|同意並使用|v-act-primary/);
 });
 

@@ -129,7 +129,7 @@ The CEO reviews afterwards and can order a revert. A revert goes to `main` the n
 - A merge goes to `main` only. It is **not** a deploy: applying a migration to staging or prod still follows the release process.
 
 **Still need a CEO exact-SHA GO before merge:**
-- prod deploys;
+- prod deploys, **except while lightweight pre-partner mode lasts** (hub PRINCIPLES 93, `00-ops/LIGHTWEIGHT-MODE.md`; Ron 2026-11-29 23:12 PST 「Light gate」). During that mode, the prod gate is Mac CI green on the exact SHA plus a non-author review (`--author-source`), with the CEO reviewing afterwards. Box PE still executes prod deploys, and migrations still use a sha256-pinned explicit list. The CEO exact-SHA GO returns with the first design partner or real external user;
 - flags;
 - auth;
 - secrets, permissions or tokens;
@@ -139,6 +139,6 @@ The CEO reviews afterwards and can order a revert. A revert goes to `main` the n
 - new runners or spend;
 - outbound email or SMS.
 
-Prod releases still need QA exact-SHA sign-off plus a CEO GO.
+Prod releases still need QA exact-SHA sign-off plus a CEO GO, except during lightweight pre-partner mode, when the prod-deploy bullet above applies (Mac CI green on the exact SHA plus a non-author review, with the CEO reviewing afterwards).
 
 This supersedes, for non-exception cases only, the 2026-11-18 12:48 PST rule that every `.github/workflows` PR needs a CEO exact-SHA GO. The 2026-11-21 16:46 PST change removes migrations and payments from the GO list (hub DECISIONS row of that time).

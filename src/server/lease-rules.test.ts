@@ -354,6 +354,8 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261129090000_b071_s2_notice_read.sql", // Spec-Change: hub #232 MGT-130 withdrawn notice card (staff read only).
     "20261130090000_b041_sa2_member_status_cleanup.sql", // Spec-Change: B-041 S-a2.1 / PLT-34 MGT-154-AC5, DESIGN-r3 §8.2 r3.1
     "20261130100000_b041_sa2_2_primitives.sql", // Spec-Change: B-041 S-a2.2 / PLT-34, DESIGN-r3 §3/§5/§8.2/§9 (inert primitives)
+    "20261130110000_b041_sa2_3_line_writer_locks.sql", // Spec-Change: B-041 S-a2.3 / PLT-34, DESIGN-r3 §3/§8.2 (one provider lock, owner gates)
+    "20261130120000_b062_owner_home_v1_flag.sql", // Spec-Change: B-062 OWN-27 / PENDING-RON PR-008 (a): owner_home_v1 OFF flag row
     "20261130130000_mgt169_rejection_row.sql", // Spec-Change: MGT-169-AC3 (hub 2e495c11; Codex r3 / Ron PR-103): the stored row of a 3.0 rejection
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");

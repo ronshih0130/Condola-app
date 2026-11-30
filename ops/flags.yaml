@@ -324,6 +324,15 @@ flags:
     org_override: "organizations.feature_flags.shared_meter must be boolean true; brand_v3 must also be on for the page"
     activation: "B-109 ADV-METER config page and read-only split preview only; applying the split to bills is a later item; OFF; activation Ron decides"
 
+  owner_home_v1:
+    owner: Ron
+    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.owner_home_v1 requires boolean true enabled and an allowed_org_ids array containing the organization; missing or malformed is OFF (seeded OFF by 20261130120000_b062_owner_home_v1_flag.sql)"
+    org_override: "organizations.feature_flags.owner_home_v1 must be boolean true; the 首頁 summary row, the 總覽 tab and /o/overview also need effective brand_v3"
+    activation: "B-062 O-HOME summary row and O-OVW 總覽 (OWN-27; PENDING-RON PR-008 option a). OFF: 首頁 renders exactly as before (no summary row, no 「看總覽」 link), no 總覽 tab, /o/overview 404s and the owner money reader returns off. Read-only, 0 outbound. Activation Ron decides"
+
   owner_rules:
     owner: Ron
     expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"

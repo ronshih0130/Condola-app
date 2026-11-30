@@ -365,7 +365,9 @@ test("anonymous report waits for concurrent real binding and rechecks identity a
   response=report(req("/api/line/vendor-job",{done:"true",cost:"100"},{claim:c.credential}));
   let waiting=false;
   for(let n=0;n<60;n++){
-   waiting=(await db.query("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event='advisory' AND query LIKE '%$1::text||$2::text,33%') yes")).rows[0].yes;
+   // Spec-Change: B-041 S-a2.3 (DESIGN-r3 §3): the report now waits on the one canonical provider/hash
+   // lock (app.lock_line_owner), the same key app.b033_link holds; only the statement text changed.
+   waiting=(await db.query("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event='advisory' AND query LIKE '%app.lock_line_owner(%') yes")).rows[0].yes;
    if(waiting)break;
    await new Promise(resolve=>setTimeout(resolve,10));
   }

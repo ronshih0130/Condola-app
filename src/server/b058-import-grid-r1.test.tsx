@@ -207,7 +207,8 @@ test("r1 SHOULD 4 (MGT-117-AC6/AC15): flagged cells are described by their reaso
   const yellowIds = describedBy({ index: 0, col: NOTE })!.split(" ");
   assert.deepEqual(yellowIds, [`v3-imp-why-0-${NOTE}`, "v3-imp-legend"]);
   assert.equal(text(yellowIds[0]), "套用建議：備註");
-  assert.equal(text("v3-imp-legend"), "紅底：確定有錯，要改。黃底：AI 不太確定，請你看一下。");
+  // Spec-Change: hub tone-formal-r16.md § 第 16b 輪 (Ron 2026-11-30 「A 全部照建議改 (Recommended)」): pre-r16 3.0 strings, built pages too.
+  assert.equal(text("v3-imp-legend"), "紅底：確定有錯，需要修改。黃底：AI 不太確定，請你查看。");
   const redIds = describedBy({ index: 1, col: RENT })!.split(" ");
   assert.equal(text(redIds[0]), "缺少「月租」");
   assert.match(html, new RegExp(`data-cell="1:${RENT}"[^>]*aria-invalid="true"`));

@@ -44,7 +44,7 @@ const copy = {
     withdrawBody: "撤回後此筆不計入，可重新回報。",
     withdrawConfirm: "確定撤回",
     editMax: "最多 {amount}（尚未回報的部分加上此筆）。",
-    raceConfirmed: "{company}剛確認了這筆，不能再改。",
+    raceConfirmed: "{company}已確認此筆，無法再修改。",
     monthWithYear: "{year} 年 {month} 月",
     reportsIn: "{month}的回報",
     paidOn: "匯款日期",

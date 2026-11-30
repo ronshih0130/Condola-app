@@ -297,7 +297,8 @@ test("MGT-117-AC17 phone gate: decided by matchMedia(min-width: 64em) on mount a
   assert.match(html("pending"), /data-testid="imp-skeleton"/);
   const phone = html("phone");
   assert.match(phone, /批次匯入請用電腦/);
-  assert.match(phone, /一次匯很多筆，用電腦比較好操作，手機上我們就不做了。/);
+  // Spec-Change: hub tone-formal-r16.md § 第 16b 輪 (Ron 2026-11-30 「A 全部照建議改 (Recommended)」): pre-r16 3.0 strings, built pages too.
+  assert.match(phone, /大量匯入請使用電腦操作，手機版不提供此功能。/);
   assert.match(phone, /複製連結/);
   assert.doesNotMatch(phone, /btn pri|<a |href=/, "no primary action into the grid; no link elsewhere");
   assert.match(html("desktop"), /data-testid="imp-upload"/);
@@ -325,7 +326,7 @@ test("MGT-117-AC4…AC9, AC13: the grid states carry the approved copy, the togg
   assert.match(fix, /data-mode="fix"/);
   assert.match(fix, /要處理 2 筆/);
   assert.match(fix, /全部 3 筆/);
-  assert.match(fix, /紅底：確定有錯，要改。黃底：AI 不太確定，請你看一下。/);
+  assert.match(fix, /紅底：確定有錯，需要修改。黃底：AI 不太確定，請你查看。/);
   assert.match(fix, /你確認前不會寫入任何資料，AI 不會自己匯入。/);
   assert.match(fix, /我們只會送解析需要的欄位，不會拿你的客戶資料去做訓練。/);
   assert.match(fix, /1 筆可匯入、2 筆略過/);
@@ -400,11 +401,11 @@ test("MGT-117-AC1/AC2/AC11/AC14: upload, loading, error (file kept) and done sta
 const APPROVED = [
   // MGT-117 ACs, verbatim.
   "把檔案拖進來，或點一下選檔。支援 Excel／CSV，也能上傳租約名單的截圖或 PDF。", "下載官方範本（找不到現成檔案時再用）",
-  "紅底：確定有錯，要改。黃底：AI 不太確定，請你看一下。", "套用建議：{內容}", "全部 {N} 筆", "要處理 {M} 筆", "{X} 筆可匯入、{Y} 筆略過",
+  "紅底：確定有錯，需要修改。黃底：AI 不太確定，請你查看。", "套用建議：{內容}", "全部 {N} 筆", "要處理 {M} 筆", "{X} 筆可匯入、{Y} 筆略過",
   "確認匯入", "下載略過的列", "你確認前不會寫入任何資料，AI 不會自己匯入。", "AI 正在讀你的檔案，稍等一下⋯⋯",
   "這個檔案讀不到，換一個或再試一次。你剛剛選的檔案還在。", "我們只會送解析需要的欄位，不會拿你的客戶資料去做訓練。",
   "已匯入 {X} 筆，略過 {Y} 筆。略過的列可以下載回去改好再上傳。", "把這一欄都對成「起租日」？", "把這一欄的日期都轉成 2026-05-01 這種格式？",
-  "批次匯入請用電腦", "一次匯很多筆，用電腦比較好操作，手機上我們就不做了。", "複製連結",
+  "批次匯入請用電腦", "大量匯入請使用電腦操作，手機版不提供此功能。", "複製連結",
   // Approved mockup words.
   "上傳", "AI 解析", "核對表格", "選擇檔案", "把檔案拖進來，或點一下選檔", "支援 Excel／CSV，也能上傳租約名單的截圖或 PDF。",
   "你剛剛選的檔案還在，可以換一個或再試一次。", "再試一次", "換一個檔案", "日期格式還不確定", "套用", "取消", "完成", "（不匯入）",

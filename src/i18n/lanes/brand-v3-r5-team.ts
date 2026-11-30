@@ -26,7 +26,7 @@ const copy = {
     perms: "看完整權限表",
     securityTitle: "全公司的安全規則",
     require2fa: "要求全體成員啟用兩步驟驗證",
-    require2faSub: "開啟後，還沒設定的同事下次登入時要先完成。",
+    require2faSub: "開啟後，尚未設定的同事下次登入時需先完成設定。",
     fullTitle: "團隊人數已滿",
     fullBody: "團隊人數已滿（{used}／{limit}）。升級到進階方案就不限人數，或先停用一位同事。",
     plans: "看方案",

@@ -22,11 +22,12 @@ test("P52 new words and approved vendor-frontend words are verbatim", () => {
   const zh = vendorDocsCopy("zh-TW");
   const expected: Record<string, string> = {
     previewTitle: "預覽簽收單", previewHeading: "簽收單／完工明細預覽", notTax: "本文件非稅務憑證", markStatement: "完工明細（非稅務憑證）",
-    previewNote: "這是預覽，還沒開立，因此還沒有編號。", noNumber: "（預覽不占號）", signLine: "開立人：{name}（簽收單不蓋章）",
+    // Spec-Change: hub tone-formal-r16.md § 第 16b 輪 (Ron 2026-11-30 「A 全部照建議改 (Recommended)」): pre-r16 3.0 strings, built pages too.
+    previewNote: "此為預覽，尚未開立，因此尚無編號。", noNumber: "（預覽不占號）", signLine: "開立人：{name}（簽收單不蓋章）",
     withholding: "若付款方是公司：扣繳與列單是公司在系統外的義務，系統不代為處理，也不開扣繳憑單。我們不收、不印身分證。", paperFile: "檔案 {name}",
     issue: "確認已全額收款並開立", close: "關閉", receiptTitle: "普通收據", evidence: "已關聯的證據", markReceipt: "收據", billedTo: "開給",
     paperCard: "紙本收據", paperEntry: "上傳紙本收據", paperSibling: "紙本收據會和電子收據 {number} 放在一起，不會取代它，也不會多算一筆費用。",
-    paperZone: "點這裡上傳收據照片或 PDF", upload: "上傳", cancel: "取消", paperDone: "已上傳紙本收據", markVoid: "已作廢",
+    paperZone: "點此上傳收據照片或 PDF", upload: "上傳", cancel: "取消", paperDone: "已上傳紙本收據", markVoid: "已作廢",
     saveError: "沒有存成功，請再試一次。", retry: "再試一次",
   };
   for (const [key, value] of Object.entries(expected)) assert.equal(zh[key as keyof typeof zh], value, key);
@@ -48,7 +49,7 @@ test("stage: type 1 without a valid statement previews; type 2 with an issued re
 
 test("rec-type1-preview: banner, heading + mark, no number, issuer only, one solid; withholding only for a company payer", () => {
   const html = view({});
-  for (const text of ["預覽簽收單", "本文件非稅務憑證", "簽收單／完工明細預覽", "完工明細（非稅務憑證）", "這是預覽，還沒開立，因此還沒有編號。",
+  for (const text of ["預覽簽收單", "本文件非稅務憑證", "簽收單／完工明細預覽", "完工明細（非稅務憑證）", "此為預覽，尚未開立，因此尚無編號。",
     "開立人", "阿榮", "買受人", "安居物業", "NT$2,800", "（預覽不占號）", "開立人：阿榮（簽收單不蓋章）", "扣繳與列單是公司在系統外的義務", ">確認已全額收款並開立<", ">關閉<"]) assert.ok(html.includes(text), text);
   assert.equal(solids(html), 1);
   assert.doesNotMatch(html, /蓋章範本|統一編號|身分證字號/);
@@ -78,7 +79,7 @@ test("rec-issued with paper receipts and rec-paper-upload", () => {
   assert.ok(page.includes(`href="/v/documents/${token}?paper=1"`));
   const upload = view({ stage, mode: "paper" });
   for (const text of ["上傳紙本收據", "信義路 2 樓・浴室天花板滴水 › 上傳紙本收據", "紙本收據會和電子收據 RCP-2026-019 放在一起，不會取代它，也不會多算一筆費用。",
-    "點這裡上傳收據照片或 PDF", ">上傳<", ">取消<"]) assert.ok(upload.includes(text), text);
+    "點此上傳收據照片或 PDF", ">上傳<", ">取消<"]) assert.ok(upload.includes(text), text);
   assert.match(upload, /<button type="button" class="v-token-primary v-docs-block" disabled=""[^>]*>上傳</, "disabled until a file");
   assert.match(upload, /accept="image\/jpeg,image\/png,application\/pdf"/);
   assert.equal(solids(upload), 1);
@@ -140,7 +141,7 @@ test("UI review fixes: Taipei document date, voided amount announced, no file na
   assert.doesNotMatch(source, /toISOString\(\)\.slice\(0, 10\)/);
   assert.doesNotMatch(source, /FRAME QUESTION/, "GS-57 answered the frame question");
   const stage = { stage: "receipt_evidence" as const, receipt: { id: "r1", docNo: "RCP-2026-019" }, scans: [] };
-  assert.match(view({ stage, mode: "paper" }), /<label class="v-docs-zone"[^>]*>點這裡上傳收據照片或 PDF<\/label>/);
+  assert.match(view({ stage, mode: "paper" }), /<label class="v-docs-zone"[^>]*>點此上傳收據照片或 PDF<\/label>/);
   assert.match(read("public/brand/v3/vendor-docs.css"), /\.v3-docs \.v3-sr \{[^}]*clip-path: inset\(50%\)/);
 });
 

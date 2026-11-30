@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
+import * as overviewReader from "./b062-owner-overview";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
@@ -90,6 +91,11 @@ test("OV-SH-PHONE / PLT-46-AC1: owner OFF preserves old readers, order, markup a
       "@/server/notification-center": { centerSessionAdmission: () => assert.fail("OFF must not read notification admission") },
       "@/server/repair-approval": { repairApprovalsEnabled: () => assert.fail("OFF must not read the 核准紀錄 rollout") },
       "@/server/b094-owner-rules": { ownerRulesAvailable: () => assert.fail("OFF must not read the 授權規則 rule") },
+      // B-062: brand_v3 OFF never reads owner_home_v1.
+      "@/server/b062-owner-overview": { ownerHomeV1EnabledForOrg: () => assert.fail("OFF must not read owner_home_v1"),
+        // The real route-identity branch: any path but /o/overview answers false with no lookup.
+        ownerOverviewLayoutBypass: (orgId: string, p: string) => overviewReader.ownerOverviewLayoutBypass(orgId, p, {
+          v3: () => assert.fail("no lookup off the 總覽 route"), flag: () => assert.fail("no lookup off the 總覽 route") }) },
       "@/server/nav-v3": nav, "@/components/owner-nav": ui.OwnerNav, "@/components/v3/shell/owner-shell": ui.OwnerShell,
     };
     const render = async (text: string) => {
@@ -106,7 +112,7 @@ test("OV-SH-PHONE / PLT-46-AC1: owner OFF preserves old readers, order, markup a
 });
 
 test("OV-SH-ORG / OV-SH-NOTI: ON uses session firm and actual admission; read failures propagate", async () => {
-  for (const admission of ["enabled", "busy", "disabled", "denied"] as const) for (const receiptTitleAvailable of [false, true]) for (const decided of [true, false, "throws"] as const) for (const rules of [true, false]) for (const portals of [undefined, { owner: false, tenant: false }, { owner: true, tenant: false }, { owner: false, tenant: true }, { owner: true, tenant: true }]) {
+  for (const admission of ["enabled", "busy", "disabled", "denied"] as const) for (const receiptTitleAvailable of [false, true]) for (const decided of [true, false, "throws"] as const) for (const rules of [true, false]) for (const overview of [false, true]) for (const portals of [undefined, { owner: false, tenant: false }, { owner: true, tenant: false }, { owner: false, tenant: true }, { owner: true, tenant: true }]) {
     const actor = { ...owner, portals };
     const ui = components("zh-TW", "/o", "avatar");
     const calls: string[] = []; let fail = false;
@@ -121,11 +127,21 @@ test("OV-SH-ORG / OV-SH-NOTI: ON uses session firm and actual admission; read fa
       "@/server/repair-approval": { repairApprovalsEnabled: async (id: string) => { assert.equal(id, owner.orgId); calls.push("decided"); if (decided === "throws") throw new Error("flag read failed"); return decided; } },
       // B-094: ownerRulesAvailable itself never throws (a failed read is false; b094-owner-rules.test.tsx).
       "@/server/b094-owner-rules": { ownerRulesAvailable: async (s: Session) => { assert.equal(s, actor); calls.push("rules"); return rules; } },
+      // B-062 (PR-008 a): ownerHomeV1EnabledForOrg is fail-closed itself (b062-owner-overview.test.tsx).
+      "@/server/b062-owner-overview": { ownerHomeV1EnabledForOrg: async (id: string) => { assert.equal(id, owner.orgId); calls.push("overview"); return overview; },
+        ownerOverviewLayoutBypass: (orgId: string, p: string) => overviewReader.ownerOverviewLayoutBypass(orgId, p, {
+          v3: () => assert.fail("no lookup off the 總覽 route"), flag: () => assert.fail("no lookup off the 總覽 route") }) },
       "@/server/nav-v3": nav, "@/components/owner-nav": ui.OwnerNav, "@/components/v3/shell/owner-shell": ui.OwnerShell,
     };
     const Layout = compile(source("src/app/o/layout.tsx"), mocks).default as (p: { children: React.ReactNode }) => Promise<React.ReactNode>;
     const html = renderToStaticMarkup(await Layout({ children: <p>retained</p> }));
-    assert.deepEqual(calls, ["firm", "admission", "receipt-title", "decided", "rules"]);
+    assert.deepEqual(calls, ["firm", "admission", "receipt-title", "decided", "rules", "overview"]);
+    // Spec-Change: B-062 O-OVW (OWN-27-AC5, PENDING-RON PR-008 a): the 總覽 tab after 首頁 only while owner_home_v1 is on.
+    assert.equal(html.includes('href="/o/overview"'), overview);
+    if (overview) {
+      const tabs = html.split('data-testid="v3-phone-tabs"')[1].split("</nav>")[0];
+      assert.deepEqual([...tabs.matchAll(/data-area="([^"]+)"/g)].map(m => m[1]).slice(0, 3), ["home", "overview", "statements"]);
+    }
     // RO-MORE / OWN-34-AC1 (B-094): 授權規則 only while live, and then it replaces the per-property 修繕規則 entries.
     assert.equal(html.includes('href="/o/rules"'), rules);
     assert.equal(html.includes('href="/o/repair-policy/allowed"'), !rules);

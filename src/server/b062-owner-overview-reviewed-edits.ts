@@ -1,0 +1,69 @@
+/** B-062 (owner_home_v1, OWN-27 / OWN-33 / OWN-29-AC6): reverse only the exact gated host edits, once each, to restore
+ * origin/main 135bb2ea. Everything else in these two host files must be byte-identical to the base. */
+export const B062_HOST_BASE = "135bb2ea8da6cdfb2a2e280b0e9f440f070bbdda";
+export const B062_HOST_EDITS: Readonly<Record<string, ReadonlyArray<readonly [string, string]>>> = {
+  "src/app/o/layout.tsx": [
+    [
+      "import { ownerRulesAvailable } from \"@/server/b094-owner-rules\";\n",
+      "import { ownerRulesAvailable } from \"@/server/b094-owner-rules\";\nimport { ownerHomeV1EnabledForOrg, ownerOverviewLayoutBypass } from \"@/server/b062-owner-overview\";\n"
+    ],
+    [
+      "",
+      "  // B-062 (B-071 S2 precedent): static 總覽 route identity before any layout data read; OFF → the page alone (its 404).\n  if (await ownerOverviewLayoutBypass(session.orgId, path)) return children;\n"
+    ],
+    [
+      "",
+      "    // B-062 O-OVW: the 總覽 tab only while owner_home_v1 is on (brand_v3 is already on here); a failed read hides it.\n    const overview = await ownerHomeV1EnabledForOrg(session.orgId);\n"
+    ],
+    [
+      "Boolean(receiptTitle), decided, rules)}",
+      "Boolean(receiptTitle), decided, rules, overview)}"
+    ]
+  ],
+  "src/app/o/page.tsx": [
+    [
+      "",
+      "import { Suspense } from \"react\";\n"
+    ],
+    [
+      "",
+      "import { OWNER_OVERVIEW_HREF, OwnerSummaryLoading, ownerOverviewLandingHref } from \"@/components/v3/owner/overview\";\nimport { OwnerSummaryRow } from \"@/components/v3/o/overview/page\";\nimport { ownerHomeV1EnabledForOrg } from \"@/server/b062-owner-overview\";\n"
+    ],
+    [
+      "",
+      "import { redirect } from \"next/navigation\";\n"
+    ],
+    [
+      "",
+      "  // B-062 (PENDING-RON PR-008 a): owner_home_v1 OFF, or a failed lookup, renders 首頁 exactly as before.\n  const overview = await ownerHomeV1EnabledForOrg(session.orgId);\n"
+    ],
+    [
+      "",
+      "  // B-062 OWN-29-AC6 / OWN-33-AC1: while 總覽 is live the property parent is 總覽, scrolled to that property's 我的物件.\n  if (overview && landing.kind === \"parent\") redirect(ownerOverviewLandingHref(params, landing.property));\n"
+    ],
+    [
+      "",
+      "    {/* eslint-disable-next-line @next/next/no-css-tags -- ON-only stylesheet, scoped to html[data-brand-v3] */}\n    {overview ? <link rel=\"stylesheet\" href=\"/brand/v3/owner-overview.css\" /> : null}\n    {/* B-062 O-HOME / O-EMPTY / O-STATES: the summary row streams in (a skeleton with no amount meanwhile) and shows\n        only with data; 「看總覽」 on O-EMPTY while 總覽 is live (owner_home_v1). */}\n"
+    ],
+    [
+      "firm={privacy.name} signing={await SigningHome3({ session })} />",
+      "firm={privacy.name} signing={await SigningHome3({ session })} overviewHref={overview ? OWNER_OVERVIEW_HREF : undefined}\n      summary={overview ? <Suspense fallback={<OwnerSummaryLoading />}><OwnerSummaryRow session={session} /></Suspense> : undefined} />"
+    ],
+    [
+      "",
+      "    {/* B-062 OWN-33-AC1/AC3: while 總覽 is live (owner_home_v1) 「我的物件」 sits below its cards and leaves 首頁. */}\n"
+    ],
+    [
+      "{state.status === \"ready\" ? <OwnerUnitsView",
+      "{state.status === \"ready\" && !overview ? <OwnerUnitsView"
+    ]
+  ]
+};
+export function withoutB062HostEdits(path: string, text: string): string {
+  const edits = B062_HOST_EDITS[path];
+  if (!edits) throw new Error(`No reviewed B-062 host edits for ${path}`);
+  return edits.reduce((out, [before, after]) => {
+    if (out.split(after).length - 1 !== 1) throw new Error("B-062 host edit must apply exactly once");
+    return out.replace(after, before);
+  }, text);
+}
