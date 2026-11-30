@@ -312,6 +312,35 @@ test('hub #233: 現在 shows the old lease\'s own unit (／季 ／年); a freque
   assert.match(render(state({ owners: [ownerRule], savedTerms: savedSame, ready: true })), /<th scope="row">租金<\/th><td>NT\$18,000／月<\/td><td>→ NT\$18,000／月<\/td><td><\/td>/);
 });
 
+test('hub #234 (a): tenant 要續約, owner on 租金不降就交給管理方, no new terms → the approved line above the terms editor; CMP lead and 接下來 hidden', () => {
+  const conditional = { ...ownerUndecided, rule: 'delegate_unless_lower', ruleRevision: 1, ruleDate: '2026-11-01T00:00:00Z' };
+  const out = render(state({ owners: [conditional] }));
+  assert.match(out, /<p class="v3-rnw-help" data-testid="renewal-rule-terms-first">依屋主的規則，新租金不低於現在就交給管理方。請先填新條件。<\/p><form class="v3-rnw-card v3-rnw-form"[^>]*data-testid="renewal-terms-form">/);
+  assert.match(out, /<h2>屋主・張先生<\/h2><span class="v3-rnw-tags"><span class="v3-wide-status v3-wide-warn" data-manager-status="尚未決定">/);
+  assert.doesNotMatch(out, /兩方都要續約：|<h2>接下來|建立續約租約<\/button>|新租金比現在低/);
+  assert.doesNotMatch(render(state({ owners: [conditional] }, { canWrite: false })), /依屋主的規則/, 'P-ACC: no editor, no line');
+  assert.doesNotMatch(render(state({ owners: [ownerRule] })), /依屋主的規則|新租金比現在低/, 'delegate_notify: no conditional lines');
+  assert.match(render(state({ owners: [conditional] }), 'en'), /Under the owner&#x27;s rule, it is left to the manager if the new rent is not lower than now\. Enter the new terms first\./);
+});
+
+test('hub #234 (b): saved new rent lower than now → owner stays 尚未決定; the approved line sits above 記下意向 / 在訊息問; no skip button; not lower → 依授權規則', () => {
+  const conditional = { ...ownerUndecided, rule: 'delegate_unless_lower', ruleRevision: 1, ruleDate: '2026-11-01T00:00:00Z' };
+  const lowerSaved = { inputs: { startDate: '2027-01-01', months: '12', rent: '17000', dueDay: '5', depositMonths: '2' }, revision: 1, deposit_override_reason: null };
+  const out = render(state({ owners: [conditional], savedTerms: lowerSaved, ready: false }));
+  const owner = out.split('屋主・張先生')[1];
+  assert.match(owner, /<p class="v3-rnw-help" data-testid="renewal-rule-lower">新租金比現在低，依屋主的規則需由屋主決定。如屋主已同意，請記下意向。<\/p><div class="v3-rnw-actions"><button type="submit" class="v3-rnw-primary"[^>]*>記下意向<\/button>/);
+  assert.match(owner, /data-manager-status="尚未決定"/);
+  assert.equal((out.match(/<button/g) ?? []).length, (render(state({ owners: [conditional], savedTerms: saved, ready: false })).match(/<button/g) ?? []).length, 'no extra (skip) button');
+  assert.doesNotMatch(out, /依屋主的規則，新租金不低於現在|建立續約租約<\/button>|兩方都要續約：/);
+  assert.match(render(state({ owners: [conditional], savedTerms: lowerSaved, ready: false }), 'en'), /The new rent is lower than now, so under the owner&#x27;s rule the owner decides\. If the owner has already agreed, record the intent\./);
+  // Not lower: S1 resolves the rule → 依授權規則：交給管理方 and R3-RNW-CMP with 建立續約租約.
+  const resolved = render(state({ owners: [{ ...conditional, choice: 'renew' }], savedTerms: saved, ready: true }));
+  assert.match(resolved, /data-manager-status="依授權規則：交給管理方"/); assert.match(resolved, /建立續約租約<\/button>/); assert.doesNotMatch(resolved, /新租金比現在低|依屋主的規則，/);
+  // Staff recorded 要續約 for the owner (path 2): explicit renew → CMP appears, no rule lines.
+  const recorded = render(state({ owners: [{ ...conditional, revision: 1, choice: 'renew' }], history: [v('tenant', 1, 'renew'), v(OWNER, 1, 'renew')], savedTerms: lowerSaved, ready: true }));
+  assert.match(recorded, /建立續約租約<\/button>/); assert.doesNotMatch(recorded, /新租金比現在低|依屋主的規則，/);
+});
+
 test('Review r1 #1 regression: a conditional owner rule (租金不降就交給管理方) with the tenant renewing opens the terms editor; 建立續約租約 stays gated', () => {
   const conditional = { ...ownerUndecided, rule: 'delegate_unless_lower', ruleRevision: 1, ruleDate: '2026-11-01T00:00:00Z' };
   const st = state({ owners: [conditional] });
@@ -418,6 +447,8 @@ test('MGT-130-AC5 terms compare: shared field errors before any write; stale pag
   assert.deepEqual((await run(good, { depositState: 'reason' })).reply, { status: 'invalid', deposit: 'reason' });
   assert.deepEqual((await run(good, { ready: false })).reply, { status: 'not_ready' });
   assert.deepEqual((await run(good, { ready: false, owners: [{ partyKey: OWNER, revision: 0, choice: 'undecided' }] }, { base: { termsRevision: 0, noticeRevision: 0, parties: `tenant:1,${OWNER}:0` } })).reply, { status: 'not_ready', reason: 'owner' });
+  assert.deepEqual((await run(good, { ready: false, owners: [{ partyKey: OWNER, revision: 0, choice: 'undecided', rule: 'delegate_unless_lower' }] }, { base: { termsRevision: 0, noticeRevision: 0, parties: `tenant:1,${OWNER}:0` } })).reply,
+    { status: 'not_ready', reason: 'owner', ruleOwners: [OWNER] }, 'hub #234: the owner whose rule does not accept a lower rent');
   assert.deepEqual(await run(good, { depositState: 'reason' }, { depositReason: 'Synthetic reason' }), { reply: { status: 'ready', fingerprint: 'fp-rev0' }, calls: ['compare'] });
 });
 

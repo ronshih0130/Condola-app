@@ -22,7 +22,10 @@ const ruleOwner = [{ partyKey: OWNER, name: '張先生', revision: 0, choice: 'r
 const saved = { inputs: { startDate: '2027-01-01', months: '12', rent: '18500', dueDay: '5', depositMonths: '2' }, revision: 1, deposit_override_reason: null };
 const scenarios: Record<string, RenewalState> = {
   intent: state({}), accountant: state({ owners: ruleOwner, savedTerms: saved, ready: true }, { canWrite: false }),
-  terms: state({ owners: ruleOwner }), create: state({ owners: ruleOwner, savedTerms: saved, ready: true }), error: { state: 'error' },
+  terms: state({ owners: ruleOwner }),
+  rule: state({ owners: [{ partyKey: OWNER, name: '張先生', revision: 0, choice: 'undecided', rule: 'delegate_unless_lower', ruleRevision: 1 }] }),
+  ownerRecorded: state({ owners: [{ partyKey: OWNER, name: '張先生', revision: 1, choice: 'renew', rule: 'delegate_unless_lower', ruleRevision: 1 }], history: [ver('tenant', 1, 'renew'), ver(OWNER, 1, 'renew')], savedTerms: saved, ready: true, fingerprint: 'f-owner-recorded' }), // S1's fingerprint moves with every intent revision
+  ruleApproved: state({ owners: [{ partyKey: OWNER, name: '張先生', revision: 0, choice: 'renew', rule: 'delegate_unless_lower', ruleRevision: 1 }], savedTerms: saved, ready: true }), create: state({ owners: ruleOwner, savedTerms: saved, ready: true }), error: { state: 'error' },
 };
 const source = `import React from 'react';import {createRoot} from 'react-dom/client';import {RenewalScreen} from './src/components/v3/m/renewal/screen';
 window.calls=[];window.responses=[];window.checks=[];window.reads=0;window.scenarios=${JSON.stringify(scenarios)};
@@ -33,7 +36,7 @@ const transport = `const next=async(kind,input)=>{window.calls.push({kind,input:
 export async function actionRecordRenewalIntent(input){return next('intent',input);}
 export async function actionSaveRenewalTerms(input){return next('terms',input);}
 export async function actionCompareRenewalTerms(input){window.calls.push({kind:'check',input:structuredClone(input)});return window.checks.shift()??{status:'ready',fingerprint:'fp-'+window.calls.length};}
-export async function actionReadRenewal(input){window.reads++;window.calls.push({kind:'read',input});return window.scenarios.create;}
+export async function actionReadRenewal(input){window.reads++;window.calls.push({kind:'read',input});return window.scenarios[window.nextRead||'create'];}
 export async function actionOpenRenewalCreate(input){window.calls.push({kind:'open',input});sessionStorage.setItem('open',JSON.stringify(input));const r=window.responses.shift();return r??{error:'',handoffId:'${HANDOFF}'};}
 export async function actionCreateRenewalLease(){throw Error('not on this page');}`;
 let bundled: Promise<string> | undefined;
@@ -52,14 +55,14 @@ test('MGT-130-AC9 browser bundle contains no server database code', async () => 
   const code = await bundle();
   assert.match(code, /v3-rnw/); assert.doesNotMatch(code, /b071_record_party_intent|b071_save_renewal_terms|SELECT app\./);
 });
-for (const mode of ['intent', 'decline', 'lost', 'error-intent', 'terms', 'lost-terms', 'error-terms', 'create', 'create-stale', 'accountant', 'error', 'phone'] as const)
+for (const mode of ['intent', 'decline', 'lost', 'error-intent', 'terms', 'lost-terms', 'error-terms', 'rule-lower', 'rule-approved-lower', 'rule-lower-then-recorded', 'create', 'create-stale', 'accountant', 'error', 'phone'] as const)
 test(`MGT-130 mounted ${mode}`, { timeout: 60000 }, async t => {
   const code = await bundle();
   browser ??= await launchListBrowser();
   const page = await browser.newPage({ viewport: mode === 'phone' ? { width: 375, height: 812 } : { width: 1280, height: 900 } });
   t.after(() => page.close());
   await page.route('**/*', r => r.request().url().startsWith('http://127.0.0.1/') ? r.fulfill({ contentType: 'text/html', body: '<!doctype html><html lang="zh-Hant" data-brand="v2" data-brand-v3=""><body><div id="root"></div></body></html>' }) : r.abort());
-  const scenario = mode === 'decline' || mode === 'lost' || mode === 'error-intent' ? 'intent' : mode === 'create-stale' ? 'create' : mode === 'lost-terms' || mode === 'error-terms' ? 'terms' : mode;
+  const scenario = mode === 'decline' || mode === 'lost' || mode === 'error-intent' ? 'intent' : mode === 'create-stale' ? 'create' : mode === 'lost-terms' || mode === 'error-terms' ? 'terms' : mode === 'rule-lower' ? 'rule' : mode === 'rule-approved-lower' || mode === 'rule-lower-then-recorded' ? 'ruleApproved' : mode;
   await page.goto('http://127.0.0.1/?scenario=' + scenario);
   for (const sheet of ['theme.css', 'data-tokens.css', 'renewal.css']) await page.addStyleTag({ content: readFileSync('public/brand/v3/' + sheet, 'utf8') });
   await page.addScriptTag({ content: code });
@@ -133,6 +136,72 @@ test(`MGT-130 mounted ${mode}`, { timeout: 60000 }, async t => {
     assert.equal(checks.length, 3); assert.equal(terms.length, 1, 'refused checks never reach the save');
     assert.deepEqual(checks[2].input, { leaseId: LEASE, inputs: { startDate: '2027-01-01', months: '12', rent: '18500', dueDay: '5', depositMonths: '2' }, depositReason: '', base: { termsRevision: 0, noticeRevision: 0, parties: `tenant:1,${OWNER}:0` } });
     assert.deepEqual({ ...terms[0].input, requestId: undefined }, { leaseId: LEASE, requestId: undefined, fingerprint: 'fp-3', inputs: checks[2].input.inputs, depositReason: '' });
+    return;
+  }
+  if (mode === 'rule-lower') {
+    // hub #234 (b): the checked new rent is lower than now → inputs kept, owner stays 尚未決定, the approved line moves
+    // from above the editor to the owner card above 記下意向; nothing is saved and there is no skip button.
+    const form = root.getByTestId('renewal-terms-form');
+    await root.getByText('依屋主的規則，新租金不低於現在就交給管理方。請先填新條件。').waitFor();
+    await form.getByLabel('起租日', { exact: true }).fill('2027-01-01'); await form.getByLabel('租期（月）', { exact: true }).fill('12');
+    await form.getByLabel('月租', { exact: true }).fill('17000');
+    const buttons = await root.getByRole('button').count();
+    await page.evaluate(owner => { (window as unknown as W).checks.push({ status: 'not_ready', reason: 'owner', ruleOwners: [owner] }); }, OWNER);
+    await form.getByRole('button', { name: '儲存' }).click();
+    await owner.getByText('新租金比現在低，依屋主的規則需由屋主決定。如屋主已同意，請記下意向。').waitFor();
+    assert.equal(await root.getByText('依屋主的規則，新租金不低於現在就交給管理方。請先填新條件。').count(), 0);
+    assert.equal(await form.getByLabel('月租', { exact: true }).inputValue(), '17000', 'inputs kept');
+    assert.equal(await owner.locator('[data-manager-status="尚未決定"]').count(), 1);
+    assert.equal(await root.getByRole('button').count(), buttons, 'no new (skip) button');
+    assert.equal((await calls()).filter(c => c.kind === 'terms').length, 0, 'nothing saved');
+    const line = await owner.getByTestId('renewal-rule-lower').boundingBox(), record = await owner.getByRole('button', { name: '記下意向' }).boundingBox();
+    assert.ok(line && record && line.y < record.y, 'the line is above 記下意向');
+    return;
+  }
+  if (mode === 'rule-approved-lower' || mode === 'rule-lower-then-recorded') {
+    // Review regression (owner-rule copy): saved 18,500 was rule-approved (依授權規則：交給管理方); lowering to 17,000 is
+    // refused for that owner → the card must flip to 尚未決定 with line (b) above an open 記下意向 form, like the
+    // never-accepted case. Inputs kept; no skip button; the CMP lead and 接下來 hide; nothing is saved.
+    await owner.locator('[data-manager-status="依授權規則：交給管理方"]').waitFor();
+    assert.equal(await owner.getByRole('button', { name: '記下意向' }).count(), 0, 'rule-approved: no open form yet');
+    await root.getByRole('button', { name: '修改新條件' }).click();
+    const form = root.getByTestId('renewal-terms-form');
+    await form.getByLabel('月租', { exact: true }).fill('17000');
+    await page.evaluate(owner => { (window as unknown as W).checks.push({ status: 'not_ready', reason: 'owner', ruleOwners: [owner] }); }, OWNER);
+    await form.getByRole('button', { name: '儲存' }).click();
+    await owner.getByText('新租金比現在低，依屋主的規則需由屋主決定。如屋主已同意，請記下意向。').waitFor();
+    const probe = {
+      lowerLineShown: await owner.getByTestId('renewal-rule-lower').count() === 1,
+      ownerUndecided: await owner.locator('[data-manager-status="尚未決定"]').count() === 1,
+      ownerStillRuleApproved: await owner.locator('[data-manager-status="依授權規則：交給管理方"]').count() > 0,
+      recordIntentShown: await owner.getByRole('button', { name: '記下意向' }).count() === 1,
+    };
+    assert.deepEqual(probe, { lowerLineShown: true, ownerUndecided: true, ownerStillRuleApproved: false, recordIntentShown: true });
+    const line = await owner.getByTestId('renewal-rule-lower').boundingBox(), record = await owner.getByRole('button', { name: '記下意向' }).boundingBox();
+    assert.ok(line && record && line.y < record.y, 'the line is above 記下意向');
+    assert.equal(await form.getByLabel('月租', { exact: true }).inputValue(), '17000', 'inputs kept');
+    const names = await root.getByRole('button').allInnerTexts();
+    assert.deepEqual(names.filter(n => !['修改', '記下意向', '儲存', '取消', '建立續約租約'].includes(n.trim())), [], 'no skip or other new button');
+    assert.equal(await root.getByText('兩方都要續約：確認新條件，再建立續約租約。').count(), 0);
+    assert.equal(await root.getByRole('heading', { name: '接下來' }).count(), 0);
+    assert.equal((await calls()).filter(c => c.kind === 'terms').length, 0, 'nothing saved');
+    if (mode === 'rule-approved-lower') return;
+    // Review r2 regression: staff confirmed with the owner and record 要續約 via 記下意向. The fresh server read shows the
+    // explicit staff intent, so the local lower-rent override must clear: 要續約, and CMP / 建立續約租約 follow the server.
+    await page.evaluate(() => { (window as unknown as { nextRead: string }).nextRead = 'ownerRecorded'; });
+    await owner.getByRole('radio', { name: '要續約', exact: true }).check();
+    await owner.getByRole('radio', { name: '電話', exact: true }).check();
+    await owner.getByRole('button', { name: '記下意向' }).click();
+    await page.waitForFunction(() => (window as unknown as W).reads === 1);
+    await root.getByText('兩方都要續約：確認新條件，再建立續約租約。').waitFor();
+    const after = {
+      renderedStatuses: await owner.locator('[data-manager-status]').evaluateAll(els => els.map(e => e.getAttribute('data-manager-status'))),
+      lowerLine: await root.getByTestId('renewal-rule-lower').count(),
+      cmpGate: await root.getByRole('button', { name: '建立續約租約' }).isEnabled(),
+      next: await root.getByRole('heading', { name: '接下來' }).count(),
+    };
+    assert.deepEqual(after, { renderedStatuses: ['要續約'], lowerLine: 0, cmpGate: true, next: 1 });
+    assert.equal((await calls()).filter(c => c.kind === 'intent')[0].input.partyKey, OWNER);
     return;
   }
   if (mode === 'lost-terms' || mode === 'error-terms') {

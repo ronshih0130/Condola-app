@@ -13,7 +13,7 @@ const view = { autoOpen: true, csrf: "fixture", rows: [
 ] };
 test("PLT-34-AC4 SSR uses approved SH-SWITCH text, current mark and tenant unit", () => {
  const html = renderToStaticMarkup(<LineSwitchRows view={view} locale="zh-TW" onClose={() => {}} reload={() => {}} />);
- for (const copy of ["切換身分", "切換後只會看到該身分能看的資料，不會把權限加在一起。", "關閉", "租客・乙公司", "民生社區 5F", "✓"]) assert.ok(html.includes(copy));
+ for (const copy of ["切換身分", "切換後僅會顯示該身分可查看的資料，各身分的權限不會合併。", "關閉", "租客・乙公司", "民生社區 5F", "✓"]) assert.ok(html.includes(copy));
  assert.match(html, /aria-current="true"/); assert.doesNotMatch(html, /btn.primary|type="submit"/);
  assert.match(html, /<hr role="separator"\/>/); assert.ok(html.indexOf("範例公司") > html.indexOf("屋主・乙公司"));
 });

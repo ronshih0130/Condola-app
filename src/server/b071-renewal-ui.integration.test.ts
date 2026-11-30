@@ -149,12 +149,23 @@ test('Review r1 #1: a conditional owner rule (delegate_unless_lower) resolves th
   const base = { termsRevision: v.termsRevision, noticeRevision: v.noticeRevision, parties: `tenant:${v.parties[0].revision},owner:${owner}:0` };
   const inputs = await h.inputs(lease);
   const lower = await compareRenewalTermsFor(as('admin'), () => ({ leaseId: lease, inputs: { ...inputs, rent: '50' } as never, depositReason: '', base }));
-  assert.deepEqual(lower, { status: 'not_ready', reason: 'owner' }, 'lower rent: the owner stays 尚未決定 and is asked');
+  assert.deepEqual(lower, { status: 'not_ready', reason: 'owner', ruleOwners: ['owner:' + owner] }, 'hub #234 lower rent: the rule is not consent; the owner stays 尚未決定');
+  assert.equal((await view('admin', lease)).parties[1].ruleConditional, true);
   const ok = await compareRenewalTermsFor(as('admin'), () => ({ leaseId: lease, inputs: inputs as never, depositReason: '', base }));
   assert.equal(ok.status, 'ready');
   assert.equal((await saveRenewalTermsFor(as('admin'), () => ({ leaseId: lease, requestId: randomUUID(), fingerprint: ok.fingerprint!, inputs: inputs as never, depositReason: '' }))).status, 'saved');
   v = await view('admin', lease);
   assert.deepEqual([v.bothRenew, v.ready, v.parties[1].source, v.parties[1].revision], [true, true, 'rule', 0], 'the rule, not an explicit owner answer, now consents');
+  assert.deepEqual([v.parties[1].ruleConditional, v.parties[1].ruleLower], [false, false], 'not lower: 依授權規則：交給管理方, then CMP');
+  // hub #234 path 2: staff confirmed with the owner → 記下意向 要續約 (staff source) makes the lower rent eligible.
+  const lowerInputs = { ...inputs, rent: '50' };
+  const base2 = { termsRevision: v.termsRevision, noticeRevision: v.noticeRevision, parties: `tenant:${v.parties[0].revision},owner:${owner}:0` };
+  assert.deepEqual(await compareRenewalTermsFor(as('admin'), () => ({ leaseId: lease, inputs: lowerInputs as never, depositReason: '', base: base2 })), { status: 'not_ready', reason: 'owner', ruleOwners: ['owner:' + owner] });
+  assert.equal((await recordRenewalIntentFor(as('admin'), intent(v, 'owner:' + owner, 'renew'))).status, 'saved');
+  v = await view('admin', lease);
+  assert.deepEqual([v.parties[1].source, v.parties[1].choice, v.parties[1].ruleConditional], ['staff', 'renew', false]);
+  const base3 = { termsRevision: v.termsRevision, noticeRevision: v.noticeRevision, parties: `tenant:${v.parties[0].revision},owner:${owner}:1` };
+  assert.equal((await compareRenewalTermsFor(as('admin'), () => ({ leaseId: lease, inputs: lowerInputs as never, depositReason: '', base: base3 }))).status, 'ready');
 });
 
 test('OQ-8 historical lease: read-only projection, no write controls; writes refused', async () => {
