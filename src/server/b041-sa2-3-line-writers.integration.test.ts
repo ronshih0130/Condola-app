@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
-import test from "node:test";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import test, { mock } from "node:test";
 import { Client } from "pg";
 import { createSession } from "./auth";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
+import { createLineFlow, exchangeLineSession, randomProof } from "./line/login-link";
 import { lineHash } from "./line/login-token";
+import { providerUserHash } from "./line/webhook";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -34,7 +36,7 @@ test.before(async () => {
 });
 test.after(async () => {
   await db?.end(); await clone?.cleanup();
-  for (const key of ["DEMO_MODE", "ID_DOC_ENCRYPTION_KEY", "LINE_PLATFORM_ENABLED", "BRAND_V2"]) {
+  for (const key of ["DEMO_MODE", "ID_DOC_ENCRYPTION_KEY", "LINE_PLATFORM_ENABLED", "BRAND_V2", "LINE_CHANNEL_SECRETS"]) {
     if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key];
   }
 });
@@ -263,4 +265,93 @@ test("B-033 vs B-101 across channels on one hash: B-101 waits, then refuses the 
   const s = await snapshot(h);
   assert.deepEqual(s.identities, [[channelY, USERS.tenant, "tenant"]]);
   assert.deepEqual([s.accounts, s.users, s.confirmations], [before.accounts, before.users, before.confirmations], "no vendor account, user or confirmation");
+});
+
+// ---- Ordinary unified LINE login vs b033_link (Codex S-a2.3 r1 BLOCKING) ----
+// Login locks the identity row and later reaches b033_liff_remember (canonical lock); b033_link takes
+// canonical -> identity. Login must take the canonical lock BEFORE the identity row. The barrier pauses
+// login mid-function, right after its identity FOR UPDATE, while b033_link starts.
+const loginSecret = "b041-login-secret", loginPepper = "b041-login-pepper", subject = `U${"c".repeat(32)}`;
+const resolve = async () => ({ secret: loginSecret, identityPepper: loginPepper, destination: "local-bot" });
+function idToken() {
+  const now = Math.floor(Date.now() / 1000);
+  const content = [{ alg: "HS256" }, { iss: "https://access.line.me", aud: "b041-login", sub: subject, iat: now - 1, exp: now + 300 }]
+    .map(v => Buffer.from(JSON.stringify(v)).toString("base64url")).join(".");
+  return `${content}.${createHmac("sha256", loginSecret).update(content).digest("base64url")}`;
+}
+async function unifiedLogin() {
+  await db.query("UPDATE line_channels SET login_channel_id='b041-login',login_channel_secret_ref='b041-ref',line_provider_id='b041-provider' WHERE id=$1", [channelX]);
+  await db.query("SELECT app.b033_liff_configure($1,'legacy-tenant','legacy-vendor','legacy-owner')", [channelX]);
+  await db.query("SELECT app.b033_liff_configure_unified($1,'1234567890-B041')", [channelX]);
+  await db.query("SELECT app.b033_channel_verify($1)", [channelX]);
+  const hash = providerUserHash("b041-provider", subject, loginPepper), contact = await tenantContact(ORG_ID, USERS.tenant);
+  const identity = (await db.query("INSERT INTO app.b033_line_identities(line_channel_id,provider_user_hash,user_id,persona) VALUES($1,$2,$3,'tenant') RETURNING id", [channelX, hash, USERS.tenant])).rows[0].id as string;
+  await db.query(`INSERT INTO line_account_links(org_id,contact_id,line_channel_id,login_identity_id,persona,status,identity_verified_at,linked_at)
+    VALUES($1,$2,$3,$4,'tenant','linked',now(),now())`, [ORG_ID, contact, channelX, identity]);
+  const proof = { browser: randomProof(), csrf: randomProof() };
+  const login = async () => {
+    const flow = await createLineFlow({ purpose: "login", orgId: ORG_ID, persona: "tenant" }, proof, { identityId: identity });
+    return exchangeLineSession(flow.flow, proof, idToken(), resolve, meta, {});
+  };
+  return { hash, contact, identity, login };
+}
+/** Pause the first non-test-client query matching `pattern` right after it completes (its locks held). */
+function pauseAfter(pattern: RegExp) {
+  let reached!: () => void, open!: () => void;
+  const atBarrier = new Promise<void>(r => { reached = r; }), gate = new Promise<void>(r => { open = r; });
+  let armed = true;
+  const original = Client.prototype.query;
+  const tracker = mock.method(Client.prototype, "query", function (this: Client, ...args: unknown[]) {
+    const first = args[0], text = typeof first === "string" ? first : String((first as { text?: unknown } | null)?.text ?? "");
+    const result = Reflect.apply(original, this, args) as Promise<unknown>;
+    if (!armed || this === db || !pattern.test(text)) return result;
+    armed = false;
+    return result.then(async v => { reached(); await gate; return v; }, async e => { reached(); await gate; throw e; });
+  });
+  return { atBarrier, release: () => open(), restore: () => tracker.mock.restore() };
+}
+
+test("ordinary unified login paused holding the identity vs b033_link: no deadlock, both complete, projection written (b951c884: 40P01)", async () => {
+  process.env.LINE_CHANNEL_SECRETS = JSON.stringify({ "b041-ref": { secret: loginSecret, identityPepper: loginPepper, destination: "local-bot" } });
+  const f = await unifiedLogin();
+  const bind = await bindFlow(ORG_ID, f.contact, channelX, f.hash);
+  const barrier = pauseAfter(/FROM app\.b033_line_identities WHERE line_channel_id=\$1 AND provider_user_hash=\$2 FOR UPDATE/);
+  const binder = await connect();
+  let login: unknown, linked: unknown, settled = false;
+  try {
+    const pending = f.login().then(r => r, (e: unknown) => e);
+    await barrier.atBarrier; // login now holds its flow and the identity row (and, after the fix, the canonical lock)
+    await binder.query("BEGIN");
+    const binding = binder.query("SELECT app.b033_link($1,$2,$3,$4) id", [bind, f.hash, USERS.tenant, CONSENT])
+      .then(() => "ok", (e: unknown) => e).finally(() => { settled = true; });
+    assert.equal(await blocked(binder, () => settled), true, "b033_link waits behind the paused login");
+    barrier.release();
+    login = await pending;
+    linked = await binding;
+    await binder.query(linked === "ok" ? "COMMIT" : "ROLLBACK");
+  } finally {
+    barrier.release(); barrier.restore();
+    await binder.query("ROLLBACK").catch(() => undefined); await binder.end();
+  }
+  const code = (e: unknown) => (e as { code?: string; cause?: { code?: string } }).code ?? (e as { cause?: { code?: string } }).cause?.code;
+  assert.ok(code(linked) !== "40P01" && code(login) !== "40P01", `deadlock (40P01): login=${String(login)} bind=${String(linked)}`);
+  assert.equal(linked, "ok", String(linked));
+  assert.ok(login && typeof login === "object" && "token" in login && login.token, `login completed: ${String(login)}`);
+  // The unified-entry projection was written, not silently skipped by a lock failure.
+  assert.deepEqual((await db.query("SELECT org_id,persona FROM app.b033_liff_preferences WHERE identity_id=$1", [f.identity])).rows, [{ org_id: ORG_ID, persona: "tenant" }]);
+});
+
+test("a lock timeout inside b033_liff_remember fails the whole sign-in (retryable), never a silent skip", async () => {
+  process.env.LINE_CHANNEL_SECRETS = JSON.stringify({ "b041-ref": { secret: loginSecret, identityPepper: loginPepper, destination: "local-bot" } });
+  const f = await unifiedLogin();
+  const first = await f.login();
+  assert.ok("token" in first && first.token);
+  const sessions = (await db.query("SELECT count(*)::int n FROM auth_sessions WHERE user_id=$1 AND revoked_at IS NULL", [USERS.tenant])).rows[0].n;
+  const holder = await connect();
+  try {
+    await holder.query("BEGIN");
+    await holder.query("SELECT 1 FROM app.b033_liff_preferences WHERE identity_id=$1 FOR UPDATE", [f.identity]);
+    await assert.rejects(f.login(), (e: unknown) => { assert.equal((e as { status?: number }).status, 503, String(e)); return true; });
+  } finally { await holder.query("ROLLBACK"); await holder.end(); }
+  assert.equal((await db.query("SELECT count(*)::int n FROM auth_sessions WHERE user_id=$1 AND revoked_at IS NULL", [USERS.tenant])).rows[0].n, sessions, "no session minted");
 });

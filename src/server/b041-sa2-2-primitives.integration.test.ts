@@ -123,8 +123,8 @@ test("B-041 S-a2.2 catalog: pinned definer primitives, service-only EXECUTE, gua
   const files = (dir: string): string[] => readdirSync(join(root, dir), { withFileTypes: true })
     .flatMap(e => e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]);
   const callers = files("src").filter(p => !/\.test\.tsx?$/.test(p) && /lock_line_owner|require_active_line_owner|staff_line_bindings|session_contexts/.test(readFileSync(join(root, p), "utf8"))).sort();
-  // Spec-Change: B-041 S-a2.3: the two vendor LINE server paths take the canonical lock.
-  assert.deepEqual(callers, ["src/server/line/vendor-job-routes.ts", "src/server/line/vendor-scope.ts"]);
+  // Spec-Change: B-041 S-a2.3: ordinary LINE sign-in and the two vendor LINE server paths take the canonical lock.
+  assert.deepEqual(callers, ["src/server/line/login-link.ts", "src/server/line/vendor-job-routes.ts", "src/server/line/vendor-scope.ts"]);
 });
 
 test("lock_line_owner: versioned length-delimited key with seed 41 is stable, distinct per provider/hash, and serializes holders", async () => {
