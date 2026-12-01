@@ -70,9 +70,8 @@ test("the staging wrangler env names secrets and keeps demo mode off", () => {
   assert.equal(staging.placement?.region, "aws:ap-northeast-1");
   assert.equal(staging.observability?.enabled, true);
   assert.equal(staging.vars?.MAIL_PROVIDER, "cloudflare");
-  assert.deepEqual(staging.send_email, [
-    { name: "EMAIL", remote: true, allowed_destination_addresses: ["probe@example.invalid", "airontech.co@gmail.com"] },
-  ]);
+  // Spec-Change: hub BUILD-ORDER B-133 / DECISIONS 2026-12-01 10:52 PT (Ron: no staging mail destination limits)
+  assert.deepEqual(staging.send_email, [{ name: "EMAIL", remote: true }]);
   assert.equal(staging.secrets?.required?.includes("RESEND_API_KEY"), false);
   assert.equal(staging.secrets?.required?.includes("BREVO_API_KEY"), false);
   assert.doesNotMatch(raw, /postgres:\/\//i);
@@ -81,14 +80,15 @@ test("the staging wrangler env names secrets and keeps demo mode off", () => {
   assert.doesNotMatch(raw, /supabase\.co/);
 });
 
-test("staging EMAIL allowlists probe@example.invalid and airontech.co@gmail.com; production send_email is unchanged", () => {
+// Spec-Change: hub BUILD-ORDER B-133 / DECISIONS 2026-12-01 10:52 PT (Ron: no staging mail destination limits)
+test("staging EMAIL has no destination allowlist (B-133); production send_email is unchanged", () => {
   const config = parseJsonc(read("wrangler.jsonc"));
   const stagingEmail = config.env?.staging?.send_email?.find((binding) => binding.name === "EMAIL");
   const productionEmail = config.env?.production?.send_email?.find((binding) => binding.name === "EMAIL");
-  assert.deepEqual(
-    stagingEmail?.allowed_destination_addresses,
-    ["probe@example.invalid", "airontech.co@gmail.com"],
-    "staging EMAIL allowed_destination_addresses must be [probe@example.invalid, airontech.co@gmail.com]",
+  assert.equal(
+    "allowed_destination_addresses" in (stagingEmail ?? {}),
+    false,
+    "staging EMAIL must not set allowed_destination_addresses (B-133)",
   );
   assert.equal(stagingEmail?.name, "EMAIL");
   assert.equal(stagingEmail?.remote, true);
