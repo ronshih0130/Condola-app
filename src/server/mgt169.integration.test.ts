@@ -246,7 +246,7 @@ test("MGT-169-AC7: generating creates one rent bill per lease equal to the previ
 
 // ---- Codex r1 fixes -----------------------------------------------------------------------------------------------
 
-test("Codex r1 #1 (P56): with notification_events_v2 and notification_center_v2 ON, a 3.0 rejection queues nothing; the legacy writer still does", async t => {
+test("Codex r1 #1 (P56) + J3 bell: with notification_events_v2 and notification_center_v2 ON, a 3.0 rejection queues nothing outbound (only the payer's bell row); the legacy writer still does", async t => {
   await flags({ events: true, center: true, results: false });
   const f = await reportLease();
   const before = await outbound();
@@ -254,7 +254,13 @@ test("Codex r1 #1 (P56): with notification_events_v2 and notification_center_v2 
   assert.equal(await quietRejectAvailable(ORG_ID), true);
   assert.deepEqual(await rejectReport(staff.manager, { paymentId: quiet, reason: "Synthetic: not received" }), { ok: true });
   assert.deepEqual(await payment(quiet), { status: "rejected", reason: "Synthetic: not received" });
-  assert.deepEqual(await outbound(), before, "no notification, center, event, delivery, push or email row after the 3.0 rejection");
+  // J3 bell (Ron 2026-11-30 「B」 and 「A 「繳款回報未通過」 (Recommended)」): exactly the payer's bell row (one occurrence,
+  // one center event, one recipient) and nothing else; mgt169-bell.integration.test.ts proves it with every send flag ON.
+  const BELL = ["app.b017_occurrences", "app.b028_center_events", "app.b028_center_recipients"];
+  const now = await outbound();
+  assert.deepEqual(Object.fromEntries(BELL.map(table => [table, now[table] - before[table]])), Object.fromEntries(BELL.map(table => [table, 1])));
+  assert.deepEqual(Object.fromEntries(OUTBOUND.filter(table => !BELL.includes(table)).map(table => [table, now[table]])),
+    Object.fromEntries(OUTBOUND.filter(table => !BELL.includes(table)).map(table => [table, before[table]])), "no notification, event, delivery, push or email row after the 3.0 rejection");
   // Control: the same flags are effective for the unchanged legacy path, which does produce its rows.
   const legacy = await report(f.a.s, f.lease);
   const mid = await outbound();
