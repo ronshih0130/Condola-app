@@ -812,5 +812,15 @@
     "classification": "portal-self-service",
     "reason": "PLT-34-AC4: gate before input, browser/session proof and current per-portal authority; no staff LINE session or merged permissions",
     "sha256": "f574f155de22cf03d30d83ef98c86b69774fc04c479a37e487fa72c46254eac7"
+  },
+  "src/app/api/account/contexts/route.ts#GET": {
+    "classification": "portal-self-service",
+    "reason": "B-041 S-a2.4 / PLT-34 (DESIGN-r3 §5): multi_login_context gate before input; lists only the bearer session principal's own currently valid grants; no session touch, no business data, no staff authority",
+    "sha256": "8c8da6bb8897087fdb9a7c25d1acfffee2f8b3e84933713d973dfbabb1be4a61"
+  },
+  "src/app/api/account/context/route.ts#POST": {
+    "classification": "identity-establishment",
+    "reason": "B-041 S-a2.4 / PLT-34 (DESIGN-r3 §5): multi_login_context gate before input; rotates the bearer's own session into a context for one of its own currently valid grants; shadow mode, no authorization helper consults it",
+    "sha256": "07a6dfdd74a1325351f35d5d01dd4ef9523fadb05fa44ccd89dfd8fcaf34ce7f"
   }
 }

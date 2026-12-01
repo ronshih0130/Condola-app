@@ -258,7 +258,8 @@ test("team invite rejects a missing checkbox before a user is written", () => {
   const blockedAt = once.indexOf("teamInviteBlocked");
   const userAt = once.indexOf("upsertInvitedUser");
   const writeAt = once.indexOf('writeConsent(userId, "invite")');
-  const sessionAt = once.indexOf("createSession(userId, true, meta)");
+  // Spec-Change: B-041 S-a2.4 (DESIGN-r3 §5): the invite session also carries its staff-context hint argument.
+  const sessionAt = once.indexOf("createSession(userId, true, meta, { hint:");
   assert.ok(blockedAt > 0 && userAt > blockedAt, "consent is rejected before the login is written");
   assert.ok(writeAt > userAt && sessionAt > writeAt, "invite consent is stored before the session");
   const actions = readFileSync(new URL("./auth-actions.ts", import.meta.url), "utf8");

@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261130140000_b041_sa2_4_session_context.sql": {
+    addOnly: false,
+    reason: "B-041 S-a2.4 / PLT-34, design r3 section 5 (shadow mode): two new read-only SECURITY DEFINER functions with pinned search_path, app.b041_account_grants (service_role EXECUTE only) and app.b041_session_context (authenticated and service_role EXECUTE; PUBLIC and anon revoked). Not add-only: new EXECUTE grants. No existing function, trigger, policy, table, grant, flag, row or outbound change; nothing existing calls either function. Matching Worker writes app.session_contexts at session mint and projects app.session_id/app.context_revision transaction-locally; no authorization result changes.",
+  },
   "supabase/migrations/20261130130000_mgt169_rejection_row.sql": {
     addOnly: false,
     reason: "MGT-169-AC3 (Codex r3 / Ron PR-103): one nullable payments.rejected_row_invoice_id with a same-organization, same-lease FK to invoices (anchored on a new trivially unique invoices (org_id, lease_id, id) key), a CHECK that only a rejected payment carries it, and a partial index. Conservatively not add-only under the manifest constraint rule; every existing row is NULL. Written only by the 3.0 quiet rejection in the same UPDATE; no trigger, function, grant, policy, flag, backfill or outbound change.",

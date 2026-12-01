@@ -131,7 +131,9 @@ async function state(f: Fixture) {
     .map(r => [r.id === f.flowA ? "A" : "B", r.consumed]));
   const ids = Object.fromEntries(SESSIONS.map(k => [k, f[k]]));
   const contexts: Record<string, { revoked: boolean; revision: number }> = {};
-  for (const r of (await db.query("SELECT session_id::text,revoked_at IS NOT NULL revoked,revision::int FROM app.session_contexts WHERE user_id=$1", [U])).rows) {
+  // Spec-Change: DESIGN-r3 §5 B-041 S-a2.4: invite acceptance now mints its NEW session with a fresh staff context, so
+  // the no-restore comparison reads only the fixture sessions' contexts (a new session is not a restored one).
+  for (const r of (await db.query("SELECT session_id::text,revoked_at IS NOT NULL revoked,revision::int FROM app.session_contexts WHERE user_id=$1 AND session_id=ANY($2::uuid[])", [U, Object.values(ids)])).rows) {
     contexts[Object.entries(ids).find(([, id]) => id === r.session_id)![0]] = { revoked: r.revoked, revision: r.revision };
   }
   const sessions: Record<string, boolean> = {};
@@ -223,7 +225,9 @@ test("B-041 S-a2.1 catalog: pinned definer functions, no client EXECUTE, one WHE
       EXISTS(SELECT 1 FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) x WHERE x.grantee=0 AND x.privilege_type='EXECUTE') public_exec,
       has_function_privilege('anon',p.oid,'EXECUTE') anon_exec,has_function_privilege('authenticated',p.oid,'EXECUTE') auth_exec,
       has_function_privilege('service_role',p.oid,'EXECUTE') service_exec
-    FROM pg_proc p WHERE p.proname LIKE '%b041%' ORDER BY p.proname`)).rows;
+    FROM pg_proc p WHERE p.proname LIKE '%b041%' AND p.proname NOT IN ('b041_account_grants','b041_bearer_projection','b041_session_context') ORDER BY p.proname`)).rows;
+  // Spec-Change: DESIGN-r3 §5 B-041 S-a2.4 adds three read-only accessors (no locks, so no lock_timeout; authenticated
+  // EXECUTE on two of them by design); their own catalog test is in b041-sa2-4-session-context.integration.test.ts.
   // Spec-Change: DESIGN-r3 §3/§5/§8.2 B-041 S-a2.2 adds the two write-guard trigger functions.
   assert.deepEqual(functions.map(f => f.proname), ["b041_lock_principal", "b041_member_status_cleanup", "b041_session_context_guard", "b041_staff_binding_guard"]);
   for (const f of functions) {

@@ -251,6 +251,9 @@ const CLASSIFIED: Record<string, Entry> = {
   // by any API role; 'active' literals = member status + owner state.
   "app.b041_staff_binding_guard()": { cls: "not_a_caller_grant", active: 2, guarded: 0, fp: "9b66913c345d90e9bd9e0e3df6a1381d" },
   "app.b041_session_context_guard()": { cls: "not_a_caller_grant", active: 2, guarded: 0, fp: "75f7693ba5e614619b2bd9ec212af972" },
+  // B-041 S-a2.4: the principal's current grants; its staff grant is an active, unpaused live membership. Reached
+  // through the read-only context accessor app.b041_session_context() (authenticated EXECUTE; shadow mode).
+  "app.b041_account_grants(p_user uuid)": { cls: "predicate", active: 1, guarded: 1, fp: "6d39ec740441fe10564937e726294375" },
   // B001-S3-bell 20261124100000: same body plus an e-sign recipient branch (two more staff 'active' literals, on the
   // RECIPIENT's member row; no pause test, as for every other center kind).
   // B001-S3-bell-2 / Round 22 Q4: tenant/owner document-checked kind retained with B-120 recipient validation.

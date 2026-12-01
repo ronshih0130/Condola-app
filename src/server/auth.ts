@@ -5,6 +5,7 @@ import { writeAudit } from "./audit";
 import { writeConsent } from "./consent";
 import { teamInviteBlocked } from "./consent-gate";
 import { query, withClient } from "./db";
+import { insertMintContextOn, pickMintContextOn, type MintContext } from "./b041-session-context";
 import { recordFunnel } from "./funnel";
 import { SERVICE_EMAIL, sendMail } from "./mail";
 import { accountMail } from "./b129-email-copy";
@@ -267,19 +268,40 @@ async function mfaRow(userId: string) {
   return row.rows[0] ?? null;
 }
 
-/** Existing cookie session insertion, optionally participating in an invitation transaction. */
-export async function createSessionOn(client: Pick<Client, "query">, userId: string, remember: boolean, meta: RequestMeta) {
+/**
+ * Existing cookie session insertion, optionally participating in an invitation transaction.
+ * B-041 S-a2.4 (PLT-34, DESIGN-r3 §5): the protected session context is written on the same client, so the
+ * session and its context commit or roll back together. Shadow mode: nothing consults the context yet.
+ */
+export async function createSessionOn(client: Pick<Client, "query">, userId: string, remember: boolean, meta: RequestMeta, context: MintContext = {}) {
   const token = newToken();
-  await client.query(
+  const pick = await pickMintContextOn(client, userId, context);
+  const inserted = await client.query<{ id: string }>(
     `INSERT INTO auth_sessions (user_id, token_hash, user_agent, ip, expires_at)
-     VALUES ($1, $2, $3, $4, now() + make_interval(hours => $5))`,
+     VALUES ($1, $2, $3, $4, now() + make_interval(hours => $5)) RETURNING id::text`,
     [userId, sha256(token), meta.ua?.slice(0, 300) ?? null, meta.ip, remember ? 24 * 30 : 12],
   );
+  await insertMintContextOn(client, inserted.rows[0].id, userId, pick);
   return token;
 }
 
-export async function createSession(userId: string, remember: boolean, meta: RequestMeta) {
-  const token = await withClient(client => createSessionOn(client, userId, remember, meta));
+export async function createSession(userId: string, remember: boolean, meta: RequestMeta, context: MintContext = {}) {
+  const token = await withClient(async client => {
+    // No valid context to write (e.g. no grant, or several and no hint): the legacy single autocommit INSERT.
+    if (!await pickMintContextOn(client, userId, context, false)) {
+      return createSessionOn(client, userId, remember, meta, { lineage: { method: "none" } });
+    }
+    // A context row: session and context commit together; the pick is redone under the member lock.
+    await client.query("BEGIN");
+    try {
+      const minted = await createSessionOn(client, userId, remember, meta, context);
+      await client.query("COMMIT");
+      return minted;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    }
+  });
   await writeAudit(await primaryOrg(userId), userId, "sign_in", { remember });
   return token;
 }
@@ -316,7 +338,7 @@ export async function signIn(emailRaw: string, password: string, remember: boole
   return continueSignIn(userId, email, remember, meta);
 }
 
-async function continueSignIn(userId: string, email: string, remember: boolean, meta: RequestMeta): Promise<SignInResult> {
+async function continueSignIn(userId: string, email: string, remember: boolean, meta: RequestMeta, context: MintContext = {}): Promise<SignInResult> {
   const state = await accessState(userId);
   const access = state === "vendor_candidate" ? "none" : state;
   if (access === "disabled") return { ok: false, error: "disabled" };
@@ -334,7 +356,7 @@ async function continueSignIn(userId: string, email: string, remember: boolean, 
       );
       await recordFunnel("email_confirmed", { userId, email: account?.email || email });
     }
-    const token = await createSession(userId, remember, meta);
+    const token = await createSession(userId, remember, meta, context);
     return { ok: true, token, remember, destination: "firm" };
   }
   const factor = await mfaRow(userId);
@@ -354,7 +376,7 @@ async function continueSignIn(userId: string, email: string, remember: boolean, 
       otpauth: otpauthUrl(secret, profile.rows[0]?.email ?? email),
     };
   }
-  const token = await createSession(userId, remember, meta);
+  const token = await createSession(userId, remember, meta, context);
   return { ok: true, token, remember, ...(vendor ? { destination: "vendor" as const } : {}) };
 }
 
@@ -373,7 +395,8 @@ export async function signInWithLine(meta: RequestMeta): Promise<SignInResult> {
   const person = linked.rows[0];
   if (!person) return { ok: false, error: "invalid" };
   await writeAudit(await primaryOrg(person.id), person.id, "line_sign_in", {});
-  return continueSignIn(person.id, person.email, true, meta);
+  // B-041 S-a2.4: demo-only sign-in (not production); it records no auth method, so no context.
+  return continueSignIn(person.id, person.email, true, meta, { lineage: { method: "none" } });
 }
 
 export async function peekChallenge(id: string) {
@@ -1361,7 +1384,8 @@ async function acceptPortalInvite(
       console.error("portal invite consent failed");
     }
   }
-  const sessionToken = await createSession(saved.userId, true, meta);
+  // B-041 S-a2.4: the accepted invitation is the server-verified evidence for this session's context.
+  const sessionToken = await createSession(saved.userId, true, meta, { hint: { role: kind, orgId: row.org_id } });
   return {
     ok: true as const,
     token: sessionToken,
@@ -1509,7 +1533,8 @@ export async function acceptTeamInvite(
       return { ok: false as const, error: "consent" as const, kind: "team_member" as const };
     }
     await writeAudit(row.org_id, userId, "invite_accept", { role: row.role });
-    const sessionToken = await createSession(userId, true, meta);
+    // B-041 S-a2.4: the accepted team invitation is the evidence for this session's staff context.
+    const sessionToken = await createSession(userId, true, meta, { hint: { role: "staff", orgId: row.org_id } });
     return { ok: true as const, token: sessionToken, role: row.role, kind: "team_member" as const };
   } catch (error) {
     await client.query("ROLLBACK");

@@ -281,7 +281,9 @@ export async function lineSessionOn(c: Client, f: LineFlow, userId: string, iden
   if (f.entry_unified) await rememberLineSessionOn(c, sessionToken!, f.id, identityId);
   return sessionToken!;
  }
- const token = await createSessionOn(c, userId, false, meta);
+ // B-041 S-a2.4: the verified LINE flow names the persona/company; a LINE context also needs the identity's
+ // active owner (none while owner adoption is OFF, so no context until S-a2.5 lineage).
+ const token = await createSessionOn(c, userId, false, meta, { lineage: { method: "line", identityId }, hint: { role: f.persona, orgId: f.org_id } });
  await c.query(`INSERT INTO app.b033_line_sessions(session_id,identity_id,flow_id)
   SELECT id,$2,$3 FROM auth_sessions WHERE token_hash=$1`, [lineHash(token), identityId, f.id]);
  await auditOn(c, f, userId, "line_sign_in");

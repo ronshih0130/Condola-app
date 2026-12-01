@@ -2282,3 +2282,63 @@ test("components gallery (inherited /m layout branch): brand_v3 OFF, a failed lo
   const unfixed = await runManagerLayout(base, "/m/settings/components", staffSession("admin"), "off");
   for (const read of ["BUSINESS:cookies", "BUSINESS:loadManagerChrome", "BUSINESS:trialBannerFor"]) assert.ok(unfixed.calls.includes(read), read);
 });
+
+// B-041 S-a2.4 (PLT-34; DESIGN-r3 §5 switcher endpoints, §6 OFF behaviour, §10 OFF parity / registry). Both account
+// context routes are gated by multi_login_context: OFF, a malformed setting, an account with no allowlisted grant or a
+// throwing lookup answer 404 before the request body is read, with no write, session touch or audit statement.
+const B041_ACCOUNT_ROUTES = [
+  { path: "src/app/api/account/context/route.ts", method: "POST" },
+  { path: "src/app/api/account/contexts/route.ts", method: "GET" },
+] as const;
+test("B-041 S-a2.4 account context registry: multi_login_context OFF or a failed lookup is 404 before input, no write or audit", async () => {
+  const { createAccountContextHandlers, MULTI_LOGIN_CONTEXT_FLAG } = await import("./b041-account-context");
+  const { buildStoredConsent } = await import("./consent");
+  assert.equal(MULTI_LOGIN_CONTEXT_FLAG, "multi_login_context");
+  assert.deepEqual(walk("src/app/api/account").filter(p => p.endsWith("/route.ts")).sort(), B041_ACCOUNT_ROUTES.map(r => r.path).sort());
+  const loaded: Record<string, Record<string, unknown>> = {
+    "src/app/api/account/context/route.ts": await import("../app/api/account/context/route"),
+    "src/app/api/account/contexts/route.ts": await import("../app/api/account/contexts/route"),
+  };
+  for (const route of B041_ACCOUNT_ROUTES) {
+    const mod = loaded[route.path];
+    assert.equal(mod.dynamic, "force-dynamic", route.path);
+    const methods = Object.keys(mod).filter(key => typeof mod[key] === "function");
+    assert.deepEqual(methods, [route.method], `${route.path}: one exported method`);
+    assert.equal((mod[route.method] as Record<symbol, unknown>)[FLAG_GATE], "multi_login_context", route.path);
+  }
+  assert.match(read("ops/flags.yaml"), /^  multi_login_context:$/m);
+  assert.match(read("ops/flags.yaml"), /multi_login_context:\n(?:    .+\n)*    default: false\n/);
+  const settings: [string, unknown][] = [["off", { enabled: false, allowed_org_ids: [ORG] }], ["string true", { enabled: "true", allowed_org_ids: [ORG] }],
+    ["bad allowlist", { enabled: true, allowed_org_ids: [ORG, 1] }], ["empty allowlist", { enabled: true, allowed_org_ids: [] }],
+    ["no allowlisted grant", { enabled: true, allowed_org_ids: [ORG] }], ["missing row", undefined], ["lookup throws", "throw"]];
+  for (const [label, setting] of settings) for (const route of B041_ACCOUNT_ROUTES) {
+    const sql: string[] = [], logs: string[] = [];
+    const handlers = createAccountContextHandlers({
+      log: tag => { logs.push(tag); },
+      db: async fn => fn({ query: (async (text: string) => {
+        sql.push(text);
+        if (/^(BEGIN|COMMIT|ROLLBACK)/.test(text)) return { rows: [] };
+        if (text.includes("FROM public.auth_sessions s")) return { rows: [{ session_id: UNIT, user_id: UNIT, consent: buildStoredConsent("signup") }] };
+        if (text.includes("platform_settings")) {
+          if (setting === "throw") throw new Error("lookup failed");
+          return { rows: setting === undefined ? [] : [{ value: setting }] };
+        }
+        if (text.includes("b041_account_grants")) return { rows: [] }; // the account holds no grant in an allowlisted company
+        throw new Error(`unexpected statement: ${text}`);
+      }) as unknown as import("pg").Client["query"] }),
+    });
+    const stream = { pulls: 0 };
+    const body = new ReadableStream<Uint8Array>({ pull(controller) { stream.pulls++; controller.enqueue(encode("{}")); controller.close(); } }, { highWaterMark: 0 });
+    const request = new Request(`${URL}${route.path.slice("src/app".length, -"/route.ts".length)}`, { method: route.method,
+      headers: { Cookie: "condola_session=token", Origin: URL, "Content-Type": "application/json" },
+      ...(route.method === "POST" ? { body, duplex: "half" } : {}) } as RequestInit & { duplex?: "half" });
+    const response = await handlers[route.method](request);
+    const what = `${route.path} ${label}`;
+    assert.equal(response.status, 404, what);
+    assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], [], what);
+    assert.deepEqual([request.bodyUsed, stream.pulls], [false, 0], `${what}: no body read`);
+    assert.deepEqual(sql.filter(text => /\b(INSERT|UPDATE|DELETE)\b|audit_log|FOR (UPDATE|SHARE|KEY SHARE)/i.test(text)), [], `${what}: no write, lock or audit`);
+    assert.equal(sql[0], "BEGIN READ ONLY", `${what}: the gate runs read only`);
+    assert.deepEqual(logs, setting === "throw" ? ["b041-account-context-flag"] : [], `${what}: a failed lookup is logged once`);
+  }
+});

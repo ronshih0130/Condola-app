@@ -124,7 +124,10 @@ test("B-041 S-a2.2 catalog: pinned definer primitives, service-only EXECUTE, gua
     .flatMap(e => e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]);
   const callers = files("src").filter(p => !/\.test\.tsx?$/.test(p) && /lock_line_owner|require_active_line_owner|staff_line_bindings|session_contexts/.test(readFileSync(join(root, p), "utf8"))).sort();
   // Spec-Change: B-041 S-a2.3: ordinary LINE sign-in and the two vendor LINE server paths take the canonical lock.
-  assert.deepEqual(callers, ["src/server/line/login-link.ts", "src/server/line/vendor-job-routes.ts", "src/server/line/vendor-scope.ts"]);
+  // Spec-Change: B-041 S-a2.4 (DESIGN-r3 §5): the session-mint context writer and the account switch endpoints read
+  // or write app.session_contexts (the tx()/svc projection reads it only through app.b041_bearer_projection).
+  assert.deepEqual(callers, ["src/server/b041-account-context.ts", "src/server/b041-session-context.ts",
+    "src/server/line/login-link.ts", "src/server/line/vendor-job-routes.ts", "src/server/line/vendor-scope.ts"]);
 });
 
 test("lock_line_owner: versioned length-delimited key with seed 41 is stable, distinct per provider/hash, and serializes holders", async () => {

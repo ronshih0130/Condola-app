@@ -70,6 +70,10 @@ const openPages: Record<string, Record<string, string>> = {
   "app/v/documents/[token]/page.tsx": { default: "B-025 vendor document grant token, no human user session" },
 };
 const openRoutes: Record<string, Record<string, string>> = {
+  // B-041 S-a2.4 (PLT-34, DESIGN-r3 §5): the handler reads the bearer session without a touch and checks current table
+  // consent itself (consentCoversCurrent, 403) before the same-origin rule and the multi_login_context flag.
+  "api/account/contexts/route.ts": { GET: "B-041 S-a2.4 own grants only; bearer session (no touch) and current table consent checked in the handler before the multi_login_context gate; no business data" },
+  "api/account/context/route.ts": { POST: "B-041 S-a2.4 rotate own session into one of its own valid grants; bearer session, current table consent, same origin and multi_login_context gate before any input" },
   "(line)/liff/route.ts": { GET: "PLT-34-AC4 neutral identity establishment; gate before input, private proof cookies, no portal data" },
   "api/line/entry/route.ts": { POST: "PLT-34-AC4 verified LINE discovery; CSRF, portal gates and normal B-033 admission/consent; no principal merge" },
   "api/line/switch/route.ts": { GET: "PLT-34-AC4 own identity labels only after valid session and current table consent; LINE-bound contexts rechecked", POST: "PLT-34-AC4 current consent, session, browser-bound expiring reference and CSRF; creates an ordinary portal flow or external staff handoff, never staff LINE authority" },

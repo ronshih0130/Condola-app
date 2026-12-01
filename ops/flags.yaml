@@ -842,8 +842,8 @@ flags:
     default: false
     ring: internal
     global_kill: "platform_settings.multi_login_context requires strict boolean enabled true and allowed_org_ids containing the organization; missing, malformed or read error is OFF (seeded disabled with an empty allowlist and ON CONFLICT DO NOTHING)"
-    org_override: "none yet; nothing reads this flag in S-a2.2"
-    activation: "B-041 S-a2 / PLT-34, design r3 §9: protected session context and switcher prerequisites. S-a2.2 registers and seeds only; inert. Enrollment unavailable without all prerequisite gates; exact-SHA GO and QA required before any ON"
+    org_override: "none; S-a2.4 reads it per account: ON only when allowed_org_ids holds a company in which the account has a currently valid grant, and the switch offers/accepts only grants in allowlisted companies"
+    activation: "B-041 S-a2 / PLT-34, design r3 §9: protected session context and switcher prerequisites. S-a2.2 registers and seeds only; S-a2.4 gates GET /api/account/contexts and POST /api/account/context (shadow mode: no authorization helper consults the context). Enrollment unavailable without all prerequisite gates; exact-SHA GO and QA required before any ON"
 
   multi_login_methods:
     owner: Ron

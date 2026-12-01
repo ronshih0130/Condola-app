@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Client, type QueryResultRow } from "pg";
 import { finishAfterResponse } from "./after-response";
 import { logServerError, mapDbError } from "./errors";
@@ -180,6 +181,44 @@ export async function maybe<T extends QueryResultRow>(
 
 export type TxScope = { orgId: string; environment?: OrgEnvironment } | { pin: false };
 
+/** Same name as auth.ts SESSION_COOKIE (auth.ts imports this module; b041-sa2-4-session-context.test.ts pins equality). */
+export const SESSION_COOKIE_NAME = "condola_session";
+const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The verified bearer of this request: sha256 of the session cookie, as stored in auth_sessions.token_hash.
+ * Null outside a request (cron, seed, unit tests). Next's own dynamic-rendering control errors (they carry a
+ * `digest`) are rethrown so a page that reaches tx() is still treated as dynamic.
+ */
+export async function requestSessionTokenHash(): Promise<string | null> {
+  try {
+    const { cookies } = await import("next/headers");
+    const raw = (await cookies()).get(SESSION_COOKIE_NAME)?.value;
+    return raw ? createHash("sha256").update(raw).digest("hex") : null;
+  } catch (error) {
+    if (error && typeof error === "object" && typeof (error as { digest?: unknown }).digest === "string") throw error;
+    return null;
+  }
+}
+
+/**
+ * B-041 S-a2.4 (PLT-34, DESIGN-r3 §5): transaction-local app.session_id and app.context_revision for the
+ * request's own live session of THIS principal (auth.uid(), set just before; never a caller-supplied id;
+ * another user's or a revoked session projects ''). The lookup is the read-only definer
+ * app.b041_bearer_projection, so it also works for svc nested inside an authenticated transaction.
+ * set_config(..., true) ends with the transaction, so nothing leaks to the next transaction on a pooled
+ * connection. SHADOW MODE: no helper, policy or RPC reads these yet; only app.b041_session_context() does.
+ * One statement, SELECT only, no write: works in READ ONLY transactions.
+ */
+export async function projectSessionContext(client: Pick<Client, "query">, tokenHash: string) {
+  await client.query(
+    `SELECT set_config('app.session_id', coalesce(max(p.session_id::text), ''), true),
+            set_config('app.context_revision', coalesce(max(p.revision::text), ''), true)
+       FROM app.b041_bearer_projection($1) p`,
+    [tokenHash],
+  );
+}
+
 async function pinOrg(client: Client, orgId: string, environment: OrgEnvironment) {
   await client.query(`SELECT set_config('app.active_org_id', $1, true)`, [orgId]);
   await client.query(`SELECT set_config('app.env', $1, true)`, [environment]);
@@ -192,6 +231,8 @@ export async function tx<T>(userId: string, fn: (client: Client) => Promise<T>, 
       const isolation = options?.isolation === "serializable" ? " ISOLATION LEVEL SERIALIZABLE" : options?.isolation === "repeatable read" ? " ISOLATION LEVEL REPEATABLE READ" : "";
       await client.query(`BEGIN${isolation}${options?.readOnly ? " READ ONLY" : ""}`);
       await client.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [userId]);
+      const bearer = await requestSessionTokenHash();
+      if (bearer && UUID_TEXT.test(userId)) await projectSessionContext(client, bearer);
       await client.query(`SELECT set_config('request.jwt.claim.role', 'authenticated', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`);
       if (scope && "pin" in scope) {
         // Explicitly unpinned: sandbox rows stay hidden, live membership is unchanged.
@@ -268,6 +309,9 @@ export async function svcOn<T>(client: Client, userId: string | null, fn: (clien
         `SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`,
         [userId],
       );
+      // Human service paths carry the same session projection (B-041 S-a2.4); system paths (userId null) do not.
+      const bearer = await requestSessionTokenHash();
+      if (bearer && UUID_TEXT.test(userId)) await projectSessionContext(client, bearer);
     } else {
       await client.query(`SELECT set_config('request.jwt.claim.role', 'service_role', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`);
     }
