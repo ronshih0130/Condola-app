@@ -79,6 +79,27 @@ test('PLT-57 account brand from persisted organizations; missing, mixed, failed 
  assert.equal(await accountBrandV3('u',async()=>['a','b'],async id=>id==='a'),false);
  await assert.rejects(accountBrandV3('u',async()=>['a'],async()=>{throw Error('classified');}));
 });
+test('PLT-57 account brand passes exactly one argument per organization', async () => {
+ const calls: string[][] = [];
+ assert.equal(await accountBrandV3('u',async()=>['a','b'],async (...args: string[])=>{
+  calls.push(args);
+  return true;
+ }),true);
+ assert.deepEqual(calls,[['a'],['b']]);
+});
+test('PLT-57 account brand uses the actual default reader without overriding its dependencies', async t => {
+ t.mock.method(PgClient.prototype,'connect',async()=>{});
+ t.mock.method(PgClient.prototype,'end',async()=>{});
+ const calls: unknown[] = [];
+ t.mock.method(PgClient.prototype,'query',async(sql:string,args:unknown[])=>{
+  assert.match(sql,/feature_flags/);
+  calls.push(args[0]);
+  return {rows:[{v2:true,v3:args[0]!=='mixed'}]};
+ });
+ assert.equal(await accountBrandV3('u',async()=>['a','b']),true);
+ assert.equal(await accountBrandV3('u',async()=>['a','mixed']),false);
+ assert.deepEqual(calls,['a','b','a','mixed']);
+});
 test('PLT-57-AC5 reader uses real invitation row expiry and suppression, zero transport', async () => {
  const calls:string[]=[];
  let suppressed=false;
