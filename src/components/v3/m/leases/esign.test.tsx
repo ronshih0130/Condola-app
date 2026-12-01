@@ -410,6 +410,7 @@ test("MGT-158 GS-02 panel read failures stay in the card with the approved retry
       "../../../../server/esign/actions-v3": {}, "../../../../server/invite-card": {},
       "../../../../i18n/lanes/brand-v3-invite-card": {}, "../invite-card": {},
       "../../paper-contract/entry": {}, "../../../../server/paper-contract-v3": {}, "./esign-card": {},
+      "../../../../server/paper-contract-ui": {}, // B-126: imported-day reader, never reached after a failed read.
       "../../../../server/esign/access": { management: () => true },
       "../../../../i18n/lanes/brand-v3-esign": { esignCopy: (await import("../../../../i18n/lanes/brand-v3-esign")).esignCopy },
     });

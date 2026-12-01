@@ -5,18 +5,33 @@ import { useRouter } from "next/navigation";
 import { esignCopy, esignText } from "../../../../i18n/lanes/brand-v3-esign";
 import type { Locale } from "../../../../i18n";
 import type { CalendarMode, OrgRole } from "../../../../server/types";
-import { refusalSentence, sendRefusal, staffSigningRole, type SendForm, type SigningAction, type SigningLog, type SigningView } from "./esign-model";
+import { importedSigningDay, importedSigningShown, refusalSentence, sendRefusal, staffSigningRole, type SendForm, type SigningAction, type SigningLog, type SigningView } from "./esign-model";
 import { SigningDocumentForm, SigningLogContent, SigningSendForm, SigningStatus, SigningVoidForm } from "./esign-views";
 
 export type EsignCardProps = { leaseId: string; role: OrgRole | null; view: SigningView; data: SendForm; log: SigningLog;
   send: SigningAction; step: SigningAction; invitations?: ReactNode; signerInvitations?: Record<string, ReactNode>; locale?: Locale; calendar?: CalendarMode;
   /** Paper is wired by the shared card; a signer link requires a real 3.0 staff destination. */
-  signerHref?: string; paperEntry?: ReactNode; onPaper?: () => void };
+  signerHref?: string; paperEntry?: ReactNode; onPaper?: () => void;
+  /** MGT-158-AC26: the org-local 匯入日 (YYYY-MM-DD) of an imported lease; null/absent for any other lease. */
+  imported?: string | null };
 
+// Re-exported for the paper card (a client module that already depends on this one).
+export { importedSigningShown } from "./esign-model";
 export function EsignCardV3(props: EsignCardProps) {
   if (!staffSigningRole(props.role)) return null;
   if (props.data.onlineSendBlocked && (props.view.mode === "none" || props.view.state === "voided")) return null;
+  if (props.imported && importedSigningShown(props.view)) return <ImportedSigning {...props} imported={props.imported} />;
   return <SigningController {...props} />;
+}
+/** R25-LEASE-IMPORTED (MGT-158-AC26): 方式, 匯入日 and the approved line; no 送出簽署 and no reminder. Paper upload, when admitted, is the caller's paperEntry. */
+function ImportedSigning({ imported, paperEntry, locale = "zh-TW", calendar = "gregorian", data }: EsignCardProps & { imported: string }) {
+  const c = esignCopy(locale);
+  return <section id="esign" className="v3-esign" data-testid="esign-v3" aria-label={c.title}><h2>{c.title}</h2>
+    <dl className="v3-esign-method" data-testid="esign-imported"><dt>{c.method}</dt><dd>{c.imported}</dd>
+      <dt>{c.importedOn}</dt><dd>{importedSigningDay(imported, data.organization.timezone, calendar, locale)}</dd></dl>
+    <p className="v3-esign-note">{c.importedNote}</p>
+    {paperEntry}
+  </section>;
 }
 function SigningController({ leaseId, role, view, data, log, send, step, invitations, signerInvitations, signerHref, paperEntry, onPaper, locale = "zh-TW", calendar = "gregorian" }: EsignCardProps) {
   const c = esignCopy(locale);

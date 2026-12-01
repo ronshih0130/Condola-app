@@ -2,7 +2,7 @@ import React from "react";
 import { EsignCardV3, type EsignCardProps } from "../m/leases/esign-card";
 import type { Session } from "../../../server/types";
 import { paperContractAvailableFor, paperContractView3 } from "../../../server/paper-contract-v3";
-import { paperDateContext } from "../../../server/paper-contract-ui";
+import { importedLeaseDay, paperDateContext } from "../../../server/paper-contract-ui";
 import { esignAvailableFor } from "../../../server/esign/access";
 import { esignFlowV3 } from "../../../server/esign/v3";
 import { PaperCard, type PaperCardProps } from "./card";
@@ -14,7 +14,8 @@ export async function PaperContractEntry({ session, leaseId, esign, status, arch
 }) {
   if (session.kind !== "staff" || (session.role !== "admin" && session.role !== "manager")) return null;
   if (!(await paperContractAvailableFor(session))) return null;
-  const failed = () => <>{electronic && <EsignCardV3 {...electronic} />}<PaperReadError retryHref={`/m/leases/${encodeURIComponent(leaseId)}?tab=sign`} /></>;
+  // MGT-158-AC26: a failed read on an imported lease never falls back to the send form.
+  const failed = () => <>{electronic && esign !== "imported" && <EsignCardV3 {...electronic} />}<PaperReadError retryHref={`/m/leases/${encodeURIComponent(leaseId)}?tab=sign`} /></>;
   const view = await paperContractView3(session, leaseId).catch(() => null);
   if (!view) return failed(); // No fallback writes after a denied/failed read.
   const context = await paperDateContext(session).catch(() => null);
@@ -34,8 +35,13 @@ export async function PaperContractEntry({ session, leaseId, esign, status, arch
   // When online admission is OFF we cannot claim there is no open signing. Existing lease status still fences paper.
   const unknownOnline = onlineReadFailed || (!signing && !["not_sent", "imported", "fully_signed", "voided"].includes(esign));
   const live = !!view.contract || view.legacy.length > 0;
+  // MGT-158-AC26 匯入日, read only while no paper is recorded (after upload the card is 已簽約（紙本）).
+  let imported: string | null = null;
+  if (esign === "imported" && !live) {
+    try { imported = await importedLeaseDay(session, leaseId); } catch { return failed(); }
+  }
   const canUpload = !live && !archived && !["ended", "terminated", "cancelled"].includes(status) && esign !== "fully_signed" && !unknownOnline;
   return <><PaperStyles /><PaperCard electronic={electronic} key={leaseId} leaseId={leaseId} view={view} role={session.role} today={context.today} dates={dates} subtitle={[place, tenant].filter(Boolean).join("・")}
-    online={online} canUpload={canUpload} canVoid={session.role === "admin" && !!view.contract && status === "active" && !archived && esign !== "imported"} />
+    online={online} imported={imported} canUpload={canUpload} canVoid={session.role === "admin" && !!view.contract && status === "active" && !archived && esign !== "imported"} />
     {onlineReadFailed && !live && <PaperReadError retryHref={`/m/leases/${encodeURIComponent(leaseId)}?tab=sign`} />}</>;
 }

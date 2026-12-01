@@ -22,3 +22,19 @@ export async function ownerPaperLease(input: Session, unitId: string, roomId: st
       ORDER BY l.start_date DESC, l.id LIMIT 1`, [session.orgId, unitId, roomId])).rows[0]?.id ?? null,
     { orgId: session.orgId, environment: session.environment }, { readOnly: true });
 }
+
+/**
+ * MGT-158-AC26 (B-126) 匯入日: the org-local day an imported lease was written. There is no import-date column; the only
+ * writer of esign_status 'imported' is the bulk import (import-batch.ts insertLeases), which inserts the lease row inside
+ * the import transaction, so leases.created_at (DEFAULT now()) is the import time. null when the lease is not imported.
+ * P-ADM / P-MGR only (the 簽約 card's readers); RLS and the session org stay in force.
+ */
+export async function importedLeaseDay(input: Session, leaseId: string): Promise<string | null> {
+  if (input.kind !== "staff" || (input.role !== "admin" && input.role !== "manager") || !isUuid(leaseId)) return null;
+  const session = await guardEffectiveSession(input, null);
+  return tx(session.userId, async client => (await client.query<{ day: string }>(
+    `SELECT (l.created_at AT TIME ZONE o.timezone)::date::text AS day
+       FROM leases l JOIN organizations o ON o.id=l.org_id
+      WHERE l.org_id=$1 AND l.id=$2 AND l.esign_status='imported'`, [session.orgId, leaseId])).rows[0]?.day ?? null,
+    { orgId: session.orgId, environment: session.environment }, { readOnly: true });
+}
