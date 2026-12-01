@@ -202,6 +202,10 @@ function scripted(opts: { jobs?: number; managed?: boolean }) {
   if (sql.includes("FROM auth.users WHERE id=$1 FOR UPDATE")) return { rows: [{ id: "user-a", email: "line-vendor-a@line.invalid", email_confirmed_at: new Date(), has_password: false, matches: false }] };
   if (sql.includes("auth_login_attempts") || sql.includes("FROM user_mfa") || sql.includes("public.consents")) return { rows: [] };
   if (sql.includes("FROM org_members")) return { rows: [{ yes: false }] };
+  // Spec-Change: B-041 S-a2.4 (DESIGN-r3 §5): the mint first picks the session context from the principal's valid
+  // grants (none here: no LINE owner, so no context row) and reads the new session id back from its INSERT.
+  if (sql.includes("app.b041_account_grants")) return { rows: [] };
+  if (sql.includes("INSERT INTO auth_sessions")) return { rows: [{ id: "session-a" }] };
   if (/INSERT INTO (?:auth_sessions|app\.b033_line_sessions|audit_log)|UPDATE app\.b033_line_flows SET consumed_at/.test(sql)) return { rows: [] };
   throw new Error(`Unexpected query: ${sql}`);
  } } as unknown as Client;

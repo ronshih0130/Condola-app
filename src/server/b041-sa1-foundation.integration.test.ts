@@ -13,6 +13,8 @@ disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 let db: Client;
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
 const tables = ["line_identity_owners", "staff_line_bindings", "session_contexts", "account_context_preferences"];
+/** B-041 S-a2.4 writes these two (session mint, account switch); the shadow-mode writers are proven in b041-sa2-4-session-context. */
+const WRITTEN_SINCE_SA24 = new Set(["session_contexts", "account_context_preferences"]);
 const lineage = ["b041_auth_method", "b041_owner_id", "b041_owner_generation"];
 const columns: Record<string, string[]> = {
   "app.b033_line_identities": ["owner_id", "provider_namespace"],
@@ -75,7 +77,9 @@ test("PLT-34 S-a1: empty private RLS foundation; only the S-a2 B041 functions an
     const table = `app.${name}`;
     assert.deepEqual((await db.query("SELECT relrowsecurity FROM pg_class WHERE oid=to_regclass($1)", [table])).rows,
       [{ relrowsecurity: true }], table);
-    assert.equal((await db.query(`SELECT count(*)::int n FROM ${table}`)).rows[0].n, 0, table);
+    // Spec-Change: DESIGN-r3 §5 B-041 S-a2.4 adds the writers of session_contexts (every session mint) and
+    // account_context_preferences (the account switch); the S-a1 "no writer" emptiness holds for the other two.
+    if (!WRITTEN_SINCE_SA24.has(name)) assert.equal((await db.query(`SELECT count(*)::int n FROM ${table}`)).rows[0].n, 0, table);
     assert.equal((await db.query("SELECT count(*)::int n FROM pg_policy WHERE polrelid=$1::regclass", [table])).rows[0].n, 0);
     for (const role of ["anon", "authenticated", "service_role"]) {
       for (const privilege of ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"]) {
@@ -89,7 +93,9 @@ test("PLT-34 S-a1: empty private RLS foundation; only the S-a2 B041 functions an
   // Spec-Change: 20-build/receipts/b041/DESIGN-r3.md §8.2 (r3.1): S-a2.1 adds the lock/cleanup pair;
   // Spec-Change: DESIGN-r3 §3/§5/§8.2 B-041 S-a2.2 adds the two write guards (lock_line_owner and
   // require_active_line_owner carry no b041 prefix; their catalog test is in b041-sa2-2-primitives).
-  for (const [catalog, name, expected] of [["pg_proc", "proname", ["b041_lock_principal", "b041_member_status_cleanup", "b041_session_context_guard", "b041_staff_binding_guard"]],
+  // Spec-Change: DESIGN-r3 §5 B-041 S-a2.4 adds the three read-only accessors b041_account_grants,
+  // b041_bearer_projection and b041_session_context (catalog test in b041-sa2-4-session-context.integration.test.ts).
+  for (const [catalog, name, expected] of [["pg_proc", "proname", ["b041_account_grants", "b041_bearer_projection", "b041_lock_principal", "b041_member_status_cleanup", "b041_session_context", "b041_session_context_guard", "b041_staff_binding_guard"]],
     ["pg_trigger", "tgname", ["b041_member_status_cleanup", "b041_session_context_guard", "b041_staff_binding_guard"]]] as const) {
     assert.deepEqual((await db.query(`SELECT ${name}::text AS n FROM ${catalog} WHERE ${name} LIKE '%b041%' ORDER BY 1`)).rows.map(r => r.n), expected);
   }
@@ -106,7 +112,8 @@ test("PLT-34 S-a1: added legacy columns are nullable, default-free and legacy in
     assert.deepEqual((await db.query(`SELECT ${names.join(",")} FROM ${table} WHERE ${key}=$1`, [keys[index]])).rows,
       [Object.fromEntries(names.map(name => [name, null]))], table);
   }
-  for (const table of tables) assert.equal((await db.query(`SELECT count(*)::int n FROM app.${table}`)).rows[0].n, 0);
+  // Spec-Change: DESIGN-r3 §5 B-041 S-a2.4 (session_contexts / account_context_preferences now have writers).
+  for (const table of tables.filter(name => !WRITTEN_SINCE_SA24.has(name))) assert.equal((await db.query(`SELECT count(*)::int n FROM app.${table}`)).rows[0].n, 0);
 });
 
 test("PLT-34 S-a1: every lineage/member/projection tuple rejects partial values; audit checks preserve independent snapshots", async () => {

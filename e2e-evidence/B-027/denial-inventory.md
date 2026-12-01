@@ -62,6 +62,8 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/(line)/v/liff/job/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/(line)/v/liff/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/(line)/v/link/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/account/context/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/account/contexts/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/auth/enter/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/auth/sign-out/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/bank/matching/route.ts:1 | Enumerated only; outside representative selection |

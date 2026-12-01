@@ -61,6 +61,12 @@ test("migration manifest includes every changed SQL file and classifies unsafe c
     assert.match(sa23, /\| A \| no \|/);
     assert.match(sa23, /retiring the seed 33 channel\+hash and seed 101 hash keys/);
     assert.match(sa23, /with no owner rows every result is unchanged/);
+    // B-041 S-a2.4: shadow-mode read-only accessors; new EXECUTE grants are not add-only.
+    const sa24 = manifest.split("\n").find(line => line.startsWith("| 20261130140000_b041_sa2_4_session_context.sql |"));
+    assert.ok(sa24);
+    assert.match(sa24, /\| A \| no \|/);
+    assert.match(sa24, /app\.b041_session_context \(authenticated and service_role EXECUTE; PUBLIC and anon revoked\)/);
+    assert.match(sa24, /no authorization result changes/);
     // B-041 S-a2.2: inert, but new grants, flag rows and write guards are not add-only.
     const sa22 = manifest.split("\n").find(line => line.startsWith("| 20261130100000_b041_sa2_2_primitives.sql |"));
     assert.ok(sa22);
