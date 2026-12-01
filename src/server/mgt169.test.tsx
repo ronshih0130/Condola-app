@@ -304,7 +304,7 @@ test("Codex r1 #3 / r2 #1 (MGT-169-AC3): 看紀錄 stays on the row whenever the
   // The temporary line is gone (a newer report or payment arrived) but the log stays.
   const later = money({ payConfirm: true, changes: { withdrawn: {}, edited: {}, rejected: {}, rejectedLog: [id(9)] }, rejectedHistory: history });
   assert.doesNotMatch(later, /回報未通過・/);
-  assert.match(later, /看紀錄：這筆回報改過什麼。/);
+  assert.match(later, /看紀錄：此筆回報改過什麼。/);
   assert.match(strip(later), /王小明送出回報 NT\$10,000 未通過金額不符，請補繳差額。11\/13 10:05/);
   assert.match(later, /class="v3-wide-status v3-wide-mute" data-manager-status="未通過" data-testid="money-rejected-tag">未通過</);
   // A pending report on the row: 租客回報 in 來源, and the log is still there.

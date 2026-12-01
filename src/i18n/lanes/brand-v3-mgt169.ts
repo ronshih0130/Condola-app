@@ -25,7 +25,7 @@ const zh = {
   rejectedTag: "未通過",
   // 看紀錄 (R10-PAY-SHOT-HIST, Round 10, approved; 看紀錄 also R11-STOPPED-ROW): the lead and the report line.
   history: "看紀錄",
-  historyLead: "看紀錄：這筆回報改過什麼。",
+  historyLead: "看紀錄：此筆回報改過什麼。",
   historyLine: "{tenant}送出回報 {amount}",
   // MGT-156-AC2 / R10-PAY-SHOT-HIST: the frame's suffix, only when the report has a screenshot shown.
   historyShot: "・附截圖",
