@@ -1,0 +1,267 @@
+# P89 Linux lane: inert unless repo var CI_LINUX_LANE_ENABLED is the string true.
+# No prod secrets. Ephemeral PG17 on loopback; fail-fast tool checks, no installs.
+# The Mac workflow, ci-shadow.yml, is unchanged.
+name: CI Shadow Linux
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ci-shadow-linux-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    if: >-
+      ${{
+        github.repository == 'ronshih0130/Condola-app' &&
+        vars.CI_LINUX_LANE_ENABLED == 'true' &&
+        (
+          github.event_name == 'push' ||
+          github.event_name == 'workflow_dispatch' ||
+          (
+            github.event_name == 'pull_request' &&
+            github.event.pull_request.head.repo.full_name == github.repository
+          )
+        )
+      }}
+    runs-on: [self-hosted, linux, gcp, condola-ci]
+    # test:rls alone is projected at ~75-80 min on the e2-standard-4 Spot VM
+    # (run 46568948161 hit the old 50 min step cap at file 111/169 with no
+    # failures; Mac 46517161446 finished in 24m13s). 150 covers the 90 min
+    # test:rls cap plus setup, cf:build, and test:worker with a modest margin,
+    # while still bounding a stuck Spot VM. Ephemeral self-delete is unchanged.
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    env:
+      WRANGLER_SEND_METRICS: "false"
+      DEMO_MODE: "true"
+      CONDOLA_RLS_DISPOSABLE: "YES"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        timeout-minutes: 10
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require preinstalled Node, npm, PostgreSQL 17, and PDF raster tools
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+
+          shopt -s nullglob
+          node_bin=''
+          node_candidates=(
+            /usr/local/bin/node
+            /usr/bin/node
+            /opt/node/bin/node
+            /opt/node-v*/bin/node
+            "${NVM_DIR:-$HOME/.nvm}"/versions/node/*/bin/node
+          )
+          while IFS= read -r candidate; do
+            node_candidates+=("$candidate")
+          done < <(type -aP node || true)
+
+          for candidate in "${node_candidates[@]}"; do
+            [[ -x "$candidate" ]] || continue
+            bin="$(cd -- "$(dirname -- "$candidate")" && pwd -P)"
+            pin="$("$bin/node" -e '
+              const pin = require(process.argv[1]).node_wrangler;
+              if (typeof pin !== "string" || !/^\d+\.\d+\.\d+$/.test(pin)) process.exit(1);
+              process.stdout.write(pin);
+            ' "$GITHUB_WORKSPACE/ops/toolchain.json" 2>/dev/null)" || continue
+            [[ "$("$bin/node" --version)" == "v$pin" ]] || continue
+            PATH="$bin:$PATH" npm --version >/dev/null 2>&1 || continue
+            node_bin="$bin"
+            break
+          done
+          if [[ -z "$node_bin" ]]; then
+            echo "::error::Preinstall the Node version pinned by ops/toolchain.json (node_wrangler) and a usable npm."
+            exit 1
+          fi
+
+          pg_bin=''
+          pg_candidates=(/usr/lib/postgresql/17/bin /usr/pgsql-17/bin)
+          while IFS= read -r candidate; do
+            pg_candidates+=("$(dirname -- "$candidate")")
+          done < <(type -aP initdb || true)
+
+          for candidate in "${pg_candidates[@]}"; do
+            [[ -d "$candidate" ]] || continue
+            bin="$(cd -- "$candidate" && pwd -P)"
+            for tool in initdb pg_ctl psql; do
+              [[ -x "$bin/$tool" ]] || continue 2
+              version="$("$bin/$tool" --version)" || continue 2
+              [[ "$version" =~ [[:space:]]17([.]|[[:space:]]|$) ]] || continue 2
+            done
+            pg_bin="$bin"
+            break
+          done
+          if [[ -z "$pg_bin" ]]; then
+            echo "::error::Preinstall PostgreSQL 17 initdb, pg_ctl, and psql in a common bin directory."
+            exit 1
+          fi
+
+          if ! command -v pdftoppm >/dev/null; then
+            echo "::error::Preinstall the Poppler pdftoppm tool."
+            exit 1
+          fi
+
+          printf '%s\n' "$node_bin" "$pg_bin" >> "$GITHUB_PATH"
+          printf 'CONDOLA_CI_PG_BIN=%s\n' "$pg_bin" >> "$GITHUB_ENV"
+
+      - name: Generate ephemeral synthetic test material
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require('node:fs');
+          const { randomBytes } = require('node:crypto');
+          if (!process.env.GITHUB_ENV || process.env.CONDOLA_RLS_DISPOSABLE !== 'YES') throw new Error('Disposable CI environment required');
+          const names = ['ID_DOC_ENCRYPTION_KEY', 'ID_DOC_HMAC_KEY', 'ID_DOC_SIGNING_SECRET'];
+          fs.appendFileSync(process.env.GITHUB_ENV, names.map(name => name + '=' + randomBytes(32).toString('hex')).join('\n') + '\n');
+          fs.chmodSync(process.env.GITHUB_ENV, 0o600);
+          NODE
+
+      - run: npm ci
+        timeout-minutes: 15
+
+      - name: PR context for gate:pr
+        timeout-minutes: 5
+        env:
+          GH_API_TOKEN: ${{ github.token }}
+        run: node scripts/ci-pr-context.mjs "$RUNNER_TEMP/pr-context"
+
+      - name: PR gate
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          ctx="$RUNNER_TEMP/pr-context"
+          PR_TITLE="$(cat "$ctx/title")" PR_BODY_FILE="$ctx/body.md" npm run gate:pr -- --base "$(cat "$ctx/base")"
+
+      - run: npm run copy:check
+        timeout-minutes: 10
+
+      - name: Start disposable PostgreSQL 17
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          [[ "$CONDOLA_RLS_DISPOSABLE" == YES ]]
+          umask 077
+
+          # Keep the private Unix socket path short enough for PostgreSQL.
+          pg_root="$(mktemp -d /tmp/condola-ci-pg17.XXXXXXXXXX)"
+          printf 'CONDOLA_CI_PG_ROOT=%s\n' "$pg_root" >> "$GITHUB_ENV"
+          pg_bin="$CONDOLA_CI_PG_BIN"
+          "$pg_bin/initdb" -D "$pg_root/data" --username=condola \
+            --auth-local=trust --auth-host=scram-sha-256 --no-instructions
+
+          # Ask the kernel for a free loopback port; pg_ctl fails if it cannot bind.
+          port="$(node <<'NODE'
+          const net = require('node:net');
+          const server = net.createServer();
+          server.listen(0, '127.0.0.1', () => {
+            const { port } = server.address();
+            server.close(() => {
+              if (port === 5432) throw new Error('Expected a non-default PostgreSQL port');
+              process.stdout.write(String(port));
+            });
+          });
+          NODE
+          )"
+          # Autovacuum VACUUM is off on this disposable cluster; auto-ANALYZE
+          # stays on with stock thresholds. Same settings as the Mac lane
+          # (ci-shadow.yml): each integration file clones and re-seeds a fresh
+          # database, and an autovacuum VACUUM on a clone's small churned tables
+          # can hold SHARE UPDATE EXCLUSIVE past the gateways' bounded NOWAIT
+          # admission budget (55P03). Not autovacuum=off: without auto-ANALYZE
+          # the planner diverges from hosted CI. Anti-wraparound vacuum is
+          # unaffected. Durability settings (fsync etc.) are left at defaults.
+          cat >> "$pg_root/data/postgresql.conf" <<EOF
+
+          listen_addresses = '127.0.0.1'
+          port = $port
+          unix_socket_directories = '$pg_root'
+          unix_socket_permissions = 0700
+          password_encryption = 'scram-sha-256'
+          autovacuum_vacuum_threshold = 2147483647
+          autovacuum_vacuum_scale_factor = 100
+          autovacuum_vacuum_insert_threshold = -1
+          EOF
+          "$pg_bin/pg_ctl" -D "$pg_root/data" -l "$pg_root/postgres.log" -w -t 30 start
+
+          AV="$("$pg_bin/psql" -X -w -h "$pg_root" -p "$port" -U condola -d postgres -tAc "SELECT string_agg(name || '=' || setting, ',' ORDER BY name) FROM pg_settings WHERE name IN ('autovacuum','autovacuum_vacuum_insert_threshold','autovacuum_vacuum_threshold')")"
+          [ "$AV" = "autovacuum=on,autovacuum_vacuum_insert_threshold=-1,autovacuum_vacuum_threshold=2147483647" ] || \
+            { echo "Unexpected autovacuum settings on the disposable cluster: $AV" >&2; exit 1; }
+          echo "disposable cluster autovacuum: $AV (auto-ANALYZE on, VACUUM off)"
+
+          password="$(node -p "require('node:crypto').randomBytes(32).toString('hex')")"
+          printf "ALTER ROLE condola PASSWORD '%s';\nCREATE DATABASE condola;\n" "$password" |
+            "$pg_bin/psql" -X -q -w -h "$pg_root" -p "$port" -U condola -d postgres -v ON_ERROR_STOP=1
+          printf 'DATABASE_URL=postgres://condola:%s@127.0.0.1:%s/condola\n' \
+            "$password" "$port" >> "$GITHUB_ENV"
+          chmod 600 "$GITHUB_ENV"
+
+      - name: Apply schema and seed
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/stub/supabase_stub.sql
+          for migration in supabase/migrations/*.sql; do
+            psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$migration"
+          done
+          npm run db:reset
+
+      - name: Check function execute privileges
+        timeout-minutes: 10
+        run: bash scripts/check-function-privileges.sh
+
+      - name: Re-run proofs
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          ctx="$RUNNER_TEMP/pr-context"
+          PR_TITLE="$(cat "$ctx/title")" PR_BODY_FILE="$ctx/body.md" npm run gate:proofs -- --base "$(cat "$ctx/base")"
+
+      # Projected ~75-80 min on the Linux Spot VM; 50 min was hit at file 111/169.
+      - run: npm run test:rls
+        timeout-minutes: 90
+
+      - run: npm run cf:build
+        timeout-minutes: 15
+
+      - run: npm run test:worker
+        timeout-minutes: 15
+
+      - name: Stop and remove disposable PostgreSQL
+        if: ${{ always() }}
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          pg_root="${CONDOLA_CI_PG_ROOT:-}"
+          [[ -n "$pg_root" ]] || exit 0
+          if [[ ! "$pg_root" =~ ^/tmp/condola-ci-pg17\.[a-zA-Z0-9]{10}$ || -L "$pg_root" ]]; then
+            echo "::error::Refusing to clean up an unexpected PostgreSQL path."
+            exit 1
+          fi
+
+          data_dir="$pg_root/data"
+          if [[ -f "$data_dir/postmaster.pid" ]]; then
+            pg_ctl="$CONDOLA_CI_PG_BIN/pg_ctl"
+            if ! "$pg_ctl" -D "$data_dir" -m fast -w -t 30 stop &&
+               [[ -f "$data_dir/postmaster.pid" ]]; then
+              "$pg_ctl" -D "$data_dir" -m immediate -w -t 30 stop
+            fi
+          fi
+          rm -rf -- "$pg_root"

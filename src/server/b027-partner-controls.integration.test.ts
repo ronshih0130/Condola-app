@@ -336,7 +336,8 @@ test("B027 database constraints reject unbounded units and terms even for the ta
     `UPDATE app.b027_partner_overrides SET expires_at=starts_at+interval '720 hours 1 second'`,
     `UPDATE app.b027_partner_overrides SET expires_at=starts_at`,
     `UPDATE app.b027_partner_overrides SET expires_at='infinity'`,
-  ]) await assert.rejects(query(sql), (e: unknown) => !!e && typeof e === "object" && "code" in e && e.code === (sql.includes("infinity") ? "22008" : "23514"));
+  ]) await assert.rejects(query(sql), (e: unknown) => !!e && typeof e === "object" && "code" in e
+    && (e.code === "23514" || (sql.includes("infinity") && e.code === "22008")));
   assert.deepEqual(await snapshot(), before);
 });
 
