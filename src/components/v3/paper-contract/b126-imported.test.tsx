@@ -66,7 +66,7 @@ test("MGT-158-AC26 R25-LEASE-IMPORTED: admin and manager see 既有租約（匯�
     const html = await withRouter(<PaperCard {...base} role={role} imported="2026-11-24" electronic={withOnline ? electronic(undefined, role) : undefined} />);
     assert.equal((html.match(/<h2>簽約<\/h2>/g) ?? []).length, 1, `${role} ${withOnline}`);
     // Frame order: 方式, 匯入日 {date}, the line, then the one text button.
-    assert.match(html, /<span>方式<\/span><b>既有租約（匯入）<\/b>[\s\S]*<span>匯入日<\/span><b>11\/24（二）<\/b>[\s\S]*<p>此租約匯入時已在履行，無須重新簽署。<\/p>[\s\S]*<button class="btn txt">上傳已簽好的紙本合約<\/button>/);
+    assert.match(html, /<span>方式<\/span><b>既有租約（匯入）<\/b>[\s\S]*<span>匯入日<\/span><b>11\/24（二）<\/b>[\s\S]*<p>此租約匯入時已在履行，無須重新簽署。<\/p>[\s\S]*<button class="btn txt">上傳已簽署的紙本租約<\/button>/);
     // The button opens the MGT-158-AC5 dialog (its title, file picker, required 簽約日, 上傳).
     for (const text of [c.uploadTitle, c.choose, c.date, c.visibility, c.upload]) assert.ok(html.includes(text), text);
     assert.doesNotMatch(html, NO_SEND);
@@ -79,10 +79,10 @@ test("MGT-158-AC26 R25-LEASE-IMPORTED: admin and manager see 既有租約（匯�
   }
   // Archived / ended leases keep the facts and offer no upload (canUpload is decided by the entry, unchanged).
   const closed = await withRouter(<PaperCard {...base} canUpload={false} imported="2026-11-24" electronic={electronic()} />);
-  assert.ok(closed.includes(e.importedNote)); assert.doesNotMatch(closed, /上傳已簽好的紙本合約|type="file"/); assert.doesNotMatch(closed, NO_SEND);
+  assert.ok(closed.includes(e.importedNote)); assert.doesNotMatch(closed, /<button class="btn txt">上傳已簽署的紙本租約<\/button>|type="file"/); assert.doesNotMatch(closed, NO_SEND);
 });
 
-test("MGT-158-AC26 → AC5: 「上傳已簽好的紙本合約」 opens the approved upload dialog", () => {
+test("MGT-158-AC26 → AC5: 「上傳已簽署的紙本租約」 opens the approved upload dialog", () => {
   const cells: unknown[] = []; let cursor = 0;
   const hooks = { ...React,
     useState(initial: unknown) { const at = cursor++; if (!(at in cells)) cells[at] = initial; return [cells[at], (v: unknown) => { cells[at] = typeof v === "function" ? v(cells[at]) : v; }]; },
@@ -112,7 +112,7 @@ test("MGT-158-AC26 after a paper upload the card is 已簽約（紙本） (MGT-1
   for (const imported of [null, "2026-11-24"]) {
     const html = await withRouter(<PaperCard {...base} canUpload={false} view={live} imported={imported} electronic={electronic()} />);
     for (const text of [c.done, c.signed, "王怡君", file.name]) assert.ok(html.includes(text), text);
-    assert.doesNotMatch(html, /既有租約（匯入）|匯入日|上傳已簽好的紙本合約/); assert.doesNotMatch(html, NO_SEND);
+    assert.doesNotMatch(html, /既有租約（匯入）|匯入日|<button class="btn txt">上傳已簽署的紙本租約<\/button>/); assert.doesNotMatch(html, NO_SEND);
   }
 });
 
@@ -134,7 +134,7 @@ test("MGT-158-AC26 with paper upload OFF: the e-sign card shows the imported fac
 test("MGT-158-AC1/AC5 a lease that is not imported is unchanged: send form and the Round 15 paper entry", async () => {
   const card = await withRouter(<PaperCard {...base} electronic={electronic()} />);
   assert.match(card, /<form[^>]*class="v3-esign-send"[\s\S]*送出簽署[\s\S]*改用紙本：上傳已簽署的租約<\/button><\/form>/);
-  assert.doesNotMatch(card, /既有租約（匯入）|匯入日|上傳已簽好的紙本合約/);
+  assert.doesNotMatch(card, /既有租約（匯入）|匯入日|<button class="btn txt">上傳已簽署的紙本租約<\/button>/);
   const paperOnly = await withRouter(<PaperCard {...base} />);
   assert.ok(paperOnly.includes(`>${c.entry}</button>`)); assert.doesNotMatch(paperOnly, /既有租約（匯入）|匯入日/);
   const esignOnly = await withRouter(<esignCard.EsignCardV3 {...electronic()} imported={null} />);

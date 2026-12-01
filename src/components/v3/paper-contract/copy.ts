@@ -18,5 +18,5 @@ export const paperCopy = {
   uploadedOn: "上傳於", admin: "管理員", pdf: "PDF", photoDetail: "{n} 張",
   ownerTitle: "租約與合約", current: "目前租約", tenant: "租客", period: "期間", signing: "簽署",
   // Round 25 frame R25-LEASE-IMPORTED text button, verbatim (MGT-158-AC26); it opens the MGT-158-AC5 upload dialog.
-  importedEntry: "上傳已簽好的紙本合約",
+  importedEntry: "上傳已簽署的紙本租約",
 } as const;
