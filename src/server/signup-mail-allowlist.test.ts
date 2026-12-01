@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { useEmailBinding } from "./mail";
+import { useEmailBinding as setEmailBinding } from "./mail";
 import { deliverSignupMail } from "./signup-mail";
+
+// Spec-Change: hub BUILD-ORDER B-133 / DECISIONS 2026-12-01 10:52 PT (Ron: 「以後 Staging 我覺得不需要加任何限制吧」).
+// The staging-only STAGING_MAIL_ALLOWLIST gate is removed: staging signup mail goes to any address, like production.
 
 const origin = "https://staging.condola.app";
 const probe = "probe@example.invalid";
@@ -27,82 +30,42 @@ function applyMailEnv(env: string, allowlist: string | undefined) {
   else process.env.STAGING_MAIL_ALLOWLIST = allowlist;
 }
 
-test("staging does not call the binding without an allowlist", async () => {
+async function sendsFor(env: string, allowlist: string | undefined, addresses: string[]) {
   const saved = snapshotEnv();
   let sends = 0;
   try {
-    applyMailEnv("staging", undefined);
-    useEmailBinding({
+    applyMailEnv(env, allowlist);
+    setEmailBinding({
       async send() {
         sends++;
         return { messageId: "msg-signup-test" };
       },
     });
-    const delivered = await deliverSignupMail(probe, "hashed-token", origin);
-    assert.equal(sends, 0, "must not send signup mail to probe@example.invalid");
-    assert.equal(delivered, false);
+    const results = [];
+    for (const address of addresses) results.push(await deliverSignupMail(address, "hashed-token", origin));
+    return { sends, results };
   } finally {
-    useEmailBinding(undefined);
+    setEmailBinding(undefined);
     restoreEnv(saved);
+  }
+}
+
+test("B-133: staging sends signup mail to any address with no allowlist set", async () => {
+  const { sends, results } = await sendsFor("staging", undefined, [probe, owner]);
+  assert.deepEqual(results, [true, true]);
+  assert.equal(sends, 2);
+});
+
+test("B-133: a leftover STAGING_MAIL_ALLOWLIST value no longer restricts staging (empty or listing other addresses)", async () => {
+  for (const allowlist of ["", " other@example.com, someone@example.com "]) {
+    const { sends, results } = await sendsFor(" StAgInG ", allowlist, [owner]);
+    assert.deepEqual(results, [true], allowlist);
+    assert.equal(sends, 1, allowlist);
   }
 });
 
-test("production delivery is unaffected by an empty staging allowlist", async () => {
-  const saved = snapshotEnv();
-  let sends = 0;
-  try {
-    applyMailEnv("production", "");
-    useEmailBinding({
-      async send() {
-        sends++;
-        return { messageId: "msg-signup-test" };
-      },
-    });
-    assert.equal(await deliverSignupMail(probe, "hashed-token", origin), true);
-    assert.equal(sends, 1);
-  } finally {
-    useEmailBinding(undefined);
-    restoreEnv(saved);
-  }
-});
-
-test("staging matches exact addresses after trimming and case folding", async () => {
-  const saved = snapshotEnv();
-  let sends = 0;
-  try {
-    applyMailEnv(" StAgInG ", " other@example.com, Owner@example.com , ");
-    useEmailBinding({
-      async send() {
-        sends++;
-        return { messageId: "msg-signup-test" };
-      },
-    });
-    assert.equal(await deliverSignupMail(probe, "hashed-token", origin), false);
-    assert.equal(await deliverSignupMail("notowner@example.com", "hashed-token", origin), false);
-    assert.equal(sends, 0);
-    assert.equal(await deliverSignupMail(owner, "hashed-token", origin), true);
-    assert.equal(sends, 1);
-  } finally {
-    useEmailBinding(undefined);
-    restoreEnv(saved);
-  }
-});
-
-test("an explicitly empty staging allowlist rejects the owner fixture", async () => {
-  const saved = snapshotEnv();
-  let sends = 0;
-  try {
-    applyMailEnv("staging", "");
-    useEmailBinding({
-      async send() {
-        sends++;
-        return { messageId: "msg-signup-test" };
-      },
-    });
-    assert.equal(await deliverSignupMail(owner, "hashed-token", origin), false);
-    assert.equal(sends, 0);
-  } finally {
-    useEmailBinding(undefined);
-    restoreEnv(saved);
-  }
+test("production delivery is unchanged", async () => {
+  const { sends, results } = await sendsFor("production", "", [probe]);
+  assert.deepEqual(results, [true]);
+  assert.equal(sends, 1);
 });
