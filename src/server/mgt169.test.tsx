@@ -83,7 +83,7 @@ test("MGT-169-AC2/AC4 command: required, at most 500 characters (code points), r
   const emoji = "🙂".repeat(REJECT_REASON_MAX);
   assert.equal(emoji.length, 1000); assert.equal(reasonLength(emoji), 500);
   assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: ` ${emoji} ` }, { available: yes, reject: reject as never }), { ok: true });
-  assert.deepEqual(calls.at(-1)?.slice(1), [id(7), emoji, { quiet: true }], "Codex r1 #1: the 3.0 path always asks for the quiet writer");
+  assert.deepEqual(calls.at(-1)?.slice(1), [id(7), emoji, { quiet: true, bell: false }], "Codex r1 #1: the 3.0 path always asks for the quiet writer (J3 bell: the bell stays out while its title is the placeholder)");
   const failing = (key: string) => async () => { throw new FlowError(key); };
   assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: "r" }, { available: yes, reject: failing("errors.paymentChangedByTenant") }), { ok: false, reason: "changed" });
   assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: "r" }, { available: yes, reject: failing("errors.generic") }), { ok: false, reason: "failed" });
@@ -281,11 +281,11 @@ test("Codex r1 #1: 不通過 is offered only where the quiet rejection can succe
   for (const answer of [async () => true, async () => { throw new Error("lookup"); }, async () => "false", async () => undefined])
     assert.equal(await quietRejectAvailable(ORG, answer as never), false);
   assert.equal(await quietRejectAvailable(null, async () => false), false);
-  // The writer's quiet branch: no center ticket, no producer, refused under payment_results_v2 (source pin).
+  // The writer's quiet branch: no producer, no center ticket unless the J3 bell asks for it, refused under payment_results_v2 (source pin).
   const writer = readFileSync("src/server/domain.ts", "utf8");
   const body = writer.slice(writer.indexOf("export async function rejectPayment"), writer.indexOf("// Property and owner spreadsheets"));
   assert.match(body, /if \(options\.quiet && enabled\) throw new FlowError\("errors\.paymentResultsActive"\);/);
-  assert.match(body, /const center=options\.quiet \? null : await beginPaymentCenter\(/);
+  assert.match(body, /const center=options\.quiet && !options\.bell \? null : await beginPaymentCenter\(/);
   assert.match(body, /if \(!options\.quiet\) await producePaymentResultEvent\(client,session,paymentId\);/);
   assert.match(body, /if \(options\.quiet && Array\.from\(reason\.trim\(\)\)\.length > 500\) throw new FlowError\("errors\.reasonTooLong"\);/, "Codex r2 #2: the cap is 3.0-only");
 });

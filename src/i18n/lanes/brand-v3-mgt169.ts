@@ -102,3 +102,19 @@ export const mgt169Copy = (locale: Locale) => locale === "en" ? en : zh;
 export type Mgt169Copy = typeof zh;
 export const fill = (text: string, vars: Record<string, string | number>) =>
   text.replace(/\{(\w+)\}/g, (match, key: string) => key in vars ? String(vars[key]) : match);
+
+/**
+ * MGT-169 J3 bell (TEN-53-AC7; Ron 2026-11-30 「B」): the tenant bell-list title of a rejected payment report in 3.0.
+ * PLACEHOLDER, NOT APPROVED (P52). The hub has no approved 3.0 title for this row: TEN-53-AC7 only says the bell shows
+ * the result, and the B-028 kind label 「付款回報已退回」 (lanes/notification-center.ts) predates 3.0 and appears in no
+ * story or screens row. The question is with the Design Session. While the zh-TW value is null, the 3.0 不通過 writes
+ * no bell row (rejectedReportBellReady) and the 3.0 list keeps today's label for any legacy row. Once a title is
+ * approved, put it here verbatim; the bell then opens with no other change.
+ */
+export const MGT169_BELL_TITLE_PLACEHOLDER: Readonly<Record<Locale, string | null>> = { "zh-TW": null, en: null };
+/** The approved 3.0 bell title of a rejected report, or null while it is still the placeholder. */
+export const rejectedReportBellTitle = (locale: Locale, titles: Readonly<Record<Locale, string | null>> = MGT169_BELL_TITLE_PLACEHOLDER) =>
+  titles[locale] ?? null;
+/** The 3.0 不通過 adds the tenant's bell row only once the zh-TW title is approved (the pilot is zh-TW). */
+export const rejectedReportBellReady = (titles: Readonly<Record<Locale, string | null>> = MGT169_BELL_TITLE_PLACEHOLDER) =>
+  rejectedReportBellTitle("zh-TW", titles) !== null;

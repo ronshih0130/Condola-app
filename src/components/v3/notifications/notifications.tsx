@@ -2,9 +2,10 @@ import React from "react";
 import type { Locale } from "../../../i18n";
 import { centerCopy } from "../../../i18n/lanes/notification-center";
 import { brandV3NotificationsCopy } from "../../../i18n/lanes/brand-v3-notifications";
+import { rejectedReportBellTitle } from "../../../i18n/lanes/brand-v3-mgt169";
 import { notificationAgo } from "../../../lib/notification-ago";
 import { contextTime, type NotificationContext } from "../../../lib/notification-context";
-import type { CenterPageV3 } from "../../../server/notification-center";
+import type { CenterKind, CenterPageV3 } from "../../../server/notification-center";
 import { Illustration } from "../illustrations";
 import { BellIllustration } from "./bell-illustration";
 
@@ -17,6 +18,12 @@ import { BellIllustration } from "./bell-illustration";
 export type NotificationParty = "o" | "t" | "v" | "m";
 /** The owner and vendor shells already draw 「通知」 as the page's sand-lead h1 (OV-SH-PHONE); tenant and staff do not. */
 const ownHeading = (party: NotificationParty) => party === "t" || party === "m";
+
+/** A row's fixed title by kind. MGT-169 J3 bell: a rejected report uses the approved 3.0 title once it exists
+ * (MGT169_BELL_TITLE_PLACEHOLDER); until then, and for every other kind, the existing B-028 kind label. */
+export function bellKindTitle(kind: CenterKind, locale: Locale, titles?: Parameters<typeof rejectedReportBellTitle>[1]) {
+  return (kind === "payment_rejected" ? rejectedReportBellTitle(locale, titles) : null) ?? centerCopy(locale).kinds[kind];
+}
 
 export function NotificationListV3({ page, locale, party, action, now, empty }: {
   page: CenterPageV3; locale: Locale; party: NotificationParty; action: string; now: Date; empty: React.ReactNode;
@@ -32,7 +39,7 @@ export function NotificationListV3({ page, locale, party, action, now, empty }: 
           <input type="hidden" name="recipientId" value={item.recipient_id} />
           <button type="submit" className="noti-row" data-testid="notification-row">
             <span className={`noti-dot ${item.read_at ? "noti-read" : "noti-unread"}`} role="img" aria-label={item.read_at ? center.read : center.unread} />
-            <span className="noti-main"><span className="noti-title">{item.title ?? center.kinds[item.kind]}</span>{sub ? <span className="noti-sub">{sub}</span> : null}</span>
+            <span className="noti-main"><span className="noti-title">{item.title ?? bellKindTitle(item.kind, locale)}</span>{sub ? <span className="noti-sub">{sub}</span> : null}</span>
             <span className="noti-chev" aria-hidden="true">›</span>
           </button>
         </form>
@@ -90,7 +97,7 @@ export function NotificationDeniedV3({ locale, party, company, homeHref }: { loc
 export function NotificationContextLine({ context, locale, now }: { context: NotificationContext | null; locale: Locale; now: Date }) {
   if (!context) return null;
   const time = contextTime(context, now, locale);
-  const text = brandV3NotificationsCopy(locale).context.replace("{sentence}", centerCopy(locale).kinds[context.kind]).replace("{time}", time);
+  const text = brandV3NotificationsCopy(locale).context.replace("{sentence}", bellKindTitle(context.kind, locale) ?? "").replace("{time}", time);
   return <p className="noti-context" role="status" data-testid="notification-context">{text}</p>;
 }
 
