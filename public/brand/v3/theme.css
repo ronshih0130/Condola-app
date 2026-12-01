@@ -35,6 +35,8 @@ html[data-brand="v2"][data-brand-v3] {
   --cd-radius-md: var(--r-md);
   --cd-radius-lg: var(--r-lg);
   --bg: var(--c-bg);
+  /* components-basic-spec §1 (PROPOSED): the one dialog scrim (lab .cd .scrim). Unused until the dialogs migrate onto it. */
+  --c-scrim: rgb(22 32 46 / .38);
 }
 html[data-brand="v2"][data-brand-v3] body { background: var(--c-bg); }
 html[data-brand="v2"][data-brand-v3] .btn { border-radius: var(--r-btn); min-height: 44px; min-width: 64px; height: auto; padding-inline: 16px; white-space: nowrap; max-width: 100%; }

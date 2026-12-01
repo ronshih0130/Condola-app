@@ -7,13 +7,13 @@ const copy = {
     fixed: "固定資料", row: "開立類型", rowNote: "更改類型不會改已開出的舊 PDF。", manageStamp: "管理印章",
     title: "開立類型", crumb: "我的帳號 › 開立類型", question: "你要開哪一種文件？",
     types: {
-      individual: { title: "個人（非營業人）師傅", desc: "你還沒辦稅籍、不是營業人，系統幫你開簽收單或完工明細，上面會標示「本文件非稅務憑證」。" },
+      individual: { title: "個人（非營業人）師傅", desc: "你尚未辦理稅籍、非營業人，系統會為你開立簽收單或完工明細，並標示「本文件非稅務憑證」。" },
       exempt_business: { title: "免用統一發票之營業人", desc: "你已辦稅籍、依規定免開統一發票，系統可以幫你開普通收據，也可以讓你上傳自己開的紙本收據。" },
       invoice_business: { title: "使用統一發票之營業人", desc: "你依法要自己開統一發票，系統不幫你開，只接受你上傳；需要時可另存完工明細給你對帳。" },
     },
     selfDeclared: "類型由你自己聲明，管理公司不會代你勾選。我們不收身分證。",
     save: "儲存", cancel: "取消", saveError: "沒有存成功，請再試一次。", retry: "再試一次",
-    stampTitle: "印章", stampCard: "收據印章", noStamp: "還沒有印章，開第一張收據前會先請你預覽並同意。",
+    stampTitle: "印章", stampCard: "收據印章", noStamp: "尚無印章，開立第一張收據前會先請你預覽並同意。",
   },
   en: {
     fixed: "Fixed details", row: "Issuer type", rowNote: "Changing the type does not change PDFs already issued.", manageStamp: "Manage stamp",

@@ -72,7 +72,7 @@ const todayCopy = {
     title: "今天", greeting: "{name}，", greetingOnly: "{name}早。", headline: "今天有 {count} 件待你處理。",
     waitingHeadline: "今天沒有待你處理的事項。", clearHeadline: "今天的事項皆已處理完成。", clear: "今天的事項皆已處理完成",
     failure: "待辦暫時讀不到。", failureDetail: "你的資料均已保留，請稍後再試。", retry: "再試一次",
-    sandbox: "這裡的人名、地址和金額都是範例。", mine: "待你處理・{count} 件", others: "等待他人・{count} 件",
+    sandbox: "此處的人名、地址和金額皆為範例。", mine: "待你處理・{count} 件", others: "等待他人・{count} 件",
     paymentSummary: "確認 {count} 筆繳款", vacantSummary: "找新租客 {count} 件",
     renewalSummary: "詢問 {count} 份續約", earlySummary: "提早找租客 {count} 件",
     waitingSummary: "另外 {count} 件在等{parties}。", summaryEnd: "。", separator: "、", separatorDot: "・",
@@ -162,10 +162,10 @@ const snoozeCopy = {
 export type SnoozeCopy = typeof snoozeCopy["zh-TW"];
 export function brandV3SnoozeCopy(locale: Locale): SnoozeCopy { return snoozeCopy[locale]; }
 
-// OV-SH-PHONE / OV-SH-NONAME. Interim owner navigation until O-HOME and the overview ship.
+// OV-SH-PHONE / OV-SH-NONAME. Owner navigation; 總覽 is the OWN-27-AC5 tab (B-062 O-OVW).
 const ownerShellCopy = {
-  "zh-TW": { home: "首頁", statements: "月報", context: "{name} 你好｜管理方：{company}", contextNoName: "管理方：{company}" },
-  en: { home: "Home", statements: "Monthly statements", context: "Hello {name} · Managed by: {company}", contextNoName: "Managed by: {company}" },
+  "zh-TW": { home: "首頁", overview: "總覽", statements: "月報", context: "{name} 你好｜管理方：{company}", contextNoName: "管理方：{company}" },
+  en: { home: "Home", overview: "Overview", statements: "Monthly statements", context: "Hello {name} · Managed by: {company}", contextNoName: "Managed by: {company}" },
 };
 export function brandV3OwnerShellCopy(locale: Locale) { return ownerShellCopy[locale]; }
 
@@ -203,7 +203,7 @@ export function brandV3OwnerHomeCopy(locale: Locale) {
     leadEmptyNoName: "目前沒有待你處理的事項。", // P52 approved by Ron 2026-11-15 20:44 PT (PENDING-RON PR-023)
     tasks: "待你處理", estimate: "估價", pending: "待核准", approve: "核准估價",
     empty: "目前沒有待你處理的事項", emptyDetail: "目前沒有待你處理的事項。", overview: "看總覽",
-    failure: "目前無法載入，請再試一次。", title: "核准這筆估價",
+    failure: "目前無法載入，請再試一次。", title: "核准此筆估價",
     prompt: "{item}估價 {amount}，要不要核准？", property: "物件", item: "項目", vendor: "廠商",
     description: "說明", version: "版本", versionNumber: "第 {n} 版",
     emergencyNote: "已緊急處理・仍可核准",
@@ -235,7 +235,7 @@ export function brandV3BankCopy(locale: Locale) {
     review: "待你查看", matched: "已對上", all: "全部", ignored: "已忽略",
     exact: "三項皆相符，尚未確認", possible: "有 {count} 筆可能",
     same_day: "同一天同金額有 {count} 筆", none: "沒有對得上的帳單",
-    confirm: "確認配對", reject: "不是這筆", choose: "選一筆", manual: "手動配對",
+    confirm: "確認配對", reject: "不是此筆", choose: "選一筆", manual: "手動配對",
     dateLast5: "交易日・末五碼", last5: "末五碼 {last5}", suggestion: "建議",
     month: "月份", previous: "上一個月", next: "下一個月", more: "下一頁", shown: "顯示 {shown}／{total} 筆",
     failure: "資料載入失敗", retry: "再試一次", loading: "載入中", close: "關閉", noRows: "沒有未配對銀行明細",

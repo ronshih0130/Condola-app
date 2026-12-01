@@ -17,5 +17,6 @@ test("MGT-56-AC5: empty-state locale parity, approved vocabulary and complete pa
 });
 test("MGT-56-AC11: both approved copy deltas are verbatim", () => {
   assert.equal(zh.es_LEASE_reason, "建租約時租客可以先略過，送簽前再加入並確認。");
-  assert.equal(zh.es_DASH_pay_reason, "還沒有租約，所以還沒有人要繳租。租約生效後就會開始記錄。");
+  // Spec-Change: hub tone-formal-r16.md § 第 16b 輪 (Ron 2026-11-30 「A 全部照建議改 (Recommended)」): pre-r16 3.0 strings, built pages too.
+  assert.equal(zh.es_DASH_pay_reason, "尚無租約，因此尚無應繳租金。租約生效後即會開始記錄。");
 });

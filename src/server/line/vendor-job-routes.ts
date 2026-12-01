@@ -30,8 +30,8 @@ async function scoped<T>(request: Request, write: boolean, work: (c: Client, job
    const input = await body(request); csrfCheck(request, proof, input.csrf);
   }
   if (row.claim_expires_at.getTime() <= Date.now()) rejectLine(404, "not_found");
-  // Same key as app.b033_link: also fences insertion when no identity row exists yet.
-  await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1::text||$2::text,33))", [row.line_channel_id,row.verified_hash]);
+  // Same canonical key as app.b033_link (B-041 S-a2.3): also fences insertion when no identity row exists yet.
+  await c.query("SELECT app.lock_line_owner('line',$1)", [row.verified_hash]);
   if (row.identity_id) {
    const identity = (await c.query(`SELECT 1 FROM app.b033_line_identities i JOIN line_account_links l ON l.login_identity_id=i.id
     WHERE i.id=$1 AND l.id=$2 AND i.status='linked' AND i.unlinked_at IS NULL AND l.status='linked' AND l.unlinked_at IS NULL

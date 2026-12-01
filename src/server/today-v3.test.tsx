@@ -11,6 +11,8 @@ import ts from "typescript";
 import postcss from "postcss";
 import * as i18n from "../i18n";
 import * as copy from "../i18n/lanes/brand-v3";
+import * as mgt169 from "../i18n/lanes/brand-v3-mgt169";
+import * as paths from "./b169-paths";
 import * as model from "../lib/b3-today";
 import * as emptyCta from "../lib/empty-cta";
 import * as format from "./format";
@@ -71,6 +73,8 @@ const todayModule = compile(source("src/components/v3/m/today/today.tsx"), {
   "../../../empty-state": emptyState, "../../role-avatar": avatar, "./clear-drawing": drawing, "./signup-notice": notice,
   // B-077: the snooze controls render only with turns.snoozes, which these fixtures never set.
   "./snooze": { SnoozeControl: () => null, SnoozedList: () => null, SnoozeProvider: ({ children }: { children: React.ReactNode }) => children },
+  // MGT-169-AC5 (harness only, no assertion changed): the no-bill block renders only with monthly.noBills.
+  "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "../../../../server/b169-paths": paths,
 });
 const TodayPage = todayModule.TodayPage as typeof import("../components/v3/m/today/today").TodayPage;
 const setupOnlyRemaining = todayModule.setupOnlyRemaining as typeof import("../components/v3/m/today/today").setupOnlyRemaining;
@@ -87,6 +91,8 @@ function readers() {
     "./errors": { FlowError, logServerError: () => undefined }, "./org-guard": {}, "./perms": perms, "./queries": { rentRoll: unexpected },
     // B-077: only the default deps read snoozes; every caller here passes its own deps.
     "./b077-today-snooze": { readTodaySnoozes: unexpected, snoozeCandidates: () => [] },
+    // MGT-169-AC5 (harness only): like snoozes, only the default deps read the no-bill notice.
+    "./b169-bills": { todayBillsNotice: unexpected },
   }) as typeof import("./today-v3");
 }
 function readDeps() {
@@ -195,7 +201,8 @@ test("SH-NONAME ready and SH-SANDBOX supporting line; English copy remains reada
   const html = render({ session: { ...session, name: "  " } });
   assert.match(html, /<h1[^>]*>今天有 4 件待你處理。<\/h1>/); assert.doesNotMatch(html, /早，|fixture@/);
   const sandbox = render({ session: { ...session, environment: "sandbox" } });
-  assert.match(sandbox, /這裡的人名、地址和金額都是範例。/); assert.doesNotMatch(sandbox, /另外 2 件在等租客/);
+  // Spec-Change: hub tone-formal-r16.md § 第 16b 輪 (Ron 2026-11-30 「A 全部照建議改 (Recommended)」): pre-r16 3.0 strings, built pages too.
+  assert.match(sandbox, /此處的人名、地址和金額皆為範例。/); assert.doesNotMatch(sandbox, /另外 2 件在等租客/);
   const english = render({ session: { ...session, locale: "en" } });
   assert.match(english, /Good morning, 王怡君/); assert.match(english, /Waiting for the tenant 陳先生 to report again/);
   assert.doesNotMatch(english, /\{count\}|\{name\}|\{month\}|\{amount\}/);

@@ -107,6 +107,9 @@ test("money month page flag OFF: exactly main's page (same reads and MoneyPage p
       "../../../../server/repair-rules": { isUuid: () => true },
       "./confirm-panel": { MoneyLoading: () => <i data-loading />, PayConfirmDrawer: ({ returnTo, closeHref }: { returnTo: string; closeHref: string }) => <i data-return={returnTo} data-close={closeHref} /> },
       "../../../../i18n/lanes/brand-v3-pay-confirm": { payConfirmCopy: () => ({ title: "t", emptyMonth: "{月} 月沒有應繳的帳單。" }) },
+      // MGT-169 (harness only, no assertion changed): read only for a ready submitted panel, which these fixtures never return.
+      "../../../../server/b169-reject": { quietRejectAvailable: async () => assert.fail("only for a submitted panel") },
+      "../../../../server/b169-history": { rejectedReportHistory: async () => assert.fail("only for ?rlog=") },
     });
     const element = await (mod.MoneyMonthPage as (p: unknown) => Promise<React.ReactElement>)({ session, params: { month: "2026-11", tab: "yours", confirm } });
     return { element, trace };

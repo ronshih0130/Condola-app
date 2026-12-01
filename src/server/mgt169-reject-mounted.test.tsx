@@ -1,0 +1,142 @@
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import test from "node:test";
+
+// MGT-169-AC1…AC4 mounted: the real OpsDrawer + PayConfirmChoice (React state, focus, Escape) in a local headless
+// browser; only the server action and the Next router are stubbed. R35-REJ-ENTRY → R35-REJ-REASON → R35-REJ-ERR:
+// validation and focus, 取消 writes nothing, a failed save keeps the reason with 再試一次, the Q39 race line, one send
+// while saving, and success leaves for the toast URL. Then the R35-REJ-DONE toast: polite, one-shot, gone after its time.
+const PAYMENT = "00000000-0000-4000-8000-000000000007";
+const DONE = "/m/payments?month=2026-11&tab=all&done=rejected";
+const source = `
+  import React from "react";
+  import { createRoot } from "react-dom/client";
+  import { OpsDrawer } from "./src/components/v3/m/ops-drawer";
+  import { PayConfirmChoice } from "./src/components/v3/m/money/reject-panel";
+  import { RejectedToast } from "./src/components/v3/m/money/rejected-toast";
+  window.calls = []; window.replaced = []; window.confirmed = 0;
+  window.submit = input => new Promise((resolve, reject) => window.calls.push({ input, resolve, reject }));
+  window.mount = () => createRoot(document.getElementById("root")).render(
+    <OpsDrawer titleId="ops-drawer-title" testId="ops-pay-confirm">
+      <PayConfirmChoice locale="zh-TW" title="確認已繳款．王小明" paymentId="${PAYMENT}" returnTo="/m/payments?month=2026-11&tab=all"
+        closeHref="/m/payments?month=2026-11&tab=all" doneHref="${DONE}" raceLine="租客剛改了這筆回報，請重新整理再看一次。"
+        confirmLabel="確認已繳款" cancelLabel="取消" confirmAction={() => { window.confirmed += 1; }}
+        details={<dl data-testid="pay-confirm-rows"><dt>金額</dt><dd>NT$10,000</dd></dl>} submit={input => window.submit(input)} />
+    </OpsDrawer>);
+  window.toast = ms => createRoot(document.getElementById("root")).render(<RejectedToast message="此筆回報未通過，租客會在 App 看到原因。" ms={ms} />);
+`;
+type Call = { input: { paymentId: string; reason: string }; resolve: (v: unknown) => void; reject: (e: unknown) => void };
+type W = { calls: Call[]; replaced: string[]; confirmed: number; mount: () => void; toast: (ms: number) => void };
+
+test("MGT-169 reject panel mounted: entry, validation and focus, cancel, failure keeps the reason, race line, one send, success; toast", { timeout: 180000 }, async t => {
+  const { build } = await import("esbuild");
+  const { chromium } = await import("@playwright/test");
+  const system = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+  const executablePath = existsSync(chromium.executablePath()) ? undefined : existsSync(system) ? system : null;
+  if (executablePath === null) { t.skip("No local Chromium or Chrome for the mounted panel test"); return; }
+  const bundle = await build({
+    stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" },
+    bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' },
+    plugins: [{ name: "stubs", setup(b) {
+      b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "next-navigation", namespace: "stub" }));
+      b.onResolve({ filter: /^next\/link$/ }, () => ({ path: "next-link", namespace: "stub" }));
+      b.onResolve({ filter: /b169-actions$/ }, () => ({ path: "actions", namespace: "stub" }));
+      b.onLoad({ filter: /^next-navigation$/, namespace: "stub" }, () => ({ contents: "export const useRouter = () => ({ replace: href => { window.replaced.push(href); }, refresh() {}, push() {} });", loader: "js" }));
+      b.onLoad({ filter: /^next-link$/, namespace: "stub" }, () => ({ contents: "import React from 'react'; export default function Link({ href, scroll, children, ...rest }) { return React.createElement('a', { href, ...rest, onClick: e => e.preventDefault() }, children); }", loader: "js", resolveDir: process.cwd() }));
+      b.onLoad({ filter: /^actions$/, namespace: "stub" }, () => ({ contents: "export const rejectReportAction = () => { throw new Error('real action used'); };", loader: "js" }));
+    } }],
+  });
+  assert.doesNotMatch(bundle.outputFiles[0].text, /rejectPayment|SELECT |pg_advisory/, "no server code in the browser bundle");
+  const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
+  t.after(() => browser.close());
+  const open = async (url = "http://127.0.0.1/") => {
+    const page = await browser.newPage();
+    await page.route("**/*", route => route.request().url().startsWith("http://127.0.0.1/")
+      ? route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }) : route.abort());
+    await page.goto(url);
+    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    return page;
+  };
+  const page = await open();
+  await page.evaluate(() => (window as unknown as W).mount());
+  const w = () => page.evaluate(() => { const x = window as unknown as W; return { calls: x.calls.map(c => c.input), replaced: x.replaced, confirmed: x.confirmed }; });
+  const focused = () => page.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? document.activeElement?.tagName ?? null);
+  const title = () => page.textContent("#ops-drawer-title");
+
+  // R35-REJ-ENTRY: 不通過 at the bottom left, 確認已繳款 the only solid button.
+  assert.equal(await title(), "確認已繳款．王小明");
+  assert.equal(await page.locator(".btn.pri").count(), 1);
+  assert.equal(await page.textContent(".btn.pri"), "確認已繳款");
+  const [reject, solid] = await Promise.all([page.locator('[data-testid="reject-report"]').boundingBox(), page.locator('[data-testid="confirm-payment"]').boundingBox()]);
+  assert.ok(reject && solid && reject.x < solid.x, "不通過 sits left of the solid button");
+
+  // R35-REJ-REASON: same panel, rows kept, required 原因 with the hint, focus in the field.
+  await page.click('[data-testid="reject-report"]');
+  assert.equal(await title(), "不通過此筆回報");
+  assert.equal(await page.locator('[data-testid="pay-confirm-rows"]').count(), 1, "the report details stay");
+  assert.equal(await page.textContent('[data-testid="reject-hint"]'), "租客會看到這段原因。");
+  assert.equal(await page.locator(".btn.pri").count(), 1); assert.equal(await page.textContent(".btn.pri"), "確認不通過");
+  assert.equal(await focused(), "reject-reason");
+  assert.match(await page.textContent("label") ?? "", /^原因（必填）$/);
+
+  // R35-REJ-ERR: empty → 請填原因。, invalid, focus on the field, nothing sent; over 500 → 原因最多 500 字。
+  await page.click('[data-testid="confirm-reject"]');
+  assert.equal(await page.textContent('[data-testid="reject-hint"]'), "請填原因。");
+  assert.equal(await page.getAttribute('[data-testid="reject-reason"]', "aria-invalid"), "true");
+  assert.equal(await focused(), "reject-reason");
+  await page.fill('[data-testid="reject-reason"]', "字".repeat(501));
+  await page.click('[data-testid="confirm-reject"]');
+  assert.equal(await page.textContent('[data-testid="reject-hint"]'), "原因最多 500 字。");
+  assert.equal(await focused(), "reject-reason");
+  assert.deepEqual((await w()).calls, []);
+
+  // 取消 (and Escape) return to the confirm panel and write nothing; focus goes back to 不通過.
+  await page.click('[data-testid="reject-cancel"]');
+  assert.equal(await title(), "確認已繳款．王小明");
+  assert.equal(await focused(), "reject-report");
+  await page.click('[data-testid="reject-report"]');
+  await page.keyboard.press("Escape");
+  assert.equal(await title(), "確認已繳款．王小明", "Escape in the reason step is 取消");
+  assert.deepEqual(await w(), { calls: [], replaced: [], confirmed: 0 });
+
+  // A failed save keeps the reason and offers 再試一次; one send while saving.
+  await page.click('[data-testid="reject-report"]');
+  const reason = "金額是 NT$10,000，本月應繳 NT$12,000，請補繳差額後重新回報。";
+  await page.fill('[data-testid="reject-reason"]', reason);
+  await page.click('[data-testid="confirm-reject"]');
+  await page.waitForFunction(() => (window as unknown as W).calls.length === 1);
+  assert.equal(await page.isDisabled('[data-testid="confirm-reject"]'), true);
+  await page.click('[data-testid="confirm-reject"]', { force: true }).catch(() => undefined);
+  assert.equal((await w()).calls.length, 1, "no second send while the first is pending");
+  assert.deepEqual((await w()).calls[0], { paymentId: "00000000-0000-4000-8000-000000000007", reason });
+  await page.evaluate(() => (window as unknown as W).calls[0].reject(new TypeError("Failed to fetch")));
+  await page.waitForFunction(() => document.querySelector('[data-testid="reject-failed"]')?.textContent === "沒有存成功，請再試一次。");
+  assert.equal(await page.inputValue('[data-testid="reject-reason"]'), reason);
+  assert.equal(await page.textContent('[data-testid="confirm-reject"]'), "再試一次");
+
+  // Q39: the tenant just changed the report.
+  await page.click('[data-testid="confirm-reject"]');
+  await page.waitForFunction(() => (window as unknown as W).calls.length === 2);
+  await page.evaluate(() => (window as unknown as W).calls[1].resolve({ ok: false, reason: "changed" }));
+  await page.waitForFunction(() => document.querySelector('[data-testid="reject-failed"]')?.textContent === "租客剛改了這筆回報，請重新整理再看一次。");
+  assert.equal(await page.inputValue('[data-testid="reject-reason"]'), reason);
+
+  // Success leaves for the month page with the one-shot toast flag.
+  await page.click('[data-testid="confirm-reject"]');
+  await page.waitForFunction(() => (window as unknown as W).calls.length === 3);
+  await page.evaluate(() => (window as unknown as W).calls[2].resolve({ ok: true }));
+  await page.waitForFunction(() => (window as unknown as W).replaced.length === 1);
+  assert.deepEqual((await w()).replaced, [DONE]);
+  assert.equal((await w()).confirmed, 0, "確認已繳款 was never posted");
+  await page.close();
+
+  // R35-REJ-DONE toast: polite status, the ?done flag is dropped from the address, gone after its time.
+  const toastPage = await open(`http://127.0.0.1${DONE}`);
+  await toastPage.evaluate(() => (window as unknown as W).toast(300));
+  assert.equal(await toastPage.textContent('[data-testid="reject-toast"]'), "此筆回報未通過，租客會在 App 看到原因。");
+  assert.equal(await toastPage.getAttribute('[data-testid="reject-toast"]', "aria-live"), "polite");
+  assert.equal(await toastPage.getAttribute('[data-testid="reject-toast"]', "role"), "status");
+  await toastPage.waitForFunction(() => !location.search.includes("done="));
+  await toastPage.waitForFunction(() => document.querySelector('[data-testid="reject-toast"]')?.textContent === "");
+  await toastPage.close();
+});

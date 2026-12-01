@@ -11,7 +11,9 @@ import ts from "typescript";
 import { brandV2EnabledForOrg } from "./brand-v2";
 import { brandV3EnabledForOrg } from "./brand-v3";
 import { ASSIGN_BODY_LIMIT, maintUnitAssignEnabledForOrg } from "./b059-maint-unit-assign";
+import { ownerHomeV1EnabledForOrg, ownerOverviewLayoutBypass } from "./b062-owner-overview";
 import { importGridEnabledForOrg } from "./b058-import-grid";
+import { billPreviewEnabledForOrg } from "./b169-bills";
 import { tenantVisitEnabledForOrg } from "./b088-visit";
 import { asIntentView } from "../components/v3/tenant/intent-model";
 import { FLAG_GATE } from "./flag-gate";
@@ -20,6 +22,7 @@ import { readCappedJson } from "./read-capped-json";
 import { isUuid } from "./repair-rules";
 import { withoutB011R3moEntryEdits } from "./b011-deposit-reviewed-edits";
 import { withoutB071HostEdits } from "./b071-renewal-reviewed-edits";
+import { withoutKitGalleryLayoutEdit } from "./kit-gallery-reviewed-edits";
 
 const requireHere = createRequire(import.meta.url);
 const read = (p: string) => readFileSync(p, "utf8");
@@ -56,6 +59,8 @@ const cases = [
   { path: "src/app/m/assign/[id]/page.tsx" },
   // B-094 RO-RULES (B-113 / OWN-34-AC6 adds the no-limit lines): brand_v3 OFF or a failed lookup 404s before any rule or limit read.
   { path: "src/app/o/rules/page.tsx" },
+  // B-062 O-OVW (屋主・總覽, OWN-27): brand_v3 OFF or a failed lookup 404s before the units or money reads, params or input.
+  { path: "src/app/o/overview/page.tsx" },
   // B-064 (PLT-43-AC2): open = mark + landing; brand_v3 (and the session kind) before the body, any gateway call or write.
   { path: "src/app/api/notification-center/open/route.ts", input: { recipientId: UNIT } },
   // B-077 / MGT-142 今天「稍後再說」: brand_v3 OFF or a failed lookup 404s before permission, body, re-read or write.
@@ -64,6 +69,10 @@ const cases = [
   { path: "src/app/api/import/mapping/route.ts", input: { headerSignature: "0".repeat(64) } },
   // B-114 (TEN-58, code r2): the v3 tenant's session-bound upload discard.
   { path: "src/app/api/handover/[leaseId]/discard/route.ts", input: { intentId: UNIT } },
+  // components-basic-spec §8: the admin-only components gallery; brand_v3 OFF or a failed lookup 404s before admission.
+  { path: "src/app/m/settings/components/page.tsx" },
+  // MGT-169 R1-BILL (帳單預覽, rent only): brand_v3 first, then billing_previews (second table below).
+  { path: "src/app/m/payments/bills/page.tsx" },
 ];
 /** Routes behind brand_v3 AND their own flag: with brand_v3 ON, the item flag OFF (or a throwing lookup) is the 404. */
 const itemCases = [
@@ -71,11 +80,16 @@ const itemCases = [
   { path: "src/app/m/assign/page.tsx", guard: "maintUnitAssignEnabledForOrg" },
   { path: "src/app/m/assign/[id]/page.tsx", guard: "maintUnitAssignEnabledForOrg" },
   { path: "src/app/api/import/mapping/route.ts", input: { headerSignature: "0".repeat(64) }, guard: "importGridEnabledForOrg" },
+  // B-062 O-OVW (PENDING-RON PR-008 a): brand_v3 ON with owner_home_v1 OFF or a failed lookup 404s before any read.
+  { path: "src/app/o/overview/page.tsx", guard: "ownerHomeV1EnabledForOrg" },
+  { path: "src/app/m/payments/bills/page.tsx", guard: "billPreviewEnabledForOrg" },
 ];
 /** The real fail-closed item predicate behind each guard name (so a throwing lookup is exercised through it). */
 const ITEM_PREDICATES: Record<string, (orgId: string, lookup: (orgId: string) => Promise<unknown>) => Promise<boolean>> = {
   maintUnitAssignEnabledForOrg: (orgId, lookup) => maintUnitAssignEnabledForOrg(orgId, lookup as (orgId: string) => Promise<boolean>),
   importGridEnabledForOrg,
+  ownerHomeV1EnabledForOrg: (orgId, lookup) => ownerHomeV1EnabledForOrg(orgId, lookup as (orgId: string) => Promise<boolean>),
+  billPreviewEnabledForOrg: (orgId, lookup) => billPreviewEnabledForOrg(orgId, lookup),
 };
 const encode = (text: string) => new TextEncoder().encode(text);
 function streamed(chunks: Uint8Array[], contentLength?: string, path = "/api/owner-view") {
@@ -397,6 +411,8 @@ test("brand_v3 + item-flag endpoints: brand_v3 ON with the item flag OFF or its 
         ["@/server/session", { getSession: async () => { calls.push("session"); return session; } }],
         ["@/server/brand-v3", brand],
         ["@/server/b059-maint-unit-assign", item],
+        ["@/server/b062-owner-overview", item],
+        ["@/server/b169-bills", item],
         ["next/navigation", { notFound }],
       ]);
       const route = compile(source, (name: string) => recordingDependency(name, calls, allowed.get(name)));
@@ -408,6 +424,53 @@ test("brand_v3 + item-flag endpoints: brand_v3 ON with the item flag OFF or its 
     }
     assert.deepEqual(lookups, [ORG], label);
   }
+});
+
+test("B-062 composed /o/overview (owner layout + page): brand_v3 or owner_home_v1 OFF, or a failed lookup, is a 404 with no layout business read", async () => {
+  // Codex r1 BLOCKING (299c082e): the page gate alone left the parent layout's property, policy, privacy, admission and
+  // receipt reads before the flag. The layout's static route-identity branch (B-071 S2 precedent) now runs first.
+  const layoutSource = read("src/app/o/layout.tsx"), pageSource = read("src/app/o/overview/page.tsx");
+  for (const sc of [{ brand: "off" }, { brand: "throw" }, { item: "off" }, { item: "throw" }, { on: true }] as const) {
+    const label = JSON.stringify(sc);
+    const calls: string[] = [];
+    const brandOff = "brand" in sc, itemOff = "item" in sc;
+    const brand = { brandV3EnabledForOrg: (orgId: string) => brandV3EnabledForOrg(orgId, {}, async () => {
+      calls.push("flag"); if (brandOff && sc.brand === "throw") throw new Error("brand lookup failed"); return !brandOff; }, async () => true) };
+    const item = { ownerHomeV1EnabledForOrg: (orgId: string) => ownerHomeV1EnabledForOrg(orgId, async () => {
+      calls.push("item-flag"); if (itemOff && sc.item === "throw") throw new Error("item lookup failed"); return !itemOff; }) };
+    const session = { orgId: ORG, kind: "owner", role: null, locale: "zh-TW", name: "" };
+    const allowed = new Map<string, Record<string, unknown>>([
+      ["@/server/session", { getSession: async () => { calls.push("session"); return session; } }],
+      ["@/server/brand-v2", { brandV2EnabledForOrg: async () => { calls.push("v2"); return true; } }],
+      ["next/headers", { headers: async () => { calls.push("headers"); return { get: () => "/o/overview" }; } }],
+      ["@/server/consent-gate", { requireCurrentConsent: async () => { calls.push("consent"); return null; } }],
+      ["@/server/brand-v3", brand],
+      ["@/server/b062-owner-overview", { ...item, ownerOverviewLayoutBypass: (orgId: string, path: string) =>
+        ownerOverviewLayoutBypass(orgId, path, { v3: brand.brandV3EnabledForOrg, flag: item.ownerHomeV1EnabledForOrg }) }],
+      ["next/navigation", { notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); }, redirect: () => { calls.push("redirect"); throw new Error("REDIRECT"); } }],
+    ]);
+    const Layout = compile(layoutSource, (name: string) => recordingDependency(name, calls, allowed.get(name))).default as (p: { children: React.ReactNode }) => Promise<unknown>;
+    const Page = compile(pageSource, (name: string) => recordingDependency(name, calls, allowed.get(name))).default as (p: unknown) => Promise<unknown>;
+    calls.length = 0;
+    const child = <i data-page="" />;
+    if ("on" in sc) {
+      // ON keeps the normal layout: it goes on to its data reads (here recording stubs), proving the branch is the gate.
+      await Layout({ children: child }).catch(() => undefined);
+      assert.deepEqual(calls.slice(0, 6), ["session", "v2", "headers", "consent", "flag", "item-flag"], label);
+      assert.ok(calls.includes("read:@/server/queries.ownerPropertyNames"), label);
+      continue;
+    }
+    assert.equal(await Layout({ children: child }), child, `${label}: the layout returns the page alone`);
+    assert.deepEqual(calls, ["session", "v2", "headers", "consent", "flag", ...(brandOff ? [] : ["item-flag"])], `${label}: ${calls.join(",")}`);
+    calls.length = 0;
+    await assert.rejects(() => Page({ params: trackPageInput("params", {}, calls), searchParams: trackPageInput("searchParams", { via: "n" }, calls) }),
+      /^Error: NEXT_NOT_FOUND$/, label);
+    assert.deepEqual(calls, ["consent", "session", "flag", ...(brandOff ? [] : ["item-flag"]), "notFound"], `${label}: ${calls.join(",")}`);
+  }
+  // Every other /o path takes no lookup in the branch (the owner-shell OFF/ON layout tests pin their calls and markup).
+  for (const path of ["/o", "/o/statements", "/o/overview/x", "/o/overviews", "/o/units/x"])
+    assert.equal(await ownerOverviewLayoutBypass(ORG, path, { v3: () => assert.fail(path), flag: () => assert.fail(path) }), false, path);
+  assert.equal(await ownerOverviewLayoutBypass(ORG, "/o/overview/", { v3: async () => true, flag: async () => true }), false);
 });
 
 // B-090 slice 1 re-land (PENDING-RON PR-043, OQ-107, REVIEW-CHECKLIST 13): existing tenant pages that gained a brand_v3
@@ -693,7 +756,7 @@ test("brand_v3 endpoint registry covers every added route and page importing the
   // An added route or page behind an item flag as well (B-059 maint_unit_assign) also needs its item-flag case.
   const itemCovered = new Set([...itemCases.map(row => row.path), closedHandoverRoute, "src/app/api/tenant-intent/route.ts", "src/app/t/lease/page.tsx"]);
   const itemFlagged = walk("src/app").filter(path => /\/(?:route\.ts|page\.tsx)$/.test(path)).filter(path =>
-    /(?:maintUnitAssignEnabledForOrg|importGridEnabledForOrg|tenantIntentEnabledForOrg)\(/.test(read(path)));
+    /(?:maintUnitAssignEnabledForOrg|importGridEnabledForOrg|tenantIntentEnabledForOrg|ownerHomeV1EnabledForOrg|billPreviewEnabledForOrg)\(/.test(read(path)));
   for (const path of itemFlagged) if (added.has(path)) assert.ok(itemCovered.has(path), `Missing item-flag OFF case: ${path}`);
   // B-090: every tenant page or layout that started reading the flag after TENANT_BASE is in the tenant table above.
   const tenantCovered = new Set<string>(tenantCases.map(row => row.path));
@@ -1249,6 +1312,109 @@ test("B-124 stopLeaseEndBillAction and stopReceiptAction: flag OFF and a failed 
       assert.deepEqual(calls, ["consent", "session", "flag", "notFound"], `${name} ${label}: no input, gateway or write before the 404`);
     }
   }
+});
+
+// MGT-169 (AGENTS §7): 「確認不通過」 (rejectReportAction, behind daily_ops_pay_confirm on brand_v3) and 「產生 {月} 月帳單」／
+// 「再試一次」 (generateBillsAction, behind brand_v3 + billing_previews + monthly_rent_posting). OFF, or a failed lookup
+// through the real fail-closed predicates, is a 404 after consent and session only: no input or form read, no writer
+// call, no write and no audit row. ON reaches the guarded command once.
+test("MGT-169 rejectReportAction and generateBillsAction: flag OFF and a failed lookup are 404 before the input is read; ON reaches the command once", async () => {
+  const { dailyOpsPayConfirmEnabledForOrg } = await import("./b057-daily-ops-flags");
+  const bills = await import("./b169-bills");
+  const session = { kind: "staff", role: "admin", orgId: ORG, liveOrgId: ORG, userId: UNIT, sessionId: UNIT, environment: "live" };
+  const fail = async () => { throw new Error("lookup failed"); };
+  type Case = readonly [string, () => Promise<boolean>, (o: string, k: string) => Promise<boolean>];
+  const cases: Case[] = [
+    ["item OFF", async () => true, async () => false], ["brand_v3 OFF", async () => false, async () => true],
+    ["item lookup fails", async () => true, fail], ["brand_v3 lookup fails", fail, async () => true],
+    ["posting OFF (previews ON)", async () => true, async (_o, k) => k === "billing_previews"],
+    ["ON", async () => true, async () => true],
+  ];
+  for (const [label, v3, item] of cases) for (const name of ["rejectReportAction", "generateBillsAction"] as const) {
+    if (name === "rejectReportAction" && label.startsWith("posting")) continue;
+    const calls: string[] = [];
+    const brandOn = async () => { try { return (await v3()) === true; } catch { return false; } };
+    const action = compile(read("src/server/b169-actions.ts"), {
+      "next/navigation": { notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); },
+        redirect: (to: string) => { calls.push(`redirect:${to}`); throw new Error("NEXT_REDIRECT"); } },
+      "./consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
+      "./session": { getSession: async () => { calls.push("session"); return session; } },
+      "./b057-daily-ops-flags": { dailyOpsPayConfirmEnabledForOrg: (org: string) => { calls.push("flag"); return dailyOpsPayConfirmEnabledForOrg(org, { v3, item: async () => item(org, "daily_ops_pay_confirm") }); } },
+      "./brand-v3": { brandV3EnabledForOrg: () => { calls.push("flag"); return brandOn(); } },
+      "./b169-bills": {
+        billPostingEnabledForOrg: (org: string) => { calls.push("item-flag"); return bills.billPostingEnabledForOrg(org, item); },
+        generateBills: async () => { calls.push("command"); return { month: "2026-12", outcomes: [] }; },
+      },
+      "./b169-paths": await import("./b169-paths"),
+      "./errors": { FlowError },
+      "./b169-reject": { rejectReport: async () => { calls.push("command"); return { ok: true }; } },
+    })[name] as (input: unknown) => Promise<unknown>;
+    const input = new Proxy({}, { get() { calls.push("input"); throw new Error("input read"); }, ownKeys() { calls.push("input"); return []; } });
+    const off = label !== "ON";
+    const gate = name === "rejectReportAction" ? ["flag"] : label.startsWith("brand") ? ["flag"] : ["flag", "item-flag"];
+    if (!off) {
+      if (name === "rejectReportAction") assert.deepEqual(await action(input), { ok: true });
+      else {
+        const form = new FormData(); form.set("month", "2026-12"); form.append("lease", `${UNIT}:${"a".repeat(64)}`);
+        await assert.rejects(action(form), /^Error: NEXT_REDIRECT$/);
+      }
+      assert.deepEqual(calls.slice(0, 2 + gate.length + 1), ["consent", "session", ...gate, "command"], `${name} ${label}`);
+    } else {
+      await assert.rejects(action(input), /^Error: NEXT_NOT_FOUND$/, `${name} ${label}`);
+      assert.deepEqual(calls, ["consent", "session", ...gate, "notFound"], `${name} ${label}: no input, command or write before the 404`);
+    }
+  }
+});
+
+// MGT-169 R1-BILL composed route (manager layout + page): the /m layout reads cookies, the chrome and the trial banner,
+// so the new route decides its gate in the layout by static route identity first. brand_v3 OFF, billing_previews OFF
+// or either lookup failing is notFound() after session and consent only; a viewer without stmt.generate is refused
+// there too. Neither reads permissions-by-path, cookies, chrome, trial or any business data; the page repeats the gate.
+test("MGT-169 帳單預覽 layout + page: OFF, a failed lookup, or a refused role stop in the layout before cookies, chrome or trial reads", async () => {
+  const bills = await import("./b169-bills");
+  const perms = await import("./perms");
+  const fail = async () => { throw new Error("lookup failed"); };
+  type Sc = { name: string; v3: () => Promise<boolean>; item: () => Promise<boolean>; role: string; expect: "notFound" | "noperm" | "shell" };
+  const scenarios: Sc[] = [
+    { name: "brand_v3 OFF", v3: async () => false, item: async () => true, role: "admin", expect: "notFound" },
+    { name: "billing_previews OFF", v3: async () => true, item: async () => false, role: "admin", expect: "notFound" },
+    { name: "brand_v3 lookup fails", v3: fail, item: async () => true, role: "accountant", expect: "notFound" },
+    { name: "billing_previews lookup fails", v3: async () => true, item: fail, role: "accountant", expect: "notFound" },
+    { name: "ON, manager refused", v3: async () => true, item: async () => true, role: "manager", expect: "noperm" },
+    { name: "OFF, manager", v3: async () => false, item: async () => true, role: "manager", expect: "notFound" },
+    { name: "ON, accountant", v3: async () => true, item: async () => true, role: "accountant", expect: "shell" },
+  ];
+  for (const sc of scenarios) for (const path of ["/m/payments/bills", "/m/payments/bills/"]) {
+    const calls: string[] = [];
+    const session = { orgId: ORG, liveOrgId: ORG, kind: "staff", role: sc.role, locale: "zh-TW", name: "Synthetic", environment: "live", customRole: null };
+    const stub = () => null;
+    const Layout = compile(read("src/app/m/layout.tsx"), {
+      "@/i18n/lanes/brand-v3": { shellTodayTitle: () => "" }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => { calls.push("brand"); return true; } },
+      "@/server/nav-v3": { areasFor: () => [], tabsFor: () => [] }, "@/components/v3/shell/manager-shell": { ManagerShellV3: stub },
+      "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: async () => false },
+      "next/headers": { headers: async () => ({ get: () => path }), cookies: async () => { calls.push("cookies"); return { get: () => undefined }; } },
+      "next/navigation": { notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); }, redirect: (to: string) => { calls.push(`redirect:${to}`); throw new Error("NEXT_REDIRECT"); } },
+      "@/build-info": { BUILD_SHA: "x" }, "@/components/chrome": { Sidebar: stub, TaskPanel: stub },
+      "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
+      "@/server/demo": { demoModeEnabled: () => false },
+      "@/server/perms": { ...perms, noPermHref: (...args: Parameters<typeof perms.noPermHref>) => { calls.push("permission"); return perms.noPermHref(...args); } },
+      "@/server/queries": { loadManagerChrome: async () => { calls.push("chrome"); return { flags: {}, firm: { name: "x" }, badge: {} }; } },
+      "@/server/session": { getSession: async () => { calls.push("session"); return session; } },
+      "@/server/b056-trial": { trialBannerFor: async () => { calls.push("trial"); return null; } }, "@/components/b056-trial-banner": { TrialBanner: stub },
+      "@/server/b169-bills": { billsRouteEnabledForOrg: (org: string) => { calls.push("flag"); return bills.billsRouteEnabledForOrg(org, { v3: sc.v3, lookup: sc.item }); } },
+    }).default as (props: { children: React.ReactNode }) => Promise<unknown>;
+    const label = `${sc.name} ${path}`;
+    if (sc.expect === "shell") {
+      await Layout({ children: null });
+      assert.deepEqual(calls.slice(0, 4), ["session", "consent", "flag", "permission"], label);
+      assert.ok(calls.includes("chrome"), label);
+      continue;
+    }
+    await assert.rejects(Layout({ children: null }), sc.expect === "notFound" ? /^Error: NEXT_NOT_FOUND$/ : /^Error: NEXT_REDIRECT$/, label);
+    assert.deepEqual(calls, ["session", "consent", "flag", sc.expect === "notFound" ? "notFound" : "redirect:/m/noperm?need=stmt.generate"], `${label}: no permission, cookie, chrome or trial read`);
+  }
+  // The page half of the composed route: OFF and a failed lookup are 404 before params (cases / itemCases above).
+  assert.ok(cases.some(c => c.path === "src/app/m/payments/bills/page.tsx") && itemCases.some(c => c.path === "src/app/m/payments/bills/page.tsx"));
 });
 
 // B001-S3 paper UI / OWN-37-AC3. paperContractAvailableFor includes the env kill + org paper flag + brand_v3.
@@ -2038,4 +2204,81 @@ test("B-071 S2 pages, entry and inherited layout branch: OFF reads no params, no
   }
   assert.match(read("ops/flags.yaml"), /^  lease_renewal:$/m);
   assert.match(read("ops/flags.yaml"), /lease_renewal:\n(?:    .+\n)*    default: false\n/);
+});
+
+// components-basic-spec §8 / Codex r1 finding 1 on #7: the components gallery's INHERITED /m layout branch. With
+// brand_v3 OFF, a failed lookup or a session that is not a native company administrator, /m/settings/components
+// stops in the layout after session, path and consent: no cookie, permission, chrome, trial or other business read.
+// Admitted, the layout continues exactly as for any v3 page. Every other path runs the layout as before the edit
+// (src/server/kit-gallery-reviewed-edits.ts; byte-for-byte reversal proven in src/server/brand-v3-kit.test.tsx).
+async function runManagerLayout(source: string, path: string, session: Record<string, unknown>, flag: "on" | "off" | "throw") {
+  const calls: string[] = [];
+  const allowed = new Map<string, Record<string, unknown>>([
+    ["@/server/session", { getSession: async () => { calls.push("session"); return session; } }],
+    ["next/headers", {
+      headers: async () => { calls.push("headers"); return { get: () => path }; },
+      cookies: async () => { calls.push("BUSINESS:cookies"); return { get: () => undefined }; },
+    }],
+    ["next/navigation", {
+      notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); },
+      redirect: (to: string) => { calls.push(`redirect:${to}`); throw new Error("NEXT_REDIRECT"); },
+    }],
+    ["@/server/consent-gate", { requireCurrentConsent: async () => { calls.push("consent"); } }],
+    ["@/server/brand-v3", { brandV3EnabledForOrg: (orgId: string) => brandV3EnabledForOrg(orgId, {}, async () => {
+      calls.push("flag");
+      if (flag === "throw") throw new Error("flag lookup failed");
+      return flag === "on";
+    }, async () => true) }],
+    ["@/server/perms", { can: () => true, hasPersonalReminders: () => false, noPermHref: () => { calls.push("BUSINESS:permission"); return null; } }],
+    ["@/server/queries", { loadManagerChrome: async () => { calls.push("BUSINESS:loadManagerChrome"); return { flags: {}, firm: { name: "fixture" }, badge: { pending: 0, tickets: 0 } }; } }],
+    ["@/server/b056-trial", { trialBannerFor: async () => { calls.push("BUSINESS:trialBannerFor"); return null; } }],
+    ["@/server/b059-maint-unit-assign", { maintUnitAssignEnabledForOrg: async () => { calls.push("BUSINESS:maintUnitAssign"); return false; } }],
+    ["@/server/demo", { demoModeEnabled: () => false }],
+    ["@/build-info", { BUILD_SHA: "fixture" }],
+    ["@/i18n/lanes/brand-v3", { shellTodayTitle: () => "fixture" }],
+    ["@/server/nav-v3", { areasFor: () => [], tabsFor: () => [] }],
+    ["@/components/v3/shell/manager-shell", { ManagerShellV3: () => null }],
+    ["@/components/chrome", { Sidebar: () => null, TaskPanel: () => null }],
+    ["@/components/b056-trial-banner", { TrialBanner: () => null }],
+  ]);
+  const layout = compile(source, (name: string) => ["react", "react/jsx-runtime"].includes(name) ? requireHere(name)
+    : recordingDependency(name, calls, allowed.get(name))).default as (props: { children: React.ReactNode }) => Promise<unknown>;
+  calls.length = 0;
+  let outcome = "rendered";
+  try { await layout({ children: null }); } catch (error) { outcome = (error as Error).message; }
+  return { calls, outcome };
+}
+
+test("components gallery (inherited /m layout branch): brand_v3 OFF, a failed lookup or a non-admin 404 before any cookie, permission or business read", async () => {
+  const layout = read("src/app/m/layout.tsx");
+  const staffSession = (role: string, extra: Record<string, unknown> = {}) => ({ kind: "staff", role, orgId: ORG, liveOrgId: ORG, environment: "live", locale: "zh-TW", name: "fixture", ...extra });
+  for (const path of ["/m/settings/components", "/m/settings/components/"]) {
+    for (const flag of ["off", "throw"] as const) {
+      const { calls, outcome } = await runManagerLayout(layout, path, staffSession("admin"), flag);
+      assert.equal(outcome, "NEXT_NOT_FOUND", `${path} ${flag}`);
+      assert.deepEqual(calls, ["session", "headers", "consent", "flag", "notFound"], `${path} ${flag}`);
+    }
+    for (const session of [staffSession("manager"), staffSession("accountant"), staffSession("maintenance"), staffSession("admin", { customRole: { assigned: true, nativeRole: "admin" } })]) {
+      const { calls, outcome } = await runManagerLayout(layout, path, session, "on");
+      assert.equal(outcome, "NEXT_NOT_FOUND", JSON.stringify(session));
+      assert.deepEqual(calls, ["session", "headers", "consent", "notFound"], `${JSON.stringify(session)}: refused on the session alone, no flag read`);
+    }
+    // Admitted: the layout goes on as for any v3 page; every business read comes after admission.
+    const admitted = await runManagerLayout(layout, path, staffSession("admin"), "on");
+    assert.equal(admitted.outcome, "rendered");
+    assert.deepEqual(admitted.calls.slice(0, 4), ["session", "headers", "consent", "flag"]);
+    assert.ok(admitted.calls.includes("BUSINESS:loadManagerChrome"));
+  }
+  // Every other path (including neighbours of the gallery) never takes the branch: same calls and outcome as the layout
+  // without the reviewed edit, for every flag state and role.
+  const base = withoutKitGalleryLayoutEdit(layout);
+  for (const path of ["/m", "/m/settings", "/m/settings/components-x", "/m/settings/components/x", "/m/assign"]) {
+    for (const flag of ["on", "off", "throw"] as const) for (const role of ["admin", "manager", "maintenance"]) {
+      const head = await runManagerLayout(layout, path, staffSession(role), flag), before = await runManagerLayout(base, path, staffSession(role), flag);
+      assert.deepEqual(head, before, `${path} ${flag} ${role}`);
+    }
+  }
+  // The defect this branch closes (Codex r1 #1): without it, the OFF gallery path reached cookies, chrome and trial reads.
+  const unfixed = await runManagerLayout(base, "/m/settings/components", staffSession("admin"), "off");
+  for (const read of ["BUSINESS:cookies", "BUSINESS:loadManagerChrome", "BUSINESS:trialBannerFor"]) assert.ok(unfixed.calls.includes(read), read);
 });

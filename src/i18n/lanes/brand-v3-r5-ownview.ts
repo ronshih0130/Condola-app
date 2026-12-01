@@ -14,7 +14,7 @@ const copy = {
     showNameSub: "屋主在月報和首頁看得到租客的名字。",
     showPhone: "租客電話",
     showPhoneSub: "屋主看得到租客的手機號碼。",
-    others: "這一頁的其他設定",
+    others: "此頁的其他設定",
     company: "公司資料",
     companyTaxId: (name: string, taxId: string) => `${name}・統編 ${taxId}`,
     notify: "提醒租客",

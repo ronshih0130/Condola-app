@@ -11,7 +11,7 @@ const copy = {
     permission:"請管理者完成設定。",failed:"資料載入失敗",retry:"再試一次",loading:"載入中",
     whole:"整戶",unspecified:"未設定",vacant:"招租中",draft:"租約草稿",pending_signature:"待簽約",active:"出租中",
     suite:"套房",shared_bath:"雅房",studio:"獨立套房",other:"其他",whole_home:"整戶",
-    done:"都處理好了",details:"檢視各項完成狀態",unknown:"待確認",complete:"已完成",
+    done:"皆已處理完成",details:"檢視各項完成狀態",unknown:"待確認",complete:"已完成",
     incomplete:"部分待補狀態尚待確認，待補總數暫不顯示。",
     tasks:{roomType:"補房型",tenant:"找租客",address:"補地址／樓層",owner:"補屋主",money:"金流設定",lease:"補租約"},
     list:{view:"查看",endingSoon:"即將到期",rowOccupancy:"出租 {occupied}／{rooms}",create:"新增物件",importText:"匯入",exportText:"匯出",archiveText:"封存",

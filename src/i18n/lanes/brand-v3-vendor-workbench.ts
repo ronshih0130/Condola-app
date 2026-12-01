@@ -15,7 +15,7 @@ const copy = {
     view: "查看",
     note: "這是已記錄的應付狀態，不是代付款。",
     emptyTitle: "目前沒有未結案件",
-    jobsEmpty: "管理方派工給你後，案件會出現在這裡。",
+    jobsEmpty: "管理方派工給你後，案件會出現在此處。",
   },
   en: {
     jobsTab: "Jobs",

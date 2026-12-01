@@ -1,22 +1,38 @@
 import React from "react";
 import Link from "next/link";
-import { dictionary, type Locale } from "../../../../i18n";
+import { dictionary, makeT, type Locale } from "../../../../i18n";
 import { payConfirmCopy } from "../../../../i18n/lanes/brand-v3-pay-confirm";
 import type { PayConfirmPanel } from "../../../../server/b057-pay-confirm";
 import { formatDate, moneyLabel } from "../../../../server/format";
 import { displaySampleName } from "../../../../server/sandbox-data";
 import type { Session } from "../../../../server/types";
 import { OpsDrawer } from "../ops-drawer";
+import { PayConfirmChoice } from "./reject-panel";
 
 // B-057 S4 確認已繳款 panel (MGT-114-AC1/AC2/AC4/AC5; R10-PAY-SHOT-PANEL, thumbnail supplied only behind B-086;
 // Round 10 Q14 繳款日期, batch 4 Q54 「確認已繳款」). Read-only rows (D2 = A). 「取消」 and Escape only change the URL;
 // 「確認已繳款」 posts to the unchanged actionConfirmPayment, whose returnTo is the month page, so success closes the
 // panel and the row turns 已繳 with the tick. It never posts the proxy-owner flag (D3 = A).
-export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnTo, action, screenshot }: {
+export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnTo, action, screenshot, reject }: {
   screenshot?: React.ReactNode; session: Session; panel: PayConfirmPanel; closeHref: string; retryHref: string; returnTo: string; action: (formData: FormData) => void | Promise<void>;
+  /** MGT-169-AC1 (with daily_ops_pay_confirm): 「不通過」 on a submitted report; success returns to doneHref (the toast). */
+  reject?: { doneHref: string };
 }) {
   const locale: Locale = session.locale, c = payConfirmCopy(locale);
   const title = panel.state === "ready" && panel.tenant ? `${c.title}．${displaySampleName(panel.tenant)}` : c.title;
+  // eslint-disable-next-line @next/next/no-css-tags
+  if (reject && panel.state === "ready" && panel.status === "submitted") return <><link rel="stylesheet" href="/brand/v3/mgt169.css" /><OpsDrawer titleId="ops-drawer-title" testId="ops-pay-confirm">
+    <PayConfirmChoice locale={locale} title={title} paymentId={panel.id} returnTo={returnTo} closeHref={closeHref} doneHref={reject.doneHref}
+      raceLine={makeT(locale)("i_pay_changed_by_tenant")} confirmLabel={c.confirm} cancelLabel={c.cancel} confirmAction={action}
+      details={<><p className="v3-ops-note">{[displaySampleName(panel.place), panel.tenant ? displaySampleName(panel.tenant) : ""].filter(Boolean).join("・")}</p>
+        {screenshot}
+        <dl className="v3-ops-kv" data-testid="pay-confirm-rows">
+          <dt>{c.amount}</dt><dd>{moneyLabel(panel.amountMinor, panel.currency, locale)}</dd>
+          <dt>{c.date}</dt><dd>{formatDate(panel.paidOn, locale, session.calendar, dictionary(locale))}</dd>
+          <dt>{c.last5}</dt><dd>{panel.last5 ?? "—"}</dd>
+          <dt>{c.note}</dt><dd>{panel.note ?? "—"}</dd>
+        </dl></>} />
+  </OpsDrawer></>;
   return <OpsDrawer titleId="ops-drawer-title" testId="ops-pay-confirm">
     <div className="v3-ops-drawer-head"><h2 id="ops-drawer-title">{title}</h2>
       {panel.state !== "ready" && <Link className="btn txt" href={closeHref} scroll={false} data-ops-close="">{c.cancel}</Link>}</div>

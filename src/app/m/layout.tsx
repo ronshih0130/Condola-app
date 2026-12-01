@@ -23,9 +23,20 @@ export default async function ManagerLayout({ children }: { children: React.Reac
   if (session.kind === "owner") redirect("/o");
   const path = (await headers()).get("x-pathname") || "";
   await requireCurrentConsent(session, "page", path || "/m");
+  // components-basic-spec §8 (kit-gallery-reviewed-edits.ts): the gallery's admission, effective brand_v3 and a native
+  // company administrator, before any cookie, permission or business read in this layout. Other paths skip this line.
+  if (/^\/m\/settings\/components\/?$/.test(path) && !(session.kind === "staff" && session.role === "admin" && session.customRole?.assigned !== true && await brandV3EnabledForOrg(session.orgId))) notFound();
   if (/^\/m\/settlement-r3mo(?:\/|$)/.test(path)) {
     const { r3moEnabled } = await import("@/server/b011-r3mo");
     if (!await r3moEnabled(session).catch(() => false)) notFound();
+  }
+  // MGT-169 R1-BILL (帳單預覽): static route identity before any permission, cookie, chrome or trial read. brand_v3 +
+  // billing_previews OFF, or a failed lookup, is the 404; a viewer without stmt.generate is refused here, so neither
+  // path reads business data. The page repeats both checks (withPageFlagGate, BillsRoute).
+  if (/^\/m\/payments\/bills\/?$/.test(path)) {
+    const { billsRouteEnabledForOrg } = await import("@/server/b169-bills");
+    if (!await billsRouteEnabledForOrg(session.orgId)) notFound();
+    if (session.kind !== "staff" || !can(session, "stmt.generate")) redirect("/m/noperm?need=stmt.generate");
   }
   const routeDenied = noPermHref(path, session);
   // Brand 3.0 money month page: the two exact month routes have independent bill (stmt.view) and report

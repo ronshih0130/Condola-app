@@ -16,6 +16,8 @@ import { RoleAvatar } from "../../role-avatar";
 import { ClearDrawing } from "./clear-drawing";
 import { SignupNotice } from "./signup-notice";
 import { SnoozeControl, SnoozedList, SnoozeProvider, type SnoozedRow } from "./snooze";
+import { fill, mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
+import { BILLS_PATH } from "../../../../server/b169-paths";
 
 type TodayCopy = ReturnType<typeof brandV3TodayCopy>;
 type Avatar = "m" | "t" | "o" | "v";
@@ -167,6 +169,18 @@ export function ConfirmedBills({ data, locale }: { data: TodayMonthly; locale: L
     </section>;
   })}</div>;
 }
+/** R35-TODAY-NOBILL (MGT-169-AC5): with no bill yet this month the large-number block says so; no NT$0 and no progress
+ * bar. Only roles that can generate bills (P-ADM, P-ACC) get the 「預覽帳單」 text link to R1-BILL; no 今天 row is added. */
+export function NoBills({ month, preview, locale }: { month: number; preview: boolean; locale: Locale }) {
+  const copy = mgt169Copy(locale);
+  // eslint-disable-next-line @next/next/no-css-tags
+  return <><link rel="stylesheet" href="/brand/v3/mgt169.css" />
+    <section className="card v3-today-bills v3-r169-nobills" data-testid="today-no-bills">
+      <div><h2>{fill(copy.todayLabel, { month })}</h2>
+        <p className="v3-today-amount v3-today-amount-empty">{fill(copy.todayNoBills, { month })}</p>
+        {preview && <Link className="btn txt" href={BILLS_PATH} data-testid="today-preview-bills">{copy.previewLink}</Link>}</div>
+    </section></>;
+}
 /** T-SETUP (GS-47 = A): while the next visible setup step is 邀請租客 or 租客加入 (2–3 of 4), 今天 shows only the
  * checklist. Returns the steps still left, or null when normal 今天 applies (flag OFF, 0–1 steps, done, other roles). */
 export function setupOnlyRemaining(setup: SetupProgress | undefined, role: Session["role"]): number | null {
@@ -203,6 +217,8 @@ export function TodayPage({ session, turns, monthly, setup, setupFailed = false,
   interim?: InterimNumbers; now?: Date;
 }) {
   const copy = brandV3TodayCopy(session.locale), overview = setupFailed ? { state: "unavailable" as const } : todayOverview(turns);
+  // MGT-169-AC5: set by readTodayMonthly only while billing_previews is ON and the month has no bill.
+  const noBills = monthly?.noBills ? { month: monthly.month, preview: monthly.noBills.preview } : null;
   // The money area name exists only as the navigation string (copy guard, PLT-49): reuse it.
   const areaMoney = brandV3NavigationCopy(session.locale).money;
   const setupPending = !!setup && (session.role === "admin" || session.role === "manager") && (!setup.hasUnits
@@ -264,7 +280,8 @@ export function TodayPage({ session, turns, monthly, setup, setupFailed = false,
     <header className="v3-lead v3-today-lead"><h1 data-testid="today-headline">{headline}</h1>{supporting && <p data-testid="today-supporting">{supporting}</p>}</header>
     {setup && (session.role === "admin" || session.role === "manager") && <SetupCard setup={setup} locale={session.locale} />}
     {snoozeOn ? <SnoozeProvider>{body}</SnoozeProvider> : body}
-    {hasMonthlyFigure(monthly) && <ConfirmedBills data={monthly} locale={session.locale} />}
+    {hasMonthlyFigure(monthly) ? <ConfirmedBills data={monthly} locale={session.locale} />
+      : noBills ? <NoBills month={noBills.month} preview={noBills.preview} locale={session.locale} /> : null}
     {interim ? <InterimCards data={interim} locale={session.locale} /> : null}
   </div>;
 }

@@ -75,7 +75,8 @@ test("MGT-54-AC2/AC5: collapsed checklist is an expandable, read-only details el
 });
 test("MGT-56-AC5/AC11: decorative approved SVG sizes and both approved copy replacements", () => {
   const html = dashboard(progress(2));
-  assert.match(html, /租約生效後就會開始記錄。/);
+  // Spec-Change: hub tone-formal-r16.md § 第 16b 輪 (Ron 2026-11-30 「A 全部照建議改 (Recommended)」): es_DASH_pay_reason.
+  assert.match(html, /租約生效後即會開始記錄。/);
   assert.match(html, /width="56" height="56"[^>]*aria-hidden="true"/);
   const lease = render(<EmptyState id="LEASE" locale="zh-TW" />);
   assert.match(lease, /建租約時租客可以先略過，送簽前再加入並確認。/);
@@ -121,7 +122,9 @@ test("B-125 M6–M9: messages select approved v3 copy only for effective brand_v
         ? tenantJoined ? ["No messages yet", "Messages from tenants will appear here."] : ["Chat once tenants join", "No tenants have joined yet, so there are no messages. Share an invitation with your tenants."]
         : effective
           ? tenantJoined ? ["尚無訊息", "租客傳來的訊息將顯示於此。"] : ["租客加入後即可對話", "尚無租客加入，因此尚無訊息。請先將邀請傳給租客。"]
-          : tenantJoined ? ["還沒有訊息", "租客傳訊息給你時會出現在這裡。"] : ["租客加入後就能對話", "還沒有租客加入，所以還沒有訊息。先把邀請傳給租客。"];
+          // Spec-Change: hub tone-formal-r16.md (Ron 2026-11-23 「A擴大」/「A」): r16 replaces these strings on built pages too,
+          // so the v2 catalog now carries the same r16 wording (M6–M9) as the v3 lane.
+          : tenantJoined ? ["尚無訊息", "租客傳來的訊息將顯示於此。"] : ["租客加入後即可對話", "尚無租客加入，因此尚無訊息。請先將邀請傳給租客。"];
       for (const text of expected) assert.ok(html.includes(text), text);
       assert.equal(primaryCount(html), primaryCount(legacy), "copy selection preserves the existing CTA");
     }

@@ -93,7 +93,8 @@ test("V-JOBS: the 未結案件 list; empty is drawing 21 + heading + the round 7
   assert.doesNotMatch(list, /vendor-payment-row|待收款/); assert.equal(solid(list), 0);
   const empty = html(<VendorJobs jobs={[]} locale="zh-TW" />);
   assert.match(empty, /data-testid="vendor-jobs-empty"/); assert.match(empty, /data-v3-illustration="21"/);
-  assert.ok(empty.includes("目前沒有未結案件")); assert.ok(empty.includes("管理方派工給你後，案件會出現在這裡。"));
+  // Spec-Change: hub tone-formal-r16.md § 第 16b 輪 (Ron 2026-11-30 「A 全部照建議改 (Recommended)」): pre-r16 3.0 strings, built pages too.
+  assert.ok(empty.includes("目前沒有未結案件")); assert.ok(empty.includes("管理方派工給你後，案件會出現在此處。"));
   assert.doesNotMatch(empty, /<a |<button|待收款/);
 });
 

@@ -142,16 +142,16 @@ flags:
     ring: internal
     global_kill: "platform_settings.billing_previews enabled must be boolean true and allowed_org_ids must include this organization"
     org_override: "organizations.feature_flags.billing_previews must be boolean true"
-    activation: "local synthetic tests only; first-period formula/full billing preview still partial"
+    activation: "local synthetic tests only; first-period formula/full billing preview still partial. MGT-169 (J3 pilot): with brand_v3 it also gates the 收款 › 帳單預覽 page (rent only; OFF or a failed lookup is a 404 before params or reads) and the 今天 sentence 「{月} 月帳單尚未產生」 with 「預覽帳單」 (OFF: 今天 unchanged); generating needs monthly_rent_posting too. 0 outbound"
 
   monthly_rent_posting:
     owner: Ron
     expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
-    global_kill: "Reserved and unprovisioned; future platform_settings.monthly_rent_posting requires strict boolean enabled and an allowed_org_ids array containing the selected organization; missing or malformed is OFF"
-    org_override: "Future organizations.feature_flags.monthly_rent_posting must be strict boolean true; new creation also requires the existing billing_previews global allowlist and organization gate"
-    activation: "OFF; build-only foundation migration 20261106000000 is present; this checkpoint is SELECT-only rent detail, without an issuing action or activated runtime capability"
+    global_kill: "platform_settings.monthly_rent_posting is seeded OFF by migration 20261106000000 ({enabled:false, allowed_org_ids:[]}); it requires strict boolean enabled and an allowed_org_ids array containing the organization; missing or malformed is OFF"
+    org_override: "organizations.feature_flags.monthly_rent_posting must be strict boolean true; creation also requires the billing_previews global allowlist and organization gate"
+    activation: "OFF and not activated. The issuing paths are writeMonthlyRent through POST /api/monthly-rent-issue and, from MGT-169 (J3 pilot, Round 35), the brand_v3 收款 › 帳單預覽 「產生 {月} 月帳單」／「再試一次」 server action (generateBillsAction: one writeMonthlyRent per lease with the previewed digest; rent only; idempotent per lease and month through the app.b008 receipts; 0 outbound). The page itself needs brand_v3 + billing_previews; with this flag OFF it is a read-only preview with no button and the action is a 404 before its form is read. No new migration or seed. First ON needs non-author QA and a CEO exact-SHA GO; rollback = org override to OFF"
 
   bank_matching:
     owner: Ron
@@ -323,6 +323,15 @@ flags:
     global_kill: "platform_settings.shared_meter enabled must be boolean true and allowed_org_ids must include this organization; missing or malformed is OFF"
     org_override: "organizations.feature_flags.shared_meter must be boolean true; brand_v3 must also be on for the page"
     activation: "B-109 ADV-METER config page and read-only split preview only; applying the split to bills is a later item; OFF; activation Ron decides"
+
+  owner_home_v1:
+    owner: Ron
+    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.owner_home_v1 requires boolean true enabled and an allowed_org_ids array containing the organization; missing or malformed is OFF (seeded OFF by 20261130120000_b062_owner_home_v1_flag.sql)"
+    org_override: "organizations.feature_flags.owner_home_v1 must be boolean true; the 首頁 summary row, the 總覽 tab and /o/overview also need effective brand_v3"
+    activation: "B-062 O-HOME summary row and O-OVW 總覽 (OWN-27; PENDING-RON PR-008 option a). OFF: 首頁 renders exactly as before (no summary row, no 「看總覽」 link), no 總覽 tab, /o/overview 404s and the owner money reader returns off. Read-only, 0 outbound. Activation Ron decides"
 
   owner_rules:
     owner: Ron
@@ -780,7 +789,7 @@ flags:
     ring: internal
     global_kill: "platform_settings.daily_ops_pay_confirm enabled must be boolean true and allowed_org_ids an array containing the organization; no row is seeded, so a missing or malformed row is OFF (src/server/b057-daily-ops-flags.ts DAILY_OPS_FLAG_SQL); effective only with brand_v3"
     org_override: "organizations.feature_flags.daily_ops_pay_confirm must be JSON boolean true; a failed lookup is OFF"
-    activation: "B-057 S4 (MGT-114; Class B / payments, P89 second independent payment review on the exact head): the in-page 確認已繳款 panel on the brand_v3 收款 month page. It only reads and posts to the unchanged actionConfirmPayment / confirmPayment; owner-collected rows keep their own path (D3). OFF: the 收款 page is exactly today's. No migration and no seed. 0 outbound. First ON = Ron's 4 internal orgs after non-author QA 0 blockers, B-010 QA closure and a CEO exact-SHA GO; rollback = org override to OFF"
+    activation: "B-057 S4 (MGT-114; Class B / payments, P89 second independent payment review on the exact head): the in-page 確認已繳款 panel on the brand_v3 收款 month page. It only reads and posts to the unchanged actionConfirmPayment / confirmPayment; owner-collected rows keep their own path (D3). MGT-169 (Round 35) adds 「不通過」 to the same panel: rejectReportAction (404 before input while OFF) calls the unchanged rejectPayment (reason required, at most 500 characters), then the toast and the 來源 line 「回報未通過・{日期}」. OFF: the 收款 page is exactly today's. No migration and no seed. 0 outbound. First ON = Ron's 4 internal orgs after non-author QA 0 blockers, B-010 QA closure and a CEO exact-SHA GO; rollback = org override to OFF"
 
   esign_bell:
     owner: Ron

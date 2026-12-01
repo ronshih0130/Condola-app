@@ -42,10 +42,11 @@ test("MGT-118 copy: zh-TW verbatim from the approved frames and the daily-ops mo
   assert.equal(c.person, "{name}・維修人員");
   assert.equal(c.assigned, "已分派 {n} 個單位");
   assert.equal(c.edit, "編輯");
-  assert.equal(c.emptyTitle, "還沒有維修人員");
+  // Spec-Change: hub tone-formal-r16.md § 第 16b 輪 (Ron 2026-11-30 「A 全部照建議改 (Recommended)」): pre-r16 3.0 strings, built pages too.
+  assert.equal(c.emptyTitle, "尚無維修人員");
   assert.equal(c.emptyBody, "先到團隊頁加入維修人員。");
   assert.equal(c.emptyAdd, "新增同事");
-  assert.equal(c.emptyManager, "還沒有維修人員，請管理員先加入。");
+  assert.equal(c.emptyManager, "尚無維修人員，請管理員先加入。");
   assert.equal(c.noPermTitle, "你沒有查看此頁的權限");
   assert.equal(c.noPermBody, "單位分派只有管理員和經理能改。");
   assert.equal(c.editTitle, "負責的單位・{name}");
@@ -71,15 +72,15 @@ test("MGT-118-AC1 list: one row per maintenance person, 「{名字}・維修人�
 
 test("MGT-118-AC6 empty: admin gets illustration + 「新增同事」 to R5-ADD; manager only the sentence and no button", () => {
   const add = html(<AssignEmpty locale="zh-TW" canAdd />);
-  assert.match(add, /還沒有維修人員/); assert.match(add, /先到團隊頁加入維修人員。/);
+  assert.match(add, /尚無維修人員/); assert.match(add, /先到團隊頁加入維修人員。/);
   assert.match(add, /<svg/);
   assert.match(add, /<a class="btn pri"[^>]*href="\/m\/team\?add=1#v3-team-panel"/);
   assert.equal(ASSIGN_ADD_HREF, "/m/team?add=1#v3-team-panel");
   assert.match(add, />新增同事</);
   const manager = html(<AssignEmpty locale="zh-TW" canAdd={false} />);
-  assert.match(manager, /還沒有維修人員，請管理員先加入。/);
+  assert.match(manager, /尚無維修人員，請管理員先加入。/);
   assert.doesNotMatch(manager, /btn|<a |新增同事/);
-  assert.match(html(<AssignListView locale="zh-TW" canAdd={false} people={[]} />), /還沒有維修人員，請管理員先加入。/);
+  assert.match(html(<AssignListView locale="zh-TW" canAdd={false} people={[]} />), /尚無維修人員，請管理員先加入。/);
 });
 
 test("MGT-118-AC7/AC8 states: no-permission has no edit; read failure keeps the page with 「再試一次」 to the same URL; skeleton has no text", () => {

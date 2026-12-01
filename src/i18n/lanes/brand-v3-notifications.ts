@@ -10,7 +10,7 @@ import type { Locale } from "../index";
 const copy = {
   "zh-TW": {
     emptyTitle: "目前沒有新通知",
-    emptyBody: "目前沒有新通知，有事會在這裡提醒你。",
+    emptyBody: "目前沒有新通知，有新事項時會在此處通知你。",
     home: "回到首頁",
     workbench: "回到工作台",
     readFailed: "目前無法載入，請再試一次。",

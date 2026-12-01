@@ -110,7 +110,8 @@ test("PLT-51 / TEN-54-AC1: the tick only when the manager confirmed; the clock w
   }
   const reported = html(ready({ kind: "reported", amountMinor: 1_850_000 }, { waiting: true }));
   assert.match(reported, /<h1 class="t-home-lead">已回報 NT\$18,500，等安居物業確認。<\/h1>/);
-  assert.match(reported, /data-testid="tenant-home-wait"><span class="v3-wait"[^>]*>.*<\/span>等安居物業確認，確認後這裡會打勾。<\/p>/);
+  // Spec-Change: hub tone-formal-r16.md § 第 16b 輪 (Ron 2026-11-30 「A 全部照建議改 (Recommended)」): pre-r16 3.0 strings, built pages too.
+  assert.match(reported, /data-testid="tenant-home-wait"><span class="v3-wait"[^>]*>.*<\/span>待安居物業確認，確認後此處會打勾。<\/p>/);
   const w = (h: ReturnType<typeof tenantHomeHeadline>, pendingMinor: number) => tenantHomeWaiting(h, facts({ pendingMinor }));
   assert.equal(w({ kind: "reported", amountMinor: 5 }, 5), true);
   assert.equal(w({ kind: "partial", month: "2026-11", restMinor: 5 }, 5), true);
