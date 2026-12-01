@@ -70,11 +70,13 @@ async function sandboxReferences(
 ):Promise<Record<string,unknown>> {
   const overrides:Record<string,unknown>={org_id:sandbox};
   const references=await c.query<{
-    schema:string;table:string;source_column:string;target_column:string;
+    schema:string;table:string;source_column:string;target_column:string;fk_columns:string[];
   }>(`
     SELECT ns.nspname AS schema,parent.relname AS table,
       child_column.attname AS source_column,
-      parent_column.attname AS target_column
+      parent_column.attname AS target_column,
+      (SELECT array_agg(a.attname::text ORDER BY k.n) FROM unnest(fk.conkey) WITH ORDINALITY AS k(attnum,n)
+        JOIN pg_attribute a ON a.attrelid=fk.conrelid AND a.attnum=k.attnum) AS fk_columns
     FROM pg_constraint fk
     JOIN pg_class parent ON parent.oid=fk.confrelid
     JOIN pg_namespace ns ON ns.oid=parent.relnamespace
@@ -102,7 +104,11 @@ async function sandboxReferences(
   `,[table]);
   for(const reference of references.rows) {
     const value=source[reference.source_column];
-    if(value===null || value===undefined) continue;
+    // Spec-Change: MGT-169-AC3 (migration 20261130130000, Codex r4): an FK is enforced only when ALL of its columns are
+    // non-null (MATCH SIMPLE), so a composite FK with a NULL column references no parent and has nothing to clone. Was:
+    // only this column's own NULL. Unchanged: a populated FK whose non-org column targets anything but `id` still
+    // throws, so every sandbox row that does reference a parent is still remapped or refused.
+    if(reference.fk_columns.some(column=>source[column]===null || source[column]===undefined)) continue;
     if(reference.target_column!=="id") {
       throw new Error(`Unsupported sandbox FK: ${table}.${reference.source_column}`);
     }

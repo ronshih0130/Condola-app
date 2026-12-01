@@ -76,6 +76,10 @@ export const statusTones = {
     "不續約": "warn",
     "有變動": "warn",
     "已修改": "mute",
+    // MGT-169 (Ron 2026-11-29, Round 35 「A 全部核准 (Recommended)」): R35-BILL-PART danger 「未產生」; the staff
+    // 看紀錄 tag 「未通過」 is grey like the approved 已撤回 (MGT-169-AC3).
+    "未產生": "danger",
+    "未通過": "mute",
   },
   maintenance: { "待派工": "info" },
 } as const;

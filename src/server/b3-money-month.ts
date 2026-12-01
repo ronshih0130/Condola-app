@@ -212,6 +212,37 @@ SELECT c.today::text, c.timezone,
            FROM invoices WHERE org_id = $1 AND status IN ('open','partially_paid') GROUP BY currency) o) AS outstanding
   FROM calendar c`;
 
+/**
+ * MGT-169-AC3 (daily_ops_pay_confirm ON only): the month row a rejected tenant report belongs to is the one stored with
+ * the rejection (payments.rejected_row_invoice_id, written by the 3.0 quiet rejection; migration 20261130130000). It is
+ * read, never recomputed, so voiding or writing off that bill later cannot move it. A rejection without a stored bill
+ * (an older one, or the legacy path) belongs to no row and is shown nowhere. $1 is the organization; `leaseFilter`
+ * narrows the reports (a fixed SQL fragment, never input). updated_at is the rejection time (rejected is terminal).
+ */
+export const rejectedTargetsCte = (leaseFilter = "") => `rejected_all AS (
+  SELECT p.id, p.lease_id, p.updated_at, p.rejected_row_invoice_id FROM payments p
+   WHERE p.org_id = $1 AND p.source = 'tenant_portal' AND p.status = 'rejected' AND p.rejected_row_invoice_id IS NOT NULL${leaseFilter}
+), rejected_targets AS (
+  SELECT r.id, r.lease_id AS report_lease, r.updated_at, i.lease_id, date_trunc('month', i.period_start)::date AS month
+    FROM rejected_all r JOIN invoices i ON i.org_id = $1 AND i.id = r.rejected_row_invoice_id AND i.period_start IS NOT NULL
+)`;
+
+/** R35-REJ-DONE 「回報未通過・{日期}」 (temporary): per row of the selected month, the lease's latest rejected report if it
+ * belongs to that row, until a newer report or payment arrives on the lease. $1 org, $2 first day of the month. */
+export const REJECTED_LINES_SQL = `WITH ${rejectedTargetsCte()}, latest AS (
+  SELECT DISTINCT ON (r.lease_id) r.id, r.lease_id, r.updated_at FROM rejected_all r ORDER BY r.lease_id, r.updated_at DESC, r.id DESC
+)
+SELECT DISTINCT ON (t.lease_id) t.lease_id::text AS lease_id, to_char(l.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at
+  FROM latest l JOIN rejected_targets t ON t.id = l.id
+ WHERE t.month = $2::date
+   AND NOT EXISTS (SELECT 1 FROM payments q WHERE q.org_id = $1 AND q.lease_id = l.lease_id AND q.id <> l.id AND q.created_at > l.updated_at)
+ ORDER BY t.lease_id, l.updated_at DESC`;
+
+/** MGT-169-AC3 看紀錄 (stays): rows of the selected month that own at least one rejected report, whatever came after.
+ * $1 org, $2 first day of the month. */
+export const REJECTED_LOG_LEASES_SQL = `WITH ${rejectedTargetsCte()}
+SELECT DISTINCT t.lease_id::text AS lease_id FROM rejected_targets t WHERE t.month = $2::date`;
+
 // $4 status, $5 last due date, $6 last lease id, $7 lookahead limit.
 export const BILLS_LIST_SQL_FOR_TEST = `${POPULATION_SQL}
 SELECT b.lease_id::text AS "leaseId", to_char(b.month, 'YYYY-MM') AS month, b.place,
@@ -586,4 +617,24 @@ export async function moneyMonthBillCursor(session: Session, month: string, leas
       return { found: true as const, cursor: row.before_date && row.before_id ? cursorFor({ v: 1, ...scope, date: row.before_date, id: row.before_id }) : undefined };
     });
   }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
+}
+
+/**
+ * MGT-169-AC3 (Codex r4; Ron 「Fix + 5th round」: reuse, never a second copy): the month row a pending report is on,
+ * as THIS page attaches it. It is the page's own population SQL, chosen by the same lease_end_invoices decision as the
+ * page (POPULATION_SQL or B124_POPULATION_SQL), and its `attachments`: the same eligibility, the same per-month
+ * aggregation of eligible bills only, the same confirmed-allocation rule; the report's allocations to eligible bills,
+ * else the lease's oldest unpaid row in the report's currency. Only a row of the report's own lease is returned (an
+ * allocation to another lease's bill yields none; the payments FK repeats that rule). The bill stored is that row's
+ * earliest-due eligible bill. $1 org, $2 any first-of-month (unused by these parts), $3 the captured instant, $4 report.
+ */
+export function reportRowSql(leaseEnd: boolean): string {
+  return `${leaseEnd ? B124_POPULATION_SQL : POPULATION_SQL}
+SELECT i.id::text AS invoice_id
+  FROM attachments a
+  JOIN payments r ON r.org_id = $1 AND r.id = a.report_id AND r.lease_id = a.lease_id
+  JOIN bill_rows b ON b.lease_id = a.lease_id AND b.month = a.month
+  JOIN eligible_invoices i ON i.lease_id = a.lease_id AND i.month = a.month
+ WHERE a.report_id = $4::uuid
+ ORDER BY b.due_date, b.month, i.due_date, i.id LIMIT 1`;
 }

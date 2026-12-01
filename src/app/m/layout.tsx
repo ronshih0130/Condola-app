@@ -30,6 +30,14 @@ export default async function ManagerLayout({ children }: { children: React.Reac
     const { r3moEnabled } = await import("@/server/b011-r3mo");
     if (!await r3moEnabled(session).catch(() => false)) notFound();
   }
+  // MGT-169 R1-BILL (帳單預覽): static route identity before any permission, cookie, chrome or trial read. brand_v3 +
+  // billing_previews OFF, or a failed lookup, is the 404; a viewer without stmt.generate is refused here, so neither
+  // path reads business data. The page repeats both checks (withPageFlagGate, BillsRoute).
+  if (/^\/m\/payments\/bills\/?$/.test(path)) {
+    const { billsRouteEnabledForOrg } = await import("@/server/b169-bills");
+    if (!await billsRouteEnabledForOrg(session.orgId)) notFound();
+    if (session.kind !== "staff" || !can(session, "stmt.generate")) redirect("/m/noperm?need=stmt.generate");
+  }
   const routeDenied = noPermHref(path, session);
   // Brand 3.0 money month page: the two exact month routes have independent bill (stmt.view) and report
   // (pay.record) readers, so either key admits them under brand_v3. Nested routes keep their gates. The flag

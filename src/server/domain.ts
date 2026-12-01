@@ -1,4 +1,6 @@
 import { renewalHandoffId, renewalLeaseInput } from './b071-renewal-context';
+import { reportRowSql } from "./b3-money-month";
+import { leaseEndEnabledForOrg } from "./b124-lease-end";
 import { readRenewalPrefill } from './b071-renewal';
 import { prepareRenewalSave, recordRenewalCreated } from './b071-renewal-save';
 import { submitScreenshotReport } from "./b086-screenshots";
@@ -2226,21 +2228,43 @@ export async function confirmPayment(session: Session, paymentId: string, option
   return {paymentId,status:"confirmed" as const};
 }
 
-export async function rejectPayment(session: Session, paymentId: string, reason: string) {
+/**
+ * options.quiet (MGT-169, the 3.0 「確認不通過」 only; P56): the rejection changes the payment and nothing else. It never
+ * opens the B-028 center ticket and never calls the B-028 notification-event producer, whatever notification_center_v2
+ * or notification_events_v2 say, and it caps the reason at 500 characters. Under payment_results_v2 the database
+ * requires a B-010 result source event for every rejection, so a quiet rejection is refused there
+ * (errors.paymentResultsActive). The caller (rejectReport) checks that flag before this writer runs; this check is the
+ * backstop for a flag turned on in between, and it runs after lockPaymentResultContext has inserted its
+ * app.b010_payment_contexts row, which the transaction's rollback removes. Every other caller omits the option and
+ * keeps today's behaviour.
+ */
+export async function rejectPayment(session: Session, paymentId: string, reason: string, options: { quiet?: boolean } = {}) {
   session = await guardEffectiveSession(session, "pay.record");
   assertStaff(session, ["admin", "manager", "accountant"], "pay.record");
   if (!reason.trim()) throw new FlowError("errors.required");
+  // MGT-169-AC2 (3.0 path only): at most 500 characters, as people count them. Other callers keep today's rule.
+  if (options.quiet && Array.from(reason.trim()).length > 500) throw new FlowError("errors.reasonTooLong");
+  // The month page's one lease_end_invoices decision (a failed lookup is OFF), so the stored row is the page's row.
+  const leaseEnd = options.quiet ? await leaseEndEnabledForOrg(session.orgId).catch(() => false) === true : false;
   await retryPaymentRowBusy(() => tx(session.userId, async (client) => withEffectiveAuthority(client, session, "pay.record", async () => {
     await assertCustomAuthorityOn(client, session, "pay.record");
     const initial=await maybe<{lease_id:string}>(client,`SELECT lease_id::text FROM payments WHERE id=$1 AND org_id=$2`,[paymentId,session.orgId]);
     if (!initial) throw new FlowError("errors.paymentState");
     const enabled=await lockPaymentResultContext(client,session,initial.lease_id);
-    const center=await beginPaymentCenter(client,session,{leaseId:initial.lease_id,paymentId:paymentId,action:"reject"});
+    if (options.quiet && enabled) throw new FlowError("errors.paymentResultsActive");
+    // Quiet: hold the payment row before reading its month row, so the row read and the rejection see the same state.
+    if (options.quiet) await client.query(`SELECT 1 FROM payments WHERE id=$1 AND org_id=$2 FOR UPDATE`,[paymentId,session.orgId]);
+    const center=options.quiet ? null : await beginPaymentCenter(client,session,{leaseId:initial.lease_id,paymentId:paymentId,action:"reject"});
     if (enabled) {
       const locked=await maybe<{lease_id:string}>(client,`SELECT lease_id::text FROM payments WHERE id=$1 AND org_id=$2 FOR UPDATE`,[paymentId,session.orgId]);
       if (!locked || locked.lease_id !== initial.lease_id || !await lockPaymentResultContext(client,session,initial.lease_id)) throw new FlowError("errors.paymentState");
     }
-    const updated=await client.query(`UPDATE payments SET status='rejected',rejected_reason=$2 WHERE id=$1 AND org_id=$3 AND status='submitted'`,[paymentId,reason.trim(),session.orgId]);
+    // MGT-169-AC3 (quiet only): the bill whose month row this report is on right now, read with the month page's own
+    // SQL (reportRowSql, with the page's own lease_end_invoices decision) under the payment's row lock, and stored with the rejection so the row's 看紀錄 never moves.
+    const row=options.quiet ? await maybe<{invoice_id:string}>(client,reportRowSql(leaseEnd),[session.orgId,`${new Date().toISOString().slice(0,7)}-01`,new Date().toISOString(),paymentId]) : null;
+    const updated=options.quiet
+      ? await client.query(`UPDATE payments SET status='rejected',rejected_reason=$2,rejected_row_invoice_id=$4 WHERE id=$1 AND org_id=$3 AND status='submitted'`,[paymentId,reason.trim(),session.orgId,row?.invoice_id ?? null])
+      : await client.query(`UPDATE payments SET status='rejected',rejected_reason=$2 WHERE id=$1 AND org_id=$3 AND status='submitted'`,[paymentId,reason.trim(),session.orgId]);
     if (updated.rowCount !== 1) {
       // B-117: the row lock was waited on above; a tenant change that committed first leaves a terminal status.
       const now=await maybe<{status:string}>(client,`SELECT status::text FROM payments WHERE id=$1 AND org_id=$2`,[paymentId,session.orgId]);
@@ -2248,7 +2272,7 @@ export async function rejectPayment(session: Session, paymentId: string, reason:
     }
     const source=enabled ? await emitPaymentResult(client,paymentId,"payment_rejected") : null;
     await finalizePaymentCenter(client,center,source);
-    await producePaymentResultEvent(client,session,paymentId);
+    if (!options.quiet) await producePaymentResultEvent(client,session,paymentId);
   }), requireOrgScope(session)));
 }
 

@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261130130000_mgt169_rejection_row.sql": {
+    addOnly: false,
+    reason: "MGT-169-AC3 (Codex r3 / Ron PR-103): one nullable payments.rejected_row_invoice_id with a same-organization, same-lease FK to invoices (anchored on a new trivially unique invoices (org_id, lease_id, id) key), a CHECK that only a rejected payment carries it, and a partial index. Conservatively not add-only under the manifest constraint rule; every existing row is NULL. Written only by the 3.0 quiet rejection in the same UPDATE; no trigger, function, grant, policy, flag, backfill or outbound change.",
+  },
   "supabase/migrations/20261130120000_b062_owner_home_v1_flag.sql": {
     addOnly: false,
     reason: "B-062 O-HOME summary row / O-OVW 總覽 (OWN-27), PENDING-RON PR-008 option a: one disabled flag row (owner_home_v1, enabled false, empty allowlist, ON CONFLICT DO NOTHING). Not add-only: a flag-row insert. No table, function, grant, existing-row, data or outbound change; the Worker reads it fail-closed, so either order of apply is safe.",

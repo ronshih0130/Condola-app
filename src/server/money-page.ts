@@ -55,7 +55,9 @@ type MoneyPageDeps = { bills: typeof moneyMonthBills; reports: typeof moneyMonth
    * never disagree (payment review 2 SHOULD). Absent → each reader looks the flag up itself (today's behaviour). */
   leaseEnd?: boolean;
   /** B-117 來源 lines. Default on only with the real readers; callers that stub a reader pass their own (or none). */
-  changes?: typeof moneyMonthChangeLines };
+  changes?: typeof moneyMonthChangeLines;
+  /** MGT-169-AC3 (daily_ops_pay_confirm ON only): also read the rejected-report 來源 lines. Absent → today's read. */
+  rejected?: boolean };
 export async function readMoneyPage(session: Session, params: MoneyParams, given: Partial<MoneyPageDeps> = {}) {
   const deps: MoneyPageDeps = { bills: moneyMonthBills, reports: moneyMonthReports, now: () => new Date(),
     ...(given.bills || given.reports ? {} : { changes: moneyMonthChangeLines }), ...given };
@@ -106,7 +108,7 @@ export async function readMoneyPage(session: Session, params: MoneyParams, given
   let changes: MoneyChangeLines | undefined;
   if (deps.changes && (bills.state === "ready" || reports.state === "ready")) {
     const reportIds = reports.state === "ready" ? [...reports.attached, ...reports.other].map(r => r.id) : [];
-    try { changes = await deps.changes(session, { month, reportIds }); }
+    try { changes = await deps.changes(session, deps.rejected ? { month, reportIds, rejected: true } : { month, reportIds }); }
     catch (error) { logServerError("b117_money_lines", error); changes = { withdrawn: {}, edited: {} }; }
   }
   return { month, tab, bills, reports, cursor: tab === requested ? params.cursor : undefined, ...(changes ? { changes } : {}) };

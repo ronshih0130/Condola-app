@@ -11,6 +11,7 @@ import v2 from "../brand/v2/tokens.json";
 import v3 from "../brand/v3/tokens.json";
 import { execFileSync } from "node:child_process";
 import { KIT_GALLERY_ROUTE, KIT_LAYOUT_ANCHOR, KIT_LAYOUT_BASE, KIT_LAYOUT_EDIT, KIT_LAYOUT_PATH, withoutKitGalleryLayoutEdit } from "./kit-gallery-reviewed-edits";
+import { B169_BILLS_ROUTE, B169_LAYOUT_ANCHOR, B169_LAYOUT_EDIT, withoutB169LayoutEdit } from "./b169-reviewed-edits";
 import { kitGalleryAdmitted } from "../components/v3/kit/admission";
 
 // Brand 3.0 basic components (hub 07-brand/brand-3.0-1113/components-basic-spec.md, PROPOSED until Ron approves the
@@ -441,12 +442,19 @@ test("§6.2 mounted keyboard: Tab and other focus moves never close the 復原 t
   assert.equal(await page.evaluate(() => (window as unknown as { undone: number }).undone), 0);
 });
 
-test("§8 inherited /m layout: minus exactly the reviewed gallery edit, the layout is byte-identical to its base", () => {
+// Spec-Change: MGT-169 R1-BILL (hub stories.md § MGT-169, b169-reviewed-edits.ts) adds a second reviewed /m layout
+// edit; the base is restored by reversing exactly both reviewed edits, each exactly once.
+test("§8 inherited /m layout: minus exactly the reviewed gallery and MGT-169 bills edits, the layout is byte-identical to its base", () => {
   const current = read(KIT_LAYOUT_PATH);
   const base = execFileSync("git", ["show", `${KIT_LAYOUT_BASE}:${KIT_LAYOUT_PATH}`], { encoding: "utf8" });
-  assert.equal(withoutKitGalleryLayoutEdit(current), base);
+  assert.equal(withoutKitGalleryLayoutEdit(withoutB169LayoutEdit(current)), base);
   assert.throws(() => withoutKitGalleryLayoutEdit(base), /exactly once/);
   assert.throws(() => withoutKitGalleryLayoutEdit(current + KIT_LAYOUT_ANCHOR + KIT_LAYOUT_EDIT), /exactly once/);
+  assert.throws(() => withoutB169LayoutEdit(base), /exactly once/);
+  assert.throws(() => withoutB169LayoutEdit(current + B169_LAYOUT_EDIT + B169_LAYOUT_ANCHOR), /exactly once/);
+  assert.ok(B169_LAYOUT_EDIT.includes(`/${B169_BILLS_ROUTE.source}/.test(path)`));
+  for (const path of ["/m/payments/bills", "/m/payments/bills/"]) assert.match(path, B169_BILLS_ROUTE);
+  for (const path of ["/m/payments", "/m/payments/bills/x", "/m/payments/billsx"]) assert.doesNotMatch(path, B169_BILLS_ROUTE);
   // The inline route test and admission rule are the shared ones (the layout cannot import the kit module without
   // changing every test that compiles it): same route identity, same native-admin rule.
   assert.ok(KIT_LAYOUT_EDIT.includes(`/${KIT_GALLERY_ROUTE.source}/.test(path)`));

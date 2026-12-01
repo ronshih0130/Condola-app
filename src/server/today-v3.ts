@@ -12,6 +12,7 @@ import { assertPerm, can } from "./perms";
 import { rentRoll } from "./queries";
 import type { Session } from "./types";
 import type { TodayMonthly, TodayTurns } from "../lib/b3-today";
+import { todayBillsNotice } from "./b169-bills";
 
 /** Forbidden is an absent source; an operational failure is never an empty list. */
 export async function readTodayTurn<T extends { state: string }>(read: () => Promise<T>): Promise<T | { state: "off" } | { state: "unavailable" }> {
@@ -50,7 +51,11 @@ async function monthlyContext(session: Session) {
     return row;
   }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
 }
-export async function readTodayMonthly(session: Session, deps = { context: monthlyContext, rows: rentRoll }): Promise<TodayMonthly | undefined> {
+type MonthlyDeps = { context: typeof monthlyContext; rows: typeof rentRoll;
+  /** MGT-169-AC5 (R35-TODAY-NOBILL, billing_previews): only the default deps read it, so callers passing their own deps
+   * get exactly today's result. */
+  bills?: typeof todayBillsNotice };
+export async function readTodayMonthly(session: Session, deps: MonthlyDeps = { context: monthlyContext, rows: rentRoll, bills: todayBillsNotice }): Promise<TodayMonthly | undefined> {
   if (!can(session, "stmt.view")) return undefined;
   try {
     // Bracket the unchanged rentRoll call with the DB calendar; omit across month rollover.
@@ -58,7 +63,10 @@ export async function readTodayMonthly(session: Session, deps = { context: month
     const rows = await deps.rows(session);
     const after = await deps.context(session);
     if (before.period !== after.period || before.currency !== after.currency) return undefined;
-    return { rows, month: Number(before.period.slice(5)), defaultCurrency: before.currency };
+    const monthly: TodayMonthly = { rows, month: Number(before.period.slice(5)), defaultCurrency: before.currency };
+    // A failed flag lookup is OFF inside todayBillsNotice; any other failure only drops the sentence.
+    const noBills = deps.bills ? await deps.bills(session, monthly).catch(() => undefined) : undefined;
+    return noBills ? { ...monthly, noBills } : monthly;
   } catch (error) {
     if (!(error instanceof FlowError && error.key === "errors.forbidden")) logServerError("b3_today_monthly", error);
     return undefined;

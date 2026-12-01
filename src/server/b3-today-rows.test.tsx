@@ -8,6 +8,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import * as i18n from "../i18n";
 import * as copy from "../i18n/lanes/brand-v3";
+import * as mgt169 from "../i18n/lanes/brand-v3-mgt169";
+import * as paths from "./b169-paths";
 import * as model from "../lib/b3-today";
 import * as emptyCta from "../lib/empty-cta";
 import * as format from "./format";
@@ -50,6 +52,8 @@ const today = compile(source("src/components/v3/m/today/today.tsx"), {
   "./signup-notice": compile(source("src/components/v3/m/today/signup-notice.tsx"), { "../../../../i18n": i18n }),
   // B-077: the snooze controls render only with turns.snoozes, which these fixtures never set.
   "./snooze": { SnoozeControl: () => null, SnoozedList: () => null, SnoozeProvider: ({ children }: { children: React.ReactNode }) => children },
+  // MGT-169-AC5 (harness only, no assertion changed): the no-bill block renders only with monthly.noBills.
+  "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "../../../../server/b169-paths": paths,
 });
 const TodayPage = today.TodayPage as typeof import("../components/v3/m/today/today").TodayPage;
 const render = (turns: TodayTurns, extra: Partial<Parameters<typeof TodayPage>[0]> = {}) =>
@@ -231,6 +235,8 @@ function readers() {
     "./errors": { FlowError, logServerError: () => undefined }, "./org-guard": {}, "./perms": perms, "./queries": {},
     // B-077: only the default deps read snoozes; every caller here passes its own deps.
     "./b077-today-snooze": { readTodaySnoozes: () => assert.fail("default snooze reader"), snoozeCandidates: () => [] },
+    // MGT-169-AC5 (harness only): like snoozes, only the default deps read the no-bill notice.
+    "./b169-bills": { todayBillsNotice: () => assert.fail("default no-bill reader") },
   }) as typeof import("./today-v3");
 }
 const deps = (calls: string[]) => ({
