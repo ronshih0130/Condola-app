@@ -10,6 +10,10 @@ import { HandoverScheduleEditor } from '../components/v3/handover-schedule/edito
 import { scheduleState, scheduleDate, definitiveScheduleReply, scheduleNotFound, type ScheduleView } from '../lib/handover-schedule-ui';
 import { withoutR34HandoverEdits, R34_HANDOVER_EDITS } from './r34-handover-reviewed-edits';
 import { launchListBrowser } from './b131-render-fixtures';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+// LPQ-77: review screenshots go to a temp folder, never into the checkout (the old .r34ui-ref/ leftover).
+const SHOTS=process.env.R34UI_SCREENSHOTS??join(tmpdir(),'condola-r34ui-screenshots');
 const leaseId='10000000-0000-4000-8000-000000000001';
 const view:ScheduleView={current:null,expectedRevision:0,contextFingerprint:'fp',intentRevision:2,noticeRevision:3,canWrite:true};
 const current={scheduled_on:'2026-12-01',scheduled_time:'14:00:00',note:'note'};
@@ -117,7 +121,7 @@ test(`MGT-131-AC9 mounted ${mode}`,{timeout:30000},async t=>{
  if(mode==='date-only'){await root.getByText('點交時間：12/1',{exact:true}).waitFor();return;}
  if(mode==='error'){await root.getByText('目前無法載入，請再試一次。',{exact:false}).waitFor();await click('再試一次');await root.getByRole('button',{name:'排定點交時間'}).waitFor();return;}
  await root.getByRole('button',{name:'排定點交時間'}).waitFor();
- if(mode==='flow'||mode==='phone'){mkdirSync('.r34ui-ref/screenshots',{recursive:true});await page.screenshot({path:'.r34ui-ref/screenshots/'+mode+'-unset.png'});}
+ if(mode==='flow'||mode==='phone'){mkdirSync(SHOTS,{recursive:true});await page.screenshot({path:SHOTS+'/'+mode+'-unset.png'});}
  if(mode==='open-read-failure')await page.evaluate(()=>{(window as unknown as BrowserState).readFails=true;});
  if(mode==='initial-loading')await page.evaluate(()=>{(window as unknown as BrowserState).readDelay=1500;});
  await click('排定點交時間');const sheet=root.getByRole('dialog');await sheet.waitFor();
@@ -127,7 +131,7 @@ test(`MGT-131-AC9 mounted ${mode}`,{timeout:30000},async t=>{
  await page.waitForFunction(()=>{const input=document.querySelector('dialog input') as HTMLInputElement|null;return input!==null&&!input.disabled&&input===document.activeElement;});
  assert.equal(await date.evaluate(el=>el===document.activeElement),true);
  await time.fill('14:00');await click('儲存');await sheet.getByText('請填日期。').waitFor();assert.deepEqual(await calls(),[]);assert.equal(await time.inputValue(),'14:00');
- if(mode==='flow'||mode==='phone')await page.screenshot({path:'.r34ui-ref/screenshots/'+mode+'-sheet.png'});
+ if(mode==='flow'||mode==='phone')await page.screenshot({path:SHOTS+'/'+mode+'-sheet.png'});
  await date.fill('2026-12-01');await note.fill('keep my note');
  if(mode==='long-note'){await note.fill('字'.repeat(2001));await click('儲存');await sheet.getByText('備註最多 2000 字。').waitFor();assert.equal(await sheet.getByRole('button',{name:'再試一次'}).count(),0);assert.equal(await sheet.getByRole('button',{name:'儲存',exact:true}).count(),1);assert.deepEqual(await calls(),[]);await note.fill('keep my note');}
  if(mode==='cancel'){await page.keyboard.press('Escape');assert.equal(await sheet.count(),0);assert.deepEqual(await calls(),[]);await click('排定點交時間');assert.equal(await note.inputValue(),'');return;}
@@ -145,7 +149,7 @@ test(`MGT-131-AC9 mounted ${mode}`,{timeout:30000},async t=>{
  }
  await root.getByRole('status').getByText('已排定點交時間').waitFor();await root.getByText(mode==='invalid'?'點交時間：12/2 14:00':'點交時間：12/1 14:00').waitFor();
  if(mode==='flow'||mode==='phone'){
-  await page.screenshot({path:'.r34ui-ref/screenshots/'+mode+'-set.png'});
+  await page.screenshot({path:SHOTS+'/'+mode+'-set.png'});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await click('修改');await sheet.waitFor();assert.equal(await date.inputValue(),'2026-12-01');assert.equal(await note.inputValue(),'keep my note');
   await click('取消');assert.equal(await root.getByRole('button',{name:'修改'}).evaluate(el=>el===document.activeElement),true);

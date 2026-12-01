@@ -14,6 +14,7 @@ import {
 import type { TeamRowV3 } from "./b073-team";
 import { areasFor, navLabel, tabsFor } from "./nav-v3";
 import type { Session } from "./types";
+import { launchMountedBrowser } from "./mounted-browser";
 Object.assign(globalThis, { React });
 
 // MGT-118 (B-059 / DO-3) unit tests. Synthetic ids only; the database cases are in the integration test.
@@ -302,7 +303,7 @@ test("AssignForm mounted: deferred save — pending edits blocked, failure keeps
       b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: "export const useRouter = () => ({ push: h => window.pushed.push(h), refresh: () => {} });", loader: "js" }));
     } }],
   });
-  const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
+  const browser = await launchMountedBrowser();
   t.after(() => browser.close());
   const page = await browser.newPage();
   await page.route("**/*", route => route.request().url() === "http://127.0.0.1/"
