@@ -39,6 +39,8 @@ export async function PaperContractEntry({ session, leaseId, esign, status, arch
   let imported: string | null = null;
   if (esign === "imported" && !live) {
     try { imported = await importedLeaseDay(session, leaseId); } catch { return failed(); }
+    // The lease says imported, so a missing day is an unavailable read (GS-02), never the send form.
+    if (imported === null) return failed();
   }
   const canUpload = !live && !archived && !["ended", "terminated", "cancelled"].includes(status) && esign !== "fully_signed" && !unknownOnline;
   return <><PaperStyles /><PaperCard electronic={electronic} key={leaseId} leaseId={leaseId} view={view} role={session.role} today={context.today} dates={dates} subtitle={[place, tenant].filter(Boolean).join("・")}

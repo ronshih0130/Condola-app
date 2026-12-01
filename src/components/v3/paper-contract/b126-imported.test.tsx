@@ -160,19 +160,22 @@ test("MGT-158-AC26 entry reads 匯入日 only for an imported lease with no pape
       leaseId: id, esign: s.esign, status: "active", archived: false, place: "信義路 2 樓", tenant: "陳怡君", electronic: electronic() }));
     assert.equal(reads, s.reads, JSON.stringify(s)); assert.equal(passed.imported, s.imported, JSON.stringify(s)); assert.equal(passed.canUpload, s.upload, JSON.stringify(s));
   }
+  // A thrown read and a missing day (the lease says imported but no day comes back) are both GS-02, never the send form.
+  for (const day of [async () => { throw Error("unavailable"); }, async () => null]) {
   const mod = compile("src/components/v3/paper-contract/entry.tsx", {
     "../../../server/paper-contract-v3": { paperContractAvailableFor: async () => true, paperContractView3: async () => empty },
-    "../../../server/paper-contract-ui": { paperDateContext: async () => ({ today: "2026-11-24", timezone: "Asia/Taipei" }), importedLeaseDay: async () => { throw Error("unavailable"); } },
+    "../../../server/paper-contract-ui": { paperDateContext: async () => ({ today: "2026-11-24", timezone: "Asia/Taipei" }), importedLeaseDay: day },
     "../../../server/esign/access": { esignAvailableFor: async () => false }, "../../../server/esign/v3": {}, "../m/leases/esign-card": esignCard,
     "./card": { PaperCard: () => { throw Error("no card after a failed read"); } }, "./views": views,
   });
   const html = await withRouter(await (mod.PaperContractEntry as (p: unknown) => Promise<React.ReactNode>)({ session: { kind: "staff", role: "admin" }, leaseId: id,
     esign: "imported", status: "active", archived: false, place: "", tenant: "", electronic: electronic() }));
   assert.match(html, /role="alert">目前無法載入，請再試一次。/); assert.match(html, /\?tab=sign">再試一次/); assert.doesNotMatch(html, NO_SEND);
+  }
 });
 
 test("MGT-158-AC26 lease page panel with paper OFF reads 匯入日 for an imported lease only", async () => {
-  for (const esign of ["imported", "not_sent"]) {
+  for (const [esign, day] of [["imported", "2026-11-24"], ["not_sent", "2026-11-24"], ["imported", null]] as const) {
     let reads = 0;
     const api = compile("src/components/v3/m/leases/esign-panel.tsx", {
       react: React, "node:crypto": { randomUUID: () => "request" },
@@ -181,14 +184,15 @@ test("MGT-158-AC26 lease page panel with paper OFF reads 匯入日 for an import
       "../../../../server/invite-card": {}, "../../../../i18n/lanes/brand-v3-invite-card": {}, "../invite-card": {},
       "../../paper-contract/entry": { PaperContractEntry: () => { throw Error("paper is OFF"); } },
       "../../../../server/paper-contract-v3": { paperContractAvailableFor: async () => false },
-      "../../../../server/paper-contract-ui": { importedLeaseDay: async () => { reads++; return "2026-11-24"; } },
+      "../../../../server/paper-contract-ui": { importedLeaseDay: async () => { reads++; return day; } },
       "./esign-card": esignCard, "../../../../server/esign/access": { management: () => true },
       "../../../../i18n/lanes/brand-v3-esign": { esignCopy },
     }) as { EsignPanelV3: (p: unknown) => Promise<React.ReactNode> };
     const html = await withRouter(await api.EsignPanelV3({ session: { role: "admin", kind: "staff", locale: "zh-TW", calendar: "gregorian" }, leaseId: id,
       paper: { esign, status: "active", archived: false, place: "信義路 2 樓", tenant: "陳怡君" } }));
     assert.equal(reads, esign === "imported" ? 1 : 0);
-    if (esign === "imported") { assert.ok(html.includes("既有租約（匯入）")); assert.ok(html.includes("11/24（二）")); assert.doesNotMatch(html, NO_SEND); }
+    if (day === null) { assert.match(html, /role="alert">目前無法載入，請再試一次。/); assert.doesNotMatch(html, NO_SEND); assert.doesNotMatch(html, /既有租約（匯入）/); }
+    else if (esign === "imported") { assert.ok(html.includes("既有租約（匯入）")); assert.ok(html.includes("11/24（二）")); assert.doesNotMatch(html, NO_SEND); }
     else { assert.match(html, /送出簽署/); assert.doesNotMatch(html, /既有租約（匯入）/); }
   }
 });

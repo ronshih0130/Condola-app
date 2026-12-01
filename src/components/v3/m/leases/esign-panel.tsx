@@ -58,5 +58,7 @@ async function loadSigningCard(session: Session, leaseId: string, paper: Paramet
   if (await paperContractAvailableFor(session)) return await PaperContractEntry({ session, leaseId, ...paper, electronic });
   // MGT-158-AC26 with paper upload OFF: the imported card without upload, never the send form. A failed read is GS-02 (catch above).
   const imported = paper.esign === "imported" ? await importedLeaseDay(session, leaseId) : null;
+  // The lease says imported, so a missing day is an unavailable read: throw to the GS-02 card above, never the send form.
+  if (paper.esign === "imported" && imported === null) throw new Error("imported lease day unavailable");
   return <EsignCardV3 key={JSON.stringify(view)} {...electronic} imported={imported} />;
 }
