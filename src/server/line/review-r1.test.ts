@@ -133,6 +133,8 @@ for (const reuse of [false, true]) test(`PLT-34-AC4 L3 last-used failure preserv
   if (sql.startsWith("ROLLBACK TO")) { aborted = false; return fromRows([]); }
   assert.equal(aborted, false, "failed preference SQL must be rolled back before continuing");
   if (sql.includes("b033_liff_remember")) { aborted = true; throw new Error("private fixture detail"); }
+  // Spec-Change: DESIGN-r3 §4/§10 B-041 S-a2.5: a same-user session is reused only after the LINE-lineage reuse check.
+  if (sql.includes("AS reusable")) return fromRows([{ reusable: true, expires_at: new Date() }]);
   if (sql.includes("FROM auth_sessions s")) return fromRows(reuse ? [{ id: "session", user_id: "user" }] : []);
   return fromRows([]);
  } } as unknown as Client;
@@ -285,10 +287,11 @@ test("PLT-34-AC4 push config reads are bounded and mismatched unified channels s
 });
 test("PLT-34-AC4 L3 unified OFF never writes a last-used preference or adds a savepoint", async () => {
  const sqls: string[] = [];
- const c = { query: async (sql: string) => { sqls.push(sql); return fromRows([{ id: "session", user_id: "user" }]); } } as unknown as Client;
+ const c = { query: async (sql: string) => { sqls.push(sql); return fromRows([{ id: "session", user_id: "user", reusable: true }]); } } as unknown as Client;
  const mod = load<typeof import("./login-link")>("src/server/line/login-link.ts");
  assert.equal(await mod.lineSessionOn(c, { kind: "login", entry_unified: false } as import("./login-link").LineFlow, "user", "identity", {} as import("../auth").RequestMeta, "old-session"), "old-session");
- assert.equal(sqls.length, 1); assert.doesNotMatch(sqls.join("\n"), /b033_liff_remember|SAVEPOINT/);
+ // Spec-Change: DESIGN-r3 §4/§10 B-041 S-a2.5: the reuse adds one read-only LINE-lineage reuse check (2 statements, was 1).
+ assert.equal(sqls.length, 2); assert.match(sqls[1], /AS reusable/); assert.doesNotMatch(sqls.join("\n"), /b033_liff_remember|SAVEPOINT/);
 });
 
 test("PLT-34-AC4 M1 prepare retains a legacy ID if rollout turns OFF before link selection", () => {

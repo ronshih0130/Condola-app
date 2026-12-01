@@ -63,7 +63,8 @@ test.before(async () => {
 test.after(async () => { await db?.end(); await clone?.cleanup(); mock.restoreAll(); });
 test.beforeEach(async () => {
   cookie = "";
-  await db.query("DELETE FROM app.session_contexts; DELETE FROM app.account_context_preferences; DELETE FROM app.line_identity_owners");
+  // B-041 S-a2.5 fixtures give LINE projections an owner lineage (owner FK RESTRICT): clear them first.
+  await db.query("DELETE FROM app.session_contexts; DELETE FROM app.account_context_preferences; DELETE FROM app.b033_line_sessions WHERE b041_owner_id IS NOT NULL; DELETE FROM app.line_identity_owners");
   await db.query("UPDATE org_members SET status='active' WHERE id=ANY($1::uuid[])", [[memberA, memberB, adminA]]);
   await db.query("UPDATE contacts SET archived_at=NULL WHERE user_id=$1", [USERS.tenant]);
   await db.query("UPDATE organizations SET settings=settings - 'require_2fa' WHERE id=ANY($1::uuid[])", [[A, B]]);
@@ -208,6 +209,12 @@ test("§10 read-only context: a LINE context needs its active owner at that gene
   const owner = (await db.query(`INSERT INTO app.line_identity_owners(provider_namespace,provider_user_hash,hash_version,principal_snapshot,live_user_id)
     VALUES('line',$1,'v1',$2,$2) RETURNING id`, [hash, USERS.tenant2])).rows[0].id;
   const s = await authSession(USERS.tenant2);
+  // Spec-Change: DESIGN-r3 §4/§10 B-041 S-a2.5: a LINE context needs its session's LINE projection at the same owner
+  // lineage (app.b041_session_context_guard), so the fixture writes that projection first.
+  const flowId = (await db.query(`INSERT INTO app.b033_line_flows(flow_hash,kind,line_channel_id,persona,state_hash,nonce_hash,expires_at)
+    VALUES($1,'login',$2,'tenant',$1,$1,now()+interval '5 minutes') RETURNING id`, [hex(), channel])).rows[0].id;
+  await db.query(`INSERT INTO app.b033_line_sessions(session_id,identity_id,flow_id,b041_auth_method,b041_owner_id,b041_owner_generation)
+    VALUES($1,$2,$3,'line',$4,1)`, [s.id, identity, flowId, owner]);
   const rev = (await db.query(`INSERT INTO app.session_contexts(session_id,user_id,active_role,org_id,environment,auth_method,owner_id,owner_generation)
     VALUES($1,$2,'tenant',$3,'live','line',$4,1) RETURNING revision::text`, [s.id, USERS.tenant2, A, owner])).rows[0].revision;
   const gucs = { "request.jwt.claim.sub": USERS.tenant2, "app.session_id": s.id, "app.context_revision": rev };
@@ -216,7 +223,6 @@ test("§10 read-only context: a LINE context needs its active owner at that gene
   assert.deepEqual(await accessor(gucs), [], "generation moved on");
   await db.query("UPDATE app.line_identity_owners SET generation=1,state='retired',retired_at=now() WHERE id=$1", [owner]);
   assert.deepEqual(await accessor(gucs), [], "owner retired");
-  void identity;
   const lease = (await db.query("SELECT l.id,l.unit_id FROM leases l JOIN lease_parties lp ON lp.lease_id=l.id JOIN contacts c ON c.id=lp.contact_id WHERE c.user_id=$1 AND l.org_id=$2 LIMIT 1", [USERS.tenant2, A])).rows[0];
   const s2 = await authSession(USERS.tenant2);
   const rev2 = (await db.query(`INSERT INTO app.session_contexts(session_id,user_id,active_role,org_id,environment,unit_id,lease_id,auth_method)
@@ -292,14 +298,16 @@ test("mint lock order: a staff mint waits on the member row (before the principa
   } finally { await suspender.query("ROLLBACK").catch(() => {}); await suspender.end(); }
 });
 
-test("mint: a LINE session gets a context only with the identity's active owner (none while adoption is OFF)", async () => {
+test("mint: a LINE session gets a context only with the proof's active owner lineage (none while adoption is OFF)", async () => {
   const hash = hex();
   const identity = (await db.query(`INSERT INTO app.b033_line_identities(line_channel_id,provider_user_hash,user_id,persona) VALUES($1,$2,$3,'tenant') RETURNING id`,
     [channel, hash, USERS.tenant2])).rows[0].id as string;
-  const mint = () => withClient(async c => {
+  const flow = async () => (await db.query(`INSERT INTO app.b033_line_flows(flow_hash,kind,line_channel_id,persona,state_hash,nonce_hash,expires_at)
+    VALUES($1,'login',$2,'tenant',$1,$1,now()+interval '5 minutes') RETURNING id`, [hex(), channel])).rows[0].id as string;
+  const mint = (lineage: { ownerId?: string; ownerGeneration?: string } = {}) => withClient(async c => {
     await c.query("BEGIN");
     try {
-      const token = await createSessionOn(c, USERS.tenant2, false, meta, { lineage: { method: "line", identityId: identity }, hint: { role: "tenant", orgId: A } });
+      const token = await createSessionOn(c, USERS.tenant2, false, meta, { lineage: { method: "line", identityId: identity, flowId: await flow(), ...lineage }, hint: { role: "tenant", orgId: A } });
       await c.query("COMMIT");
       return (await db.query("SELECT id FROM auth_sessions WHERE token_hash=$1", [sessionTokenHash(token)])).rows[0].id as string;
     } catch (e) { await c.query("ROLLBACK"); throw e; }
@@ -307,7 +315,10 @@ test("mint: a LINE session gets a context only with the identity's active owner 
   assert.equal(await contextRow(await mint()), null, "no owner: no LINE context, session still minted");
   const owner = (await db.query(`INSERT INTO app.line_identity_owners(provider_namespace,provider_user_hash,hash_version,principal_snapshot,live_user_id,generation)
     VALUES('line',$1,'v1',$2,$2,3) RETURNING id`, [hash, USERS.tenant2])).rows[0].id;
-  const row = await contextRow(await mint());
+  // Spec-Change: DESIGN-r3 §3/§4/§10 B-041 S-a2.5: the context's owner lineage comes from the proof (the verified flow),
+  // never from a lookup of the identity's current owner at mint time; an owner row without proof lineage fails closed.
+  await assert.rejects(mint(), (e: unknown) => (e as { code?: string; message?: string }).code === "P0033");
+  const row = await contextRow(await mint({ ownerId: owner, ownerGeneration: "3" }));
   assert.deepEqual([row?.auth_method, row?.owner_id, row?.owner_generation, row?.active_role, row?.org_id], ["line", owner, "3", "tenant", A]);
 });
 
@@ -538,20 +549,27 @@ test("ON: POST refuses a foreign, revoked, stale, non-allowlisted, MFA-required 
     ["no-context revision 0 while a context exists", async () => {}, { id: `staff:${B}`, revision: 0 }, 409],
     ["company not allowlisted", () => flag({ enabled: true, allowed_org_ids: [A] }), { id: `staff:${B}`, revision: rev }, 404],
     ["2FA required without MFA", () => db.query(`UPDATE organizations SET settings=settings||'{"require_2fa":"true"}' WHERE id=$1`, [B]), { id: `staff:${B}`, revision: rev }, 403],
+    // Spec-Change: DESIGN-r3 §4 "MFA lineage" / §10 MFA/session, B-041 S-a2.5: app.line_session_lineage_guard now refuses
+    // a LINE projection on a session with an Email context (the mixed state this case used to build), so the LINE
+    // refusal is proven on a legacy LINE session (projection, no context; revision 0) instead. Same 409.
     ["LINE-derived session", async () => {
       const hash = hex();
       const identity = (await db.query(`INSERT INTO app.b033_line_identities(line_channel_id,provider_user_hash,user_id,persona) VALUES($1,$2,$3,'tenant') RETURNING id`, [channel, hash, USERS.manager])).rows[0].id;
       const flowId = (await db.query(`INSERT INTO app.b033_line_flows(flow_hash,kind,line_channel_id,persona,state_hash,nonce_hash,expires_at)
         VALUES($1,'login',$2,'tenant',$1,$1,now()+interval '5 minutes') RETURNING id`, [hex(), channel])).rows[0].id;
-      await db.query("INSERT INTO app.b033_line_sessions(session_id,identity_id,flow_id) VALUES($1,$2,$3)", [s.id, identity, flowId]);
-    }, { id: `staff:${B}`, revision: rev }, 409],
+      const line = await authSession(USERS.manager);
+      await db.query("INSERT INTO app.b033_line_sessions(session_id,identity_id,flow_id) VALUES($1,$2,$3)", [line.id, identity, flowId]);
+      bearer = line.token;
+    }, { id: `staff:${B}`, revision: 0 }, 409],
   ];
+  let bearer = s.token;
   for (const [label, arrange, body, status] of cases) {
+    bearer = s.token;
     await db.query("BEGIN");
     await arrange();
     await db.query("COMMIT");
     const before = await writes();
-    const res = await handlers.POST(request("POST", s.token, body));
+    const res = await handlers.POST(request("POST", bearer, body));
     assert.equal(res.status, status, label);
     assert.equal(res.headers.getSetCookie().length, 0, `${label}: no cookie`);
     assert.equal(await writes(), before, `${label}: no partial write or audit`);
