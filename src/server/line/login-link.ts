@@ -27,6 +27,7 @@ export type LineFlow = {
  user_id: string | null; line_channel_id: string; browser_hash: string; csrf_hash: string;
  state_hash: string; nonce_hash: string; pkce_hash: string | null; oauth_started_at: Date | null;
  entry_unified?: boolean; entry_show_switch?: boolean; entry_identity_id?: string | null;
+ b041_owner_id?: string | null; b041_owner_generation?: string | null;
  expires_at: Date; consumed_at: Date | null; verified_hash: string | null; attempts: number; return_path: string;
 };
 export type Channel = { mode: LiffMode; id: string; login_channel_id: string; login_channel_secret_ref: string; line_provider_id: string; liff_id: string | null; tenant_config_verified_at: Date | null };
@@ -272,20 +273,55 @@ async function rememberLineSessionOn(c: Client, token: string, flow: string, ide
   await c.query("RELEASE SAVEPOINT line_last_used");
  }
 }
+/**
+ * B-041 S-a2.5 (DESIGN-r3 §4 "MFA lineage", §10 MFA/session): may this same-user session carry the LINE sign-in
+ * of flow `f`? Only a LINE session (it has the b033_line_sessions projection) whose lineage is the flow's proof
+ * lineage, whose context (if any) is an unrevoked LINE context for the flow's persona/company at that lineage, and,
+ * when the provider identity has an owner row, only while that owner is active at the proof generation. An Email
+ * session (no projection, or an Email context) never becomes an untracked LINE login. The caller holds the canonical
+ * provider lock, so the owner state read here is stable.
+ */
+async function reusableLineSessionOn(c: Client, sessionId: string, f: LineFlow, userId: string) {
+ const owner = f.b041_owner_id ?? null, generation = owner ? f.b041_owner_generation ?? null : null;
+ return (await c.query<{ reusable: boolean; expires_at: Date }>(`SELECT s.expires_at,
+   EXISTS(SELECT 1 FROM app.b033_line_sessions ls WHERE ls.session_id=s.id
+     AND ls.b041_auth_method IS NOT DISTINCT FROM (CASE WHEN $3::uuid IS NULL THEN NULL ELSE 'line' END)
+     AND ls.b041_owner_id IS NOT DISTINCT FROM $3::uuid AND ls.b041_owner_generation IS NOT DISTINCT FROM $4::bigint)
+   AND NOT EXISTS(SELECT 1 FROM app.session_contexts x WHERE x.session_id=s.id AND NOT (x.revoked_at IS NULL AND x.auth_method='line'
+     AND x.active_role=$5 AND x.org_id=$6::uuid AND x.owner_id IS NOT DISTINCT FROM $3::uuid AND x.owner_generation IS NOT DISTINCT FROM $4::bigint))
+   AND (NOT EXISTS(SELECT 1 FROM app.line_identity_owners o WHERE o.provider_namespace='line' AND o.provider_user_hash=$2)
+     OR EXISTS(SELECT 1 FROM app.line_identity_owners o WHERE o.provider_namespace='line' AND o.provider_user_hash=$2 AND o.id=$3::uuid
+       AND o.state='active' AND o.generation=$4::bigint AND o.principal_snapshot=$7::uuid AND o.live_user_id=$7::uuid)) AS reusable
+  FROM auth_sessions s WHERE s.id=$1::uuid`, [sessionId, f.verified_hash, owner, generation, f.persona, f.org_id, userId])).rows[0];
+}
 export async function lineSessionOn(c: Client, f: LineFlow, userId: string, identityId: string, meta: RequestMeta, sessionToken?: string) {
  if (f.kind === "esign_identity") rejectLine(404, "not_found");
  const existing = await sessionOn(c, sessionToken);
  if (existing && existing.user_id !== userId) rejectLine(409, "account_mismatch");
- // Reuse a valid same-user Condola session across entry and QR/invite paths. Never mint a second one.
- if (existing) {
+ // Reuse a valid same-user LINE session across entry and QR/invite paths. Never mint a second one.
+ const current = existing ? await reusableLineSessionOn(c, existing.id, f, userId) : null;
+ if (current?.reusable) {
   if (f.entry_unified) await rememberLineSessionOn(c, sessionToken!, f.id, identityId);
   return sessionToken!;
  }
- // B-041 S-a2.4: the verified LINE flow names the persona/company; a LINE context also needs the identity's
- // active owner (none while owner adoption is OFF, so no context until S-a2.5 lineage).
- const token = await createSessionOn(c, userId, false, meta, { lineage: { method: "line", identityId }, hint: { role: f.persona, orgId: f.org_id } });
- await c.query(`INSERT INTO app.b033_line_sessions(session_id,identity_id,flow_id)
-  SELECT id,$2,$3 FROM auth_sessions WHERE token_hash=$1`, [lineHash(token), identityId, f.id]);
+ // B-041 S-a2.4/S-a2.5: the verified LINE flow names the persona/company and carries the proof's owner lineage (none
+ // while owner adoption is OFF: no context). The projection is written with that lineage; an owner row without it
+ // fails closed (P0033, app.line_session_lineage_guard).
+ // S-a2.5: a same-user Email session (or a LINE session of another lineage or context) is ROTATED, never reused: a new
+ // LINE session with the superseded session's expiry (the sign-in lifetime is unchanged), the superseded session's
+ // recent step-up evidence carried over (the person keeps what they proved in this browser), then the superseded
+ // context and session revoked; the caller replaces the browser cookie with the returned token.
+ const token = await createSessionOn(c, userId, false, meta, {
+  lineage: { method: "line", identityId, flowId: f.id, ownerId: f.b041_owner_id ?? null, ownerGeneration: f.b041_owner_generation ?? null },
+  hint: { role: f.persona, orgId: f.org_id },
+ }, existing ? { expiresAt: current!.expires_at } : {});
+ if (existing) {
+  await c.query(`INSERT INTO app.b033_line_stepups(session_id,authenticated_at,mfa_verified,credential_hash)
+   SELECT s.id,u.authenticated_at,u.mfa_verified,u.credential_hash FROM app.b033_line_stepups u
+   JOIN auth_sessions s ON s.token_hash=$2 WHERE u.session_id=$1::uuid`, [existing.id, lineHash(token)]);
+  await c.query("UPDATE app.session_contexts SET revoked_at=now(), revision=revision+1 WHERE session_id=$1::uuid AND revoked_at IS NULL", [existing.id]);
+  await c.query("UPDATE auth_sessions SET revoked_at=now() WHERE id=$1::uuid AND revoked_at IS NULL", [existing.id]);
+ }
  await auditOn(c, f, userId, "line_sign_in");
  if (f.entry_unified) await rememberLineSessionOn(c, token, f.id, identityId);
  return token;

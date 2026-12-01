@@ -65,7 +65,9 @@ test("every session mint passes through createSessionOn, which writes the contex
   assert.equal(sources.match(/INSERT INTO auth_sessions/g)?.length, 1, "one Email/LINE insert site");
   assert.match(auth, /createSession\(saved\.userId, true, meta, \{ hint: \{ role: kind, orgId: row\.org_id \} \}\)/);
   assert.match(auth, /createSession\(userId, true, meta, \{ hint: \{ role: "staff", orgId: row\.org_id \} \}\)/);
-  assert.match(read("src/server/line/login-link.ts"), /createSessionOn\(c, userId, false, meta, \{ lineage: \{ method: "line", identityId \}, hint: \{ role: f\.persona, orgId: f\.org_id \} \}\)/);
+  // Spec-Change: DESIGN-r3 §3/§4/§10 B-041 S-a2.5: the LINE mint carries the verified flow and its proof lineage (owner,
+  // generation), and a rotation keeps the superseded session's expiry.
+  assert.match(read("src/server/line/login-link.ts"), /createSessionOn\(c, userId, false, meta, \{\n  lineage: \{ method: "line", identityId, flowId: f\.id, ownerId: f\.b041_owner_id \?\? null, ownerGeneration: f\.b041_owner_generation \?\? null \},\n  hint: \{ role: f\.persona, orgId: f\.org_id \},\n \}/);
 });
 
 test("mint context: pick (and lock a staff member row) before the session INSERT, then one guarded INSERT; nothing without a method", async () => {
@@ -75,17 +77,22 @@ test("mint context: pick (and lock a staff member row) before the session INSERT
   assert.equal(await pickMintContextOn(client, "u", { lineage: { method: "none" } }), null);
   assert.deepEqual(calls, []);
   assert.equal(await pickMintContextOn(client, "u"), null, "no unambiguous grant");
-  assert.deepEqual(calls[0][1], ["u", null, null, "email", null]);
+  // Spec-Change: DESIGN-r3 §3/§4/§10 B-041 S-a2.5: the pick also binds the LINE proof's owner and generation ($6, $7).
+  assert.deepEqual(calls[0][1], ["u", null, null, "email", null, null, null]);
   assert.match(calls[0][0], /app\.b041_account_grants\(\$1::uuid\)/);
   assert.match(calls[0][0], /\(SELECT count\(\*\) FROM g\)=1/, "no hint: only an unambiguous single grant");
   assert.doesNotMatch(calls[0][0], /unit_id|lease_id/, "the mint never selects a unit or lease");
   rows = [{ active_role: "staff", org_id: ORG, environment: "live", member_id: "m", owner_id: null, owner_generation: null }];
   const pick = await pickMintContextOn(client, "u", { hint: { role: "staff", orgId: ORG } });
-  assert.deepEqual(calls[1][1], ["u", "staff", ORG, "email", null]);
+  assert.deepEqual(calls[1][1], ["u", "staff", ORG, "email", null, null, null]);
   assert.deepEqual(calls[2], ["SELECT status::text='active' AS ok FROM public.org_members WHERE id=$1::uuid FOR SHARE", ["m"]], "member lock before the session INSERT");
   assert.deepEqual(pick, { role: "staff", orgId: ORG, environment: "live", memberId: "m", ownerId: null, ownerGeneration: null, method: "email" });
   await pickMintContextOn(client, "u", { lineage: { method: "line", identityId: "i" }, hint: { role: "tenant", orgId: ORG } });
-  assert.deepEqual(calls[3][1], ["u", "tenant", ORG, "line", "i"]);
+  assert.deepEqual(calls[3][1], ["u", "tenant", ORG, "line", "i", null, null]);
+  await pickMintContextOn(client, "u", { lineage: { method: "line", identityId: "i", ownerId: "o", ownerGeneration: "2" }, hint: { role: "tenant", orgId: ORG } });
+  const owned = (calls as [string, unknown[]][]).filter(([, params]) => params.length === 7).at(-1)!;
+  assert.deepEqual(owned[1], ["u", "tenant", ORG, "line", "i", "o", "2"]);
+  assert.match(owned[0], /o\.id=\$6::uuid AND o\.generation=\$7::bigint/, "the proof's owner and generation, not a fresh lookup");
   calls.length = 0; rows = [{ revision: "1" }];
   assert.equal(await insertMintContextOn(client, "s", "u", null), null);
   assert.deepEqual(calls, []);

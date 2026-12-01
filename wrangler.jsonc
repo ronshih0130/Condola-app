@@ -41,7 +41,7 @@
         "MAIL_PROVIDER": "cloudflare",
         "ESIGN_V3_MAIL_ENABLED": "false"
       },
-      "send_email": [{ "name": "EMAIL", "remote": true, "allowed_destination_addresses": ["probe@example.invalid", "airontech.co@gmail.com"] }],
+      "send_email": [{ "name": "EMAIL", "remote": true }],
       "secrets": {
         "required": [
           "DATABASE_URL",

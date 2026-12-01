@@ -117,6 +117,11 @@ test("PLT-34 S-a1: added legacy columns are nullable, default-free and legacy in
 });
 
 test("PLT-34 S-a1: every lineage/member/projection tuple rejects partial values; audit checks preserve independent snapshots", async () => {
+  // Spec-Change: DESIGN-r3 §3/§4/§10 B-041 S-a2.5. The challenge and LINE-session lineage guards (BEFORE row
+  // triggers) run ahead of CHECK/FK enforcement, so this DDL-shape proof disables them inside its rolled-back
+  // transaction, as for the S-a2.2 guards below. The guards are proven in b041-sa2-5-lineage.integration.test.ts.
+  await db.query("ALTER TABLE public.auth_challenges DISABLE TRIGGER auth_challenge_lineage_guard");
+  await db.query("ALTER TABLE app.b033_line_sessions DISABLE TRIGGER line_session_lineage_guard");
   const f = await fixture();
   const dangling = randomUUID();
   for (const [table, key, id] of [
@@ -159,6 +164,9 @@ test("PLT-34 S-a1: new-table CHECKs and every foundation FK enforce the designed
   // transaction. The guards are proven in b041-sa2-2-primitives.integration.test.ts.
   await db.query("ALTER TABLE app.staff_line_bindings DISABLE TRIGGER b041_staff_binding_guard");
   await db.query("ALTER TABLE app.session_contexts DISABLE TRIGGER b041_session_context_guard");
+  // Spec-Change: DESIGN-r3 §3/§4/§10 B-041 S-a2.5: likewise the challenge and LINE-session lineage guards.
+  await db.query("ALTER TABLE public.auth_challenges DISABLE TRIGGER auth_challenge_lineage_guard");
+  await db.query("ALTER TABLE app.b033_line_sessions DISABLE TRIGGER line_session_lineage_guard");
   const f = await fixture();
   const member = (await db.query("SELECT id FROM public.org_members WHERE org_id=$1 AND user_id=$2", [ORG_ID, USERS.admin])).rows[0].id;
   const owner = (await db.query(`INSERT INTO app.line_identity_owners(provider_namespace,provider_user_hash,hash_version,principal_snapshot,live_user_id)

@@ -61,6 +61,12 @@ test("migration manifest includes every changed SQL file and classifies unsafe c
     assert.match(sa23, /\| A \| no \|/);
     assert.match(sa23, /retiring the seed 33 channel\+hash and seed 101 hash keys/);
     assert.match(sa23, /with no owner rows every result is unchanged/);
+    // B-041 S-a2.5: lineage guards on existing tables and two redefinitions are not add-only.
+    const sa25 = manifest.split("\n").find(line => line.startsWith("| 20261201090000_b041_sa2_5_lineage.sql |"));
+    assert.ok(sa25);
+    assert.match(sa25, /\| A \| no \|/);
+    assert.match(sa25, /app\.line_session_lineage_guard/);
+    assert.match(sa25, /with no owner rows \(owner adoption OFF everywhere\) every existing LINE and Email result is unchanged/i);
     // B-041 S-a2.4: shadow-mode read-only accessors; new EXECUTE grants are not add-only.
     const sa24 = manifest.split("\n").find(line => line.startsWith("| 20261130140000_b041_sa2_4_session_context.sql |"));
     assert.ok(sa24);
