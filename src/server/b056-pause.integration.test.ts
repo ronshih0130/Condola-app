@@ -250,7 +250,9 @@ const CLASSIFIED: Record<string, Entry> = {
   // authorise no acting user and grant nothing; pause/admission belongs to the S-a2 context accessors. Not executable
   // by any API role; 'active' literals = member status + owner state.
   "app.b041_staff_binding_guard()": { cls: "not_a_caller_grant", active: 2, guarded: 0, fp: "9b66913c345d90e9bd9e0e3df6a1381d" },
-  "app.b041_session_context_guard()": { cls: "not_a_caller_grant", active: 2, guarded: 0, fp: "75f7693ba5e614619b2bd9ec212af972" },
+  // Spec-Change: DESIGN-r3 §3/§4/§10 B-041 S-a2.5 redefines the context guard (a LINE context needs its LINE projection at
+  // the same owner lineage; a non-LINE context never sits on one). No new 'active' literal; same class and counts.
+  "app.b041_session_context_guard()": { cls: "not_a_caller_grant", active: 2, guarded: 0, fp: "d92ada5625eefc313610ef95ed8e10f2" },
   // B-041 S-a2.4: the principal's current grants; its staff grant is an active, unpaused live membership. Reached
   // through the read-only context accessor app.b041_session_context() (authenticated EXECUTE; shadow mode).
   "app.b041_account_grants(p_user uuid)": { cls: "predicate", active: 1, guarded: 1, fp: "6d39ec740441fe10564937e726294375" },
