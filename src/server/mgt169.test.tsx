@@ -83,7 +83,7 @@ test("MGT-169-AC2/AC4 command: required, at most 500 characters (code points), r
   const emoji = "🙂".repeat(REJECT_REASON_MAX);
   assert.equal(emoji.length, 1000); assert.equal(reasonLength(emoji), 500);
   assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: ` ${emoji} ` }, { available: yes, reject: reject as never }), { ok: true });
-  assert.deepEqual(calls.at(-1)?.slice(1), [id(7), emoji, { quiet: true, bell: false }], "Codex r1 #1: the 3.0 path always asks for the quiet writer (J3 bell: the bell stays out while its title is the placeholder)");
+  assert.deepEqual(calls.at(-1)?.slice(1), [id(7), emoji, { quiet: true, bell: true }], "Codex r1 #1: the 3.0 path always asks for the quiet writer (J3 bell: with the approved 3.0 bell row)");
   const failing = (key: string) => async () => { throw new FlowError(key); };
   assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: "r" }, { available: yes, reject: failing("errors.paymentChangedByTenant") }), { ok: false, reason: "changed" });
   assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: "r" }, { available: yes, reject: failing("errors.generic") }), { ok: false, reason: "failed" });

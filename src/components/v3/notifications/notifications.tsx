@@ -19,8 +19,8 @@ export type NotificationParty = "o" | "t" | "v" | "m";
 /** The owner and vendor shells already draw 「通知」 as the page's sand-lead h1 (OV-SH-PHONE); tenant and staff do not. */
 const ownHeading = (party: NotificationParty) => party === "t" || party === "m";
 
-/** A row's fixed title by kind. MGT-169 J3 bell: a rejected report uses the approved 3.0 title once it exists
- * (MGT169_BELL_TITLE_PLACEHOLDER); until then, and for every other kind, the existing B-028 kind label. */
+/** A row's fixed title by kind on 3.0. MGT-169 J3 bell: a rejected report reads 「繳款回報未通過」 (MGT169_BELL_TITLE; the
+ * pre-3.0 「付款回報已退回」 is not used on 3.0); every other kind keeps the existing B-028 kind label. */
 export function bellKindTitle(kind: CenterKind, locale: Locale, titles?: Parameters<typeof rejectedReportBellTitle>[1]) {
   return (kind === "payment_rejected" ? rejectedReportBellTitle(locale, titles) : null) ?? centerCopy(locale).kinds[kind];
 }

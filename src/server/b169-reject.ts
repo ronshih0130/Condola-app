@@ -17,7 +17,7 @@ import { rejectedReportBellReady } from "../i18n/lanes/brand-v3-mgt169";
  * P-MGR / P-ACC) and its B-117 race refusal, and never produces a notification event, whatever the notification flags
  * say (P56). J3 bell (TEN-53-AC7; Ron 2026-11-30 「B」): with `bell` it also opens the B-028 center ticket, the payer's
  * in-app bell row under notification_center_v2, and nothing an outbound sender reads (mgt169-bell.integration.test.ts).
- * `bell` defaults to rejectedReportBellReady(): OFF until the 3.0 bell title is approved (MGT169_BELL_TITLE_PLACEHOLDER).
+ * `bell` defaults to rejectedReportBellReady(): ON while the approved 3.0 title is set (MGT169_BELL_TITLE, 「繳款回報未通過」).
  * Under payment_results_v2 (B-010 requires a result source event) it is refused before the writer runs, and the panel
  * does not offer 不通過 there (quietRejectAvailable); the writer's own check is a backstop whose context row is rolled back.
  * The tenant reads the result on 繳款 and 首頁 (TEN-53-AC5).

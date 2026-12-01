@@ -6,6 +6,7 @@ import { Client } from "pg";
 import { buildStoredConsent } from "./consent";
 import { recordPayment, rejectPayment } from "./domain";
 import { rejectReport } from "./b169-reject";
+import { rejectedReportBellReady } from "../i18n/lanes/brand-v3-mgt169";
 import { useEmailBinding as setEmailBinding } from "./mail"; // not a React hook; aliased for react-hooks/rules-of-hooks
 import { createCaptureAdapter, runDeliveryAttempts } from "./notification-delivery";
 import { centerSessionItems, centerSessionOpen, centerSessionPage } from "./notification-center";
@@ -194,7 +195,8 @@ test("J3 bell (P56): with every delivery / send flag and gate ON, the 3.0 不通
     t.diagnostic(`senders before the rejection (seed drain): captured ${spies.captured}, LINE ${spies.line}, resolved ${spies.resolved}, email ${spies.email}, network ${spies.network.length}`);
     const before = await fingerprint();
     const reason = "金額是 NT$500，本月應繳 NT$1,000，請補繳差額後重新回報。";
-    assert.deepEqual(await rejectReport(manager, { paymentId: id, reason }, { bell: true }), { ok: true });
+    assert.equal(rejectedReportBellReady(), true, "the approved title is set, so the default 3.0 不通過 carries the bell");
+    assert.deepEqual(await rejectReport(manager, { paymentId: id, reason }), { ok: true });
     const after = await fingerprint();
     const diff = changed(before, after);
     t.diagnostic(`tables changed by the 3.0 不通過 with the bell: ${diff.join(", ")}`);
@@ -226,7 +228,7 @@ test("J3 bell (P56): with every delivery / send flag and gate ON, the 3.0 不通
       assert.equal([...seen.v3, ...seen.legacy].filter(i => i.kind === "payment_rejected").length, 0, `${who} sees no rejected-report row`);
     }
     // A retry after a lost reply is a success with no second bell row.
-    assert.deepEqual(await rejectReport(manager, { paymentId: id, reason }, { bell: true }), { ok: true });
+    assert.deepEqual(await rejectReport(manager, { paymentId: id, reason }), { ok: true });
     assert.equal((await db.query<{ n: number }>("SELECT count(*)::int n FROM app.b017_occurrences WHERE payment_id = $1", [id])).rows[0].n, 1);
   }));
   await setFlags(on, false);
@@ -242,13 +244,13 @@ test("J3 bell (RLS): no client role can read or write the bell tables; rows reac
   }
 });
 
-test("J3 bell: with the bell placeholder (default), the 3.0 不通過 writes no bell row even with every flag ON", async () => {
+test("J3 bell: a 3.0 不通過 without the bell (bell: false) writes no bell row even with every flag ON", async () => {
   const on = await allSendFlagsOn();
   await withEnvGates(async () => {
     const f = await lease();
     const id = await report(f.payer.s, f.lease);
     const before = await fingerprint();
-    assert.deepEqual(await rejectReport(manager, { paymentId: id, reason: "Synthetic" }), { ok: true });
+    assert.deepEqual(await rejectReport(manager, { paymentId: id, reason: "Synthetic" }, { bell: false }), { ok: true });
     assert.deepEqual(changed(before, await fingerprint()).filter(t => !["public.payments", "public.audit_log", "app.usage_events"].includes(t)), [], "only the payment and its audit row changed");
     assert.equal((await bell(f.payer.s)).v3.length, 0);
   });
@@ -261,7 +263,7 @@ test("J3 bell: with payment_results_v2 ON as well (truly every flag), the 3.0 �
     const f = await lease();
     const id = await report(f.payer.s, f.lease);
     const before = await fingerprint();
-    assert.deepEqual(await rejectReport(manager, { paymentId: id, reason: "Synthetic" }, { bell: true }), { ok: false, reason: "failed" });
+    assert.deepEqual(await rejectReport(manager, { paymentId: id, reason: "Synthetic" }), { ok: false, reason: "failed" });
     assert.deepEqual(changed(before, await fingerprint()), [], "no table changed");
     assert.deepEqual(spies.network, []);
     assert.equal(spies.email, 0);

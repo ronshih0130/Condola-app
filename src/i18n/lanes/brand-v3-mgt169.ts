@@ -105,16 +105,17 @@ export const fill = (text: string, vars: Record<string, string | number>) =>
 
 /**
  * MGT-169 J3 bell (TEN-53-AC7; Ron 2026-11-30 「B」): the tenant bell-list title of a rejected payment report in 3.0.
- * PLACEHOLDER, NOT APPROVED (P52). The hub has no approved 3.0 title for this row: TEN-53-AC7 only says the bell shows
- * the result, and the B-028 kind label 「付款回報已退回」 (lanes/notification-center.ts) predates 3.0 and appears in no
- * story or screens row. The question is with the Design Session. While the zh-TW value is null, the 3.0 不通過 writes
- * no bell row (rejectedReportBellReady) and the 3.0 list keeps today's label for any legacy row. Once a title is
- * approved, put it here verbatim; the bell then opens with no other change.
+ * APPROVED: Ron 2026-11-30, relayed by the Design Session, verbatim 「A 「繳款回報未通過」 (Recommended)」 (hub stories.md
+ * § MGT-169 build clarifications, "Bell for a rejected report", hub a2ea9a5f). The sub-line stays 「{物件}・{多久前}」 and
+ * the row opens 繳款. The pre-3.0 kind label 「付款回報已退回」 (lanes/notification-center.ts) is not used on 3.0 and is
+ * left unchanged where it already is (the legacy center page). Recipients: the payer only, as B-028 does now (Ron
+ * 「A 只給回報的人 (Recommended)」). EN is the Design Session's draft and waits for an EN review before any EN release.
+ * The value type keeps null so a locale can be withdrawn: the 3.0 不通過 writes the bell row only while zh-TW is set.
  */
-export const MGT169_BELL_TITLE_PLACEHOLDER: Readonly<Record<Locale, string | null>> = { "zh-TW": null, en: null };
-/** The approved 3.0 bell title of a rejected report, or null while it is still the placeholder. */
-export const rejectedReportBellTitle = (locale: Locale, titles: Readonly<Record<Locale, string | null>> = MGT169_BELL_TITLE_PLACEHOLDER) =>
+export const MGT169_BELL_TITLE: Readonly<Record<Locale, string | null>> = { "zh-TW": "繳款回報未通過", en: "Payment report not approved" };
+/** The approved 3.0 bell title of a rejected report (null only if a locale's title were withdrawn). */
+export const rejectedReportBellTitle = (locale: Locale, titles: Readonly<Record<Locale, string | null>> = MGT169_BELL_TITLE) =>
   titles[locale] ?? null;
-/** The 3.0 不通過 adds the tenant's bell row only once the zh-TW title is approved (the pilot is zh-TW). */
-export const rejectedReportBellReady = (titles: Readonly<Record<Locale, string | null>> = MGT169_BELL_TITLE_PLACEHOLDER) =>
+/** The 3.0 不通過 adds the tenant's bell row only while the zh-TW title is approved (the pilot is zh-TW). */
+export const rejectedReportBellReady = (titles: Readonly<Record<Locale, string | null>> = MGT169_BELL_TITLE) =>
   rejectedReportBellTitle("zh-TW", titles) !== null;
