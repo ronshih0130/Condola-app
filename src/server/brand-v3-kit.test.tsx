@@ -11,6 +11,7 @@ import v2 from "../brand/v2/tokens.json";
 import v3 from "../brand/v3/tokens.json";
 import { execFileSync } from "node:child_process";
 import { KIT_GALLERY_ROUTE, KIT_LAYOUT_ANCHOR, KIT_LAYOUT_BASE, KIT_LAYOUT_EDIT, KIT_LAYOUT_PATH, withoutKitGalleryLayoutEdit } from "./kit-gallery-reviewed-edits";
+import { launchMountedBrowser } from "./mounted-browser";
 import { B169_BILLS_ROUTE, B169_LAYOUT_ANCHOR, B169_LAYOUT_EDIT, withoutB169LayoutEdit } from "./b169-reviewed-edits";
 import { kitGalleryAdmitted } from "../components/v3/kit/admission";
 
@@ -229,7 +230,7 @@ async function open(t: { skip: (message: string) => void }, width: number, mode 
     const system = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
     const executablePath = existsSync(chromium.executablePath()) ? undefined : existsSync(system) ? system : null;
     if (executablePath === null) { t.skip("No local Chromium or Chrome for the mounted components gallery test"); return null; }
-    browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
+    browser = await launchMountedBrowser();
   }
   const page = await browser.newPage({ viewport: { width, height: 900 } });
   const html = `<!doctype html><html lang="zh-Hant-TW" data-brand="v2" data-brand-v3="1"><head><title>kit</title><style>${cssStack()}</style></head><body><main id="root"></main></body></html>`;
