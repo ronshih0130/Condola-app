@@ -5,7 +5,7 @@ import { Client } from "pg";
 import { completeSecondFactor, createSession, signIn } from "./auth";
 import { DEMO_PASSWORD } from "./demo-password";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
-import { createLineFlow, exchangeLineSession, lineSessionOn, lineTransaction, randomProof, type LineFlow } from "./line/login-link";
+import { createLineFlow, exchangeLineSession, lineSessionOn, lineTransaction, randomProof, unlinkLine, type LineFlow } from "./line/login-link";
 import { lineHash } from "./line/login-token";
 import { providerUserHash } from "./line/webhook";
 import { resetAndSeed } from "./seed";
@@ -109,6 +109,16 @@ async function verifiedFlow(hash: string, org = A, lineage?: { owner: string; ge
 async function lineChallenge(user: string, flow: string, ownerId: string, generation: number, purpose: "2fa" | "enroll" = "2fa", secret: string | null = null) {
   return (await db.query(`INSERT INTO auth_challenges(user_id,purpose,remember,totp_secret,expires_at,b041_auth_method,b041_owner_id,b041_owner_generation,b041_flow_id)
     VALUES($1,$2,false,$3,now()+interval '10 minutes','line',$4,$5,$6) RETURNING id::text`, [user, purpose, secret, ownerId, generation, flow])).rows[0].id as string;
+}
+/**
+ * A live company-A tenant portal link from `ident` to the person's tenant contact (the link a LINE MFA completion
+ * revalidates). Replaces any earlier link of that contact on this channel.
+ */
+async function portalLink(user: string, ident: string) {
+  const contact = (await db.query("SELECT id FROM contacts WHERE org_id=$1 AND user_id=$2 AND is_tenant AND archived_at IS NULL ORDER BY id LIMIT 1", [A, user])).rows[0].id as string;
+  await db.query("DELETE FROM line_account_links WHERE contact_id=$1 AND line_channel_id=$2", [contact, channel]);
+  return (await db.query(`INSERT INTO line_account_links(org_id,contact_id,line_channel_id,login_identity_id,persona,status,identity_verified_at,linked_at)
+    VALUES($1,$2,$3,$4,'tenant','linked',now(),now()) RETURNING id::text`, [A, contact, channel, ident])).rows[0].id as string;
 }
 /** Wraps a statement the DB must reject in a rolled-back transaction. */
 async function rejects(sql: string, args: unknown[], code: string, message?: string) {
@@ -263,7 +273,10 @@ test("§10 generic MFA cannot invent lineage: a challenge with no recorded metho
 
 // ---------------------------------------------------------------- LINE MFA lineage
 test("§10 LINE MFA: lineage is immutable and checked when the challenge opens (verified flow, active owner of that principal at that generation)", async () => {
-  const hash = hex(), mine = await owner(USERS.tenant2, hash), flow = await verifiedFlow(hash);
+  // Spec-Change: the flow is now stamped with its LINE proof lineage (owner, generation 1). Before the r1 fix the guard
+  // ignored the flow's lineage, so an unstamped (NULL-lineage) flow opened a LINE challenge from the current owner alone
+  // (S-a2.5 review r1 finding 2; DESIGN-r3 §3/§4 "MFA lineage": the proof's lineage, fail closed when missing).
+  const hash = hex(), mine = await owner(USERS.tenant2, hash), flow = await verifiedFlow(hash, A, { owner: mine, generation: 1 });
   const other = hex(), theirs = await owner(USERS.tenant, other);
   const ok = await lineChallenge(USERS.tenant2, flow, mine, 1);
   assert.deepEqual(await challenge(ok), { purpose: "2fa", method: "line", owner: mine, generation: "1", flow });
@@ -272,11 +285,18 @@ test("§10 LINE MFA: lineage is immutable and checked when the challenge opens (
   await rejects(insert, [USERS.tenant2, "line", mine, 2, flow], "P0033", "identity_conflict"); // stale generation
   await rejects(insert, [USERS.tenant, "line", mine, 1, flow], "P0033", "identity_conflict"); // another principal
   await rejects(insert, [USERS.tenant2, "line", theirs, 1, flow], "P0033", "identity_conflict"); // owner of another hash
-  await rejects(insert, [USERS.tenant2, "line", mine, 1, await verifiedFlow(other)], "P0033", "identity_conflict");
+  await rejects(insert, [USERS.tenant2, "line", mine, 1, await verifiedFlow(other, A, { owner: mine, generation: 1 })], "P0033", "identity_conflict");
   await rejects(insert, [USERS.tenant2, "email", null, null, flow], "42501"); // a non-LINE method names no flow
   const unverified = (await db.query(`INSERT INTO app.b033_line_flows(flow_hash,kind,line_channel_id,persona,state_hash,nonce_hash,expires_at,org_id)
     VALUES($1,'login',$2,'tenant',$1,$1,now()+interval '5 minutes',$3) RETURNING id`, [hex(), channel, A])).rows[0].id;
   await rejects(insert, [USERS.tenant2, "line", mine, 1, unverified], "P0033", "identity_conflict");
+  // The proof lineage comes from the flow, never from the current owner: an unstamped flow, one stamped for another
+  // owner, or one stamped Email is refused even though the owner is active at the named generation.
+  await rejects(insert, [USERS.tenant2, "line", mine, 1, await verifiedFlow(hash)], "P0033", "identity_conflict");
+  await rejects(insert, [USERS.tenant2, "line", mine, 1, await verifiedFlow(hash, A, { owner: theirs, generation: 1 })], "P0033", "identity_conflict");
+  const emailFlow = (await db.query(`INSERT INTO app.b033_line_flows(flow_hash,kind,line_channel_id,persona,state_hash,nonce_hash,expires_at,org_id,verified_hash,verified_at,return_path,b041_auth_method)
+    VALUES($1,'login',$2,'tenant',$1,$1,now()+interval '5 minutes',$3,$4,now(),'/t','email') RETURNING id::text`, [hex(), channel, A, hash])).rows[0].id;
+  await rejects(insert, [USERS.tenant2, "line", mine, 1, emailFlow], "P0033", "identity_conflict");
   for (const set of ["b041_auth_method='email',b041_owner_id=NULL,b041_owner_generation=NULL,b041_flow_id=NULL", `user_id='${USERS.tenant}'`, "purpose='enroll'"]) {
     await rejects(`UPDATE auth_challenges SET ${set} WHERE id=$1`, [ok], "42501", "B041 challenge lineage immutable");
   }
@@ -285,9 +305,38 @@ test("§10 LINE MFA: lineage is immutable and checked when the challenge opens (
   await rejects(insert, [USERS.tenant2, "line", mine, 1, flow], "P0033", "identity_conflict"); // retired owner
 });
 
+test("§10 LINE MFA (r1 finding 2): a stale stamped flow cannot open a challenge at the owner's CURRENT generation, and the flow binding is rechecked at completion", async () => {
+  const { secret } = await mfa(USERS.tenant2);
+  const hash = hex(), ident = await identity(USERS.tenant2, hash), mine = await owner(USERS.tenant2, hash, 2);
+  await portalLink(USERS.tenant2, ident);
+  const insert = `INSERT INTO auth_challenges(user_id,purpose,expires_at,b041_auth_method,b041_owner_id,b041_owner_generation,b041_flow_id)
+    VALUES($1,'2fa',now()+interval '10 minutes','line',$2,$3,$4)`;
+  const stale = await verifiedFlow(hash, A, { owner: mine, generation: 1 });
+  await rejects(insert, [USERS.tenant2, mine, 2, stale], "P0033", "identity_conflict"); // flow gen 1 <> challenge gen 2 (owner is at 2)
+  await rejects(insert, [USERS.tenant2, mine, 1, stale], "P0033", "identity_conflict"); // flow gen 1 = challenge gen 1, owner moved on
+  await rejects(insert, [USERS.tenant2, mine, 2, await verifiedFlow(hash)], "P0033", "identity_conflict"); // NULL flow lineage
+  // A flow whose stamped lineage changes after the challenge opened no longer proves it: no session, nothing consumed.
+  const flow = await verifiedFlow(hash, A, { owner: mine, generation: 2 });
+  const id = await lineChallenge(USERS.tenant2, flow, mine, 2);
+  await db.query("UPDATE app.b033_line_flows SET b041_auth_method=NULL,b041_owner_id=NULL,b041_owner_generation=NULL WHERE id=$1", [flow]);
+  const before = await count("SELECT count(*)::int n FROM auth_sessions WHERE user_id=$1", [USERS.tenant2]);
+  assert.deepEqual(await completeSecondFactor(id, totpCode(secret), meta), { ok: false, error: "invalid" });
+  assert.equal(await count("SELECT count(*)::int n FROM auth_sessions WHERE user_id=$1", [USERS.tenant2]), before);
+  assert.ok(await challenge(id), "challenge kept");
+  await db.query("UPDATE app.b033_line_flows SET b041_auth_method='line',b041_owner_id=$2,b041_owner_generation=1 WHERE id=$1", [flow, mine]);
+  assert.deepEqual(await completeSecondFactor(id, totpCode(secret), meta), { ok: false, error: "invalid" }, "flow restamped at another generation");
+  await db.query("UPDATE app.b033_line_flows SET b041_owner_generation=2 WHERE id=$1", [flow]);
+  assert.ok((await completeSecondFactor(id, totpCode(secret), meta)).ok, "exact flow lineage again: signs in");
+});
+
 test("§10 LINE MFA: TOTP completion mints the session with its LINE projection and LINE context at the proof generation (lineage survives MFA)", async () => {
   const { secret } = await mfa(USERS.tenant2);
-  const hash = hex(), ident = await identity(USERS.tenant2, hash), mine = await owner(USERS.tenant2, hash, 4), flow = await verifiedFlow(hash);
+  // Spec-Change: the fixture now stamps the flow with its proof lineage (generation 4) and gives the identity a live
+  // company-A tenant portal link. Before the r1 fix this case passed with an unstamped flow and no portal link at all;
+  // both are now required (S-a2.5 review r1 findings 1 and 2; DESIGN-r3 §3/§4 "MFA lineage", §10 MFA/session).
+  const hash = hex(), ident = await identity(USERS.tenant2, hash), mine = await owner(USERS.tenant2, hash, 4);
+  const flow = await verifiedFlow(hash, A, { owner: mine, generation: 4 });
+  await portalLink(USERS.tenant2, ident);
   const id = await lineChallenge(USERS.tenant2, flow, mine, 4);
   const done = await completeSecondFactor(id, totpCode(secret), meta);
   assert.ok(done.ok, JSON.stringify(done));
@@ -301,7 +350,10 @@ test("§10 retire while a TOTP, backup-code or enrolment challenge waits: no ses
   const { secret, codes } = await mfa(USERS.tenant2);
   const sessions = () => count("SELECT count(*)::int n FROM auth_sessions WHERE user_id=$1", [USERS.tenant2]);
   for (const kind of ["totp", "backup", "enroll", "unlinked"] as const) {
-    const hash = hex(), ident = await identity(USERS.tenant2, hash), mine = await owner(USERS.tenant2, hash), flow = await verifiedFlow(hash);
+    // Spec-Change: stamped flow + live portal link (r1 findings 1 and 2), so each refusal is for the stated reason only.
+    const hash = hex(), ident = await identity(USERS.tenant2, hash), mine = await owner(USERS.tenant2, hash);
+    const flow = await verifiedFlow(hash, A, { owner: mine, generation: 1 });
+    await portalLink(USERS.tenant2, ident);
     const enrolSecret = randomBase32();
     const id = await lineChallenge(USERS.tenant2, flow, mine, 1, kind === "enroll" ? "enroll" : "2fa", kind === "enroll" ? enrolSecret : null);
     if (kind === "unlinked") await db.query("UPDATE app.b033_line_identities SET status='revoked',unlinked_at=now() WHERE id=$1", [ident]);
@@ -314,6 +366,53 @@ test("§10 retire while a TOTP, backup-code or enrolment challenge waits: no ses
     assert.equal(await count("SELECT count(*)::int n FROM user_mfa WHERE user_id=$1 AND totp_secret=$2 AND $3=ANY(backup_code_hashes)", [USERS.tenant2, secret, sha(codes[2])]), 1,
       `${kind}: factor and backup code untouched`);
   }
+});
+
+test("§10 LINE MFA (r1 finding 1): portal unlink before completion refuses the session; completion first, then unlink, both succeed", async () => {
+  const { secret } = await mfa(USERS.tenant2);
+  const sessions = () => count("SELECT count(*)::int n FROM auth_sessions WHERE user_id=$1", [USERS.tenant2]);
+  const opened = async () => {
+    const hash = hex(), ident = await identity(USERS.tenant2, hash), mine = await owner(USERS.tenant2, hash, 3);
+    const link = await portalLink(USERS.tenant2, ident);
+    return { link, id: await lineChallenge(USERS.tenant2, await verifiedFlow(hash, A, { owner: mine, generation: 3 }), mine, 3) };
+  };
+  // Staff unlink through the real gateway (identity FOR UPDATE -> link UPDATE); identity, owner and grant stay valid.
+  const staff = await createSession(USERS.manager, false, meta, { hint: { role: "staff", orgId: A } });
+  // Unlink first: completion with a valid TOTP mints nothing and consumes nothing.
+  const first = await opened();
+  assert.deepEqual(await unlinkLine(first.link, staff, "staff_request"), { status: "unlinked" });
+  let before = await sessions();
+  assert.deepEqual(await completeSecondFactor(first.id, totpCode(secret), meta), { ok: false, error: "invalid" });
+  assert.equal(await sessions(), before, "no session after the portal link was removed");
+  assert.ok(await challenge(first.id), "challenge kept");
+  // Unlink commits while the completion waits on the identity row: the completion re-reads the link and refuses.
+  const race = await opened();
+  const other = new Client({ connectionString: clone!.url });
+  await other.connect();
+  try {
+    await other.query("BEGIN");
+    await other.query("SELECT id FROM app.b033_line_identities WHERE id=(SELECT login_identity_id FROM line_account_links WHERE id=$1) FOR UPDATE", [race.link]);
+    await other.query("UPDATE line_account_links SET status='unlinked',unlinked_at=now(),notification_opt_in=false WHERE id=$1", [race.link]);
+    before = await sessions();
+    const pending = completeSecondFactor(race.id, totpCode(secret), meta);
+    const deadline = Date.now() + 2000;
+    while (!(await count(`SELECT count(*)::int n FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'
+        AND query LIKE '%b033_line_identities%FOR SHARE%'`))) {
+      assert.ok(Date.now() < deadline, "the completion waits on the unlinking transaction");
+      await new Promise(r => setTimeout(r, 20));
+    }
+    await other.query("COMMIT");
+    assert.deepEqual(await pending, { ok: false, error: "invalid" });
+    assert.equal(await sessions(), before, "no session");
+    assert.ok(await challenge(race.id), "challenge kept");
+  } finally { await other.query("ROLLBACK").catch(() => {}); await other.end(); }
+  // Completion first: the session is minted with its LINE context, then the unlink goes ahead normally.
+  const last = await opened();
+  const done = await completeSecondFactor(last.id, totpCode(secret), meta);
+  assert.ok(done.ok, JSON.stringify(done));
+  assert.equal((await context((await sid(tokenOf(done)))!))?.auth_method, "line");
+  assert.deepEqual(await unlinkLine(last.link, staff, "staff_request"), { status: "unlinked" });
+  assert.equal(await count("SELECT count(*)::int n FROM line_account_links WHERE id=$1 AND status='unlinked'", [last.link]), 1);
 });
 
 // ---------------------------------------------------------------- LINE session lineage

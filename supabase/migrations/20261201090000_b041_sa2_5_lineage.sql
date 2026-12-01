@@ -4,8 +4,9 @@
 -- New (trigger functions only, no client EXECUTE):
 --  * app.auth_challenge_lineage_guard on public.auth_challenges: a challenge's provenance (user, purpose, method,
 --    owner, generation, flow) is fixed when it opens and immutable after. A LINE challenge must name a verified
---    LINE flow whose provider identity has the active owner of that principal at the stated generation; any
---    other method names no flow. Email sign-in challenges carry 'email'; no recorded method stays NULL.
+--    LINE flow stamped with exactly that LINE proof lineage (owner and generation; an unstamped flow fails
+--    closed) whose provider identity has the active owner of that principal at that generation; any other
+--    method names no flow. Email sign-in challenges carry 'email'; no recorded method stays NULL.
 --  * app.line_session_lineage_guard on app.b033_line_sessions: a NEW or retargeted LINE projection belongs to its
 --    identity's principal; carries no Email/Google method; never sits on a session whose context is not a LINE
 --    context of the same lineage; and, when the identity's provider hash has an owner row, must carry exactly
@@ -39,8 +40,13 @@ BEGIN
   IF NEW.b041_flow_id IS NOT NULL THEN RAISE EXCEPTION 'B041 challenge lineage' USING ERRCODE='42501'; END IF;
   RETURN NEW;
  END IF;
- SELECT verified_hash,kind INTO f FROM app.b033_line_flows WHERE id=NEW.b041_flow_id;
- IF NOT FOUND OR f.verified_hash IS NULL OR f.kind='esign_identity' THEN
+ -- The challenge carries the verified flow's OWN proof lineage, never one looked up from the current owner: an
+ -- unstamped flow (NULL lineage) or one stamped at another owner or generation fails closed.
+ SELECT verified_hash,kind,b041_auth_method,b041_owner_id,b041_owner_generation INTO f FROM app.b033_line_flows
+  WHERE id=NEW.b041_flow_id;
+ IF NOT FOUND OR f.verified_hash IS NULL OR f.kind='esign_identity' OR f.b041_auth_method IS DISTINCT FROM 'line'
+   OR f.b041_owner_id IS NULL OR f.b041_owner_generation IS NULL
+   OR f.b041_owner_id<>NEW.b041_owner_id OR f.b041_owner_generation<>NEW.b041_owner_generation THEN
   RAISE EXCEPTION 'identity_conflict' USING ERRCODE='P0033';
  END IF;
  PERFORM app.lock_line_owner('line',f.verified_hash);

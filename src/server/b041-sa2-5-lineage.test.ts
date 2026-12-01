@@ -82,3 +82,18 @@ test("B-041 S-a2.5 server lineage: Email challenges say email, MFA completion is
   assert.match(line, /if \(current\?\.reusable\) \{/);
   assert.doesNotMatch(line, /INSERT INTO app\.b033_line_sessions\(session_id,identity_id,flow_id\)\n  SELECT/);
 });
+
+test("B-041 S-a2.5 r1: the challenge guard binds to the flow's own LINE lineage; LINE MFA completion revalidates the portal link", () => {
+  const guard = definition(sql, "auth_challenge_lineage_guard")!;
+  // Finding 2: the flow's stamped method/owner/generation are read and must equal the challenge's (NULL fails closed).
+  assert.match(guard, /SELECT verified_hash,kind,b041_auth_method,b041_owner_id,b041_owner_generation INTO f FROM app\.b033_line_flows/);
+  assert.match(guard, /f\.b041_auth_method IS DISTINCT FROM 'line'\n   OR f\.b041_owner_id IS NULL OR f\.b041_owner_generation IS NULL\n   OR f\.b041_owner_id<>NEW\.b041_owner_id OR f\.b041_owner_generation<>NEW\.b041_owner_generation/);
+  const auth = readFileSync("src/server/auth.ts", "utf8");
+  const complete = auth.slice(auth.indexOf("export async function completeSecondFactor"), auth.indexOf("async function sandboxOnlyAccount"));
+  // ...and the binding is rechecked at completion, before and after the challenge lock.
+  assert.equal(complete.match(/flowProvesChallenge\((?:peek|challenge)\)/g)?.length, 2);
+  // Finding 1: the flow's company/persona portal link, live and mapped to the principal, under FOR SHARE, after the identity.
+  const identityAt = complete.indexOf("FROM app.b033_line_identities"), linkAt = complete.indexOf("FROM line_account_links l");
+  assert.ok(identityAt > 0 && linkAt > identityAt, "identity row before link row (the unlink order)");
+  assert.match(complete, /l\.status='linked' AND l\.unlinked_at IS NULL AND app\.b033_contact_user\(l\.org_id,l\.contact_id,l\.persona\)=\$4::uuid FOR SHARE/);
+});

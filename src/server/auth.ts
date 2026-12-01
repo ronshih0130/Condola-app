@@ -471,6 +471,9 @@ type ChallengeRow = {
   flow_channel: string | null;
   flow_persona: "tenant" | "owner" | "vendor" | null;
   flow_org: string | null;
+  flow_method: "email" | "line" | "google" | null;
+  flow_owner_id: string | null;
+  flow_owner_generation: string | null;
 };
 
 async function challengeOn(client: Pick<Client, "query">, id: string, lock: boolean) {
@@ -478,7 +481,8 @@ async function challengeOn(client: Pick<Client, "query">, id: string, lock: bool
     `SELECT c.id::text, c.user_id::text, c.purpose, c.remember, c.totp_secret,
             c.b041_auth_method AS method, c.b041_owner_id::text AS owner_id, c.b041_owner_generation::text AS owner_generation,
             c.b041_flow_id::text AS flow_id, f.verified_hash AS flow_hash, f.line_channel_id::text AS flow_channel,
-            f.persona AS flow_persona, f.org_id::text AS flow_org
+            f.persona AS flow_persona, f.org_id::text AS flow_org, f.b041_auth_method AS flow_method,
+            f.b041_owner_id::text AS flow_owner_id, f.b041_owner_generation::text AS flow_owner_generation
        FROM auth_challenges c LEFT JOIN app.b033_line_flows f ON f.id = c.b041_flow_id
       WHERE c.id = $1 AND c.expires_at > now()${lock ? " FOR UPDATE OF c" : ""}`,
     [id],
@@ -488,14 +492,21 @@ async function challengeOn(client: Pick<Client, "query">, id: string, lock: bool
 
 const sameLineage = (a: ChallengeRow, b: ChallengeRow) =>
   a.user_id === b.user_id && a.method === b.method && a.owner_id === b.owner_id && a.owner_generation === b.owner_generation
-  && a.flow_id === b.flow_id && a.flow_hash === b.flow_hash;
+  && a.flow_id === b.flow_id && a.flow_hash === b.flow_hash && a.flow_method === b.flow_method && a.flow_owner_id === b.flow_owner_id
+  && a.flow_owner_generation === b.flow_owner_generation && a.flow_org === b.flow_org && a.flow_persona === b.flow_persona;
+
+/** B-041 S-a2.5: a LINE challenge is bound to its verified flow's own, non-null LINE proof lineage (never the current owner's). */
+const flowProvesChallenge = (c: ChallengeRow) =>
+  c.method === "line" && c.flow_method === "line" && c.flow_owner_id !== null && c.flow_owner_generation !== null
+  && c.flow_owner_id === c.owner_id && c.flow_owner_generation === c.owner_generation;
 
 /**
  * B-041 S-a2.5 (DESIGN-r3 §4 "MFA lineage", §10 MFA/session; the B-075 S2 gate). One transaction: lock the challenge
  * (a LINE challenge's canonical provider lock first), choose the context (its member row locked before the principal,
  * the S-a2.1 order), lock the principal (KEY SHARE, the same parent-first order as LINE credentialsOn), verify the
- * code under the user_mfa row lock, consume a backup code, recheck a LINE proof's active owner at its generation and
- * its linked identity, consume the challenge, enrol, mint the session with the challenge's lineage (Email stays
+ * code under the user_mfa row lock, consume a backup code, recheck a LINE proof (the challenge still equals its
+ * flow's stamped lineage; that owner active at that generation; the identity linked; the flow's company/persona portal
+ * link live and mapped to this principal), consume the challenge, enrol, mint the session with the challenge's lineage (Email stays
  * Email; a LINE challenge writes its LINE projection; no recorded method writes no context), and audit. Any refusal
  * or error rolls all of it back: no session, the challenge and backup code unconsumed. A concurrent second
  * completion waits on the challenge row and then finds it gone. Results for Email users are unchanged.
@@ -509,7 +520,7 @@ export async function completeSecondFactor(challengeId: string, code: string, me
       const peek = await challengeOn(client, challengeId, false);
       if (!peek) return refuse();
       if (peek.method === "line") {
-        if (!peek.flow_hash) return refuse();
+        if (!peek.flow_hash || !flowProvesChallenge(peek)) return refuse();
         await client.query("SELECT app.lock_line_owner('line',$1)", [peek.flow_hash]);
       }
       const challenge = await challengeOn(client, challengeId, true);
@@ -518,7 +529,11 @@ export async function completeSecondFactor(challengeId: string, code: string, me
       let context: MintContext = { lineage: { method: "none" } };
       if (challenge.method === "email") context = {};
       if (challenge.method === "line") {
-        // Retirement, a generation change or an unlinked identity since the first factor: no session (fail closed).
+        // Retirement, a generation change, an unlinked identity, an unlinked portal link or a changed contact mapping
+        // since the first factor: no session (fail closed). Same canonical -> owner -> identity -> link order as the
+        // LINE sign-in (sessionFromFlowOn) and portal unlink (identity FOR UPDATE -> link), so an unlink that commits
+        // first is seen here, and one that starts later waits for this transaction.
+        if (!flowProvesChallenge(challenge)) return refuse();
         const owner = await client.query(
           `SELECT 1 FROM app.line_identity_owners o WHERE o.id=$1::uuid AND o.provider_namespace='line'
              AND o.provider_user_hash=$2 AND o.state='active' AND o.generation=$3::bigint
@@ -531,6 +546,13 @@ export async function completeSecondFactor(challengeId: string, code: string, me
           [challenge.flow_channel, challenge.flow_hash, userId],
         );
         if (!owner.rows[0] || !identity.rows[0] || !challenge.flow_id || !challenge.flow_persona || !challenge.flow_org) return refuse();
+        // The applicable portal link: the flow's company/persona, live, and still mapped to this principal.
+        const link = await client.query(
+          `SELECT l.id FROM line_account_links l WHERE l.login_identity_id=$1::uuid AND l.org_id=$2::uuid AND l.persona=$3
+             AND l.status='linked' AND l.unlinked_at IS NULL AND app.b033_contact_user(l.org_id,l.contact_id,l.persona)=$4::uuid FOR SHARE`,
+          [identity.rows[0].id, challenge.flow_org, challenge.flow_persona, userId],
+        );
+        if (!link.rows[0]) return refuse();
         context = {
           lineage: { method: "line", identityId: identity.rows[0].id, flowId: challenge.flow_id, ownerId: challenge.owner_id, ownerGeneration: challenge.owner_generation },
           hint: { role: challenge.flow_persona, orgId: challenge.flow_org },
