@@ -5,7 +5,7 @@ import { writeAudit } from "./audit";
 import { writeConsent } from "./consent";
 import { teamInviteBlocked } from "./consent-gate";
 import { query, withClient } from "./db";
-import { insertMintContextOn, pickMintContextOn, type MintContext } from "./b041-session-context";
+import { insertLineSessionOn, insertMintContextOn, pickMintContextOn, type MintContext, type MintPick } from "./b041-session-context";
 import { recordFunnel } from "./funnel";
 import { SERVICE_EMAIL, sendMail } from "./mail";
 import { accountMail } from "./b129-email-copy";
@@ -190,13 +190,14 @@ export async function setUserPassword(userId: string, password: string, email?: 
   return "ok";
 }
 
-async function primaryOrg(userId: string) {
-  const member = await query<{ org_id: string }>(
+async function primaryOrg(userId: string, client?: Pick<Client, "query">) {
+  const read = <T extends Record<string, unknown>>(sql: string, args: unknown[]) => client ? client.query<T>(sql, args) : query<T>(sql, args);
+  const member = await read<{ org_id: string }>(
     `SELECT org_id::text FROM org_members WHERE user_id = $1 AND status = 'active' ORDER BY created_at LIMIT 1`,
     [userId],
   );
   if (member.rows[0]) return member.rows[0].org_id;
-  const contact = await query<{ org_id: string }>(
+  const contact = await read<{ org_id: string }>(
     `SELECT org_id::text FROM contacts WHERE user_id = $1 AND archived_at IS NULL ORDER BY created_at LIMIT 1`,
     [userId],
   );
@@ -276,17 +277,27 @@ async function mfaRow(userId: string) {
  * status trigger end that company's staff-context sessions on a DIRECT-SQL suspension too (MGT-154-AC5, DESIGN-r3
  * §8.2). App suspension paths already revoke every session of the person, so app users see no difference.
  */
-export async function createSessionOn(client: Pick<Client, "query">, userId: string, remember: boolean, meta: RequestMeta, context: MintContext = {}) {
+export async function createSessionOn(client: Pick<Client, "query">, userId: string, remember: boolean, meta: RequestMeta, context: MintContext = {},
+  options: MintOptions = {}) {
   const token = newToken();
-  const pick = await pickMintContextOn(client, userId, context);
+  const pick = options.pick !== undefined ? options.pick : await pickMintContextOn(client, userId, context);
   const inserted = await client.query<{ id: string }>(
     `INSERT INTO auth_sessions (user_id, token_hash, user_agent, ip, expires_at)
-     VALUES ($1, $2, $3, $4, now() + make_interval(hours => $5)) RETURNING id::text`,
-    [userId, sha256(token), meta.ua?.slice(0, 300) ?? null, meta.ip, remember ? 24 * 30 : 12],
+     VALUES ($1, $2, $3, $4, coalesce($6::timestamptz, now() + make_interval(hours => $5))) RETURNING id::text`,
+    [userId, sha256(token), meta.ua?.slice(0, 300) ?? null, meta.ip, remember ? 24 * 30 : 12, options.expiresAt ?? null],
   );
+  // B-041 S-a2.5: the LINE projection (with the proof's lineage) precedes the context in the same transaction.
+  if (context.lineage?.method === "line") await insertLineSessionOn(client, inserted.rows[0].id, context.lineage);
   await insertMintContextOn(client, inserted.rows[0].id, userId, pick);
   return token;
 }
+
+/**
+ * B-041 S-a2.5. `pick`: a context already chosen (and its member row locked) earlier in the caller's transaction,
+ * so the member lock precedes the principal lock (S-a2.1 order). `expiresAt`: a rotation keeps the superseded
+ * session's expiry, so the person's sign-in lifetime is unchanged.
+ */
+export type MintOptions = { pick?: MintPick | null; expiresAt?: Date };
 
 export async function createSession(userId: string, remember: boolean, meta: RequestMeta, context: MintContext = {}) {
   const token = await withClient(async client => {
@@ -309,11 +320,29 @@ export async function createSession(userId: string, remember: boolean, meta: Req
   return token;
 }
 
-async function openChallenge(userId: string, purpose: "2fa" | "enroll", remember: boolean, secret?: string) {
+/**
+ * B-041 S-a2.5 (DESIGN-r3 §4 "MFA lineage", §10 MFA/session): the first factor's method provenance, fixed when the
+ * challenge opens (app.auth_challenge_lineage_guard makes it immutable). `null`: no method to record (demo sign-in,
+ * the signed-in settings enrolment); completing such a challenge writes no context, and never guesses Email.
+ * A LINE challenge names its verified flow and the active owner at the proof generation.
+ */
+export type ChallengeLineage = { method: "email" } | { method: "line"; flowId: string; ownerId: string; ownerGeneration: string } | null;
+
+function challengeLineage(context: MintContext): ChallengeLineage {
+  const lineage = context.lineage ?? { method: "email" as const };
+  if (lineage.method === "email") return { method: "email" };
+  if (lineage.method === "line" && lineage.flowId && lineage.ownerId && lineage.ownerGeneration) {
+    return { method: "line", flowId: lineage.flowId, ownerId: lineage.ownerId, ownerGeneration: lineage.ownerGeneration };
+  }
+  return null;
+}
+
+async function openChallenge(userId: string, purpose: "2fa" | "enroll", remember: boolean, secret?: string, lineage: ChallengeLineage = null) {
+  const line = lineage?.method === "line" ? lineage : null;
   const inserted = await query<{ id: string }>(
-    `INSERT INTO auth_challenges (user_id, purpose, remember, totp_secret, expires_at)
-     VALUES ($1, $2, $3, $4, now() + interval '10 minutes') RETURNING id::text`,
-    [userId, purpose, remember, secret ?? null],
+    `INSERT INTO auth_challenges (user_id, purpose, remember, totp_secret, expires_at, b041_auth_method, b041_owner_id, b041_owner_generation, b041_flow_id)
+     VALUES ($1, $2, $3, $4, now() + interval '10 minutes', $5, $6::uuid, $7::bigint, $8::uuid) RETURNING id::text`,
+    [userId, purpose, remember, secret ?? null, lineage?.method ?? null, line?.ownerId ?? null, line?.ownerGeneration ?? null, line?.flowId ?? null],
   );
   return inserted.rows[0].id;
 }
@@ -364,13 +393,13 @@ async function continueSignIn(userId: string, email: string, remember: boolean, 
   }
   const factor = await mfaRow(userId);
   if (factor?.enabled && factor.totp_secret) {
-    const challengeId = await openChallenge(userId, "2fa", remember);
+    const challengeId = await openChallenge(userId, "2fa", remember, undefined, challengeLineage(context));
     return { ok: false, step: "2fa", challengeId, ...(vendor ? { destination: "vendor" as const } : {}) };
   }
   if (await firmRequiresMfa(userId)) {
     const secret = randomBase32();
     const profile = await query<{ email: string }>(`SELECT email FROM auth.users WHERE id = $1`, [userId]);
-    const challengeId = await openChallenge(userId, "enroll", remember, secret);
+    const challengeId = await openChallenge(userId, "enroll", remember, secret, challengeLineage(context));
     return {
       ok: false,
       step: "enroll",
@@ -428,45 +457,128 @@ async function loadChallenge(id: string) {
   return row.rows[0] ?? null;
 }
 
-async function consumeBackup(userId: string, code: string) {
-  const factor = await mfaRow(userId);
-  if (!factor) return false;
-  const hash = sha256(code.trim().toUpperCase());
-  if (!factor.backup_code_hashes.includes(hash)) return false;
-  await query(
-    `UPDATE user_mfa SET backup_code_hashes = array_remove(backup_code_hashes, $2), updated_at = now() WHERE user_id = $1`,
-    [userId, hash],
+type ChallengeRow = {
+  id: string;
+  user_id: string;
+  purpose: "2fa" | "enroll";
+  remember: boolean;
+  totp_secret: string | null;
+  method: "email" | "line" | "google" | null;
+  owner_id: string | null;
+  owner_generation: string | null;
+  flow_id: string | null;
+  flow_hash: string | null;
+  flow_channel: string | null;
+  flow_persona: "tenant" | "owner" | "vendor" | null;
+  flow_org: string | null;
+};
+
+async function challengeOn(client: Pick<Client, "query">, id: string, lock: boolean) {
+  const row = await client.query<ChallengeRow>(
+    `SELECT c.id::text, c.user_id::text, c.purpose, c.remember, c.totp_secret,
+            c.b041_auth_method AS method, c.b041_owner_id::text AS owner_id, c.b041_owner_generation::text AS owner_generation,
+            c.b041_flow_id::text AS flow_id, f.verified_hash AS flow_hash, f.line_channel_id::text AS flow_channel,
+            f.persona AS flow_persona, f.org_id::text AS flow_org
+       FROM auth_challenges c LEFT JOIN app.b033_line_flows f ON f.id = c.b041_flow_id
+      WHERE c.id = $1 AND c.expires_at > now()${lock ? " FOR UPDATE OF c" : ""}`,
+    [id],
   );
-  return true;
+  return row.rows[0] ?? null;
 }
 
+const sameLineage = (a: ChallengeRow, b: ChallengeRow) =>
+  a.user_id === b.user_id && a.method === b.method && a.owner_id === b.owner_id && a.owner_generation === b.owner_generation
+  && a.flow_id === b.flow_id && a.flow_hash === b.flow_hash;
+
+/**
+ * B-041 S-a2.5 (DESIGN-r3 §4 "MFA lineage", §10 MFA/session; the B-075 S2 gate). One transaction: lock the challenge
+ * (a LINE challenge's canonical provider lock first), choose the context (its member row locked before the principal,
+ * the S-a2.1 order), lock the principal (KEY SHARE, the same parent-first order as LINE credentialsOn), verify the
+ * code under the user_mfa row lock, consume a backup code, recheck a LINE proof's active owner at its generation and
+ * its linked identity, consume the challenge, enrol, mint the session with the challenge's lineage (Email stays
+ * Email; a LINE challenge writes its LINE projection; no recorded method writes no context), and audit. Any refusal
+ * or error rolls all of it back: no session, the challenge and backup code unconsumed. A concurrent second
+ * completion waits on the challenge row and then finds it gone. Results for Email users are unchanged.
+ */
 export async function completeSecondFactor(challengeId: string, code: string, meta: RequestMeta): Promise<SignInResult & { backupCodes?: string[] }> {
-  const challenge = await loadChallenge(challengeId);
-  if (!challenge) return { ok: false, error: "invalid" };
-  if (challenge.purpose === "2fa") {
-    const factor = await mfaRow(challenge.user_id);
-    const totpOk = acceptSecondFactor(factor?.totp_secret, code);
-    const backupOk = totpOk ? false : await consumeBackup(challenge.user_id, code);
-    if (!totpOk && !backupOk) return { ok: false, error: "invalid" };
-  } else {
-    if (!acceptSecondFactor(challenge.totp_secret, code)) return { ok: false, error: "invalid" };
-  }
-  await query(`DELETE FROM auth_challenges WHERE id = $1`, [challenge.id]);
-  let codes: string[] | undefined;
-  if (challenge.purpose === "enroll" && challenge.totp_secret) {
-    codes = backupCodes();
-    await query(
-      `INSERT INTO user_mfa (user_id, totp_secret, enabled, backup_code_hashes, confirmed_at)
-       VALUES ($1, $2, true, $3, now())
-       ON CONFLICT (user_id) DO UPDATE
-         SET totp_secret = EXCLUDED.totp_secret, enabled = true, backup_code_hashes = EXCLUDED.backup_code_hashes,
-             confirmed_at = now(), updated_at = now()`,
-      [challenge.user_id, challenge.totp_secret, codes.map((item) => sha256(item))],
-    );
-    await writeAudit(await primaryOrg(challenge.user_id), challenge.user_id, "mfa_enabled", {});
-  }
-  const token = await createSession(challenge.user_id, challenge.remember, meta);
-  return { ok: true, token, remember: challenge.remember, backupCodes: codes };
+  const done = await withClient(async client => {
+    await client.query("BEGIN");
+    const refuse = async () => { await client.query("ROLLBACK"); return null; };
+    try {
+      await client.query("SET LOCAL lock_timeout='3s'");
+      const peek = await challengeOn(client, challengeId, false);
+      if (!peek) return refuse();
+      if (peek.method === "line") {
+        if (!peek.flow_hash) return refuse();
+        await client.query("SELECT app.lock_line_owner('line',$1)", [peek.flow_hash]);
+      }
+      const challenge = await challengeOn(client, challengeId, true);
+      if (!challenge || !sameLineage(peek, challenge)) return refuse();
+      const userId = challenge.user_id;
+      let context: MintContext = { lineage: { method: "none" } };
+      if (challenge.method === "email") context = {};
+      if (challenge.method === "line") {
+        // Retirement, a generation change or an unlinked identity since the first factor: no session (fail closed).
+        const owner = await client.query(
+          `SELECT 1 FROM app.line_identity_owners o WHERE o.id=$1::uuid AND o.provider_namespace='line'
+             AND o.provider_user_hash=$2 AND o.state='active' AND o.generation=$3::bigint
+             AND o.principal_snapshot=$4::uuid AND o.live_user_id=$4::uuid FOR SHARE`,
+          [challenge.owner_id, challenge.flow_hash, challenge.owner_generation, userId],
+        );
+        const identity = await client.query<{ id: string }>(
+          `SELECT id::text FROM app.b033_line_identities WHERE line_channel_id=$1::uuid AND provider_user_hash=$2
+             AND user_id=$3::uuid AND status='linked' AND unlinked_at IS NULL FOR SHARE`,
+          [challenge.flow_channel, challenge.flow_hash, userId],
+        );
+        if (!owner.rows[0] || !identity.rows[0] || !challenge.flow_id || !challenge.flow_persona || !challenge.flow_org) return refuse();
+        context = {
+          lineage: { method: "line", identityId: identity.rows[0].id, flowId: challenge.flow_id, ownerId: challenge.owner_id, ownerGeneration: challenge.owner_generation },
+          hint: { role: challenge.flow_persona, orgId: challenge.flow_org },
+        };
+      }
+      const pick = await pickMintContextOn(client, userId, context);
+      await client.query("SELECT 1 FROM auth.users WHERE id = $1 FOR KEY SHARE", [userId]);
+      if (challenge.purpose === "2fa") {
+        const factor = (await client.query<{ totp_secret: string | null; backup_code_hashes: string[] }>(
+          `SELECT totp_secret, backup_code_hashes FROM user_mfa WHERE user_id = $1 FOR UPDATE`, [userId])).rows[0] ?? null;
+        const totpOk = acceptSecondFactor(factor?.totp_secret, code);
+        const backup = sha256(code.trim().toUpperCase());
+        const backupOk = !totpOk && Boolean(factor?.backup_code_hashes.includes(backup));
+        if (!totpOk && !backupOk) return refuse();
+        if (backupOk) {
+          await client.query(
+            `UPDATE user_mfa SET backup_code_hashes = array_remove(backup_code_hashes, $2), updated_at = now() WHERE user_id = $1`,
+            [userId, backup],
+          );
+        }
+      } else if (!acceptSecondFactor(challenge.totp_secret, code)) {
+        return refuse();
+      }
+      await client.query(`DELETE FROM auth_challenges WHERE id = $1`, [challenge.id]);
+      let codes: string[] | undefined;
+      if (challenge.purpose === "enroll" && challenge.totp_secret) {
+        codes = backupCodes();
+        await client.query(
+          `INSERT INTO user_mfa (user_id, totp_secret, enabled, backup_code_hashes, confirmed_at)
+           VALUES ($1, $2, true, $3, now())
+           ON CONFLICT (user_id) DO UPDATE
+             SET totp_secret = EXCLUDED.totp_secret, enabled = true, backup_code_hashes = EXCLUDED.backup_code_hashes,
+                 confirmed_at = now(), updated_at = now()`,
+          [userId, challenge.totp_secret, codes.map((item) => sha256(item))],
+        );
+        await writeAudit(await primaryOrg(userId, client), userId, "mfa_enabled", {}, client);
+      }
+      const token = await createSessionOn(client, userId, challenge.remember, meta, context, { pick });
+      await writeAudit(await primaryOrg(userId, client), userId, "sign_in", { remember: challenge.remember }, client);
+      await client.query("COMMIT");
+      return { token, remember: challenge.remember, codes };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    }
+  });
+  if (!done) return { ok: false, error: "invalid" };
+  return { ok: true, token: done.token, remember: done.remember, backupCodes: done.codes };
 }
 
 async function sandboxOnlyAccount(email: string) {

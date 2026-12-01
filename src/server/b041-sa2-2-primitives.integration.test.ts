@@ -44,7 +44,8 @@ test.before(async () => {
 });
 test.after(async () => { await db?.end(); await clone?.cleanup(); });
 test.beforeEach(async () => {
-  await db.query("DELETE FROM app.session_contexts; DELETE FROM app.staff_line_bindings; DELETE FROM app.line_identity_owners");
+  // B-041 S-a2.5 fixtures give LINE projections an owner lineage (owner FK RESTRICT): clear them first.
+  await db.query("DELETE FROM app.session_contexts; DELETE FROM app.staff_line_bindings; DELETE FROM app.b033_line_sessions WHERE b041_owner_id IS NOT NULL; DELETE FROM app.line_identity_owners");
   await db.query("UPDATE org_members SET status='active' WHERE id=ANY($1::uuid[])", [[memberA, otherMemberA]]);
 });
 
@@ -61,6 +62,21 @@ async function owner(user: string, state: "active" | "retired" = "active", provi
 async function authSession(user: string, revoked = false) {
   return (await db.query(`INSERT INTO auth_sessions(user_id,token_hash,expires_at,revoked_at) VALUES($1,$2,now()+interval '1 day',CASE WHEN $3 THEN now() END) RETURNING id`,
     [user, randomUUID(), revoked])).rows[0].id as string;
+}
+/**
+ * Spec-Change: DESIGN-r3 §3/§4/§10 B-041 S-a2.5: a LINE context now needs its session's LINE projection at the same
+ * owner lineage (app.b041_session_context_guard). A session with that projection, for the positive LINE row below.
+ */
+async function lineSession(user: string, o: { id: string; hash: string }, generation = 1) {
+  const session = await authSession(user);
+  const channel = (await db.query("SELECT id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0].id;
+  const identity = (await db.query(`INSERT INTO app.b033_line_identities(line_channel_id,provider_user_hash,user_id,persona)
+    VALUES($1,$2,$3,'tenant') RETURNING id`, [channel, o.hash, user])).rows[0].id;
+  const flow = (await db.query(`INSERT INTO app.b033_line_flows(flow_hash,kind,line_channel_id,persona,state_hash,nonce_hash,expires_at)
+    VALUES($1,'login',$2,'tenant',$1,$1,now()+interval '5 minutes') RETURNING id`, [hex(), channel])).rows[0].id;
+  await db.query(`INSERT INTO app.b033_line_sessions(session_id,identity_id,flow_id,b041_auth_method,b041_owner_id,b041_owner_generation)
+    VALUES($1,$2,$3,'line',$4,$5)`, [session, identity, flow, o.id, generation]);
+  return session;
 }
 const contextSql = `INSERT INTO app.session_contexts(session_id,user_id,active_role,org_id,environment,member_id,unit_id,lease_id,auth_method,owner_id,owner_generation)
   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`;
@@ -109,7 +125,10 @@ test("B-041 S-a2.2 catalog: pinned definer primitives, service-only EXECUTE, gua
     FROM pg_proc p WHERE (p.prosrc LIKE '%require_active_line_owner%' OR p.prosrc LIKE '%lock_line_owner(%' OR p.prosrc LIKE '%line_owner_lock_key(%') ORDER BY 1`)).rows;
   // Spec-Change: B-041 S-a2.3 (DESIGN-r3 §3/§8.2) wires the existing LINE writers to the canonical lock and,
   // through app.line_owner_gate only, to require_active_line_owner.
+  // Spec-Change: B-041 S-a2.5 (DESIGN-r3 §3/§4/§10): the two lineage guards take the canonical lock (INSERT waits,
+  // the line-session guard's UPDATE uses the NOWAIT key form); their own catalog test is in b041-sa2-5-lineage.
   assert.deepEqual(users, [
+    { proname: "auth_challenge_lineage_guard", calls_require: false, calls_lock: true, calls_key: false },
     { proname: "b033_liff_remember", calls_require: false, calls_lock: true, calls_key: false },
     { proname: "b033_link", calls_require: false, calls_lock: true, calls_key: false },
     { proname: "b041_staff_binding_guard", calls_require: false, calls_lock: true, calls_key: true },
@@ -117,6 +136,7 @@ test("B-041 S-a2.2 catalog: pinned definer primitives, service-only EXECUTE, gua
     { proname: "b101_review", calls_require: false, calls_lock: true, calls_key: false },
     { proname: "line_link_owner_guard", calls_require: false, calls_lock: true, calls_key: true },
     { proname: "line_owner_gate", calls_require: true, calls_lock: false, calls_key: false },
+    { proname: "line_session_lineage_guard", calls_require: false, calls_lock: true, calls_key: true },
     { proname: "lock_line_owner", calls_require: false, calls_lock: false, calls_key: true },
     { proname: "require_active_line_owner", calls_require: false, calls_lock: true, calls_key: false }]);
   const root = new URL("../..", import.meta.url).pathname;
@@ -126,7 +146,9 @@ test("B-041 S-a2.2 catalog: pinned definer primitives, service-only EXECUTE, gua
   // Spec-Change: B-041 S-a2.3: ordinary LINE sign-in and the two vendor LINE server paths take the canonical lock.
   // Spec-Change: B-041 S-a2.4 (DESIGN-r3 §5): the session-mint context writer and the account switch endpoints read
   // or write app.session_contexts (the tx()/svc projection reads it only through app.b041_bearer_projection).
-  assert.deepEqual(callers, ["src/server/b041-account-context.ts", "src/server/b041-session-context.ts",
+  // Spec-Change: B-041 S-a2.5 (DESIGN-r3 §4 "MFA lineage", §10): MFA completion takes the canonical provider lock for a
+  // LINE challenge (auth.ts completeSecondFactor).
+  assert.deepEqual(callers, ["src/server/auth.ts", "src/server/b041-account-context.ts", "src/server/b041-session-context.ts",
     "src/server/line/login-link.ts", "src/server/line/vendor-job-routes.ts", "src/server/line/vendor-scope.ts"]);
 });
 
@@ -244,7 +266,7 @@ test("session context guard: inconsistent rows are rejected; consistent staff/te
   await db.query("UPDATE org_members SET status='active' WHERE id=$1", [memberA]);
   const staff = await authSession(U);
   for (const c of [{ session: staff }, { role: "tenant", member: null, unit: leaseA.unit, lease: leaseA.id }, { role: "owner", member: null, unit: otherUnitA },
-    { role: "vendor", member: null }, { method: "line", owner: o.id, generation: 1 }, { role: "tenant", member: null, org: B }] as Ctx[]) {
+    { role: "vendor", member: null }, { method: "line", owner: o.id, generation: 1, session: await lineSession(U, o) }, { role: "tenant", member: null, org: B }] as Ctx[]) {
     await db.query(contextSql, await contextArgs(c));
   }
   assert.equal((await db.query("SELECT count(*)::int n FROM app.session_contexts")).rows[0].n, 6);

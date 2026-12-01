@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261201090000_b041_sa2_5_lineage.sql": {
+    addOnly: false,
+    reason: "B-041 S-a2.5 / PLT-34, design r3 sections 3, 4 (MFA lineage) and 10 (MFA/session), the B-075 S2 gate: two new trigger functions with pinned search_path and no client EXECUTE, app.auth_challenge_lineage_guard (BEFORE INSERT OR UPDATE on public.auth_challenges: provenance immutable; a LINE challenge needs a verified flow and the active owner at its generation) and app.line_session_lineage_guard (BEFORE INSERT OR UPDATE on app.b033_line_sessions: a new or retargeted projection belongs to its identity's principal, never sits on a non-LINE context, and must carry the active owner lineage when the identity has an owner row, else P0033). CREATE OR REPLACE of app.b041_session_context_guard (a LINE context needs its LINE projection at the same lineage; a non-LINE context never sits on one) and app.b033_liff_remember (the projection upsert carries the flow's lineage). Not add-only: new triggers on existing tables and two redefined functions change writer validation. With no owner rows (owner adoption OFF everywhere) every existing LINE and Email result is unchanged; existing rows are not rewritten. No flag, grant, data or outbound change.",
+  },
   "supabase/migrations/20261130140000_b041_sa2_4_session_context.sql": {
     addOnly: false,
     reason: "B-041 S-a2.4 / PLT-34, design r3 section 5 (shadow mode): two new read-only SECURITY DEFINER functions with pinned search_path, app.b041_account_grants (service_role EXECUTE only) and app.b041_session_context (authenticated and service_role EXECUTE; PUBLIC and anon revoked). Not add-only: new EXECUTE grants. No existing function, trigger, policy, table, grant, flag, row or outbound change; nothing existing calls either function. Matching Worker writes app.session_contexts at session mint and projects app.session_id/app.context_revision transaction-locally; no authorization result changes.",
