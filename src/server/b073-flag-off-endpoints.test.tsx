@@ -2311,7 +2311,8 @@ test("B-041 S-a2.4 account context registry: multi_login_context OFF or a failed
   const settings: [string, unknown][] = [["off", { enabled: false, allowed_org_ids: [ORG] }], ["string true", { enabled: "true", allowed_org_ids: [ORG] }],
     ["bad allowlist", { enabled: true, allowed_org_ids: [ORG, 1] }], ["empty allowlist", { enabled: true, allowed_org_ids: [] }],
     ["no allowlisted grant", { enabled: true, allowed_org_ids: [ORG] }], ["missing row", undefined], ["lookup throws", "throw"]];
-  for (const [label, setting] of settings) for (const route of B041_ACCOUNT_ROUTES) {
+  // Review r1 #1 (DESIGN-r3 §5/§6): a cross-origin POST is also a 404 while the flag is closed; Origin is read after it.
+  for (const [label, setting] of settings) for (const route of B041_ACCOUNT_ROUTES) for (const origin of route.method === "POST" ? [URL, "http://evil.example"] : [URL]) {
     const sql: string[] = [], logs: string[] = [];
     const handlers = createAccountContextHandlers({
       log: tag => { logs.push(tag); },
@@ -2330,10 +2331,10 @@ test("B-041 S-a2.4 account context registry: multi_login_context OFF or a failed
     const stream = { pulls: 0 };
     const body = new ReadableStream<Uint8Array>({ pull(controller) { stream.pulls++; controller.enqueue(encode("{}")); controller.close(); } }, { highWaterMark: 0 });
     const request = new Request(`${URL}${route.path.slice("src/app".length, -"/route.ts".length)}`, { method: route.method,
-      headers: { Cookie: "condola_session=token", Origin: URL, "Content-Type": "application/json" },
+      headers: { Cookie: "condola_session=token", Origin: origin, "Content-Type": "application/json" },
       ...(route.method === "POST" ? { body, duplex: "half" } : {}) } as RequestInit & { duplex?: "half" });
     const response = await handlers[route.method](request);
-    const what = `${route.path} ${label}`;
+    const what = `${route.path} ${label} origin=${origin}`;
     assert.equal(response.status, 404, what);
     assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], [], what);
     assert.deepEqual([request.bodyUsed, stream.pulls], [false, 0], `${what}: no body read`);

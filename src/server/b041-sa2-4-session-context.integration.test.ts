@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test, { mock } from "node:test";
 import nextHeaders from "next/headers";
 import { Client } from "pg";
-import { SESSION_COOKIE, createSession, createSessionOn, signIn } from "./auth";
+import { SESSION_COOKIE, createSession, createSessionOn, setMemberActive, signIn } from "./auth";
 import { createAccountContextHandlers } from "./b041-account-context";
 import { svcOn, tx, withClient } from "./db";
 import { DEMO_PASSWORD } from "./demo-password";
@@ -14,11 +14,16 @@ import { resetAndSeed } from "./seed";
 import { readSessionOn, sessionTokenHash } from "./session";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
+import type { Session } from "./types";
 
 // PLT-34; B-041 S-a2.4 "protected session context, write path in shadow mode"; DESIGN-r3 §5 (authority:
 // persisted session claim + transaction-local GUC projection; read-only accessors; switcher endpoints;
 // audit contract), §6 (OFF behaviour), §10 (read-only context M4, OFF parity, RLS parity). No outbound.
 // Disposable clone and cookie mock as in b041-sa2-member-status; S-a1 fixtures are written as the owner.
+// Scope amendment (Ron, Codex review r1 BLOCKING #2 on 50233a48, verbatim 「Accept it (Recommended)」): minted staff
+// contexts let the merged S-a2.1 status trigger end that company's staff-context sessions on a DIRECT-SQL suspension
+// (MGT-154-AC5, DESIGN-r3 §8.2). App suspension paths already revoke every session of the person, so app users see no
+// difference. The "scope amendment" tests below pin both halves.
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
 let db: Client;
@@ -344,6 +349,11 @@ test("auth-result parity: every authorization decision is identical with and wit
   // Shadow mode: the context exists and is projected, but nothing consults it. For each persona compare a battery
   // of RLS helpers, RLS-visible row counts and the resolved session with (a) no context/projection and (b) a
   // context row plus projected GUCs, including a context that DISAGREES with the request scope.
+  // Intentionally NOT at parity (scope amendment, Ron 「Accept it (Recommended)」, review r1 #2): a DIRECT-SQL
+  // suspension of a membership now revokes the sessions whose minted staff context names it (the merged S-a2.1
+  // trigger, MGT-154-AC5 / DESIGN-r3 §8.2), including a bearer that legacy resolution would have sent to another
+  // company. The app suspension paths are unchanged (they already revoke all of the person's sessions). Both are
+  // pinned by the "scope amendment" tests below; every other decision here must stay identical.
   const tables = ["organizations", "org_members", "properties", "units", "leases", "lease_parties", "contacts", "invoices", "payments",
     "maintenance_tickets", "audit_log", "files", "notifications", "messages", "owner_statements"];
   const battery = (c: { query: Client["query"] }) => Promise.all([
@@ -375,6 +385,61 @@ test("auth-result parity: every authorization decision is identical with and wit
       await db.query("DELETE FROM app.session_contexts WHERE session_id=$1", [s.id]);
     }
   }
+});
+
+async function bearerSession(token: string) {
+  const previous = cookie; cookie = token;
+  try { return (await withClient(c => readSessionOn(c, { touch: false }))).session; } finally { cookie = previous; }
+}
+async function adminSession(): Promise<Session> {
+  const s = await authSession(USERS.admin);
+  return { userId: USERS.admin, sessionId: s.id, role: "admin", orgId: A, liveOrgId: A, environment: "live", kind: "staff",
+    locale: "en", calendar: "gregorian", leaseId: null, email: "fixture@example.invalid", name: "Fixture" };
+}
+const revoked = async (token: string) => (await db.query("SELECT revoked_at IS NOT NULL r FROM auth_sessions WHERE token_hash=$1", [sessionTokenHash(token)])).rows[0].r as boolean;
+
+test("scope amendment (a): one staff grant A, direct-SQL suspend A revokes the Email bearer; reactivation restores nothing", async () => {
+  await db.query("UPDATE org_members SET status='suspended' WHERE id=$1", [memberB]); // the manager holds only A
+  const token = await createSession(USERS.manager, false, meta);
+  const sid = (await db.query("SELECT id FROM auth_sessions WHERE token_hash=$1", [sessionTokenHash(token)])).rows[0].id;
+  assert.deepEqual([(await contextRow(sid))?.org_id, (await contextRow(sid))?.member_id], [A, memberA]);
+  assert.equal((await bearerSession(token))?.orgId, A, "the bearer works before");
+  await db.query("UPDATE org_members SET status='suspended' WHERE id=$1", [memberA]);
+  assert.equal(await revoked(token), true, "the A staff-context session is ended (accepted, MGT-154-AC5)");
+  assert.equal((await contextRow(sid))?.revoked, true);
+  await db.query("UPDATE org_members SET status='active' WHERE id=$1", [memberA]);
+  assert.equal(await revoked(token), true, "reactivation restores no session");
+  assert.equal(await bearerSession(token), null, "the old bearer stays rejected");
+});
+
+test("scope amendment (b): the app suspension path's result is unchanged from base (every session of the person ends)", async () => {
+  const admin = await adminSession();
+  const withContext = await createSession(USERS.tenant2, false, meta); // an unrelated person's session survives
+  const managerHinted = await createSession(USERS.manager, false, meta, { hint: { role: "staff", orgId: A } });
+  const managerBare = (await authSession(USERS.manager)).token; // no context (as every base session)
+  assert.notEqual((await contextRow((await db.query("SELECT id FROM auth_sessions WHERE token_hash=$1", [sessionTokenHash(managerHinted)])).rows[0].id)), null);
+  cookie = "";
+  await setMemberActive(admin, memberA, false, true);
+  // Base behaviour: auth.ts revokes every session of the suspended person, with or without a context.
+  assert.deepEqual([await revoked(managerHinted), await revoked(managerBare), await revoked(withContext)], [true, true, false]);
+  await setMemberActive(admin, memberA, true);
+  assert.deepEqual([await revoked(managerHinted), await revoked(managerBare)], [true, true], "reactivation restores nothing, as on base");
+});
+
+test("scope amendment (c): context on A, grant B added later, direct-SQL suspend A ends the bearer although legacy would resolve B", async () => {
+  await db.query("UPDATE org_members SET status='suspended' WHERE id=$1", [memberB]);
+  const token = await createSession(USERS.manager, false, meta);
+  const sid = (await db.query("SELECT id FROM auth_sessions WHERE token_hash=$1", [sessionTokenHash(token)])).rows[0].id;
+  assert.equal((await contextRow(sid))?.org_id, A);
+  await db.query("UPDATE org_members SET status='active' WHERE id=$1", [memberB]); // grant B appears after the mint
+  assert.ok(await bearerSession(token), "legacy resolution still admits the bearer while A is active");
+  await db.query("UPDATE org_members SET status='suspended' WHERE id=$1", [memberA]);
+  // Accepted behaviour (scope amendment): the session is ended entirely; legacy staff-first resolution would have
+  // moved this bearer to company B. A fresh sign-in is needed to reach B.
+  assert.equal(await revoked(token), true);
+  assert.equal(await bearerSession(token), null);
+  const fresh = await createSession(USERS.manager, false, meta);
+  assert.equal((await bearerSession(fresh))?.orgId, B, "a new session reaches the surviving grant");
 });
 
 function request(method: "GET" | "POST", token: string | null, body?: unknown, headers: Record<string, string> = {}) {

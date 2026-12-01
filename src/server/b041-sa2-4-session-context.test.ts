@@ -113,8 +113,10 @@ test("switch body: exactly { id: '<role>:<org uuid>', revision: n >= 0 }; destin
   assert.deepEqual(CONTEXT_DESTINATION, { staff: "/m", tenant: "/t", owner: "/o", vendor: "/v" });
 });
 
-test("account context gate order: session (no touch) -> consent -> same origin -> flag -> body", async () => {
-  type Mode = { session?: boolean; consent?: boolean };
+// Spec-Change: DESIGN-r3 §5/§6 (Codex review r1 BLOCKING #1 on 50233a48): the flag gate precedes the Origin check, so
+// OFF or a failed lookup is a 404 before any request input; this test asserted the reverse order before.
+test("account context gate order: session (no touch) -> consent -> flag -> same origin -> body", async () => {
+  type Mode = { session?: boolean; consent?: boolean; flag?: "off" | "throw" | "on" };
   const run = async (method: "GET" | "POST", mode: Mode, headers: Record<string, string>) => {
     const sql: string[] = [];
     const handlers = createAccountContextHandlers({ log: () => {}, db: async fn => fn({ query: (async (text: string) => {
@@ -122,11 +124,19 @@ test("account context gate order: session (no touch) -> consent -> same origin -
       if (/^(BEGIN|COMMIT|ROLLBACK)/.test(text)) return { rows: [] };
       if (text.includes("FROM public.auth_sessions s")) return { rows: mode.session === false ? [] : [{ session_id: ORG, user_id: ORG,
         consent: mode.consent === false ? null : buildStoredConsent("signup") }] };
-      if (text.includes("platform_settings")) return { rows: [{ value: { enabled: false, allowed_org_ids: [] } }] };
+      if (text.includes("platform_settings")) {
+        if (mode.flag === "throw") throw new Error("lookup failed");
+        return { rows: [{ value: mode.flag === "on" ? { enabled: true, allowed_org_ids: [ORG] } : { enabled: false, allowed_org_ids: [] } }] };
+      }
+      if (text.includes("app.session_contexts") && mode.flag === "on") return { rows: [] };
+      if (text.includes("b041_account_grants") && mode.flag === "on") return { rows: [{ active_role: "staff", org_id: ORG, environment: "live",
+        member_id: ORG, org_name: "Org", staff_role: "admin" }] };
       throw new Error(`unexpected ${text}`);
     }) as never }) });
-    const response = await handlers[method](new Request(`http://localhost/api/account/${method === "GET" ? "contexts" : "context"}`, { method, headers }));
-    return { status: response.status, sql };
+    const request = new Request(`http://localhost/api/account/${method === "GET" ? "contexts" : "context"}`,
+      { method, headers, ...(method === "POST" ? { body: "{}" } : {}) });
+    const response = await handlers[method](request);
+    return { status: response.status, sql, bodyUsed: request.bodyUsed };
   };
   const cookie = { Cookie: "condola_session=t", Origin: "http://localhost" };
   for (const method of ["GET", "POST"] as const) {
@@ -138,8 +148,15 @@ test("account context gate order: session (no touch) -> consent -> same origin -
     assert.ok(!consent.sql.some(s => s.includes("platform_settings")), `${method}: consent before the flag`);
     for (const text of consent.sql) assert.doesNotMatch(text, /UPDATE|last_active_at/, `${method}: no session touch`);
   }
-  const crossOrigin = await run("POST", {}, { Cookie: "condola_session=t", Origin: "http://evil.example" });
-  assert.equal(crossOrigin.status, 403);
-  assert.ok(!crossOrigin.sql.some(s => s.includes("platform_settings")), "same-origin before the flag");
-  assert.equal((await run("GET", {}, { Cookie: "condola_session=t", Origin: "http://evil.example" })).status, 404, "GET has no origin rule");
+  const evil = { Cookie: "condola_session=t", Origin: "http://evil.example", "Content-Type": "application/json" };
+  for (const flag of ["off", "throw"] as const) {
+    const off = await run("POST", { flag }, evil);
+    assert.equal(off.status, 404, `cross-origin POST with the flag ${flag}: 404, not 403`);
+    assert.equal(off.bodyUsed, false);
+    assert.ok(!off.sql.some(s => s.includes("b041_account_grants")), `${flag}: no further read after the closed flag`);
+  }
+  const on = await run("POST", { flag: "on" }, evil);
+  assert.equal(on.status, 403, "cross-origin POST with the flag ON: 403 after the gate");
+  assert.equal(on.bodyUsed, false, "origin refusal before the body");
+  assert.equal((await run("GET", { flag: "on" }, evil)).status, 200, "GET has no origin rule");
 });

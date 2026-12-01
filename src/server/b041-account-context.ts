@@ -17,8 +17,7 @@ import { ipLiteralOrNull } from "./sms/guards";
 // B-041 S-a2.4 (PLT-34; DESIGN-r3 §5 "Switcher endpoints", "Audit contract"; §6 OFF behaviour; §10).
 // GET /api/account/contexts and POST /api/account/context behind multi_login_context (default OFF).
 // Gate, in order, before any request input or business read: the bearer session (read only: no
-// last_active touch, no persona or sandbox provisioning), current consent, same-origin (POST), then the
-// flag. Flag OFF, a malformed setting or a failed lookup is a 404 with no body read, write or audit row.
+// last_active touch, no persona or sandbox provisioning), current consent, the flag, then same-origin (POST). Flag OFF, a malformed setting or a failed lookup is a 404 with no body read, write or audit row.
 // SHADOW MODE: the switch rotates the session into a new protected context, but no authorization helper
 // consults the context yet, so it changes no authorization result.
 
@@ -95,7 +94,7 @@ async function grantsOn(c: Sql, userId: string, allowed: string[], only?: Contex
 }
 
 /**
- * Session (no touch) -> consent -> same-origin -> flag. Runs on a READ ONLY transaction the caller opened.
+ * Session (no touch) -> consent -> flag -> same-origin. Runs on a READ ONLY transaction the caller opened.
  * Only the flag step can be closed by a lookup failure; it then logs and answers 404.
  */
 async function admit(c: Sql, request: Request, sameOrigin: boolean, deps: AccountContextDeps): Promise<Admitted> {
@@ -113,7 +112,6 @@ async function admit(c: Sql, request: Request, sameOrigin: boolean, deps: Accoun
   )).rows[0];
   if (!session) return { ok: false, response: empty(401) };
   if (!consentCoversCurrent(session.consent ?? null)) return { ok: false, response: consentRequiredResponse() };
-  if (sameOrigin && request.headers.get("origin") !== new URL(request.url).origin) return { ok: false, response: empty(403) };
   let allowed: string[] | null;
   try {
     allowed = await readAllowlist(c);
@@ -127,6 +125,8 @@ async function admit(c: Sql, request: Request, sameOrigin: boolean, deps: Accoun
     deps.log("b041-account-context-flag", error);
     return { ok: false, response: empty(404) };
   }
+  // DESIGN-r3 §5/§6: the flag gate precedes every request input, the Origin header included (review r1 #1).
+  if (sameOrigin && request.headers.get("origin") !== new URL(request.url).origin) return { ok: false, response: empty(403) };
   return { ok: true, bearer: { sessionId: session.session_id, userId: session.user_id, tokenHash }, allowed };
 }
 

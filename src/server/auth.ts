@@ -272,6 +272,9 @@ async function mfaRow(userId: string) {
  * Existing cookie session insertion, optionally participating in an invitation transaction.
  * B-041 S-a2.4 (PLT-34, DESIGN-r3 §5): the protected session context is written on the same client, so the
  * session and its context commit or roll back together. Shadow mode: nothing consults the context yet.
+ * Scope amendment (Ron, review r1 #2: 「Accept it (Recommended)」): a minted staff context makes the merged S-a2.1
+ * status trigger end that company's staff-context sessions on a DIRECT-SQL suspension too (MGT-154-AC5, DESIGN-r3
+ * §8.2). App suspension paths already revoke every session of the person, so app users see no difference.
  */
 export async function createSessionOn(client: Pick<Client, "query">, userId: string, remember: boolean, meta: RequestMeta, context: MintContext = {}) {
   const token = newToken();

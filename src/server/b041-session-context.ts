@@ -32,6 +32,10 @@ export type MintPick = { role: ContextRole; orgId: string; environment: string; 
  * Lock order (S-a2.1/S-a2.2): a staff pick takes its org_members row FOR SHARE here, before the session INSERT
  * takes the principal's KEY SHARE (FK), so a concurrent suspension (member -> principal) cannot deadlock it.
  * `lock: false` is the unlocked probe createSession runs before deciding whether it needs a transaction at all.
+ * Scope amendment (Ron, review r1 #2: 「Accept it (Recommended)」): from S-a2.4 on, the merged S-a2.1 status trigger
+ * revokes the sessions of these staff contexts on a direct-SQL suspension of that membership (MGT-154-AC5, DESIGN-r3
+ * §8.2); the app suspension paths already revoke all of the person's sessions. Proven in
+ * b041-sa2-4-session-context.integration.test.ts ("scope amendment" tests).
  */
 export async function pickMintContextOn(client: Pick<Client, "query">, userId: string, context: MintContext = {}, lock = true): Promise<MintPick | null> {
   const lineage = context.lineage ?? { method: "email" as const };
