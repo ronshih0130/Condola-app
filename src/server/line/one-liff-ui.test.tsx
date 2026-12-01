@@ -5,6 +5,7 @@ import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createRequire } from "node:module";
 import { LineSwitchRows } from "../../components/v3/shell/line-switch";
+import { launchMountedBrowser } from "../mounted-browser";
 const view = { autoOpen: true, csrf: "fixture", rows: [
  { ref: "staff", label: "經理・甲公司", current: false, staff: true },
  { ref: "tenant", label: "租客・乙公司", unit: "民生社區 5F", current: true, staff: false },
@@ -57,7 +58,7 @@ test("PLT-34-AC4 mounted first-open sheet, close-stays, context-line reopening a
   b.onResolve({ filter: /\/chrome$/ }, () => ({ path: "chrome", namespace: "stub" }));
   b.onLoad({ filter: /.*/, namespace: "stub" }, args => ({ loader: "tsx", resolveDir: process.cwd(), contents: args.path === "link" ? "import React from 'react';export default function Link(p){return <a {...p}/>;}" : "export const LocaleLinks=()=>null;export const SignOutButton=()=>null;" }));
  } }] });
- const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) }); t.after(() => browser.close());
+ const browser = await launchMountedBrowser(); t.after(() => browser.close());
  const css = readFileSync("public/brand/v3/shell.css", "utf8");
  for (const width of [390, 1280]) {
   const page = await browser.newPage({ viewport: { width, height: 850 } }); t.after(() => page.close());

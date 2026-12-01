@@ -13,6 +13,7 @@ import { acceptableFile, recoverUpload, sendHandoverFile, type IntentStatus, typ
 import { tenantHandoverScreen } from "../components/v3/tenant/handover-screen";
 import type { TenantHandoverDetail, TenantHandoverRead } from "./handover";
 import type { Session } from "./types";
+import { launchMountedBrowser } from "./mounted-browser";
 
 // B-114 (TEN-58: RT-HO-CARD, RT-HO, RT-HO-DIS, R10-HO-PHASES, R10-HO-CAP). Stories: hub 07-brand/brand-3.0-1113/stories.md
 // TEN-58-AC1…AC10; frames brand-3.0.html round 8 二、租客 and round 10 (Q23, Q29). Render, routing, page flow and the
@@ -288,7 +289,7 @@ test("HandoverControls mounted: required 說明, 2000 limit, failed sends keep t
         export const tenantHandoverIntentAction = async () => ({ ok: false });`, loader: "js" }));
     } }],
   });
-  const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
+  const browser = await launchMountedBrowser();
   t.after(() => browser.close());
   const open = async (photoCount: number) => {
     const page = await browser.newPage();
@@ -406,7 +407,7 @@ async function codeR1Harness() {
       b.onLoad({ filter: /^actions$/, namespace: "stub" }, () => ({ contents: "export const replyTenantHandoverAction = async () => { window.calls.push(\"reply\"); return { ok: true }; }; export const prepareTenantHandoverUploadAction = async () => ({ ok: false }); export const tenantHandoverIntentAction = async () => ({ ok: false });", loader: "js" }));
     } }],
   });
-  const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
+  const browser = await launchMountedBrowser();
   const open = async (photoCount: number) => {
     const page = await browser.newPage();
     await page.route("**/*", route => route.request().url() === "http://127.0.0.1/" ? route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }) : route.abort());

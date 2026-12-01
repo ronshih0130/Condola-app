@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { existsSync } from "node:fs";
+import { launchMountedBrowser } from "./mounted-browser";
 // MGT-159 AC1/3/4/5; mounted real components, synthetic server actions, loopback only.
 test("S4a mounted signup: stale blur, password change/cancel, explicit confirm, company-only at 390/1280",{timeout:120000},async t=>{
   const {build}=await import("esbuild");const {chromium}=await import("@playwright/test");
@@ -32,7 +33,7 @@ test("S4a mounted signup: stale blur, password change/cancel, explicit confirm, 
       export const actionConfirmSupabaseHash=actionConfirmSupabase;export const actionConfirmToken=actionConfirmSupabase;
     `:args.path==="locale"?`export const useT=()=>key=>key;export const useLocale=()=>"zh-TW";`:`import React from 'react';export const LegalConsentCheckbox=({checked,onChange})=><label>terms<input name='consent' type='checkbox' checked={checked} onChange={e=>onChange(e.target.checked)}/></label>;`}));
   }}]});
-  const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});t.after(()=>browser.close());
+  const browser=await launchMountedBrowser();t.after(()=>browser.close());
   for(const width of [390,1280]){
     const page=await browser.newPage({viewport:{width,height:850}});t.after(()=>page.close());
     await page.route("**/*",route=>route.request().url()==="http://127.0.0.1/"?route.fulfill({contentType:"text/html",body:'<div id="root"></div>'}):route.abort());

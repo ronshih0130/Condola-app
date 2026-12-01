@@ -18,6 +18,7 @@ import type { StaffOverdueTurns } from "./b3-overdue-turns";
 import type { RepairMatter } from "./b3-repair-turns";
 import type { TodayRepairRow, TodayRepairs } from "./b3-today-repairs";
 import type { Session } from "./types";
+import { launchMountedBrowser } from "./mounted-browser";
 Object.assign(globalThis, { React });
 
 // B-077 / MGT-142-AC1…AC9 今天「稍後再說」 (design note r3.1). Synthetic fixtures only; no DB, nothing outbound.
@@ -397,7 +398,7 @@ test("MGT-142-AC4/AC7, AC9 Q48 mounted: 收起中… while saving, failure and r
       b.onLoad({ filter: /^next\/link$/, namespace: "stub" }, () => ({ contents: "import React from 'react'; export default function Link({ href, children, ...p }) { return React.createElement('a', { href, ...p }, children); }", loader: "js", resolveDir: process.cwd() }));
     } }],
   });
-  const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
+  const browser = await launchMountedBrowser();
   t.after(() => browser.close());
   const page = await browser.newPage();
   const answers: ((status: number) => void)[] = [];

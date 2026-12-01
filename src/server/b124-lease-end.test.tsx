@@ -28,6 +28,7 @@ import { FlowError } from "./errors";
 import type { Session } from "./types";
 import type { MoneyPage as View } from "../components/v3/m/money/money";
 import { isMoneySummaryTab, moneyReadStatus } from "./money-page";
+import { launchMountedBrowser } from "./mounted-browser";
 
 // B-124 S2a (MGT-157-AC4/AC7/AC8; R11-PAY-LEASEEND, R11-STOP-COLLECT, R11-STOPPED-ROW). Unit level: the TS gates, the
 // SQL variants, the render, the approved strings and the void-only reader tripwire. Messages start with "B-124 S2:".
@@ -450,7 +451,7 @@ test("StopBillButton mounted: lost reply → receipt saved closes once; ineligib
       b.onLoad({ filter: /^actions$/, namespace: "stub" }, () => ({ contents: "export const stopLeaseEndBillAction = () => { throw new Error('real action used'); }; export const stopReceiptAction = stopLeaseEndBillAction;", loader: "js" }));
     } }],
   });
-  const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
+  const browser = await launchMountedBrowser();
   t.after(() => browser.close());
   type W = { calls: { input: Record<string, string>; resolve: (v: unknown) => void; reject: (e: unknown) => void }[];
     lookups: { id: string; resolve: (v: unknown) => void }[]; refreshed: number };
@@ -618,7 +619,7 @@ test("StopBillButton mounted: reopening after a single-bill success sends the re
       b.onLoad({ filter: /^actions$/, namespace: "stub" }, () => ({ contents: "export const stopLeaseEndBillAction = () => { throw new Error('real action used'); }; export const stopReceiptAction = stopLeaseEndBillAction;", loader: "js" }));
     } }],
   });
-  const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
+  const browser = await launchMountedBrowser();
   t.after(() => browser.close());
   const page = await browser.newPage();
   await page.route("**/*", route => route.request().url() === "http://127.0.0.1/"

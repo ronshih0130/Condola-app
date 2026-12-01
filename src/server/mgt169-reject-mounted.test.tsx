@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import test from "node:test";
+import { launchMountedBrowser } from "./mounted-browser";
 
 // MGT-169-AC1…AC4 mounted: the real OpsDrawer + PayConfirmChoice (React state, focus, Escape) in a local headless
 // browser; only the server action and the Next router are stubbed. R35-REJ-ENTRY → R35-REJ-REASON → R35-REJ-ERR:
@@ -47,7 +48,7 @@ test("MGT-169 reject panel mounted: entry, validation and focus, cancel, failure
     } }],
   });
   assert.doesNotMatch(bundle.outputFiles[0].text, /rejectPayment|SELECT |pg_advisory/, "no server code in the browser bundle");
-  const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
+  const browser = await launchMountedBrowser();
   t.after(() => browser.close());
   const open = async (url = "http://127.0.0.1/") => {
     const page = await browser.newPage();
