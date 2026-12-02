@@ -11,6 +11,9 @@ import postcss from "postcss";
 import * as i18n from "../i18n";
 import * as copy from "../i18n/lanes/brand-v3";
 import * as format from "./format";
+import * as moneyCopy from "../i18n/lanes/brand-v3-money";
+import * as listFormat from "../components/v3/m/wide-list-format";
+import { ConfirmScreenshot } from "../components/v3/m/money/screenshot";
 import * as privacy from "./privacy";
 import * as scope from "./owner-scope";
 import type { Session } from "./types";
@@ -50,6 +53,7 @@ function ui(loader: unknown = async () => { throw new Error("unavailable"); }) {
     "@/components/owner-net-ledger-panel": ledgerPanel, "@/components/owner-report-replies": repliesPanel,
     "@/server/owner-report-v3": { loadOwnerReport: loader },
     "@/components/v3/illustrations": { Illustration },
+    "@/i18n/lanes/brand-v3-money": moneyCopy, "@/server/format": format, "../../m/money/screenshot": { ConfirmScreenshot }, "../../m/wide-list-format": listFormat,
   });
 }
 function model(overrides: Record<string, unknown> = {}) {
@@ -58,13 +62,14 @@ function model(overrides: Record<string, unknown> = {}) {
     listStatements: async (...args: unknown[]) => { assert.equal(args.length, 1); return [row]; },
     ownerStatementPropertyNames: async (_s: Session, ids: string[]) => ids.map(id => ({ id, properties: "A" })),
     statementDetail: async (_s: Session, id: string) => { reads.push(id); return { statement: row, lines }; },
-    ownerStatementRentSource: async () => ({ count: 1, date: "2026-10-05" }), ...overrides,
+    ownerStatementRentSource: async () => ({ count: 1, date: "2026-10-05" }), ownerStatementRentPayments: async () => null, ...overrides,
   };
   const loaded = compile<{
     selectReportMonth: (rows: typeof row[], month: unknown) => { month?: string; previous?: string; next?: string; rows: typeof row[] };
     loadOwnerReport: (session: Session, month: unknown) => Promise<OwnerReportData>;
   }>(source("src/server/owner-report-v3.ts"), {
-    "./queries": queryMocks, "@/i18n": i18n, "./privacy": privacy,
+    "./queries": queryMocks, "./owner-rent-payments": { ownerStatementRentPayments: queryMocks.ownerStatementRentPayments }, "@/i18n": i18n, "./privacy": privacy,
+    "./b086-screenshots": { screenshotsEnabledForOrg: async () => false, screenshotListed: async () => false, ...overrides },
     "./auth": { ownerPrivacy: async () => ({ showName: false }), tenantDisplayNames: async () => ["Private Tenant"] },
     "./owner-net-ledger": { ownerNetLedgerView: async () => null },
     "./owner-net-ledger-presentation": { ledgerPanelView: () => assert.fail("no ledger") },
@@ -226,7 +231,7 @@ function queryReaders(result: unknown) {
   const text = source("src/server/queries.ts");
   const list = text.slice(text.indexOf("export async function listStatements"), text.indexOf("export type RosterRow"));
   const properties = text.slice(text.indexOf("export async function ownerStatementPropertyNames"), text.indexOf("/** O-RPT-SRC:"));
-  const rent = text.slice(text.indexOf("export async function ownerStatementRentSource"), text.indexOf("export async function listTicketProperties"));
+  const rent = text.slice(text.indexOf("/** O-RPT-SRC:"), text.indexOf("export async function listTicketProperties"));
   const calls: Array<{ sql: string; params: unknown }> = []; const events: unknown[] = [];
   const deps = {
     guardEffectiveSession: async (s: Session, key: string) => { events.push(["guard", s, key]); return s; },
@@ -295,4 +300,133 @@ test("O-RPT / O-STATES: CSS stays v3-scoped, token colors, 44px targets, no fill
   assert.match(css, /\.btn:hover \{ background: var\(--c-surface\)/);
   const first = JSON.parse(source("package.json")).scripts["test:unit"].split("&&")[0];
   assert.ok(first.includes("src/server/owner-report-v3.test.tsx"));
+});
+
+test("MGT-156-AC5 / R10-OWN-SHOT: confirmed lines; only eligible screenshots, flag OFF no button, lookup failure isolated", async () => {
+  const payments = [
+    { paymentId: "p1", date: "2026-11-12", amountMinor: "1200000", currency: "TWD", fromTenantReport: true },
+    { paymentId: "p2", date: "2026-11-13", amountMinor: "100000", currency: "TWD", fromTenantReport: true },
+    { paymentId: "p3", date: "2026-11-14", amountMinor: "200000", currency: "TWD", fromTenantReport: false },
+    { paymentId: "p4", date: "2026-11-15", amountMinor: "300000", currency: "TWD", fromTenantReport: true },
+  ];
+  const { OwnerReportView } = ui();
+  for (const on of [false, true]) {
+    const calls: unknown[] = [];
+    const data = await model({
+      ownerStatementRentPayments: async () => payments,
+      screenshotsEnabledForOrg: async (org: string) => { assert.equal(org, actor.orgId); return on; },
+      screenshotListed: async (s: Session, id: string, _deps: unknown, statement: string) => {
+        calls.push([s, id, statement]);
+        if (id === "p4") throw new Error("lookup failed");
+        return id === "p1";
+      },
+    }).loadOwnerReport(actor, undefined);
+    const html = renderToStaticMarkup(<OwnerReportView data={data} locale="zh-TW" />);
+    assert.match(html, /11\/12・<span class="num">NT\$12,000<\/span>・租客回報/);
+    assert.equal((html.match(/data-testid="report-rent-payment"/g) ?? []).length, 4);
+    assert.equal((html.match(/租客回報/g) ?? []).length, 3);
+    assert.equal((html.match(/看轉帳截圖/g) ?? []).length, on ? 1 : 0);
+    assert.deepEqual(calls, on ? ["p1", "p2", "p4"].map(id => [actor, id, row.id]) : []);
+    assert.deepEqual(data.reports[0].rentPayments.map(p => p.hasScreenshot), [on, false, false, false]);
+    assert.doesNotMatch(html, /<img[^>]*payment-report-screenshots/);
+  }
+});
+
+test("MGT-156-AC5: screenshot presence capped at 50 per statement, one warning; no provenance means no lookup", async t => {
+  const logs = t.mock.method(console, "warn", () => {});
+  const payments = Array.from({ length: 53 }, (_, i) => ({
+    paymentId: String(i), date: "2026-11-12", amountMinor: "100", currency: "TWD", fromTenantReport: true,
+  }));
+  const seen: string[] = [];
+  const data = await model({
+    screenshotsEnabledForOrg: async () => true,
+    ownerStatementRentPayments: async () => payments,
+    screenshotListed: async (_s: Session, id: string) => { seen.push(id); return true; },
+  }).loadOwnerReport(actor, undefined);
+  assert.deepEqual(seen, payments.slice(0, 50).map(p => p.paymentId));
+  assert.equal(data.reports[0].rentPayments.filter(p => p.hasScreenshot).length, 50);
+  assert.equal(logs.mock.callCount(), 1);
+  const none = await model({
+    ownerStatementRentSource: async () => null,
+    ownerStatementRentPayments: async () => assert.fail("no complete provenance"),
+    screenshotListed: async () => assert.fail("no lookup"),
+    screenshotsEnabledForOrg: async () => true,
+  }).loadOwnerReport(actor, undefined);
+  assert.deepEqual(none.reports[0].rentPayments, []);
+});
+
+// MGT-156-AC5: the list reader lives in owner-rent-payments.ts so queries.ts stays pinned to its reviewed edits.
+function paymentReader(result: unknown) {
+  const calls: Array<{ sql: string; params: unknown }> = []; const events: unknown[] = [];
+  const mod = compile<{ ownerStatementRentPayments: (s: Session, id: string) => Promise<unknown> }>(source("src/server/owner-rent-payments.ts"), {
+    "./owner-scope": scope,
+    "@/server/b017-custom-role-governance": {
+      guardEffectiveSession: async (s: Session, key: string) => { events.push(["guard", s, key]); return s; },
+      withEffectiveReadAuthority: async (_c: unknown, _s: Session, key: string, fn: () => unknown) => { events.push(["authority", key]); return fn(); },
+    },
+    "./db": {
+      tx: async (user: string, fn: (client: object) => unknown, org: unknown, options: unknown) => { events.push(["tx", user, org, options]); return fn({}); },
+      maybe: async (_client: unknown, sql: string, params: unknown) => { calls.push({ sql, params }); return result; },
+    },
+    "./org-guard": { requireOrgScope: (s: Session) => ({ orgId: s.orgId, environment: s.environment }) },
+  });
+  return { calls, events, ...mod };
+}
+
+test("MGT-156-AC5: the list reader's attribution and completeness are byte-identical to ownerStatementRentSource's", () => {
+  const queries = source("src/server/queries.ts"), mine = source("src/server/owner-rent-payments.ts");
+  const rent = queries.slice(queries.indexOf("export async function ownerStatementRentSource"), queries.indexOf("export async function listTicketProperties"));
+  const cte = (text: string) => text.slice(text.indexOf("WITH attributed_lines AS ("), text.indexOf("\n       )", text.indexOf("WITH attributed_lines AS (")) + 9);
+  // The list adds exactly three read-only columns; everything else in the CTE is the reviewed source reader's.
+  assert.equal(cte(mine).replace("                p.paid_on, p.currency, p.source,\n", ""), cte(rent));
+  const complete = (text: string) => text.slice(text.indexOf("(count(line_id)>0"), text.indexOf("AS complete") + "AS complete".length);
+  assert.equal(complete(mine), complete(rent));
+});
+
+test("MGT-156-AC5: list reader returns raw paid date and precise minor amount, only with complete provenance", async () => {
+  const payments = [{ paymentId: "p", date: "2026-11-12", amountMinor: "1200000", currency: "TWD", fromTenantReport: true }];
+  const value = { count: "1", date: "2026-11-13", complete: true, payments };
+  const reader = paymentReader(value);
+  assert.deepEqual(await reader.ownerStatementRentPayments(actor, "statement-id"), payments);
+  assert.deepEqual(reader.calls[0].params, ["statement-id", actor.orgId]);
+  const sql = reader.calls[0].sql;
+  assert.ok(sql.includes(scope.ownerStatementScope)); assert.ok(sql.includes(scope.ownerPropertyScope("p.property_id")));
+  assert.match(sql, /'date', d\.paid_on::text/);
+  assert.match(sql, /'fromTenantReport', d\.source='tenant_portal'/);
+  assert.deepEqual(reader.events[0], ["guard", actor, "stmt.view"]);
+  assert.deepEqual(reader.events[1], ["tx", actor.userId, { orgId: actor.orgId, environment: actor.environment }, { isolation: "repeatable read", readOnly: true }]);
+  for (const result of [null, { ...value, complete: false }, { ...value, date: null }, { ...value, count: "2" }, { ...value, payments: null }]) {
+    assert.equal(await paymentReader(result).ownerStatementRentPayments(actor, "statement-id"), null);
+  }
+  const denied = paymentReader(value);
+  assert.equal(await denied.ownerStatementRentPayments({ ...actor, kind: "staff" }, "statement-id"), null);
+  assert.equal(denied.calls.length, 0);
+});
+
+test("MGT-156-AC5: screenshot metadata gateway uses owner statement pin; tenant and staff views unchanged", async () => {
+  const uuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const statement = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const session = { ...actor, orgId: uuid, liveOrgId: uuid, userId: uuid, sessionId: uuid };
+  const calls: unknown[][] = [];
+  const { screenshotListed } = compile<{
+    screenshotListed: (s: Session, id: string, deps?: object, statementId?: string) => Promise<boolean>;
+  }>(source("src/server/b086-screenshots.ts"), {
+    "./b017-custom-role-governance": { guardEffectiveSession: async (s: Session) => s },
+    "./brand-v2": { brandV2Enabled: () => true },
+    "./db": { svc: async (_user: string, fn: (c: unknown) => unknown) => fn({
+      query: async (sql: string, args: unknown[]) => {
+        if (sql.includes("app.b086_read")) calls.push(args);
+        return { rows: [{ result: { path: `org/${uuid}/payment-reports/${uuid}/sealed`, mime: "image/png", size: 9, sha256: "a".repeat(64) } }] };
+      },
+    }) },
+    "./errors": { FlowError: Error },
+    "./repair-rules": { isUuid: (v: string) => v === uuid || v === statement },
+    "./b086-storage": { screenshotMeta: () => {} },
+  });
+  assert.equal(await screenshotListed(session, uuid), false);
+  assert.deepEqual(calls, []);
+  for (const [kind, view] of [["owner", "owner"], ["tenant", "own"], ["staff", "history"]] as const) {
+    assert.equal(await screenshotListed({ ...session, kind }, uuid, {}, statement), true);
+    assert.deepEqual(calls.at(-1), [uuid, uuid, "live", uuid, kind, uuid, view, kind === "owner" ? statement : null, true]);
+  }
 });
