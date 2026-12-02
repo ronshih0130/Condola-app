@@ -253,9 +253,10 @@ Binary Images:
     ${sensitive}
 `;
 
-function diagnosticHarness({ hangPs = false, hangSample = false } = {}) {
+function diagnosticHarness({ hangPs = false, hangStart = false, hangSample = false, psRows = [] } = {}) {
   const h = harness();
   const helpers = [], signals = [], files = new Map(), temp = new Set(), dirs = [];
+  let psCalls = 0;
   Object.assign(h.options, {
     env: { TEST_DIAG_DIR: "/fake/diag dir", NODE_OPTIONS: "--no-warnings" },
     io: {
@@ -280,12 +281,12 @@ function diagnosticHarness({ hangPs = false, hangSample = false } = {}) {
         child.stdout.emit("data", Buffer.from(body));
         child.emit("close", 0);
       });
-      if (command === "/bin/ps" && !hangPs) {
+      if (command === "/bin/ps") {
+        const index = psCalls++;
         // pid 103 is a Node grandchild with scrubbed env; no diagnostic signal
         // is safe for it. comm, unlike command, does not request argv.
-        assert.ok(args.includes("pid=,ppid=,pgid=,etime=,stat=,comm="));
-        assert.ok(args.includes("-c"));
-        respond(`100 1 100 03:00 S ${process.cwd()}/path with spaces/node\n101 100 100 03:00 S node\n102 100 100 03:00 S /bin/sh\n103 101 100 00:01 S node\n200 1 200 00:01 S node\n`);
+        assert.deepEqual(args, ["-ww", "-c", "-axo", "pid=,ppid=,pgid=,etime=,stat=,comm="]);
+        if (!hangPs && !(hangStart && index === 0)) respond(`100 1 100 03:00 S ${process.cwd()}/path with spaces/node\n101 100 100 03:00 S node\n102 100 100 03:00 S /bin/sh\n103 101 100 00:01 S node\n200 1 200 00:01 S node\n${psRows[index] ?? ""}`);
       } else if (command === "/usr/bin/sample" && !hangSample) respond(sampleOutput);
       return child;
     },
@@ -324,7 +325,7 @@ test("timeout diagnostics allowlist process metadata and native call graph; neve
     assert.match(graph, /uv_run/);
     assert.doesNotMatch(graph, /Binary Images|Path:|Arguments:|DispatchQueue|0x1234|\(in node\)/);
   }
-  assert.deepEqual([...h.files.keys()].sort(), ["100.sample.txt", "101.sample.txt", "103.sample.txt", "processes.txt"]);
+  assert.deepEqual([...h.files.keys()].sort(), ["100.sample.txt", "101.sample.txt", "103.sample.txt", "processes-at-start.txt", "processes.txt"]);
   for (const data of h.files.values()) assertNoSecrets(data);
   assert.equal(h.temp.size, 0);
   h.gone.add(100);
@@ -373,7 +374,7 @@ test("timeout diagnosis is bounded even when process listing or native samples h
   }
 });
 
-test("passing files with diagnostics enabled create no directories, helpers or artifacts", async () => {
+test("files completing before the start snapshot create no directories, helpers or artifacts", async () => {
   const h = diagnosticHarness();
   const running = runAll(["node", "pass.test.mjs"], h.options);
   await h.close(0);
@@ -382,6 +383,96 @@ test("passing files with diagnostics enabled create no directories, helpers or a
   assert.equal(h.temp.size, 0);
   assert.equal(h.helpers.length, 0);
   assert.equal(h.files.size, 0);
+});
+
+test("start snapshot is taken once, silently, and discarded on normal completion", async () => {
+  const h = diagnosticHarness();
+  const running = runAll(["node", "pass.test.mjs"], h.options);
+  h.advance(1999);
+  assert.equal(h.helpers.length, 0);
+  h.advance(1);
+  await h.flush();
+  assert.equal(h.helpers.length, 1);
+  assert.equal(h.helpers[0].command, "/bin/ps");
+  h.advance(10000);
+  await h.flush();
+  assert.equal(h.helpers.length, 1);
+  assert.equal(h.logs.length, 0);
+  assert.equal(h.dirs.length, 0);
+  await h.close(0);
+  assert.equal((await running).code, 0);
+  assert.equal(h.files.size, 0);
+  assert.equal(h.timers.size, 0);
+  assert.ok(h.logs.every(line => !line.includes("esbuild at start:")));
+});
+
+test("timeout writes start and timeout snapshots with exact in-group esbuild presence", async () => {
+  for (const start of [false, true]) for (const timeout of [false, true]) {
+    const rows = present => `104 100 100 00:01 S esbuild-helper\n105 200 200 00:01 S esbuild\n106 100 100 00:01 S ${present ? `${process.cwd()}/path with spaces/esbuild` : "not-esbuild"}\n`;
+    const h = diagnosticHarness({ psRows: [rows(start), rows(timeout)] });
+    const running = runAll(["node", "hang.test.mjs"], h.options);
+    h.advance(2000);
+    await h.flush();
+    assert.equal(h.helpers.length, 1);
+    assert.equal(h.files.size, 0);
+    assert.equal(h.logs.length, 0);
+    h.advance(178000);
+    await h.flush();
+    const summary = `esbuild at start: ${start ? "yes" : "no"}; at timeout: ${timeout ? "yes" : "no"}`;
+    assert.equal(h.helpers.filter(x => x.command === "/bin/ps").length, 2);
+    for (const [name, present] of [["processes-at-start.txt", start], ["processes.txt", timeout]]) {
+      const listing = h.files.get(name);
+      assert.match(listing, /100 1 100 03:00 S node/);
+      assert.match(listing, /104 100 100 00:01 S esbuild-helper/);
+      assert.doesNotMatch(listing, /105 200 200/);
+      assert.equal(/^106 100 100 00:01 S esbuild$/m.test(listing), present);
+      assertNoSecrets(listing);
+    }
+    assert.ok(h.files.get("processes.txt").split("\n").includes(summary));
+    assert.equal(h.logs.filter(line => line.includes(summary)).length, 1);
+    h.gone.add(100);
+    await h.close(0);
+    assert.equal((await running).code, 1);
+    assert.equal(h.timers.size, 0);
+  }
+});
+
+test("hung start snapshot is bounded and never delays file completion", async () => {
+  for (const finishEarly of [false, true]) {
+    const h = diagnosticHarness({ hangStart: true });
+    const running = runAll(["node", "pass.test.mjs"], h.options);
+    h.advance(2000);
+    assert.equal(h.helpers.length, 1);
+    if (!finishEarly) {
+      h.advance(1999);
+      assert.equal(h.helpers[0].child.killed, undefined);
+      h.advance(1);
+      assert.equal(h.helpers[0].child.killed, "SIGKILL");
+    }
+    await h.close(0);
+    assert.equal((await running).code, 0);
+    assert.equal(h.helpers[0].child.killed, "SIGKILL");
+    assert.equal(h.timers.size, 0);
+    assert.equal(h.files.size, 0);
+    assert.equal(h.dirs.length, 0);
+  }
+});
+
+test("timeout cancels an unfinished start snapshot without waiting for it", async () => {
+  const h = diagnosticHarness({ hangStart: true, psRows: ["", "106 100 100 00:01 S esbuild\n"] });
+  const running = runAll(["node", "hang.test.mjs"], { ...h.options, timeoutMs: 2500 });
+  h.advance(2000);
+  assert.equal(h.helpers.length, 1);
+  h.advance(500);
+  await h.flush();
+  assert.equal(h.helpers[0].child.killed, "SIGKILL");
+  assert.match(h.files.get("processes-at-start.txt"), /ps executable listing unavailable/);
+  assert.match(h.files.get("processes.txt"), /esbuild at start: no; at timeout: yes/);
+  assert.deepEqual(h.kills, [[100, "SIGTERM"]]);
+  h.gone.add(100);
+  await h.close(0);
+  assert.equal((await running).code, 1);
+  assert.equal(h.timers.size, 0);
 });
 
 test("an interruption cancels in-flight diagnostics and preserves existing signal escalation", async () => {
@@ -413,7 +504,7 @@ test("interrupting hung native samples kills helpers and removes private staging
   assert.deepEqual(h.kills, [[100, "SIGTERM"], [100, "SIGKILL"]]);
   assert.ok(h.helpers.filter(x => x.command === "/usr/bin/sample").every(x => x.child.killed === "SIGKILL"));
   assert.equal(h.temp.size, 0);
-  assert.deepEqual([...h.files.keys()], ["processes.txt"]);
+  assert.deepEqual([...h.files.keys()].sort(), ["processes-at-start.txt", "processes.txt"]);
   assert.equal(h.timers.size, 0);
 });
 
@@ -475,7 +566,8 @@ test("real run: reports and SIGUSR2 behave normally; timeout artifacts are allow
     if (!listing.includes("ps executable listing unavailable")) {
       assert.ok(listing.split("\n").filter(row => /^\d+ .* node(?:js)?$/.test(row)).length >= 2, "runner and scrubbed-env grandchild listed");
     }
-    assert.ok(entries.every(name => name === "processes.txt" || /^\d+\.sample\.txt$/.test(name)));
+    assert.ok(entries.includes("processes-at-start.txt"));
+    assert.ok(entries.every(name => name === "processes.txt" || name === "processes-at-start.txt" || /^\d+\.sample\.txt$/.test(name)));
     for (const name of entries) assertNoSecrets(readFileSync(join(folder, name), "utf8"));
     // A successful sample with an unrecognized shape is a regression, not
     // an OS permissions failure that the sandbox can excuse.

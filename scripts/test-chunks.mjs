@@ -19,6 +19,7 @@ const writeLog = line => process.stderr.write(`${line}\n`);
 const GROUP_KILL_GRACE_MS = 5000;
 const DIAG_BUDGET_MS = 10000;
 const PS_BUDGET_MS = 2000;
+const START_SNAPSHOT_DELAY_MS = 2000;
 const MAX_DIAG_BYTES = 32 * 1024 * 1024;
 
 function nodeCommand(command) {
@@ -92,26 +93,16 @@ function helper(command, args, { diagnosticSpawn, setTimer, clearTimer, signal }
   });
 }
 
-// Option (b): native sampling only, without Node report flags, an inspector,
-// or per-PID diagnostic signals. Normal test processes (and all descendants,
-// including those with scrubbed environments) behave exactly as before.
-async function captureDiagnostics(file, diagRoot, pgid, opts) {
-  const { io, log, signal, now } = opts;
-  const end = now() + DIAG_BUDGET_MS;
-  const run = (command, args, ms = end - now()) => helper(command, args, opts, Math.min(ms, end - now()));
+async function snapshotProcesses(pgid, opts, ms = PS_BUDGET_MS) {
   // Request only executable names (comm), never command lines or environments.
   // One snapshot avoids mismatching rows between separate ps invocations.
-  const processes = await run("/bin/ps", ["-ww", "-c", "-axo", "pid=,ppid=,pgid=,etime=,stat=,comm="], PS_BUDGET_MS);
-  if (signal.aborted) return;
+  const processes = await helper("/bin/ps", ["-ww", "-c", "-axo", "pid=,ppid=,pgid=,etime=,stat=,comm="], opts, ms);
+  if (processes === null) return null;
 
-  const testPath = relative(process.cwd(), resolvePath(file));
-  const label = testPath.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 180);
-  const hash = createHash("sha256").update(testPath).digest("hex").slice(0, 12);
-  const dir = resolvePath(diagRoot, `file-${label}-${hash}`);
-  io.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const rows = [];
   const nodePids = new Set();
-  for (const line of (processes ?? "").split("\n")) {
+  let esbuild = false;
+  for (const line of processes.split("\n")) {
     const match = line.match(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+([0-9:-]+)\s+([A-Za-z+<>-]+)\s+(.+)$/);
     if (!match || Number(match[3]) !== pgid) continue;
     const name = basename(match[6].trim());
@@ -120,11 +111,35 @@ async function captureDiagnostics(file, diagRoot, pgid, opts) {
     const binary = /^[A-Za-z0-9._+-]+$/.test(name) ? name : "[unknown]";
     rows.push(`${match.slice(1, 6).join(" ")} ${binary}`);
     if (nodeCommand(binary)) nodePids.add(Number(match[1]));
+    if (binary === "esbuild") esbuild = true;
   }
+  return { rows, nodePids, esbuild };
+}
+
+// Option (b): native sampling only, without Node report flags, an inspector,
+// or per-PID diagnostic signals. Normal test processes (and all descendants,
+// including those with scrubbed environments) behave exactly as before.
+async function captureDiagnostics(file, diagRoot, pgid, startSnapshot, opts) {
+  const { io, log, signal, now } = opts;
+  const end = now() + DIAG_BUDGET_MS;
+  const run = (command, args, ms = end - now()) => helper(command, args, opts, Math.min(ms, end - now()));
+  const snapshot = await snapshotProcesses(pgid, opts, Math.min(PS_BUDGET_MS, end - now()));
+  if (signal.aborted) return;
+
+  const testPath = relative(process.cwd(), resolvePath(file));
+  const label = testPath.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 180);
+  const hash = createHash("sha256").update(testPath).digest("hex").slice(0, 12);
+  const dir = resolvePath(diagRoot, `file-${label}-${hash}`);
+  io.mkdirSync(dir, { recursive: true, mode: 0o700 });
   // If we could not confirm group membership, do not sample a guessed or
   // potentially stale PID, even the original leader.
-  if (processes === null) rows.push("# ps executable listing unavailable");
-  io.writeFileSync(join(dir, "processes.txt"), `TEST FILE: ${testPath}\nPID PPID PGID ELAPSED STAT EXECUTABLE\n${rows.join("\n")}\n`, { mode: 0o600 });
+  const nodePids = snapshot?.nodePids ?? new Set();
+  const listing = value => `TEST FILE: ${testPath}\nPID PPID PGID ELAPSED STAT EXECUTABLE\n${value?.rows.join("\n") ?? "# ps executable listing unavailable"}\n`;
+  // "no" means not observed; an unavailable listing is marked explicitly.
+  const presence = `esbuild at start: ${startSnapshot?.esbuild ? "yes" : "no"}; at timeout: ${snapshot?.esbuild ? "yes" : "no"}`;
+  io.writeFileSync(join(dir, "processes.txt"), `${listing(snapshot)}${presence}\n`, { mode: 0o600 });
+  io.writeFileSync(join(dir, "processes-at-start.txt"), listing(startSnapshot), { mode: 0o600 });
+  log(`# test-file ${file} ${presence}`);
   log(`# test-file ${file} diagnostics: collecting native samples`);
   if (!io.existsSync("/usr/bin/sample") || !nodePids.size || signal.aborted) return;
 
@@ -218,6 +233,11 @@ function runFile(prefix, file, {
     const started = now();
     const output = [];
     let child, deadline, escalation, termination, diagnosticTimer, controller, closed = false, startFailed = false, finished = false;
+    let startSnapshotTimer, startSnapshotController, startSnapshot = null;
+    const cancelStartSnapshot = () => {
+      clearTimer(startSnapshotTimer);
+      startSnapshotController?.abort();
+    };
     const seconds = () => Math.round((now() - started) / 1000);
     const finish = code => {
       if (finished) return;
@@ -226,6 +246,7 @@ function runFile(prefix, file, {
       clearTimer(escalation);
       clearTimer(diagnosticTimer);
       controller?.abort();
+      cancelStartSnapshot();
       active.delete(terminate);
       const body = Buffer.concat(output).toString();
       const timedOut = termination === "TIMEOUT";
@@ -270,6 +291,7 @@ function runFile(prefix, file, {
     };
     const terminate = (signal, reason = signal) => {
       if (finished) return;
+      cancelStartSnapshot();
       if (signal === "SIGKILL") {
         termination ||= reason;
         escalate();
@@ -287,7 +309,7 @@ function runFile(prefix, file, {
         setMaxListeners(0, controller.signal);
         const capture = controller;
         diagnosticTimer = setTimer(startTerm, DIAG_BUDGET_MS);
-        captureDiagnostics(file, env.TEST_DIAG_DIR, child.pid, {
+        captureDiagnostics(file, env.TEST_DIAG_DIR, child.pid, startSnapshot, {
           io, log, now, signal: capture.signal, diagnosticSpawn, setTimer, clearTimer,
         }).catch(() => { /* best-effort diagnostics never change timeout failure */ }).finally(() => {
           if (controller === capture && !finished) startTerm();
@@ -317,6 +339,16 @@ function runFile(prefix, file, {
     });
     active.add(terminate);
     deadline = setTimer(() => terminate("SIGTERM", "TIMEOUT"), timeoutMs);
+    if (env.TEST_DIAG_DIR && child.pid) {
+      startSnapshotTimer = setTimer(() => {
+        startSnapshotController = new AbortController();
+        const signal = startSnapshotController.signal;
+        // Never await this snapshot on the file's completion/timeout path.
+        snapshotProcesses(child.pid, { signal, diagnosticSpawn, setTimer, clearTimer })
+          .then(snapshot => { if (!signal.aborted) startSnapshot = snapshot; })
+          .catch(() => { /* best-effort, unavailable snapshot */ });
+      }, START_SNAPSHOT_DELAY_MS);
+    }
   });
 }
 
