@@ -1,4 +1,5 @@
 import type { Locale } from "../index";
+import { eventCopy } from "./brand-v3-email";
 
 // MGT-169 (J3 rent pilot gaps), approved by Ron 2026-11-29 with the Round 35 frames (hub stories.md § MGT-169,
 // screens.md § Round 35, lab 「第三十五輪」 #r37-sec; verbatim 「A 全部核准 (Recommended)」). zh-TW is verbatim from the
@@ -109,10 +110,22 @@ export const fill = (text: string, vars: Record<string, string | number>) =>
  * § MGT-169 build clarifications, "Bell for a rejected report", hub a2ea9a5f). The sub-line stays 「{物件}・{多久前}」 and
  * the row opens 繳款. The pre-3.0 kind label 「付款回報已退回」 (lanes/notification-center.ts) is not used on 3.0 and is
  * left unchanged where it already is (the legacy center page). Recipients: the payer only, as B-028 does now (Ron
- * 「A 只給回報的人 (Recommended)」). EN is the Design Session's draft and waits for an EN review before any EN release.
+ * 「A 只給回報的人 (Recommended)」). EN: Ron 2026-12-01, verbatim 「Payment received／Payment not confirmed (Recommended)」
+ * (hub #283, stories.md § MGT-169 build clarifications); still waits for an EN review before any EN release.
  * The value type keeps null so a locale can be withdrawn: the 3.0 不通過 writes the bell row only while zh-TW is set.
  */
-export const MGT169_BELL_TITLE: Readonly<Record<Locale, string | null>> = { "zh-TW": "繳款回報未通過", en: "Payment report not approved" };
+export const MGT169_BELL_TITLE: Readonly<Record<Locale, string | null>> = { "zh-TW": "繳款回報未通過", en: "Payment not confirmed" };
+/**
+ * MGT-169 J3 slice 3 bell (TEN-53-AC7): the tenant bell-list title of a confirmed payment report in 3.0.
+ * APPROVED: hub #281, stories.md § MGT-169 build clarifications, "Bell, confirmed report"; zh-TW reuses the Round 26
+ * event title (R26-MAIL-EVENT). The pre-3.0 kind label 「付款紀錄已確認」 stays unchanged on the legacy center page.
+ * Recipients: the payer only, as for rejection. EN: Ron 2026-12-01, verbatim
+ * 「Payment received／Payment not confirmed (Recommended)」 (hub #283); still waits for an EN review before any EN release.
+ */
+export const MGT169_CONFIRMED_BELL_TITLE: Readonly<Record<Locale, string | null>> = { "zh-TW": eventCopy.payment_confirmed.subject, en: "Payment received" };
+/** The approved 3.0 bell title of a confirmed report (null only if a locale's title were withdrawn). */
+export const confirmedReportBellTitle = (locale: Locale, titles: Readonly<Record<Locale, string | null>> = MGT169_CONFIRMED_BELL_TITLE) =>
+  titles[locale] ?? null;
 /** The approved 3.0 bell title of a rejected report (null only if a locale's title were withdrawn). */
 export const rejectedReportBellTitle = (locale: Locale, titles: Readonly<Record<Locale, string | null>> = MGT169_BELL_TITLE) =>
   titles[locale] ?? null;

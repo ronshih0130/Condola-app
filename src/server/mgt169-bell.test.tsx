@@ -5,10 +5,11 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { bellKindTitle, NotificationContextLine, NotificationListV3 } from "../components/v3/notifications/notifications";
 import { NotificationCenter } from "../components/notification-center";
+import { eventCopy } from "../i18n/lanes/brand-v3-email";
 import { centerCopy } from "../i18n/lanes/notification-center";
 import { MGT169_BELL_TITLE, rejectedReportBellReady, rejectedReportBellTitle } from "../i18n/lanes/brand-v3-mgt169";
 import { rejectReport } from "./b169-reject";
-import type { CenterPageV3 } from "./notification-center";
+import { B120_CENTER_KINDS, ESIGN_CENTER_KINDS, type CenterPageV3 } from "./notification-center";
 import type { Session } from "./types";
 
 // MGT-169 J3 bell (TEN-53-AC7; Ron 2026-11-30 「B」, hub stories.md § MGT-169 build clarifications, "Bell for a rejected
@@ -21,12 +22,13 @@ const manager: Session = { userId: id(1), sessionId: id(2), orgId: ORG, liveOrgI
 const yes = async () => true;
 
 test("J3 bell (P52): the approved 3.0 title is 「繳款回報未通過」 (Ron 2026-11-30 「A 「繳款回報未通過」 (Recommended)」), so the bell is ready", () => {
-  assert.deepEqual(MGT169_BELL_TITLE, { "zh-TW": "繳款回報未通過", en: "Payment report not approved" });
+  // Spec-Change: hub #283 (Ron 「Payment received／Payment not confirmed (Recommended)」)
+  assert.deepEqual(MGT169_BELL_TITLE, { "zh-TW": "繳款回報未通過", en: "Payment not confirmed" });
   assert.equal(rejectedReportBellTitle("zh-TW"), "繳款回報未通過");
-  assert.equal(rejectedReportBellTitle("en"), "Payment report not approved");
+  assert.equal(rejectedReportBellTitle("en"), "Payment not confirmed");
   assert.equal(rejectedReportBellReady(), true);
   // The bell follows the zh-TW title (the pilot is zh-TW): withdrawn, it closes again; EN alone never opens it.
-  assert.equal(rejectedReportBellReady({ "zh-TW": null, en: "Payment report not approved" }), false);
+  assert.equal(rejectedReportBellReady({ "zh-TW": null, en: "Payment not confirmed" }), false);
 });
 
 test("J3 bell: the 3.0 不通過 asks the quiet writer for the bell by default; refused paths never reach the writer", async () => {
@@ -42,11 +44,14 @@ test("J3 bell: the 3.0 不通過 asks the quiet writer for the bell by default; 
   assert.equal(calls.length, before);
 });
 
-test("J3 bell: 「繳款回報未通過」 shows only for the rejected-report kind on 3.0; the pre-3.0 list keeps 「付款回報已退回」", () => {
+test("J3 bell: 「繳款回報未通過」 shows for the rejected-report kind on 3.0; the pre-3.0 list keeps 「付款回報已退回」", () => {
   assert.equal(bellKindTitle("payment_rejected", "zh-TW"), "繳款回報未通過");
-  assert.equal(bellKindTitle("payment_rejected", "en"), "Payment report not approved");
-  for (const kind of ["rent_due", "rent_overdue", "rent_manual", "payment_confirmed", "payment_reversed", "vendor_job_assigned"] as const)
-    assert.equal(bellKindTitle(kind, "zh-TW"), centerCopy("zh-TW").kinds[kind], `${kind} keeps its label`);
+  // Spec-Change: hub #283 (Ron 「Payment received／Payment not confirmed (Recommended)」)
+  assert.equal(bellKindTitle("payment_rejected", "en"), "Payment not confirmed");
+  // Spec-Change: hub #283 (Ron 「Payment received／Payment not confirmed (Recommended)」)
+  for (const kind of ["rent_due", "rent_overdue", "rent_manual", "payment_reversed", "vendor_job_assigned", ...ESIGN_CENTER_KINDS, ...B120_CENTER_KINDS] as const)
+    for (const locale of ["zh-TW", "en"] as const)
+      assert.equal(bellKindTitle(kind, locale), centerCopy(locale).kinds[kind], `${kind} keeps its ${locale} label`);
   // The pre-3.0 kind label itself is unchanged.
   assert.equal(centerCopy("zh-TW").kinds.payment_rejected, "付款回報已退回");
   assert.equal(centerCopy("en").kinds.payment_rejected, "Payment report returned");
@@ -57,6 +62,9 @@ test("J3 bell: 「繳款回報未通過」 shows only for the rejected-report ki
   const v3 = renderToStaticMarkup(<NotificationListV3 page={page} locale="zh-TW" party="t" action="/x" now={now} empty={null} />);
   assert.match(v3, /<span class="noti-title">繳款回報未通過<\/span><span class="noti-sub">Synthetic・1 小時前<\/span>/);
   assert.doesNotMatch(v3, /付款回報已退回/);
+  const v3En = renderToStaticMarkup(<NotificationListV3 page={page} locale="en" party="t" action="/x" now={now} empty={null} />);
+  assert.match(v3En, /<span class="noti-title">Payment not confirmed<\/span>/);
+  assert.doesNotMatch(v3En, /Payment report returned/);
   // 3.0 繳款 landing line (PLT-43-AC8) after opening the row.
   const line = renderToStaticMarkup(<NotificationContextLine context={{ kind: "payment_rejected", at: item.occurred_at, zone: "Asia/Taipei" }} locale="zh-TW" now={now} />);
   assert.match(line, /通知：繳款回報未通過・/);
@@ -64,6 +72,33 @@ test("J3 bell: 「繳款回報未通過」 shows only for the rejected-report ki
   const legacy = renderToStaticMarkup(<NotificationCenter page={{ items: [{ ...item, read_at: item.occurred_at }], continuation: null }} locale="zh-TW" kind="human" />);
   assert.match(legacy, /<p>付款回報已退回<\/p>/);
   assert.doesNotMatch(legacy, /繳款回報未通過/);
+  const legacyEn = renderToStaticMarkup(<NotificationCenter page={{ items: [{ ...item, read_at: item.occurred_at }], continuation: null }} locale="en" kind="human" />);
+  assert.match(legacyEn, /<p>Payment report returned<\/p>/);
+  assert.doesNotMatch(legacyEn, /Payment not confirmed/);
+});
+
+test("TEN-53-AC7 J3 slice 3: the confirmed report uses the Round 26 title and Ron's approved English on 3.0 only (hub #283)", () => {
+  assert.equal(bellKindTitle("payment_confirmed", "zh-TW"), "繳款回報已確認");
+  assert.equal(bellKindTitle("payment_confirmed", "zh-TW"), eventCopy.payment_confirmed.subject);
+  assert.equal(bellKindTitle("payment_confirmed", "en"), "Payment received");
+  const item = { recipient_id: id(10), kind: "payment_confirmed" as const, occurred_at: "2090-04-03T01:00:00Z", read_at: null };
+  const now = new Date("2090-04-03T02:00:00Z");
+  const page: CenterPageV3 = { continuation: null, items: [{ ...item, place: "Synthetic", unit_label: null, org_timezone: "Asia/Taipei" }] };
+  for (const [locale, approved, old] of [
+    ["zh-TW", "繳款回報已確認", "付款紀錄已確認"],
+    ["en", "Payment received", "Payment record confirmed"],
+  ] as const) {
+    const v3 = renderToStaticMarkup(<NotificationListV3 page={page} locale={locale} party="t" action="/x" now={now} empty={null} />);
+    assert.ok(v3.includes(`<span class="noti-title">${approved}</span><span class="noti-sub">Synthetic・`));
+    assert.ok(!v3.includes(old));
+    const line = renderToStaticMarkup(<NotificationContextLine context={{ kind: item.kind, at: item.occurred_at, zone: "Asia/Taipei" }} locale={locale} now={now} />);
+    assert.ok(line.includes(approved));
+    assert.ok(!line.includes(old));
+    assert.equal(centerCopy(locale).kinds.payment_confirmed, old);
+    const legacy = renderToStaticMarkup(<NotificationCenter page={{ items: [{ ...item, read_at: item.occurred_at }], continuation: null }} locale={locale} kind="human" />);
+    assert.ok(legacy.includes(`<p>${old}</p>`));
+    assert.ok(!legacy.includes(approved));
+  }
 });
 
 test("J3 bell (P56, source pin): the bell adds only the B-028 center ticket; the producer and every outbound writer stay out of the quiet path", () => {
