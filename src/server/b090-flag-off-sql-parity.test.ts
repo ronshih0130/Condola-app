@@ -1,3 +1,4 @@
+import { withoutCopyC2Edits } from "./copy-limits-reviewed-edits";
 import assert from "node:assert/strict";
 // B-117 (TEN-53-AC8; Codex code r1 SHOULD): queries.ts = baseline + the B-078 cash edits + the B-124 S2a written_off edits
 // + the B-117 withdrawn/replaced edit (withQueriesEdits).
@@ -272,7 +273,8 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
     // Spec-Change (B-117 PR-061 a; TEN-53-AC9a): tenant-payment-history.tsx labels tenant-withdrawn/replaced reports (one edit).
     const expected = file === "src/server/queries.ts" ? withQueriesEdits(show(PAY_BASE, file))
       : file === "src/components/tenant-payment-history.tsx" ? withB117TenantHistoryEdits(show(PAY_BASE, file)) : show(PAY_BASE, file);
-    assert.equal(readFileSync(file, "utf8"), expected, `${file} is origin/main's`);
+    // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15
+    assert.equal(withoutCopyC2Edits(file, readFileSync(file, "utf8")), expected, `${file} is origin/main's`);
   }
 });
 
@@ -441,7 +443,8 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
         // Spec-Change: TEN-53-AC2/8, hub stories at 8d26d2b; B086 accepts only the optional screenshot intent.
         .replace('      requestId: text(formData.get("requestId")) || undefined,\n', '      requestId: text(formData.get("requestId")) || undefined,\n      ...(formData.has("screenshotIntentId") ? { screenshotIntentId: text(formData.get("screenshotIntentId")) } : {}),\n')
       : show(S3_BASE, file);
-    assert.equal(readFileSync(file, "utf8"), expected, `${file} is origin/main's`);
+    // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15
+    assert.equal(withoutCopyC2Edits(file, readFileSync(file, "utf8")), expected, `${file} is origin/main's`);
   }
   // B-089 exact-once reviewed edits contain the prior/current JSX as inert strings, not runtime callers.
   const callers = (pattern: string) => grep(pattern).filter(file => !/\.test\.tsx?$/.test(file) && file !== "src/server/b089-tenant-reviewed-edits.ts");

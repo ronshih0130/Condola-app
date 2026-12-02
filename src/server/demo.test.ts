@@ -189,9 +189,9 @@ test("demo LINE copy is live-hidden and shown for DEMO_MODE or a sandbox firm", 
 test("live screens do not render LINE product copy, including the app footer", () => {
   const zh = JSON.parse(readFileSync(new URL("../i18n/zh-TW.json", import.meta.url), "utf8")) as Record<string, string>;
   const en = JSON.parse(readFileSync(new URL("../i18n/en.json", import.meta.url), "utf8")) as Record<string, string>;
-  assert.equal(zh.i_login_sub_live, "給屋主與合法代管公司使用的租賃管理軟體。");
-  // Spec-Change: copy audit E2
-  assert.equal(en.i_login_sub_live, "Rental management software for owners and licensed property management companies.");
+  // Spec-Change: copy audit Ruling 2 (Ron 2026-12-01 「拿掉「合法」，改「屋主與代管公司」 (Recommended)」, hub #284).
+  assert.equal(zh.i_login_sub_live, "給屋主與代管公司使用的租賃管理軟體。");
+  assert.equal(en.i_login_sub_live, "Rental management software for property owners and property management companies.");
   assert.equal(zh.i_notify_empty.includes("LINE"), false);
   assert.equal(en.i_notify_empty.includes("LINE"), false);
   const mixed = `軟體說明。租客用 LINE 就能查帳單。${LINE_SUPPORT_CONTACT}`;

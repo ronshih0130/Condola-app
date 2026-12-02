@@ -15,7 +15,7 @@ export function MoveInInvoicePreview({ preview, locale, calendar }: { preview: M
         <td className="num">{signedMoneyLabel(line.amount, preview.currency, locale)}</td></tr>)}
       <tr className="grp"><td>{c.total}</td><td className="num">{signedMoneyLabel(preview.totalMinor, preview.currency, locale)}</td></tr>
     </tbody></table>
-    {preview.lines.filter(line => line.type === "rent").map((line, index) => <p key={index}>{c.period}: {line.period_start && line.period_end ? `${formatDate(line.period_start, locale, calendar, dict)} – ${formatDate(line.period_end, locale, calendar, dict)}` : c.unknown}</p>)}
+    {preview.lines.filter(line => line.type === "rent").map((line, index) => <p key={index}>{c.period}{locale === "zh-TW" ? "：" : ": "}{line.period_start && line.period_end ? `${formatDate(line.period_start, locale, calendar, dict)} – ${formatDate(line.period_end, locale, calendar, dict)}` : c.unknown}</p>)}
     {preview.calculation ? <p>{preview.calculation.prorated ? `${c.formula} (${preview.calculation.days} ${c.days})` : c.full}</p> : null}
     {preview.kind === "estimate" && preview.totalMinor === 0 ? <p>{c.zero}</p> : null}
   </section>;

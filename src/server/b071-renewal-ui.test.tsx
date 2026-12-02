@@ -1,3 +1,4 @@
+import { withoutCopyC2Edits } from "./copy-limits-reviewed-edits";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -117,7 +118,8 @@ test('B-071 §6 real parent layout + page composition: renewal route isolated be
 
 test('B-071 host edits are exact, once each, and restore c22020a6 (page, layout, lease page)', () => {
   for (const file of Object.keys(B071_HOST_EDITS)) {
-    const current = read(file);
+    // Spec-Change: copy audit Ruling 3, Z2, Z9
+    const current = withoutCopyC2Edits(file, read(file));
     assert.equal(withoutB071HostEdits(file, current), base(file), file);
     for (const [, added] of B071_HOST_EDITS[file]) {
       assert.throws(() => withoutB071HostEdits(file, current.replace(added, '')), /exactly once/);

@@ -53,11 +53,11 @@ export async function PayeeSettings({ session }: { session: Session }) {
       {accountForm(null)}
       {data.leases.map((lease) => (
         <form action={actionSetLeasePayee} key={lease.id}>
-          <label>{s.lease}: {lease.label || s.lease}</label>
+          <label>{s.lease}{session.locale === "zh-TW" ? "：" : ": "}{lease.label || s.lease}</label>
           <input name="leaseId" type="hidden" value={lease.id} />
           <select name="accountId" defaultValue={lease.payee_bank_account_id ?? ""}>
             <option value="">{s.inherit}</option>
-            {data.accounts.map((a) => <option key={a.id} value={a.id}>{a.owner_contact_id ? s.owner : s.company}: {a.holder_name || a.id}</option>)}
+            {data.accounts.map((a) => <option key={a.id} value={a.id}>{a.owner_contact_id ? s.owner : s.company}{session.locale === "zh-TW" ? "：" : ": "}{a.holder_name || a.id}</option>)}
           </select>
           <button className="btn" type="submit">{s.assign}</button>
         </form>

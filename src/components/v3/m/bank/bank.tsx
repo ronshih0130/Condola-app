@@ -81,7 +81,7 @@ export function BankDecision({ row, locale, mode, onClose, onSuccess }: {
       <fieldset disabled={busy}><legend>{legacy.choose}</legend>
         {row.candidates.filter(c => mode !== "reject" || c.suggestionId).map(c => <label key={candidateKey(c)} className="v3-bank-option">
           <input type="radio" name="payment" value={candidateKey(c)} checked={choice === candidateKey(c)} onChange={() => setChoice(candidateKey(c))} required />
-          <span><CandidateLabel candidate={c} locale={locale} />{c.suggestionId && <span className="v3-bank-sub">{legacy.basis}: {[
+          <span><CandidateLabel candidate={c} locale={locale} />{c.suggestionId && <span className="v3-bank-sub">{legacy.basis}{locale === "zh-TW" ? "：" : ": "}{[
             c.basis.amountExact ? legacy.amountExact : "", c.basis.last5Matched ? legacy.last5Matched : "",
             c.basis.dateDeltaDays !== null ? legacy.dateGap.replace("{days}", String(c.basis.dateDeltaDays)) : "",
           ].filter(Boolean).join(" · ") || legacy.basisUnavailable}</span>}</span>
@@ -114,7 +114,7 @@ function BankUpload({ accounts, locale, onSuccess }: { accounts: Extract<BankMon
         <label className="fg">{legacy.account}<select name="account" className="inp" required>{accounts.map(a => <option key={a.id} value={a.id}>{a.nickname} · {a.currency}</option>)}</select></label>
         <label className="fg">{legacy.csv}<input className="inp" type="file" name="file" accept=".csv,text/csv" required /></label>
         <label className="fg">{legacy.encoding}<select className="inp" name="encoding"><option value="utf-8">UTF-8</option><option value="big5">Big5</option></select></label>
-        <label className="fg">{legacy.dateFormat}<select className="inp" name="dateFormat"><option value="iso">YYYY-MM-DD</option><option value="roc">{locale === "en" ? "ROC (Minguo) calendar (115/01/05 = January 5, 2026)" : "ROC/MM/DD"}</option></select></label>
+        <label className="fg">{legacy.dateFormat}<select className="inp" name="dateFormat"><option value="iso">{locale === "zh-TW" ? "西元（例如 2026-11-01）" : "YYYY-MM-DD"}</option><option value="roc">{locale === "zh-TW" ? "民國（例如 115/11/01）" : "ROC (Minguo) calendar (115/01/05 = January 5, 2026)"}</option></select></label>
         <button className="btn">{s.upload}</button>
       </fieldset> : <p>{legacy.noAccounts}</p>}
       {error && <p role="alert">{error}</p>}

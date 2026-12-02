@@ -9,9 +9,9 @@ import {useArchiveController} from '../../../record-archive';
 import {ArchiveBlocker,ArchiveDetailView,ArchiveHistory} from './views';
 
 type Controller=ReturnType<typeof useArchiveController>;
-function IntentStatus({state}:{state:Controller}) {
+function IntentStatus({state,locale}:{state:Controller;locale:string}) {
  const {t,pending,busy,storageError,review,reviewed,effectiveArchived,newDecision,message}=state;
- return <>{storageError&&<p role="alert">{t.storage}</p>}{pending&&!busy&&<div><p role="status">{t.uncertain}</p><button className="btn" onClick={review}>{t.review}</button>{reviewed&&<><p>{t.current}: {effectiveArchived?t.archived:t.active}</p><button className="btn" onClick={newDecision}>{t.startNew}</button></>}</div>}{message&&<p role="status">{message}</p>}{busy&&<p role="status">{t.working}</p>}</>;
+ return <>{storageError&&<p role="alert">{t.storage}</p>}{pending&&!busy&&<div><p role="status">{t.uncertain}</p><button className="btn" onClick={review}>{t.review}</button>{reviewed&&<><p>{t.current}{locale === "zh-TW" ? "：" : ": "}{effectiveArchived?t.archived:t.active}</p><button className="btn" onClick={newDecision}>{t.startNew}</button></>}</div>}{message&&<p role="status">{message}</p>}{busy&&<p role="status">{t.working}</p>}</>;
 }
 function Decision({state,desired}:{state:Controller;desired:'archived'|'active'}) {
  const {t,reason,setReason,busy,ready,submit}=state;
@@ -25,7 +25,7 @@ export function ArchiveDialogBody({initial,scope,locale,role,close}:{initial:Arc
  return <div className="v3-archive" aria-busy={state.busy}>
   {blocked&&!archived?<ArchiveBlocker item={blocked} locale={locale}/>:<><h2>{archived?t.archived:t.archive}</h2>{!archived&&<><p>{c.confirm}</p>{current.observed.ref.kind==='property'&&<p>{c.inherit}</p>}</>}</>}
   {current.warnings.length>0&&<><h3>{t.warnings}</h3><ArchiveHistory items={current.warnings} locale={locale}/></>}
-  <IntentStatus state={state}/>{deciding&&<Decision state={state} desired="archived"/>}
+  <IntentStatus state={state} locale={locale}/>{deciding&&<Decision state={state} desired="archived"/>}
   {!allowed&&<p>{t.readOnly}</p>}
   <button className="v3-archive-text" disabled={state.busy} onClick={close}>{deciding?c.cancel:c.close}</button>
  </div>;
@@ -58,7 +58,7 @@ export function ArchiveDetailV3(props:ArchiveDetailProps) {
 function ArchiveDetailV3Inner({initial,scope,locale,role}:ArchiveDetailProps) {
  const state=useArchiveController({initial,scope,locale}),{current}=state;
  return <ArchiveDetailView data={current} locale={locale} controls={<>
-  <IntentStatus state={state}/>
+  <IntentStatus state={state} locale={locale}/>
   {role==='admin'&&current.writeEnabled&&current.canRestore&&!state.pending&&!state.storageError&&<Decision state={state} desired="active"/>}
   {!current.observed.archivedAtUtc&&!current.observed.inherited.length&&<ArchiveEntryV3 refValue={current.observed.ref} scope={scope} locale={locale} role={role}/>}
  </>}/>;

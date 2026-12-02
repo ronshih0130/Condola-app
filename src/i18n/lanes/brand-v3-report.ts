@@ -5,7 +5,7 @@ import type { Locale } from "../index";
 const copy = {
   "zh-TW": {
     title: "收支報表", lead: "{period} 收入 {income}，支出 {expense}，淨額 {net}。",
-    hint: "只算已確認的。押金和預付另外列，不算收入。", separate: "另外列", deposit: "押金",
+    hint: "收入為本期已確認的繳款，不含押金與預繳後續期間的款項。支出為本期已確認的支出，含屋主與管理方負擔的部分。", separate: "另外列", deposit: "押金",
     earlyRent: "預收租金",
     earlyRentHeading: "另外列：預收租金",
     prepayment: "預付",

@@ -21,7 +21,7 @@ export function BankMatching({data,locale,empty}:{data:Board;locale:Locale;empty
       {data.accounts.length ? <><label className="fg">{s.account}<select className="inp" name="account" required>{data.accounts.map(a => <option value={a.id} key={a.id}>{a.nickname} · {a.currency}</option>)}</select></label>
       <label className="fg">{s.csv}<input className="inp" type="file" name="file" accept=".csv,text/csv" required /></label>
       <label className="fg">{s.encoding}<select className="inp" name="encoding"><option value="utf-8">UTF-8</option><option value="big5">Big5</option></select></label>
-      <label className="fg">{s.dateFormat}<select className="inp" name="dateFormat"><option value="iso">YYYY-MM-DD</option><option value="roc">ROC/MM/DD</option></select></label><button className={data.lines.length ? "btn pri" : "btn"}>{s.upload}</button></> : <p>{s.noAccounts}</p>}
+      <label className="fg">{s.dateFormat}<select className="inp" name="dateFormat"><option value="iso">{locale === "zh-TW" ? "西元（例如 2026-11-01）" : "YYYY-MM-DD"}</option><option value="roc">{locale === "zh-TW" ? "民國（例如 115/11/01）" : "ROC/MM/DD"}</option></select></label><button className={data.lines.length ? "btn pri" : "btn"}>{s.upload}</button></> : <p>{s.noAccounts}</p>}
     </form>
     <section className="card pad"><h2>{s.rows}</h2><p className="hint">{s.positive}</p>
       {!data.lines.length ? empty ?? <p>{s.noRows}</p> : data.lines.map(line => {
@@ -32,7 +32,7 @@ export function BankMatching({data,locale,empty}:{data:Board;locale:Locale;empty
           {line.overlap ? <p className="hint">{s.overlap}</p> : null}
           {suggestions.map(suggestion => <form action={actionDecideBankMatch} key={suggestion.id}>
             <input type="hidden" name="bankId" value={line.id} /><input type="hidden" name="requestId" value={crypto.randomUUID()} /><input type="hidden" name="suggestionId" value={suggestion.id} />
-            <p>{s.suggestions}: {data.payments.find(p => p.id === suggestion.payment)?.name || "—"} · {suggestion.score}</p>
+            <p>{s.suggestions}{locale === "zh-TW" ? "：" : ": "}{data.payments.find(p => p.id === suggestion.payment)?.name || "—"} · {suggestion.score}</p>
             <div data-testid="bank-suggestion-basis" className="hint">
               <p>{s.basis}</p>
               {suggestion.basis.amountExact || suggestion.basis.last5Matched || suggestion.basis.dateDeltaDays !== null ? <ul>

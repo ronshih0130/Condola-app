@@ -73,7 +73,7 @@ function TenantPayRedo({ view, locale }: { view: Ready; locale: Locale }) {
   if (!view.redo) return null;
   const bill = tenantPaymentHistoryCopy(locale);
   return <p className="t-pay-redo" data-testid="tenant-pay-redo"><b>{brandV3TenantPayCopy(locale).redo}</b>
-    <span>{view.redo.reason ? `${bill.rejectionReason}: ${view.redo.reason}` : bill.rejectionReasonUnavailable}</span></p>;
+    <span>{view.redo.reason ? `${bill.rejectionReason}${locale === "zh-TW" ? "：" : ": "}${view.redo.reason}` : bill.rejectionReasonUnavailable}</span></p>;
 }
 
 /** TEN-52-AC2: where to pay. The account belongs to the owner (屋主) or the company (管理方). */
@@ -148,7 +148,7 @@ export function TenantPayHistory({ lines, today, locale, older = false, actions,
         <summary><span>{month}{line.amountMinor === null ? null : <>　<span className="num">{money(line.amountMinor, line.currency, locale)}</span></>}</span>
           {historyLabel(line.status, locale) === null ? null
             : <span className={`t-pay-badge t-pay-${historyTone[line.status]}`}>{line.status === "confirmed" ? <CompletionCheck /> : line.status === "submitted" ? <WaitMark /> : null}{historyLabel(line.status, locale)}</span>}</summary>
-        {line.status === "rejected" ? <p className="t-pay-reason">{line.reason ? `${bill.rejectionReason}: ${line.reason}` : bill.rejectionReasonUnavailable}</p> : null}
+        {line.status === "rejected" ? <p className="t-pay-reason">{line.reason ? `${bill.rejectionReason}${locale === "zh-TW" ? "：" : ": "}${line.reason}` : bill.rejectionReasonUnavailable}</p> : null}
         <ul aria-label={copy.reportsIn.replace("{month}", month)}>{line.reports.map(r => <HistoryReport key={r.id} r={r} locale={locale} actions={actions} />)}</ul>
       </details>;
     })}

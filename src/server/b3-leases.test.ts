@@ -1,3 +1,4 @@
+import { withoutCopyC2Edits } from "./copy-limits-reviewed-edits";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { existsSync, readFileSync } from "node:fs";
@@ -99,7 +100,8 @@ test("OFF parity: /m/leases legacy branch is byte-identical once the v3 gate is 
   assert.equal(createHash("sha256").update(stripped).digest("hex"), "cd1d7e9a0c96e1d7aa6e9bc42496486b6414587774888350293ac0b824602006");
 });
 test("/m/leases/[id] OFF parity after approved paper and invite UI deltas: byte-identical to origin/main", () => {
-  const current = readFileSync("src/app/m/leases/[id]/page.tsx", "utf8");
+  // Spec-Change: copy audit Ruling 3, Z2, Z9
+  const current = withoutCopyC2Edits("src/app/m/leases/[id]/page.tsx", readFileSync("src/app/m/leases/[id]/page.tsx", "utf8"));
   // origin/main 578cdfd, frozen independently of HEAD.
   // Spec-Change: MGT-158-AC7/AC14 and 20-build/specs/B-001-s3-esign-review-edges.md; remove only exact approved composition edits.
   // B-124 S2a (MGT-157-AC7): minus exactly the flag-gated 「已退租・待收」 chip edits (withoutB124LeasePageEdits).

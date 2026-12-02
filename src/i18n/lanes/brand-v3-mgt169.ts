@@ -5,7 +5,7 @@ import { eventCopy } from "./brand-v3-email";
 // screens.md § Round 35, lab 「第三十五輪」 #r37-sec; verbatim 「A 全部核准 (Recommended)」). zh-TW is verbatim from the
 // frames and their new-string lists (P52). Reused approved strings: 「沒有存成功，請再試一次。」／「再試一次」 (GS-02),
 // 「目前無法載入，請再試一次。」 (read failure), 「（必填）」 (components spec §4), 「取消」, 「帳單預覽」 and 「{n} 份租約」
-// (R1-BILL). The race line 「租客剛改了這筆回報，請重新整理再看一次。」 stays in the dictionary (i_pay_changed_by_tenant,
+// (R1-BILL). The race line 「租客已修改此筆回報，請重新整理後查看。」 stays in the dictionary (i_pay_changed_by_tenant,
 // Q39). English is dev-drafted and unreviewed, as in the B-124 lane.
 const zh = {
   // R35-REJ-ENTRY / R35-REJ-REASON / R35-REJ-ERR (MGT-169-AC1, AC2, AC4).

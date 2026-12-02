@@ -1,3 +1,4 @@
+import { withoutCopyC2Edits } from "./copy-limits-reviewed-edits";
 import { FlowError } from "./errors";
 import { withoutPaperOwnerUi } from "./b001-s3-paper-ui-reviewed-edits";
 import assert from "node:assert/strict";
@@ -1687,7 +1688,8 @@ test("Round 33 deposit page registry: OFF or failed lookup precedes params, auth
   }
   const previous = execFileSync("git", ["show", `${DEPOSIT_UI_BASE}:src/app/m/leases/[id]/page.tsx`], { encoding: "utf8" });
   assert.doesNotMatch(previous, /\/deposit\x60/);
-  const current = read("src/app/m/leases/[id]/page.tsx");
+  // Spec-Change: copy audit Ruling 3, Z2, Z9
+  const current = withoutCopyC2Edits("src/app/m/leases/[id]/page.tsx", read("src/app/m/leases/[id]/page.tsx"));
   const entry = current.match(/^      \{depositEntry && <Link[^\n]+\n/m)?.[0];
   const gate = current.match(/^  \/\/ MGT-110-AC8:[^\n]+\n  const depositEntry =[^;]+;\n/m)?.[0];
   assert.ok(entry && gate, "only the conditional entry and its gate are added");
