@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
-import { MissingPage } from "@/components/missing-page";
+import { MissingPage, missingPageTitle } from "@/components/missing-page";
 
 export const metadata: Metadata = {
-  title: { absolute: "找不到這個頁面｜租多啦" },
+  title: { absolute: missingPageTitle },
 };
 
 export default function ManagerNotFound() {

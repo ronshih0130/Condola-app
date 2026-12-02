@@ -1,4 +1,4 @@
-/** PLT-57-AC1/AC3, Round 26 grill Q2 A. Keep the legacy templates byte-identical. */
+/** PLT-57-AC1/AC3, Round 26 grill Q2 A. G2 updates Round 26 bill reminders; G3 applies to tenant contact copy. */
 import { MAIL_FOOTER, renderTemplate } from "./mail-copy";
 import type * as legacy from "./mail-copy";
 
@@ -35,21 +35,21 @@ export function leaseTenantMail(v: Parameters<typeof legacy.leaseTenantMail>[0])
 
 你承租的 {place}，租約將於 {end} 到期。
 
-如需確認續約、退租或點交時間，請聯絡{company}：{contact}。
+${v.contact ? `如需確認續約、退租或點交時間，請聯絡{company}：{contact}。` : `請聯絡{company}。`}
 
 [查看我的租約]({url})`, { ...v, place: [v.address, v.space].filter(Boolean).join(" ") }, true);
 }
 
 /** month is the numeric month (e.g. "12"), not the legacy "2026年12月". */
 export function overdueAdminMail(v: Parameters<typeof legacy.overdueAdminMail>[0]) {
-  return render("租多啦｜{place} {month} 月租金尚無繳款紀錄", `{name}你好：
+  return render("租多啦｜{place} {month} 月帳單尚未繳清", `{name}你好：
 
-以下帳單已過繳款日，尚無繳款紀錄：
+以下帳單已過繳款日，尚未繳清：
 
 - 物件：{place}
 - 租客：{tenant}
 - 帳單月份：{month} 月
-- 應繳金額：NT\${amount}
+- 尚欠金額：NT\${amount}
 - 繳款日：{due}（已逾期 {days} 天）
 
 如租客已繳款，請至「收款」記錄或確認，即不再提醒。
@@ -59,9 +59,9 @@ export function overdueAdminMail(v: Parameters<typeof legacy.overdueAdminMail>[0
 
 type RentTenantVars = Parameters<typeof legacy.overdueTenantMail>[0];
 export function dueTenantMail(v: RentTenantVars) {
-  return render("租多啦｜{month} 月租金將於 {due} 到期", `{name}你好：
+  return render("租多啦｜{month} 月帳單將於 {due} 到期", `{name}你好：
 
-{company}提醒你：{month} 月租金 NT\${amount} 將於 {due} 到期。
+{company}提醒你：{month} 月帳單尚欠 NT\${amount}，將於 {due} 到期。
 
 如已繳款，可在租多啦回報已繳。
 
@@ -69,11 +69,11 @@ export function dueTenantMail(v: RentTenantVars) {
 }
 
 export function overdueTenantMail(v: RentTenantVars) {
-  return render("租多啦｜{month} 月租金已過繳款日", `{name}你好：
+  return render("租多啦｜{month} 月帳單已過繳款日", `{name}你好：
 
-{company}提醒你：{month} 月的租金 NT\${amount} 已過繳款日 {due}，尚無繳款紀錄。
+{company}提醒你：{month} 月帳單尚欠 NT\${amount}，已過繳款日 {due}。
 
-如已繳款，請在租多啦回報已繳，方便{company}核對；繳款問題請聯絡{company}：{contact}。
+如已繳款，請在租多啦回報已繳，方便{company}核對${v.contact ? `；繳款問題請聯絡{company}：{contact}。` : `。請聯絡{company}。`}
 
 [查看繳款]({url})`, v, true);
 }

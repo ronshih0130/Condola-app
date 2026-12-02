@@ -640,3 +640,31 @@ test("C2 signer copy fills {signer}; Z13/Z14 literals match the real validator l
   assert.equal(MAX_PHOTO_BYTES, 800 * 1024);
   for (const key of ["errors.idPhoto", "errors.idPhotoType"]) assert.equal(errorText(t, key), "可上傳 JPG 或 PNG，每張 800 KB 以內。");
 });
+// Spec-Change: copy audit Ruling 1, C1 catalog rows A P0/P1/P2 and C P1 not-found.
+test("C1: approved zh-TW catalog copy and shared design entries agree", () => {
+  const app = JSON.parse(read(join(root, "src/i18n/zh-TW.json")));
+  const design = JSON.parse(read(join(root, "design/strings/zh-TW.json")));
+  const expected = {
+    i_report_confirmed: "{company}已確認此筆，無法再修改。",
+    i_signup_code_list: "代碼在送出時已無法使用，已先完成註冊。之後可再聯絡我們。",
+    i_pay_rejected: "未通過",
+    s_e3ca7e4: "匯款回報未通過",
+    s_ebeb852: "不通過",
+    es_PROP_title: "尚無物件",
+    es_UNIT_title: "尚無單位",
+    es_TEN_title: "尚無租客加入",
+    es_BANK_title: "尚無對帳建議",
+    es_UTIL_title: "尚未設定電費",
+    es_STMT_title: "這個月尚無報表",
+    es_OWN_title: "尚無屋主",
+    es_DASH_pay_title: "尚無繳租紀錄",
+    i_forbidden: "這個身分不能做這件事。請改由有權限的人操作，或回到上一頁。",
+    i_switch: "切換身分",
+    i_audit_hidden: "這個身分看不到稽核紀錄。管理員與會計可以查看。",
+    i_page_missing_title: "找不到此頁",
+  };
+  for (const [key, value] of Object.entries(expected)) {
+    assert.equal(app[key], value, key);
+    if (Object.hasOwn(design, key)) assert.equal(design[key], value, key);
+  }
+});

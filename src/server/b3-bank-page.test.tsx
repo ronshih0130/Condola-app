@@ -76,9 +76,10 @@ test("loading and failure have no figures; retry preserves context; empty uses s
   assert.match(loading, /aria-busy="true"/); assert.doesNotMatch(loading, /0 筆|NT\$|月銀行明細共/);
   const error = renderToStaticMarkup(<View data={{ state: "unavailable" }} locale="zh-TW" month="2030-04" filter="all" cursor="abc" />);
   assert.match(error, /再試一次/); assert.match(error, /month=2030-04/); assert.match(error, /filter=all/); assert.match(error, /cursor=abc/);
-  assert.doesNotMatch(error, /0 筆|NT\$|還沒有對帳建議/);
+  // Spec-Change: copy audit Ruling 1, A P1 empty-state titles
+  assert.doesNotMatch(error, /0 筆|NT\$|尚無對帳建議/);
   const empty = renderToStaticMarkup(<View data={{ ...ready, counts: { all: 0, matched: 0, review: 0, ignored: 0 }, filteredCount: 0, rows: [] }} locale="zh-TW" />);
-  assert.match(empty, /還沒有對帳建議/); assert.match(empty, /上傳銀行明細後，會比對租客的繳租回報讓你確認。/);
+  assert.match(empty, /尚無對帳建議/); assert.match(empty, /上傳銀行明細後，會比對租客的繳租回報讓你確認。/);
   assert.equal((empty.match(/class="btn pri"/g) ?? []).length, 1);
 });
 

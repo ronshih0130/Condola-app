@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { makeT } from "@/i18n";
 
+export const missingPageTitle = `${makeT("zh-TW")("i_page_missing_title")}｜租多啦`;
+
 export function MissingPage({ href }: { href: "/" | "/m" }) {
   const t = makeT("zh-TW");
   return (

@@ -1,10 +1,12 @@
 import { ownerPrivacy, tenantDisplayNames } from "./auth";
 import { maskTenantNames } from "./privacy";
 import { listStatements, statementDetail, ownerStatementRentSource, ownerStatementPropertyNames } from "./queries";
+import { ownerStatementRentPayments } from "./owner-rent-payments";
 import { ownerNetLedgerView } from "./owner-net-ledger";
 import { ledgerPanelView } from "./owner-net-ledger-presentation";
 import { ownerTransferHistory, reportRepliesView } from "./owner-finance-replies";
 import { repliesPanelView } from "./owner-finance-replies-presentation";
+import { screenshotListed, screenshotsEnabledForOrg } from "./b086-screenshots";
 import { makeT } from "@/i18n";
 import type { Session } from "./types";
 
@@ -29,6 +31,7 @@ export async function loadOwnerReport(session: Session, requested: unknown) {
   const t = makeT(session.locale);
   const privacy = await ownerPrivacy(session.orgId);
   const names = privacy.showName ? [] : await tenantDisplayNames(session.orgId);
+  const screenshots = await screenshotsEnabledForOrg(session.orgId).catch(() => false);
   const reports = await Promise.all(named.rows.map(async listed => {
     const detail = await statementDetail(session, listed.id);
     // Authorization may have changed since listing: disclose no partial report.
@@ -41,7 +44,24 @@ export async function loadOwnerReport(session: Session, requested: unknown) {
     const versionNumbers = new Map((ledger?.versions ?? []).map(v => [v.id, v.version_no]));
     // Optional provenance must never make an otherwise readable report unavailable.
     const source = await ownerStatementRentSource(session, listed.id).catch(() => null);
-    return { id: listed.id, properties: listed.properties ?? "", row: detail.statement, lines, source,
+    const payments = source ? await ownerStatementRentPayments(session, listed.id).catch(() => null) : null;
+    let lookups = 0;
+    let capped = false;
+    const rentPayments = [];
+    for (const payment of payments ?? []) {
+      let hasScreenshot = false;
+      if (screenshots && payment.fromTenantReport) {
+        if (lookups < 50) {
+          lookups++;
+          hasScreenshot = await screenshotListed(session, payment.paymentId, {}, listed.id).catch(() => false);
+        } else if (!capped) {
+          capped = true;
+          console.warn("MGT-156-AC5: owner statement screenshot lookup cap reached");
+        }
+      }
+      rentPayments.push({ ...payment, hasScreenshot });
+    }
+    return { id: listed.id, rentPayments, properties: listed.properties ?? "", row: detail.statement, lines, source,
       ledger: ledger ? ledgerPanelView(ledger, { statementId: listed.id, locale: session.locale }) : null,
       replies: transfers || replies ? repliesPanelView({ statementId: listed.id, locale: session.locale, transfers, replies, versionNumbers, displayedVersionId: ledger ? ledger.latest?.id ?? null : undefined }) : null };
   }));

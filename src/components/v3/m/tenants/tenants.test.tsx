@@ -26,7 +26,8 @@ test("search none beats empty filter; clear keeps other filter and resets cursor
   const filtered=render({...data,rows:[],filter:"missing"});assert.ok(filtered.includes("沒有缺手機號碼的租客"));assert.ok(filtered.includes("清除篩選"));
 });
 test("TEN empty uses reusable empty state, outline invitation; missing phone has no chips",()=>{
-  const html=render({...data,rows:[],total:0,missing:0});assert.ok(html.includes("還沒有租客加入"));assert.ok(html.includes("邀請租客"));assert.doesNotMatch(html,/btn pri/);
+  // Spec-Change: copy audit Ruling 1, A P1 empty-state titles
+  const html=render({...data,rows:[],total:0,missing:0});assert.ok(html.includes("尚無租客加入"));assert.ok(html.includes("邀請租客"));assert.doesNotMatch(html,/btn pri/);
   const missing=render({...data,rows:[{...data.rows[0],phone:null,staffUpdated:false}]});assert.ok(missing.includes("尚未填寫"));assert.ok(!missing.includes('role="tooltip"'));
 });
 test("permission, retry, loading and cursor navigation",()=>{

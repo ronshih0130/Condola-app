@@ -7,7 +7,8 @@ test("an unknown url shows the Chinese not-found page", async ({ page }) => {
   const response = await page.goto("/no-such-page");
   expect(response?.status()).toBe(404);
   const card = page.getByTestId("not-found");
-  await expect(card).toContainText("找不到這個頁面");
+  // Spec-Change: copy audit Ruling 1, C P1 not-found titles
+  await expect(card).toContainText("找不到此頁");
   await expect(card).toContainText("這個頁面可能已經移除，或網址有誤。");
   await expect(card).not.toContainText("404");
   await expect(card).not.toContainText(/[A-Za-z]/);
@@ -25,7 +26,8 @@ test("missing lease and owner ids show the manager not-found page", async ({ pag
     const response = await page.goto(path);
     expect(response?.status()).toBe(404);
     const card = page.getByTestId("not-found");
-    await expect(card).toContainText("找不到這個頁面");
+    // Spec-Change: copy audit Ruling 1, C P1 not-found titles
+    await expect(card).toContainText("找不到此頁");
     await expect(card).toContainText("這個頁面可能已經移除，或網址有誤。");
     await expect(card).not.toContainText(/[A-Za-z]/);
     await expect(page.getByTestId("not-found-home")).toHaveText("回到首頁");

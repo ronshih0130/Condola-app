@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { brandV3OwnerStateCopy } from "../i18n/lanes/brand-v3";
 import {
   NAVIGATION_TARGET_MAX_AGE_MS,
   attemptChunkReload,
@@ -184,9 +185,12 @@ test("error boundaries reuse the zh-TW page and the reload guard", () => {
   const listener = readFileSync(new URL("../components/chunk-reload.tsx", import.meta.url), "utf8");
   const layout = readFileSync(new URL("../app/layout.tsx", import.meta.url), "utf8");
 
-  assert.match(page, /頁面暫時無法載入/);
-  assert.match(page, /可能是網路不穩，資料都還在。請再試一次。/);
-  assert.match(page, /重新載入/);
+  // Spec-Change: copy audit Ruling 1, C P1 + D-08 generic error
+  assert.deepEqual(brandV3OwnerStateCopy("zh-TW"), { error: "目前無法載入，請再試一次。", retry: "再試一次" });
+  assert.match(page, /brandV3OwnerStateCopy\("zh-TW"\)/);
+  assert.match(page, /<h1>\{pageErrorTitle\}<\/h1>/);
+  assert.match(page, /\{copy.retry\}/);
+  assert.doesNotMatch(page, /可能是網路不穩|資料都還在/);
   assert.match(page, /回到首頁/);
   assert.equal(page.includes("Application error"), false);
   assert.equal(page.includes("error.message"), false);
@@ -200,7 +204,7 @@ test("error boundaries reuse the zh-TW page and the reload guard", () => {
   assert.match(global, /framed/);
   assert.match(global, /attemptChunkReload/);
   assert.match(global, /lang="zh-Hant-TW"/);
-  assert.match(global, /頁面暫時無法載入/);
+  assert.match(global, /<title>\{pageErrorTitle\}<\/title>/);
   assert.equal(global.includes("Application error"), false);
   assert.equal(global.includes("error.message"), false);
   assert.equal(global.includes("error.digest"), false);
