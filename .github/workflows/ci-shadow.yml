@@ -83,32 +83,134 @@ jobs:
       - name: Pre-job cleanup (non-ephemeral runner)
         timeout-minutes: 5
         run: |
-          set -uo pipefail
-          # Leftover disposable PG from a prior run lives in the $RUNNER_TEMP
-          # datadir below and listens on port 25432 (never 5432). Cleanup here
-          # stops it by datadir (-D "$PGDATA"), not by port, so it can never
-          # touch any other Postgres the Mac is running on 5432.
-          PGDATA="${RUNNER_TEMP}/condola-pg16-data"
-          PGSOCK="${RUNNER_TEMP}/condola-pg16-sock"
-          # Stop any leftover disposable Postgres from a prior run (best-effort).
-          for d in \
-            "/opt/homebrew/opt/postgresql@16/bin" \
-            "/usr/local/opt/postgresql@16/bin" \
-            "/Applications/Postgres.app/Contents/Versions/16/bin"; do
-            if [ -x "$d/pg_ctl" ] && [ -d "$PGDATA" ]; then
-              "$d/pg_ctl" -D "$PGDATA" -m immediate stop >/dev/null 2>&1 || true
+          set -euo pipefail
+
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+
+          resolve_dir() (
+            unset CDPATH
+            cd -- "$1" && pwd -P
+          )
+
+          # Strict descendant check: the trailing slash prevents sibling
+          # directories with a common prefix from matching.
+          inside() {
+            [ -n "$2" ] || return 1
+            case "$1" in
+              "$2"/*) return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+
+          [ -n "${HOME:-}" ] && [ -d "$HOME" ] || fail "HOME is unset or invalid"
+          HOME_ROOT="$(resolve_dir "$HOME")" || fail "Cannot resolve HOME"
+
+          [ -n "${RUNNER_TEMP:-}" ] && [ -d "$RUNNER_TEMP" ] || \
+            fail "RUNNER_TEMP is unset or invalid"
+          TEMP_ROOT="$(resolve_dir "$RUNNER_TEMP")" || fail "Cannot resolve RUNNER_TEMP"
+          case "$TEMP_ROOT" in
+            /|/Users|"$HOME_ROOT") fail "Unsafe RUNNER_TEMP: $TEMP_ROOT" ;;
+            /Users/*/*) ;;
+            /Users/*) fail "Unsafe RUNNER_TEMP: $TEMP_ROOT" ;;
+          esac
+
+          WORK_ROOT=""
+          case "${RUNNER_TEMP%/}" in
+            */_temp)
+              WORK_ROOT="$(resolve_dir "$RUNNER_TEMP/..")" || \
+                fail "Cannot resolve runner _work directory"
+              case "$WORK_ROOT" in
+                /|/Users|/Users/_work) fail "Unsafe runner _work directory: $WORK_ROOT" ;;
+                */_work) ;;
+                *) fail "Unsafe runner _work directory: $WORK_ROOT" ;;
+              esac
+              [ "$WORK_ROOT" != "$HOME_ROOT" ] || fail "Runner _work directory is HOME"
+              ;;
+          esac
+
+          guard_pg_path() {
+            local entry="$1" resolved
+            [ -n "$entry" ] || fail "Disposable PostgreSQL path is unset"
+
+            # Reject symlinks, including dangling ones, rather than follow
+            # them to a potentially unrelated PostgreSQL installation.
+            [ ! -L "$entry" ] || fail "Refusing symlinked PostgreSQL path: $entry"
+            if [ -d "$entry" ]; then
+              resolved="$(resolve_dir "$entry")" || fail "Cannot resolve $entry"
+            else
+              [ ! -e "$entry" ] || fail "Not a directory: $entry"
+              resolved="$(resolve_dir "$(dirname "$entry")")/${entry##*/}"
             fi
-          done
-          pg_ctl -D "$PGDATA" -m immediate stop >/dev/null 2>&1 || true
-          # Remove the throwaway temp PG data dir and socket dir.
-          rm -rf "$PGDATA" "$PGSOCK" 2>/dev/null || true
-          # Clear leftover checkout/workspace contents WITHOUT removing the
-          # workspace directory itself (actions/checkout needs it to exist).
-          if [ -n "${GITHUB_WORKSPACE:-}" ] && [ -d "$GITHUB_WORKSPACE" ]; then
-            rm -rf "$GITHUB_WORKSPACE/node_modules" 2>/dev/null || true
-            find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
+
+            case "$resolved" in
+              /|/Users|"$HOME_ROOT")
+                fail "Refusing protected PostgreSQL path: $resolved"
+                ;;
+              /Users/*/*) ;;
+              /Users/*)
+                fail "Refusing protected PostgreSQL path: $resolved"
+                ;;
+            esac
+            if ! inside "$resolved" "$TEMP_ROOT" && ! inside "$resolved" "$WORK_ROOT"; then
+              fail "PostgreSQL path outside allowed runner roots: $resolved"
+            fi
+          }
+
+          # Stop leftover disposable PostgreSQL by datadir only, never by port.
+          PGDATA="$TEMP_ROOT/condola-pg16-data"
+          PGSOCK="$TEMP_ROOT/condola-pg16-sock"
+          guard_pg_path "$PGDATA"
+          guard_pg_path "$PGSOCK"
+
+          if [ -d "$PGDATA" ]; then
+            for d in \
+              "/opt/homebrew/opt/postgresql@16/bin" \
+              "/usr/local/opt/postgresql@16/bin" \
+              "/Applications/Postgres.app/Contents/Versions/16/bin"; do
+              if [ -x "$d/pg_ctl" ]; then
+                "$d/pg_ctl" -D "$PGDATA" -m immediate stop >/dev/null 2>&1 || true
+              fi
+            done
+            pg_ctl -D "$PGDATA" -m immediate stop >/dev/null 2>&1 || true
           fi
-          echo "pre-job cleanup done"
+
+          rm -rf -- "$PGDATA" || echo "PGDATA removal reported an error" >&2
+          if [ -e "$PGDATA" ] || [ -L "$PGDATA" ]; then
+            ls -ld "$PGDATA" >&2 || true
+            fail "Disposable PGDATA still exists: $PGDATA"
+          fi
+          rm -rf -- "$PGSOCK"
+
+          # Clear workspace contents without removing the workspace itself.
+          if [ -n "${GITHUB_WORKSPACE:-}" ] && [ -d "$GITHUB_WORKSPACE" ]; then
+            WORKSPACE_ROOT="$(resolve_dir "$GITHUB_WORKSPACE")" || \
+              fail "Cannot resolve GITHUB_WORKSPACE"
+            if [ "$WORKSPACE_ROOT" = "$HOME_ROOT" ] || \
+              ! inside "$WORKSPACE_ROOT" "$WORK_ROOT"; then
+              fail "Refusing workspace cleanup outside runner _work: $WORKSPACE_ROOT"
+            fi
+            rm -rf -- "$WORKSPACE_ROOT/node_modules" 2>/dev/null || true
+            find "$WORKSPACE_ROOT" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null || true
+          fi
+
+          # Check available space after cleanup, including an emptied workspace.
+          VOLUME="$RUNNER_TEMP"
+          if [ -n "${GITHUB_WORKSPACE:-}" ] && [ -d "$GITHUB_WORKSPACE" ]; then
+            VOLUME="$GITHUB_WORKSPACE"
+          fi
+          AVAILABLE_KB="$(df -kP "$VOLUME" | awk 'NR == 2 { print $4 }')" || \
+            fail "Cannot determine free disk space on $VOLUME"
+          case "$AVAILABLE_KB" in
+            ''|*[!0-9]*) fail "Invalid available disk space on $VOLUME" ;;
+          esac
+          if [ "$AVAILABLE_KB" -lt 10485760 ]; then
+            fail "Insufficient disk space on $VOLUME: $AVAILABLE_KB KB available; at least 10485760 KB (10 GiB) required"
+          fi
+
+          echo "pre-job cleanup done; $AVAILABLE_KB KB available"
 
       - name: Checkout
         timeout-minutes: 10
@@ -116,6 +218,13 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Runner disk prune and free-space guard
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          bash scripts/ci-mac-runner-disk.sh cleanup
+          bash scripts/ci-mac-runner-disk.sh guard
 
       # --- Read shared toolchain pins (no hardcoded versions) -------------
       - name: Read toolchain pins from ops/toolchain.json
@@ -501,33 +610,134 @@ jobs:
         timeout-minutes: 5
         if: always()
         run: |
-          set -uo pipefail
-          PGDATA="${PGDATA:-${RUNNER_TEMP}/condola-pg16-data}"
-          PGSOCK="${PGSOCK:-${RUNNER_TEMP}/condola-pg16-sock}"
-          PG_BIN="${PG_BIN:-}"
-          stop_pg() {
-            if [ -n "$PG_BIN" ] && [ -x "$PG_BIN/pg_ctl" ]; then
-              "$PG_BIN/pg_ctl" -D "$PGDATA" -m immediate stop >/dev/null 2>&1 || true
-              return
-            fi
-            for d in \
-              "/opt/homebrew/opt/postgresql@16/bin" \
-              "/usr/local/opt/postgresql@16/bin" \
-              "/Applications/Postgres.app/Contents/Versions/16/bin"; do
-              if [ -x "$d/pg_ctl" ]; then
-                "$d/pg_ctl" -D "$PGDATA" -m immediate stop >/dev/null 2>&1 || true
-              fi
-            done
-            pg_ctl -D "$PGDATA" -m immediate stop >/dev/null 2>&1 || true
-          }
-          [ -d "$PGDATA" ] && stop_pg || true
-          # Remove temp PG data dir and socket dir.
-          rm -rf "$PGDATA" "$PGSOCK" 2>/dev/null || true
-          # Remove leftover node_modules / checkout debris so the persistent
-          # runner is clean — but keep the workspace directory itself.
-          if [ -n "${GITHUB_WORKSPACE:-}" ] && [ -d "$GITHUB_WORKSPACE" ]; then
-            rm -rf "$GITHUB_WORKSPACE/node_modules" 2>/dev/null || true
-            find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
+          set -euo pipefail
+
+          failed=0
+
+          # Use the checked-out helper first when available. Continue with
+          # guarded fallback cleanup even if the helper reports an error.
+          if [ -f scripts/ci-mac-runner-disk.sh ]; then
+            bash scripts/ci-mac-runner-disk.sh cleanup || failed=1
           fi
+
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+
+          resolve_dir() (
+            unset CDPATH
+            cd -- "$1" && pwd -P
+          )
+
+          inside() {
+            [ -n "$2" ] || return 1
+            case "$1" in
+              "$2"/*) return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+
+          [ -n "${HOME:-}" ] && [ -d "$HOME" ] || fail "HOME is unset or invalid"
+          HOME_ROOT="$(resolve_dir "$HOME")" || fail "Cannot resolve HOME"
+
+          [ -n "${RUNNER_TEMP:-}" ] && [ -d "$RUNNER_TEMP" ] || \
+            fail "RUNNER_TEMP is unset or invalid"
+          TEMP_ROOT="$(resolve_dir "$RUNNER_TEMP")" || fail "Cannot resolve RUNNER_TEMP"
+          case "$TEMP_ROOT" in
+            /|/Users|"$HOME_ROOT") fail "Unsafe RUNNER_TEMP: $TEMP_ROOT" ;;
+            /Users/*/*) ;;
+            /Users/*) fail "Unsafe RUNNER_TEMP: $TEMP_ROOT" ;;
+          esac
+
+          WORK_ROOT=""
+          case "${RUNNER_TEMP%/}" in
+            */_temp)
+              WORK_ROOT="$(resolve_dir "$RUNNER_TEMP/..")" || \
+                fail "Cannot resolve runner _work directory"
+              case "$WORK_ROOT" in
+                /|/Users|/Users/_work) fail "Unsafe runner _work directory: $WORK_ROOT" ;;
+                */_work) ;;
+                *) fail "Unsafe runner _work directory: $WORK_ROOT" ;;
+              esac
+              [ "$WORK_ROOT" != "$HOME_ROOT" ] || fail "Runner _work directory is HOME"
+              ;;
+          esac
+
+          guard_pg_path() {
+            local entry="$1" resolved
+            [ -n "$entry" ] || fail "Disposable PostgreSQL path is unset"
+            [ ! -L "$entry" ] || fail "Refusing symlinked PostgreSQL path: $entry"
+            if [ -d "$entry" ]; then
+              resolved="$(resolve_dir "$entry")" || fail "Cannot resolve $entry"
+            else
+              [ ! -e "$entry" ] || fail "Not a directory: $entry"
+              resolved="$(resolve_dir "$(dirname "$entry")")/${entry##*/}"
+            fi
+
+            case "$resolved" in
+              /|/Users|"$HOME_ROOT")
+                fail "Refusing protected PostgreSQL path: $resolved"
+                ;;
+              /Users/*/*) ;;
+              /Users/*)
+                fail "Refusing protected PostgreSQL path: $resolved"
+                ;;
+            esac
+            if ! inside "$resolved" "$TEMP_ROOT" && ! inside "$resolved" "$WORK_ROOT"; then
+              fail "PostgreSQL path outside allowed runner roots: $resolved"
+            fi
+          }
+
+          # Fall back to the fixed disposable paths even if checkout failed.
+          PGDATA="$TEMP_ROOT/condola-pg16-data"
+          PGSOCK="$TEMP_ROOT/condola-pg16-sock"
+          PG_BIN="${PG_BIN:-}"
+
+          if [ -e "$PGDATA" ] || [ -L "$PGDATA" ]; then
+            guard_pg_path "$PGDATA"
+            stop_pg() {
+              if [ -n "$PG_BIN" ] && [ -x "$PG_BIN/pg_ctl" ]; then
+                "$PG_BIN/pg_ctl" -D "$PGDATA" -m immediate stop >/dev/null 2>&1 || true
+                return
+              fi
+              for d in \
+                "/opt/homebrew/opt/postgresql@16/bin" \
+                "/usr/local/opt/postgresql@16/bin" \
+                "/Applications/Postgres.app/Contents/Versions/16/bin"; do
+                if [ -x "$d/pg_ctl" ]; then
+                  "$d/pg_ctl" -D "$PGDATA" -m immediate stop >/dev/null 2>&1 || true
+                fi
+              done
+              pg_ctl -D "$PGDATA" -m immediate stop >/dev/null 2>&1 || true
+            }
+            [ -d "$PGDATA" ] && stop_pg || true
+            rm -rf -- "$PGDATA" || echo "PGDATA removal reported an error" >&2
+            if [ -e "$PGDATA" ] || [ -L "$PGDATA" ]; then
+              ls -ld "$PGDATA" >&2 || true
+              echo "::error::Disposable PGDATA still exists: $PGDATA"
+              failed=1
+            fi
+          fi
+
+          if [ -e "$PGSOCK" ] || [ -L "$PGSOCK" ]; then
+            guard_pg_path "$PGSOCK"
+            rm -rf -- "$PGSOCK" || failed=1
+          fi
+
+          # Remove leftover node_modules / checkout debris while keeping the
+          # workspace itself. Never wipe HOME or anything outside runner _work.
+          if [ -n "${GITHUB_WORKSPACE:-}" ] && [ -d "$GITHUB_WORKSPACE" ]; then
+            WORKSPACE_ROOT="$(resolve_dir "$GITHUB_WORKSPACE")" || \
+              fail "Cannot resolve GITHUB_WORKSPACE"
+            if [ "$WORKSPACE_ROOT" = "$HOME_ROOT" ] || \
+              ! inside "$WORKSPACE_ROOT" "$WORK_ROOT"; then
+              fail "Refusing workspace cleanup outside runner _work: $WORKSPACE_ROOT"
+            fi
+            rm -rf -- "$WORKSPACE_ROOT/node_modules" 2>/dev/null || true
+            find "$WORKSPACE_ROOT" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null || true
+          fi
+
           # Do NOT touch the actions-runner install itself.
+          [ "$failed" -eq 0 ] || fail "Post-job runner cleanup reported errors"
           echo "post-job cleanup done"
