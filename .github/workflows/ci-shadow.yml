@@ -205,6 +205,39 @@ jobs:
             find "$WORKSPACE_ROOT" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null || true
           fi
 
+          # Diagnosis experiment A (Chief of Staff 2026-12-02): clear the
+          # runner's tsx disk cache before the job and disable it in gate:pr.
+          # Intermittent test stalls may involve tsx/esbuild; revisit after measuring.
+          cleanup_tsx_cache() (
+            local tsx_temp="${TMPDIR:-}" tsx_temp_root owner uid entry
+            if [ -z "$tsx_temp" ]; then
+              tsx_temp="$(getconf DARWIN_USER_TEMP_DIR)" || {
+                echo "::warning::Cannot determine runner temp directory; skipping tsx cache cleanup"
+                return 0
+              }
+            fi
+            if [ -z "$tsx_temp" ] || ! tsx_temp_root="$(resolve_dir "$tsx_temp")" ||
+              ! inside "$tsx_temp_root" /private/var/folders; then
+              echo "::warning::Refusing tsx cache cleanup outside /private/var/folders: $tsx_temp"
+              return 0
+            fi
+            if ! owner="$(stat -f '%u' "$tsx_temp_root")" || ! uid="$(id -u)" ||
+              [ "$owner" != "$uid" ]; then
+              echo "::warning::Refusing tsx cache cleanup: temp directory ownership check failed: $tsx_temp_root"
+              return 0
+            fi
+
+            for entry in "$tsx_temp_root"/tsx-*; do
+              [[ ${entry##*/} =~ ^tsx-[0-9]+$ ]] || continue
+              if [ -L "$entry" ]; then
+                echo "::warning::Refusing symlinked tsx cache: $entry"
+              elif [ -d "$entry" ]; then
+                rm -rf -- "$entry" || echo "::warning::Could not remove tsx cache: $entry"
+              fi
+            done
+          )
+          cleanup_tsx_cache
+
           # Check available space after cleanup, including an emptied workspace.
           VOLUME="$RUNNER_TEMP"
           if [ -n "${GITHUB_WORKSPACE:-}" ] && [ -d "$GITHUB_WORKSPACE" ]; then
@@ -447,6 +480,10 @@ jobs:
         run: node scripts/ci-pr-context.mjs "$RUNNER_TEMP/pr-context"
       - name: PR gate (npm run gate:pr)
         timeout-minutes: 25
+        env:
+          # Diagnosis experiment A (Chief of Staff 2026-12-02), Mac gate only.
+          # Revisit after measuring intermittent stalls with the disk cache off.
+          TSX_DISABLE_CACHE: "1"
         run: |
           set -euo pipefail
           ctx="$RUNNER_TEMP/pr-context"
