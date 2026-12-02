@@ -537,7 +537,8 @@ test("MGT-117-AC12: flag ON, a viewer without props.edit sees the no-permission 
   const now = read(PAGE);
   const denied = await renderPage(now, { env: "off", region: "ok", allowed: false, v3: true, flag: true });
   assert.match(denied.html, /data-testid="forbidden"/);
-  assert.match(denied.html, /這個身份不能做這件事/);
+  // Spec-Change: copy audit Ruling 1, A P2 身分
+  assert.match(denied.html, /這個身分不能做這件事/);
   assert.doesNotMatch(denied.html, /data-v3-grid|data-wizard|type="file"/);
   assert.deepEqual(denied.touched, []);
   const allowed = await renderPage(now, { env: "off", region: "ok", allowed: true, v3: true, flag: true });

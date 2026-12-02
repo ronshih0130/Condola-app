@@ -171,7 +171,8 @@ test("S1 MGT-112-AC1/AC3/AC4, MGT-127-AC4, GS-39, Q56/Q57: slim rows open R2-PRO
 });
 test("S1 MGT-112-AC5/AC6/AC7/AC8: empty PROP, search none with solid 清除搜尋 alone, skeleton, error keeps the search", () => {
   const empty = renderToStaticMarkup(<PropertiesListView data={ready([])} locale="zh-TW" params={{}} actions={actions} />);
-  for (const text of ["還沒有物件", "先建立物件和單位，之後再補上屋主和租約。", "建立單位"]) assert.ok(empty.includes(text), text);
+  // Spec-Change: copy audit Ruling 1, A P1 empty-state titles
+  for (const text of ["尚無物件", "先建立物件和單位，之後再補上屋主和租約。", "建立單位"]) assert.ok(empty.includes(text), text);
   assert.equal(solid(empty), 1); assert.ok(empty.includes("<svg"));
   const emptyNoPerm = renderToStaticMarkup(<PropertiesListView data={ready([])} locale="zh-TW" params={{}} actions={{ ...actions, emptyAction: null }} />);
   assert.equal(solid(emptyNoPerm), 0);
@@ -186,7 +187,8 @@ test("S1 MGT-112-AC5/AC6/AC7/AC8: empty PROP, search none with solid 清除搜�
   assert.ok(!exhausted.includes("找不到符合的結果"));
   assert.ok(anchors(exhausted).some(([href]) => href === "/m/properties?q=Alpha"), "back to page 1, search kept");
   const pastNoQ = renderToStaticMarkup(<PropertiesListView data={{ ...past, q: "" }} locale="zh-TW" params={{ page: "3" }} actions={actions} />);
-  assert.ok(!pastNoQ.includes("還沒有物件"), "an exhausted page is not the empty state");
+  // Spec-Change: copy audit Ruling 1, A P1 empty-state titles
+  assert.ok(!pastNoQ.includes("尚無物件"), "an exhausted page is not the empty state");
   const loading = renderToStaticMarkup(<PropertiesListLoading locale="zh-TW" />);
   assert.match(loading, /aria-busy="true"/); assert.doesNotMatch(loading.replace(/<[^>]+>/g, ""), /NT\$|\d/);
   const failed = renderToStaticMarkup(<PropertiesListView data={{ state: "unavailable" }} locale="zh-TW" params={{ q: "a&b" }} actions={actions} />);
