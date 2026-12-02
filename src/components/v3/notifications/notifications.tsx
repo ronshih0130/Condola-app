@@ -2,7 +2,7 @@ import React from "react";
 import type { Locale } from "../../../i18n";
 import { centerCopy } from "../../../i18n/lanes/notification-center";
 import { brandV3NotificationsCopy } from "../../../i18n/lanes/brand-v3-notifications";
-import { rejectedReportBellTitle } from "../../../i18n/lanes/brand-v3-mgt169";
+import { confirmedReportBellTitle, rejectedReportBellTitle } from "../../../i18n/lanes/brand-v3-mgt169";
 import { notificationAgo } from "../../../lib/notification-ago";
 import { contextTime, type NotificationContext } from "../../../lib/notification-context";
 import type { CenterKind, CenterPageV3 } from "../../../server/notification-center";
@@ -19,10 +19,11 @@ export type NotificationParty = "o" | "t" | "v" | "m";
 /** The owner and vendor shells already draw 「通知」 as the page's sand-lead h1 (OV-SH-PHONE); tenant and staff do not. */
 const ownHeading = (party: NotificationParty) => party === "t" || party === "m";
 
-/** A row's fixed title by kind on 3.0. MGT-169 J3 bell: a rejected report reads 「繳款回報未通過」 (MGT169_BELL_TITLE; the
- * pre-3.0 「付款回報已退回」 is not used on 3.0); every other kind keeps the existing B-028 kind label. */
+/** A row's fixed title by kind on 3.0. MGT-169 J3 bell (TEN-53-AC7): confirmed and rejected reports use the approved
+ * 3.0 titles; every other kind keeps the existing B-028 kind label. The pre-3.0 center is unchanged. */
 export function bellKindTitle(kind: CenterKind, locale: Locale, titles?: Parameters<typeof rejectedReportBellTitle>[1]) {
-  return (kind === "payment_rejected" ? rejectedReportBellTitle(locale, titles) : null) ?? centerCopy(locale).kinds[kind];
+  return (kind === "payment_rejected" ? rejectedReportBellTitle(locale, titles)
+    : kind === "payment_confirmed" ? confirmedReportBellTitle(locale) : null) ?? centerCopy(locale).kinds[kind];
 }
 
 export function NotificationListV3({ page, locale, party, action, now, empty }: {
