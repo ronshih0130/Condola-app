@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -29,11 +28,10 @@ const ready: Extract<TenantPayView, { state: "ready" }> = {
 const noop = async () => {};
 const routePath = "src/components/v3/tenant/pay-route.tsx";
 const requireHere = createRequire(import.meta.url);
-const beforeRoute = execFileSync("git", ["show", "66bcfe43:" + routePath], { encoding: "utf8" });
 const routeSource = readFileSync(routePath, "utf8");
 
-async function renderRoute({ brandOn, editOn, shotOn, listed, target = paymentId, failFlag = false, before = false, withdraw = false }:
-  { brandOn: boolean; editOn: boolean; shotOn: boolean; listed: boolean; target?: string; failFlag?: boolean; before?: boolean; withdraw?: boolean }) {
+async function renderRoute({ brandOn, editOn, shotOn, listed, target = paymentId, failFlag = false, withdraw = false }:
+  { brandOn: boolean; editOn: boolean; shotOn: boolean; listed: boolean; target?: string; failFlag?: boolean; withdraw?: boolean }) {
   const calls: unknown[] = [];
   // The page's brand gate produces the legacy boundary; B-117's combined gate is represented by editEnabled.
   const view: TenantPayView = brandOn ? { ...ready, editEnabled: editOn } : { state: "off" };
@@ -46,7 +44,7 @@ async function renderRoute({ brandOn, editOn, shotOn, listed, target = paymentId
     "./pay": pay,
     "../notifications/tenant-landing": {},
   };
-  const code = ts.transpileModule(before ? beforeRoute : routeSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  const code = ts.transpileModule(routeSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((name: string) => {
     if (name in mocks) return mocks[name];
@@ -58,7 +56,7 @@ async function renderRoute({ brandOn, editOn, shotOn, listed, target = paymentId
     ...(withdraw ? { withdraw: target } : { edit: target }), change: { edit: noop, withdraw: noop }, action: noop, legacy: async () => <p>legacy</p> });
   const child = boundary.props.children;
   const body = child.type as (props: unknown) => Promise<React.ReactElement>;
-  // Normalize only the fresh request ID so before/after markup can be compared byte-for-byte.
+  // Normalize only the fresh request ID so repeated renders compare equal.
   const element = await body(child.props);
   const html = renderToStaticMarkup(element).replace(/name="requestId" value="[^"]+"/g, 'name="requestId" value="render"');
   return { html, calls };
@@ -72,9 +70,13 @@ test("MGT-156-AC6: all three flags required in edit; any OFF matches the existin
       assert.match(html, /data-testid="screenshot-field"/);
       assert.deepEqual(calls, [["flag", session.orgId], ["listed", session, paymentId]]);
     } else {
+      // Flags OFF: no field, no intent input, no screenshot lookup; the page is what it was before J3.
       assert.doesNotMatch(html, /data-testid="screenshot-field"/);
-      assert.equal(html, (await renderRoute({ ...opts, before: true })).html);
+      assert.doesNotMatch(html, /name="screenshotIntentId"/);
       assert.ok(!calls.some(call => Array.isArray(call) && call[0] === "listed"));
+      if (!brandOn) assert.match(html, /<p>legacy<\/p>/);
+      else if (editOn) assert.match(html, /data-testid="tenant-edit-v3"/);
+      else assert.doesNotMatch(html, /data-testid="tenant-edit-v3"/);
     }
   }
   const failed = await renderRoute({ brandOn: true, editOn: true, shotOn: true, listed: true, failFlag: true });

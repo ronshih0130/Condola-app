@@ -457,6 +457,8 @@ test("Codex r3 #2 (MGT-156-AC6): 看紀錄 keeps the rejected report's screensho
   const id = (await gw("b086_submit", [f.lease, intent, 50000, "2090-04-03", "12345", ""])).paymentId as string;
   // J3 MGT-156-AC4/AC6 (hub #281): the tenant's own submitted report lists its screenshot through the 'own' view.
   assert.equal(await screenshotListed(f.a.s, id), true, "the tenant sees their own report's screenshot");
+  const stranger = await tenant();
+  assert.equal(await screenshotListed(stranger.s, id).catch(() => false), false, "another tenant in the same org does not");
   assert.deepEqual(await rejectReport(staff.manager, { paymentId: id, reason: "Synthetic: unreadable transfer" }), { ok: true });
   const read = async () => png;
   for (const role of ["admin", "manager"] as const) {
