@@ -37,6 +37,20 @@ function fixture(t, runnerInsideHome = false) {
 
   const bin = join(root, 'bin');
   mkdirSync(bin);
+  // Never let the extracted pre-job block inherit the real user's TMPDIR.
+  const fakeTmpdir = join(root, 'fake-tmp');
+  mkdirSync(fakeTmpdir);
+  writeFileSync(join(bin, 'getconf'), `#!/bin/bash
+[ "$#" -eq 1 ] && [ "$1" = DARWIN_USER_TEMP_DIR ] || exit 1
+printf '%s\\n' "$FAKE_DARWIN_TEMP"
+`, { mode: 0o755 });
+  // Hosted Linux also runs this test; translate the Mac-only stat invocation.
+  if (process.platform === 'linux') {
+    writeFileSync(join(bin, 'stat'), `#!/bin/bash
+[ "$#" -eq 3 ] && [ "$1" = -f ] && [ "$2" = '%u' ] || exit 1
+exec /usr/bin/stat -c '%u' -- "$3"
+`, { mode: 0o755 });
+  }
   const dfLog = join(root, 'df.log');
   writeFileSync(join(bin, 'df'), `#!/bin/bash
 printf '%s\n' "$@" > "$DF_LOG"
@@ -51,6 +65,8 @@ exit "$DF_STATUS"
     RUNNER_TEMP: runnerTemp,
     GITHUB_WORKSPACE: workspace,
     HOME: home,
+    TMPDIR: fakeTmpdir,
+    FAKE_DARWIN_TEMP: fakeTmpdir,
     PATH: `${bin}:${process.env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin'}`,
     PG_BIN: bin,
     DF_LOG: dfLog,
@@ -78,7 +94,7 @@ exit "$DF_STATUS"
     assert.equal(readFileSync(dfLog, 'utf8'), `-kP\n${volume}\n`);
   }
 
-  return { root, work, runnerTemp, workspace, home, run, bash, expectDfVolume };
+  return { root, work, runnerTemp, workspace, home, fakeTmpdir, run, bash, expectDfVolume };
 }
 
 function expectStatus(result, expected) {
@@ -545,6 +561,82 @@ function inlineRun(step) {
   }
   return block.join('\n');
 }
+
+// Adapt only the allowlisted parent in the extracted shell text, never in the
+// production workflow. Both test roots are isolated synthetic directories.
+function tsxCleanupBlock() {
+  const block = inlineRun('Pre-job cleanup');
+  const guard = 'inside "$tsx_temp_root" /private/var/folders';
+  assert.ok(block.includes(guard), 'Missing fixed macOS temp-root guard');
+  return block.replace(guard, 'inside "$tsx_temp_root" "$(resolve_dir "$TEST_TEMP_ROOT")"');
+}
+
+test('Pre-job cleanup: removes only direct tsx cache directories, refusing symlinks', (t) => {
+  const { root, fakeTmpdir, bash } = fixture(t);
+  const canary = join(root, 'canary');
+  mkdirSync(canary);
+  writeFileSync(join(canary, 'keep.txt'), 'preserve');
+  const link = join(fakeTmpdir, 'tsx-1');
+  symlinkSync(canary, link);
+  for (const name of ['tsx-42', 'tsx-12345', 'tsx-abc', 'tsx-12-extra', 'unrelated']) {
+    mkdirSync(join(fakeTmpdir, name));
+    writeFileSync(join(fakeTmpdir, name, 'keep.txt'), 'fixture');
+  }
+  const nested = join(fakeTmpdir, 'unrelated', 'tsx-456');
+  mkdirSync(nested);
+  const result = bash(['-c', tsxCleanupBlock()], { TEST_TEMP_ROOT: root });
+  expectStatus(result, 0);
+  assert.match(result.stdout, /Refusing symlinked tsx cache/);
+  for (const name of ['tsx-42', 'tsx-12345']) {
+    assert.equal(existsSync(join(fakeTmpdir, name)), false, `Not removed: ${name}`);
+  }
+  for (const name of ['tsx-abc', 'tsx-12-extra', 'unrelated']) {
+    assert.equal(readFileSync(join(fakeTmpdir, name, 'keep.txt'), 'utf8'), 'fixture');
+  }
+  assert.equal(existsSync(nested), true);
+  assert.equal(lstatSync(link).isSymbolicLink(), true);
+  assert.equal(readFileSync(join(canary, 'keep.txt'), 'utf8'), 'preserve');
+});
+
+test('Pre-job cleanup: refuses a temp directory outside the allowlisted root', (t) => {
+  const { root, fakeTmpdir, bash } = fixture(t);
+  const allowed = join(root, 'fake');
+  mkdirSync(allowed);
+  const cache = join(fakeTmpdir, 'tsx-42');
+  mkdirSync(cache);
+  writeFileSync(join(cache, 'keep.txt'), 'preserve');
+  // The sibling shares the allowed prefix but is not a strict descendant.
+  // A symlink into that sibling must also fail the physical-path guard.
+  const link = join(allowed, 'escape');
+  symlinkSync(fakeTmpdir, link);
+  for (const temp of [fakeTmpdir, link]) {
+    const result = bash(['-c', tsxCleanupBlock()], { TEST_TEMP_ROOT: allowed, TMPDIR: temp });
+    expectStatus(result, 0);
+    assert.match(result.stdout, /Refusing tsx cache cleanup outside/);
+    assert.equal(readFileSync(join(cache, 'keep.txt'), 'utf8'), 'preserve');
+  }
+});
+
+test('Pre-job cleanup: resolves the getconf fallback when TMPDIR is empty', (t) => {
+  const { root, fakeTmpdir, bash } = fixture(t);
+  const cache = join(fakeTmpdir, 'tsx-42');
+  mkdirSync(cache);
+  expectStatus(bash(['-c', tsxCleanupBlock()], { TEST_TEMP_ROOT: root, TMPDIR: '' }), 0);
+  assert.equal(existsSync(cache), false);
+});
+
+test('Pre-job cleanup: refuses cache removal if temp ownership cannot be verified', (t) => {
+  const { root, fakeTmpdir, bash } = fixture(t);
+  const cache = join(fakeTmpdir, 'tsx-42');
+  mkdirSync(cache);
+  for (const statResult of ['exit 1', `echo ${process.getuid() + 1}`]) {
+    writeFileSync(join(root, 'bin', 'stat'), `#!/bin/bash\n${statResult}\n`, { mode: 0o755 });
+    const result = bash(['-c', tsxCleanupBlock()], { TEST_TEMP_ROOT: root });
+    expectStatus(result, 0);
+    assert.match(result.stdout, /temp directory ownership check failed/);
+    assert.equal(existsSync(cache), true);
+  }
+});
 
 for (const step of ['Pre-job cleanup', 'Post-job cleanup']) {
   test(`${step}: only cleans disposable paths and workspace entries`, (t) => {
