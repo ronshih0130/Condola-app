@@ -93,7 +93,9 @@ test("overdue reminders reach admins on day 1 and 7, and tenants only on day 1",
   assert.equal(day1[0].messages[0].replyTo, "service@condola.app");
   assert.match(day1[0].messages[0].text, /系統尚未有繳款紀錄/);
   assert.match(day1[0].messages[0].text, /NT\$18,000/);
-  assert.match(day1[1].messages[0].text, /請與管理公司確認繳款/);
+  // Spec-Change: copy audit G2/G3
+  assert.match(day1[1].messages[0].text, /請聯絡松信管理。/);
+  assert.doesNotMatch(day1[1].messages[0].text.replace(/租多啦 Condola｜營運者[^\n]*0975-317-990/g, ""), /service@condola\.app/);
   assert.equal(day1[1].messages[0].text.includes("收款"), false);
   const day7 = planOverdueReminders({ ...row, dueDate: "2026-10-24" }, "2026-10-31");
   assert.deepEqual(day7.map((plan) => plan.kind), ["rent_overdue_admin"]);
