@@ -23,7 +23,7 @@ const copy = {
       exempt_business: { title: "Business exempt from uniform invoices", desc: "You are tax-registered and exempt from uniform invoices. The system can issue ordinary receipts, and you can upload your own paper receipts." },
       invoice_business: { title: "Business using uniform invoices", desc: "You must issue your own uniform invoices. The system does not issue them and only accepts your uploads; it can keep a completion statement for reconciliation." },
     },
-    selfDeclared: "You declare the type yourself; the management company never ticks it for you. We do not collect ID cards.",
+    selfDeclared: "You declare the type yourself; the property management company never ticks it for you. We do not collect ID cards.",
     save: "Save", cancel: "Cancel", saveError: "This wasn't saved. Please try again.", retry: "Try again",
     stampTitle: "Stamp", stampCard: "Receipt stamp", noStamp: "No stamp yet. Before your first receipt you'll preview it and agree to it.",
   },

@@ -204,7 +204,9 @@ test("SH-NONAME ready and SH-SANDBOX supporting line; English copy remains reada
   // Spec-Change: hub tone-formal-r16.md § 第 16b 輪 (Ron 2026-11-30 「A 全部照建議改 (Recommended)」): pre-r16 3.0 strings, built pages too.
   assert.match(sandbox, /此處的人名、地址和金額皆為範例。/); assert.doesNotMatch(sandbox, /另外 2 件在等租客/);
   const english = render({ session: { ...session, locale: "en" } });
-  assert.match(english, /Good morning, 王怡君/); assert.match(english, /Waiting for the tenant 陳先生 to report again/);
+  assert.match(english, /Good morning, 王怡君/);
+  // Spec-Change: copy audit E8
+  assert.match(english, /Waiting for the tenant 陳先生 to submit payment details again/);
   assert.doesNotMatch(english, /\{count\}|\{name\}|\{month\}|\{amount\}/);
 });
 

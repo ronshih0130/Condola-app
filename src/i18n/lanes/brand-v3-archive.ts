@@ -29,7 +29,7 @@ export function archiveV3Copy(locale:string) {
   confirm:'Archiving hides this item from daily lists, Today and search. History remains accessible; an administrator can restore it.',
   inherit:'Units and rooms inherit the archived state of their property.',unknownActor:'Unconfirmed member',unknownDate:'Date not confirmed',
   ownerUnavailable:'Owner archiving is not available yet. Only existing archive records are shown.',
-  signingAction:'View signing',repairAction:'View repair',dispatchAction:'View dispatch',utilityAction:'View utility work',
+  signingAction:'View signing',repairAction:'View maintenance request',dispatchAction:'View dispatch',utilityAction:'View utility work',
   loading:'Loading',failed:'Could not load data',retry:'Try again',
  };
 }

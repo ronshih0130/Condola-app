@@ -12,12 +12,12 @@ const copy = {
   },
   en: {
     brand: "Condola · Vendor", context: "Hello {name} | Managed by: {company}", contextNoName: "Managed by: {company}",
-    title: "This job", status: "Status", address: "Address", appointment: "Agreed arrival",
-    off: "The workbench is not available yet. Handle this job first, or wait for your manager's update.",
-    hint: "Handle this job first. Sign in to see all jobs.", report: "Report progress",
+    title: "This work order", status: "Status", address: "Address", appointment: "Agreed arrival",
+    off: "The workbench is not available yet. Handle this work order first, or wait for your company's update.",
+    hint: "Handle this work order first. Sign in to see all work orders.", report: "Report progress",
     workbench: "Workbench", notifications: "Notifications", navigation: "Vendor navigation",
-    sheetTitle: "Sign in to see all open jobs",
-    sheetBody: "This link only lets you handle this job. It does not give access to job history.", back: "Back to this job",
+    sheetTitle: "Sign in to see all open work orders",
+    sheetBody: "This link only lets you handle this work order. It does not give access to work order history.", back: "Back to this work order",
   },
 } as const;
 export function vendorTokenCopy(locale: Locale) { return copy[locale]; }

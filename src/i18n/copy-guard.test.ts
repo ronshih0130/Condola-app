@@ -632,3 +632,92 @@ test("C1: approved zh-TW catalog copy and shared design entries agree", () => {
     if (Object.hasOwn(design, key)) assert.equal(design[key], value, key);
   }
 });
+
+// Copy audit C4, Ruling 3: E1–E14 apply to the 3.0 display vocabulary.
+// Match complete words in display literals, never keys, enum values or template variables.
+const C4_REPLACED = /\b(?:landlords?|firms?|residents?|log (?:in|out)|tax id|payment reports?|return payments|repair requests?|tickets?|partly|cancelled|cancelling|recognised|authorised|authorisation|licences?|lessor)\b|租多啦/i;
+const C4_ALLOWED = new Map<string, readonly string[]>([
+  // Ruling 4: the legacy bell label has an explicit v3 override in brand-v3-mgt169.
+  ["src/i18n/lanes/notification-center.ts", ["Payment report returned"]],
+  // E1: only the lease document party name may be called lessor.
+  ["src/i18n/lanes/brand-v3-esign.ts", ["Lessor", "lessor"]],
+  ["src/i18n/lanes/brand-v3-signer.ts", ["Lessor", "lessor"]],
+]);
+// G10: existing English strings on these zh-only surfaces are frozen until the post-pilot EN batch.
+// Paper-contract and deposit components have no English lane in this check; share uses case-share.
+const C4_G10 = new Set([
+  "src/i18n/lanes/brand-v3-case-share.ts",
+  "src/i18n/lanes/brand-v3-topup.ts",
+  "src/i18n/lanes/brand-v3-r3mo.ts",
+  "src/i18n/lanes/vendor-receipt.ts",
+]);
+
+test("C4: 3.0 English lanes do not reintroduce replaced glossary terms", () => {
+  const hits: string[] = [];
+  const files = readdirSync(join(root, "src/i18n/lanes")).filter(name =>
+    /^brand-v3.*\.ts$/.test(name) && !/email|mail/.test(name) || ["notification-center.ts", "vendor-receipt.ts", "repair-owner-policy.ts", "repair-owner-override.ts"].includes(name),
+  );
+  for (const name of files) {
+    const rel = "src/i18n/lanes/" + name;
+    if (C4_G10.has(rel)) continue;
+    const source = ts.createSourceFile(rel, read(join(root, rel)), ts.ScriptTarget.Latest, true);
+    function visit(node: ts.Node) {
+      if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateExpression(node)) &&
+        (ts.isPropertyAssignment(node.parent) && node.parent.initializer === node ||
+         ts.isArrowFunction(node.parent) && node.parent.body === node ||
+         ts.isArrayLiteralExpression(node.parent))) {
+        const value = ts.isTemplateExpression(node) ? node.getText(source).replace(/\$\{[^}]*\}/g, "") : node.text;
+        // Exclude zh-TW values, not English sentences that accidentally include the Chinese brand.
+        const english = value.replace(/租多啦/g, "");
+        if (/[A-Za-z]/.test(english) && !/[\u3400-\u9fff]/.test(english) &&
+          C4_REPLACED.test(value.replace(/\{[^}]*\}/g, "")) &&
+          !(C4_ALLOWED.get(rel) ?? []).includes(value)) hits.push(rel + ": " + value);
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(source);
+  }
+  assert.deepEqual(hits, []);
+});
+
+test("C4: exact English sentence corrections and shared catalog parity", () => {
+  const app = JSON.parse(read(join(root, "src/i18n/en.json"))) as Record<string, string>;
+  const design = JSON.parse(read(join(root, "design/strings/en.json"))) as Record<string, string>;
+  const expected = {
+    pm_pay_record: "Record payments, confirm payment details or send them back, and add charges.",
+    i_mfa_required_err: "Your company requires two-step verification, so it cannot be turned off. Contact your company admin for help.",
+    i_role_hint: "Invitations expire after 7 days. Pending invitations count toward your team size.",
+    i_repair_internal_hint: "When selected, the tenant cannot see this and is not notified.",
+    im_err_n: "{n} rows with errors",
+    im_warn_n: "{n} rows with warnings",
+    i_page_missing_title: "Page not found",
+    i_page_missing_body: "This page may have been removed, or the link is incorrect.",
+    i_page_missing_home: "Back to home",
+    im_dry_notes: "Imported leases do not include e-signatures, and no new bills are created. The security deposit is treated as already held. Each opening balance becomes one charge.",
+  };
+  for (const [key, value] of Object.entries(expected)) assert.equal(app[key], value, key);
+  for (const [key, value] of Object.entries(design)) {
+    if (Object.hasOwn(app, key)) assert.equal(app[key], value, key);
+  }
+  assert.match(read(join(root, "src/i18n/lanes/notification-center.ts")), /esign_document_checked:"Your ID has been checked\. Continue signing\."/);
+});
+
+// The shared catalog also contains v2-only entries. Scan only keys referenced by the
+// actual 3.0 components, not the whole catalog (which would violate Ruling 4).
+test("C4: directly referenced 3.0 catalog keys obey the English glossary", () => {
+  const app = JSON.parse(read(join(root, "src/i18n/en.json"))) as Record<string, string>;
+  const keys = new Set<string>();
+  const g10Component = /^src\/components\/v3\/(?:deposit|paper-contract|share|settlement-r3mo|topup)\//;
+  for (const file of sourceFiles()) {
+    const rel = relative(root, file);
+    if (!(rel.startsWith("src/components/v3/") || rel === "src/server/nav-v3.ts") || g10Component.test(rel)) continue;
+    const source = ts.createSourceFile(rel, read(file), ts.ScriptTarget.Latest, true);
+    function visit(node: ts.Node) {
+      if (ts.isStringLiteral(node) && Object.hasOwn(app, node.text)) keys.add(node.text);
+      ts.forEachChild(node, visit);
+    }
+    visit(source);
+  }
+  assert.ok(keys.has("i_pay_direct") && keys.has("i_role_hint"));
+  assert.deepEqual([...keys].filter(key => C4_REPLACED.test(app[key].replace(/\{[^}]*\}/g, ""))), []);
+});

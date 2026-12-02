@@ -317,7 +317,8 @@ test("TEN-55-AC1: tenant tab bar 首頁／繳款／報修／訊息／更多 link
   const lease = renderToStaticMarkup(<TenantShellV3 locale="en" view={{ ...shellView, notification: null }}><main /></TenantShellV3>);
   assert.match(lease, /<button type="button" data-area="more" class="on" aria-current="page"/);
   assert.doesNotMatch(lease, /shell-bell/);
-  assert.match(lease, /Home<\/a>.*Pay<\/a>.*Repairs<\/a>.*Messages<\/a>.*More<\/button>/);
+  // Spec-Change: copy audit E4
+  assert.match(lease, /Home<\/a>.*Pay<\/a>.*Maintenance requests<\/a>.*Messages<\/a>.*More<\/button>/);
   const menu = renderToStaticMarkup(<>{(shellModule("/t/history", "more").TenantShellV3)({ locale: "zh-TW", view: shellView, children: <main /> })}</>);
   assert.match(menu, /role="menuitem" href="\/t\/lease" class="shell-more-entry">.*我的租約.*role="menuitem" href="\/t\/history" class="shell-more-entry" aria-current="page">/);
   assert.equal(tenantShellContext({ name: " ", place: "A 2F" }, "zh-TW"), "A 2F");

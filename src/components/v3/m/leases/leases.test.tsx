@@ -78,6 +78,7 @@ test("English copy renders for every state", () => {
   assert.ok(en({ ...list, rows: [], total: 0, filteredCount: 0 }).includes("No leases yet"));
   assert.ok(en({ ...list, q: "x", rows: [], filteredCount: 0 }).includes("No matching results"));
   assert.ok(en({ state: "unavailable" }).includes("Try again"));
-  assert.ok(en({ state: "forbidden" }).includes("Only admins and managers can see this page."));
+  // Spec-Change: copy audit E2
+  assert.ok(en({ state: "forbidden" }).includes("Only admins and property managers can see this page."));
   assert.ok(en(list).includes("In progress"));
 });

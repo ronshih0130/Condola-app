@@ -34,7 +34,7 @@ const copy = {
   },
   en: {
     title: "Unit assignment",
-    help: "Admins and managers still see everything; maintenance staff only see tickets for the units assigned to them. You can still assign a single ticket to someone.",
+    help: "Admins and property managers still see everything; maintenance staff only see maintenance requests for the units assigned to them. You can still assign a single maintenance request to someone.",
     person: "{name} · Maintenance",
     assigned: "{n} units assigned",
     edit: "Edit",
@@ -43,7 +43,7 @@ const copy = {
     emptyAdd: "Add a colleague",
     emptyManager: "No maintenance staff yet. Ask an admin to add them first.",
     noPermTitle: "You don't have access to this page",
-    noPermBody: "Only admins and managers can change unit assignment.",
+    noPermBody: "Only admins and property managers can change unit assignment.",
     editTitle: "Units · {name}",
     editHelp: "Tick the units to assign to {name}.",
     save: "Save",

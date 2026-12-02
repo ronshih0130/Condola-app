@@ -22,13 +22,13 @@ const zh = {
 const en: typeof zh = {
   headline: "{month}: {total} bills due, {paid} confirmed paid.", month: "{month}",
   all: "All", yours: "Your turn", overdue: "Overdue", future: "Not due", paid: "Paid",
-  reported: "Reported · awaiting confirmation", due_today: "Due", other: "Other reports",
+  reported: "Reported · awaiting confirmation", due_today: "Due", other: "Other payment details",
   partial: "Partially paid", partialAmounts: "Paid {paid} · Remaining {balance}",
   property: "Property · tenant", due: "Due", status: "Status", source: "Source", turn: "Whose turn",
   pending: "{count} awaiting your confirmation", confirm: "Confirm payment", confirmed: "Payment confirmed",
   // P52 approved by Ron 2026-11-15 20:44 PT (PENDING-RON PR-023); #181 already-confirmed copy removed by revert.
-  tenantReport: "Tenant report", bank: "Bank statement", waiting: "Waiting for tenant payment", dueDate: "Due {date}",
-  withdrawnLine: "Tenant withdrew the report · {date} {time}", editedLine: "Tenant edited the report · {date} {time}",
+  tenantReport: "Tenant payment details", bank: "Bank statement", waiting: "Waiting for tenant payment", dueDate: "Due {date}",
+  withdrawnLine: "Tenant withdrew payment details · {date} {time}", editedLine: "Tenant edited payment details · {date} {time}",
 };
 export const moneyPageCopy = (locale: Locale) => ({
   ...(locale === "en" ? en : zh),

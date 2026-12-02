@@ -19,10 +19,10 @@ const copy = {
   },
   en: {
     title: "Income and expenses", lead: "{period} Income {income}, expenses {expense}, net {net}.",
-    hint: "Confirmed records only. Deposits and prepayments are listed separately, outside income.",
-    separate: "Listed separately", deposit: "Deposits",
+    hint: "Confirmed records only. Security deposits and prepayments are listed separately, outside income.",
+    separate: "Listed separately", deposit: "Security deposits",
     earlyRent: "Rent received in advance", earlyRentHeading: "Listed separately: rent received in advance", prepayment: "Prepayments",
-    serviceMonth: "Service month", serviceMonthHint: "The service month is defined by the invoice period start date. Rent received in advance is income in the period containing that date.",
+    serviceMonth: "Service month", serviceMonthHint: "The service month is defined by the bill period start date. Rent received in advance is income in the period containing that date.",
     lease: "Lease", paidOn: "Payment date", section: "Section",
     tax: "This summarizes recorded income and expenses. It is not tax documentation and does not calculate your taxes.",
     period: "Period", source: "View source", empty: "No properties in this view.",

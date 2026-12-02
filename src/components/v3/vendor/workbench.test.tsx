@@ -74,7 +74,8 @@ test("V-HOME-ONE (round 7 batch 4): one empty card keeps its title + one line, n
   assert.doesNotMatch(noJobs, /管理方派工給你後|data-v3-illustration/, "the V-JOBS sentence and drawing belong to the full-page empty states");
   assert.ok(noJobs.includes("NT$2,400")); assert.ok(noJobs.includes("這是已記錄的應付狀態，不是代付款。"));
   const en = html(<VendorHome jobs={[]} payments={payments} locale="en" />);
-  assert.ok(en.includes('<p class="vendor-card-empty">No open jobs</p>'));
+  // Spec-Change: copy audit E4
+  assert.ok(en.includes('<p class="vendor-card-empty">No open work orders</p>'));
   const empty = html(<VendorHome jobs={[]} payments={[]} locale="zh-TW" />);
   assert.equal(empty, `<div class="v3-vendor-workbench" data-testid="vendor-home">${html(<VendorEmpty locale="zh-TW" />)}</div>`);
 });
