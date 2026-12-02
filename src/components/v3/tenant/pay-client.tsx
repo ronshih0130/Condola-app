@@ -93,7 +93,7 @@ export function TenantReportForm({ action, owner, currency, restMinor, defaults,
   serverError: { field: ReportField | null; message: string } | null; messages: Record<ReportProblem, string>; labels: Labels;
   /** B-117 edit form: the report being edited and the request id (hidden fields). */
   extra?: Record<string, string>;
-  screenshot?: { company: string };
+  screenshot?: { company: string; hasExisting?: boolean };
 }) {
   const shot = useRef<ScreenshotState>({ status: "empty" });
   const [shotState, setShotState] = useState<ScreenshotState>(shot.current);
@@ -173,7 +173,7 @@ export function TenantReportForm({ action, owner, currency, restMinor, defaults,
     {needsLast5 ? <label className="t-pay-field"><span>{labels.last5}　<span className="t-pay-badge t-pay-warn">{labels.required}</span></span>
       <input data-field="last5" name="last5" inputMode="numeric" autoComplete="off" maxLength={5} className="num" value={values.last5} onChange={set("last5")} {...aria("last5")} />
       {lastUsed && values.last5 === defaults.last5 ? <small data-testid="tenant-report-last-used">{labels.lastUsed}</small> : null}{err("last5")}</label> : null}
-    {screenshot ? <ScreenshotField leaseId={leaseId} company={screenshot.company} onState={updateShot} /> : null}
+    {screenshot ? <ScreenshotField leaseId={leaseId} company={screenshot.company} editPaymentId={reportId} hasExisting={screenshot.hasExisting} onState={updateShot} /> : null}
     {screenshot && shotState.status === "ready" ? <input type="hidden" name="screenshotIntentId" value={shotState.intentId} /> : null}
     <label className="t-pay-field"><span>{labels.note}</span>
       <input name="reference" maxLength={200} placeholder={labels.notePlaceholder} value={values.note} onChange={set("note")} /></label>
