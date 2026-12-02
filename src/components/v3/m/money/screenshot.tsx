@@ -3,8 +3,9 @@ import React, { useEffect, useRef, useState } from "react";
 import { b086Copy as c } from "../../../../i18n/lanes/brand-v3-b086";
 /** R10-PAY-SHOT-PANEL / full-size frame; MGT-156-AC3, AC7. */
 export function ConfirmScreenshot({ paymentId, view = "confirm" }: { paymentId: string;
-  /** MGT-169-AC3: "history" for 看紀錄 (R10-PAY-SHOT-HIST), served by the same route under B-086's history rules. */
-  view?: "confirm" | "history" }) {
+  /** MGT-169-AC3: "history" for 看紀錄 (R10-PAY-SHOT-HIST), served by the same route under B-086's history rules.
+   * MGT-156-AC4/AC6 (hub #281): "own" for the tenant's own report in 修改; the route authorizes view=own for that tenant only. */
+  view?: "confirm" | "history" | "own" }) {
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
   const [attempt, setAttempt] = useState(0);
   const [expanded, setExpanded] = useState(false);
