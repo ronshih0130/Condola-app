@@ -54,7 +54,7 @@ function fixture(t, runnerInsideHome = false) {
     return result;
   }
 
-  return { work, runnerTemp, workspace, home, run };
+  return { root, work, runnerTemp, workspace, home, run };
 }
 
 function expectStatus(result, expected) {
@@ -196,6 +196,159 @@ test('cleanup refuses a symlink escaping _work into HOME', (t) => {
   assert.equal(existsSync(data), true);
 });
 
+test('RUNNER_TEMP ending in x_temp cannot promote its parent to WORK_ROOT', (t) => {
+  const { root, run } = fixture(t);
+  const unrelated = join(root, 'unrelated', '_work');
+  const fakeTemp = join(unrelated, 'x_temp');
+  const protectedFile = join(unrelated, 'important.txt');
+  const data = join(fakeTemp, 'condola-pg16-data');
+
+  mkdirSync(fakeTemp, { recursive: true });
+  writeFileSync(protectedFile, 'preserve');
+  symlinkSync(protectedFile, data);
+
+  // Although the parent ends in /_work, x_temp is not /_temp.
+  // WORK_ROOT must instead come from the real GITHUB_WORKSPACE.
+  const result = run(['cleanup'], { RUNNER_TEMP: fakeTemp });
+
+  expectStatus(result, 1);
+  assert.match(result.stderr, /refusing path outside allowed roots/i);
+  assert.equal(readFileSync(protectedFile, 'utf8'), 'preserve');
+  assert.equal(existsSync(data), true);
+});
+
+test('cleanup refuses WORK_ROOT without a /_work suffix', (t) => {
+  const { root, run } = fixture(t);
+  const invalidWork = join(root, 'not-work');
+  const runnerTemp = join(invalidWork, '_temp');
+  const data = join(runnerTemp, 'condola-pg16-data');
+
+  mkdirSync(data, { recursive: true });
+  const protectedFile = join(data, 'important.txt');
+  writeFileSync(protectedFile, 'preserve');
+
+  const result = run(['cleanup'], { RUNNER_TEMP: runnerTemp });
+
+  expectStatus(result, 1);
+  assert.match(result.stderr, /refusing WORK_ROOT.*_work/i);
+  assert.equal(readFileSync(protectedFile, 'utf8'), 'preserve');
+});
+
+test('prune refuses an invalid WORK_ROOT derived from GITHUB_WORKSPACE', (t) => {
+  const { root, run } = fixture(t);
+  const invalidWork = join(root, 'not-work');
+  const workspace = join(invalidWork, 'Condola-app', 'Condola-app');
+  const artifacts = join(workspace, 'e2e-artifacts');
+  const protectedFile = join(artifacts, 'old.log');
+
+  mkdirSync(artifacts, { recursive: true });
+  writeFileSync(protectedFile, 'preserve');
+  makeOld(protectedFile);
+
+  const result = run(['prune'], {
+    RUNNER_TEMP: '',
+    GITHUB_WORKSPACE: workspace,
+  });
+
+  expectStatus(result, 1);
+  assert.match(result.stderr, /refusing WORK_ROOT.*_work/i);
+  assert.equal(readFileSync(protectedFile, 'utf8'), 'preserve');
+});
+
+test('WORK_ROOT must physically resolve to a /_work directory', (t) => {
+  const { root, run } = fixture(t);
+  const physicalWork = join(root, 'not-work');
+  const aliasWork = join(root, 'alias', '_work');
+  const physicalTemp = join(physicalWork, '_temp');
+  const data = join(physicalTemp, 'condola-pg16-data');
+
+  mkdirSync(data, { recursive: true });
+  mkdirSync(join(root, 'alias'));
+  symlinkSync(physicalWork, aliasWork);
+
+  const protectedFile = join(data, 'important.txt');
+  writeFileSync(protectedFile, 'preserve');
+
+  const result = run(['cleanup'], {
+    RUNNER_TEMP: join(aliasWork, '_temp'),
+  });
+
+  expectStatus(result, 1);
+  assert.match(result.stderr, /refusing WORK_ROOT.*_work/i);
+  assert.equal(readFileSync(protectedFile, 'utf8'), 'preserve');
+});
+
+test('cleanup refuses HOME itself as WORK_ROOT even with a /_work suffix', (t) => {
+  const { work, runnerTemp, run } = fixture(t);
+  const data = join(runnerTemp, 'condola-pg16-data');
+  const protectedFile = join(data, 'important.txt');
+
+  mkdirSync(data);
+  writeFileSync(protectedFile, 'preserve');
+
+  const result = run(['cleanup'], { HOME: work });
+
+  expectStatus(result, 1);
+  assert.match(result.stderr, /refusing HOME as an allowed root/i);
+  assert.equal(readFileSync(protectedFile, 'utf8'), 'preserve');
+});
+
+test('cleanup refuses PGDATA resolving to TEMP_ROOT itself', (t) => {
+  const { runnerTemp, run } = fixture(t);
+  const data = join(runnerTemp, 'condola-pg16-data');
+  const socket = join(runnerTemp, 'condola-pg16-sock');
+  const protectedFile = join(runnerTemp, 'important.txt');
+
+  mkdirSync(socket);
+  writeFileSync(protectedFile, 'preserve');
+  symlinkSync(runnerTemp, data);
+
+  const result = run(['cleanup']);
+
+  expectStatus(result, 1);
+  assert.match(result.stderr, /refusing allowed root itself/i);
+  assert.equal(existsSync(runnerTemp), true);
+  assert.equal(existsSync(data), true);
+  assert.equal(existsSync(socket), true);
+  assert.equal(readFileSync(protectedFile, 'utf8'), 'preserve');
+});
+
+test('cleanup refuses PGSOCK resolving to TEMP_ROOT before deleting PGDATA', (t) => {
+  const { runnerTemp, run } = fixture(t);
+  const data = join(runnerTemp, 'condola-pg16-data');
+  const socket = join(runnerTemp, 'condola-pg16-sock');
+  const protectedFile = join(data, 'important.txt');
+
+  mkdirSync(data);
+  writeFileSync(protectedFile, 'preserve');
+  symlinkSync(runnerTemp, socket);
+
+  const result = run(['cleanup']);
+
+  expectStatus(result, 1);
+  assert.match(result.stderr, /refusing allowed root itself/i);
+  assert.equal(existsSync(runnerTemp), true);
+  assert.equal(existsSync(socket), true);
+  assert.equal(readFileSync(protectedFile, 'utf8'), 'preserve');
+});
+
+test('cleanup refuses PGDATA resolving to WORK_ROOT itself', (t) => {
+  const { work, runnerTemp, run } = fixture(t);
+  const data = join(runnerTemp, 'condola-pg16-data');
+  const protectedFile = join(work, 'important.txt');
+
+  writeFileSync(protectedFile, 'preserve');
+  symlinkSync(work, data);
+
+  const result = run(['cleanup']);
+
+  expectStatus(result, 1);
+  assert.match(result.stderr, /refusing allowed root itself/i);
+  assert.equal(existsSync(work), true);
+  assert.equal(existsSync(data), true);
+  assert.equal(readFileSync(protectedFile, 'utf8'), 'preserve');
+});
+
 test('prune removes only old artifacts and preserves sibling artifacts', (t) => {
   const { work, workspace, run } = fixture(t);
   const artifacts = join(workspace, 'e2e-artifacts');
@@ -246,4 +399,3 @@ test('guard enforces the 10 GiB threshold and passes on a spacious volume', (t) 
   assert.ok(source.includes('need at least 10 GiB'));
   expectStatus(run(['guard']), 0);
 });
-

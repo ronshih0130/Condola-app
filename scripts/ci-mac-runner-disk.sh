@@ -45,7 +45,7 @@ resolve_path() (
 within() {
     [ -n "$2" ] || return 1
     case "$1" in
-        "$2"|"$2"/*) return 0 ;;
+        "$2"/*) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -80,7 +80,7 @@ init_roots() {
             die 'cannot resolve RUNNER_TEMP'
     fi
     case "${RUNNER_TEMP:-}" in
-        *_temp)
+        */_temp)
             WORK_ROOT="$(resolve_path "$RUNNER_TEMP/..")" ||
                 die 'cannot resolve runner _work directory'
             ;;
@@ -93,6 +93,15 @@ init_roots() {
     esac
     validate_root "$TEMP_ROOT"
     validate_root "$WORK_ROOT"
+
+    if [ -n "$WORK_ROOT" ]; then
+        [ -d "$WORK_ROOT" ] ||
+            die "refusing non-directory WORK_ROOT: $WORK_ROOT"
+        case "$WORK_ROOT" in
+            */_work) ;;
+            *) die "refusing WORK_ROOT outside runner _work directory: $WORK_ROOT" ;;
+        esac
+    fi
 }
 
 guard_path() {
@@ -110,6 +119,11 @@ guard_path() {
     esac
     if [ -n "$HOME_ROOT" ] && [ "$path" = "$HOME_ROOT" ]; then
         die "refusing HOME directory: $path"
+    fi
+    # Neither allowed root may itself be a deletion target, even when
+    # one allowed root is a descendant of the other.
+    if [ "$path" = "$TEMP_ROOT" ] || [ "$path" = "$WORK_ROOT" ]; then
+        die "refusing allowed root itself: $path"
     fi
     if ! within "$path" "$TEMP_ROOT" && ! within "$path" "$WORK_ROOT"; then
         if within "$path" "$HOME_ROOT"; then
@@ -145,7 +159,7 @@ stop_postgres() {
 prune_entry() {
     local entry="$1" resolved children
     resolved="$(guard_path "$entry")" || return 1
-    if ! within "$resolved" "$ARTIFACTS" || [ "$resolved" = "$ARTIFACTS" ]; then
+    if ! within "$resolved" "$ARTIFACTS"; then
         printf 'ci-mac-runner-disk: refusing prune path outside artifacts: %s\n' "$entry" >&2
         return 1
     fi
@@ -174,7 +188,7 @@ prune() {
     workspace="$(guard_path "$GITHUB_WORKSPACE")" || exit 1
     entry="$workspace/e2e-artifacts"
     ARTIFACTS="$(guard_path "$entry")" || exit 1
-    if ! within "$ARTIFACTS" "$workspace" || [ "$ARTIFACTS" = "$workspace" ]; then
+    if ! within "$ARTIFACTS" "$workspace"; then
         die "refusing artifacts path outside workspace: $ARTIFACTS"
     fi
     [ ! -L "$entry" ] || die "refusing symlinked artifacts directory: $entry"
@@ -234,4 +248,3 @@ case "$1" in
     guard) guard ;;
     *) usage ;;
 esac
-
