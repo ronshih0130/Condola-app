@@ -140,14 +140,33 @@ absolute_entry() {
     printf '%s/%s\n' "${parent%/}" "${path##*/}"
 }
 
+# Only signal a positive PID whose command identifies this physical cluster.
+# pg_ctl itself does not check process identity when stopping a stale pid file.
+matches_postmaster() {
+    local entry="$1" pid="" command data actual
+    [ -f "$entry/postmaster.pid" ] || return 1
+    IFS= read -r pid < "$entry/postmaster.pid" || [ -n "$pid" ] || return 1
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+    command="$(ps -ww -o command= -p "$pid" 2>/dev/null)" || return 1
+    [[ "$command" =~ ^([^[:space:]]*/)?(postgres|postmaster)[[:space:]] ]] || return 1
+    [[ "$command" =~ [[:space:]]-D[[:space:]]+(.+)$ ]] || return 1
+    # pg_ctl starts postgres with an absolute -D argument, followed by options.
+    data="${BASH_REMATCH[1]%% -*}"
+    case "$data" in /*) ;; *) return 1 ;; esac
+    actual="$(cd -- "$data" 2>/dev/null && pwd -P)" || return 1
+    [ "$actual" = "$(cd -- "$entry" && pwd -P)" ]
+}
+
 stop_postgres() {
     local ctl status
+    matches_postmaster "$PGDATA" || return 0
     for ctl in "${PG_BIN:+$PG_BIN/pg_ctl}" \
         /opt/homebrew/opt/postgresql@16/bin/pg_ctl \
         /usr/local/opt/postgresql@16/bin/pg_ctl \
         /Applications/Postgres.app/Contents/Versions/16/bin/pg_ctl \
         "$(command -v pg_ctl || true)"; do
         if [ -n "$ctl" ] && [ -x "$ctl" ]; then
+            matches_postmaster "$PGDATA" || return 0
             "$ctl" -D "$PGDATA" -m immediate stop || true
             [ -e "$PGDATA/postmaster.pid" ] || return 0
             status=0

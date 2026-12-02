@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { createServer } from 'node:net';
 import {
   existsSync,
@@ -48,7 +49,23 @@ printf '%s\n' "$DF_OUTPUT"
 exit "$DF_STATUS"
 `, { mode: 0o755 });
   const pgLog = join(root, 'pg.log');
-  writeFileSync(join(bin, 'pg_ctl'), '#!/bin/bash\nprintf "%s\\n" "$*" >> "$PG_LOG"\nexit 0\n', { mode: 0o755 });
+  writeFileSync(join(bin, 'pg_ctl'), `#!/bin/bash
+printf '%s\\n' "$*" >> "$PG_LOG"
+if [ "\${!#}" = stop ]; then rm -f "$2/postmaster.pid"; fi
+exit 0
+`, { mode: 0o755 });
+  // Supply realistic postmaster identities without starting any DB.
+  const psDir = join(root, 'ps');
+  mkdirSync(psDir);
+  writeFileSync(join(bin, 'ps'), `#!/bin/bash
+if [ -f "$PS_DIR/\${!#}" ]; then cat "$PS_DIR/\${!#}"; else exec /bin/ps "$@"; fi
+`, { mode: 0o755 });
+  let nextPid = 900000;
+  function mockPostmaster(data, command = `/opt/postgresql/bin/postgres -D ${data} -p 25432`) {
+    const pid = String(nextPid++);
+    writeFileSync(join(data, 'postmaster.pid'), pid + '\n');
+    writeFileSync(join(psDir, pid), command + '\n');
+  }
 
   const env = {
     ...process.env,
@@ -58,6 +75,7 @@ exit "$DF_STATUS"
     PATH: `${bin}:${process.env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin'}`,
     PG_BIN: bin,
     PG_LOG: pgLog,
+    PS_DIR: psDir,
     DF_LOG: dfLog,
     DF_OUTPUT: dfOutput('10485760'),
     DF_STATUS: '0',
@@ -83,7 +101,7 @@ exit "$DF_STATUS"
     assert.equal(readFileSync(dfLog, 'utf8'), `-kP\n${volume}\n`);
   }
 
-  return { root, work, runnerTemp, workspace, home, bin, pgLog, run, bash, expectDfVolume };
+  return { root, work, runnerTemp, workspace, home, bin, pgLog, run, bash, expectDfVolume, mockPostmaster };
 }
 
 function expectStatus(result, expected) {
@@ -628,10 +646,11 @@ test('Pre-job cleanup: fails when available space is below 10 GiB', (t) => {
 });
 
 test('cleanup stops all shard clusters by datadir and removes only their data/socket dirs', (t) => {
-  const { runnerTemp, run, pgLog } = fixture(t);
+  const { runnerTemp, run, pgLog, mockPostmaster } = fixture(t);
   const dataDirs = [join(runnerTemp, 'condola-pg16-data'), join(runnerTemp, 'condola-pg16-data-s1'), join(runnerTemp, 'condola-pg16-data-s2')];
   const sockDirs = [join(runnerTemp, 'condola-pg16-sock'), join(runnerTemp, 'condola-pg16-sock-s1'), join(runnerTemp, 'condola-pg16-sock-s2')];
   for (const path of [...dataDirs, ...sockDirs]) mkdirSync(path);
+  for (const path of dataDirs) mockPostmaster(path, `/opt/postgresql/bin/postgres -D ${path}/. -p 25432`);
   const unrelated = join(runnerTemp, 'unrelated');
   mkdirSync(unrelated);
   expectStatus(run(['cleanup']), 0);
@@ -641,11 +660,13 @@ test('cleanup stops all shard clusters by datadir and removes only their data/so
 });
 
 test('shard stop preserves shard zero for later CI steps', (t) => {
-  const { runnerTemp, bash, pgLog } = fixture(t);
+  const { runnerTemp, bash, pgLog, mockPostmaster } = fixture(t);
   const primary = join(runnerTemp, 'condola-pg16-data');
   const shard = join(runnerTemp, 'condola-pg16-data-s1');
   const socket = join(runnerTemp, 'condola-pg16-sock-s1');
   for (const path of [primary, shard, socket]) mkdirSync(path);
+  mockPostmaster(primary);
+  mockPostmaster(shard);
   expectStatus(bash([shardScript, 'stop']), 0);
   assert.equal(existsSync(primary), true);
   assert.equal(existsSync(shard), false);
@@ -674,10 +695,11 @@ for (const command of ['cleanup', 'stop-shards']) {
 
 for (const step of ['Pre-job cleanup', 'Post-job cleanup']) {
   test(`${step}: stops and removes shard leftovers by datadir`, (t) => {
-    const { bash, runnerTemp, pgLog } = fixture(t);
+    const { bash, runnerTemp, pgLog, mockPostmaster } = fixture(t);
     const shards = ['-s1', '-s2'];
     for (const suffix of shards) {
       mkdirSync(join(runnerTemp, 'condola-pg16-data' + suffix));
+      mockPostmaster(join(runnerTemp, 'condola-pg16-data' + suffix));
       mkdirSync(join(runnerTemp, 'condola-pg16-sock' + suffix));
     }
     expectStatus(bash(['-c', inlineRun(step)]), 0);
@@ -714,9 +736,15 @@ function cloneFixture(t) {
   mkdirSync(data, { mode: 0o700 });
   mkdirSync(sock);
   writeFileSync(join(data, 'seeded'), 'schema and seed');
+  f.mockPostmaster(data);
+  writeFileSync(join(data, 'postmaster.opts'), 'primary options');
+  writeFileSync(join(data, 'ci-postgres.log'), 'primary log');
   // pg_ctl is already a recorder. Fake psql returns the actual expected
   // datadir, and fake node returns the result of the IPv4 listener probe.
   writeFileSync(join(f.bin, 'psql'), `#!/bin/bash
+for name in PGHOST PGHOSTADDR PGPORT PGSERVICE PGSERVICEFILE PGOPTIONS PGDATABASE PGUSER PGPASSWORD; do
+  [ -z "\${!name+x}" ] || exit 1
+done
 while [ "$#" -gt 0 ]; do
   if [ "$1" = -p ]; then port="$2"; shift; fi
   shift
@@ -737,12 +765,18 @@ else echo "$RUNNER_TEMP/condola-pg16-data-s$((port-25432))"; fi
 
 test('clone stops primary before copy, falls back to ordinary copy, restarts on distinct ports and exports URLs without logging them', (t) => {
   const { bash, data, sock, envFile, env, pgLog } = cloneFixture(t);
-  const result = bash([shardScript, 'clone', '3'], env);
+  const overrides = Object.fromEntries(['PGHOST', 'PGHOSTADDR', 'PGPORT', 'PGSERVICE', 'PGSERVICEFILE',
+    'PGOPTIONS', 'PGDATABASE', 'PGUSER', 'PGPASSWORD'].map(name => [name, 'override']));
+  const result = bash([shardScript, 'clone', '3'], { ...env, ...overrides });
   expectStatus(result, 0);
   for (let k = 1; k < 3; k++) {
     assert.equal(readFileSync(join(data + '-s' + k, 'seeded'), 'utf8'), 'schema and seed');
     assert.equal(existsSync(sock + '-s' + k), true);
     assert.equal(lstatSync(data + '-s' + k).mode & 0o777, 0o700);
+    for (const name of ['postmaster.opts', 'ci-postgres.log']) {
+      assert.equal(existsSync(join(data + '-s' + k, name)), false);
+      assert.equal(existsSync(join(data, name)), true);
+    }
   }
   const calls = readFileSync(pgLog, 'utf8').trim().split('\n');
   assert.match(calls[0], / status$/);
@@ -755,6 +789,16 @@ test('clone stops primary before copy, falls back to ordinary copy, restarts on 
   assert.match(readFileSync(envFile, 'utf8'), /RLS_SHARDS=3/);
   assert.match(readFileSync(envFile, 'utf8'), /DATABASE_URL_SHARD_2=.*:25434\/condola/);
   assert.doesNotMatch(result.stdout + result.stderr, /postgres:\/\//);
+});
+
+test('clone refuses to stop a primary with an unconfirmed postmaster identity', (t) => {
+  const { bash, data, env, pgLog } = cloneFixture(t);
+  writeFileSync(join(data, 'postmaster.pid'), '-1\n');
+  const result = bash([shardScript, 'clone', '2'], env);
+  expectStatus(result, 1);
+  assert.match(result.stderr, /primary postmaster identity could not be confirmed/);
+  assert.doesNotMatch(readFileSync(pgLog, 'utf8'), / stop/);
+  assert.equal(existsSync(data + '-s1'), false);
 });
 
 test('occupied shard port fails before primary stop or copying', (t) => {
@@ -800,13 +844,13 @@ test('local harness rejects a nonempty RUNNER_TEMP before starting any cluster',
 for (const mode of ['cleanup', 'shard stop', 'Pre-job cleanup', 'Post-job cleanup']) {
   for (const state of ['stale', 'live']) {
     test(`${mode}: ${state} pid on shard 1 does not wedge remaining cleanup`, (t) => {
-      const { runnerTemp, workspace, bin, bash, run, pgLog } = fixture(t);
+      const { runnerTemp, workspace, bin, bash, run, pgLog, mockPostmaster } = fixture(t);
       const suffixes = ['', '-s1', '-s2'];
       for (const suffix of suffixes) {
         const data = join(runnerTemp, 'condola-pg16-data' + suffix);
         mkdirSync(data);
         mkdirSync(join(runnerTemp, 'condola-pg16-sock' + suffix));
-        writeFileSync(join(data, 'postmaster.pid'), 'fixture');
+        mockPostmaster(data);
       }
       writeFileSync(join(workspace, 'debris'), 'remove');
       writeFileSync(join(bin, 'pg_ctl'), `#!/bin/bash
@@ -839,14 +883,44 @@ rm -f "$2/postmaster.pid"
 }
 
 for (const mode of ['cleanup', 'shard stop', 'Pre-job cleanup', 'Post-job cleanup']) {
+  test(`${mode}: cleans a recycled PID, wrong datadir, and malformed PID without signaling`, async (t) => {
+    const { runnerTemp, bash, run, pgLog, mockPostmaster } = fixture(t);
+    const sleeper = spawn('sleep', ['60'], { stdio: 'ignore' });
+    t.after(async () => {
+      if (sleeper.exitCode === null && sleeper.signalCode === null) {
+        const closed = once(sleeper, 'close');
+        sleeper.kill();
+        await closed;
+      }
+    });
+    await once(sleeper, 'spawn');
+    const dirs = [1, 2, 3, 4].map(k => join(runnerTemp, 'condola-pg16-data-s' + k));
+    for (const data of dirs) mkdirSync(data);
+    writeFileSync(join(dirs[0], 'postmaster.pid'), sleeper.pid + '\n');
+    // A postgres command for a different directory, even with a shared prefix.
+    const other = dirs[1] + '-other';
+    mkdirSync(other);
+    mockPostmaster(dirs[1], `/opt/postgresql/bin/postgres -D ${other} -p 5432`);
+    writeFileSync(join(dirs[2], 'postmaster.pid'), '-1\n');
+    const result = mode === 'cleanup' ? run(['cleanup'])
+      : mode === 'shard stop' ? bash([shardScript, 'stop'])
+        : bash(['-c', inlineRun(mode)]);
+    expectStatus(result, 0);
+    for (const data of dirs) assert.equal(existsSync(data), false);
+    assert.equal(existsSync(other), true);
+    assert.equal(existsSync(pgLog), false, 'stale PID must never reach pg_ctl');
+    assert.doesNotThrow(() => process.kill(sleeper.pid, 0));
+  });
+
   test(`${mode}: ignores non-numeric shard lookalikes`, (t) => {
-    const { runnerTemp, bash, run, pgLog } = fixture(t);
+    const { runnerTemp, bash, run, pgLog, mockPostmaster } = fixture(t);
     const decoys = ['condola-pg16-data-summary.log', 'condola-pg16-sock-s2-extra'];
     for (const name of decoys) writeFileSync(join(runnerTemp, name), 'keep');
     const data = join(runnerTemp, 'condola-pg16-data-s1');
     const sock = join(runnerTemp, 'condola-pg16-sock-s1');
     mkdirSync(data);
     mkdirSync(sock);
+    mockPostmaster(data);
     const result = mode === 'cleanup' ? run(['cleanup'])
       : mode === 'shard stop' ? bash([shardScript, 'stop'])
         : bash(['-c', inlineRun(mode)]);

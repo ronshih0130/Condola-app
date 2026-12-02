@@ -67,7 +67,8 @@ check_socket_paths() {
 verify_cluster() {
     local data="$1" port="$2" actual
     # Use explicit connection parameters and compare the physical datadir.
-    actual="$(PGCONNECT_TIMEOUT=5 psql -X -h 127.0.0.1 -p "$port" -U condola -d postgres -v ON_ERROR_STOP=1 -tAc 'SHOW data_directory' 2>/dev/null)" ||
+    actual="$(PGCONNECT_TIMEOUT=5 env -u PGHOST -u PGHOSTADDR -u PGPORT -u PGSERVICE -u PGSERVICEFILE \
+        -u PGOPTIONS -u PGDATABASE -u PGUSER -u PGPASSWORD psql -X -h 127.0.0.1 -p "$port" -U condola -d postgres -v ON_ERROR_STOP=1 -tAc 'SHOW data_directory' 2>/dev/null)" ||
         die "PostgreSQL port $port not accepting connections"
     [ "$actual" = "$data" ] || die "PostgreSQL port $port belongs to another datadir"
 }
@@ -116,6 +117,7 @@ clone_clusters() {
     done
 
     if [ "$n" -gt 1 ]; then
+        matches_postmaster "$data" || die 'primary postmaster identity could not be confirmed'
         pg_ctl -D "$data" -w -t 60 -m fast stop
         [ ! -e "$data/postmaster.pid" ] || die 'primary did not stop cleanly'
         for ((k=1; k<n; k++)); do
@@ -126,6 +128,7 @@ clone_clusters() {
                 rm -rf -- "$data-s$k"
                 cp -R -p "$data" "$data-s$k"
             fi
+            rm -f -- "$data-s$k/postmaster.opts" "$data-s$k/ci-postgres.log"
             mkdir "$sock-s$k"
         done
         start_cluster "$data" "$sock" "$PORT_BASE"
