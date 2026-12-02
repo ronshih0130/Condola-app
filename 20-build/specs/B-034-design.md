@@ -8,7 +8,7 @@ guards. Invitation/account conflicts roll back all business effects; required pa
 independent legal consent remain mandatory. Organization unlink redirects queued, unsent work to
 Email; global unlink revokes LINE-issued sessions and preserves verified Email recovery.
 Lost browser cookies or an expired/consumed handle lead to fresh authentication, never token URLs.
-Local captured transports and locally signed HS256 tokens are the only validation providers.
+Tests use local captured transports, locally signed HS256/ES256 tokens and injected LINE JWKS responses; no live provider HTTP.
 
 ## Flags
 

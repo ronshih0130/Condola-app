@@ -116,7 +116,11 @@ through `app.b033_liff_configure(uuid,text,text,text)`. Changes invalidate slice
 
 ### Identity, flows and transactions
 
-- ID tokens are verified **locally with HS256**, never discovery/JWKS or provider HTTP: pinned algorithm, exact
+- Web OAuth ID tokens use HS256 with the Login channel secret; LIFF/SDK ES256 ID tokens use only the
+  matching public P-256 signing key from the fixed LINE JWKS endpoint. Require a kid, a raw 64-byte signature,
+  and reject unsupported algorithms or critical/b64 headers. JWKS fetches have a 3-second deadline, cached
+  keys expire after Cache-Control max-age (60 seconds–24 hours, default 1 hour), unknown-kid refreshes are
+  limited to once per minute, and failures reject rather than use expired keys. Both algorithms require the exact
   issuer `https://access.line.me`, Login channel audience, integer exp/iat (30-second skew), optional nbf, and
   OAuth nonce. The lazy slice-1 resolver loads the Login secret by reference. Only the verified `sub` enters
   the provider-scoped keyed hash; name/email/legacy `contacts.line_user_id` grant no authority.
