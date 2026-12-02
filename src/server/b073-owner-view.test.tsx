@@ -11,6 +11,7 @@ import { authorizeSettingsEdit, ownerViewRead, saveOwnerView as saveOwnerViewWit
 import { FlowError } from "./errors";
 import { readCappedJson } from "./read-capped-json";
 import * as perms from "./perms";
+import { makeT } from "../i18n";
 import { brandV3OwnViewCopy } from "../i18n/lanes/brand-v3-r5-ownview";
 import { OwnerViewError, OwnerViewLayout, OwnerViewLoading, OwnerViewSwitchRows } from "../components/v3/m/settings/owner-view";
 import { afterToggleSave, initialOwnerViewState, startToggle, syncOwnerView } from "../components/v3/m/settings/owner-view-state";
@@ -362,4 +363,15 @@ test("R5-OWNVIEW CSS: v3-scoped, tokens only, ≥44px switch, white focus ring",
   assert.doesNotMatch(block, /#[0-9a-f]{3,8}\b|rgba?\(|gradient\(/i);
   assert.match(block, /\.v3-ownview-switch\{[^}]*min-width:44px; min-height:44px/);
   assert.match(block, /\.v3-ownview-switch:focus-visible \.v3-ownview-knob\{ box-shadow:0 0 0 2px var\(--c-on-primary\),0 0 0 4px var\(--c-focus\); \}/);
+});
+
+test("G3 company settings renders the approved contact-field hint", async () => {
+  for (const v3 of [false, true]) {
+    const session = staff("admin");
+    const page = compile(read("src/app/m/settings/page.tsx"), {
+      ...settingsMocks(v3, [], session), "@/i18n": { makeT },
+    }).default as (p: { searchParams: Promise<Record<string, string>> }) => Promise<React.ReactElement>;
+    const html = renderToStaticMarkup(await page({ searchParams: Promise.resolve({}) }));
+    assert.match(html, /name="contactEmail"[^>]*>.*填寫電話或 Email 後，寄給租客的信會附上聯絡方式。.*name="contactPhone"/);
+  }
 });
