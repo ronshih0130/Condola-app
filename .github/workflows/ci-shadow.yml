@@ -481,6 +481,7 @@ jobs:
       - name: PR gate (npm run gate:pr)
         timeout-minutes: 25
         env:
+          TEST_DIAG_DIR: ${{ runner.temp }}/test-diag
           # Diagnosis experiment A (Chief of Staff 2026-12-02), Mac gate only.
           # Revisit after measuring intermittent stalls with the disk cache off.
           TSX_DISABLE_CACHE: "1"
@@ -488,6 +489,16 @@ jobs:
           set -euo pipefail
           ctx="$RUNNER_TEMP/pr-context"
           PR_TITLE="$(cat "$ctx/title")" PR_BODY_FILE="$ctx/body.md" nice -n 10 npm run gate:pr -- --base "$(cat "$ctx/base")"
+      - name: Upload test timeout diagnostics
+        timeout-minutes: 5
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mac-test-timeout-diagnostics
+          path: ${{ runner.temp }}/test-diag
+          retention-days: 7
+          if-no-files-found: ignore
+          include-hidden-files: false
       - run: npm run copy:check
         timeout-minutes: 10
 
