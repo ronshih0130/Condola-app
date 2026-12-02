@@ -644,7 +644,7 @@ test("C1: approved zh-TW catalog copy and shared design entries agree", () => {
 // E3: resident certificate is a document name, not a role. E5: uniform invoice and
 // e-invoice are document types, not bills. The qualified terms in E2/E6 are approved.
 // Other legal names, if encountered, require an exact, file-scoped C4_ALLOWED entry.
-const C4_REPLACED = /\b(?:landlords?|firms?|residents?(?! certificate\b)|log (?:in|out)|tax id|payment reports?|return payments|repair requests?|tickets?|partly|cancelled|cancelling|recognised|authorised|authorisation|licences?|lessor|jobs?|monthly (?:reports?|statements?)|(?:open|new|view|matching) repairs?|repair (?:progress|threshold|history|jobs?))\b|(?<!\bproperty )\bmanagers?\b|(?<!\bsecurity )\bdeposits?\b|(?<!\buniform )(?<!\be-)\binvoices?\b|(?<!\bproperty )\bmanagement compan(?:y|ies)\b|租多啦/i;
+const C4_REPLACED = /\b(?:landlords?|firms?|residents?(?! certificate\b)|log (?:in|out)|tax id|payment reports?|return payments|repair requests?|tickets?|partly|cancelled|cancelling|recognised|authorised|authorisation|licences?|lessor|jobs?|monthly (?:reports?|statements?)|(?:a|my|no|only|open|new|view|matching) repairs?|repair (?:progress|threshold|history|jobs?))\b|(?<!\bproperty )\bmanagers?\b|(?<!\bsecurity )\bdeposits?\b|(?<!\buniform )(?<!\be-)\binvoices?\b|(?<!\bproperty )\bmanagement compan(?:y|ies)\b|租多啦/i;
 const C4_ALLOWED = new Map<string, readonly string[]>([
   // Ruling 4: the legacy bell label has an explicit v3 override in brand-v3-mgt169.
   ["src/i18n/lanes/notification-center.ts", ["Payment report returned"]],
@@ -670,11 +670,22 @@ test("C4: glossary guard catches unqualified terms without flagging approved doc
     "Contact the management company", "Management companies", "Monthly report", "Monthly reports",
     "Resident", "Repair jobs", "Payment report", "Open jobs", "Accept job", "Leave it to the manager",
     "Only admins and managers", "Monthly statements", "Open repairs", "New repair", "Repair progress",
-    "Repair threshold"]) assert.ok(C4_REPLACED.test(value), value);
+    "Repair threshold", "Cancelled", "Your management company has checked your ID.",
+    "Your management company asked you to upload your ID again. Reason: {r}",
+    "Report a repair", "My repairs", "No repairs still open",
+    "A repair shows up here after a tenant sends it. You can also add one for them.",
+    "Only repairs on this lease are shown.",
+    "Income is confirmed receipts and leaves out the deposit. Expenses are approved and posted charges billed to the owner, the same amounts as the monthly owner statement. Totals and net are calculated in the database.",
+    "The deposit is over the rule limit and can't be saved.",
+    "Deposit {amount} listed separately; not income."]) assert.ok(C4_REPLACED.test(value), value);
   for (const value of ["Security deposit received", "Security deposits", "Uniform invoice",
     "Businesses using uniform invoices", "e-invoice", "e-invoices", "Property management company",
     "Property management companies", "Resident certificate", "Owner statement", "Repair work",
-    "Property manager", "Property managers", "Payment details", "Do the repair", "Work order"]) assert.equal(C4_REPLACED.test(value), false, value);
+    "Property manager", "Property managers", "Payment details", "Do the repair", "Work order",
+    "Canceled", "Your property management company has checked your ID.",
+    "Submit a maintenance request", "My maintenance requests", "No open maintenance requests",
+    "A maintenance request shows up here", "Only maintenance requests on this lease are shown.",
+    "Security deposit {amount} listed separately; not income.", "Complete the repair"]) assert.equal(C4_REPLACED.test(value), false, value);
 });
 
 test("C4: 3.0 English lanes do not reintroduce replaced glossary terms", () => {
@@ -756,26 +767,55 @@ test("C4: exact English sentence corrections and shared catalog parity", () => {
   assert.match(read(join(root, "src/i18n/lanes/notification-center.ts")), /esign_document_checked:"Your ID has been checked\. Continue signing\."/);
 });
 
-// The shared catalog also contains v2-only entries. Scan only keys referenced by the
-// actual 3.0 components, not the whole catalog (which would violate Ruling 4).
+// Both catalogs contain v2-only entries. Check the same 3.0/shared key scope in
+// each catalog, including the reviewed common routes/forms, not the entire legacy
+// prototype catalog (Ruling 4).
 test("C4: directly referenced 3.0 catalog keys obey the English glossary", () => {
   const app = JSON.parse(read(join(root, "src/i18n/en.json"))) as Record<string, string>;
-  // Shared catalog values also reached through the common route or form, outside components/v3.
+  const design = JSON.parse(read(join(root, "design/strings/en.json"))) as Record<string, string>;
+  // Explicitly reviewed catalog values without direct references, or reached via
+  // mixed v2/v3 routes and dynamic lookups.
   const keys = new Set<string>(["i_repair_save", "i_vlink_read_only", "im_tpl_r4", "date.roc",
-    "i_page_missing_title", "i_page_missing_body", "i_page_missing_home"]);
+    "i_page_missing_title", "i_page_missing_body", "i_page_missing_home",
+    "i_repair_empty", "i_repair_empty_hint", "i_repair_own_hint",
+    "i_deposit_cap", "i_deposit_separate"]);
+  const sharedSurfaces = new Set([
+    "src/app/t/repair/page.tsx",
+    "src/app/t/layout.tsx",
+    "src/app/m/reports/page.tsx",
+    "src/components/idv-flow.tsx",
+    "src/components/import-wizard.tsx",
+    "src/components/lease-terms-form.tsx",
+    "src/components/lease-wizard.tsx",
+    "src/components/repair-thread.tsx",
+  ]);
+  const hasCatalogKey = (key: string) => Object.hasOwn(app, key) || Object.hasOwn(design, key);
   const g10Component = /^src\/components\/v3\/(?:deposit|paper-contract|share|settlement-r3mo|topup)\//;
   for (const file of sourceFiles()) {
     const rel = relative(root, file);
     if (!(rel.startsWith("src/components/v3/") || rel === "src/server/nav-v3.ts" ||
-      /^src\/i18n\/lanes\/brand-v3.*\.ts$/.test(rel)) || g10Component.test(rel) || C4_G10.has(rel)) continue;
+      /^src\/i18n\/lanes\/brand-v3.*\.ts$/.test(rel) || sharedSurfaces.has(rel)) || g10Component.test(rel) || C4_G10.has(rel)) continue;
     const source = ts.createSourceFile(rel, read(file), ts.ScriptTarget.Latest, true);
     function visit(node: ts.Node) {
-      if (ts.isStringLiteral(node) && Object.hasOwn(app, node.text)) keys.add(node.text);
-      if (ts.isPropertyAccessExpression(node) && Object.hasOwn(app, node.name.text)) keys.add(node.name.text);
+      if (ts.isStringLiteral(node) && hasCatalogKey(node.text)) keys.add(node.text);
+      if (ts.isPropertyAccessExpression(node) && hasCatalogKey(node.name.text)) keys.add(node.name.text);
       ts.forEachChild(node, visit);
     }
     visit(source);
   }
   assert.ok(keys.has("i_pay_direct") && keys.has("i_role_hint"));
-  assert.deepEqual([...keys].filter(key => C4_REPLACED.test(app[key].replace(/\{[^}]*\}/g, ""))), []);
+  // Round-3 review: ensure the external route/form scan actually discovers these keys.
+  for (const key of ["i_repair_cancelled_status", "idv_ten_ok", "idv_ten_returned",
+    "i_rich_repair", "i_repair_mine", "i_report_hint"]) assert.ok(keys.has(key), key);
+  const hits: string[] = [];
+  for (const [rel, catalog] of [["src/i18n/en.json", app], ["design/strings/en.json", design]] as const) {
+    for (const key of keys) {
+      // Owner decision: the verbatim PDPA legal notice remains outside C4.
+      if (key === "idv_notice") continue;
+      if (Object.hasOwn(catalog, key) && C4_REPLACED.test(catalog[key].replace(/\{[^}]*\}/g, ""))) {
+        hits.push(`${rel}:${key}`);
+      }
+    }
+  }
+  assert.deepEqual(hits, []);
 });
