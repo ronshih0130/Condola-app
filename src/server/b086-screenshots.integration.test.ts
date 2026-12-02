@@ -163,6 +163,30 @@ test('MGT-156-AC5 owner only through complete confirmed issued-statement provena
  const statement=(await db.query("INSERT INTO owner_statements(org_id,owner_contact_id,currency,period_start,period_end,status,rent_received_minor,closing_balance_minor,issued_at) VALUES($1,$2,'TWD','2090-04-01','2090-04-30','issued',100,100,clock_timestamp()) RETURNING id",[ORG_ID,owner])).rows[0].id;
  await db.query("INSERT INTO owner_statement_lines(org_id,statement_id,property_id,line_type,description,amount_minor,ledger_transaction_id) VALUES($1,$2,$3,'rent','Synthetic',100,$4)",[ORG_ID,statement,f.property,transaction]);
  assert.equal((await read(f.p,'owner','owner',statement))?.sha256,hash);
+ // MGT-156-AC5: the owner-facing metadata reader uses the same gateway and statement pin.
+ const {screenshotListed}=await import('./b086-screenshots');
+ const session={userId:USERS.owner,sessionId:sid.owner,email:'',name:'Synthetic',kind:'owner',role:null,orgId:ORG_ID,liveOrgId:ORG_ID,environment:'live',locale:'en',calendar:'gregorian',leaseId:null} as const;
+ assert.equal(await screenshotListed(session,f.p,{},statement),true);
+ assert.equal(await screenshotListed(session,f.p),false);
+ const otherStatement=(await db.query("INSERT INTO owner_statements(org_id,owner_contact_id,currency,period_start,period_end,status,issued_at) SELECT org_id,id,'TWD','2090-04-01','2090-04-30','issued',clock_timestamp() FROM contacts WHERE user_id=$1 AND org_id=$2 AND is_owner RETURNING id",[USERS.owner2,ORG_ID])).rows[0];
+ assert.ok(otherStatement);
+ assert.equal(await screenshotListed(session,f.p,{},otherStatement.id),false);
+ const unrelated=(await db.query("SELECT id FROM owner_statements WHERE owner_contact_id=$1 AND status='issued' AND id<>$2 ORDER BY id LIMIT 1",[owner,statement])).rows[0];
+ assert.ok(unrelated);
+ assert.equal(await screenshotListed(session,f.p,{},unrelated.id),false);
+ const {recordPayment}=await import('./domain');
+ const tenant={userId:USERS.tenant,sessionId:sid.tenant,email:'',name:'Synthetic',kind:'tenant',role:null,orgId:ORG_ID,liveOrgId:ORG_ID,environment:'live',locale:'en',calendar:'gregorian',leaseId:f.lease} as const;
+ const bare=await recordPayment(tenant,{leaseId:f.lease,amountMajor:2,paidOn:'2090-05-04',last5:'12345',reference:''});
+ await confirmPayment(staff,bare.paymentId);
+ const bareLedger=(await db.query("SELECT ledger_transaction_id FROM payments WHERE id=$1",[bare.paymentId])).rows[0].ledger_transaction_id;
+ const bareStatement=(await db.query("INSERT INTO owner_statements(org_id,owner_contact_id,currency,period_start,period_end,status,rent_received_minor,closing_balance_minor,issued_at) VALUES($1,$2,'TWD','2090-05-01','2090-05-31','issued',200,200,clock_timestamp()) RETURNING id",[ORG_ID,owner])).rows[0].id;
+ await db.query("INSERT INTO owner_statement_lines(org_id,statement_id,property_id,line_type,description,amount_minor,ledger_transaction_id) VALUES($1,$2,$3,'rent','Synthetic',200,$4)",[ORG_ID,bareStatement,f.property,bareLedger]);
+ const {ownerStatementRentPayments}=await import('./queries');
+ assert.deepEqual(await ownerStatementRentPayments(session,bareStatement),[{paymentId:bare.paymentId,date:'2090-05-04',amountMinor:'200',currency:'TWD',fromTenantReport:true}]);
+ assert.equal(await screenshotListed(session,bare.paymentId,{},bareStatement),false);
+ assert.equal(await screenshotListed(session,f.p,{},bareStatement),false);
+
+
  // TEN-53/MGT-156 trial pause must not remove tenant or owner evidence.
  const paused=await connection();
  try{

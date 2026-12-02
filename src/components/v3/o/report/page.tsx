@@ -2,6 +2,10 @@ import React from "react";
 import Link from "next/link";
 import { makeT, type Locale } from "@/i18n";
 import { brandV3OwnerReportCopy, brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
+import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
+import { moneyLabel } from "@/server/format";
+import { ConfirmScreenshot } from "../../m/money/screenshot";
+import { listDate } from "../../m/wide-list-format";
 import { StatementDocument } from "@/components/statement-document";
 import { PdfDownloadButton } from "@/components/pdf-download-button";
 import { OwnerNetLedgerPanel } from "@/components/owner-net-ledger-panel";
@@ -49,6 +53,10 @@ export function OwnerReportView({ data, locale }: { data: OwnerReportData; local
       <StatementDocument v2 rentLabel={copy.rent} t={t} locale={locale} row={report.row} lines={report.lines} note={<p className="small">{t("i_actor")}</p>}
         rentSource={report.source ? <details className="report-source" data-testid="report-rent-source">
           <summary>{copy.source}</summary><p>{copy.sourceLine.replace("{n}", String(report.source.count)).replace("{date}", report.source.date)}</p>
+          {report.rentPayments.map(payment => <div key={payment.paymentId} className="small" data-testid="report-rent-payment">
+            {listDate(payment.date, report.row.period_start)}・<span className="num">{moneyLabel(payment.amountMinor, payment.currency, locale)}</span>{payment.fromTenantReport && <>・{moneyPageCopy(locale).tenantReport}</>}
+            {payment.hasScreenshot && <ConfirmScreenshot paymentId={payment.paymentId} view="owner" statementId={report.id} />}
+          </div>)}
         </details> : undefined} />
       {report.ledger && <OwnerNetLedgerPanel view={report.ledger} locale={locale} negativeLabel={t("owner_owes")} />}
       {report.replies && <OwnerReportReplies view={report.replies} locale={locale} />}

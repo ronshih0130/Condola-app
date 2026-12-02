@@ -1155,18 +1155,13 @@ export async function ownerStatementPropertyNames(session: Session, ids: readonl
   }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
 }
 
-/** O-RPT-SRC: new narrow SQL; Tier 2 review required. Never reconstruct provenance
- * from current month totals. Legacy generated rent lines have no ledger link and
- * therefore intentionally return null. No new SQL objects or RLS bypass. */
-export async function ownerStatementRentSource(session: Session, id: string) {
-  session = await guardEffectiveSession(session, "stmt.view");
-  await admitCustomRead(session, "stmt.view");
-  if (session.kind !== "owner") return null;
-  return tx(session.userId, async client => withEffectiveReadAuthority(client, session, "stmt.view", async () => {
-    const row = await maybe<{ count: string; date: string | null; complete: boolean }>(client,
-      `WITH attributed_lines AS (
+/** O-RPT-SRC: MGT-156-AC5; Tier 2 read-only attribution shared by both readers.
+ * Never reconstruct provenance from current totals; incomplete attribution returns null.
+ * No new SQL objects or RLS bypass. */
+const ownerRentAttribution = `WITH attributed_lines AS (
          SELECT sl.id AS line_id, sl.amount_minor, s.rent_received_minor, o.timezone,
                 p.id AS payment_id, p.amount_minor AS payment_amount, p.confirmed_at,
+                p.paid_on, p.currency, p.source,
                 sum(sl.amount_minor) OVER (PARTITION BY p.id) AS attributed_minor
            FROM owner_statements s JOIN contacts c ON c.id=s.owner_contact_id
            JOIN organizations o ON o.id=s.org_id
@@ -1178,7 +1173,7 @@ export async function ownerStatementRentSource(session: Session, id: string) {
             AND p.confirmed_at<=s.issued_at AND p.updated_at<=s.issued_at
             AND ${ownerPropertyScope("p.property_id")}
           WHERE s.id=$1 AND s.org_id=$2 AND ${ownerStatementScope}
-       )
+       ), rent_source AS (
        SELECT count(DISTINCT payment_id)::text AS count,
               (max(confirmed_at) AT TIME ZONE timezone)::date::text AS date,
               (count(line_id)>0 AND count(line_id)=count(DISTINCT line_id)
@@ -1186,10 +1181,49 @@ export async function ownerStatementRentSource(session: Session, id: string) {
                             AND attributed_minor>0 AND attributed_minor<=payment_amount)
                AND sum(amount_minor)=rent_received_minor) AS complete
          FROM attributed_lines
-        GROUP BY rent_received_minor, timezone`, [id, session.orgId]);
-    const count = Number(row?.count);
-    return row?.complete === true && row.date && Number.isSafeInteger(count) && count > 0
-      ? { count, date: row.date } : null;
+        GROUP BY rent_received_minor, timezone
+       )`;
+
+type OwnerRentSourceRow = { count: string; date: string | null; complete: boolean };
+function completeOwnerRentSource(row: OwnerRentSourceRow | null) {
+  const count = Number(row?.count);
+  return row?.complete === true && row.date && Number.isSafeInteger(count) && count > 0
+    ? { count, date: row.date } : null;
+}
+
+export async function ownerStatementRentSource(session: Session, id: string) {
+  session = await guardEffectiveSession(session, "stmt.view");
+  await admitCustomRead(session, "stmt.view");
+  if (session.kind !== "owner") return null;
+  return tx(session.userId, async client => withEffectiveReadAuthority(client, session, "stmt.view", async () => {
+    const row = await maybe<OwnerRentSourceRow>(client,
+      `${ownerRentAttribution}
+       SELECT count, date, complete FROM rent_source`, [id, session.orgId]);
+    return completeOwnerRentSource(row);
+  }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
+}
+
+export type OwnerRentPayment = { paymentId: string; date: string; amountMinor: string; currency: string; fromTenantReport: boolean };
+
+/** MGT-156-AC5 / R10-OWN-SHOT: paid_on is the transfer date; one row per payment.
+ * Screenshot presence is intentionally not read here (B-086's existing gateway admits it). */
+export async function ownerStatementRentPayments(session: Session, id: string): Promise<OwnerRentPayment[] | null> {
+  session = await guardEffectiveSession(session, "stmt.view");
+  await admitCustomRead(session, "stmt.view");
+  if (session.kind !== "owner") return null;
+  return tx(session.userId, async client => withEffectiveReadAuthority(client, session, "stmt.view", async () => {
+    const row = await maybe<OwnerRentSourceRow & { payments: OwnerRentPayment[] }>(client,
+      `${ownerRentAttribution}
+       SELECT count, date, complete,
+              (SELECT jsonb_agg(jsonb_build_object(
+                 'paymentId', payment_id::text, 'date', paid_on::text,
+                 'amountMinor', payment_amount::text, 'currency', currency,
+                 'fromTenantReport', source='tenant_portal') ORDER BY paid_on, payment_id)
+                 FROM (SELECT DISTINCT payment_id, paid_on, payment_amount, currency, source
+                         FROM attributed_lines WHERE payment_id IS NOT NULL) payments) AS payments
+         FROM rent_source WHERE complete`, [id, session.orgId]);
+    const source = completeOwnerRentSource(row);
+    return source && row?.payments?.length === source.count ? row.payments : null;
   }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
 }
 

@@ -13,7 +13,7 @@ import { GET as vendorAccount } from "../app/api/vendor-account/route";
 import { createSession } from "./auth";
 import { readSessionOn } from "./session";
 import { resolveIdentity } from "./identity";
-import { tenantLeases, ownerPropertyNames, ownerHome, listStatements, statementDetail, statementPdfSource, ownerStatementRentSource, ownerStatementPropertyNames } from "./queries";
+import { tenantLeases, ownerPropertyNames, ownerHome, listStatements, statementDetail, statementPdfSource, ownerStatementRentSource, ownerStatementRentPayments, ownerStatementPropertyNames } from "./queries";
 import { lineHash, type LinePersona } from "./line/login-token";
 import { randomProof } from "./line/login-link";
 import { LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE } from "./line/login-routes";
@@ -182,7 +182,7 @@ test("owner invitation derives company/persona atomically; only own properties/r
 // production authenticated, org-pinned reader. No trigger is disabled on insert.
 type RentSourceCase = {
  name: string;
- payments: { amount: number; confirmedAt?: string; otherProperty?: boolean; ledgerOf?: number }[];
+ payments: { amount: number; confirmedAt?: string; otherProperty?: boolean; ledgerOf?: number; tenant?: boolean }[];
  lines: { amount: number; payment: number | null; otherProperty?: boolean }[];
  rent: number;
  expected: { count: number; date: string } | null;
@@ -190,7 +190,7 @@ type RentSourceCase = {
 };
 const rentSourceCases: RentSourceCase[] = [
  { name: "valid split lines reconcile per payment and return distinct count/latest local date",
-  payments: [{ amount: 10000 }, { amount: 5000, confirmedAt: "2095-01-12T19:00:00Z" }],
+  payments: [{ amount: 10000, tenant: true }, { amount: 5000, confirmedAt: "2095-01-12T19:00:00Z" }],
   lines: [{ amount: 3000, payment: 0 }, { amount: 7000, payment: 0 }, { amount: 5000, payment: 1 }],
   rent: 15000, expected: { count: 2, date: "2095-01-12" } },
  { name: "two 7500 lines cannot reuse one 10000 payment for rent 15000",
@@ -234,6 +234,7 @@ for (const scenario of rentSourceCases) test(`O-RPT-SRC PostgreSQL: ${scenario.n
    VALUES($1,$2,$3,$4,'2095-01-01','2095-01-31','issued',$5,$5,$6,'2095-02-01T00:00:00Z')`,
    [statementId, ORG_ID, contact, ownLease.currency, scenario.rent, USERS.admin]);
   const ledgerIds: string[] = [];
+  const expectedPayments = [];
   for (const pay of scenario.payments) {
    const paymentId = randomUUID(), ledgerId = pay.ledgerOf === undefined ? randomUUID() : ledgerIds[pay.ledgerOf];
    assert.ok(ledgerId);
@@ -251,8 +252,9 @@ for (const scenario of rentSourceCases) test(`O-RPT-SRC PostgreSQL: ${scenario.n
    }
    await db.query(`INSERT INTO payments(id,org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status,source,
      submitted_by,confirmed_by,confirmed_at,updated_at,ledger_transaction_id,is_deposit)
-    VALUES($1,$2,$3,$4,$5,$6,'2095-01-10','bank_transfer','confirmed','manager_entry',$7,$7,$8,$8,$9,false)`,
-    [paymentId, ORG_ID, propertyId, leaseId, ownLease.currency, pay.amount, USERS.admin, confirmedAt, ledgerId]);
+    VALUES($1,$2,$3,$4,$5,$6,'2095-01-10','bank_transfer','confirmed',$10,$7,$7,$8,$8,$9,false)`,
+    [paymentId, ORG_ID, propertyId, leaseId, ownLease.currency, pay.amount, USERS.admin, confirmedAt, ledgerId, pay.tenant ? "tenant_portal" : "manager_entry"]);
+   expectedPayments.push({ paymentId, date: "2095-01-10", amountMinor: String(pay.amount), currency: ownLease.currency, fromTenantReport: !!pay.tenant });
    ledgerIds.push(ledgerId);
   }
   for (const line of scenario.lines) {
@@ -261,8 +263,17 @@ for (const scenario of rentSourceCases) test(`O-RPT-SRC PostgreSQL: ${scenario.n
     [ORG_ID, statementId, line.otherProperty ? otherLease!.property_id : property, line.amount,
      line.payment === null ? null : ledgerIds[line.payment]]);
   }
+  // MGT-156-AC5: in-period reports which are not confirmed must not contribute.
+  for (const status of ["submitted", "rejected"]) {
+   await db.query(`INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status,source,submitted_by,rejected_reason)
+     VALUES($1,$2,$3,$4,100,'2095-01-10','bank_transfer',$5,'tenant_portal',$6,$7)`,
+    [ORG_ID, property, ownLease.id, ownLease.currency, status, USERS.tenant, status === "rejected" ? "Synthetic rejected report" : null]);
+  }
   const s = ownerSession();
   assert.deepEqual(await ownerStatementRentSource(s, statementId), scenario.expected);
+  assert.deepEqual(await ownerStatementRentPayments(s, statementId),
+   scenario.expected ? expectedPayments.sort((a, b) => a.paymentId.localeCompare(b.paymentId)) : null);
+  assert.equal(await ownerStatementRentPayments(s, foreignReport), null);
   assert.equal(await ownerStatementRentSource(s, foreignReport), null);
   if (scenario.mixed) {
    assert.equal(await statementDetail(s, statementId), null);
@@ -275,6 +286,7 @@ for (const scenario of rentSourceCases) test(`O-RPT-SRC PostgreSQL: ${scenario.n
      VALUES($1,$2,$3,$4,false,current_date)`, [ownershipId, ORG_ID, otherLease!.property_id, contact]);
     assert.ok(await statementDetail(s, statementId));
     assert.deepEqual(await ownerStatementRentSource(s, statementId), { count: 2, date: "2095-01-10" });
+    assert.deepEqual(await ownerStatementRentPayments(s, statementId), expectedPayments.sort((a, b) => a.paymentId.localeCompare(b.paymentId)));
    } finally {
     await db.query("DELETE FROM property_owners WHERE id=$1", [ownershipId]);
    }

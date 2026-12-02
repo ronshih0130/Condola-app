@@ -255,3 +255,31 @@ test("MGT-156-AC4: tapping the existing own thumbnail opens the shared full-size
   assert.equal(focused, true);
   assert.equal(nodes(dialog(render())).some(el => el.type === "img"), false);
 });
+
+test("MGT-156-AC5: owner text opener loads the statement-pinned full image only on click; old URLs unchanged", () => {
+  const make = () => componentHarness("src/components/v3/m/money/screenshot.tsx", "ConfirmScreenshot", {
+    "../../../../i18n/lanes/brand-v3-b086": { b086Copy: c },
+  });
+  for (const view of ["confirm", "history", "own"]) {
+    const el = make()({ paymentId, view, statementId: leaseId });
+    assert.equal(find(el, e => e.type === "img").props.src, `/api/payment-report-screenshots/${paymentId}?view=${view}&retry=0`);
+  }
+  const confirm = make();
+  const render = () => confirm({ paymentId, view: "owner", statementId: leaseId });
+  const dialog = () => find(render(), e => e.type === "dialog");
+  const opener = () => find(render(), e => e.type === "button" && e.props.children === c.ownerOpen);
+  let open = false, focused = false;
+  (dialog().props.ref as { current: unknown }).current = { showModal: () => { open = true; }, close: () => { open = false; } };
+  (opener().props.ref as { current: unknown }).current = { focus: () => { focused = true; } };
+  assert.ok(!nodes(render()).some(e => e.type === "img"));
+  trigger(opener(), "onClick");
+  assert.equal(open, true);
+  const image = () => find(dialog(), e => e.type === "img");
+  assert.equal(image().props.src, `/api/payment-report-screenshots/${paymentId}?view=owner&retry=0&statement=${leaseId}`);
+  trigger(image(), "onLoad");
+  trigger(find(dialog(), e => e.type === "button" && e.props.children === c.close), "onClick");
+  assert.equal(open, false);
+  trigger(dialog(), "onClose");
+  assert.equal(focused, true);
+  assert.ok(!nodes(dialog()).some(e => e.type === "img"));
+});
