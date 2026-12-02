@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -17,6 +18,7 @@ import { test } from 'node:test';
 
 const script = fileURLToPath(new URL('./ci-mac-runner-disk.sh', import.meta.url));
 const source = readFileSync(script, 'utf8');
+const workflow = readFileSync(new URL('../.github/workflows/ci-shadow.yml', import.meta.url), 'utf8');
 
 function fixture(t, runnerInsideHome = false) {
   const root = mkdtempSync(join(tmpdir(), 'ci-mac-runner-disk-'));
@@ -33,19 +35,34 @@ function fixture(t, runnerInsideHome = false) {
     mkdirSync(path, { recursive: true });
   }
 
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  const dfLog = join(root, 'df.log');
+  writeFileSync(join(bin, 'df'), `#!/bin/bash
+printf '%s\n' "$@" > "$DF_LOG"
+[ "$#" -eq 2 ] && [ "$1" = -kP ] && [ -d "$2" ] || exit 1
+printf '%s\n' "$DF_OUTPUT"
+exit "$DF_STATUS"
+`, { mode: 0o755 });
+  writeFileSync(join(bin, 'pg_ctl'), '#!/bin/bash\nexit 0\n', { mode: 0o755 });
+
   const env = {
     ...process.env,
     RUNNER_TEMP: runnerTemp,
     GITHUB_WORKSPACE: workspace,
     HOME: home,
-    PATH: process.env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin',
+    PATH: `${bin}:${process.env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin'}`,
+    PG_BIN: bin,
+    DF_LOG: dfLog,
+    DF_OUTPUT: dfOutput('10485760'),
+    DF_STATUS: '0',
   };
 
-  // Do not inherit a CI-specific PostgreSQL installation.
-  delete env.PG_BIN;
-
-  function run(args, overrides = {}) {
-    const result = spawnSync('/bin/bash', [script, ...args], {
+  // The helper uses PG_BIN first, so even on the owner's dev Mac it
+  // never invokes the real pg_ctl for these disposable fixtures.
+  function bash(args, overrides = {}) {
+    const result = spawnSync('/bin/bash', args, {
+      cwd: root,
       env: { ...env, ...overrides },
       encoding: 'utf8',
       timeout: 30000,
@@ -54,7 +71,14 @@ function fixture(t, runnerInsideHome = false) {
     return result;
   }
 
-  return { root, work, runnerTemp, workspace, home, run };
+  function run(args, overrides = {}) {
+    return bash([script, ...args], overrides);
+  }
+  function expectDfVolume(volume) {
+    assert.equal(readFileSync(dfLog, 'utf8'), `-kP\n${volume}\n`);
+  }
+
+  return { root, work, runnerTemp, workspace, home, run, bash, expectDfVolume };
 }
 
 function expectStatus(result, expected) {
@@ -393,9 +417,207 @@ test('prune succeeds when artifacts are absent', (t) => {
   expectStatus(run(['prune']), 0);
 });
 
-test('guard enforces the 10 GiB threshold and passes on a spacious volume', (t) => {
-  const { run } = fixture(t);
-  assert.match(source, /\b10485760\b/);
-  assert.ok(source.includes('need at least 10 GiB'));
-  expectStatus(run(['guard']), 0);
+function dfOutput(available) {
+  return `Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/fake 20000000 1 ${available} 1% /fake`;
+}
+
+for (const [name, output, status, expected, diagnostic] of [
+  ['below 10 GiB', dfOutput('10485759'), '0', 1, /need at least 10 GiB/],
+  ['exactly 10 GiB', dfOutput('10485760'), '0', 0],
+  ['zero space', dfOutput('0'), '0', 1, /invalid available disk space/],
+  ['non-numeric space', dfOutput('10485760junk'), '0', 1, /cannot parse available disk space/],
+  ['empty output', '', '0', 1, /cannot parse available disk space/],
+  ['df error with valid-looking output', dfOutput('10485760'), '1', 1, /df failed/],
+]) {
+  test(`guard: ${name}`, (t) => {
+    const { run, workspace, expectDfVolume } = fixture(t);
+    const result = run(['guard'], { DF_OUTPUT: output, DF_STATUS: status });
+    expectStatus(result, expected);
+    if (diagnostic) assert.match(result.stderr, diagnostic);
+    expectDfVolume(workspace);
+  });
+}
+
+test('guard falls back to RUNNER_TEMP when GITHUB_WORKSPACE does not exist', (t) => {
+  const { run, runnerTemp, workspace, expectDfVolume } = fixture(t);
+  expectStatus(run(['guard'], { GITHUB_WORKSPACE: join(workspace, 'missing') }), 0);
+  expectDfVolume(runnerTemp);
+});
+
+test('guard refuses when neither volume exists', (t) => {
+  const { run, runnerTemp, workspace } = fixture(t);
+  const result = run(['guard'], {
+    GITHUB_WORKSPACE: join(workspace, 'missing'),
+    RUNNER_TEMP: join(runnerTemp, 'missing'),
+  });
+  expectStatus(result, 1);
+  assert.match(result.stderr, /must be an existing directory/);
+});
+
+test('prune refuses an old artifact symlink targeting a file elsewhere in workspace', (t) => {
+  const { workspace, run } = fixture(t);
+  const artifacts = join(workspace, 'e2e-artifacts');
+  const target = join(workspace, 'src', 'important.ts');
+  const link = join(artifacts, 'old-link');
+  mkdirSync(artifacts);
+  mkdirSync(join(workspace, 'src'));
+  writeFileSync(target, 'preserve');
+  symlinkSync(target, link);
+  // Age the link itself, not the target (find -P inspects the link).
+  const touch = spawnSync('touch', ['-h', '-t', '200001010000', link], { encoding: 'utf8' });
+  assert.ifError(touch.error);
+  expectStatus(touch, 0);
+
+  const result = run(['prune']);
+  expectStatus(result, 1);
+  assert.match(result.stderr, /refusing prune path outside artifacts/);
+  assert.equal(lstatSync(link).isSymbolicLink(), true);
+  assert.equal(readFileSync(target, 'utf8'), 'preserve');
+});
+
+test('prune refuses a symlinked artifacts directory even inside workspace', (t) => {
+  const { workspace, run } = fixture(t);
+  const target = join(workspace, 'other-artifacts');
+  const link = join(workspace, 'e2e-artifacts');
+  mkdirSync(target);
+  const old = join(target, 'old.log');
+  writeFileSync(old, 'preserve');
+  makeOld(old);
+  symlinkSync(target, link);
+
+  const result = run(['prune']);
+  expectStatus(result, 1);
+  assert.match(result.stderr, /refusing symlinked artifacts directory/);
+  assert.equal(lstatSync(link).isSymbolicLink(), true);
+  assert.equal(readFileSync(old, 'utf8'), 'preserve');
+});
+
+// Exercise the actual guard functions with synthetic *resolved* paths,
+// without accessing /Users or adding a production override of its protection.
+function checkProtectedPath(bash, command) {
+  const dispatch = source.indexOf('\n[ "$#" -eq 1 ] || usage');
+  assert.ok(dispatch > 0, 'script dispatch not found');
+  return bash(['-c', source.slice(0, dispatch) + `
+resolve_path() { printf '%s\n' "$1"; }
+HOME_ROOT=/unrelated-home
+TEMP_ROOT=/Users
+WORK_ROOT=
+${command}
+`]);
+}
+
+test('validate_root refuses a single-segment /Users home', (t) => {
+  const { bash } = fixture(t);
+  const result = checkProtectedPath(bash, 'validate_root /Users/fixture-user');
+  expectStatus(result, 1);
+  assert.match(result.stderr, /refusing user home directory as an allowed root/);
+});
+
+test('guard_path refuses a single-segment /Users home even under an allowed prefix', (t) => {
+  const { bash } = fixture(t);
+  const result = checkProtectedPath(bash, 'guard_path /Users/fixture-user');
+  expectStatus(result, 1);
+  assert.match(result.stderr, /refusing user home directory:/);
+});
+
+test('both path guards accept a nested /Users runner _work path', (t) => {
+  const { bash } = fixture(t);
+  const result = checkProtectedPath(bash, `
+validate_root /Users/fixture-user/actions-runner/_work
+guard_path /Users/fixture-user/actions-runner/_work
+`);
+  expectStatus(result, 0);
+  assert.equal(result.stdout.trim(), '/Users/fixture-user/actions-runner/_work');
+});
+
+function inlineRun(step) {
+  const lines = workflow.split('\n');
+  const start = lines.findIndex((line) => line.startsWith(`      - name: ${step}`));
+  assert.ok(start >= 0, `Missing workflow step: ${step}`);
+  const end = lines.findIndex((line, index) => index > start && /^      - /.test(line));
+  const stepLines = lines.slice(start + 1, end === -1 ? undefined : end);
+  const run = stepLines.indexOf('        run: |');
+  assert.ok(run >= 0, `Missing run block: ${step}`);
+  const block = [];
+  for (const line of stepLines.slice(run + 1)) {
+    if (line.trim() && !line.startsWith('          ')) break;
+    block.push(line.slice(10));
+  }
+  return block.join('\n');
+}
+
+for (const step of ['Pre-job cleanup', 'Post-job cleanup']) {
+  test(`${step}: only cleans disposable paths and workspace entries`, (t) => {
+    const { bash, runnerTemp, workspace, home, work } = fixture(t, true);
+    const canary = join(home, 'important.txt');
+    const sibling = join(work, 'keep.txt');
+    const unrelated = join(runnerTemp, 'keep.txt');
+    const link = join(workspace, 'home-link');
+    for (const file of [canary, sibling, unrelated]) writeFileSync(file, 'preserve');
+    symlinkSync(canary, link);
+    mkdirSync(join(runnerTemp, 'condola-pg16-sock'));
+    mkdirSync(join(workspace, 'node_modules'));
+    writeFileSync(join(workspace, 'checkout-file'), 'remove');
+
+    // No PGDATA directory: the pre-job inline fallback probes absolute
+    // PostgreSQL locations before PATH. Never invoke those on the dev Mac.
+    const result = bash(['-c', inlineRun(step)]);
+    expectStatus(result, 0);
+    for (const file of [canary, sibling, unrelated]) {
+      assert.equal(readFileSync(file, 'utf8'), 'preserve');
+    }
+    assert.equal(existsSync(workspace), true);
+    assert.equal(existsSync(link), false, 'cleanup unlinks workspace entries without following them');
+    assert.equal(existsSync(join(workspace, 'checkout-file')), false);
+    assert.equal(existsSync(join(workspace, 'node_modules')), false);
+    assert.equal(existsSync(join(runnerTemp, 'condola-pg16-sock')), false);
+  });
+
+  test(`${step}: refuses workspace outside _work and preserves its symlink and HOME canary`, (t) => {
+    const { bash, home } = fixture(t, true);
+    const unsafeWorkspace = join(home, 'other-checkout');
+    const canary = join(home, 'important.txt');
+    const link = join(unsafeWorkspace, 'home-link');
+    mkdirSync(unsafeWorkspace);
+    writeFileSync(canary, 'preserve');
+    symlinkSync(canary, link);
+
+    const result = bash(['-c', inlineRun(step)], { GITHUB_WORKSPACE: unsafeWorkspace });
+    expectStatus(result, 1);
+    assert.match(result.stdout, /Refusing workspace cleanup outside runner _work/);
+    assert.equal(lstatSync(link).isSymbolicLink(), true);
+    assert.equal(readFileSync(canary, 'utf8'), 'preserve');
+  });
+
+  test(`${step}: refuses symlinked disposable path and preserves workspace symlink`, (t) => {
+    const { bash, runnerTemp, workspace, home } = fixture(t, true);
+    const canary = join(home, 'important.txt');
+    const link = join(workspace, 'home-link');
+    writeFileSync(canary, 'preserve');
+    symlinkSync(canary, link);
+    const socket = join(runnerTemp, 'condola-pg16-sock');
+    symlinkSync(home, socket);
+
+    const result = bash(['-c', inlineRun(step)]);
+    expectStatus(result, 1);
+    assert.match(result.stdout, /Refusing symlinked PostgreSQL path/);
+    assert.equal(lstatSync(socket).isSymbolicLink(), true);
+    assert.equal(lstatSync(link).isSymbolicLink(), true);
+    assert.equal(readFileSync(canary, 'utf8'), 'preserve');
+  });
+
+  test(`${step}: missing workspace is safe`, (t) => {
+    const { bash, workspace, runnerTemp, expectDfVolume } = fixture(t);
+    const result = bash(['-c', inlineRun(step)], { GITHUB_WORKSPACE: join(workspace, 'missing') });
+    expectStatus(result, 0);
+    if (step === 'Pre-job cleanup') expectDfVolume(runnerTemp);
+  });
+}
+
+test('Pre-job cleanup: fails when available space is below 10 GiB', (t) => {
+  const { bash, workspace, expectDfVolume } = fixture(t);
+  const result = bash(['-c', inlineRun('Pre-job cleanup')], { DF_OUTPUT: dfOutput('10485759') });
+  expectStatus(result, 1);
+  assert.match(result.stdout, /Insufficient disk space/);
+  expectDfVolume(workspace);
 });

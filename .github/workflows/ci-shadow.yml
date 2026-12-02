@@ -197,7 +197,10 @@ jobs:
           fi
 
           # Check available space after cleanup, including an emptied workspace.
-          VOLUME="${GITHUB_WORKSPACE:-$RUNNER_TEMP}"
+          VOLUME="$RUNNER_TEMP"
+          if [ -n "${GITHUB_WORKSPACE:-}" ] && [ -d "$GITHUB_WORKSPACE" ]; then
+            VOLUME="$GITHUB_WORKSPACE"
+          fi
           AVAILABLE_KB="$(df -kP "$VOLUME" | awk 'NR == 2 { print $4 }')" || \
             fail "Cannot determine free disk space on $VOLUME"
           case "$AVAILABLE_KB" in

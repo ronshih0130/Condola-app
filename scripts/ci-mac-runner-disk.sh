@@ -226,8 +226,12 @@ cleanup() {
 }
 
 guard() {
-    local volume="${GITHUB_WORKSPACE:-${RUNNER_TEMP:-}}" output available gib
-    [ -n "$volume" ] || die 'GITHUB_WORKSPACE or RUNNER_TEMP is required for guard'
+    local volume="${RUNNER_TEMP:-}" output available gib
+    if [ -n "${GITHUB_WORKSPACE:-}" ] && [ -d "$GITHUB_WORKSPACE" ]; then
+        volume="$GITHUB_WORKSPACE"
+    fi
+    [ -n "$volume" ] && [ -d "$volume" ] ||
+        die 'GITHUB_WORKSPACE or RUNNER_TEMP must be an existing directory for guard'
     output="$(df -kP "$volume" 2>/dev/null)" || die "df failed on $volume"
     available="$(printf '%s\n' "$output" | awk 'NR == 2 { print $4 }')"
     case "$available" in
