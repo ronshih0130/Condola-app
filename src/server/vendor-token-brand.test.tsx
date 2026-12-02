@@ -1,4 +1,3 @@
-import { repairPhotoLimitCopy } from "../i18n/copy-limits";
 import { withoutCopyC2Edits } from "./copy-limits-reviewed-edits";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -69,8 +68,6 @@ function page(text: string, scenario: Scenario) {
   }
   const mocks = {
     "@/i18n": i18n, "@/i18n/lanes/vendor-link": linkCopy,
-    // Spec-Change: copy audit Ruling 3, Z13
-    "@/i18n/copy-limits": { repairPhotoLimitCopy },
     "@/components/v3/vendor/token-shell": { VendorTokenShell },
     "@/components/v3/vendor/line-match-entry": { VendorLineMatchEntry: () => <aside data-testid="line-match-entry" /> },
     "@/server/vendor-token-brand": { vendorTokenBrand: async (value: string, shared: boolean) => {
@@ -215,7 +212,7 @@ test("estimate and document routes retain baseline bytes; this slice creates no 
     // Batch 3b part (a) (d6d738a) extracted loadVendorJobOn for its single-snapshot vendor read (no new write);
     // that reviewed change is its baseline. Every other file must still equal the pre-V-TOKEN source.
     const baseline = file === "src/server/vendor-repair.ts" ? "d6d738a" : "3e87c93";
-    // Spec-Change: copy audit Ruling 3, Z13, Z15
+    // Spec-Change: copy audit Ruling 3, Z15
     assert.equal(withoutB066(file, withoutGs32(file, withoutCopyC2Edits(file, source(file)))), execFileSync("git", ["show", `${baseline}:${file}`], { encoding: "utf8" }));
   }
 });

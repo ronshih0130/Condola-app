@@ -1,5 +1,4 @@
 import type { T } from "./index";
-import { idPhotoSizeVars, repairPhotoLimitCopy } from "./copy-limits";
 
 export const ERRORS: Record<string, string> = {
   "errors.forbidden": "i_forbidden",
@@ -98,8 +97,7 @@ export function errorText(t: T, key: string | undefined) {
   if (!key) return "";
   const mapped = ERRORS[key];
   if (!mapped) return t("i_generic");
-  const text = key === "errors.photoLimit" ? repairPhotoLimitCopy(t, false)
-    : t(mapped, key === "errors.idPhoto" || key === "errors.idPhotoType" ? idPhotoSizeVars : undefined);
+  const text = t(mapped);
   if (!text || text === mapped) return t("i_generic");
   return text;
 }

@@ -1,4 +1,3 @@
-import { repairPhotoLimitCopy } from "@/i18n/copy-limits";
 import { dictionary, type T, type Locale } from "@/i18n";
 import { formatDate } from "@/server/format";
 import { statusKey } from "@/components/ui";
@@ -117,7 +116,7 @@ export function RepairThread({
             type: t("i_photo_type"),
             heic: t("i_photo_heic"),
             storage: t("i_photo_storage"),
-            limit: repairPhotoLimitCopy(t, true),
+            limit: t("i_photo_limit"),
             generic: t("i_generic"),
             internal: t("i_repair_internal"),
             internalHint: t("i_repair_internal_hint"),
@@ -137,7 +136,7 @@ export function RepairThread({
             type: t("i_photo_type"),
             heic: t("i_photo_heic"),
             storage: t("i_photo_storage"),
-            limit: repairPhotoLimitCopy(t, false),
+            limit: t("i_photo_limit"),
             generic: t("i_generic"),
             internal: t("i_repair_internal"),
             internalHint: t("i_repair_internal_hint"),

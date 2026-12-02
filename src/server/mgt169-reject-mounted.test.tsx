@@ -111,7 +111,6 @@ test("MGT-169 reject panel mounted: entry, validation and focus, cancel, failure
   assert.equal((await w()).calls.length, 1, "no second send while the first is pending");
   assert.deepEqual((await w()).calls[0], { paymentId: "00000000-0000-4000-8000-000000000007", reason });
   await page.evaluate(() => (window as unknown as W).calls[0].reject(new TypeError("Failed to fetch")));
-  // Spec-Change: copy audit Ruling 3, Z10
   await page.waitForFunction(() => document.querySelector('[data-testid="reject-failed"]')?.textContent === "沒有存成功，請再試一次。");
   assert.equal(await page.inputValue('[data-testid="reject-reason"]'), reason);
   assert.equal(await page.textContent('[data-testid="confirm-reject"]'), "再試一次");

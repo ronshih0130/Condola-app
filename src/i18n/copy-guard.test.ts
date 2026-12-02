@@ -626,16 +626,17 @@ test("C2 payment wording only warns for a positive payment below the recorded un
   const { errorText } = await import("./errors");
   assert.equal(errorText(t, "errors.amountTooHigh"), "金額超過未結餘額。");
 });
-test("C2 signer and upload error copy resolves placeholders from role and real validator limits", async () => {
+test("C2 signer copy fills {signer}; Z13/Z14 literals match the real validator limits (hub #287 follow-ups)", async () => {
   const { makeT } = await import("./index");
-  const { repairPhotoLimitCopy, idPhotoSizeVars } = await import("./copy-limits");
   const { errorText } = await import("./errors");
   const { PHOTO_LIMIT } = await import("../server/repair-rules");
   const { MAX_PHOTO_BYTES } = await import("../lib/jpeg-size");
   const t = makeT("zh-TW");
   assert.equal(t("i_await_manager", { signer: t("i_firm_label") }), "待管理方簽署");
-  assert.equal(repairPhotoLimitCopy(t, false), `每次最多 1 張，每件報修合計最多 ${PHOTO_LIMIT} 張。`);
-  assert.equal(repairPhotoLimitCopy(t, true), `每次最多 ${PHOTO_LIMIT} 張，每件報修合計最多 ${PHOTO_LIMIT} 張。`);
-  assert.equal(idPhotoSizeVars.size, `${MAX_PHOTO_BYTES / 1024} KB`);
-  for (const key of ["errors.idPhoto", "errors.idPhotoType"]) assert.equal(errorText(t, key), `可上傳 JPG 或 PNG，每張 ${idPhotoSizeVars.size} 以內。`);
+  // Z13 (ADOPTED-DEFAULT): keep the existing one-number string; it must stay true to the code's cap.
+  assert.equal(PHOTO_LIMIT, 8);
+  assert.equal(errorText(t, "errors.photoLimit"), "每筆報修最多 8 張照片。");
+  // Z14: the approved literal names JPG/PNG and 800 KB; if the validator changes, this copy needs a new ruling.
+  assert.equal(MAX_PHOTO_BYTES, 800 * 1024);
+  for (const key of ["errors.idPhoto", "errors.idPhotoType"]) assert.equal(errorText(t, key), "可上傳 JPG 或 PNG，每張 800 KB 以內。");
 });

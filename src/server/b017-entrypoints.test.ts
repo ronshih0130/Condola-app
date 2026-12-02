@@ -26,15 +26,7 @@ function separateBoundary(file: string, name: string, fn: ts.Node) {
   const boundary = (boundaries as Record<string,{reason:string;sha256:string}>)[`${file}#${name}`];
   if (!boundary) return false;
   assert.ok(boundary.reason.length > 10);
-  // Spec-Change: copy audit Ruling 3, Z13. Reverse just the one approved
-  // interpolation call in each token page's body, keeping the frozen boundary hash.
-  let reviewed = fn.getText();
-  if (["src/app/v/[token]/page.tsx", "src/app/v/[token]/done/page.tsx", "src/app/v/[token]/photos/page.tsx", "src/app/v/[token]/estimate/page.tsx"].includes(file)) {
-    const exact = "repairPhotoLimitCopy(t, false)";
-    assert.equal(reviewed.split(exact).length, 2, `${file}: C2 photo copy must occur exactly once`);
-    reviewed = reviewed.replace(exact, 't("i_photo_limit")');
-  }
-  assert.equal(createHash("sha256").update(reviewed).digest("hex"),boundary.sha256,`${file}#${name}: review changed non-feature boundary`);
+  assert.equal(createHash("sha256").update(fn.getText()).digest("hex"),boundary.sha256,`${file}#${name}: review changed non-feature boundary`);
   return true;
 }
 const guardNames = new Set(['guardEffectiveSession','requireEffectivePerm','assertCustomAuthorityOn','withEffectiveReadAuthority']);

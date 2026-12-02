@@ -84,7 +84,8 @@ test("loading and failure have no figures; retry preserves context; empty uses s
 
 test("decision UI keeps explicit reason, stored basis and payment target; no candidates disables confirmation", () => {
   const html = renderToStaticMarkup(<Decision row={row} locale="zh-TW" mode="match" onClose={() => {}} onSuccess={() => {}} />);
-  assert.match(html, /name="reason"[^>]*required/); assert.match(html, /建立建議時的依據：/); // Spec-Change: copy audit Ruling 3, Z15 assert.match(html, /日期相差 0 天/);
+  assert.match(html, /name="reason"[^>]*required/); assert.match(html, /建立建議時的依據：/); // Spec-Change: copy audit Ruling 3, Z15
+  assert.match(html, /日期相差 0 天/);
   assert.match(html, /value="suggestion:suggestion"/); assert.doesNotMatch(html, /btn pri|name="invoiceId"/);
   const empty = renderToStaticMarkup(<Decision row={{ ...row, candidates: [] }} locale="zh-TW" mode="match" onClose={() => {}} onSuccess={() => {}} />);
   assert.match(empty, /沒有對得上的帳單/); assert.match(empty, /<button class="btn" disabled="">確認配對/);

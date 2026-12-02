@@ -1,4 +1,4 @@
-// Spec-Change: copy audit Ruling 3, Z2, Z9, Z13, Z15.
+// Spec-Change: copy audit Ruling 3, Z2, Z9, Z15.
 // Preserve the historical byte-parity guards: reverse only the approved shared
 // UI changes, each exactly once, before comparing with the original baselines.
 const edits: Record<string, readonly (readonly [string, string])[]> = {
@@ -14,11 +14,6 @@ const edits: Record<string, readonly (readonly [string, string])[]> = {
     ['  const locale = useLocale();\n', ""],
     ['  const partial = locale === "zh-TW" && returnTo === "staff" && unpaidMinor !== undefined\n    ? partialPaymentCopy(t, amount, unpaidMinor, currency) : "";\n', ""],
     ['            {partial ? <div className="hint" data-testid="partial-payment-hint">{partial}</div> : null}\n', ""],
-  ],
-  "src/components/repair-thread.tsx": [
-    ['import { repairPhotoLimitCopy } from "@/i18n/copy-limits";\n', ""],
-    ['repairPhotoLimitCopy(t, true)', 't("i_photo_limit")'],
-    ['repairPhotoLimitCopy(t, false)', 't("i_photo_limit")'],
   ],
   "src/components/tenant-payment-history.tsx": [
     ["      {showLines && <ul>{p.components.map((c) => <li key={`${c.source.invoiceNumber}-${c.source.lineNo}`}>{c.description || t.dueKeys[c.key]}{locale === \"zh-TW\" ? \"：\" : \": \"}{amount(c.amountMinor, p.currency, locale)} <span className=\"small muted\">({t.dueSource(c.source.invoiceNumber, c.source.lineNo)})</span></li>)}\n", "      {showLines && <ul>{p.components.map((c) => <li key={`${c.source.invoiceNumber}-${c.source.lineNo}`}>{c.description || t.dueKeys[c.key]}: {amount(c.amountMinor, p.currency, locale)} <span className=\"small muted\">({t.dueSource(c.source.invoiceNumber, c.source.lineNo)})</span></li>)}\n"],
@@ -59,10 +54,6 @@ const edits: Record<string, readonly (readonly [string, string])[]> = {
     ["      <p><strong>{t.total}{locale === \"zh-TW\" ? \"：\" : \": \"}{group(view.totalMinor)}</strong></p>\n", "      <p><strong>{t.total}: {group(view.totalMinor)}</strong></p>\n"],
     ["      <p>{t.buyer}{locale === \"zh-TW\" ? \"：\" : \": \"}{view.buyer.kind === 'owner' ? t.buyerOwner : t.buyerCompany}</p>\n", "      <p>{t.buyer}: {view.buyer.kind === 'owner' ? t.buyerOwner : t.buyerCompany}</p>\n"],
     ["      <p>{t.paid}{locale === \"zh-TW\" ? \"：\" : \": \"}{group(view.receivedMinor)} · {t.remaining}{locale === \"zh-TW\" ? \"：\" : \": \"}{group(remaining.toString())}</p>\n", "      <p>{t.paid}: {group(view.receivedMinor)} · {t.remaining}: {group(remaining.toString())}</p>\n"],
-  ],
-  "src/app/v/[token]/estimate/page.tsx": [
-    ['import { repairPhotoLimitCopy } from "@/i18n/copy-limits";\n', ""],
-    ['repairPhotoLimitCopy(t, false)', 't("i_photo_limit")'],
   ],
 };
 export function withoutCopyC2Edits(file: string, source: string) {
