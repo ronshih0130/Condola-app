@@ -14,6 +14,15 @@ import type { SigningResult } from "../../../../server/esign/failure-v3";
 export type { SigningResult } from "../../../../server/esign/failure-v3";
 export type SigningAction = (form: FormData) => Promise<SigningResult | Awaited<ReturnType<typeof import("../../../../server/esign/actions-v3").actionEsignSend3>>>;
 export const staffSigningRole = (role: OrgRole | null) => role === "admin" || role === "manager";
+/**
+ * MGT-158-AC26: an imported lease's 簽約 card reads 「既有租約（匯入）」 with no 送出簽署. An online signing already open,
+ * halted or completed on that lease (sent before B-126) keeps its own status card; none, voided or expired never offer a send.
+ */
+export const importedSigningShown = (view?: SigningView) => !view || view.mode === "none" || view.state === "voided" || view.state === "expired";
+/** 匯入日 as the R25 frame shows it (11/24（二）): the org-local SQL day, never re-zoned. */
+export function importedSigningDay(day: string, timezone: string, calendar: CalendarMode = "gregorian", locale: Locale = "zh-TW"): string {
+  return paperSignedDay(day, { timezone, calendar, locale });
+}
 export const deadlineHelp = esignCopy().deadlineHelp;
 
 /** MGT-158-AC22: exclusive end-of-day instant -> the date the sender actually picked (DST safe). */

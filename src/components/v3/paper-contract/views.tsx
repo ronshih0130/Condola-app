@@ -2,6 +2,7 @@ import React from "react";
 import type { PaperContractView, PaperFileSummary, PaperVoidHistory } from "../../../server/paper-contract-v3";
 import { paperDay, paperTime, paperSignedDay, type PaperDateContext } from "./dates";
 import { paperCopy as c } from "./copy";
+import { esignCopy } from "../../../i18n/lanes/brand-v3-esign";
 
 export function PaperStyles() {
   // eslint-disable-next-line @next/next/no-css-tags
@@ -40,8 +41,8 @@ export function PaperHistory({ leaseId, items, dates }: { leaseId: string; items
     <PaperFiles leaseId={leaseId} files={item.files} attribution={[item.uploadedBy?.name, paperTime(item.recordedAt, dates)].filter(Boolean).join("・")} />
   </section>)}</>;
 }
-export function PaperCardView({ leaseId, view, dates, role, canUpload, canVoid, halted, onUpload, onVoid, onHistory, children, electronic }: {
-  leaseId: string; view: PaperContractView; dates: PaperDateContext; role: string; canUpload: boolean; canVoid: boolean; halted?: boolean;
+export function PaperCardView({ leaseId, view, dates, role, canUpload, canVoid, halted, onUpload, onVoid, onHistory, children, electronic, imported }: {
+  leaseId: string; view: PaperContractView; dates: PaperDateContext; role: string; canUpload: boolean; canVoid: boolean; halted?: boolean; imported?: string | null;
   electronic?: React.ReactNode; onUpload?: () => void; onVoid?: () => void; onHistory?: () => void; children?: React.ReactNode;
 }) {
   if (role !== "admin" && role !== "manager") return null;
@@ -51,7 +52,9 @@ export function PaperCardView({ leaseId, view, dates, role, canUpload, canVoid, 
     {electronic ?? <section className="v3-paper-card card"><h2>{c.title}</h2>
       <PaperRecorded leaseId={leaseId} view={view} dates={dates} staff />
       {view.contract && (role === "manager" ? <p>{c.manager}</p> : canVoid ? <button className="btn txt" onClick={onVoid}>{c.voidEntry}</button> : null)}
-      {!recorded && <>
+      {!recorded && imported ? <ImportedFacts day={imported} dates={dates}>
+        {canUpload && <button className="btn txt" onClick={onUpload}>{c.importedEntry}</button>}
+      </ImportedFacts> : !recorded && <>
         {halted && <p>{c.halted}</p>}
         {canUpload && !(halted && role === "manager") && <button className="btn txt" onClick={onUpload}>{halted && role === "admin" ? c.haltVoid : c.entry}</button>}
       </>}
@@ -60,6 +63,16 @@ export function PaperCardView({ leaseId, view, dates, role, canUpload, canVoid, 
       <button className="btn txt" onClick={onHistory}>{c.historyEntry}</button></section>}
     {children}
   </section>;
+}
+/** R25-LEASE-IMPORTED (MGT-158-AC26): 方式 「既有租約（匯入）」, 匯入日 and the approved line. No 送出簽署, no reminder. */
+function ImportedFacts({ day, dates, children }: { day: string; dates: PaperDateContext; children?: React.ReactNode }) {
+  const e = esignCopy(dates.locale);
+  return <div data-testid="paper-imported">
+    <Fact label={c.method}>{e.imported}</Fact>
+    <Fact label={e.importedOn}>{paperSignedDay(day, dates)}</Fact>
+    <p>{e.importedNote}</p>
+    {children}
+  </div>;
 }
 export function PaperBlocked({ admin, canVoid, onVoid, onCancel }: { admin: boolean; canVoid: boolean; onVoid?: () => void; onCancel: () => void }) {
   return <><p>{c.blocked}</p>{!admin && <p>{c.onlineManager}</p>}<div className="v3-paper-actions"><button className="btn txt" onClick={onCancel}>{c.cancel}</button>{admin && canVoid && <button className="btn pri" onClick={onVoid}>{c.onlineVoid}</button>}</div></>;

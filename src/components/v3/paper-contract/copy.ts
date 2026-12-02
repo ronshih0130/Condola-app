@@ -1,4 +1,4 @@
-// Verbatim approved Brand 3.0 HTML, R14/15/22; GS-02 supplies generic failures.
+// Verbatim approved Brand 3.0 HTML, R14/15/22/25; GS-02 supplies generic failures.
 export const paperCopy = {
   title: "簽約", method: "方式", signed: "已簽約（紙本）", done: "租約已完成簽署。",
   entry: "改用紙本：上傳已簽署的租約", uploadTitle: "上傳已簽署的紙本租約",
@@ -17,4 +17,6 @@ export const paperCopy = {
   failed: "沒有存成功，請再試一次。", readFailed: "目前無法載入，請再試一次。", retry: "再試一次",
   uploadedOn: "上傳於", admin: "管理員", pdf: "PDF", photoDetail: "{n} 張",
   ownerTitle: "租約與合約", current: "目前租約", tenant: "租客", period: "期間", signing: "簽署",
+  // Round 25 frame R25-LEASE-IMPORTED text button, verbatim (MGT-158-AC26); it opens the MGT-158-AC5 upload dialog.
+  importedEntry: "上傳已簽署的紙本租約",
 } as const;

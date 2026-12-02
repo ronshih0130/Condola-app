@@ -9,6 +9,7 @@ import { inviteCardCopy } from "../../../../i18n/lanes/brand-v3-invite-card";
 import { InviteCardV3 } from "../invite-card";
 import { PaperContractEntry } from "../../paper-contract/entry";
 import { paperContractAvailableFor } from "../../../../server/paper-contract-v3";
+import { importedLeaseDay } from "../../../../server/paper-contract-ui";
 import { EsignCardV3, type EsignCardProps } from "./esign-card";
 import { management } from "../../../../server/esign/access";
 
@@ -54,7 +55,10 @@ async function loadSigningCard(session: Session, leaseId: string, paper: Paramet
   }
   const electronic: EsignCardProps = { leaseId, role: session.role, view, data, log, locale: session.locale, calendar: session.calendar,
     send: actionEsignSend3, step: actionEsignStep3, signerInvitations };
-  return await paperContractAvailableFor(session)
-    ? await PaperContractEntry({ session, leaseId, ...paper, electronic })
-    : <EsignCardV3 key={JSON.stringify(view)} {...electronic} />;
+  if (await paperContractAvailableFor(session)) return await PaperContractEntry({ session, leaseId, ...paper, electronic });
+  // MGT-158-AC26 with paper upload OFF: the imported card without upload, never the send form. A failed read is GS-02 (catch above).
+  const imported = paper.esign === "imported" ? await importedLeaseDay(session, leaseId) : null;
+  // The lease says imported, so a missing day is an unavailable read: throw to the GS-02 card above, never the send form.
+  if (paper.esign === "imported" && imported === null) throw new Error("imported lease day unavailable");
+  return <EsignCardV3 key={JSON.stringify(view)} {...electronic} imported={imported} />;
 }

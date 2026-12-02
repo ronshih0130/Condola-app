@@ -1,5 +1,5 @@
 import type { Locale } from "../index";
-// Approved: brand-3.0-1113 stories Round 15 wording / Round 22, frames R3/R14/R15/R18/R19;
+// Approved: brand-3.0-1113 stories Round 15 wording / Round 22 / Round 25, frames R3/R14/R15/R18/R19/R25;
 // tone-formal-r16. English awaits approved copy and deliberately resolves to zh-TW.
 const zh = {
   title: "簽約", send: "送出簽署", checkTitle: "送出前請先確認租客資料", method: "方式", pair: "簽約方式",
@@ -33,6 +33,8 @@ const zh = {
   saveFailure: "沒有存成功，請再試一次。",
   tenantData: "租客資料", precheck: "送簽前檢查", incomplete: "還有項目未完成", missing: "待補", unconfirmed: "尚未確認",
   missingTenant: "還要先指定至少一位租客，才能送出簽署。", addTenant: "加租客",
+  // Round 25 frame 「租約・既有租約（匯入）」 (MGT-158-AC26, B-126).
+  imported: "既有租約（匯入）", importedOn: "匯入日", importedNote: "此租約匯入時已在履行，無須重新簽署。",
 } as const;
 export function esignCopy(locale: Locale = "zh-TW"): typeof zh {
   // No English is approved yet; do not return the editorial status as display copy.
