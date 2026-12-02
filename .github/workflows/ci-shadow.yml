@@ -95,6 +95,14 @@ jobs:
         run: |
           set -euo pipefail
 
+          pg_ctl_candidates() {
+            printf '%s\n' "${PG_BIN:+$PG_BIN/pg_ctl}" \
+              /opt/homebrew/opt/postgresql@16/bin/pg_ctl \
+              /usr/local/opt/postgresql@16/bin/pg_ctl \
+              /Applications/Postgres.app/Contents/Versions/16/bin/pg_ctl \
+              "$(command -v pg_ctl || true)"
+          }
+
           fail() {
             echo "::error::$1"
             exit 1
@@ -189,28 +197,17 @@ jobs:
           stop_postgres() {
             local entry="$1" ctl status
             matches_postmaster "$entry" || return 0
-            local candidates=()
-            # Tests replace the installed candidates; CI never sets the override.
-            if [ "${CI_DISK_TEST_PG_CTL_CANDIDATES+x}" = x ]; then
-              IFS=: read -r -a candidates <<< "$CI_DISK_TEST_PG_CTL_CANDIDATES"
-            else
-              candidates=("${PG_BIN:+$PG_BIN/pg_ctl}" \
-                /opt/homebrew/opt/postgresql@16/bin/pg_ctl \
-                /usr/local/opt/postgresql@16/bin/pg_ctl \
-                /Applications/Postgres.app/Contents/Versions/16/bin/pg_ctl \
-                "$(command -v pg_ctl || true)")
-            fi
-            for ctl in "${candidates[@]+"${candidates[@]}"}"; do
+            while IFS= read -r ctl; do
               if [ -n "$ctl" ] && [ -x "$ctl" ]; then
                 matches_postmaster "$entry" || return 0
-                PGCTLTIMEOUT=60 "$ctl" -D "$entry" -m immediate stop >/dev/null 2>&1 || true
+                "$ctl" -D "$entry" -t 60 -m immediate stop >/dev/null 2>&1 || true
                 [ -e "$entry/postmaster.pid" ] || return 0
                 status=0
-                "$ctl" -D "$entry" status >/dev/null 2>&1 || status=$?
+                "$ctl" -D "$entry" -t 60 status >/dev/null 2>&1 || status=$?
                 [ "$status" -ne 3 ] || return 0
                 [ "$status" -ne 0 ] || break
               fi
-            done
+            done < <(pg_ctl_candidates)
             [ ! -e "$entry/postmaster.pid" ]
           }
 
@@ -686,6 +683,14 @@ jobs:
         run: |
           set -euo pipefail
 
+          pg_ctl_candidates() {
+            printf '%s\n' "${PG_BIN:+$PG_BIN/pg_ctl}" \
+              /opt/homebrew/opt/postgresql@16/bin/pg_ctl \
+              /usr/local/opt/postgresql@16/bin/pg_ctl \
+              /Applications/Postgres.app/Contents/Versions/16/bin/pg_ctl \
+              "$(command -v pg_ctl || true)"
+          }
+
           failed=0
 
           # Use the checked-out helper first when available. Continue with
@@ -786,28 +791,17 @@ jobs:
           stop_postgres() {
             local entry="$1" ctl status
             matches_postmaster "$entry" || return 0
-            local candidates=()
-            # Tests replace the installed candidates; CI never sets the override.
-            if [ "${CI_DISK_TEST_PG_CTL_CANDIDATES+x}" = x ]; then
-              IFS=: read -r -a candidates <<< "$CI_DISK_TEST_PG_CTL_CANDIDATES"
-            else
-              candidates=("${PG_BIN:+$PG_BIN/pg_ctl}" \
-                /opt/homebrew/opt/postgresql@16/bin/pg_ctl \
-                /usr/local/opt/postgresql@16/bin/pg_ctl \
-                /Applications/Postgres.app/Contents/Versions/16/bin/pg_ctl \
-                "$(command -v pg_ctl || true)")
-            fi
-            for ctl in "${candidates[@]+"${candidates[@]}"}"; do
+            while IFS= read -r ctl; do
               if [ -n "$ctl" ] && [ -x "$ctl" ]; then
                 matches_postmaster "$entry" || return 0
-                PGCTLTIMEOUT=60 "$ctl" -D "$entry" -m immediate stop >/dev/null 2>&1 || true
+                "$ctl" -D "$entry" -t 60 -m immediate stop >/dev/null 2>&1 || true
                 [ -e "$entry/postmaster.pid" ] || return 0
                 status=0
-                "$ctl" -D "$entry" status >/dev/null 2>&1 || status=$?
+                "$ctl" -D "$entry" -t 60 status >/dev/null 2>&1 || status=$?
                 [ "$status" -ne 3 ] || return 0
                 [ "$status" -ne 0 ] || break
               fi
-            done
+            done < <(pg_ctl_candidates)
             [ ! -e "$entry/postmaster.pid" ]
           }
 

@@ -157,32 +157,29 @@ matches_postmaster() {
     [ "$actual" = "$(cd -- "$entry" && pwd -P)" ]
 }
 
+pg_ctl_candidates() {
+    printf '%s\n' "${PG_BIN:+$PG_BIN/pg_ctl}" \
+        /opt/homebrew/opt/postgresql@16/bin/pg_ctl \
+        /usr/local/opt/postgresql@16/bin/pg_ctl \
+        /Applications/Postgres.app/Contents/Versions/16/bin/pg_ctl \
+        "$(command -v pg_ctl || true)"
+}
+
 stop_postgres() {
     local ctl status
     matches_postmaster "$PGDATA" || return 0
-    local candidates=()
-    # Tests replace (never append to) the installed PostgreSQL candidates.
-    if [ "${CI_DISK_TEST_PG_CTL_CANDIDATES+x}" = x ]; then
-        IFS=: read -r -a candidates <<< "$CI_DISK_TEST_PG_CTL_CANDIDATES"
-    else
-        candidates=("${PG_BIN:+$PG_BIN/pg_ctl}" \
-            /opt/homebrew/opt/postgresql@16/bin/pg_ctl \
-            /usr/local/opt/postgresql@16/bin/pg_ctl \
-            /Applications/Postgres.app/Contents/Versions/16/bin/pg_ctl \
-            "$(command -v pg_ctl || true)")
-    fi
-    for ctl in "${candidates[@]+"${candidates[@]}"}"; do
+    while IFS= read -r ctl; do
         if [ -n "$ctl" ] && [ -x "$ctl" ]; then
             matches_postmaster "$PGDATA" || return 0
-            PGCTLTIMEOUT=60 "$ctl" -D "$PGDATA" -m immediate stop || true
+            "$ctl" -D "$PGDATA" -t 60 -m immediate stop || true
             [ -e "$PGDATA/postmaster.pid" ] || return 0
             status=0
-            "$ctl" -D "$PGDATA" status || status=$?
+            "$ctl" -D "$PGDATA" -t 60 status || status=$?
             # Only pg_ctl's explicit no-server status confirms a stale PID.
             [ "$status" -ne 3 ] || return 0
             [ "$status" -ne 0 ] || break
         fi
-    done
+    done < <(pg_ctl_candidates)
     # A live or unconfirmed postmaster must not have its data deleted.
     if [ -e "$PGDATA/postmaster.pid" ]; then
         printf 'ci-mac-runner-disk: could not stop PostgreSQL datadir: %s\n' "$PGDATA" >&2
@@ -320,15 +317,17 @@ guard() {
     fi
 }
 
-# The shards helper sources the path guards and datadir cleanup.
-if [ "${BASH_SOURCE[0]:-$0}" != "$0" ]; then return 0; fi
+disk_main() {
+    [ "$#" -eq 1 ] || usage
+    case "$1" in
+        cleanup) init_roots; cleanup ;;
+        stop-shards) init_roots; cleanup_pg shards ;;
+        stop-all) init_roots; cleanup_pg all ;;
+        prune) init_roots; prune ;;
+        guard) guard ;;
+        *) usage ;;
+    esac
+}
 
-[ "$#" -eq 1 ] || usage
-case "$1" in
-    cleanup) init_roots; cleanup ;;
-    stop-shards) init_roots; cleanup_pg shards ;;
-    stop-all) init_roots; cleanup_pg all ;;
-    prune) init_roots; prune ;;
-    guard) guard ;;
-    *) usage ;;
-esac
+# The shards helper sources the path guards and datadir cleanup.
+if [ "${BASH_SOURCE[0]:-$0}" = "$0" ]; then disk_main "$@"; fi

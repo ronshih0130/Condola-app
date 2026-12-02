@@ -31,25 +31,32 @@ check_count() {
     done
 }
 
-# macOS has no GNU timeout. Poll a direct child using Bash 3-compatible
-# primitives; reap it on every path. Timeout is distinct from lsof's "no match"
-# (exit 1), and a command that ignores TERM cannot extend the deadline.
-bounded_command() {
+# macOS has no GNU timeout. Bash 3 job control gives the child its own
+# process group. Never wait indefinitely after SIGKILL (e.g. kernel I/O wait).
+bounded_command() (
     local seconds="$1" pid deadline
     shift
+    set -m
+    SECONDS=0
     "$@" &
     pid=$!
-    deadline=$((SECONDS + seconds))
+    # SECONDS ticks in whole seconds; round up to avoid firing early.
+    deadline=$((seconds + 1))
     while kill -0 "$pid" 2>/dev/null; do
         if [ "$SECONDS" -ge "$deadline" ]; then
-            kill -KILL "$pid" 2>/dev/null || true
+            kill -KILL -- "-$pid" 2>/dev/null || true
+            deadline=$((SECONDS + 2))
+            while kill -0 "$pid" 2>/dev/null; do
+                [ "$SECONDS" -lt "$deadline" ] || return 124
+                sleep 0.1
+            done
             wait "$pid" 2>/dev/null || true
             return 124
         fi
         sleep 0.1
     done
     wait "$pid"
-}
+)
 
 # PostgreSQL uses IPv4 loopback. A TCP handshake (no protocol data sent)
 # detects a listener without relying on SO_REUSEADDR bind semantics.
@@ -125,7 +132,7 @@ clone_clusters() {
     # Only the synthetic CI URL is permitted; no credentials are logged.
     [ "${DATABASE_URL:-}" = "postgres://condola:condola@127.0.0.1:${PORT_BASE}/condola" ] ||
         die 'expected the primary disposable DATABASE_URL'
-    pg_ctl -D "$data" status >/dev/null || die 'primary cluster is not running'
+    pg_ctl -D "$data" -t 60 status >/dev/null || die 'primary cluster is not running'
     verify_cluster "$data" "$PORT_BASE"
     for ((k=1; k<n; k++)); do
         port=$((PORT_BASE+k))
@@ -166,9 +173,12 @@ clone_clusters() {
     fi
 }
 
-if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
-case "${1:-}" in
-    clone) [ "$#" -eq 2 ] || die 'usage: ci-rls-shards.sh clone N'; clone_clusters "$2" ;;
-    stop) [ "$#" -eq 1 ] || die 'usage: ci-rls-shards.sh stop'; init_roots; cleanup_pg shards ;;
-    *) die 'usage: ci-rls-shards.sh {clone N|stop}' ;;
-esac
+shard_main() {
+    case "${1:-}" in
+        clone) [ "$#" -eq 2 ] || die 'usage: ci-rls-shards.sh clone N'; clone_clusters "$2" ;;
+        stop) [ "$#" -eq 1 ] || die 'usage: ci-rls-shards.sh stop'; init_roots; cleanup_pg shards ;;
+        *) die 'usage: ci-rls-shards.sh {clone N|stop}' ;;
+    esac
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then shard_main "$@"; fi
