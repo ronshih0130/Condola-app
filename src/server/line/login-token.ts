@@ -13,8 +13,8 @@ export function equalHash(value: string, expected: string | null) {
 }
 type LineJwk = JsonWebKey & { kid?: string };
 type JwksCache = { keys: LineJwk[]; expires: number };
-type JwksState = { cache?: JwksCache; pending?: Promise<JwksCache>; lastUnknownRefresh?: number; lastFetchAttempt?: number };
-// The production fetch shares a module cache; isolated injected fetches share only their own cache.
+type JwksState = { cache?: JwksCache; lastUnknownRefresh?: number };
+// Share only resolved JSON keys, expiry and rate-limit metadata across Worker requests.
 const jwksStates = new WeakMap<typeof fetch, JwksState>();
 const jwksUrl = "https://api.line.me/oauth2/v2.1/certs";
 
@@ -24,7 +24,7 @@ async function fetchJwks(fetcher: typeof fetch): Promise<JwksCache> {
   try {
     return await Promise.race([
       (async () => {
-        const response = await fetcher(jwksUrl, { signal: controller.signal, redirect: "error", cache: "no-store" });
+        const response = await fetcher(jwksUrl, { signal: controller.signal, redirect: "error" });
         if (response.status !== 200) throw new Error();
         const body: unknown = await response.json();
         if (!body || typeof body !== "object" || !("keys" in body) || !Array.isArray(body.keys)) throw new Error();
@@ -37,21 +37,19 @@ async function fetchJwks(fetcher: typeof fetch): Promise<JwksCache> {
         timer = setTimeout(() => { controller.abort(); reject(new Error()); }, 3000);
       }),
     ]);
+  } catch (error) {
+    console.error("line_jwks_fetch_failed");
+    throw error;
   } finally {
     clearTimeout(timer);
   }
 }
 
-function refreshJwks(state: JwksState, fetcher: typeof fetch) {
-  // Coalesce concurrent refreshes; a failed refresh never extends the previous cache.
-  if (!state.pending) {
-    state.lastFetchAttempt = Date.now();
-    state.pending = fetchJwks(fetcher).then(cache => {
-      state.cache = cache;
-      return cache;
-    }).finally(() => { state.pending = undefined; });
-  }
-  return state.pending;
+async function refreshJwks(state: JwksState, fetcher: typeof fetch) {
+  // Each fetch/timer belongs to this request's Worker I/O context, never another request.
+  const cache = await fetchJwks(fetcher);
+  state.cache = cache;
+  return cache;
 }
 
 async function lineSigningKey(kid: string, fetcher: typeof fetch) {
@@ -64,18 +62,13 @@ async function lineSigningKey(kid: string, fetcher: typeof fetch) {
     return key.kty === "EC" && key.crv === "P-256" && key.d === undefined
       && (key.alg === undefined || key.alg === "ES256") && (key.use === undefined || key.use === "sig") ? key : undefined;
   };
-  // Fail closed on expiry: no stale-key fallback even when LINE is unavailable.
+  // Cold/expired caches always refresh on demand, even after a failed fetch. Never use stale keys.
+  // Only misses against a valid cache share a global 60s refresh-attempt limit, regardless of kid or success.
   if (!state.cache || state.cache.expires <= Date.now()) {
-    // Also throttle retries after a failed cold/expired-cache refresh.
-    if (!state.pending && state.lastFetchAttempt !== undefined && Date.now() - state.lastFetchAttempt < 60_000) return undefined;
-    const cache = await refreshJwks(state, fetcher);
-    const key = findKey(cache);
-    if (!key) state.lastUnknownRefresh = Date.now();
-    return key;
+    return findKey(await refreshJwks(state, fetcher));
   }
   const key = findKey(state.cache);
   if (key) return key;
-  if (state.pending) return findKey(await state.pending);
   const now = Date.now();
   if (state.lastUnknownRefresh !== undefined && now - state.lastUnknownRefresh < 60_000) return undefined;
   state.lastUnknownRefresh = now;
