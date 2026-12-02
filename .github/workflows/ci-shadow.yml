@@ -49,6 +49,9 @@ permissions:
 jobs:
   shadow:
     name: shadow (self-hosted macOS)
+    # SUPERSEDED in part by Ron 2026-12-02 D2 (hub DECISIONS, 2026-12-02 01:28 PST):
+    # the 11/15 text below still holds for pull requests and workflow_dispatch, but
+    # NOT for push-to-main. Original 11/15 text, kept verbatim:
     # Per-ref for pull requests, per-run otherwise (CEO, Ron-approved 2026-11-15):
     # superseded pull_request runs would be cancelled; push and workflow_dispatch
     # runs each get their own group (run_id), so a push to main is never cancelled
@@ -56,8 +59,14 @@ jobs:
     # one job at a time, so two shadows cannot overlap on the machine. This
     # workflow triggers on push to main, same-repo pull_request and
     # workflow_dispatch.
+    # Now (D2, 「main 有新 commit 時，取消還在排隊的舊 main run」): every push to main
+    # shares ONE group with cancel-in-progress false, so GitHub keeps the running
+    # main run and replaces older PENDING main runs with the newest; a run that has
+    # started is never cancelled. workflow_dispatch keeps its own group (run_id), so
+    # a dispatch on an exact SHA (e.g. a prod candidate whose push run was replaced)
+    # is never replaced. Prod deploys only a SHA with its own green Mac CI run.
     concurrency:
-      group: ci-shadow-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+      group: ci-shadow-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main-push' || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     # Forks never run this job: only this repo, on push, manual dispatch, or a
     # pull_request whose head branch is in this same repository.

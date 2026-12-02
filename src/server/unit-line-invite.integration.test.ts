@@ -15,7 +15,6 @@ import {
   acceptBindExisting,
   existingLoginHash,
   hashInviteToken,
-  escapeHtml,
   INVITE_TOKEN_RE,
   includeOnLease,
   inviteTokenBytes,
@@ -226,17 +225,15 @@ test("R-a5 audit reason never contains the raw token", async () => {
   assert.ok(!rows.rows[0]?.reason?.includes(issued.token));
 });
 
-test("R-a6 landing path is /join/{token} with no query token and no third-party script", async () => {
+// Spec-Change: copy audit G12
+test("R-a6 legacy landing shows only the neutral message, without a token or action", async () => {
   const token = newInviteToken();
-  const html = landingHtml({ token });
-  assert.ok(html.includes(`/join/${token}`));
-  assert.ok(!html.includes(`?token=`));
-  assert.ok(!html.includes("<script src"));
-  assert.ok(html.includes("TODO-R&D"));
-  assert.ok(html.includes("等待管理方確認租約"));
+  const html = landingHtml();
+  assert.ok(html.includes("此邀請連結無法使用，請向管理公司索取新的連結。"));
+  assert.ok(!html.includes(token));
+  assert.doesNotMatch(html, /<(?:a|button|form|input|script)\b/);
   const res = await joinGet(new Request(`http://localhost/join/${token}`), { params: Promise.resolve({ token }) });
-  const body = await res.text();
-  assert.ok(body.includes(`/join/${token}`));
+  assert.equal(await res.text(), html);
 });
 
 test("TEN-19-AC3 / R-a6 join GET with a script path returns the generic page and sets CSP", async () => {
@@ -263,7 +260,8 @@ test("TEN-19-AC3 / R-a6 join GET with a script path returns the generic page and
   }
 });
 
-test("TEN-19-AC3 / R-a6 join GET enforces INVITE_TOKEN_RE boundaries", async () => {
+// Spec-Change: copy audit G12
+test("TEN-19-AC3 / R-a6 join GET does not reflect tokens regardless of INVITE_TOKEN_RE boundaries", async () => {
   const invalid = [
     "",
     "A".repeat(42),
@@ -295,34 +293,14 @@ test("TEN-19-AC3 / R-a6 join GET enforces INVITE_TOKEN_RE boundaries", async () 
   );
   assert.equal(res.status, 200);
   const body = await res.text();
-  // Valid charset needs no escaping, so the escaped token equals the token.
-  assert.ok(body.includes(`<a href="/join/${escapeHtml(valid)}">continue</a>`));
-  assert.ok(body.includes(`/join/${valid}`));
-  // The route looks up nothing: firm stays default and unit stays empty, so
-  // there is no org/unit leak on the public landing page.
+  assert.ok(!body.includes(valid));
   assert.ok(body.includes("<h1>Condola</h1>"));
-  assert.ok(body.includes("<p></p>"));
+  assert.ok(body.includes("此邀請連結無法使用，請向管理公司索取新的連結。"));
+  assert.doesNotMatch(body, /<(?:a|button|form|input)\b/);
 });
 
-// FU-RLS-3F / QA B1 / report rls-3f-flake-1112.md: GET /join/[token] never
-// queries the DB — landingHtml reflects a well-formed 43-char base64url token
-// only as the continue-link `<a href="/join/${escapeHtml(token)}">continue</a>`.
-// The leak scan must neutralise THAT expected reflection (so a token that itself
-// contains the "3F" seed label does not self-flag) without erasing token-equal
-// content anywhere else. QA B1 rejected a global `split(token).join("")`: it
-// also deletes leaked metadata that happens to equal the raw token (e.g.
-// `<h1>not-a-real-token</h1>` -> `<h1></h1>`), hiding a real leak. This helper
-// does a single, non-global replacement of the exact continue-link markup
-// landingHtml emits and nothing else; an invalid / non-base64url token is not
-// reflected, so the continue-link is absent and the call is a no-op. A
-// token-equal leak elsewhere on the page therefore survives the strip and still
-// fails the scan (proven by the sibling "continue-link strip keeps a token-equal
-// leak" regression test).
-function stripContinueLink(rawHtml: string, token: string): string {
-  if (token.length === 0) return rawHtml;
-  const continueLink = `<a href="/join/${escapeHtml(token)}">continue</a>`;
-  return rawHtml.replace(continueLink, "");
-}
+// Spec-Change: copy audit G12 — the landing no longer reflects any token,
+// so scan the unmodified response rather than stripping a continue link.
 
 test("public join GET with invalid, expired, or revoked tokens leaks no org, unit, or name", async () => {
   await flag(true);
@@ -352,13 +330,8 @@ test("public join GET with invalid, expired, or revoked tokens leaks no org, uni
   async function assertNoLeak(token: string, label: string) {
     const res = await joinGet(new Request(`http://localhost/join/${token}`), { params: Promise.resolve({ token }) });
     assert.equal(res.status, 200, label);
-    const rawHtml = await res.text();
-    // FU-RLS-3F / QA B1 / report rls-3f-flake-1112.md: remove ONLY the expected
-    // continue-link reflection of the raw token (see stripContinueLink above),
-    // not every occurrence. A global strip would also erase a leak whose value
-    // equals the raw token elsewhere in the page; stripping just the known
-    // continue-link keeps such a leak detectable by the checks below.
-    const html = stripContinueLink(rawHtml, token);
+    const html = await res.text();
+    assert.ok(!html.includes(token), `${label} reflected token`);
     for (const s of forbidden) {
       assert.equal(html.includes(s), false, `${label} leaked ${JSON.stringify(s)}`);
     }
@@ -380,30 +353,15 @@ test("public join GET with invalid, expired, or revoked tokens leaks no org, uni
   await assertNoLeak(issued.token, "revoked");
 });
 
-test("FU-RLS-3F / QA B1: continue-link strip keeps a token-equal leak elsewhere detectable", () => {
-  // Regression for QA B1 (report rls-3f-flake-1112.md). stripContinueLink must
-  // remove ONLY the expected continue-link reflection, so leaked metadata whose
-  // value equals the raw token in another location (a heading, unit field, ...)
-  // is still caught. A global split(token).join("") would wrongly erase it. No
-  // DB or route call needed — this exercises the exact helper assertNoLeak uses.
-  const base = newInviteToken();
-  const synthetic3F = (base.slice(0, 20) + "3F" + base.slice(20)).slice(0, 43);
-  assert.equal(INVITE_TOKEN_RE.test(synthetic3F), true);
-  for (const token of ["not-a-real-token", synthetic3F]) {
-    const continueLink = `<a href="/join/${escapeHtml(token)}">continue</a>`;
-    // Page carries the legitimate continue-link AND the same token as leaked
-    // content (here a heading, standing in for org/unit/name metadata).
-    const leaked = `<main><h1>${token}</h1>${continueLink}</main>`;
-    const stripped = stripContinueLink(leaked, token);
-    // The expected reflection is gone...
-    assert.equal(stripped.includes(continueLink), false, `${token}: continue-link removed`);
-    // ...but the token-equal leak in the heading survives, so the leak scan in
-    // assertNoLeak would still fire on it.
-    assert.ok(stripped.includes(`<h1>${token}</h1>`), `${token}: heading leak preserved`);
-    assert.ok(stripped.includes(token), `${token}: token-equal leak still detectable`);
-  }
+// Spec-Change: copy audit G12
+test("FU-RLS-3F / QA B1: the raw landing never reflects a well-formed token", async () => {
+  const token = "3F" + "A".repeat(41);
+  assert.equal(INVITE_TOKEN_RE.test(token), true);
+  const res = await joinGet(new Request(`http://localhost/join/${token}`), { params: Promise.resolve({ token }) });
+  const html = await res.text();
+  assert.ok(!html.includes(token));
+  assert.doesNotMatch(html, /<(?:a|button|form|input)\b/);
 });
-
 
 test("R-a7 rotate invalidates the old token and keeps existing bindings", async () => {
   await flag(true);
@@ -1103,8 +1061,9 @@ async function jsonOf(res: { status: number; json: () => Promise<unknown> }) {
 }
 
 test("TEN-29-AC2 landing copy has no 用 Email 建立 signup entry", () => {
-  assert.equal(landingHtml({}).includes("用 Email 建立"), false);
-  assert.equal(landingHtml({ token: "A".repeat(43) }).includes("用 Email 建立"), false);
+  // Spec-Change: copy audit G12
+  assert.equal(landingHtml().includes("用 Email 建立"), false);
+  assert.equal(landingHtml("en").includes("用 Email 建立"), false);
 });
 
 test("TEN-29-AC2 / R-a8 acceptBindExisting occupies one seat on the same 4-cap", async () => {
