@@ -17,7 +17,7 @@ export function repairApprovalCopy(locale: string) {
     appointment: "約訪狀態", vendor_proposed: "已提出時段", company_confirmed: "已確認時段",
     vendor_rejected: "未接受約訪", vendor_completion_submitted: "已提交完工資料",
   } : {
-    title: "Maintenance request decisions", version: "Estimate version", amount: "Estimate amount", threshold: "Approval threshold",
+    title: "Repair decisions", version: "Estimate version", amount: "Estimate amount", threshold: "Approval threshold",
     property_override: "Property setting", owner_default: "Personal setting", regional_default: "Regional setting",
     scope: "Work scope", evidence: "Evidence references", submittedAt: "Submitted at", history: "View version history",
     approved: "Approved", rejected: "Rejected", more_information: "More information requested", undecided: "No decision",
