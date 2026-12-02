@@ -1,10 +1,13 @@
 "use client";
 import React, { useEffect, useRef, useState } from "react";
 import { b086Copy as c } from "../../../i18n/lanes/brand-v3-b086";
+import { ConfirmScreenshot } from "../m/money/screenshot";
 import { screenshotProblem, uploadReportScreenshot } from "../../../lib/b086-screenshot";
 export type ScreenshotState = { status: "empty" | "uploading" | "failed" | "ready"; intentId?: string };
 /** R30-TEN-SHOT / R10-REPORT-SHOT. Only mounted when the server gate is ON. */
-export function ScreenshotField({ leaseId, company, onState }: { leaseId: string; company: string; onState: (state: ScreenshotState) => void }) {
+export function ScreenshotField({ leaseId, company, onState, editPaymentId, hasExisting }: {
+  leaseId: string; company: string; onState: (state: ScreenshotState) => void; editPaymentId?: string; hasExisting?: boolean;
+}) {
   const [file, setFile] = useState<File | null>(null), [url, setUrl] = useState("");
   const [status, setStatus] = useState<ScreenshotState["status"]>("empty");
   const [error, setError] = useState<string | null>(null);
@@ -20,7 +23,7 @@ export function ScreenshotField({ leaseId, company, onState }: { leaseId: string
     const controller = new AbortController(); active.current = controller;
     setStatus("uploading"); setError(null); onState({ status: "uploading" });
     try {
-      const intentId = await uploadReportScreenshot(chosen, leaseId, requestId.current, controller.signal);
+      const intentId = await uploadReportScreenshot(chosen, leaseId, requestId.current, controller.signal, editPaymentId);
       if (controller.signal.aborted) return;
       setStatus("ready"); onState({ status: "ready", intentId });
     } catch {
@@ -44,6 +47,9 @@ export function ScreenshotField({ leaseId, company, onState }: { leaseId: string
         {status === "uploading" ? <span role="status">{c.uploading}</span> : null}
         {status === "uploading" ? null : <button type="button" className="t-pay-text" onClick={() => picker.current?.click()}>{c.replace}</button>}
       </div>
+    </div> : editPaymentId && hasExisting ? <div style={{ display: "flex", alignItems: "center", gap: ".7em" }}>
+      <ConfirmScreenshot paymentId={editPaymentId} view="own" />
+      <button type="button" className="t-pay-text" onClick={() => picker.current?.click()}>{c.replace}</button>
     </div> : <button type="button" className="t-pay-outline" style={{ alignSelf: "flex-start" }} onClick={() => picker.current?.click()}>{c.choose}</button>}
     {error && <small className="t-pay-err" role="alert">{error}</small>}
     {status === "failed" && file && <button type="button" className="t-pay-text" onClick={() => void upload(file)}>{c.retryUpload}</button>}

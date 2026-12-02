@@ -96,12 +96,14 @@ export async function openScreenshot(input: Session, form: {paymentId: string; v
 
 /** MGT-169-AC3 (R10-PAY-SHOT-HIST): whether this viewer may see a screenshot of the report in 看紀錄, without reading the
  * object: the same app.b086_read admission and rules as openScreenshot's 'history' view (admin and manager; never the
- * accountant, MGT-136-AC4; nobody outside the organization). The bytes are only ever served by the existing GET route. */
+ * accountant, MGT-136-AC4; nobody outside the organization). The bytes are only ever served by the existing GET route.
+ * MGT-156-AC4/AC6 (J3, hub #281): a tenant session asks with the 'own' view instead, which app.b086_read admits only for
+ * that tenant's own report; 'history' is never admitted for tenants. */
 export async function screenshotListed(input: Session, paymentId: string, deps: Deps = {}): Promise<boolean> {
   ids(paymentId);
   const value = await run(input,deps,async(c,s) => (await c.query<{result: Record<string,unknown> | null}>(
     'SELECT app.b086_read($1::uuid,$2::uuid,$3::text,$4::uuid,$5::text,$6::uuid,$7::text,$8::uuid,$9::boolean) result',
-    [...pins(s),s.kind,paymentId,'history',null,brandV2Enabled()])).rows[0]?.result);
+    [...pins(s),s.kind,paymentId,s.kind==='tenant'?'own':'history',null,brandV2Enabled()])).rows[0]?.result);
   return !!value && !!meta(value,input.orgId).sha256;
 }
 

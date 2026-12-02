@@ -238,8 +238,9 @@ export type ChangeActions = { edit: ReportAction; withdraw: ReportAction };
  * unreported rest plus this report. The request id is this render's id (idempotent at the gateway); the draft is keyed
  * to the report, so a failed send keeps the typed values with 「再試一次」 (AC8-7).
  */
-export function TenantEditV3({ view, report, locale, company, owner, errorKey, renderId, action }: {
+export function TenantEditV3({ view, report, locale, company, owner, errorKey, renderId, action, screenshots = false, existingScreenshot = false }: {
   view: Ready; report: OwnPendingReport; locale: Locale; company: string; owner: DraftOwner; errorKey: string | undefined; renderId: string; action: ReportAction;
+  screenshots?: boolean; existingScreenshot?: boolean;
 }) {
   const copy = brandV3TenantPayCopy(locale), t = makeT(locale);
   const cap = view.pay.restMinor + report.amountMinor;
@@ -251,7 +252,7 @@ export function TenantEditV3({ view, report, locale, company, owner, errorKey, r
   return <section className="v3-tenant-pay" data-testid="tenant-edit-v3" data-report-id={report.id}>
     <h1 className="t-pay-lead">{copy.formTitle}</h1>
     <TenantPayWaiting view={{ ...view, editEnabled: false }} locale={locale} company={company} />
-    <TenantReportForm key={renderId} action={action} owner={{ ...owner, reportId: report.id }} currency={report.currency} restMinor={cap}
+    <TenantReportForm key={renderId} screenshot={screenshots ? { company, hasExisting: existingScreenshot } : undefined} action={action} owner={{ ...owner, reportId: report.id }} currency={report.currency} restMinor={cap}
       defaults={{ amount: groupedMajor(report.amountMinor, report.currency), paidOn: report.paidOn, last5: report.last5 ?? "", note: report.reference ?? "" }}
       lastUsed={false} needsLast5={report.currency.trim().toUpperCase() === "TWD"} extra={{ paymentId: report.id, requestId: renderId }}
       serverError={errorKey ? { field: field as ReportField | null, message } : null} messages={messages}
@@ -282,9 +283,9 @@ export function TenantWithdrawV3({ view, report, locale, company, errorKey, rend
 }
 
 /** RT-REPORT opens on 「回報已繳」 (?report=1) or after a failed send (the action bounces back with ?error). */
-export function TenantPayState({ view, locale, place, company, brand, owner, mode, action, legacy, change, anchorMonth, screenshots = false }: {
+export function TenantPayState({ view, locale, place, company, brand, owner, mode, action, legacy, change, anchorMonth, screenshots = false, existingScreenshot = false }: {
   view: TenantPayView; locale: Locale; place: string; company: string; brand: string; owner: DraftOwner; mode: TenantPayMode; action: ReportAction; legacy: ReactNode;
-  change?: ChangeActions; anchorMonth?: string; screenshots?: boolean;
+  change?: ChangeActions; anchorMonth?: string; screenshots?: boolean; existingScreenshot?: boolean;
 }) {
   if (view.state === "off") return <>{legacy}</>;
   if (view.state === "error") return <TenantPayError locale={locale} />;
@@ -295,7 +296,7 @@ export function TenantPayState({ view, locale, place, company, brand, owner, mod
     if (mode.errorKey === "errors.reportConfirmed")
       return <TenantPayV3 view={view} locale={locale} place={place} company={company} brand={brand} notice={copy.raceConfirmed.replace("{company}", company)} />;
     const own = (view.ownPending ?? []).find(r => r.id === target);
-    if (own && mode.edit) return <TenantEditV3 view={view} report={own} locale={locale} company={company} owner={owner} errorKey={mode.errorKey} renderId={mode.renderId} action={change.edit} />;
+    if (own && mode.edit) return <TenantEditV3 screenshots={screenshots} existingScreenshot={existingScreenshot} view={view} report={own} locale={locale} company={company} owner={owner} errorKey={mode.errorKey} renderId={mode.renderId} action={change.edit} />;
     if (own) return <TenantWithdrawV3 view={view} report={own} locale={locale} company={company} errorKey={mode.errorKey} renderId={mode.renderId} action={change.withdraw} />;
     const confirmed = view.history.some(line => line.reports.some(r => r.id === target && r.status === "confirmed"));
     return <TenantPayV3 view={view} locale={locale} place={place} company={company} brand={brand}

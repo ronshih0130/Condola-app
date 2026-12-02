@@ -1,4 +1,4 @@
-import { screenshotsEnabledForOrg } from "../../../server/b086-screenshots";
+import { screenshotListed, screenshotsEnabledForOrg } from "../../../server/b086-screenshots";
 import React, { Suspense, type ReactNode } from "react";
 import { tenantPayView } from "../../../server/b090-tenant-pay";
 import type { Session } from "../../../server/types";
@@ -29,8 +29,14 @@ async function TenantPayBody({ session, leaseId: pageLease, place: pagePlace, co
   const month = landed?.state === "ok" && landed.context && !own && typeof landing?.month === "string" && /^\d{4}-\d{2}$/.test(landing.month) ? landing.month : undefined;
   // A fresh id per server render remounts the report form after each send, so a failed send restores its draft.
   const mode: TenantPayMode = { report, errorKey, renderId: globalThis.crypto.randomUUID(), edit, withdraw };
+  // J3 MGT-156-AC4/AC6: only look up the report already admitted by the edit view, never an arbitrary query id.
+  const editTarget = view.state === "ready" && view.editEnabled === true && change && edit && errorKey !== "errors.reportConfirmed"
+    ? view.ownPending?.find(r => r.id === edit) : undefined;
+  const screenshots = view.state === "ready" && (report || Boolean(errorKey) || Boolean(editTarget))
+    ? await screenshotsEnabledForOrg(session.orgId) : false;
+  const existingScreenshot = screenshots && editTarget ? await screenshotListed(session, editTarget.id).catch(() => false) : false;
   return <>{landed?.state === "ok" ? <TenantLandingNotice session={session} landing={landed} line={Boolean(landed.context) && !own} /> : null}<TenantPayState view={view} locale={session.locale} place={place} company={company} brand={brand} owner={{ userId: session.userId, orgId: session.orgId, leaseId }} mode={mode} action={action} change={change}
-    screenshots={view.state === "ready" && (report || Boolean(errorKey)) ? await screenshotsEnabledForOrg(session.orgId) : false}
+    screenshots={screenshots} existingScreenshot={existingScreenshot}
     legacy={view.state === "off" ? await legacy() : null} anchorMonth={month} /></>;
 }
 
