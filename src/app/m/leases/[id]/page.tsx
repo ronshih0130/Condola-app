@@ -20,6 +20,7 @@ import { dictionary, makeT } from "@/i18n";
 import { AuditHistory } from "@/components/audit-log";
 import { ActualMoveOut } from "@/components/actual-moveout";
 import { PayDialog } from "@/components/dialogs";
+import { unpaidBalanceMinor } from "@/i18n/copy-limits";
 import { IdvCard } from "@/components/idv-card";
 import { LeaseTermsForm } from "@/components/lease-terms-form";
 import { FirstPeriodSummary } from "@/components/first-period-summary";
@@ -292,7 +293,7 @@ export default async function LeasePage({
             <h3>{t("i_invoice")}</h3>
             <span className="sp" />
             {detail.dueMinor > 0 ? (
-              <PayDialog key={`${session.userId}:${session.orgId}:${id}:${paymentRequestScoped}`} leaseId={id} dueMinor={detail.dueMinor} currency={lease.currency} label={t("s_a924c4c")} returnTo="staff" requestScope={paymentRequestScoped ? { actorId:session.userId, orgId:session.orgId, copy:paymentRequestCopy[session.locale] } : undefined} />
+              <PayDialog key={`${session.userId}:${session.orgId}:${id}:${paymentRequestScoped}`} leaseId={id} dueMinor={detail.dueMinor} unpaidMinor={unpaidBalanceMinor(detail.invoices)} currency={lease.currency} label={t("s_a924c4c")} returnTo="staff" requestScope={paymentRequestScoped ? { actorId:session.userId, orgId:session.orgId, copy:paymentRequestCopy[session.locale] } : undefined} />
             ) : null}
           </div>
           {detail.invoices.length === 0 ? (
@@ -376,7 +377,7 @@ export default async function LeasePage({
                     <div className="small muted">{tenantSig?.signed_at ? t("i_signed_at", { time: tenantSig.signed_at }) : t("i_sign_pending")}</div>
                   </li>
                   <li className={managerSig?.status === "signed" ? "on" : ""}>
-                    <b>{managerSig?.status === "signed" ? t("i_fully_signed") : t("i_await_manager")}</b>
+                    <b>{managerSig?.status === "signed" ? t("i_fully_signed") : t("i_await_manager", { signer: t("i_firm_label") })}</b>
                     <div className="small muted">{managerSig?.signed_at ? t("i_signed_at", { time: managerSig.signed_at }) : t("i_sign_pending")}</div>
                   </li>
                 </ul>

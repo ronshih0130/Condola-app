@@ -131,7 +131,7 @@ export function LeaseTermsForm({
           <option value="">{firstCopy.keep}</option><option value="true">{firstCopy.choice}</option><option value="false">{firstCopy.full}</option>
         </select>
         {firstChoice ? <input type="hidden" name="firstPeriodProrate" value={firstChoice} /> : null}
-        {firstPeriod ? <p data-testid="edit-first-period-preview">{firstCopy.period}: {firstPeriod.periodStart} – {firstPeriod.periodEnd} · {firstPeriod.prorated ? `${firstCopy.formula} (${firstPeriod.days} ${firstCopy.days})` : firstCopy.full}: {formatMajor(firstPeriod.rentMinor / 100, firstPeriod.currency, locale)}</p> : null}
+        {firstPeriod ? <p data-testid="edit-first-period-preview">{firstCopy.period}{locale === "zh-TW" ? "：" : ": "}{firstPeriod.periodStart} – {firstPeriod.periodEnd} · {firstPeriod.prorated ? `${firstCopy.formula} (${firstPeriod.days} ${firstCopy.days})` : firstCopy.full}{locale === "zh-TW" ? "：" : ": "}{formatMajor(firstPeriod.rentMinor / 100, firstPeriod.currency, locale)}</p> : null}
       </div> : null}
       {!policy ? <p className="hint">{t("deposit_policy_checking")}</p> : null}
       {policy?.regionalEnabled && policy.maxMonths === null ? <p className="hint">{t("deposit_policy_missing")}</p> : null}

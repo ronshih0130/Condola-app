@@ -105,7 +105,8 @@ test("TEN-53-AC3 / AC4: the clock line 「已回報 …・等待{company}確認�
 
 test("TEN-53-AC5: a refused latest report shows 「待你處理・重新回報」 and its reason", () => {
   const html = payHtml(ready(state(), { redo: { reason: "金額不符" } }));
-  assert.match(html, /<p class="t-pay-redo" data-testid="tenant-pay-redo"><b>待你處理・重新回報<\/b><span>未通過原因: 金額不符<\/span><\/p>/);
+  // Spec-Change: copy audit Ruling 3, Z15
+  assert.match(html, /<p class="t-pay-redo" data-testid="tenant-pay-redo"><b>待你處理・重新回報<\/b><span>未通過原因：金額不符<\/span><\/p>/);
   assert.match(payHtml(ready(state(), { redo: { reason: null } })), /<span>未通過原因無法顯示。<\/span>/);
 });
 
@@ -120,7 +121,8 @@ test("TEN-52-AC2: 「匯到這個帳戶」 with 戶名／銀行（代碼）／�
   assert.equal(text(none), "匯到這個帳戶管理方尚未提供匯款帳戶，請直接向管理方確認。傳訊息");
   assert.match(none, /<a class="t-pay-text" data-testid="tenant-pay-message" href="\/t\/messages">傳訊息<\/a>/, "the existing tenant messages route");
   assert.doesNotMatch(none, /t-pay-solid|<button/);
-  assert.equal(text(card({ kind: "legacy", last5: "12345" })), "匯到這個帳戶匯入帳戶末五碼 12345租金請直接匯入屋主／管理方帳戶，租多啦 不經手任何款項。");
+  // Spec-Change: copy audit Ruling 3, Z1
+  assert.equal(text(card({ kind: "legacy", last5: "12345" })), "匯到這個帳戶帳號末五碼 12345租金請直接匯入屋主／管理方帳戶，租多啦 不經手任何款項。");
   const failed = card({ kind: "error" });
   assert.match(failed, /role="alert" class="t-pay-alert"><p>目前無法載入，請再試一次。<\/p><a class="t-pay-outline" href="\/t\/pay">再試一次<\/a>/, "TEN-52-AC5 in place");
   // the card is absent when the existing payee rule hides it
@@ -163,7 +165,8 @@ test("TEN-52-AC3: 「之前的繳款」 one line per month, newest first, in ten
     ["11 月　", "NT$15,000", "warn", "等待確認"], ["10 月　", "NT$18,500", "ok", "已確認"], ["9 月　", "NT$18,500", "ok", "已確認"],
     ["8 月　", "NT$18,500", "warn", "未通過"], ["7 月　", "NT$18,500", "ok", "已確認"], ["2025 年 12 月　", "NT$18,500", "mute", "確認已撤銷"],
   ]);
-  assert.match(html, /<p class="t-pay-reason">未通過原因: 金額不符<\/p><ul aria-label="8 月的回報"><li><span><time dateTime="2026-08-05">2026-08-05<\/time>　<span class="num">NT\$18,500<\/span><\/span><span>未通過<\/span><\/li><\/ul>/);
+  // Spec-Change: copy audit Ruling 3, Z15
+  assert.match(html, /<p class="t-pay-reason">未通過原因：金額不符<\/p><ul aria-label="8 月的回報"><li><span><time dateTime="2026-08-05">2026-08-05<\/time>　<span class="num">NT\$18,500<\/span><\/span><span>未通過<\/span><\/li><\/ul>/);
   assert.equal(renderToStaticMarkup(<TenantPayHistory lines={[]} today="2026-11-15" locale="zh-TW" />), "", "no past reports: no card");
   assert.equal(payMonthLabel("2026-03", "2026-11-15", "en"), "March 2026");
   // older months beyond the listed ones: no link (no approved wording or tenant page for them yet)

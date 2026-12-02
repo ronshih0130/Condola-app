@@ -14,7 +14,7 @@ export function FirstPeriodSummary({ basis, locale }: { basis: unknown; locale: 
   return <section className="card pad" data-testid="first-period-summary">
     <h3>{copy.summary}</h3>
     <p className="hint">{copy.note}</p>
-    <p>{copy.period}: {calculation.periodStart} – {calculation.periodEnd}</p>
-    <p>{calculation.prorated ? `${copy.formula} (${calculation.days} ${copy.days})` : copy.full}: {moneyLabel(calculation.rentMinor, calculation.currency, locale)}</p>
+    <p>{copy.period}{locale === "zh-TW" ? "：" : ": "}{calculation.periodStart} – {calculation.periodEnd}</p>
+    <p>{calculation.prorated ? `${copy.formula} (${calculation.days} ${copy.days})` : copy.full}{locale === "zh-TW" ? "：" : ": "}{moneyLabel(calculation.rentMinor, calculation.currency, locale)}</p>
   </section>;
 }

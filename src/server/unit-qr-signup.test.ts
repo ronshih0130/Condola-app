@@ -13,6 +13,7 @@ import { randomBytes } from "node:crypto";
 import { newUnitQrToken, verifyUnitQrToken } from "./unit-qr-signup";
 import { landingHtml } from "./unit-line-invite";
 import { GET } from "../app/signup/unit-qr/route";
+import { GET as joinGet } from "../app/join/[token]/route";
 import { POST } from "../app/api/signup/unit-qr/route";
 
 test("QR signatures fail closed, carry no unit data, and reject tampering/key rotation", () => {
@@ -190,8 +191,31 @@ test("MGT-51-AC4 / FLAG-OFF: unit_qr_signup defaults off, is pinned off, and no 
   assert.equal(wrangler.includes("UNIT_QR_SIGNING_KEY"),false);
 });
 
+// Spec-Change: copy audit G12
 test("TEN-29-AC2: the QR landing page exposes no Email-signup path or /signup link", () => {
-  const html=landingHtml({token:"A".repeat(43),firm:"Acme",unit:"A1"});
+  const html=landingHtml();
   assert.equal(html.includes("用 Email 建立"),false);
   assert.equal(html.includes("/signup"),false);
+});
+
+
+test("copy audit G12: legacy join route is an actionless, localized dead end for every token", async () => {
+  for (const token of ["A".repeat(43), "not-a-valid-token"]) {
+    for (const [locale, expected] of [
+      ["zh-TW", "此邀請連結無法使用，請向管理公司索取新的連結。"],
+      ["en", "This invitation link can no longer be used. Please ask your property management company for a new link."],
+    ]) {
+      const res = await joinGet(new Request("http://localhost/join/" + token, {
+        headers: { cookie: "condola_locale=" + locale },
+      }), { params: Promise.resolve({ token }) });
+      assert.equal(res.status, 200);
+      const body = await res.text();
+      assert.ok(body.includes(expected));
+      assert.ok(body.includes('<html lang="' + locale + '">'));
+      assert.doesNotMatch(body, /<(?:a|button|form|input)\b|等待管理方確認租約|continue/i);
+      assert.ok(!body.includes(token));
+      assert.equal(res.headers.get("Cache-Control"), "no-store");
+      assert.equal(res.headers.get("Referrer-Policy"), "no-referrer");
+    }
+  }
 });

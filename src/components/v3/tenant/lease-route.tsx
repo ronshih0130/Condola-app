@@ -59,7 +59,7 @@ async function TenantLeaseBody({ session, leaseId, intentEnabled = false }: Prop
             {signedPdfs.map(pdf => <li key={pdf.id}>
               <span>{pdf.current ? signedCopy.current : signedCopy.historical}</span>
               {" · "}
-              <span>{signedCopy.uploaded}: {signedPdfUploadedAt(pdf.created_at, session.locale, session.calendar)?.label}</span>
+              <span>{signedCopy.uploaded}{session.locale === "zh-TW" ? "：" : ": "}{signedPdfUploadedAt(pdf.created_at, session.locale, session.calendar)?.label}</span>
               {" · "}
               <a href={`/t/lease/signed/${pdf.id}`} target="_blank" rel="noopener noreferrer">{signedCopy.view}</a>
               {" · "}

@@ -1,18 +1,14 @@
-import {
-  INVITE_TOKEN_RE,
-  joinLandingHeaders,
-  landingHtml,
-} from "@/server/unit-line-invite";
+import { joinLandingHeaders, landingHtml } from "@/server/unit-line-invite";
+import { cookie } from "@/server/line/login-routes";
 
 export async function GET(
-  _request: Request,
-  context: { params: Promise<{ token: string }> },
+  request: Request,
+  _context: { params: Promise<{ token: string }> },
 ): Promise<Response> {
-  const { token } = await context.params;
-  // Only a well-formed invite token is ever reflected into the page; anything
-  // else renders the generic landing page with no interpolation of raw input.
-  const safeToken = INVITE_TOKEN_RE.test(token) ? token : undefined;
-  return new Response(landingHtml({ token: safeToken }), {
+  // The legacy link is always unusable; never look up or reflect its token.
+  void _context;
+  const locale = cookie(request, "condola_locale") === "en" ? "en" : "zh-TW";
+  return new Response(landingHtml(locale), {
     headers: { "Content-Type": "text/html; charset=utf-8", ...joinLandingHeaders() },
   });
 }

@@ -3,7 +3,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { actionApproveMatch, actionImportCsv, actionRecordPayment, actionStatement } from "@/server/actions";
 import { taipeiToday } from "@/server/money";
-import { useT } from "./locale";
+import { useLocale, useT } from "./locale";
+import { partialPaymentCopy } from "@/i18n/copy-limits";
 
 type ScrollMark = { el: HTMLElement | Window; left: number; top: number };
 
@@ -49,6 +50,7 @@ function restoreAndHold(marks: ScrollMark[]) {
 export function PayDialog({
   leaseId,
   dueMinor,
+  unpaidMinor,
   currency,
   label,
   returnTo,
@@ -57,6 +59,7 @@ export function PayDialog({
 }: {
   leaseId: string;
   dueMinor: number;
+  unpaidMinor?: number;
   currency: string;
   label: string;
   returnTo: "staff" | "tenant";
@@ -64,6 +67,7 @@ export function PayDialog({
   requestScope?: { actorId:string; orgId:string; copy:{checking:string; recorded:string; unknown:string; unavailable:string; newPayment:string} };
 }) {
   const t = useT();
+  const locale = useLocale();
   const [open, setOpen] = useState(false);
   const paymentRequestId = useRef("");
   const [requestStatus, setRequestStatus] = useState<"checking" | "recorded" | "unknown" | "unavailable">("checking");
@@ -75,6 +79,8 @@ export function PayDialog({
   const scrollMarks = useRef<ScrollMark[]>([]);
   const major = currency === "TWD" ? String(Math.round(dueMinor / 100)) : (dueMinor / 100).toFixed(2);
   const [amount, setAmount] = useState(major);
+  const partial = locale === "zh-TW" && returnTo === "staff" && unpaidMinor !== undefined
+    ? partialPaymentCopy(t, amount, unpaidMinor, currency) : "";
 
   useEffect(() => {
     if (!open) return;
@@ -184,6 +190,7 @@ export function PayDialog({
               onChange={(event) => setAmount(event.target.value)}
             />
             <div className="hint">{t(returnTo === "tenant" ? "i_pay_hint_tenant" : "i_pay_hint")}</div>
+            {partial ? <div className="hint" data-testid="partial-payment-hint">{partial}</div> : null}
           </div>
           <div className="fg">
             <label className="f">{t("i_paid_on")}</label>
