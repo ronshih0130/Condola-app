@@ -90,6 +90,7 @@ const LEGACY_ROLE_SQL:Record<string,string> = {
   "src/server/b071-renewal.test.ts": "b3d1676996b1c3e0dd2c403939c5f63f3dc7eeca63965bf76c22cb11b435cf62", // static adapter-shape assertion
   "src/server/r34-handover-schedule-fixtures.ts": "4fe9ea4fb74a075ed9d6ff8ec6f9bc8b689f1dab3bc04e55014a84e45a3fd478", // MGT-131-AC9 disposable test roles only.
   "src/server/b011-mgt110-receipts.integration.test.ts": "13152d24dd13d43d490d235288c80713df3aef17dbdbffa7c95711b220e3a3fb", // PR-097(a): integration-only service role admission.
+  "src/server/b135-deposit-custodian.integration.test.ts": "13152d24dd13d43d490d235288c80713df3aef17dbdbffa7c95711b220e3a3fb", // B-135 option (c), hub #293: exact disposable-DB service role admission only.
   "src/server/b089-ten-intent.integration.test.ts": "f04ca34fb9ae51dbbe74ee9224e8f7857a5eab8da63a3dda707564bfec34a244",
   // MGT-159 AC2: exact disposable owner/role admission ACL probes; no LINE writer.
   "src/server/b005-s4a-signup.integration.test.ts": "ed6d02d7872cb6eab3051f6e0223e07b360f9a4a2f4e185d4e130712ec3e84a6", // + review-fix probes: service_role trigger probe; replica role only to plant an inconsistent fixture the deferred check must catch
