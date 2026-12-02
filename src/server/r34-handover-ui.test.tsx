@@ -1,3 +1,4 @@
+import { withoutCopyC2Edits } from "./copy-limits-reviewed-edits";
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, mkdirSync } from 'node:fs';
@@ -38,7 +39,8 @@ test('MGT-131-AC9 SSR unset/set/date-only/accountant/loading/error/OFF states an
 });
 
 test('MGT-131-AC9 exact-once host edits restore frozen 0247ca58, rejecting duplicates and omissions',()=>{
- const source=readFileSync('src/components/handover-page.tsx','utf8');
+ // Spec-Change: copy audit Ruling 3, Z15
+ const source=withoutCopyC2Edits("src/components/handover-page.tsx", readFileSync('src/components/handover-page.tsx','utf8'));
  const base=execFileSync('git',['show','0247ca58:src/components/handover-page.tsx'],{encoding:'utf8'});
  assert.equal(withoutR34HandoverEdits(source),base);
  for(const [,added] of R34_HANDOVER_EDITS){

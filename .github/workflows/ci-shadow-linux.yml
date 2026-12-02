@@ -21,6 +21,7 @@ concurrency:
 
 jobs:
   check:
+    name: check (shard ${{ matrix.shard }}/2)
     if: >-
       ${{
         github.repository == 'ronshih0130/Condola-app' &&
@@ -34,13 +35,15 @@ jobs:
           )
         )
       }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     runs-on: [self-hosted, linux, gcp, condola-ci]
-    # test:rls alone is projected at ~75-80 min on the e2-standard-4 Spot VM
-    # (run 46568948161 hit the old 50 min step cap at file 111/169 with no
-    # failures; Mac 46517161446 finished in 24m13s). 150 covers the 90 min
-    # test:rls cap plus setup, cf:build, and test:worker with a modest margin,
-    # while still bounding a stuck Spot VM. Ephemeral self-delete is unchanged.
-    timeout-minutes: 150
+    # Unsharded green run 46694240477 took 1h23m (test:rls took 66 min).
+    # With 2-way sharding, each shard is expected to take ~40 min.
+    # The 90 min cap bounds a stuck Spot VM. Ephemeral self-delete is unchanged.
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -138,12 +141,14 @@ jobs:
         timeout-minutes: 15
 
       - name: PR context for gate:pr
+        if: matrix.shard == 1
         timeout-minutes: 5
         env:
           GH_API_TOKEN: ${{ github.token }}
         run: node scripts/ci-pr-context.mjs "$RUNNER_TEMP/pr-context"
 
       - name: PR gate
+        if: matrix.shard == 1
         timeout-minutes: 25
         run: |
           set -euo pipefail
@@ -151,6 +156,7 @@ jobs:
           PR_TITLE="$(cat "$ctx/title")" PR_BODY_FILE="$ctx/body.md" npm run gate:pr -- --base "$(cat "$ctx/base")"
 
       - run: npm run copy:check
+        if: matrix.shard == 1
         timeout-minutes: 10
 
       - name: Start disposable PostgreSQL 17
@@ -224,24 +230,32 @@ jobs:
           npm run db:reset
 
       - name: Check function execute privileges
+        if: matrix.shard == 1
         timeout-minutes: 10
         run: bash scripts/check-function-privileges.sh
 
       - name: Re-run proofs
+        if: matrix.shard == 1
         timeout-minutes: 10
         run: |
           set -euo pipefail
           ctx="$RUNNER_TEMP/pr-context"
           PR_TITLE="$(cat "$ctx/title")" PR_BODY_FILE="$ctx/body.md" npm run gate:proofs -- --base "$(cat "$ctx/base")"
 
-      # Projected ~75-80 min on the Linux Spot VM; 50 min was hit at file 111/169.
-      - run: npm run test:rls
-        timeout-minutes: 90
+      # Shard 1 also carries PR gate, copy:check, proofs, cf:build and test:worker
+      # (~15 min), so it gets the smaller 38% slice of the ordered test:rls chain.
+      # scripts/ci-shard-rls.mjs expands the unchanged package.json test:rls
+      # chain into ordered segments and runs a contiguous slice.
+      - name: Run test:rls (shard ${{ matrix.shard }}/2)
+        timeout-minutes: 60
+        run: node scripts/ci-shard-rls.mjs --shard "${{ matrix.shard }}/2" --weights 38,62 --run
 
       - run: npm run cf:build
+        if: matrix.shard == 1
         timeout-minutes: 15
 
       - run: npm run test:worker
+        if: matrix.shard == 1
         timeout-minutes: 15
 
       - name: Stop and remove disposable PostgreSQL

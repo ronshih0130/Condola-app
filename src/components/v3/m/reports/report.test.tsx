@@ -24,7 +24,8 @@ test("per-currency lead, sole solid CSV primary, separate prepayment sections an
   assert.ok(html.includes("payment-source")); assert.ok(html.includes("NT$105")); assert.ok(html.includes("<summary>查來源</summary>"));
   assert.ok(!html.includes("年度收支匯出")); assert.ok(!html.includes("/m/payments"));
   assert.ok(html.includes("property=prop&amp;owner=owner"));
-  assert.ok(html.includes("只算已確認的。押金和預付另外列，不算收入。"));
+  // Spec-Change: copy audit Ruling 3, Z11
+  assert.ok(html.includes("收入為本期已確認的繳款，不含押金與預繳後續期間的款項。支出為本期已確認的支出，含屋主與管理方負擔的部分。"));
   const aside = html.slice(html.indexOf("<aside"), html.indexOf("</aside>"));
   assert.ok(aside.includes("另外列")); assert.ok(aside.includes("押金 NT$5"));
   assert.ok(aside.includes("預付")); assert.ok(aside.includes("另外列：預收租金"));

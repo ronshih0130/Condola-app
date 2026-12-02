@@ -253,6 +253,39 @@ jobs:
             find "$WORKSPACE_ROOT" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null || true
           fi
 
+          # Diagnosis experiment A (Chief of Staff 2026-12-02): clear the
+          # runner's tsx disk cache before the job and disable it in gate:pr.
+          # Intermittent test stalls may involve tsx/esbuild; revisit after measuring.
+          cleanup_tsx_cache() (
+            local tsx_temp="${TMPDIR:-}" tsx_temp_root owner uid entry
+            if [ -z "$tsx_temp" ]; then
+              tsx_temp="$(getconf DARWIN_USER_TEMP_DIR)" || {
+                echo "::warning::Cannot determine runner temp directory; skipping tsx cache cleanup"
+                return 0
+              }
+            fi
+            if [ -z "$tsx_temp" ] || ! tsx_temp_root="$(resolve_dir "$tsx_temp")" ||
+              ! inside "$tsx_temp_root" /private/var/folders; then
+              echo "::warning::Refusing tsx cache cleanup outside /private/var/folders: $tsx_temp"
+              return 0
+            fi
+            if ! owner="$(stat -f '%u' "$tsx_temp_root")" || ! uid="$(id -u)" ||
+              [ "$owner" != "$uid" ]; then
+              echo "::warning::Refusing tsx cache cleanup: temp directory ownership check failed: $tsx_temp_root"
+              return 0
+            fi
+
+            for entry in "$tsx_temp_root"/tsx-*; do
+              [[ ${entry##*/} =~ ^tsx-[0-9]+$ ]] || continue
+              if [ -L "$entry" ]; then
+                echo "::warning::Refusing symlinked tsx cache: $entry"
+              elif [ -d "$entry" ]; then
+                rm -rf -- "$entry" || echo "::warning::Could not remove tsx cache: $entry"
+              fi
+            done
+          )
+          cleanup_tsx_cache
+
           # Check available space after cleanup, including an emptied workspace.
           VOLUME="$RUNNER_TEMP"
           if [ -n "${GITHUB_WORKSPACE:-}" ] && [ -d "$GITHUB_WORKSPACE" ]; then
@@ -496,10 +529,25 @@ jobs:
         run: node scripts/ci-pr-context.mjs "$RUNNER_TEMP/pr-context"
       - name: PR gate (npm run gate:pr)
         timeout-minutes: 25
+        env:
+          TEST_DIAG_DIR: ${{ runner.temp }}/test-diag
+          # Diagnosis experiment A (Chief of Staff 2026-12-02), Mac gate only.
+          # Revisit after measuring intermittent stalls with the disk cache off.
+          TSX_DISABLE_CACHE: "1"
         run: |
           set -euo pipefail
           ctx="$RUNNER_TEMP/pr-context"
           PR_TITLE="$(cat "$ctx/title")" PR_BODY_FILE="$ctx/body.md" nice -n 10 npm run gate:pr -- --base "$(cat "$ctx/base")"
+      - name: Upload test timeout diagnostics
+        timeout-minutes: 5
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mac-test-timeout-diagnostics
+          path: ${{ runner.temp }}/test-diag
+          retention-days: 7
+          if-no-files-found: ignore
+          include-hidden-files: false
       - run: npm run copy:check
         timeout-minutes: 10
 

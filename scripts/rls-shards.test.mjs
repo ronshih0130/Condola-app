@@ -16,7 +16,8 @@ const key = unit => keys.get(unit.file);
 test('parse expands b021-base inline, preserving all file occurrences and prefixes', () => {
   assert.deepEqual(units.map(unit => unit.file), expected);
   assert.deepEqual(batches(units).map(({ prefix, files }) => [...prefix, ...files].join(' ')), expanded.split(' && '));
-  assert.ok(units.filter(unit => unit.file.endsWith('b008-monthly-rent.integration.test.ts')).length > 1);
+  // Spec-Change: #417 removed the repeated test:rls file arguments (each file runs once), so the expansion keeps exactly one.
+  assert.equal(units.filter(unit => unit.file.endsWith('b008-monthly-rent.integration.test.ts')).length, 1);
   assert.throws(() => parseScripts({ 'test:rls': 'tsx --test src/a.test.ts || true' }), /Unsupported/);
   assert.throws(() => parseScripts({ 'test:rls': 'npm run test:rls:b021-base', 'test:rls:b021-base': 'npm run test:rls:b021-base' }), /Invalid/);
 });

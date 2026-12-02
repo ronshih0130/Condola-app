@@ -24,7 +24,7 @@ export function ReceiptTitleForm({ view, locale }: { view: ReceiptTitleView; loc
     <section className="card pad" data-testid="owner-receipt-title">
       <h1>{t.title}</h1>
       <p>{t.intro}</p>
-      <p>{t.current}: {view.title ? <strong>{view.title}</strong> : <span className="muted">{t.empty}</span>}</p>
+      <p>{t.current}{locale === "zh-TW" ? "：" : ": "}{view.title ? <strong>{view.title}</strong> : <span className="muted">{t.empty}</span>}</p>
       <form onSubmit={save}>
         <label>{t.label}<input className="inp" value={title} maxLength={100} disabled={pending || !!requestId} onChange={(e) => setTitle(e.target.value)} required /></label>
         <button className="btn pri" disabled={pending}>{requestId ? t.retry : t.save}</button>

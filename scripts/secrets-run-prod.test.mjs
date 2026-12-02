@@ -19,8 +19,31 @@ const wrapper = path.join(repo, "scripts/wr-prod.sh");
 const trustedLine = "trusted_path=/opt/homebrew/bin:/usr/bin:/bin";
 const trustedPath = trustedLine.slice("trusted_path=".length);
 
+const childTimeout = { timeout: 30000, killSignal: "SIGKILL" };
+function failOnTimeout(file, args, error, signal) {
+  if (error?.code !== "ETIMEDOUT" && signal !== "SIGKILL") return;
+  // Only identify the command and argv; never include env, stdin, output or fixture values.
+  const redact = value => String(value).replace(/fixture-[\w-]+-[a-f0-9]{24}|FIXTURE_ONLY/g, "[REDACTED]");
+  assert.fail(`child timed out after ${childTimeout.timeout}ms: ${JSON.stringify([file, ...args].map(redact))}`);
+}
+
+function timedSpawnSync(file, args, options = {}) {
+  const result = spawnSync(file, args, { ...options, ...childTimeout });
+  failOnTimeout(file, args, result.error, result.signal);
+  return result;
+}
+
+function timedExecFileSync(file, args, options = {}) {
+  try {
+    return execFileSync(file, args, { ...options, ...childTimeout });
+  } catch (error) {
+    failOnTimeout(file, args, error, error.signal);
+    throw error;
+  }
+}
+
 function which(tool, searchPath = process.env.PATH) {
-  const found = spawnSync("/bin/sh", ["-c", `command -v ${tool}`], { encoding: "utf8", env: { PATH: searchPath } });
+  const found = timedSpawnSync("/bin/sh", ["-c", `command -v ${tool}`], { encoding: "utf8", env: { PATH: searchPath } });
   return found.status === 0 ? found.stdout.trim() : "";
 }
 // The scripts only use tools found in trusted_path; skip where this machine has them elsewhere.
@@ -43,7 +66,7 @@ const skip = missing.length ? `requires ${missing.join(", ")} (age, python3, git
   : false;
 // Probes run on the real interpreter: Apple's /usr/bin/python3 is an xcrun shim that adds
 // SDKROOT, CPATH, LIBRARY_PATH and MANPATH to the environment of the Python it launches.
-const realPython = tools.python ? execFileSync(tools.python, ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).trim() : "";
+const realPython = tools.python ? timedExecFileSync(tools.python, ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).trim() : "";
 // CoreFoundation sets __CF_USER_TEXT_ENCODING inside any macOS process that loads it, so a
 // probe sees it even though the scripts never pass it (the tests never supply it either).
 const observed = names => names.filter(name => !(process.platform === "darwin" && name === "__CF_USER_TEXT_ENCODING"));
@@ -107,7 +130,7 @@ function copyScripts(name, { firstDir = "", git = true, config = true, entry = "
     writeFileSync(target, firstDir ? original.replace(trustedLine, `trusted_path=${trusted}`) : original);
     chmodSync(target, 0o755);
   }
-  if (git) execFileSync(tools.git, ["init", "-q", root]);
+  if (git) timedExecFileSync(tools.git, ["init", "-q", root]);
   if (config) writeFileSync(path.join(root, "wrangler.jsonc"), '{ "name": "fixture-worker", "env": { "production": { "name": "fixture-worker" } } }\n');
   const bin = path.join(root, "node_modules/wrangler/bin");
   mkdirSync(bin, { recursive: true });
@@ -136,9 +159,9 @@ before(() => {
   mkdirSync(path.join(home, ".config/condola/age"), { recursive: true });
   mkdirSync(path.join(home, ".config/condola/bundles"), { recursive: true });
   key = path.join(tmp, "id.key");
-  execFileSync(tools.keygen, ["-o", key], { stdio: "pipe" });
+  timedExecFileSync(tools.keygen, ["-o", key], { stdio: "pipe" });
   chmodSync(key, 0o600);
-  recipient = execFileSync(tools.keygen, ["-y", key], { encoding: "utf8" }).trim();
+  recipient = timedExecFileSync(tools.keygen, ["-y", key], { encoding: "utf8" }).trim();
   stubLog = path.join(tmp, "stub-ran");
   copies = copyScripts("repo");
   // Hostile tools a caller might plant on PATH; each records use in plant-used.
@@ -156,7 +179,7 @@ after(() => {
 function bundle(name, body, { dir = tmp, mode = 0o600 } = {}) {
   const file = path.join(dir, name);
   rmSync(file, { force: true });
-  execFileSync(tools.age, ["-r", recipient, "-o", file], { input: body, stdio: ["pipe", "pipe", "pipe"] });
+  timedExecFileSync(tools.age, ["-r", recipient, "-o", file], { input: body, stdio: ["pipe", "pipe", "pipe"] });
   chmodSync(file, mode);
   return file;
 }
@@ -173,7 +196,7 @@ function checkNoLeak(result) {
 function run(script, args, env = {}, { viaBash = false } = {}) {
   const file = viaBash ? "/bin/bash" : script;
   const argv = viaBash ? [script, ...args] : args;
-  return checkNoLeak(spawnSync(file, argv, {
+  return checkNoLeak(timedSpawnSync(file, argv, {
     cwd: tmp,
     encoding: "utf8",
     // LANG is set as in a terminal; without a locale Python's PEP 538 coercion adds LC_CTYPE.
@@ -185,7 +208,7 @@ const prodEnv = { CLOUDFLARE_ENV: "production", CLOUDFLARE_API_TOKEN: secrets.CL
 function runWrapper(args, env = {}, { script = copies.wrapper, viaBash = false, envPath = copies.path } = {}) {
   const file = viaBash ? "/bin/bash" : script;
   const argv = viaBash ? [script, ...args] : args;
-  return checkNoLeak(spawnSync(file, argv, {
+  return checkNoLeak(timedSpawnSync(file, argv, {
     cwd: tmp,
     encoding: "utf8",
     env: { PATH: envPath, HOME: home, LANG: "en_US.UTF-8", ...prodEnv, ...env },
@@ -298,7 +321,7 @@ test("non-600 or non-regular bundles are refused (O_NOFOLLOW + fstat on the open
   refused(run(loader, ["production", "--list"], { CONDOLA_PROD_BUNDLE: dir }), /regular file/);
   const fifo = path.join(tmp, "condola-prod-fifo.env.age");
   rmSync(fifo, { force: true });
-  execFileSync("mkfifo", ["-m", "600", fifo]);
+  timedExecFileSync("mkfifo", ["-m", "600", fifo]);
   refused(run(loader, ["production", "--list"], { CONDOLA_PROD_BUNDLE: fifo }), /regular file/);
 });
 
@@ -353,7 +376,7 @@ test("identity must be a chmod 600 regular file (not a symlink) outside any git 
   const b = bundle("condola-prod-deploy.env.age", goodBody);
   const checkout = path.join(tmp, "checkout");
   mkdirSync(checkout, { recursive: true });
-  execFileSync(tools.git, ["init", "-q", checkout]);
+  timedExecFileSync(tools.git, ["init", "-q", checkout]);
   const inRepo = path.join(checkout, "id.key");
   writeFileSync(inRepo, readFileSync(key), { mode: 0o600 });
   refused(run(loader, ["production", "--list"], { CONDOLA_PROD_BUNDLE: b, CONDOLA_AGE_IDENTITY: inRepo }), /Identity 1 must live outside any git checkout/);
@@ -374,7 +397,7 @@ test("identity must be a chmod 600 regular file (not a symlink) outside any git 
   refused(run(loader, ["production", "--list"], { CONDOLA_AGE_IDENTITY: "" }), /Identity 1 must be a regular file/);
   rmSync(homeLink);
   const other = path.join(tmp, "other.key");
-  execFileSync(tools.keygen, ["-o", other], { stdio: "pipe" });
+  timedExecFileSync(tools.keygen, ["-o", other], { stdio: "pipe" });
   chmodSync(other, 0o600);
   refused(run(loader, ["production", "--list"], { CONDOLA_PROD_BUNDLE: b, CONDOLA_AGE_IDENTITY: other }), /Decryption failed; no plaintext diagnostics/);
 });
@@ -469,7 +492,7 @@ command() { echo command >> ${fnMark}; builtin command "$@"; }
   assert.equal(plantUsed(), "");
   assert.equal(existsSync(fnMark), false);
   // And in privileged mode with the sentinel but a dirty environment, it refuses instead of looping.
-  refused(spawnSync("/bin/bash", ["-p", loader, ...list], { encoding: "utf8", env: { PATH: trustedPath, HOME: home, CONDOLA_PROD_LOADER_CLEAN: "1", RANDOM_VENDOR_SECRET: inherited.RANDOM_VENDOR_SECRET } }), /Unclean environment after re-exec/);
+  refused(timedSpawnSync("/bin/bash", ["-p", loader, ...list], { encoding: "utf8", env: { PATH: trustedPath, HOME: home, CONDOLA_PROD_LOADER_CLEAN: "1", RANDOM_VENDOR_SECRET: inherited.RANDOM_VENDOR_SECRET } }), /Unclean environment after re-exec/);
 });
 
 test("tools in trusted_path must be owned by root or this user and not group/world-writable", { skip }, () => {
@@ -643,7 +666,7 @@ test("a symlinked wr-prod.sh in another tree is refused and nothing runs", { ski
   // Reviewer repro: a disposable git tree with its own wrangler.jsonc and fake wrangler.js.
   const disposable = path.join(tmp, "disposable");
   mkdirSync(path.join(disposable, "scripts"), { recursive: true });
-  execFileSync(tools.git, ["init", "-q", disposable]);
+  timedExecFileSync(tools.git, ["init", "-q", disposable]);
   writeFileSync(path.join(disposable, "wrangler.jsonc"), '{ "name": "other-worker", "env": { "production": { "name": "other-worker" } } }\n');
   mkdirSync(path.join(disposable, "node_modules/wrangler/bin"), { recursive: true });
   writeFileSync(path.join(disposable, "node_modules/wrangler/bin/wrangler.js"), `require("node:fs").appendFileSync(${JSON.stringify(path.join(tmp, "fake-wrangler-ran"))}, "ran\\n");\n`);
@@ -679,7 +702,7 @@ test("the repo root must be a git work tree with wrangler.jsonc and an in-tree, 
   }
   // A scripts/ directory nested inside another work tree (root is not the top level) is refused too.
   const nested = copyScripts("outer/inner", { git: false });
-  execFileSync(tools.git, ["init", "-q", path.join(tmp, "outer")]);
+  timedExecFileSync(tools.git, ["init", "-q", path.join(tmp, "outer")]);
   refused(runWrapper(["whoami"], {}, { script: nested.wrapper }), /not the top level of a git work tree/);
   assert.equal(existsSync(stubLog), false, "wrangler ran");
 });
@@ -688,8 +711,8 @@ test("identity inside a git directory is refused; a symlinked parent directory s
   const b = bundle("condola-prod-deploy.env.age", goodBody);
   const checkout = path.join(tmp, "gitdir-checkout");
   mkdirSync(checkout, { recursive: true });
-  execFileSync(tools.git, ["init", "-q", checkout]);
-  const common = execFileSync(tools.git, ["-C", checkout, "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8" }).trim();
+  timedExecFileSync(tools.git, ["init", "-q", checkout]);
+  const common = timedExecFileSync(tools.git, ["-C", checkout, "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8" }).trim();
   for (const dir of [common, path.join(common, "objects")]) {
     const inGitDir = path.join(dir, "id.key");
     writeFileSync(inGitDir, readFileSync(key), { mode: 0o600 });
