@@ -16,8 +16,9 @@ import { ShellIcon } from "../components/v3/shell/icon";
 import { Illustration } from "../components/v3/illustrations";
 import { TenantHomeError, TenantHomeLoading, TenantHomeState, TenantHomeV3, tenantHomeSentence } from "../components/v3/tenant/home";
 import { tenantShellContext, tenantShellCurrent } from "../components/v3/tenant/shell";
-import { homeRepairStep, homeRepairs, tenantHomeFacts, tenantHomeHeadline, tenantHomeWaiting, type TenantHomeBill, type TenantHomeFacts } from "./b090-tenant-home-rules";
+import { homeRepairStep, homeRepairs, tenantHomeFacts, tenantHomeHeadline, tenantHomeWaiting, tenantReportRedo, type TenantHomeBill, type TenantHomeFacts } from "./b090-tenant-home-rules";
 import { tenantHomeView, type TenantHomeView } from "./b090-tenant-home";
+import { tenantPayState } from "./b090-tenant-pay-rules";
 import type { tenantHomeRead } from "./b090-tenant-home-reader";
 import type { Session } from "./types";
 import type { TenantShellView } from "./b090-tenant-shell";
@@ -50,7 +51,7 @@ const facts = (over: Partial<TenantHomeFacts> = {}): TenantHomeFacts =>
 const bill = (over: Partial<TenantHomeBill> = {}): TenantHomeBill =>
   ({ state: "due", overdue: false, balanceMinor: 1_850_000, paidMinor: 0, currency: "TWD", ...over });
 const ready = (headline: ReturnType<typeof tenantHomeHeadline>, over: Partial<Extract<TenantHomeView, { state: "ready" }>> = {}) =>
-  ({ state: "ready" as const, headline, waiting: false, currency: "TWD", repairs: [], ...over });
+  ({ state: "ready" as const, headline, waiting: false, redo: false, currency: "TWD", repairs: [], ...over });
 const html = (view: Extract<TenantHomeView, { state: "ready" }>, locale: "zh-TW" | "en" = "zh-TW", name = "陳怡君") =>
   renderToStaticMarkup(<TenantHomeV3 view={view} locale={locale} name={name} company="安居物業" />);
 
@@ -83,6 +84,87 @@ test("TEN-54-AC1: one headline per state, verbatim zh-TW sentences", () => {
   const en = (h: ReturnType<typeof tenantHomeHeadline>) => tenantHomeSentence(h, "TWD", "en", "Amy", "Anju");
   assert.equal(en({ kind: "due", month: "2026-11", amountMinor: 1_850_000, dueOn: "2026-11-05" }), "Hello Amy, November rent of NT$18,500 is due by Nov 5.");
   assert.equal(en({ kind: "overdue", month: "2026-10", days: 1 }), "October rent is unpaid and 1 day past due.");
+});
+
+test("TEN-53-AC7 (RT-HOME): exactly one redo card links to 繳款, with no reason or headline change", () => {
+  for (const [b, f] of [
+    [bill(), facts()],
+    [bill({ overdue: true }), facts({ overdue: { month: "2026-11", days: 3 } })],
+    [bill({ state: "partial", paidMinor: 1_000_000, balanceMinor: 850_000 }), facts()],
+  ] as const) {
+    const headline = tenantHomeHeadline(b, f);
+    const without = html(ready(headline, { redo: false }));
+    const withRedo = html(ready(headline, { redo: true }));
+    const card = /<div class="t-home-card" data-testid="tenant-home-redo"><a class="t-home-text" href="\/t\/pay">待你處理・重新回報<\/a><\/div>/g;
+    assert.equal((withRedo.match(card) ?? []).length, 1);
+    // Removing the single new card recovers the entire original page, including the normal headline.
+    assert.equal(withRedo.replace(card, ""), without);
+    assert.doesNotMatch(without, /tenant-home-redo|待你處理・重新回報/);
+    assert.doesNotMatch(withRedo, /未通過原因|金額不符|<button/);
+  }
+  assert.equal(renderToStaticMarkup(<TenantHomeState view={{ state: "off" }} locale="zh-TW" name="x" company="y" legacy={<b>legacy</b>} />), "<b>legacy</b>");
+});
+
+test("TEN-53-AC5/AC7: redo needs both the TEN-51 turn and the pay report eligibility", () => {
+  const eligible = (b: TenantHomeBill, f: TenantHomeFacts, leaseCanReport: boolean, reReport: boolean) =>
+    tenantReportRedo(reReport, tenantPayState(b, f, leaseCanReport).canReport);
+  assert.equal(eligible(bill(), facts(), true, true), true);
+  assert.equal(eligible(bill(), facts(), true, false), false);
+  assert.equal(eligible(bill(), facts(), false, true), false);
+  assert.equal(eligible(bill(), facts({ pendingMinor: 1_850_000 }), true, true), false);
+  assert.equal(eligible(bill({ state: "paid", balanceMinor: 0 }), facts({ nextDue: null }), true, true), false);
+});
+
+test("TEN-53-AC7: the home reader uses the selected lease's existing turn read once, only when admitted", async () => {
+  const orgId = "11111111-1111-4111-8111-111111111111", leaseId = "22222222-2222-4222-8222-222222222222";
+  const session = { orgId, userId: "u" } as Session;
+  const scenarios = [
+    { enabled: true, reReport: true, canReport: true, pending: "0", expected: true },
+    { enabled: true, reReport: false, canReport: true, pending: "0", expected: false },
+    { enabled: true, reReport: true, canReport: false, pending: "0", expected: false },
+    { enabled: true, reReport: true, canReport: true, pending: "100", expected: false },
+    { enabled: false, reReport: true, canReport: true, pending: "0", expected: false },
+  ];
+  for (const scenario of scenarios) {
+    const calls: unknown[] = [], statements: string[] = [];
+    const query = async (sql: string) => {
+      statements.push(sql);
+      if (sql.includes("platform_settings")) return { rows: [{ flags: { tenant_payment_history: scenario.enabled }, global: { enabled: true, allowed_org_ids: [orgId] } }] };
+      if (sql.includes("FROM public.leases")) return { rows: [{ status: "active", currency: "TWD", timezone: "Asia/Taipei", consent: {} }] };
+      if (sql.includes("FROM public.invoices")) return { rows: [{ status: "open", total: "100", paid: "0", balance: "100", due_on: "2090-03-05", period_start: "2090-03-01", currency: "TWD" }] };
+      if (sql.includes("FROM public.payments")) return { rows: [{ sum: scenario.pending }] };
+      throw new Error("Unexpected home query");
+    };
+    const read = compile(source("src/server/b090-tenant-home-reader.ts"), {
+      "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: Session) => s, withEffectiveAuthority: async (_c: unknown, _s: Session, _r: unknown, fn: () => unknown) => fn() },
+      "./db": { tx: async (_u: string, fn: (c: { query: typeof query }) => unknown) => fn({ query }) },
+      "./consent": { consentCoversCurrent: () => true },
+      "./errors": { logServerError: () => {} },
+      "./reminder-foundation": requireHere("./reminder-foundation"),
+      "./repair-rules": requireHere("./repair-rules"),
+      "./tenant-payment-history-rules": requireHere("./tenant-payment-history-rules"),
+      "./b090-tenant-home-rules": requireHere("./b090-tenant-home-rules"),
+      "./b090-tenant-pay-rules": requireHere("./b090-tenant-pay-rules"),
+      "./tenant-payment-history": {
+        tenantHistorySessionValid: () => true, TENANT_HISTORY_CONTEXT_SQL: "ctx", TENANT_HISTORY_PARTY_SQL: "party",
+        tenantPaymentHistory: async (...args: unknown[]) => {
+          calls.push(args);
+          return { state: "ready", turn: { reReport: scenario.reReport }, lease: { canReport: scenario.canReport }, reports: [{ rejectionReason: "private reason" }] };
+        },
+      },
+    }).tenantHomeRead as typeof tenantHomeRead;
+    const result = await read(session, leaseId);
+    if (!scenario.enabled) {
+      assert.deepEqual(result, { state: "off" });
+      assert.equal(statements.length, 1);
+      assert.deepEqual(calls, []);
+    } else {
+      assert.equal(result.state, "ready");
+      assert.equal(result.state === "ready" && result.redo, scenario.expected);
+      assert.deepEqual(calls, [[session, leaseId, { view: "current", turn: true }]]);
+      assert.doesNotMatch(JSON.stringify(result), /private reason/);
+    }
+  }
 });
 
 test("TEN-54-AC1: facts come from the property's own date; months follow period_start, else the due date", () => {
@@ -177,12 +259,15 @@ test("TEN-54-AC4: loading has no amount; a failed read shows the approved line w
   type R = Awaited<ReturnType<typeof tenantHomeRead>>;
   const readOf = (r: R) => (async () => r) as unknown as typeof tenantHomeRead;
   const readyRead = { state: "ready", bill: { state: "due", overdue: false, balanceMinor: 100, paidMinor: 0, currency: "TWD" },
-    facts: facts({ nextDue: { month: "2026-11", dueOn: "2026-11-05" } }) } as R;
+    facts: facts({ nextDue: { month: "2026-11", dueOn: "2026-11-05" } }), redo: false } as R;
   const asked: unknown[] = [];
   const repairs = (async (_s: Session, leaseId: string) => { asked.push(leaseId); return [{ id: "r", number: "1", title: "t", status: "open", category: "other", created_at: "2026" }]; }) as never;
   const ok = await tenantHomeView(session, "l", { read: (async (_s: Session, leaseId: string, ...rest: unknown[]) => { asked.push([leaseId, ...rest]); return readyRead; }) as never, repairs });
-  assert.deepEqual(ok, { state: "ready", headline: { kind: "due", month: "2026-11", amountMinor: 100, dueOn: "2026-11-05" }, waiting: false, currency: "TWD", repairs: [{ id: "r", title: "t", step: "reported" }] });
+  // Spec-Change: hub stories.md, MGT-169 build clarifications, J3 ruling (TEN-53-AC7).
+  assert.deepEqual(ok, { state: "ready", headline: { kind: "due", month: "2026-11", amountMinor: 100, dueOn: "2026-11-05" }, waiting: false, redo: false, currency: "TWD", repairs: [{ id: "r", title: "t", step: "reported" }] });
   assert.deepEqual(asked, [["l"], "l"], "only the selected lease: the v3 reader, then the existing repair reader");
+  const redoView = await tenantHomeView(session, "l", { read: readOf({ ...readyRead, redo: true } as R), repairs });
+  assert.deepEqual(redoView, { ...ok, redo: true }, "TEN-53-AC7 passes only the redo boolean, leaving the headline unchanged");
   assert.deepEqual((await tenantHomeView(session, "l", { read: readOf({ state: "off" }), repairs })).state, "off");
   assert.deepEqual((await tenantHomeView(session, "l", { read: readOf({ state: "unavailable" }), repairs })).state, "error");
   const quiet = console.error; console.error = () => {};

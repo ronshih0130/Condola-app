@@ -14,6 +14,7 @@ import * as repairRules from "./repair-rules";
 import * as historyRules from "./tenant-payment-history-rules";
 import * as monthlyDue from "./tenant-monthly-due-rules";
 import { tenantHomeView } from "./b090-tenant-home";
+import { tenantPayView } from "./b090-tenant-pay";
 import { tenantHomeRead } from "./b090-tenant-home-reader";
 import { buildStoredConsent } from "./consent";
 import { confirmPayment } from "./domain";
@@ -263,4 +264,45 @@ test("PR-043 / OQ-107: on a real database the shared tenantPaymentHistory reader
     assert.deepEqual(headResult, baseResult, label);
     for (const [sql] of headLog) if (String(sql).includes("FROM public.invoices WHERE")) assert.doesNotMatch(String(sql), /period_start/);
   }
+});
+
+// TEN-53-AC7 / AC5 / TEN-51-AC2: the home card mirrors the pay line, without the rejection reason.
+test("TEN-53-AC7: home redo agrees with pay for the payer only, and clears when a lease report is waiting", async () => {
+  const o = await makeOrg();
+  const alice = await makeTenant(o.orgId), bob = await makeTenant(o.orgId), stranger = await makeTenant(o.orgId);
+  const shared = await makeLease(o, [alice, bob]);
+  const other = await makeLease(o, [stranger]);
+  const check = async (t: Tenant, l: L, expected: boolean) => {
+    const h = await tenantHomeView(t.s, l.lease);
+    const p = await tenantPayView(t.s, l.lease);
+    assert.equal(h.state, "ready");
+    assert.equal(p.state, "ready");
+    if (h.state !== "ready" || p.state !== "ready") throw new Error("expected ready");
+    assert.equal(h.redo, expected);
+    assert.equal(h.redo, p.redo !== null);
+    if (expected) assert.equal(p.redo?.reason, "Synthetic reason");
+    assert.deepEqual(h.headline, p.pay.headline);
+    assert.doesNotMatch(JSON.stringify(h), /Synthetic reason/);
+  };
+  await check(alice, shared, false);
+  await report(other, stranger, 100, "rejected");
+  await check(alice, shared, false);
+  await report(shared, alice, 100, "rejected");
+  await check(alice, shared, true);
+  await check(bob, shared, false);
+  await report(shared, bob, 100, "rejected");
+  await check(alice, shared, false);
+  await check(bob, shared, true);
+  await report(shared, alice, 100);
+  await check(bob, shared, false);
+  // With no balance remaining, even the latest rejected payer does not need to redo.
+  const settled = await makeLease(o, [stranger]);
+  await report(settled, stranger, 100, "rejected");
+  await check(stranger, settled, true);
+  await query(`UPDATE invoices SET status = 'paid', paid_minor = total_minor WHERE id = $1`, [settled.invoice]);
+  await check(stranger, settled, false);
+  await check(stranger, other, true);
+  await query(`UPDATE organizations SET feature_flags = feature_flags || '{"tenant_payment_history":false}'::jsonb WHERE id = $1`, [o.orgId]);
+  assert.equal((await tenantHomeView(stranger.s, other.lease)).state, "off");
+  assert.equal((await tenantPayView(stranger.s, other.lease)).state, "off");
 });

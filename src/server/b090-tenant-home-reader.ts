@@ -5,8 +5,9 @@ import { logServerError } from "./errors";
 import { localReminderDate } from "./reminder-foundation";
 import { isUuid } from "./repair-rules";
 import { historyFlagEnabled, safeMinor, summarizeBill } from "./tenant-payment-history-rules";
-import { TENANT_HISTORY_CONTEXT_SQL as ctx, TENANT_HISTORY_PARTY_SQL as party, tenantHistorySessionValid } from "./tenant-payment-history";
-import { tenantHomeFacts, type TenantHomeBill, type TenantHomeFacts } from "./b090-tenant-home-rules";
+import { TENANT_HISTORY_CONTEXT_SQL as ctx, TENANT_HISTORY_PARTY_SQL as party, tenantHistorySessionValid, tenantPaymentHistory } from "./tenant-payment-history";
+import { tenantHomeFacts, tenantReportRedo, type TenantHomeBill, type TenantHomeFacts } from "./b090-tenant-home-rules";
+import { tenantPayState } from "./b090-tenant-pay-rules";
 import type { Session } from "./types";
 
 /**
@@ -20,11 +21,12 @@ import type { Session } from "./types";
  *
  * Waiting reports are summed lease-wide with the B-087 guard's predicate (any payer on the lease, source
  * tenant_portal, status submitted), so 首頁 and the 繳款 page agree (PENDING-RON PR-042 (1) = a).
+ * TEN-53-AC7 also reuses the pay page's existing TEN-51 turn read and report eligibility for the redo boolean.
  */
 export type TenantHomeRead =
   | { state: "off" }
   | { state: "unavailable" }
-  | { state: "ready"; bill: TenantHomeBill; facts: TenantHomeFacts };
+  | { state: "ready"; bill: TenantHomeBill; facts: TenantHomeFacts; redo: boolean };
 
 type InvoiceRow = { status: string; total: string; paid: string; balance: string; due_on: string; period_start: string | null; currency: string };
 const unavailable = { state: "unavailable" as const }, off = { state: "off" as const };
@@ -33,7 +35,7 @@ export async function tenantHomeRead(s: Session, leaseId: string): Promise<Tenan
   s = await guardEffectiveSession(s, null);
   if (!tenantHistorySessionValid(s) || !isUuid(leaseId)) return unavailable;
   try {
-    return await tx(s.userId, async c => withEffectiveAuthority(c, s, null, async () => {
+    const home = await tx(s.userId, async c => withEffectiveAuthority(c, s, null, async () => {
       const args = [s.orgId, s.userId, s.sessionId, s.liveOrgId, s.environment, leaseId];
       const controls = await c.query<{ flags: unknown; global: unknown }>(
         `SELECT o.feature_flags flags,(SELECT value FROM public.platform_settings WHERE key='tenant_payment_history') AS global FROM public.organizations o WHERE ${ctx}`,
@@ -62,6 +64,19 @@ export async function tenantHomeRead(s: Session, leaseId: string): Promise<Tenan
         localReminderDate(now, lease.timezone), safeMinor(waiting.rows[0]?.sum ?? "0"));
       return { state: "ready" as const, bill: { ...bill, currency: lease.currency }, facts };
     }), { orgId: s.orgId, environment: s.environment }, { isolation: "repeatable read", readOnly: true });
+    if (home.state !== "ready") return home;
+    // TEN-53-AC7: reuse the same admitted TEN-51 turn read as 繳款, only after the home gate is ON.
+    // No reason or report details leave this reader; an unavailable turn cannot establish a redo.
+    // A failed turn read only hides the card; it never makes the whole 首頁 unavailable.
+    let redo = false;
+    try {
+      const history = await tenantPaymentHistory(s, leaseId, { view: "current", turn: true });
+      redo = history.state === "ready" && !!history.turn &&
+        tenantReportRedo(history.turn.reReport, tenantPayState(home.bill, home.facts, history.lease.canReport).canReport);
+    } catch (error) {
+      logServerError("b090_tenant_home_redo", error);
+    }
+    return { ...home, redo };
   } catch (error) {
     logServerError("b090_tenant_home_read", error);
     return unavailable;

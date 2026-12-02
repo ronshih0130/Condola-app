@@ -323,7 +323,7 @@ test("RT-HOME (TEN-56-AC3): a time question is the card line with 「去確認�
   ];
   const session = { userId: "u", orgId: "o", locale: "zh-TW", kind: "tenant" } as unknown as Session;
   const ready = { state: "ready" as const, bill: { state: "paid" as const, overdue: false, balanceMinor: 0, paidMinor: 100, currency: "TWD" },
-    facts: { pendingMinor: 0, nextDue: null, overdue: null, paidMonth: "2026-11" } };
+    facts: { pendingMinor: 0, nextDue: null, overdue: null, paidMonth: "2026-11" }, redo: false };
   let asked: string[] = [];
   const view = await tenantHomeView(session, "lease", { read: (async () => ready) as never, repairs: (async () => repairs) as never,
     visitFlag: (async () => true) as never, visits: (async (_s: Session, _l: string, ids: string[]) => { asked = ids; return visits; }) as never });

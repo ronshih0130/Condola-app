@@ -79,6 +79,11 @@ export function tenantHomeWaiting(headline: TenantHomeHeadline, facts: TenantHom
   return facts.pendingMinor > 0 && (headline.kind === "reported" || headline.kind === "partial");
 }
 
+/** TEN-53-AC5/AC7: the pay redo line and the home redo card have the same eligibility. */
+export function tenantReportRedo(reReport: boolean, canReport: boolean): boolean {
+  return reReport && canReport;
+}
+
 /** Repairs the 首頁 shows a card for: open ones only, newest first, at most three (TEN-54-AC2). */
 export type HomeRepairStep = "reported" | "dispatched" | "working";
 export const HOME_REPAIR_LIMIT = 3;
