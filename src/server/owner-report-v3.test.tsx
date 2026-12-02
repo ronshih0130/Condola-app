@@ -68,7 +68,7 @@ function model(overrides: Record<string, unknown> = {}) {
     selectReportMonth: (rows: typeof row[], month: unknown) => { month?: string; previous?: string; next?: string; rows: typeof row[] };
     loadOwnerReport: (session: Session, month: unknown) => Promise<OwnerReportData>;
   }>(source("src/server/owner-report-v3.ts"), {
-    "./queries": queryMocks, "@/i18n": i18n, "./privacy": privacy,
+    "./queries": queryMocks, "./owner-rent-payments": { ownerStatementRentPayments: queryMocks.ownerStatementRentPayments }, "@/i18n": i18n, "./privacy": privacy,
     "./b086-screenshots": { screenshotsEnabledForOrg: async () => false, screenshotListed: async () => false, ...overrides },
     "./auth": { ownerPrivacy: async () => ({ showName: false }), tenantDisplayNames: async () => ["Private Tenant"] },
     "./owner-net-ledger": { ownerNetLedgerView: async () => null },
@@ -243,7 +243,7 @@ function queryReaders(result: unknown) {
     many: async (_client: unknown, sql: string, params: unknown) => { calls.push({ sql, params }); return []; },
   };
   const imports = `import { ${Object.keys(deps).join(",")} } from "test-deps";\n`;
-  return { calls, events, ...compile<{ listStatements: (s: Session) => Promise<unknown>; ownerStatementPropertyNames: (s: Session, ids: string[]) => Promise<unknown>; ownerStatementRentSource: (s: Session, id: string) => Promise<unknown>; ownerStatementRentPayments: (s: Session, id: string) => Promise<unknown> }>(imports + list + properties + rent, { "test-deps": deps }) };
+  return { calls, events, ...compile<{ listStatements: (s: Session) => Promise<unknown>; ownerStatementPropertyNames: (s: Session, ids: string[]) => Promise<unknown>; ownerStatementRentSource: (s: Session, id: string) => Promise<unknown> }>(imports + list + properties + rent, { "test-deps": deps }) };
 }
 
 test("O-RPT-SRC / OWN-02: bound owner SQL, B-017 guard, same scope, read-only snapshot; incomplete sources hidden", async () => {
@@ -355,22 +355,50 @@ test("MGT-156-AC5: screenshot presence capped at 50 per statement, one warning; 
   assert.deepEqual(none.reports[0].rentPayments, []);
 });
 
-test("MGT-156-AC5: list reader shares count provenance, returns raw paid date and precise minor amount", async () => {
+// MGT-156-AC5: the list reader lives in owner-rent-payments.ts so queries.ts stays pinned to its reviewed edits.
+function paymentReader(result: unknown) {
+  const calls: Array<{ sql: string; params: unknown }> = []; const events: unknown[] = [];
+  const mod = compile<{ ownerStatementRentPayments: (s: Session, id: string) => Promise<unknown> }>(source("src/server/owner-rent-payments.ts"), {
+    "./owner-scope": scope,
+    "@/server/b017-custom-role-governance": {
+      guardEffectiveSession: async (s: Session, key: string) => { events.push(["guard", s, key]); return s; },
+      withEffectiveReadAuthority: async (_c: unknown, _s: Session, key: string, fn: () => unknown) => { events.push(["authority", key]); return fn(); },
+    },
+    "./db": {
+      tx: async (user: string, fn: (client: object) => unknown, org: unknown, options: unknown) => { events.push(["tx", user, org, options]); return fn({}); },
+      maybe: async (_client: unknown, sql: string, params: unknown) => { calls.push({ sql, params }); return result; },
+    },
+    "./org-guard": { requireOrgScope: (s: Session) => ({ orgId: s.orgId, environment: s.environment }) },
+  });
+  return { calls, events, ...mod };
+}
+
+test("MGT-156-AC5: the list reader's attribution and completeness are byte-identical to ownerStatementRentSource's", () => {
+  const queries = source("src/server/queries.ts"), mine = source("src/server/owner-rent-payments.ts");
+  const rent = queries.slice(queries.indexOf("export async function ownerStatementRentSource"), queries.indexOf("export async function listTicketProperties"));
+  const cte = (text: string) => text.slice(text.indexOf("WITH attributed_lines AS ("), text.indexOf("\n       )", text.indexOf("WITH attributed_lines AS (")) + 9);
+  // The list adds exactly three read-only columns; everything else in the CTE is the reviewed source reader's.
+  assert.equal(cte(mine).replace("                p.paid_on, p.currency, p.source,\n", ""), cte(rent));
+  const complete = (text: string) => text.slice(text.indexOf("(count(line_id)>0"), text.indexOf("AS complete") + "AS complete".length);
+  assert.equal(complete(mine), complete(rent));
+});
+
+test("MGT-156-AC5: list reader returns raw paid date and precise minor amount, only with complete provenance", async () => {
   const payments = [{ paymentId: "p", date: "2026-11-12", amountMinor: "1200000", currency: "TWD", fromTenantReport: true }];
   const value = { count: "1", date: "2026-11-13", complete: true, payments };
-  const reader = queryReaders(value);
+  const reader = paymentReader(value);
   assert.deepEqual(await reader.ownerStatementRentPayments(actor, "statement-id"), payments);
-  assert.deepEqual(await reader.ownerStatementRentSource(actor, "statement-id"), { count: 1, date: "2026-11-13" });
   assert.deepEqual(reader.calls[0].params, ["statement-id", actor.orgId]);
-  assert.equal(reader.calls[0].sql.split("SELECT count, date, complete")[0], reader.calls[1].sql.split("SELECT count, date, complete")[0]);
-  assert.match(reader.calls[0].sql, /'date', paid_on::text/);
-  assert.match(reader.calls[0].sql, /'fromTenantReport', source='tenant_portal'/);
-  assert.match(reader.calls[0].sql, /FROM rent_source WHERE complete/);
+  const sql = reader.calls[0].sql;
+  assert.ok(sql.includes(scope.ownerStatementScope)); assert.ok(sql.includes(scope.ownerPropertyScope("p.property_id")));
+  assert.match(sql, /'date', d\.paid_on::text/);
+  assert.match(sql, /'fromTenantReport', d\.source='tenant_portal'/);
+  assert.deepEqual(reader.events[0], ["guard", actor, "stmt.view"]);
   assert.deepEqual(reader.events[1], ["tx", actor.userId, { orgId: actor.orgId, environment: actor.environment }, { isolation: "repeatable read", readOnly: true }]);
-  for (const result of [null, { ...value, complete: false }, { ...value, date: null }, { ...value, count: "2" }]) {
-    assert.equal(await queryReaders(result).ownerStatementRentPayments(actor, "statement-id"), null);
+  for (const result of [null, { ...value, complete: false }, { ...value, date: null }, { ...value, count: "2" }, { ...value, payments: null }]) {
+    assert.equal(await paymentReader(result).ownerStatementRentPayments(actor, "statement-id"), null);
   }
-  const denied = queryReaders(value);
+  const denied = paymentReader(value);
   assert.equal(await denied.ownerStatementRentPayments({ ...actor, kind: "staff" }, "statement-id"), null);
   assert.equal(denied.calls.length, 0);
 });

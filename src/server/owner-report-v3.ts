@@ -1,6 +1,7 @@
 import { ownerPrivacy, tenantDisplayNames } from "./auth";
 import { maskTenantNames } from "./privacy";
-import { listStatements, statementDetail, ownerStatementRentSource, ownerStatementRentPayments, ownerStatementPropertyNames } from "./queries";
+import { listStatements, statementDetail, ownerStatementRentSource, ownerStatementPropertyNames } from "./queries";
+import { ownerStatementRentPayments } from "./owner-rent-payments";
 import { ownerNetLedgerView } from "./owner-net-ledger";
 import { ledgerPanelView } from "./owner-net-ledger-presentation";
 import { ownerTransferHistory, reportRepliesView } from "./owner-finance-replies";

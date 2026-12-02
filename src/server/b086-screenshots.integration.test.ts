@@ -181,7 +181,7 @@ test('MGT-156-AC5 owner only through complete confirmed issued-statement provena
  const bareLedger=(await db.query("SELECT ledger_transaction_id FROM payments WHERE id=$1",[bare.paymentId])).rows[0].ledger_transaction_id;
  const bareStatement=(await db.query("INSERT INTO owner_statements(org_id,owner_contact_id,currency,period_start,period_end,status,rent_received_minor,closing_balance_minor,issued_at) VALUES($1,$2,'TWD','2090-05-01','2090-05-31','issued',200,200,clock_timestamp()) RETURNING id",[ORG_ID,owner])).rows[0].id;
  await db.query("INSERT INTO owner_statement_lines(org_id,statement_id,property_id,line_type,description,amount_minor,ledger_transaction_id) VALUES($1,$2,$3,'rent','Synthetic',200,$4)",[ORG_ID,bareStatement,f.property,bareLedger]);
- const {ownerStatementRentPayments}=await import('./queries');
+ const {ownerStatementRentPayments}=await import('./owner-rent-payments');
  assert.deepEqual(await ownerStatementRentPayments(session,bareStatement),[{paymentId:bare.paymentId,date:'2090-05-04',amountMinor:'200',currency:'TWD',fromTenantReport:true}]);
  assert.equal(await screenshotListed(session,bare.paymentId,{},bareStatement),false);
  assert.equal(await screenshotListed(session,f.p,{},bareStatement),false);
