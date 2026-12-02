@@ -5,7 +5,11 @@
 // instead of short-circuiting). Each file runs in its own process group, in a bounded pool within its
 // chunk. A stalled file is terminated without hiding later files/chunks. Output is buffered per file
 // and emitted in completion order; nothing is retried. Per-chunk exit codes and times are retained.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import { basename, join, resolve as resolvePath } from "node:path";
+import { createHash } from "node:crypto";
+import { setMaxListeners } from "node:events";
 import { availableParallelism } from "node:os";
 import { pathToFileURL } from "node:url";
 
@@ -13,6 +17,150 @@ export const SEPARATOR = "&&";
 const isTestFile = arg => /\.test\.(?:tsx?|mjs)$/.test(arg);
 const writeLog = line => process.stderr.write(`${line}\n`);
 const GROUP_KILL_GRACE_MS = 5000;
+const DIAG_BUDGET_MS = 10000;
+const REPORT_BUDGET_MS = 5000;
+const PS_BUDGET_MS = 2000;
+
+// Conservative: redact the rest of a line after the first secret-looking token,
+// including a separate argument or quoted value containing spaces. Redact before truncating.
+function redact(value) {
+  return value.replace(/(?:[\w-]*(?:KEY|TOKEN|SECRET|PASSWORD)[\w-]*|postgres(?:ql)?:\/\/)[^\r\n]*/gi, "[REDACTED]");
+}
+
+function nodeCommand(command) {
+  return /^(?:node|nodejs)$/.test(basename(command));
+}
+
+function prepareDiagnostics(file, env, io, makeFifo) {
+  if (!env.TEST_DIAG_DIR) return null;
+  const label = file.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 180);
+  const hash = createHash("sha256").update(file).digest("hex").slice(0, 12);
+  const dir = resolvePath(env.TEST_DIAG_DIR, `${label}-${hash}`);
+  io.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // Node 20 has no --report-exclude-env. A FIFO lets its native signal handler
+  // stream raw JSON into memory, never into a regular file. Hidden staging is
+  // excluded by upload-artifact even if the job is forcibly interrupted.
+  const staging = io.mkdtempSync(join(dir, ".report-"));
+  const fifo = join(staging, "report.fifo");
+  makeFifo(fifo);
+  const flags = `--report-on-signal --report-signal=SIGUSR2 --report-directory="${staging.replace(/["\\]/g, "\\$&")}" --report-filename=report.fifo`;
+  return { dir, fifo, env: { ...env, NODE_OPTIONS: [env.NODE_OPTIONS, flags].filter(Boolean).join(" ") } };
+}
+
+// Each helper is independently cancellable, including one that never closes
+// its pipes. No helper stderr or unsanitized stdout is ever logged.
+function helper(command, args, { diagnosticSpawn, setTimer, clearTimer, signal }, ms) {
+  return new Promise(resolve => {
+    if (signal.aborted || ms <= 0) { resolve(null); return; }
+    let child, timer, done = false;
+    const chunks = [];
+    let size = 0;
+    const finish = (result, stop = false) => {
+      if (done) return;
+      done = true;
+      clearTimer(timer);
+      signal.removeEventListener("abort", cancel);
+      if (stop) {
+        try { child?.kill("SIGKILL"); } catch { /* already gone */ }
+        child?.stdout?.destroy();
+        child?.stderr?.destroy();
+        child?.unref?.();
+      }
+      resolve(result);
+    };
+    const cancel = () => finish(null, true);
+    try {
+      child = diagnosticSpawn(command, args, { stdio: ["ignore", "pipe", "ignore"] });
+      child.stdout?.on("data", data => {
+        size += data.length;
+        // Limit untrusted diagnostic output kept in memory.
+        if (size > 32 * 1024 * 1024) cancel();
+        else chunks.push(Buffer.from(data));
+      });
+      child.on("error", cancel);
+      child.on("close", code => finish(code === 0 ? Buffer.concat(chunks).toString() : null));
+      signal.addEventListener("abort", cancel, { once: true });
+      timer = setTimer(cancel, ms);
+    } catch { cancel(); }
+  });
+}
+
+function saveReport(raw, dir, nodePids, io, log) {
+  if (!raw) return;
+  try {
+    const report = JSON.parse(raw);
+    const pid = report.header?.processId;
+    if (!nodePids.has(pid) || !report.javascriptStack) return;
+    // Strip environment sections at every depth (worker reports can be nested).
+    // Join command arguments first so a sensitive flag and its separate value
+    // are redacted together.
+    const clean = JSON.stringify(report, (key, value) => {
+      if (key === "environmentVariables") return undefined;
+      if (key === "commandLine" && Array.isArray(value)) return [redact(value.join(" "))];
+      return typeof value === "string" ? redact(value) : value;
+    }, 2);
+    io.writeFileSync(join(dir, `${pid}.report.json`), clean, { mode: 0o600 });
+    const stack = (report.javascriptStack.stack ?? []).slice(0, 15).map(line => redact(String(line)));
+    const handles = new Map();
+    for (const handle of report.libuv ?? []) {
+      const type = redact(String(handle.type));
+      const count = handles.get(type) ?? { total: 0, active: 0 };
+      count.total++;
+      if (handle.is_active) count.active++;
+      handles.set(type, count);
+    }
+    log(`# diagnostic node ${pid} JS stack:\n${stack.join("\n")}\n# diagnostic node ${pid} libuv: ${[...handles].map(([type, count]) => `${type}=${count.total} (active=${count.active})`).join(", ")}`);
+  } catch { /* malformed, partial or unavailable diagnostic: never persist raw data */ }
+}
+
+async function captureDiagnostics(file, diag, pgid, executable, opts) {
+  const { io, log, signal, now, signalPid } = opts;
+  const end = now() + DIAG_BUDGET_MS;
+  const run = (command, args, ms = end - now()) => helper(command, args, opts, Math.min(ms, end - now()));
+  log(`# test-file ${file} diagnostics: ${diag.dir}`);
+  // Separate comm from command so a node argument on an unrelated process
+  // cannot be mistaken for a Node executable. Both snapshots filter by PGID.
+  const [processes, executables] = await Promise.all([
+    run("/bin/ps", ["-ww", "-axo", "pid=,ppid=,pgid=,etime=,stat=,command="], PS_BUDGET_MS),
+    run("/bin/ps", ["-ww", "-axo", "pid=,pgid=,comm="], PS_BUDGET_MS),
+  ]);
+  if (signal.aborted) return;
+  const rows = [];
+  for (const line of (processes ?? "").split("\n")) {
+    const match = line.match(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/);
+    if (match && Number(match[3]) === pgid) {
+      rows.push(`${match.slice(1, 6).join(" ")} ${redact(match[6]).slice(0, 300)}`);
+    }
+  }
+  if (processes === null) rows.push("# ps command listing unavailable");
+  if (executables === null) rows.push("# ps executable listing unavailable");
+  io.writeFileSync(join(diag.dir, "processes.txt"), `PID PPID PGID ELAPSED STAT COMMAND\n${rows.join("\n")}\n`, { mode: 0o600 });
+  const nodePids = new Set();
+  for (const line of (executables ?? "").split("\n")) {
+    const match = line.match(/^\s*(\d+)\s+(\d+)\s+(.*)$/);
+    if (match && Number(match[2]) === pgid && nodeCommand(match[3].trim())) nodePids.add(Number(match[1]));
+  }
+  // Some local sandboxes deny ps entirely. The explicitly spawned Node
+  // leader is still known, without guessing which descendant is Node.
+  if (executables === null && nodeCommand(executable) && pgid) nodePids.add(pgid);
+  const samples = io.existsSync("/usr/bin/sample") ? [...nodePids].map(pid =>
+    run("/usr/bin/sample", [String(pid), "2", "-file", join(diag.dir, `${pid}.sample.txt`)])) : [];
+  // Request reports serially to avoid interleaving responsive writers. Share
+  // the five-second window fairly so an unresponsive PID cannot prevent
+  // the remaining signal attempts. If a late writer overlaps the next one,
+  // saveReport discards the malformed JSON rather than persisting raw output.
+  const reportEnd = Math.min(end, now() + REPORT_BUDGET_MS);
+  const pids = [...nodePids];
+  for (const [index, pid] of pids.entries()) {
+    if (signal.aborted) break;
+    const remaining = Math.max(0, reportEnd - now());
+    const reading = run("/bin/cat", [diag.fifo], remaining / (pids.length - index));
+    try { signalPid(pid, "SIGUSR2"); } catch { /* exited or unavailable */ }
+    const raw = await reading;
+    if (!signal.aborted) saveReport(raw, diag.dir, nodePids, io, log);
+  }
+  await Promise.all(samples);
+}
 
 /** Split argv into chunks on the separator; an empty chunk is a configuration error. */
 export function splitChunks(argv) {
@@ -68,17 +216,25 @@ function signalState(signals) {
 function runFile(prefix, file, {
   spawnImpl = spawn, kill = killGroup, active, log = writeLog, now = Date.now,
   setTimer = setTimeout, clearTimer = clearTimeout, timeoutMs,
+  env = process.env, io = fs, diagnosticSpawn = spawn,
+  signalPid = (pid, signal) => process.kill(pid, signal),
+  makeFifo = path => {
+    const result = spawnSync("/usr/bin/mkfifo", ["-m", "600", path], { timeout: 1000, killSignal: "SIGKILL", stdio: "ignore" });
+    if (result.status !== 0) throw new Error("diagnostic FIFO unavailable");
+  },
 }) {
   return new Promise(resolve => {
     const started = now();
     const output = [];
-    let child, deadline, escalation, termination, startFailed = false, finished = false;
+    let child, deadline, escalation, termination, diag, diagnosticTimer, controller, closed = false, startFailed = false, finished = false;
     const seconds = () => Math.round((now() - started) / 1000);
     const finish = code => {
       if (finished) return;
       finished = true;
       clearTimer(deadline);
       clearTimer(escalation);
+      clearTimer(diagnosticTimer);
+      controller?.abort();
       active.delete(terminate);
       const body = Buffer.concat(output).toString();
       const timedOut = termination === "TIMEOUT";
@@ -109,6 +265,18 @@ function runFile(prefix, file, {
       child.unref?.();
       finish(terminationCode());
     };
+    const startTerm = () => {
+      if (finished) return;
+      clearTimer(diagnosticTimer);
+      controller?.abort();
+      controller = undefined;
+      // A group may have exited during diagnostic collection. Avoid signalling
+      // its former PGID if it is already gone.
+      if (closed && !groupExists()) { finish(terminationCode()); return; }
+      send("SIGTERM");
+      // Even if the leader exits on TERM, descendants can still be alive in its group.
+      if (!finished) escalation = setTimer(escalate, GROUP_KILL_GRACE_MS);
+    };
     const terminate = (signal, reason = signal) => {
       if (finished) return;
       if (signal === "SIGKILL") {
@@ -116,16 +284,33 @@ function runFile(prefix, file, {
         escalate();
         return;
       }
-      if (termination) return;
+      if (termination) {
+        if (controller && reason !== "TIMEOUT") startTerm();
+        return;
+      }
       termination = reason;
       clearTimer(deadline);
-      send(signal);
-      // Even if the leader exits on TERM, descendants can still be alive in its group.
-      if (!finished) escalation = setTimer(escalate, GROUP_KILL_GRACE_MS);
+      if (reason === "TIMEOUT" && diag && child.pid) {
+        controller = new AbortController();
+        // Samples run concurrently across all Node processes in this group.
+        setMaxListeners(0, controller.signal);
+        const capture = controller;
+        diagnosticTimer = setTimer(startTerm, DIAG_BUDGET_MS);
+        captureDiagnostics(file, diag, child.pid, prefix[0], {
+          io, log, now, signal: capture.signal, diagnosticSpawn, signalPid, setTimer, clearTimer,
+        }).catch(() => { /* best-effort diagnostics never change timeout failure */ }).finally(() => {
+          if (controller === capture && !finished) startTerm();
+        });
+      } else {
+        if (reason === "TIMEOUT" && env.TEST_DIAG_DIR && !diag) log(`# test-file ${file} diagnostics: unavailable (setup failed)`);
+        startTerm();
+      }
     };
+    try { diag = prepareDiagnostics(file, env, io, makeFifo); }
+    catch { /* diagnostics setup failure must not prevent running the test */ }
     try {
       child = spawnImpl(prefix[0], [...prefix.slice(1), file], {
-        detached: true, stdio: ["ignore", "pipe", "pipe"],
+        detached: true, stdio: ["ignore", "pipe", "pipe"], ...(diag ? { env: diag.env } : {}),
       });
     } catch (error) {
       output.push(Buffer.from(`test-chunks: could not start ${prefix[0]}: ${error.message}\n`));
@@ -140,8 +325,9 @@ function runFile(prefix, file, {
       output.push(Buffer.from(`test-chunks: could not start ${prefix[0]}: ${error.message}\n`));
     });
     child.on("close", (code, signal) => {
+      closed = true;
       if (!termination) finish(startFailed ? 127 : signal ? 128 : code ?? 1);
-      else if (!groupExists()) finish(terminationCode());
+      else if (!controller && !groupExists()) finish(terminationCode());
     });
     active.add(terminate);
     deadline = setTimer(() => terminate("SIGTERM", "TIMEOUT"), timeoutMs);

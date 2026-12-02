@@ -102,6 +102,9 @@ jobs:
           pg_ctl -D "$PGDATA" -m immediate stop >/dev/null 2>&1 || true
           # Remove the throwaway temp PG data dir and socket dir.
           rm -rf "$PGDATA" "$PGSOCK" 2>/dev/null || true
+          if [ -n "${RUNNER_TEMP:-}" ] && [ -d "$RUNNER_TEMP" ]; then
+            rm -rf "$RUNNER_TEMP/test-diag" 2>/dev/null || true
+          fi
           # Clear leftover checkout/workspace contents WITHOUT removing the
           # workspace directory itself (actions/checkout needs it to exist).
           if [ -n "${GITHUB_WORKSPACE:-}" ] && [ -d "$GITHUB_WORKSPACE" ]; then
@@ -329,10 +332,22 @@ jobs:
         run: node scripts/ci-pr-context.mjs "$RUNNER_TEMP/pr-context"
       - name: PR gate (npm run gate:pr)
         timeout-minutes: 25
+        env:
+          TEST_DIAG_DIR: ${{ runner.temp }}/test-diag
         run: |
           set -euo pipefail
           ctx="$RUNNER_TEMP/pr-context"
           PR_TITLE="$(cat "$ctx/title")" PR_BODY_FILE="$ctx/body.md" nice -n 10 npm run gate:pr -- --base "$(cat "$ctx/base")"
+      - name: Upload test timeout diagnostics
+        timeout-minutes: 5
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mac-test-timeout-diagnostics
+          path: ${{ runner.temp }}/test-diag
+          retention-days: 7
+          if-no-files-found: ignore
+          include-hidden-files: false
       - run: npm run copy:check
         timeout-minutes: 10
 
@@ -523,6 +538,9 @@ jobs:
           [ -d "$PGDATA" ] && stop_pg || true
           # Remove temp PG data dir and socket dir.
           rm -rf "$PGDATA" "$PGSOCK" 2>/dev/null || true
+          if [ -n "${RUNNER_TEMP:-}" ] && [ -d "$RUNNER_TEMP" ]; then
+            rm -rf "$RUNNER_TEMP/test-diag" 2>/dev/null || true
+          fi
           # Remove leftover node_modules / checkout debris so the persistent
           # runner is clean — but keep the workspace directory itself.
           if [ -n "${GITHUB_WORKSPACE:-}" ] && [ -d "$GITHUB_WORKSPACE" ]; then
