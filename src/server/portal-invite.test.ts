@@ -340,19 +340,23 @@ test("portal invite copy hands the link over and stays on the locked wording", (
   assert.equal(issuer.includes('if (!token) throw new FlowError("errors.portalRenew")'), false);
   assert.match(owners, /invitePending/);
   assert.match(owners, /ready && !owner\.invitePending/);
-  for (const file of ["../components/page-error.tsx", "../app/m/error.tsx"]) {
-    const boundary = readFileSync(new URL(file, import.meta.url), "utf8");
-    assert.match(boundary, /頁面暫時無法載入/);
-    assert.match(boundary, /可能是網路不穩，資料都還在。請再試一次。/);
-    assert.match(boundary, /重新載入/);
-    assert.match(boundary, /回到首頁/);
+  // Spec-Change: copy audit Ruling 1, C P1 + D-08 generic error
+  const pageError = readFileSync(new URL("../components/page-error.tsx", import.meta.url), "utf8");
+  const managerError = readFileSync(new URL("../app/m/error.tsx", import.meta.url), "utf8");
+  assert.match(pageError, /brandV3OwnerStateCopy\("zh-TW"\)/);
+  assert.match(pageError, /<h1>\{pageErrorTitle\}<\/h1>/);
+  assert.match(pageError, /\{copy.retry\}/);
+  assert.match(pageError, /回到首頁/);
+  assert.match(managerError, /<PageError reset=\{reset\}/);
+  for (const boundary of [pageError, managerError]) {
+    assert.doesNotMatch(boundary, /可能是網路不穩|資料都還在/);
     assert.equal(boundary.includes("error.message"), false);
     assert.equal(boundary.includes("error.digest"), false);
     assert.equal(boundary.includes("系統錯誤"), false);
     assert.equal(boundary.includes("Application error"), false);
   }
   const globalError = readFileSync(new URL("../app/global-error.tsx", import.meta.url), "utf8");
-  assert.match(globalError, /頁面暫時無法載入/);
+  assert.match(globalError, /<title>\{pageErrorTitle\}<\/title>/);
   assert.match(globalError, /<PageError/);
   assert.equal(globalError.includes("error.message"), false);
   assert.equal(globalError.includes("error.digest"), false);

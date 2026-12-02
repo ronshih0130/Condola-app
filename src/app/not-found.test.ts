@@ -15,11 +15,13 @@ const en = JSON.parse(read("../i18n/en.json")) as Record<string, string>;
 const BANNED = ["收款", "收租", "入帳", "測試模式", "示範", "404", "Not Found", "Home"];
 
 test("the Chinese missing page is the only copy on / and /m", () => {
-  assert.equal(zh.i_page_missing_title, "找不到這個頁面");
+  // Spec-Change: copy audit Ruling 1, C P1 not-found titles
+  assert.equal(zh.i_page_missing_title, "找不到此頁");
   assert.equal(zh.i_page_missing_body, "這個頁面可能已經移除，或網址有誤。");
   assert.equal(zh.i_page_missing_home, "回到首頁");
   for (const key of ["i_page_missing_title", "i_page_missing_body", "i_page_missing_home"]) {
-    assert.equal(en[key], zh[key], key);
+    // Spec-Change: copy audit Ruling 1, C P1 not-found titles; en is unchanged.
+    assert.equal(en[key], key === "i_page_missing_title" ? "找不到這個頁面" : zh[key], key);
     assert.equal(/[A-Za-z]/.test(zh[key]), false, key);
     for (const word of BANNED) assert.equal(zh[key].includes(word), false, `${key} ${word}`);
   }
@@ -34,10 +36,11 @@ test("the Chinese missing page is the only copy on / and /m", () => {
 
   const publicPage = read("./not-found.tsx");
   const managerPage = read("./m/not-found.tsx");
-  assert.match(publicPage, /找不到這個頁面｜租多啦/);
+  assert.match(block, /missingPageTitle.*i_page_missing_title.*｜租多啦/);
+  assert.match(publicPage, /absolute: missingPageTitle/);
   assert.match(publicPage, /<MissingPage href="\/" \/>/);
   assert.match(publicPage, /className="main"/);
-  assert.match(managerPage, /找不到這個頁面｜租多啦/);
+  assert.match(managerPage, /absolute: missingPageTitle/);
   assert.match(managerPage, /<MissingPage href="\/m" \/>/);
   assert.doesNotMatch(managerPage, /className="main"/);
   for (const source of [publicPage, managerPage, block]) {

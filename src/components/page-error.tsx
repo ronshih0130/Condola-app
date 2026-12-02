@@ -1,16 +1,20 @@
 "use client";
 
 import Link from "next/link";
+import { brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 
-/** Existing zh-TW error page. The title stays 頁面暫時無法載入 on every locale. */
+// Reuse the approved GS-02 read-error pair in the shared zh-TW boundary.
+const copy = brandV3OwnerStateCopy("zh-TW");
+export const pageErrorTitle = copy.error;
+
+/** Shared zh-TW error page, independent of locale providers. */
 export function PageError({ reset, framed = false }: { reset: () => void; framed?: boolean }) {
   const body = (
     <>
-      <h1>頁面暫時無法載入</h1>
-      <p>可能是網路不穩，資料都還在。請再試一次。</p>
+      <h1>{pageErrorTitle}</h1>
       <p style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         <button className="btn pri" type="button" data-testid="page-error-reload" onClick={() => reset()}>
-          重新載入
+          {copy.retry}
         </button>
         <Link className="btn" href="/" data-testid="page-error-home">
           回到首頁

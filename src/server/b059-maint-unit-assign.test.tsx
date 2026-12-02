@@ -111,7 +111,8 @@ test("assign-edit: h1 「負責的單位・{名字}」, help, a checkbox per uni
   assert.deepEqual(toggleUnit(units, [U1, U2], U1), [U2]);
   const none = html(<AssignNoUnits locale="zh-TW" name="林志豪" />);
   assert.match(none, /負責的單位・林志豪/); assert.match(none, /建好單位後，才能分派給林志豪。/);
-  assert.match(none, /還沒有單位/); assert.match(none, /href="\/m\/units\/new"[^>]*>建立單位</);
+  // Spec-Change: copy audit Ruling 1, A P1 empty-state titles
+  assert.match(none, /尚無單位/); assert.match(none, /href="\/m\/units\/new"[^>]*>建立單位</);
   assert.doesNotMatch(none, /儲存/);
 });
 
