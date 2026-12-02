@@ -36,13 +36,18 @@ test("poolSize uses the chunk concurrency or available parallelism minus one, wi
 // A manually advanced clock and mock children keep timeout/kill/ordering tests deterministic.
 function harness() {
   let time = 0, id = 0;
-  const timers = new Map(), children = [], kills = [], logs = [];
+  const timers = new Map(), children = [], kills = [], logs = [], gone = new Set(), probes = [];
   const signals = new EventEmitter();
   const options = {
     signals, now: () => time, timeoutMs: 180000, parallelism: () => 3,
     setTimer(fn, delay) { const key = ++id; timers.set(key, { at: time + delay, fn }); return key; },
     clearTimer(key) { timers.delete(key); },
-    kill(pid, signal) { kills.push([pid, signal]); },
+    kill(pid, signal) {
+      if (signal === 0) {
+        probes.push(pid);
+        if (gone.has(pid)) throw Object.assign(new Error("no such group"), { code: "ESRCH" });
+      } else kills.push([pid, signal]);
+    },
     log(line) { logs.push(line); },
     spawnImpl(command, args, spawnOptions) {
       assert.deepEqual(spawnOptions, { detached: true, stdio: ["ignore", "pipe", "pipe"] });
@@ -71,7 +76,7 @@ function harness() {
     children[index].child.emit("close", code, signal);
     await flush();
   };
-  return { options, children, logs, kills, advance, flush, close, signals, timers };
+  return { options, children, logs, kills, gone, probes, advance, flush, close, signals, timers };
 }
 
 test("runAll isolates a stalled file, kills its group at the limit and grace, and runs every later file and chunk", async () => {
@@ -141,16 +146,86 @@ test("runAll reports nonzero exits, signals and spawn failures by file", async (
   assert.equal(h.logs.at(-1), "# test-chunks FAIL: fail.test.ts exit=3, signal.test.ts exit=128, missing.test.ts exit=127; every chunk ran");
 });
 
-test("SIGINT and SIGTERM are forwarded to every active group and handlers are removed", async () => {
-  for (const signal of ["SIGINT", "SIGTERM"]) {
+test("SIGINT and SIGTERM stop every active group, skip queued files and chunks, and preserve the signal exit code", async () => {
+  for (const [signal, code] of [["SIGTERM", 143], ["SIGINT", 130]]) {
     const h = harness();
-    const running = runAll(["tsx", "--test", "a.test.ts", "b.test.ts"], h.options);
+    const running = runAll(["tsx", "--test", "a.test.ts", "b.test.ts", "c.test.ts", "&&", "node", "--test", "d.test.mjs"], h.options);
+    assert.equal(h.children.length, 2);
     h.signals.emit(signal);
-    assert.deepEqual(h.kills, [[100, signal], [101, signal]]);
+    assert.deepEqual(h.kills, [[100, "SIGTERM"], [101, "SIGTERM"]]);
+    h.gone.add(100);
+    await h.close(0, null, "SIGTERM");
+    assert.equal(h.children.length, 2);
+    h.advance(5000);
+    await h.flush();
+    assert.equal(h.children.length, 2, "no queued file or later chunk may start");
+    const result = await running;
+    assert.equal(result.code, code);
+    assert.equal(result.results.length, 1);
+    assert.deepEqual(h.kills.slice(2), [[101, "SIGKILL"]]);
+    assert.equal(h.logs.filter(line => /skipped 2 files.*1 chunk/.test(line)).length, 1);
+    assert.equal(h.signals.listenerCount(signal), 0);
+    assert.equal(h.timers.size, 0);
+  }
+});
+
+test("a second signal immediately escalates active groups, including a file already timing out", async () => {
+  const h = harness();
+  const running = runAll(["tsx", "--test-concurrency=2", "a.test.ts", "b.test.ts", "c.test.ts", "d.test.ts"], h.options);
+  h.advance(1000);
+  await h.close(0);
+  // b is already timing out, but c has not reached its deadline yet.
+  h.advance(179000);
+  h.signals.emit("SIGINT");
+  h.signals.emit("SIGTERM");
+  assert.deepEqual(h.kills, [[101, "SIGTERM"], [102, "SIGTERM"], [101, "SIGKILL"], [102, "SIGKILL"]]);
+  await h.flush();
+  assert.equal(h.children.length, 3);
+  assert.equal((await running).code, 130);
+  assert.equal(h.timers.size, 0);
+});
+
+test("a signal between chunks prevents the next chunk from starting", async () => {
+  const h = harness();
+  const log = h.options.log;
+  h.options.log = line => {
+    log(line);
+    if (line.startsWith("# test-chunks chunk 1/2")) h.signals.emit("SIGTERM");
+  };
+  const running = runAll(["tsx", "a.test.ts", "&&", "tsx", "b.test.ts"], h.options);
+  await h.close(0);
+  assert.equal(h.children.length, 1);
+  assert.equal((await running).code, 143);
+  assert.equal(h.logs.filter(line => /skipped 1 file.*1 chunk/.test(line)).length, 1);
+});
+
+test("a closed child whose group is gone cancels escalation without waiting for grace", async () => {
+  const h = harness();
+  const running = runAll(["tsx", "--test", "a.test.ts"], h.options);
+  h.signals.emit("SIGTERM");
+  h.gone.add(100);
+  await h.close(0, null, "SIGTERM");
+  assert.equal(h.timers.size, 0);
+  assert.equal((await running).code, 143);
+  h.advance(5000);
+  assert.deepEqual(h.kills, [[100, "SIGTERM"]]);
+  assert.deepEqual(h.probes, [100]);
+});
+
+test("delayed escalation probes again and sends SIGKILL only to a surviving group", async () => {
+  for (const groupGone of [true, false]) {
+    const h = harness();
+    const running = runAll(["tsx", "--test", "a.test.ts"], h.options);
+    h.advance(180000);
+    await h.close(0, null, "SIGTERM");
+    assert.deepEqual(h.probes, [100]);
+    assert.deepEqual(h.kills, [[100, "SIGTERM"]]);
+    if (groupGone) h.gone.add(100);
     h.advance(5000);
     assert.equal((await running).code, 1);
-    assert.deepEqual(h.kills.slice(2), [[100, "SIGKILL"], [101, "SIGKILL"]]);
-    assert.equal(h.signals.listenerCount(signal), 0);
+    assert.deepEqual(h.probes, [100, 100]);
+    assert.deepEqual(h.kills, groupGone ? [[100, "SIGTERM"]] : [[100, "SIGTERM"], [100, "SIGKILL"]]);
+    assert.equal(h.timers.size, 0);
   }
 });
 

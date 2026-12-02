@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// LPQ-77: run the test:unit chunks one after another, ALWAYS run every chunk, then fail if any file failed.
+// LPQ-77: run the test:unit chunks one after another, even after file failures, unless interrupted.
 //
 // package.json keeps its chunks separated by a quoted '&&' argument (so the shell passes it through
 // instead of short-circuiting). Each file runs in its own process group, in a bounded pool within its
@@ -45,6 +45,25 @@ function killGroup(pid, signal) {
   if (pid) process.kill(-pid, signal);
 }
 
+/** Keep cancellation and its first signal's exit code across chunk boundaries. */
+function signalState(signals) {
+  const state = { code: 0, active: new Set() };
+  const forward = code => {
+    const signal = state.code ? "SIGKILL" : "SIGTERM";
+    state.code ||= code;
+    for (const terminate of state.active) terminate(signal);
+  };
+  const onInt = () => forward(130);
+  const onTerm = () => forward(143);
+  signals.on("SIGINT", onInt);
+  signals.on("SIGTERM", onTerm);
+  state.dispose = () => {
+    signals.off("SIGINT", onInt);
+    signals.off("SIGTERM", onTerm);
+  };
+  return state;
+}
+
 /** A file owns a process group; await close for complete output, but bound timeout cleanup too. */
 function runFile(prefix, file, {
   spawnImpl = spawn, kill = killGroup, active, log = writeLog, now = Date.now,
@@ -73,20 +92,36 @@ function runFile(prefix, file, {
         if (error.code !== "ESRCH") output.push(Buffer.from(`test-chunks: could not signal group: ${error.message}\n`));
       }
     };
+    const groupExists = () => {
+      if (!child.pid) return false;
+      try { kill(child.pid, 0); return true; }
+      catch (error) { return error.code !== "ESRCH"; }
+    };
+    const terminationCode = () => termination === "TIMEOUT" ? 124 : 128;
+    const escalate = () => {
+      if (finished) return;
+      // POSIX cannot reuse a PID while it is still an existing group's PGID.
+      // Probing immediately before KILL leaves only a negligible reuse window.
+      if (groupExists()) send("SIGKILL");
+      // Don't wait indefinitely for pipes held by descendants after the group kill.
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      child.unref?.();
+      finish(terminationCode());
+    };
     const terminate = (signal, reason = signal) => {
-      if (finished || termination) return;
+      if (finished) return;
+      if (signal === "SIGKILL") {
+        termination ||= reason;
+        escalate();
+        return;
+      }
+      if (termination) return;
       termination = reason;
       clearTimer(deadline);
       send(signal);
       // Even if the leader exits on TERM, descendants can still be alive in its group.
-      escalation = setTimer(() => {
-        send("SIGKILL");
-        // Don't wait indefinitely for pipes held by descendants after the group kill.
-        child.stdout?.destroy();
-        child.stderr?.destroy();
-        child.unref?.();
-        finish(termination === "TIMEOUT" ? 124 : 128);
-      }, GROUP_KILL_GRACE_MS);
+      if (!finished) escalation = setTimer(escalate, GROUP_KILL_GRACE_MS);
     };
     try {
       child = spawnImpl(prefix[0], [...prefix.slice(1), file], {
@@ -106,6 +141,7 @@ function runFile(prefix, file, {
     });
     child.on("close", (code, signal) => {
       if (!termination) finish(startFailed ? 127 : signal ? 128 : code ?? 1);
+      else if (!groupExists()) finish(terminationCode());
     });
     active.add(terminate);
     deadline = setTimer(() => terminate("SIGTERM", "TIMEOUT"), timeoutMs);
@@ -120,43 +156,50 @@ export async function runChunk(command, options = {}) {
     throw new Error("test-chunks: invalid TEST_FILE_TIMEOUT_S");
   }
   const size = poolSize(prefix, parallelism);
-  const active = new Set(), results = [];
-  const forward = signal => { for (const terminate of active) terminate(signal); };
-  const onInt = () => forward("SIGINT");
-  const onTerm = () => forward("SIGTERM");
-  signals.on("SIGINT", onInt);
-  signals.on("SIGTERM", onTerm);
+  const state = options.state ?? signalState(signals);
+  const results = [];
   let next = 0;
   try {
     await Promise.all(Array.from({ length: Math.min(size, files.length) }, async () => {
-      while (next < files.length) {
+      while (!state.code && next < files.length) {
         const index = next++;
-        results[index] = await runFile(prefix, files[index], { ...options, active, timeoutMs });
+        results[index] = await runFile(prefix, files[index], { ...options, active: state.active, timeoutMs });
       }
     }));
-    return { files: results, code: results.find(result => result.code !== 0)?.code ?? 0 };
+    return { files: results, code: state.code || (results.find(result => result.code !== 0)?.code ?? 0) };
   } finally {
-    signals.off("SIGINT", onInt);
-    signals.off("SIGTERM", onTerm);
+    if (!options.state) state.dispose();
   }
 }
 
-/** Run every chunk in order; exit status is zero only when every file passed. */
+/** Run chunks in order until interrupted; otherwise fail only after every file ran. */
 export async function runAll(argv, options = {}) {
-  const { run = runChunk, log = writeLog, now = Date.now } = options;
+  const { run = runChunk, log = writeLog, now = Date.now, signals = process } = options;
   const chunks = splitChunks(argv);
   const results = [];
-  for (const [index, command] of chunks.entries()) {
-    const label = `chunk ${index + 1}/${chunks.length}`;
-    const started = now();
-    const { code, files } = await run(command, options);
-    results.push({ label, code, files });
-    log(`# test-chunks ${label} exit=${code} seconds=${Math.round((now() - started) / 1000)} files=${files.length}`);
+  const state = signalState(signals);
+  try {
+    for (const [index, command] of chunks.entries()) {
+      if (state.code) break;
+      const label = `chunk ${index + 1}/${chunks.length}`;
+      const started = now();
+      const { code, files } = await run(command, { ...options, state });
+      results.push({ label, code, files });
+      log(`# test-chunks ${label} exit=${code} seconds=${Math.round((now() - started) / 1000)} files=${files.length}`);
+    }
+    if (state.code) {
+      const skipped = chunks.flat().filter(isTestFile).length - results.reduce((count, result) => count + result.files.length, 0);
+      const skippedChunks = chunks.length - results.length;
+      log(`# test-chunks interrupted: skipped ${skipped} file${skipped === 1 ? "" : "s"} and ${skippedChunks} chunk${skippedChunks === 1 ? "" : "s"}; exit=${state.code}`);
+      return { results, code: state.code };
+    }
+    const failed = results.flatMap(result => result.files.filter(file => file.code !== 0));
+    log(failed.length ? `# test-chunks FAIL: ${failed.map(file => `${file.file} ${file.timedOut ? "TIMEOUT" : `exit=${file.code}`}`).join(", ")}; every chunk ran`
+      : `# test-chunks PASS: all ${results.length} chunks`);
+    return { results, code: failed.length ? 1 : 0 };
+  } finally {
+    state.dispose();
   }
-  const failed = results.flatMap(result => result.files.filter(file => file.code !== 0));
-  log(failed.length ? `# test-chunks FAIL: ${failed.map(file => `${file.file} ${file.timedOut ? "TIMEOUT" : `exit=${file.code}`}`).join(", ")}; every chunk ran`
-    : `# test-chunks PASS: all ${results.length} chunks`);
-  return { results, code: failed.length ? 1 : 0 };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
