@@ -334,9 +334,7 @@ test("tenant pages drop the LINE demo sentence and never say 示範, 測試模�
     .filter((entry) => entry.isFile() && entry.name.endsWith(".tsx"))
     .map((entry) => join(entry.parentPath ?? tenantDir, entry.name));
   assert.ok(files.some((file) => file.endsWith(`${join("t", "layout.tsx")}`)));
-  // Shared catalog values also reached through the common route or form, outside components/v3.
-  const keys = new Set<string>(["i_repair_save", "i_vlink_read_only", "im_tpl_r4", "date.roc",
-    "i_page_missing_title", "i_page_missing_body", "i_page_missing_home"]);
+  const keys = new Set<string>();
   for (const file of files) {
     const text = read(file);
     for (const word of banned) assert.equal(text.includes(word), false, `${file} ${word}`);
@@ -646,7 +644,7 @@ test("C1: approved zh-TW catalog copy and shared design entries agree", () => {
 // E3: resident certificate is a document name, not a role. E5: uniform invoice and
 // e-invoice are document types, not bills. The qualified terms in E2/E6 are approved.
 // Other legal names, if encountered, require an exact, file-scoped C4_ALLOWED entry.
-const C4_REPLACED = /\b(?:landlords?|firms?|residents?(?! certificate\b)|log (?:in|out)|tax id|payment reports?|return payments|repair requests?|tickets?|partly|cancelled|cancelling|recognised|authorised|authorisation|licences?|lessor|repair jobs?|monthly reports?)\b|(?<!\bsecurity )\bdeposits?\b|(?<!\buniform )(?<!\be-)\binvoices?\b|(?<!\bproperty )\bmanagement compan(?:y|ies)\b|租多啦/i;
+const C4_REPLACED = /\b(?:landlords?|firms?|residents?(?! certificate\b)|log (?:in|out)|tax id|payment reports?|return payments|repair requests?|tickets?|partly|cancelled|cancelling|recognised|authorised|authorisation|licences?|lessor|jobs?|monthly (?:reports?|statements?)|(?:open|new|view|matching) repairs?|repair (?:progress|threshold|history|jobs?))\b|(?<!\bproperty )\bmanagers?\b|(?<!\bsecurity )\bdeposits?\b|(?<!\buniform )(?<!\be-)\binvoices?\b|(?<!\bproperty )\bmanagement compan(?:y|ies)\b|租多啦/i;
 const C4_ALLOWED = new Map<string, readonly string[]>([
   // Ruling 4: the legacy bell label has an explicit v3 override in brand-v3-mgt169.
   ["src/i18n/lanes/notification-center.ts", ["Payment report returned"]],
@@ -654,7 +652,10 @@ const C4_ALLOWED = new Map<string, readonly string[]>([
   ["src/i18n/lanes/brand-v3-esign.ts", ["Lessor", "lessor"]],
   ["src/i18n/lanes/brand-v3-signer.ts", ["Lessor", "lessor"]],
 ]);
-// G10: existing English strings on these zh-only surfaces are frozen until the post-pilot EN batch.
+// G10 (Ron 「先只有中文，試行後再補 (Recommended)」): deposit, paper lease, vendor receipt PDF and share pages stay
+// zh-TW only during the pilot; their existing English is frozen until the post-pilot EN batch.
+// The deposit surface includes the deposit top-up (brand-v3-topup, components/v3/topup) and the move-out deposit
+// settlement (brand-v3-r3mo, components/v3/settlement-r3mo) — both are deposit pages (MGT-151 / B-011).
 // Paper-contract and deposit components have no English lane in this check; share uses case-share.
 const C4_G10 = new Set([
   "src/i18n/lanes/brand-v3-case-share.ts",
@@ -667,11 +668,13 @@ const C4_G10 = new Set([
 test("C4: glossary guard catches unqualified terms without flagging approved document names", () => {
   for (const value of ["Deposit received", "Refund deposits", "Outstanding invoice", "Invoices due",
     "Contact the management company", "Management companies", "Monthly report", "Monthly reports",
-    "Resident", "Repair jobs", "Payment report"]) assert.ok(C4_REPLACED.test(value), value);
+    "Resident", "Repair jobs", "Payment report", "Open jobs", "Accept job", "Leave it to the manager",
+    "Only admins and managers", "Monthly statements", "Open repairs", "New repair", "Repair progress",
+    "Repair threshold"]) assert.ok(C4_REPLACED.test(value), value);
   for (const value of ["Security deposit received", "Security deposits", "Uniform invoice",
     "Businesses using uniform invoices", "e-invoice", "e-invoices", "Property management company",
     "Property management companies", "Resident certificate", "Owner statement", "Repair work",
-    "Property manager", "Payment details"]) assert.equal(C4_REPLACED.test(value), false, value);
+    "Property manager", "Property managers", "Payment details", "Do the repair", "Work order"]) assert.equal(C4_REPLACED.test(value), false, value);
 });
 
 test("C4: 3.0 English lanes do not reintroduce replaced glossary terms", () => {

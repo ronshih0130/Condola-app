@@ -117,7 +117,7 @@ const todayCopy = {
     rentals: "Rentals and leases", checked: "{areas} have been checked. Nothing needs action.",
     confirm: "Confirm payment", vacant: "Find a new tenant", renewal: "Ask about renewal", early: "Find a tenant early",
     yourStep: "Your turn · {step}", reReport: "Waiting for the tenant{name} to submit payment details again", overdueTurn: "Waiting for the tenant{name} to pay",
-    reported: "Reported · awaiting confirmation", vacantBadge: "Vacant", earlyBadge: "Available soon",
+    reported: "Payment details submitted · awaiting confirmation", vacantBadge: "Vacant", earlyBadge: "Available soon",
     vacantDays: "Vacant for {days} days", vacantRent: "Missing {amount} per month",
     renewalDate: "Lease ends {date}", renewalDays: "Ends in {days} days", departureDate: "Moving out {date}", overdueRent: "Rent for month {month}, {amount}", overdueOpen: "Overdue, unpaid {amount}", declined: "{name} is not renewing",
     overdue: "{days} days overdue", more: "See all {count} items",
