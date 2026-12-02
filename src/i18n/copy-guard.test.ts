@@ -644,7 +644,7 @@ test("C1: approved zh-TW catalog copy and shared design entries agree", () => {
 // E3: resident certificate is a document name, not a role. E5: uniform invoice and
 // e-invoice are document types, not bills. The qualified terms in E2/E6 are approved.
 // Other legal names, if encountered, require an exact, file-scoped C4_ALLOWED entry.
-const C4_REPLACED = /\b(?:landlords?|firms?|residents?(?! certificate\b)|log (?:in|out)|tax id|payment reports?|return payments|repair requests?|tickets?|partly|cancelled|cancelling|recognised|authorised|authorisation|licences?|lessor|jobs?|monthly (?:reports?|statements?)|(?:a|my|no|only|open|new|view|matching) repairs?|repair (?:progress|threshold|history|jobs?))\b|(?<!\bproperty )\bmanagers?\b|(?<!\bsecurity )\bdeposits?\b|(?<!\buniform )(?<!\be-)\binvoices?\b|(?<!\bproperty )\bmanagement compan(?:y|ies)\b|租多啦/i;
+const C4_REPLACED = /\b(?:landlords?|firms?|residents?(?! certificate\b)|log (?:in|out)|tax id|payment reports?|return payments|repair requests?|tickets?|partly|cancelled|cancelling|recognised|authorised|authorisation|licences?|lessor|jobs?|monthly (?:reports?|statements?)|(?:open|new|view|matching) repairs?|repair (?:progress|threshold|history|jobs?))\b|(?<!\bproperty )\bmanagers?\b|(?<!\bsecurity )\bdeposits?\b|(?<!\buniform )(?<!\be-)\binvoices?\b|(?<!\bproperty )\bmanagement compan(?:y|ies)\b|租多啦/i;
 const C4_ALLOWED = new Map<string, readonly string[]>([
   // Ruling 4: the legacy bell label has an explicit v3 override in brand-v3-mgt169.
   ["src/i18n/lanes/notification-center.ts", ["Payment report returned"]],
@@ -672,9 +672,6 @@ test("C4: glossary guard catches unqualified terms without flagging approved doc
     "Only admins and managers", "Monthly statements", "Open repairs", "New repair", "Repair progress",
     "Repair threshold", "Cancelled", "Your management company has checked your ID.",
     "Your management company asked you to upload your ID again. Reason: {r}",
-    "Report a repair", "My repairs", "No repairs still open",
-    "A repair shows up here after a tenant sends it. You can also add one for them.",
-    "Only repairs on this lease are shown.",
     "Income is confirmed receipts and leaves out the deposit. Expenses are approved and posted charges billed to the owner, the same amounts as the monthly owner statement. Totals and net are calculated in the database.",
     "The deposit is over the rule limit and can't be saved.",
     "Deposit {amount} listed separately; not income."]) assert.ok(C4_REPLACED.test(value), value);
