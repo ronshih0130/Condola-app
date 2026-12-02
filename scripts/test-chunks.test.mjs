@@ -1,10 +1,10 @@
 // LPQ-77: the test:unit chunk runner and the mounted-browser layout of test:unit.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync, chmodSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync, chmodSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, basename } from "node:path";
 import test from "node:test";
 import { runAll, splitChunks, splitCommand, poolSize } from "./test-chunks.mjs";
 
@@ -39,7 +39,7 @@ function harness() {
   const timers = new Map(), children = [], kills = [], logs = [], gone = new Set(), probes = [];
   const signals = new EventEmitter();
   const options = {
-    signals, now: () => time, timeoutMs: 180000, parallelism: () => 3,
+    signals, env: {}, now: () => time, timeoutMs: 180000, parallelism: () => 3,
     setTimer(fn, delay) { const key = ++id; timers.set(key, { at: time + delay, fn }); return key; },
     clearTimer(key) { timers.delete(key); },
     kill(pid, signal) {
@@ -50,13 +50,17 @@ function harness() {
     },
     log(line) { logs.push(line); },
     spawnImpl(command, args, spawnOptions) {
-      assert.deepEqual(spawnOptions, { detached: true, stdio: ["ignore", "pipe", "pipe"] });
+      if (!options.env.TEST_DIAG_DIR) {
+        assert.deepEqual(spawnOptions, { detached: true, stdio: ["ignore", "pipe", "pipe"] });
+      } else {
+        assert.deepEqual({ detached: spawnOptions.detached, stdio: spawnOptions.stdio }, { detached: true, stdio: ["ignore", "pipe", "pipe"] });
+      }
       const child = new EventEmitter();
       child.pid = children.length + 100;
       child.stdout = new EventEmitter();
       child.stderr = new EventEmitter();
       child.stdout.destroy = child.stderr.destroy = () => {};
-      children.push({ command, args, child });
+      children.push({ command, args, child, spawnOptions });
       return child;
     },
   };
@@ -227,6 +231,290 @@ test("delayed escalation probes again and sends SIGKILL only to a surviving grou
     assert.deepEqual(h.kills, groupGone ? [[100, "SIGTERM"]] : [[100, "SIGTERM"], [100, "SIGKILL"]]);
     assert.equal(h.timers.size, 0);
   }
+});
+
+// Inject native helper responses, including fields that must NEVER be persisted.
+const forbidden = ["fake-multiline-first", "fake-multiline-second", "https://user:pass@", "ghp_", "sk-", "AKIA", process.cwd(), "fake-env-value"];
+const sensitive = forbidden.join("\n");
+const sampleOutput = `Analysis of sampling node
+Path: ${process.cwd()}/node
+Arguments: ${sensitive}
+Call graph:
+    200 Thread_123 DispatchQueue_fake-env-value
+    + 200 node::NodeMainInstance::Run()  (in node) + 11  [0x1234]
+    +   200 v8::internal::Execution::Call(v8::Isolate*)  (in node) + 20  [0x1235]
+    +     200 uv_run  (in node) + 40  [0x1236] (${process.cwd()}/source.cc:1)
+    +     200 ${sensitive.replaceAll("\n", " ")}  (in node) + 40  [0x1237]
+    +     200 ???  (in <unknown binary>)  [0x1238]
+
+Total number in stack (recursive counted multiple, when >=5):
+    200 fake-env-value
+Binary Images:
+    ${sensitive}
+`;
+
+function diagnosticHarness({ hangPs = false, hangSample = false } = {}) {
+  const h = harness();
+  const helpers = [], signals = [], files = new Map(), temp = new Set(), dirs = [];
+  Object.assign(h.options, {
+    env: { TEST_DIAG_DIR: "/fake/diag dir", NODE_OPTIONS: "--no-warnings" },
+    io: {
+      mkdirSync(path) { dirs.push(path); },
+      mkdtempSync(path) { const dir = path + "unique"; temp.add(dir); return dir; },
+      rmSync(path) { temp.delete(path); },
+      writeFileSync(path, body) { files.set(basename(path), body); },
+      existsSync(path) { return path === "/usr/bin/sample"; },
+      lstatSync() { return { isFile: () => true, size: Buffer.byteLength(sampleOutput) }; },
+      readFileSync() { return sampleOutput; },
+    },
+    signalPid(pid, signal) { signals.push([pid, signal]); },
+    diagnosticSpawn(command, args) {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stdout.destroy = () => {};
+      child.kill = signal => { child.killed = signal; };
+      child.unref = () => {};
+      helpers.push({ command, args, child });
+      const respond = body => queueMicrotask(() => {
+        if (child.killed) return;
+        child.stdout.emit("data", Buffer.from(body));
+        child.emit("close", 0);
+      });
+      if (command === "/bin/ps" && !hangPs) {
+        // pid 103 is a Node grandchild with scrubbed env; no diagnostic signal
+        // is safe for it. comm, unlike command, does not request argv.
+        assert.ok(args.includes("pid=,ppid=,pgid=,etime=,stat=,comm="));
+        assert.ok(args.includes("-c"));
+        respond(`100 1 100 03:00 S ${process.cwd()}/path with spaces/node\n101 100 100 03:00 S node\n102 100 100 03:00 S /bin/sh\n103 101 100 00:01 S node\n200 1 200 00:01 S node\n`);
+      } else if (command === "/usr/bin/sample" && !hangSample) respond(sampleOutput);
+      return child;
+    },
+  });
+  return { ...h, helpers, signals, files, temp, dirs };
+}
+
+function assertNoSecrets(body) {
+  for (const value of forbidden) assert.ok(!body.includes(value), "unexpected field in saved diagnostics");
+}
+
+test("timeout diagnostics allowlist process metadata and native call graph; never signal individual pids", async t => {
+  const h = diagnosticHarness();
+  // Intercept real PID signalling too, so a regression cannot signal a real
+  // process that happens to have one of the synthetic PIDs.
+  t.mock.method(process, "kill", (pid, signal) => { h.signals.push([pid, signal]); });
+  const running = runAll(["node", join(process.cwd(), "hang.test.mjs")], h.options);
+  assert.equal(Object.hasOwn(h.children[0].spawnOptions, "env"), false);
+  assert.equal(h.dirs.length, 0);
+  assert.equal(h.temp.size, 0);
+  assert.equal(h.helpers.length, 0);
+  h.advance(180000);
+  assert.equal(h.kills.length, 0, "no TERM before diagnostics");
+  await h.flush();
+  assert.deepEqual(h.signals, [], "not even the scrubbed-env grandchild is signalled");
+  assert.deepEqual(h.helpers.filter(x => x.command === "/usr/bin/sample").map(x => x.args[0]), ["100", "101", "103"]);
+  assert.deepEqual(h.kills, [[100, "SIGTERM"]]);
+  assert.match(h.files.get("processes.txt"), /100 1 100 03:00 S node/);
+  assert.match(h.files.get("processes.txt"), /103 101 100 00:01 S node/);
+  assert.match(h.files.get("processes.txt"), /hang\.test\.mjs/);
+  assert.doesNotMatch(h.files.get("processes.txt"), /200 1 200/);
+  for (const pid of [100, 101, 103]) {
+    const graph = h.files.get(`${pid}.sample.txt`);
+    assert.match(graph, /node::NodeMainInstance::Run/);
+    assert.match(graph, /v8::internal::Execution::Call/);
+    assert.match(graph, /uv_run/);
+    assert.doesNotMatch(graph, /Binary Images|Path:|Arguments:|DispatchQueue|0x1234|\(in node\)/);
+  }
+  assert.deepEqual([...h.files.keys()].sort(), ["100.sample.txt", "101.sample.txt", "103.sample.txt", "processes.txt"]);
+  for (const data of h.files.values()) assertNoSecrets(data);
+  assert.equal(h.temp.size, 0);
+  h.gone.add(100);
+  await h.close(0, 0);
+  assert.equal((await running).results[0].code, 124, "late exit 0 still fails");
+  assert.equal(h.timers.size, 0);
+});
+
+test("timeout diagnosis is bounded even when process listing or native samples hang", async () => {
+  for (const failure of [{ hangPs: true, hangSample: true }, { hangSample: true }]) {
+    const h = diagnosticHarness(failure);
+    const running = runAll(["node", "hang.test.mjs", "later.test.mjs"], { ...h.options, parallelism: () => 1 });
+    h.advance(180000);
+    await h.flush();
+    if (failure.hangPs) {
+      h.advance(1999);
+      assert.deepEqual(h.kills, []);
+      h.advance(1);
+      await h.flush();
+      assert.match(h.files.get("processes.txt"), /ps executable listing unavailable/);
+      assert.equal(h.helpers.filter(x => x.command === "/usr/bin/sample").length, 0);
+      assert.deepEqual(h.kills, [[100, "SIGTERM"]]);
+      assert.ok(h.helpers.every(x => x.child.killed === "SIGKILL"));
+      h.advance(5000);
+      await h.flush();
+      await h.close(1);
+      assert.equal((await running).code, 1);
+      assert.equal(h.timers.size, 0);
+      continue;
+    } else {
+      h.advance(9999);
+    }
+    assert.deepEqual(h.kills, []);
+    h.advance(1);
+    assert.deepEqual(h.kills, [[100, "SIGTERM"]]);
+    await h.flush();
+    assert.ok(h.helpers.filter(x => failure.hangPs || x.command === "/usr/bin/sample").every(x => x.child.killed === "SIGKILL"));
+    assert.deepEqual(h.signals, []);
+    assert.equal(h.temp.size, 0);
+    h.advance(5000);
+    await h.flush();
+    assert.deepEqual(h.kills, [[100, "SIGTERM"], [100, "SIGKILL"]]);
+    await h.close(1);
+    assert.equal((await running).code, 1);
+    assert.equal(h.timers.size, 0);
+  }
+});
+
+test("passing files with diagnostics enabled create no directories, helpers or artifacts", async () => {
+  const h = diagnosticHarness();
+  const running = runAll(["node", "pass.test.mjs"], h.options);
+  await h.close(0);
+  assert.equal((await running).code, 0);
+  assert.equal(h.dirs.length, 0);
+  assert.equal(h.temp.size, 0);
+  assert.equal(h.helpers.length, 0);
+  assert.equal(h.files.size, 0);
+});
+
+test("an interruption cancels in-flight diagnostics and preserves existing signal escalation", async () => {
+  const h = diagnosticHarness({ hangPs: true });
+  const running = runAll(["node", "hang.test.mjs", "later.test.mjs"], { ...h.options, parallelism: () => 1 });
+  h.advance(180000);
+  assert.equal(h.kills.length, 0);
+  h.options.signals.emit("SIGINT");
+  assert.deepEqual(h.kills, [[100, "SIGTERM"]]);
+  assert.ok(h.helpers.every(x => x.child.killed === "SIGKILL"));
+  h.options.signals.emit("SIGTERM");
+  assert.deepEqual(h.kills, [[100, "SIGTERM"], [100, "SIGKILL"]]);
+  assert.equal((await running).code, 130);
+  assert.equal(h.children.length, 1);
+  assert.equal(h.timers.size, 0);
+});
+
+test("interrupting hung native samples kills helpers and removes private staging", async () => {
+  const h = diagnosticHarness({ hangSample: true });
+  const running = runAll(["node", "hang.test.mjs"], h.options);
+  h.advance(180000);
+  await h.flush();
+  assert.equal(h.temp.size, 1);
+  assert.equal(h.helpers.filter(x => x.command === "/usr/bin/sample").length, 3);
+  h.options.signals.emit("SIGINT");
+  h.options.signals.emit("SIGTERM");
+  await h.flush();
+  assert.equal((await running).code, 130);
+  assert.deepEqual(h.kills, [[100, "SIGTERM"], [100, "SIGKILL"]]);
+  assert.ok(h.helpers.filter(x => x.command === "/usr/bin/sample").every(x => x.child.killed === "SIGKILL"));
+  assert.equal(h.temp.size, 0);
+  assert.deepEqual([...h.files.keys()], ["processes.txt"]);
+  assert.equal(h.timers.size, 0);
+});
+
+test("diagnostics off leaves NODE_OPTIONS untouched and runs no helpers", async () => {
+  const h = diagnosticHarness();
+  h.options.env = { NODE_OPTIONS: "--no-warnings" };
+  const running = runAll(["node", "hang.test.mjs"], h.options);
+  assert.equal(Object.hasOwn(h.children[0].spawnOptions, "env"), false);
+  h.advance(180000);
+  assert.deepEqual(h.kills, [[100, "SIGTERM"]]);
+  assert.equal(h.helpers.length, 0);
+  assert.equal(h.dirs.length, 0);
+  h.gone.add(100);
+  await h.close(0, null, "SIGTERM");
+  assert.equal((await running).code, 1);
+});
+
+test("real run: reports and SIGUSR2 behave normally; timeout artifacts are allowlisted", { timeout: 30000 }, t => {
+  const dir = mkdtempSync(join(tmpdir(), "lpq77-diag-"));
+  try {
+    const diag = join(dir, "diagnostics with spaces");
+    const reportFile = join(dir, "report.test.mjs");
+    const signalFile = join(dir, "signal.test.mjs");
+    const hangFile = join(dir, "hang.test.mjs");
+    writeFileSync(reportFile, `import assert from "node:assert/strict";
+      process.chdir(${JSON.stringify(dir)});
+      assert.equal(process.report.reportOnSignal, false);
+      assert.ok(process.report.writeReport());
+    `);
+    writeFileSync(signalFile, `import assert from "node:assert/strict";
+      assert.equal(process.report.reportOnSignal, false);
+      const received = new Promise((resolve, reject) => {
+        const deadline = setTimeout(() => reject(new Error("SIGUSR2 not received")), 1000);
+        process.once("SIGUSR2", () => { clearTimeout(deadline); resolve(); });
+      });
+      process.kill(process.pid, "SIGUSR2");
+      await received;
+    `);
+    writeFileSync(hangFile, `import { spawn } from "node:child_process";
+      spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", ${JSON.stringify(sensitive)}], { env: {}, stdio: "ignore" });
+      setInterval(() => {}, 1000);
+    `);
+    const run = (...files) => spawnSync(process.execPath, ["scripts/test-chunks.mjs", process.execPath, ...files], {
+      // The fixture intentionally writes a normal report. Give it only
+      // synthetic environment data, not the invoking shell's credentials.
+      env: { NODE_OPTIONS: "", TEST_FILE_TIMEOUT_S: "2", TEST_DIAG_DIR: diag, SYNTHETIC_DIAG_SECRET: "fake-env-value" },
+      encoding: "utf8", timeout: 22000, stdio: "pipe",
+    });
+    const passing = run(reportFile, signalFile);
+    assert.equal(passing.status, 0, passing.stderr);
+    assert.equal(existsSync(diag), false, "passing runs leave no diagnostic directory");
+    const failure = run(hangFile);
+    assert.equal(failure.status, 1, failure.stderr);
+    assert.match(failure.stderr, /TIMEOUT after 2s/);
+    const folder = join(diag, readdirSync(diag)[0]);
+    const entries = readdirSync(folder);
+    assert.ok(entries.includes("processes.txt"));
+    const listing = readFileSync(join(folder, "processes.txt"), "utf8");
+    if (!listing.includes("ps executable listing unavailable")) {
+      assert.ok(listing.split("\n").filter(row => /^\d+ .* node(?:js)?$/.test(row)).length >= 2, "runner and scrubbed-env grandchild listed");
+    }
+    assert.ok(entries.every(name => name === "processes.txt" || /^\d+\.sample\.txt$/.test(name)));
+    for (const name of entries) assertNoSecrets(readFileSync(join(folder, name), "utf8"));
+    // A successful sample with an unrecognized shape is a regression, not
+    // an OS permissions failure that the sandbox can excuse.
+    assert.doesNotMatch(failure.stderr, /no recognized native call graph/);
+    if (!entries.some(name => name.endsWith(".sample.txt"))) t.diagnostic("native sample unavailable (platform or process-inspection permissions); injected samples cover parsing");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("Node and tsx run successful tests unchanged with diagnostics enabled", { timeout: 25000 }, t => {
+  const dir = mkdtempSync(join(tmpdir(), "lpq77-diag-pass-"));
+  try {
+    const file = join(dir, "pass.test.mjs");
+    const fileTs = join(dir, "pass.test.ts");
+    const source = 'import test from "node:test"; import assert from "node:assert/strict"; test("unchanged", () => assert.equal(2 + 2, 4));';
+    writeFileSync(file, source);
+    writeFileSync(fileTs, source);
+    for (const cmd of [[process.execPath, "--test", file], [process.execPath, "--import", "tsx", "--test", fileTs], [process.execPath, "node_modules/.bin/tsx", "--test", fileTs]]) {
+      const env = { ...process.env, TEST_DIAG_DIR: "", TEST_FILE_TIMEOUT_S: "10" };
+      delete env.NODE_TEST_CONTEXT;
+      const run = diag => spawnSync(process.execPath, ["scripts/test-chunks.mjs", ...cmd], {
+        env: { ...env, TEST_DIAG_DIR: diag },
+        encoding: "utf8", timeout: 15000, stdio: "pipe",
+      });
+      const baseline = run("");
+      const enabled = run(join(dir, "diag"));
+      // The local agent sandbox may deny tsx CLI's Unix socket, independently
+      // of timeout diagnostics. Verify that enabling diagnostics changes neither result.
+      if (cmd.includes("node_modules/.bin/tsx") && /listen EPERM: operation not permitted.*tsx-.*\.pipe/.test(baseline.stderr)) {
+        assert.equal(enabled.status, baseline.status);
+        assert.match(enabled.stderr, /listen EPERM: operation not permitted.*tsx-.*\.pipe/);
+        t.diagnostic("tsx CLI execution blocked by sandbox IPC; Node --import tsx tests passed");
+      } else {
+        assert.equal(baseline.status, 0, baseline.stderr);
+        assert.equal(enabled.status, 0, enabled.stderr);
+        assert.match(enabled.stderr, /ok 1 - unchanged/);
+      }
+      assert.equal(existsSync(join(dir, "diag")), false);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 const scriptWords = command => command.split(/\s+/).map(word => word === "'&&'" ? "&&" : word);
