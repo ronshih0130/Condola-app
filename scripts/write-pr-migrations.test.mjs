@@ -67,6 +67,12 @@ test("migration manifest includes every changed SQL file and classifies unsafe c
     assert.match(sa25, /\| A \| no \|/);
     assert.match(sa25, /app\.line_session_lineage_guard/);
     assert.match(sa25, /with no owner rows \(owner adoption OFF everywhere\) every existing LINE and Email result is unchanged/i);
+    // B-135 option (c): the CHECK and two writer redefinitions are not add-only.
+    const b135 = manifest.split("\n").find(line => line.startsWith("| 20261202090000_b135_deposit_custodian.sql |"));
+    assert.ok(b135);
+    assert.match(b135, /\| A \| no \|/);
+    assert.match(b135, /no default or backfill/);
+    assert.match(b135, /app\.b011_receipt_write and app\.b011_receipt_void/);
     // B-041 S-a2.4: shadow-mode read-only accessors; new EXECUTE grants are not add-only.
     const sa24 = manifest.split("\n").find(line => line.startsWith("| 20261130140000_b041_sa2_4_session_context.sql |"));
     assert.ok(sa24);
