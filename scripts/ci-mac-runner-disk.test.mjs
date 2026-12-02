@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -18,10 +19,11 @@ import { test } from 'node:test';
 
 const script = fileURLToPath(new URL('./ci-mac-runner-disk.sh', import.meta.url));
 const source = readFileSync(script, 'utf8');
+const shardScript = fileURLToPath(new URL('./ci-rls-shards.sh', import.meta.url));
 const workflow = readFileSync(new URL('../.github/workflows/ci-shadow.yml', import.meta.url), 'utf8');
 
 function fixture(t, runnerInsideHome = false) {
-  const root = mkdtempSync(join(tmpdir(), 'ci-mac-runner-disk-'));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'ci-mac-runner-disk-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
   const home = runnerInsideHome ? join(root, 'Users', 'ron') : join(root, 'home');
@@ -44,7 +46,8 @@ printf '%s\n' "$@" > "$DF_LOG"
 printf '%s\n' "$DF_OUTPUT"
 exit "$DF_STATUS"
 `, { mode: 0o755 });
-  writeFileSync(join(bin, 'pg_ctl'), '#!/bin/bash\nexit 0\n', { mode: 0o755 });
+  const pgLog = join(root, 'pg.log');
+  writeFileSync(join(bin, 'pg_ctl'), '#!/bin/bash\nprintf "%s\\n" "$*" >> "$PG_LOG"\nexit 0\n', { mode: 0o755 });
 
   const env = {
     ...process.env,
@@ -53,6 +56,7 @@ exit "$DF_STATUS"
     HOME: home,
     PATH: `${bin}:${process.env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin'}`,
     PG_BIN: bin,
+    PG_LOG: pgLog,
     DF_LOG: dfLog,
     DF_OUTPUT: dfOutput('10485760'),
     DF_STATUS: '0',
@@ -78,7 +82,7 @@ exit "$DF_STATUS"
     assert.equal(readFileSync(dfLog, 'utf8'), `-kP\n${volume}\n`);
   }
 
-  return { root, work, runnerTemp, workspace, home, run, bash, expectDfVolume };
+  return { root, work, runnerTemp, workspace, home, bin, pgLog, run, bash, expectDfVolume };
 }
 
 function expectStatus(result, expected) {
@@ -620,4 +624,171 @@ test('Pre-job cleanup: fails when available space is below 10 GiB', (t) => {
   expectStatus(result, 1);
   assert.match(result.stdout, /Insufficient disk space/);
   expectDfVolume(workspace);
+});
+
+test('cleanup stops all shard clusters by datadir and removes only their data/socket dirs', (t) => {
+  const { runnerTemp, run, pgLog } = fixture(t);
+  const dataDirs = [join(runnerTemp, 'condola-pg16-data'), join(runnerTemp, 'condola-pg16-data-s1'), join(runnerTemp, 'condola-pg16-data-s2')];
+  const sockDirs = [join(runnerTemp, 'condola-pg16-sock'), join(runnerTemp, 'condola-pg16-sock-s1'), join(runnerTemp, 'condola-pg16-sock-s2')];
+  for (const path of [...dataDirs, ...sockDirs]) mkdirSync(path);
+  const unrelated = join(runnerTemp, 'unrelated');
+  mkdirSync(unrelated);
+  expectStatus(run(['cleanup']), 0);
+  assert.deepEqual(readFileSync(pgLog, 'utf8').trim().split('\n').sort(), dataDirs.map(path => `-D ${path} -m immediate stop`).sort());
+  for (const path of [...dataDirs, ...sockDirs]) assert.equal(existsSync(path), false);
+  assert.equal(existsSync(unrelated), true);
+});
+
+test('shard stop preserves shard zero for later CI steps', (t) => {
+  const { runnerTemp, bash, pgLog } = fixture(t);
+  const primary = join(runnerTemp, 'condola-pg16-data');
+  const shard = join(runnerTemp, 'condola-pg16-data-s1');
+  const socket = join(runnerTemp, 'condola-pg16-sock-s1');
+  for (const path of [primary, shard, socket]) mkdirSync(path);
+  expectStatus(bash([shardScript, 'stop']), 0);
+  assert.equal(existsSync(primary), true);
+  assert.equal(existsSync(shard), false);
+  assert.equal(existsSync(socket), false);
+  assert.equal(readFileSync(pgLog, 'utf8').trim(), `-D ${shard} -m immediate stop`);
+});
+
+for (const command of ['cleanup', 'stop-shards']) {
+  test(`${command} refuses a shard datadir symlink into HOME before touching any cluster`, (t) => {
+    const { runnerTemp, home, run, pgLog } = fixture(t);
+    const canary = join(home, 'important.txt');
+    const data = join(runnerTemp, 'condola-pg16-data-s1');
+    const link = join(runnerTemp, 'condola-pg16-data-s2');
+    mkdirSync(data);
+    writeFileSync(canary, 'preserve');
+    symlinkSync(home, link);
+    const result = run([command]);
+    expectStatus(result, 1);
+    assert.match(result.stderr, /refusing.*HOME/i);
+    assert.equal(readFileSync(canary, 'utf8'), 'preserve');
+    assert.equal(existsSync(data), true);
+    assert.equal(lstatSync(link).isSymbolicLink(), true);
+    assert.equal(existsSync(pgLog), false);
+  });
+}
+
+for (const step of ['Pre-job cleanup', 'Post-job cleanup']) {
+  test(`${step}: stops and removes shard leftovers by datadir`, (t) => {
+    const { bash, runnerTemp, pgLog } = fixture(t);
+    const shards = ['-s1', '-s2'];
+    for (const suffix of shards) {
+      mkdirSync(join(runnerTemp, 'condola-pg16-data' + suffix));
+      mkdirSync(join(runnerTemp, 'condola-pg16-sock' + suffix));
+    }
+    expectStatus(bash(['-c', inlineRun(step)]), 0);
+    for (const suffix of shards) {
+      assert.equal(existsSync(join(runnerTemp, 'condola-pg16-data' + suffix)), false);
+      assert.equal(existsSync(join(runnerTemp, 'condola-pg16-sock' + suffix)), false);
+    }
+    assert.deepEqual(readFileSync(pgLog, 'utf8').trim().split('\n'), shards.map(suffix => `-D ${join(runnerTemp, 'condola-pg16-data' + suffix)} -m immediate stop`));
+  });
+
+  test(`${step}: refuses symlinked shard datadir, preserves HOME canary and prior shard`, (t) => {
+    const { bash, runnerTemp, home, pgLog } = fixture(t);
+    const canary = join(home, 'important.txt');
+    const data = join(runnerTemp, 'condola-pg16-data-s1');
+    const link = join(runnerTemp, 'condola-pg16-data-s2');
+    mkdirSync(data);
+    writeFileSync(canary, 'preserve');
+    symlinkSync(home, link);
+    const result = bash(['-c', inlineRun(step)]);
+    expectStatus(result, 1);
+    assert.match(result.stdout, /Refusing symlinked PostgreSQL path/);
+    assert.equal(readFileSync(canary, 'utf8'), 'preserve');
+    assert.equal(existsSync(data), true);
+    assert.equal(lstatSync(link).isSymbolicLink(), true);
+    assert.equal(existsSync(pgLog), false);
+  });
+}
+
+// Exercise orchestration with fake tools only; no actual database or TCP bind.
+function cloneFixture(t) {
+  const f = fixture(t);
+  const data = join(f.runnerTemp, 'condola-pg16-data');
+  const sock = join(f.runnerTemp, 'condola-pg16-sock');
+  mkdirSync(data);
+  mkdirSync(sock);
+  writeFileSync(join(data, 'seeded'), 'schema and seed');
+  // pg_ctl is already a recorder. Fake psql returns the actual expected
+  // datadir, and fake node returns the result of the exclusive-port probe.
+  writeFileSync(join(f.bin, 'psql'), `#!/bin/bash
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = -p ]; then port="$2"; shift; fi
+  shift
+done
+if [ "$port" = 25432 ]; then echo "$RUNNER_TEMP/condola-pg16-data";
+else echo "$RUNNER_TEMP/condola-pg16-data-s$((port-25432))"; fi
+`, { mode: 0o755 });
+  writeFileSync(join(f.bin, 'node'), '#!/bin/bash\n[ "$2" != "${OCCUPIED_PORT:-}" ]\n', { mode: 0o755 });
+  writeFileSync(join(f.bin, 'cp'), '#!/bin/bash\nif [ "$1" = -c ]; then exit 1; fi\nexec /bin/cp "$@"\n', { mode: 0o755 });
+  const envFile = join(f.runnerTemp, 'env');
+  const env = {
+    DATABASE_URL: 'postgres://condola:condola@127.0.0.1:25432/condola',
+    GITHUB_ENV: envFile,
+  };
+  return { ...f, data, sock, envFile, env };
+}
+
+test('clone stops primary before copy, falls back to ordinary copy, restarts on distinct ports and exports URLs without logging them', (t) => {
+  const { bash, data, sock, envFile, env, pgLog } = cloneFixture(t);
+  const result = bash([shardScript, 'clone', '3'], env);
+  expectStatus(result, 0);
+  for (let k = 1; k < 3; k++) {
+    assert.equal(readFileSync(join(data + '-s' + k, 'seeded'), 'utf8'), 'schema and seed');
+    assert.equal(existsSync(sock + '-s' + k), true);
+  }
+  const calls = readFileSync(pgLog, 'utf8').trim().split('\n');
+  assert.match(calls[0], / status$/);
+  assert.match(calls[1], / -m fast stop$/);
+  for (let k = 0; k < 3; k++) {
+    assert.ok(calls[k + 2].includes(`-p ${25432 + k} -k '${sock + (k ? '-s' + k : '')}'`), calls[k + 2]);
+    assert.match(calls[k + 2], /autovacuum_vacuum_insert_threshold=-1/);
+  }
+  assert.equal(readFileSync(envFile, 'utf8').trim().split('\n').length, 4);
+  assert.match(readFileSync(envFile, 'utf8'), /RLS_SHARDS=3/);
+  assert.match(readFileSync(envFile, 'utf8'), /DATABASE_URL_SHARD_2=.*:25434\/condola/);
+  assert.doesNotMatch(result.stdout + result.stderr, /postgres:\/\//);
+});
+
+test('occupied shard port fails before primary stop or copying', (t) => {
+  const { bash, data, env, envFile, pgLog } = cloneFixture(t);
+  const result = bash([shardScript, 'clone', '3'], { ...env, OCCUPIED_PORT: '25434' });
+  expectStatus(result, 1);
+  assert.match(result.stderr, /port 25434 is occupied/);
+  assert.doesNotMatch(readFileSync(pgLog, 'utf8'), / stop/);
+  assert.equal(existsSync(data + '-s1'), false);
+  assert.equal(existsSync(envFile), false);
+});
+
+test('stop refuses a symlinked shard socket even inside RUNNER_TEMP', (t) => {
+  const { runnerTemp, bash, pgLog } = fixture(t);
+  const target = join(runnerTemp, 'unrelated');
+  const socket = join(runnerTemp, 'condola-pg16-sock-s1');
+  const data = join(runnerTemp, 'condola-pg16-data-s1');
+  mkdirSync(target);
+  mkdirSync(data);
+  writeFileSync(join(target, 'keep'), 'preserve');
+  symlinkSync(target, socket);
+  const result = bash([shardScript, 'stop']);
+  expectStatus(result, 1);
+  assert.match(result.stderr, /refusing symlinked PostgreSQL path/);
+  assert.equal(readFileSync(join(target, 'keep'), 'utf8'), 'preserve');
+  assert.equal(existsSync(data), true);
+  assert.equal(existsSync(pgLog), false);
+});
+
+test('local harness rejects a nonempty RUNNER_TEMP before starting any cluster', (t) => {
+  const { runnerTemp, bash, pgLog } = fixture(t);
+  const canary = join(runnerTemp, 'keep');
+  writeFileSync(canary, 'preserve');
+  const harness = fileURLToPath(new URL('./ci-rls-shards-local.sh', import.meta.url));
+  const result = bash([harness]);
+  expectStatus(result, 1);
+  assert.match(result.stderr, /RUNNER_TEMP/);
+  assert.equal(readFileSync(canary, 'utf8'), 'preserve');
+  assert.equal(existsSync(pgLog), false);
 });
