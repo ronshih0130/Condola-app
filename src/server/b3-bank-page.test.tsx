@@ -53,6 +53,12 @@ test("R1-BANK labels/actions, exactly one solid primary, counts and upload scope
     { ...row, id: "bank3", candidates: sameDay, candidateState: bankCandidateState(sameDay) },
     { ...row, id: "bank4", candidates: [], candidateState: bankCandidateState([]) }];
   const html = renderToStaticMarkup(<View data={{ ...ready, rows }} locale="zh-TW" />);
+  // Spec-Change: copy audit Ruling 3, Z16. Localized labels, unchanged submitted codes.
+  assert.match(html, /<option value="iso">西元（例如 2026-11-01）<\/option>/);
+  assert.match(html, /<option value="roc">民國（例如 115\/11\/01）<\/option>/);
+  const english = renderToStaticMarkup(<View data={{ ...ready, rows }} locale="en" />);
+  assert.match(english, /<option value="iso">YYYY-MM-DD<\/option>/);
+  assert.match(english, /<option value="roc">ROC\/MM\/DD<\/option>/);
   // Spec-Change: hub tone-formal-r16.md § 第 16b 輪 (Ron 2026-11-30 「A 全部照建議改 (Recommended)」): pre-r16 3.0 strings, built pages too.
   for (const text of ["5 月銀行明細共 42 筆，36 筆已對帳，4 筆待你查看。", "三項皆相符，尚未確認", "有 2 筆可能", "同一天同金額有 2 筆", "沒有對得上的帳單", "確認配對", "不是此筆", "選一筆", "手動配對", "本組織未封存帳戶，不限月份。", "Synthetic memo", "INV-1", "2030-04"]) assert.ok(html.includes(text), text);
   assert.equal((html.match(/class="btn pri"/g) ?? []).length, 1);
@@ -78,7 +84,7 @@ test("loading and failure have no figures; retry preserves context; empty uses s
 
 test("decision UI keeps explicit reason, stored basis and payment target; no candidates disables confirmation", () => {
   const html = renderToStaticMarkup(<Decision row={row} locale="zh-TW" mode="match" onClose={() => {}} onSuccess={() => {}} />);
-  assert.match(html, /name="reason"[^>]*required/); assert.match(html, /建立建議時的依據/); assert.match(html, /日期相差 0 天/);
+  assert.match(html, /name="reason"[^>]*required/); assert.match(html, /建立建議時的依據：/); // Spec-Change: copy audit Ruling 3, Z15 assert.match(html, /日期相差 0 天/);
   assert.match(html, /value="suggestion:suggestion"/); assert.doesNotMatch(html, /btn pri|name="invoiceId"/);
   const empty = renderToStaticMarkup(<Decision row={{ ...row, candidates: [] }} locale="zh-TW" mode="match" onClose={() => {}} onSuccess={() => {}} />);
   assert.match(empty, /沒有對得上的帳單/); assert.match(empty, /<button class="btn" disabled="">確認配對/);

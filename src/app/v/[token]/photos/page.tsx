@@ -1,3 +1,4 @@
+import { repairPhotoLimitCopy } from "@/i18n/copy-limits";
 import { notFound } from "next/navigation";
 import { VendorLineMatchEntry } from "@/components/v3/vendor/line-match-entry";
 import { VendorTokenShell } from "@/components/v3/vendor/token-shell";
@@ -35,7 +36,7 @@ export default async function VendorCasePhotosPage({ params, searchParams }: {
     title={job.title} address={job.address} window={job.window} status="" reported={false} canReport={false}
     caseView={<VendorCasePhotos locale={prefs.locale} token={token} heading={heading}
       phase={phase === "before" ? "before" : "after"} value={loaded.state === "ready" ? loaded.value : null}
-      messages={{ size: t("i_photo_size"), type: t("i_photo_type"), heic: t("i_photo_heic"), limit: t("i_photo_limit") }} />}>
+      messages={{ size: t("i_photo_size"), type: t("i_photo_type"), heic: t("i_photo_heic"), limit: repairPhotoLimitCopy(t, false) }} />}>
     {null}
   </VendorTokenShell>;
 }

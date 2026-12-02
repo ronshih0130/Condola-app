@@ -149,6 +149,15 @@ function withoutR35ToMoney(source: string, rel: string) {
   return source.split("\n").map(line => line === exact ? "" : line).join("\n");
 }
 
+// Spec-Change: copy audit Ruling 3, Z6. Only these complete, Ron-approved
+// rent-received values are exempt from the substring 收租 (not the verb 收租).
+const C2_RENT_RECEIVED: Record<string, string> = {
+  s_08b662f: "報表內容：實收租金（依您確認的繳款）、代管費、代墊費用與收據。押金另列，不計入收入。",
+  s_d237544: "實收租金百分比",
+  i_fee_pct: "實收租金 {pct}%",
+  i_fee_hybrid: "實收租金 {pct}%，最低 {amount}",
+  i_w20: "屋主月結報表：實收租金、管理費、代墊支出、應付屋主。",
+};
 function hitsFor(words: string[]) {
   const hits: string[] = [];
   for (const file of sourceFiles()) {
@@ -159,6 +168,7 @@ function hitsFor(words: string[]) {
       for (const [key, value] of Object.entries(data)) {
         const rendered = String(value);
         for (const word of words) {
+          if (word === "收租" && rel === "src/i18n/zh-TW.json" && C2_RENT_RECEIVED[key] === rendered) continue;
           if (rendered.includes(word)) hits.push(`${rel} ${key}: ${word}`);
         }
       }
@@ -602,4 +612,30 @@ test("R16-TONE, mutation: a new violation fails unless it is added to a pending 
   const replaced = "src/i18n/zh-TW.json :: 還沒決定";
   assert.ok(R16_REPLACED.some(old => "還沒決定".includes(old)));
   assert.notDeepEqual([...R16_REPLACED_PENDING, replaced].sort(), [...R16_REPLACED_PENDING].sort());
+});
+
+// Spec-Change: copy audit Ruling 3, Z2, Z9, Z13, Z14
+test("C2 payment wording only warns for a positive payment below the recorded unpaid balance", async () => {
+  const { partialPaymentCopy, unpaidBalanceMinor } = await import("./copy-limits");
+  const { makeT } = await import("./index");
+  const t = makeT("zh-TW");
+  const balance = unpaidBalanceMinor([{status:"open", balance:"100000"}, {status:"partially_paid", balance:"50000"}, {status:"paid", balance:"999"}]);
+  assert.equal(balance, 150000);
+  assert.equal(partialPaymentCopy(t, "1499", balance, "TWD"), "此筆少於未繳餘額 NT$1,500，確認後仍有未繳餘額。");
+  for (const amount of ["1500", "1501", "0", "-1", "", "invalid"]) assert.equal(partialPaymentCopy(t, amount, balance, "TWD"), "");
+  const { errorText } = await import("./errors");
+  assert.equal(errorText(t, "errors.amountTooHigh"), "金額超過未結餘額。");
+});
+test("C2 signer and upload error copy resolves placeholders from role and real validator limits", async () => {
+  const { makeT } = await import("./index");
+  const { repairPhotoLimitCopy, idPhotoSizeVars } = await import("./copy-limits");
+  const { errorText } = await import("./errors");
+  const { PHOTO_LIMIT } = await import("../server/repair-rules");
+  const { MAX_PHOTO_BYTES } = await import("../lib/jpeg-size");
+  const t = makeT("zh-TW");
+  assert.equal(t("i_await_manager", { signer: t("i_firm_label") }), "待管理方簽署");
+  assert.equal(repairPhotoLimitCopy(t, false), `每次最多 1 張，每件報修合計最多 ${PHOTO_LIMIT} 張。`);
+  assert.equal(repairPhotoLimitCopy(t, true), `每次最多 ${PHOTO_LIMIT} 張，每件報修合計最多 ${PHOTO_LIMIT} 張。`);
+  assert.equal(idPhotoSizeVars.size, `${MAX_PHOTO_BYTES / 1024} KB`);
+  for (const key of ["errors.idPhoto", "errors.idPhotoType"]) assert.equal(errorText(t, key), `可上傳 JPG 或 PNG，每張 ${idPhotoSizeVars.size} 以內。`);
 });

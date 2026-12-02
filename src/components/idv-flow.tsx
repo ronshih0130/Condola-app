@@ -5,6 +5,7 @@ import { useRef, useState, type FormEvent } from "react";
 import { IdKeepNotice } from "./id-keep";
 import { IdPhotoError, prepareIdPhoto } from "@/lib/id-photo";
 import { idFileAllowed } from "@/lib/jpeg-size";
+import { idPhotoSizeVars } from "@/i18n/copy-limits";
 import {
   isValidIdNumber,
   maskIdNumber,
@@ -170,7 +171,7 @@ function Wizard({
     if (!file) return;
     const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
     if (!idFileAllowed(file.type, head)) {
-      setPhotoError(t("i_id_photo_type"));
+      setPhotoError(t("i_id_photo_type", idPhotoSizeVars));
       return;
     }
     queueRef.current.push({ slot, file });

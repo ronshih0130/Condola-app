@@ -24,7 +24,7 @@ export function PartnerConsentFields({ locale, documents, checked, authority, on
       {documents.map((doc) => (
         <section key={doc.doc_type} data-testid={`partner-document-${doc.doc_type}`}>
           <h2>{copy[doc.doc_type]}</h2>
-          <p>{copy.version}: {doc.version} · {copy.effective}: {doc.effective_date}</p>
+          <p>{copy.version}{locale === "zh-TW" ? "：" : ": "}{doc.version} · {copy.effective}{locale === "zh-TW" ? "：" : ": "}{doc.effective_date}</p>
           {doc.fallback ? <p>{copy.fallback} · {doc.locale}</p> : null}
           <a href={doc.full_text_url} target="_blank" rel="noopener">{copy.read}</a>
         </section>

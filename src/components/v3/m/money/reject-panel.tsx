@@ -21,7 +21,7 @@ import type { RejectReportResult } from "../../../../server/b169-reject";
 export function PayConfirmChoice({ locale, title, details, paymentId, returnTo, closeHref, doneHref, raceLine, confirmLabel, cancelLabel,
   confirmAction, submit = rejectReportAction }: {
   locale: Locale; title: string; details: React.ReactNode; paymentId: string; returnTo: string; closeHref: string; doneHref: string;
-  /** 「租客剛改了這筆回報，請重新整理再看一次。」 (i_pay_changed_by_tenant), passed in so the dictionary stays on the server. */
+  /** 「租客已修改此筆回報，請重新整理後查看。」 (i_pay_changed_by_tenant), passed in so the dictionary stays on the server. */
   raceLine: string; confirmLabel: string; cancelLabel: string;
   confirmAction: (formData: FormData) => void | Promise<void>;
   submit?: (input: unknown) => Promise<RejectReportResult>;

@@ -1,3 +1,4 @@
+import { repairPhotoLimitCopy } from "@/i18n/copy-limits";
 import { randomUUID } from "node:crypto";
 import { notFound } from "next/navigation";
 import Link from "next/link";
@@ -35,7 +36,7 @@ export default async function VendorEstimatePage({ params, searchParams }: {
     <TicketPhotoUpload ticketId="" label={t("i_repair_photo_add")} chooseLabel={t("i_repair_photo_choose")}
       hint={t("i_repair_photo_hint")} allowInternal={false}
       messages={{ size: t("i_photo_size"), type: t("i_photo_type"), heic: t("i_photo_heic"),
-        storage: t("i_photo_storage"), limit: t("i_photo_limit"), generic: t("i_generic"),
+        storage: t("i_photo_storage"), limit: repairPhotoLimitCopy(t, false), generic: t("i_generic"),
         internal: t("i_repair_internal"), wait: t("i_repair_upload_wait"), failed: t("i_repair_photo_failed") }}
       signPath="/api/vendor-jobs/photos/sign" confirmPath="/api/vendor-jobs/photos/confirm" extra={{ token }} />
     <EstimateForm key={context.headId ?? "first"} token={token} requestId={randomUUID()}

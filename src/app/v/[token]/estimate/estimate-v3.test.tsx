@@ -1,3 +1,4 @@
+import { repairPhotoLimitCopy } from "@/i18n/copy-limits";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -38,6 +39,8 @@ async function page(scenario: PageScenario) {
     "@/server/vendor-estimates": { vendorEstimateContext: async () => {
       calls.push("context"); if (scenario.context instanceof Error) throw scenario.context; return scenario.context === undefined ? context : scenario.context;
     } },
+    // Spec-Change: copy audit Ruling 3, Z13
+    "@/i18n/copy-limits": { repairPhotoLimitCopy },
     "@/i18n/vendor-estimates": { vendorEstimateCopy: { title: "廠商估價", back: "返回工單" } },
     "./estimate-form": { EstimateForm: (props: { context: unknown }) => { formContext = props.context; return <form data-testid="legacy-form" />; } },
     "@/components/ticket-photos": { TicketPhotoUpload: () => <div data-testid="legacy-upload" /> },

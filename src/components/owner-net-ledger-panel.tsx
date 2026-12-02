@@ -37,7 +37,7 @@ export function OwnerNetLedgerPanel({ view, locale, negativeLabel }: { view: Led
       <h2>{t.title}</h2>
       {latest ? (
         <>
-          <h3>{t.latest}: {t.version(latest.versionNo)}</h3>
+          <h3>{t.latest}{locale === "zh-TW" ? "：" : ": "}{t.version(latest.versionNo)}</h3>
           <table className="tbl">
             <tbody>
               {latest.lines.map((line) => (
@@ -64,8 +64,8 @@ export function OwnerNetLedgerPanel({ view, locale, negativeLabel }: { view: Led
               <td>{v.versionNo === 1 ? t.original : t.version(v.versionNo)}</td><td>{v.createdAt}</td><td>{v.actor ?? t.staffActor}</td>
               <td>{v.reason ?? '—'}{v.breakdown && (
                 <details><summary>{t.breakdown}</summary>
-                  <ul>{v.breakdown.lines.map((line) => <li key={line.key}>{t.lines[line.key] ?? line.key}: {line.amount}</li>)}
-                    <li>{v.breakdown.negative ? negativeLabel : t.net}: {v.breakdown.net}</li></ul>
+                  <ul>{v.breakdown.lines.map((line) => <li key={line.key}>{t.lines[line.key] ?? line.key}{locale === "zh-TW" ? "：" : ": "}{line.amount}</li>)}
+                    <li>{v.breakdown.negative ? negativeLabel : t.net}{locale === "zh-TW" ? "：" : ": "}{v.breakdown.net}</li></ul>
                 </details>)}</td>
             </tr>
           ))}

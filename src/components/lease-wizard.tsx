@@ -549,7 +549,7 @@ export function LeaseWizard({
             </div>
           </div>
           {billingEnabled ? <label className="radio"><input type="checkbox" checked={prorateFirst} onChange={(event) => setProrateFirst(event.currentTarget.checked)} /><span>{firstCopy.choice}</span></label> : null}
-          {firstPeriod ? <p data-testid="first-period-preview">{firstCopy.summary}: {money(firstPeriod.rentMinor / 100, firstPeriod.currency, locale)} · {firstCopy.period}: {firstPeriod.periodStart} – {firstPeriod.periodEnd} · {firstPeriod.prorated ? `${firstCopy.formula} (${firstPeriod.days} ${firstCopy.days})` : firstCopy.full}</p> : null}
+          {firstPeriod ? <p data-testid="first-period-preview">{firstCopy.summary}{locale === "zh-TW" ? "：" : ": "}{money(firstPeriod.rentMinor / 100, firstPeriod.currency, locale)} · {firstCopy.period}{locale === "zh-TW" ? "：" : ": "}{firstPeriod.periodStart} – {firstPeriod.periodEnd} · {firstPeriod.prorated ? `${firstCopy.formula} (${firstPeriod.days} ${firstCopy.days})` : firstCopy.full}</p> : null}
         </div>
       </div>
       <div hidden={step !== 4}>

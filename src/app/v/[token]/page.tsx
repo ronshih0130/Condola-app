@@ -1,3 +1,4 @@
+import { repairPhotoLimitCopy } from "@/i18n/copy-limits";
 import { VendorLineMatchEntry } from "@/components/v3/vendor/line-match-entry";
 import type { ReactNode } from "react";
 import { VendorTokenShell } from "@/components/v3/vendor/token-shell";
@@ -75,7 +76,7 @@ export default async function VendorJobPage({
     type: t("i_photo_type"),
     heic: t("i_photo_heic"),
     storage: t("i_photo_storage"),
-    limit: t("i_photo_limit"),
+    limit: repairPhotoLimitCopy(t, false),
     generic: t("i_generic"),
     internal: t("i_repair_internal"),
     wait: t("i_repair_upload_wait"),

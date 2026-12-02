@@ -1,3 +1,4 @@
+import { repairPhotoLimitCopy } from "@/i18n/copy-limits";
 import { notFound } from "next/navigation";
 import { VendorLineMatchEntry } from "@/components/v3/vendor/line-match-entry";
 import { VendorTokenShell } from "@/components/v3/vendor/token-shell";
@@ -30,7 +31,7 @@ export default async function VendorCaseDonePage({ params }: { params: Promise<{
   const loginEntry = await vendorLineEntryEnabled(token, true) ? <VendorLineMatchEntry token={token} /> : null;
   const caseCopy = vendorCaseCopy(prefs.locale);
   const view = done ? <VendorDoneForm locale={prefs.locale} token={token} company={done.company} photos={done.afterPhotos}
-    messages={{ size: t("i_photo_size"), type: t("i_photo_type"), heic: t("i_photo_heic"), limit: t("i_photo_limit") }} />
+    messages={{ size: t("i_photo_size"), type: t("i_photo_type"), heic: t("i_photo_heic"), limit: repairPhotoLimitCopy(t, false) }} />
     : <><CaseStyles /><div className="v-case-error" role="alert"><p>{caseCopy.readError}</p>
       <a className="v-token-secondary" href={`/v/${encodeURIComponent(token)}/done`}>{caseCopy.retry}</a></div></>;
   return <VendorTokenShell locale={prefs.locale} context={brand} loginEntry={loginEntry}

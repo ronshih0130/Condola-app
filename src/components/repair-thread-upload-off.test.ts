@@ -16,7 +16,8 @@ const golden = [
   '    type: t("i_photo_type"),',
   '    heic: t("i_photo_heic"),',
   '    storage: t("i_photo_storage"),',
-  '    limit: t("i_photo_limit"),',
+  // Spec-Change: copy audit Ruling 3, Z13
+  '    limit: repairPhotoLimitCopy(t, false),',
   '    generic: t("i_generic"),',
   '    internal: t("i_repair_internal"),',
   '    internalHint: t("i_repair_internal_hint"),',
