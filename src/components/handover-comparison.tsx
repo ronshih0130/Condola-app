@@ -32,7 +32,7 @@ function Phase({ phase, versions, leaseId, locale }: { phase: ComparisonVersion[
   const label = phase === "move_in" ? c.moveIn : c.moveOut;
   const stamp = (value: string) => `${new Intl.DateTimeFormat(locale, {dateStyle:"medium",timeStyle:"short",timeZone:"UTC"}).format(new Date(value))} (UTC)`;
   const url = photo ? `/api/handover/${encodeURIComponent(leaseId)}/${encodeURIComponent(photo.id)}` : "";
-  return <section role="group" className="card pad" aria-label={`${c.title}: ${label}`} data-testid={`comparison-${phase}`} style={{minWidth:0,overflowWrap:"anywhere"}}>
+  return <section role="group" className="card pad" aria-label={`${c.title}${locale === "zh-TW" ? "：" : ": "}${label}`} data-testid={`comparison-${phase}`} style={{minWidth:0,overflowWrap:"anywhere"}}>
     <h3>{label}</h3>
     {!version ? <p>{c.noVersion}</p> : <>
       <label className="f">{c.version}<select className="inp" value={version.id} onChange={event => { setSelectedVersion(event.target.value); setSelectedPhoto(""); }}>
@@ -44,8 +44,8 @@ function Phase({ phase, versions, leaseId, locale }: { phase: ComparisonVersion[
           {photos.map(f => <option key={`${version.id}:${f.id}`} value={`${version.id}:${f.id}`}>{f.name}</option>)}
         </select></label>
         <p>{c.uploaded} {c.by} {photo.uploader || c.unknown} {c.at} <time dateTime={photo.uploadedAt}>{stamp(photo.uploadedAt)}</time></p>
-        <PhotoImage key={key} url={url} alt={`${label}: ${c.alt} — ${photo.name}`} loading={c.loading} error={c.imageError}/>
-        <a href={url}>{c.download}: {photo.name}</a>
+        <PhotoImage key={key} url={url} alt={`${label}${locale === "zh-TW" ? "：" : ": "}${c.alt} — ${photo.name}`} loading={c.loading} error={c.imageError}/>
+        <a href={url}>{c.download}{locale === "zh-TW" ? "：" : ": "}{photo.name}</a>
       </>}
     </>}
   </section>;

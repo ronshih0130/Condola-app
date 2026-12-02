@@ -88,7 +88,7 @@ export function VendorDocumentsPanel({ token, initial, locale }: { token: string
   return (
     <main className="card pad" data-testid="vendor-documents">
       <h1>{t.title}</h1>
-      <p>{t.ticket}: {view.ticketNumber}</p>
+      <p>{t.ticket}{locale === "zh-TW" ? "：" : ": "}{view.ticketNumber}</p>
       <FixedDataForm key={view.profileVersion} profile={view.profile} version={view.profileVersion} pending={pending} locale={locale}
         save={(update, seal) => run(async () => {
           const attachment = seal ? await documentAttachment(seal, true) : undefined;
@@ -98,13 +98,13 @@ export function VendorDocumentsPanel({ token, initial, locale }: { token: string
         })} />
       <h2>{t.items}</h2>
       <ul>{view.items.map((i, n) => <li key={n}>{i.name} × {i.quantity}{i.unit ? ` ${i.unit}` : ''} · {group(String(i.amount_minor))}</li>)}</ul>
-      <p><strong>{t.total}: {group(view.totalMinor)}</strong></p>
+      <p><strong>{t.total}{locale === "zh-TW" ? "：" : ": "}{group(view.totalMinor)}</strong></p>
       {view.itemsUnavailable && <p role="status">{t.itemsUnavailable}</p>}
-      <p>{t.buyer}: {view.buyer.kind === 'owner' ? t.buyerOwner : t.buyerCompany}</p>
+      <p>{t.buyer}{locale === "zh-TW" ? "：" : ": "}{view.buyer.kind === 'owner' ? t.buyerOwner : t.buyerCompany}</p>
       {!view.buyer.titlePresent && <p role="status">{t.titleMissing}</p>}
       <h2>{t.paidTitle}</h2>
       {view.marks.length === 0 ? <p>{t.noMarks}</p> : <ul>{view.marks.map((m, n) => <li key={n}>{m.createdAt} · {group(m.amountMinor)}</li>)}</ul>}
-      <p>{t.paid}: {group(view.receivedMinor)} · {t.remaining}: {group(remaining.toString())}</p>
+      <p>{t.paid}{locale === "zh-TW" ? "：" : ": "}{group(view.receivedMinor)} · {t.remaining}{locale === "zh-TW" ? "：" : ": "}{group(remaining.toString())}</p>
       <p className="small muted">{t.partialNote}</p>
       <label>{t.recordLabel}<input className="inp" inputMode="numeric" value={amount} disabled={pending} onChange={(e) => setAmount(e.target.value.trim())} /></label>
       <button type="button" className="btn" disabled={pending} onClick={record}>{t.record}</button>
