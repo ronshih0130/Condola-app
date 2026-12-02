@@ -4,6 +4,12 @@ import { dirname, join, relative, sep } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { ticketRelayCopy } from "./lanes/brand-v3-ticket-relay";
+import { brandV3TenantPayCopy } from "./lanes/brand-v3-tenant-pay";
+import { vendorTokenCopy } from "./lanes/brand-v3-vendor-token";
+import { vendorCaseCopy } from "./lanes/brand-v3-vendor-case";
+import { moneyPageCopy } from "./lanes/brand-v3-money";
+import { tenantPaymentHistoryCopy } from "./tenant-payment-history";
 import r16ReplacedPending from "../../config/exemptions/r16-replaced-pending.json";
 import r16RulePending from "../../config/exemptions/r16-rule-pending.json";
 
@@ -328,7 +334,9 @@ test("tenant pages drop the LINE demo sentence and never say 示範, 測試模�
     .filter((entry) => entry.isFile() && entry.name.endsWith(".tsx"))
     .map((entry) => join(entry.parentPath ?? tenantDir, entry.name));
   assert.ok(files.some((file) => file.endsWith(`${join("t", "layout.tsx")}`)));
-  const keys = new Set<string>();
+  // Shared catalog values also reached through the common route or form, outside components/v3.
+  const keys = new Set<string>(["i_repair_save", "i_vlink_read_only", "im_tpl_r4", "date.roc",
+    "i_page_missing_title", "i_page_missing_body", "i_page_missing_home"]);
   for (const file of files) {
     const text = read(file);
     for (const word of banned) assert.equal(text.includes(word), false, `${file} ${word}`);
@@ -635,7 +643,10 @@ test("C1: approved zh-TW catalog copy and shared design entries agree", () => {
 
 // Copy audit C4, Ruling 3: E1–E14 apply to the 3.0 display vocabulary.
 // Match complete words in display literals, never keys, enum values or template variables.
-const C4_REPLACED = /\b(?:landlords?|firms?|residents?|log (?:in|out)|tax id|payment reports?|return payments|repair requests?|tickets?|partly|cancelled|cancelling|recognised|authorised|authorisation|licences?|lessor)\b|租多啦/i;
+// E3: resident certificate is a document name, not a role. E5: uniform invoice and
+// e-invoice are document types, not bills. The qualified terms in E2/E6 are approved.
+// Other legal names, if encountered, require an exact, file-scoped C4_ALLOWED entry.
+const C4_REPLACED = /\b(?:landlords?|firms?|residents?(?! certificate\b)|log (?:in|out)|tax id|payment reports?|return payments|repair requests?|tickets?|partly|cancelled|cancelling|recognised|authorised|authorisation|licences?|lessor|repair jobs?|monthly reports?)\b|(?<!\bsecurity )\bdeposits?\b|(?<!\buniform )(?<!\be-)\binvoices?\b|(?<!\bproperty )\bmanagement compan(?:y|ies)\b|租多啦/i;
 const C4_ALLOWED = new Map<string, readonly string[]>([
   // Ruling 4: the legacy bell label has an explicit v3 override in brand-v3-mgt169.
   ["src/i18n/lanes/notification-center.ts", ["Payment report returned"]],
@@ -652,20 +663,42 @@ const C4_G10 = new Set([
   "src/i18n/lanes/vendor-receipt.ts",
 ]);
 
+// Spec-Change: copy audit E2, E3, E4, E5, E6, E7
+test("C4: glossary guard catches unqualified terms without flagging approved document names", () => {
+  for (const value of ["Deposit received", "Refund deposits", "Outstanding invoice", "Invoices due",
+    "Contact the management company", "Management companies", "Monthly report", "Monthly reports",
+    "Resident", "Repair jobs", "Payment report"]) assert.ok(C4_REPLACED.test(value), value);
+  for (const value of ["Security deposit received", "Security deposits", "Uniform invoice",
+    "Businesses using uniform invoices", "e-invoice", "e-invoices", "Property management company",
+    "Property management companies", "Resident certificate", "Owner statement", "Repair work",
+    "Property manager", "Payment details"]) assert.equal(C4_REPLACED.test(value), false, value);
+});
+
 test("C4: 3.0 English lanes do not reintroduce replaced glossary terms", () => {
   const hits: string[] = [];
   const files = readdirSync(join(root, "src/i18n/lanes")).filter(name =>
-    /^brand-v3.*\.ts$/.test(name) && !/email|mail/.test(name) || ["notification-center.ts", "vendor-receipt.ts", "repair-owner-policy.ts", "repair-owner-override.ts"].includes(name),
+    /^brand-v3.*\.ts$/.test(name) && !/email|mail/.test(name) || ["notification-center.ts", "repair-owner-policy.ts", "repair-owner-override.ts"].includes(name),
   );
-  for (const name of files) {
-    const rel = "src/i18n/lanes/" + name;
+  const paths = [
+    ...files.map(name => "src/i18n/lanes/" + name),
+    "src/i18n/record-archive.ts",
+    "src/i18n/tenant-payment-history.ts",
+  ].sort();
+  for (const rel of paths) {
     if (C4_G10.has(rel)) continue;
     const source = ts.createSourceFile(rel, read(join(root, rel)), ts.ScriptTarget.Latest, true);
     function visit(node: ts.Node) {
+      // Conditional branches and block-bodied returns are also display values.
+      let expression = node;
+      while (expression.parent && (ts.isParenthesizedExpression(expression.parent) ||
+        (ts.isConditionalExpression(expression.parent) && expression.parent.condition !== expression))) {
+        expression = expression.parent;
+      }
+      const parent = expression.parent;
       if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateExpression(node)) &&
-        (ts.isPropertyAssignment(node.parent) && node.parent.initializer === node ||
-         ts.isArrowFunction(node.parent) && node.parent.body === node ||
-         ts.isArrayLiteralExpression(node.parent))) {
+        (ts.isPropertyAssignment(parent) && parent.initializer === expression ||
+         ts.isArrowFunction(parent) && parent.body === expression ||
+         ts.isReturnStatement(parent) || ts.isArrayLiteralExpression(parent))) {
         const value = ts.isTemplateExpression(node) ? node.getText(source).replace(/\$\{[^}]*\}/g, "") : node.text;
         // Exclude zh-TW values, not English sentences that accidentally include the Chinese brand.
         const english = value.replace(/租多啦/g, "");
@@ -680,11 +713,29 @@ test("C4: 3.0 English lanes do not reintroduce replaced glossary terms", () => {
   assert.deepEqual(hits, []);
 });
 
+// Spec-Change: copy audit E2, E4, E8
+test("C4: repair work, managing party and payment details preserve meaning", () => {
+  assert.equal(ticketRelayCopy("en").steps.do_repair, "Repair work");
+  assert.match(brandV3TenantPayCopy("en").editMax, /plus the amount in these payment details/);
+  assert.match(vendorTokenCopy("en").off, /update from the property management company/);
+  assert.match(vendorCaseCopy("en").duePreset, /The company admin set/);
+  assert.match(vendorCaseCopy("en").dueHelp, /the property management company will see it as overdue/);
+  const money = moneyPageCopy("en");
+  assert.equal(money.withdrawnLine, "Tenant withdrew their payment details · {date} {time}");
+  assert.equal(money.editedLine, "Tenant edited their payment details · {date} {time}");
+  assert.equal(money.other, "Payment details not linked to this month");
+  const history = tenantPaymentHistoryCopy("en");
+  assert.equal(history.pending, history.submitted);
+  assert.match(history.pending, /^Payment details submitted, awaiting confirmation/);
+  assert.match(history.unavailable, /^Payment details and bills are currently unavailable/);
+});
+
 test("C4: exact English sentence corrections and shared catalog parity", () => {
   const app = JSON.parse(read(join(root, "src/i18n/en.json"))) as Record<string, string>;
   const design = JSON.parse(read(join(root, "design/strings/en.json"))) as Record<string, string>;
   const expected = {
-    pm_pay_record: "Record payments, confirm payment details or send them back, and add charges.",
+    // Spec-Change: copy audit E15
+    pm_pay_record: "Record payments, confirm payment details or send them back, and add charges",
     i_mfa_required_err: "Your company requires two-step verification, so it cannot be turned off. Contact your company admin for help.",
     i_role_hint: "Invitations expire after 7 days. Pending invitations count toward your team size.",
     i_repair_internal_hint: "When selected, the tenant cannot see this and is not notified.",
@@ -706,14 +757,18 @@ test("C4: exact English sentence corrections and shared catalog parity", () => {
 // actual 3.0 components, not the whole catalog (which would violate Ruling 4).
 test("C4: directly referenced 3.0 catalog keys obey the English glossary", () => {
   const app = JSON.parse(read(join(root, "src/i18n/en.json"))) as Record<string, string>;
-  const keys = new Set<string>();
+  // Shared catalog values also reached through the common route or form, outside components/v3.
+  const keys = new Set<string>(["i_repair_save", "i_vlink_read_only", "im_tpl_r4", "date.roc",
+    "i_page_missing_title", "i_page_missing_body", "i_page_missing_home"]);
   const g10Component = /^src\/components\/v3\/(?:deposit|paper-contract|share|settlement-r3mo|topup)\//;
   for (const file of sourceFiles()) {
     const rel = relative(root, file);
-    if (!(rel.startsWith("src/components/v3/") || rel === "src/server/nav-v3.ts") || g10Component.test(rel)) continue;
+    if (!(rel.startsWith("src/components/v3/") || rel === "src/server/nav-v3.ts" ||
+      /^src\/i18n\/lanes\/brand-v3.*\.ts$/.test(rel)) || g10Component.test(rel) || C4_G10.has(rel)) continue;
     const source = ts.createSourceFile(rel, read(file), ts.ScriptTarget.Latest, true);
     function visit(node: ts.Node) {
       if (ts.isStringLiteral(node) && Object.hasOwn(app, node.text)) keys.add(node.text);
+      if (ts.isPropertyAccessExpression(node) && Object.hasOwn(app, node.name.text)) keys.add(node.name.text);
       ts.forEachChild(node, visit);
     }
     visit(source);

@@ -13,7 +13,7 @@ const copy = {
   en: {
     brand: "Condola · Vendor", context: "Hello {name} | Managed by: {company}", contextNoName: "Managed by: {company}",
     title: "This work order", status: "Status", address: "Address", appointment: "Agreed arrival",
-    off: "The workbench is not available yet. Handle this work order first, or wait for your company's update.",
+    off: "The workbench is not available yet. Handle this work order first, or wait for an update from the property management company.",
     hint: "Handle this work order first. Sign in to see all work orders.", report: "Report progress",
     workbench: "Workbench", notifications: "Notifications", navigation: "Vendor navigation",
     sheetTitle: "Sign in to see all open work orders",

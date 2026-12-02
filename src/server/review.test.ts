@@ -15,7 +15,7 @@ const SPEC_LABELS = [
   "Create, renew and end leases; send for signing",
   "See tenant phone numbers",
   // Spec-Change: copy audit E15
-  "Record payments, confirm payment details or send them back, and add charges.",
+  "Record payments, confirm payment details or send them back, and add charges",
   "Reverse or correct ledger entries",
   "Bank reconciliation",
   "View rent roll and owner statements",

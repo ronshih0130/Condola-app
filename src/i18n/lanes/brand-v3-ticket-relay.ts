@@ -72,7 +72,7 @@ const copy = {
       in_progress: "In progress",
       approve_estimate: "Approve",
       re_estimate: "Re-estimate",
-      do_repair: "Maintenance request",
+      do_repair: "Repair work",
       report_cost: "Report cost",
       confirm_cost: "Check cost",
     },
