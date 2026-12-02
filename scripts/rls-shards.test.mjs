@@ -173,3 +173,49 @@ test('spawn error counts as failure and other shards still run', async () => {
   finish(1);
   assert.equal((await running).code, 1);
 });
+
+test('single-shard URL and disposable checks fail closed before spawn', async () => {
+  for (const url of ['postgres://u:p@localhost:25432/condola',
+    'postgres://u:p@127.0.0.1:25433/condola', 'postgres://u:p@127.0.0.1:25432/other',
+    'postgres://u:p@127.0.0.1:25432/condola?host=other', 'not-a-url']) {
+    const shards = assignShards(sample.slice(0, 1), 1);
+    const { options, calls } = mockRun(shards);
+    options.spawnImpl = () => { calls.push('unexpected spawn'); throw new Error('unexpected spawn'); };
+    delete options.env.DATABASE_URL_SHARD_0;
+    options.env.DATABASE_URL = url;
+    await assert.rejects(runShards(shards, options), /Invalid shard|own disposable cluster/);
+    assert.equal(calls.length, 0);
+  }
+  const shards = assignShards(sample.slice(0, 1), 1);
+  const { options, calls } = mockRun(shards);
+  options.spawnImpl = () => { calls.push('unexpected spawn'); throw new Error('unexpected spawn'); };
+  delete options.env.CONDOLA_RLS_DISPOSABLE;
+  await assert.rejects(runShards(shards, options), /Disposable RLS environment required/);
+  assert.equal(calls.length, 0);
+});
+
+test('reserved ports anywhere in the range and overflowing ranges fail before spawn', async () => {
+  for (const [base, n] of [[5432, 1], [55432, 1], [5430, 3], [55430, 3], [60000, 5537]]) {
+    const shards = assignShards(sample.slice(0, 1), n);
+    const { options, calls } = mockRun(shards);
+    options.spawnImpl = () => { calls.push('unexpected spawn'); throw new Error('unexpected spawn'); };
+    options.env.RLS_PORT_BASE = String(base);
+    for (let k = 0; k < n; k++) options.env[`DATABASE_URL_SHARD_${k}`] = `postgres://u:p@127.0.0.1:${base + k}/condola`;
+    await assert.rejects(runShards(shards, options), /port range|RLS_PORT_BASE|reserved/i);
+    assert.equal(calls.length, 0);
+  }
+});
+
+test('child environment strips libpq overrides and all shard URL variables', async () => {
+  const shards = assignShards(sample.slice(0, 2), 2);
+  const { options, calls, finish } = mockRun(shards);
+  const names = ['PGHOST', 'PGHOSTADDR', 'PGPORT', 'PGSERVICE', 'PGSERVICEFILE',
+    'PGOPTIONS', 'PGDATABASE', 'PGUSER', 'PGPASSWORD', 'DATABASE_URL_SHARD_99'];
+  for (const name of names) options.env[name] = 'fixture';
+  const running = runShards(shards, options);
+  const leaked = calls.flatMap(({ opts }) => [...names, 'DATABASE_URL_SHARD_0', 'DATABASE_URL_SHARD_1'].filter(name => name in opts.env));
+  finish(0);
+  finish(1);
+  await running;
+  assert.deepEqual(leaked, []);
+});

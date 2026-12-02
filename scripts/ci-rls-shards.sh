@@ -2,11 +2,15 @@
 # Shared macOS PostgreSQL startup options and guarded offline cluster cloning.
 set -euo pipefail
 # Base port of the primary disposable cluster; shards use base+1.. . CI keeps
-# 25432 (never 5432); the local harness passes its own base so a local run can
+# 25432 (never 5432 or 55432); the local harness passes its own base so a local run can
 # never take a port a CI job on the same Mac needs.
 PORT_BASE="${RLS_PORT_BASE:-25432}"
-case "$PORT_BASE" in ''|*[!0-9]*) echo 'RLS_PORT_BASE must be numeric' >&2; exit 2;; esac
-[ "$PORT_BASE" -ge 1024 ] && [ "$PORT_BASE" -le 60000 ] && [ "$PORT_BASE" != 5432 ] || { echo 'RLS_PORT_BASE out of range' >&2; exit 2; }
+case "$PORT_BASE" in ''|0*|*[!0-9]*) echo 'RLS_PORT_BASE must be numeric' >&2; exit 2;; esac
+[ "${#PORT_BASE}" -le 5 ] && [ "$PORT_BASE" -ge 1024 ] && [ "$PORT_BASE" -le 60000 ] || { echo 'RLS_PORT_BASE out of range' >&2; exit 2; }
+RESERVED_PORTS=(5432 55432)
+for reserved in "${RESERVED_PORTS[@]}"; do
+    [ "$PORT_BASE" != "$reserved" ] || { echo 'RLS_PORT_BASE is reserved' >&2; exit 2; }
+done
 source "$(cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/ci-mac-runner-disk.sh"
 
 # Keep auto-ANALYZE enabled but disable ordinary VACUUM to avoid the lock
@@ -17,19 +21,47 @@ check_count() {
     case "$1" in
         ''|0*|*[!0-9]*) die 'RLS_SHARDS must be a positive integer' ;;
     esac
-    [ "${#1}" -le 5 ] && [ "$1" -le 40104 ] || die 'RLS_SHARDS exceeds available port range'
+    [ "${#1}" -le 5 ] && [ "$1" -le 40104 ] && [ "$((PORT_BASE+$1-1))" -le 65535 ] ||
+        die 'RLS_SHARDS exceeds available port range'
+    local reserved
+    for reserved in "${RESERVED_PORTS[@]}"; do
+        if [ "$reserved" -ge "$PORT_BASE" ] && [ "$reserved" -lt "$((PORT_BASE+$1))" ]; then
+            die "shard port range includes reserved port $reserved"
+        fi
+    done
 }
 
-# Bind a temporary exclusive wildcard TCP listener to detect other occupants,
-# including non-PostgreSQL listeners. Never connect to or stop an unknown DB.
+# PostgreSQL uses IPv4 loopback. A TCP handshake (no protocol data sent)
+# detects a listener without relying on SO_REUSEADDR bind semantics.
 port_free() {
-    node - "$1" <<'NODE'
+    node - "$1" <<'NODE' || return 1
 const net = require('node:net');
-const port = Number(process.argv[2]);
-const server = net.createServer();
-server.once('error', () => { process.exitCode = 1; });
-server.listen({port, host: '::', exclusive: true}, () => server.close());
+const socket = net.createConnection({port: Number(process.argv[2]), host: '127.0.0.1', family: 4});
+socket.setTimeout(3000);
+socket.once('connect', () => { process.exitCode = 1; socket.destroy(); });
+socket.once('timeout', () => { process.exitCode = 1; socket.destroy(); });
+socket.once('error', error => { process.exitCode = error.code === 'ECONNREFUSED' ? 0 : 1; });
 NODE
+    if command -v lsof >/dev/null 2>&1; then
+        local rc=0
+        lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1 || rc=$?
+        [ "$rc" -eq 1 ] || return 1
+    fi
+}
+
+# macOS sockaddr_un.sun_path holds 103 bytes plus the terminating NUL.
+check_socket_path() {
+    local LC_ALL=C
+    local path="$1/.s.PGSQL.$2"
+    [ "${#path}" -le 103 ] || die "PostgreSQL socket path exceeds 103 bytes: $path"
+}
+
+check_socket_paths() {
+    local n="$1" k sock="$TEMP_ROOT/condola-pg16-sock"
+    check_socket_path "$sock" "$PORT_BASE"
+    for ((k=1; k<n; k++)); do
+        check_socket_path "$sock-s$k" "$((PORT_BASE+k))"
+    done
 }
 
 verify_cluster() {
@@ -42,6 +74,7 @@ verify_cluster() {
 
 start_cluster() {
     local data="$1" sock="$2" port="$3"
+    check_socket_path "$sock" "$port"
     # postgres refuses to start ("postmaster became multithreaded") without a
     # valid locale; the runner sets one, an interactive shell may not.
     export LC_ALL="${LC_ALL:-C}"
@@ -62,6 +95,7 @@ clone_clusters() {
     check_count "$n"
     init_roots
     [ -d "$TEMP_ROOT" ] || die 'RUNNER_TEMP must be an existing directory'
+    check_socket_paths "$n"
     data="$TEMP_ROOT/condola-pg16-data"
     sock="$TEMP_ROOT/condola-pg16-sock"
     guard_pg_path "$data"
@@ -87,10 +121,10 @@ clone_clusters() {
         for ((k=1; k<n; k++)); do
             # A failed clone copy may leave a partial directory. Remove only
             # this freshly allocated guarded destination before ordinary copy.
-            if ! cp -c -R "$data" "$data-s$k"; then
+            if ! cp -c -R -p "$data" "$data-s$k"; then
                 guard_pg_path "$data-s$k"
                 rm -rf -- "$data-s$k"
-                cp -R "$data" "$data-s$k"
+                cp -R -p "$data" "$data-s$k"
             fi
             mkdir "$sock-s$k"
         done

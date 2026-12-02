@@ -34,6 +34,7 @@ fi
 
 RLS_SHARDS="${RLS_SHARDS:-3}"
 check_count "$RLS_SHARDS"
+check_socket_paths "$RLS_SHARDS"
 export RLS_SHARDS CONDOLA_RLS_DISPOSABLE=YES DEMO_MODE=true
 if [ -n "${PG_BIN:-}" ]; then export PATH="$PG_BIN:$PATH"; fi
 version="$(initdb --version)"

@@ -10,6 +10,9 @@
 // statement-preview mixes one private clone with direct shared-db tests. Files
 // with no recognized private-db setup default conservatively to the shared
 // group (including source-only checks). Repeated files are indivisible too.
+// This grouping is regex-based, not a semantic dependency analysis. For a new
+// file that also accesses shared condola, explicitly add it to the shared
+// exception in dependencyKey (like statement-preview) and the grouping test.
 // Keep original invocation boundaries: node --test sorts/deduplicates file
 // arguments and prefixes without --test-concurrency=1 can run concurrently.
 // Combining across original && boundaries would reorder shared state, drop
@@ -21,6 +24,9 @@ import { pathToFileURL } from 'node:url';
 
 const root = new URL('../', import.meta.url);
 const filePattern = /^(?:src|scripts)\/[\w./-]+\.test\.(?:tsx?|mjs)$/;
+const RESERVED_PORTS = [5432, 55432];
+const LIBPQ_OVERRIDES = new Set(['PGHOST', 'PGHOSTADDR', 'PGPORT', 'PGSERVICE', 'PGSERVICEFILE',
+  'PGOPTIONS', 'PGDATABASE', 'PGUSER', 'PGPASSWORD']);
 const prefixes = [
   ['tsx', '--test'],
   ['tsx', '--test', '--test-concurrency=1'],
@@ -128,20 +134,22 @@ function shardUrls(n, env) {
     env[`DATABASE_URL_SHARD_${k}`] ?? (n === 1 ? env.DATABASE_URL : undefined));
   if (urls.some(url => !url)) throw new Error('Missing disposable shard DATABASE_URL');
   const portBase = Number(env.RLS_PORT_BASE ?? 25432);
-  if (!Number.isSafeInteger(portBase) || portBase < 1024 || portBase > 60000 || portBase === 5432) throw new Error('RLS_PORT_BASE out of range');
-  if (n > 1) {
-    // Fail closed before any spawn; distinct URLs are not enough if they
-    // name different databases on the same cluster.
-    for (let k = 0; k < n; k++) {
-      let url;
-      try { url = new URL(urls[k]); } catch { throw new Error(`Invalid shard ${k} URL`); }
-      if (!['postgres:', 'postgresql:'].includes(url.protocol) || url.hostname !== '127.0.0.1' ||
-          Number(url.port) !== portBase + k || url.pathname !== '/condola' || url.search || url.hash) {
-        throw new Error(`Shard ${k} URL must target its own disposable cluster`);
-      }
-    }
-    if (env.CONDOLA_RLS_DISPOSABLE !== 'YES') throw new Error('Disposable RLS environment required');
+  if (!Number.isSafeInteger(portBase) || portBase < 1024 || portBase > 60000 ||
+      portBase + n - 1 > 65535) throw new Error('RLS_PORT_BASE or shard port range out of range');
+  if (RESERVED_PORTS.some(port => port >= portBase && port < portBase + n)) {
+    throw new Error('Disposable shard port range includes a reserved port');
   }
+  // Fail closed before any spawn, including single-shard runs; distinct URLs
+  // are not enough if they name different databases on the same cluster.
+  for (let k = 0; k < n; k++) {
+    let url;
+    try { url = new URL(urls[k]); } catch { throw new Error(`Invalid shard ${k} URL`); }
+    if (!['postgres:', 'postgresql:'].includes(url.protocol) || url.hostname !== '127.0.0.1' ||
+        Number(url.port) !== portBase + k || url.pathname !== '/condola' || url.search || url.hash) {
+      throw new Error(`Shard ${k} URL must target its own disposable cluster`);
+    }
+  }
+  if (env.CONDOLA_RLS_DISPOSABLE !== 'YES') throw new Error('Disposable RLS environment required');
   return urls;
 }
 
@@ -151,7 +159,7 @@ export async function runShards(shards, {
   log = block => process.stdout.write(block + '\n'), now = Date.now,
 } = {}) {
   const urls = shardUrls(shards.length, env);
-  const childEnv = Object.fromEntries(Object.entries(env).filter(([name]) => !/^DATABASE_URL_SHARD_\d+$/.test(name)));
+  const childEnv = Object.fromEntries(Object.entries(env).filter(([name]) => !/^DATABASE_URL_SHARD_\d+$/.test(name) && !LIBPQ_OVERRIDES.has(name)));
   const active = new Set();
   let interrupted = null;
   let escalation;

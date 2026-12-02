@@ -160,44 +160,57 @@ jobs:
             fi
           }
 
+          stop_postgres() {
+            local entry="$1" ctl status
+            for ctl in "${PG_BIN:+$PG_BIN/pg_ctl}" \
+              /opt/homebrew/opt/postgresql@16/bin/pg_ctl \
+              /usr/local/opt/postgresql@16/bin/pg_ctl \
+              /Applications/Postgres.app/Contents/Versions/16/bin/pg_ctl \
+              "$(command -v pg_ctl || true)"; do
+              if [ -n "$ctl" ] && [ -x "$ctl" ]; then
+                "$ctl" -D "$entry" -m immediate stop >/dev/null 2>&1 || true
+                [ -e "$entry/postmaster.pid" ] || return 0
+                status=0
+                "$ctl" -D "$entry" status >/dev/null 2>&1 || status=$?
+                [ "$status" -ne 3 ] || return 0
+                [ "$status" -ne 0 ] || break
+              fi
+            done
+            [ ! -e "$entry/postmaster.pid" ]
+          }
+
           # Stop leftovers by datadir only, never by port. Preflight every
           # primary/shard data and socket path before any removal.
           PG_PATHS=("$TEMP_ROOT/condola-pg16-data" "$TEMP_ROOT/condola-pg16-sock")
           for entry in "$TEMP_ROOT"/condola-pg16-data-s* "$TEMP_ROOT"/condola-pg16-sock-s*; do
             [ -e "$entry" ] || [ -L "$entry" ] || continue
+            [[ "${entry##*/}" =~ ^condola-pg16-(data|sock)-s[0-9]+$ ]] || continue
             PG_PATHS+=("$entry")
           done
           for entry in "${PG_PATHS[@]}"; do guard_pg_path "$entry"; done
+          failed=0
+          BLOCKED_PATHS=()
           for entry in "${PG_PATHS[@]}"; do
             case "${entry##*/}" in
               condola-pg16-data*)
-                if [ -d "$entry" ]; then
-                  if [ -n "${PG_BIN:-}" ] && [ -x "$PG_BIN/pg_ctl" ]; then
-                    if "$PG_BIN/pg_ctl" -D "$entry" -m immediate stop >/dev/null 2>&1; then
-                      [ ! -e "$entry/postmaster.pid" ] || fail "Cannot confirm PostgreSQL stopped: $entry"
-                      continue
-                    fi
-                  fi
-                  for d in \
-                    "/opt/homebrew/opt/postgresql@16/bin" \
-                    "/usr/local/opt/postgresql@16/bin" \
-                    "/Applications/Postgres.app/Contents/Versions/16/bin"; do
-                    if [ -x "$d/pg_ctl" ]; then
-                      if "$d/pg_ctl" -D "$entry" -m immediate stop >/dev/null 2>&1; then
-                        [ ! -e "$entry/postmaster.pid" ] || fail "Cannot confirm PostgreSQL stopped: $entry"
-                        continue 2
-                      fi
-                    fi
-                  done
-                  pg_ctl -D "$entry" -m immediate stop >/dev/null 2>&1 || true
-                  [ ! -e "$entry/postmaster.pid" ] || fail "Cannot confirm PostgreSQL stopped: $entry"
+                if [ -d "$entry" ] && ! stop_postgres "$entry"; then
+                  echo "::error::Cannot confirm PostgreSQL stopped: $entry"
+                  failed=1
+                  BLOCKED_PATHS+=("$entry" "$TEMP_ROOT/condola-pg16-sock${entry##*/condola-pg16-data}")
                 fi
                 ;;
             esac
           done
           for entry in "${PG_PATHS[@]}"; do
-            rm -rf -- "$entry" || fail "Cannot remove PostgreSQL path: $entry"
-            [ ! -e "$entry" ] && [ ! -L "$entry" ] || fail "PostgreSQL path still exists: $entry"
+            skip=0
+            for blocked in "${BLOCKED_PATHS[@]+"${BLOCKED_PATHS[@]}"}"; do
+              [ "$entry" != "$blocked" ] || skip=1
+            done
+            [ "$skip" -eq 0 ] || continue
+            if ! rm -rf -- "$entry" || [ -e "$entry" ] || [ -L "$entry" ]; then
+              echo "::error::Cannot remove PostgreSQL path: $entry"
+              failed=1
+            fi
           done
 
           # Clear workspace contents without removing the workspace itself.
@@ -226,6 +239,7 @@ jobs:
             fail "Insufficient disk space on $VOLUME: $AVAILABLE_KB KB available; at least 10485760 KB (10 GiB) required"
           fi
 
+          [ "$failed" -eq 0 ] || fail "Pre-job runner cleanup reported errors"
           echo "pre-job cleanup done; $AVAILABLE_KB KB available"
 
       - name: Checkout
@@ -505,6 +519,8 @@ jobs:
           guard_pg_path "$PGDATA"
           guard_pg_path "$PGSOCK"
           [ ! -e "$PGDATA" ] && [ ! -e "$PGSOCK" ] || die "Disposable primary paths already exist"
+          check_count "$RLS_SHARDS"
+          check_socket_paths "$RLS_SHARDS"
           port_free "$PGPORT" || die "Primary disposable PostgreSQL port is occupied"
           mkdir "$PGSOCK"
 
@@ -715,44 +731,56 @@ jobs:
             fi
           }
 
+          stop_postgres() {
+            local entry="$1" ctl status
+            for ctl in "${PG_BIN:+$PG_BIN/pg_ctl}" \
+              /opt/homebrew/opt/postgresql@16/bin/pg_ctl \
+              /usr/local/opt/postgresql@16/bin/pg_ctl \
+              /Applications/Postgres.app/Contents/Versions/16/bin/pg_ctl \
+              "$(command -v pg_ctl || true)"; do
+              if [ -n "$ctl" ] && [ -x "$ctl" ]; then
+                "$ctl" -D "$entry" -m immediate stop >/dev/null 2>&1 || true
+                [ -e "$entry/postmaster.pid" ] || return 0
+                status=0
+                "$ctl" -D "$entry" status >/dev/null 2>&1 || status=$?
+                [ "$status" -ne 3 ] || return 0
+                [ "$status" -ne 0 ] || break
+              fi
+            done
+            [ ! -e "$entry/postmaster.pid" ]
+          }
+
           # Stop leftovers by datadir only, never by port. Preflight every
           # primary/shard data and socket path before any removal.
           PG_PATHS=("$TEMP_ROOT/condola-pg16-data" "$TEMP_ROOT/condola-pg16-sock")
           for entry in "$TEMP_ROOT"/condola-pg16-data-s* "$TEMP_ROOT"/condola-pg16-sock-s*; do
             [ -e "$entry" ] || [ -L "$entry" ] || continue
+            [[ "${entry##*/}" =~ ^condola-pg16-(data|sock)-s[0-9]+$ ]] || continue
             PG_PATHS+=("$entry")
           done
           for entry in "${PG_PATHS[@]}"; do guard_pg_path "$entry"; done
+          BLOCKED_PATHS=()
           for entry in "${PG_PATHS[@]}"; do
             case "${entry##*/}" in
               condola-pg16-data*)
-                if [ -d "$entry" ]; then
-                  if [ -n "${PG_BIN:-}" ] && [ -x "$PG_BIN/pg_ctl" ]; then
-                    if "$PG_BIN/pg_ctl" -D "$entry" -m immediate stop >/dev/null 2>&1; then
-                      [ ! -e "$entry/postmaster.pid" ] || fail "Cannot confirm PostgreSQL stopped: $entry"
-                      continue
-                    fi
-                  fi
-                  for d in \
-                    "/opt/homebrew/opt/postgresql@16/bin" \
-                    "/usr/local/opt/postgresql@16/bin" \
-                    "/Applications/Postgres.app/Contents/Versions/16/bin"; do
-                    if [ -x "$d/pg_ctl" ]; then
-                      if "$d/pg_ctl" -D "$entry" -m immediate stop >/dev/null 2>&1; then
-                        [ ! -e "$entry/postmaster.pid" ] || fail "Cannot confirm PostgreSQL stopped: $entry"
-                        continue 2
-                      fi
-                    fi
-                  done
-                  pg_ctl -D "$entry" -m immediate stop >/dev/null 2>&1 || true
-                  [ ! -e "$entry/postmaster.pid" ] || fail "Cannot confirm PostgreSQL stopped: $entry"
+                if [ -d "$entry" ] && ! stop_postgres "$entry"; then
+                  echo "::error::Cannot confirm PostgreSQL stopped: $entry"
+                  failed=1
+                  BLOCKED_PATHS+=("$entry" "$TEMP_ROOT/condola-pg16-sock${entry##*/condola-pg16-data}")
                 fi
                 ;;
             esac
           done
           for entry in "${PG_PATHS[@]}"; do
-            rm -rf -- "$entry" || fail "Cannot remove PostgreSQL path: $entry"
-            [ ! -e "$entry" ] && [ ! -L "$entry" ] || fail "PostgreSQL path still exists: $entry"
+            skip=0
+            for blocked in "${BLOCKED_PATHS[@]+"${BLOCKED_PATHS[@]}"}"; do
+              [ "$entry" != "$blocked" ] || skip=1
+            done
+            [ "$skip" -eq 0 ] || continue
+            if ! rm -rf -- "$entry" || [ -e "$entry" ] || [ -L "$entry" ]; then
+              echo "::error::Cannot remove PostgreSQL path: $entry"
+              failed=1
+            fi
           done
 
           # Remove leftover node_modules / checkout debris while keeping the

@@ -141,21 +141,27 @@ absolute_entry() {
 }
 
 stop_postgres() {
-    local ctl
+    local ctl status
     for ctl in "${PG_BIN:+$PG_BIN/pg_ctl}" \
         /opt/homebrew/opt/postgresql@16/bin/pg_ctl \
         /usr/local/opt/postgresql@16/bin/pg_ctl \
         /Applications/Postgres.app/Contents/Versions/16/bin/pg_ctl \
         "$(command -v pg_ctl || true)"; do
         if [ -n "$ctl" ] && [ -x "$ctl" ]; then
-            if "$ctl" -D "$PGDATA" -m immediate stop; then
-                [ ! -e "$PGDATA/postmaster.pid" ] || die "postmaster.pid remains after stopping: $PGDATA"
-                return 0
-            fi
+            "$ctl" -D "$PGDATA" -m immediate stop || true
+            [ -e "$PGDATA/postmaster.pid" ] || return 0
+            status=0
+            "$ctl" -D "$PGDATA" status || status=$?
+            # Only pg_ctl's explicit no-server status confirms a stale PID.
+            [ "$status" -ne 3 ] || return 0
+            [ "$status" -ne 0 ] || break
         fi
     done
     # A live or unconfirmed postmaster must not have its data deleted.
-    [ ! -e "$PGDATA/postmaster.pid" ] || die "could not stop PostgreSQL datadir: $PGDATA"
+    if [ -e "$PGDATA/postmaster.pid" ]; then
+        printf 'ci-mac-runner-disk: could not stop PostgreSQL datadir: %s\n' "$PGDATA" >&2
+        return 1
+    fi
     return 0
 }
 
@@ -221,14 +227,15 @@ guard_pg_path() {
 }
 
 cleanup_pg() {
-    local mode="$1" entry
+    local mode="$1" entry blocked_entry failed=0 skip
     [ -n "${RUNNER_TEMP:-}" ] && [ -d "$RUNNER_TEMP" ] || die 'RUNNER_TEMP is required for cleanup'
-    local entries=()
+    local entries=() blocked=()
     if [ "$mode" = all ]; then
         entries+=("$TEMP_ROOT/condola-pg16-data" "$TEMP_ROOT/condola-pg16-sock")
     fi
     for entry in "$TEMP_ROOT"/condola-pg16-data-s* "$TEMP_ROOT"/condola-pg16-sock-s*; do
         [ -e "$entry" ] || [ -L "$entry" ] || continue
+        [[ "${entry##*/}" =~ ^condola-pg16-(data|sock)-s[0-9]+$ ]] || continue
         entries+=("$entry")
     done
     # Validate every target before stopping or deleting any of them.
@@ -239,19 +246,32 @@ cleanup_pg() {
         case "${entry##*/}" in
             condola-pg16-data*)
                 PGDATA="$entry"
-                if [ -d "$PGDATA" ]; then stop_postgres; fi
+                if [ -d "$PGDATA" ] && ! stop_postgres; then
+                    failed=1
+                    blocked+=("$entry" "$TEMP_ROOT/condola-pg16-sock${entry##*/condola-pg16-data}")
+                fi
                 ;;
         esac
     done
     for entry in "${entries[@]+"${entries[@]}"}"; do
-        rm -rf -- "$entry" || die "cannot remove PostgreSQL path: $entry"
-        [ ! -e "$entry" ] && [ ! -L "$entry" ] || die "PostgreSQL path still exists: $entry"
+        skip=0
+        for blocked_entry in "${blocked[@]+"${blocked[@]}"}"; do
+            [ "$entry" != "$blocked_entry" ] || skip=1
+        done
+        [ "$skip" -eq 0 ] || continue
+        if ! rm -rf -- "$entry" || [ -e "$entry" ] || [ -L "$entry" ]; then
+            printf 'ci-mac-runner-disk: cannot remove PostgreSQL path: %s\n' "$entry" >&2
+            failed=1
+        fi
     done
+    return "$failed"
 }
 
 cleanup() {
-    cleanup_pg all
+    local failed=0
+    cleanup_pg all || failed=1
     prune
+    return "$failed"
 }
 
 guard() {
