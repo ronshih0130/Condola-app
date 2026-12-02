@@ -160,14 +160,21 @@ matches_postmaster() {
 stop_postgres() {
     local ctl status
     matches_postmaster "$PGDATA" || return 0
-    for ctl in "${PG_BIN:+$PG_BIN/pg_ctl}" \
-        /opt/homebrew/opt/postgresql@16/bin/pg_ctl \
-        /usr/local/opt/postgresql@16/bin/pg_ctl \
-        /Applications/Postgres.app/Contents/Versions/16/bin/pg_ctl \
-        "$(command -v pg_ctl || true)"; do
+    local candidates=()
+    # Tests replace (never append to) the installed PostgreSQL candidates.
+    if [ "${CI_DISK_TEST_PG_CTL_CANDIDATES+x}" = x ]; then
+        IFS=: read -r -a candidates <<< "$CI_DISK_TEST_PG_CTL_CANDIDATES"
+    else
+        candidates=("${PG_BIN:+$PG_BIN/pg_ctl}" \
+            /opt/homebrew/opt/postgresql@16/bin/pg_ctl \
+            /usr/local/opt/postgresql@16/bin/pg_ctl \
+            /Applications/Postgres.app/Contents/Versions/16/bin/pg_ctl \
+            "$(command -v pg_ctl || true)")
+    fi
+    for ctl in "${candidates[@]+"${candidates[@]}"}"; do
         if [ -n "$ctl" ] && [ -x "$ctl" ]; then
             matches_postmaster "$PGDATA" || return 0
-            "$ctl" -D "$PGDATA" -m immediate stop || true
+            PGCTLTIMEOUT=60 "$ctl" -D "$PGDATA" -m immediate stop || true
             [ -e "$PGDATA/postmaster.pid" ] || return 0
             status=0
             "$ctl" -D "$PGDATA" status || status=$?

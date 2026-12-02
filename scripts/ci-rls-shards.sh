@@ -31,6 +31,26 @@ check_count() {
     done
 }
 
+# macOS has no GNU timeout. Poll a direct child using Bash 3-compatible
+# primitives; reap it on every path. Timeout is distinct from lsof's "no match"
+# (exit 1), and a command that ignores TERM cannot extend the deadline.
+bounded_command() {
+    local seconds="$1" pid deadline
+    shift
+    "$@" &
+    pid=$!
+    deadline=$((SECONDS + seconds))
+    while kill -0 "$pid" 2>/dev/null; do
+        if [ "$SECONDS" -ge "$deadline" ]; then
+            kill -KILL "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+            return 124
+        fi
+        sleep 0.1
+    done
+    wait "$pid"
+}
+
 # PostgreSQL uses IPv4 loopback. A TCP handshake (no protocol data sent)
 # detects a listener without relying on SO_REUSEADDR bind semantics.
 port_free() {
@@ -44,7 +64,7 @@ socket.once('error', error => { process.exitCode = error.code === 'ECONNREFUSED'
 NODE
     if command -v lsof >/dev/null 2>&1; then
         local rc=0
-        lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1 || rc=$?
+        bounded_command 5 lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1 || rc=$?
         [ "$rc" -eq 1 ] || return 1
     fi
 }
@@ -67,7 +87,7 @@ check_socket_paths() {
 verify_cluster() {
     local data="$1" port="$2" actual
     # Use explicit connection parameters and compare the physical datadir.
-    actual="$(PGCONNECT_TIMEOUT=5 env -u PGHOST -u PGHOSTADDR -u PGPORT -u PGSERVICE -u PGSERVICEFILE \
+    actual="$(PGCONNECT_TIMEOUT=10 env -u PGHOST -u PGHOSTADDR -u PGPORT -u PGSERVICE -u PGSERVICEFILE \
         -u PGOPTIONS -u PGDATABASE -u PGUSER -u PGPASSWORD psql -X -h 127.0.0.1 -p "$port" -U condola -d postgres -v ON_ERROR_STOP=1 -tAc 'SHOW data_directory' 2>/dev/null)" ||
         die "PostgreSQL port $port not accepting connections"
     [ "$actual" = "$data" ] || die "PostgreSQL port $port belongs to another datadir"

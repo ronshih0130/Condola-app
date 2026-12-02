@@ -22,11 +22,32 @@ import { test } from 'node:test';
 const script = fileURLToPath(new URL('./ci-mac-runner-disk.sh', import.meta.url));
 const source = readFileSync(script, 'utf8');
 const shardScript = fileURLToPath(new URL('./ci-rls-shards.sh', import.meta.url));
+const CHILD_TIMEOUT_MS = 30000;
+const EVENT_TIMEOUT_MS = 5000;
+
+async function bounded(promise, description) {
+  let timer;
+  try {
+    return await Promise.race([promise, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`Timed out waiting for ${description}`)), EVENT_TIMEOUT_MS);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const workflow = readFileSync(new URL('../.github/workflows/ci-shadow.yml', import.meta.url), 'utf8');
 
 function fixture(t, runnerInsideHome = false, short = false) {
   const root = realpathSync(mkdtempSync(short ? '/tmp/rls-' : join(tmpdir(), 'ci-mac-runner-disk-')));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const guardLog = join(root, 'unexpected-pg.log');
+  t.after(() => {
+    try {
+      assert.equal(existsSync(guardLog), false, 'unexpected non-fixture PostgreSQL executable');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   const home = runnerInsideHome ? join(root, 'Users', 'ron') : join(root, 'home');
   const work = runnerInsideHome
@@ -41,6 +62,24 @@ function fixture(t, runnerInsideHome = false, short = false) {
 
   const bin = join(root, 'bin');
   mkdirSync(bin);
+  const bashEnv = join(root, 'bash-env');
+  // DEBUG is inherited by functions/subshells. Catch an absolute candidate
+  // regression before a system binary could execute, not after the fact.
+  writeFileSync(bashEnv, `set -T
+guard_pg_candidate() {
+  case "\${ctl:-}" in
+    ''|"$FIXTURE_BIN"/*) ;;
+    *) printf '%s\\n' "$ctl" >> "$PG_GUARD_LOG"; exit 97 ;;
+  esac
+}
+trap guard_pg_candidate DEBUG
+`);
+  for (const tool of ['postgres', 'postmaster', 'initdb', 'psql']) {
+    writeFileSync(join(bin, tool), '#!/bin/bash\nprintf "%s\\n" "$0" >> "$PG_GUARD_LOG"\nexit 97\n', { mode: 0o755 });
+  }
+  // Real Node is needed only for the loopback probe; other DB tools are stubs.
+  writeFileSync(join(bin, 'node'), '#!/bin/bash\nexec "$FIXTURE_NODE" "$@"\n', { mode: 0o755 });
+  writeFileSync(join(bin, 'lsof'), '#!/bin/bash\nexit 1\n', { mode: 0o755 });
   const dfLog = join(root, 'df.log');
   writeFileSync(join(bin, 'df'), `#!/bin/bash
 printf '%s\n' "$@" > "$DF_LOG"
@@ -72,7 +111,12 @@ if [ -f "$PS_DIR/\${!#}" ]; then cat "$PS_DIR/\${!#}"; else exec /bin/ps "$@"; f
     RUNNER_TEMP: runnerTemp,
     GITHUB_WORKSPACE: workspace,
     HOME: home,
-    PATH: `${bin}:${process.env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin'}`,
+    PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`,
+    BASH_ENV: bashEnv,
+    FIXTURE_BIN: bin,
+    FIXTURE_NODE: process.execPath,
+    PG_GUARD_LOG: guardLog,
+    CI_DISK_TEST_PG_CTL_CANDIDATES: join(bin, 'pg_ctl'),
     PG_BIN: bin,
     PG_LOG: pgLog,
     PS_DIR: psDir,
@@ -81,14 +125,14 @@ if [ -f "$PS_DIR/\${!#}" ]; then cat "$PS_DIR/\${!#}"; else exec /bin/ps "$@"; f
     DF_STATUS: '0',
   };
 
-  // The helper uses PG_BIN first, so even on the owner's dev Mac it
-  // never invokes the real pg_ctl for these disposable fixtures.
+  // The injectable list replaces the system candidate list entirely.
   function bash(args, overrides = {}) {
     const result = spawnSync('/bin/bash', args, {
       cwd: root,
       env: { ...env, ...overrides },
       encoding: 'utf8',
-      timeout: 30000,
+      timeout: CHILD_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
     });
     assert.ifError(result.error);
     return result;
@@ -487,7 +531,7 @@ test('prune refuses an old artifact symlink targeting a file elsewhere in worksp
   writeFileSync(target, 'preserve');
   symlinkSync(target, link);
   // Age the link itself, not the target (find -P inspects the link).
-  const touch = spawnSync('touch', ['-h', '-t', '200001010000', link], { encoding: 'utf8' });
+  const touch = spawnSync('/usr/bin/touch', ['-h', '-t', '200001010000', link], { encoding: 'utf8', timeout: CHILD_TIMEOUT_MS, killSignal: 'SIGKILL' });
   assert.ifError(touch.error);
   expectStatus(touch, 0);
 
@@ -567,6 +611,44 @@ function inlineRun(step) {
     block.push(line.slice(10));
   }
   return block.join('\n');
+}
+
+test('workflow only reads the test candidate override in inline cleanup; never sets it', () => {
+  const references = workflow.split('\n').filter(line =>
+    !line.trimStart().startsWith('#') && line.includes('CI_DISK_TEST_PG_CTL_CANDIDATES'));
+  const reads = ['if [ "${CI_DISK_TEST_PG_CTL_CANDIDATES+x}" = x ]; then',
+    'IFS=: read -r -a candidates <<< "$CI_DISK_TEST_PG_CTL_CANDIDATES"'];
+  assert.deepEqual(references.map(line => line.trim()), [...reads, ...reads]);
+  for (const step of ['Pre-job cleanup', 'Post-job cleanup']) {
+    for (const read of reads) assert.ok(inlineRun(step).includes(read));
+  }
+});
+
+for (const mode of ['cleanup', 'Pre-job cleanup', 'Post-job cleanup']) {
+  test(`${mode}: failing injected pg_ctl candidates never fall back to system or PATH binaries`, (t) => {
+    const { runnerTemp, bin, bash, run, pgLog, mockPostmaster } = fixture(t);
+    const data = join(runnerTemp, 'condola-pg16-data');
+    const sock = join(runnerTemp, 'condola-pg16-sock');
+    mkdirSync(data);
+    mkdirSync(sock);
+    mockPostmaster(data);
+    const candidateLog = join(bin, 'candidate.log');
+    const candidates = ['first-ctl', 'second-ctl'].map(name => join(bin, name));
+    for (const candidate of candidates) {
+      writeFileSync(candidate, `#!/bin/bash
+printf '%s %s\\n' "$0" "\${!#}" >> "$CANDIDATE_LOG"
+exit 4
+`, { mode: 0o755 });
+    }
+    const env = { CI_DISK_TEST_PG_CTL_CANDIDATES: candidates.join(':'), CANDIDATE_LOG: candidateLog };
+    const result = mode === 'cleanup' ? run(['cleanup'], env) : bash(['-c', inlineRun(mode)], env);
+    expectStatus(result, 1);
+    assert.equal(existsSync(data), true);
+    assert.equal(existsSync(sock), true);
+    assert.equal(existsSync(pgLog), false, 'PG_BIN/PATH fallback must not execute');
+    assert.deepEqual(readFileSync(candidateLog, 'utf8').trim().split('\n'),
+      candidates.flatMap(candidate => [`${candidate} stop`, `${candidate} status`]));
+  });
 }
 
 for (const step of ['Pre-job cleanup', 'Post-job cleanup']) {
@@ -742,6 +824,7 @@ function cloneFixture(t) {
   // pg_ctl is already a recorder. Fake psql returns the actual expected
   // datadir, and fake node returns the result of the IPv4 listener probe.
   writeFileSync(join(f.bin, 'psql'), `#!/bin/bash
+[ "$PGCONNECT_TIMEOUT" = 10 ] && [ "$1" = -X ] || exit 1
 for name in PGHOST PGHOSTADDR PGPORT PGSERVICE PGSERVICEFILE PGOPTIONS PGDATABASE PGUSER PGPASSWORD; do
   [ -z "\${!name+x}" ] || exit 1
 done
@@ -767,7 +850,7 @@ test('clone stops primary before copy, falls back to ordinary copy, restarts on 
   const { bash, data, sock, envFile, env, pgLog } = cloneFixture(t);
   const overrides = Object.fromEntries(['PGHOST', 'PGHOSTADDR', 'PGPORT', 'PGSERVICE', 'PGSERVICEFILE',
     'PGOPTIONS', 'PGDATABASE', 'PGUSER', 'PGPASSWORD'].map(name => [name, 'override']));
-  const result = bash([shardScript, 'clone', '3'], { ...env, ...overrides });
+  const result = bash([shardScript, 'clone', '3'], { ...env, ...overrides, PGCONNECT_TIMEOUT: '99' });
   expectStatus(result, 0);
   for (let k = 1; k < 3; k++) {
     assert.equal(readFileSync(join(data + '-s' + k, 'seeded'), 'utf8'), 'schema and seed');
@@ -885,15 +968,15 @@ rm -f "$2/postmaster.pid"
 for (const mode of ['cleanup', 'shard stop', 'Pre-job cleanup', 'Post-job cleanup']) {
   test(`${mode}: cleans a recycled PID, wrong datadir, and malformed PID without signaling`, async (t) => {
     const { runnerTemp, bash, run, pgLog, mockPostmaster } = fixture(t);
-    const sleeper = spawn('sleep', ['60'], { stdio: 'ignore' });
+    const sleeper = spawn('/bin/sleep', ['60'], { stdio: 'ignore', timeout: CHILD_TIMEOUT_MS, killSignal: 'SIGKILL' });
     t.after(async () => {
       if (sleeper.exitCode === null && sleeper.signalCode === null) {
-        const closed = once(sleeper, 'close');
-        sleeper.kill();
+        const closed = bounded(once(sleeper, 'close'), 'sleeper close');
+        sleeper.kill('SIGKILL');
         await closed;
       }
     });
-    await once(sleeper, 'spawn');
+    await bounded(once(sleeper, 'spawn'), 'sleeper spawn');
     const dirs = [1, 2, 3, 4].map(k => join(runnerTemp, 'condola-pg16-data-s' + k));
     for (const data of dirs) mkdirSync(data);
     writeFileSync(join(dirs[0], 'postmaster.pid'), sleeper.pid + '\n');
@@ -981,14 +1064,28 @@ test('port probe checks lsof even after a refused IPv4 connection', (t) => {
   expectStatus(bash(['-c', 'source "$1"; port_free 25433', 'bash', shardScript]), 1);
 });
 
+test('port probe times out a stuck lsof and fails closed', (t) => {
+  const { bash, bin, root } = cloneFixture(t);
+  const pidFile = join(root, 'lsof.pid');
+  // exec ensures the timeout kills the actual stalled command, not a wrapper.
+  // The stub itself has a finite lifetime even if the production timeout regresses.
+  writeFileSync(join(bin, 'lsof'), '#!/bin/bash\nprintf "%s\\n" "$$" > "$LSOF_PID_FILE"\nexec /bin/sleep 12\n', { mode: 0o755 });
+  const start = Date.now();
+  expectStatus(bash(['-c', 'source "$1"; port_free 25433', 'bash', shardScript], { LSOF_PID_FILE: pidFile }), 1);
+  assert.ok(Date.now() - start < 10000, 'lsof must time out before the test spawn deadline');
+  const pid = Number(readFileSync(pidFile, 'utf8').trim());
+  assert.ok(Number.isInteger(pid) && pid > 0);
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'timed-out lsof must be reaped');
+});
+
 test('port probe refuses an actual IPv4 loopback listener', async (t) => {
   const { bash } = fixture(t);
   const server = createServer(socket => socket.destroy());
   try {
-    await new Promise((resolve, reject) => {
+    await bounded(new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(0, '127.0.0.1', resolve);
-    });
+    }), 'loopback listen');
   } catch (error) {
     if (process.env.GITHUB_ACTIONS === 'true' || (error.code !== 'EPERM' && error.code !== 'EACCES')) throw error;
     t.skip(`Sandbox denied IPv4 loopback listen: ${error.code}`);
@@ -998,6 +1095,6 @@ test('port probe refuses an actual IPv4 loopback listener', async (t) => {
   const port = String(server.address().port);
   const result = bash(['-c', 'source "$1"; port_free "$2"', 'bash', shardScript, port]);
   expectStatus(result, 1);
-  await new Promise(resolve => server.close(resolve));
+  await bounded(new Promise(resolve => server.close(resolve)), 'loopback close');
   expectStatus(bash(['-c', 'source "$1"; port_free "$2"', 'bash', shardScript, port]), 0);
 });

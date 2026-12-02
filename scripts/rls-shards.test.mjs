@@ -2,8 +2,12 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { PassThrough } from 'node:stream';
-import test from 'node:test';
+import { test as nodeTest } from 'node:test';
 import { assignShards, batches, countShards, dependencyKey, parseScripts, runShards } from './rls-shards.mjs';
+
+// All children in this suite are EventEmitter doubles, not OS processes.
+// Bound async mock-run completion as well.
+const test = (name, fn) => nodeTest(name, { timeout: 5000 }, fn);
 
 const root = new URL('../', import.meta.url);
 const { scripts } = JSON.parse(readFileSync(new URL('package.json', root), 'utf8'));

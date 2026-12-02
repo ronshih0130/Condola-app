@@ -189,14 +189,21 @@ jobs:
           stop_postgres() {
             local entry="$1" ctl status
             matches_postmaster "$entry" || return 0
-            for ctl in "${PG_BIN:+$PG_BIN/pg_ctl}" \
-              /opt/homebrew/opt/postgresql@16/bin/pg_ctl \
-              /usr/local/opt/postgresql@16/bin/pg_ctl \
-              /Applications/Postgres.app/Contents/Versions/16/bin/pg_ctl \
-              "$(command -v pg_ctl || true)"; do
+            local candidates=()
+            # Tests replace the installed candidates; CI never sets the override.
+            if [ "${CI_DISK_TEST_PG_CTL_CANDIDATES+x}" = x ]; then
+              IFS=: read -r -a candidates <<< "$CI_DISK_TEST_PG_CTL_CANDIDATES"
+            else
+              candidates=("${PG_BIN:+$PG_BIN/pg_ctl}" \
+                /opt/homebrew/opt/postgresql@16/bin/pg_ctl \
+                /usr/local/opt/postgresql@16/bin/pg_ctl \
+                /Applications/Postgres.app/Contents/Versions/16/bin/pg_ctl \
+                "$(command -v pg_ctl || true)")
+            fi
+            for ctl in "${candidates[@]+"${candidates[@]}"}"; do
               if [ -n "$ctl" ] && [ -x "$ctl" ]; then
                 matches_postmaster "$entry" || return 0
-                "$ctl" -D "$entry" -m immediate stop >/dev/null 2>&1 || true
+                PGCTLTIMEOUT=60 "$ctl" -D "$entry" -m immediate stop >/dev/null 2>&1 || true
                 [ -e "$entry/postmaster.pid" ] || return 0
                 status=0
                 "$ctl" -D "$entry" status >/dev/null 2>&1 || status=$?
@@ -574,17 +581,17 @@ jobs:
           start_cluster "$PGDATA" "$PGSOCK" "$PGPORT"
 
           # Create role/db condola/condola; password used only inside DATABASE_URL.
-          psql -h 127.0.0.1 -p "$PGPORT" -U condola -d postgres -v ON_ERROR_STOP=1 \
+          PGCONNECT_TIMEOUT=10 env -u PGHOST -u PGHOSTADDR -u PGPORT -u PGSERVICE -u PGSERVICEFILE -u PGOPTIONS -u PGDATABASE -u PGUSER -u PGPASSWORD psql -X -h 127.0.0.1 -p "$PGPORT" -U condola -d postgres -v ON_ERROR_STOP=1 \
             -c "ALTER ROLE condola WITH PASSWORD 'condola';" \
             -c "CREATE DATABASE condola OWNER condola;" >/dev/null
 
           # Confirm server major version is 16 before applying schema.
-          SV="$(psql -h 127.0.0.1 -p "$PGPORT" -U condola -d postgres -tAc 'SHOW server_version_num')"
+          SV="$(PGCONNECT_TIMEOUT=10 env -u PGHOST -u PGHOSTADDR -u PGPORT -u PGSERVICE -u PGSERVICEFILE -u PGOPTIONS -u PGDATABASE -u PGUSER -u PGPASSWORD psql -X -h 127.0.0.1 -p "$PGPORT" -U condola -d postgres -tAc 'SHOW server_version_num')"
           case "$SV" in
             16*) : ;;
             *) echo "Expected PostgreSQL 16, server_version_num=$SV" >&2; exit 1 ;;
           esac
-          AV="$(psql -h 127.0.0.1 -p "$PGPORT" -U condola -d postgres -tAc "SELECT string_agg(name || '=' || setting, ',' ORDER BY name) FROM pg_settings WHERE name IN ('autovacuum','autovacuum_vacuum_insert_threshold','autovacuum_vacuum_threshold')")"
+          AV="$(PGCONNECT_TIMEOUT=10 env -u PGHOST -u PGHOSTADDR -u PGPORT -u PGSERVICE -u PGSERVICEFILE -u PGOPTIONS -u PGDATABASE -u PGUSER -u PGPASSWORD psql -X -h 127.0.0.1 -p "$PGPORT" -U condola -d postgres -tAc "SELECT string_agg(name || '=' || setting, ',' ORDER BY name) FROM pg_settings WHERE name IN ('autovacuum','autovacuum_vacuum_insert_threshold','autovacuum_vacuum_threshold')")"
           [ "$AV" = "autovacuum=on,autovacuum_vacuum_insert_threshold=-1,autovacuum_vacuum_threshold=2147483647" ] || \
             { echo "Unexpected autovacuum settings on the disposable cluster: $AV" >&2; exit 1; }
           echo "disposable cluster autovacuum: $AV (auto-ANALYZE on, VACUUM off)"
@@ -603,9 +610,9 @@ jobs:
         timeout-minutes: 15
         run: |
           set -euo pipefail
-          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/stub/supabase_stub.sql
+          PGCONNECT_TIMEOUT=10 env -u PGHOST -u PGHOSTADDR -u PGPORT -u PGSERVICE -u PGSERVICEFILE -u PGOPTIONS -u PGDATABASE -u PGUSER -u PGPASSWORD psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/stub/supabase_stub.sql
           for migration in supabase/migrations/*.sql; do
-            psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$migration"
+            PGCONNECT_TIMEOUT=10 env -u PGHOST -u PGHOSTADDR -u PGPORT -u PGSERVICE -u PGSERVICEFILE -u PGOPTIONS -u PGDATABASE -u PGUSER -u PGPASSWORD psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$migration"
           done
           npm run db:reset
 
@@ -779,14 +786,21 @@ jobs:
           stop_postgres() {
             local entry="$1" ctl status
             matches_postmaster "$entry" || return 0
-            for ctl in "${PG_BIN:+$PG_BIN/pg_ctl}" \
-              /opt/homebrew/opt/postgresql@16/bin/pg_ctl \
-              /usr/local/opt/postgresql@16/bin/pg_ctl \
-              /Applications/Postgres.app/Contents/Versions/16/bin/pg_ctl \
-              "$(command -v pg_ctl || true)"; do
+            local candidates=()
+            # Tests replace the installed candidates; CI never sets the override.
+            if [ "${CI_DISK_TEST_PG_CTL_CANDIDATES+x}" = x ]; then
+              IFS=: read -r -a candidates <<< "$CI_DISK_TEST_PG_CTL_CANDIDATES"
+            else
+              candidates=("${PG_BIN:+$PG_BIN/pg_ctl}" \
+                /opt/homebrew/opt/postgresql@16/bin/pg_ctl \
+                /usr/local/opt/postgresql@16/bin/pg_ctl \
+                /Applications/Postgres.app/Contents/Versions/16/bin/pg_ctl \
+                "$(command -v pg_ctl || true)")
+            fi
+            for ctl in "${candidates[@]+"${candidates[@]}"}"; do
               if [ -n "$ctl" ] && [ -x "$ctl" ]; then
                 matches_postmaster "$entry" || return 0
-                "$ctl" -D "$entry" -m immediate stop >/dev/null 2>&1 || true
+                PGCTLTIMEOUT=60 "$ctl" -D "$entry" -m immediate stop >/dev/null 2>&1 || true
                 [ -e "$entry/postmaster.pid" ] || return 0
                 status=0
                 "$ctl" -D "$entry" status >/dev/null 2>&1 || status=$?

@@ -70,7 +70,7 @@ guard_pg_path "$PGSOCK"
 mkdir "$PGSOCK"
 initdb -D "$PGDATA" -U condola --auth=trust --encoding=UTF8 --no-locale >/dev/null
 start_cluster "$PGDATA" "$PGSOCK" "$RLS_PORT_BASE"
-psql -X -h 127.0.0.1 -p "$RLS_PORT_BASE" -U condola -d postgres -v ON_ERROR_STOP=1 \
+PGCONNECT_TIMEOUT=10 psql -X -h 127.0.0.1 -p "$RLS_PORT_BASE" -U condola -d postgres -v ON_ERROR_STOP=1 \
     -c "ALTER ROLE condola WITH PASSWORD 'condola';" \
     -c 'CREATE DATABASE condola OWNER condola;' >/dev/null
 export DATABASE_URL="postgres://condola:condola@127.0.0.1:${RLS_PORT_BASE}/condola"
@@ -78,9 +78,9 @@ export DATABASE_URL="postgres://condola:condola@127.0.0.1:${RLS_PORT_BASE}/condo
 for name in ID_DOC_ENCRYPTION_KEY ID_DOC_HMAC_KEY ID_DOC_SIGNING_SECRET; do
     export "$name=$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')"
 done
-psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/stub/supabase_stub.sql
+PGCONNECT_TIMEOUT=10 psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/stub/supabase_stub.sql
 for migration in supabase/migrations/*.sql; do
-    psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$migration"
+    PGCONNECT_TIMEOUT=10 psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$migration"
 done
 npm run db:reset
 # GH-style environment file is confined to the verified empty temp root.
