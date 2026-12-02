@@ -1,6 +1,7 @@
 import React, { type ReactNode } from "react";
 import Link from "next/link";
 import type { Locale } from "../../../i18n";
+import { brandV3TenantPayCopy } from "../../../i18n/lanes/brand-v3-tenant-pay";
 import { brandV3TenantHomeCopy } from "../../../i18n/lanes/brand-v3-tenant-home";
 import { brandV3TenantVisitCopy, fill } from "../../../i18n/lanes/brand-v3-tenant-visit";
 import { tenantPaymentHistoryCopy } from "../../../i18n/tenant-payment-history";
@@ -44,7 +45,7 @@ export function TenantHomeV3({ view, locale, name, company, handover = [], lease
   const copy = brandV3TenantHomeCopy(locale), visit = brandV3TenantVisitCopy(locale);
   const { headline } = view;
   // TEN-54-AC3: drawing 07 only when nothing is due AND no card applies (an open repair's card replaces it).
-  const nothingToDo = (headline.kind === "paid" || headline.kind === "none") && view.repairs.length === 0 && handover.length === 0 && !signing && !intent;
+  const nothingToDo = (headline.kind === "paid" || headline.kind === "none") && view.repairs.length === 0 && handover.length === 0 && !signing && !intent && !view.redo;
   return <section className="v3-tenant-home" data-testid="tenant-home-v3" data-headline={headline.kind}>
     <h1 className="t-home-lead">{tenantHomeSentence(headline, view.currency, locale, name, company)}
       {headline.kind === "paid" ? <> <span className="t-home-ok" data-testid="tenant-home-tick"><CompletionCheck />{tenantPaymentHistoryCopy(locale).confirmed}</span></> : null}
@@ -52,6 +53,9 @@ export function TenantHomeV3({ view, locale, name, company, handover = [], lease
     {signing}
     {intent}
     {view.waiting ? <p className="t-home-wait" data-testid="tenant-home-wait"><WaitMark />{copy.waiting.replace("{company}", company)}</p> : null}
+    {view.redo ? <div className="t-home-card" data-testid="tenant-home-redo">
+      <Link className="t-home-text" href="/t/pay">{brandV3TenantPayCopy(locale).redo}</Link>
+    </div> : null}
     {view.repairs.map(repair => {
       const href = `/t/repair?id=${encodeURIComponent(repair.id)}`, time = repair.time;
       // B-088 (TEN-56-AC3): a time question is a card with 「去確認」 (text), never a solid button (RT-HOME).

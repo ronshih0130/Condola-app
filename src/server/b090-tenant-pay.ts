@@ -3,6 +3,7 @@ import { tenantPayee } from "./payee";
 import { tenantPayeeDisplay, type PayeeAccount } from "./payee-rules";
 import { tenantPaymentHistory } from "./tenant-payment-history";
 import { tenantPayRead } from "./b090-tenant-pay-reader";
+import { tenantReportRedo } from "./b090-tenant-home-rules";
 import { tenantReportEditEnabledForOrg } from "./b117-report-change";
 import { payHistoryLines, tenantPayState, type OwnPendingReport, type PayHistoryLine, type TenantPayState } from "./b090-tenant-pay-rules";
 import type { Session } from "./types";
@@ -73,7 +74,7 @@ export async function tenantPayView(session: Session, leaseId: string, deps: Dep
     // B-117 (PR-061 a): the reason comes from the reader's own query, not from the paged history (withdrawn reports can
     // fill a page); the shared reader's paged list is the fallback only for a reader without that fact.
     const newestRejected = history.reports.find(r => r.status === "rejected");
-    const redo = history.turn.reReport && pay.canReport
+    const redo = tenantReportRedo(history.turn.reReport, pay.canReport)
       ? { reason: facts.pay.redoReason !== undefined ? facts.pay.redoReason : newestRejected?.rejectionReason ?? null } : null;
     return {
       state: "ready", currency: facts.bill.currency, pay, today: facts.pay.today, lastLast5: facts.pay.lastLast5, redo, account,

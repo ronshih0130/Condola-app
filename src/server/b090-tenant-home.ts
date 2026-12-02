@@ -19,7 +19,7 @@ export type TenantHomeRepair = { id: string; title: string; step: HomeRepairStep
 export type TenantHomeView =
   | { state: "off" }
   | { state: "error" }
-  | { state: "ready"; headline: TenantHomeHeadline; waiting: boolean; currency: string; repairs: TenantHomeRepair[] };
+  | { state: "ready"; headline: TenantHomeHeadline; waiting: boolean; redo: boolean; currency: string; repairs: TenantHomeRepair[] };
 
 type Deps = { read?: typeof tenantHomeRead; repairs?: typeof tenantRepairs; visits?: typeof tenantVisits; visitFlag?: typeof tenantVisitEnabledForOrg };
 
@@ -38,7 +38,7 @@ export async function tenantHomeView(session: Session, leaseId: string, deps: De
         ? { state: v.state, ...visitWhen(v.start, v.timezone, session.locale) } : undefined;
       return time ? { id: r.id, title: r.title, step: r.step, time } : { id: r.id, title: r.title, step: r.step };
     });
-    return { state: "ready", headline, waiting: tenantHomeWaiting(headline, home.facts), currency: home.bill.currency, repairs };
+    return { state: "ready", headline, waiting: tenantHomeWaiting(headline, home.facts), redo: home.redo, currency: home.bill.currency, repairs };
   } catch (error) {
     logServerError("b090_tenant_home", error);
     return { state: "error" };

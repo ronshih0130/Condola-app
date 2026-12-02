@@ -95,7 +95,7 @@ test("TEN-58-AC10 routing table: detail → that phase; no phase and both → th
 });
 
 test("TEN-58-AC1 首頁 card: text link to its own phase, no solid button; drawing 07 hidden while a card shows", () => {
-  const ready = { state: "ready" as const, headline: { kind: "paid" as const, month: "2026-11" }, waiting: false, currency: "TWD", repairs: [] };
+  const ready = { state: "ready" as const, headline: { kind: "paid" as const, month: "2026-11" }, waiting: false, redo: false, currency: "TWD", repairs: [] };
   const withCard = renderToStaticMarkup(<TenantHomeV3 view={ready} locale="zh-TW" name="陳怡君" company="安居物業" handover={["move_out", "move_in"]} leaseId={LEASE} />);
   assert.match(withCard, new RegExp(`<div class="t-home-card" data-testid="tenant-home-handover" data-phase="move_out"><h2>安居物業已留下退租點交紀錄，請查看。</h2><a class="t-home-text" href="/t/handover/${LEASE}\\?phase=move_out">去看</a></div>`));
   assert.match(withCard, /安居物業已留下入住點交紀錄，請查看。<\/h2><a class="t-home-text" href="\/t\/handover\/[^"]+\?phase=move_in">去看<\/a>/);
