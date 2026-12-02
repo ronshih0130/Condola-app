@@ -24,7 +24,8 @@ test("PLT-57-AC3 effective-v3 cron staff plans use the approved copy", () => {
   assert.equal(planLeaseReminders(lease, "2026-12-01")[0].messages[0].subject,
     "租多啦｜信義路 2樓 的租約將於 2026年12月31日 到期");
   assert.equal(planOverdueReminders(bill, "2026-12-06")[0].messages[0].subject,
-    "租多啦｜信義路 2樓 12 月租金尚無繳款紀錄");
+    // Spec-Change: copy audit G2/G3
+    "租多啦｜信義路 2樓 12 月帳單尚未繳清");
 });
 
 test("PLT-57-AC3 v2 planner output stays identical, including recipients, links, reply-to and claim keys", () => {
@@ -250,5 +251,33 @@ test("PLT-57-AC1/AC3 interim cron wires mixed brands; malformed org flags cannot
       assert.equal(captured.filter(mail => mail.to === `tenant-${f.org}@example.test`).length, effective ? 0 : 2);
       assert.equal(claims.filter(key => key.startsWith(`${f.org}:`) && key.endsWith("_tenant")).length, effective ? 0 : 2);
     }
+  }
+});
+
+// Spec-Change: copy audit G2/G3
+test("G2 pure planners pass the bill balance, including a partial payment", () => {
+  for (const [balanceMinor, amount] of [[1800000, "18,000"], [650000, "6,500"]] as const) {
+    const row = { ...bill, balanceMinor };
+    const manager = planOverdueReminders(row, "2026-12-06")[0].messages[0];
+    const due = planV3TenantRentReminders(row, "2026-12-02", recipients)[0].mail;
+    const overdue = planV3TenantRentReminders(row, "2026-12-06", recipients)[0].mail;
+    assert.match(manager.text, /以下帳單已過繳款日，尚未繳清：/);
+    assert.ok(manager.text.includes(`- 尚欠金額：NT$${amount}`));
+    assert.ok(due.text.includes(`安居物業提醒你：12 月帳單尚欠 NT$${amount}，將於 2026年12月5日 到期。`));
+    assert.ok(overdue.text.includes(`安居物業提醒你：12 月帳單尚欠 NT$${amount}，已過繳款日 2026年12月5日。`));
+  }
+});
+
+test("G3 legacy and v3 planners never use the service address as the company contact when both contacts are absent", () => {
+  const noContact = { contactEmail: null, contactPhone: null };
+  const legacyLease = planLeaseReminders({ ...lease, ...noContact, brandV3: false }, "2026-12-01").find(p => p.kind === "lease_expiry_tenant")!.messages[0];
+  const legacyRent = planOverdueReminders({ ...bill, ...noContact, brandV3: false }, "2026-12-06").find(p => p.kind === "rent_overdue_tenant")!.messages[0];
+  const tenantMails = [legacyLease, legacyRent,
+    planV3TenantLeaseReminders({ ...lease, ...noContact }, "2026-12-01", recipients)[0].mail,
+    planV3TenantRentReminders({ ...bill, ...noContact }, "2026-12-02", recipients)[0].mail,
+    planV3TenantRentReminders({ ...bill, ...noContact }, "2026-12-06", recipients)[0].mail];
+  for (const mail of tenantMails) {
+    assert.match(mail.text, /請聯絡安居物業。/);
+    for (const rendered of [mail.subject, mail.text, mail.html]) assert.doesNotMatch(rendered.replace(/租多啦 Condola｜營運者[^<\n]*0975-317-990/g, ""), /service@condola\.app/);
   }
 });
