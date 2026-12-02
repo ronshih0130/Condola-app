@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { brandV3ReadForOrg } from "./brand-v3";
 import type { Client } from "pg";
+import { makeT, type Locale } from "@/i18n";
 import { guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-role-governance";
 import { svc } from "./db";
 import { FlowError } from "./errors";
@@ -52,33 +53,21 @@ export function maskToken(token: string): string {
   return "***";
 }
 
-export function landingHtml(opts: { token?: string; firm?: string; unit?: string; copy?: string }): string {
-  const firm = escapeHtml(opts.firm ?? "Condola");
-  const unit = escapeHtml(opts.unit ?? "");
-  const copy = escapeHtml(opts.copy ?? "");
-  const token =
-    typeof opts.token === "string" && INVITE_TOKEN_RE.test(opts.token) ? opts.token : null;
-  const continueLine =
-    token === null
-      ? "<p>此邀請連結無效或已失效</p>"
-      : `<a href="/join/${escapeHtml(token)}">continue</a>`;
+export function landingHtml(locale: Locale = "zh-TW"): string {
+  const message = makeT(locale)("i_uli_link_unusable");
   return [
     "<!doctype html>",
-    '<html lang="zh-TW">',
+    `<html lang="${locale}">`,
     "<head>",
     '<meta charset="utf-8" />',
     '<meta name="viewport" content="width=device-width, initial-scale=1" />',
     '<meta name="referrer" content="no-referrer" />',
-    `<title>${firm}</title>`,
+    "<title>Condola</title>",
     "</head>",
     "<body>",
     "<main>",
-    `<h1>${firm}</h1>`,
-    `<p>${unit}</p>`,
-    `<p>${copy}</p>`,
-    "<p>等待管理方確認租約</p>",
-    continueLine,
-    "<!-- TODO-R&D account recovery flow pending -->",
+    "<h1>Condola</h1>",
+    `<p>${escapeHtml(message)}</p>`,
     "</main>",
     "</body>",
     "</html>",

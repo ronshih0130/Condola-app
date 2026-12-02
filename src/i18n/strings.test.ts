@@ -232,3 +232,9 @@ test("legacy 房東 import headers stay aliases when the owner importer exists",
   assert.equal(mapped.ownerName, 0);
   assert.equal(mapped.ownerEmail, 1);
 });
+
+
+test("copy audit G6: utility warning describes the owner credit", () => {
+  assert.equal(catalog("app", "zh-TW").i_utility_public_warn,
+    "分表加總超過台電總度數，請檢查度數。超出的度數會抵減屋主的公共用電。");
+});

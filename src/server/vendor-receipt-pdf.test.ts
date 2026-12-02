@@ -144,7 +144,8 @@ test("fixed input and timestamp produce identical bytes and SHA-256", async () =
   }
 });
 
-test("document models contain required copy, ticket number and rounded prices", () => {
+// Spec-Change: copy audit G11
+test("document models contain required copy, ticket number and stored prices", () => {
   const completion = buildVendorReceiptPdf(fixture(false));
   const receipt = buildVendorReceiptPdf(fixture(true));
   assert.match(JSON.stringify(completion), /本文件非稅務憑證/);
@@ -276,4 +277,25 @@ test("preview PDF carries the draft label", async () => {
   const rendered = await renderVendorReceiptPdf(input, font);
   const parsed = await PDFDocument.load(rendered.bytes);
   assert.equal(parsed.getSubject(), "預覽，尚未開立");
+});
+
+
+test("copy audit G11: legacy receipt items without a stored price leave the unit-price column blank", () => {
+  const input = fixture(true);
+  const legacy = { name: "舊品項", quantity: 3, unit: "次", amount_minor: 100, category: "service" };
+  const stored = { ...legacy, name: "已存單價", unit_price_minor: 32 };
+  const zero = { ...stored, name: "零單價", unit_price_minor: 0 };
+  const trade = { name: "新工項", quantity: "3", unit: "次", unit_price_minor: "33", amount_minor: "99",
+    category: "service", calculation: "quantity_half_up_v1" };
+  // Historic JSON can lack the field even though current issuance types require it.
+  input.document = { ...input.document, items: [legacy, stored, zero, trade] as unknown as typeof input.document.items };
+  const block = buildVendorReceiptPdf(input).blocks[1];
+  assert.equal(block.kind, "text");
+  if (block.kind !== "text") throw new Error("expected_item_lines");
+  assert.deepEqual(block.lines, [
+    "舊品項　3　次　　NT$100",
+    "已存單價　3　次　NT$32　NT$100",
+    "零單價　3　次　NT$0　NT$100",
+    "新工項　3　次　NT$33　NT$99",
+  ]);
 });
