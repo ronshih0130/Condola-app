@@ -34,7 +34,7 @@ export function ActualMoveOut({ leaseId, currentDate, locale }: { leaseId: strin
   }}>
     <h3>{copy.title}</h3>
     <p className="small">{copy.explanation}</p>
-    <p data-testid="actual-moveout-current">{savedDate ? `${copy.current}: ${savedDate}` : copy.none}</p>
+    <p data-testid="actual-moveout-current">{savedDate ? `${copy.current}${locale === "zh-TW" ? "：" : ": "}${savedDate}` : copy.none}</p>
     {message ? <p role={message.ok ? "status" : "alert"} className={message.ok ? "alert ok" : "alert bad"} data-testid="actual-moveout-message">{message.text}</p> : null}
     <div className="fg"><label className="f" htmlFor="actual-moveout-date">{copy.date}</label><input id="actual-moveout-date" className="inp" type="date" required value={date} onChange={(event)=>setDate(event.target.value)} disabled={pending} data-testid="actual-moveout-date" /></div>
     <div className="fg"><label className="f" htmlFor="actual-moveout-reason">{copy.reason}</label><textarea id="actual-moveout-reason" className="inp" maxLength={500} value={reason} onChange={(event)=>setReason(event.target.value)} disabled={pending} data-testid="actual-moveout-reason" /></div>

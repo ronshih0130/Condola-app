@@ -95,6 +95,6 @@ export function TradeItemsForm({ rows, setRows, pending, locale, totalMinor }: {
       <button type="button" className="btn" disabled={rows.length === 1} onClick={() => setRows(rows.filter((_, i) => i !== index))}>{t.removeItem}</button>
     </div>)}
     <button type="button" className="btn" disabled={rows.length >= 100} onClick={() => setRows([...rows, { name: '', quantity: '1', unit: '', unit_price_minor: '', category: 'service' }])}>{t.addItem}</button>
-    <p role="status">{total === null ? t.invalidTrade : total !== totalMinor ? t.tradeMismatch : `${t.total}: ${total}`}</p>
+    <p role="status">{total === null ? t.invalidTrade : total !== totalMinor ? t.tradeMismatch : `${t.total}${locale === "zh-TW" ? "：" : ": "}${total}`}</p>
   </fieldset>;
 }

@@ -31,7 +31,7 @@ const LEASE_TENANT_BODY = `{租客姓名} 您好：
 
 您承租的 {物件地址} {戶別房間}，租約將於 {到期日} 到期。
 
-是否續約、退租或點交時間，請直接聯絡 {管理公司名稱}：{管理公司聯絡方式}。
+{聯絡說明}
 
 [查看我的租約]({租客租約連結})
 
@@ -66,7 +66,7 @@ const OVERDUE_TENANT_BODY = `{租客姓名} 您好：
 - 應繳金額：NT\${應繳金額}
 
 如果您已經付款，請忽略此信，或在租客頁「回報已付款」，方便管理公司核對。
-請與管理公司確認繳款：{管理公司名稱}，{管理公司聯絡方式}。
+{聯絡說明}
 
 [查看帳單]({租客帳單連結})
 
@@ -178,7 +178,7 @@ export function spaceLabel(unit: string | null | undefined, room: string | null 
 
 export function contactMethod(email: string | null | undefined, phone: string | null | undefined) {
   const parts = [(phone ?? "").trim(), (email ?? "").trim()].filter(Boolean);
-  return parts.join("，") || SERVICE_EMAIL;
+  return parts.join("，");
 }
 
 export function leaseAdminMail(vars: {
@@ -222,7 +222,9 @@ export function leaseTenantMail(vars: {
     戶別房間: vars.space,
     到期日: vars.end,
     管理公司名稱: vars.company,
-    管理公司聯絡方式: vars.contact,
+    聯絡說明: vars.contact
+      ? `是否續約、退租或點交時間，請直接聯絡 ${vars.company}：${vars.contact}。`
+      : `請聯絡${vars.company}。`,
     租客租約連結: vars.url,
   });
 }
@@ -270,7 +272,9 @@ export function overdueTenantMail(vars: {
     繳費日: vars.due,
     應繳金額: vars.amount,
     管理公司名稱: vars.company,
-    管理公司聯絡方式: vars.contact,
+    聯絡說明: vars.contact
+      ? `請與管理公司確認繳款：${vars.company}，${vars.contact}。`
+      : `請聯絡${vars.company}。`,
     租客帳單連結: vars.url,
   });
 }

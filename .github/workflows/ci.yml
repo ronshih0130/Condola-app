@@ -12,12 +12,21 @@ on:
     branches:
       - main
 
+# SUPERSEDED in part by Ron 2026-12-02 D2 (hub DECISIONS, 2026-12-02 01:28 PST):
+# the 11/15 text below still holds for pull requests and workflow_dispatch, but
+# NOT for push-to-main. Original 11/15 text, kept verbatim:
 # CI throughput (CEO, Ron-approved 2026-11-15): a newer push to the same pull
 # request cancels its older, superseded run. Push and workflow_dispatch runs each
 # get their own group (run_id), so a run on main is never cancelled or replaced,
 # not even while pending (GitHub replaces a pending run in a shared group).
+# Now (D2, 「main 有新 commit 時，取消還在排隊的舊 main run」): every push to main
+# shares ONE group with cancel-in-progress false, so GitHub keeps the running
+# main run and replaces older PENDING main runs with the newest; a run that has
+# started is never cancelled. workflow_dispatch keeps its own group (run_id), so
+# a dispatch on an exact SHA (e.g. a prod candidate whose push run was replaced)
+# is never replaced. Prod deploys only a SHA with its own green run.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main-push' || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

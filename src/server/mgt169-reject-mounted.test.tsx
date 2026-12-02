@@ -20,7 +20,7 @@ const source = `
   window.mount = () => createRoot(document.getElementById("root")).render(
     <OpsDrawer titleId="ops-drawer-title" testId="ops-pay-confirm">
       <PayConfirmChoice locale="zh-TW" title="確認已繳款．王小明" paymentId="${PAYMENT}" returnTo="/m/payments?month=2026-11&tab=all"
-        closeHref="/m/payments?month=2026-11&tab=all" doneHref="${DONE}" raceLine="租客剛改了這筆回報，請重新整理再看一次。"
+        closeHref="/m/payments?month=2026-11&tab=all" doneHref="${DONE}" raceLine="租客已修改此筆回報，請重新整理後查看。"
         confirmLabel="確認已繳款" cancelLabel="取消" confirmAction={() => { window.confirmed += 1; }}
         details={<dl data-testid="pay-confirm-rows"><dt>金額</dt><dd>NT$10,000</dd></dl>} submit={input => window.submit(input)} />
     </OpsDrawer>);
@@ -119,7 +119,8 @@ test("MGT-169 reject panel mounted: entry, validation and focus, cancel, failure
   await page.click('[data-testid="confirm-reject"]');
   await page.waitForFunction(() => (window as unknown as W).calls.length === 2);
   await page.evaluate(() => (window as unknown as W).calls[1].resolve({ ok: false, reason: "changed" }));
-  await page.waitForFunction(() => document.querySelector('[data-testid="reject-failed"]')?.textContent === "租客剛改了這筆回報，請重新整理再看一次。");
+  // Spec-Change: copy audit Ruling 3, Z10
+  await page.waitForFunction(() => document.querySelector('[data-testid="reject-failed"]')?.textContent === "租客已修改此筆回報，請重新整理後查看。");
   assert.equal(await page.inputValue('[data-testid="reject-reason"]'), reason);
 
   // Success leaves for the month page with the one-shot toast flag.

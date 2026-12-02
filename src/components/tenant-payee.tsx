@@ -17,13 +17,13 @@ export async function TenantPayee({ session, leaseId }: { session: Session; leas
   return (
     <div className="small" data-testid="tenant-payee">
       <p className="b">{account.owner_contact_id ? s.owner : s.company}</p>
-      {account.holder_name ? <p>{s.holder}: {account.holder_name}</p> : null}
-      {account.bank_name ? <p>{s.bank}: {account.bank_name}</p> : null}
-      {account.bank_code ? <p>{s.bankCode}: {account.bank_code}</p> : null}
-      {account.branch_code ? <p>{s.branch}: {account.branch_code}</p> : null}
-      <p>{s.number}: {number}</p>
-      {typeof account.details.swift === "string" ? <p>{s.swift}: {account.details.swift}</p> : null}
-      {typeof account.details.routing === "string" ? <p>{s.routing}: {account.details.routing}</p> : null}
+      {account.holder_name ? <p>{s.holder}{session.locale === "zh-TW" ? "：" : ": "}{account.holder_name}</p> : null}
+      {account.bank_name ? <p>{s.bank}{session.locale === "zh-TW" ? "：" : ": "}{account.bank_name}</p> : null}
+      {account.bank_code ? <p>{s.bankCode}{session.locale === "zh-TW" ? "：" : ": "}{account.bank_code}</p> : null}
+      {account.branch_code ? <p>{s.branch}{session.locale === "zh-TW" ? "：" : ": "}{account.branch_code}</p> : null}
+      <p>{s.number}{session.locale === "zh-TW" ? "：" : ": "}{number}</p>
+      {typeof account.details.swift === "string" ? <p>{s.swift}{session.locale === "zh-TW" ? "：" : ": "}{account.details.swift}</p> : null}
+      {typeof account.details.routing === "string" ? <p>{s.routing}{session.locale === "zh-TW" ? "：" : ": "}{account.details.routing}</p> : null}
     </div>
   );
 }

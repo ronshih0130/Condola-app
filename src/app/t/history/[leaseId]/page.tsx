@@ -25,9 +25,9 @@ export default async function TenantHistoryDetail({ params, searchParams }: { pa
     ? await tenantPaymentHistory(session, leaseId, { view: 'ended', cursor, reportId }) : initialPayments;
   return <main data-testid="tenant-history-detail"><Link href="/t/history">{t.back}</Link><h1>{t.title}</h1>{result.state === 'unavailable' ? <p role="status">{t.unavailable}</p> : <>
     <h2>{result.lease.propertyLabel} / {result.lease.unitLabel}{result.lease.roomLabel ? ` / ${result.lease.roomLabel}` : ''}</h2>
-    <p>{t.dates}: {result.lease.startsOn}–{result.lease.endsOn ?? t.noEnd} ({t.ended})</p>
+    <p>{t.dates}{session.locale === "zh-TW" ? "：" : ": "}{result.lease.startsOn}–{result.lease.endsOn ?? t.noEnd} ({t.ended})</p>
     {(result.lease.archive.property || result.lease.archive.unit || result.lease.archive.room) && <p>{t.archived}</p>}
     {payments?.state === 'unavailable' ? <p role="status">{tenantPaymentHistoryCopy(session.locale).unavailable}</p> : payments?.state === 'ready' ? <><TenantBillSummary data={payments} locale={session.locale} /><TenantPaymentHistory data={payments} locale={session.locale} pathname={`/t/history/${leaseId}`} cursor={cursor} selectedReport={reportId} allowReport={false} /></> : null}
-    <h2>{t.papers}</h2>{result.pdfAvailability === 'unavailable' ? <p>{t.papersUnavailable}</p> : result.pdfs.length === 0 ? <p>{t.noPapers}</p> : <ul>{result.pdfs.map(pdf => { const uploaded = signedPdfUploadedAt(pdf.uploadedAt, session.locale, session.calendar); return <li key={pdf.id}>{pdf.current ? t.current : t.prior} — {t.uploaded}: <time dateTime={pdf.uploadedAt}>{uploaded?.label ?? t.papersUnavailable}</time> — <Link href={`/t/history/${result.lease.leaseId}/signed/${pdf.id}`}>{t.download}</Link></li>; })}</ul>}
+    <h2>{t.papers}</h2>{result.pdfAvailability === 'unavailable' ? <p>{t.papersUnavailable}</p> : result.pdfs.length === 0 ? <p>{t.noPapers}</p> : <ul>{result.pdfs.map(pdf => { const uploaded = signedPdfUploadedAt(pdf.uploadedAt, session.locale, session.calendar); return <li key={pdf.id}>{pdf.current ? t.current : t.prior} — {t.uploaded}{session.locale === "zh-TW" ? "：" : ": "}<time dateTime={pdf.uploadedAt}>{uploaded?.label ?? t.papersUnavailable}</time> — <Link href={`/t/history/${result.lease.leaseId}/signed/${pdf.id}`}>{t.download}</Link></li>; })}</ul>}
   </>}</main>;
 }

@@ -10,7 +10,7 @@ export function MonthlyRentPreview({ preview, locale }: { preview: MonthlyRentPr
     return <section className="card pad" data-testid="monthly-rent-unavailable"><p role="status">{t.unavailable}</p><Link className="btn" href="/m/rent">{t.back}</Link></section>;
   }
   if (preview.kind === 'unsupported') {
-    return <section className="card pad" data-testid="monthly-rent-unsupported"><p>{t.unsupported}</p><p role="status">{t.reasons[preview.reason]}</p><p>{t.asOf}: {preview.asOf}</p><Link className="btn" href={backHref}>{t.back}</Link></section>;
+    return <section className="card pad" data-testid="monthly-rent-unsupported"><p>{t.unsupported}</p><p role="status">{t.reasons[preview.reason]}</p><p>{t.asOf}{locale === "zh-TW" ? "：" : ": "}{preview.asOf}</p><Link className="btn" href={backHref}>{t.back}</Link></section>;
   }
   const operation = preview.operation;
   return <section className="card pad" data-testid="monthly-rent-detail">
@@ -22,9 +22,9 @@ export function MonthlyRentPreview({ preview, locale }: { preview: MonthlyRentPr
       <div className="fg"><dt className="small" style={{ display: 'block', margin: '0 0 4px', color: 'var(--ink2)', fontWeight: 600 }}>{t.period}</dt><dd style={{ margin: 0, fontWeight: 600, overflowWrap: 'anywhere' }}>{operation.periodStart} – {operation.periodEnd}</dd></div>
       <div className="fg"><dt className="small" style={{ display: 'block', margin: '0 0 4px', color: 'var(--ink2)', fontWeight: 600 }}>{t.due}</dt><dd style={{ margin: 0, fontWeight: 600, overflowWrap: 'anywhere' }}>{operation.dueDate}</dd></div>
     </dl>
-    <p>{t.rentOnly}: {t.exclusions}</p>
+    <p>{t.rentOnly}{locale === "zh-TW" ? "：" : ": "}{t.exclusions}</p>
     <p>{t.snapshot}</p>
-    <p>{t.asOf}: {preview.asOf}</p>
+    <p>{t.asOf}{locale === "zh-TW" ? "：" : ": "}{preview.asOf}</p>
     <Link className="btn" href={backHref}>{t.back}</Link>
   </section>;
 }
