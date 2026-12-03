@@ -16,7 +16,7 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 const added = {
   "supabase/migrations/20261203120000_b136_independent_rent_channels.sql": {
     addOnly: false,
-    reason: "B-136 G4: forward-only independent rent source admission, separate B028 Email and B037 LINE ownership and provider-start fences, status evidence, and no LINE-originated rent Email. Preserve B124 producer predicates, B120 non-rent/legacy policies and historical rows. New private admission table and constrained nullable terminal Email owner; no flag activation. Non-add-only: function bodies, ACLs and constraint changes require full review, disposable validation and PE handoff.",
+    reason: "B-136 G4: forward-only independent rent source admission, separate B028 Email and B037 LINE ownership and provider-start fences, status evidence, and no LINE-originated rent Email. Preserve B124 producer predicates, B120 non-rent/legacy policies and historical rows. New private event-ownership/admission tables and constrained nullable terminal Email owner; no flag activation. Non-add-only: function bodies, ACLs and constraint changes require full review, disposable validation and PE handoff.",
   },
   "supabase/migrations/20261203090000_1124b_320_settlement_dual_authorize.sql": {
     addOnly: false,

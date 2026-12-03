@@ -162,9 +162,10 @@ BEGIN
   -- potentially handed-off legacy attempt for the same recipient/kind fences it.
   AND NOT EXISTS(SELECT 1 FROM app.b010_source_events prev
    JOIN app.b037_rent_push_claims lc ON lc.org_id=prev.org_id AND lc.event_id=prev.id
+   JOIN public.notifications ln ON ln.org_id=lc.org_id AND ln.id=lc.notification_id
    LEFT JOIN app.b033_push_reservations qr ON qr.org_id=lc.org_id AND qr.claim_id=lc.claim_id
    WHERE prev.org_id=p_org AND prev.invoice_id=e.invoice_id AND prev.kind=e.kind AND prev.id<>e.id
-    AND lc.recipient_contact_id=c.id
+    AND (lc.recipient_contact_id=c.id OR (c.user_id IS NOT NULL AND ln.recipient_user_id=c.user_id))
     AND (lc.state='sent' OR qr.status IN ('settled','dispatching','unknown','expired')
      OR EXISTS(SELECT 1 FROM app.b028_delivery_attempts old_email
       WHERE old_email.org_id=p_org AND old_email.source_kind='line_notification' AND old_email.source_id=lc.notification_id
