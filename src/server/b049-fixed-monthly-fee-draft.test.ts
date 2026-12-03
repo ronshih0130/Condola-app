@@ -90,3 +90,37 @@ test("Bigint decimal amount totals stay exact and detect overflow, never Number 
   assert.equal(fixedFeeDraftSummary(big).monthlyTotalMinor,"9007199254741000");
   assert.throws(()=>editFixedFeeDraft(big,{kind:"add",id:"overflow",name:"大額",monthlyAmountMinor:"9223372036854775800"}),/fixed_fee_total_out_of_range/);
 });
+test("A saved draft requires a well-formed explicit scope and JSON record",()=>{
+  const encoded=encodeFixedFeeDraft(start());
+  for (const invalid of [null,undefined,{}, {...scope,draftId:""}]){
+    assert.throws(()=>resumeFixedFeeDraft(encoded,invalid as FixedFeeDraftScope),/invalid_fixed_fee_draft/);
+  }
+  for(const invalid of ["{","[]","null",null]){
+    assert.throws(()=>resumeFixedFeeDraft(invalid as string,scope),/invalid_fixed_fee_draft/);
+  }
+});
+test("Captured lease-only charges can be edited, removed and resumed; empty total is exact",()=>{
+  let draft=startFixedFeeDraft({...property,versionId:null,items:[]},scope);
+  draft=editFixedFeeDraft(draft,{kind:"add",id:"new",name:"網路",monthlyAmountMinor:"100"});
+  draft=editFixedFeeDraft(draft,{kind:"set_amount",id:"new",monthlyAmountMinor:"200"});
+  draft=resumeFixedFeeDraft(encodeFixedFeeDraft(draft),scope);
+  assert.equal(fixedFeeDraftSummary(draft).monthlyTotalMinor,"200");
+  draft=editFixedFeeDraft(draft,{kind:"remove",id:"new"});
+  assert.throws(()=>editFixedFeeDraft(draft,{kind:"add",id:"new",name:"網路",monthlyAmountMinor:"100"}),/duplicate_fixed_fee_item/);
+  assert.deepEqual(fixedFeeDraftSummary(resumeFixedFeeDraft(encodeFixedFeeDraft(draft),scope)).items,[]);
+  assert.equal(fixedFeeDraftSummary(draft).monthlyTotalMinor,"0");
+  let prefilled=editFixedFeeDraft(start(),{kind:"set_amount",id:"fee-a",monthlyAmountMinor:"100"});
+  prefilled=editFixedFeeDraft(prefilled,{kind:"set_amount",id:"fee-a",monthlyAmountMinor:"200000"});
+  assert.equal(fixedFeeDraftSummary(prefilled).items[0].provenance,"property");
+  for(const item of prefilled.items)prefilled=editFixedFeeDraft(prefilled,{kind:"remove",id:item.id});
+  assert.deepEqual(fixedFeeDraftSummary(resumeFixedFeeDraft(encodeFixedFeeDraft(prefilled),scope)).items,[]);
+});
+test("Malformed snapshot and edit values are rejected consistently",()=>{
+  for(const input of [null,{...property,items:null},{...property,items:Array(1)},{...property,items:[null]},{...property,items:[property.items[0],property.items[0]]}]){
+    assert.throws(()=>startFixedFeeDraft(input as PropertyFixedFeeSnapshot,scope),/invalid_fixed_fee_draft/);
+  }
+  assert.throws(()=>startFixedFeeDraft({...property,propertyId:"other"},scope),/fixed_fee_draft_scope_mismatch/);
+  for(const input of [null,{}, {kind:"remove",id:"fee-a",name:"extra"}]){
+    assert.throws(()=>editFixedFeeDraft(start(),input as Parameters<typeof editFixedFeeDraft>[1]),/invalid_fixed_fee_draft/);
+  }
+});

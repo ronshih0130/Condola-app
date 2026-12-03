@@ -43,10 +43,20 @@ function record(value:unknown, keys:readonly string[]):Record<string,unknown>{
   const r=value as Record<string,unknown>;
   const proto=Object.getPrototypeOf(r);
   if((proto!==Object.prototype && proto!==null) || Object.getOwnPropertySymbols(r).length)bad();
-  const actual=Object.getOwnPropertyNames(r).sort();
-  if(actual.length!==keys.length || actual.some((k,i)=>k!==[...keys].sort()[i]))bad();
+  const actual=Object.getOwnPropertyNames(r).sort(), expected=[...keys].sort();
+  if(actual.length!==expected.length || actual.some((k,i)=>k!==expected[i]))bad();
   if(actual.some(k=>!("value" in Object.getOwnPropertyDescriptor(r,k)!)))bad();
   return r;
+}
+function list(value:unknown):unknown[]{
+  if(!Array.isArray(value))bad();
+  const rows:unknown[]=[];
+  for(let i=0;i<value.length;i++){
+    const d=Object.getOwnPropertyDescriptor(value,String(i));
+    if(!d || !("value" in d))bad();
+    rows.push(d.value);
+  }
+  return rows;
 }
 function scopeOf(value:unknown):FixedFeeDraftScope{
   const r=record(value,["orgId","userId","propertyId","draftId"]);
@@ -67,7 +77,7 @@ function validatedDraft(value:unknown, expectedScope?:FixedFeeDraftScope):FixedF
   if(expectedScope && !sameScope(scope,scopeOf(expectedScope)))throw new Error("fixed_fee_draft_scope_mismatch");
   const propertyVersionId=r.propertyVersionId===null?null:ref(r.propertyVersionId);
   const seen=new Set<string>();
-  const items=r.items.map((input):FixedFeeDraftItem=>{
+  const items=list(r.items).map((input):FixedFeeDraftItem=>{
     const row=record(input,["id","name","monthlyAmountMinor","source","removed"]);
     const id=ref(row.id), label=name(row.name), monthly=amount(row.monthlyAmountMinor);
     if(seen.has(id) || typeof row.removed!=="boolean")bad();
@@ -92,28 +102,35 @@ function validatedDraft(value:unknown, expectedScope?:FixedFeeDraftScope):FixedF
 /** First prefill only. Null version is an explicitly admitted uninitialized empty list, not a failed read. */
 export function startFixedFeeDraft(snapshot:PropertyFixedFeeSnapshot, scopeInput:FixedFeeDraftScope):FixedFeeDraft{
   const scope=scopeOf(scopeInput);
-  if(snapshot.currency!=="TWD")throw new Error("fixed_fee_currency_policy_required");
-  if(snapshot.orgId!==scope.orgId || snapshot.propertyId!==scope.propertyId)throw new Error("fixed_fee_draft_scope_mismatch");
-  if(snapshot.versionId===null && snapshot.items.length)bad();
-  const propertyVersionId=snapshot.versionId===null?null:ref(snapshot.versionId);
-  const items=snapshot.items.map(row=>({
-    id:ref(row.itemId),name:name(row.name),monthlyAmountMinor:amount(row.monthlyAmountMinor),removed:false,
-    source:{kind:"property",versionId:propertyVersionId,itemId:row.itemId,originalName:row.name,originalMonthlyAmountMinor:row.monthlyAmountMinor},
-  }));
+  const input=record(snapshot,["orgId","propertyId","currency","versionId","items"]);
+  if(input.currency!=="TWD")throw new Error("fixed_fee_currency_policy_required");
+  if(ref(input.orgId)!==scope.orgId || ref(input.propertyId)!==scope.propertyId)throw new Error("fixed_fee_draft_scope_mismatch");
+  const rows=list(input.items);
+  if(input.versionId===null && rows.length)bad();
+  const propertyVersionId=input.versionId===null?null:ref(input.versionId);
+  const items=rows.map(value=>{
+    const row=record(value,["itemId","name","monthlyAmountMinor"]);
+    const id=ref(row.itemId), label=name(row.name), monthly=amount(row.monthlyAmountMinor);
+    return {id,name:label,monthlyAmountMinor:monthly,removed:false,
+      source:{kind:"property",versionId:propertyVersionId,itemId:id,originalName:label,originalMonthlyAmountMinor:monthly}};
+  });
   return validatedDraft({schema:"b049-fixed-monthly-draft-v1",scope,currency:"TWD",propertyVersionId,items});
 }
 
 export function editFixedFeeDraft(input:FixedFeeDraft, edit:FixedFeeEdit):FixedFeeDraft{
   const draft=validatedDraft(input);
-  const id=ref(edit.id);
-  if(edit.kind==="add"){
+  if(!edit || typeof edit!=="object" || Array.isArray(edit))bad();
+  const kind=Object.getOwnPropertyDescriptor(edit,"kind")?.value;
+  if(kind!=="add" && kind!=="set_amount" && kind!=="remove")bad();
+  const rowEdit=record(edit,kind==="add"?["kind","id","name","monthlyAmountMinor"]:kind==="set_amount"?["kind","id","monthlyAmountMinor"]:["kind","id"]);
+  const id=ref(rowEdit.id);
+  if(kind==="add"){
     if(draft.items.some(r=>r.id===id))throw new Error("duplicate_fixed_fee_item");
-    return validatedDraft({...draft,items:[...draft.items,{id,name:name(edit.name),monthlyAmountMinor:amount(edit.monthlyAmountMinor),removed:false,source:{kind:"lease"}}]});
+    return validatedDraft({...draft,items:[...draft.items,{id,name:name(rowEdit.name),monthlyAmountMinor:amount(rowEdit.monthlyAmountMinor),removed:false,source:{kind:"lease"}}]});
   }
-  if(edit.kind!=="set_amount" && edit.kind!=="remove")bad();
   const row=draft.items.find(r=>r.id===id);
   if(!row || row.removed)throw new Error("fixed_fee_item_unavailable");
-  const next=edit.kind==="remove"?{...row,removed:true}:{...row,monthlyAmountMinor:amount(edit.monthlyAmountMinor)};
+  const next=kind==="remove"?{...row,removed:true}:{...row,monthlyAmountMinor:amount(rowEdit.monthlyAmountMinor)};
   // Keep removals as tombstones, so resume cannot accidentally reimport them.
   return validatedDraft({...draft,items:draft.items.map(r=>r.id===id?next:r)});
 }
@@ -121,10 +138,12 @@ export function editFixedFeeDraft(input:FixedFeeDraft, edit:FixedFeeEdit):FixedF
 /** Draft storage boundary, not a writer/reader. The admitted scope must be separately enforced by persistence. */
 export const encodeFixedFeeDraft=(draft:FixedFeeDraft)=>JSON.stringify(validatedDraft(draft));
 export function resumeFixedFeeDraft(serialized:string, expectedScope:FixedFeeDraftScope):FixedFeeDraft{
+  const scope=scopeOf(expectedScope);
+  if(typeof serialized!=="string")bad();
   let decoded:unknown;
   try{decoded=JSON.parse(serialized);}catch{bad();}
   // Intentionally no current property list argument. Captured draft edits are retained.
-  return validatedDraft(decoded,expectedScope);
+  return validatedDraft(decoded,scope);
 }
 
 /** Exact active summary for l-confirm and future atomic lease charge snapshot. Never writes property settings. */
