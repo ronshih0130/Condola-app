@@ -76,7 +76,8 @@ async function staticKaiBytes(): Promise<Uint8Array> {
   try {
     const base = new URL(origin);
     if (!["https:", "http:"].includes(base.protocol) || base.username || base.password) throw new Error("invalid APP_URL");
-    const response = await fetch(new URL(FONT_PATH, base), { redirect: "error" });
+    // Workerd supports manual, not error. Reject all non-success statuses without following a redirect.
+    const response = await fetch(new URL(FONT_PATH, base), { redirect: "manual" });
     if (!response.ok || !response.body) throw new Error("font response");
     const reader = response.body.getReader();
     const bytes = new Uint8Array(KAI_BYTES);

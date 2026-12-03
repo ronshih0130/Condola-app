@@ -92,13 +92,16 @@ test("static primary uses configured server asset, no redirects, exact byte limi
   t.mock.method(globalThis,"fetch",async (url:URL,options:RequestInit)=>{
     requests++;
     assert.equal(url.href,"https://example.invalid/fonts/LXGWWenKaiTC-Regular-Big5-subset.ttf");
-    assert.equal(options.redirect,"error");
-    if(requests===1)return new Response(new Uint8Array(bytes.length+1));
+    assert.equal(options.redirect,"manual"); // Workerd rejects "error"; do not follow any redirect.
+    if(requests===1)return new Response(null,{status:302,headers:{Location:"https://example.invalid/other"}});
+    if(requests===2)return new Response(new Uint8Array(bytes.length+1));
     return new Response(new Uint8Array(bytes));
   });
   const fonts=b065FontLoader();
   await assert.rejects(generateVendorStamp(snapshot(),fonts),reject("stamp_font_unavailable"));
+  assert.equal(requests,1,"redirect refused before retry");
+  await assert.rejects(generateVendorStamp(snapshot(),fonts),reject("stamp_font_unavailable"));
   const result=await generateVendorStamp(snapshot(),fonts);
   assert.equal(stampSha256(result.svg),"7407fa44a956dce6b3cc0956ac0261884e6563fb66e4787f7d69d6541f474e39");
-  assert.equal(requests,2);
+  assert.equal(requests,3);
 });
