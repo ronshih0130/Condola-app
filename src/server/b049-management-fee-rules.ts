@@ -36,10 +36,15 @@ export type ManagementFeeDifference =
   | Readonly<{kind: "none"; amountMinor: bigint}>
   | Readonly<{kind: "accrue"; amountMinor: bigint}>
   | Readonly<{kind: "reverse_billed"; amountMinor: bigint}>
-  | Readonly<{kind: "requires_reconciliation"; reason: "target_below_recognized"}>;
+  | Readonly<{kind: "requires_reconciliation"; reason: "target_below_recognized" | "recognized_not_whole_dollar"}>;
 
+// Storage already defines percent_bp 0..100000 and PostgreSQL bigint minor units.
+const MAX_AMOUNT_MINOR=BigInt("9223372036854775807");
+const MAX_RATE_BP=BigInt("100000");
+const WHOLE_TWD_MINOR=BigInt("100");
 const requireNonnegative=(value:bigint)=>{
   if(typeof value!=="bigint" || value<BigInt("0"))throw new Error("invalid_fee_amount_minor");
+  if (value>MAX_AMOUNT_MINOR) throw new Error("fee_amount_out_of_range");
 };
 function reference(value:string){
   if(typeof value!=="string" || !value.trim())throw new Error("fee_version_required");
@@ -56,6 +61,7 @@ function freezeRule(input:ManagementFeeRule):ManagementFeeRule{
   if(input.kind==="percent"){
     if(input.basis!=="collected_rent" && input.basis!=="billed_rent")throw new Error("invalid_fee_basis");
     requireNonnegative(input.rateBasisPoints);
+    if(input.rateBasisPoints>MAX_RATE_BP)throw new Error("fee_rate_out_of_range");
     return Object.freeze({...refs,kind:input.kind,basis:input.basis,rateBasisPoints:input.rateBasisPoints});
   }
   if(input.kind==="fixed"){
@@ -83,8 +89,10 @@ function freezePeriod(period:ManagementFeePeriod):ManagementFeePeriod{
 }
 /** Round the rational value in minor units once, half-up to a whole NT dollar. */
 function roundDollar(numerator:bigint, denominator:bigint):bigint{
-  const unit=BigInt("100")*denominator;
-  return ((numerator+unit/BigInt("2"))/unit)*BigInt("100");
+  const unit=WHOLE_TWD_MINOR*denominator;
+  const rounded=((numerator+unit/BigInt("2"))/unit)*WHOLE_TWD_MINOR;
+  requireNonnegative(rounded);
+  return rounded;
 }
 const min=(a:bigint,b:bigint)=>a<b?a:b;
 
@@ -121,9 +129,11 @@ export function managementFeeTarget(providedRule:ManagementFeeRule, providedPeri
  */
 export function managementFeeDifference(target:ManagementFeeTarget, recognizedMinor:bigint):ManagementFeeDifference{
   requireNonnegative(recognizedMinor);
+  if(!target || typeof target!=="object" || target.schema!=="b049-management-fee-v1" || !target.rule || typeof target.rule!=="object" || !target.period || typeof target.period!=="object")throw new Error("invalid_fee_target");
   // Recompute from explicit facts so a modified passed-in target cannot drive a decision.
   const checked=managementFeeTarget(target.rule,target.period);
   if(checked.targetAmountMinor!==target.targetAmountMinor || checked.basisAmountMinor!==target.basisAmountMinor)throw new Error("invalid_fee_target");
+  if(recognizedMinor%WHOLE_TWD_MINOR!==BigInt("0"))return Object.freeze({kind:"requires_reconciliation",reason:"recognized_not_whole_dollar"});
   const change=checked.targetAmountMinor-recognizedMinor;
   if(change===BigInt("0"))return Object.freeze({kind:"none",amountMinor:BigInt("0")});
   if(change>BigInt("0"))return Object.freeze({kind:"accrue",amountMinor:change});

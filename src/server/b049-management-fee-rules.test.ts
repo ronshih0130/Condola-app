@@ -46,6 +46,9 @@ test("MGT-59-AC4: fixed NT$1,500 prorated by actual issued rent ratio; percent n
   assert.equal(on(billed,half).targetAmountMinor,BigInt("110000"));
   assert.equal(on(collected,{...half,confirmedRentMinor:BigInt("2000000")}).targetAmountMinor,BigInt("110000"));
   assert.equal(on(fixed,{fullPeriodRentMinor:BigInt("300"),billedPeriodRentMinor:BigInt("100")}).targetAmountMinor,BigInt("50000"));
+  const oneDollar:ManagementFeeRule={...fixed,fixedAmountMinor:BigInt("100")};
+  assert.equal(on(oneDollar,{fullPeriodRentMinor:BigInt("200"),billedPeriodRentMinor:BigInt("100")}).targetAmountMinor,BigInt("100"));
+  assert.equal(on(oneDollar,{fullPeriodRentMinor:BigInt("300"),billedPeriodRentMinor:BigInt("100")}).targetAmountMinor,BigInt("0"));
   assert.equal(on(fixed,{fullPeriodRentMinor:BigInt("0"),billedPeriodRentMinor:BigInt("0")}).targetAmountMinor,BigInt("0"));
   assert.equal(on(fixed,{invoiceState:"not_issued"}).targetAmountMinor,BigInt("0"));
 });
@@ -76,6 +79,12 @@ test("Do not guess a collected correction/refund or non-void reduction; reject a
   assert.deepEqual(managementFeeDifference(on(collected,{invoiceState:"voided"}),prior.targetAmountMinor),{kind:"requires_reconciliation",reason:"target_below_recognized"});
   assert.deepEqual(managementFeeDifference(on(fixed,{invoiceState:"voided"}),fixed.fixedAmountMinor),{kind:"requires_reconciliation",reason:"target_below_recognized"});
   assert.throws(()=>managementFeeDifference({...now,targetAmountMinor:BigInt("99")},BigInt("0")),/invalid_fee_target/);
+  assert.deepEqual(managementFeeDifference(on(billed,{billedPeriodRentMinor:BigInt("1000000")}),BigInt("220000")),{kind:"requires_reconciliation",reason:"target_below_recognized"});
+  assert.deepEqual(managementFeeDifference(on(billed,{invoiceState:"not_issued"}),BigInt("220000")),{kind:"requires_reconciliation",reason:"target_below_recognized"});
+  assert.deepEqual(managementFeeDifference(on(billed,{}),BigInt("100050")),{kind:"requires_reconciliation",reason:"recognized_not_whole_dollar"});
+  assert.deepEqual(managementFeeDifference(on(billed,{invoiceState:"voided"}),BigInt("100050")),{kind:"requires_reconciliation",reason:"recognized_not_whole_dollar"});
+  assert.throws(()=>managementFeeDifference({...now,schema:"legacy"} as unknown as typeof now,BigInt("0")),/invalid_fee_target/);
+  assert.throws(()=>managementFeeDifference(null as unknown as typeof now,BigInt("0")),/invalid_fee_target/);
 });
 test("Explicit exact facts: invalid values, dates, rule/basis, missing versions and other currency fail rather than default",()=>{
   assert.throws(()=>on(billed,{currency:"USD" as "TWD"}),/fee_currency_policy_required/);
@@ -88,5 +97,12 @@ test("Explicit exact facts: invalid values, dates, rule/basis, missing versions 
   assert.throws(()=>on({...collected,basis:"flat"} as unknown as ManagementFeeRule,{}),/invalid_fee_basis/);
   assert.throws(()=>on({...fixed,kind:"hybrid"} as unknown as ManagementFeeRule,{}),/invalid_fee_rule/);
   assert.throws(()=>on({...fixed,ruleVersionId:""},{}),/fee_version_required/);
+  assert.throws(()=>on({...fixed,propertyOverrideVersionId:" "},{}),/fee_version_required/);
+  assert.throws(()=>on({...fixed,basis:"collected_rent"} as unknown as ManagementFeeRule,{}),/invalid_fee_basis/);
+  assert.throws(()=>on(billed,{invoiceState:"draft" as "issued"}),/invalid_fee_invoice_state/);
+  assert.throws(()=>on({...collected,rateBasisPoints:BigInt("100001")},{}),/fee_rate_out_of_range/);
+  assert.equal(on({...billed,rateBasisPoints:BigInt("100000")},{fullPeriodRentMinor:BigInt("100"),billedPeriodRentMinor:BigInt("100")}).targetAmountMinor,BigInt("1000"));
+  assert.throws(()=>on(billed,{fullPeriodRentMinor:BigInt("9223372036854775808"),billedPeriodRentMinor:BigInt("0")}),/fee_amount_out_of_range/);
+  assert.throws(()=>on({...billed,rateBasisPoints:BigInt("100000")},{fullPeriodRentMinor:BigInt("9223372036854775807"),billedPeriodRentMinor:BigInt("9223372036854775807")}),/fee_amount_out_of_range/);
   assert.throws(()=>managementFeeDifference(on(billed,{}),-BigInt("1")),/invalid_fee_amount_minor/);
 });
