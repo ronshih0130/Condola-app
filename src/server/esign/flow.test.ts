@@ -354,7 +354,7 @@ test("1124b #326 unavailable signer identity facts are an empty eligibility resu
     facts(c: Connection, orgId: string, userId: string): Promise<{loginEmail: string | null; lineLinked: boolean}>;
   };
   const connection: Connection = {
-    query: (async () => ({ rowCount: 0, rows: [] })) as Connection["query"],
+    query: (async () => ({ rowCount: 0, rows: [] })) as unknown as Connection["query"],
   };
   assert.deepEqual(await flow.facts(connection, session.orgId, session.userId), { loginEmail: null, lineLinked: false });
 });
