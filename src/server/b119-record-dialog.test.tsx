@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
 import {renderToStaticMarkup} from "react-dom/server";
-import {RecordOnBehalfDialog,recordReady,createRecordController,type RecordFields,type RecordInput} from "./dialog";
+import {RecordOnBehalfDialog,recordReady,createRecordController,type RecordFields,type RecordInput} from "../components/v3/m/record-on-behalf/dialog";
 
 const time="2026-12-03T10:30";
 const base:RecordFields={source:"phone",occurredLocal:time,note:"",evidence:null,completionOn:""};

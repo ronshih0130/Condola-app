@@ -1,6 +1,7 @@
 "use client";
 
 import React, {useId,useRef,useState} from "react";
+import {recordOnBehalfSources as SOURCES} from "../../../../i18n/lanes/brand-v3-record-on-behalf";
 
 export type RecordMode="owner"|"tenant"|"vendor";
 export type RecordSource="phone"|"line"|"in_person"|"other";
@@ -39,9 +40,6 @@ export function createRecordController(newId=()=>globalThis.crypto.randomUUID())
   },
  };
 }
-const SOURCES:ReadonlyArray<{value:RecordSource;label:string}>=[
- {value:"phone",label:"電話"},{value:"line",label:"LINE"},{value:"in_person",label:"當面"},{value:"other",label:"其他"},
-];
 const TITLES={owner:"屋主已同意（代記錄）",tenant:"記錄租客當場確認",vendor:"師傅已接（代記錄）"} as const;
 
 // Local form completeness only. The integration must recheck authoritative
