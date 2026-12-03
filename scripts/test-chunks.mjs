@@ -200,6 +200,44 @@ export function poolSize(prefix, parallelism = availableParallelism) {
   return size;
 }
 
+/** The outer pool already isolates files; avoid Node's redundant --test child runner. */
+export function inProcessPrefix(prefix) {
+  const [command, ...flags] = prefix;
+  const direct = basename(command) === "tsx" ? [process.execPath, "--import", "tsx"] : [command];
+  // Node 20 accepts the TAP reporter without --test. Make it explicit even on a TTY.
+  return [...direct, ...flags.filter(flag => flag !== "--test" && flag !== "--test-force-exit" &&
+    !flag.startsWith("--test-concurrency=")), "--test-reporter=tap"];
+}
+
+const countKeys = ["tests", "pass", "fail", "skipped"];
+const resultLine = /^\s*(?:not )?ok \d+(?:\s|$)/;
+
+/** Read only stdout TAP, including nested results, but only the outer plan and summary. */
+export function tapSummary(stdout) {
+  let plan = null, notOk = false;
+  const counts = {};
+  for (const line of stdout.split(/\r?\n/)) {
+    const match = line.match(/^1\.\.(\d+)(?:\s|$)/);
+    if (match) plan = Number(match[1]);
+    if (/^\s*not ok \d+(?:\s|$)/.test(line)) notOk = true;
+    const count = line.match(/^# (tests|pass|fail|skipped) (\d+)\s*$/);
+    if (count) counts[count[1]] = Number(count[2]);
+  }
+  // Node's summary counts nested tests but excludes describe suites; a plan alone cannot.
+  const complete = countKeys.every(key => Object.hasOwn(counts, key));
+  return { plan, notOk, counts: complete ? counts : null };
+}
+
+export function tapTotals(files) {
+  const totals = { tests: 0, pass: 0, fail: 0, skipped: 0, counted: 0, uncounted: 0 };
+  for (const file of files) {
+    if (!file.counts) { totals.uncounted++; continue; }
+    totals.counted++;
+    for (const key of countKeys) totals[key] += file.counts[key];
+  }
+  return totals;
+}
+
 function killGroup(pid, signal) {
   if (pid) process.kill(-pid, signal);
 }
@@ -231,7 +269,8 @@ function runFile(prefix, file, {
 }) {
   return new Promise(resolve => {
     const started = now();
-    const output = [];
+    const output = [], stdout = [];
+    let pendingLine = "", lastResultAt = null, exitedAt = null;
     let child, deadline, escalation, termination, diagnosticTimer, controller, closed = false, startFailed = false, finished = false;
     let startSnapshotTimer, startSnapshotController, startSnapshot = null;
     const cancelStartSnapshot = () => {
@@ -250,9 +289,15 @@ function runFile(prefix, file, {
       active.delete(terminate);
       const body = Buffer.concat(output).toString();
       const timedOut = termination === "TIMEOUT";
+      const { plan, notOk, counts } = tapSummary(Buffer.concat(stdout).toString());
+      const reason = notOk ? "TAP not ok" : plan === null ? "missing TAP plan" :
+        plan === 0 || counts?.tests === 0 ? "zero tests" : null;
+      if (!code && reason) code = 1;
+      const exitLagMs = lastResultAt === null ? null : Math.max(0, (exitedAt ?? now()) - lastResultAt);
       const footer = timedOut ? `TIMEOUT after ${timeoutMs / 1000}s` : `exit=${code} seconds=${seconds()}`;
       log(`# test-file ${file}\n${body}${body && !body.endsWith("\n") ? "\n" : ""}# test-file ${file} ${footer}`);
-      resolve({ file, code, timedOut });
+      log(`# test-file-metrics ${file} ${JSON.stringify({ counts, exitLagMs, timedOut, reason })}`);
+      resolve({ file, code, timedOut, counts, exitLagMs });
     };
     const send = signal => {
       try { kill(child.pid, signal); }
@@ -317,8 +362,12 @@ function runFile(prefix, file, {
       } else startTerm();
     };
     try {
+      // A parent node:test test may have set its private serialization context.
+      // The independent process must emit TAP rather than inherit that protocol.
+      const childEnv = { ...process.env };
+      delete childEnv.NODE_TEST_CONTEXT;
       child = spawnImpl(prefix[0], [...prefix.slice(1), file], {
-        detached: true, stdio: ["ignore", "pipe", "pipe"],
+        detached: true, stdio: ["ignore", "pipe", "pipe"], env: childEnv,
       });
     } catch (error) {
       output.push(Buffer.from(`test-chunks: could not start ${prefix[0]}: ${error.message}\n`));
@@ -328,6 +377,13 @@ function runFile(prefix, file, {
     for (const stream of [child.stdout, child.stderr]) {
       stream?.on("data", data => output.push(Buffer.from(data)));
     }
+    child.stdout?.on("data", data => {
+      stdout.push(Buffer.from(data));
+      const lines = (pendingLine + data.toString()).split("\n");
+      pendingLine = lines.pop();
+      for (const line of lines) if (resultLine.test(line)) lastResultAt = now();
+    });
+    child.on("exit", () => { exitedAt = now(); });
     child.on("error", error => {
       startFailed = true;
       output.push(Buffer.from(`test-chunks: could not start ${prefix[0]}: ${error.message}\n`));
@@ -360,6 +416,7 @@ export async function runChunk(command, options = {}) {
     throw new Error("test-chunks: invalid TEST_FILE_TIMEOUT_S");
   }
   const size = poolSize(prefix, parallelism);
+  const direct = inProcessPrefix(prefix);
   const state = options.state ?? signalState(signals);
   const results = [];
   let next = 0;
@@ -367,7 +424,7 @@ export async function runChunk(command, options = {}) {
     await Promise.all(Array.from({ length: Math.min(size, files.length) }, async () => {
       while (!state.code && next < files.length) {
         const index = next++;
-        results[index] = await runFile(prefix, files[index], { ...options, active: state.active, timeoutMs });
+        results[index] = await runFile(direct, files[index], { ...options, active: state.active, timeoutMs });
       }
     }));
     return { files: results, code: state.code || (results.find(result => result.code !== 0)?.code ?? 0) };
@@ -397,6 +454,8 @@ export async function runAll(argv, options = {}) {
       log(`# test-chunks interrupted: skipped ${skipped} file${skipped === 1 ? "" : "s"} and ${skippedChunks} chunk${skippedChunks === 1 ? "" : "s"}; exit=${state.code}`);
       return { results, code: state.code };
     }
+    const allFiles = results.flatMap(result => result.files);
+    log(`# test-chunks TAP totals ${JSON.stringify(tapTotals(allFiles))}`);
     const failed = results.flatMap(result => result.files.filter(file => file.code !== 0));
     log(failed.length ? `# test-chunks FAIL: ${failed.map(file => `${file.file} ${file.timedOut ? "TIMEOUT" : `exit=${file.code}`}`).join(", ")}; every chunk ran`
       : `# test-chunks PASS: all ${results.length} chunks`);

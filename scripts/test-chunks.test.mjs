@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, readdirSync, writeFileSync, chmodSync, rmSyn
 import { tmpdir } from "node:os";
 import { join, basename } from "node:path";
 import test from "node:test";
-import { runAll, splitChunks, splitCommand, poolSize } from "./test-chunks.mjs";
+import { runAll, splitChunks, splitCommand, poolSize, inProcessPrefix, tapSummary, tapTotals } from "./test-chunks.mjs";
 
 test("splitChunks: '&&' separates chunks; an empty chunk is a configuration error", () => {
   assert.deepEqual(splitChunks(["tsx", "--test", "a.test.ts", "&&", "node", "b.test.ts"]), [["tsx", "--test", "a.test.ts"], ["node", "b.test.ts"]]);
@@ -33,6 +33,59 @@ test("poolSize uses the chunk concurrency or available parallelism minus one, wi
   assert.throws(() => poolSize(["tsx", "--test-concurrency=0"]), /invalid test concurrency/);
 });
 
+test("in-process prefixes remove only runner controls, retain the loader and meaningful flags", () => {
+  assert.deepEqual(inProcessPrefix(["tsx", "--test", "--test-force-exit", "--test-concurrency=4", "--no-warnings"]),
+    [process.execPath, "--import", "tsx", "--no-warnings", "--test-reporter=tap"]);
+  assert.deepEqual(inProcessPrefix(["node", "--import", "tsx", "--test", "--test-timeout=400", "--test-concurrency=1"]),
+    ["node", "--import", "tsx", "--test-timeout=400", "--test-reporter=tap"]);
+  assert.deepEqual(inProcessPrefix([process.execPath, "--test"]), [process.execPath, "--test-reporter=tap"]);
+});
+
+const passTap = "ok 1 - works\n1..1\n# tests 1\n# pass 1\n# fail 0\n# skipped 0\n";
+
+test("file failure includes nonzero exit, nested not ok, missing outer plan and zero tests", async () => {
+  for (const [code, tap, stderr, expected] of [
+    [7, passTap, "", 7],
+    [0, "    not ok 1 - child\n" + passTap, "", 1],
+    [0, "ok 1 - incomplete\n    1..1\n", "1..1\n", 1],
+    [0, "1..0\n# tests 0\n# pass 0\n# fail 0\n# skipped 0\n", "", 1],
+    [0, "", "", 1],
+    [0, passTap, "not ok 1 - this is stderr\n", 0],
+  ]) {
+    const h = harness();
+    const running = runAll(["node", "a.test.mjs"], h.options);
+    h.children[0].child.stderr.emit("data", stderr);
+    await h.close(0, code, null, tap);
+    assert.equal((await running).results[0].files[0].code, expected);
+  }
+});
+
+test("TAP parity uses Node summary counts, not suite/nested plan counts, and tracks incomplete files", () => {
+  const nested = tapSummary("TAP version 13\n    ok 1 - child # SKIP\n    not ok 2 - failure\n    1..2\nnot ok 1 - suite\n1..1\n# tests 2\n# pass 0\n# fail 1\n# skipped 1\n");
+  assert.deepEqual(nested, { plan: 1, notOk: true, counts: { tests: 2, pass: 0, fail: 1, skipped: 1 } });
+  assert.deepEqual(tapTotals([nested, tapSummary(passTap), tapSummary("ok 1 - partial\n")]),
+    { tests: 3, pass: 1, fail: 1, skipped: 1, counted: 2, uncounted: 1 });
+});
+
+test("exit lag starts at the last complete TAP result line, not the delayed plan or pipe close", async () => {
+  const h = harness();
+  const running = runAll(["node", "a.test.mjs"], h.options);
+  const { child } = h.children[0];
+  child.stdout.emit("data", "ok 1 - first\n");
+  h.advance(500);
+  child.stdout.emit("data", "ok 2 - la");
+  h.advance(500);
+  child.stdout.emit("data", "st\n");
+  h.advance(31000);
+  child.stdout.emit("data", "1..2\n# tests 2\n# pass 2\n# fail 0\n# skipped 0\n");
+  child.emit("exit", 0);
+  h.advance(2000);
+  await h.close(0, 0, null, "");
+  const result = (await running).results[0].files[0];
+  assert.equal(result.exitLagMs, 31000);
+  assert.equal(result.code, 0);
+});
+
 // A manually advanced clock and mock children keep timeout/kill/ordering tests deterministic.
 function harness() {
   let time = 0, id = 0;
@@ -50,11 +103,9 @@ function harness() {
     },
     log(line) { logs.push(line); },
     spawnImpl(command, args, spawnOptions) {
-      if (!options.env.TEST_DIAG_DIR) {
-        assert.deepEqual(spawnOptions, { detached: true, stdio: ["ignore", "pipe", "pipe"] });
-      } else {
-        assert.deepEqual({ detached: spawnOptions.detached, stdio: spawnOptions.stdio }, { detached: true, stdio: ["ignore", "pipe", "pipe"] });
-      }
+      assert.deepEqual({ detached: spawnOptions.detached, stdio: spawnOptions.stdio }, { detached: true, stdio: ["ignore", "pipe", "pipe"] });
+      assert.equal(spawnOptions.env.NODE_TEST_CONTEXT, undefined);
+      assert.equal(spawnOptions.env.NODE_OPTIONS, process.env.NODE_OPTIONS);
       const child = new EventEmitter();
       child.pid = children.length + 100;
       child.stdout = new EventEmitter();
@@ -76,7 +127,8 @@ function harness() {
     time = target;
   };
   const flush = () => new Promise(resolve => setImmediate(resolve));
-  const close = async (index, code = 0, signal = null) => {
+  const close = async (index, code = 0, signal = null, tap = code === 0 && !signal ? passTap : "") => {
+    if (tap) children[index].child.stdout.emit("data", tap);
     children[index].child.emit("close", code, signal);
     await flush();
   };
@@ -87,7 +139,7 @@ test("runAll isolates a stalled file, kills its group at the limit and grace, an
   const h = harness();
   const running = runAll(["tsx", "--test", "--test-concurrency=1", "hang.test.ts", "later.test.ts", "&&", "node", "--test", "next.test.mjs"], h.options);
   assert.equal(h.children.length, 1);
-  assert.deepEqual(h.children[0].args, ["--test", "--test-concurrency=1", "hang.test.ts"]);
+  assert.deepEqual(h.children[0].args, ["--import", "tsx", "--test-reporter=tap", "hang.test.ts"]);
   h.advance(179999);
   assert.deepEqual(h.kills, []);
   h.advance(1);
@@ -118,18 +170,18 @@ test("runAll respects the default pool and emits contiguous output blocks in com
   assert.equal(h.children.length, 2);
   h.children[0].child.stdout.emit("data", "a stdout\n");
   h.children[1].child.stdout.emit("data", "b stdout\n");
-  h.children[0].child.stderr.emit("data", "a stderr");
-  h.children[1].child.stderr.emit("data", "b stderr");
+  h.children[0].child.stderr.emit("data", "a stderr\n");
+  h.children[1].child.stderr.emit("data", "b stderr\n");
   assert.deepEqual(h.logs, []);
   await h.close(1);
   assert.equal(h.children.length, 3);
   await h.close(0);
   await h.close(2);
   assert.equal((await running).code, 0);
-  assert.deepEqual(h.logs, [
-    "# test-file b.test.ts\nb stdout\nb stderr\n# test-file b.test.ts exit=0 seconds=0",
-    "# test-file a.test.ts\na stdout\na stderr\n# test-file a.test.ts exit=0 seconds=0",
-    "# test-file c.test.ts\n# test-file c.test.ts exit=0 seconds=0",
+  assert.deepEqual(h.logs.filter(line => !line.startsWith("# test-file-metrics") && !line.startsWith("# test-chunks TAP totals")), [
+    `# test-file b.test.ts\nb stdout\nb stderr\n${passTap}# test-file b.test.ts exit=0 seconds=0`,
+    `# test-file a.test.ts\na stdout\na stderr\n${passTap}# test-file a.test.ts exit=0 seconds=0`,
+    `# test-file c.test.ts\n${passTap}# test-file c.test.ts exit=0 seconds=0`,
     "# test-chunks chunk 1/1 exit=0 seconds=0 files=3",
     "# test-chunks PASS: all 1 chunks",
   ]);
@@ -146,7 +198,7 @@ test("runAll reports nonzero exits, signals and spawn failures by file", async (
   const result = await running;
   assert.equal(result.code, 1);
   assert.deepEqual(result.results[0].files.map(file => file.code), [3, 128, 127]);
-  assert.match(h.logs[0], /could not start tsx: no such command/);
+  assert.match(h.logs[0], /could not start .*node: no such command/);
   assert.equal(h.logs.at(-1), "# test-chunks FAIL: fail.test.ts exit=3, signal.test.ts exit=128, missing.test.ts exit=127; every chunk ran");
 });
 
@@ -304,7 +356,7 @@ test("timeout diagnostics allowlist process metadata and native call graph; neve
   // process that happens to have one of the synthetic PIDs.
   t.mock.method(process, "kill", (pid, signal) => { h.signals.push([pid, signal]); });
   const running = runAll(["node", join(process.cwd(), "hang.test.mjs")], h.options);
-  assert.equal(Object.hasOwn(h.children[0].spawnOptions, "env"), false);
+  assert.equal(h.children[0].spawnOptions.env.NODE_OPTIONS, process.env.NODE_OPTIONS);
   assert.equal(h.dirs.length, 0);
   assert.equal(h.temp.size, 0);
   assert.equal(h.helpers.length, 0);
@@ -512,7 +564,7 @@ test("diagnostics off leaves NODE_OPTIONS untouched and runs no helpers", async 
   const h = diagnosticHarness();
   h.options.env = { NODE_OPTIONS: "--no-warnings" };
   const running = runAll(["node", "hang.test.mjs"], h.options);
-  assert.equal(Object.hasOwn(h.children[0].spawnOptions, "env"), false);
+  assert.equal(h.children[0].spawnOptions.env.NODE_OPTIONS, process.env.NODE_OPTIONS);
   h.advance(180000);
   assert.deepEqual(h.kills, [[100, "SIGTERM"]]);
   assert.equal(h.helpers.length, 0);
@@ -530,11 +582,16 @@ test("real run: reports and SIGUSR2 behave normally; timeout artifacts are allow
     const signalFile = join(dir, "signal.test.mjs");
     const hangFile = join(dir, "hang.test.mjs");
     writeFileSync(reportFile, `import assert from "node:assert/strict";
+      import test from "node:test";
+      test("report", () => {
       process.chdir(${JSON.stringify(dir)});
       assert.equal(process.report.reportOnSignal, false);
       assert.ok(process.report.writeReport());
+      });
     `);
     writeFileSync(signalFile, `import assert from "node:assert/strict";
+      import test from "node:test";
+      test("signal", async () => {
       assert.equal(process.report.reportOnSignal, false);
       const received = new Promise((resolve, reject) => {
         const deadline = setTimeout(() => reject(new Error("SIGUSR2 not received")), 1000);
@@ -542,6 +599,7 @@ test("real run: reports and SIGUSR2 behave normally; timeout artifacts are allow
       });
       process.kill(process.pid, "SIGUSR2");
       await received;
+      });
     `);
     writeFileSync(hangFile, `import { spawn } from "node:child_process";
       spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", ${JSON.stringify(sensitive)}], { env: {}, stdio: "ignore" });
@@ -576,7 +634,7 @@ test("real run: reports and SIGUSR2 behave normally; timeout artifacts are allow
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("Node and tsx run successful tests unchanged with diagnostics enabled", { timeout: 25000 }, t => {
+test("Node and tsx run successful tests unchanged with diagnostics enabled", { timeout: 25000 }, () => {
   const dir = mkdtempSync(join(tmpdir(), "lpq77-diag-pass-"));
   try {
     const file = join(dir, "pass.test.mjs");
@@ -584,7 +642,7 @@ test("Node and tsx run successful tests unchanged with diagnostics enabled", { t
     const source = 'import test from "node:test"; import assert from "node:assert/strict"; test("unchanged", () => assert.equal(2 + 2, 4));';
     writeFileSync(file, source);
     writeFileSync(fileTs, source);
-    for (const cmd of [[process.execPath, "--test", file], [process.execPath, "--import", "tsx", "--test", fileTs], [process.execPath, "node_modules/.bin/tsx", "--test", fileTs]]) {
+    for (const cmd of [[process.execPath, "--test", file], [process.execPath, "--import", "tsx", "--test", fileTs], ["node_modules/.bin/tsx", "--test", fileTs]]) {
       const env = { ...process.env, TEST_DIAG_DIR: "", TEST_FILE_TIMEOUT_S: "10" };
       delete env.NODE_TEST_CONTEXT;
       const run = diag => spawnSync(process.execPath, ["scripts/test-chunks.mjs", ...cmd], {
@@ -593,17 +651,9 @@ test("Node and tsx run successful tests unchanged with diagnostics enabled", { t
       });
       const baseline = run("");
       const enabled = run(join(dir, "diag"));
-      // The local agent sandbox may deny tsx CLI's Unix socket, independently
-      // of timeout diagnostics. Verify that enabling diagnostics changes neither result.
-      if (cmd.includes("node_modules/.bin/tsx") && /listen EPERM: operation not permitted.*tsx-.*\.pipe/.test(baseline.stderr)) {
-        assert.equal(enabled.status, baseline.status);
-        assert.match(enabled.stderr, /listen EPERM: operation not permitted.*tsx-.*\.pipe/);
-        t.diagnostic("tsx CLI execution blocked by sandbox IPC; Node --import tsx tests passed");
-      } else {
-        assert.equal(baseline.status, 0, baseline.stderr);
-        assert.equal(enabled.status, 0, enabled.stderr);
-        assert.match(enabled.stderr, /ok 1 - unchanged/);
-      }
+      assert.equal(baseline.status, 0, baseline.stderr);
+      assert.equal(enabled.status, 0, enabled.stderr);
+      assert.match(enabled.stderr, /ok 1 - unchanged/);
       assert.equal(existsSync(join(dir, "diag")), false);
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
