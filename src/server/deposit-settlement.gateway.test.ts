@@ -68,8 +68,8 @@ test("writers refuse non-pay.record sessions before any database call (MGT-107-A
   }
 });
 
-// 1124b #320: a writer needs leases.edit AND pay.record. The default accountant has pay.record only.
-test("1124b #320: an accountant (pay.record, no leases.edit) is refused by every settlement writer before any database call", async () => {
+// 1124b #320, Ron 2026-12-02 「Split by duty」: open/edit/send need leases.edit AND pay.record; refund/top-up money stays pay.record.
+test("1124b #320 (Split by duty): an accountant (pay.record, no leases.edit) is refused by open/edit/evidence/send before any database call; refund recording still reaches the gateway", async () => {
   const session = staff("accountant");
   const s = stub({ status: "saved" });
   const fin = { ...target, expectedReceiptSourceRevision: "0", expectedDepositMinor: "0", expectedTotalDeductionMinor: "0", expectedLineCount: 0 };
@@ -79,9 +79,12 @@ test("1124b #320: an accountant (pay.record, no leases.edit) is refused by every
   assert.deepEqual(await attachEvidence(session, { ...target, lineId: line, evidenceId: evidence, source: { kind: "settlement_upload", completedUploadId: evidence } }, s), { ok: false, reason: "forbidden" });
   assert.deepEqual(await changeEvidence(session, { ...target, op: "detach_evidence", lineId: line, evidenceId: evidence }, s), { ok: false, reason: "forbidden" });
   assert.deepEqual(await finalizeSettlement(session, fin, s), { ok: false, reason: "forbidden" });
-  assert.deepEqual(await recordPayment(session, { leaseId: target.leaseId, settlementId: target.settlementId, requestId: target.requestId,
-    amountMinor: "100", paidOn: "2026-11-20", method: "cash" } as Parameters<typeof recordPayment>[1], s), { ok: false, reason: "forbidden" });
   assert.equal(s.calls.length, 0);
+  // 「Split by duty」: recording the refund money stays allowed for an accountant (pay.record); it reaches the gateway.
+  const r = stub({ status: "recorded" });
+  await recordPayment(session, { leaseId: target.leaseId, settlementId: target.settlementId, requestId: target.requestId,
+    amountMinor: "100", paidOn: "2026-11-20", method: "cash" } as Parameters<typeof recordPayment>[1], r);
+  assert.ok(r.calls.length > 0, "accountant refund reaches the gateway");
   // The same calls from a manager (both permissions) reach the gateway.
   const m = stub({ status: "saved" });
   await finalizeSettlement(staff("manager"), fin, m);
@@ -181,7 +184,7 @@ test("recordPayment (refund): pay.record only; malformed input refused before SQ
   const s = stub({ status: "recorded" });
   for (const bad of [{ amountMinor: "0" }, { amountMinor: "-1" }, { amountMinor: "1000000000000001" }, { paidOn: "2026/11/20" },
     { method: "offset" }, { requestId: "x" }])
-    assert.deepEqual(await recordPayment(staff("manager"), { ...refund, ...bad } as typeof refund, s), { ok: false, reason: "invalid" });
+    assert.deepEqual(await recordPayment(staff("accountant"), { ...refund, ...bad } as typeof refund, s), { ok: false, reason: "invalid" });
   assert.equal(s.calls.length, 0);
 });
 

@@ -13,8 +13,9 @@ import { settlementBigint, settlementMinor, SETTLEMENT_MAX_LINES } from "../lib/
  * Each call is one service_role transaction around one SQL gateway (app.b011_open / app.b011_edit_draft / app.b011_send /
  * app.b011_view). A stale answer may additionally read its verified last editor in that same transaction.
  * The gateways repeat admission themselves (env/live tuple, live session, b017 'pay.record', the
- * deposit_settlement flag) after taking their locks; settlement/money writes also require 'leases.edit' in SQL.
- * Every writer here requires both pay.record and leases.edit; readers retain their existing admission.
+ * deposit_settlement flag) after taking their locks. 1124b #320 (Ron 2026-12-02 「Split by duty」): open / edit / send also
+ * require 'leases.edit' (TS here and SQL); recording refund and top-up money stays pay.record. Readers are unchanged.
+ * MGT-107-AC7 as amended: admin and manager open/edit/send; admin, manager and accountant record refunds and top-ups.
  * S1b money and S1c evidence gateways remain behind deposit_settlement; no UI in S1c.
  * Nothing here sends anything, and nothing posts to the ledger or the owner report (Ron PR-071, OQ-11).
  */
@@ -129,13 +130,19 @@ function denied(error: unknown): null {
   throw error;
 }
 
-/** After the mapped guard: a staff writer with both permissions and a well-formed scope, else null (forbidden). */
-async function staffScope(session: Session | null): Promise<Session | null> {
+/**
+ * After the mapped guard: a staff writer with a well-formed scope, else null (forbidden).
+ * 1124b #320, Ron 2026-12-02 「Split by duty」: settlement-terms writers (open, edit, evidence, send) also need
+ * leases.edit; recording refund money ("money") stays pay.record only.
+ */
+async function staffScope(session: Session | null, duty: "terms" | "money" = "terms"): Promise<Session | null> {
   if (!session || session.kind !== "staff") return null;
   try { assertPerm(session, "pay.record"); } catch { return null; }
-  session = await guardEffectiveSession(session, "leases.edit").catch(denied);
-  if (!session) return null;
-  try { assertPerm(session, "leases.edit"); } catch { return null; }
+  if (duty === "terms") {
+    session = await guardEffectiveSession(session, "leases.edit").catch(denied);
+    if (!session) return null;
+    try { assertPerm(session, "leases.edit"); } catch { return null; }
+  }
   if (!uuid(session.orgId) || !uuid(session.liveOrgId) || !uuid(session.sessionId) || !uuid(session.userId)
     || !["live", "sandbox"].includes(session.environment)) return null;
   return session;
@@ -313,7 +320,7 @@ export function parseRefundAnswer(value: unknown): RefundResult {
 export async function recordPayment(input: Session, form: { leaseId: string; settlementId: string; requestId: string;
   amountMinor: string; paidOn: string; method: (typeof REFUND_METHODS)[number]; proofIntentId?: string | null }, deps: Deps = {}): Promise<RefundResult> {
   const guard = guardEffectiveSession(input, "pay.record");
-  const session = await staffScope(await guard.catch(denied));
+  const session = await staffScope(await guard.catch(denied), "money");
   if (!session) return { ok: false, reason: "forbidden" };
   if (!form || !uuid(form.requestId) || !uuid(form.leaseId) || !uuid(form.settlementId) || !settlementMinor(form.amountMinor) || form.amountMinor === "0"
     || typeof form.paidOn !== "string" || !isoDay.test(form.paidOn) || !REFUND_METHODS.includes(form.method) || (form.proofIntentId != null && !uuid(form.proofIntentId))) return { ok: false, reason: "invalid" };
