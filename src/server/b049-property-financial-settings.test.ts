@@ -91,7 +91,7 @@ test("Malformed field data, unknown fields and explicit blank override fail rath
   assert.throws(()=>resolve("2026-12-01",[newOwner],[{...override,overrides:{fee:"wrong"} as unknown as PropertyFinancialOverrideVersion["overrides"]}]),/unknown_financial_field/);
   assert.throws(()=>resolve("2026-12-01",[newOwner],[{...override,overrides:Object.create({rentCollector:"company"})}]),/invalid_financial_fields/);
   assert.throws(()=>resolve("2026-12-01",[newOwner],[{...override,overrides:{managementFeeRuleVersionId:undefined}}]),/financial_reference_required/);
-  assert.throws(()=>resolve("2026-12-01",[newOwner],[{...override,overrides:{get rentCollector(){return "owner";}}}]),/invalid_financial_fields/);
+  assert.throws(()=>resolve("2026-12-01",[newOwner],[{...override,overrides:{get rentCollector(): "owner" {return "owner";}}}]),/invalid_financial_fields/);
   assert.throws(()=>resolve("2026-12-01",[newOwner],[{...override,overrides:{[Symbol("unknown")]:1}}]),/invalid_financial_fields/);
   assert.throws(()=>resolve("2026-12-01",[newOwner],[{...override,versionId:" v1"}]),/financial_reference_required/);
   assert.throws(()=>resolve("2026-02-30"),/invalid_financial_effective_date/);
