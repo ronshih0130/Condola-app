@@ -1,5 +1,5 @@
 -- 1124b #320, Ron 2026-12-02 「Split by duty」: opening, editing and sending a settlement require pay.record AND leases.edit.
--- Also evidence prepare/attach/change (terms). Recording refund/top-up money (b011_record_refund[_with_proof], b011_record_topup)
+-- Also evidence prepare/upload-bytes/attach/change (terms). Recording refund/top-up money (b011_record_refund[_with_proof], b011_record_topup)
 -- and refund-proof upload stay pay.record only and are not touched here.
 -- Preserve the existing flag gate, lock order, signatures and grants.
 BEGIN;
@@ -452,6 +452,40 @@ BEGIN
  INSERT INTO app.b011_requests(org_id,request_id,op,actor_user_id,settlement_id,payload,answer) VALUES(p_org,p_request,p_op,a.actor,h.id,payload,answer);
  PERFORM app.b011_recheck(p_live,p_session,a.actor);
  RETURN answer||'{"replayed":false}'::jsonb;
+END $function$;
+
+
+-- 1124b #320 review r2 (Gemini): the byte-upload verifier is part of the evidence upload (terms), so it also needs leases.edit,
+-- matching the TS termsScope on uploadSettlementEvidenceBytes. Body = pg_get_functiondef at main 92644ed2 plus the one PERFORM line.
+CREATE OR REPLACE FUNCTION app.b011_evidence_bytes(p_org uuid, p_live uuid, p_env text, p_session uuid, p_lease uuid, p_settlement uuid, p_line uuid, p_intent uuid, p_hash text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'pg_temp'
+ SET lock_timeout TO '3s'
+AS $function$
+DECLARE a record; i app.b011_settlement_upload_intents; h app.deposit_settlement_records;
+BEGIN
+ PERFORM app.b011_evidence_lock(p_org,p_live,p_env,p_session,NULL,p_lease,p_settlement,p_line);
+ IF NOT app.b011_enabled(p_org,p_live,p_env) THEN RETURN '{"status":"disabled"}'; END IF;
+ SELECT * INTO i FROM app.b011_settlement_upload_intents WHERE org_id=p_org AND lease_id=p_lease AND settlement_id=p_settlement AND line_id=p_line AND id=p_intent FOR UPDATE;
+ SELECT * INTO a FROM app.b011_admit(p_org,p_live,p_env,p_session);
+ IF a.actor IS NULL THEN RETURN '{"status":"disabled"}'; END IF;
+ PERFORM public.b017_authorize(p_org, a.actor, p_session, 'leases.edit', false);
+ SELECT * INTO h FROM app.deposit_settlement_records WHERE id=p_settlement;
+ IF i.id IS NULL OR i.actor_id<>a.actor OR i.session_id<>p_session OR i.expires_at<=clock_timestamp() OR i.version_no IS DISTINCT FROM h.draft_version
+  OR NOT EXISTS(SELECT 1 FROM app.deposit_settlement_lines WHERE id=p_line AND removed_at IS NULL) THEN RAISE EXCEPTION 'Upload unavailable' USING ERRCODE='42501'; END IF;
+ IF p_hash IS NOT NULL THEN
+  IF p_hash !~ '^[0-9a-f]{64}$' OR (i.sha256 IS NOT NULL AND i.sha256<>p_hash) THEN RAISE EXCEPTION 'Upload hash conflict' USING ERRCODE='23514'; END IF;
+  IF i.status='pending' THEN
+   UPDATE app.b011_settlement_upload_intents SET status='uploaded',sha256=p_hash,verified_at=clock_timestamp() WHERE id=i.id;
+   INSERT INTO public.audit_log(org_id,actor_user_id,actor_role,table_name,row_id,action,event_type,new_row,occurred_at)
+   VALUES(p_org,a.actor,a.native_role,'b011_settlement_upload_intents',i.id::text,'update','deposit_settlement_evidence_verified',
+    jsonb_build_object('settlementId',p_settlement,'leaseId',p_lease,'lineId',p_line,'version',i.version_no,'intentId',i.id),clock_timestamp());
+  END IF;
+ END IF;
+ PERFORM app.b011_recheck(p_live,p_session,a.actor);
+ RETURN jsonb_build_object('status','ready','intentId',i.id,'fileName',i.file_name,'mime',i.mime,'size',i.size_bytes,'path',i.storage_path,'sha256',coalesce(i.sha256,p_hash));
 END $function$;
 
 COMMIT;

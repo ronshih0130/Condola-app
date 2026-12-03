@@ -784,7 +784,7 @@ test('MGT-168-AC3 restoring excludes stale drafts and respects pending upload re
 });
 
 // Spec-Change: 1124b #320 「Split by duty」 (Ron 2026-12-02): evidence prepare/attach/detach/restore are settlement-terms edits and need leases.edit
-// at the gateways too, not only in TS. Readers, bytes, the picker and refund proofs are unchanged.
+// at the gateways too, not only in TS. Readers, the picker and refund proofs are unchanged; the byte-upload verifier (b011_evidence_bytes) also needs leases.edit (review r2) and is bound to the preparing actor and session.
 test("1124b #320: an accountant calling app.b011_prepare_evidence_upload, b011_attach_evidence and b011_change_evidence directly is refused (42501) and writes nothing", async () => {
   const authority = (e: unknown) => (e as { code?: string }).code === "42501" && /B017 native authority denied/.test(String((e as Error).message));
   const f = await fixture();

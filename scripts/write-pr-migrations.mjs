@@ -16,7 +16,7 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 const added = {
   "supabase/migrations/20261203090000_1124b_320_settlement_dual_authorize.sql": {
     addOnly: false,
-    reason: "1124b #320, Ron 2026-12-02 Split by duty: CREATE OR REPLACE of six existing settlement terms writers (app.b011_open, app.b011_edit_draft, app.b011_send 12-arg, app.b011_prepare_evidence_upload, app.b011_attach_evidence, app.b011_change_evidence), each identical to its current body plus one b017_authorize leases.edit check after admission. Not add-only: rewrites existing function behavior (an accountant with pay.record only is now refused). Same signatures, owners, ACLs, search_path and lock settings; refund/top-up writers, readers, b011_admit and the empty-table abort unchanged; no table, grant, flag, data or outbound change.",
+    reason: "1124b #320, Ron 2026-12-02 Split by duty: CREATE OR REPLACE of seven existing settlement terms writers (app.b011_open, app.b011_edit_draft, app.b011_send 12-arg, app.b011_prepare_evidence_upload, app.b011_evidence_bytes, app.b011_attach_evidence, app.b011_change_evidence), each identical to its current body plus one b017_authorize leases.edit check after admission. Not add-only: rewrites existing function behavior (an accountant with pay.record only is now refused). Same signatures, owners, ACLs, search_path and lock settings; refund/top-up writers, readers, b011_admit and the empty-table abort unchanged; no table, grant, flag, data or outbound change.",
   },
   "supabase/migrations/20261202090000_b135_deposit_custodian.sql": {
     addOnly: false,
