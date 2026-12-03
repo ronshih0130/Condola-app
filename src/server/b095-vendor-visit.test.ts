@@ -239,7 +239,7 @@ test("R13 RV-MGR renders current visit status and phone entry only when admitted
  const base={ticketId:"synthetic",subject:"測試案件",vendor:"測試師傅",nowIso:"2026-12-03T03:00:00Z"};
  const waiting={...parseStaffVisit(staffRow),state:"question" as const,phoneAgreed:false,recordedBy:null,recordedByName:null,recordedAt:null,proposalReason:"測試原因"};
  const question=renderToStaticMarkup(createElement(TicketVisitCard,{...base,visit:waiting}));
- assert.match(question,/等租客確認/);assert.match(question,/師傅說：測試原因/);assert.match(question,/記下電話約好的時間/);
+ assert.match(question,/等租客確認/);assert.match(question,/師傅說明：測試原因/);assert.match(question,/記下電話約好的時間/);
  const changed=renderToStaticMarkup(createElement(TicketVisitCard,{...base,visit:{...waiting,state:"waiting",start:null,priorStart:staffRow.start}}));
  assert.match(changed,/<s>[^<]+<\/s>/);
  const agreed=renderToStaticMarkup(createElement(TicketVisitCard,{...base,visit:parseStaffVisit(staffRow)}));

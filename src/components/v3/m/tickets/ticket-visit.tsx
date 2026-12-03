@@ -16,12 +16,11 @@ export function TicketVisitCard({visit,ticketId,subject,vendor,nowIso}:{
   visit.state==="agreed"&&when?(visit.phoneAgreed&&recorder?`${when} 到場・電話約定（${recorder}記下）`:`${when} 到場・已確認`):
   visit.state==="informed"&&when?`${when} 進屋・授權進入`:"等師傅提時間";
  const canPhone=visit.choice==="home"&&visit.blocker===null&&["none","question","waiting"].includes(visit.state)&&Boolean(vendor);
- const badge=visit.state==="question"?"等租客確認":visit.state==="agreed"?"時間已確認":visit.state==="informed"?"授權進入":"等師傅提時間";
  return <section className="card pad b095-manager-visit" data-testid="b095-manager-visit">
-  <h2>來訪</h2><p className="b095-visit-lead">{lead}</p><span className="chip">{badge}</span>
+  <h2>來訪</h2><p className="b095-visit-lead">{lead}</p>
   {visit.state==="question"&&when?<p>師傅提出 {when}</p>:null}
   {visit.state==="waiting"&&visit.priorStart?<p>師傅提出 <s>{visitDisplay(visit.priorStart,visit.timezone)}</s></p>:null}
-  {visit.proposalReason&&["question","waiting"].includes(visit.state)?<p>師傅說：{visit.proposalReason}</p>:null}
+  {visit.proposalReason&&["question","waiting"].includes(visit.state)?<p>師傅說明：{visit.proposalReason}</p>:null}
   {visit.phoneAgreed&&recorder&&visit.recordedAt?<p>記下 {recorder}・{visitDisplay(visit.recordedAt,visit.timezone)}</p>:null}
   {visit.choice==="authorised_entry"&&visit.chosenBy&&visit.chosenAt?<p>授權 {visit.chosenBy}・{visitDisplay(visit.chosenAt,visit.timezone)}</p>:null}
   {visit.choice==="home"&&visit.currentSlots.length?<p>{copy.tenantSlots}：{visit.currentSlots.map(s=>copy.slot[s]).join("、")}</p>:null}
