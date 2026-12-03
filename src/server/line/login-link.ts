@@ -190,7 +190,7 @@ export async function verifyFlowOn(c: Client, f: LineFlow, idToken: string, reso
  const secrets = await resolve(ch.login_channel_secret_ref);
  if (!secrets?.secret || !secrets.identityPepper) rejectLine(503, "line_unavailable");
  if (!oauth && f.oauth_started_at) rejectLine(400, "invalid_request");
- const sub = verifyLoginToken(idToken, secrets.secret, ch.login_channel_id, oauth ? f.nonce_hash : undefined);
+ const sub = await verifyLoginToken(idToken, secrets.secret, ch.login_channel_id, oauth ? f.nonce_hash : undefined);
  const hash = providerUserHash(ch.line_provider_id, sub, secrets.identityPepper);
  if (f.verified_hash && f.verified_hash !== hash) rejectLine(409, "identity_conflict");
  await c.query("UPDATE app.b033_line_flows SET verified_hash=$2,verified_at=now() WHERE id=$1", [f.id, hash]);
