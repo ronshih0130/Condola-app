@@ -481,6 +481,31 @@ BEGIN
   THEN RAISE EXCEPTION 'B120 gateway allowlist %',f.proname; END IF;
  END LOOP;
 END $b120$;
+-- B136: private admission rows; only the bounded worker/start/status gateways
+-- are callable by service_role. No access for anon/authenticated or PUBLIC.
+DO $b136$
+DECLARE f record; role_name text;
+BEGIN
+ IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid='app.b136_rent_admissions'::regclass) THEN
+  RAISE EXCEPTION 'B136 table RLS missing'; END IF;
+ FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+  IF has_table_privilege(role_name,'app.b136_rent_admissions','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') THEN
+   RAISE EXCEPTION 'B136 private admission table ACL: %',role_name; END IF;
+ END LOOP;
+ IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+  WHERE n.nspname='app' AND p.proname LIKE 'b136_%')<>17 THEN RAISE EXCEPTION 'B136 function inventory mismatch'; END IF;
+ FOR f IN SELECT p.* FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+  WHERE n.nspname='app' AND p.proname LIKE 'b136_%' LOOP
+  IF NOT f.prosecdef OR f.proconfig IS NULL OR NOT EXISTS(SELECT 1 FROM unnest(f.proconfig) x WHERE x LIKE 'search_path=%')
+   OR has_function_privilege('anon',f.oid,'EXECUTE') OR has_function_privilege('authenticated',f.oid,'EXECUTE')
+   OR EXISTS(SELECT 1 FROM aclexplode(CASE WHEN cardinality(coalesce(f.proacl,acldefault('f',f.proowner)))>0
+    THEN coalesce(f.proacl,acldefault('f',f.proowner)) ELSE NULL::aclitem[] END) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
+   OR has_function_privilege('service_role',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname IN (
+     'b136_line_scope','b136_line_current','b136_pending_line','b136_claim_line','b136_email_start','b136_email_cancel','b136_status'))
+  THEN RAISE EXCEPTION 'B136 function ACL/config: %',f.proname; END IF;
+ END LOOP;
+END $b136$;
+
 -- B001-S3a-30d (20261124130000): trigger-only; no caller may execute it directly.
 DO $b001s3a30$
 DECLARE fn record; role_name text;

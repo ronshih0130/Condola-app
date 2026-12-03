@@ -1,3 +1,4 @@
+import { renderB136RentMail, type B136MailContext } from "./b136-rent-mail";
 import { prepareInvitationMail } from "./b129-invitation-mail";
 import { eventMail } from "./b129-email-copy";
 import { enrichHandoffContext } from "./b129-handoff-context";
@@ -22,7 +23,7 @@ export type DeliveryRequest = {
   recipientKey: string;
   attempt: number;
   /** B-120 renderer output, never persisted/logged; the adapter sends this exact approved text. */
-  message?: { to: string; text: string; path: string; subject?: string; html?: string };
+  message?: { to: string; text: string; path: string; subject?: string; html?: string; replyTo?: string };
 };
 export interface DeliveryAdapter {
   channel: DeliveryChannel;
@@ -143,6 +144,21 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
         continue; // zero provider calls; started fence is never cleared
       }
       message = { to: ctx.email, ...content, path: ctx.destination };
+    }
+    if (claim.source_kind === "b136_rent") {
+      // B136 Email is admitted with the occurrence, never because LINE failed.
+      // A committed start fence and current source/policy check precede rendering.
+      const ctx = await deliverySvc(orgId, async c => {
+        if (options.env) await c.query("SELECT set_config('app.b120_env_v2',$1,true)", [String(options.env.BRAND_V2 === "true")]);
+        return (await c.query<{ context: B136MailContext | null }>(
+          "SELECT app.b136_email_start($1,$2,$3) AS context", [orgId, claim.attempt_id, claim.token])).rows[0]?.context;
+      });
+      const prepared = renderB136RentMail(ctx, publicSiteOrigin(options.origin ?? ""));
+      if (!prepared) {
+        await deliverySvc(orgId, c => c.query("SELECT app.b136_email_cancel($1,$2,$3)", [orgId, claim.attempt_id, claim.token]));
+        continue;
+      }
+      message = prepared;
     }
     let invitationFailure: string | undefined;
     if (adapter.channel === "email" && ["invitation", "b028_event"].includes(claim.source_kind)) {

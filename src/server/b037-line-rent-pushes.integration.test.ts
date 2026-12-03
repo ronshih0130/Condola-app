@@ -12,8 +12,10 @@ import { svc } from "./db";
 import { providerUserHash } from "./line/webhook";
 import { createCapturedLineTransport, type PushOutcome, type PushRequest } from "./line/transport";
 import { dispatchLinePush, expireLinePushes } from "./line/quota";
-import { claimRentPushes, dispatchRentPush, lineRentPushStatus, runLineRentPushes, type LineRecipientResolver } from "./line/rent-pushes";
+import { claimRentPushes, dispatchRentPush, lineRentPushStatus, runLineRentPushes, runV3RentPushes, type LineRecipientResolver } from "./line/rent-pushes";
 import { lineRentPushStatusLabel } from "@/i18n/line-rent-push";
+import { runDeliveryAttempts, type DeliveryAdapter, type DeliveryRequest } from "./notification-delivery";
+import { readB136RentStatusOn } from "./b136-rent-status";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const pepper = "local-b037-pepper", env = { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true" };
@@ -311,6 +313,137 @@ for (const scenario of ["line_unlinked", "line_unfollowed", "line_opt_out", "lin
    assert.deepEqual((await db.query("SELECT pushed_count,reserved_count FROM line_push_usage WHERE line_channel_id=$1", [channel])).rows[0], { pushed_count: 180, reserved_count: 0 });
    assert.equal((await db.query("SELECT count(*)::int n FROM app.b033_quota_alerts")).rows[0].n, 1);
   }
+ });
+}
+
+// B-136 G4: tenant rent keeps an independent LINE occurrence even without an Email
+// address. Synthetic captures only; no provider or hosted delivery is exercised.
+test("B136 LINE-only rent occurrence survives B010 and is handed off once", async () => {
+ await enableAll();
+ await db.query("UPDATE contacts SET email=NULL WHERE org_id=$1 AND id=$2", [ORG_ID, rent.contact]);
+ await link(rent.contact, rent.user);
+ const event = await schedule(0);
+ assert.ok(event, "B136 LINE-only tenant must retain its source occurrence");
+ assert.deepEqual(await b010Claims(event, rent.contact), []);
+ const transport = capture();
+ for (let i=0;i<2;i++) await runLineRentPushes(at(0), transport, resolver, env);
+ const [claim] = await claims(event);
+ assert.equal(claim.state, "sent");
+ assert.equal(transport.calls.length, 1);
+ assert.equal(await allEmails(event, rent.contact, claim.notification_id), 0);
+});
+
+// The approved v3 gate is separate from legacy B037. Admission records stable
+// source/recipient ownership only, not proof that either channel has sent.
+test("B136 v3 source admits both available channels in one stable occurrence", async () => {
+ await enableAll();
+ await setFlag("handoff_notifications_v3", { enabled: true, allowed_org_ids: [ORG_ID] });
+ await setFlag("line_tenant_portal", { enabled: true, allowed_org_ids: [ORG_ID] });
+ await db.query(`UPDATE organizations SET feature_flags=feature_flags || '{"brand_v2":true,"brand_v3":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+ await link(rent.contact, rent.user);
+ const event = await schedule(-3);
+ const getAdmitted = async () => (await db.query(
+  "SELECT event_id::text,contact_id::text,kind,line_planned,email_planned FROM app.b136_rent_admissions WHERE org_id=$1 AND invoice_id=$2 ORDER BY kind,contact_id",
+  [ORG_ID, rent.invoice])).rows;
+ assert.deepEqual(await getAdmitted(), [{ event_id: event, contact_id: rent.contact, kind: "rent_due", line_planned: true, email_planned: true }]);
+ assert.equal((await svc(null, c => c.query("SELECT app.b010_schedule_rent($1,$2,$3) id", [ORG_ID,rent.invoice,at(-3).toISOString()]))).rows[0].id, null);
+ assert.equal((await getAdmitted()).length, 1);
+ // Brand 3.0 must not escape through legacy B037 worker, even after its
+ // brand flag is switched back. The original occurrence remains v3-owned.
+ assert.equal(await claimRentPushes(at(-3), env), 0);
+ await db.query("UPDATE organizations SET feature_flags=feature_flags-'brand_v3' WHERE id=$1",[ORG_ID]);
+ assert.equal(await claimRentPushes(at(-3),env),0);
+ assert.deepEqual(await claims(event),[]);
+});
+
+test("B136 v3 explicit personal action OFF withholds admission, preserving legacy local ownership", async () => {
+ await enableAll();
+ await setFlag("handoff_notifications_v3", { enabled: true, allowed_org_ids: [ORG_ID] });
+ await setFlag("line_tenant_portal", { enabled: true, allowed_org_ids: [ORG_ID] });
+ await db.query(`UPDATE organizations SET feature_flags=feature_flags || '{"brand_v2":true,"brand_v3":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+ await link(rent.contact, rent.user);
+ await db.query("INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action) VALUES($1,'tenant',$2,$3,false)",
+  [ORG_ID,rent.contact,rent.user]);
+ const event = await schedule(-3);
+ assert.equal((await db.query("SELECT count(*)::int n FROM app.b136_rent_admissions WHERE org_id=$1 AND event_id=$2", [ORG_ID,event])).rows[0].n, 0);
+ assert.equal(await claimRentPushes(at(-3), env), 0);
+});
+
+for (const scenario of ["both", "line_only", "email_only", "neither", "quota"] as const) {
+ test(`B136 v3 independent local handoffs ${scenario}, replay never generates another channel attempt`, async () => {
+  await enableAll();
+  await setFlag("handoff_notifications_v3", { enabled: true, allowed_org_ids: [ORG_ID] });
+  await setFlag("line_tenant_portal", { enabled: true, allowed_org_ids: [ORG_ID] });
+  await db.query(`UPDATE organizations SET feature_flags=feature_flags || '{"brand_v2":true,"brand_v3":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+  const hasLine = ["both","line_only","quota"].includes(scenario);
+  const hasEmail = ["both","email_only","quota"].includes(scenario);
+  await db.query("UPDATE contacts SET email=$3,locale='zh-TW' WHERE org_id=$1 AND id=$2", [ORG_ID,rent.contact,hasEmail ? "tenant@example.test" : null]);
+  if (hasLine) await link(rent.contact,rent.user);
+  if (scenario === "quota") await usage(180);
+  // The Email start recheck uses the real current instant; align the disposable
+  // invoice with today's org-local due-reminder decision, not a fixed old date.
+  rent.due=(await db.query(`UPDATE invoices i SET due_date=(clock_timestamp() AT TIME ZONE o.timezone)::date+3
+   FROM organizations o WHERE o.id=i.org_id AND i.org_id=$1 AND i.id=$2 RETURNING i.due_date::text`,[ORG_ID,rent.invoice])).rows[0].due_date;
+  const event=await schedule(-3);
+  const admitted=(await db.query("SELECT id::text,line_bound,line_planned,email_planned FROM app.b136_rent_admissions WHERE org_id=$1 AND event_id=$2 AND contact_id=$3",
+   [ORG_ID,event,rent.contact])).rows;
+  assert.equal(admitted.length,1);
+  assert.deepEqual({line_bound:admitted[0].line_bound,line_planned:admitted[0].line_planned,email_planned:admitted[0].email_planned},
+   {line_bound:hasLine,line_planned:hasLine,email_planned:hasEmail});
+  const attempts=async()=> (await db.query("SELECT status FROM app.b028_delivery_attempts WHERE org_id=$1 AND source_kind='b136_rent' AND source_id=$2 ORDER BY id",
+   [ORG_ID,admitted[0].id])).rows;
+  assert.deepEqual(await attempts(),hasEmail?[{status:"queued"}]:[]);
+  const line=capture();
+  const emailRequests:DeliveryRequest[]=[];
+  const adapter:DeliveryAdapter={channel:"email",async deliver(req){emailRequests.push(req);return {result:"accepted",providerRef:"synthetic-b136"};}};
+  // Recording adapter only; Email first proves it did not depend on a LINE failure.
+  await runDeliveryAttempts(ORG_ID,adapter,10,{env:{...env,BRAND_V2:"true"},origin:"https://example.test"});
+  await runV3RentPushes(ORG_ID,new Date(),line,resolver,{...env,BRAND_V2:"true"});
+  await runV3RentPushes(ORG_ID,new Date(),line,resolver,{...env,BRAND_V2:"true"});
+  await runDeliveryAttempts(ORG_ID,adapter,10,{env:{...env,BRAND_V2:"true"},origin:"https://example.test"});
+  assert.equal(emailRequests.length,hasEmail?1:0);
+  if (hasEmail) assert.match(emailRequests[0].message?.subject??"",/帳單將於/);
+  const lineAccepted=hasLine&&scenario!=="quota";
+  assert.equal(line.calls.length,lineAccepted?1:0);
+  assert.deepEqual(await attempts(),hasEmail?[{status:"accepted"}]:[]);
+  const status=await svc(null,async c=>{
+   await c.query("SELECT set_config('app.active_org_id',$1,true)",[ORG_ID]);
+   return readB136RentStatusOn(c,ORG_ID,rent.invoice,rent.contact,"rent_due");
+  });
+  if (lineAccepted&&hasEmail) assert.equal(status?.label,"已發送提醒（LINE、Email）");
+  else if (lineAccepted) assert.equal(status?.label,"已發送提醒（LINE）");
+  else if (hasEmail) assert.equal(status?.label,"已發送提醒（Email）");
+  else assert.equal(status?.label,"無法發送提醒：租客未綁定 LINE，也沒有 Email。");
+  assert.equal((await db.query("SELECT count(*)::int n FROM app.b028_delivery_attempts WHERE org_id=$1 AND source_kind='line_notification'",[ORG_ID])).rows[0].n,0);
+ });
+}
+
+for (const scenario of ["line_unlinked", "line_quota", "line_unknown_possible_duplicate"] as const) {
+ test(`B136 no Email is created by a LINE-only rent terminal outcome (${scenario})`, async () => {
+  await enableAll();
+  await db.query("UPDATE contacts SET email=NULL WHERE org_id=$1 AND id=$2", [ORG_ID, rent.contact]);
+  if (scenario !== "line_unlinked") await link(rent.contact, rent.user);
+  if (scenario === "line_quota") await usage(180);
+  const event = await schedule(0);
+  assert.ok(event, "B136 retains a rent occurrence even when no address is available");
+  assert.deepEqual(await b010Claims(event, rent.contact), []);
+  const transport = scenario === "line_unknown_possible_duplicate" ? capture(["timeout"]) : capture();
+  await runLineRentPushes(at(0), transport, resolver, env, { timeoutMs: 50 });
+  const [claim] = await claims(event);
+  if (scenario === "line_unknown_possible_duplicate") {
+   await forceDeadline(claim.claim_id);
+   assert.equal(await expireLinePushes(ORG_ID, env), 1);
+  }
+  const replay = capture();
+  await dispatchRentPush(ORG_ID, claim.claim_id, at(0), replay, resolver, env);
+  const [terminal] = await claims(event);
+  assert.equal(terminal.state, "fallback", "durable terminal LINE state retained for older readers");
+  assert.equal(terminal.reason, scenario);
+  assert.equal(replay.calls.length, 0);
+  assert.equal(await allEmails(event, rent.contact, claim.notification_id), 0);
+  assert.deepEqual(await owner(claim.claim_id), { email_owner: null, email_claim_id: null });
+  assert.deepEqual((await db.query("SELECT reason,email_claim_id,rent_independent FROM app.b033_push_fallbacks WHERE claim_id=$1", [claim.claim_id])).rows,
+   [{ reason: scenario, email_claim_id: null, rent_independent: true }]);
  });
 }
 
