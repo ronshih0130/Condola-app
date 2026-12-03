@@ -84,6 +84,7 @@ jobs:
     # so a hang fails at the step that hung, and the job cap only backs them up.
     timeout-minutes: 120
     env:
+      RLS_SHARDS: "3"
       DEMO_MODE: "true"
       CONDOLA_RLS_DISPOSABLE: "YES"
       WRANGLER_SEND_METRICS: "false"
@@ -163,35 +164,82 @@ jobs:
                 fail "Refusing protected PostgreSQL path: $resolved"
                 ;;
             esac
-            if ! inside "$resolved" "$TEMP_ROOT" && ! inside "$resolved" "$WORK_ROOT"; then
+            if ! inside "$resolved" "$TEMP_ROOT"; then
               fail "PostgreSQL path outside allowed runner roots: $resolved"
             fi
           }
 
-          # Stop leftover disposable PostgreSQL by datadir only, never by port.
-          PGDATA="$TEMP_ROOT/condola-pg16-data"
-          PGSOCK="$TEMP_ROOT/condola-pg16-sock"
-          guard_pg_path "$PGDATA"
-          guard_pg_path "$PGSOCK"
+          # Only signal a positive PID whose command identifies this physical cluster.
+          # pg_ctl itself does not check process identity when stopping a stale pid file.
+          matches_postmaster() {
+              local entry="$1" pid="" command data actual
+              [ -f "$entry/postmaster.pid" ] || return 1
+              IFS= read -r pid < "$entry/postmaster.pid" || [ -n "$pid" ] || return 1
+              [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+              command="$(ps -ww -o command= -p "$pid" 2>/dev/null)" || return 1
+              [[ "$command" =~ ^([^[:space:]]*/)?(postgres|postmaster)[[:space:]] ]] || return 1
+              [[ "$command" =~ [[:space:]]-D[[:space:]]+(.+)$ ]] || return 1
+              # pg_ctl starts postgres with an absolute -D argument, followed by options.
+              data="${BASH_REMATCH[1]%% -*}"
+              case "$data" in /*) ;; *) return 1 ;; esac
+              actual="$(cd -- "$data" 2>/dev/null && pwd -P)" || return 1
+              [ "$actual" = "$(cd -- "$entry" && pwd -P)" ]
+          }
 
-          if [ -d "$PGDATA" ]; then
-            for d in \
-              "/opt/homebrew/opt/postgresql@16/bin" \
-              "/usr/local/opt/postgresql@16/bin" \
-              "/Applications/Postgres.app/Contents/Versions/16/bin"; do
-              if [ -x "$d/pg_ctl" ]; then
-                "$d/pg_ctl" -D "$PGDATA" -m immediate stop >/dev/null 2>&1 || true
+          stop_postgres() {
+            local entry="$1" ctl status
+            matches_postmaster "$entry" || return 0
+            for ctl in "${PG_BIN:+$PG_BIN/pg_ctl}" \
+              /opt/homebrew/opt/postgresql@16/bin/pg_ctl \
+              /usr/local/opt/postgresql@16/bin/pg_ctl \
+              /Applications/Postgres.app/Contents/Versions/16/bin/pg_ctl \
+              "$(command -v pg_ctl || true)"; do
+              if [ -n "$ctl" ] && [ -x "$ctl" ]; then
+                matches_postmaster "$entry" || return 0
+                "$ctl" -D "$entry" -m immediate stop >/dev/null 2>&1 || true
+                [ -e "$entry/postmaster.pid" ] || return 0
+                status=0
+                "$ctl" -D "$entry" status >/dev/null 2>&1 || status=$?
+                [ "$status" -ne 3 ] || return 0
+                [ "$status" -ne 0 ] || break
               fi
             done
-            pg_ctl -D "$PGDATA" -m immediate stop >/dev/null 2>&1 || true
-          fi
+            [ ! -e "$entry/postmaster.pid" ]
+          }
 
-          rm -rf -- "$PGDATA" || echo "PGDATA removal reported an error" >&2
-          if [ -e "$PGDATA" ] || [ -L "$PGDATA" ]; then
-            ls -ld "$PGDATA" >&2 || true
-            fail "Disposable PGDATA still exists: $PGDATA"
-          fi
-          rm -rf -- "$PGSOCK"
+          # Stop leftovers by datadir only, never by port. Preflight every
+          # primary/shard data and socket path before any removal.
+          PG_PATHS=("$TEMP_ROOT/condola-pg16-data" "$TEMP_ROOT/condola-pg16-sock")
+          for entry in "$TEMP_ROOT"/condola-pg16-data-s* "$TEMP_ROOT"/condola-pg16-sock-s*; do
+            [ -e "$entry" ] || [ -L "$entry" ] || continue
+            [[ "${entry##*/}" =~ ^condola-pg16-(data|sock)-s[0-9]+$ ]] || continue
+            PG_PATHS+=("$entry")
+          done
+          for entry in "${PG_PATHS[@]}"; do guard_pg_path "$entry"; done
+          failed=0
+          BLOCKED_PATHS=()
+          for entry in "${PG_PATHS[@]}"; do
+            case "${entry##*/}" in
+              condola-pg16-data*)
+                if [ -d "$entry" ] && ! stop_postgres "$entry"; then
+                  echo "::error::Cannot confirm PostgreSQL stopped: $entry"
+                  failed=1
+                  BLOCKED_PATHS+=("$entry" "$TEMP_ROOT/condola-pg16-sock${entry##*/condola-pg16-data}")
+                fi
+                ;;
+            esac
+          done
+          for entry in "${PG_PATHS[@]}"; do
+            skip=0
+            for blocked in "${BLOCKED_PATHS[@]+"${BLOCKED_PATHS[@]}"}"; do
+              [ "$entry" != "$blocked" ] || skip=1
+            done
+            [ "$skip" -eq 0 ] || continue
+            if ! rm -rf -- "$entry" || [ -e "$entry" ] || [ -L "$entry" ]; then
+              echo "::error::Cannot remove PostgreSQL path: $entry"
+              failed=1
+            fi
+          done
 
           # Clear workspace contents without removing the workspace itself.
           if [ -n "${GITHUB_WORKSPACE:-}" ] && [ -d "$GITHUB_WORKSPACE" ]; then
@@ -204,6 +252,8 @@ jobs:
             rm -rf -- "$WORKSPACE_ROOT/node_modules" 2>/dev/null || true
             find "$WORKSPACE_ROOT" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null || true
           fi
+
+          # tsx cache experiment (#422) was disproved by stalls #4/#5.
 
           # Check available space after cleanup, including an emptied workspace.
           VOLUME="$RUNNER_TEMP"
@@ -219,6 +269,7 @@ jobs:
             fail "Insufficient disk space on $VOLUME: $AVAILABLE_KB KB available; at least 10485760 KB (10 GiB) required"
           fi
 
+          [ "$failed" -eq 0 ] || fail "Pre-job runner cleanup reported errors"
           echo "pre-job cleanup done; $AVAILABLE_KB KB available"
 
       - name: Checkout
@@ -447,10 +498,22 @@ jobs:
         run: node scripts/ci-pr-context.mjs "$RUNNER_TEMP/pr-context"
       - name: PR gate (npm run gate:pr)
         timeout-minutes: 25
+        env:
+          TEST_DIAG_DIR: ${{ runner.temp }}/test-diag
         run: |
           set -euo pipefail
           ctx="$RUNNER_TEMP/pr-context"
           PR_TITLE="$(cat "$ctx/title")" PR_BODY_FILE="$ctx/body.md" nice -n 10 npm run gate:pr -- --base "$(cat "$ctx/base")"
+      - name: Upload test timeout diagnostics
+        timeout-minutes: 5
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mac-test-timeout-diagnostics
+          path: ${{ runner.temp }}/test-diag
+          retention-days: 7
+          if-no-files-found: ignore
+          include-hidden-files: false
       - run: npm run copy:check
         timeout-minutes: 10
 
@@ -490,11 +553,18 @@ jobs:
           fi
           export PATH="$PG_BIN:$PATH"
 
-          PGDATA="${RUNNER_TEMP}/condola-pg16-data"
-          PGSOCK="${RUNNER_TEMP}/condola-pg16-sock"
+          source scripts/ci-rls-shards.sh
+          init_roots
+          PGDATA="$TEMP_ROOT/condola-pg16-data"
+          PGSOCK="$TEMP_ROOT/condola-pg16-sock"
           PGPORT="25432"   # non-default, avoids colliding with other PG on the Mac
-          rm -rf "$PGDATA" "$PGSOCK"
-          mkdir -p "$PGSOCK"
+          guard_pg_path "$PGDATA"
+          guard_pg_path "$PGSOCK"
+          [ ! -e "$PGDATA" ] && [ ! -e "$PGSOCK" ] || die "Disposable primary paths already exist"
+          check_count "$RLS_SHARDS"
+          check_socket_paths "$RLS_SHARDS"
+          port_free "$PGPORT" || die "Primary disposable PostgreSQL port is occupied"
+          mkdir "$PGSOCK"
 
           initdb -D "$PGDATA" -U condola --auth=trust --encoding=UTF8 --no-locale >/dev/null
           # Autovacuum VACUUM is off on this disposable cluster; auto-ANALYZE
@@ -514,9 +584,8 @@ jobs:
           # hosted (b3-leases R3-LIST then hits its 2 s statement_timeout, and
           # one ANALYZE of the template flips a b059 EXPLAIN assertion instead).
           # Anti-wraparound vacuum is unaffected. Hosted ci.yml is unchanged.
-          PG_AUTOVAC="-c autovacuum_vacuum_threshold=2147483647 -c autovacuum_vacuum_scale_factor=100 -c autovacuum_vacuum_insert_threshold=-1"
-          pg_ctl -D "$PGDATA" -w -t 60 \
-            -o "-p ${PGPORT} -k ${PGSOCK} -c listen_addresses=127.0.0.1 ${PG_AUTOVAC}" start
+          # Shared startup options for both primary and shard clusters.
+          start_cluster "$PGDATA" "$PGSOCK" "$PGPORT"
 
           # Create role/db condola/condola; password used only inside DATABASE_URL.
           psql -h 127.0.0.1 -p "$PGPORT" -U condola -d postgres -v ON_ERROR_STOP=1 \
@@ -567,9 +636,12 @@ jobs:
           ctx="$RUNNER_TEMP/pr-context"
           PR_TITLE="$(cat "$ctx/title")" PR_BODY_FILE="$ctx/body.md" nice -n 10 npm run gate:proofs -- --base "$(cat "$ctx/base")"
 
-      # Same command as hosted ci.yml. No `--` passthrough: package.json pins
-      # --test-concurrency=1 per batch (batches share one database).
-      - run: npm run test:rls
+      - name: Clone disposable clusters for RLS shards
+        timeout-minutes: 10
+        run: bash scripts/ci-rls-shards.sh clone "$RLS_SHARDS"
+
+      # RLS stays in the Mac merge gate per Ron 2026-12-02 D1.
+      - run: npm run test:rls:shards
         timeout-minutes: 50
 
       # --- Node 22 LTS (wrangler lane only) ------------------------------
@@ -625,6 +697,9 @@ jobs:
 
           # Use the checked-out helper first when available. Continue with
           # guarded fallback cleanup even if the helper reports an error.
+          if [ -f scripts/ci-rls-shards.sh ]; then
+            bash scripts/ci-rls-shards.sh stop || failed=1
+          fi
           if [ -f scripts/ci-mac-runner-disk.sh ]; then
             bash scripts/ci-mac-runner-disk.sh cleanup || failed=1
           fi
@@ -693,46 +768,81 @@ jobs:
                 fail "Refusing protected PostgreSQL path: $resolved"
                 ;;
             esac
-            if ! inside "$resolved" "$TEMP_ROOT" && ! inside "$resolved" "$WORK_ROOT"; then
+            if ! inside "$resolved" "$TEMP_ROOT"; then
               fail "PostgreSQL path outside allowed runner roots: $resolved"
             fi
           }
 
-          # Fall back to the fixed disposable paths even if checkout failed.
-          PGDATA="$TEMP_ROOT/condola-pg16-data"
-          PGSOCK="$TEMP_ROOT/condola-pg16-sock"
-          PG_BIN="${PG_BIN:-}"
+          # Only signal a positive PID whose command identifies this physical cluster.
+          # pg_ctl itself does not check process identity when stopping a stale pid file.
+          matches_postmaster() {
+              local entry="$1" pid="" command data actual
+              [ -f "$entry/postmaster.pid" ] || return 1
+              IFS= read -r pid < "$entry/postmaster.pid" || [ -n "$pid" ] || return 1
+              [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+              command="$(ps -ww -o command= -p "$pid" 2>/dev/null)" || return 1
+              [[ "$command" =~ ^([^[:space:]]*/)?(postgres|postmaster)[[:space:]] ]] || return 1
+              [[ "$command" =~ [[:space:]]-D[[:space:]]+(.+)$ ]] || return 1
+              # pg_ctl starts postgres with an absolute -D argument, followed by options.
+              data="${BASH_REMATCH[1]%% -*}"
+              case "$data" in /*) ;; *) return 1 ;; esac
+              actual="$(cd -- "$data" 2>/dev/null && pwd -P)" || return 1
+              [ "$actual" = "$(cd -- "$entry" && pwd -P)" ]
+          }
 
-          if [ -e "$PGDATA" ] || [ -L "$PGDATA" ]; then
-            guard_pg_path "$PGDATA"
-            stop_pg() {
-              if [ -n "$PG_BIN" ] && [ -x "$PG_BIN/pg_ctl" ]; then
-                "$PG_BIN/pg_ctl" -D "$PGDATA" -m immediate stop >/dev/null 2>&1 || true
-                return
+          stop_postgres() {
+            local entry="$1" ctl status
+            matches_postmaster "$entry" || return 0
+            for ctl in "${PG_BIN:+$PG_BIN/pg_ctl}" \
+              /opt/homebrew/opt/postgresql@16/bin/pg_ctl \
+              /usr/local/opt/postgresql@16/bin/pg_ctl \
+              /Applications/Postgres.app/Contents/Versions/16/bin/pg_ctl \
+              "$(command -v pg_ctl || true)"; do
+              if [ -n "$ctl" ] && [ -x "$ctl" ]; then
+                matches_postmaster "$entry" || return 0
+                "$ctl" -D "$entry" -m immediate stop >/dev/null 2>&1 || true
+                [ -e "$entry/postmaster.pid" ] || return 0
+                status=0
+                "$ctl" -D "$entry" status >/dev/null 2>&1 || status=$?
+                [ "$status" -ne 3 ] || return 0
+                [ "$status" -ne 0 ] || break
               fi
-              for d in \
-                "/opt/homebrew/opt/postgresql@16/bin" \
-                "/usr/local/opt/postgresql@16/bin" \
-                "/Applications/Postgres.app/Contents/Versions/16/bin"; do
-                if [ -x "$d/pg_ctl" ]; then
-                  "$d/pg_ctl" -D "$PGDATA" -m immediate stop >/dev/null 2>&1 || true
+            done
+            [ ! -e "$entry/postmaster.pid" ]
+          }
+
+          # Stop leftovers by datadir only, never by port. Preflight every
+          # primary/shard data and socket path before any removal.
+          PG_PATHS=("$TEMP_ROOT/condola-pg16-data" "$TEMP_ROOT/condola-pg16-sock")
+          for entry in "$TEMP_ROOT"/condola-pg16-data-s* "$TEMP_ROOT"/condola-pg16-sock-s*; do
+            [ -e "$entry" ] || [ -L "$entry" ] || continue
+            [[ "${entry##*/}" =~ ^condola-pg16-(data|sock)-s[0-9]+$ ]] || continue
+            PG_PATHS+=("$entry")
+          done
+          for entry in "${PG_PATHS[@]}"; do guard_pg_path "$entry"; done
+          BLOCKED_PATHS=()
+          for entry in "${PG_PATHS[@]}"; do
+            case "${entry##*/}" in
+              condola-pg16-data*)
+                if [ -d "$entry" ] && ! stop_postgres "$entry"; then
+                  echo "::error::Cannot confirm PostgreSQL stopped: $entry"
+                  failed=1
+                  BLOCKED_PATHS+=("$entry" "$TEMP_ROOT/condola-pg16-sock${entry##*/condola-pg16-data}")
                 fi
-              done
-              pg_ctl -D "$PGDATA" -m immediate stop >/dev/null 2>&1 || true
-            }
-            [ -d "$PGDATA" ] && stop_pg || true
-            rm -rf -- "$PGDATA" || echo "PGDATA removal reported an error" >&2
-            if [ -e "$PGDATA" ] || [ -L "$PGDATA" ]; then
-              ls -ld "$PGDATA" >&2 || true
-              echo "::error::Disposable PGDATA still exists: $PGDATA"
+                ;;
+            esac
+          done
+          for entry in "${PG_PATHS[@]}"; do
+            skip=0
+            for blocked in "${BLOCKED_PATHS[@]+"${BLOCKED_PATHS[@]}"}"; do
+              [ "$entry" != "$blocked" ] || skip=1
+            done
+            [ "$skip" -eq 0 ] || continue
+            if ! rm -rf -- "$entry" || [ -e "$entry" ] || [ -L "$entry" ]; then
+              echo "::error::Cannot remove PostgreSQL path: $entry"
               failed=1
             fi
-          fi
-
-          if [ -e "$PGSOCK" ] || [ -L "$PGSOCK" ]; then
-            guard_pg_path "$PGSOCK"
-            rm -rf -- "$PGSOCK" || failed=1
-          fi
+          done
 
           # Remove leftover node_modules / checkout debris while keeping the
           # workspace itself. Never wipe HOME or anything outside runner _work.
