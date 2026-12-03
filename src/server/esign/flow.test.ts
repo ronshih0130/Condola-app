@@ -317,3 +317,44 @@ test("1124b #326 shared signing lock stays bound-only; consent has its own curre
     assert.match(sql, /p->>'contactId'/);
   }
 });
+
+test("1124b #326 pending objection takes archive ancestry before signing locks; bound objection retains its path", async () => {
+  const actor = { ...session, kind: "tenant" as const, role: null, sessionId: id };
+  const lock = await import("./lock");
+  for (const alreadyBound of [false, true]) {
+    const statements: string[] = [];
+    const c: Connection = {
+      query: (async (sql: string) => {
+        statements.push(sql);
+        if (sql.startsWith("SELECT ec.lease_id::text FROM organizations"))
+          return { rowCount: 1, rows: [{ lease_id: id }] };
+        if (sql.startsWith("SELECT 1 FROM esign_signers s JOIN esign_versions v"))
+          return { rowCount: alreadyBound ? 1 : 0, rows: alreadyBound ? [{}] : [] };
+        if (sql.startsWith("SELECT property_id::text"))
+          return { rowCount: 1, rows: [{ property_id: id, unit_id: id, target_room_id: null }] };
+        if (sql.startsWith('SELECT p.id::text AS "propertyId"'))
+          return { rowCount: 1, rows: [{ propertyId: id, unitId: id, roomId: null,
+            propertyArchived: false, unitArchived: false, roomArchived: false, mode: "whole_unit" }] };
+        return { rowCount: 1, rows: [{ id }] };
+      }) as Connection["query"],
+    };
+    await lock.lockSigningConsentCase(c, actor, id, id, true, "if-unbound");
+    const probe = statements.findIndex(s => s.startsWith("SELECT 1 FROM esign_signers s JOIN esign_versions v"));
+    const ancestry = statements.findIndex(s => s.includes("pg_advisory_xact_lock_shared"));
+    const lease = statements.findIndex(s => s.includes("FROM leases WHERE id=$1 AND org_id=$2 FOR UPDATE"));
+    assert.ok(probe >= 0 && lease > probe);
+    if (alreadyBound) assert.equal(ancestry, -1);
+    else assert.ok(ancestry > probe && lease > ancestry, "archive ancestry precedes first lease/case lock");
+  }
+});
+
+test("1124b #326 unavailable signer identity facts are an empty eligibility result", async () => {
+  const { EsignFlowV3 } = await import("./v3");
+  const flow = new EsignFlowV3({ enabled: () => true }) as unknown as {
+    facts(c: Connection, orgId: string, userId: string): Promise<{loginEmail: string | null; lineLinked: boolean}>;
+  };
+  const connection: Connection = {
+    query: (async () => ({ rowCount: 0, rows: [] })) as Connection["query"],
+  };
+  assert.deepEqual(await flow.facts(connection, session.orgId, session.userId), { loginEmail: null, lineLinked: false });
+});

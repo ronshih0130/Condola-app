@@ -282,9 +282,10 @@ export class EsignFlowV3 {
   }
 
   /** Lock, admit and load one 3.0 version for a signer or staff command. */
-  private async load(c: Connection, session: Session, caseId: string, versionId: string, active: boolean, allowLegacy = false, consentScope = false) {
-    const lock = consentScope ? lockSigningConsentCase : lockSigningCase;
-    const leaseId = await lock(c, session, uuid(caseId), uuid(versionId), this.enabled(), active);
+  private async load(c: Connection, session: Session, caseId: string, versionId: string, active: boolean | "if-unbound", allowLegacy = false, consentScope = false) {
+    const leaseId = consentScope
+      ? await lockSigningConsentCase(c, session, uuid(caseId), uuid(versionId), this.enabled(), active)
+      : await lockSigningCase(c, session, uuid(caseId), uuid(versionId), this.enabled(), active === true);
     await this.liveSession(c, session);
     await this.v3Org(c, session);
     const row = await c.query<StoredRow>(
@@ -361,7 +362,8 @@ export class EsignFlowV3 {
     let codeDeliveryCompleted = false;
     try { return await this.run(session.userId, async (c) => {
       const caseId = uuid(command.caseId), versionId = uuid(command.versionId);
-      const active = command.type !== "void" && command.type !== "object";
+      const active = command.type === "object" && session.kind !== "staff"
+        ? "if-unbound" as const : command.type !== "void" && command.type !== "object";
       const loaded = await this.load(c, session, caseId, versionId, active, command.type === "void",
         command.type === "consent" || command.type === "object");
       const at = this.now(); // after all lock waits
@@ -641,7 +643,7 @@ export class EsignFlowV3 {
             AND (EXISTS (SELECT 1 FROM esign_signers s WHERE s.version_id=v.id AND s.id=$2 AND s.party_role=$3 AND s.signed_at IS NULL
                       AND ($3='company' OR ${currentSigningPartySql("s.state->>'contactId'", "tasks")}))
               OR ($3 IN ('tenant','owner') AND EXISTS (
-                SELECT 1 FROM jsonb_array_elements(coalesce(v.state->'pendingSigners','[]'::jsonb)) p
+                SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(v.state->'pendingSigners')='array' THEN v.state->'pendingSigners' ELSE '[]'::jsonb END) p
                  WHERE p->>'role'=$3 AND ${currentSigningPartySql("p->>'contactId'", "tasks")})))
             AND ($3 = 'company' OR NOT EXISTS (SELECT 1 FROM org_members m WHERE m.org_id=ec.org_id AND m.user_id=$2
                   AND m.status='active' AND m.role IN ('admin','manager')))
@@ -670,7 +672,7 @@ export class EsignFlowV3 {
                       AND ${currentSigningPartySql("s.state->>'contactId'", "lease")})
               OR (v.state->>'v3'='true' AND v.status IN ('sent','partially_signed') AND v.sign_by > clock_timestamp()
                 AND coalesce(v.state->'halted','null'::jsonb)='null'::jsonb
-                AND EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(v.state->'pendingSigners','[]'::jsonb)) p
+                AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(v.state->'pendingSigners')='array' THEN v.state->'pendingSigners' ELSE '[]'::jsonb END) p
                   WHERE p->>'role'=$4 AND ${currentSigningPartySql("p->>'contactId'", "lease")})))
             AND NOT EXISTS (SELECT 1 FROM org_members m WHERE m.org_id=$1 AND m.user_id=$3
               AND m.status='active' AND m.role IN ('admin','manager'))`,

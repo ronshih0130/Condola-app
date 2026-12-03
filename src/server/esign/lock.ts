@@ -45,7 +45,7 @@ async function authorized(c: Connection, actor: SigningActor, caseId?: string, v
   const pending = scope === "consent" && versionId ? `
           UNION ALL
           SELECT 1 FROM esign_versions v
-            CROSS JOIN LATERAL jsonb_array_elements(coalesce(v.state->'pendingSigners','[]'::jsonb)) p
+            CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(v.state->'pendingSigners')='array' THEN v.state->'pendingSigners' ELSE '[]'::jsonb END) p
            WHERE v.case_id=ec.id AND v.id=$8::uuid AND v.state->>'v3'='true'
              AND v.status IN ('sent','partially_signed') AND v.sign_by > clock_timestamp()
              AND coalesce(v.state->'halted','null'::jsonb)='null'::jsonb
@@ -57,8 +57,9 @@ async function authorized(c: Connection, actor: SigningActor, caseId?: string, v
       WHERE o.id=$1::uuid AND o.environment::text=$2 AND coalesce(o.live_org_id,o.id)=$3::uuid
         AND (($2='live' AND o.id=$3::uuid) OR ($2='sandbox' AND o.live_org_id=$3::uuid))
         AND ($6::uuid IS NULL OR ec.id IS NOT NULL)
-        AND ($8::uuid IS NULL OR NOT EXISTS (
-          SELECT 1 FROM esign_versions v WHERE v.case_id=ec.id AND v.id=$8::uuid AND v.state->>'v3'='true'
+        AND ($6::uuid IS NULL OR NOT EXISTS (
+          SELECT 1 FROM esign_versions v WHERE v.case_id=ec.id
+            AND ($8::uuid IS NULL OR v.id=$8::uuid) AND v.state->>'v3'='true'
         ) OR ${brand3})
         AND (($4='staff' AND $5 IN ('admin','manager') AND EXISTS (
           SELECT 1 FROM org_members m WHERE m.org_id=o.id AND m.user_id=$7::uuid AND m.status='active' AND m.role::text=$5
@@ -75,11 +76,19 @@ async function authorized(c: Connection, actor: SigningActor, caseId?: string, v
 }
 
 /** Authorize before locking, acquire lease then case, and reauthorize after waits. */
-async function lockCase(c: Connection, actor: SigningActor, caseId: string, versionId: string | undefined, enabled: boolean, requireActiveAncestry: boolean, scope: SigningScope) {
+async function lockCase(c: Connection, actor: SigningActor, caseId: string, versionId: string | undefined, enabled: boolean, requireActiveAncestry: boolean | "if-unbound", scope: SigningScope) {
   await requireEsignOrganization(c, actor, true, enabled);
   const leaseId = await authorized(c, actor, caseId, versionId, scope);
   if (!leaseId) throw new Error("Signing context unavailable");
-  const target = requireActiveAncestry ? await admitLeaseArchiveAncestry(c,actor.orgId,leaseId) : null;
+  // A pending object command binds first, which is an active-ancestry write. Decide before lease/case locks.
+  // Bound signer objections retain their existing archived-ancestry exception.
+  const needsActive = requireActiveAncestry === "if-unbound"
+    ? (await c.query(`SELECT 1 FROM esign_signers s JOIN esign_versions v ON v.id=s.version_id
+         JOIN esign_cases ec ON ec.id=v.case_id
+        WHERE ec.org_id=$1 AND ec.id=$2 AND v.id=$3 AND s.id=$4 AND s.party_role=$5`,
+        [actor.orgId, caseId, versionId, actor.userId, actor.kind])).rowCount !== 1
+    : requireActiveAncestry;
+  const target = needsActive ? await admitLeaseArchiveAncestry(c,actor.orgId,leaseId) : null;
   if (target) await assertCurrentArchiveCaller(c,actor);
   const lease = await c.query<{property_id:string;unit_id:string;target_room_id:string|null}>("SELECT property_id::text,unit_id::text,target_room_id::text FROM leases WHERE id=$1 AND org_id=$2 FOR UPDATE", [leaseId,actor.orgId]);
   if (lease.rowCount !== 1) throw new Error("Signing context unavailable");
@@ -102,7 +111,7 @@ export function lockSigningCase(c: Connection, actor: SigningActor, caseId: stri
 }
 
 /** Narrow consent screen and lazy-bind transaction only. Never use for PDF or generic case operations. */
-export function lockSigningConsentCase(c: Connection, actor: SigningActor, caseId: string, versionId: string, enabled = esignEnabled(), requireActiveAncestry = false) {
+export function lockSigningConsentCase(c: Connection, actor: SigningActor, caseId: string, versionId: string, enabled = esignEnabled(), requireActiveAncestry: boolean | "if-unbound" = false) {
   return lockCase(c, actor, caseId, versionId, enabled, requireActiveAncestry, "consent");
 }
 
