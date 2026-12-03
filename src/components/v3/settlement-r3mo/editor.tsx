@@ -56,7 +56,7 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
       }
       if(next.state==='none'&&next.canEditTerms!==true){setNoPermission(true);return;}
       if(next.state!=='ready')throw Error('read failed');
-      setView(next.view);setLines(editableLines(next.view));
+      setView(next.view);setLines(editableLines(next.view));setSent(false);
     } catch {setError(true);} finally {setLoading(false);lock.current=false;}
   }
   useEffect(()=>{if(initial.state==='none'&&initial.canEditTerms===true&&!initialized.current){initialized.current=true;void refresh(true);}},[]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -111,8 +111,9 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
       const result=await post({action:'send',uploadsPending,form:{requestId:sendId.current,leaseId,settlementId:view.settlementId,expectedRevision:saved.revision,expectedDepositMinor:deposit!,expectedTotalDeductionMinor:total,expectedLineCount:saved.lines.length,expectedReceiptSourceRevision:view.receiptSourceRevision==null?undefined:String(view.receiptSourceRevision)}});
       sendId.current='';
       if(!result.ok){if(result.reason==='stale'||result.reason==='conflict')setConflict(conflictBanner(result));setSaveFailed(true);return;}
-      setSent(true);setToast(c.sent);
-      try {const latest=await read(leaseId);if(latest.state==='ready'){setView(latest.view);setLines(editableLines(latest.view));}else setError(true);}catch{setError(true);}
+      // The accepted send is not a fresh read. Keep the old draft off-screen until the server returns the authoritative view.
+      setSent(true);setLoading(true);setToast(c.sent);
+      try {const latest=await read(leaseId);if(latest.state==='ready'){setView(latest.view);setLines(editableLines(latest.view));setSent(false);}else setError(true);}catch{setError(true);}finally{setLoading(false);}
     }catch{setSaveFailed(true);}finally{setBusy(false);lock.current=false;}
   }
   async function latest(){
@@ -175,7 +176,7 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
   }
   const row=(label:string,value:string)=><p className="r3mo-kv"><span>{label}</span><b>{value}</b></p>;
   return <main className="r3mo"><div className="r3mo-crumb"><a href={`/m/leases/${leaseId}`}>{c.lease}</a> › {address}</div><h1>{c.title}・{tenant}</h1><p className="r3mo-muted">{c.owner}：{owner??'—'}</p>
-    {loading?<div className="r3mo-skeleton" aria-busy="true"><span/><span/><span/></div>:noPermission?<div className="r3mo-card" role="alert">{c.noPermission}</div>:unavailable?<div className="r3mo-card" role="alert">{c.readFailed} <button type="button" onClick={()=>void refresh(true)}>{c.retry}</button></div>:<>
+    {loading?<div className="r3mo-skeleton" aria-busy="true"><span/><span/><span/></div>:noPermission?<div className="r3mo-card" role="alert">{c.noPermission}</div>:unavailable?<div className="r3mo-card" role="alert">{c.readFailed} <button type="button" onClick={()=>void refresh(!sent)}>{c.retry}</button></div>:<>
     {conflict&&<div className="r3mo-banner" role="alert">{conflict}<button type="button" disabled={busy} onClick={()=>void latest()}>{c.latest}</button></div>}
     {editable&&!!view?.sentVersion&&<div className="r3mo-banner" role="status">{c.correcting.replaceAll('{N}',String(view.sentVersion)).replace('{N+1}',String(Number(view.sentVersion)+1))}<button type="button" disabled={busy||uploadsPending} onClick={()=>void correction('cancel_correction')}>{c.cancelCorrection}</button></div>}
     <div className="r3mo-grid"><form className="r3mo-card" onSubmit={e=>e.preventDefault()} onKeyDownCapture={blockImplicitEnter}><ImplicitSubmitSink/>

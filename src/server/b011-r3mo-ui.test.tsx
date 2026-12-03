@@ -45,7 +45,7 @@ test('1124b #320 Split by duty: static role views retain reads and published ref
    assert.match(html,/<span>清潔<\/span><b>NT\$500<\/b>/);
    assert.match(html,new RegExp('versionNo='+ (view.draftVersion??view.sentVersion)+'&amp;'));
    assert.match(html,/>proof\.pdf<\/a>/);
-   assert.doesNotMatch(html,/上傳照片或檔案|從點交照片選取|移除此檔案|先存草稿|送出給租客和屋主|新增扣款|>更正<|>取消更正<|inputMode="decimal"/);
+   assert.doesNotMatch(html,/上傳照片或檔案|從點交照片選取|移除此檔案|先存草稿|送出給租客和屋主|新增扣款|>更正<|>取消更正<|inputmode="decimal"/);
    assert.equal(html.includes('>記錄已退</button>'),view.draftVersion===null);
   }
   const manager=render(draft);
@@ -87,7 +87,18 @@ if(command.action==='evidenceLink'){fixture.lines[0].evidence=command.form.op===
 if(command.action==='picker')return Response.json({ok:true,items:[{recordId:fixture.settlementId,versionId:fixture.settlementId,attachmentId:fixture.settlementId,fileName:'點交.jpg',mime:'image/jpeg',size:3}]});
 if(command.action==='edit'){fixture.draftVersion=command.form.op==='begin_correction'?2:null;fixture.revision=String(Number(fixture.revision)+1);return Response.json({ok:true,revision:fixture.revision});}
 if(command.action==='refund'){if(window.response==='lost'){window.response='success';throw Error('lost reply');}return Response.json({ok:true});}
-if(command.action==='saveDraft'){const rows=command.lines.map((l,i)=>({clientId:l.clientId,result:['stale','unnamedStale'].includes(window.response)?{ok:false,reason:'stale',...(window.response==='stale'?{lastEditorName:'王怡君'}:{})}:window.response==='partial'&&i===1?{ok:false,reason:'failed'}:{ok:true,lineId:l.form.lineId??crypto.randomUUID(),settlementId:fixture.settlementId,revision:'2'}}));return Response.json({ok:window.response==='success',revision:'2',rows});}if(command.action==='send')return Response.json(window.response==='sendStale'?{ok:false,reason:'stale',lastEditorName:'王怡君'}:{ok:true});}return Response.json(missing?{state:'none',canEditTerms:fixture.canEditTerms&&scenario!=='manager-none-revoked'}:{state:'ready',view:fixture});};
+if(command.action==='saveDraft'){const rows=command.lines.map((l,i)=>({clientId:l.clientId,result:['stale','unnamedStale'].includes(window.response)?{ok:false,reason:'stale',...(window.response==='stale'?{lastEditorName:'王怡君'}:{})}:window.response==='partial'&&i===1?{ok:false,reason:'failed'}:{ok:true,lineId:l.form.lineId??crypto.randomUUID(),settlementId:fixture.settlementId,revision:'2'}}));return Response.json({ok:window.response==='success',revision:'2',rows});}if(command.action==='send'){
+ if(window.response==='sendStale')return Response.json({ok:false,reason:'stale',lastEditorName:'王怡君'});
+ const saved=window.calls.filter(c=>c.action==='saveDraft').at(-1);
+ if(saved)for(const row of saved.lines){
+  const index=fixture.lines.findIndex(l=>l.lineId===row.form.lineId);
+  const prior=fixture.lines[index];
+  const line={...prior,lineId:row.form.lineId??crypto.randomUUID(),category:row.form.category,amountMinor:row.form.amountMinor,note:row.form.note,evidence:prior?.evidence??[],evidenceCount:prior?.evidenceCount??0};
+  if(index<0)fixture.lines.push(line);else fixture.lines[index]=line;
+ }
+ fixture.totals.totalMinor=command.form.expectedTotalDeductionMinor;
+ fixture.revision=String(Number(command.form.expectedRevision)+1);fixture.sentVersion=fixture.draftVersion;fixture.draftVersion=null;
+ window.sendCommitted=true;return Response.json({ok:true});}}if(window.holdSentRead&&window.sendCommitted){await new Promise(resolve=>{window.releaseSentRead=resolve});window.holdSentRead=false;}return Response.json(missing?{state:'none',canEditTerms:fixture.canEditTerms&&scenario!=='manager-none-revoked'}:{state:'ready',view:fixture});};
 createRoot(document.getElementById('root')).render(<SettlementEditor leaseId={fixture.settlementId} address="信義路 2 樓" tenant="林小美" owner="張先生" initial={initial}/>);`;
 let shared:Promise<{code:string;browser:Awaited<ReturnType<typeof launchListBrowser>>}>|undefined;
 let bundled:Promise<string>|undefined;
@@ -125,7 +136,7 @@ for(const mode of ['validation','partial','conflict','unnamedConflict','sendConf
  if(mode==='conflict'){await page.evaluate(()=>{(window as unknown as {response:string}).response='stale';});await inputs.nth(1).fill('600');await click('先存草稿');await root.getByRole('button',{name:'查看最新內容'}).waitFor();await root.getByText('王怡君剛才修改了此份結算。請先查看最新內容，你尚未儲存的修改會保留。',{exact:false}).waitFor();await click('送出給租客和屋主');assert.equal(await root.getByRole('dialog').count(),0);assert.equal((await calls()).length,1);assert.equal(await inputs.nth(1).inputValue(),'600');}
  if(mode==='unnamedConflict'){await page.evaluate(()=>{(window as unknown as {response:string}).response='unnamedStale';});await inputs.nth(1).fill('600');await click('先存草稿');const banner=root.locator('.r3mo-banner').filter({hasText:'查看最新內容'});await banner.waitFor();assert.match(await banner.innerText(),/沒有存成功，請再試一次。/);assert.doesNotMatch(await banner.innerText(),/王怡君|\{名字\}/);assert.equal(await inputs.nth(1).inputValue(),'600');}
  if(mode==='sendConflict'){await page.evaluate(()=>{(window as unknown as {response:string}).response='sendStale';});await click('送出給租客和屋主');await root.getByRole('dialog').waitFor();await click('送出');await root.getByText('王怡君剛才修改了此份結算。請先查看最新內容，你尚未儲存的修改會保留。',{exact:false}).waitFor();await click('送出給租客和屋主');assert.equal(await root.getByRole('dialog').count(),0);assert.equal((await calls()).length,1);}
- if(mode==='send'){await inputs.nth(1).fill('1500');await root.getByText('租客應補').waitFor();await click('送出給租客和屋主');await root.getByRole('dialog').waitFor();assert.deepEqual(await calls(),[]);await click('取消');assert.deepEqual(await calls(),[]);await click('送出給租客和屋主');await click('送出');await root.getByText('已送出給租客和屋主').waitFor();assert.equal((await calls()).length,2);}
+ if(mode==='send'){await inputs.nth(1).fill('1500');await root.getByText('租客應補').waitFor();await click('送出給租客和屋主');await root.getByRole('dialog').waitFor();assert.deepEqual(await calls(),[]);await click('取消');assert.deepEqual(await calls(),[]);await click('送出給租客和屋主');await page.evaluate(()=>{(window as unknown as {holdSentRead:boolean}).holdSentRead=true;});await click('送出');await page.waitForFunction(()=>(window as unknown as {releaseSentRead?:unknown}).releaseSentRead!=null);await root.locator('[aria-busy=true]').waitFor();assert.equal(await root.getByText('NT$500',{exact:true}).count(),0);assert.equal(await root.getByRole('button',{name:'記錄已退',exact:true}).count(),0);await page.evaluate(()=>(window as unknown as {releaseSentRead:()=>void}).releaseSentRead());await root.getByText('已送出給租客和屋主').waitFor();await root.getByText('NT$1,500',{exact:true}).first().waitFor();assert.equal(await root.getByRole('button',{name:'送出給租客和屋主',exact:true}).count(),0);assert.equal((await calls()).length,2);}
 });
 
 // MGT-168 slice 2: same shared bundle/browser and #root render barrier as slice 1.
