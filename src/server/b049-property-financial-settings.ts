@@ -15,17 +15,17 @@ export type FinancialFields = Readonly<{
   electricityRuleVersionId: string;
   payoutMethodVersionId: string;
 }>;
-export const FINANCIAL_FIELDS = [
+export const FINANCIAL_FIELDS = Object.freeze([
   "rentCollector", "depositCustodian", "managementFeeRuleVersionId", "electricityRuleVersionId", "payoutMethodVersionId",
-] as const satisfies readonly (keyof FinancialFields)[];
+] as const satisfies readonly (keyof FinancialFields)[]);
 export type FinancialField = keyof FinancialFields;
-export type FinancialScope = Readonly<{ orgId: string; ownerContactId: string; ownerProfileId: string; propertyId: string }>;
+export type FinancialScope = Readonly<{ orgId: string; ownerContactId: string; ownerProfileId: string | null; propertyId: string }>;
 type EffectiveVersion = Readonly<{
-  orgId: string; ownerContactId: string; ownerProfileId: string; versionId: string;
+  orgId: string; ownerContactId: string; versionId: string;
   /** [effectiveFrom, effectiveTo), dates supplied by the PE-approved period/version writer. */
   effectiveFrom: string; effectiveTo: string | null;
 }>;
-export type OwnerFinancialVersion = EffectiveVersion & Readonly<{ fields: Partial<FinancialFields> }>;
+export type OwnerFinancialVersion = EffectiveVersion & Readonly<{ ownerProfileId: string; fields: Partial<FinancialFields> }>;
 export type PropertyFinancialOverrideVersion = EffectiveVersion & Readonly<{
   propertyId: string;
   /** Only explicitly overridden fields are present. Empty = restore all to inherit at this version date. */
@@ -48,7 +48,7 @@ export type FinancialResolution = Readonly<{
 const fieldNames: ReadonlySet<string> = new Set(FINANCIAL_FIELDS);
 const own = (map: object, field: string) => Object.prototype.hasOwnProperty.call(map, field);
 function reference(value: unknown) {
-  if (typeof value !== "string" || !value.trim()) throw new Error("financial_reference_required");
+  if (typeof value !== "string" || !value.trim() || value.trim()!==value) throw new Error("financial_reference_required");
 }
 function day(value: string) {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new Error("invalid_financial_effective_date");
@@ -80,7 +80,7 @@ function select<T extends EffectiveVersion>(versions: readonly T[], on: string, 
     }
     validate(row);
   }
-  const ordered = [...versions].sort((a,b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
+  const ordered = [...versions].sort((a,b) => a.effectiveFrom<b.effectiveFrom ? -1 : a.effectiveFrom>b.effectiveFrom ? 1 : 0);
   const seen = new Set<string>();
   for (let i=0;i<ordered.length;i++) {
     const row = ordered[i], previous = ordered[i-1];
@@ -99,13 +99,15 @@ export function resolvePropertyFinancialSettings(
   scope: FinancialScope,
   effectiveOn: string,
 ): FinancialResolution {
-  reference(scope.orgId); reference(scope.ownerContactId); reference(scope.ownerProfileId); reference(scope.propertyId);
+  reference(scope.orgId); reference(scope.ownerContactId); if(scope.ownerProfileId!==null)reference(scope.ownerProfileId); reference(scope.propertyId);
   day(effectiveOn);
   const ownerScope = (row: EffectiveVersion) =>
-    row.orgId===scope.orgId && row.ownerContactId===scope.ownerContactId && row.ownerProfileId===scope.ownerProfileId;
+    row.orgId===scope.orgId && row.ownerContactId===scope.ownerContactId;
   // Scope all candidate timelines before selection. An unrelated org/owner/profile/property
   // is never a fallback for a missing or expired value.
-  const owner = select(ownerVersions.filter(ownerScope), effectiveOn, row => fieldsValid(row.fields));
+  const owner = select(ownerVersions.filter(row=>ownerScope(row) && scope.ownerProfileId!==null && row.ownerProfileId===scope.ownerProfileId), effectiveOn, row => fieldsValid(row.fields));
+  // MGT-83 / MGT-87: a linked owner can have no profile yet while explicit property settings exist.
+  // Creating/replacing that owner profile must not erase overrides on the same property + owner.
   const property = select(propertyVersions.filter(row => ownerScope(row) && row.propertyId===scope.propertyId), effectiveOn, row=>fieldsValid(row.overrides));
   const resolveField = <K extends FinancialField>(field: K): FieldResolution<K> => {
     if(property && own(property.overrides,field)) {
