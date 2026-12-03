@@ -47,7 +47,8 @@ test("self-hosted brand fonts retain shipped licences and pinned provenance", ()
     "@fontsource-variable/plus-jakarta-sans",
   ]);
   const fonts = manifest.packages.filter((entry) => entry.delivery === "self-hosted-font");
-  assert.equal(fonts.length, 2);
+  // Spec-Change PR-034/PR-040: add the separately approved pinned B065 release font.
+  assert.equal(fonts.length, 3);
   for (const asset of assets) {
     const entry = fonts.find((item) => item.name === asset.package);
     assert.ok(entry, asset.package);
@@ -79,6 +80,36 @@ test("self-hosted brand fonts retain shipped licences and pinned provenance", ()
       integrity: asset.sourceArchive.integrity,
     }]);
   }
+});
+
+test("B065 approved release font asset has exact source and local licence provenance", async () => {
+  const assets=config.selfHostedReleaseAssets;
+  assert.ok(assets);
+  assert.equal(assets.length,1);
+  const [asset]=assets;
+  assert.equal(asset.package,"lxgw-wenkai-tc");
+  assert.equal(asset.version,"1.530");
+  const entry=manifest.packages.find(item=>item.name===asset.package);
+  assert.ok(entry);
+  assert.equal(entry.license,"OFL-1.1");
+  assert.equal(entry.delivery,"self-hosted-font");
+  assert.equal(entry.repository,"https://github.com/lxgw/LxgwWenkaiTC");
+  assert.equal(entry.sourceUrl,`${entry.repository}/releases/tag/v1.530`);
+  assert.deepEqual(entry.sourceArchives,[{
+    label:"lxgw-wenkai-tc 1.530 (GitHub release asset)",
+    url:`${entry.repository}/releases/download/v1.530/LXGWWenKaiTC-Regular.ttf`,
+    sha256:"6662480a3f95b4a90c80b189c679617a48adce3a505118a6af63ce5a482b83fa",
+  }]);
+  assert.equal(entry.sha256,"0cf7196012d5d2f1c94e66129d10957aac2d8bec1390cdea202dc8f397994de3");
+  assert.equal(sha256(readFileSync(join(root,asset.files[0].path))),entry.sha256);
+  assert.equal(entry.licenseText,read(asset.licenseFile.path));
+  assert.equal(sha256(readFileSync(join(root,asset.licenseFile.path))),asset.licenseFile.sha256);
+  const bad=structuredClone(config);
+  bad.selfHostedReleaseAssets![0].sourceRelease.sha256="";
+  await assert.rejects(buildManifest(root,bad),/Invalid self-hosted font configuration/);
+  const mismatch=structuredClone(config);
+  mismatch.selfHostedReleaseAssets![0].sourceRelease.tag="v0";
+  await assert.rejects(buildManifest(root,mismatch),/Invalid self-hosted font configuration/);
 });
 
 test("self-hosted font and licence hash mismatches reject manifest generation", async () => {
@@ -412,7 +443,7 @@ test("generation checks optional public decoder and --verify-bundle requires it"
     checkUnchanged();
     run("--verify-bundle");
 
-    for (const asset of config.selfHostedAssets ?? []) {
+    for (const asset of [...(config.selfHostedAssets ?? []),...(config.selfHostedReleaseAssets ?? [])]) {
       for (const file of [...asset.files, asset.licenseFile]) {
         const path = join(temporary, file.path);
         const original = readFileSync(path);

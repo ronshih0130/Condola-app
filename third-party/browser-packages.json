@@ -74,6 +74,30 @@
       "publicDir": "vendor/libheif-js/{version}"
     }
   ],
+  "selfHostedReleaseAssets": [
+    {
+      "package": "lxgw-wenkai-tc",
+      "version": "1.530",
+      "license": "OFL-1.1",
+      "repository": "https://github.com/lxgw/LxgwWenkaiTC",
+      "files": [
+        {
+          "path": "public/fonts/LXGWWenKaiTC-Regular-Big5-subset.ttf",
+          "sha256": "0cf7196012d5d2f1c94e66129d10957aac2d8bec1390cdea202dc8f397994de3"
+        }
+      ],
+      "licenseFile": {
+        "path": "public/fonts/LICENSE-LXGWWenKaiTC.txt",
+        "sha256": "1a13783bf4337242834b60309cdcdbeb566ae3f923576fdbba8b78db9d174def"
+      },
+      "sourceRelease": {
+        "tag": "v1.530",
+        "asset": "LXGWWenKaiTC-Regular.ttf",
+        "url": "https://github.com/lxgw/LxgwWenkaiTC/releases/download/v1.530/LXGWWenKaiTC-Regular.ttf",
+        "sha256": "6662480a3f95b4a90c80b189c679617a48adce3a505118a6af63ce5a482b83fa"
+      }
+    }
+  ],
   "selfHostedAssets": [
     {
       "package": "@fontsource-variable/inter",
