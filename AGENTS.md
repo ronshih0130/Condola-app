@@ -1,12 +1,13 @@
 # AGENTS.md — Condola agent contract
 
-This is the single operating contract for every agent working in this repo: Mac Claude Code and the box PE/QA bots read the same rules here. If a rule here and an older file disagree, this file wins. (The previous repo-root AGENTS.md / CLAUDE.md described a Cursor-Origin "Mode B" contract; PRINCIPLES P46 made GitHub canonical, so those are obsolete and replaced.)
+This is the operating contract for every agent working in this repo: Mac Claude Code and the box PE/QA bots read the same rules here. **Process rules (who decides, gates, review, release) live in the hub's `00-ops/RULES.md`, 「Condola 精簡版規則 v1」, which Ron approved and put into effect on 2026-12-02. When it and this file disagree on process, RULES.md wins.** This file keeps the repo's tool notes: commands, the Rule Table, argv-guard, and the PR checks. (The previous repo-root AGENTS.md / CLAUDE.md described a Cursor-Origin "Mode B" contract; PRINCIPLES P46 made GitHub canonical, so those are obsolete and replaced.)
 
 ## 1. Purpose and sources
 Living detail stays in the private hub `condola-hub` (do not paste long hub text here, do not publish hub URLs):
-- `00-ops/PRINCIPLES.md` (through P82) and `00-ops/RULES.md`
+- `00-ops/RULES.md`: **read first**. These are the rules in force (Ron 2026-12-02); its 關卡表 (gate table) and appendix B say how the older files map
+- archived history only: `00-ops/PRINCIPLES.md`, `20-build/AUTONOMY-1113.md`, `00-ops/LIGHTWEIGHT-MODE.md`, `00-ops/MAC-WORKING-RULES.md`, `00-ops/RULES-IN-FORCE.md`
 - `01-mission/dev-workflow.md` — the 10-step flow and templates
-- `20-build/REVIEW-CHECKLIST.md`, `20-build/deploy-checklist.md`, `20-build/AUTONOMY-1113.md`
+- `20-build/REVIEW-CHECKLIST.md`, `20-build/deploy-checklist.md`
 - `11-decisions/DECISIONS.md`
 
 Box copies: `/workspace/ops` and `/workspace/condola-hub`. Cite hub paths/sections (e.g. `00-ops/PRINCIPLES.md` §51, `20-build/REVIEW-CHECKLIST.md` item 14) rather than copying.
@@ -37,7 +38,7 @@ Real npm scripts (there is no script named exactly `test`):
 
 ## 3. 10-step product flow (P51)
 Every capability follows the 10 steps; proactively walk Ron through them when a new capability comes up. See `01-mission/dev-workflow.md`:
-1. Problem & users (Persona, competitor/UX research) → 2. grill-me framing (decision record) → 3. User journey / user story + acceptance criteria → 4. Feature spec & BUILD-ORDER → 5. UX/UI design (each page/button has a purpose mapped to a story) → 6. System design + non-author QA security review → 7. Implementation (design note first; tests derive from AC; no page/button without a story) → 8. Verification (CI, model-swap non-author QA, staging four-role E2E) → 9. Release (CEO exact GO, flag OFF, T+0/T+15, internal org, rollback ready) → 10. Acceptance & feedback.
+1. Problem & users (Persona, competitor/UX research) → 2. grill-me framing (decision record) → 3. User journey / user story + acceptance criteria → 4. Feature spec & BUILD-ORDER → 5. UX/UI design (each page/button has a purpose mapped to a story) → 6. System design + non-author QA security review → 7. Implementation (design note first; tests derive from AC; no page/button without a story) → 8. Verification (CI, model-swap non-author QA, staging four-role E2E) → 9. Release (gate per the 關卡表 in hub `00-ops/RULES.md`, flag OFF, smoke per mode, internal org, rollback ready) → 10. Acceptance & feedback.
 
 Steps 1–3 cannot be skipped: no Persona, no Ron-confirmed decision record, no story + AC ⇒ no design and no implementation.
 
@@ -71,7 +72,7 @@ On every migration and every endpoint:
 - `SECURITY DEFINER` functions pin `search_path` and `REVOKE EXECUTE FROM PUBLIC`.
 
 ## 9. Releases
-No production deploy without: QA exact-SHA sign-off AND CEO exact-SHA GO, then T+0 and T+15 checks with rollback ready. Flags stay OFF unless a separate approved flag-on. Unknown cause = rollback the Worker; DB issues are fixed forward.
+Release gates: see the 關卡表 in hub `00-ops/RULES.md`. The gates differ by mode A and mode B. Flags stay OFF unless a separate approved flag-on. Unknown cause = roll back the Worker; DB issues are fixed forward.
 
 ## 10. Secrets
 No secrets in code, commits, logs, fixtures, chat, or transcripts. Reference names and protected paths only.
@@ -115,30 +116,19 @@ When a mistake class shows up a second time (a reviewer FAIL, a revert, a CI bre
 
 ## 17. Merge rules (P89)
 
-A PR that touches `.github/workflows` (CI) may be merged by its author, Mac Claude included, with no CEO pre-merge GO, once all three hold:
+A PR that touches `.github/workflows` (CI) may be merged by its author, Mac Claude included, with no pre-merge GO, once all three hold:
 
 1. Hosted CI is green on the exact head SHA.
 2. A non-author-family review has passed, with `--author-source` derived per PR via `/workspace/ops/review-author-check.sh`.
 3. The PR's `## Verification` section is updated to that SHA.
 
-The CEO reviews afterwards and can order a revert. A revert goes to `main` the normal way (never force-push). Ordinary code and docs PRs already merge this way (hosted CI green + non-author review + Verification on the exact SHA).
+The CoS audits merged PRs afterwards (hub RULES.md 「唯一的審查」) and can order a revert. A revert goes to `main` the normal way (never force-push). Ordinary code and docs PRs already merge this way (hosted CI green + non-author review + Verification on the exact SHA).
 
 **Migration and payments PRs (Ron 2026-11-21 16:46 PST, 「改成 Claude 可自行合併 migration 和 payments PR」):**
-- These also merge this way, with the same three conditions, and the CEO reviews afterwards.
+- These also merge this way, with the same three conditions, and the CoS audits afterwards.
 - Migration PRs merge **one at a time, in migration-timestamp order**.
 - A merge goes to `main` only. It is **not** a deploy: applying a migration to staging or prod still follows the release process.
 
-**Still need a CEO exact-SHA GO before merge:**
-- prod deploys, **except while lightweight pre-partner mode lasts** (hub PRINCIPLES 93, `00-ops/LIGHTWEIGHT-MODE.md`; Ron 2026-11-29 23:12 PST 「Light gate」). During that mode, the prod gate is Mac CI green on the exact SHA plus a non-author review (`--author-source`), with the CEO reviewing afterwards. Box PE still executes prod deploys, and migrations still use a sha256-pinned explicit list. The CEO exact-SHA GO returns with the first design partner or real external user;
-- flags;
-- auth;
-- secrets, permissions or tokens;
-- `pull_request_target`;
-- required checks or branch protection;
-- deploy or release workflows;
-- new runners or spend;
-- outbound email or SMS.
-
-Prod releases still need QA exact-SHA sign-off plus a CEO GO, except during lightweight pre-partner mode, when the prod-deploy bullet above applies (Mac CI green on the exact SHA plus a non-author review, with the CEO reviewing afterwards).
+**Gates beyond these three conditions: see the 關卡表 in hub `00-ops/RULES.md` (rules 12–13).** In short, auth, permission, secret and outbound PRs need a CoS exact-SHA GO, and prod releases follow the gate for the current mode. The list of what needs a GO lives only there.
 
 This supersedes, for non-exception cases only, the 2026-11-18 12:48 PST rule that every `.github/workflows` PR needs a CEO exact-SHA GO. The 2026-11-21 16:46 PST change removes migrations and payments from the GO list (hub DECISIONS row of that time).
