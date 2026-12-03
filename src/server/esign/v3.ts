@@ -24,7 +24,7 @@ import { contractVersionDigest } from "./document";
 import { emailCodeV3, matchesEmailCodeV3 } from "./email-v3";
 import { signaturePng } from "./evidence";
 import { defaultFont } from "./flow";
-import { lockSigningCase, lockSigningConsentCase, lockSigningLeaseForCreate } from "./lock";
+import { currentSigningPartySql, lockSigningCase, lockSigningConsentCase, lockSigningLeaseForCreate } from "./lock";
 import { EsignRepo, type Connection, type TransactionRunner } from "./repo";
 import { requireReviewDelivery } from "./review";
 import type { PendingSigner, SigningPair, Stroke, Version } from "./rules";
@@ -635,14 +635,14 @@ export class EsignFlowV3 {
       if (session.kind === "staff") await this.staff(c, session);
       const rows = await c.query<{ case_id: string; version_id: string; lease_id: string; sign_by: Date }>(
         `SELECT ec.id::text AS case_id, v.id::text AS version_id, ec.lease_id::text, v.sign_by
-           FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id
+           FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id JOIN organizations o ON o.id=ec.org_id
           WHERE ec.org_id=$1 AND v.state->>'v3'='true' AND v.status IN ('sent','partially_signed')
             AND v.sign_by > clock_timestamp() AND coalesce(v.state->'halted','null'::jsonb)='null'::jsonb
-            AND (EXISTS (SELECT 1 FROM esign_signers s WHERE s.version_id=v.id AND s.id=$2 AND s.party_role=$3 AND s.signed_at IS NULL)
+            AND (EXISTS (SELECT 1 FROM esign_signers s WHERE s.version_id=v.id AND s.id=$2 AND s.party_role=$3 AND s.signed_at IS NULL
+                      AND ($3='company' OR ${currentSigningPartySql("s.state->>'contactId'", "tasks")}))
               OR ($3 IN ('tenant','owner') AND EXISTS (
                 SELECT 1 FROM jsonb_array_elements(coalesce(v.state->'pendingSigners','[]'::jsonb)) p
-                  JOIN contacts c ON c.org_id=ec.org_id AND c.id::text=p->>'contactId'
-                 WHERE p->>'role'=$3 AND c.user_id=$2 AND c.archived_at IS NULL)))
+                 WHERE p->>'role'=$3 AND ${currentSigningPartySql("p->>'contactId'", "tasks")})))
             AND ($3 = 'company' OR NOT EXISTS (SELECT 1 FROM org_members m WHERE m.org_id=ec.org_id AND m.user_id=$2
                   AND m.status='active' AND m.role IN ('admin','manager')))
           ORDER BY v.sign_by, v.id`, [session.orgId, session.userId, role]);
@@ -665,10 +665,13 @@ export class EsignFlowV3 {
             ORDER BY v.created_at DESC, v.id DESC LIMIT 1
          )
          SELECT v.case_id::text, v.id::text, v.state->>'v3'='true' AS v3 FROM latest v
-          WHERE (EXISTS (SELECT 1 FROM esign_signers s WHERE s.version_id=v.id AND s.id=$3 AND s.party_role=$4)
-              OR EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(v.state->'pendingSigners','[]'::jsonb)) p
-                JOIN contacts c ON c.org_id=$1 AND c.id::text=p->>'contactId'
-                WHERE p->>'role'=$4 AND c.user_id=$3 AND c.archived_at IS NULL))
+           JOIN organizations o ON o.id=$1
+          WHERE (EXISTS (SELECT 1 FROM esign_signers s WHERE s.version_id=v.id AND s.id=$3 AND s.party_role=$4
+                      AND ${currentSigningPartySql("s.state->>'contactId'", "lease")})
+              OR (v.state->>'v3'='true' AND v.status IN ('sent','partially_signed') AND v.sign_by > clock_timestamp()
+                AND coalesce(v.state->'halted','null'::jsonb)='null'::jsonb
+                AND EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(v.state->'pendingSigners','[]'::jsonb)) p
+                  WHERE p->>'role'=$4 AND ${currentSigningPartySql("p->>'contactId'", "lease")})))
             AND NOT EXISTS (SELECT 1 FROM org_members m WHERE m.org_id=$1 AND m.user_id=$3
               AND m.status='active' AND m.role IN ('admin','manager'))`,
         [session.orgId, uuid(leaseId), session.userId, session.kind]);

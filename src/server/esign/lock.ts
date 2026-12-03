@@ -16,18 +16,21 @@ export type SigningActor = {
   role: OrgRole | null;
 };
 
-/** Server-owned SQL expressions only; tie a 3.0 party to the current, exact contact and lease. */
-function currentParty(contact: "s.state->>'contactId'" | "p->>'contactId'") {
+/** Fixed SQL expressions for the case lock and v3 listing readers; no request data becomes SQL. */
+export function currentSigningPartySql(contact: "s.state->>'contactId'" | "p->>'contactId'", context: "lock" | "tasks" | "lease" = "lock") {
+  const { lease, user, role } = context === "lock" ? { lease: "ec.lease_id", user: "$7::uuid", role: "$4" }
+    : context === "tasks" ? { lease: "ec.lease_id", user: "$2::uuid", role: "$3" }
+    : { lease: "$2::uuid", user: "$3::uuid", role: "$4" };
   return `EXISTS (
           SELECT 1 FROM contacts pc
-           WHERE pc.org_id=o.id AND pc.id::text=${contact} AND pc.user_id=$7::uuid AND pc.archived_at IS NULL
-             AND (($4='tenant' AND EXISTS (
+           WHERE pc.org_id=o.id AND pc.id::text=${contact} AND pc.user_id=${user} AND pc.archived_at IS NULL
+             AND ((${role}='tenant' AND EXISTS (
                SELECT 1 FROM lease_parties lp
-                WHERE lp.org_id=o.id AND lp.lease_id=ec.lease_id AND lp.contact_id=pc.id
+                WHERE lp.org_id=o.id AND lp.lease_id=${lease} AND lp.contact_id=pc.id
                   AND lp.role IN ('primary','co_tenant')
-             )) OR ($4='owner' AND EXISTS (
+             )) OR (${role}='owner' AND EXISTS (
                SELECT 1 FROM leases l JOIN property_owners po ON po.org_id=l.org_id AND po.property_id=l.property_id
-                WHERE l.org_id=o.id AND l.id=ec.lease_id AND po.owner_contact_id=pc.id
+                WHERE l.org_id=o.id AND l.id=${lease} AND po.owner_contact_id=pc.id
                   AND po.effective_from <= (clock_timestamp() AT TIME ZONE o.timezone)::date
                   AND (po.effective_to IS NULL OR po.effective_to > (clock_timestamp() AT TIME ZONE o.timezone)::date)
              )))
@@ -46,7 +49,7 @@ async function authorized(c: Connection, actor: SigningActor, caseId?: string, v
            WHERE v.case_id=ec.id AND v.id=$8::uuid AND v.state->>'v3'='true'
              AND v.status IN ('sent','partially_signed') AND v.sign_by > clock_timestamp()
              AND coalesce(v.state->'halted','null'::jsonb)='null'::jsonb
-             AND ${brand3} AND p->>'role'=$4 AND ${currentParty("p->>'contactId'")}
+             AND ${brand3} AND p->>'role'=$4 AND ${currentSigningPartySql("p->>'contactId'")}
           ` : "";
   const result = await c.query<{ lease_id: string | null }>(
     `SELECT ec.lease_id::text FROM organizations o
@@ -62,7 +65,7 @@ async function authorized(c: Connection, actor: SigningActor, caseId?: string, v
         )) OR ($4 IN ('owner','tenant') AND $5::text IS NULL AND $6::uuid IS NOT NULL AND EXISTS (
           SELECT 1 FROM esign_versions v JOIN esign_signers s ON s.version_id=v.id
            WHERE v.case_id=ec.id AND ($8::uuid IS NULL OR v.id=$8::uuid) AND s.id=$7::uuid AND s.party_role=$4
-             AND (v.state->>'v3' IS DISTINCT FROM 'true' OR (${brand3} AND ${currentParty("s.state->>'contactId'")}))
+             AND (v.state->>'v3' IS DISTINCT FROM 'true' OR (${brand3} AND ${currentSigningPartySql("s.state->>'contactId'")}))
           ${pending}
         ) AND NOT EXISTS (SELECT 1 FROM org_members m WHERE m.org_id=o.id AND m.user_id=$7::uuid AND m.status='active' AND m.role IN ('admin','manager'))))`,
     [actor.orgId, actor.environment, actor.liveOrgId, actor.kind, actor.role, caseId ?? null, actor.userId, versionId ?? null],
