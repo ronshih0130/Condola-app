@@ -116,6 +116,7 @@ export function VendorCaseView(props: VendorCaseViewProps) {
   if (props.stage === "owner_wait" && props.estimates && waitVersion !== null) {
     others.push({ href: `${path}/estimate`, label: copy.viewEstimate.replace("{n}", String(waitVersion)) });
   }
+  if (visit?.state === "question") others.push({ href: `${path}/time`, label: visitCopy.phoneTitle });
   if (props.stage !== "accept") others.push({ href: `${path}/photos`, label: copy.photos });
   if (revision === "other") others.push({ href: estPath, label: est.sendAgain });
   return <>

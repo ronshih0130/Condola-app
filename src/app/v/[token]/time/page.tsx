@@ -43,7 +43,7 @@ export default async function VendorCaseTimePage({ params }: { params: Promise<{
     {visitRead.failed?<section className="v-token-card v-case-card" role="alert"><p>{vendorVisitCopy.unavailable}</p>
       <a className="v-token-secondary" href={`/v/${encodeURIComponent(token)}/time`}>{vendorVisitCopy.retry}</a></section>:null}
     {canPick&&visit?<VendorVisitTimeForm token={token} visit={visit} nowIso={new Date().toISOString()} autoAgree={visit.autoAgreementSupported===true}
-      phone={phone?.phone??null} locale={prefs.locale}/>:<VendorTimeCard locale={prefs.locale} phone={phone?.phone??null}/>}
+      phone={phone?.phone??null} locale={prefs.locale}/>:phone?<VendorTimeCard locale={prefs.locale} phone={phone.phone}/>:null}
     {canPhone&&visit?<section className="v-token-card v-case-card"><PhoneAgreementDialog scope={{type:"vendor",token}}
       timezone={visit.timezone} slots={visit.slots} nowIso={new Date().toISOString()} prefill={visitSelection(visit.start,visit.timezone)}/></section>:null}</>;
   return <VendorTokenShell locale={prefs.locale} context={brand} loginEntry={loginEntry}

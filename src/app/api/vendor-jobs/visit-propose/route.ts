@@ -1,7 +1,6 @@
-import { parseProposeInput, proposeVendorVisit } from "@/server/b095-vendor-visit";
+import { parseVendorProposeBody, proposeVendorVisit } from "@/server/b095-vendor-visit";
 import { readCapped } from "@/server/http-body";
 import { FlowError } from "@/server/errors";
-import { vendorTokenAcceptable } from "@/server/vendor-repair-rules";
 
 export const dynamic = "force-dynamic";
 const headers = { "Cache-Control": "private, no-store" };
@@ -14,17 +13,13 @@ export async function POST(request: Request) {
   if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json")
     return new Response(null, { status: 415, headers });
   let token: string;
-  let input: NonNullable<ReturnType<typeof parseProposeInput>>;
+  let input: NonNullable<ReturnType<typeof parseVendorProposeBody>>["input"];
   try {
     const body = await readCapped(request,8000);
     if(body===null)return new Response(null,{status:413,headers});
-    const raw: unknown = JSON.parse(body);
-    const value = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string,unknown> : {};
-    const parsed = parseProposeInput(raw);
-    if (typeof value.token !== "string" || !vendorTokenAcceptable(value.token) || !parsed)
-      return Response.json({ status: "rejected_invalid" }, { status: 400, headers });
-    token = value.token;
-    input = parsed;
+    const parsed = parseVendorProposeBody(JSON.parse(body));
+    if (!parsed) return Response.json({ status: "rejected_invalid" }, { status: 400, headers });
+    ({token,input}=parsed);
   } catch {
     return Response.json({ status: "rejected_invalid" }, { status: 400, headers });
   }

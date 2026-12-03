@@ -203,6 +203,7 @@ test("B095 S2 read-only render matrix: admitted chooser and actual visit state c
  assert.match(choosing,/b095-case-visit/);
  const waiting=renderToStaticMarkup(createElement(VendorCaseView,{...base,visit:{...visit,state:"question",start:"2026-12-07T02:00:00Z"}}));
  assert.match(waiting,/等租客確認/);assert.doesNotMatch(waiting,/b095-case-visit|b095-case-before|vendor-case-report/);
+ assert.match(waiting,/記下電話約好的時間/);
  const agreed=renderToStaticMarkup(createElement(VendorCaseView,{...base,visit:{...visit,state:"agreed",start:"2026-12-07T02:00:00Z"}}));
  assert.match(agreed,/時間已確認/);assert.match(agreed,/b095-case-before/);
 });
@@ -239,8 +240,31 @@ test("R13 RV-MGR renders current visit status and phone entry only when admitted
  const waiting={...parseStaffVisit(staffRow),state:"question" as const,phoneAgreed:false,recordedBy:null,recordedByName:null,recordedAt:null,proposalReason:"測試原因"};
  const question=renderToStaticMarkup(createElement(TicketVisitCard,{...base,visit:waiting}));
  assert.match(question,/等租客確認/);assert.match(question,/師傅說：測試原因/);assert.match(question,/記下電話約好的時間/);
+ const changed=renderToStaticMarkup(createElement(TicketVisitCard,{...base,visit:{...waiting,state:"waiting",start:null,priorStart:staffRow.start}}));
+ assert.match(changed,/<s>[^<]+<\/s>/);
  const agreed=renderToStaticMarkup(createElement(TicketVisitCard,{...base,visit:parseStaffVisit(staffRow)}));
  assert.match(agreed,/電話約定/);assert.match(agreed,/記下 Staff/);assert.doesNotMatch(agreed,/b095-phone-trigger/);
  const off=renderToStaticMarkup(createElement(TicketVisitCard,{...base,visit:{...waiting,blocker:"no_version"}}));
  assert.doesNotMatch(off,/b095-phone-trigger/);
+});
+
+test("B095 route wire DTOs use normal form fields and affirmative phone confirmation",async()=>{
+ const {parseVendorProposeBody,parseVendorPhoneBody,parseStaffPhoneBody}=await import("./b095-vendor-visit");
+ const token=Buffer.alloc(32,1).toString("base64url"),requestId="3f6f2b8e-5d8a-4c3b-9a71-0d2c8e4b1a90",start="2026-12-07T02:00:00Z";
+ const ticketId="4f6f2b8e-5d8a-4c3b-9a71-0d2c8e4b1a90";
+ assert.deepEqual(parseVendorProposeBody({token,requestId,start,reason:"測試\n第二行"}),{token,input:{requestId,start,reason:"測試\n第二行"}});
+ assert.deepEqual(parseVendorProposeBody({token,requestId,start}),{token,input:{requestId,start,reason:null}});
+ assert.deepEqual(parseVendorPhoneBody({token,requestId,start,confirmed:true}),{token,input:{requestId,start}});
+ assert.deepEqual(parseStaffPhoneBody({ticketId,requestId,start,confirmed:true}),{ticketId,requestId,start});
+ assert.equal(parseVendorPhoneBody({token,requestId,start,confirmed:false}),null);
+ assert.equal(parseStaffPhoneBody({ticketId,requestId,start,confirmed:false}),null);
+});
+
+test("B095 expired phone session clears retry and requests session refresh",async()=>{
+ const {createPhoneAgreementController}=await import("../components/v3/vendor/vendor-visit-controller");
+ let refresh=0;
+ const controller=createPhoneAgreementController({fetch:async()=>new Response(null,{status:401}),onRecorded:()=>assert.fail("unexpected record"),
+  onConflict:()=>{refresh++;},newId:()=>"3f6f2b8e-5d8a-4c3b-9a71-0d2c8e4b1a90"});
+ assert.equal(await controller.submit({type:"staff",ticketId:"synthetic"},"2026-12-07T02:00:00Z",true),"unavailable");
+ assert.equal(controller.pending,false);assert.equal(refresh,1);
 });

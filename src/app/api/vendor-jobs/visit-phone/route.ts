@@ -1,7 +1,6 @@
-import { parsePhoneInput, recordVendorPhone } from "@/server/b095-vendor-visit";
+import { parseVendorPhoneBody, recordVendorPhone } from "@/server/b095-vendor-visit";
 import { readCapped } from "@/server/http-body";
 import { FlowError } from "@/server/errors";
-import { vendorTokenAcceptable } from "@/server/vendor-repair-rules";
 
 export const dynamic="force-dynamic";
 const headers={"Cache-Control":"private, no-store"};
@@ -14,13 +13,9 @@ export async function POST(request:Request){
  try{
   const body=await readCapped(request,8000);
   if(body===null)return new Response(null,{status:413,headers});
-  const v=JSON.parse(body) as Record<string,unknown>|null;
-  if(!v||Array.isArray(v)||typeof v!=="object"||Object.keys(v).sort().join()!==["confirmed","requestId","start","token"].join()
-   ||v.confirmed!==true||typeof v.token!=="string"||!vendorTokenAcceptable(v.token))
-    return Response.json({status:"rejected_invalid"},{status:400,headers});
-  const input=parsePhoneInput({requestId:v.requestId,start:v.start});
-  if(!input)return Response.json({status:"rejected_invalid"},{status:400,headers});
-  const result=await recordVendorPhone(v.token,input);
+  const parsed=parseVendorPhoneBody(JSON.parse(body));
+  if(!parsed)return Response.json({status:"rejected_invalid"},{status:400,headers});
+  const result=await recordVendorPhone(parsed.token,parsed.input);
   const status=result.status==="recorded"?200:result.status==="busy"?503:
    result.status==="rejected_invalid"?400:409;
   return Response.json(result,{status,headers});

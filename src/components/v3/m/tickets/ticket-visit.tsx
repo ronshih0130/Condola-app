@@ -20,6 +20,7 @@ export function TicketVisitCard({visit,ticketId,subject,vendor,nowIso}:{
  return <section className="card pad b095-manager-visit" data-testid="b095-manager-visit">
   <h2>來訪</h2><p className="b095-visit-lead">{lead}</p><span className="chip">{badge}</span>
   {visit.state==="question"&&when?<p>師傅提出 {when}</p>:null}
+  {visit.state==="waiting"&&visit.priorStart?<p>師傅提出 <s>{visitDisplay(visit.priorStart,visit.timezone)}</s></p>:null}
   {visit.proposalReason&&["question","waiting"].includes(visit.state)?<p>師傅說：{visit.proposalReason}</p>:null}
   {visit.phoneAgreed&&recorder&&visit.recordedAt?<p>記下 {recorder}・{visitDisplay(visit.recordedAt,visit.timezone)}</p>:null}
   {visit.choice==="authorised_entry"&&visit.chosenBy&&visit.chosenAt?<p>授權 {visit.chosenBy}・{visitDisplay(visit.chosenAt,visit.timezone)}</p>:null}

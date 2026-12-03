@@ -152,6 +152,28 @@ export function parseStaffPhoneInput(value: unknown): StaffPhoneInput | null {
   return rest ? { ...rest, ticketId: v.ticketId } : null;
 }
 
+/** The public route wire shapes are deliberately separate from gateway inputs. */
+function wireObject(value:unknown):Record<string,unknown>|null{
+ return value&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,unknown>:null;
+}
+export function parseVendorProposeBody(value:unknown):{token:string;input:ProposeInput}|null{
+ const v=wireObject(value);
+ if(!v||!keysWithin(v,["token","requestId","start","reason"])||typeof v.token!=="string"||!vendorTokenAcceptable(v.token))return null;
+ const input=parseProposeInput({requestId:v.requestId,start:v.start,reason:v.reason??null});
+ return input?{token:v.token,input}:null;
+}
+export function parseVendorPhoneBody(value:unknown):{token:string;input:PhoneInput}|null{
+ const v=wireObject(value);
+ if(!v||!keysWithin(v,["token","requestId","start","confirmed"])||v.confirmed!==true||typeof v.token!=="string"||!vendorTokenAcceptable(v.token))return null;
+ const input=parsePhoneInput({requestId:v.requestId,start:v.start});
+ return input?{token:v.token,input}:null;
+}
+export function parseStaffPhoneBody(value:unknown):StaffPhoneInput|null{
+ const v=wireObject(value);
+ return !v||!keysWithin(v,["ticketId","requestId","start","confirmed"])||v.confirmed!==true
+  ?null:parseStaffPhoneInput({ticketId:v.ticketId,requestId:v.requestId,start:v.start});
+}
+
 export function sqlState(error: unknown): string | undefined {
   return (error as { code?: string }).code ?? (error as { cause?: { code?: string } }).cause?.code;
 }

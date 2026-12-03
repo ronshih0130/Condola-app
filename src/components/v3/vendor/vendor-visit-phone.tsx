@@ -18,6 +18,7 @@ export function PhoneAgreementDialog({scope,timezone,slots,nowIso,prefill,subjec
  const valid=Boolean(start&&days.some(d=>d.day===day)&&confirmed);
  const blocked=busy||locked;
  function open(){
+  if(disabled||blocked||opened||ctl.current?.pending)return;
   const picked=prefill&&days.some(d=>d.day===prefill.day)?prefill:null;
   setDay(picked?.day??"");setTime(picked?.time??"");setOther(Boolean(picked&&!visitButtons(picked.day,slots).includes(picked.time)));
   setConfirmed(false);setFailed(false);setLocked(false);ctl.current=null;setOpened(true);onOpenChange?.(true);
@@ -34,7 +35,7 @@ export function PhoneAgreementDialog({scope,timezone,slots,nowIso,prefill,subjec
   if(result==="invalid"||result==="retry")setFailed(true);
  }
  return <>
-  <button type="button" className="v-case-text b095-phone-trigger" onClick={open} disabled={disabled||!days.length}>{copy.phoneTitle}</button>
+  <button type="button" className="v-case-text b095-phone-trigger" onClick={open} disabled={disabled||blocked||opened||!days.length}>{copy.phoneTitle}</button>
   {opened?<div className="b095-phone-dialog" role="dialog" aria-labelledby={`${id}-title`} data-testid="b095-phone-dialog">
     <h3 id={`${id}-title`}>{copy.phoneTitle}</h3>{subject?<p>{subject}</p>:null}
     <form onSubmit={e=>{e.preventDefault();void save();}}>

@@ -56,7 +56,7 @@ export function createPhoneAgreementController(deps:{fetch:Fetch;onRecorded:()=>
     if(response.ok&&result?.status==="recorded"){pending=null;deps.onRecorded();return "recorded";}
     if(["rejected_conflict","rejected_state","rejected_closed"].includes(result?.status??"")){pending=null;deps.onConflict();return "conflict";}
     if(result?.status==="rejected_invalid"){pending=null;return "invalid";}
-    if(response.status===403||response.status===404){pending=null;deps.onConflict();return "unavailable";}
+    if(response.status===401||response.status===403||response.status===404){pending=null;deps.onConflict();return "unavailable";}
     return "retry";
    }catch{return "retry";}finally{busy=false;}
   },
