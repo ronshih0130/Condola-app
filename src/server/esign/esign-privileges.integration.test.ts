@@ -201,15 +201,17 @@ test("1124b #326 catalog: signing metadata and identity-fact privileges stay nar
       "version_id","id","party_role","email","email_step_state","email_step_at","signed_at",
     ].sort());
     // PUBLIC is a pseudo-role; effective privileges above include PUBLIC, and catalog ACLs check it directly.
+    // NULL/empty column ACL means no explicit column grant; aclexplode requires a nonempty one-dimensional array.
     const publicMetadata = await client.query<{ allowed: boolean }>(`
       SELECT EXISTS (
         SELECT 1 FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
-        CROSS JOIN LATERAL aclexplode(coalesce(t.relacl,acldefault('r',t.relowner))) acl
+        CROSS JOIN LATERAL aclexplode(CASE WHEN cardinality(coalesce(t.relacl,acldefault('r',t.relowner)))>0
+          THEN coalesce(t.relacl,acldefault('r',t.relowner)) ELSE NULL::aclitem[] END) acl
         WHERE n.nspname='public' AND t.relname IN ('esign_versions','esign_signers')
           AND acl.grantee=0 AND acl.privilege_type='SELECT'
         UNION ALL
         SELECT 1 FROM pg_attribute a JOIN pg_class t ON t.oid=a.attrelid JOIN pg_namespace n ON n.oid=t.relnamespace
-        CROSS JOIN LATERAL aclexplode(coalesce(a.attacl,'{}'::aclitem[])) acl
+        CROSS JOIN LATERAL aclexplode(CASE WHEN cardinality(a.attacl)>0 THEN a.attacl ELSE NULL::aclitem[] END) acl
         WHERE n.nspname='public' AND t.relname IN ('esign_versions','esign_signers')
           AND a.attname IN ('signing_pair','sign_by','identity_method') AND acl.grantee=0 AND acl.privilege_type='SELECT'
       ) AS allowed`);
