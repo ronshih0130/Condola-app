@@ -33,38 +33,93 @@ test("poolSize uses the chunk concurrency or available parallelism minus one, wi
   assert.throws(() => poolSize(["tsx", "--test-concurrency=0"]), /invalid test concurrency/);
 });
 
-test("in-process prefixes remove only runner controls, retain the loader and meaningful flags", () => {
+test("in-process prefixes strip test runner flags, retain runtime flags and install the TAP reporter", () => {
   assert.deepEqual(inProcessPrefix(["tsx", "--test", "--test-force-exit", "--test-concurrency=4", "--no-warnings"]),
     [process.execPath, "--import", "tsx", "--no-warnings", "--test-reporter=tap"]);
   assert.deepEqual(inProcessPrefix(["node", "--import", "tsx", "--test", "--test-timeout=400", "--test-concurrency=1"]),
-    ["node", "--import", "tsx", "--test-timeout=400", "--test-reporter=tap"]);
+    ["node", "--import", "tsx", "--test-reporter=tap"]);
+  assert.deepEqual(inProcessPrefix([process.execPath, "node_modules/.bin/tsx", "--test", "--test-only",
+    "--test-name-pattern", "example", "--test-reporter=spec", "--test-reporter-destination", "stdout",
+    "--test-shard=1/2", "--test-timeout", "400"]),
+    [process.execPath, "--import", "tsx", "--test-reporter=tap"]);
   assert.deepEqual(inProcessPrefix([process.execPath, "--test"]), [process.execPath, "--test-reporter=tap"]);
 });
 
-const passTap = "ok 1 - works\n1..1\n# tests 1\n# pass 1\n# fail 0\n# skipped 0\n";
+const summaryTap = (tests, pass, fail = 0, cancelled = 0, skipped = 0, todo = 0) =>
+  `# tests ${tests}\n# pass ${pass}\n# fail ${fail}\n# cancelled ${cancelled}\n# skipped ${skipped}\n# todo ${todo}\n`;
+const passTap = "ok 1 - works\n1..1\n" + summaryTap(1, 1);
 
-test("file failure includes nonzero exit, nested not ok, missing outer plan and zero tests", async () => {
-  for (const [code, tap, stderr, expected] of [
-    [7, passTap, "", 7],
-    [0, "    not ok 1 - child\n" + passTap, "", 1],
-    [0, "ok 1 - incomplete\n    1..1\n", "1..1\n", 1],
-    [0, "1..0\n# tests 0\n# pass 0\n# fail 0\n# skipped 0\n", "", 1],
-    [0, "", "", 1],
-    [0, passTap, "not ok 1 - this is stderr\n", 0],
+test("file verdict requires a successful exit and complete, consistent final summary, not TAP result text", async () => {
+  for (const [code, tap, stderr, expected, reason] of [
+    [7, passTap, "", 7, "non-zero exit (7)"],
+    [0, "    not ok 1 - child\n" + passTap, "", 0, null],
+    [0, "ok 1 - incomplete\n    1..1\n", "1..1\n", 1, "missing TAP summary"],
+    [0, "1..0\n" + summaryTap(0, 0), "", 1, "zero tests"],
+    [0, "", "", 1, "missing TAP summary"],
+    [0, passTap.replace("# cancelled 0\n", ""), "", 1, "missing TAP summary"],
+    [0, passTap.replace("# todo 0\n", ""), "", 1, "missing TAP summary"],
+    [0, summaryTap(1, 0, 1), "", 1, "fail=1"],
+    [0, summaryTap(1, 0, 0, 1), "", 1, "cancelled=1"],
+    [0, summaryTap(2, 1), "", 1, "counts don't add up"],
+    [0, "Bail out! abort\n" + passTap, "", 1, "Bail out!"],
+    [0, passTap, "not ok 1 - this is stderr\n", 0, null],
+    [0, summaryTap(1, 1), "", 0, null],
+    [0, "1..999\nnot ok 1 - stray\n" + passTap, "", 0, null],
+    [0, summaryTap(1, 0, 1) + passTap, "", 0, null],
+    [0, passTap + summaryTap(1, 0, 1), "", 1, "fail=1"],
+    [0, passTap + summaryTap(1, 1).replace("# cancelled 0\n", ""), "", 1, "missing TAP summary"],
+    [0, summaryTap(1, 1).replace("# pass 1\n", "stray output\n# pass 1\n"), "", 1, "missing TAP summary"],
   ]) {
     const h = harness();
     const running = runAll(["node", "a.test.mjs"], h.options);
     h.children[0].child.stderr.emit("data", stderr);
     await h.close(0, code, null, tap);
-    assert.equal((await running).results[0].files[0].code, expected);
+    assert.equal((await running).results[0].files[0].code, expected, tap);
+    const metrics = JSON.parse(h.logs.find(line => line.startsWith("# test-file-metrics ")).split(" ").slice(3).join(" "));
+    if (reason === null) assert.equal(metrics.reason, null);
+    else assert.ok(metrics.reason.includes(reason), metrics.reason);
   }
 });
 
 test("TAP parity uses Node summary counts, not suite/nested plan counts, and tracks incomplete files", () => {
-  const nested = tapSummary("TAP version 13\n    ok 1 - child # SKIP\n    not ok 2 - failure\n    1..2\nnot ok 1 - suite\n1..1\n# tests 2\n# pass 0\n# fail 1\n# skipped 1\n");
-  assert.deepEqual(nested, { plan: 1, notOk: true, counts: { tests: 2, pass: 0, fail: 1, skipped: 1 } });
+  const nested = tapSummary("TAP version 13\n    ok 1 - child # SKIP\n    not ok 2 - failure\n    1..2\nnot ok 1 - suite\n1..1\n" +
+    summaryTap(2, 0, 1, 0, 1));
+  assert.deepEqual(nested.counts, { tests: 2, pass: 0, fail: 1, cancelled: 0, skipped: 1, todo: 0 });
   assert.deepEqual(tapTotals([nested, tapSummary(passTap), tapSummary("ok 1 - partial\n")]),
-    { tests: 3, pass: 1, fail: 1, skipped: 1, counted: 2, uncounted: 1 });
+    { tests: 3, pass: 1, fail: 1, cancelled: 0, skipped: 1, todo: 0, counted: 2, uncounted: 1 });
+});
+
+test("real Node files use final TAP counts even with directives, interleaved output and exit zero failures", { timeout: 25000 }, async t => {
+  const dir = mkdtempSync(join(tmpdir(), "lpq77-real-verdict-"));
+  try {
+    const fixtures = [
+      ["pass", 'test("pass", () => { console.log("not ok 1 - just a log"); assert.equal(1, 1); });', 0, null],
+      ["assertion", 'test("assertion", () => assert.equal(1, 2));', 1, "fail=1"],
+      ["zero", 'describe("empty suite", () => {});', 1, "zero tests"],
+      ["early-exit", 'test("never runs", () => { throw Error("never"); }); console.log("1..1\\nok 1 - fake"); process.exit(0);', 1, "missing TAP summary"],
+      ["uncaught-zero-exit", 'process.on("exit", () => { process.exitCode = 0; }); test("uncaught", async () => { await new Promise(resolve => { setImmediate(() => { throw Error("uncaught"); }); setTimeout(resolve, 20); }); });', 1, "fail=1", true],
+      ["todo", 'test("todo", { todo: true }, () => assert.equal(1, 2));', 0, null],
+      ["skip", 'test("skip", { skip: true }, () => { throw Error("never"); });', 0, null],
+      ["busy", 'process.on("exit", () => { process.exitCode = 0; }); test("busy", () => { process.stdout.write("busy"); assert.equal(1, 2); });', 1, "fail=1", true],
+    ];
+    for (const [name, source, expected, reason, nativeZeroExit] of fixtures) await t.test(name, async () => {
+      const file = join(dir, `${name}.test.mjs`);
+      writeFileSync(file, 'import { test, describe } from "node:test"; import assert from "node:assert/strict";\n' + source);
+      if (nativeZeroExit) {
+        const env = { ...process.env };
+        delete env.NODE_TEST_CONTEXT;
+        const native = spawnSync(process.execPath, ["--test-reporter=tap", file], { env, encoding: "utf8", timeout: 5000 });
+        assert.equal(native.status, 0, native.stderr);
+        assert.match(native.stdout, /^# fail 1$/m);
+      }
+      const logs = [];
+      const result = await runAll([process.execPath, "--test", file], { env: {}, timeoutMs: 5000, log: line => logs.push(line) });
+      assert.equal(result.code, expected, logs.join("\n"));
+      const metrics = JSON.parse(logs.find(line => line.startsWith("# test-file-metrics ")).slice(`# test-file-metrics ${file} `.length));
+      if (reason === null) assert.equal(metrics.reason, null);
+      else assert.ok(metrics.reason.includes(reason), metrics.reason);
+    });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("exit lag starts at the last complete TAP result line, not the delayed plan or pipe close", async () => {
@@ -77,7 +132,7 @@ test("exit lag starts at the last complete TAP result line, not the delayed plan
   h.advance(500);
   child.stdout.emit("data", "st\n");
   h.advance(31000);
-  child.stdout.emit("data", "1..2\n# tests 2\n# pass 2\n# fail 0\n# skipped 0\n");
+  child.stdout.emit("data", "1..2\n" + summaryTap(2, 2));
   child.emit("exit", 0);
   h.advance(2000);
   await h.close(0, 0, null, "");
@@ -642,7 +697,7 @@ test("Node and tsx run successful tests unchanged with diagnostics enabled", { t
     const source = 'import test from "node:test"; import assert from "node:assert/strict"; test("unchanged", () => assert.equal(2 + 2, 4));';
     writeFileSync(file, source);
     writeFileSync(fileTs, source);
-    for (const cmd of [[process.execPath, "--test", file], [process.execPath, "--import", "tsx", "--test", fileTs], ["node_modules/.bin/tsx", "--test", fileTs]]) {
+    for (const cmd of [[process.execPath, "--test", file], [process.execPath, "--import", "tsx", "--test", fileTs], ["node_modules/.bin/tsx", "--test", fileTs], [process.execPath, "node_modules/.bin/tsx", "--test", fileTs]]) {
       const env = { ...process.env, TEST_DIAG_DIR: "", TEST_FILE_TIMEOUT_S: "10" };
       delete env.NODE_TEST_CONTEXT;
       const run = diag => spawnSync(process.execPath, ["scripts/test-chunks.mjs", ...cmd], {
@@ -660,6 +715,16 @@ test("Node and tsx run successful tests unchanged with diagnostics enabled", { t
 });
 
 const scriptWords = command => command.split(/\s+/).map(word => word === "'&&'" ? "&&" : word);
+test("test:unit: every actual chunk prefix becomes a standalone Node process with the tsx loader and TAP", () => {
+  const command = JSON.parse(readFileSync("package.json", "utf8")).scripts["test:unit"];
+  const chunks = splitChunks(scriptWords(command).slice(2));
+  for (const chunk of chunks) {
+    const { prefix } = splitCommand(chunk);
+    const runner = prefix[0] === "tsx" ? process.execPath : "node";
+    assert.deepEqual(inProcessPrefix(prefix), [runner, "--import", "tsx", "--test-reporter=tap"], prefix.join(" "));
+  }
+});
+
 test("test:unit: every browser-launching test file runs only in the last chunk, one file at a time; no file is listed twice", () => {
   const command = JSON.parse(readFileSync("package.json", "utf8")).scripts["test:unit"];
   assert.ok(command.startsWith("node scripts/test-chunks.mjs "), command.slice(0, 60));

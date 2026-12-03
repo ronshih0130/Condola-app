@@ -203,33 +203,60 @@ export function poolSize(prefix, parallelism = availableParallelism) {
 /** The outer pool already isolates files; avoid Node's redundant --test child runner. */
 export function inProcessPrefix(prefix) {
   const [command, ...flags] = prefix;
-  const direct = basename(command) === "tsx" ? [process.execPath, "--import", "tsx"] : [command];
-  // Node 20 accepts the TAP reporter without --test. Make it explicit even on a TTY.
-  return [...direct, ...flags.filter(flag => flag !== "--test" && flag !== "--test-force-exit" &&
-    !flag.startsWith("--test-concurrency=")), "--test-reporter=tap"];
+  const isTsx = arg => basename(arg ?? "") === "tsx" || /(?:^|\/)tsx\/dist\/cli\.mjs$/.test(arg ?? "");
+  const direct = isTsx(command) ? [process.execPath, "--import", "tsx"] :
+    nodeCommand(command) && isTsx(flags[0]) ? [command, "--import", "tsx"] : [command];
+  if (nodeCommand(command) && isTsx(flags[0])) flags.shift();
+
+  // Keep Node runtime options (e.g. --import tsx, --no-warnings): their meaning
+  // is unchanged. The outer pool consumes concurrency and enforces file deadlines.
+  // Drop every original --test* option, including filters, timeout, force-exit,
+  // and reporter/destination; none is needed for standalone full-file execution.
+  const valueOptions = new Set(["--test-concurrency", "--test-name-pattern", "--test-timeout",
+    "--test-shard", "--test-reporter", "--test-reporter-destination"]);
+  const runtimeFlags = [];
+  for (let i = 0; i < flags.length; i++) {
+    const flag = flags[i];
+    if (!flag.startsWith("--test")) runtimeFlags.push(flag);
+    else if (valueOptions.has(flag) && flags[i + 1] && !flags[i + 1].startsWith("--")) i++;
+  }
+  // Node 20 accepts the TAP reporter without --test; explicitly use stdout TAP.
+  return [...direct, ...runtimeFlags, "--test-reporter=tap"];
 }
 
-const countKeys = ["tests", "pass", "fail", "skipped"];
+const countKeys = ["tests", "pass", "fail", "cancelled", "skipped", "todo"];
 const resultLine = /^\s*(?:not )?ok \d+(?:\s|$)/;
 
-/** Read only stdout TAP, including nested results, but only the outer plan and summary. */
+/** The final Node summary, not plans or result lines, determines the verdict. */
 export function tapSummary(stdout) {
-  let plan = null, notOk = false;
-  const counts = {};
-  for (const line of stdout.split(/\r?\n/)) {
+  let plan = null, bailedOut = false;
+  const counts = {}, positions = {};
+  const lines = stdout.split(/\r?\n/);
+  for (const [index, line] of lines.entries()) {
     const match = line.match(/^1\.\.(\d+)(?:\s|$)/);
-    if (match) plan = Number(match[1]);
-    if (/^\s*not ok \d+(?:\s|$)/.test(line)) notOk = true;
-    const count = line.match(/^# (tests|pass|fail|skipped) (\d+)\s*$/);
-    if (count) counts[count[1]] = Number(count[2]);
+    if (match) plan = Number(match[1]); // informational only
+    if (line.startsWith("Bail out!")) bailedOut = true;
+    const count = line.match(/^# (tests|pass|fail|cancelled|skipped|todo) (\d+)\s*$/);
+    if (count) {
+      counts[count[1]] = Number(count[2]);
+      positions[count[1]] = index; // last occurrence wins
+    }
   }
-  // Node's summary counts nested tests but excludes describe suites; a plan alone cannot.
-  const complete = countKeys.every(key => Object.hasOwn(counts, key));
-  return { plan, notOk, counts: complete ? counts : null };
+  // All six last occurrences must belong to the same final block; don't
+  // borrow an older count to fill a truncated summary. Node includes a
+  // separate suites line between tests and pass, which isn't a test count.
+  const complete = countKeys.every((key, index) => {
+    if (!Number.isSafeInteger(counts[key])) return false;
+    if (index === 0) return true;
+    const previous = positions[countKeys[index - 1]];
+    return positions[key] === previous + 1 ||
+      (key === "pass" && positions[key] === previous + 2 && /^# suites \d+\s*$/.test(lines[previous + 1]));
+  });
+  return { plan, bailedOut, counts: complete ? counts : null };
 }
 
 export function tapTotals(files) {
-  const totals = { tests: 0, pass: 0, fail: 0, skipped: 0, counted: 0, uncounted: 0 };
+  const totals = { tests: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0, counted: 0, uncounted: 0 };
   for (const file of files) {
     if (!file.counts) { totals.uncounted++; continue; }
     totals.counted++;
@@ -289,10 +316,19 @@ function runFile(prefix, file, {
       active.delete(terminate);
       const body = Buffer.concat(output).toString();
       const timedOut = termination === "TIMEOUT";
-      const { plan, notOk, counts } = tapSummary(Buffer.concat(stdout).toString());
-      const reason = notOk ? "TAP not ok" : plan === null ? "missing TAP plan" :
-        plan === 0 || counts?.tests === 0 ? "zero tests" : null;
-      if (!code && reason) code = 1;
+      const { bailedOut, counts } = tapSummary(Buffer.concat(stdout).toString());
+      const reasons = [];
+      if (code !== 0) reasons.push(`non-zero exit (${code})`);
+      if (bailedOut) reasons.push("Bail out!");
+      if (!counts) reasons.push("missing TAP summary (incomplete or invalid counts)");
+      else {
+        if (counts.tests === 0) reasons.push("zero tests");
+        if (counts.fail > 0) reasons.push(`fail=${counts.fail}`);
+        if (counts.cancelled > 0) reasons.push(`cancelled=${counts.cancelled}`);
+        if (counts.pass + counts.skipped + counts.todo !== counts.tests) reasons.push("counts don't add up");
+      }
+      const reason = reasons.join("; ") || null;
+      if (code === 0 && reason) code = 1;
       const exitLagMs = lastResultAt === null ? null : Math.max(0, (exitedAt ?? now()) - lastResultAt);
       const footer = timedOut ? `TIMEOUT after ${timeoutMs / 1000}s` : `exit=${code} seconds=${seconds()}`;
       log(`# test-file ${file}\n${body}${body && !body.endsWith("\n") ? "\n" : ""}# test-file ${file} ${footer}`);
