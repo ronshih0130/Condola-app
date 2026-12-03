@@ -396,7 +396,9 @@ test("B136 unknown LINE expiry closes durable status after preference and gate O
  const previous=process.env.BRAND_V2;
  try{
   process.env.BRAND_V2="true";
-  await db.query(`UPDATE organizations SET feature_flags=(feature_flags-'brand_v2')||'{"brand_v3":true}'::jsonb WHERE id=$1`,[ORG_ID]);
+  // The actual schema requires brand_v2=true whenever brand_v3=true
+  // (organizations_brand_v3_needs_v2). Keep the explicit env pin as well.
+  await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true}'::jsonb WHERE id=$1`,[ORG_ID]);
   await link(rent.contact,rent.user);
   rent.due=(await db.query(`UPDATE invoices i SET due_date=(clock_timestamp() AT TIME ZONE o.timezone)::date-1
    FROM organizations o WHERE o.id=i.org_id AND i.org_id=$1 AND i.id=$2 RETURNING i.due_date::text`,[ORG_ID,rent.invoice])).rows[0].due_date;
@@ -406,6 +408,7 @@ test("B136 unknown LINE expiry closes durable status after preference and gate O
   const [claim]=await claims(event);
   assert.ok(claim);assert.equal(transport.calls.length,1);
   await forceDeadline(claim.claim_id);
+  await db.query("UPDATE organizations SET settings=coalesce(settings,'{}'::jsonb)||jsonb_build_object('email_tenant_rent_overdue',false) WHERE id=$1",[ORG_ID]);
   await setFlag("line_push",{enabled:false,allowed_org_ids:[]});
   await setFlag("handoff_notifications_v3",{enabled:false,allowed_org_ids:[]});
   assert.equal(await expireLinePushes(ORG_ID,{...env,BRAND_V2:"true"}),1);
