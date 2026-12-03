@@ -1081,10 +1081,9 @@ export async function describeInvite(token: string, meta?: { ip: string | null }
 }
 
 /**
- * B-005 S1 (PLT-56-AC1): the invitation view (unchanged shape) plus, for owner and tenant invitations that
- * resolve to a row, the organization's 3.0 answer and name. The brand flags come from two columns of the same
- * describe SELECT, so no statement is added on any path (design note r3 §2, B1/B2). `invalid`, `locked`,
- * `timeout` and every team_member view carry no page context.
+ * B-005 S1 (PLT-56-AC1, 1124b #319): the invitation view plus page context only for a ready owner/tenant
+ * invitation. All unavailable states return state and kind only, with no organization-specific context.
+ * Brand flags come from the same describe SELECT; no extra statement.
  */
 export type InvitePageContext = { orgId: string; firm: string; brandV3: boolean };
 
@@ -1152,13 +1151,9 @@ async function describeInviteOnce(
   const invite = row.rows[0];
   const kind: InviteKind =
     invite?.kind === "team_member" || invite?.kind === "owner" || invite?.kind === "tenant" ? invite.kind : "unknown";
-  // Page context only for owner/tenant rows; the view itself is unchanged.
-  const page: InvitePageContext | null = invite && (kind === "owner" || kind === "tenant")
-    ? { orgId: invite.org_id, firm: invite.firm, brandV3: inviteBrandV3({ v2: invite.brand_v2, v3: invite.brand_v3 }) }
-    : null;
   const reject = (state: "expired" | "revoked" | "used" | "invalid", badKind: InviteKind) => {
     if (badKind === "team_member") return bare({ state: "invalid", kind: badKind });
-    return { view: { state, kind: badKind } as InviteView, page: state === "invalid" ? null : page };
+    return bare({ state, kind: badKind } as InviteView);
   };
   if (!invite) return reject("invalid", "unknown");
   if (kind === "team_member" && (
@@ -1175,6 +1170,8 @@ async function describeInviteOnce(
   }
   if (kind === "owner" || kind === "tenant") {
     const email = portalShownEmail(invite.email, invite.contact_email);
+    const page: InvitePageContext = { orgId: invite.org_id, firm: invite.firm,
+      brandV3: inviteBrandV3({ v2: invite.brand_v2, v3: invite.brand_v3 }) };
     return { view: { state: "ready", kind, email, firm: invite.firm, collectEmail: email === "" }, page };
   }
   return reject("invalid", kind);

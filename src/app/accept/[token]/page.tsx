@@ -10,7 +10,7 @@ import { describeInviteForPage } from "@/server/auth";
 import { describeInviteIdentity } from "@/server/invite-identity";
 import { InviteAcceptV3 } from "@/components/v3/invite/invite-accept";
 import { InviteShellV3 } from "@/components/v3/invite/invite-shell";
-import { InviteDeadV3, InviteOtherAccountV3 } from "@/components/v3/invite/invite-states";
+import { InviteOtherAccountV3 } from "@/components/v3/invite/invite-states";
 import { inviteAcceptCopy } from "@/i18n/lanes/brand-v3-invite-accept";
 import { inviteStateMessageKey } from "@/server/team-invites";
 import { readSession, requestPrefs } from "@/server/session";
@@ -75,14 +75,11 @@ export default async function AcceptPage({
                     ? t("i_reconsent_error")
                   : "";
   // B-005 S1 (R14-ACCEPT, R17-ACCEPT-*, R10-JOIN-DEAD): only when this invitation's organization has brand_v3 ON.
-  // Every other case (OFF, failed lookup, invalid/locked/timeout links) falls through to the unchanged page below.
+  // #319: unavailable links have no company context and use the unchanged generic state page.
   if (invitePage?.brandV3 === true) {
-    const v3Copy = inviteAcceptCopy(prefs.locale);
-    const company = invitePage.firm;
-    if (invite.state === "expired" || invite.state === "revoked" || invite.state === "used") {
-      return <InviteDeadV3 locale={prefs.locale} company={company} />;
-    }
     if (invite.state === "ready" && (invite.kind === "owner" || invite.kind === "tenant")) {
+      const v3Copy = inviteAcceptCopy(prefs.locale);
+      const company = invitePage.firm;
       if (otherAccount) {
         return <InviteOtherAccountV3 locale={prefs.locale} company={company} inviteEmail={invite.email}
           currentEmail={session?.email ?? ""} signOutAction={`/api/auth/sign-out?next=${encodeURIComponent(`/accept/${token}`)}`} />;
