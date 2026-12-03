@@ -1,7 +1,8 @@
 import type { Connection } from "./repo";
 import type { OrgRole } from "../types";
 import { brandV2Enabled } from "../brand-v2";
-import { esignEnabled, requireEsignOrganization } from "./access";
+import { brandV3ReadForOrg } from "../brand-v3";
+import { EsignUnavailable, esignEnabled, requireEsignOrganization } from "./access";
 import { admitLeaseArchiveAncestry } from "../record-archive-admission";
 import { assertCurrentArchiveCaller } from "../record-archive-caller";
 
@@ -76,8 +77,15 @@ async function authorized(c: Connection, actor: SigningActor, caseId?: string, v
 }
 
 /** Authorize before locking, acquire lease then case, and reauthorize after waits. */
-async function lockCase(c: Connection, actor: SigningActor, caseId: string, versionId: string | undefined, enabled: boolean, requireActiveAncestry: boolean | "if-unbound", scope: SigningScope) {
+async function lockCase(c: Connection, actor: SigningActor, caseId: string, versionId: string | undefined, enabled: boolean, requireActiveAncestry: boolean | "if-unbound", scope: SigningScope, requireV3Org = false) {
   await requireEsignOrganization(c, actor, true, enabled);
+  // The org rollout row is already pinned. Explicit v3 callers preserve the
+  // existing typed OFF refusal before any case-specific admission or lock.
+  if (requireV3Org && !await brandV3ReadForOrg(actor.orgId, undefined, async orgId =>
+    (await c.query<{ v2: unknown; v3: unknown }>(
+      "SELECT feature_flags->'brand_v2' AS v2, feature_flags->'brand_v3' AS v3 FROM organizations WHERE id=$1", [orgId])).rows[0])) {
+    throw new EsignUnavailable("3.0 signing unavailable");
+  }
   const leaseId = await authorized(c, actor, caseId, versionId, scope);
   if (!leaseId) throw new Error("Signing context unavailable");
   // A pending object command binds first, which is an active-ancestry write. Decide before lease/case locks.
@@ -106,13 +114,13 @@ async function lockCase(c: Connection, actor: SigningActor, caseId: string, vers
 }
 
 /** Shared PDF/case operations admit bound parties only. */
-export function lockSigningCase(c: Connection, actor: SigningActor, caseId: string, versionId?: string, enabled = esignEnabled(), requireActiveAncestry = false) {
-  return lockCase(c, actor, caseId, versionId, enabled, requireActiveAncestry, "bound");
+export function lockSigningCase(c: Connection, actor: SigningActor, caseId: string, versionId?: string, enabled = esignEnabled(), requireActiveAncestry = false, requireV3Org = false) {
+  return lockCase(c, actor, caseId, versionId, enabled, requireActiveAncestry, "bound", requireV3Org);
 }
 
 /** Narrow consent screen and lazy-bind transaction only. Never use for PDF or generic case operations. */
-export function lockSigningConsentCase(c: Connection, actor: SigningActor, caseId: string, versionId: string, enabled = esignEnabled(), requireActiveAncestry: boolean | "if-unbound" = false) {
-  return lockCase(c, actor, caseId, versionId, enabled, requireActiveAncestry, "consent");
+export function lockSigningConsentCase(c: Connection, actor: SigningActor, caseId: string, versionId: string, enabled = esignEnabled(), requireActiveAncestry: boolean | "if-unbound" = false, requireV3Org = false) {
+  return lockCase(c, actor, caseId, versionId, enabled, requireActiveAncestry, "consent", requireV3Org);
 }
 
 export async function lockSigningLeaseForCreate(c: Connection, actor: SigningActor, leaseId: string, enabled = esignEnabled()) {

@@ -358,3 +358,31 @@ test("1124b #326 unavailable signer identity facts are an empty eligibility resu
   };
   assert.deepEqual(await flow.facts(connection, session.orgId, session.userId), { loginEmail: null, lineLinked: false });
 });
+
+test("1124b #326 explicit v3 case path preserves typed OFF refusal after rollout pin and before case reads", async () => {
+  const actor = { ...session, kind: "tenant" as const, role: null, sessionId: id };
+  const lock = await import("./lock");
+  for (const v3 of [false, null, "true"]) for (const consent of [false, true]) {
+    const statements: string[] = [];
+    const c: Connection = {
+      query: (async (sql: string) => {
+        statements.push(sql);
+        if (sql.includes("AS v2") && sql.includes("AS v3"))
+          return { rowCount: 1, rows: [{ v2: true, v3 }] };
+        if (sql.includes("FROM organizations") && sql.includes("FOR SHARE"))
+          return { rowCount: 1, rows: [{ id }] };
+        return { rowCount: 1, rows: [{ id }] };
+      }) as Connection["query"],
+    };
+    await assert.rejects(
+      consent
+        ? lock.lockSigningConsentCase(c, actor, id, id, true, false, true)
+        : lock.lockSigningCase(c, actor, id, id, true, false, true),
+      (error: unknown) => error instanceof EsignUnavailable && error.reason === "3.0 signing unavailable",
+    );
+    const pin = statements.findIndex(sql => sql.includes("FROM organizations") && sql.includes("FOR SHARE"));
+    const flag = statements.findIndex(sql => sql.includes("AS v2") && sql.includes("AS v3"));
+    assert.ok(pin >= 0 && flag > pin, "current rollout pin precedes typed v3 gate");
+    assert.equal(statements.some(sql => /esign_cases|esign_versions|lease_parties/.test(sql)), false, "no case-specific read/lock on v3 OFF");
+  }
+});

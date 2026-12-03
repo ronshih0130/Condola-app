@@ -284,8 +284,8 @@ export class EsignFlowV3 {
   /** Lock, admit and load one 3.0 version for a signer or staff command. */
   private async load(c: Connection, session: Session, caseId: string, versionId: string, active: boolean | "if-unbound", allowLegacy = false, consentScope = false) {
     const leaseId = consentScope
-      ? await lockSigningConsentCase(c, session, uuid(caseId), uuid(versionId), this.enabled(), active)
-      : await lockSigningCase(c, session, uuid(caseId), uuid(versionId), this.enabled(), active === true);
+      ? await lockSigningConsentCase(c, session, uuid(caseId), uuid(versionId), this.enabled(), active, true)
+      : await lockSigningCase(c, session, uuid(caseId), uuid(versionId), this.enabled(), active === true, true);
     await this.liveSession(c, session);
     await this.v3Org(c, session);
     const row = await c.query<StoredRow>(
