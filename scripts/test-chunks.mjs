@@ -193,35 +193,52 @@ export function splitCommand(command) {
   return { prefix: command.slice(0, firstFile), files: command.slice(firstFile) };
 }
 
+/** Parse once consistently: only pool-owned test flags can be removed. */
+function parsePrefix(prefix) {
+  const [command, ...flags] = prefix;
+  const isTsx = arg => basename(arg ?? "") === "tsx" || /(?:^|\/)tsx\/dist\/cli\.mjs$/.test(arg ?? "");
+  const configurationError = detail => new Error(`test-chunks: configuration error: ${detail}`);
+  let usesTsx = isTsx(command), concurrency;
+  if (!usesTsx && (!command || !nodeCommand(command))) throw configurationError(`unrecognized prefix command ${command}`);
+  const direct = usesTsx ? [process.execPath, "--import", "tsx"] : [command];
+  // Keep runtime flags, consuming separate values before looking for a tsx
+  // entrypoint (e.g. the tsx in --import tsx is not a CLI entrypoint).
+  const valueOptions = new Set(["--import", "--require", "-r", "--loader", "--experimental-loader", "--max-old-space-size"]);
+  for (let i = 0; i < flags.length; i++) {
+    const flag = flags[i];
+    if (flag === "--test" || flag === "--test-force-exit") continue;
+    if (flag === "--test-concurrency" || flag.startsWith("--test-concurrency=")) {
+      const value = flag === "--test-concurrency" ? flags[++i] : flag.slice("--test-concurrency=".length);
+      concurrency = Number(value);
+      if (!Number.isSafeInteger(concurrency) || concurrency < 1) throw configurationError(`invalid test concurrency (${flag})`);
+    } else if (flag.startsWith("--test")) {
+      throw configurationError(`unsupported test flag ${flag}`);
+    } else if (!usesTsx && isTsx(flag)) {
+      usesTsx = true;
+      direct.push("--import", "tsx");
+    } else if (valueOptions.has(flag)) {
+      const value = flags[++i];
+      if (!value || value.startsWith("-")) throw configurationError(`missing value for ${flag}${value ? ` before ${value}` : ""}`);
+      direct.push(flag, value);
+    } else if (flag.startsWith("-") && flag !== "--" && flag !== "-") {
+      direct.push(flag);
+    } else {
+      throw configurationError(`unrecognized prefix argument ${flag}`);
+    }
+  }
+  // Node 20 accepts the TAP reporter without --test; explicitly use stdout TAP.
+  return { direct: [...direct, "--test-reporter=tap"], concurrency };
+}
+
 export function poolSize(prefix, parallelism = availableParallelism) {
-  const flag = prefix.find(arg => arg.startsWith("--test-concurrency="));
-  const size = flag ? Number(flag.split("=")[1]) : Math.max(1, parallelism() - 1);
+  const size = parsePrefix(prefix).concurrency ?? Math.max(1, parallelism() - 1);
   if (!Number.isSafeInteger(size) || size < 1) throw new Error("test-chunks: invalid test concurrency");
   return size;
 }
 
 /** The outer pool already isolates files; avoid Node's redundant --test child runner. */
 export function inProcessPrefix(prefix) {
-  const [command, ...flags] = prefix;
-  const isTsx = arg => basename(arg ?? "") === "tsx" || /(?:^|\/)tsx\/dist\/cli\.mjs$/.test(arg ?? "");
-  const direct = isTsx(command) ? [process.execPath, "--import", "tsx"] :
-    nodeCommand(command) && isTsx(flags[0]) ? [command, "--import", "tsx"] : [command];
-  if (nodeCommand(command) && isTsx(flags[0])) flags.shift();
-
-  // Keep Node runtime options (e.g. --import tsx, --no-warnings): their meaning
-  // is unchanged. The outer pool consumes concurrency and enforces file deadlines.
-  // Drop every original --test* option, including filters, timeout, force-exit,
-  // and reporter/destination; none is needed for standalone full-file execution.
-  const valueOptions = new Set(["--test-concurrency", "--test-name-pattern", "--test-timeout",
-    "--test-shard", "--test-reporter", "--test-reporter-destination"]);
-  const runtimeFlags = [];
-  for (let i = 0; i < flags.length; i++) {
-    const flag = flags[i];
-    if (!flag.startsWith("--test")) runtimeFlags.push(flag);
-    else if (valueOptions.has(flag) && flags[i + 1] && !flags[i + 1].startsWith("--")) i++;
-  }
-  // Node 20 accepts the TAP reporter without --test; explicitly use stdout TAP.
-  return [...direct, ...runtimeFlags, "--test-reporter=tap"];
+  return parsePrefix(prefix).direct;
 }
 
 const countKeys = ["tests", "pass", "fail", "cancelled", "skipped", "todo"];
@@ -252,7 +269,11 @@ export function tapSummary(stdout) {
     return positions[key] === previous + 1 ||
       (key === "pass" && positions[key] === previous + 2 && /^# suites \d+\s*$/.test(lines[previous + 1]));
   });
-  return { plan, bailedOut, counts: complete ? counts : null };
+  // Only the normal trailing duration and blank lines may follow the block.
+  // A complete summary printed earlier in the file isn't its final verdict.
+  const trailing = complete ? lines.slice(positions.todo + 1).filter(line => line.trim()) : [];
+  const summaryNotFinal = trailing.length > 1 || (trailing.length === 1 && !/^# duration_ms \d+(?:\.\d+)?\s*$/.test(trailing[0]));
+  return { plan, bailedOut, summaryNotFinal, counts: complete && !summaryNotFinal ? counts : null };
 }
 
 export function tapTotals(files) {
@@ -316,11 +337,12 @@ function runFile(prefix, file, {
       active.delete(terminate);
       const body = Buffer.concat(output).toString();
       const timedOut = termination === "TIMEOUT";
-      const { bailedOut, counts } = tapSummary(Buffer.concat(stdout).toString());
+      const { bailedOut, counts, summaryNotFinal } = tapSummary(Buffer.concat(stdout).toString());
       const reasons = [];
       if (code !== 0) reasons.push(`non-zero exit (${code})`);
       if (bailedOut) reasons.push("Bail out!");
-      if (!counts) reasons.push("missing TAP summary (incomplete or invalid counts)");
+      if (summaryNotFinal) reasons.push("summary not final");
+      else if (!counts) reasons.push("missing TAP summary (incomplete or invalid counts)");
       else {
         if (counts.tests === 0) reasons.push("zero tests");
         if (counts.fail > 0) reasons.push(`fail=${counts.fail}`);
@@ -473,6 +495,8 @@ export async function runChunk(command, options = {}) {
 export async function runAll(argv, options = {}) {
   const { run = runChunk, log = writeLog, now = Date.now, signals = process } = options;
   const chunks = splitChunks(argv);
+  // Reject invalid configuration in any chunk before starting any file.
+  for (const command of chunks) parsePrefix(splitCommand(command).prefix);
   const results = [];
   const state = signalState(signals);
   try {

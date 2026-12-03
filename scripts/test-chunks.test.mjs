@@ -33,16 +33,63 @@ test("poolSize uses the chunk concurrency or available parallelism minus one, wi
   assert.throws(() => poolSize(["tsx", "--test-concurrency=0"]), /invalid test concurrency/);
 });
 
+test("both concurrency forms are validated and stripped by the same parser, with the last flag winning", () => {
+  for (const flags of [["--test-concurrency=1"], ["--test-concurrency", "1"],
+    ["--test-concurrency=3", "--test-concurrency", "1"], ["--test-concurrency", "3", "--test-concurrency=1"]]) {
+    assert.equal(poolSize(["node", ...flags], () => 8), 1);
+    assert.deepEqual(inProcessPrefix(["node", ...flags]), ["node", "--test-reporter=tap"]);
+  }
+  for (const flags of [["--test-concurrency"], ["--test-concurrency", "0"], ["--test-concurrency=0"],
+    ["--test-concurrency", "nope"], ["--test-concurrency=1.5"], ["--test-concurrency", "--test"]]) {
+    for (const parse of [poolSize, inProcessPrefix]) {
+      assert.throws(() => parse(["node", ...flags]), /invalid test concurrency/);
+    }
+  }
+});
+
 test("in-process prefixes strip test runner flags, retain runtime flags and install the TAP reporter", () => {
   assert.deepEqual(inProcessPrefix(["tsx", "--test", "--test-force-exit", "--test-concurrency=4", "--no-warnings"]),
     [process.execPath, "--import", "tsx", "--no-warnings", "--test-reporter=tap"]);
-  assert.deepEqual(inProcessPrefix(["node", "--import", "tsx", "--test", "--test-timeout=400", "--test-concurrency=1"]),
+  assert.deepEqual(inProcessPrefix(["node", "--import", "tsx", "--test", "--test-concurrency=1"]),
     ["node", "--import", "tsx", "--test-reporter=tap"]);
-  assert.deepEqual(inProcessPrefix([process.execPath, "node_modules/.bin/tsx", "--test", "--test-only",
-    "--test-name-pattern", "example", "--test-reporter=spec", "--test-reporter-destination", "stdout",
-    "--test-shard=1/2", "--test-timeout", "400"]),
+  assert.deepEqual(inProcessPrefix([process.execPath, "node_modules/.bin/tsx", "--test"]),
     [process.execPath, "--import", "tsx", "--test-reporter=tap"]);
   assert.deepEqual(inProcessPrefix([process.execPath, "--test"]), [process.execPath, "--test-reporter=tap"]);
+});
+
+test("node runtime flags before a tsx entrypoint are preserved and the CLI is replaced", () => {
+  assert.deepEqual(inProcessPrefix(["node", "--no-warnings", "node_modules/.bin/tsx", "--test"]),
+    ["node", "--no-warnings", "--import", "tsx", "--test-reporter=tap"]);
+  assert.deepEqual(inProcessPrefix(["node", "--max-old-space-size=4096", "node_modules/tsx/dist/cli.mjs", "--test"]),
+    ["node", "--max-old-space-size=4096", "--import", "tsx", "--test-reporter=tap"]);
+  assert.deepEqual(inProcessPrefix(["node", "--require", "./setup.cjs", "--import", "tsx", "--test"]),
+    ["node", "--require", "./setup.cjs", "--import", "tsx", "--test-reporter=tap"]);
+});
+
+test("unsupported test flags and unrecognized prefix forms are configuration errors", () => {
+  for (const flags of [["--test-only"], ["--test-name-pattern", "example"], ["--test-name-pattern", "--foo"],
+    ["--test-shard=1/2"], ["--test-timeout", "400"], ["--test-timeout=400"], ["--test-skip-pattern", "slow"],
+    ["--test-reporter=spec"], ["--test-reporter-destination", "stdout"], ["--test-unknown"], ["--test-force-exit=true"]]) {
+    for (const parse of [poolSize, inProcessPrefix]) {
+      assert.throws(() => parse(["node", "--test", ...flags]), err => err.message.includes(flags[0].split("=")[0]));
+    }
+  }
+  for (const prefix of [["npm", "exec", "tsx", "--test"], ["node", "other.mjs", "--test"],
+    ["tsx", "other.mjs", "--test"], ["node", "--", "node_modules/.bin/tsx", "--test"], ["node", "--import"]]) {
+    assert.throws(() => inProcessPrefix(prefix), /configuration error/);
+  }
+});
+
+test("invalid later chunk configuration fails before any file is spawned", async () => {
+  const h = harness();
+  let spawns = 0;
+  const argv = ["node", "first.test.mjs", "&&", "node", "--test-only", "later.test.mjs"];
+  await assert.rejects(runAll(argv, { ...h.options, spawnImpl() { spawns++; throw Error("unexpected spawn"); } }), /--test-only/);
+  assert.equal(spawns, 0);
+  const cli = spawnSync(process.execPath, ["scripts/test-chunks.mjs", ...argv], { encoding: "utf8", timeout: 5000 });
+  assert.equal(cli.status, 2, cli.stderr);
+  assert.match(cli.stderr, /--test-only/);
+  assert.doesNotMatch(cli.stderr, /# test-file /);
 });
 
 const summaryTap = (tests, pass, fail = 0, cancelled = 0, skipped = 0, todo = 0) =>
@@ -69,6 +116,12 @@ test("file verdict requires a successful exit and complete, consistent final sum
     [0, passTap + summaryTap(1, 0, 1), "", 1, "fail=1"],
     [0, passTap + summaryTap(1, 1).replace("# cancelled 0\n", ""), "", 1, "missing TAP summary"],
     [0, summaryTap(1, 1).replace("# pass 1\n", "stray output\n# pass 1\n"), "", 1, "missing TAP summary"],
+    [0, passTap + "\n# duration_ms 1.234\n\n", "", 0, null],
+    [0, passTap + "ok 2 - late\n", "", 1, "summary not final"],
+    [0, passTap + "not ok 2 - late\n", "", 1, "summary not final"],
+    [0, passTap + "1..2\n", "", 1, "summary not final"],
+    [0, passTap + "# duration_ms 1.234\n# Subtest: late\n", "", 1, "summary not final"],
+    [0, passTap + "unexpected output\n", "", 1, "summary not final"],
   ]) {
     const h = harness();
     const running = runAll(["node", "a.test.mjs"], h.options);
@@ -79,6 +132,27 @@ test("file verdict requires a successful exit and complete, consistent final sum
     if (reason === null) assert.equal(metrics.reason, null);
     else assert.ok(metrics.reason.includes(reason), metrics.reason);
   }
+});
+
+test("real Node file with an early summary, later failure and exit zero fails without a final summary", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "lpq77-early-summary-"));
+  try {
+    const file = join(dir, "early-summary.test.mjs");
+    writeFileSync(file, `import test from "node:test"; import assert from "node:assert/strict";
+      test("early", () => console.log(${JSON.stringify(summaryTap(1, 1))}));
+      test("later failure", () => assert.equal(1, 2));
+      test("exit", async () => { await new Promise(resolve => setTimeout(resolve, 100)); process.exit(0); });`);
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const native = spawnSync(process.execPath, ["--test-reporter=tap", file], { env, encoding: "utf8", timeout: 5000 });
+    assert.equal(native.status, 0, native.stderr);
+    assert.match(native.stdout, /# todo 0\n[\s\S]*not ok 2 - later failure/);
+    assert.doesNotMatch(native.stdout, /^# fail 1$/m);
+    const logs = [];
+    const result = await runAll([process.execPath, "--test", file], { env: {}, timeoutMs: 5000, log: line => logs.push(line) });
+    assert.equal(result.code, 1, logs.join("\n"));
+    assert.match(logs.join("\n"), /summary not final/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("TAP parity uses Node summary counts, not suite/nested plan counts, and tracks incomplete files", () => {
@@ -189,6 +263,18 @@ function harness() {
   };
   return { options, children, logs, kills, gone, probes, advance, flush, close, signals, timers };
 }
+
+test("both concurrency forms run one file at a time", async () => {
+  for (const flags of [["--test-concurrency=1"], ["--test-concurrency", "1"]]) {
+    const h = harness();
+    const running = runAll(["tsx", "--test", ...flags, "a.test.ts", "b.test.ts"], h.options);
+    assert.equal(h.children.length, 1);
+    await h.close(0);
+    assert.equal(h.children.length, 2);
+    await h.close(1);
+    assert.equal((await running).code, 0);
+  }
+});
 
 test("runAll isolates a stalled file, kills its group at the limit and grace, and runs every later file and chunk", async () => {
   const h = harness();
@@ -697,7 +783,10 @@ test("Node and tsx run successful tests unchanged with diagnostics enabled", { t
     const source = 'import test from "node:test"; import assert from "node:assert/strict"; test("unchanged", () => assert.equal(2 + 2, 4));';
     writeFileSync(file, source);
     writeFileSync(fileTs, source);
-    for (const cmd of [[process.execPath, "--test", file], [process.execPath, "--import", "tsx", "--test", fileTs], ["node_modules/.bin/tsx", "--test", fileTs], [process.execPath, "node_modules/.bin/tsx", "--test", fileTs]]) {
+    for (const cmd of [[process.execPath, "--test", file], [process.execPath, "--import", "tsx", "--test", fileTs],
+      ["node_modules/.bin/tsx", "--test", fileTs], [process.execPath, "node_modules/.bin/tsx", "--test", fileTs],
+      [process.execPath, "--no-warnings", "node_modules/.bin/tsx", "--test", fileTs],
+      [process.execPath, "--max-old-space-size=4096", "node_modules/tsx/dist/cli.mjs", "--test", fileTs]]) {
       const env = { ...process.env, TEST_DIAG_DIR: "", TEST_FILE_TIMEOUT_S: "10" };
       delete env.NODE_TEST_CONTEXT;
       const run = diag => spawnSync(process.execPath, ["scripts/test-chunks.mjs", ...cmd], {
