@@ -104,6 +104,7 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
       await deliverySvc(orgId, async client => {
         try {
           await client.query("SET LOCAL statement_timeout='750ms'");
+          if (options.env) await client.query("SELECT set_config('app.b120_env_v2',$1,true)", [String(options.env.BRAND_V2 === "true")]);
           const installed = (await client.query("SELECT to_regprocedure('app.b033_push_expire(uuid)') IS NOT NULL AS installed")).rows[0].installed;
           if (installed) await client.query("SELECT app.b033_push_expire($1)", [orgId]);
         } catch (error) {

@@ -39,7 +39,7 @@ ALTER TABLE app.b033_push_fallbacks ADD CONSTRAINT b136_terminal_email_owner
 
 CREATE FUNCTION app.b136_keep_rent_event(p_org uuid,p_event uuid) RETURNS boolean
 LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,public,app,pg_temp AS $$
- SELECT app.b037_enabled(p_org) IS TRUE AND EXISTS (
+ SELECT app.b120_legacy_allowed(p_org) IS TRUE AND app.b037_enabled(p_org) IS TRUE AND EXISTS (
   SELECT 1 FROM app.b010_source_events e
   JOIN public.lease_parties lp ON lp.org_id=e.org_id AND lp.lease_id=e.lease_id
   WHERE e.org_id=p_org AND e.id=p_event AND e.kind IN ('rent_due','rent_overdue')
@@ -50,6 +50,14 @@ REVOKE ALL ON FUNCTION app.b136_keep_rent_event(uuid,uuid) FROM PUBLIC,anon,auth
 
 -- A v3 recipient admission is independent of either provider. No address or message
 -- content is persisted. The invoice/kind identity survives due-date edits and retries.
+CREATE TABLE app.b136_rent_event_owners (
+ org_id uuid NOT NULL, event_id uuid NOT NULL,
+ PRIMARY KEY(org_id,event_id),
+ FOREIGN KEY(org_id,event_id) REFERENCES app.b010_source_events(org_id,id)
+);
+ALTER TABLE app.b136_rent_event_owners ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON app.b136_rent_event_owners FROM PUBLIC,anon,authenticated,service_role;
+
 CREATE TABLE app.b136_rent_admissions (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
  org_id uuid NOT NULL REFERENCES public.organizations(id),
@@ -59,7 +67,7 @@ CREATE TABLE app.b136_rent_admissions (
  line_bound boolean NOT NULL, line_planned boolean NOT NULL, email_planned boolean NOT NULL,
  admitted_at timestamptz NOT NULL DEFAULT clock_timestamp(),
  UNIQUE(org_id,id), UNIQUE(org_id,invoice_id,kind,contact_id),
- FOREIGN KEY(org_id,event_id) REFERENCES app.b010_source_events(org_id,id),
+ FOREIGN KEY(org_id,event_id) REFERENCES app.b136_rent_event_owners(org_id,event_id),
  FOREIGN KEY(org_id,invoice_id) REFERENCES public.invoices(org_id,id),
  FOREIGN KEY(org_id,contact_id) REFERENCES public.contacts(org_id,id)
 );
@@ -77,8 +85,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,public,app,pg_temp AS $
   AND EXISTS(SELECT 1 FROM public.organizations o JOIN public.platform_settings f ON f.key='rent_reminders_v2'
    WHERE o.id=p_org AND o.environment='live' AND o.live_org_id IS NULL
     AND o.feature_flags->'rent_reminders_v2'='true'::jsonb AND f.value->'enabled'='true'::jsonb
-    AND jsonb_typeof(f.value->'allowed_org_ids')='array' AND f.value->'allowed_org_ids' @> jsonb_build_array(o.id::text)
-    AND coalesce(o.settings->>'email_tenant_rent_overdue','true')<>'false');
+    AND jsonb_typeof(f.value->'allowed_org_ids')='array' AND f.value->'allowed_org_ids' @> jsonb_build_array(o.id::text));
 $$;
 
 -- Separate personal action preference (PLT-55-AC5), not an alias of due_enabled.
@@ -88,6 +95,8 @@ RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,public,
  SELECT app.b136_v3_enabled(p_org) IS TRUE
   AND app.b037_event_reason(p_org,p_event,p_instant)='eligible'
   AND app.b037_recipient_reason(p_org,p_event,p_contact)='eligible'
+  AND EXISTS(SELECT 1 FROM public.organizations o WHERE o.id=p_org
+   AND coalesce(o.settings->>'email_tenant_rent_overdue','true')<>'false')
   AND EXISTS(SELECT 1 FROM app.b010_source_events e JOIN public.invoices i ON i.org_id=e.org_id AND i.id=e.invoice_id
    JOIN public.contacts c ON c.org_id=e.org_id AND c.id=p_contact
    WHERE e.org_id=p_org AND e.id=p_event AND c.archived_at IS NULL AND c.is_tenant
@@ -134,26 +143,39 @@ CREATE FUNCTION app.b136_admit_rent(p_org uuid,p_event uuid,p_instant timestampt
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app,pg_temp SET lock_timeout='2s' AS $$
 DECLARE e app.b010_source_events%ROWTYPE;
 BEGIN
- IF app.b136_v3_enabled(p_org) IS NOT TRUE THEN RETURN false; END IF;
+ IF app.b120_brand(p_org,current_setting('app.b120_env_v2',true)='true') IS NOT TRUE THEN RETURN false; END IF;
  SELECT * INTO e FROM app.b010_source_events x WHERE x.org_id=p_org AND x.id=p_event
   AND x.kind IN ('rent_due','rent_overdue') AND x.xmin=pg_catalog.xid(pg_catalog.pg_current_xact_id_if_assigned());
  IF NOT FOUND THEN RETURN false; END IF;
- -- Never re-admit after historic v2/local event ownership or a due-date edit.
- IF EXISTS(SELECT 1 FROM app.b010_source_events x WHERE x.org_id=p_org AND x.invoice_id=e.invoice_id
-    AND x.kind=e.kind AND x.id<>p_event) THEN RETURN false; END IF;
+ -- Source ownership survives opt-out, no contact, disallowed offset, flags
+ -- and brand rollback. This marker alone admits no delivery.
+ INSERT INTO app.b136_rent_event_owners(org_id,event_id) VALUES(p_org,p_event) ON CONFLICT DO NOTHING;
+ IF app.b136_v3_enabled(p_org) IS NOT TRUE THEN RETURN true; END IF;
  INSERT INTO app.b136_rent_admissions(org_id,event_id,invoice_id,kind,contact_id,principal_id,line_bound,line_planned,email_planned)
  SELECT p_org,e.id,e.invoice_id,e.kind,c.id,c.user_id,app.b136_line_bound(p_org,c.id,c.user_id),
   app.b136_line_available(p_org,c.id,c.user_id),nullif(btrim(c.email::text),'') IS NOT NULL
  FROM public.lease_parties lp JOIN public.contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id
  WHERE lp.org_id=p_org AND lp.lease_id=e.lease_id AND lp.role IN ('primary','co_tenant')
   AND app.b136_tenant_current(p_org,e.id,c.id,c.user_id,p_instant) IS TRUE
+  -- Earlier local-only B010 offsets are not sends. Do not block the approved
+  -- -3/+1 occurrence merely because a prior offset existed. A prior actual or
+  -- potentially handed-off legacy attempt for the same recipient/kind fences it.
+  AND NOT EXISTS(SELECT 1 FROM app.b010_source_events prev
+   JOIN app.b037_rent_push_claims lc ON lc.org_id=prev.org_id AND lc.event_id=prev.id
+   LEFT JOIN app.b033_push_reservations qr ON qr.org_id=lc.org_id AND qr.claim_id=lc.claim_id
+   WHERE prev.org_id=p_org AND prev.invoice_id=e.invoice_id AND prev.kind=e.kind AND prev.id<>e.id
+    AND lc.recipient_contact_id=c.id
+    AND (lc.state='sent' OR qr.status IN ('settled','dispatching','unknown','expired')
+     OR EXISTS(SELECT 1 FROM app.b028_delivery_attempts old_email
+      WHERE old_email.org_id=p_org AND old_email.source_kind='line_notification' AND old_email.source_id=lc.notification_id
+       AND old_email.channel='email' AND old_email.status IN ('queued','claimed','accepted','unknown'))))
  ORDER BY (lp.role='primary') DESC,c.id
  ON CONFLICT DO NOTHING;
  -- One independently admitted Email attempt per recipient; the local B010 capture
  -- remains evidence only and does not contact a provider.
  PERFORM app.b028_attempt_insert(p_org,'b136_rent',a.id,'tenant:'||a.contact_id::text,'email')
  FROM app.b136_rent_admissions a WHERE a.org_id=p_org AND a.event_id=p_event AND a.email_planned;
- RETURN EXISTS(SELECT 1 FROM app.b136_rent_admissions a WHERE a.org_id=p_org AND a.event_id=p_event);
+ RETURN true;
 END $$;
 REVOKE ALL ON FUNCTION app.b136_v3_enabled(uuid),app.b136_tenant_current(uuid,uuid,uuid,uuid,timestamptz),
  app.b136_line_bound(uuid,uuid,uuid),app.b136_line_available(uuid,uuid,uuid),app.b136_admit_rent(uuid,uuid,timestamptz) FROM PUBLIC,anon,authenticated,service_role;
@@ -232,7 +254,7 @@ GRANT EXECUTE ON FUNCTION app.b136_email_start(uuid,uuid,text),app.b136_email_ca
 -- A v3 admitted occurrence must never be picked up by legacy discovery.
 CREATE FUNCTION app.b136_owned_event(p_org uuid,p_event uuid) RETURNS boolean
 LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,public,app,pg_temp AS $$
- SELECT EXISTS(SELECT 1 FROM app.b136_rent_admissions a WHERE a.org_id=p_org AND a.event_id=p_event);
+ SELECT EXISTS(SELECT 1 FROM app.b136_rent_event_owners a WHERE a.org_id=p_org AND a.event_id=p_event);
 $$;
 CREATE FUNCTION app.b136_owned_claim(p_org uuid,p_claim uuid) RETURNS boolean
 LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,public,app,pg_temp AS $$
@@ -319,8 +341,12 @@ CREATE FUNCTION app.b136_status(p_org uuid,p_invoice uuid,p_contact uuid,p_kind 
 RETURNS TABLE(line_sent boolean,email_sent boolean,line_bound boolean,email_present boolean,pending boolean)
 LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,public,app,pg_temp AS $$
  SELECT coalesce(r.status='settled',false),coalesce(d.status='accepted',false),a.line_bound,a.email_planned,
-  ((a.line_planned AND (c.claim_id IS NULL OR c.state='claimed'))
-   OR (a.email_planned AND (d.id IS NULL OR d.status IN ('queued','claimed'))))
+  (app.b136_admission_current(p_org,a.id,clock_timestamp()) IS TRUE AND (
+   (a.line_planned AND app.b033_push_enabled(p_org) IS TRUE AND app.b120_flag(p_org,'line_rent_push') IS TRUE
+    AND app.b033_portal_enabled(p_org,'tenant') IS TRUE
+    AND (c.claim_id IS NULL OR (c.state='claimed' AND (r.claim_id IS NULL OR r.status IN ('reserved','dispatching','unknown','released'))
+     AND NOT EXISTS(SELECT 1 FROM app.b033_push_fallbacks f WHERE f.org_id=a.org_id AND f.claim_id=c.claim_id))))
+   OR (a.email_planned AND d.status IN ('queued','claimed') AND app.b136_email_claim_current(p_org,d.id,clock_timestamp()) IS TRUE))) IS TRUE
  FROM app.b136_rent_admissions a
  LEFT JOIN app.b037_rent_push_claims c ON c.org_id=a.org_id AND c.event_id=a.event_id AND c.recipient_contact_id=a.contact_id AND c.kind=a.kind
  LEFT JOIN app.b033_push_reservations r ON r.org_id=c.org_id AND r.claim_id=c.claim_id AND r.notification_id=c.notification_id
@@ -414,7 +440,7 @@ BEGIN
  v_reserved:=EXISTS(SELECT 1 FROM app.b033_push_reservations r WHERE r.claim_id=p_claim);
  v_reason:=app.b037_event_reason(p_org,c.event_id,p_instant);
  IF v_reason='eligible' THEN v_reason:=app.b037_recipient_reason(p_org,c.event_id,c.recipient_contact_id); END IF;
- IF v_reason='eligible' AND app.b120_legacy_allowed(p_org) IS NOT TRUE
+ IF v_reason='eligible' AND app.b136_owned_claim(p_org,p_claim) IS TRUE
   AND app.b136_line_current(p_org,p_claim,p_instant) IS NOT TRUE THEN v_reason:='recipient_lease'; END IF;
  -- A retry is a dispatch: an inapplicable occurrence is suppressed even when it holds a
  -- reservation. The uncertain reservation is kept (never settled or released) and no
@@ -466,6 +492,9 @@ BEGIN
   WHERE l.org_id=p_org AND l.contact_id=c.recipient_contact_id AND l.line_channel_id=v_channel
    AND l.status='linked' AND l.unlinked_at IS NULL AND l.identity_verified_at IS NOT NULL
    AND i.status='linked' AND i.unlinked_at IS NULL
+   AND (app.b136_owned_claim(p_org,p_claim) IS NOT TRUE OR EXISTS(
+    SELECT 1 FROM app.b136_rent_admissions a WHERE a.org_id=p_org AND a.event_id=c.event_id AND a.contact_id=c.recipient_contact_id
+     AND a.principal_id=i.user_id AND (l.persona='tenant' OR (l.persona IS NULL AND i.persona='tenant'))))
   ORDER BY l.linked_at DESC NULLS LAST,l.id LIMIT 1;
  v_line:=CASE WHEN v_reserved THEN NULL WHEN v_link IS NULL THEN 'line_unlinked'
   WHEN v_friend IS NOT TRUE THEN 'line_unfollowed' WHEN v_opt IS NOT TRUE THEN 'line_opt_out' END;
@@ -538,7 +567,12 @@ CREATE OR REPLACE FUNCTION app.b033_push_expire(p_org uuid) RETURNS int
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app SET lock_timeout='2s' AS $$
 DECLARE r app.b033_push_reservations%ROWTYPE; v_contact uuid; v_email uuid; v_count int:=0; v_state text; v_existing uuid; v_kind text;
 BEGIN
- IF app.b033_push_enabled(p_org) IS NOT TRUE AND NOT app.b120_enabled(p_org,current_setting('app.b120_env_v2',true)='true') THEN RETURN 0; END IF;
+ IF p_org IS NULL OR (nullif(current_setting('app.active_org_id',true),'') IS NOT NULL
+  AND current_setting('app.active_org_id',true)<>p_org::text) THEN RETURN 0; END IF;
+ IF app.b033_push_enabled(p_org) IS NOT TRUE AND NOT app.b120_enabled(p_org,current_setting('app.b120_env_v2',true)='true')
+  AND NOT EXISTS(SELECT 1 FROM app.b033_push_reservations x WHERE x.org_id=p_org
+   AND x.status IN ('reserved','dispatching','unknown') AND (x.notification_deadline<=now() OR x.retry_until<=now())
+   AND app.b136_owned_claim(p_org,x.claim_id) IS TRUE) THEN RETURN 0; END IF;
  FOR r IN SELECT * FROM app.b033_push_reservations WHERE org_id=p_org
   AND status IN ('reserved','dispatching','unknown') AND (notification_deadline<=now() OR retry_until<=now())
   ORDER BY notification_deadline LIMIT 25 FOR UPDATE SKIP LOCKED LOOP
@@ -550,9 +584,24 @@ BEGIN
    PERFORM app.b120_push_fallback(r.line_channel_id,r.claim_id,p_org,r.notification_id,'line_unknown_possible_duplicate');
    v_count:=v_count+1; CONTINUE;
   END IF;
-  IF ((app.b120_legacy_allowed(p_org) IS NOT TRUE AND app.b120_legacy_notification(p_org,r.notification_id))
-    OR app.b136_owned_claim(p_org,r.claim_id) IS TRUE)
-   AND app.b136_line_scope(p_org,r.claim_id) IS NOT TRUE THEN CONTINUE; END IF;
+  -- B136 expiry is terminal bookkeeping only. Retain uncertain quota, never
+  -- consult current outbound gates to enable a send, and never enqueue Email.
+  IF app.b136_owned_claim(p_org,r.claim_id) IS TRUE THEN
+   SELECT c.state,c.kind INTO v_state,v_kind FROM app.b037_rent_push_claims c WHERE c.claim_id=r.claim_id AND c.org_id=r.org_id;
+   SELECT recipient_contact_id INTO v_contact FROM public.notifications WHERE id=r.notification_id AND org_id=r.org_id;
+   INSERT INTO public.deliveries(org_id,notification_id,recipient_contact_id,line_channel_id,channel,provider,status,error,counts_toward_quota,b033_claim_id)
+   VALUES(r.org_id,r.notification_id,v_contact,r.line_channel_id,'line','line_captured','failed',
+    CASE WHEN v_state='suppressed' THEN 'line_unknown_suppressed' ELSE 'line_unknown_possible_duplicate' END,false,r.claim_id)
+   ON CONFLICT(b033_claim_id,channel) WHERE b033_claim_id IS NOT NULL DO UPDATE SET status='failed',error=excluded.error;
+   IF v_state<>'suppressed' THEN
+    INSERT INTO app.b033_push_fallbacks(claim_id,org_id,notification_id,line_channel_id,reason,email_claim_id,rent_independent)
+    VALUES(r.claim_id,p_org,r.notification_id,r.line_channel_id,'line_unknown_possible_duplicate',NULL,true)
+    ON CONFLICT(claim_id) DO NOTHING;
+   END IF;
+   UPDATE app.b033_push_reservations SET status='expired',has_unknown=true,owner_token=NULL,completed_at=now(),fallback_claim_id=NULL WHERE claim_id=r.claim_id;
+   v_count:=v_count+1; CONTINUE;
+  END IF;
+  IF app.b120_legacy_allowed(p_org) IS NOT TRUE AND app.b120_legacy_notification(p_org,r.notification_id) THEN CONTINUE; END IF;
   IF app.b033_push_enabled(p_org) IS NOT TRUE THEN CONTINUE; END IF;
   SELECT c.state,c.kind INTO v_state,v_kind FROM app.b037_rent_push_claims c WHERE c.claim_id=r.claim_id AND c.org_id=r.org_id;
   SELECT recipient_contact_id INTO v_contact FROM public.notifications WHERE id=r.notification_id AND org_id=r.org_id;

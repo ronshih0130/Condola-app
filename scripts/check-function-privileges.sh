@@ -484,13 +484,15 @@ END $b120$;
 -- B136: private admission rows; only the bounded worker/start/status gateways
 -- are callable by service_role. No access for anon/authenticated or PUBLIC.
 DO $b136$
-DECLARE f record; role_name text;
+DECLARE f record; role_name text; t text;
 BEGIN
- IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid='app.b136_rent_admissions'::regclass) THEN
-  RAISE EXCEPTION 'B136 table RLS missing'; END IF;
- FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
-  IF has_table_privilege(role_name,'app.b136_rent_admissions','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') THEN
-   RAISE EXCEPTION 'B136 private admission table ACL: %',role_name; END IF;
+ FOREACH t IN ARRAY ARRAY['b136_rent_admissions','b136_rent_event_owners'] LOOP
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=('app.'||t)::regclass) THEN
+   RAISE EXCEPTION 'B136 table RLS missing: %',t; END IF;
+  FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+   IF has_table_privilege(role_name,'app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') THEN
+    RAISE EXCEPTION 'B136 private admission table ACL: % %',t,role_name; END IF;
+  END LOOP;
  END LOOP;
  IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
   WHERE n.nspname='app' AND p.proname LIKE 'b136_%')<>17 THEN RAISE EXCEPTION 'B136 function inventory mismatch'; END IF;

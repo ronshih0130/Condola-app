@@ -362,11 +362,61 @@ test("B136 v3 explicit personal action OFF withholds admission, preserving legac
  await setFlag("line_tenant_portal", { enabled: true, allowed_org_ids: [ORG_ID] });
  await db.query(`UPDATE organizations SET feature_flags=feature_flags || '{"brand_v2":true,"brand_v3":true}'::jsonb WHERE id=$1`, [ORG_ID]);
  await link(rent.contact, rent.user);
+ await db.query("UPDATE contacts SET email=NULL WHERE org_id=$1 AND id=$2",[ORG_ID,rent.contact]);
  await db.query("INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,principal_id,handoff_action) VALUES($1,'tenant',$2,$3,false)",
   [ORG_ID,rent.contact,rent.user]);
  const event = await schedule(-3);
  assert.equal((await db.query("SELECT count(*)::int n FROM app.b136_rent_admissions WHERE org_id=$1 AND event_id=$2", [ORG_ID,event])).rows[0].n, 0);
+ assert.equal((await db.query("SELECT count(*)::int n FROM app.b136_rent_event_owners WHERE org_id=$1 AND event_id=$2", [ORG_ID,event])).rows[0].n, 1);
+ await db.query("UPDATE organizations SET feature_flags=feature_flags-'brand_v3' WHERE id=$1",[ORG_ID]);
  assert.equal(await claimRentPushes(at(-3), env), 0);
+ assert.deepEqual(await claims(event),[]);
+});
+
+test("B136 earlier local non-approved offset does not block the approved due occurrence", async () => {
+ await enableAll();
+ await setFlag("handoff_notifications_v3",{enabled:true,allowed_org_ids:[ORG_ID]});
+ await db.query(`UPDATE organizations SET feature_flags=feature_flags || '{"brand_v2":true,"brand_v3":true}'::jsonb WHERE id=$1`,[ORG_ID]);
+ await db.query("UPDATE reminder_rules SET offsets_days=ARRAY[-5,-3,0]::smallint[] WHERE org_id=$1 AND event_type='rent_due'",[ORG_ID]);
+ const early=await schedule(-5);
+ const due=await schedule(-3);
+ assert.notEqual(early,due);
+ assert.deepEqual((await db.query("SELECT event_id::text FROM app.b136_rent_admissions WHERE org_id=$1 AND invoice_id=$2",[ORG_ID,rent.invoice])).rows,[{event_id:due}]);
+ assert.equal((await db.query("SELECT count(*)::int n FROM app.b136_rent_event_owners WHERE org_id=$1 AND event_id=ANY($2::uuid[])",[ORG_ID,[early,due]])).rows[0].n,2);
+ // A changed due date cannot produce a second approved occurrence for the same recipient/kind.
+ rent.due=(await db.query("UPDATE invoices SET due_date=due_date+1 WHERE org_id=$1 AND id=$2 RETURNING due_date::text",[ORG_ID,rent.invoice])).rows[0].due_date;
+ await schedule(-3);
+ assert.equal((await db.query("SELECT count(*)::int n FROM app.b136_rent_admissions WHERE org_id=$1 AND invoice_id=$2",[ORG_ID,rent.invoice])).rows[0].n,1);
+});
+
+test("B136 unknown LINE expiry closes durable status after preference and gate OFF without adding Email",async()=>{
+ await enableAll();
+ await setFlag("handoff_notifications_v3",{enabled:true,allowed_org_ids:[ORG_ID]});
+ await setFlag("line_tenant_portal",{enabled:true,allowed_org_ids:[ORG_ID]});
+ const previous=process.env.BRAND_V2;
+ try{
+  process.env.BRAND_V2="true";
+  await db.query(`UPDATE organizations SET feature_flags=(feature_flags-'brand_v2')||'{"brand_v3":true}'::jsonb WHERE id=$1`,[ORG_ID]);
+  await link(rent.contact,rent.user);
+  rent.due=(await db.query(`UPDATE invoices i SET due_date=(clock_timestamp() AT TIME ZONE o.timezone)::date-1
+   FROM organizations o WHERE o.id=i.org_id AND i.org_id=$1 AND i.id=$2 RETURNING i.due_date::text`,[ORG_ID,rent.invoice])).rows[0].due_date;
+  const event=await schedule(1);
+  const transport=capture(["timeout"]);
+  await runV3RentPushes(ORG_ID,new Date(),transport,resolver,{...env,BRAND_V2:"true"},{timeoutMs:50});
+  const [claim]=await claims(event);
+  assert.ok(claim);assert.equal(transport.calls.length,1);
+  await forceDeadline(claim.claim_id);
+  await setFlag("line_push",{enabled:false,allowed_org_ids:[]});
+  await setFlag("handoff_notifications_v3",{enabled:false,allowed_org_ids:[]});
+  assert.equal(await expireLinePushes(ORG_ID,{...env,BRAND_V2:"true"}),1);
+  assert.equal((await db.query("SELECT status FROM app.b033_push_reservations WHERE claim_id=$1",[claim.claim_id])).rows[0].status,"expired");
+  const evidence=await svc(null,async c=>{
+   await c.query("SELECT set_config('app.active_org_id',$1,true)",[ORG_ID]);
+   return (await c.query("SELECT * FROM app.b136_status($1,$2,$3,'rent_overdue')",[ORG_ID,rent.invoice,rent.contact])).rows[0];
+  });
+  assert.deepEqual({sent:evidence.line_sent,pending:evidence.pending},{sent:false,pending:false});
+  assert.equal(await emailAttempts(claim.notification_id),0);
+ }finally{if(previous===undefined)delete process.env.BRAND_V2;else process.env.BRAND_V2=previous;}
 });
 
 for (const scenario of ["both", "line_only", "email_only", "neither", "quota"] as const) {
