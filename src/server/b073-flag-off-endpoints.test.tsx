@@ -2355,7 +2355,7 @@ test("B005 #324 co-tenant portal flag OFF and failed lookup stop at the eligibil
   const issueGate = issue.indexOf("portalTenantPartyAllowedOn(client",issueStart);
   assert.ok(issueGate>issueStart && issueGate<issue.indexOf("const login = ",issueStart),
     "co-tenant issue must use the default-off eligibility gate before business work");
-  const gate = compile(read("src/server/portal-tenant-gate.ts"), {});
+  const gate = compile(read("src/server/portal-tenant-gate.ts"), {}) as unknown as typeof import("./portal-tenant-gate");
   for (const failure of [false, true]) {
     const calls: string[] = [];
     const c = { query: async (sql: string, params: unknown[]) => {
@@ -2364,7 +2364,7 @@ test("B005 #324 co-tenant portal flag OFF and failed lookup stop at the eligibil
       assert.match(sql, /lp\.role='primary' OR \(lp\.role='co_tenant' AND o\.feature_flags->'cotenant_portal_invite'='true'::jsonb\)/);
       if (failure) throw new Error("fixture lookup failure");
       return { rows: [] };
-    } };
+    } } as unknown as Pick<import("pg").Client,"query">;
     if (failure) await assert.rejects(gate.portalTenantPartyAllowedOn(c,"org","lease","contact"));
     else assert.equal(await gate.portalTenantPartyAllowedOn(c,"org","lease","contact"),false);
     assert.equal(calls.length,1);
