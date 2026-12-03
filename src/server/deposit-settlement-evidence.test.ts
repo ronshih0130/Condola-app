@@ -6,7 +6,7 @@ import { attachEvidence, changeEvidence } from "./deposit-settlement";
 import { captureHandoverBeforeDemoReset } from "./handover-demo-reset";
 import type { Session } from "./types";
 const id = "10000000-0000-4000-8000-000000000001";
-const session = { kind: "staff", role: "accountant", orgId: id, liveOrgId: id, sessionId: id, userId: id, environment: "live" } as Session;
+const session = { kind: "staff", role: "manager", orgId: id, liveOrgId: id, sessionId: id, userId: id, environment: "live" } as Session;
 const target = { leaseId: id, settlementId: id, lineId: id, intentId: id };
 const path = `org/${id}/settlements/${id}/lines/${id}/${id}/sealed`;
 const bytes = Buffer.from("%PDF-test");

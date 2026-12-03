@@ -86,8 +86,13 @@ function validateLine(form: Form<typeof ds.addOrUpdateLine>): R3moFailure | null
 export async function r3moAction(input: Session, readInput: () => Promise<R3moCommand>, deps: R3moDeps = {}) {
  if (!await r3moEnabled(input, deps)) return failure('disabled');
  try {
-  const s = await admission(input), command = await readInput(), g = deps.gateways ?? {};
+  let s = await admission(input);
+  const command = await readInput(), g = deps.gateways ?? {};
   if (!command || typeof command !== 'object') return failure('invalid');
+  if (command.action !== 'picker') {
+   s = await guardEffectiveSession(s, 'leases.edit');
+   assertPerm(s, 'leases.edit');
+  }
   if (command.action === 'saveDraft') {
    if (!Array.isArray(command.lines) || command.lines.length === 0 || command.lines.length > 100) return failure('invalid');
    // Caller retains each original requestId and expectedRevision on retry. Once saved, carry the returned

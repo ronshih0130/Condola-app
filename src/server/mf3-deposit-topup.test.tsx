@@ -178,7 +178,7 @@ test("writer: staff only; invalid input never reaches the gateway; statuses map;
   for (const bad of [{ amountMinor: "0" }, { amountMinor: "1.5" }, { amountMinor: "1000000000000001" }, { receivedOn: tomorrowAnywhere }, { receivedOn: "2026-02-30" }, { requestId: "x" }, { note: "x".repeat(501) }, { settlementId: "x" }])
     assert.deepEqual(await recordDepositTopup(staff, { ...input, ...bad }, { v3: async () => true, transaction: never }), { ok: false, reason: "invalid" }, JSON.stringify(bad));
   const seen: { sql: string; args?: unknown[] }[] = [];
-  const ok = await recordDepositTopup({ ...staff, role: "accountant" }, input, { v3: async () => true,
+  const ok = await recordDepositTopup({ ...staff, role: "manager" }, input, { v3: async () => true,
     transaction: client({ status: "recorded", topupId: E1, replayed: false, paidMinor: "350000", overMinor: "50000", owedMinor: "300000" }, seen) });
   assert.deepEqual(ok, { ok: true, paidMinor: "350000", overMinor: "50000", replayed: false });
   assert.deepEqual(seen[2].args, [ORG, "live"]);
@@ -194,6 +194,15 @@ test("writer: staff only; invalid input never reaches the gateway; statuses map;
   assert.deepEqual(await recordDepositTopup(staff, input, { v3: async () => true, transaction: deny }), { ok: false, reason: "forbidden" });
   const boom = (async () => { throw new Error("connection reset"); }) as never;
   assert.deepEqual(await recordDepositTopup(staff, input, { v3: async () => true, transaction: boom }), { ok: false, reason: "failed" });
+});
+
+test("1124b #320: an accountant (pay.record, no leases.edit) cannot record a top-up; nothing reaches the gateway", async () => {
+  const input = { leaseId: LEASE, settlementId: SETTLE, requestId: "00000000-0000-4000-8000-0000000000f2", amountMinor: "1000", receivedOn: "2026-11-05", note: "" };
+  const seen: { sql: string; args?: unknown[] }[] = [];
+  const out = await recordDepositTopup({ ...staff, role: "accountant" }, input, { v3: async () => true,
+    transaction: client({ status: "recorded", topupId: E1, replayed: false, paidMinor: "1000", overMinor: "0", owedMinor: "1000" }, seen) });
+  assert.deepEqual(out, { ok: false, reason: "forbidden" });
+  assert.equal(seen.some(c => /b011_record_topup/.test(c.sql)), false);
 });
 
 test("wiring: pages exist only under brand_v3; the action checks consent; nothing outbound; touch targets ≥44px", () => {

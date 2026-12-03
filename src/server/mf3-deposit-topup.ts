@@ -15,7 +15,7 @@ import { bigintMinor, latestLocalToday, TOPUP_MAX_MINOR, TOPUP_NOTE_MAX, topupDa
  * Money (design note r4-s1b, Ron PR-071): owedMinor = max(0, (T − D) + recorded refunds), paidMinor = recorded top-ups,
  * owed − paid = the remaining 應補. Each entry is capped at TOPUP_MAX_MINOR; the running total is bounded only by bigint
  * (B011-R12/R14).
- * Recording is pay.record (admin, manager, accountant); the tenant and the owner read the same version.
+ * Recording requires both pay.record and leases.edit; the tenant and the owner read the same version.
  * No payment method is taken or stored, and nothing is sent outside the app.
  */
 export type TopupEntry = { id: string; amountMinor: string; receivedOn: string };
@@ -111,9 +111,11 @@ export async function depositTopupView(input: Session, leaseId: string, deps: De
 /** MGT-151-AC1/AC3/AC4/AC5. Over 應補 still saves (the sheet asks first); a retry with the same requestId replays. */
 export async function recordDepositTopup(input: Session, form: TopupInput, deps: Deps = {}): Promise<TopupResult> {
   try {
-    const session = await admit(input, deps);
+    let session = await admit(input, deps);
     if ("state" in session) return { ok: false, reason: session.state };
     if (session.kind !== "staff") return { ok: false, reason: "forbidden" };
+    session = await guardEffectiveSession(session, "leases.edit");
+    assertPerm(session, "leases.edit");
     const note = typeof form?.note === "string" ? form.note.trim() : "";
     if (!form || !uuid(form.leaseId) || !uuid(form.settlementId) || !uuid(form.requestId)
       || !str(form.amountMinor) || !/^[1-9][0-9]{0,15}$/.test(form.amountMinor) || BigInt(form.amountMinor) > MAX_MINOR
