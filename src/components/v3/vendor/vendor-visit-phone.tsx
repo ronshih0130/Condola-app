@@ -18,7 +18,11 @@ export function PhoneAgreementDialog({scope,timezone,slots,nowIso,prefill,subjec
  const valid=Boolean(start&&days.some(d=>d.day===day)&&confirmed);
  const blocked=busy||locked;
  function open(){
-  if(disabled||blocked||opened||ctl.current?.pending)return;
+  if(disabled||busy||opened)return;
+  // A closed dialog may be restored, but an exact pending request must not
+  // reset the existing form or controller.
+  if(ctl.current?.pending){setLocked(true);setOpened(true);onOpenChange?.(true);return;}
+  if(locked)return;
   const picked=prefill&&days.some(d=>d.day===prefill.day)?prefill:null;
   setDay(picked?.day??"");setTime(picked?.time??"");setOther(Boolean(picked&&!visitButtons(picked.day,slots).includes(picked.time)));
   setConfirmed(false);setFailed(false);setLocked(false);ctl.current=null;setOpened(true);onOpenChange?.(true);
@@ -35,7 +39,7 @@ export function PhoneAgreementDialog({scope,timezone,slots,nowIso,prefill,subjec
   if(result==="invalid"||result==="retry")setFailed(true);
  }
  return <>
-  <button type="button" className="v-case-text b095-phone-trigger" onClick={open} disabled={disabled||blocked||opened||!days.length}>{copy.phoneTitle}</button>
+  <button type="button" className="v-case-text b095-phone-trigger" onClick={open} disabled={disabled||busy||opened||!days.length}>{copy.phoneTitle}</button>
   {opened?<div className="b095-phone-dialog" role="dialog" aria-labelledby={`${id}-title`} data-testid="b095-phone-dialog">
     <h3 id={`${id}-title`}>{copy.phoneTitle}</h3>{subject?<p>{subject}</p>:null}
     <form onSubmit={e=>{e.preventDefault();void save();}}>
@@ -55,7 +59,7 @@ export function PhoneAgreementDialog({scope,timezone,slots,nowIso,prefill,subjec
       onChange={e=>setConfirmed(e.target.checked)} /> {copy.phoneConfirm}</label>
      {failed?<p role="alert">{copy.unavailable}</p>:null}
      <div className="b095-phone-actions">
-      <button type="button" className="v-case-text" disabled={blocked} onClick={()=>{setOpened(false);onOpenChange?.(false);}}>{copy.cancel}</button>
+      <button type="button" className="v-case-text" disabled={blocked} onClick={()=>{if(blocked||ctl.current?.pending)return;setOpened(false);onOpenChange?.(false);}}>{copy.cancel}</button>
       <button type="submit" className="v-token-primary" disabled={!valid||busy}>{failed?copy.retry:copy.phoneSave}</button>
      </div>
     </form>
