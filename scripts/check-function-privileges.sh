@@ -1017,6 +1017,24 @@ BEGIN
   END LOOP;
  END LOOP;
 END $b095_visit$;
+-- B118: append-only slot evidence, no app-role table access, helper private.
+DO $b118$
+DECLARE f record; role_name text; table_name text:='app.b118_slot_agreements';
+BEGIN
+ SELECT * INTO STRICT f FROM pg_proc WHERE oid='app.b118_slot_match(uuid,uuid,timestamptz)'::regprocedure;
+ IF NOT f.prosecdef OR f.proconfig IS NULL OR NOT EXISTS(SELECT 1 FROM unnest(f.proconfig) cfg WHERE cfg LIKE 'search_path=%')
+  OR EXISTS(SELECT 1 FROM aclexplode(CASE WHEN cardinality(coalesce(f.proacl,acldefault('f',f.proowner)))>0
+   THEN coalesce(f.proacl,acldefault('f',f.proowner)) ELSE NULL::aclitem[] END) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
+ THEN RAISE EXCEPTION 'B118 helper config/ACL'; END IF;
+ IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=table_name::regclass) THEN RAISE EXCEPTION 'B118 table RLS off'; END IF;
+ FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+  IF has_function_privilege(role_name,f.oid,'EXECUTE')
+   OR has_table_privilege(role_name,table_name,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+   OR has_any_column_privilege(role_name,table_name,'SELECT,INSERT,UPDATE,REFERENCES')
+  THEN RAISE EXCEPTION 'B118 privilege mismatch: %',role_name; END IF;
+ END LOOP;
+END $b118$;
+
 -- B-102 INV-ROOM: the new room-issue gateway and the replaced B2 invite functions stay service-only definers.
 DO $b102_invites$
 DECLARE signature text; fn record;

@@ -29,6 +29,8 @@ const VENDOR_BLOCKERS: readonly VendorBlocker[] = ["no_version", "no_choice", "a
 export type VendorVisit = {
   choice: "home" | "authorised_entry" | null; slots: SlotKind[]; state: VisitState; start: string | null;
   phoneAgreed: boolean; timezone: string; blocker: VendorBlocker | null;
+  /** True only when the separately reviewed V3 slot-agreement schema exists. */
+  autoAgreementSupported?: true;
 };
 /** RV-MGR data. */
 export type StaffVisit = {
@@ -168,9 +170,12 @@ async function gateway(run: () => Promise<unknown>, denied: FlowError): Promise<
 /** null: OFF, not admitted, not accepted, closed or work not allowed (the page 404s, as for an unknown link). */
 export async function loadVendorVisit(token: string): Promise<VendorVisit | null> {
   if (!vendorTokenAcceptable(token)) return null;
-  const raw = await svc(null, async client => (await client.query<{ r: unknown }>(
-    "SELECT app.b095_vendor_visit($1,$2) AS r", [hashVendorToken(token), brandV2Enabled()])).rows[0]?.r ?? null);
-  return raw === null ? null : parseVendorVisit(raw);
+  const row = await svc(null, async client => (await client.query<{ r: unknown; b118_installed: boolean }>(
+    "SELECT app.b095_vendor_visit($1,$2) AS r, to_regprocedure('app.b118_slot_match(uuid,uuid,timestamptz)') IS NOT NULL AS b118_installed",
+    [hashVendorToken(token), brandV2Enabled()])).rows[0]);
+  if (row?.r == null) return null;
+  const parsed = parseVendorVisit(row.r);
+  return row.b118_installed === true ? { ...parsed, autoAgreementSupported: true } : parsed;
 }
 
 /** 送出時間 (VEN-27-AC2). Throws FlowError("errors.notFound") when the bearer is not admitted (nothing written). */

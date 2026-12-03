@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261203130000_b118_auto_slot_agreement.sql": {
+    addOnly: false,
+    reason: "B118 / approved Round 8 TEN-56-AC8 and VEN-27-AC5: new private immutable slot-agreement evidence and hash-pinned replacements of B095 proposal record and B088 single time-state rule. No fabricated tenant accepted event, no backfill, no outbound delivery or flag activation. Existing phone/out-of-slot and change-request paths remain.",
+  },
   "supabase/migrations/20261203090000_1124b_320_settlement_dual_authorize.sql": {
     addOnly: false,
     reason: "1124b #320, Ron 2026-12-02 Split by duty: CREATE OR REPLACE of seven existing settlement terms writers (app.b011_open, app.b011_edit_draft, app.b011_send 12-arg, app.b011_prepare_evidence_upload, app.b011_evidence_bytes, app.b011_attach_evidence, app.b011_change_evidence), each identical to its current body plus one b017_authorize leases.edit check after admission. Not add-only: rewrites existing function behavior (an accountant with pay.record only is now refused). Same signatures, owners, ACLs, search_path and lock settings; refund/top-up writers, readers, b011_admit and the empty-table abort unchanged; no table, grant, flag, data or outbound change.",

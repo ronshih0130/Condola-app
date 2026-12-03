@@ -53,7 +53,7 @@ export function VendorVisitTimeForm({token,visit,nowIso,autoAgree}:Props) {
       </fieldset>:null}
       {start&&!inside?<div className="v-visit-reason">{copy.outside}<label className="v-case-field" htmlFor={`${id}-reason`}>{copy.reason}
         <textarea className="v-case-input" id={`${id}-reason`} value={reason} disabled={blocked} onChange={e=>setReason(e.target.value)} /></label><p className="v-case-help">{copy.reasonHelp}</p></div>:null}
-      {start&&inside&&autoAgree?<p className="v-case-help">{copy.inside}</p>:null}
+      {start&&inside&&autoAgree&&Date.parse(start)>Date.parse(nowIso)?<p className="v-case-help">{copy.inside}</p>:null}
       {day&&time&&!start?<p role="alert">{copy.invalid}</p>:null}
       {failed?<p role="alert" data-testid="b095-visit-save-failed">{copy.unavailable}</p>:null}
       <button className="v-token-primary v-case-block" type="submit" disabled={!valid||busy}>{failed?copy.retry:copy.submit}</button>

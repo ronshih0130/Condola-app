@@ -35,7 +35,7 @@ export default async function VendorCaseTimePage({ params }: { params: Promise<{
   const prefs = await requestPrefs();
   const loginEntry = await vendorLineEntryEnabled(token, true) ? <VendorLineMatchEntry token={token} /> : null;
   const view = <><CaseStyles /><div className="v-token-lead"><h1>{vendorCloseCopy(prefs.locale).timeTitle}</h1></div>
-    {canPick && visit ? <VendorVisitTimeForm token={token} visit={visit} nowIso={new Date().toISOString()} autoAgree={false} /> : null}
+    {canPick && visit ? <VendorVisitTimeForm token={token} visit={visit} nowIso={new Date().toISOString()} autoAgree={visit.autoAgreementSupported===true} /> : null}
     <VendorTimeCard locale={prefs.locale} phone={phone?.phone ?? null} /></>;
   return <VendorTokenShell locale={prefs.locale} context={brand} loginEntry={loginEntry}
     title={job.title} address={job.address} window={job.window} status="" reported={false} canReport={false} caseView={view}>

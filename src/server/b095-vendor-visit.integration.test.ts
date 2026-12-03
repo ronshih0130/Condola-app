@@ -30,7 +30,9 @@ const admin: Session = { userId: USERS.admin, sessionId: randomUUID(), orgId: OR
 let currency = "", minorUnit = 0, tenantSession = "";
 let lease: { id: string; property: string; unit: string | null; room: string | null; contact: string; user: string; phone: string; name: string };
 const brandEnv = process.env.BRAND_V2;
-const T1 = "2026-12-05T02:00:00.000Z", T2 = "2026-12-06T06:00:00.000Z";
+// Spec-Change B118: the original S1 question tests explicitly use outside
+// slot hours; their acceptance/change/concurrency assertions remain intact.
+const T1 = "2026-12-05T14:00:00.000Z", T2 = "2026-12-06T15:00:00.000Z";
 type Fixture = { ticket: string; job: string; token: string; contact: string; version: string | null };
 
 async function setPlatform(key: string, value: unknown, client: Q = db) {
@@ -268,13 +270,38 @@ test("VEN-27-AC2 / TEN-56-AC3: 送出時間 writes one vendor_proposed row the t
   assert.deepEqual([seen.state, seen.appointment_id, new Date(seen.start).toISOString(), seen.end], ["question", id, T1, null]);
   assert.equal(JSON.stringify(seen).includes("只有週末"), false, "the reason is not shown to the tenant (R4)");
   assert.deepEqual(await loadVendorVisit(f.token), { choice: "home", slots: ["weekday_day", "weekend"], state: "question",
-    start: (await loadVendorVisit(f.token))!.start, phoneAgreed: false, timezone: seen.timezone, blocker: null });
+    start: (await loadVendorVisit(f.token))!.start, phoneAgreed: false, timezone: seen.timezone, blocker: null, autoAgreementSupported: true });
   assert.equal((await respond(f.ticket, id, "accepted")).status, "recorded");
   seen = await tenantVisit(f.ticket);
   assert.equal(seen.state, "agreed");
   const v = (await loadVendorVisit(f.token))!;
   assert.deepEqual([v.state, v.phoneAgreed], ["agreed", false]);
   assert.deepEqual(await outbound(), out, "R10: nothing outbound");
+});
+
+test("B118 inside current tenant slot agrees once without a fabricated tenant acceptance",async()=>{
+ const f=await fixture();
+ const before=await outbound();
+ const start=(await db.query(`SELECT ((((clock_timestamp() AT TIME ZONE pr.timezone)::date+1)+time '10:00') AT TIME ZONE pr.timezone) AS start
+  FROM public.maintenance_tickets t JOIN public.properties pr ON pr.org_id=t.org_id AND pr.id=t.property_id WHERE t.org_id=$1 AND t.id=$2`,
+  [ORG_ID,f.ticket])).rows[0].start.toISOString() as string;
+ const request=randomUUID();
+ const id=recorded(await propose(f,start,null,request));
+ const evidence=(await db.query("SELECT slot_kind,agreed_start FROM app.b118_slot_agreements WHERE org_id=$1 AND appointment_id=$2",[ORG_ID,id])).rows;
+ assert.equal(evidence.length,1);
+ assert.ok(["weekday_day","weekend"].includes(evidence[0].slot_kind));
+ assert.equal(evidence[0].agreed_start.toISOString(),start);
+ assert.equal((await tenantVisit(f.ticket)).state,"agreed");
+ assert.equal((await loadVendorVisit(f.token))?.phoneAgreed,false);
+ assert.equal((await loadVendorVisit(f.token))?.autoAgreementSupported,true);
+ assert.equal((await db.query("SELECT count(*)::int n FROM app.b088_time_responses WHERE org_id=$1 AND appointment_id=$2",[ORG_ID,id])).rows[0].n,0);
+ const replay=await propose(f,start,null,request);
+ assert.equal(replay.status,"recorded");
+ if(replay.status==="recorded")assert.equal(replay.appointmentId,id);
+ assert.equal((await db.query("SELECT count(*)::int n FROM app.b118_slot_agreements WHERE org_id=$1 AND appointment_id=$2",[ORG_ID,id])).rows[0].n,1);
+ assert.equal((await respond(f.ticket,id,"change_requested",["weekday_evening"])).status,"recorded");
+ assert.equal((await tenantVisit(f.ticket)).state,"waiting");
+ assert.deepEqual(await outbound(),before);
 });
 
 test("VEN-27-AC3 / MGT-146-AC2: a phone-recorded time (vendor or staff) is agreed at once; 可以 is refused, 換個時間 still works", async () => {
