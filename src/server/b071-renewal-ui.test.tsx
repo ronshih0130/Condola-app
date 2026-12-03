@@ -322,7 +322,8 @@ test('hub #234 (a): tenant 要續約, owner on 租金不降就交給管理方, n
   assert.doesNotMatch(out, /兩方都要續約：|<h2>接下來|建立續約租約<\/button>|新租金比現在低/);
   assert.doesNotMatch(render(state({ owners: [conditional] }, { canWrite: false })), /依屋主的規則/, 'P-ACC: no editor, no line');
   assert.doesNotMatch(render(state({ owners: [ownerRule] })), /依屋主的規則|新租金比現在低/, 'delegate_notify: no conditional lines');
-  assert.match(render(state({ owners: [conditional] }), 'en'), /Under the owner&#x27;s rule, it is left to the manager if the new rent is not lower than now\. Enter the new terms first\./);
+  // Spec-Change: copy audit E2
+  assert.match(render(state({ owners: [conditional] }), 'en'), /Under the owner&#x27;s rule, it is left to the property management company if the new rent is not lower than now\. Enter the new terms first\./);
 });
 
 test('hub #234 (b): saved new rent lower than now → owner stays 尚未決定; the approved line sits above 記下意向 / 在訊息問; no skip button; not lower → 依授權規則', () => {

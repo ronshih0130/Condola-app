@@ -58,7 +58,8 @@ test("R1-BANK labels/actions, exactly one solid primary, counts and upload scope
   assert.match(html, /<option value="roc">民國（例如 115\/11\/01）<\/option>/);
   const english = renderToStaticMarkup(<View data={{ ...ready, rows }} locale="en" />);
   assert.match(english, /<option value="iso">YYYY-MM-DD<\/option>/);
-  assert.match(english, /<option value="roc">ROC\/MM\/DD<\/option>/);
+  // Spec-Change: copy audit Ruling 3 E13 — English names the ROC (Minguo) calendar with an example, never bare "ROC".
+  assert.match(english, /<option value="roc">ROC \(Minguo\) calendar \(115\/01\/05 = January 5, 2026\)<\/option>/);
   // Spec-Change: hub tone-formal-r16.md § 第 16b 輪 (Ron 2026-11-30 「A 全部照建議改 (Recommended)」): pre-r16 3.0 strings, built pages too.
   for (const text of ["5 月銀行明細共 42 筆，36 筆已對帳，4 筆待你查看。", "三項皆相符，尚未確認", "有 2 筆可能", "同一天同金額有 2 筆", "沒有對得上的帳單", "確認配對", "不是此筆", "選一筆", "手動配對", "本組織未封存帳戶，不限月份。", "Synthetic memo", "INV-1", "2030-04"]) assert.ok(html.includes(text), text);
   assert.equal((html.match(/class="btn pri"/g) ?? []).length, 1);

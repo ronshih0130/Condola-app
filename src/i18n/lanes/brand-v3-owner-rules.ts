@@ -27,7 +27,7 @@ const copy = {
   },
   en: {
     title: "Delegation rules",
-    repairs: "Repairs",
+    repairs: "Maintenance",
     renewal: "Renewals",
     limit: (property: string, amount: string) => `${property} · repair directly up to ${amount}`,
     regional: (property: string, amount: string) => `${property} · Not set yet; using the default: repair directly up to ${amount}`,
@@ -36,8 +36,8 @@ const copy = {
     edit: "Edit",
     set: "Set",
     rules: {
-      delegate_notify: "Leave it to the manager, just let me know",
-      delegate_unless_lower: "Leave it to the manager unless the rent goes down; ask me then",
+      delegate_notify: "Leave it to the property management company, just let me know",
+      delegate_unless_lower: "Leave it to the property management company unless the rent goes down; ask me then",
       ask_every_time: "Ask me every time",
     },
     note: (company: string) => `${company} will be told about any change, and it is kept on record.`,

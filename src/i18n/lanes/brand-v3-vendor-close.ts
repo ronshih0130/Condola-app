@@ -22,7 +22,7 @@ const copy = {
     afterPhotos: "After photos",
     atLeastOne: "At least one",
     note: "Notes (optional)",
-    closeLine: "Sending closes the job and the tenant sees \"Completed\". {company} can reopen it within 7 days.",
+    closeLine: "Sending closes the work order and the tenant sees \"Completed\". {company} can reopen it within 7 days.",
     submit: "Send completion",
     cancel: "Cancel",
     timeTitle: "Set a time",

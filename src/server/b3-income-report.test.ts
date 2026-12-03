@@ -97,7 +97,8 @@ test("export uses all rows in one snapshot and revalidates current native member
 
 test("CSV exact lines/totals, formula escaping, multiline quoting, large integers, no currency conversion", () => {
   const csv = incomeReportCsv(ready, "en");
-  assert.equal(csv, '\uFEFF"Section","Date","Item","Property","Owner","Currency","Amount","Source","Income","Expenses","Net","Deposits","Rent received in advance","Prepayments","Payment date","Lease","Service month"\r\n'
+  // Spec-Change: copy audit E6
+  assert.equal(csv, '\uFEFF"Section","Date","Item","Property","Owner","Currency","Amount","Source","Income","Expenses","Net","Security deposits","Rent received in advance","Prepayments","Payment date","Lease","Service month"\r\n'
     + `"Expenses","2030-05-01","'=SUM(1,2)","Synthetic, ""property""","'@owner","TWD","90071992547409.93","${id(7)}",,,,,,,"","",""\r\n`
     + '"Total",,"Total",,,"TWD",,,"1000.00","320.00","680.00","10.00","0.00","0.00",,,\r\n');
   assert.equal(reportMajor("-9007199254740993"), "-90071992547409.93");

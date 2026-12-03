@@ -2,7 +2,7 @@ import type { Locale } from "../index";
 
 const copy = {
   "zh-TW": { m: "管理方", t: "租客", o: "屋主", v: "廠商", account: "{role}：{name}" },
-  en: { m: "Manager", t: "Tenant", o: "Owner", v: "Vendor", account: "{role}: {name}" },
+  en: { m: "Property management company", t: "Tenant", o: "Owner", v: "Vendor", account: "{role}: {name}" },
 };
 
 export function brandV3Copy(locale: Locale) {
@@ -116,8 +116,8 @@ const todayCopy = {
     partyTenant: "tenants", partyOwner: "owners", partyVendor: "vendors", partyManager: "the management team", partyLast: " and ",
     rentals: "Rentals and leases", checked: "{areas} have been checked. Nothing needs action.",
     confirm: "Confirm payment", vacant: "Find a new tenant", renewal: "Ask about renewal", early: "Find a tenant early",
-    yourStep: "Your turn · {step}", reReport: "Waiting for the tenant{name} to report again", overdueTurn: "Waiting for the tenant{name} to pay",
-    reported: "Reported · awaiting confirmation", vacantBadge: "Vacant", earlyBadge: "Available soon",
+    yourStep: "Your turn · {step}", reReport: "Waiting for the tenant{name} to submit payment details again", overdueTurn: "Waiting for the tenant{name} to pay",
+    reported: "Payment details submitted · awaiting confirmation", vacantBadge: "Vacant", earlyBadge: "Available soon",
     vacantDays: "Vacant for {days} days", vacantRent: "Missing {amount} per month",
     renewalDate: "Lease ends {date}", renewalDays: "Ends in {days} days", departureDate: "Moving out {date}", overdueRent: "Rent for month {month}, {amount}", overdueOpen: "Overdue, unpaid {amount}", declined: "{name} is not renewing",
     overdue: "{days} days overdue", more: "See all {count} items",
@@ -130,7 +130,7 @@ const todayCopy = {
     whyDeclined: "The vendor declined", whyLink: "The vendor's link no longer works",
     reply: "Reply", replyTitle: "Waiting for your reply", replyLine: "{count} messages · longest {wait}", waitHours: "{count} hours", waitDays: "{count} days",
     bank: "Reconcile", bankTitle: "Bank reconciliation", bankLine: "{count} bank lines not matched yet",
-    monthClose: "Close the month", monthCloseTitle: "Month-close", monthCloseLine: "Month {month} not closed yet · {count} owners waiting for statements",
+    monthClose: "Close the month", monthCloseTitle: "Month-close", monthCloseLine: "Month {month} not closed yet · {count} owners waiting for owner statements",
     confirmCostSummary: "Check {count} costs", dispatchSummary: "Dispatch {count} items", reEstimateSummary: "Re-estimate {count} items",
     inProgressSummary: "In progress: {count} items",
     replySummary: "Reply to {count} messages", bankSummary: "Reconcile {count} lines", monthCloseSummary: "Close {count} month",
@@ -165,7 +165,7 @@ export function brandV3SnoozeCopy(locale: Locale): SnoozeCopy { return snoozeCop
 // OV-SH-PHONE / OV-SH-NONAME. Owner navigation; 總覽 is the OWN-27-AC5 tab (B-062 O-OVW).
 const ownerShellCopy = {
   "zh-TW": { home: "首頁", overview: "總覽", statements: "月報", context: "{name} 你好｜管理方：{company}", contextNoName: "管理方：{company}" },
-  en: { home: "Home", overview: "Overview", statements: "Monthly statements", context: "Hello {name} · Managed by: {company}", contextNoName: "Managed by: {company}" },
+  en: { home: "Home", overview: "Overview", statements: "Owner statements", context: "Hello {name} · Managed by: {company}", contextNoName: "Managed by: {company}" },
 };
 export function brandV3OwnerShellCopy(locale: Locale) { return ownerShellCopy[locale]; }
 
@@ -179,7 +179,7 @@ export function brandV3OwnerStateCopy(locale: Locale) {
 // No drafted supporting sentence; no one-off/other-source proposals.
 export function brandV3OwnerReportCopy(locale: Locale) {
   return locale === "en"
-    ? { rent: "Rent income", title: "Monthly report · {month}", empty: "No monthly reports yet", note: "Opening this report does not constitute confirmation or agreement.", source: "View source", sourceLine: "{n} confirmed payments · {date}" }
+    ? { rent: "Rent income", title: "Owner statement · {month}", empty: "No owner statements yet", note: "Opening this owner statement does not constitute confirmation or agreement.", source: "View source", sourceLine: "{n} confirmed payments · {date}" }
     : { rent: "租金收入", title: "{month} 月月報", empty: "尚無月報", note: "打開月報不構成確認或同意。", source: "查來源", sourceLine: "{n} 筆已確認的繳款・{date}" };
 }
 // O-HOME / O-EST / O-EMPTY / O-STATES, revision 9. FE-OWNEMPTY (2026-11-15) replaces the zero-lead title fallback.
@@ -194,9 +194,9 @@ export function brandV3OwnerHomeCopy(locale: Locale) {
     prompt: "The estimate for {item} is {amount}. Approve it?", property: "Property", item: "Item", vendor: "Vendor",
     description: "Description", version: "Version", versionNumber: "Version {n}",
     emergencyNote: "已緊急處理・仍可核准",
-    note: "This exceeds the management company's threshold. Until you approve, the vendor cannot mark the job as in progress.",
+    note: "This exceeds the property management company's threshold. Until you approve, the vendor cannot mark the work order as in progress.",
     back: "Send back", reason: "Reason", done: "Estimate approved", approvedVersion: "Approved version", amount: "Amount", status: "Status",
-    handoff: "The manager and vendor now see the same version. The vendor can start as agreed.",
+    handoff: "The company and vendor now see the same version. The vendor can start as agreed.",
   } : {
     lead: "{name}，有 {count} 件事項待你處理。", leadNoName: "有 {count} 件事項待你處理。",
     leadEmpty: "{name}，目前沒有待你處理的事項。", // P52 approved by Ron 2026-11-15 20:44 PT (PENDING-RON PR-023)

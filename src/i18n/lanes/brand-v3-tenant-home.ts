@@ -34,7 +34,7 @@ const copy = {
     days: (n: number) => String(n),
   },
   en: {
-    tabs: { home: "Home", pay: "Pay", repair: "Repairs", messages: "Messages", more: "More" },
+    tabs: { home: "Home", pay: "Pay", repair: "Maintenance requests", messages: "Messages", more: "More" },
     context: "Hello {name} · {place}",
     contextNoName: "{place}",
     contextNoPlace: "Hello {name}",
@@ -45,7 +45,7 @@ const copy = {
     paid: "{month} is paid in full.",
     overdue: "{month} rent is unpaid and {days} past due.",
     partial: "{month}: {amount} still to pay.",
-    repairTitle: "Repair · {title}",
+    repairTitle: "Maintenance request · {title}",
     steps: { reported: "Reported", dispatched: "Dispatched", working: "In progress" },
     viewProgress: "View progress",
     readFailed: "This is temporarily unavailable. Please try again.",

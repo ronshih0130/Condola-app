@@ -65,8 +65,10 @@ test("MGT-167-AC2: loading, failure and forbidden render no list empty state", (
 test("MGT-167-AC1: existing locale lane has the approved copy and an English equivalent", () => {
   assert.equal(repairsOpsCopy("zh-TW").filteredEmptyTitle,title);
   assert.equal(repairsOpsCopy("zh-TW").filteredEmptyReason,hint);
-  assert.equal(repairsOpsCopy("en").filteredEmptyTitle,"No matching repairs");
-  assert.equal(repairsOpsCopy("en").filteredEmptyReason,'Select “All” to see all repairs.');
+  // Spec-Change: copy audit E4
+  assert.equal(repairsOpsCopy("en").filteredEmptyTitle,"No matching maintenance requests");
+  // Spec-Change: copy audit E4
+  assert.equal(repairsOpsCopy("en").filteredEmptyReason,'Select “All” to see all maintenance requests.');
 });
 
 import { build } from "esbuild";
