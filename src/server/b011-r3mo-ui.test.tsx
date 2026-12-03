@@ -261,7 +261,7 @@ test('review r1 m3 proof read has scope before admission without writer locks',(
  assert.match(read,/app\.deposit_settlement_records WHERE org_id=p_org AND lease_id=p_lease AND id=p_settlement/);
  assert.match(read,/app\.b011_recheck/);
 });
-for(const scenario of ['correction','replaced','refund','link','restore-limit','picker','upload'] as const)test(`review r1 mounted ${scenario}`,{timeout:120000},async t=>{
+for(const scenario of ['correction','replaced','refund','link','restore-limit','picker','upload','readonly-refresh'] as const)test(`review r1 mounted ${scenario}`,{timeout:120000},async t=>{
  const {code,browser}=await mount();const page=await browser.newPage();t.after(()=>page.close());
  await page.route('**/*',route=>route.request().resourceType()==='document'?route.fulfill({contentType:'text/html',body:'<div id="root"></div>'}):route.abort());
  const mode=scenario==='refund'?'refund':scenario==='correction'?'correction':scenario==='picker'||scenario==='upload'?'picker':'link';
@@ -276,6 +276,20 @@ for(const scenario of ['correction','replaced','refund','link','restore-limit','
  }
  if(scenario==='replaced'){
   await refuse('evidenceLink','stale');await click('移除此檔案');await root.getByRole('button',{name:'查看最新內容'}).waitFor();await advance(true);await click('查看最新內容');await root.getByRole('button',{name:'更正',exact:true}).waitFor();await root.getByText('最新清潔',{exact:true}).waitFor();assert.equal(await root.getByRole('button',{name:'查看最新內容'}).count(),0);
+ }
+ if(scenario==='readonly-refresh'){
+  // A refreshed read-only view must show persisted terms, not the previous editable form's unsaved values.
+  await root.locator('.r3mo-fields input').first().fill('尚未儲存的類別');
+  await refuse('evidenceLink','stale');await click('移除此檔案');
+  await root.getByRole('button',{name:'查看最新內容'}).waitFor();
+  await page.evaluate(()=>{const view=(window as unknown as {serverView:R3moView}).serverView;view.revision='9';view.canEditTerms=false;view.canPickHandover=false;});
+  await click('查看最新內容');
+  await root.getByText('清潔',{exact:true}).waitFor();
+  assert.equal(await root.getByRole('button',{name:'查看最新內容'}).count(),0);
+  assert.equal(await root.getByText('尚未儲存的類別',{exact:true}).count(),0);
+  assert.equal(await root.locator('.r3mo-fields input').count(),0);
+  assert.equal(await root.getByRole('button',{name:'先存草稿',exact:true}).count(),0);
+  assert.equal(await root.getByRole('button',{name:'上傳照片或檔案',exact:true}).count(),0);
  }
  if(scenario==='refund'){
   await click('記錄已退');const dialog=root.getByRole('dialog',{name:'記錄已退'});await dialog.locator('input[inputmode=decimal]').fill('100');await dialog.locator('input[type=date]').fill('2000-01-02');
