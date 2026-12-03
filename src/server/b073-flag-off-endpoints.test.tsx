@@ -530,6 +530,8 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => { calls.push("guard"); return s; } },
     "@/server/brand-v2": { brandV2EnabledForOrg: read("brand_v2", true) },
     "@/server/line/tenant-entry": { tenantLineEntryEnabled: read("line", true) },
+    "@/server/tenant-account": { tenantAccountEntryAllowed: read("account_gate", false) },
+    "@/i18n/tenant-account": { tenantAccountCopy: () => ({homeLink:"帳號與資料"}) },
     "@/server/queries": { tenantLeases: read("leases", [lease]), tenantLeaseMoney: read("lease_money", { lease: { rent: "1", deposit: "2", currency: "TWD", status: "active", place: "P 2F" }, dueMinor: 1, paidMinor: 0, currency: "TWD",
       rentLines: [{ amount: "1" }], depositLines: [], utilityLines: [], otherLines: [] }),
       tenantRepairs: read("repairs", [{ id: TICKET, number: "1", title: "Leak", status: "open", category: "plumbing", created_at: "2026-11-15" }]),
@@ -605,7 +607,9 @@ test("brand_v3 tenant 首頁, 繳款 and layout (B-090): OFF and a throwing look
     const head = await runTenantEntry(read(path), kind, at, fail, read(TENANT_LEASE_LIB));
     assert.equal(head.html, base.html, `${label}: the legacy markup`);
     // /t/pay already read the flag on origin/main (after its lease read); the 首頁 and the layout did not.
-    assert.deepEqual(head.calls.filter(call => call !== "flag"), base.calls.filter(call => call !== "flag"), `${label}: origin/main's reads, in order, plus only the flag lookup`);
+    // B047 Q9: precisely one additional account admission on /t home, independent from brand.
+    assert.equal(head.calls.filter(call=>call==="account_gate").length,path==="src/app/t/page.tsx"?1:0,label);
+    assert.deepEqual(head.calls.filter(call => call !== "flag" && call !== "account_gate"), base.calls.filter(call => call !== "flag"), `${label}: origin/main's reads, in order, plus approved flag lookups`);
     assert.ok(base.calls.filter(call => call === "flag").length <= 1, label);
     assert.equal(head.calls.filter(call => call === "flag").length, 1, label);
     assert.ok(!head.calls.some(call => call.startsWith("read:v3:") || call === "write" || call === "audit" || call === "notFound"), `${label}: ${head.calls.join(",")}`);

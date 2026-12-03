@@ -46,6 +46,7 @@ test("sessions: own only; revoking another session makes it unusable; current an
   const t = await tenant(), other = await tenant();
   const rows = (await as(t.user, () => db.query<{ id: string }>(`SELECT id::text FROM app.b020_my_sessions($1)`, [ORG_ID]))).rows.map((r) => r.id).sort();
   assert.deepEqual(rows, [t.a, t.b].sort());
+  assert.equal((await as(t.user, () => db.query<{allowed:boolean}>(`SELECT EXISTS(SELECT 1 FROM app.b020_my_sessions($1)) AS allowed`, [ORG_ID]))).rows[0].allowed,true);
   assert.equal((await as(t.user, () => db.query(`SELECT app.b020_revoke_session($1,$2,$3) ok`, [ORG_ID, t.b, t.a]))).rows[0].ok, true);
   assert.ok((await db.query(`SELECT revoked_at FROM auth_sessions WHERE id=$1`, [t.b])).rows[0].revoked_at);
   await assert.rejects(as(t.user, () => db.query(`SELECT app.b020_revoke_session($1,$2,$2)`, [ORG_ID, t.a])), code("42501"));
