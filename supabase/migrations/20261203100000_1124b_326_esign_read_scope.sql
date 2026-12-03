@@ -1,8 +1,18 @@
 -- 1124b #326: restrict 3.0 signing metadata to the existing server readers.
 -- Forward-only: the original S3a migration remains immutable.
--- Core S3a predecessors use explicit column allowlists, not table SELECT.
--- Remove an accidental table-level grant without disturbing existing column grants.
-REVOKE SELECT ON public.esign_versions, public.esign_signers FROM PUBLIC, anon, authenticated;
+-- Core S3a predecessors use explicit column allowlists. A table-level REVOKE
+-- would also remove the intended legacy column grants. Fail closed on unexpected
+-- table-level privileges instead; PE must reconcile them separately before apply.
+DO $$
+BEGIN
+  IF has_table_privilege('authenticated', 'public.esign_versions', 'SELECT')
+     OR has_table_privilege('authenticated', 'public.esign_signers', 'SELECT')
+     OR has_table_privilege('anon', 'public.esign_versions', 'SELECT')
+     OR has_table_privilege('anon', 'public.esign_signers', 'SELECT') THEN
+    RAISE EXCEPTION 'Unexpected e-sign table SELECT grant; reconcile ACL before #326';
+  END IF;
+END
+$$;
 REVOKE SELECT (signing_pair, sign_by) ON public.esign_versions FROM PUBLIC, anon, authenticated;
 REVOKE SELECT (identity_method) ON public.esign_signers FROM PUBLIC, anon, authenticated;
 

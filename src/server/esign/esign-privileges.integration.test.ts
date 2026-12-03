@@ -180,10 +180,26 @@ test("1124b #326 catalog: signing metadata and identity-fact privileges stay nar
                          ('public.esign_signers','identity_method')) AS c(relation,column_name)`);
     assert.equal(columns.rowCount, 6);
     for (const r of columns.rows) assert.equal(r.allowed, false, `${r.role_name} ${r.relation}.${r.column_name}`);
-    const legacy = await client.query<{ allowed: boolean }>(`
-      SELECT has_column_privilege('authenticated', c.relation, c.column_name, 'SELECT') AS allowed
-      FROM (VALUES ('public.esign_versions','id'), ('public.esign_signers','version_id')) AS c(relation,column_name)`);
-    assert.deepEqual(legacy.rows.map(r => r.allowed), [true, true]);
+    const tables = await client.query<{ allowed: boolean }>(`
+      SELECT has_table_privilege(r.role_name, t.relation, 'SELECT') AS allowed
+      FROM (VALUES ('anon'), ('authenticated')) AS r(role_name)
+      CROSS JOIN (VALUES ('public.esign_versions'), ('public.esign_signers')) AS t(relation)`);
+    assert.equal(tables.rowCount, 4);
+    assert.ok(tables.rows.every(r => r.allowed === false));
+    const legacy = await client.query<{ relation: string; column_name: string }>(`
+      SELECT t.relname AS relation, a.attname AS column_name
+        FROM pg_attribute a JOIN pg_class t ON t.oid=a.attrelid JOIN pg_namespace n ON n.oid=t.relnamespace
+       WHERE n.nspname='public' AND t.relname IN ('esign_versions','esign_signers')
+         AND a.attnum>0 AND NOT a.attisdropped
+         AND has_column_privilege('authenticated', t.oid, a.attnum, 'SELECT')`);
+    const allowed = (table: string) => legacy.rows.filter(r=>r.relation===table).map(r=>r.column_name).sort();
+    assert.deepEqual(allowed("esign_versions"), [
+      "id","case_id","status","body","pdf_bytes","content_digest","final_pdf_bytes","final_digest","completed_at",
+      "previous_version_id","supersedes_version_id","replacement_text","retention_until","created_at",
+    ].sort());
+    assert.deepEqual(allowed("esign_signers"), [
+      "version_id","id","party_role","email","email_step_state","email_step_at","signed_at",
+    ].sort());
     // PUBLIC is a pseudo-role; effective privileges above include PUBLIC, and catalog ACLs check it directly.
     const publicMetadata = await client.query<{ allowed: boolean }>(`
       SELECT EXISTS (
