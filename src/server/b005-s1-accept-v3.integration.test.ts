@@ -5,7 +5,7 @@ import { acceptInvite, describeInvite, describeInviteForPage } from "./auth";
 import { query } from "./db";
 import { ORG_ID, USERS } from "./ids";
 import { describeInviteIdentity } from "./invite-identity";
-import { issuePortalInvite, noteTokenInviteAttempt } from "./portal-invite";
+import { hashInviteToken, issuePortalInvite, noteTokenInviteAttempt } from "./portal-invite";
 import { resetAndSeed } from "./seed";
 import type { Session } from "./types";
 
@@ -42,7 +42,7 @@ async function tenantInvite() {
   const issued = await issuePortalInvite(admin(), { kind: "tenant", contactId: row.contact_id, leaseId: row.lease_id, pageId: row.lease_id }, "http://127.0.0.1:43123");
   assert.equal(issued.activated, false);
   if (issued.activated) throw new Error("unexpected activation");
-  return { ...row, token: issued.token, invitationId: issued.invitationId };
+  return { ...row, token: issued.token };
 }
 
 test.before(async () => {
@@ -125,7 +125,7 @@ test("PLT-56-AC1 / #319: revoked, invalid and locked links carry no page context
 
 test("#319 an expired invitation returns state and kind only", async () => {
   const invite = await tenantInvite();
-  await query("UPDATE invitations SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1 AND org_id=$2", [invite.invitationId, ORG_ID]);
+  await query("UPDATE invitations SET expires_at=clock_timestamp()-interval '1 second' WHERE code_hash=$1 AND org_id=$2", [hashInviteToken(invite.token), ORG_ID]);
   assert.deepEqual(await describeInviteForPage(invite.token, meta), { view: { state: "expired", kind: "tenant" }, page: null });
   assert.deepEqual(await describeInvite(invite.token, meta), { state: "expired", kind: "tenant" });
 });
