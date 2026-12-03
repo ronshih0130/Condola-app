@@ -9,7 +9,7 @@ import { attemptKey, attemptLocked, noteAttempt } from "./invite-attempts";
 import { produceNotificationEvent } from "./notification-event-producers";
 import { publicSiteOrigin } from "./signup-gotrue";
 import { assertStaff, type Session } from "./types";
-import { portalTenantPartyAllowedOn } from "./portal-tenant-gate";
+import { lockPortalCotenantFlagOn, portalTenantPartyAllowedOn } from "./portal-tenant-gate";
 
 // Ordinary invites only. Signing references are bound to sign_by by bindPortalInviteForSigning and the DB guard.
 export const PORTAL_INVITE_DAYS = 7;
@@ -368,7 +368,11 @@ export async function issuePortalInvite(
         if (input.kind === "tenant" && !contact.is_tenant) throw new FlowError("errors.notFound");
         if (input.kind === "tenant") {
           // #324: primary remains eligible; co-tenant requires its own strict opt-in.
-          if (!await portalTenantPartyAllowedOn(client, session.orgId, input.leaseId, contact.id, true))
+          // The authenticated party lock remains under RLS. Only the known
+          // organization's boolean opt-in lock uses the existing bounded service-role
+          // helper, then restores authenticated before any subsequent business query.
+          if (!await portalTenantPartyAllowedOn(client, session.orgId, input.leaseId, contact.id, true,
+            () => withServiceRole(client, () => lockPortalCotenantFlagOn(client, session.orgId), "authenticated")))
             throw new FlowError("errors.portalMismatch");
         }
         const login = contact.user_id ? await readLogin(client, contact.user_id) : null;

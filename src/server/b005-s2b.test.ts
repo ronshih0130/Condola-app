@@ -22,10 +22,12 @@ test("MGT-160 PLT-56 S2B-LOCK distinct namespaces and canonical UUID payload",as
 });
 test("MGT-160 PLT-56 S2B-LOCK shared prefix and retained LINE flow ordering",()=>{
   // Spec-Change: approved #324 moves the locked party check into one shared helper; keep exact call order and lock proof.
-  ordered(issuer.slice(issuer.indexOf("export async function issuePortalInvite")),["lockPortalContact(client", "FROM invitations", "FOR UPDATE", "FROM contacts", "FOR NO KEY UPDATE", "portalTenantPartyAllowedOn(client, session.orgId, input.leaseId, contact.id, true)"]);
+  ordered(issuer.slice(issuer.indexOf("export async function issuePortalInvite")),["lockPortalContact(client", "FROM invitations", "FOR UPDATE", "FROM contacts", "FOR NO KEY UPDATE", "portalTenantPartyAllowedOn(client, session.orgId, input.leaseId, contact.id, true,"]);
   ordered(auth.slice(auth.indexOf("async function acceptPortalInvite")),["lockPortalContact(client", "FROM invitations", "FOR UPDATE", "FROM contacts", "FOR NO KEY UPDATE", "portalTenantPartyAllowedOn(client, row.org_id, invite.rows[0].lease_id, row.contact_id, true)", "provisionAcceptedLogin"]);
   ordered(line.slice(line.indexOf("export async function acceptLineLink")),["lockPortalContact(c", "await inviteOn", "proof, true", "FROM contacts", "FOR UPDATE OF c", "portalTenantPartyAllowedOn(c, f.org_id, invitation!.lease_id, f.contact_id, true)", "app.b033_link"]);
-  ordered(tenantGate,["FROM lease_parties lp", "lp.org_id=$1 AND lp.lease_id=$2 AND lp.contact_id=$3", "FOR SHARE OF lp,o"]);
+  ordered(tenantGate.slice(tenantGate.indexOf("export async function portalTenantPartyAllowedOn")),["FROM lease_parties lp", "lp.org_id=$1 AND lp.lease_id=$2", "lp.contact_id=$3", "FOR SHARE OF lp", "return lockFlag()"]);
+  ordered(tenantGate.slice(tenantGate.indexOf("export async function lockPortalCotenantFlagOn")),["feature_flags->'cotenant_portal_invite'='true'::jsonb", "FROM organizations WHERE id=$1 FOR SHARE"]);
+  ordered(issuer.slice(issuer.indexOf("export async function issuePortalInvite")),["portalTenantPartyAllowedOn(client", `withServiceRole(client, () => lockPortalCotenantFlagOn(client, session.orgId), "authenticated")`, "const login ="]);
   assert.match(tenantGate,/lp\.role='primary' OR \(lp\.role='co_tenant' AND o\.feature_flags->'cotenant_portal_invite'='true'::jsonb\)/);
   assert.match(auth,/id <> \$2 LIMIT 1 FOR SHARE NOWAIT/);
 });

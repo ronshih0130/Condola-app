@@ -2380,3 +2380,28 @@ test("B005 #324 co-tenant portal flag OFF and failed lookup stop at the eligibil
   const accept = line.slice(line.indexOf("export async function acceptLineLink"));
   assert.ok(accept.indexOf("portalTenantPartyAllowedOn")>=0 && accept.indexOf("portalTenantPartyAllowedOn")<accept.indexOf("await verifyFlowOn"));
 });
+
+test("B005 #324 manager primary party lock does not require org admin; co-tenant pins only its flag", async () => {
+  const gate = compile(read("src/server/portal-tenant-gate.ts"), {}) as unknown as typeof import("./portal-tenant-gate");
+  for (const [role, flag, expected, flagReads] of [
+    ["primary", false, true, 0], ["co_tenant", false, false, 1],
+    ["co_tenant", true, true, 1], [null, true, false, 0],
+  ] as const) {
+    let calls = 0, locks = 0;
+    const c = { query: async (sql: string, params: unknown[]) => {
+      calls++;
+      assert.deepEqual(params, ["org", "lease", "contact"]);
+      assert.match(sql, /FOR SHARE OF lp/);
+      assert.doesNotMatch(sql, /JOIN organizations|FOR SHARE OF lp,o/);
+      return { rows: role ? [{ role }] : [] };
+    } } as unknown as Pick<import("pg").Client,"query">;
+    const result = await gate.portalTenantPartyAllowedOn(c, "org", "lease", "contact", true, async () => {
+      locks++;
+      assert.equal(calls, 1);
+      return flag;
+    });
+    assert.equal(result, expected);
+    assert.equal(calls, 1);
+    assert.equal(locks, flagReads);
+  }
+});
