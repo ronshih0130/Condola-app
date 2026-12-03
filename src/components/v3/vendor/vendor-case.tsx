@@ -1,5 +1,9 @@
 "use client";
 
+import type { VendorVisit } from "../../../server/b095-vendor-visit";
+import { visitDisplay } from "../../../lib/b095-visit-time";
+import { vendorVisitCopy as visitCopy } from "../../../i18n/lanes/brand-v3-vendor-visit";
+
 import React, { useId, useRef, useState } from "react";
 import type { Locale } from "../../../i18n";
 import { vendorCaseCopy } from "../../../i18n/lanes/brand-v3-vendor-case";
@@ -41,6 +45,9 @@ export type VendorCaseViewProps = {
   relay?: VendorRelayKind | null;
   /** B-066 (VEN-19-AC1, AC8, AC11): this job's estimate lead and primary; null keeps today's. */
   estimate?: CaseEstimateView | null;
+  /** B095 S2: exact admitted current visit; absent leaves the old case unchanged. */
+  visit?: VendorVisit | null;
+  visitSent?: boolean;
   /** B-066 (VEN-19-AC10): where 「再送一版」 sits, independent of the lead and primary. */
   revision?: CaseRevision | null;
   /** B-066 (MGT-123-AC6): this job's own number for 看估價 while waiting; null omits the link. Absent: ownerWaitVersion. */
@@ -83,16 +90,26 @@ export function VendorCaseView(props: VendorCaseViewProps) {
   const est = vendorEstimateCopy(props.locale);
   const estPath = `${path}/estimate?compose=1`;
   const firm = props.company.trim() || brandV3Copy(props.locale).m;
+  const visit = props.stage === "open" && !noPrimary && props.visit?.choice === "home" && props.visit.blocker === null
+    && estimate?.kind !== "fill" && estimate?.kind !== "returned" ? props.visit : null;
+  const when = visit ? visitDisplay(visit.start,visit.timezone) : null;
+  const visitLead = visit?.state === "question" && when ? visitCopy.waiting.replace("{when}",when)
+    : visit?.state === "waiting" ? visitCopy.changed.replace("{slots}",visit.slots.map(slot=>visitCopy.slot[slot]).join("、"))
+    : visit?.state === "agreed" && when ? visitCopy.agreed.replace("{when}",when) : null;
+  const visitPick = visit?.state === "none" || visit?.state === "waiting";
+  const visitBefore = visit?.state === "agreed" && !props.report;
   const lead = props.stage === "accept" ? copy.leadAccept.replace("{company}", props.company)
     : props.stage === "owner_wait" ? copy.leadWait
     : relay === "confirm_cost" ? partyRelayCopy(props.locale).costSent.replace("{company}", firm)
     : relay === "dispatch" ? partyRelayCopy(props.locale).awaitDispatch.replace("{company}", firm)
-    : estimate?.kind === "approved" ? copy.leadApproved : null;
+    : visitLead ?? (estimate?.kind === "approved" ? copy.leadApproved : null);
   const status = ticketRelayCopy(props.locale).mntStatus;
   const badge = props.stage === "accept" ? { text: copy.badgeAccept, tone: "info" }
     : props.stage === "owner_wait" ? { text: copy.badgeWait, tone: "warn" }
     : relay === "dispatch" ? { text: status.awaiting_dispatch, tone: "info" }
-    : relay === "confirm_cost" || relay === "report_cost" ? { text: status.in_progress, tone: "info" } : null;
+    : relay === "confirm_cost" || relay === "report_cost" ? { text: status.in_progress, tone: "info" }
+    : visit?.state === "question" ? { text: visitCopy.waitingBadge, tone: "info" }
+    : visit?.state === "agreed" ? { text: visitCopy.agreedBadge, tone: "info" } : null;
   const others: { href: string; label: string }[] = [];
   const waitVersion = props.waitVersion === undefined ? props.ownerWaitVersion : props.waitVersion;
   if (props.stage === "owner_wait" && props.estimates && waitVersion !== null) {
@@ -103,6 +120,7 @@ export function VendorCaseView(props: VendorCaseViewProps) {
   return <>
     <CaseStyles />
     {lead ? <div className="v-token-lead"><h1>{lead}</h1></div> : null}
+    {props.visitSent && visit && (visit.state==="question"||visit.state==="agreed") ? <p className="v-case-toast" role="status">{visitCopy.sent}</p> : null}
     <section className="v-token-card v-case-card" aria-labelledby={`${id}-job`} data-stage={props.stage}>
       <h2 id={`${id}-job`}>{props.heading}</h2>
       {badge ? <dl><div><dt>{copy.status}</dt><dd><span className={`v-case-badge v-case-badge-${badge.tone}`}>{badge.text}</span></dd></div></dl> : null}
@@ -120,8 +138,11 @@ export function VendorCaseView(props: VendorCaseViewProps) {
         {revision === "solid" ? <a className="v-token-primary v-case-block" href={estPath}>{est.sendAgain}</a> : null}
       </div> : null}
       {revision === "outline" ? <a className="v-token-secondary v-case-block" href={estPath} data-testid="vendor-case-send-again">{est.sendAgain}</a> : null}
+      {visit?.state === "agreed" && when ? <dl><div><dt>{visitCopy.arrival}</dt><dd>{when}</dd></div></dl> : null}
+      {visitPick ? <a className="v-token-primary v-case-block" href={`${path}/time`} data-testid="b095-case-visit">{visitCopy.title}</a> : null}
+      {visitBefore ? <a className="v-token-primary v-case-block" href={`${path}/photos?phase=before`} data-testid="b095-case-before">{visitCopy.beforePhoto}</a> : null}
       {/* RV-RELAY-WAIT: while the company holds the case the vendor has no solid primary. */}
-      {props.stage === "open" && props.report && !noPrimary ? <a className="v-token-primary v-case-block" href={`${path}/done`}
+      {props.stage === "open" && props.report && !noPrimary && (!visit || visit.state === "agreed") ? <a className="v-token-primary v-case-block" href={`${path}/done`}
         data-testid="vendor-case-report">{vendorCloseCopy(props.locale).report}</a> : null}
     </section>
     {others.length ? <section className="v-token-card v-case-other" aria-labelledby={`${id}-other`}>
