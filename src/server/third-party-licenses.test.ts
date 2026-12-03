@@ -528,7 +528,11 @@ test("verifyBundle reports exact missing and unexpected versions without mutatio
 
 test("verifyBundle ignores self-hosted fonts absent from the client bundle", () => {
   const fonts = manifest.packages.filter((entry) => entry.delivery === "self-hosted-font");
-  assert.equal(fonts.length, 2);
+  // Spec-Change PR-034/PR-040: the approved B065 static font is not a client package.
+  assert.equal(fonts.length, 3);
+  assert.deepEqual(fonts.map(font=>font.name).sort(),[
+    "@fontsource-variable/inter","@fontsource-variable/plus-jakarta-sans","lxgw-wenkai-tc"
+  ]);
   const before = JSON.stringify(fonts);
   assert.deepEqual(verifyBundle({ packages: fonts }, [], { notInWebpackBundle: {} }),
     { missing: [], unexpected: [] });
