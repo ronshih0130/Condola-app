@@ -6,23 +6,24 @@ import { lineIdentityFailure, canonicalCallback, LINE_ERROR_COPY, LINE_ERROR_KEY
 import { lineAuthorizationUrl } from '../line/oauth-authorize';
 import type { Session } from "../types";
 const now=1_800_000_000_000, nonce='fixture-nonce', secret='synthetic-fixture-only';
+const noFetch: typeof fetch = async () => { throw new Error("unexpected JWKS fetch"); };
 const base={iss:'https://access.line.me',aud:'channel',sub:'U'+'a'.repeat(32),iat:now/1000,exp:now/1000+300,auth_time:now/1000,nonce};
 function token(overrides: Record<string,unknown>={}){
   const h=Buffer.from(JSON.stringify({alg:'HS256'})).toString('base64url');
   const b=Buffer.from(JSON.stringify({...base,...overrides})).toString('base64url');
   return `${h}.${b}.${createHmac('sha256',secret).update(`${h}.${b}`).digest('base64url')}`;
 }
-test('S3ALINE-AUTH-1 matching signed fresh claims preserve legacy verifier contract',()=>{
+test('S3ALINE-AUTH-1 matching signed fresh claims preserve legacy verifier contract',async()=>{
   const t=token();
-  assert.equal(verifyLoginToken(t,secret,'channel',lineHash(nonce),now),base.sub);
-  assert.deepEqual(verifyFreshLoginToken(t,secret,'channel',lineHash(nonce),now,now),{sub:base.sub,iat:base.iat,authTime:base.auth_time});
+  assert.equal(await verifyLoginToken(t,secret,'channel',lineHash(nonce),now,noFetch),base.sub);
+  assert.deepEqual(await verifyFreshLoginToken(t,secret,'channel',lineHash(nonce),now,now,noFetch),{sub:base.sub,iat:base.iat,authTime:base.auth_time});
 });
-test('S3ALINE-AUTH-4 invalid auth_time, nonce, signature, issuer, audience and expired token refuse',()=>{
+test('S3ALINE-AUTH-4 invalid auth_time, nonce, signature, issuer, audience and expired token refuse',async()=>{
   for(const overrides of [ {auth_time:undefined},{auth_time:'1800000000'},{auth_time:base.iat+0.5},{auth_time:base.iat-31},
     {auth_time:base.iat+31},{auth_time:base.iat-301},{iat:base.iat-40},{nonce:'other'},{iss:'other'},{aud:'other'},{exp:base.iat-31}])
-    assert.throws(()=>verifyFreshLoginToken(token(overrides),secret,'channel',lineHash(nonce),now,now));
-  assert.throws(()=>verifyFreshLoginToken(token(),secret+'bad','channel',lineHash(nonce),now,now));
-  assert.throws(()=>verifyFreshLoginToken(token({auth_time:base.iat-301}),secret,'channel',lineHash(nonce),now-400000,now));
+    await assert.rejects(()=>verifyFreshLoginToken(token(overrides),secret,'channel',lineHash(nonce),now,now,noFetch));
+  await assert.rejects(()=>verifyFreshLoginToken(token(),secret+'bad','channel',lineHash(nonce),now,now,noFetch));
+  await assert.rejects(()=>verifyFreshLoginToken(token({auth_time:base.iat-301}),secret,'channel',lineHash(nonce),now-400000,now,noFetch));
 });
 test('S3ALINE-AUTH-4 canonical callback never derives from request host',()=>{
   assert.equal(canonicalCallback('https://sign.example.test'),'https://sign.example.test/api/esign/line/callback');

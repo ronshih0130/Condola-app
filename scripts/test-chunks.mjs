@@ -193,11 +193,97 @@ export function splitCommand(command) {
   return { prefix: command.slice(0, firstFile), files: command.slice(firstFile) };
 }
 
+/** Parse once consistently: only pool-owned test flags can be removed. */
+function parsePrefix(prefix) {
+  const [command, ...flags] = prefix;
+  const isTsx = arg => basename(arg ?? "") === "tsx" || /(?:^|\/)tsx\/dist\/cli\.mjs$/.test(arg ?? "");
+  const configurationError = detail => new Error(`test-chunks: configuration error: ${detail}`);
+  let usesTsx = isTsx(command), concurrency;
+  if (!usesTsx && (!command || !nodeCommand(command))) throw configurationError(`unrecognized prefix command ${command}`);
+  const direct = usesTsx ? [process.execPath, "--import", "tsx"] : [command];
+  // Keep runtime flags, consuming separate values before looking for a tsx
+  // entrypoint (e.g. the tsx in --import tsx is not a CLI entrypoint).
+  const valueOptions = new Set(["--import", "--require", "-r", "--loader", "--experimental-loader", "--max-old-space-size"]);
+  for (let i = 0; i < flags.length; i++) {
+    const flag = flags[i];
+    if (flag === "--test" || flag === "--test-force-exit") continue;
+    if (flag === "--test-concurrency" || flag.startsWith("--test-concurrency=")) {
+      const value = flag === "--test-concurrency" ? flags[++i] : flag.slice("--test-concurrency=".length);
+      concurrency = Number(value);
+      if (!Number.isSafeInteger(concurrency) || concurrency < 1) throw configurationError(`invalid test concurrency (${flag})`);
+    } else if (flag.startsWith("--test")) {
+      throw configurationError(`unsupported test flag ${flag}`);
+    } else if (!usesTsx && isTsx(flag)) {
+      usesTsx = true;
+      direct.push("--import", "tsx");
+    } else if (valueOptions.has(flag)) {
+      const value = flags[++i];
+      if (!value || value.startsWith("-")) throw configurationError(`missing value for ${flag}${value ? ` before ${value}` : ""}`);
+      direct.push(flag, value);
+    } else if (flag.startsWith("-") && flag !== "--" && flag !== "-") {
+      direct.push(flag);
+    } else {
+      throw configurationError(`unrecognized prefix argument ${flag}`);
+    }
+  }
+  // Node 20 accepts the TAP reporter without --test; explicitly use stdout TAP.
+  return { direct: [...direct, "--test-reporter=tap"], concurrency };
+}
+
 export function poolSize(prefix, parallelism = availableParallelism) {
-  const flag = prefix.find(arg => arg.startsWith("--test-concurrency="));
-  const size = flag ? Number(flag.split("=")[1]) : Math.max(1, parallelism() - 1);
+  const size = parsePrefix(prefix).concurrency ?? Math.max(1, parallelism() - 1);
   if (!Number.isSafeInteger(size) || size < 1) throw new Error("test-chunks: invalid test concurrency");
   return size;
+}
+
+/** The outer pool already isolates files; avoid Node's redundant --test child runner. */
+export function inProcessPrefix(prefix) {
+  return parsePrefix(prefix).direct;
+}
+
+const countKeys = ["tests", "pass", "fail", "cancelled", "skipped", "todo"];
+const resultLine = /^\s*(?:not )?ok \d+(?:\s|$)/;
+
+/** The final Node summary, not plans or result lines, determines the verdict. */
+export function tapSummary(stdout) {
+  let plan = null, bailedOut = false;
+  const counts = {}, positions = {};
+  const lines = stdout.split(/\r?\n/);
+  for (const [index, line] of lines.entries()) {
+    const match = line.match(/^1\.\.(\d+)(?:\s|$)/);
+    if (match) plan = Number(match[1]); // informational only
+    if (line.startsWith("Bail out!")) bailedOut = true;
+    const count = line.match(/^# (tests|pass|fail|cancelled|skipped|todo) (\d+)\s*$/);
+    if (count) {
+      counts[count[1]] = Number(count[2]);
+      positions[count[1]] = index; // last occurrence wins
+    }
+  }
+  // All six last occurrences must belong to the same final block; don't
+  // borrow an older count to fill a truncated summary. Node includes a
+  // separate suites line between tests and pass, which isn't a test count.
+  const complete = countKeys.every((key, index) => {
+    if (!Number.isSafeInteger(counts[key])) return false;
+    if (index === 0) return true;
+    const previous = positions[countKeys[index - 1]];
+    return positions[key] === previous + 1 ||
+      (key === "pass" && positions[key] === previous + 2 && /^# suites \d+\s*$/.test(lines[previous + 1]));
+  });
+  // Only the normal trailing duration and blank lines may follow the block.
+  // A complete summary printed earlier in the file isn't its final verdict.
+  const trailing = complete ? lines.slice(positions.todo + 1).filter(line => line.trim()) : [];
+  const summaryNotFinal = trailing.length > 1 || (trailing.length === 1 && !/^# duration_ms \d+(?:\.\d+)?\s*$/.test(trailing[0]));
+  return { plan, bailedOut, summaryNotFinal, counts: complete && !summaryNotFinal ? counts : null };
+}
+
+export function tapTotals(files) {
+  const totals = { tests: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0, counted: 0, uncounted: 0 };
+  for (const file of files) {
+    if (!file.counts) { totals.uncounted++; continue; }
+    totals.counted++;
+    for (const key of countKeys) totals[key] += file.counts[key];
+  }
+  return totals;
 }
 
 function killGroup(pid, signal) {
@@ -231,7 +317,8 @@ function runFile(prefix, file, {
 }) {
   return new Promise(resolve => {
     const started = now();
-    const output = [];
+    const output = [], stdout = [];
+    let pendingLine = "", lastResultAt = null, exitedAt = null;
     let child, deadline, escalation, termination, diagnosticTimer, controller, closed = false, startFailed = false, finished = false;
     let startSnapshotTimer, startSnapshotController, startSnapshot = null;
     const cancelStartSnapshot = () => {
@@ -250,9 +337,25 @@ function runFile(prefix, file, {
       active.delete(terminate);
       const body = Buffer.concat(output).toString();
       const timedOut = termination === "TIMEOUT";
+      const { bailedOut, counts, summaryNotFinal } = tapSummary(Buffer.concat(stdout).toString());
+      const reasons = [];
+      if (code !== 0) reasons.push(`non-zero exit (${code})`);
+      if (bailedOut) reasons.push("Bail out!");
+      if (summaryNotFinal) reasons.push("summary not final");
+      else if (!counts) reasons.push("missing TAP summary (incomplete or invalid counts)");
+      else {
+        if (counts.tests === 0) reasons.push("zero tests");
+        if (counts.fail > 0) reasons.push(`fail=${counts.fail}`);
+        if (counts.cancelled > 0) reasons.push(`cancelled=${counts.cancelled}`);
+        if (counts.pass + counts.skipped + counts.todo !== counts.tests) reasons.push("counts don't add up");
+      }
+      const reason = reasons.join("; ") || null;
+      if (code === 0 && reason) code = 1;
+      const exitLagMs = lastResultAt === null ? null : Math.max(0, (exitedAt ?? now()) - lastResultAt);
       const footer = timedOut ? `TIMEOUT after ${timeoutMs / 1000}s` : `exit=${code} seconds=${seconds()}`;
       log(`# test-file ${file}\n${body}${body && !body.endsWith("\n") ? "\n" : ""}# test-file ${file} ${footer}`);
-      resolve({ file, code, timedOut });
+      log(`# test-file-metrics ${file} ${JSON.stringify({ counts, exitLagMs, timedOut, reason })}`);
+      resolve({ file, code, timedOut, counts, exitLagMs });
     };
     const send = signal => {
       try { kill(child.pid, signal); }
@@ -317,8 +420,12 @@ function runFile(prefix, file, {
       } else startTerm();
     };
     try {
+      // A parent node:test test may have set its private serialization context.
+      // The independent process must emit TAP rather than inherit that protocol.
+      const childEnv = { ...process.env };
+      delete childEnv.NODE_TEST_CONTEXT;
       child = spawnImpl(prefix[0], [...prefix.slice(1), file], {
-        detached: true, stdio: ["ignore", "pipe", "pipe"],
+        detached: true, stdio: ["ignore", "pipe", "pipe"], env: childEnv,
       });
     } catch (error) {
       output.push(Buffer.from(`test-chunks: could not start ${prefix[0]}: ${error.message}\n`));
@@ -328,6 +435,13 @@ function runFile(prefix, file, {
     for (const stream of [child.stdout, child.stderr]) {
       stream?.on("data", data => output.push(Buffer.from(data)));
     }
+    child.stdout?.on("data", data => {
+      stdout.push(Buffer.from(data));
+      const lines = (pendingLine + data.toString()).split("\n");
+      pendingLine = lines.pop();
+      for (const line of lines) if (resultLine.test(line)) lastResultAt = now();
+    });
+    child.on("exit", () => { exitedAt = now(); });
     child.on("error", error => {
       startFailed = true;
       output.push(Buffer.from(`test-chunks: could not start ${prefix[0]}: ${error.message}\n`));
@@ -360,6 +474,7 @@ export async function runChunk(command, options = {}) {
     throw new Error("test-chunks: invalid TEST_FILE_TIMEOUT_S");
   }
   const size = poolSize(prefix, parallelism);
+  const direct = inProcessPrefix(prefix);
   const state = options.state ?? signalState(signals);
   const results = [];
   let next = 0;
@@ -367,7 +482,7 @@ export async function runChunk(command, options = {}) {
     await Promise.all(Array.from({ length: Math.min(size, files.length) }, async () => {
       while (!state.code && next < files.length) {
         const index = next++;
-        results[index] = await runFile(prefix, files[index], { ...options, active: state.active, timeoutMs });
+        results[index] = await runFile(direct, files[index], { ...options, active: state.active, timeoutMs });
       }
     }));
     return { files: results, code: state.code || (results.find(result => result.code !== 0)?.code ?? 0) };
@@ -380,6 +495,8 @@ export async function runChunk(command, options = {}) {
 export async function runAll(argv, options = {}) {
   const { run = runChunk, log = writeLog, now = Date.now, signals = process } = options;
   const chunks = splitChunks(argv);
+  // Reject invalid configuration in any chunk before starting any file.
+  for (const command of chunks) parsePrefix(splitCommand(command).prefix);
   const results = [];
   const state = signalState(signals);
   try {
@@ -397,6 +514,8 @@ export async function runAll(argv, options = {}) {
       log(`# test-chunks interrupted: skipped ${skipped} file${skipped === 1 ? "" : "s"} and ${skippedChunks} chunk${skippedChunks === 1 ? "" : "s"}; exit=${state.code}`);
       return { results, code: state.code };
     }
+    const allFiles = results.flatMap(result => result.files);
+    log(`# test-chunks TAP totals ${JSON.stringify(tapTotals(allFiles))}`);
     const failed = results.flatMap(result => result.files.filter(file => file.code !== 0));
     log(failed.length ? `# test-chunks FAIL: ${failed.map(file => `${file.file} ${file.timedOut ? "TIMEOUT" : `exit=${file.code}`}`).join(", ")}; every chunk ran`
       : `# test-chunks PASS: all ${results.length} chunks`);
