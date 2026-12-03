@@ -145,7 +145,11 @@ export async function createLineFlow(input: { purpose: Exclude<LineFlow["kind"],
    if (input.vendorMatch !== "true" || input.purpose !== "login" || persona !== "vendor" || input.contactId || input.inviteToken || input.returnPath
     || !(await c.query("SELECT app.b101_enabled($1,$2) enabled", [org, brandV2Enabled()])).rows[0].enabled) rejectLine(404, "not_found");
   }
-  if (invitation) await inviteOn(c, invitation.id, invitation.code_hash);
+  if (invitation) {
+   invitation = await inviteOn(c, invitation.id, invitation.code_hash);
+   if (invitation.kind === "tenant" && !await portalTenantPartyAllowedOn(c, invitation.org_id, invitation.lease_id, invitation.contact_id, true))
+    rejectLine(404, "not_found");
+  }
   let user: string | null = null;
   if (input.purpose === "bind" || input.purpose === "unlink") {
    const session = await sessionOn(c, input.sessionToken, true);

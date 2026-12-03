@@ -2350,6 +2350,11 @@ test("B-041 S-a2.4 account context registry: multi_login_context OFF or a failed
 // Recording connection exercises the server helper with synthetic parameters. Actual write-free
 // issue, web, LINE and resend fixtures are covered by the corresponding disposable integration files.
 test("B005 #324 co-tenant portal flag OFF and failed lookup stop at the eligibility read", async () => {
+  const issue = read("src/server/portal-invite.ts");
+  const issueStart = issue.indexOf("export async function issuePortalInvite");
+  const issueGate = issue.indexOf("portalTenantPartyAllowedOn(client",issueStart);
+  assert.ok(issueGate>issueStart && issueGate<issue.indexOf("const login = ",issueStart),
+    "co-tenant issue must use the default-off eligibility gate before business work");
   const gate = compile(read("src/server/portal-tenant-gate.ts"), {});
   for (const failure of [false, true]) {
     const calls: string[] = [];
@@ -2367,11 +2372,9 @@ test("B005 #324 co-tenant portal flag OFF and failed lookup stop at the eligibil
   }
   const registry = read("ops/flags.yaml");
   assert.match(registry,/cotenant_portal_invite:\n[\s\S]*?default: false/);
-  const issue = read("src/server/portal-invite.ts");
-  const issueStart = issue.indexOf("export async function issuePortalInvite");
-  const issueGate = issue.indexOf("portalTenantPartyAllowedOn(client",issueStart);
-  assert.ok(issueGate>issueStart && issueGate<issue.indexOf("const login = ",issueStart));
   const line = read("src/server/line/login-link.ts");
+  const creation = line.slice(line.indexOf("export async function createLineFlow"),line.indexOf("export async function admitFlow"));
+  assert.ok(creation.indexOf("portalTenantPartyAllowedOn")>=0 && creation.indexOf("portalTenantPartyAllowedOn")<creation.indexOf("await admit(c,"));
   const admission = line.slice(line.indexOf("export async function admitFlow"),line.indexOf("export async function verifyFlowOn"));
   assert.ok(admission.indexOf("portalTenantPartyAllowedOn")>=0 && admission.indexOf("portalTenantPartyAllowedOn")<admission.indexOf("await admit(c,"));
   const accept = line.slice(line.indexOf("export async function acceptLineLink"));

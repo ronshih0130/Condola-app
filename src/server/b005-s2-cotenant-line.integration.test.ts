@@ -122,7 +122,10 @@ test("#324 disabled co-tenant opt-in leaves the existing synthetic LINE invitati
  assert.equal(f.status,201);
  await db.query("UPDATE organizations SET feature_flags=feature_flags-'cotenant_portal_invite' WHERE id=$1",[ORG_ID]);
  const before = (await db.query("SELECT count(*)::text n FROM audit_log WHERE org_id=$1",[ORG_ID])).rows[0].n;
+ const attemptsBefore=(await db.query("SELECT attempts FROM app.b033_line_flows WHERE flow_hash=$1",[lineHash(f.flow)])).rows[0].attempts;
+ assert.notEqual((await flowFor(i.token)).status,201,"disabled opt-in cannot create a new invite flow");
  assert.equal(await acceptStatus(f.flow),404);
+ assert.equal((await db.query("SELECT attempts FROM app.b033_line_flows WHERE flow_hash=$1",[lineHash(f.flow)])).rows[0].attempts,attemptsBefore);
  assert.equal(await status(i.id),"pending");
  assert.equal((await db.query("SELECT user_id FROM contacts WHERE id=$1",[p.contact])).rows[0].user_id,null);
  assert.equal((await db.query("SELECT count(*)::text n FROM audit_log WHERE org_id=$1",[ORG_ID])).rows[0].n,before);
