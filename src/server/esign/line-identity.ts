@@ -167,7 +167,7 @@ export class LineIdentity {
       await this.preExchange(session,claimed); // Secret resolution may have yielded while a gate/session/channel changed.
       this.env();
       const token=await this.deps.exchange({code:input.code,verifier:input.verifier,redirectUri,channelId:ch.login_channel_id,secretRef:ch.login_channel_secret_ref});
-      const claims=verifyFreshLoginToken(token,secret.secret,ch.login_channel_id,claimed.nonce_hash,claimed.oauth_started_at.getTime());
+      const claims=await verifyFreshLoginToken(token,secret.secret,ch.login_channel_id,claimed.nonce_hash,claimed.oauth_started_at.getTime());
       const hash=providerUserHash(ch.line_provider_id,claims.sub,secret.identityPepper);
       return await this.run(session,async c=>{
         await this.signing(c,session,claimed.esign_case_id,claimed.esign_version_id);
@@ -175,7 +175,7 @@ export class LineIdentity {
         await this.channel(c,claimed.line_channel_id);
         const dbNow=(await c.query<{at:Date}>("SELECT clock_timestamp() at")).rows[0].at;
         // Signature, exp/iat/nonce and auth_time are checked again with fresh DB time after lock waits.
-        verifyFreshLoginToken(token,secret.secret,ch.login_channel_id,claimed.nonce_hash,claimed.oauth_started_at.getTime(),dbNow.getTime());
+        await verifyFreshLoginToken(token,secret.secret,ch.login_channel_id,claimed.nonce_hash,claimed.oauth_started_at.getTime(),dbNow.getTime());
         const identity=await c.query<{provider_user_hash:string}>("SELECT provider_user_hash FROM app.b033_line_identities WHERE id=$1 FOR SHARE NOWAIT",[claimed.esign_identity_id]);
         if(identity.rows[0]?.provider_user_hash!==hash)throw new LineIdentityError("esign.line.wrongAccount","wrong_account");
         await c.query("SELECT app.b001s3line_record($1,$2,$3,$4,$5,$6,$7)",[claimed.id,session.orgId,session.userId,session.sessionId,hash,

@@ -46,7 +46,7 @@ export async function resolveBoundLineEntry(admission: EntryAdmission, idToken: 
  const ch = admission.channel;
  const secret = await resolve(ch.login_channel_secret_ref);
  if (!secret?.secret || !secret.identityPepper) rejectLine(503, "line_unavailable");
- const subject = verifyLoginToken(idToken, secret.secret, ch.login_channel_id);
+ const subject = await verifyLoginToken(idToken, secret.secret, ch.login_channel_id);
  const hash = providerUserHash(ch.line_provider_id, subject, secret.identityPepper);
  return lineTransaction(async c => {
   const rows = (await c.query<BoundContext>('SELECT ctx.*,o.name AS company FROM app.b033_liff_bound($1,$2) ctx JOIN organizations o ON o.id=ctx.org_id', [ch.id, hash])).rows;

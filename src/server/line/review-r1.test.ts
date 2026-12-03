@@ -248,7 +248,7 @@ test("PLT-34-AC4 L4 server passes only current org/persona admission and can ena
 test("PLT-34-AC4 L6 verified server entry loads company order and active live staff for the sheet count", async () => {
  let staffReads = 0;
  const mod = load<typeof import("./entry")>("src/server/line/entry.ts", {
-  "./login-token": { ...requireHere("./login-token"), verifyLoginToken: () => `U${"a".repeat(32)}` },
+  "./login-token": { ...requireHere("./login-token"), verifyLoginToken: async () => `U${"a".repeat(32)}` },
   "./login-link": { sessionOn: async () => null, lineTransaction: async (fn: (c: unknown) => unknown) => fn({ query: async (sql: string, params: unknown[]) => {
    if (sql.includes("b033_liff_bound")) { assert.match(sql, /o\.name AS company/); return fromRows([{ org_id: org, persona: "tenant", identity_id: "identity", user_id: "user", company: "Company" }]); }
    if (sql.includes("b033_liff_preference")) return fromRows([]);
