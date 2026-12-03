@@ -38,7 +38,7 @@ Real npm scripts (there is no script named exactly `test`):
 
 ## 3. 10-step product flow (P51)
 Every capability follows the 10 steps; proactively walk Ron through them when a new capability comes up. See `01-mission/dev-workflow.md`:
-1. Problem & users (Persona, competitor/UX research) → 2. grill-me framing (decision record) → 3. User journey / user story + acceptance criteria → 4. Feature spec & BUILD-ORDER → 5. UX/UI design (each page/button has a purpose mapped to a story) → 6. System design + non-author QA security review → 7. Implementation (design note first; tests derive from AC; no page/button without a story) → 8. Verification (CI, model-swap non-author QA, staging four-role E2E) → 9. Release (CEO exact GO, flag OFF, T+0/T+15, internal org, rollback ready) → 10. Acceptance & feedback.
+1. Problem & users (Persona, competitor/UX research) → 2. grill-me framing (decision record) → 3. User journey / user story + acceptance criteria → 4. Feature spec & BUILD-ORDER → 5. UX/UI design (each page/button has a purpose mapped to a story) → 6. System design + non-author QA security review → 7. Implementation (design note first; tests derive from AC; no page/button without a story) → 8. Verification (CI, model-swap non-author QA, staging four-role E2E) → 9. Release (gate per the 關卡表 in hub `00-ops/RULES.md`, flag OFF, smoke per mode, internal org, rollback ready) → 10. Acceptance & feedback.
 
 Steps 1–3 cannot be skipped: no Persona, no Ron-confirmed decision record, no story + AC ⇒ no design and no implementation.
 
@@ -116,16 +116,16 @@ When a mistake class shows up a second time (a reviewer FAIL, a revert, a CI bre
 
 ## 17. Merge rules (P89)
 
-A PR that touches `.github/workflows` (CI) may be merged by its author, Mac Claude included, with no CEO pre-merge GO, once all three hold:
+A PR that touches `.github/workflows` (CI) may be merged by its author, Mac Claude included, with no pre-merge GO, once all three hold:
 
 1. Hosted CI is green on the exact head SHA.
 2. A non-author-family review has passed, with `--author-source` derived per PR via `/workspace/ops/review-author-check.sh`.
 3. The PR's `## Verification` section is updated to that SHA.
 
-The CEO reviews afterwards and can order a revert. A revert goes to `main` the normal way (never force-push). Ordinary code and docs PRs already merge this way (hosted CI green + non-author review + Verification on the exact SHA).
+The CoS audits merged PRs afterwards (hub RULES.md 「唯一的審查」) and can order a revert. A revert goes to `main` the normal way (never force-push). Ordinary code and docs PRs already merge this way (hosted CI green + non-author review + Verification on the exact SHA).
 
 **Migration and payments PRs (Ron 2026-11-21 16:46 PST, 「改成 Claude 可自行合併 migration 和 payments PR」):**
-- These also merge this way, with the same three conditions, and the CEO reviews afterwards.
+- These also merge this way, with the same three conditions, and the CoS audits afterwards.
 - Migration PRs merge **one at a time, in migration-timestamp order**.
 - A merge goes to `main` only. It is **not** a deploy: applying a migration to staging or prod still follows the release process.
 
