@@ -39,8 +39,10 @@ test('MGT-107-AC2 / MGT-168-AC3 all action adapters: roles, replay/conflict, par
  assert.equal((await receiptAction(sessions.admin,async()=>({action:'record',form:{requestId:randomUUID(),leaseId,amountMinor:'100',receivedOn:'2026-11-26'}}))).status,'saved');
  const open: R3moCommand={action:'open',form:{requestId:randomUUID(),leaseId}};
  assert.equal(reason(await run(open,'maintenance')),'forbidden');
- const opened=await run(open,'accountant'); assert.ok(opened.ok && 'settlementId' in opened && 'revision' in opened);
- const replay=await run(open,'accountant'); assert.ok(replay.ok && 'replayed' in replay && replay.replayed);
+ // Spec-Change: 1124b #320 「Split by duty」: open needs leases.edit; the accountant is forbidden, a manager opens and replays.
+ assert.equal(reason(await run(open,'accountant')),'forbidden');
+ const opened=await run(open,'manager'); assert.ok(opened.ok && 'settlementId' in opened && 'revision' in opened);
+ const replay=await run(open,'manager'); assert.ok(replay.ok && 'replayed' in replay && replay.replayed);
  const settlementId=opened.settlementId;
  let revision: string=opened.revision;
  const target=()=>({requestId:randomUUID(),leaseId,settlementId,expectedRevision:revision});
@@ -57,7 +59,8 @@ test('MGT-107-AC2 / MGT-168-AC3 all action adapters: roles, replay/conflict, par
  const staleEdit=()=>({action:'edit' as const,form:{...target(),expectedRevision:'1',op:'save_line' as const,lineId,category:'Late',amountMinor:'2',lastEditorName:'unverified browser'}});
  const stale=await run(staleEdit());
  assert.equal(reason(stale),'stale'); assert.ok('lastEditorName' in stale); assert.equal(stale.lastEditorName,managerName.trim());
- const staleSend=await run({action:'send',uploadsPending:false,form:{...target(),expectedRevision:'1',expectedReceiptSourceRevision:'1',expectedDepositMinor:'100',expectedTotalDeductionMinor:'20',expectedLineCount:1}},'accountant');
+ // Spec-Change: 1124b #320 「Split by duty」: send needs leases.edit; a manager sends (the stale editor answer is unchanged).
+ const staleSend=await run({action:'send',uploadsPending:false,form:{...target(),expectedRevision:'1',expectedReceiptSourceRevision:'1',expectedDepositMinor:'100',expectedTotalDeductionMinor:'20',expectedLineCount:1}},'manager');
  assert.equal(reason(staleSend),'stale');assert.ok('lastEditorName' in staleSend);assert.equal(staleSend.lastEditorName,managerName.trim());
  const staleBatch=await run({action:'saveDraft',lines:[{clientId:'one',form:staleEdit().form}]});
  assert.ok('rows' in staleBatch&&staleBatch.rows);const staleRow=staleBatch.rows[0].result;
@@ -86,31 +89,42 @@ test('MGT-107-AC2 / MGT-168-AC3 all action adapters: roles, replay/conflict, par
  assert.equal(reason(await run({action:'picker',form:pick},'accountant')),'forbidden');
  assert.equal((await run({action:'picker',form:pick},'manager')).ok,true);
  const bytes=new Uint8Array([0x25,0x50,0x44,0x46,0x2d,0x31,0x2e,0x37,0x0a,0x25,0x25,0x45,0x4f,0x46]);
- const prepared=await run({action:'prepareUpload',form:{...target(),lineId,fileName:'proof.pdf',mime:'application/pdf',size:bytes.length}},'accountant');
+ // Spec-Change: 1124b #320 「Split by duty」: evidence upload/attach is a terms edit; the accountant is forbidden, a manager prepares, uploads and attaches.
+ assert.equal(reason(await run({action:'prepareUpload',form:{...target(),lineId,fileName:'proof.pdf',mime:'application/pdf',size:bytes.length}},'accountant')),'forbidden');
+ const prepared=await run({action:'prepareUpload',form:{...target(),lineId,fileName:'proof.pdf',mime:'application/pdf',size:bytes.length}},'manager');
  assert.ok('intentId' in prepared && typeof prepared.intentId==='string');
  const send=()=>({action:'send' as const,uploadsPending:false,form:{...target(),expectedReceiptSourceRevision:'1',expectedDepositMinor:'100',expectedTotalDeductionMinor:'20',expectedLineCount:1}});
  // MGT-168-AC3: only the UI's active upload state blocks send.
  assert.equal(reason(await run({...send(), uploadsPending:true})),'uploads_pending');
- const upload=await uploadR3mo(sessions.accountant,async()=>({...pick,intentId:prepared.intentId as string}),async()=>bytes,{...deps,seal:async()=>{}});
+ // Spec-Change: 1124b #320 「Split by duty」: the manager who prepared the upload sends the bytes.
+ const upload=await uploadR3mo(sessions.manager,async()=>({...pick,intentId:prepared.intentId as string}),async()=>bytes,{...deps,seal:async()=>{}});
  assert.ok('status' in upload && upload.status==='uploaded');
- const attached=await run({action:'attach',form:{...target(),lineId,evidenceId:randomUUID(),source:{kind:'settlement_upload',completedUploadId:prepared.intentId}}},'accountant');
+ // Spec-Change: 1124b #320 「Split by duty」: the accountant's attach is forbidden; the manager attaches.
+ assert.equal(reason(await run({action:'attach',form:{...target(),lineId,evidenceId:randomUUID(),source:{kind:'settlement_upload',completedUploadId:prepared.intentId}}},'accountant')),'forbidden');
+ const attached=await run({action:'attach',form:{...target(),lineId,evidenceId:randomUUID(),source:{kind:'settlement_upload',completedUploadId:prepared.intentId}}},'manager');
  assert.ok(attached.ok && 'revision' in attached && attached.revision); revision=attached.revision;
  // MGT-107-AC2: a second prepared-but-never-uploaded intent cannot block send.
- const abandoned=await run({action:'prepareUpload',form:{...target(),lineId,fileName:'abandoned.pdf',mime:'application/pdf',size:bytes.length}},'accountant');
+ // Spec-Change: 1124b #320 「Split by duty」: a manager prepares the abandoned intent.
+ const abandoned=await run({action:'prepareUpload',form:{...target(),lineId,fileName:'abandoned.pdf',mime:'application/pdf',size:bytes.length}},'manager');
  assert.ok('intentId' in abandoned && typeof abandoned.intentId==='string');
  assert.equal((await db.query('SELECT status FROM app.b011_settlement_upload_intents WHERE id=$1',[abandoned.intentId])).rows[0].status,'pending');
  const sendCommand=send();
- const sent=await run(sendCommand,'accountant'); assert.ok(sent.ok && 'revision' in sent && sent.revision); revision=sent.revision;
- const sendReplay=await run(sendCommand,'accountant'); assert.ok(sendReplay.ok && 'replayed' in sendReplay && sendReplay.replayed);
+ // Spec-Change: 1124b #320 「Split by duty」: the accountant's send is forbidden; a manager sends and replays.
+ assert.equal(reason(await run(sendCommand,'accountant')),'forbidden');
+ const sent=await run(sendCommand,'manager'); assert.ok(sent.ok && 'revision' in sent && sent.revision); revision=sent.revision;
+ const sendReplay=await run(sendCommand,'manager'); assert.ok(sendReplay.ok && 'replayed' in sendReplay && sendReplay.replayed);
  const refund: R3moCommand={action:'refund',form:{requestId:randomUUID(),leaseId,settlementId,amountMinor:'81',paidOn:'2026-11-20',method:'cash'}};
  const over=await run(refund,'accountant'); assert.equal(reason(over),'over_refund'); assert.equal(over.message?.key,'overRefund');
  const valid={...refund,form:{...refund.form,amountMinor:'10'}};
  const refunded=await run(valid,'accountant'); assert.ok(refunded.ok && 'revision' in refunded && refunded.revision); revision=refunded.revision;
  const refundReplay=await run(valid,'accountant'); assert.ok(refundReplay.ok && 'replayed' in refundReplay && refundReplay.replayed);
- const correction=await run({action:'edit',form:{...target(),op:'begin_correction'}},'accountant'); assert.ok(correction.ok && 'revision' in correction && correction.revision); revision=correction.revision;
+ // Spec-Change: 1124b #320 「Split by duty」: a correction is a terms edit; the accountant is forbidden, a manager begins it.
+ assert.equal(reason(await run({action:'edit',form:{...target(),op:'begin_correction'}},'accountant')),'forbidden');
+ const correction=await run({action:'edit',form:{...target(),op:'begin_correction'}},'manager'); assert.ok(correction.ok && 'revision' in correction && correction.revision); revision=correction.revision;
  const read=await loadR3mo(sessions.admin,async()=>leaseId,deps); assert.equal(read.state,'ready');
  const draftLine=(await db.query('SELECT id FROM app.deposit_settlement_lines WHERE settlement_id=$1 AND version_no=2 AND removed_at IS NULL',[settlementId])).rows[0].id;
- const removed=await run({action:'edit',form:{...target(),op:'remove_line',lineId:draftLine}},'accountant'); assert.ok(removed.ok && 'revision' in removed && removed.revision); revision=removed.revision;
+ // Spec-Change: 1124b #320 「Split by duty」: a manager removes the draft line.
+ const removed=await run({action:'edit',form:{...target(),op:'remove_line',lineId:draftLine}},'manager'); assert.ok(removed.ok && 'revision' in removed && removed.revision); revision=removed.revision;
  const debt=await run({action:'edit',form:{...target(),op:'save_line',category:'Repair',amountMinor:'200'}}); assert.ok(debt.ok && 'revision' in debt && debt.revision); revision=debt.revision;
  const corrected=await run({action:'send',uploadsPending:false,form:{...target(),expectedReceiptSourceRevision:'1',expectedDepositMinor:'100',expectedTotalDeductionMinor:'200',expectedLineCount:1}}); assert.ok(corrected.ok);
  const topup: R3moCommand={action:'topup',form:{requestId:randomUUID(),leaseId,settlementId,amountMinor:'20',receivedOn:'2026-11-20'}};

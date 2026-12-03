@@ -14,6 +14,14 @@ function scope(s: Session, staff = true) {
   if (!uuids(s.orgId, s.liveOrgId, s.sessionId, s.userId) || !["live", "sandbox"].includes(s.environment)) throw new FlowError("errors.forbidden");
   if (staff) { if (s.kind !== "staff") throw new FlowError("errors.forbidden"); assertPerm(s, "pay.record"); }
 }
+/** 1124b #320 「Split by duty」: evidence prepare/upload changes settlement terms, so it also needs leases.edit. Reads stay pay.record. */
+async function termsScope(input: Session) {
+  let session = await guardEffectiveSession(input, "pay.record");
+  scope(session);
+  session = await guardEffectiveSession(session, "leases.edit");
+  assertPerm(session, "leases.edit");
+  return session;
+}
 function target(t: Target) { if (!t || !uuids(t.leaseId, t.settlementId, t.lineId)) throw new FlowError("errors.required"); }
 const pins = (s: Session) => [s.orgId, s.liveOrgId, s.environment, s.sessionId];
 async function pin(c: Parameters<Parameters<typeof svc>[1]>[0], s: Session) {
@@ -32,8 +40,7 @@ export function parseEvidenceObject(value: unknown, orgId: string): Meta | null 
 
 /** MGT-107-AC7: reserve a line slot; no client upload URL or storage I/O. */
 export async function prepareSettlementEvidenceUpload(input: Session, form: Target & { requestId: string; expectedRevision: string; fileName: string; mime: string; size: number }, deps: Deps = {}) {
-  const session = await guardEffectiveSession(input, "pay.record");
-  scope(session); target(form);
+  const session = await termsScope(input); target(form);
   if (!uuids(form.requestId) || !/^[1-9][0-9]{0,18}$/.test(form.expectedRevision)) throw new FlowError("errors.required");
   const meta = handoverMeta(form.fileName, form.mime, form.size);
   return (deps.transaction ?? svc)(session.userId, async c => {
@@ -50,8 +57,7 @@ export const SETTLEMENT_EVIDENCE_IO_DEADLINE_MS = 20_000;
 
 /** MGT-107-AC7: two short transactions; no receiving or storage while holding locks. */
 export async function uploadSettlementEvidenceBytes(input: Session, form: Target & { intentId: string }, receive: Uint8Array | ((signal: AbortSignal) => Promise<Uint8Array>), deps: Deps = {}) {
-  const session = await guardEffectiveSession(input, "pay.record");
-  scope(session); target(form);
+  const session = await termsScope(input); target(form);
   if (!uuids(form.intentId)) throw new FlowError("errors.required");
   const args = [...pins(session), form.leaseId, form.settlementId, form.lineId, form.intentId];
   const sql = "SELECT app.b011_evidence_bytes($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::uuid,$9::text) result";

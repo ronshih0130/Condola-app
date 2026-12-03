@@ -360,6 +360,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261130140000_b041_sa2_4_session_context.sql", // Spec-Change: B-041 S-a2.4 / PLT-34, DESIGN-r3 §5 (read-only context accessors, shadow mode)
     "20261201090000_b041_sa2_5_lineage.sql", // Spec-Change: B-041 S-a2.5 / PLT-34, DESIGN-r3 §3/§4/§10 (method, MFA, flow and session lineage)
     "20261202090000_b135_deposit_custodian.sql", // Spec-Change: hub #293 DECISIONS/BUILD-ORDER B-135 option (c)
+    "20261203090000_1124b_320_settlement_dual_authorize.sql", // Spec-Change: 1124b #320, Ron 2026-12-02 「Split by duty」 (terms writers need leases.edit)
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);

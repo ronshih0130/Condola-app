@@ -20,10 +20,14 @@ test('MGT-168 OFF and failed flag lookups read no input, params, bytes or gatewa
   assert.deepEqual(await readR3moEvidence(s, never, d), { ok: false, reason: 'disabled' });
  }
 });
-test('MGT-168 P-MNT denied before input, P-ACC edits but cannot pick/bind handover', async () => {
+test('MGT-168 P-MNT denied before input; 1124b #320: P-ACC cannot edit, pick or bind handover, P-MGR edits', async () => {
  assert.equal(reason(await r3moAction({ ...s, role: 'maintenance' }, async () => { throw Error('input read'); }, deps)), 'forbidden');
  const accountant = { ...s, role: 'accountant' as const };
- assert.equal((await r3moAction(accountant, async () => ({ action: 'edit', form }), { ...deps, gateways: { edit: async () => saved } })).ok, true);
+ // Spec-Change: 1124b #320: P-ACC (pay.record, no leases.edit) no longer edits a settlement; P-MGR does.
+ let reached = false;
+ assert.equal(reason(await r3moAction(accountant, async () => ({ action: 'edit', form }), { ...deps, gateways: { edit: async () => { reached = true; return saved; } } })), 'forbidden');
+ assert.equal(reached, false);
+ assert.equal((await r3moAction({ ...s, role: 'manager' as const }, async () => ({ action: 'edit', form }), { ...deps, gateways: { edit: async () => saved } })).ok, true);
  for (const command of [{ action: 'picker', form }, { action: 'attach', form: { ...form, lineId: id, evidenceId: id, source: { kind: 'handover_attachment', recordId: id, versionId: id, attachmentId: id } } }] as R3moCommand[]) {
   assert.equal(reason(await r3moAction(accountant, async () => command, deps)), 'forbidden');
  }

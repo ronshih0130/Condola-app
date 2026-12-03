@@ -19,7 +19,8 @@ function stub(answers: unknown[]) {
 }
 test('MGT-168-AC5 cancellation accepted and mapped without an invented draft version',async()=>{
  const s=stub([{status:'saved',settlementId:id,revision:5,draftVersion:null,versionNo:1,cancelled:true,replayed:false}]);
- const r=await addOrUpdateLine(session,{...target,requestId:id,expectedRevision:'4',op:'cancel_correction'},s);
+ // Spec-Change: 1124b #320 「Split by duty」: cancelling a correction edits the settlement terms, so a manager (leases.edit) does it.
+ const r=await addOrUpdateLine({...session,role:'manager'},{...target,requestId:id,expectedRevision:'4',op:'cancel_correction'},s);
  assert.deepEqual(r,{ok:true,settlementId:id,revision:'5',versionNo:1,cancelled:true,replayed:false});
  assert.equal(s.calls.at(-1)?.args[8],'cancel_correction');
 });

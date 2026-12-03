@@ -83,11 +83,19 @@ function validateLine(form: Form<typeof ds.addOrUpdateLine>): R3moFailure | null
  return Object.keys(fields).length ? {ok:false,reason:'invalid',fields,message:{key:'invalidFields'}} : null;
 }
 /** Server-only adapter. readInput stays lazy so OFF never reads a request, params or bytes. */
+const TERMS_ACTIONS = new Set<string>(['open','edit','saveDraft','evidenceLink','attach','prepareUpload','send']);
 export async function r3moAction(input: Session, readInput: () => Promise<R3moCommand>, deps: R3moDeps = {}) {
  if (!await r3moEnabled(input, deps)) return failure('disabled');
  try {
-  const s = await admission(input), command = await readInput(), g = deps.gateways ?? {};
+  let s = await admission(input);
+  const command = await readInput(), g = deps.gateways ?? {};
   if (!command || typeof command !== 'object') return failure('invalid');
+  // 1124b #320 「Split by duty」: actions that change settlement terms also need leases.edit; money actions
+  // (refund, topup, prepareRefundProof) stay pay.record; the picker keeps its own admission.
+  if (TERMS_ACTIONS.has(command.action)) {
+   s = await guardEffectiveSession(s, 'leases.edit');
+   assertPerm(s, 'leases.edit');
+  }
   if (command.action === 'saveDraft') {
    if (!Array.isArray(command.lines) || command.lines.length === 0 || command.lines.length > 100) return failure('invalid');
    // Caller retains each original requestId and expectedRevision on retry. Once saved, carry the returned

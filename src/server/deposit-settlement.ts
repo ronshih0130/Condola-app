@@ -12,9 +12,10 @@ import { settlementBigint, settlementMinor, SETTLEMENT_MAX_LINES } from "../lib/
  * B-011 S1a deposit-settlement writers (design note r3, hub 20-build/receipts/b011/): open, edit the draft and send.
  * Each call is one service_role transaction around one SQL gateway (app.b011_open / app.b011_edit_draft / app.b011_send /
  * app.b011_view). A stale answer may additionally read its verified last editor in that same transaction.
- * The gateways repeat every admission themselves (env/live tuple, live session, b017 'pay.record', the
- * deposit_settlement flag) after taking their locks; this module adds the effective-permission gate and strict parsing.
- * MGT-107-AC7: admin, manager and accountant write (pay.record); maintenance, tenants and owners are refused.
+ * The gateways repeat admission themselves (env/live tuple, live session, b017 'pay.record', the
+ * deposit_settlement flag) after taking their locks. 1124b #320 (Ron 2026-12-02 「Split by duty」): open / edit / send also
+ * require 'leases.edit' (TS here and SQL); recording refund and top-up money stays pay.record. Readers are unchanged.
+ * MGT-107-AC7 as amended: admin and manager open/edit/send; admin, manager and accountant record refunds and top-ups.
  * S1b money and S1c evidence gateways remain behind deposit_settlement; no UI in S1c.
  * Nothing here sends anything, and nothing posts to the ledger or the owner report (Ron PR-071, OQ-11).
  */
@@ -129,10 +130,19 @@ function denied(error: unknown): null {
   throw error;
 }
 
-/** After the mapped guard: a staff session with pay.record and a well-formed scope, else null (forbidden). */
-function staffScope(session: Session | null): Session | null {
+/**
+ * After the mapped guard: a staff writer with a well-formed scope, else null (forbidden).
+ * 1124b #320, Ron 2026-12-02 「Split by duty」: settlement-terms writers (open, edit, evidence, send) also need
+ * leases.edit; recording refund money ("money") stays pay.record only.
+ */
+async function staffScope(session: Session | null, duty: "terms" | "money" = "terms"): Promise<Session | null> {
   if (!session || session.kind !== "staff") return null;
   try { assertPerm(session, "pay.record"); } catch { return null; }
+  if (duty === "terms") {
+    session = await guardEffectiveSession(session, "leases.edit").catch(denied);
+    if (!session) return null;
+    try { assertPerm(session, "leases.edit"); } catch { return null; }
+  }
   if (!uuid(session.orgId) || !uuid(session.liveOrgId) || !uuid(session.sessionId) || !uuid(session.userId)
     || !["live", "sandbox"].includes(session.environment)) return null;
   return session;
@@ -176,7 +186,7 @@ async function call(session: Session, sql: string, params: unknown[], op: "open"
 /** PR-097(a): SQL owns the received deposit. depositHeldMinor is accepted only for exact legacy request replay. */
 export async function openSettlement(input: Session, form: { requestId: string; leaseId: string; depositHeldMinor?: string }, deps: Deps = {}): Promise<DepositSettlementWriteResult> {
   const guard = guardEffectiveSession(input, "pay.record");
-  const session = staffScope(await guard.catch(denied));
+  const session = await staffScope(await guard.catch(denied));
   if (!session) return { ok: false, reason: "forbidden" };
   {
     if (!form || !uuid(form.requestId) || !uuid(form.leaseId) || (form.depositHeldMinor !== undefined && !settlementMinor(form.depositHeldMinor))) return { ok: false, reason: "invalid" };
@@ -195,7 +205,7 @@ type Target = { requestId: string; leaseId: string; settlementId: string; expect
 /** MGT-107-AC1/AC5: edit the open draft, or open a correction (version N+1) of a sent settlement. */
 export async function addOrUpdateLine(input: Session, form: Target & DraftEdit, deps: Deps = {}): Promise<DepositSettlementWriteResult> {
   const guard = guardEffectiveSession(input, "pay.record");
-  const session = staffScope(await guard.catch(denied));
+  const session = await staffScope(await guard.catch(denied));
   if (!session) return { ok: false, reason: "forbidden" };
   {
     if (!form || !uuid(form.requestId) || !uuid(form.leaseId) || !uuid(form.settlementId) || !revisionText(form.expectedRevision))
@@ -232,7 +242,7 @@ export async function attachEvidence(input: Session, form: Target & {
     | { kind: "settlement_upload"; completedUploadId: string };
 }, deps: Deps = {}): Promise<DepositSettlementWriteResult> {
   const guard = guardEffectiveSession(input, "pay.record");
-  const session = staffScope(await guard.catch(denied));
+  const session = await staffScope(await guard.catch(denied));
   if (!session) return { ok: false, reason: "forbidden" };
   if (!form || !uuid(form.requestId) || !uuid(form.leaseId) || !uuid(form.settlementId) || !uuid(form.lineId)
     || !uuid(form.evidenceId) || !revisionText(form.expectedRevision) || !form.source) return { ok: false, reason: "invalid" };
@@ -252,7 +262,7 @@ export async function changeEvidence(input: Session, form: Target & {
   op: "detach_evidence" | "restore_evidence"; lineId: string; evidenceId: string;
 }, deps: Deps = {}): Promise<DepositSettlementWriteResult> {
   const guard = guardEffectiveSession(input, "pay.record");
-  const session = staffScope(await guard.catch(denied));
+  const session = await staffScope(await guard.catch(denied));
   if (!session) return { ok: false, reason: "forbidden" };
   if (!form || ![form.requestId,form.leaseId,form.settlementId,form.lineId,form.evidenceId].every(uuid)
     || !revisionText(form.expectedRevision) || !["detach_evidence","restore_evidence"].includes(form.op)) return { ok: false, reason: "invalid" };
@@ -266,7 +276,7 @@ export async function finalizeSettlement(input: Session, form: Omit<Target, "exp
   expectedReceiptSourceRevision?: string; expectedRevision: string; expectedDepositMinor: string; expectedTotalDeductionMinor: string; expectedLineCount: number;
 }, deps: Deps = {}): Promise<DepositSettlementWriteResult> {
   const guard = guardEffectiveSession(input, "pay.record");
-  const session = staffScope(await guard.catch(denied));
+  const session = await staffScope(await guard.catch(denied));
   if (!session) return { ok: false, reason: "forbidden" };
   {
     if (!form || !uuid(form.requestId) || !uuid(form.leaseId) || !uuid(form.settlementId) || !revisionText(form.expectedRevision)
@@ -310,7 +320,7 @@ export function parseRefundAnswer(value: unknown): RefundResult {
 export async function recordPayment(input: Session, form: { leaseId: string; settlementId: string; requestId: string;
   amountMinor: string; paidOn: string; method: (typeof REFUND_METHODS)[number]; proofIntentId?: string | null }, deps: Deps = {}): Promise<RefundResult> {
   const guard = guardEffectiveSession(input, "pay.record");
-  const session = staffScope(await guard.catch(denied));
+  const session = await staffScope(await guard.catch(denied), "money");
   if (!session) return { ok: false, reason: "forbidden" };
   if (!form || !uuid(form.requestId) || !uuid(form.leaseId) || !uuid(form.settlementId) || !settlementMinor(form.amountMinor) || form.amountMinor === "0"
     || typeof form.paidOn !== "string" || !isoDay.test(form.paidOn) || !REFUND_METHODS.includes(form.method) || (form.proofIntentId != null && !uuid(form.proofIntentId))) return { ok: false, reason: "invalid" };

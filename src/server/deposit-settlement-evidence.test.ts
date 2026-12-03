@@ -6,7 +6,7 @@ import { attachEvidence, changeEvidence } from "./deposit-settlement";
 import { captureHandoverBeforeDemoReset } from "./handover-demo-reset";
 import type { Session } from "./types";
 const id = "10000000-0000-4000-8000-000000000001";
-const session = { kind: "staff", role: "accountant", orgId: id, liveOrgId: id, sessionId: id, userId: id, environment: "live" } as Session;
+const session = { kind: "staff", role: "manager", orgId: id, liveOrgId: id, sessionId: id, userId: id, environment: "live" } as Session;
 const target = { leaseId: id, settlementId: id, lineId: id, intentId: id };
 const path = `org/${id}/settlements/${id}/lines/${id}/${id}/sealed`;
 const bytes = Buffer.from("%PDF-test");
@@ -48,6 +48,14 @@ test("E04/E08: prepare pins session scope; attach calls real gateway and preserv
   assert.deepEqual(await attachEvidence(session, { ...target, requestId: id, expectedRevision: "1", evidenceId: id, source: { kind: "settlement_upload", completedUploadId: id } }, a), { ok: false, reason: "limit" });
   assert.match(a.calls.at(-1)!.sql, /b011_attach_evidence/);
 });
+test("1124b #320 (Split by duty): an accountant (pay.record, no leases.edit) is refused evidence prepare and byte upload before any database call; reading stays allowed", async () => {
+  const accountant = { ...session, role: "accountant" } as Session;
+  const s = stub([{ status: "prepared", intentId: id, replayed: false }]);
+  await assert.rejects(prepareSettlementEvidenceUpload(accountant, { ...target, requestId: id, expectedRevision: "1", fileName: "x.pdf", mime: meta.mime, size: bytes.length }, s), (e: unknown) => e instanceof Error && /forbidden/.test(String((e as { key?: string }).key ?? e.message)), "split by duty: accountant evidence prepare reached the gateway");
+  await assert.rejects(uploadSettlementEvidenceBytes(accountant, target, bytes, s as never), (e: unknown) => e instanceof Error && /forbidden/.test(String((e as { key?: string }).key ?? e.message)));
+  assert.equal(s.calls.length, 0, "no SQL before the TS refusal");
+});
+
 test("E11: demo reset tombstones settlement paths and deletes links/assets/intents before handover", async () => {
   const previous = process.env.DEMO_MODE; process.env.DEMO_MODE = "true";
   const calls: string[] = [];
