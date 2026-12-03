@@ -280,3 +280,40 @@ test("direct review submission requires complete, signer/version/digest-bound de
   assert.equal(authorizedLoads, 9);
   assert.equal(activeAdmissions, 3);
 });
+
+test("1124b #326 shared signing lock stays bound-only; consent has its own current-party admission", async () => {
+  const actor = { ...session, kind: "tenant" as const, role: null, sessionId: id };
+  // A recording connection: no live database, credentials, or document reads.
+  const statements: string[] = [];
+  const c: Connection = {
+    query: (async (sql: string) => {
+      if (sql.startsWith("SELECT ec.lease_id::text FROM organizations")) {
+        statements.push(sql);
+        return { rowCount: 1, rows: [{ lease_id: id }] };
+      }
+      if (sql.startsWith("SELECT property_id::text")) {
+        return { rowCount: 1, rows: [{ property_id: id, unit_id: id, target_room_id: null }] };
+      }
+      return { rowCount: 1, rows: [{ id }] };
+    }) as Connection["query"],
+  };
+  const lock = await import("./lock");
+  await lock.lockSigningCase(c, actor, id, id, true);
+  assert.equal(statements.length, 2, "reauthorization is mandatory after the locks");
+  for (const sql of statements) {
+    assert.doesNotMatch(sql, /pendingSigners/, "shared signing lock must be bound-only");
+    assert.match(sql, /s\.state->>'contactId'/);
+    assert.match(sql, /brand_v3/);
+    assert.match(sql, /lp\.lease_id=ec\.lease_id/);
+    assert.match(sql, /po\.effective_to/);
+  }
+  statements.length = 0;
+  await lock.lockSigningConsentCase(c, actor, id, id, true);
+  assert.equal(statements.length, 2);
+  for (const sql of statements) {
+    assert.match(sql, /pendingSigners/);
+    assert.match(sql, /v\.id=\$8::uuid/);
+    assert.match(sql, /v\.sign_by > clock_timestamp\(\)/);
+    assert.match(sql, /p->>'contactId'/);
+  }
+});

@@ -24,7 +24,7 @@ import { contractVersionDigest } from "./document";
 import { emailCodeV3, matchesEmailCodeV3 } from "./email-v3";
 import { signaturePng } from "./evidence";
 import { defaultFont } from "./flow";
-import { lockSigningCase, lockSigningLeaseForCreate } from "./lock";
+import { lockSigningCase, lockSigningConsentCase, lockSigningLeaseForCreate } from "./lock";
 import { EsignRepo, type Connection, type TransactionRunner } from "./repo";
 import { requireReviewDelivery } from "./review";
 import type { PendingSigner, SigningPair, Stroke, Version } from "./rules";
@@ -282,8 +282,9 @@ export class EsignFlowV3 {
   }
 
   /** Lock, admit and load one 3.0 version for a signer or staff command. */
-  private async load(c: Connection, session: Session, caseId: string, versionId: string, active: boolean, allowLegacy = false) {
-    const leaseId = await lockSigningCase(c, session, uuid(caseId), uuid(versionId), this.enabled(), active);
+  private async load(c: Connection, session: Session, caseId: string, versionId: string, active: boolean, allowLegacy = false, consentScope = false) {
+    const lock = consentScope ? lockSigningConsentCase : lockSigningCase;
+    const leaseId = await lock(c, session, uuid(caseId), uuid(versionId), this.enabled(), active);
     await this.liveSession(c, session);
     await this.v3Org(c, session);
     const row = await c.query<StoredRow>(
@@ -298,13 +299,23 @@ export class EsignFlowV3 {
     return state.signers.find((s) => s.id === session.userId && s.role === role);
   }
   /** Lazy bind (design r1 §4.1): the pending entry whose contact is linked to this session user. */
-  private async pendingFor(c: Connection, session: Session, state: Version) {
+  private async pendingFor(c: Connection, session: Session, state: Version, leaseId: string) {
     if (session.kind !== "tenant" && session.kind !== "owner") return null;
+    // Resolve only the pending contact that is still a current party to this exact lease.
+    const current = session.kind === "tenant"
+      ? `EXISTS (SELECT 1 FROM lease_parties lp WHERE lp.org_id=c.org_id AND lp.lease_id=$4
+          AND lp.contact_id=c.id AND lp.role IN ('primary','co_tenant'))`
+      : `EXISTS (SELECT 1 FROM leases l JOIN organizations o ON o.id=l.org_id
+          JOIN property_owners po ON po.org_id=l.org_id AND po.property_id=l.property_id
+          WHERE l.org_id=c.org_id AND l.id=$4 AND po.owner_contact_id=c.id
+            AND po.effective_from <= (clock_timestamp() AT TIME ZONE o.timezone)::date
+            AND (po.effective_to IS NULL OR po.effective_to > (clock_timestamp() AT TIME ZONE o.timezone)::date))`;
     for (const p of state.pendingSigners ?? []) {
       if (p.role !== session.kind) continue;
       const contact = await c.query<{ email: string | null }>(
-        "SELECT email::text FROM contacts WHERE id=$1 AND org_id=$2 AND user_id=$3 AND archived_at IS NULL",
-        [p.contactId, session.orgId, session.userId]);
+        `SELECT c.email::text FROM contacts c WHERE c.id=$1 AND c.org_id=$2 AND c.user_id=$3
+          AND c.archived_at IS NULL AND ${current}`,
+        [p.contactId, session.orgId, session.userId, leaseId]);
       if (contact.rows[0]) return { pending: p, contactEmail: realEmail(contact.rows[0].email) };
     }
     return null;
@@ -351,7 +362,8 @@ export class EsignFlowV3 {
     try { return await this.run(session.userId, async (c) => {
       const caseId = uuid(command.caseId), versionId = uuid(command.versionId);
       const active = command.type !== "void" && command.type !== "object";
-      const loaded = await this.load(c, session, caseId, versionId, active, command.type === "void");
+      const loaded = await this.load(c, session, caseId, versionId, active, command.type === "void",
+        command.type === "consent" || command.type === "object");
       const at = this.now(); // after all lock waits
       const repo = this.repo(c, at);
       let state = loaded.state;
@@ -378,7 +390,7 @@ export class EsignFlowV3 {
       }
       let signer = this.signerOf(state, session);
       if (!signer && (command.type === "consent" || command.type === "object")) {
-        const match = await this.pendingFor(c, session, state);
+        const match = await this.pendingFor(c, session, state, loaded.leaseId);
         ensure(match, "Only the signer may act");
         const f = await this.facts(c, session.orgId, session.userId);
         const email = match.contactEmail ?? f.loginEmail;
@@ -669,11 +681,11 @@ export class EsignFlowV3 {
   async signerView(session: Session, caseId: string, versionId: string) {
     requireEsign(session, this.enabled());
     return this.run(session.userId, async (c) => {
-      const loaded = await this.load(c, session, caseId, versionId, false);
+      const loaded = await this.load(c, session, caseId, versionId, false, false, true);
       if (session.kind === "staff") await this.staff(c, session);
       const at = Date.parse(this.now());
       const s = this.signerOf(loaded.state, session);
-      const pending = s ? null : await this.pendingFor(c, session, loaded.state);
+      const pending = s ? null : await this.pendingFor(c, session, loaded.state, loaded.leaseId);
       ensure(s || pending, "Only the signer may read");
       const day = (await c.query<{ day: string }>(
         "SELECT (clock_timestamp() AT TIME ZONE timezone)::date::text AS day FROM organizations WHERE id=$1", [session.orgId])).rows[0].day;

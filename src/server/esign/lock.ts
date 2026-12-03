@@ -1,5 +1,6 @@
 import type { Connection } from "./repo";
 import type { OrgRole } from "../types";
+import { brandV2Enabled } from "../brand-v2";
 import { esignEnabled, requireEsignOrganization } from "./access";
 import { admitLeaseArchiveAncestry } from "../record-archive-admission";
 import { assertCurrentArchiveCaller } from "../record-archive-caller";
@@ -15,25 +16,54 @@ export type SigningActor = {
   role: OrgRole | null;
 };
 
-async function authorized(c: Connection, actor: SigningActor, caseId?: string, versionId?: string) {
+/** Server-owned SQL expressions only; tie a 3.0 party to the current, exact contact and lease. */
+function currentParty(contact: "s.state->>'contactId'" | "p->>'contactId'") {
+  return `EXISTS (
+          SELECT 1 FROM contacts pc
+           WHERE pc.org_id=o.id AND pc.id::text=${contact} AND pc.user_id=$7::uuid AND pc.archived_at IS NULL
+             AND (($4='tenant' AND EXISTS (
+               SELECT 1 FROM lease_parties lp
+                WHERE lp.org_id=o.id AND lp.lease_id=ec.lease_id AND lp.contact_id=pc.id
+                  AND lp.role IN ('primary','co_tenant')
+             )) OR ($4='owner' AND EXISTS (
+               SELECT 1 FROM leases l JOIN property_owners po ON po.org_id=l.org_id AND po.property_id=l.property_id
+                WHERE l.org_id=o.id AND l.id=ec.lease_id AND po.owner_contact_id=pc.id
+                  AND po.effective_from <= (clock_timestamp() AT TIME ZONE o.timezone)::date
+                  AND (po.effective_to IS NULL OR po.effective_to > (clock_timestamp() AT TIME ZONE o.timezone)::date)
+             )))
+        )`;
+}
+
+type SigningScope = "bound" | "consent";
+async function authorized(c: Connection, actor: SigningActor, caseId?: string, versionId?: string, scope: SigningScope = "bound") {
+  const brand3 = `(o.feature_flags->'brand_v3'='true'::jsonb
+         AND (${brandV2Enabled() ? "TRUE" : "FALSE"} OR o.feature_flags->'brand_v2'='true'::jsonb))`;
+  // The pending exception is present only for the explicitly named consent/bind surface, not the shared case reader.
+  const pending = scope === "consent" && versionId ? `
+          UNION ALL
+          SELECT 1 FROM esign_versions v
+            CROSS JOIN LATERAL jsonb_array_elements(coalesce(v.state->'pendingSigners','[]'::jsonb)) p
+           WHERE v.case_id=ec.id AND v.id=$8::uuid AND v.state->>'v3'='true'
+             AND v.status IN ('sent','partially_signed') AND v.sign_by > clock_timestamp()
+             AND coalesce(v.state->'halted','null'::jsonb)='null'::jsonb
+             AND ${brand3} AND p->>'role'=$4 AND ${currentParty("p->>'contactId'")}
+          ` : "";
   const result = await c.query<{ lease_id: string | null }>(
     `SELECT ec.lease_id::text FROM organizations o
        LEFT JOIN esign_cases ec ON ec.id=$6::uuid AND ec.org_id=o.id
       WHERE o.id=$1::uuid AND o.environment::text=$2 AND coalesce(o.live_org_id,o.id)=$3::uuid
         AND (($2='live' AND o.id=$3::uuid) OR ($2='sandbox' AND o.live_org_id=$3::uuid))
         AND ($6::uuid IS NULL OR ec.id IS NOT NULL)
+        AND ($8::uuid IS NULL OR NOT EXISTS (
+          SELECT 1 FROM esign_versions v WHERE v.case_id=ec.id AND v.id=$8::uuid AND v.state->>'v3'='true'
+        ) OR ${brand3})
         AND (($4='staff' AND $5 IN ('admin','manager') AND EXISTS (
           SELECT 1 FROM org_members m WHERE m.org_id=o.id AND m.user_id=$7::uuid AND m.status='active' AND m.role::text=$5
         )) OR ($4 IN ('owner','tenant') AND $5::text IS NULL AND $6::uuid IS NOT NULL AND EXISTS (
           SELECT 1 FROM esign_versions v JOIN esign_signers s ON s.version_id=v.id
            WHERE v.case_id=ec.id AND ($8::uuid IS NULL OR v.id=$8::uuid) AND s.id=$7::uuid AND s.party_role=$4
-          UNION ALL
-          -- B001-S3a: a party pending at send (not yet bound) whose contact is now linked to this user (lazy bind).
-          SELECT 1 FROM esign_versions v
-            CROSS JOIN LATERAL jsonb_array_elements(coalesce(v.state->'pendingSigners','[]'::jsonb)) p
-            JOIN contacts c ON c.org_id=o.id AND c.id::text=p->>'contactId'
-           WHERE v.case_id=ec.id AND ($8::uuid IS NULL OR v.id=$8::uuid) AND v.state->>'v3'='true'
-             AND p->>'role'=$4 AND c.user_id=$7::uuid AND c.archived_at IS NULL
+             AND (v.state->>'v3' IS DISTINCT FROM 'true' OR (${brand3} AND ${currentParty("s.state->>'contactId'")}))
+          ${pending}
         ) AND NOT EXISTS (SELECT 1 FROM org_members m WHERE m.org_id=o.id AND m.user_id=$7::uuid AND m.status='active' AND m.role IN ('admin','manager'))))`,
     [actor.orgId, actor.environment, actor.liveOrgId, actor.kind, actor.role, caseId ?? null, actor.userId, versionId ?? null],
   );
@@ -42,9 +72,9 @@ async function authorized(c: Connection, actor: SigningActor, caseId?: string, v
 }
 
 /** Authorize before locking, acquire lease then case, and reauthorize after waits. */
-export async function lockSigningCase(c: Connection, actor: SigningActor, caseId: string, versionId?: string, enabled = esignEnabled(), requireActiveAncestry = false) {
+async function lockCase(c: Connection, actor: SigningActor, caseId: string, versionId: string | undefined, enabled: boolean, requireActiveAncestry: boolean, scope: SigningScope) {
   await requireEsignOrganization(c, actor, true, enabled);
-  const leaseId = await authorized(c, actor, caseId, versionId);
+  const leaseId = await authorized(c, actor, caseId, versionId, scope);
   if (!leaseId) throw new Error("Signing context unavailable");
   const target = requireActiveAncestry ? await admitLeaseArchiveAncestry(c,actor.orgId,leaseId) : null;
   if (target) await assertCurrentArchiveCaller(c,actor);
@@ -59,8 +89,18 @@ export async function lockSigningCase(c: Connection, actor: SigningActor, caseId
   }
   if (target) await assertCurrentArchiveCaller(c,actor);
   await requireEsignOrganization(c, actor, true, enabled);
-  if (await authorized(c,actor,caseId,versionId) !== leaseId) throw new Error("Signing context unavailable");
+  if (await authorized(c,actor,caseId,versionId,scope) !== leaseId) throw new Error("Signing context unavailable");
   return leaseId;
+}
+
+/** Shared PDF/case operations admit bound parties only. */
+export function lockSigningCase(c: Connection, actor: SigningActor, caseId: string, versionId?: string, enabled = esignEnabled(), requireActiveAncestry = false) {
+  return lockCase(c, actor, caseId, versionId, enabled, requireActiveAncestry, "bound");
+}
+
+/** Narrow consent screen and lazy-bind transaction only. Never use for PDF or generic case operations. */
+export function lockSigningConsentCase(c: Connection, actor: SigningActor, caseId: string, versionId: string, enabled = esignEnabled(), requireActiveAncestry = false) {
+  return lockCase(c, actor, caseId, versionId, enabled, requireActiveAncestry, "consent");
 }
 
 export async function lockSigningLeaseForCreate(c: Connection, actor: SigningActor, leaseId: string, enabled = esignEnabled()) {

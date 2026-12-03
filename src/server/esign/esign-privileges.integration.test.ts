@@ -168,3 +168,24 @@ test("e-sign RLS helpers preserve intended access and honor environment pins", a
     }
   });
 });
+
+test("1124b #326 catalog: signing metadata and identity-fact privileges stay narrow", async () => {
+  await withClient(async client => {
+    const columns = await client.query<{ allowed: boolean }>(`
+      SELECT has_column_privilege('authenticated', c.relation, c.column_name, 'SELECT') AS allowed
+      FROM (VALUES ('public.esign_versions','signing_pair'),
+                   ('public.esign_versions','sign_by'),
+                   ('public.esign_signers','identity_method')) AS c(relation,column_name)`);
+    assert.deepEqual(columns.rows.map(r => r.allowed), [false, false, false]);
+    const functions = await client.query<{ role_name: string; allowed: boolean }>(`
+      SELECT r.role_name, has_function_privilege(r.role_name, 'app.b001s3a_signer_facts(uuid,uuid)', 'EXECUTE') AS allowed
+      FROM (VALUES ('anon'), ('authenticated'), ('service_role')) AS r(role_name)`);
+    assert.deepEqual(Object.fromEntries(functions.rows.map(r => [r.role_name, r.allowed])),
+      { anon: false, authenticated: false, service_role: true });
+    // Inspect the definition rather than requesting any account's identity facts.
+    const definition = await client.query<{ definition: string }>(
+      "SELECT pg_get_functiondef('app.b001s3a_signer_facts(uuid,uuid)'::regprocedure) AS definition");
+    assert.match(definition.rows[0].definition, /m\.org_id\s*=\s*p_org[\s\S]*m\.user_id\s*=\s*p_user/);
+    assert.match(definition.rows[0].definition, /c\.org_id\s*=\s*p_org[\s\S]*c\.user_id\s*=\s*p_user[\s\S]*c\.archived_at IS NULL/);
+  });
+});
