@@ -417,7 +417,7 @@ test("PR-008 (CEO Q5): with brand_v3 ON and the tenant_visit item flag OFF (org 
 test("B-088 reader: times and states only; other leases' ids omitted; flag OFF â†’ nothing", async () => {
   const ticket = await report(alice, { choice: "home", slots: ["weekend"] });
   const f = await proposable(ticket);
-  await propose(f);
+  const appointmentId = await propose(f);
   const theirs = await createTicket(stranger, { leaseId: otherLease, category: "plumbing", title: "Theirs", description: "x" });
   const raw = (await (async () => {
     const c = await serviceConnection(alice);
@@ -426,8 +426,28 @@ test("B-088 reader: times and states only; other leases' ids omitted; flag OFF â
   })());
   assert.equal(raw.length, 1, "the other lease's ticket is silently omitted");
   assert.deepEqual(Object.keys(raw[0]).sort(), ["appointment_id", "choice", "chosen_at", "current_slots", "end", "slots", "start", "state", "ticket_id", "timezone"]);
+  // The entire projection must equal the admitted synthetic facts, not just have permitted keys.
+  // A short decimal substring such as "100" is not proof of an estimate amount: a legitimate generated UUID
+  // or timestamp can contain it. Check the exact allowed values and keep the distinct private identifiers.
+  const visits = await visitRows(ticket);
+  assert.equal(visits.length, 1, "one chosen visit fixture");
+  const [chosen] = visits;
+  const normalizeTimestamp = (value: unknown) => {
+    assert.equal(typeof value, "string");
+    assert.match(value as string, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/);
+    return new Date(value as string).toISOString();
+  };
+  assert.deepEqual({
+    ...raw[0], chosen_at: normalizeTimestamp(raw[0].chosen_at), start: normalizeTimestamp(raw[0].start),
+    end: normalizeTimestamp(raw[0].end),
+  }, {
+    ticket_id: ticket, choice: "home", chosen_at: new Date(chosen.occurred_at).toISOString(),
+    slots: ["weekend"], current_slots: ["weekend"], state: "question", appointment_id: appointmentId,
+    start: P1.start, end: P1.end, timezone: "Asia/Taipei",
+  });
+  assert.ok(!Object.values(raw[0]).some(value => value === 100 || value === "100"), "estimate amount not projected");
   const json = JSON.stringify(raw);
-  for (const leak of [f.job, "B-088 vendor", "+886900000088", USERS.admin, "100", f.version]) assert.ok(!json.includes(leak), leak);
+  for (const leak of [f.job, "B-088 vendor", "+886900000088", USERS.admin, f.version]) assert.ok(!json.includes(leak), leak);
   await db.query("UPDATE public.organizations SET feature_flags=feature_flags||'{\"brand_v3\":false}'::jsonb WHERE id=$1", [ORG_ID]);
   try {
     assert.deepEqual(await tenantVisits(alice, lease, [ticket]), []);
