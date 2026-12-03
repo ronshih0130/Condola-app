@@ -261,6 +261,8 @@ export async function opsInternalNote(session: Session, ticketId: string, note: 
     await assertCustomAuthorityOn(client, admitted, "tickets.update");
     const visible = await maybe<{ id: string }>(client, `SELECT id::text FROM maintenance_tickets WHERE id=$1 AND org_id=$2`, [ticketId, admitted.orgId]);
     if (!visible) throw new FlowError("errors.notFound");
+    // 1124b #305: the same archive admission as opsRepairWrite, before the note is written.
+    await admitTicketArchiveAncestry(client, admitted.orgId, ticketId);
     await insertInternalNote(client, admitted.orgId, ticketId, admitted.userId, text);
     await assertCurrentArchiveCaller(client, admitted);
   }), requireOrgScope(admitted));

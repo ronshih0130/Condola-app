@@ -102,6 +102,25 @@ test("S2 dispatch (internal): assignee + assigned + status comment + internal �
   }
 });
 
+test("1124b #305: opsInternalNote refuses a ticket whose unit or property is archived and writes no comment; a live ticket still takes the note", async () => {
+  const f = await fixture("B057 S2 note archive");
+  const notFound = (e: unknown) => e instanceof FlowError && e.key === "errors.notFound";
+  const live = await f.ticket("open");
+  await opsInternalNote(f.staff.manager, live, "Synthetic live note");
+  assert.deepEqual((await comments(live)).map(c => [c.body, c.is_internal]), [["Synthetic live note", true]]);
+  const underUnit = await f.ticket("open");
+  const unit = (await db.query(`SELECT unit_id::text AS id FROM maintenance_tickets WHERE id=$1`, [underUnit])).rows[0].id as string;
+  await db.query("UPDATE units SET archived_at=now() WHERE id=$1", [unit]);
+  await assert.rejects(opsInternalNote(f.staff.manager, underUnit, "Synthetic note on archived unit"), notFound);
+  assert.deepEqual(await comments(underUnit), [], "archived unit: no comment row");
+  await db.query("UPDATE units SET archived_at=NULL WHERE id=$1", [unit]);
+  const property = (await db.query(`SELECT property_id::text AS id FROM maintenance_tickets WHERE id=$1`, [underUnit])).rows[0].id as string;
+  await db.query("UPDATE properties SET archived_at=now() WHERE id=$1", [property]);
+  await assert.rejects(opsInternalNote(f.staff.manager, underUnit, "Synthetic note on archived property"), notFound);
+  assert.deepEqual(await comments(underUnit), [], "archived property: no comment row");
+  assert.deepEqual((await comments(live)).length, 1, "the live ticket's note is untouched");
+});
+
 test("S2 progress guard (D4): no-op, 處理中, 已完成 → closed, refusals G1–G4 under the row lock, reassignment admin / manager only", async () => {
   const f = await fixture("B057 S2 progress");
   const t = await f.ticket("assigned", f.member.maintenance);
