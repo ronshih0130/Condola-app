@@ -16,7 +16,7 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 const added = {
   "supabase/migrations/20261203130000_b118_auto_slot_agreement.sql": {
     addOnly: false,
-    reason: "B118 / approved Round 8 TEN-56-AC8 and VEN-27-AC5: new private immutable slot-agreement evidence and hash-pinned replacements of B095 proposal record and B088 single time-state rule. No fabricated tenant accepted event, no backfill, no outbound delivery or flag activation. Existing phone/out-of-slot and change-request paths remain.",
+    reason: "B118 / approved Round 8 TEN-56-AC8 and VEN-27-AC5: new private immutable slot-agreement evidence and hash-pinned replacements of B095 proposal record, B088 single time-state rule and three already-authorized current visit readers (approved D4/D6 agreement basis and scoped vendor reason). No fabricated tenant accepted event, no backfill, no outbound delivery or flag activation. Existing phone/out-of-slot/change-request paths and share-link reads remain.",
   },
   "supabase/migrations/20261203090000_1124b_320_settlement_dual_authorize.sql": {
     addOnly: false,

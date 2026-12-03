@@ -22,6 +22,9 @@ import { TicketRelayV3 } from "@/components/v3/m/tickets/ticket-relay";
 import { TicketDocumentsV3 } from "@/components/v3/m/tickets/ticket-documents";
 import { loadTicketDocuments } from "@/server/gs32-vendor-docs";
 import { TicketEstimatesV3 } from "@/components/v3/m/tickets/ticket-estimates";
+import { TicketVisitCard } from "@/components/v3/m/tickets/ticket-visit";
+import { vendorVisitCopy } from "@/i18n/lanes/brand-v3-vendor-visit";
+import { loadStaffVisit } from "@/server/b095-vendor-visit";
 import { loadTicketEstimatesV3 } from "@/server/b066-estimate-versions";
 
 export const dynamic = "force-dynamic";
@@ -53,7 +56,12 @@ export default async function TicketDetailPage({
   const readonly = t("i_repair_readonly_role");
   const draftAmount = minorToInput(ticket.final_cost) || minorToInput(ticket.estimated_cost) || "0";
   // MGT-150 (TK-RELAY / TK-RELAY-MNT): brand_v3 only; the relay reader owns its own admission.
-  const relay = await brandV3EnabledForOrg(session.orgId) ? await loadTicketRelay(session, ticket.id) : null;
+  const brandV3 = await brandV3EnabledForOrg(session.orgId);
+  const relay = brandV3 ? await loadTicketRelay(session, ticket.id) : null;
+  const visitRead = brandV3 && canWrite && session.kind==="staff" && ["admin","manager"].includes(session.role??"")
+    ? await loadStaffVisit(session,ticket.id).then(value=>({value,failed:false})).catch(()=>({value:null,failed:true}))
+    : {value:null,failed:false};
+  const visit=visitRead.value;
   // GS-32 DOC-VOID (m-docs): vendor_docs_v3 + brand_v3 + vendor_documents; OFF renders nothing.
   const documents = relay ? await loadTicketDocuments(session, ticket.id).catch(() => null) : null;
   // B-066 m-est (CEO 2026-11-21 16:55 PST): brand_v3 plus the existing estimate/approval permissions; read only.
@@ -70,6 +78,12 @@ export default async function TicketDetailPage({
         title={`${t("i_repair_page")} #${ticket.number}`}
         crumb={<Link href="/m/tickets">{t("i_repair_back")}</Link>}
       />}
+      {visitRead.failed?<section className="card pad" role="alert"><p>{vendorVisitCopy.unavailable}</p>
+        <Link className="btn" href={`/m/tickets/${ticket.id}`}>{vendorVisitCopy.retry}</Link></section>:null}
+      {visit?<>{/* eslint-disable-next-line @next/next/no-css-tags */}
+        <link rel="stylesheet" href="/brand/v3/vendor-case.css"/>
+        <TicketVisitCard visit={visit} ticketId={ticket.id} subject={ticket.title}
+          vendor={dispatch?.vendorName??ticket.vendor_name??null} nowIso={new Date().toISOString()}/></>:null}
       <ErrorBanner t={t} error={query.error} />
       {relay ? null : <h2>
         #{ticket.number} {ticket.title}

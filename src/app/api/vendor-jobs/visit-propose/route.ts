@@ -1,4 +1,5 @@
 import { parseProposeInput, proposeVendorVisit } from "@/server/b095-vendor-visit";
+import { readCapped } from "@/server/http-body";
 import { FlowError } from "@/server/errors";
 import { vendorTokenAcceptable } from "@/server/vendor-repair-rules";
 
@@ -15,8 +16,8 @@ export async function POST(request: Request) {
   let token: string;
   let input: NonNullable<ReturnType<typeof parseProposeInput>>;
   try {
-    const body = await request.text();
-    if (new TextEncoder().encode(body).byteLength > 8000) return new Response(null, { status: 413, headers });
+    const body = await readCapped(request,8000);
+    if(body===null)return new Response(null,{status:413,headers});
     const raw: unknown = JSON.parse(body);
     const value = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string,unknown> : {};
     const parsed = parseProposeInput(raw);

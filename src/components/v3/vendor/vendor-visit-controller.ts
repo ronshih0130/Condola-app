@@ -33,3 +33,32 @@ export function createVisitController(deps:{fetch:Fetch; onRecorded:()=>void; on
     },
   };
 }
+
+export type PhoneAgreementScope={type:"vendor";token:string}|{type:"staff";ticketId:string};
+/** Phone agreement has a separate exact request identity and explicit confirmation.
+ * A retry is the same action, not another appointment. */
+export function createPhoneAgreementController(deps:{fetch:Fetch;onRecorded:()=>void;onConflict:()=>void;newId?:()=>string}){
+ let busy=false,pending:{requestId:string;payload:string}|null=null;
+ return {
+  get pending(){return pending!==null;},
+  async submit(scope:PhoneAgreementScope,start:string,confirmed:boolean):Promise<VisitOutcome>{
+   if(!confirmed)return "invalid";
+   if(busy)return "busy";
+   const target=scope.type==="vendor"?{token:scope.token}:{ticketId:scope.ticketId};
+   const payload=JSON.stringify({...target,start,confirmed:true});
+   if(pending&&pending.payload!==payload)return "retry";
+   pending??={requestId:(deps.newId??(()=>globalThis.crypto.randomUUID()))(),payload};
+   busy=true;
+   try{
+    const response=await deps.fetch(scope.type==="vendor"?"/api/vendor-jobs/visit-phone":"/api/repair-visit-phone",
+      {method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({...JSON.parse(pending.payload),requestId:pending.requestId})});
+    const result=await response.json().catch(()=>null) as {status?:string}|null;
+    if(response.ok&&result?.status==="recorded"){pending=null;deps.onRecorded();return "recorded";}
+    if(["rejected_conflict","rejected_state","rejected_closed"].includes(result?.status??"")){pending=null;deps.onConflict();return "conflict";}
+    if(result?.status==="rejected_invalid"){pending=null;return "invalid";}
+    if(response.status===403||response.status===404){pending=null;deps.onConflict();return "unavailable";}
+    return "retry";
+   }catch{return "retry";}finally{busy=false;}
+  },
+ };
+}

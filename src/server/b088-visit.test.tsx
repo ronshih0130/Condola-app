@@ -360,6 +360,9 @@ test("P52: every zh-TW string is verbatim from the approved frames / stories / T
     slotsLabel: "方便的時段（可以多選）", slots: { weekday_day: "平日白天", weekday_evening: "平日晚上", weekend: "週末" }, sentHome: "我會在家，請先與我約定時間",
     question: "師傅想 {date} {time} 到，可以嗎？", yes: "可以", change: "換個時間", changeHint: "「換個時間」會從你勾的時段（{slots}）再挑一個。", slotJoin: "、",
     changeSheetLine: "請從你方便的時段挑選，師傅會再提出時間。", send: "送出", notNow: "先不要", agreed: "師傅將於 {date} {time} 到場。",
+    // Spec-Change approved Round 8 TEN-56-AC8 and R13 D4/D6.
+    autoAgreement:"這個時間在你勾的時段（{slot}）內，所以直接約好了。不方便可以換。",
+    phoneAgreement:"這是電話約好的時間。", proposalReason:"師傅說：{reason}",
     waiting: "已請師傅換個時間，等他提新的時間。", informed: "師傅 {date} {time} 會進屋", withdraw: "取消授權進入", withdrawTitle: "取消授權進入？",
     withdrawLine: "取消後，師傅需先與你約定時間。請勾選你方便的時段。", withdrawConfirm: "確定取消授權", scheduled: "約好時間", scheduledAsk: "約時間・等你確認",
     confirm: "去確認", homeAgreed: "師傅將於 {date} {time} 到場。", saveFailed: "沒有存成功，請再試一次。", retry: "再試一次",
@@ -401,4 +404,22 @@ test("B-088 parity (r1 NIT): createTicket without a visit runs the pinned baseli
   assert.equal(stripped, base, "every other character of createTicket (all SQL text and parameters) equals the baseline");
   assert.ok(head.indexOf("if (visit) await recordInitialVisitOn") > head.indexOf("app.note_ticket_opened") && head.indexOf("if (visit) await recordInitialVisitOn") < head.indexOf("tryoutOrgId: lease.org_id"),
     "the visit write sits only in the tenant branch, after the opening comment");
+});
+
+test("B118 and B095 D4/D6: explicit agreement basis and current vendor reason only",()=>{
+ const extended={proposal_reason:"測試原因",phone_agreed:false,auto_slot:null};
+ const [question]=parseTenantVisits([raw(extended)]);
+ assert.equal(question.proposalReason,"測試原因");
+ const out=html(progress("assigned",home("question",{proposalReason:question.proposalReason})));
+ assert.match(out,/師傅說：測試原因/);
+ const [auto]=parseTenantVisits([raw({...extended,state:"agreed",proposal_reason:null,auto_slot:"weekend"})]);
+ assert.equal(auto.autoSlot,"weekend");
+ const agreed=html(progress("assigned",home("agreed",{autoSlot:"weekend"})));
+ assert.match(agreed,/這個時間在你勾的時段（週末）內/);
+ assert.doesNotMatch(agreed,/tenant-visit-yes/);
+ assert.match(agreed,/換個時間/);
+ const phone=html(progress("assigned",home("agreed",{phoneAgreed:true})));
+ assert.match(phone,/這是電話約好的時間/);
+ assert.throws(()=>parseTenantVisits([raw({...extended,state:"agreed",proposal_reason:null,phone_agreed:true,auto_slot:"weekend"})]),/Invalid visit read/);
+ assert.throws(()=>parseTenantVisits([raw({...extended,phone:"synthetic"})]),/Invalid visit read/);
 });

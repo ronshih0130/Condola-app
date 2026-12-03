@@ -48,6 +48,7 @@ export type VendorCaseViewProps = {
   /** B095 S2: exact admitted current visit; absent leaves the old case unchanged. */
   visit?: VendorVisit | null;
   visitSent?: boolean;
+  visitUnavailable?: boolean;
   /** B-066 (VEN-19-AC10): where 「再送一版」 sits, independent of the lead and primary. */
   revision?: CaseRevision | null;
   /** B-066 (MGT-123-AC6): this job's own number for 看估價 while waiting; null omits the link. Absent: ownerWaitVersion. */
@@ -138,11 +139,16 @@ export function VendorCaseView(props: VendorCaseViewProps) {
         {revision === "solid" ? <a className="v-token-primary v-case-block" href={estPath}>{est.sendAgain}</a> : null}
       </div> : null}
       {revision === "outline" ? <a className="v-token-secondary v-case-block" href={estPath} data-testid="vendor-case-send-again">{est.sendAgain}</a> : null}
+      {props.visitUnavailable?<div className="v-case-error" role="alert"><p>{copy.readError}</p>
+        <button type="button" className="v-token-secondary" onClick={()=>window.location.reload()}>{copy.retry}</button></div>:null}
+      {visit?.state==="question"&&when?<dl><div><dt>{visitCopy.sentTime}</dt><dd>{when}</dd></div>
+        {visit.proposalReason?<div><dt>{visitCopy.reason}</dt><dd>{visit.proposalReason}</dd></div>:null}</dl>:null}
+      {visit?.state==="waiting"&&visit.priorStart?<dl><div><dt>{visitCopy.sentTime}</dt><dd><s>{visitDisplay(visit.priorStart,visit.timezone)}</s></dd></div></dl>:null}
       {visit?.state === "agreed" && when ? <dl><div><dt>{visitCopy.arrival}</dt><dd>{when}</dd></div></dl> : null}
       {visitPick ? <a className="v-token-primary v-case-block" href={`${path}/time`} data-testid="b095-case-visit">{visitCopy.title}</a> : null}
       {visitBefore ? <a className="v-token-primary v-case-block" href={`${path}/photos?phase=before`} data-testid="b095-case-before">{visitCopy.beforePhoto}</a> : null}
       {/* RV-RELAY-WAIT: while the company holds the case the vendor has no solid primary. */}
-      {props.stage === "open" && props.report && !noPrimary && (!visit || visit.state === "agreed") ? <a className="v-token-primary v-case-block" href={`${path}/done`}
+      {props.stage === "open" && props.report && !noPrimary && !props.visitUnavailable && (!visit || visit.state === "agreed") ? <a className="v-token-primary v-case-block" href={`${path}/done`}
         data-testid="vendor-case-report">{vendorCloseCopy(props.locale).report}</a> : null}
     </section>
     {others.length ? <section className="v-token-card v-case-other" aria-labelledby={`${id}-other`}>

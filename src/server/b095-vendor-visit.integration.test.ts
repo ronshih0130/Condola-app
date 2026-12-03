@@ -11,7 +11,7 @@ import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
 import { hashVendorToken, newVendorToken } from "./vendor-repair-rules";
 import {
-  loadStaffVisit, loadVendorVisit, proposeVendorVisit, recordStaffPhone, recordVendorPhone, VENDOR_VISIT_KEYS,
+  loadStaffVisit, loadVendorVisit, proposeVendorVisit, recordStaffPhone, recordVendorPhone, VENDOR_VISIT_EXTENDED_KEYS,
 } from "./b095-vendor-visit";
 
 // B-095 VEN-VISIT S1 on a cloned disposable database: the real app.b095_* gateways, the real B-105 admission, the real
@@ -268,9 +268,10 @@ test("VEN-27-AC2 / TEN-56-AC3: 送出時間 writes one vendor_proposed row the t
   assert.deepEqual([ledger.kind, ledger.actor_kind, ledger.a, ledger.c], ["propose", "vendor", f.job, f.contact]);
   let seen = await tenantVisit(f.ticket);
   assert.deepEqual([seen.state, seen.appointment_id, new Date(seen.start).toISOString(), seen.end], ["question", id, T1, null]);
-  assert.equal(JSON.stringify(seen).includes("只有週末"), false, "the reason is not shown to the tenant (R4)");
+  // Spec-Change: approved R13 D6 supersedes S1 R4 withholding, only this vendor proposal.
+  assert.equal(seen.proposal_reason,"只有週末下午有空");
   assert.deepEqual(await loadVendorVisit(f.token), { choice: "home", slots: ["weekday_day", "weekend"], state: "question",
-    start: (await loadVendorVisit(f.token))!.start, phoneAgreed: false, timezone: seen.timezone, blocker: null, autoAgreementSupported: true });
+    start: (await loadVendorVisit(f.token))!.start, phoneAgreed: false, timezone: seen.timezone, blocker: null, autoAgreementSupported: true, proposalReason:"只有週末下午有空",priorStart:null,autoSlot:null });
   assert.equal((await respond(f.ticket, id, "accepted")).status, "recorded");
   seen = await tenantVisit(f.ticket);
   assert.equal(seen.state, "agreed");
@@ -291,7 +292,10 @@ test("B118 inside current tenant slot agrees once without a fabricated tenant ac
  assert.equal(evidence.length,1);
  assert.ok(["weekday_day","weekend"].includes(evidence[0].slot_kind));
  assert.equal(evidence[0].agreed_start.toISOString(),start);
- assert.equal((await tenantVisit(f.ticket)).state,"agreed");
+ const tenant=await tenantVisit(f.ticket);
+ assert.equal(tenant.state,"agreed");
+ assert.equal(tenant.auto_slot,evidence[0].slot_kind);
+ assert.equal(tenant.phone_agreed,false);
  assert.equal((await loadVendorVisit(f.token))?.phoneAgreed,false);
  assert.equal((await loadVendorVisit(f.token))?.autoAgreementSupported,true);
  assert.equal((await db.query("SELECT count(*)::int n FROM app.b088_time_responses WHERE org_id=$1 AND appointment_id=$2",[ORG_ID,id])).rows[0].n,0);
@@ -341,7 +345,7 @@ test("R4 negative: the vendor read carries only its keys and never the tenant's 
   const f = await fixture();
   recorded(await vendorPhone(f));
   const raw = await svc(null, async client => (await client.query("SELECT app.b095_vendor_visit($1,false) r", [hashVendorToken(f.token)])).rows[0].r);
-  assert.deepEqual(Object.keys(raw).sort(), [...VENDOR_VISIT_KEYS].sort());
+  assert.deepEqual(Object.keys(raw).sort(), [...VENDOR_VISIT_EXTENDED_KEYS].sort());
   const text = JSON.stringify(raw);
   for (const secret of [lease.phone, lease.phone.slice(-9), lease.name, lease.contact, lease.user]) assert.equal(text.includes(secret), false, secret);
   const stored = (await db.query(`SELECT coalesce(string_agg(row_to_json(r)::text,''),'') t FROM app.b095_requests r WHERE ticket_id=$1`, [f.ticket])).rows[0].t

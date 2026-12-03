@@ -11,5 +11,8 @@ export const vendorVisitCopy = {
   waiting:"已送出 {when}，等租客確認。", waitingBadge:"等租客確認",
   changed:"租客想換時間，方便 {slots}。請再挑一個。",
   agreed:"{when} 到場。", agreedBadge:"時間已確認", arrival:"到場時間", beforePhoto:"拍處理前照片",
+  sentTime:"你送出的",
+  phoneTitle:"記下電話約好的時間", phoneConfirm:"確認已經跟租客電話約好這個時間。",
+  phoneSave:"記下這個時間", cancel:"取消",
   unavailable:"目前無法載入，請再試一次。", invalid:"請再確認日期和時間。",
 } as const;

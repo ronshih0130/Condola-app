@@ -4,22 +4,26 @@ import React,{useId,useRef,useState} from "react";
 import type { VendorVisit } from "../../../server/b095-vendor-visit";
 import { insideVisitSlot,visitButtons,visitDays,visitInstant } from "../../../lib/b095-visit-time";
 import { vendorVisitCopy as copy } from "../../../i18n/lanes/brand-v3-vendor-visit";
+import { PhoneAgreementDialog } from "./vendor-visit-phone";
+import { CallTenant } from "./vendor-done";
+import type { Locale } from "../../../i18n";
 import { createVisitController } from "./vendor-visit-controller";
 
-type Props={ token:string; visit:VendorVisit; nowIso:string; autoAgree:boolean };
-export function VendorVisitTimeForm({token,visit,nowIso,autoAgree}:Props) {
+type Props={ token:string; visit:VendorVisit; nowIso:string; autoAgree:boolean; phone?:string|null; locale?:Locale };
+export function VendorVisitTimeForm({token,visit,nowIso,autoAgree,phone,locale="zh-TW"}:Props) {
   const id=useId(), days=visitDays(new Date(nowIso),visit.timezone,visit.slots);
   const [day,setDay]=useState(""),[time,setTime]=useState(""),[other,setOther]=useState(false);
+  const [phoneOpened,setPhoneOpened]=useState(false);
   const [reason,setReason]=useState(""),[busy,setBusy]=useState(false),[failed,setFailed]=useState(false),[locked,setLocked]=useState(false);
   const controller=useRef<ReturnType<typeof createVisitController>|null>(null);
   const choices=visitButtons(day,visit.slots);
   const start=day&&time?visitInstant(day,time,visit.timezone):null;
   const inside=insideVisitSlot(day,time,visit.slots);
   const valid=Boolean(start&&days.some(d=>d.day===day)&&[...reason].length<=500);
-  const blocked=busy||locked;
+  const blocked=busy||locked||phoneOpened;
   function pickDay(next:string){setDay(next);setTime("");setOther(false);setReason("");setFailed(false);}
   async function submit(){
-    if(!valid||!start||busy)return;
+    if(!valid||!start||busy||phoneOpened)return;
     const base=`/v/${encodeURIComponent(token)}`;
     const active=controller.current??(controller.current=createVisitController({
       fetch:(input,init)=>globalThis.fetch(input,init),
@@ -56,7 +60,10 @@ export function VendorVisitTimeForm({token,visit,nowIso,autoAgree}:Props) {
       {start&&inside&&autoAgree&&Date.parse(start)>Date.parse(nowIso)?<p className="v-case-help">{copy.inside}</p>:null}
       {day&&time&&!start?<p role="alert">{copy.invalid}</p>:null}
       {failed?<p role="alert" data-testid="b095-visit-save-failed">{copy.unavailable}</p>:null}
-      <button className="v-token-primary v-case-block" type="submit" disabled={!valid||busy}>{failed?copy.retry:copy.submit}</button>
+      <button className="v-token-primary v-case-block" type="submit" disabled={!valid||busy||phoneOpened}>{failed?copy.retry:copy.submit}</button>
     </form>
+    {phone?<CallTenant locale={locale} phone={phone}/>:null}
+    <PhoneAgreementDialog scope={{type:"vendor",token}} timezone={visit.timezone} slots={visit.slots} nowIso={nowIso}
+      prefill={day&&time?{day,time}:null} disabled={busy||locked} onOpenChange={setPhoneOpened}/>
   </section>;
 }

@@ -31,6 +31,9 @@ export type VendorVisit = {
   phoneAgreed: boolean; timezone: string; blocker: VendorBlocker | null;
   /** True only when the separately reviewed V3 slot-agreement schema exists. */
   autoAgreementSupported?: true;
+  proposalReason?: string | null;
+  priorStart?: string | null;
+  autoSlot?: SlotKind | null;
 };
 /** RV-MGR data. */
 export type StaffVisit = {
@@ -38,9 +41,13 @@ export type StaffVisit = {
   currentSlots: SlotKind[]; state: VisitState; start: string | null; proposedAt: string | null; phoneAgreed: boolean;
   recordedBy: "vendor" | "staff" | null; recordedByName: string | null; recordedAt: string | null; timezone: string;
   blocker: StaffBlocker | null;
+  proposalReason?: string | null;
+  priorStart?: string | null;
+  autoSlot?: SlotKind | null;
 };
 
 export const VENDOR_VISIT_KEYS = ["blocker", "choice", "phoneAgreed", "slots", "start", "state", "timezone"] as const;
+export const VENDOR_VISIT_EXTENDED_KEYS = [...VENDOR_VISIT_KEYS,"proposalReason","priorStart","autoSlot"] as const;
 const STAFF_VISIT_KEYS = ["blocker", "chosenAt", "chosenBy", "choice", "currentSlots", "phoneAgreed", "proposedAt", "recordedAt",
   "recordedBy", "recordedByName", "slots", "start", "state", "timezone"];
 
@@ -56,9 +63,14 @@ const slotList = (value: unknown): SlotKind[] => {
   return kinds.join() === value.join() ? kinds : malformed();
 };
 const choiceOf = (value: unknown) => (value === null || value === "home" || value === "authorised_entry" ? value : malformed());
-const exactKeys = (row: Record<string, unknown>, keys: readonly string[]) => {
-  if (Object.keys(row).sort().join() !== [...keys].sort().join()) malformed();
-};
+const sameKeys = (row: Record<string, unknown>, keys: readonly string[]) => Object.keys(row).sort().join() === [...keys].sort().join();
+function details(row: Record<string, unknown>, state: VisitState, phoneAgreed: boolean, allowWaitingReason=false) {
+  const proposalReason=text(row.proposalReason), priorStart=time(row.priorStart), autoSlot=row.autoSlot;
+  if (proposalReason!==null && ((state!=="question" && !(allowWaitingReason&&state==="waiting")) || [...proposalReason].length>500 || CONTROL.test(proposalReason))) malformed();
+  if ((state==="waiting")!==(priorStart!==null)) malformed();
+  if (autoSlot!==null && (state!=="agreed" || phoneAgreed || !SLOTS.includes(autoSlot as SlotKind))) malformed();
+  return {proposalReason,priorStart,autoSlot:autoSlot as SlotKind|null};
+}
 const object = (raw: unknown): Record<string, unknown> =>
   (raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : malformed());
 const stateOf = (value: unknown) => (STATES.includes(value as VisitState) ? value as VisitState : malformed());
@@ -68,20 +80,23 @@ const startFits = (state: VisitState, start: string | null) =>
 /** Strict decode of app.b095_vendor_visit; any other key or value is a read failure (G-ERR, never a guess). */
 export function parseVendorVisit(raw: unknown): VendorVisit {
   const row = object(raw);
-  exactKeys(row, VENDOR_VISIT_KEYS);
+  const extended=sameKeys(row,VENDOR_VISIT_EXTENDED_KEYS);
+  if(!extended&&!sameKeys(row,VENDOR_VISIT_KEYS))malformed();
   const state = stateOf(row.state), start = time(row.start);
   startFits(state, start);
   if (typeof row.phoneAgreed !== "boolean" || (row.phoneAgreed && state !== "agreed")) malformed();
   if (typeof row.timezone !== "string" || !row.timezone) malformed();
   if (row.blocker !== null && !VENDOR_BLOCKERS.includes(row.blocker as VendorBlocker)) malformed();
   return { choice: choiceOf(row.choice), slots: slotList(row.slots), state, start, phoneAgreed: row.phoneAgreed as boolean,
-    timezone: row.timezone as string, blocker: row.blocker as VendorBlocker | null };
+    timezone: row.timezone as string, blocker: row.blocker as VendorBlocker | null,
+    ...(extended?details(row,state,row.phoneAgreed as boolean):{}) };
 }
 
 /** Strict decode of app.b095_staff_visit. */
 export function parseStaffVisit(raw: unknown): StaffVisit {
   const row = object(raw);
-  exactKeys(row, STAFF_VISIT_KEYS);
+  const extended=sameKeys(row,[...STAFF_VISIT_KEYS,"proposalReason","priorStart","autoSlot"]);
+  if(!extended&&!sameKeys(row,STAFF_VISIT_KEYS))malformed();
   const state = stateOf(row.state), start = time(row.start);
   startFits(state, start);
   const recordedBy = row.recordedBy;
@@ -94,6 +109,7 @@ export function parseStaffVisit(raw: unknown): StaffVisit {
     chosenBy: text(row.chosenBy), currentSlots: slotList(row.currentSlots), state, start, proposedAt: time(row.proposedAt),
     phoneAgreed: row.phoneAgreed as boolean, recordedBy: recordedBy as StaffVisit["recordedBy"], recordedByName: text(row.recordedByName),
     recordedAt: time(row.recordedAt), timezone: row.timezone as string, blocker: row.blocker as StaffBlocker | null,
+    ...(extended?details(row,state,row.phoneAgreed as boolean,true):{}),
   };
 }
 

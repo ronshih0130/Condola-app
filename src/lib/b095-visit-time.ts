@@ -81,3 +81,9 @@ export function visitDisplay(start: string|null,timezone:string) {
     return `${Number(p.day.slice(5,7))}/${Number(p.day.slice(8,10))} ${p.time}`;
   }catch{return null;}
 }
+
+/** Exact current property-local selection for the prefilled phone dialog. */
+export function visitSelection(start:string|null|undefined,timezone:string){
+ if(!start)return null;
+ try{return parts(new Date(start),timezone);}catch{return null;}
+}

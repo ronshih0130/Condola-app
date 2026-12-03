@@ -425,7 +425,7 @@ test("B-088 reader: times and states only; other leases' ids omitted; flag OFF â
     finally { await c.query("ROLLBACK"); await c.end(); }
   })());
   assert.equal(raw.length, 1, "the other lease's ticket is silently omitted");
-  assert.deepEqual(Object.keys(raw[0]).sort(), ["appointment_id", "choice", "chosen_at", "current_slots", "end", "slots", "start", "state", "ticket_id", "timezone"]);
+  assert.deepEqual(Object.keys(raw[0]).sort(), ["appointment_id", "auto_slot", "choice", "chosen_at", "current_slots", "end", "phone_agreed", "proposal_reason", "slots", "start", "state", "ticket_id", "timezone"]);
   const json = JSON.stringify(raw);
   for (const leak of [f.job, "B-088 vendor", "+886900000088", USERS.admin, "100", f.version]) assert.ok(!json.includes(leak), leak);
   await db.query("UPDATE public.organizations SET feature_flags=feature_flags||'{\"brand_v3\":false}'::jsonb WHERE id=$1", [ORG_ID]);

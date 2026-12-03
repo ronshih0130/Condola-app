@@ -206,3 +206,41 @@ test("B095 S2 read-only render matrix: admitted chooser and actual visit state c
  const agreed=renderToStaticMarkup(createElement(VendorCaseView,{...base,visit:{...visit,state:"agreed",start:"2026-12-07T02:00:00Z"}}));
  assert.match(agreed,/時間已確認/);assert.match(agreed,/b095-case-before/);
 });
+
+test("B118 extended visit reads validate exact proposal facts without widening unrelated fields",()=>{
+ const extended={proposalReason:"測試原因",priorStart:null,autoSlot:null};
+ assert.equal(parseVendorVisit({...vendorRow,...extended}).proposalReason,"測試原因");
+ assert.throws(()=>parseVendorVisit({...vendorRow,proposalReason:"測試原因"}),/Malformed/);
+ assert.equal(parseVendorVisit({...vendorRow,...extended,state:"waiting",start:null,proposalReason:null,priorStart:vendorRow.start}).priorStart,vendorRow.start);
+ assert.throws(()=>parseVendorVisit({...vendorRow,...extended,state:"agreed",proposalReason:null,autoSlot:"weekend",phoneAgreed:true}),/Malformed/);
+ assert.throws(()=>parseStaffVisit({...staffRow,...extended,proposalReason:null,autoSlot:"weekend"}),/Malformed/);
+});
+
+test("B095 R13 phone controller requires confirmation and reuses exact request on retry",async()=>{
+ const {createPhoneAgreementController}=await import("../components/v3/vendor/vendor-visit-controller");
+ const log:{path:string;body:unknown}[]=[];let sends=0,success=0;
+ const ctl=createPhoneAgreementController({newId:()=>"3f6f2b8e-5d8a-4c3b-9a71-0d2c8e4b1a90",
+  fetch:async(path,init)=>{log.push({path,body:JSON.parse(String(init.body))});if(++sends===1)throw Error("fixture");return Response.json({status:"recorded"});},
+  onRecorded:()=>{success++;},onConflict:()=>assert.fail("unexpected conflict")});
+ const scope={type:"staff" as const,ticketId:"synthetic-ticket"},start="2026-12-07T02:00:00Z";
+ assert.equal(await ctl.submit(scope,start,false),"invalid");assert.equal(log.length,0);
+ assert.equal(await ctl.submit(scope,start,true),"retry");
+ assert.equal(await ctl.submit(scope,"2026-12-07T06:00:00Z",true),"retry");assert.equal(log.length,1);
+ assert.equal(await ctl.submit(scope,start,true),"recorded");assert.equal(success,1);
+ assert.deepEqual(log[0],log[1]);
+ assert.equal(log[0].path,"/api/repair-visit-phone");
+ assert.deepEqual(log[0].body,{ticketId:scope.ticketId,start,confirmed:true,requestId:"3f6f2b8e-5d8a-4c3b-9a71-0d2c8e4b1a90"});
+});
+
+test("R13 RV-MGR renders current visit status and phone entry only when admitted",async()=>{
+ const {createElement}=await import("react");const {renderToStaticMarkup}=await import("react-dom/server");
+ const {TicketVisitCard}=await import("../components/v3/m/tickets/ticket-visit");
+ const base={ticketId:"synthetic",subject:"測試案件",vendor:"測試師傅",nowIso:"2026-12-03T03:00:00Z"};
+ const waiting={...parseStaffVisit(staffRow),state:"question" as const,phoneAgreed:false,recordedBy:null,recordedByName:null,recordedAt:null,proposalReason:"測試原因"};
+ const question=renderToStaticMarkup(createElement(TicketVisitCard,{...base,visit:waiting}));
+ assert.match(question,/等租客確認/);assert.match(question,/師傅說：測試原因/);assert.match(question,/記下電話約好的時間/);
+ const agreed=renderToStaticMarkup(createElement(TicketVisitCard,{...base,visit:parseStaffVisit(staffRow)}));
+ assert.match(agreed,/電話約定/);assert.match(agreed,/記下 Staff/);assert.doesNotMatch(agreed,/b095-phone-trigger/);
+ const off=renderToStaticMarkup(createElement(TicketVisitCard,{...base,visit:{...waiting,blocker:"no_version"}}));
+ assert.doesNotMatch(off,/b095-phone-trigger/);
+});
