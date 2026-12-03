@@ -2345,3 +2345,35 @@ test("B-041 S-a2.4 account context registry: multi_login_context OFF or a failed
     assert.deepEqual(logs, setting === "throw" ? ["b041-account-context-flag"] : [], `${what}: a failed lookup is logged once`);
   }
 });
+
+// #324: primary remains legacy-eligible; only co-tenant admission requires the strict opt-in.
+// Recording connection exercises the server helper with synthetic parameters. Actual write-free
+// issue, web, LINE and resend fixtures are covered by the corresponding disposable integration files.
+test("B005 #324 co-tenant portal flag OFF and failed lookup stop at the eligibility read", async () => {
+  const gate = compile(read("src/server/portal-tenant-gate.ts"), {});
+  for (const failure of [false, true]) {
+    const calls: string[] = [];
+    const c = { query: async (sql: string, params: unknown[]) => {
+      calls.push(sql);
+      assert.deepEqual(params, ["org", "lease", "contact"]);
+      assert.match(sql, /lp\.role='primary' OR \(lp\.role='co_tenant' AND o\.feature_flags->'cotenant_portal_invite'='true'::jsonb\)/);
+      if (failure) throw new Error("fixture lookup failure");
+      return { rows: [] };
+    } };
+    if (failure) await assert.rejects(gate.portalTenantPartyAllowedOn(c,"org","lease","contact"));
+    else assert.equal(await gate.portalTenantPartyAllowedOn(c,"org","lease","contact"),false);
+    assert.equal(calls.length,1);
+    assert.doesNotMatch(calls[0], /\b(INSERT|UPDATE|DELETE)\b|audit_log/i);
+  }
+  const registry = read("ops/flags.yaml");
+  assert.match(registry,/cotenant_portal_invite:\n[\s\S]*?default: false/);
+  const issue = read("src/server/portal-invite.ts");
+  const issueStart = issue.indexOf("export async function issuePortalInvite");
+  const issueGate = issue.indexOf("portalTenantPartyAllowedOn(client",issueStart);
+  assert.ok(issueGate>issueStart && issueGate<issue.indexOf("const login = ",issueStart));
+  const line = read("src/server/line/login-link.ts");
+  const admission = line.slice(line.indexOf("export async function admitFlow"),line.indexOf("export async function verifyFlowOn"));
+  assert.ok(admission.indexOf("portalTenantPartyAllowedOn")>=0 && admission.indexOf("portalTenantPartyAllowedOn")<admission.indexOf("await admit(c,"));
+  const accept = line.slice(line.indexOf("export async function acceptLineLink"));
+  assert.ok(accept.indexOf("portalTenantPartyAllowedOn")>=0 && accept.indexOf("portalTenantPartyAllowedOn")<accept.indexOf("await verifyFlowOn"));
+});

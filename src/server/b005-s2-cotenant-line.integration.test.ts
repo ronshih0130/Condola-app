@@ -68,6 +68,8 @@ test.beforeEach(async () => {
  browser = randomProof(); csrf = randomProof();
  await db.query("UPDATE platform_settings SET value=$1 WHERE key='line_platform'", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
  await db.query("UPDATE organizations SET feature_flags=feature_flags || '{\"line_platform\":true}'::jsonb WHERE id=$1", [ORG_ID]);
+ // #324: explicit ON only within the disposable positive test fixture.
+ await db.query(`UPDATE organizations SET feature_flags=feature_flags || '{"cotenant_portal_invite":true}'::jsonb WHERE id=$1`, [ORG_ID]);
  for (const p of ["tenant", "owner", "vendor"]) {
   const key = `line_${p}_portal`;
   await db.query("UPDATE platform_settings SET value=$2 WHERE key=$1", [key, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
@@ -112,4 +114,16 @@ test("MGT-158-AC18 LINE accept: a foreign-org hint on a co_tenant flow → 404, 
  assert.equal(f.status, 201);
  assert.equal(await acceptStatus(f.flow, { orgId: ORG2_ID }), 404);
  assert.equal(await status(i.id), "pending");
+});
+
+test("#324 disabled co-tenant opt-in leaves the existing synthetic LINE invitation pending", async () => {
+ const p = await party("co_tenant"), i = await invite(p.contact,p.email);
+ const f = await flowFor(i.token);
+ assert.equal(f.status,201);
+ await db.query("UPDATE organizations SET feature_flags=feature_flags-'cotenant_portal_invite' WHERE id=$1",[ORG_ID]);
+ const before = (await db.query("SELECT count(*)::text n FROM audit_log WHERE org_id=$1",[ORG_ID])).rows[0].n;
+ assert.equal(await acceptStatus(f.flow),404);
+ assert.equal(await status(i.id),"pending");
+ assert.equal((await db.query("SELECT user_id FROM contacts WHERE id=$1",[p.contact])).rows[0].user_id,null);
+ assert.equal((await db.query("SELECT count(*)::text n FROM audit_log WHERE org_id=$1",[ORG_ID])).rows[0].n,before);
 });
