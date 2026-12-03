@@ -6,6 +6,7 @@ import type { Client } from "pg";
 import { INVITE_CONTACT_LOCK_NS, INVITE_TOKEN_LOCK_NS, lockPortalContact } from "./portal-invite";
 const read=(name:string)=>readFileSync(new URL(name,import.meta.url),"utf8");
 const auth=read("./auth.ts"), issuer=read("./portal-invite.ts"), line=read("./line/login-link.ts");
+const tenantGate=read("./portal-tenant-gate.ts");
 function ordered(source:string,parts:string[]) {
   let previous=-1;
   for(const part of parts) { const at=source.indexOf(part,previous+1); assert.ok(at>previous,`missing/out-of-order: ${part}`); previous=at; }
@@ -20,14 +21,17 @@ test("MGT-160 PLT-56 S2B-LOCK distinct namespaces and canonical UUID payload",as
   assert.match(read("./domain.ts"),/await lockPortalContact\(client, ownerContactId\)/);
 });
 test("MGT-160 PLT-56 S2B-LOCK shared prefix and retained LINE flow ordering",()=>{
-  ordered(issuer.slice(issuer.indexOf("export async function issuePortalInvite")),["lockPortalContact(client", "FROM invitations", "FOR UPDATE", "FROM contacts", "FOR NO KEY UPDATE", "FROM lease_parties", "FOR SHARE"]);
-  ordered(auth.slice(auth.indexOf("async function acceptPortalInvite")),["lockPortalContact(client", "FROM invitations", "FOR UPDATE", "FROM contacts", "FOR NO KEY UPDATE", "FROM lease_parties", "FOR SHARE", "provisionAcceptedLogin"]);
-  ordered(line.slice(line.indexOf("export async function acceptLineLink")),["lockPortalContact(c", "await inviteOn", "proof, true", "FROM contacts", "FOR UPDATE OF c", "FROM lease_parties", "FOR SHARE", "app.b033_link"]);
+  // Spec-Change: approved #324 moves the locked party check into one shared helper; keep exact call order and lock proof.
+  ordered(issuer.slice(issuer.indexOf("export async function issuePortalInvite")),["lockPortalContact(client", "FROM invitations", "FOR UPDATE", "FROM contacts", "FOR NO KEY UPDATE", "portalTenantPartyAllowedOn(client, session.orgId, input.leaseId, contact.id, true)"]);
+  ordered(auth.slice(auth.indexOf("async function acceptPortalInvite")),["lockPortalContact(client", "FROM invitations", "FOR UPDATE", "FROM contacts", "FOR NO KEY UPDATE", "portalTenantPartyAllowedOn(client, row.org_id, invite.rows[0].lease_id, row.contact_id, true)", "provisionAcceptedLogin"]);
+  ordered(line.slice(line.indexOf("export async function acceptLineLink")),["lockPortalContact(c", "await inviteOn", "proof, true", "FROM contacts", "FOR UPDATE OF c", "portalTenantPartyAllowedOn(c, f.org_id, invitation!.lease_id, f.contact_id, true)", "app.b033_link"]);
+  ordered(tenantGate,["FROM lease_parties lp", "lp.org_id=$1 AND lp.lease_id=$2 AND lp.contact_id=$3", "FOR SHARE OF lp,o"]);
+  assert.match(tenantGate,/lp\.role='primary' OR \(lp\.role='co_tenant' AND o\.feature_flags->'cotenant_portal_invite'='true'::jsonb\)/);
   assert.match(auth,/id <> \$2 LIMIT 1 FOR SHARE NOWAIT/);
 });
 test("MGT-160 PLT-56 S2B-G6 all-org checks precede writes, preserve weak precedence",()=>{
   const web=auth.slice(auth.indexOf("async function acceptPortalInvite"),auth.indexOf("async function acceptInviteOnce"));
-  ordered(web,["c.archived_at IS NULL", "lp.lease_id = i.lease_id", "const row =", "let target =", "const account =", "lockPortalContact", "contact.user_id !== row.user_id", "FROM lease_parties", "provisionAcceptedLogin"]);
+  ordered(web,["c.archived_at IS NULL", "lp.lease_id = i.lease_id", "const row =", "let target =", "const account =", "lockPortalContact", "contact.user_id !== row.user_id", "portalTenantPartyAllowedOn(client, row.org_id, invite.rows[0].lease_id, row.contact_id, true)", "provisionAcceptedLogin"]);
   assert.doesNotMatch(web.replace(/\/\/[^\n]*/g,""),/brand_v3|brandV3Enabled|INVITE_RESEND_RESULTS/);
   assert.match(web,/WHEN 'owner' THEN is_owner WHEN 'tenant' THEN is_tenant/);
   assert.match(web,/AND org_id = \$3 AND contact_id = \$4 AND kind = \$5::invitation_kind/);
