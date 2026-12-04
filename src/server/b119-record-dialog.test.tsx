@@ -2,21 +2,23 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
 import {renderToStaticMarkup} from "react-dom/server";
-import {RecordOnBehalfDialog,recordReady,createRecordController,type RecordFields,type RecordInput} from "../components/v3/m/record-on-behalf/dialog";
+import {RecordOnBehalfDialog,recordReady,vendorRecordReady,createRecordController,type RecordFields,type RecordInput,type VendorRecordFields,type VendorRecordInput} from "../components/v3/m/record-on-behalf/dialog";
 
 const time="2026-12-03T10:30";
 const base:RecordFields={source:"phone",occurredLocal:time,note:"",evidence:null,completionOn:""};
 const evidence=new File(["synthetic fixture"],"record.png",{type:"image/png"});
-test("MGT-152 form completeness: owner optional, tenant fixed in-person with evidence, vendor date only when missing",()=>{
- assert.equal(recordReady("owner",base,false),true);
- assert.equal(recordReady("owner",{...base,occurredLocal:""},false),false);
- assert.equal(recordReady("owner",{...base,source:""},false),false);
- assert.equal(recordReady("tenant",{...base,source:"in_person"},false),false);
- assert.equal(recordReady("tenant",{...base,evidence},false),false);
- assert.equal(recordReady("tenant",{...base,source:"in_person",evidence},false),true);
- assert.equal(recordReady("vendor",base,true),false);
- assert.equal(recordReady("vendor",{...base,completionOn:"2026-12-05"},true),true);
- assert.equal(recordReady("vendor",base,false),true);
+test("MGT-152 form completeness: owner source/time, tenant fixed in-person with evidence; Ron-approved vendor optional fields",()=>{
+ assert.equal(recordReady("owner",base),true);
+ assert.equal(recordReady("owner",{...base,occurredLocal:""}),false);
+ assert.equal(recordReady("owner",{...base,source:""}),false);
+ assert.equal(recordReady("tenant",{...base,source:"in_person"}),false);
+ assert.equal(recordReady("tenant",{...base,evidence}),false);
+ assert.equal(recordReady("tenant",{...base,source:"in_person",evidence}),true);
+ const vendor:VendorRecordFields={source:null,completionOn:null,note:"",evidence:null};
+ assert.equal(vendorRecordReady(vendor),true);
+ assert.equal(vendorRecordReady({...vendor,source:"phone"}),true);
+ assert.equal(vendorRecordReady({...vendor,completionOn:"2026-12-05"}),true);
+ assert.equal(vendorRecordReady({...vendor,completionOn:"2026-02-30"}),false);
 });
 test("R8 approved form labels and fixed onsite source; no route or actual save in render",()=>{
  const props={recordKey:"fixture",initialLocalTime:time,save:async()=>{assert.fail("render must not save");},onClose:()=>{},onSaved:()=>{}};
@@ -25,9 +27,15 @@ test("R8 approved form labels and fixed onsite source; no route or actual save i
  assert.match(owner,/value="2026-12-03T10:30"/);assert.match(owner,/<button type="submit"[^>]*disabled=""/);
  const tenant=renderToStaticMarkup(<RecordOnBehalfDialog mode="tenant" {...props}/>);
  assert.match(tenant,/記錄租客當場確認/);assert.match(tenant,/簽名照片/);assert.match(tenant,/當面/);assert.doesNotMatch(tenant,/type="radio"/);
- const vendor=renderToStaticMarkup(<RecordOnBehalfDialog mode="vendor" requiresCompletionDate {...props}/>);
- assert.match(vendor,/師傅已接（代記錄）/);assert.match(vendor,/約定完工日/);
- assert.doesNotMatch(renderToStaticMarkup(<RecordOnBehalfDialog mode="vendor" {...props}/>),/約定完工日/);
+ const vendorProps={recordKey:"vendor-fixture",contextText:"林師傅・測試物件 <合成>",vendorName:"林師傅",save:async()=>{assert.fail("render must not save");},onClose:()=>{},onSaved:()=>{}};
+ const vendor=renderToStaticMarkup(<RecordOnBehalfDialog mode="vendor" {...vendorProps}/>);
+ assert.match(vendor,/記下師傅已接單/);assert.match(vendor,/林師傅・測試物件 &lt;合成&gt;/);
+ assert.match(vendor,/確認林師傅已同意接下這件維修？/);
+ assert.match(vendor,/<details[^>]*>/);assert.doesNotMatch(vendor,/<details[^>]* open/);
+ assert.match(vendor,/補充資料（選填）/);assert.match(vendor,/約定完工日/);
+ assert.doesNotMatch(vendor,/type="datetime-local"|name="occurredLocal"|required=""/);
+ assert.doesNotMatch(vendor,/<button type="submit"[^>]*disabled=""/);
+ assert.equal(renderToStaticMarkup(<RecordOnBehalfDialog mode="vendor" {...vendorProps} contextText=" "/>),"");
 });
 
 test("B119 submit controller preserves exact request and selected file through uncertain results",async()=>{
@@ -58,4 +66,15 @@ test("B119 invalid can edit, changed is terminal, uncertain dismissal returns or
  assert.equal(await retry.submit(base,async()=>assert.fail("closed terminal")),"busy");
  const noId=createRecordController(()=>{throw Error("fixture");});
  assert.equal(await noId.submit(base,async()=>assert.fail("no ID")),"invalid");assert.equal(noId.editable,true);
+});
+
+test("Ron-approved vendor acceptance emits no client operation time or invented source/date; retry preserves exact attempt",async()=>{
+ const c=createRecordController<VendorRecordFields>(()=>"vendor-fixture-request");
+ const fields:VendorRecordFields={source:null,completionOn:null,note:"",evidence:null};
+ const inputs:VendorRecordInput[]=[];
+ assert.equal(await c.submit(fields,async v=>{inputs.push(v);return "retry";}),"retry");
+ assert.equal(await c.submit({...fields,source:"line"},async v=>{inputs.push(v);return "recorded";}),"recorded");
+ assert.equal(inputs[0],inputs[1]);
+ assert.deepEqual(inputs[0],{...fields,requestId:"vendor-fixture-request"});
+ assert.equal("occurredLocal" in inputs[0],false);
 });
