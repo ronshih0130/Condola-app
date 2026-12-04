@@ -435,6 +435,11 @@
     "reason": "Vendor account self-service by auth-cookie identity; vendor-owned records only, no member session",
     "sha256": "2ccb3abbd16f5261f4e36cf0a3f6a533d71b5a17891b890cfc5988ad04f77a8e"
   },
+  "src/app/api/vendor-account/stamp/route.ts#POST": {
+    "classification": "portal-self-service",
+    "reason": "B-065 P2-A vendor account cookie and consent via vendorWorkbenchAccess, P1 account-session gateway before request body and on save; no staff role, no client art or org authority.",
+    "sha256": "9d0d21f4bae9c5d4a6975245371b403942507299c0d23071e1610aeb66ac228b"
+  },
   "src/server/vendor-accounts.ts#authorizeVendorAccountRequest": {
     "reason": "Establish identity: auth-cookie session lookup and current consent only; no business data",
     "sha256": "1935891281b0d644cddd317f37e08fe0d8d44a8100d22dded99defdb82604960"
@@ -634,8 +639,8 @@
     "sha256": "a0dca7e4a791ba71825635425d4210765b90319555d7a031f09178078d35a6e9"
   },
   "src/app/vendor-account/account/stamp/page.tsx#VendorStampPage": {
-    "reason": "B-064 OV-SH-NOTI on a B-063 workbench page: vendor account self-service by auth-cookie identity (vendorWorkbenchRoute admits first); the only added read is the vendor-account notification center admission (app.b064_center_vendor_account_enabled, the same account-session actor, B-026 gate, vendor_workbench and notification_center_v2) deciding whether the bell and 通知 tab show; no staff role or member session",
-    "sha256": "ffa3f82adb1a44bbb43a4d31a5b1b01c71c7480436256362ab3c6cfbdc34f66f"
+    "reason": "B-065 P2-A vendor account: workbench and exempt-business admission then read-only P1 vendorStampView, current generated art and actual consent history only; existing vendor-account notification center admission still chooses bell/tab through the same account-session actor, B-026 gate, vendor_workbench and notification_center_v2; no staff member session, no write.",
+    "sha256": "714a7a857d4d7317797096576f9709917a12a4f7262f82c313b2491559a5c569"
   },
   "src/app/vendor-account/notifications/open/route.ts#POST": {
     "reason": "B-064 VEN-16-AC1 open route: vendor account self-service by auth-cookie identity; vendorNotificationAccess (B-026 actor, consent, organization, brand_v3, the vendor-account center gate) before the body; then app.b064_center_vendor_account (locks and re-checks the account, contact, link, ticket and job; deferred commit re-check); no staff role or member session",

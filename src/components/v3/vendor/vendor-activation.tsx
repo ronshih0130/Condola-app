@@ -88,10 +88,11 @@ export function IssuerTypeForm({ locale, current }: { locale: Locale; current: I
 }
 
 /** ven-stamp (a): no stamp yet. 「產生印章」 is not shown until the direction-1 generator exists (phase B). */
-export function StampNotYet({ locale }: { locale: Locale }) {
+export function StampNotYet({ locale, children }: { locale: Locale; children?: React.ReactNode }) {
   const copy = vendorActivationCopy(locale);
   return <section className="v-act-card" aria-labelledby="v-act-stamp">
     <h2 id="v-act-stamp">{copy.stampCard}</h2>
     <p className="v-act-blank">{copy.noStamp}</p>
+    {children}
   </section>;
 }

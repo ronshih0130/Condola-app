@@ -2345,3 +2345,67 @@ test("B-041 S-a2.4 account context registry: multi_login_context OFF or a failed
     assert.deepEqual(logs, setting === "throw" ? ["b041-account-context-flag"] : [], `${what}: a failed lookup is logged once`);
   }
 });
+
+// B-065 P2-A has an existing vendor-account workbench/P1 gateway, not a member Session. Test the actual
+// route's admission ordering independently rather than pretending it uses the staff/tenant brand_v3 wrapper.
+test("B065 account stamp POST: OFF, failed gate lookup and missing account read no request input or writer", async () => {
+  const file = "src/app/api/vendor-account/stamp/route.ts";
+  for (const state of ["off", "other", "anonymous", "consent", "throw", "p1-off", "no-cookie"] as const) {
+    let viewReads = 0;
+    const forbidden = () => { throw new Error(`unexpected work ${state}`); };
+    const { POST } = compile(read(file), {
+      "@/server/auth": { SESSION_COOKIE: "session" },
+      "@/server/org-scope": { ORG_COOKIE: "org" },
+      "@/server/vendor-workbench": {
+        cookieFrom: (_request: Request, name: string) => state === "no-cookie" ? undefined : name === "session" ? "synthetic" : ORG,
+        vendorWorkbenchAccess: async () => {
+          if (state === "throw") throw new Error("flag lookup unavailable");
+          if (state === "p1-off") return { state: "on", scope: { orgId: ORG } };
+          if (state === "no-cookie") return forbidden();
+          return { state };
+        },
+      },
+      "@/server/b065-stamp": { vendorStampView: async () => { viewReads++; throw new FlowError("errors.forbidden"); }, saveVendorStamp: forbidden },
+      "@/server/b065-stamp-generator": { generateVendorStamp: forbidden, StampGenerationError: Error },
+      "@/server/b065-account-stamp": { generateAccountStamp: forbidden, parseAccountStampRequest: forbidden },
+      "@/server/http-body": { readCapped: forbidden },
+      "@/server/errors": { FlowError },
+    }) as { POST: (request: Request) => Promise<Response> };
+    const request = { get headers() { return forbidden(); }, get body() { return forbidden(); }, get url() { return forbidden(); } } as unknown as Request;
+    const response = await POST(request);
+    assert.equal(response.status, 404, state); assert.equal(await response.text(), "", state);
+    assert.equal(response.headers.get("Cache-Control"), "private, no-store", state);
+    assert.equal(viewReads, state === "p1-off" ? 1 : 0, state);
+  }
+});
+
+test("B065 account stamp POST admitted input is one request ID, bounded, same-origin, status-only result", async () => {
+  const file = "src/app/api/vendor-account/stamp/route.ts";
+  const uuid = "00000000-0000-4000-8000-000000000001";
+  const scope = { orgId: ORG, view: { state: "none" } };
+  let admitted = 0, parsed = 0, generated = 0, saves = 0;
+  const helpers = requireHere("./b065-account-stamp") as typeof import("./b065-account-stamp");
+  const { POST } = compile(read(file), {
+    "@/server/auth": { SESSION_COOKIE: "session" }, "@/server/org-scope": { ORG_COOKIE: "org" },
+    "@/server/vendor-workbench": { cookieFrom: (_r: Request, key: string) => key === "session" ? "synthetic" : ORG,
+      vendorWorkbenchAccess: async () => { admitted++; return { state: "on", scope }; } },
+    "@/server/b065-stamp": { vendorStampView: async () => ({ state:"none", status:"needs_stamp", current:null, consents:[], inputsFit:true,
+      inputs:{name:"Synthetic",tax_id:"00000000",representative:null,address:null,phone_e164:null}, inputsSha256:"a".repeat(64) }),
+      saveVendorStamp: async (credential: string, orgId: string, input: {requestId:string}) => {
+        saves++; assert.equal(credential,"synthetic"); assert.equal(orgId, ORG); assert.equal(input.requestId, uuid);
+        return {status:"recorded",version:7,sha256:"a".repeat(64),replayed:false};
+      } },
+    "@/server/b065-stamp-generator": { generateVendorStamp: async () => { generated++; return {svg:"synthetic",inputsSha256:"a".repeat(64),fontId:"test",generatorVersion:"test",fallbackCodepoints:[]}; }, StampGenerationError: Error },
+    "@/server/b065-account-stamp": { ...helpers, parseAccountStampRequest: (value:unknown) => { parsed++; return helpers.parseAccountStampRequest(value); } },
+    "@/server/http-body": requireHere("./http-body"), "@/server/errors": { FlowError },
+  }) as {POST: (request:Request)=>Promise<Response>};
+  const request = (body:string, origin=URL, contentType="application/json") => new Request(`${URL}/api/vendor-account/stamp`, {method:"POST",headers:{origin,"content-type":contentType},body});
+  assert.equal((await POST(request(JSON.stringify({requestId:uuid}), "http://other.test"))).status,403);
+  assert.equal((await POST(request(JSON.stringify({requestId:uuid}),URL,"text/plain"))).status,415);
+  assert.equal((await POST(request(" ".repeat(257)))).status,413);
+  assert.equal((await POST(request(JSON.stringify({requestId:uuid, orgId:ORG})))).status,400);
+  assert.equal(admitted,4); assert.equal(parsed,1); assert.equal(generated,0); assert.equal(saves,0);
+  const success = await POST(request(JSON.stringify({requestId:uuid})));
+  assert.equal(success.status,200); assert.deepEqual(await success.json(),{status:"recorded"});
+  assert.equal(generated,1); assert.equal(saves,1); assert.equal(success.headers.get("Cache-Control"),"private, no-store");
+});
