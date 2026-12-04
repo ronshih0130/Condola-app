@@ -8,7 +8,7 @@ import { contractVersionDigest } from "./document";
 import { emailCode, matchesEmailCode } from "./email";
 import { signaturePng } from "./evidence";
 import { EsignRepo, type Connection, type TransactionRunner } from "./repo";
-import { lockSigningCase, lockSigningLeaseForCreate } from "./lock";
+import { lockSigningCase, lockSigningLeaseForCreate, SigningAdmissionDenied } from "./lock";
 import { recordContentOpen, recordReviewDelivery, requireReviewDelivery } from "./review";
 import { auditView, replacementLine, type Version, type Stroke, type AuditEvent } from "./rules";
 import { generateContractPdf, stampSignature } from "./stamp";
@@ -207,7 +207,13 @@ export class EsignFlow {
         const prior = await c.query<{state:Version}>(`SELECT v.state FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id WHERE ec.id=$1 AND ec.org_id=$2 AND v.id=$3`,[uuid(command.caseId),session.orgId,uuid(command.versionId)]);
         possibleEmailReplay = Boolean(prior.rows[0]?.state.signers.find(x=>x.id===session.userId && x.role===session.kind)?.emailChallenge);
       }
-      const loaded = await this.load(c, session, command.caseId, command.versionId, command.type !== "void" && command.type !== "object" && !possibleEmailReplay);
+      const loaded = await this.load(c, session, command.caseId, command.versionId, command.type !== "void" && command.type !== "object" && !possibleEmailReplay)
+        .catch((error: unknown) => {
+          // S3A-R01: an unadmitted legacy command is unavailable, regardless of why
+          // admission returned no row. Do not probe the denied version or relax the predicate.
+          if (error instanceof SigningAdmissionDenied) throw new EsignUnavailable("Signing context unavailable");
+          throw error;
+        });
       await this.legacyOnly(c, session, command.versionId);
       const versionId = command.versionId, caseId = command.caseId;
       const signer = loaded.state.signers.find((s) => s.id === session.userId && s.role === session.kind);
