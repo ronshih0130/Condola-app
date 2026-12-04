@@ -386,3 +386,34 @@ test("1124b #326 explicit v3 case path preserves typed OFF refusal after rollout
     assert.equal(statements.some(sql => /esign_cases|esign_versions|lease_parties/.test(sql)), false, "no case-specific read/lock on v3 OFF");
   }
 });
+
+test("S3A-R01 legacy command admission refusal is uniformly unavailable without further case operations", async () => {
+  const signer: Session = { ...session, kind: "tenant", role: null, leaseId: id };
+  const statements: string[] = [];
+  const c: Connection = {
+    query: (async (sql: string) => {
+      statements.push(sql);
+      if (sql.startsWith("SELECT id FROM organizations")) return { rowCount: 1, rows: [{ id: signer.orgId }] };
+      if (sql.startsWith("SELECT ec.lease_id::text FROM organizations")) return { rowCount: 0, rows: [] };
+      throw new Error("unexpected operation after denied admission");
+    }) as Connection["query"],
+  };
+  const flow = new EsignFlow({ enabled: () => true, run: async (_actor, work) => work(c) });
+  await assert.rejects(flow.execute(signer, { type: "review", caseId: id, versionId: id }),
+    (error: unknown) => error instanceof EsignUnavailable && error.reason === "Signing context unavailable");
+  assert.equal(statements.length, 2, "denial stops before further case operations");
+});
+
+test("legacy command admission does not classify a thrown database error as unavailable", async () => {
+  const signer: Session = { ...session, kind: "tenant", role: null, leaseId: id };
+  const failure = new Error("Signing context unavailable");
+  const c: Connection = {
+    query: (async (sql: string) => {
+      if (sql.startsWith("SELECT id FROM organizations")) return { rowCount: 1, rows: [{ id: signer.orgId }] };
+      throw failure;
+    }) as Connection["query"],
+  };
+  const flow = new EsignFlow({ enabled: () => true, run: async (_actor, work) => work(c) });
+  await assert.rejects(flow.execute(signer, { type: "review", caseId: id, versionId: id }),
+    (error: unknown) => error === failure && !(error instanceof EsignUnavailable));
+});

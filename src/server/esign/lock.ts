@@ -39,6 +39,11 @@ export function currentSigningPartySql(contact: "s.state->>'contactId'" | "p->>'
 }
 
 type SigningScope = "bound" | "consent";
+
+/** A deliberately indistinguishable failed case-admission result, not a database error. */
+export class SigningAdmissionDenied extends Error {
+  constructor() { super("Signing context unavailable"); }
+}
 async function authorized(c: Connection, actor: SigningActor, caseId?: string, versionId?: string, scope: SigningScope = "bound") {
   const brand3 = `(o.feature_flags->'brand_v3'='true'::jsonb
          AND (${brandV2Enabled() ? "TRUE" : "FALSE"} OR o.feature_flags->'brand_v2'='true'::jsonb))`;
@@ -72,7 +77,7 @@ async function authorized(c: Connection, actor: SigningActor, caseId?: string, v
         ) AND NOT EXISTS (SELECT 1 FROM org_members m WHERE m.org_id=o.id AND m.user_id=$7::uuid AND m.status='active' AND m.role IN ('admin','manager'))))`,
     [actor.orgId, actor.environment, actor.liveOrgId, actor.kind, actor.role, caseId ?? null, actor.userId, versionId ?? null],
   );
-  if (result.rowCount !== 1) throw new Error("Signing context unavailable");
+  if (result.rowCount !== 1) throw new SigningAdmissionDenied();
   return result.rows[0].lease_id;
 }
 
