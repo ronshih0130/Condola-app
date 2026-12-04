@@ -3,7 +3,7 @@ import { projectR3mo } from './b011-r3mo-projection';
 import { brandV3EnabledForOrg } from './brand-v3';
 import { svc } from './db';
 import { guardEffectiveSession } from './b017-custom-role-governance';
-import { assertPerm } from './perms';
+import { assertPerm, can } from './perms';
 import { FlowError } from './errors';
 import { isUuid } from './repair-rules';
 import type { Session } from './types';
@@ -156,7 +156,7 @@ export async function r3moAction(input: Session, readInput: () => Promise<R3moCo
   }
  } catch (e) { return failure(e instanceof FlowError && e.key === 'errors.forbidden' ? 'forbidden' : 'failed'); }
 }
-export type R3moRead = { state: 'off'|'none'|'forbidden'|'unavailable'|'invalid'; message?: R3moMessage } | { state:'ready'; view: ReturnType<typeof projectR3mo> & { actualDeposit: {state:'ready';amountMinor:string}|{state:'unavailable'}; canPickHandover:boolean } };
+export type R3moRead = { state: 'off'|'forbidden'|'unavailable'|'invalid'; message?: R3moMessage } | { state:'none'; canEditTerms:boolean } | { state:'ready'; view: ReturnType<typeof projectR3mo> & { actualDeposit: {state:'ready';amountMinor:string}|{state:'unavailable'}; canPickHandover:boolean; canEditTerms:boolean } };
 /** Page loader, no React. It never creates a draft. */
 export async function loadR3mo(input: Session, readLease: () => Promise<string>, deps: R3moDeps = {}): Promise<R3moRead> {
  if (!await r3moEnabled(input, deps)) return { state: 'off' as const };
@@ -164,10 +164,11 @@ export async function loadR3mo(input: Session, readLease: () => Promise<string>,
   const s = await admission(input), leaseId = await readLease();
   if (!isUuid(leaseId)) return { state: 'invalid' as const };
   const read = await (deps.gateways?.view ?? ds.depositSettlementView)(s, leaseId, deps);
-  if (read.state !== 'ready') return { ...read, message: r3moMessage(read.state, true) };
+  if (read.state === 'none') return { state: 'none', canEditTerms: can(s, 'leases.edit') };
+  if (read.state !== 'ready') return { state: read.state, message: r3moMessage(read.state, true) };
   const deposit = await actualDeposit(s, leaseId, deps);
   return { state: 'ready' as const, view: { ...projectR3mo(read.view), actualDeposit: deposit === null
-   ? { state: 'unavailable' as const } : { state: 'ready' as const, amountMinor: deposit }, canPickHandover: s.role !== 'accountant' } };
+   ? { state: 'unavailable' as const } : { state: 'ready' as const, amountMinor: deposit }, canPickHandover: s.role !== 'accountant', canEditTerms: can(s, 'leases.edit') } };
  } catch (e) { const code = e instanceof FlowError && e.key === 'errors.forbidden' ? 'forbidden' : 'unavailable'; return { state: code, message: r3moMessage(code, true) }; }
 }
 /** LPQ-69 path: admission before byte reception; authorization repeats after storage I/O. */
