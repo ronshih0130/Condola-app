@@ -200,7 +200,7 @@ function VendorRecordDialog({contextText,vendorName,save,onClose,onSaved}:Vendor
      <div className="v3-b119-vendor-field">
       <label htmlFor={`${id}-completion`}>約定完工日 <span>（選填）</span></label>
       <input id={`${id}-completion`} type="date" disabled={locked} value={fields.completionOn??""} onChange={event=>set("completionOn",event.target.value||null)}/>
-      <p>還沒有約定，不用填。</p>
+      <p>尚未約定，無需填寫。</p>
      </div>
      <div className="v3-b119-vendor-field">
       <label htmlFor={`${id}-note`}>說明 <span>（選填）</span></label>
