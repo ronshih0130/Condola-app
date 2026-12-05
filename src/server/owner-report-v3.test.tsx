@@ -195,7 +195,7 @@ test("O-STATES: blank loading and in-place error never show the empty state", as
   assert.match(failure, /目前無法載入，請再試一次。/); assert.match(failure, /href="\/o\/statements\?month=2026-10"[^>]*>再試一次/);
   assert.doesNotMatch(failure, /statement-document|NT\$|btn pri/);
   // Spec-Change: copy audit E7
-  for (const html of [loading, failure]) assert.doesNotMatch(html, /data-v3-illustration|owner-report-empty|尚無月報|No owner statements yet/);
+  for (const html of [loading, failure]) assert.doesNotMatch(html, /data-v3-illustration|owner-report-empty|尚無月報|No owner statements yet|第一個月結束後|After the first month ends/);
 });
 
 test("O-RPT / OWN-02: removed authority after listing produces error without partial figures", async () => {
