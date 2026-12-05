@@ -141,6 +141,11 @@ function DoneForm({ locale, token, company, photos, messages }: DoneFormProps) {
       </ul> : null}
       <VendorCasePhotoUpload token={token} phase="after" tone="secondary" label={caseCopy.uploadAfter}
         messages={{ ...messages, saveError: caseCopy.saveError, retry: caseCopy.retry }} />
+      {/* R8 RV-DONE-OPT: before photos remain optional. The close condition
+          still depends only on admission and at least one existing after photo. */}
+      <p className="v-case-field">{copy.beforeOptional}</p>
+      <VendorCasePhotoUpload token={token} phase="before" tone="secondary" label={caseCopy.uploadBefore}
+        messages={{ ...messages, saveError: caseCopy.saveError, retry: caseCopy.retry }} />
       <label className="v-case-field" htmlFor={`${id}-note`}>{copy.note}</label>
       <textarea id={`${id}-note`} className="v-case-input v-done-note" name="note" maxLength={500} rows={3} value={note}
         onChange={event => { edited.current = true; setNote(event.target.value); draft.save(event.target.value); if (state === "failed") setState("idle"); }} />

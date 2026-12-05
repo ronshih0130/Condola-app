@@ -5,7 +5,7 @@ import { leaseIdentityReady } from "../id-docs";
 import { identityRequiredForSigning } from "../id-sign-gate";
 import { FlowError } from "../errors";
 import { ensureThread, issueMoveInInvoice, validateFirstPeriodSource, type FirstPeriodLeaseSource } from "../move-in-invoice";
-import { lockSigningCase, lockSigningLeaseForCreate, type SigningActor } from "./lock";
+import { lockSigningCase, lockSigningConsentCase, lockSigningLeaseForCreate, type SigningActor } from "./lock";
 import { assertCurrentArchiveCaller } from "../record-archive-caller";
 import { esignEnabled } from "./access";
 import {
@@ -504,7 +504,7 @@ export class EsignRepo {
     contactId: string; role: "owner" | "tenant"; email: string | null; identityMethods: ("email" | "line")[]; at: string;
   }) {
     return this.run(actor.userId, async (client) => {
-      await this.lock(client, actor, caseId, versionId, true);
+      await lockSigningConsentCase(client, actor, caseId, versionId, this.enabled(), true);
       await client.query("SELECT 1 FROM contacts WHERE id=$1 AND org_id=$2 FOR SHARE", [input.contactId, actor.orgId]);
       if (input.role === "owner") {
         await client.query(
