@@ -8,7 +8,8 @@
 export type ManagementFeeRule = Readonly<{
   ruleId: string;
   ruleVersionId: string;
-  profileVersionId: string;
+  /** Null when the owner has no financial profile yet (MGT-87) and the rule comes from a property override. */
+  profileVersionId: string | null;
   propertyOverrideVersionId: string | null;
 } & (
   | {kind: "percent"; basis: "collected_rent" | "billed_rent"; rateBasisPoints: bigint}
@@ -46,8 +47,9 @@ const requireNonnegative=(value:bigint)=>{
   if(typeof value!=="bigint" || value<BigInt("0"))throw new Error("invalid_fee_amount_minor");
   if (value>MAX_AMOUNT_MINOR) throw new Error("fee_amount_out_of_range");
 };
+// Same contract as the property-settings resolver: non-empty and already trimmed.
 function reference(value:string){
-  if(typeof value!=="string" || !value.trim())throw new Error("fee_version_required");
+  if(typeof value!=="string" || !value || value.trim()!==value)throw new Error("fee_version_required");
 }
 function date(value:string){
   if(typeof value!=="string" || !/^\d{4}-\d{2}-\d{2}$/.test(value))throw new Error("invalid_fee_period");
@@ -55,8 +57,11 @@ function date(value:string){
   if(!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0,10)!==value)throw new Error("invalid_fee_period");
 }
 function freezeRule(input:ManagementFeeRule):ManagementFeeRule{
-  reference(input.ruleId);reference(input.ruleVersionId);reference(input.profileVersionId);
+  reference(input.ruleId);reference(input.ruleVersionId);
+  if(input.profileVersionId!==null)reference(input.profileVersionId);
   if(input.propertyOverrideVersionId!==null)reference(input.propertyOverrideVersionId);
+  // Provenance needs at least one source version: the owner profile or a property override.
+  if(input.profileVersionId===null && input.propertyOverrideVersionId===null)throw new Error("fee_version_required");
   const refs={ruleId:input.ruleId,ruleVersionId:input.ruleVersionId,profileVersionId:input.profileVersionId,propertyOverrideVersionId:input.propertyOverrideVersionId};
   if(input.kind==="percent"){
     if(input.basis!=="collected_rent" && input.basis!=="billed_rent")throw new Error("invalid_fee_basis");

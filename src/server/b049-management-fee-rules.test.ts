@@ -98,6 +98,14 @@ test("Explicit exact facts: invalid values, dates, rule/basis, missing versions 
   assert.throws(()=>on({...fixed,kind:"hybrid"} as unknown as ManagementFeeRule,{}),/invalid_fee_rule/);
   assert.throws(()=>on({...fixed,ruleVersionId:""},{}),/fee_version_required/);
   assert.throws(()=>on({...fixed,propertyOverrideVersionId:" "},{}),/fee_version_required/);
+  // MGT-87: an owner with no financial profile yet, fee rule from a property override (Gemini R1 finding).
+  const overrideOnly=on({...fixed,profileVersionId:null,propertyOverrideVersionId:"property-v1"},{});
+  assert.equal(overrideOnly.rule.profileVersionId,null);
+  assert.equal(overrideOnly.rule.propertyOverrideVersionId,"property-v1");
+  assert.throws(()=>on({...fixed,profileVersionId:null,propertyOverrideVersionId:null},{}),/fee_version_required/);
+  // Identifiers must already be trimmed, as in the property-settings resolver.
+  assert.throws(()=>on({...fixed,ruleVersionId:" v1"},{}),/fee_version_required/);
+  assert.throws(()=>on({...fixed,profileVersionId:"profile-v1 "},{}),/fee_version_required/);
   assert.throws(()=>on({...fixed,basis:"collected_rent"} as unknown as ManagementFeeRule,{}),/invalid_fee_basis/);
   assert.throws(()=>on(billed,{invoiceState:"draft" as "issued"}),/invalid_fee_invoice_state/);
   assert.throws(()=>on({...collected,rateBasisPoints:BigInt("100001")},{}),/fee_rate_out_of_range/);
