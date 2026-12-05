@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
 import { brandTenants, TENANTS_ADMISSION_SQL as ADMIT, TENANTS_SUMMARY_SQL as SUMMARY, TENANTS_LIST_SQL as LIST, type TenantsInput } from "./b3-tenants";
+import { INVITED_LIST_SQL, INVITED_SUMMARY_SQL, readInvitedRoster } from "./b116-invited-roster";
 import { searchTenants } from "./queries";
 import { tenantDirectory } from "./tenant-directory";
 import { governCustomRole } from "./b017-custom-role-governance";
@@ -106,7 +107,8 @@ test("cross-org, wrong environment, expired session, portal and anon denial",asy
   await db.query("UPDATE auth_sessions SET expires_at=now()-interval '1 second' WHERE id=$1",[f.staff.manager.sessionId]);
   await assert.rejects(brandTenants(f.staff.manager,{},ON),denied);
   const args=[f.org,null,false,true,false,true];
-  for(const [sql,params] of [[ADMIT,[f.org,f.staff.admin.sessionId,f.staff.admin.userId,"live",f.org]],[SUMMARY,args],[LIST,[...args,null,null,51]]] as const){
+  // Spec-Change: B-116 12/04 (CoS deputy) adds the invited-roster SQL to the existing anonymous-denial loop.
+  for(const [sql,params] of [[ADMIT,[f.org,f.staff.admin.sessionId,f.staff.admin.userId,"live",f.org]],[SUMMARY,args],[LIST,[...args,null,null,51]],[INVITED_SUMMARY_SQL,[f.org,null]],[INVITED_LIST_SQL,[f.org,null,null,null,51]]] as const){
     await db.query("BEGIN");try{await db.query("SET LOCAL ROLE anon");await assert.rejects(db.query(sql,[...params]),(e:unknown)=>(e as {code?:string}).code==="42501");}finally{await db.query("ROLLBACK");}
   }
 });
@@ -287,3 +289,112 @@ test("S0a legacy directory: an accountant never matches a legal name; admin stil
   assert.equal(acc.total,0,"B079-S0A-RED-LEGALNAME legacy directory accountant");
 });
 
+
+// B116/MGT-153 read-source preparation only. Guarded disposable clone and synthetic inserts; no provider or live flag.
+test("B116 current invited-roster exact same-company invitation lifecycle, count/age and strict co-tenant predicate", async()=>{
+  const f=await fixture(true,false),other=await fixture(true,false);
+  const pending = async (fixture:Fixture,id:string,ageHours:number,live=true,kind:"tenant"|"owner"="tenant",state:"pending"|"accepted"|"revoked"="pending")=>{
+    const r=await db.query<{id:string;created_at:Date}>(`INSERT INTO invitations(org_id,kind,contact_id,lease_id,email,code_hash,status,expires_at,invited_by,created_at,accepted_at,accepted_by)
+      VALUES($1,$2::invitation_kind,$3,$4,$5,$6,$7::invitation_status,clock_timestamp()+($8::int*interval '1 hour'),$9,
+        clock_timestamp()-($10::int*interval '1 hour'),CASE WHEN $7::invitation_status='accepted' THEN clock_timestamp() END,
+        CASE WHEN $7::invitation_status='accepted' THEN $9::uuid END) RETURNING id::text,created_at`,
+      [fixture.org,kind,id,kind==="tenant"?fixture.lease:null,`${randomUUID()}@example.test`,randomUUID().replace(/-/g,"").padEnd(64,"0"),state,live?72:-1,fixture.staff.admin.userId,ageHours]);return r.rows[0];
+  };
+  const old=await contact(f,201),fresh=await contact(f,202),co=await contact(f,203,null,"co_tenant"),expired=await contact(f,204),revoked=await contact(f,205),joined=await contact(f,206),owner=await contact(f,207),archived=await contact(f,208,null,"primary",true),foreign=await contact(other,209);
+  await db.query("UPDATE contacts SET is_owner=true WHERE id=$1 AND org_id=$2",[owner,f.org]);
+  const oldInvite=await pending(f,old,96),freshInvite=await pending(f,fresh,48),coInvite=await pending(f,co,120);
+  await pending(f,expired,96,false);await pending(f,revoked,96,true,"tenant","revoked");await pending(f,joined,96,true,"tenant","accepted");
+  await pending(f,owner,96,true,"owner");await pending(f,archived,96);await pending(other,foreign,120);
+  // A prior accepted history must not erase a different current pending invitation (the exact current row controls).
+  await pending(f,old,200,true,"tenant","accepted");
+  const enabled={v3:async()=>true,itemGate:async()=>true};
+  const roster=async(s:Session)=>{
+    const r=await readInvitedRoster(s,{},enabled);if(r.state!=="ready")assert.fail(`roster ${r.state}`);return r;
+  };
+  const checkRows=(r:Awaited<ReturnType<typeof roster>>,expected:{id:string;at:Date}[],waiting:number)=>{
+    assert.equal(r.total,expected.length);assert.equal(r.filteredCount,expected.length);assert.equal(r.waitingOlderThan3d,waiting);assert.equal(r.nextCursor,null);
+    assert.deepEqual(r.rows.map(x=>({id:x.id,at:x.invitedAt})),expected.map(x=>({id:x.id,at:x.at.toISOString()})));
+    for(const x of r.rows){assert.equal(x.leaseId,f.lease);assert.deepEqual(Object.keys(x).sort(),["id","invitedAt","leaseId","name","place"]);assert.equal(x.place,"R2 property Searchable unit");}
+  };
+  const expected=[{id:old,at:oldInvite.created_at},{id:fresh,at:freshInvite.created_at}];
+  checkRows(await roster(f.staff.admin),expected,1);checkRows(await roster(f.staff.manager),expected,1);
+  for(const staff of [f.staff.accountant,f.staff.maintenance])assert.deepEqual(await readInvitedRoster(staff,{},enabled),{state:"forbidden"});
+  assert.deepEqual(await readInvitedRoster(f.staff.manager),{state:"off"});
+  await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('cotenant_portal_invite','true'::text) WHERE id=$1",[f.org]);
+  checkRows(await roster(f.staff.manager),expected,1);
+  await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('cotenant_portal_invite',true) WHERE id=$1",[f.org]);
+  checkRows(await roster(f.staff.manager),[...expected,{id:co,at:coInvite.created_at}],2);
+  const found=await readInvitedRoster(f.staff.manager,{q:"Person 202"},enabled);if(found.state!=="ready")assert.fail();
+  assert.equal(found.total,3);assert.equal(found.waitingOlderThan3d,2);assert.equal(found.filteredCount,1);assert.deepEqual(found.rows.map(x=>x.id),[fresh]);
+  await db.query("UPDATE invitations SET status='accepted',accepted_at=clock_timestamp(),accepted_by=$2 WHERE id=$1",[oldInvite.id,f.staff.admin.userId]);
+  checkRows(await roster(f.staff.manager),[{id:fresh,at:freshInvite.created_at},{id:co,at:coInvite.created_at}],1);
+});
+
+// MGT-153, CoS deputy 2026-12-04: the lease status and its own valid unaccepted invitation
+// jointly determine eligibility. Every status gets a separate lease, contact and space.
+const rosterLeaseStatuses = ["draft", "pending_signature", "active", "ended", "terminated", "cancelled"] as const;
+async function rosterLease(f: Fixture, status: typeof rosterLeaseStatuses[number], n: number, invite = true) {
+  const unit = (await db.query<{id:string}>(`INSERT INTO units(org_id,property_id,label,rental_mode)
+    VALUES($1,$2,$3,'whole_unit') RETURNING id::text`, [f.org,f.property,`Roster ${n}`])).rows[0].id;
+  const lease = (await db.query<{id:string}>(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
+    VALUES($1,$2,$3,$3,$4::lease_status,'imported','2030-01-01','2031-01-01','USD',0) RETURNING id::text`, [f.org,f.property,unit,status])).rows[0].id;
+  const id = await contact({...f,lease},n);
+  if (invite) await db.query(`INSERT INTO invitations(org_id,kind,contact_id,lease_id,email,code_hash,status,expires_at,invited_by,created_at)
+    VALUES($1,'tenant',$2,$3,$4,$5,'pending',now()+interval '3 days',$6,now()-interval '4 days')`,
+    [f.org,id,lease,`${randomUUID()}@example.test`,randomUUID().replace(/-/g,"").padEnd(64,"0"),f.staff.admin.userId]);
+  return {id,leaseId:lease};
+}
+
+test("B116/MGT-153: exact six-status lease scope with valid pending invites on every lease", async()=>{
+  const f = await fixture();
+  const expected = [];
+  for (const [n,status] of rosterLeaseStatuses.entries()) {
+    const row = await rosterLease(f,status,300+n);
+    if (status === "draft" || status === "pending_signature" || status === "active") expected.push(row);
+  }
+  // An eligible lease without an invitation is not pending, even if the contact has no LINE link.
+  await rosterLease(f,"active",306,false);
+  const enabled = {v3:async()=>true,itemGate:async()=>true};
+  for (const role of ["admin","manager"] as const) {
+    const r = await readInvitedRoster(f.staff[role],{},enabled);
+    if (r.state !== "ready") assert.fail(`roster ${r.state}`);
+    assert.equal(r.total,3);
+    assert.equal(r.waitingOlderThan3d,3);
+    assert.equal(r.filteredCount,3);
+    assert.deepEqual(r.rows.map(({id,leaseId})=>({id,leaseId})),expected);
+    assert.equal(r.nextCursor,null);
+    for (const [n,status] of rosterLeaseStatuses.entries()) {
+      const found = await readInvitedRoster(f.staff[role],{q:`Roster ${300+n}`},enabled);
+      if (found.state !== "ready") assert.fail(`${status}: roster ${found.state}`);
+      const included = status === "draft" || status === "pending_signature" || status === "active";
+      assert.equal(found.total,3,status);
+      assert.equal(found.waitingOlderThan3d,3,status);
+      assert.equal(found.filteredCount,included?1:0,status);
+      assert.deepEqual(found.rows.map(({id,leaseId})=>({id,leaseId})),included?[expected[n]]:[],status);
+    }
+  }
+});
+
+test("B116/MGT-153: selected-org roster isolation and anonymous SQL denial", async()=>{
+  const f = await fixture(), other = await fixture();
+  const local = await rosterLease(f,"draft",401), foreign = await rosterLease(other,"active",402);
+  const enabled = {v3:async()=>true,itemGate:async()=>true};
+  for (const [org,expected] of [[f,local],[other,foreign]] as const) {
+    const r = await readInvitedRoster(org.staff.manager,{},enabled);
+    if (r.state !== "ready") assert.fail(`roster ${r.state}`);
+    assert.equal(r.total,1);
+    assert.equal(r.waitingOlderThan3d,1);
+    assert.equal(r.filteredCount,1);
+    assert.deepEqual(r.rows.map(({id,leaseId})=>({id,leaseId})),[expected]);
+  }
+  assert.deepEqual(await readInvitedRoster({...f.staff.manager,orgId:other.org,liveOrgId:other.org},{},enabled),{state:"forbidden"});
+  // Independently verify database RLS with authenticated local staff and a foreign-org filter.
+  await tx(f.staff.manager.userId,async client=>{
+    const own = (await client.query(INVITED_SUMMARY_SQL,[f.org,null])).rows[0];
+    assert.deepEqual(own,{total:1,waitingOlderThan3d:1,filteredCount:1,malformed:false});
+    const denied = (await client.query(INVITED_SUMMARY_SQL,[other.org,null])).rows[0];
+    assert.deepEqual(denied,{total:0,waitingOlderThan3d:0,filteredCount:0,malformed:false});
+    assert.deepEqual((await client.query(INVITED_LIST_SQL,[other.org,null,null,null,51])).rows,[]);
+  },{orgId:f.org,environment:"live"},{readOnly:true});
+  // Anonymous denial for the B-116 roster SQL is asserted in the shared anon loop above (the LINE source guard allows only that role switch).
+});

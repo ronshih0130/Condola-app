@@ -129,6 +129,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/payments/request-status/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/pdf/leases/[id]/route.ts:1 | HTTP handler executed above |
 | src/app/api/pdf/statements/[id]/route.ts:1 | HTTP handler executed above |
+| src/app/api/repair-visit-phone/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/repairs/reopen/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/reset-flash/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/settlement-r3mo/route.ts:1 | Enumerated only; outside representative selection |
@@ -146,6 +147,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/vendor-account/address/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/vendor-account/issuer-type/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/vendor-account/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/vendor-account/stamp/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/vendor-documents/pdf/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/vendor-documents/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/vendor-documents/scan/route.ts:1 | Enumerated only; outside representative selection |
@@ -159,6 +161,8 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/vendor-jobs/case-share/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/vendor-jobs/photos/confirm/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/vendor-jobs/photos/sign/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/vendor-jobs/visit-phone/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/vendor-jobs/visit-propose/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/version/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/join/[token]/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/m/leases/[id]/signed/[pdfId]/route.ts:1 | Enumerated only; outside representative selection |

@@ -1,3 +1,4 @@
+import { handoverBeforeDeactivate } from "./b073-offboarding";
 import { guardEffectiveSession, requireEffectivePerm } from "./b017-custom-role-governance";
 import { createHash, randomBytes } from "node:crypto";
 import type { Client } from "pg";
@@ -996,11 +997,12 @@ export async function setMemberRole(session: Session, memberId: string, role: Or
   await writeAudit(session.orgId, session.userId, "role_change", { memberId, role });
 }
 
-export async function setMemberActive(session: Session, memberId: string, active: boolean, confirmed = false) {
+export async function setMemberActive(session: Session, memberId: string, active: boolean, confirmed = false, handoverTarget?: string) {
+  if (!session) throw new FlowError("errors.forbidden");
   session = await guardEffectiveSession(session, "team.manage");
   assertPerm(session, "team.manage");
   if (!active && !confirmed) throw new FlowError("errors.confirm");
-  if (await changeCustomRoleMember(session, memberId, { active })) {
+  if (await changeCustomRoleMember(session, memberId, { active, handoverTarget })) {
     await writeAudit(session.orgId, session.userId, active ? "reactivate" : "deactivate", { memberId });
     return;
   }
@@ -1021,7 +1023,9 @@ export async function setMemberActive(session: Session, memberId: string, active
       await client.query("BEGIN");
       try {
         await client.query("SET LOCAL lock_timeout = '3s'");
-        await client.query(`SELECT 1 FROM org_members WHERE org_id = $1 AND id = $2 FOR UPDATE`, [session.orgId, memberId]);
+        const handedOver = await handoverBeforeDeactivate(client, session, memberId, handoverTarget);
+        await requireEffectivePerm(client, session, "team.manage");
+        if (handedOver) await requireEffectivePerm(client, session, "tickets.update");
         await client.query(`UPDATE org_members SET status = 'suspended' WHERE id = $1 AND org_id = $2`, [memberId, session.orgId]);
         await client.query(`UPDATE auth_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`, [row.user_id]);
         await writeAudit(session.orgId, session.userId, "deactivate", { memberId }, client);
