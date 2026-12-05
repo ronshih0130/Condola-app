@@ -438,7 +438,7 @@
   "src/app/api/vendor-account/stamp/route.ts#POST": {
     "classification": "portal-self-service",
     "reason": "B-065 P2-A vendor account cookie and consent via vendorWorkbenchAccess, P1 account-session gateway before request body and on save; no staff role, no client art or org authority.",
-    "sha256": "9d0d21f4bae9c5d4a6975245371b403942507299c0d23071e1610aeb66ac228b"
+    "sha256": "ad171bc07689ed74f170b1cccac0906b518ddb06ef7a484d2cfde3a03631607f"
   },
   "src/server/vendor-accounts.ts#authorizeVendorAccountRequest": {
     "reason": "Establish identity: auth-cookie session lookup and current consent only; no business data",
