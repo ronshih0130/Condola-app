@@ -1,3 +1,4 @@
+import type { OffboardingFacts } from "./b073-offboarding";
 import { guardEffectiveSession } from "./b017-custom-role-governance";
 import { authorizeSettingsEdit } from "./b073-owner-view";
 import { FlowError, logServerError } from "./errors";
@@ -26,6 +27,7 @@ export type TeamRowV3 = {
   inviteLive: boolean;
   self: boolean;
   lastAdmin: boolean;
+  offboarding?: OffboardingFacts;
 };
 export type TeamSeats = { used: number; limit: number | null };
 /** How invitations work for this session today (the B-040 page's gate, passed in by the route). */
@@ -34,7 +36,7 @@ export type TeamRead =
   | { state: "forbidden" | "unavailable" }
   | { state: "ready"; rows: TeamRowV3[]; seats: TeamSeats; full: boolean; security: { required: boolean } | null };
 
-type ListedMember = { member_id: string | null; invitation_id: string | null; name: string; email: string | null; role: string; status: string; expires_at: string | null; user_id: string | null };
+type ListedMember = { member_id: string | null; invitation_id: string | null; name: string; email: string | null; role: string; status: string; expires_at: string | null; user_id: string | null; billing_owner?: boolean; open_repairs?: number };
 type Deps = {
   list?: (session: Session) => Promise<ListedMember[]>;
   usage?: (orgId: string) => Promise<{ used: number }>;
@@ -84,6 +86,7 @@ export function teamRows(listed: readonly ListedMember[], session: Pick<Session,
       name, contact: email && email !== name ? email : null, role, status,
       inviteLive: status === "invited" && !!member.expires_at && new Date(member.expires_at).getTime() > now,
       self: !!member.user_id && member.user_id === session.userId,
+      ...(member.billing_owner !== undefined && member.open_repairs !== undefined ? { offboarding: { billingOwner: member.billing_owner, openRepairs: member.open_repairs } } : {}),
       lastAdmin: member.member_id !== null && role === "admin" && member.status === "active" && activeAdmins <= 1,
     }];
   });
@@ -104,7 +107,7 @@ export async function teamRead(session: Session, deps: Deps = {}): Promise<TeamR
     assertPerm(session, "team.manage");
     const security = can(session, "settings.edit");
     const [listed, usage, tier, paused, required] = await Promise.all([
-      deps.list ? deps.list(session) : import("./queries").then(m => m.listTeam(session)),
+      deps.list ? deps.list(session) : import("./queries").then(m => m.listTeam(session, true)),
       deps.usage ? deps.usage(session.orgId) : import("./seats").then(m => m.seatUsage(session.orgId)),
       deps.tier ? deps.tier(session.orgId) : import("./seats").then(m => m.commercialTier(session.orgId)),
       (deps.paused ?? readPaused)(session.orgId),

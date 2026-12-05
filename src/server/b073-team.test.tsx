@@ -343,6 +343,7 @@ test("R5-TEAM row-action cell and invite flow: text actions, today's server acti
     "@/components/team-invite-link-button": { TeamInviteLinkButton: box("link-button") },
     "@/server/auth-actions": { actionMemberActive: "actionMemberActive", actionMemberRole: "actionMemberRole", actionResendInvite: "actionResendInvite", actionRevokeInvite: "actionRevokeInvite" },
     "@/server/perms": perms,
+    "@/server/b073-offboarding": requireHere("./b073-offboarding"),
     "@/i18n/lanes/brand-v3-assign": requireHere("../i18n/lanes/brand-v3-assign"), "next/link": { __esModule: true, default: "a" },
   }).TeamRowActionsCell as React.FC<{ locale: "zh-TW"; row: TeamRowV3; actions: ReturnType<typeof teamRowActions> }>;
   const by = (key: string) => ready.find(row => row.key === key)!;
@@ -565,4 +566,96 @@ test("R5-TEAM CSS: v3-scoped, tokens only, ≥44px targets, white focus ring on 
   assert.match(css, /\.v3-team \.btn\{[^}]*min-height:44px; min-width:44px/);
   assert.match(css, /\.v3-team-switch\{[^}]*min-width:44px; min-height:44px/);
   assert.match(css, /\.v3-team \.btn\.pri:focus-visible\{ outline:2px solid var\(--c-on-primary\)/);
+});
+
+test("MGT-134 R5-OFF: one eligible maintenance target; billing ownership blocks either case", () => {
+  const { handoverTargets, offboardingBlock } = requireHere("./b073-offboarding") as typeof import("./b073-offboarding");
+  const rows = [
+    { memberId: "leaver", name: "Leaver", role: "maintenance", status: "active" },
+    { memberId: "eligible", name: "Eligible", role: "maintenance", status: "active" },
+    { memberId: "admin", name: "Admin", role: "admin", status: "active" },
+    { memberId: "manager", name: "Manager", role: "manager", status: "active" },
+    { memberId: "inactive", name: "Inactive", role: "maintenance", status: "disabled" },
+    { memberId: "paused", name: "Paused", role: "maintenance", status: "paused" },
+    { memberId: null, name: "Invited", role: "maintenance", status: "invited" },
+  ];
+  assert.deepEqual(handoverTargets(rows, "leaver"), [{ id: "eligible", name: "Eligible" }]);
+  assert.deepEqual(handoverTargets(rows, "eligible"), [{ id: "leaver", name: "Leaver" }]);
+  assert.equal(offboardingBlock({ billingOwner: false, openRepairs: 0 }), null);
+  assert.equal(offboardingBlock({ billingOwner: false, openRepairs: 2 }), null);
+  assert.equal(offboardingBlock({ billingOwner: true, openRepairs: 0 }), "errors.forbidden");
+  assert.equal(offboardingBlock({ billingOwner: true, openRepairs: 2 }), "errors.offboardingBillingAndRepairs");
+  assert.equal(makeT("zh-TW")("i_offboarding_billing_and_repairs"), "這位同事尚有未結案的報修，且為付款負責人。請先移交其中一項，再停用。");
+  assert.equal(makeT("en")("i_offboarding_billing_and_repairs"), "This colleague has open repair requests and is the billing owner. Transfer one of these responsibilities before deactivating them.");
+});
+
+test("MGT-134 R5-OFF row: repair-only shows a single picker; billing blocks confirmation; neither needs no target", () => {
+  const Cell = compile(read("src/components/v3/m/settings/team-actions.tsx"), {
+    "@/i18n": { makeT }, "@/i18n/lanes/brand-v3-r5-team": { brandV3TeamCopy },
+    "@/components/confirm-deactivate": { ConfirmDeactivate: box("deactivate") },
+    "@/components/team-invite-link-button": { TeamInviteLinkButton: box("link-button") },
+    "@/server/auth-actions": { actionMemberActive: "actionMemberActive", actionMemberRole: "actionMemberRole", actionResendInvite: "actionResendInvite", actionRevokeInvite: "actionRevokeInvite" },
+    "@/server/perms": perms, "@/server/b073-offboarding": requireHere("./b073-offboarding"),
+    "@/i18n/lanes/brand-v3-assign": requireHere("../i18n/lanes/brand-v3-assign"), "next/link": { __esModule: true, default: "a" },
+  }).TeamRowActionsCell as typeof import("../components/v3/m/settings/team-actions").TeamRowActionsCell;
+  const leaving = ready.find(row => row.key === "m2")!;
+  const maintenance = ready.find(row => row.key === "m4")!;
+  const colleagues = [...ready, { ...maintenance, key: "eligible", memberId: "eligible", status: "active" as const }];
+  const render = (billingOwner: boolean, openRepairs: number) => renderToStaticMarkup(<Cell locale="zh-TW"
+    row={{ ...leaving, offboarding: { billingOwner, openRepairs } }} colleagues={colleagues} actions={{ primary: null, more: ["deactivate"] }} />);
+  const onlyRepairs = render(false, 2);
+  assert.match(onlyRepairs, /&quot;targets&quot;:\[\{&quot;id&quot;:&quot;eligible&quot;/);
+  assert.doesNotMatch(render(false, 0), /&quot;handover&quot;/);
+  assert.doesNotMatch(render(true, 0), /data-test="deactivate"/);
+  assert.match(render(true, 0), /這個身分不能做這件事/);
+  assert.doesNotMatch(render(true, 2), /data-test="deactivate"/);
+  assert.match(render(true, 2), /這位同事尚有未結案的報修，且為付款負責人。請先移交其中一項，再停用。/);
+});
+
+test("MGT-134 R5-OFF mounted: choose exactly one recipient, cancel does not submit, no eligible target cannot confirm", async t => {
+  const { build } = await import("esbuild");
+  const { launchMountedBrowser } = await import("./mounted-browser");
+  const bundle = await build({
+    stdin: { contents: `
+      import React from "react";
+      import { createRoot } from "react-dom/client";
+      import { ConfirmDeactivate } from "./src/components/confirm-deactivate";
+      window.calls = [];
+      const root = createRoot(document.getElementById("root"));
+      window.mount = targets => root.render(<ConfirmDeactivate key={targets.length} memberId="leaver" email="fixture"
+        label="停用" confirmLabel="確認停用" cancelLabel="取消" note="停用後會登出對方所有裝置。請確認後再繼續。"
+        handover={{ label: "指派", prompt: "請選擇", summary: "未結案 2", targets }}/>);
+    `, resolveDir: process.cwd(), loader: "tsx" },
+    bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' },
+    plugins: [{ name: "auth-actions-stub", setup(b) {
+      b.onResolve({ filter: /^@\/server\/auth-actions$/ }, () => ({ path: "auth-actions", namespace: "stub" }));
+      b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: "export const actionMemberActive = data => window.calls.push(Object.fromEntries(data));", loader: "js" }));
+    } }],
+  });
+  const browser = await launchMountedBrowser();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route("**/*", route => route.request().url() === "http://127.0.0.1/"
+    ? route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }) : route.abort());
+  await page.goto("http://127.0.0.1/");
+  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  const mount = (targets: { id: string; name: string }[]) => page.evaluate(values => (window as unknown as { mount: (v: typeof values) => void }).mount(values), targets);
+  const calls = () => page.evaluate(() => (window as unknown as { calls: Record<string, string>[] }).calls);
+  await mount([{ id: "eligible", name: "Eligible" }]);
+  await page.getByTestId("deactivate-fixture").click();
+  const picker = page.locator("select[name=handoverTarget]");
+  assert.equal(await picker.count(), 1);
+  assert.equal(await picker.inputValue(), "");
+  await page.getByTestId("deactivate-confirm-fixture").click();
+  assert.deepEqual(await calls(), []);
+  await page.getByRole("button", { name: "取消" }).click();
+  assert.deepEqual(await calls(), []);
+  await page.getByTestId("deactivate-fixture").click();
+  await picker.selectOption("eligible");
+  await page.getByTestId("deactivate-confirm-fixture").click();
+  await page.waitForFunction(() => (window as unknown as { calls: unknown[] }).calls.length === 1);
+  assert.deepEqual(await calls(), [{ memberId: "leaver", active: "0", confirm: "yes", handoverTarget: "eligible" }]);
+  await mount([]);
+  await page.getByTestId("deactivate-fixture").click();
+  assert.equal(await page.getByTestId("deactivate-confirm-fixture").isDisabled(), true);
 });

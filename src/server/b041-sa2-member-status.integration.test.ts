@@ -515,3 +515,88 @@ for (const path of ["native", "B-017"] as const) {
     assert.equal(s.status, "suspended"); assertScopedCleanup(s); assert.equal(s.audits, before.audits + 1);
   });
 }
+
+// MGT-134 / B-073 R5-OFF (Ron 2026-12-04 final): one maintenance target;
+// billing owner blocks until separately resolved. Exercise both existing status writers.
+for (const governed of [false, true]) {
+  test(`MGT-134 offboarding (${governed ? "B-017" : "native"}): neither, repairs only, billing only, both, denial and atomicity`, async () => {
+    const recipient = (await db.query("SELECT id FROM org_members WHERE org_id=$1 AND user_id=$2", [A, USERS.maintenance])).rows[0].id as string;
+    const owner = (await db.query("SELECT id FROM org_members WHERE org_id=$1 AND user_id=$2", [A, USERS.admin])).rows[0].id as string;
+    const property = (await db.query("SELECT id FROM properties WHERE org_id=$1 AND archived_at IS NULL LIMIT 1", [A])).rows[0].id as string;
+    const ticket = randomUUID(), closed = randomUUID();
+    const err = (key: string) => (e: unknown) => e instanceof FlowError && e.key === key;
+    const status = async () => (await db.query("SELECT status::text FROM org_members WHERE id=$1", [memberA])).rows[0].status;
+    const assignment = async (id = ticket) => (await db.query("SELECT assigned_member_id::text FROM maintenance_tickets WHERE id=$1", [id])).rows[0].assigned_member_id;
+    try {
+      // Same role, active, but foreign org: organization scope must independently reject it.
+      await db.query("UPDATE org_members SET role='maintenance' WHERE id=$1", [memberB]);
+      await flag(governed);
+      // Neither: no selection required; reactivate does not restore any work.
+      await setMemberActive(admin, memberA, false, true);
+      assert.equal(await status(), "suspended");
+      await setMemberActive(admin, memberA, true);
+      assert.equal(await status(), "active");
+      await db.query(`INSERT INTO maintenance_tickets(id,org_id,ticket_number,property_id,title,status,assigned_member_id)
+        VALUES($1,$3,89001,$4,'Offboarding fixture','assigned',$5),($2,$3,89002,$4,'History fixture','closed',$5)`,
+      [ticket, closed, A, property, memberA]);
+      // Cross-organization leaver and target, anonymous, missing target and wrong role all deny.
+      await assert.rejects(setMemberActive(null as unknown as Session, memberA, false, true, recipient), err("errors.forbidden"));
+      await assert.rejects(setMemberActive(admin, memberB, false, true, recipient), err("errors.notFound"));
+      await assert.rejects(setMemberActive(admin, memberA, false, true, memberB), err("errors.notFound"));
+      await assert.rejects(setMemberActive(admin, memberA, false, true, owner), err("errors.notFound"));
+      await assert.rejects(setMemberActive(admin, memberA, false, true), err("errors.required"));
+      await db.query("UPDATE org_members SET status='suspended' WHERE id=$1", [recipient]);
+      try { await assert.rejects(setMemberActive(admin, memberA, false, true, recipient), err("errors.notFound")); }
+      finally { await db.query("UPDATE org_members SET status='active' WHERE id=$1", [recipient]); }
+      await db.query("BEGIN");
+      try {
+        await db.query("SET LOCAL ROLE anon");
+        await assert.rejects(db.query("UPDATE maintenance_tickets SET assigned_member_id=$1 WHERE id=$2", [recipient, ticket]), e => codeOf(e) === "42501");
+      } finally { await db.query("ROLLBACK"); }
+      await db.query("BEGIN");
+      try {
+        await db.query("SET LOCAL ROLE anon");
+        await assert.rejects(db.query("UPDATE org_members SET status='suspended' WHERE id=$1", [memberA]), e => codeOf(e) === "42501");
+      } finally { await db.query("ROLLBACK"); }
+      assert.equal(await status(), "active");
+      assert.equal(await assignment(), memberA);
+      // A downstream status write failure must undo the already attempted reassignment.
+      await db.query(`CREATE FUNCTION public.b073_test_status_fail() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'B073 test status failure'; END $$`);
+      await db.query(`CREATE TRIGGER b073_test_status_fail BEFORE UPDATE OF status ON public.org_members
+        FOR EACH ROW WHEN (NEW.status='suspended') EXECUTE FUNCTION public.b073_test_status_fail()`);
+      try { await assert.rejects(setMemberActive(admin, memberA, false, true, recipient)); }
+      finally { await db.query("DROP TRIGGER b073_test_status_fail ON public.org_members; DROP FUNCTION public.b073_test_status_fail()"); }
+      assert.equal(await status(), "active");
+      assert.equal(await assignment(), memberA);
+      // Both mutations must have the same transaction id; historical closed work stays put.
+      await setMemberActive(admin, memberA, false, true, recipient);
+      assert.equal(await status(), "suspended");
+      assert.equal(await assignment(), recipient);
+      assert.equal(await assignment(closed), memberA);
+      const xids = (await db.query(`SELECT (SELECT xmin::text FROM org_members WHERE id=$1) AS member,
+        (SELECT xmin::text FROM maintenance_tickets WHERE id=$2) AS ticket`, [memberA, ticket])).rows[0];
+      assert.equal(xids.member, xids.ticket);
+      await setMemberActive(admin, memberA, true);
+      assert.equal(await assignment(), recipient);
+      // Establish billing ownership in the disposable fixture before enabling governance.
+      await flag(false);
+      await db.query("UPDATE org_members SET is_billing_owner=false WHERE id=$1", [owner]);
+      await db.query("UPDATE org_members SET role='admin',is_billing_owner=true WHERE id=$1", [memberA]);
+      await flag(governed);
+      await assert.rejects(setMemberActive(admin, memberA, false, true), err("errors.forbidden"));
+      assert.equal(await status(), "active");
+      await db.query("UPDATE maintenance_tickets SET assigned_member_id=$1 WHERE id=$2", [memberA, ticket]);
+      await assert.rejects(setMemberActive(admin, memberA, false, true, recipient), err("errors.offboardingBillingAndRepairs"));
+      assert.equal(await status(), "active");
+      assert.equal(await assignment(), memberA);
+      assert.equal((await db.query("SELECT is_billing_owner FROM org_members WHERE id=$1", [memberA])).rows[0].is_billing_owner, true);
+    } finally {
+      await flag(false);
+      await db.query("DELETE FROM maintenance_tickets WHERE id=ANY($1::uuid[])", [[ticket, closed]]);
+      await db.query("UPDATE org_members SET is_billing_owner=false,role='manager',status='active' WHERE id=$1", [memberA]);
+      await db.query("UPDATE org_members SET is_billing_owner=true WHERE id=$1", [owner]);
+      await db.query("UPDATE org_members SET role='manager' WHERE id=$1", [memberB]);
+    }
+  });
+}
