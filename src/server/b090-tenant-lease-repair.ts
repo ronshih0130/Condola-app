@@ -66,6 +66,9 @@ type Detail = NonNullable<Awaited<ReturnType<typeof ticketDetail>>>;
 export type TenantRepairVisit = {
   choice: VisitChoice | null; currentSlots: SlotKind[]; state: TimeState; appointmentId: string | null;
   when: { date: string; time: string } | null;
+  proposalReason?: string | null;
+  phoneAgreed?: boolean;
+  autoSlot?: SlotKind | null;
 };
 export type TenantRepairProgress = {
   id: string; number: string; title: string; description: string | null; category: string; status: string;
@@ -88,6 +91,8 @@ export function repairVisit(visit: TenantVisit | undefined, status: string, loca
     choice: visit?.choice ?? null, currentSlots: visit?.currentSlots ?? [], state,
     appointmentId: state === "question" || state === "agreed" ? visit?.appointmentId ?? null : null,
     when: visit?.start && (state === "question" || state === "agreed" || state === "informed") ? visitWhen(visit.start, visit.timezone, locale) : null,
+    ...(visit?.proposalReason!==undefined ? {proposalReason:state==="question"?visit.proposalReason:null,
+      phoneAgreed:state==="agreed"&&visit.phoneAgreed===true,autoSlot:state==="agreed"?visit.autoSlot??null:null}:{}),
   };
 }
 
