@@ -10,7 +10,7 @@ import { IssuerSaveError } from "./vendor-activation";
 // Only the approved direction-1 zh-TW labels (PR-040). No new English or consent/legal words.
 const copy = { generate: "產生印章", regenerate: "重新產生", caption: "系統產生的印章",
   explanation: "依目前的名稱與稅號重新產生這枚印章。", history: "同意紀錄",
-  recorded: "已同意使用系統產生的印章開立收據", noHistory: "還沒有同意紀錄，同意前不能用這枚印章開收據。", back: "回到我的帳號" } as const;
+  recorded: "已同意使用系統產生的印章開立收據", noHistory: "尚無同意紀錄；取得同意前，無法使用此印章開立收據。", back: "回到我的帳號" } as const;
 type SaveOutcome = "saved" | "retryable" | "terminal" | "busy";
 type Fetch = (input: string, init: RequestInit) => Promise<Response>;
 

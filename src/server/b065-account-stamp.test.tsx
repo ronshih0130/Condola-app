@@ -83,7 +83,8 @@ test("transport retry uses same ID; terminal outcomes clear ID and refresh only 
 test("approved generated and none UI: only current preview, exact historical copy, no new consent/upload or EN control", () => {
   const view = accountStampPresentation(generated); assert.equal(view.state, "generated"); if (view.state !== "generated") throw new Error("expected view");
   const html = renderToStaticMarkup(<AccountStamp locale="zh-TW" view={view}/>);
-  for (const label of ["收據印章", "重新產生", "同意紀錄", "還沒有同意紀錄，同意前不能用這枚印章開收據。", "系統產生的印章"]) assert.ok(html.includes(label), label);
+  // Spec-Change: CoS deputy tier 2, 2026-12-04 — approved stamp no-consent status copy.
+  for (const label of ["收據印章", "重新產生", "同意紀錄", "尚無同意紀錄；取得同意前，無法使用此印章開立收據。", "系統產生的印章"]) assert.ok(html.includes(label), label);
   assert.match(html, /<img[^>]*src="data:image\/svg\+xml;base64,/); assert.doesNotMatch(html, /<svg|上傳印章|使用這枚印章並繼續/);
   assert.equal(renderToStaticMarkup(<AccountStamp locale="en" view={view}/>), "");
   assert.match(renderToStaticMarkup(<AccountStampControls locale="zh-TW" regenerate={false}/>), /產生印章/);
