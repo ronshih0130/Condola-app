@@ -85,7 +85,8 @@ test("MGT-139 mounted global search: responsive focus, real pagination, stale re
     : route.abort());
   await page.goto("http://127.0.0.1/");
   await page.addStyleTag({ content: readFileSync("public/brand/v3/data-tokens.css", "utf8") });
-  await page.addStyleTag({ content: readFileSync("public/brand/v3/shell.css", "utf8") });
+  // shell.css starts with @import of data-tokens.css, which is injected above; the offline router aborts that fetch.
+  await page.addStyleTag({ content: readFileSync("public/brand/v3/shell.css", "utf8").replace(/^@import url\("\.\/data-tokens\.css"\);\s*/, "") });
   await page.addScriptTag({ content: await buildBundle() });
   await page.evaluate(() => (window as unknown as W).mount("zh-TW", true));
   const input = page.getByTestId("global-search-input");
