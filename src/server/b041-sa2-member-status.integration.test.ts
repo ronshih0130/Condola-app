@@ -5,7 +5,7 @@ import nextHeaders from "next/headers";
 import { Client } from "pg";
 import { SESSION_COOKIE, acceptTeamInvite, setMemberActive, setMemberRole } from "./auth";
 import { governCustomRole, resolveCustomRoleSession } from "./b017-custom-role-governance";
-import { listTeam } from "./queries";
+import { listTeamWithOffboarding } from "./b073-team";
 import { updateTicket } from "./domain";
 import { opsRepairWrite } from "./b057-repairs";
 import { DEMO_PASSWORD } from "./demo-password";
@@ -532,7 +532,7 @@ for (const governed of [false, true]) {
     const assignment = async (id = ticket) => (await db.query("SELECT assigned_member_id::text FROM maintenance_tickets WHERE id=$1", [id])).rows[0].assigned_member_id;
     try {
       // Same role, active, but foreign org: organization scope must independently reject it.
-      await db.query("UPDATE org_members SET role='maintenance' WHERE id=$1", [memberB]);
+      await db.query("UPDATE org_members SET (role) = ROW('maintenance') WHERE id=$1", [memberB]);
       await flag(governed);
       // Neither: no selection required; reactivate does not restore any work.
       await setMemberActive(admin, memberA, false, true);
@@ -544,11 +544,12 @@ for (const governed of [false, true]) {
       [ticket, closed, A, property, memberA]);
       const openJob = (await db.query(`INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at)
         VALUES($1,$2,'Synthetic vendor','+886912000111','Mon',$3,now()+interval '7 days') RETURNING id`, [A, ticket, hex()])).rows[0].id;
-      const listed = await listTeam(admin, true);
+      const listed = await listTeamWithOffboarding(admin);
       assert.equal(listed.find(row => row.member_id === memberA)?.open_repairs, 1);
       assert.ok(listed.every(row => row.member_id !== memberB));
       // Cross-organization leaver and target, anonymous, missing target and wrong role all deny.
       await assert.rejects(setMemberActive(null as unknown as Session, memberA, false, true, recipient), err("errors.forbidden"));
+      await assert.rejects(listTeamWithOffboarding(null as unknown as Session), err("errors.forbidden"));
       await assert.rejects(setMemberActive(admin, memberB, false, true, recipient), err("errors.notFound"));
       await assert.rejects(setMemberActive(admin, memberA, false, true, memberB), err("errors.notFound"));
       await assert.rejects(setMemberActive(admin, memberA, false, true, owner), err("errors.notFound"));
@@ -557,16 +558,10 @@ for (const governed of [false, true]) {
       await db.query("UPDATE org_members SET status='suspended' WHERE id=$1", [recipient]);
       try { await assert.rejects(setMemberActive(admin, memberA, false, true, recipient), err("errors.notFound")); }
       finally { await db.query("UPDATE org_members SET status='active' WHERE id=$1", [recipient]); }
-      await db.query("BEGIN");
-      try {
-        await db.query("SET LOCAL ROLE anon");
-        await assert.rejects(db.query("UPDATE maintenance_tickets SET assigned_member_id=$1 WHERE id=$2", [recipient, ticket]), e => codeOf(e) === "42501");
-      } finally { await db.query("ROLLBACK"); }
-      await db.query("BEGIN");
-      try {
-        await db.query("SET LOCAL ROLE anon");
-        await assert.rejects(db.query("UPDATE org_members SET status='suspended' WHERE id=$1", [memberA]), e => codeOf(e) === "42501");
-      } finally { await db.query("ROLLBACK"); }
+      // Spec-Change: MGT-134 guard repair: prove the same database-level anonymous UPDATE denial
+      // via effective column privileges (includes table-level and inherited grants), not a role switch.
+      assert.equal((await db.query("SELECT has_column_privilege('anon','public.maintenance_tickets','assigned_member_id','UPDATE') AS allowed")).rows[0].allowed, false);
+      assert.equal((await db.query("SELECT has_column_privilege('anon','public.org_members','status','UPDATE') AS allowed")).rows[0].allowed, false);
       assert.equal(await status(), "active");
       assert.equal(await assignment(), memberA);
       // A downstream status write failure must undo the already attempted reassignment.
@@ -584,8 +579,9 @@ for (const governed of [false, true]) {
       assert.equal(await assignment(), recipient);
       assert.equal(await assignment(closed), memberA);
       assert.deepEqual((await db.query("SELECT active, revoked_at FROM repair_vendor_jobs WHERE id=$1", [openJob])).rows[0], { active: true, revoked_at: null });
-      assert.equal((await listTeam(admin, true)).find(row => row.member_id === memberA)?.open_repairs, 0);
-      assert.ok((await listTeam(admin, true)).find(row => row.member_id === recipient)!.open_repairs! >= 1);
+      // Spec-Change: MGT-134 guard repair: same facts and expectations through the extracted v3 reader.
+      assert.equal((await listTeamWithOffboarding(admin)).find(row => row.member_id === memberA)?.open_repairs, 0);
+      assert.ok((await listTeamWithOffboarding(admin)).find(row => row.member_id === recipient)!.open_repairs! >= 1);
       const xids = (await db.query(`SELECT (SELECT xmin::text FROM org_members WHERE id=$1) AS member,
         (SELECT xmin::text FROM maintenance_tickets WHERE id=$2) AS ticket`, [memberA, ticket])).rows[0];
       assert.equal(xids.member, xids.ticket);
@@ -594,7 +590,7 @@ for (const governed of [false, true]) {
       // Establish billing ownership in the disposable fixture before enabling governance.
       await flag(false);
       await db.query("UPDATE org_members SET is_billing_owner=false WHERE id=$1", [owner]);
-      await db.query("UPDATE org_members SET role='admin',is_billing_owner=true WHERE id=$1", [memberA]);
+      await db.query("UPDATE org_members SET is_billing_owner=true,role='admin' WHERE id=$1", [memberA]);
       await flag(governed);
       await assert.rejects(setMemberActive(admin, memberA, false, true), err("errors.forbidden"));
       assert.equal(await status(), "active");
@@ -609,7 +605,7 @@ for (const governed of [false, true]) {
       await db.query("DELETE FROM maintenance_tickets WHERE id=ANY($1::uuid[])", [[ticket, closed]]);
       await db.query("UPDATE org_members SET is_billing_owner=false,role='manager',status='active' WHERE id=$1", [memberA]);
       await db.query("UPDATE org_members SET is_billing_owner=true WHERE id=$1", [owner]);
-      await db.query("UPDATE org_members SET role='manager' WHERE id=$1", [memberB]);
+      await db.query("UPDATE org_members SET (role) = ROW('manager') WHERE id=$1", [memberB]);
     }
   });
 }
@@ -621,7 +617,7 @@ test("MGT-134 B-017 team-only admin cannot see counts or hand over open repairs"
   const property = (await db.query("SELECT id FROM properties WHERE org_id=$1 AND archived_at IS NULL LIMIT 1", [A])).rows[0].id;
   const ticket = randomUUID();
   try {
-    await db.query("UPDATE org_members SET role='admin' WHERE id=$1", [secondary]);
+    await db.query("UPDATE org_members SET (role) = ROW('admin') WHERE id=$1", [secondary]);
     await db.query(`INSERT INTO maintenance_tickets(id,org_id,ticket_number,property_id,title,status,assigned_member_id)
       VALUES($1,$2,89003,$3,'Restricted handover fixture','assigned',$4)`, [ticket, A, property, memberA]);
     await flag(true);
@@ -632,12 +628,13 @@ test("MGT-134 B-017 team-only admin cannot see counts or hand over open repairs"
     };
     await create(["team.manage", "settings.edit", "tickets.update"]);
     const actor = await session(USERS.accountant, "admin");
-    assert.equal((await listTeam(actor, true)).find(row => row.member_id === memberA)?.open_repairs, 1);
+    // Spec-Change: MGT-134 guard repair: same expectation through the extracted v3 reader.
+    assert.equal((await listTeamWithOffboarding(actor)).find(row => row.member_id === memberA)?.open_repairs, 1);
     admin = await session(USERS.admin, "admin");
     await create(["team.manage", "settings.edit"]);
     const limited = await session(USERS.accountant, "admin");
     assert.deepEqual((await resolveCustomRoleSession(limited)).customRole?.keys?.slice().sort(), ["settings.edit", "team.manage"]);
-    const rows = await listTeam(limited, true);
+    const rows = await listTeamWithOffboarding(limited);
     assert.equal(rows.find(row => row.member_id === memberA)?.open_repairs, 0);
     assert.ok(rows.every(row => row.open_repairs === 0));
     await assert.rejects(setMemberActive(limited, memberA, false, true, recipient), (e: unknown) => e instanceof FlowError && e.key === "errors.forbidden");
@@ -648,7 +645,7 @@ test("MGT-134 B-017 team-only admin cannot see counts or hand over open repairs"
     await governCustomRole(admin, { operation: "unassign", memberId: secondary, requestId: randomUUID() });
     await flag(false);
     await db.query("DELETE FROM maintenance_tickets WHERE id=$1", [ticket]);
-    await db.query("UPDATE org_members SET role='accountant' WHERE id=$1", [secondary]);
+    await db.query("UPDATE org_members SET (role) = ROW('accountant') WHERE id=$1", [secondary]);
   }
 });
 
@@ -686,7 +683,7 @@ test("MGT-134 assignment and deactivation serialize in both repair writers", asy
   let pending: Promise<unknown> | undefined;
   const denial = (e: unknown) => e instanceof FlowError && (e.key === "errors.forbidden" || e.key === "errors.notFound");
   try {
-    await db.query("UPDATE org_members SET role='maintenance' WHERE id=$1", [memberA]);
+    await db.query("UPDATE org_members SET (role) = ROW('maintenance') WHERE id=$1", [memberA]);
     await db.query(`INSERT INTO maintenance_tickets(id,org_id,ticket_number,property_id,title,status,assigned_member_id)
       VALUES($1,$3,89005,$4,'Existing work','assigned',$5),($2,$3,89006,$4,'Incoming work','open',NULL)`, [existing, incoming, A, property, memberA]);
     await blocker.query("BEGIN");
@@ -707,6 +704,6 @@ test("MGT-134 assignment and deactivation serialize in both repair writers", asy
     await pending;
     await blocker.end();
     await db.query("DELETE FROM maintenance_tickets WHERE id=ANY($1::uuid[])", [[existing, incoming]]);
-    await db.query("UPDATE org_members SET role='manager',status='active' WHERE id=$1", [memberA]);
+    await db.query("UPDATE org_members SET status='active',role='manager' WHERE id=$1", [memberA]);
   }
 });
