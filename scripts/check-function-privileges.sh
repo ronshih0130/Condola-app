@@ -276,7 +276,7 @@ DO $b135b$ DECLARE t text; f record; BEGIN
  FOR f IN SELECT * FROM pg_proc WHERE pronamespace='app'::regnamespace AND (proname LIKE 'b135\_%' OR proname LIKE 'b135b\_%') LOOP
   IF NOT ('search_path=pg_catalog, pg_temp'=ANY(f.proconfig))
    OR has_function_privilege('anon',f.oid,'EXECUTE') OR has_function_privilege('authenticated',f.oid,'EXECUTE')
-   OR has_function_privilege('service_role',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname='b135b_set_custodian')
+   OR has_function_privilege('service_role',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname IN ('b135b_set_custodian','b135b_read_custodian'))
    OR (f.proname LIKE 'b135b\_%' AND (f.proowner<>'postgres'::regrole OR NOT f.prosecdef))
   THEN RAISE EXCEPTION 'B135b function privilege: %',f.proname; END IF;
  END LOOP;

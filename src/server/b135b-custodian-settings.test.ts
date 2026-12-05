@@ -49,7 +49,7 @@ test('B-135(b): writers use conflict-safe insert followed by null-safe payload c
     assert.match(writer, /v_row\.recorded_by IS DISTINCT FROM p_actor/);
     assert.match(writer, /'replayed',true/);
   }
-  assert.match(sql, /GRANT EXECUTE ON FUNCTION app\.b135b_set_custodian\(uuid,uuid,text,uuid,uuid,text,uuid,text\) TO service_role;\nCOMMIT;\s*$/);
+  assert.match(sql, /GRANT EXECUTE ON FUNCTION app\.b135b_set_custodian\(uuid,uuid,text,uuid,uuid,text,uuid,text\), app\.b135b_read_custodian\(uuid,uuid,text,uuid,text,uuid\) TO service_role;\nCOMMIT;\s*$/);
   assert.match(sql, /REVOKE ALL ON TABLE app\.b135_owner_custodian_versions, app\.b135_property_custodian_versions FROM PUBLIC, anon, authenticated, service_role;/);
   assert.match(sql, /IF v_role IS DISTINCT FROM 'admin' THEN RAISE EXCEPTION 'errors\.forbidden'/);
   assert.match(sql, /feature_flags->'b135b_custodian_settings'='true'::jsonb/);

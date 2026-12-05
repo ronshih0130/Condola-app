@@ -216,12 +216,52 @@ BEGIN
  RETURN v_answer;
 END $$;
 
+-- Read for the setting pages (MGT-83-AC1/AC5): admin, manager and accountant see the values; only admin may edit.
+CREATE FUNCTION app.b135b_read_custodian(p_org uuid,p_live uuid,p_env text,p_session uuid,p_kind text,p_target uuid) RETURNS jsonb
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE v_actor uuid; v_role text; v_owner app.b135_owner_custodian_versions%ROWTYPE; v_prop app.b135_property_custodian_versions%ROWTYPE;
+ v_primary uuid[]; v_res record; v_owner_at app.b135_owner_custodian_versions%ROWTYPE;
+BEGIN
+ PERFORM app.b011_scope(p_org,p_live,p_env);
+ IF NOT app.b135b_enabled(p_org,p_live,p_env) THEN RETURN '{"status":"disabled"}'::jsonb; END IF;
+ SELECT s.user_id INTO v_actor FROM public.auth_sessions s WHERE s.id=p_session;
+ IF v_actor IS NULL OR v_actor IS DISTINCT FROM auth.uid() OR app.b056_member_paused(p_org,v_actor) THEN
+  RAISE EXCEPTION 'errors.forbidden' USING ERRCODE='42501';
+ END IF;
+ v_role := app.b011_recheck(p_live,p_session,v_actor);
+ PERFORM public.b017_authorize(p_org,v_actor,p_session,'props.view',false);
+ IF p_kind='owner' THEN
+  IF NOT EXISTS (SELECT 1 FROM public.contacts c WHERE c.org_id=p_org AND c.id=p_target AND c.is_owner) THEN RETURN '{"status":"not_found"}'::jsonb; END IF;
+  SELECT * INTO v_owner FROM app.b135_owner_custodian_versions v WHERE v.org_id=p_org AND v.owner_contact_id=p_target AND v.effective_at<=clock_timestamp()
+   ORDER BY v.effective_at DESC, v.created_at DESC, v.id DESC LIMIT 1;
+  RETURN jsonb_build_object('status','ok','canEdit',v_role='admin','custodian',v_owner.custodian,'effectiveAt',v_owner.effective_at);
+ ELSIF p_kind='property' THEN
+  IF NOT EXISTS (SELECT 1 FROM public.properties x WHERE x.org_id=p_org AND x.id=p_target) THEN RETURN '{"status":"not_found"}'::jsonb; END IF;
+  SELECT * INTO v_prop FROM app.b135_property_custodian_versions v WHERE v.org_id=p_org AND v.property_id=p_target AND v.effective_at<=clock_timestamp()
+   ORDER BY v.effective_at DESC, v.created_at DESC, v.id DESC LIMIT 1;
+  SELECT array_agg(po.owner_contact_id) INTO v_primary
+  FROM public.property_owners po JOIN public.organizations o ON o.id=po.org_id
+  WHERE po.org_id=p_org AND po.property_id=p_target AND po.is_primary=true
+    AND po.effective_from<=(clock_timestamp() AT TIME ZONE o.timezone)::date
+    AND (po.effective_to IS NULL OR po.effective_to>(clock_timestamp() AT TIME ZONE o.timezone)::date);
+  IF cardinality(v_primary)=1 THEN
+   SELECT * INTO v_owner_at FROM app.b135_owner_custodian_versions v WHERE v.org_id=p_org AND v.owner_contact_id=v_primary[1] AND v.effective_at<=clock_timestamp()
+    ORDER BY v.effective_at DESC, v.created_at DESC, v.id DESC LIMIT 1;
+  END IF;
+  SELECT * INTO v_res FROM app.b135_resolve_custodian(p_org,p_target,clock_timestamp());
+  RETURN jsonb_build_object('status','ok','canEdit',v_role='admin','override',v_prop.custodian,'overrideAt',v_prop.effective_at,
+   'ownerContactId',CASE WHEN cardinality(v_primary)=1 THEN v_primary[1] END,'ownerCustodian',v_owner_at.custodian,
+   'resolved',v_res.custodian,'source',v_res.source);
+ END IF;
+ RETURN '{"status":"invalid"}'::jsonb;
+END $$;
+
 ALTER TABLE app.b135_owner_custodian_versions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app.b135_property_custodian_versions ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE app.b135_owner_custodian_versions, app.b135_property_custodian_versions FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION app.b135b_enabled(uuid,uuid,text), app.b135b_admit_admin(uuid,uuid,text,uuid),
  app.b135_owner_custodian_record(uuid,uuid,text,uuid,uuid), app.b135_property_custodian_record(uuid,uuid,text,uuid,uuid),
  app.b135_resolve_custodian(uuid,uuid,timestamptz), app.b135_custodian_guard() FROM PUBLIC, anon, authenticated, service_role;
-REVOKE ALL ON FUNCTION app.b135b_set_custodian(uuid,uuid,text,uuid,uuid,text,uuid,text) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION app.b135b_set_custodian(uuid,uuid,text,uuid,uuid,text,uuid,text) TO service_role;
+REVOKE ALL ON FUNCTION app.b135b_set_custodian(uuid,uuid,text,uuid,uuid,text,uuid,text), app.b135b_read_custodian(uuid,uuid,text,uuid,text,uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION app.b135b_set_custodian(uuid,uuid,text,uuid,uuid,text,uuid,text), app.b135b_read_custodian(uuid,uuid,text,uuid,text,uuid) TO service_role;
 COMMIT;

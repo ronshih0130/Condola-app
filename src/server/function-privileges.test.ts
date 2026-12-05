@@ -1061,7 +1061,7 @@ test('MGT-130 AC9 B071 service-only gateways and private cores have pinned paths
 test('B-135(b) custodian settings: private history, admin command service-only, probe present', () => {
  const sql=read('supabase/migrations/20261205120000_b135b_custodian_settings.sql'),probe=read('scripts/check-function-privileges.sh');
  assert.match(probe,/DO \$b135b\$/);
- assert.match(probe,/f\.proname='b135b_set_custodian'/);
+ assert.match(probe,/f\.proname IN \('b135b_set_custodian','b135b_read_custodian'\)/);
  for(const table of ['b135_owner_custodian_versions','b135_property_custodian_versions']) assert.ok(sql.includes('ALTER TABLE app.'+table+' ENABLE ROW LEVEL SECURITY'));
  for(const m of sql.matchAll(/CREATE FUNCTION app\.b135b?_\w+[\s\S]*?\$\$;/g)) assert.match(m[0],/SET search_path=pg_catalog,pg_temp/);
  assert.doesNotMatch(sql,/GRANT [^;]* TO (authenticated|anon)/);

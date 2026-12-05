@@ -273,3 +273,38 @@ test('B-135(b): saves in one transaction resolve in save order, never by random 
 test('B-135(b): resolving without a time is an error, not missing', async () => {
   await assert.rejects(db.query('SELECT * FROM app.b135_resolve_custodian($1,$2,NULL)', [ORG_ID, property]), (e: { code?: string }) => e.code === '22004');
 });
+
+async function readAs(user: string, kind: string, target: string) {
+  const sid = await session(user);
+  await db.query('BEGIN');
+  try {
+    await db.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)", [user, ORG_ID]);
+    await db.query('SET LOCAL ROLE service_role');
+    const result = (await db.query('SELECT app.b135b_read_custodian($1::uuid,$1::uuid,\'live\',$2::uuid,$3::text,$4::uuid) result', [ORG_ID, sid, kind, target])).rows[0].result;
+    await db.query('COMMIT');
+    return result;
+  } catch (e) { await db.query('ROLLBACK'); throw e; }
+}
+
+test('B-135(b) read: admin can edit, manager and accountant read only; property shows override, owner value and source', async () => {
+  await setFlag(false);
+  assert.deepEqual(await readAs(USERS.admin, 'property', property), { status: 'disabled' });
+  await setFlag(true);
+  try {
+    await link(owner);
+    const empty = await readAs(USERS.manager, 'property', property);
+    assert.equal(empty.status, 'ok'); assert.equal(empty.canEdit, false);
+    assert.equal(empty.override, null); assert.equal(empty.ownerContactId, owner); assert.equal(empty.ownerCustodian, null);
+    assert.equal(empty.resolved, null); assert.equal(empty.source, 'missing');
+    assert.equal((await command(USERS.admin, 'owner', owner, 'company')).status, 'ok');
+    const inherit = await readAs(USERS.accountant, 'property', property);
+    assert.deepEqual([inherit.canEdit, inherit.override, inherit.ownerCustodian, inherit.resolved, inherit.source], [false, null, 'company', 'company', 'owner']);
+    assert.equal((await command(USERS.admin, 'property', property, 'owner')).status, 'ok');
+    const over = await readAs(USERS.admin, 'property', property);
+    assert.deepEqual([over.canEdit, over.override, over.ownerCustodian, over.resolved, over.source], [true, 'owner', 'company', 'owner', 'property']);
+    const ownerView = await readAs(USERS.manager, 'owner', owner);
+    assert.deepEqual([ownerView.canEdit, ownerView.custodian], [false, 'company']);
+    assert.deepEqual(await readAs(USERS.admin, 'owner', await makeOwner(ORG2_ID)), { status: 'not_found' });
+    assert.deepEqual(await readAs(USERS.admin, 'property', await makeProperty(ORG2_ID)), { status: 'not_found' });
+  } finally { await setFlag(false); }
+});
