@@ -11,7 +11,7 @@ on:
     # content/src/public/third-party (legal copy, privacy notices, licenses).
     paths:
       - '**'
-      - '!**/*.md'
+      - '!**.md'
       - '!docs/**'
       - 'content/**'
       - 'src/**'
