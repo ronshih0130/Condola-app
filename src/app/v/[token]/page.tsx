@@ -1,3 +1,4 @@
+import { loadVendorVisit } from "@/server/b095-vendor-visit";
 import { VendorLineMatchEntry } from "@/components/v3/vendor/line-match-entry";
 import type { ReactNode } from "react";
 import { VendorTokenShell } from "@/components/v3/vendor/token-shell";
@@ -28,7 +29,7 @@ export default async function VendorJobPage({
   searchParams,
 }: {
   params: Promise<{ token: string }>;
-  searchParams: Promise<{ error?: string }>;
+  searchParams: Promise<{ error?: string; visit?: string }>;
 }) {
   const v2 = brandV2Enabled();
   const { token } = await params;
@@ -52,10 +53,14 @@ export default async function VendorJobPage({
     // PLT-52-AC9/AC10: relay only for an open case, read again with the turn in one snapshot (null draws none).
     const relay = vendorCase.state === "ready" && vendorCaseStage(vendorCase.value) === "open"
       ? relayForPage(await loadVendorCaseRelay(token), vendorCaseReportReady(vendorCase.value)) : null;
+    const visitRead = vendorCase.state === "ready" && vendorCaseStage(vendorCase.value) === "open"
+      ? await loadVendorVisit(token).then(value=>({value,failed:false})).catch(()=>({value:null,failed:true}))
+      : {value:null,failed:false};
+    const visit = visitRead.value;
     const caseView = vendorCase.state === "ready" ? <VendorCaseView locale={prefs.locale} token={token} heading={heading}
       company={vendorCase.value.company} stage={vendorCaseStage(vendorCase.value)} presetDate={null}
       scheduledOn={vendorCase.value.scheduledOn} ownerWaitVersion={vendorCase.value.ownerWaitVersion}
-      estimates={vendorCase.value.estimates} report={vendorCaseReportReady(vendorCase.value)} relay={relay} {...b066CaseProps(vendorCase.value)} /> : <VendorCaseView locale={prefs.locale} token={token} heading={heading}
+      estimates={vendorCase.value.estimates} report={vendorCaseReportReady(vendorCase.value)} relay={relay} visit={visit} visitUnavailable={visitRead.failed} visitSent={query.visit==="sent"} {...b066CaseProps(vendorCase.value)} /> : <VendorCaseView locale={prefs.locale} token={token} heading={heading}
       company="" stage="unavailable" presetDate={null} scheduledOn={null} ownerWaitVersion={null} estimates={false} />;
     const caseMatch = await vendorLineEntryEnabled(token, true) ? <VendorLineMatchEntry token={token} /> : null;
     return <VendorTokenShell locale={prefs.locale} context={tokenBrand}
