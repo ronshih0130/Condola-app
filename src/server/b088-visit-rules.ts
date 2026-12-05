@@ -55,10 +55,14 @@ export type TenantVisit = {
   start: string | null;
   end: string | null;
   timezone: string;
+  proposalReason?: string | null;
+  phoneAgreed?: boolean;
+  autoSlot?: SlotKind | null;
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const KEYS = ["appointment_id", "chosen_at", "choice", "current_slots", "end", "slots", "start", "state", "ticket_id", "timezone"].sort();
+const EXTENDED_KEYS = [...KEYS,"proposal_reason","phone_agreed","auto_slot"].sort();
 const slotList = (value: unknown) => (Array.isArray(value) ? canonicalSlots(value) : null);
 const timeOrNull = (value: unknown) => (value === null ? null : typeof value === "string" && !Number.isNaN(Date.parse(value)) ? value : undefined);
 
@@ -69,7 +73,8 @@ export function parseTenantVisits(value: unknown): TenantVisit[] {
   return value.map(row => {
     if (!row || typeof row !== "object" || Array.isArray(row)) throw new Error("Invalid visit read");
     const r = row as Record<string, unknown>;
-    if (Object.keys(r).sort().join() !== KEYS.join()) throw new Error("Invalid visit read");
+    const extended=Object.keys(r).sort().join()===EXTENDED_KEYS.join();
+    if (!extended&&Object.keys(r).sort().join() !== KEYS.join()) throw new Error("Invalid visit read");
     const state = r.state as TimeState;
     const choice = r.choice;
     const slots = r.slots === null ? null : slotList(r.slots);
@@ -84,9 +89,15 @@ export function parseTenantVisits(value: unknown): TenantVisit[] {
       || ((state === "question" || state === "agreed" || state === "informed") !== (start !== null))) {
       throw new Error("Invalid visit read");
     }
+    if(extended){
+      if ((r.proposal_reason!==null&&(typeof r.proposal_reason!=="string"||state!=="question"||[...r.proposal_reason].length>500))
+        || typeof r.phone_agreed!=="boolean" || (r.phone_agreed&&state!=="agreed")
+        || (r.auto_slot!==null&&(!isSlot(r.auto_slot)||state!=="agreed"||r.phone_agreed))) throw new Error("Invalid visit read");
+    }
     return {
       ticketId: r.ticket_id, choice: choice as VisitChoice | null, slots, chosenAt, currentSlots, state,
       appointmentId: r.appointment_id as string | null, start, end, timezone: r.timezone,
+      ...(extended?{proposalReason:r.proposal_reason as string|null,phoneAgreed:r.phone_agreed as boolean,autoSlot:r.auto_slot as SlotKind|null}:{}),
     };
   });
 }

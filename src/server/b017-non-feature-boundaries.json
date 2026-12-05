@@ -136,8 +136,8 @@
     "sha256": "56c669a62e607787b0d4cdea34657e20e05337972d5d7dc95c2e5130161719ca"
   },
   "src/app/v/[token]/time/page.tsx#VendorCaseTimePage": {
-    "reason": "B-098 vendor bearer page RV-TIME (phone part): the same token gateways as /v/[token] plus the service-only app.b098_vendor_tenant_phone reader; 404 unless the assigned vendor's accepted open case; no staff role or session",
-    "sha256": "8e324e72699e567dba8fc9099db4ef290f345eac94b0e976b5da799f38109df9"
+    "reason": "B-098 vendor bearer page RV-TIME (phone part): the same token gateways as /v/[token] plus the service-only app.b098_vendor_tenant_phone reader; 404 unless the assigned vendor's accepted open case; no staff role or session B095 R13: exact current visit reader and scoped proposal/phone controls behind existing B095 gates; phone-only OFF preserved.",
+    "sha256": "e2c37ab2ac82bb4b35fe18d90d0ed57d55043b9417b2e00b4db380f20d881fb2"
   },
   "src/app/api/vendor-jobs/case-decision/route.ts#POST": {
     "reason": "B-105 vendor bearer authority via the service-only app.b105_vendor_decide gateway (token-only admission, vendor_job_v3); no member session",
@@ -332,8 +332,8 @@
     "sha256": "0ddd9ba58846da8ffb49009a5adccf7957f769dfa8f1a7424d8b3ad39d916fa7"
   },
   "src/app/v/[token]/page.tsx#VendorJobPage": {
-    "reason": "Vendor bearer gateway authenticates token, never staff native role; v3 notification links reuse legacy sharing visibility and centerVendorAdmission B101: adds only a strict B035/B026/brand_v3 gate and login CTA; no account list or session is granted by this token page. OFF markup remains pinned to 3e87c93. B-105: adds one vendor_job_v3 case read through the service-only app.b105_vendor_case bearer gateway and an early return to the RV case view; still token-only, no staff role or session. B-097: passes the 回報完工 stage flag (derived from the same case read) to the RV case view; no new authority. PLT-52-AC9/AC10: for an open case only, one more bearer read (loadVendorCaseRelay: token admission, brand_v3, capability, the M3 projection and the B-105 case on one service RR client) yields an allowlisted relay kind (plus that snapshot's 回報完工 readiness, which must match the page's) or null; no new authority, still token-only. B-066: passes the estimate lead, revision placement and own wait-version number derived from the same app.b105_vendor_case read (b066CaseProps, pure); no new read, authority or write; still token-only.",
-    "sha256": "e95f2769acb876b3a26e9036c12cb7e312b4a56372a580eb004fab56c1b944a2"
+    "reason": "Vendor bearer gateway authenticates token, never staff native role; v3 notification links reuse legacy sharing visibility and centerVendorAdmission B101: adds only a strict B035/B026/brand_v3 gate and login CTA; no account list or session is granted by this token page. OFF markup remains pinned to 3e87c93. B-105: adds one vendor_job_v3 case read through the service-only app.b105_vendor_case bearer gateway and an early return to the RV case view; still token-only, no staff role or session. B-097: passes the 回報完工 stage flag (derived from the same case read) to the RV case view; no new authority. PLT-52-AC9/AC10: for an open case only, one more bearer read (loadVendorCaseRelay: token admission, brand_v3, capability, the M3 projection and the B-105 case on one service RR client) yields an allowlisted relay kind (plus that snapshot's 回報完工 readiness, which must match the page's) or null; no new authority, still token-only. B-066: passes the estimate lead, revision placement and own wait-version number derived from the same app.b105_vendor_case read (b066CaseProps, pure); no new read, authority or write; still token-only. B095 R13: current admitted vendor visit read for picker/status; no staff session or broader write.",
+    "sha256": "398f3b6d1b98b937c29d6f3e4e22f59d77daf7baa5c643d5ebf3426bf9faa1ba"
   },
   "src/server/notification-center.ts#centerVendorAdmission": {
     "reason": "Vendor bearer gateway authenticates token, never staff native role",
@@ -826,5 +826,13 @@
   "src/server/b073-offboarding.ts#handoverBeforeDeactivate": {
     "reason": "Internal: MGT-134 offboarding handover helper. Callers own the transaction and authority: auth.ts setMemberActive guards team.manage before it and re-checks effective team.manage (plus tickets.update when repairs moved) inside the same transaction before commit; b017-custom-role-governance changeCustomRoleMember is the guard implementation. Reads org_members, maintenance_tickets and the ticket's property/unit/room ancestry, and writes only maintenance_tickets assignment, all scoped to session.orgId; no direct request parsing (receives caller-supplied member and target IDs).",
     "sha256": "4a3acbd3592b4f999c686dbd12db7e83c7b3bab45f48250eca88d968686409f1"
+  },
+  "src/app/api/vendor-jobs/visit-propose/route.ts#POST": {
+    "reason": "B095 R13 vendor bearer-only proposal through existing app.b095_vendor_propose gateway, no member session.",
+    "sha256": "dee696aaae70bf7fb11363e6a00224bc3e42f2099c884197297e8811d7c0e901"
+  },
+  "src/app/api/vendor-jobs/visit-phone/route.ts#POST": {
+    "reason": "B095 R13 vendor bearer-only explicit phone confirmation through app.b095_vendor_record_phone, no member session.",
+    "sha256": "facd734603271798876272179656868b1a51b3f7ef7b6b6770d748102b0b9c77"
   }
 }
