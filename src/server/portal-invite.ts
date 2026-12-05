@@ -9,6 +9,7 @@ import { attemptKey, attemptLocked, noteAttempt } from "./invite-attempts";
 import { produceNotificationEvent } from "./notification-event-producers";
 import { publicSiteOrigin } from "./signup-gotrue";
 import { assertStaff, type Session } from "./types";
+import { lockPortalCotenantFlagOn, portalTenantPartyAllowedOn } from "./portal-tenant-gate";
 
 // Ordinary invites only. Signing references are bound to sign_by by bindPortalInviteForSigning and the DB guard.
 export const PORTAL_INVITE_DAYS = 7;
@@ -366,15 +367,13 @@ export async function issuePortalInvite(
         }
         if (input.kind === "tenant" && !contact.is_tenant) throw new FlowError("errors.notFound");
         if (input.kind === "tenant") {
-          // B-005 S2 (Ron PR-075; MGT-158-AC18): every current tenant, primary or co_tenant; never occupant or guarantor.
-          const party = await maybe<{ id: string }>(
-            client,
-            `SELECT lease_id::text AS id
-               FROM lease_parties
-              WHERE org_id = $1 AND lease_id = $2 AND contact_id = $3 AND role IN ('primary', 'co_tenant') FOR SHARE`,
-            [session.orgId, input.leaseId, contact.id],
-          );
-          if (!party) throw new FlowError("errors.portalMismatch");
+          // #324: primary remains eligible; co-tenant requires its own strict opt-in.
+          // The authenticated party lock remains under RLS. Only the known
+          // organization's boolean opt-in lock uses the existing bounded service-role
+          // helper, then restores authenticated before any subsequent business query.
+          if (!await portalTenantPartyAllowedOn(client, session.orgId, input.leaseId, contact.id, true,
+            () => withServiceRole(client, () => lockPortalCotenantFlagOn(client, session.orgId), "authenticated")))
+            throw new FlowError("errors.portalMismatch");
         }
         const login = contact.user_id ? await readLogin(client, contact.user_id) : null;
         const contactEmail = inviteStoredEmail(contact.email);

@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261203110000_1124b_324_cotenant_invite_gate.sql": {
+    addOnly: false,
+    reason: "1124b #324: existing resend claim eligibility narrows co-tenant invites to strict organization opt-in. Replaces one existing function; no ACL, flag activation, data backfill or outbound change. Application separately gated.",
+  },
   "supabase/migrations/20261203100000_1124b_326_esign_read_scope.sql": {
     addOnly: false,
     reason: "1124b #326: forward-only metadata column privilege narrowing and existing signer-facts reader replacement; fail closed on unexpected table SELECT, preserve legacy column allowlists and existing private helper ACL. Privilege/behavior change, not add-only. No data backfill, flag or outbound change; application separately gated.",
