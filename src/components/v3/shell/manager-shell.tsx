@@ -11,14 +11,13 @@ import { ResetButton } from "../../chrome";
 import { useGlobalSearch } from "./global-search";
 import { ShellV3, type ShellEntry } from "./shared-shell";
 
-export function ManagerShellV3({ children, areas, tabs, locale, name, role, firm, sandbox, showReset, hasLiveCompany, canSwitchCompany, todayTitle, buildSha, trialBanner, search }: {
+export function ManagerShellV3({ children, areas, tabs, locale, name, role, firm, sandbox, showReset, hasLiveCompany, canSwitchCompany, todayTitle, buildSha, trialBanner }: {
   children: ReactNode; areas: ManagerAreaV3[]; tabs: ManagerAreaV3[];
   locale: Locale; name: string; role: OrgRole | null; firm: string;
-  search?: { phone: boolean; scope: string };
   sandbox: boolean; showReset: boolean; hasLiveCompany: boolean; canSwitchCompany: boolean; todayTitle: string; buildSha: string; trialBanner: ReactNode;
 }) {
   const path = usePathname() || "/m";
-  const globalSearch = useGlobalSearch(search, locale, path);
+  const globalSearch = useGlobalSearch(areas.find(area => area.id === "properties")?.search, locale, path);
   const t = makeT(locale);
   const copy = brandV3NavigationCopy(locale);
   const current = areas.find(area => area.id === areaForPath(path)?.id);

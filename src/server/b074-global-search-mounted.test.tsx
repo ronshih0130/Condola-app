@@ -29,11 +29,10 @@ const source = `
   }
   window.mount = (locale, phone, enabled = true) => {
     const role = phone ? "admin" : "accountant";
-    const session = { kind:"staff", role, locale, orgId:"org", liveOrgId:"org", userId:"user", sessionId:"session", environment:"live" };
+    const session = { kind:"staff", role, locale, orgId:"org", liveOrgId:"org", userId:"user", sessionId:"session", environment:"live", needsSandbox: !enabled };
     root.render(<ManagerShellV3 areas={areasFor(session)} tabs={tabsFor(session)} locale={locale} name="Fixture"
       role={role} firm="Fixture" sandbox={false} showReset={false} hasLiveCompany={true}
-      canSwitchCompany={false} todayTitle="Today" buildSha="fixture" trialBanner={<p data-testid="original-banner">Banner</p>}
-      search={enabled ? { phone, scope: role } : undefined}><Origin /></ManagerShellV3>);
+      canSwitchCompany={false} todayTitle="Today" buildSha="fixture" trialBanner={<p data-testid="original-banner">Banner</p>}><Origin /></ManagerShellV3>);
   };
 `;
 type Call = { url: string; method: string; cache: string; credentials: string; body: SearchInput; signal: AbortSignal; read: boolean; respond: (result: SearchResult, ok: boolean) => void };

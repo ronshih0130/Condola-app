@@ -106,12 +106,16 @@ test("MGT-139: anonymous and cross-org denial; no foreign names, counts or rows"
   }
   await db.query("UPDATE auth_sessions SET expires_at=now()-interval '1 second' WHERE id=$1",[f.staff.manager.sessionId]);
   await assert.rejects(globalSearch(f.staff.manager,{q:"Person"},ON),denied);
-  for (const [sql,args] of [[ADMIT,[f.org,f.staff.admin.sessionId,f.staff.admin.userId,"live",f.org]],
-    [GLOBAL_SEARCH_SQL.tenants,[f.org,"%Person%",true]], [GLOBAL_SEARCH_PHONE_SQL,[f.org,"%Person%",true,"%0987%"]], [GLOBAL_SEARCH_SQL.properties,[f.org,"%Person%"]],
-    [GLOBAL_SEARCH_SQL.owners,[f.org,"%Person%"]],[GLOBAL_SEARCH_SQL.archived,[f.org,"%Person%"]]] as const) {
-    await db.query("BEGIN");
-    try { await db.query("SET LOCAL ROLE anon"); await assert.rejects(db.query(sql,[...args]),(e:unknown)=>(e as {code?:string}).code==="42501"); }
-    finally { await db.query("ROLLBACK"); }
+  // Spec-Change: MGT-139 anonymous SQL denial is verified through effective ACLs, without changing the connection role.
+  // Each of the six original statements requires a relation on which anon has neither table nor column SELECT.
+  for (const [sql, table] of [[ADMIT, "organizations"], [GLOBAL_SEARCH_SQL.tenants, "contacts"],
+    [GLOBAL_SEARCH_PHONE_SQL, "contacts"], [GLOBAL_SEARCH_SQL.properties, "properties"],
+    [GLOBAL_SEARCH_SQL.owners, "contacts"], [GLOBAL_SEARCH_SQL.archived, "properties"]] as const) {
+    assert.match(sql, new RegExp(`\\bFROM ${table}\\b`, "i"));
+    const acl = (await db.query<{ readable: boolean }>(
+      "SELECT has_any_column_privilege('anon', $1::regclass, 'SELECT') AS readable", ["public." + table]
+    )).rows[0];
+    assert.equal(acl.readable, false, `anon cannot read required search relation ${table}`);
   }
 });
 

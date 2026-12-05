@@ -5,20 +5,10 @@ import { tx } from "./db";
 import { FlowError } from "./errors";
 import { ilikePattern, textSearch } from "./list-search";
 import { requireOrgScope } from "./org-guard";
-import { can } from "./perms";
+import { canGlobalSearch, canSearchPhone, canSearchOwners } from "./b074-search-authority";
+export { canGlobalSearch, canSearchPhone, canSearchOwners } from "./b074-search-authority";
 import type { Session } from "./types";
 import { SEARCH_GROUPS, SEARCH_PAGE_LIMIT, SEARCH_PREVIEW_LIMIT, searchTerms, type SearchGroup, type SearchInput, type SearchResult, type SearchRow } from "@/lib/global-search";
-
-// MGT-139: the existing management route authority, not a new permission.
-export function canGlobalSearch(s: Session) {
-  return s.kind === "staff" && !s.needsSandbox && can(s, "props.view");
-}
-export function canSearchPhone(s: Session) {
-  return canGlobalSearch(s) && (s.role === "admin" || s.role === "manager") && can(s, "tenants.contact");
-}
-export function canSearchOwners(s: Session) {
-  return canGlobalSearch(s) && can(s, "props.edit");
-}
 
 // Reuse the tenant list's admission and directory population (R2-TEN). The
 // destination is /m/tenants/[id], whose reader excludes archived contacts.
@@ -89,27 +79,26 @@ const ARCHIVED = `SELECT p.id::text AS id,p.name,NULL::text AS detail,'/m/archiv
 
 export const GLOBAL_SEARCH_SQL = { tenants: TENANTS, properties: PROPERTIES, owners: OWNERS, archived: ARCHIVED };
 export const GLOBAL_SEARCH_PHONE_SQL = TENANTS_PHONE;
-const forbidden = () => new FlowError("errors.forbidden");
 
 type Deps = { enabled?: typeof brandV3EnabledForOrg; transaction?: typeof tx };
 export async function globalSearch(session: Session, input: SearchInput, deps: Deps = {}): Promise<SearchResult> {
-  if (!canGlobalSearch(session)) throw forbidden();
+  if (!canGlobalSearch(session)) throw new FlowError("errors.forbidden");
   const admitted = await guardEffectiveSession(session, "props.view");
-  if (!await (deps.enabled ?? brandV3EnabledForOrg)(admitted.orgId)) throw forbidden();
-  if (!canGlobalSearch(admitted)) throw forbidden();
+  if (!await (deps.enabled ?? brandV3EnabledForOrg)(admitted.orgId)) throw new FlowError("errors.forbidden");
+  if (!canGlobalSearch(admitted)) throw new FlowError("errors.forbidden");
   return (deps.transaction ?? tx)(admitted.userId, async client => {
     await client.query("SET LOCAL statement_timeout = '2s'");
     return withEffectiveReadAuthority(client, admitted, "props.view", async () => {
       const context = (await client.query<{ role: string; directory: boolean }>(TENANTS_ADMISSION_SQL,
         [admitted.orgId, admitted.sessionId, admitted.userId, admitted.environment, admitted.liveOrgId])).rows[0];
-      if (!context || context.role !== admitted.role) throw forbidden();
+      if (!context || context.role !== admitted.role) throw new FlowError("errors.forbidden");
       const phoneAllowed = canSearchPhone(admitted) && await customAuthorityAllowsOn(client, admitted, "tenants.contact");
       const ownersAllowed = canSearchOwners(admitted) && await customAuthorityAllowsOn(client, admitted, "props.edit");
       // Match the archive pages exactly (record-archive.ts archiveView/archiveList): once custom roles are
       // resolved for this session (assigned or not), they require props.edit, so the native accountant cannot open
       // archive results there and must not see them (Ron 12/04: no results the user cannot open).
       const archiveAllowed = !admitted.customRole || ownersAllowed;
-      if ((input.group === "owners" && !ownersAllowed) || (input.group === "archived" && !archiveAllowed)) throw forbidden();
+      if ((input.group === "owners" && !ownersAllowed) || (input.group === "archived" && !archiveAllowed)) throw new FlowError("errors.forbidden");
       const terms = searchTerms(input.q, phoneAllowed);
       if (!terms) return { sections: [] };
       const groups = SEARCH_GROUPS.filter(group =>

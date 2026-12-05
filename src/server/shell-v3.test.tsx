@@ -107,8 +107,8 @@ test("PLT-46-AC1 / PLT-44-AC8: SH-ME/SH-ORG/SH-TRIAL manager OFF preserves marku
     const html = await renderLayout(source("src/app/m/layout.tsx"), mocks);
     assert.deepEqual(calls, baselineCalls);
     assert.deepEqual(itemReads, role === "admin" || role === "manager" ? [true] : []);
-    // MGT-139: the layout exposes only the authorized global search options.
-    assert.deepEqual(shellProps.search, role === "maintenance" ? undefined : {
+    // Spec-Change: MGT-139 search options now travel in the properties area; expected authority and scope are unchanged.
+    assert.deepEqual((shellProps.areas as nav.ManagerAreaV3[]).find(area => area.id === "properties")?.search, role === "maintenance" ? undefined : {
       phone: role === "admin" || role === "manager",
       scope: `${actor.userId}:${actor.orgId}:${environment}:${role}:${can(actor, "props.edit")}:false`,
     });
@@ -202,7 +202,7 @@ function renderShell({ path = "/m", open = null, baseline = false, ...overrides 
   };
   const shared = compile(source("src/components/v3/shell/shared-shell.tsx"), mocks);
   const text = baseline ? execFileSync("git", ["show", "54fedb07f5cd851aa22683e585dbf1dbec2eb1ca:src/components/v3/shell/manager-shell.tsx"], { encoding: "utf8" }) : source("src/components/v3/shell/manager-shell.tsx");
-  const search = overrides.search ? { "./global-search": compile(source("src/components/v3/shell/global-search.tsx"), {
+  const search = overrides.realSearch ? { "./global-search": compile(source("src/components/v3/shell/global-search.tsx"), {
     ...mocks,
     "../../../i18n/lanes/brand-v3-global-search": requireHere("../i18n/lanes/brand-v3-global-search"),
     "../../../i18n/lanes/brand-v3-property": requireHere("../i18n/lanes/brand-v3-property"),
@@ -491,7 +491,9 @@ test("root controls are hidden only by scoped mounted-shell CSS, never by pathna
 
 test("MGT-139: search-enabled manager and accountant shells render a single authorized global input", () => {
   for (const [phone, role, placeholder] of [[true, "admin", "搜尋租客、單位、電話"], [false, "accountant", "搜尋姓名、單位"]] as const) {
-    const html = renderShell({ role, search: { phone, scope: role } });
+    const actor = { ...session, role };
+    assert.equal(nav.areasFor(actor).find(area => area.id === "properties")?.search?.phone, phone);
+    const html = renderShell({ role, realSearch: true, areas: nav.areasFor(actor), tabs: nav.tabsFor(actor) });
     assert.equal((html.match(/data-testid="global-search-input"/g) ?? []).length, 1);
     assert.match(html, new RegExp(`placeholder="${placeholder}"`));
     assert.match(html, /data-testid="global-search-open" aria-expanded="false"/);

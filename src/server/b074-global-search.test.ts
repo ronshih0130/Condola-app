@@ -3,6 +3,7 @@ import test from "node:test";
 import { canGlobalSearch, canSearchOwners, canSearchPhone, globalSearch } from "./b074-global-search";
 import { parseSearchInput, searchTerms } from "@/lib/global-search";
 import type { Session } from "./types";
+import { areasFor } from "./nav-v3";
 
 const manager: Session = { kind:"staff", role:"manager", userId:"user", sessionId:"session", orgId:"org", liveOrgId:"org",
   environment:"live", locale:"zh-TW", calendar:"gregorian", name:"Synthetic", email:"", leaseId:null };
@@ -33,6 +34,30 @@ test("MGT-139: effective search, owner and phone permissions, no role expansion"
   assert.equal(canGlobalSearch(custom),true);
   assert.equal(canSearchOwners(custom),false);
   assert.equal(canSearchPhone(custom),false);
+});
+test("MGT-139: v3 navigation carries exactly the session-scoped search options", () => {
+  const options = (s: Session) => areasFor(s).find(area => area.id === "properties")?.search;
+  for (const role of ["admin", "manager", "accountant"] as const) {
+    for (const environment of ["live", "sandbox"] as const) {
+      const actor = { ...manager, role, environment };
+      assert.deepEqual(options(actor), {
+        phone: role !== "accountant",
+        scope: `user:org:${environment}:${role}:${role !== "accountant"}:false`,
+      });
+    }
+  }
+  for (const actor of [
+    { ...manager, role: "maintenance" as const }, { ...manager, needsSandbox: true },
+    { ...manager, kind: "owner" as const }, { ...manager, kind: "tenant" as const },
+  ]) assert.equal(options(actor), undefined);
+  const restricted: Session = { ...manager, customRole: {
+    orgId: "org", userId: "user", sessionId: "session", nativeRole: "manager", assigned: true,
+    keys: ["props.view"], audit: false, photos: false,
+  } };
+  assert.deepEqual(options(restricted), { phone: false, scope: "user:org:live:manager:false:true" });
+  assert.equal(options({ ...restricted, customRole: { ...restricted.customRole!, keys: [] } }), undefined);
+  assert.deepEqual(options({ ...manager, userId: "other", orgId: "other-org" }),
+    { phone: true, scope: "other:other-org:live:manager:true:false" });
 });
 test("MGT-139: request has no org or role selector, and overflow paging is bounded", () => {
   assert.equal(parseSearchInput({q:"陳家",orgId:"other"}),null);

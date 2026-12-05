@@ -65,10 +65,6 @@ export default async function ManagerLayout({ children }: { children: React.Reac
       ? await maintUnitAssignEnabledForOrg(session.orgId) : false };
     // /api/env accepts native staff roles; its null-key guard refuses assigned custom roles.
     return <ManagerShellV3 areas={areasFor(session, nav)} tabs={tabsFor(session, nav)}
-      search={session.kind === "staff" && !session.needsSandbox && can(session, "props.view") ? {
-        phone: (session.role === "admin" || session.role === "manager") && can(session, "tenants.contact"),
-        scope: `${session.userId}:${session.orgId}:${session.environment}:${session.role}:${can(session, "props.edit")}:${session.customRole?.assigned ?? false}`,
-      } : undefined}
       locale={session.locale} name={session.name} role={session.role} firm={firm.name}
       sandbox={session.environment === "sandbox"} showReset={demoModeEnabled() && session.role === "admin"}
       hasLiveCompany={Boolean(session.liveOrgId)}
