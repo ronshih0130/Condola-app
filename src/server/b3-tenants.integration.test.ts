@@ -107,7 +107,8 @@ test("cross-org, wrong environment, expired session, portal and anon denial",asy
   await db.query("UPDATE auth_sessions SET expires_at=now()-interval '1 second' WHERE id=$1",[f.staff.manager.sessionId]);
   await assert.rejects(brandTenants(f.staff.manager,{},ON),denied);
   const args=[f.org,null,false,true,false,true];
-  for(const [sql,params] of [[ADMIT,[f.org,f.staff.admin.sessionId,f.staff.admin.userId,"live",f.org]],[SUMMARY,args],[LIST,[...args,null,null,51]]] as const){
+  // Spec-Change: B-116 12/04 (CoS deputy) adds the invited-roster SQL to the existing anonymous-denial loop.
+  for(const [sql,params] of [[ADMIT,[f.org,f.staff.admin.sessionId,f.staff.admin.userId,"live",f.org]],[SUMMARY,args],[LIST,[...args,null,null,51]],[INVITED_SUMMARY_SQL,[f.org,null]],[INVITED_LIST_SQL,[f.org,null,null,null,51]]] as const){
     await db.query("BEGIN");try{await db.query("SET LOCAL ROLE anon");await assert.rejects(db.query(sql,[...params]),(e:unknown)=>(e as {code?:string}).code==="42501");}finally{await db.query("ROLLBACK");}
   }
 });
@@ -395,11 +396,5 @@ test("B116/MGT-153: selected-org roster isolation and anonymous SQL denial", asy
     assert.deepEqual(denied,{total:0,waitingOlderThan3d:0,filteredCount:0,malformed:false});
     assert.deepEqual((await client.query(INVITED_LIST_SQL,[other.org,null,null,null,51])).rows,[]);
   },{orgId:f.org,environment:"live"},{readOnly:true});
-  for (const [sql,args] of [[INVITED_SUMMARY_SQL,[f.org,null]],[INVITED_LIST_SQL,[f.org,null,null,null,51]]] as const) {
-    await db.query("BEGIN");
-    try {
-      await db.query("SET LOCAL ROLE anon");
-      await assert.rejects(db.query(sql,[...args]),(error:unknown)=>(error as {code?:string}).code === "42501");
-    } finally { await db.query("ROLLBACK"); }
-  }
+  // Anonymous denial for the B-116 roster SQL is asserted in the shared anon loop above (the LINE source guard allows only that role switch).
 });
