@@ -210,3 +210,39 @@ html[data-brand="v2"][data-brand-v3] .v3-ownview-skeleton{ display:block; height
   html[data-brand="v2"][data-brand-v3] .v3-ownview-knob,
   html[data-brand="v2"][data-brand-v3] .v3-ownview-knob::after{ transition:none; }
 }
+
+/* B-074 / MGT-139 R6-SEARCH — one responsive field, the original page stays mounted. */
+html[data-brand="v2"][data-brand-v3] .shell-search-origin:not([hidden]) { display:contents; }
+html[data-brand="v2"][data-brand-v3] .shell-search-origin[hidden] { display:none; }
+html[data-brand="v2"][data-brand-v3] .v3-shell .appbar.navy:has(.shell-search-trigger) { grid-template-columns:minmax(0,1fr) 44px 44px; }
+html[data-brand="v2"][data-brand-v3] .v3-shell .appbar.navy:has(.shell-search-trigger) .shell-avatar { grid-column:3; }
+html[data-brand="v2"][data-brand-v3] .v3-shell .appbar.navy:has(.shell-search-trigger):has(.shell-bell) { grid-template-columns:minmax(0,1fr) 44px 44px 44px; }
+html[data-brand="v2"][data-brand-v3] .v3-shell .appbar.navy:has(.shell-search-trigger):has(.shell-bell) .shell-bell { grid-column:3; }
+html[data-brand="v2"][data-brand-v3] .v3-shell .appbar.navy:has(.shell-search-trigger):has(.shell-bell) .shell-avatar { grid-column:4; }
+html[data-brand="v2"][data-brand-v3] .shell-search-trigger { grid-column:2; grid-row:1; border:0; background:transparent; color:inherit; min-height:44px; min-width:44px; cursor:pointer; }
+html[data-brand="v2"][data-brand-v3] .shell-search-field { min-width:0; }
+html[data-brand="v2"][data-brand-v3] .shell-search-field input { width:100%; min-height:44px; font:inherit; border:1px solid var(--c-border-strong); border-radius:var(--r-md); padding:8px 12px; background:var(--c-surface); color:var(--c-text); }
+html[data-brand="v2"][data-brand-v3] .shell-search-label { display:none; }
+html[data-brand="v2"][data-brand-v3] .shell-search-results { background:var(--c-surface); border-radius:var(--r-lg); padding:16px; box-shadow:var(--shadow-1); }
+html[data-brand="v2"][data-brand-v3] .shell-search-results h2 { font-size:.875rem; margin:12px 0 6px; color:var(--c-text-2); }
+html[data-brand="v2"][data-brand-v3] .shell-search-results ul { list-style:none; padding:0; margin:0; }
+html[data-brand="v2"][data-brand-v3] .shell-search-results li { border-top:1px solid var(--c-border); }
+html[data-brand="v2"][data-brand-v3] .shell-search-results li a { display:flex; justify-content:space-between; align-items:center; gap:12px; min-height:44px; padding:6px; color:var(--c-text); text-decoration:none; }
+html[data-brand="v2"][data-brand-v3] .shell-search-detail { margin-inline-start:8px; color:var(--c-text-2); }
+html[data-brand="v2"][data-brand-v3] .shell-search-status { text-align:end; color:var(--c-text-2); font-size:.875rem; flex-shrink:0; max-width:40%; }
+html[data-brand="v2"][data-brand-v3] .shell-search-text { display:block; margin:auto; border:0; background:transparent; color:var(--c-brand-ink); text-decoration:underline; font:inherit; font-weight:600; min-height:44px; padding:4px 8px; cursor:pointer; }
+html[data-brand="v2"][data-brand-v3] .shell-search-pager { display:flex; justify-content:center; align-items:center; gap:8px; }
+html[data-brand="v2"][data-brand-v3] .shell-search-skeleton { display:block; background:var(--c-surface-2); border-radius:var(--r-sm); width:82%; height:1em; margin:24px 0; }
+@media (max-width:63.99em) {
+  html[data-brand="v2"][data-brand-v3] .v3-shell .shell-search-active .deskbar { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:4px; position:static; }
+  html[data-brand="v2"][data-brand-v3] .shell-search-active .deskbar :is(.shell-avatar,.shell-bell) { display:none; }
+  html[data-brand="v2"][data-brand-v3] .shell-search-active .deskbar .shell-search-field { grid-column:1/-1; grid-row:2; padding:16px 16px 0; background:var(--c-surface); border-radius:var(--r-lg) var(--r-lg) 0 0; }
+  html[data-brand="v2"][data-brand-v3] .shell-search-active .deskbar .shell-search-label { display:block; margin-bottom:8px; color:var(--c-text-2); }
+  html[data-brand="v2"][data-brand-v3] .shell-search-active .deskbar .page-title-desk { display:block; }
+  html[data-brand="v2"][data-brand-v3] .shell-search-active .deskbar .shell-search-text { grid-column:2; grid-row:1; }
+  html[data-brand="v2"][data-brand-v3] .shell-search-active .shell-search-results { border-radius:0 0 var(--r-lg) var(--r-lg); }
+}
+@media (min-width:64em) {
+  html[data-brand="v2"][data-brand-v3] .shell-search-field { width:min(28vw,320px); }
+  html[data-brand="v2"][data-brand-v3] .shell-search-active .deskbar { background:transparent; border-bottom:0; }
+}

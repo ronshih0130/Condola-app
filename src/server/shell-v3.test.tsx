@@ -26,6 +26,7 @@ function compile(source: string, mocks: Record<string, unknown>) {
   new Function("require", "exports", code)((name: string) => {
     if (name in mocks) return mocks[name];
     // PLT-34-AC4: these existing shell cases exercise the unified rollout OFF.
+    if (name === "./global-search") return { useGlobalSearch: () => undefined };
     if (name === "./line-switch") return { useLineSwitch: () => ({ view: null, close: () => {}, load: async () => {} }), LineSwitchRows: () => null };
     if (name === "../../../i18n/lanes/line-switch") return requireHere("../i18n/lanes/line-switch");
     if (name === "@/server/line/shell-switch") return { readLineSwitchForShell: async () => null };

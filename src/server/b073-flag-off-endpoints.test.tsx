@@ -50,6 +50,7 @@ function compile(source: string, mocks: Record<string, unknown> | ((name: string
 }
 
 const cases = [
+  { path: "src/app/api/m/global-search/route.ts", input: { q: "陳家" } },
   { path: "src/app/api/owner-view/route.ts", input: { field: "showPhone", value: true } },
   { path: "src/app/api/team-security/route.ts", input: { required: true } },
   ...NOTIFY_BLOCKS.map(block => ({ path: "src/app/api/notify-settings/route.ts", input: { block, field: "leaseExpiry", value: true } })),
@@ -315,6 +316,8 @@ test("brand_v3-only endpoints: OFF and a throwing lookup both return 404 before 
         readSession: async () => { calls.push("session"); return { orgId: ORG, kind: input ? "staff" : "owner", role: input ? "admin" : null }; },
         getSession: async () => { calls.push("session"); return { orgId: ORG, kind: "owner", role: null }; },
       },
+      "@/server/b074-global-search": { canGlobalSearch: record("permission"), globalSearch: record("read") },
+      "@/lib/global-search": { parseSearchInput: record("input") },
       "@/server/b073-owner-view": { authorizeSettingsEdit: record("permission"), saveOwnerView: save },
       "@/server/b073-team": { saveTeamSecurity: save },
       "@/server/b073-notify-settings": { authorizeNotifySettings: record("permission"), saveNotifySetting: save },
@@ -2403,5 +2406,29 @@ test("B005 #324 manager primary party lock does not require org admin; co-tenant
     assert.equal(result, expected);
     assert.equal(calls, 1);
     assert.equal(locks, flagReads);
+  }
+});
+
+// B-074 / MGT-139: the read-only search POST must not consume a search term,
+// resolve entity permissions, read business data, or audit on OFF/failed flags.
+test("B-074 global search endpoint registry: brand OFF or failed lookup returns 404 before input", async () => {
+  const path = "src/app/api/m/global-search/route.ts";
+  for (const mode of ["off", "throws", "anonymous"] as const) {
+    const calls: string[] = [];
+    const mod = compile(read(path), {
+      "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); return null; } },
+      "@/server/session": { readSession: async () => { calls.push("session"); return mode === "anonymous" ? null : { orgId: ORG }; } },
+      "@/server/brand-v3": { brandV3EnabledForOrg: async () => { calls.push("brand"); if (mode === "throws") throw Error("lookup"); return false; } },
+      "@/server/b074-global-search": { canGlobalSearch: () => assert.fail("permission"), globalSearch: () => assert.fail("business read") },
+      "@/server/read-capped-json": { readCappedJson: () => assert.fail("body") },
+      "@/lib/global-search": { parseSearchInput: () => assert.fail("input") },
+      "@/server/errors": { FlowError, logServerError: () => {} },
+    });
+    const req = new Request(URL + "/api/m/global-search", { method: "POST", headers: { Origin: URL }, body: "{}", });
+    const response = await (mod.POST as (request: Request) => Promise<Response>)(req);
+    assert.equal(response.status, mode === "anonymous" ? 401 : 404);
+    assert.equal(req.bodyUsed, false);
+    assert.deepEqual(calls, mode === "anonymous" ? ["consent", "session"] : ["consent", "session", "brand"]);
+    assert.equal((mod.POST as Record<symbol, unknown>)[FLAG_GATE], "brand_v3");
   }
 });

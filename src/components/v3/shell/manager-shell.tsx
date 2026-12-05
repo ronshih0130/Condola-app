@@ -8,14 +8,17 @@ import { brandV3Copy, brandV3NavigationCopy, brandV3ShellCopy } from "../../../i
 import { areaForPath, crumbsForAreas, navLabel, type ManagerAreaV3 } from "../../../server/nav-v3";
 import type { OrgRole } from "../../../server/types";
 import { ResetButton } from "../../chrome";
+import { useGlobalSearch } from "./global-search";
 import { ShellV3, type ShellEntry } from "./shared-shell";
 
-export function ManagerShellV3({ children, areas, tabs, locale, name, role, firm, sandbox, showReset, hasLiveCompany, canSwitchCompany, todayTitle, buildSha, trialBanner }: {
+export function ManagerShellV3({ children, areas, tabs, locale, name, role, firm, sandbox, showReset, hasLiveCompany, canSwitchCompany, todayTitle, buildSha, trialBanner, search }: {
   children: ReactNode; areas: ManagerAreaV3[]; tabs: ManagerAreaV3[];
   locale: Locale; name: string; role: OrgRole | null; firm: string;
+  search?: { phone: boolean; scope: string };
   sandbox: boolean; showReset: boolean; hasLiveCompany: boolean; canSwitchCompany: boolean; todayTitle: string; buildSha: string; trialBanner: ReactNode;
 }) {
   const path = usePathname() || "/m";
+  const globalSearch = useGlobalSearch(search, locale, path);
   const t = makeT(locale);
   const copy = brandV3NavigationCopy(locale);
   const current = areas.find(area => area.id === areaForPath(path)?.id);
@@ -32,6 +35,7 @@ export function ManagerShellV3({ children, areas, tabs, locale, name, role, firm
   return <ShellV3 areas={areas.map(entry)} tabs={tabs.map(entry)} path={path} currentId={current?.id} moreOn={moreOn}
     locale={locale} name={name} party="m" brand={brand} context={context} company={company} title={title} buildSha={buildSha}
     menuContext={shellCopy.menuContext.replace("{role}", role ? t(`i_role_${role}`) : "").replace("{company}", company)}
+    search={globalSearch}
     canSwitchCompany={canSwitchCompany}
     account={<Link role="menuitem" className="shell-account" data-testid="avatar-account" href="/m/account">{t("i_account")}</Link>}
     menuExtra={showReset && role === "admin" ? <ResetButton shellMenu /> : null}
