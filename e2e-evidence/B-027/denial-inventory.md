@@ -105,6 +105,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/line/switch/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/line/vendor-job/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/line/webhook/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/m/global-search/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/m/rooms/[roomId]/staff-invite/[[...view]]/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/m/units/[unitId]/invite/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/m/units/[unitId]/staff-invite/[[...view]]/route.ts:1 | Enumerated only; outside representative selection |
