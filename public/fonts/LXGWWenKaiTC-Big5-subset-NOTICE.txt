@@ -1,0 +1,9 @@
+B065 P2 static font asset (approved hub PR-034 / PR-040).
+LXGW WenKai TC Regular, v1.530, original font family name retained.
+Source: https://github.com/lxgw/LxgwWenkaiTC/releases/download/v1.530/LXGWWenKaiTC-Regular.ttf
+Original SHA-256: 6662480a3f95b4a90c80b189c679617a48adce3a505118a6af63ce5a482b83fa
+Subset: Big5 common + secondary + symbols + ASCII/fullwidth, 13,559 Unicode mappings; 9,227,388 bytes.
+Subset SHA-256: 0cf7196012d5d2f1c94e66129d10957aac2d8bec1390cdea202dc8f397994de3
+Licence: LICENSE-LXGWWenKaiTC.txt (OFL-1.1, exact upstream text).
+Reproduce offline with fontTools 4.60.2 and repository scripts/subset-b065-font.py SOURCE.ttf OUTPUT.ttf.
+No rendered stamp or receipt is provided by this asset.

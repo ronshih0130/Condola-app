@@ -107,3 +107,16 @@ test("MGT-160 PLT-56 S2B-G6 ineligible login precedes actual wrong password",asy
   assert.deepEqual(await web(f,"WrongLocalPass903"),{ok:false,error:"invalid",kind:"tenant"});
   assert.deepEqual(await facts(f),before);
 });
+
+test("#324 co-tenant opt-in OFF: web accept leaves the synthetic invite and contact unchanged", async () => {
+  await brand(true);
+  const f = await fixture();
+  await query(`UPDATE organizations SET feature_flags=feature_flags-'cotenant_portal_invite' WHERE id=$1`, [ORG_ID]);
+  try {
+    const before = await facts(f);
+    assert.deepEqual(await web(f), { ok:false,error:"invalid",kind:"tenant" });
+    assert.deepEqual(await facts(f), before);
+  } finally {
+    await query(`UPDATE organizations SET feature_flags=feature_flags || '{"cotenant_portal_invite":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+  }
+});
