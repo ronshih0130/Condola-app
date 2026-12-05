@@ -180,7 +180,10 @@ test("O-RPT-EMPTY: approved heading and drawing 19 only, including draft/void-on
     // Spec-Change: copy audit E7
     assert.match(html, new RegExp(`<h2>${locale === "en" ? "No owner statements yet" : "尚無月報"}</h2>`));
     assert.match(html, /d="M47 67l39 23 39-23"/);
-    assert.doesNotMatch(html, /<p\b|<a\b|<button\b|<nav\b|<article\b|<details\b|statement-document|report-month|report-rent-source|owner-report-(loading|error)|data-testid="(ledger|replies)"|aria-busy|role="alert"/);
+    // MF-03 S9 sentence (CoS 2026-12-05): exactly one paragraph, the approved supporting sentence.
+    assert.equal(html.match(/<p\b/g)?.length, 1);
+    assert.match(html, new RegExp(`<p>${locale === "en" ? "After the first month ends, rent, management fees and company-advanced costs will appear here." : "第一個月結束後，此處會顯示租金、管理費和公司代墊的明細。"}</p>`));
+    assert.doesNotMatch(html.replace(/<p>[^<]*<\/p>/, ""), /<p\b|<a\b|<button\b|<nav\b|<article\b|<details\b|statement-document|report-month|report-rent-source|owner-report-(loading|error)|data-testid="(ledger|replies)"|aria-busy|role="alert"/);
   }
 });
 
