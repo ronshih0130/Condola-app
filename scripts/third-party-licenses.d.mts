@@ -49,6 +49,15 @@ export interface BrowserConfig {
     sourceArchive: { url: string; integrity: string };
     repository: string;
   }[];
+  selfHostedReleaseAssets?: {
+    package: string;
+    version: string;
+    license: "OFL-1.1";
+    files: { path: string; sha256: string }[];
+    licenseFile: { path: string; sha256: string };
+    sourceRelease: { tag: string; asset: string; url: string; sha256: string };
+    repository: string;
+  }[];
   copyrightHolders?: Record<string, string>;
   copyleftTexts: Record<string, { from?: string; public: string; sha256?: string }>;
   extraNotices: { from: string; public: string }[];
