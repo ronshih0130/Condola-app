@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
-import { governCustomRole } from "./b017-custom-role-governance";
+import { governCustomRole, guardEffectiveSession } from "./b017-custom-role-governance";
 import { globalSearch, GLOBAL_SEARCH_SQL, GLOBAL_SEARCH_PHONE_SQL } from "./b074-global-search";
+import { archiveView } from "./record-archive";
 import { TENANTS_ADMISSION_SQL as ADMIT } from "./b3-tenants";
 import { FlowError } from "./errors";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -90,6 +91,8 @@ test("MGT-139: property/unit result opens existing property and archived ancestr
   const archived=await globalSearch(f.staff.manager,{q:"Searchable unit"},ON);
   assert.equal(archived.sections.some(s=>s.group==="properties"),false);
   assert.equal(archived.sections.find(s=>s.group==="archived")?.rows[0].href,`/m/archive/unit/${f.unit}`);
+  const nativeArchive=await globalSearch(f.staff.accountant,{q:"Searchable unit",group:"archived"},ON);
+  assert.equal(nativeArchive.sections[0].rows[0].href,`/m/archive/unit/${f.unit}`);
 });
 test("MGT-139: anonymous and cross-org denial; no foreign names, counts or rows", async () => {
   const f=await fixture(true), other=await fixture(true);
@@ -124,6 +127,16 @@ test("MGT-139: a restricted custom manager cannot match phone or open owner/arch
     await db.query(`INSERT INTO platform_settings(key,value) VALUES('custom_roles',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
       ON CONFLICT(key) DO UPDATE SET value=excluded.value`,[f.org]);
     await db.query(`UPDATE organizations SET feature_flags=feature_flags || '{"custom_roles":true}'::jsonb WHERE id=$1`,[f.org]);
+    // With custom roles enabled, the archive pages require props.edit even for an unassigned native accountant
+    // (assigned:false), so search must not offer archive results that the accountant cannot open.
+    assert.equal((await guardEffectiveSession(f.staff.accountant,"props.view")).customRole?.assigned,false);
+    await assert.rejects(archiveView(f.staff.accountant,{kind:"property",id:f.property}),/errors.forbidden/);
+    await assert.rejects(globalSearch(f.staff.accountant,{q:"Person archived",group:"archived"},ON),/errors.forbidden/);
+    const accountantPreview=await globalSearch(f.staff.accountant,{q:"Person archived"},ON);
+    assert.equal(accountantPreview.sections.some(s=>s.group==="archived"),false);
+    const adminArchive=await globalSearch(f.staff.admin,{q:"Person archived",group:"archived"},ON);
+    assert.ok(adminArchive.sections[0].rows.some(row=>row.href===`/m/archive/property/${f.property}`));
+    await assert.doesNotReject(archiveView(f.staff.admin,{kind:"property",id:f.property}));
     const memberId=(await db.query("SELECT id::text FROM org_members WHERE org_id=$1 AND user_id=$2",[f.org,f.staff.manager.userId])).rows[0].id;
     const roleId=(await governCustomRole(f.staff.admin,{operation:"create",grants:["props.view"],requestId:randomUUID()})).roleId!;
     await governCustomRole(f.staff.admin,{operation:"assign",roleId,memberId,requestId:randomUUID()});
@@ -150,4 +163,32 @@ test("MGT-139: filtered full-list pagination preserves total and never includes 
   assert.equal(second.sections[0].total,53);
   assert.equal(first.sections[0].rows.length,50);
   assert.deepEqual([...first.sections[0].rows,...second.sections[0].rows].map(row=>row.id),ids);
+});
+
+// MGT-139: local Taiwan mobile digits and international digits match the same
+// authorized contact; the accountant's search never evaluates either form.
+test("MGT-139: Taiwan local and E.164 mobile matching stays permission scoped", async () => {
+  const f=await fixture(true);
+  const id=await contact(f,0,"+886912345678",null);
+  const other=await fixture(true);
+  await contact(other,0,"+886912345678",null);
+  await contact(other,1,"+886987654321",null);
+  for (const q of ["09-12","0912345678","+886 (912) 345","345678"]) {
+    const result=await globalSearch(f.staff.manager,{q,group:"tenants"},ON);
+    assert.equal(result.sections[0].total,1,q);
+    assert.deepEqual(result.sections[0].rows.map(row=>row.id),[id],q);
+    assert.equal((await globalSearch(f.staff.accountant,{q,group:"tenants"},ON)).sections[0].total,0,q);
+  }
+  assert.equal((await globalSearch(f.staff.manager,{q:"091",group:"tenants"},ON)).sections[0].total,0);
+  assert.equal((await globalSearch(f.staff.manager,{q:"09-87",group:"tenants"},ON)).sections[0].total,0);
+});
+
+test("MGT-139: a newer ended lease does not mask an older active lease end date", async () => {
+  const f=await fixture();
+  const id=await contact(f,0);
+  const ended=(await db.query(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor,created_at)
+    VALUES($1,$2,$3,$3,'ended','imported','2028-01-01','2029-01-01','USD',0,now()+interval '1 day') RETURNING id::text`,[f.org,f.property,f.unit])).rows[0].id;
+  await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')",[f.org,ended,id]);
+  const result=await globalSearch(f.staff.manager,{q:"Person 000",group:"tenants"},ON);
+  assert.equal(result.sections[0].rows[0].endDate,"2031-01-01");
 });

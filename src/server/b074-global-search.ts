@@ -23,12 +23,14 @@ export function canSearchOwners(s: Session) {
 // Reuse the tenant list's admission and directory population (R2-TEN). The
 // destination is /m/tenants/[id], whose reader excludes archived contacts.
 // Unlike the ordinary list, global search never matches email, LINE or legal names.
+// The phone-authorized predicate recognizes Taiwan mobile numbers in both E.164
+// digit form (8869...) and local digit form (09...), using the same bound pattern.
 const tenantMatches = (includePhone: boolean) => `SELECT c.id::text AS id, c.display_name AS name, history.place AS detail,
   history.end_date::text AS "endDate", '/m/tenants/' || c.id AS href
  FROM contacts c
  LEFT JOIN LATERAL (
    SELECT (array_agg(h.place ORDER BY h.created_at DESC,h.id DESC))[1] AS place,
-     (array_agg(CASE WHEN h.status='active' THEN h.end_date END ORDER BY h.created_at DESC,h.id DESC))[1] AS end_date,
+     (array_agg(h.end_date ORDER BY h.created_at DESC,h.id DESC) FILTER (WHERE h.status='active'))[1] AS end_date,
      string_agg(h.place,' ') AS places, count(*) AS n
    FROM (
      SELECT DISTINCT l.id,l.created_at,l.status,l.end_date,p.name || ' ' || u.label || coalesce(' ' || r.label,'') AS place
@@ -41,7 +43,7 @@ const tenantMatches = (includePhone: boolean) => `SELECT c.id::text AS id, c.dis
  ) history ON true
  WHERE c.org_id=$1 AND c.is_tenant AND c.archived_at IS NULL AND ($3::boolean OR history.n>0)
  AND (${textSearch(["c.display_name","coalesce(history.places,'')"])}
-   ${includePhone ? "OR regexp_replace(c.phone_e164,'[^0-9]','','g') LIKE $4" : ""})`;
+   ${includePhone ? "OR regexp_replace(c.phone_e164,'[^0-9]','','g') LIKE $4 OR regexp_replace(regexp_replace(c.phone_e164,'[^0-9]','','g'), '^8869', '09') LIKE $4" : ""})`;
 const TENANTS = tenantMatches(false);
 const TENANTS_PHONE = tenantMatches(true);
 
@@ -103,8 +105,9 @@ export async function globalSearch(session: Session, input: SearchInput, deps: D
       if (!context || context.role !== admitted.role) throw forbidden();
       const phoneAllowed = canSearchPhone(admitted) && await customAuthorityAllowsOn(client, admitted, "tenants.contact");
       const ownersAllowed = canSearchOwners(admitted) && await customAuthorityAllowsOn(client, admitted, "props.edit");
-      // archiveView and archiveList guard custom roles with props.edit;
-      // native readers need props.view (including the native accountant).
+      // Match the archive pages exactly (record-archive.ts archiveView/archiveList): once custom roles are
+      // resolved for this session (assigned or not), they require props.edit, so the native accountant cannot open
+      // archive results there and must not see them (Ron 12/04: no results the user cannot open).
       const archiveAllowed = !admitted.customRole || ownersAllowed;
       if ((input.group === "owners" && !ownersAllowed) || (input.group === "archived" && !archiveAllowed)) throw forbidden();
       const terms = searchTerms(input.q, phoneAllowed);

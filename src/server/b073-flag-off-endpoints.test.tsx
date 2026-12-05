@@ -2432,3 +2432,53 @@ test("B-074 global search endpoint registry: brand OFF or failed lookup returns 
     assert.equal((mod.POST as Record<symbol, unknown>)[FLAG_GATE], "brand_v3");
   }
 });
+
+test("MGT-139: global search brand ON validates the body, enforces authority and returns uncached JSON", async () => {
+  const { canGlobalSearch } = await import("./b074-global-search");
+  const { parseSearchInput } = await import("../lib/global-search");
+  const session: import("./types").Session = {
+    kind: "staff", role: "manager", orgId: ORG, liveOrgId: ORG, userId: UNIT, sessionId: UNIT,
+    name: "Fixture", email: "", locale: "zh-TW", environment: "live", calendar: "gregorian", leaseId: null,
+  };
+  const calls: unknown[] = [];
+  let actor = session;
+  let forbidden = false;
+  const result = { sections: [{ group: "tenants", total: 1, rows: [{ id: UNIT, name: "Fixture", href: "/m/tenants/" + UNIT, detail: null }] }] };
+  const mod = compile(read("src/app/api/m/global-search/route.ts"), {
+    "@/server/consent-gate": { requireCurrentConsent: async () => null },
+    "@/server/session": { readSession: async () => actor },
+    "@/server/brand-v3": { brandV3EnabledForOrg: async (id: string) => { assert.equal(id, ORG); return true; } },
+    "@/server/b074-global-search": { canGlobalSearch, globalSearch: async (s: unknown, input: unknown) => {
+      calls.push([s, input]); if (forbidden) throw new FlowError("errors.forbidden"); return result;
+    } },
+    "@/server/read-capped-json": { readCappedJson },
+    "@/lib/global-search": { parseSearchInput },
+    "@/server/errors": { FlowError, logServerError: () => {} },
+  });
+  const post = mod.POST as (request: Request) => Promise<Response>;
+  const req = (body: string, origin = URL) => new Request(URL + "/api/m/global-search", {
+    method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body,
+  });
+  actor = { ...session, role: "maintenance" };
+  const denied = req('{"q":"Fixture"}');
+  assert.equal((await post(denied)).status, 403);
+  assert.equal(denied.bodyUsed, false);
+  actor = session;
+  const crossOrigin = req('{"q":"Fixture"}', "http://other.invalid");
+  assert.equal((await post(crossOrigin)).status, 403);
+  assert.equal(crossOrigin.bodyUsed, false);
+  for (const body of ["{", "null", '{"q":1}', '{"q":"Fixture","orgId":"other"}', '{"q":"Fixture","group":"tenants","page":0}']) {
+    assert.equal((await post(req(body))).status, 400, body);
+  }
+  assert.equal((await post(req(JSON.stringify({ q: "x".repeat(2049) })))).status, 413);
+  assert.deepEqual(calls, []);
+  const response = await post(req('{"q":" Fixture ","group":"tenants","page":2}'));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
+  assert.equal(response.headers.get("vary"), "Cookie");
+  assert.deepEqual(await response.json(), result);
+  assert.deepEqual(calls, [[session, { q: "Fixture", group: "tenants", page: 2 }]]);
+  forbidden = true;
+  assert.equal((await post(req('{"q":"Fixture"}'))).status, 403);
+  assert.equal(calls.length, 2);
+});

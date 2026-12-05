@@ -55,3 +55,34 @@ test("MGT-139: private SQL projection does not reference phone, legal name, emai
   assert.match(GLOBAL_SEARCH_PHONE_SQL, /phone_e164/);
   for (const sql of Object.values(GLOBAL_SEARCH_SQL)) assert.doesNotMatch(sql,/legal_name|email|identity_documents|line_account/);
 });
+
+// MGT-139: regression checks for the SQL shape; the real matching and lease
+// history cases are exercised against the disposable Postgres fixture.
+test("MGT-139: Taiwan local mobile representation is included only in the phone predicate", async () => {
+  const { GLOBAL_SEARCH_SQL, GLOBAL_SEARCH_PHONE_SQL } = await import("./b074-global-search");
+  assert.match(GLOBAL_SEARCH_PHONE_SQL, /regexp_replace\(regexp_replace\(c\.phone_e164,[^\n]+\), '\^8869', '09'\) LIKE \$4/);
+  assert.doesNotMatch(GLOBAL_SEARCH_SQL.tenants, /phone_e164/);
+});
+test("MGT-139: active lease end date aggregation filters before indexing", async () => {
+  const { GLOBAL_SEARCH_SQL } = await import("./b074-global-search");
+  assert.match(GLOBAL_SEARCH_SQL.tenants, /array_agg\(h\.end_date ORDER BY h\.created_at DESC,h\.id DESC\) FILTER \(WHERE h\.status='active'\)/);
+});
+
+test("MGT-139: search lane matches approved zh-TW frames and omits unapproved English count", async () => {
+  const { globalSearchCopy } = await import("../i18n/lanes/brand-v3-global-search");
+  const zh = globalSearchCopy("zh-TW");
+  assert.deepEqual([
+    zh.managerPlaceholder, zh.privatePlaceholder, zh.properties, zh.endDate("2027-04-30"),
+    zh.rooms(6), zh.propertyCount(2), zh.more(8, "租客"), zh.noResult, zh.noResultHint,
+    zh.error, zh.clearSearch, zh.retry, zh.close, zh.archived,
+  ], [
+    "搜尋租客、單位、電話", "搜尋姓名、單位", "單位與物件", "租約到 2027-04-30",
+    "6 間", "2 個物件", "查看全部 8 筆租客", "找不到符合的結果", "換個關鍵字，或清除搜尋看全部。",
+    "目前無法載入，請再試一次。", "清除搜尋", "再試一次", "關閉", "封存",
+  ]);
+  const en = globalSearchCopy("en");
+  assert.equal(en.propertyCount(2), null);
+  assert.equal(en.endDate("2027-04-30"), "Lease ends 2027-04-30");
+  assert.equal(en.rooms(6), "6 rooms");
+  assert.equal(en.more(8, "Tenants"), "See all 8 items");
+});
