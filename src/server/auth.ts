@@ -17,6 +17,7 @@ import { FlowError, mapDbError } from "./errors";
 import { LOCKOUT_LIMIT, lockActive, nextFailure } from "./lockout";
 import { passwordAcceptable } from "./password";
 import { authEmailTaken } from "./portal-login";
+import { portalTenantPartyAllowedOn } from "./portal-tenant-gate";
 import {
   deletePortalInviteSecret,
   hashInviteToken,
@@ -1325,8 +1326,9 @@ async function acceptPortalInvite(
         AND i.status = 'pending' AND i.expires_at > now()
         AND c.archived_at IS NULL
         AND CASE i.kind WHEN 'owner' THEN c.is_owner WHEN 'tenant' THEN c.is_tenant AND EXISTS (
-          SELECT 1 FROM lease_parties lp WHERE lp.org_id = i.org_id AND lp.contact_id = i.contact_id
-            AND lp.lease_id = i.lease_id AND lp.role IN ('primary', 'co_tenant')
+          SELECT 1 FROM lease_parties lp JOIN organizations o ON o.id=lp.org_id
+           WHERE lp.org_id = i.org_id AND lp.contact_id = i.contact_id AND lp.lease_id = i.lease_id
+             AND (lp.role='primary' OR (lp.role='co_tenant' AND o.feature_flags->'cotenant_portal_invite'='true'::jsonb))
         ) ELSE false END`,
     [hashInviteToken(token), kind],
   );
@@ -1409,12 +1411,7 @@ async function acceptPortalInvite(
           return null;
         }
         if (kind === "tenant") {
-          const party = await client.query(
-            `SELECT 1 FROM lease_parties WHERE org_id = $1 AND contact_id = $2
-               AND lease_id = $3 AND role IN ('primary', 'co_tenant') FOR SHARE`,
-            [row.org_id, row.contact_id, invite.rows[0].lease_id],
-          );
-          if (!party.rows[0]) {
+          if (!await portalTenantPartyAllowedOn(client, row.org_id, invite.rows[0].lease_id, row.contact_id, true)) {
             await client.query("ROLLBACK");
             return null;
           }

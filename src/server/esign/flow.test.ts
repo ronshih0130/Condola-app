@@ -280,3 +280,140 @@ test("direct review submission requires complete, signer/version/digest-bound de
   assert.equal(authorizedLoads, 9);
   assert.equal(activeAdmissions, 3);
 });
+
+test("1124b #326 shared signing lock stays bound-only; consent has its own current-party admission", async () => {
+  const actor = { ...session, kind: "tenant" as const, role: null, sessionId: id };
+  // A recording connection: no live database, credentials, or document reads.
+  const statements: string[] = [];
+  const c: Connection = {
+    query: (async (sql: string) => {
+      if (sql.startsWith("SELECT ec.lease_id::text FROM organizations")) {
+        statements.push(sql);
+        return { rowCount: 1, rows: [{ lease_id: id }] };
+      }
+      if (sql.startsWith("SELECT property_id::text")) {
+        return { rowCount: 1, rows: [{ property_id: id, unit_id: id, target_room_id: null }] };
+      }
+      return { rowCount: 1, rows: [{ id }] };
+    }) as Connection["query"],
+  };
+  const lock = await import("./lock");
+  await lock.lockSigningCase(c, actor, id, id, true);
+  assert.equal(statements.length, 2, "reauthorization is mandatory after the locks");
+  for (const sql of statements) {
+    assert.doesNotMatch(sql, /pendingSigners/, "shared signing lock must be bound-only");
+    assert.match(sql, /s\.state->>'contactId'/);
+    assert.match(sql, /brand_v3/);
+    assert.match(sql, /lp\.lease_id=ec\.lease_id/);
+    assert.match(sql, /po\.effective_to/);
+  }
+  statements.length = 0;
+  await lock.lockSigningConsentCase(c, actor, id, id, true);
+  assert.equal(statements.length, 2);
+  for (const sql of statements) {
+    assert.match(sql, /pendingSigners/);
+    assert.match(sql, /v\.id=\$8::uuid/);
+    assert.match(sql, /v\.sign_by > clock_timestamp\(\)/);
+    assert.match(sql, /p->>'contactId'/);
+  }
+});
+
+test("1124b #326 pending objection takes archive ancestry before signing locks; bound objection retains its path", async () => {
+  const actor = { ...session, kind: "tenant" as const, role: null, sessionId: id };
+  const lock = await import("./lock");
+  for (const alreadyBound of [false, true]) {
+    const statements: string[] = [];
+    const c: Connection = {
+      query: (async (sql: string) => {
+        statements.push(sql);
+        if (sql.startsWith("SELECT ec.lease_id::text FROM organizations"))
+          return { rowCount: 1, rows: [{ lease_id: id }] };
+        if (sql.startsWith("SELECT 1 FROM esign_signers s JOIN esign_versions v"))
+          return { rowCount: alreadyBound ? 1 : 0, rows: alreadyBound ? [{}] : [] };
+        if (sql.startsWith("SELECT property_id::text"))
+          return { rowCount: 1, rows: [{ property_id: id, unit_id: id, target_room_id: null }] };
+        if (sql.startsWith('SELECT p.id::text AS "propertyId"'))
+          return { rowCount: 1, rows: [{ propertyId: id, unitId: id, roomId: null,
+            propertyArchived: false, unitArchived: false, roomArchived: false, mode: "whole_unit" }] };
+        return { rowCount: 1, rows: [{ id }] };
+      }) as Connection["query"],
+    };
+    await lock.lockSigningConsentCase(c, actor, id, id, true, "if-unbound");
+    const probe = statements.findIndex(s => s.startsWith("SELECT 1 FROM esign_signers s JOIN esign_versions v"));
+    const ancestry = statements.findIndex(s => s.includes("pg_advisory_xact_lock_shared"));
+    const lease = statements.findIndex(s => s.includes("FROM leases WHERE id=$1 AND org_id=$2 FOR UPDATE"));
+    assert.ok(probe >= 0 && lease > probe);
+    if (alreadyBound) assert.equal(ancestry, -1);
+    else assert.ok(ancestry > probe && lease > ancestry, "archive ancestry precedes first lease/case lock");
+  }
+});
+
+test("1124b #326 unavailable signer identity facts are an empty eligibility result", async () => {
+  const { EsignFlowV3 } = await import("./v3");
+  const flow = new EsignFlowV3({ enabled: () => true }) as unknown as {
+    facts(c: Connection, orgId: string, userId: string): Promise<{loginEmail: string | null; lineLinked: boolean}>;
+  };
+  const connection: Connection = {
+    query: (async () => ({ rowCount: 0, rows: [] })) as unknown as Connection["query"],
+  };
+  assert.deepEqual(await flow.facts(connection, session.orgId, session.userId), { loginEmail: null, lineLinked: false });
+});
+
+test("1124b #326 explicit v3 case path preserves typed OFF refusal after rollout pin and before case reads", async () => {
+  const actor = { ...session, kind: "tenant" as const, role: null, sessionId: id };
+  const lock = await import("./lock");
+  for (const v3 of [false, null, "true"]) for (const consent of [false, true]) {
+    const statements: string[] = [];
+    const c: Connection = {
+      query: (async (sql: string) => {
+        statements.push(sql);
+        if (sql.includes("AS v2") && sql.includes("AS v3"))
+          return { rowCount: 1, rows: [{ v2: true, v3 }] };
+        if (sql.includes("FROM organizations") && sql.includes("FOR SHARE"))
+          return { rowCount: 1, rows: [{ id }] };
+        return { rowCount: 1, rows: [{ id }] };
+      }) as Connection["query"],
+    };
+    await assert.rejects(
+      consent
+        ? lock.lockSigningConsentCase(c, actor, id, id, true, false, true)
+        : lock.lockSigningCase(c, actor, id, id, true, false, true),
+      (error: unknown) => error instanceof EsignUnavailable && error.reason === "3.0 signing unavailable",
+    );
+    const pin = statements.findIndex(sql => sql.includes("FROM organizations") && sql.includes("FOR SHARE"));
+    const flag = statements.findIndex(sql => sql.includes("AS v2") && sql.includes("AS v3"));
+    assert.ok(pin >= 0 && flag > pin, "current rollout pin precedes typed v3 gate");
+    assert.equal(statements.some(sql => /esign_cases|esign_versions|lease_parties/.test(sql)), false, "no case-specific read/lock on v3 OFF");
+  }
+});
+
+test("S3A-R01 legacy command admission refusal is uniformly unavailable without further case operations", async () => {
+  const signer: Session = { ...session, kind: "tenant", role: null, leaseId: id };
+  const statements: string[] = [];
+  const c: Connection = {
+    query: (async (sql: string) => {
+      statements.push(sql);
+      if (sql.startsWith("SELECT id FROM organizations")) return { rowCount: 1, rows: [{ id: signer.orgId }] };
+      if (sql.startsWith("SELECT ec.lease_id::text FROM organizations")) return { rowCount: 0, rows: [] };
+      throw new Error("unexpected operation after denied admission");
+    }) as Connection["query"],
+  };
+  const flow = new EsignFlow({ enabled: () => true, run: async (_actor, work) => work(c) });
+  await assert.rejects(flow.execute(signer, { type: "review", caseId: id, versionId: id }),
+    (error: unknown) => error instanceof EsignUnavailable && error.reason === "Signing context unavailable");
+  assert.equal(statements.length, 2, "denial stops before further case operations");
+});
+
+test("legacy command admission does not classify a thrown database error as unavailable", async () => {
+  const signer: Session = { ...session, kind: "tenant", role: null, leaseId: id };
+  const failure = new Error("Signing context unavailable");
+  const c: Connection = {
+    query: (async (sql: string) => {
+      if (sql.startsWith("SELECT id FROM organizations")) return { rowCount: 1, rows: [{ id: signer.orgId }] };
+      throw failure;
+    }) as Connection["query"],
+  };
+  const flow = new EsignFlow({ enabled: () => true, run: async (_actor, work) => work(c) });
+  await assert.rejects(flow.execute(signer, { type: "review", caseId: id, versionId: id }),
+    (error: unknown) => error === failure && !(error instanceof EsignUnavailable));
+});
