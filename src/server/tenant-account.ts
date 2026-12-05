@@ -18,6 +18,19 @@ export async function tenantSessions(session: Session): Promise<TenantSessionRow
   } catch { return null; }
 }
 
+/** B047 Q9: one boolean admission read for the existing /t/account route.
+ * Do not load the session list into the home view, or infer permission from
+ * a client flag. The existing B020 gateway owns the flag and tenant checks. */
+export async function tenantAccountEntryAllowed(session: Session): Promise<boolean> {
+  if (!tenant(session)) return false;
+  try {
+    session = await guardEffectiveSession(session, null);
+    return await tx(session.userId, async client => (await client.query<{ allowed: boolean }>(
+      "SELECT EXISTS(SELECT 1 FROM app.b020_my_sessions($1)) AS allowed", [session.orgId])).rows[0]?.allowed === true,
+      requireOrgScope(session), {readOnly:true});
+  } catch { return false; }
+}
+
 /** Revoke another of the caller's sessions; the current session cannot be revoked here. */
 export async function revokeTenantSession(session: Session, sessionId: string) {
   if (!tenant(session) || !uuid.test(sessionId) || sessionId === session.sessionId) return { state: "unavailable" as const };

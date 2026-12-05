@@ -1,0 +1,10 @@
+/* MGT-143/R6-FAB: use the v3 surface, primary outline and fixed lower phone navigation. */
+.v3-quick-trigger { position: fixed; right: 16px; bottom: calc(76px + env(safe-area-inset-bottom,0px)); z-index: 70; width: 48px; height: 48px; border: 1px solid var(--c-primary); border-radius: 50%; color: var(--c-primary); background: var(--c-surface); font: inherit; font-size: 1.5rem; cursor: pointer; }
+.v3-quick-sheet { position: fixed; inset: auto 0 calc(64px + env(safe-area-inset-bottom,0px)); width: 100%; max-width: none; max-height: calc(100dvh - 80px - env(safe-area-inset-bottom,0px)); overflow-y: auto; box-sizing: border-box; margin: 0; padding: 16px; border: 1px solid var(--c-border); border-radius: 20px 20px 0 0; background: var(--c-surface); color: var(--c-text); }
+.v3-quick-sheet::backdrop { background: var(--c-primary); opacity: .45; }
+.v3-quick-sheet h2 { margin: 0 0 8px; font-size: 1rem; }
+.v3-quick-sheet .v3-quick-action { width: 100%; min-height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 12px; text-align: start; padding: 8px 0; border: 0; border-bottom: 1px solid var(--c-divider); background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.v3-quick-sheet .v3-quick-action:last-of-type { border-bottom: 0; }
+.v3-quick-sheet p { margin: 8px 0 0; color: var(--c-text-2); font-size: .875rem; }
+.v3-quick-trigger:focus-visible, .v3-quick-action:focus-visible { outline: 2px solid var(--c-focus); outline-offset: 2px; }
+@media (min-width: 64em) { .v3-quick-trigger, .v3-quick-sheet { display: none; } }

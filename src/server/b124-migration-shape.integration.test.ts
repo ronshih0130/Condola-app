@@ -4,6 +4,7 @@
 // patch abort and change nothing. M3: the patch never double-applies. One transaction, rolled back.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -67,11 +68,30 @@ const FIX_A_T = [
     newCond: "greatest((p_instant AT TIME ZONE v_tz)::date, (SELECT (clock_timestamp() AT TIME ZONE z.name)::date FROM pg_catalog.pg_timezone_names z WHERE z.name=v_tz))" },
 ];
 
+// G4/B136 changes only the final zero-recipient producer decision. Preserve the
+// full historical B124 assertions against the exact reconstructed prior body.
+const B136_OLD = "IF v_count=0 THEN DELETE FROM app.b010_source_events WHERE id=v_event; RETURN NULL; END IF;";
+const B136_NEW = "IF app.b136_admit_rent(p_org,v_event,p_instant) IS NOT TRUE AND v_count=0 AND app.b136_keep_rent_event(p_org,v_event) IS NOT TRUE THEN DELETE FROM app.b010_source_events WHERE id=v_event; RETURN NULL; END IF;";
+function beforeB136(src: string) {
+  assert.equal(src.split(B136_NEW).length - 1, 1, "exact B136 source admission guard");
+  assert.equal(src.includes(B136_OLD), false, "no obsolete zero-recipient discard");
+  const prior = src.replace(B136_NEW, B136_OLD);
+  assert.equal(createHash("sha256").update(prior).digest("hex"), T[0].post, "B136 retains the complete B124 producer post-image");
+  return prior;
+}
+async function restoreB136Producer(c: Client) {
+  const src = (await c.query<{ s:string }>("SELECT prosrc s FROM pg_proc WHERE oid=$1::regprocedure",[T[0].sig])).rows[0].s;
+  beforeB136(src);
+  await redefine(c,T[0].sig,def=>def.replace(B136_NEW,B136_OLD));
+  assert.equal(await hash(c,T[0].sig), T[0].post);
+}
+
 test("B-124 M1–M3: hash-pinned preimage rewrite, drift rejection and no double-apply", async () => {
   const c = new Client({ connectionString: disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE).href });
   await c.connect();
   try {
     await c.query("BEGIN");
+    await restoreB136Producer(c);
     // Fix-forward 20261123100000 rewrites b028/b037 off the S1 post-image. Roll those two
     // back (same replace as the Fix A drift test) so this test still pins the original S1 patch.
     for (const t of FIX_A_T) {
@@ -156,10 +176,11 @@ test("B-124 S1 fix-forward: live bodies hash to the caller-date post-image and p
                 pg_get_function_arguments(oid) full,
                 coalesce(pg_get_expr(proargdefaults, 0), '') defs
            FROM pg_proc WHERE oid=$1::regprocedure`, [t.sig])).rows[0];
-      assert.equal(row.h, t.post, `${t.sig} post-image`);
+      const src = (await c.query<{ s: string }>(`SELECT prosrc s FROM pg_proc WHERE oid=$1::regprocedure`, [t.sig])).rows[0].s;
+      if (t.sig === T[0].sig) beforeB136(src);
+      else assert.equal(row.h, t.post, `${t.sig} post-image`);
       assert.equal(row.defs, "", `${t.sig} must have no argument defaults`);
       assert.doesNotMatch(row.full, /DEFAULT/i, `${t.sig} full args must not carry a default`);
-      const src = (await c.query<{ s: string }>(`SELECT prosrc s FROM pg_proc WHERE oid=$1::regprocedure`, [t.sig])).rows[0].s;
       if (t.newCond) assert.equal(src.includes(t.newCond), true, `${t.sig} missing caller-date cond`);
       if (t.oldCond) assert.equal(src.includes(t.oldCond), false, `${t.sig} still has e.local_date cond`);
     }
@@ -172,6 +193,7 @@ test("B-124 S1 fix-forward: a drifted default aborts and changes nothing (red on
   const sig = "app.b028_claim_scheduled(uuid,uuid,uuid[],timestamp with time zone)";
   try {
     await c.query("BEGIN");
+    await restoreB136Producer(c);
     const t = FIX_A_T[1];
     // Put the function back to the S1 post-image (the fix-forward preimage), then add a default only.
     const def = (await c.query<{ d: string }>(`SELECT pg_get_functiondef($1::regprocedure) d`, [sig])).rows[0].d;

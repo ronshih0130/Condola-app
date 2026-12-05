@@ -23,3 +23,11 @@
 .v-act-card .v-act-text { display: inline-flex; align-items: center; justify-content: center; justify-self: start; min-height: 44px; min-width: 44px; padding: 0 16px; color: var(--c-primary); text-decoration: none; }
 .v-act-card .v-act-blank { margin: 0; color: var(--c-text-2); }
 .v-act-card :is(a, button, input):focus-visible, .v-act-row :is(a):focus-visible { outline: 2px solid var(--c-focus); outline-offset: 3px; }
+
+/* VEN-18: current immutable stamp art and real consent history. No crop. */
+.v-act-card .v-act-stamp-preview { display: block; width: min(100%, 220px); height: auto; object-fit: contain; justify-self: center; }
+.v-act-card .v-act-stamp-history { display: grid; gap: 12px; list-style: none; padding: 0; margin: 0; }
+.v-act-card .v-act-stamp-history li { display: grid; gap: 4px; border-bottom: 1px solid var(--c-border); padding-bottom: 12px; }
+.v-act-card .v-act-stamp-history li small { color: var(--c-text-2); }
+
+.v-act-back { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; color: var(--c-primary); text-decoration: none; }

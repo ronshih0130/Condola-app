@@ -15,6 +15,10 @@ import {
   STAMP_CONSENT_TEXT, consentStampByGrant, consentVendorStamp, receiptStampByGrant, saveStampByGrant, saveVendorStamp, stampPreviewByGrant,
   stampSha256, vendorReceiptStamp, vendorStampView, type StampArtInput, type StampGrantScope,
 } from "./b065-stamp";
+import { POST as stampPOST } from "../app/api/vendor-account/stamp/route";
+import { SESSION_COOKIE } from "./auth";
+import { ORG_COOKIE } from "./org-scope";
+import { vendorWorkbenchAccess } from "./vendor-workbench";
 import { hashVendorToken } from "./vendor-repair-rules";
 
 // VEN-18 (B-065 phase B slice P1) on a cloned disposable database: the real B-026 invite/claim, the real phase A issuer
@@ -381,6 +385,55 @@ test("VEN-18 isolation: same-org different vendor and cross-org are denied or se
   await assert.rejects(vendorStampView(grantA.token, ORG_ID), forbidden, "a document token as the session");
   await assert.rejects(stampPreviewByGrant({ ...grantA, token: creds.a.replace(/-/g, "") }), forbidden, "a session credential as the token");
   assert.deepEqual(await snapshot(), before);
+});
+
+test("VEN-18 account stamp POST refuses anonymous and unadmitted org requests without reading the body", async () => {
+  // B holds accounts in both seeded orgs. An unadmitted preference cannot fall back to a sole account.
+  for (const org of [ORG_ID, ORG2_ID]) {
+    const access = await vendorWorkbenchAccess(creds.b, org);
+    assert.equal(access.state, "on");
+    if (access.state !== "on") throw new Error("expected admitted workbench");
+    assert.equal(access.scope.orgId, org);
+  }
+  const before = await snapshot();
+  for (const cookie of [`${ORG_COOKIE}=${ORG_ID}`, `${SESSION_COOKIE}=${creds.b}; ${ORG_COOKIE}=${randomUUID()}`]) {
+    const request = new Request("http://localhost/api/vendor-account/stamp", {
+      method: "POST", headers: { cookie, origin: "http://localhost", "content-type": "application/json" },
+      body: JSON.stringify({ requestId: randomUUID() }),
+    });
+    const response = await stampPOST(request);
+    assert.equal(response.status, 404);
+    assert.equal(await response.text(), "");
+    assert.equal(response.headers.get("Cache-Control"), "private, no-store");
+    assert.equal(request.bodyUsed, false);
+  }
+  assert.deepEqual(await snapshot(), before);
+});
+
+test("VEN-18 account stamp POST refuses latest non-exempt issuer types even with an open workbench", async () => {
+  for (const issuerType of ["individual", "invoice_business"] as const) {
+    assert.equal((await saveVendorIssuerType(creds.a, ORG_ID, { requestId: randomUUID(), issuerType })).status, "recorded");
+    try {
+      const access = await vendorWorkbenchAccess(creds.a, ORG_ID);
+      assert.equal(access.state, "on");
+      if (access.state !== "on") throw new Error("expected admitted workbench");
+      assert.equal(access.scope.orgId, ORG_ID);
+      const before = await snapshot();
+      const requestId = randomUUID();
+      const request = new Request("http://localhost/api/vendor-account/stamp", {
+        method: "POST", headers: { cookie: `${SESSION_COOKIE}=${creds.a}; ${ORG_COOKIE}=${ORG_ID}`,
+          origin: "http://localhost", "content-type": "application/json" }, body: JSON.stringify({ requestId }),
+      });
+      const response = await stampPOST(request);
+      assert.equal(response.status, 404, issuerType);
+      assert.equal(await response.text(), "");
+      assert.equal(response.headers.get("Cache-Control"), "private, no-store");
+      assert.equal(request.bodyUsed, false);
+      assert.deepEqual(await snapshot(), before, issuerType);
+    } finally {
+      assert.equal((await saveVendorIssuerType(creds.a, ORG_ID, { requestId: randomUUID(), issuerType: "exempt_business" })).status, "recorded");
+    }
+  }
 });
 
 test("VEN-18 refusals write nothing: staff, type 1/3 and undeclared, revoked/expired grant or session, every gate OFF (vendor_activation first)", async () => {
