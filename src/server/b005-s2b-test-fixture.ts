@@ -24,6 +24,8 @@ export async function setup() {
   process.env.DEMO_MODE = "true";
   process.env.ID_DOC_ENCRYPTION_KEY = randomBytes(32).toString("hex");
   await resetAndSeed();
+  // Existing S2b co-tenant-positive fixtures declare opt-in; no environment activation.
+  await query(`UPDATE organizations SET feature_flags=feature_flags || '{"cotenant_portal_invite":true}'::jsonb WHERE id=$1`, [ORG_ID]);
   staff.sessionId = await withClient(c=>insertTestAuthSession(c,staff.userId));
   process.env.DEMO_MODE = "false";
   process.env.LINE_PLATFORM_ENABLED = "true";
