@@ -286,6 +286,27 @@ async function readAs(user: string, kind: string, target: string) {
   } catch (e) { await db.query('ROLLBACK'); throw e; }
 }
 
+test('B-135(b) read: other roles, revoked sessions and a missing target are refused or invalid (review R2)', async () => {
+  await setFlag(true);
+  try {
+    const forbidden = (e: { code?: string }) => e.code === '42501';
+    for (const user of [USERS.maintenance, USERS.tenant, USERS.owner]) await assert.rejects(readAs(user, 'owner', owner), forbidden);
+    const sid = await session(USERS.admin);
+    await db.query('UPDATE public.auth_sessions SET revoked_at=clock_timestamp() WHERE id=$1', [sid]);
+    await db.query('BEGIN');
+    try {
+      await db.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)", [USERS.admin, ORG_ID]);
+      await db.query('SET LOCAL ROLE service_role');
+      await assert.rejects(db.query('SELECT app.b135b_read_custodian($1::uuid,$1::uuid,\'live\',$2::uuid,\'owner\',$3::uuid) result', [ORG_ID, sid, owner]), forbidden);
+    } finally { await db.query('ROLLBACK'); }
+    assert.deepEqual(await readAs(USERS.admin, 'owner', null as unknown as string), { status: 'invalid' });
+    assert.equal((await command(USERS.admin, 'property', property, 'company')).status, 'ok');
+    assert.equal((await command(USERS.admin, 'property', property, null)).status, 'ok');
+    const restored = await readAs(USERS.admin, 'property', property);
+    assert.deepEqual([restored.override, restored.overrideAt], [null, null]);
+  } finally { await setFlag(false); }
+});
+
 test('B-135(b) read: admin can edit, manager and accountant read only; property shows override, owner value and source', async () => {
   await setFlag(false);
   assert.deepEqual(await readAs(USERS.admin, 'property', property), { status: 'disabled' });
