@@ -505,7 +505,7 @@ test("sendSigning3 phase 1 (committed rows): issuePortalInvite creates the unjoi
   await query(`INSERT INTO org_members (org_id, user_id, role, status) VALUES ($1, $2, 'admin', 'active')`, [ORG_ID, admin]);
   // Committed flag change: restored in the finally below, so later suites see the seeded (non-3.0) org.
   const flagsBefore = (await query<{ f: unknown }>("SELECT feature_flags AS f FROM organizations WHERE id=$1", [ORG_ID])).rows[0].f;
-  await query(`UPDATE organizations SET feature_flags=feature_flags || '{"esign":true,"brand_v2":true,"brand_v3":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+  await query(`UPDATE organizations SET feature_flags=feature_flags || '{"esign":true,"brand_v2":true,"brand_v3":true,"cotenant_portal_invite":true}'::jsonb WHERE id=$1`, [ORG_ID]);
   try {
   const property = randomUUID(), unit = randomUUID(), lease = randomUUID();
   await query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES ($1,$2,'S3a p1','TW','TWD','Asia/Taipei')`, [property, ORG_ID]);
@@ -569,7 +569,7 @@ test("contract B (code r1 BLOCKING 2): a revoked session neither acts nor reads;
 test("bind race (two connections): an archive that commits while the bind waits on the contact lock refuses the bind", async () => {
   // Committed synthetic rows (two connections); the org flags are restored in the finally.
   const flagsBefore = (await query<{ f: unknown }>("SELECT feature_flags AS f FROM organizations WHERE id=$1", [ORG_ID])).rows[0].f;
-  await query(`UPDATE organizations SET feature_flags=feature_flags || '{"esign":true,"brand_v2":true,"brand_v3":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+  await query(`UPDATE organizations SET feature_flags=feature_flags || '{"esign":true,"brand_v2":true,"brand_v3":true,"cotenant_portal_invite":true}'::jsonb WHERE id=$1`, [ORG_ID]);
   try {
     const mkUser = async (name: string) => {
       const id = randomUUID();

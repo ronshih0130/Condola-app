@@ -367,17 +367,29 @@ function selfHostedFontEntries(rootDir, config) {
     }
     return bytes;
   };
-  return (config.selfHostedAssets ?? []).map((asset) => {
+  const assets = [
+    ...(config.selfHostedAssets ?? []).map(asset => ({...asset, provenance:"npm"})),
+    ...(config.selfHostedReleaseAssets ?? []).map(asset => ({...asset, provenance:"github-release"})),
+  ];
+  return assets.map((asset) => {
     if (
       !/^(?:@[^/]+\/)?[^/]+$/.test(asset.package ?? "") ||
       typeof asset.version !== "string" || !asset.version.trim() ||
       asset.license !== "OFL-1.1" ||
-      !Array.isArray(asset.files) || !asset.files.length ||
-      asset.sourceArchive?.url !== npmTarballUrl(asset.package, asset.version) ||
-      !/^sha512-[A-Za-z0-9+/]+={0,2}$/.test(asset.sourceArchive?.integrity ?? "")
+      !Array.isArray(asset.files) || !asset.files.length
     ) {
       throw new Error(`Invalid self-hosted font configuration: ${asset.package}`);
     }
+    const release=asset.sourceRelease;
+    const releaseUrl=asset.provenance==="github-release" && release &&
+      /^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(asset.repository??"") &&
+      /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(release.tag??"") && /^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:ttf|otf)$/.test(release.asset??"")
+      ? `${asset.repository}/releases/download/${release.tag}/${release.asset}` : null;
+    const sourcePinned=asset.provenance==="npm"
+      ? asset.sourceArchive?.url===npmTarballUrl(asset.package,asset.version) && /^sha512-[A-Za-z0-9+/]+={0,2}$/.test(asset.sourceArchive?.integrity??"")
+      : releaseUrl!==null && release.url===releaseUrl && release.tag===`v${asset.version}` && /^[a-f0-9]{64}$/.test(release.sha256??"");
+
+    if (!sourcePinned) throw new Error(`Invalid self-hosted font configuration: ${asset.package}`);
     for (const file of asset.files) readVerified(file);
     const licenseText = readVerified(asset.licenseFile).toString("utf8");
     const copyrightHolders = [...new Set(licenseText.split(/\r?\n/)
@@ -400,11 +412,15 @@ function selfHostedFontEntries(rootDir, config) {
       noticeUrl: null,
       sourceNoticesUrl: null,
       repository,
-      sourceUrl: `https://www.npmjs.com/package/${asset.package}/v/${asset.version}`,
-      sourceArchives: [{
+      sourceUrl: asset.provenance==="npm" ? `https://www.npmjs.com/package/${asset.package}/v/${asset.version}` : `${asset.repository}/releases/tag/${release.tag}`,
+      sourceArchives: asset.provenance==="npm" ? [{
         label: `${asset.package} ${asset.version} (npm)`,
         url: asset.sourceArchive.url,
         integrity: asset.sourceArchive.integrity,
+      }] : [{
+        label: `${asset.package} ${asset.version} (GitHub release asset)`,
+        url: releaseUrl,
+        sha256: release.sha256,
       }],
       copyrightHolders,
       buildInputsUrl: null,
@@ -413,7 +429,7 @@ function selfHostedFontEntries(rootDir, config) {
       delivery: "self-hosted-font",
       assetPath: publicUrl(file.path.slice("public/".length)),
       sha256: file.sha256,
-      requiredBy: ["brand-v2"],
+      requiredBy: asset.provenance==="npm"?["brand-v2"]:["vendor-stamp"],
     };
   });
 }
