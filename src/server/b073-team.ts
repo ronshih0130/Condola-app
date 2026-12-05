@@ -75,12 +75,12 @@ export async function listTeamWithOffboarding(session: Session) {
     }), requireOrgScope(session), effectiveReadOptions(session),
   );
   const byMember = new Map(facts.map(fact => [fact.member_id, fact]));
-  return listed.map(row => {
-    if (!row.member_id) return { ...row, billing_owner: false, open_repairs: 0 };
+  // A member removed between the two reads is dropped, as listTeam itself hides removed members. Other drift is
+  // display-only: setMemberActive re-checks authority, billing ownership and open repairs in its own transaction.
+  return listed.flatMap(row => {
+    if (!row.member_id) return [{ ...row, billing_owner: false, open_repairs: 0 }];
     const fact = byMember.get(row.member_id);
-    // A membership that changed between the two reads must not appear safe to deactivate.
-    if (!fact) throw new FlowError("errors.forbidden");
-    return { ...row, billing_owner: fact.billing_owner, open_repairs: fact.open_repairs };
+    return fact ? [{ ...row, billing_owner: fact.billing_owner, open_repairs: fact.open_repairs }] : [];
   });
 }
 
