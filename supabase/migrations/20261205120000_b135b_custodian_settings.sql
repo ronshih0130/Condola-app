@@ -53,6 +53,7 @@ CREATE FUNCTION app.b135_owner_custodian_record(
 ) RETURNS jsonb LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
 DECLARE
  v_row app.b135_owner_custodian_versions%ROWTYPE;
+ v_at timestamptz;
 BEGIN
  IF NOT EXISTS (SELECT 1 FROM public.contacts t WHERE t.org_id=p_org_id AND t.id=p_owner_contact_id AND t.is_owner) THEN
   RETURN jsonb_build_object('status','not_found');
@@ -60,8 +61,12 @@ BEGIN
  IF p_custodian IS NULL OR p_custodian NOT IN ('owner','company') THEN
   RETURN jsonb_build_object('status','invalid');
  END IF;
- INSERT INTO app.b135_owner_custodian_versions(org_id,owner_contact_id,custodian,recorded_by,request_id)
- VALUES(p_org_id,p_owner_contact_id,p_custodian,p_actor,p_request_id)
+ -- Save-time order (CoS Q2): serialize per target, then stamp a strictly increasing clock time.
+ PERFORM pg_advisory_xact_lock(hashtextextended('b135b/owner/'||p_org_id||'/'||p_owner_contact_id,0));
+ SELECT greatest(clock_timestamp(),coalesce(max(v.effective_at)+interval '1 microsecond','-infinity'::timestamptz)) INTO v_at
+ FROM app.b135_owner_custodian_versions v WHERE v.org_id=p_org_id AND v.owner_contact_id=p_owner_contact_id;
+ INSERT INTO app.b135_owner_custodian_versions(org_id,owner_contact_id,custodian,effective_at,recorded_by,request_id,created_at)
+ VALUES(p_org_id,p_owner_contact_id,p_custodian,v_at,p_actor,p_request_id,v_at)
  ON CONFLICT (org_id,request_id) DO NOTHING RETURNING * INTO v_row;
  IF FOUND THEN
   RETURN jsonb_build_object('status','ok','version_id',v_row.id,'effective_at',v_row.effective_at);
@@ -82,6 +87,7 @@ CREATE FUNCTION app.b135_property_custodian_record(
 ) RETURNS jsonb LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
 DECLARE
  v_row app.b135_property_custodian_versions%ROWTYPE;
+ v_at timestamptz;
 BEGIN
  IF NOT EXISTS (SELECT 1 FROM public.properties t WHERE t.org_id=p_org_id AND t.id=p_property_id) THEN
   RETURN jsonb_build_object('status','not_found');
@@ -89,8 +95,12 @@ BEGIN
  IF p_custodian IS NOT NULL AND p_custodian NOT IN ('owner','company') THEN
   RETURN jsonb_build_object('status','invalid');
  END IF;
- INSERT INTO app.b135_property_custodian_versions(org_id,property_id,custodian,recorded_by,request_id)
- VALUES(p_org_id,p_property_id,p_custodian,p_actor,p_request_id)
+ -- Save-time order (CoS Q2): serialize per target, then stamp a strictly increasing clock time.
+ PERFORM pg_advisory_xact_lock(hashtextextended('b135b/property/'||p_org_id||'/'||p_property_id,0));
+ SELECT greatest(clock_timestamp(),coalesce(max(v.effective_at)+interval '1 microsecond','-infinity'::timestamptz)) INTO v_at
+ FROM app.b135_property_custodian_versions v WHERE v.org_id=p_org_id AND v.property_id=p_property_id;
+ INSERT INTO app.b135_property_custodian_versions(org_id,property_id,custodian,effective_at,recorded_by,request_id,created_at)
+ VALUES(p_org_id,p_property_id,p_custodian,v_at,p_actor,p_request_id,v_at)
  ON CONFLICT (org_id,request_id) DO NOTHING RETURNING * INTO v_row;
  IF FOUND THEN
   RETURN jsonb_build_object('status','ok','version_id',v_row.id,'effective_at',v_row.effective_at);
@@ -114,6 +124,7 @@ DECLARE
  v_owner app.b135_owner_custodian_versions%ROWTYPE;
  v_primary uuid[];
 BEGIN
+ IF p_at IS NULL THEN RAISE EXCEPTION 'b135 resolve: time required' USING ERRCODE='22004'; END IF;
  SELECT * INTO v_property FROM app.b135_property_custodian_versions v
  WHERE v.org_id=p_org_id AND v.property_id=p_property_id AND v.effective_at<=p_at
  ORDER BY v.effective_at DESC, v.created_at DESC, v.id DESC LIMIT 1;
@@ -182,6 +193,12 @@ BEGIN
  IF p_request IS NULL OR p_target IS NULL OR p_kind IS NULL OR p_kind NOT IN ('owner','property') THEN
   RETURN '{"status":"invalid"}'::jsonb;
  END IF;
+ -- One request id is one change, across both kinds.
+ PERFORM pg_advisory_xact_lock(hashtextextended('b135b/request/'||p_org||'/'||p_request,0));
+ IF (p_kind='owner' AND EXISTS (SELECT 1 FROM app.b135_property_custodian_versions v WHERE v.org_id=p_org AND v.request_id=p_request))
+   OR (p_kind='property' AND EXISTS (SELECT 1 FROM app.b135_owner_custodian_versions v WHERE v.org_id=p_org AND v.request_id=p_request)) THEN
+  RETURN '{"status":"conflict"}'::jsonb;
+ END IF;
  IF p_kind='owner' THEN
   v_answer := app.b135_owner_custodian_record(p_org,p_target,p_custodian,v_actor,p_request);
  ELSE
@@ -194,6 +211,8 @@ BEGIN
    jsonb_build_object('kind',p_kind,'target',p_target,'custodian',p_custodian,'effectiveAt',v_answer->'effective_at'),
    p_request::text,clock_timestamp());
  END IF;
+ -- Closing recheck: the session and admin membership still hold at write time.
+ IF app.b011_recheck(p_live,p_session,v_actor) IS DISTINCT FROM 'admin' THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE='42501'; END IF;
  RETURN v_answer;
 END $$;
 

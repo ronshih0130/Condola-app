@@ -141,11 +141,12 @@ async function session(user: string): Promise<string> {
 async function setFlag(on: boolean) {
   await db.query("UPDATE public.organizations SET feature_flags=feature_flags||jsonb_build_object('b135b_custodian_settings',$2::boolean) WHERE id=$1", [ORG_ID, on]);
 }
-async function command(user: string, kind: string, target: string, value: string | null, request = randomUUID(), role = 'service_role') {
-  const sid = await session(user);
+type Pins = { activeOrg?: string; env?: string; sid?: string; sub?: string };
+async function command(user: string, kind: string, target: string, value: string | null, request = randomUUID(), role = 'service_role', pins: Pins = {}) {
+  const sid = pins.sid ?? await session(user);
   await db.query('BEGIN');
   try {
-    await db.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)", [user, ORG_ID]);
+    await db.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env',$3,true)", [pins.sub ?? user, pins.activeOrg ?? ORG_ID, pins.env ?? 'live']);
     await db.query(`SET LOCAL ROLE ${role}`);
     const result = (await db.query('SELECT app.b135b_set_custodian($1::uuid,$1::uuid,\'live\',$2::uuid,$3::uuid,$4::text,$5::uuid,$6::text) result',
       [ORG_ID, sid, request, kind, target, value])).rows[0].result;
@@ -208,4 +209,67 @@ test('B-135(b) access: no direct table access and no authenticated command', asy
     }
     assert.equal(await versions(), 0);
   } finally { await setFlag(false); }
+});
+
+test('B-135(b) access: the flag is OFF by default after seeding', async () => {
+  const flag = await db.query("SELECT feature_flags->'b135b_custodian_settings' AS v FROM public.organizations WHERE id=$1", [ORG_ID]);
+  // Runs before any test turns the flag on only if ordered first; assert the seed itself never sets it.
+  const seeded = await db.query("SELECT count(*)::int n FROM public.organizations WHERE feature_flags ? 'b135b_custodian_settings' AND feature_flags->'b135b_custodian_settings'='true'::jsonb");
+  assert.equal(seeded.rows[0].n, 0, 'no seeded org has the flag ON');
+  assert.notDeepEqual(flag.rows[0].v, true);
+});
+
+test('B-135(b) access: session pins, revoked or expired sessions and foreign targets are refused', async () => {
+  await setFlag(true);
+  try {
+    const forbidden = (e: { code?: string }) => e.code === '42501';
+    await assert.rejects(command(USERS.admin, 'owner', owner, 'company', randomUUID(), 'service_role', { activeOrg: ORG2_ID }), forbidden);
+    await assert.rejects(command(USERS.admin, 'owner', owner, 'company', randomUUID(), 'service_role', { env: 'sandbox' }), forbidden);
+    await assert.rejects(command(USERS.admin, 'owner', owner, 'company', randomUUID(), 'service_role', { sub: USERS.manager }), forbidden);
+    const revoked = await session(USERS.admin);
+    await db.query('UPDATE public.auth_sessions SET revoked_at=clock_timestamp() WHERE id=$1', [revoked]);
+    await assert.rejects(command(USERS.admin, 'owner', owner, 'company', randomUUID(), 'service_role', { sid: revoked }), forbidden);
+    const expired = await session(USERS.admin);
+    await db.query("UPDATE public.auth_sessions SET expires_at=clock_timestamp()-interval '1 minute' WHERE id=$1", [expired]);
+    await assert.rejects(command(USERS.admin, 'owner', owner, 'company', randomUUID(), 'service_role', { sid: expired }), forbidden);
+    assert.deepEqual(await command(USERS.admin, 'owner', await makeOwner(ORG2_ID), 'company'), { status: 'not_found' });
+    assert.deepEqual(await command(USERS.admin, 'property', await makeProperty(ORG2_ID), 'company'), { status: 'not_found' });
+    assert.equal(await versions(), 0);
+  } finally { await setFlag(false); }
+});
+
+test('B-135(b) access: one request id is one change across owner and property; restore is audited', async () => {
+  await setFlag(true);
+  try {
+    const request = randomUUID();
+    assert.equal((await command(USERS.admin, 'owner', owner, 'owner', request)).status, 'ok');
+    assert.deepEqual(await command(USERS.admin, 'property', property, 'company', request), { status: 'conflict' });
+    const restore = randomUUID();
+    assert.equal((await command(USERS.admin, 'property', property, null, restore)).status, 'ok');
+    const audit = await db.query("SELECT new_row FROM public.audit_log WHERE org_id=$1 AND event_type='deposit_custodian_setting_changed' AND request_id=$2", [ORG_ID, restore]);
+    assert.equal(audit.rowCount, 1);
+    assert.equal(audit.rows[0].new_row.kind, 'property');
+    assert.equal(audit.rows[0].new_row.custodian, null);
+    assert.equal(await versions(), 2);
+  } finally { await setFlag(false); }
+});
+
+test('B-135(b): saves in one transaction resolve in save order, never by random id', async () => {
+  await link(owner);
+  for (let i = 0; i < 20; i++) {
+    await db.query('BEGIN');
+    try {
+      await db.query('SELECT app.b135_owner_custodian_record($1,$2,$3,$4,$5)', [ORG_ID, owner, i % 2 ? 'owner' : 'company', USERS.admin, randomUUID()]);
+      await db.query('SELECT app.b135_owner_custodian_record($1,$2,$3,$4,$5)', [ORG_ID, owner, i % 2 ? 'company' : 'owner', USERS.admin, randomUUID()]);
+      await db.query('SELECT app.b135_property_custodian_record($1,$2,$3,$4,$5)', [ORG_ID, property, 'company', USERS.admin, randomUUID()]);
+      await db.query('SELECT app.b135_property_custodian_record($1,$2,$3,$4,$5)', [ORG_ID, property, null, USERS.admin, randomUUID()]);
+      await db.query('COMMIT');
+    } catch (e) { await db.query('ROLLBACK'); throw e; }
+    const r = await resolve();
+    assert.deepEqual([r.custodian, r.source], [i % 2 ? 'company' : 'owner', 'owner'], `iteration ${i}`);
+  }
+});
+
+test('B-135(b): resolving without a time is an error, not missing', async () => {
+  await assert.rejects(db.query('SELECT * FROM app.b135_resolve_custodian($1,$2,NULL)', [ORG_ID, property]), (e: { code?: string }) => e.code === '22004');
 });
