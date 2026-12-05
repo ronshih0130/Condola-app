@@ -57,7 +57,8 @@ test('Linux lane uses one standard hosted job bounded by 25 minutes per PR run',
 });
 
 test('Linux lane runs all three fast checks without DB or deploy work', () => {
-  // Spec-Change: allow exactly the approved steps, including the guarded PDF tool install.
+  // Spec-Change: allow exactly the approved steps, including the guarded PDF tool install
+  // and Chromium with OS dependencies before mounted unit tests on hosted Linux.
   assert.deepEqual(config.jobs.check.steps, [
     { uses: 'actions/checkout@v4', with: { 'fetch-depth': 0, 'persist-credentials': false } },
     { uses: 'actions/setup-node@v4', with: { 'node-version-file': '.nvmrc', cache: 'npm' } },
@@ -68,6 +69,7 @@ test('Linux lane runs all three fast checks without DB or deploy work', () => {
     },
     { run: 'npm run typecheck' },
     { run: 'npm run lint' },
+    { name: 'Install Playwright Chromium', run: 'npx playwright install --with-deps chromium' },
     { run: 'npm run test:unit' },
   ]);
   assert.doesNotMatch(workflow, /npm run (?:test:rls|db:|cf:|test:worker|test:e2e)|\bDATABASE_URL\b|secrets\./);
