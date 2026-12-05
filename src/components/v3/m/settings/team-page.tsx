@@ -37,7 +37,7 @@ export async function TeamV3Section({ session, invites, query }: { session: Sess
   // B-059 (GS-24): 「負責的單位」 on maintenance rows (incl. 邀請中 / 暫停) while maint_unit_assign is on (fail closed).
   const assign = await maintUnitAssignEnabledForOrg(session.orgId);
   return <TeamView locale={session.locale} rows={read.rows} seats={read.seats} panel={panel} permsOpen={query.perms === "1"} plans={plans}
-    rowActions={row => <TeamRowActionsCell locale={session.locale} row={row} actions={teamRowActions(row, { invites, full: read.full })}
+    rowActions={row => <TeamRowActionsCell locale={session.locale} row={row} colleagues={read.rows} actions={teamRowActions(row, { invites, full: read.full })}
       assignHref={assign && row.role === "maintenance" && row.status !== "disabled" && (row.memberId ?? row.invitationId)
         ? assignEditHref((row.memberId ?? row.invitationId) as string) : null} />}
     invite={panel === "add" ? <TeamInviteFlow locale={session.locale} invites={invites} /> : null}

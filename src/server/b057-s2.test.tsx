@@ -144,7 +144,16 @@ test("S2 D6/D7: no send path, no TWILIO, internal notes, the legacy updateTicket
   assert.match(repairs, /FOR UPDATE/);
   const domain = read("src/server/domain.ts"), baseDomain = baseline("src/server/domain.ts");
   const slice = (s: string) => s.slice(s.indexOf("export async function updateTicket"), s.indexOf("export async function postMessage"));
-  assert.equal(slice(domain), slice(baseDomain), "D4 = A: legacy updateTicket unchanged");
+  // Spec-Change: MGT-134 offboarding requires the same transaction fence and
+  // active-member recheck in the legacy writer; all other legacy logic stays byte-identical.
+  const assignmentFence = `    if (patch.assigneeMemberId) {
+      await lockRepairAssignment(client, session.orgId, patch.assigneeMemberId);
+      const member = await maybe<{ id: string }>(client, "SELECT id::text FROM org_members WHERE org_id=$1 AND id=$2 AND status='active'", [session.orgId, patch.assigneeMemberId]);
+      if (!member) throw new FlowError("errors.notFound");
+    }
+`;
+  assert.ok(slice(domain).includes(assignmentFence));
+  assert.equal(slice(domain).replace(assignmentFence, ""), slice(baseDomain), "D4 = A: only MGT-134 assignment fence added");
 });
 
 // ---- Page: flag OFF parity ----

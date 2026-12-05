@@ -14,6 +14,14 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261203130000_b118_auto_slot_agreement.sql": {
+    addOnly: false,
+    reason: "B118 / approved Round 8 TEN-56-AC8 and VEN-27-AC5: new private immutable slot-agreement evidence and hash-pinned replacements of B095 proposal record, B088 single time-state rule and three already-authorized current visit readers (approved D4/D6 agreement basis and scoped vendor reason). No fabricated tenant accepted event, no backfill, no outbound delivery or flag activation. Existing phone/out-of-slot/change-request paths and share-link reads remain.",
+  },
+  "supabase/migrations/20261203120000_b136_independent_rent_channels.sql": {
+    addOnly: false,
+    reason: "B-136 G4: forward-only independent rent source admission, separate B028 Email and B037 LINE ownership and provider-start fences, status evidence, and no LINE-originated rent Email. Preserve B124 producer predicates, B120 non-rent/legacy policies and historical rows. New private event-ownership/admission tables and constrained nullable terminal Email owner; no flag activation. Non-add-only: function bodies, ACLs and constraint changes require full review, disposable validation and PE handoff.",
+  },
   "supabase/migrations/20261203110000_1124b_324_cotenant_invite_gate.sql": {
     addOnly: false,
     reason: "1124b #324: existing resend claim eligibility narrows co-tenant invites to strict organization opt-in. Replaces one existing function; no ACL, flag activation, data backfill or outbound change. Application separately gated.",

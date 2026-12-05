@@ -545,7 +545,7 @@ export async function actionMemberActive(formData: FormData) {
   try {
     const session = await guardEffectiveSession(await getSession(), "team.manage");
     const active = text(formData.get("active")) === "1";
-    await setMemberActive(session, text(formData.get("memberId")), active, text(formData.get("confirm")) === "yes");
+    await setMemberActive(session, text(formData.get("memberId")), active, text(formData.get("confirm")) === "yes", text(formData.get("handoverTarget")));
     redirect("/m/team");
   } catch (error) {
     bounce("/m/team", error);

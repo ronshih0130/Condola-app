@@ -50,6 +50,7 @@ function compile(source: string, mocks: Record<string, unknown> | ((name: string
 }
 
 const cases = [
+  { path: "src/app/api/m/global-search/route.ts", input: { q: "陳家" } },
   { path: "src/app/api/owner-view/route.ts", input: { field: "showPhone", value: true } },
   { path: "src/app/api/team-security/route.ts", input: { required: true } },
   ...NOTIFY_BLOCKS.map(block => ({ path: "src/app/api/notify-settings/route.ts", input: { block, field: "leaseExpiry", value: true } })),
@@ -315,6 +316,8 @@ test("brand_v3-only endpoints: OFF and a throwing lookup both return 404 before 
         readSession: async () => { calls.push("session"); return { orgId: ORG, kind: input ? "staff" : "owner", role: input ? "admin" : null }; },
         getSession: async () => { calls.push("session"); return { orgId: ORG, kind: "owner", role: null }; },
       },
+      "@/server/b074-global-search": { canGlobalSearch: record("permission"), globalSearch: record("read") },
+      "@/lib/global-search": { parseSearchInput: record("input") },
       "@/server/b073-owner-view": { authorizeSettingsEdit: record("permission"), saveOwnerView: save },
       "@/server/b073-team": { saveTeamSecurity: save },
       "@/server/b073-notify-settings": { authorizeNotifySettings: record("permission"), saveNotifySetting: save },
@@ -530,6 +533,8 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => { calls.push("guard"); return s; } },
     "@/server/brand-v2": { brandV2EnabledForOrg: read("brand_v2", true) },
     "@/server/line/tenant-entry": { tenantLineEntryEnabled: read("line", true) },
+    "@/server/tenant-account": { tenantAccountEntryAllowed: read("account_gate", false) },
+    "@/i18n/tenant-account": { tenantAccountCopy: () => ({homeLink:"帳號與資料"}) },
     "@/server/queries": { tenantLeases: read("leases", [lease]), tenantLeaseMoney: read("lease_money", { lease: { rent: "1", deposit: "2", currency: "TWD", status: "active", place: "P 2F" }, dueMinor: 1, paidMinor: 0, currency: "TWD",
       rentLines: [{ amount: "1" }], depositLines: [], utilityLines: [], otherLines: [] }),
       tenantRepairs: read("repairs", [{ id: TICKET, number: "1", title: "Leak", status: "open", category: "plumbing", created_at: "2026-11-15" }]),
@@ -605,7 +610,9 @@ test("brand_v3 tenant 首頁, 繳款 and layout (B-090): OFF and a throwing look
     const head = await runTenantEntry(read(path), kind, at, fail, read(TENANT_LEASE_LIB));
     assert.equal(head.html, base.html, `${label}: the legacy markup`);
     // /t/pay already read the flag on origin/main (after its lease read); the 首頁 and the layout did not.
-    assert.deepEqual(head.calls.filter(call => call !== "flag"), base.calls.filter(call => call !== "flag"), `${label}: origin/main's reads, in order, plus only the flag lookup`);
+    // B047 Q9: precisely one additional account admission on /t home, independent from brand.
+    assert.equal(head.calls.filter(call=>call==="account_gate").length,path==="src/app/t/page.tsx"?1:0,label);
+    assert.deepEqual(head.calls.filter(call => call !== "flag" && call !== "account_gate"), base.calls.filter(call => call !== "flag"), `${label}: origin/main's reads, in order, plus approved flag lookups`);
     assert.ok(base.calls.filter(call => call === "flag").length <= 1, label);
     assert.equal(head.calls.filter(call => call === "flag").length, 1, label);
     assert.ok(!head.calls.some(call => call.startsWith("read:v3:") || call === "write" || call === "audit" || call === "notFound"), `${label}: ${head.calls.join(",")}`);
@@ -2346,6 +2353,178 @@ test("B-041 S-a2.4 account context registry: multi_login_context OFF or a failed
   }
 });
 
+// B-065 P2-A has an existing vendor-account workbench/P1 gateway, not a member Session. Test the actual
+// route's admission ordering independently rather than pretending it uses the staff/tenant brand_v3 wrapper.
+test("B065 account stamp POST: OFF, failed gate lookup and missing account read no request input or writer", async () => {
+  const file = "src/app/api/vendor-account/stamp/route.ts";
+  for (const state of ["off", "other", "anonymous", "consent", "throw", "p1-off", "no-cookie", "cross-org"] as const) {
+    let viewReads = 0;
+    const accessCalls: unknown[][] = [];
+    let unexpected = 0;
+    const preferredOrg = state === "cross-org" ? UNIT : ORG;
+    const forbidden = () => { unexpected++; throw new Error(`unexpected work ${state}`); };
+    const { POST } = compile(read(file), {
+      "@/server/auth": { SESSION_COOKIE: "session" },
+      "@/server/org-scope": { ORG_COOKIE: "org" },
+      "@/server/vendor-workbench": {
+        cookieFrom: requireHere("./vendor-workbench").cookieFrom,
+        vendorWorkbenchAccess: async (credential: string, org: string) => {
+          accessCalls.push([credential, org]);
+          if (state === "cross-org") return { state: "off" };
+          if (state === "throw") throw new Error("flag lookup unavailable");
+          if (state === "p1-off") return { state: "on", scope: { orgId: ORG } };
+          if (state === "no-cookie") return forbidden();
+          return { state };
+        },
+      },
+      "@/server/b065-stamp": { vendorStampView: async () => { viewReads++; throw new FlowError("errors.forbidden"); }, saveVendorStamp: forbidden },
+      "@/server/b065-stamp-generator": { generateVendorStamp: forbidden, StampGenerationError: Error },
+      "@/server/b065-account-stamp": { generateAccountStamp: forbidden, parseAccountStampRequest: forbidden },
+      "@/server/http-body": { readCapped: forbidden },
+      "@/server/errors": { FlowError },
+    }) as { POST: (request: Request) => Promise<Response> };
+    const request = { headers: { get(name: string) {
+      if (name !== "cookie") return forbidden();
+      return state === "no-cookie" ? null : `session=synthetic; org=${preferredOrg}`;
+    } }, get body() { return forbidden(); }, get url() { return forbidden(); } } as unknown as Request;
+    const response = await POST(request);
+    assert.deepEqual(accessCalls, state === "no-cookie" ? [] : [["synthetic", preferredOrg]], state);
+    assert.equal(response.status, 404, state); assert.equal(await response.text(), "", state);
+    assert.equal(response.headers.get("Cache-Control"), "private, no-store", state);
+    assert.equal(viewReads, state === "p1-off" ? 1 : 0, state);
+    assert.equal(unexpected, 0, state);
+  }
+});
+
+test("B065 account stamp POST admitted input is one request ID, bounded, same-origin, status-only result", async () => {
+  const file = "src/app/api/vendor-account/stamp/route.ts";
+  const uuid = "00000000-0000-4000-8000-000000000001";
+  const scope = { orgId: ORG, view: { state: "none" } };
+  let admitted = 0, parsed = 0, generated = 0, saves = 0;
+  let denySave = false;
+  const accessCalls: unknown[][] = [], viewCalls: unknown[][] = [], saveCalls: unknown[][] = [];
+  const helpers = requireHere("./b065-account-stamp") as typeof import("./b065-account-stamp");
+  const { POST } = compile(read(file), {
+    "@/server/auth": { SESSION_COOKIE: "session" }, "@/server/org-scope": { ORG_COOKIE: "org" },
+    "@/server/vendor-workbench": { cookieFrom: requireHere("./vendor-workbench").cookieFrom,
+      vendorWorkbenchAccess: async (credential: string, org: string) => {
+        admitted++; accessCalls.push([credential, org]); return { state: "on", scope };
+      } },
+    "@/server/b065-stamp": { vendorStampView: async (credential: string, org: string) => {
+      viewCalls.push([credential, org]);
+      return { state:"none", status:"needs_stamp", current:null, consents:[], inputsFit:true,
+        inputs:{name:"Synthetic",tax_id:"00000000",representative:null,address:null,phone_e164:null}, inputsSha256:"a".repeat(64) };
+      },
+      saveVendorStamp: async (credential: string, orgId: string, input: {requestId:string}) => {
+        saveCalls.push([credential, orgId]);
+        saves++; assert.equal(credential,"synthetic"); assert.equal(orgId, ORG); assert.equal(input.requestId, uuid);
+        if (denySave) throw new FlowError("errors.forbidden");
+        return {status:"recorded",version:7,sha256:"a".repeat(64),replayed:false};
+      } },
+    "@/server/b065-stamp-generator": { generateVendorStamp: async () => { generated++; return {svg:"synthetic",inputsSha256:"a".repeat(64),fontId:"test",generatorVersion:"test",fallbackCodepoints:[]}; }, StampGenerationError: Error },
+    "@/server/b065-account-stamp": { ...helpers, parseAccountStampRequest: (value:unknown) => { parsed++; return helpers.parseAccountStampRequest(value); } },
+    "@/server/http-body": requireHere("./http-body"), "@/server/errors": { FlowError },
+  }) as {POST: (request:Request)=>Promise<Response>};
+  const request = (body:string, origin=URL, contentType="application/json") => new Request(`${URL}/api/vendor-account/stamp`, {method:"POST",headers:{origin,"content-type":contentType,cookie:`session=synthetic; org=${UNIT}`},body});
+  assert.equal((await POST(request(JSON.stringify({requestId:uuid}), "http://other.test"))).status,403);
+  assert.equal((await POST(request(JSON.stringify({requestId:uuid}),URL,"text/plain"))).status,415);
+  assert.equal((await POST(request(" ".repeat(257)))).status,413);
+  assert.equal((await POST(request(JSON.stringify({requestId:uuid, orgId:ORG})))).status,400);
+  assert.equal(admitted,4); assert.equal(parsed,1); assert.equal(generated,0); assert.equal(saves,0);
+  const success = await POST(request(JSON.stringify({requestId:uuid})));
+  assert.equal(success.status,200); assert.deepEqual(await success.json(),{status:"recorded"});
+  assert.equal(generated,1); assert.equal(saves,1); assert.equal(success.headers.get("Cache-Control"),"private, no-store");
+  // A single-org workbench may fall back from the cookie preference; only the admitted scope reaches P1.
+  assert.deepEqual(accessCalls, Array.from({length: 5}, () => ["synthetic", UNIT]));
+  assert.deepEqual(viewCalls, Array.from({length: 5}, () => ["synthetic", ORG]));
+  assert.deepEqual(saveCalls, [["synthetic", ORG]]);
+  denySave = true;
+  const refused = await POST(request(JSON.stringify({requestId:uuid})));
+  assert.equal(refused.status, 404);
+  assert.equal(await refused.text(), "");
+  assert.equal(refused.headers.get("Cache-Control"), "private, no-store");
+  assert.equal(admitted, 6); assert.equal(generated, 2); assert.equal(saves, 2);
+  assert.deepEqual(saveCalls, [["synthetic", ORG], ["synthetic", ORG]]);
+});
+
+test("B065 VEN-18 account stamp page: workbench and P1 denials, admitted scope and rendering states", async () => {
+  const stamp = requireHere("./b065-stamp") as typeof import("./b065-stamp");
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="1" y="1" width="98" height="98" fill="#B31B1B"/></svg>';
+  const none: import("./b065-stamp").StampView = { state: "none", status: "needs_stamp", inputs: null,
+    inputsFit: true, inputsSha256: null, current: null, consents: [] };
+  const generated: typeof none = { ...none, state: "generated", status: "needs_consent",
+    current: { source: "generated", version: 1, svg, sha256: stamp.stampSha256(svg), sealId: null, consented: false, createdAt: "2026-12-01T00:00:00Z" } };
+  for (const state of ["off", "cross-org", "p1-off", "non-exempt", "none", "generated", "hidden", "error"] as const) {
+    const calls: unknown[][] = [];
+    const preferredOrg = state === "cross-org" || state === "generated" ? UNIT : ORG;
+    const notFound = () => { throw new Error("NEXT_NOT_FOUND"); };
+    const paths = requireHere("../lib/vendor-workbench-paths");
+    const workbench = requireHere("../components/v3/vendor/workbench");
+    const workbenchRoute = compile(read("src/components/v3/vendor/workbench-page.tsx"), {
+      "../../../server/line/shell-switch": {}, "next/navigation": { notFound },
+      "../../../lib/vendor-workbench-paths": paths,
+      "../../../server/vendor-workbench": { currentVendorWorkbench: async () => {
+        calls.push(["workbench", preferredOrg]);
+        return state === "off" || state === "cross-org" ? { state: "off" }
+          : { state: "on", scope: { orgId: ORG, name: "Synthetic", company: "Synthetic company" } };
+      } },
+      "./account-sync": {}, "../../../server/vendor-notification-access": {}, "./workbench-shell": {}, "./workbench": workbench,
+    });
+    const { default: Page } = compile(read("src/app/vendor-account/account/stamp/page.tsx"), {
+      "next/headers": { cookies: async () => ({ get: (key: string) => key === "session" ? { value: "synthetic" } : key === "org" ? { value: preferredOrg } : undefined }) },
+      "next/navigation": { notFound },
+      "@/components/v3/vendor/workbench-page": workbenchRoute,
+      "@/components/v3/vendor/workbench-shell": { VendorShellV3: ({ children }: { children: React.ReactNode }) => <main>{children}</main> },
+      "@/server/vendor-notification-access": { vendorBellAdmitted: async (orgId: string) => { calls.push(["bell", orgId]); return false; } },
+      "@/server/auth": { SESSION_COOKIE: "session" },
+      "@/server/b065-vendor-activation": { vendorIssuerType: async (credential: string, orgId: string) => {
+        calls.push(["issuer", credential, orgId]); return state === "non-exempt" ? "invoice_business" : "exempt_business";
+      } },
+      "@/server/session": { requestPrefs: async () => ({ locale: "zh-TW" }) },
+      "@/i18n/lanes/brand-v3-vendor-activation": requireHere("../i18n/lanes/brand-v3-vendor-activation"),
+      "@/components/v3/vendor/account-stamp": requireHere("../components/v3/vendor/account-stamp"),
+      "@/components/v3/vendor/vendor-activation": requireHere("../components/v3/vendor/vendor-activation"),
+      "@/components/v3/vendor/workbench": workbench,
+      "@/server/b065-stamp": { vendorStampView: async (credential: string, orgId: string) => {
+        calls.push(["view", credential, orgId]);
+        if (state === "p1-off") throw new FlowError("errors.forbidden");
+        if (state === "error") throw new Error("read unavailable");
+        return state === "none" ? none : state === "hidden" ? { ...generated, current: { ...generated.current!, source: "uploaded" } } : generated;
+      } },
+      "@/server/b065-account-stamp": requireHere("./b065-account-stamp"),
+      "@/server/errors": { FlowError }, "@/lib/vendor-workbench-paths": paths,
+    }) as { default: () => Promise<React.ReactElement> };
+    const expected: unknown[][] = [["workbench", preferredOrg]];
+    if (state === "off" || state === "cross-org") {
+      await assert.rejects(Page(), /NEXT_NOT_FOUND/);
+    } else {
+      expected.push(["issuer", "synthetic", ORG]);
+      if (state === "non-exempt") await assert.rejects(Page(), /NEXT_NOT_FOUND/);
+      else {
+        expected.push(["view", "synthetic", ORG]);
+        if (state === "p1-off") await assert.rejects(Page(), /NEXT_NOT_FOUND/);
+        else {
+          const html = renderToStaticMarkup(await Page());
+          expected.push(["bell", ORG]);
+          assert.match(html, /<h1[^>]*>印章<\/h1>/);
+          if (state === "none") {
+            assert.match(html, /尚無印章/); assert.match(html, /產生印章/);
+            assert.doesNotMatch(html, /account-stamp-preview|重新產生/);
+          } else if (state === "generated") {
+            assert.match(html, /account-stamp-preview/); assert.match(html, /重新產生/); assert.match(html, /尚無同意紀錄/);
+          } else if (state === "hidden") {
+            assert.doesNotMatch(html, /account-stamp-preview|產生印章|重新產生|同意紀錄/);
+          } else {
+            assert.match(html, /再試一次/); assert.match(html, /href="\/vendor-account\/account\/stamp"/);
+            assert.doesNotMatch(html, /account-stamp-preview|產生印章|重新產生/);
+          }
+        }
+      }
+    }
+    assert.deepEqual(calls, expected, state);
+  }
+});
+
 // #324: primary remains legacy-eligible; only co-tenant admission requires the strict opt-in.
 // Recording connection exercises the server helper with synthetic parameters. Actual write-free
 // issue, web, LINE and resend fixtures are covered by the corresponding disposable integration files.
@@ -2404,4 +2583,78 @@ test("B005 #324 manager primary party lock does not require org admin; co-tenant
     assert.equal(calls, 1);
     assert.equal(locks, flagReads);
   }
+});
+
+// B-074 / MGT-139: the read-only search POST must not consume a search term,
+// resolve entity permissions, read business data, or audit on OFF/failed flags.
+test("B-074 global search endpoint registry: brand OFF or failed lookup returns 404 before input", async () => {
+  const path = "src/app/api/m/global-search/route.ts";
+  for (const mode of ["off", "throws", "anonymous"] as const) {
+    const calls: string[] = [];
+    const mod = compile(read(path), {
+      "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); return null; } },
+      "@/server/session": { readSession: async () => { calls.push("session"); return mode === "anonymous" ? null : { orgId: ORG }; } },
+      "@/server/brand-v3": { brandV3EnabledForOrg: async () => { calls.push("brand"); if (mode === "throws") throw Error("lookup"); return false; } },
+      "@/server/b074-global-search": { canGlobalSearch: () => assert.fail("permission"), globalSearch: () => assert.fail("business read") },
+      "@/server/read-capped-json": { readCappedJson: () => assert.fail("body") },
+      "@/lib/global-search": { parseSearchInput: () => assert.fail("input") },
+      "@/server/errors": { FlowError, logServerError: () => {} },
+    });
+    const req = new Request(URL + "/api/m/global-search", { method: "POST", headers: { Origin: URL }, body: "{}", });
+    const response = await (mod.POST as (request: Request) => Promise<Response>)(req);
+    assert.equal(response.status, mode === "anonymous" ? 401 : 404);
+    assert.equal(req.bodyUsed, false);
+    assert.deepEqual(calls, mode === "anonymous" ? ["consent", "session"] : ["consent", "session", "brand"]);
+    assert.equal((mod.POST as Record<symbol, unknown>)[FLAG_GATE], "brand_v3");
+  }
+});
+
+test("MGT-139: global search brand ON validates the body, enforces authority and returns uncached JSON", async () => {
+  const { canGlobalSearch } = await import("./b074-global-search");
+  const { parseSearchInput } = await import("../lib/global-search");
+  const session: import("./types").Session = {
+    kind: "staff", role: "manager", orgId: ORG, liveOrgId: ORG, userId: UNIT, sessionId: UNIT,
+    name: "Fixture", email: "", locale: "zh-TW", environment: "live", calendar: "gregorian", leaseId: null,
+  };
+  const calls: unknown[] = [];
+  let actor = session;
+  let forbidden = false;
+  const result = { sections: [{ group: "tenants", total: 1, rows: [{ id: UNIT, name: "Fixture", href: "/m/tenants/" + UNIT, detail: null }] }] };
+  const mod = compile(read("src/app/api/m/global-search/route.ts"), {
+    "@/server/consent-gate": { requireCurrentConsent: async () => null },
+    "@/server/session": { readSession: async () => actor },
+    "@/server/brand-v3": { brandV3EnabledForOrg: async (id: string) => { assert.equal(id, ORG); return true; } },
+    "@/server/b074-global-search": { canGlobalSearch, globalSearch: async (s: unknown, input: unknown) => {
+      calls.push([s, input]); if (forbidden) throw new FlowError("errors.forbidden"); return result;
+    } },
+    "@/server/read-capped-json": { readCappedJson },
+    "@/lib/global-search": { parseSearchInput },
+    "@/server/errors": { FlowError, logServerError: () => {} },
+  });
+  const post = mod.POST as (request: Request) => Promise<Response>;
+  const req = (body: string, origin = URL) => new Request(URL + "/api/m/global-search", {
+    method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body,
+  });
+  actor = { ...session, role: "maintenance" };
+  const denied = req('{"q":"Fixture"}');
+  assert.equal((await post(denied)).status, 403);
+  assert.equal(denied.bodyUsed, false);
+  actor = session;
+  const crossOrigin = req('{"q":"Fixture"}', "http://other.invalid");
+  assert.equal((await post(crossOrigin)).status, 403);
+  assert.equal(crossOrigin.bodyUsed, false);
+  for (const body of ["{", "null", '{"q":1}', '{"q":"Fixture","orgId":"other"}', '{"q":"Fixture","group":"tenants","page":0}']) {
+    assert.equal((await post(req(body))).status, 400, body);
+  }
+  assert.equal((await post(req(JSON.stringify({ q: "x".repeat(2049) })))).status, 413);
+  assert.deepEqual(calls, []);
+  const response = await post(req('{"q":" Fixture ","group":"tenants","page":2}'));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
+  assert.equal(response.headers.get("vary"), "Cookie");
+  assert.deepEqual(await response.json(), result);
+  assert.deepEqual(calls, [[session, { q: "Fixture", group: "tenants", page: 2 }]]);
+  forbidden = true;
+  assert.equal((await post(req('{"q":"Fixture"}'))).status, 403);
+  assert.equal(calls.length, 2);
 });

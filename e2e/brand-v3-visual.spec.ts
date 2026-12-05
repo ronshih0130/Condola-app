@@ -635,3 +635,112 @@ for (const size of SIZES) {
     expect(writes).toBe(0);
   });
 }
+
+// B-074/MGT-139: mounted shell + synthetic network states (DB authority is
+// tested separately in b074-global-search.integration.test.ts).
+test("B-074 search: manager mobile and desktop, minimum length, overflow, loading/error/retry, archive and latest query", async ({ page }) => {
+  test.skip(MODE !== "on", "brand v3 only");
+  await signIn(page, ACCOUNTS.manager);
+  await page.setViewportSize({ width:390,height:844 });
+  await page.goto("/api/demo/locale?set=zh-TW&next=/m/properties");
+  const seen: { q: string; group?: string }[] = [];
+  let fail = true;
+  const rows = Array.from({length:8},(_,n)=>({id:String(n),name:`陳家${n}`,detail:"信義路",href:`/m/tenants/00000000-0000-4000-8000-00000000000${n}`}));
+  await page.route("**/api/m/global-search", async route => {
+    const input = route.request().postDataJSON() as { q: string; group?: string };
+    seen.push(input);
+    if (input.q === "失敗" && fail) { fail = false; await route.fulfill({status:500}); return; }
+    if (input.q === "無結果" || input.q === "失敗") { await route.fulfill({json:{sections:[]}}); return; }
+    if (input.q === "慢速") await new Promise(resolve=>setTimeout(resolve,1000));
+    await route.fulfill({json:{sections:input.group ? [{group:"tenants",total:8,rows}] : [
+      {group:"tenants",total:8,rows:rows.slice(0,5)},
+      {group:"archived",total:1,rows:[{id:"old",name:"陳家舊館",detail:null,href:"/m/archive/property/00000000-0000-4000-8000-000000000099"}]},
+    ]}}).catch(()=>{}); // a superseded request can be cancelled by the browser
+  });
+  await page.getByTestId("global-search-open").click();
+  const field=page.getByTestId("global-search-input"), results=page.getByTestId("global-search-results");
+  await expect(field).toBeVisible(); await expect(field).toHaveCount(1);
+  await field.fill("陳"); await page.waitForTimeout(400); expect(seen).toHaveLength(0);
+  await field.fill("陳家"); await expect(results).toHaveAttribute("aria-busy","true");
+  await expect(page.getByTestId("global-search-tenants").locator("li")).toHaveCount(5);
+  await expect(page.getByTestId("global-search-archived")).toContainText("封存");
+  await results.getByRole("button",{name:"查看全部 8 筆租客"}).click();
+  await expect(page.getByTestId("global-search-tenants").locator("li")).toHaveCount(8);
+  expect(seen.at(-1)).toMatchObject({q:"陳家",group:"tenants"});
+  await field.fill("失敗"); await expect(results.getByRole("alert")).toContainText("目前無法載入，請再試一次。");
+  await results.getByRole("button",{name:"再試一次"}).click();
+  await expect(results).toContainText("找不到符合的結果");
+  await field.fill("慢速"); await expect.poll(()=>seen.at(-1)?.q).toBe("慢速");
+  await field.fill("無結果"); await expect(results).toContainText("找不到符合的結果");
+  await page.waitForTimeout(1100); await expect(results).toContainText("找不到符合的結果");
+  await page.getByTestId("global-search-close").click(); await expect(results).toHaveCount(0);
+  await expect(page).toHaveURL(/\/m\/properties$/);
+  await page.setViewportSize({width:1280,height:800});
+  await expect(field).toBeVisible(); await field.fill("陳家");
+  await expect(page.getByTestId("global-search-tenants").locator("li")).toHaveCount(5);
+  await expect(field).toHaveCount(1);
+  await expect(page.getByTestId("global-search-open")).toBeHidden();
+});
+test("B-074 search: accountant private copy, maintenance has no entry, brand OFF has no entry", async ({ page }) => {
+  await signIn(page, ACCOUNTS.accountant); await page.setViewportSize({width:390,height:844});
+  await page.goto("/api/demo/locale?set=zh-TW&next=/m/properties");
+  if (MODE !== "on") { await expect(page.getByTestId("global-search-open")).toHaveCount(0); return; }
+  await page.getByTestId("global-search-open").click();
+  await expect(page.getByTestId("global-search-input")).toHaveAttribute("placeholder","搜尋姓名、單位");
+  // Real gateway; no mock for accountant. Owner-group selection is refused.
+  const response=await page.request.post("/api/m/global-search",{headers:{Origin:new URL(page.url()).origin},data:{q:"陳家",group:"owners"}});
+  expect(response.status()).toBe(403);
+  await signIn(page, ACCOUNTS.maintenance); await page.goto("/m/tickets");
+  await expect(page.getByTestId("global-search-open")).toHaveCount(0);
+});
+
+test("B-074 search: real property result opens the already-authorized destination", async ({ page }) => {
+  test.skip(MODE !== "on", "brand v3 only");
+  await signIn(page, ACCOUNTS.manager);
+  await page.setViewportSize({width:1280,height:800});
+  await page.goto("/m/properties");
+  // Read a name and destination from the existing property list; no fixture
+  // data is invented or written by the search test.
+  const property=page.locator('table tbody td:first-child a[href^="/m/properties/"]').first();
+  await expect(property).toBeVisible();
+  const href=await property.getAttribute("href");
+  const name=await property.locator("strong").count() ? await property.locator("strong").innerText() : await property.innerText();
+  expect(href).toMatch(/^\/m\/properties\/[0-9a-f-]+$/);
+  await page.getByTestId("global-search-input").fill(name.trim());
+  const match=page.getByTestId("global-search-properties").locator(`a[href="${href}"]`);
+  await expect(match).toBeVisible(); await match.click();
+  await expect(page).toHaveURL(new RegExp(`${href}$`));
+  await expect(page.getByTestId("global-search-results")).toHaveCount(0);
+});
+
+test("MGT-134 /m/team handover submits the chosen maintenance recipient", async ({ page }) => {
+  test.skip(MODE !== "on", "R5-OFF requires the existing Brand 3.0 ON fixture");
+  await signIn(page, ACCOUNTS.admin);
+  await page.goto("/api/demo/locale?set=en&next=/m/team");
+  const team = page.getByTestId("team-list");
+  const recipient = team.getByRole("row").filter({ hasText: ACCOUNTS.manager });
+  await recipient.locator("summary").click();
+  await recipient.locator('select[name="role"]').selectOption("maintenance");
+  await recipient.locator('form:has(select[name="role"])').getByRole("button", { name: "Save" }).click();
+  await expect(recipient.locator("td").nth(1)).toHaveText(/maintenance/i);
+  await page.reload();
+  await expect(recipient.locator("td").nth(1)).toHaveText(/maintenance/i);
+
+  const leaver = team.getByRole("row").filter({ hasText: ACCOUNTS.maintenance });
+  await leaver.locator("summary").click();
+  await leaver.getByTestId(`deactivate-${ACCOUNTS.maintenance}`).click();
+  const target = leaver.locator('select[name="handoverTarget"]');
+  await expect(target).toBeVisible();
+  await expect(target.locator("option")).toHaveCount(2);
+  await target.selectOption({ label: await recipient.locator("td").first().locator("b").innerText() });
+  await leaver.getByTestId(`deactivate-confirm-${ACCOUNTS.maintenance}`).click();
+  await expect(leaver).toHaveAttribute("data-status", "disabled");
+  await page.reload();
+  await expect(leaver).toHaveAttribute("data-status", "disabled");
+  await expect(recipient).toHaveAttribute("data-status", "active");
+  // Read the recipient's handover form to prove the open work moved; not just the status.
+  await recipient.locator("summary").click();
+  await recipient.getByTestId(`deactivate-${ACCOUNTS.manager}`).click();
+  await expect(recipient.locator('select[name="handoverTarget"]')).toBeVisible();
+  await expect(recipient.getByTestId(`deactivate-confirm-${ACCOUNTS.manager}`)).toBeDisabled();
+});

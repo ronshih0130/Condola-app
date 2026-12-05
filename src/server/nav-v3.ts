@@ -10,6 +10,7 @@ import { brandV3NavigationCopy, brandV3OwnerShellCopy, type NavigationCopyKey } 
 import { brandV3AssignCopy } from "../i18n/lanes/brand-v3-assign";
 import { can, hasPersonalReminders, noPermHref, type PermKey } from "./perms";
 import type { Session } from "./types";
+import { globalSearchShellOptions } from "./b074-search-authority";
 
 /** "maintAssign": B-059 設定 › 單位分派 (GS-46), native admin or manager, and only while maint_unit_assign is on. */
 type Visibility = PermKey | "any" | "admin" | "maintAssign";
@@ -19,6 +20,8 @@ export type NavV3Link = { key: string; href: string; perm: Visibility };
 export type ManagerAreaV3 = NavV3Link & {
   id: string; icon: "today" | "chat" | "box" | "doc" | "coin" | "tool" | "gear" | "more";
   links: readonly NavV3Link[];
+  /** MGT-139: global search is an affordance of the permitted properties area. */
+  search?: ReturnType<typeof globalSearchShellOptions>;
 };
 const link = (key: string, href: string, perm: Visibility): NavV3Link => ({ key, href, perm });
 
@@ -66,7 +69,10 @@ function permitted(session: Session, item: NavV3Link, extra: NavV3Extra = {}) {
 export function areasFor(session: Session, extra: NavV3Extra = {}): ManagerAreaV3[] {
   return MANAGER_AREAS_V3.filter(area => permitted(session, area, extra)).flatMap(area => {
     const links = area.links.filter(item => permitted(session, item, extra));
-    return area.links.length && !links.length ? [] : [{ ...area, links, href: links[0]?.href ?? area.href }];
+    const search = area.id === "properties" ? globalSearchShellOptions(session) : undefined;
+    return area.links.length && !links.length ? [] : [{
+      ...area, links, href: links[0]?.href ?? area.href, ...(search ? { search } : {}),
+    }];
   });
 }
 export function roleHomeV3(kind: Session["kind"], role: Session["role"]) {

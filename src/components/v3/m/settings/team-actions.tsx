@@ -7,6 +7,7 @@ import { ConfirmDeactivate } from "@/components/confirm-deactivate";
 import { TeamInviteLinkButton } from "@/components/team-invite-link-button";
 import { actionMemberActive, actionMemberRole, actionResendInvite, actionRevokeInvite } from "@/server/auth-actions";
 import type { TeamRowActions, TeamRowV3 } from "@/server/b073-team";
+import { handoverTargets, offboardingBlock } from "@/server/b073-offboarding";
 import { ROLE_KEYS } from "@/server/perms";
 
 const ROLE_LABEL = { admin: "i_role_admin", manager: "i_role_manager", accountant: "i_role_accountant", maintenance: "i_role_maintenance" } as const;
@@ -14,9 +15,9 @@ const ROLE_LABEL = { admin: "i_role_admin", manager: "i_role_manager", accountan
 /**
  * R5-TEAM row actions as text (MGT-133-AC1). 「重寄邀請」 is today's link rotation (live: the B-040 link button,
  * which copies a new link; sandbox: the legacy resend form) behind the same staff-invite gate; nothing is mailed.
- * 「更多」 opens today's B-040 actions for the row through the same server actions; R5-OFF (handover) is a later slice.
+ * 「更多」 opens today's B-040 actions for the row through the same server actions; R5-OFF uses a single eligible maintenance recipient.
  */
-export function TeamRowActionsCell({ locale, row, actions, assignHref = null }: { locale: Locale; row: TeamRowV3; actions: TeamRowActions;
+export function TeamRowActionsCell({ locale, row, actions, colleagues = [], assignHref = null }: { locale: Locale; row: TeamRowV3; actions: TeamRowActions; colleagues?: TeamRowV3[];
   /** B-059 (GS-24): 「負責的單位」 for a maintenance row while maint_unit_assign is on; null otherwise. */
   assignHref?: string | null }) {
   const c = brandV3TeamCopy(locale);
@@ -43,8 +44,14 @@ export function TeamRowActionsCell({ locale, row, actions, assignHref = null }: 
             </select>
             <button className="btn sm" type="submit">{t("i_save")}</button>
           </form>;
+          if (action === "deactivate" && row.memberId && row.offboarding) {
+            const block = offboardingBlock(row.offboarding);
+            if (block) return <p className="v3-team-sub" key={action}>{t(block === "errors.offboardingBillingAndRepairs" ? "i_offboarding_billing_and_repairs" : "i_forbidden")}</p>;
+          }
           if (action === "deactivate" && row.memberId) return <ConfirmDeactivate key={action} memberId={row.memberId} email={row.contact ?? row.name}
-            label={t("i_deactivate")} confirmLabel={t("i_deactivate_confirm")} cancelLabel={t("i_cancel")} note={t("i_deactivate_note")} />;
+            label={t("i_deactivate")} confirmLabel={t("i_deactivate_confirm")} cancelLabel={t("i_cancel")} note={t("i_deactivate_note")}
+            handover={row.offboarding?.openRepairs ? { label: t("i_assignee"), prompt: t("i_choose"),
+              summary: t("i_repair_chip_open", { count: row.offboarding.openRepairs }), targets: handoverTargets(colleagues, row.memberId) } : undefined} />;
           if (action === "reactivate" && row.memberId) return <form action={actionMemberActive} key={action}>
             <input type="hidden" name="memberId" value={row.memberId} />
             <input type="hidden" name="active" value="1" />
