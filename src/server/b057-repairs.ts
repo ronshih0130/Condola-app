@@ -9,6 +9,7 @@ import { assertPerm } from "./perms";
 import { admitTicketArchiveAncestry } from "./record-archive-admission";
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
 import { isUuid } from "./repair-rules";
+import { lockRepairAssignment } from "./b073-offboarding";
 import { checkProgress, dispatchable, isTicketStatus, progressOptions, progressValue, repairBucket,
   type ProgressFacts, type ProgressTarget, type RepairBucket, type TicketStatus } from "./b057-repair-rules";
 import type { Session } from "./types";
@@ -207,6 +208,7 @@ export async function opsRepairWrite(session: Session, ticketId: string, input: 
   const pending = await (deps.estimate ?? estimatePending)(admitted, ticketId);
   await (deps.transaction ?? tx)(admitted.userId, async client => withEffectiveAuthority(client, admitted, "tickets.update", async () => {
     await assertCustomAuthorityOn(client, admitted, "tickets.update");
+    if (memberId) await lockRepairAssignment(client, admitted.orgId, memberId);
     const visible = await maybe<{ id: string }>(client, `SELECT id::text FROM maintenance_tickets WHERE id=$1 AND org_id=$2`, [ticketId, admitted.orgId]);
     if (!visible) throw new FlowError("errors.notFound");
     await admitTicketArchiveAncestry(client, admitted.orgId, ticketId);

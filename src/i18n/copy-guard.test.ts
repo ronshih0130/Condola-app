@@ -845,6 +845,8 @@ test("C4: directly referenced 3.0 catalog keys obey the English glossary", () =>
     for (const key of keys) {
       // Owner decision: the verbatim PDPA legal notice remains outside C4.
       if (key === "idv_notice") continue;
+      // Spec-Change: CoS deputy approved this exact B-073 blocked sentence (2026-12-04).
+      if (key === "i_offboarding_billing_and_repairs" && catalog[key] === "This colleague has open repair requests and is the billing owner. Transfer one of these responsibilities before deactivating them.") continue;
       if (Object.hasOwn(catalog, key) && C4_REPLACED.test(catalog[key].replace(/\{[^}]*\}/g, ""))) {
         hits.push(`${rel}:${key}`);
       }

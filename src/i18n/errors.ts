@@ -65,6 +65,7 @@ export const ERRORS: Record<string, string> = {
   "errors.utilityOverlap": "i_utility_overlap",
   "errors.utilityPeriod": "i_utility_period",
   "errors.billExists": "i_bill_exists",
+  "errors.offboardingBillingAndRepairs": "i_offboarding_billing_and_repairs",
   "errors.lastAdmin": "i_last_admin",
   "errors.ownRole": "i_own_role",
   "errors.mismatch": "i_pw_mismatch",
