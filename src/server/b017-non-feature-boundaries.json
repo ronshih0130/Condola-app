@@ -824,7 +824,7 @@
     "sha256": "07a6dfdd74a1325351f35d5d01dd4ef9523fadb05fa44ccd89dfd8fcaf34ce7f"
   },
   "src/server/b073-offboarding.ts#handoverBeforeDeactivate": {
-    "reason": "Internal: MGT-134 offboarding handover helper. Callers own the transaction and authority: auth.ts setMemberActive guards team.manage before it and re-checks effective team.manage (plus tickets.update when repairs moved) inside the same transaction before commit; b017-custom-role-governance changeCustomRoleMember is the guard implementation. Reads/writes only org_members and maintenance_tickets scoped to session.orgId; no request input.",
+    "reason": "Internal: MGT-134 offboarding handover helper. Callers own the transaction and authority: auth.ts setMemberActive guards team.manage before it and re-checks effective team.manage (plus tickets.update when repairs moved) inside the same transaction before commit; b017-custom-role-governance changeCustomRoleMember is the guard implementation. Reads org_members, maintenance_tickets and the ticket's property/unit/room ancestry, and writes only maintenance_tickets assignment, all scoped to session.orgId; no direct request parsing (receives caller-supplied member and target IDs).",
     "sha256": "4a3acbd3592b4f999c686dbd12db7e83c7b3bab45f48250eca88d968686409f1"
   }
 }
