@@ -1438,35 +1438,37 @@ export async function threadMessages(session: Session, threadId: string) {
 export async function listTeam(session: Session, includeOffboarding = false) {
   session = await guardEffectiveSession(session, "team.manage");
   await admitCustomRead(session, "team.manage");
-  const includeRepairCount = includeOffboarding && can(session, "tickets.update");
   const rows = await tx(session.userId, async (client) =>
-    withEffectiveReadAuthority(client, session, "team.manage", async () => many<{
-      member_id: string | null;
-      invitation_id: string | null;
-      name: string;
-      email: string | null;
-      role: string;
-      status: string;
-      expires_at: string | null;
-      user_id: string | null;
-      billing_owner?: boolean;
-      open_repairs?: number;
-    }>(
-      client,
-      `SELECT m.id::text AS member_id, NULL::text AS invitation_id, p.display_name AS name, p.email::text AS email,
-              m.role::text, m.status::text, NULL::text AS expires_at, m.user_id::text${includeOffboarding ? `, m.is_billing_owner AS billing_owner,
-              ${includeRepairCount ? `(SELECT count(*)::int FROM maintenance_tickets t WHERE t.org_id=m.org_id AND t.assigned_member_id=m.id AND ${OPEN_HANDOVER_REPAIRS})` : "0"} AS open_repairs` : ""}
-         FROM org_members m
-         JOIN profiles p ON p.id = m.user_id
-        WHERE m.org_id = $1 AND m.status <> 'removed'
-        UNION ALL
-        SELECT NULL::text, i.id::text, coalesce(i.email::text, ''), i.email::text, i.role::text, i.status::text,
-               i.expires_at::text, NULL::text${includeOffboarding ? ", false, 0" : ""}
-          FROM invitations i
-         WHERE i.org_id = $1 AND i.kind = 'team_member' AND i.status IN ('pending', 'revoked')
-         ORDER BY 3`,
-      [session.orgId],
-    )), requireOrgScope(session), effectiveReadOptions(session),
+    withEffectiveReadAuthority(client, session, "team.manage", async () => {
+      const includeRepairCount = includeOffboarding && can(session, "tickets.update") && await customAuthorityAllowsOn(client, session, "tickets.update");
+      return many<{
+        member_id: string | null;
+        invitation_id: string | null;
+        name: string;
+        email: string | null;
+        role: string;
+        status: string;
+        expires_at: string | null;
+        user_id: string | null;
+        billing_owner?: boolean;
+        open_repairs?: number;
+      }>(
+        client,
+        `SELECT m.id::text AS member_id, NULL::text AS invitation_id, p.display_name AS name, p.email::text AS email,
+                m.role::text, m.status::text, NULL::text AS expires_at, m.user_id::text${includeOffboarding ? `, m.is_billing_owner AS billing_owner,
+                ${includeRepairCount ? `(SELECT count(*)::int FROM maintenance_tickets t WHERE t.org_id=m.org_id AND t.assigned_member_id=m.id AND ${OPEN_HANDOVER_REPAIRS})` : "0"} AS open_repairs` : ""}
+           FROM org_members m
+           JOIN profiles p ON p.id = m.user_id
+          WHERE m.org_id = $1 AND m.status <> 'removed'
+          UNION ALL
+          SELECT NULL::text, i.id::text, coalesce(i.email::text, ''), i.email::text, i.role::text, i.status::text,
+                 i.expires_at::text, NULL::text${includeOffboarding ? ", false, 0" : ""}
+            FROM invitations i
+           WHERE i.org_id = $1 AND i.kind = 'team_member' AND i.status IN ('pending', 'revoked')
+           ORDER BY 3`,
+        [session.orgId],
+      );
+    }), requireOrgScope(session), effectiveReadOptions(session),
   );
   const ids = rows.map((row) => row.user_id).filter((id): id is string => Boolean(id));
   const extra = new Map<string, { mfa: boolean; last_sign_in: string | null }>();

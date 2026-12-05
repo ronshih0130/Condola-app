@@ -23,9 +23,19 @@ export function offboardingBlock(facts: OffboardingFacts) {
   return facts.billingOwner ? (facts.openRepairs ? "errors.offboardingBillingAndRepairs" : "errors.forbidden") : null;
 }
 
+/** MGT-134: assignment writers and deactivation use the same org/member-scoped fence.
+ * Try-lock avoids inversions with B-017 authority/seat locks. A busy writer
+ * fails closed; the caller can retry in a fresh transaction. */
+export async function lockRepairAssignment(client: Pick<Client, "query">, orgId: string, memberId: string) {
+  const result = await client.query<{ locked: boolean }>(
+    "SELECT pg_try_advisory_xact_lock(hashtextextended('condola:repair-assignment:' || $1::uuid::text || ':' || $2::uuid::text,0)) AS locked", [orgId, memberId]);
+  if (!result.rows[0]?.locked) throw new FlowError("errors.forbidden");
+}
+
 /** Caller owns the deactivation transaction and its existing authority checks.
  * Lock/re-read responsibility and recipient before changing any assignment. */
 export async function handoverBeforeDeactivate(client: Pick<Client, "query">, session: Session, memberId: string, targetId?: string) {
+  await lockRepairAssignment(client, session.orgId, memberId);
   const member = (await client.query<{ is_billing_owner: boolean }>(
     "SELECT is_billing_owner FROM org_members WHERE org_id = $1 AND id = $2 FOR UPDATE", [session.orgId, memberId])).rows[0];
   if (!member) throw new FlowError("errors.notFound");
@@ -43,11 +53,17 @@ export async function handoverBeforeDeactivate(client: Pick<Client, "query">, se
     [session.orgId, targetId, memberId])).rows[0];
   if (!recipient) throw new FlowError("errors.notFound");
   await assertCurrentArchiveCaller(client, session);
-  for (const ticket of tickets) {
-    await admitTicketArchiveAncestry(client, session.orgId, ticket.id);
+  // Archive admission precedes physical ticket locks (the shared archive lock order).
+  for (const ticket of tickets) await admitTicketArchiveAncestry(client, session.orgId, ticket.id);
+  const locked = (await client.query<{ id: string }>(
+    `SELECT t.id::text FROM maintenance_tickets t WHERE t.org_id=$1 AND t.assigned_member_id=$2 AND ${OPEN_HANDOVER_REPAIRS} ORDER BY t.id FOR UPDATE OF t`,
+    [session.orgId, memberId])).rows;
+  if (locked.length !== tickets.length || locked.some((row, index) => row.id !== tickets[index].id)) throw new FlowError("errors.forbidden");
+  // Transfer only the existing internal responsibility. A vendor job, including
+  // its lifecycle and approvals, is unchanged by this offboarding operation.
+  for (const ticket of locked) {
     const updated = await client.query(`UPDATE maintenance_tickets t SET assigned_member_id=$3
-      WHERE t.org_id=$1 AND t.assigned_member_id=$2 AND t.id=$4 AND ${OPEN_HANDOVER_REPAIRS}
-        AND NOT EXISTS (SELECT 1 FROM repair_vendor_jobs j WHERE j.org_id=t.org_id AND j.ticket_id=t.id AND j.active AND j.revoked_at IS NULL)`,
+      WHERE t.org_id=$1 AND t.assigned_member_id=$2 AND t.id=$4 AND ${OPEN_HANDOVER_REPAIRS}`,
       [session.orgId, memberId, targetId, ticket.id]);
     if (updated.rowCount !== 1) throw new FlowError("errors.forbidden");
   }

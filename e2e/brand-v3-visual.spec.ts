@@ -635,3 +635,35 @@ for (const size of SIZES) {
     expect(writes).toBe(0);
   });
 }
+
+test("MGT-134 /m/team handover submits the chosen maintenance recipient", async ({ page }) => {
+  test.skip(MODE !== "on", "R5-OFF requires the existing Brand 3.0 ON fixture");
+  await signIn(page, ACCOUNTS.admin);
+  await page.goto("/api/demo/locale?set=en&next=/m/team");
+  const team = page.getByTestId("team-list");
+  const recipient = team.getByRole("row").filter({ hasText: ACCOUNTS.manager });
+  await recipient.locator("summary").click();
+  await recipient.locator('select[name="role"]').selectOption("maintenance");
+  await recipient.locator('form:has(select[name="role"])').getByRole("button", { name: "Save" }).click();
+  await expect(recipient.locator("td").nth(1)).toHaveText(/maintenance/i);
+  await page.reload();
+  await expect(recipient.locator("td").nth(1)).toHaveText(/maintenance/i);
+
+  const leaver = team.getByRole("row").filter({ hasText: ACCOUNTS.maintenance });
+  await leaver.locator("summary").click();
+  await leaver.getByTestId(`deactivate-${ACCOUNTS.maintenance}`).click();
+  const target = leaver.locator('select[name="handoverTarget"]');
+  await expect(target).toBeVisible();
+  await expect(target.locator("option")).toHaveCount(2);
+  await target.selectOption({ label: await recipient.locator("td").first().locator("b").innerText() });
+  await leaver.getByTestId(`deactivate-confirm-${ACCOUNTS.maintenance}`).click();
+  await expect(leaver).toHaveAttribute("data-status", "disabled");
+  await page.reload();
+  await expect(leaver).toHaveAttribute("data-status", "disabled");
+  await expect(recipient).toHaveAttribute("data-status", "active");
+  // Read the recipient's handover form to prove the open work moved; not just the status.
+  await recipient.locator("summary").click();
+  await recipient.getByTestId(`deactivate-${ACCOUNTS.manager}`).click();
+  await expect(recipient.locator('select[name="handoverTarget"]')).toBeVisible();
+  await expect(recipient.getByTestId(`deactivate-confirm-${ACCOUNTS.manager}`)).toBeDisabled();
+});

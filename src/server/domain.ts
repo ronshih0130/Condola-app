@@ -1,3 +1,4 @@
+import { lockRepairAssignment } from "./b073-offboarding";
 import { renewalHandoffId, renewalLeaseInput } from './b071-renewal-context';
 import { reportRowSql } from "./b3-money-month";
 import { leaseEndEnabledForOrg } from "./b124-lease-end";
@@ -2817,6 +2818,11 @@ export async function updateTicket(
   if (patch.status) assertTicketStatus(patch.status);
   await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "tickets.update", async () => {
     await assertCustomAuthorityOn(client, session, "tickets.update");
+    if (patch.assigneeMemberId) {
+      await lockRepairAssignment(client, session.orgId, patch.assigneeMemberId);
+      const member = await maybe<{ id: string }>(client, "SELECT id::text FROM org_members WHERE org_id=$1 AND id=$2 AND status='active'", [session.orgId, patch.assigneeMemberId]);
+      if (!member) throw new FlowError("errors.notFound");
+    }
     const initial = await maybe<{status:string;assigned_member_id:string|null}>(client,`SELECT status::text,assigned_member_id::text FROM maintenance_tickets WHERE id=$1 AND org_id=$2`,[ticketId,session.orgId]);
     if (!initial) throw new FlowError("errors.notFound");
     const requiresAdmission = (row:{status:string;assigned_member_id:string|null}) => Boolean((patch.status && patch.status!==row.status && !["resolved","closed","cancelled"].includes(patch.status)) || (patch.assigneeMemberId && patch.assigneeMemberId!==row.assigned_member_id));

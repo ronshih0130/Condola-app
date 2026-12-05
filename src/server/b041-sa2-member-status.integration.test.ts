@@ -4,7 +4,10 @@ import test, { mock } from "node:test";
 import nextHeaders from "next/headers";
 import { Client } from "pg";
 import { SESSION_COOKIE, acceptTeamInvite, setMemberActive, setMemberRole } from "./auth";
-import { resolveCustomRoleSession } from "./b017-custom-role-governance";
+import { governCustomRole, resolveCustomRoleSession } from "./b017-custom-role-governance";
+import { listTeam } from "./queries";
+import { updateTicket } from "./domain";
+import { opsRepairWrite } from "./b057-repairs";
 import { DEMO_PASSWORD } from "./demo-password";
 import { FlowError } from "./errors";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
@@ -539,12 +542,18 @@ for (const governed of [false, true]) {
       await db.query(`INSERT INTO maintenance_tickets(id,org_id,ticket_number,property_id,title,status,assigned_member_id)
         VALUES($1,$3,89001,$4,'Offboarding fixture','assigned',$5),($2,$3,89002,$4,'History fixture','closed',$5)`,
       [ticket, closed, A, property, memberA]);
+      const openJob = (await db.query(`INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at)
+        VALUES($1,$2,'Synthetic vendor','+886912000111','Mon',$3,now()+interval '7 days') RETURNING id`, [A, ticket, hex()])).rows[0].id;
+      const listed = await listTeam(admin, true);
+      assert.equal(listed.find(row => row.member_id === memberA)?.open_repairs, 1);
+      assert.ok(listed.every(row => row.member_id !== memberB));
       // Cross-organization leaver and target, anonymous, missing target and wrong role all deny.
       await assert.rejects(setMemberActive(null as unknown as Session, memberA, false, true, recipient), err("errors.forbidden"));
       await assert.rejects(setMemberActive(admin, memberB, false, true, recipient), err("errors.notFound"));
       await assert.rejects(setMemberActive(admin, memberA, false, true, memberB), err("errors.notFound"));
       await assert.rejects(setMemberActive(admin, memberA, false, true, owner), err("errors.notFound"));
       await assert.rejects(setMemberActive(admin, memberA, false, true), err("errors.required"));
+      await assert.rejects(setMemberActive(admin, memberA, false, true, memberA), err("errors.required"));
       await db.query("UPDATE org_members SET status='suspended' WHERE id=$1", [recipient]);
       try { await assert.rejects(setMemberActive(admin, memberA, false, true, recipient), err("errors.notFound")); }
       finally { await db.query("UPDATE org_members SET status='active' WHERE id=$1", [recipient]); }
@@ -574,6 +583,9 @@ for (const governed of [false, true]) {
       assert.equal(await status(), "suspended");
       assert.equal(await assignment(), recipient);
       assert.equal(await assignment(closed), memberA);
+      assert.deepEqual((await db.query("SELECT active, revoked_at FROM repair_vendor_jobs WHERE id=$1", [openJob])).rows[0], { active: true, revoked_at: null });
+      assert.equal((await listTeam(admin, true)).find(row => row.member_id === memberA)?.open_repairs, 0);
+      assert.ok((await listTeam(admin, true)).find(row => row.member_id === recipient)!.open_repairs! >= 1);
       const xids = (await db.query(`SELECT (SELECT xmin::text FROM org_members WHERE id=$1) AS member,
         (SELECT xmin::text FROM maintenance_tickets WHERE id=$2) AS ticket`, [memberA, ticket])).rows[0];
       assert.equal(xids.member, xids.ticket);
@@ -593,6 +605,7 @@ for (const governed of [false, true]) {
       assert.equal((await db.query("SELECT is_billing_owner FROM org_members WHERE id=$1", [memberA])).rows[0].is_billing_owner, true);
     } finally {
       await flag(false);
+      await db.query("DELETE FROM repair_vendor_jobs WHERE org_id=$1 AND ticket_id=$2", [A, ticket]);
       await db.query("DELETE FROM maintenance_tickets WHERE id=ANY($1::uuid[])", [[ticket, closed]]);
       await db.query("UPDATE org_members SET is_billing_owner=false,role='manager',status='active' WHERE id=$1", [memberA]);
       await db.query("UPDATE org_members SET is_billing_owner=true WHERE id=$1", [owner]);
@@ -600,3 +613,100 @@ for (const governed of [false, true]) {
     }
   });
 }
+
+// MGT-134: actual B-017 role assignment and PostgreSQL/RLS list read, not a stub.
+test("MGT-134 B-017 team-only admin cannot see counts or hand over open repairs", async () => {
+  const secondary = (await db.query("SELECT id FROM org_members WHERE org_id=$1 AND user_id=$2", [A, USERS.accountant])).rows[0].id;
+  const recipient = (await db.query("SELECT id FROM org_members WHERE org_id=$1 AND user_id=$2", [A, USERS.maintenance])).rows[0].id;
+  const property = (await db.query("SELECT id FROM properties WHERE org_id=$1 AND archived_at IS NULL LIMIT 1", [A])).rows[0].id;
+  const ticket = randomUUID();
+  try {
+    await db.query("UPDATE org_members SET role='admin' WHERE id=$1", [secondary]);
+    await db.query(`INSERT INTO maintenance_tickets(id,org_id,ticket_number,property_id,title,status,assigned_member_id)
+      VALUES($1,$2,89003,$3,'Restricted handover fixture','assigned',$4)`, [ticket, A, property, memberA]);
+    await flag(true);
+    const create = async (grants: string[]) => {
+      const r = await governCustomRole(admin, { operation: "create", grants, requestId: randomUUID() });
+      assert.ok(r.roleId);
+      await governCustomRole(admin, { operation: "assign", roleId: r.roleId, memberId: secondary, requestId: randomUUID() });
+    };
+    await create(["team.manage", "settings.edit", "tickets.update"]);
+    const actor = await session(USERS.accountant, "admin");
+    assert.equal((await listTeam(actor, true)).find(row => row.member_id === memberA)?.open_repairs, 1);
+    admin = await session(USERS.admin, "admin");
+    await create(["team.manage", "settings.edit"]);
+    const limited = await session(USERS.accountant, "admin");
+    assert.deepEqual((await resolveCustomRoleSession(limited)).customRole?.keys?.slice().sort(), ["settings.edit", "team.manage"]);
+    const rows = await listTeam(limited, true);
+    assert.equal(rows.find(row => row.member_id === memberA)?.open_repairs, 0);
+    assert.ok(rows.every(row => row.open_repairs === 0));
+    await assert.rejects(setMemberActive(limited, memberA, false, true, recipient), (e: unknown) => e instanceof FlowError && e.key === "errors.forbidden");
+    assert.equal((await db.query("SELECT status FROM org_members WHERE id=$1", [memberA])).rows[0].status, "active");
+    assert.equal((await db.query("SELECT assigned_member_id FROM maintenance_tickets WHERE id=$1", [ticket])).rows[0].assigned_member_id, memberA);
+  } finally {
+    admin = await session(USERS.admin, "admin");
+    await governCustomRole(admin, { operation: "unassign", memberId: secondary, requestId: randomUUID() });
+    await flag(false);
+    await db.query("DELETE FROM maintenance_tickets WHERE id=$1", [ticket]);
+    await db.query("UPDATE org_members SET role='accountant' WHERE id=$1", [secondary]);
+  }
+});
+
+test("MGT-134 active but trial-paused recipient is rejected", async () => {
+  const recipient = (await db.query("SELECT id FROM org_members WHERE org_id=$1 AND user_id=$2", [A, USERS.maintenance])).rows[0].id;
+  const property = (await db.query("SELECT id FROM properties WHERE org_id=$1 AND archived_at IS NULL LIMIT 1", [A])).rows[0].id;
+  const ticket = randomUUID();
+  const previous = (await db.query("SELECT value FROM platform_settings WHERE key='pricing_trial'")).rows[0].value;
+  try {
+    await db.query(`INSERT INTO maintenance_tickets(id,org_id,ticket_number,property_id,title,status,assigned_member_id)
+      VALUES($1,$2,89004,$3,'Paused target fixture','assigned',$4)`, [ticket, A, property, memberA]);
+    await db.query("UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key='pricing_trial'", [A]);
+    await db.query(`UPDATE organizations SET feature_flags=feature_flags || '{"pricing_trial":true}' WHERE id=$1`, [A]);
+    await db.query(`INSERT INTO app.b056_org_trials(org_id,trial_plan,trial_source,trial_started_at,trial_ends_at)
+      VALUES($1,'standard','settings',now()-interval '30 days',now()-interval '1 hour')`, [A]);
+    assert.equal((await db.query("SELECT app.b056_member_paused($1,$2) AS paused", [A, USERS.maintenance])).rows[0].paused, true);
+    await assert.rejects(setMemberActive(admin, memberA, false, true, recipient), (e: unknown) => e instanceof FlowError && e.key === "errors.notFound");
+    assert.equal((await db.query("SELECT status FROM org_members WHERE id=$1", [memberA])).rows[0].status, "active");
+    assert.equal((await db.query("SELECT assigned_member_id FROM maintenance_tickets WHERE id=$1", [ticket])).rows[0].assigned_member_id, memberA);
+  } finally {
+    await db.query("DELETE FROM app.b056_org_trials WHERE org_id=$1", [A]);
+    await db.query("UPDATE platform_settings SET value=$1::jsonb WHERE key='pricing_trial'", [JSON.stringify(previous)]);
+    await db.query("UPDATE organizations SET feature_flags=feature_flags-'pricing_trial' WHERE id=$1", [A]);
+    await db.query("DELETE FROM maintenance_tickets WHERE id=$1", [ticket]);
+  }
+});
+
+// MGT-134: while the deactivation owns the assignment fence and waits on an
+// existing ticket, neither repair writer may establish a new assignment to the leaver.
+test("MGT-134 assignment and deactivation serialize in both repair writers", async () => {
+  const recipient = (await db.query("SELECT id FROM org_members WHERE org_id=$1 AND user_id=$2", [A, USERS.maintenance])).rows[0].id;
+  const property = (await db.query("SELECT id FROM properties WHERE org_id=$1 AND archived_at IS NULL LIMIT 1", [A])).rows[0].id;
+  const existing = randomUUID(), incoming = randomUUID();
+  const blocker = await connect();
+  let pending: Promise<unknown> | undefined;
+  const denial = (e: unknown) => e instanceof FlowError && (e.key === "errors.forbidden" || e.key === "errors.notFound");
+  try {
+    await db.query("UPDATE org_members SET role='maintenance' WHERE id=$1", [memberA]);
+    await db.query(`INSERT INTO maintenance_tickets(id,org_id,ticket_number,property_id,title,status,assigned_member_id)
+      VALUES($1,$3,89005,$4,'Existing work','assigned',$5),($2,$3,89006,$4,'Incoming work','open',NULL)`, [existing, incoming, A, property, memberA]);
+    await blocker.query("BEGIN");
+    await blocker.query("SELECT id FROM maintenance_tickets WHERE id=$1 FOR UPDATE", [existing]);
+    let settled = false;
+    pending = setMemberActive(admin, memberA, false, true, recipient).then(() => "ok", e => e).finally(() => { settled = true; });
+    assert.equal(await waitingOn(blocker, () => settled), true);
+    await assert.rejects(updateTicket(admin, incoming, { assigneeMemberId: memberA }), denial);
+    await assert.rejects(opsRepairWrite(admin, incoming, { mode: "dispatch", target: "assigned", memberId: memberA }), denial);
+    await blocker.query("COMMIT");
+    assert.equal(await pending, "ok");
+    await assert.rejects(updateTicket(admin, incoming, { assigneeMemberId: memberA }), denial);
+    await assert.rejects(opsRepairWrite(admin, incoming, { mode: "dispatch", target: "assigned", memberId: memberA }), denial);
+    assert.equal((await db.query("SELECT assigned_member_id FROM maintenance_tickets WHERE id=$1", [existing])).rows[0].assigned_member_id, recipient);
+    assert.equal((await db.query("SELECT assigned_member_id FROM maintenance_tickets WHERE id=$1", [incoming])).rows[0].assigned_member_id, null);
+  } finally {
+    await blocker.query("ROLLBACK").catch(() => undefined);
+    await pending;
+    await blocker.end();
+    await db.query("DELETE FROM maintenance_tickets WHERE id=ANY($1::uuid[])", [[existing, incoming]]);
+    await db.query("UPDATE org_members SET role='manager',status='active' WHERE id=$1", [memberA]);
+  }
+});

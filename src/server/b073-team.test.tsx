@@ -659,3 +659,13 @@ test("MGT-134 R5-OFF mounted: choose exactly one recipient, cancel does not subm
   await page.getByTestId("deactivate-fixture").click();
   assert.equal(await page.getByTestId("deactivate-confirm-fixture").isDisabled(), true);
 });
+
+test("MGT-134 offboarding and repair assignment share a transaction-scoped fence", async () => {
+  const { lockRepairAssignment } = requireHere("./b073-offboarding") as typeof import("./b073-offboarding");
+  const calls: unknown[][] = [];
+  const client = { query: async (...args: unknown[]) => { calls.push(args); return { rows: [{ locked: false }] }; } } as unknown as Parameters<typeof lockRepairAssignment>[0];
+  await assert.rejects(lockRepairAssignment(client, "10000000-0000-4000-8000-000000000001", "20000000-0000-4000-8000-000000000001"), /errors.forbidden/);
+  assert.match(String(calls[0][0]), /pg_try_advisory_xact_lock/);
+  assert.match(String(calls[0][0]), /condola:repair-assignment:.*\$1::uuid::text.*\$2::uuid::text/);
+  assert.deepEqual(calls[0][1], ["10000000-0000-4000-8000-000000000001", "20000000-0000-4000-8000-000000000001"]);
+});
