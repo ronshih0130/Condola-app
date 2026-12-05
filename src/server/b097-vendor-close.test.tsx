@@ -17,7 +17,7 @@ const messages = { size: "s", type: "t", heic: "h", limit: "l" };
 test("approved words are verbatim (RV-DONE 「回報完工・附照片就結案」, RV-TIME 「打電話給租客」, RV-JOB 回報完工)", () => {
   const zh = vendorCloseCopy("zh-TW");
   assert.deepEqual({ ...zh }, {
-    report: "回報完工", doneTitle: "回報完工", afterPhotos: "處理後照片", atLeastOne: "至少一張", note: "說明（選填）",
+    report: "回報完工", doneTitle: "回報完工", afterPhotos: "處理後照片", atLeastOne: "至少一張", beforeOptional: "處理前照片（選填）", note: "說明（選填）",
     closeLine: "送出就結案，租客會看到「已完成」。{company} 7 天內可以重開。", submit: "送出完工", cancel: "取消",
     timeTitle: "約時間", callTenant: "打電話給租客",
   });
@@ -78,7 +78,7 @@ test("saver: double-submit guard; same note keeps its request id, an edited note
 
 test("RV-DONE: 處理後照片 with 至少一張, outline upload, 說明（選填）, the close sentence, one solid 送出完工 (disabled with no photo), text 取消", () => {
   const empty = renderToStaticMarkup(<VendorDoneForm locale="zh-TW" token={TOKEN} company="安居物業" photos={[]} messages={messages} />);
-  for (const text of [">回報完工<", "處理後照片", ">至少一張<", ">說明（選填）<", "送出就結案，租客會看到「已完成」。安居物業 7 天內可以重開。", ">送出完工<", ">取消<", "上傳處理後照片"]) {
+  for (const text of [">回報完工<", "處理後照片", ">至少一張<", ">說明（選填）<", "送出就結案，租客會看到「已完成」。安居物業 7 天內可以重開。", ">送出完工<", ">取消<", "上傳處理後照片", "處理前照片（選填）", "上傳處理前照片"]) {
     assert.ok(empty.includes(text), text);
   }
   assert.equal((empty.match(/class="v-token-primary/g) ?? []).length, 1);
@@ -90,6 +90,8 @@ test("RV-DONE: 處理後照片 with 至少一張, outline upload, 說明（選�
   const html = renderToStaticMarkup(<VendorDoneForm locale="zh-TW" token={TOKEN} company="安居物業" photos={[{ id: UUID, name: "天花板_修好.jpg" }]} messages={messages} />);
   assert.ok(html.includes("天花板_修好.jpg") && html.includes(`/api/vendor-jobs/${TOKEN}/photos/${UUID}`));
   assert.doesNotMatch(html, /<button type="submit" class="v-token-primary v-case-block" disabled=""/);
+  // R8 RV-DONE-OPT: the only required photo is the after photo supplied above.
+  assert.match(html, /處理前照片（選填）/);
   const source = read("src/components/v3/vendor/vendor-done.tsx");
   assert.match(source, /if \(!ready \|\| state === "pending"\) return;/);
   assert.match(source, /state === "failed" \? <div className="v-case-error" role="alert">/, "GS-02: the failure keeps photos and note, with 再試一次");
