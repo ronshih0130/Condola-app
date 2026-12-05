@@ -284,6 +284,8 @@ export type V3TenantReminderIntent = {
   offset: -30 | -3 | 1;
   /** Stable across due-date edits and channel changes; NOT a durable claim. */
   occurrenceKey: string;
+  /** One planned handoff per occurrence/channel, never a fallback or a durable claim. */
+  dispatchKey: string;
   channel: "email" | "line";
   mail: ReturnType<typeof v3Copy.leaseTenantMail>;
   email: string | null;
@@ -294,6 +296,7 @@ function tenantIntents(
   row: Pick<LeaseReminderInput, "orgId" | "contactEmail">,
   recipients: readonly V3ReminderRecipient[], targetId: string, kind: V3TenantReminderIntent["kind"],
   offset: V3TenantReminderIntent["offset"], render: (recipient: V3ReminderRecipient) => V3TenantReminderIntent["mail"],
+  policy: "exclusive" | "all_available" = "exclusive",
 ): V3TenantReminderIntent[] {
   const seen = new Set<string>();
   return recipients.flatMap(recipient => {
@@ -302,10 +305,16 @@ function tenantIntents(
     const email = recipient.email?.trim() || null;
     if (!recipient.lineLinked && !email) return [];
     seen.add(recipient.contactId);
-    return [{ orgId: row.orgId, targetId, contactId: recipient.contactId, kind, offset,
-      occurrenceKey: `${row.orgId}:${targetId}:${recipient.contactId}:${kind}`,
-      channel: recipient.lineLinked ? "line" as const : "email" as const,
-      mail: render(recipient), email: recipient.lineLinked ? null : email, replyTo: replyToAddress(row.contactEmail) }];
+    const occurrenceKey = `${row.orgId}:${targetId}:${recipient.contactId}:${kind}`;
+    const channels: V3TenantReminderIntent["channel"][] = [];
+    if (recipient.lineLinked) channels.push("line");
+    if (email && (!recipient.lineLinked || policy === "all_available")) channels.push("email");
+    const mail = render(recipient);
+    return channels.map(channel => ({
+      orgId: row.orgId, targetId, contactId: recipient.contactId, kind, offset, occurrenceKey,
+      dispatchKey: `${occurrenceKey}:${channel}`, channel, mail, email: channel === "email" ? email : null,
+      replyTo: replyToAddress(row.contactEmail),
+    }));
   });
 }
 
@@ -321,6 +330,8 @@ export function planV3TenantLeaseReminders(row: LeaseReminderInput, today: strin
   }));
 }
 
+/** G4 / B-136: independent channel intents, never sequential fallback.
+ * Planning only: no provider call, dispatch claim, or durable send evidence. */
 export function planV3TenantRentReminders(row: OverdueReminderInput, today: string, recipients: readonly V3ReminderRecipient[], at?: Date) {
   if (row.brandV3 !== true || row.environment !== "live" || row.leaseStatus !== "active" || row.leaseTerminatedOn
     || !(Number(row.balanceMinor) > 0) || !readTenantToggles(row.settings).rentOverdue) return [];
@@ -334,7 +345,7 @@ export function planV3TenantRentReminders(row: OverdueReminderInput, today: stri
       space: spaceLabel(row.unitLabel, row.roomLabel), month: String(Number((row.periodStart || row.dueDate).slice(5, 7))),
       due: formatMailDate(row.dueDate), amount: formatMailAmount(row.balanceMinor), company: row.orgName,
       contact: contactMethod(row.contactEmail, row.contactPhone), url: `${row.origin}/t/pay`,
-    }));
+    }), "all_available");
 }
 
 /** Explicit-lookup compatibility helper, NOT used by the cron. Failed orgs are
