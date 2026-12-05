@@ -61,6 +61,20 @@ function sourceFiles() {
 }
 
 // Approved manager-area exception: one exact property in its owning lane only.
+// S2-custodian / MGT-83 AC6: one approved sentence about the time of deposit collection.
+function withoutCustodianNote(source: string, rel: string) {
+  const exact = 'ownerNote: "保管方依收款當時的設定。之後改設定，只影響之後收的押金。"';
+  return rel === "src/i18n/lanes/brand-v3-custodian.ts" && source.split(exact).length === 2
+    ? source.replace(exact, exact.replace("收款", "")) : source;
+}
+test("S2-custodian note exception is exact and lane-local", () => {
+  const lane = "src/i18n/lanes/brand-v3-custodian.ts";
+  const exact = 'ownerNote: "保管方依收款當時的設定。之後改設定，只影響之後收的押金。"';
+  assert.doesNotMatch(withoutCustodianNote(exact, lane), /收款/);
+  assert.equal(withoutCustodianNote(exact + exact, lane), exact + exact);
+  assert.equal(withoutCustodianNote(exact, "src/i18n/lanes/other.ts"), exact);
+});
+
 function withoutManagerAreaName(source: string, rel: string) {
   const exact = /^    money: "收款",$/gm;
   if (rel !== "src/i18n/lanes/brand-v3.ts" || [...source.matchAll(exact)].length !== 1) return source;
@@ -168,7 +182,7 @@ function hitsFor(words: string[]) {
   const hits: string[] = [];
   for (const file of sourceFiles()) {
     const rel = relative(root, file);
-    const text = withoutR35ToMoney(withoutR26ReminderCopy(withoutR5TeamRole(withoutVendorDocsIssue(withoutApprovedReportRentNames(withoutOwnStatus(withoutManagerAreaName(withoutV3StopNote(withoutApprovedDepositCopy(decode(read(file)), rel), rel), rel), rel), rel), rel), rel), rel), rel);
+    const text = withoutR35ToMoney(withoutR26ReminderCopy(withoutR5TeamRole(withoutVendorDocsIssue(withoutApprovedReportRentNames(withoutOwnStatus(withoutManagerAreaName(withoutV3StopNote(withoutApprovedDepositCopy(withoutCustodianNote(decode(read(file)), rel), rel), rel), rel), rel), rel), rel), rel), rel), rel);
     if (file.endsWith(".json")) {
       const data = JSON.parse(text) as Record<string, unknown>;
       for (const [key, value] of Object.entries(data)) {
