@@ -1,3 +1,4 @@
+import { portalTenantPartyAllowedOn } from "../portal-tenant-gate";
 import { buildLiffFlowPath, type LiffMode } from "./liff-url";
 import { lineAuthorizationUrl } from "./oauth-authorize";
 import { brandV2Enabled } from "../brand-v2";
@@ -144,7 +145,11 @@ export async function createLineFlow(input: { purpose: Exclude<LineFlow["kind"],
    if (input.vendorMatch !== "true" || input.purpose !== "login" || persona !== "vendor" || input.contactId || input.inviteToken || input.returnPath
     || !(await c.query("SELECT app.b101_enabled($1,$2) enabled", [org, brandV2Enabled()])).rows[0].enabled) rejectLine(404, "not_found");
   }
-  if (invitation) await inviteOn(c, invitation.id, invitation.code_hash);
+  if (invitation) {
+   invitation = await inviteOn(c, invitation.id, invitation.code_hash);
+   if (invitation.kind === "tenant" && !await portalTenantPartyAllowedOn(c, invitation.org_id, invitation.lease_id, invitation.contact_id, true))
+    rejectLine(404, "not_found");
+  }
   let user: string | null = null;
   if (input.purpose === "bind" || input.purpose === "unlink") {
    const session = await sessionOn(c, input.sessionToken, true);
@@ -177,6 +182,14 @@ export async function admitFlow(handle: string, proof: BrowserProof) {
  return lineTransaction(async c => {
   const f = await flowOn(c, handle, proof, true);
   if (f.attempts >= 5) rejectLine(429, "rate_limited");
+  // Read the pinned invite without taking its row lock after the flow lock.
+  // Eligibility must hold before the durable attempt counters or accept work.
+  if (f.kind === "invite" && f.persona === "tenant") {
+   const invited = (await c.query<{ lease_id: string | null }>(
+    "SELECT lease_id FROM invitations WHERE id=$1 AND code_hash=$2 AND org_id=$3 AND contact_id=$4 AND kind='tenant'",
+    [f.invitation_id, f.invitation_hash, f.org_id, f.contact_id])).rows[0];
+   if (!f.contact_id || !await portalTenantPartyAllowedOn(c, f.org_id, invited?.lease_id, f.contact_id)) rejectLine(404, "not_found");
+  }
   await admit(c, `exchange:${f.org_id}:${proof.browser}`);
   if (f.invitation_hash) await admit(c, `invite:${f.invitation_hash}`, 5);
   const contactUser = f.contact_id ? (await c.query("SELECT app.b033_contact_user($1,$2,$3) AS id", [f.org_id, f.contact_id, f.persona])).rows[0].id : null;
@@ -394,6 +407,8 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
   if (f.kind !== purpose || (purpose === "invite" && !invitation)) rejectLine(400, "invalid_request");
   if (input.orgId && input.orgId !== f.org_id || input.contactId && input.contactId !== f.contact_id) rejectLine(404, "not_found");
   if (input.consentTextKey !== "line.binding.v1") rejectLine(403, "consent_required");
+  if (purpose === "invite" && f.persona === "tenant"
+      && (!f.contact_id || !await portalTenantPartyAllowedOn(c, f.org_id, invitation?.lease_id, f.contact_id))) rejectLine(404, "not_found");
   if (input.idToken) await verifyFlowOn(c, f, input.idToken, resolve);
   if (!f.verified_hash) rejectLine(401, "invalid_line_token");
   let userId = f.user_id;
@@ -407,8 +422,8 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
     WHERE c.org_id=$1 AND c.id=$2 AND c.archived_at IS NULL
     AND CASE $3 WHEN 'tenant' THEN c.is_tenant WHEN 'owner' THEN c.is_owner ELSE false END FOR UPDATE OF c`, [f.org_id, f.contact_id, f.persona])).rows[0];
    if (!contact) rejectLine(404, "not_found");
-   // B-005 S2a (Ron PR-075, PR-077; MGT-158-AC18): every current tenant, primary or co_tenant; never occupant or guarantor.
-   if (f.persona === "tenant" && !(await c.query("SELECT 1 FROM lease_parties WHERE org_id=$1 AND contact_id=$2 AND lease_id=$3 AND role IN ('primary','co_tenant') FOR SHARE", [f.org_id, f.contact_id, invitation!.lease_id])).rows[0]) rejectLine(404, "not_found");
+   // #324 rechecks after existing contact/invitation/flow locks and pins the party/flag for the write.
+   if (f.persona === "tenant" && (!f.contact_id || !await portalTenantPartyAllowedOn(c, f.org_id, invitation!.lease_id, f.contact_id, true))) rejectLine(404, "not_found");
    const pinnedEmail = portalShownEmail(contact.login_email, invitation!.email ?? contact.email);
    const target = normalizeEmail(pinnedEmail || input.email || "");
    if (!target || mintedLoginEmail(target) || input.email && normalizeEmail(input.email) !== target) rejectLine(409, "account_mismatch");

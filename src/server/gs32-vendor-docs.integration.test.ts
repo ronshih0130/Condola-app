@@ -71,6 +71,11 @@ async function login(userId: string, orgId = ORG_ID) {
     [userId, consent.accepted_at, consent.terms_version, consent.privacy_version, consent.source]);
   return getSession();
 }
+// vendor_profiles_individual_identity is UNIQUE (org_id, phone_e164) for individuals. A 4-digit random suffix collided
+// by chance (Mac CI run 47057089145). A run salt plus a module counter is unique for every insert in this run.
+const phoneSalt = Math.floor(Math.random() * 90_000_000);
+let phoneSeq = 0;
+const uniqueVendorPhone = () => `+8869${String((phoneSalt + ++phoneSeq) % 100_000_000).padStart(8, "0")}`;
 async function fixture(kind: "business" | "individual", orgId = ORG_ID, companyBuyer?: { name: string; address: string; tax_id: string }) {
   const property = (await db.query("SELECT id FROM properties WHERE org_id=$1 AND archived_at IS NULL AND address_display IS NOT NULL LIMIT 1", [orgId])).rows[0].id;
   const owner = (await db.query("INSERT INTO contacts(org_id,is_owner,display_name,receipt_title) VALUES($1,true,'Owner fixture','林雅婷') RETURNING id", [orgId])).rows[0].id;
@@ -81,7 +86,7 @@ async function fixture(kind: "business" | "individual", orgId = ORG_ID, companyB
   await db.query("INSERT INTO files(id,org_id,storage_bucket,storage_path,file_name,mime_type,size_bytes) VALUES($1,$2,'ticket-photos-private',$3,'seal.png','image/png',$4)", [file, orgId, sealPath, seal.length]);
   const profile = (await db.query(`INSERT INTO vendor_profiles(org_id,contact_id,vendor_code,kind,display_name,business_name,representative_name,tax_id,phone_e164,address,qualification_attested_at,seal_file_id)
     VALUES($1,$2,'GS32',$3,'阿榮',CASE WHEN $3='business' THEN '王師傅水電' END,CASE WHEN $3='business' THEN '王' END,CASE WHEN $3='business' THEN '04595257' END,$4,'台北市信義區信義路二段 1 號',now(),CASE WHEN $3='business' THEN $5::uuid END) RETURNING id`,
-  [orgId, contact, kind, `+1202555${String(Math.floor(Math.random() * 9000) + 1000)}`, file])).rows[0].id;
+  [orgId, contact, kind, uniqueVendorPhone(), file])).rows[0].id;
   await db.query(`INSERT INTO vendor_profile_versions(org_id,vendor_profile_id,version,kind,display_name,business_name,representative_name,tax_id,phone_e164,address,qualification_attested_at,seal_file_id)
     SELECT org_id,id,1,kind,display_name,business_name,representative_name,tax_id,phone_e164,address,qualification_attested_at,seal_file_id FROM vendor_profiles WHERE id=$1`, [profile]);
   const ticket = (await db.query(`INSERT INTO maintenance_tickets(org_id,ticket_number,property_id,status,title,assigned_vendor_contact_id,currency,final_cost_minor,type_fields)
