@@ -1,4 +1,6 @@
-import { guardEffectiveSession } from "./b017-custom-role-governance";
+import { OPEN_HANDOVER_REPAIRS, type OffboardingFacts } from "./b073-offboarding";
+import { customAuthorityAllowsOn, customRolesAdmitted, effectiveReadOptions, guardEffectiveSession, resolveCustomRoleSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
+import { requireOrgScope } from "./org-guard";
 import { authorizeSettingsEdit } from "./b073-owner-view";
 import { FlowError, logServerError } from "./errors";
 import { assertPerm, can, PERMS, ROLE_KEYS, type PermKey } from "./perms";
@@ -26,6 +28,7 @@ export type TeamRowV3 = {
   inviteLive: boolean;
   self: boolean;
   lastAdmin: boolean;
+  offboarding?: OffboardingFacts;
 };
 export type TeamSeats = { used: number; limit: number | null };
 /** How invitations work for this session today (the B-040 page's gate, passed in by the route). */
@@ -34,7 +37,7 @@ export type TeamRead =
   | { state: "forbidden" | "unavailable" }
   | { state: "ready"; rows: TeamRowV3[]; seats: TeamSeats; full: boolean; security: { required: boolean } | null };
 
-type ListedMember = { member_id: string | null; invitation_id: string | null; name: string; email: string | null; role: string; status: string; expires_at: string | null; user_id: string | null };
+type ListedMember = { member_id: string | null; invitation_id: string | null; name: string; email: string | null; role: string; status: string; expires_at: string | null; user_id: string | null; billing_owner?: boolean; open_repairs?: number };
 type Deps = {
   list?: (session: Session) => Promise<ListedMember[]>;
   usage?: (orgId: string) => Promise<{ used: number }>;
@@ -44,6 +47,42 @@ type Deps = {
   require2fa?: (orgId: string) => Promise<boolean>;
   now?: () => number;
 };
+
+/** MGT-134: v3-only team list, enriched without changing the legacy listTeam reader. */
+export async function listTeamWithOffboarding(session: Session) {
+  session = await guardEffectiveSession(session, "team.manage");
+  if (!session) throw new FlowError("errors.forbidden");
+  assertPerm(session, "team.manage");
+  // Match listTeam's custom-read admission; its helper is private to queries.ts.
+  if (session.kind === "staff" && (session.customRole || customRolesAdmitted(session.orgId))) {
+    const current = customRolesAdmitted(session.orgId) ? await resolveCustomRoleSession(session) : session;
+    if (current.customRole) assertPerm(current, "team.manage");
+  }
+  const listed = await (await import("./queries")).listTeam(session);
+  const { tx, many } = await import("./db");
+  const facts = await tx(session.userId, client =>
+    withEffectiveReadAuthority(client, session, "team.manage", async () => {
+      const includeRepairCount = can(session, "tickets.update") && await customAuthorityAllowsOn(client, session, "tickets.update");
+      return many<{ member_id: string; billing_owner: boolean; open_repairs: number }>(
+        client,
+        `SELECT m.id::text AS member_id, m.is_billing_owner AS billing_owner,
+                ${includeRepairCount ? `(SELECT count(*)::int FROM maintenance_tickets t WHERE t.org_id=m.org_id AND t.assigned_member_id=m.id AND ${OPEN_HANDOVER_REPAIRS})` : "0"} AS open_repairs
+           FROM org_members m
+           JOIN profiles p ON p.id = m.user_id
+          WHERE m.org_id = $1 AND m.status <> 'removed'`,
+        [session.orgId],
+      );
+    }), requireOrgScope(session), effectiveReadOptions(session),
+  );
+  const byMember = new Map(facts.map(fact => [fact.member_id, fact]));
+  // A member removed between the two reads is dropped, as listTeam itself hides removed members. Other drift is
+  // display-only: setMemberActive re-checks authority, billing ownership and open repairs in its own transaction.
+  return listed.flatMap(row => {
+    if (!row.member_id) return [{ ...row, billing_owner: false, open_repairs: 0 }];
+    const fact = byMember.get(row.member_id);
+    return fact ? [{ ...row, billing_owner: fact.billing_owner, open_repairs: fact.open_repairs }] : [];
+  });
+}
 
 /** Active members whom the B-056 trial pause keeps out (MGT-99-AC5). Owning login, as `resolveStaffOrg` calls it. */
 async function readPaused(orgId: string): Promise<ReadonlySet<string>> {
@@ -84,6 +123,7 @@ export function teamRows(listed: readonly ListedMember[], session: Pick<Session,
       name, contact: email && email !== name ? email : null, role, status,
       inviteLive: status === "invited" && !!member.expires_at && new Date(member.expires_at).getTime() > now,
       self: !!member.user_id && member.user_id === session.userId,
+      ...(member.billing_owner !== undefined && member.open_repairs !== undefined ? { offboarding: { billingOwner: member.billing_owner, openRepairs: member.open_repairs } } : {}),
       lastAdmin: member.member_id !== null && role === "admin" && member.status === "active" && activeAdmins <= 1,
     }];
   });
@@ -104,7 +144,7 @@ export async function teamRead(session: Session, deps: Deps = {}): Promise<TeamR
     assertPerm(session, "team.manage");
     const security = can(session, "settings.edit");
     const [listed, usage, tier, paused, required] = await Promise.all([
-      deps.list ? deps.list(session) : import("./queries").then(m => m.listTeam(session)),
+      deps.list ? deps.list(session) : listTeamWithOffboarding(session),
       deps.usage ? deps.usage(session.orgId) : import("./seats").then(m => m.seatUsage(session.orgId)),
       deps.tier ? deps.tier(session.orgId) : import("./seats").then(m => m.commercialTier(session.orgId)),
       (deps.paused ?? readPaused)(session.orgId),

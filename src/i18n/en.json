@@ -1434,6 +1434,7 @@
  "i_revoke": "Revoke",
  "i_deactivate": "Deactivate",
  "i_deactivate_confirm": "Deactivate this member",
+ "i_offboarding_billing_and_repairs": "This colleague has open repair requests and is the billing owner. Transfer one of these responsibilities before deactivating them.",
  "i_deactivate_note": "They will be signed out of every device. Please confirm to continue.",
  "i_confirm_needed": "Please confirm before deactivating this member.",
  "i_cancel": "Cancel",

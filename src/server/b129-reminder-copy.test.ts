@@ -124,3 +124,37 @@ test("G3 company phone and/or email retain the existing contact lines and footer
     }
   }
 });
+
+test("B136 v3 Email context uses the approved tenant rent copy, never fallback copy", async () => {
+  const { renderB136RentMail } = await import("./b136-rent-mail");
+  const ctx = { kind: "rent_due", email: "tenant@example.test", locale: "zh-TW", name: "小陳",
+    company: "測試公司", companyEmail: null, companyPhone: null, dueDate: "2026-12-05",
+    periodStart: "2026-12-01", balanceMinor: "1200000", currency: "TWD",
+    address: "測試物件", unitLabel: null, roomLabel: null };
+  const due = renderB136RentMail(ctx, "https://example.test");
+  assert.ok(due);
+  assert.match(due.subject, /12 月帳單將於/);
+  assert.match(due.text, /測試公司提醒你/);
+  assert.match(due.html, /https:\/\/example\.test\/t\/pay/);
+  assert.doesNotMatch(due.text, /改以 Email/);
+  const late = renderB136RentMail({ ...ctx, kind: "rent_overdue" }, "https://example.test");
+  assert.ok(late);
+  assert.match(late.subject, /12 月帳單已過繳款日/);
+  assert.match(late.text, /請聯絡測試公司。/);
+  for (const invalid of [{ email: null }, { balanceMinor: "0" }, { currency: "USD" }, { locale: "en" }, { kind: "payment_confirmed" }])
+    assert.equal(renderB136RentMail({ ...ctx, ...invalid }, "https://example.test"), null);
+});
+
+test("B136 G4 manager status lists only accepted channels; no-channel is actual absence", async () => {
+ const { b136RentStatus } = await import("./b136-rent-status");
+ const base = { line_sent: false, email_sent: false, line_bound: true, email_present: true, pending: false };
+ assert.deepEqual(b136RentStatus({ ...base, line_sent: true, email_sent: true }),
+  { status: "sent", channels: ["LINE", "Email"], label: "已發送提醒（LINE、Email）" });
+ assert.equal(b136RentStatus({ ...base, line_sent: true })?.label, "已發送提醒（LINE）");
+ assert.equal(b136RentStatus({ ...base, email_sent: true })?.label, "已發送提醒（Email）");
+ assert.deepEqual(b136RentStatus({ ...base, line_bound: false, email_present: false }),
+  { status: "no_channel", channels: [], label: "無法發送提醒：租客未綁定 LINE，也沒有 Email。" });
+ assert.equal(b136RentStatus({ ...base, pending: true })?.label, "");
+ assert.equal(b136RentStatus(base)?.label, "");
+ assert.equal(b136RentStatus(null), null);
+});

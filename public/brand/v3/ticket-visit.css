@@ -1,0 +1,13 @@
+/* Round 13: manager-only visit dialog, scoped to Brand 3.0. */
+html[data-brand-v3] .b095-manager-visit .b095-phone-dialog{margin:12px 0;padding:14px;border:1px solid var(--c-border-strong);border-radius:var(--r-md);background:var(--c-surface)}
+html[data-brand-v3] .b095-manager-visit .b095-phone-confirm{display:flex;align-items:flex-start;gap:10px;padding:12px 0}
+html[data-brand-v3] .b095-manager-visit .b095-phone-actions{display:flex;gap:12px;justify-content:flex-end;margin-top:12px}
+html[data-brand-v3] .b095-manager-visit .v-visit-group{border:0;padding:0;margin:0 0 16px}
+html[data-brand-v3] .b095-manager-visit .v-visit-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(82px,1fr));gap:8px}
+html[data-brand-v3] .b095-manager-visit .v-visit-choice,html[data-brand-v3] .b095-manager-visit .v-token-primary,html[data-brand-v3] .b095-manager-visit .v-case-text{min-height:44px;padding:8px 12px;font:inherit;border-radius:var(--r-sm);background:var(--c-surface);color:var(--c-text);border:1px solid var(--c-border-strong);cursor:pointer}
+html[data-brand-v3] .b095-manager-visit .v-visit-choice[aria-pressed="true"]{border-color:var(--c-primary);outline:2px solid currentColor;outline-offset:-3px}
+html[data-brand-v3] .b095-manager-visit .v-visit-outside{opacity:.6}
+html[data-brand-v3] .b095-manager-visit .v-token-primary{background:var(--c-primary);color:var(--c-on-primary);border-color:var(--c-primary)}
+html[data-brand-v3] .b095-manager-visit .v-case-text{border:0;color:var(--c-primary)}
+html[data-brand-v3] .b095-manager-visit .v-case-input{min-height:44px;display:block;margin:8px 0}
+html[data-brand-v3] .b095-manager-visit .b095-visit-lead{font-weight:600}

@@ -1,5 +1,6 @@
 /** Trusted DB-backed B017 authority. Never accept permissions from request bodies. */
 import type { Client } from "pg";
+import { handoverBeforeDeactivate } from "./b073-offboarding";
 import { svc, svcOn, withClient } from "./db";
 import { FlowError } from "./errors";
 import { b017ManagementEnabled, validateB017Keys } from "./b017-custom-role-policy";
@@ -85,7 +86,7 @@ function governanceError(error: unknown): never {
 }
 
 /** Legacy OFF caller returns false, leaving its original statements intact. */
-export async function changeCustomRoleMember(session: Session, memberId: string, change: { role?: Session["role"]; active?: boolean }) {
+export async function changeCustomRoleMember(session: Session, memberId: string, change: { role?: Session["role"]; active?: boolean; handoverTarget?: string }) {
   const actor = await resolveCustomRoleSession(session);
   if (!actor.customRole) return false;
   if (actor.kind !== "staff" || actor.role !== "admin" || !can(actor, "team.manage")) throw new FlowError("errors.forbidden");
@@ -97,6 +98,13 @@ export async function changeCustomRoleMember(session: Session, memberId: string,
       if (change.active === true) {
         const current = (await client.query<{ status: string }>("SELECT status::text FROM org_members WHERE org_id=$1 AND id=$2", [actor.orgId, memberId])).rows[0];
         if (current && current.status !== "active") await assertSeatAvailableOn(client, actor.orgId, org, false);
+      }
+      if (change.active === false) {
+        await requireEffectivePerm(client, actor, "team.manage");
+        // The existing gateway still owns self/last-admin, session and billing invariants.
+        // Both operations are in this service transaction; a gateway rejection rolls back repairs.
+        const handedOver = await handoverBeforeDeactivate(client, actor, memberId, change.handoverTarget);
+        if (handedOver) await requireEffectivePerm(client, actor, "tickets.update");
       }
       await client.query("SELECT public.b017_change_member($1,$2,$3,$4,$5,$6)",
         [actor.orgId,actor.userId,actor.sessionId,memberId,change.role ?? null,change.active === undefined ? null : change.active ? "active" : "suspended"]);

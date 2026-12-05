@@ -1434,6 +1434,7 @@
  "i_revoke": "撤銷",
  "i_deactivate": "停用",
  "i_deactivate_confirm": "確認停用",
+ "i_offboarding_billing_and_repairs": "這位同事尚有未結案的報修，且為付款負責人。請先移交其中一項，再停用。",
  "i_deactivate_note": "停用後會登出對方所有裝置。請確認後再繼續。",
  "i_confirm_needed": "請先確認，再停用這位成員。",
  "i_cancel": "取消",
