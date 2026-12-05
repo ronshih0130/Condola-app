@@ -29,6 +29,11 @@ const VENDOR_BLOCKERS: readonly VendorBlocker[] = ["no_version", "no_choice", "a
 export type VendorVisit = {
   choice: "home" | "authorised_entry" | null; slots: SlotKind[]; state: VisitState; start: string | null;
   phoneAgreed: boolean; timezone: string; blocker: VendorBlocker | null;
+  /** True only when the separately reviewed V3 slot-agreement schema exists. */
+  autoAgreementSupported?: true;
+  proposalReason?: string | null;
+  priorStart?: string | null;
+  autoSlot?: SlotKind | null;
 };
 /** RV-MGR data. */
 export type StaffVisit = {
@@ -36,9 +41,13 @@ export type StaffVisit = {
   currentSlots: SlotKind[]; state: VisitState; start: string | null; proposedAt: string | null; phoneAgreed: boolean;
   recordedBy: "vendor" | "staff" | null; recordedByName: string | null; recordedAt: string | null; timezone: string;
   blocker: StaffBlocker | null;
+  proposalReason?: string | null;
+  priorStart?: string | null;
+  autoSlot?: SlotKind | null;
 };
 
 export const VENDOR_VISIT_KEYS = ["blocker", "choice", "phoneAgreed", "slots", "start", "state", "timezone"] as const;
+export const VENDOR_VISIT_EXTENDED_KEYS = [...VENDOR_VISIT_KEYS,"proposalReason","priorStart","autoSlot"] as const;
 const STAFF_VISIT_KEYS = ["blocker", "chosenAt", "chosenBy", "choice", "currentSlots", "phoneAgreed", "proposedAt", "recordedAt",
   "recordedBy", "recordedByName", "slots", "start", "state", "timezone"];
 
@@ -54,9 +63,14 @@ const slotList = (value: unknown): SlotKind[] => {
   return kinds.join() === value.join() ? kinds : malformed();
 };
 const choiceOf = (value: unknown) => (value === null || value === "home" || value === "authorised_entry" ? value : malformed());
-const exactKeys = (row: Record<string, unknown>, keys: readonly string[]) => {
-  if (Object.keys(row).sort().join() !== [...keys].sort().join()) malformed();
-};
+const sameKeys = (row: Record<string, unknown>, keys: readonly string[]) => Object.keys(row).sort().join() === [...keys].sort().join();
+function details(row: Record<string, unknown>, state: VisitState, phoneAgreed: boolean, allowWaitingReason=false) {
+  const proposalReason=text(row.proposalReason), priorStart=time(row.priorStart), autoSlot=row.autoSlot;
+  if (proposalReason!==null && ((state!=="question" && !(allowWaitingReason&&state==="waiting")) || [...proposalReason].length>500 || CONTROL.test(proposalReason))) malformed();
+  if ((state==="waiting")!==(priorStart!==null)) malformed();
+  if (autoSlot!==null && (state!=="agreed" || phoneAgreed || !SLOTS.includes(autoSlot as SlotKind))) malformed();
+  return {proposalReason,priorStart,autoSlot:autoSlot as SlotKind|null};
+}
 const object = (raw: unknown): Record<string, unknown> =>
   (raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : malformed());
 const stateOf = (value: unknown) => (STATES.includes(value as VisitState) ? value as VisitState : malformed());
@@ -66,20 +80,23 @@ const startFits = (state: VisitState, start: string | null) =>
 /** Strict decode of app.b095_vendor_visit; any other key or value is a read failure (G-ERR, never a guess). */
 export function parseVendorVisit(raw: unknown): VendorVisit {
   const row = object(raw);
-  exactKeys(row, VENDOR_VISIT_KEYS);
+  const extended=sameKeys(row,VENDOR_VISIT_EXTENDED_KEYS);
+  if(!extended&&!sameKeys(row,VENDOR_VISIT_KEYS))malformed();
   const state = stateOf(row.state), start = time(row.start);
   startFits(state, start);
   if (typeof row.phoneAgreed !== "boolean" || (row.phoneAgreed && state !== "agreed")) malformed();
   if (typeof row.timezone !== "string" || !row.timezone) malformed();
   if (row.blocker !== null && !VENDOR_BLOCKERS.includes(row.blocker as VendorBlocker)) malformed();
   return { choice: choiceOf(row.choice), slots: slotList(row.slots), state, start, phoneAgreed: row.phoneAgreed as boolean,
-    timezone: row.timezone as string, blocker: row.blocker as VendorBlocker | null };
+    timezone: row.timezone as string, blocker: row.blocker as VendorBlocker | null,
+    ...(extended?details(row,state,row.phoneAgreed as boolean):{}) };
 }
 
 /** Strict decode of app.b095_staff_visit. */
 export function parseStaffVisit(raw: unknown): StaffVisit {
   const row = object(raw);
-  exactKeys(row, STAFF_VISIT_KEYS);
+  const extended=sameKeys(row,[...STAFF_VISIT_KEYS,"proposalReason","priorStart","autoSlot"]);
+  if(!extended&&!sameKeys(row,STAFF_VISIT_KEYS))malformed();
   const state = stateOf(row.state), start = time(row.start);
   startFits(state, start);
   const recordedBy = row.recordedBy;
@@ -92,6 +109,7 @@ export function parseStaffVisit(raw: unknown): StaffVisit {
     chosenBy: text(row.chosenBy), currentSlots: slotList(row.currentSlots), state, start, proposedAt: time(row.proposedAt),
     phoneAgreed: row.phoneAgreed as boolean, recordedBy: recordedBy as StaffVisit["recordedBy"], recordedByName: text(row.recordedByName),
     recordedAt: time(row.recordedAt), timezone: row.timezone as string, blocker: row.blocker as StaffBlocker | null,
+    ...(extended?details(row,state,row.phoneAgreed as boolean,true):{}),
   };
 }
 
@@ -134,6 +152,28 @@ export function parseStaffPhoneInput(value: unknown): StaffPhoneInput | null {
   return rest ? { ...rest, ticketId: v.ticketId } : null;
 }
 
+/** The public route wire shapes are deliberately separate from gateway inputs. */
+function wireObject(value:unknown):Record<string,unknown>|null{
+ return value&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,unknown>:null;
+}
+export function parseVendorProposeBody(value:unknown):{token:string;input:ProposeInput}|null{
+ const v=wireObject(value);
+ if(!v||!keysWithin(v,["token","requestId","start","reason"])||typeof v.token!=="string"||!vendorTokenAcceptable(v.token))return null;
+ const input=parseProposeInput({requestId:v.requestId,start:v.start,reason:v.reason??null});
+ return input?{token:v.token,input}:null;
+}
+export function parseVendorPhoneBody(value:unknown):{token:string;input:PhoneInput}|null{
+ const v=wireObject(value);
+ if(!v||!keysWithin(v,["token","requestId","start","confirmed"])||v.confirmed!==true||typeof v.token!=="string"||!vendorTokenAcceptable(v.token))return null;
+ const input=parsePhoneInput({requestId:v.requestId,start:v.start});
+ return input?{token:v.token,input}:null;
+}
+export function parseStaffPhoneBody(value:unknown):StaffPhoneInput|null{
+ const v=wireObject(value);
+ return !v||!keysWithin(v,["ticketId","requestId","start","confirmed"])||v.confirmed!==true
+  ?null:parseStaffPhoneInput({ticketId:v.ticketId,requestId:v.requestId,start:v.start});
+}
+
 export function sqlState(error: unknown): string | undefined {
   return (error as { code?: string }).code ?? (error as { cause?: { code?: string } }).cause?.code;
 }
@@ -168,9 +208,12 @@ async function gateway(run: () => Promise<unknown>, denied: FlowError): Promise<
 /** null: OFF, not admitted, not accepted, closed or work not allowed (the page 404s, as for an unknown link). */
 export async function loadVendorVisit(token: string): Promise<VendorVisit | null> {
   if (!vendorTokenAcceptable(token)) return null;
-  const raw = await svc(null, async client => (await client.query<{ r: unknown }>(
-    "SELECT app.b095_vendor_visit($1,$2) AS r", [hashVendorToken(token), brandV2Enabled()])).rows[0]?.r ?? null);
-  return raw === null ? null : parseVendorVisit(raw);
+  const row = await svc(null, async client => (await client.query<{ r: unknown; b118_installed: boolean }>(
+    "SELECT app.b095_vendor_visit($1,$2) AS r, to_regprocedure('app.b118_slot_match(uuid,uuid,timestamptz)') IS NOT NULL AS b118_installed",
+    [hashVendorToken(token), brandV2Enabled()])).rows[0]);
+  if (row?.r == null) return null;
+  const parsed = parseVendorVisit(row.r);
+  return row.b118_installed === true ? { ...parsed, autoAgreementSupported: true } : parsed;
 }
 
 /** 送出時間 (VEN-27-AC2). Throws FlowError("errors.notFound") when the bearer is not admitted (nothing written). */

@@ -88,29 +88,45 @@ test("PLT-57-AC3 own staff switches and both company/tenant switches are honoure
   }
 });
 
-test("PLT-57-AC3 planning picks LINE exclusively, including a linked tenant without email", () => {
-  for (const email of [null, "tenant@example.test"]) {
+test("G4 B-136 plans both available rent channels independently; lease expiry is unchanged", () => {
+  for (const email of [null, " tenant@example.test "]) {
     const linked = [{ ...recipients[0], email, lineLinked: true }];
-    const plans = [...planV3TenantLeaseReminders(lease, "2026-12-01", linked),
-      ...planV3TenantRentReminders(bill, "2026-12-02", linked), ...planV3TenantRentReminders(bill, "2026-12-06", linked)];
-    assert.equal(plans.length, 3);
-    assert.ok(plans.every(plan => plan.channel === "line" && plan.email === null));
+    const leasePlans = planV3TenantLeaseReminders(lease, "2026-12-01", linked);
+    assert.deepEqual(leasePlans.map(plan => [plan.channel, plan.email]), [["line", null]]);
+    for (const day of ["2026-12-02", "2026-12-06"]) {
+      const plans = planV3TenantRentReminders(bill, day, linked);
+      assert.deepEqual(plans.map(plan => [plan.channel, plan.email]),
+        email ? [["line", null], ["email", "tenant@example.test"]] : [["line", null]]);
+      assert.equal(new Set(plans.map(plan => plan.occurrenceKey)).size, 1);
+      assert.equal(new Set(plans.map(plan => plan.dispatchKey)).size, plans.length);
+    }
   }
-  assert.deepEqual(planV3TenantRentReminders(bill, "2026-12-02", [{ ...recipients[0], lineLinked: null }]), []);
-  assert.deepEqual(planV3TenantRentReminders(bill, "2026-12-02", [{ ...recipients[0], email: null }]), []);
+  for (const day of ["2026-12-02", "2026-12-06"]) {
+    assert.deepEqual(planV3TenantRentReminders(bill, day, recipients).map(plan => plan.channel), ["email"]);
+    assert.deepEqual(planV3TenantRentReminders(bill, day, [{ ...recipients[0], lineLinked: null }]), []);
+    assert.deepEqual(planV3TenantRentReminders(bill, day, [{ ...recipients[0], email: null }]), []);
+    assert.deepEqual(planV3TenantRentReminders(bill, day, [{ ...recipients[0], email: "   " }]), []);
+  }
 });
 
 test("PLT-57-AC3 staged bill intents have only two stable keys across replay, due-date edits and channel changes", () => {
   // An in-memory capture proves the key contract only, NOT production max-two or DB concurrency.
   const captured = new Map<string, string>();
+  const dispatches = new Map<string, string>();
   for (const dueDate of ["2026-12-05", "2026-12-10"]) for (const lineLinked of [true, false])
     for (let day = -10; day <= 10; day++) {
       const plans = planV3TenantRentReminders({ ...bill, dueDate }, dateAfter(dueDate, day),
         [{ ...recipients[0], lineLinked }, { ...recipients[0], lineLinked }]);
-      for (const plan of plans) if (!captured.has(plan.occurrenceKey)) captured.set(plan.occurrenceKey, plan.kind);
+      for (const plan of plans) {
+        if (!captured.has(plan.occurrenceKey)) captured.set(plan.occurrenceKey, plan.kind);
+        dispatches.set(plan.dispatchKey, plan.channel);
+      }
     }
   assert.equal(captured.size, 2);
   assert.deepEqual([...captured.values()], ["rent_due_tenant", "rent_overdue_tenant"]);
+  assert.equal(dispatches.size, 4);
+  assert.equal([...dispatches.values()].filter(channel => channel === "line").length, 2);
+  assert.equal([...dispatches.values()].filter(channel => channel === "email").length, 2);
 });
 
 test("PLT-57-AC1 planned links are absolute and point to the corresponding page", () => {
