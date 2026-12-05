@@ -67,6 +67,8 @@ async function resend(sourceId: string, session = admin()) {
 
 test.before(async () => {
   await resetAndSeed();
+  // #324: existing co-tenant-positive cases are explicit ON in this disposable fixture only.
+  await query(`UPDATE organizations SET feature_flags=feature_flags || '{"cotenant_portal_invite":true}'::jsonb WHERE id=$1`, [ORG_ID]);
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => { throw new Error("External HTTP forbidden in B-005 S2a tests"); };
   test.after(() => { globalThis.fetch = originalFetch; });
@@ -236,4 +238,26 @@ test("MGT-160-AC1 owner card reader: the seeded owner without a pending invitati
   await issuePortalInvite(admin(), { kind: "owner", contactId: owner, pageId: owner }, origin);
   const card = await inviteCardV3(staff(USERS.manager, "manager"), { kind: "owner", contactId: owner });
   assert.equal(card?.state === "pending" && card.to, "o***@local.test");
+});
+
+test("#324 explicit OFF/missing/malformed opt-in leaves synthetic co-tenant issue and resend write-free", async () => {
+  for (const flag of [false, null, "true"]) {
+    await query(`UPDATE organizations SET feature_flags=(feature_flags-'cotenant_portal_invite')
+      || jsonb_strip_nulls(jsonb_build_object('cotenant_portal_invite',$2::jsonb)) WHERE id=$1`,
+      [ORG_ID, JSON.stringify(flag)]);
+    try {
+      const contact = await party("co_tenant");
+      const auditBefore = (await query<{ n: string }>("SELECT count(*)::text n FROM audit_log WHERE org_id=$1", [ORG_ID])).rows[0].n;
+      assert.equal(await errorOf(() => issue(contact)), "errors.portalMismatch");
+      assert.equal(await pendingId(contact), undefined);
+      assert.equal((await query<{ n: string }>("SELECT count(*)::text n FROM audit_log WHERE org_id=$1", [ORG_ID])).rows[0].n, auditBefore);
+      const source = await rawInvite(contact);
+      await resendOn();
+      assert.equal(await resend(source), "unavailable");
+      assert.equal((await query<{ n: string }>("SELECT count(*)::text n FROM app.b005_resend_requests WHERE source_id=$1", [source])).rows[0].n, "0");
+    } finally {
+      await resendOn(false);
+      await query(`UPDATE organizations SET feature_flags=feature_flags || '{"cotenant_portal_invite":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+    }
+  }
 });
