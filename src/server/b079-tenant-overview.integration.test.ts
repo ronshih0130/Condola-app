@@ -304,3 +304,51 @@ test("Codex code r1 SHOULD: 21 open repairs count as 21; the overview lists the 
   const strip = await context()(f.staff.manager, f.lease, { enabled }) as Overview & { repairs?: { open: number } };
   assert.equal(strip.repairs!.open, 21, "B079-RED-COUNT context strip count");
 });
+
+test("MGT-140 mounted caller projection: authorized loading reach matches real manager/accountant sections; denied and OFF never announce reach", async () => {
+  const f = await fixture(), other = await fixture();
+  const load = async (s: Session, contactId: string, isOn = enabled) => {
+    const announced: reader.OverviewReach[] = [];
+    const result = await overview()(s, contactId, { enabled: isOn, onReach: reach => announced.push({ ...reach }) });
+    return { result, announced };
+  };
+  for (const role of ["admin", "manager", "accountant"] as const) {
+    const { result, announced } = await load(f.staff[role], f.tenant);
+    const staff = role !== "accountant";
+    assert.deepEqual(announced, [{ contact: staff, lease: true, payments: true, repairs: staff, messages: staff }]);
+    assert.equal(result.state, "ready");
+    if (result.state !== "ready") assert.fail();
+    assert.equal(result.lease?.state, "ready");
+    if (result.lease?.state !== "ready") assert.fail();
+    assert.equal(result.lease.leases[0].rentFrequency, "monthly");
+    assert.equal(result.contact?.phoneHistory, undefined);
+    if (staff) {
+      assert.equal(result.messages?.state, "ready");
+      if (result.messages?.state !== "ready" || !result.messages.latest) assert.fail();
+      // The fixture org uses UTC; the projected display timestamp must derive from the actual message instant.
+      const latest = result.messages.latest;
+      assert.equal(latest.localDate, latest.at.slice(0, 10));
+      assert.equal(latest.localTime, latest.at.slice(11, 16));
+    }
+  }
+  // Reuse the existing phone-history admission: both existing directory flags plus contact reach.
+  await db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"tenant_directory_edit\":true}'::jsonb WHERE id=$1", [f.org]);
+  await db.query(`INSERT INTO platform_settings(key,value) VALUES('tenant_directory_edit',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
+    ON CONFLICT(key) DO UPDATE SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text))`, [f.org]);
+  const manager = await load(f.staff.manager, f.tenant);
+  if (manager.result.state !== "ready") assert.fail();
+  assert.equal(manager.result.contact?.phoneHistory, true);
+  const accountant = await load(f.staff.accountant, f.tenant);
+  if (accountant.result.state !== "ready") assert.fail();
+  assert.equal(accountant.result.contact, undefined);
+  for (const [s, contactId, flag, expected] of [
+    [f.staff.maintenance, f.tenant, enabled, "forbidden"], [other.staff.admin, f.tenant, enabled, "not_found"],
+    [{ ...f.staff.admin, kind: "tenant", role: null } as Session, f.tenant, enabled, "forbidden"],
+    [{ ...f.staff.admin, role: null } as Session, f.tenant, enabled, "forbidden"],
+    [f.staff.admin, f.tenant, async () => false, "off"],
+  ] as const) {
+    const { result, announced } = await load(s, contactId, flag);
+    assert.equal(result.state, expected);
+    assert.deepEqual(announced, []);
+  }
+});
