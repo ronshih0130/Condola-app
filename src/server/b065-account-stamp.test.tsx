@@ -35,6 +35,29 @@ test("account stamp presentation distinguishes real none, immutable valid genera
   assert.equal(parseAccountStampRequest({ requestId: "bad" }), null);
 });
 
+test("VEN-18 account stamp history shows the approved empty state when no displayable generated consents remain", () => {
+  const uploaded = { version: 1, source: "uploaded", sha256: "b".repeat(64), kind: "adopted_upload", consentedAt: "2026-12-01T00:00:00Z" } as const;
+  const invalid = { version: 2, source: "generated", sha256: digest, kind: "consented", consentedAt: "invalid" } as const;
+  for (const consents of [[uploaded], [invalid], [uploaded, invalid]]) {
+    const view = accountStampPresentation({ ...generated, consents });
+    assert.equal(view.state, "generated");
+    if (view.state !== "generated") throw new Error("expected generated");
+    assert.deepEqual(view.history, []);
+    assert.equal(view.emptyHistory, true);
+    const html = renderToStaticMarkup(<AccountStamp locale="zh-TW" view={view}/>);
+    assert.match(html, /同意紀錄/);
+    assert.match(html, /尚無同意紀錄；取得同意前，無法使用此印章開立收據。/);
+    assert.doesNotMatch(html, /已同意使用系統產生的印章開立收據/);
+  }
+  const view = accountStampPresentation({ ...generated, consents: [uploaded, invalid, { ...invalid, consentedAt: "2026-12-01T00:00:00Z" }] });
+  assert.equal(view.state, "generated");
+  if (view.state !== "generated") throw new Error("expected generated");
+  const html = renderToStaticMarkup(<AccountStamp locale="zh-TW" view={view}/>);
+  assert.match(html, /已同意使用系統產生的印章開立收據/);
+  assert.match(html, /2026-12-01 08:00/);
+  assert.doesNotMatch(html, /尚無同意紀錄/);
+});
+
 test("stale-only retry re-admits same org and reuses client request ID; covered outcomes preserve writer limits", async () => {
   const refreshed = { ...none, inputsSha256: "b".repeat(64) };
   const calls: string[] = []; const writes: (StampArtInput & {requestId: string})[] = [];

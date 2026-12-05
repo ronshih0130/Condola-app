@@ -20,7 +20,7 @@ export function accountStampPresentation(view: StampView): AccountStampPresentat
     return at ? [at] : [];
   });
   return { state: "generated", image: `data:image/svg+xml;base64,${Buffer.from(svg, "utf8").toString("base64")}`,
-    sha256: view.current.sha256, history, emptyHistory: view.consents.length === 0 };
+    sha256: view.current.sha256, history, emptyHistory: history.length === 0 };
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

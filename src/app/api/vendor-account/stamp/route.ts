@@ -20,6 +20,7 @@ export async function POST(request: Request) {
   const admit = async () => {
     const access = await vendorWorkbenchAccess(credential, org);
     if (access.state !== "on") return null;
+    // P1 SQL app.b065_stamp_account (20261118110000_b065_stamp.sql) requires the latest issuer type to be exempt_business (42501 otherwise).
     return { orgId: access.scope.orgId, view: await vendorStampView(credential, access.scope.orgId) };
   };
   let admitted;
