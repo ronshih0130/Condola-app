@@ -425,7 +425,7 @@ test("B-088 reader: times and states only; other leases' ids omitted; flag OFF â
     finally { await c.query("ROLLBACK"); await c.end(); }
   })());
   assert.equal(raw.length, 1, "the other lease's ticket is silently omitted");
-  assert.deepEqual(Object.keys(raw[0]).sort(), ["appointment_id", "choice", "chosen_at", "current_slots", "end", "slots", "start", "state", "ticket_id", "timezone"]);
+  assert.deepEqual(Object.keys(raw[0]).sort(), ["appointment_id", "auto_slot", "choice", "chosen_at", "current_slots", "end", "phone_agreed", "proposal_reason", "slots", "start", "state", "ticket_id", "timezone"]);
   // The entire projection must equal the admitted synthetic facts, not just have permitted keys.
   // A short decimal substring such as "100" is not proof of an estimate amount: a legitimate generated UUID
   // or timestamp can contain it. Check the exact allowed values and keep the distinct private identifiers.
@@ -444,6 +444,8 @@ test("B-088 reader: times and states only; other leases' ids omitted; flag OFF â
     ticket_id: ticket, choice: "home", chosen_at: new Date(chosen.occurred_at).toISOString(),
     slots: ["weekend"], current_slots: ["weekend"], state: "question", appointment_id: appointmentId,
     start: P1.start, end: P1.end, timezone: "Asia/Taipei",
+    // This uses the existing legacy proposal fixture, not the new auto-slot or phone-confirmation writer.
+    proposal_reason: null, phone_agreed: false, auto_slot: null,
   });
   assert.ok(!Object.values(raw[0]).some(value => value === 100 || value === "100"), "estimate amount not projected");
   const json = JSON.stringify(raw);
