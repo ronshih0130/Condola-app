@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
 import { brandTenants, TENANTS_ADMISSION_SQL as ADMIT, TENANTS_SUMMARY_SQL as SUMMARY, TENANTS_LIST_SQL as LIST, type TenantsInput } from "./b3-tenants";
-import { readInvitedRoster } from "./b116-invited-roster";
+import { INVITED_LIST_SQL, INVITED_SUMMARY_SQL, readInvitedRoster } from "./b116-invited-roster";
 import { searchTenants } from "./queries";
 import { tenantDirectory } from "./tenant-directory";
 import { governCustomRole } from "./b017-custom-role-governance";
@@ -327,4 +327,79 @@ test("B116 current invited-roster exact same-company invitation lifecycle, count
   assert.equal(found.total,3);assert.equal(found.waitingOlderThan3d,2);assert.equal(found.filteredCount,1);assert.deepEqual(found.rows.map(x=>x.id),[fresh]);
   await db.query("UPDATE invitations SET status='accepted',accepted_at=clock_timestamp(),accepted_by=$2 WHERE id=$1",[oldInvite.id,f.staff.admin.userId]);
   checkRows(await roster(f.staff.manager),[{id:fresh,at:freshInvite.created_at},{id:co,at:coInvite.created_at}],1);
+});
+
+// MGT-153, CoS deputy 2026-12-04: the lease status and its own valid unaccepted invitation
+// jointly determine eligibility. Every status gets a separate lease, contact and space.
+const rosterLeaseStatuses = ["draft", "pending_signature", "active", "ended", "terminated", "cancelled"] as const;
+async function rosterLease(f: Fixture, status: typeof rosterLeaseStatuses[number], n: number, invite = true) {
+  const unit = (await db.query<{id:string}>(`INSERT INTO units(org_id,property_id,label,rental_mode)
+    VALUES($1,$2,$3,'whole_unit') RETURNING id::text`, [f.org,f.property,`Roster ${n}`])).rows[0].id;
+  const lease = (await db.query<{id:string}>(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
+    VALUES($1,$2,$3,$3,$4::lease_status,'imported','2030-01-01','2031-01-01','USD',0) RETURNING id::text`, [f.org,f.property,unit,status])).rows[0].id;
+  const id = await contact({...f,lease},n);
+  if (invite) await db.query(`INSERT INTO invitations(org_id,kind,contact_id,lease_id,email,code_hash,status,expires_at,invited_by,created_at)
+    VALUES($1,'tenant',$2,$3,$4,$5,'pending',now()+interval '3 days',$6,now()-interval '4 days')`,
+    [f.org,id,lease,`${randomUUID()}@example.test`,randomUUID().replace(/-/g,"").padEnd(64,"0"),f.staff.admin.userId]);
+  return {id,leaseId:lease};
+}
+
+test("B116/MGT-153: exact six-status lease scope with valid pending invites on every lease", async()=>{
+  const f = await fixture();
+  const expected = [];
+  for (const [n,status] of rosterLeaseStatuses.entries()) {
+    const row = await rosterLease(f,status,300+n);
+    if (status === "draft" || status === "pending_signature" || status === "active") expected.push(row);
+  }
+  // An eligible lease without an invitation is not pending, even if the contact has no LINE link.
+  await rosterLease(f,"active",306,false);
+  const enabled = {v3:async()=>true,itemGate:async()=>true};
+  for (const role of ["admin","manager"] as const) {
+    const r = await readInvitedRoster(f.staff[role],{},enabled);
+    if (r.state !== "ready") assert.fail(`roster ${r.state}`);
+    assert.equal(r.total,3);
+    assert.equal(r.waitingOlderThan3d,3);
+    assert.equal(r.filteredCount,3);
+    assert.deepEqual(r.rows.map(({id,leaseId})=>({id,leaseId})),expected);
+    assert.equal(r.nextCursor,null);
+    for (const [n,status] of rosterLeaseStatuses.entries()) {
+      const found = await readInvitedRoster(f.staff[role],{q:`Roster ${300+n}`},enabled);
+      if (found.state !== "ready") assert.fail(`${status}: roster ${found.state}`);
+      const included = status === "draft" || status === "pending_signature" || status === "active";
+      assert.equal(found.total,3,status);
+      assert.equal(found.waitingOlderThan3d,3,status);
+      assert.equal(found.filteredCount,included?1:0,status);
+      assert.deepEqual(found.rows.map(({id,leaseId})=>({id,leaseId})),included?[expected[n]]:[],status);
+    }
+  }
+});
+
+test("B116/MGT-153: selected-org roster isolation and anonymous SQL denial", async()=>{
+  const f = await fixture(), other = await fixture();
+  const local = await rosterLease(f,"draft",401), foreign = await rosterLease(other,"active",402);
+  const enabled = {v3:async()=>true,itemGate:async()=>true};
+  for (const [org,expected] of [[f,local],[other,foreign]] as const) {
+    const r = await readInvitedRoster(org.staff.manager,{},enabled);
+    if (r.state !== "ready") assert.fail(`roster ${r.state}`);
+    assert.equal(r.total,1);
+    assert.equal(r.waitingOlderThan3d,1);
+    assert.equal(r.filteredCount,1);
+    assert.deepEqual(r.rows.map(({id,leaseId})=>({id,leaseId})),[expected]);
+  }
+  assert.deepEqual(await readInvitedRoster({...f.staff.manager,orgId:other.org,liveOrgId:other.org},{},enabled),{state:"forbidden"});
+  // Independently verify database RLS with authenticated local staff and a foreign-org filter.
+  await tx(f.staff.manager.userId,async client=>{
+    const own = (await client.query(INVITED_SUMMARY_SQL,[f.org,null])).rows[0];
+    assert.deepEqual(own,{total:1,waitingOlderThan3d:1,filteredCount:1,malformed:false});
+    const denied = (await client.query(INVITED_SUMMARY_SQL,[other.org,null])).rows[0];
+    assert.deepEqual(denied,{total:0,waitingOlderThan3d:0,filteredCount:0,malformed:false});
+    assert.deepEqual((await client.query(INVITED_LIST_SQL,[other.org,null,null,null,51])).rows,[]);
+  },{orgId:f.org,environment:"live"},{readOnly:true});
+  for (const [sql,args] of [[INVITED_SUMMARY_SQL,[f.org,null]],[INVITED_LIST_SQL,[f.org,null,null,null,51]]] as const) {
+    await db.query("BEGIN");
+    try {
+      await db.query("SET LOCAL ROLE anon");
+      await assert.rejects(db.query(sql,[...args]),(error:unknown)=>(error as {code?:string}).code === "42501");
+    } finally { await db.query("ROLLBACK"); }
+  }
 });

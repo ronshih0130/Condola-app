@@ -20,8 +20,8 @@ type Deps = { /** Trusted selected-org server flag provider; never a request arg
 export const INVITED_PAGE_SIZE = 50;
 
 // The approved bounded prep uses #433's exact non-lock primary/co-tenant predicate. Keep this in parity with
-// portalTenantPartyAllowedOn; the unmerged #433 parent is pinned. Draft/current-status convention still needs PE
-// host confirmation; terminal leases never become current due to a stale invite. No LINE/account readiness inference.
+// portalTenantPartyAllowedOn. CoS deputy 2026-12-04 (MGT-153): draft, pending_signature and active qualify;
+// ended, terminated and cancelled never qualify, even with a valid pending invite. No LINE/delivery inference.
 export const B116_PARTY_PREDICATE = `EXISTS (SELECT 1 FROM lease_parties lp JOIN organizations o ON o.id=lp.org_id
   WHERE lp.org_id=i.org_id AND lp.lease_id=i.lease_id AND lp.contact_id=i.contact_id
     AND (lp.role='primary' OR (lp.role='co_tenant' AND o.feature_flags->'cotenant_portal_invite'='true'::jsonb)))`;
