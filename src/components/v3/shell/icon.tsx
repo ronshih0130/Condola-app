@@ -11,6 +11,7 @@ const paths = {
   more: "M5 12h.01M12 12h.01M19 12h.01",
   bell: "M6 16V11a6 6 0 1112 0v5l2 2H4zM10 20h4",
   chat: "M4 5h16v11H9l-5 4z",
+  search: "M10 3a7 7 0 100 14 7 7 0 000-14zm5 12l6 6",
   user: "M12 12a4 4 0 100-8 4 4 0 000 8zM4 21c1-4 4-6 8-6s7 2 8 6",
 };
 export function ShellIcon({ name }: { name: keyof typeof paths }) {
