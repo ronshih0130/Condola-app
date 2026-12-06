@@ -320,6 +320,27 @@ test("PLT-55 AC1: proxy acceptance renders the approved vendor result and preser
  assert.equal(new URL(vendorLanding(opened).location, "https://example.invalid").pathname, "/vendor-account/jobs/" + id);
 });
 
+// Spec-Change: J7 step 5 (OWN-29, MGT-26)
+test("J7: report versions are one bell-only kind; the alternate title and place are not kinds", async () => {
+ const { B120_CENTER_KINDS } = await import("./notification-center");
+ const { eventMail } = await import("./b129-email-copy");
+ assert.ok(B120_CENTER_KINDS.includes("report_version_recorded"));
+ assert.equal(b120Copy.report_version_recorded, "{month} 月月報已出");
+ assert.equal(b120Copy.report_version_updated, "{month} 月月報已更新");
+ assert.equal(b120Copy.reportPlaceMany, "{n} 個物件");
+ const vars = { month: "10", version_no: "2", n: "3" };
+ for (const kind of ["report_version_recorded", "report_version_updated", "reportPlaceMany"]) {
+  const report = { ...ctx, kind, persona: "owner" as const, destination: "/o/statements?month=2026-10", vars };
+  assert.equal(handoffContent(report), null);
+  assert.equal(eventMail({ ...report, name: "測試屋主", url: "https://example.invalid" + report.destination }), null);
+  if (kind !== "report_version_recorded") {
+   assert.ok(!(B120_CENTER_KINDS as readonly string[]).includes(kind));
+   assert.equal(renderB120Copy(kind, "zh-TW", vars), null);
+   assert.equal(b120Message(kind, "zh-TW", vars), null);
+  }
+ }
+});
+
 test("B-119 B4: all notice replacement bodies pin the exact latest prior prosrc", () => {
  const file = "20261208090000_b119_vendor_notice.sql";
  const notice = readFileSync("supabase/migrations/" + file, "utf8");

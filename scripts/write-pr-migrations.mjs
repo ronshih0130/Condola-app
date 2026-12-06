@@ -22,6 +22,10 @@ const added = {
     addOnly: false,
     reason: "B-119 B1 / MGT-152-AC4-AC6, CoS 12/05: new default-OFF org flag vendor_proxy_acceptance, two private immutable tables (proxy events, request receipts), new nullable/defaulted provenance columns and a guard trigger on the B-105 decision table, and a replacement of app.b105_vendor_decide that adds only the Q-M2 supersede branch. No backfill, no flag activation, no outbound delivery.",
   },
+  "supabase/migrations/20261209090000_j7_report_notice.sql": {
+    addOnly: false,
+    reason: "J7 step 5 / OWN-29, MGT-26: extend B-120 handoff and bell kind/source checks for an owner report bell row, replace hash-pinned B-120 producers and center readers, add three internal no-grant helpers, and hook owner report issue and version inserts. Bell only (no delivery row, no LINE or Email); reuse current flags; no backfill, flag activation or privilege change.",
+  },
   "supabase/migrations/20261208100000_b119_vendor_read.sql": {
     addOnly: false,
     reason: "B-119 B4 / MGT-152-AC4: replace the hash-pinned app.b105_vendor_case read to add a `proxy` date only while a staff-proxy acceptance is in force; no new privilege, flag or backfill.",
