@@ -149,7 +149,7 @@ async function runLinePortal(config, sdk) {
     }
     async function verifyPassword(form) {
       return post("/api/line/reauth", { orgId: config.orgId, persona: config.persona,
-        password: form.elements.password.value, secondFactor: form.elements.secondFactor.value });
+        password: form.elements.password?.value, secondFactor: form.elements.secondFactor?.value });
     }
     const form = document.getElementById("line-confirm");
     let busy = false;
@@ -183,17 +183,25 @@ async function runLinePortal(config, sdk) {
           return once(async () => {
             if (!form.elements.consent.checked) return;
             const result = await post(config.purpose === "invite" ? "/api/line/invites/accept" : "/api/line/bind", {
-              flow: config.flow, password: form.elements.password.value,
-              secondFactor: form.elements.secondFactor.value, consentTextKey: "line.binding.v1",
+              flow: config.flow, password: form.elements.password?.value,
+              secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1",
             });
-            form.elements.password.value = "";
-            form.elements.secondFactor.value = "";
+            if (form.elements.password) form.elements.password.value = "";
+            if (form.elements.secondFactor) form.elements.secondFactor.value = "";
             await confirmSession();
             next(result.next || (config.persona === "tenant" ? "/t" : config.persona === "owner" ? "/o/statements" : "/vendor-account"));
           });
         };
         const submit = document.getElementById("line-submit");
-        if (submit) submit.disabled = false;
+        if (submit) {
+          if (config.purpose === "invite" && config.joinWithoutCredentials) {
+            // R38-LINE-NEW / hub #324: tapping join is never consent.
+            const consent = form.elements.consent;
+            const syncConsent = () => { submit.disabled = !consent.checked; };
+            consent.onchange = syncConsent;
+            syncConsent();
+          } else submit.disabled = false;
+        }
         return;
       }
       if (config.flow) { startOAuth(config.flow); return; }
@@ -218,6 +226,12 @@ async function runLinePortal(config, sdk) {
         liff.login({ redirectUri: config.unified ? unifiedRedirect(config) : `${location.origin}${location.pathname}?${context}${handoffReturnPath(config.persona, config.returnPath) ? "&next=" + encodeURIComponent(config.returnPath) : ""}` });
         return;
       }
+      if (config.lineJoin && config.purpose === "invite" && !config.verified) {
+        await post("/api/line/session", { flow: config.flow, idToken: liff.getIDToken() });
+        // Re-render only after this proof-bound flow has verified LINE. No account hints in the URL.
+        location.assign(config.unified ? unifiedRedirect(config) : location.pathname + "?flow=" + encodeURIComponent(config.flow));
+        return;
+      }
       if (["invite", "bind", "manage"].includes(config.purpose)) {
         form.onsubmit = event => {
           event.preventDefault();
@@ -234,11 +248,11 @@ async function runLinePortal(config, sdk) {
               handle = flow.flow;
             }
             const result = await post(config.purpose === "invite" ? "/api/line/invites/accept" : "/api/line/bind", {
-              flow: handle, idToken: liff.getIDToken(), password: form.elements.password.value,
-              secondFactor: form.elements.secondFactor.value, consentTextKey: "line.binding.v1",
+              flow: handle, idToken: liff.getIDToken(), password: form.elements.password?.value,
+              secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1",
             });
-            form.elements.password.value = "";
-            form.elements.secondFactor.value = "";
+            if (form.elements.password) form.elements.password.value = "";
+            if (form.elements.secondFactor) form.elements.secondFactor.value = "";
             await confirmSession();
             next(result.next || (config.persona === "tenant" ? "/t" : config.persona === "owner" ? "/o/statements" : "/vendor-account"));
           });

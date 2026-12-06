@@ -9,7 +9,8 @@ import { staffInviteHeaders } from "../lib/staff-invite";
 
 function failure(error: unknown, session: Session) {
   const status = error instanceof FlowError && error.key === "errors.forbidden" ? 403
-    : error instanceof FlowError && error.key === "errors.notFound" ? 404 : 400;
+    : error instanceof FlowError && error.key === "errors.notFound" ? 404
+    : error instanceof FlowError && error.key === "errors.unitInviteUnavailable" ? 409 : 400;
   // No error object, SQL message, token, or submitted input is logged/reflected.
   return Response.json({ error: makeT(session.locale)("errors.generic") }, { status, headers: staffInviteHeaders });
 }

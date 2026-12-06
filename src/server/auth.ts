@@ -1269,10 +1269,10 @@ function portalBindError(error: unknown) {
   return null;
 }
 
-/** Create the login and set its password inside one savepoint so a taken email rolls both back. */
+/** Insert-only login provisioning in one savepoint. PLT-59 passes null for a passwordless LINE account. */
 export async function provisionAcceptedLogin(
   client: Client,
-  input: { email: string; name: string; phone: string | null; password: string },
+  input: { email: string; name: string; phone: string | null; password: string | null },
 ) {
   await client.query(`SAVEPOINT portal_accept_user`);
   try {
@@ -1284,7 +1284,7 @@ export async function provisionAcceptedLogin(
     await client.query(`RESET ROLE`);
     await client.query(
       `UPDATE auth.users
-          SET encrypted_password = crypt($2, gen_salt('bf')),
+          SET encrypted_password = CASE WHEN $2::text IS NULL THEN NULL ELSE crypt($2, gen_salt('bf')) END,
               email_confirmed_at = coalesce(email_confirmed_at, now()),
               updated_at = now()
         WHERE id = $1`,
