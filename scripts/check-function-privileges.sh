@@ -1683,6 +1683,29 @@ else
 fi
 echo "privilege gate: ${mode}"
 
+# DR-1 app-schema functions are outside the public RPC scan: exact ACL matrix.
+psql -X "$scratch_url" -v ON_ERROR_STOP=1 -q <<'SQL'
+DO $dr$
+DECLARE f record; r text; allowed boolean;
+BEGIN
+ FOR f IN SELECT * FROM (VALUES
+   ('app.dual_role_tenant_request()',true,true),
+   ('app.dual_role_tenant_current(uuid,uuid)',true,true),
+   ('app.dual_role_tenant_only(uuid,uuid)',true,true),
+   ('app.dual_role_tenant_enabled(uuid)',false,true),
+   ('app.dual_role_tenant_project(text,uuid,uuid)',false,true),
+   ('app.dual_role_audit_persona()',false,false)
+ ) AS t(signature,client_ok,service_ok) LOOP
+   FOREACH r IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+     allowed := CASE r WHEN 'authenticated' THEN f.client_ok WHEN 'service_role' THEN f.service_ok ELSE false END;
+     IF has_function_privilege(r,f.signature,'EXECUTE') IS DISTINCT FROM allowed THEN
+       RAISE EXCEPTION 'DR-1 function privilege drift: % %',f.signature,r;
+     END IF;
+   END LOOP;
+ END LOOP;
+END $dr$;
+SQL
+
 python3 - "$mode" supabase/rpc-allowlist.txt "$scan_path" <<'PY'
 import pathlib, sys
 mode, allow_path, scan_path = sys.argv[1:]

@@ -149,7 +149,7 @@ test("auditScope pins the supplied requireOrgScope org and derives the actor rol
       orgId: "portal-org",
       environment: "sandbox",
     }),
-    { orgId: "portal-org", actorUserId: "tenant-user", actorRole: "tenant" },
+    { orgId: "portal-org", actorUserId: "tenant-user", actorRole: "tenant", kind: "tenant", tenantPersonaContactId: undefined },
   );
 });
 
@@ -233,12 +233,14 @@ test("service audit scopes use server/session provenance at every production cal
       const fields = block.split(",").map((field) => field.trim()).filter(Boolean);
       const expressions = new Map<string, string>();
       for (const field of fields) {
-        const match = /^(orgId|actorUserId|actorRole)(?:\s*:\s*([\s\S]+))?$/.exec(field);
+        const match = /^(orgId|actorUserId|actorRole|bearerHash)(?:\s*:\s*([\s\S]+))?$/.exec(field);
         assert.ok(match, `${path}: unrecognized scope field: ${field}`);
         assert.ok(!expressions.has(match[1]), `${path}: duplicate scope field`);
         expressions.set(match[1], (match[2] ?? match[1]).replace(/\s+/g, ""));
       }
-      assert.equal(expressions.size, 3, `${path}: incomplete scope`);
+      // Spec-Change: DR-1 Q9=C (dual-role tenant persona): the minted login bearer is server-only provenance.
+      if (expressions.has("bearerHash")) assert.equal(expressions.get("bearerHash"), "context?.bearerHash");
+      assert.equal(expressions.size, expressions.has("bearerHash") ? 4 : 3, `${path}: incomplete scope`);
       assert.ok(
         allowed.has(`${expressions.get("orgId")}|${expressions.get("actorUserId")}`),
         `${path}: untrusted org/actor provenance: ${call}`,

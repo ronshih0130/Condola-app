@@ -1,4 +1,6 @@
-import { requestTenantIdentity } from "./request-identity";
+import { tenantExecutionSession } from "./tenant-execution";
+import type { Session } from "./types";
+import { requestTenantIdentity, requestTenantIntent } from "./request-identity";
 import { FlowError } from "./errors";
 import { createHash } from "node:crypto";
 import { Client, type QueryResultRow } from "pg";
@@ -181,7 +183,7 @@ export async function maybe<T extends QueryResultRow>(
   return rows[0] ?? null;
 }
 
-export type TxScope = { orgId: string; environment?: OrgEnvironment; tenantPersonaContactId?: string } | { pin: false };
+export type TxScope = { orgId: string; environment?: OrgEnvironment; kind?: Session["kind"]; tenantPersonaContactId?: string } | { pin: false };
 
 /** Same name as auth.ts SESSION_COOKIE (auth.ts imports this module; b041-sa2-4-session-context.test.ts pins equality). */
 export const SESSION_COOKIE_NAME = "condola_session";
@@ -222,27 +224,75 @@ export async function projectSessionContext(client: Pick<Client, "query">, token
 }
 
 /** DR-1: attenuation only; SQL verifies this bearer, contact, org, membership and current flag.
- * Never project a stored staff B-041 context as tenant, or update persistent session_contexts.
+ * Never project a stored staff B-041 context as tenant, or update the persistent B-041 context row.
  */
 export async function projectTenantPersona(client: Pick<Client, "query">, tokenHash: string,
   persona: { orgId: string; tenantPersonaContactId?: string }) {
-  const result = await client.query<{ admitted: boolean }>(
+  let result;
+  try { result = await client.query<{ admitted: boolean }>(
     "SELECT app.dual_role_tenant_project($1,$2,$3) AS admitted",
     [tokenHash, persona.orgId, persona.tenantPersonaContactId],
-  );
+  ); } catch { throw new FlowError("errors.forbidden"); }
   if (result.rows[0]?.admitted !== true) throw new FlowError("errors.forbidden");
 }
 
-/** Recheck the resolved Session at the query boundary: no stale tenant object may run as staff. */
+/** Same-transaction admission, also used by wrappers on an existing connection.
+ * A projected persona must still be the current one; a tenant-kind Session without a persona must
+ * prove, in this transaction, that the user is not staff of that org (a genuine tenant-only user). */
 export async function assertProjectedTenantPersona(client: Pick<Client, "query">,
-  session: { userId: string; orgId: string; tenantPersonaContactId?: string }) {
-  if (!session.tenantPersonaContactId) return;
-  const row = (await client.query<{ admitted: boolean }>(
-    `SELECT app.dual_role_tenant_current($1,$2)
-      AND current_setting('app.dual_role_contact',true)=$3 AS admitted`,
-    [session.orgId, session.userId, session.tenantPersonaContactId],
-  )).rows[0];
+  session: { userId: string; orgId: string; kind?: Session["kind"]; tenantPersonaContactId?: string }) {
+  if (session.kind !== "tenant" && !session.tenantPersonaContactId) return;
+  let row;
+  try { row = (await client.query<{ admitted: boolean }>(
+    session.tenantPersonaContactId
+      ? `SELECT app.dual_role_tenant_current($1,$2)
+          AND current_setting('app.dual_role_contact',true)=$3 AS admitted`
+      : `SELECT app.dual_role_tenant_only($1,$2) AS admitted`,
+    session.tenantPersonaContactId ? [session.orgId, session.userId, session.tenantPersonaContactId] : [session.orgId, session.userId],
+  )).rows[0]; } catch { throw new FlowError("errors.forbidden"); }
   if (row?.admitted !== true) throw new FlowError("errors.forbidden");
+}
+
+export type TenantAdmission = "persona" | "tenant-only" | null;
+
+/**
+ * DR-1 admission, before staff B-041 projection and before any business callback.
+ * - A tenant-kind signal (scope.kind, a scope persona, or the tenant Session carried by guardEffectiveSession)
+ *   ends in exactly one of: the projected dual-role persona, a same-transaction proof (flag ON for the org: the
+ *   user is not staff of it; flag OFF: today's behaviour), or errors.forbidden. With the flag ON it never falls
+ *   through to staff authority.
+ * - Tenant intent alone (middleware header) only projects a resolved dual-role persona; otherwise legacy (null).
+ * - No signal: legacy (null), with no extra statement.
+ */
+export async function admitTenant(client: Pick<Client, "query">, userId: string, scope: TxScope | undefined, bearer: string | null): Promise<TenantAdmission> {
+  const scoped = scope && "orgId" in scope && (scope.kind === "tenant" || scope.tenantPersonaContactId) ? scope : undefined;
+  const selected = scoped ?? tenantExecutionSession(userId);
+  if (!selected) {
+    if (!(await requestTenantIntent())) return null;
+    const resolved = await requestTenantIdentity(userId);
+    if (!resolved?.tenantPersonaContactId) return null;
+    if (!bearer || scope && ("pin" in scope || scope.orgId !== resolved.orgId
+      || scope.environment && resolved.environment && scope.environment !== resolved.environment)) throw new FlowError("errors.forbidden");
+    await projectTenantPersona(client, bearer, resolved);
+    return "persona";
+  }
+  const orgId = scope && "orgId" in scope ? scope.orgId : selected.orgId;
+  let persona = selected.tenantPersonaContactId ? selected : null;
+  if (!persona) {
+    const resolved = await requestTenantIdentity(userId);
+    if (resolved?.tenantPersonaContactId && resolved.orgId === orgId) persona = resolved;
+  }
+  if (persona) {
+    if (!bearer || scope && "pin" in scope || persona.orgId !== orgId
+      || scope && "orgId" in scope && scope.environment && persona.environment && scope.environment !== persona.environment) throw new FlowError("errors.forbidden");
+    await projectTenantPersona(client, bearer, persona);
+    return "persona";
+  }
+  // A scope for another org than the tenant Session's must pass the proof for both orgs, so staff of the
+  // Session's org (flag ON) can never reach tenant-only admission through a foreign or unknown org id.
+  await assertProjectedTenantPersona(client, { orgId, userId, kind: "tenant" });
+  if (selected.orgId !== orgId) await assertProjectedTenantPersona(client, { orgId: selected.orgId, userId, kind: "tenant" });
+  return "tenant-only";
 }
 
 async function pinOrg(client: Client, orgId: string, environment: OrgEnvironment) {
@@ -258,7 +308,6 @@ export async function tx<T>(userId: string, fn: (client: Client) => Promise<T>, 
       await client.query(`BEGIN${isolation}${options?.readOnly ? " READ ONLY" : ""}`);
       await client.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [userId]);
       const bearer = await requestSessionTokenHash();
-      if (bearer && UUID_TEXT.test(userId)) await projectSessionContext(client, bearer);
       await client.query(`SELECT set_config('request.jwt.claim.role', 'authenticated', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`);
       if (scope && "pin" in scope) {
         // Explicitly unpinned: sandbox rows stay hidden, live membership is unchanged.
@@ -289,12 +338,10 @@ export async function tx<T>(userId: string, fn: (client: Client) => Promise<T>, 
         );
         if (firm) await pinOrg(client, firm.orgId, firm.environment);
       }
-      const tenant = scope && "orgId" in scope && scope.tenantPersonaContactId
-        ? scope : await requestTenantIdentity(userId);
-      if (tenant) {
-        if (!bearer || scope && ("pin" in scope || scope.orgId !== tenant.orgId
-          || scope.environment && tenant.environment && scope.environment !== tenant.environment)) throw new FlowError("errors.forbidden");
-        await projectTenantPersona(client, bearer, tenant);
+      // Legacy and proven tenant-only paths keep their B-041 projection; a persona never gets the staff context.
+      const tenant = await admitTenant(client, userId, scope, bearer);
+      if (tenant !== "persona") {
+        if (bearer && UUID_TEXT.test(userId)) await projectSessionContext(client, bearer);
       }
       await client.query("SET LOCAL ROLE authenticated");
       const result = await withUsageTransaction(client, () => fn(client));
@@ -321,7 +368,7 @@ async function rollBack(client: Client, error: unknown): Promise<never> {
  * that those flows are server-side. Callers must authorize first.
  */
 /** service_role transaction on a connection the caller already holds. */
-export type SvcOptions = { isolation?: "read committed" | "repeatable read"; readOnly?: boolean };
+export type SvcOptions = { isolation?: "read committed" | "repeatable read"; readOnly?: boolean; scope?: TxScope };
 
 /**
  * BEGIN statement for svcOn. Read-only defaults to REPEATABLE READ (one snapshot); an explicit
@@ -337,6 +384,7 @@ export function svcBeginStatement(options?: SvcOptions): string {
 export async function svcOn<T>(client: Client, userId: string | null, fn: (client: Client) => Promise<T>, options?: SvcOptions): Promise<T> {
   try {
     await client.query(svcBeginStatement(options));
+    let tenant: TenantAdmission = null;
     if (userId) {
       await client.query(
         `SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`,
@@ -344,16 +392,19 @@ export async function svcOn<T>(client: Client, userId: string | null, fn: (clien
       );
       // Human service paths carry the same session projection (B-041 S-a2.4); system paths (userId null) do not.
       const bearer = await requestSessionTokenHash();
-      if (bearer && UUID_TEXT.test(userId)) await projectSessionContext(client, bearer);
-      const tenant = await requestTenantIdentity(userId);
-      if (tenant) {
-        if (!bearer) throw new FlowError("errors.forbidden");
-        await projectTenantPersona(client, bearer, tenant);
+      tenant = await admitTenant(client, userId, options?.scope, bearer);
+      if (tenant !== "persona") {
+        if (bearer && UUID_TEXT.test(userId)) await projectSessionContext(client, bearer);
       }
     } else {
       await client.query(`SELECT set_config('request.jwt.claim.role', 'service_role', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`);
     }
-    await client.query("SET LOCAL ROLE service_role");
+    // Genuine tenant-only svc callers keep their historical service gateways;
+    // a projected dual-role persona must obey the same ACLs and RLS floors as tx.
+    if (tenant === "persona") {
+      await client.query("SELECT set_config('request.jwt.claim.role','authenticated',true)");
+      await client.query("SET LOCAL ROLE authenticated");
+    } else await client.query("SET LOCAL ROLE service_role");
     const result = await withUsageTransaction(client, () => fn(client));
     await client.query("COMMIT");
     return result;

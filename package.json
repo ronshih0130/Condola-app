@@ -44,7 +44,7 @@
     "test:b005:s4a:ui": "node --import tsx --test src/server/b005-s4a-signup-ui.test.tsx",
     "test:r34:db": "tsx --test --test-concurrency=1 src/server/mgt131-handover-schedule.integration.test.ts",
     "test:b071:db": "node --import tsx --test --test-concurrency=1 src/server/b071-renewal.integration.test.ts src/server/b071-renewal-producer.integration.test.ts src/server/b071-renewal-ui.integration.test.ts",
-    "test:dual-role:unit": "node --import tsx --test src/server/dual-role-tenant-persona.test.ts",
+    "test:dual-role:unit": "node --import tsx --test src/server/dual-role-tenant-persona.test.ts src/server/dual-role-round5.test.ts",
     "test:dual-role:db": "node --import tsx --test --test-concurrency=1 src/server/dual-role-tenant-persona.integration.test.ts",
     "test:line:one-liff:ui": "node --import tsx --test src/server/line/one-liff-ui.test.tsx"
   },

@@ -82,6 +82,8 @@ test('S3ALINE-AUTH-5 hosted migration preserves ownership and grants',()=>{
 });
 
 const LEGACY_ROLE_SQL:Record<string,string> = {
+  // DR-1 (Q9=C): synthetic role-order assertions for tenant attenuation; test-only.
+  "src/server/dual-role-round5.test.ts": "a6794cad6ab2df1cab60b29454d8d53cbf45b6515b0a8080cb8d85e3b042b04c",
   "src/server/mgt131-handover-schedule.integration.test.ts": "d7db027a270ecaa646b54cb26bb89a17cf7ed41455808bb8a294597623f18d20", // MGT-131-AC9 disposable tests; B-071 adds one RESET/SET LOCAL ROLE pair around the renewal producer fixture
   // Spec-Change: B-071 renewal S1 (MGT-130-AC6). The save adapter elevates to service_role only for the narrow
   // b071 prepare/record gateways on the SAME createLease transaction and returns to authenticated (db.ts svcOn pattern).
@@ -191,7 +193,7 @@ const LEGACY_ROLE_SQL:Record<string,string> = {
   "src/server/b3-tenants.integration.test.ts": "dcddc6a384d000a88f11367404a1ac56a8b8c5087828afe29b5f8e7a0c1d367e",
   "src/server/bank-matching.integration.test.ts": "7736c01c35fcb3a6c786aee97158da6e803df640503552cdf8b35b9e2a3fa2e0",
   "src/server/consents.integration.test.ts": "00c6e721c64b4f85ead653faad9c893db0f6ca974de8d39d9c8a2416686f099f",
-  "src/server/db.ts": "713bcef06853d9c88bf3a47c67d9e9edd19ee27426ed7b5481ad2f3c9ea4f0c3",
+  "src/server/db.ts": "65e61ca0271c9fc98318bb951b26f55cc395ff0596455a33849e14489e52d08e",
   "src/server/deposit-settlement-red.integration.test.ts": "43a3cdf5bd0ca1e2472e4c9c6642e147d108efefccea11c0c27152491583c283",
   "src/server/deposit-settlement-s1b-red.integration.test.ts": "f7d1444ed857cee6c9d32a2106ad12ec1b5ab9ac2957c13c580e740ff16431a0",
   "src/server/deposit-settlement-s1b.integration.test.ts": "f7d1444ed857cee6c9d32a2106ad12ec1b5ab9ac2957c13c580e740ff16431a0",

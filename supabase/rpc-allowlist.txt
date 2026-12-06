@@ -204,3 +204,11 @@ public.resolve_deposit_rule(p_org uuid, p_property uuid, p_on date)
 
 # service-only: app.b071_issue_handoff(uuid,uuid,text,uuid,uuid,integer,text,boolean)
 # service-only: app.b071_read_handoff(uuid,uuid,text,uuid,uuid,boolean)
+
+# DR-1: app schema helpers; exact role matrix is checked by the privilege gate.
+# authenticated/service-only: app.dual_role_tenant_request()
+# authenticated/service-only: app.dual_role_tenant_current(uuid,uuid)
+# authenticated/service-only: app.dual_role_tenant_only(uuid,uuid)
+# service-only: app.dual_role_tenant_enabled(uuid)
+# service-only: app.dual_role_tenant_project(text,uuid,uuid)
+# owner-only trigger: app.dual_role_audit_persona()

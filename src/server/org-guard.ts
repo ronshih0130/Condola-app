@@ -3,7 +3,7 @@ import { tx, type TxScope } from "./db";
 import { FlowError } from "./errors";
 import type { Session } from "./types";
 
-export function requireOrgScope(session: Pick<Session, "orgId" | "environment" | "tenantPersonaContactId">): TxScope {
+export function requireOrgScope(session: Pick<Session, "orgId" | "environment" | "tenantPersonaContactId"> & Partial<Pick<Session, "kind">>): TxScope {
   if (
     typeof session.orgId !== "string" ||
     !session.orgId.trim() ||
@@ -12,6 +12,7 @@ export function requireOrgScope(session: Pick<Session, "orgId" | "environment" |
     throw new FlowError("errors.forbidden");
   }
   return { orgId: session.orgId, environment: session.environment,
+    ...(session.kind === "tenant" ? { kind: session.kind } : {}),
     ...(session.tenantPersonaContactId ? { tenantPersonaContactId: session.tenantPersonaContactId } : {}) };
 }
 

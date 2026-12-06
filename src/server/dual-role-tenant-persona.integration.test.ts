@@ -20,15 +20,16 @@ let db: Client;
 const org = randomUUID(), foreignOrg = randomUUID(), user = randomUUID(), otherUser = randomUUID();
 const sessionId = randomUUID(), contact = randomUUID(), otherContact = randomUUID(), member = randomUUID();
 const token = randomUUID(), hash = createHash("sha256").update(token).digest("hex");
-let path = "/t", portal = "";
+const otherSessionId = randomUUID(), otherToken = randomUUID();
+let path = "/t", portal = "", noHeaders = false, requestToken: string | undefined = token;
 const orgChoice = org;
 let ownLease = "", otherLease = "", foreignLease = "";
 const ctx: IdentityResolveCtx = { path: "/t", preferredOrg: org, envCookie: "live", portalCookie: null, leaseId: null };
 const flag = { enabled: true, allowed_org_ids: [org], expires_at: "2099-12-31T18:00:00-08:00" };
 const requests = [
-  mock.method(nextHeaders, "headers", async () => new Headers({ "x-pathname": path, "x-condola-tenant-request": portal })),
+  mock.method(nextHeaders, "headers", async () => { if (noHeaders) throw new Error("outside request"); return new Headers({ "x-pathname": path, "x-condola-tenant-request": portal }); }),
   mock.method(nextHeaders, "cookies", async () => ({ get(name: string) {
-    const values: Record<string, string> = { condola_session: token, condola_org: orgChoice, condola_env: "live" };
+    const values: Record<string, string> = { condola_session: requestToken ?? "", condola_org: orgChoice, condola_env: "live" };
     return values[name] ? { value: values[name] } : undefined;
   } })),
 ];
@@ -52,7 +53,7 @@ async function leaseFixture(organization: string, tenantContact: string) {
 }
 
 test.beforeEach(async () => {
-  path = "/t"; portal = "";
+  path = "/t"; portal = ""; noHeaders = false; requestToken = token;
   clone = await cloneTestDatabase(); db = new Client({ connectionString: clone.url }); await db.connect();
   const installed = await db.query("SELECT to_regprocedure('app.dual_role_tenant_project(text,uuid,uuid)') IS NOT NULL AS installed");
   assert.equal(installed.rows[0].installed, true, "apply the two DR-1 migrations to the disposable test template first");
@@ -61,6 +62,7 @@ test.beforeEach(async () => {
   await db.query("INSERT INTO org_members(id,org_id,user_id,role,status) VALUES($1,$2,$3,'manager','active')", [member, org, user]);
   await db.query("INSERT INTO contacts(id,org_id,user_id,is_tenant,display_name) VALUES($1,$2,$3,true,'DR-1 own'),($4,$2,$5,true,'DR-1 other')", [contact, org, user, otherContact, otherUser]);
   await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 hour')", [sessionId, user, hash]);
+  await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 hour')", [otherSessionId,otherUser,createHash("sha256").update(otherToken).digest("hex")]);
   const consent = buildStoredConsent("signup");
   await db.query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5)", [user, consent.accepted_at, consent.terms_version, consent.privacy_version, consent.source]);
   await db.query("INSERT INTO app.session_contexts(session_id,user_id,active_role,org_id,environment,member_id,auth_method) VALUES($1,$2,'staff',$3,'live',$4,'email')", [sessionId, user, org, member]);
@@ -83,6 +85,7 @@ test.beforeEach(async () => {
 // Fresh clone per case: includes committed application writes, audit rows and B-041 bearer revocations.
 // afterEach runs even if setup/the assertion fails; the shared template is never mutated.
 test.afterEach(async () => {
+  path = "/t"; portal = ""; noHeaders = false; requestToken = token; rememberTenantSession(undefined);
   try { await db?.end(); } finally {
     try { await clone?.cleanup(); } finally { clone = undefined; }
   }
@@ -241,13 +244,23 @@ test("DR-1 DB AC4/AC6 q9 audit keeps tenant and legacy staff attribution across 
     path = persona === "tenant" ? "/t" : "/m";
     const expectedRole = persona === "tenant" ? "tenant" : contactAuditRole;
     const stamp = randomUUID();
-    await svc(user, async c => {
+    const auditWork = async (c: Client) => {
       // fn_audit / specialised contact trigger must not record the definer owner or staff role in /t.
       await c.query("UPDATE contacts SET display_name=$1 WHERE id=$2", [stamp, contact]);
       await c.query(`INSERT INTO audit_log(org_id,actor_user_id,actor_role,table_name,row_id,action)
         VALUES($1,$2,'manager','auth_events',$3,'insert'),($1,$2,'staff','auth_events',$3,'insert')`, [org, user, stamp]);
       await writeAudit(org, user, stamp, {}, c);
-    });
+    };
+    if (persona === "staff") await svc(user, auditWork);
+    else {
+      // A server-owned bounded audit operation, not a privileged svc callback.
+      await db.query("BEGIN");
+      try {
+        await db.query("SELECT set_config('request.jwt.claim.sub',$1,true)", [user]);
+        await projectTenantPersona(db, hash, { orgId: org, tenantPersonaContactId: contact });
+        await auditWork(db); await db.query("COMMIT");
+      } catch (error) { await db.query("ROLLBACK"); throw error; }
+    }
     if (persona === "staff") {
       await tx(user, c => c.query("UPDATE contacts SET display_name=$1 WHERE id=$2", [stamp + "-tx", contact]), { orgId: org, environment: "live" });
     }
@@ -290,4 +303,217 @@ test("DR-1 DB AC4 tenant payment insert audit and unchanged history reader work 
   path = "/m";
   const staff = await requestSession(); assert.ok(staff);
   assert.equal((await tenantPaymentHistory(staff, ownLease, { view: "current" })).state, "unavailable");
+});
+
+import { requireOrgScope } from './org-guard';
+import { guardEffectiveSession, withEffectiveAuthority } from './b017-custom-role-governance';
+import { rememberTenantSession } from './tenant-execution';
+
+async function pauseMember() {
+  await db.query(`UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key='pricing_trial'`, [org]);
+  // app.b056_enabled also needs the org override.
+  await db.query(`UPDATE organizations SET feature_flags=coalesce(feature_flags,'{}'::jsonb)||'{"pricing_trial":true}'::jsonb WHERE id=$1`, [org]);
+  await db.query(`INSERT INTO app.b056_org_trials(org_id,trial_plan,trial_source,trial_started_at,trial_ends_at)
+    VALUES($1,'standard','settings',now()-interval '15 days',now()-interval '1 day')`, [org]);
+  assert.equal((await db.query('SELECT app.b056_member_paused($1,$2) AS paused', [org,user])).rows[0].paused, true);
+}
+for (const change of ['flag OFF', 'expired flag', 'archived contact', 'paused member', 'revoked session', 'after without headers'] as const) {
+  test(`DR-1 R6 DB unadapted readSessionOn -> tx/guard/svc: ${change}`, async () => {
+    // Deliberately do NOT call withTenantPersona here.
+    const s = (await readSessionOn(db, { touch: false })).session;
+    assert.ok(s); assert.equal(s.kind, 'tenant'); assert.equal(s.tenantPersonaContactId, undefined);
+    if (change === 'flag OFF') await setFlag({ ...flag, enabled: false });
+    if (change === 'expired flag') await setFlag({ ...flag, expires_at: '2020-01-01T00:00:00Z' });
+    if (change === 'archived contact') await db.query('UPDATE contacts SET archived_at=now() WHERE id=$1', [contact]);
+    if (change === 'paused member') await pauseMember();
+    if (change === 'revoked session') await db.query('UPDATE auth_sessions SET revoked_at=now() WHERE id=$1', [sessionId]);
+    if (change === 'after without headers') noHeaders = true;
+    if (change === 'flag OFF' || change === 'expired flag') {
+      // Flag OFF/expired: a mixed-role tenant Session behaves exactly as on origin/main (legacy, no persona).
+      let ran = 0; const legacy = async (c: Client) => { ran++;
+        assert.equal((await c.query("SELECT coalesce(current_setting('app.dual_role_tenant',true),'') AS m")).rows[0].m, ''); };
+      await tx(user, legacy, requireOrgScope(s)); await svc(user, legacy, { scope: requireOrgScope(s) });
+      assert.equal(ran, 2); return;
+    }
+    const fn = async () => assert.fail('unadmitted tenant callback ran');
+    await assert.rejects(tx(user, fn, requireOrgScope(s)), /errors.forbidden/);
+    await assert.rejects(svc(user, fn, { scope: requireOrgScope(s) }), /errors.forbidden/);
+    // The guard opens no transaction; it carries the tenant kind to the guarded legacy hand-built scope.
+    await guardEffectiveSession(s,null);
+    await assert.rejects(tx(user, fn, { orgId: s.orgId, environment: s.environment }), /errors.forbidden/);
+    await assert.rejects(svc(user, fn), /errors.forbidden/);
+    rememberTenantSession(undefined);
+  });
+}
+test('DR-1 R5 DB genuine tenant-only works with flag OFF and without request headers', async () => {
+  requestToken = otherToken;
+  const s = (await readSessionOn(db,{touch:false})).session;
+  assert.ok(s); assert.equal(s.kind,'tenant'); assert.equal(s.tenantPersonaContactId,undefined);
+  await setFlag({ ...flag, enabled: false });
+  for (const absent of [false,true]) {
+    noHeaders = absent;
+    const rows: { rows: { id: string }[] } = await tx(otherUser, async c => withEffectiveAuthority(c,s,null,
+      () => c.query<{id:string}>('SELECT id FROM contacts WHERE id=$1',[otherContact])), requireOrgScope(s));
+    assert.deepEqual(rows.rows,[{id:otherContact}]);
+    await guardEffectiveSession(s,null);
+    await svc(otherUser, async c => assert.equal((await c.query('SELECT current_user AS role')).rows[0].role,'service_role'), {scope:requireOrgScope(s)});
+    rememberTenantSession(undefined);
+  }
+});
+
+test('DR-1 R5 DB current and B086 gateways: own lease only, org, forged GUCs, anonymous uid', async () => {
+  const check = async (c: Client, expected: boolean) => {
+    const r = (await c.query(`SELECT app.dual_role_tenant_current($1,$2) AS current,
+      app.b086_tenant($1,$3,$2) AS own, app.b086_tenant($1,$4,$2) AS other,
+      app.b086_tenant($5,$6,$2) AS foreign_org, app.dual_role_tenant_current($5,$2) AS foreign_current`, [org,user,ownLease,otherLease,foreignOrg,foreignLease])).rows[0];
+    assert.deepEqual(r, { current:expected, own:expected, other:false, foreign_org:false, foreign_current:false });
+  };
+  // app.b086_tenant is reached only from definer gateways (no client EXECUTE): evaluate it as its owner,
+  // with the transaction-local persona GUCs exactly as a gateway sees them.
+  await db.query('BEGIN');
+  try {
+    await db.query("SELECT set_config('request.jwt.claim.sub',$1,true)",[user]);
+    await projectTenantPersona(db,hash,{orgId:org,tenantPersonaContactId:contact});
+    await check(db,true);
+  } finally { await db.query('ROLLBACK'); }
+  await db.query('BEGIN');
+  try {
+    await db.query("SELECT set_config('request.jwt.claim.sub',$1,true)",[user]);
+    await db.query(`SELECT set_config('app.dual_role_tenant','true',true),set_config('app.active_role','tenant',true),
+      set_config('app.active_org_id',$1,true),set_config('app.dual_role_contact',$2,true),set_config('app.session_id',$3,true)`,[org,otherContact,sessionId]);
+    await check(db,false);
+    await db.query("SELECT set_config('request.jwt.claim.sub','',true)");
+    assert.equal((await db.query('SELECT app.dual_role_tenant_current($1,$2) AS ok',[org,user])).rows[0].ok,false);
+  } finally { await db.query('ROLLBACK'); }
+});
+for (const change of ['paused','revoked','expired','archived'] as const) {
+  test(`DR-1 R5 DB current/B086 revalidate ${change} at runtime`, async () => {
+    await db.query('BEGIN');
+    try {
+      await db.query("SELECT set_config('request.jwt.claim.sub',$1,true)",[user]);
+      await projectTenantPersona(db,hash,{orgId:org,tenantPersonaContactId:contact});
+      if (change==='paused') await pauseMember();
+      if (change==='revoked') await db.query('UPDATE auth_sessions SET revoked_at=now() WHERE id=$1',[sessionId]);
+      if (change==='archived') await db.query('UPDATE contacts SET archived_at=now() WHERE id=$1',[contact]);
+      if (change==='expired') await setFlag({...flag,expires_at:'2020-01-01T00:00:00Z'});
+      assert.deepEqual((await db.query('SELECT app.dual_role_tenant_current($1,$2) AS current,app.b086_tenant($1,$3,$2) AS tenant',[org,user,ownLease])).rows[0],{current:false,tenant:false});
+    } finally { await db.query('ROLLBACK'); }
+  });
+}
+test('DR-1 R5 DB dual role in A and tenant-only in B, with B flag OFF/ON and A contact unarchived', async () => {
+  for (const enabled of [false,true]) {
+    await db.query('BEGIN');
+    try {
+      await db.query("UPDATE organizations SET feature_flags=jsonb_build_object('dual_role_tenant_persona',$2::boolean) WHERE id=$1",[foreignOrg,enabled]);
+      await setFlag({...flag,allowed_org_ids:[org,foreignOrg]});
+      const resolved = await identity({preferredOrg:foreignOrg});
+      assert.equal(resolved?.kind,'tenant'); assert.equal(resolved?.orgId,org);
+      assert.equal((await db.query('SELECT archived_at IS NULL AS live FROM contacts WHERE id=$1',[contact])).rows[0].live,true);
+      await db.query("SELECT set_config('request.jwt.claim.sub',$1,true)",[user]);
+      // Not staff of B: a tenant-kind session for B is admitted as tenant-only; staff of A: never tenant-only in A.
+      assert.equal((await db.query('SELECT app.dual_role_tenant_only($1,$2) AS only',[foreignOrg,user])).rows[0].only,true);
+      assert.equal((await db.query('SELECT app.dual_role_tenant_only($1,$2) AS only',[org,user])).rows[0].only,false);
+      await projectTenantPersona(db,hash,{orgId:org,tenantPersonaContactId:contact});
+      assert.equal((await db.query('SELECT app.b086_tenant($1,$2,$3) AS ok',[foreignOrg,foreignLease,user])).rows[0].ok,false);
+    } finally { await db.query('ROLLBACK'); }
+  }
+});
+
+test('DR-1 R6 DB a tenant Session of org A cannot reach tenant-only admission through a scope for org B or an unknown org', async () => {
+  const s = (await readSessionOn(db,{touch:false})).session; assert.ok(s); assert.equal(s.kind,'tenant');
+  noHeaders = true; // no request decision: only the carried Session / scope kind remains
+  const fn = async () => assert.fail('cross-org tenant callback ran');
+  for (const other of [foreignOrg, randomUUID()]) {
+    await guardEffectiveSession(s, null);
+    await assert.rejects(svc(user, fn, { scope: { orgId: other, environment: 'live' } }), /errors.forbidden/);
+    await assert.rejects(tx(user, fn, { pin: false }), /errors.forbidden/);
+    rememberTenantSession(undefined);
+  }
+  // The authority wrapper re-proves on the client it is given, even one from a transaction that admitted nobody.
+  await assert.rejects(tx(user, c => withEffectiveAuthority(c, s, null, fn), { orgId: org, environment: 'live' }), /errors.forbidden/);
+});
+
+test('DR-1 R5 DB svc tenant callback is authenticated with no staff context or foreign rows', async () => {
+  const s = (await readSessionOn(db,{touch:false})).session; assert.ok(s);
+  await svc(user,async c => {
+    const r=(await c.query(`SELECT current_user AS role, current_setting('request.jwt.claim.role',true) AS claim,
+      nullif(current_setting('app.context_revision',true),'') AS revision,
+      (SELECT count(*)::int FROM app.b041_session_context()) AS contexts,
+      (SELECT count(*)::int FROM org_members) AS members,
+      (SELECT count(*)::int FROM contacts WHERE org_id=$1) AS foreign_rows`,[foreignOrg])).rows[0];
+    assert.deepEqual(r,{role:'authenticated',claim:'authenticated',revision:null,contexts:0,members:0,foreign_rows:0});
+  },{scope:requireOrgScope(s)});
+  await assert.rejects(svc(user,c=>c.query(`INSERT INTO audit_log(org_id,actor_user_id,actor_role,table_name,row_id,action)
+    VALUES($1,$2,'manager','contacts','probe','insert')`,[org,user]),{scope:requireOrgScope(s)}));
+});
+
+test('DR-1 R5 DB negative WITH CHECK writes; identical flag-OFF writes with and without the floors', async () => {
+  // Test-local permissive INSERT policies isolate WITH CHECK from legacy grants.
+  // They and all attempted rows are rolled back; RLS remains enabled throughout.
+  await db.query('BEGIN');
+  try {
+    await db.query('DELETE FROM profiles WHERE id=$1',[otherUser]);
+    const probes = [
+      { table:'contacts', sql:"INSERT INTO contacts(org_id,is_tenant,display_name) VALUES($1,true,'floor probe')", args:[foreignOrg] },
+      { table:'org_members', sql:"INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'maintenance','active')", args:[org,otherUser] },
+      { table:'profiles', sql:"INSERT INTO profiles(id,display_name) VALUES($1,'floor probe')", args:[otherUser] },
+    ];
+    for (const p of probes) await db.query(`CREATE POLICY dr5_probe ON public.${p.table} FOR INSERT TO authenticated WITH CHECK (true)`);
+    await db.query("SELECT set_config('request.jwt.claim.sub',$1,true)",[user]);
+    for (const p of probes) {
+      await db.query('SAVEPOINT negative');
+      try {
+        await projectTenantPersona(db,hash,{orgId:org,tenantPersonaContactId:contact});
+        await asApiRole(db,'authenticated');
+        await assert.rejects(db.query(p.sql,p.args),e=>(e as {code:string}).code==='42501',p.table);
+      } finally { await db.query('ROLLBACK TO SAVEPOINT negative'); }
+    }
+    // Flag OFF: every probe has the same outcome (rows written, or the same legacy error) with the DR-1 floors
+    // present and with them dropped, so the floors change nothing while the flag is OFF.
+    await setFlag({...flag,enabled:false});
+    const outcomes: Record<string,string[]> = { floors:[], dropped:[] };
+    for (const baseline of [false,true]) {
+      for (const p of probes) {
+        await db.query('SAVEPOINT off_baseline');
+        try {
+          if (baseline) {
+            for (const [table,policy] of [['contacts','dual_role_org_floor'],['org_members','dual_role_org_floor'],
+              ['org_members','dual_role_member_floor'],['profiles','dual_role_profile_floor']]) {
+              await db.query(`DROP POLICY ${policy} ON public.${table}`);
+            }
+          }
+          await asApiRole(db,'authenticated');
+          try { outcomes[baseline ? 'dropped' : 'floors'].push(`${p.table}:rows=${(await db.query(p.sql,p.args)).rowCount}`); }
+          catch (e) { outcomes[baseline ? 'dropped' : 'floors'].push(`${p.table}:${(e as {code:string}).code}:${(e as Error).message}`); }
+        } finally { await db.query('ROLLBACK TO SAVEPOINT off_baseline'); }
+      }
+    }
+    assert.deepEqual(outcomes.floors, outcomes.dropped);
+    assert.ok(outcomes.floors.some(o => o.endsWith('rows=1')), `at least one probe writes with the flag OFF: ${outcomes.floors}`);
+  } finally { await db.query('ROLLBACK'); }
+});
+test('DR-1 R5 DB flag OFF contacts audit trigger is unchanged; forged tenant marker cannot rewrite actor_role', async () => {
+  await setFlag({...flag,enabled:false});
+  path='/m';
+  const owner=(await db.query(`SELECT pg_get_userbyid(p.proowner) AS role FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
+    WHERE t.tgrelid='public.contacts'::regclass AND t.tgname='trg_contacts_audit'`)).rows[0].role;
+  const stamp=randomUUID();
+  await tx(user,c=>c.query('UPDATE contacts SET display_name=$1 WHERE id=$2',[stamp,contact]),{orgId:org,environment:'live'});
+  assert.deepEqual((await db.query("SELECT actor_role FROM audit_log WHERE table_name='contacts' AND row_id=$1 AND new_row->>'display_name'=$2",[contact,stamp])).rows,[{actor_role:owner}]);
+  await db.query('BEGIN');
+  try {
+    await db.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.dual_role_tenant','true',true),
+      set_config('app.active_role','tenant',true),set_config('app.active_org_id',$2,true),
+      set_config('app.dual_role_contact',$3,true),set_config('app.session_id',$4,true)`,[user,org,otherContact,sessionId]);
+    await db.query("INSERT INTO audit_log(org_id,actor_user_id,actor_role,table_name,row_id,action) VALUES($1,$2,'unchanged','auth_events',$3,'insert')",[org,user,stamp]);
+    assert.deepEqual((await db.query("SELECT actor_role FROM audit_log WHERE table_name='auth_events' AND row_id=$1",[stamp])).rows,[{actor_role:'unchanged'}]);
+  } finally { await db.query('ROLLBACK'); }
+});
+
+
+test('DR-1 R5 DB login audit accepts the minted bearer before an incoming session cookie exists', async () => {
+  path='/login'; portal='tenant'; requestToken=undefined;
+  await recordAudit({orgId:org,actorUserId:user,actorRole:'app',bearerHash:hash},
+    {table:'auth_events',rowId:'minted',action:'insert',eventType:'sign_in'});
+  assert.deepEqual((await db.query("SELECT actor_role FROM audit_log WHERE table_name='auth_events' AND row_id='minted' AND org_id=$1",[org])).rows,[{actor_role:'tenant'}]);
 });

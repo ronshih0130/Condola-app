@@ -245,16 +245,16 @@ test("DR-1 audit writer uses tenant persona for injected and standalone writes, 
   for (const tenant of [false, true]) for (const injected of [false, true]) {
     const calls: unknown[][] = [];
     let serviceCalls = 0;
-    const client = { query: async (_sql: string, args: unknown[] = []) => { calls.push(args); } };
+    const client = { query: async (sql: string, args: unknown[] = []) => { if (sql.includes("INSERT")) calls.push(args); } };
     const js = ts.transpileModule(readFileSync("src/server/audit-write.ts", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
     const compiled = { exports: {} as typeof import("./audit-write") };
     const deps: Record<string, unknown> = {
       "./audit-read": { maskAuditText: (text: string) => ({ text, masked: false }) },
-      "./request-identity": { requestTenantIdentity: async () => tenant ? { orgId: org, tenantPersonaContactId: "contact" } : null },
+      "./tenant-execution": { tenantExecutionSession: () => undefined },
+      "./request-identity": { requestTenantIntent: async () => tenant, requestTenantIdentity: async () => tenant ? { orgId: org, tenantPersonaContactId: "contact" } : null },
       "./errors": { FlowError: Error },
-      "./db": { query: client.query, svc: async (actor: string, fn: (c: typeof client) => unknown) => {
-        assert.equal(actor, "user"); serviceCalls++; return fn(client);
-      } },
+      "./db": { query: client.query, requestSessionTokenHash: async () => "hash", assertProjectedTenantPersona: async () => {}, admitTenant: async () => "persona",
+        withClient: async (fn: (c: typeof client) => unknown) => { serviceCalls++; return fn(client); } },
     };
     new Function("require", "module", "exports", js)((name: string) => deps[name], compiled, compiled.exports);
     for (const actorRole of ["manager", "app"]) {
@@ -281,7 +281,7 @@ test("DR-1 AC1/AC6 audit trigger only changes a marked tenant request; all other
   const body = sql.match(/CREATE FUNCTION app\.dual_role_audit_persona\(\)[\s\S]*?AS \$\$([\s\S]*?)\$\$;/)?.[1];
   assert.ok(body, "audit trigger function must exist");
   // The entire body must be the tenant-only guard and unchanged return, with no fallback writes or lookups.
-  assert.match(body, /^\s*BEGIN\s+IF app\.dual_role_tenant_request\(\) AND current_setting\('app\.active_role',true\)='tenant' THEN\s+NEW\.actor_role:='tenant';\s+END IF;\s+RETURN NEW;\s+END\s*$/);
+  assert.match(body, /^\s*BEGIN\s+IF app\.dual_role_tenant_request\(\) AND app\.dual_role_tenant_current\(NEW\.org_id,NEW\.actor_user_id\) THEN\s+NEW\.actor_role:='tenant';\s+END IF;\s+RETURN NEW;\s+END\s*$/);
 });
 
 import { assertDualRoleFloors } from "./dual-role-policy-catalog";
@@ -326,9 +326,9 @@ test("DR-1 round 4 pinned session loader shares tenant intent and caller metadat
   };
   for (const path of ["/t", "/login", "/liff", "/m"]) {
     const cookies = async () => ({ get: (key: string) => ({ value: ({
-      condola_session: "synthetic-bearer", condola_org: org, condola_env: "live",
+      condola_session: "synthetic-bearer", condola_org: org, condola_env: "live", condola_lease: "lease-cookie",
     } as Record<string, string>)[key] }) });
-    const headers = async () => new Headers({ "x-pathname": path, "x-condola-tenant-request": "tenant" });
+    const headers = async () => new Headers({ "x-pathname": path, "x-condola-tenant-request": "tenant", "x-condola-entry-mode": path === "/liff" ? "manage" : "" });
     const adapter = compile("src/server/request-identity.ts", {
       react: { cache: (factory: () => unknown) => { let value: unknown; return () => value ??= factory(); } },
       "next/headers": { headers, cookies }, "./identity": { resolveIdentityOn },

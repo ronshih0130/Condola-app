@@ -203,7 +203,9 @@ const CLASSIFIED: Record<string, Entry> = {
   "app.b120_staff(p_org uuid, p_permission text, p_ticket uuid)": { cls: "predicate", active: 1, guarded: 1, fp: "6ab63ac6128996838e83aa4ec2601fc7" },
   // DR-1 AC4: acting-user tenant capability; active membership is always pause-guarded,
   // in addition to the live bearer, selected contact/org and current flag. No staff grant.
-  "app.dual_role_tenant_current(p_org uuid, p_actor uuid)": { cls: "predicate", active: 1, guarded: 1, fp: "5a98c2009a2ea50025e55de3d50e4da4" },
+  // DR-1 R5: negative staff-exclusion proof, including paused active staff.
+  "app.dual_role_tenant_only(p_org uuid, p_actor uuid)": { cls: "staff_exclusion", active: 1, guarded: 0, fp: "dd9c8d8657de6e1ff7ced5a855a3c6f3" },
+  "app.dual_role_tenant_current(p_org uuid, p_actor uuid)": { cls: "predicate", active: 1, guarded: 1, fp: "f9056f9defee9c419bff371cd4ff0a07" },
   // predicate: every test that authorises the ACTING user carries the pause predicate
   // DR-1 AC4: Claude reviewed the sole early tenant-request denial; existing ACL/context preserved.
   "app.is_member(p_org uuid)": { cls: "predicate", active: 2, guarded: 2, fp: "d581a211dc355e2ec47369fc7f65da5e" },

@@ -333,7 +333,7 @@ export class EsignFlow {
         }
       }
       return { leaseId: loaded.leaseId };
-    });
+    }, { scope: session });
   }
 
   async list(session: Session, leaseId: string): Promise<LeaseView> {
@@ -390,7 +390,7 @@ export class EsignFlow {
       return { leaseId, company: cases.rows[0]?.company ?? "Condola", manage: management(session),
         admin: management(session) && session.role === "admin",
         candidates: management(session) ? await this.candidates(c, session, leaseId) : [], versions };
-    });
+    }, { scope: session });
   }
 
   async pdf(session: Session, caseId: string, versionId: string, final: boolean, page?: number) {
@@ -419,7 +419,7 @@ export class EsignFlow {
         }, page ?? null);
       }
       return { bytes: responseBytes, digest };
-    });
+    }, { scope: session });
   }
 }
 

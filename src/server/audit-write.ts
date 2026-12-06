@@ -1,5 +1,6 @@
 import { maskAuditText } from "./audit-read";
-import { query, svc } from "./db";
+import { query, withClient, admitTenant, requestSessionTokenHash, assertProjectedTenantPersona, type TxScope } from "./db";
+import { tenantExecutionSession } from "./tenant-execution";
 import { requestTenantIdentity } from "./request-identity";
 import { FlowError } from "./errors";
 import type { Session } from "./types";
@@ -14,6 +15,10 @@ export type AuditScope = {
   orgId: string | null;
   actorUserId: string | null;
   actorRole: string;
+  kind?: Session["kind"];
+  sessionId?: string;
+  tenantPersonaContactId?: string;
+  bearerHash?: string;
 };
 
 export type AuditEntry = {
@@ -27,18 +32,20 @@ export type AuditEntry = {
 };
 
 export function auditScope(
-  session: Pick<Session, "userId" | "role" | "kind">,
+  session: Pick<Session, "userId" | "role" | "kind"> & Partial<Pick<Session, "sessionId" | "tenantPersonaContactId">>,
   scopeFromRequireOrgScope: OrgPin,
 ): AuditScope {
   return {
     orgId: scopeFromRequireOrgScope.orgId,
     actorUserId: session.userId,
     actorRole: session.role ?? session.kind,
+    ...(session.kind === "tenant" ? { kind: session.kind, tenantPersonaContactId: session.tenantPersonaContactId } : {}),
   };
 }
 
 export function svcAuditScope(scope: AuditScope): AuditScope {
   return {
+    ...scope,
     orgId: scope.orgId,
     actorUserId: scope.actorUserId,
     actorRole: scope.actorRole,
@@ -101,15 +108,23 @@ export function sanitizeAuditPayload(
 }
 
 // PROP-09 may use deposit_settlement_* event_type; no amount schema here.
+/** DR-1: whether this actor's audit is written as the dual-role tenant persona (see recordAudit). */
+export async function auditPersonaActive(userId: string): Promise<boolean> {
+  return !!(tenantExecutionSession(userId)?.tenantPersonaContactId ?? (await requestTenantIdentity(userId))?.tenantPersonaContactId);
+}
+
 export async function recordAudit(
   scope: AuditScope,
   entry: AuditEntry,
   client?: Sql,
 ): Promise<void> {
-  // DR-1 / q9 R4/R6: standalone auth/download audits need the same verified
-  // persona as tx/svc. An injected client retains its transaction-local marker.
+  // DR-1 / q9 R4/R6: a dual-role persona audit needs the same verified persona as tx/svc. Intent alone,
+  // or a tenant-only actor, keeps the legacy write (the audit INSERT reads no tenant or staff data).
+  const carried = scope.actorUserId ? tenantExecutionSession(scope.actorUserId) : undefined;
   const tenant = scope.actorUserId ? await requestTenantIdentity(scope.actorUserId) : null;
-  if (tenant && scope.orgId !== tenant.orgId) throw new FlowError("errors.forbidden");
+  const persona = scope.tenantPersonaContactId ?? carried?.tenantPersonaContactId ?? tenant?.tenantPersonaContactId;
+  const personaOrg = scope.tenantPersonaContactId ? scope.orgId : carried?.tenantPersonaContactId ? carried.orgId : tenant?.orgId;
+  if (persona && (!scope.actorUserId || !scope.orgId || personaOrg !== scope.orgId)) throw new FlowError("errors.forbidden");
   const payload = sanitizeAuditPayload(entry.newRow, entry.reason);
   const sql = `INSERT INTO audit_log
     (org_id, actor_user_id, actor_role, table_name, row_id, action,
@@ -118,7 +133,7 @@ export async function recordAudit(
   const params = [
     scope.orgId,
     scope.actorUserId,
-    tenant ? "tenant" : scope.actorRole,
+    persona ? "tenant" : scope.actorRole,
     entry.table,
     entry.rowId,
     entry.action,
@@ -127,7 +142,21 @@ export async function recordAudit(
     payload.reason ?? null,
     entry.requestId ?? null,
   ];
-  if (client) await client.query(sql, params);
-  else if (tenant) await svc(scope.actorUserId, c => c.query(sql, params));
-  else await query(sql, params);
+  if (client) {
+    if (persona) await assertProjectedTenantPersona(client as never, { userId: scope.actorUserId!, orgId: scope.orgId!, tenantPersonaContactId: persona });
+    await client.query(sql, params);
+  } else if (persona) {
+    // A bounded operation: persona admission and exactly this audit INSERT share one transaction.
+    // No privileged caller callback or business query is exposed.
+    const pin: TxScope = { orgId: scope.orgId!, kind: "tenant", tenantPersonaContactId: persona };
+    await withClient(async c => {
+      await c.query("BEGIN");
+      try {
+        await c.query("SELECT set_config('request.jwt.claim.sub',$1,true)", [scope.actorUserId]);
+        if (await admitTenant(c, scope.actorUserId!, pin, scope.bearerHash ?? await requestSessionTokenHash()) !== "persona") throw new FlowError("errors.forbidden");
+        await c.query(sql, params);
+        await c.query("COMMIT");
+      } catch (error) { await c.query("ROLLBACK"); throw error; }
+    });
+  } else await query(sql, params);
 }

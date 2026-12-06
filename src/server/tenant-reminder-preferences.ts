@@ -1,3 +1,4 @@
+import { requireOrgScope } from "./org-guard";
 import { svc } from "./db";
 import type { Session } from "./types";
 
@@ -5,7 +6,7 @@ async function preference(session:Session,leaseId:string,value:boolean | null) {
   if (session.kind !== "tenant" || session.needsSandbox) throw new Error("Preference unavailable");
   return svc(session.userId,async c=>(await c.query<{enabled:boolean}>(
     `SELECT app.b010_tenant_due_preference($1,$2,$3,$4,$5,$6) AS enabled`,
-    [session.orgId,session.liveOrgId,session.environment,session.sessionId,leaseId,value])).rows[0].enabled);
+    [session.orgId,session.liveOrgId,session.environment,session.sessionId,leaseId,value])).rows[0].enabled, { scope: requireOrgScope(session) });
 }
 export async function tenantDuePreference(session:Session,leaseId:string) {
   if (session.kind !== "tenant" || session.needsSandbox) return null;
@@ -18,7 +19,7 @@ export async function tenantDuePreference(session:Session,leaseId:string) {
       if (!available) return null;
       return (await c.query<{enabled:boolean}>(`SELECT app.b010_tenant_due_preference($1,$2,$3,$4,$5,NULL) AS enabled`,
         [session.orgId,session.liveOrgId,session.environment,session.sessionId,leaseId])).rows[0].enabled;
-    });
+    }, { scope: requireOrgScope(session) });
   } catch { return null; }
 }
 export async function saveTenantDuePreference(session:Session,leaseId:string,enabled:boolean) {

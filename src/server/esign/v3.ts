@@ -79,9 +79,9 @@ export class EsignFlowV3 {
   private run: TransactionRunner;
   constructor(private deps: Dependencies = {}) {
     const run = deps.run ?? svc;
-    this.run = (actor, work) => run(actor, async c => {
+    this.run = (actor, work, options) => run(actor, async c => {
       try { return await work(c); } catch (error) { return preserveSigningFailure(error); }
-    });
+    }, options);
   }
   private enabled() { return this.deps.enabled?.() ?? esignEnabled(); }
   private now() { return (this.deps.now?.() ?? new Date()).toISOString(); }
@@ -278,7 +278,7 @@ export class EsignFlowV3 {
       // Failure (including an unknown provider outcome) escapes the transaction and rolls it back.
       for (const { message, options } of notices) await dispatchMail3(session, "signing", message, options);
       return { leaseId, caseId, versionId };
-    });
+    }, { scope: session });
   }
 
   /** Lock, admit and load one 3.0 version for a signer or staff command. */
@@ -488,7 +488,7 @@ export class EsignFlowV3 {
         }
       }
       return { leaseId: loaded.leaseId };
-    }); } catch (error) {
+    }, { scope: session }); } catch (error) {
       // Even an acknowledged delivery can be followed by a lost commit response.
       if (codeDeliveryCompleted) throw new MailDispatchError3("unknown");
       throw error;
@@ -557,7 +557,7 @@ export class EsignFlowV3 {
             ...(v.state.pendingSigners ?? []).filter(p => p.documentCheckRequired).map(p => p.contactId)],
         } : null,
       };
-    });
+    }, { scope: session });
   }
 
   /** MGT-158-AC1/AC17/AC19: the send form's parties, owner option and eligible company signers. */
@@ -601,7 +601,7 @@ export class EsignFlowV3 {
         companySigners: staff.rows,
         defaultCompanySigner: staff.rows.some((r) => r.id === session.userId) ? session.userId : null,
       };
-    });
+    }, { scope: session });
   }
 
   /** MGT-158-AC4/AC16: 簽署紀錄 per signer (no hash on screen). */
@@ -623,7 +623,7 @@ export class EsignFlowV3 {
           ? (methodsRow.rows.find((r) => r.id === s.id)?.identity_method ?? s.identity.method) : null,
         signedAt: s.signature?.signedAt ?? null, ip: s.signature?.ip ?? null, device: s.signature?.userAgent?.trim() || (s.signature?.device?.startsWith("session:") ? null : s.signature?.device) || null,
       }));
-    });
+    }, { scope: session });
   }
 
   /** TEN-60-AC1 / OWN-37-AC1 / MGT-158-AC6: 「待簽署的租約」 for this user (signer rows and pending contacts). */
@@ -649,7 +649,7 @@ export class EsignFlowV3 {
                   AND m.status='active' AND m.role IN ('admin','manager')))
           ORDER BY v.sign_by, v.id`, [session.orgId, session.userId, role]);
       return rows.rows.map((r) => ({ caseId: r.case_id, versionId: r.version_id, leaseId: r.lease_id, signBy: r.sign_by.toISOString() }));
-    });
+    }, { scope: session });
   }
 
   /** Select the lease's latest version BEFORE party filtering, never an owner's stale version. */
@@ -679,7 +679,7 @@ export class EsignFlowV3 {
         [session.orgId, uuid(leaseId), session.userId, session.kind]);
       const row = rows.rows[0];
       return row?.v3 === true ? { caseId: row.case_id, versionId: row.id } : null;
-    });
+    }, { scope: session });
   }
 
   /** The signer's own step state (TEN-60-AC2/AC5/AC6/AC7). A pending (unbound) party sees step 1 only. */
@@ -743,7 +743,7 @@ export class EsignFlowV3 {
         resendsLeftToday: Math.max(0, 5 - (s?.emailResends ?? []).filter((r) => r.day === day).length),
         documentCheckPending: !!s && s.documentCheckRequired && !s.foreignDocumentCheck,
       };
-    });
+    }, { scope: session });
   }
 
   /** OWN-37-AC2/AC3 read wiring for the current owner's lease/files row (including a non-signing owner).
@@ -790,7 +790,7 @@ export class EsignFlowV3 {
         caseId: row.case_id, versionId: row.version_id, v3: row.v3, tenantName: row.tenant_names,
         startDate: row.start_date, endDate: row.end_date, signedDate: row.signed_date,
         pages: row.completed && row.final_pdf_bytes ? (await PDFDocument.load(row.final_pdf_bytes)).getPageCount() : null } : null;
-    });
+    }, { scope: session });
   }
 
   /** OWN-37-AC2: a current owner reads the final PDF of a completed signing of that lease (incl. company_tenant). */
@@ -815,7 +815,7 @@ export class EsignFlowV3 {
       const bytes = new Uint8Array(row.rows[0].final_pdf_bytes);
       ensure(await contractVersionDigest(bytes) === row.rows[0].final_digest, "Document digest mismatch");
       return { bytes, digest: row.rows[0].final_digest };
-    });
+    }, { scope: session });
   }
 }
 

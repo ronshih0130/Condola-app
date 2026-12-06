@@ -43,7 +43,8 @@ BEGIN
  IF env IS NULL THEN RETURN false; END IF;
  PERFORM set_config('app.dual_role_tenant','true',true),set_config('app.active_role','tenant',true),
    set_config('app.active_org_id',p_org::text,true),set_config('app.env',env,true),
-   set_config('app.dual_role_contact',p_contact::text,true),set_config('app.session_id',s::text,true);
+   set_config('app.dual_role_contact',p_contact::text,true),set_config('app.session_id',s::text,true),
+   set_config('app.context_revision','',true);
  -- B-041 is shadow mode. A stored staff context must not be returned for this request.
  -- app.b041_session_context already refuses an active_role mismatch. Do not rewrite its row/revision.
  RETURN true;
@@ -54,7 +55,7 @@ GRANT EXECUTE ON FUNCTION app.dual_role_tenant_project(text,uuid,uuid) TO servic
 -- A capability check for tenant-only SECURITY DEFINER gateways that historically reject all staff.
 CREATE FUNCTION app.dual_role_tenant_current(p_org uuid,p_actor uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
- SELECT app.dual_role_tenant_request() AND p_actor=auth.uid()
+ SELECT app.dual_role_tenant_request() AND auth.uid() IS NOT NULL AND p_actor=auth.uid()
  AND current_setting('app.active_role',true)='tenant'
  AND current_setting('app.active_org_id',true)=p_org::text
  AND app.dual_role_tenant_enabled(p_org)
@@ -66,6 +67,23 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 $$;
 REVOKE ALL ON FUNCTION app.dual_role_tenant_current(uuid,uuid) FROM PUBLIC,anon;
 GRANT EXECUTE ON FUNCTION app.dual_role_tenant_current(uuid,uuid) TO authenticated,service_role;
+
+-- Admission proof for a tenant-kind session that carries no projected persona (auth.uid() only).
+-- Flag OFF for p_org: today's behaviour, admitted unchanged (a mixed-role tenant Session is legacy).
+-- Flag ON: the caller must not be staff of p_org or of its live org, so a dual-role user whose persona
+-- was not projected can never run tenant code with staff authority. It proves nothing else: contact,
+-- session revocation and expiry stay with the legacy tenant code, in its legacy order. status='active'
+-- includes members paused by B-056, so a paused staff member cannot fall back to tenant-only authority.
+CREATE FUNCTION app.dual_role_tenant_only(p_org uuid,p_actor uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT auth.uid() IS NOT NULL AND p_actor=auth.uid()
+ AND NOT app.dual_role_tenant_request()
+ AND (NOT app.dual_role_tenant_enabled(p_org) OR NOT EXISTS (SELECT 1 FROM public.org_members m
+   WHERE m.user_id=p_actor AND m.status='active'
+     AND (m.org_id=p_org OR m.org_id=(SELECT o.live_org_id FROM public.organizations o WHERE o.id=p_org))))
+$$;
+REVOKE ALL ON FUNCTION app.dual_role_tenant_only(uuid,uuid) FROM PUBLIC,anon;
+GRANT EXECUTE ON FUNCTION app.dual_role_tenant_only(uuid,uuid) TO authenticated,service_role;
 
 -- Existing helpers keep their ACLs via CREATE OR REPLACE; only new functions get ACL statements.
 -- Membership helpers remain byte-for-byte the prior definition outside an attenuated request.
@@ -206,7 +224,7 @@ $$;
 CREATE FUNCTION app.dual_role_audit_persona() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
- IF app.dual_role_tenant_request() AND current_setting('app.active_role',true)='tenant' THEN
+ IF app.dual_role_tenant_request() AND app.dual_role_tenant_current(NEW.org_id,NEW.actor_user_id) THEN
    NEW.actor_role:='tenant';
  END IF;
  RETURN NEW;
