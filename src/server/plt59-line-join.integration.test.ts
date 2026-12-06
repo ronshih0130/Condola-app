@@ -182,12 +182,14 @@ for (const guard of ["staff active", "staff invited", "staff removed", "staff LI
  if (guard === "password") await db.query("UPDATE auth.users SET encrypted_password=crypt($2,gen_salt('bf')) WHERE id=$1", [user, DEMO_PASSWORD]);
  if (guard === "signed in") await db.query("UPDATE auth.users SET last_sign_in_at=now() WHERE id=$1", [user]);
  if (guard === "unclaimed account") await db.query("UPDATE contacts SET user_id=NULL WHERE id=$1", [contact]);
- const f = await invite(); await verify(f.flow); assert.match(await page(f.flow), /name="password"/);
+ // Spec-Change: docs/plt59/PR2-design.md; every excluded principal now needs email proof, never a password.
+ const f = await invite(); await verify(f.flow); assert.match(await page(f.flow), /plt59-line-send/); assert.doesNotMatch(await page(f.flow), /name="password"/);
  await parsed(await accept(f.flow), 401); await pending(f.id);
  assert.equal((await db.query("SELECT count(*)::int n FROM line_account_links WHERE contact_id=$1", [contact])).rows[0].n, 0);
 });
 test("PLT-59 AC8: same verified live LINE joins an activated account with no password", async () => {
- const first = await invite(); await parsed(await accept(first.flow, { password: DEMO_PASSWORD }));
+ // PR 1 legacy binding is setup only; assertions exercise flag-ON same_LINE/history behavior.
+ await flag(false); const first = await invite(); await parsed(await accept(first.flow, { password: DEMO_PASSWORD })); await flag(true);
  const second = await invite(); await verify(second.flow); assert.match(await page(second.flow), /plt59-line-new/);
  await parsed(await accept(second.flow));
 });
@@ -223,29 +225,32 @@ test("PLT-59 invite TTL and proof cookies are 15 minutes; ordinary login remains
  const started = await handlers.start(req(`/api/line/login/start?flow=${f.flow}`)); assert.equal(started.status, 302); assert.match(started.headers.get("set-cookie") ?? "", /Max-Age=900/i);
 });
 
-test("PLT-59 AC8 fail closed: same LINE with MFA retains the credential form until PR 2", async () => {
- const first = await invite(); await parsed(await accept(first.flow, { password: DEMO_PASSWORD }));
+test("PLT-59 AC8 fail closed: same LINE with MFA requires email proof and the account factor", async () => {
+ // PR 1 legacy binding is setup only; assertions exercise flag-ON same_LINE/history behavior.
+ await flag(false); const first = await invite(); await parsed(await accept(first.flow, { password: DEMO_PASSWORD })); await flag(true);
  await db.query("INSERT INTO user_mfa(user_id,enabled) VALUES($1,true) ON CONFLICT(user_id) DO UPDATE SET enabled=true", [USERS.tenant]);
- const second = await invite(); await verify(second.flow); assert.match(await page(second.flow), /name="secondFactor"/);
+ const second = await invite(); await verify(second.flow); assert.match(await page(second.flow), /"requiresTotp":true/); assert.match(await page(second.flow), /plt59-line-send/); assert.doesNotMatch(await page(second.flow), /name="password"/);
  await parsed(await accept(second.flow), 401); await pending(second.id);
 });
 
 test("PLT-59 AC8 fail closed: same LINE with org-required 2FA stays EXISTING", async () => {
- const first = await invite(); await parsed(await accept(first.flow, { password: DEMO_PASSWORD }));
+ // PR 1 legacy binding is setup only; assertions exercise flag-ON same_LINE/history behavior.
+ await flag(false); const first = await invite(); await parsed(await accept(first.flow, { password: DEMO_PASSWORD })); await flag(true);
  // Isolate the organization requirement from user_mfa.enabled, including a different org.
  await db.query("DELETE FROM user_mfa WHERE user_id=$1", [USERS.tenant]);
  await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'maintenance','active')", [ORG2_ID, USERS.tenant]);
  await db.query("UPDATE organizations SET settings=settings||'{\"require_2fa\":true}'::jsonb WHERE id=$1", [ORG2_ID]);
  const second = await invite(); await verify(second.flow);
  const html = await page(second.flow);
- assert.match(html, /"joinWithoutCredentials":false/); assert.match(html, /name="password"/);
- assert.match(html, /name="secondFactor"/); assert.doesNotMatch(html, /plt59-line-new/);
+ assert.match(html, /"joinWithoutCredentials":false/); assert.match(html, /plt59-line-send/); assert.doesNotMatch(html, /name="password"/);
+ assert.match(html, /"requiresTotp":true/); assert.doesNotMatch(html, /plt59-line-new/);
  await parsed(await accept(second.flow), 401);
  await parsed(await accept(second.flow, { password: DEMO_PASSWORD }), 401); await pending(second.id);
 });
 
 for (const history of ["unlinked identity", "revoked identity", "unlinked contact link"] as const) test(`PLT-59 AC8 fail closed: same LINE with ${history} stays EXISTING`, async () => {
- const first = await invite(); await parsed(await accept(first.flow, { password: DEMO_PASSWORD }));
+ // PR 1 legacy binding is setup only; assertions exercise flag-ON same_LINE/history behavior.
+ await flag(false); const first = await invite(); await parsed(await accept(first.flow, { password: DEMO_PASSWORD })); await flag(true);
  const link = (await db.query("SELECT id,login_identity_id FROM line_account_links WHERE contact_id=$1 AND status='linked'", [contact])).rows[0];
  assert.ok(link);
  if (history === "unlinked contact link") {
@@ -259,7 +264,7 @@ for (const history of ["unlinked identity", "revoked identity", "unlinked contac
  const before = (await historyRows()).rows;
  const second = await invite(); await verify(second.flow);
  const html = await page(second.flow);
- assert.match(html, /"joinWithoutCredentials":false/); assert.match(html, /name="password"/); assert.doesNotMatch(html, /plt59-line-new/);
+ assert.match(html, /"joinWithoutCredentials":false/); assert.match(html, /plt59-line-send/); assert.doesNotMatch(html, /name="password"/); assert.doesNotMatch(html, /plt59-line-new/);
  await parsed(await accept(second.flow), 401); await pending(second.id);
  assert.deepEqual((await historyRows()).rows, before, "rejected passwordless acceptance cannot reactivate history");
 });

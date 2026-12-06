@@ -10,7 +10,7 @@ import { lineTenantCopy } from "@/i18n/line-tenant";
 import { readLineConfig } from "./config";
 import { type LinePersona, LineError, liffPath, lineHash } from "./login-token";
 import { channelOn, flowOn, inviteJoinViewOn, lineTransaction, randomProof, sessionOn } from "./login-link";
-import { browserProof, cookie, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, lineCookie, lineResponse, privateHeaders } from "./login-routes";
+import { browserProof, cookie, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, lineCookie, joinRecoveryCookie, lineResponse, privateHeaders } from "./login-routes";
 
 function escape(value: string) { return value.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!); }
 type Bootstrap = JoinView & { liffId: string | null; orgId: string; csrf: string; flow: string | null; persona: LinePersona;
@@ -40,9 +40,9 @@ export function createLiffBootstrap(persona: LinePersona) {
       if (!f || f.kind === "esign_identity" || f.persona !== "vendor") throw new LineError(404, "not_found");
       await channelOn(c, f.org_id, "vendor");
      });
-     proof = browserProof(request);
+     proof = browserProof(request, persona === "tenant");
      config = await lineTransaction(async c => {
-      const f = await flowOn(c, flow, proof!);
+      const f = await flowOn(c, flow, proof!, false, true);
       if (f.persona !== persona) throw new LineError(404, "not_found");
       const channel = await channelOn(c, f.org_id, persona, true);
       const base = { ...(f.return_path === "/v/link" ? { vendorMatch: true } : {}), liffId: channel.liff_id, orgId: f.org_id, csrf: proof!.csrf, flow, persona, verified: Boolean(f.verified_hash) };
@@ -110,7 +110,7 @@ export function createLiffBootstrap(persona: LinePersona) {
    csp = "default-src 'none'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
   }
   const res = new NextResponse(html, { status, headers: { ...privateHeaders, "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": csp } });
-  if (config && proof) { lineCookie(res, LINE_BROWSER_COOKIE, proof.browser, true, config.lineJoin ? 900 : 300); lineCookie(res, LINE_CSRF_COOKIE, proof.csrf, false, config.lineJoin ? 900 : 300); }
+  if (config && proof) { if (config.lineJoin) joinRecoveryCookie(res, proof); lineCookie(res, LINE_BROWSER_COOKIE, proof.browser, true, config.lineJoin ? 900 : 300); lineCookie(res, LINE_CSRF_COOKIE, proof.csrf, false, config.lineJoin ? 900 : 300); }
   return res;
  });
 }

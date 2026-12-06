@@ -1,3 +1,4 @@
+import { acceptInviteEmailCode, emailCodeViewOn } from "./invite-email-code";
 import { inviteFlowSeconds, inviteJoinBranchOn, lineJoinEnabledOn, type JoinAccount, type JoinView } from "./invite-join";
 import { portalTenantPartyAllowedOn } from "../portal-tenant-gate";
 import { buildLiffFlowPath, type LiffMode } from "./liff-url";
@@ -86,7 +87,7 @@ export async function sessionOn(c: Client, token?: string, recent = false) {
   )) FOR SHARE OF s`, [lineHash(token), recent])).rows[0];
  return row ?? null;
 }
-async function inviteOn(c: Client, id: string, hash: string): Promise<Invite> {
+export async function inviteOn(c: Client, id: string, hash: string): Promise<Invite> {
  const i = (await c.query<Invite>("SELECT * FROM invitations WHERE id=$1 AND code_hash=$2 FOR UPDATE", [id, hash])).rows[0];
  if (!i || !["tenant", "owner"].includes(i.kind) || i.status === "revoked") rejectLine(404, "not_found");
  if (i.status === "accepted") rejectLine(409, "already_consumed");
@@ -95,16 +96,17 @@ async function inviteOn(c: Client, id: string, hash: string): Promise<Invite> {
  if (lockActive(attempt?.locked_until ?? null, new Date())) rejectLine(429, "rate_limited");
  return i;
 }
-export async function flowOn(c: Client, handle: string, proof: BrowserProof, lock = false): Promise<LineFlow> {
+export async function flowOn(c: Client, handle: string, proof: BrowserProof, lock = false, renderExpiredJoin = false): Promise<LineFlow> {
  const f = (await c.query<LineFlow>(`SELECT * FROM app.b033_line_flows WHERE flow_hash=$1${lock ? " FOR UPDATE" : ""}`, [lineHash(handle)])).rows[0];
  if (!f || f.kind === "esign_identity" || !f.org_id || !equalHash(proof.browser, f.browser_hash) || !equalHash(proof.csrf, f.csrf_hash)) rejectLine(404, "not_found");
  const ch = await channelOn(c, f.org_id, f.persona);
  if (ch.id !== f.line_channel_id) rejectLine(404, "not_found");
  // B101 OFF must stop before OAuth start, attempt admission, verification or writes.
  if (f.return_path === "/v/link" && !(await c.query("SELECT app.b101_enabled($1,$2) enabled", [f.org_id, brandV2Enabled()])).rows[0].enabled) rejectLine(404, "not_found");
- if (f.consumed_at) rejectLine(409, "already_consumed");
- if (f.expires_at.getTime() <= Date.now()) rejectLine(410, "flow_expired");
- if (f.attempts > 5) rejectLine(429, "rate_limited");
+ const renderJoin = renderExpiredJoin && f.kind === "invite" && f.persona === "tenant" && await lineJoinEnabledOn(c, f.org_id);
+ if (f.consumed_at && !renderJoin) rejectLine(409, "already_consumed");
+ if (f.expires_at.getTime() <= Date.now() && !renderJoin) rejectLine(410, "flow_expired");
+ if (f.attempts > 5 && !renderJoin) rejectLine(429, "rate_limited");
  return f;
 }
 /** Durable admission is separate from the business transaction, so failed credentials cannot reset the budget.
@@ -393,8 +395,12 @@ export async function exchangeLineSession(handle: string, proof: BrowserProof, i
   return result;
  });
 }
-export async function acceptLineLink(input: AuthInput & { flow: string; idToken?: string; consentTextKey?: string; orgId?: string; contactId?: string },
+export async function acceptLineLink(input: AuthInput & { flow: string; idToken?: string; emailCode?: string; consentTextKey?: string; orgId?: string; contactId?: string },
  proof: BrowserProof, resolve: SecretResolver, meta: RequestMeta, purpose: "invite" | "bind") {
+ if (purpose === "invite") {
+  const emailJoin = await acceptInviteEmailCode(input, proof, resolve, meta);
+  if (emailJoin) return emailJoin;
+ }
  await admitFlow(input.flow, proof);
  return lineTransaction(async c => {
   // S2B-LOCK: contact key -> invitation -> flow -> contact; downstream order unchanged.
@@ -439,7 +445,10 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
    joinedWithoutCredentials = branch !== "existing";
    if (account) {
     if (contact.user_id && contact.user_id !== account.id) rejectLine(409, "account_mismatch");
-    if (branch === "existing") await credentialsOn(c, account.id, input);
+    if (branch === "existing") {
+     if (joinEnabled) rejectLine(401, "email_code_required");
+     await credentialsOn(c, account.id, input);
+    }
     else if (branch === "same_line") await credentialsOn(c, account.id, input, false);
     else await c.query("UPDATE auth.users SET email_confirmed_at=coalesce(email_confirmed_at,now()) WHERE id=$1", [account.id]);
     userId = account.id;
@@ -454,23 +463,37 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
    await c.query("UPDATE contacts SET user_id=$3 WHERE org_id=$1 AND id=$2 AND (user_id IS NULL OR user_id=$3)", [f.org_id, f.contact_id, userId]);
   }
   if (!userId) rejectLine(401, "reauth_required");
-  const linkId = (await c.query("SELECT app.b033_link($1,$2,$3,$4) AS id", [f.id, f.verified_hash, userId, input.consentTextKey])).rows[0].id as string;
+  return finishInviteLinkOn(c, f, userId, invitation, input.consentTextKey, meta, input.sessionToken, joinedWithoutCredentials);
+ });
+}
+
+export async function finishInviteLinkOn(c: Client, f: LineFlow, userId: string, invitation: Invite | null,
+ consentTextKey: string, meta: RequestMeta, sessionToken?: string, joinedWithoutCredentials = false) {
+  const linkId = (await c.query("SELECT app.b033_link($1,$2,$3,$4) AS id", [f.id, f.verified_hash, userId, consentTextKey])).rows[0].id as string;
   if (invitation) {
    await c.query("UPDATE invitations SET status='accepted',accepted_by=$2,accepted_at=now() WHERE id=$1", [invitation.id, userId]);
    await c.query("DELETE FROM portal_invite_secrets WHERE invitation_id=$1", [invitation.id]);
   }
   await auditOn(c, f, userId, "line_link", linkId);
   const identity = (await c.query("SELECT login_identity_id FROM line_account_links WHERE id=$1", [linkId])).rows[0].login_identity_id;
-  const token = purpose === "invite" ? await lineSessionOn(c, f, userId, identity, meta, input.sessionToken) : undefined;
+  const token = Boolean(invitation) ? await lineSessionOn(c, f, userId, identity, meta, sessionToken) : undefined;
   await c.query("UPDATE app.b033_line_flows SET consumed_at=now() WHERE id=$1", [f.id]);
-  return { ...(joinedWithoutCredentials ? { joined: true } : {}), next: purpose === "invite" ? await inviteConsentNextOn(c, userId, f) : f.return_path, linkId, status: "linked", token, orgId: f.org_id, persona: f.persona };
- });
+  return { ...(joinedWithoutCredentials ? { joined: true } : {}), next: Boolean(invitation) ? await inviteConsentNextOn(c, userId, f) : f.return_path, linkId, status: "linked", token, orgId: f.org_id, persona: f.persona };
 }
 
 /** PLT-59 AC0: no branch or account/2FA reads before verified_hash exists on THIS flow. */
 export async function inviteJoinViewOn(c: Client, handle: string, proof: BrowserProof): Promise<JoinView> {
- const peek = await flowOn(c, handle, proof);
+ const peek = await flowOn(c, handle, proof, false, true);
  if (peek.kind !== "invite" || peek.persona !== "tenant" || !await lineJoinEnabledOn(c, peek.org_id)) return {};
+ if (!peek.invitation_id || !peek.invitation_hash) rejectLine(404, "not_found");
+ try { await inviteOn(c, peek.invitation_id, peek.invitation_hash); }
+ catch (error) {
+  if (error instanceof LineError && ["not_found", "already_consumed", "invite_expired"].includes(error.code))
+   return { lineJoin: true, joinDead: true };
+  throw error;
+ }
+ if (peek.consumed_at) return { lineJoin: true, joinDead: true };
+ if (peek.expires_at.getTime() <= Date.now()) return { lineJoin: true, joinExpired: true };
  if (!peek.verified_hash) return { lineJoin: true };
  if (!peek.contact_id || !peek.invitation_id || !peek.invitation_hash) rejectLine(404, "not_found");
  await lockPortalContact(c, peek.contact_id);
@@ -483,14 +506,16 @@ export async function inviteJoinViewOn(c: Client, handle: string, proof: Browser
  if (!contact || !await portalTenantPartyAllowedOn(c, f.org_id, invitation.lease_id, f.contact_id!, true)) rejectLine(404, "not_found");
  const pinned = portalShownEmail(contact.login_email, invitation.email ?? contact.email);
  const target = normalizeEmail(pinned || "");
- if (!target || mintedLoginEmail(target)) return { lineJoin: true, joinWithoutCredentials: false };
- const account = (await c.query<JoinAccount>(`SELECT id,encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at
-  FROM auth.users WHERE lower(email)=lower($1) FOR UPDATE`, [target])).rows[0];
+ if (!target || mintedLoginEmail(target) || mintedLoginEmail(contact.login_email ?? "")) return { lineJoin: true, joinWithoutCredentials: false };
+ const account = (await c.query<JoinAccount & Account>(`SELECT id,email,email_confirmed_at,encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at
+  FROM auth.users WHERE lower(btrim(email))=lower($1) FOR UPDATE`, [target])).rows[0];
  const branch = await inviteJoinBranchOn(c, f, contact.user_id, account, pinned);
  const place = (await c.query(`SELECT concat_ws(' ',p.name,u.label,r.label) AS label FROM leases l
   JOIN units u ON u.id=l.unit_id AND u.org_id=l.org_id JOIN properties p ON p.id=u.property_id AND p.org_id=l.org_id
   LEFT JOIN rooms r ON r.id=l.target_room_id AND r.org_id=l.org_id WHERE l.org_id=$1 AND l.id=$2`, [f.org_id, invitation.lease_id])).rows[0]?.label;
- return { lineJoin: true, joinWithoutCredentials: branch !== "existing", ...(place ? { joinIdentity: place } : {}) };
+ return { lineJoin: true, joinWithoutCredentials: branch !== "existing",
+  ...(branch === "existing" && account?.email_confirmed_at && !mintedLoginEmail(account.email)
+   ? { emailCode: await emailCodeViewOn(c, f, account) } : {}), ...(place ? { joinIdentity: place } : {}) };
 }
 
 export async function startLineLogin(handle: string, proof: BrowserProof, origin: string) {
@@ -610,5 +635,29 @@ export async function revokeLineIdentity(sessionToken?: string, identityId?: str
   await c.query(`INSERT INTO audit_log(actor_user_id,actor_role,table_name,row_id,action,event_type)
    VALUES($1,'app','b033_line_events',$2,'update','line_identity_revoke')`, [session.user_id, ident.id]);
   return { status: "revoked" };
+ });
+}
+
+/** AC5: browser-bound restart of the same invitation; never resurrect a consumed invitation. */
+export async function restartInviteJoin(handle: string, proof: BrowserProof) {
+ return lineTransaction(async c => {
+  const peek = await flowOn(c, handle, proof, false, true);
+  if (peek.kind !== "invite" || peek.persona !== "tenant" || !await lineJoinEnabledOn(c, peek.org_id)
+   || !peek.contact_id || !peek.invitation_id || !peek.invitation_hash) rejectLine(404, "not_found");
+  await lockPortalContact(c, peek.contact_id);
+  const invitation = await inviteOn(c, peek.invitation_id, peek.invitation_hash);
+  const f = await flowOn(c, handle, proof, true, true);
+  if (f.consumed_at || f.expires_at.getTime() > Date.now() || invitation.org_id !== f.org_id || invitation.contact_id !== f.contact_id
+   || !await portalTenantPartyAllowedOn(c, f.org_id, invitation.lease_id, f.contact_id!, true)) rejectLine(404, "not_found");
+  await admit(c, `restart:${f.org_id}:${proof.browser}`, 10);
+  const next = randomProof();
+  await c.query(`INSERT INTO app.b033_line_flows(flow_hash,kind,line_channel_id,persona,state_hash,nonce_hash,
+   expires_at,org_id,contact_id,invitation_id,invitation_hash,browser_hash,csrf_hash,return_path,entry_unified,entry_show_switch)
+   VALUES($1,'invite',$2,'tenant',$3,$4,clock_timestamp()+interval '15 minutes',$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+   [lineHash(next),f.line_channel_id,lineHash(randomProof()),lineHash(randomProof()),f.org_id,f.contact_id,
+    f.invitation_id,f.invitation_hash,f.browser_hash,f.csrf_hash,f.return_path,f.entry_unified??false,f.entry_show_switch??false]);
+  await c.query("UPDATE app.b033_line_flows SET consumed_at=clock_timestamp() WHERE id=$1", [f.id]);
+  await c.query("UPDATE app.plt59_email_codes SET voided_at=clock_timestamp() WHERE flow_id=$1 AND consumed_at IS NULL", [f.id]);
+  return { flow: next };
  });
 }

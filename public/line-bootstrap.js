@@ -101,6 +101,8 @@ function unifiedRedirect(config) {
 })();
 
 async function runLinePortal(config, sdk) {
+ if (config.lineJoin && config.joinDead) return;
+ if (config.lineJoin && (config.joinExpired || config.verified && config.emailCode)) return runInviteEmailCode(config);
   const init = async value => { if (!value.unified) await sdk.init({ liffId: value.liffId }); };
   // LINE Login v2.1 WEB OAuth fallback used whenever the host did not inject a LIFF SDK.
   function startOAuth(flow) { location.assign("/api/line/login/start?flow=" + encodeURIComponent(flow)); }
@@ -379,4 +381,68 @@ async function resumeUnifiedFlow(config) {
  if (result.kind !== "portal" || !["tenant", "owner", "vendor"].includes(result.config?.persona) || !panel || typeof result.panel !== "string" || /<script\b/i.test(result.panel)) return null;
  panel.innerHTML = result.panel;
  return { ...result.config, unified: true };
+}
+
+/** PLT-59 AC1–AC6: explicit sends only; both OAuth and LIFF use the verified server flow. */
+function runInviteEmailCode(config) {
+ let busy = false, timer;
+ const node = id => document.getElementById(id);
+ const form = node("line-confirm"), submit = node("line-submit"), send = node("plt59-send");
+ function sync() {
+  if (submit) submit.disabled = busy || !form.elements.consent.checked || !/^\d{6}$/.test(form.elements.emailCode.value)
+   || !!form.elements.secondFactor && !/^\d{6}$/.test(form.elements.secondFactor.value);
+  if (send) {
+   const seconds = Math.max(0, Math.ceil(((config.emailCode?.resendAt || 0) - Date.now()) / 1000));
+   send.disabled = busy || config.emailCode?.state === "send_locked" || config.emailCode?.resendBlocked === true || seconds > 0;
+   send.textContent = seconds ? `重新寄送（${seconds} 秒後）` : config.emailCode?.state === "send" ? "寄送驗證碼" : "重新寄送驗證碼";
+  }
+ }
+ async function post(fields) {
+  const res = await fetch("/api/line/invites/accept", { method: "POST", credentials: "same-origin", cache: "no-store",
+   headers: { "Content-Type": "application/json" }, body: JSON.stringify({ flow: config.flow, csrf: config.csrf, ...fields }) });
+  const result = await res.json();
+  if (!res.ok) throw new Error(result.error || "line_unavailable");
+  return result;
+ }
+ function reload() { location.assign(config.unified ? unifiedRedirect(config) : location.pathname + "?flow=" + encodeURIComponent(config.flow)); }
+ function install(result) {
+  const root = node("plt59-join-panel");
+  if (!root || typeof result.panel !== "string" || /<script\b/i.test(result.panel)) throw new Error("line_unavailable");
+  if (timer) clearInterval(timer);
+  root.outerHTML = result.panel;
+  runInviteEmailCode({ ...config, emailCode: result.emailCode });
+ }
+ async function work(task) {
+  if (busy) return;
+  busy = true; sync();
+  try { await task(); }
+  catch (error) {
+   if (error.message === "flow_expired") { reload(); return; }
+   if (["code_locked", "send_locked", "code_expired", "resend_wait"].includes(error.message)) {
+    try { install(await post({ emailAction: "view", emailError: error.message })); } catch { node("line-status").hidden = false; }
+   } else if (error.message === "code_wrong") {
+    const message = node("plt59-code-error"); message.textContent = "驗證碼不正確，請再試一次。"; message.hidden = false;
+   } else node("line-status").hidden = false;
+  } finally { busy = false; sync(); }
+ }
+ if (send) send.onclick = () => { if (!send.disabled) return work(async () => install(await post({ emailAction: "send" }))); };
+ const notMine = node("plt59-not-mine");
+ if (notMine) notMine.onclick = () => { node("plt59-send-actions").hidden = true; node("plt59-correct-email").hidden = false; };
+ const restart = node("plt59-restart");
+ if (restart) restart.onclick = () => work(async () => { const result = await post({ emailAction: "restart" }); startOAuth(result.flow); });
+ if (form) {
+  form.elements.consent.onchange = sync; form.elements.emailCode.oninput = sync;
+  if (form.elements.secondFactor) form.elements.secondFactor.oninput = sync;
+  form.onsubmit = event => {
+   event.preventDefault(); sync(); if (submit.disabled) return;
+   return work(async () => {
+    const result = await post({ emailCode: form.elements.emailCode.value, secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1" });
+    form.elements.emailCode.value = ""; if (form.elements.secondFactor) form.elements.secondFactor.value = "";
+    if (!lineLandingAllowed("tenant", result.next)) throw new Error("line_unavailable");
+    if (!(await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) throw new Error("line_unavailable");
+    location.assign(result.next);
+   });
+  };
+ }
+ sync(); if (send) timer = setInterval(sync, 1000);
 }

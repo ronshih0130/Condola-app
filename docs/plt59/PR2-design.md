@@ -1,0 +1,17 @@
+# PLT-59 PR 2 design
+
+Spec-Change: approved PLT-59 AC1–AC6/AC8, screens Round 38 and story-b strings 1–21; CoS 2026-12-06 numbers and hub #324 explicit line.binding.v1 checkbox decision. This supersedes PR 1's temporary EXISTING password fallback for confirmed real email only. Same-LINE classification stays unchanged.
+
+Before any code generation or destination lookup: browser/CSRF proof, tenant invite scope, effective plt59_line_join, verified LINE subject, invitation/contact/flow locks, tenant eligibility, auth row lock and CoS branch guard. Destination is the locked confirmed auth.users.email, never input or invite email. Existing accounts with unconfirmed email fail closed. Minted accounts retain PR 1 fallback: no link-accept implementation exists in this checkout (tracked gap, do not invent identity recovery).
+
+Private app.plt59_email_codes holds one row per issuance (hash only), bound to org, invitation, flow, principal and verified subject; timestamps implement a rolling per-account hour budget. The auth row serializes cross-flow sends. A fresh send voids all prior codes for that account. Resend wait is 60 seconds; 5 sends/hour; 10 minute lifetime; five failed email or required TOTP attempts void the challenge. Failure outcomes return from the transaction before throwing HTTP errors so counts/audits commit. Success consumes the challenge and calls the same contact/link/invitation/session transaction as PR 1; errors roll it all back.
+
+CSPRNG randomInt creates six digits. HMAC-SHA256 reuses ESIGN_EMAIL_SECRET (minimum 32 bytes), with a PLT-59-specific domain, random issuance ID and complete binding. timingSafeEqual compares hashes. Neither challenge nor TOTP appears in audit, storage, logs or responses. Audit uses the same email mask as the card. Staging captures metadata only; production uses existing realEmailLaneEnabled and sendMail, with no alternative enable switch.
+
+No new SECURITY DEFINER functions or RPCs: service-only table DML in the existing server transaction. RLS enabled, PUBLIC/anon/authenticated privileges explicitly revoked, service_role DML only. Function/RPC inventories remain unchanged; schema tests prove this. Migration classification is non-addOnly because of new constraints and privilege statements.
+
+Expired proof-bound flows render R38-LINE-EXPIRED. Restart clones only the same still-valid invitation scope into a fresh flow, clears verification and restarts LINE sign-in; no invitation token exposed. Existing five-minute flows and flag-OFF behavior remain unchanged.
+
+Validation restrictions: no git, network, database runs or external reviewer. Integration tests are authored for later disposable DB execution. Hub product-map update is pending in its writable lane (outside this worktree); no shipped/acceptance claim.
+
+PR 2 validation and remaining AC8/hub/review work: see `PR2-handoff.md`. The expired-page recovery cookie preserves proof for 30 minutes while the operation stays at 15 minutes. Invalid invitations reuse the existing dead-link copy. Staging-real also captures only.

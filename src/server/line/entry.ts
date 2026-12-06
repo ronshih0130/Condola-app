@@ -9,7 +9,7 @@ import { brandV2Enabled } from "../brand-v2";
 import { hashVendorToken } from "../vendor-repair-rules";
 import { readLineConfig } from "./config";
 import { channelOn, createLineFlow, flowOn, inviteJoinViewOn, lineTransaction, randomProof, sessionOn, type BrowserProof } from "./login-link";
-import { body, browserProof, cookie, csrfCheck, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, lineCookie, lineResponse, privateHeaders } from "./login-routes";
+import { body, browserProof, cookie, csrfCheck, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, lineCookie, joinRecoveryCookie, lineResponse, privateHeaders } from "./login-routes";
 import { rejectLine, verifyLoginToken, type LinePersona } from "./login-token";
 import { LIFF_ID, parseLiffSelectors, type LiffSelectors } from "./liff-url";
 import { resolveLocalLineSecret } from "./secrets";
@@ -84,7 +84,7 @@ export async function resolveLiffEntry(input: { selectors: LiffSelectors; admiss
  }
  const route = selectors;
  const config = await lineTransaction(async c => {
-  const f = route.kind === "flow" ? await flowOn(c, route.flow, input.proof) : null;
+  const f = route.kind === "flow" ? await flowOn(c, route.flow, input.proof, false, true) : null;
   if (f && f.persona !== route.portal) rejectLine(404, "not_found");
   const org = f?.org_id ?? (route.kind === "portal" ? route.org : "");
   if (!input.admission.scopes.some(scope => scope.org_id === org && scope.persona === route.portal)) rejectLine(404, "not_found");
@@ -131,7 +131,7 @@ export function createUnifiedLiffHandlers(deps: { admission?: typeof unifiedEntr
    }
    // Never parse/normalize the primary URL. Reuse valid cookies across SDK redirects.
    let proof: BrowserProof | undefined;
-   try { proof = browserProof(request); } catch { /* Fresh proof waits until restored, non-flow POST. */ }
+   try { proof = browserProof(request, true); } catch { /* Fresh proof waits until restored, non-flow POST. */ }
    let externalStaff = false;
    const externalMarker = cookie(request, "condola_line_external");
    if (externalMarker && proof) {
@@ -160,7 +160,7 @@ export function createUnifiedLiffHandlers(deps: { admission?: typeof unifiedEntr
    if (b.alias !== undefined && !["tenant", "owner", "vendor"].includes(b.alias)) rejectLine(400, "invalid_request");
    const selectors = parseLiffSelectors(b.query ?? "", b.alias as LinePersona | undefined);
    let proof: BrowserProof, fresh = false;
-   try { proof = browserProof(request); } catch {
+   try { proof = browserProof(request, true); } catch {
     if (selectors.kind === "flow" || b.csrf !== "") rejectLine(403, "csrf");
     // A same-origin JSON request may establish fresh entry proof, never recover a stored flow.
     if (request.headers.get("origin") !== new URL(request.url).origin
@@ -171,7 +171,7 @@ export function createUnifiedLiffHandlers(deps: { admission?: typeof unifiedEntr
    const result = await resolve({ selectors, admission, proof, idToken: b.idToken, sessionToken: cookie(request, SESSION_COOKIE) });
    const locale = cookie(request, "condola_locale") === "en" ? "en" : "zh-TW";
    const response = NextResponse.json(result.kind === "portal" ? { ...result, panel: lineEntryPanel(result.config, locale) } : result, { headers: privateHeaders });
-   if (result.kind === "portal" && (fresh || result.config.lineJoin)) { lineCookie(response, LINE_BROWSER_COOKIE, proof.browser, true, result.config.lineJoin ? 900 : 300); lineCookie(response, LINE_CSRF_COOKIE, proof.csrf, false, result.config.lineJoin ? 900 : 300); }
+   if (result.kind === "portal" && (fresh || result.config.lineJoin)) { if (result.config.lineJoin) joinRecoveryCookie(response, proof); lineCookie(response, LINE_BROWSER_COOKIE, proof.browser, true, result.config.lineJoin ? 900 : 300); lineCookie(response, LINE_CSRF_COOKIE, proof.csrf, false, result.config.lineJoin ? 900 : 300); }
    return response;
   }),
  };
