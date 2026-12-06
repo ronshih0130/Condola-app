@@ -21,6 +21,10 @@ export const R3MO_COPY = {
   empty: '沒有收到押金，也沒有要扣的款項。', evidence: '佐證',
   readFailed: '目前無法載入，請再試一次。',
   saveFailed: '沒有存成功，請再試一次。',
+  // B-135(b) PR 3 (MGT-83-AC6; CoS 2026-12-05): a new deposit needs a custodian once the setting is on.
+  custodianMissingAdmin: '本物件尚未設定押金保管方，設定後才能記錄押金。',
+  custodianMissingStaff: '本物件尚未設定押金保管方，請管理員設定後再記錄押金。',
+  custodianSettings: '前往金流設定',
   noPermission: '你目前的角色無法查看此頁。如有需要，請公司管理員為你開啟權限。',
   dateRequired: '請填日期。', dateInvalid: '日期格式不正確，請再檢查一次。',
   categoryRequired: '請填類別。', amountRequired: '請填金額。', amountPositive: '金額要大於 0。',

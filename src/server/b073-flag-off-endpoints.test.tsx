@@ -76,6 +76,9 @@ const cases = [
   { path: "src/app/m/settings/components/page.tsx" },
   // MGT-169 R1-BILL (帳單預覽, rent only): brand_v3 first, then billing_previews (second table below).
   { path: "src/app/m/payments/bills/page.tsx" },
+  // B-135(b) MGT-83 / S2-custodian: brand_v3 first, then b135b_custodian_settings (b135b-custodian-access.test.tsx).
+  { path: "src/app/m/properties/[id]/financial/page.tsx" },
+  { path: "src/app/m/owners/[id]/billing/page.tsx" },
   // B-074 / MGT-143 R6-FAB 「記錄收到的錢」: brand_v3 OFF or a failed lookup 404s before params or the pay.record reader.
   { path: "src/app/m/payments/record/page.tsx" },
 ];
