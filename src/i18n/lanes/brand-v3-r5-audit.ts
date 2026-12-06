@@ -23,6 +23,12 @@ const copy = {
     changedQuoted: "{who}把{record}的{field}從「{from}」改成「{to}」",
     // MGT-136-AC6 (Round 9, OQ-119 = A; Ron 2026-11-21): verbatim from frame R5-AUDIT-RELINK; 「・{時間}」 is the row's time.
     lineRelink: "{vendor}重新綁定了 LINE（同一個 LINE 帳號）",
+    // MGT-152-AC5 (B-119 B2; CoS approval pending, built from the approved MGT-152 words 代記錄 / 師傅已接 / the
+    // source labels): the recorder, what was recorded, the source when one was chosen, and the file link label.
+    proxyAccepted: "{who}代記錄：{vendor}已接這一件",
+    proxyAcceptedNoVendor: "{who}代記錄：師傅已接這一件",
+    proxySource: "・{source}",
+    proxyFile: "截圖或照片",
     reason: "・原因：{reason}",
     itemTime: "{item}・{when}",
     sep: "・",
@@ -45,6 +51,10 @@ const copy = {
     changed: "{who} changed the {field} of {record} from {from} to {to}",
     changedQuoted: "{who} changed the {field} of {record} from “{from}” to “{to}”",
     lineRelink: "{vendor} relinked LINE (the same LINE account)",
+    proxyAccepted: "{who} recorded on their behalf: {vendor} accepted this job",
+    proxyAcceptedNoVendor: "{who} recorded on their behalf: the contractor accepted this job",
+    proxySource: " · {source}",
+    proxyFile: "Screenshot or photo",
     reason: " · Reason: {reason}",
     itemTime: "{item} · {when}",
     sep: " · ",
@@ -57,6 +67,15 @@ const copy = {
   },
 };
 export type AuditV3Copy = (typeof copy)["zh-TW"];
+/** MGT-152-AC5: the source labels, as the MGT-152 dialog writes them (zh-TW from the approved frame). */
+const proxySources = {
+  "zh-TW": { phone: "電話", line: "LINE", in_person: "當面", other: "其他" },
+  en: { phone: "Phone", line: "LINE", in_person: "In person", other: "Other" },
+} as const;
+export function proxySourceLabel(locale: Locale, value: string): string | null {
+  const labels: Record<string, string> = proxySources[locale];
+  return Object.hasOwn(labels, value) ? labels[value] : null;
+}
 export function brandV3AuditCopy(locale: Locale): AuditV3Copy { return copy[locale]; }
 
 const CJK = /[㐀-鿿豈-﫿]/;

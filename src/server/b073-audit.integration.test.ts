@@ -153,7 +153,9 @@ test("MGT-136-AC4 projection: only the allow-listed field's two values leave the
   const mine = rows.filter(row => String(row.reason).includes(tag));
   assert.equal(mine.length, 3);
   const columns = ["id", "occurred_key", "occurred_at", "actor_name", "has_actor", "table_name", "row_id", "action", "event_type", "changed_cols", "reason",
-    "plain_col", "plain_old", "plain_new", "plain_currency"];
+    "plain_col", "plain_old", "plain_new", "plain_currency",
+    // Spec-Change: MGT-152-AC5 (B-119 B2, CoS 12/05): four columns set only on a recorded 師傅已接（代記錄） ticket row.
+    "proxy_source", "proxy_event", "proxy_file", "proxy_vendor"];
   for (const row of mine) assert.deepEqual(Object.keys(row).sort(), [...columns].sort(), String(row.table_name));
   const by = (table: string) => mine.find(row => row.table_name === table)!;
   assert.deepEqual([by("contacts").plain_col, by("contacts").plain_old, by("contacts").plain_new, by("contacts").plain_currency], ["display_name", "舊名", "新名", null]);

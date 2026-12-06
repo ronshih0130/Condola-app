@@ -5,24 +5,57 @@ import {useRouter} from "next/navigation";
 import {RecordOnBehalfDialog,type RecordResult,type VendorRecordInput} from "../record-on-behalf/dialog";
 
 export const VENDOR_ACCEPTANCE_ENDPOINT="/api/ticket-vendor-acceptance";
+export const VENDOR_EVIDENCE_ENDPOINT="/api/ticket-vendor-acceptance/evidence";
+const EVIDENCE_TYPES=["image/jpeg","image/png","image/webp"],EVIDENCE_MAX=5*1024*1024;
 type Fetch=(input:string,init:RequestInit)=>Promise<Pick<Response,"ok"|"status"|"json">>;
+type Step={ok:true;value:string}|{ok:false;outcome:RecordResult};
+
+/** B2: reserve and upload the optional screenshot for this attempt (bound to its requestId, so a retry reuses the
+ * same intent and re-sends the same file). A refused or oversized file is "invalid"; an unknown outcome is "retry". */
+async function uploadEvidence(ticketId:string,jobId:string,attempt:VendorRecordInput,fetcher:Fetch):Promise<Step>{
+ const file=attempt.evidence!;
+ if(!EVIDENCE_TYPES.includes(file.type)||file.size<1||file.size>EVIDENCE_MAX)return {ok:false,outcome:"invalid"};
+ let response;
+ try{
+  response=await fetcher(VENDOR_EVIDENCE_ENDPOINT,{method:"POST",headers:{"content-type":"application/json"},credentials:"same-origin",
+   body:JSON.stringify({ticketId,jobId,requestId:attempt.requestId,mime:file.type,size:file.size})});
+ }catch{return {ok:false,outcome:"retry"};}
+ const prepared=await response.json().catch(()=>null) as {status?:unknown;intentId?:unknown}|null;
+ if(!(response.ok&&prepared?.status==="prepared"&&typeof prepared.intentId==="string"))return {ok:false,outcome:outcome(response.status,prepared?.status)};
+ try{
+  response=await fetcher(`${VENDOR_EVIDENCE_ENDPOINT}/${encodeURIComponent(prepared.intentId)}`,{method:"PUT",credentials:"same-origin",
+   headers:{"content-type":file.type},body:file});
+ }catch{return {ok:false,outcome:"retry"};}
+ const uploaded=await response.json().catch(()=>null) as {status?:unknown}|null;
+ if(!(response.ok&&uploaded?.status==="verified"))return {ok:false,outcome:outcome(response.status,uploaded?.status)};
+ return {ok:true,value:prepared.intentId};
+}
+function outcome(status:number,answer:unknown):RecordResult{
+ if(answer==="rejected_invalid"||[400,413,415].includes(status))return "invalid";
+ if(["rejected_state","rejected_closed","rejected_conflict"].includes(String(answer))||[401,403,404].includes(status))return "changed";
+ return "retry";
+}
 
 /** The B3 save: posts the frozen attempt (same requestId on retry) and maps the gateway answer onto the dialog's
- * four outcomes. The server owns the time; an absent source/date is null. Evidence is not sent before B2.
+ * four outcomes. The server owns the time; an absent source/date is null. An optional file is uploaded first (B2).
  * Only an unknown outcome is "retry": a request the server refused as malformed or too large (400/413/415) is
  * "invalid", so the dialog releases it for editing instead of re-sending it for ever. */
 export async function saveVendorAcceptance(ticketId:string,jobId:string,attempt:VendorRecordInput,fetcher:Fetch=fetch):Promise<RecordResult>{
+ let evidenceId:string|null=null;
+ if(attempt.evidence){
+  const step=await uploadEvidence(ticketId,jobId,attempt,fetcher);
+  if(!step.ok)return step.outcome;
+  evidenceId=step.value;
+ }
  let response;
  try{
   response=await fetcher(VENDOR_ACCEPTANCE_ENDPOINT,{method:"POST",headers:{"content-type":"application/json"},credentials:"same-origin",
    body:JSON.stringify({ticketId,jobId,requestId:attempt.requestId,source:attempt.source,agreedOn:attempt.completionOn,
-    note:attempt.note.trim()?attempt.note:null})});
+    note:attempt.note.trim()?attempt.note:null,...(evidenceId?{evidenceId}:{})})});
  }catch{return "retry";}
  const result=await response.json().catch(()=>null) as {status?:unknown}|null;
  if(response.ok&&result?.status==="recorded")return "recorded";
- if(result?.status==="rejected_invalid"||[400,413,415].includes(response.status))return "invalid";
- if(["rejected_state","rejected_closed","rejected_conflict"].includes(String(result?.status))||[401,403,404].includes(response.status))return "changed";
- return "retry";
+ return outcome(response.status,result?.status);
 }
 
 type Uncertain={ticketId:string;jobId:string;attempt:VendorRecordInput};
@@ -63,7 +96,7 @@ export function VendorAcceptanceHost({ticketId,jobId,vendorName,place,save=saveV
   {notice==="retry"?<p className="v3-b119-vendor-error" role="alert">沒有存成功，請再試一次。</p>
    :notice==="changed"?<p className="v3-b119-vendor-error" role="alert">狀態已變更，請重新整理。</p>:null}
   {open?<RecordOnBehalfDialog mode="vendor" recordKey={`vendor-acceptance:${ticketId}:${jobId}`} contextText={`${vendorName}・${place}`}
-   vendorName={vendorName} evidence={false} save={attempt=>save(ticketId,jobId,attempt)}
+   vendorName={vendorName} save={attempt=>save(ticketId,jobId,attempt)}
    onClose={pending=>{uncertain.current=pending?{ticketId,jobId,attempt:pending}:null;setOpen(false);if(!pending)router.refresh();}}
    onSaved={()=>{uncertain.current=null;setOpen(false);finish("recorded");}}/>:null}
  </>;
