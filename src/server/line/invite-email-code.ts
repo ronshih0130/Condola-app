@@ -4,8 +4,7 @@ import { normalizeEmail, type RequestMeta } from "../auth";
 import { mintedLoginEmail, portalShownEmail, lockPortalContact } from "../portal-invite";
 import { portalTenantPartyAllowedOn } from "../portal-tenant-gate";
 import { verifyTotp } from "../totp";
-import { sendMail, type MailMessage } from "../mail";
-import { realEmailLaneEnabled } from "../real-email-lane";
+import { sendMail, SERVICE_EMAIL, type MailMessage } from "../mail";
 import { inviteJoinBranchOn, lineJoinEnabledOn, type JoinAccount } from "./invite-join";
 import { flowOn, inviteOn, lineTransaction, finishInviteLinkOn, verifyFlowOn, type AuthInput, type BrowserProof, type LineFlow } from "./login-link";
 import { LineError, lineHash, rejectLine } from "./login-token";
@@ -27,7 +26,7 @@ export function maskedJoinEmail(email: string) {
 }
 export function joinCodeMessage(to: string, code: string, company: string): MailMessage {
  const text = `你的驗證碼是 ${code}，10 分鐘內有效。有人正在用 LINE 加入${company}，並連到你的租多啦帳號。如果不是你本人，請忽略這封信，你的帳號不會有任何變更。`;
- return { to, subject: emailCodeCopy.subject, text, html: "" };
+ return { to, subject: emailCodeCopy.subject, text, html: "", replyTo: SERVICE_EMAIL };
 }
 type Binding = { id: string; flow_id: string; user_id: string; subject_hash: string; invitation_id: string; org_id: string; email_hash: string };
 export function joinCodeHash(binding: Binding, code: string, secret = process.env.ESIGN_EMAIL_SECRET ?? "") {
@@ -63,7 +62,7 @@ export async function emailJoinContextOn(c: Client, handle: string, proof: Brows
  if (!contact || !await portalTenantPartyAllowedOn(c, f.org_id, invitation.lease_id, f.contact_id!, true)) rejectLine(404, "not_found");
  const pinned = portalShownEmail(contact.login_email, invitation.email ?? contact.email);
  const target = normalizeEmail(pinned || "");
- if (!target || mintedLoginEmail(contact.login_email ?? target)) return null; // AC8 recovery stays on its existing path.
+ if (!target || mintedLoginEmail(contact.login_email ?? target)) return null; // AC8 minted accounts stay fail-closed.
  const account = (await c.query<EmailAccount>(`SELECT id,email,email_confirmed_at,
   encrypted_password IS NOT NULL AND encrypted_password<>'' has_password,last_sign_in_at
   FROM auth.users WHERE lower(btrim(email))=lower($1) FOR UPDATE`, [target])).rows[0];
@@ -91,7 +90,7 @@ export async function emailCodeViewOn(c: Client, f: LineFlow, account: { id: str
   WHERE user_id=$1 AND sent_at>clock_timestamp()-interval '1 hour'`, [account.id])).rows[0];
  const state: EmailCodeState = row?.delivery === "failed" ? "send" : row?.wrong_attempts === 5 ? "code_locked"
   : row && (row.voided_at || row.expires_at.getTime() <= Date.now()) ? "code_expired"
-  : row && !row.consumed_at && ["captured", "accepted"].includes(row.delivery) ? "code" : "send";
+  : row && !row.consumed_at && row.delivery === "accepted" ? "code" : "send";
  return { state: counts?.n >= 5 && state !== "code" ? "send_locked" : state,
   maskedEmail: maskedJoinEmail(account.email), requiresTotp: mfa.required, resendBlocked: counts?.n >= 5, resendAt: counts?.last ? counts.last.getTime() + 60000 : 0 };
 }
@@ -101,16 +100,18 @@ export async function auditEmailCodeOn(c: Client, f: LineFlow, user: string, ema
   [f.org_id, user, f.id, event, reason, JSON.stringify({ email: maskedJoinEmail(email) })]);
 }
 
-/** Staging deliberately retains only metadata, never a plaintext challenge. No generic send fallback. */
-export async function deliverJoinCode(message: MailMessage, orgId: string, env: Record<string, string | undefined> = process.env,
- mail: typeof sendMail = sendMail, capture?: (message: MailMessage) => void): Promise<"captured" | "accepted" | "failed"> {
- if (["staging", "staging-real"].includes(env.CONDOLA_ENV ?? "")) {
-  try { capture?.(message); return "captured"; } catch { return "failed"; }
+/** The caller holds the effective plt59_line_join gate through dispatch. */
+export async function deliverJoinCode(message: MailMessage, mail: typeof sendMail = sendMail): Promise<"accepted" | "failed"> {
+ try {
+  const sent = await mail(message);
+  if (sent.ok) return "accepted";
+  console.warn("plt59 join mail failed " + sent.reason);
+ } catch {
+  console.warn("plt59 join mail failed sender threw");
  }
- if (env.CONDOLA_ENV !== "production" || !realEmailLaneEnabled(orgId, env)) return "failed";
- try { return (await mail(message)).ok ? "accepted" : "failed"; } catch { return "failed"; }
+ return "failed";
 }
-export async function sendInviteEmailCode(handle: string, proof: BrowserProof, capture?: (message: MailMessage) => void) {
+export async function sendInviteEmailCode(handle: string, proof: BrowserProof, mail: typeof sendMail = sendMail) {
  const prepared = await lineTransaction(async c => {
   const ctx = await emailJoinContextOn(c, handle, proof);
   if (!ctx) rejectLine(404, "not_found");
@@ -143,7 +144,7 @@ export async function sendInviteEmailCode(handle: string, proof: BrowserProof, c
   if (!row || row.id !== prepared.id || row.voided_at || row.consumed_at || row.delivery !== "pending"
    || row.expires_at.getTime() <= Date.now()) rejectLine(409, "code_expired");
   // Hold the effective flag and principal locks through dispatch. Reservation already committed.
-  const delivery = await deliverJoinCode(prepared.message, ctx.f.org_id, process.env, sendMail, capture);
+  const delivery = await deliverJoinCode(prepared.message, mail);
   await c.query(`UPDATE app.plt59_email_codes SET delivery=$2,
    voided_at=CASE WHEN $2='failed' THEN clock_timestamp() ELSE voided_at END WHERE id=$1`, [prepared.id, delivery]);
   await auditEmailCodeOn(c, ctx.f, ctx.account.id, ctx.account.email,
@@ -172,7 +173,7 @@ export async function acceptInviteEmailCode(input: AuthInput & { flow: string; i
   if (!row) return fail("email_code_required");
   if (row.wrong_attempts >= 5) return fail("code_locked",429);
   if (row.voided_at || row.consumed_at || row.expires_at.getTime() <= Date.now() || row.email_hash !== lineHash(account.email)
-   || !["captured", "accepted"].includes(row.delivery)) return fail("code_expired");
+   || row.delivery !== "accepted") return fail("code_expired");
   const matches = joinCodeMatches(row, input.emailCode ?? "", row.code_hash);
   const factor = !mfa.required || mfa.enabled && !!mfa.secret && verifyTotp(mfa.secret, input.secondFactor ?? "");
   if (!matches || !factor) {

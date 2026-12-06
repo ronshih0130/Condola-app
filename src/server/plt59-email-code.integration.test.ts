@@ -22,8 +22,12 @@ const originalFetch = globalThis.fetch;
 // Ephemeral local signing material; no external provider, network or captured credentials.
 const secret = randomBytes(32).toString("hex"), pepper = randomBytes(32).toString("hex");
 const sub = `U${randomBytes(16).toString("hex")}`;
-const captured: MailMessage[] = [];
-const handlers = createLineHandlers({ captureJoinMail: message => { captured.push(message); }, resolveSecret: async () => ({ secret, identityPepper: pepper, destination: "plt59-local" }) });
+const messages: MailMessage[] = [];
+let mailFails = false;
+const handlers = createLineHandlers({ sendJoinMail: async message => {
+ messages.push(message);
+ return mailFails ? { ok: false, skipped: true, reason: "send failed" } : { ok: true, messageId: "fake", provider: "cloudflare" };
+}, resolveSecret: async () => ({ secret, identityPepper: pepper, destination: "plt59-local" }) });
 let db: Client, clone: Awaited<ReturnType<typeof cloneTestDatabase>>, channel: string, contact: string, lease: string, browser: string, csrf: string;
 function jwt(subject = sub) {
  const now = Math.floor(Date.now() / 1000);
@@ -73,7 +77,7 @@ test.before(async () => {
 });
 test.beforeEach(async () => {
  delete process.env.CONDOLA_ENV; process.env.DEMO_MODE = "true"; process.env.ID_DOC_ENCRYPTION_KEY = randomBytes(32).toString("hex"); await resetAndSeed(); process.env.DEMO_MODE = "false";
- process.env.ESIGN_EMAIL_SECRET = randomBytes(32).toString("hex"); process.env.CONDOLA_ENV = "staging"; captured.length = 0;
+ process.env.ESIGN_EMAIL_SECRET = randomBytes(32).toString("hex"); process.env.CONDOLA_ENV = "staging"; messages.length = 0; mailFails = false;
  useEmailBinding({send:async()=>{throw new Error("PLT-59 real delivery forbidden");}});
  process.env.LINE_PLATFORM_ENABLED = "true"; browser = randomProof(); csrf = randomProof();
  for (const key of ["line_platform", "line_tenant_portal"]) {
@@ -98,7 +102,7 @@ test.after(async () => {
 
 
 async function send(flow: string) { return handlers.accept(req("/api/line/invites/accept",{ flow,emailAction:"send" })); }
-function code() { const value=captured.at(-1)?.text.match(/驗證碼是 (\d{6})，/)?.[1]; assert.ok(value,"capture contains six digits");return value; }
+function code() { const value=messages.at(-1)?.text.match(/驗證碼是 (\d{6})，/)?.[1]; assert.ok(value,"fake email contains six digits");return value; }
 async function row(flow: string) { return (await db.query(`SELECT e.* FROM app.plt59_email_codes e JOIN app.b033_line_flows f ON f.id=e.flow_id
  WHERE f.flow_hash=$1 ORDER BY e.sent_at DESC,e.id DESC LIMIT 1`,[lineHash(flow)])).rows[0]; }
 async function ageSend() { await db.query("UPDATE app.plt59_email_codes SET sent_at=sent_at-interval '61 seconds'"); }
@@ -111,13 +115,13 @@ test("PLT-59 PR2 happy path: send only after verified LINE and tap, confirmed au
  const f=await invite();
  await db.query("UPDATE invitations SET email='  DIFFERENT@example.test  ' WHERE id=$1",[f.id]);
  const before=await page(f.flow);assert.doesNotMatch(before,/maskedEmail|plt59-line-send/);
- await parsed(await send(f.flow),401);assert.equal(captured.length,0);
+ await parsed(await send(f.flow),401);assert.equal(messages.length,0);
  await verify(f.flow);const html=await page(f.flow);assert.match(html,/plt59-line-send/);assert.doesNotMatch(html,/name="password"/);
  assert.equal((await db.query("SELECT count(*)::int n FROM app.plt59_email_codes")).rows[0].n,0);
- await parsed(await send(f.flow));assert.equal(captured.length,1);
+ await parsed(await send(f.flow));assert.equal(messages.length,1);
  const email=(await db.query("SELECT email FROM auth.users WHERE id=$1",[USERS.tenant])).rows[0].email;
- assert.ok(captured[0].to===email);const challenge=await row(f.flow);
- assert.equal(challenge.delivery,"captured");assert.ok(/^[a-f0-9]{64}$/.test(challenge.code_hash));
+ assert.ok(messages[0].to===email);const challenge=await row(f.flow);
+ assert.equal(challenge.delivery,"accepted");assert.ok(/^[a-f0-9]{64}$/.test(challenge.code_hash));
  assert.ok(!JSON.stringify(challenge).includes(code()));assert.ok(!JSON.stringify(challenge).includes(email));
  const result=await accept(f.flow,{emailCode:code()});await parsed(result);assert.match(result.headers.get("set-cookie")??"",/condola_line_joined=/);
  assert.ok((await row(f.flow)).consumed_at);await parsed(await accept(f.flow,{emailCode:code()}),409);
@@ -129,7 +133,7 @@ test("PLT-59 PR2 happy path: send only after verified LINE and tap, confirmed au
 test("PLT-59 PR2 invite email case/whitespace never changes confirmed delivery destination",async()=>{
  const email=(await db.query("SELECT email FROM auth.users WHERE id=$1",[USERS.tenant])).rows[0].email;
  const f=await invite();await db.query("UPDATE invitations SET email=$2 WHERE id=$1",[f.id,`  ${email.toUpperCase()}  `]);
- await verify(f.flow);await parsed(await send(f.flow));assert.ok(captured[0].to===email);
+ await verify(f.flow);await parsed(await send(f.flow));assert.ok(messages[0].to===email);
  await parsed(await accept(f.flow,{emailCode:code()}));
 });
 test("PLT-59 PR2 five wrong attempts persist, void challenge and remove input without binding",async()=>{
@@ -145,9 +149,9 @@ test("PLT-59 PR2 expired code is refused and audited without binding",async()=>{
  assert.equal((await db.query("SELECT count(*)::int n FROM audit_log WHERE event_type='plt59_email_failure'")).rows[0].n,1);
 });
 test("PLT-59 PR2 resend under 60 seconds refused, new send voids old, sixth per account/hour refused",async()=>{
- const f=await start(), old=code();await parsed(await send(f.flow),429);assert.equal(captured.length,1);
- for(let n=2;n<=5;n++){await ageSend();await parsed(await send(f.flow));assert.equal(captured.length,n);}
- await ageSend();assert.equal((await parsed(await send(f.flow),429)).error,'send_locked');assert.equal(captured.length,5);
+ const f=await start(), old=code();await parsed(await send(f.flow),429);assert.equal(messages.length,1);
+ for(let n=2;n<=5;n++){await ageSend();await parsed(await send(f.flow));assert.equal(messages.length,n);}
+ await ageSend();assert.equal((await parsed(await send(f.flow),429)).error,'send_locked');assert.equal(messages.length,5);
  const rows=(await db.query("SELECT voided_at FROM app.plt59_email_codes ORDER BY sent_at")).rows;
  assert.equal(rows.filter(r=>r.voided_at).length,4);
  assert.ok(old!==code(),"resends cannot revive the previous six digits");
@@ -194,13 +198,16 @@ test("CoS: after PR 2 -> email code required for never-activated account failing
 });
 test("PLT-59 PR2 flag OFF keeps old form and creates no code rows or new audit",async()=>{
  await flag(false);const f=await invite();await verify(f.flow);assert.match(await page(f.flow),/name="password"/);
- await parsed(await send(f.flow),404);assert.equal(captured.length,0);
+ await parsed(await send(f.flow),404);assert.equal(messages.length,0);
  assert.equal((await db.query("SELECT count(*)::int n FROM app.plt59_email_codes")).rows[0].n,0);
  assert.equal((await db.query("SELECT count(*)::int n FROM audit_log WHERE table_name='plt59_email_codes'")).rows[0].n,0);
 });
-test("PLT-59 PR2 minted email remains on existing recovery path, never gets a code",async()=>{
+test("PLT-59 PR2 AC8 minted email stays fail-closed with no send card, code row or mail",async()=>{
  const user=await wizard();await db.query("UPDATE auth.users SET email=$2 WHERE id=$1",[user,`portal-${randomUUID()}@demo.condola.local`]);
- const f=await invite();await verify(f.flow);await parsed(await send(f.flow),404);assert.equal(captured.length,0);await unbound(f.id);
+ const f=await invite();await verify(f.flow);
+ assert.doesNotMatch(await page(f.flow),/plt59-send|plt59-line-send|寄送驗證碼/);
+ await parsed(await send(f.flow),404);assert.equal(messages.length,0);
+ assert.equal((await db.query("SELECT count(*)::int n FROM app.plt59_email_codes")).rows[0].n,0);await unbound(f.id);
 });
 test("PLT-59 PR2 expired flow renders restart, fresh flow pins same invitation and requires LINE verification again",async()=>{
  const f=await start();await db.query("UPDATE app.b033_line_flows SET expires_at=clock_timestamp()-interval '1 second' WHERE flow_hash=$1",[lineHash(f.flow)]);
@@ -222,7 +229,7 @@ test("PLT-59 PR2 RLS denies anonymous/authenticated access, service-only privile
 test("PLT-59 PR2 parallel send reservations serialize the account budget",async()=>{
  const f=await invite();await verify(f.flow);
  const results=await Promise.all([send(f.flow),send(f.flow)]);
- assert.deepEqual(results.map(r=>r.status).sort(),[200,429]);assert.equal(captured.length,1);
+ assert.deepEqual(results.map(r=>r.status).sort(),[200,429]);assert.equal(messages.length,1);
  assert.equal((await db.query("SELECT count(*)::int n FROM app.plt59_email_codes")).rows[0].n,1);
 });
 test("PLT-59 PR2 missing confirmed email or changed confirmed address cannot send/consume another address proof",async()=>{
@@ -231,9 +238,9 @@ test("PLT-59 PR2 missing confirmed email or changed confirmed address cannot sen
  await db.query("UPDATE auth.users SET email=$2,email_confirmed_at=now() WHERE id=$1",[USERS.tenant,`changed-${randomUUID()}@example.test`]);
  await parsed(await accept(f.flow,{emailCode:code()}),401);assert.equal((await row(f.flow)).consumed_at,null);await unbound(f.id);
 });
-test("PLT-59 PR2 mail gate failure is recorded and voids only the reserved code, without a real send",async()=>{
- process.env.CONDOLA_ENV='production';const f=await invite();await verify(f.flow);
- await parsed(await send(f.flow),503);assert.equal(captured.length,0);const challenge=await row(f.flow);
+test("PLT-59 PR2 mail sender failure is recorded and voids only the reserved code, without a real send",async()=>{
+ mailFails=true;const f=await invite();await verify(f.flow);
+ assert.equal((await parsed(await send(f.flow),503)).error,"line_unavailable");assert.equal(messages.length,1);const challenge=await row(f.flow);
  assert.equal(challenge.delivery,'failed');assert.ok(challenge.voided_at);await unbound(f.id);
  assert.equal((await db.query("SELECT count(*)::int n FROM audit_log WHERE event_type='plt59_email_failure' AND reason='failed'")).rows[0].n,1);
 });

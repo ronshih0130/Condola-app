@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { deliverJoinCode, emailCodeCopy, joinCodeHash, joinCodeMatches, joinCodeMessage, maskedJoinEmail } from "./invite-email-code";
+import { SERVICE_EMAIL, type MailResult } from "../mail";
 import { inviteJoinPanel } from "./invite-join-panel";
 
 test("PLT-59 AC4/AC6 hash is domain bound to issuance, invitation, flow, user, subject and email", () => {
@@ -21,18 +22,32 @@ test("PLT-59 AC4/AC6 hash is domain bound to issuance, invitation, flow, user, s
   assert.throws(() => joinCodeHash(binding,code),/line_unavailable/);
  } finally { if (old === undefined) delete process.env.ESIGN_EMAIL_SECRET; else process.env.ESIGN_EMAIL_SECRET = old; }
 });
-test("PLT-59 AC6 approved string 21, staging capture and production closed gate never deliver", async () => {
+test("PLT-59 AC6 approved string 21 and delivery outcomes in every environment", async () => {
  const code = String(randomInt(100000,1000000));
  const message = joinCodeMessage("owner@example.test",code,"安居物業");
  assert.equal(message.subject,"你的租多啦驗證碼");
  assert.ok(message.text === `你的驗證碼是 ${code}，10 分鐘內有效。有人正在用 LINE 加入安居物業，並連到你的租多啦帳號。如果不是你本人，請忽略這封信，你的帳號不會有任何變更。`);
  assert.equal(message.html,"");
- let sends = 0, captures = 0;
- const never = async () => { sends++; throw new Error("real mail forbidden"); };
- assert.equal(await deliverJoinCode(message,"org",{ CONDOLA_ENV: "staging" },never,m => { captures++; assert.ok(m === message); }),"captured");
- for (const env of [{}, { CONDOLA_ENV: "production" },{ CONDOLA_ENV: "prod" }])
-  assert.equal(await deliverJoinCode(message,"org",env,never),"failed");
- assert.equal(captures,1); assert.equal(sends,0);
+ assert.equal(message.replyTo, SERVICE_EMAIL);
+ const old = process.env.CONDOLA_ENV;
+ try {
+  for (const env of ["staging", "staging-real", "production", undefined]) {
+   if (env === undefined) delete process.env.CONDOLA_ENV; else process.env.CONDOLA_ENV = env;
+   for (const outcome of ["ok", "not-ok", "throw"]) {
+    let sends = 0, sameMessage = false;
+    const sender = async (sent: typeof message): Promise<MailResult> => {
+     sends++;
+     sameMessage = sent === message;
+     if (outcome === "throw") throw new Error("fake sender failure");
+     return outcome === "ok" ? { ok: true, messageId: "fake", provider: "cloudflare" }
+      : { ok: false, skipped: true, reason: "send failed" };
+    };
+    assert.equal(await deliverJoinCode(message, sender), outcome === "ok" ? "accepted" : "failed");
+    assert.equal(sends, 1);
+    assert.ok(sameMessage);
+   }
+  }
+ } finally { if (old === undefined) delete process.env.CONDOLA_ENV; else process.env.CONDOLA_ENV = old; }
  assert.equal(maskedJoinEmail("ron@example.test"),"r•••n@example.test");
 });
 test("PLT-59 AC1-AC5 approved card states omit password, escape text and require unticked consent", () => {
@@ -101,6 +116,7 @@ test("PLT-59 storage is private hash-only, registered and creates no definer or 
  assert.match(sql,/ENABLE ROW LEVEL SECURITY/);assert.match(sql,/REVOKE ALL.*PUBLIC,anon,authenticated/);
  assert.match(sql,/GRANT SELECT,INSERT,UPDATE,DELETE.*service_role/);
  assert.doesNotMatch(sql,/CREATE (?:OR REPLACE )?FUNCTION|SECURITY DEFINER|\bcode\s+text|\bemail\s+text/i);
+ assert.match(sql,/CHECK \(delivery IN \('pending','accepted','failed'\)\)/);
  assert.match(sql,/code_hash text NOT NULL/);assert.match(sql,/user_id,sent_at DESC/);
  assert.ok(readFileSync("scripts/write-pr-migrations.mjs","utf8").includes(migration));
  assert.ok(readFileSync("src/server/lease-rules.test.ts","utf8").includes(migration));

@@ -83,7 +83,7 @@ function auth(request: Request, input: Record<string, string> = {}) {
  return { sessionToken: cookie(request, SESSION_COOKIE), email: input.email, password: input.password, secondFactor: input.secondFactor };
 }
 function meta(request: Request) { return { ua: request.headers.get("user-agent"), ip: null }; }
-export function createLineHandlers(deps: { resolveSecret?: SecretResolver; exchangeCode?: LineCodeExchange; captureJoinMail?: (message: import("../mail").MailMessage) => void } = {}) {
+export function createLineHandlers(deps: { resolveSecret?: SecretResolver; exchangeCode?: LineCodeExchange; sendJoinMail?: typeof import("../mail").sendMail } = {}) {
  const resolve = deps.resolveSecret ?? resolveLocalLineSecret;
  const exchange = deps.exchangeCode ?? (async () => rejectLine(503, "line_unavailable"));
  return {
@@ -179,7 +179,7 @@ export function createLineHandlers(deps: { resolveSecret?: SecretResolver; excha
      return res;
     }
     if (!["send", "view"].includes(b.emailAction)) rejectLine(400, "invalid_request");
-    if (b.emailAction === "send") await sendInviteEmailCode(b.flow ?? "", proof, deps.captureJoinMail);
+    if (b.emailAction === "send") await sendInviteEmailCode(b.flow ?? "", proof, deps.sendJoinMail);
     const view = await lineTransaction(async c => {
      const f = await flowOn(c, b.flow ?? "", proof);
      const join = await inviteJoinViewOn(c, b.flow ?? "", proof);

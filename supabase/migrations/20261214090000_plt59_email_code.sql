@@ -14,7 +14,7 @@ CREATE TABLE app.plt59_email_codes (
  wrong_attempts integer NOT NULL DEFAULT 0 CHECK (wrong_attempts BETWEEN 0 AND 5),
  voided_at timestamptz,
  consumed_at timestamptz,
- delivery text NOT NULL DEFAULT 'pending' CHECK (delivery IN ('pending','captured','accepted','failed'))
+ delivery text NOT NULL DEFAULT 'pending' CHECK (delivery IN ('pending','accepted','failed'))
 );
 CREATE INDEX plt59_email_codes_account_sends ON app.plt59_email_codes(user_id,sent_at DESC);
 CREATE INDEX plt59_email_codes_flow ON app.plt59_email_codes(flow_id,sent_at DESC);
