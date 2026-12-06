@@ -38,9 +38,20 @@ const markup = `<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">
       <a class="btn" href="/m/properties?page=2">下一頁</a></div>
   </main></body></html>`;
 
+// Brand 3.0 slim list (public/brand/v3/ops-list.css, what brand_v3 orgs such as staging Org1 see).
+const v3Css = tokens + readFileSync(new URL("../../public/brand/v3/ops-list.css", import.meta.url), "utf8");
+const v3Row = (id: string, name: string) => `<tr data-testid="property-row"><td><a class="v3-ops-row-link" href="/m/properties/${id}"><strong>${name}</strong><span>Address</span></a></td>
+  <td data-label="狀態"><span class="v3-ops-badges">招租中</span></td><td><a class="btn v3-ops-action" href="/m/properties/${id}/view">查看</a></td></tr>`;
+const v3Markup = `<!doctype html><html lang="zh-Hant" data-brand="v2" data-brand-v3><head><meta charset="utf-8">
+  <style>${v3Css}</style></head><body><main class="main" style="position:relative"><section class="v3-ops" data-testid="v3-property-list"><h1>物件</h1>
+  <header class="v3-ops-head"><p class="v3-ops-lead">2 間</p><nav class="v3-ops-actions"><a class="btn txt" href="/m/archive">封存</a>
+  <a class="btn pri" href="/m/properties/new">新增物件</a></nav></header><div class="v3-ops-card"><div class="v3-ops-toolbar"><input type="search"></div>
+  <table class="v3-ops-table"><thead><tr><th>物件</th><th>狀態</th><th></th></tr></thead><tbody>${v3Row("one", "One")}${v3Row("two", "Two")}</tbody></table></div></section></main></body></html>`;
+
+let current = markup;
 async function resetList(page: Page) {
   await page.goto(listUrl);
-  await page.setContent(markup);
+  await page.setContent(current);
 }
 
 async function assertClickNavigates(page: Page, selector: string, destination: string) {
@@ -57,6 +68,25 @@ async function assertClickNavigates(page: Page, selector: string, destination: s
 }
 
 export async function assertRowLinks(browser: Browser) {
+  current = markup;
+  await assertLegacyRowLinks(browser);
+  current = v3Markup;
+  for (const width of [1280, 390]) {
+    const page = await browser.newPage({ viewport: { width, height: 800 } });
+    try {
+      await page.route("**/*", route => route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Destination</title>" }));
+      await assertClickNavigates(page, 'a[href="/m/properties/new"]', "/m/properties/new");
+      await assertClickNavigates(page, 'a[href="/m/archive"]', "/m/archive");
+      await assertClickNavigates(page, "tbody tr:nth-child(1) td:nth-child(2)", "/m/properties/one");
+      await assertClickNavigates(page, "tbody tr:nth-child(2) td:nth-child(2)", "/m/properties/two");
+      await assertClickNavigates(page, 'a[href="/m/properties/two/view"]', "/m/properties/two/view");
+    } finally {
+      await page.close();
+    }
+  }
+}
+
+async function assertLegacyRowLinks(browser: Browser) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
     // All documents are fulfilled locally, including every navigation target.
