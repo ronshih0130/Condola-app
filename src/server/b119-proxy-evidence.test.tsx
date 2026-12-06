@@ -152,11 +152,11 @@ test("MGT-152-AC5 操作紀錄: the recorder, what was recorded, the source and 
   const zh = { locale: "zh-TW", calendar: "gregorian" } as Pick<Session, "locale" | "calendar">;
   const entry = presentAuditV3(row(), null, zh, NOW);
   assert.deepEqual(entry.event, { kind: "proxy_accept", vendor: "林師傅", source: "phone", fileHref: `/api/ticket-vendor-acceptance/file/${EVENT}` });
-  assert.equal(entryText("zh-TW", entry), "王怡君代記錄：林師傅已接這一件・電話");
-  assert.equal(entryText("zh-TW", presentAuditV3(row({ proxy_source: null, proxy_file: false }), null, zh, NOW)), "王怡君代記錄：林師傅已接這一件");
+  assert.equal(entryText("zh-TW", entry), "王怡君代記錄：林師傅已接下此案・電話");
+  assert.equal(entryText("zh-TW", presentAuditV3(row({ proxy_source: null, proxy_file: false }), null, zh, NOW)), "王怡君代記錄：林師傅已接下此案");
   assert.equal(presentAuditV3(row({ proxy_file: false }), null, zh, NOW).event?.kind === "proxy_accept"
     && (presentAuditV3(row({ proxy_file: false }), null, zh, NOW).event as { fileHref: string | null }).fileHref, null);
-  assert.equal(entryText("zh-TW", presentAuditV3(row({ proxy_vendor: null }), null, zh, NOW)), "王怡君代記錄：師傅已接這一件・電話");
+  assert.equal(entryText("zh-TW", presentAuditV3(row({ proxy_vendor: null }), null, zh, NOW)), "王怡君代記錄：師傅已接下此案・電話");
   // Unknown source values and malformed event ids are dropped, never printed or linked.
   const odd = presentAuditV3(row({ proxy_source: "<b>x</b>", proxy_event: "../x" }), null, zh, NOW);
   assert.deepEqual(odd.event, { kind: "proxy_accept", vendor: "林師傅", source: null, fileHref: null });
@@ -165,7 +165,7 @@ test("MGT-152-AC5 操作紀錄: the recorder, what was recorded, the source and 
   const html = renderToStaticMarkup(<AuditView locale="zh-TW" page={{ entries: [entry], filters: { actorId: null, item: null, from: null, to: null },
     actors: [], next: null, prev: null } as never} />);
   assert.match(html, new RegExp(`<a href="/api/ticket-vendor-acceptance/file/${EVENT}" target="_blank" rel="noopener noreferrer" data-testid="audit-v3-proxy-file">截圖或照片</a>`));
-  assert.match(html, /王怡君代記錄：林師傅已接這一件・電話/);
+  assert.match(html, /王怡君代記錄：林師傅已接下此案・電話/);
 });
 
 // Gemini B2 MINOR 1/2: the real file and upload routes with a mocked session, consent and gateway.

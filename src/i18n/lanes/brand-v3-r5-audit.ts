@@ -25,8 +25,8 @@ const copy = {
     lineRelink: "{vendor}重新綁定了 LINE（同一個 LINE 帳號）",
     // MGT-152-AC5 (B-119 B2; CoS approval pending, built from the approved MGT-152 words 代記錄 / 師傅已接 / the
     // source labels): the recorder, what was recorded, the source when one was chosen, and the file link label.
-    proxyAccepted: "{who}代記錄：{vendor}已接這一件",
-    proxyAcceptedNoVendor: "{who}代記錄：師傅已接這一件",
+    proxyAccepted: "{who}代記錄：{vendor}已接下此案",
+    proxyAcceptedNoVendor: "{who}代記錄：師傅已接下此案",
     proxySource: "・{source}",
     proxyFile: "截圖或照片",
     reason: "・原因：{reason}",
@@ -51,8 +51,8 @@ const copy = {
     changed: "{who} changed the {field} of {record} from {from} to {to}",
     changedQuoted: "{who} changed the {field} of {record} from “{from}” to “{to}”",
     lineRelink: "{vendor} relinked LINE (the same LINE account)",
-    proxyAccepted: "{who} recorded on their behalf: {vendor} accepted this job",
-    proxyAcceptedNoVendor: "{who} recorded on their behalf: the contractor accepted this job",
+    proxyAccepted: "{who} recorded on their behalf: {vendor} accepted this work order",
+    proxyAcceptedNoVendor: "{who} recorded on their behalf: the vendor accepted this work order",
     proxySource: " · {source}",
     proxyFile: "Screenshot or photo",
     reason: " · Reason: {reason}",
