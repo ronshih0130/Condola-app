@@ -221,3 +221,10 @@ test("B-091 owner-rule gateways are inventoried service-only, never authenticate
   assert.ok(!allow.split("\n").filter(line => !line.startsWith("#")).some(line => line.includes("b091_")));
   assert.doesNotMatch(read("supabase/migrations/20261116240000_b091_owner_rules.sql"), /FUNCTION public\./);
 });
+
+test("J3.2 complete-bill read gateway is inventoried service-only, never authenticated RPC", () => {
+  const allow = read("supabase/rpc-allowlist.txt");
+  assert.ok(allow.includes("# service-only: app.j32_full_bill_preview(uuid,uuid,text,uuid,date)"));
+  assert.ok(!allow.split("\n").filter(line => !line.startsWith("#")).some(line => line.includes("j32_")));
+  assert.doesNotMatch(read("supabase/migrations/20261212090000_j32_full_bill_plan.sql"), /FUNCTION public\./);
+});
