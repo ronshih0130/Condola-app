@@ -45,7 +45,7 @@ test("MGT-83 AC1/3/5: only custody, real source and value, controls only for edi
 });
 
 test("MGT-83 loading and failure bodies carry no fake value or editing controls", () => {
-  for (const node of [<PropertyCustodianLoading />, <OwnerCustodianLoading />]) {
+  for (const node of [<PropertyCustodianLoading key="property" />, <OwnerCustodianLoading key="owner" />]) {
     const html = renderToStaticMarkup(node);
     assert.match(html, /aria-busy="true"/);
     assert.doesNotMatch(html, /屋主自行保管|公司保管|<button/);
