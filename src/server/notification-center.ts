@@ -1,4 +1,4 @@
-import { b120Message } from "@/i18n/b120-handoff";
+import { b120Copy, b120Message } from "@/i18n/b120-handoff";
 import { vendorLinkGlobalEnabledOn } from "./vendor-repair";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { withClient } from "./db";
@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 /** B001-S3-bell (migration 20261124100000, behind org esign_bell): the e-sign kinds; list titles MGT-158-AC20/AC21 (Round 21). */
 export const ESIGN_CENTER_KINDS = ["esign_sign_requested", "esign_signer_assigned", "esign_objected", "esign_identity_failed", "esign_expired", "esign_document_checked"] as const;
 export type EsignCenterKind = (typeof ESIGN_CENTER_KINDS)[number];
-export const B120_CENTER_KINDS = ["handover_published", "repair_approval_requested", "payment_report_edited", "payment_report_withdrawn", "tenant_joined", "vendor_time_confirmed"] as const;
+export const B120_CENTER_KINDS = ["handover_published", "repair_approval_requested", "payment_report_edited", "payment_report_withdrawn", "tenant_joined", "vendor_time_confirmed", "vendor_acceptance_recorded", "report_version_recorded"] as const;
 export type B120CenterKind = (typeof B120_CENTER_KINDS)[number];
 export type CenterKind = "rent_due" | "rent_overdue" | "rent_manual" | "payment_confirmed" | "payment_rejected" | "payment_reversed" | "vendor_job_assigned" | EsignCenterKind | B120CenterKind;
 export type CenterItem = { recipient_id:string; kind:CenterKind; occurred_at:string; read_at:string|null };
@@ -113,7 +113,7 @@ export async function centerVendorItems(token:string, mark:string|null=null,curs
 export type CenterRowV3 = CenterItem & { place: string | null; unit_label: string | null; org_timezone: string | null; title?: string };
 export type CenterPageV3 = { items: CenterRowV3[]; continuation: string | null };
 export type CenterDestination = {
-  kind: "rent" | "payment" | "repair" | "esign" | "handover_in" | "handover_out" | "tenant"; ref: string; lease: string | null; unit: string | null; room: string | null;
+  kind: "rent" | "payment" | "repair" | "esign" | "handover_in" | "handover_out" | "tenant" | "report"; ref: string; lease: string | null; unit: string | null; room: string | null;
   property: string | null; month: string | null;
 };
 export type CenterOpened = { item: CenterRowV3; destination: CenterDestination | null };
@@ -163,9 +163,23 @@ async function bellCopy(c: Client, orgId: string, rows: GatewayRowV3[], vendorHa
   if (!ids.length) return rows;
   const content = (await c.query<{ recipient_id: string; context: { kind: string; locale: string; vars: Record<string, string> } }>(
     "SELECT recipient_id::text,context FROM app.b120_bell_content($1,$2,$3)", [orgId, ids, vendorHash])).rows;
-  const titles = new Map(content.map(r => [r.recipient_id, b120Message(r.context.kind, r.context.locale, r.context.vars)]));
+  const contexts = new Map(content.map(r => [r.recipient_id, r.context]));
   // An unapproved locale or missing source fact has no rendered sentence; keep the stored bell, never invent copy.
-  return rows.flatMap(row => !ids.includes(row.recipient_id!) ? [row] : titles.get(row.recipient_id!) ? [{ ...row, title: titles.get(row.recipient_id!)! }] : []);
+  return rows.flatMap(row => {
+    if (!ids.includes(row.recipient_id!)) return [row];
+    const context = contexts.get(row.recipient_id!);
+    const title = context && b120Message(context.kind, context.locale, context.vars);
+    if (!title) return [];
+    let place = row.place;
+    if (row.kind === "report_version_recorded" && context) {
+      const { property, property_count } = context.vars;
+      if (property_count === "1") place = property ?? place;
+      else if (/^[1-9]\d*$/.test(property_count ?? "") && Number.isInteger(Number(property_count))) {
+        place = b120Copy.reportPlaceMany.replace("{n}", property_count);
+      }
+    }
+    return [{ ...row, title, place }];
+  });
 }
 function pageV3(rows: GatewayRowV3[]): CenterPageV3 {
   return {

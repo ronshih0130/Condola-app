@@ -141,6 +141,10 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/team-security/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/tenant-directory/edit/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/tenant-intent/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/ticket-vendor-acceptance/evidence/[intentId]/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/ticket-vendor-acceptance/evidence/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/ticket-vendor-acceptance/file/[eventId]/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/ticket-vendor-acceptance/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/tickets/photos/[id]/route.ts:1 | HTTP handler executed above |
 | src/app/api/tickets/photos/batch/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/tickets/photos/confirm/route.ts:1 | Enumerated only; outside representative selection |

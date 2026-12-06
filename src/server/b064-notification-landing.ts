@@ -25,6 +25,7 @@ export async function sessionLanding(session: Session, opened: CenterOpened | nu
   const dest = opened?.destination;
   if (!opened || !dest) return { location: list(portal, "denied=1"), noticeCookie: portal === "m" };
   if (session.kind === "tenant") {
+    if (dest.kind === "report") return { location: list("t", "denied=1") };
     if (!dest.lease) return { location: list("t", "denied=1") };
     // TEN-50-AC6: another lease than the selected one → switch it (the picker's cookie) and say so on the landing.
     const lease = { leaseCookie: dest.lease };
@@ -38,11 +39,15 @@ export async function sessionLanding(session: Session, opened: CenterOpened | nu
     return { ...lease, location: withContext("/t/pay", opened, { lease: dest.lease, invoice: dest.ref, month: dest.month, switched }) };
   }
   if (session.kind === "owner") {
+    if (dest.kind === "report") return dest.month && /^\d{4}-(?:0[1-9]|1[0-2])$/.test(dest.month)
+      ? { location: withContext(`/o/statements?month=${dest.month}`, opened, {}) }
+      : { location: list("o", "denied=1") };
     // B001-S3-bell: the owner's signing page for that lease.
     if (dest.kind === "esign") return dest.lease ? { location: withContext(`/o/leases/${encodeURIComponent(dest.lease)}/esign`, opened, {}) } : { location: list("o", "denied=1") };
     if (dest.kind !== "repair" || !dest.property) return { location: list("o", "denied=1") };
     return { location: withContext("/o", opened, { property: dest.property, ticket: dest.ref, unit: dest.unit, room: dest.room }) };
   }
+  if (dest.kind === "report") return { location: list("m", "denied=1"), noticeCookie: true };
   if (dest.kind === "tenant") return { location: withContext(`/m/tenants/${encodeURIComponent(dest.ref)}`, opened, {}), noticeCookie: true };
   // Staff: the notice cookie lets a route-permission loss on the landing render the 3.0 B1-NOPERM (CEO 11/21).
   if (dest.kind === "repair") return { location: withContext(`/m/tickets/${encodeURIComponent(dest.ref)}`, opened, {}), noticeCookie: true };
