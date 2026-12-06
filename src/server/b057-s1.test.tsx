@@ -210,6 +210,7 @@ function compile(source: string, mocks: Record<string, unknown>) {
 function propertiesPageMocks(trace: string[], flag: boolean | "throw") {
   const legacy = { rows: [legacyRow(1, 1, 2)], q: "", page: 1, hasNext: false, total: 1, from: 1, to: 1 };
   return {
+    "@/components/property-entry-status": requireHere("../components/property-entry-status"),
     "@/components/management-empty-state": { ManagementEmptyState: ({ page }: { page: string }) => <div data-es={page} /> },
     "@/server/consent-gate": { requireCurrentConsent: async () => { trace.push("consent"); } },
     "next/link": { __esModule: true, default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => <a href={href} {...rest}>{children}</a> },
@@ -241,6 +242,19 @@ test("/m/properties flag OFF renders exactly the base page (same reads); ON rend
   const on = await run(read("src/app/m/properties/page.tsx"), true);
   assert.deepEqual(on.trace, ["consent", "session", "flag", "v3"], "ON: the v3 body only, no legacy read");
   assert.match(on.html, /ops-list\.css/);
+});
+test("/m/properties flag OFF: pending create link uses the existing working text", async () => {
+  const trace: string[] = [];
+  const page = compile(read("src/app/m/properties/page.tsx"), {
+    ...propertiesPageMocks(trace, false),
+    "@/components/property-entry-status": compile(read("src/components/property-entry-status.tsx"), {
+      "next/link": { useLinkStatus: () => ({ pending: true }) },
+    }),
+  }).default as (p: unknown) => Promise<React.ReactElement>;
+  const html = renderToStaticMarkup(await page({ searchParams: Promise.resolve({}) }));
+  const entry = html.match(/<a[^>]*href="\/m\/properties\/new"[^>]*>(.*?)<\/a>/)?.[1] ?? "";
+  assert.match(entry, /aria-busy="true"/);
+  assert.match(entry, /i_portal_working/);
 });
 test("/m/leases flag OFF: R3-LIST keeps today's reader for every role and the outline 清除搜尋; ON routes only a native accountant", async () => {
   for (const flag of [false, true]) for (const role of ["accountant", "manager"] as const) {
