@@ -5,7 +5,8 @@ import { mintedLoginEmail, portalShownEmail, lockPortalContact } from "../portal
 import { portalTenantPartyAllowedOn } from "../portal-tenant-gate";
 import { verifyTotp } from "../totp";
 import { sendMail, SERVICE_EMAIL, type MailMessage } from "../mail";
-import { inviteJoinBranchOn, lineJoinEnabledOn, type JoinAccount } from "./invite-join";
+import { escapeHtml } from "../mail-copy";
+import { joinCompanyOn, inviteJoinBranchOn, lineJoinEnabledOn, type JoinAccount } from "./invite-join";
 import { flowOn, inviteOn, lineTransaction, finishInviteLinkOn, verifyFlowOn, type AuthInput, type BrowserProof, type LineFlow } from "./login-link";
 import { LineError, lineHash, rejectLine } from "./login-token";
 import type { SecretResolver } from "./webhook";
@@ -26,7 +27,7 @@ export function maskedJoinEmail(email: string) {
 }
 export function joinCodeMessage(to: string, code: string, company: string): MailMessage {
  const text = `你的驗證碼是 ${code}，10 分鐘內有效。有人正在用 LINE 加入${company}，並連到你的租多啦帳號。如果不是你本人，請忽略這封信，你的帳號不會有任何變更。`;
- return { to, subject: emailCodeCopy.subject, text, html: "", replyTo: SERVICE_EMAIL };
+ return { to, subject: emailCodeCopy.subject, text, html: `<p>${escapeHtml(text)}</p>`, replyTo: SERVICE_EMAIL };
 }
 type Binding = { id: string; flow_id: string; user_id: string; subject_hash: string; invitation_id: string; org_id: string; email_hash: string };
 export function joinCodeHash(binding: Binding, code: string, secret = process.env.ESIGN_EMAIL_SECRET ?? "") {
@@ -46,7 +47,7 @@ type EmailAccount = JoinAccount & { email: string; email_confirmed_at: Date | nu
 
 /** Lock order matches PR 1: contact advisory -> invitation -> flow -> contact -> auth principal. */
 export async function emailJoinContextOn(c: Client, handle: string, proof: BrowserProof,
- verify?: { idToken?: string; resolve: SecretResolver }) {
+ verify?: { idToken?: string; resolve: SecretResolver; email?: string }) {
  const peek = await flowOn(c, handle, proof);
  if (peek.kind !== "invite" || peek.persona !== "tenant" || !await lineJoinEnabledOn(c, peek.org_id)) return null;
  if (!peek.contact_id || !peek.invitation_id || !peek.invitation_hash) rejectLine(404, "not_found");
@@ -62,11 +63,16 @@ export async function emailJoinContextOn(c: Client, handle: string, proof: Brows
  if (!contact || !await portalTenantPartyAllowedOn(c, f.org_id, invitation.lease_id, f.contact_id!, true)) rejectLine(404, "not_found");
  const pinned = portalShownEmail(contact.login_email, invitation.email ?? contact.email);
  const target = normalizeEmail(pinned || "");
- if (!target || mintedLoginEmail(contact.login_email ?? target)) return null; // AC8 minted accounts stay fail-closed.
+ if (mintedLoginEmail(contact.login_email ?? target)) {
+  // A different typed email remains the ordinary, tenant-correctable mismatch.
+  if (verify?.email && normalizeEmail(verify.email) !== (target || normalizeEmail(contact.login_email))) rejectLine(409, "account_mismatch");
+  rejectLine(409, "contact_company", await joinCompanyOn(c, f.org_id));
+ }
+ if (!target) return null;
  const account = (await c.query<EmailAccount>(`SELECT id,email,email_confirmed_at,
   encrypted_password IS NOT NULL AND encrypted_password<>'' has_password,last_sign_in_at
   FROM auth.users WHERE lower(btrim(email))=lower($1) FOR UPDATE`, [target])).rows[0];
- if (contact.user_id && account?.id !== contact.user_id) rejectLine(409, "account_mismatch");
+ if (contact.user_id && account?.id !== contact.user_id) rejectLine(409, "contact_company", await joinCompanyOn(c, f.org_id));
  const branch = await inviteJoinBranchOn(c, f, contact.user_id, account, pinned);
  if (branch !== "existing") return null;
  if (!account?.email_confirmed_at || !normalizeEmail(account.email) || mintedLoginEmail(account.email)) rejectLine(401, "reauth_required");
@@ -133,7 +139,7 @@ export async function sendInviteEmailCode(handle: string, proof: BrowserProof, m
   await c.query("UPDATE app.plt59_email_codes SET voided_at=clock_timestamp() WHERE user_id=$1 AND voided_at IS NULL AND consumed_at IS NULL", [account.id]);
   await c.query(`INSERT INTO app.plt59_email_codes(id,org_id,invitation_id,flow_id,user_id,subject_hash,email_hash,code_hash)
    VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, [id,f.org_id,f.invitation_id,f.id,account.id,f.verified_hash,binding.email_hash,hash]);
-  const company = (await c.query("SELECT name FROM organizations WHERE id=$1", [f.org_id])).rows[0].name;
+  const company = await joinCompanyOn(c, f.org_id);
   return { ctx, id, message: joinCodeMessage(account.email, code, company) } as const;
  });
  if ("error" in prepared) rejectLine(429, prepared.error!);
@@ -159,7 +165,7 @@ export async function sendInviteEmailCode(handle: string, proof: BrowserProof, m
 export async function acceptInviteEmailCode(input: AuthInput & { flow: string; idToken?: string; emailCode?: string; consentTextKey?: string; orgId?: string; contactId?: string },
  proof: BrowserProof, resolve: SecretResolver, meta: RequestMeta) {
  const result = await lineTransaction(async c => {
-  const ctx = await emailJoinContextOn(c, input.flow, proof, { idToken: input.idToken, resolve });
+  const ctx = await emailJoinContextOn(c, input.flow, proof, { idToken: input.idToken, resolve, email: input.email });
   if (!ctx) return null;
   const { f, account, mfa, invitation } = ctx;
   const fail = async (error: string, status = 401) => {

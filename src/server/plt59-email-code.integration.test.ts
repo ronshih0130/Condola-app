@@ -206,8 +206,17 @@ test("PLT-59 PR2 AC8 minted email stays fail-closed with no send card, code row 
  const user=await wizard();await db.query("UPDATE auth.users SET email=$2 WHERE id=$1",[user,`portal-${randomUUID()}@demo.condola.local`]);
  const f=await invite();await verify(f.flow);
  assert.doesNotMatch(await page(f.flow),/plt59-send|plt59-line-send|寄送驗證碼/);
- await parsed(await send(f.flow),404);assert.equal(messages.length,0);
+ assert.deepEqual(await parsed(await accept(f.flow, { email: "different@example.test" }),409), { error: "account_mismatch" });
+ const company = (await db.query("SELECT name FROM organizations WHERE id=$1", [ORG_ID])).rows[0].name;
+ assert.deepEqual(await parsed(await accept(f.flow),409), { error: "contact_company", company });
+ assert.deepEqual(await parsed(await send(f.flow),409), { error: "contact_company", company });
+ assert.equal(messages.length,0);
  assert.equal((await db.query("SELECT count(*)::int n FROM app.plt59_email_codes")).rows[0].n,0);await unbound(f.id);
+ assert.equal((await db.query("SELECT user_id FROM contacts WHERE id=$1",[contact])).rows[0].user_id,user);
+ // Flag OFF keeps PR 1's refusal code: the company line is a flag-ON change only.
+ await flag(false);const off=await invite();await verify(off.flow);
+ assert.deepEqual(await parsed(await accept(off.flow),409), { error: "account_mismatch" });
+ assert.equal(messages.length,0);await unbound(off.id);await flag(true);
 });
 test("PLT-59 PR2 expired flow renders restart, fresh flow pins same invitation and requires LINE verification again",async()=>{
  const f=await start();await db.query("UPDATE app.b033_line_flows SET expires_at=clock_timestamp()-interval '1 second' WHERE flow_hash=$1",[lineHash(f.flow)]);
@@ -252,4 +261,30 @@ for(const state of ['expired','revoked','accepted'] as const)test(`PLT-59 PR2 ${
  await db.query("UPDATE app.b033_line_flows SET expires_at=clock_timestamp()-interval '1 second' WHERE flow_hash=$1",[lineHash(f.flow)]);
  const html=await page(f.flow);assert.match(html,/加入連結已失效/);assert.doesNotMatch(html,/plt59-restart/);
  const result=await handlers.accept(req('/api/line/invites/accept',{flow:f.flow,emailAction:'restart'}));assert.ok(result.status>=400);
+});
+
+test("PLT-59 AC8 contact bound to another account refuses without code or delivery", async () => {
+ // A bound principal without a login address falls back to the invite address.
+ const f = await invite();
+ await verify(f.flow);
+ const other = await wizard();
+ await db.query("UPDATE auth.users SET email=NULL WHERE id=$1", [other]);
+ const company = (await db.query("SELECT name FROM organizations WHERE id=$1", [ORG_ID])).rows[0].name;
+ assert.deepEqual(await parsed(await accept(f.flow),409), { error: "contact_company", company });
+ assert.deepEqual(await parsed(await send(f.flow),409), { error: "contact_company", company });
+ await unbound(f.id);
+ assert.equal((await db.query("SELECT user_id FROM contacts WHERE id=$1",[contact])).rows[0].user_id,other);
+ assert.equal((await db.query("SELECT count(*)::int n FROM app.plt59_email_codes")).rows[0].n,0);
+ assert.equal(messages.length,0);
+});
+test("PLT-59 AC8 browser signed in as another account retains generic mismatch", async () => {
+ const { createSessionOn, SESSION_COOKIE } = await import("./auth");
+ const f = await start();
+ const token = await createSessionOn(db, USERS.owner, false, { ua: null, ip: null });
+ const request = req("/api/line/invites/accept", { flow: f.flow, emailCode: code(), consentTextKey: "line.binding.v1" });
+ request.headers.set("Cookie", request.headers.get("Cookie") + `; ${SESSION_COOKIE}=${token}`);
+ assert.deepEqual(await parsed(await handlers.accept(request),409), { error: "account_mismatch" });
+ await unbound(f.id);
+ assert.equal((await row(f.flow)).consumed_at,null);
+ assert.equal(messages.length,1);
 });

@@ -1,5 +1,5 @@
 import { acceptInviteEmailCode, emailCodeViewOn } from "./invite-email-code";
-import { inviteFlowSeconds, inviteJoinBranchOn, lineJoinEnabledOn, type JoinAccount, type JoinView } from "./invite-join";
+import { joinCompanyOn, inviteFlowSeconds, inviteJoinBranchOn, lineJoinEnabledOn, type JoinAccount, type JoinView } from "./invite-join";
 import { portalTenantPartyAllowedOn } from "../portal-tenant-gate";
 import { buildLiffFlowPath, type LiffMode } from "./liff-url";
 import { lineAuthorizationUrl } from "./oauth-authorize";
@@ -436,15 +436,18 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
    if (f.persona === "tenant" && (!f.contact_id || !await portalTenantPartyAllowedOn(c, f.org_id, invitation!.lease_id, f.contact_id, true))) rejectLine(404, "not_found");
    const pinnedEmail = portalShownEmail(contact.login_email, invitation!.email ?? contact.email);
    const target = normalizeEmail(pinnedEmail || input.email || "");
-   if (!target || mintedLoginEmail(target) || input.email && normalizeEmail(input.email) !== target) rejectLine(409, "account_mismatch");
+   if (!target || input.email && normalizeEmail(input.email) !== target) rejectLine(409, "account_mismatch");
    const joinEnabled = f.persona === "tenant" && await lineJoinEnabledOn(c, f.org_id);
+   // PLT-59 AC8 (Design hub 09f2c220): only with the join flag ON do these refusals name the company; OFF keeps PR 1's account_mismatch.
+   const refuseToCompany = async () => joinEnabled ? rejectLine(409, "contact_company", await joinCompanyOn(c, f.org_id)) : rejectLine(409, "account_mismatch");
+   if (mintedLoginEmail(target)) await refuseToCompany();
    const account = (await c.query<Account & JoinAccount>(joinEnabled
     ? "SELECT id,email,email_confirmed_at,encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at FROM auth.users WHERE lower(email)=lower($1) FOR UPDATE"
     : "SELECT id,email,email_confirmed_at FROM auth.users WHERE lower(email)=lower($1) FOR UPDATE", [target])).rows[0];
    const branch = joinEnabled ? await inviteJoinBranchOn(c, f, contact.user_id, account, pinnedEmail) : "existing";
    joinedWithoutCredentials = branch !== "existing";
    if (account) {
-    if (contact.user_id && contact.user_id !== account.id) rejectLine(409, "account_mismatch");
+    if (contact.user_id && contact.user_id !== account.id) await refuseToCompany();
     if (branch === "existing") {
      if (joinEnabled) rejectLine(401, "email_code_required");
      await credentialsOn(c, account.id, input);

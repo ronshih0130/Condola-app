@@ -132,11 +132,11 @@ async function runLinePortal(config, sdk) {
   async function tenant(config) {
     const liff = config.verified && ["invite", "bind"].includes(config.purpose) ? null : sdk;
     const status = document.getElementById("line-status");
-    const showError = () => { if (status) status.hidden = false; };
+    const showError = error => showLineStatus(status, error);
     async function post(path, body, method = "POST") {
       const response = await fetch(path, { method, credentials: "same-origin", cache: "no-store",
         headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, csrf: config.csrf }) });
-      if (!response.ok) throw new Error("reauthenticate");
+      if (!response.ok) throw lineResponseError(await response.json().catch(() => null));
       return response.json();
     }
     async function confirmSession() {
@@ -158,7 +158,7 @@ async function runLinePortal(config, sdk) {
     async function once(work) {
       if (busy) return;
       busy = true;
-      try { await work(); } catch { showError(); } finally { busy = false; }
+      try { await work(); } catch (error) { showError(error); } finally { busy = false; }
     }
     // Recovery management remains usable without a LINE SDK or live provider availability.
     if (config.purpose === "manage") {
@@ -268,7 +268,7 @@ async function runLinePortal(config, sdk) {
       const result = await post("/api/line/session", { flow, idToken: liff.getIDToken() });
       if (result.next) await confirmSession();
       next(result.next || "/login");
-    } catch { showError(); }
+    } catch (error) { showError(error); }
   }
 
   async function vendor(config) {
@@ -420,7 +420,7 @@ function runInviteEmailCode(config) {
   const res = await fetch("/api/line/invites/accept", { method: "POST", credentials: "same-origin", cache: "no-store",
    headers: { "Content-Type": "application/json" }, body: JSON.stringify({ flow: config.flow, csrf: config.csrf, ...fields }) });
   const result = await res.json();
-  if (!res.ok) throw new Error(result.error || "line_unavailable");
+  if (!res.ok) throw lineResponseError(result);
   return result;
  }
  function reload() { location.assign(config.unified ? unifiedRedirect(config) : location.pathname + "?flow=" + encodeURIComponent(config.flow)); }
@@ -438,10 +438,10 @@ function runInviteEmailCode(config) {
   catch (error) {
    if (error.message === "flow_expired") { reload(); return; }
    if (["code_locked", "send_locked", "code_expired", "resend_wait"].includes(error.message)) {
-    try { install(await post({ emailAction: "view", emailError: error.message })); } catch { node("line-status").hidden = false; }
+    try { install(await post({ emailAction: "view", emailError: error.message })); } catch (error) { showLineStatus(node("line-status"), error); }
    } else if (error.message === "code_wrong") {
     const message = node("plt59-code-error"); message.textContent = "驗證碼不正確，請再試一次。"; message.hidden = false;
-   } else node("line-status").hidden = false;
+   } else showLineStatus(node("line-status"), error);
   } finally { busy = false; sync(); }
  }
  if (send) send.onclick = () => { if (!send.disabled) return work(async () => install(await post({ emailAction: "send" }))); };
@@ -464,4 +464,18 @@ function runInviteEmailCode(config) {
   };
  }
  sync(); if (send) timer = setInterval(sync, 1000);
+}
+
+function lineResponseError(result) {
+ const error = new Error(result?.error || "line_unavailable");
+ if (result?.error === "contact_company" && typeof result.company === "string") error.company = result.company;
+ return error;
+}
+function showLineStatus(status, error) {
+ if (!status) return;
+ const copy = status.dataset;
+ if (error?.message === "contact_company" && error.company?.trim() && copy?.contactCompany) {
+  status.textContent = copy.contactCompany.replace("{company}", () => error.company);
+ } else if (copy?.unavailable) status.textContent = copy.unavailable;
+ status.hidden = false;
 }

@@ -58,7 +58,7 @@ function portalCookies(res: NextResponse, scope: { orgId: string; persona: LineP
 }
 export async function lineResponse(work: () => Promise<Response>) {
  try { return await work(); }
- catch (error) { return error instanceof LineError ? response({ error: error.code }, error.status) : response({ error: "line_unavailable" }, 503); }
+ catch (error) { return error instanceof LineError ? response({ error: error.code, ...(error.code === "contact_company" && error.company ? { company: error.company } : {}) }, error.status) : response({ error: "line_unavailable" }, 503); }
 }
 export function envGate() { if (!readLineConfig().platformEnabled) rejectLine(404, "not_found"); }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

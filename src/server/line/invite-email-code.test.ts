@@ -5,6 +5,7 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { deliverJoinCode, emailCodeCopy, joinCodeHash, joinCodeMatches, joinCodeMessage, maskedJoinEmail } from "./invite-email-code";
 import { SERVICE_EMAIL, type MailResult } from "../mail";
+import { lineTenantCopy } from "../../i18n/line-tenant";
 import { inviteJoinPanel } from "./invite-join-panel";
 
 test("PLT-59 AC4/AC6 hash is domain bound to issuance, invitation, flow, user, subject and email", () => {
@@ -27,7 +28,11 @@ test("PLT-59 AC6 approved string 21 and delivery outcomes in every environment",
  const message = joinCodeMessage("owner@example.test",code,"安居物業");
  assert.equal(message.subject,"你的租多啦驗證碼");
  assert.ok(message.text === `你的驗證碼是 ${code}，10 分鐘內有效。有人正在用 LINE 加入安居物業，並連到你的租多啦帳號。如果不是你本人，請忽略這封信，你的帳號不會有任何變更。`);
- assert.equal(message.html,"");
+ assert.equal(message.html, `<p>${message.text}</p>`);
+ const escaped = joinCodeMessage("owner@example.test", code, "<script>&");
+ assert.ok(escaped.html.includes(`你的驗證碼是 ${code}，10 分鐘內有效。`));
+ assert.ok(escaped.html.includes("加入&lt;script&gt;&amp;，"));
+ assert.ok(!escaped.html.includes("<script>"));
  assert.equal(message.replyTo, SERVICE_EMAIL);
  const old = process.env.CONDOLA_ENV;
  try {
@@ -79,18 +84,20 @@ test("PLT-59 AC1-AC5 approved card states omit password, escape text and require
  assert.doesNotMatch(escaped,/<script>/);
 });
 const script = readFileSync("public/line-bootstrap.js","utf8");
-function browser(state = "code", requiresTotp = false) {
+function browser(state = "code", requiresTotp = false, error: { error: string; company?: string } = { error: "code_wrong" }) {
  let now = 1000; const calls: Record<string,string>[] = []; let tick = () => {};
  const emailCode = { value:"", oninput:()=>{} }, consent = { checked:false,onchange:()=>{} }, secondFactor = { value:"",oninput:()=>{} };
  const form = { elements:{emailCode,consent,...(requiresTotp?{secondFactor}:{})},onsubmit:undefined as unknown as (e:{preventDefault():void})=>Promise<void> };
  const submit = { disabled:true }, send = {disabled:true,textContent:"",onclick:undefined as unknown as ()=>Promise<void>};
  const nodes: Record<string,{ hidden?: boolean; disabled?: boolean; textContent?: string; outerHTML?: string; onclick?: () => void } | typeof form | null> = {"line-confirm":state === "code"?form:null,"line-submit":state === "code"?submit:null,"plt59-send":send,
   "plt59-not-mine":{},"plt59-send-actions":{hidden:false},"plt59-correct-email":{hidden:true},"line-status":{hidden:true},"plt59-code-error":{hidden:true},"plt59-join-panel":{outerHTML:""}};
+ const status = { hidden: true, textContent: lineTenantCopy("zh-TW").unavailable, dataset: lineTenantCopy("zh-TW") };
+ nodes["line-status"] = status;
  const config = {lineJoin:true,verified:true,flow:"opaque",csrf:"proof",emailCode:{state,requiresTotp,resendAt:61000}};
  runInNewContext(script+'\nrunInviteEmailCode(config);',{config,document:{getElementById:(id:string)=>nodes[id]},window:{},
   Date:{now:()=>now},setInterval:(fn:()=>void)=>{tick=fn;return 1;},clearInterval:()=>{},location:{assign:()=>{}},
-  fetch:async (_:string,opts:{body?:string})=>{calls.push(JSON.parse(opts.body??"{}"));return {ok:false,json:async()=>({error:"code_wrong"})};}});
- return { nodes,form,submit,send,emailCode,consent,secondFactor,calls,advance:(ms:number)=>{now+=ms;tick();} };
+  fetch:async (_:string,opts:{body?:string})=>{calls.push(JSON.parse(opts.body??"{}"));return {ok:false,json:async()=>error};}});
+ return { status,nodes,form,submit,send,emailCode,consent,secondFactor,calls,advance:(ms:number)=>{now+=ms;tick();} };
 }
 test("PLT-59 AC1/AC2 browser never auto-sends; not-my-email sends nothing; countdown uses elapsed time", async () => {
  const b=browser("send"); assert.equal(b.calls.length,0);assert.equal(b.send.disabled,true);
@@ -161,4 +168,18 @@ test("PLT-59 AC5 dead invitation reuses existing copy without restart or credent
  const html=inviteJoinPanel({lineJoin:true,joinDead:true,company:"公司"},"zh-TW")!;
  assert.ok(html.includes("此加入連結已失效，請向公司的管理員索取新的連結。"));
  assert.doesNotMatch(html,/plt59-restart|name="emailCode"|name="password"/);
+});
+
+test("PLT-59 AC8 email panel shows G3 only with company, as literal text", async () => {
+ for (const [error, expected] of [
+  [{ error: "contact_company", company: "<b> & 公司" }, "請聯絡<b> & 公司。"],
+  [{ error: "contact_company" }, "請重新登入或開啟邀請。"],
+  [{ error: "account_mismatch", company: "<b>" }, "請重新登入或開啟邀請。"],
+ ] as const) {
+  const b = browser("send", false, error);
+  b.advance(60000);
+  await b.send.onclick();
+  assert.equal(b.status.hidden, false);
+  assert.equal(b.status.textContent, expected);
+ }
 });

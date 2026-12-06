@@ -55,3 +55,8 @@ export async function inviteJoinBranchOn(c: Client, f: LineFlow, contactUser: st
   AND NOT EXISTS(SELECT 1 FROM user_mfa WHERE user_id=$1) AS eligible`, [account.id, f.contact_id])).rows[0];
  return guard?.eligible === true ? "new" : "existing";
 }
+
+/** Same organization display name used by the join email. */
+export async function joinCompanyOn(c: Client, orgId: string): Promise<string> {
+ return (await c.query("SELECT name FROM organizations WHERE id=$1", [orgId])).rows[0]?.name ?? "";
+}
