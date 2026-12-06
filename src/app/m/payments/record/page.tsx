@@ -30,9 +30,9 @@ export default withPageFlagGate({
       <p role="alert">{view.state === "forbidden" ? copy.errors["errors.forbidden"] : copy.unavailable}</p></div>;
   }
   const lease = typeof query.lease === "string" && isUuid(query.lease) && view.choices.some(c => c.leaseId === query.lease) ? query.lease : undefined;
+  // The form stays mounted even with no choices left: after a save that pays off the last owing lease, router.refresh()
+  // empties the list, and the form keeps its 「已記下此筆款項。」 view and 「返回」 (it renders the empty line itself).
   return <div className="v3-money" data-testid="record-money-v3" data-state={view.choices.length ? "ready" : "empty"}>{title}
-    {view.choices.length
-      ? <RecordMoneyForm choices={view.choices} today={taipeiToday()} initialLeaseId={lease} cancelHref={back} endpoint="/api/flows/recordPayment" />
-      : <p data-testid="record-money-empty">{copy.empty}</p>}
+    <RecordMoneyForm choices={view.choices} today={taipeiToday()} initialLeaseId={lease} cancelHref={back} endpoint="/api/flows/recordPayment" />
   </div>;
 });

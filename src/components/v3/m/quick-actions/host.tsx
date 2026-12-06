@@ -11,7 +11,8 @@ export function QuickActionsHost({ locale, available }: { locale: Locale; availa
     <link rel="stylesheet" href="/brand/v3/quick-actions.css" />
     <ManagerQuickActions locale={locale} available={available} onChoose={action => {
       if (action === "expense") router.push("/m/expenses/new");
-      if (action === "record-money") router.push("/m/payments/record?from=" + encodeURIComponent(pathname || "/m"));
+      // Already on the form: nothing to open (and no 「返回」 that points back at itself).
+      if (action === "record-money" && !/^\/m\/payments\/record(?:[/?#]|$)/.test(pathname || "")) router.push("/m/payments/record?from=" + encodeURIComponent(pathname || "/m"));
     }} />
   </>;
 }

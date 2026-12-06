@@ -8,7 +8,8 @@ test("MGT-143 quick host routes only implemented actions", { timeout: 120000 }, 
     stdin: { contents: `import React from 'react'; import {createRoot} from 'react-dom/client';
       import {QuickActionsHost} from './src/components/v3/m/quick-actions/host';
       window.pushed=[];window.path='/m/tenants/租客';
-      createRoot(document.getElementById('root')).render(<QuickActionsHost locale="zh-TW" available={['photo-repair','record-money','expense']}/>);`, resolveDir: process.cwd(), loader: "tsx" },
+      const root=createRoot(document.getElementById('root'));
+      window.rerender=()=>root.render(<QuickActionsHost locale="zh-TW" available={['photo-repair','record-money','expense']}/>);window.rerender();`, resolveDir: process.cwd(), loader: "tsx" },
     bundle: true, write: false, platform: "browser", jsx: "automatic",
     plugins: [{ name: "router", setup(b) {
       b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "nav", namespace: "stub" }));
@@ -29,4 +30,9 @@ test("MGT-143 quick host routes only implemented actions", { timeout: 120000 }, 
     "/m/expenses/new", "/m/payments/record?from=" + encodeURIComponent("/m/tenants/租客"),
   ]);
   assert.equal(await page.locator('link[href="/brand/v3/quick-actions.css"]').count(), 1);
+  // Gemini MINOR 4: on the form itself 「記錄收到的錢」 opens nothing (no ?from= pointing back at the form).
+  await page.evaluate(() => { const h = window as unknown as { path: string; rerender: () => void }; h.path = "/m/payments/record"; h.rerender(); });
+  await page.getByRole("button", { name: "快速動作" }).click();
+  await page.getByRole("button", { name: /記錄收到的錢/ }).click();
+  assert.equal(await page.evaluate(() => (window as unknown as { pushed: string[] }).pushed.length), 2);
 });

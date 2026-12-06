@@ -2,23 +2,21 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { launchMountedBrowser } from "./mounted-browser";
 
-type Harness = { calls: { url: string; method: string; headers: Record<string, string>; body: Record<string, unknown> }[]; result: unknown; refreshes: number; uuidCount: number };
+type Harness = { calls: { url: string; method: string; headers: Record<string, string>; body: Record<string, unknown> }[]; result: unknown; httpStatus?: number; next?: unknown[]; refreshes: number; uuidCount: number };
 
-test("MGT-143 mounted record money: methods, idempotency, retry, partial/full success and error copy", { timeout: 120000 }, async t => {
+// The flows route answers 200 {ok:true,result}, 400/403 {ok:false,error}; window.httpStatus overrides (a 5xx, a proxy).
+const FETCH_STUB = `window.fetch=async(url,options)=>{window.calls.push({url,...options,body:JSON.parse(options.body)});if(window.result==='throw')throw Error('offline');
+  const r=window.result;const status=window.httpStatus??(r&&r.ok===true?200:r&&r.error==='errors.forbidden'?403:400);
+  return {status,json:async()=>{if(r==='badjson')throw SyntaxError('not json');return r}}};`;
+
+async function mount(t: { after: (fn: () => unknown) => void }, contents: string) {
   const { build } = await import("esbuild");
   const bundle = await build({
-    stdin: { contents: `import React from 'react'; import {createRoot} from 'react-dom/client';
-      import {RecordMoneyForm} from './src/components/v3/m/record-money/form';
-      window.calls=[];window.refreshes=0;window.uuidCount=0;
-      window.result={ok:false,error:'errors.amountTooHigh'};
-      crypto.randomUUID=()=> '00000000-0000-4000-8000-'+String(++window.uuidCount).padStart(12,'0');
-      window.fetch=async(url,options)=>{window.calls.push({url,...options,body:JSON.parse(options.body)});if(window.result==='throw')throw Error('offline');return {json:async()=>window.result}};
-      const choices=[{leaseId:'a',tenant:'甲',spaceLabel:'101',propertyName:'測試物件',currency:'TWD',balanceMinor:200000,paidMinor:30000},{leaseId:'b',tenant:'乙',spaceLabel:'102',propertyName:'測試物件',currency:'USD',balanceMinor:123450,paidMinor:0}];
-      createRoot(document.getElementById('root')).render(<RecordMoneyForm choices={choices} today="2026-12-05" initialLeaseId="a" cancelHref="/m" endpoint="/api/flows/recordPayment"/>);`, resolveDir: process.cwd(), loader: "tsx" },
+    stdin: { contents, resolveDir: process.cwd(), loader: "tsx" },
     bundle: true, write: false, platform: "browser", jsx: "automatic",
     plugins: [{ name: "router", setup(b) {
       b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "nav", namespace: "stub" }));
-      b.onLoad({ filter: /^nav$/, namespace: "stub" }, () => ({ contents: "export const useRouter=()=>({refresh:()=>window.refreshes++});" }));
+      b.onLoad({ filter: /^nav$/, namespace: "stub" }, () => ({ contents: "export const useRouter=()=>({refresh:()=>{window.refreshes++;window.onRefresh?.()}});" }));
     } }],
   });
   const browser = await launchMountedBrowser(); t.after(() => browser.close());
@@ -27,6 +25,18 @@ test("MGT-143 mounted record money: methods, idempotency, retry, partial/full su
     ? route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }) : route.fulfill({ contentType: "text/css", body: "" }));
   await page.goto("http://127.0.0.1/");
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  return page;
+}
+
+test("MGT-143 mounted record money: methods, idempotency, retry, partial/full success and error copy", { timeout: 120000 }, async t => {
+  const page = await mount(t, `import React from 'react'; import {createRoot} from 'react-dom/client';
+      import {RecordMoneyForm} from './src/components/v3/m/record-money/form';
+      window.calls=[];window.refreshes=0;window.uuidCount=0;
+      window.result={ok:false,error:'errors.amountTooHigh'};
+      crypto.randomUUID=()=> '00000000-0000-4000-8000-'+String(++window.uuidCount).padStart(12,'0');
+      ${FETCH_STUB}
+      const choices=[{leaseId:'a',tenant:'甲',spaceLabel:'101',propertyName:'測試物件',currency:'TWD',balanceMinor:200000,paidMinor:30000},{leaseId:'b',tenant:'乙',spaceLabel:'102',propertyName:'測試物件',currency:'USD',balanceMinor:123450,paidMinor:0}];
+      createRoot(document.getElementById('root')).render(<RecordMoneyForm choices={choices} today="2026-12-05" initialLeaseId="a" cancelHref="/m" endpoint="/api/flows/recordPayment"/>);`);
   const cash = page.getByRole("radio", { name: "現金" }), transfer = page.getByRole("radio", { name: "轉帳" });
   const last5 = page.getByLabel("帳號末五碼"), lease = page.getByLabel("租客"), amount = page.getByLabel("金額（必填）"), date = page.getByLabel("收到日期（必填）"), reference = page.getByLabel("備註（選填）");
   const submit = page.getByRole("button", { name: "儲存" }), retry = page.getByRole("button", { name: "再試一次" }), alert = page.getByRole("alert");
@@ -118,4 +128,62 @@ test("MGT-143 mounted record money: methods, idempotency, retry, partial/full su
   await lease.selectOption("b"); await amount.fill("1234.5"); await submit.click();
   await page.getByText("已記下此筆款項。").waitFor();
   assert.equal((await calls()).at(-1)?.body.amountMajor, 1234.5);
+});
+
+test("Gemini review: an unreadable or 5xx answer is uncertain; the done view and 再記一筆 survive the refreshed list; option labels", { timeout: 120000 }, async t => {
+  // The page re-renders the SAME form with the refreshed choices (router.refresh → window.next), as the server page does.
+  const page = await mount(t, `import React,{useState} from 'react'; import {createRoot} from 'react-dom/client';
+    import {RecordMoneyForm} from './src/components/v3/m/record-money/form';
+    window.calls=[];window.refreshes=0;window.uuidCount=0;window.result={ok:true};
+    crypto.randomUUID=()=> '00000000-0000-4000-8000-'+String(++window.uuidCount).padStart(12,'0');
+    ${FETCH_STUB}
+    const a={leaseId:'a',tenant:'$&甲',spaceLabel:'101',propertyName:'測試物件',currency:'TWD',balanceMinor:100000,paidMinor:0};
+    const b={leaseId:'b',tenant:'',spaceLabel:'102',propertyName:'測試物件',currency:'USD',balanceMinor:123450,paidMinor:0};
+    function App(){const [choices,setChoices]=useState([a,b]);window.onRefresh=()=>setChoices(window.next??choices);
+      return <RecordMoneyForm choices={choices} today="2026-12-05" initialLeaseId="a" cancelHref="/m/payments" endpoint="/api/flows/recordPayment"/>}
+    createRoot(document.getElementById('root')).render(<App/>);`);
+  const w = (fn: (h: Harness) => void) => page.evaluate(`(${fn.toString()})(window)`);
+  const lease = page.getByLabel("租客"), amount = page.getByLabel("金額（必填）");
+  const submit = page.getByRole("button", { name: "儲存" }), retry = page.getByRole("button", { name: "再試一次" });
+  const calls = () => page.evaluate(() => (window as unknown as Harness).calls);
+  await lease.waitFor();
+  // NIT 6: a `$&` in a name is literal; a lease with no tenant name has no leading 「・」.
+  assert.deepEqual(await lease.locator("option").allTextContents(), ["$&甲・101・測試物件", "102・測試物件"]);
+
+  // MINOR 3: a 502, a null body and a non-JSON body each prove nothing → frozen, exact replay of the same id.
+  await amount.fill("1000");
+  await w(h => { h.httpStatus = 502; h.result = { ok: false, error: "errors.generic" }; });
+  await submit.click(); await retry.waitFor();
+  const attempt = (await calls()).at(-1)!.body;
+  assert.equal(await amount.isDisabled(), true, "a 5xx is uncertain");
+  for (const [status, result] of [[200, null], [200, "badjson"], [200, { ok: "yes" }]] as const) {
+    const n = (await calls()).length;
+    await page.evaluate(([s, r]) => { (window as unknown as Harness).httpStatus = s as number; (window as unknown as Harness).result = r; }, [status, result]);
+    await retry.click();
+    await page.waitForFunction(k => (window as unknown as Harness).calls.length === k + 1, n);
+    await retry.waitFor();
+    assert.deepEqual((await calls()).at(-1)!.body, attempt, `exact replay after ${JSON.stringify(result)}`);
+    assert.equal(await amount.isDisabled(), true);
+  }
+
+  // MAJOR 2: paying lease a in full removes it from the refreshed list; 再記一筆 moves to the remaining lease.
+  await w(h => { h.httpStatus = undefined; h.result = { ok: true }; h.next = [{ leaseId: "b", tenant: "", spaceLabel: "102", propertyName: "測試物件", currency: "USD", balanceMinor: 123450, paidMinor: 0 }]; });
+  await retry.click();
+  await page.getByText("已記下此筆款項。").waitFor();
+  assert.deepEqual((await calls()).at(-1)!.body, attempt, "the replay that finally answers is the same attempt");
+  await page.getByRole("button", { name: "再記一筆" }).click();
+  assert.equal(await lease.inputValue(), "b");
+  assert.equal(await page.getByText("待收 US$1,234.50").isVisible(), true);
+  await amount.fill("1234.5");
+  assert.equal(await submit.isDisabled(), false, "儲存 is not stuck on the vanished lease");
+
+  // MAJOR 1: paying off the LAST owing lease empties the list; the confirmation and 「返回」 stay.
+  await w(h => { h.next = []; });
+  await submit.click();
+  await page.getByText("已記下此筆款項。").waitFor();
+  assert.equal((await calls()).at(-1)!.body.leaseId, "b");
+  assert.equal(await page.getByRole("link", { name: "返回" }).getAttribute("href"), "/m/payments");
+  assert.equal(await page.evaluate(() => (window as unknown as Harness).refreshes), 2);
+  await page.getByRole("button", { name: "再記一筆" }).click();
+  assert.equal(await page.getByTestId("record-money-empty").textContent(), "目前沒有待收的租約。");
 });

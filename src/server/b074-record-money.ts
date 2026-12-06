@@ -31,12 +31,12 @@ export const RECORD_MONEY_CHOICES_SQL = `SELECT l.id::text AS "leaseId", coalesc
   inv.balance::text AS "balanceMinor", inv.paid::text AS "paidMinor"
   FROM leases l
   JOIN properties p ON p.id = l.property_id AND p.org_id = l.org_id
-  JOIN units u ON u.id = l.unit_id
-  LEFT JOIN rooms r ON r.id = l.target_room_id
+  JOIN units u ON u.id = l.unit_id AND u.org_id = l.org_id
+  LEFT JOIN rooms r ON r.id = l.target_room_id AND r.org_id = l.org_id
   LEFT JOIN LATERAL (
     SELECT string_agg(c.display_name, '、' ORDER BY c.display_name, c.id) AS names
       FROM lease_parties lp JOIN contacts c ON c.id = lp.contact_id AND c.org_id = l.org_id
-     WHERE lp.lease_id = l.id AND lp.role = 'primary'
+     WHERE lp.org_id = l.org_id AND lp.lease_id = l.id AND lp.role = 'primary'
   ) pt ON true
   JOIN LATERAL (
     SELECT coalesce(sum(i.balance_minor), 0) AS balance, coalesce(sum(i.paid_minor), 0) AS paid
@@ -46,9 +46,11 @@ export const RECORD_MONEY_CHOICES_SQL = `SELECT l.id::text AS "leaseId", coalesc
  WHERE l.org_id = $1 AND l.status = 'active' AND inv.balance > 0
  ORDER BY p.name, 3, l.id`;
 
-/** Only a same-site manager path may be the 「取消」/「返回」 target; anything else falls back to /m/payments. */
+/** Only a same-site manager path may be the 「取消」/「返回」 target; anything else, and the form itself (no self-loop),
+ * falls back to /m/payments. */
 export function recordMoneyBackHref(from: unknown): string {
-  return typeof from === "string" && /^\/m(?:[/?#]|$)/.test(from) && !from.startsWith("//") && !from.includes("\\") ? from : "/m/payments";
+  return typeof from === "string" && /^\/m(?:[/?#]|$)/.test(from) && !from.startsWith("//") && !from.includes("\\")
+    && !/^\/m\/payments\/record(?:[/?#]|$)/.test(from) ? from : "/m/payments";
 }
 
 type Deps = { transaction?: typeof tx };

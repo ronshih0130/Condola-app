@@ -7,6 +7,7 @@ import { recordPayment } from "./domain";
 import { ORG2_ID, ORG_ID, USERS } from "./ids";
 import { recordMoneyChoices } from "./b074-record-money";
 import { loadQuickActions, recordMoneyEnabledForOrg } from "./b074-quick-action-access";
+import { governCustomRole } from "./b017-custom-role-governance";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
@@ -152,5 +153,40 @@ test("CoS 12/05 (a): 記錄收到的錢 exists only where payment_results_v2 is 
     assert.equal(await recordMoneyEnabledForOrg(ORG2_ID), false, "another organization is not on the allowlist");
   } finally {
     await results(false);
+  }
+});
+
+test("Gemini MINOR 5: an owner and a staff member whose custom role lacks pay.record are forbidden; nothing is read", async () => {
+  await lease();
+  const ownerSessionId = randomUUID();
+  await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [ownerSessionId, USERS.owner, randomUUID()]);
+  const ownerSession = { ...staff.manager!, userId: USERS.owner, sessionId: ownerSessionId, kind: "owner", role: null } as Session;
+  assert.deepEqual(await recordMoneyChoices(ownerSession), { state: "forbidden" });
+  assert.deepEqual(await loadQuickActions(ownerSession), []);
+  // A fresh manager (own membership row) given a custom role without pay.record, through the real governance path.
+  const userId = randomUUID();
+  await db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [userId, `${randomUUID()}@example.invalid`]);
+  await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'manager','active')", [ORG_ID, userId]);
+  const sessionId = randomUUID();
+  await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [sessionId, userId, randomUUID()]);
+  const restricted: Session = { ...staff.manager!, userId, sessionId };
+  const saved = process.env.CUSTOM_ROLES_ORG_ALLOWLIST;
+  process.env.CUSTOM_ROLES_ORG_ALLOWLIST = JSON.stringify([ORG_ID]);
+  await db.query(`INSERT INTO platform_settings(key,value) VALUES('custom_roles',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
+    ON CONFLICT(key) DO UPDATE SET value=excluded.value`, [ORG_ID]);
+  await db.query(`UPDATE organizations SET feature_flags=feature_flags || '{"custom_roles":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+  await results(true);
+  try {
+    assert.equal((await choices(restricted)).length > 0, true, "before the custom role, the manager base grants pay.record");
+    const role = await governCustomRole(staff.admin!, { operation: "create", grants: ["props.view"], requestId: randomUUID() } as never) as { roleId: string };
+    const memberId = (await db.query<{ id: string }>("SELECT id::text FROM org_members WHERE org_id=$1 AND user_id=$2", [ORG_ID, userId])).rows[0].id;
+    await governCustomRole(staff.admin!, { operation: "assign", roleId: role.roleId, memberId, requestId: randomUUID() } as never);
+    assert.deepEqual(await recordMoneyChoices(restricted), { state: "forbidden" });
+    assert.deepEqual(await loadQuickActions(restricted), [], "no 記錄收到的錢 and no 記一筆支出 without their grants");
+  } finally {
+    await results(false);
+    await db.query(`UPDATE platform_settings SET value=jsonb_set(value,'{enabled}','false') WHERE key='custom_roles'`);
+    await db.query(`UPDATE organizations SET feature_flags=feature_flags - 'custom_roles' WHERE id=$1`, [ORG_ID]);
+    if (saved === undefined) delete process.env.CUSTOM_ROLES_ORG_ALLOWLIST; else process.env.CUSTOM_ROLES_ORG_ALLOWLIST = saved;
   }
 });

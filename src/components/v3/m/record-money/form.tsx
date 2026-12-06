@@ -36,7 +36,22 @@ function errorLine(key: unknown) {
     ? c.errors[key as keyof typeof c.errors] : c.fallback;
 }
 
+/** 「{tenant}・{spaceLabel}・{propertyName}」, with replacer functions (a name may contain `$&`) and no leading 「・」
+ * when a lease has no primary tenant name. */
+function optionLabel(choice: RecordMoneyChoice) {
+  const text = c.option.replace("{tenant}", () => choice.tenant).replace("{spaceLabel}", () => choice.spaceLabel).replace("{propertyName}", () => choice.propertyName);
+  return choice.tenant ? text : text.replace(/^・/, "");
+}
+
+/** A definite refusal from the flows route: 400/401/403 with `{ ok: false, error: "<key>" }`. Anything else (a 5xx, a
+ * proxy page, a body of another shape) says nothing about whether the save committed, so it is treated as uncertain. */
+function definiteRefusal(status: number, result: unknown): result is { ok: false; error: string } {
+  return [400, 401, 403].includes(status) && typeof result === "object" && result !== null
+    && (result as { ok?: unknown }).ok === false && typeof (result as { error?: unknown }).error === "string";
+}
+
 export function RecordMoneyForm({ choices, today, initialLeaseId, cancelHref, endpoint }: {
+  /** May become empty after a save refreshes the page (the last owing lease paid off); the done view stays. */
   choices: readonly RecordMoneyChoice[];
   today: string;
   initialLeaseId?: string | null;
@@ -59,11 +74,17 @@ export function RecordMoneyForm({ choices, today, initialLeaseId, cancelHref, en
   const alertRef = useRef<HTMLParagraphElement>(null);
   // On a phone the line sits below the fold: bring it into view and announce it.
   useEffect(() => { if (error) { alertRef.current?.scrollIntoView?.({ block: "center" }); alertRef.current?.focus({ preventScroll: true }); } }, [error]);
+  // A save refreshes the choices: a lease that was paid off disappears. Outside a pending attempt (whose payload is
+  // frozen) the selection follows the refreshed list, so 「再記一筆」 never leaves 儲存 stuck on a vanished lease.
+  useEffect(() => {
+    if (pending === null && !choices.some(choice => choice.leaseId === leaseId)) setLeaseId(choices[0]?.leaseId ?? "");
+  }, [choices, leaseId, pending]);
   const lease = choices.find(choice => choice.leaseId === leaseId);
   const needsLast5 = method === "bank_transfer" && lease?.currency === "TWD";
   const partial = moneyPageCopy("zh-TW");
 
   function reset() {
+    if (!choices.some(choice => choice.leaseId === leaseId)) setLeaseId(choices[0]?.leaseId ?? "");
     setAmount(""); setPaidOn(today); setMethod("cash"); setLast5(""); setReference("");
     setRequestId(crypto.randomUUID()); setError(""); setDone(null); setPending(null);
   }
@@ -78,15 +99,21 @@ export function RecordMoneyForm({ choices, today, initialLeaseId, cancelHref, en
     inFlight.current = true;
     setSaving(true); setError("");
     try {
-      let result: { ok?: unknown; error?: unknown };
+      let result: unknown, status = 0;
       try {
         const response = await fetch(endpoint, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+        status = response.status;
         result = await response.json();
       } catch {
-        setPending(payload); setError(c.fallback);
-        return;
+        result = undefined;
       }
-      if (result.ok !== true) {
+      const saved = status >= 200 && status < 300 && typeof result === "object" && result !== null && (result as { ok?: unknown }).ok === true;
+      if (!saved) {
+        if (!definiteRefusal(status, result)) {
+          // No readable answer: the save may have committed. Keep this exact attempt pending (frozen) for 「再試一次」.
+          setPending(payload); setError(c.fallback);
+          return;
+        }
         // A first try that is refused rolled back (with payment_results_v2 ON nothing runs after the commit), so a
         // corrected try is a new request. A refused REPLAY of an uncertain attempt proves nothing landed only when the
         // refusal comes from the payload itself or after the replay lookup (PROVES_NOT_RECORDED); anything else (e.g. a
@@ -118,13 +145,13 @@ export function RecordMoneyForm({ choices, today, initialLeaseId, cancelHref, en
       </> : null}
       <button className="btn pri" type="button" onClick={reset}>{c.again}</button>
       <a className="v3-record-link" href={cancelHref}>{c.back}</a>
-    </section> : <form className="v3-record-money" onSubmit={submit}>
+    </section> : !choices.length ? <p data-testid="record-money-empty">{c.empty}</p> : <form className="v3-record-money" onSubmit={submit}>
       <fieldset className="v3-record-fields" disabled={saving || pending !== null}>
         <label>{c.tenant}
           <select required value={leaseId} onChange={event => {
             setLeaseId(event.target.value); setRequestId(crypto.randomUUID()); setLast5(""); setError("");
           }}>
-            {choices.map(choice => <option key={choice.leaseId} value={choice.leaseId}>{c.option.replace("{tenant}", choice.tenant).replace("{spaceLabel}", choice.spaceLabel).replace("{propertyName}", choice.propertyName)}</option>)}
+            {choices.map(choice => <option key={choice.leaseId} value={choice.leaseId}>{optionLabel(choice)}</option>)}
           </select>
         </label>
         {lease && <p className="v3-record-balance">{c.balance.replace("{money}", money(lease.balanceMinor, lease.currency))}</p>}

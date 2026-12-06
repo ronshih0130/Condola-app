@@ -33,7 +33,7 @@ test("MGT-143-AC5: tenants and owners never get 「＋」", () => {
 
 test("record-money back link: only a same-site /m path", () => {
   for (const ok of ["/m", "/m/payments", "/m/tenants/1?tab=x"]) assert.equal(recordMoneyBackHref(ok), ok);
-  for (const bad of [undefined, ["/m"], "", "/", "/mx", "/o", "//evil.example/m", "https://evil.example/m", "/m\\..\\x", "javascript:alert(1)"]) {
+  for (const bad of [undefined, ["/m"], "", "/", "/mx", "/o", "//evil.example/m", "https://evil.example/m", "/m\\..\\x", "javascript:alert(1)", "/m/payments/record", "/m/payments/record?from=%2Fm"]) {
     assert.equal(recordMoneyBackHref(bad), "/m/payments", String(bad));
   }
 });
