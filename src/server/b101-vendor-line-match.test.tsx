@@ -268,6 +268,8 @@ const lineMocks = () => ({
 for (const enabled of [false, true]) test(`finding 2: vendor_line_match ${enabled ? "ON enables" : "OFF keeps legacy"} /v/liff?org= and the token-page entry`, async () => {
  const boot = gateClient(enabled);
  const { createLiffBootstrap } = load("src/server/line/bootstrap.ts", { ...lineMocks(), "../auth": { SESSION_COOKIE: "condola_session" },
+  // PLT-59 shares the bootstrap module, but its tenant-only card must never run for a vendor.
+  "./invite-join-panel": { inviteJoinPanel: () => { assert.fail("vendor entry must not render the tenant LINE join panel"); } },
   "./portal": { linePortalChoices: async () => [] }, "@/i18n": { makeT: () => (key: string) => key }, "@/i18n/line-tenant": { lineTenantCopy: () => ({}) },
   "./login-link": { lineTransaction: async (fn: (c: unknown) => unknown) => fn(boot.client), channelOn: async () => ({ liff_id: "liff-vendor" }),
    flowOn: async () => { throw new Error("no flow"); }, randomProof: () => "p".repeat(43), sessionOn: async () => null } }) as { createLiffBootstrap: (p: string) => (r: Request) => Promise<Response> };

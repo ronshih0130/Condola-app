@@ -9,6 +9,15 @@ flags:
     org_override: "strict JSON boolean true is required for co_tenant; primary retains its existing admission"
     activation: "1124b #324; no flag writes or activation authorized; web and LINE invite admission and resend must agree"
 
+  plt59_line_join:
+    owner: Ron
+    expires_at: "2026-12-31T23:59:59-08:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.plt59_line_join strict enabled, allowed_org_ids, future ISO expires_at; existing LINE platform/tenant gates still apply"
+    org_override: "plt59_line_join boolean true; missing or malformed is OFF"
+    activation: "PLT-59 AC0/AC7 and AC8 first case only; CoS exact-SHA GO, Claude security/DB and Gemini reviews required. No activation in this PR."
+
   line_unified_entry:
     owner: Ron
     expires_at: "2026-12-31T23:59:59-08:00 PT (America/Los_Angeles)"

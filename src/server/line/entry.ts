@@ -1,3 +1,5 @@
+import { inviteJoinPanel } from "./invite-join-panel";
+import type { JoinView } from "./invite-join";
 import { lineStaffContexts, sortSwitchContexts } from "./context-order";
 import { NextResponse } from "next/server";
 import { makeT, type Locale } from "../../i18n";
@@ -6,7 +8,7 @@ import { SESSION_COOKIE } from "../auth";
 import { brandV2Enabled } from "../brand-v2";
 import { hashVendorToken } from "../vendor-repair-rules";
 import { readLineConfig } from "./config";
-import { channelOn, createLineFlow, flowOn, lineTransaction, randomProof, sessionOn, type BrowserProof } from "./login-link";
+import { channelOn, createLineFlow, flowOn, inviteJoinViewOn, lineTransaction, randomProof, sessionOn, type BrowserProof } from "./login-link";
 import { body, browserProof, cookie, csrfCheck, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, lineCookie, lineResponse, privateHeaders } from "./login-routes";
 import { rejectLine, verifyLoginToken, type LinePersona } from "./login-token";
 import { LIFF_ID, parseLiffSelectors, type LiffSelectors } from "./liff-url";
@@ -60,10 +62,12 @@ export async function resolveBoundLineEntry(admission: EntryAdmission, idToken: 
  });
 }
 export const escapeLineHtml = (value: string) => value.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
-export type PortalBootstrap = { liffId: string; orgId: string; persona: LinePersona; csrf: string; flow: string | null;
+export type PortalBootstrap = JoinView & { liffId: string; orgId: string; persona: LinePersona; csrf: string; flow: string | null;
  purpose?: string; company?: string; contactId?: string; verified?: boolean; vendorMatch?: boolean; returnPath?: string; unified: true };
 /** Same approved B-034 binding controls. No owner existing-session chooser on explicit entry. */
 export function lineEntryPanel(config: PortalBootstrap, locale: Locale) {
+ const joinPanel = inviteJoinPanel(config, locale);
+ if (joinPanel) return joinPanel;
  const t = makeT(locale), copy = lineTenantCopy(locale), esc = escapeLineHtml;
  const confirm = ["invite", "bind", "manage"].includes(config.purpose ?? "");
  return `<h1>${esc(confirm ? copy.bind : t("i_login_title"))}</h1><a id="email-login" href="/login">${esc(copy.fallback)}</a>`
@@ -102,6 +106,7 @@ export async function resolveLiffEntry(input: { selectors: LiffSelectors; admiss
   const bootstrap: PortalBootstrap = { unified: true, liffId: ch.liff_id, orgId: org, persona: route.portal, csrf: input.proof.csrf,
    flow: route.kind === "flow" ? route.flow : null, purpose: f?.kind ?? (route.kind === "portal" && route.mode === "manage" ? "manage" : "login"),
    company, contactId, verified: Boolean(f?.verified_hash), vendorMatch, ...(route.kind === "portal" && route.next ? { returnPath: route.next } : {}) };
+  if (route.kind === "flow") Object.assign(bootstrap, await inviteJoinViewOn(c, route.flow, input.proof));
   return { kind: "portal" as const, config: bootstrap };
  });
  if (config.kind === "portal" && selected) {
@@ -166,7 +171,7 @@ export function createUnifiedLiffHandlers(deps: { admission?: typeof unifiedEntr
    const result = await resolve({ selectors, admission, proof, idToken: b.idToken, sessionToken: cookie(request, SESSION_COOKIE) });
    const locale = cookie(request, "condola_locale") === "en" ? "en" : "zh-TW";
    const response = NextResponse.json(result.kind === "portal" ? { ...result, panel: lineEntryPanel(result.config, locale) } : result, { headers: privateHeaders });
-   if (fresh && result.kind === "portal") { lineCookie(response, LINE_BROWSER_COOKIE, proof.browser); lineCookie(response, LINE_CSRF_COOKIE, proof.csrf, false); }
+   if (result.kind === "portal" && (fresh || result.config.lineJoin)) { lineCookie(response, LINE_BROWSER_COOKIE, proof.browser, true, result.config.lineJoin ? 900 : 300); lineCookie(response, LINE_CSRF_COOKIE, proof.csrf, false, result.config.lineJoin ? 900 : 300); }
    return response;
   }),
  };

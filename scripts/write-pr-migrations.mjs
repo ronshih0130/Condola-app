@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261213090000_plt59_line_join.sql": {
+    addOnly: true,
+    reason: "PLT-59 PR 1 / AC0/AC7, CoS 12/06 guard: registers only the default-OFF plt59_line_join platform setting with an empty org allowlist and expiry, ON CONFLICT DO NOTHING. No existing-row rewrite, schema, constraint, privilege, flag activation or outbound change. Ordered after J3.2 S1 20261212090000_j32_full_bill_plan.sql.",
+  },
   "supabase/migrations/20261207090000_b119_proxy_evidence.sql": {
     addOnly: false,
     reason: "B-119 B2 / MGT-152-AC4-AC5, CoS 12/05: a new private bucket and private upload-intent table for the optional proxy-acceptance screenshot, a new FK and partial unique index on the B1 event file column, widened storage-GC tombstone path/reason checks, and a replacement of the B1 proxy-acceptance command that adds an optional defaulted file argument (B1 calls and replays unchanged). No backfill, no flag activation, no outbound delivery.",

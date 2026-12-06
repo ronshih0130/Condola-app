@@ -1,0 +1,98 @@
+/* PLT-59 R38-LINE-NEW; scoped canonical Brand 3.0 shell tokens. */
+.plt59-join {
+ --c-bg: #F6F3EE;
+ --c-surface: #FFFFFF;
+ --c-surface-2: #F0ECE5;
+ --c-border: #E3DDD4;
+ --c-divider: #ECE7DF;
+ --c-border-strong: #857E73;
+ --c-focus: #2F6BFF;
+ --c-text: #1B2533;
+ --c-text-2: #4A5668;
+ --c-text-3: #5F6978;
+ --c-primary: #14325C;
+ --c-primary-hover: #0F2748;
+ --c-primary-pressed: #0B1F3A;
+ --c-primary-soft: #E3EAF3;
+ --c-on-primary: #FFFFFF;
+ --c-brand-soft: #E8EFFF;
+ --c-brand-ink: #1F4FD1;
+ --c-success: #2A7254;
+ --c-success-soft: #E3F1EA;
+ --c-warning: #8A560C;
+ --c-warning-soft: #F7E3BC;
+ --c-danger: #B0413E;
+ --c-danger-soft: #F7E4E3;
+ --c-info: #23748A;
+ --c-info-soft: #E2F1F4;
+ --c-brand: #2F6BFF;
+ --font-latin: "Inter","Inter Variable";
+ --font-cjk: "Noto Sans TC","Noto Sans CJK TC","PingFang TC","Microsoft JhengHei";
+ --font-sans: "Inter","Inter Variable","Noto Sans TC","Noto Sans CJK TC",-apple-system,BlinkMacSystemFont,"PingFang TC","Microsoft JhengHei",system-ui,sans-serif;
+ --font-display: "Plus Jakarta Sans","Inter","Noto Sans TC","Noto Sans CJK TC","PingFang TC","Microsoft JhengHei",system-ui,sans-serif;
+ --font-features: "tnum" 1,"cv11" 1;
+ --lh-zh: 1.6;
+ --lh-en: 1.45;
+ --lh-zh-heading: 1.4;
+ --lh-en-heading: 1.2;
+ --ls-zh: 0.02em;
+ --ls-en: 0;
+ --ls-en-display: -0.02em;
+ --ls-caps: 0.06em;
+ --fw-regular: 400;
+ --fw-medium: 500;
+ --fw-bold: 700;
+ --num: tabular-nums;
+ --fs-display: 34px;
+ --lh-display: 40px;
+ --fs-h1: 22px;
+ --lh-h1: 30px;
+ --fs-h2: 17px;
+ --lh-h2: 24px;
+ --fs-body: 15px;
+ --lh-body: 22px;
+ --fs-small: 13px;
+ --lh-small: 19px;
+ --fs-caption: 12px;
+ --lh-caption: 17px;
+ --sp-1: 4px;
+ --sp-2: 8px;
+ --sp-3: 12px;
+ --sp-4: 16px;
+ --sp-5: 20px;
+ --sp-6: 24px;
+ --sp-8: 32px;
+ --sp-10: 40px;
+ --r-sm: 10px;
+ --r-md: 14px;
+ --r-lg: 20px;
+ --r-pill: 999px;
+ --shadow-1: 0 1px 2px rgba(20,50,92,.06),0 1px 1px rgba(20,50,92,.04);
+ --shadow-2: 0 4px 16px rgba(20,50,92,.08);
+ --h-control: 48px;
+ --h-tabbar: 64px;
+ --w-mobile: 390px;
+ --w-desktop-content: 960px;
+ --c-tint-soft: #F1EADF;
+ --c-tint-mid: #DFD3C0;
+ --c-tint-line: #9C8862;
+ --c-party-m-fill: #14325C;
+ --c-party-m-line: #14325C;
+ --c-party-m-fg: #FFFFFF;
+ --c-party-t-fill: #CFDDFF;
+ --c-party-t-line: #5E86E6;
+ --c-party-t-fg: #173C9E;
+ --c-party-o-fill: #DFD3C0;
+ --c-party-o-line: #9C8862;
+ --c-party-o-fg: #14325C;
+ --c-party-v-fill: #FFFFFF;
+ --c-party-v-line: #4A5668;
+ --c-party-v-fg: #3B4656;
+ --r-btn: 999px;
+}
+body:has(.plt59-join){background:#F6F3EE}
+.auth-wrap:has(.plt59-join){max-width:560px;margin:0 auto;padding:0}
+#line-panel:has(.plt59-join){padding:0;border:0;background:transparent}
+.plt59-join form{margin:0;gap:16px}
+.plt59-join .plt59-note{margin:0}
+.plt59-join button{margin:0}
