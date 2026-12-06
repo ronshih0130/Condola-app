@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261210090000_b074_photo_repair.sql": {
+    addOnly: true,
+    reason: "B-074 A3 / MGT-143-AC3: one new private request-receipt table (RLS on, no client grants), two new SECURITY DEFINER receipt functions (EXECUTE to authenticated and service_role, called inside the staff createTicket transaction) and the new flag photo_repair_v1 seeded OFF with ON CONFLICT DO NOTHING. No existing object, grant, policy or data changes; no outbound.",
+  },
   "supabase/migrations/20261211090000_b094_owner_renewal.sql": {
     addOnly: true,
     reason: "B-094 RO-RENEW R1 / OWN-36-AC1…AC3: the new flag owner_renewal_v1 seeded OFF with ON CONFLICT DO NOTHING; two new private SECURITY DEFINER helpers (no EXECUTE for any role) and two new service-only SECURITY DEFINER gateways (search_path pg_catalog, pg_temp): the owner's renewal question and notices for 首頁, and the owner's answer written into the existing B-071 owner intent stream (source owner_app). No existing object, grant, policy or data changes; no outbound.",
