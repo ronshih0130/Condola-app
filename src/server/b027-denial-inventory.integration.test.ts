@@ -1,3 +1,4 @@
+import { assertDualRoleFloors } from "./dual-role-policy-catalog";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
@@ -398,13 +399,16 @@ const columnOperations = ["SELECT", "INSERT", "UPDATE", "REFERENCES"];
 for (const spec of [...grants, supplementary]) {
   inventory({ surface: `public.${spec.table} catalog`, file: "src/server/b027-denial-inventory.integration.test.ts", anchor: `table: "${spec.table}"`, role: "anon / authenticated (effective, inherited + PUBLIC + columns)", expected: `anon none; authenticated ${spec.privileges.join("/") || "none"}; RLS ON; FORCE ${spec.forced}`, name: `B027 grants: public.${spec.table}` }, async () => {
     const table = `public.${spec.table}`;
+    // Spec-Change: DR-1 AC4, q9-impact R1/R5: additive restrictive floor only.
+    const floors = ["lease_signed_pdfs", "payee_account_numbers", "audit_log", "files"].includes(spec.table) ? ["dual_role_org_floor"] : [];
+    await assertDualRoleFloors({ query } as never, table, floors);
     const catalog = (await query<{ enabled: boolean; forced: boolean; hash: string }>(`
       SELECT c.relrowsecurity AS enabled,c.relforcerowsecurity AS forced,
         md5(coalesce((SELECT jsonb_agg(jsonb_build_object('name',p.polname,'cmd',p.polcmd,'permissive',p.polpermissive,
           'roles',(SELECT array_agg(q.n ORDER BY q.n) FROM (SELECT CASE WHEN x.oid=0 THEN 'PUBLIC' ELSE r.rolname::text END AS n
             FROM unnest(p.polroles) AS x(oid) LEFT JOIN pg_roles r ON r.oid=x.oid) q),
           'using',pg_get_expr(p.polqual,p.polrelid),'check',pg_get_expr(p.polwithcheck,p.polrelid)) ORDER BY p.polname)::text
-          FROM pg_policy p WHERE p.polrelid=c.oid),'[]')) AS hash
+          FROM pg_policy p WHERE p.polrelid=c.oid AND p.polname <> 'dual_role_org_floor'),'[]')) AS hash
       FROM pg_class c WHERE c.oid=$1::regclass`, [table])).rows[0];
     assert.deepEqual(catalog, { enabled: true, forced: spec.forced, hash: spec.hash }, `${table}: RLS/policy drift needs review`);
     for (const role of ["anon", "authenticated"]) {

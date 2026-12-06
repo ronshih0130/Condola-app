@@ -6,7 +6,8 @@
 // Keep ALL such files on one cluster, in their original invocation order.
 // b027-denial-inventory explicitly reseeds its private clone because earlier
 // suites mutate the template. cloneTestDatabase and explicit CREATE DATABASE
-// fixtures own their database; those suites may run on other clusters. Files
+// fixtures own their database; those suites may run on other clusters. DR-1
+// creates/drops a private clone per test, including committed tx/svc writes. Files
 // statement-preview mixes one private clone with direct shared-db tests. Files
 // with no recognized private-db setup default conservatively to the shared
 // group (including source-only checks). Repeated files are indivisible too.

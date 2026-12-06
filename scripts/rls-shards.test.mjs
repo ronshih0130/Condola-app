@@ -220,3 +220,11 @@ test('child environment strips libpq overrides and all shard URL variables', asy
   await running;
   assert.deepEqual(leaked, []);
 });
+
+// DR-1 round 4: private cleanup must not be compensated for by running before the shared seed suites.
+test('dual-role suite is registered once at the tail and independently schedulable', () => {
+  const file = 'src/server/dual-role-tenant-persona.integration.test.ts';
+  assert.equal(units.filter(unit => unit.file === file).length, 1);
+  assert.equal(units.at(-1).file, file);
+  assert.equal(keys.get(file), file);
+});

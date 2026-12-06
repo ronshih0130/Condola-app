@@ -66,12 +66,12 @@ export type PortalBootstrap = { liffId: string; orgId: string; persona: LinePers
 export function lineEntryPanel(config: PortalBootstrap, locale: Locale) {
  const t = makeT(locale), copy = lineTenantCopy(locale), esc = escapeLineHtml;
  const confirm = ["invite", "bind", "manage"].includes(config.purpose ?? "");
- return `<h1>${esc(confirm ? copy.bind : t("i_login_title"))}</h1><a id="email-login" href="/login">${esc(copy.fallback)}</a>`
+ return `<h1>${esc(confirm ? copy.bind : t("i_login_title"))}</h1><a id="email-login" href="${config.persona === "tenant" ? "/login?portal=tenant" : "/login"}">${esc(copy.fallback)}</a>`
   + (confirm ? `<p>${esc(config.company ?? "")}</p><form id="line-confirm" method="post" action="/api/line/bind"><label>${esc(t("i_password"))}<input name="password" type="password" autocomplete="current-password" required></label><label>${esc(t("i_mfa_code"))}<input name="secondFactor" inputmode="numeric" autocomplete="one-time-code"></label><label><input type="checkbox" name="consent" required>${esc(copy.consent)}</label><button id="line-submit" type="submit" disabled>${esc(copy.bind)}</button></form>` : "")
   + (config.purpose === "manage" ? `<button id="line-unlink" type="button">${esc(copy.unlink)}</button><button id="line-revoke" type="button">${esc(copy.revoke)}</button>` : "")
   + `<p id="line-status" role="status" hidden>${esc(copy.unavailable)}</p>`;
 }
-export async function resolveLiffEntry(input: { selectors: LiffSelectors; admission: EntryAdmission; proof: BrowserProof; idToken?: string; sessionToken?: string }) {
+export async function resolveLiffEntry(input: { selectors: LiffSelectors; admission: EntryAdmission; proof: BrowserProof; idToken?: string; sessionToken?: string }, transaction: typeof lineTransaction = lineTransaction) {
  let selectors = input.selectors, selected: Awaited<ReturnType<typeof resolveBoundLineEntry>> = null;
  if (selectors.kind === "bare") {
   selected = await resolveBoundLineEntry(input.admission, input.idToken ?? "", input.sessionToken);
@@ -79,7 +79,7 @@ export async function resolveLiffEntry(input: { selectors: LiffSelectors; admiss
   selectors = { kind: "portal", portal: selected.context.persona, org: selected.context.org_id };
  }
  const route = selectors;
- const config = await lineTransaction(async c => {
+ const config = await transaction(async c => {
   const f = route.kind === "flow" ? await flowOn(c, route.flow, input.proof) : null;
   if (f && f.persona !== route.portal) rejectLine(404, "not_found");
   const org = f?.org_id ?? (route.kind === "portal" ? route.org : "");
@@ -92,6 +92,9 @@ export async function resolveLiffEntry(input: { selectors: LiffSelectors; admiss
   }
   let contactId: string | undefined;
   if (route.kind === "portal" && route.mode === "manage") {
+   // DR-1: sessionOn authenticates only the principal; the explicit tenant selector and
+   // same-org tenant contact select this manage view. Do not turn it into a staff session.
+   // The eventual /t destination independently resolves and attenuates the request.
    const session = await sessionOn(c, input.sessionToken);
    if (!session) rejectLine(401, "reauth_required");
    contactId = (await c.query(`SELECT ct.id FROM contacts ct WHERE ct.org_id=$1 AND ct.archived_at IS NULL AND app.b033_contact_user(ct.org_id,ct.id,'tenant')=$2 ORDER BY ct.id LIMIT 1`, [org, session.user_id])).rows[0]?.id;

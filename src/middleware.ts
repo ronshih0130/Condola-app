@@ -1,3 +1,4 @@
+import { tenantPersonaRequested } from "@/server/dual-role-tenant-persona";
 import { NextResponse, type NextRequest } from "next/server";
 import { MAX_PHOTO_BYTES } from "@/lib/jpeg-size";
 import { idUploadTooLarge } from "@/server/id-upload-guard";
@@ -15,6 +16,9 @@ export function middleware(request: NextRequest) {
   const headers = new Headers(request.headers);
   const path = request.nextUrl.pathname;
   headers.set("x-pathname", path);
+  // Overwrite client-supplied hints, even on non-tenant routes. Never persist this choice.
+  headers.set("x-condola-tenant-request", tenantPersonaRequested(path,
+    request.nextUrl.searchParams.get("portal"), request.nextUrl.searchParams.get("mode")) ? "tenant" : "");
   const response = NextResponse.next({ request: { headers } });
   if (path === "/auth/enter") {
     for (const line of expiredEnvChoiceCookies()) response.headers.append("Set-Cookie", line);

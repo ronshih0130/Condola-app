@@ -1,3 +1,5 @@
+import { requestTenantIdentity } from "./request-identity";
+import { FlowError } from "./errors";
 import { createHash } from "node:crypto";
 import { Client, type QueryResultRow } from "pg";
 import { finishAfterResponse } from "./after-response";
@@ -179,7 +181,7 @@ export async function maybe<T extends QueryResultRow>(
   return rows[0] ?? null;
 }
 
-export type TxScope = { orgId: string; environment?: OrgEnvironment } | { pin: false };
+export type TxScope = { orgId: string; environment?: OrgEnvironment; tenantPersonaContactId?: string } | { pin: false };
 
 /** Same name as auth.ts SESSION_COOKIE (auth.ts imports this module; b041-sa2-4-session-context.test.ts pins equality). */
 export const SESSION_COOKIE_NAME = "condola_session";
@@ -217,6 +219,30 @@ export async function projectSessionContext(client: Pick<Client, "query">, token
        FROM app.b041_bearer_projection($1) p`,
     [tokenHash],
   );
+}
+
+/** DR-1: attenuation only; SQL verifies this bearer, contact, org, membership and current flag.
+ * Never project a stored staff B-041 context as tenant, or update persistent session_contexts.
+ */
+export async function projectTenantPersona(client: Pick<Client, "query">, tokenHash: string,
+  persona: { orgId: string; tenantPersonaContactId?: string }) {
+  const result = await client.query<{ admitted: boolean }>(
+    "SELECT app.dual_role_tenant_project($1,$2,$3) AS admitted",
+    [tokenHash, persona.orgId, persona.tenantPersonaContactId],
+  );
+  if (result.rows[0]?.admitted !== true) throw new FlowError("errors.forbidden");
+}
+
+/** Recheck the resolved Session at the query boundary: no stale tenant object may run as staff. */
+export async function assertProjectedTenantPersona(client: Pick<Client, "query">,
+  session: { userId: string; orgId: string; tenantPersonaContactId?: string }) {
+  if (!session.tenantPersonaContactId) return;
+  const row = (await client.query<{ admitted: boolean }>(
+    `SELECT app.dual_role_tenant_current($1,$2)
+      AND current_setting('app.dual_role_contact',true)=$3 AS admitted`,
+    [session.orgId, session.userId, session.tenantPersonaContactId],
+  )).rows[0];
+  if (row?.admitted !== true) throw new FlowError("errors.forbidden");
 }
 
 async function pinOrg(client: Client, orgId: string, environment: OrgEnvironment) {
@@ -262,6 +288,13 @@ export async function tx<T>(userId: string, fn: (client: Client) => Promise<T>, 
           choice?.environment ?? null,
         );
         if (firm) await pinOrg(client, firm.orgId, firm.environment);
+      }
+      const tenant = scope && "orgId" in scope && scope.tenantPersonaContactId
+        ? scope : await requestTenantIdentity(userId);
+      if (tenant) {
+        if (!bearer || scope && ("pin" in scope || scope.orgId !== tenant.orgId
+          || scope.environment && tenant.environment && scope.environment !== tenant.environment)) throw new FlowError("errors.forbidden");
+        await projectTenantPersona(client, bearer, tenant);
       }
       await client.query("SET LOCAL ROLE authenticated");
       const result = await withUsageTransaction(client, () => fn(client));
@@ -312,6 +345,11 @@ export async function svcOn<T>(client: Client, userId: string | null, fn: (clien
       // Human service paths carry the same session projection (B-041 S-a2.4); system paths (userId null) do not.
       const bearer = await requestSessionTokenHash();
       if (bearer && UUID_TEXT.test(userId)) await projectSessionContext(client, bearer);
+      const tenant = await requestTenantIdentity(userId);
+      if (tenant) {
+        if (!bearer) throw new FlowError("errors.forbidden");
+        await projectTenantPersona(client, bearer, tenant);
+      }
     } else {
       await client.query(`SELECT set_config('request.jwt.claim.role', 'service_role', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`);
     }

@@ -880,3 +880,12 @@ flags:
     global_kill: "missing or malformed organizations.feature_flags.b135b_custodian_settings, or lookup error, is OFF"
     org_override: "strict JSON boolean true on the selected organization (environment and live parent must match the session pins)"
     activation: "B-135(b) / MGT-83-AC5/AC6: deposit-custodian owner setting and per-property override, admin-only writes; later the receipt writer stamps from it. No outbound; OFF; exact-SHA GO and QA required before any ON; AC6 legal check before release"
+
+  dual_role_tenant_persona:
+    owner: Ron
+    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.dual_role_tenant_persona strict enabled, allowed_org_ids, future ISO expires_at"
+    org_override: "organizations.feature_flags.dual_role_tenant_persona strict boolean true; same-org active staff and tenant contact required"
+    activation: "CoS/Ron exact-SHA GO; no activation in this PR"

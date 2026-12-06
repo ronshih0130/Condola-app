@@ -1,7 +1,8 @@
+import { withTenantPersona } from "./request-identity";
 /** Trusted DB-backed B017 authority. Never accept permissions from request bodies. */
 import type { Client } from "pg";
 import { handoverBeforeDeactivate } from "./b073-offboarding";
-import { svc, svcOn, withClient } from "./db";
+import { assertProjectedTenantPersona, svc, svcOn, withClient } from "./db";
 import { FlowError } from "./errors";
 import { b017ManagementEnabled, validateB017Keys } from "./b017-custom-role-policy";
 import { can, type PermKey } from "./perms";
@@ -147,6 +148,7 @@ export async function customAuthorityAllowsOn(client: Client, session: Session, 
 /** Every request entry supplies a key. null deliberately denies unmapped staff
  * operations when custom roles are enabled; portal authority stays native. */
 export async function guardEffectiveSession<T extends Session | null | undefined>(session: T, key: PermKey | null): Promise<T> {
+  if (session?.kind === "tenant") session = await withTenantPersona(session);
   if (!session || session.kind !== "staff" || (!session.customRole && !customRolesAdmitted(session.liveOrgId ?? session.orgId))) return session;
   const current = await resolveCustomRoleSession(session);
   if (current.customRole || session.customRole) {
@@ -159,7 +161,10 @@ export async function guardEffectiveSession<T extends Session | null | undefined
  * returning either a receipt or new data; SQL retains authority until COMMIT.
  * A changed authority rolls back every write in this transaction. */
 export async function withEffectiveAuthority<T>(client: import("pg").Client, session: Session, key: PermKey | null, operation: () => Promise<T>, contactData = false): Promise<T> {
+  if (session?.kind === "tenant") session = await withTenantPersona(session);
+  if (session.tenantPersonaContactId) await assertProjectedTenantPersona(client, session);
   const result = await operation();
+  if (session.tenantPersonaContactId) await assertProjectedTenantPersona(client, session);
   if (session.kind === "staff" && (session.customRole || customRolesAdmitted(session.liveOrgId ?? session.orgId))) {
     if (!session.customRole && !await customRolesEnabledOn(client, session.liveOrgId ?? session.orgId)) return result;
     const readOnly = (await client.query("SHOW transaction_read_only")).rows[0].transaction_read_only === "on";
@@ -186,6 +191,13 @@ export function maskContactFields<T>(value: T): T {
  * OFF executes the original callback with no extra statement or changed BEGIN.
  */
 export async function withEffectiveReadAuthority<T>(client: Client, session: Session, key: PermKey | null, operation: () => Promise<T>, contactData = false): Promise<T> {
+  if (session?.kind === "tenant") session = await withTenantPersona(session);
+  if (session.tenantPersonaContactId) {
+    await assertProjectedTenantPersona(client, session);
+    const result = await operation();
+    await assertProjectedTenantPersona(client, session);
+    return result;
+  }
   if (session.kind !== "staff" || (!session.customRole && !customRolesAdmitted(session.liveOrgId))) return operation();
   await client.query("SET TRANSACTION READ ONLY");
   if (!await customAuthorityAllowsOn(client, session, key)) throw new FlowError("errors.forbidden");

@@ -1,5 +1,7 @@
 import { maskAuditText } from "./audit-read";
-import { query } from "./db";
+import { query, svc } from "./db";
+import { requestTenantIdentity } from "./request-identity";
+import { FlowError } from "./errors";
 import type { Session } from "./types";
 
 type OrgPin = { orgId: string; environment: "live" | "sandbox" };
@@ -104,6 +106,10 @@ export async function recordAudit(
   entry: AuditEntry,
   client?: Sql,
 ): Promise<void> {
+  // DR-1 / q9 R4/R6: standalone auth/download audits need the same verified
+  // persona as tx/svc. An injected client retains its transaction-local marker.
+  const tenant = scope.actorUserId ? await requestTenantIdentity(scope.actorUserId) : null;
+  if (tenant && scope.orgId !== tenant.orgId) throw new FlowError("errors.forbidden");
   const payload = sanitizeAuditPayload(entry.newRow, entry.reason);
   const sql = `INSERT INTO audit_log
     (org_id, actor_user_id, actor_role, table_name, row_id, action,
@@ -112,7 +118,7 @@ export async function recordAudit(
   const params = [
     scope.orgId,
     scope.actorUserId,
-    scope.actorRole,
+    tenant ? "tenant" : scope.actorRole,
     entry.table,
     entry.rowId,
     entry.action,
@@ -122,5 +128,6 @@ export async function recordAudit(
     entry.requestId ?? null,
   ];
   if (client) await client.query(sql, params);
+  else if (tenant) await svc(scope.actorUserId, c => c.query(sql, params));
   else await query(sql, params);
 }

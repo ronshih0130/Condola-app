@@ -6,6 +6,8 @@ export type OrgRole = "admin" | "manager" | "accountant" | "maintenance";
 export type CalendarMode = "gregorian" | "roc";
 
 export type Session = {
+  /** Request-local DR-1 attenuation; never stored on auth_sessions. */
+  tenantPersonaContactId?: string;
   /** Trusted per-request database authority; absent when custom_roles is OFF. */
   customRole?: import("./b017-custom-role-governance").B017Authority;
   partnerConsent?: import("./partner-consent").PartnerConsentState;
