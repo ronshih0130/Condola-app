@@ -1,3 +1,5 @@
+import { resolveRequestIdentity } from "./request-identity";
+import { dualRoleTenantEnabled, tenantPersonaRequested } from "./dual-role-tenant-persona";
 import type { OrgRole } from "./types";
 import { resolveStaffOrg, type OrgEnvironment } from "./org-scope";
 import { pickPortalOrg, resolvePortalKind } from "./portal-role";
@@ -26,6 +28,8 @@ export type IdentityResolution =
       environment: OrgEnvironment;
       role: null;
       portals: { owner: boolean; tenant: boolean };
+      /** Present only on the per-request same-org staff -> tenant attenuation. */
+      tenantPersonaContactId?: string;
     };
 
 export type IdentityResolveCtx = {
@@ -34,16 +38,48 @@ export type IdentityResolveCtx = {
   path: string;
   portalCookie: string | null;
   leaseId: string | null;
+  explicitPortal?: string | null;
+  entryMode?: string | null;
 };
 
-/** Pure resolution: staff first, then portal; no session side effects. */
-export async function resolveIdentity(
+/** Staff first, except the flag-gated DR-1 request attenuation; no session side effects. */
+export function resolveIdentity(sql: SqlClient, userId: string, ctx: IdentityResolveCtx) {
+  return resolveRequestIdentity(userId, ctx, sql);
+}
+
+/** Connection-local lookup; request caching and trusted entry intent live in request-identity. */
+export async function resolveIdentityOn(
   sql: SqlClient,
   userId: string,
   ctx: IdentityResolveCtx,
 ): Promise<IdentityResolution | null> {
   const firm = await resolveStaffOrg(sql, userId, ctx.preferredOrg, ctx.envCookie);
-  if (firm) return { ...firm, kind: "staff" };
+  if (firm) {
+    if (!firm.needsSandbox && tenantPersonaRequested(ctx.path, ctx.explicitPortal, ctx.entryMode)) {
+      // Flags are metadata only. OFF/errors preserve the original staff object and skip contacts.
+      let enabled = false;
+      try {
+        const row = (await sql.query<{ value: unknown; feature_flags: unknown }>(
+          `SELECT f.value, o.feature_flags FROM organizations o
+           JOIN platform_settings f ON f.key='dual_role_tenant_persona' WHERE o.id=$1`, [firm.orgId],
+        )).rows[0];
+        enabled = dualRoleTenantEnabled(row?.value, row?.feature_flags, firm.orgId);
+      } catch { /* Missing migration / lookup failure is OFF. */ }
+      if (enabled) {
+        const contact = (await sql.query<{ id: string; is_owner: boolean }>(
+          `SELECT c.id::text, c.is_owner FROM contacts c
+           WHERE c.user_id=$1 AND c.org_id=$2 AND c.is_tenant AND c.archived_at IS NULL
+             AND EXISTS (SELECT 1 FROM org_members m WHERE m.org_id=c.org_id
+               AND m.user_id=c.user_id AND m.status='active' AND NOT app.b056_member_paused(m.org_id,m.user_id))
+           ORDER BY c.id LIMIT 1`, [userId, firm.orgId],
+        )).rows[0];
+        if (contact) return { kind: "tenant", role: null, orgId: firm.orgId,
+          liveOrgId: firm.liveOrgId, environment: firm.environment,
+          portals: { owner: contact.is_owner, tenant: true }, tenantPersonaContactId: contact.id };
+      }
+    }
+    return { ...firm, kind: "staff" };
+  }
   return resolvePortalOrg(sql, userId, ctx);
 }
 

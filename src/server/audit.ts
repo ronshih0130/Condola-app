@@ -1,5 +1,5 @@
 import { svc } from "./db";
-import { recordAudit, svcAuditScope, type Sql } from "./audit-write";
+import { auditPersonaActive, recordAudit, svcAuditScope, type Sql } from "./audit-write";
 import type { SignedPdfDownloadAudit } from "./tenant-signed-pdf-download";
 
 /** Auth and team events. The ledger trigger still audits row changes; this records who signed in. */
@@ -9,9 +9,10 @@ export async function writeAudit(
   event: string,
   detail: Record<string, unknown> = {},
   client?: Sql,
+  context?: { bearerHash: string },
 ) {
   await recordAudit(
-    svcAuditScope({ orgId, actorUserId: userId, actorRole: "app" }),
+    svcAuditScope({ orgId, actorUserId: userId, actorRole: "app", bearerHash: context?.bearerHash }),
     {
       table: "auth_events",
       rowId: event,
@@ -52,7 +53,7 @@ export async function writePdfDownload(
  * bypasses RLS without granting tenants audit write privileges.
  */
 export async function writeSignedPdfDownload(event: SignedPdfDownloadAudit) {
-  await svc(event.userId, (client) => recordAudit(
+  const write = (client?: Sql) => recordAudit(
     svcAuditScope({
       orgId: event.orgId,
       actorUserId: event.userId,
@@ -71,7 +72,11 @@ export async function writeSignedPdfDownload(event: SignedPdfDownloadAudit) {
       requestId: event.requestId,
     },
     client,
-  ));
+  );
+  // DR-1: a projected persona's svc runs as authenticated (no audit_log INSERT), so recordAudit admits the
+  // persona and writes in its own bounded transaction. Everyone else keeps the legacy service_role transaction.
+  if (await auditPersonaActive(event.userId)) await write();
+  else await svc(event.userId, (client) => write(client));
 }
 
 /** Staff download. Reason is a fixed code. The PDF name and replacement text are not stored. */

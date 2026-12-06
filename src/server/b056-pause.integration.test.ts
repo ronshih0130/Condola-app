@@ -1,3 +1,4 @@
+import { assertDualRoleFloors } from "./dual-role-policy-catalog";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Client } from "pg";
@@ -200,8 +201,14 @@ const CLASSIFIED: Record<string, Entry> = {
   "app.b120_emit(p_org uuid, p_source text, p_id uuid, p_env_v2 boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "a4ddf9e5d786ed539d889ade6b72d348" }, // Spec-Change: B-119 B4 (MGT-152-AC4) b119_vendor_acceptance_events source; J7 step 5 (OWN-29, MGT-26) owner report sources
   // B-120: current custom-role permission + B-059 scope; pause checked for every candidate.
   "app.b120_staff(p_org uuid, p_permission text, p_ticket uuid)": { cls: "predicate", active: 1, guarded: 1, fp: "6ab63ac6128996838e83aa4ec2601fc7" },
+  // DR-1 AC4: acting-user tenant capability; active membership is always pause-guarded,
+  // in addition to the live bearer, selected contact/org and current flag. No staff grant.
+  // DR-1 R5: negative staff-exclusion proof, including paused active staff.
+  "app.dual_role_tenant_only(p_org uuid, p_actor uuid)": { cls: "staff_exclusion", active: 1, guarded: 0, fp: "dd9c8d8657de6e1ff7ced5a855a3c6f3" },
+  "app.dual_role_tenant_current(p_org uuid, p_actor uuid)": { cls: "predicate", active: 1, guarded: 1, fp: "f9056f9defee9c419bff371cd4ff0a07" },
   // predicate: every test that authorises the ACTING user carries the pause predicate
-  "app.is_member(p_org uuid)": { cls: "predicate", active: 2, guarded: 2, fp: "430fa5cba030081d3367d6598626569d" },
+  // DR-1 AC4: Claude reviewed the sole early tenant-request denial; existing ACL/context preserved.
+  "app.is_member(p_org uuid)": { cls: "predicate", active: 2, guarded: 2, fp: "d581a211dc355e2ec47369fc7f65da5e" },
   "app.has_role(p_org uuid, p_roles org_role[])": { cls: "predicate", active: 1, guarded: 1, fp: "6a9bbafd11b9a457f432ef41ab165ff9" },
   "app.b008_capture_first_period(p_lease uuid, p_prorate boolean)": { cls: "predicate", active: 1, guarded: 1, fp: "ed679a6e23c0e1fb39ca6264e699c62a" },
   // B-010 fix-forward 20261119120000: the unpinned (uuid) audit is dropped; the org/env-pinned replacement keeps the predicate.
@@ -402,9 +409,11 @@ async function inventoryProblems(): Promise<string[]> {
   for (const r of rows.filter((x) => x.kind === "expr")) {
     if (INLINE_EXPR_REVIEWED[r.name] !== r.md5) problems.push(`inline org_members check not reviewed: ${r.name}`);
   }
+  // Spec-Change: DR-1 AC4, q9-impact R1/R5. Verify additions before comparing the legacy set.
+  await assertDualRoleFloors(db, "public.org_members", ["dual_role_org_floor", "dual_role_member_floor"]);
   const memberPolicies = (await db.query<{ p: string }>(
     `SELECT policyname || '|' || cmd || '|' || coalesce(qual, '') || '|' || coalesce(with_check, '') AS p
-       FROM pg_policies WHERE schemaname = 'public' AND tablename = 'org_members' ORDER BY 1`)).rows.map((r) => r.p);
+       FROM pg_policies WHERE schemaname = 'public' AND tablename = 'org_members' AND policyname NOT IN ('dual_role_org_floor','dual_role_member_floor') ORDER BY 1`)).rows.map((r) => r.p);
   if (JSON.stringify(memberPolicies) !== JSON.stringify(ORG_MEMBERS_POLICIES)) problems.push("org_members policies changed");
   const rls = (await db.query<{ ok: boolean }>(`SELECT relrowsecurity AS ok FROM pg_class WHERE oid = 'public.org_members'::regclass`)).rows[0].ok;
   if (!rls) problems.push("org_members RLS is off");

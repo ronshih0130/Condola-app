@@ -116,8 +116,8 @@
     "sha256": "6aec5c012d5c464a08838ff5106066db39b0d6a087d1e2f813ebf98cb325a518"
   },
   "src/server/tenant-reminder-preferences.ts#tenantDuePreference": {
-    "reason": "Tenant portal only, no staff authority",
-    "sha256": "d52ee9135a6987b1dcb38f34790549c774c6af2a86e22ab721cdcd8bb230aa24"
+    "reason": "Tenant portal only, no staff authority DR-1 round 5: session kind is carried to same-transaction tenant admission before the callback.",
+    "sha256": "c72dfcac7b3b3c3bc4c1a77f30064a4aa7b5e9e08e7db250086f42cf47053fe3"
   },
   "src/app/api/notification-center/vendor-mark/route.ts#POST": {
     "reason": "Vendor bearer authority; no member session",
@@ -843,5 +843,9 @@
   "src/server/b135b-custodian.ts#custodianSettingsEnabled": {
     "reason": "Feature-flag admission read only (boolean b135b_custodian_settings for the session org, pinned to its live org and environment); no business data; every caller then guards props.view or settings.edit before its first business query, and the database command re-checks the flag",
     "sha256": "6a450bda1a1d16179c96062f0fd31531fdb9fcf44f204284563448742a666228"
+  },
+  "src/server/db.ts#assertProjectedTenantPersona": {
+    "reason": "Internal: DR-1 (Q9=C) tenant admission only. Same-transaction check that a projected persona is current, or app.dual_role_tenant_only (flag ON: not staff of the org; flag OFF: legacy); no business data or write. Tested by dual-role-round5.test.ts and dual-role-tenant-persona.integration.test.ts.",
+    "sha256": "47c2329056431b7ec0187d4077d9c7160f66b6042eb699d33f7c7f89e74832bf"
   }
 }

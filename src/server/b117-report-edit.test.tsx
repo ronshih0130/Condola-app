@@ -144,7 +144,7 @@ const tenant: Session = { kind: "tenant", role: null, orgId: "00000000-0000-4000
 
 test("CEO Q6: with brand_v3 or tenant_report_edit OFF the gateway is never called and nothing is written", async () => {
   const sql: string[] = [];
-  const transaction = (async (_u: string, fn: (c: unknown) => Promise<unknown>) => fn({ query: async (q: string) => { sql.push(q); return { rows: [] }; } })) as never;
+  const transaction = (async (_u: string, fn: (c: unknown) => Promise<unknown>) => fn({ query: async (q: string) => { /* DR-1: the authority wrapper re-proves tenant admission on this client. */ if (q.includes("app.dual_role_tenant_only")) return { rows: [{ admitted: true }] }; sql.push(q); return { rows: [] }; } })) as never;
   const id = "00000000-0000-4000-8000-000000000009";
   await assert.rejects(changeTenantReport(tenant, { kind: "withdraw", paymentId: id, requestId: id }, { transaction, enabled: async () => false }),
     (e: unknown) => (e as FlowError).key === "errors.notFound");
@@ -178,9 +178,10 @@ test("design note §3.4: retryPaymentRowBusy re-runs only on 55P03, at most 3 at
   let calls = 0;
   const transaction = (async (_u: string, fn: (c: unknown) => Promise<unknown>) => {
     if (++calls === 1) throw busy;
-    return fn({ query: async (q: string, args?: unknown[]) => { if (q.includes("b117_change_report")) { requests.push(args?.[4]); return { rows: [{ result: { status: "changed", kind: "withdraw", paymentId: "p", newPaymentId: null } }] }; } return { rows: [] }; } });
+    return fn({ query: async (q: string, args?: unknown[]) => { /* DR-1: the authority wrapper re-proves tenant admission on this client. */ if (q.includes("app.dual_role_tenant_only")) return { rows: [{ admitted: true }] }; if (q.includes("b117_change_report")) { requests.push(args?.[4]); return { rows: [{ result: { status: "changed", kind: "withdraw", paymentId: "p", newPaymentId: null } }] }; } return { rows: [] }; } });
   }) as never;
   const id = "00000000-0000-4000-8000-000000000009";
   assert.equal((await changeTenantReport(tenant, { kind: "withdraw", paymentId: id, requestId: id }, { transaction, enabled: async () => true, waits: [0, 0] })).state, "changed");
   assert.deepEqual(requests, [id]);
 });
+

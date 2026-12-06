@@ -1,6 +1,6 @@
 import { recordUsage, usageDedupeKey } from '../usage-events';
 import type { Client } from "pg";
-import { svc } from "../db";
+import { svc, type SvcOptions } from "../db";
 import { leaseIdentityReady } from "../id-docs";
 import { identityRequiredForSigning } from "../id-sign-gate";
 import { FlowError } from "../errors";
@@ -29,6 +29,7 @@ export type Connection = Pick<Client, "query">;
 export type TransactionRunner = <T>(
   actorId: string,
   work: (client: Connection) => Promise<T>,
+  options?: SvcOptions,
 ) => Promise<T>;
 
 /** The implementation must check a single-use challenge bound to this signer/version.
@@ -282,7 +283,7 @@ export class EsignRepo {
       );
       await assertCurrentArchiveCaller(client,actor);
       return state;
-    });
+    }, { scope: actor });
   }
 
   async addSigner(actor: Actor, caseId: string, versionId: string, input: SignerInput) {
@@ -306,7 +307,7 @@ export class EsignRepo {
       await client.query(`UPDATE esign_versions SET state = $2 WHERE id = $1`,
         [versionId, JSON.stringify(v)]);
       await assertCurrentArchiveCaller(client,actor);
-    });
+    }, { scope: actor });
   }
 
   async apply(actor: Actor, caseId: string, event: WorkflowEvent): Promise<SigningCase> {
@@ -329,7 +330,7 @@ export class EsignRepo {
       await this.save(client, caseId, state, after);
       if(event.type!=='void' && event.type!=='object')await assertCurrentArchiveCaller(client,actor);
       return after;
-    });
+    }, { scope: actor });
   }
 
   /** Dedicated LINE adapter only. DB guard consumes protected evidence in this same transaction.
@@ -347,7 +348,7 @@ export class EsignRepo {
       await this.save(client, caseId, state, after);
       await assertCurrentArchiveCaller(client, actor);
       return after;
-    });
+    }, { scope: actor });
   }
 
   async recordEmailStep(actor: Actor, caseId: string, input: {
@@ -376,7 +377,7 @@ export class EsignRepo {
       await this.save(client, caseId, state, after);
       await assertCurrentArchiveCaller(client,actor);
       return after;
-    });
+    }, { scope: actor });
   }
 
   async recordSignature(actor: Actor, caseId: string, input: SignatureInput) {
@@ -456,7 +457,7 @@ export class EsignRepo {
       }
       await assertCurrentArchiveCaller(client,actor);
       return after;
-    });
+    }, { scope: actor });
   }
 
   /** B001-S3a: a 3.0 version, as a new case or as a re-send in the lease's existing case (after a void or an
@@ -494,7 +495,7 @@ export class EsignRepo {
         new Map(input.signers.map((s) => [s.id, s.email ? s.email.toLowerCase() : null])));
       await assertCurrentArchiveCaller(client, actor);
       return (await this.load(client, input.caseId)).state;
-    });
+    }, { scope: actor });
   }
 
   /** B001-S3a lazy bind (MGT-158-AC17/AC19): a joined party who was pending at send becomes a signer. Runs
@@ -525,7 +526,7 @@ export class EsignRepo {
       await this.save(client, caseId, state, after);
       await assertCurrentArchiveCaller(client, actor);
       return after;
-    });
+    }, { scope: actor });
   }
 
   /** Completion and predecessor supersession occur atomically with the last
@@ -540,7 +541,7 @@ export class EsignRepo {
       await this.role(client, actor, row.state);
       requireValue(row.state.status === "completed" && row.final_pdf_bytes, "Both parties must sign");
       return { bytes: new Uint8Array(row.final_pdf_bytes), digest: row.state.finalDigest! };
-    });
+    }, { scope: actor });
   }
 
   async voidUnsigned(actor: Actor, caseId: string, versionId: string, reason: string, at: string) {
@@ -579,6 +580,6 @@ export class EsignRepo {
       await this.save(client, caseId, state, after);
       await assertCurrentArchiveCaller(client,actor);
       return after;
-    });
+    }, { scope: actor });
   }
 }

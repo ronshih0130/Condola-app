@@ -1,3 +1,4 @@
+import { assertDualRoleFloors } from "./dual-role-policy-catalog";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
@@ -63,9 +64,12 @@ test("paper versions preserve flag-off uploads and isolate audited, concurrent r
   );
   const originalFlags = flags.rows[0].feature_flags;
 
+  // Spec-Change: DR-1 AC4, q9-impact R1/R5; legacy policies remain byte-for-byte pinned.
+  await assertDualRoleFloors({ query } as never, "public.lease_signed_pdfs", ["dual_role_org_floor"]);
   const policies = await query<{ policyname: string }>(
     `SELECT policyname FROM pg_policies
       WHERE schemaname = 'public' AND tablename = 'lease_signed_pdfs'
+        AND policyname <> 'dual_role_org_floor'
       ORDER BY policyname`,
   );
   assert.deepEqual(

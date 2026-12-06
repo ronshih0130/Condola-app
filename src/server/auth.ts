@@ -318,7 +318,7 @@ export async function createSession(userId: string, remember: boolean, meta: Req
       throw error;
     }
   });
-  await writeAudit(await primaryOrg(userId), userId, "sign_in", { remember });
+  await writeAudit(await primaryOrg(userId), userId, "sign_in", { remember }, undefined, { bearerHash: sha256(token) });
   return token;
 }
 

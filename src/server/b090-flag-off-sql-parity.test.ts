@@ -107,6 +107,23 @@ const scenarios: { label: string; db: Db; options: Record<string, unknown>; s?: 
   { label: "/t/pay: gate off (the legacy money body follows)", db: { gate: "off", lease: { status: "active" } }, options: { view: "current", cursor: REPORT, reportId: undefined } },
 ];
 
+// DR-1 AC4: attenuation is in tx/RLS, including across the reader's audit SELECT.
+// The shared reader must never rewrite SQL when a tenant also has staff membership.
+test("DR-1 dual-role payment history retains the shared SQL and audit projection in every scenario", async () => {
+  const source = readFileSync(PATH, "utf8");
+  for (const scenario of scenarios) {
+    const legacyLog: Log = [], dualLog: Log = [];
+    const legacy = await compile(source, legacyLog, scenario.db)(session(scenario.s), scenario.lease ?? LEASE, scenario.options);
+    const dual = await compile(source, dualLog, scenario.db)(session({ ...scenario.s, tenantPersonaContactId: USER }), scenario.lease ?? LEASE, scenario.options);
+    assert.deepEqual(dualLog, legacyLog, scenario.label);
+    assert.deepEqual(dual, legacy, scenario.label);
+  }
+  const log: Log = [];
+  const ready = await compile(source, log, scenarios[3].db)(session({ tenantPersonaContactId: USER }), LEASE, { view: "current", turn: true });
+  assert.equal((ready as { state: string }).state, "ready");
+  assert.ok(log.some(([kind, sql]) => kind === "query" && String(sql).includes("FROM public.audit_log")));
+});
+
 test("PR-043 / OQ-107: the shared tenantPaymentHistory reader issues origin/main's exact SQL and parameters (flag-OFF path)", async () => {
   const before = execFileSync("git", ["show", `${BASE}:${PATH}`], { encoding: "utf8" });
   const now = readFileSync(PATH, "utf8");

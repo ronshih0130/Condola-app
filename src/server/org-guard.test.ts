@@ -43,6 +43,7 @@ for (const fixture of fixtures) {
     assert.deepEqual(requireOrgScope(fixture.value), {
       orgId: fixture.orgId,
       environment: fixture.environment,
+      ...(fixture.value.kind === "tenant" ? { kind: "tenant" } : {}),
     });
   });
 

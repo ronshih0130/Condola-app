@@ -14,6 +14,8 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261215090000_dual_role_tenant_persona.sql": { addOnly: true, reason: "DR-1 / Ron Q9=C: seed disabled empty allowlist only, ON CONFLICT DO NOTHING; no activation." },
+  "supabase/migrations/20261215100000_dual_role_tenant_isolation.sql": { addOnly: false, reason: "DR-1 AC4/AC6: transaction-local same-org tenant attenuation, narrower RLS helpers and restrictive org/member/profile policies; no persisted context switch or activation." },
   "supabase/migrations/20261207090000_b119_proxy_evidence.sql": {
     addOnly: false,
     reason: "B-119 B2 / MGT-152-AC4-AC5, CoS 12/05: a new private bucket and private upload-intent table for the optional proxy-acceptance screenshot, a new FK and partial unique index on the B1 event file column, widened storage-GC tombstone path/reason checks, and a replacement of the B1 proxy-acceptance command that adds an optional defaulted file argument (B1 calls and replays unchanged). No backfill, no flag activation, no outbound delivery.",
