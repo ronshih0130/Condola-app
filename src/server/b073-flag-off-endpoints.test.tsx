@@ -565,6 +565,7 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/server/repair-rules": { isUuid: (v: string) => /^[0-9a-f-]{36}$/.test(v) },
     "@/lib/repair-labels": { REPAIR_CAT_KEY: { plumbing: "i_cat_plumbing" } },
     "@/components/repair-thread": { RepairThread: stub("repair-thread") },
+    "@/components/line-join-notice": { LineJoinNotice: stub("line-join-notice") },
     "@/components/v3/illustrations": { Illustration: stub("illustration") },
     "@/components/pdf-download-button": { PdfDownloadButton: stub("pdf") },
     "@/components/first-period-summary": { FirstPeriodSummary: stub("first-period") },
@@ -599,7 +600,7 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/i18n/tenant-payment-history": { tenantPaymentHistoryCopy: () => ({ unavailable: "x" }) },
     "@/i18n/line-tenant": { lineTenantCopy: () => ({ manage: "x" }) },
     "@/i18n/tenant-lease-history": { tenantLeaseHistoryCopy: () => ({ link: "x" }) },
-    "next/headers": { headers: async () => ({ get: () => path }) },
+    "next/headers": { headers: async () => ({ get: () => path }), cookies: async () => ({ get: () => undefined }) },
     "next/link": { __esModule: true, default: link },
     "next/navigation": { redirect: (to: string) => { throw new Error(`REDIRECT:${to}`); }, notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); } },
   };
@@ -2720,4 +2721,28 @@ test("J3.2 complete bill action registry: OFF and failed lookups are 404 before 
       }
     }
   }
+});
+
+test("PLT-59 AC0/AC7 flag registry: additive invite behavior is OFF; existing LINE endpoints retain v2", async () => {
+  // No new endpoint: strict LINE portal OFF remains covered by B033/B034. This nested
+  // rollout intentionally falls back to the existing password form rather than hiding it.
+  const { lineJoinEnabledOn, inviteFlowSeconds } = await import("./line/invite-join");
+  const db = { query: async () => ({ rows: [] }) } as unknown as import("pg").Client;
+  assert.equal(await lineJoinEnabledOn(db, "org"), false);
+  assert.equal(inviteFlowSeconds("invite", "tenant", false), 300);
+  assert.match(read("ops/flags.yaml"), /^  plt59_line_join:$/m);
+  const migration = read("supabase/migrations/20261213090000_plt59_line_join.sql");
+  const match = migration.match(/VALUES\s*\('plt59_line_join','([^']+)'::jsonb\)/);
+  assert.ok(match);
+  const seed = JSON.parse(match[1]);
+  assert.deepEqual(seed, { enabled: false, allowed_org_ids: [] });
+  assert.equal(Object.hasOwn(seed, "expires_at"), false);
+  assert.match(migration, /ON CONFLICT\(key\) DO NOTHING;/);
+  for (const value of [seed, { ...seed, enabled: true }]) {
+    const seededDb = { query: async () => ({ rows: [{ value }] }) } as unknown as import("pg").Client;
+    assert.equal(await lineJoinEnabledOn(seededDb, ORG), false);
+  }
+  const scripts = JSON.parse(read("package.json")).scripts;
+  assert.ok(scripts["test:unit"].includes("src/server/line/invite-join-ui.test.ts"));
+  assert.ok(scripts["test:rls"].includes("src/server/plt59-line-join.integration.test.ts"));
 });

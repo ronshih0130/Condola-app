@@ -8,16 +8,16 @@ import { can, PERMS, type PermKey } from "./perms";
 import { canInvite, firstIncompleteStep, readCompletedAt, setupChecklist, type SetupDone } from "./onboarding-progress-rules";
 import type { Session } from "./types";
 
-type Counts = { units: number; only_unit: string | null; has_units: boolean; invitations: number; bindings: number; bound_tenants: number; tenant_ready: number; leases: number; unjoined_leases: string[] };
+type Counts = { units: number; only_unit: string | null; has_units: boolean; invitations: number; bindings: number; bound_tenants: number; tenant_ready: number; leases: number; unjoined_leases: string[]; current_leases: string[] };
 export type SetupProgress = EmptySetup & { tenantJoined: boolean; permissions: PermKey[]; checklist: ReturnType<typeof setupChecklist> | null };
 function eligible(session: Session) {
   return session.kind === "staff" && (session.role === "admin" || session.role === "manager") && session.environment === "live"
     && session.orgId === session.liveOrgId && !session.needsSandbox;
 }
 
-/** B-042 PR-4c can add the share-source count here in one line. Secrets and opens never count. */
+/** R19 step 3: only lease invitation records count. Unit QR bindings, secrets and opens do not. */
 export function hasSharedTenantInvitation(counts: { invitations: number; bindings: number }): boolean {
-  return counts.invitations > 0 || counts.bindings > 0;
+  return counts.invitations > 0;
 }
 
 const countsSql = `WITH props AS (
@@ -63,7 +63,7 @@ const countsSql = `WITH props AS (
  OR (sm.entity_table='units' AND sm.entity_id=b.unit_id) OR (sm.entity_table='properties' AND sm.entity_id=p.id)))
 ), invitations_ok AS (
  SELECT i.id FROM invitations i
- LEFT JOIN leases l ON l.id=i.lease_id AND l.org_id=i.org_id
+ JOIN leases_ok l ON l.id=i.lease_id AND l.org_id=i.org_id
  LEFT JOIN units u ON u.id=l.unit_id AND u.org_id=i.org_id
  WHERE i.org_id=$1 AND i.kind='tenant' AND i.status IN ('pending','accepted')
  AND NOT EXISTS (SELECT 1 FROM sample_marks sm WHERE sm.org_id=$1 AND
@@ -80,6 +80,7 @@ SELECT
  (SELECT count(*)::int FROM bindings_ok WHERE status IN ('pending','lease_linked')) AS bound_tenants,
  coalesce((SELECT ready FROM portal WHERE kind='tenant'),0) AS tenant_ready,
  (SELECT count(*)::int FROM leases_ok) AS leases,
+ ARRAY(SELECT l.id::text FROM leases_ok l WHERE l.status IN ('draft','pending_signature','active') ORDER BY l.start_date DESC, l.created_at DESC, l.id) AS current_leases,
  ARRAY(SELECT l.id::text FROM leases_ok l WHERE NOT EXISTS (
    SELECT 1 FROM lease_parties lp JOIN contacts c ON c.id=lp.contact_id AND c.org_id=lp.org_id
    JOIN auth.users u ON u.id=c.user_id WHERE lp.org_id=$1 AND lp.lease_id=l.id AND lp.role='primary'
@@ -112,13 +113,13 @@ export async function readSetupStepOn(client: Client, session: Session): Promise
     await client.query("COMMIT");
   } catch (error) { await client.query("ROLLBACK"); throw error; }
 
-  if (result.checklistOn && result.tenantJoined && !result.checklist?.completedAt) {
+  if (result.checklistOn && result.tenantJoined && result.checklist?.steps.some(step => step.id === "invite" && step.done) && !result.checklist?.completedAt) {
     // End the read snapshot first. READ COMMITTED sees a prior writer's completion
     // after waiting for the org lock, so concurrent views produce just one audit.
     await client.query("BEGIN");
     try {
       result = await readSetupSnapshotOn(client, session, readPermission, true);
-      if (result.checklistOn && result.tenantJoined && result.checklist && !result.checklist.completedAt) {
+      if (result.checklistOn && result.tenantJoined && result.checklist?.steps.some(step => step.id === "invite" && step.done) && result.checklist && !result.checklist.completedAt) {
         result.checklist.completedAt = await saveOnboardingOn(client, session);
       }
       await client.query("COMMIT");
@@ -151,15 +152,13 @@ async function readSetupSnapshotOn(client: Client, session: Session, readPermiss
   const done: SetupDone = [org.company, counts.units > 0, hasSharedTenantInvitation(counts), tenantJoined];
   const checklistOn = eligible(session) && org.checklist_on === true;
   const completedAt = readCompletedAt(org.settings);
-  const inviteMode = org.invite_on ? "m4" : counts.leases > 0 ? "lease" : "no_lease";
+  const inviteMode = (org.invite_on ? counts.current_leases.length : counts.leases) > 0 ? "lease" : "no_lease";
   // Same condition guardEffectiveSession(session, null) applies (B-017): /m/leases/new loads via loadFirm.
   const unmappedEntryOk = !session.customRole || session.customRole.assigned === false;
-  // B-040 slice 2a staff UI (#146): M4 lives at /m/units/{unitId}/invite; several units → the units list (U0 per row).
-  // This read never issues a secret or counts a visit as a share.
-  const inviteHref = inviteMode === "m4"
-    ? counts.units === 1 ? `/m/units/${counts.only_unit}/invite` : "/m/units"
-    : inviteMode === "no_lease" ? unmappedEntryOk ? "/m/leases/new" : "/m/leases"
-    : counts.unjoined_leases.length === 1 ? `/m/leases/${counts.unjoined_leases[0]}` : "/m/leases";
+  // G12: the unit invitation is unavailable. For ON use only current leases; keep OFF fallback unchanged.
+  const targetLeases = org.invite_on ? counts.current_leases : counts.unjoined_leases;
+  const inviteHref = inviteMode === "no_lease" ? unmappedEntryOk ? "/m/leases/new" : "/m/leases"
+    : (org.invite_on ? targetLeases.length > 0 : targetLeases.length === 1) ? `/m/leases/${targetLeases[0]}` : "/m/leases";
   return { step: firstIncompleteStep(done), checklistOn, hasUnits: counts.has_units, unmappedEntryOk, customAuthority: !!session.customRole,
     tenantJoined, inviteMode, inviteHref: canInvite(key => can(session, key)) ? inviteHref : "/m/leases",
     permissions: PERMS.flatMap(([key]) => can(session, key) ? [key] : []),

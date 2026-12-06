@@ -22,7 +22,7 @@ import { FlowError } from "./errors";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { getSession, sessionTokenHash } from "./session";
 import { cloneTestDatabase } from "./test-database-clone";
-import { acceptBind, currentInvite, hashInviteToken, listBindings } from "./unit-line-invite";
+import { acceptBind, currentInvite, hashInviteToken, issueInvite, rotateInvite, listBindings } from "./unit-line-invite";
 import { mutateStaffInvite, staffInviteData, staffInviteEntries, staffInviteVisible } from "./b040-staff-ui";
 
 // Written for the full migrated local disposable clone; not run on this Mac.
@@ -81,13 +81,16 @@ async function bind(unitId: string, token: string) {
   return acceptBind({ orgId: ORG_ID, unitId, token, lineSub: `synthetic-${randomUUID()}`, enteredName: "Same name", displayName: "Fixture LINE" });
 }
 
-test("MGT-39 / MGT-51 / R-a4: issue → panel, repeat entry and print keep the same secret; headers on every token surface", async () => {
+test("MGT-39 / MGT-51 / R-a4: opening and issue never mint a dead card; private headers on every surface", async () => {
   const session = await login(); const f = await fixture();
   assert.equal((await get(f.unit)).status, 200);
-  const first = await currentInvite(session, f.unit); assert.ok(first);
+  assert.equal(await currentInvite(session, f.unit), null);
   const panel = await staffInviteData(session, f.unit);
-  assert.equal(panel.invite?.path, first.path); assert.equal(panel.bindings.length, 0);
-  assert.equal((await post(f.unit, "issue")).status, 303);
+  assert.equal(panel.invite, null); assert.equal(panel.currentLeaseId, f.lease); assert.equal(panel.bindings.length, 0);
+  assert.equal((await post(f.unit, "issue")).status, 409);
+  assert.equal(await currentInvite(session, f.unit), null);
+  const first = await issueInvite(session, f.unit); // Seed a legacy secret for unchanged-token checks.
+  assert.equal((await post(f.unit, "issue")).status, 409);
   assert.equal((await currentInvite(session, f.unit))?.token, first.token);
   for (const view of [[], ["qr"], ["print"], ["rotate"], ["tenants"], ["lease", f.lease], ["live"]]) {
     const response = await get(f.unit, view);
@@ -95,17 +98,20 @@ test("MGT-39 / MGT-51 / R-a4: issue → panel, repeat entry and print keep the s
     assert.equal(response.headers.get("referrer-policy"), "no-referrer");
     assert.equal(response.headers.get("cache-control"), "no-store");
   }
+  assert.equal((await currentInvite(session, f.unit))?.token, first.token);
   const entries = await staffInviteEntries(session, [{ id: f.unit, kind: "whole_unit" }]);
   assert.equal(entries[0].unitId, f.unit); assert.ok(!JSON.stringify(entries).includes(first.token));
 });
 
 test("MGT-40 / MGT-50 / R-c3: rotate revokes the old secret and preserves bindings; remove frees a full seat without deleting data", async () => {
   const session = await login(); const f = await fixture();
-  await post(f.unit, "issue"); const invite = await currentInvite(session, f.unit); assert.ok(invite);
+  const invite = await issueInvite(session, f.unit);
   const joined: Awaited<ReturnType<typeof bind>>[] = [];
   for (let i = 0; i < 4; i++) joined.push(await bind(f.unit, invite.token));
-  assert.equal((await post(f.unit, "rotate")).status, 303);
-  const rotated = await currentInvite(session, f.unit); assert.ok(rotated); assert.notEqual(rotated.token, invite.token);
+  assert.equal((await post(f.unit, "rotate")).status, 409);
+  assert.equal((await currentInvite(session, f.unit))?.token, invite.token);
+  // Existing low-level rotation semantics remain covered separately from the disabled HTTP action.
+  const rotated = await rotateInvite(session, f.unit); assert.notEqual(rotated.token, invite.token);
   const old = await query<{ revoked_at: Date | null }>(`SELECT revoked_at FROM app.unit_invite_secrets WHERE token_hash=$1`, [hashInviteToken(invite.token)]);
   assert.ok(old.rows[0].revoked_at);
   await assert.rejects(() => bind(f.unit, invite.token), e => e instanceof FlowError && e.key === "errors.revoked");
@@ -122,7 +128,7 @@ test("MGT-40 / MGT-50 / R-c3: rotate revokes the old secret and preserves bindin
 
 test("MGT-42 / R-b1 / R-b6: equal names never auto-match; only explicitly ticked pending bindings become parties", async () => {
   const session = await login(); const f = await fixture();
-  await post(f.unit, "issue"); const invite = await currentInvite(session, f.unit); assert.ok(invite);
+  const invite = await issueInvite(session, f.unit);
   const first = await bind(f.unit, invite.token), second = await bind(f.unit, invite.token);
   const before = (await listBindings(session, f.unit));
   assert.ok(before.every(b => b.status === "pending"));
@@ -157,14 +163,15 @@ test("PLT-23 / R-X-leak: cross-org unit, other-unit binding/lease and forged bod
   await login(); const otherOrg = await fixture(ORG2_ID); const a = await fixture(), b = await fixture();
   for (const view of [[], ["qr"], ["print"], ["tenants"], ["live"], ["lease"]]) assert.equal((await get(otherOrg.unit, view)).status, 403);
   for (const action of ["issue", "rotate", "remove", "include"]) assert.equal((await post(otherOrg.unit, action, [["orgId", ORG2_ID]])).status, 403);
-  const session = await getSession(); await post(b.unit, "issue");
-  const invite = await currentInvite(session, b.unit); assert.ok(invite); const bound = await bind(b.unit, invite.token);
+  const session = await getSession();
+  const invite = await issueInvite(session, b.unit); const bound = await bind(b.unit, invite.token);
   assert.equal((await post(a.unit, "remove", [["bindingId", bound.bindingId]])).status, 403);
   assert.equal((await post(a.unit, "include", [["leaseId", b.lease], ["bindingIds", bound.bindingId]])).status, 403);
   assert.equal((await get(a.unit, ["lease", b.lease])).status, 403);
   // Supplying another org never changes the session's authority.
-  assert.equal((await post(a.unit, "issue", [["orgId", ORG2_ID]])).status, 303);
-  const ownInvite = await currentInvite(session, a.unit); assert.ok(ownInvite);
+  assert.equal((await post(a.unit, "issue", [["orgId", ORG2_ID]])).status, 409);
+  assert.equal(await currentInvite(session, a.unit), null);
+  const ownInvite = await issueInvite(session, a.unit);
   const ownBinding = await bind(a.unit, ownInvite.token);
   assert.equal((await post(a.unit, "include", [["leaseId", b.lease], ["bindingIds", ownBinding.bindingId]])).status, 403);
   assert.equal((await post(a.unit, "rotate", [], "https://untrusted.invalid")).status, 403);
@@ -189,6 +196,6 @@ test("MGT-39 / R-a4: manager native no-referrer confirmation works only with sam
   }), { params: Promise.resolve({ unitId: f.unit }) });
   assert.equal((await call("cross-site")).status, 403);
   assert.equal(await currentInvite(session, f.unit), null);
-  assert.equal((await call("same-origin")).status, 303);
-  assert.ok(await currentInvite(session, f.unit));
+  assert.equal((await call("same-origin")).status, 409);
+  assert.equal(await currentInvite(session, f.unit), null);
 });
