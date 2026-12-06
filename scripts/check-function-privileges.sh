@@ -1061,6 +1061,44 @@ BEGIN
   THEN RAISE EXCEPTION 'B118 privilege mismatch: %',role_name; END IF;
  END LOOP;
 END $b118$;
+-- B-119 slice B1 (R8-ON-BEHALF): two service-only gateways (the writer pins lock_timeout=3s), five internal helpers
+-- with no role EXECUTE (the trigger function included), both private tables revoked with RLS on. The replaced
+-- app.b105_vendor_decide keeps its B-105 config and grants (checked by the B-105 block above).
+DO $b119_proxy$
+DECLARE signature text; fn record; role_name text; table_name text; writer boolean; gateway boolean;
+BEGIN
+ FOREACH signature IN ARRAY ARRAY[
+  'app.b119_staff_record_acceptance(uuid,uuid,text,uuid,boolean,uuid,uuid,uuid,text,date,text)',
+  'app.b119_staff_acceptance_context(uuid,uuid,text,uuid,boolean,uuid)',
+  'app.b119_enabled(uuid,boolean)',
+  'app.b119_admit_staff(uuid,uuid,text,uuid,boolean,uuid,boolean)',
+  'app.b119_open_job(uuid,uuid)',
+  'app.b119_decision_guard()'
+ ] LOOP
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
+  writer:=signature LIKE 'app.b119_staff_record_acceptance%';
+  gateway:=writer OR signature LIKE 'app.b119_staff_acceptance_context%';
+  IF (signature NOT LIKE 'app.b119_decision_guard%' AND NOT fn.prosecdef) OR fn.proowner<>'postgres'::regrole
+   OR fn.proconfig IS DISTINCT FROM (CASE WHEN writer THEN ARRAY['search_path=pg_catalog, pg_temp','lock_timeout=3s'] ELSE ARRAY['search_path=pg_catalog, pg_temp'] END)
+   OR has_function_privilege('service_role',fn.oid,'EXECUTE') <> gateway
+   OR has_function_privilege('anon',fn.oid,'EXECUTE')
+   OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a
+     WHERE a.grantee=0 AND a.privilege_type='EXECUTE') THEN
+   RAISE EXCEPTION 'B-119 function ACL/config mismatch: %',signature;
+  END IF;
+ END LOOP;
+ FOREACH table_name IN ARRAY ARRAY['app.b119_vendor_acceptance_events','app.b119_requests'] LOOP
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=table_name::regclass) THEN
+   RAISE EXCEPTION 'B-119 table RLS is off: %',table_name;
+  END IF;
+  FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+   IF has_table_privilege(role_name,table_name,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+    OR has_any_column_privilege(role_name,table_name,'SELECT,INSERT,UPDATE,REFERENCES')
+   THEN RAISE EXCEPTION 'B-119 table privilege mismatch: % %',role_name,table_name; END IF;
+  END LOOP;
+ END LOOP;
+END $b119_proxy$;
 
 -- B-102 INV-ROOM: the new room-issue gateway and the replaced B2 invite functions stay service-only definers.
 DO $b102_invites$
