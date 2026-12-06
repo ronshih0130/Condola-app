@@ -12,9 +12,9 @@ import { resolve, dirname } from "node:path";
 import ts from "typescript";
 import type { CustodianRequest, CustodianSave } from "../components/v3/m/custodian/shared";
 
-const property: PropertyCustodianView = { status: "ok", canEdit: true, override: null, overrideAt: null,
+const property: PropertyCustodianView = { status: "ok", name: "測試物件", canEdit: true, override: null, overrideAt: null,
   ownerContactId: "o", ownerCustodian: "owner", resolved: "owner", source: "owner" };
-const owner: OwnerCustodianView = { status: "ok", canEdit: true, custodian: "owner", effectiveAt: null };
+const owner: OwnerCustodianView = { status: "ok", name: "測試屋主", canEdit: true, custodian: "owner", effectiveAt: null };
 const forbidden = /管理費|電費規則|收款方|撥款方式|下一期|押金轉預付/;
 const renderProperty = (view = property) => renderToStaticMarkup(<PropertyCustodianPanel locale="zh-TW" propertyId="p" view={view} />);
 const renderOwner = (view = owner) => renderToStaticMarkup(<OwnerCustodianCard locale="zh-TW" ownerId="o" view={view} />);
@@ -31,6 +31,9 @@ test("MGT-83 AC1/3/5: only custody, real source and value, controls only for edi
     const missing = renderProperty({ ...property, canEdit, ownerCustodian: null, ownerContactId: null, resolved: null, source: "missing" });
     assert.match(missing, /尚未設定，補上屋主後即可沿用其設定/);
     assert.doesNotMatch(missing, /屋主自行保管|公司保管/);
+    // Owner present but not set: 尚未設定 alone, no "add an owner" hint.
+    const unset = renderProperty({ ...property, canEdit, ownerCustodian: null, ownerContactId: "o", resolved: null, source: "missing" });
+    assert.match(unset, /尚未設定/); assert.doesNotMatch(unset, /補上屋主/);
     const ownerHtml = renderOwner({ ...owner, canEdit });
     assert.equal(ownerHtml.includes('type="radio"'), canEdit);
     assert.equal(ownerHtml.includes("儲存變更"), canEdit);

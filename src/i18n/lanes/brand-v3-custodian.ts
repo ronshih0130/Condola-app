@@ -21,6 +21,8 @@ const copy = {
     conflict: "狀態已變更，請重新整理。", retry: "再試一次",
     loadError: "目前無法載入，請再試一次。",
     settingsTitle: "物件設定", financialEntry: "金流設定", billingEntry: "帳務設定",
+    // CoS 12/05: head crumb from the approved 3.0 crumb pattern (owner side reuses brand-v3-invite-card ownerCrumb).
+    propertyCrumb: "物件與租客 › 物件 › {name} › 金流設定",
   },
   en: {
     propertyTitle: "Payment settings", ownerTitle: "Who holds the security deposit", row: "Security deposit custodian",
@@ -40,6 +42,7 @@ const copy = {
     conflict: "The status has changed. Please refresh.", retry: "Try again",
     loadError: "Unable to load right now. Please try again.",
     settingsTitle: "Property settings", financialEntry: "Payment settings", billingEntry: "Billing settings",
+    propertyCrumb: "Properties & tenants › Properties › {name} › Payment settings",
   },
 };
 export function brandV3CustodianCopy(locale: Locale) { return copy[locale]; }

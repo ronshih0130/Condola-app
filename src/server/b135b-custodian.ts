@@ -13,9 +13,9 @@ import type { Session } from './types';
 export type CustodianValue = 'owner' | 'company';
 export type CustodianKind = 'owner' | 'property';
 export type CustodianAnswer = { status: string; [key: string]: unknown };
-export type OwnerCustodianView = { status: 'ok'; canEdit: boolean; custodian: CustodianValue | null; effectiveAt: string | null };
+export type OwnerCustodianView = { status: 'ok'; name: string; canEdit: boolean; custodian: CustodianValue | null; effectiveAt: string | null };
 export type PropertyCustodianView = {
-  status: 'ok'; canEdit: boolean;
+  status: 'ok'; name: string; canEdit: boolean;
   override: CustodianValue | null; overrideAt: string | null;
   ownerContactId: string | null; ownerCustodian: CustodianValue | null;
   resolved: CustodianValue | null; source: 'property' | 'owner' | 'missing';

@@ -107,6 +107,47 @@ test("B-135(b) route: GET and POST are behind withFlagGate on b135b_custodian_se
   assert.match(flags, /b135b_custodian_settings/);
 });
 
+// Gemini PR 4 review minor 2: run the real route through the real withFlagGate, not only its source text.
+function compileRoute(state: { flag: boolean; calls: string[] }) {
+  const tsOpts = { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } };
+  const load = (file: string, mocks: Record<string, unknown>) => {
+    const exports: Record<string, unknown> = {};
+    new Function("require", "exports", ts.transpileModule(readFileSync(file, "utf8"), tsOpts).outputText)((name: string) => {
+      if (name in mocks) return mocks[name]; throw new Error(`Unmocked: ${name}`);
+    }, exports);
+    return exports;
+  };
+  const gateMocks = {
+    "@/server/consent-gate": { requireCurrentConsent: async () => null },
+    "@/server/session": { readSession: async () => session("admin") },
+    "@/server/errors": { logServerError: (tag: string) => state.calls.push(`error:${tag}`) },
+  };
+  return load("src/app/api/custodian-settings/route.ts", {
+    "@/server/flag-gate": load("src/server/flag-gate.ts", gateMocks),
+    "@/server/read-capped-json": { readCappedJson: async () => { state.calls.push("body"); return { ok: true, value: command() }; } },
+    "@/server/b135b-custodian": {
+      custodianSettingsEnabled: async () => { state.calls.push("flag"); return state.flag; },
+      readCustodian: async (_s: unknown, kind: string, target: string) => { state.calls.push(`read:${kind}:${target}`); return { status: "ok" }; },
+      setCustodian: async (_s: unknown, read: () => Promise<unknown>) => { state.calls.push("set"); await read(); return { status: "forbidden" }; },
+    },
+  }) as Record<"GET" | "POST", (r: Request, c: unknown) => Promise<Response>>;
+}
+
+test("B-135(b) route at runtime: flag OFF is 404 before the body or the adapter; ON reaches them; POST needs same origin", async () => {
+  const post = (origin: string) => new Request("http://localhost/api/custodian-settings", { method: "POST", headers: { origin, "content-type": "application/json" }, body: "{}" });
+  const off = { flag: false, calls: [] as string[] };
+  const routeOff = compileRoute(off);
+  assert.equal((await routeOff.GET(new Request(`http://localhost/api/custodian-settings?kind=owner&target=${TARGET}`), {})).status, 404);
+  assert.equal((await routeOff.POST(post("http://localhost"), {})).status, 404);
+  assert.deepEqual(off.calls, ["flag", "flag"]);
+  const on = { flag: true, calls: [] as string[] };
+  const routeOn = compileRoute(on);
+  assert.equal((await routeOn.GET(new Request(`http://localhost/api/custodian-settings?kind=owner&target=${TARGET}`), {})).status, 200);
+  assert.equal((await routeOn.POST(post("http://evil.example"), {})).status, 403);
+  assert.equal((await routeOn.POST(post("http://localhost"), {})).status, 403);
+  assert.deepEqual(on.calls, ["flag", `read:owner:${TARGET}`, "flag", "set", "body"]);
+});
+
 // ---- Pages: Brand 3.0 OFF or the custodian flag OFF is a 404 before any custodian read (MGT-83; CoS partial render).
 import ts from "typescript";
 import { createRequire } from "node:module";
@@ -114,7 +155,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 const requireHere = createRequire(import.meta.url);
 class NotFound extends Error {} class Redirect extends Error {}
-function compilePage(path: string, state: { v3: boolean; flag: boolean; answer: { status: string } ; calls: string[] }) {
+function compilePage(path: string, state: { v3: boolean; flag: boolean; answer: { status: string; name?: string } ; calls: string[] }) {
   const code = ts.transpileModule(readFileSync(path, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports: Record<string, unknown> = {};
   const mocks: Record<string, unknown> = {
@@ -130,7 +171,11 @@ function compilePage(path: string, state: { v3: boolean; flag: boolean; answer: 
     "@/server/session": { getSession: async () => session("admin") },
     "@/components/v3/m/custodian/property-custodian": { PropertyCustodianPanel: () => "panel" },
     "@/components/v3/m/custodian/owner-custodian": { OwnerCustodianCard: () => "card" },
-    "@/components/v3/m/custodian/loading": { PropertyCustodianLoading: () => "loading", OwnerCustodianLoading: () => "loading", CustodianLoadError: () => "load-error" },
+    "@/components/v3/m/custodian/loading": { PropertyCustodianLoading: () => "loading", OwnerCustodianLoading: () => "loading", CustodianLoadError: () => "load-error",
+      CustodianHead: (p: { template: string; name: string; href: string }) => `head|${p.template}|${p.name}|${p.href}` },
+    "@/server/sandbox-data": { displaySampleName: (v: string) => v },
+    "@/i18n/lanes/brand-v3-custodian": requireHere("../i18n/lanes/brand-v3-custodian"),
+    "@/i18n/lanes/brand-v3-invite-card": requireHere("../i18n/lanes/brand-v3-invite-card"),
   };
   new Function("require", "exports", code)((name: string) => { if (name in mocks) return mocks[name]; throw new Error(`Unmocked: ${name}`); }, exports);
   return exports.default as (p: { params: Promise<{ id: string }> }) => Promise<React.ReactElement<{ children: React.ReactElement<{ session: Session; id: string }> }>>;
@@ -147,20 +192,24 @@ test("B-135(b) pages: Brand 3.0 OFF or the custodian flag OFF is a 404 before an
     }
     const state = { v3: true, flag: true, answer: { status: "ok" }, calls: [] as string[] };
     await assert.rejects(compilePage(path, state)({ params: Promise.resolve({ id: "nope" }) }), NotFound);
-    assert.deepEqual(state.calls, ["consent", "notFound"]);
+    assert.deepEqual(state.calls, ["consent", "brand_v3", "custodian_flag", "notFound"]);
   }
 });
 
 test("B-135(b) pages: ok renders the view; forbidden goes to noperm; unavailable shows retry; not_found/disabled/invalid 404", async () => {
   for (const [path, kind] of PAGES) {
     const outcome = async (status: string) => {
-      const state = { v3: true, flag: true, answer: { status }, calls: [] as string[] };
+      const state = { v3: true, flag: true, answer: { status, name: "測試物件" }, calls: [] as string[] };
       const page = await compilePage(path, state)({ params: Promise.resolve({ id: TARGET }) });
       const body = page.props.children; // <Suspense><Body/></Suspense>
       const Body = body.type as unknown as (p: { session: Session; id: string }) => Promise<unknown>;
       try { return { value: await Body(body.props), calls: state.calls }; } catch (e) { return { error: e, calls: state.calls }; }
     };
     const ok = await outcome("ok"); assert.ok(ok.calls.includes(`read:${kind}`)); assert.ok(React.isValidElement(ok.value));
+    // CoS 12/05: head crumb above the card, with the name linking back to the property or owner page.
+    const head = renderToStaticMarkup(ok.value as React.ReactElement);
+    const crumb = kind === "property" ? `head|物件與租客 › 物件 › {name} › 金流設定|測試物件|/m/properties/${TARGET}` : `head|物件與租客 › 屋主 › {name}|測試物件|/m/owners/${TARGET}`;
+    assert.ok(head.startsWith(crumb), head);
     const forbidden = await outcome("forbidden"); assert.ok(forbidden.error instanceof Redirect); assert.ok(forbidden.calls.includes("redirect:/m/noperm?need=props.view"));
     const unavailable = await outcome("unavailable"); assert.ok(React.isValidElement(unavailable.value));
     for (const status of ["not_found", "disabled", "invalid"]) assert.ok((await outcome(status)).error instanceof NotFound, `${path} ${status}`);
@@ -179,4 +228,12 @@ test("B-135(b) entry rows: 物件設定 › 金流設定 only when given; proper
   const owner = readFileSync("src/app/m/owners/[id]/page.tsx", "utf8");
   assert.match(owner, /await brandV3EnabledForOrg\(session\.orgId\)\.catch\(\(\) => false\) && await custodianSettingsEnabled\(session\)/);
   assert.equal(owner.match(/\{billing\}/g)?.length, 2);
+});
+
+test("B-135(b) head crumb: the name is a link back; the text around it stays as written", async () => {
+  const { CustodianHead } = await import("../components/v3/m/custodian/loading");
+  const html = renderToStaticMarkup(<CustodianHead template="物件與租客 › 物件 › {name} › 金流設定" name="和平東路 A" href={`/m/properties/${TARGET}`} />);
+  assert.match(html, /data-testid="custodian-head"/);
+  assert.match(html, new RegExp(`物件與租客 › 物件 › <a href="/m/properties/${TARGET}">和平東路 A</a> › 金流設定`));
+  assert.match(html, /invite-card\.css/);
 });
