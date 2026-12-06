@@ -62,8 +62,9 @@ BEGIN
  -- B-119 B4 (MGT-152-AC4): a staff-proxy acceptance still in force adds only its company-local date; no recorder,
  -- source, note or file reaches the vendor. Absent otherwise, so every other read is byte-identical to before.
  IF NOT closed AND d.decision='accepted' AND d.acceptance_origin='staff_proxy' AND d.superseded_at IS NULL THEN
-  SELECT to_char(e.recorded_at AT TIME ZONE coalesce(nullif(o.timezone,''),'Asia/Taipei'),'YYYY-MM-DD') INTO proxy_on
-  FROM app.b119_vendor_acceptance_events e JOIN public.organizations o ON o.id=e.org_id
+  -- The property's timezone, as the B-120 notice for the same event (Gemini B4 MINOR 1).
+  SELECT to_char(e.recorded_at AT TIME ZONE p.timezone,'YYYY-MM-DD') INTO proxy_on
+  FROM app.b119_vendor_acceptance_events e JOIN public.properties p ON p.org_id=t.org_id AND p.id=t.property_id
   WHERE e.org_id=j.org_id AND e.id=d.proxy_event_id AND e.vendor_job_id=j.id AND e.kind='staff_proxy_accepted';
  END IF;
  RETURN jsonb_build_object('company',coalesce(company,''),'closed',closed,

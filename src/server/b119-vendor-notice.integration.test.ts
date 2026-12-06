@@ -246,8 +246,8 @@ test("MGT-152-AC4 read: proxy date while the proxy acceptance is in force; absen
   const f = await fixture();
   assert.equal((await read(f.token)).proxy ?? null, null, "undecided");
   assert.equal((await recordProxyAcceptance(staff.manager!, input(f))).status, "recorded");
-  const expected = (await db.query(`SELECT to_char(e.recorded_at AT TIME ZONE o.timezone,'YYYY-MM-DD') d FROM app.b119_vendor_acceptance_events e
-    JOIN public.organizations o ON o.id=e.org_id WHERE e.org_id=$1 AND e.vendor_job_id=$2 AND e.kind='staff_proxy_accepted'`, [ORG_ID, f.job])).rows[0].d;
+  const expected = (await db.query(`SELECT to_char(e.recorded_at AT TIME ZONE p.timezone,'YYYY-MM-DD') d FROM app.b119_vendor_acceptance_events e
+    JOIN public.maintenance_tickets t ON t.org_id=e.org_id AND t.id=e.ticket_id JOIN public.properties p ON p.org_id=t.org_id AND p.id=t.property_id WHERE e.org_id=$1 AND e.vendor_job_id=$2 AND e.kind='staff_proxy_accepted'`, [ORG_ID, f.job])).rows[0].d;
   const accepted = await read(f.token);
   assert.deepEqual(accepted.proxy, { recordedOn: expected });
   assert.equal(vendorCaseStage(accepted), "open");
@@ -286,4 +286,27 @@ test("PLT-55-AC1 scope: the notice goes only to this job's vendor in this org; a
   // ORG_ID's manager cannot record on ORG2's job at all (B1), so no ORG2 notice can come from ORG_ID.
   await assert.rejects(recordProxyAcceptance(staff.manager!, input(other)));
   assert.equal(await theirs(), before);
+});
+
+test("PLT-55-AC1 withhold (Gemini B4 MINOR 2): reassigned, revoked, expired or closed — the notice is no longer current", async () => {
+  await noticeFlags(true);
+  const cases: [string, (f: Fixture) => Promise<unknown>][] = [
+    ["reassigned to another vendor", async f => {
+      const other = (await db.query(`INSERT INTO public.contacts(org_id,is_vendor,display_name,phone_e164,vendor_trade)
+        VALUES($1,true,'B-119 other','+886900000120','plumbing') RETURNING id`, [ORG_ID])).rows[0].id;
+      await db.query("UPDATE public.maintenance_tickets SET assigned_vendor_contact_id=$2 WHERE id=$1", [f.ticket, other]);
+    }],
+    ["revoked", f => db.query("UPDATE public.repair_vendor_jobs SET revoked_at=clock_timestamp(),active=false WHERE id=$1", [f.job])],
+    ["expired", f => db.query("UPDATE public.repair_vendor_jobs SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1", [f.job])],
+    ["closed", f => db.query("UPDATE public.maintenance_tickets SET status='closed',closed_at=now() WHERE id=$1", [f.ticket])],
+  ];
+  for (const [label, change] of cases) {
+    const f = await fixture();
+    assert.equal((await recordProxyAcceptance(staff.manager!, input(f))).status, "recorded", label);
+    const recipient = (await recipients(f)).rows[0].id as string;
+    assert.equal(await current(recipient), true, label);
+    await change(f);
+    assert.equal(await current(recipient), false, label);
+    assert.equal(await deliverable(recipient), false, label);
+  }
 });

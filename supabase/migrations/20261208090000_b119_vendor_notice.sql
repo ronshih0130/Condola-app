@@ -296,8 +296,10 @@ BEGIN
   IF NOT FOUND OR nullif(s.token,'') IS NULL OR s.token ~ '[\\#[:cntrl:]]' THEN RETURN false; END IF;
   IF e.kind='dispatch_assigned' THEN required:=ARRAY[company];
   ELSIF e.kind='vendor_acceptance_recorded' THEN
-   SELECT ARRAY[company,to_char(a.recorded_at AT TIME ZONE s.timezone,'YYYY-MM-DD')] INTO required
-    FROM app.b119_vendor_acceptance_events a WHERE a.org_id=p_org AND a.id=e.source_id;
+   -- The case label rides in the Email (B-129); it gets the same required/control check (Gemini B4 NIT 4).
+   SELECT ARRAY[company,to_char(a.recorded_at AT TIME ZONE s.timezone,'YYYY-MM-DD'),t.title] INTO required
+    FROM app.b119_vendor_acceptance_events a JOIN public.maintenance_tickets t ON t.org_id=a.org_id AND t.id=a.ticket_id
+    WHERE a.org_id=p_org AND a.id=e.source_id;
   ELSE
    SELECT ARRAY[to_char(a.proposed_start AT TIME ZONE s.timezone,'YYYY-MM-DD'),
     to_char(a.proposed_start AT TIME ZONE s.timezone,'HH24:MI'),s.address_display] INTO required

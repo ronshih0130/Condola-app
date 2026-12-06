@@ -108,8 +108,9 @@ export function VendorCaseView(props: VendorCaseViewProps) {
     : visitLead ?? (estimate?.kind === "approved" ? copy.leadApproved : null);
   // B-119 B4 (MGT-152-AC4): keep the existing lead and add the proxy status on active accepted cases only.
   const proxy = props.stage === "open" || props.stage === "owner_wait" ? props.proxy : null;
-  const proxyLead = proxy ? copy.proxyRecorded.replace("{company}", props.company)
-    .replace("{date}", `${Number(proxy.recordedOn.slice(5, 7))}/${Number(proxy.recordedOn.slice(8, 10))}`) : null;
+  const proxyLead = proxy ? copy.proxyRecorded
+    .replace("{date}", () => `${Number(proxy.recordedOn.slice(5, 7))}/${Number(proxy.recordedOn.slice(8, 10))}`)
+    .replace("{company}", () => props.company) : null;
   const status = ticketRelayCopy(props.locale).mntStatus;
   const badge = props.stage === "accept" ? { text: copy.badgeAccept, tone: "info" }
     : props.stage === "owner_wait" ? { text: copy.badgeWait, tone: "warn" }
