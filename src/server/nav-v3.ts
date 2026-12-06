@@ -106,6 +106,16 @@ export function tabsFor(session: Session, extra: NavV3Extra = {}): ManagerAreaV3
 
 export const NO_AREA_PATHS_V3 = ["/m/noperm", "/m/admin", "/m/more"] as const;
 export function pathWithin(path: string, href: string) { return path === href || (href !== "/m" && path.startsWith(`${href}/`)); }
+/**
+ * B-074 R6-FAB: pages that live under an area link's path but are not that link's page. 記錄收到的錢 sits under
+ * /m/payments (its route permission is pay.record) but is not 「待確認繳款」, so no sub-link is current there (CoS 12/05).
+ */
+const NO_SUBLINK_PATHS_V3 = ["/m/payments/record"];
+/** Whether an area's sub-link (sub-chip, sidebar sub-row, crumb) is the current page. */
+export function subLinkCurrent(path: string, href: string) {
+  const clean = cleanPath(path);
+  return pathWithin(clean, href) && !NO_SUBLINK_PATHS_V3.some(own => pathWithin(clean, own));
+}
 const cleanPath = (path: string) => path.split(/[?#]/)[0].replace(/\/$/, "") || "/";
 export function areaForPath(pathname: string): ManagerAreaV3 | null {
   const path = cleanPath(pathname);
@@ -128,7 +138,7 @@ export function crumbsForAreas(pathname: string, areas: readonly ManagerAreaV3[]
   if (path === "/m/more") return [brandV3NavigationCopy(locale).more];
   const area = areas.find(item => item.id === areaForPath(path)?.id);
   if (!area) return [];
-  const sub = area.links.find(item => pathWithin(path, item.href));
+  const sub = area.links.find(item => subLinkCurrent(path, item.href));
   // R5-OWNVIEW frame (MGT-138): 規則與資料 is named under 設定 (「設定 › 規則與資料」) although it is the area's first page;
   // R5-NOTIFY frame (MGT-135): likewise 「設定 › 通知設定」, which is a manager's first settings page.
   return [navLabel(area.key, locale), ...(sub && (path !== area.href || sub.href === "/m/settings" || sub.href === "/m/notify") ? [navLabel(sub.key, locale)] : [])];
