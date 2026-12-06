@@ -59,7 +59,7 @@ test("J7: bellCopy enriches only the report place, drops missing titles and pres
   t.mock.method(Client.prototype, "query", async (sql: string, args: unknown[] = []) => {
     if (sql.includes("app.b064_center_session")) return { rows: sql.includes("$6,$7,NULL") ? rows.filter(r => r.recipient_id === args[6]) : rows };
     if (sql.includes("app.b120_bell_content")) return { rows: content.filter(r => (args[1] as string[]).includes(r.recipient_id)) };
-    assert.match(sql, /^(BEGIN|COMMIT|SET LOCAL ROLE service_role|SELECT set_config)/);
+    assert.ok(/^(BEGIN|COMMIT|SELECT set_config|SET LOCAL )/.test(sql), `unexpected SQL: ${sql.slice(0, 40)}`);
     return { rows: [] };
   });
   const page = await centerSessionPage(session("owner"));

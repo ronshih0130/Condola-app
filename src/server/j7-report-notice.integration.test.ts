@@ -4,7 +4,7 @@ import test from "node:test";
 import { Client } from "pg";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
-import { centerSessionOpen, centerSessionPage } from "./notification-center";
+import { CenterDeniedError, centerSessionOpen, centerSessionPage } from "./notification-center";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
@@ -256,7 +256,12 @@ test("J7.5: archived, demoted or relinked owner contacts lose the row; one prope
   const other = (await db.query<{ id: string }>("SELECT id::text FROM public.properties WHERE org_id=$1 AND id<>$2 ORDER BY id LIMIT 1", [ORG_ID, owner.property])).rows[0].id;
   const statement = await issue(owner, [owner.property, other]);
   const bell = (await bellRows((await events(statement))[0].id))[0];
-  const visible = async () => Boolean(await itemFor(owner, bell.id));
+  // An archived or demoted owner contact loses the owner center itself (the existing persona gate refuses the session):
+  // that is a withhold too. Only that refusal counts as not visible; any other error fails the test.
+  const visible = async () => {
+    try { return Boolean(await itemFor(owner, bell.id)); }
+    catch (error) { if (error instanceof CenterDeniedError) return false; throw error; }
+  };
   assert.equal(await visible(), true);
   for (const [change, undo] of [
     ["UPDATE public.contacts SET archived_at=now() WHERE id=$1", "UPDATE public.contacts SET archived_at=NULL WHERE id=$1"],
@@ -267,7 +272,9 @@ test("J7.5: archived, demoted or relinked owner contacts lose the row; one prope
     assert.equal(await visible(), true, undo);
   }
   // Relinked to another account: the snapshot principal no longer matches.
-  await db.query("UPDATE public.contacts SET user_id=$2 WHERE id=$1", [owner.contact, USERS.owner2]);
+  const elsewhere = USERS.tenant; // a real account with no owner contact in this org (one owner contact per user)
+  assert.notEqual(elsewhere, owner.user);
+  await db.query("UPDATE public.contacts SET user_id=$2 WHERE id=$1", [owner.contact, elsewhere]);
   try { assert.equal((await db.query("SELECT app.b120_recipient_current($1,(SELECT b120_recipient_id FROM app.b028_center_recipients WHERE id=$2),false,false) ok", [ORG_ID, bell.id])).rows[0].ok, false); }
   finally { await db.query("UPDATE public.contacts SET user_id=$2 WHERE id=$1", [owner.contact, owner.user]); }
   assert.equal(await visible(), true);
