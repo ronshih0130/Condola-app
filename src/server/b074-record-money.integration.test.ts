@@ -162,7 +162,8 @@ test("Gemini MINOR 5: an owner and a staff member whose custom role lacks pay.re
   await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [ownerSessionId, USERS.owner, randomUUID()]);
   const ownerSession = { ...staff.manager!, userId: USERS.owner, sessionId: ownerSessionId, kind: "owner", role: null } as Session;
   assert.deepEqual(await recordMoneyChoices(ownerSession), { state: "forbidden" });
-  assert.deepEqual(await loadQuickActions(ownerSession), []);
+  await results(true);
+  try { assert.deepEqual(await loadQuickActions(ownerSession), [], "an owner gets no quick action even with results ON"); } finally { await results(false); }
   // A fresh manager (own membership row) given a custom role without pay.record, through the real governance path.
   const userId = randomUUID();
   await db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [userId, `${randomUUID()}@example.invalid`]);
