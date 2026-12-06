@@ -74,15 +74,60 @@ test("PLT-34-AC4 panel escapes company text and retains approved invite form wit
  assert.match(html, /&lt;script&gt;/); assert.match(html, /line-confirm/); assert.doesNotMatch(html, /<script|data-line-portal/);
 });
 const script = readFileSync("public/line-bootstrap.js", "utf8");
-function client(config: Record<string, unknown>, sdk: Record<string, unknown>, search = "") {
- const events: string[] = [], panel = { innerHTML: "" };
- const sandbox = { URL, URLSearchParams, document: { getElementById: (id: string) => id === "line-panel" ? panel : null }, window: {},
+function client(config: Record<string, unknown>, sdk: Record<string, unknown>, search = "", response?: Response, initialPanel = "") {
+ const events: string[] = [], children: { tag: string; textContent?: string; href?: string; className?: string }[] = [];
+ const panel = { innerHTML: initialPanel, replaceChildren(...nodes: typeof children) { this.innerHTML = ""; children.splice(0, children.length, ...nodes); } };
+ const sandbox = { URL, URLSearchParams, document: { getElementById: (id: string) => id === "line-panel" ? panel : null, createElement: (tag: string) => ({ tag }) }, window: {},
   location: { href: `https://local.test/liff${search}`, origin: "https://local.test", assign: (path: string) => events.push(path) },
-  fetch: async (path: string, options: { body: string }) => { events.push(path); const b = JSON.parse(options.body); assert.equal(b.query, search); return { ok: true, json: async () => ({ kind: "portal", config: { persona: "tenant" }, panel: "<p>existing copy</p>" }) }; }, config, sdk,
+  fetch: async (path: string, options: { body: string }) => { events.push(path); const b = JSON.parse(options.body); assert.equal(b.query, search); return response ?? { ok: true, json: async () => ({ kind: "portal", config: { persona: "tenant" }, panel: "<p>existing copy</p>" }) }; }, config, sdk,
  };
  runInNewContext(script, sandbox);
- return { events, panel, run: () => runInNewContext("runUnifiedEntry(config,sdk)", sandbox) };
+ return { events, panel, children, run: () => runInNewContext("runUnifiedEntry(config,sdk)", sandbox) };
 }
+async function reauthClient(search: string, response: Response, lineLoggedIn = true) {
+ const html = await (await createUnifiedLiffHandlers({ admission: async () => admission }).GET(new Request("https://local.test/liff"))).text();
+ const config = JSON.parse(/id="line-bootstrap">(.*?)<\/script>/.exec(html)![1]);
+ const initialPanel = /id="line-panel">(.*?)<\/div>/.exec(html)![1];
+ return { ...client(config, { init: async () => {}, isLoggedIn: () => lineLoggedIn, getIDToken: () => "in-memory" }, search, response, initialPanel), initialPanel };
+}
+test("PLT-34-AC4 signed-out manage entry displays approved LIFF-REAUTH copy and login with manage return path", async () => {
+ for (const [lineLoggedIn, suffix] of [[true, ""], [false, "&next=%2Ft"]] as const) {
+  const search = `?portal=tenant&org=${org}&mode=manage${suffix}`;
+  const fixture = await reauthClient(search + "&liff.example=provider-state", Response.json({ error: "reauth_required" }, { status: 401 }), lineLoggedIn);
+  assert.equal(await fixture.run(), null);
+  assert.deepEqual(fixture.children, [
+   { tag: "p", textContent: "尚未登入租多啦，請先登入後再繼續。" },
+   { tag: "a", textContent: "登入", className: "line-primary", href: `/login?next=${encodeURIComponent("/liff" + search)}` },
+  ]);
+  assert.equal(fixture.panel.innerHTML, "");
+  assert.deepEqual(fixture.events, ["/api/line/entry"]);
+ }
+});
+test("PLT-34-AC4 other entry failures retain the existing error panel", async () => {
+ for (const [search, status, error] of [
+  [`?portal=tenant&org=${org}&mode=manage`, 500, "reauth_required"],
+  [`?portal=tenant&org=${org}&mode=manage`, 401, "line_unavailable"],
+  [`?portal=tenant&org=${org}`, 401, "reauth_required"],
+  [`?portal=tenant&flow=${"a".repeat(43)}`, 401, "reauth_required"],
+ ] as const) {
+  const fixture = await reauthClient(search, Response.json({ error }, { status }));
+  assert.equal(await fixture.run(), null);
+  assert.match(fixture.initialPanel, /請重新登入或開啟邀請。/);
+  assert.equal(fixture.panel.innerHTML, fixture.initialPanel);
+  assert.deepEqual(fixture.children, []);
+ }
+});
+test("PLT-34-AC4 successful unified login and bind entries retain their server panels", async () => {
+ for (const purpose of ["login", "bind"] as const) {
+  const config = { unified: true as const, persona: "tenant" as const, liffId: "id", orgId: org, flow: purpose === "bind" ? "a".repeat(43) : null, csrf: "proof", purpose };
+  const panel = lineEntryPanel(config, "zh-TW");
+  const search = purpose === "bind" ? `?portal=tenant&flow=${config.flow}` : `?portal=tenant&org=${org}`;
+  const fixture = await reauthClient(search, Response.json({ kind: "portal", config, panel }));
+  assert.deepEqual(JSON.parse(JSON.stringify(await fixture.run())), config);
+  assert.equal(fixture.panel.innerHTML, panel);
+  assert.deepEqual(fixture.children, []);
+ }
+});
 test("PLT-34-AC4 primary SDK redirect never becomes bare discovery; secondary resolves after init", async () => {
  for (const search of ["?liff.state=%3Fportal%3Dtenant", `?portal=tenant&org=${org}`]) {
   const events: string[] = []; const fixture = client({ liffId: "id", csrf: "proof" }, { init: async () => { events.push("init"); }, isLoggedIn: () => true, getIDToken: () => "in-memory" }, search);
