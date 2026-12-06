@@ -84,7 +84,7 @@ export async function photoRepairChoices(input: Session, deps: Deps = {}): Promi
   }
 }
 
-/** 「從剛剛那一頁帶入」: the unit of the page the 「＋」 was opened from (a unit, a tenant or a lease page), else none.
+/** 「已依前一頁帶入」: the unit of the page the 「＋」 was opened from (a unit, a tenant or a lease page), else none.
  * Read as the viewer (RLS) in their organization; anything unreadable is simply not prefilled. */
 export async function photoRepairPrefill(input: Session, from: unknown, deps: Deps = {}): Promise<string | undefined> {
   if (typeof from !== "string") return undefined;

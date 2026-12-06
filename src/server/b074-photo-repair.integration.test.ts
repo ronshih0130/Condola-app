@@ -176,7 +176,7 @@ test("MGT-143-AC2: an accountant, another organization's unit and bad input are 
   assert.equal((await tickets(foreign.unitId)).length, 0);
 });
 
-test("R6-PHOTO: 「從剛剛那一頁帶入」 prefills the unit from a unit, lease or tenant page in this organization only", async () => {
+test("R6-PHOTO: 「已依前一頁帶入」 prefills the unit from a unit, lease or tenant page in this organization only", async () => {
   const target = await unit();
   assert.equal(await photoRepairPrefill(staff.manager!, `/m/units/${target.unitId}`), target.unitId);
   assert.equal(await photoRepairPrefill(staff.manager!, `/m/leases/${target.leaseIds[0]}?tab=repairs`), target.unitId);

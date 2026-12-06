@@ -211,8 +211,8 @@ export function PhotoRepairForm({ units, initialUnitId, cancelHref, storageScope
         </label>
         <button className="btn pri" type="submit" disabled={disabled}>{c.submit}</button>
       </fieldset>
-      {error && <><p role="alert" ref={alertRef} tabIndex={-1}>{c.fallback}</p>
-        <button className="v3-photo-link" type="submit" disabled={disabled}>{c.retry}</button></>}
+      {/* One action on failure (CoS 2026-12-06): 「建立報修」 retries with the same request id. */}
+      {error && <p role="alert" ref={alertRef} tabIndex={-1}>{c.fallback}</p>}
       <a className="v3-photo-link" href={cancelHref}>{c.cancel}</a>
     </form>
   </>;
