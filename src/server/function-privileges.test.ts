@@ -1132,3 +1132,38 @@ test("J3.2 S2a: private append-only receipts and helpers, one service-only issue
   for (const step of order) { const i = gateway.indexOf(step, at); assert.ok(i >= at, step); at = i + step.length; }
   assert.doesNotMatch(sql, /\b(?:ALTER TABLE public|DROP |CREATE (?:OR REPLACE )?FUNCTION public|UPDATE public\.platform_settings|INSERT INTO public\.platform_settings)\b/);
 });
+
+test("J3.2 S2b: private withdrawals and helper, one service-only registration gateway, flag-gated confirm", () => {
+  const sql = read("supabase/migrations/20261212110000_j32_electricity_registration.sql");
+  assert.deepEqual([...sql.matchAll(/CREATE (?:OR REPLACE )?FUNCTION app\.(\w+)/g)].map(m => m[1]),
+    ["j32_withdrawal_append_only", "j32_registration_append_only", "j32_electricity_withdraw", "j32_electricity_sync"]);
+  for (const body of sql.split(/CREATE (?:OR REPLACE )?FUNCTION/).slice(1))
+    assert.match(body, /SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS/);
+  assert.match(sql, /ALTER TABLE app\.j32_electricity_withdrawals ENABLE ROW LEVEL SECURITY/);
+  assert.match(sql, /REVOKE ALL ON app\.j32_electricity_withdrawals FROM PUBLIC, anon, authenticated, service_role/);
+  const compact = sql.replace(/\s+/g, "");
+  for (const signature of ["j32_withdrawal_append_only()", "j32_registration_append_only()", "j32_electricity_withdraw(uuid,text,uuid)",
+    "j32_electricity_sync(uuid,uuid,text,uuid,uuid,text)"]) {
+    assert.ok(compact.includes("app." + signature), signature);
+    assert.ok(read("scripts/check-function-privileges.sh").includes("app." + signature), signature);
+  }
+  assert.deepEqual([...sql.matchAll(/GRANT EXECUTE ON FUNCTION (.+?) TO (\w+);/g)].map(m => [m[1], m[2]]),
+    [["app.j32_electricity_sync(uuid, uuid, text, uuid, uuid, text)", "service_role"]]);
+  const gateway = sql.slice(sql.indexOf("CREATE FUNCTION app.j32_electricity_sync"));
+  const order = ["app.b011_scope", "auth.uid()", "app.b056_member_paused", "app.b011_recheck", "app.b017_effective",
+    "'utility-post:'", "FOR UPDATE", "app.j32_flag_on(p_org, 'full_bill_v1')", "INSERT INTO app.j32_electricity_registrations"];
+  let at = 0;
+  for (const step of order) { const i = gateway.indexOf(step, at); assert.ok(i >= at, step); at = i + step.length; }
+  const guard = sql.slice(sql.indexOf("CREATE OR REPLACE FUNCTION app.j32_registration_append_only"), sql.indexOf("CREATE FUNCTION app.j32_electricity_withdraw"));
+  assert.match(guard, /TG_OP = 'DELETE'/);
+  assert.match(guard, /w\.tx_id = pg_catalog\.txid_current\(\)/);
+  assert.match(guard, /NOT EXISTS \(SELECT 1 FROM public\.invoice_lines/);
+  assert.doesNotMatch(sql, /\b(?:ALTER TABLE public|DROP |CREATE (?:OR REPLACE )?FUNCTION public|INSERT INTO public\.|UPDATE public\.|DELETE FROM public\.)/);
+  const ts = read("src/server/utility-posting.ts");
+  assert.match(ts, /for \(const line of fullBill\.status === "off" \? lines\.filter\(\(row\) => !frozen\.has\(row\.id\)\) : \[\]\)/,
+    "ON: no invoice posting from 確認登記電費; OFF: lines a complete bill billed are skipped");
+  assert.match(sql, /'status', 'off', 'frozen', v_frozen/);
+  assert.ok(ts.indexOf('syncElectricityRegistrations(client, session, runId, "release")') < ts.indexOf("await writeShares(client, session.orgId, runId"), "release before the lines change");
+  const voidAt = ts.indexOf("export async function voidUtilityRun");
+  assert.ok(ts.indexOf('syncElectricityRegistrations(client, session, runId, "void")', voidAt) < ts.indexOf("reversePostedLines(", voidAt), "void withdraws first");
+});

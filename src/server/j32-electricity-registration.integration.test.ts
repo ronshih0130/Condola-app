@@ -1,0 +1,277 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import { createProperty } from "./domain";
+import { FlowError } from "./errors";
+import { createLeaseFromForm } from "./lease-form";
+import { monthBounds } from "./money";
+import { scheduleHarness, ORG_ID, USERS, type Who } from "./r34-handover-schedule-fixtures";
+import type { Session } from "./types";
+import { confirmUtilityRun, currentUtilityPeriod, prepareUtilityRun, voidUtilityRun } from "./utility-posting";
+
+// J3 step 2 S2b (Q7, Q13): disposable database. The real 確認登記電費 / correction / void actions drive the
+// service-only registration gateway; the S1 planner and the S2a writer consume what it registers.
+const GATEWAY = "app.j32_electricity_sync(uuid,uuid,text,uuid,uuid,text)";
+const PRIVATE = [
+  "app.j32_withdrawal_append_only()",
+  "app.j32_registration_append_only()",
+  "app.j32_electricity_withdraw(uuid,text,uuid)",
+];
+const WITHDRAWALS = "app.j32_electricity_withdrawals";
+let h: Awaited<ReturnType<typeof scheduleHarness>>;
+const code = (expected: string) => (e: unknown) => (e as { code?: string }).code === expected;
+const flow = (key: string) => (e: unknown) => e instanceof FlowError && e.key === key;
+
+function staff(who: Who, role: string): Session {
+  return {
+    userId: USERS[who], sessionId: h.sessions[who], email: `${who}@songxin.demo`, name: who, kind: "staff",
+    role, orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null,
+  } as Session;
+}
+async function flags(full: boolean) {
+  for (const [key, on] of [["full_bill_v1", full], ["billing_previews", true], ["monthly_rent_posting", true]] as const) {
+    await h.db.query("UPDATE platform_settings SET value=jsonb_build_object('enabled',$2::boolean,'allowed_org_ids',jsonb_build_array($3::text)) WHERE key=$1", [key, on, ORG_ID]);
+    await h.db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,$3::boolean) WHERE id=$1", [ORG_ID, key, on]);
+  }
+}
+function form(fields: Record<string, string>) {
+  const data = new FormData();
+  for (const [k, v] of Object.entries(fields)) data.set(k, v);
+  return data;
+}
+type Fixture = { lease: string; room: string; vacant: string; unit: string; property: string; payer: string };
+async function fixture(admin: Session): Promise<Fixture> {
+  const stamp = randomUUID().slice(0, 8);
+  const period = currentUtilityPeriod();
+  const created = await createProperty(admin, {
+    name: `S2b 電費 ${stamp}`, city: "台北市", district: "信義區", street: `登記路${stamp}`, currency: "TWD",
+    ownerMode: "new", ownerName: "測試屋主", ownerPhone: "0912000333", ownerEmail: `owner.s2b.${stamp}@example.com`,
+    canViewTenantPhone: false, unitLabel: "5F", floor: "5", rentalMode: "by_room",
+    rooms: [{ label: "A", roomType: "suite", baseRentMajor: 10000 }, { label: "B", roomType: "suite", baseRentMajor: 8000 }],
+  });
+  const [room, vacant] = created.roomIds;
+  const lease = await createLeaseFromForm(admin, form({
+    tenantPhone: "0912345678", tenantEmail: `t.s2b.${stamp}@example.com`, lineUserId: "", startDate: period.start,
+    months: "12", rent: "10000", depositMonths: "2", depositReason: "", dueDay: "5", splitMethod: "even", billTotal: "",
+    usage: "", rate: "", overrideReason: "", roomId: room, tenantName: "登記租客",
+  }));
+  await h.db.query("UPDATE leases SET status='active', esign_status='fully_signed', signed_at=coalesce(signed_at,now()) WHERE id=$1", [lease.leaseId]);
+  await h.db.query("UPDATE rooms SET electricity_method='by_reading', rate_per_kwh=4 WHERE id=ANY($1::uuid[])", [[room, vacant]]);
+  const row = (await h.db.query(`SELECT r.unit_id::text unit, l.property_id::text property, lp.contact_id::text payer
+      FROM rooms r JOIN leases l ON l.id=$2 JOIN lease_parties lp ON lp.lease_id=l.id AND lp.role='primary' WHERE r.id=$1`, [room, lease.leaseId])).rows[0];
+  return { lease: lease.leaseId, room, vacant, unit: row.unit, property: row.property, payer: row.payer };
+}
+function input(f: Fixture, kwh: number, vacantKwh = 5) {
+  const period = currentUtilityPeriod();
+  return {
+    unitId: f.unit, periodStart: period.start, periodEnd: period.end, rateMajor: 4, totalKwh: null as number | null,
+    billTotalMajor: null as number | null, overrideReason: "",
+    readings: [{ spaceId: f.room, kwh }, { spaceId: f.vacant, kwh: vacantKwh }],
+  };
+}
+// The legacy path appends 電費 to a bill covering the period (as the utility-posting tests do).
+async function coveringInvoice(f: Fixture) {
+  const period = currentUtilityPeriod();
+  const id = (await h.db.query(`INSERT INTO invoices(org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,issue_date,due_date,period_start,period_end,status,source,created_by)
+    VALUES($1,$2,$3,$4,$5,'TWD',$6::date,$7::date,$6::date,$7::date,'open','recurring',$8) RETURNING id::text`,
+    [ORG_ID, f.property, f.lease, f.payer, `INV-S2B-${randomUUID().slice(0, 8)}`, period.start, period.end, USERS.admin])).rows[0].id as string;
+  await h.db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','rent',1,1000000,1000000)", [ORG_ID, id]);
+  return id;
+}
+type Registration = { id: string; run_id: string; allocation_line_id: string; amount_minor: string; period_start: string; period_end: string; calculation: Record<string, unknown> };
+async function registrations(f: Fixture): Promise<Registration[]> {
+  return (await h.db.query(`SELECT id::text, run_id::text, allocation_line_id::text, amount_minor::text, period_start::text, period_end::text, calculation
+    FROM app.j32_electricity_registrations WHERE lease_id=$1 ORDER BY registered_at, id`, [f.lease])).rows;
+}
+async function withdrawals(f: Fixture) {
+  return (await h.db.query(`SELECT registration_id::text, reason, (registration->>'amount_minor')::text amount, withdrawn_by::text
+    FROM app.j32_electricity_withdrawals WHERE lease_id=$1 ORDER BY withdrawn_at, id`, [f.lease])).rows as { registration_id: string; reason: string; amount: string; withdrawn_by: string }[];
+}
+async function utilityBillLines(f: Fixture) {
+  return Number((await h.db.query(`SELECT count(*)::int n FROM invoice_lines il JOIN invoices i ON i.id=il.invoice_id
+    WHERE i.lease_id=$1 AND il.allocation_line_id IS NOT NULL`, [f.lease])).rows[0].n);
+}
+async function postedPointers(runId: string) {
+  return Number((await h.db.query("SELECT count(*)::int n FROM utility_allocation_lines WHERE run_id=$1 AND posted_invoice_line_id IS NOT NULL", [runId])).rows[0].n);
+}
+async function runStatus(runId: string) {
+  return (await h.db.query("SELECT status::text s FROM utility_allocation_runs WHERE id=$1", [runId])).rows[0].s as string;
+}
+function nextMonth() {
+  const [y, m] = currentUtilityPeriod().start.split("-").map(Number);
+  return monthBounds(m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`).start;
+}
+async function previewRow(f: Fixture, month: string) {
+  const c = await h.begin("admin");
+  try {
+    const p = await h.call(c, "j32_full_bill_preview", [month]) as unknown as { status: string; rows?: { leaseId: string; state: string; digest: string | null; parts: { kind: string; state: string; amountMinor: string | null; sourceId: string | null }[] }[] };
+    assert.equal(p.status, "ready");
+    const r = p.rows?.find(r => r.leaseId === f.lease);
+    assert.ok(r, f.lease);
+    return r;
+  } finally { await h.close(c); }
+}
+async function sync(who: Who, runId: string, mode: string) {
+  const c = await h.begin(who);
+  try { return await h.call(c, "j32_electricity_sync", [runId, mode], who); }
+  finally { await h.close(c); }
+}
+
+test.before(async () => { h = await scheduleHarness(); });
+test.after(async () => { await h?.cleanup(); });
+
+test("J3.2 S2b: service-only gateway, private helpers, withdrawals RLS without grants", async () => {
+  for (const fn of [GATEWAY, ...PRIVATE]) {
+    for (const role of ["anon", "authenticated", "service_role"])
+      assert.equal((await h.db.query("SELECT has_function_privilege($1,$2,'EXECUTE') ok", [role, fn])).rows[0].ok, role === "service_role" && fn === GATEWAY, `${role} ${fn}`);
+    const p = (await h.db.query("SELECT prosecdef,proconfig FROM pg_proc WHERE oid=$1::regprocedure", [fn])).rows[0];
+    assert.deepEqual(p.proconfig, ["search_path=pg_catalog, pg_temp"], fn);
+  }
+  assert.equal((await h.db.query("SELECT relrowsecurity FROM pg_class WHERE oid=$1::regclass", [WITHDRAWALS])).rows[0].relrowsecurity, true);
+  for (const role of ["anon", "authenticated", "service_role"])
+    for (const priv of ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"])
+      assert.equal((await h.db.query("SELECT has_table_privilege($1,$2,$3) ok", [role, WITHDRAWALS, priv])).rows[0].ok, false, `${role} ${priv}`);
+});
+
+test("J3.2 S2b: full_bill_v1 OFF posts 電費 exactly as today and registers nothing", async () => {
+  await flags(false);
+  const admin = staff("admin", "admin");
+  const f = await fixture(admin);
+  const bill = await coveringInvoice(f);
+  const run = await prepareUtilityRun(admin, input(f, 10, 5));
+  const done = await confirmUtilityRun(admin, run.runId);
+  assert.ok(done.changed > 0);
+  assert.equal(await runStatus(run.runId), "posted");
+  assert.equal(await postedPointers(run.runId), 1);
+  assert.equal(Number((await h.db.query("SELECT count(*)::int n FROM invoice_lines WHERE invoice_id=$1 AND allocation_line_id IS NOT NULL AND amount_minor=4000", [bill])).rows[0].n), 1);
+  assert.deepEqual(await registrations(f), []);
+  // Correction and void of an OFF run keep today's behaviour and write no withdrawal.
+  await prepareUtilityRun(admin, input(f, 12, 5));
+  await confirmUtilityRun(admin, run.runId);
+  await voidUtilityRun(admin, run.runId, "S2b OFF");
+  assert.equal(await runStatus(run.runId), "void");
+  assert.deepEqual(await registrations(f), []);
+  assert.deepEqual(await withdrawals(f), []);
+});
+
+test("J3.2 S2b: ON, confirm registers the tenant line for the complete bill; correction and void withdraw it", async () => {
+  await flags(true);
+  try {
+    const admin = staff("admin", "admin");
+    const f = await fixture(admin);
+    const period = currentUtilityPeriod();
+    const run = await prepareUtilityRun(admin, input(f, 10, 5));
+    const done = await confirmUtilityRun(admin, run.runId);
+    assert.equal(done.changed, 2, "one registration plus the vacant room's landlord expense, posted as today");
+    assert.equal(await runStatus(run.runId), "posted");
+    assert.equal(await postedPointers(run.runId), 0, "nothing invoiced at confirm");
+    assert.equal(await utilityBillLines(f), 0);
+    const [g] = await registrations(f);
+    assert.equal((await registrations(f)).length, 1, "the vacant room is landlord-borne: not registered");
+    assert.equal(g.run_id, run.runId);
+    assert.equal(g.amount_minor, "4000");
+    assert.deepEqual([g.period_start, g.period_end], [period.start, period.end]);
+    assert.deepEqual(g.calculation, { kwh: "10", method: "by_reading", shared: false, unitPriceMinor: "400" });
+    const line = (await h.db.query("SELECT amount_minor::text a, lease_id::text l FROM utility_allocation_lines WHERE id=$1", [g.allocation_line_id])).rows[0];
+    assert.deepEqual(line, { a: "4000", l: f.lease });
+
+    // The registration is immutable; it leaves only through an audited withdrawal.
+    await assert.rejects(h.db.query("UPDATE app.j32_electricity_registrations SET amount_minor=1 WHERE id=$1", [g.id]), code("42501"));
+    await assert.rejects(h.db.query("DELETE FROM app.j32_electricity_registrations WHERE id=$1", [g.id]), code("42501"));
+
+    // A second confirm of the same lines keeps the registration.
+    assert.equal((await sync("admin", run.runId, "confirm") as unknown as { status: string; kept: number }).kept, 1);
+    assert.equal((await registrations(f))[0].id, g.id);
+
+    // The S1 planner shows it ready on next month's bill.
+    const month = nextMonth();
+    const row = await previewRow(f, month);
+    const part = row.parts.find(p => p.kind === "electricity");
+    assert.deepEqual([part?.state, part?.amountMinor], ["ready", "4000"], JSON.stringify(row));
+
+    // Correction (prepare again): the unbilled registration is withdrawn; confirm registers the corrected amount.
+    await prepareUtilityRun(admin, input(f, 12, 5));
+    assert.deepEqual(await registrations(f), []);
+    assert.deepEqual(await withdrawals(f), [{ registration_id: g.id, reason: "released", amount: "4000", withdrawn_by: USERS.admin }]);
+    await confirmUtilityRun(admin, run.runId);
+    const [g2] = await registrations(f);
+    assert.equal(g2.amount_minor, "4800");
+    assert.notEqual(g2.id, g.id);
+    assert.equal(await postedPointers(run.runId), 0);
+    const w = (await h.db.query(`SELECT id FROM ${WITHDRAWALS} WHERE registration_id=$1`, [g.id])).rows[0].id;
+    await assert.rejects(h.db.query(`UPDATE ${WITHDRAWALS} SET reason='corrected' WHERE id=$1`, [w]), code("42501"));
+    await assert.rejects(h.db.query(`DELETE FROM ${WITHDRAWALS} WHERE id=$1`, [w]), code("42501"));
+
+    // Void: the unbilled registration is withdrawn as run_void.
+    await voidUtilityRun(admin, run.runId, "S2b void");
+    assert.equal(await runStatus(run.runId), "void");
+    assert.deepEqual(await registrations(f), []);
+    assert.deepEqual((await withdrawals(f)).map(w => [w.registration_id, w.reason]), [[g.id, "released"], [g2.id, "run_void"]]);
+  } finally { await flags(false); }
+});
+
+test("J3.2 S2b: ON, billed 電費 cannot change or be voided; an unchanged correction confirms", async () => {
+  await flags(true);
+  try {
+    const admin = staff("admin", "admin");
+    const f = await fixture(admin);
+    const run = await prepareUtilityRun(admin, input(f, 10));
+    await confirmUtilityRun(admin, run.runId);
+    const [g] = await registrations(f);
+    const month = nextMonth();
+    const row = await previewRow(f, month);
+    assert.equal(row.state, "ready", JSON.stringify(row));
+    const c = await h.begin("admin");
+    let issued: { status: string; invoiceId?: string };
+    try {
+      issued = await h.call(c, "j32_full_bill_issue", [randomUUID(), f.lease, month, row.digest]) as unknown as { status: string; invoiceId?: string };
+      await c.query("COMMIT");
+    } finally { await h.close(c); }
+    assert.equal(issued.status, "created", JSON.stringify(issued));
+    assert.equal(Number((await h.db.query("SELECT count(*)::int n FROM invoice_lines WHERE invoice_id=$1 AND allocation_line_id=$2 AND amount_minor=4000", [issued.invoiceId, g.allocation_line_id])).rows[0].n), 1);
+    assert.equal(await postedPointers(run.runId), 1);
+    const before = (await h.db.query("SELECT (SELECT count(*) FROM invoice_lines)::int lines, (SELECT count(*) FROM ledger_transactions)::int tx")).rows[0];
+
+    await assert.rejects(voidUtilityRun(admin, run.runId, "S2b billed"), flow("errors.utilityState"));
+    assert.equal(await runStatus(run.runId), "posted");
+    // A correction that changes billed money: prepare keeps the billed registration, confirm refuses (Q13).
+    await prepareUtilityRun(admin, input(f, 12));
+    await assert.rejects(confirmUtilityRun(admin, run.runId), flow("errors.utilityState"));
+    // The same readings again: confirm keeps the billed registration and changes nothing.
+    await prepareUtilityRun(admin, input(f, 10));
+    await confirmUtilityRun(admin, run.runId);
+    assert.equal(await runStatus(run.runId), "posted");
+    assert.deepEqual((await registrations(f)).map(r => r.id), [g.id]);
+    assert.deepEqual(await withdrawals(f), []);
+    assert.deepEqual((await h.db.query("SELECT (SELECT count(*) FROM invoice_lines)::int lines, (SELECT count(*) FROM ledger_transactions)::int tx")).rows[0], before);
+    await assert.rejects(h.db.query("DELETE FROM app.j32_electricity_registrations WHERE id=$1", [g.id]), code("42501"));
+
+    // Kill switch: full_bill_v1 OFF again. The billed registered 電費 still cannot change or be voided (no silent
+    // reverse and repost); unchanged readings confirm as before.
+    await flags(false);
+    await prepareUtilityRun(admin, input(f, 12));
+    await assert.rejects(confirmUtilityRun(admin, run.runId), flow("errors.utilityState"));
+    await assert.rejects(voidUtilityRun(admin, run.runId, "S2b billed OFF"), flow("errors.utilityState"));
+    await prepareUtilityRun(admin, input(f, 10));
+    await confirmUtilityRun(admin, run.runId);
+    assert.equal(await runStatus(run.runId), "posted");
+    assert.deepEqual((await registrations(f)).map(r => r.id), [g.id]);
+    assert.deepEqual((await h.db.query("SELECT (SELECT count(*) FROM invoice_lines)::int lines, (SELECT count(*) FROM ledger_transactions)::int tx")).rows[0], before);
+  } finally { await flags(false); }
+});
+
+test("J3.2 S2b: gateway authority, mode and run checks", async () => {
+  await flags(true);
+  try {
+    const admin = staff("admin", "admin");
+    const f = await fixture(admin);
+    const run = await prepareUtilityRun(admin, input(f, 10));
+    for (const who of ["accountant", "maintenance", "tenant", "owner"] as Who[])
+      await assert.rejects(sync(who, run.runId, "confirm"), code("42501"), who);
+    await assert.rejects(confirmUtilityRun(staff("accountant", "accountant"), run.runId), flow("errors.forbidden"));
+    await assert.rejects(sync("admin", run.runId, "post"), code("22023"));
+    await assert.rejects(sync("admin", randomUUID(), "confirm"), code("P0002"));
+    assert.deepEqual(await registrations(f), []);
+    assert.equal(await runStatus(run.runId), "draft");
+  } finally { await flags(false); }
+});

@@ -26,7 +26,7 @@ export type SharedRecord = {
  * error propagates untouched and nothing else is sent: the transaction is aborted (any further statement would fail
  * with 25P02 and mask the real SQLSTATE), and SET LOCAL ends with it.
  */
-async function asService<T>(client: Pick<Client, "query">, fn: () => Promise<T>): Promise<T> {
+export async function asService<T>(client: Pick<Client, "query">, fn: () => Promise<T>): Promise<T> {
   const role = (await client.query<{ role: string }>("SELECT current_user AS role")).rows[0].role;
   await client.query("SET LOCAL ROLE service_role");
   const result = await fn();

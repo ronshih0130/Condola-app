@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261212110000_j32_electricity_registration.sql": {
+    addOnly: false,
+    reason: "J3 step 2 S2b / MGT-169-AC6 amended, Q7, Q13: private append-only RLS electricity withdrawal records, a private withdraw helper and the service-only registration gateway app.j32_electricity_sync (confirm registers instead of invoicing only when full_bill_v1 is ON, which is seeded OFF; release and void withdraw unbilled registrations). CREATE OR REPLACE of the S1 trigger function app.j32_registration_append_only (same signature, owner, ACL and search path) to admit only a DELETE recorded as a withdrawal in the same transaction and not consumed by any bill line. No other existing object, grant, policy or data changes; no outbound.",
+  },
   "supabase/migrations/20261212100000_j32_full_bill_issue.sql": {
     addOnly: true,
     reason: "J3 step 2 S2a / MGT-169-AC6 amended, AC7: private append-only RLS issue receipts (occurrences and commands), private helpers and the service-only complete-bill issue command behind billing_previews, monthly_rent_posting and full_bill_v1 (OFF). No existing object, grant, policy or data changes; no activation or outbound; nothing calls it yet.",
