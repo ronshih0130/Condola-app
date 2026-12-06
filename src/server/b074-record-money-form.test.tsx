@@ -74,7 +74,18 @@ test("MGT-143 mounted record money: methods, idempotency, retry, partial/full su
   assert.equal(await lease.isDisabled(), true);
   await retry.click(); await alert.waitFor();
   assert.deepEqual((await calls()).at(-1)!.body, uncertain, "exact replay");
-  // A definite refusal of that same payload releases the form; the next try is a new request.
+  // A generic refusal of the replay (e.g. a transient failure before the replay lookup) proves nothing: still frozen,
+  // and the next 「再試一次」 replays the same payload and id again (Codex astra review r2).
+  const sent = (await calls()).length;
+  await result({ ok: false, error: "errors.generic" }); await retry.click();
+  await page.waitForFunction(n => (window as unknown as Harness).calls.length === n + 1, sent);
+  await page.getByRole("button", { name: "再試一次" }).waitFor();
+  assert.deepEqual((await calls()).at(-1)!.body, uncertain);
+  assert.equal(await amount.isDisabled(), true, "still frozen after a refusal that proves nothing");
+  await result({ ok: false, error: "errors.forbidden" }); await retry.click(); await page.getByText("你沒有權限記錄收到的錢。").waitFor();
+  assert.deepEqual((await calls()).at(-1)!.body, uncertain);
+  assert.equal(await amount.isDisabled(), true);
+  // A refusal raised after the replay lookup (amountTooHigh) proves the attempt never landed: released, new request next.
   await result({ ok: false, error: "errors.amountTooHigh" }); await retry.click();
   await page.getByText("金額超過待收金額。").waitFor();
   assert.deepEqual((await calls()).at(-1)!.body, uncertain);

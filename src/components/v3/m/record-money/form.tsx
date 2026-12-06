@@ -25,6 +25,12 @@ function money(minor: number, currency: string) {
 
 type Payload = { leaseId: string; amountMajor: number; paidOn: string; method: "cash" | "bank_transfer"; last5: string; reference: string; requestId: string };
 
+/**
+ * Refusals that prove a request id never recorded money: errors.amount and errors.last5 depend only on the payload (the
+ * first try failed the same way), and errors.amountTooHigh is raised after the B-010 replay lookup in recordPayment.
+ */
+const PROVES_NOT_RECORDED = new Set(["errors.amount", "errors.last5", "errors.amountTooHigh"]);
+
 function errorLine(key: unknown) {
   return typeof key === "string" && Object.prototype.hasOwnProperty.call(c.errors, key)
     ? c.errors[key as keyof typeof c.errors] : c.fallback;
@@ -80,13 +86,17 @@ export function RecordMoneyForm({ choices, today, initialLeaseId, cancelHref, en
         setPending(payload); setError(c.fallback);
         return;
       }
-      setPending(null);
       if (result.ok !== true) {
-        // A definite refusal of exactly this payload: the writer rolled back (a replay of a landed request would have
-        // answered ok), so a corrected try is a new request; the same id with new values would be a digest conflict.
-        setError(errorLine(result.error)); setRequestId(crypto.randomUUID());
+        // A first try that is refused rolled back (with payment_results_v2 ON nothing runs after the commit), so a
+        // corrected try is a new request. A refused REPLAY of an uncertain attempt proves nothing landed only when the
+        // refusal comes from the payload itself or after the replay lookup (PROVES_NOT_RECORDED); anything else (e.g. a
+        // transient failure before the lookup) keeps the attempt pending and the inputs frozen (Codex astra review r2).
+        setError(errorLine(result.error));
+        if (pending && !PROVES_NOT_RECORDED.has(String(result.error))) { setPending(payload); return; }
+        setPending(null); setRequestId(crypto.randomUUID());
         return;
       }
+      setPending(null);
       const chosen = choices.find(choice => choice.leaseId === payload.leaseId) ?? lease;
       const minor = Math.round(payload.amountMajor * 100);
       setDone({ remainder: chosen.balanceMinor - minor, paid: chosen.paidMinor + minor, currency: chosen.currency });
