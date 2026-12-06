@@ -30,8 +30,8 @@ export function browserProof(request: Request): BrowserProof {
  if (!browser || !csrf || !/^[\w-]{43}$/.test(browser) || !/^[\w-]{43}$/.test(csrf)) rejectLine(403, "csrf");
  return { browser, csrf };
 }
-export function lineCookie(response: NextResponse, name: string, value: string, httpOnly = true) {
- response.cookies.set(name, value, { secure: true, httpOnly, sameSite: "lax", path: "/", maxAge: 300 });
+export function lineCookie(response: NextResponse, name: string, value: string, httpOnly = true, maxAge = 300) {
+ response.cookies.set(name, value, { secure: true, httpOnly, sameSite: "lax", path: "/", maxAge });
 }
 function response(body: unknown, status = 200, token?: string, scope?: { orgId: string; persona: LinePersona }) {
  const res = NextResponse.json(body, { status, headers: privateHeaders });
@@ -101,13 +101,17 @@ export function createLineHandlers(deps: { resolveSecret?: SecretResolver; excha
    csrfCheck(request, proof, b.csrf);
    const result = await createLineFlow({ ...b, purpose: b.purpose as "login" | "invite" | "bind" | "unlink",
     persona: b.persona as LinePersona, sessionToken: cookie(request, SESSION_COOKIE) }, proof);
-   return response({ flow: result.flow, expiresAt: result.expiresAt, liffUrl: buildLiffFlowPath(result.persona, result.flow, result.mode) }, 201);
+   const res = response({ flow: result.flow, expiresAt: result.expiresAt, liffUrl: buildLiffFlowPath(result.persona, result.flow, result.mode) }, 201);
+   if (result.cookieMaxAge) { lineCookie(res, LINE_BROWSER_COOKIE, proof.browser, true, result.cookieMaxAge); lineCookie(res, LINE_CSRF_COOKIE, proof.csrf, false, result.cookieMaxAge); }
+   return res;
   }),
   start: (request: Request) => lineResponse(async () => {
    envGate(); const url = new URL(request.url), proof = browserProof(request), handle = url.searchParams.get("flow") ?? "";
    const result = await startLineLogin(handle, proof, url.origin);
    const res = new NextResponse(null, { status: 302, headers: { ...privateHeaders, Location: result.url } });
-   lineCookie(res, LINE_FLOW_COOKIE, handle); lineCookie(res, LINE_PKCE_COOKIE, result.verifier); return res;
+   lineCookie(res, LINE_FLOW_COOKIE, handle, true, result.cookieMaxAge); lineCookie(res, LINE_PKCE_COOKIE, result.verifier, true, result.cookieMaxAge);
+   if (result.cookieMaxAge) { lineCookie(res, LINE_BROWSER_COOKIE, proof.browser, true, result.cookieMaxAge); lineCookie(res, LINE_CSRF_COOKIE, proof.csrf, false, result.cookieMaxAge); }
+   return res;
   }),
   callback: (request: Request) => lineResponse(async () => {
    envGate(); const url = new URL(request.url), proof = browserProof(request);
@@ -157,7 +161,9 @@ export function createLineHandlers(deps: { resolveSecret?: SecretResolver; excha
    envGate(); const b = await body(request), proof = browserProof(request);
    await lineTransaction(c => flowOn(c, b.flow ?? "", proof)); csrfCheck(request, proof, b.csrf);
    const result = await acceptLineLink({ ...b, flow: b.flow ?? "", ...auth(request, b) }, proof, resolve, meta(request), purpose);
-   return response(purpose === "bind" ? { linkId: result.linkId, status: result.status } : { next: result.next, linkId: result.linkId }, 200, result.token, result);
+   const res = response(purpose === "bind" ? { linkId: result.linkId, status: result.status } : { next: result.next, linkId: result.linkId }, 200, result.token, result);
+   if (result.joined) res.cookies.set("condola_line_joined", result.orgId, { secure: true, httpOnly: false, sameSite: "lax", path: "/", maxAge: 900 });
+   return res;
   });
  }
 }

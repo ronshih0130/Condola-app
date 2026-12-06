@@ -22,6 +22,10 @@ const added = {
     addOnly: true,
     reason: "J3 step 2 S1 / MGT-169-AC6 amended: seed full_bill_v1 OFF, add private append-only RLS electricity registration snapshots and private SQL planner helpers, plus service-only read-only preview gateway. No existing object, grant, policy or data changes; no activation or outbound.",
   },
+  "supabase/migrations/20261213090000_plt59_line_join.sql": {
+    addOnly: true,
+    reason: "PLT-59 PR 1 / AC0/AC7, CoS 12/06 guard: registers only the default-OFF plt59_line_join platform setting with exactly enabled=false and allowed_org_ids=[], no expires_at, ON CONFLICT DO NOTHING. Missing expiry fails closed even if enabled alone is flipped; activation must write enabled, allowed_org_ids and a future expires_at together. No existing-row rewrite, schema, constraint, privilege, flag activation or outbound change. Ordered after J3.2 S1 20261212090000_j32_full_bill_plan.sql.",
+  },
   "supabase/migrations/20261207090000_b119_proxy_evidence.sql": {
     addOnly: false,
     reason: "B-119 B2 / MGT-152-AC4-AC5, CoS 12/05: a new private bucket and private upload-intent table for the optional proxy-acceptance screenshot, a new FK and partial unique index on the B1 event file column, widened storage-GC tombstone path/reason checks, and a replacement of the B1 proxy-acceptance command that adds an optional defaulted file argument (B1 calls and replays unchanged). No backfill, no flag activation, no outbound delivery.",
