@@ -16,7 +16,7 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 const added = {
   "supabase/migrations/20261213090000_plt59_line_join.sql": {
     addOnly: true,
-    reason: "PLT-59 PR 1 / AC0/AC7, CoS 12/06 guard: registers only the default-OFF plt59_line_join platform setting with an empty org allowlist and expiry, ON CONFLICT DO NOTHING. No existing-row rewrite, schema, constraint, privilege, flag activation or outbound change. Ordered after J3.2 S1 20261212090000_j32_full_bill_plan.sql.",
+    reason: "PLT-59 PR 1 / AC0/AC7, CoS 12/06 guard: registers only the default-OFF plt59_line_join platform setting with exactly enabled=false and allowed_org_ids=[], no expires_at, ON CONFLICT DO NOTHING. Missing expiry fails closed even if enabled alone is flipped; activation must write enabled, allowed_org_ids and a future expires_at together. No existing-row rewrite, schema, constraint, privilege, flag activation or outbound change. Ordered after J3.2 S1 20261212090000_j32_full_bill_plan.sql.",
   },
   "supabase/migrations/20261207090000_b119_proxy_evidence.sql": {
     addOnly: false,

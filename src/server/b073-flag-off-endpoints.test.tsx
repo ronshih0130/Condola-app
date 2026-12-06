@@ -2680,7 +2680,17 @@ test("PLT-59 AC0/AC7 flag registry: additive invite behavior is OFF; existing LI
   assert.equal(await lineJoinEnabledOn(db, "org"), false);
   assert.equal(inviteFlowSeconds("invite", "tenant", false), 300);
   assert.match(read("ops/flags.yaml"), /^  plt59_line_join:$/m);
-  assert.match(read("supabase/migrations/20261213090000_plt59_line_join.sql"), /"enabled":false,"allowed_org_ids":\[\]/);
+  const migration = read("supabase/migrations/20261213090000_plt59_line_join.sql");
+  const match = migration.match(/VALUES\s*\('plt59_line_join','([^']+)'::jsonb\)/);
+  assert.ok(match);
+  const seed = JSON.parse(match[1]);
+  assert.deepEqual(seed, { enabled: false, allowed_org_ids: [] });
+  assert.equal(Object.hasOwn(seed, "expires_at"), false);
+  assert.match(migration, /ON CONFLICT\(key\) DO NOTHING;/);
+  for (const value of [seed, { ...seed, enabled: true }]) {
+    const seededDb = { query: async () => ({ rows: [{ value }] }) } as unknown as import("pg").Client;
+    assert.equal(await lineJoinEnabledOn(seededDb, ORG), false);
+  }
   const scripts = JSON.parse(read("package.json")).scripts;
   assert.ok(scripts["test:unit"].includes("src/server/line/invite-join-ui.test.ts"));
   assert.ok(scripts["test:rls"].includes("src/server/plt59-line-join.integration.test.ts"));

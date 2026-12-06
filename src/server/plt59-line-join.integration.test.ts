@@ -12,6 +12,7 @@ import { lineHash } from "./line/login-token";
 import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE } from "./line/login-routes";
 import { randomProof } from "./line/login-link";
 import { createLiffBootstrap } from "./line/bootstrap";
+import { lineJoinEnabledOn } from "./line/invite-join";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const origin = "https://app.condola.app", previousEnv = { ...process.env };
@@ -21,6 +22,7 @@ const secret = randomBytes(32).toString("hex"), pepper = randomBytes(32).toStrin
 const sub = `U${randomBytes(16).toString("hex")}`;
 const handlers = createLineHandlers({ resolveSecret: async () => ({ secret, identityPepper: pepper, destination: "plt59-local" }) });
 let db: Client, clone: Awaited<ReturnType<typeof cloneTestDatabase>>, channel: string, contact: string, lease: string, browser: string, csrf: string;
+let seededFlag: { enabled: boolean; allowed_org_ids: string[] };
 function jwt(subject = sub) {
  const now = Math.floor(Date.now() / 1000);
  const raw = [{ alg: "HS256", typ: "JWT" }, { iss: "https://access.line.me", aud: "plt59-local", sub: subject, iat: now - 1, exp: now + 300 }]
@@ -65,6 +67,11 @@ async function pending(id: string) { assert.equal((await db.query("SELECT status
 
 test.before(async () => {
  clone = await cloneTestDatabase(); db = new Client({ connectionString: process.env.DATABASE_URL }); await db.connect();
+ // resetAndSeed preserves platform_settings; inspect the migration seed before any flag mutation.
+ seededFlag = (await db.query("SELECT value FROM platform_settings WHERE key='plt59_line_join'")).rows[0]?.value;
+ assert.deepEqual(seededFlag, { enabled: false, allowed_org_ids: [] });
+ assert.equal(Object.hasOwn(seededFlag, "expires_at"), false);
+ assert.equal(await lineJoinEnabledOn(db, ORG_ID), false);
  globalThis.fetch = async () => { throw new Error("PLT-59 external HTTP forbidden"); };
 });
 test.beforeEach(async () => {
@@ -87,6 +94,14 @@ test.after(async () => {
  globalThis.fetch = originalFetch; await db?.end(); await clone?.cleanup();
  for (const key of ["DEMO_MODE", "ID_DOC_ENCRYPTION_KEY", "LINE_PLATFORM_ENABLED"]) {
   if (previousEnv[key] === undefined) delete process.env[key]; else process.env[key] = previousEnv[key];
+ }
+});
+
+test("PLT-59 AC0/AC7: seeded flag stays OFF without expiry even with enabled and org override ON", async () => {
+ // beforeEach enabled the org override; the second case isolates missing expiry from the allowlist.
+ for (const value of [{ ...seededFlag, enabled: true }, { ...seededFlag, enabled: true, allowed_org_ids: [ORG_ID] }]) {
+  await db.query("UPDATE platform_settings SET value=$1 WHERE key='plt59_line_join'", [JSON.stringify(value)]);
+  assert.equal(await lineJoinEnabledOn(db, ORG_ID), false);
  }
 });
 

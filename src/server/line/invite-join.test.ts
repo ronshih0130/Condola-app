@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import type { Client } from "pg";
 import type { LineFlow } from "./login-link";
@@ -52,6 +53,30 @@ test("PLT-59 flag is strict default OFF, including malformed metadata and org ov
   for (const value of [undefined, {}, { ...valid, enabled: "true" }, { ...valid, allowed_org_ids: [] }, { ...valid, expires_at: "bad" }, { ...valid, expires_at: "2026-01-01T00:00:00Z" }, valid]) {
    const db = { query: async (sql: string) => ({ rows: sql.includes("platform_settings") ? [{ value }] : [{ enabled: true }] }) } as unknown as Client;
    assert.equal(await lineJoinEnabledOn(db, org), value === valid);
+  }
+ } finally { Date.now = now; }
+});
+
+test("PLT-59 AC0/AC7: exact migration seed has no expiry and cannot activate by flipping enabled", async () => {
+ const migration = readFileSync("supabase/migrations/20261213090000_plt59_line_join.sql", "utf8");
+ const match = migration.match(/VALUES\s*\('plt59_line_join','([^']+)'::jsonb\)/);
+ assert.ok(match);
+ const seed = JSON.parse(match[1]);
+ assert.deepEqual(seed, { enabled: false, allowed_org_ids: [] });
+ assert.equal(Object.hasOwn(seed, "expires_at"), false);
+ assert.match(migration, /ON CONFLICT\(key\) DO NOTHING;/);
+ const org = "11111111-1111-1111-1111-111111111111";
+ const now = Date.now; Date.now = () => Date.parse("2026-12-06T00:00:00Z");
+ try {
+  // The populated allowlist case isolates the missing-expiry guard.
+  for (const value of [seed, { ...seed, enabled: true }, { ...seed, enabled: true, allowed_org_ids: [org] }]) {
+   const calls: string[] = [];
+   const db = { query: async (sql: string) => {
+    calls.push(sql);
+    return { rows: sql.includes("platform_settings") ? [{ value }] : [{ enabled: true }] };
+   } } as unknown as Client;
+   assert.equal(await lineJoinEnabledOn(db, org), false);
+   assert.deepEqual(calls, ["SELECT value FROM platform_settings WHERE key='plt59_line_join' FOR SHARE"]);
   }
  } finally { Date.now = now; }
 });
