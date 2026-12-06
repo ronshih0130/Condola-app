@@ -346,6 +346,9 @@ type PageState = { account?: boolean; v3: boolean; leases: unknown[]; leaseId: s
 function pageMocks(state: PageState, calls: unknown[] = []) {
   const read = <T,>(name: string, value: T) => async (...args: unknown[]) => { calls.push([name, ...args.map(a => typeof a === "object" && a && "orgId" in a ? "session" : a)]); return value; };
   return {
+    // PLT-59 OFF: no informational join flash; existing render/read assertions stay unchanged.
+    "next/headers": { cookies: async () => ({ get: () => undefined }) },
+    "@/components/line-join-notice": { LineJoinNotice: () => null },
     "@/components/notification-center-entry": { NotificationCenterEntry: stub("notification-entry") },
     "@/components/handover-entry": { HandoverEntry: stub("handover-entry") },
     "@/server/consent-gate": { requireCurrentConsent: read("consent", undefined) },

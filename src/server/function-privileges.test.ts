@@ -1106,3 +1106,36 @@ test('B-135(b) custodian settings: private history, admin command service-only, 
  for(const m of sql.matchAll(/CREATE FUNCTION app\.b135b?_\w+[\s\S]*?\$\$;/g)) assert.match(m[0],/SET search_path=pg_catalog,pg_temp/);
  assert.doesNotMatch(sql,/GRANT [^;]* TO (authenticated|anon)/);
 });
+
+test("J3.2 S1: private planner and append-only snapshot, one read-only service gateway, flag OFF", () => {
+  const sql = read("supabase/migrations/20261212090000_j32_full_bill_plan.sql");
+  assert.deepEqual([...sql.matchAll(/CREATE FUNCTION app\.(\w+)/g)].map(m => m[1]),
+    ["j32_registration_append_only", "j32_flag_on", "j32_full_bill_plan", "j32_plan_row", "j32_full_bill_preview"]);
+  for (const body of sql.split("CREATE FUNCTION").slice(1))
+    assert.match(body, /SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS/);
+  assert.match(sql, /'full_bill_v1', '\{"enabled":false,"allowed_org_ids":\[\]\}'::jsonb/);
+  assert.match(sql, /ON CONFLICT \(key\) DO NOTHING/);
+  assert.match(sql, /ALTER TABLE app\.j32_electricity_registrations ENABLE ROW LEVEL SECURITY/);
+  assert.match(sql, /REVOKE ALL ON app\.j32_electricity_registrations FROM PUBLIC, anon, authenticated, service_role/);
+  const compact = sql.replace(/\s+/g, "");
+  const signatures = [
+    "j32_registration_append_only()", "j32_flag_on(uuid,text)", "j32_full_bill_plan(uuid,uuid,date,date)",
+    "j32_plan_row(uuid,date,uuid,uuid,text,text,text,text,text,date,date,boolean,date,date,jsonb,numeric,uuid[],boolean,uuid,date,text)",
+    "j32_full_bill_preview(uuid,uuid,text,uuid,date)",
+  ];
+  for (const signature of signatures) {
+    assert.ok(compact.includes("app." + signature), signature);
+    assert.ok(read("scripts/check-function-privileges.sh").includes("app." + signature), signature);
+  }
+  assert.match(compact, /REVOKEALLONFUNCTIONapp\.j32_registration_append_only\(\)FROMPUBLIC,anon,authenticated,service_role;/);
+  assert.match(compact, /REVOKEALLONFUNCTIONapp\.j32_flag_on\(uuid,text\),app\.j32_full_bill_plan\(uuid,uuid,date,date\),app\.j32_plan_row\([^;]+\),app\.j32_full_bill_preview\(uuid,uuid,text,uuid,date\)FROMPUBLIC,anon,authenticated,service_role;/);
+  assert.deepEqual([...sql.matchAll(/GRANT EXECUTE ON FUNCTION (.+?) TO (\w+);/g)].map(m => [m[1], m[2]]),
+    [["app.j32_full_bill_preview(uuid, uuid, text, uuid, date)", "service_role"]]);
+  const gateway = sql.slice(sql.indexOf("CREATE FUNCTION app.j32_full_bill_preview"));
+  const checks = ["app.b011_scope", "auth.uid()", "app.b056_member_paused", "app.b011_recheck", "app.b017_effective",
+    "app.j32_flag_on(p_org, 'billing_previews')", "app.j32_flag_on(p_org, 'full_bill_v1')", "FROM public.leases"];
+  for (let i = 1; i < checks.length; i++) assert.ok(gateway.indexOf(checks[i]) > gateway.indexOf(checks[i-1]), checks[i]);
+  const planner = sql.slice(sql.indexOf("CREATE FUNCTION app.j32_full_bill_plan"), sql.indexOf("CREATE FUNCTION app.j32_plan_row"));
+  assert.doesNotMatch(planner + gateway, /\b(?:INSERT INTO|UPDATE\s+(?:public|app)\.|DELETE FROM|FOR (?:UPDATE|SHARE)|pg_advisory_xact_lock)\b/i);
+  assert.match(read("ops/flags.yaml"), /\n  full_bill_v1:\n    owner: Ron\n[\s\S]*?default: false/);
+});

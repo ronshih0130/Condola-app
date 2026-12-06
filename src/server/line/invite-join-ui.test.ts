@@ -1,0 +1,107 @@
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
+import { LineJoinNotice } from "../../components/line-join-notice";
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import { inviteJoinPanel } from "./invite-join-panel";
+import { lineEntryPanel } from "./entry";
+const script = readFileSync("public/line-bootstrap.js", "utf8");
+test("PLT-59 AC7: approved R38 card has identity, consent and solid LINE join, no password/code", () => {
+ const html = inviteJoinPanel({ verified: true, joinWithoutCredentials: true, company: "安居物業", joinIdentity: "信義路 2 樓" }, "zh-TW")!;
+ for (const copy of ["安居物業邀請你加入租多啦", "身分", "租客・信義路 2 樓", "加入後用這個 LINE 登入，通知也會傳到這個 LINE。", "用 LINE 加入"]) assert.ok(html.includes(copy), copy);
+ assert.match(html, /type="checkbox" name="consent" required/);
+ assert.match(html, /class="inv-v3-btn pri"/);
+ assert.doesNotMatch(html, /name="password"|name="secondFactor"|驗證碼|type="password"/);
+ assert.ok(inviteJoinPanel({ verified: true, joinWithoutCredentials: true, company: '<script>alert("x")</script>' }, "zh-TW")!.includes("&lt;script&gt;"));
+});
+test("PLT-59 AC0: unverified NEW/EXISTING render identically; OFF and EXISTING keep v2 form", () => {
+ const base = { unified: true as const, liffId: "liff", orgId: "org", persona: "tenant" as const, csrf: "csrf", flow: "flow", purpose: "invite", company: "公司" };
+ assert.equal(lineEntryPanel({ ...base, verified: false, joinWithoutCredentials: true }, "zh-TW"), lineEntryPanel({ ...base, verified: false, joinWithoutCredentials: false }, "zh-TW"));
+ for (const config of [base, { ...base, verified: true, lineJoin: true as const, joinWithoutCredentials: false }]) {
+  const html = lineEntryPanel(config, "zh-TW");
+  assert.match(html, /name="password"/); assert.match(html, /name="secondFactor"/); assert.doesNotMatch(html, /plt59-line-new/);
+ }
+});
+test("PLT-59 AC7: verified OAuth joins without absent inputs, still requires explicit consent", async () => {
+ const calls: { path: string; body: Record<string, unknown> }[] = [], next: string[] = [];
+ const form = { elements: { consent: { checked: false } }, onsubmit: undefined as undefined | ((e: { preventDefault(): void }) => Promise<void>) };
+ const nodes: Record<string, unknown> = {
+  "line-bootstrap": { textContent: JSON.stringify({ persona: "tenant", purpose: "invite", flow: "opaque", csrf: "proof", verified: true, lineJoin: true, joinWithoutCredentials: true }) },
+  "line-confirm": form, "line-submit": { disabled: true }, "line-status": { hidden: true },
+ };
+ await runInNewContext(script, { document: { getElementById: (id: string) => nodes[id] }, window: {}, location: { assign: (path: string) => next.push(path) },
+  fetch: async (path: string, options: { body?: string }) => { calls.push({ path, body: options.body ? JSON.parse(options.body) : {} }); return { ok: true, json: async () => ({ next: "/t" }) }; } });
+ await form.onsubmit!({ preventDefault() {} }); assert.equal(calls.length, 0);
+ form.elements.consent.checked = true;
+ await form.onsubmit!({ preventDefault() {} });
+ assert.deepEqual(calls, [{ path: "/api/line/invites/accept", body: { flow: "opaque", consentTextKey: "line.binding.v1", csrf: "proof" } }, { path: "/api/line/links", body: {} }]);
+ assert.deepEqual(next, ["/t"]);
+});
+test("PLT-59 AC0: LIFF verifies flow before reloading a branch; token never enters navigation", async () => {
+ const calls: { path: string; body: Record<string, unknown> }[] = [], next: string[] = [];
+ const config = { persona: "tenant", purpose: "invite", flow: "opaque", csrf: "proof", verified: false, lineJoin: true };
+ await runInNewContext(script, { document: { getElementById: (id: string) => id === "line-bootstrap" ? { textContent: JSON.stringify(config) } : {} },
+  window: { liff: { init: async () => {}, isLoggedIn: () => true, getIDToken: () => "ephemeral-test-token" } }, history: { replaceState() {} },
+  location: { pathname: "/t/liff", assign: (path: string) => next.push(path) },
+  fetch: async (path: string, options: { body: string }) => { calls.push({ path, body: JSON.parse(options.body) }); return { ok: true, json: async () => ({ action: "account_required" }) }; } });
+ assert.deepEqual(calls, [{ path: "/api/line/session", body: { flow: "opaque", idToken: "ephemeral-test-token", csrf: "proof" } }]);
+ assert.deepEqual(next, ["/t/liff?flow=opaque"]);
+});
+
+test("PLT-59 AC7 hub #324: R38 consent enables join only while ticked, for legacy and unified entry", async () => {
+ const html = inviteJoinPanel({ verified: true, joinWithoutCredentials: true }, "zh-TW")!;
+ assert.doesNotMatch(html.match(/<input[^>]*name="consent"[^>]*>/)![0], /\bchecked\b/);
+ assert.match(html, /<button[^>]*id="line-submit"[^>]*\bdisabled\b/);
+ for (const unified of [false, true]) {
+  const calls: string[] = [];
+  const consent = { checked: false, onchange: undefined as undefined | (() => void) };
+  const form = { elements: { consent }, onsubmit: undefined as undefined | ((e: { preventDefault(): void }) => Promise<void>) };
+  const submit = { disabled: true };
+  const nodes: Record<string, unknown> = { "line-confirm": form, "line-submit": submit, "line-status": { hidden: true } };
+  const context = { document: { getElementById: (id: string) => nodes[id] }, window: {},
+   location: { assign() {} }, fetch: async (path: string) => { calls.push(path); return { ok: true, json: async () => ({ next: "/t" }) }; } };
+  // Both entry renderers invoke this shared portal handler after installing the server card.
+  await runInNewContext(script + `\nrunLinePortal(${JSON.stringify({ persona: "tenant", purpose: "invite", verified: true, lineJoin: true, joinWithoutCredentials: true, unified, flow: "opaque", csrf: "proof" })}, null);`, context);
+  assert.equal(submit.disabled, true, "initial unchecked card must stay disabled");
+  await form.onsubmit!({ preventDefault() {} });
+  assert.equal(consent.checked, false, "submitting is not consent");
+  assert.deepEqual(calls, []);
+  consent.checked = true; consent.onchange!();
+  assert.equal(submit.disabled, false);
+  consent.checked = false; consent.onchange!();
+  assert.equal(submit.disabled, true, "revoking consent disables join again");
+  await form.onsubmit!({ preventDefault() {} });
+  assert.deepEqual(calls, []);
+  consent.checked = true; consent.onchange!();
+  await form.onsubmit!({ preventDefault() {} });
+  assert.deepEqual(calls, ["/api/line/invites/accept", "/api/line/links"]);
+ }
+});
+
+test("PLT-59 AC7: tenant home renders the approved joined message only for its authenticated org", async () => {
+ const source = readFileSync("src/app/t/page.tsx", "utf8");
+ const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } }).outputText;
+ const company = "安居物業";
+ for (const flash of [undefined, "foreign-org", "org"]) {
+  const mocks: Record<string, unknown> = {
+   "next/headers": { cookies: async () => ({ get: () => flash ? { value: flash } : undefined }) },
+   "@/components/line-join-notice": { LineJoinNotice },
+   "@/server/consent-gate": { requireCurrentConsent: async () => {} },
+   "@/server/session": { getSession: async () => ({ orgId: "org", locale: "zh-TW", leaseId: "lease" }) },
+   "@/server/brand-v2": { brandV2EnabledForOrg: async () => true },
+   "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
+   "@/i18n": { makeT: () => (key: string) => key },
+   "@/server/tenant-account": { tenantAccountEntryAllowed: async () => false },
+   "@/server/queries": { tenantLeases: async () => [{ lease_id: "lease", firm_name: company }] },
+   "@/components/v3/tenant/home-route": { TenantHomeV3Route: () => React.createElement("main", null, "首頁") },
+  };
+  const exports: { default?: () => Promise<React.ReactNode> } = {};
+  new Function("require", "exports", "React", code)((name: string) => mocks[name] ?? {}, exports, React);
+  const html = renderToStaticMarkup(await exports.default!());
+  assert.equal(html.includes("已加入安居物業"), flash === "org");
+  assert.ok(html.includes("首頁"));
+ }
+});
