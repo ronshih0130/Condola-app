@@ -257,6 +257,36 @@ test("MGT-152-AC6: a job that moved on is refused 'rejected_state' (decided, rea
   assert.equal((await recordProxyAcceptance(staff.manager!, input(f, { jobId: randomUUID() }))).status, "rejected_state");
 });
 
+test("context read (Gemini MINOR 2): eligible only for the open job; moved-on is not eligible; other actors and orgs read nothing", async () => {
+  const f = await fixture({ scheduledOn: "2026-12-10" });
+  const ctx = await loadProxyAcceptanceContext(staff.manager!, f.ticket);
+  assert.deepEqual(ctx, { eligible: true, jobId: f.job, vendorName: "B-119 vendor", scheduledOn: "2026-12-10" });
+  for (const role of ["accountant", "maintenance"] as const) assert.equal(await loadProxyAcceptanceContext(staff[role]!, f.ticket), null, role);
+  const owner: Session = { ...staffSession(USERS.owner, "admin", await sessionRow(USERS.owner)), kind: "owner", role: null } as unknown as Session;
+  assert.equal(await loadProxyAcceptanceContext(owner, f.ticket), null, "owner");
+  const other = await fixture({ org: ORG2_ID });
+  assert.equal(await loadProxyAcceptanceContext(staff.admin!, other.ticket), null, "another organization's ticket");
+  await decideVendorCase(f.token, { requestId: randomUUID(), decision: "accepted", agreedOn: null, reason: null });
+  assert.deepEqual(await loadProxyAcceptanceContext(staff.manager!, f.ticket), { eligible: false }, "vendor already accepted");
+  const closed = await fixture();
+  await db.query("UPDATE public.maintenance_tickets SET status='closed',closed_at=now() WHERE id=$1", [closed.ticket]);
+  assert.deepEqual(await loadProxyAcceptanceContext(staff.manager!, closed.ticket), { eligible: false }, "closed");
+});
+
+test("another real ticket's job id is refused; a replay after the ticket closed still returns the first answer", async () => {
+  const a = await fixture(), b = await fixture();
+  assert.equal((await recordProxyAcceptance(staff.admin!, input(a, { jobId: b.job }))).status, "rejected_state");
+  assert.equal(await events(a) + await events(b), 0);
+  const first = input(a);
+  const recorded = await recordProxyAcceptance(staff.admin!, first);
+  assert.equal(recorded.status, "recorded");
+  await db.query("UPDATE public.maintenance_tickets SET status='closed',closed_at=now() WHERE id=$1", [a.ticket]);
+  const again = await recordProxyAcceptance(staff.admin!, first);
+  assert.deepEqual(again, { ...recorded, replayed: true });
+  assert.equal(await events(a), 1);
+  assert.equal(await audits(a), 1);
+});
+
 test("MGT-152-AC6 replay: the same request returns its first answer (one event, one audit row), even after the vendor declined; another payload conflicts", async () => {
   const f = await fixture();
   const first = input(f, { note: "LINE 上說好了" });

@@ -117,7 +117,7 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 $$;
 REVOKE ALL ON FUNCTION app.b119_enabled(uuid,boolean) FROM PUBLIC,anon,authenticated,service_role;
 
--- Shared staff admission + locks for the command and the read. Lock order (as b095_staff_record_phone): the four
+-- Shared staff admission + locks for the command and the read. Lock order (as b095_staff_record_phone): the three
 -- switch rows, the organization, the ticket (FOR UPDATE when p_write), its jobs by id, their decisions; then the
 -- live session/membership (b026_account_staff, NOWAIT) and the effective tickets.update. Raises 42501 for anything
 -- not admitted; never writes.

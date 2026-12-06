@@ -1061,7 +1061,7 @@ BEGIN
   THEN RAISE EXCEPTION 'B118 privilege mismatch: %',role_name; END IF;
  END LOOP;
 END $b118$;
--- B-119 slice B1 (R8-ON-BEHALF): two service-only gateways (the writer pins lock_timeout=3s), five internal helpers
+-- B-119 slice B1 (R8-ON-BEHALF): two service-only gateways (the writer pins lock_timeout=3s), four internal helpers
 -- with no role EXECUTE (the trigger function included), both private tables revoked with RLS on. The replaced
 -- app.b105_vendor_decide keeps its B-105 config and grants (checked by the B-105 block above).
 DO $b119_proxy$

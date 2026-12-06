@@ -101,7 +101,9 @@ export async function loadProxyAcceptanceContext(session: Session, ticketId: str
     }
     throw new Error("b119: malformed context answer");
   } catch (error) {
-    if (error instanceof FlowError || sqlState(error) === "42501") return null;
+    // A refused actor, or a busy session/membership row (Gemini MINOR 3): show nothing rather than fail the page.
+    const code = sqlState(error);
+    if (error instanceof FlowError || code === "42501" || (code && BUSY_CODES.has(code))) return null;
     throw error;
   }
 }
