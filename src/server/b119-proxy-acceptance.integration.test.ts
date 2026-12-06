@@ -260,7 +260,8 @@ test("MGT-152-AC6: a job that moved on is refused 'rejected_state' (decided, rea
 test("context read (Gemini MINOR 2): eligible only for the open job; moved-on is not eligible; other actors and orgs read nothing", async () => {
   const f = await fixture({ scheduledOn: "2026-12-10" });
   const ctx = await loadProxyAcceptanceContext(staff.manager!, f.ticket);
-  assert.deepEqual(ctx, { eligible: true, jobId: f.job, vendorName: "B-119 vendor", scheduledOn: "2026-12-10" });
+  const contactName = (await db.query("SELECT display_name FROM public.contacts WHERE id=$1", [f.contact])).rows[0].display_name;
+  assert.deepEqual(ctx, { eligible: true, jobId: f.job, vendorName: contactName, scheduledOn: "2026-12-10" }, "the vendor contact's current name");
   for (const role of ["accountant", "maintenance"] as const) assert.equal(await loadProxyAcceptanceContext(staff[role]!, f.ticket), null, role);
   const owner: Session = { ...staffSession(USERS.owner, "admin", await sessionRow(USERS.owner)), kind: "owner", role: null } as unknown as Session;
   assert.equal(await loadProxyAcceptanceContext(owner, f.ticket), null, "owner");
