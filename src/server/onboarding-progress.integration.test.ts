@@ -43,12 +43,12 @@ async function fixture() {
     await db.query(`INSERT INTO units(id,org_id,property_id,label) VALUES($1,$2,$3,'B046')`, [unit, org, property]);
     return { property, unit };
   }
-  async function tenant(space: Awaited<ReturnType<typeof unit>>, status = "active") {
+  async function tenant(space: Awaited<ReturnType<typeof unit>>, status = "active", start = "2026-01-01") {
     const user = randomUUID(), contact = randomUUID(), lease = randomUUID(), invitation = randomUUID();
     await db.query(`INSERT INTO auth.users(id,email) VALUES($1,$2)`, [user, `${user}@example.test`]);
     await db.query(`INSERT INTO contacts(id,org_id,user_id,is_tenant,display_name) VALUES($1,$2,$3,true,'B046')`, [contact, org, user]);
     await db.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,status,start_date,currency,rent_amount_minor)
-      VALUES($1,$2,$3,$4,$4,$5::lease_status,'2026-01-01','TWD',100)`, [lease, org, space.property, space.unit, status]);
+      VALUES($1,$2,$3,$4,$4,$5::lease_status,$6::date,'TWD',100)`, [lease, org, space.property, space.unit, status, start]);
     const party = (await db.query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary') RETURNING id`, [org, lease, contact])).rows[0].id as string;
     await db.query(`INSERT INTO invitations(id,org_id,kind,contact_id,lease_id,code_hash,expires_at)
       VALUES($1,$2,'tenant',$3,$4,$5,now()+interval '1 day')`, [invitation, org, contact, lease, randomUUID()]);
@@ -159,18 +159,18 @@ test("MGT-54-AC3/AC4/AC5 MGT-56-AC8: flags, allowlist, roles, native session val
   await assert.rejects(f.read());
 });
 
-test("MGT-54-AC6/AC7 MGT-55-AC4/AC5 MGT-56-AC9/AC10: invitation routes and B-040 binding fallback", async () => {
+test("MGT-54-AC6/AC7 MGT-55-AC4/AC5 MGT-56-AC9/AC10: lease invitation routes; unit binding does not complete step 3", async () => {
   const f = await fixture(); await f.allow(); await f.company();
   const space = await f.unit();
   let p = await f.read(); assert.equal(p.inviteMode, "no_lease"); assert.equal(p.inviteHref, "/m/leases/new");
   const tenant = await f.tenant(space);
   p = await f.read(); assert.equal(p.inviteMode, "lease"); assert.equal(p.inviteHref, `/m/leases/${tenant.lease}`);
-  await f.tenant(space, "draft"); assert.equal((await f.read()).inviteHref, "/m/leases");
+  const draft = await f.tenant(space, "draft", "2026-02-01"); assert.equal((await f.read()).inviteHref, "/m/leases");
   await db.query(`INSERT INTO platform_settings(key,value) VALUES('unit_line_invite',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
     ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`, [f.org]);
   await db.query(`UPDATE organizations SET feature_flags=feature_flags || '{"unit_line_invite":true}'::jsonb WHERE id=$1`, [f.org]);
-  p = await f.read(); assert.equal(p.inviteMode, "m4"); assert.equal(p.inviteHref, `/m/units/${space.unit}/invite`);
-  await f.unit(); assert.equal((await f.read()).inviteHref, "/m/units");
+  p = await f.read(); assert.equal(p.inviteMode, "lease"); assert.equal(p.inviteHref, `/m/leases/${draft.lease}`);
+  await f.unit(); assert.equal((await f.read()).inviteHref, `/m/leases/${draft.lease}`);
   await db.query(`UPDATE invitations SET status='revoked' WHERE org_id=$1`, [f.org]);
   assert.equal((await f.read()).step, 2);
   // A secret alone does not count as a share; the fallback deliberately ignores it.
@@ -178,6 +178,8 @@ test("MGT-54-AC6/AC7 MGT-55-AC4/AC5 MGT-56-AC9/AC10: invitation routes and B-040
   assert.equal((await f.read()).step, 2);
   await db.query(`INSERT INTO app.unit_bindings(org_id,unit_id,user_id,contact_id,line_identity_hash,status)
     VALUES($1,$2,$3,$4,'synthetic','pending')`, [f.org, space.unit, tenant.user, tenant.contact]);
+  p = await f.read(); assert.equal(p.step, 2); assert.equal(p.checklist?.completedAt, null);
+  await tenant.join();
   p = await f.read(); assert.equal(p.step, 4); assert.ok(p.checklist?.completedAt);
   const manager = await f.staff("manager"); assert.equal((await f.read(manager)).checklist?.completedAt, p.checklist.completedAt);
 });

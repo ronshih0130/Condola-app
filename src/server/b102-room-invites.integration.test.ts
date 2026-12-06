@@ -134,8 +134,8 @@ test("staff UI admission: room invites exist only under brand_v3 for live rooms 
   await flags(true, true);
   assert.deepEqual(await requireStaffInviteRoom(staff, f.a), { unitId: f.unit, propertyId: f.property });
   for (const bad of [f.c, randomUUID(), "not-a-uuid"]) await assert.rejects(requireStaffInviteRoom(staff, bad), isFlow("errors.notFound"), bad);
-  await mutateStaffInvite(staff, f.unit, { action: "issue" }, f.a);
-  const ra = await currentRoomInvite(staff, f.unit, f.a);
+  await assert.rejects(mutateStaffInvite(staff, f.unit, { action: "issue" }, f.a), isFlow("errors.unitInviteUnavailable"));
+  const ra = await issueRoomInvite(staff, f.unit, f.a);
   await accept(f.unit, ra!.token, "ui");
   const live = await staffInviteLive(staff, f.unit, f.a);
   assert.equal(live.bindings.length, 1);
@@ -145,8 +145,10 @@ test("staff UI admission: room invites exist only under brand_v3 for live rooms 
   assert.deepEqual(entries.map(e => [e.roomId, e.bound]), [[f.a, 1], [f.b, 0]]);
   const all = await staffAllRoomInvites(staff, f.unit);
   assert.deepEqual(all.rooms.map(r => r.label), ["A", "B"], "archived room C is not listed");
-  assert.ok(all.rooms.every(r => /^\/join\/[A-Za-z0-9_-]{43}$/.test(r.path)));
-  assert.equal(all.rooms[0].path, `/join/${ra!.token}`, "opening the list never replaces an existing room invite");
+  assert.deepEqual(all.rooms.map(r => [r.currentLeaseId, r.bound]), [[f.leaseA, 1], [f.leaseB, 0]]);
+  assert.doesNotMatch(JSON.stringify(all), /\/join\//);
+  assert.equal((await currentRoomInvite(staff, f.unit, f.a))?.token, ra.token, "opening the list never replaces an existing room invite");
+  assert.equal(await currentRoomInvite(staff, f.unit, f.b), null, "opening the list never issues a missing invite");
   await assert.rejects(staffAllRoomInvites(staff, f.whole), isFlow("errors.notFound"));
 });
 
@@ -206,7 +208,7 @@ test("rental mode: an own room of a whole_unit unit is refused; switching the un
   await assert.rejects(issueRoomInvite(staff, free, freeRoom), isFlow("errors.not_found"));
 });
 
-test("races: two tenants for a room's last seat → exactly one wins; two concurrent openings keep one live room invite", async () => {
+test("races: two tenants for a room's last seat → exactly one wins; two concurrent openings never issue room invites", async () => {
   await flags(true, true);
   const staff = await admin(), f = await fixture();
   const ra = await issueRoomInvite(staff, f.unit, f.a);
@@ -215,11 +217,15 @@ test("races: two tenants for a room's last seat → exactly one wins; two concur
   assert.deepEqual(results.map(r => r.status).sort(), ["fulfilled", "rejected"]);
   assert.ok(results.some(r => r.status === "rejected" && isFlow("errors.seat_cap")(r.reason)));
   assert.equal((await query("SELECT 1 FROM app.unit_bindings WHERE room_id = $1 AND status IN ('pending','lease_linked')", [f.a])).rowCount, 4);
-  const [, , racingList, racingList2] = await Promise.all([mutateStaffInvite(staff, f.unit, { action: "issue" }, f.b), mutateStaffInvite(staff, f.unit, { action: "issue" }, f.b),
+  const [issue1, issue2, racingList, racingList2] = await Promise.all([
+    Promise.allSettled([mutateStaffInvite(staff, f.unit, { action: "issue" }, f.b)]),
+    Promise.allSettled([mutateStaffInvite(staff, f.unit, { action: "issue" }, f.b)]),
     staffAllRoomInvites(staff, f.unit), staffAllRoomInvites(staff, f.unit)]);
-  assert.equal((await query("SELECT 1 FROM app.unit_invite_secrets WHERE room_id = $1", [f.b])).rowCount, 1, "no opening revoked another's link");
-  const live = await currentRoomInvite(staff, f.unit, f.b);
-  for (const list of [racingList, racingList2]) assert.equal(list.rooms.find(r => r.roomId === f.b)?.path, live?.path, "each racing list returned the live link");
+  for (const [result] of [issue1, issue2]) assert.ok(result.status === "rejected" && isFlow("errors.unitInviteUnavailable")(result.reason));
+  assert.equal((await query("SELECT 1 FROM app.unit_invite_secrets WHERE room_id = $1", [f.b])).rowCount, 0, "no opening issued a dead link");
+  assert.equal(await currentRoomInvite(staff, f.unit, f.b), null);
+  for (const list of [racingList, racingList2]) assert.equal(list.rooms.find(r => r.roomId === f.b)?.currentLeaseId, f.leaseB);
+
 });
 
 test("one identity: the same LINE account cannot hold two rooms of one unit; a retry of the same token is refused without moving rooms", async () => {
