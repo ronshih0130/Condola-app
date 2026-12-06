@@ -33,8 +33,9 @@ export function receiptConflictMessage(rows: ReceiptRow[]) {
 /** B-135(b) PR 3 (CoS 2026-12-05): no custodian resolves for a new deposit. An admin can set it (link to 金流設定);
  * a manager or accountant is told to ask an admin, with no link to a page they cannot change. */
 export function CustodianMissing({ propertyId, canSet }: { propertyId: string | null; canSet: boolean }) {
-  return <p role="alert" data-testid="deposit-custodian-missing">{canSet ? copy.custodianMissingAdmin : copy.custodianMissingStaff}
-    {canSet && propertyId && <> <Link href={`/m/properties/${propertyId}/financial`}>{copy.custodianSettings}</Link></>}</p>;
+  // CoS 12/05: the page's blocking-alert banner (as the conflict refusal), not body text; the link never splits.
+  return <div className="v3-topup-warn" role="alert" data-testid="deposit-custodian-missing">{canSet ? copy.custodianMissingAdmin : copy.custodianMissingStaff}
+    {canSet && propertyId && <> <Link className="deposit-custodian-link" href={`/m/properties/${propertyId}/financial`}>{copy.custodianSettings}</Link></>}</div>;
 }
 
 export function receiptHeads(rows: ReceiptRow[]) {

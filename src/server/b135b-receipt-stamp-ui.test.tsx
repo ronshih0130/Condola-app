@@ -17,8 +17,9 @@ const base: Session = { kind: "staff", role: "admin", orgId: ORG, liveOrgId: ORG
 test("B-135(b) PR 3: an admin gets the set-it line and the 金流設定 link; others get the ask-an-admin line, no link", () => {
   const admin = renderToStaticMarkup(<CustodianMissing propertyId={PROPERTY} canSet />);
   assert.match(admin, /本物件尚未設定押金保管方，設定後才能記錄押金。/);
-  assert.match(admin, new RegExp(`<a href="/m/properties/${PROPERTY}/financial">前往金流設定</a>`));
-  assert.match(admin, /role="alert"/);
+  assert.match(admin, new RegExp(`<a class="deposit-custodian-link" href="/m/properties/${PROPERTY}/financial">前往金流設定</a>`));
+  assert.match(admin, /<div class="v3-topup-warn" role="alert"/);
+  assert.match(readFileSync("public/brand/v3/deposit.css", "utf8"), /\.deposit-custodian-link \{ white-space:nowrap; \}/);
   const staff = renderToStaticMarkup(<CustodianMissing propertyId={PROPERTY} canSet={false} />);
   assert.match(staff, /本物件尚未設定押金保管方，請管理員設定後再記錄押金。/);
   assert.doesNotMatch(staff, /<a |前往金流設定|設定後才能記錄押金/);
