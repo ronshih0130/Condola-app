@@ -2681,3 +2681,43 @@ test("MGT-139: global search brand ON validates the body, enforces authority and
   assert.equal((await post(req('{"q":"Fixture"}'))).status, 403);
   assert.equal(calls.length, 2);
 });
+
+// MGT-169-AC8, J3.2 S2c A: the complete-bill action has one additional flag (full_bill_v1) and
+// must not inspect submitted rows or run a writer when any of its effective flags are OFF or unavailable.
+test("J3.2 complete bill action registry: OFF and failed lookups are 404 before input or writer", async () => {
+  const bills = await import("./b169-bills");
+  const full = await import("./j32-full-bill-preview");
+  const source = read("src/server/j32-full-bill-actions.ts");
+  assert.deepEqual([...source.matchAll(/export async function (\w+)/g)].map(m => m[1]), ["generateFullBillsAction"]);
+  for (const target of ["brand_v3", "billing_previews", "monthly_rent_posting", "full_bill_v1", "on"]) {
+    for (const failure of target === "on" ? [false] : [false, true]) {
+      const calls: string[] = [];
+      const lookup = async (key: string) => {
+        calls.push(key);
+        if (key !== target) return true;
+        if (failure) throw new Error("lookup failed");
+        return false;
+      };
+      const action = compile(source, {
+        "next/navigation": { notFound: () => { calls.push("notFound"); throw Error("NEXT_NOT_FOUND"); }, redirect: () => assert.fail("redirect") },
+        "./consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
+        "./session": { getSession: async () => { calls.push("session"); return { orgId: ORG }; } },
+        "./brand-v3": { brandV3EnabledForOrg: async () => { try { return await lookup("brand_v3"); } catch { return false; } } },
+        "./b169-bills": { billPostingEnabledForOrg: (org: string) => bills.billPostingEnabledForOrg(org, (_org, key) => lookup(key)) },
+        "./j32-full-bill-preview": { fullBillEnabledForOrg: (org: string) => full.fullBillEnabledForOrg(org, () => lookup("full_bill_v1")),
+          readFullBillPreview: async () => assert.fail("preview read") },
+        "./j32-full-bill-generate": { generateFullBills: async () => { calls.push("writer"); return { outcomes: [], totals: { generated: 0, failed: 0 } }; } },
+        "./errors": { FlowError },
+      }).generateFullBillsAction as (input: unknown) => Promise<unknown>;
+      const input = new Proxy({}, { get() { assert.fail("input was read"); }, ownKeys() { assert.fail("input was enumerated"); } });
+      const flags = ["brand_v3", "billing_previews", "monthly_rent_posting", "full_bill_v1"];
+      if (target === "on") {
+        await action({ month: "2030-12", rows: [] });
+        assert.deepEqual(calls, ["consent", "session", ...flags, "writer"]);
+      } else {
+        await assert.rejects(action(input), /NEXT_NOT_FOUND/);
+        assert.deepEqual(calls, ["consent", "session", ...flags.slice(0, flags.indexOf(target) + 1), "notFound"], `${target} failure=${failure}`);
+      }
+    }
+  }
+});

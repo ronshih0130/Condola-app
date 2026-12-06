@@ -1,6 +1,7 @@
 import React, { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
+import { generateFullBillsAction } from "../../../../server/j32-full-bill-actions";
 import { generateBillsAction } from "../../../../server/b169-actions";
 import { billPostingEnabledForOrg, billsView, readBillPreview } from "../../../../server/b169-bills";
 import { BILLS_PATH, billsHref, parseBillConflicts, validBillMonth } from "../../../../server/b169-paths";
@@ -25,7 +26,7 @@ export function BillsRoute({ session, month, tried, conflict }: { session: Sessi
 }
 
 export async function BillsBody({ session, month, tried, conflicts = [] }: { session: Session; month?: string; tried: boolean; conflicts?: string[] }) {
-  // J3 step 2 S1 UI: with full_bill_v1 ON the page is the complete bill (R36), read only until the S2 writer. OFF, or a
+  // J3 step 2 S1 UI: with full_bill_v1 ON the page is the complete bill (R36), with the S2 writer when posting is also ON. OFF, or a
   // failed flag lookup, keeps the rent-only pilot exactly as before.
   if (await fullBillEnabledForOrg(session.orgId)) return <FullBillsBody session={session} month={month} />;
   const preview = await readBillPreview(session, month);
@@ -42,5 +43,6 @@ async function FullBillsBody({ session, month }: { session: Session; month?: str
   if (preview.state === "forbidden") redirect("/m/noperm?need=stmt.generate");
   if (preview.state !== "ready") return <BillsFailed locale={session.locale} retryHref={month ? billsHref(month, false) : BILLS_PATH} />;
   const addLease = session.kind === "staff" && (session.customRole?.nativeRole ?? session.role) === "admin" && can(session, "leases.edit");
-  return <FullBillsPage view={fullBillView(preview)} locale={session.locale} addLease={addLease} />;
+  const posting = await billPostingEnabledForOrg(session.orgId);
+  return <FullBillsPage key={`${session.orgId}:${preview.month}`} view={fullBillView(preview)} locale={session.locale} addLease={addLease} action={posting ? generateFullBillsAction : undefined} />;
 }
