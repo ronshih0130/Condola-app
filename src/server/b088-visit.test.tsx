@@ -401,6 +401,20 @@ test("B-088 parity (r1 NIT): createTicket without a visit runs the pinned baseli
     .replace('${repairCategory === undefined ? "" : ",$13"}', '')
     .replace('          ...(repairCategory === undefined ? [] : [repairCategory]),\n', '')
     .replace('repairCategory ? REPAIR_CATEGORY_TICKET_CATEGORY[repairCategory] : (input.category || "other")', 'input.category || "other"');
+  // Spec-Change: B-074 A3 / MGT-143-AC3. Remove only the optional staff request-receipt branch (each line exactly once);
+  // without a receipt every statement and parameter is the baseline's. Its DB behaviour: b074-photo-repair.integration.test.ts.
+  for (const line of [
+    "  receipt?: { requestId: string; digest: string },\n",
+    "  // B-074 A3 (MGT-143-AC3): only the staff photo-first repair passes a request receipt; without one, nothing changes.\n",
+    "  if (receipt && session.kind !== \"staff\") throw new FlowError(\"errors.forbidden\");\n",
+    "    if (receipt) {\n      // One request key per attempt: a retry after a lost answer returns the repair the first attempt created.\n" +
+      "      const prior = await one<{ id: string | null }>(client, `SELECT app.b074_photo_repair_lookup($1,$2,$3)::text AS id`, [session.orgId, receipt.requestId, receipt.digest]);\n" +
+      "      if (prior.id) return { ticketId: prior.id, tryoutOrgId: null };\n    }\n",
+    "    if (receipt) await client.query(`SELECT app.b074_photo_repair_store($1,$2,$3,$4)`, [session.orgId, receipt.requestId, receipt.digest, ticket.id]);\n",
+  ]) {
+    assert.equal(stripped.split(line).length, 2, `exactly one ${JSON.stringify(line)}`);
+    stripped = stripped.replace(line, "");
+  }
   assert.equal(stripped, base, "every other character of createTicket (all SQL text and parameters) equals the baseline");
   assert.ok(head.indexOf("if (visit) await recordInitialVisitOn") > head.indexOf("app.note_ticket_opened") && head.indexOf("if (visit) await recordInitialVisitOn") < head.indexOf("tryoutOrgId: lease.org_id"),
     "the visit write sits only in the tenant branch, after the opening comment");
