@@ -253,18 +253,14 @@ test("J3.2 S2b: ON, billed 電費 cannot change or be voided; an unchanged corre
     // at the same amount (owner-side fixture on the line, restored).
     const other = (await h.db.query("SELECT id FROM leases WHERE org_id=$1 AND id<>$2 AND status='active' LIMIT 1", [ORG_ID, f.lease])).rows[0].id as string;
     for (const [set, args] of [["lease_id=$2", [other]], ["lease_id=NULL, bearer='owner'", []]] as const) {
-      await h.db.query("SET session_replication_role = replica");
-      try { await h.db.query(`UPDATE utility_allocation_lines SET ${set} WHERE id=$1`, [g.allocation_line_id, ...args]); }
-      finally { await h.db.query("SET session_replication_role = origin"); }
+      await h.db.query(`UPDATE utility_allocation_lines SET ${set} WHERE id=$1`, [g.allocation_line_id, ...args]);
       try {
         await assert.rejects(confirmUtilityRun(admin, run.runId), flow("errors.utilityState"), set);
         await flags(false);
         await assert.rejects(confirmUtilityRun(admin, run.runId), flow("errors.utilityState"), `OFF ${set}`);
       } finally {
         await flags(true);
-        await h.db.query("SET session_replication_role = replica");
-        try { await h.db.query("UPDATE utility_allocation_lines SET lease_id=$2, bearer='tenant' WHERE id=$1", [g.allocation_line_id, f.lease]); }
-        finally { await h.db.query("SET session_replication_role = origin"); }
+        await h.db.query("UPDATE utility_allocation_lines SET lease_id=$2, bearer='tenant' WHERE id=$1", [g.allocation_line_id, f.lease]);
       }
     }
     assert.deepEqual(await counts(), before);
