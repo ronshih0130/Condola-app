@@ -220,7 +220,7 @@ END $$;
 CREATE FUNCTION app.b135b_read_custodian(p_org uuid,p_live uuid,p_env text,p_session uuid,p_kind text,p_target uuid) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE v_actor uuid; v_role text; v_owner app.b135_owner_custodian_versions%ROWTYPE; v_prop app.b135_property_custodian_versions%ROWTYPE;
- v_primary uuid[]; v_res record; v_owner_at app.b135_owner_custodian_versions%ROWTYPE; v_now timestamptz := clock_timestamp();
+ v_primary uuid[]; v_res record; v_owner_at app.b135_owner_custodian_versions%ROWTYPE; v_now timestamptz := clock_timestamp(); v_name text;
 BEGIN
  PERFORM app.b011_scope(p_org,p_live,p_env);
  IF NOT app.b135b_enabled(p_org,p_live,p_env) THEN RETURN '{"status":"disabled"}'::jsonb; END IF;
@@ -234,12 +234,14 @@ BEGIN
  IF p_target IS NULL THEN RETURN '{"status":"invalid"}'::jsonb; END IF;
  -- One time for the whole read, so the owner, override and resolved values agree (review R2).
  IF p_kind='owner' THEN
-  IF NOT EXISTS (SELECT 1 FROM public.contacts c WHERE c.org_id=p_org AND c.id=p_target AND c.is_owner) THEN RETURN '{"status":"not_found"}'::jsonb; END IF;
+  SELECT c.display_name INTO v_name FROM public.contacts c WHERE c.org_id=p_org AND c.id=p_target AND c.is_owner;
+  IF NOT FOUND THEN RETURN '{"status":"not_found"}'::jsonb; END IF;
   SELECT * INTO v_owner FROM app.b135_owner_custodian_versions v WHERE v.org_id=p_org AND v.owner_contact_id=p_target AND v.effective_at<=v_now
    ORDER BY v.effective_at DESC, v.created_at DESC, v.id DESC LIMIT 1;
-  RETURN jsonb_build_object('status','ok','canEdit',v_role='admin','custodian',v_owner.custodian,'effectiveAt',v_owner.effective_at);
+  RETURN jsonb_build_object('status','ok','name',v_name,'canEdit',v_role='admin','custodian',v_owner.custodian,'effectiveAt',v_owner.effective_at);
  ELSIF p_kind='property' THEN
-  IF NOT EXISTS (SELECT 1 FROM public.properties x WHERE x.org_id=p_org AND x.id=p_target) THEN RETURN '{"status":"not_found"}'::jsonb; END IF;
+  SELECT x.name INTO v_name FROM public.properties x WHERE x.org_id=p_org AND x.id=p_target;
+  IF NOT FOUND THEN RETURN '{"status":"not_found"}'::jsonb; END IF;
   SELECT * INTO v_prop FROM app.b135_property_custodian_versions v WHERE v.org_id=p_org AND v.property_id=p_target AND v.effective_at<=v_now
    ORDER BY v.effective_at DESC, v.created_at DESC, v.id DESC LIMIT 1;
   SELECT array_agg(po.owner_contact_id) INTO v_primary
@@ -252,7 +254,7 @@ BEGIN
     ORDER BY v.effective_at DESC, v.created_at DESC, v.id DESC LIMIT 1;
   END IF;
   SELECT * INTO v_res FROM app.b135_resolve_custodian(p_org,p_target,v_now);
-  RETURN jsonb_build_object('status','ok','canEdit',v_role='admin','override',v_prop.custodian,'overrideAt',CASE WHEN v_prop.custodian IS NOT NULL THEN v_prop.effective_at END,
+  RETURN jsonb_build_object('status','ok','name',v_name,'canEdit',v_role='admin','override',v_prop.custodian,'overrideAt',CASE WHEN v_prop.custodian IS NOT NULL THEN v_prop.effective_at END,
    'ownerContactId',CASE WHEN cardinality(v_primary)=1 THEN v_primary[1] END,'ownerCustodian',v_owner_at.custodian,
    'resolved',v_res.custodian,'source',v_res.source);
  END IF;

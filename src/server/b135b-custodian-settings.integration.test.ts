@@ -324,6 +324,9 @@ test('B-135(b) read: admin can edit, manager and accountant read only; property 
     const over = await readAs(USERS.admin, 'property', property);
     assert.deepEqual([over.canEdit, over.override, over.ownerCustodian, over.resolved, over.source], [true, 'owner', 'company', 'owner', 'property']);
     const ownerView = await readAs(USERS.manager, 'owner', owner);
+    assert.equal(typeof ownerView.name, 'string'); assert.equal(typeof over.name, 'string');
+    assert.equal(over.name, (await db.query('SELECT name FROM public.properties WHERE id=$1', [property])).rows[0].name);
+    assert.equal(ownerView.name, (await db.query('SELECT display_name FROM public.contacts WHERE id=$1', [owner])).rows[0].display_name);
     assert.deepEqual([ownerView.canEdit, ownerView.custodian], [false, 'company']);
     assert.deepEqual(await readAs(USERS.admin, 'owner', await makeOwner(ORG2_ID)), { status: 'not_found' });
     assert.deepEqual(await readAs(USERS.admin, 'property', await makeProperty(ORG2_ID)), { status: 'not_found' });
