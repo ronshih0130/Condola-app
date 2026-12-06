@@ -1,18 +1,14 @@
 import { guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-role-governance";
-import { requireStaffInviteRoom, requireStaffInviteUnit, mutateStaffInvite } from "./b040-staff-ui";
+import { requireStaffInviteRoom, requireStaffInviteUnit, staffInviteData } from "./b040-staff-ui";
 import { brandV3ReadForOrg } from "./brand-v3";
 import { tx } from "./db";
 import { FlowError } from "./errors";
 import { isUuid } from "./repair-rules";
 import type { Session } from "./types";
-import { currentRoomInvite, staffCanManage, unitLineInviteOn } from "./unit-line-invite";
+import { staffCanManage, unitLineInviteOn } from "./unit-line-invite";
 
-/**
- * B-102 INV-ROOM (MGT-147-AC2, FE-ROOMINV): 「一次邀請全部房間」 lists every live room of one by_room unit with its own
- * invite link, for the manager to copy or print. Nothing is sent. Like the M4 panel, opening the list issues a
- * room's invite when it has none. brand_v3 only; anything else is a 404.
- */
-export type RoomInviteLine = { roomId: string; label: string; path: string };
+/** B-102: list live rooms with joined counts and their own lease guidance; never issue a card on view. */
+export type RoomInviteLine = { roomId: string; label: string; bound: number; currentLeaseId: string | null };
 export async function staffAllRoomInvites(session: Session, unitId: string): Promise<{ unitLabel: string; rooms: RoomInviteLine[] }> {
   if (!staffCanManage(session)) throw new FlowError("errors.forbidden");
   session = await guardEffectiveSession(session, "leases.edit");
@@ -28,13 +24,10 @@ export async function staffAllRoomInvites(session: Session, unitId: string): Pro
   if (!unit) throw new FlowError("errors.notFound");
   const lines: RoomInviteLine[] = [];
   for (const room of unit.rooms) {
-    // Each room is admitted on its own (live room of this live by_room unit) before its invite is issued or read.
     const target = await requireStaffInviteRoom(session, room.id);
     if (target.unitId !== unitId) throw new FlowError("errors.notFound");
-    await mutateStaffInvite(session, unitId, { action: "issue" }, room.id);
-    const invite = await currentRoomInvite(session, unitId, room.id);
-    if (!invite) throw new Error("room invite missing after issue");
-    lines.push({ roomId: room.id, label: room.label, path: invite.path });
+    const data = await staffInviteData(session, unitId, false, room.id);
+    lines.push({ roomId: room.id, label: room.label, bound: data.bindings.length, currentLeaseId: data.currentLeaseId });
   }
   return { unitLabel: unit.label, rooms: lines };
 }

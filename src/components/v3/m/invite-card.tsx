@@ -58,7 +58,8 @@ function InviteActions({ inline = false, kind, contactId, leaseId, title, name, 
   const [recipient, setRecipient] = useState({ name: "", email: "" });
   const [failed, setFailed] = useState(false);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"copy" | "qr" | "regenerate" | null>(null);
+  const issueGuard = useRef(false);
   const [qrUrl, setQrUrl] = useState("");
   const regenDialog = useRef<HTMLDialogElement>(null), qrDialog = useRef<HTMLDialogElement>(null);
   const regenTrigger = useRef<HTMLButtonElement>(null), qrTrigger = useRef<HTMLButtonElement>(null);
@@ -67,7 +68,7 @@ function InviteActions({ inline = false, kind, contactId, leaseId, title, name, 
 
   // A different page target starts clean (portal-invite-button.tsx does the same); a refresh of this one does not.
   useEffect(() => {
-    setUrl(""); setCopied(false); setRecipient({ name: "", email: "" }); setFailed(false); setError(""); setBusy(false); setQrUrl("");
+    setUrl(""); setCopied(false); setRecipient({ name: "", email: "" }); setFailed(false); setError(""); setBusy(null); setQrUrl("");
   }, [pathname, kind, contactId, leaseId]);
 
   /** Issue or reuse the link for the live page target. `clipboard` false is 顯示 QR (no copy). */
@@ -82,7 +83,9 @@ function InviteActions({ inline = false, kind, contactId, leaseId, title, name, 
     const lease = live.kind === "tenant" ? live.pageId : undefined;
     if (live.kind === "owner" && !sameId(contact, current.contactId)) { setError(t(rotate ? "i_portal_link_mismatch" : "i_portal_copy_failed")); return null; }
     if (live.kind === "tenant" && !sameId(lease ?? "", current.leaseId ?? "")) { setError(t(rotate ? "i_portal_link_mismatch" : "i_portal_copy_failed")); return null; }
-    setBusy(true); setError("");
+    if (issueGuard.current) return null;
+    issueGuard.current = true;
+    setBusy(rotate ? "regenerate" : clipboard ? "copy" : "qr"); setError("");
     if (rotate) { setUrl(""); setCopied(false); setFailed(false); }
     let resolveLink: (value: string) => void = () => {};
     let rejectLink: (reason: unknown) => void = () => {};
@@ -111,7 +114,8 @@ function InviteActions({ inline = false, kind, contactId, leaseId, title, name, 
       setError(t(portalIssueFailureKey(caught, typeof navigator === "undefined" ? true : navigator.onLine)));
       return null;
     } finally {
-      setBusy(false);
+      issueGuard.current = false;
+      setBusy(null);
     }
   }
 
@@ -148,11 +152,11 @@ function InviteActions({ inline = false, kind, contactId, leaseId, title, name, 
     </dl> : <p className="v3-invite-line" data-testid="v3-invite-none">{c.none}</p>)}
     {resend?.used ? <p className="v3-invite-line" data-testid="v3-invite-resent">{c.resent}</p> : null}
     <div className="v3-invite-actions">
-      <button type="button" className="v3-invite-text" disabled={busy} aria-busy={busy || undefined} onClick={() => void issue(false, true)} data-testid="v3-invite-copy">{busy ? t("i_portal_issuing") : c.copy}</button>
-      {pending ? <button ref={qrTrigger} type="button" className="v3-invite-text" disabled={busy} onClick={() => void openQr()} data-testid="v3-invite-qr">{c.qr}</button> : null}
+      <button type="button" className="v3-invite-text" disabled={busy !== null} aria-busy={busy === "copy" || undefined} onClick={() => void issue(false, true)} data-testid="v3-invite-copy">{busy === "copy" ? t("i_portal_issuing") : c.copy}</button>
+      {pending ? <button ref={qrTrigger} type="button" className="v3-invite-text" disabled={busy !== null} aria-busy={busy === "qr" || undefined} onClick={() => void openQr()} data-testid="v3-invite-qr">{c.qr}</button> : null}
       {resend && !resend.used ? <InviteResend key={resend.sourceId} sourceId={resend.sourceId} requestId={requestId}
         label={inline ? esignCopy(locale).resendInvite : pending?.channel === "phone" ? c.resendSms : c.resendEmail} locale={locale} onDone={() => router.refresh()} /> : null}
-      {pending && !inline ? <button ref={regenTrigger} type="button" className="v3-invite-text" disabled={busy} onClick={openRegen} data-testid="v3-invite-regenerate">{c.regenerate}</button> : null}
+      {pending && !inline ? <button ref={regenTrigger} type="button" className="v3-invite-text" disabled={busy !== null} aria-busy={busy === "regenerate" || undefined} onClick={openRegen} data-testid="v3-invite-regenerate">{c.regenerate}</button> : null}
     </div>
     {pending && !resend?.used && !inline ? <p className="v3-invite-note" data-testid="v3-invite-regen-line">{c.regenLine}</p> : null}
     {copied && url && !failed ? <p className="v3-invite-feedback" role="status" data-testid="v3-invite-copied" data-url={url}>
