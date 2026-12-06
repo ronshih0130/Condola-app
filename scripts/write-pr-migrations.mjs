@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261205130000_b135b_receipt_stamp.sql": {
+    addOnly: false,
+    reason: "B-135(b) PR 3 / MGT-83-AC6: CREATE OR REPLACE of app.b011_receipt_write only (same 16-arg signature, owner, ACL, search_path and lock settings). With org flag b135b_custodian_settings ON, a new receipt takes the setting writers' advisory locks and stamps the custodian resolved at that moment (property override, else the single primary owner's setting); none resolvable returns custodian_missing and writes nothing. Flag OFF stamps owner exactly as before; corrections keep their recorded stamp; the audit row adds depositCustodian. Not add-only: rewrites existing function behavior. No table, grant, flag, data or outbound change.",
+  },
   "supabase/migrations/20261205120000_b135b_custodian_settings.sql": {
     addOnly: false,
     reason: "B-135(b) / MGT-83-AC5/AC6: new private append-only owner and property deposit-custodian version tables, internal writers, a timestamp resolver (property override > is_primary owner setting > missing, never a fabricated owner) and one admin-only service command behind org flag b135b_custodian_settings (default OFF). No existing table, function or row changes; app.b011_receipt_write is untouched. Non-add-only only because of the new ACLs (service_role EXECUTE on the command, no table grants).",
