@@ -365,6 +365,8 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261203110000_1124b_324_cotenant_invite_gate.sql", // Spec-Change: approved 1124b #324 default-OFF co-tenant invite admission
     "20261203120000_b136_independent_rent_channels.sql", // Spec-Change: hub #290 G4 / BUILD-ORDER B-136 independent channel admission
     "20261203130000_b118_auto_slot_agreement.sql", // Spec-Change: approved Round 8 TEN-56-AC8 / VEN-27-AC5 (B118)
+    "20261205120000_b135b_custodian_settings.sql", // Spec-Change: approved B-135(b) data layer
+    "20261205130000_b135b_receipt_stamp.sql", // Spec-Change: B-135(b) PR 3, MGT-83-AC6 receipt stamp from the setting
     "20261206090000_b119_proxy_acceptance.sql", // Spec-Change: B-119 B1 / MGT-152-AC4-AC6, CoS 12/05 (proxy acceptance, Q-M2)
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");

@@ -180,7 +180,10 @@ test("O-RPT-EMPTY: approved heading and drawing 19 only, including draft/void-on
     // Spec-Change: copy audit E7
     assert.match(html, new RegExp(`<h2>${locale === "en" ? "No owner statements yet" : "尚無月報"}</h2>`));
     assert.match(html, /d="M47 67l39 23 39-23"/);
-    assert.doesNotMatch(html, /<p\b|<a\b|<button\b|<nav\b|<article\b|<details\b|statement-document|report-month|report-rent-source|owner-report-(loading|error)|data-testid="(ledger|replies)"|aria-busy|role="alert"/);
+    // MF-03 S9 sentence (CoS 2026-12-05): exactly one paragraph, the approved supporting sentence.
+    assert.equal(html.match(/<p\b/g)?.length, 1);
+    assert.match(html, new RegExp(`<p>${locale === "en" ? "After the first month ends, rent, management fees and company-advanced costs will appear here." : "第一個月結束後，此處會顯示租金、管理費和公司代墊的明細。"}</p>`));
+    assert.doesNotMatch(html.replace(/<p>[^<]*<\/p>/, ""), /<p\b|<a\b|<button\b|<nav\b|<article\b|<details\b|statement-document|report-month|report-rent-source|owner-report-(loading|error)|data-testid="(ledger|replies)"|aria-busy|role="alert"/);
   }
 });
 
@@ -192,7 +195,7 @@ test("O-STATES: blank loading and in-place error never show the empty state", as
   assert.match(failure, /目前無法載入，請再試一次。/); assert.match(failure, /href="\/o\/statements\?month=2026-10"[^>]*>再試一次/);
   assert.doesNotMatch(failure, /statement-document|NT\$|btn pri/);
   // Spec-Change: copy audit E7
-  for (const html of [loading, failure]) assert.doesNotMatch(html, /data-v3-illustration|owner-report-empty|尚無月報|No owner statements yet/);
+  for (const html of [loading, failure]) assert.doesNotMatch(html, /data-v3-illustration|owner-report-empty|尚無月報|No owner statements yet|第一個月結束後|After the first month ends/);
 });
 
 test("O-RPT / OWN-02: removed authority after listing produces error without partial figures", async () => {
