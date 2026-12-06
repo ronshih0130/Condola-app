@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261211090000_b094_owner_renewal.sql": {
+    addOnly: true,
+    reason: "B-094 RO-RENEW R1 / OWN-36-AC1…AC3: the new flag owner_renewal_v1 seeded OFF with ON CONFLICT DO NOTHING; two new private SECURITY DEFINER helpers (no EXECUTE for any role) and two new service-only SECURITY DEFINER gateways (search_path pg_catalog, pg_temp): the owner's renewal question and notices for 首頁, and the owner's answer written into the existing B-071 owner intent stream (source owner_app). No existing object, grant, policy or data changes; no outbound.",
+  },
   "supabase/migrations/20261205130000_b135b_receipt_stamp.sql": {
     addOnly: false,
     reason: "B-135(b) PR 3 / MGT-83-AC6: CREATE OR REPLACE of app.b011_receipt_write only (same 16-arg signature, owner, ACL, search_path and lock settings). With org flag b135b_custodian_settings ON, a new receipt takes the setting writers' advisory locks and stamps the custodian resolved at that moment (property override, else the single primary owner's setting); none resolvable returns custodian_missing and writes nothing. Flag OFF stamps owner exactly as before; corrections keep their recorded stamp; the audit row adds depositCustodian. Not add-only: rewrites existing function behavior. No table, grant, flag, data or outbound change.",
