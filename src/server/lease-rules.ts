@@ -56,7 +56,7 @@ export function depositWarnFlag(depositMonths: number, outcome: string | null) {
   return !depositExceedsCap(depositMonths) && outcome === "warn";
 }
 
-/** +E.164 as typed, or a national number under callingCode. Taiwan (+886) stays mobile-only: 09xxxxxxxx. */
+/** +E.164 as typed, or a national number under callingCode. Taiwan (+886) stays mobile-only: 09xxxxxxxx or 9xxxxxxxx. */
 export function normalizePhone(phone: string, callingCode = "+886"): string | null {
   const value = phone.trim();
   if (!value) return null;
@@ -65,6 +65,7 @@ export function normalizePhone(phone: string, callingCode = "+886"): string | nu
   const cc = callingCode.replace(/\D/g, "") || "886";
   if (cc === "886") {
     if (/^09\d{8}$/.test(digits)) return `+886${digits.slice(1)}`;
+    if (/^9\d{8}$/.test(digits)) return `+886${digits}`;
     return null;
   }
   const national = digits.startsWith("0") ? digits.slice(1) : digits;

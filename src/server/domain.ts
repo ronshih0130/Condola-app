@@ -19,7 +19,7 @@ import { maybe, many, one, svc, tx } from "./db";
 import { lockFreshLeaseTarget } from "./lease-target";
 import { admitActiveArchiveAncestry, admitFreshLeaseAncestry, admitLeaseArchiveAncestry, admitTicketArchiveAncestry } from "./record-archive-admission";
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
-import { FlowError, isDbTimeout } from "./errors";
+import { FlowError, isDbTimeout, logServerError } from "./errors";
 import { assertWithinUnreported, b087Enabled } from "./b087-report-guard";
 import { brandV2Enabled } from "./brand-v2";
 import { assertRecordLast5, assertRecordMethodAllowed, parseRecordMethod, recordDigestPayload, resolveRecordMethod, type RecordMethod } from "./b078-record-method";
@@ -1373,7 +1373,8 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
   }
 
   if (!renewal && !result.reused) {
-    await svc(session.userId, (client) => queueDemoNotice(client, result.leaseId, "lease_to_sign"));
+    // The lease transaction has committed; a demo notice failure cannot undo it.
+    await svc(session.userId, (client) => queueDemoNotice(client, result.leaseId, "lease_to_sign")).catch(error => logServerError("lease_to_sign_notice", error));
   }
   return result;
 }

@@ -7,8 +7,8 @@ import { errorText } from "@/i18n/errors";
 import { confirmDeposit, confirmSpace, confirmSpaceFromSnapshot, depositMonthsOnHalfStep, formatMajor, nextSpaceSnapshot, twdRentIsWhole } from "@/lease-confirm";
 import { actionCreateLease, type ActionState } from "@/server/actions";
 import { actionDepositPolicy } from "@/server/deposit-rules-actions";
-import { depositPolicyCap, depositPolicyState, type DepositPolicy } from "@/server/deposit-rules";
-import { leaseTermEnd, overlappingLease } from "@/server/lease-rules";
+import { depositPolicyCap, depositPolicyState, settleDepositPolicy, type DepositPolicy } from "@/server/deposit-rules";
+import { leaseTermEnd, normalizePhone, overlappingLease } from "@/server/lease-rules";
 import type { RoomOption } from "@/server/queries";
 import { activeTenantPick, filterTenants, tenantByEmail, type TenantOption } from "@/tenant-pick";
 import { useLocale, useT } from "./locale";
@@ -17,6 +17,7 @@ import { PhoneField } from "./phone-field";
 import { ImplicitSubmitSink, blockImplicitEnter } from "./form-enter";
 import { callSubmitAction, claimFormSubmit, ensureIdempotencyKey, releaseFormSubmit } from "./submit-once";
 import { calculateFirstPeriod } from "@/server/first-period-calculation";
+import { leasesCopy } from "@/i18n/lanes/brand-v3-leases";
 import { firstPeriodCopy } from "@/i18n/first-period";
 
 function amountOk(raw: string) {
@@ -74,12 +75,15 @@ export function LeaseWizard({
   const submitGuard = useRef(false);
   const idempotencyKey = useRef("");
   const [state, formAction, pending] = useActionState(
-    (prev: ActionState, formData: FormData) =>
-      callSubmitAction(
+    async (prev: ActionState, formData: FormData) => {
+      if (prev.leaseHref) return prev;
+      formData.set("idempotencyKey", ensureIdempotencyKey(idempotencyKey));
+      return callSubmitAction(
         submitGuard,
         () => (renewal ? renewal.action : actionCreateLease)(prev, formData),
         (): ActionState => ({ error: "errors.leaseNetwork" }),
-      ),
+      );
+    },
     { error: "" },
   );
   const [submitReady, setSubmitReady] = useState(false);
@@ -106,6 +110,7 @@ export function LeaseWizard({
   const [tenantEmail, setTenantEmail] = useState("");
   const [duplicateTenant, setDuplicateTenant] = useState<TenantOption | null>(null);
   const [phone, setPhone] = useState("");
+  const [phoneCode, setPhoneCode] = useState(callingCode);
   const [lineId, setLineId] = useState("");
   const [rent, setRent] = useState("");
   const [prorateFirst, setProrateFirst] = useState(false);
@@ -114,7 +119,7 @@ export function LeaseWizard({
   const [depositMonths, setDepositMonths] = useState("2");
   const [depositReason, setDepositReason] = useState("");
   const [depositPolicy, setDepositPolicy] = useState<DepositPolicy | null>(null);
-  const [policyLoading, setPolicyLoading] = useState(false);
+  const [policyLoading, setPolicyLoading] = useState(true);
   const [dueDay, setDueDay] = useState("5");
   // B-071 S2: seed the server-verified renewal prefill once, during the first render (no effect, nothing persisted).
   const [seeded, setSeeded] = useState(!renewal);
@@ -137,7 +142,7 @@ export function LeaseWizard({
   const [templateLang, setTemplateLang] = useState<"zh-TW" | "en">(firmLocale === "en" ? "en" : "zh-TW");
   const [bilingual, setBilingual] = useState(false);
   const [tenantError, setTenantError] = useState(false);
-  const [phoneError, setPhoneError] = useState(false);
+  const [phoneError, setPhoneError] = useState<false | "required" | "format">(false);
   const [tenantPickError, setTenantPickError] = useState(false);
   const [rentError, setRentError] = useState(false);
   const [depositError, setDepositError] = useState<false | "incomplete" | "step">(false);
@@ -170,7 +175,7 @@ export function LeaseWizard({
     setDepositPolicy(null);
     if (!roomId || !start) { setPolicyLoading(false); return; }
     setPolicyLoading(true);
-    void actionDepositPolicy({ spaceId: roomId, startDate: start })
+    void settleDepositPolicy(() => actionDepositPolicy({ spaceId: roomId, startDate: start }))
       .then((policy) => { if (!cancelled) setDepositPolicy(policy); })
       .catch(() => { if (!cancelled) setDepositPolicy(null); })
       .finally(() => { if (!cancelled) setPolicyLoading(false); });
@@ -192,11 +197,6 @@ export function LeaseWizard({
       }
     }
   }, [pending, state.error]);
-
-  useEffect(() => {
-    if (!slowSubmit || pending || state.error) return;
-    releaseFormSubmit(submitGuard);
-  }, [slowSubmit, pending, state.error]);
 
   useEffect(() => {
     return () => {
@@ -268,7 +268,7 @@ export function LeaseWizard({
         if (missing) return;
       } else {
         const nameBad = tenant.trim() === "";
-        const phoneBad = phone.trim() === "";
+        const phoneBad = !phone.trim() ? "required" : !normalizePhone(phone, phoneCode) ? "format" : false;
         const duplicate = tenantByEmail(tenants, tenantEmail);
         setTenantError(nameBad);
         setPhoneError(phoneBad);
@@ -319,6 +319,7 @@ export function LeaseWizard({
       action={formAction}
       onKeyDownCapture={blockImplicitEnter}
       onSubmit={(event) => {
+        if (creating) { event.preventDefault(); return; }
         if (tenantMode === "existing" && pickedId === "") {
           event.preventDefault();
           setTenantPickError(true);
@@ -328,6 +329,12 @@ export function LeaseWizard({
         const submitter = (event.nativeEvent as SubmitEvent).submitter;
         if (step !== 8 || !submitReady || !(submitter instanceof HTMLButtonElement) || submitter.dataset.testid !== "submit-lease") {
           event.preventDefault();
+          return;
+        }
+        if (tenantMode === "new" && !normalizePhone(phone, phoneCode)) {
+          event.preventDefault();
+          setPhoneError(phone.trim() ? "format" : "required");
+          setStep(2);
           return;
         }
         if (overlap) {
@@ -359,7 +366,7 @@ export function LeaseWizard({
     >
       <ImplicitSubmitSink />
       <Stepper steps={steps} current={step} />
-      {state.error && state.error !== "errors.leaseNetwork" ? (
+      {!state.leaseHref && state.error && state.error !== "errors.leaseNetwork" ? (
         <div className="alert bad" data-testid="lease-error" role="alert" tabIndex={-1} style={{ marginBottom: 12 }}>
           {renewal && renewal.messages[state.error]
             ? renewal.messages[state.error]
@@ -372,7 +379,7 @@ export function LeaseWizard({
                 : errorText(t, state.error)}
         </div>
       ) : null}
-      {overlap && step >= 3 ? (
+      {overlap && step >= 3 && !creating ? (
         <div className="alert bad" data-testid="room-lease-overlap" role="alert" style={{ marginBottom: 12 }}>
           {t("i_room_lease_exists", { start: overlap.start, end: overlap.end })}
         </div>
@@ -495,8 +502,8 @@ export function LeaseWizard({
                 </div>
                 <div className="fg">
                   <label className="f">{t("s_522cf12")}</label>
-                  <PhoneField testId="tenant-phone" callingCode={callingCode} value={phone} onChange={(value) => { setPhone(value); setPhoneError(false); }} />
-                  {phoneError ? <p className="hint" data-testid="tenant-phone-error">{t("i_step_incomplete", { field: t("s_522cf12") })}</p> : null}
+                  <PhoneField testId="tenant-phone" callingCode={phoneCode} onCallingCode={setPhoneCode} value={phone} onChange={(value) => { setPhone(value); setPhoneError(false); }} />
+                  {phoneError ? <p className="hint" data-testid="tenant-phone-error">{phoneError === "format" ? t("i_phone") : t("i_step_incomplete", { field: t("s_522cf12") })}</p> : null}
                 </div>
               </div>
               {showLine ? (
@@ -563,7 +570,7 @@ export function LeaseWizard({
               </p>
             ) : null}
           </div>
-          {policyLoading || !depositPolicy ? <p className="hint">{t("deposit_policy_checking")}</p> : null}
+          {policyLoading ? <p className="hint">{t("deposit_policy_checking")}</p> : !depositPolicy ? <p className="alert bad" role="alert">{leasesCopy(locale).failed}</p> : null}
           {depositPolicy?.regionalEnabled && depositPolicy.maxMonths === null ? <p className="hint">{t("deposit_policy_missing")}</p> : null}
           {depositState === "warn" || depositState === "block" ? <p className="alert warn">{t(depositState === "warn" ? "deposit_policy_warn" : "deposit_policy_block", { cap: depositCap ?? 0 })}</p> : null}
           {depositOver ? (
@@ -698,7 +705,7 @@ export function LeaseWizard({
               </div>
             ) : null}
             <button key="submit-lease" className="btn pri" type="submit" data-testid="submit-lease" disabled={blocked || creating || !submitReady} aria-busy={creating ? true : undefined}>
-              {creating ? t("i_lease_creating") : t("s_79b6c1d")}
+              {creating ? t("i_lease_creating") : t("s_f426ede")}
             </button>
           </div>
         )}
