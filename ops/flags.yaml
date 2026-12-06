@@ -656,6 +656,15 @@ flags:
     org_override: "organizations.feature_flags.vendor_job_v3 must be boolean true; effective brand_v3, vendor_dispatch and the enhanced vendor_link (platform allowlist + org flag) must also be enabled"
     activation: "B-105 / R9-VEN vendor case on /v/[token] (Round 7 batch 3: RV-JOB-ACCEPT, RV-DECLINE, RV-JOB-WAIT, RV-PHOTOS, RV-PHOTOS-CLOSED). Staging only and not turned on for any real organization until every RV stage has its back end (GS-01); OFF keeps the V-TOKEN page byte-for-byte; app.b105_* gateways return NULL / refuse while OFF; 0 outbound; rollback = platform_settings / org override to OFF (rows kept). Owner and expiry are assumptions pending Ron; B-066 adds the vendor estimate surfaces behind this flag plus vendor_estimates: the 3.0 /v/[token]/estimate page (est-empty, compose, est-over, est-ok, returned), the RV-JOB 填估價 stage, approved lead and 再送一版 placement, and the RV-PHOTOS empty-group line (vendor_job_v3 only); superseded (Q3s) and an emergency-authorised returned estimate on RV-JOB (Q14) are not built and keep today's behaviour, and this flag stays OFF until Design answers both; B-095 S1 (back end only, no route or page yet) adds, behind vendor_job_v3 AND tenant_visit, the vendor 送出時間 and 記下電話約好的時間 writers, the staff 記下電話約好的時間 writer (admin/manager with tickets.update) and the RV-TIME / RV-MGR readers (app.b095_*); while both are ON the legacy /api/vendor-job-response path writes no vendor_proposed row (rejected_disabled)"
 
+  vendor_proxy_acceptance:
+    owner: PE
+    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.vendor_proxy_acceptance requires boolean true enabled and an allowed_org_ids array containing the organization; absent or malformed is OFF"
+    org_override: "organizations.feature_flags.vendor_proxy_acceptance must be boolean true; the whole B-105 gate (vendor_job_v3 with its brand_v3, vendor_dispatch and enhanced vendor_link) must also be effective"
+    activation: "B-119 (R8-ON-BEHALF) MGT-152-AC4/AC5/AC6 師傅已接（代記錄）, CoS 12/05 tier 2 (D1). Slice B1: app.b119_staff_record_acceptance (native admin/manager AND effective tickets.update; replay before state; immutable event + one audit row) and the Q-M2 supersede in app.b105_vendor_decide (the vendor's 確定不接 on a staff-proxy acceptance). F1 roster for the gate-a internal orgs only. OFF: the gateways refuse (42501) and the context read returns NULL; the Q-M2 branch only ever applies to rows a proxy acceptance wrote. 0 outbound (the staff bell and PLT-55 are slice B4); rollback = platform_settings / org override to OFF (rows kept)."
+
   vendor_docs_v3:
     owner: PE
     expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"

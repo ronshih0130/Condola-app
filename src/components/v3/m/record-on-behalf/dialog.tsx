@@ -66,6 +66,8 @@ export type VendorRecordFields={
 export type VendorRecordInput=RecordAttempt<VendorRecordFields>;
 type VendorDialogProps={
  mode:"vendor";recordKey:string;contextText:string;vendorName:string;
+ /** B-119 B3 ships before B2 (CoS 12/05): false hides the optional screenshot until private evidence lands. */
+ evidence?:boolean;
  save:AttemptSubmit<VendorRecordFields>;onClose:(uncertain:VendorRecordInput|null)=>void;onSaved:()=>void;
 };
 type DialogProps=OtherDialogProps|VendorDialogProps;
@@ -132,8 +134,10 @@ function RecordDialog({mode,initialLocalTime,save,onClose,onSaved}:OtherDialogPr
 
 // Local completeness only; the future staff-proxy writer must revalidate
 // current job, actual actor, evidence, optional supplied dates and provenance.
+export const VENDOR_NOTE_MAX=500;
 export function vendorRecordReady(fields:VendorRecordFields){
  if(fields.source!==null&&!SOURCES.some(s=>s.value===fields.source))return false;
+ if(fields.note.length>VENDOR_NOTE_MAX)return false;
  if(fields.completionOn===null)return true;
  if(!/^\d{4}-\d{2}-\d{2}$/.test(fields.completionOn))return false;
  const [year,month,day]=fields.completionOn.split("-").map(Number);
@@ -141,7 +145,7 @@ export function vendorRecordReady(fields:VendorRecordFields){
  return year>=1&&date.getUTCFullYear()===year&&date.getUTCMonth()+1===month&&date.getUTCDate()===day;
 }
 
-function VendorRecordDialog({contextText,vendorName,save,onClose,onSaved}:VendorDialogProps){
+function VendorRecordDialog({contextText,vendorName,evidence=true,save,onClose,onSaved}:VendorDialogProps){
  const id=useId(),dialog=useRef<HTMLDialogElement>(null),file=useRef<HTMLInputElement>(null);
  const mounted=useRef(false),finished=useRef(false);
  const [fields,setFields]=useState<VendorRecordFields>({source:null,completionOn:null,note:"",evidence:null});
@@ -204,9 +208,9 @@ function VendorRecordDialog({contextText,vendorName,save,onClose,onSaved}:Vendor
      </div>
      <div className="v3-b119-vendor-field">
       <label htmlFor={`${id}-note`}>說明 <span>（選填）</span></label>
-      <textarea id={`${id}-note`} rows={2} disabled={locked} value={fields.note} onChange={event=>set("note",event.target.value)}/>
+      <textarea id={`${id}-note`} rows={2} maxLength={VENDOR_NOTE_MAX} disabled={locked} value={fields.note} onChange={event=>set("note",event.target.value)}/>
      </div>
-     <div className="v3-b119-vendor-field">
+     {evidence?<div className="v3-b119-vendor-field">
       <label id={`${id}-evidence-label`}>截圖或照片 <span>（選填）</span></label>
       <div className="v3-b119-vendor-file">
        <input ref={file} id={`${id}-evidence`} type="file" accept="image/jpeg,image/png,image/webp" disabled={locked} aria-labelledby={`${id}-evidence-label`}
@@ -215,7 +219,7 @@ function VendorRecordDialog({contextText,vendorName,save,onClose,onSaved}:Vendor
        <span>{fields.evidence?.name??"尚未選擇"}</span>
        {fields.evidence?<button type="button" className="v3-b119-vendor-text" disabled={locked} onClick={()=>{if(locked||!controller.editable)return;if(file.current)file.current.value="";set("evidence",null);}}>移除</button>:null}
       </div>
-     </div>
+     </div>:null}
     </div>
    </details>
    {result==="changed"?<p className="v3-b119-vendor-error" role="alert">狀態已變更，請重新整理。</p>:result==="retry"||result==="invalid"?<p className="v3-b119-vendor-error" role="alert">沒有存成功，請再試一次。</p>:null}

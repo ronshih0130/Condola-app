@@ -6,7 +6,7 @@ import { LineSwitchRows, useLineSwitch, type LineSwitchView } from "./line-switc
 import { lineSwitchCopy } from "../../../i18n/lanes/line-switch";
 import { makeT, type Locale } from "../../../i18n";
 import { brandV3NavigationCopy } from "../../../i18n/lanes/brand-v3";
-import { pathWithin } from "../../../server/nav-v3";
+import { subLinkCurrent } from "../../../server/nav-v3";
 import { LocaleLinks, SignOutButton } from "../../chrome";
 import { RoleAvatar } from "../role-avatar";
 import { ShellIcon } from "./icon";
@@ -107,7 +107,7 @@ export function ShellV3({ children, areas, tabs, path, currentId, moreOn, locale
           <Link href={area.href} data-area={area.id} className={current?.id === area.id ? "on" : undefined} aria-current={current?.id === area.id ? "page" : undefined}>
             <ShellIcon name={area.icon} /><span>{area.label}</span>
           </Link>
-          {current?.id === area.id ? area.links?.map(item => <Link key={item.href} href={item.href} className={`sub${pathWithin(path, item.href) ? " on" : ""}`} aria-current={pathWithin(path, item.href) ? "page" : undefined}>{item.label}</Link>) : null}
+          {current?.id === area.id ? area.links?.map(item => <Link key={item.href} href={item.href} className={`sub${subLinkCurrent(path, item.href) ? " on" : ""}`} aria-current={subLinkCurrent(path, item.href) ? "page" : undefined}>{item.label}</Link>) : null}
         </Fragment>)}
       </nav>
     </aside>
@@ -115,7 +115,7 @@ export function ShellV3({ children, areas, tabs, path, currentId, moreOn, locale
       <div className="deskbar"><span className="page-title-desk">{search?.active ? t("i_search") : title}</span>{search?.field}{bell}{avatar}{search?.close}</div>
       {party !== "m" && lead !== null ? <div className="shell-phone-lead"><h1>{lead ?? title}</h1></div> : null}
       {!search?.active && banner}
-      {!search?.active && current && (current.links?.length ?? 0) > 1 ? <nav className="subchips" aria-label={current.label}>{current.links?.map(item => <Link key={item.href} href={item.href} className={pathWithin(path, item.href) ? "on" : undefined} aria-current={pathWithin(path, item.href) ? "page" : undefined}>{item.label}</Link>)}</nav> : null}
+      {!search?.active && current && (current.links?.length ?? 0) > 1 ? <nav className="subchips" aria-label={current.label}>{current.links?.map(item => <Link key={item.href} href={item.href} className={subLinkCurrent(path, item.href) ? "on" : undefined} aria-current={subLinkCurrent(path, item.href) ? "page" : undefined}>{item.label}</Link>)}</nav> : null}
       {search ? <><div className="shell-search-origin" hidden={search.active}>{children}</div>{search.results}</> : children}
       {buildSha !== undefined ? <p className="foot build-sha" data-testid="build-sha">{buildSha}</p> : null}
     </div>

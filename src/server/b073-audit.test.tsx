@@ -232,8 +232,14 @@ test("MGT-136-AC2 SQL: one named field only, never a row snapshot; keyset both w
   assert.deepEqual(moneyKeys, ["leases.rent_amount_minor", "leases.deposit_amount_minor"]);
   assert.deepEqual(plain.params, [ORG, Object.keys(PLAIN_FIELDS), moneyKeys, 26]);
   // Snapshots are read only through the allow-listed column; currency never comes from a snapshot.
-  assert.deepEqual([...plain.sql.matchAll(/a\.(old|new)_row ->> ([^\s,)]+)/g)].map(m => m[2]), ["x.col", "x.col"]);
-  assert.doesNotMatch(plain.sql, /_row\s*->>?\s*'/);
+  // Spec-Change: MGT-152-AC5 (B-119 B2, CoS 12/05) — the one exception is a 'vendor_acceptance_recorded' ticket row,
+  // whose new_row is written only by app.b119_staff_record_acceptance with no user text: its source, event id, file
+  // flag and job id, each inside a CASE on that event type.
+  const proxyKeys = ["'source'", "'eventId'", "'evidence'", "'jobId'"];
+  assert.deepEqual([...plain.sql.matchAll(/a\.(old|new)_row ->> ([^\s,)]+)/g)].map(m => m[2]), [...proxyKeys, "x.col", "x.col"]);
+  assert.deepEqual([...plain.sql.matchAll(/a\.old_row ->> '/g)].length, 0);
+  for (const key of proxyKeys) assert.match(plain.sql, new RegExp(`CASE WHEN a\\.event_type = 'vendor_acceptance_recorded' AND a\\.table_name = 'maintenance_tickets'\\s+THEN(?:(?!END AS)[\\s\\S])*a\\.new_row ->> ${key}`));
+  assert.equal(plain.sql.replace(/CASE WHEN a\.event_type = 'vendor_acceptance_recorded'[\s\S]*?END AS proxy_\w+/g, "").match(/_row\s*->>?\s*'/), null);
   assert.match(plain.sql, /CASE WHEN \(a\.table_name \|\| '\.' \|\| v\.col\) = ANY\(\$3::text\[\]\) THEN btrim\(coalesce\(\s*\(SELECT l\.currency::text FROM leases l WHERE a\.table_name = 'leases' AND l\.org_id = a\.org_id AND l\.id::text = a\.row_id\),\s*\(SELECT o\.default_currency::text FROM organizations o WHERE o\.id = a\.org_id\)/);
   const all = auditV3PageQuery({ ...base, actorId: OTHER, tables: ["units", "rooms"], from: "2026-10-31T16:00:00.000Z", to: "2026-11-15T16:00:00.000Z", cursor: { at: "2026-11-14T07:02:00.000000Z", id: "42" }, direction: "newer" });
   assert.match(all.sql, /a\.actor_user_id = \$2::uuid/); assert.match(all.sql, /a\.table_name = ANY\(\$3::text\[\]\)/);
