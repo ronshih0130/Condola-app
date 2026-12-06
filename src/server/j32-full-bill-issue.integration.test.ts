@@ -535,10 +535,15 @@ test("J3.2 S2c: 產生 issues each ready lease once, equal to the preview; press
     assert.deepEqual(total, [r.totalMinor], "the generated bill equals the preview (MGT-12)");
   }
   assert.deepEqual(await writes(c), { invoices: 0, occurrences: 0, commands: 0, ledger: 0 }, "a failed lease writes nothing");
-  // Same rows again (double click): the deterministic request ids replay; nothing new is written.
-  const again = await generateFullBills(staffSession("accountant"), { month, rows: rows.slice(0, 2) });
+  // Same rows again by the same user (double click): the deterministic request ids replay; nothing new is written.
+  const again = await generateFullBills(staffSession("admin"), { month, rows: rows.slice(0, 2) });
   assert.deepEqual(again.outcomes.map(o => o.status), ["replayed", "replayed"]);
   for (const f of [a, b]) assert.deepEqual(await writes(f), { invoices: 1, occurrences: 1, commands: 1, ledger: 1 });
+  // Another user pressing the same rows gets already_issued (S2a: a replay is bound to its requester). S2a keeps a
+  // receipt for that request (one more command row), but no second bill, occurrence or ledger entry.
+  const other = await generateFullBills(staffSession("accountant"), { month, rows: rows.slice(0, 2) });
+  assert.deepEqual(other.outcomes.map(o => o.status), ["already_issued", "already_issued"]);
+  for (const f of [a, b]) assert.deepEqual(await writes(f), { invoices: 1, occurrences: 1, commands: 2, ledger: 1 });
   assert.equal(fullBillRequestId(ORG_ID, month, a.lease, ra.digest!), fullBillRequestId(ORG_ID, month, a.lease.toUpperCase(), ra.digest!));
   // 再試一次 with the fresh digest issues only the missing lease.
   const retry = await generateFullBills(staffSession("admin"), { month, rows: [{ leaseId: c.lease, digest: (await ready(c)).digest }] });

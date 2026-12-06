@@ -7,9 +7,10 @@ A successful issue/replay converts the preview row to generated (the digest pins
 | Writer code | Approved zh-TW message |
 |---|---|
 | rejected_conflict | 狀態已變更，請重新整理。 |
-| rejected_disabled / unexpected error | 沒有存成功，請再試一次。 |
+| rejected_disabled (Design 12/06: setup changed after the preview) | 狀態已變更，請重新整理。 |
+| unexpected error | 沒有存成功，請再試一次。 |
 | unsupported with a planner reason | Existing B-008 or J3.2 reason (verbatim dictionary) |
-| rejected_invalid / unsupported without reason / unknown code | 沒有存成功，請再試一次。 (generic fallback; no dedicated approved wording) |
+| rejected_invalid / unsupported without reason / unknown code | 沒有存成功，請再試一次。 (generic fallback; no dedicated approved wording; the writer code is logged server-side) |
 
 All AC7 UI strings are already in the MGT-169 lane; no new copy is required. Unknown future planner reasons likewise use the generic approved failure line and need design review.
 

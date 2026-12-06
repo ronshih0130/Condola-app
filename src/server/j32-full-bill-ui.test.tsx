@@ -292,7 +292,7 @@ test("MGT-169-AC7 S2c: mixed result renders only failed danger tags and retry se
 
 test("MGT-169-AC7 S2c: all failed is a partial result with zero generated, not the preview; approved fallback copy", () => {
   const initial = view([FRAME[0]]);
-  const partial = applyFullBillResult(initial, { outcomes: [{ leaseId: id(1), status: "failed", code: "rejected_disabled" }], totals: { generated: 0, failed: 1 } });
+  const partial = applyFullBillResult(initial, { outcomes: [{ leaseId: id(1), status: "failed", code: "rejected_invalid" }], totals: { generated: 0, failed: 1 } });
   assert.ok(partial);
   assert.equal(partial.counted.count, 0);
   assert.equal(partial.counted.totalMinor, null);
@@ -302,6 +302,7 @@ test("MGT-169-AC7 S2c: all failed is a partial result with zero generated, not t
   assert.match(strip(html), /0 份已產生/);
   for (const code of ["rejected_invalid", "unsupported", "unknown", "toString", "error"])
     assert.equal(fullBillFailureMessage(code, "zh-TW"), "沒有存成功，請再試一次。");
+  assert.equal(fullBillFailureMessage("rejected_disabled", "zh-TW"), "狀態已變更，請重新整理。", "Design: disabled after the preview reuses the changed-state line");
   assert.equal(fullBillFailureMessage("voided_month", "zh-TW"), "本月帳單已作廢或轉呆帳，此次不會重新產生。");
 });
 

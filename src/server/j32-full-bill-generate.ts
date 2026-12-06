@@ -46,7 +46,13 @@ export async function generateFullBills(input: Session, form: { month: unknown; 
         const reply = await (deps.issue ? deps.issue(session, month, row, requestId) : issue(session, month, row, requestId, deps.transaction ?? svc));
         if (reply.status === "created") outcomes.push({ leaseId, status: reply.replay ? "replayed" : "issued" });
         else if (reply.status === "already_issued") outcomes.push({ leaseId, status: "already_issued" });
-        else outcomes.push({ leaseId, status: "failed", code: reply.status === "unsupported" ? reply.reason || "unsupported" : reply.status || "error" });
+        else {
+          const code = reply.status === "unsupported" ? reply.reason || "unsupported" : reply.status || "error";
+          // Design (S2c copy): the user sees the generic line for codes without approved copy; keep the writer code findable.
+          // Only a bounded identifier is logged, never ids or amounts.
+          console.warn("j32_full_bill_generate refused", { code: /^[a-z_]{1,48}$/.test(code) ? code : "other" });
+          outcomes.push({ leaseId, status: "failed", code });
+        }
       } catch (error) {
         logServerError("j32_full_bill_generate", error);
         outcomes.push({ leaseId, status: "failed", code: "error" });

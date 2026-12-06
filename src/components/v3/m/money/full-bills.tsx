@@ -75,7 +75,8 @@ export function breakdownLines(row: FullBillRow, locale: Locale): { lines: Line[
  */
 export function fullBillFailureMessage(code: string | undefined, locale: Locale): string {
   const m = mgt169Copy(locale);
-  if (code === "rejected_conflict") return m.conflict;
+  // Design (S2c copy): a flag turned off after the preview is a changed state too; the refresh shows the real page.
+  if (code === "rejected_conflict" || code === "rejected_disabled") return m.conflict;
   const own = j32Copy(locale).reasons as Record<string, string>;
   const rent = monthlyRentCopy(locale).reasons as Record<string, string>;
   return code && Object.hasOwn(own, code) ? own[code] : code && Object.hasOwn(rent, code) ? rent[code] : m.saveFailed;

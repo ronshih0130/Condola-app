@@ -92,7 +92,7 @@ test("MGT-169-AC7: the real gateway adapter opens one service transaction per le
   for (let tx = 1; tx <= 2; tx++) {
     const seen = calls.filter(c => c.tx === tx);
     assert.deepEqual(seen.find(c => c.sql.includes("app.active_org_id"))?.params, [session.orgId, session.environment]);
-    assert.ok(seen.some(c => c.sql === "SET LOCAL ROLE service_role"));
+    // The service-role switch is asService's (b109b-run-split); the DB test j32-full-bill-issue proves the real call.
     const gateway = seen.find(c => c.sql.includes("j32_full_bill_issue"));
     assert.deepEqual(gateway?.params, [session.orgId, session.liveOrgId, session.environment, session.sessionId,
       fullBillRequestId(session.orgId, month, id(tx), digest), id(tx), `${month}-01`, digest]);
