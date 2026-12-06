@@ -9,6 +9,9 @@ export const b120Copy = {
   vendor_case_reopened: "{company}已於 {date} 重開「{case}」，請再約時間。",
   visit_agreed_in_slots: "師傅將於 {date} {time} 到場，在你方便的時段內。不行的話可以換時間。",
   vendor_acceptance_recorded: "{company}已記錄你接下此案（{date}）。",
+  report_version_recorded: "{month} 月月報已出",
+  report_version_updated: "{month} 月月報已更新",
+  reportPlaceMany: "{n} 個物件",
   owner_agreement_disputed: "{owner}說沒有同意此筆估價",
   payment_report_edited: "租客已修改回報",
   payment_report_withdrawn: "租客已撤回回報",
@@ -18,9 +21,16 @@ export const b120Copy = {
   dispatch_assigned: "{company}已將此案派給你，下一步：決定是否接單。",
   open: "開啟租多啦",
 } as const;
-export type B120CopyKind = Exclude<keyof typeof b120Copy, "open">;
+export type B120CopyKind = Exclude<keyof typeof b120Copy, "open" | "report_version_updated" | "reportPlaceMany">;
 /** Shared formatting for the approved bell, LINE and Email sentence. */
 export function b120Message(kind: string, locale: string, input: Record<string, string | undefined>): string | null {
+  // J7 step 5 is bell-only: the same event kind covers every version.
+  if (kind === "report_version_recorded") {
+    const version = Number(input.version_no);
+    if (locale !== "zh-TW" || !/^(?:[1-9]|1[0-2])$/.test(input.month ?? "")
+      || !/^[1-9]\d*$/.test(input.version_no ?? "") || !Number.isInteger(version)) return null;
+    return renderTemplate(version >= 2 ? b120Copy.report_version_updated : b120Copy.report_version_recorded, input);
+  }
   const vars = { ...input };
   if (vars.amount_minor) {
     if (!/^\d{1,20}$/.test(vars.amount_minor)) return null;
@@ -30,9 +40,14 @@ export function b120Message(kind: string, locale: string, input: Record<string, 
   return renderB120Copy(kind, locale, vars);
 }
 export function renderB120Copy(kind: string, locale: string, vars: Record<string, string | undefined>): string | null {
-  if (locale !== "zh-TW" || kind === "open" || !Object.hasOwn(b120Copy, kind)) return null;
+  if (locale !== "zh-TW" || kind === "open" || kind === "report_version_updated" || kind === "reportPlaceMany"
+    || !Object.hasOwn(b120Copy, kind)) return null;
+  if (kind === "report_version_recorded") return b120Message(kind, locale, vars);
+  return renderTemplate(b120Copy[kind as B120CopyKind], vars);
+}
+function renderTemplate(template: string, vars: Record<string, string | undefined>): string | null {
   let missing = false;
-  const result = b120Copy[kind as B120CopyKind].replace(/\{(\w+)\}/g, (_, key: string) => {
+  const result = template.replace(/\{(\w+)\}/g, (_, key: string) => {
     const value = vars[key];
     if (!value || /[\r\n\u0000-\u001f]/.test(value)) { missing = true; return ""; }
     return value;

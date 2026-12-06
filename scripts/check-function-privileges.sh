@@ -1111,6 +1111,21 @@ BEGIN
   END LOOP;
  END LOOP;
 END $b119_proxy$;
+-- J7 step 5: three internal report helpers (no role EXECUTE); the replaced B-120 and center functions keep
+-- their grants (checked by the B-120 block above).
+DO $j7_report$
+DECLARE signature text; fn record;
+BEGIN
+ FOREACH signature IN ARRAY ARRAY['app.j7_report_statement(uuid,text,uuid)','app.j7_report_covered(uuid,uuid)','app.j7_report_property(uuid,uuid,uuid)'] LOOP
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
+  IF NOT fn.prosecdef OR fn.proowner<>'postgres'::regrole OR fn.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, public, app']
+   OR has_function_privilege('service_role',fn.oid,'EXECUTE') OR has_function_privilege('anon',fn.oid,'EXECUTE')
+   OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE') THEN
+   RAISE EXCEPTION 'J7 report helper ACL/config mismatch: %',signature;
+  END IF;
+ END LOOP;
+END $j7_report$;
 
 -- B-102 INV-ROOM: the new room-issue gateway and the replaced B2 invite functions stay service-only definers.
 DO $b102_invites$
