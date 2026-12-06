@@ -839,5 +839,9 @@
   "src/app/api/vendor-jobs/visit-phone/route.ts#POST": {
     "reason": "B095 R13 vendor bearer-only explicit phone confirmation through app.b095_vendor_record_phone, no member session.",
     "sha256": "facd734603271798876272179656868b1a51b3f7ef7b6b6770d748102b0b9c77"
+  },
+  "src/server/b135b-custodian.ts#custodianSettingsEnabled": {
+    "reason": "Feature-flag admission read only (boolean b135b_custodian_settings for the session org, pinned to its live org and environment); no business data; every caller then guards props.view or settings.edit before its first business query, and the database command re-checks the flag",
+    "sha256": "6a450bda1a1d16179c96062f0fd31531fdb9fcf44f204284563448742a666228"
   }
 }
