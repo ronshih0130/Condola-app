@@ -113,14 +113,26 @@ test("MGT-143-AC3: the same request id with another unit or sentence is refused 
   const requestId = randomUUID();
   const first = await createPhotoRepair(staff.admin!, { requestId, unitId: target.unitId, description: "冷氣不冷" });
   assert.equal(first.ok, true);
-  assert.equal((await createPhotoRepair(staff.admin!, { requestId, unitId: target.unitId, description: "冷氣滴水" })).ok, false);
-  assert.equal((await createPhotoRepair(staff.admin!, { requestId, unitId: other.unitId, description: "冷氣不冷" })).ok, false);
+  assert.deepEqual(await createPhotoRepair(staff.admin!, { requestId, unitId: target.unitId, description: "冷氣滴水" }), { ok: false, error: "errors.invalid" });
+  assert.deepEqual(await createPhotoRepair(staff.admin!, { requestId, unitId: other.unitId, description: "冷氣不冷" }), { ok: false, error: "errors.invalid" });
   assert.equal((await tickets(target.unitId)).length, 1);
   assert.equal((await tickets(other.unitId)).length, 0);
   // The receipt key is per person: another manager may use the same id for their own repair.
   const manager = await createPhotoRepair(staff.manager!, { requestId, unitId: other.unitId, description: "冷氣不冷" });
   assert.equal(manager.ok, true);
   assert.notDeepEqual(manager, first);
+});
+
+test("Gemini MINOR 6: a retry after a lost answer returns the repair even if the unit's leases changed since", async () => {
+  const target = await unit();
+  const requestId = randomUUID();
+  const first = await createPhotoRepair(staff.manager!, { requestId, unitId: target.unitId, description: "門鎖壞了" });
+  assert.equal(first.ok, true);
+  await db.query("UPDATE leases SET status='ended' WHERE id=$1", [target.leaseIds[0]]);
+  assert.deepEqual(await createPhotoRepair(staff.manager!, { requestId, unitId: target.unitId, description: "門鎖壞了" }), first);
+  assert.equal((await tickets(target.unitId)).length, 1);
+  // A new request on the now-vacant unit is refused.
+  assert.deepEqual(await createPhotoRepair(staff.manager!, { requestId: randomUUID(), unitId: target.unitId, description: "門鎖壞了" }), { ok: false, error: "vacant" });
 });
 
 test("Q-M1: a vacant unit or a unit with several active leases is refused and nothing is written", async () => {
@@ -146,6 +158,17 @@ test("MGT-143-AC2: an accountant, another organization's unit and bad input are 
   const view = await photoRepairChoices(staff.admin!);
   assert.equal(view.state === "ready" && view.units.some(u => u.unitId === foreign.unitId), false);
   assert.equal(await photoRepairPrefill(staff.admin!, `/m/units/${foreign.unitId}`), undefined);
+  const tenantId = randomUUID(), tenantSession = randomUUID();
+  await db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [tenantId, `${randomUUID()}@example.invalid`]);
+  await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [tenantSession, tenantId, randomUUID()]);
+  await db.query("INSERT INTO contacts(org_id,user_id,is_tenant,display_name) VALUES($1,$2,true,'A3 tenant')", [ORG_ID, tenantId]);
+  const tenant: Session = { userId: tenantId, sessionId: tenantSession, email: "", name: "A3 tenant", kind: "tenant", role: null, orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null };
+  assert.deepEqual(await createPhotoRepair(tenant, { requestId: randomUUID(), unitId: target.unitId, description: "" }), { ok: false, error: "errors.forbidden" });
+  assert.deepEqual(await photoRepairChoices(tenant), { state: "forbidden" });
+  const edge = await unit();
+  const boundary = await createPhotoRepair(staff.admin!, { requestId: randomUUID(), unitId: edge.unitId, description: "長".repeat(200) });
+  assert.equal(boundary.ok, true);
+  assert.equal((await tickets(edge.unitId)).length, 1);
   for (const body of [null, [], { requestId: "x", unitId: target.unitId }, { requestId: randomUUID(), unitId: "y" }, { requestId: randomUUID(), unitId: target.unitId, description: "長".repeat(201) }, { requestId: randomUUID(), unitId: target.unitId, description: 3 }]) {
     assert.deepEqual(await createPhotoRepair(staff.admin!, body), { ok: false, error: "errors.invalid" });
   }
@@ -153,10 +176,20 @@ test("MGT-143-AC2: an accountant, another organization's unit and bad input are 
   assert.equal((await tickets(foreign.unitId)).length, 0);
 });
 
-test("R6-PHOTO: 「從剛剛那一頁帶入」 prefills the unit from a unit, lease or tenant page in this organization", async () => {
+test("R6-PHOTO: 「從剛剛那一頁帶入」 prefills the unit from a unit, lease or tenant page in this organization only", async () => {
   const target = await unit();
   assert.equal(await photoRepairPrefill(staff.manager!, `/m/units/${target.unitId}`), target.unitId);
   assert.equal(await photoRepairPrefill(staff.manager!, `/m/leases/${target.leaseIds[0]}?tab=repairs`), target.unitId);
+  const party = (await db.query<{ id: string }>("SELECT c.id::text FROM contacts c WHERE c.org_id=$1 AND c.display_name=$2", [ORG_ID, "A3 prefill tenant"])).rows[0]?.id
+    ?? (await db.query<{ id: string }>("INSERT INTO contacts(org_id,is_tenant,display_name) VALUES($1,true,'A3 prefill tenant') RETURNING id::text", [ORG_ID])).rows[0].id;
+  await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, target.leaseIds[0], party]);
+  assert.equal(await photoRepairPrefill(staff.manager!, `/m/tenants/${party}`), target.unitId);
+  assert.equal(await photoRepairPrefill(staff.manager!, `/m/UNITS/${target.unitId}`), undefined);
+  const foreign = await unit({ org: ORG2_ID });
+  const foreignParty = (await db.query<{ id: string }>("INSERT INTO contacts(org_id,is_tenant,display_name) VALUES($1,true,'A3 foreign tenant') RETURNING id::text", [ORG2_ID])).rows[0].id;
+  await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG2_ID, foreign.leaseIds[0], foreignParty]);
+  assert.equal(await photoRepairPrefill(staff.manager!, `/m/leases/${foreign.leaseIds[0]}`), undefined);
+  assert.equal(await photoRepairPrefill(staff.manager!, `/m/tenants/${foreignParty}`), undefined);
   assert.equal(await photoRepairPrefill(staff.manager!, "/m/units/not-a-uuid"), undefined);
   assert.equal(await photoRepairPrefill(staff.manager!, `https://example.invalid/m/units/${target.unitId}`), undefined);
 });

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
-import { savePhotoRepair, type PhotoRepairAttempt } from "../components/v3/m/photo-repair/form";
+import { PhotoRepairRefused, savePhotoRepair, type PhotoRepairAttempt } from "../components/v3/m/photo-repair/form";
 
 test("MGT-143-AC3: durable create and confirmation replays without a second create or upload", async t => {
   const file = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])], "photo.jpg", { type: "image/jpeg" });
@@ -97,4 +98,27 @@ test("MGT-143-AC3: page renders unavailable read state and forwards ready choice
   assert.deepEqual(formProps, { units, initialUnitId: "a", cancelHref: "/m/units/a", storageScope: JSON.stringify(["o", "u", "s", "/m/units/a"]) });
   view = { state: "ready", units: [] };
   assert.match(await render(), /data-state="empty"/);
+});
+
+test("Gemini MAJOR 1: a definite 4xx refusal (invalid, forbidden, not found) throws PhotoRepairRefused before any upload", async t => {
+  const file = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])], "photo.jpg", { type: "image/jpeg" });
+  for (const [status, error] of [[400, "errors.invalid"], [403, "errors.forbidden"], [404, "errors.notFound"], [401, undefined]] as const) {
+    const calls: string[] = [];
+    t.mock.method(globalThis, "fetch", async (url: string) => { calls.push(url); return Response.json({ ok: false, error }, { status }); });
+    await assert.rejects(savePhotoRepair({ attempt: null, scope: "s", unitId: "u", description: "", file, remember: () => {} }),
+      (e: unknown) => e instanceof PhotoRepairRefused && e.key === error);
+    assert.deepEqual(calls, ["/api/m/photo-repair"]);
+  }
+  // A 5xx or a lost answer is not a refusal: the attempt is kept for the same-key retry.
+  t.mock.method(globalThis, "fetch", async () => Response.json({ ok: false, error: "errors.generic" }, { status: 500 }));
+  await assert.rejects(savePhotoRepair({ attempt: null, scope: "s", unitId: "u", description: "", file, remember: () => {} }),
+    (e: unknown) => !(e instanceof PhotoRepairRefused));
+});
+
+test("Gemini MAJOR 1: the form drops a refused attempt so 單位 and 發生什麼事 can be corrected", () => {
+  const source = readFileSync("src/components/v3/m/photo-repair/form.tsx", "utf8");
+  assert.match(source, /if \(caught instanceof PhotoRepairRefused\) forget\(\);/);
+  assert.match(source, /<input type="text" maxLength=\{200\}/);
+  // Storage first, so a throwing sessionStorage never leaves an adopted attempt that was never stored.
+  assert.ok(source.indexOf("sessionStorage.setItem(STORAGE_KEY") < source.indexOf("setAttempt(next);"));
 });

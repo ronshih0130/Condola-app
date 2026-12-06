@@ -39,6 +39,11 @@ async function preparePhoto(original: File) {
   return { file, mime };
 }
 
+/** The server refused the create (4xx other than vacant/multiple); no repair exists for this attempt. */
+export class PhotoRepairRefused extends Error {
+  constructor(public readonly key: string | undefined) { super(key ?? "refused"); }
+}
+
 /** One durable create attempt followed by a resumable signed photo upload. */
 export async function savePhotoRepair({
   attempt, scope, unitId, description, file, remember,
@@ -66,6 +71,8 @@ export async function savePhotoRepair({
     if (result?.ok === false && (result.error === "vacant" || result.error === "multiple")) {
       return { blocked: result.error as Blocked, unitId: current.unitId };
     }
+    // A definite refusal (4xx) created nothing: the caller drops this attempt so the fields can be corrected.
+    if (!response.ok && response.status >= 400 && response.status < 500) throw new PhotoRepairRefused(typeof result?.error === "string" ? result.error : undefined);
     if (!response.ok || result?.ok !== true || typeof result.ticketId !== "string" || !result.ticketId) throw new Error("Create failed");
     current = { ...current, ticketId: result.ticketId };
     remember(current);
@@ -144,8 +151,9 @@ export function PhotoRepairForm({ units, initialUnitId, cancelHref, storageScope
   }
 
   function remember(next: PhotoRepairAttempt) {
-    setAttempt(next);
+    // Store first: if storage throws, the attempt is not adopted and nothing is sent.
     sessionStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    setAttempt(next);
   }
   function forget() {
     sessionStorage.removeItem(STORAGE_KEY);
@@ -167,7 +175,8 @@ export function PhotoRepairForm({ units, initialUnitId, cancelHref, storageScope
       }
       setDone(true);
       router.push(`/m/tickets/${result.ticketId}`);
-    } catch {
+    } catch (caught) {
+      if (caught instanceof PhotoRepairRefused) forget();
       setError(true);
     } finally {
       inFlight.current = false;

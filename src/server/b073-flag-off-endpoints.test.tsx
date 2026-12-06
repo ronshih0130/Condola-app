@@ -59,6 +59,7 @@ const cases = [
   { path: "src/app/o/units/[unitId]/page.tsx" },
   // B-059 (MGT-118): brand_v3 first, then maint_unit_assign (second table below).
   { path: "src/app/api/maint-unit-assign/route.ts", input: { requestId: UNIT, target: UNIT, units: [UNIT] } },
+  { path: "src/app/api/m/photo-repair/route.ts", input: { requestId: UNIT, unitId: UNIT, description: "" } },
   { path: "src/app/m/assign/page.tsx" },
   { path: "src/app/m/assign/[id]/page.tsx" },
   // B-094 RO-RULES (B-113 / OWN-34-AC6 adds the no-limit lines): brand_v3 OFF or a failed lookup 404s before any rule or limit read.
@@ -95,7 +96,9 @@ const itemCases = [
   { path: "src/app/m/payments/bills/page.tsx", guard: "billPreviewEnabledForOrg" },
   // B-074 記錄收到的錢 (CoS 12/05 a): brand_v3 ON with payment_results_v2 OFF or a failed lookup 404s before params or the reader.
   { path: "src/app/m/payments/record/page.tsx", guard: "recordMoneyEnabledForOrg" },
+  // B-074 A3 拍照建立報修 (MGT-143-AC3): the page and its POST, brand_v3 ON with photo_repair_v1 OFF or a failed lookup.
   { path: "src/app/m/tickets/new/photo/page.tsx", guard: "photoRepairEnabledForOrg" },
+  { path: "src/app/api/m/photo-repair/route.ts", input: { requestId: UNIT, unitId: UNIT, description: "" }, guard: "photoRepairEnabledForOrg" },
 ];
 /** The real fail-closed item predicate behind each guard name (so a throwing lookup is exercised through it). */
 const ITEM_PREDICATES: Record<string, (orgId: string, lookup: (orgId: string) => Promise<unknown>) => Promise<boolean>> = {
@@ -347,6 +350,7 @@ test("brand_v3-only endpoints: OFF and a throwing lookup both return 404 before 
       "@/server/today-v3": { readTodayTurns: record("read") },
       "@/server/b058-import-grid": { importGridEnabledForOrg: record("item-flag"), authorizeImportGrid: record("permission"), rememberedImportMapping: save,
         isHeaderSignature: () => true, GRID_LOOKUP_BODY_LIMIT: 1024 },
+      "@/server/b074-photo-repair": { photoRepairEnabledForOrg: record("item-flag"), photoRepairAllowed: record("permission"), createPhotoRepair: save },
       "@/components/v3/owner/unit": {},
       "@/components/v3/owner/units": {},
       "next/navigation": { notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); } },
@@ -409,6 +413,8 @@ test("brand_v3 + item-flag endpoints: brand_v3 ON with the item flag OFF or its 
         "@/server/b059-maint-unit-assign": { ...item, authorizeAssign: record("permission"), saveAssign: save, ASSIGN_BODY_LIMIT: 96 * 1024 },
         "@/server/b058-import-grid": { ...item, authorizeImportGrid: record("permission"), rememberedImportMapping: save, isHeaderSignature: () => true,
           GRID_LOOKUP_BODY_LIMIT: 1024 },
+        "@/server/b074-photo-repair": { ...item, photoRepairAllowed: () => { calls.push("permission"); return true; }, createPhotoRepair: save },
+        "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => { calls.push("permission"); return s; } },
         "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); return null; } },
         "@/server/session": { readSession: async () => { calls.push("session"); return session; } },
         "@/server/read-capped-json": { readCappedJson: (request: Request) => { calls.push("body"); return readCappedJson(request); } },

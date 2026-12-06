@@ -43,8 +43,9 @@ END $$;
 REVOKE ALL ON FUNCTION app.b074_photo_repair_lookup(uuid, uuid, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION app.b074_photo_repair_lookup(uuid, uuid, text) TO authenticated, service_role;
 
--- Binds the key to a repair this same transaction just created, reported by this same user in this organization.
--- Any other repair is refused, so the receipt cannot point at someone else's (or an older) repair.
+-- Binds the key to a repair this same transaction just created (created_at defaults to now(), the transaction's
+-- start time), reported by this same user in this organization. Any other repair is refused, so the receipt cannot
+-- point at someone else's (or an older) repair; ticket_id is UNIQUE, so a repair carries at most one key.
 CREATE FUNCTION app.b074_photo_repair_store(p_org uuid, p_request uuid, p_digest text, p_ticket uuid) RETURNS void
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE v_actor uuid := auth.uid();
@@ -52,7 +53,7 @@ BEGIN
   IF v_actor IS NULL OR p_org IS NULL OR p_request IS NULL OR p_ticket IS NULL OR p_digest IS NULL OR p_digest !~ '^[0-9a-f]{64}$'
      OR NOT EXISTS (SELECT 1 FROM public.maintenance_tickets t
        WHERE t.id = p_ticket AND t.org_id = p_org AND t.reported_by_user = v_actor
-         AND t.xmin::text = (pg_current_xact_id()::text::bigint % 4294967296)::text) THEN
+         AND t.created_at = pg_catalog.now()) THEN
     RAISE EXCEPTION 'Photo repair unavailable' USING ERRCODE = '42501';
   END IF;
   INSERT INTO app.b074_photo_repair_requests (org_id, actor_id, request_id, payload_digest, ticket_id)

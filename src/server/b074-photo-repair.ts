@@ -88,7 +88,7 @@ export async function photoRepairChoices(input: Session, deps: Deps = {}): Promi
  * Read as the viewer (RLS) in their organization; anything unreadable is simply not prefilled. */
 export async function photoRepairPrefill(input: Session, from: unknown, deps: Deps = {}): Promise<string | undefined> {
   if (typeof from !== "string") return undefined;
-  const match = /^\/m\/(units|tenants|leases)\/([0-9a-f-]{36})(?:[/?#]|$)/i.exec(from);
+  const match = /^\/m\/(units|tenants|leases)\/([0-9a-fA-F-]{36})(?:[/?#]|$)/.exec(from);
   if (!match || !isUuid(match[2])) return undefined;
   try {
     const session = await guardEffectiveSession(input, "tickets.update");
@@ -111,7 +111,9 @@ export async function photoRepairPrefill(input: Session, from: unknown, deps: De
 /** Only a same-site manager path may be the 「取消」 target; the form itself falls back to /m/tickets. */
 export function photoRepairBackHref(from: unknown): string {
   const back = recordMoneyBackHref(from);
-  return back === "/m/payments" || /^\/m\/tickets\/new\/photo(?:[/?#]|$)/.test(back) ? "/m/tickets" : back;
+  // recordMoneyBackHref's own fallback is /m/payments; only a real /m/payments origin keeps it.
+  if (back === "/m/payments" && from !== "/m/payments") return "/m/tickets";
+  return /^\/m\/tickets\/new\/photo(?:[/?#]|$)/.test(back) ? "/m/tickets" : back;
 }
 
 export type PhotoRepairResult =
@@ -121,6 +123,13 @@ export type PhotoRepairResult =
 /** The receipt's payload: the same key with another unit or sentence is refused, never silently replayed. */
 export function photoRepairDigest(unitId: string, description: string): string {
   return createHash("sha256").update(JSON.stringify({ v: 1, unitId, description })).digest("hex");
+}
+
+/** app.b074_photo_repair_lookup's refusal: a raised 23505 with no constraint (mapDbError keeps only code and constraint).
+ * A real unique-index conflict (for example a concurrent ticket number) names its constraint and stays errors.generic. */
+function photoRepairReused(error: unknown): boolean {
+  const cause = error instanceof FlowError ? (error as { cause?: { code?: unknown; constraint?: unknown } }).cause : undefined;
+  return cause?.code === "23505" && cause.constraint === undefined;
 }
 
 export async function createPhotoRepair(input: Session, body: unknown, deps: Deps = {}): Promise<PhotoRepairResult> {
@@ -139,17 +148,25 @@ export async function createPhotoRepair(input: Session, body: unknown, deps: Dep
   }
   if (!photoRepairAllowed(session)) return { ok: false, error: "errors.forbidden" };
   try {
-    const found = await (deps.transaction ?? tx)(session.userId, client => withEffectiveReadAuthority(client, session, "tickets.update", async () =>
-      (await client.query<{ unit: string; leases: string[] }>(UNIT_LEASES_SQL, [session.orgId, unitId])).rows[0]), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
+    const digest = photoRepairDigest(unitId, description);
+    const found = await (deps.transaction ?? tx)(session.userId, client => withEffectiveReadAuthority(client, session, "tickets.update", async () => {
+      // A retry after a lost answer returns the repair even if the unit's leases changed since (writes nothing).
+      const prior = (await client.query<{ id: string | null }>("SELECT app.b074_photo_repair_lookup($1,$2,$3)::text AS id", [session.orgId, requestId, digest])).rows[0]?.id;
+      if (prior) return { prior };
+      return (await client.query<{ unit: string; leases: string[] }>(UNIT_LEASES_SQL, [session.orgId, unitId])).rows[0];
+    }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
+    if (found && "prior" in found) return { ok: true, ticketId: found.prior };
     if (!found) return { ok: false, error: "errors.notFound" };
     if (found.leases.length === 0) return { ok: false, error: "vacant" };
     if (found.leases.length > 1) return { ok: false, error: "multiple" };
     const ticketId = await createTicket(session,
       { leaseId: found.leases[0], category: "other", title: description || PHOTO_REPAIR_DEFAULT_TITLE, description },
-      undefined, { requestId, digest: photoRepairDigest(unitId, description) });
+      undefined, { requestId, digest });
     return { ok: true, ticketId };
   } catch (error) {
     if (error instanceof FlowError && (error.key === "errors.forbidden" || error.key === "errors.notFound")) return { ok: false, error: error.key };
+    // The same request id with another unit or sentence (app.b074_photo_repair_lookup raises 23505): nothing was written.
+    if (photoRepairReused(error)) return { ok: false, error: "errors.invalid" };
     logServerError("b074_photo_repair_create", error);
     return { ok: false, error: "errors.generic" };
   }

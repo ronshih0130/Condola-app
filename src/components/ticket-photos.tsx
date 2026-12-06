@@ -67,7 +67,8 @@ export async function confirmSignedTicketPhoto(payload: PhotoConfirmation, confi
     body: JSON.stringify({ ...payload, ...extra }),
   });
   const body = await confirmed.json() as { ok?: boolean; error?: string } | null;
-  if (!confirmed.ok || body?.ok !== true) throw new PhotoUploadError(body?.error);
+  // The same success condition TicketPhotoUpload always had: the HTTP status.
+  if (!confirmed.ok) throw new PhotoUploadError(body?.error);
 }
 
 /**
