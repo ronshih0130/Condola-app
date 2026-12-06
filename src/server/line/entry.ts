@@ -3,7 +3,7 @@ import type { JoinView } from "./invite-join";
 import { lineStaffContexts, sortSwitchContexts } from "./context-order";
 import { NextResponse } from "next/server";
 import { makeT, type Locale } from "../../i18n";
-import { lineTenantCopy } from "../../i18n/line-tenant";
+import { lineManageReauthCopy, lineTenantCopy } from "../../i18n/line-tenant";
 import { SESSION_COOKIE } from "../auth";
 import { brandV2Enabled } from "../brand-v2";
 import { hashVendorToken } from "../vendor-repair-rules";
@@ -143,7 +143,7 @@ export function createUnifiedLiffHandlers(deps: { admission?: typeof unifiedEntr
     });
    }
    const locale = cookie(request, "condola_locale") === "en" ? "en" : "zh-TW", copy = lineTenantCopy(locale);
-   const payload = JSON.stringify({ unified: true, externalStaff, liffId, ...(deps.legacyPersona ? { alias: deps.legacyPersona } : {}), csrf: proof?.csrf ?? "" }).replace(/</g, "\\u003c");
+   const payload = JSON.stringify({ unified: true, externalStaff, liffId, ...(deps.legacyPersona ? { alias: deps.legacyPersona } : {}), csrf: proof?.csrf ?? "", reauthCopy: lineManageReauthCopy() }).replace(/</g, "\\u003c");
    const html = `<!doctype html><html lang="${locale}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><link rel="stylesheet" href="/brand/v2/theme.css"><link rel="stylesheet" href="/line-bootstrap.css"><title>${escapeLineHtml(makeT(locale)("i_login_title"))}</title></head><body><main class="auth-wrap"><div class="card pad" id="line-panel"><a href="/login">${escapeLineHtml(copy.fallback)}</a><p id="line-status" role="status">${escapeLineHtml(copy.unavailable)}</p></div></main><script type="application/json" id="line-bootstrap">${payload}</script><script src="/line-bootstrap.js" defer></script></body></html>`;
    const response = new NextResponse(html, { headers: { ...privateHeaders, "Content-Type": "text/html; charset=utf-8",
     // LIFF SDK (Ron 2026-11-28): allow only the LINE paths the pinned SDK loads itself (its extension scripts and
