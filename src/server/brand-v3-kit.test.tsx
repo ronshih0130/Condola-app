@@ -13,6 +13,7 @@ import { execFileSync } from "node:child_process";
 import { KIT_GALLERY_ROUTE, KIT_LAYOUT_ANCHOR, KIT_LAYOUT_BASE, KIT_LAYOUT_EDIT, KIT_LAYOUT_PATH, withoutKitGalleryLayoutEdit } from "./kit-gallery-reviewed-edits";
 import { launchMountedBrowser } from "./mounted-browser";
 import { B169_BILLS_ROUTE, B169_LAYOUT_ANCHOR, B169_LAYOUT_EDIT, withoutB169LayoutEdit } from "./b169-reviewed-edits";
+import { withoutB074LayoutEdit } from "./b074-reviewed-edits";
 import { kitGalleryAdmitted } from "../components/v3/kit/admission";
 
 // Brand 3.0 basic components (hub 07-brand/brand-3.0-1113/components-basic-spec.md, PROPOSED until Ron approves the
@@ -445,10 +446,11 @@ test("§6.2 mounted keyboard: Tab and other focus moves never close the 復原 t
 
 // Spec-Change: MGT-169 R1-BILL (hub stories.md § MGT-169, b169-reviewed-edits.ts) adds a second reviewed /m layout
 // edit; the base is restored by reversing exactly both reviewed edits, each exactly once.
-test("§8 inherited /m layout: minus exactly the reviewed gallery and MGT-169 bills edits, the layout is byte-identical to its base", () => {
+test("§8 inherited /m layout: minus exactly the reviewed gallery, MGT-169 bills and B-074 quick-action edits, the layout is byte-identical to its base", () => {
   const current = read(KIT_LAYOUT_PATH);
   const base = execFileSync("git", ["show", `${KIT_LAYOUT_BASE}:${KIT_LAYOUT_PATH}`], { encoding: "utf8" });
-  assert.equal(withoutKitGalleryLayoutEdit(withoutB169LayoutEdit(current)), base);
+  assert.equal(withoutKitGalleryLayoutEdit(withoutB169LayoutEdit(withoutB074LayoutEdit(current))), base);
+  assert.throws(() => withoutB074LayoutEdit(base), /exactly once/);
   assert.throws(() => withoutKitGalleryLayoutEdit(base), /exactly once/);
   assert.throws(() => withoutKitGalleryLayoutEdit(current + KIT_LAYOUT_ANCHOR + KIT_LAYOUT_EDIT), /exactly once/);
   assert.throws(() => withoutB169LayoutEdit(base), /exactly once/);
