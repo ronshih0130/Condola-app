@@ -30,6 +30,14 @@ const added = {
     addOnly: false,
     reason: "B-119 B4 / MGT-152-AC4, PLT-55-AC1: extend B-120 handoff and bell kind/source checks, replace hash-pinned notification producers and readers, and hook the existing proxy acceptance event. Reuse current flags, claims and copy; no backfill, flag activation or privilege change.",
   },
+  "supabase/migrations/20261205130000_b135b_receipt_stamp.sql": {
+    addOnly: false,
+    reason: "B-135(b) PR 3 / MGT-83-AC6: CREATE OR REPLACE of app.b011_receipt_write only (same 16-arg signature, owner, ACL, search_path and lock settings). With org flag b135b_custodian_settings ON, a new receipt takes the setting writers' advisory locks and stamps the custodian resolved at that moment (property override, else the single primary owner's setting); none resolvable returns custodian_missing and writes nothing. Flag OFF stamps owner exactly as before; corrections keep their recorded stamp; the audit row adds depositCustodian. Not add-only: rewrites existing function behavior. No table, grant, flag, data or outbound change.",
+  },
+  "supabase/migrations/20261205120000_b135b_custodian_settings.sql": {
+    addOnly: false,
+    reason: "B-135(b) / MGT-83-AC5/AC6: new private append-only owner and property deposit-custodian version tables, internal writers, a timestamp resolver (property override > is_primary owner setting > missing, never a fabricated owner) and one admin-only service command behind org flag b135b_custodian_settings (default OFF). No existing table, function or row changes; app.b011_receipt_write is untouched. Non-add-only only because of the new ACLs (service_role EXECUTE on the command, no table grants).",
+  },
   "supabase/migrations/20261203130000_b118_auto_slot_agreement.sql": {
     addOnly: false,
     reason: "B118 / approved Round 8 TEN-56-AC8 and VEN-27-AC5: new private immutable slot-agreement evidence and hash-pinned replacements of B095 proposal record, B088 single time-state rule and three already-authorized current visit readers (approved D4/D6 agreement basis and scoped vendor reason). No fabricated tenant accepted event, no backfill, no outbound delivery or flag activation. Existing phone/out-of-slot/change-request paths and share-link reads remain.",

@@ -10,3 +10,4 @@ html[data-brand="v2"][data-brand-v3] .deposit-skeleton { background:var(--c-tint
 html[data-brand="v2"][data-brand-v3] .deposit-fields { display:grid; gap:12px; margin:0; padding:0; border:0; min-width:0; }
 html[data-brand="v2"][data-brand-v3] .deposit-fields :is(select,textarea) { min-height:44px; padding:8px 12px; font:inherit; background:var(--c-surface); border:1px solid var(--c-border-strong); border-radius:var(--r-md); color:var(--c-text); }
 html[data-brand="v2"][data-brand-v3] .deposit-fields [aria-invalid="true"] { border-color:var(--c-danger); }
+html[data-brand="v2"][data-brand-v3] .deposit-custodian-link { white-space:nowrap; }
