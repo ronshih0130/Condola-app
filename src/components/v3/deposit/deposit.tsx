@@ -168,7 +168,7 @@ export function DepositView({ initial, leaseId }: Props) {
       }
       // B-135(b) PR 3: no custodian resolves for this property. Keep the draft; admins get the 金流設定 link.
       if (result.status === "custodian_missing") {
-        setCustodian({ propertyId: typeof result.propertyId === "string" ? result.propertyId : null, canSet: result.canSet === true }); return;
+        setCustodian({ propertyId: typeof result.propertyId === "string" ? result.propertyId : null, canSet: result.canSet === true }); setWarning(null); return;
       }
       if (result.status !== "saved") { setFailure(true); return; }
       setToast(draft.mode === "void" ? "已作廢此筆紀錄" : draft.mode === "correct" ? "已更正" : "已記錄收到押金");

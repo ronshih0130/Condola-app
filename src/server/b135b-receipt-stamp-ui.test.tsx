@@ -50,7 +50,7 @@ test("B-135(b) PR 3: the adapter adds the lease's property and whether this pers
 
 test("B-135(b) PR 3: the form keeps the draft on custodian_missing and clears the line on the next try", () => {
   const source = readFileSync("src/components/v3/deposit/deposit.tsx", "utf8");
-  assert.match(source, /if \(result\.status === "custodian_missing"\) \{\n\s+setCustodian\(\{ propertyId: typeof result\.propertyId === "string" \? result\.propertyId : null, canSet: result\.canSet === true \}\); return;\n\s+\}/);
+  assert.match(source, /if \(result\.status === "custodian_missing"\) \{\n\s+setCustodian\(\{ propertyId: typeof result\.propertyId === "string" \? result\.propertyId : null, canSet: result\.canSet === true \}\); setWarning\(null\); return;\n\s+\}/);
   assert.match(source, /locked\.current = true; setBusy\(true\); setFailure\(false\); setCustodian\(null\);/);
   assert.match(source, /\{custodian && <CustodianMissing \{\.\.\.custodian\} \/>\}/);
 });
