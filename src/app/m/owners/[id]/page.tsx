@@ -16,6 +16,9 @@ import { portalLoginReady } from "@/server/portal-invite";
 import { listProperties, ownerEditor } from "@/server/queries";
 import { isUuid } from "@/server/repair-rules";
 import { getSession } from "@/server/session";
+import Link from "next/link";
+import { custodianSettingsEnabled } from "@/server/b135b-custodian";
+import { brandV3CustodianCopy } from "@/i18n/lanes/brand-v3-custodian";
 
 export const dynamic = "force-dynamic";
 
@@ -35,6 +38,13 @@ export default async function EditOwnerPage({
   const [owner, properties] = await Promise.all([ownerEditor(session, id), listProperties(session)]);
   if (!owner) notFound();
   const staffInviter = session.role === "admin" || session.role === "manager";
+  // B-135(b) PR 4 (S2-custodian): 「帳務設定」 entry, only under Brand 3.0 with the custodian flag on, for roles that can read it.
+  const billing = session.kind === "staff" && ["admin", "manager", "accountant"].includes(session.role ?? "")
+    && await brandV3EnabledForOrg(session.orgId).catch(() => false) && await custodianSettingsEnabled(session)
+    ? <nav className="card" aria-label={brandV3CustodianCopy(session.locale).billingEntry} data-testid="owner-billing-entry">
+        <Link className="btn" href={`/m/owners/${encodeURIComponent(owner.id)}/billing`}>{brandV3CustodianCopy(session.locale).billingEntry} ›</Link>
+      </nav>
+    : null;
   // B-005 S2a (R14-OWN-INVITE, R17-*, R20-INVITE-ELSEWHERE-O; MGT-160-AC1…AC6, AC9): under brand_v3 a not-joined owner gets the 3.0 page head,
   // the 「邀請」 card and today's OwnerForm below it. Any other state, or any failure, keeps today's page.
   const card: InviteCardData | null = staffInviter && await brandV3EnabledForOrg(session.orgId).catch(() => false)
@@ -67,6 +77,7 @@ export default async function EditOwnerPage({
             properties={properties.map((property) => ({ id: property.id, name: property.name }))}
             selected={owner.propertyIds}
           />
+          {billing}
         </div>
       </>
     );
@@ -93,6 +104,7 @@ export default async function EditOwnerPage({
           properties={properties.map((property) => ({ id: property.id, name: property.name }))}
           selected={owner.propertyIds}
         />
+        {billing}
       </div>
     </>
   );

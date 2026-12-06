@@ -69,6 +69,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/bank/matching/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/cron/purge-id-documents/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/cron/reminders/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/custodian-settings/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/demo/id-sample/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/demo/locale/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/demo/mode/route.ts:1 | Enumerated only; outside representative selection |
