@@ -11,9 +11,8 @@ type Ctx={params:Promise<{eventId:string}>};
 export async function GET(_request:Request,ctx:Ctx){
  let session;
  try{session=await guardEffectiveSession(await readSession(),"tickets.update");}catch{return new Response(null,{status:404,headers});}
- if(!session)return new Response(null,{status:401,headers});
- const blocked=await requireCurrentConsent(session,"api");
- if(blocked)return blocked;
+ // No session or no current consent: the same 404 as everyone else not admitted (Gemini B2 MINOR 1).
+ if(!session||await requireCurrentConsent(session,"api"))return new Response(null,{status:404,headers});
  if(session.kind!=="staff"||!(session.role==="admin"||session.role==="manager"))return new Response(null,{status:404,headers});
  try{
   const file=await openProxyEvidence(session,(await ctx.params).eventId);

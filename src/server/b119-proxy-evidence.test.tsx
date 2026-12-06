@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+import ts from "typescript";
+import * as errors from "./errors";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { evidenceHash, openProxyEvidence, prepareProxyEvidence, receiveEvidence, uploadProxyEvidence } from "./b119-proxy-evidence";
@@ -67,9 +70,18 @@ test("upload: authority before the body; seal the verified bytes; claim the same
   await assert.rejects(uploadProxyEvidence(staff, INTENT, receive, { transaction: (async () => { throw Object.assign(new Error("x"), { code: "42501" }); }) as never,
     seal: async () => assert.fail("sealed") }));
   assert.equal(receives, 0);
-  // A path that is not this intent's, another org's, or a different claimed hash: refused before sealing.
-  for (const bad of [{ ...meta, path: path.replace(INTENT, JOB) }, { ...meta, path: path.replace(ORG, JOB) }, { ...meta, sha256: "a".repeat(64) }])
+  // A path that is not this intent's or another org's: refused before sealing.
+  for (const bad of [{ ...meta, path: path.replace(INTENT, JOB) }, { ...meta, path: path.replace(ORG, JOB) }])
     await assert.rejects(uploadProxyEvidence(staff, INTENT, receive, { ...stub([bad]), seal: async () => assert.fail("sealed") }));
+  // Other bytes for an intent already claimed with another hash: a terminal conflict, nothing sealed (Gemini B2 MINOR 4).
+  assert.deepEqual(await uploadProxyEvidence(staff, INTENT, receive, { ...stub([{ ...meta, sha256: "a".repeat(64) }]), seal: async () => assert.fail("sealed") }),
+    { status: "rejected_conflict" });
+  // The same race answered by the database after sealing.
+  assert.deepEqual(await uploadProxyEvidence(staff, INTENT, receive, { ...stub([{ ...meta, sha256: null }, { status: "rejected_conflict" }]), seal: async () => undefined }),
+    { status: "rejected_conflict" });
+  // An upper-case intent id is the same intent (Gemini B2 NIT 5).
+  assert.deepEqual(await uploadProxyEvidence(staff, INTENT.toUpperCase(), receive, { ...stub([{ ...meta, sha256: null }, meta]), seal: async () => undefined }),
+    { status: "verified", intentId: INTENT });
   // Bytes that are not the declared image.
   await assert.rejects(uploadProxyEvidence(staff, INTENT, async () => Buffer.from("x".repeat(png.length)), { ...stub([{ ...meta, sha256: null }]),
     seal: async () => assert.fail("sealed") }));
@@ -109,7 +121,9 @@ test("save with a file: prepare (bound to the request), upload, then record nami
   const cases: [Record<string, [number, unknown]>, string, number][] = [
     [{ ...ok, prepare: [409, { status: "rejected_state" }] }, "changed", 1],
     [{ ...ok, prepare: [409, { status: "rejected_conflict" }] }, "changed", 1],
+    [{ ...ok, prepare: [409, { status: "rejected_closed" }] }, "changed", 1],
     [{ ...ok, prepare: [503, { status: "busy" }] }, "retry", 1],
+    [{ ...ok, upload: [409, { status: "rejected_conflict" }] }, "changed", 2],
     [{ ...ok, upload: [413, { status: "too_large" }] }, "invalid", 2],
     [{ ...ok, upload: [400, { status: "rejected_invalid" }] }, "invalid", 2],
     [{ ...ok, upload: [503, { status: "unavailable" }] }, "retry", 2],
@@ -152,4 +166,58 @@ test("MGT-152-AC5 操作紀錄: the recorder, what was recorded, the source and 
     actors: [], next: null, prev: null } as never} />);
   assert.match(html, new RegExp(`<a href="/api/ticket-vendor-acceptance/file/${EVENT}" target="_blank" rel="noopener noreferrer" data-testid="audit-v3-proxy-file">截圖或照片</a>`));
   assert.match(html, /王怡君代記錄：林師傅已接這一件・電話/);
+});
+
+// Gemini B2 MINOR 1/2: the real file and upload routes with a mocked session, consent and gateway.
+function loadRoute<T>(file: string, mocks: Record<string, unknown>): T {
+  const code = ts.transpileModule(readFileSync(file, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const exports = {} as T;
+  new Function("require", "exports", code)((name: string) => { if (name in mocks) return mocks[name]; throw Error(`unexpected import ${name}`); }, exports);
+  return exports;
+}
+type RouteOpts = { session?: unknown; consent?: Response | null; open?: unknown; upload?: unknown };
+const routeMocks = (o: RouteOpts) => ({
+  "@/server/session": { readSession: async () => o.session === undefined ? { kind: "staff", role: "manager" } : o.session },
+  "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => s },
+  "@/server/consent-gate": { requireCurrentConsent: async () => o.consent ?? null },
+  "@/server/errors": errors,
+  "@/server/b119-proxy-evidence": {
+    openProxyEvidence: async () => { if (o.open instanceof Error) throw o.open; return o.open ?? null; },
+    uploadProxyEvidence: async () => { if (o.upload instanceof Error) throw o.upload; return o.upload; },
+    receiveEvidence: async () => png,
+  },
+});
+const ctx = (key: string) => ({ params: Promise.resolve({ [key]: EVENT }) });
+
+test("file route: everyone not admitted, with or without a file, gets the same private 404; a file is served private and nosniff", async () => {
+  const get = (o: RouteOpts) => loadRoute<{ GET: (r: Request, c: unknown) => Promise<Response> }>(
+    "src/app/api/ticket-vendor-acceptance/file/[eventId]/route.ts", routeMocks(o)).GET(new Request("https://app.test/x"), ctx("eventId"));
+  for (const [label, o] of [["no session", { session: null }], ["no consent", { consent: new Response(null, { status: 428 }) }],
+    ["accountant", { session: { kind: "staff", role: "accountant" } }], ["owner", { session: { kind: "owner", role: null } }],
+    ["no file or not admitted", { open: null }]] as [string, RouteOpts][]) {
+    const res = await get(o);
+    assert.equal(res.status, 404, label);
+    assert.equal(res.headers.get("cache-control"), "private, no-store", label);
+    assert.equal(res.headers.get("x-content-type-options"), "nosniff", label);
+  }
+  const ok = await get({ open: { bytes: png, mime: "image/png" } });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.headers.get("content-type"), "image/png");
+  assert.equal(ok.headers.get("cache-control"), "private, no-store");
+  assert.equal(ok.headers.get("x-content-type-options"), "nosniff");
+  assert.deepEqual(Buffer.from(await ok.arrayBuffer()), png);
+  assert.equal((await get({ open: new Error("storage down") })).status, 503);
+});
+
+test("upload route: other bytes for a claimed intent are 409 (terminal), storage trouble 503, wrong type 400, too large 413", async () => {
+  const put = (o: RouteOpts, origin = "https://app.test") => loadRoute<{ PUT: (r: Request, c: unknown) => Promise<Response> }>(
+    "src/app/api/ticket-vendor-acceptance/evidence/[intentId]/route.ts", routeMocks(o)).PUT(
+    new Request("https://app.test/api/ticket-vendor-acceptance/evidence/x", { method: "PUT", body: png, headers: { origin } }), ctx("intentId"));
+  assert.equal((await put({ upload: { status: "verified", intentId: EVENT } })).status, 200);
+  const conflict = await put({ upload: { status: "rejected_conflict" } });
+  assert.equal(conflict.status, 409); assert.deepEqual(await conflict.json(), { status: "rejected_conflict" });
+  assert.equal((await put({ upload: new errors.FlowError("errors.photoStorage") })).status, 503);
+  assert.equal((await put({ upload: new errors.FlowError("errors.photoType") })).status, 400);
+  assert.equal((await put({ upload: new errors.FlowError("errors.photoSize") })).status, 413);
+  assert.equal((await put({ upload: { status: "verified", intentId: EVENT } }, "https://evil.test")).status, 403);
 });

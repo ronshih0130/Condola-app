@@ -80,9 +80,11 @@ export async function sealEvidenceObject(path: string, bytes: Uint8Array, mime: 
       method: "POST", cache: "no-store", signal: AbortSignal.timeout(10000),
       headers: { authorization: `Bearer ${key}`, apikey: key, "content-type": mime, "x-upsert": "false" }, body: Buffer.from(bytes) });
   } catch { throw new FlowError("errors.photoStorage"); }
-  if (!response.ok) await response.body?.cancel().catch(() => undefined);
-  const stored = await readEvidenceObject(path);
-  if (evidenceHash(stored, mime, bytes.length) !== hash) throw new FlowError("errors.photoStorage");
+  await response.body?.cancel().catch(() => undefined);
+  const stored = await readEvidenceObject(path).catch(() => { throw new FlowError("errors.photoStorage"); });
+  let storedHash: string;
+  try { storedHash = evidenceHash(stored, mime, bytes.length); } catch { throw new FlowError("errors.photoStorage"); }
+  if (storedHash !== hash) throw new FlowError("errors.photoStorage");
 }
 
 type Deps = { transaction?: typeof svc; seal?: typeof sealEvidenceObject; read?: typeof readEvidenceObject };
@@ -117,7 +119,7 @@ function meta(raw: unknown, org: string): Meta {
   return { path: v.path, mime: v.mime as string, size: v.size as number, sha256: v.sha256 as string | null };
 }
 
-export type PrepareResult = { status: "prepared"; intentId: string } | { status: "rejected_invalid" | "rejected_conflict" | "rejected_state" };
+export type PrepareResult = { status: "prepared"; intentId: string } | { status: "rejected_invalid" | "rejected_conflict" | "rejected_state" | "rejected_closed" };
 /** Reserve the upload for one acceptance request (its requestId). A replay returns the same intent. */
 export async function prepareProxyEvidence(session: Session, form: { ticketId: string; jobId: string; requestId: string; mime: string; size: number },
   deps: Deps = {}): Promise<PrepareResult> {
@@ -128,23 +130,29 @@ export async function prepareProxyEvidence(session: Session, form: { ticketId: s
     "SELECT app.b119_evidence_prepare($1,$2,$3,$4,$5,$6::uuid,$7::uuid,$8::uuid,$9,$10::int) AS r",
     [...context, form.ticketId, form.jobId, form.requestId, form.mime, form.size])).rows[0]?.r);
   if (raw?.status === "prepared" && typeof raw.intentId === "string" && UUID.test(raw.intentId)) return { status: "prepared", intentId: raw.intentId };
-  if (raw?.status === "rejected_invalid" || raw?.status === "rejected_conflict" || raw?.status === "rejected_state") return { status: raw.status };
+  if (raw?.status === "rejected_invalid" || raw?.status === "rejected_conflict" || raw?.status === "rejected_state" || raw?.status === "rejected_closed") {
+    return { status: raw.status };
+  }
   throw new Error("b119: malformed prepare answer");
 }
 
 /** Receive, verify and seal (outside a DB transaction); then claim the hash. Same intent, same bytes: idempotent. */
-export async function uploadProxyEvidence(session: Session, intentId: string, receive: () => Promise<Uint8Array>, deps: Deps = {}) {
-  if (!UUID.test(intentId)) throw new FlowError("errors.forbidden");
+export async function uploadProxyEvidence(session: Session, rawIntentId: string, receive: () => Promise<Uint8Array>, deps: Deps = {}):
+  Promise<{ status: "verified"; intentId: string } | { status: "rejected_conflict" }> {
+  if (!UUID.test(rawIntentId)) throw new FlowError("errors.forbidden");
+  const intentId = rawIntentId.toLowerCase();
   const sql = "SELECT app.b119_evidence_bytes($1,$2,$3,$4,$5,$6::uuid,$7) AS r";
   const before = await run(session, deps, async (client, s, context) =>
     meta((await client.query<{ r: unknown }>(sql, [...context, intentId, null])).rows[0]?.r, s.orgId));
   if (!before.path.endsWith(`/proxy-evidence/${intentId}/sealed`)) throw new FlowError("errors.photoStorage");
   const bytes = await receive();
   const hash = evidenceHash(bytes, before.mime, before.size);
-  if (before.sha256 !== null && before.sha256 !== hash) throw new FlowError("errors.photoStorage");
+  if (before.sha256 !== null && before.sha256 !== hash) return { status: "rejected_conflict" };
   await (deps.seal ?? sealEvidenceObject)(before.path, bytes, before.mime, hash);
-  const after = await run(session, deps, async (client, s, context) =>
-    meta((await client.query<{ r: unknown }>(sql, [...context, intentId, hash])).rows[0]?.r, s.orgId));
+  const claimed = await run(session, deps, async (client, _s, context) =>
+    (await client.query<{ r: unknown }>(sql, [...context, intentId, hash])).rows[0]?.r);
+  if ((claimed as { status?: unknown } | null)?.status === "rejected_conflict") return { status: "rejected_conflict" };
+  const after = meta(claimed, session.orgId);
   if (after.path !== before.path || after.sha256 !== hash || after.mime !== before.mime || after.size !== before.size) {
     throw new FlowError("errors.photoStorage");
   }

@@ -19,7 +19,8 @@ export async function PUT(request:Request,ctx:Ctx){
  if(session.kind!=="staff"||!(session.role==="admin"||session.role==="manager"))return new Response(null,{status:403,headers});
  try{
   const {intentId}=await ctx.params;
-  return Response.json(await uploadProxyEvidence(session,intentId,()=>receiveEvidence(request)),{headers});
+  const result=await uploadProxyEvidence(session,intentId,()=>receiveEvidence(request));
+  return Response.json(result,{status:result.status==="verified"?200:409,headers});
  }catch(error){
   if(error instanceof FlowError){
    if(error.key==="errors.photoSize")return Response.json({status:"too_large"},{status:413,headers});

@@ -46,6 +46,7 @@ CREATE TABLE app.b119_evidence_intents (
  CHECK (status NOT IN ('verified','attached') OR sha256 IS NOT NULL),
  CHECK ((status='attached')=(attached_event_id IS NOT NULL))
 );
+CREATE INDEX b119_evidence_intents_open_expiry ON app.b119_evidence_intents(expires_at) WHERE status IN ('pending','verified');
 ALTER TABLE app.b119_evidence_intents ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON app.b119_evidence_intents FROM PUBLIC,anon,authenticated,service_role;
 -- The event's file is an intent of the same organization (it was NULL in B1).
@@ -82,12 +83,12 @@ CREATE TRIGGER b119_evidence_guard BEFORE INSERT OR UPDATE OR DELETE ON app.b119
 CREATE TRIGGER b119_evidence_guard_truncate BEFORE TRUNCATE ON app.b119_evidence_intents FOR EACH STATEMENT EXECUTE FUNCTION app.b119_evidence_guard();
 
 -- Reserve the upload for one acceptance request (its request id): the same actor, ticket and the ticket's open,
--- undecided job. Answers: prepared (intentId, replayed) | rejected_state | rejected_conflict | rejected_invalid.
+-- undecided job. Answers: prepared (intentId, replayed) | rejected_state | rejected_closed | rejected_conflict | rejected_invalid.
 -- A replay returns the same intent, including one already attached, so a retried save can finish its first answer.
 CREATE FUNCTION app.b119_evidence_prepare(p_org uuid,p_live uuid,p_env text,p_session uuid,p_env_v2 boolean,
  p_ticket uuid,p_job uuid,p_request uuid,p_mime text,p_size int) RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
-DECLARE actor uuid; i app.b119_evidence_intents; j public.repair_vendor_jobs; u uuid:=gen_random_uuid();
+DECLARE actor uuid; i app.b119_evidence_intents; j public.repair_vendor_jobs; t public.maintenance_tickets; u uuid:=gen_random_uuid();
 BEGIN
  IF p_org IS NOT NULL AND p_request IS NOT NULL THEN
   PERFORM pg_advisory_xact_lock(hashtextextended('b119/request/'||p_org::text||'/'||p_request::text,0));
@@ -105,6 +106,10 @@ BEGIN
  -- A request already answered without a file cannot gain one now.
  IF EXISTS(SELECT 1 FROM app.b119_requests r WHERE r.org_id=p_org AND r.request_id=p_request) THEN
   RETURN '{"status":"rejected_conflict"}'::jsonb; END IF;
+ -- As the writer: a closed ticket takes no file (Gemini B2 MINOR 3), so nothing is sealed for a save that must fail.
+ SELECT * INTO t FROM public.maintenance_tickets x WHERE x.org_id=p_org AND x.id=p_ticket;
+ IF t.status::text NOT IN ('open','triaged','assigned','in_progress','on_hold','resolved') THEN
+  RETURN '{"status":"rejected_closed"}'::jsonb; END IF;
  j:=app.b119_open_job(p_org,p_ticket);
  IF j.id IS NULL OR j.id<>p_job OR EXISTS(SELECT 1 FROM app.b105_vendor_job_decisions d WHERE d.vendor_job_id=j.id)
  THEN RETURN '{"status":"rejected_state"}'::jsonb; END IF;
@@ -131,7 +136,9 @@ BEGIN
   OR EXISTS(SELECT 1 FROM app.handover_gc_tombstones g WHERE g.storage_path=i.storage_path)
  THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE='42501'; END IF;
  IF p_hash IS NOT NULL THEN
-  IF p_hash !~ '^[a-f0-9]{64}$' OR (i.sha256 IS NOT NULL AND i.sha256<>p_hash) THEN RAISE EXCEPTION 'errors.photoStorage'; END IF;
+  IF p_hash !~ '^[a-f0-9]{64}$' THEN RAISE EXCEPTION 'errors.photoStorage'; END IF;
+  -- Other bytes for a claimed intent are a terminal conflict, not a retry (Gemini B2 MINOR 4).
+  IF i.sha256 IS NOT NULL AND i.sha256<>p_hash THEN RETURN '{"status":"rejected_conflict"}'::jsonb; END IF;
   IF i.status='pending' THEN UPDATE app.b119_evidence_intents SET status='verified',sha256=p_hash WHERE id=i.id; i.sha256:=p_hash; END IF;
  END IF;
  RETURN jsonb_build_object('status','ready','path',i.storage_path,'mime',i.mime,'size',i.size_bytes,'sha256',i.sha256);

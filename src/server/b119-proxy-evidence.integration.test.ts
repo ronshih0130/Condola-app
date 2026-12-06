@@ -173,7 +173,9 @@ test("replay: the same request and file returns the first answer (prepare and by
   // A retried save: prepare returns the same (attached) intent, bytes with the same hash still answers, record replays.
   assert.deepEqual(await prepare(staff.admin!, f, requestId), { status: "prepared", intentId: intent, replayed: true });
   assert.equal((await bytes(staff.admin!, intent, HASH)).sha256, HASH);
-  await assert.rejects(bytes(staff.admin!, intent, "b".repeat(64)));
+  // Other bytes for a claimed intent: a terminal conflict, the claim unchanged (Gemini B2 MINOR 4).
+  assert.deepEqual(await bytes(staff.admin!, intent, "b".repeat(64)), { status: "rejected_conflict" });
+  assert.equal((await bytes(staff.admin!, intent, null)).sha256, HASH);
   assert.deepEqual(await recordProxyAcceptance(staff.admin!, input(f, { requestId, evidenceId: intent })), { ...first, replayed: true });
   assert.equal((await recordProxyAcceptance(staff.admin!, input(f, { requestId, evidenceId: null }))).status, "rejected_conflict");
   // A request already answered without a file cannot gain one.
@@ -203,7 +205,17 @@ test("a file is claimable only by its own request, actor, ticket and job, once, 
   await expire([old]);
   assert.equal((await recordProxyAcceptance(staff.admin!, input(h, { requestId: r3, evidenceId: old }))).status, "rejected_invalid", "expired");
   await assert.rejects(bytes(staff.admin!, old, HASH), denied, "expired bytes");
+  // The file's own request on another ticket or job: rejected_invalid (Gemini B2 MINOR 2).
+  const k = await fixture();
+  assert.equal((await recordProxyAcceptance(staff.admin!, input(k, { requestId, evidenceId: intent }))).status, "rejected_invalid", "another ticket");
+  assert.equal(await events(k), 0);
+  assert.equal((await intentRow(intent)).status, "verified", "still claimable by its own save");
   assert.equal(await events(f) + await events(g), 0);
+  // A closed ticket takes no file (Gemini B2 MINOR 3).
+  const shut = await fixture();
+  await db.query("UPDATE public.maintenance_tickets SET status='closed',closed_at=now() WHERE id=$1", [shut.ticket]);
+  assert.deepEqual(await prepare(staff.admin!, shut, randomUUID()), { status: "rejected_closed" });
+  assert.equal(Number((await db.query("SELECT count(*) n FROM app.b119_evidence_intents WHERE ticket_id=$1", [shut.ticket])).rows[0].n), 0);
   // Prepare refuses another ticket's job and a moved-on job.
   const other = await fixture();
   assert.deepEqual(await prepare(staff.admin!, f, randomUUID(), { job: other.job }), { status: "rejected_state" });
@@ -213,7 +225,7 @@ test("a file is claimable only by its own request, actor, ticket and job, once, 
   assert.deepEqual(await prepare(staff.admin!, f, requestId, { size: 99 }), { status: "rejected_conflict" });
 });
 
-test("visibility: accountant, maintenance, owner, vendor, anonymous and another organization neither upload nor read", async () => {
+test("visibility: accountant, maintenance, owner, tenant, no caller (the vendor holds only a token) and another organization neither upload nor read", async () => {
   const f = await fixture(), requestId = randomUUID();
   const intent = await verified(staff.admin!, f, requestId);
   const r = await recordProxyAcceptance(staff.admin!, input(f, { requestId, evidenceId: intent }));
@@ -223,11 +235,27 @@ test("visibility: accountant, maintenance, owner, vendor, anonymous and another 
     await assert.rejects(bytes(staff[role]!, intent, null), denied, role);
     await assert.rejects(read(staff[role]!, event), denied, role);
   }
-  const owner = { ...staffSession(USERS.owner, "admin", await sessionRow(USERS.owner)) };
-  await assert.rejects(read(owner, event), denied, "owner");
-  await assert.rejects(svc(null, async c => (await c.query("SELECT app.b119_evidence_read($1,$1,'live',$2,false,$3::uuid) r", [ORG_ID, randomUUID(), event])).rows[0].r), denied, "no user");
+  // Owner and portal users (tenant first) with a live session of their own, presenting as admin: refused on every gateway.
+  const portal = (await db.query(`SELECT c.user_id::text u FROM public.contacts c WHERE c.org_id=$1 AND c.user_id IS NOT NULL
+    AND NOT EXISTS(SELECT 1 FROM public.org_members m WHERE m.user_id=c.user_id AND m.org_id=$1 AND m.role::text IN ('admin','manager'))
+    ORDER BY c.is_tenant DESC, c.id LIMIT 2`, [ORG_ID])).rows.map(r => r.u as string);
+  assert.ok(portal.length >= 1, "a seeded portal user");
+  for (const user of [USERS.owner, ...portal]) {
+    const s = staffSession(user, "admin", await sessionRow(user));
+    await assert.rejects(prepare(s, f, randomUUID()), denied, `prepare ${user}`);
+    await assert.rejects(bytes(s, intent, null), denied, `bytes ${user}`);
+    await assert.rejects(read(s, event), denied, `read ${user}`);
+  }
+  // No caller identity at all (anonymous, or the vendor who holds only a token).
+  const anon = (sql: string, args: unknown[]) => svc(null, async c => (await c.query(sql, args)).rows[0].r);
+  await assert.rejects(anon("SELECT app.b119_evidence_prepare($1,$1,'live',$2,false,$3::uuid,$4::uuid,$5::uuid,'image/png',10) r", [ORG_ID, randomUUID(), f.ticket, f.job, randomUUID()]), denied, "prepare no user");
+  await assert.rejects(anon("SELECT app.b119_evidence_bytes($1,$1,'live',$2,false,$3::uuid,NULL) r", [ORG_ID, randomUUID(), intent]), denied, "bytes no user");
+  await assert.rejects(anon("SELECT app.b119_evidence_read($1,$1,'live',$2,false,$3::uuid) r", [ORG_ID, randomUUID(), event]), denied, "read no user");
+  // This org's admin presenting ORG2: nothing of ORG_ID is reachable.
   const otherAdmin = staffSession(USERS.admin, "admin", staff.admin!.sessionId, ORG2_ID);
-  await assert.rejects(read(otherAdmin, event), denied, "another organization");
+  await assert.rejects(prepare(otherAdmin, f, randomUUID()), denied, "prepare another organization");
+  await assert.rejects(bytes(otherAdmin, intent, null), denied, "bytes another organization");
+  await assert.rejects(read(otherAdmin, event), denied, "read another organization");
   // anon/authenticated have no EXECUTE; the intent table has no grants.
   const acl = (await db.query(`SELECT p.proname,has_function_privilege('anon',p.oid,'EXECUTE') anon,has_function_privilege('authenticated',p.oid,'EXECUTE') auth,
     has_function_privilege('service_role',p.oid,'EXECUTE') svc FROM pg_proc p WHERE p.pronamespace='app'::regnamespace AND p.proname LIKE 'b119_evidence%'`)).rows;
