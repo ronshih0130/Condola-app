@@ -232,31 +232,80 @@ test("J3.2 S2b: ON, billed 電費 cannot change or be voided; an unchanged corre
     assert.equal(await postedPointers(run.runId), 1);
     const before = (await h.db.query("SELECT (SELECT count(*) FROM invoice_lines)::int lines, (SELECT count(*) FROM ledger_transactions)::int tx")).rows[0];
 
+    const counts = async () => (await h.db.query("SELECT (SELECT count(*) FROM invoice_lines)::int lines, (SELECT count(*) FROM ledger_transactions)::int tx")).rows[0];
+
     await assert.rejects(voidUtilityRun(admin, run.runId, "S2b billed"), flow("errors.utilityState"));
     assert.equal(await runStatus(run.runId), "posted");
-    // A correction that changes billed money: prepare keeps the billed registration, confirm refuses (Q13).
-    await prepareUtilityRun(admin, input(f, 12));
-    await assert.rejects(confirmUtilityRun(admin, run.runId), flow("errors.utilityState"));
-    // The same readings again: confirm keeps the billed registration and changes nothing.
+    // A correction that changes billed money is refused at prepare (Q13): the run stays posted, never pending_repost.
+    await assert.rejects(prepareUtilityRun(admin, input(f, 12)), flow("errors.utilityState"));
+    assert.equal(await runStatus(run.runId), "posted");
+    assert.equal((await h.db.query("SELECT amount_minor::text a FROM utility_allocation_lines WHERE id=$1", [g.allocation_line_id])).rows[0].a, "4000");
+    // The same readings again: prepare and confirm keep the billed registration and change nothing.
     await prepareUtilityRun(admin, input(f, 10));
     await confirmUtilityRun(admin, run.runId);
     assert.equal(await runStatus(run.runId), "posted");
     assert.deepEqual((await registrations(f)).map(r => r.id), [g.id]);
     assert.deepEqual(await withdrawals(f), []);
-    assert.deepEqual((await h.db.query("SELECT (SELECT count(*) FROM invoice_lines)::int lines, (SELECT count(*) FROM ledger_transactions)::int tx")).rows[0], before);
+    assert.deepEqual(await counts(), before);
     await assert.rejects(h.db.query("DELETE FROM app.j32_electricity_registrations WHERE id=$1", [g.id]), code("42501"));
 
+    // A billed line that no longer belongs to the registered tenant, or is no longer the tenant's 電費, is refused even
+    // at the same amount (owner-side fixture on the line, restored).
+    const other = (await h.db.query("SELECT id FROM leases WHERE org_id=$1 AND id<>$2 AND status='active' LIMIT 1", [ORG_ID, f.lease])).rows[0].id as string;
+    for (const [set, args] of [["lease_id=$2", [other]], ["lease_id=NULL, bearer='owner'", []]] as const) {
+      await h.db.query("SET session_replication_role = replica");
+      try { await h.db.query(`UPDATE utility_allocation_lines SET ${set} WHERE id=$1`, [g.allocation_line_id, ...args]); }
+      finally { await h.db.query("SET session_replication_role = origin"); }
+      try {
+        await assert.rejects(confirmUtilityRun(admin, run.runId), flow("errors.utilityState"), set);
+        await flags(false);
+        await assert.rejects(confirmUtilityRun(admin, run.runId), flow("errors.utilityState"), `OFF ${set}`);
+      } finally {
+        await flags(true);
+        await h.db.query("SET session_replication_role = replica");
+        try { await h.db.query("UPDATE utility_allocation_lines SET lease_id=$2, bearer='tenant' WHERE id=$1", [g.allocation_line_id, f.lease]); }
+        finally { await h.db.query("SET session_replication_role = origin"); }
+      }
+    }
+    assert.deepEqual(await counts(), before);
+
     // Kill switch: full_bill_v1 OFF again. The billed registered 電費 still cannot change or be voided (no silent
-    // reverse and repost); unchanged readings confirm as before.
+    // reverse and repost); unchanged readings confirm as before and leave the billed line alone.
     await flags(false);
-    await prepareUtilityRun(admin, input(f, 12));
-    await assert.rejects(confirmUtilityRun(admin, run.runId), flow("errors.utilityState"));
+    await assert.rejects(prepareUtilityRun(admin, input(f, 12)), flow("errors.utilityState"));
     await assert.rejects(voidUtilityRun(admin, run.runId, "S2b billed OFF"), flow("errors.utilityState"));
     await prepareUtilityRun(admin, input(f, 10));
     await confirmUtilityRun(admin, run.runId);
     assert.equal(await runStatus(run.runId), "posted");
     assert.deepEqual((await registrations(f)).map(r => r.id), [g.id]);
-    assert.deepEqual((await h.db.query("SELECT (SELECT count(*) FROM invoice_lines)::int lines, (SELECT count(*) FROM ledger_transactions)::int tx")).rows[0], before);
+    assert.deepEqual(await counts(), before);
+  } finally { await flags(false); }
+});
+
+test("J3.2 S2b: kill switch with an unbilled registration: today's posting bills it once, then void works as today", async () => {
+  await flags(true);
+  try {
+    const admin = staff("admin", "admin");
+    const f = await fixture(admin);
+    const run = await prepareUtilityRun(admin, input(f, 10));
+    await confirmUtilityRun(admin, run.runId);
+    const [g] = await registrations(f);
+    assert.ok(g);
+    await flags(false);
+    const bill = await coveringInvoice(f);
+    await confirmUtilityRun(admin, run.runId);
+    assert.deepEqual(await registrations(f), []);
+    assert.deepEqual((await withdrawals(f)).map(w => [w.registration_id, w.reason]), [[g.id, "released"]]);
+    assert.equal(Number((await h.db.query("SELECT count(*)::int n FROM invoice_lines WHERE invoice_id=$1 AND allocation_line_id=$2 AND amount_minor=4000", [bill, g.allocation_line_id])).rows[0].n), 1);
+    assert.equal(await postedPointers(run.runId), 1);
+    await voidUtilityRun(admin, run.runId, "S2b OFF void");
+    assert.equal(await runStatus(run.runId), "void");
+    // Turned ON again: the voided run's line is not registered and not billed by the complete bill.
+    await flags(true);
+    const row = await previewRow(f, nextMonth());
+    assert.equal(row.parts.find(p => p.kind === "electricity" && p.state === "ready"), undefined, JSON.stringify(row));
+    await assert.rejects(sync("admin", run.runId, "confirm"), code("P0001"));
+    await assert.rejects(sync("admin", run.runId, "release"), code("P0001"));
   } finally { await flags(false); }
 });
 
@@ -271,6 +320,28 @@ test("J3.2 S2b: gateway authority, mode and run checks", async () => {
     await assert.rejects(confirmUtilityRun(staff("accountant", "accountant"), run.runId), flow("errors.forbidden"));
     await assert.rejects(sync("admin", run.runId, "post"), code("22023"));
     await assert.rejects(sync("admin", randomUUID(), "confirm"), code("P0002"));
+    assert.equal((await sync("manager", run.runId, "release") as unknown as { status: string }).status, "release");
+    // A paused member (B-056 trial ended, the admin kept) is refused. Owner-side fixture, restored exactly afterwards.
+    const before = {
+      setting: (await h.db.query("SELECT value FROM platform_settings WHERE key='pricing_trial'")).rows[0]?.value ?? null,
+      flag: (await h.db.query("SELECT feature_flags->'pricing_trial' v FROM organizations WHERE id=$1", [ORG_ID])).rows[0].v,
+    };
+    assert.equal((await h.db.query("SELECT count(*)::int n FROM app.b056_org_trials WHERE org_id=$1", [ORG_ID])).rows[0].n, 0, "fixture: no trial row");
+    try {
+      await h.db.query("INSERT INTO platform_settings(key,value) VALUES('pricing_trial',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text))) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [ORG_ID]);
+      await h.db.query(`UPDATE organizations SET feature_flags=feature_flags || '{"pricing_trial":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+      const kept = (await h.db.query("SELECT id FROM org_members WHERE org_id=$1 AND user_id=$2", [ORG_ID, USERS.admin])).rows[0].id;
+      await h.db.query(`INSERT INTO app.b056_org_trials(org_id,trial_plan,trial_source,trial_started_at,trial_ends_at,kept_member_id)
+        VALUES($1,'standard','settings',now()-interval '15 days',clock_timestamp()-interval '1 hour',$2)`, [ORG_ID, kept]);
+      assert.equal((await h.db.query("SELECT app.b056_member_paused($1,$2) p", [ORG_ID, USERS.manager])).rows[0].p, true, "fixture: the manager is paused");
+      await assert.rejects(sync("manager", run.runId, "release"), code("42501"));
+    } finally {
+      await h.db.query("DELETE FROM app.b056_org_trials WHERE org_id=$1", [ORG_ID]);
+      if (before.setting === null) await h.db.query("DELETE FROM platform_settings WHERE key='pricing_trial'");
+      else await h.db.query("UPDATE platform_settings SET value=$1 WHERE key='pricing_trial'", [before.setting]);
+      if (before.flag === null) await h.db.query("UPDATE organizations SET feature_flags=feature_flags-'pricing_trial' WHERE id=$1", [ORG_ID]);
+      else await h.db.query("UPDATE organizations SET feature_flags=jsonb_set(feature_flags,'{pricing_trial}',$2::jsonb) WHERE id=$1", [ORG_ID, JSON.stringify(before.flag)]);
+    }
     assert.deepEqual(await registrations(f), []);
     assert.equal(await runStatus(run.runId), "draft");
   } finally { await flags(false); }

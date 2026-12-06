@@ -1162,8 +1162,14 @@ test("J3.2 S2b: private withdrawals and helper, one service-only registration ga
   const ts = read("src/server/utility-posting.ts");
   assert.match(ts, /for \(const line of fullBill\.status === "off" \? lines\.filter\(\(row\) => !frozen\.has\(row\.id\)\) : \[\]\)/,
     "ON: no invoice posting from 確認登記電費; OFF: lines a complete bill billed are skipped");
-  assert.match(sql, /'status', 'off', 'frozen', v_frozen/);
+  assert.match(sql, /'frozen', v_frozen,\s+'withdrawn', v_withdrawn/);
   assert.ok(ts.indexOf('syncElectricityRegistrations(client, session, runId, "release")') < ts.indexOf("await writeShares(client, session.orgId, runId"), "release before the lines change");
+  assert.ok(ts.indexOf('syncElectricityRegistrations(client, session, runId, "check")') > ts.indexOf("await writeShares(client, session.orgId, runId"), "check after the lines change");
+  assert.match(ts, /if \(!prior && existing && \['posted','pending_repost'\]\.includes\(existing\.status\)\) throw new FlowError\("errors\.utilityState"\);/,
+    "a run confirmed after the correction check is refused, not rewritten without its release");
+  assert.match(gateway, /IF v_run\.status = 'void' AND p_mode <> 'void' THEN RAISE EXCEPTION 'errors\.utilityState'/);
+  assert.match(gateway, /g\.lease_id IS DISTINCT FROM l\.lease_id/);
+  assert.match(gateway, /l\.lease_id IS DISTINCT FROM l\.reg_lease/);
   const voidAt = ts.indexOf("export async function voidUtilityRun");
   assert.ok(ts.indexOf('syncElectricityRegistrations(client, session, runId, "void")', voidAt) < ts.indexOf("reversePostedLines(", voidAt), "void withdraws first");
 });

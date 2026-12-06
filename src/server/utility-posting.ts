@@ -650,6 +650,9 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
       [meter.id, input.periodStart, input.periodEnd],
     );
     if(prior && (!existing || existing.id!==prior.id || meter.id!==prior.meter_id || !['posted','pending_repost'].includes(existing.status)))throw new FlowError('errors.notFound');
+    // A run confirmed after the correction check above (prior read before this row lock) must go through the correction
+    // path, which takes its utility-post lock and releases its complete-bill registrations first: refuse, a retry does.
+    if (!prior && existing && ['posted','pending_repost'].includes(existing.status)) throw new FlowError("errors.utilityState");
     if (usageMilli <= 0 && !evenMode && !existing) throw new FlowError("errors.amount", { field: "i_usage" });
     if (evenMode && usageMilli < 0) throw new FlowError("errors.amount", { field: "i_usage" });
 
@@ -792,6 +795,8 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
     // 確認登記電費 registers the corrected amounts.
     if (prior) await syncElectricityRegistrations(client, session, runId, "release");
     await writeShares(client, session.orgId, runId, shares, ratePerUnit, totalMinor);
+    // S2b (Q13): a correction may not change 電費 a complete bill already billed; refuse it here, not at 確認登記電費.
+    if (prior) await syncElectricityRegistrations(client, session, runId, "check");
     await assertCurrentArchiveCaller(client, session);
     return { runId };
   }), scope(session));
@@ -831,17 +836,18 @@ const POSTED_LINE_SQL = `SELECT l.id::text, l.lease_id::text, l.amount_minor::te
        LEFT JOIN leases ls ON ls.id = l.lease_id
        LEFT JOIN lease_parties lp ON lp.lease_id = l.lease_id AND lp.role = 'primary'`;
 
-type ElectricitySync = { status: "off" | "registered" | "release" | "void"; registered?: number; withdrawn?: number; kept?: number; frozen?: string[] };
+type ElectricitySync = { status: "off" | "registered" | "release" | "void" | "check"; registered?: number; withdrawn?: number; kept?: number; frozen?: string[] };
 
 /**
  * J3 step 2 S2b (Q7): the complete-bill registration gateway, inside the caller's utility transaction (which already
- * holds this run's utility-post lock). confirm: "off" when full_bill_v1 is OFF (the caller posts as today), otherwise
- * the run's tenant lines are registered for the next complete monthly bill and nothing is invoiced here. release /
- * void: unbilled registrations are withdrawn before a correction or a void. A failure aborts the transaction, so a
- * failed flag lookup never falls back to invoice posting.
+ * holds this run's utility-post lock). confirm: "off" when full_bill_v1 is OFF (the caller posts as today, leaving out the
+ * `frozen` lines a complete bill already billed), otherwise the run's tenant lines are registered for the next complete
+ * monthly bill and nothing is invoiced here. release / void: unbilled registrations are withdrawn before a correction or
+ * a void. check: after a correction rewrote the lines, refuse it if billed 電費 changed (Q13). A failure aborts the
+ * transaction, so a failed flag lookup never falls back to invoice posting.
  */
 async function syncElectricityRegistrations(client: Client, session: Session, runId: string,
-  mode: "confirm" | "release" | "void"): Promise<ElectricitySync> {
+  mode: "confirm" | "release" | "void" | "check"): Promise<ElectricitySync> {
   let result: ElectricitySync | undefined;
   try {
     result = await asService(client, async () => (await client.query<{ r: ElectricitySync }>(
