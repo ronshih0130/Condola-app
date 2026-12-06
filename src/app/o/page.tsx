@@ -8,6 +8,7 @@ import { ownerHomeV1EnabledForOrg } from "@/server/b062-owner-overview";
 import { ownerLanding } from "@/components/v3/notifications/owner-landing";
 import { ownerUnits } from "@/server/b092-owner-units";
 import { ownerHomeEstimates } from "@/server/owner-home-v3";
+import { ownerRenewalHome, maskOwnerRenewalTenants, type OwnerRenewalHome } from "@/server/b094-owner-renewal";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { NotificationCenterEntry } from "@/components/notification-center-entry";
@@ -64,7 +65,11 @@ export default async function OwnerHomePage({ searchParams }: { searchParams: Pr
     </div>
   );
   if (!v3) return legacy;
-  const state = await ownerHomeEstimates(session);
+  const [state, renewal] = await Promise.all([
+    ownerHomeEstimates(session),
+    ownerRenewalHome(session).then(result => maskOwnerRenewalTenants(result, privacy.showName, displaySampleName))
+      .catch((): OwnerRenewalHome => ({ state: "unavailable" })),
+  ]);
   // B-062 (PENDING-RON PR-008 a): owner_home_v1 OFF, or a failed lookup, renders 首頁 exactly as before.
   const overview = await ownerHomeV1EnabledForOrg(session.orgId);
   const params = (await searchParams) ?? {};
@@ -79,12 +84,14 @@ export default async function OwnerHomePage({ searchParams }: { searchParams: Pr
     {/* PLT-52-AC6…AC8: the O-EST relay reuses the TK-RELAY rail styles (ON-only asset, like /m/tickets/[id]). */}
     {/* eslint-disable-next-line @next/next/no-css-tags -- ON-only stylesheet, scoped to html[data-brand-v3] */}
     <link rel="stylesheet" href="/brand/v3/ticket-relay.css" />
+    {/* eslint-disable-next-line @next/next/no-css-tags -- ready-only stylesheet, scoped to html[data-brand-v3] */}
+    {renewal.state === "ready" ? <link rel="stylesheet" href="/brand/v3/owner-renewal.css" /> : null}
     {/* eslint-disable-next-line @next/next/no-css-tags -- ON-only stylesheet, scoped to html[data-brand-v3] */}
     {overview ? <link rel="stylesheet" href="/brand/v3/owner-overview.css" /> : null}
     {/* B-062 O-HOME / O-EMPTY / O-STATES: the summary row streams in (a skeleton with no amount meanwhile) and shows
         only with data; 「看總覽」 on O-EMPTY while 總覽 is live (owner_home_v1). */}
     <OwnerHomeV3 name={session.name} locale={session.locale} state={state} estimate={typeof estimate === "string" ? estimate : undefined}
-      firm={privacy.name} signing={await SigningHome3({ session })} overviewHref={overview ? OWNER_OVERVIEW_HREF : undefined}
+      renewal={renewal} firm={privacy.name} signing={await SigningHome3({ session })} overviewHref={overview ? OWNER_OVERVIEW_HREF : undefined}
       summary={overview ? <Suspense fallback={<OwnerSummaryLoading />}><OwnerSummaryRow session={session} /></Suspense> : undefined} />
     {/* B-092 RO-UNITS (OWN-33, OQ-095): 「我的物件」 replaces the interim tenant card under v3 (首頁 until 總覽 exists).
         Unauthorised spaces are absent and no phone is shown (phones belong to the RO-UNIT panel). */}

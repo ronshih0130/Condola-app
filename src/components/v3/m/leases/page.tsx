@@ -24,7 +24,7 @@ export async function LeasesV3Page({ session, params }: { session: Session; para
     const read = ops && nativeStaffRole(session) === "accountant" ? brandLeasesReadOnly : brandLeases;
     const data = await read(session, params);
     let canCreate = false;
-    if (data.state === "ready" && data.total === 0 && !data.q) {
+    if (data.state === "ready" && (data.rows.length > 0 || (data.total === 0 && !data.q))) {
       // The existing create flow's own admission (leases.edit + its loaders), as on R2-TEN-ONE.
       const setup = await readSetupStep(session);
       canCreate = emptyActionAllowed(emptyPageAction("LEASE"), setup, key => setup.permissions.includes(key));

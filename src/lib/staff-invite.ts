@@ -14,3 +14,8 @@ export const staffInviteHeaders: Record<string, string> = {
   "Content-Security-Policy": "default-src 'none'; script-src 'self'; frame-ancestors 'none'",
   "X-Content-Type-Options": "nosniff",
 };
+
+/** Open the existing lease wizard without preselecting a space. */
+export function leaseWizardPath() {
+  return "/m/leases/new";
+}
