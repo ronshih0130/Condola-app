@@ -124,6 +124,7 @@ const openRoutes: Record<string, Record<string, string>> = {
   "api/vendor-jobs/case-complete/route.ts": { POST: "B-097: B-105 vendor case token through app.b097_vendor_complete, no user session" },
   "api/repairs/reopen/route.ts": { POST: "B-097: staff session with tickets.update and current consent (requireCurrentConsent), then app.b097_staff_reopen; strict same-origin mutation" },
   "api/repair-visit-phone/route.ts": { POST: "B095: strict same-origin, effective tickets.update and current consent before body, then app.b095_staff_record_phone" },
+  "api/ticket-vendor-acceptance/route.ts": { POST: "B-119 B3: strict same-origin, effective tickets.update and current consent before body, then app.b119_staff_record_acceptance" },
   "api/vendor-jobs/case-decision/route.ts": { POST: "Vendor link token authentication, no user session" },
   "api/vendor-jobs/visit-propose/route.ts": { POST: "B095 admitted vendor token through app.b095_vendor_propose, no user session" },
   "api/vendor-jobs/visit-phone/route.ts": { POST: "B095 admitted vendor token through app.b095_vendor_record_phone, no user session" },

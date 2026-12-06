@@ -26,6 +26,8 @@ import { TicketVisitCard } from "@/components/v3/m/tickets/ticket-visit";
 import { vendorVisitCopy } from "@/i18n/lanes/brand-v3-vendor-visit";
 import { loadStaffVisit } from "@/server/b095-vendor-visit";
 import { loadTicketEstimatesV3 } from "@/server/b066-estimate-versions";
+import { loadProxyAcceptanceContext } from "@/server/b119-vendor-acceptance";
+import { VendorAcceptanceHost } from "@/components/v3/m/tickets/vendor-acceptance-host";
 
 export const dynamic = "force-dynamic";
 
@@ -65,12 +67,20 @@ export default async function TicketDetailPage({
   const documents = relay ? await loadTicketDocuments(session, ticket.id).catch(() => null) : null;
   // B-066 m-est (CEO 2026-11-21 16:55 PST): brand_v3 plus the existing estimate/approval permissions; read only.
   const estimates = relay ? await loadTicketEstimatesV3(session, ticket.id) : null;
+  // B-119 B3 (MGT-152-AC4): vendor_proxy_acceptance + brand_v3; the SQL context read owns admission and eligibility.
+  const proxyAcceptance = relay && canWrite && session.kind==="staff" && ["admin","manager"].includes(session.role??"")
+    ? await loadProxyAcceptanceContext(session, ticket.id).catch((error: unknown) => {
+      console.error("b119: proxy acceptance context unavailable", error instanceof Error ? error.message : "unknown");
+      return null;
+    }) : null;
   return (
     <>
       {relay ? <>
         {/* eslint-disable-next-line @next/next/no-css-tags */}
         <link rel="stylesheet" href="/brand/v3/ticket-relay.css" />
         <TicketRelayV3 relay={relay} place={displaySampleName(ticket.place)} item={ticket.title} locale={session.locale} />
+        {proxyAcceptance?.eligible ? <VendorAcceptanceHost key={`${ticket.id}:${proxyAcceptance.jobId}`} ticketId={ticket.id} jobId={proxyAcceptance.jobId}
+          vendorName={proxyAcceptance.vendorName} place={displaySampleName(ticket.place)} /> : null}
         {documents?.state === "ready" ? <TicketDocumentsV3 locale={session.locale} currency={documents.currency} documents={documents.documents} /> : null}
         {estimates ? <TicketEstimatesV3 locale={session.locale} estimates={estimates} /> : null}
       </> : <PageHeader

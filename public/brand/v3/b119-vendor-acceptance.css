@@ -54,6 +54,13 @@ html[data-brand="v2"][data-brand-v3] .v3-b119-vendor-dialog :is(button,input,tex
 html[data-brand="v2"][data-brand-v3] .v3-b119-option input:disabled+span,
 html[data-brand="v2"][data-brand-v3] .v3-b119-vendor-file input:disabled+label { opacity:.55; cursor:not-allowed; }
 html[data-brand="v2"][data-brand-v3] .v3-b119-vendor-error { margin:12px 0 0; color:var(--c-danger); }
+/* B-119 B3 entry: the text button under the ticket relay (MGT-152-AC4 mockup). */
+html[data-brand="v2"][data-brand-v3] .v3-b119-vendor-entry { margin:12px 0 0; }
+html[data-brand="v2"][data-brand-v3] .v3-b119-vendor-entry .v3-b119-vendor-text {
+ min-height:44px; min-width:44px; padding:10px 0; font:inherit; font-weight:500; background:transparent; color:var(--c-primary);
+ border:0; text-decoration:underline; text-underline-offset:.22em; cursor:pointer;
+}
+html[data-brand="v2"][data-brand-v3] .v3-b119-vendor-entry .v3-b119-vendor-text:disabled { opacity:.55; cursor:progress; }
 @media(max-width:43.75em){
  html[data-brand="v2"][data-brand-v3] .v3-b119-vendor-dialog { padding:24px 20px; }
  html[data-brand="v2"][data-brand-v3] .v3-b119-vendor-context { margin-bottom:16px; }
