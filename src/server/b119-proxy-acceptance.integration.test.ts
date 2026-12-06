@@ -184,7 +184,9 @@ test("visibility: owner, tenant, vendor token holder, anonymous and another orga
     WHERE n.nspname='app' AND p.proname LIKE 'b119_%' ORDER BY p.proname`)).rows;
   for (const row of acl) {
     assert.equal(row.anon || row.auth, false, row.proname);
-    assert.equal(row.svc, ["b119_staff_record_acceptance", "b119_staff_acceptance_context"].includes(row.proname), row.proname);
+    // Spec-Change B-119 B2 (MGT-152-AC4/AC5): the three evidence gateways (prepare, bytes, read) join the two B1 gateways.
+    assert.equal(row.svc, ["b119_staff_record_acceptance", "b119_staff_acceptance_context",
+      "b119_evidence_prepare", "b119_evidence_bytes", "b119_evidence_read"].includes(row.proname), row.proname);
   }
   assert.equal(await events(f) + await events(other), 0);
 });

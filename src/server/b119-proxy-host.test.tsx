@@ -23,15 +23,16 @@ function fake(status: number, body: unknown, calls: { url: string; init: Request
   };
 }
 
-test("save posts exactly the frozen attempt: no client time, no evidence, absent values null", async () => {
+test("save posts exactly the frozen attempt: no client time, absent values null, no file means no upload", async () => {
   const calls: { url: string; init: RequestInit }[] = [];
   assert.equal(await saveVendorAcceptance(TICKET, JOB, attempt(), fake(200, { status: "recorded", replayed: false }, calls)), "recorded");
   assert.equal(calls[0].url, VENDOR_ACCEPTANCE_ENDPOINT);
   assert.equal(calls[0].init.method, "POST");
   assert.deepEqual(JSON.parse(String(calls[0].init.body)),
     { ticketId: TICKET, jobId: JOB, requestId: REQUEST, source: null, agreedOn: null, note: null });
-  await saveVendorAcceptance(TICKET, JOB, attempt({ source: "line", completionOn: "2026-12-20", note: " 電話確認 ",
-    evidence: { name: "x.png" } as unknown as File }), fake(200, { status: "recorded", replayed: true }, calls));
+  await saveVendorAcceptance(TICKET, JOB, attempt({ source: "line", completionOn: "2026-12-20", note: " 電話確認 " }),
+    fake(200, { status: "recorded", replayed: true }, calls));
+  assert.equal(calls.length, 2, "no upload without a file");
   assert.deepEqual(JSON.parse(String(calls[1].init.body)),
     { ticketId: TICKET, jobId: JOB, requestId: REQUEST, source: "line", agreedOn: "2026-12-20", note: " 電話確認 " });
   assert.doesNotMatch(String(calls[1].init.body), /evidence|occurred|recordedAt|time/);
@@ -100,7 +101,7 @@ function hostHarness(save: (t: string, j: string, a: VendorRecordInput) => Promi
   return { render, entry, dialog, alert, refreshes };
 }
 
-test("host: opens the dialog without evidence; a clean save refreshes once and the entry goes away", async () => {
+test("host: opens the dialog with the optional screenshot; a clean save refreshes once and the entry goes away", async () => {
   const calls: VendorRecordInput[] = [];
   const h = hostHarness(async (_t, _j, a) => { calls.push(a); return "recorded"; });
   let tree = h.render();
@@ -109,7 +110,7 @@ test("host: opens the dialog without evidence; a clean save refreshes once and t
   await (h.entry(tree)!.props.onClick as () => Promise<void>)();
   tree = h.render();
   const d = h.dialog(tree)!;
-  assert.equal(d.props.evidence, false);
+  assert.equal(d.props.evidence, undefined, "B2: the optional screenshot is offered");
   assert.equal(d.props.recordKey, `vendor-acceptance:${TICKET}:${JOB}`);
   assert.equal(d.props.contextText, "林師傅・測試物件");
   assert.equal(h.entry(tree)!.props.disabled, true, "no second entry while the dialog is open");
@@ -223,7 +224,7 @@ test("route: guards answer before the body is read; no event id leaves the serve
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("cache-control"), "private, no-store");
   assert.deepEqual(await res.json(), { status: "recorded", replayed: false });
-  assert.deepEqual(ok.calls, [body]);
+  assert.deepEqual(ok.calls, [{ ...body, evidenceId: null }]);
 });
 
 test("route: size cap, malformed bodies and gateway answers map to the agreed statuses", async () => {

@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261207090000_b119_proxy_evidence.sql": {
+    addOnly: false,
+    reason: "B-119 B2 / MGT-152-AC4-AC5, CoS 12/05: a new private bucket and private upload-intent table for the optional proxy-acceptance screenshot, a new FK and partial unique index on the B1 event file column, widened storage-GC tombstone path/reason checks, and a replacement of the B1 proxy-acceptance command that adds an optional defaulted file argument (B1 calls and replays unchanged). No backfill, no flag activation, no outbound delivery.",
+  },
   "supabase/migrations/20261206090000_b119_proxy_acceptance.sql": {
     addOnly: false,
     reason: "B-119 B1 / MGT-152-AC4-AC6, CoS 12/05: new default-OFF org flag vendor_proxy_acceptance, two private immutable tables (proxy events, request receipts), new nullable/defaulted provenance columns and a guard trigger on the B-105 decision table, and a replacement of app.b105_vendor_decide that adds only the Q-M2 supersede branch. No backfill, no flag activation, no outbound delivery.",

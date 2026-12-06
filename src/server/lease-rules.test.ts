@@ -368,6 +368,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261205120000_b135b_custodian_settings.sql", // Spec-Change: approved B-135(b) data layer
     "20261205130000_b135b_receipt_stamp.sql", // Spec-Change: B-135(b) PR 3, MGT-83-AC6 receipt stamp from the setting
     "20261206090000_b119_proxy_acceptance.sql", // Spec-Change: B-119 B1 / MGT-152-AC4-AC6, CoS 12/05 (proxy acceptance, Q-M2)
+    "20261207090000_b119_proxy_evidence.sql", // Spec-Change: B-119 B2 / MGT-152-AC4-AC5, CoS 12/05 (optional private screenshot, 操作紀錄)
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);

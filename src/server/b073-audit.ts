@@ -144,6 +144,8 @@ const MONEY_KEYS = PLAIN_KEYS.filter(key => PLAIN_FIELDS[key] === "money");
  * lease's own currency (same session, same RLS), else the company's default currency, and only for money fields.
  * Predicates are appended only when set.
  */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PROXY_SOURCES = new Set(["phone", "line", "in_person", "other"]);
 export function auditV3PageQuery(input: AuditV3PageInput) {
   const params: unknown[] = [input.orgId];
   const where = ["a.org_id = $1"];
@@ -173,7 +175,17 @@ export function auditV3PageQuery(input: AuditV3PageInput) {
        CASE WHEN (a.table_name || '.' || v.col) = ANY($${money}::text[]) THEN btrim(coalesce(
          (SELECT l.currency::text FROM leases l WHERE a.table_name = 'leases' AND l.org_id = a.org_id AND l.id::text = a.row_id),
          (SELECT o.default_currency::text FROM organizations o WHERE o.id = a.org_id)
-       )) END AS plain_currency
+       )) END AS plain_currency,
+       -- MGT-152-AC5 (B-119): only a recorded 師傅已接（代記錄） row; the vendor's name is read under the viewer's RLS.
+       CASE WHEN a.event_type = 'vendor_acceptance_recorded' AND a.table_name = 'maintenance_tickets'
+         THEN left(a.new_row ->> 'source', 20) END AS proxy_source,
+       CASE WHEN a.event_type = 'vendor_acceptance_recorded' AND a.table_name = 'maintenance_tickets'
+         THEN left(a.new_row ->> 'eventId', 36) END AS proxy_event,
+       CASE WHEN a.event_type = 'vendor_acceptance_recorded' AND a.table_name = 'maintenance_tickets'
+         THEN (a.new_row ->> 'evidence') = 'true' END AS proxy_file,
+       CASE WHEN a.event_type = 'vendor_acceptance_recorded' AND a.table_name = 'maintenance_tickets'
+         THEN (SELECT left(c.display_name, 200) FROM repair_vendor_jobs j JOIN contacts c ON c.org_id = j.org_id AND c.id = j.vendor_contact_id
+                WHERE j.org_id = a.org_id AND j.id::text = a.new_row ->> 'jobId') END AS proxy_vendor
   FROM audit_log a
   LEFT JOIN profiles p ON p.id = a.actor_user_id
   LEFT JOIN LATERAL (
@@ -212,7 +224,9 @@ export function auditV3ScreenQuery(input: AuditV3PageInput) {
   return { sql, params: page.params };
 }
 
-export type RawAuditV3 = RawAudit & { plain_col?: string | null; plain_old?: string | null; plain_new?: string | null; plain_currency?: string | null };
+export type RawAuditV3 = RawAudit & { plain_col?: string | null; plain_old?: string | null; plain_new?: string | null; plain_currency?: string | null;
+  /** MGT-152-AC5 (B-119): set only on a 'vendor_acceptance_recorded' ticket row. */
+  proxy_source?: string | null; proxy_event?: string | null; proxy_file?: boolean | null; proxy_vendor?: string | null };
 
 export type AuditV3Plain = { record: string; field: string; from: string; to: string; quoted: boolean };
 export type AuditV3Legacy = { action: string; fields: string[]; masked: string | null; record: string };
@@ -224,8 +238,10 @@ export type AuditV3Entry = {
   reason: string;
   plain: AuditV3Plain | null;
   legacy: AuditV3Legacy | null;
-  /** MGT-136-AC6: an event with its own approved sentence (the vendor relinked the same LINE account). */
-  event?: { kind: "line_relink"; vendor: string } | null;
+  /** MGT-136-AC6: an event with its own approved sentence (the vendor relinked the same LINE account).
+   * MGT-152-AC5 (B-119): 師傅已接（代記錄） with the recorder, the source and the protected file link, if any. */
+  event?: { kind: "line_relink"; vendor: string }
+    | { kind: "proxy_accept"; vendor: string; source: string | null; fileHref: string | null } | null;
 };
 
 /** Taipei time as the frame writes it: 「11/14 15:02」 this year, with the year otherwise. */
@@ -260,6 +276,12 @@ export function presentAuditV3(row: RawAuditV3, hit: RecordHit | null, session: 
   // name; the first-ever link ('vendor_line_first_binding') keeps today's labels.
   if (row.event_type === "vendor_line_relink" && row.table_name === "contacts")
     return { ...base, plain: null, legacy: null, event: { kind: "line_relink", vendor: recordText || who } };
+  if (row.event_type === "vendor_acceptance_recorded" && row.table_name === "maintenance_tickets") {
+    const event = typeof row.proxy_event === "string" && UUID_RE.test(row.proxy_event) ? row.proxy_event : null;
+    const source = typeof row.proxy_source === "string" && PROXY_SOURCES.has(row.proxy_source) ? row.proxy_source : null;
+    return { ...base, plain: null, legacy: null, event: { kind: "proxy_accept", vendor: displaySampleName(maskAuditText(row.proxy_vendor ?? "").text),
+      source, fileHref: event && row.proxy_file === true ? `/api/ticket-vendor-acceptance/file/${event}` : null } };
+  }
   const kind = row.plain_col ? PLAIN_FIELDS[`${row.table_name}.${row.plain_col}`] : undefined;
   const changes = summarizeChanges(row.changed_cols);
   if (kind && changes.fields.length === 1 && !changes.other && !changes.masked) {

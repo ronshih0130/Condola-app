@@ -24,6 +24,8 @@ const INVALID_CODES = new Set(["22021", "22P05", "22007", "22008", "22P02"]);
 export type ProxyAcceptanceInput = {
   ticketId: string; jobId: string; requestId: string;
   source: ProxySource | null; agreedOn: string | null; note: string | null;
+  /** B2: the verified upload intent of this request's optional screenshot (app.b119_evidence_prepare/bytes). */
+  evidenceId?: string | null;
 };
 export type ProxyAcceptanceResult = { status: "recorded"; eventId: string; replayed: boolean }
   | { status: "rejected_invalid" | "rejected_conflict" | "rejected_state" | "rejected_closed" | "busy" };
@@ -34,15 +36,18 @@ export type ProxyAcceptanceContext = { eligible: false }
 export function parseProxyAcceptanceInput(value: unknown): ProxyAcceptanceInput | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const v = value as Record<string, unknown>;
-  if (!Object.keys(v).every(key => ["ticketId", "jobId", "requestId", "source", "agreedOn", "note"].includes(key))) return null;
+  if (!Object.keys(v).every(key => ["ticketId", "jobId", "requestId", "source", "agreedOn", "note", "evidenceId"].includes(key))) return null;
   const { ticketId, jobId, requestId } = v;
   if (![ticketId, jobId, requestId].every(id => typeof id === "string" && UUID.test(id))) return null;
   const source = v.source ?? null, agreedOn = v.agreedOn ?? null, note = v.note ?? null;
   if (source !== null && !(PROXY_SOURCES as readonly unknown[]).includes(source)) return null;
   if (agreedOn !== null && !calendarDate(agreedOn)) return null;
   if (note !== null && (typeof note !== "string" || note.length > 500 || CONTROL.test(note))) return null;
+  const evidenceId = v.evidenceId ?? null;
+  if (evidenceId !== null && (typeof evidenceId !== "string" || !UUID.test(evidenceId))) return null;
   return { ticketId: ticketId as string, jobId: jobId as string, requestId: requestId as string,
-    source: source as ProxySource | null, agreedOn: agreedOn as string | null, note: note === null || !note.trim() ? null : note };
+    source: source as ProxySource | null, agreedOn: agreedOn as string | null, note: note === null || !note.trim() ? null : note,
+    evidenceId: evidenceId as string | null };
 }
 
 function staffContext(session: Session) {
@@ -68,12 +73,13 @@ function result(raw: unknown): ProxyAcceptanceResult {
 export async function recordProxyAcceptance(session: Session, input: ProxyAcceptanceInput): Promise<ProxyAcceptanceResult> {
   session = await guardEffectiveSession(session, "tickets.update");
   const context = staffContext(session);
-  if (![input.ticketId, input.jobId, input.requestId].every(id => UUID.test(id))) throw new FlowError("errors.forbidden");
+  if (![input.ticketId, input.jobId, input.requestId].every(id => UUID.test(id))
+    || (input.evidenceId != null && !UUID.test(input.evidenceId))) throw new FlowError("errors.forbidden");
   try {
     return result(await svc(session.userId, client => withEffectiveAuthority(client, session, "tickets.update", async () =>
       (await client.query<{ r: unknown }>(
-        "SELECT app.b119_staff_record_acceptance($1,$2,$3,$4,$5,$6::uuid,$7::uuid,$8::uuid,$9,$10::date,$11) AS r",
-        [...context, input.ticketId, input.jobId, input.requestId, input.source, input.agreedOn, input.note])).rows[0]?.r)));
+        "SELECT app.b119_staff_record_acceptance($1,$2,$3,$4,$5,$6::uuid,$7::uuid,$8::uuid,$9,$10::date,$11,$12::uuid) AS r",
+        [...context, input.ticketId, input.jobId, input.requestId, input.source, input.agreedOn, input.note, input.evidenceId ?? null])).rows[0]?.r)));
   } catch (error) {
     const code = sqlState(error);
     if (code === "42501") throw new FlowError("errors.forbidden");
