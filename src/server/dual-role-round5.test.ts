@@ -11,6 +11,7 @@ export function compile(file: string, deps: Record<string, unknown>) {
   const js = ts.transpileModule(readFileSync(file, 'utf8'), { compilerOptions: {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
   } }).outputText;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- module-mock export map (test only)
   const exports: Record<string, any> = {};
   new Function('require', 'exports', js)((name: string) => {
     assert.ok(name in deps, `unmapped dependency ${name}`); return deps[name];
@@ -193,9 +194,11 @@ test('DR-1 R5 real middleware -> readSession -> resolveIdentity on tenant API; l
       if (sql.includes('FROM contacts c')) return { rows: [{ id: 'contact', is_owner: false }] };
       throw new Error(`unexpected SQL ${sql}`);
     } };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- module-mock export map (test only)
     const adapter: Record<string, any> = {};
     const core = compile('src/server/identity.ts', { './request-identity': adapter,
       './dual-role-tenant-persona': personaPolicy, './org-scope': orgScope, './portal-role': portalRole });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- module-mock export map (test only)
     Object.assign(adapter, compile('src/server/request-identity.ts', { react: { cache: (fn: () => any) => fn } // Route Handler: no React cache dispatcher.
     , 'next/headers': transport, './db': { withClient: () => assert.fail('duplicate decision/connection') },
     './identity': core, './errors': { FlowError }, './dual-role-tenant-persona': personaPolicy }));
@@ -248,7 +251,7 @@ test('DR-1 R6 standalone audit: a persona is admitted in its own bounded tx; ten
   // Tenant-only actor or intent without a persona: the legacy single INSERT, actor role unchanged.
   for (const intent of [false, true]) {
     execution.rememberTenantSession(session);
-    let sql: string[] = []; let params: unknown[] | undefined;
+    const sql: string[] = []; let params: unknown[] | undefined;
     const writer = compile('src/server/audit-write.ts', {
       './tenant-execution': execution, './request-identity': { requestTenantIdentity: async () => null, requestTenantIntent: async () => intent },
       './audit-read': { maskAuditText: (text: string) => ({ text, masked: false }) }, './errors': { FlowError },
