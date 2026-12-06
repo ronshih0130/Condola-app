@@ -3,7 +3,7 @@ import type { LineFlow } from "./login-link";
 
 export type JoinAccount = { id: string; has_password: boolean; last_sign_in_at: Date | null };
 export type JoinBranch = "new" | "same_line" | "existing";
-export type JoinView = { lineJoin?: true; joinWithoutCredentials?: boolean; joinIdentity?: string; emailCode?: import("./invite-email-code").EmailCodeView; joinExpired?: boolean; joinDead?: boolean };
+export type JoinView = { lineJoin?: true; joinWithoutCredentials?: boolean; joinIdentity?: string; emailCode?: import("./invite-email-code").EmailCodeView; joinExpired?: boolean; joinDead?: boolean; joinContactCompany?: boolean };
 
 /** PLT-59: flag metadata only, held through the enclosing transaction. Missing/malformed is OFF. */
 export async function lineJoinEnabledOn(c: Client, orgId: string): Promise<boolean> {
@@ -37,7 +37,7 @@ export async function inviteJoinBranchOn(c: Client, f: LineFlow, contactUser: st
  if (identity && (await c.query(`SELECT l.id FROM line_account_links l
   WHERE l.login_identity_id=$1 AND l.status='linked' AND l.unlinked_at IS NULL
    AND app.b033_contact_user(l.org_id,l.contact_id,l.persona)=$2 FOR SHARE`, [identity.id, account.id])).rows[0]) {
-  // Existing LINE sign-in requires MFA too. Keep this classification unchanged:
+  // Match normal login firmRequiresMfa: active org members only, or enabled personal MFA.
   // PR 2 confirms this account with email proof plus the required factor.
   const factor = (await c.query(`SELECT EXISTS(SELECT 1 FROM user_mfa WHERE user_id=$1 AND enabled)
    OR EXISTS(SELECT 1 FROM org_members m JOIN organizations o ON o.id=m.org_id

@@ -9,7 +9,7 @@ import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { DEMO_PASSWORD } from "./demo-password";
 import { provisionAcceptedLogin } from "./auth";
 import { lineHash } from "./line/login-token";
-import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE } from "./line/login-routes";
+import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_JOIN_RECOVERY_COOKIE } from "./line/login-routes";
 import { randomProof } from "./line/login-link";
 import { createLiffBootstrap } from "./line/bootstrap";
 import { lineJoinEnabledOn } from "./line/invite-join";
@@ -220,9 +220,14 @@ test("PLT-59 OFF: new account still requires password, legacy page and five minu
 });
 test("PLT-59 invite TTL and proof cookies are 15 minutes; ordinary login remains five", async () => {
  const f = await invite(), ttl = Date.parse(f.expiresAt) - Date.now(); assert.ok(ttl > 890000 && ttl <= 900000); assert.match(f.cookies, /Max-Age=900/i);
- const login = await parsed(await handlers.flows(req("/api/line/flows", { purpose: "login", orgId: ORG_ID, persona: "tenant" })), 201);
+ const loginResponse = await handlers.flows(req("/api/line/flows", { purpose: "login", orgId: ORG_ID, persona: "tenant" }));
+ assert.ok(!(loginResponse.headers.get("set-cookie") ?? "").includes(LINE_JOIN_RECOVERY_COOKIE));
+ const login = await parsed(loginResponse, 201);
  assert.ok(Date.parse(login.expiresAt) - Date.now() <= 300000);
+ const loginStart = await handlers.start(req(`/api/line/login/start?flow=${login.flow}`));
+ assert.equal(loginStart.status, 302); assert.ok(!(loginStart.headers.get("set-cookie") ?? "").includes(LINE_JOIN_RECOVERY_COOKIE));
  const started = await handlers.start(req(`/api/line/login/start?flow=${f.flow}`)); assert.equal(started.status, 302); assert.match(started.headers.get("set-cookie") ?? "", /Max-Age=900/i);
+ assert.ok((started.headers.get("set-cookie") ?? "").includes(LINE_JOIN_RECOVERY_COOKIE));
 });
 
 test("PLT-59 AC8 fail closed: same LINE with MFA requires email proof and the account factor", async () => {
@@ -274,4 +279,16 @@ test("PLT-59 anonymous visitor cannot verify/classify/accept a flow without its 
  const response = await handlers.session(new Request(origin + "/api/line/session", { method: "POST", headers: { "Content-Type": "application/json", Origin: origin }, body: JSON.stringify({ flow: f.flow, csrf, idToken: jwt() }) }));
  await parsed(response, 403); await pending(f.id);
  assert.equal((await db.query("SELECT verified_hash FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(f.flow)])).rows[0].verified_hash, null);
+});
+
+for (const status of ["invited", "removed"] as const) test(`PLT-59 same-LINE branch uses only active 2FA memberships (${status})`, async () => {
+ await flag(false); const first = await invite(); await parsed(await accept(first.flow, { password: DEMO_PASSWORD })); await flag(true);
+ await db.query("DELETE FROM user_mfa WHERE user_id=$1", [USERS.tenant]);
+ await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'maintenance',$3)", [ORG2_ID, USERS.tenant, status]);
+ await db.query("UPDATE organizations SET settings=settings||'{\"require_2fa\":true}'::jsonb WHERE id=$1", [ORG2_ID]);
+ const second = await invite(); await verify(second.flow);
+ const html = await page(second.flow);
+ assert.match(html, /"joinWithoutCredentials":true/);
+ assert.doesNotMatch(html, /"requiresTotp":true|plt59-line-send/);
+ await parsed(await accept(second.flow));
 });

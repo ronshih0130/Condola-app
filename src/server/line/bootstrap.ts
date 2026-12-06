@@ -30,7 +30,7 @@ export function createLiffBootstrap(persona: LinePersona) {
   const locale = cookie(request, "condola_locale") === "en" ? "en" : "zh-TW";
   const t = makeT(locale);
   let config: Bootstrap | null = null, denied = false;
-  let proof: { browser: string; csrf: string } | null = null;
+  let proof: { browser: string; csrf: string } | null = null, recovered = false;
   if (platform) {
    try {
     if (flow) {
@@ -40,10 +40,14 @@ export function createLiffBootstrap(persona: LinePersona) {
       if (!f || f.kind === "esign_identity" || f.persona !== "vendor") throw new LineError(404, "not_found");
       await channelOn(c, f.org_id, "vendor");
      });
-     proof = browserProof(request, persona === "tenant");
+     try { proof = browserProof(request); } catch (error) {
+      if (persona !== "tenant") throw error;
+      proof = browserProof(request, true); recovered = true;
+     }
      config = await lineTransaction(async c => {
       const f = await flowOn(c, flow, proof!, false, true);
       if (f.persona !== persona) throw new LineError(404, "not_found");
+      if (recovered && (f.kind !== "invite" || f.expires_at.getTime() > Date.now())) throw new LineError(403, "csrf");
       const channel = await channelOn(c, f.org_id, persona, true);
       const base = { ...(f.return_path === "/v/link" ? { vendorMatch: true } : {}), liffId: channel.liff_id, orgId: f.org_id, csrf: proof!.csrf, flow, persona, verified: Boolean(f.verified_hash) };
       if (persona === "vendor") return base;
@@ -110,7 +114,7 @@ export function createLiffBootstrap(persona: LinePersona) {
    csp = "default-src 'none'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
   }
   const res = new NextResponse(html, { status, headers: { ...privateHeaders, "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": csp } });
-  if (config && proof) { if (config.lineJoin) joinRecoveryCookie(res, proof); lineCookie(res, LINE_BROWSER_COOKIE, proof.browser, true, config.lineJoin ? 900 : 300); lineCookie(res, LINE_CSRF_COOKIE, proof.csrf, false, config.lineJoin ? 900 : 300); }
+  if (config && proof && !recovered) { if (config.lineJoin) joinRecoveryCookie(res, proof); lineCookie(res, LINE_BROWSER_COOKIE, proof.browser, true, config.lineJoin ? 900 : 300); lineCookie(res, LINE_CSRF_COOKIE, proof.csrf, false, config.lineJoin ? 900 : 300); }
   return res;
  });
 }

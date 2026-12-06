@@ -12,7 +12,7 @@ import { useEmailBinding, type MailMessage } from "./mail";
 import { asApiRole } from "./esign/line-source-guard.test";
 import { provisionAcceptedLogin } from "./auth";
 import { lineHash } from "./line/login-token";
-import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE } from "./line/login-routes";
+import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_JOIN_RECOVERY_COOKIE } from "./line/login-routes";
 import { randomProof } from "./line/login-link";
 import { createLiffBootstrap } from "./line/bootstrap";
 
@@ -24,8 +24,10 @@ const secret = randomBytes(32).toString("hex"), pepper = randomBytes(32).toStrin
 const sub = `U${randomBytes(16).toString("hex")}`;
 const messages: MailMessage[] = [];
 let mailFails = false;
+let waitForMail: (() => Promise<void>) | undefined;
 const handlers = createLineHandlers({ sendJoinMail: async message => {
  messages.push(message);
+ await waitForMail?.();
  return mailFails ? { ok: false, skipped: true, reason: "send failed" } : { ok: true, messageId: "fake", provider: "cloudflare" };
 }, resolveSecret: async () => ({ secret, identityPepper: pepper, destination: "plt59-local" }) });
 let db: Client, clone: Awaited<ReturnType<typeof cloneTestDatabase>>, channel: string, contact: string, lease: string, browser: string, csrf: string;
@@ -77,7 +79,7 @@ test.before(async () => {
 });
 test.beforeEach(async () => {
  delete process.env.CONDOLA_ENV; process.env.DEMO_MODE = "true"; process.env.ID_DOC_ENCRYPTION_KEY = randomBytes(32).toString("hex"); await resetAndSeed(); process.env.DEMO_MODE = "false";
- process.env.ESIGN_EMAIL_SECRET = randomBytes(32).toString("hex"); process.env.CONDOLA_ENV = "staging"; messages.length = 0; mailFails = false;
+ process.env.ESIGN_EMAIL_SECRET = randomBytes(32).toString("hex"); process.env.CONDOLA_ENV = "staging"; messages.length = 0; mailFails = false; waitForMail = undefined;
  useEmailBinding({send:async()=>{throw new Error("PLT-59 real delivery forbidden");}});
  process.env.LINE_PLATFORM_ENABLED = "true"; browser = randomProof(); csrf = randomProof();
  for (const key of ["line_platform", "line_tenant_portal"]) {
@@ -197,7 +199,7 @@ test("CoS: after PR 2 -> email code required for never-activated account failing
  await parsed(await send(f.flow));await parsed(await accept(f.flow,{emailCode:code()}));
 });
 test("PLT-59 PR2 flag OFF keeps old form and creates no code rows or new audit",async()=>{
- await flag(false);const f=await invite();await verify(f.flow);assert.match(await page(f.flow),/name="password"/);
+ await flag(false);const f=await invite();assert.ok(!f.cookies.includes(LINE_JOIN_RECOVERY_COOKIE));await verify(f.flow);assert.match(await page(f.flow),/name="password"/);
  await parsed(await send(f.flow),404);assert.equal(messages.length,0);
  assert.equal((await db.query("SELECT count(*)::int n FROM app.plt59_email_codes")).rows[0].n,0);
  assert.equal((await db.query("SELECT count(*)::int n FROM audit_log WHERE table_name='plt59_email_codes'")).rows[0].n,0);
@@ -270,6 +272,10 @@ test("PLT-59 AC8 contact bound to another account refuses without code or delive
  const other = await wizard();
  await db.query("UPDATE auth.users SET email=NULL WHERE id=$1", [other]);
  const company = (await db.query("SELECT name FROM organizations WHERE id=$1", [ORG_ID])).rows[0].name;
+ const html = await page(f.flow);
+ assert.match(html, /"joinContactCompany":true/);
+ assert.ok(html.includes(`請聯絡${company}。`));
+ assert.doesNotMatch(html, /plt59-line-send|plt59-send|maskedEmail|requiresTotp|name="password"/);
  assert.deepEqual(await parsed(await accept(f.flow),409), { error: "contact_company", company });
  assert.deepEqual(await parsed(await send(f.flow),409), { error: "contact_company", company });
  await unbound(f.id);
@@ -287,4 +293,77 @@ test("PLT-59 AC8 browser signed in as another account retains generic mismatch",
  await unbound(f.id);
  assert.equal((await row(f.flow)).consumed_at,null);
  assert.equal(messages.length,1);
+});
+
+test("PLT-59 PR2 send commits reservation before dispatch; page completes while delivery is outstanding", async () => {
+ const f = await invite(); await verify(f.flow);
+ let entered!: () => void, release!: () => void;
+ const started = new Promise<void>(resolve => { entered = resolve; });
+ const blocked = new Promise<void>(resolve => { release = resolve; });
+ waitForMail = async () => { entered(); await blocked; };
+ const sending = send(f.flow);
+ try {
+  await Promise.race([started, sending.then(() => { throw new Error("send finished before dispatch"); })]);
+  assert.equal((await row(f.flow)).delivery, "pending");
+  const html = await page(f.flow);
+  assert.match(html, /plt59-line-send/);
+  assert.equal((await row(f.flow)).delivery, "pending");
+  // A completed dispatch must not reopen the now-expired flow just to build its response.
+  await db.query("UPDATE app.b033_line_flows SET expires_at=clock_timestamp()-interval '1 second' WHERE flow_hash=$1", [lineHash(f.flow)]);
+ } finally { release(); waitForMail = undefined; await sending; }
+ const result = await parsed(await sending);
+ assert.equal(result.emailCode.state, "code");
+ assert.equal((await row(f.flow)).delivery, "accepted");
+});
+
+test("PLT-59 PR2 stale pending is retryable and pending proof cannot be consumed", async () => {
+ const f = await start();
+ const challenge = await row(f.flow);
+ // Model lost finalization after dispatch in the disposable fixture.
+ await db.query("UPDATE app.plt59_email_codes SET delivery='pending',sent_at=clock_timestamp()-interval '121 seconds' WHERE id=$1", [challenge.id]);
+ const view = await parsed(await handlers.accept(req("/api/line/invites/accept", { flow: f.flow, emailAction: "view" })));
+ assert.equal(view.emailCode.state, "send");
+ assert.ok(view.emailCode.resendAt <= Date.now());
+ await parsed(await accept(f.flow, { emailCode: code() }), 401);
+ await unbound(f.id);
+ await parsed(await send(f.flow));
+ assert.equal(messages.length, 2);
+ assert.ok((await db.query("SELECT voided_at FROM app.plt59_email_codes WHERE id=$1", [challenge.id])).rows[0].voided_at);
+});
+
+test("PLT-59 recovery proof alone cannot authorize any non-restart email action", async () => {
+ const f = await invite(); await verify(f.flow);
+ assert.ok(f.cookies.includes(LINE_JOIN_RECOVERY_COOKIE));
+ for (const fields of [{}, { emailAction: "send" }, { emailAction: "view" }]) {
+  const request = req("/api/line/invites/accept", { flow: f.flow, ...fields });
+  request.headers.set("Cookie", `${LINE_JOIN_RECOVERY_COOKIE}=${browser}.${csrf}`);
+  assert.deepEqual(await parsed(await handlers.accept(request), 403), { error: "csrf" });
+ }
+ assert.equal(messages.length, 0);
+});
+
+for (const status of ["invited", "removed"] as const) test(`PLT-59 existing-email branch uses only active 2FA memberships (${status})`, async () => {
+ await db.query("DELETE FROM user_mfa WHERE user_id=$1", [USERS.tenant]);
+ await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'maintenance',$3)", [ORG2_ID, USERS.tenant, status]);
+ await db.query("UPDATE organizations SET settings=settings||'{\"require_2fa\":true}'::jsonb WHERE id=$1", [ORG2_ID]);
+ const f = await start();
+ assert.match(await page(f.flow), /"requiresTotp":false/);
+ await parsed(await accept(f.flow, { emailCode: code() }));
+});
+
+test("PLT-59 recovery-only expired render does not renew ordinary proof; restart does", async () => {
+ const f = await invite(); await verify(f.flow);
+ await db.query("UPDATE app.b033_line_flows SET expires_at=clock_timestamp()-interval '1 second' WHERE flow_hash=$1", [lineHash(f.flow)]);
+ const recovery = `${LINE_JOIN_RECOVERY_COOKIE}=${browser}.${csrf}`;
+ const renderRequest = req(`/t/liff?flow=${f.flow}`);
+ renderRequest.headers.set("Cookie", recovery);
+ const rendered = await createLiffBootstrap("tenant")(renderRequest);
+ assert.equal(rendered.status, 200);
+ assert.match(await rendered.text(), /plt59-restart/);
+ assert.equal(rendered.headers.get("set-cookie"), null);
+ const restartRequest = req("/api/line/invites/accept", { flow: f.flow, emailAction: "restart" });
+ restartRequest.headers.set("Cookie", recovery);
+ const restarted = await handlers.accept(restartRequest);
+ await parsed(restarted);
+ assert.ok((restarted.headers.get("set-cookie") ?? "").includes(LINE_BROWSER_COOKIE));
 });

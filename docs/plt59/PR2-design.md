@@ -15,3 +15,11 @@ Expired proof-bound flows render R38-LINE-EXPIRED. Restart clones only the same 
 Validation restrictions: no git, network, database runs or external reviewer. Integration tests are authored for later disposable DB execution. Hub product-map update is pending in its writable lane (outside this worktree); no shipped/acceptance claim.
 
 PR 2 validation and remaining AC8/hub/review work: see `PR2-handoff.md`. The expired-page recovery cookie preserves proof for 30 minutes while the operation stays at 15 minutes. Invalid invitations reuse the existing dead-link copy.
+
+### Gemini R1 edge cases
+
+Reserve and commit the pending challenge, send budget, and response-view snapshot in transaction 1. Dispatch outside any DB transaction; the authorized reservation is the dispatch decision (no locks held during mail I/O). Transaction 2 only finalizes that issuance by ID and writes its masked audit event. A failed dispatch voids the issuance and returns 503. If finalization cannot commit, pending remains non-acceptable; after two minutes its view is retryable like a failed delivery, subject to the existing five-per-hour budget. A retry voids the prior issuance; late finalization never clears a void. Pending dispatches have a two-minute resend interval; the normal accepted/failed resend interval remains 60 seconds. No schema change is needed.
+
+Normal staff/tenant login's `firmRequiresMfa` in `src/server/auth.ts` considers only active memberships with `require_2fa` true. Both existing-email and same-LINE branches use this predicate; enabled personal MFA still requires TOTP. Invited/removed memberships do not require a factor by themselves. The email branch pins membership/organization requirements until bind.
+
+AC8 contact-bound mismatch renders only the existing company-contact refusal, not destinations or factor metadata. Recovery proof is restricted to the flagged tenant invite expired-page render and restart; only restart renews ordinary proof when recovering an expired flow. The expired-page restart uses the normal LINE OAuth start navigation with the fresh flow. If an error-view refresh reports expiry, reload the flow page.

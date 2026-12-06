@@ -180,7 +180,7 @@ export async function createLineFlow(input: { purpose: Exclude<LineFlow["kind"],
    [result.rows[0].id, job.job_id, hashVendorToken(input.jobToken!)]);
   if (ch.mode === "unified") await c.query("UPDATE app.b033_line_flows SET entry_unified=true,entry_identity_id=$2,entry_show_switch=$3 WHERE id=$1",
    [result.rows[0].id, entry?.identityId ?? null, entry?.showSwitch === true]);
-  return { ...(joinEnabled ? { cookieMaxAge: ttl } : {}), mode: ch.mode, flow, expiresAt: result.rows[0].expires_at.toISOString(), persona, liffId: ch.liff_id };
+  return { joinRecovery: joinEnabled, ...(joinEnabled ? { cookieMaxAge: ttl } : {}), mode: ch.mode, flow, expiresAt: result.rows[0].expires_at.toISOString(), persona, liffId: ch.liff_id };
  });
 }
 export async function admitFlow(handle: string, proof: BrowserProof) {
@@ -512,13 +512,18 @@ export async function inviteJoinViewOn(c: Client, handle: string, proof: Browser
  if (!target || mintedLoginEmail(target) || mintedLoginEmail(contact.login_email ?? "")) return { lineJoin: true, joinWithoutCredentials: false };
  const account = (await c.query<JoinAccount & Account>(`SELECT id,email,email_confirmed_at,encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at
   FROM auth.users WHERE lower(btrim(email))=lower($1) FOR UPDATE`, [target])).rows[0];
+ if (contact.user_id && account?.id !== contact.user_id) return { lineJoin: true, joinContactCompany: true };
  const branch = await inviteJoinBranchOn(c, f, contact.user_id, account, pinned);
- const place = (await c.query(`SELECT concat_ws(' ',p.name,u.label,r.label) AS label FROM leases l
-  JOIN units u ON u.id=l.unit_id AND u.org_id=l.org_id JOIN properties p ON p.id=u.property_id AND p.org_id=l.org_id
-  LEFT JOIN rooms r ON r.id=l.target_room_id AND r.org_id=l.org_id WHERE l.org_id=$1 AND l.id=$2`, [f.org_id, invitation.lease_id])).rows[0]?.label;
+ const place = await inviteJoinPlaceOn(c, f, invitation.lease_id);
  return { lineJoin: true, joinWithoutCredentials: branch !== "existing",
   ...(branch === "existing" && account?.email_confirmed_at && !mintedLoginEmail(account.email)
    ? { emailCode: await emailCodeViewOn(c, f, account) } : {}), ...(place ? { joinIdentity: place } : {}) };
+}
+
+export async function inviteJoinPlaceOn(c: Client, f: LineFlow, leaseId: string | null) {
+ return (await c.query(`SELECT concat_ws(' ',p.name,u.label,r.label) AS label FROM leases l
+  JOIN units u ON u.id=l.unit_id AND u.org_id=l.org_id JOIN properties p ON p.id=u.property_id AND p.org_id=l.org_id
+  LEFT JOIN rooms r ON r.id=l.target_room_id AND r.org_id=l.org_id WHERE l.org_id=$1 AND l.id=$2`, [f.org_id, leaseId])).rows[0]?.label;
 }
 
 export async function startLineLogin(handle: string, proof: BrowserProof, origin: string) {
@@ -530,7 +535,7 @@ export async function startLineLogin(handle: string, proof: BrowserProof, origin
   await c.query(`UPDATE app.b033_line_flows SET state_hash=$2,nonce_hash=$3,pkce_hash=$4,oauth_started_at=now() WHERE id=$1`,
    [f.id, lineHash(state), lineHash(nonce), lineHash(verifier)]);
   const ttl = f.kind === "invite" && f.persona === "tenant" && await lineJoinEnabledOn(c, f.org_id) ? 900 : undefined;
-  return { ...(ttl ? { cookieMaxAge: ttl } : {}), url: lineAuthorizationUrl({ channelId: channel.login_channel_id,
+  return { joinRecovery: Boolean(ttl), ...(ttl ? { cookieMaxAge: ttl } : {}), url: lineAuthorizationUrl({ channelId: channel.login_channel_id,
    redirectUri: `${origin}/api/line/login/callback`, state, nonce, verifier }), verifier };
  });
 }

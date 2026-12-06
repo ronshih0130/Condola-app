@@ -40,7 +40,7 @@ async function runUnifiedEntry(config, sdk) {
   return null;
  }
  const response = await fetch("/api/line/entry", { method: "POST", credentials: "same-origin", cache: "no-store",
-  headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: restored.search, csrf: config.csrf, idToken: sdk.isLoggedIn() ? sdk.getIDToken() || "" : "", ...(config.alias ? { alias: config.alias } : {}) }) });
+  headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: restored.search, csrf: config.recoveredProof && !restored.searchParams.has("flow") ? "" : config.csrf, idToken: sdk.isLoggedIn() ? sdk.getIDToken() || "" : "", ...(config.alias ? { alias: config.alias } : {}) }) });
  if (!response.ok) {
   if (response.status === 401 && restored.searchParams.get("mode") === "manage"
       && (restored.searchParams.get("portal") ?? config.alias) === "tenant"
@@ -119,12 +119,13 @@ function unifiedRedirect(config) {
   await runLinePortal(config, sdk);
 })();
 
+// LINE Login v2.1 WEB OAuth fallback used whenever the host did not inject a LIFF SDK.
+function startOAuth(flow) { location.assign("/api/line/login/start?flow=" + encodeURIComponent(flow)); }
+
 async function runLinePortal(config, sdk) {
- if (config.lineJoin && config.joinDead) return;
+ if (config.lineJoin && (config.joinDead || config.joinContactCompany)) return;
  if (config.lineJoin && (config.joinExpired || config.verified && config.emailCode)) return runInviteEmailCode(config);
   const init = async value => { if (!value.unified) await sdk.init({ liffId: value.liffId }); };
-  // LINE Login v2.1 WEB OAuth fallback used whenever the host did not inject a LIFF SDK.
-  function startOAuth(flow) { location.assign("/api/line/login/start?flow=" + encodeURIComponent(flow)); }
   if (config.persona === "tenant" || (config.persona === "owner" && config.purpose === "invite")) await tenant(config);
   else if (config.persona === "vendor") await vendor(config);
   else if (config.persona === "owner") await owner(config);
@@ -438,7 +439,7 @@ function runInviteEmailCode(config) {
   catch (error) {
    if (error.message === "flow_expired") { reload(); return; }
    if (["code_locked", "send_locked", "code_expired", "resend_wait"].includes(error.message)) {
-    try { install(await post({ emailAction: "view", emailError: error.message })); } catch (error) { showLineStatus(node("line-status"), error); }
+    try { install(await post({ emailAction: "view", emailError: error.message })); } catch (error) { if (error.message === "flow_expired") reload(); else showLineStatus(node("line-status"), error); }
    } else if (error.message === "code_wrong") {
     const message = node("plt59-code-error"); message.textContent = "驗證碼不正確，請再試一次。"; message.hidden = false;
    } else showLineStatus(node("line-status"), error);

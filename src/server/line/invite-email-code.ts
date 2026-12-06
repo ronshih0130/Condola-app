@@ -7,7 +7,7 @@ import { verifyTotp } from "../totp";
 import { sendMail, SERVICE_EMAIL, type MailMessage } from "../mail";
 import { escapeHtml } from "../mail-copy";
 import { joinCompanyOn, inviteJoinBranchOn, lineJoinEnabledOn, type JoinAccount } from "./invite-join";
-import { flowOn, inviteOn, lineTransaction, finishInviteLinkOn, verifyFlowOn, type AuthInput, type BrowserProof, type LineFlow } from "./login-link";
+import { flowOn, inviteOn, lineTransaction, finishInviteLinkOn, inviteJoinPlaceOn, verifyFlowOn, type AuthInput, type BrowserProof, type LineFlow } from "./login-link";
 import { LineError, lineHash, rejectLine } from "./login-token";
 import type { SecretResolver } from "./webhook";
 
@@ -81,24 +81,29 @@ export async function emailJoinContextOn(c: Client, handle: string, proof: Brows
 }
 export async function emailJoinMfaOn(c: Client, userId: string) {
  const row = (await c.query("SELECT enabled,totp_secret FROM user_mfa WHERE user_id=$1 FOR UPDATE", [userId])).rows[0];
- // Pin membership and org requirements until bind; every membership status is considered.
- const memberships = (await c.query(`SELECT o.settings->>'require_2fa' required FROM org_members m
+ // Lock every membership to pin status changes until bind; firmRequiresMfa counts active memberships only.
+ const memberships = (await c.query(`SELECT m.status, o.settings->>'require_2fa' required FROM org_members m
   JOIN organizations o ON o.id=m.org_id WHERE m.user_id=$1 FOR SHARE OF m,o`, [userId])).rows;
- return { required: row?.enabled === true || memberships.some(r => r.required === "true"), enabled: row?.enabled === true, secret: row?.totp_secret as string | undefined };
+ return { required: row?.enabled === true || memberships.some(r => r.status === "active" && r.required === "true"), enabled: row?.enabled === true, secret: row?.totp_secret as string | undefined };
 }
 async function latestCodeOn(c: Client, f: LineFlow, user: string) {
  return (await c.query<CodeRow>(`SELECT * FROM app.plt59_email_codes WHERE flow_id=$1 AND user_id=$2
   AND subject_hash=$3 ORDER BY sent_at DESC,id DESC LIMIT 1 FOR UPDATE`, [f.id, user, f.verified_hash])).rows[0];
 }
+async function sendBudgetOn(c: Client, userId: string) {
+ return (await c.query<{ n: number; resend_at: Date | null }>(`SELECT count(*)::int n,
+  max(sent_at + CASE WHEN delivery='pending' AND voided_at IS NULL THEN interval '2 minutes' ELSE interval '60 seconds' END) resend_at FROM app.plt59_email_codes
+  WHERE user_id=$1 AND sent_at>clock_timestamp()-interval '1 hour'`, [userId])).rows[0];
+}
 export async function emailCodeViewOn(c: Client, f: LineFlow, account: { id: string; email: string }): Promise<EmailCodeView> {
  const row = await latestCodeOn(c, f, account.id), mfa = await emailJoinMfaOn(c, account.id);
- const counts = (await c.query(`SELECT count(*)::int n,max(sent_at) last FROM app.plt59_email_codes
-  WHERE user_id=$1 AND sent_at>clock_timestamp()-interval '1 hour'`, [account.id])).rows[0];
- const state: EmailCodeState = row?.delivery === "failed" ? "send" : row?.wrong_attempts === 5 ? "code_locked"
+ const counts = await sendBudgetOn(c, account.id);
+ const stalePending = row?.delivery === "pending" && Date.now() - row.sent_at.getTime() >= 120000;
+ const state: EmailCodeState = row?.delivery === "failed" || stalePending ? "send" : row?.wrong_attempts === 5 ? "code_locked"
   : row && (row.voided_at || row.expires_at.getTime() <= Date.now()) ? "code_expired"
   : row && !row.consumed_at && row.delivery === "accepted" ? "code" : "send";
  return { state: counts?.n >= 5 && state !== "code" ? "send_locked" : state,
-  maskedEmail: maskedJoinEmail(account.email), requiresTotp: mfa.required, resendBlocked: counts?.n >= 5, resendAt: counts?.last ? counts.last.getTime() + 60000 : 0 };
+  maskedEmail: maskedJoinEmail(account.email), requiresTotp: mfa.required, resendBlocked: counts?.n >= 5, resendAt: counts?.resend_at?.getTime() ?? 0 };
 }
 export async function auditEmailCodeOn(c: Client, f: LineFlow, user: string, email: string, event: string, reason: string) {
  await c.query(`INSERT INTO audit_log(org_id,actor_user_id,actor_role,table_name,row_id,action,event_type,reason,new_row)
@@ -106,14 +111,14 @@ export async function auditEmailCodeOn(c: Client, f: LineFlow, user: string, ema
   [f.org_id, user, f.id, event, reason, JSON.stringify({ email: maskedJoinEmail(email) })]);
 }
 
-/** The caller holds the effective plt59_line_join gate through dispatch. */
+/** Dispatch only after the gated reservation commits; never hold DB locks during mail I/O. */
 export async function deliverJoinCode(message: MailMessage, mail: typeof sendMail = sendMail): Promise<"accepted" | "failed"> {
  try {
   const sent = await mail(message);
   if (sent.ok) return "accepted";
-  console.warn("plt59 join mail failed " + sent.reason);
+  console.warn("plt59 join mail failed: provider_error");
  } catch {
-  console.warn("plt59 join mail failed sender threw");
+  console.warn("plt59 join mail failed: sender_error");
  }
  return "failed";
 }
@@ -122,9 +127,8 @@ export async function sendInviteEmailCode(handle: string, proof: BrowserProof, m
   const ctx = await emailJoinContextOn(c, handle, proof);
   if (!ctx) rejectLine(404, "not_found");
   const { f, account } = ctx;
-  const counts = (await c.query(`SELECT count(*)::int n,max(sent_at) last FROM app.plt59_email_codes
-   WHERE user_id=$1 AND sent_at>clock_timestamp()-interval '1 hour'`, [account.id])).rows[0];
-  const error = counts.n >= 5 ? "send_locked" : counts.last && Date.now() - counts.last.getTime() < 60000 ? "resend_wait" : null;
+  const counts = await sendBudgetOn(c, account.id);
+  const error = counts.n >= 5 ? "send_locked" : counts.resend_at && Date.now() < counts.resend_at.getTime() ? "resend_wait" : null;
   if (error) { await auditEmailCodeOn(c, f, account.id, account.email, "plt59_email_failure", error); return { error } as const; }
   const previous = (await c.query<CodeRow>(`SELECT * FROM app.plt59_email_codes
    WHERE user_id=$1 AND sent_at>clock_timestamp()-interval '1 hour'`, [account.id])).rows;
@@ -140,25 +144,29 @@ export async function sendInviteEmailCode(handle: string, proof: BrowserProof, m
   await c.query(`INSERT INTO app.plt59_email_codes(id,org_id,invitation_id,flow_id,user_id,subject_hash,email_hash,code_hash)
    VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, [id,f.org_id,f.invitation_id,f.id,account.id,f.verified_hash,binding.email_hash,hash]);
   const company = await joinCompanyOn(c, f.org_id);
-  return { ctx, id, message: joinCodeMessage(account.email, code, company) } as const;
+  const joinIdentity = await inviteJoinPlaceOn(c, f, ctx.invitation.lease_id);
+  const emailCode = await emailCodeViewOn(c, f, account);
+  const view = { lineJoin: true as const, verified: true, company, joinIdentity, emailCode };
+  return { ctx, id, message: joinCodeMessage(account.email, code, company), view } as const;
  });
  if ("error" in prepared) rejectLine(429, prepared.error!);
- const result = await lineTransaction(async c => {
-  const ctx = await emailJoinContextOn(c, handle, proof);
-  if (!ctx || ctx.account.id !== prepared.ctx.account.id || ctx.account.email !== prepared.message.to) rejectLine(409, "account_mismatch");
-  const row = await latestCodeOn(c, ctx.f, ctx.account.id);
-  if (!row || row.id !== prepared.id || row.voided_at || row.consumed_at || row.delivery !== "pending"
-   || row.expires_at.getTime() <= Date.now()) rejectLine(409, "code_expired");
-  // Hold the effective flag and principal locks through dispatch. Reservation already committed.
-  const delivery = await deliverJoinCode(prepared.message, mail);
-  await c.query(`UPDATE app.plt59_email_codes SET delivery=$2,
-   voided_at=CASE WHEN $2='failed' THEN clock_timestamp() ELSE voided_at END WHERE id=$1`, [prepared.id, delivery]);
-  await auditEmailCodeOn(c, ctx.f, ctx.account.id, ctx.account.email,
+ const delivery = await deliverJoinCode(prepared.message, mail);
+ const { f, account } = prepared.ctx;
+ const row = await lineTransaction(async c => {
+  const updated = (await c.query<Pick<CodeRow, "sent_at" | "expires_at" | "voided_at">>(`UPDATE app.plt59_email_codes SET delivery=$2,
+   voided_at=CASE WHEN $2='failed' THEN coalesce(voided_at,clock_timestamp()) ELSE voided_at END WHERE id=$1
+   RETURNING sent_at,expires_at,voided_at`, [prepared.id, delivery])).rows[0];
+  await auditEmailCodeOn(c, f, account.id, account.email,
    delivery === "failed" ? "plt59_email_failure" : "plt59_email_send", delivery);
-  return { view: await emailCodeViewOn(c, ctx.f, ctx.account), delivery };
+  return updated;
  });
- if (result.delivery === "failed") rejectLine(503, "line_unavailable");
- return result.view;
+ if (delivery === "failed") rejectLine(503, "line_unavailable");
+ if (!row) rejectLine(409, "code_expired");
+ // No third transaction: the response is a snapshot of the reservation, adjusted for its delivery.
+ const emailCode = prepared.view.emailCode;
+ emailCode.state = row.voided_at || row.expires_at.getTime() <= Date.now() ? "code_expired" : "code";
+ emailCode.resendAt = row.sent_at.getTime() + 60000;
+ return prepared.view;
 }
 
 /** Errors are values until COMMIT: wrong attempts and masked audit survive, binding never does. */

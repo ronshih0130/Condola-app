@@ -183,3 +183,49 @@ test("PLT-59 AC8 email panel shows G3 only with company, as literal text", async
   assert.equal(b.status.textContent, expected);
  }
 });
+
+test("PLT-59 AC5 expired-page restart uses the normal OAuth start navigation", async () => {
+ const navigations: string[] = [], calls: Record<string, string>[] = [];
+ const restart = { onclick: undefined as unknown as () => Promise<void> }, status = { hidden: true };
+ const config = { lineJoin: true, joinExpired: true, flow: "old-flow", csrf: "proof" };
+ runInNewContext(script + "\nrunInviteEmailCode(config);", {
+  config, window: {}, document: { getElementById: (id: string) => id === "plt59-restart" ? restart : id === "line-status" ? status : null },
+  location: { assign: (path: string) => navigations.push(path) },
+  fetch: async (_: string, opts: { body: string }) => { calls.push(JSON.parse(opts.body)); return { ok: true, json: async () => ({ flow: "new-flow" }) }; },
+ });
+ await restart.onclick();
+ assert.deepEqual(calls, [{ flow: "old-flow", csrf: "proof", emailAction: "restart" }]);
+ assert.deepEqual(navigations, ["/api/line/login/start?flow=new-flow"]);
+ assert.equal(status.hidden, true);
+});
+
+test("PLT-59 AC5 error-view expiry reloads the flow instead of showing an error", async () => {
+ const navigations: string[] = [], actions: string[] = [];
+ const send = { disabled: false, textContent: "", onclick: undefined as unknown as () => Promise<void> };
+ const status = { hidden: true };
+ const config = { lineJoin: true, verified: true, flow: "current-flow", csrf: "proof", emailCode: { state: "send", resendAt: 0 } };
+ runInNewContext(script + "\nrunInviteEmailCode(config);", {
+  config, window: {}, document: { getElementById: (id: string) => id === "plt59-send" ? send : id === "line-status" ? status : null },
+  location: { pathname: "/t/liff", assign: (path: string) => navigations.push(path) },
+  setInterval: () => 1,
+  fetch: async (_: string, opts: { body: string }) => {
+   const action = JSON.parse(opts.body).emailAction; actions.push(action);
+   return { ok: false, json: async () => ({ error: action === "send" ? "resend_wait" : "flow_expired" }) };
+  },
+ });
+ await send.onclick();
+ assert.deepEqual(actions, ["send", "view"]);
+ assert.deepEqual(navigations, ["/t/liff?flow=current-flow"]);
+ assert.equal(status.hidden, true);
+});
+
+test("PLT-59 mail failure warns with fixed categories only", async () => {
+ const logs: unknown[][] = [], warn = console.warn;
+ console.warn = (...args: unknown[]) => { logs.push(args); };
+ try {
+  const message = joinCodeMessage("", "000000", "");
+  assert.equal(await deliverJoinCode(message, async () => ({ ok: false, skipped: true, reason: "opaque provider diagnostics" })), "failed");
+  assert.equal(await deliverJoinCode(message, async () => { throw new Error("opaque sender diagnostics"); }), "failed");
+  assert.deepEqual(logs, [["plt59 join mail failed: provider_error"], ["plt59 join mail failed: sender_error"]]);
+ } finally { console.warn = warn; }
+});

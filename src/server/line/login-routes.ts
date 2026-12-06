@@ -113,7 +113,8 @@ export function createLineHandlers(deps: { resolveSecret?: SecretResolver; excha
    const result = await createLineFlow({ ...b, purpose: b.purpose as "login" | "invite" | "bind" | "unlink",
     persona: b.persona as LinePersona, sessionToken: cookie(request, SESSION_COOKIE) }, proof);
    const res = response({ flow: result.flow, expiresAt: result.expiresAt, liffUrl: buildLiffFlowPath(result.persona, result.flow, result.mode) }, 201);
-   if (result.cookieMaxAge) { joinRecoveryCookie(res, proof); lineCookie(res, LINE_BROWSER_COOKIE, proof.browser, true, result.cookieMaxAge); lineCookie(res, LINE_CSRF_COOKIE, proof.csrf, false, result.cookieMaxAge); }
+   // Recovery is explicitly authorized by the effective flagged tenant-invite decision.
+   if (result.joinRecovery && result.cookieMaxAge) { joinRecoveryCookie(res, proof); lineCookie(res, LINE_BROWSER_COOKIE, proof.browser, true, result.cookieMaxAge); lineCookie(res, LINE_CSRF_COOKIE, proof.csrf, false, result.cookieMaxAge); }
    return res;
   }),
   start: (request: Request) => lineResponse(async () => {
@@ -121,7 +122,8 @@ export function createLineHandlers(deps: { resolveSecret?: SecretResolver; excha
    const result = await startLineLogin(handle, proof, url.origin);
    const res = new NextResponse(null, { status: 302, headers: { ...privateHeaders, Location: result.url } });
    lineCookie(res, LINE_FLOW_COOKIE, handle, true, result.cookieMaxAge); lineCookie(res, LINE_PKCE_COOKIE, result.verifier, true, result.cookieMaxAge);
-   if (result.cookieMaxAge) { joinRecoveryCookie(res, proof); lineCookie(res, LINE_BROWSER_COOKIE, proof.browser, true, result.cookieMaxAge); lineCookie(res, LINE_CSRF_COOKIE, proof.csrf, false, result.cookieMaxAge); }
+   // Recovery is explicitly authorized by the effective flagged tenant-invite decision.
+   if (result.joinRecovery && result.cookieMaxAge) { joinRecoveryCookie(res, proof); lineCookie(res, LINE_BROWSER_COOKIE, proof.browser, true, result.cookieMaxAge); lineCookie(res, LINE_CSRF_COOKIE, proof.csrf, false, result.cookieMaxAge); }
    return res;
   }),
   callback: (request: Request) => lineResponse(async () => {
@@ -169,7 +171,7 @@ export function createLineHandlers(deps: { resolveSecret?: SecretResolver; excha
  };
  function link(request: Request, purpose: "bind" | "invite") {
   return lineResponse(async () => {
-   envGate(); const b = await body(request), proof = browserProof(request, purpose === "invite");
+   envGate(); const b = await body(request), proof = browserProof(request, purpose === "invite" && b.emailAction === "restart");
    await lineTransaction(c => flowOn(c, b.flow ?? "", proof, false, purpose === "invite" && b.emailAction === "restart")); csrfCheck(request, proof, b.csrf);
    if (purpose === "invite" && b.emailAction) {
     if (b.emailAction === "restart") {
@@ -179,8 +181,7 @@ export function createLineHandlers(deps: { resolveSecret?: SecretResolver; excha
      return res;
     }
     if (!["send", "view"].includes(b.emailAction)) rejectLine(400, "invalid_request");
-    if (b.emailAction === "send") await sendInviteEmailCode(b.flow ?? "", proof, deps.sendJoinMail);
-    const view = await lineTransaction(async c => {
+    const view = b.emailAction === "send" ? await sendInviteEmailCode(b.flow ?? "", proof, deps.sendJoinMail) : await lineTransaction(async c => {
      const f = await flowOn(c, b.flow ?? "", proof);
      const join = await inviteJoinViewOn(c, b.flow ?? "", proof);
      if (!join.emailCode) rejectLine(404, "not_found");

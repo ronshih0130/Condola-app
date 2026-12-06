@@ -6,6 +6,10 @@ import type { JoinView } from "./invite-join";
 const escape = (value: string) => value.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 /** R38-LINE-NEW: only the server-verified AC0 / AC8 branch may render this card. */
 export function inviteJoinPanel(config: JoinView & { verified?: boolean; company?: string }, locale: Locale): string | null {
+ if (config.lineJoin && config.joinContactCompany) {
+  const line = lineTenantCopy(locale);
+  return `<p id="line-status" role="status">${escape(line.contactCompany.replace("{company}", config.company ?? ""))}</p>`;
+ }
  if (config.lineJoin && (config.joinExpired || config.joinDead)) return emailJoinPanel(config, locale);
  if (!config.verified) {
   if (!config.lineJoin) return null;
