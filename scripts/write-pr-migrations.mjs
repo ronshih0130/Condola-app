@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261206090000_b119_proxy_acceptance.sql": {
+    addOnly: false,
+    reason: "B-119 B1 / MGT-152-AC4-AC6, CoS 12/05: new default-OFF org flag vendor_proxy_acceptance, two private immutable tables (proxy events, request receipts), new nullable/defaulted provenance columns and a guard trigger on the B-105 decision table, and a replacement of app.b105_vendor_decide that adds only the Q-M2 supersede branch. No backfill, no flag activation, no outbound delivery.",
+  },
   "supabase/migrations/20261203130000_b118_auto_slot_agreement.sql": {
     addOnly: false,
     reason: "B118 / approved Round 8 TEN-56-AC8 and VEN-27-AC5: new private immutable slot-agreement evidence and hash-pinned replacements of B095 proposal record, B088 single time-state rule and three already-authorized current visit readers (approved D4/D6 agreement basis and scoped vendor reason). No fabricated tenant accepted event, no backfill, no outbound delivery or flag activation. Existing phone/out-of-slot/change-request paths and share-link reads remain.",
