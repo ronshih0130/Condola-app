@@ -7,7 +7,7 @@ import { recordPayment } from "./domain";
 import { ORG2_ID, ORG_ID, USERS } from "./ids";
 import { recordMoneyChoices } from "./b074-record-money";
 import { loadQuickActions, recordMoneyEnabledForOrg } from "./b074-quick-action-access";
-import { governCustomRole } from "./b017-custom-role-governance";
+import { governCustomRole, resolveCustomRoleSession } from "./b017-custom-role-governance";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
@@ -183,7 +183,8 @@ test("Gemini MINOR 5: an owner and a staff member whose custom role lacks pay.re
     const memberId = (await db.query<{ id: string }>("SELECT id::text FROM org_members WHERE org_id=$1 AND user_id=$2", [ORG_ID, userId])).rows[0].id;
     await governCustomRole(staff.admin!, { operation: "assign", roleId: role.roleId, memberId, requestId: randomUUID() } as never);
     assert.deepEqual(await recordMoneyChoices(restricted), { state: "forbidden" });
-    assert.deepEqual(await loadQuickActions(restricted), [], "no 記錄收到的錢 and no 記一筆支出 without their grants");
+    // The layout passes readSession()'s session, which carries the resolved custom role (session.ts readSessionOn).
+    assert.deepEqual(await loadQuickActions(await resolveCustomRoleSession(restricted)), [], "no 記錄收到的錢 and no 記一筆支出 without their grants");
   } finally {
     await results(false);
     await db.query(`UPDATE platform_settings SET value=jsonb_set(value,'{enabled}','false') WHERE key='custom_roles'`);
