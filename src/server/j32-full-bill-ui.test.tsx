@@ -43,7 +43,7 @@ const FRAME = [
 const view = (rows: unknown[] = FRAME) => fullBillView({ state: "ready", month: "2030-12", rows: rows.map(parseFullBillRow) });
 const page = (rows: unknown[] = FRAME) => renderToStaticMarkup(<FullBillsPage view={view(rows)} locale="zh-TW" />);
 
-test("copy: the approved R36 strings are verbatim; the P52-pending ones are the Design Session's 12/06 text", () => {
+test("copy: the approved R36 strings and the 13 strings Ron approved 12/06 (hub c6353784) are verbatim", () => {
   const c = j32Copy("zh-TW");
   assert.equal(c.hint, "產生前請先核對。電費依上一期度數計算，破月依天數計算（月租 ÷ 30 × 天數）。");
   assert.deepEqual([c.deposit, c.next, c.pending, c.excludedLead, c.toUtilities, c.toLease, c.firstBill, c.moveOut],

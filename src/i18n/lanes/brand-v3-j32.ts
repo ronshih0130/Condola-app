@@ -4,8 +4,8 @@ import type { Locale } from "../index";
 // Approved (Ron 2026-12-06, hub full-bill-1206/questions.md 「新字」 list, P52): lead hint, 押金, 其他, 電費, 下期列入, 待確認,
 // 「{n} 份租約有項目未列入此次帳單。」, 「前往電費登記」, 「查看租約」, the row notes 「{M/D} 起租・第一期」/「{M/D} 退租」, the
 // breakdown lines and footnotes, 「收起」; 「電費・{起}–{迄}」, 「NT${金額}・{n} 度 × NT${單價}」 and 「分攤」 (MGT-170, Round 37).
-// P52-PENDING (Design Session 2026-12-06, sent to Ron via the CoS; flag OFF): the reasons marked below, the row note
-// pastEnd, the fragments electricityChanged and depositPending, and the full-month rent line rentFull.
+// Approved (Ron 2026-12-06, verbatim 「全部核准 (Recommended)」, P52; hub c6353784 MGT-169-AC6 amended items 1–13): the eight
+// reasons below, the row note pastEnd, the fragments electricityChanged and depositPending, rentFull and electricityPeriod.
 // English is dev-drafted and unreviewed, as in the MGT-169 lane.
 const zh = {
   hint: "產生前請先核對。電費依上一期度數計算，破月依天數計算（月租 ÷ 30 × 天數）。",
@@ -19,17 +19,17 @@ const zh = {
   toLease: "查看租約",
   firstBill: "{date} 起租・第一期",
   moveOut: "{date} 退租",
-  pastEnd: "{date} 到期・尚未記錄退租", // P52-pending
+  pastEnd: "{date} 到期・尚未記錄退租",
   // 「景興路套房 黃小姐：電費度數尚未登記，下期列入；網路費金額待確認。」
   excludedLine: "{lease}：{items}。",
   itemSep: "；",
   electricityNext: "電費度數尚未登記，下期列入",
-  electricityChanged: "電費資料已更改，待確認", // P52-pending
-  depositPending: "押金待確認", // P52-pending
+  electricityChanged: "電費資料已更改，待確認",
+  depositPending: "押金待確認",
   otherPending: "{label}金額待確認",
   otherPendingUnnamed: "其他費用金額待確認",
   rentPart: "租金・{start}–{end}，{n} 天",
-  rentFull: "租金・{start}–{end}", // P52-pending
+  rentFull: "租金・{start}–{end}",
   rentFormula: "{monthly} ÷ 30 × {n}",
   depositMonths: "押金・{n} 個月租金",
   electricityPeriod: "電費・{start}–{end}",
@@ -39,7 +39,7 @@ const zh = {
   depositNote: "押金只列在第一期帳單。",
   roundNote: "金額四捨五入到元。",
   collapse: "收起",
-  // Planner refusals without an existing B-008 string. All P52-pending (Design Session 2026-12-06).
+  // Planner refusals without an existing B-008 string (hub c6353784 MGT-169-AC6 amended items 1–8).
   reasons: {
     end_unknown: "租約已結束，但未填寫結束日期。請先在租約補上。",
     move_out_unconfirmed: "預定退租日已過，尚未確認退租。請先在租約確認。",
