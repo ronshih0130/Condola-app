@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { quickActionsFor, recordMoneyEnabledForOrg } from "./b074-quick-action-access";
+import { loadQuickActions, quickActionsFor, recordMoneyEnabledForOrg } from "./b074-quick-action-access";
+import { photoRepairEnabledForOrg } from "./b074-photo-repair";
 import { recordMoneyBackHref } from "./b074-record-money";
 import type { Session } from "./types";
 
@@ -69,4 +70,31 @@ test("MGT-143-AC4 (CoS 12/05 a): 記錄收到的錢 only where the writer replay
   assert.equal(await recordMoneyEnabledForOrg("o", async () => false), false);
   assert.equal(await recordMoneyEnabledForOrg("o", async () => "true"), false, "only boolean true");
   assert.equal(await recordMoneyEnabledForOrg("o", async () => { throw new Error("lookup failed"); }), false, "a failed lookup hides it");
+});
+
+
+test("MGT-143-AC3: photo action requires both permissions and the effective flag", async () => {
+  assert.deepEqual(quickActionsFor(staff("admin"), true, true), ["photo-repair", "record-money", "expense"]);
+  assert.deepEqual(quickActionsFor(staff("manager"), true, true), ["photo-repair", "record-money", "expense"]);
+  assert.deepEqual(quickActionsFor(staff("accountant"), true, true), ["record-money", "expense"]);
+  assert.deepEqual(quickActionsFor(staff("maintenance"), false, true), ["photo-repair"]);
+  assert.deepEqual(quickActionsFor(staff("maintenance"), false, false), []);
+  const custom = (keys: string[], photos: boolean) => ({ orgId: "o", userId: "u", sessionId: "s", nativeRole: "manager", assigned: true, keys, photos }) as unknown as Session["customRole"];
+  assert.deepEqual(quickActionsFor(staff("manager", custom(["tickets.update"], true)), false, true), ["photo-repair"]);
+  assert.deepEqual(quickActionsFor(staff("manager", custom(["tickets.update"], false)), false, true), []);
+  assert.deepEqual(quickActionsFor(staff("manager", custom([], true)), false, true), []);
+
+  let reads = 0;
+  const flags = { recordMoneyEnabledForOrg: async () => false, photoRepairEnabledForOrg: async () => { reads++; return true; } };
+  assert.deepEqual(await loadQuickActions(staff("accountant"), flags), ["expense"]);
+  assert.deepEqual(await loadQuickActions(staff("manager", custom(["tickets.update"], false)), flags), []);
+  assert.deepEqual(await loadQuickActions(staff("manager", custom([], true)), flags), []);
+  assert.equal(reads, 0, "no photo flag lookup without both permissions");
+  assert.deepEqual(await loadQuickActions(staff("maintenance"), flags), ["photo-repair"]);
+  assert.equal(reads, 1);
+  assert.equal(await photoRepairEnabledForOrg("o", async () => true), true);
+  assert.equal(await photoRepairEnabledForOrg("o", async () => false), false);
+  assert.equal(await photoRepairEnabledForOrg("o", async () => "true"), false);
+  assert.equal(await photoRepairEnabledForOrg("o", async () => { throw Error("lookup failed"); }), false);
+  assert.deepEqual(await loadQuickActions(staff("maintenance"), { ...flags, photoRepairEnabledForOrg: org => photoRepairEnabledForOrg(org, async () => { throw Error("lookup failed"); }) }), []);
 });

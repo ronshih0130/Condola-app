@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { launchMountedBrowser } from "./mounted-browser";
 
-test("MGT-143 quick host routes only implemented actions", { timeout: 120000 }, async t => {
+test("MGT-143 quick host routes each action (A3 adds 拍照建立報修) and never back onto the open form", { timeout: 120000 }, async t => {
   const { build } = await import("esbuild");
   const bundle = await build({
     stdin: { contents: `import React from 'react'; import {createRoot} from 'react-dom/client';
@@ -28,11 +28,18 @@ test("MGT-143 quick host routes only implemented actions", { timeout: 120000 }, 
   }
   assert.deepEqual(await page.evaluate(() => (window as unknown as { pushed: string[] }).pushed), [
     "/m/expenses/new", "/m/payments/record?from=" + encodeURIComponent("/m/tenants/租客"),
+    // Spec-Change: B-074 A3 / MGT-143-AC3 — 拍照建立報修 now opens its page with the origin as ?from=.
+    "/m/tickets/new/photo?from=" + encodeURIComponent("/m/tenants/租客"),
   ]);
   assert.equal(await page.locator('link[href="/brand/v3/quick-actions.css"]').count(), 1);
   // Gemini MINOR 4: on the form itself 「記錄收到的錢」 opens nothing (no ?from= pointing back at the form).
   await page.evaluate(() => { const h = window as unknown as { path: string; rerender: () => void }; h.path = "/m/payments/record"; h.rerender(); });
   await page.getByRole("button", { name: "快速動作" }).click();
   await page.getByRole("button", { name: /記錄收到的錢/ }).click();
-  assert.equal(await page.evaluate(() => (window as unknown as { pushed: string[] }).pushed.length), 2);
+  assert.equal(await page.evaluate(() => (window as unknown as { pushed: string[] }).pushed.length), 3);
+  // A3: on the photo form itself 「拍照建立報修」 opens nothing either.
+  await page.evaluate(() => { const h = window as unknown as { path: string; rerender: () => void }; h.path = "/m/tickets/new/photo"; h.rerender(); });
+  await page.getByRole("button", { name: "快速動作" }).click();
+  await page.getByRole("button", { name: /拍照建立報修/ }).click();
+  assert.equal(await page.evaluate(() => (window as unknown as { pushed: string[] }).pushed.length), 3);
 });
