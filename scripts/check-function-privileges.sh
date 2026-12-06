@@ -905,6 +905,39 @@ BEGIN
   END LOOP;
  END LOOP;
 END $b091_gateways$;
+-- J3 step 2 S1: only the read gateway may be called by service_role; all helpers remain private.
+DO $j32_full_bill$
+DECLARE signature text; fn record; role_name text; priv text;
+BEGIN
+ FOREACH signature IN ARRAY ARRAY[
+  'app.j32_registration_append_only()',
+  'app.j32_flag_on(uuid,text)',
+  'app.j32_full_bill_plan(uuid,uuid,date,date)',
+  'app.j32_plan_row(uuid,date,uuid,uuid,text,text,text,text,text,date,date,boolean,date,date,jsonb,numeric,uuid[],boolean,uuid,date,text)',
+  'app.j32_full_bill_preview(uuid,uuid,text,uuid,date)'
+ ] LOOP
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
+  IF NOT fn.prosecdef OR fn.proowner<>'postgres'::regrole
+   OR fn.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
+   OR has_function_privilege('anon',fn.oid,'EXECUTE')
+   OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
+   OR has_function_privilege('service_role',fn.oid,'EXECUTE') <> (signature LIKE 'app.j32_full_bill_preview%')
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a
+     WHERE a.grantee=0 AND a.privilege_type='EXECUTE') THEN
+   RAISE EXCEPTION 'J3.2 function ACL/config mismatch: %',signature;
+  END IF;
+ END LOOP;
+ IF NOT EXISTS(SELECT 1 FROM pg_class WHERE oid='app.j32_electricity_registrations'::regclass AND relrowsecurity) THEN
+  RAISE EXCEPTION 'J3.2 registration RLS missing';
+ END IF;
+ FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+  FOREACH priv IN ARRAY ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER'] LOOP
+   IF has_table_privilege(role_name,'app.j32_electricity_registrations',priv) THEN
+    RAISE EXCEPTION 'J3.2 registration grant: % %',role_name,priv;
+   END IF;
+  END LOOP;
+ END LOOP;
+END $j32_full_bill$;
 -- B-109b service-only functions: the pure split helper (IMMUTABLE) and the run config gateway (VOLATILE); the
 -- replaced app.b109_shared_meter_split keeps the B-109 probe above.
 DO $b109b_functions$
