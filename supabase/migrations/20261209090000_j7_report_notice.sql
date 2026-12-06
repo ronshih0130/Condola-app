@@ -100,19 +100,18 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
  SELECT property_id FROM lines
  UNION
  SELECT DISTINCT po.property_id FROM public.property_owners po JOIN st ON po.org_id=st.org_id AND po.owner_contact_id=st.owner_contact_id
- WHERE NOT EXISTS(SELECT 1 FROM lines) AND po.effective_from<=st.period_end AND (po.effective_to IS NULL OR po.effective_to>=st.period_start)
+ WHERE NOT EXISTS(SELECT 1 FROM lines) AND po.effective_from<=st.period_end AND (po.effective_to IS NULL OR po.effective_to>st.period_start)
 $$;
 CREATE FUNCTION app.j7_report_property(p_org uuid,p_statement uuid,p_contact uuid) RETURNS uuid
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
  SELECT p.id FROM public.owner_statements st
  JOIN app.j7_report_covered(p_org,st.id) cov ON true
  JOIN public.properties p ON p.org_id=st.org_id AND p.id=cov.property_id
  JOIN public.property_owners po ON po.org_id=st.org_id AND po.owner_contact_id=p_contact AND po.property_id=p.id
  JOIN public.organizations o ON o.id=st.org_id
  WHERE st.org_id=p_org AND st.id=p_statement AND st.status='issued' AND st.owner_contact_id=p_contact
-  AND EXISTS(SELECT 1 FROM pg_timezone_names z WHERE z.name=o.timezone)
-  AND po.effective_from<=(clock_timestamp() AT TIME ZONE o.timezone)::date
-  AND (po.effective_to IS NULL OR po.effective_to>(clock_timestamp() AT TIME ZONE o.timezone)::date)
+  AND po.effective_from<=(CASE WHEN EXISTS(SELECT 1 FROM pg_timezone_names z WHERE z.name=o.timezone) THEN (clock_timestamp() AT TIME ZONE o.timezone)::date END)
+  AND (po.effective_to IS NULL OR po.effective_to>(CASE WHEN EXISTS(SELECT 1 FROM pg_timezone_names z WHERE z.name=o.timezone) THEN (clock_timestamp() AT TIME ZONE o.timezone)::date END))
  ORDER BY p.name,p.id LIMIT 1
 $$;
 REVOKE ALL ON FUNCTION app.j7_report_statement(uuid,text,uuid),app.j7_report_covered(uuid,uuid),app.j7_report_property(uuid,uuid,uuid)
@@ -168,7 +167,7 @@ BEGIN
   -- J7 step 5: a regenerated version (2+) of an issued owner report.
   SELECT v.actor_user_id,st.owner_contact_id INTO s FROM app.b014_statement_versions v
   JOIN public.owner_statements st ON st.org_id=v.org_id AND st.id=v.statement_id
-  WHERE v.org_id=p_org AND v.id=p_id AND st.status='issued';
+  WHERE v.org_id=p_org AND v.id=p_id AND v.version_no>=2 AND st.status='issued';
   IF NOT FOUND THEN RETURN NULL; END IF;
   k:='report_version_recorded';contact:=s.owner_contact_id;persona:='owner';actor:=s.actor_user_id;
  ELSIF p_source='invitations' THEN
@@ -271,7 +270,7 @@ BEGIN
      AND d.decision='accepted' AND d.acceptance_origin='staff_proxy' AND d.superseded_at IS NULL AND d.proxy_event_id=a.id));
  ELSIF e.kind='report_version_recorded' THEN
   -- J7 step 5: the report is still issued to this owner contact, and the owner still owns one of its properties.
-  RETURN r.persona='owner' AND c.is_owner AND r.principal_id IS NOT NULL
+  RETURN NOT p_outbound AND r.persona='owner' AND c.is_owner AND r.principal_id IS NOT NULL
    AND app.j7_report_property(p_org,app.j7_report_statement(p_org,e.source_table,e.source_id),r.contact_id) IS NOT NULL;
  ELSIF e.kind IN ('payment_report_edited','payment_report_withdrawn') THEN
   RETURN EXISTS(SELECT 1 FROM app.b117_report_changes x WHERE x.org_id=p_org AND x.payment_id=e.source_id AND x.actor_id=e.actor_id);

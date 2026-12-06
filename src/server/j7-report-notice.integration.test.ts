@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
-import { ORG_ID, ORG2_ID } from "./ids";
+import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
 import { centerSessionOpen, centerSessionPage } from "./notification-center";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -131,6 +131,10 @@ test("J7.5: issuing a report gives its owner one bell row 「{M} 月月報已出
   const rs = await recipients(event.id);
   assert.deepEqual(rs.map(r => [r.persona, r.contact_id, r.principal_id, r.preference_key]), [["owner", owner.contact, owner.user, "handoff_result"]]);
   assert.deepEqual(await outbound(event.id), { deliveries: 0, deliverable: 0 });
+  for (const env of [false, true]) {
+    assert.equal((await db.query("SELECT app.b120_recipient_current($1,$2,$3,true) ok", [ORG_ID, rs[0].id, env])).rows[0].ok, false, "never outbound-current");
+    assert.equal((await db.query("SELECT app.b120_deliverable($1,$2,$3) ok", [ORG_ID, rs[0].id, env])).rows[0].ok, false);
+  }
   assert.equal((await db.query("SELECT count(*)::int n FROM public.notifications WHERE recipient_contact_id=$1 OR recipient_user_id=$2", [owner.contact, owner.user])).rows[0].n, 0);
   const bell = await bellRows(event.id);
   assert.deepEqual(bell.map(b => [b.persona, b.principal]), [["owner", owner.user]]);
@@ -224,10 +228,11 @@ test("J7.5: only the report's own owner sees it; another owner, a tenant and ano
   assert.equal(await centerSessionOpen(theirs.session, bell.id), null);
   assert.equal((await db.query("SELECT count(*)::int n FROM app.b028_center_recipients WHERE event_id=(SELECT event_id FROM app.b028_center_recipients WHERE id=$1)", [bell.id])).rows[0].n, 1);
 
-  // The same principal reading as a tenant: the owner row is not on the tenant's page.
-  const tenantView = { ...mine.session, kind: "tenant" as const };
-  const tenantPage = await centerSessionPage(tenantView).catch(() => ({ items: [] as { recipient_id: string }[] }));
+  // A signed-in tenant's page and open never reach the owner row.
+  const tenant = { ...(await ownerSession(USERS.tenant)), kind: "tenant" as const, email: "tenant@example.test" };
+  const tenantPage = await centerSessionPage(tenant);
   assert.equal(tenantPage.items.some(i => i.recipient_id === bell.id), false);
+  assert.equal(await centerSessionOpen(tenant, bell.id), null);
 
   // Another org: its report raises nothing for ORG_ID's owner, and nothing at all while ORG2's flags are off.
   const foreign = (await owners(ORG2_ID))[0];
@@ -243,4 +248,37 @@ test("J7.5: only the report's own owner sees it; another owner, a tenant and ano
     assert.equal(await itemFor(mine, rows[0].id), undefined);
     assert.equal(await centerSessionOpen(mine.session, rows[0].id), null);
   }
+});
+
+test("J7.5: archived, demoted or relinked owner contacts lose the row; one property sold of two keeps it; no lines falls back to ownership", async () => {
+  await noticeFlags(true);
+  const [owner] = await owners();
+  const other = (await db.query<{ id: string }>("SELECT id::text FROM public.properties WHERE org_id=$1 AND id<>$2 ORDER BY id LIMIT 1", [ORG_ID, owner.property])).rows[0].id;
+  const statement = await issue(owner, [owner.property, other]);
+  const bell = (await bellRows((await events(statement))[0].id))[0];
+  const visible = async () => Boolean(await itemFor(owner, bell.id));
+  assert.equal(await visible(), true);
+  for (const [change, undo] of [
+    ["UPDATE public.contacts SET archived_at=now() WHERE id=$1", "UPDATE public.contacts SET archived_at=NULL WHERE id=$1"],
+    ["UPDATE public.contacts SET is_owner=false WHERE id=$1", "UPDATE public.contacts SET is_owner=true WHERE id=$1"],
+  ] as const) {
+    await db.query(change, [owner.contact]);
+    try { assert.equal(await visible(), false, change); } finally { await db.query(undo, [owner.contact]); }
+    assert.equal(await visible(), true, undo);
+  }
+  // Relinked to another account: the snapshot principal no longer matches.
+  await db.query("UPDATE public.contacts SET user_id=$2 WHERE id=$1", [owner.contact, USERS.owner2]);
+  try { assert.equal((await db.query("SELECT app.b120_recipient_current($1,(SELECT b120_recipient_id FROM app.b028_center_recipients WHERE id=$2),false,false) ok", [ORG_ID, bell.id])).rows[0].ok, false); }
+  finally { await db.query("UPDATE public.contacts SET user_id=$2 WHERE id=$1", [owner.contact, owner.user]); }
+  assert.equal(await visible(), true);
+  // The second property is not the owner's: still visible through the first; two properties covered.
+  assert.equal((await itemFor(owner, bell.id))?.place, "2 個物件");
+  // No lines: the report covers the owner's properties during the period.
+  const bare = await issue(owner, []);
+  const bareBell = (await bellRows((await events(bare))[0].id))[0];
+  const owned = (await db.query<{ n: number }>(`SELECT count(DISTINCT property_id)::int n FROM public.property_owners WHERE org_id=$1 AND owner_contact_id=$2
+    AND effective_from<=make_date($3,10,31) AND (effective_to IS NULL OR effective_to>make_date($3,10,1))`, [ORG_ID, owner.contact, year])).rows[0].n;
+  const item = await itemFor(owner, bareBell.id);
+  assert.ok(item);
+  assert.equal(item.place, owned === 1 ? owner.propertyName : `${owned} 個物件`);
 });

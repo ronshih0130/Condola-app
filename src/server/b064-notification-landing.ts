@@ -39,7 +39,7 @@ export async function sessionLanding(session: Session, opened: CenterOpened | nu
     return { ...lease, location: withContext("/t/pay", opened, { lease: dest.lease, invoice: dest.ref, month: dest.month, switched }) };
   }
   if (session.kind === "owner") {
-    if (dest.kind === "report") return dest.month && /^\d{4}-\d{2}$/.test(dest.month)
+    if (dest.kind === "report") return dest.month && /^\d{4}-(?:0[1-9]|1[0-2])$/.test(dest.month)
       ? { location: withContext(`/o/statements?month=${dest.month}`, opened, {}) }
       : { location: list("o", "denied=1") };
     // B001-S3-bell: the owner's signing page for that lease.
