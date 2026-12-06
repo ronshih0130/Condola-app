@@ -586,7 +586,7 @@
   },
   "src/server/onboarding-progress.ts#readSetupStepOn": {
     "reason": "Aggregate setup reader shared by every staff page, not a feature grant: resolves current custom role, requires an existing effective native-ceiling permission, validates active membership/session and effective permission in a lock-free read-only snapshot, and filters steps and returned permissions with can. Only flagged live admin/manager completion opens a separate write transaction, revalidating authority and completion conditions under the existing rollout/org/member/session locks before one audited write. No caller-selected permission or mutation input.",
-    "sha256": "2278bffca9275589fa3f8557956564411307bdd71a73fd51fb9280cfb31e162d"
+    "sha256": "301d4dffe78fff35e55651a05607339e6dea8aa1c36b8e85d76bda84793977fd"
   },
   "src/server/onboarding-progress.ts#readSetupStep": {
     "reason": "Connection wrapper only; readSetupStepOn owns identity, membership, effective-permission and completion-write authorization. No business SQL before that reader.",
