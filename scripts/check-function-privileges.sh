@@ -264,6 +264,23 @@ DO $b071$ DECLARE t text; f record; BEGIN
   THEN RAISE EXCEPTION 'B071 function privilege: %',f.proname; END IF;
  END LOOP;
 END $b071$;
+-- B-135(b) MGT-83-AC5: custodian history is private; only the admin command is executable, by service_role only.
+DO $b135b$ DECLARE t text; f record; BEGIN
+ FOREACH t IN ARRAY ARRAY['b135_owner_custodian_versions','b135_property_custodian_versions'] LOOP
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=('app.'||t)::regclass)
+   OR has_table_privilege('anon','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+   OR has_table_privilege('authenticated','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+   OR has_table_privilege('service_role','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+  THEN RAISE EXCEPTION 'B135b private table privilege leaked: %',t; END IF;
+ END LOOP;
+ FOR f IN SELECT * FROM pg_proc WHERE pronamespace='app'::regnamespace AND (proname LIKE 'b135\_%' OR proname LIKE 'b135b\_%') LOOP
+  IF NOT ('search_path=pg_catalog, pg_temp'=ANY(f.proconfig))
+   OR has_function_privilege('anon',f.oid,'EXECUTE') OR has_function_privilege('authenticated',f.oid,'EXECUTE')
+   OR has_function_privilege('service_role',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname IN ('b135b_set_custodian','b135b_read_custodian'))
+   OR (f.proname LIKE 'b135b\_%' AND (f.proowner<>'postgres'::regrole OR NOT f.prosecdef))
+  THEN RAISE EXCEPTION 'B135b function privilege: %',f.proname; END IF;
+ END LOOP;
+END $b135b$;
 DO $b089$ DECLARE t text; f record; BEGIN
  FOREACH t IN ARRAY ARRAY['b089_action_fact_producers','lease_party_intents','lease_party_intent_versions','lease_move_out_notices','lease_move_out_notice_versions','lease_intent_receipts','lease_intent_staff_actions','lease_intent_audit'] LOOP
   IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=('app.'||t)::regclass)

@@ -75,6 +75,9 @@ const cases = [
   { path: "src/app/m/settings/components/page.tsx" },
   // MGT-169 R1-BILL (帳單預覽, rent only): brand_v3 first, then billing_previews (second table below).
   { path: "src/app/m/payments/bills/page.tsx" },
+  // B-135(b) MGT-83 / S2-custodian: brand_v3 first, then b135b_custodian_settings (b135b-custodian-access.test.tsx).
+  { path: "src/app/m/properties/[id]/financial/page.tsx" },
+  { path: "src/app/m/owners/[id]/billing/page.tsx" },
 ];
 /** Routes behind brand_v3 AND their own flag: with brand_v3 ON, the item flag OFF (or a throwing lookup) is the 404. */
 const itemCases = [

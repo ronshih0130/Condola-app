@@ -20,9 +20,11 @@ export function PropertyLoading({locale}:{locale:Locale}) {
     <p role="status">{c.loading}</p><div className="v3-property-skeleton" aria-hidden="true" />
   </section>;
 }
-export function PropertyView({data,locale,id,invites=[],roomInviteAll=[],legacy,query={},auditHistory,archiveEntries}:{
+export function PropertyView({data,locale,id,invites=[],roomInviteAll=[],legacy,query={},auditHistory,archiveEntries,settingsLinks=[],settingsTitle}:{
   data:PropertyResult | {state:"forbidden"};locale:Locale;id:string;invites?:{rowId:string;href:string}[];roomInviteAll?:{unitId:string;href:string;label:string}[];
   archiveEntries?:Record<string,React.ReactNode>;legacy?:LegacyPropertyControls;query?:PropertyQuery;auditHistory?:React.ReactNode;
+  /** R2-PROP 物件設定 rows that exist today (B-135(b): 金流設定 behind its flag). */
+  settingsLinks?:{href:string;label:string}[];settingsTitle?:string;
 }) {
   const c=propertyCopy(locale);
   const t=makeT(locale);
@@ -79,6 +81,10 @@ export function PropertyView({data,locale,id,invites=[],roomInviteAll=[],legacy,
           </tr>;
         })}</tbody>
       </table></div></>}
+    {settingsLinks.length>0 && <nav className="v3-property-card v3-property-settings" aria-label={settingsTitle} data-testid="property-settings">
+      <h3>{settingsTitle}</h3>
+      {settingsLinks.map(link=><Link key={link.href} className="v3-property-settings-row" href={link.href}><b>{link.label}</b><span aria-hidden="true">›</span></Link>)}
+    </nav>}
     {legacy && <PropertyLegacyControls {...legacy} />}
     {auditHistory ? <div className="v3-property-audit">{auditHistory}</div> : null}
     {/* Legacy controls keep their shipped labels until their v3 homes exist.
