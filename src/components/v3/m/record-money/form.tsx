@@ -88,10 +88,12 @@ export function RecordMoneyForm({ choices, today, initialLeaseId, cancelHref, en
   return <>
     <link rel="stylesheet" href="/brand/v3/record-money.css" />
     {done ? <section className="v3-record-money" aria-live="polite">
+      {/* The save is confirmed on both done states; a remainder adds 部分已繳 under it (CoS 12/05). */}
+      <p>{c.done}</p>
       {done.remainder > 0 ? <>
         <div><ManagerStatusTag status={partial.partial}>{partial.partial}</ManagerStatusTag></div>
         <p>{partial.partialAmounts.replace("{paid}", money(done.paid, done.currency)).replace("{balance}", money(done.remainder, done.currency))}</p>
-      </> : <p>{c.done}</p>}
+      </> : null}
       <button className="btn pri" type="button" onClick={reset}>{c.again}</button>
       <a className="v3-record-link" href={cancelHref}>{c.back}</a>
     </section> : <form className="v3-record-money" onSubmit={submit}>

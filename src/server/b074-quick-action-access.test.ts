@@ -46,3 +46,17 @@ test("R6-FAB mount: the v3 shell receives the server-derived actions; the legacy
   const shell = readFileSync("src/components/v3/shell/manager-shell.tsx", "utf8");
   assert.ok(shell.includes("{quickActions.length ? <QuickActionsHost locale={locale} available={quickActions} /> : null}"));
 });
+
+test("R6-FAB 記錄收到的錢 (CoS 12/05): no 收款 sub-link is current on /m/payments/record; other sub-links unchanged", async () => {
+  const { subLinkCurrent, crumbsForAreas, areasFor } = await import("./nav-v3");
+  for (const path of ["/m/payments/record", "/m/payments/record/", "/m/payments/record?from=%2Fm"]) {
+    assert.equal(subLinkCurrent(path, "/m/payments"), false, path);
+    assert.equal(subLinkCurrent(path, "/m/rent"), false, path);
+  }
+  assert.equal(subLinkCurrent("/m/payments", "/m/payments"), true);
+  assert.equal(subLinkCurrent("/m/payments/", "/m/payments"), true);
+  assert.equal(subLinkCurrent("/m/payments/list", "/m/payments"), true, "existing nested pages keep their chip");
+  assert.equal(subLinkCurrent("/m/payments/recorded", "/m/payments"), true, "only the exact record page is excluded");
+  const areas = areasFor(staff("manager"));
+  assert.deepEqual(crumbsForAreas("/m/payments/record", areas, "zh-TW"), ["收款"]);
+});

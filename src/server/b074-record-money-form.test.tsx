@@ -76,6 +76,7 @@ test("MGT-143 mounted record money: methods, idempotency, retry, partial/full su
   await result({ ok: true });
   await submit.click();
   await page.getByText("部分已繳", { exact: true }).waitFor();
+  assert.equal(await page.getByText("已記下此筆款項。").isVisible(), true, "the save is confirmed on the partial done state too");
   assert.equal(await page.locator('[data-manager-status="部分已繳"]').count(), 1);
   assert.equal(await page.getByText("已繳 NT$800・還差 NT$1,500").isVisible(), true);
   const second = (await calls()).at(-1)?.body.requestId;
