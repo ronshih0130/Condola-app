@@ -8,3 +8,13 @@
 .v3-quick-sheet p { margin: 8px 0 0; color: var(--c-text-2); font-size: .875rem; }
 .v3-quick-trigger:focus-visible, .v3-quick-action:focus-visible { outline: 2px solid var(--c-focus); outline-offset: 2px; }
 @media (min-width: 64em) { .v3-quick-trigger, .v3-quick-sheet { display: none; } }
+/* Shell level (CoS 12/05): on every /m page that shows the 「＋」, the page's last row clears it. The trigger's top edge is
+   76px + 48px above the safe area; the shell already pads 80px for the tab bar. */
+@media (max-width: 63.99em) {
+  html[data-brand="v2"][data-brand-v3] .v3-shell .shell-content:has(.v3-quick-trigger) { padding-bottom: calc(140px + env(safe-area-inset-bottom,0px)); }
+}
+/* Phones where the empty-state primary bar is fixed above the tabs (globals.css, ≤600px): the 「＋」 sits above that bar. */
+@media (max-width: 600px) {
+  html[data-brand="v2"][data-brand-v3] .v3-shell .shell-content:has(.es-primary) .v3-quick-trigger { bottom: calc(144px + env(safe-area-inset-bottom,0px)); }
+  html[data-brand="v2"][data-brand-v3] .v3-shell .shell-content:has(.es-primary):has(.v3-quick-trigger) { padding-bottom: calc(204px + env(safe-area-inset-bottom,0px)); }
+}
