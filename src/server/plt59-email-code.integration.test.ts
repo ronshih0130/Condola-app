@@ -213,9 +213,9 @@ test("PLT-59 PR2 AC8 minted email stays fail-closed with no send card, code row 
  assert.equal(messages.length,0);
  assert.equal((await db.query("SELECT count(*)::int n FROM app.plt59_email_codes")).rows[0].n,0);await unbound(f.id);
  assert.equal((await db.query("SELECT user_id FROM contacts WHERE id=$1",[contact])).rows[0].user_id,user);
- // Flag OFF keeps PR 1's refusal code: the company line is a flag-ON change only.
+ // Flag OFF keeps PR 1's path and code (the pinned invitation email asks for credentials): never the company line.
  await flag(false);const off=await invite();await verify(off.flow);
- assert.deepEqual(await parsed(await accept(off.flow),409), { error: "account_mismatch" });
+ assert.deepEqual(await parsed(await accept(off.flow),401), { error: "reauth_required" });
  assert.equal(messages.length,0);await unbound(off.id);await flag(true);
 });
 test("PLT-59 PR2 expired flow renders restart, fresh flow pins same invitation and requires LINE verification again",async()=>{

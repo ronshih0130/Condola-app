@@ -63,9 +63,9 @@ export async function emailJoinContextOn(c: Client, handle: string, proof: Brows
  if (!contact || !await portalTenantPartyAllowedOn(c, f.org_id, invitation.lease_id, f.contact_id!, true)) rejectLine(404, "not_found");
  const pinned = portalShownEmail(contact.login_email, invitation.email ?? contact.email);
  const target = normalizeEmail(pinned || "");
- if (mintedLoginEmail(contact.login_email ?? target)) {
+ if (mintedLoginEmail(contact.login_email ?? target ?? "")) {
   // A different typed email remains the ordinary, tenant-correctable mismatch.
-  if (verify?.email && normalizeEmail(verify.email) !== (target || normalizeEmail(contact.login_email))) rejectLine(409, "account_mismatch");
+  if (verify?.email && normalizeEmail(verify.email) !== (target || normalizeEmail(contact.login_email ?? ""))) rejectLine(409, "account_mismatch");
   rejectLine(409, "contact_company", await joinCompanyOn(c, f.org_id));
  }
  if (!target) return null;
