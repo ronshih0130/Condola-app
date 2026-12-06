@@ -134,8 +134,10 @@ function RecordDialog({mode,initialLocalTime,save,onClose,onSaved}:OtherDialogPr
 
 // Local completeness only; the future staff-proxy writer must revalidate
 // current job, actual actor, evidence, optional supplied dates and provenance.
+export const VENDOR_NOTE_MAX=500;
 export function vendorRecordReady(fields:VendorRecordFields){
  if(fields.source!==null&&!SOURCES.some(s=>s.value===fields.source))return false;
+ if(fields.note.length>VENDOR_NOTE_MAX)return false;
  if(fields.completionOn===null)return true;
  if(!/^\d{4}-\d{2}-\d{2}$/.test(fields.completionOn))return false;
  const [year,month,day]=fields.completionOn.split("-").map(Number);
@@ -206,7 +208,7 @@ function VendorRecordDialog({contextText,vendorName,evidence=true,save,onClose,o
      </div>
      <div className="v3-b119-vendor-field">
       <label htmlFor={`${id}-note`}>說明 <span>（選填）</span></label>
-      <textarea id={`${id}-note`} rows={2} disabled={locked} value={fields.note} onChange={event=>set("note",event.target.value)}/>
+      <textarea id={`${id}-note`} rows={2} maxLength={VENDOR_NOTE_MAX} disabled={locked} value={fields.note} onChange={event=>set("note",event.target.value)}/>
      </div>
      {evidence?<div className="v3-b119-vendor-field">
       <label id={`${id}-evidence-label`}>截圖或照片 <span>（選填）</span></label>
