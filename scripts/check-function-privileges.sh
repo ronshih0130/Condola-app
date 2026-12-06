@@ -955,6 +955,38 @@ BEGIN
   END LOOP;
  END LOOP;
 END $j32_full_bill$;
+-- B-094 RO-RENEW R1 (OWN-36): the two owner-renewal gateways are service-only SECURITY DEFINER with a pinned search_path;
+-- the two private helpers are executable by no application role.
+DO $b094_renewal$
+DECLARE signature text; fn record; role_name text;
+BEGIN
+ FOREACH signature IN ARRAY ARRAY[
+  'app.b094_owner_renewal_home(uuid,uuid,text,uuid)',
+  'app.b094_owner_renewal_answer(uuid,uuid,text,uuid,uuid,uuid,integer,text)'
+ ] LOOP
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
+  IF NOT fn.prosecdef OR fn.provolatile<>'v' OR fn.proowner<>'postgres'::regrole
+   OR fn.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
+   OR NOT has_function_privilege('service_role',fn.oid,'EXECUTE')
+   OR has_function_privilege('anon',fn.oid,'EXECUTE')
+   OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a
+     WHERE a.grantee=0 AND a.privilege_type='EXECUTE') THEN
+   RAISE EXCEPTION 'B-094 gateway ACL/config mismatch: %',signature;
+  END IF;
+ END LOOP;
+ FOREACH signature IN ARRAY ARRAY['app.b094_renewal_enabled(uuid)','app.b094_renewal_owner(uuid,uuid,text,uuid)'] LOOP
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
+  IF NOT fn.prosecdef OR fn.proowner<>'postgres'::regrole OR fn.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a
+     WHERE a.grantee=0 AND a.privilege_type='EXECUTE') THEN
+   RAISE EXCEPTION 'B-094 helper ACL/config mismatch: %',signature;
+  END IF;
+  FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+   IF has_function_privilege(role_name,fn.oid,'EXECUTE') THEN RAISE EXCEPTION 'B-094 helper executable by %: %',role_name,signature; END IF;
+  END LOOP;
+ END LOOP;
+END $b094_renewal$;
 -- B-109b service-only functions: the pure split helper (IMMUTABLE) and the run config gateway (VOLATILE); the
 -- replaced app.b109_shared_meter_split keeps the B-109 probe above.
 DO $b109b_functions$

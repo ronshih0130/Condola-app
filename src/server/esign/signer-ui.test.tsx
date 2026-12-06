@@ -403,6 +403,7 @@ test("TEN-60 / OWN-37 S7: signing card is immediately after each home heading", 
   const tenant = compile("src/components/v3/tenant/home.tsx", {});
   const owner = compile("src/components/v3/owner/home.tsx", {
     "next/navigation": { useRouter: () => ({}) }, "../../../app/o/approvals/decision-request": {},
+    "../o/renewal/renewal": {}, // B-094 RO-RENEW is absent from this signing-card test.
   });
   const signing = <section data-testid="synthetic-signing-card">待簽署的租約</section>;
   for (const html of [
