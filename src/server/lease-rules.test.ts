@@ -373,6 +373,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261208100000_b119_vendor_read.sql", // Spec-Change: B-119 B4 / MGT-152-AC4 (vendor page proxy date)
     "20261209090000_j7_report_notice.sql", // Spec-Change: J7 step 5 (OWN-29, MGT-26): owner bell row for a new report version
     "20261210090000_b074_photo_repair.sql", // Spec-Change: B-074 A3, MGT-143-AC3 photo-repair request receipts and flag photo_repair_v1
+    "20261212090000_j32_full_bill_plan.sql", // Spec-Change: J3 step 2 S1 / MGT-169-AC6 amended complete bill planner
     "20261213090000_plt59_line_join.sql", // Spec-Change: docs/plt59/PR1-design.md, approved PLT-59 AC0/AC7 flag
     "20261214090000_plt59_email_code.sql", // Spec-Change: docs/plt59/PR2-design.md, AC1-AC6 private challenges
   ]);
