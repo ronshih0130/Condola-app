@@ -862,3 +862,12 @@ flags:
     global_kill: "platform_settings.multi_login_methods requires strict boolean enabled true and allowed_org_ids containing the organization; missing, malformed or read error is OFF (seeded disabled with an empty allowlist and ON CONFLICT DO NOTHING)"
     org_override: "none yet; nothing reads this flag in S-a2.2"
     activation: "B-041 S-a2 / PLT-34 / TEN-26, design r3 §9: account login-method binding. S-a2.2 registers and seeds only; inert. Requires multi_login_context and provider readiness; zero real outbound; exact-SHA GO and QA required before any ON"
+
+  b135b_custodian_settings:
+    owner: Ron
+    expires_at: "2027-03-31T23:59:59-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "missing or malformed organizations.feature_flags.b135b_custodian_settings, or lookup error, is OFF"
+    org_override: "strict JSON boolean true on the selected organization (environment and live parent must match the session pins)"
+    activation: "B-135(b) / MGT-83-AC5/AC6: deposit-custodian owner setting and per-property override, admin-only writes; later the receipt writer stamps from it. No outbound; OFF; exact-SHA GO and QA required before any ON; AC6 legal check before release"
