@@ -1,0 +1,68 @@
+import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
+import { tx } from "./db";
+import { FlowError, logServerError } from "./errors";
+import { requireOrgScope } from "./org-guard";
+import { can } from "./perms";
+import { displaySampleName } from "@/sample-name";
+import type { Session } from "./types";
+
+/**
+ * B-074 / MGT-143-AC2, AC4 (R6-FAB 「記錄收到的錢」): the leases a staff member can record money against from the phone.
+ * P-ADM, P-MGR and P-ACC (pay.record, the key the existing staff record-payment path admits); everyone else, tenants
+ * included, is forbidden. Read only, as the signed-in staff member (RLS), scoped to the session's organization.
+ * The balance is the one the writer enforces (`openBalance` / `lockAllocationInvoices` in domain.ts): open and
+ * partially paid invoices. Like the writer, an archived property does not hide a lease that still owes money.
+ * Saving goes through the unchanged `POST /api/flows/recordPayment` → `recordPayment`.
+ */
+export type RecordMoneyChoice = {
+  leaseId: string; tenant: string; spaceLabel: string; propertyName: string; currency: string;
+  /** Open balance in minor units (what the writer still accepts). */
+  balanceMinor: number;
+  /** Already paid on those open invoices, for 「已繳 {paid}・還差 {balance}」 (MGT-141). */
+  paidMinor: number;
+};
+export type RecordMoneyChoices = { state: "forbidden" | "unavailable" } | { state: "ready"; choices: RecordMoneyChoice[] };
+
+/** $1 org (session). Active leases with an open balance; the tenant is the lease's primary party. */
+export const RECORD_MONEY_CHOICES_SQL = `SELECT l.id::text AS "leaseId", coalesce(c.display_name, '') AS tenant,
+  CASE WHEN r.id IS NULL THEN u.label ELSE u.label || '-' || r.label END AS "spaceLabel",
+  p.name AS "propertyName", l.currency::text AS currency,
+  inv.balance::text AS "balanceMinor", inv.paid::text AS "paidMinor"
+  FROM leases l
+  JOIN properties p ON p.id = l.property_id AND p.org_id = l.org_id
+  JOIN units u ON u.id = l.unit_id
+  LEFT JOIN rooms r ON r.id = l.target_room_id
+  LEFT JOIN lease_parties lp ON lp.lease_id = l.id AND lp.role = 'primary'
+  LEFT JOIN contacts c ON c.id = lp.contact_id AND c.org_id = l.org_id
+  JOIN LATERAL (
+    SELECT coalesce(sum(i.balance_minor), 0) AS balance, coalesce(sum(i.paid_minor), 0) AS paid
+      FROM invoices i
+     WHERE i.org_id = l.org_id AND i.lease_id = l.id AND i.status IN ('open', 'partially_paid')
+  ) inv ON true
+ WHERE l.org_id = $1 AND l.status = 'active' AND inv.balance > 0
+ ORDER BY p.name, 3, l.id`;
+
+/** Only a same-site manager path may be the 「取消」/「返回」 target; anything else falls back to /m/payments. */
+export function recordMoneyBackHref(from: unknown): string {
+  return typeof from === "string" && /^\/m(?:[/?#]|$)/.test(from) && !from.startsWith("//") && !from.includes("\\") ? from : "/m/payments";
+}
+
+type Deps = { transaction?: typeof tx };
+export async function recordMoneyChoices(input: Session, deps: Deps = {}): Promise<RecordMoneyChoices> {
+  try {
+    const session = await guardEffectiveSession(input, "pay.record");
+    if (session.kind !== "staff" || session.needsSandbox || !can(session, "pay.record")) return { state: "forbidden" };
+    const rows = await (deps.transaction ?? tx)(session.userId, client => withEffectiveReadAuthority(client, session, "pay.record", async () => {
+      await client.query("SET LOCAL statement_timeout = '2s'");
+      return (await client.query<Record<string, string>>(RECORD_MONEY_CHOICES_SQL, [session.orgId])).rows;
+    }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
+    return { state: "ready", choices: rows.map(row => ({
+      leaseId: row.leaseId, tenant: displaySampleName(row.tenant), spaceLabel: row.spaceLabel, propertyName: row.propertyName,
+      currency: row.currency, balanceMinor: Number(row.balanceMinor), paidMinor: Number(row.paidMinor),
+    })) };
+  } catch (error) {
+    if (error instanceof FlowError && error.key === "errors.forbidden") return { state: "forbidden" };
+    logServerError("b074_record_money_choices", error);
+    return { state: "unavailable" };
+  }
+}

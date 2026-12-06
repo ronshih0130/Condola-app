@@ -1,0 +1,92 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { launchMountedBrowser } from "./mounted-browser";
+
+type Harness = { calls: { url: string; method: string; headers: Record<string, string>; body: Record<string, unknown> }[]; result: unknown; refreshes: number; uuidCount: number };
+
+test("MGT-143 mounted record money: methods, idempotency, retry, partial/full success and error copy", { timeout: 120000 }, async t => {
+  const { build } = await import("esbuild");
+  const bundle = await build({
+    stdin: { contents: `import React from 'react'; import {createRoot} from 'react-dom/client';
+      import {RecordMoneyForm} from './src/components/v3/m/record-money/form';
+      window.calls=[];window.refreshes=0;window.uuidCount=0;
+      window.result={ok:false,error:'errors.amountTooHigh'};
+      crypto.randomUUID=()=> '00000000-0000-4000-8000-'+String(++window.uuidCount).padStart(12,'0');
+      window.fetch=async(url,options)=>{window.calls.push({url,...options,body:JSON.parse(options.body)});if(window.result==='throw')throw Error('offline');return {json:async()=>window.result}};
+      const choices=[{leaseId:'a',tenant:'甲',spaceLabel:'101',propertyName:'測試物件',currency:'TWD',balanceMinor:200000,paidMinor:30000},{leaseId:'b',tenant:'乙',spaceLabel:'102',propertyName:'測試物件',currency:'USD',balanceMinor:123450,paidMinor:0}];
+      createRoot(document.getElementById('root')).render(<RecordMoneyForm choices={choices} today="2026-12-05" initialLeaseId="a" cancelHref="/m" endpoint="/api/flows/recordPayment"/>);`, resolveDir: process.cwd(), loader: "tsx" },
+    bundle: true, write: false, platform: "browser", jsx: "automatic",
+    plugins: [{ name: "router", setup(b) {
+      b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "nav", namespace: "stub" }));
+      b.onLoad({ filter: /^nav$/, namespace: "stub" }, () => ({ contents: "export const useRouter=()=>({refresh:()=>window.refreshes++});" }));
+    } }],
+  });
+  const browser = await launchMountedBrowser(); t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 800 } });
+  await page.route("**/*", route => route.request().url() === "http://127.0.0.1/"
+    ? route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }) : route.fulfill({ contentType: "text/css", body: "" }));
+  await page.goto("http://127.0.0.1/");
+  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  const cash = page.getByRole("radio", { name: "現金" }), transfer = page.getByRole("radio", { name: "轉帳" });
+  const last5 = page.getByLabel("帳號末五碼"), lease = page.getByLabel("租客"), amount = page.getByLabel("金額（必填）"), date = page.getByLabel("收到日期（必填）"), reference = page.getByLabel("備註（選填）");
+  const submit = page.getByRole("button", { name: "儲存" }), retry = page.getByRole("button", { name: "再試一次" }), alert = page.getByRole("alert");
+  const calls = () => page.evaluate(() => (window as unknown as Harness).calls);
+  const result = (value: unknown) => page.evaluate(v => { (window as unknown as Harness).result = v; }, value);
+  await cash.waitFor();
+  assert.equal(await page.getByRole("radio").first().isChecked(), true);
+  assert.equal(await cash.isChecked(), true);
+  assert.equal(await last5.count(), 0);
+  assert.equal(await date.inputValue(), "2026-12-05");
+  await transfer.check(); assert.equal(await last5.getAttribute("required"), "");
+  await lease.selectOption("b"); assert.equal(await last5.count(), 0);
+  assert.equal(await page.getByText("待收 US$1,234.50").isVisible(), true);
+  await lease.selectOption("a"); await cash.check(); assert.equal(await last5.count(), 0);
+  assert.equal(await page.getByText("待收 NT$2,000").isVisible(), true);
+  await amount.fill("500"); await date.fill("2026-12-04"); await reference.fill("note");
+  await submit.click(); await alert.waitFor();
+  assert.equal(await alert.textContent(), "金額超過待收金額。");
+  const first = (await calls())[0];
+  assert.equal(first.url, "/api/flows/recordPayment");
+  assert.equal(first.method, "POST");
+  assert.deepEqual(first.headers, { "content-type": "application/json" });
+  assert.match(String(first.body.requestId), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.deepEqual(first.body, { leaseId: "a", amountMajor: 500, paidOn: "2026-12-04", method: "cash", last5: "", reference: "note", requestId: first.body.requestId });
+  for (const [value, line] of [
+    [{ ok: false, error: "errors.last5" }, "請輸入五位數的帳號末五碼。"],
+    [{ ok: false, error: "errors.amount" }, "請輸入金額和收到日期。"],
+    [{ ok: false, error: "errors.forbidden" }, "你沒有權限記錄收到的錢。"],
+    [{ ok: false, error: "unknown" }, "沒有存成功，請再試一次。已填的內容都還在。"],
+    ["throw", "沒有存成功，請再試一次。已填的內容都還在。"],
+  ] as const) {
+    const before = (await calls()).at(-1)!.body.requestId;
+    await result(value); await retry.click(); await alert.waitFor();
+    assert.equal(await alert.textContent(), line);
+    const sent = (await calls()).at(-1)!.body;
+    assert.deepEqual({ ...sent, requestId: "" }, { ...first.body, requestId: "" }, "every input is kept");
+    // The previous answer was a refusal ({ok:false}: nothing recorded), so this try is a new request.
+    assert.notEqual(sent.requestId, before);
+    assert.equal(await amount.inputValue(), "500"); assert.equal(await date.inputValue(), "2026-12-04"); assert.equal(await reference.inputValue(), "note"); assert.equal(await cash.isChecked(), true);
+  }
+  // Uncertain failure (the previous call threw): 「再試一次」 replays the SAME request id, so a landed save records once.
+  const uncertain = (await calls()).at(-1)!.body.requestId;
+  await retry.click(); await alert.waitFor();
+  assert.equal((await calls()).at(-1)!.body.requestId, uncertain);
+  await lease.selectOption("b");
+  await lease.selectOption("a");
+  await result({ ok: true });
+  await submit.click();
+  await page.getByText("部分已繳", { exact: true }).waitFor();
+  assert.equal(await page.locator('[data-manager-status="部分已繳"]').count(), 1);
+  assert.equal(await page.getByText("已繳 NT$800・還差 NT$1,500").isVisible(), true);
+  const second = (await calls()).at(-1)?.body.requestId;
+  assert.notEqual(second, first.body.requestId);
+  await page.getByRole("button", { name: "再記一筆" }).click();
+  assert.equal(await amount.inputValue(), "");
+  assert.equal(await reference.inputValue(), "");
+  assert.equal(await cash.isChecked(), true);
+  await amount.fill("2000"); await submit.click();
+  await page.getByText("已記下此筆款項。").waitFor();
+  assert.notEqual((await calls()).at(-1)?.body.requestId, second);
+  assert.equal(await page.getByRole("link", { name: "返回" }).getAttribute("href"), "/m");
+  assert.equal(await page.evaluate(() => (window as unknown as Harness).refreshes), 2);
+});

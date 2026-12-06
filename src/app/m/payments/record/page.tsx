@@ -1,0 +1,36 @@
+import { RecordMoneyForm } from "@/components/v3/m/record-money/form";
+import { brandV3NavigationCopy } from "@/i18n/lanes/brand-v3";
+import { recordMoneyCopy as copy } from "@/i18n/lanes/brand-v3-record-money";
+import { recordMoneyBackHref, recordMoneyChoices } from "@/server/b074-record-money";
+import { brandV3EnabledForOrg } from "@/server/brand-v3";
+import { taipeiToday } from "@/server/money";
+import { withPageFlagGate } from "@/server/page-flag-gate";
+import { isUuid } from "@/server/repair-rules";
+
+export const dynamic = "force-dynamic";
+
+/**
+ * B-074 / MGT-143-AC2, AC4, AC5 (R6-FAB 「記錄收到的錢」): the phone quick action's cash-first form. Exists only under
+ * brand_v3; OFF, or a failed lookup, is a 404 before params or any read (AGENTS §7). The layout's route permission
+ * (/m/payments → pay.record) and the reader admit the viewer; saving goes through the unchanged
+ * POST /api/flows/recordPayment → recordPayment (pay.record, balance, allocation and retry rules).
+ */
+export default withPageFlagGate({
+  flagKey: "brand_v3",
+  flag: async session => brandV3EnabledForOrg(session.orgId),
+}, async ({ searchParams }: { searchParams: Promise<{ lease?: string | string[]; from?: string | string[] }> }, session) => {
+  const query = await searchParams;
+  const back = recordMoneyBackHref(query.from);
+  const view = await recordMoneyChoices(session);
+  const title = <div className="v3-money-title"><span>{brandV3NavigationCopy(session.locale).money} › {copy.title}</span></div>;
+  if (view.state !== "ready") {
+    return <div className="v3-money" data-testid="record-money-v3" data-state={view.state}>{title}
+      <p role="alert">{view.state === "forbidden" ? copy.errors["errors.forbidden"] : copy.unavailable}</p></div>;
+  }
+  const lease = typeof query.lease === "string" && isUuid(query.lease) && view.choices.some(c => c.leaseId === query.lease) ? query.lease : undefined;
+  return <div className="v3-money" data-testid="record-money-v3" data-state={view.choices.length ? "ready" : "empty"}>{title}
+    {view.choices.length
+      ? <RecordMoneyForm choices={view.choices} today={taipeiToday()} initialLeaseId={lease} cancelHref={back} endpoint="/api/flows/recordPayment" />
+      : <p data-testid="record-money-empty">{copy.empty}</p>}
+  </div>;
+});

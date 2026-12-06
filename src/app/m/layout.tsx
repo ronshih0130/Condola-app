@@ -1,4 +1,5 @@
 import { shellTodayTitle } from "@/i18n/lanes/brand-v3";
+import { quickActionsFor } from "@/server/b074-quick-action-access";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { areasFor, tabsFor } from "@/server/nav-v3";
 import { maintUnitAssignEnabledForOrg } from "@/server/b059-maint-unit-assign";
@@ -73,7 +74,9 @@ export default async function ManagerLayout({ children }: { children: React.Reac
       buildSha={BUILD_SHA}
       // The layout is kept across client navigation, so eligibility must not depend on the first path;
       // the shell shows the banner only on /m (SH-TRIAL), and dismissal returns to /m.
-      trialBanner={banner && session.role === "admin" && session.environment === "live" ? <TrialBanner shellV3 locale={session.locale} banner={banner} next="/m" /> : null}>
+      trialBanner={banner && session.role === "admin" && session.environment === "live" ? <TrialBanner shellV3 locale={session.locale} banner={banner} next="/m" /> : null}
+      // B-074 R6-FAB (MGT-143): phone 「＋」 with only the actions this session may do; each destination re-admits.
+      quickActions={quickActionsFor(session)}>
       {children}
     </ManagerShellV3>;
   }
