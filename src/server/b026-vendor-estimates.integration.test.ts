@@ -181,7 +181,13 @@ test("B-026 vendor estimate submission and manager comparison", async t => {
         return exact(source, ' relay={relay} visit={visit} visitUnavailable={visitRead.failed} visitSent={query.visit==="sent"} ',
           ' relay={relay} ');
       };
-      const withoutReviewedAdditions = (source: string) => withoutB064(withoutB095(source))
+      // Spec-Change: B-119 B4 (MGT-152-AC4): the ready case view gains one prop, the read's optional proxy date.
+      const withoutB119 = (source: string) => {
+        const before = "      proxy={vendorCase.value.proxy} scheduledOn={vendorCase.value.scheduledOn}";
+        assert.equal(source.split(before).length, 2, "exact reviewed B119 addition occurs once");
+        return source.replace(before, "      scheduledOn={vendorCase.value.scheduledOn}");
+      };
+      const withoutReviewedAdditions = (source: string) => withoutB064(withoutB095(withoutB119(source)))
         // B-066 (VEN-19-AC1, AC8, AC10, AC11): one import and one prop spread from the same case read.
         .replace('import { b066CaseProps } from "@/server/b066-estimate-versions";\n', "")
         .replace(' {...b066CaseProps(vendorCase.value)} /> :', ' /> :')
