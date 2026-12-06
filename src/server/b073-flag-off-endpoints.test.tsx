@@ -15,6 +15,7 @@ import { ASSIGN_BODY_LIMIT, maintUnitAssignEnabledForOrg } from "./b059-maint-un
 import { ownerHomeV1EnabledForOrg, ownerOverviewLayoutBypass } from "./b062-owner-overview";
 import { importGridEnabledForOrg } from "./b058-import-grid";
 import { billPreviewEnabledForOrg } from "./b169-bills";
+import { photoRepairEnabledForOrg } from "./b074-photo-repair";
 import { recordMoneyEnabledForOrg } from "./b074-quick-action-access";
 import { tenantVisitEnabledForOrg } from "./b088-visit";
 import { asIntentView } from "../components/v3/tenant/intent-model";
@@ -81,6 +82,7 @@ const cases = [
   { path: "src/app/m/owners/[id]/billing/page.tsx" },
   // B-074 / MGT-143 R6-FAB 「記錄收到的錢」: brand_v3 OFF or a failed lookup 404s before params or the pay.record reader.
   { path: "src/app/m/payments/record/page.tsx" },
+  { path: "src/app/m/tickets/new/photo/page.tsx" },
 ];
 /** Routes behind brand_v3 AND their own flag: with brand_v3 ON, the item flag OFF (or a throwing lookup) is the 404. */
 const itemCases = [
@@ -93,6 +95,7 @@ const itemCases = [
   { path: "src/app/m/payments/bills/page.tsx", guard: "billPreviewEnabledForOrg" },
   // B-074 記錄收到的錢 (CoS 12/05 a): brand_v3 ON with payment_results_v2 OFF or a failed lookup 404s before params or the reader.
   { path: "src/app/m/payments/record/page.tsx", guard: "recordMoneyEnabledForOrg" },
+  { path: "src/app/m/tickets/new/photo/page.tsx", guard: "photoRepairEnabledForOrg" },
 ];
 /** The real fail-closed item predicate behind each guard name (so a throwing lookup is exercised through it). */
 const ITEM_PREDICATES: Record<string, (orgId: string, lookup: (orgId: string) => Promise<unknown>) => Promise<boolean>> = {
@@ -100,6 +103,7 @@ const ITEM_PREDICATES: Record<string, (orgId: string, lookup: (orgId: string) =>
   importGridEnabledForOrg,
   ownerHomeV1EnabledForOrg: (orgId, lookup) => ownerHomeV1EnabledForOrg(orgId, lookup as (orgId: string) => Promise<boolean>),
   billPreviewEnabledForOrg: (orgId, lookup) => billPreviewEnabledForOrg(orgId, lookup),
+  photoRepairEnabledForOrg,
   recordMoneyEnabledForOrg: (orgId, lookup) => recordMoneyEnabledForOrg(orgId, lookup),
 };
 const encode = (text: string) => new TextEncoder().encode(text);
@@ -427,6 +431,7 @@ test("brand_v3 + item-flag endpoints: brand_v3 ON with the item flag OFF or its 
         ["@/server/b062-owner-overview", item],
         ["@/server/b169-bills", item],
         ["@/server/b074-quick-action-access", item],
+        ["@/server/b074-photo-repair", item],
         ["next/navigation", { notFound }],
       ]);
       const route = compile(source, (name: string) => recordingDependency(name, calls, allowed.get(name)));
@@ -774,7 +779,7 @@ test("brand_v3 endpoint registry covers every added route and page importing the
   // An added route or page behind an item flag as well (B-059 maint_unit_assign) also needs its item-flag case.
   const itemCovered = new Set([...itemCases.map(row => row.path), closedHandoverRoute, "src/app/api/tenant-intent/route.ts", "src/app/t/lease/page.tsx"]);
   const itemFlagged = walk("src/app").filter(path => /\/(?:route\.ts|page\.tsx)$/.test(path)).filter(path =>
-    /(?:maintUnitAssignEnabledForOrg|importGridEnabledForOrg|tenantIntentEnabledForOrg|ownerHomeV1EnabledForOrg|billPreviewEnabledForOrg)\(/.test(read(path)));
+    /(?:maintUnitAssignEnabledForOrg|importGridEnabledForOrg|tenantIntentEnabledForOrg|ownerHomeV1EnabledForOrg|billPreviewEnabledForOrg|photoRepairEnabledForOrg)\(/.test(read(path)));
   for (const path of itemFlagged) if (added.has(path)) assert.ok(itemCovered.has(path), `Missing item-flag OFF case: ${path}`);
   // B-090: every tenant page or layout that started reading the flag after TENANT_BASE is in the tenant table above.
   const tenantCovered = new Set<string>(tenantCases.map(row => row.path));

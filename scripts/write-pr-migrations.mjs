@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261210090000_b074_photo_repair.sql": {
+    addOnly: true,
+    reason: "B-074 A3 / MGT-143-AC3: one new private request-receipt table (RLS on, no client grants), two new SECURITY DEFINER receipt functions (EXECUTE to authenticated and service_role, called inside the staff createTicket transaction) and the new flag photo_repair_v1 seeded OFF with ON CONFLICT DO NOTHING. No existing object, grant, policy or data changes; no outbound.",
+  },
   "supabase/migrations/20261205130000_b135b_receipt_stamp.sql": {
     addOnly: false,
     reason: "B-135(b) PR 3 / MGT-83-AC6: CREATE OR REPLACE of app.b011_receipt_write only (same 16-arg signature, owner, ACL, search_path and lock settings). With org flag b135b_custodian_settings ON, a new receipt takes the setting writers' advisory locks and stamps the custodian resolved at that moment (property override, else the single primary owner's setting); none resolvable returns custodian_missing and writes nothing. Flag OFF stamps owner exactly as before; corrections keep their recorded stamp; the audit row adds depositCustodian. Not add-only: rewrites existing function behavior. No table, grant, flag, data or outbound change.",

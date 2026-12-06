@@ -367,6 +367,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261203130000_b118_auto_slot_agreement.sql", // Spec-Change: approved Round 8 TEN-56-AC8 / VEN-27-AC5 (B118)
     "20261205120000_b135b_custodian_settings.sql", // Spec-Change: approved B-135(b) data layer
     "20261205130000_b135b_receipt_stamp.sql", // Spec-Change: B-135(b) PR 3, MGT-83-AC6 receipt stamp from the setting
+    "20261210090000_b074_photo_repair.sql", // Spec-Change: B-074 A3, MGT-143-AC3 photo-repair request receipts and flag photo_repair_v1
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);

@@ -32,6 +32,44 @@ function messageFor(key: string | undefined, messages: Messages) {
   return messages.generic;
 }
 
+export type PhotoConfirmation = {
+  ticketId: string; path: string; fileName: string; mime: string; size: number;
+  internal: boolean; uploadToken: string;
+};
+
+export class PhotoUploadError extends Error {
+  constructor(public readonly key: string | undefined) { super(key ?? "errors.generic"); }
+}
+
+/** Shared signed-upload transport. Keeping the confirmation payload lets callers replay
+ * a lost confirmation response without signing a second object. */
+export async function uploadSignedTicketPhoto(file: File, mime: string, ticketId: string,
+  signPath = "/api/tickets/photos/sign", extra?: Record<string, string>,
+): Promise<Omit<PhotoConfirmation, "internal">> {
+  const signed = await fetch(signPath, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ticketId, fileName: file.name, mime, size: file.size, ...extra }),
+  });
+  const signBody = await signed.json() as { error?: string; uploadUrl?: string; token?: string; path?: string; uploadToken?: string };
+  if (!signed.ok || !signBody.uploadUrl || !signBody.path || !signBody.uploadToken) throw new PhotoUploadError(signBody.error);
+  const headers: Record<string, string> = { "content-type": mime };
+  if (signBody.token) headers.authorization = `Bearer ${signBody.token}`;
+  const uploaded = await fetch(signBody.uploadUrl, { method: "PUT", headers, body: file });
+  if (!uploaded.ok) throw new PhotoUploadError("errors.photoStorage");
+  return { ticketId, path: signBody.path, fileName: file.name, mime, size: file.size, uploadToken: signBody.uploadToken };
+}
+
+export async function confirmSignedTicketPhoto(payload: PhotoConfirmation, confirmPath = "/api/tickets/photos/confirm", extra?: Record<string, string>) {
+  const confirmed = await fetch(confirmPath, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ...payload, ...extra }),
+  });
+  const body = await confirmed.json() as { ok?: boolean; error?: string } | null;
+  if (!confirmed.ok || body?.ok !== true) throw new PhotoUploadError(body?.error);
+}
+
 /**
  * Converts HEIC in the browser, then sends JPEG, PNG, or WEBP to a signed URL.
  */
@@ -96,53 +134,12 @@ export function TicketPhotoUpload({
         setError(photoFailed(messages, file.name, messages.type));
         return;
       }
-      const fileName = file.name;
-      const signed = await fetch(signPath, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ticketId, fileName, mime, size: file.size, ...extra }),
-      });
-      const signBody = (await signed.json()) as {
-        error?: string;
-        uploadUrl?: string;
-        token?: string;
-        path?: string;
-        uploadToken?: string;
-      };
-      if (!signed.ok || !signBody.uploadUrl || !signBody.path || !signBody.uploadToken) {
-        setError(messageFor(signBody.error, messages));
-        return;
-      }
-      const headers: Record<string, string> = { "content-type": mime };
-      if (signBody.token) headers.authorization = `Bearer ${signBody.token}`;
-      const uploaded = await fetch(signBody.uploadUrl, { method: "PUT", headers, body: file });
-      if (!uploaded.ok) {
-        setError(messages.storage);
-        return;
-      }
-      const confirmed = await fetch(confirmPath, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          ticketId,
-          path: signBody.path,
-          fileName,
-          mime,
-          size: file.size,
-          internal: Boolean(allowInternal && internalRef.current?.checked),
-          uploadToken: signBody.uploadToken,
-          ...extra,
-        }),
-      });
-      const confirmedBody = (await confirmed.json()) as { error?: string };
-      if (!confirmed.ok) {
-        setError(messageFor(confirmedBody.error, messages));
-        return;
-      }
+      const uploaded = await uploadSignedTicketPhoto(file, mime, ticketId, signPath, extra);
+      await confirmSignedTicketPhoto({ ...uploaded, internal: Boolean(allowInternal && internalRef.current?.checked) }, confirmPath, extra);
       if (internalRef.current) internalRef.current.checked = false;
       router.refresh();
-    } catch {
-      setError(messages.generic);
+    } catch (error) {
+      setError(error instanceof PhotoUploadError ? messageFor(error.key, messages) : messages.generic);
     } finally {
       setPending(false);
     }

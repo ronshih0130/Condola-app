@@ -871,3 +871,12 @@ flags:
     global_kill: "missing or malformed organizations.feature_flags.b135b_custodian_settings, or lookup error, is OFF"
     org_override: "strict JSON boolean true on the selected organization (environment and live parent must match the session pins)"
     activation: "B-135(b) / MGT-83-AC5/AC6: deposit-custodian owner setting and per-property override, admin-only writes; later the receipt writer stamps from it. No outbound; OFF; exact-SHA GO and QA required before any ON; AC6 legal check before release"
+
+  photo_repair_v1:
+    owner: Ron
+    expires_at: "2027-03-31T23:59:59-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.photo_repair_v1 enabled must be boolean true and allowed_org_ids must include this organization; missing, malformed or read error is OFF (seeded disabled with an empty allowlist and ON CONFLICT DO NOTHING)"
+    org_override: "organizations.feature_flags.photo_repair_v1 must be boolean true; brand_v3 must also be ON"
+    activation: "B-074 A3 / MGT-143-AC3 (R6-PHOTO): the phone quick action 「拍照建立報修」, its page and POST /api/m/photo-repair. Staff with tickets.update and ticket photos only; creates through the unchanged staff createTicket path with a request receipt. No outbound; OFF; exact-SHA GO and QA required before any ON"
