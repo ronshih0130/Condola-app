@@ -46,3 +46,27 @@ html[data-brand="v2"][data-brand-v3] .v3-r169-skeleton:first-child { height:96px
   html[data-brand="v2"][data-brand-v3] .v3-r169-table :is(tfoot, tfoot tr, tfoot td) { display:block; width:auto; }
   html[data-brand="v2"][data-brand-v3] .v3-r169-table td:not(:first-child) { text-align:start; }
 }
+/* J3 step 2 S1 UI (R36-BILL-FULL / -390): the complete bill's 未列入 block, its columns and the in-row breakdown. */
+html[data-brand="v2"][data-brand-v3] .v3-j32-excluded { display:grid; gap:8px; }
+html[data-brand="v2"][data-brand-v3] .v3-j32-excluded :is(p, ul) { margin:0; }
+html[data-brand="v2"][data-brand-v3] .v3-j32-excluded ul { padding-inline-start:1.2em; color:var(--c-text-2); }
+html[data-brand="v2"][data-brand-v3] .v3-j32-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+/* A closed breakdown stays closed at every width (the phone table turns rows into blocks). */
+html[data-brand="v2"][data-brand-v3] .v3-j32-table .v3-j32-breakdown-row[hidden] { display:none; }
+html[data-brand="v2"][data-brand-v3] .v3-r169-bills .btn.txt { border:0; background:none; color:var(--c-brand-ink); padding-inline:4px; }
+html[data-brand="v2"][data-brand-v3] .v3-j32-table th:not(:first-child) { width:8em; text-align:end; }
+html[data-brand="v2"][data-brand-v3] .v3-j32-table td[data-cell="next"], html[data-brand="v2"][data-brand-v3] .v3-j32-table td[data-cell="pending"] { color:var(--c-text-2); }
+html[data-brand="v2"][data-brand-v3] .v3-j32-open { display:block; width:100%; min-height:44px; padding:0; border:0; background:none; font:inherit; color:inherit; text-align:start; cursor:pointer; }
+html[data-brand="v2"][data-brand-v3] .v3-j32-note, html[data-brand="v2"][data-brand-v3] .v3-j32-line { display:block; }
+html[data-brand="v2"][data-brand-v3] .v3-j32-line { display:none; }
+html[data-brand="v2"][data-brand-v3] .v3-j32-breakdown { display:grid; gap:8px; padding:12px 16px; border-radius:var(--r-md); background:var(--c-surface-2); text-align:start; }
+html[data-brand="v2"][data-brand-v3] .v3-j32-breakdown :is(p, dl) { margin:0; }
+html[data-brand="v2"][data-brand-v3] .v3-j32-breakdown-line { display:flex; justify-content:space-between; gap:16px; padding-block:6px; border-block-end:1px solid var(--c-divider); }
+html[data-brand="v2"][data-brand-v3] .v3-j32-breakdown-line dt .v3-money-sub { display:block; }
+html[data-brand="v2"][data-brand-v3] .v3-j32-breakdown-line dd { margin:0; white-space:nowrap; font-variant-numeric:tabular-nums; }
+html[data-brand="v2"][data-brand-v3] .v3-j32-breakdown .btn { justify-self:end; }
+@media (max-width: 63.999em) {
+  html[data-brand="v2"][data-brand-v3] .v3-j32-table .v3-j32-col { display:none; }
+  html[data-brand="v2"][data-brand-v3] .v3-j32-line { display:block; }
+  html[data-brand="v2"][data-brand-v3] .v3-j32-table tbody { display:block; }
+}
