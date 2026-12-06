@@ -294,3 +294,44 @@ for(const signing of [false,true])test(`PLT-57/AC11 invitation worker pending-si
  assert.equal(email.captures.length,signing?0:1);
  if(!signing)assert.equal(email.captures[0].message?.subject,'租多啦｜測試公司邀請你加入租多啦');
 });
+
+// Spec-Change: B-119 B4 / MGT-152-AC4, PLT-55-AC1 (vendor notice)
+test("PLT-55 AC1: proxy acceptance renders the approved vendor result and preserves the job destination", async () => {
+ const { B120_CENTER_KINDS } = await import("./notification-center");
+ const { eventMail } = await import("./b129-email-copy");
+ const { vendorLanding } = await import("./b064-notification-landing");
+ const kind = "vendor_acceptance_recorded";
+ const vendor = { ...ctx, kind, persona: "vendor" as const, destination: "/v/" + "a".repeat(43),
+  vars: { date: "2026-12-05", case: "熱水器不熱" } };
+ const title = "測試公司已記錄你接下此案（2026-12-05）。";
+ assert.ok(B120_CENTER_KINDS.includes(kind));
+ assert.deepEqual(handoffContent(vendor), { text: title, path: vendor.destination });
+ assert.equal(handoffContent({ ...vendor, vars: { date: "", case: "熱水器不熱" } }), null);
+ assert.equal(handoffContent({ ...vendor, locale: "en" }), null);
+ assert.equal(b120Message(kind, "zh-TW", { company: vendor.company, date: vendor.vars.date }), title);
+ const mail = eventMail({ ...vendor, name: "測試師傅", url: "https://example.invalid" + vendor.destination });
+ assert.ok(mail?.text.includes("測試公司已代你記錄接下「熱水器不熱」"));
+ const opened: CenterOpened = {
+  item: { recipient_id: id, kind, occurred_at: "2026-12-05T12:00:00Z", read_at: null, place: null, unit_label: null, org_timezone: "Asia/Taipei", title },
+  destination: { kind: "repair", ref: id, lease: null, unit: null, room: null, property: null, month: null },
+ };
+ const html = renderToStaticMarkup(NotificationListV3({ page: { items: [opened.item], continuation: null }, locale: "zh-TW", party: "v", action: "/vendor-account/notifications/open", now: new Date("2026-12-05T12:01:00Z"), empty: null }));
+ assert.ok(html.includes(title));
+ assert.equal(new URL(vendorLanding(opened).location, "https://example.invalid").pathname, "/vendor-account/jobs/" + id);
+});
+
+test("B-119 B4: all notice replacement bodies pin the exact latest prior prosrc", () => {
+ const file = "20261208090000_b119_vendor_notice.sql";
+ const notice = readFileSync("supabase/migrations/" + file, "utf8");
+ const definitions = new Map<string, string>();
+ const pattern = /CREATE (?:OR REPLACE )?FUNCTION (app\.\w+)\([\s\S]*?\bAS\s+(\$[\w]*\$)([\s\S]*?)\2/gi;
+ for (const prior of readdirSync("supabase/migrations").sort().filter(f => f < file)) {
+  for (const m of readFileSync("supabase/migrations/" + prior, "utf8").matchAll(pattern)) definitions.set(m[1], m[3]);
+ }
+ const replaced = [...notice.matchAll(/CREATE OR REPLACE FUNCTION (app\.\w+)\(/g)].map(m => m[1]);
+ assert.equal(replaced.length, 7);
+ for (const name of replaced) {
+  const body = definitions.get(name); assert.ok(body, name);
+  assert.ok(notice.slice(0, notice.indexOf("CREATE TEMP TABLE")).includes(createHash("md5").update(body).digest("hex")), name);
+ }
+});

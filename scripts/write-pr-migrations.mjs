@@ -22,6 +22,14 @@ const added = {
     addOnly: false,
     reason: "B-119 B1 / MGT-152-AC4-AC6, CoS 12/05: new default-OFF org flag vendor_proxy_acceptance, two private immutable tables (proxy events, request receipts), new nullable/defaulted provenance columns and a guard trigger on the B-105 decision table, and a replacement of app.b105_vendor_decide that adds only the Q-M2 supersede branch. No backfill, no flag activation, no outbound delivery.",
   },
+  "supabase/migrations/20261208100000_b119_vendor_read.sql": {
+    addOnly: false,
+    reason: "B-119 B4 / MGT-152-AC4: replace the hash-pinned app.b105_vendor_case read to add a `proxy` date only while a staff-proxy acceptance is in force; no new privilege, flag or backfill.",
+  },
+  "supabase/migrations/20261208090000_b119_vendor_notice.sql": {
+    addOnly: false,
+    reason: "B-119 B4 / MGT-152-AC4, PLT-55-AC1: extend B-120 handoff and bell kind/source checks, replace hash-pinned notification producers and readers, and hook the existing proxy acceptance event. Reuse current flags, claims and copy; no backfill, flag activation or privilege change.",
+  },
   "supabase/migrations/20261203130000_b118_auto_slot_agreement.sql": {
     addOnly: false,
     reason: "B118 / approved Round 8 TEN-56-AC8 and VEN-27-AC5: new private immutable slot-agreement evidence and hash-pinned replacements of B095 proposal record, B088 single time-state rule and three already-authorized current visit readers (approved D4/D6 agreement basis and scoped vendor reason). No fabricated tenant accepted event, no backfill, no outbound delivery or flag activation. Existing phone/out-of-slot/change-request paths and share-link reads remain.",

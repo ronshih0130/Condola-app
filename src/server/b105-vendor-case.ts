@@ -27,6 +27,8 @@ export type VendorCase = {
   photos: CasePhoto[];
   /** B-066: this job's own latest estimate version on an open case; null when closed, estimates off or none. */
   estimate: CaseEstimate | null;
+  /** B-119 B4: a company-recorded acceptance, if present in the admitted case read. */
+  proxy?: { recordedOn: string } | null;
 };
 export type LoadedVendorCase = { state: "ready"; value: VendorCase } | { state: "unavailable" };
 export type VendorCaseStage = "accept" | "declined" | "owner_wait" | "open" | "closed";
@@ -64,9 +66,16 @@ export function parseVendorCase(raw: unknown): VendorCase {
       || (p.phase !== "before" && p.phase !== "after") || typeof p.viewable !== "boolean") throw new Error("Malformed vendor case");
     return { id: p.id, name: p.name, phase: p.phase, viewable: p.viewable };
   });
+  let proxy: VendorCase["proxy"] = null;
+  if (row.proxy != null) {
+    if (typeof row.proxy !== "object" || Array.isArray(row.proxy)) throw new Error("Malformed vendor case");
+    const recordedOn = (row.proxy as Record<string, unknown>).recordedOn;
+    if (!calendarDate(recordedOn) || recordedOn.length !== 10) throw new Error("Malformed vendor case");
+    proxy = { recordedOn };
+  }
   return {
     company: row.company, closed: row.closed, decision, agreedCompletionOn: text(dates[0]), scheduledOn: text(dates[1]),
-    ownerWaitVersion: wait, estimates: row.estimates, photos, estimate,
+    ownerWaitVersion: wait, estimates: row.estimates, photos, estimate, proxy,
   };
 }
 
