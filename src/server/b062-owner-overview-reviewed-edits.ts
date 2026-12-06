@@ -1,5 +1,5 @@
 /** B-062 (owner_home_v1, OWN-27 / OWN-33 / OWN-29-AC6): reverse only the exact gated host edits, once each, to restore
- * origin/main 135bb2ea. Everything else in these two host files must be byte-identical to the base. */
+ * origin/main 135bb2ea. Also reverse the approved B-094 RO-RENEW R1 edits (OWN-36-AC1…AC3); everything else must be byte-identical to the base. */
 export const B062_HOST_BASE = "135bb2ea8da6cdfb2a2e280b0e9f440f070bbdda";
 export const B062_HOST_EDITS: Readonly<Record<string, ReadonlyArray<readonly [string, string]>>> = {
   "src/app/o/layout.tsx": [
@@ -21,6 +21,23 @@ export const B062_HOST_EDITS: Readonly<Record<string, ReadonlyArray<readonly [st
     ]
   ],
   "src/app/o/page.tsx": [
+    // Spec-Change: B-094 RO-RENEW R1, OWN-36-AC1…AC3 — reverse the exact renewal-only host additions first.
+    [
+      "",
+      "import { ownerRenewalHome, maskOwnerRenewalTenants, type OwnerRenewalHome } from \"@/server/b094-owner-renewal\";\n"
+    ],
+    [
+      "  const state = await ownerHomeEstimates(session);",
+      "  const [state, renewal] = await Promise.all([\n    ownerHomeEstimates(session),\n    ownerRenewalHome(session).then(result => maskOwnerRenewalTenants(result, privacy.showName, displaySampleName))\n      .catch((): OwnerRenewalHome => ({ state: \"unavailable\" })),\n  ]);"
+    ],
+    [
+      "",
+      "    {/* eslint-disable-next-line @next/next/no-css-tags -- ready-only stylesheet, scoped to html[data-brand-v3] */}\n    {renewal.state === \"ready\" ? <link rel=\"stylesheet\" href=\"/brand/v3/owner-renewal.css\" /> : null}\n"
+    ],
+    [
+      "",
+      "renewal={renewal} "
+    ],
     [
       "",
       "import { Suspense } from \"react\";\n"

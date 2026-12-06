@@ -9,6 +9,15 @@ flags:
     org_override: "strict JSON boolean true is required for co_tenant; primary retains its existing admission"
     activation: "1124b #324; no flag writes or activation authorized; web and LINE invite admission and resend must agree"
 
+  plt59_line_join:
+    owner: Ron
+    expires_at: "2026-12-31T23:59:59-08:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.plt59_line_join strict enabled, allowed_org_ids, future ISO expires_at; seed has no expires_at and remains OFF even if enabled alone is flipped; missing or malformed expiry is OFF; existing LINE platform/tenant gates still apply"
+    org_override: "plt59_line_join boolean true; missing or malformed is OFF"
+    activation: "PLT-59 AC0/AC7 and AC8 first case only; activation must write enabled, allowed_org_ids AND a future ISO expires_at together, with org_override true; CoS exact-SHA GO, Claude security/DB and Gemini reviews required. No activation in this PR."
+
   line_unified_entry:
     owner: Ron
     expires_at: "2026-12-31T23:59:59-08:00 PT (America/Los_Angeles)"
@@ -889,3 +898,21 @@ flags:
     global_kill: "platform_settings.photo_repair_v1 enabled must be boolean true and allowed_org_ids must include this organization; missing, malformed or read error is OFF (seeded disabled with an empty allowlist and ON CONFLICT DO NOTHING)"
     org_override: "organizations.feature_flags.photo_repair_v1 must be boolean true; brand_v3 must also be ON"
     activation: "B-074 A3 / MGT-143-AC3 (R6-PHOTO): the phone quick action 「拍照建立報修」, its page and POST /api/m/photo-repair. Staff with tickets.update and ticket photos only; creates through the unchanged staff createTicket path with a request receipt. No outbound; OFF; exact-SHA GO and QA required before any ON"
+
+  full_bill_v1:
+    owner: Ron
+    expires_at: "2027-03-31T23:59:59-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.full_bill_v1 enabled must be boolean true and allowed_org_ids must include this organization; missing, malformed or lookup error is OFF"
+    org_override: "organizations.feature_flags.full_bill_v1 must be boolean true; billing_previews must also pass the same strict predicate"
+    activation: "J3 step 2 / MGT-169-AC6 amended: complete monthly bill preview; S1 is read-only. Keep OFF until S2 issuance, electricity registration transition and legacy writer exclusion are verified and separately approved; no outbound"
+
+  owner_renewal_v1:
+    owner: Ron
+    expires_at: "2027-03-31T23:59:59-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.owner_renewal_v1 enabled must be boolean true and allowed_org_ids must include this organization; missing, malformed or read error is OFF (seeded disabled with an empty allowlist and ON CONFLICT DO NOTHING)"
+    org_override: "organizations.feature_flags.owner_renewal_v1 must be boolean true; owner_rules (same strict check) and brand_v3 must also be ON"
+    activation: "B-094 RO-RENEW R1 / OWN-36-AC1…AC4: on the owner's 首頁, the renewal question only under the rule 「每次都問我」 for a lease ending within 60 days, recorded as the owner's intent (source 屋主 App); one-line notices for a signed renewal and a tenant's move-out notice. In-app only; no outbound; OFF; exact-SHA GO and QA required before any ON"
