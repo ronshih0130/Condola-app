@@ -281,6 +281,23 @@ DO $b135b$ DECLARE t text; f record; BEGIN
   THEN RAISE EXCEPTION 'B135b function privilege: %',f.proname; END IF;
  END LOOP;
 END $b135b$;
+-- B-074 A3 MGT-143-AC3: photo-repair request receipts are private; the two receipt functions run only inside the
+-- staff createTicket transaction (authenticated and service_role), owned by postgres, SECURITY DEFINER, pinned search_path.
+DO $b074photo$ DECLARE f record; n int := 0; BEGIN
+ IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid='app.b074_photo_repair_requests'::regclass)
+  OR has_table_privilege('anon','app.b074_photo_repair_requests','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+  OR has_table_privilege('authenticated','app.b074_photo_repair_requests','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+  OR has_table_privilege('service_role','app.b074_photo_repair_requests','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+ THEN RAISE EXCEPTION 'B074 photo repair receipt table privilege leaked'; END IF;
+ FOR f IN SELECT * FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname LIKE 'b074\_photo\_repair\_%' LOOP
+  n := n + 1;
+  IF f.proowner<>'postgres'::regrole OR NOT f.prosecdef OR NOT ('search_path=pg_catalog, pg_temp'=ANY(f.proconfig))
+   OR has_function_privilege('anon',f.oid,'EXECUTE')
+   OR NOT has_function_privilege('authenticated',f.oid,'EXECUTE') OR NOT has_function_privilege('service_role',f.oid,'EXECUTE')
+  THEN RAISE EXCEPTION 'B074 photo repair function privilege: %',f.proname; END IF;
+ END LOOP;
+ IF n <> 2 THEN RAISE EXCEPTION 'B074 photo repair functions: expected 2, found %',n; END IF;
+END $b074photo$;
 DO $b089$ DECLARE t text; f record; BEGIN
  FOREACH t IN ARRAY ARRAY['b089_action_fact_producers','lease_party_intents','lease_party_intent_versions','lease_move_out_notices','lease_move_out_notice_versions','lease_intent_receipts','lease_intent_staff_actions','lease_intent_audit'] LOOP
   IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=('app.'||t)::regclass)

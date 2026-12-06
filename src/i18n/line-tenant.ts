@@ -1,4 +1,9 @@
-import type { Locale } from ".";
+import { makeT, type Locale } from ".";
+
+/** LIFF-REAUTH (PLT-34-AC4): Ron approved this exact copy and the existing sign-in label. */
+export function lineManageReauthCopy() {
+ return { message: "尚未登入租多啦，請先登入後再繼續。", login: makeT("zh-TW")("i_sign_in") };
+}
 
 export function lineTenantCopy(locale: Locale) {
  return locale === "en" ? {
