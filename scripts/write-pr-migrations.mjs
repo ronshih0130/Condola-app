@@ -22,6 +22,14 @@ const added = {
     addOnly: false,
     reason: "B-119 B1 / MGT-152-AC4-AC6, CoS 12/05: new default-OFF org flag vendor_proxy_acceptance, two private immutable tables (proxy events, request receipts), new nullable/defaulted provenance columns and a guard trigger on the B-105 decision table, and a replacement of app.b105_vendor_decide that adds only the Q-M2 supersede branch. No backfill, no flag activation, no outbound delivery.",
   },
+  "supabase/migrations/20261208100000_b119_vendor_read.sql": {
+    addOnly: false,
+    reason: "B-119 B4 / MGT-152-AC4: replace the hash-pinned app.b105_vendor_case read to add a `proxy` date only while a staff-proxy acceptance is in force; no new privilege, flag or backfill.",
+  },
+  "supabase/migrations/20261208090000_b119_vendor_notice.sql": {
+    addOnly: false,
+    reason: "B-119 B4 / MGT-152-AC4, PLT-55-AC1: extend B-120 handoff and bell kind/source checks, replace hash-pinned notification producers and readers, and hook the existing proxy acceptance event. Reuse current flags, claims and copy; no backfill, flag activation or privilege change.",
+  },
   "supabase/migrations/20261205130000_b135b_receipt_stamp.sql": {
     addOnly: false,
     reason: "B-135(b) PR 3 / MGT-83-AC6: CREATE OR REPLACE of app.b011_receipt_write only (same 16-arg signature, owner, ACL, search_path and lock settings). With org flag b135b_custodian_settings ON, a new receipt takes the setting writers' advisory locks and stamps the custodian resolved at that moment (property override, else the single primary owner's setting); none resolvable returns custodian_missing and writes nothing. Flag OFF stamps owner exactly as before; corrections keep their recorded stamp; the audit row adds depositCustodian. Not add-only: rewrites existing function behavior. No table, grant, flag, data or outbound change.",
