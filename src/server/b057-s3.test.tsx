@@ -11,6 +11,8 @@ import { LeasePanelDrawer } from "../components/v3/m/leases/lease-panel";
 import { nextLeaseGapRequestId } from "../components/v3/m/leases/lease-gap-request";
 import type { LeasesResult } from "./b3-leases";
 import type { Session } from "./types";
+import { emptyActionAllowed, emptyPageAction } from "../lib/empty-cta";
+import type { PermKey } from "./perms";
 
 // B-057 S3 (MGT-113-AC1…AC7, MGT-112-AC1/AC3/AC4; Round 10 Q15/Q17/Q61; design note §5). Synthetic data only.
 const requireHere = createRequire(import.meta.url);
@@ -116,7 +118,7 @@ test("S3 page: with the flag ON ?lease= opens the drawer (read-only reader), kee
     const mod = compile(read("src/components/v3/m/leases/page.tsx"), {
       "../../../../server/b3-leases": { brandLeases: async () => ({ state: "ready", q: "a", page: 2, total: 3, filteredCount: 3, lastPage: 2, hasNext: false, rows: [{ id: id(1) }] }), brandLeasesReadOnly: async () => assert.fail(), nativeStaffRole: (s: Session) => s.role },
       "../../../../server/errors": { FlowError, logServerError: () => {} },
-      "../../../../server/onboarding-progress": { readSetupStep: async () => assert.fail("not empty") },
+      "../../../../server/onboarding-progress": { readSetupStep: async () => ({ permissions: [], unmappedEntryOk: true, customAuthority: false }) },
       "../../../../lib/empty-cta": { emptyActionAllowed: () => false, emptyPageAction: () => null },
       "./leases": { LeasesView: ({ panel, gaps }: { panel: React.ReactNode; gaps: unknown }) => { seen.push(["view", gaps]); return <div>{panel}</div>; },
         leasesHref: (i: unknown) => `list:${JSON.stringify(i)}`, leasePanelHref: (i: unknown, l: string) => `panel:${JSON.stringify(i)}:${l}` },
@@ -133,6 +135,33 @@ test("S3 page: with the flag ON ?lease= opens the drawer (read-only reader), kee
   }
 });
 
+// Spec-Change: hub f02548fa (R3-LIST amended).
+test("R3-LIST page applies the same destination admission to populated and empty lists", async () => {
+  for (const flag of [false, true]) for (const populated of [true, false]) {
+    for (const [permissions, unmappedEntryOk] of [
+      [["leases.edit", "props.view"], true], [["props.view"], true], [["leases.edit"], true], [["leases.edit", "props.view"], false],
+    ] as [PermKey[], boolean][]) {
+      const data = populated ? list : { ...list, rows: [], q: "", page: 1, total: 0, filteredCount: 0, lastPage: 1 };
+      const mod = compile(read("src/components/v3/m/leases/page.tsx"), {
+        "../../../../server/b3-leases": { brandLeases: async () => data, brandLeasesReadOnly: async () => data, nativeStaffRole: (s: Session) => s.role },
+        "../../../../server/errors": { logServerError: () => {}, FlowError: class extends Error {} },
+        "../../../../server/onboarding-progress": { readSetupStep: async () => ({ permissions, unmappedEntryOk, customAuthority: !unmappedEntryOk }) },
+        "../../../../lib/empty-cta": { emptyActionAllowed, emptyPageAction },
+        "./leases": { LeasesView },
+        "../../../../server/b057-daily-ops-flags": { dailyOpsPanelEnabledForOrg: async () => flag },
+        "./lease-panel": { LeasePanelDrawer: () => null },
+        "../../../../server/b3-lease-panel": { brandLeaseGaps: async () => null },
+        "../../../../server/repair-rules": { isUuid: () => false },
+      });
+      const html = renderToStaticMarkup(await (mod.LeasesV3Page as (p: unknown) => Promise<React.ReactElement>)({ session, params: {} }));
+      const allowed = permissions.length === 2 && unmappedEntryOk;
+      const cta = new RegExp(`<a class="btn${populated ? "" : " pri"}" href="/m/leases/new">建立租約</a>`);
+      if (allowed) assert.match(html, cta, "Lease list create admission not applied");
+      else assert.doesNotMatch(html, /href="\/m\/leases\/new"/);
+      assert.ok(html.includes(populated ? "Synthetic A" : "尚無租約"));
+    }
+  }
+});
 test("Codex S3 r1: gap detection and the editable list are tenant parties only (primary / co_tenant), never occupant or guarantor", () => {
   for (const sql of [LEASE_GAP_COUNT_SQL, LEASE_GAP_IDS_SQL]) assert.match(sql, /gp\.role IN \('primary','co_tenant'\)/);
   assert.match(LEASE_PARTIES_SQL, /lp\.role IN \('primary','co_tenant'\)/);
