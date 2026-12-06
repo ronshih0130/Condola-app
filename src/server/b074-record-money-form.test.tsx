@@ -67,10 +67,22 @@ test("MGT-143 mounted record money: methods, idempotency, retry, partial/full su
     assert.notEqual(sent.requestId, before);
     assert.equal(await amount.inputValue(), "500"); assert.equal(await date.inputValue(), "2026-12-04"); assert.equal(await reference.inputValue(), "note"); assert.equal(await cash.isChecked(), true);
   }
-  // Uncertain failure (the previous call threw): 「再試一次」 replays the SAME request id, so a landed save records once.
-  const uncertain = (await calls()).at(-1)!.body.requestId;
+  // Uncertain failure (the previous call threw): the inputs freeze and 「再試一次」 replays the SAME payload and id, so a
+  // save that landed is answered by the B-010 replay instead of recording twice (Codex astra review MAJOR 1/2).
+  const uncertain = (await calls()).at(-1)!.body;
+  assert.equal(await amount.isDisabled(), true, "frozen while the outcome is unknown");
+  assert.equal(await lease.isDisabled(), true);
   await retry.click(); await alert.waitFor();
-  assert.equal((await calls()).at(-1)!.body.requestId, uncertain);
+  assert.deepEqual((await calls()).at(-1)!.body, uncertain, "exact replay");
+  // A definite refusal of that same payload releases the form; the next try is a new request.
+  await result({ ok: false, error: "errors.amountTooHigh" }); await retry.click();
+  await page.getByText("金額超過待收金額。").waitFor();
+  assert.deepEqual((await calls()).at(-1)!.body, uncertain);
+  assert.equal(await amount.isDisabled(), false, "released after a definite answer");
+  await amount.fill("600"); await submit.click(); await alert.waitFor();
+  assert.notEqual((await calls()).at(-1)!.body.requestId, uncertain.requestId);
+  assert.equal((await calls()).at(-1)!.body.amountMajor, 600);
+  await amount.fill("500");
   await lease.selectOption("b");
   await lease.selectOption("a");
   await result({ ok: true });
@@ -90,4 +102,9 @@ test("MGT-143 mounted record money: methods, idempotency, retry, partial/full su
   assert.notEqual((await calls()).at(-1)?.body.requestId, second);
   assert.equal(await page.getByRole("link", { name: "返回" }).getAttribute("href"), "/m");
   assert.equal(await page.evaluate(() => (window as unknown as Harness).refreshes), 2);
+  // USD cents (astra MINOR 3): 1234.5 is sent as is; the done state uses minor units.
+  await page.getByRole("button", { name: "再記一筆" }).click();
+  await lease.selectOption("b"); await amount.fill("1234.5"); await submit.click();
+  await page.getByText("已記下此筆款項。").waitFor();
+  assert.equal((await calls()).at(-1)?.body.amountMajor, 1234.5);
 });

@@ -23,6 +23,8 @@ function money(minor: number, currency: string) {
   });
 }
 
+type Payload = { leaseId: string; amountMajor: number; paidOn: string; method: "cash" | "bank_transfer"; last5: string; reference: string; requestId: string };
+
 function errorLine(key: unknown) {
   return typeof key === "string" && Object.prototype.hasOwnProperty.call(c.errors, key)
     ? c.errors[key as keyof typeof c.errors] : c.fallback;
@@ -46,6 +48,7 @@ export function RecordMoneyForm({ choices, today, initialLeaseId, cancelHref, en
   const [saving, setSaving] = useState(false);
   const inFlight = useRef(false);
   const [error, setError] = useState("");
+  const [pending, setPending] = useState<Payload | null>(null);
   const [done, setDone] = useState<{ remainder: number; paid: number; currency: string } | null>(null);
   const alertRef = useRef<HTMLParagraphElement>(null);
   // On a phone the line sits below the fold: bring it into view and announce it.
@@ -56,29 +59,38 @@ export function RecordMoneyForm({ choices, today, initialLeaseId, cancelHref, en
 
   function reset() {
     setAmount(""); setPaidOn(today); setMethod("cash"); setLast5(""); setReference("");
-    setRequestId(crypto.randomUUID()); setError(""); setDone(null);
+    setRequestId(crypto.randomUUID()); setError(""); setDone(null); setPending(null);
   }
 
+  // One attempt = one payload + request id. After an UNCERTAIN failure (no readable answer: the save may have committed)
+  // the attempt stays pending: the inputs freeze and 「再試一次」 replays exactly that payload and id, which the B-010
+  // replay answers with the original payment if it landed. Only a definite answer for that same payload releases it.
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!lease || inFlight.current) return;
+    const payload: Payload = pending ?? { leaseId, amountMajor: Number(amount), paidOn, method, last5: method === "cash" ? "" : last5.trim(), reference, requestId };
     inFlight.current = true;
     setSaving(true); setError("");
-    const amountMajor = Number(amount);
     try {
-      const response = await fetch(endpoint, {
-        method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ leaseId, amountMajor, paidOn, method, last5: method === "cash" ? "" : last5.trim(), reference, requestId }),
-      });
-      const result = await response.json();
-      // A refusal ({ok:false}) rolled back and recorded nothing, so the next try is a new request: the same id with
-      // corrected values would be a B-010 digest conflict. Only an uncertain failure (below) keeps the id.
-      if (result.ok !== true) { setError(errorLine(result.error)); setRequestId(crypto.randomUUID()); return; }
-      setDone({ remainder: lease.balanceMinor - amountMajor * 100, paid: lease.paidMinor + amountMajor * 100, currency: lease.currency });
+      let result: { ok?: unknown; error?: unknown };
+      try {
+        const response = await fetch(endpoint, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+        result = await response.json();
+      } catch {
+        setPending(payload); setError(c.fallback);
+        return;
+      }
+      setPending(null);
+      if (result.ok !== true) {
+        // A definite refusal of exactly this payload: the writer rolled back (a replay of a landed request would have
+        // answered ok), so a corrected try is a new request; the same id with new values would be a digest conflict.
+        setError(errorLine(result.error)); setRequestId(crypto.randomUUID());
+        return;
+      }
+      const chosen = choices.find(choice => choice.leaseId === payload.leaseId) ?? lease;
+      const minor = Math.round(payload.amountMajor * 100);
+      setDone({ remainder: chosen.balanceMinor - minor, paid: chosen.paidMinor + minor, currency: chosen.currency });
       router.refresh();
-    } catch {
-      // Uncertain (network, or no readable answer): the save may have landed, so 「再試一次」 replays the same request id.
-      setError(c.fallback);
     } finally {
       inFlight.current = false;
       setSaving(false);
@@ -97,7 +109,7 @@ export function RecordMoneyForm({ choices, today, initialLeaseId, cancelHref, en
       <button className="btn pri" type="button" onClick={reset}>{c.again}</button>
       <a className="v3-record-link" href={cancelHref}>{c.back}</a>
     </section> : <form className="v3-record-money" onSubmit={submit}>
-      <fieldset className="v3-record-fields" disabled={saving}>
+      <fieldset className="v3-record-fields" disabled={saving || pending !== null}>
         <label>{c.tenant}
           <select required value={leaseId} onChange={event => {
             setLeaseId(event.target.value); setRequestId(crypto.randomUUID()); setLast5(""); setError("");
@@ -106,7 +118,7 @@ export function RecordMoneyForm({ choices, today, initialLeaseId, cancelHref, en
           </select>
         </label>
         {lease && <p className="v3-record-balance">{c.balance.replace("{money}", money(lease.balanceMinor, lease.currency))}</p>}
-        <label>{c.amount}<input required type="number" min="1" step="1" value={amount} onChange={event => setAmount(event.target.value)} /></label>
+        <label>{c.amount}<input required type="number" inputMode="decimal" min="0.01" step="0.01" value={amount} onChange={event => setAmount(event.target.value)} /></label>
         <label>{c.date}<input required type="date" value={paidOn} onChange={event => setPaidOn(event.target.value)} /></label>
         <fieldset className="v3-record-method"><legend>{c.method}</legend>
           <label><input type="radio" name="method" checked={method === "cash"} onChange={() => setMethod("cash")} />{c.cash}</label>
@@ -115,8 +127,8 @@ export function RecordMoneyForm({ choices, today, initialLeaseId, cancelHref, en
         {needsLast5 && <label>{c.last5}<input required inputMode="numeric" maxLength={5} pattern="[0-9]{5}" value={last5} onChange={event => setLast5(event.target.value)} /></label>}
         <label>{c.reference}<textarea value={reference} onChange={event => setReference(event.target.value)} /></label>
         <button className="btn pri" type="submit" disabled={saving || !lease}>{c.submit}</button>
-        {error && <><p role="alert" ref={alertRef} tabIndex={-1}>{error}</p><button className="v3-record-link" type="submit" disabled={saving || !lease}>{c.retry}</button></>}
       </fieldset>
+      {error && <><p role="alert" ref={alertRef} tabIndex={-1}>{error}</p><button className="v3-record-link" type="submit" disabled={saving || !lease}>{c.retry}</button></>}
       <a className="v3-record-link" href={cancelHref}>{c.cancel}</a>
     </form>}
   </>;

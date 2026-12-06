@@ -6,6 +6,7 @@ import { buildStoredConsent } from "./consent";
 import { recordPayment } from "./domain";
 import { ORG2_ID, ORG_ID, USERS } from "./ids";
 import { recordMoneyChoices } from "./b074-record-money";
+import { loadQuickActions, recordMoneyEnabledForOrg } from "./b074-quick-action-access";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
@@ -50,7 +51,7 @@ async function lease(opts: { org?: string; status?: "active" | "ended"; amount?:
   );
   await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [org, id, t.contact]);
   const inv = (await db.query<{ id: string }>("INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,status) VALUES($1,$2,$3,$4,'TWD','2090-03-01','open') RETURNING id::text", [org, p, id, randomUUID()])).rows[0].id;
-  await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic rent',$3,$3)", [org, inv, opts.amount ?? 100000]);
+  await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic rent',$3::bigint,$3::bigint)", [org, inv, opts.amount ?? 100000]);
   return { id, property: `B074 ${tag}`, tenant: t };
 }
 
@@ -128,4 +129,28 @@ test("MGT-143-AC4, AC4b: the form's cash body records through recordPayment; the
     await results(false);
   }
   assert.equal(fetchCalls, calls, "no outbound request");
+});
+
+test("astra MINOR 4: a lease with several primary tenants is one choice, with every name", async () => {
+  const l = await lease({ tenant: "B074 乙" });
+  const second = await tenantContact(ORG_ID, "B074 甲");
+  await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, l.id, second.contact]);
+  const rows = (await choices(staff.manager!)).filter(c => c.leaseId === l.id);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].tenant, "B074 乙、B074 甲".split("、").sort().join("、"));
+});
+
+test("CoS 12/05 (a): 記錄收到的錢 exists only where payment_results_v2 is effective (the writer's replay predicate)", async () => {
+  await results(false);
+  assert.equal(await recordMoneyEnabledForOrg(ORG_ID), false);
+  assert.deepEqual(await loadQuickActions(staff.manager!), ["expense"]);
+  await results(true);
+  try {
+    assert.equal(await recordMoneyEnabledForOrg(ORG_ID), true);
+    assert.deepEqual(await loadQuickActions(staff.manager!), ["record-money", "expense"]);
+    assert.deepEqual(await loadQuickActions(staff.maintenance!), []);
+    assert.equal(await recordMoneyEnabledForOrg(ORG2_ID), false, "another organization is not on the allowlist");
+  } finally {
+    await results(false);
+  }
 });

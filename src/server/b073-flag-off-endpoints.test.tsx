@@ -15,6 +15,7 @@ import { ASSIGN_BODY_LIMIT, maintUnitAssignEnabledForOrg } from "./b059-maint-un
 import { ownerHomeV1EnabledForOrg, ownerOverviewLayoutBypass } from "./b062-owner-overview";
 import { importGridEnabledForOrg } from "./b058-import-grid";
 import { billPreviewEnabledForOrg } from "./b169-bills";
+import { recordMoneyEnabledForOrg } from "./b074-quick-action-access";
 import { tenantVisitEnabledForOrg } from "./b088-visit";
 import { asIntentView } from "../components/v3/tenant/intent-model";
 import { FLAG_GATE } from "./flag-gate";
@@ -87,6 +88,8 @@ const itemCases = [
   // B-062 O-OVW (PENDING-RON PR-008 a): brand_v3 ON with owner_home_v1 OFF or a failed lookup 404s before any read.
   { path: "src/app/o/overview/page.tsx", guard: "ownerHomeV1EnabledForOrg" },
   { path: "src/app/m/payments/bills/page.tsx", guard: "billPreviewEnabledForOrg" },
+  // B-074 記錄收到的錢 (CoS 12/05 a): brand_v3 ON with payment_results_v2 OFF or a failed lookup 404s before params or the reader.
+  { path: "src/app/m/payments/record/page.tsx", guard: "recordMoneyEnabledForOrg" },
 ];
 /** The real fail-closed item predicate behind each guard name (so a throwing lookup is exercised through it). */
 const ITEM_PREDICATES: Record<string, (orgId: string, lookup: (orgId: string) => Promise<unknown>) => Promise<boolean>> = {
@@ -94,6 +97,7 @@ const ITEM_PREDICATES: Record<string, (orgId: string, lookup: (orgId: string) =>
   importGridEnabledForOrg,
   ownerHomeV1EnabledForOrg: (orgId, lookup) => ownerHomeV1EnabledForOrg(orgId, lookup as (orgId: string) => Promise<boolean>),
   billPreviewEnabledForOrg: (orgId, lookup) => billPreviewEnabledForOrg(orgId, lookup),
+  recordMoneyEnabledForOrg: (orgId, lookup) => recordMoneyEnabledForOrg(orgId, lookup),
 };
 const encode = (text: string) => new TextEncoder().encode(text);
 function streamed(chunks: Uint8Array[], contentLength?: string, path = "/api/owner-view") {
@@ -419,6 +423,7 @@ test("brand_v3 + item-flag endpoints: brand_v3 ON with the item flag OFF or its 
         ["@/server/b059-maint-unit-assign", item],
         ["@/server/b062-owner-overview", item],
         ["@/server/b169-bills", item],
+        ["@/server/b074-quick-action-access", item],
         ["next/navigation", { notFound }],
       ]);
       const route = compile(source, (name: string) => recordingDependency(name, calls, allowed.get(name)));
@@ -1400,7 +1405,7 @@ test("MGT-169 帳單預覽 layout + page: OFF, a failed lookup, or a refused rol
     const stub = () => null;
     const Layout = compile(read("src/app/m/layout.tsx"), {
       "@/i18n/lanes/brand-v3": { shellTodayTitle: () => "" }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => { calls.push("brand"); return true; } },
-      "@/server/nav-v3": { areasFor: () => [], tabsFor: () => [] }, "@/components/v3/shell/manager-shell": { ManagerShellV3: stub }, "@/server/b074-quick-action-access": { quickActionsFor: () => [] },
+      "@/server/nav-v3": { areasFor: () => [], tabsFor: () => [] }, "@/components/v3/shell/manager-shell": { ManagerShellV3: stub }, "@/server/b074-quick-action-access": { loadQuickActions: async () => [] },
       "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: async () => false },
       "next/headers": { headers: async () => ({ get: () => path }), cookies: async () => { calls.push("cookies"); return { get: () => undefined }; } },
       "next/navigation": { notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); }, redirect: (to: string) => { calls.push(`redirect:${to}`); throw new Error("NEXT_REDIRECT"); } },
@@ -2250,7 +2255,7 @@ async function runManagerLayout(source: string, path: string, session: Record<st
     ["@/server/nav-v3", { areasFor: () => [], tabsFor: () => [] }],
     ["@/components/v3/shell/manager-shell", { ManagerShellV3: () => null }],
     // B-074 R6-FAB: pure, from the session already admitted (no read).
-    ["@/server/b074-quick-action-access", { quickActionsFor: () => [] }],
+    ["@/server/b074-quick-action-access", { loadQuickActions: async () => [] }],
     ["@/components/chrome", { Sidebar: () => null, TaskPanel: () => null }],
     ["@/components/b056-trial-banner", { TrialBanner: () => null }],
   ]);

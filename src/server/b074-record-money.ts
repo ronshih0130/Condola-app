@@ -23,8 +23,9 @@ export type RecordMoneyChoice = {
 };
 export type RecordMoneyChoices = { state: "forbidden" | "unavailable" } | { state: "ready"; choices: RecordMoneyChoice[] };
 
-/** $1 org (session). Active leases with an open balance; the tenant is the lease's primary party. */
-export const RECORD_MONEY_CHOICES_SQL = `SELECT l.id::text AS "leaseId", coalesce(c.display_name, '') AS tenant,
+/** $1 org (session). Active leases with an open balance, one row each; every primary party's name, joined (a lease may
+ * have several, and the writer records against the lease, not a chosen tenant). */
+export const RECORD_MONEY_CHOICES_SQL = `SELECT l.id::text AS "leaseId", coalesce(pt.names, '') AS tenant,
   CASE WHEN r.id IS NULL THEN u.label ELSE u.label || '-' || r.label END AS "spaceLabel",
   p.name AS "propertyName", l.currency::text AS currency,
   inv.balance::text AS "balanceMinor", inv.paid::text AS "paidMinor"
@@ -32,8 +33,11 @@ export const RECORD_MONEY_CHOICES_SQL = `SELECT l.id::text AS "leaseId", coalesc
   JOIN properties p ON p.id = l.property_id AND p.org_id = l.org_id
   JOIN units u ON u.id = l.unit_id
   LEFT JOIN rooms r ON r.id = l.target_room_id
-  LEFT JOIN lease_parties lp ON lp.lease_id = l.id AND lp.role = 'primary'
-  LEFT JOIN contacts c ON c.id = lp.contact_id AND c.org_id = l.org_id
+  LEFT JOIN LATERAL (
+    SELECT string_agg(c.display_name, '、' ORDER BY c.display_name, c.id) AS names
+      FROM lease_parties lp JOIN contacts c ON c.id = lp.contact_id AND c.org_id = l.org_id
+     WHERE lp.lease_id = l.id AND lp.role = 'primary'
+  ) pt ON true
   JOIN LATERAL (
     SELECT coalesce(sum(i.balance_minor), 0) AS balance, coalesce(sum(i.paid_minor), 0) AS paid
       FROM invoices i
