@@ -19,3 +19,6 @@ html[data-brand="v2"][data-brand-v3] .v3-custodian-choice-desc { color: var(--c-
 html[data-brand="v2"][data-brand-v3] .v3-custodian-note, html[data-brand="v2"][data-brand-v3] .v3-custodian-toast { padding: var(--sp-3); border-radius: var(--r-md); background: var(--c-brand-soft); color: var(--c-text); }
 html[data-brand="v2"][data-brand-v3] .v3-custodian-error { padding: var(--sp-3); color: var(--c-danger); border: 1px solid var(--c-danger); border-radius: var(--r-md); }
 html[data-brand="v2"][data-brand-v3] .v3-custodian-skeleton { display: block; height: 24px; border-radius: var(--r-sm); background: var(--c-surface-2); }
+
+/* Source label (沿用屋主 / 本物件): not a status, so not a ManagerStatusTag (PLT-58); same neutral look. */
+html[data-brand="v2"][data-brand-v3] .v3-custodian-source { display:inline-flex; align-items:center; height:var(--sp-6); box-sizing:border-box; padding:0 var(--sp-2); border-radius:var(--r-btn); font-size:var(--fs-small); font-weight:var(--fw-medium); white-space:nowrap; color:var(--c-text-2); background:var(--c-surface-2); }

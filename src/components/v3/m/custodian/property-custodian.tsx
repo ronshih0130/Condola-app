@@ -51,7 +51,7 @@ function PropertyPanel({ locale, propertyId, view, save = postCustodian }: Props
       </div>
     </> : <>
       <div className="v3-custodian-row"><div><b>{c.row}</b><p>{value ? c[value] : c.missing}</p></div>
-        <span className="v3-wide-status v3-wide-mute">{saved ? c.property : c.inherit}</span></div>
+        <span className="v3-custodian-source">{saved ? c.property : c.inherit}</span></div>
       {/* The "add an owner" hint only fits when there is no single primary owner (Gemini PR 4 minor 1). */}
       {!value && !view.ownerContactId && <p>{c.missingHint}</p>}
       {view.canEdit && !confirming && <SaveError locale={locale} state={state} />}
