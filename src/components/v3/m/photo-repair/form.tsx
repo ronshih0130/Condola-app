@@ -195,10 +195,10 @@ export function PhotoRepairForm({ units, initialUnitId, cancelHref, storageScope
             </optgroup>)}
           </select>
         </label>
-        {prefilled && <p className="v3-photo-hint">{c.prefill}</p>}
+        {prefilled && unitId === initialUnitId && <p className="v3-photo-hint">{c.prefill}</p>}
         {blocked && <p role="alert">{c.blocked[blocked]}</p>}
         <label>{c.description}
-          <input type="text" value={description} disabled={!!attempt} onChange={event => setDescription(event.target.value)} />
+          <input type="text" maxLength={200} value={description} disabled={!!attempt} onChange={event => setDescription(event.target.value)} />
         </label>
         <button className="btn pri" type="submit" disabled={disabled}>{c.submit}</button>
       </fieldset>
