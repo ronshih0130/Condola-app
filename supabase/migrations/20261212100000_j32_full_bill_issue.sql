@@ -110,7 +110,7 @@ DECLARE
   v_number text; v_ym text; v_seq bigint; v_line_no integer := 0; v_line uuid; v_etx uuid; v_alloc uuid;
   v_rent bigint := 0; v_deposit bigint := 0; v_other bigint := 0; v_elec bigint := 0; v_amount bigint;
   v_total bigint; v_currency text; v_payer uuid; v_property uuid; v_occ_id uuid := pg_catalog.gen_random_uuid();
-  v_rows integer; v_check record;
+  v_rows integer; v_check record; v_runs uuid[] := '{}';
 BEGIN
   v_actor := app.j32_issue_authority(p_org, p_live, p_env, p_session);
   IF NOT app.j32_issue_flags_on(p_org) THEN RETURN '{"status":"rejected_disabled"}'::jsonb; END IF;
@@ -130,6 +130,7 @@ BEGIN
                   AND NOT EXISTS (SELECT 1 FROM public.invoice_lines il WHERE il.org_id = g.org_id AND il.allocation_line_id = g.allocation_line_id)
                 ORDER BY g.run_id LOOP
     PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('utility-post:' || v_run::text));
+    v_runs := v_runs || v_run;
   END LOOP;
   -- A pause, role change or flag OFF while this request waited stops every later write (checked again after the
   -- last wait below).
@@ -187,6 +188,10 @@ BEGIN
   -- Each ready electricity source is one of the rows locked above, still unconsumed and unposted.
   FOR v_part IN SELECT p FROM pg_catalog.jsonb_array_elements(v_plan -> 'parts') p WHERE p ->> 'kind' = 'electricity' AND p ->> 'state' = 'ready' LOOP
     v_alloc := (v_part -> 'calculation' ->> 'allocationLineId')::uuid;
+    -- Only a run this request locked: a registration a confirm added after the run locks were taken is billed next time.
+    IF NOT coalesce((v_part -> 'calculation' ->> 'runId')::uuid = ANY(v_runs), false) THEN
+      RETURN '{"status":"rejected_conflict"}'::jsonb;
+    END IF;
     PERFORM 1 FROM public.utility_allocation_lines al
       JOIN app.j32_electricity_registrations g ON g.org_id = al.org_id AND g.allocation_line_id = al.id
      WHERE al.org_id = p_org AND al.id = v_alloc AND g.lease_id = p_lease AND g.period_end < p_month

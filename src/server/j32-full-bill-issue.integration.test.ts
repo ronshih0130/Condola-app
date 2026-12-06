@@ -447,6 +447,39 @@ test("J3.2 S2a: the plan is read after the invoice-seq wait (a change committed 
   assert.deepEqual(await writes(billed), { invoices: 1, occurrences: 0, commands: 0, ledger: 0 });
 });
 
+test("J3.2 S2a: electricity registered from a run the issue did not lock is a conflict, then billed on retry", async () => {
+  await flags();
+  const f = await fixture();
+  await registration(f, 30000, "2030-10-01", "2030-10-31");
+  // The owner connection holds invoice-seq and registers November uncommitted, so the issue locks only October's run;
+  // the digest the viewer sends already includes November (computed in that same transaction).
+  await h.db.query("BEGIN");
+  let pending: Promise<Result> | undefined;
+  try {
+    await h.db.query("SELECT pg_advisory_xact_lock(hashtext('invoice-seq'), hashtext($1::text))", [ORG_ID]);
+    await registration(f, 45000);
+    const digest = (await h.db.query(`SELECT app.j32_full_bill_plan($1,$2,$3,(now() AT TIME ZONE o.timezone)::date)->>'digest' d
+      FROM organizations o WHERE o.id=$1`, [ORG_ID, f.lease, MONTH])).rows[0].d as string;
+    assert.match(digest, /^[0-9a-f]{64}$/);
+    pending = issue(f, digest);
+    pending.catch(() => undefined);
+    let waiting = false;
+    for (let i = 0; i < 200 && !waiting; i++) {
+      await h.db.query("SELECT pg_stat_clear_snapshot()");
+      waiting = (await h.db.query("SELECT count(*)::int n FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%j32_full_bill_issue%'")).rows[0].n > 0;
+      if (!waiting) await new Promise(r => setTimeout(r, 25));
+    }
+    assert.ok(waiting, "the issue waits on invoice-seq");
+    await h.db.query("COMMIT");
+  } catch (error) { await h.db.query("ROLLBACK"); throw error; }
+  assert.deepEqual(await pending, { status: "rejected_conflict" }, "November's run was not locked by this request");
+  assert.deepEqual(await writes(f), { invoices: 0, occurrences: 0, commands: 0, ledger: 0 });
+  const after = await ready(f);
+  assert.equal(after.totalMinor, String(3000000 + 30000 + 45000));
+  assert.equal((await issue(f, after.digest)).status, "created", "a retry locks both runs");
+});
+
+
 test("J3.2 S2a: a paused member (B-056 trial ended, another member kept) cannot issue", async () => {
   await flags();
   const f = await fixture();

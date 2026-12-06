@@ -1126,6 +1126,8 @@ test("J3.2 S2a: private append-only receipts and helpers, one service-only issue
     "INSERT INTO public.invoices", "INSERT INTO app.j32_full_bill_occurrences"];
   assert.equal(gateway.match(/FOR UPDATE/g)?.length, 1, "one row-lock statement, before invoice-seq");
   assert.equal(gateway.match(/pg_advisory_xact_lock/g)?.length, 4, "request, lease, runs, invoice-seq");
+  assert.match(gateway, /v_runs := v_runs \|\| v_run;/, "the locked run set");
+  assert.match(gateway, /'runId'\)::uuid = ANY\(v_runs\)/, "only electricity from a locked run is billed");
   let at = 0;
   for (const step of order) { const i = gateway.indexOf(step, at); assert.ok(i >= at, step); at = i + step.length; }
   assert.doesNotMatch(sql, /\b(?:ALTER TABLE public|DROP |CREATE (?:OR REPLACE )?FUNCTION public|UPDATE public\.platform_settings|INSERT INTO public\.platform_settings)\b/);
