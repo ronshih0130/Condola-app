@@ -56,7 +56,7 @@ const buildBundle = () => bundle ??= (async () => {
     plugins: [{ name: "shell-stubs", setup(b) {
       b.onResolve({ filter: /^next\/(link|navigation)$/ }, args => ({ path: args.path, namespace: "stub" }));
       b.onResolve({ filter: /^\.\.\/\.\.\/chrome$/ }, () => ({ path: "chrome", namespace: "stub" }));
-      b.onLoad({ filter: /^next\/navigation$/, namespace: "stub" }, () => ({ contents: 'export const usePathname = () => "/m";' }));
+      b.onLoad({ filter: /^next\/navigation$/, namespace: "stub" }, () => ({ contents: 'export const usePathname = () => "/m"; export const useRouter = () => ({ push() {}, refresh() {} });' }));
       b.onLoad({ filter: /^next\/link$/, namespace: "stub" }, () => ({
         contents: "import React from 'react'; export default function Link({href,prefetch,children,onClick,...rest}) { return <a href={href} {...rest} onClick={e=>{e.preventDefault();onClick?.(e)}}>{children}</a> }",
         loader: "jsx", resolveDir: process.cwd(),

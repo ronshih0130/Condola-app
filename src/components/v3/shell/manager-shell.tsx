@@ -10,11 +10,15 @@ import type { OrgRole } from "../../../server/types";
 import { ResetButton } from "../../chrome";
 import { useGlobalSearch } from "./global-search";
 import { ShellV3, type ShellEntry } from "./shared-shell";
+import { QuickActionsHost } from "../m/quick-actions/host";
+import type { QuickAction } from "../m/quick-actions/quick-actions";
 
-export function ManagerShellV3({ children, areas, tabs, locale, name, role, firm, sandbox, showReset, hasLiveCompany, canSwitchCompany, todayTitle, buildSha, trialBanner }: {
+export function ManagerShellV3({ children, areas, tabs, locale, name, role, firm, sandbox, showReset, hasLiveCompany, canSwitchCompany, todayTitle, buildSha, trialBanner, quickActions = [] }: {
   children: ReactNode; areas: ManagerAreaV3[]; tabs: ManagerAreaV3[];
   locale: Locale; name: string; role: OrgRole | null; firm: string;
   sandbox: boolean; showReset: boolean; hasLiveCompany: boolean; canSwitchCompany: boolean; todayTitle: string; buildSha: string; trialBanner: ReactNode;
+  /** B-074 R6-FAB: the server-derived 「＋」 actions (quickActionsFor); empty → no 「＋」. */
+  quickActions?: QuickAction[];
 }) {
   const path = usePathname() || "/m";
   const globalSearch = useGlobalSearch(areas.find(area => area.id === "properties")?.search, locale, path);
@@ -52,5 +56,6 @@ export function ManagerShellV3({ children, areas, tabs, locale, name, role, firm
       {hasLiveCompany ? <a href={`/api/env?set=live&next=${next}`} data-testid="env-banner-live">{t("i_env_return_company")}</a> : null}
     </div> : path === "/m" && role === "admin" ? trialBanner : null}>
     {children}
+    {quickActions.length ? <QuickActionsHost locale={locale} available={quickActions} /> : null}
   </ShellV3>;
 }
