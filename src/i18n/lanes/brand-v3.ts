@@ -176,11 +176,12 @@ export function brandV3OwnerStateCopy(locale: Locale) {
     : { error: "目前無法載入，請再試一次。", retry: "再試一次" };
 }
 // O-RPT / O-RPT-SRC, D14. O-RPT-EMPTY heading: P52 approved 2026-11-15 11:42 PT (PR-018).
-// No drafted supporting sentence; no one-off/other-source proposals.
+// Supporting sentence: MF-03 S9 approved string (10-product/mgmt-fee-mf03-1110/screens.md:33), formal tone per
+// tone-formal-r16; added under the heading by the CoS 2026-12-05 (tier 2). No one-off/other-source proposals.
 export function brandV3OwnerReportCopy(locale: Locale) {
   return locale === "en"
-    ? { rent: "Rent income", title: "Owner statement · {month}", empty: "No owner statements yet", note: "Opening this owner statement does not constitute confirmation or agreement.", source: "View source", sourceLine: "{n} confirmed payments · {date}" }
-    : { rent: "租金收入", title: "{month} 月月報", empty: "尚無月報", note: "打開月報不構成確認或同意。", source: "查來源", sourceLine: "{n} 筆已確認的繳款・{date}" };
+    ? { rent: "Rent income", title: "Owner statement · {month}", empty: "No owner statements yet", emptyNote: "After the first month ends, rent, management fees and company-advanced costs will appear here.", note: "Opening this owner statement does not constitute confirmation or agreement.", source: "View source", sourceLine: "{n} confirmed payments · {date}" }
+    : { rent: "租金收入", title: "{month} 月月報", empty: "尚無月報", emptyNote: "第一個月結束後，此處會顯示租金、管理費和公司代墊的明細。", note: "打開月報不構成確認或同意。", source: "查來源", sourceLine: "{n} 筆已確認的繳款・{date}" };
 }
 // O-HOME / O-EST / O-EMPTY / O-STATES, revision 9. FE-OWNEMPTY (2026-11-15) replaces the zero-lead title fallback.
 export function brandV3OwnerHomeCopy(locale: Locale) {

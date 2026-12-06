@@ -34,3 +34,7 @@ html[data-brand="v2"][data-brand-v3] .v3-property-skeleton { min-height:100px; b
  html[data-brand="v2"][data-brand-v3] .v3-property-table :is(td,th) { padding:6px 0; }
  html[data-brand="v2"][data-brand-v3] .v3-property-table td[data-label]::before { content:attr(data-label); display:inline-block; min-width:5em; color:var(--c-text-2); }
 }
+/* B-135(b) PR 4: R2-PROP 物件設定 rows (only 金流設定 exists today). */
+html[data-brand="v2"][data-brand-v3] .v3-property-settings { padding:16px 24px; display:grid; gap:4px; }
+html[data-brand="v2"][data-brand-v3] .v3-property-settings h3 { margin:0 0 4px; }
+html[data-brand="v2"][data-brand-v3] .v3-property-settings-row { display:flex; align-items:center; justify-content:space-between; min-height:44px; color:var(--c-text); text-decoration:none; border-top:1px solid var(--c-border); }
