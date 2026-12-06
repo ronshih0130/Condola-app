@@ -41,7 +41,26 @@ async function runUnifiedEntry(config, sdk) {
  }
  const response = await fetch("/api/line/entry", { method: "POST", credentials: "same-origin", cache: "no-store",
   headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: restored.search, csrf: config.csrf, idToken: sdk.isLoggedIn() ? sdk.getIDToken() || "" : "", ...(config.alias ? { alias: config.alias } : {}) }) });
- if (!response.ok) return null;
+ if (!response.ok) {
+  if (response.status === 401 && restored.searchParams.get("mode") === "manage"
+      && (restored.searchParams.get("portal") ?? config.alias) === "tenant"
+      && (await response.json().catch(() => null))?.error === "reauth_required") {
+   const panel = document.getElementById("line-panel");
+   if (panel && config.reauthCopy) {
+    // The entry server has validated the selectors. Keep only app routing parameters, never SDK state.
+    const params = new URLSearchParams({ portal: "tenant", org: restored.searchParams.get("org"), mode: "manage" });
+    const next = restored.searchParams.get("next");
+    if (next) params.set("next", next);
+    const message = document.createElement("p"), login = document.createElement("a");
+    message.textContent = config.reauthCopy.message;
+    login.textContent = config.reauthCopy.login;
+    login.className = "line-primary";
+    login.href = "/login?next=" + encodeURIComponent("/liff?" + params);
+    panel.replaceChildren(message, login);
+   }
+  }
+  return null;
+ }
  const result = await response.json();
  if (result.kind === "vendor_job") {
   if (/^\/v\/[A-Za-z0-9_-]{43,497}$/.test(result.next)) location.assign(result.next);
