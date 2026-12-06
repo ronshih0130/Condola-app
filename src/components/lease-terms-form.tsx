@@ -5,8 +5,9 @@ import { useRouter } from "next/navigation";
 import { errorText } from "@/i18n/errors";
 import { actionUpdateLease, type ActionState } from "@/server/actions";
 import { actionDepositPolicy } from "@/server/deposit-rules-actions";
-import { depositPolicyCap, depositPolicyState, type DepositPolicy } from "@/server/deposit-rules";
+import { depositPolicyCap, depositPolicyState, settleDepositPolicy, type DepositPolicy } from "@/server/deposit-rules";
 import { useLocale, useT } from "./locale";
+import { leasesCopy } from "@/i18n/lanes/brand-v3-leases";
 import { firstPeriodCopy } from "@/i18n/first-period";
 import { calculateFirstPeriod } from "@/server/first-period-calculation";
 import { formatMajor } from "@/lease-confirm";
@@ -62,6 +63,7 @@ export function LeaseTermsForm({
   const [months, setMonths] = useState(monthsInput(depositMonths));
   const [reason, setReason] = useState("");
   const [policy, setPolicy] = useState<DepositPolicy | null>(null);
+  const [policyLoading, setPolicyLoading] = useState(true);
   const wasPending = useRef(false);
   const policyState = policy ? depositPolicyState(policy, Number(months)) : "none";
   const cap = policy ? depositPolicyCap(policy, Number(months)) : null;
@@ -71,8 +73,10 @@ export function LeaseTermsForm({
   useEffect(() => {
     let cancelled = false;
     setPolicy(null);
-    void actionDepositPolicy({ leaseId }).then((value) => { if (!cancelled) setPolicy(value); })
-      .catch(() => { if (!cancelled) setPolicy(null); });
+    setPolicyLoading(true);
+    void settleDepositPolicy(() => actionDepositPolicy({ leaseId })).then((value) => {
+      if (!cancelled) { setPolicy(value); setPolicyLoading(false); }
+    });
     return () => { cancelled = true; };
   }, [leaseId]);
 
@@ -133,7 +137,7 @@ export function LeaseTermsForm({
         {firstChoice ? <input type="hidden" name="firstPeriodProrate" value={firstChoice} /> : null}
         {firstPeriod ? <p data-testid="edit-first-period-preview">{firstCopy.period}{locale === "zh-TW" ? "：" : ": "}{firstPeriod.periodStart} – {firstPeriod.periodEnd} · {firstPeriod.prorated ? `${firstCopy.formula} (${firstPeriod.days} ${firstCopy.days})` : firstCopy.full}{locale === "zh-TW" ? "：" : ": "}{formatMajor(firstPeriod.rentMinor / 100, firstPeriod.currency, locale)}</p> : null}
       </div> : null}
-      {!policy ? <p className="hint">{t("deposit_policy_checking")}</p> : null}
+      {policyLoading ? <p className="hint">{t("deposit_policy_checking")}</p> : !policy ? <p className="alert bad" role="alert">{leasesCopy(locale).failed}</p> : null}
       {policy?.regionalEnabled && policy.maxMonths === null ? <p className="hint">{t("deposit_policy_missing")}</p> : null}
       {policyState === "warn" || policyState === "block" ? <p className="alert warn">{t(policyState === "warn" ? "deposit_policy_warn" : "deposit_policy_block", { cap: cap ?? 0 })}</p> : null}
       {showReason ? (

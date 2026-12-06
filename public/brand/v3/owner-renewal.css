@@ -1,0 +1,27 @@
+/* B-094 RO-RENEW: owner home task and quiet notice lines, ready-only. */
+html[data-brand="v2"][data-brand-v3] .owner-renewal-question {
+  display:grid;
+  gap:10px;
+  padding:0 0 16px;
+}
+html[data-brand="v2"][data-brand-v3] .owner-renewal-question + .owner-renewal-question {
+  border-top:1px solid var(--c-divider);
+  padding-top:16px;
+}
+html[data-brand="v2"][data-brand-v3] .owner-renewal-question p { margin:0; line-height:1.6; overflow-wrap:anywhere; }
+html[data-brand="v2"][data-brand-v3] .owner-renewal-question > .owner-action { width:100%; min-height:44px; }
+html[data-brand="v2"][data-brand-v3] .owner-renewal-question .owner-text[aria-pressed="true"] {
+  background:var(--c-tint-soft);
+}
+html[data-brand="v2"][data-brand-v3] .owner-renewal-question .owner-renewal-rule { color:var(--c-text-2); font-size:.875rem; }
+html[data-brand="v2"][data-brand-v3] .owner-renewal-notice {
+  margin:12px 0 0;
+  padding:.7em .85em;
+  border-radius:var(--r-md);
+  background:var(--c-surface-2);
+  color:var(--c-text-2);
+  font-size:.92em;
+  line-height:1.55;
+  overflow-wrap:anywhere;
+}
+html[data-brand="v2"][data-brand-v3] .owner-renewal-question .owner-renewal-failed { color:var(--c-danger); }

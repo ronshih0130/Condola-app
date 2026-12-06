@@ -2,7 +2,7 @@
   "purpose": "published supported pre17 LOCAL upgrade fixture; not hosted migration history or execution plan",
   "source_commit": "4e43104f45c3acf0dae76e40c7b577bd7ffb8ea6",
   "stub": {
-    "file": "supabase/stub/supabase_stub.sql",
+    "file": "supabase/stub/supabase_stub_pre17.sql",
     "sha256": "53964bba53030cfcc11f0b2bc2143a6b8eeb72ad8d04395d6796c79e00a8f737"
   },
   "migrations": [

@@ -1197,9 +1197,10 @@ test("MGT-52-AC3 / R-X-perm accountant and maintenance get 403 from live, issue,
   assert.equal(JSON.stringify(live.body).includes(issued.token), false);
 
   const issuedAgain = await jsonOf(await handleStaffIssue(staff, unit_id));
-  assert.equal(issuedAgain.status, 200);
-  const again = issuedAgain.body.result as { token?: string };
-  assert.equal(again.token, issued.token);
+  assert.equal(issuedAgain.status, 409);
+  assert.equal(issuedAgain.body.ok, false);
+  assert.equal("result" in issuedAgain.body, false);
+  assert.equal((await currentInvite(staff, unit_id))?.token, issued.token);
 });
 
 test("MGT-52-AC3 FLAG-OFF staff live/issue/rotate are 404", async () => {

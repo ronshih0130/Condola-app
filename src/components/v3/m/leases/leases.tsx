@@ -70,7 +70,9 @@ export function LeasesView({ data, locale, params, canCreate = false, ops = fals
   return <section className="v3-leases" data-testid="v3-lease-list">{title}
     {ops && gaps && data.total > 0 && <p className="v3-leases-lead" data-testid="lease-lead">{c.lead.replace("{n}", String(data.total)).replace("{k}", String(gaps.k))}</p>}
     <div className="v3-leases-card">
-      {data.total > 0 && <div className="v3-leases-toolbar"><Search q={q} locale={locale} /></div>}
+      {data.total > 0 && <div className="v3-leases-toolbar"><Search q={q} locale={locale} />
+        {rows.length > 0 && canCreate && <Link className="btn" href="/m/leases/new">{c.create}</Link>}
+      </div>}
       {!rows.length ? data.filteredCount === 0 && !q ? <div className="v3-leases-empty">
         <EmptyIllustration name="doc" /><h2>{c.empty}</h2><p>{c.emptyHint}</p>
         {canCreate && <Link className="btn pri" href="/m/leases/new">{c.create}</Link>}
