@@ -27,7 +27,8 @@ async function mark() {
 }
 /** Statements logged between two markers, normalized; parameters (DETAIL lines) and the allowed fragment removed. */
 function statementsBetween(from: string, to: string, offset: number) {
-  const text = readFileSync(LOG, "utf8").slice(offset);
+  // offset is a byte size (statSync); slice the bytes, not the decoded string (multi-byte seed text shifts it).
+  const text = readFileSync(LOG).subarray(offset).toString("utf8");
   const entries: string[] = [];
   for (const line of text.split("\n")) {
     if (/^\d{4}-\d\d-\d\d /.test(line)) entries.push(line);
