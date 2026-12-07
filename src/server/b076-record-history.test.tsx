@@ -152,7 +152,7 @@ test("MGT-136-AC1: marks use one scoped batch; NULL, failures and unexpected IDs
 });
 
 test("MGT-136-AC1: invoice fields match the gateway allowlist exactly", () => {
-  const sql = read("supabase/migrations/20261212130000_j32_bill_history.sql");
+  const sql = read("supabase/migrations/20261215100000_j32_bill_history.sql");
   const fields = [...sql.slice(sql.indexOf("WITH allow(tbl,col) AS (VALUES"), sql.indexOf("), h AS MATERIALIZED"))
     .matchAll(/\('invoices','([a-z_0-9]+)'\)/g)].map(m => `invoices.${m[1]}`).sort();
   assert.deepEqual(fields, Object.keys(RECORD_HISTORY_FIELDS.invoice).sort());

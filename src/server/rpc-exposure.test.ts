@@ -254,7 +254,7 @@ test("MGT-136-AC1: bill history marks are inventoried service-only, never authen
   const signature = "app.j32_bill_history_marks(uuid,uuid,text,uuid,uuid[])";
   assert.ok(allow.includes(`# service-only: ${signature}`));
   assert.ok(!allow.split("\n").filter(line => !line.startsWith("#")).some(line => line.includes(signature)));
-  const sql = read("supabase/migrations/20261212130000_j32_bill_history.sql");
+  const sql = read("supabase/migrations/20261215100000_j32_bill_history.sql");
   assert.doesNotMatch(sql, /FUNCTION public\./);
   assert.ok(sql.includes(`REVOKE ALL ON FUNCTION ${signature} FROM PUBLIC,anon,authenticated`));
   assert.ok(sql.includes(`GRANT EXECUTE ON FUNCTION ${signature} TO service_role`));

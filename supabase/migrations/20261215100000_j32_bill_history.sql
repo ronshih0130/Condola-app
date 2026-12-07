@@ -1,5 +1,5 @@
 -- J3.2 follow-up: the bill-level 看紀錄 on the 收款 page (MGT-136-AC1 for invoices; hub #336, Design 12/06,
--- R11-STOPPED-ROW pattern). Stacked on 20261212120000_j32_c_deposit.sql. Authored by Claude (SQL); app code by Codex.
+-- R11-STOPPED-ROW pattern). Stacked on 20261215090000_j32_c_deposit.sql. Authored by Claude (SQL); app code by Codex.
 -- 1. CREATE OR REPLACE app.b076_record_history: adds kind 'invoice' (admin, manager, accountant with stmt.view;
 --    brand_v3 + full_bill_v1, not record_history; the bill's own audit entries without routine creation; staff-written
 --    reasons kept for the accountant as in B-124). Payment and lease behaviour, signature, owner and ACL unchanged.
