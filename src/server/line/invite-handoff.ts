@@ -37,7 +37,7 @@ type Handoff = { org_id: string; invitation_id: string; used_at: Date | null; us
  redeemed_flow_id: string | null; voided_at: Date | null; restarted_at: Date | null; expires_at: Date;
  recovery_subject_hash: string | null; recovery_browser_hash: string | null; recovery_csrf_hash: string | null };
 export type HandoffResult = { kind: "flow"; flow: string } | { kind: "home"; orgId: string } |
- { kind: "expired" | "dead"; company: string; restartAllowed?: boolean };
+ { kind: "expired"; company: string; restartAllowed?: boolean } | { kind: "dead" };
 /** Evaluate all effective tenant scopes before touching handoff history. */
 export async function handoffScopesOn(c: Client, admission: EntryAdmission) {
  const scopes: string[] = [];
@@ -71,7 +71,6 @@ export async function redeemLiffHandoff(input: { code: string; idToken: string; 
    FROM app.plt59_liff_handoffs WHERE code_hash=$1 AND org_id=$2 AND invitation_id=$3 AND mint_flow_id=$4 FOR UPDATE`, [hash, ...scope, row.id])).rows[0];
   let state = await readState();
   if (!state || !await lineJoinEnabledOn(c, row.org_id)) rejectLine(404, "not_found");
-  const company = (await c.query("SELECT name FROM organizations WHERE id=$1", [row.org_id])).rows[0]?.name ?? "";
   // Already joined is ordinary scoped LINE login, not a session minted from the handoff.
   if (state.used_at && state.redeemed_flow_id && state.used_subject_hash === subjectHash && !state.voided_at && (invite.status === "accepted" || invite.status === "pending" && invite.expires_at.getTime() > Date.now())) {
    const joined = (await c.query(`SELECT 1 FROM app.b033_liff_bound($1,$2) ctx
@@ -86,9 +85,10 @@ export async function redeemLiffHandoff(input: { code: string; idToken: string; 
    const i = await inviteOn(c, row.invitation_id, row.invitation_hash);
    if (i.org_id !== row.org_id || i.kind !== "tenant") rejectLine(404, "not_found");
   } catch (error) {
-   if (error instanceof LineError && ["not_found", "already_consumed", "invite_expired"].includes(error.code)) return { kind: "dead", company };
+   if (error instanceof LineError && ["not_found", "already_consumed", "invite_expired"].includes(error.code)) return { kind: "dead" };
    throw error;
   }
+  const company = (await c.query("SELECT name FROM organizations WHERE id=$1", [row.org_id])).rows[0]?.name ?? "";
   const consumed = input.restart ? null : (await c.query(`UPDATE app.plt59_liff_handoffs SET used_at=clock_timestamp(),used_subject_hash=$2
    WHERE code_hash=$1 AND used_at IS NULL AND voided_at IS NULL AND expires_at>clock_timestamp() AND org_id=$3 AND invitation_id=$4 AND mint_flow_id=$5 RETURNING code_hash`, [hash, subjectHash, ...scope, row.id])).rows[0];
   if (!consumed) {
@@ -98,7 +98,7 @@ export async function redeemLiffHandoff(input: { code: string; idToken: string; 
    const eligible = !state.voided_at && !state.restarted_at && state.in_window && (state.used_at || state.expired);
    if (input.restart && eligible && (state.recovery_subject_hash !== subjectHash || (state.used_at && state.used_subject_hash !== subjectHash) || !equalHash(proof.browser,state.recovery_browser_hash) || !equalHash(proof.csrf,state.recovery_csrf_hash))) rejectLine(403, "csrf");
    const recoverable = !state.voided_at && !state.restarted_at && state.in_window && (state.used_at ? state.used_subject_hash === subjectHash : state.expired);
-   if (!recoverable) return state.in_window && !state.voided_at && !state.restarted_at && state.used_at ? { kind: "expired", company, restartAllowed: false } : { kind: "dead", company };
+   if (!recoverable) return state.in_window && !state.voided_at && !state.restarted_at && state.used_at ? { kind: "expired", company, restartAllowed: false } : { kind: "dead" };
    if (!input.restart) {
     // A recovery proof is tied to the browser and verified subject that rendered
     // the expired page. Same-subject reload may refresh proof, never the deadline.
@@ -112,7 +112,7 @@ export async function redeemLiffHandoff(input: { code: string; idToken: string; 
     WHERE code_hash=$1 AND org_id=$2 AND invitation_id=$3 AND restarted_at IS NULL AND voided_at IS NULL
      AND coalesce(used_at,expires_at)>clock_timestamp()-interval '30 minutes'
      AND (used_at IS NOT NULL OR expires_at<=clock_timestamp()) RETURNING code_hash`, [hash, ...scope, subjectHash]);
-   if (!restarted.rowCount) return { kind: "dead", company };
+   if (!restarted.rowCount) return { kind: "dead" };
   }
   if (input.restart) {
    await c.query(`UPDATE app.b033_line_flows SET consumed_at=now()

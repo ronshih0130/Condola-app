@@ -14,7 +14,7 @@ Expired proof-bound flows render R38-LINE-EXPIRED. Restart clones only the same 
 
 Validation restrictions: no git, network, database runs or external reviewer. Integration tests are authored for later disposable DB execution. Hub product-map update is pending in its writable lane (outside this worktree); no shipped/acceptance claim.
 
-PR 2 validation and remaining AC8/hub/review work: see `PR2-handoff.md`. The expired-page recovery cookie preserves proof for 30 minutes while the operation stays at 15 minutes. Invalid invitations reuse the existing dead-link copy.
+PR 2 validation and remaining AC8/hub/review work: see `PR2-handoff.md`. The expired-page recovery cookie preserves proof for 30 minutes while the operation stays at 15 minutes. Invalid invitations reuse the existing generic web unavailable copy (1124b #319 LINE parity). With PLT-59 ON, a proof-matched dead invitation (revoked, accepted, expired or no longer matching the pinned invitation) returns no company, org ID or org-derived branding and no restart button across unified entry, legacy LIFF and handoff redemption. A timed-out flow whose invitation remains live retains its company and existing restart behavior. Flag OFF remains unchanged.
 
 ### Gemini R1 edge cases
 

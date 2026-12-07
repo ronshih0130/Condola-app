@@ -15,6 +15,7 @@ import { randomProof } from "./line/login-link";
 import { handoffHash } from "./line/invite-handoff";
 import { createUnifiedLiffHandlers, unifiedEntryAdmission } from "./line/entry";
 import { asApiRole } from "./esign/line-source-guard.test";
+import { makeT } from "../i18n";
 import { DEMO_PASSWORD } from "./demo-password";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
@@ -31,9 +32,9 @@ function jwt() {
   .map(v => Buffer.from(JSON.stringify(v)).toString("base64url")).join(".");
  return raw + "." + createHmac("sha256", secret).update(raw).digest("base64url");
 }
-function req(path: string, body: Record<string, string>, fresh = false) {
+function req(path: string, body: Record<string, string>, fresh = false, locale: "zh-TW" | "en" = "zh-TW") {
  return new Request(origin + path, { method: "POST", headers: { "Content-Type": "application/json", Origin: origin,
-  ...(fresh ? {} : { Cookie: `${LINE_BROWSER_COOKIE}=${browser}; ${LINE_CSRF_COOKIE}=${csrf}` }) },
+  ...(fresh ? {} : { Cookie: `${LINE_BROWSER_COOKIE}=${browser}; ${LINE_CSRF_COOKIE}=${csrf}; condola_locale=${locale}` }) },
   body: JSON.stringify({ ...body, csrf: fresh ? "" : csrf }) });
 }
 async function result(r: Response, status = 200) { assert.equal(r.status, status); return r.json(); }
@@ -201,15 +202,47 @@ test("mint preserves used codes, supersedes unused codes and enforces DB-counted
  assert.equal(JSON.stringify(rows).includes(first), false, "plaintext never stored");
  assert.equal((await mint(f.token)).status, 503);
 });
+function assertDeadPanel(response: Response, value: { panel: string }, company: string, locale: "zh-TW" | "en" = "zh-TW") {
+ for (const key of ["company", "orgId", "vendorMatch", "brandV3", "brandV2"]) assert.equal(Object.hasOwn(value, key), false, key);
+ // Scan the complete parsed response, not just the panel. Boolean assertions avoid logging proof values.
+ function assertNoContext(text: string, where: string) {
+  assert.equal(text.includes(company), false, where + ": company");
+  assert.equal(text.includes(ORG_ID), false, where + ": org id");
+ }
+ assertNoContext(JSON.stringify(value), "response body");
+ response.headers.forEach((headerValue, key) => assertNoContext(headerValue, "header " + key));
+ for (const cookie of response.headers.getSetCookie()) assertNoContext(cookie, "Set-Cookie");
+ assert.equal(value.panel.includes(company), false);
+ assert.equal(value.panel.includes(ORG_ID), false);
+ assert.ok(value.panel.includes(makeT(locale)("i_portal_invite_invalid")));
+ assert.doesNotMatch(value.panel, /<button\b/);
+}
+
+async function assertDeadRedeem(response: Response, company: string) {
+ const value = await result(response);
+ assert.equal(value.kind, "dead");
+ assertDeadPanel(response, value, company);
+}
+
+// Spec-Change: 1124b #319 LINE parity
 test("dead invitations leave the handoff unused and without a redeemed flow", async () => {
- for (const status of ["revoked", "accepted", "expired"]) {
-  const f = await invite(), code = await codeFrom(f.token);
-  if (status === "expired") await db.query("UPDATE invitations SET expires_at=clock_timestamp()-interval '1 minute' WHERE id=$1", [f.id]);
-  else await db.query("UPDATE invitations SET status=$2 WHERE id=$1", [f.id,status]);
-  assert.equal((await result(await open(code))).kind, "dead");
-  const row = (await db.query("SELECT used_at,used_subject_hash,redeemed_flow_id FROM app.plt59_liff_handoffs WHERE code_hash=$1", [handoffHash(code)])).rows[0];
-  assert.deepEqual(row, { used_at: null, used_subject_hash: null, redeemed_flow_id: null });
-  assert.equal((await result(await open(code))).kind, "dead");
+ // ASCII fixture marker is valid in header values as well as JSON/HTML.
+ const company = "PLT59-Private-Property-Company";
+ const originalName = (await db.query("SELECT name FROM organizations WHERE id=$1", [ORG_ID])).rows[0].name;
+ try {
+  await db.query("UPDATE organizations SET name=$2 WHERE id=$1", [ORG_ID, company]);
+  for (const status of ["revoked", "accepted", "expired", "missing"]) {
+   const f = await invite(), code = await codeFrom(f.token);
+   if (status === "expired") await db.query("UPDATE invitations SET expires_at=clock_timestamp()-interval '1 minute' WHERE id=$1", [f.id]);
+   else if (status === "missing") await db.query("UPDATE invitations SET code_hash=$2 WHERE id=$1", [f.id, lineHash(randomProof())]);
+   else await db.query("UPDATE invitations SET status=$2 WHERE id=$1", [f.id,status]);
+   await assertDeadRedeem(await open(code), company);
+   const row = (await db.query("SELECT used_at,used_subject_hash,redeemed_flow_id FROM app.plt59_liff_handoffs WHERE code_hash=$1", [handoffHash(code)])).rows[0];
+   assert.deepEqual(row, { used_at: null, used_subject_hash: null, redeemed_flow_id: null });
+   await assertDeadRedeem(await open(code), company);
+  }
+ } finally {
+  await db.query("UPDATE organizations SET name=$2 WHERE id=$1", [ORG_ID, originalName]);
  }
 });
 test("concurrent mint and redeem preserve a single consistent outcome", async () => {
@@ -419,4 +452,35 @@ test("fresh LIFF context can establish same-origin proof, never from a foreign o
  assert.ok(cookies.includes(LINE_BROWSER_COOKIE+"=") && cookies.includes(LINE_CSRF_COOKIE+"=") && cookies.includes("HttpOnly"));
  assert.equal(cookies.includes("condola_session="),false);
  await unbound(f.id);
+});
+
+// Spec-Change: 1124b #319 LINE parity
+for (const state of ["revoked", "accepted", "expired", "missing"] as const) test(`PLT-59 #319 unified entry ${state} invitation has no org context`, async () => {
+ const company = "PLT59-Private-Property-Company";
+ const originalName = (await db.query("SELECT name FROM organizations WHERE id=$1", [ORG_ID])).rows[0].name;
+ try {
+  await db.query("UPDATE organizations SET name=$2 WHERE id=$1", [ORG_ID, company]);
+  const f = await invite();
+  const opened = await result(await open(await codeFrom(f.token)));
+  assert.equal(opened.kind, "flow");
+  if (state === "expired") await db.query("UPDATE invitations SET expires_at=now()-interval '1 minute' WHERE id=$1", [f.id]);
+  // Missing pinned invite (the FK prevents deletion while an existing flow refers to it).
+  else if (state === "missing") await db.query("UPDATE invitations SET code_hash=$2 WHERE id=$1", [f.id, lineHash(randomProof())]);
+  else await db.query("UPDATE invitations SET status=$2 WHERE id=$1", [f.id, state]);
+  const post = createUnifiedLiffHandlers().POST;
+  const body = { query: "?portal=tenant&flow=" + opened.flow };
+  const locales = state === "revoked" ? ["zh-TW", "en"] as const : ["zh-TW"] as const;
+  for (const locale of locales) {
+   const response = await post(req("/api/line/entry", body, false, locale));
+   const value = await result(response);
+   assert.equal(value.kind, "portal");
+   assert.equal(value.config.joinDead, true);
+   for (const key of ["company", "orgId", "vendorMatch", "brandV3", "brandV2"]) assert.equal(Object.hasOwn(value.config, key), false, key);
+   assertDeadPanel(response, value, company, locale);
+  }
+  browser = randomProof();
+  assert.equal((await post(req("/api/line/entry", body))).status, 404);
+ } finally {
+  await db.query("UPDATE organizations SET name=$2 WHERE id=$1", [ORG_ID, originalName]);
+ }
 });

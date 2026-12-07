@@ -14,6 +14,7 @@ import { lineHash } from "./line/login-token";
 import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_JOIN_RECOVERY_COOKIE } from "./line/login-routes";
 import { randomProof } from "./line/login-link";
 import { createLiffBootstrap } from "./line/bootstrap";
+import { makeT } from "../i18n";
 import { lineJoinEnabledOn } from "./line/invite-join";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
@@ -507,4 +508,40 @@ for (const status of ["invited", "removed"] as const) test(`PLT-59 same-LINE bra
  assert.match(html, /"joinWithoutCredentials":true/);
  assert.doesNotMatch(html, /"requiresTotp":true|plt59-line-send/);
  await parsed(await accept(second.flow, { portalConsent: "true" }));
+});
+
+// Spec-Change: 1124b #319 LINE parity
+for (const state of ["revoked", "accepted", "expired", "missing"] as const) test(`PLT-59 #319 legacy LIFF ${state} invitation has no org context`, async () => {
+ const company = "PLT59-Private-Property-Company";
+ const originalName = (await db.query("SELECT name FROM organizations WHERE id=$1", [ORG_ID])).rows[0].name;
+ try {
+  await db.query("UPDATE organizations SET name=$2 WHERE id=$1", [ORG_ID, company]);
+  const f = await invite();
+  if (state === "expired") await db.query("UPDATE invitations SET expires_at=now()-interval '1 minute' WHERE id=$1", [f.id]);
+  // The flow's FK prevents deleting its invitation. Rotate the stored hash so inviteOn finds no matching row.
+  else if (state === "missing") await db.query("UPDATE invitations SET code_hash=$2 WHERE id=$1", [f.id, lineHash(randomProof())]);
+  else await db.query("UPDATE invitations SET status=$2 WHERE id=$1", [f.id, state]);
+  const response = await createLiffBootstrap("tenant")(req(`/t/liff?flow=${f.flow}`));
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  const payload = /<script type="application\/json" id="line-bootstrap">([^<]+)<\/script>/.exec(html);
+  assert.ok(payload);
+  const config = JSON.parse(payload[1]);
+  assert.equal(config.joinDead, true);
+  for (const key of ["company", "orgId", "vendorMatch", "brandV3", "brandV2"]) assert.equal(Object.hasOwn(config, key), false, key);
+  assert.equal(html.includes(company), false);
+  assert.equal(html.includes(ORG_ID), false);
+  function assertNoContext(value: string, where: string) {
+   assert.equal(value.includes(company), false, where + ": company");
+   assert.equal(value.includes(ORG_ID), false, where + ": org id");
+  }
+  response.headers.forEach((value, key) => assertNoContext(value, "header " + key));
+  for (const cookie of response.headers.getSetCookie()) assertNoContext(cookie, "Set-Cookie");
+  assert.ok(html.includes(makeT("zh-TW")("i_portal_invite_invalid")));
+  assert.doesNotMatch(html, /<button\b/);
+  const foreign = new Request(origin + `/t/liff?flow=${f.flow}`, { headers: { Cookie: `${LINE_BROWSER_COOKIE}=${randomProof()}; ${LINE_CSRF_COOKIE}=${csrf}` } });
+  assert.equal((await createLiffBootstrap("tenant")(foreign)).status, 404);
+ } finally {
+  await db.query("UPDATE organizations SET name=$2 WHERE id=$1", [ORG_ID, originalName]);
+ }
 });
