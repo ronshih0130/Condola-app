@@ -120,6 +120,8 @@ public.resolve_deposit_rule(p_org uuid, p_property uuid, p_on date)
 # service-only: app.j32_full_bill_preview(uuid,uuid,text,uuid,date)
 # service-only: app.b094_owner_renewal_home(uuid,uuid,text,uuid)
 # service-only: app.b094_owner_renewal_answer(uuid,uuid,text,uuid,uuid,uuid,integer,text)
+# service-only: app.j32_full_bill_issue(uuid,uuid,text,uuid,uuid,uuid,date,text)
+# service-only: app.j32_electricity_sync(uuid,uuid,text,uuid,uuid,text)
 # B-097 / B-098 service-only inventory (NOT authenticated RPC allowlist entries).
 # ACL/config asserted by the B-097 probe in scripts/check-function-privileges.sh.
 # service-only: app.b097_vendor_done_view(text,boolean)
