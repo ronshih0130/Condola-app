@@ -15,7 +15,7 @@ import { createLease,type LeaseInput } from "./domain";
 import { createLeaseFromForm } from "./lease-form";
 import { buildStoredConsent } from "./consent";
 import { useEmailBinding as setEmailBinding } from "./mail";
-import { readCreateSigningDelivery,readInviteFailureTurns,retryCreateSigningMail } from "./esign/create-signing-state";
+import { readCreateSigningBannerState,readCreateSigningDelivery,readInviteFailureTurns,retryCreateSigningMail } from "./esign/create-signing-state";
 import { todayMineRows, todayRowHref } from "../lib/b3-today";
 import { signingFailure } from "./esign/failure-v3";
 import { sendSigning3 } from "./esign/send3";
@@ -711,8 +711,10 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
       const a=await target(),b=await target(),tenant1=await contact(),tenant2=await contact();
       const owner=(await query<{id:string;email:string}>(`INSERT INTO contacts(org_id,is_owner,display_name,email,locale)
         VALUES($1,true,'Synthetic owner',$2,'zh-TW') RETURNING id,email::text`,[ORG_ID,`${randomUUID()}@example.invalid`])).rows[0];
-      for(const property of [a.property,b.property])
-        await query("INSERT INTO property_owners(org_id,property_id,owner_contact_id) VALUES($1,$2,$3)",[ORG_ID,property,owner.id]);
+      const originalOwner=(await query<{id:string}>(`INSERT INTO contacts(org_id,is_owner,display_name,email,locale)
+        VALUES($1,true,'Synthetic original owner',$2,'zh-TW') RETURNING id`,[ORG_ID,`${randomUUID()}@example.invalid`])).rows[0];
+      await query("INSERT INTO property_owners(org_id,property_id,owner_contact_id) VALUES($1,$2,$3),($1,$4,$5)",
+        [ORG_ID,a.property,owner.id,b.property,originalOwner.id]);
       const firstBefore=recipients.length;
       const first=await createLease(staff,await input(a.id,tenant1.id,[],"owner_tenant"));
       const ownerInvite=await invitation(owner.id);
@@ -752,18 +754,59 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
         assert.equal(rows[0].version_id,null);
         assert.equal(rows[0].outcome,"unavailable");
         assert.ok(rows[0].started_at && rows[0].settled_at);
-        // The known owner conflict must refuse before phase 1 makes a fresh tenant invitation.
+        // The post-commit owner conflict must refuse before phase 1 makes a fresh tenant invitation.
         assert.equal(await invitation(tenant2.id),undefined);
+        assert.equal(await readCreateSigningBannerState(staff,leaseId),"unavailable");
+        assert.equal((await esignFlowV3.view(staff,leaseId)).mode,"none");
+        assert.equal((await esignFlowV3.sendForm(staff,leaseId)).onlineSendBlocked,false);
+        const counts=(await query(`WITH invites AS (
+          SELECT id FROM invitations WHERE org_id=$1 AND lease_id=$2
+        ), events AS (
+          SELECT id FROM app.b028_notification_events WHERE org_id=$1 AND source_table='invitations'
+            AND source_id IN (SELECT id FROM invites)
+        )
+        SELECT
+          (SELECT count(*)::int FROM events) AS events,
+          (SELECT count(*)::int FROM app.b028_delivery_attempts WHERE org_id=$1
+            AND (source_id IN (SELECT id FROM invites) OR source_id IN (SELECT id FROM events))) AS attempts,
+          (SELECT count(*)::int FROM deliveries d JOIN notifications n ON n.org_id=d.org_id AND n.id=d.notification_id
+            WHERE n.org_id=$1 AND n.lease_id=$2) AS outbox,
+          (SELECT count(*)::int FROM invites) AS invites`,[ORG_ID,leaseId])).rows[0];
+        assert.deepEqual(counts,{events:0,attempts:0,outbox:0,invites:0});
         // Compare entire canonical row contents without printing any invitation data.
         assert.ok((await firstSnapshot())===firstRows,"lease 1 rows changed during refused create");
       };
-      await t.test("1: lease 2 kept, unavailable, no signing/delivery/mail and lease 1 byte-identical",async()=>{
+      await t.test("1: ownership changes after lease commit; lease 2 kept, frame 4, no signing/delivery/mail and lease 1 byte-identical",async t=>{
         const before=attempts;
-        second=await createLease(staff,data);
+        const outboxCounts=async()=>(await query(`SELECT
+          (SELECT count(*)::int FROM app.b028_notification_events WHERE org_id=$1) AS events,
+          (SELECT count(*)::int FROM app.b028_delivery_attempts WHERE org_id=$1) AS attempts,
+          (SELECT count(*)::int FROM app.mgt172_invite_delivery WHERE org_id=$1) AS deliveries,
+          (SELECT count(*)::int FROM notifications WHERE org_id=$1) AS notices`,[ORG_ID])).rows[0];
+        const beforeOutbox=await outboxCounts();
+        // Let the actual lease transaction commit first. A second connection
+        // then updates ownership before the create-signing adapter can read it.
+        const originalQuery=Client.prototype.query;
+        const leaseConnections=new Set<Client>();
+        let changed=false;
+        const spy=t.mock.method(Client.prototype,"query",(async function(this:Client,sql:string,params?:unknown[]){
+          const result=await (originalQuery as (this:Client,s:string,p?:unknown[])=>Promise<unknown>).call(this,sql,params);
+          if(sql.includes("INSERT INTO app.mgt172_create_signing") && params?.[2]===requestId) leaseConnections.add(this);
+          if(sql==="COMMIT" && leaseConnections.has(this) && !changed) {
+            assert.equal((await secondLeaseRows()).length,1,"lease must be visible on a separate connection");
+            assert.equal((await query("UPDATE property_owners SET owner_contact_id=$4 WHERE org_id=$1 AND property_id=$2 AND owner_contact_id=$3",
+              [ORG_ID,b.property,originalOwner.id,owner.id])).rowCount,1);
+            changed=true;
+          }
+          return result;
+        }) as Client["query"]);
+        try { second=await createLease(staff,data); } finally { spy.mock.restore(); }
+        assert.equal(changed,true,"concurrent ownership change ran after lease commit");
         assert.equal(second.reused,false);
         assert.deepEqual(state(second),{state:"unavailable"});
         assert.deepEqual(await secondLeaseRows(),[{id:second.leaseId}]);
         assert.equal(attempts,before);
+        assert.deepEqual(await outboxCounts(),beforeOutbox);
         await assertRefused(second.leaseId);
       });
       await t.test("2: accept the original owner invitation, then ordinary send3 succeeds and mails lease 2 tenant once",async t=>{

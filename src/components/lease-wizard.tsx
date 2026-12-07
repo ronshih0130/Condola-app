@@ -276,7 +276,8 @@ export function LeaseWizard({
     slowTimer.current = null;
     setSlowSubmit(false);
     const timer = window.setTimeout(() => {
-      if (wizardSigningOn && !state.signing) router.push(state.leaseHref! + "&tab=sign");
+      // CoS 12/07: a committed create with no signing version lands on frame 4.
+      if (wizardSigningOn && (!state.signing || (state.signing.state === "unavailable" && !state.signing.versionId))) router.push(state.leaseHref! + "&tab=sign");
       else router.push(state.leaseHref!);
     }, 2_000);
     return () => window.clearTimeout(timer);
