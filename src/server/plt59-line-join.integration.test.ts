@@ -228,6 +228,14 @@ for (const unlink of ["org unlink", "global unlink"] as const) test(`PLT-59: no-
  await noReturningSession(response, user);
  await unchangedMintedEmails(login.id, fixture);
 });
+test("PLT-59: no-email tenant's LINE link does not sign them in to another org", async () => {
+ const fixture = await mintedWizard(), { user } = fixture;
+ await joinedForRelogin(user);
+ const other = await parsed(await handlers.flows(req("/api/line/flows", { purpose: "login", orgId: ORG2_ID, persona: "tenant" })), 201);
+ const response = await handlers.session(req("/api/line/session", { flow: other.flow, idToken: jwt() }));
+ assert.deepEqual(await parsed(response), { action: "account_required" });
+ await noReturningSession(response, user);
+});
 for (const guard of ["personal MFA", "org-required MFA", "lockout"] as const) test(`PLT-59: no-email tenant LINE sign-in still enforces ${guard}`, async () => {
  const { user, email } = await mintedWizard(), login = await joinedForRelogin(user);
  if (guard === "personal MFA") await db.query("INSERT INTO user_mfa(user_id,enabled,totp_secret) VALUES($1,true,$2)", [user, "JBSWY3DPEHPK3PXP"]);
