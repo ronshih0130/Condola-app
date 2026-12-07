@@ -393,9 +393,10 @@ test("MGT-136-AC3 flag ON: a non-admin is still sent to the no-permission page b
   assert.match(on.html, /&quot;query&quot;:\{&quot;item&quot;:&quot;unit&quot;\}/);
   assert.doesNotMatch(on.html, /audit-filters|data-test="rows"|i_audit_mask_note/);
   assert.deepEqual(on.trace, ["consent"], "no legacy read before the v3 section");
-  // Only this page links the stylesheet; the crumb is the frame's 「設定 › 操作紀錄」 (brand_v3 navigation, admin only).
+  // Only the company log page and bill history panel link the stylesheet; the crumb is the frame's 「設定 › 操作紀錄」 (brand_v3 navigation, admin only).
   const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]);
-  assert.deepEqual(walk("src").filter(f => /\.tsx?$/.test(f) && !/\.test\./.test(f) && read(f).includes("settings-audit.css")), [FILE]);
+  // Spec-Change: MGT-136-AC1 bill 看紀錄 (hub #336)
+  assert.deepEqual(walk("src").filter(f => /\.tsx?$/.test(f) && !/\.test\./.test(f) && read(f).includes("settings-audit.css")), [FILE, "src/components/v3/m/money/bill-history.tsx"]);
   assert.deepEqual(crumbFor("/m/audit", staff("admin")), ["設定", "操作紀錄"]);
   assert.equal(crumbFor("/m/audit", staff("manager")).includes("操作紀錄"), false);
 });

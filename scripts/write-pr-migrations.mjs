@@ -22,6 +22,10 @@ const added = {
     addOnly: true,
     reason: "B-074 A3 / MGT-143-AC3: one new private request-receipt table (RLS on, no client grants), two new SECURITY DEFINER receipt functions (EXECUTE to authenticated and service_role, called inside the staff createTicket transaction) and the new flag photo_repair_v1 seeded OFF with ON CONFLICT DO NOTHING. No existing object, grant, policy or data changes; no outbound.",
   },
+  "supabase/migrations/20261215100000_j32_bill_history.sql": {
+    addOnly: false,
+    reason: "MGT-136-AC1 (hub #336): replaces record history gateway and bill audit readiness, adds service-only batch marks. No table, policy, seed, flag activation or data change; no outbound.",
+  },
   "supabase/migrations/20261215090000_j32_c_deposit.sql": {
     addOnly: false,
     reason: "J3.2 C / MGT-169-AC6: sourced deposit receipts, private invoice decisions, deferred paid/reversal guard, shared B-011 receipt core and effective flag preflight. MGT-170 readiness false; no flag changes or outbound.",

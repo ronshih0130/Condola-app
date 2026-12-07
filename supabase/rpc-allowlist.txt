@@ -103,6 +103,8 @@ public.resolve_deposit_rule(p_org uuid, p_property uuid, p_on date)
 # B-076 S3 service-only inventory (NOT an authenticated RPC allowlist entry).
 # ACL/config asserted by the B-076 probe in scripts/check-function-privileges.sh.
 # service-only: app.b076_record_history(uuid,uuid,text,uuid,text,uuid,bigint,integer)
+# J3.2 / MGT-136-AC1 (hub #336): service-only invoice history signal, scoped to the selected org and effective stmt.view.
+# service-only: app.j32_bill_history_marks(uuid,uuid,text,uuid,uuid[])
 
 # B-110 service-only inventory (NOT authenticated RPC allowlist entries).
 # ACL/config asserted by the B-110 probe in scripts/check-function-privileges.sh.
