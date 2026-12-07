@@ -375,3 +375,23 @@ test("S2c round 2: action redirect and notFound are not converted to failed rows
     await assert.rejects(submitFullBillView(initial, async () => { throw thrown; }), error => error === thrown);
   }
 });
+
+test("MGT-170 AC4: deducted electricity is excluded from totals and shown with approved reason",()=>{
+ const row=parseFullBillRow(raw(1,"A","Tenant",[
+  part("electricity","deducted_from_deposit",null,{reasonCode:"deducted_from_deposit"}),
+ ],{state:"unsupported",reason:"deducted_from_deposit",totalMinor:null,digest:null}));
+ assert.equal(fullBillCell(row,"electricity").display,"deducted");
+ const html=renderToStaticMarkup(<FullBillsPage view={fullBillView({state:"ready",month:"2030-12",rows:[row]})} locale="zh-TW"/>);
+ assert.match(html,/已用押金扣抵/);
+ assert.doesNotMatch(html,/租約已結束，尚有未列帳的電費/);
+});
+
+test("MGT-170 C7 mixed mid-month rent and deducted electricity keeps rent-only total",()=>{
+ const row=raw(1,"A","Tenant",[part("rent","ready",15000,{periodStart:"2030-12-01",periodEnd:"2030-12-15"}),part("electricity","deducted_from_deposit",null,{reasonCode:"deducted_from_deposit"})],{moveOutDate:"2030-12-15",periodEnd:"2030-12-15"});
+ const v=view([row]);assert.equal(v.counted.totalMinor,NT(15000));assert.equal(v.counted.byKind.electricity,null);
+ const html=page([row]);assert.match(html,/已用押金扣抵/);assert.match(html,/data-kind="electricity" data-cell="deducted"/);assert.match(html,/12\/15 退租/);assert.match(html,/data-testid="bills-row-total">NT\$15,000/);
+});
+test("MGT-170 A3b ineligible period uses existing neutral confirmation reason",()=>{
+ const row=raw(1,"A","Tenant",[part("electricity","pending_confirmation",null,{reasonCode:"electricity_after_lease_end"})],{state:"unsupported",reason:"electricity_changed",totalMinor:null,digest:null});
+ const html=page([row]);assert.match(html,/電費資料已更改，待確認/);assert.doesNotMatch(html,/請在退租結算處理/);
+});

@@ -28,7 +28,7 @@ function compile(path: string, mocks: Record<string, unknown>) {
   return exports;
 }
 
-function wizard(mode: "" | "new" | "existing") {
+function wizard(mode: "" | "new" | "existing", whole = false) {
   let stateIndex = 0;
   const { PropertyWizard } = compile("./property-wizard.tsx", {
     "@/server/actions": { actionCreateProperty: () => assert.fail("no submit during render") },
@@ -36,7 +36,7 @@ function wizard(mode: "" | "new" | "existing") {
       ...React,
       useState: (initial: unknown) => {
         stateIndex++;
-        return [stateIndex === 2 ? mode : stateIndex === 3 && mode === "existing" ? "fixture-owner" : initial, () => {}];
+        return [stateIndex === 2 ? mode : stateIndex === 3 && mode === "existing" ? "fixture-owner" : whole && stateIndex === 4 ? "whole_unit" : whole && stateIndex === 19 ? [{ label: "整層", type: "whole_home", rent: "", opening: "" }] : initial, () => {}];
       },
     },
   }) as { PropertyWizard: typeof import("./property-wizard").PropertyWizard };
@@ -96,5 +96,49 @@ test("MGT-112: add-property entry shows the existing working text when its Link 
     } else {
       assert.equal(entry, "新增物件");
     }
+  }
+});
+
+test("UX 12/07: property wizard prefilled whole-unit label has no matching placeholder", () => {
+  for (const whole of [false, true]) {
+    const html = wizard("new", whole);
+    if (whole) assert.match(html, /data-testid="whole-unit-name"[^>]*value="整層"/);
+    for (const [field] of html.matchAll(/<(?:input|textarea)\b[^>]*>/g)) {
+      const ph = /placeholder="([^"]*)"/.exec(field)?.[1];
+      const value = /value="([^"]*)"/.exec(field)?.[1];
+      if (ph !== undefined) assert.notEqual(ph, value, field);
+    }
+  }
+});
+
+test("UX 12/07: step 4 rejects unselected split and renders the existing field error", () => {
+  let index = 0;
+  const states: unknown[] = [4, "existing", "fixture-owner", "by_room", "", "", "Synthetic", "台北市", "", "測試路", "1", "", "", "+886", "", "3F", "3F", "", [{ label: "A", type: "suite", rent: "12000", opening: "" }], [], "", true, false];
+  const { PropertyWizard } = compile("./property-wizard.tsx", {
+    "@/server/actions": { actionCreateProperty: () => assert.fail("no submit") },
+    "./submit-token": { useMountSubmitToken: () => "fixture-submit" },
+    "./locale": { useT: () => makeT("zh-TW"), useLocale: () => "zh-TW" },
+    react: { ...React, useActionState: () => [{ error: "" }, () => assert.fail("no submit")], useEffect: () => {},
+      useMemo: (fn: () => unknown) => fn(), useRef: (initial: unknown) => ({ current: initial }),
+      useState: (initial: unknown) => { const i = index++; return [i in states ? states[i] : initial, (next: unknown) => { states[i] = next; }]; },
+    },
+  }) as { PropertyWizard: typeof import("./property-wizard").PropertyWizard };
+  const render = () => { index = 0; return PropertyWizard({ owners: [{ id: "fixture-owner", name: "Synthetic" }] }); };
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "HTMLButtonElement");
+  class SubmitButton { dataset = { testid: "submit-property" }; }
+  Object.defineProperty(globalThis, "HTMLButtonElement", { value: SubmitButton, configurable: true });
+  try {
+    let prevented = false;
+    const submit = () => render().props.onSubmit({ nativeEvent: { submitter: new SubmitButton() }, preventDefault: () => { prevented = true; } });
+    submit();
+    assert.equal(prevented, true);
+    const html = renderToStaticMarkup(render());
+    assert.match(html, /分攤方式未完成，請確認後再繼續。/);
+    assert.match(html, /<select[^>]*data-testid="property-split"[^>]*aria-invalid="true"/);
+    states[4] = "owner"; states[20] = ""; prevented = false;
+    submit(); assert.equal(prevented, false, "owner pays is an explicit valid selection");
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, "HTMLButtonElement", descriptor);
+    else Reflect.deleteProperty(globalThis, "HTMLButtonElement");
   }
 });

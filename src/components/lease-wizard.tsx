@@ -3,6 +3,9 @@
 import { useActionState, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { dictionary } from "@/i18n";
+import { formatDate } from "@/server/format";
+import { taipeiToday } from "@/server/money";
 import { errorText } from "@/i18n/errors";
 import { confirmDeposit, confirmSpace, confirmSpaceFromSnapshot, depositMonthsOnHalfStep, formatMajor, nextSpaceSnapshot, twdRentIsWhole } from "@/lease-confirm";
 import { actionCreateLease, type ActionState } from "@/server/actions";
@@ -60,6 +63,7 @@ export function LeaseWizard({
   callingCode = "+886",
   billingEnabled = false,
   renewal,
+  initialRoomId,
 }: {
   rooms: RoomOption[];
   tenants: TenantOption[];
@@ -68,6 +72,7 @@ export function LeaseWizard({
   callingCode?: string;
   billingEnabled?: boolean;
   renewal?: LeaseWizardRenewal;
+  initialRoomId?: string;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -101,8 +106,10 @@ export function LeaseWizard({
     t("s_642b1c1"),
   ];
   const [step, setStep] = useState(1);
-  const [roomId, setRoomId] = useState("");
-  const [space, setSpace] = useState<RoomOption | null>(null);
+  // Only accept a target present in the session-scoped, non-archived options.
+  const initialRoom = rooms.find(item => item.id === initialRoomId) ?? null;
+  const [roomId, setRoomId] = useState(initialRoom?.id ?? "");
+  const [space, setSpace] = useState<RoomOption | null>(initialRoom);
   const [tenantMode, setTenantMode] = useState<"new" | "existing">("new");
   const [tenantContactId, setTenantContactId] = useState("");
   const [tenantQuery, setTenantQuery] = useState("");
@@ -159,6 +166,10 @@ export function LeaseWizard({
   const depositOver = depositState === "reason";
   const depositBlocked = depositState === "block" || (depositOver && depositReason.trim() === "") || (step >= 4 && (!depositPolicy || policyLoading));
   const termEnd = leaseTermEnd(start, months);
+  // Match leaseInputFromForm defaults when the optional term fields were left blank.
+  const confirmStart = start || (step === 8 ? taipeiToday() : "");
+  const confirmEnd = leaseTermEnd(confirmStart, months);
+  const confirmMonths = Number.isFinite(Number(months)) && Number(months) > 0 ? Number(months) : 12;
   const firstCopy = firstPeriodCopy(locale);
   const firstPeriod = useMemo(() => {
     if (!billingEnabled || !amountOk(rent) || !termEnd) return null;
@@ -445,7 +456,7 @@ export function LeaseWizard({
                 id="tenant-search"
                 className="inp"
                 data-testid="tenant-search"
-                placeholder={t("i_tenant_search")}
+                placeholder={tenantQuery ? undefined : t("i_tenant_search")}
                 readOnly={locked}
                 value={tenantQuery}
                 role="combobox"
@@ -497,7 +508,7 @@ export function LeaseWizard({
               <div className="grid2">
                 <div className="fg">
                   <label className="f">{t("s_0c5acea")}</label>
-                  <input className="inp" data-testid="tenant-name" placeholder={t("i_ph_tenant")} value={tenant} onChange={(event) => { setTenant(event.target.value); setTenantError(false); }} />
+                  <input className="inp" data-testid="tenant-name" placeholder={tenant ? undefined : t("i_ph_tenant")} value={tenant} onChange={(event) => { setTenant(event.target.value); setTenantError(false); }} />
                   {tenantError ? <p className="hint" data-testid="tenant-name-error">{t("i_step_incomplete", { field: t("s_0c5acea") })}</p> : null}
                 </div>
                 <div className="fg">
@@ -509,7 +520,7 @@ export function LeaseWizard({
               {showLine ? (
                 <div className="fg" data-demo-line="true">
                   <label className="f">{t("lease_line_id")}</label>
-                  <input className="inp" data-testid="tenant-line" placeholder={t("lease_ph_line")} value={lineId} onChange={(event) => setLineId(event.target.value)} />
+                  <input className="inp" data-testid="tenant-line" placeholder={lineId ? undefined : t("lease_ph_line")} value={lineId} onChange={(event) => setLineId(event.target.value)} />
                 </div>
               ) : null}
               <div className="fg">
@@ -518,7 +529,7 @@ export function LeaseWizard({
                   className="inp"
                   name="tenantEmail"
                   data-testid="tenant-email"
-                  placeholder={t("i_ph_email")}
+                  placeholder={tenantEmail ? undefined : t("i_ph_email")}
                   value={tenantEmail}
                   onChange={(event) => noteTenantEmail(event.target.value)}
                   onBlur={(event) => setDuplicateTenant(tenantByEmail(tenants, event.target.value))}
@@ -545,11 +556,11 @@ export function LeaseWizard({
             </div>
             <div className="fg">
               <label className="f">{t("s_02229b6")}</label>
-              <input className="inp" data-testid="term-months" inputMode="numeric" placeholder={t("i_ph_term")} readOnly={locked} value={months} onChange={(event) => setMonths(event.target.value)} />
+              <input className="inp" data-testid="term-months" inputMode="numeric" placeholder={months ? undefined : t("i_ph_term")} readOnly={locked} value={months} onChange={(event) => setMonths(event.target.value)} />
             </div>
             <div className="fg">
               <label className="f">{t("i_base_rent")}</label>
-              <input className="inp" data-testid="rent" inputMode="decimal" placeholder={t("i_ph_rent")} readOnly={locked} value={rent} onChange={(event) => { setRent(event.target.value); setRentError(false); }} />
+              <input className="inp" data-testid="rent" inputMode="decimal" placeholder={rent ? undefined : t("i_ph_rent")} readOnly={locked} value={rent} onChange={(event) => { setRent(event.target.value); setRentError(false); }} />
               {rentError ? <p className="hint" data-testid="rent-error">{t("i_step_incomplete", { field: t("i_base_rent") })}</p> : null}
               <div className="hint">{t("s_759b7ba")}</div>
               {room ? <div className="hint">{t("i_base_hint", { amount: money(room.baseRentMinor / 100, currency, locale) })}</div> : null}
@@ -563,7 +574,7 @@ export function LeaseWizard({
         <div className="card pad" style={{ maxWidth: 760 }}>
           <div className="fg">
             <label className="f">{t("s_8ed103e")}</label>
-            <input className="inp" data-testid="deposit-months" inputMode="decimal" placeholder={t("i_ph_dep")} readOnly={locked} value={depositMonths} onChange={(event) => { setDepositMonths(event.target.value); setDepositError(false); }} />
+            <input className="inp" data-testid="deposit-months" inputMode="decimal" readOnly={locked} value={depositMonths} onChange={(event) => { setDepositMonths(event.target.value); setDepositError(false); }} />
             {depositError ? (
               <p className="hint" data-testid="deposit-error">
                 {depositError === "step" ? t("i_deposit_half_step") : t("i_step_incomplete", { field: t("s_8ed103e") })}
@@ -580,7 +591,7 @@ export function LeaseWizard({
               <textarea
                 className="inp"
                 data-testid="deposit-reason"
-                placeholder={t("lease_ph_deposit_reason")}
+                placeholder={depositReason ? undefined : t("lease_ph_deposit_reason")}
                 readOnly={locked}
                 value={depositReason}
                 onChange={(event) => setDepositReason(event.target.value)}
@@ -593,7 +604,7 @@ export function LeaseWizard({
         <div className="card pad" style={{ maxWidth: 760 }}>
           <div className="fg">
             <label className="f">{t("s_aa47e23")}</label>
-            <input className="inp" data-testid="due-day" inputMode="numeric" placeholder={t("i_ph_due")} readOnly={locked} value={dueDay} onChange={(event) => { setDueDay(event.target.value); setDueError(false); }} />
+            <input className="inp" data-testid="due-day" inputMode="numeric" readOnly={locked} value={dueDay} onChange={(event) => { setDueDay(event.target.value); setDueError(false); }} />
             {dueError ? <p className="hint" data-testid="due-error">{t("i_step_incomplete", { field: t("s_aa47e23") })}</p> : null}
           </div>
           <p className="hint">{t("s_c6a6031")}</p>
@@ -668,6 +679,11 @@ export function LeaseWizard({
                 <td>{t("s_74f19b0")}</td>
                 <td data-testid="lease-confirm-tenant">{tenant}</td>
               </tr>
+              <tr><td>{t("s_28aabc4")}</td><td>{formatDate(confirmStart, locale, "gregorian", dictionary(locale))}</td></tr>
+              <tr><td>{t("i_end_date")}</td><td>{formatDate(confirmEnd, locale, "gregorian", dictionary(locale))}</td></tr>
+              <tr><td>{t("s_02229b6")}</td><td>{confirmMonths}</td></tr>
+              <tr><td>{t("s_aa47e23")}</td><td>{dueDay}</td></tr>
+              <tr><td>{t("i_template_lang")}</td><td>{t(bilingual ? "s_ba81c1a" : templateLang === "en" ? "i_template_en" : "i_template_zh")}</td></tr>
               <tr>
                 <td>{t("i_rent_label")}</td>
                 <td data-testid="lease-confirm-rent">{money(Number(rent), summary?.currency ?? currency, locale)}</td>

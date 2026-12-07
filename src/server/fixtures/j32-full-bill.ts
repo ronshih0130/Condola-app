@@ -15,7 +15,7 @@ async function assertTestClone(db: Client) {
   if (rows[0]?.name !== name) throw new Error("J3.2 fixtures require a disposable cloned test database");
 }
 
-/** Test clone only: stands in for the later MGT-170 and bill-level 看紀錄 (MGT-136-AC1) PRs. */
+/** Test clone only: explicitly override readiness to exercise the ON-preflight refusals and later bill-audit gate. */
 export async function setFullBillReadinessForTest(db: Client, ready: boolean, opts: { billAudit?: boolean } = {}) {
   await assertTestClone(db);
   const billAudit = opts.billAudit ?? ready;
@@ -25,20 +25,24 @@ export async function setFullBillReadinessForTest(db: Client, ready: boolean, op
   }
 }
 
-export async function enableFullBillForTest(db: Client, orgId: string) {
+export async function enableFullBillForTest(db: Client, orgId: string, additionalOrgIds: readonly string[] = []) {
   await setFullBillReadinessForTest(db, true);
-  const actor = orgId === ORG2_ID ? USERS.coastAdmin : USERS.admin;
-  // B-135b property override fixture, only for unresolved active leases.
-  const properties = await db.query<{ id: string }>(`SELECT DISTINCT l.property_id::text id FROM leases l
-    LEFT JOIN LATERAL app.b135_resolve_custodian(l.org_id,l.property_id,clock_timestamp()) r ON true
-    WHERE l.org_id=$1 AND l.status='active' AND r.custodian IS NULL`, [orgId]);
-  for (const { id } of properties.rows) {
-    await db.query(`INSERT INTO app.b135_property_custodian_versions(org_id,property_id,custodian,recorded_by,request_id)
-      VALUES($1,$2,'company',$3,$4)`, [orgId, id, actor, randomUUID()]);
+  const orgIds = [...new Set([orgId, ...additionalOrgIds])];
+  for (const id of orgIds) {
+    const actor = id === ORG2_ID ? USERS.coastAdmin : USERS.admin;
+    // B-135b property override fixture, only for unresolved active leases.
+    const properties = await db.query<{ id: string }>(`SELECT DISTINCT l.property_id::text id FROM leases l
+      LEFT JOIN LATERAL app.b135_resolve_custodian(l.org_id,l.property_id,clock_timestamp()) r ON true
+      WHERE l.org_id=$1 AND l.status='active' AND r.custodian IS NULL`, [id]);
+    for (const { id: propertyId } of properties.rows) {
+      await db.query(`INSERT INTO app.b135_property_custodian_versions(org_id,property_id,custodian,recorded_by,request_id)
+        VALUES($1,$2,'company',$3,$4)`, [id, propertyId, actor, randomUUID()]);
+    }
   }
+  // Keep all requested orgs on the same allowlist; deposit must be effective before full bill.
   for (const key of ["deposit_settlement", "full_bill_v1"]) {
-    await db.query("UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text)) WHERE key=$1", [key, orgId]);
-    await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [orgId, key]);
+    await db.query("UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',to_jsonb($2::text[])) WHERE key=$1", [key, orgIds]);
+    await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=ANY($1::uuid[])", [orgIds, key]);
   }
 }
 
@@ -49,5 +53,6 @@ export async function reconcileUnbilledElectricityForTest(db: Client, orgId: str
   await db.query(`SELECT app.j32_electricity_withdraw(g.id,'released',$2)
     FROM app.j32_electricity_registrations g WHERE g.org_id=$1
     AND NOT EXISTS (SELECT 1 FROM invoice_lines il WHERE il.org_id=g.org_id AND il.allocation_line_id=g.allocation_line_id)
+    AND NOT app.j32_allocation_deducted(g.org_id,g.allocation_line_id)
     AND NOT EXISTS (SELECT 1 FROM app.j32_electricity_withdrawals w WHERE w.org_id=g.org_id AND w.registration_id=g.id)`, [orgId, actor]);
 }

@@ -1,3 +1,4 @@
+import { propertyOccupancySql } from "./property-occupancy";
 import { ownerPropertyScope, ownerStatementScope } from "./owner-scope";
 import { effectiveReadOptions, guardEffectiveSession, withEffectiveReadAuthority } from "@/server/b017-custom-role-governance";
 import { customRolesAdmitted, customRolesEnabledOn, customAuthorityAllowsOn, requireEffectivePerm, maskContactFields, resolveCustomRoleSession } from "./b017-custom-role-governance";
@@ -246,24 +247,10 @@ type PropertyListRow = {
 
 const PROPERTY_LIST_SQL = `SELECT p.id::text, p.name, coalesce(p.address_display,'') AS address_display, p.currency,
               p.default_rental_mode::text AS rental_mode,
-              (
-                (SELECT count(*) FROM rooms r JOIN units u ON u.id = r.unit_id
-                  WHERE u.property_id = p.id AND r.archived_at IS NULL AND u.archived_at IS NULL AND u.rental_mode = 'by_room')
-                + (SELECT count(*) FROM units u
-                    WHERE u.property_id = p.id AND u.archived_at IS NULL AND u.rental_mode = 'whole_unit')
-              )::text AS rooms,
-              (
-                (SELECT count(DISTINCT l.target_room_id) FROM leases l
-                   JOIN rooms r ON r.id = l.target_room_id
-                   JOIN units u ON u.id = r.unit_id
-                  WHERE l.property_id = p.id AND l.status IN ('pending_signature','active') AND u.rental_mode = 'by_room')
-                + (SELECT count(DISTINCT l.target_unit_id) FROM leases l
-                    JOIN units u ON u.id = l.target_unit_id
-                   WHERE l.property_id = p.id AND l.status IN ('pending_signature','active') AND u.rental_mode = 'whole_unit')
-              )::text AS occupied,
+              occupancy.rooms::text AS rooms, occupancy.occupied::text AS occupied,
               (SELECT c.display_name FROM property_owners po JOIN contacts c ON c.id = po.owner_contact_id
                 WHERE po.property_id = p.id AND po.is_primary LIMIT 1) AS owner_name
-         FROM properties p
+         FROM properties p CROSS JOIN LATERAL (${propertyOccupancySql("p.org_id", "p.id")}) occupancy
         WHERE p.org_id = $1 AND p.archived_at IS NULL
           ${propertySearchSql()}
         ORDER BY p.created_at, p.id`;

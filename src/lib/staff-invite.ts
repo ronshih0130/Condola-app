@@ -15,7 +15,7 @@ export const staffInviteHeaders: Record<string, string> = {
   "X-Content-Type-Options": "nosniff",
 };
 
-/** Open the existing lease wizard without preselecting a space. */
-export function leaseWizardPath() {
-  return "/m/leases/new";
+/** MGT-171: carry a room-scoped entry into the wizard. */
+export function leaseWizardPath(roomId?: string) {
+  return roomId ? `/m/leases/new?roomId=${encodeURIComponent(roomId)}` : "/m/leases/new";
 }
