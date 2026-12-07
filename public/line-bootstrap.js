@@ -26,25 +26,61 @@ function handoffReturnPath(persona, value) {
 
 /** PLT-34-AC4 neutral startup. The reviewed SDK bundle must export its instance from the same-origin asset.
  * No token in URLs/storage; primary redirects are left entirely to the SDK. */
+const lineRedirectKeys = ["code", "state", "liffClientId", "liffRedirectUri", "error", "error_description", "friendship_status_changed"];
+const lineRetryKey = "condola-line-entry-retry";
+function stripLineRedirectParams(url) {
+ for (const key of [...url.searchParams.keys()]) {
+  if (lineRedirectKeys.includes(key) || key.startsWith("liff.")) url.searchParams.delete(key);
+ }
+ return url;
+}
+function entryLoginRedirect(config, restored) {
+ const clean = stripLineRedirectParams(new URL(restored.href));
+ return location.origin + (config.alias ? location.pathname : "/liff") + clean.search;
+}
+function claimLineRetry() {
+ try {
+  const now = Date.now(), previous = Number(sessionStorage.getItem(lineRetryKey));
+  if (Number.isFinite(previous) && previous > 0 && now >= previous && now - previous < 300000) return false;
+  sessionStorage.setItem(lineRetryKey, String(now));
+  return true;
+ } catch { return false; }
+}
+function clearLineRetry() {
+ try { sessionStorage.removeItem(lineRetryKey); } catch { /* Storage can be unavailable. */ }
+}
+function failUnifiedEntry(config) {
+ const panel = document.getElementById("line-panel");
+ if (panel && typeof config.fallbackPanel === "string") panel.innerHTML = config.fallbackPanel;
+ return null;
+}
+class LineSdkStartupError extends Error {}
 async function runUnifiedEntry(config, sdk) {
- await sdk.init({ liffId: config.liffId });
+ try { await sdk.init({ liffId: config.liffId }); }
+ catch { throw new LineSdkStartupError(); }
  if (config.externalStaff) {
   if (sdk.isInClient()) sdk.openWindow({ url: location.origin + "/m", external: true });
   else location.assign("/m");
   return null;
  }
  const restored = new URL(location.href);
- if (restored.searchParams.has("liff.state")) return null;
+ if (restored.searchParams.has("liff.state")) return failUnifiedEntry(config);
  if (!sdk.isLoggedIn() && !restored.searchParams.has("flow") && restored.searchParams.get("mode") !== "manage") {
-  sdk.login({ redirectUri: location.origin + (config.alias ? location.pathname : "/liff") + restored.search });
+  sdk.login({ redirectUri: entryLoginRedirect(config, restored) });
   return null;
  }
  const response = await fetch("/api/line/entry", { method: "POST", credentials: "same-origin", cache: "no-store",
   headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: restored.search, csrf: config.recoveredProof && !restored.searchParams.has("flow") ? "" : config.csrf, idToken: sdk.isLoggedIn() ? sdk.getIDToken() || "" : "", ...(config.alias ? { alias: config.alias } : {}) }) });
  if (!response.ok) {
+  const error = response.status === 401 ? (await response.json().catch(() => null))?.error : null;
+  if (error === "invalid_line_token" && sdk.isLoggedIn() && !restored.searchParams.has("flow") && claimLineRetry()) {
+   sdk.logout();
+   sdk.login({ redirectUri: entryLoginRedirect(config, restored) });
+   return null;
+  }
   if (response.status === 401 && restored.searchParams.get("mode") === "manage"
       && (restored.searchParams.get("portal") ?? config.alias) === "tenant"
-      && (await response.json().catch(() => null))?.error === "reauth_required") {
+      && error === "reauth_required") {
    const panel = document.getElementById("line-panel");
    if (panel && config.reauthCopy) {
     // The entry server has validated the selectors. Keep only app routing parameters, never SDK state.
@@ -57,17 +93,19 @@ async function runUnifiedEntry(config, sdk) {
     login.className = "line-primary";
     login.href = "/login?next=" + encodeURIComponent("/liff?" + params);
     panel.replaceChildren(message, login);
+    return null;
    }
   }
-  return null;
+  return failUnifiedEntry(config);
  }
  const result = await response.json();
  if (result.kind === "vendor_job") {
-  if (/^\/v\/[A-Za-z0-9_-]{43,497}$/.test(result.next)) location.assign(result.next);
-  return null;
+  if (/^\/v\/[A-Za-z0-9_-]{43,497}$/.test(result.next)) { clearLineRetry(); location.assign(result.next); return null; }
+  return failUnifiedEntry(config);
  }
- if (result.kind !== "portal" || !["tenant", "owner", "vendor"].includes(result.config?.persona)) return null;
+ if (result.kind !== "portal" || !["tenant", "owner", "vendor"].includes(result.config?.persona)) return failUnifiedEntry(config);
  if (config.alias) {
+  clearLineRetry();
   const params = new URLSearchParams({ portal: result.config.persona });
   if (result.config.flow) params.set("flow", result.config.flow);
   else {
@@ -79,13 +117,14 @@ async function runUnifiedEntry(config, sdk) {
   return null;
  }
  const panel = document.getElementById("line-panel");
- if (!panel || typeof result.panel !== "string" || /<script\b/i.test(result.panel)) return null;
+ if (!panel || typeof result.panel !== "string" || /<script\b/i.test(result.panel)) return failUnifiedEntry(config);
+ clearLineRetry();
  // Same-origin, server-escaped HTML only. Scripts from panels are never executed.
  panel.innerHTML = result.panel;
  return { ...result.config, unified: true };
 }
 function cleanLineAppQuery() {
- const url = new URL(location.href);
+ const url = stripLineRedirectParams(new URL(location.href));
  for (const key of ["portal", "org", "next", "flow", "mode"]) url.searchParams.delete(key);
  history.replaceState(null, "", url.pathname + url.search + url.hash);
 }
@@ -100,6 +139,35 @@ function unifiedRedirect(config) {
  return location.origin + "/liff?" + params;
 }
 
+function failUnifiedLoad(config) {
+ const panel = document.getElementById("line-panel");
+ if (panel && typeof config.loadFailedPanel === "string") {
+  panel.innerHTML = config.loadFailedPanel;
+  const retry = document.getElementById("line-load-retry");
+  const url = stripLineRedirectParams(new URL(location.href));
+  if (retry) retry.href = (["/t/liff", "/o/liff", "/v/liff"].includes(url.pathname) ? url.pathname : "/liff") + url.search;
+ }
+ return null;
+}
+async function recoverUnifiedStartup(config) {
+ try {
+  const resumed = await resumeUnifiedFlow(config);
+  if (resumed) { clearLineRetry(); return { config: resumed, sdk: null }; }
+ } catch { /* SDK unavailable and flow could not resume. */ }
+ return failUnifiedLoad(config);
+}
+async function startUnifiedEntry(config, loadSdk) {
+ let sdk;
+ try { sdk = await loadSdk(); }
+ catch { return recoverUnifiedStartup(config); }
+ try {
+  const resolved = await runUnifiedEntry(config, sdk);
+  return resolved ? { config: resolved, sdk } : null;
+ } catch (error) {
+  if (error instanceof LineSdkStartupError) return recoverUnifiedStartup(config);
+  return failUnifiedEntry(config);
+ }
+}
 (async function () {
   const node = document.getElementById("line-bootstrap");
   if (!node) return;
@@ -107,14 +175,10 @@ function unifiedRedirect(config) {
   try { config = JSON.parse(node.textContent); } catch { return; }
   let sdk = window.liff; // Compatibility endpoints retain their existing SDK adapter.
   if (config.unified) {
-    try {
-      // Deliberately fails closed until the separately approved SDK bundle is supplied. No CDN fallback.
-      sdk = (await import("/line-liff-sdk.js")).default;
-      config = await runUnifiedEntry(config, sdk);
-      if (!config) return;
-    } catch {
-      try { config = await resumeUnifiedFlow(config); sdk = null; if (!config) return; } catch { return; }
-    }
+    // Deliberately fails closed until the separately approved SDK bundle is supplied. No CDN fallback.
+    const started = await startUnifiedEntry(config, async () => (await import("/line-liff-sdk.js")).default);
+    if (!started) return;
+    ({ config, sdk } = started);
   }
   await runLinePortal(config, sdk);
 })();
@@ -390,7 +454,7 @@ function lineLandingAllowed(persona, value) {
  return landings.some(path => value === prefix + encodeURIComponent(path) || (persona !== "vendor" && value === prefix + encodeURIComponent(path) + "&v=3"));
 }
 /** A known flow can retain the existing web OAuth path when the SDK is unavailable.
- * Pending SDK state and bare discovery must stay on the neutral fallback. */
+ * Pending SDK state and bare discovery must not resume as web OAuth. */
 async function resumeUnifiedFlow(config) {
  const url = new URL(location.href);
  if ([...url.searchParams.keys()].some(key => key.startsWith("liff.")) || !/^[\w-]{43}$/.test(url.searchParams.get("flow") || "")) return null;

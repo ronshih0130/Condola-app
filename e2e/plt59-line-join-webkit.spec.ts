@@ -18,9 +18,10 @@ const unavailable = "請重新登入或開啟邀請。";
 const pathOf = (raw: string) => new URL(raw).pathname;
 const api = (path: string) => (r: Response) => r.url().startsWith(origin) && pathOf(r.url()) === path && r.request().method() === "POST";
 
-type SdkMode = "oauth" | "in-client" | "external-clean" | "external-dirty" | "cached-expired" | "cached-valid";
+type SdkMode = "init-failed" | "oauth" | "in-client" | "external-clean" | "external-dirty" | "cached-expired" | "cached-valid";
 type Probe = { scenario: string; finalUrl: string; entryStatus: number | null; entryError: string | null;
   sessionStatus: number | null; sessionError: string | null; documentStatus: number | null;
+  entryAttempts: { status: number; error: string | null }[]; documents: { path: string; status: number }[]; sdkLogout: number; sdkLogin: number;
   lineEntry: boolean; fallbackVisible: boolean; fallbackMessageVisible: boolean; authorizeHits: number; note: string; errorSource: string | null };
 type Evidence = { mode: string; completed: string[]; bugA: boolean | null; probes: Probe[];
   joinHttp: { endpoint: string; status: number; error: string | null }[];
@@ -53,14 +54,21 @@ function sdkModule(mode: SdkMode, sub: string) {
   // leaves the exact synthetic query keys for parseLiffSelectors.
   return `const mode = ${JSON.stringify(mode)};
 const token = ${JSON.stringify(syntheticIdToken(sub, mode === "cached-expired"))};
+const freshToken = ${JSON.stringify(syntheticIdToken(sub, false))};
 const key = "plt59-sdk-completed-" + mode;
+let loggedOut = false;
+function count(action) {
+  const key = "plt59-sdk-" + mode + "-" + action;
+  sessionStorage.setItem(key, String(Number(sessionStorage.getItem(key) || 0) + 1));
+}
 export default {
-  async init() {},
+  async init() { if (mode === "init-failed") throw new Error("Synthetic SDK init failure"); },
   isInClient() { return mode === "in-client"; },
-  isLoggedIn() { return ${cached} || (mode.startsWith("external-") && sessionStorage.getItem(key) === "yes"); },
-  getIDToken() { return this.isLoggedIn() ? token : null; },
+  isLoggedIn() { return !loggedOut && (${cached} || (mode.startsWith("external-") && sessionStorage.getItem(key) === "yes")); },
+  getIDToken() { return this.isLoggedIn() ? (mode === "cached-expired" && sessionStorage.getItem(key) === "yes" ? freshToken : token) : null; },
   login({redirectUri}) {
-    if (!mode.startsWith("external-")) throw new Error("Unexpected SDK login");
+    if (!mode.startsWith("external-") && !(mode === "cached-expired" && loggedOut)) throw new Error("Unexpected SDK login");
+    count("login");
     const url = new URL(redirectUri);
     if (url.origin !== location.origin) throw new Error("Local redirect required");
     sessionStorage.setItem(key, "yes");
@@ -71,7 +79,7 @@ export default {
     location.assign(url.href);
   },
   openWindow({url}) { if (new URL(url).origin !== location.origin) throw new Error("Local navigation required"); location.assign(url); },
-  closeWindow() {}, logout() { sessionStorage.removeItem(key); },
+  closeWindow() {}, logout() { count("logout"); loggedOut = true; sessionStorage.removeItem(key); },
   getContext() { return null; }, getOS() { return "ios"; }
 };`;
 }
@@ -292,8 +300,8 @@ function safeFinalUrl(raw: string) {
   const url = new URL(raw);
   // Re-entry inputs are synthetic non-credential selectors. Do not persist actual
   // invite, flow, callback code, token, session or state values from any app redirect.
-  for (const key of ["flow", "state", "code", "token", "id_token"]) {
-    if (url.searchParams.has(key) && !["x", "y"].includes(url.searchParams.get(key)!)) url.searchParams.set(key, "[redacted]");
+  for (const key of [...url.searchParams.keys()]) {
+    if (key.startsWith("liff.") || ["flow", "state", "code", "token", "id_token", "liffClientId", "liffRedirectUri", "error", "error_description", "friendship_status_changed"].includes(key)) url.searchParams.set(key, "[redacted]");
   }
   if (url.pathname.startsWith("/accept/")) url.pathname = "/accept/[redacted]";
   return url.toString();
@@ -306,16 +314,22 @@ async function errorCode(response: Response | null) {
 }
 
 async function reentry(page: Page, dir: string, name: string, path: string,
-  hits: () => number, note: string, expectEntry: boolean): Promise<Probe> {
+  hits: () => number, note: string, expectEntry: boolean, mode: SdkMode): Promise<Probe> {
   const before = hits();
   let entry: Response | null = null, session: Response | null = null;
+  const attempts: { response: Response; error: Promise<string | null> }[] = [], documents: Probe["documents"] = [];
   const observe = (response: Response) => {
-    if (api("/api/line/entry")(response)) entry = response;
+    if (api("/api/line/entry")(response)) {
+      entry = response;
+      // Capture the first 401 body before the SDK navigates to a fresh document.
+      attempts.push({ response, error: errorCode(response) });
+    }
+    if (response.request().isNavigationRequest() && response.url().startsWith(origin)) documents.push({ path: pathOf(response.url()), status: response.status() });
     if (api("/api/line/session")(response)) session = response;
   };
   page.on("response", observe);
   try {
-    const entryReady = expectEntry ? page.waitForResponse(api("/api/line/entry"), { timeout: 20_000 }).catch(() => null) : null;
+    const entryReady = expectEntry ? page.waitForResponse(r => api("/api/line/entry")(r) && r.ok(), { timeout: 20_000 }).catch(() => null) : null;
     const doc = await page.goto(origin + path, { waitUntil: "commit" });
     await page.waitForLoadState("domcontentloaded");
     if (entryReady) await entryReady;
@@ -329,12 +343,17 @@ async function reentry(page: Page, dir: string, name: string, path: string,
     await shot(page, dir, name);
     const lineEntry = await page.getByRole("link", { name: /LINE/i }).count() > 0 ||
       await page.getByRole("button", { name: /LINE/i }).count() > 0;
-    const entryError = await errorCode(observedEntry), sessionError = await errorCode(session);
-    const errorSource = entryError === "invalid_request" ? "liff-url.ts:55 or :69 (parseLiffSelectors)"
-      : entryError === "invalid_line_token" ? "entry.ts:51 -> login-token.ts:109 (token verification, before session lookup)"
+    const entryError = await (attempts.at(-1)?.error ?? Promise.resolve(null)), sessionError = await errorCode(session);
+    const errorSource = entryError === "invalid_request" ? "liff-url.ts (parseLiffSelectors)"
+      : entryError === "invalid_line_token" ? "entry.ts -> login-token.ts (token verification, before session lookup)"
       : sessionError === "reauth_required" ? "login-link.ts:226 or :231 (credentialsOn)"
       : sessionError === "invalid_line_token" ? "login-link.ts:211 -> login-token.ts:109 (flow token verification)" : null;
     return { scenario: name, finalUrl: safeFinalUrl(page.url()), entryStatus: observedEntry?.status() ?? null,
+      entryAttempts: await Promise.all(attempts.map(async r => ({ status: r.response.status(), error: await r.error }))), documents,
+      ...await page.evaluate(mode => ({
+        sdkLogout: Number(sessionStorage.getItem("plt59-sdk-" + mode + "-logout") || 0),
+        sdkLogin: Number(sessionStorage.getItem("plt59-sdk-" + mode + "-login") || 0),
+      }), mode),
       entryError, sessionStatus: (session as Response | null)?.status() ?? null,
       sessionError, documentStatus: doc?.status() ?? null, lineEntry,
       fallbackVisible: await page.getByText(fallback, { exact: true }).isVisible(),
@@ -377,7 +396,7 @@ for (const kind of ["oauth", "liff"] as const) {
         const body = route.request().postDataJSON() as { query?: string };
         if (!shellCaptureStarted && new URLSearchParams(body.query ?? "").has("flow") && pathOf(page.url()) === "/liff") {
           shellCaptureStarted = true;
-          log.bugA = await page.getByText(fallback, { exact: true }).isVisible() &&
+          log.bugA = await page.getByText(fallback, { exact: true }).isVisible() ||
             await page.getByText(unavailable, { exact: true }).isVisible();
           try { await shot(page, dir, "03-liff-before-entry-resolves"); initialShellCaptured = true; }
           finally { await route.continue(); }
@@ -404,7 +423,7 @@ for (const kind of ["oauth", "liff"] as const) {
         await expect.poll(() => handoffCaptured && initialShellCaptured).toBe(true);
         expect(hits()).toBe(kind === "oauth" ? 1 : 0);
         if (kind === "oauth") expect(log.joinHttp.some(r => r.endpoint === "/api/line/login/start" && r.status === 302)).toBe(true);
-        expect(log.bugA).not.toBeNull();
+        expect(log.bugA, "no fallback text before entry resolves").toBe(false);
         log.completed.push("02-after-line-tap", ...(kind === "oauth" ? ["02b-fake-authorize-hit"] : []), "03-liff-before-entry-resolves");
       } catch (cause) {
         throw await recordFailure(page, dir, log, handoffCaptured ? "03-liff-landing" : "02-line-handoff", routeFailure() ?? cause);
@@ -462,7 +481,7 @@ for (const kind of ["oauth", "liff"] as const) {
       const probe = async (name: string, path: string, nextMode: SdkMode, note: string, entry: boolean) => {
         mode = nextMode;
         try {
-          const result = await reentry(page, dir, name, path, hits, note, entry);
+          const result = await reentry(page, dir, name, path, hits, note, entry, nextMode);
           log.probes.push(result);
           log.completed.push(name);
           if (pathOf(page.url()) === "/t") await signOut(page, log);
@@ -471,52 +490,45 @@ for (const kind of ["oauth", "liff"] as const) {
         }
       };
       await probe("09a-login", "/login", "cached-valid", "Live LINE entry absent (demo shortcut explicitly OFF).", false);
-      await probe("09b-tenant-alias", "/t/liff", "cached-valid", "Legacy alias without org/flow has no selector.", false);
-      await probe("09c-portal-only", "/liff?portal=tenant", "external-clean", "liff-url.ts:69 requires org without flow.", true);
+      await probe("09b-tenant-alias", "/t/liff", "cached-valid", "Legacy alias redirects to persona-only canonical entry.", true);
+      await probe("09c-portal-only", "/liff?portal=tenant", "external-clean", "Persona-only selector discovers the bound tenant identity.", true);
       // Independent external SDK login completions; clear only the stub marker,
       // not the browser's Condola proof or LINE identity.
       await page.evaluate(() => sessionStorage.removeItem("plt59-sdk-completed-external-clean"));
       await probe("09d-bare-clean", "/liff", "external-clean", "Bare selector resolves the already bound identity.", true);
-      await probe("09d-bare-provider-query", "/liff", "external-dirty", "liff-url.ts:55 rejects non-liff.* provider keys.", true);
+      await probe("09d-bare-provider-query", "/liff", "external-dirty", "LINE redirect keys are ignored.", true);
       await probe("09e1-cached-expired", "/liff", "cached-expired",
-        "entry.ts:51 calls verifyLoginToken; login-token.ts:104 rejects expiry and :109 returns invalid_line_token; not a session lookup.", true);
+        "Expired token is rejected; one SDK logout/login gets a fresh valid token.", true);
       await probe("09e2-cached-valid", "/liff", "cached-valid",
         "Valid token is a separate control; entry.ts:51 verifies it, :59 checks optional session, no existing session required.", true);
       await joinedState(fixture, flow);
 
       const [a,b,c,clean,dirty,expired,valid] = log.probes;
-      expect(c.entryStatus).toBe(400);
-      expect(c.entryError).toBe("invalid_request");
-      expect(dirty.entryStatus).toBe(400);
-      expect(dirty.entryError).toBe("invalid_request");
-      expect(expired.entryStatus).toBe(401);
-      expect(expired.entryError).toBe("invalid_line_token");
-      for (const result of [c, dirty, expired]) {
-        expect(result.fallbackVisible).toBe(true);
-        expect(result.fallbackMessageVisible).toBe(true);
-      }
+      expect(b.documents).toContainEqual({ path: "/t/liff", status: 303 });
+      expect(b.documents).toContainEqual({ path: "/liff", status: 200 });
+      expect(expired.entryAttempts).toEqual([{ status: 401, error: "invalid_line_token" }, { status: 200, error: null }]);
+      expect(expired.sdkLogout).toBe(1);
+      expect(expired.sdkLogin).toBe(1);
       expect(expired.authorizeHits).toBe(0);
       expect(valid.authorizeHits).toBe(0);
-      // Clean/valid are measured independently; a valid fresh synthetic token
-      // need not reproduce staging's cached-token 401. If it fails, report the
-      // actual entry/session error instead of forcing a fake 401.
-      expect(clean.entryStatus, "clean bare entry control").toBe(200);
-      expect(valid.entryStatus, "cached valid token entry control").toBe(200);
-      expect(clean.sessionStatus, "clean bare session control").toBe(200);
-      expect(valid.sessionStatus, "cached valid session control").toBe(200);
-      expect(new URL(clean.finalUrl).pathname).toBe("/t");
-      expect(new URL(valid.finalUrl).pathname).toBe("/t");
-      expect(a.lineEntry).toBe(false);
-      expect(b.documentStatus).toBe(404);
+      for (const result of [b, c, clean, dirty, expired, valid]) {
+        expect(result.entryStatus, result.scenario + " entry").toBe(200);
+        expect(result.sessionStatus, result.scenario + " session").toBe(200);
+        expect(new URL(result.finalUrl).pathname, result.scenario + " landing").toBe("/t");
+        expect(result.fallbackVisible).toBe(false);
+        expect(result.fallbackMessageVisible).toBe(false);
+      }
 
-      // Known failing UX on the pinned app: /login has no LINE option, bare
-      // legacy alias is 404, selector-only and dirty-SDK entries are 400; a
-      // cached expired ID token is correctly 401, but offers no LINE retry.
-      // Mark only after verifying the exact observations, never before join.
+      mode = "init-failed";
+      await page.goto(origin + "/liff?portal=tenant&code=fixture&state=fixture&liff.example=fixture");
+      await expect(page.getByText("目前無法載入，請再試一次。", { exact: true })).toBeVisible();
+      await expect(page.getByRole("link", { name: "再試一次", exact: true })).toHaveAttribute("href", "/liff?portal=tenant");
+      await expect(page.getByRole("link", { name: fallback, exact: true })).toHaveCount(0);
+
+      // All required passes above run before the sole remaining expected failure.
       expect(serverLogReport(readServerLog(), log.warmup.browserStartAfterLine).fullReloads, "no post-warm-up Fast Refresh reload").toHaveLength(0);
-      test.fail(true, "Known PLT-59 re-entry UX: missing LINE entry, alias 404, selector 400, expired SDK token fallback");
-      expect(a.lineEntry && b.documentStatus === 200 &&
-        c.entryStatus === 200 && dirty.entryStatus === 200 && !expired.fallbackVisible).toBe(true);
+      test.fail(true, "09a: /login LINE entry awaits approved copy");
+      expect(a.lineEntry).toBe(true);
     } catch (cause) {
       if (log.failedStep || test.info().expectedStatus === "failed") throw cause;
       throw await recordFailure(page, dir, log, "journey", cause);

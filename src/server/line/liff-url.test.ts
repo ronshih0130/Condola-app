@@ -50,3 +50,22 @@ test("PLT-34-AC4 vendor job client accepts canonical and legacy opaque continuat
   assert.equal(ok, accepted); assert.deepEqual(navigations, accepted ? [url] : []);
  }
 });
+
+test("PLT-59 re-entry ignores exactly the LINE redirect keys, even selector-shaped values", () => {
+ const keys = ["code", "state", "liffClientId", "liffRedirectUri", "error", "error_description", "friendship_status_changed"];
+ for (const key of keys) {
+  const provider = new URLSearchParams([[key, "portal=owner&org=" + org], [key, "/t"]]);
+  assert.deepEqual(parseLiffSelectors("?" + provider), { kind: "bare" });
+  assert.deepEqual(parseLiffSelectors(`?portal=tenant&org=${org}&${provider}`), { kind: "portal", portal: "tenant", org });
+ }
+ for (const key of ["Code", "stateExtra", "errorDescription", "unknown"]) assert.throws(() => parseLiffSelectors("?" + key + "=x"), /invalid_request/);
+ assert.throws(() => parseLiffSelectors("?code=x&liff.state=x"), /invalid_request/);
+});
+
+test("PLT-59 persona-only entry is distinct from explicit org and flow selectors", () => {
+ for (const portal of ["tenant", "owner", "vendor"] as const) {
+  assert.deepEqual(parseLiffSelectors("?portal=" + portal), { kind: "persona", portal });
+  assert.deepEqual(parseLiffSelectors("", portal), { kind: "persona", portal });
+  for (const extra of ["&org=", "&next=/t", "&mode=manage", "&flow="]) assert.throws(() => parseLiffSelectors("?portal=" + portal + extra), /invalid_request/);
+ }
+});

@@ -4,7 +4,7 @@ import { createUnifiedLiffHandlers, unifiedEntryAdmission } from "./entry";
 import { readLineConfig } from "./config";
 import { channelOn, flowOn, lineTransaction } from "./login-link";
 import { browserProof, lineResponse, privateHeaders } from "./login-routes";
-import { LINE_UUID, parseLiffSelectors } from "./liff-url";
+import { LINE_REDIRECT_KEYS, LINE_UUID, parseLiffSelectors } from "./liff-url";
 import { lineHash, LineError, type LinePersona } from "./login-token";
 import { lineTenantCopy } from "../../i18n/line-tenant";
 
@@ -24,6 +24,11 @@ export function createLegacyLiffAlias(persona: LinePersona, deps: { admission?: 
   // Resolve only the historical org/flow hint before selecting the parser. A rollout in
   // another org must not change legacy key tolerance or B-035 channel-before-proof order.
   const flow = url.searchParams.get("flow"), orgHint = url.searchParams.get("org");
+  if (persona !== "vendor" && !url.searchParams.has("flow") && !url.searchParams.has("org")
+      && ![...url.searchParams.keys()].some(key => key.startsWith("liff."))) {
+   parseLiffSelectors(url.search, persona);
+   return new NextResponse(null, { status: 303, headers: { ...privateHeaders, Location: `/liff?portal=${persona}` } });
+  }
   const unified = await lineTransaction(async c => {
    const org = flow ? (await c.query<{ org_id: string; persona: string; kind: string }>(
     "SELECT org_id,persona,kind FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(flow)])).rows[0] : null;
@@ -40,7 +45,7 @@ export function createLegacyLiffAlias(persona: LinePersona, deps: { admission?: 
   }
   if ([...url.searchParams.keys()].some(key => key.startsWith("liff."))) return createUnifiedLiffHandlers({ admission: async () => admission, legacyPersona: persona }).GET(request);
   const route = parseLiffSelectors(url.search, persona);
-  if (route.kind === "bare") return old(request);
+  if (route.kind === "bare" || route.kind === "persona") return old(request);
   const mode = await lineTransaction(async c => {
    if (route.kind === "portal") return (await channelOn(c, route.org, persona)).mode;
    // The vendor's channel gate must precede access to browser proof, just as in B-035.
@@ -58,7 +63,9 @@ export function createLegacyLiffAlias(persona: LinePersona, deps: { admission?: 
   });
   if (mode === "lost") return new NextResponse(null, { status: 303, headers: { ...privateHeaders, Location: "/login" } });
   if (mode !== "unified") return old(request);
-  const params = new URLSearchParams(url.search); params.set("portal", persona);
+  const params = new URLSearchParams(url.search);
+  for (const key of LINE_REDIRECT_KEYS) params.delete(key);
+  params.set("portal", persona);
   return new NextResponse(null, { status: 303, headers: { ...privateHeaders, Location: `/liff?${params}` } });
  });
 }

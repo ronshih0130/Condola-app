@@ -112,8 +112,10 @@ test("PLT-34-AC4 other entry failures retain the existing error panel", async ()
  ] as const) {
   const fixture = await reauthClient(search, Response.json({ error }, { status }));
   assert.equal(await fixture.run(), null);
-  assert.match(fixture.initialPanel, /請重新登入或開啟邀請。/);
-  assert.equal(fixture.panel.innerHTML, fixture.initialPanel);
+  // Spec-Change: docs/plt59/line-reentry-fix.md (Bug A: fallback only after failure).
+  assert.doesNotMatch(fixture.initialPanel, /使用 Email 登入|請重新登入或開啟邀請。/);
+  assert.match(fixture.panel.innerHTML, /使用 Email 登入/);
+  assert.match(fixture.panel.innerHTML, /請重新登入或開啟邀請。/);
   assert.deepEqual(fixture.children, []);
  }
 });
@@ -242,7 +244,18 @@ test("PLT-34-AC4 old URLs forward only validated fixed-persona links and initial
   const request = (query: string) => new Request(`https://local.test/${prefix}/liff${query}`, { headers: { cookie: `${LINE_BROWSER_COOKIE}=${proof.browser}; ${LINE_CSRF_COOKIE}=${proof.csrf}` } });
   const response = await handle(request(`?org=${org}`)); assert.equal(response.status, 303);
   assert.equal(response.headers.get("location"), `/liff?org=${org}&portal=${role}`);
+  const dirty = await handle(request(`?org=${org}&code=fixture&state=fixture`));
+  assert.equal(dirty.headers.get("location"), `/liff?org=${org}&portal=${role}`);
   const flow = await handle(request(`?flow=${"a".repeat(43)}`)); assert.equal(flow.status, 303);
+  if (role !== "vendor") {
+   for (const query of ["", "?code=fixture&state=portal%3Dvendor"]) {
+    const bare = await handle(request(query));
+    assert.equal(bare.status, 303);
+    assert.equal(bare.headers.get("location"), "/liff?portal=" + role);
+   }
+   assert.equal((await handle(request("?unknown=x"))).status, 400);
+   assert.equal((await handle(request("?portal=staff"))).status, 400);
+  }
   const readsBefore = flowReads;
   const primary = await handle(request("?liff.state=opaque")); assert.equal(await primary.text(), role); assert.equal(flowReads, readsBefore);
   assert.equal((await handle(request(`?portal=staff&org=${org}`))).status, 400);
@@ -288,4 +301,102 @@ test("PLT-59 recovery-only neutral entry never reissues ordinary proof on expire
  assert.equal(post.status, 200);
  assert.equal(post.headers.get("set-cookie"), null);
  assert.match((await post.json()).panel, /plt59-restart/);
+});
+
+test("PLT-59 persona-only discovery restricts bound context preference and preserves principal guard", () => {
+ const rows = [ctx("owner", otherOrg), ctx("tenant")];
+ assert.equal(chooseBoundContext(rows, ctx("owner", otherOrg), 0, "tenant")?.context.persona, "tenant");
+ assert.equal(chooseBoundContext(rows, undefined, 0, "vendor"), null);
+ assert.equal(chooseBoundContext([ctx("tenant"), { ...ctx("owner"), user_id: "foreign" }], undefined, 0, "tenant"), null);
+});
+
+test("PLT-59 stale SDK entry retries logout/login once, expires guard and clears on success", async () => {
+ const search = "?portal=tenant&code=fixture&state=fixture&liffClientId=fixture&liffRedirectUri=fixture&error=fixture&error_description=fixture&friendship_status_changed=fixture";
+ const calls: string[] = [], values = new Map<string, string>();
+ let now = 1_700_000_000_000, loggedIn = true, response = Response.json({ error: "invalid_line_token" }, { status: 401 });
+ const panel = { innerHTML: "<span>loading</span>" };
+ const sandbox = { URL, URLSearchParams, Date: { now: () => now }, document: { getElementById: (id: string) => id === "line-panel" ? panel : null }, window: {},
+  location: { href: "https://local.test/liff" + search, origin: "https://local.test" },
+  sessionStorage: { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => values.set(key, value), removeItem: (key: string) => values.delete(key) },
+  fetch: async () => response.clone(), config: { liffId: "id", csrf: "", fallbackPanel: "<a>使用 Email 登入</a>" },
+  sdk: { init: async () => {}, isLoggedIn: () => loggedIn, getIDToken: () => "fixture", logout: () => calls.push("logout"),
+   login: ({ redirectUri }: { redirectUri: string }) => calls.push("login:" + redirectUri) },
+ };
+ runInNewContext(script, sandbox);
+ const run = () => runInNewContext("runUnifiedEntry(config,sdk)", sandbox);
+ await run(); assert.deepEqual(calls, ["logout", "login:https://local.test/liff?portal=tenant"]);
+ assert.deepEqual([...values.values()], [String(now)]);
+ assert.doesNotMatch(panel.innerHTML, /使用 Email 登入/);
+ await run(); assert.equal(calls.length, 2); assert.match(panel.innerHTML, /使用 Email 登入/);
+ now += 300_000; await run(); assert.equal(calls.length, 4);
+ response = Response.json({ kind: "portal", config: { persona: "tenant" }, panel: "<p>existing</p>" });
+ await run(); assert.equal(values.size, 0);
+ response = Response.json({ error: "invalid_line_token" }, { status: 401 });
+ await run(); assert.equal(calls.length, 6);
+ values.clear();
+ for (const [status, error] of [[401, "reauth_required"], [400, "invalid_request"], [500, "invalid_line_token"]] as const) {
+  response = Response.json({ error }, { status }); await run(); assert.equal(calls.length, 6);
+ }
+ // Logged-out flow entry does not retry; ordinary logged-out login is handled separately.
+ loggedIn = false; sandbox.location.href = "https://local.test/liff?portal=tenant&flow=" + "a".repeat(43);
+ response = Response.json({ error: "invalid_line_token" }, { status: 401 });
+ await run(); assert.equal(calls.length, 6);
+});
+
+test("PLT-59 Bug A keeps fallback absent while entry is pending and reveals it only on failure", async () => {
+ const html = await (await createUnifiedLiffHandlers({ admission: async () => admission }).GET(new Request("https://local.test/liff"))).text();
+ const config = JSON.parse(/id="line-bootstrap">(.*?)<\/script>/.exec(html)![1]);
+ const panel = { innerHTML: /id="line-panel">(.*?)<\/div>/.exec(html)![1] };
+ assert.match(panel.innerHTML, /line-entry-skeleton/);
+ assert.doesNotMatch(panel.innerHTML, /使用 Email 登入|請重新登入或開啟邀請。/);
+ assert.match(html, /<noscript>.*使用 Email 登入.*請重新登入或開啟邀請。.*<\/noscript>/);
+ let finish!: (response: Response) => void;
+ const pending = new Promise<Response>(resolve => { finish = resolve; });
+ const sandbox = { URL, URLSearchParams, document: { getElementById: (id: string) => id === "line-panel" ? panel : null }, window: {},
+  location: { href: "https://local.test/liff", origin: "https://local.test" }, config,
+  sdk: { init: async () => {}, isLoggedIn: () => true, getIDToken: () => "fixture" }, fetch: () => pending,
+ };
+ runInNewContext(script, sandbox);
+ const work = runInNewContext("runUnifiedEntry(config,sdk)", sandbox);
+ await Promise.resolve();
+ assert.doesNotMatch(panel.innerHTML, /使用 Email 登入|請重新登入或開啟邀請。/);
+ finish(Response.json({ kind: "unavailable" }));
+ await work;
+ assert.match(panel.innerHTML, /使用 Email 登入/);
+ assert.match(panel.innerHTML, /請重新登入或開啟邀請。/);
+});
+
+test("PLT-59 SDK startup failure uses localized retry panel; entry failure keeps email fallback", async () => {
+ const html = await (await createUnifiedLiffHandlers({ admission: async () => admission }).GET(new Request("https://local.test/liff"))).text();
+ const config = JSON.parse(/id="line-bootstrap">(.*?)<\/script>/.exec(html)![1]);
+ const search = "?portal=tenant&code=x&state=x&liffClientId=x&liffRedirectUri=x&error=x&error_description=x&friendship_status_changed=x&liff.state=x&liff.example=x";
+ for (const mode of ["init", "module", "entry", "resume"] as const) {
+  const panel = { innerHTML: "" }, retry = { href: "" };
+  let requests = 0;
+  const sandbox = { URL, URLSearchParams, document: { getElementById: (id: string) => id === "line-panel" ? panel : id === "line-load-retry" ? retry : null }, window: {},
+   location: { href: "https://local.test/liff" + (mode === "entry" ? "?portal=tenant" : mode === "resume" ? "?portal=tenant&flow=" + "a".repeat(43) : search), origin: "https://local.test" },
+   config, loadSdk: async () => {
+    if (mode === "module") throw new Error("module unavailable");
+    return { init: async () => { if (mode === "init" || mode === "resume") throw new Error("init unavailable"); }, isLoggedIn: () => true, getIDToken: () => "fixture" };
+   },
+   fetch: async () => { requests++; return Response.json(mode === "resume" ? { kind: "portal", config: { persona: "tenant" }, panel: "<p>existing flow panel</p>" } : { kind: "unavailable" }); },
+  };
+  runInNewContext(script, sandbox);
+  const started = await runInNewContext("startUnifiedEntry(config,loadSdk)", sandbox);
+  if (mode === "resume") {
+   assert.equal(started.sdk, null);
+   assert.equal(started.config.persona, "tenant");
+   assert.equal(panel.innerHTML, "<p>existing flow panel</p>");
+   assert.equal(requests, 1);
+  } else if (mode === "entry") {
+   assert.equal(panel.innerHTML, config.fallbackPanel);
+   assert.equal(requests, 1);
+  } else {
+   assert.equal(panel.innerHTML, config.loadFailedPanel);
+   assert.match(panel.innerHTML, /目前無法載入，請再試一次。/);
+   assert.match(panel.innerHTML, />再試一次<\/a>/);
+   assert.equal(retry.href, "/liff?portal=tenant");
+   assert.equal(requests, 0);
+  }
+ }
 });
