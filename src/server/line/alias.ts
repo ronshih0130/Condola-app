@@ -24,8 +24,8 @@ export function createLegacyLiffAlias(persona: LinePersona, deps: { admission?: 
   // Resolve only the historical org/flow hint before selecting the parser. A rollout in
   // another org must not change legacy key tolerance or B-035 channel-before-proof order.
   const flow = url.searchParams.get("flow"), orgHint = url.searchParams.get("org");
-  if (persona !== "vendor" && !url.searchParams.has("flow") && !url.searchParams.has("org")
-      && ![...url.searchParams.keys()].some(key => key.startsWith("liff."))) {
+  const sdkRedirect = [...url.searchParams.keys()].some(key => key.startsWith("liff.") || LINE_REDIRECT_KEYS.some(redirectKey => redirectKey === key));
+  if (persona !== "vendor" && !url.searchParams.has("flow") && !url.searchParams.has("org") && !sdkRedirect) {
    parseLiffSelectors(url.search, persona);
    return new NextResponse(null, { status: 303, headers: { ...privateHeaders, Location: `/liff?portal=${persona}` } });
   }
@@ -38,12 +38,12 @@ export function createLegacyLiffAlias(persona: LinePersona, deps: { admission?: 
    return (await c.query<{ enabled: boolean }>("SELECT app.b033_unified_enabled($1) AS enabled", [id])).rows[0]?.enabled === true;
   });
   if (!unified) {
-   // An SDK primary redirect has no restored org yet. Keep its existing initialization path.
-   if (!flow && !orgHint && [...url.searchParams.keys()].some(key => key.startsWith("liff.")))
+   // An SDK primary or login redirect may have no restored org. Let the SDK initialize before forwarding.
+   if (!flow && !orgHint && sdkRedirect)
     return createUnifiedLiffHandlers({ admission: async () => admission, legacyPersona: persona }).GET(request);
    return old(request);
   }
-  if ([...url.searchParams.keys()].some(key => key.startsWith("liff."))) return createUnifiedLiffHandlers({ admission: async () => admission, legacyPersona: persona }).GET(request);
+  if (sdkRedirect) return createUnifiedLiffHandlers({ admission: async () => admission, legacyPersona: persona }).GET(request);
   const route = parseLiffSelectors(url.search, persona);
   if (route.kind === "bare" || route.kind === "persona") return old(request);
   const mode = await lineTransaction(async c => {
@@ -64,7 +64,6 @@ export function createLegacyLiffAlias(persona: LinePersona, deps: { admission?: 
   if (mode === "lost") return new NextResponse(null, { status: 303, headers: { ...privateHeaders, Location: "/login" } });
   if (mode !== "unified") return old(request);
   const params = new URLSearchParams(url.search);
-  for (const key of LINE_REDIRECT_KEYS) params.delete(key);
   params.set("portal", persona);
   return new NextResponse(null, { status: 303, headers: { ...privateHeaders, Location: `/liff?${params}` } });
  });

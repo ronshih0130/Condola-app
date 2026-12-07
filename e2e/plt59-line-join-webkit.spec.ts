@@ -5,7 +5,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { assertLocalHarness, localTestSecret, TEST_CHANNEL, TEST_ORIGIN } from "./plt59-local-only.mjs";
 import { seedPlt59, joinedState, type Plt59Fixture } from "./plt59-line-join-fixtures";
-import { readServerLog, serverLogReport, safeDiagnostic, safeSpecError } from "./plt59-diagnostics.mjs";
+import { readServerLog, serverLogReport, safeDiagnostic, safeSpecError, safeFinalUrl } from "./plt59-diagnostics.mjs";
 import { lineHash } from "../src/server/line/login-token";
 
 assertLocalHarness();
@@ -296,17 +296,6 @@ async function step(page: Page, dir: string, log: Evidence, name: string, work: 
   }
 }
 
-function safeFinalUrl(raw: string) {
-  const url = new URL(raw);
-  // Re-entry inputs are synthetic non-credential selectors. Do not persist actual
-  // invite, flow, callback code, token, session or state values from any app redirect.
-  for (const key of [...url.searchParams.keys()]) {
-    if (key.startsWith("liff.") || ["flow", "state", "code", "token", "id_token", "liffClientId", "liffRedirectUri", "error", "error_description", "friendship_status_changed"].includes(key)) url.searchParams.set(key, "[redacted]");
-  }
-  if (url.pathname.startsWith("/accept/")) url.pathname = "/accept/[redacted]";
-  return url.toString();
-}
-
 async function errorCode(response: Response | null) {
   if (!response || response.ok()) return null;
   const json = await response.json().catch(() => null);
@@ -410,6 +399,10 @@ for (const kind of ["oauth", "liff"] as const) {
       try {
         const flowResponse = page.waitForResponse(api("/api/line/flows"), { timeout: 40_000 });
         const liffSession = kind === "liff" ? page.waitForResponse(api("/api/line/session"), { timeout: 45_000 }) : null;
+        // If the click or the preceding step fails, teardown can reject either
+        // waiter. Mark both handled immediately; normal awaits still fail the step.
+        void flowResponse.catch(() => {});
+        void liffSession?.catch(() => {});
         await page.getByTestId("invite-v3-line").click({ noWaitAfter: true });
         const response = await flowResponse;
         expect(response.status()).toBe(201);
@@ -514,7 +507,7 @@ for (const kind of ["oauth", "liff"] as const) {
       for (const result of [b, c, clean, dirty, expired, valid]) {
         expect(result.entryStatus, result.scenario + " entry").toBe(200);
         expect(result.sessionStatus, result.scenario + " session").toBe(200);
-        expect(new URL(result.finalUrl).pathname, result.scenario + " landing").toBe("/t");
+        expect(new URL(result.finalUrl.replace("[query redacted]", "")).pathname, result.scenario + " landing").toBe("/t");
         expect(result.fallbackVisible).toBe(false);
         expect(result.fallbackMessageVisible).toBe(false);
       }

@@ -93,7 +93,7 @@ async function reauthClient(search: string, response: Response, lineLoggedIn = t
 test("PLT-34-AC4 signed-out manage entry displays approved LIFF-REAUTH copy and login with manage return path", async () => {
  for (const [lineLoggedIn, suffix] of [[true, ""], [false, "&next=%2Ft"]] as const) {
   const search = `?portal=tenant&org=${org}&mode=manage${suffix}`;
-  const fixture = await reauthClient(search + "&liff.example=provider-state", Response.json({ error: "reauth_required" }, { status: 401 }), lineLoggedIn);
+  const fixture = await reauthClient(search + "&liff.example=provider-state&code=fixture&state=fixture", Response.json({ error: "reauth_required" }, { status: 401 }), lineLoggedIn);
   assert.equal(await fixture.run(), null);
   assert.deepEqual(fixture.children, [
    { tag: "p", textContent: "尚未登入租多啦，請先登入後再繼續。" },
@@ -234,7 +234,7 @@ test("PLT-34-AC4 old URLs forward only validated fixed-persona links and initial
  new Function("require", "exports", code)((name: string) => {
   if (name === "./login-link") return { ...requireHere(name), lineTransaction: async (fn: (c: unknown) => Promise<unknown>) => fn({ query: async () => ({ rows: [{ org_id: org, persona, kind: "login", enabled: true }] }) }),
    flowOn: async () => { flowReads++; if (lost) proofError(); return { org_id: org, persona }; }, channelOn: async () => ({ mode: "unified" }) };
-  if (name === "./entry") return { ...requireHere(name), createUnifiedLiffHandlers: (options: { legacyPersona: string }) => ({ GET: async () => new Response(options.legacyPersona) }) };
+  if (name === "./entry") return { ...requireHere(name), createUnifiedLiffHandlers: (options: { legacyPersona: string }) => ({ GET: async (req: Request) => new Response(options.legacyPersona, { headers: { "x-fixture-query": new URL(req.url).search } }) }) };
   return requireHere(name);
  }, exports);
  const factory = exports.createLegacyLiffAlias as typeof import("./alias").createLegacyLiffAlias;
@@ -244,18 +244,26 @@ test("PLT-34-AC4 old URLs forward only validated fixed-persona links and initial
   const request = (query: string) => new Request(`https://local.test/${prefix}/liff${query}`, { headers: { cookie: `${LINE_BROWSER_COOKIE}=${proof.browser}; ${LINE_CSRF_COOKIE}=${proof.csrf}` } });
   const response = await handle(request(`?org=${org}`)); assert.equal(response.status, 303);
   assert.equal(response.headers.get("location"), `/liff?org=${org}&portal=${role}`);
-  const dirty = await handle(request(`?org=${org}&code=fixture&state=fixture`));
-  assert.equal(dirty.headers.get("location"), `/liff?org=${org}&portal=${role}`);
+  // Spec-Change: docs/plt59/line-reentry-fix.md (Gemini r1 A1).
+  for (const selectors of ["", `org=${org}&`]) {
+   for (const key of ["code", "state", "liffClientId", "liffRedirectUri", "error", "error_description", "friendship_status_changed"]) {
+    const query = `?${selectors}${key}=fixture`;
+    const callback = await handle(request(query));
+    assert.equal(callback.status, 200);
+    assert.equal(callback.headers.get("location"), null);
+    assert.equal(callback.headers.get("x-fixture-query"), query);
+    assert.equal(await callback.text(), role);
+   }
+  }
   const flow = await handle(request(`?flow=${"a".repeat(43)}`)); assert.equal(flow.status, 303);
   if (role !== "vendor") {
-   for (const query of ["", "?code=fixture&state=portal%3Dvendor"]) {
-    const bare = await handle(request(query));
-    assert.equal(bare.status, 303);
-    assert.equal(bare.headers.get("location"), "/liff?portal=" + role);
-   }
+   const bare = await handle(request(""));
+   assert.equal(bare.status, 303);
+   assert.equal(bare.headers.get("location"), "/liff?portal=" + role);
    assert.equal((await handle(request("?unknown=x"))).status, 400);
    assert.equal((await handle(request("?portal=staff"))).status, 400);
   }
+  if (role === "vendor") assert.equal(await (await handle(request(""))).text(), "legacy");
   const readsBefore = flowReads;
   const primary = await handle(request("?liff.state=opaque")); assert.equal(await primary.text(), role); assert.equal(flowReads, readsBefore);
   assert.equal((await handle(request(`?portal=staff&org=${org}`))).status, 400);
@@ -328,7 +336,8 @@ test("PLT-59 stale SDK entry retries logout/login once, expires guard and clears
  assert.deepEqual([...values.values()], [String(now)]);
  assert.doesNotMatch(panel.innerHTML, /使用 Email 登入/);
  await run(); assert.equal(calls.length, 2); assert.match(panel.innerHTML, /使用 Email 登入/);
- now += 300_000; await run(); assert.equal(calls.length, 4);
+ now -= 1_000; await run(); assert.equal(calls.length, 2); assert.match(panel.innerHTML, /使用 Email 登入/);
+ now += 301_000; await run(); assert.equal(calls.length, 4);
  response = Response.json({ kind: "portal", config: { persona: "tenant" }, panel: "<p>existing</p>" });
  await run(); assert.equal(values.size, 0);
  response = Response.json({ error: "invalid_line_token" }, { status: 401 });
@@ -337,10 +346,87 @@ test("PLT-59 stale SDK entry retries logout/login once, expires guard and clears
  for (const [status, error] of [[401, "reauth_required"], [400, "invalid_request"], [500, "invalid_line_token"]] as const) {
   response = Response.json({ error }, { status }); await run(); assert.equal(calls.length, 6);
  }
- // Logged-out flow entry does not retry; ordinary logged-out login is handled separately.
- loggedIn = false; sandbox.location.href = "https://local.test/liff?portal=tenant&flow=" + "a".repeat(43);
+ // Neither logged-in nor logged-out flow entry retries; ordinary logged-out entry logs in.
+ sandbox.location.href = "https://local.test/liff?portal=tenant&flow=" + "a".repeat(43);
  response = Response.json({ error: "invalid_line_token" }, { status: 401 });
- await run(); assert.equal(calls.length, 6);
+ panel.innerHTML = "pending";
+ await run(); assert.equal(calls.length, 6); assert.equal(panel.innerHTML, sandbox.config.fallbackPanel);
+ loggedIn = false; panel.innerHTML = "pending";
+ await run(); assert.equal(calls.length, 6); assert.equal(panel.innerHTML, sandbox.config.fallbackPanel);
+ sandbox.location.href = "https://local.test/liff?portal=tenant";
+ await run(); assert.deepEqual(calls.slice(6), ["login:https://local.test/liff?portal=tenant"]);
+ loggedIn = true; panel.innerHTML = "pending";
+ sandbox.sessionStorage.getItem = () => { throw new Error("storage unavailable"); };
+ await run(); assert.equal(calls.length, 7); assert.equal(panel.innerHTML, sandbox.config.fallbackPanel);
+});
+
+test("PLT-59 canonical SDK login returns from legacy portals with only app selectors", async () => {
+ for (const [prefix, alias] of [["t", "tenant"], ["o", "owner"], ["v", "vendor"]] as const) {
+  for (const selectors of ["", `org=${org}&`, `portal=${alias}&org=${org}&`]) {
+   const calls: string[] = [];
+   const sandbox = { URL, URLSearchParams, document: { getElementById: () => null }, window: {},
+    location: { origin: "https://local.test", pathname: `/${prefix}/liff`, href: `https://local.test/${prefix}/liff?${selectors}liff.referrer=fixture&code=fixture&unknown=fixture` },
+    config: { alias, liffId: "id" },
+    sdk: { init: async () => {}, isLoggedIn: () => false, login: ({ redirectUri }: { redirectUri: string }) => calls.push(redirectUri) },
+    fetch: () => { throw new Error("logged-out entry must start login"); },
+   };
+   runInNewContext(script, sandbox);
+   await runInNewContext("runUnifiedEntry(config,sdk)", sandbox);
+   const target = new URL(calls[0]);
+   assert.equal(target.pathname, "/liff");
+   assert.equal(target.searchParams.get("portal"), alias);
+   assert.equal(target.searchParams.get("org"), selectors.includes("org=") ? org : null);
+   assert.deepEqual([...target.searchParams.keys()].sort(), selectors.includes("org=") ? ["org", "portal"] : ["portal"]);
+  }
+ }
+});
+
+test("PLT-59 tenant SDK login completes canonical entry and lands on tenant home", async () => {
+ const calls: string[] = [], panel = { innerHTML: "" };
+ let loggedIn = false;
+ const sandbox = { URL, URLSearchParams, document: { getElementById: (id: string) => id === "line-panel" ? panel : null }, window: {},
+  location: { origin: "https://local.test", pathname: "/t/liff", href: "https://local.test/t/liff?liff.referrer=fixture", assign: (path: string) => calls.push(path) },
+  history: { replaceState() {} },
+  config: { alias: "tenant", liffId: "id", csrf: "fixture" } as { alias?: string; liffId: string; csrf: string },
+  sdk: { init: async () => {}, isLoggedIn: () => loggedIn, getIDToken: () => "fixture", login: ({ redirectUri }: { redirectUri: string }) => calls.push(redirectUri) },
+  fetch: async (path: string) => {
+   calls.push(path);
+   if (path === "/api/line/entry") return Response.json({ kind: "portal", config: { persona: "tenant", purpose: "login", flow: "fixture", csrf: "fixture" }, panel: "<p>existing</p>" });
+   if (path === "/api/line/session") return Response.json({ next: "/t" });
+   if (path === "/api/line/links") return Response.json({});
+   throw new Error("unexpected request");
+  },
+ };
+ runInNewContext(script, sandbox);
+ await runInNewContext("runUnifiedEntry(config,sdk)", sandbox);
+ assert.deepEqual(calls, ["https://local.test/liff?portal=tenant"]);
+ sandbox.location.href = calls[0] + "&code=fixture&state=fixture";
+ sandbox.location.pathname = "/liff";
+ sandbox.config = { liffId: "id", csrf: "fixture" };
+ sandbox.sdk.init = async () => {
+  const callback = new URL(sandbox.location.href);
+  assert.equal(callback.pathname, "/liff");
+  assert.equal(callback.searchParams.get("portal"), "tenant");
+  assert.ok(callback.searchParams.has("code") && callback.searchParams.has("state"));
+  loggedIn = true;
+ };
+ await runInNewContext("runUnifiedEntry(config,sdk).then(resolved => runLinePortal(resolved,sdk))", sandbox);
+ assert.deepEqual(calls.slice(1), ["/api/line/entry", "/api/line/session", "/api/line/links", "/t"]);
+});
+
+test("PLT-59 alias SDK init failure retains its own retry path", async () => {
+ for (const [prefix, alias] of [["t", "tenant"], ["o", "owner"], ["v", "vendor"]] as const) {
+  const panel = { innerHTML: "" }, retry = { href: "" };
+  const sandbox = { URL, URLSearchParams, document: { getElementById: (id: string) => id === "line-panel" ? panel : id === "line-load-retry" ? retry : null }, window: {},
+   location: { href: `https://local.test/${prefix}/liff?org=${org}&liff.referrer=fixture`, origin: "https://local.test" },
+   config: { alias, liffId: "id", loadFailedPanel: "fixture" },
+   loadSdk: async () => ({ init: async () => { throw new Error("init unavailable"); } }),
+  };
+  runInNewContext(script, sandbox);
+  await runInNewContext("startUnifiedEntry(config,loadSdk)", sandbox);
+  assert.equal(retry.href, `/${prefix}/liff?org=${org}`);
+  assert.equal(panel.innerHTML, sandbox.config.loadFailedPanel);
+ }
 });
 
 test("PLT-59 Bug A keeps fallback absent while entry is pending and reveals it only on failure", async () => {

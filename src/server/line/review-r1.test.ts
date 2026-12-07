@@ -305,8 +305,9 @@ test("PLT-34-AC4 M1 prepare retains a legacy ID if rollout turns OFF before link
 test("PLT-59 persona discovery uses verified bound identity and the existing admission/session boundaries", async () => {
  const tenant = { org_id: org, persona: "tenant", identity_id: "tenant-id", user_id: "user", company: "Company" };
  const owner = { ...tenant, org_id: other, persona: "owner", identity_id: "owner-id" };
- let session: { user_id: string } | null = null, rows = [owner, tenant], verified = 0, created = 0;
+ let session: { user_id: string } | null = null, rows = [owner, tenant], verified = 0, created = 0, staffReads = 0;
  const mod = load<typeof import("./entry")>("src/server/line/entry.ts", {
+  "./context-order": { ...requireHere("./context-order"), lineStaffContexts: async () => { staffReads++; return []; } },
   "./secrets": { resolveLocalLineSecret: async () => ({ secret: "fixture", identityPepper: "fixture" }) },
   "./login-token": { ...requireHere("./login-token"), verifyLoginToken: async (token: string) => {
    verified++; if (!token) throw new LineError(401, "invalid_line_token"); return "fixture";
@@ -332,5 +333,7 @@ test("PLT-59 persona discovery uses verified bound identity and the existing adm
  session = null; await assert.rejects(mod.resolveLiffEntry({ ...input, idToken: undefined }), /invalid_line_token/);
  await assert.rejects(mod.resolveLiffEntry({ ...input, admission: { ...admission, scopes: [{ org_id: other, persona: "tenant" }] } }), /not_found/);
  await assert.rejects(mod.resolveLiffEntry({ ...input, selectors: { kind: "portal", portal: "tenant", org: other } }), /not_found/);
+ await assert.rejects(mod.resolveLiffEntry({ ...input, recovered: true }), (error: unknown) => error instanceof LineError && error.status === 403 && error.message === "csrf");
+ assert.equal(staffReads, 0);
  assert.equal(verified, 5); assert.equal(created, 1);
 });

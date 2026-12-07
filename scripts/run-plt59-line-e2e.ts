@@ -1,6 +1,6 @@
 // Explicit local-only entry point; never included in the default browser batch.
 import { randomBytes } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -28,16 +28,42 @@ async function main() {
   // Use loopback TLS so WebKit evaluates the app's real Secure cookies rather
   // than depending on engine-specific exceptions for plain HTTP localhost.
   // No trust store modification, mkcert download, or persistent certificate.
-  const tls = mkdtempSync(join(tmpdir(), "plt59-local-tls-"));
+  let active: ChildProcess | undefined, interrupted: NodeJS.Signals | undefined;
+  function stop(signal: NodeJS.Signals) {
+    if (interrupted) return;
+    interrupted = signal;
+    process.exitCode = signal === "SIGINT" ? 130 : 143;
+    // Playwright handles SIGINT as a graceful cancellation (including webServer).
+    // Keep our own process alive through database and TLS cleanup for either signal.
+    active?.kill("SIGINT");
+  }
+  const onInt = () => stop("SIGINT"), onTerm = () => stop("SIGTERM");
+  function run(command: string, args: string[], options: SpawnOptions) {
+    return new Promise<number>((resolve, reject) => {
+      // Isolate the child process group so terminal Ctrl-C is forwarded once.
+      const child = active = spawn(command, args, { ...options, detached: true });
+      child.once("error", reject);
+      child.once("close", (code, signal) => {
+        active = undefined;
+        resolve(code ?? (signal === "SIGINT" ? 130 : signal === "SIGTERM" ? 143 : 1));
+      });
+    });
+  }
+  process.on("SIGINT", onInt);
+  process.on("SIGTERM", onTerm);
+  let tls: string | undefined;
   try {
+    tls = mkdtempSync(join(tmpdir(), "plt59-local-tls-"));
     const key = join(tls, "key.pem"), cert = join(tls, "cert.pem");
-    const certificate = spawnSync("/usr/bin/openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes",
+    const certificate = await run("/usr/bin/openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes",
       "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1",
       "-keyout", key, "-out", cert], { stdio: "ignore" });
-    if (certificate.status !== 0) throw new Error("Could not create ephemeral local TLS material");
+    if (interrupted) return;
+    if (certificate !== 0) throw new Error("Could not create ephemeral local TLS material");
     const clone = await cloneTestDatabase();
     try {
-      const result = spawnSync(process.execPath, [resolve("node_modules/@playwright/test/cli.js"), "test",
+      if (interrupted) return;
+      const result = await run(process.execPath, [resolve("node_modules/@playwright/test/cli.js"), "test",
         "--config", "e2e/plt59-line-join-private-playwright.config.ts", ...args], {
         stdio: "inherit",
         env: {
@@ -53,9 +79,15 @@ async function main() {
           NEXT_TELEMETRY_DISABLED: "1", WRANGLER_SEND_METRICS: "false",
         },
       });
-      process.exitCode = result.status ?? 1;
+      if (!interrupted) process.exitCode = result;
     } finally { await clone.cleanup(); }
-  } finally { rmSync(tls, { recursive: true, force: true }); }
+  } finally {
+    try { if (tls) rmSync(tls, { recursive: true, force: true }); }
+    finally {
+      process.off("SIGINT", onInt);
+      process.off("SIGTERM", onTerm);
+    }
+  }
 }
 
-main().catch(() => { console.error("PLT59 private local runner failed (details withheld)"); process.exitCode = 1; });
+main().catch(() => { console.error("PLT59 private local runner failed (details withheld)"); process.exitCode ||= 1; });

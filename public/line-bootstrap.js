@@ -36,12 +36,16 @@ function stripLineRedirectParams(url) {
 }
 function entryLoginRedirect(config, restored) {
  const clean = stripLineRedirectParams(new URL(restored.href));
- return location.origin + (config.alias ? location.pathname : "/liff") + clean.search;
+ for (const key of [...clean.searchParams.keys()]) {
+  if (!["portal", "org", "next", "flow", "mode"].includes(key)) clean.searchParams.delete(key);
+ }
+ if (config.alias && !clean.searchParams.has("portal")) clean.searchParams.set("portal", config.alias);
+ return location.origin + "/liff" + clean.search;
 }
 function claimLineRetry() {
  try {
   const now = Date.now(), previous = Number(sessionStorage.getItem(lineRetryKey));
-  if (Number.isFinite(previous) && previous > 0 && now >= previous && now - previous < 300000) return false;
+  if (Number.isFinite(previous) && previous > 0 && now - previous < 300000) return false;
   sessionStorage.setItem(lineRetryKey, String(now));
   return true;
  } catch { return false; }

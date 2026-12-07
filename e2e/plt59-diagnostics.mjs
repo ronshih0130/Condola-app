@@ -35,6 +35,21 @@ export function safeDiagnostic(value) {
     .join("\n");
 }
 
+/** Do not retain credential-bearing selectors or fragments in probe evidence.
+ * @param {string} raw */
+export function safeFinalUrl(raw) {
+  const url = new URL(raw);
+  const keys = new Set(["flow", "state", "code", "token", "id_token", "liffClientId", "liffRedirectUri", "error", "error_description", "friendship_status_changed",
+    "invite", "session", "nonce", "access_token", "refresh_token"]);
+  // set replaces all occurrences of the key, including repeated values.
+  for (const key of [...url.searchParams.keys()]) {
+    if (key.startsWith("liff.") || keys.has(key)) url.searchParams.set(key, "[redacted]");
+  }
+  url.hash = "";
+  if (url.pathname.startsWith("/accept/")) url.pathname = "/accept/[redacted]";
+  return safeDiagnostic(url.toString());
+}
+
 export function readServerLog() {
   const text = readFileSync("test-results/plt59-dev-server.log", "utf8");
   // No phantom trailing line; indexes correspond to nl -ba output.

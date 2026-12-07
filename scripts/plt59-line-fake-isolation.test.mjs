@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { safeFinalUrl } from "../e2e/plt59-diagnostics.mjs";
 
 const root = new URL("../", import.meta.url);
 const localEnv = {
@@ -108,4 +109,64 @@ test("bundle scan rejects absent, empty, marker-tainted and filename-tainted dir
     writeFileSync(join(dir, "line-fake-provider.mjs"), "ordinary contents");
     assert.equal(scan(dir), 1);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+
+test("PLT59 final URL evidence omits all query values and fragments", () => {
+  const url = new URL("https://local.test/liff");
+  for (const key of ["flow", "state", "code", "token", "id_token", "liffClientId", "liffRedirectUri", "error", "error_description", "friendship_status_changed",
+    "liff.referrer", "invite", "session", "nonce", "access_token", "refresh_token", "other"]) {
+    url.searchParams.append(key, "first-fixture");
+    url.searchParams.append(key, "second-fixture");
+  }
+  url.hash = "fragment-fixture";
+  assert.equal(safeFinalUrl(url.href), "https://local.test/liff[query redacted]");
+  assert.equal(safeFinalUrl("https://local.test/t#fragment-fixture"), "https://local.test/t");
+  assert.equal(safeFinalUrl("https://local.test/accept/fixture"), "https://local.test/accept/[redacted]");
+});
+
+test("PLT59 runner waits for child shutdown and cleans up on SIGINT and SIGTERM", async () => {
+  const { EventEmitter } = await import("node:events");
+  const ts = await import("typescript");
+  const { createRequire } = await import("node:module");
+  const requireHere = createRequire(import.meta.url);
+  const source = readFileSync(new URL("scripts/run-plt59-line-e2e.ts", root), "utf8");
+  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  for (const [signal, exitCode] of [["SIGINT", 130], ["SIGTERM", 143]]) {
+    const events = [];
+    const proc = Object.assign(new EventEmitter(), { env: {}, argv: [], execPath: process.execPath, exitCode: 0 });
+    const fd = "/fixture/tls";
+    let finish;
+    const done = new Promise(resolve => { finish = resolve; });
+    const mocks = {
+      "../e2e/plt59-local-only.mjs": { assertLocalHarness() {}, TEST_CHANNEL: "test", TEST_ORIGIN: "https://localhost", TEST_SECRET_REF: "test" },
+      "../src/server/test-database-clone": { cloneTestDatabase: async () => ({
+        url: "postgres://localhost:5432/fixture",
+        cleanup: async () => { events.push("clone cleanup"); },
+      }) },
+      "node:fs": { existsSync: () => false, mkdtempSync: () => fd, rmSync: path => {
+        assert.equal(path, fd);
+        events.push("TLS cleanup");
+        finish();
+      } },
+      "node:child_process": { spawn: command => {
+        const child = new EventEmitter();
+        if (command === "/usr/bin/openssl") queueMicrotask(() => child.emit("close", 0, null));
+        else {
+          child.kill = forwarded => {
+            assert.equal(forwarded, "SIGINT");
+            events.push("signal forwarded");
+            queueMicrotask(() => { events.push("child closed"); child.emit("close", null, forwarded); });
+          };
+          queueMicrotask(() => proc.emit(signal));
+        }
+        return child;
+      } },
+    };
+    new Function("require", "exports", "process", code)(name => mocks[name] ?? requireHere(name), {}, proc);
+    await done;
+    assert.deepEqual(events, ["signal forwarded", "child closed", "clone cleanup", "TLS cleanup"]);
+    assert.equal(proc.exitCode, exitCode);
+    assert.equal(proc.listenerCount("SIGINT") + proc.listenerCount("SIGTERM"), 0);
+  }
 });
