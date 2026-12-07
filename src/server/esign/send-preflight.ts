@@ -2,7 +2,7 @@ import { assertCustomAuthorityOn } from "../b017-custom-role-governance";
 import type { Connection } from "./repo";
 import type { Session } from "../types";
 import type { SendInput3 } from "./v3";
-import { EsignDenied, EsignUnavailable, requireEsign, requireManagement, requireEsignOrganization } from "./access";
+import { EsignDenied, EsignUnavailable, esignEnabled, requireEsign, requireManagement, requireEsignOrganization } from "./access";
 import { requireSelfManagingSigner } from "./self-signer3";
 import { signingDeadline3 } from "./deadline3";
 
@@ -34,9 +34,14 @@ export async function validateSigningEligibility(c: Connection, session: Session
 /** MGT-172 Rule 6: validate prospective parties before even linking the tenant. */
 export async function validateWizardSigning(c: Connection, session: Session, input: Omit<SendInput3,"leaseId">,
   target: { propertyId: string; tenantContactId: string; coTenants: string[] }) {
+  // Availability is not a party refusal. A create racing the e-sign kill switch or
+  // org rollout keeps the lease and settles the existing post-commit "unavailable"
+  // outcome (#486 AC9, round 7). Rule A covers the party/signer refusals below.
+  if (!esignEnabled()) return;
   requireEsign(session);
   requireManagement(session);
-  await requireEsignOrganization(c, session, false);
+  try { await requireEsignOrganization(c, session, false); }
+  catch (error) { if (error instanceof EsignUnavailable) return; throw error; }
   const ids = [...new Set([...(target.tenantContactId ? [target.tenantContactId] : []), ...target.coTenants].map(id => id.toLowerCase()))];
   const tenants = await c.query<{ id: string }>(
     "SELECT id::text FROM contacts WHERE org_id=$1 AND id=ANY($2::uuid[]) AND is_tenant AND archived_at IS NULL", [session.orgId, ids]);
