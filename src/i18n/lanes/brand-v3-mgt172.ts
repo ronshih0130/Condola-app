@@ -5,7 +5,7 @@ const zh = {
   sendInvite: "送出邀請",
   inviteSent: "邀請已寄到 {email}",
   inviteCreated: "邀請已建立",
-  linkSentence: "把這個連結傳給{name}，他用 LINE 打開就能加入。系統不會發簡訊給他。",
+  linkSentence: "把這個連結傳給{name}，他用 LINE 打開即可加入。系統不會發簡訊給他。",
   qrCode: "顯示 QR code",
   invited: "已邀請・尚未加入",
   joined: "已加入・尚未建立租約",
