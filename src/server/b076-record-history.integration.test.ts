@@ -301,7 +301,8 @@ test("denials: maintenance, tenant, owner, other company, revoked or mismatched 
   assert.equal((await outcome("admin", "payment", otherPayment)).error, "42501", "B076-RED-DENY another company's payment");
   assert.equal((await outcome("coastAdmin", "payment", payment, { org: ORG2_ID })).error, "42501", "B076-RED-DENY this org's payment through another org");
   assert.equal((await outcome("admin", "lease", payment)).error, "42501", "B076-RED-DENY a payment id read as a lease");
-  assert.equal((await outcome("admin", "invoice", payment)).error, "22023", "B076-RED-DENY unknown kind");
+  // Spec-Change: MGT-136-AC1 bill 看紀錄 (hub #336): "invoice" is now a supported kind
+  assert.equal((await outcome("admin", "unit", payment)).error, "22023", "B076-RED-DENY unknown kind");
   await assert.rejects(call("admin", "payment", payment, { after: "0" }), code("22023"));
   // No writes: every read above (allowed or denied) left the audit log and payments as they were.
   await call("admin", "payment", payment); await call("accountant", "payment", payment, { limit: 1 });

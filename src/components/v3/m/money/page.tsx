@@ -1,7 +1,7 @@
 import { openScreenshot, screenshotsEnabledForOrg } from "../../../../server/b086-screenshots";
 import { ConfirmScreenshot } from "./screenshot";
 import React, { Suspense } from "react";
-import { readMoneyPage, moneyHref, type MoneyParams } from "../../../../server/money-page";
+import { readMoneyPage, moneyHref, moneyBillMatchesTab, type MoneyParams } from "../../../../server/money-page";
 import { canReadStops, canStopBills, leaseEndEnabledForOrg, stopHistory } from "../../../../server/b124-lease-end";
 import { manualRemindersEnabled } from "../../../../server/manual-reminders";
 import { isUuid } from "../../../../server/repair-rules";
@@ -82,9 +82,40 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
       // MGT-169-AC3: the 看紀錄 of a row's reports that were not accepted, read only for ?rlog=<leaseId>.
       rejectedHistory: params.rlog && isUuid(params.rlog) ? { leaseId: params.rlog.toLowerCase(), data: await rejectedReportHistory(session, params.rlog, data.month) } : null };
   }
+  let billHistory: { links: Record<string, React.ReactNode>; panel?: React.ReactNode } | undefined;
+  if (data.markedInvoices?.size && data.bills.state === "ready") {
+    const { BillHistoryLink, BillHistoryPanel, LoadedBillHistory } = await import("./bill-history");
+    const { billActionCell } = await import("./action-cell");
+    const { billName } = await import("./lease-end");
+    const { displaySampleName } = await import("../../../../server/sandbox-data");
+    const { parseRecordHistoryAfter } = await import("../../../../server/b076-record-history");
+    const links: Record<string, React.ReactNode> = {};
+    const closeHref = moneyHref(data.month, data.tab, data.cursor);
+    let historyPanel: React.ReactNode;
+    const reportReady = data.reports.state === "ready";
+    for (const row of data.bills.rows) {
+      const id = row.billInvoiceId;
+      if (!id || !data.markedInvoices.has(id) || !moneyBillMatchesTab(row, data.tab)) continue;
+      if (data.tab === "needs_reported" && !reportReady) continue;
+      const hasReports = data.reports.state === "ready" && data.reports.attached.some(report =>
+        report.billRows.some(target => target.leaseId === row.leaseId && target.month === data.month));
+      if (!billActionCell(row, hasReports, reportReady, leaseEnd, true).history) continue;
+      const historyHref = `${closeHref}&billLog=${id}`;
+      if (typeof params.billLog === "string" && params.billLog.toLowerCase() === id) {
+        const props = { session, invoiceId: id, place: displaySampleName(row.place), bill: billName("bill", row.month, session.locale),
+          closeHref, historyHref, after: parseRecordHistoryAfter(params.billAfter) };
+        historyPanel = <Suspense key={`${id}:${props.after ?? ""}`} fallback={<BillHistoryPanel {...props} data={{ state: "loading" }} />}>
+          <LoadedBillHistory {...props} /></Suspense>;
+      }
+      links[row.leaseId] = <BillHistoryLink key={id} locale={session.locale} invoiceId={id} href={historyHref} />;
+    }
+    billHistory = { links, panel: historyPanel };
+  }
+  const { markedInvoices: _markedInvoices, ...pageData } = data;
+  void _markedInvoices;
   const page = ops
-    ? <MoneyPage session={session} {...data} error={params.error === "errors.firstBillCustodianMissing" && ops.panel ? undefined : params.error} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...ops} />
-    : <MoneyPage session={session} {...data} error={params.error} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} />;
+    ? <MoneyPage session={session} {...pageData} error={params.error === "errors.firstBillCustodianMissing" && ops.panel ? undefined : params.error} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} />
+    : <MoneyPage session={session} {...pageData} error={params.error} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} />;
   // eslint-disable-next-line @next/next/no-css-tags
   return leaseEnd ? <><link rel="stylesheet" href="/brand/v3/lease-end.css" />{page}</> : page;
 }

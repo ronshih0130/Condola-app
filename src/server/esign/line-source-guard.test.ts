@@ -86,6 +86,8 @@ const LEGACY_ROLE_SQL:Record<string,string> = {
   "src/server/j32-c-deposit.ts": "8ebd75f222943c9969484d20aa55c5290dea938953ed5d552c55d41133d36c2c",
   // Gemini r1B MINOR 1: exact role SQL assertions on a mocked Client; no database writer.
   "src/server/j32-c-deposit.test.ts": "52698fd21733774dfdc8ac0f3b91cb0833d3382e02fcf5c4146ca9150345490f",
+  // Bill-level 看紀錄: one transaction-local session_replication_role line that writes a pre-audit invoice (audit_log is append-only); local disposable DB only.
+  "src/server/j32-bill-history.integration.test.ts": "683cb9d9ea3bd35ad505b81cf1d7fde2169f034d6c430f145542cd73d814ee28",
   "src/server/mgt131-handover-schedule.integration.test.ts": "d7db027a270ecaa646b54cb26bb89a17cf7ed41455808bb8a294597623f18d20", // MGT-131-AC9 disposable tests; B-071 adds one RESET/SET LOCAL ROLE pair around the renewal producer fixture
   // Spec-Change: B-071 renewal S1 (MGT-130-AC6). The save adapter elevates to service_role only for the narrow
   // b071 prepare/record gateways on the SAME createLease transaction and returns to authenticated (db.ts svcOn pattern).
