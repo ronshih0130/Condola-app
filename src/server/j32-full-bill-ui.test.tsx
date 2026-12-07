@@ -3,10 +3,11 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { FullBillsPage, breakdownLines, md } from "../components/v3/m/money/full-bills";
+import { FullBillsPage, breakdownLines, fullBillFailureMessage, md, submitFullBillView } from "../components/v3/m/money/full-bills";
 import { j32Copy } from "../i18n/lanes/brand-v3-j32";
-import { fullBillCell, fullBillEnabledForOrg, fullBillView, parseFullBillRow, readFullBillPreview, type FullBillRow } from "./j32-full-bill-preview";
+import { fullBillCell, fullBillEnabledForOrg, fullBillView, parseFullBillRow, readFullBillPreview } from "./j32-full-bill-preview";
 import type { Session } from "./types";
+import { applyFullBillResult, type FullBillActionResult, type FullBillRequest, type FullBillView } from "./j32-full-bill-view";
 
 // J3 step 2 S1 UI (MGT-169-AC6 amended; R36-BILL-FULL / -390; hub full-bill-1206/frames.html). The example month is the
 // approved frame's: five leases, NT$159,993. Amounts are in minor units (NT$1 = 100).
@@ -244,4 +245,133 @@ test("Gemini r1 #7: nothing-to-bill month, a shared electricity line, a pending 
   const html = renderToStaticMarkup(<FullBillsPage view={v} locale="zh-TW" />);
   assert.match(strip(html), /押金待確認；&lt;img src=x onerror=alert\(1\)&gt;金額待確認/);
   assert.doesNotMatch(html, /<img src=x|<b>套房/);
+});
+
+test("MGT-169-AC7 S2c: generate button, all-generated lead and outline collection link", () => {
+  const initial = view();
+  const action = async (): Promise<FullBillActionResult> => assert.fail("static render must not issue");
+  const preview = renderToStaticMarkup(<FullBillsPage view={initial} locale="zh-TW" action={action} />);
+  assert.match(preview, /class="btn pri"[^>]*data-testid="bills-generate"[^>]*>產生 12 月帳單</);
+  const finished = applyFullBillResult(initial, { outcomes: initial.entries.map(({ leaseId }) => ({ leaseId, status: "issued" })), totals: { generated: 5, failed: 0 } });
+  assert.ok(finished);
+  assert.equal(finished.counted.totalMinor, NT(159993));
+  const html = renderToStaticMarkup(<FullBillsPage view={finished} locale="zh-TW" action={action} />);
+  assert.match(strip(html), /12 月帳單已產生：5 份租約，應繳 NT\$159,993。/);
+  assert.match(html, /class="btn o"[^>]*data-testid="bills-to-money"[^>]*>前往收款</);
+  assert.doesNotMatch(html, /class="btn pri"|bills-generate/);
+});
+
+test("MGT-169-AC7 S2c: mixed result renders only failed danger tags and retry sends only the original failed requests", async () => {
+  const initial = view([FRAME[0], FRAME[1], FRAME[2]]);
+  const calls: FullBillRequest[] = [];
+  const action = async (request: FullBillRequest): Promise<FullBillActionResult> => {
+    calls.push(request);
+    return calls.length === 1 ? { outcomes: [
+      { leaseId: id(1), status: "issued" }, { leaseId: id(2), status: "failed", code: "rejected_conflict" },
+      { leaseId: id(3), status: "failed", code: "payer_missing" },
+    ], totals: { generated: 1, failed: 2 } } : { outcomes: request.rows.map(({ leaseId }) => ({ leaseId, status: "replayed" })), totals: { generated: 2, failed: 0 } };
+  };
+  const submit = (v: FullBillView) => submitFullBillView(v, action);
+  const partial = await submit(initial);
+  assert.ok(partial);
+  const html = renderToStaticMarkup(<FullBillsPage view={partial} locale="zh-TW" action={action} />);
+  assert.match(strip(html), /12 月帳單已產生 1 份，2 份未產生。請查看原因後再試一次。/);
+  assert.equal((html.match(/class="v3-wide-status v3-wide-danger"[^>]*data-testid="bills-not-generated"/g) ?? []).length, 2);
+  assert.match(strip(html), /狀態已變更，請重新整理。/);
+  assert.match(strip(html), /此租約沒有指定帳單對象。/);
+  assert.match(strip(html), /1 份已產生NT\$30,000NT\$1,280—NT\$1,500NT\$32,780/);
+  assert.equal((html.match(/class="btn pri"/g) ?? []).length, 1);
+  assert.match(html, /data-testid="bills-generate"[^>]*>再試一次</);
+  assert.doesNotMatch(html, /data-testid="bills-to-money"|>產生 12 月帳單</);
+  const finished = await submit(partial);
+  assert.deepEqual(calls[1], { month: initial.month, rows: initial.entries.slice(1) });
+  assert.equal(finished?.mode, "done");
+  assert.equal(finished?.counted.count, 3);
+  assert.equal(finished?.counted.totalMinor, initial.counted.totalMinor);
+});
+
+test("MGT-169-AC7 S2c: all failed is a partial result with zero generated, not the preview; approved fallback copy", () => {
+  const initial = view([FRAME[0]]);
+  const partial = applyFullBillResult(initial, { outcomes: [{ leaseId: id(1), status: "failed", code: "rejected_invalid" }], totals: { generated: 0, failed: 1 } });
+  assert.ok(partial);
+  assert.equal(partial.counted.count, 0);
+  assert.equal(partial.counted.totalMinor, null);
+  const html = renderToStaticMarkup(<FullBillsPage view={partial} locale="zh-TW" action={async () => assert.fail("not submitted")} />);
+  assert.match(strip(html), /12 月帳單已產生 0 份，1 份未產生。/);
+  assert.match(strip(html), /沒有存成功，請再試一次。/);
+  assert.match(strip(html), /0 份已產生/);
+  for (const code of ["rejected_invalid", "unsupported", "unknown", "toString", "error"])
+    assert.equal(fullBillFailureMessage(code, "zh-TW"), "沒有存成功，請再試一次。");
+  assert.equal(fullBillFailureMessage("rejected_disabled", "zh-TW"), "狀態已變更，請重新整理。", "Design: disabled after the preview reuses the changed-state line");
+  assert.equal(fullBillFailureMessage("voided_month", "zh-TW"), "本月帳單已作廢或轉呆帳，此次不會重新產生。");
+});
+
+test("MGT-169-AC7 S2c: already issued from another writer uses stored amount, not the stale preview", () => {
+  const initial = view([FRAME[0]]);
+  const response: FullBillActionResult = { outcomes: [{ leaseId: id(1), status: "already_issued" }], totals: { generated: 1, failed: 0 } };
+  assert.equal(applyFullBillResult(initial, response), null);
+  const stored = parseFullBillRow(raw(1, "八德路 2F", "蔡先生", [part("rent", "already_issued", 29000)], { state: "generated", digest: null }));
+  const result = applyFullBillResult(initial, { ...response, reconciled: [stored] });
+  assert.equal(result?.mode, "done");
+  assert.equal(result?.counted.totalMinor, NT(29000));
+});
+
+test("MGT-169-AC6: ready digest passes through verbatim; internal calculation metadata is not sent to the client", () => {
+  assert.equal(parseFullBillRow(FRAME[0]).digest, "a".repeat(64));
+  assert.throws(() => parseFullBillRow({ ...FRAME[0], digest: "bad" }));
+  const row = parseFullBillRow({ ...FRAME[0], parts: [{ ...FRAME[0].parts[0], calculation: { basis: "full_month", internal: "private" } }, ...FRAME[0].parts.slice(1)] });
+  assert.deepEqual(row.parts[0].calculation, { basis: "full_month" });
+});
+
+test("Design hub #332: fresh partial view shows unattempted ready amounts and generate, without failure hint or tag", () => {
+  const initial = view([
+    raw(1, "八德路 2F", "蔡先生", [part("rent", "already_issued", 30000)], { state: "generated", digest: null }),
+    raw(2, "忠孝大樓 3F", "林小姐", [fullRent(24000)]),
+  ]);
+  assert.equal(initial.mode, "part");
+  assert.deepEqual(initial.failures, {});
+  const action = async (): Promise<FullBillActionResult> => assert.fail("not submitted");
+  const html = renderToStaticMarkup(<FullBillsPage view={initial} locale="zh-TW" action={action} />);
+  assert.match(strip(html), /12 月帳單已產生 1 份，1 份未產生。/);
+  assert.doesNotMatch(html, /bills-not-generated|bills-reason|bills-part-hint|沒有存成功/);
+  assert.match(html, /data-testid="bills-row-total">NT\$24,000</);
+  assert.match(html, /data-testid="bills-generate"[^>]*>產生 12 月帳單</);
+  assert.match(strip(html), /1 份已產生NT\$30,000——NT\$30,000/);
+  assert.deepEqual(initial.entries, [{ leaseId: id(2), digest: "a".repeat(64) }]);
+  const readOnly = renderToStaticMarkup(<FullBillsPage view={initial} locale="zh-TW" action={undefined} />);
+  assert.doesNotMatch(readOnly, /bills-generate|<form/);
+});
+
+test("S2c round 2: action rejection keeps submitted entries and digests, renders failures and resends identical requests", async () => {
+  const initial = view([FRAME[0], { ...FRAME[1], digest: "b".repeat(64) }]);
+  const calls: FullBillRequest[] = [];
+  const action = async (request: FullBillRequest): Promise<FullBillActionResult> => {
+    calls.push(request);
+    if (calls.length === 1) throw new Error("network drop");
+    return { outcomes: request.rows.map(({ leaseId }) => ({ leaseId, status: "replayed" })), totals: { generated: 2, failed: 0 } };
+  };
+  const partial = await submitFullBillView(initial, action);
+  assert.ok(partial);
+  assert.deepEqual(partial.entries, initial.entries);
+  assert.deepEqual(partial.rows, initial.rows);
+  assert.deepEqual(partial.failures, { [id(1)]: "error", [id(2)]: "error" });
+  const html = renderToStaticMarkup(<FullBillsPage view={partial} locale="zh-TW" action={action} />);
+  assert.equal((html.match(/data-testid="bills-not-generated"/g) ?? []).length, 2);
+  assert.equal((strip(html).match(/沒有存成功，請再試一次。/g) ?? []).length, 2);
+  assert.equal((html.match(/data-testid="bills-row-total">—</g) ?? []).length, 2);
+  assert.match(html, /data-testid="bills-generate"[^>]*>再試一次</);
+  const finished = await submitFullBillView(partial, action);
+  assert.deepEqual(calls, [ { month: initial.month, rows: initial.entries }, { month: initial.month, rows: initial.entries } ]);
+  assert.equal(finished?.mode, "done");
+});
+
+test("S2c round 2: action redirect and notFound are not converted to failed rows", async () => {
+  const { redirect, notFound } = await import("next/navigation");
+  const initial = view([FRAME[0]]);
+  for (const control of [() => redirect("/m/noperm?need=stmt.generate"), notFound]) {
+    let thrown: unknown;
+    try { control(); } catch (error) { thrown = error; }
+    assert.ok(thrown);
+    await assert.rejects(submitFullBillView(initial, async () => { throw thrown; }), error => error === thrown);
+  }
 });

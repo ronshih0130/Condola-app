@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { scheduleHarness, ORG_ID, USERS, type Who } from "./r34-handover-schedule-fixtures";
+import { buildStoredConsent } from "./consent";
+import { fullBillRequestId, generateFullBills } from "./j32-full-bill-generate";
+import type { Session } from "./types";
 
 // J3 step 2 S2a (MGT-169-AC6 amended, AC7): disposable database, real service-only issue command.
 const MONTH = "2030-12-01";
@@ -509,4 +512,50 @@ test("J3.2 S2a: a paused member (B-056 trial ended, another member kept) cannot 
   assert.equal((await h.db.query("SELECT app.b056_member_paused($1,$2) p", [ORG_ID, USERS.accountant])).rows[0].p, false, "fixture restored");
   assert.deepEqual(await writes(f), { invoices: 0, occurrences: 0, commands: 0, ledger: 0 });
   assert.equal((await issue(f, r.digest, { who: "accountant" })).status, "created", "unpaused once the fixture is gone");
+});
+
+// S2c (MGT-169-AC7): the 產生 action's server code against the real writer. The harness points DATABASE_URL at the clone.
+function staffSession(who: "admin" | "accountant" | "manager"): Session {
+  return { userId: USERS[who], sessionId: h.sessions[who], email: "", name: who, kind: "staff", role: who, orgId: ORG_ID, liveOrgId: ORG_ID,
+    environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null, consent: buildStoredConsent("signup") } as Session;
+}
+test("J3.2 S2c: 產生 issues each ready lease once, equal to the preview; pressing again replays; a stale digest fails only its lease", async () => {
+  await flags();
+  const a = await fixture(), b = await fixture({ rent: 2400000 }), c = await fixture({ rent: 1800000 });
+  const ra = await ready(a), rb = await ready(b);
+  await ready(c);
+  const month = MONTH.slice(0, 7);
+  const rows = [{ leaseId: a.lease, digest: ra.digest }, { leaseId: b.lease, digest: rb.digest }, { leaseId: c.lease, digest: ZERO }];
+  const first = await generateFullBills(staffSession("admin"), { month, rows });
+  assert.deepEqual(first.outcomes.map(o => [o.leaseId, o.status, o.code ?? null]),
+    [[a.lease, "issued", null], [b.lease, "issued", null], [c.lease, "failed", "rejected_conflict"]]);
+  assert.deepEqual(first.totals, { generated: 2, failed: 1 });
+  for (const [f, r] of [[a, ra], [b, rb]] as const) {
+    const total = (await h.db.query("SELECT total_minor::text t FROM invoices WHERE lease_id=$1 AND status<>'void'", [f.lease])).rows.map(x => x.t);
+    assert.deepEqual(total, [r.totalMinor], "the generated bill equals the preview (MGT-12)");
+  }
+  assert.deepEqual(await writes(c), { invoices: 0, occurrences: 0, commands: 0, ledger: 0 }, "a failed lease writes nothing");
+  // Same rows again by the same user (double click): the deterministic request ids replay; nothing new is written.
+  const again = await generateFullBills(staffSession("admin"), { month, rows: rows.slice(0, 2) });
+  assert.deepEqual(again.outcomes.map(o => o.status), ["replayed", "replayed"]);
+  for (const f of [a, b]) assert.deepEqual(await writes(f), { invoices: 1, occurrences: 1, commands: 1, ledger: 1 });
+  // Another user pressing the same rows gets already_issued (S2a: a replay is bound to its requester). S2a keeps a
+  // receipt for that request (one more command row), but no second bill, occurrence or ledger entry.
+  const other = await generateFullBills(staffSession("accountant"), { month, rows: rows.slice(0, 2) });
+  assert.deepEqual(other.outcomes.map(o => o.status), ["already_issued", "already_issued"]);
+  for (const f of [a, b]) assert.deepEqual(await writes(f), { invoices: 1, occurrences: 1, commands: 2, ledger: 1 });
+  assert.equal(fullBillRequestId(ORG_ID, month, a.lease, ra.digest!), fullBillRequestId(ORG_ID, month, a.lease.toUpperCase(), ra.digest!));
+  // 再試一次 with the fresh digest issues only the missing lease.
+  const retry = await generateFullBills(staffSession("admin"), { month, rows: [{ leaseId: c.lease, digest: (await ready(c)).digest }] });
+  assert.deepEqual(retry.outcomes.map(o => [o.leaseId, o.status]), [[c.lease, "issued"]]);
+  assert.deepEqual(await writes(c), { invoices: 1, occurrences: 1, commands: 1, ledger: 1 });
+  // P-MGR is refused before any call; full_bill_v1 OFF makes the writer refuse every lease.
+  await assert.rejects(generateFullBills(staffSession("manager"), { month, rows }), (e: unknown) => (e as { key?: string }).key === "errors.forbidden");
+  const d = await fixture({ rent: 1500000 }), rd = await ready(d);
+  await flags(false);
+  try {
+    const off = await generateFullBills(staffSession("admin"), { month, rows: [{ leaseId: d.lease, digest: rd.digest }] });
+    assert.deepEqual(off.outcomes.map(o => [o.status, o.code]), [["failed", "rejected_disabled"]]);
+    assert.deepEqual(await writes(d), { invoices: 0, occurrences: 0, commands: 0, ledger: 0 });
+  } finally { await flags(); }
 });
