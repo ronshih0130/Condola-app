@@ -52,3 +52,15 @@ test("admission is the tenant page's plus the pause-aware membership; contact da
   assert.match(OVERVIEW_REPAIRS_SQL, /status NOT IN \('resolved','closed','cancelled'\)/);
   assert.match(OVERVIEW_MESSAGE_SQL, /m\.deleted_at IS NULL/);
 });
+
+test("MGT-140 loading cannot reveal section titles until the target is admitted", async () => {
+  const announced: unknown[] = [];
+  const onReach = (reach: unknown) => announced.push(reach);
+  const disabled = await tenantOverview(as("manager"), C, { enabled: off, transaction: never, onReach });
+  assert.deepEqual(disabled, { state: "off" });
+  const denied = await tenantOverview(as("maintenance"), C, { enabled: on, transaction: never, onReach });
+  assert.deepEqual(denied, { state: "forbidden" });
+  const missing = await tenantOverview(as("manager"), "invalid", { enabled: on, transaction: never, onReach });
+  assert.deepEqual(missing, { state: "not_found" });
+  assert.deepEqual(announced, []);
+});

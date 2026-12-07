@@ -10,6 +10,7 @@ import { brandV3NavigationCopy, brandV3OwnerShellCopy, type NavigationCopyKey } 
 import { brandV3AssignCopy } from "../i18n/lanes/brand-v3-assign";
 import { can, hasPersonalReminders, noPermHref, type PermKey } from "./perms";
 import type { Session } from "./types";
+import { globalSearchShellOptions } from "./b074-search-authority";
 
 /** "maintAssign": B-059 設定 › 單位分派 (GS-46), native admin or manager, and only while maint_unit_assign is on. */
 type Visibility = PermKey | "any" | "admin" | "maintAssign";
@@ -19,6 +20,8 @@ export type NavV3Link = { key: string; href: string; perm: Visibility };
 export type ManagerAreaV3 = NavV3Link & {
   id: string; icon: "today" | "chat" | "box" | "doc" | "coin" | "tool" | "gear" | "more";
   links: readonly NavV3Link[];
+  /** MGT-139: global search is an affordance of the permitted properties area. */
+  search?: ReturnType<typeof globalSearchShellOptions>;
 };
 const link = (key: string, href: string, perm: Visibility): NavV3Link => ({ key, href, perm });
 
@@ -66,7 +69,10 @@ function permitted(session: Session, item: NavV3Link, extra: NavV3Extra = {}) {
 export function areasFor(session: Session, extra: NavV3Extra = {}): ManagerAreaV3[] {
   return MANAGER_AREAS_V3.filter(area => permitted(session, area, extra)).flatMap(area => {
     const links = area.links.filter(item => permitted(session, item, extra));
-    return area.links.length && !links.length ? [] : [{ ...area, links, href: links[0]?.href ?? area.href }];
+    const search = area.id === "properties" ? globalSearchShellOptions(session) : undefined;
+    return area.links.length && !links.length ? [] : [{
+      ...area, links, href: links[0]?.href ?? area.href, ...(search ? { search } : {}),
+    }];
   });
 }
 export function roleHomeV3(kind: Session["kind"], role: Session["role"]) {
@@ -100,6 +106,16 @@ export function tabsFor(session: Session, extra: NavV3Extra = {}): ManagerAreaV3
 
 export const NO_AREA_PATHS_V3 = ["/m/noperm", "/m/admin", "/m/more"] as const;
 export function pathWithin(path: string, href: string) { return path === href || (href !== "/m" && path.startsWith(`${href}/`)); }
+/**
+ * B-074 R6-FAB: pages that live under an area link's path but are not that link's page. 記錄收到的錢 sits under
+ * /m/payments (its route permission is pay.record) but is not 「待確認繳款」, so no sub-link is current there (CoS 12/05).
+ */
+const NO_SUBLINK_PATHS_V3 = ["/m/payments/record"];
+/** Whether an area's sub-link (sub-chip, sidebar sub-row, crumb) is the current page. */
+export function subLinkCurrent(path: string, href: string) {
+  const clean = cleanPath(path);
+  return pathWithin(clean, href) && !NO_SUBLINK_PATHS_V3.some(own => pathWithin(clean, own));
+}
 const cleanPath = (path: string) => path.split(/[?#]/)[0].replace(/\/$/, "") || "/";
 export function areaForPath(pathname: string): ManagerAreaV3 | null {
   const path = cleanPath(pathname);
@@ -122,7 +138,7 @@ export function crumbsForAreas(pathname: string, areas: readonly ManagerAreaV3[]
   if (path === "/m/more") return [brandV3NavigationCopy(locale).more];
   const area = areas.find(item => item.id === areaForPath(path)?.id);
   if (!area) return [];
-  const sub = area.links.find(item => pathWithin(path, item.href));
+  const sub = area.links.find(item => subLinkCurrent(path, item.href));
   // R5-OWNVIEW frame (MGT-138): 規則與資料 is named under 設定 (「設定 › 規則與資料」) although it is the area's first page;
   // R5-NOTIFY frame (MGT-135): likewise 「設定 › 通知設定」, which is a manager's first settings page.
   return [navLabel(area.key, locale), ...(sub && (path !== area.href || sub.href === "/m/settings" || sub.href === "/m/notify") ? [navLabel(sub.key, locale)] : [])];

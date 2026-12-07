@@ -129,7 +129,7 @@ export function PropertyWizard({
     if (!name.trim()) return "i_property_name";
     if (!city.trim()) return "i_city";
     if (!street.trim() && !number.trim()) return "i_address";
-    if (phoneInputInvalid(ownerPhone, phoneCode)) return "i_phone_mobile";
+    if (ownerMode === "new" && phoneInputInvalid(ownerPhone, phoneCode)) return "i_phone_mobile";
     if (ownerMode === "new" && !ownerName.trim()) return "s_0c5acea";
     if (throughStep >= 3 && !floor.trim()) return "i_floor";
     if (throughStep >= 3 && rentalMode === "whole_unit" && !rooms[0]?.label.trim()) return "s_8569bc8";
@@ -271,34 +271,38 @@ export function PropertyWizard({
               ))}
             </select>
           ) : null}
-          <div className="grid2" style={{ marginTop: 12 }}>
-            <div className={fieldClass("s_0c5acea")}>
-              <label className="f">{t("s_0c5acea")}</label>
-              <input className="inp" name="ownerName" data-testid="owner-name" placeholder={t("i_ph_owner")} value={ownerName} onChange={(event) => { setOwnerName(event.target.value); setFieldError(""); }} />
-              {namedField === "s_0c5acea" ? <p className="errmsg">{t("i_step_incomplete", { field: t("s_0c5acea") })}</p> : null}
-            </div>
-            <div className={fieldClass("i_phone_mobile")}>
-              <label className="f">{t("i_phone_label")}</label>
-              <PhoneField
-                name="ownerPhone"
-                testId="owner-phone"
-                value={ownerPhone}
-                callingCode={phoneCode}
-                onChange={(value) => { setOwnerPhone(value); setFieldError(""); }}
-                onCallingCode={setPhoneCode}
-                invalid={namedField === "i_phone_mobile"}
-              />
-              {namedField === "i_phone_mobile" ? <p className="errmsg" data-testid="owner-phone-error">{t("i_phone_mobile")}</p> : null}
-            </div>
-          </div>
-          <div className="fg">
-            <label className="f">{t("i_email_label")} {t("i_owner_email_opt")}</label>
-            <input className="inp" name="ownerEmail" placeholder={t("i_ph_email")} value={ownerEmail} onChange={(event) => setOwnerEmail(event.target.value)} />
-            <p className="hint">{t("i_owner_email_hint")}</p>
-          </div>
-          <label className="small">
-            <input type="checkbox" name="canViewTenantPhone" /> {t("i_owner_phone_vis")}
-          </label>
+          {ownerMode === "new" ? (
+            <>
+              <div className="grid2" style={{ marginTop: 12 }}>
+                <div className={fieldClass("s_0c5acea")}>
+                  <label className="f">{t("s_0c5acea")}</label>
+                  <input className="inp" name="ownerName" data-testid="owner-name" placeholder={t("i_ph_owner")} value={ownerName} onChange={(event) => { setOwnerName(event.target.value); setFieldError(""); }} />
+                  {namedField === "s_0c5acea" ? <p className="errmsg">{t("i_step_incomplete", { field: t("s_0c5acea") })}</p> : null}
+                </div>
+                <div className={fieldClass("i_phone_mobile")}>
+                  <label className="f">{t("i_phone_label")}</label>
+                  <PhoneField
+                    name="ownerPhone"
+                    testId="owner-phone"
+                    value={ownerPhone}
+                    callingCode={phoneCode}
+                    onChange={(value) => { setOwnerPhone(value); setFieldError(""); }}
+                    onCallingCode={setPhoneCode}
+                    invalid={namedField === "i_phone_mobile"}
+                  />
+                  {namedField === "i_phone_mobile" ? <p className="errmsg" data-testid="owner-phone-error">{t("i_phone_mobile")}</p> : null}
+                </div>
+              </div>
+              <div className="fg">
+                <label className="f">{t("i_email_label")} {t("i_owner_email_opt")}</label>
+                <input className="inp" name="ownerEmail" placeholder={t("i_ph_email")} value={ownerEmail} onChange={(event) => setOwnerEmail(event.target.value)} />
+                <p className="hint">{t("i_owner_email_hint")}</p>
+              </div>
+              <label className="small">
+                <input type="checkbox" name="canViewTenantPhone" /> {t("i_owner_phone_vis")}
+              </label>
+            </>
+          ) : null}
         </div>
       </div>
       <div hidden={step !== 2}>

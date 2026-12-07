@@ -27,11 +27,26 @@ function render(element: React.ReactElement) {
 }
 
 test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout returns the children', () => {
-  const page = readFileSync(new URL('../app/m/tickets/[id]/page.tsx', import.meta.url));
+  let page = readFileSync(new URL('../app/m/tickets/[id]/page.tsx', import.meta.url), 'utf8');
   // Re-pinned for MGT-150 (TK-RELAY): a brand_v3-only branch; with brand_v3 OFF the page renders exactly as before.
   // Re-pinned for GS-32 DOC-VOID: one documents card inside that same brand_v3 branch (relay present), gated again by vendor_docs_v3.
   // Re-pinned for B-066 m-est: one read-only estimates card inside that same brand_v3 branch (relay present), gated again by the
   // existing estimate/approval permissions; ApprovalPanel gets estimatesV3 only when that card renders (false with brand_v3 OFF).
+  // Spec-Change R13/R8: allow exactly the approved gated B095 additions, not an arbitrary new page hash.
+  // Spec-Change B-119 B3 (MGT-152-AC4, CoS 12/05): the 「師傅已接（代記錄）」 entry inside the same brand_v3 relay branch, gated
+  // again by vendor_proxy_acceptance and admin/manager with tickets.update; null with brand_v3 OFF (relay is null).
+  // Every other byte must still match the original baseline; the exact added reader short-circuits on OFF.
+  for (const addition of [
+    "import { TicketVisitCard } from \"@/components/v3/m/tickets/ticket-visit\";\nimport { vendorVisitCopy } from \"@/i18n/lanes/brand-v3-vendor-visit\";\nimport { loadStaffVisit } from \"@/server/b095-vendor-visit\";\n",
+    "  const visitRead = relay && canWrite && session.kind===\"staff\" && [\"admin\",\"manager\"].includes(session.role??\"\")\n    ? await loadStaffVisit(session,ticket.id).then(value=>({value,failed:false})).catch(()=>({value:null,failed:true}))\n    : {value:null,failed:false};\n  const visit=visitRead.value;\n",
+    "      {visitRead.failed?<section className=\"card pad\" role=\"alert\"><p>{vendorVisitCopy.unavailable}</p>\n        <Link className=\"btn\" href={`/m/tickets/${ticket.id}`}>{vendorVisitCopy.retry}</Link></section>:null}\n      {visit?<>{/* eslint-disable-next-line @next/next/no-css-tags */}\n        <link rel=\"stylesheet\" href=\"/brand/v3/ticket-visit.css\"/>\n        <TicketVisitCard visit={visit} ticketId={ticket.id} subject={ticket.title}\n          vendor={dispatch?.job?.vendorName??ticket.vendor_name??null} nowIso={new Date().toISOString()}/></>:null}\n",
+    "import { loadProxyAcceptanceContext } from \"@/server/b119-vendor-acceptance\";\nimport { VendorAcceptanceHost } from \"@/components/v3/m/tickets/vendor-acceptance-host\";\n",
+    "  // B-119 B3 (MGT-152-AC4): vendor_proxy_acceptance + brand_v3; the SQL context read owns admission and eligibility.\n  const proxyAcceptance = relay && canWrite && session.kind===\"staff\" && [\"admin\",\"manager\"].includes(session.role??\"\")\n    ? await loadProxyAcceptanceContext(session, ticket.id).catch((error: unknown) => {\n      console.error(\"b119: proxy acceptance context unavailable\", error instanceof Error ? error.message : \"unknown\");\n      return null;\n    }) : null;\n",
+    "        {proxyAcceptance?.eligible ? <VendorAcceptanceHost key={`${ticket.id}:${proxyAcceptance.jobId}`} ticketId={ticket.id} jobId={proxyAcceptance.jobId}\n          vendorName={proxyAcceptance.vendorName} place={displaySampleName(ticket.place)} /> : null}\n",
+  ]) {
+    assert.equal(page.split(addition).length, 2, 'exact reviewed addition occurs once');
+    page = page.replace(addition, '');
+  }
   assert.equal(createHash('sha256').update(page).digest('hex'), '3573c22f93cfb98c5d97c557e601037f8e6026a303073c954e8d466bb2d544ff');
   const layout = readFileSync(new URL('../app/m/tickets/[id]/layout.tsx', import.meta.url), 'utf8');
   assert.match(layout, /if \(!view\) return children;/);

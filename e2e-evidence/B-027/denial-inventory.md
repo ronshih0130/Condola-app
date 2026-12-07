@@ -17,7 +17,7 @@ Real loaders, HTTP handlers, session cookies, authorization and PostgreSQL RLS a
 | signed PDF download | src/app/m/leases/[id]/signed/route.ts:11 | foreign staff Admin; own Admin/Manager | 404, no body/filename/URL leakage; own 200 or photo 302 | B027 HTTP: signed PDF download |
 | ticket photo redirect/bytes | src/app/api/tickets/photos/[id]/route.ts:7 | foreign staff Admin; own Admin/Manager | 404, no body/filename/URL leakage; own 200 or photo 302 | B027 HTTP: ticket photo redirect/bytes |
 | repair photo metadata + URL + byte route | src/server/repairs.ts:500 | Accountant / foreign staff; own Admin/Manager | forbidden/null/404; no storage call; own filename and bytes | B027 Accountant photo readers deny metadata URLs and bytes |
-| company audit screen/history + direct RLS | src/server/audit-read.ts:737 | Manager / Accountant / Staff=maintenance / foreign Admin; own Admin | empty entries; own Admin sees fixture | B027 company audit excludes every non-Admin role |
+| company audit screen/history + direct RLS | src/server/audit-read.ts:739 | Manager / Accountant / Staff=maintenance / foreign Admin; own Admin | empty entries; own Admin sees fixture | B027 company audit excludes every non-Admin role |
 | ID document URL and decrypted bytes readers | src/server/id-docs.ts:1031 | foreign staff / Accountant; own Admin/Manager | forbidden/null; own watermarked image bytes | B027 ID document bytes and URLs are scoped |
 | ID document photo API | src/app/api/id-documents/photo/route.ts:47 | foreign staff / Accountant; own Admin/Manager | 404 empty; own 200 image bytes | B027 HTTP ID photo reauthorizes known document and signed token |
 | vendor persisted document bytes | src/server/vendor-receipt.ts:857 | foreign staff / Accountant; own Admin/Manager | notFound/forbidden; own exact PDF bytes and hash | B027 vendor document reader denies foreign org and Accountant |
@@ -69,6 +69,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/bank/matching/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/cron/purge-id-documents/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/cron/reminders/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/custodian-settings/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/demo/id-sample/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/demo/locale/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/demo/mode/route.ts:1 | Enumerated only; outside representative selection |
@@ -105,6 +106,8 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/line/switch/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/line/vendor-job/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/line/webhook/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/m/global-search/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/m/photo-repair/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/m/rooms/[roomId]/staff-invite/[[...view]]/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/m/units/[unitId]/invite/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/m/units/[unitId]/staff-invite/[[...view]]/route.ts:1 | Enumerated only; outside representative selection |
@@ -129,6 +132,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/payments/request-status/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/pdf/leases/[id]/route.ts:1 | HTTP handler executed above |
 | src/app/api/pdf/statements/[id]/route.ts:1 | HTTP handler executed above |
+| src/app/api/repair-visit-phone/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/repairs/reopen/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/reset-flash/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/settlement-r3mo/route.ts:1 | Enumerated only; outside representative selection |
@@ -137,6 +141,10 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/team-security/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/tenant-directory/edit/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/tenant-intent/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/ticket-vendor-acceptance/evidence/[intentId]/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/ticket-vendor-acceptance/evidence/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/ticket-vendor-acceptance/file/[eventId]/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/ticket-vendor-acceptance/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/tickets/photos/[id]/route.ts:1 | HTTP handler executed above |
 | src/app/api/tickets/photos/batch/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/tickets/photos/confirm/route.ts:1 | Enumerated only; outside representative selection |
@@ -146,6 +154,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/vendor-account/address/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/vendor-account/issuer-type/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/vendor-account/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/vendor-account/stamp/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/vendor-documents/pdf/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/vendor-documents/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/vendor-documents/scan/route.ts:1 | Enumerated only; outside representative selection |
@@ -159,6 +168,8 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/vendor-jobs/case-share/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/vendor-jobs/photos/confirm/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/vendor-jobs/photos/sign/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/vendor-jobs/visit-phone/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/vendor-jobs/visit-propose/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/version/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/join/[token]/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/m/leases/[id]/signed/[pdfId]/route.ts:1 | Enumerated only; outside representative selection |

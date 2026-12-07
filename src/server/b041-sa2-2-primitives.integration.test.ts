@@ -148,8 +148,9 @@ test("B-041 S-a2.2 catalog: pinned definer primitives, service-only EXECUTE, gua
   // or write app.session_contexts (the tx()/svc projection reads it only through app.b041_bearer_projection).
   // Spec-Change: B-041 S-a2.5 (DESIGN-r3 §4 "MFA lineage", §10): MFA completion takes the canonical provider lock for a
   // LINE challenge (auth.ts completeSecondFactor).
+  // PLT-59 AC0/AC8: takes the same lock_line_owner serialization as login-link.ts and reads staff_line_bindings read-only for the CoS guard; writes no B-041 table.
   assert.deepEqual(callers, ["src/server/auth.ts", "src/server/b041-account-context.ts", "src/server/b041-session-context.ts",
-    "src/server/line/login-link.ts", "src/server/line/vendor-job-routes.ts", "src/server/line/vendor-scope.ts"]);
+    "src/server/line/invite-join.ts", "src/server/line/login-link.ts", "src/server/line/vendor-job-routes.ts", "src/server/line/vendor-scope.ts"]);
 });
 
 test("lock_line_owner: versioned length-delimited key with seed 41 is stable, distinct per provider/hash, and serializes holders", async () => {

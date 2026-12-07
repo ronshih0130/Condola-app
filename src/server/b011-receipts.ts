@@ -1,7 +1,7 @@
 import { R3MO_COPY } from './b011-r3mo-copy';
 import { svc } from './db';
 import { guardEffectiveSession } from './b017-custom-role-governance';
-import { assertPerm } from './perms';
+import { assertPerm, can } from './perms';
 import { FlowError } from './errors';
 import { isUuid } from './repair-rules';
 import { handoverMeta, handoverBytes, sealHandoverObject, readHandoverObject } from './handover-storage';
@@ -74,6 +74,12 @@ async function query(s:Session,sql:string,args:unknown[],deps:Deps):Promise<Rece
   return {...r,lease,receipts:r.receipts.map((row:{createdBy:string})=>({...row,actorName:byId.get(row.createdBy)??null}))};
  }
  if(r.key==='dateRequired' || r.key==='dateInvalid') return {...r,message:R3MO_COPY[r.key]};
+ // B-135(b) PR 3: the writer refused a new receipt because no custodian resolves. Same transaction, lease already
+ // authorized by the writer: add the property (for the 金流設定 link) and whether this person may set it (admin).
+ if(r.status==='custodian_missing') {
+  const p=(await c.query<{id:string}>('SELECT property_id::text AS id FROM public.leases WHERE org_id=$1 AND id=$2',[s.orgId,args[5]])).rows[0];
+  return {status:'custodian_missing',propertyId:p?.id??null,canSet:s.kind==='staff' && s.role==='admin' && can(s,'settings.edit')};
+ }
  return r;
  });
 }

@@ -26,29 +26,90 @@ function handoffReturnPath(persona, value) {
 
 /** PLT-34-AC4 neutral startup. The reviewed SDK bundle must export its instance from the same-origin asset.
  * No token in URLs/storage; primary redirects are left entirely to the SDK. */
+const lineRedirectKeys = ["code", "state", "liffClientId", "liffRedirectUri", "error", "error_description", "friendship_status_changed"];
+const lineRetryKey = "condola-line-entry-retry";
+function stripLineRedirectParams(url) {
+ for (const key of [...url.searchParams.keys()]) {
+  if (lineRedirectKeys.includes(key) || key.startsWith("liff.")) url.searchParams.delete(key);
+ }
+ return url;
+}
+function entryLoginRedirect(config, restored) {
+ const clean = stripLineRedirectParams(new URL(restored.href));
+ for (const key of [...clean.searchParams.keys()]) {
+  if (!["portal", "org", "next", "flow", "mode"].includes(key)) clean.searchParams.delete(key);
+ }
+ if (config.alias && !clean.searchParams.has("portal")) clean.searchParams.set("portal", config.alias);
+ return location.origin + "/liff" + clean.search;
+}
+function claimLineRetry() {
+ try {
+  const now = Date.now(), previous = Number(sessionStorage.getItem(lineRetryKey));
+  if (Number.isFinite(previous) && previous > 0 && now - previous < 300000) return false;
+  sessionStorage.setItem(lineRetryKey, String(now));
+  return true;
+ } catch { return false; }
+}
+function clearLineRetry() {
+ try { sessionStorage.removeItem(lineRetryKey); } catch { /* Storage can be unavailable. */ }
+}
+function failUnifiedEntry(config) {
+ const panel = document.getElementById("line-panel");
+ if (panel && typeof config.fallbackPanel === "string") panel.innerHTML = config.fallbackPanel;
+ return null;
+}
+class LineSdkStartupError extends Error {}
 async function runUnifiedEntry(config, sdk) {
- await sdk.init({ liffId: config.liffId });
+ try { await sdk.init({ liffId: config.liffId }); }
+ catch { throw new LineSdkStartupError(); }
  if (config.externalStaff) {
   if (sdk.isInClient()) sdk.openWindow({ url: location.origin + "/m", external: true });
   else location.assign("/m");
   return null;
  }
  const restored = new URL(location.href);
- if (restored.searchParams.has("liff.state")) return null;
+ if (restored.searchParams.has("liff.state")) return failUnifiedEntry(config);
  if (!sdk.isLoggedIn() && !restored.searchParams.has("flow") && restored.searchParams.get("mode") !== "manage") {
-  sdk.login({ redirectUri: location.origin + (config.alias ? location.pathname : "/liff") + restored.search });
+  sdk.login({ redirectUri: entryLoginRedirect(config, restored) });
   return null;
  }
  const response = await fetch("/api/line/entry", { method: "POST", credentials: "same-origin", cache: "no-store",
-  headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: restored.search, csrf: config.csrf, idToken: sdk.isLoggedIn() ? sdk.getIDToken() || "" : "", ...(config.alias ? { alias: config.alias } : {}) }) });
- if (!response.ok) return null;
+  headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: restored.search, csrf: config.recoveredProof && !restored.searchParams.has("flow") ? "" : config.csrf, idToken: sdk.isLoggedIn() ? sdk.getIDToken() || "" : "", ...(config.alias ? { alias: config.alias } : {}) }) });
+ if (!response.ok) {
+  const error = response.status === 401 ? (await response.json().catch(() => null))?.error : null;
+  if (error === "invalid_line_token" && sdk.isLoggedIn() && !restored.searchParams.has("flow") && claimLineRetry()) {
+   sdk.logout();
+   sdk.login({ redirectUri: entryLoginRedirect(config, restored) });
+   return null;
+  }
+  if (response.status === 401 && restored.searchParams.get("mode") === "manage"
+      && (restored.searchParams.get("portal") ?? config.alias) === "tenant"
+      && error === "reauth_required") {
+   const panel = document.getElementById("line-panel");
+   if (panel && config.reauthCopy) {
+    // The entry server has validated the selectors. Keep only app routing parameters, never SDK state.
+    const params = new URLSearchParams({ portal: "tenant", org: restored.searchParams.get("org"), mode: "manage" });
+    const next = restored.searchParams.get("next");
+    if (next) params.set("next", next);
+    const message = document.createElement("p"), login = document.createElement("a");
+    message.textContent = config.reauthCopy.message;
+    login.textContent = config.reauthCopy.login;
+    login.className = "line-primary";
+    login.href = "/login?next=" + encodeURIComponent("/liff?" + params);
+    panel.replaceChildren(message, login);
+    return null;
+   }
+  }
+  return failUnifiedEntry(config);
+ }
  const result = await response.json();
  if (result.kind === "vendor_job") {
-  if (/^\/v\/[A-Za-z0-9_-]{43,497}$/.test(result.next)) location.assign(result.next);
-  return null;
+  if (/^\/v\/[A-Za-z0-9_-]{43,497}$/.test(result.next)) { clearLineRetry(); location.assign(result.next); return null; }
+  return failUnifiedEntry(config);
  }
- if (result.kind !== "portal" || !["tenant", "owner", "vendor"].includes(result.config?.persona)) return null;
+ if (result.kind !== "portal" || !["tenant", "owner", "vendor"].includes(result.config?.persona)) return failUnifiedEntry(config);
  if (config.alias) {
+  clearLineRetry();
   const params = new URLSearchParams({ portal: result.config.persona });
   if (result.config.flow) params.set("flow", result.config.flow);
   else {
@@ -60,13 +121,14 @@ async function runUnifiedEntry(config, sdk) {
   return null;
  }
  const panel = document.getElementById("line-panel");
- if (!panel || typeof result.panel !== "string" || /<script\b/i.test(result.panel)) return null;
+ if (!panel || typeof result.panel !== "string" || /<script\b/i.test(result.panel)) return failUnifiedEntry(config);
+ clearLineRetry();
  // Same-origin, server-escaped HTML only. Scripts from panels are never executed.
  panel.innerHTML = result.panel;
  return { ...result.config, unified: true };
 }
 function cleanLineAppQuery() {
- const url = new URL(location.href);
+ const url = stripLineRedirectParams(new URL(location.href));
  for (const key of ["portal", "org", "next", "flow", "mode"]) url.searchParams.delete(key);
  history.replaceState(null, "", url.pathname + url.search + url.hash);
 }
@@ -81,6 +143,35 @@ function unifiedRedirect(config) {
  return location.origin + "/liff?" + params;
 }
 
+function failUnifiedLoad(config) {
+ const panel = document.getElementById("line-panel");
+ if (panel && typeof config.loadFailedPanel === "string") {
+  panel.innerHTML = config.loadFailedPanel;
+  const retry = document.getElementById("line-load-retry");
+  const url = stripLineRedirectParams(new URL(location.href));
+  if (retry) retry.href = (["/t/liff", "/o/liff", "/v/liff"].includes(url.pathname) ? url.pathname : "/liff") + url.search;
+ }
+ return null;
+}
+async function recoverUnifiedStartup(config) {
+ try {
+  const resumed = await resumeUnifiedFlow(config);
+  if (resumed) { clearLineRetry(); return { config: resumed, sdk: null }; }
+ } catch { /* SDK unavailable and flow could not resume. */ }
+ return failUnifiedLoad(config);
+}
+async function startUnifiedEntry(config, loadSdk) {
+ let sdk;
+ try { sdk = await loadSdk(); }
+ catch { return recoverUnifiedStartup(config); }
+ try {
+  const resolved = await runUnifiedEntry(config, sdk);
+  return resolved ? { config: resolved, sdk } : null;
+ } catch (error) {
+  if (error instanceof LineSdkStartupError) return recoverUnifiedStartup(config);
+  return failUnifiedEntry(config);
+ }
+}
 (async function () {
   const node = document.getElementById("line-bootstrap");
   if (!node) return;
@@ -88,22 +179,21 @@ function unifiedRedirect(config) {
   try { config = JSON.parse(node.textContent); } catch { return; }
   let sdk = window.liff; // Compatibility endpoints retain their existing SDK adapter.
   if (config.unified) {
-    try {
-      // Deliberately fails closed until the separately approved SDK bundle is supplied. No CDN fallback.
-      sdk = (await import("/line-liff-sdk.js")).default;
-      config = await runUnifiedEntry(config, sdk);
-      if (!config) return;
-    } catch {
-      try { config = await resumeUnifiedFlow(config); sdk = null; if (!config) return; } catch { return; }
-    }
+    // Deliberately fails closed until the separately approved SDK bundle is supplied. No CDN fallback.
+    const started = await startUnifiedEntry(config, async () => (await import("/line-liff-sdk.js")).default);
+    if (!started) return;
+    ({ config, sdk } = started);
   }
   await runLinePortal(config, sdk);
 })();
 
+// LINE Login v2.1 WEB OAuth fallback used whenever the host did not inject a LIFF SDK.
+function startOAuth(flow) { location.assign("/api/line/login/start?flow=" + encodeURIComponent(flow)); }
+
 async function runLinePortal(config, sdk) {
+ if (config.lineJoin && (config.joinDead || config.joinContactCompany)) return;
+ if (config.lineJoin && (config.joinExpired || config.verified && config.emailCode)) return runInviteEmailCode(config);
   const init = async value => { if (!value.unified) await sdk.init({ liffId: value.liffId }); };
-  // LINE Login v2.1 WEB OAuth fallback used whenever the host did not inject a LIFF SDK.
-  function startOAuth(flow) { location.assign("/api/line/login/start?flow=" + encodeURIComponent(flow)); }
   if (config.persona === "tenant" || (config.persona === "owner" && config.purpose === "invite")) await tenant(config);
   else if (config.persona === "vendor") await vendor(config);
   else if (config.persona === "owner") await owner(config);
@@ -111,11 +201,11 @@ async function runLinePortal(config, sdk) {
   async function tenant(config) {
     const liff = config.verified && ["invite", "bind"].includes(config.purpose) ? null : sdk;
     const status = document.getElementById("line-status");
-    const showError = () => { if (status) status.hidden = false; };
+    const showError = error => showLineStatus(status, error);
     async function post(path, body, method = "POST") {
       const response = await fetch(path, { method, credentials: "same-origin", cache: "no-store",
         headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, csrf: config.csrf }) });
-      if (!response.ok) throw new Error("reauthenticate");
+      if (!response.ok) throw lineResponseError(await response.json().catch(() => null));
       return response.json();
     }
     async function confirmSession() {
@@ -130,14 +220,14 @@ async function runLinePortal(config, sdk) {
     }
     async function verifyPassword(form) {
       return post("/api/line/reauth", { orgId: config.orgId, persona: config.persona,
-        password: form.elements.password.value, secondFactor: form.elements.secondFactor.value });
+        password: form.elements.password?.value, secondFactor: form.elements.secondFactor?.value });
     }
     const form = document.getElementById("line-confirm");
     let busy = false;
     async function once(work) {
       if (busy) return;
       busy = true;
-      try { await work(); } catch { showError(); } finally { busy = false; }
+      try { await work(); } catch (error) { showError(error); } finally { busy = false; }
     }
     // Recovery management remains usable without a LINE SDK or live provider availability.
     if (config.purpose === "manage") {
@@ -164,17 +254,25 @@ async function runLinePortal(config, sdk) {
           return once(async () => {
             if (!form.elements.consent.checked) return;
             const result = await post(config.purpose === "invite" ? "/api/line/invites/accept" : "/api/line/bind", {
-              flow: config.flow, password: form.elements.password.value,
-              secondFactor: form.elements.secondFactor.value, consentTextKey: "line.binding.v1",
+              flow: config.flow, password: form.elements.password?.value,
+              secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1",
             });
-            form.elements.password.value = "";
-            form.elements.secondFactor.value = "";
+            if (form.elements.password) form.elements.password.value = "";
+            if (form.elements.secondFactor) form.elements.secondFactor.value = "";
             await confirmSession();
             next(result.next || (config.persona === "tenant" ? "/t" : config.persona === "owner" ? "/o/statements" : "/vendor-account"));
           });
         };
         const submit = document.getElementById("line-submit");
-        if (submit) submit.disabled = false;
+        if (submit) {
+          if (config.purpose === "invite" && config.joinWithoutCredentials) {
+            // R38-LINE-NEW / hub #324: tapping join is never consent.
+            const consent = form.elements.consent;
+            const syncConsent = () => { submit.disabled = !consent.checked; };
+            consent.onchange = syncConsent;
+            syncConsent();
+          } else submit.disabled = false;
+        }
         return;
       }
       if (config.flow) { startOAuth(config.flow); return; }
@@ -199,6 +297,12 @@ async function runLinePortal(config, sdk) {
         liff.login({ redirectUri: config.unified ? unifiedRedirect(config) : `${location.origin}${location.pathname}?${context}${handoffReturnPath(config.persona, config.returnPath) ? "&next=" + encodeURIComponent(config.returnPath) : ""}` });
         return;
       }
+      if (config.lineJoin && config.purpose === "invite" && !config.verified) {
+        await post("/api/line/session", { flow: config.flow, idToken: liff.getIDToken() });
+        // Re-render only after this proof-bound flow has verified LINE. No account hints in the URL.
+        location.assign(config.unified ? unifiedRedirect(config) : location.pathname + "?flow=" + encodeURIComponent(config.flow));
+        return;
+      }
       if (["invite", "bind", "manage"].includes(config.purpose)) {
         form.onsubmit = event => {
           event.preventDefault();
@@ -215,11 +319,11 @@ async function runLinePortal(config, sdk) {
               handle = flow.flow;
             }
             const result = await post(config.purpose === "invite" ? "/api/line/invites/accept" : "/api/line/bind", {
-              flow: handle, idToken: liff.getIDToken(), password: form.elements.password.value,
-              secondFactor: form.elements.secondFactor.value, consentTextKey: "line.binding.v1",
+              flow: handle, idToken: liff.getIDToken(), password: form.elements.password?.value,
+              secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1",
             });
-            form.elements.password.value = "";
-            form.elements.secondFactor.value = "";
+            if (form.elements.password) form.elements.password.value = "";
+            if (form.elements.secondFactor) form.elements.secondFactor.value = "";
             await confirmSession();
             next(result.next || (config.persona === "tenant" ? "/t" : config.persona === "owner" ? "/o/statements" : "/vendor-account"));
           });
@@ -233,7 +337,7 @@ async function runLinePortal(config, sdk) {
       const result = await post("/api/line/session", { flow, idToken: liff.getIDToken() });
       if (result.next) await confirmSession();
       next(result.next || "/login");
-    } catch { showError(); }
+    } catch (error) { showError(error); }
   }
 
   async function vendor(config) {
@@ -354,7 +458,7 @@ function lineLandingAllowed(persona, value) {
  return landings.some(path => value === prefix + encodeURIComponent(path) || (persona !== "vendor" && value === prefix + encodeURIComponent(path) + "&v=3"));
 }
 /** A known flow can retain the existing web OAuth path when the SDK is unavailable.
- * Pending SDK state and bare discovery must stay on the neutral fallback. */
+ * Pending SDK state and bare discovery must not resume as web OAuth. */
 async function resumeUnifiedFlow(config) {
  const url = new URL(location.href);
  if ([...url.searchParams.keys()].some(key => key.startsWith("liff.")) || !/^[\w-]{43}$/.test(url.searchParams.get("flow") || "")) return null;
@@ -365,4 +469,82 @@ async function resumeUnifiedFlow(config) {
  if (result.kind !== "portal" || !["tenant", "owner", "vendor"].includes(result.config?.persona) || !panel || typeof result.panel !== "string" || /<script\b/i.test(result.panel)) return null;
  panel.innerHTML = result.panel;
  return { ...result.config, unified: true };
+}
+
+/** PLT-59 AC1–AC6: explicit sends only; both OAuth and LIFF use the verified server flow. */
+function runInviteEmailCode(config) {
+ let busy = false, timer;
+ const node = id => document.getElementById(id);
+ const form = node("line-confirm"), submit = node("line-submit"), send = node("plt59-send");
+ function sync() {
+  if (submit) submit.disabled = busy || !form.elements.consent.checked || !/^\d{6}$/.test(form.elements.emailCode.value)
+   || !!form.elements.secondFactor && !/^\d{6}$/.test(form.elements.secondFactor.value);
+  if (send) {
+   const seconds = Math.max(0, Math.ceil(((config.emailCode?.resendAt || 0) - Date.now()) / 1000));
+   send.disabled = busy || config.emailCode?.state === "send_locked" || config.emailCode?.resendBlocked === true || seconds > 0;
+   send.textContent = seconds ? `重新寄送（${seconds} 秒後）` : config.emailCode?.state === "send" ? "寄送驗證碼" : "重新寄送驗證碼";
+  }
+ }
+ async function post(fields) {
+  const res = await fetch("/api/line/invites/accept", { method: "POST", credentials: "same-origin", cache: "no-store",
+   headers: { "Content-Type": "application/json" }, body: JSON.stringify({ flow: config.flow, csrf: config.csrf, ...fields }) });
+  const result = await res.json();
+  if (!res.ok) throw lineResponseError(result);
+  return result;
+ }
+ function reload() { location.assign(config.unified ? unifiedRedirect(config) : location.pathname + "?flow=" + encodeURIComponent(config.flow)); }
+ function install(result) {
+  const root = node("plt59-join-panel");
+  if (!root || typeof result.panel !== "string" || /<script\b/i.test(result.panel)) throw new Error("line_unavailable");
+  if (timer) clearInterval(timer);
+  root.outerHTML = result.panel;
+  runInviteEmailCode({ ...config, emailCode: result.emailCode });
+ }
+ async function work(task) {
+  if (busy) return;
+  busy = true; sync();
+  try { await task(); }
+  catch (error) {
+   if (error.message === "flow_expired") { reload(); return; }
+   if (["code_locked", "send_locked", "code_expired", "resend_wait"].includes(error.message)) {
+    try { install(await post({ emailAction: "view", emailError: error.message })); } catch (error) { if (error.message === "flow_expired") reload(); else showLineStatus(node("line-status"), error); }
+   } else if (error.message === "code_wrong") {
+    const message = node("plt59-code-error"); message.textContent = "驗證碼不正確，請再試一次。"; message.hidden = false;
+   } else showLineStatus(node("line-status"), error);
+  } finally { busy = false; sync(); }
+ }
+ if (send) send.onclick = () => { if (!send.disabled) return work(async () => install(await post({ emailAction: "send" }))); };
+ const notMine = node("plt59-not-mine");
+ if (notMine) notMine.onclick = () => { node("plt59-send-actions").hidden = true; node("plt59-correct-email").hidden = false; };
+ const restart = node("plt59-restart");
+ if (restart) restart.onclick = () => work(async () => { const result = await post({ emailAction: "restart" }); startOAuth(result.flow); });
+ if (form) {
+  form.elements.consent.onchange = sync; form.elements.emailCode.oninput = sync;
+  if (form.elements.secondFactor) form.elements.secondFactor.oninput = sync;
+  form.onsubmit = event => {
+   event.preventDefault(); sync(); if (submit.disabled) return;
+   return work(async () => {
+    const result = await post({ emailCode: form.elements.emailCode.value, secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1" });
+    form.elements.emailCode.value = ""; if (form.elements.secondFactor) form.elements.secondFactor.value = "";
+    if (!lineLandingAllowed("tenant", result.next)) throw new Error("line_unavailable");
+    if (!(await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) throw new Error("line_unavailable");
+    location.assign(result.next);
+   });
+  };
+ }
+ sync(); if (send) timer = setInterval(sync, 1000);
+}
+
+function lineResponseError(result) {
+ const error = new Error(result?.error || "line_unavailable");
+ if (result?.error === "contact_company" && typeof result.company === "string") error.company = result.company;
+ return error;
+}
+function showLineStatus(status, error) {
+ if (!status) return;
+ const copy = status.dataset;
+ if (error?.message === "contact_company" && error.company?.trim() && copy?.contactCompany) {
+  status.textContent = copy.contactCompany.replace("{company}", () => error.company);
+ } else if (copy?.unavailable) status.textContent = copy.unavailable;
+ status.hidden = false;
 }

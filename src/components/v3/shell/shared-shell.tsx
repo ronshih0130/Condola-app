@@ -6,7 +6,7 @@ import { LineSwitchRows, useLineSwitch, type LineSwitchView } from "./line-switc
 import { lineSwitchCopy } from "../../../i18n/lanes/line-switch";
 import { makeT, type Locale } from "../../../i18n";
 import { brandV3NavigationCopy } from "../../../i18n/lanes/brand-v3";
-import { pathWithin } from "../../../server/nav-v3";
+import { subLinkCurrent } from "../../../server/nav-v3";
 import { LocaleLinks, SignOutButton } from "../../chrome";
 import { RoleAvatar } from "../role-avatar";
 import { ShellIcon } from "./icon";
@@ -18,6 +18,7 @@ export type ShellV3Props = {
   initialLineSwitch?: LineSwitchView | null;
   lineSwitchEnabled?: boolean;
   canSwitchCompany?: boolean; orgMenu?: ReactNode; account?: ReactNode; menuExtra?: ReactNode; banner?: ReactNode;
+  search?: { active: boolean; mobileTrigger: ReactNode; field: ReactNode; close: ReactNode; results: ReactNode };
   buildSha?: string; notification?: ShellEntry; moreEntries?: ShellEntry[];
   /**
    * OV-SH-DESK-HEAD: the sand lead's heading when it differs from the title row's area name (owner/vendor only).
@@ -28,7 +29,7 @@ export type ShellV3Props = {
 
 /** Shared phone/desktop chrome and the single focus-managed menu used by the manager, owner, (B-063) vendor and (B-090) tenant portals. */
 export function ShellV3({ children, areas, tabs, path, currentId, moreOn, locale, name, party, brand, context, company, title, menuContext,
-  initialLineSwitch, lineSwitchEnabled = false, canSwitchCompany, orgMenu, account, menuExtra, banner, buildSha, notification, moreEntries, lead }: ShellV3Props) {
+  initialLineSwitch, lineSwitchEnabled = false, canSwitchCompany, orgMenu, account, menuExtra, banner, buildSha, notification, moreEntries, lead, search }: ShellV3Props) {
   const t = makeT(locale);
   const copy = brandV3NavigationCopy(locale);
   const hasName = name.trim() !== "";
@@ -98,7 +99,7 @@ export function ShellV3({ children, areas, tabs, path, currentId, moreOn, locale
     onClick={event => open("org", event.currentTarget)}>{context}<span aria-hidden="true"> ▾</span></button> : <div className="cap">{context}</div>;
   const bell = notification ? <Link className="shell-bell" data-testid="shell-bell" href={notification.href} aria-label={notification.label}><ShellIcon name="bell" /></Link> : null;
   return <div data-v3-shell="" className={`v3-shell${party !== "m" ? " v3-owner-shell" : ""}`} data-testid={party === "m" ? "manager-shell-v3" : party === "o" ? "owner-shell-v3" : party === "t" ? "tenant-shell-v3" : "vendor-shell-v3"}>
-    <header className="appbar navy"><div className="wm">{brand}</div>{identity}{bell}{avatar}</header>
+    <header className="appbar navy"><div className="wm">{brand}</div>{identity}{search?.mobileTrigger}{bell}{avatar}</header>
     <aside className="sidebar">
       <div className="side-head"><div className="wm">{brand}</div>{identity}</div>
       <nav className="snav" aria-label={copy.navigation} data-testid="v3-sidebar-nav">
@@ -106,16 +107,16 @@ export function ShellV3({ children, areas, tabs, path, currentId, moreOn, locale
           <Link href={area.href} data-area={area.id} className={current?.id === area.id ? "on" : undefined} aria-current={current?.id === area.id ? "page" : undefined}>
             <ShellIcon name={area.icon} /><span>{area.label}</span>
           </Link>
-          {current?.id === area.id ? area.links?.map(item => <Link key={item.href} href={item.href} className={`sub${pathWithin(path, item.href) ? " on" : ""}`} aria-current={pathWithin(path, item.href) ? "page" : undefined}>{item.label}</Link>) : null}
+          {current?.id === area.id ? area.links?.map(item => <Link key={item.href} href={item.href} className={`sub${subLinkCurrent(path, item.href) ? " on" : ""}`} aria-current={subLinkCurrent(path, item.href) ? "page" : undefined}>{item.label}</Link>) : null}
         </Fragment>)}
       </nav>
     </aside>
-    <div className="main shell-content">
-      <div className="deskbar"><span className="page-title-desk">{title}</span>{bell}{avatar}</div>
+    <div className={`main shell-content${search?.active ? " shell-search-active" : ""}`}>
+      <div className="deskbar"><span className="page-title-desk">{search?.active ? t("i_search") : title}</span>{search?.field}{bell}{avatar}{search?.close}</div>
       {party !== "m" && lead !== null ? <div className="shell-phone-lead"><h1>{lead ?? title}</h1></div> : null}
-      {banner}
-      {current && (current.links?.length ?? 0) > 1 ? <nav className="subchips" aria-label={current.label}>{current.links?.map(item => <Link key={item.href} href={item.href} className={pathWithin(path, item.href) ? "on" : undefined} aria-current={pathWithin(path, item.href) ? "page" : undefined}>{item.label}</Link>)}</nav> : null}
-      {children}
+      {!search?.active && banner}
+      {!search?.active && current && (current.links?.length ?? 0) > 1 ? <nav className="subchips" aria-label={current.label}>{current.links?.map(item => <Link key={item.href} href={item.href} className={subLinkCurrent(path, item.href) ? "on" : undefined} aria-current={subLinkCurrent(path, item.href) ? "page" : undefined}>{item.label}</Link>)}</nav> : null}
+      {search ? <><div className="shell-search-origin" hidden={search.active}>{children}</div>{search.results}</> : children}
       {buildSha !== undefined ? <p className="foot build-sha" data-testid="build-sha">{buildSha}</p> : null}
     </div>
     {popup ? <>

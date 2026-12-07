@@ -301,3 +301,39 @@ test("PLT-34-AC4 M1 prepare retains a legacy ID if rollout turns OFF before link
   assert.doesNotMatch(body, /b033_liff_entry_config/, "prepare must retain the legacy per-portal ID, not a possibly stale unified projection");
  }
 });
+
+test("PLT-59 persona discovery uses verified bound identity and the existing admission/session boundaries", async () => {
+ const tenant = { org_id: org, persona: "tenant", identity_id: "tenant-id", user_id: "user", company: "Company" };
+ const owner = { ...tenant, org_id: other, persona: "owner", identity_id: "owner-id" };
+ let session: { user_id: string } | null = null, rows = [owner, tenant], verified = 0, created = 0, staffReads = 0;
+ const mod = load<typeof import("./entry")>("src/server/line/entry.ts", {
+  "./context-order": { ...requireHere("./context-order"), lineStaffContexts: async () => { staffReads++; return []; } },
+  "./secrets": { resolveLocalLineSecret: async () => ({ secret: "fixture", identityPepper: "fixture" }) },
+  "./login-token": { ...requireHere("./login-token"), verifyLoginToken: async (token: string) => {
+   verified++; if (!token) throw new LineError(401, "invalid_line_token"); return "fixture";
+  } },
+  "./login-link": { sessionOn: async () => session, lineTransaction: async (fn: (c: unknown) => unknown) => fn({ query: async (sql: string) => {
+   if (sql.includes("b033_liff_bound")) return fromRows(rows);
+   if (sql.includes("b033_liff_preference")) return fromRows([owner]);
+   if (sql.includes("SELECT name FROM organizations")) return fromRows([{ name: "Company" }]);
+   throw new Error("Unexpected entry query");
+  } }), channelOn: async () => ({ id: "channel", mode: "unified", liff_id: admission.channel.liff_id }),
+  createLineFlow: async (input: { orgId: string; persona: string }, _proof: unknown, entry: { identityId: string }) => {
+   created++; assert.equal(input.orgId, org); assert.equal(input.persona, "tenant"); assert.equal(entry.identityId, tenant.identity_id);
+   return { flow: "fixture" };
+  } },
+ });
+ const input = { selectors: { kind: "persona" as const, portal: "tenant" as const }, admission, proof, idToken: "fixture" };
+ const result = await mod.resolveLiffEntry(input);
+ assert.equal(result.kind, "portal");
+ if (result.kind === "portal") assert.equal(result.config.persona, "tenant");
+ assert.equal(created, 1);
+ rows = [owner]; assert.deepEqual(await mod.resolveLiffEntry(input), { kind: "unavailable" });
+ rows = [tenant]; session = { user_id: "other-user" }; await assert.rejects(mod.resolveLiffEntry(input), /account_mismatch/);
+ session = null; await assert.rejects(mod.resolveLiffEntry({ ...input, idToken: undefined }), /invalid_line_token/);
+ await assert.rejects(mod.resolveLiffEntry({ ...input, admission: { ...admission, scopes: [{ org_id: other, persona: "tenant" }] } }), /not_found/);
+ await assert.rejects(mod.resolveLiffEntry({ ...input, selectors: { kind: "portal", portal: "tenant", org: other } }), /not_found/);
+ await assert.rejects(mod.resolveLiffEntry({ ...input, recovered: true }), (error: unknown) => error instanceof LineError && error.status === 403 && error.message === "csrf");
+ assert.equal(staffReads, 0);
+ assert.equal(verified, 5); assert.equal(created, 1);
+});

@@ -103,14 +103,14 @@ export async function brandTenantOne(session: Session, id: string, deps: Deps = 
 export const TENANT_OVERVIEW_FLAG = "tenant_overview";
 export const OVERVIEW_REPAIRS_LIMIT = 20;
 export type OverviewSection<T> = ({ state: "ready" } & T) | { state: "unavailable" };
-export type OverviewLease = { id: string; place: string; status: string; startDate: string | null; endDate: string | null; rentMinor: string; currency: string };
+export type OverviewLease = { id: string; place: string; status: string; startDate: string | null; endDate: string | null; rentMinor: string; currency: string; rentFrequency: string };
 export type OverviewMonth = { leaseId: string; month: string; status: MoneyMonthRowStatus; currency: string; dueDate: string; totalMinor: string; confirmedMinor: string; remainingMinor: string };
 export type OverviewRepair = { id: string; number: number; title: string; status: string; leaseId: string | null };
-export type OverviewMessage = { threadId: string; leaseId: string; at: string; fromTenant: boolean; preview: string | null };
+export type OverviewMessage = { threadId: string; leaseId: string; at: string; localDate: string; localTime: string; today: string; fromTenant: boolean; preview: string | null };
 export type TenantOverview =
   | { state: "off" | "forbidden" | "unavailable" | "not_found" }
   | { state: "ready"; id: string; name: string;
-      contact?: { phone: string | null; email: string | null; lineLinked: boolean };
+      contact?: { phone: string | null; email: string | null; lineLinked: boolean; phoneHistory?: true };
       lease?: OverviewSection<{ leases: OverviewLease[] }>;
       payments?: OverviewSection<{ currentMonth: string | null; months: OverviewMonth[] }>;
       /** `open` is the newest OVERVIEW_REPAIRS_LIMIT; `total` counts every open repair (Codex code r1 SHOULD). */
@@ -125,7 +125,9 @@ export type TenantContext =
       repairs?: OverviewSection<{ open: number }> };
 type OverviewDeps = { enabled?: (orgId: string) => Promise<boolean>; transaction?: typeof tx; now?: () => Date;
   /** B-124 item flag (lease_end_invoices), as moneyMonthBills reads it; a failed lookup is OFF. */
-  leaseEnd?: (orgId: string) => Promise<boolean> };
+  leaseEnd?: (orgId: string) => Promise<boolean>;
+  /** Loading skeleton only: called after admission and contact existence, with no private values. */
+  onReach?: (reach: Readonly<OverviewReach>) => void };
 
 /** brand_v3 org override + item org override + platform enabled + allowlist. Throws on failure. */
 export async function tenantOverviewFlagOn(orgId: string): Promise<boolean> {
@@ -162,7 +164,7 @@ export const OVERVIEW_CONTACT_SQL = `SELECT c.id::text,c.display_name AS name,
 export const OVERVIEW_LEASE_IDS_SQL = `SELECT DISTINCT l.id::text FROM lease_parties lp JOIN leases l ON l.id=lp.lease_id AND l.org_id=lp.org_id
  WHERE lp.org_id=$1 AND lp.contact_id=$2::uuid AND (lp.role='primary' OR ($3::boolean AND lp.role='co_tenant'))`;
 export const OVERVIEW_LEASES_SQL = `SELECT l.id::text,p.name || ' ' || u.label || coalesce(' ' || r.label,'') AS place,l.status::text,
- l.start_date::text AS "startDate",l.end_date::text AS "endDate",l.rent_amount_minor::text AS "rentMinor",btrim(l.currency::text) AS currency
+ l.start_date::text AS "startDate",l.end_date::text AS "endDate",l.rent_amount_minor::text AS "rentMinor",btrim(l.currency::text) AS currency, l.rent_frequency::text AS "rentFrequency"
  FROM leases l JOIN properties p ON p.id=l.property_id AND p.org_id=l.org_id JOIN units u ON u.id=l.unit_id AND u.org_id=l.org_id
  LEFT JOIN rooms r ON r.id=l.target_room_id AND r.org_id=l.org_id
  WHERE l.org_id=$1 AND l.id=ANY($2::uuid[]) AND l.status IN ('pending_signature','active')
@@ -175,14 +177,18 @@ export const OVERVIEW_REPAIRS_COUNT_SQL = `SELECT count(*)::int AS n
  FROM maintenance_tickets t WHERE t.org_id=$1 AND t.status NOT IN ('resolved','closed','cancelled')
  AND (t.lease_id=ANY($2::uuid[]) OR ($3::uuid IS NOT NULL AND t.reported_by_contact_id=$3::uuid))`;
 export const OVERVIEW_MESSAGE_SQL = `SELECT t.id::text AS "threadId",t.lease_id::text AS "leaseId",m.created_at AS at,
- (m.sender_contact_id IS NOT NULL AND m.sender_contact_id=$3::uuid) AS "fromTenant",left(m.body,140) AS preview
+ (m.sender_contact_id IS NOT NULL AND m.sender_contact_id=$3::uuid) AS "fromTenant",left(m.body,140) AS preview,
+ to_char(m.created_at AT TIME ZONE o.timezone,'YYYY-MM-DD') AS "localDate",
+ to_char(m.created_at AT TIME ZONE o.timezone,'HH24:MI') AS "localTime",
+ to_char($4::timestamptz AT TIME ZONE o.timezone,'YYYY-MM-DD') AS today
  FROM messages m JOIN message_threads t ON t.id=m.thread_id AND t.org_id=m.org_id
+ JOIN organizations o ON o.id=m.org_id
  WHERE m.org_id=$1 AND t.kind='lease' AND t.lease_id=ANY($2::uuid[]) AND m.deleted_at IS NULL
  ORDER BY m.created_at DESC,m.id DESC LIMIT 1`;
 
-type Reach = { contact: boolean; lease: boolean; payments: boolean; repairs: boolean; messages: boolean };
+export type OverviewReach = { contact: boolean; lease: boolean; payments: boolean; repairs: boolean; messages: boolean };
 /** Native role ceiling AND the effective (custom-role) key, revalidated in this snapshot. */
-async function reachOf(client: import("pg").Client, admitted: Session, native: string): Promise<Reach> {
+async function reachOf(client: import("pg").Client, admitted: Session, native: string): Promise<OverviewReach> {
   const allows = async (key: PermKey) => can(admitted, key) && await customAuthorityAllowsOn(client, admitted, key);
   const staff = native === "admin" || native === "manager";
   return {
@@ -261,19 +267,21 @@ export async function tenantOverview(session: Session, contactId: string, deps: 
         const contact = (await client.query<{ id: string; name: string; phone: string | null; email: string | null; lineLinked: boolean | null }>(
           OVERVIEW_CONTACT_SQL, [admitted.orgId, contactId, reach.contact])).rows[0];
         if (!contact) return { state: "not_found" };
+        deps.onReach?.({ ...reach });
         const leaseIds = (await client.query<{ id: string }>(OVERVIEW_LEASE_IDS_SQL, [admitted.orgId, contactId, context.directory])).rows.map(r => r.id);
         const out: Extract<TenantOverview, { state: "ready" }> = { state: "ready", id: contactId, name: contact.name };
-        if (reach.contact) out.contact = { phone: contact.phone, email: contact.email, lineLinked: contact.lineLinked === true };
+        if (reach.contact) out.contact = { phone: contact.phone, email: contact.email, lineLinked: contact.lineLinked === true,
+          ...(context.directory === true ? { phoneHistory: true as const } : {}) };
         if (reach.lease) out.lease = await section(client, "lease", async () => ({
           leases: (await client.query<OverviewLease>(OVERVIEW_LEASES_SQL, [admitted.orgId, leaseIds])).rows
-            .map(({ id, place, status, startDate, endDate, rentMinor, currency }) => ({ id, place, status, startDate, endDate, rentMinor, currency })) }));
+            .map(({ id, place, status, startDate, endDate, rentMinor, currency, rentFrequency }) => ({ id, place, status, startDate, endDate, rentMinor, currency, rentFrequency })) }));
         if (reach.payments) out.payments = await section(client, "payments", () => monthsOf(client, admitted.orgId, leaseIds, now, leaseEnd));
         if (reach.repairs) out.repairs = await section(client, "repairs", async () => ({
           open: await repairsOf(client, admitted.orgId, leaseIds, contactId), total: await repairCount(client, admitted.orgId, leaseIds, contactId) }));
         if (reach.messages) out.messages = await section(client, "messages", async () => {
-          const m = (await client.query<{ threadId: string; leaseId: string; at: Date; fromTenant: boolean; preview: string | null }>(
-            OVERVIEW_MESSAGE_SQL, [admitted.orgId, leaseIds, contactId])).rows[0];
-          return { latest: m ? { threadId: m.threadId, leaseId: m.leaseId, at: new Date(m.at).toISOString(), fromTenant: m.fromTenant === true, preview: m.preview } : null };
+          const m = (await client.query<{ threadId: string; leaseId: string; at: Date; localDate: string; localTime: string; today: string; fromTenant: boolean; preview: string | null }>(
+            OVERVIEW_MESSAGE_SQL, [admitted.orgId, leaseIds, contactId, now])).rows[0];
+          return { latest: m ? { threadId: m.threadId, leaseId: m.leaseId, at: new Date(m.at).toISOString(), localDate: m.localDate, localTime: m.localTime, today: m.today, fromTenant: m.fromTenant === true, preview: m.preview } : null };
         });
         return out;
       });

@@ -285,6 +285,7 @@ function ownerHome() {
     "../illustrations": { Illustration }, "../wait-mark": { WaitMark }, "next/navigation": { useRouter: () => ({ refresh() {}, replace() {} }) },
     "../party-relay": partyRelay, "../../../i18n/lanes/brand-v3-ticket-relay": ticketRelayLane,
     "../../../i18n/lanes/brand-v3-party-relay": partyRelayLane,
+    "../o/renewal/renewal": {}, // B-094 RO-RENEW is absent for these shell/heading tests.
     "next/link": link }).OwnerHomeV3 as React.ComponentType<Record<string, unknown>>;
 }
 test("OV-SH-DESK-HEAD: owner 首頁 exposes exactly one h1, the O-HOME sentence; headings step down; the title row is not a heading", () => {

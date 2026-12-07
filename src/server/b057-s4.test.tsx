@@ -39,8 +39,9 @@ test("S4 panel (R10-PAY-SHOT-PANEL, D2 = A): title, read-only 金額 / 繳款日
   assert.match(html, /NT\$12,000/);
   assert.equal((html.match(/class="btn pri"/g) ?? []).length, 1);
   const inputs = [...html.matchAll(/<input [^>]*>/g)].map(m => m[0]);
-  assert.deepEqual(inputs.map(i => i.match(/name="([^"]+)"/)?.[1]), ["paymentId", "returnTo"], "no editable field and no proxyOwnerConfirmed (D2/D3)");
+  assert.deepEqual(inputs.map(i => i.match(/name="([^"]+)"/)?.[1]), ["paymentId", "confirmPanel", "returnTo"], "no editable field and no proxyOwnerConfirmed (D2/D3)");
   assert.ok(inputs.every(i => /type="hidden"/.test(i)));
+  assert.match(html, /name="confirmPanel" value="1"/); // Spec-Change: MGT-169-AC6 Deposit Q6, refusal stays in drawer.
   assert.match(html, /name="returnTo" value="\/m\/payments\?month=2026-11&amp;tab=yours"/);
   assert.ok(anchors(html).some(([href, label]) => href === "/m/payments?month=2026-11&tab=yours" && label === "取消"), "cancel keeps the page (AC5)");
   for (const word of ["收款日期", "確認已收到", "代屋主"]) assert.ok(!html.includes(word), word);
@@ -61,15 +62,23 @@ test("S4 states: already confirmed (no button), read error with retry inside the
   assert.ok(forbidden.includes("你沒有查看此頁的權限")); assert.doesNotMatch(forbidden, /<form|btn pri/);
   assert.doesNotMatch(renderToStaticMarkup(<MoneyLoading label="x" />).replace(/<[^>]+>/g, ""), /NT\$|\d/);
 });
-test("S4 reader SQL: a tenant-portal report of this organisation only; the reader never writes; actionConfirmPayment and confirmPayment are unchanged", () => {
+test("S4 reader SQL: a tenant-portal report of this organisation only; the reader never writes; payment writers unchanged outside approved J3.2 C deltas", () => {
   assert.match(PAY_CONFIRM_SQL, /WHERE p\.org_id = \$1 AND p\.id = \$2 AND p\.source = 'tenant_portal'/);
   const reader = read("src/server/b057-pay-confirm.ts");
   assert.doesNotMatch(reader, /\b(INSERT|UPDATE|DELETE)\b/); assert.match(reader, /readOnly: true/);
   const slice = (s: string, from: string, to: string) => s.slice(s.indexOf(from), s.indexOf(to, s.indexOf(from)));
   assert.equal(slice(read("src/server/actions.ts"), "export async function actionConfirmPayment", "export async function actionRejectPayment"),
-    slice(onMain("src/server/actions.ts"), "export async function actionConfirmPayment", "export async function actionRejectPayment"));
+    slice(onMain("src/server/actions.ts"), "export async function actionConfirmPayment", "export async function actionRejectPayment").replace(
+      "    bounce(returnTo, error);", [
+        "    // MGT-169-AC6: retain the review drawer for this specific refusal.",
+        '    const panel = error instanceof FlowError && error.key === "errors.firstBillCustodianMissing"',
+        '      && formData.get("confirmPanel") === "1" && returnTo.startsWith("/m/payments?")',
+        '      && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);',
+        '    bounce(panel ? `${returnTo}&confirm=${encodeURIComponent(id)}` : returnTo, error);',
+      ].join("\n"))); // Spec-Change: MGT-169-AC6 Deposit Q6, hub 106545cd.
   assert.equal(slice(read("src/server/domain.ts"), "export async function confirmPayment", "\n}\n"),
-    slice(onMain("src/server/domain.ts"), "export async function confirmPayment", "\n}\n"));
+    slice(onMain("src/server/domain.ts"), "export async function confirmPayment", "\n}\n")
+      .replace("await allocateAndLedger(c,payment,session.userId,invoices);", "await allocateAndLedger(c,payment,session.userId,invoices, session.role ?? session.kind);"));
   for (const file of ["src/server/b057-pay-confirm.ts", "src/components/v3/m/money/confirm-panel.tsx", "src/components/v3/m/money/page.tsx"])
     assert.doesNotMatch(read(file), /TWILIO|sendSms|sendEmail|queueDemoNotice|proxyOwnerConfirmed/i, file);
 });

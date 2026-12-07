@@ -91,6 +91,10 @@ function page(text: string, scenario: Scenario) {
       vendorCaseStage: (value: { decision: string | null }) => value.decision === "accepted" ? "open" : "accept",
       // B-097: the 回報完工 stage flag; these scenarios have no 處理前 photo.
       vendorCaseReportReady: () => false },
+    // B095 OFF for these parity scenarios; do not hit a real database.
+    "@/server/b095-vendor-visit": { loadVendorVisit: async (value:string) => {
+      assert.equal(value,token); return null;
+    } },
     // B-066: the estimate props from the same case read; these scenarios add none.
     "@/server/b066-estimate-versions": { b066CaseProps: () => ({}) },
     // PLT-52-AC9: the relay read; these scenarios draw none.

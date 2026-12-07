@@ -163,7 +163,31 @@ test("B-026 vendor estimate submission and manager comparison", async t => {
           "    return <VendorTokenShell locale={prefs.locale} context={tokenBrand} notificationHref={notificationEntry?.href ?? null}\n      loginEntry={caseMatch}")
         .replace("    return <VendorTokenShell locale={prefs.locale} context={tokenBrand}\n      loginEntry={matchEntry}",
           "    return <VendorTokenShell locale={prefs.locale} context={tokenBrand}\n      notificationHref={notificationEntry?.href ?? null}\n      loginEntry={matchEntry}");
-      const withoutReviewedAdditions = (source: string) => withoutB064(source)
+      // B-095/B-118: approved v3-only visit reader/props in the already gated RV case.
+      // Each exact addition must occur once. Preserve every other byte and all runtime OFF tests.
+      const withoutB095 = (source: string) => {
+        const exact = (text: string, before: string, after: string) => {
+          assert.equal(text.split(before).length, 2, "exact reviewed B095 addition occurs once");
+          return text.replace(before, after);
+        };
+        source = exact(source, 'import { loadVendorVisit } from "@/server/b095-vendor-visit";\n', "");
+        source = exact(source, '  searchParams: Promise<{ error?: string; visit?: string }>;\n',
+          '  searchParams: Promise<{ error?: string }>;\n');
+        source = exact(source, `    const visitRead = vendorCase.state === "ready" && vendorCaseStage(vendorCase.value) === "open"
+      ? await loadVendorVisit(token).then(value=>({value,failed:false})).catch(()=>({value:null,failed:true}))
+      : {value:null,failed:false};
+    const visit = visitRead.value;
+`, "");
+        return exact(source, ' relay={relay} visit={visit} visitUnavailable={visitRead.failed} visitSent={query.visit==="sent"} ',
+          ' relay={relay} ');
+      };
+      // Spec-Change: B-119 B4 (MGT-152-AC4): the ready case view gains one prop, the read's optional proxy date.
+      const withoutB119 = (source: string) => {
+        const before = "      proxy={vendorCase.value.proxy} scheduledOn={vendorCase.value.scheduledOn}";
+        assert.equal(source.split(before).length, 2, "exact reviewed B119 addition occurs once");
+        return source.replace(before, "      scheduledOn={vendorCase.value.scheduledOn}");
+      };
+      const withoutReviewedAdditions = (source: string) => withoutB064(withoutB095(withoutB119(source)))
         // B-066 (VEN-19-AC1, AC8, AC10, AC11): one import and one prop spread from the same case read.
         .replace('import { b066CaseProps } from "@/server/b066-estimate-versions";\n', "")
         .replace(' {...b066CaseProps(vendorCase.value)} /> :', ' /> :')

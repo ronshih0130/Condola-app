@@ -4,8 +4,8 @@ import { notFound, redirect } from "next/navigation";
 import { requireCurrentConsent } from "./consent-gate";
 import { dailyOpsPayConfirmEnabledForOrg } from "./b057-daily-ops-flags";
 import { brandV3EnabledForOrg } from "./brand-v3";
-import { billPostingEnabledForOrg, generateBills } from "./b169-bills";
-import { BILLS_PATH, billsHref, validBillMonth } from "./b169-paths";
+import { billPostingEnabledForOrg, billsView, generateBills, readBillPreview, type BillsView } from "./b169-bills";
+import { BILLS_PATH, validBillMonth } from "./b169-paths";
 import { FlowError } from "./errors";
 import { rejectReport, type RejectReportResult } from "./b169-reject";
 import { getSession } from "./session";
@@ -26,21 +26,34 @@ export async function rejectReportAction(input: unknown): Promise<RejectReportRe
  * MGT-169-AC6/AC7: 「產生 {月} 月帳單」 and 「再試一次」 on 帳單預覽. Consent, session, then brand_v3, billing_previews and
  * monthly_rent_posting: OFF or a failed lookup is a 404 before the form is read. generateBills applies
  * guardEffectiveSession + stmt.generate (P-ADM, P-ACC); each lease goes through the unchanged writeMonthlyRent.
- * The page then reads the result back from the database.
+ * Read the result back from the database and return it to the page, keeping failures local to the current visit (#332).
  */
-export async function generateBillsAction(formData: FormData): Promise<void> {
+export async function generateBillsAction(formData: FormData): Promise<BillsView | null> {
   await requireCurrentConsent();
   const session = await getSession();
   if (!(await brandV3EnabledForOrg(session.orgId)) || !(await billPostingEnabledForOrg(session.orgId))) notFound();
   const month = formData.get("month");
-  let denied = false, conflicts: string[] = [];
+  const entries = formData.getAll("lease");
+  let result;
   try {
-    const result = await generateBills(session, { month, entries: formData.getAll("lease") });
-    conflicts = result.outcomes.filter(outcome => outcome.status === "rejected_conflict").map(outcome => outcome.leaseId);
+    result = await generateBills(session, { month, entries });
   } catch (error) {
     if (!(error instanceof FlowError && error.key === "errors.forbidden")) throw error;
-    denied = true;
+    redirect("/m/noperm?need=stmt.generate");
   }
-  if (denied) redirect("/m/noperm?need=stmt.generate");
-  redirect(validBillMonth(month) ? billsHref(month, true, conflicts) : BILLS_PATH);
+  if (!validBillMonth(month)) redirect(BILLS_PATH);
+  const preview = await readBillPreview(session, month);
+  if (preview.state === "forbidden") redirect("/m/noperm?need=stmt.generate");
+  if (preview.state !== "ready") return null;
+  const conflicts = result.outcomes.filter(outcome => outcome.status === "rejected_conflict").map(outcome => outcome.leaseId);
+  const failed = new Set(result.outcomes.filter(outcome => outcome.status !== "created" && outcome.status !== "already_issued"
+    && outcome.status !== "replay").map(outcome => outcome.leaseId));
+  // Keep the first submitted digest, just as generateBills deduplicates. Do not put visit-local failures in the URL.
+  const failedEntries = new Map<string, string>();
+  for (const entry of entries.slice(0, 2000)) {
+    if (typeof entry !== "string" || !/^([0-9a-f-]{36}):([0-9a-f]{64})$/.test(entry)) continue;
+    const leaseId = entry.split(":")[0];
+    if (failed.has(leaseId) && !failedEntries.has(leaseId)) failedEntries.set(leaseId, entry);
+  }
+  return billsView(preview, true, conflicts, [...failedEntries.values()]);
 }

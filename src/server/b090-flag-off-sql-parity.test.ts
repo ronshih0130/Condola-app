@@ -442,6 +442,8 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
         .replace('    const id = await createTicket(session, {\n', '    const id = await createTicket(session, {\n      ...repairCategoryInput(formData),\n')
         // Spec-Change: TEN-53-AC2/8, hub stories at 8d26d2b; B086 accepts only the optional screenshot intent.
         .replace('      requestId: text(formData.get("requestId")) || undefined,\n', '      requestId: text(formData.get("requestId")) || undefined,\n      ...(formData.has("screenshotIntentId") ? { screenshotIntentId: text(formData.get("screenshotIntentId")) } : {}),\n')
+        // Spec-Change: MGT-169-AC6 amended (hub #335) custodian backstop keeps the review panel open
+        .replace("    redirect(returnTo);\n  } catch (error) {\n    bounce(returnTo, error);\n  }\n}\n\nexport async function actionRejectPayment(", "    redirect(returnTo);\n  } catch (error) {\n    // MGT-169-AC6: retain the review drawer for this specific refusal.\n    const panel = error instanceof FlowError && error.key === \"errors.firstBillCustodianMissing\"\n      && formData.get(\"confirmPanel\") === \"1\" && returnTo.startsWith(\"/m/payments?\")\n      && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);\n    bounce(panel ? `${returnTo}&confirm=${encodeURIComponent(id)}` : returnTo, error);\n  }\n}\n\nexport async function actionRejectPayment(")
       : show(S3_BASE, file);
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15
     assert.equal(withoutCopyC2Edits(file, readFileSync(file, "utf8")), expected, `${file} is origin/main's`);

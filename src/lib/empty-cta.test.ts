@@ -191,3 +191,8 @@ test("B-046 r5: every empty-state link offered to a custom role satisfies its de
   }
   assert.ok(checked > 1000, `contract exercised ${checked} links`);
 });
+
+test("R19 invite step without a lease opens the plain lease wizard", () => {
+  const setup: EmptySetup = { step: 2, checklistOn: true, hasUnits: true, inviteMode: "no_lease", inviteHref: "/m/leases/new", unmappedEntryOk: true, customAuthority: false };
+  assert.equal(resolveEmptyCta({ page: "DASH", setup, can: () => true }).primary?.href, "/m/leases/new");
+});

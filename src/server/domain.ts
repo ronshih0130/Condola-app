@@ -1,3 +1,4 @@
+import { lockRepairAssignment } from "./b073-offboarding";
 import { renewalHandoffId, renewalLeaseInput } from './b071-renewal-context';
 import { reportRowSql } from "./b3-money-month";
 import { leaseEndEnabledForOrg } from "./b124-lease-end";
@@ -15,10 +16,11 @@ import type { Client } from "pg";
 import { writeAudit } from "./audit";
 import { currentOwnerTransferStaff, lockOwnerTransferPeriod } from "./owner-transfer-period-lock";
 import { maybe, many, one, svc, tx } from "./db";
+import { decidePaidFirstBillDeposits } from "./j32-c-deposit";
 import { lockFreshLeaseTarget } from "./lease-target";
 import { admitActiveArchiveAncestry, admitFreshLeaseAncestry, admitLeaseArchiveAncestry, admitTicketArchiveAncestry } from "./record-archive-admission";
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
-import { FlowError, isDbTimeout } from "./errors";
+import { FlowError, isDbTimeout, logServerError } from "./errors";
 import { assertWithinUnreported, b087Enabled } from "./b087-report-guard";
 import { brandV2Enabled } from "./brand-v2";
 import { assertRecordLast5, assertRecordMethodAllowed, parseRecordMethod, recordDigestPayload, resolveRecordMethod, type RecordMethod } from "./b078-record-method";
@@ -1372,7 +1374,8 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
   }
 
   if (!renewal && !result.reused) {
-    await svc(session.userId, (client) => queueDemoNotice(client, result.leaseId, "lease_to_sign"));
+    // The lease transaction has committed; a demo notice failure cannot undo it.
+    await svc(session.userId, (client) => queueDemoNotice(client, result.leaseId, "lease_to_sign")).catch(error => logServerError("lease_to_sign_notice", error));
   }
   return result;
 }
@@ -1928,17 +1931,21 @@ export async function allocateAndLedger(
   payment: { id: string; org_id: string; property_id: string; lease_id: string; currency: string; amount_minor: string; payer_contact_id: string | null },
   userId: string,
   invoices: LockedInvoice[],
+  actorRole: string,
 ) {
   let left = Number(payment.amount_minor);
+  const paidInvoiceIds: string[] = [];
   if (invoices.length === 0) throw new FlowError("errors.noInvoice");
   for (const invoice of invoices) {
     if (left <= 0) break;
-    const take = Math.min(left, Number(invoice.balance_minor));
+    const balance = Number(invoice.balance_minor);
+    const take = Math.min(left, balance);
     await client.query(
       `INSERT INTO payment_allocations (org_id, payment_id, invoice_id, amount_minor, created_by)
        VALUES ($1,$2,$3,$4,$5)`,
       [payment.org_id, payment.id, invoice.id, take, userId],
     );
+    if (take === balance) paidInvoiceIds.push(invoice.id);
     left -= take;
   }
   const applied = Number(payment.amount_minor) - left;
@@ -1966,6 +1973,7 @@ export async function allocateAndLedger(
     ],
   );
   await client.query(`UPDATE payments SET ledger_transaction_id = $2 WHERE id = $1`, [payment.id, txn.id]);
+  await decidePaidFirstBillDeposits(client, payment.org_id, payment.id, paidInvoiceIds, userId, actorRole);
 }
 
 export async function recordPayment(
@@ -2104,7 +2112,7 @@ export async function recordPayment(
       const collector = await maybe<{collector:string}>(client,`SELECT collector FROM app.b010_payment_collector($1)`,[payment.id]);
       if (!collector || collector.collector !== "management") throw new FlowError("errors.proxyOwnerConfirmRequired");
     }
-    await allocateAndLedger(client, payment, session.userId, invoices);
+    await allocateAndLedger(client, payment, session.userId, invoices, session.role ?? session.kind);
     const source=enabled ? await emitPaymentResult(client,payment.id,"payment_confirmed") : null;
     await finalizePaymentCenter(client,center,source);
     await producePaymentResultEvent(client,session,payment.id);
@@ -2197,7 +2205,7 @@ export async function confirmPayment(session: Session, paymentId: string, option
     const balance=invoices.reduce((sum,invoice)=>sum+Number(invoice.balance_minor),0);
     if (Number(payment.amount_minor)>balance) throw new FlowError("errors.amountTooHigh");
     await c.query(`UPDATE payments SET status='confirmed',confirmed_by=$2,confirmed_at=now() WHERE id=$1`,[payment.id,session.userId]);
-    await allocateAndLedger(c,payment,session.userId,invoices);
+    await allocateAndLedger(c,payment,session.userId,invoices, session.role ?? session.kind);
     if (decision?.ok) {
       await c.query(
         `SELECT app.b010_record_confirmation($1,$2,$3)`,
@@ -2523,7 +2531,7 @@ export async function approveMatch(session: Session, suggestionId: string) {
         `UPDATE payments SET status = 'confirmed', confirmed_by = $2, confirmed_at = now(), bank_transaction_id = $3 WHERE id = $1`,
         [payment.id, session.userId, suggestion.bank_transaction_id],
       );
-      await allocateAndLedger(client, payment, session.userId, invoices);
+      await allocateAndLedger(client, payment, session.userId, invoices, session.role ?? session.kind);
       if (enabled) await client.query(`SELECT app.b010_record_confirmation($1,false,'legacy_match')`,[payment.id]);
       const source=enabled ? await emitPaymentResult(client,payment.id,"payment_confirmed") : null;
       await finalizePaymentCenter(client,center,source);
@@ -2707,9 +2715,12 @@ export async function createTicket(
   session: Session,
   input: { leaseId: string; category: string; title: string; description: string; priority?: string; repairCategory?: unknown },
   visit?: VisitInput & { requestId: string },
+  receipt?: { requestId: string; digest: string },
 ) {
   // B-088 (TEN-56-AC1): only the tenant 3.0 form passes a visit choice; without one, every statement below is unchanged.
   if (visit && session.kind !== "tenant") throw new FlowError("errors.forbidden");
+  // B-074 A3 (MGT-143-AC3): only the staff photo-first repair passes a request receipt; without one, nothing changes.
+  if (receipt && session.kind !== "staff") throw new FlowError("errors.forbidden");
   session = await guardEffectiveSession(session, "tickets.update");
   const repairCategory = parseRepairCategory(input.repairCategory);
   if (repairCategory !== undefined && (session.kind !== "tenant" || !(await brandV3EnabledForOrg(session.orgId)))) throw new FlowError("errors.notFound");
@@ -2775,6 +2786,11 @@ export async function createTicket(
     const target = await admitLeaseArchiveAncestry(client, lease.org_id, input.leaseId);
     await assertCurrentArchiveCaller(client, session);
     if (target.property_id !== lease.property_id || target.unit_id !== lease.unit_id || target.target_room_id !== lease.target_room_id) throw new FlowError("errors.notFound");
+    if (receipt) {
+      // One request key per attempt: a retry after a lost answer returns the repair the first attempt created.
+      const prior = await one<{ id: string | null }>(client, `SELECT app.b074_photo_repair_lookup($1,$2,$3)::text AS id`, [session.orgId, receipt.requestId, receipt.digest]);
+      if (prior.id) return { ticketId: prior.id, tryoutOrgId: null };
+    }
     const number = await one<{ n: string }>(
       client,
       `SELECT (coalesce(max(ticket_number), 1000) + 1)::text AS n FROM maintenance_tickets WHERE org_id = $1`,
@@ -2800,6 +2816,7 @@ export async function createTicket(
       ],
     );
     await client.query(`SELECT app.note_ticket_opened($1::uuid)`, [ticket.id]);
+    if (receipt) await client.query(`SELECT app.b074_photo_repair_store($1,$2,$3,$4)`, [session.orgId, receipt.requestId, receipt.digest, ticket.id]);
     await assertCurrentArchiveCaller(client,session);
     return { ticketId: ticket.id, tryoutOrgId: null };
   }), requireOrgScope(session));
@@ -2817,6 +2834,11 @@ export async function updateTicket(
   if (patch.status) assertTicketStatus(patch.status);
   await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "tickets.update", async () => {
     await assertCustomAuthorityOn(client, session, "tickets.update");
+    if (patch.assigneeMemberId) {
+      await lockRepairAssignment(client, session.orgId, patch.assigneeMemberId);
+      const member = await maybe<{ id: string }>(client, "SELECT id::text FROM org_members WHERE org_id=$1 AND id=$2 AND status='active'", [session.orgId, patch.assigneeMemberId]);
+      if (!member) throw new FlowError("errors.notFound");
+    }
     const initial = await maybe<{status:string;assigned_member_id:string|null}>(client,`SELECT status::text,assigned_member_id::text FROM maintenance_tickets WHERE id=$1 AND org_id=$2`,[ticketId,session.orgId]);
     if (!initial) throw new FlowError("errors.notFound");
     const requiresAdmission = (row:{status:string;assigned_member_id:string|null}) => Boolean((patch.status && patch.status!==row.status && !["resolved","closed","cancelled"].includes(patch.status)) || (patch.assigneeMemberId && patch.assigneeMemberId!==row.assigned_member_id));

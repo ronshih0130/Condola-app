@@ -3,7 +3,6 @@ import React from "react";
 import Link from "next/link";
 import { makeT, type Locale } from "../../../../i18n";
 import { propertyCopy } from "../../../../i18n/lanes/brand-v3-property";
-import { brandV3RoomInvitesCopy } from "../../../../i18n/lanes/brand-v3-room-invites";
 import type { PropertyResult } from "../../../../server/b3-property";
 import { displaySampleName } from "../../../../server/sandbox-data";
 import { archiveCopy } from "../../../../i18n/record-archive";
@@ -20,9 +19,11 @@ export function PropertyLoading({locale}:{locale:Locale}) {
     <p role="status">{c.loading}</p><div className="v3-property-skeleton" aria-hidden="true" />
   </section>;
 }
-export function PropertyView({data,locale,id,invites=[],roomInviteAll=[],legacy,query={},auditHistory,archiveEntries}:{
-  data:PropertyResult | {state:"forbidden"};locale:Locale;id:string;invites?:{rowId:string;href:string}[];roomInviteAll?:{unitId:string;href:string;label:string}[];
+export function PropertyView({data,locale,id,invites=[],legacy,query={},auditHistory,archiveEntries,settingsLinks=[],settingsTitle}:{
+  data:PropertyResult | {state:"forbidden"};locale:Locale;id:string;invites?:{rowId:string;href:string}[];
   archiveEntries?:Record<string,React.ReactNode>;legacy?:LegacyPropertyControls;query?:PropertyQuery;auditHistory?:React.ReactNode;
+  /** R2-PROP 物件設定 rows that exist today (B-135(b): 金流設定 behind its flag). */
+  settingsLinks?:{href:string;label:string}[];settingsTitle?:string;
 }) {
   const c=propertyCopy(locale);
   const t=makeT(locale);
@@ -49,11 +50,6 @@ export function PropertyView({data,locale,id,invites=[],roomInviteAll=[],legacy,
       </div>)}
     </div>}
     {!data.rows.length ? <div className="v3-property-card v3-property-empty"><EmptyState id="UNIT" locale={locale} /></div> : <>
-      {/* B-102 FE-ROOMINV (MGT-147-AC2): one 「一次邀請全部房間」 per room-by-room unit; nothing is sent. */}
-      {data.canInvite && !data.archived && roomInviteAll.length>0 && <p className="v3-property-room-invites" data-testid="room-invite-all">
-        {roomInviteAll.map(unit=><a key={unit.unitId} className="btn" href={unit.href}>
-          {roomInviteAll.length>1 ? `${displaySampleName(unit.label)} ` : ""}{brandV3RoomInvitesCopy(locale).title}</a>)}
-      </p>}
       <div className="v3-property-card"><table className="v3-property-table">
         <thead><tr><th scope="col">{c.room}</th><th scope="col">{c.type}</th><th scope="col">{c.status}</th><th scope="col">{c.pending}</th>
           {data.canInvite && invites.length>0 && <th scope="col">{c.invite}</th>}</tr></thead>
@@ -79,6 +75,10 @@ export function PropertyView({data,locale,id,invites=[],roomInviteAll=[],legacy,
           </tr>;
         })}</tbody>
       </table></div></>}
+    {settingsLinks.length>0 && <nav className="v3-property-card v3-property-settings" aria-label={settingsTitle} data-testid="property-settings">
+      <h3>{settingsTitle}</h3>
+      {settingsLinks.map(link=><Link key={link.href} className="v3-property-settings-row" href={link.href}><b>{link.label}</b><span aria-hidden="true">›</span></Link>)}
+    </nav>}
     {legacy && <PropertyLegacyControls {...legacy} />}
     {auditHistory ? <div className="v3-property-audit">{auditHistory}</div> : null}
     {/* Legacy controls keep their shipped labels until their v3 homes exist.

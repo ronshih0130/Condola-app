@@ -1,3 +1,4 @@
+import { handoverBeforeDeactivate } from "./b073-offboarding";
 import { guardEffectiveSession, requireEffectivePerm } from "./b017-custom-role-governance";
 import { createHash, randomBytes } from "node:crypto";
 import type { Client } from "pg";
@@ -17,6 +18,7 @@ import { FlowError, mapDbError } from "./errors";
 import { LOCKOUT_LIMIT, lockActive, nextFailure } from "./lockout";
 import { passwordAcceptable } from "./password";
 import { authEmailTaken } from "./portal-login";
+import { portalTenantPartyAllowedOn } from "./portal-tenant-gate";
 import {
   deletePortalInviteSecret,
   hashInviteToken,
@@ -995,11 +997,12 @@ export async function setMemberRole(session: Session, memberId: string, role: Or
   await writeAudit(session.orgId, session.userId, "role_change", { memberId, role });
 }
 
-export async function setMemberActive(session: Session, memberId: string, active: boolean, confirmed = false) {
+export async function setMemberActive(session: Session, memberId: string, active: boolean, confirmed = false, handoverTarget?: string) {
+  if (!session) throw new FlowError("errors.forbidden");
   session = await guardEffectiveSession(session, "team.manage");
   assertPerm(session, "team.manage");
   if (!active && !confirmed) throw new FlowError("errors.confirm");
-  if (await changeCustomRoleMember(session, memberId, { active })) {
+  if (await changeCustomRoleMember(session, memberId, { active, handoverTarget })) {
     await writeAudit(session.orgId, session.userId, active ? "reactivate" : "deactivate", { memberId });
     return;
   }
@@ -1020,7 +1023,9 @@ export async function setMemberActive(session: Session, memberId: string, active
       await client.query("BEGIN");
       try {
         await client.query("SET LOCAL lock_timeout = '3s'");
-        await client.query(`SELECT 1 FROM org_members WHERE org_id = $1 AND id = $2 FOR UPDATE`, [session.orgId, memberId]);
+        const handedOver = await handoverBeforeDeactivate(client, session, memberId, handoverTarget);
+        await requireEffectivePerm(client, session, "team.manage");
+        if (handedOver) await requireEffectivePerm(client, session, "tickets.update");
         await client.query(`UPDATE org_members SET status = 'suspended' WHERE id = $1 AND org_id = $2`, [memberId, session.orgId]);
         await client.query(`UPDATE auth_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`, [row.user_id]);
         await writeAudit(session.orgId, session.userId, "deactivate", { memberId }, client);
@@ -1261,10 +1266,10 @@ function portalBindError(error: unknown) {
   return null;
 }
 
-/** Create the login and set its password inside one savepoint so a taken email rolls both back. */
+/** Insert-only login provisioning in one savepoint. PLT-59 passes null for a passwordless LINE account. */
 export async function provisionAcceptedLogin(
   client: Client,
-  input: { email: string; name: string; phone: string | null; password: string },
+  input: { email: string; name: string; phone: string | null; password: string | null },
 ) {
   await client.query(`SAVEPOINT portal_accept_user`);
   try {
@@ -1276,7 +1281,7 @@ export async function provisionAcceptedLogin(
     await client.query(`RESET ROLE`);
     await client.query(
       `UPDATE auth.users
-          SET encrypted_password = crypt($2, gen_salt('bf')),
+          SET encrypted_password = CASE WHEN $2::text IS NULL THEN NULL ELSE crypt($2, gen_salt('bf')) END,
               email_confirmed_at = coalesce(email_confirmed_at, now()),
               updated_at = now()
         WHERE id = $1`,
@@ -1322,8 +1327,9 @@ async function acceptPortalInvite(
         AND i.status = 'pending' AND i.expires_at > now()
         AND c.archived_at IS NULL
         AND CASE i.kind WHEN 'owner' THEN c.is_owner WHEN 'tenant' THEN c.is_tenant AND EXISTS (
-          SELECT 1 FROM lease_parties lp WHERE lp.org_id = i.org_id AND lp.contact_id = i.contact_id
-            AND lp.lease_id = i.lease_id AND lp.role IN ('primary', 'co_tenant')
+          SELECT 1 FROM lease_parties lp JOIN organizations o ON o.id=lp.org_id
+           WHERE lp.org_id = i.org_id AND lp.contact_id = i.contact_id AND lp.lease_id = i.lease_id
+             AND (lp.role='primary' OR (lp.role='co_tenant' AND o.feature_flags->'cotenant_portal_invite'='true'::jsonb))
         ) ELSE false END`,
     [hashInviteToken(token), kind],
   );
@@ -1406,12 +1412,7 @@ async function acceptPortalInvite(
           return null;
         }
         if (kind === "tenant") {
-          const party = await client.query(
-            `SELECT 1 FROM lease_parties WHERE org_id = $1 AND contact_id = $2
-               AND lease_id = $3 AND role IN ('primary', 'co_tenant') FOR SHARE`,
-            [row.org_id, row.contact_id, invite.rows[0].lease_id],
-          );
-          if (!party.rows[0]) {
+          if (!await portalTenantPartyAllowedOn(client, row.org_id, invite.rows[0].lease_id, row.contact_id, true)) {
             await client.query("ROLLBACK");
             return null;
           }

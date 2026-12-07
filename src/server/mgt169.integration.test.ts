@@ -1,3 +1,4 @@
+import { enableFullBillForTest } from "./fixtures/j32-full-bill";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
@@ -579,4 +580,39 @@ test("Codex r4 property: for each fixture state the stored row equals the row th
       assert.equal(same, true, `${c.name}: an eligible bill of the report's own lease, the row's earliest due`);
     }
   }
+});
+
+async function fullBill(on: boolean) {
+  if (on) return enableFullBillForTest(db, ORG_ID);
+  await db.query("UPDATE organizations SET feature_flags = feature_flags || jsonb_build_object('full_bill_v1', $2::boolean) WHERE id = $1", [ORG_ID, on]);
+  await db.query(`INSERT INTO platform_settings(key, value) VALUES ('full_bill_v1', jsonb_build_object('enabled', $2::boolean, 'allowed_org_ids', jsonb_build_array($1::text)))
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [ORG_ID, on]);
+}
+
+test("J3.2 S2c (MGT-169-AC6 amended Q6/Q7): with full_bill_v1 ON the rent-only writer refuses every lease and writes nothing; OFF it issues as today", async () => {
+  await flags({ previews: true, posting: true });
+  const f = await billLeases(), ids = [f.one, f.two, f.part];
+  const preview = mine(await readBillPreview(staff.admin, MONTH), ids);
+  const entries = billsView(preview, false).entries;
+  assert.equal(entries.length, 2);
+  const before = await outbound();
+  try {
+    await fullBill(true);
+    const refused = await generateBills(staff.admin, { month: MONTH, entries });
+    assert.deepEqual(refused.outcomes.map(o => [o.leaseId, o.status]), [[f.one, "rejected_disabled"], [f.two, "rejected_disabled"]],
+      "the complete monthly bill is the only monthly writer while full_bill_v1 is ON");
+    for (const id of ids) assert.equal(await invoicesFor(id), 0);
+    // The writer itself (also behind /api/monthly-rent-issue) refuses with the same state.
+    const [leaseId, digest] = entries[0].split(":");
+    assert.deepEqual(await writeMonthlyRent(staff.admin, { leaseId, month: MONTH, requestId: randomUUID(), expectedDigest: digest }), { status: "rejected_disabled" });
+    assert.equal(await invoicesFor(f.one), 0);
+    // A platform setting that names another org only is OFF for this org: the rent-only writer works.
+    await db.query(`UPDATE platform_settings SET value = jsonb_build_object('enabled', true, 'allowed_org_ids', jsonb_build_array($1::text)) WHERE key = 'full_bill_v1'`, [ORG2_ID]);
+    const issued = await generateBills(staff.admin, { month: MONTH, entries });
+    assert.deepEqual(issued.outcomes.map(o => [o.leaseId, o.status]), [[f.one, "created"], [f.two, "created"]]);
+    for (const [id, n] of [[f.one, 1], [f.two, 1], [f.part, 0]] as const) assert.equal(await invoicesFor(id), n);
+  } finally {
+    await fullBill(false);
+  }
+  assert.deepEqual(await outbound(), before, "generating sends nothing");
 });

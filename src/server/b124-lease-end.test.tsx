@@ -4,6 +4,7 @@ import * as mgt169 from "../i18n/lanes/brand-v3-mgt169";
 import { ResponsiveList } from "../components/v3/m/responsive-list";
 import { listSlots } from "./b131-render-fixtures";
 import { WideStatus } from "../components/v3/m/wide-status";
+import { billActionCell } from "../components/v3/m/money/action-cell";
 import { WideMoneyTable } from "../components/v3/m/money/wide-money";
 import { CompletionCheck } from "../components/v3/completion-check";
 import assert from "node:assert/strict";
@@ -185,7 +186,7 @@ const uiOf = () => compile("src/components/v3/m/money/lease-end.tsx", {
 const viewOf = () => compile("src/components/v3/m/money/money.tsx", {
   "../wide-status": { WideStatus }, "../../completion-check": { CompletionCheck },
   "next/link": { __esModule: true, default: "a" }, "../../../../i18n": i18n,
-  "../responsive-list": { ResponsiveList }, "./wide-money": { WideMoneyTable }, "../../../../i18n/lanes/brand-v3-money": moneyCopy, "../../../../i18n/lanes/brand-v3": brand, "../../../../i18n/lanes/notification-center": center,
+  "../responsive-list": { ResponsiveList }, "./wide-money": { WideMoneyTable }, "./action-cell": { billActionCell }, "../../../../i18n/lanes/brand-v3-money": moneyCopy, "../../../../i18n/lanes/brand-v3": brand, "../../../../i18n/lanes/notification-center": center,
   "../../../../server/actions": { actionConfirmPayment: async () => {} },
   "../../../../server/money-page": { isMoneySummaryTab, moneyReadStatus, adjacentMoneyMonth: () => "2026-10", moneyBillMatchesTab: (row: MoneyMonthBill, tab: string) => tab === "all" || row.status === tab,
     moneyHref: (m: string, t: string) => `/m/payments?month=${m}&tab=${t}` },
@@ -285,6 +286,8 @@ test("the server action applies consent first and delegates to the flag-first ga
 // T-SWEEP: a void-only invoice predicate (status <> 'void' / NOT IN ('draft','void')) would count a written-off bill as
 // owed. Every remaining occurrence is reviewed below (file → count, with why it is safe); a new one fails the build.
 const REVIEWED: Record<string, [number, string]> = {
+  "src/server/b3-money-month.ts": [1, "Spec-Change: docs/j32/C-design.md § Bill-level 看紀錄 (MGT-136-AC1, hub #336; row rule agreed by Design 12/06): history identity only; written_off counts toward ambiguity, never receivable totals"],
+  "supabase/migrations/20261215090000_j32_c_deposit.sql": [2, "MGT-169-AC6 amended: app.deposit_settlement_records status filters, not invoices"],
   "src/server/queries.ts": [6, "dashboard 'billed' keeps written_off (it was billed; OQ-9); utility runs and owner_statements status"],
   "src/server/move-in-invoice.ts": [1, "move-in existence check at signing, no sum"],
   "src/server/move-in-preview.ts": [1, "move-in existence check, no sum"],
@@ -316,6 +319,7 @@ const REVIEWED: Record<string, [number, string]> = {
   "supabase/migrations/20261123180000_b011_s1b_refund_topup.sql": [1, "app.b011_view's deposit_settlement_records status (unchanged S1a line), not invoices"],
   "supabase/migrations/20261125120000_b011_s1c_settlement_evidence.sql": [1, "app.b011_view's r.status filter on app.deposit_settlement_records (unchanged S1a/S1b); no invoice read"],
   "supabase/migrations/20261127200000_b011_receipt_record_stale.sql": [1, "MGT-110-AC11: unchanged settlement-record filter in new overload; no invoice read"],
+  "supabase/migrations/20261205130000_b135b_receipt_stamp.sql": [1, "Spec-Change: B-135(b) PR 3; b011_receipt_write's unchanged settlement-record filter, no invoice read"],
   "supabase/migrations/20261202090000_b135_deposit_custodian.sql": [2, "Spec-Change: hub #293 B-135 (c); unchanged settlement-record filters in both receipt writers, no invoice read"],
   "supabase/migrations/20261203090000_1124b_320_settlement_dual_authorize.sql": [1, "Spec-Change: 1124b #320 Split by duty; b011_open's unchanged deposit_settlement_records status filter (S1a body), no invoice read"],
   "supabase/migrations/20261127100000_b011_mgt110_receipts.sql": [4, "Spec-Change: PR-097(a), Round 33 MGT-110-AC10; settlement-record status only (including void draft refresh), no invoice reads"],

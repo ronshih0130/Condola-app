@@ -82,6 +82,12 @@ test('S3ALINE-AUTH-5 hosted migration preserves ownership and grants',()=>{
 });
 
 const LEGACY_ROLE_SQL:Record<string,string> = {
+  // J3.2 C (MGT-169-AC6 amended, Gemini r1A A3): exact transaction-local role statements around the private decision hook.
+  "src/server/j32-c-deposit.ts": "8ebd75f222943c9969484d20aa55c5290dea938953ed5d552c55d41133d36c2c",
+  // Gemini r1B MINOR 1: exact role SQL assertions on a mocked Client; no database writer.
+  "src/server/j32-c-deposit.test.ts": "52698fd21733774dfdc8ac0f3b91cb0833d3382e02fcf5c4146ca9150345490f",
+  // Bill-level 看紀錄: one transaction-local session_replication_role line that writes a pre-audit invoice (audit_log is append-only); local disposable DB only.
+  "src/server/j32-bill-history.integration.test.ts": "683cb9d9ea3bd35ad505b81cf1d7fde2169f034d6c430f145542cd73d814ee28",
   "src/server/mgt131-handover-schedule.integration.test.ts": "d7db027a270ecaa646b54cb26bb89a17cf7ed41455808bb8a294597623f18d20", // MGT-131-AC9 disposable tests; B-071 adds one RESET/SET LOCAL ROLE pair around the renewal producer fixture
   // Spec-Change: B-071 renewal S1 (MGT-130-AC6). The save adapter elevates to service_role only for the narrow
   // b071 prepare/record gateways on the SAME createLease transaction and returns to authenticated (db.ts svcOn pattern).
@@ -91,6 +97,7 @@ const LEGACY_ROLE_SQL:Record<string,string> = {
   "src/server/r34-handover-schedule-fixtures.ts": "4fe9ea4fb74a075ed9d6ff8ec6f9bc8b689f1dab3bc04e55014a84e45a3fd478", // MGT-131-AC9 disposable test roles only.
   "src/server/b011-mgt110-receipts.integration.test.ts": "13152d24dd13d43d490d235288c80713df3aef17dbdbffa7c95711b220e3a3fb", // PR-097(a): integration-only service role admission.
   "src/server/b135-deposit-custodian.integration.test.ts": "13152d24dd13d43d490d235288c80713df3aef17dbdbffa7c95711b220e3a3fb", // B-135 option (c), hub #293: exact disposable-DB service role admission only.
+  "src/server/b135b-custodian-settings.integration.test.ts": "1fdf19df5a91fe9ac8bc328afa6fd5996dd235354b255bdbaae65812847dbbc2", // B-135(b) storage: disposable-DB service_role command calls and the anon/authenticated/service_role table and EXECUTE denial probes only.
   "src/server/b089-ten-intent.integration.test.ts": "f04ca34fb9ae51dbbe74ee9224e8f7857a5eab8da63a3dda707564bfec34a244",
   // MGT-159 AC2: exact disposable owner/role admission ACL probes; no LINE writer.
   "src/server/b005-s4a-signup.integration.test.ts": "ed6d02d7872cb6eab3051f6e0223e07b360f9a4a2f4e185d4e130712ec3e84a6", // + review-fix probes: service_role trigger probe; replica role only to plant an inconsistent fixture the deferred check must catch

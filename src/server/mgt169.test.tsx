@@ -51,14 +51,15 @@ const drawer = (panel: PayConfirmPanel, role: Session["role"] = "manager", rejec
   closeHref="/m/payments?month=2026-11&tab=all" retryHref={`/m/payments?month=2026-11&tab=all&confirm=${id(7)}`} returnTo="/m/payments?month=2026-11&tab=all"
   action={async () => {}} {...(reject ? { available: yes, reject: { doneHref: "/m/payments?month=2026-11&tab=all&done=rejected" } } : {})} /></AppRouterContext.Provider>);
 
-test("R35-REJ-ENTRY (MGT-169-AC1): P-ADM / P-MGR / P-ACC see 「不通過」 bottom left; 「確認已繳款」 stays the only solid button and the confirm form is unchanged", () => {
+test("R35-REJ-ENTRY (MGT-169-AC1): P-ADM / P-MGR / P-ACC see 「不通過」 bottom left; 「確認已繳款」 stays the only solid button and the confirm form has only hidden routing fields", () => {
   for (const role of ["admin", "manager", "accountant"] as const) {
     const html = drawer(ready(), role);
     assert.equal((html.match(/class="btn pri"/g) ?? []).length, 1, role);
     assert.match(html, /<button type="button" class="btn txt v3-r169-reject" data-testid="reject-report">不通過<\/button>/);
     const foot = html.slice(html.indexOf("v3-r169-foot"));
     assert.ok(foot.indexOf("不通過") < foot.indexOf("取消") && foot.indexOf("取消") < foot.indexOf("確認已繳款"), "不通過 left, 取消 then the solid confirm");
-    assert.deepEqual([...html.matchAll(/<input [^>]*name="([^"]+)"/g)].map(m => m[1]), ["paymentId", "returnTo"], "no reason field before 不通過");
+    // Spec-Change: MGT-169-AC6 Deposit Q6 (hub 106545cd); hidden drawer return marker.
+    assert.deepEqual([...html.matchAll(/<input [^>]*name="([^"]+)"/g)].map(m => m[1]), ["paymentId", "confirmPanel", "returnTo"], "no reason field before 不通過");
     for (const text of ["確認已繳款．王小明", "民生 3F 房間 A・王小明", "金額", "NT$10,000", "繳款日期", "帳號末五碼", "54321", "備註"]) assert.ok(html.includes(text), text);
     assert.match(html, /href="\/brand\/v3\/mgt169\.css"/);
   }
@@ -213,10 +214,12 @@ test("R35-BILL-DONE (MGT-169-AC7): the lead with the total and the outline 「�
 });
 test("R35-BILL-PART (MGT-169-AC7 + Ron 2026-11-30): 「已產生 n 份，k 份未產生。」, danger 「未產生」 with 「狀態已變更，請重新整理。」 or 「沒有存成功，請再試一次。」, refused rows with their B-008 reason and —, 「{n} 份已產生」, solid 「再試一次」", () => {
   const rows = [row(1, "generated", "3000000"), row(2, "ready", "900000"), row(4, "ready", "800000"), row(3, "unsupported", null)];
-  const html = renderToStaticMarkup(<BillsPage view={billsView(preview(rows), true, [id(4)])} locale="zh-TW" posting action={async () => {}} />);
+  // Spec-Change: Design hub #332 — only a row that failed in this visit is a failed row
+  const html = renderToStaticMarkup(<BillsPage view={billsView(preview(rows), true, [id(4)], [`${id(2)}:${"2".repeat(64)}`])} locale="zh-TW" posting action={async () => {}} />);
   assert.match(html, /<h1 data-testid="bills-lead">12 月帳單已產生 1 份，2 份未產生。<\/h1>/);
   assert.match(html, /data-testid="bills-part-hint">請查看原因後再試一次。</);
-  assert.equal((html.match(/data-testid="bills-not-generated"/g) ?? []).length, 2, "only leases that could be generated");
+  // Spec-Change: Design hub #332 — only a row that failed in this visit is a failed row
+  assert.equal((html.match(/data-testid="bills-not-generated"/g) ?? []).length, 2, "only leases that failed in this visit");
   assert.match(strip(html), /八德路 2F蔡先生2未產生沒有存成功，請再試一次。NT\$9,000—/, "rejected_disabled, an error or no answer: GS-02; 租金 as previewed, 合計 —");
   assert.match(strip(html), /八德路 4F蔡先生4未產生狀態已變更，請重新整理。NT\$8,000—/, "rejected_conflict");
   assert.match(strip(html), /八德路 3F蔡先生3租約只涵蓋本月部分期間或記錄了搬離日期。——/, "a refused lease: its B-008 reason and —, no 未產生 tag");
@@ -352,4 +355,136 @@ test("Codex r3 #2 (R10-PAY-SHOT-HIST, MGT-156-AC2/AC6): a line with a viewable s
     assert.doesNotMatch(html, /附截圖|payment-report-screenshots/);
     assert.match(strip(html), /王小明送出回報 NT\$10,000 未通過/);
   }
+});
+
+test("Design hub #332 rent-only: fresh partial view is a preview for the unattempted ready row", () => {
+  const rows = [row(1, "generated", "3000000"), row(2, "ready", "2400000"), row(3, "unsupported", null)];
+  const html = page(rows);
+  assert.match(html, /12 月帳單已產生 1 份，1 份未產生。/);
+  assert.doesNotMatch(html, /bills-not-generated|bills-part-hint|沒有存成功/);
+  assert.match(strip(html), /八德路 2F蔡先生2NT\$24,000NT\$24,000/);
+  assert.match(html, />產生 12 月帳單<\/button>/);
+  assert.match(strip(html), /1 份已產生NT\$30,000NT\$30,000$/);
+});
+
+test("Design hub #332 rent-only: failed rows retain their submitted digests; unattempted ready rows keep preview amounts", () => {
+  const rows = [row(1, "generated", "3000000"), row(2, "ready", "2400000"), row(3, "ready", "1900000"), row(4, "unsupported", null)];
+  const original = `${id(2)}:${"a".repeat(64)}`;
+  const partial = billsView(preview(rows), true, [], [original, `${id(4)}:${"b".repeat(64)}`]);
+  assert.deepEqual(partial.failures, [id(2)]);
+  const html = renderToStaticMarkup(<BillsPage view={partial} locale="zh-TW" posting action={async () => {}} />);
+  assert.equal((html.match(/data-testid="bills-not-generated"/g) ?? []).length, 1);
+  assert.match(strip(html), /八德路 2F蔡先生2未產生沒有存成功，請再試一次。NT\$24,000—/);
+  assert.match(strip(html), /八德路 3F蔡先生3NT\$19,000NT\$19,000/);
+  assert.match(html, /data-testid="bills-part-hint"/);
+  assert.match(html, />再試一次<\/button>/);
+  assert.deepEqual([...html.matchAll(/name="lease" value="([^"]+)"/g)].map(m => m[1]), [original, `${id(3)}:${"3".repeat(64)}`]);
+});
+
+test("MGT-169-AC7 S2c r3: rejected rent-only action retains previous rows and submitted digests for retry", async () => {
+  const { submitBillsView } = await import("../components/v3/m/money/bills");
+  const initial = billsView(preview([row(1, "generated", "3000000"), row(2, "ready", "2400000"), row(3, "ready", "1900000")]), true, [id(2)]);
+  const form = new FormData();
+  form.set("month", initial.month);
+  const entries = [`${id(2)}:${"a".repeat(64)}`, `${id(3)}:${"b".repeat(64)}`];
+  for (const entry of entries) form.append("lease", entry);
+  form.append("lease", `${id(2)}:${"c".repeat(64)}`);
+  const calls: string[][] = [];
+  const action = async (data: FormData) => { calls.push(data.getAll("lease").map(String)); throw new Error("network drop"); };
+  const partial = await submitBillsView(initial, form, action);
+  assert.ok(partial);
+  assert.equal(partial.mode, "part");
+  assert.deepEqual(partial.rows, initial.rows);
+  assert.deepEqual(partial.generated, initial.generated);
+  assert.deepEqual(partial.failures, [id(2), id(3)]);
+  assert.deepEqual(partial.conflicts, []);
+  assert.deepEqual(partial.entries, entries);
+  const html = renderToStaticMarkup(<BillsPage view={partial} locale="zh-TW" posting action={action} />);
+  assert.equal((html.match(/data-testid="bills-not-generated"/g) ?? []).length, 2);
+  assert.match(strip(html), /八德路 2F蔡先生2未產生沒有存成功，請再試一次。NT\$24,000—/);
+  assert.match(strip(html), /八德路 3F蔡先生3未產生沒有存成功，請再試一次。NT\$19,000—/);
+  assert.match(html, /data-testid="bills-part-hint"/);
+  assert.match(html, />再試一次<\/button>/);
+  assert.match(strip(html), /1 份已產生NT\$30,000NT\$30,000$/);
+  const retry = new FormData();
+  retry.set("month", initial.month);
+  for (const match of html.matchAll(/name="lease" value="([^"]+)"/g)) retry.append("lease", match[1]);
+  await submitBillsView(partial, retry, action);
+  assert.deepEqual(calls, [[...entries, `${id(2)}:${"c".repeat(64)}`], entries]);
+});
+
+test("MGT-169-AC7 S2c r3: rejected rent-only action validates the first 2000 form entries and keeps null state", async () => {
+  const { submitBillsView } = await import("../components/v3/m/money/bills");
+  const initial = billsView(preview([row(1, "ready", "3000000"), row(2, "ready", "2400000"), row(3, "ready", "1900000")]), false);
+  const form = new FormData();
+  form.append("lease", `${id(1)}:short`);
+  form.append("lease", new Blob(["not a string"]));
+  const first = `${id(1)}:${"a".repeat(64)}`;
+  form.append("lease", first);
+  form.append("lease", `${id(1)}:${"b".repeat(64)}`);
+  while (form.getAll("lease").length < 1999) form.append("lease", "invalid");
+  const last = `${id(2)}:${"c".repeat(64)}`;
+  form.append("lease", last);
+  form.append("lease", `${id(3)}:${"d".repeat(64)}`);
+  const action = async () => { throw new Error("network drop"); };
+  const partial = await submitBillsView(initial, form, action);
+  assert.ok(partial);
+  assert.deepEqual(partial.failures, [id(1), id(2)]);
+  assert.deepEqual(partial.entries, [first, last, initial.entries[2]]);
+  assert.equal(await submitBillsView(null, form, action), null);
+});
+
+test("MGT-169-AC7 S2c r3: redirect and notFound are rethrown by the rent-only action reducer", async () => {
+  const { submitBillsView } = await import("../components/v3/m/money/bills");
+  const { redirect, notFound } = await import("next/navigation");
+  const initial = billsView(preview([row(1, "ready", "3000000")]), false);
+  for (const control of [() => redirect("/m/noperm?need=stmt.generate"), notFound]) {
+    let thrown: unknown;
+    try { control(); } catch (error) { thrown = error; }
+    assert.ok(thrown);
+    await assert.rejects(submitBillsView(initial, new FormData(), async () => { throw thrown; }), error => error === thrown);
+  }
+});
+
+test("MGT-169-AC7/AC8 S2c r3: component action rejection renders failed rows; null readback renders a plain reload link", async () => {
+  // Drive the real component's reducer using the same module-mock pattern as the flag-off tests.
+  // A Next Link stub deliberately fails so client-side navigation cannot masquerade as a reload anchor.
+  const { createRequire } = await import("node:module");
+  const ts = (await import("typescript")).default;
+  const path = "../components/v3/m/money/bills.tsx";
+  const url = new URL(path, import.meta.url);
+  const requireBills = createRequire(url);
+  type View = import("./b169-bills").BillsView;
+  const initial = billsView(preview([row(1, "ready", "3000000")]), false);
+  let current: View | null = initial;
+  let reduce: ((previous: View | null, form: FormData) => Promise<View | null>) | undefined;
+  const react = { ...React, useActionState: (reducer: typeof reduce) => { reduce = reducer; return [current, () => {}, false]; } };
+  const code = ts.transpileModule(readFileSync(url, "utf8"), { compilerOptions: {
+    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true,
+  } }).outputText;
+  const exports: Record<string, unknown> = {};
+  new Function("require", "exports", code)((name: string) => name === "react" ? react
+    : name === "next/link" ? { default: () => assert.fail("retry must be a plain anchor, not Next Link"), __esModule: true }
+    : requireBills(name), exports);
+  const Page = exports.BillsPage as typeof BillsPage;
+  let reject = true;
+  const element = <Page view={initial} locale="zh-TW" posting action={async () => { if (reject) throw new Error("network drop"); return null; }} />;
+  assert.match(renderToStaticMarkup(element), /data-mode="preview"/);
+  assert.ok(reduce);
+  const form = new FormData();
+  form.set("month", initial.month);
+  form.append("lease", initial.entries[0]);
+  current = await reduce(current, form);
+  assert.deepEqual(current?.failures, [id(1)]);
+  assert.deepEqual(current?.entries, initial.entries);
+  const partial = renderToStaticMarkup(element);
+  assert.match(partial, /data-testid="bills-not-generated"/);
+  assert.match(partial, />再試一次<\/button>/);
+  reject = false;
+  current = await reduce(current, form);
+  assert.equal(current, null);
+  const html = renderToStaticMarkup(element);
+  assert.match(html, /data-testid="bills-failed"/);
+  assert.match(html, /role="alert"><p>目前無法載入，請再試一次。<\/p><a class="btn o" href="\/m\/payments\/bills\?month=2026-12">再試一次<\/a>/);
+  assert.doesNotMatch(html, /<form|<button/);
 });

@@ -212,7 +212,7 @@ test("SH-NONAME ready and SH-SANDBOX supporting line; English copy remains reada
 
 function setup(step: 0 | 1 | 2 | 3 | 4, role: "admin" | "manager" = "admin", complete = false): SetupProgress {
   const allowed = (key: perms.PermKey) => perms.can(role, key);
-  return { step, checklistOn: true, hasUnits: step >= 2, inviteMode: "m4", inviteHref: "/m/units/unit/invite", unmappedEntryOk: true, customAuthority: false,
+  return { step, checklistOn: true, hasUnits: step >= 2, inviteMode: "lease", inviteHref: "/m/leases/lease", unmappedEntryOk: true, customAuthority: false,
     tenantJoined: complete, permissions: perms.PERMS.flatMap(([key]) => allowed(key) ? [key] : []), checklist: setupChecklist([step > 0, step > 1, step > 2, complete], complete ? "2026-11-14" : null, allowed) };
 }
 test("setup is a shared separate card above groups, excludes headline count and has at most one primary", () => {
@@ -235,7 +235,7 @@ test("T-SETUP (GS-47): during setup steps 2–3 今天 shows only the headline a
   assert.match(admin, /<h1[^>]*>王怡君，還有 2 個設定步驟尚未完成。<\/h1>/);
   assert.match(admin, /<h2>開始使用 <span>2／4<\/span><\/h2>/); assert.match(admin, /<progress max="4" value="2"/);
   assert.match(admin, /v3-today-setup-only/);
-  assert.equal((admin.match(/class="btn pri"/g) ?? []).length, 1); assert.match(admin, /class="btn pri" href="\/m\/units\/unit\/invite">邀請租客</);
+  assert.equal((admin.match(/class="btn pri"/g) ?? []).length, 1); assert.match(admin, /class="btn pri" href="\/m\/leases\/lease">邀請租客</);
   // Turn groups, waiting groups, the number block, interim KPIs and the supporting line are hidden.
   assert.doesNotMatch(admin, /today-mine|today-others|confirmed-bills|today-interim|today-supporting|today-clear|today-failure|今天有 \d+ 件待你處理/);
   const three = render({ setup: setup(3) });
@@ -329,7 +329,27 @@ test("Today CSS is wholly v3-scoped and reuses tokens; original readers stay byt
   // exactly the two written_off exclusions in leaseDetail and rentRoll; Spec-Change (B-117, TEN-53-AC8; Codex code r1
   // SHOULD): and the one withdrawn/replaced exclusion in listMatches (withQueriesEdits composes all three).
   assert.equal(source("src/server/queries.ts"), withQueriesEdits(execFileSync("git", ["show", "13bdd63b18a7cf52be4091f268c54f8611f647a5:src/server/queries.ts"], { encoding: "utf8" })));
-  assert.equal(source("src/server/onboarding-progress.ts"), baseline("src/server/onboarding-progress.ts"));
+  // Bug 1 option A round 3: exact plain-wizard lease-routing/step-3 delta; keep the rest byte-pinned.
+  const onboardingBase = baseline("src/server/onboarding-progress.ts")
+    .replace('unjoined_leases: string[] };', 'unjoined_leases: string[]; current_leases: string[] };')
+    .replace('/** B-042 PR-4c can add the share-source count here in one line. Secrets and opens never count. */', '/** R19 step 3: only lease invitation records count. Unit QR bindings, secrets and opens do not. */')
+    .replace('return counts.invitations > 0 || counts.bindings > 0;', 'return counts.invitations > 0;')
+    .replace(' LEFT JOIN leases l ON l.id=i.lease_id AND l.org_id=i.org_id', ' JOIN leases_ok l ON l.id=i.lease_id AND l.org_id=i.org_id')
+    .replaceAll('result.checklistOn && result.tenantJoined &&', 'result.checklistOn && result.tenantJoined && result.checklist?.steps.some(step => step.id === "invite" && step.done) &&')
+    .replace(' (SELECT count(*)::int FROM leases_ok) AS leases,', " (SELECT count(*)::int FROM leases_ok) AS leases,\n ARRAY(SELECT l.id::text FROM leases_ok l WHERE l.status IN ('draft','pending_signature','active') ORDER BY l.start_date DESC, l.created_at DESC, l.id) AS current_leases,")
+    .replace('const inviteMode = org.invite_on ? "m4" : counts.leases > 0 ? "lease" : "no_lease";', 'const inviteMode = (org.invite_on ? counts.current_leases.length : counts.leases) > 0 ? "lease" : "no_lease";')
+    .replace(`  // B-040 slice 2a staff UI (#146): M4 lives at /m/units/{unitId}/invite; several units → the units list (U0 per row).
+  // This read never issues a secret or counts a visit as a share.
+  const inviteHref = inviteMode === "m4"
+    ? counts.units === 1 ? \`/m/units/\${counts.only_unit}/invite\` : "/m/units"
+    : inviteMode === "no_lease" ? unmappedEntryOk ? "/m/leases/new" : "/m/leases"
+    : counts.unjoined_leases.length === 1 ? \`/m/leases/\${counts.unjoined_leases[0]}\` : "/m/leases";
+`, `  // G12: the unit invitation is unavailable. For ON use only current leases; keep OFF fallback unchanged.
+  const targetLeases = org.invite_on ? counts.current_leases : counts.unjoined_leases;
+  const inviteHref = inviteMode === "no_lease" ? unmappedEntryOk ? "/m/leases/new" : "/m/leases"
+    : (org.invite_on ? targetLeases.length > 0 : targetLeases.length === 1) ? \`/m/leases/\${targetLeases[0]}\` : "/m/leases";
+`);
+  assert.equal(source("src/server/onboarding-progress.ts"), onboardingBase);
 });
 
 test("Today composition gates P1/P2 without changing the shared payment reader", async () => {
@@ -369,7 +389,7 @@ test("manager's next visible setup step survives incomplete admin-only company i
   const progress = { ...setup(2, "manager"), step: 0 as const };
   progress.checklist = setupChecklist([false, true, false, false], null, key => perms.can("manager", key));
   const html = render({ session: { ...session, role: "manager" }, setup: progress });
-  assert.match(html, /href="\/m\/units\/unit\/invite"/);
+  assert.match(html, /href="\/m\/leases\/lease"/);
   assert.equal((html.match(/class="btn pri"/g) ?? []).length, 1);
   assert.doesNotMatch(html, /href="\/m\/settings"/);
 });

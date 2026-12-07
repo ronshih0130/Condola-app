@@ -32,6 +32,26 @@ test('MGT-168 P-MNT denied before input; 1124b #320: P-ACC cannot edit, pick or 
   assert.equal(reason(await r3moAction(accountant, async () => command, deps)), 'forbidden');
  }
 });
+test('1124b #320 Split by duty: loadR3mo exposes terms permission for admitted staff', async () => {
+ const d: R3moDeps = { ...deps, receipts: async () => ({ state: 'ready', amountsMinor: ['1000'] }),
+  gateways: { view: async () => ({ state: 'ready', view: { settlementId: id, revision: '1', currency: 'TWD', minorUnit: 0,
+   sentVersion: 0, versions: [], draft: { versionNo: 1, snapshot: { totals: { depositMinor: '1000', totalMinor: '0' }, lines: [] } },
+   position: null, refunds: [], topups: [] } }) } };
+ for (const role of ['accountant', 'manager'] as const) {
+  const read = await loadR3mo({ ...s, role }, async () => id, d);
+  assert.equal(read.state, 'ready');
+  assert.equal(read.view.canEditTerms, role === 'manager');
+  assert.equal(read.view.canPickHandover, role === 'manager');
+ }
+});
+test('1124b #320 Split by duty: loadR3mo exposes terms permission when no settlement exists', async () => {
+ const d: R3moDeps = { ...deps, gateways: { view: async () => ({ state: 'none' }) } };
+ for (const role of ['accountant', 'manager'] as const) {
+  const read = await loadR3mo({ ...s, role }, async () => id, d);
+  // Spec-Change: 1124b #320 「Split by duty」 UI follow-up
+  assert.deepEqual(read, { state: 'none', canEditTerms: role === 'manager' });
+ }
+});
 test('MGT-110 source unavailable is not zero; sums receipts exactly and ignores browser deposit', async () => {
  assert.equal(sumDepositReceipts(['90071992547409','11']), '90071992547420');
  assert.throws(() => sumDepositReceipts(['1.2']));

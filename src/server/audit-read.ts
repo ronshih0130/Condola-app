@@ -48,6 +48,7 @@ export const AUDIT_EVENTS = [
   "repair_dispatch_revoke",
   "repair_vendor_report",
   "repair_cost_confirm",
+  "j32_first_bill_deposit_ambiguous",
 ] as const;
 
 export const AUDIT_TABLES = [
@@ -130,6 +131,7 @@ const EVENT_KEYS: Record<string, string> = {
   repair_dispatch_revoke: "i_audit_ev_repair_dispatch_revoke",
   repair_vendor_report: "i_audit_ev_repair_vendor_report",
   repair_cost_confirm: "i_audit_ev_repair_cost_confirm",
+  j32_first_bill_deposit_ambiguous: "i_audit_ev_j32_first_bill_deposit_ambiguous",
 };
 
 const RECORD_KEYS: Record<string, string> = {

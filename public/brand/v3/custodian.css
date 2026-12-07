@@ -1,0 +1,24 @@
+html[data-brand="v2"][data-brand-v3] .v3-custodian { display: grid; gap: var(--sp-4); }
+html[data-brand="v2"][data-brand-v3] .v3-custodian p { margin: 0; }
+html[data-brand="v2"][data-brand-v3] .v3-custodian-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); flex-wrap: wrap; }
+html[data-brand="v2"][data-brand-v3] .v3-custodian-row p { color: var(--c-text-2); margin-top: var(--sp-1); }
+html[data-brand="v2"][data-brand-v3] .v3-custodian-choices { display: grid; gap: var(--sp-2); margin: 0; padding: 0; border: 0; min-width: 0; }
+html[data-brand="v2"][data-brand-v3] .v3-custodian-choices input { accent-color: var(--c-brand); flex: none; }
+html[data-brand="v2"][data-brand-v3] .v3-custodian-actions { display: flex; gap: var(--sp-2); flex-wrap: wrap; align-items: center; }
+html[data-brand="v2"][data-brand-v3] .v3-custodian-switch[aria-checked="true"] { background: var(--c-brand-soft); border-color: var(--c-brand); }
+html[data-brand="v2"][data-brand-v3] .v3-custodian-dialog { box-sizing: border-box; width: min(560px, calc(100% - 32px)); max-height: calc(100dvh - 32px); padding: var(--sp-6); border: 1px solid var(--c-border); border-radius: var(--r-lg); color: var(--c-text); background: var(--c-surface); }
+html[data-brand="v2"][data-brand-v3] .v3-custodian-dialog > * + * { margin-top: var(--sp-4); }
+html[data-brand="v2"][data-brand-v3] .v3-custodian-dialog::backdrop { background: var(--c-text-2); opacity: .4; }
+
+html[data-brand="v2"][data-brand-v3] .v3-custodian { padding: var(--sp-4); background: var(--c-surface); }
+html[data-brand="v2"][data-brand-v3] .v3-custodian h2 { margin: 0; }
+html[data-brand="v2"][data-brand-v3] .v3-custodian-choice { display: flex; align-items: flex-start; gap: var(--sp-3); min-height: 44px; padding: var(--sp-3); border-radius: var(--r-md); border: 1px solid var(--c-border); cursor: pointer; }
+html[data-brand="v2"][data-brand-v3] .v3-custodian-choice[data-selected="true"] { border-color: var(--c-brand); background: var(--c-brand-soft); }
+html[data-brand="v2"][data-brand-v3] .v3-custodian-choice-text { display: grid; gap: var(--sp-1); }
+html[data-brand="v2"][data-brand-v3] .v3-custodian-choice-desc { color: var(--c-text-2); font-size: var(--fs-small); }
+html[data-brand="v2"][data-brand-v3] .v3-custodian-note, html[data-brand="v2"][data-brand-v3] .v3-custodian-toast { padding: var(--sp-3); border-radius: var(--r-md); background: var(--c-brand-soft); color: var(--c-text); }
+html[data-brand="v2"][data-brand-v3] .v3-custodian-error { padding: var(--sp-3); color: var(--c-danger); border: 1px solid var(--c-danger); border-radius: var(--r-md); }
+html[data-brand="v2"][data-brand-v3] .v3-custodian-skeleton { display: block; height: 24px; border-radius: var(--r-sm); background: var(--c-surface-2); }
+
+/* Source label (沿用屋主 / 本物件): not a status, so not a ManagerStatusTag (PLT-58); same neutral look. */
+html[data-brand="v2"][data-brand-v3] .v3-custodian-source { display:inline-flex; align-items:center; height:var(--sp-6); box-sizing:border-box; padding:0 var(--sp-2); border-radius:var(--r-btn); font-size:var(--fs-small); font-weight:var(--fw-medium); white-space:nowrap; color:var(--c-text-2); background:var(--c-surface-2); }

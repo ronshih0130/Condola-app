@@ -8,7 +8,7 @@ export type MoneyBills = MoneyMonthBills | { state: "forbidden" };
 export type MoneyReports = MoneyMonthReports | { state: "forbidden" };
 export type MoneySummaryTab = "needs_overdue" | "needs_reported" | "needs_due_today";
 export type MoneyTab = "all" | "yours" | "overdue" | "future" | "paid" | MoneySummaryTab;
-export type MoneyParams = { month?: string; tab?: string; error?: string; cursor?: string };
+export type MoneyParams = { month?: string; tab?: string; error?: string; cursor?: string; billLog?: string; billAfter?: string };
 // MGT-165: distinguish summary selections from the existing tabs so only the summary resets on month change.
 export function isMoneySummaryTab(tab: string): tab is MoneySummaryTab {
   return tab === "needs_overdue" || tab === "needs_reported" || tab === "needs_due_today";
@@ -57,7 +57,9 @@ type MoneyPageDeps = { bills: typeof moneyMonthBills; reports: typeof moneyMonth
   /** B-117 來源 lines. Default on only with the real readers; callers that stub a reader pass their own (or none). */
   changes?: typeof moneyMonthChangeLines;
   /** MGT-169-AC3 (daily_ops_pay_confirm ON only): also read the rejected-report 來源 lines. Absent → today's read. */
-  rejected?: boolean };
+  rejected?: boolean;
+  fullBill?: typeof import("./j32-full-bill-preview").fullBillEnabledForOrg;
+  marks?: typeof import("./b076-record-history").billHistoryMarks };
 export async function readMoneyPage(session: Session, params: MoneyParams, given: Partial<MoneyPageDeps> = {}) {
   const deps: MoneyPageDeps = { bills: moneyMonthBills, reports: moneyMonthReports, now: () => new Date(),
     ...(given.bills || given.reports ? {} : { changes: moneyMonthChangeLines }), ...given };
@@ -111,5 +113,10 @@ export async function readMoneyPage(session: Session, params: MoneyParams, given
     try { changes = await deps.changes(session, deps.rejected ? { month, reportIds, rejected: true } : { month, reportIds }); }
     catch (error) { logServerError("b117_money_lines", error); changes = { withdrawn: {}, edited: {} }; }
   }
-  return { month, tab, bills, reports, cursor: tab === requested ? params.cursor : undefined, ...(changes ? { changes } : {}) };
+  // MGT-136-AC1: one batch over the actual IDs in the final visible page, never a lease ID.
+  const invoiceIds = bills.state === "ready" ? [...new Set(bills.rows.filter(row => moneyBillMatchesTab(row, tab))
+    .flatMap(row => row.billInvoiceId ? [row.billInvoiceId] : []))] : [];
+  const fullBill = invoiceIds.length > 0 && await (deps.fullBill ?? (await import("./j32-full-bill-preview")).fullBillEnabledForOrg)(session.orgId).catch(() => false) === true;
+  const markedInvoices = fullBill ? await (deps.marks ?? (await import("./b076-record-history")).billHistoryMarks)(session, invoiceIds) : new Set<string>();
+  return { month, tab, bills, reports, ...(markedInvoices.size ? { markedInvoices } : {}), cursor: tab === requested ? params.cursor : undefined, ...(changes ? { changes } : {}) };
 }

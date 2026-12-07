@@ -5,6 +5,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { PropertyView } from "../components/v3/m/properties/property";
 import { RoomInviteList } from "../components/staff-invite/room-invites";
+import { unitInviteGuidance } from "../i18n/lanes/unit-invite-guidance";
 import { brandV3RoomInvitesCopy } from "../i18n/lanes/brand-v3-room-invites";
 import { staffRoomInviteApiPath, staffRoomInvitePath } from "../lib/staff-invite";
 import { propertyRoomState, propertyTotals } from "./b3-property-rules";
@@ -17,7 +18,6 @@ const room = (id: string, label: string) => propertyRoomState({ id, unitId: "u",
 const rows = [room("ra", "A"), room("rb", "B")];
 const data: PropertyReady = { state: "ready", id: "p", name: "Sample", archived: false, canInvite: true, rows, ...propertyTotals(rows) };
 const invites = [{ rowId: "ra", href: staffRoomInvitePath("ra") }, { rowId: "rb", href: staffRoomInvitePath("rb") }];
-const all = [{ unitId: "u", href: "/m/units/u/room-invites", label: "3F" }];
 
 test("FE-ROOMINV copy: the approved strings (P52 2026-11-16) and never 收款", () => {
   const zh = brandV3RoomInvitesCopy("zh-TW");
@@ -26,25 +26,24 @@ test("FE-ROOMINV copy: the approved strings (P52 2026-11-16) and never 收款", 
   assert.deepEqual(Object.keys(brandV3RoomInvitesCopy("en")), Object.keys(zh));
 });
 
-test("MGT-147-AC1/AC2: each room row opens its own invite; one 「一次邀請全部房間」 per by_room unit", () => {
-  const html = renderToStaticMarkup(<PropertyView data={data} locale="zh-TW" id="p" invites={invites} roomInviteAll={all} />);
+test("MGT-147-AC1/AC2: each room row opens its own invite; no all-room entry", () => {
+  const html = renderToStaticMarkup(<PropertyView data={data} locale="zh-TW" id="p" invites={invites} />);
   assert.ok(html.includes(`href="/m/rooms/ra/invite"`) && html.includes(`href="/m/rooms/rb/invite"`));
-  assert.match(html, /data-testid="room-invite-all"><a class="btn" href="\/m\/units\/u\/room-invites">一次邀請全部房間<\/a><\/p>/);
-  const two = renderToStaticMarkup(<PropertyView data={data} locale="zh-TW" id="p" invites={invites} roomInviteAll={[...all, { unitId: "v", href: "/m/units/v/room-invites", label: "5F" }]} />);
-  assert.match(two, />3F 一次邀請全部房間<.*>5F 一次邀請全部房間</, "the unit label tells two by_room units apart");
+  assert.doesNotMatch(html, /room-invite-all|一次邀請全部房間|room-invites/);
   for (const variant of [{ ...data, archived: true }, { ...data, canInvite: false }])
-    assert.doesNotMatch(renderToStaticMarkup(<PropertyView data={variant} locale="zh-TW" id="p" invites={invites} roomInviteAll={all} />), /room-invite-all/);
+    assert.doesNotMatch(renderToStaticMarkup(<PropertyView data={variant} locale="zh-TW" id="p" invites={invites} />), /room-invite-all/);
   assert.doesNotMatch(renderToStaticMarkup(<PropertyView data={data} locale="zh-TW" id="p" />), /room-invite-all|\/m\/rooms\//, "no entries → today's markup");
 });
 
-test("FE-ROOMINV list: one line per room with 「複製連結」 and 「列印 QR」 (the room's print view); the link is never printed as text", () => {
-  const html = renderToStaticMarkup(<RoomInviteList locale="zh-TW" place="3F" origin="https://example.test" rooms={[
-    { roomId: "ra", label: "A", path: "/join/" + "a".repeat(43) }, { roomId: "rb", label: "B", path: "/join/" + "b".repeat(43) }]} />);
+test("FE-ROOMINV list: legacy URL guidance per room without count or dead card", () => {
+  const html = renderToStaticMarkup(<RoomInviteList locale="zh-TW" place="3F" rooms={[
+    { roomId: "ra", label: "A", bound: 1, currentLeaseId: "lease-a" }, { roomId: "rb", label: "B", bound: 0, currentLeaseId: null }]} />);
   assert.equal((html.match(/class="si-room-line"/g) ?? []).length, 2);
-  assert.equal((html.match(/>複製連結</g) ?? []).length, 2);
-  assert.ok(html.includes(`href="/m/rooms/ra/invite/print"`) && html.includes(`href="/m/rooms/rb/invite/print"`));
-  assert.match(html, /aria-label="A 複製連結"/);
-  assert.doesNotMatch(html, /\/join\/|aaaa|https:\/\/example\.test/);
+  assert.doesNotMatch(html, /已加入 \d+／4|data-status|一次邀請全部房間/);
+  assert.match(html, /href="\/m\/leases\/lease-a"/);
+  assert.ok(html.includes(unitInviteGuidance["zh-TW"].noRoomLease));
+  assert.match(html, /href="\/m\/leases\/new"[^>]*>建立租約/);
+  assert.doesNotMatch(html, /\/join\/|複製連結|列印 QR|<svg|<button/);
   assert.doesNotMatch(html, /<form|method="post"/i, "nothing is sent by the system");
 });
 

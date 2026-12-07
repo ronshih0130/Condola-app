@@ -97,8 +97,10 @@ test('PLT-57 account brand uses the actual default reader without overriding its
   return {rows:[{v2:true,v3:args[0]!=='mixed'}]};
  });
  assert.equal(await accountBrandV3('u',async()=>['a','b']),true);
+ assert.deepEqual(calls.slice().sort(),['a','b']);
+ const firstCallCount = calls.length;
  assert.equal(await accountBrandV3('u',async()=>['a','mixed']),false);
- assert.deepEqual(calls,['a','b','a','mixed']);
+ assert.deepEqual(calls.slice(firstCallCount).sort(),['a','mixed']);
 });
 test('PLT-57-AC5 reader uses real invitation row expiry and suppression, zero transport', async () => {
  const calls:string[]=[];

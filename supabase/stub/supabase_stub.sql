@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS auth.users (
   email text UNIQUE,
   encrypted_password text,
   email_confirmed_at timestamptz,
+  last_sign_in_at timestamptz,
   raw_app_meta_data jsonb NOT NULL DEFAULT '{}'::jsonb,
   raw_user_meta_data jsonb NOT NULL DEFAULT '{}'::jsonb,
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -39,6 +40,19 @@ CREATE TABLE IF NOT EXISTS auth.users (
   reauthentication_token text NOT NULL DEFAULT '',
   is_sso_user boolean NOT NULL DEFAULT false,
   is_anonymous boolean NOT NULL DEFAULT false
+);
+
+-- Minimal GoTrue provider identity shape used by the PLT-59 eligibility guard.
+CREATE TABLE IF NOT EXISTS auth.identities (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  provider text NOT NULL,
+  provider_id text NOT NULL,
+  identity_data jsonb NOT NULL,
+  created_at timestamptz,
+  updated_at timestamptz,
+  last_sign_in_at timestamptz,
+  UNIQUE (provider_id, provider)
 );
 
 -- Same contract as Supabase: auth.uid() reads the JWT sub claim that PostgREST
@@ -63,6 +77,7 @@ DO $$ BEGIN CREATE ROLE authenticated NOLOGIN NOINHERIT; EXCEPTION WHEN duplicat
 DO $$ BEGIN CREATE ROLE service_role NOLOGIN NOINHERIT BYPASSRLS; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 GRANT USAGE ON SCHEMA auth TO anon, authenticated, service_role;
--- authenticated may read auth.users. service_role gets no table grants.
+-- authenticated may read auth tables. service_role gets no table grants.
 -- Portal users are created by app.provision_portal_user (SECURITY DEFINER).
 GRANT SELECT ON auth.users TO authenticated;
+GRANT SELECT ON auth.identities TO authenticated;
