@@ -107,6 +107,14 @@ function startForm(inviteToken: string, value = csrf, native = false) {
  }));
 }
 
+function startWithHeaders(inviteToken: string, headers: Record<string, string>) {
+ return startHandoffHandler(new Request(origin + "/api/line/handoff/start", {
+  method: "POST",
+  headers: { "Content-Type": "application/x-www-form-urlencoded", ...headers, Cookie: `${LINE_BROWSER_COOKIE}=${browser}; ${LINE_CSRF_COOKIE}=${csrf}` },
+  body: new URLSearchParams({ inviteToken, csrf }),
+ }));
+}
+
 test("native handoff start: proof-only bootstrap, CSRF refusal, 303 to LIFF and one live code", async () => {
  const f = await invite();
  const entry = await createUnifiedLiffHandlers().POST(req("/api/line/entry", { query: `portal=tenant&org=${ORG_ID}` }, true));
@@ -122,6 +130,22 @@ test("native handoff start: proof-only bootstrap, CSRF refusal, 303 to LIFF and 
  assert.equal(denied.status, 303);
  assert.ok(denied.headers.get("location") === `/accept/${f.token}?lineError=1`);
  assert.equal(await count(), 0);
+ // A correct CSRF value is not enough: Origin "null" is admitted only for a same-origin document navigation on this host.
+ const host = new URL(origin).host;
+ const nav = { "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document" };
+ for (const [label, headers] of [
+  ["null origin without fetch metadata", { Origin: "null", Host: host }],
+  ["null origin, cross-site", { Origin: "null", Host: host, ...nav, "Sec-Fetch-Site": "cross-site" }],
+  ["null origin, not a navigation", { Origin: "null", Host: host, ...nav, "Sec-Fetch-Mode": "cors" }],
+  ["null origin, iframe destination", { Origin: "null", Host: host, ...nav, "Sec-Fetch-Dest": "iframe" }],
+  ["null origin, foreign host", { Origin: "null", Host: "evil.test", ...nav }],
+  ["foreign origin with navigation metadata", { Origin: "https://evil.test", Host: host, ...nav }],
+ ] as const) {
+  const refused = await startWithHeaders(f.token, headers);
+  assert.equal(refused.status, 303, label);
+  assert.equal(refused.headers.get("location"), `/accept/${f.token}?lineError=1`, label);
+  assert.equal(await count(), 0, label);
+ }
  const issued = await startForm(f.token, csrf, true);
  assert.equal(issued.status, 303);
  const destination = new URL(issued.headers.get("location") ?? "");

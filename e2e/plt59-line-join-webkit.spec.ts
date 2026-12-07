@@ -375,7 +375,7 @@ async function reentry(page: Page, dir: string, name: string, path: string,
 }
 
 for (const kind of ["oauth", "liff"] as const) {
-  test(`PLT-59 ${kind}: invite, consent, tenant home and ordered re-entry probes`, async ({ page, baseURL }) => withSafeErrors(async () => {
+  test(`PLT-59 ${kind}: invite, consent, tenant home and ordered re-entry probes`, async ({ page, baseURL, browser }) => withSafeErrors(async () => {
     expect(baseURL === origin).toBe(true);
     const dir = resolve(evidence, kind === "oauth" ? "webkit" : "webkit-liff");
     const log: Evidence = { mode: kind, completed: [], bugA: null, probes: [], joinHttp: [], oauthTrace: [], authorizeHits: 0, warmup: warmupReceipt() };
@@ -545,13 +545,47 @@ for (const kind of ["oauth", "liff"] as const) {
 
       // All required probes must pass; no expected-failure marker remains.
       expect(serverLogReport(readServerLog(), log.warmup.browserStartAfterLine).fullReloads, "no post-warm-up Fast Refresh reload").toHaveLength(0);
-      // Spec-Change: PLT-59 PR 3
+      // Spec-Change: PLT-59 PR 3, CoS 12/07 A1. Capture the actual native link,
+      // then enter the bare LIFF path in isolated in-LINE browser contexts.
       expect(a.lineEntry).toBe(true);
-      mode = "cached-valid";
+      const { liff_id: liffId } = (await fixture.db.query("SELECT liff_id FROM line_channels WHERE id=$1", [fixture.channel])).rows[0];
+      const expectedHref = `https://liff.line.me/${liffId}`;
+      let capturedLogin: URL | undefined;
+      await page.route("https://liff.line.me/**", route => withSafeErrors(async () => {
+        const destination = new URL(route.request().url());
+        if (destination.href !== expectedHref) throw Error("Expected bare configured LIFF URL");
+        capturedLogin = new URL("/liff", origin);
+        await route.fulfill({ status: 200, contentType: "text/html", body: "<p>Local test: LIFF login</p>" });
+      }));
       await page.goto(origin + "/login");
-      await expect(page.getByTestId("login-line-entry")).toHaveAttribute("href", "/liff?portal=tenant");
-      await page.getByTestId("login-line-entry").click();
-      await page.waitForURL(url => url.pathname === "/t");
+      const loginLine = page.getByTestId("login-line-entry");
+      await expect(loginLine).toHaveCount(1);
+      await expect(page.getByTestId("line-login")).toHaveCount(0);
+      await expect(loginLine).toHaveAttribute("href", expectedHref);
+      await loginLine.click({ noWaitAfter: true });
+      await expect.poll(() => !!capturedLogin, { message: "capture bare LIFF login tap" }).toBe(true);
+      log.completed.push("09-login-bare-link-tapped");
+      for (const linked of [true, false]) {
+        const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, serviceWorkers: "block", ignoreHTTPSErrors: true,
+          proxy: { server: "http://127.0.0.1:1", bypass: "127.0.0.1,localhost" } });
+        try {
+          expect((await context.cookies()).length).toBe(0);
+          const target = await context.newPage();
+          await installFakes(target, linked ? sub : `U${randomBytes(16).toString("hex")}`, () => "in-client", log, async () => {}, false);
+          await target.goto(capturedLogin!.href);
+          if (linked) {
+            await target.waitForURL(url => url.pathname === "/t");
+            await tenantHome(target);
+            log.completed.push("09-login-linked-tenant-home");
+          } else {
+            await expect(target.getByText(unavailable, { exact: true })).toBeVisible();
+            await expect(target.getByRole("link", { name: fallback, exact: true })).toHaveAttribute("href", "/login");
+            await expect(target.getByRole("link", { name: fallback, exact: true })).toBeVisible();
+            expect(pathOf(target.url())).toBe("/liff");
+            log.completed.push("09-login-unlinked-unavailable");
+          }
+        } finally { await context.close(); }
+      }
     } catch (cause) {
       if (log.failedStep || test.info().expectedStatus === "failed") throw cause;
       throw await recordFailure(page, dir, log, "journey", cause);

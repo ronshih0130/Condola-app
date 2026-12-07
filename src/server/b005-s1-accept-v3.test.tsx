@@ -522,11 +522,32 @@ test("PLT-59 /login and invite card: only an admitted tenant scope with both fla
 
 test("PLT-59 login OFF byte pin: only the new gated outline link is added", () => {
  const source = readFileSync("src/app/login/page.tsx", "utf8");
- assert.match(source, /await lineCardEnabled\(\) \? <a className="btn block" href="\/liff\?portal=tenant"/);
- // Spec-Change: PLT-59 PR 3 — remove only the exact new, fully guarded line and imports.
+ assert.match(source, /if \(!await lineCardEnabled\(\)\) return null;/);
+ // Spec-Change: PLT-59 PR 3, CoS 12/07 A1 — strip only the live entry additions; demo markup stays pinned.
  const off = source.replace('import { lineCardEnabled } from "@/server/line/card-gate";\n', "")
+  .replace('import { unifiedEntryAdmission } from "@/server/line/entry";\n', "")
+  .replace('import { buildLiffUrl, LIFF_ID } from "@/server/line/liff-url";\n', "")
   .replace('import { lineTenantCopy } from "@/i18n/line-tenant";\n', "")
-  .replace('            {await lineCardEnabled() ? <a className="btn block" href="/liff?portal=tenant" data-testid="login-line-entry">{lineTenantCopy(prefs.locale).login}</a> : null}\n', "");
+  .replace(`async function loginLineEntry(locale: Parameters<typeof lineTenantCopy>[0]) {
+  // Fails closed: any flag, DB or configuration error hides the LINE link and leaves Email login working.
+  try {
+    if (!await lineCardEnabled()) return null;
+    const liffId = (await unifiedEntryAdmission())?.channel?.liff_id;
+    if (!liffId || !LIFF_ID.test(liffId)) return null;
+    return <a className="btn block" href={buildLiffUrl({ liffId })} data-testid="login-line-entry">{lineTenantCopy(locale).login}</a>;
+  } catch {
+    return null;
+  }
+}
+
+`, "")
+  .replace(`  // PLT-59 PR 3 (A1): the live LINE link replaces the demo-only LINE button, so one LINE entry shows at most.
+  // Read only when the Email form renders (after the session redirect and the 2FA/backup steps).
+  const emailForm = !(params.step === "backup" && backup?.clearCookie) && params.step !== "2fa" && params.step !== "enroll";
+  const liveLine = emailForm ? await loginLineEntry(prefs.locale) : null;
+`, "")
+  .replace('            {liveLine}\n', "")
+  .replace('            {!liveLine && demoLine && lineLoginEnabled() ? (\n', '            {demoLine && lineLoginEnabled() ? (\n');
  const digest = (text: string) => createHash("sha256").update(text).digest("hex");
  assert.equal(digest(off), "d85b55ead244bc8243f61371c6261e7ee6fab026616f8f8f3a0fd6ed43249249");
 });
@@ -535,10 +556,28 @@ test("PLT-59 /login renders approved LINE outline link only ON; email form uncha
   const source = readFileSync("src/app/login/page.tsx", "utf8");
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } }).outputText;
   const { lineTenantCopy } = await import("../i18n/line-tenant");
-  const offOn = async (enabled: boolean) => {
+  type Opts = { fail?: "gate" | "admission" | "shape"; params?: object; session?: boolean; reads?: string[]; backupCodes?: boolean };
+  const offOn = async (enabled: boolean, liffId: string | null = "1234567890-Configured", demo = false, demoLogin = true, opts: Opts = {}) => {
     const noop = () => null;
     const mocks: Record<string, unknown> = {
-      "@/server/line/card-gate": { lineCardEnabled: async () => enabled },
+      "@/server/line/card-gate": { lineCardEnabled: async () => {
+        opts.reads?.push("gate");
+        if (opts.fail === "gate") throw new Error("flag store unavailable");
+        return enabled;
+      } },
+      "@/server/line/entry": { unifiedEntryAdmission: async () => {
+        opts.reads?.push("admission");
+        assert.equal(enabled, true, "OFF must not read LIFF configuration");
+        if (opts.fail === "admission") throw new Error("line_channels unavailable");
+        if (opts.fail === "shape") return {};
+        return liffId === null ? null : { channel: { liff_id: liffId } };
+      } },
+      "next/navigation": { redirect: (to: string) => { throw new Error(`REDIRECT ${to}`); } },
+      "@/server/role-home-v3": { roleHomeForSession: async () => "/t" },
+      "@/server/auth": { CHALLENGE_COOKIE: "c", peekChallenge: async () => null },
+      "@/server/backup": { BACKUP_COOKIE: "b", backupDisplay: () => (opts.backupCodes ? { codes: ["1111-2222"], clearCookie: true } : null) },
+      "@/components/backup-codes": { BackupCodes: () => React.createElement("ol", { "data-testid": "backup-codes" }) },
+      "@/server/line/liff-url": await import("./line/liff-url"),
       "@/i18n/line-tenant": { lineTenantCopy },
       "next/headers": { cookies: async () => ({ get: () => undefined }) },
       "@/i18n": { makeT: () => (key: string) => key },
@@ -546,17 +585,65 @@ test("PLT-59 /login renders approved LINE outline link only ON; email form uncha
       "@/components/brand": { AuthBrand: noop },
       "@/server/brand-v2": { brandV2Enabled: () => false },
       "@/line-copy": { appFooterText: (value: string) => value, footerHasProductLine: () => false },
-      "@/server/demo": { showDemoLineCopy: () => false },
-      "@/server/session": { readSession: async () => null, requestPrefs: async () => ({ locale: "zh-TW" }) },
+      "@/server/demo": { showDemoLineCopy: () => demo, lineLoginEnabled: () => demoLogin, demoModeEnabled: () => demo },
+      "@/server/session": { readSession: async () => (opts.session ? { userId: "u" } : null), requestPrefs: async () => ({ locale: "zh-TW" }) },
     };
     const exports: { default?: (props: { searchParams: Promise<object> }) => Promise<React.ReactNode> } = {};
     new Function("require", "exports", "React", code)((name: string) => mocks[name] ?? {}, exports, React);
-    return renderToStaticMarkup(await exports.default!({ searchParams: Promise.resolve({}) }));
+    return renderToStaticMarkup(await exports.default!({ searchParams: Promise.resolve(opts.params ?? {}) }));
   };
   const off = await offOn(false), on = await offOn(true);
-  const link = '<a class="btn block" href="/liff?portal=tenant" data-testid="login-line-entry">用 LINE 登入</a>';
+  const link = '<a class="btn block" href="https://liff.line.me/1234567890-Configured" data-testid="login-line-entry">用 LINE 登入</a>';
   assert.ok(on.includes(link));
   assert.equal(on.replace(link, ""), off);
   assert.doesNotMatch(off, /login-line-entry/);
   assert.ok(on.indexOf("login-submit") < on.indexOf("login-line-entry"));
+  assert.equal(count(on, 'data-testid="login-line-entry"'), 1);
+  assert.doesNotMatch(on, /data-testid="line-login"/);
+  assert.equal(await offOn(true, null), off);
+  assert.equal(await offOn(true, ""), off);
+  assert.equal(await offOn(true, "invalid-id"), off);
+  assert.ok((await offOn(true, "1234567890-Second")).includes('href="https://liff.line.me/1234567890-Second"'));
+
+  // Demo mode (staging): OFF keeps the demo-only button; ON shows the live link instead of it, never both.
+  const demoOff = await offOn(false, undefined, true);
+  assert.equal(count(demoOff, 'data-testid="line-login"'), 1);
+  assert.doesNotMatch(demoOff, /login-line-entry/);
+  const demoOn = await offOn(true, undefined, true);
+  assert.equal(count(demoOn, 'data-testid="login-line-entry"'), 1);
+  assert.doesNotMatch(demoOn, /data-testid="line-login"/);
+  assert.equal(await offOn(true, null, true), demoOff);
+  const demoStubOff = await offOn(false, undefined, true, false);
+  assert.doesNotMatch(demoStubOff, /data-testid="(?:login-line-entry|line-login)"/);
+  assert.equal(count(await offOn(true, undefined, true, false), 'data-testid="login-line-entry"'), 1);
+
+  // Fails closed: a flag, DB or configuration error hides the link; Email login still renders (Gemini r4 finding 1).
+  for (const fail of ["gate", "admission", "shape"] as const) {
+    assert.equal(await offOn(true, undefined, false, true, { fail }), off, `fail=${fail}`);
+    assert.equal(await offOn(true, undefined, true, true, { fail }), demoOff, `demo fail=${fail}`);
+  }
+
+  // Read only when the Email form renders: never before the session redirect or on the 2FA steps (Gemini r4 finding 2).
+  const formReads: string[] = [];
+  assert.ok((await offOn(true, undefined, false, true, { reads: formReads })).includes("login-line-entry"));
+  assert.deepEqual(formReads, ["gate", "admission"], "positive control: the spy sees reads when the Email form renders");
+  const reads: string[] = [];
+  await assert.rejects(offOn(true, undefined, false, true, { session: true, reads }), /REDIRECT \/t/);
+  assert.deepEqual(reads, []);
+  for (const step of ["2fa", "enroll"]) {
+    const stepReads: string[] = [];
+    const page = await offOn(true, undefined, false, true, { params: { step }, reads: stepReads });
+    assert.deepEqual(stepReads, [], `step=${step}`);
+    assert.doesNotMatch(page, /login-line-entry|login-submit/);
+    assert.match(page, /mfa-submit/);
+  }
+  const backupReads: string[] = [];
+  const codes = await offOn(true, undefined, false, true, { params: { step: "backup" }, session: true, backupCodes: true, reads: backupReads });
+  assert.deepEqual(backupReads, [], "backup codes screen");
+  assert.match(codes, /backup-codes/);
+  assert.doesNotMatch(codes, /login-line-entry|login-submit/);
+  // step=backup without codes falls through to the Email form, so the link renders there.
+  const noCodes = await offOn(true, undefined, false, true, { params: { step: "backup" } });
+  assert.match(noCodes, /login-submit/);
+  assert.equal(count(noCodes, 'data-testid="login-line-entry"'), 1);
 });

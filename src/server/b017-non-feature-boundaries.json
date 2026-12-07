@@ -240,8 +240,8 @@
     "sha256": "c1d0448122fa2c292e24014aab2e23be426510a0d553faf0034c6e3f4878c993"
   },
   "src/app/login/page.tsx#LoginPage": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag",
-    "sha256": "be4e5ea5a27419d69437610599116d19f1d6ae6670a72041b1d56db08afd09c9"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; PLT-59 PR 3 adds only the lineCardEnabled-gated bare LIFF link built from the configured platform channel id (fail closed, read only when the Email form renders)",
+    "sha256": "25f08bb6c0eacd29f9827e2ad835ff41ca18eaec5843b6812a753729584a9012"
   },
   "src/app/m/account/page.tsx#AccountPage": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-073 R5-ACCT reads only the org brand flag to hand the request to AccountV3Page (src/components/v3/m/settings/account-page.tsx), which reads the caller's own account through accountRead (guardEffectiveSession(session, null) first) and posts to today's account actions unchanged",
