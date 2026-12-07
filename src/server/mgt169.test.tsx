@@ -213,10 +213,12 @@ test("R35-BILL-DONE (MGT-169-AC7): the lead with the total and the outline 「�
 });
 test("R35-BILL-PART (MGT-169-AC7 + Ron 2026-11-30): 「已產生 n 份，k 份未產生。」, danger 「未產生」 with 「狀態已變更，請重新整理。」 or 「沒有存成功，請再試一次。」, refused rows with their B-008 reason and —, 「{n} 份已產生」, solid 「再試一次」", () => {
   const rows = [row(1, "generated", "3000000"), row(2, "ready", "900000"), row(4, "ready", "800000"), row(3, "unsupported", null)];
-  const html = renderToStaticMarkup(<BillsPage view={billsView(preview(rows), true, [id(4)])} locale="zh-TW" posting action={async () => {}} />);
+  // Spec-Change: Design hub #332 — only a row that failed in this visit is a failed row
+  const html = renderToStaticMarkup(<BillsPage view={billsView(preview(rows), true, [id(4)], [`${id(2)}:${"2".repeat(64)}`])} locale="zh-TW" posting action={async () => {}} />);
   assert.match(html, /<h1 data-testid="bills-lead">12 月帳單已產生 1 份，2 份未產生。<\/h1>/);
   assert.match(html, /data-testid="bills-part-hint">請查看原因後再試一次。</);
-  assert.equal((html.match(/data-testid="bills-not-generated"/g) ?? []).length, 2, "only leases that could be generated");
+  // Spec-Change: Design hub #332 — only a row that failed in this visit is a failed row
+  assert.equal((html.match(/data-testid="bills-not-generated"/g) ?? []).length, 2, "only leases that failed in this visit");
   assert.match(strip(html), /八德路 2F蔡先生2未產生沒有存成功，請再試一次。NT\$9,000—/, "rejected_disabled, an error or no answer: GS-02; 租金 as previewed, 合計 —");
   assert.match(strip(html), /八德路 4F蔡先生4未產生狀態已變更，請重新整理。NT\$8,000—/, "rejected_conflict");
   assert.match(strip(html), /八德路 3F蔡先生3租約只涵蓋本月部分期間或記錄了搬離日期。——/, "a refused lease: its B-008 reason and —, no 未產生 tag");
@@ -352,4 +354,28 @@ test("Codex r3 #2 (R10-PAY-SHOT-HIST, MGT-156-AC2/AC6): a line with a viewable s
     assert.doesNotMatch(html, /附截圖|payment-report-screenshots/);
     assert.match(strip(html), /王小明送出回報 NT\$10,000 未通過/);
   }
+});
+
+test("Design hub #332 rent-only: fresh partial view is a preview for the unattempted ready row", () => {
+  const rows = [row(1, "generated", "3000000"), row(2, "ready", "2400000"), row(3, "unsupported", null)];
+  const html = page(rows);
+  assert.match(html, /12 月帳單已產生 1 份，1 份未產生。/);
+  assert.doesNotMatch(html, /bills-not-generated|bills-part-hint|沒有存成功/);
+  assert.match(strip(html), /八德路 2F蔡先生2NT\$24,000NT\$24,000/);
+  assert.match(html, />產生 12 月帳單<\/button>/);
+  assert.match(strip(html), /1 份已產生NT\$30,000NT\$30,000$/);
+});
+
+test("Design hub #332 rent-only: failed rows retain their submitted digests; unattempted ready rows keep preview amounts", () => {
+  const rows = [row(1, "generated", "3000000"), row(2, "ready", "2400000"), row(3, "ready", "1900000"), row(4, "unsupported", null)];
+  const original = `${id(2)}:${"a".repeat(64)}`;
+  const partial = billsView(preview(rows), true, [], [original, `${id(4)}:${"b".repeat(64)}`]);
+  assert.deepEqual(partial.failures, [id(2)]);
+  const html = renderToStaticMarkup(<BillsPage view={partial} locale="zh-TW" posting action={async () => {}} />);
+  assert.equal((html.match(/data-testid="bills-not-generated"/g) ?? []).length, 1);
+  assert.match(strip(html), /八德路 2F蔡先生2未產生沒有存成功，請再試一次。NT\$24,000—/);
+  assert.match(strip(html), /八德路 3F蔡先生3NT\$19,000NT\$19,000/);
+  assert.match(html, /data-testid="bills-part-hint"/);
+  assert.match(html, />再試一次<\/button>/);
+  assert.deepEqual([...html.matchAll(/name="lease" value="([^"]+)"/g)].map(m => m[1]), [original, `${id(3)}:${"3".repeat(64)}`]);
 });

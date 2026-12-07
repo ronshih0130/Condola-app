@@ -2,6 +2,7 @@
 
 import React, { useActionState } from "react";
 import Link from "next/link";
+import { unstable_rethrow } from "next/navigation";
 import type { Locale } from "../../../../i18n";
 import { brandV3NavigationCopy } from "../../../../i18n/lanes/brand-v3";
 import { fill, mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
@@ -83,7 +84,17 @@ export function fullBillFailureMessage(code: string | undefined, locale: Locale)
 }
 
 export async function submitFullBillView(view: FullBillView, action: (request: FullBillRequest) => Promise<FullBillActionResult>): Promise<FullBillView | null> {
-  return applyFullBillResult(view, await action(fullBillRequest(view)));
+  const request = fullBillRequest(view);
+  let result: FullBillActionResult;
+  try {
+    result = await action(request);
+  } catch (error) {
+    unstable_rethrow(error);
+    // An unacknowledged submission can be retried with exactly the original digests.
+    result = { outcomes: request.rows.map(({ leaseId }) => ({ leaseId, status: "failed", code: "error" })),
+      totals: { generated: 0, failed: request.rows.length } };
+  }
+  return applyFullBillResult(view, result);
 }
 
 export function FullBillsPage({ view: initialView, locale, addLease = false, action }: {
@@ -110,6 +121,7 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, act
       {addLease && <Link className="btn pri" href="/m/leases/new" data-testid="bills-add-lease">{m.addLease}</Link>}
     </section>
   </div>;
+  const hasFailures = Object.keys(view.failures).length > 0;
   const kinds: PartKind[] = view.showDeposit ? ["rent", "electricity", "deposit", "other"] : ["rent", "electricity", "other"];
   const head: Record<PartKind, string> = { rent: m.rent, electricity: c.electricity, deposit: c.deposit, other: c.other };
   const money = (amount: string | null, currency: string | null) => amount !== null && currency ? moneyLabel(amount, currency, locale) : "—";
@@ -124,10 +136,10 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, act
     {title}
     <header className="v3-money-lead v3-r169-lead">
       <div><h1 data-testid="bills-lead">{lead}</h1>
-        {view.mode === "preview" ? <p data-testid="bills-hint">{c.hint}</p> : view.mode === "part" ? <p data-testid="bills-part-hint">{m.partHint}</p> : null}</div>
+        {view.mode === "preview" ? <p data-testid="bills-hint">{c.hint}</p> : hasFailures ? <p data-testid="bills-part-hint">{m.partHint}</p> : null}</div>
       {view.mode === "done" ? <Link className="btn o" href={`/m/payments?month=${encodeURIComponent(view.month)}&tab=all`} data-testid="bills-to-money">{m.toMoney}</Link>
         : action && view.entries.length > 0 ? <form action={submit} className="v3-r169-generate">
-          <button type="submit" className="btn pri" disabled={pending} data-testid="bills-generate">{view.mode === "part" ? m.retry : fill(m.generate, { month })}</button>
+          <button type="submit" className="btn pri" disabled={pending} data-testid="bills-generate">{hasFailures ? m.retry : fill(m.generate, { month })}</button>
         </form> : null}
     </header>
     {view.excluded.length > 0 ? <section className="card v3-j32-excluded" data-testid="bills-excluded">
@@ -143,7 +155,7 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, act
         <thead><tr>{[m.property, ...kinds.map(k => head[k]), m.total].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
         {view.rows.map(row => {
           const refused = row.state === "unsupported";
-          const missing = view.mode === "part" && view.entries.some(entry => entry.leaseId === row.leaseId);
+          const failed = Object.hasOwn(view.failures, row.leaseId);
           const noReady = row.state === "ready" && !row.parts.some(p => p.state === "ready");
           const cells = kinds.map(k => ({ kind: k, cell: fullBillCell(row, k) }));
           const shown = (cell: ReturnType<typeof fullBillCell>) => refused ? "—" : cell.display === "amount" ? money(cell.amountMinor, row.currency)
@@ -158,15 +170,15 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, act
             <strong>{displaySampleName(row.place)}</strong>{row.tenant && <span className="v3-money-sub">{displaySampleName(row.tenant)}</span>}
             {notes.map(n => <span key={n} className="v3-money-sub v3-j32-note" data-testid="bills-note">{n}</span>)}
             {row.pastEndDate && row.endDate ? <span className="v3-money-sub v3-j32-note" data-testid="bills-past-end">{fill(c.pastEnd, { date: md(row.endDate) })}</span> : null}
-            {missing ? <span className="v3-r169-tag"><ManagerStatusTag status="未產生" data-testid="bills-not-generated">{m.notGenerated}</ManagerStatusTag></span> : null}
-            {missing ? <span className="v3-money-sub" data-testid="bills-reason">{fullBillFailureMessage(view.failures[row.leaseId], locale)}</span> : null}
+            {failed ? <span className="v3-r169-tag"><ManagerStatusTag status="未產生" data-testid="bills-not-generated">{m.notGenerated}</ManagerStatusTag></span> : null}
+            {failed ? <span className="v3-money-sub" data-testid="bills-reason">{fullBillFailureMessage(view.failures[row.leaseId], locale)}</span> : null}
             {refused ? <span className="v3-money-sub" data-testid="bills-reason">{reasonText(row.reason, locale)}</span> : null}
             {phone ? <span className="v3-money-sub v3-j32-line" data-testid="bills-parts-line">{phone}</span> : null}
           </>;
           const tds = <>
             {cells.map(x => <td key={x.kind} data-label={head[x.kind]} data-kind={x.kind} data-cell={refused ? "none" : x.cell.display}
               className="v3-money-amount v3-j32-col">{shown(x.cell)}</td>)}
-            <td data-label={m.total} className="v3-money-amount" data-testid="bills-row-total">{refused || missing || noReady ? "—" : money(row.totalMinor, row.currency)}</td>
+            <td data-label={m.total} className="v3-money-amount" data-testid="bills-row-total">{refused || failed || noReady ? "—" : money(row.totalMinor, row.currency)}</td>
           </>;
           const breakdown = detail ? <>
             <p className="v3-j32-breakdown-title"><strong>{name(row)}</strong></p>

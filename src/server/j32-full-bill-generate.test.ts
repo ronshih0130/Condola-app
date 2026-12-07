@@ -98,3 +98,46 @@ test("MGT-169-AC7: the real gateway adapter opens one service transaction per le
       fullBillRequestId(session.orgId, month, id(tx), digest), id(tx), `${month}-01`, digest]);
   }
 });
+
+test("S2c round 2: requests beyond the 2000 row cap never reach the issue adapter", async () => {
+  const rows = Array.from({ length: 2002 }, (_, i) => row(i + 1));
+  const sent: FullBillRequestRow[] = [];
+  const result = await generateFullBills(session, { month, rows }, {
+    issue: async (_s, _m, r) => { sent.push(r); return { status: "created" }; },
+  });
+  assert.deepEqual(sent, rows.slice(0, 2000));
+  assert.deepEqual(result.totals, { generated: 2000, failed: 0 });
+});
+
+test("S2c round 2: unsupported without a reason produces the unsupported code and generic failure line", async () => {
+  const { fullBillFailureMessage } = await import("../components/v3/m/money/full-bills");
+  const result = await generateFullBills(session, { month, rows: [row(1)] }, {
+    issue: async () => ({ status: "unsupported" }),
+  });
+  assert.deepEqual(result.outcomes, [{ leaseId: id(1), status: "failed", code: "unsupported" }]);
+  assert.deepEqual(result.totals, { generated: 0, failed: 1 });
+  assert.equal(fullBillFailureMessage(result.outcomes[0].code, "zh-TW"), "沒有存成功，請再試一次。");
+});
+
+test("S2c round 2: invalid months make no issue calls", async () => {
+  for (const month of ["1999-12", "2030-13", "abc"]) {
+    let calls = 0;
+    const result = await generateFullBills(session, { month, rows: [row(1)] }, {
+      issue: async () => { calls++; return { status: "created" }; },
+    });
+    assert.equal(calls, 0, month);
+    assert.deepEqual(result, { outcomes: [], totals: { generated: 0, failed: 0 } });
+  }
+});
+
+test("S2c round 2: mixed-case duplicates issue once with lower-case lease ID and first digest", async () => {
+  const leaseId = "abcdefab-cdef-4000-8000-abcdefabcdef";
+  const sent: FullBillRequestRow[] = [];
+  const result = await generateFullBills(session, { month, rows: [
+    { leaseId: leaseId.toUpperCase(), digest }, { leaseId, digest: "b".repeat(64) },
+  ] }, {
+    issue: async (_s, _m, r) => { sent.push(r); return { status: "created" }; },
+  });
+  assert.deepEqual(sent, [{ leaseId, digest }]);
+  assert.deepEqual(result.outcomes, [{ leaseId, status: "issued" }]);
+});

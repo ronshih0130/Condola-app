@@ -2,7 +2,9 @@
 
 The complete preview retains its planner digest. Only ready leases with ready charge parts are submitted. The action requires current consent, session, brand_v3, billing_previews, monthly_rent_posting and full_bill_v1; the preview's existing session/permission guard and the SQL gateway recheck authority. One service transaction per lease calls the existing writer; no tenant messages are sent. Request IDs are UUIDs derived from SHA-256 over a versioned tuple (org, month, lease, digest). Retries reuse the original digest and ID, never silently accept a changed preview.
 
-A successful issue/replay converts the preview row to generated (the digest pins its amounts). An already-issued response is reconciled against the authoritative preview to avoid reporting a stale amount. Failed rows retain their request, display the approved danger tag and reason, and alone are retried. The result total counts generated rows only.
+A successful issue/replay converts the preview row to generated (the digest pins its amounts). An already-issued response is reconciled against the authoritative preview to avoid reporting a stale amount. Design hub #332 (applies to S2c and MGT-169 rent-only): only a ready row with a failed generate attempt in this visit gets the danger tag 未產生, its failure reason, and total —. Other ready rows in part mode show their preview amounts and total, with neither tag nor reason; unsupported rows remain unchanged. The part lead counts all still-missing ready entries, and the total row counts generated bills only. Show partHint and 再試一次 only when a visit-local failure exists; otherwise use 產生 {month} 月帳單. Both buttons submit exactly the still-missing ready entries, retaining the original digest for failed rows.
+
+If the S2c action rejects before returning per-lease results, preserve the previous view and treat every submitted entry as an error, retaining its original digest for retry. Next.js redirect/notFound control flow still propagates.
 
 | Writer code | Approved zh-TW message |
 |---|---|

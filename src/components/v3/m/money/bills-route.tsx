@@ -4,7 +4,7 @@ import { mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
 import { generateFullBillsAction } from "../../../../server/j32-full-bill-actions";
 import { generateBillsAction } from "../../../../server/b169-actions";
 import { billPostingEnabledForOrg, billsView, readBillPreview } from "../../../../server/b169-bills";
-import { BILLS_PATH, billsHref, parseBillConflicts, validBillMonth } from "../../../../server/b169-paths";
+import { BILLS_PATH, billsHref, validBillMonth } from "../../../../server/b169-paths";
 import { can } from "../../../../server/perms";
 import type { Session } from "../../../../server/types";
 import { fullBillEnabledForOrg, fullBillView, readFullBillPreview } from "../../../../server/j32-full-bill-preview";
@@ -16,26 +16,27 @@ import { FullBillsPage } from "./full-bills";
  * P-ADM and P-ACC only (stmt.generate): every other staff role gets the 3.0 no-permission page (MGT-169-AC8; the
  * maintenance role is already refused by the /m/payments route permission). The skeleton shows while the preview is read.
  */
-export function BillsRoute({ session, month, tried, conflict }: { session: Session; month?: string; tried: boolean; conflict?: string }) {
+export function BillsRoute({ session, month }: { session: Session; month?: string }) {
   if (session.kind !== "staff" || !can(session, "stmt.generate")) redirect("/m/noperm?need=stmt.generate");
   const selected = validBillMonth(month) ? month : undefined;
   // eslint-disable-next-line @next/next/no-css-tags
   return <><link rel="stylesheet" href="/brand/v3/mgt169.css" />
-    <Suspense key={`${selected ?? ""}:${tried}`} fallback={<BillsLoading label={mgt169Copy(session.locale).billsTitle} />}>
-      <BillsBody session={session} month={selected} tried={tried} conflicts={parseBillConflicts(conflict)} /></Suspense></>;
+    <Suspense key={selected ?? ""} fallback={<BillsLoading label={mgt169Copy(session.locale).billsTitle} />}>
+      <BillsBody session={session} month={selected} /></Suspense></>;
 }
 
-export async function BillsBody({ session, month, tried, conflicts = [] }: { session: Session; month?: string; tried: boolean; conflicts?: string[] }) {
+export async function BillsBody({ session, month }: { session: Session; month?: string }) {
   // J3 step 2 S1 UI: with full_bill_v1 ON the page is the complete bill (R36), with the S2 writer when posting is also ON. OFF, or a
   // failed flag lookup, keeps the rent-only pilot exactly as before.
   if (await fullBillEnabledForOrg(session.orgId)) return <FullBillsBody session={session} month={month} />;
   const preview = await readBillPreview(session, month);
   if (preview.state === "forbidden") redirect("/m/noperm?need=stmt.generate");
-  if (preview.state !== "ready") return <BillsFailed locale={session.locale} retryHref={month ? billsHref(month, tried) : BILLS_PATH} />;
+  if (preview.state !== "ready") return <BillsFailed locale={session.locale} retryHref={month ? billsHref(month) : BILLS_PATH} />;
   const posting = await billPostingEnabledForOrg(session.orgId);
   // R1-BILL empty frame: 「補上租約」 for admins only (Ron 2026-11-30).
   const addLease = session.kind === "staff" && (session.customRole?.nativeRole ?? session.role) === "admin" && can(session, "leases.edit");
-  return <BillsPage view={billsView(preview, tried, conflicts)} locale={session.locale} posting={posting} action={generateBillsAction} addLease={addLease} />;
+  // #332: a fresh visit starts from the authoritative preview, never a prior redirect query.
+  return <BillsPage key={`${session.orgId}:${preview.month}`} view={billsView(preview, false)} locale={session.locale} posting={posting} action={generateBillsAction} addLease={addLease} />;
 }
 
 async function FullBillsBody({ session, month }: { session: Session; month?: string }) {

@@ -13,8 +13,7 @@ export const dynamic = "force-dynamic";
 export default withPageFlagGate({
   flagKey: "billing_previews",
   flag: async session => (await brandV3EnabledForOrg(session.orgId)) && (await billPreviewEnabledForOrg(session.orgId)),
-}, async (props: { searchParams: Promise<{ month?: string; tried?: string; conflict?: string }> }, session) => {
+}, async (props: { searchParams: Promise<{ month?: string }> }, session) => {
   const query = await props.searchParams;
-  return <BillsRoute session={session} month={typeof query.month === "string" ? query.month : undefined} tried={query.tried === "1"}
-    conflict={typeof query.conflict === "string" ? query.conflict : undefined} />;
+  return <BillsRoute session={session} month={typeof query.month === "string" ? query.month : undefined} />;
 });

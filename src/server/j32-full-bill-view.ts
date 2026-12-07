@@ -27,7 +27,9 @@ export type FullBillOutcome = { leaseId: string; status: "issued" | "replayed" |
 export type FullBillGenerateResult = { outcomes: FullBillOutcome[]; totals: { generated: number; failed: number } };
 export type FullBillActionResult = FullBillGenerateResult & { reconciled?: FullBillRow[] | null };
 export type FullBillView = {
-  entries: FullBillRequestRow[]; failures: Record<string, string>;
+  entries: FullBillRequestRow[];
+  /** Only failed attempts in this visit; a fresh preview never marks an unattempted ready row failed (#332). */
+  failures: Record<string, string>;
   mode: BillsMode; month: string; rows: FullBillRow[]; showDeposit: boolean; counted: FullBillTotals;
   /** Ready leases with an item left off this bill (下期列入 or 待確認), each with its items in part order. */
   excluded: { leaseId: string; place: string; tenant: string | null; items: ExcludedItem[] }[];

@@ -1374,6 +1374,8 @@ test("MGT-169 rejectReportAction and generateBillsAction: flag OFF and a failed 
       "./b169-bills": {
         billPostingEnabledForOrg: (org: string) => { calls.push("item-flag"); return bills.billPostingEnabledForOrg(org, item); },
         generateBills: async () => { calls.push("command"); return { month: "2026-12", outcomes: [] }; },
+        readBillPreview: async () => { calls.push("readback"); return { state: "ready", month: "2026-12", rows: [] }; },
+        billsView: bills.billsView,
       },
       "./b169-paths": await import("./b169-paths"),
       "./errors": { FlowError },
@@ -1386,7 +1388,9 @@ test("MGT-169 rejectReportAction and generateBillsAction: flag OFF and a failed 
       if (name === "rejectReportAction") assert.deepEqual(await action(input), { ok: true });
       else {
         const form = new FormData(); form.set("month", "2026-12"); form.append("lease", `${UNIT}:${"a".repeat(64)}`);
-        await assert.rejects(action(form), /^Error: NEXT_REDIRECT$/);
+        // Spec-Change: Design hub #332 — only a row that failed in this visit is a failed row
+        assert.deepEqual(await action(form), bills.billsView({ state: "ready", month: "2026-12", rows: [] }, true));
+        assert.equal(calls.at(-1), "readback");
       }
       assert.deepEqual(calls.slice(0, 2 + gate.length + 1), ["consent", "session", ...gate, "command"], `${name} ${label}`);
     } else {
@@ -2745,4 +2749,100 @@ test("PLT-59 AC0/AC7 flag registry: additive invite behavior is OFF; existing LI
   const scripts = JSON.parse(read("package.json")).scripts;
   assert.ok(scripts["test:unit"].includes("src/server/line/invite-join-ui.test.ts"));
   assert.ok(scripts["test:rls"].includes("src/server/plt59-line-join.integration.test.ts"));
+});
+
+test("J3.2 complete bill action: already-issued reconciliation returns stored rows or null, and redirects on forbidden preview", async () => {
+  const session = { orgId: ORG };
+  const input = { month: "2030-12", rows: [{ leaseId: UNIT, digest: "a".repeat(64) }] };
+  const result = { outcomes: [{ leaseId: UNIT, status: "already_issued" }], totals: { generated: 1, failed: 0 } };
+  const rows = [{ leaseId: UNIT, state: "generated", totalMinor: "2900000" }];
+  for (const preview of [{ state: "ready", month: input.month, rows }, { state: "unavailable" }, { state: "forbidden" }]) {
+    const calls: string[] = [];
+    const action = compile(read("src/server/j32-full-bill-actions.ts"), {
+      "next/navigation": { notFound: () => assert.fail("notFound"), redirect: (to: string) => { calls.push(to); throw new Error("NEXT_REDIRECT"); } },
+      "./consent-gate": { requireCurrentConsent: async () => {} },
+      "./session": { getSession: async () => session },
+      "./brand-v3": { brandV3EnabledForOrg: async () => true },
+      "./b169-bills": { billPostingEnabledForOrg: async () => true },
+      "./j32-full-bill-preview": { fullBillEnabledForOrg: async () => true,
+        readFullBillPreview: async (s: unknown, m: string) => { assert.equal(s, session); assert.equal(m, input.month); calls.push("preview"); return preview; } },
+      "./j32-full-bill-generate": { generateFullBills: async (s: unknown, r: unknown) => { assert.equal(s, session); assert.equal(r, input); calls.push("writer"); return result; } },
+      "./errors": { FlowError },
+    }).generateFullBillsAction as (input: unknown) => Promise<unknown>;
+    if (preview.state === "forbidden") {
+      await assert.rejects(action(input), /NEXT_REDIRECT/);
+      assert.deepEqual(calls, ["writer", "preview", "/m/noperm?need=stmt.generate"]);
+    } else {
+      assert.deepEqual(await action(input), { ...result, reconciled: preview.state === "ready" ? rows : null });
+      assert.deepEqual(calls, ["writer", "preview"]);
+    }
+  }
+});
+
+test("J3.2 complete bill action: forbidden generation redirects, any other error is rethrown unchanged", async () => {
+  for (const error of [new FlowError("errors.forbidden"), new Error("network drop"), new FlowError("errors.invalid")]) {
+    const redirects: string[] = [];
+    const action = compile(read("src/server/j32-full-bill-actions.ts"), {
+      "next/navigation": { notFound: () => assert.fail("notFound"), redirect: (to: string) => { redirects.push(to); throw new Error("NEXT_REDIRECT"); } },
+      "./consent-gate": { requireCurrentConsent: async () => {} },
+      "./session": { getSession: async () => ({ orgId: ORG }) },
+      "./brand-v3": { brandV3EnabledForOrg: async () => true },
+      "./b169-bills": { billPostingEnabledForOrg: async () => true },
+      "./j32-full-bill-preview": { fullBillEnabledForOrg: async () => true, readFullBillPreview: async () => assert.fail("preview after throw") },
+      "./j32-full-bill-generate": { generateFullBills: async () => { throw error; } },
+      "./errors": { FlowError },
+    }).generateFullBillsAction as (input: unknown) => Promise<unknown>;
+    if (error instanceof FlowError && error.key === "errors.forbidden") {
+      await assert.rejects(action({ month: "2030-12", rows: [] }), /NEXT_REDIRECT/);
+      assert.deepEqual(redirects, ["/m/noperm?need=stmt.generate"]);
+    } else {
+      await assert.rejects(action({ month: "2030-12", rows: [] }), thrown => thrown === error);
+      assert.deepEqual(redirects, []);
+    }
+  }
+});
+
+test("Design hub #332 rent-only action: authoritative readback keeps failed submitted digests, not newly ready rows' failure tags", async () => {
+  const bills = await import("./b169-bills");
+  const conflict = UNIT;
+  const failed = "00000000-0000-4000-8000-000000000003";
+  const created = "00000000-0000-4000-8000-000000000004";
+  const unattempted = "00000000-0000-4000-8000-000000000005";
+  const month = "2030-12";
+  const old = "a".repeat(64), fresh = "b".repeat(64);
+  const preview = { state: "ready" as const, month, rows: [conflict, failed, created, unattempted].map(leaseId => ({
+    leaseId, state: leaseId === created ? "generated" as const : "ready" as const,
+    digest: leaseId === created ? null : fresh, currency: "TWD", place: "房屋", tenant: null, amountMinor: "10000", reason: null,
+  })) };
+  const request = [conflict, failed, created].map(leaseId => `${leaseId}:${old}`);
+  const session = { orgId: ORG };
+  const action = compile(read("src/server/b169-actions.ts"), {
+    "next/navigation": { notFound: () => assert.fail("notFound"), redirect: () => assert.fail("redirect") },
+    "./consent-gate": { requireCurrentConsent: async () => {} },
+    "./session": { getSession: async () => session },
+    "./b057-daily-ops-flags": {},
+    "./brand-v3": { brandV3EnabledForOrg: async () => true },
+    "./b169-bills": {
+      billPostingEnabledForOrg: async () => true, billsView: bills.billsView,
+      generateBills: async (s: unknown, input: unknown) => {
+        assert.equal(s, session);
+        assert.deepEqual(input, { month, entries: request });
+        return { month, outcomes: [{ leaseId: conflict, status: "rejected_conflict" }, { leaseId: failed, status: "error" }, { leaseId: created, status: "created" }] };
+      },
+      readBillPreview: async (s: unknown, m: string) => { assert.equal(s, session); assert.equal(m, month); return preview; },
+    },
+    "./b169-paths": await import("./b169-paths"),
+    "./errors": { FlowError },
+    "./b169-reject": {},
+  }).generateBillsAction as (form: FormData) => Promise<import("./b169-bills").BillsView>;
+  const form = new FormData();
+  form.set("month", month);
+  for (const entry of request) form.append("lease", entry);
+  const result = await action(form);
+  assert.equal(result.mode, "part");
+  assert.deepEqual(result.failures, [conflict, failed]);
+  assert.deepEqual(result.conflicts, [conflict]);
+  assert.deepEqual(result.entries, [...request.slice(0, 2), `${unattempted}:${fresh}`]);
+  assert.equal(result.generated.count, 1);
+  assert.equal(result.missing, 3);
 });
