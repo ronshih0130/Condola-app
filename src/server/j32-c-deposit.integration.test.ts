@@ -1,0 +1,328 @@
+import { enableFullBillForTest, setFullBillReadinessForTest } from "./fixtures/j32-full-bill";
+import { loadAuditHistory } from "./audit-read";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import { scheduleHarness, ORG_ID, USERS } from "./r34-handover-schedule-fixtures";
+import { ORG2_ID } from "./ids";
+import { buildStoredConsent } from "./consent";
+import { approveMatch, confirmPayment, recordPayment, reversePayment } from "./domain";
+import { decideBankMatch, importBankFile } from "./bank-matching";
+import { errorText } from "../i18n/errors";
+import { makeT } from "../i18n";
+import { FlowError } from "./errors";
+import type { Session } from "./types";
+
+// MGT-169-AC6 / MGT-110 / MGT-170-AC6. All flag and readiness edits below
+// are fixtures in scheduleHarness's isolated disposable clone, never runtime.
+const MONTH = "2030-12-01";
+const DEPOSIT = 4800000;
+const TOTAL = 6080000;
+const writers = ["confirm", "record", "approve", "bank"] as const;
+type Writer = typeof writers[number];
+type Fixture = { property: string; lease: string; payer: string; invoice: string };
+let h: Awaited<ReturnType<typeof scheduleHarness>>;
+const code = (expected: string) => (e: unknown) => (e as {code?:string;cause?:{code?:string}})?.code === expected || (e as {cause?:{code?:string}})?.cause?.code === expected;
+const staff = (): Session => ({userId:USERS.admin,sessionId:h.sessions.admin,email:"",name:"Synthetic",kind:"staff",role:"admin",
+ orgId:ORG_ID,liveOrgId:ORG_ID,environment:"live",locale:"zh-TW",calendar:"gregorian",leaseId:null,consent:buildStoredConsent("signup")});
+async function global(key:string,on:boolean,allowed=[ORG_ID]) {
+ await h.db.query("UPDATE public.platform_settings SET value=jsonb_build_object('enabled',$2::boolean,'allowed_org_ids',to_jsonb($3::text[])) WHERE key=$1",[key,on,allowed]);
+}
+async function org(key:string,on:boolean) {
+ await h.db.query("UPDATE public.organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,$3::boolean) WHERE id=$1",[ORG_ID,key,on]);
+}
+async function enable(key:string) {await global(key,true);await org(key,true);}
+async function custodian(property:string) {
+ await h.db.query("INSERT INTO app.b135_property_custodian_versions(org_id,property_id,custodian,recorded_by,request_id) VALUES($1,$2,'company',$3,$4)",[ORG_ID,property,USERS.admin,randomUUID()]);
+}
+async function allCustodians() {
+ for (const {id} of (await h.db.query("SELECT DISTINCT p.id FROM properties p JOIN leases l ON l.org_id=p.org_id AND l.property_id=p.id WHERE l.org_id=$1 AND l.status='active'",[ORG_ID])).rows) await custodian(id);
+}
+async function fixture(resolved=true):Promise<Fixture> {
+ const property=(await h.db.query("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,'J32 C synthetic','TW','TWD','Asia/Taipei') RETURNING id",[ORG_ID])).rows[0].id as string;
+ const unit=(await h.db.query("INSERT INTO units(org_id,property_id,label,rental_mode,electricity_method) VALUES($1,$2,'A','whole_unit','by_reading') RETURNING id",[ORG_ID,property])).rows[0].id as string;
+ const lease=(await h.db.query(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,currency,rent_amount_minor,deposit_amount_minor,deposit_months)
+ VALUES($1,$2,$3,$3,'active','imported','2030-12-16','TWD',2400000,$4,2) RETURNING id`,[ORG_ID,property,unit,DEPOSIT])).rows[0].id as string;
+ const payer=(await h.db.query("SELECT id FROM contacts WHERE org_id=$1 AND user_id=$2 AND is_tenant LIMIT 1",[ORG_ID,USERS.tenant])).rows[0].id as string;
+ await h.db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')",[ORG_ID,lease,payer]);
+ if (resolved) await custodian(property);
+ const c=await h.begin("admin");
+ try {
+  const preview=await h.call(c,"j32_full_bill_preview",[MONTH]) as unknown as {status:string;rows:{leaseId:string;state:string;digest:string;totalMinor:string}[]};
+  const row=preview.rows.find(r=>r.leaseId===lease);
+  assert.equal(row?.state,"ready");assert.equal(row?.totalMinor,String(TOTAL));
+  const out=await h.call(c,"j32_full_bill_issue",[randomUUID(),lease,MONTH,row?.digest]) as unknown as {status:string;invoiceId:string};
+  assert.equal(out.status,"created");
+  await c.query("COMMIT");
+  return {property,lease,payer,invoice:out.invoiceId};
+ } finally {await h.close(c);}
+}
+async function receipt(f:Fixture,amount=DEPOSIT) {
+ const c=await h.begin("admin");
+ try {
+  const r=await h.call(c,"b011_receipt_write",[randomUUID(),f.lease,null,null,"2026-12-05",String(amount),"bank_transfer",null,false,null,null,null]) as unknown as {status:string;receiptId:string;revision:number};
+  assert.equal(r.status,"saved");await c.query("COMMIT");return r;
+ } finally {await h.close(c);}
+}
+async function voidReceipt(f:Fixture,receiptId:string,revision=1) {
+ const c=await h.begin("admin");
+ try {
+  const r=await h.call(c,"b011_receipt_void",[randomUUID(),f.lease,receiptId,revision,"Synthetic correction"]);
+  assert.equal(r.status,"saved");await c.query("COMMIT");
+ } finally {await h.close(c);}
+}
+async function submitted(f:Fixture,amount:number,method="bank_transfer") {
+ return (await h.db.query(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by,payer_account_last5)
+ VALUES($1,$2,$3,$4,'TWD',$5,'2026-12-06',$6,'submitted','tenant_portal',$7,'12345') RETURNING id`,[ORG_ID,f.property,f.lease,f.payer,amount,method,USERS.tenant])).rows[0].id as string;
+}
+async function prepare(w:Writer,f:Fixture,amount=TOTAL) {
+ const s=staff();
+ if(w==="record") return {run:()=>recordPayment(s,{leaseId:f.lease,amountMajor:amount/100,paidOn:"2026-12-06",last5:"12345",reference:"",requestId:randomUUID()}),payment:null};
+ const payment=await submitted(f,amount);
+ if(w==="confirm") return {run:()=>confirmPayment(s,payment),payment};
+ const account=(await h.db.query("SELECT id FROM bank_accounts WHERE org_id=$1 AND currency='TWD' AND property_id IS NULL AND archived_at IS NULL LIMIT 1",[ORG_ID])).rows[0]?.id ??
+  (await h.db.query("SELECT id FROM bank_accounts WHERE org_id=$1 AND currency='TWD' AND archived_at IS NULL LIMIT 1",[ORG_ID])).rows[0]?.id;
+ assert.ok(account);
+ const imp=await importBankFile(s,account,new TextEncoder().encode(`date,amount,last5,memo\n2026-12-06,${amount/100},12345,${randomUUID()}`),"utf-8","iso");
+ assert.ok(imp);
+ const bank=(await h.db.query("SELECT id FROM bank_transactions WHERE org_id=$1 AND import_id=$2",[ORG_ID,imp.importId])).rows[0].id as string;
+ const suggestion=(await h.db.query("SELECT id FROM bank_match_suggestions WHERE org_id=$1 AND bank_transaction_id=$2 AND payment_id=$3",[ORG_ID,bank,payment])).rows[0]?.id as string;
+ if(w==="approve"){
+  assert.ok(suggestion);
+  // B-009 guards direct legacy writes while bank_matching is effective.
+  // Import via the audited path, then exercise legacy approval with B-009 OFF.
+  return {run:async()=>{
+   await global("bank_matching",false);
+   try {return await approveMatch(s,suggestion);}
+   finally {await global("bank_matching",true);}
+  },payment,bank,suggestion};
+ }
+ const requestId=randomUUID();
+ return {run:()=>decideBankMatch(s,{bankId:bank,paymentId:payment,decision:"match",reason:"other",requestId}),payment,bank,suggestion};
+}
+async function state(f:Fixture) {
+ return (await h.db.query(`SELECT i.status::text,
+ (SELECT count(*)::int FROM app.deposit_receipts r WHERE r.org_id=i.org_id AND r.lease_id=i.lease_id) receipts,
+ (SELECT to_jsonb(d) FROM app.j32_first_bill_deposit_decisions d WHERE d.org_id=i.org_id AND d.invoice_id=i.id) decision,
+ (SELECT count(*)::int FROM public.audit_log a WHERE a.org_id=i.org_id AND a.table_name='invoices' AND a.row_id=i.id::text AND a.event_type='j32_first_bill_deposit_ambiguous') audit,
+ (SELECT count(*)::int FROM public.payment_allocations a WHERE a.org_id=i.org_id AND a.invoice_id=i.id) allocations,
+ (SELECT count(*)::int FROM public.payments p WHERE p.org_id=i.org_id AND p.lease_id=i.lease_id) payments,
+ (SELECT count(*)::int FROM public.ledger_transactions t WHERE t.org_id=i.org_id AND t.lease_id=i.lease_id AND t.kind='payment') payment_ledger
+ FROM invoices i WHERE i.org_id=$1 AND i.id=$2`,[ORG_ID,f.invoice])).rows[0];
+}
+
+test.before(async()=>{
+ h=await scheduleHarness();
+ await enable("billing_previews");await enable("monthly_rent_posting");await enable("bank_matching");
+ await org("full_bill_v1",false);await global("full_bill_v1",false);
+ await org("deposit_settlement",false);await global("deposit_settlement",false);
+});
+test.after(async()=>{await h?.cleanup();});
+test("MGT-170 activation: strict effective transitions, global allowlist, multi-row statement, readiness false",async()=>{
+ assert.equal((await h.db.query("SELECT app.j32_mgt170_ready() ready")).rows[0].ready,false);
+ await global("full_bill_v1",true);
+ await assert.rejects(org("full_bill_v1",true),code("J3211"));
+ await enable("deposit_settlement");
+ await assert.rejects(org("full_bill_v1",true),code("J3212"));
+ await allCustodians();
+ await assert.rejects(org("full_bill_v1",true),code("J3213"));
+ // CoS 12/06: the bill-level 看紀錄 (MGT-136-AC1 for invoices) must ship too.
+ assert.equal((await h.db.query("SELECT app.j32_bill_audit_ready() ready")).rows[0].ready,false);
+ await setFullBillReadinessForTest(h.db, true, { billAudit: false });
+ await assert.rejects(org("full_bill_v1",true),code("J3217"));
+ // Test-only future state of both later PRs.
+ await enableFullBillForTest(h.db, ORG_ID);
+ assert.equal((await h.db.query("SELECT app.j32_mgt170_ready() ready")).rows[0].ready,true);
+ assert.equal((await h.db.query("SELECT app.j32_flag_on($1,'full_bill_v1') enabled",[ORG_ID])).rows[0].enabled,true);
+ await assert.rejects(org("deposit_settlement",false),code("J3215"));
+ await assert.rejects(global("deposit_settlement",true,[]),code("J3215"));
+ await global("full_bill_v1",true,[]);
+ await global("deposit_settlement",true,[]);
+ await assert.rejects(global("full_bill_v1",true),code("J3211"));
+ await h.db.query(`UPDATE public.platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key IN ('full_bill_v1','deposit_settlement')`,[ORG_ID]);
+ assert.equal((await h.db.query("SELECT app.j32_flag_on($1,'full_bill_v1') enabled",[ORG_ID])).rows[0].enabled,true);
+ // Two organizations in one statement: the second lacks the deposit flag;
+ // rejection must roll back the first org's otherwise valid transition.
+ await org("full_bill_v1",false);
+ await global("full_bill_v1",true,[ORG_ID,ORG2_ID]);
+ await h.db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"full_bill_v1":false,"deposit_settlement":false}'::jsonb WHERE id=$1`,[ORG2_ID]);
+ await assert.rejects(h.db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"full_bill_v1":true}'::jsonb WHERE id=ANY($1::uuid[])`,[[ORG_ID,ORG2_ID]]),code("J3211"));
+ assert.deepEqual((await h.db.query("SELECT app.j32_flag_on(id,'full_bill_v1') enabled FROM organizations WHERE id=ANY($1::uuid[])",[[ORG_ID,ORG2_ID]])).rows,[{enabled:false},{enabled:false}]);
+ await global("full_bill_v1",true);
+ await org("full_bill_v1",true);
+});
+for(const w of writers) {
+ test(`MGT-169-AC6 ${w}: partial then final, receipt data, replay`,async()=>{
+  const f=await fixture();
+  await (await prepare(w,f,10000)).run();
+  const partial=await state(f);assert.equal(partial.status,"partially_paid");assert.equal(partial.receipts,0);assert.equal(partial.decision,null);
+  const final=await prepare(w,f,TOTAL-10000);await final.run();
+  const paid=await state(f);assert.equal(paid.status,"paid");assert.equal(paid.receipts,1);assert.equal(paid.decision.decision,"created");
+  const r=(await h.db.query("SELECT amount_minor::text,received_on::text,method,created_by,proof_file_id,deposit_custodian,source_invoice_id,revision_no FROM app.deposit_receipts WHERE org_id=$1 AND lease_id=$2",[ORG_ID,f.lease])).rows[0];
+  assert.deepEqual(r,{amount_minor:String(DEPOSIT),received_on:"2026-12-06",method:"bank_transfer",created_by:USERS.admin,proof_file_id:null,deposit_custodian:"company",source_invoice_id:f.invoice,revision_no:1});
+  if(w==="confirm" || w==="bank") await final.run();
+  else if(final.payment) await confirmPayment(staff(),final.payment);
+  const completing=(await h.db.query("SELECT p.id FROM payments p JOIN payment_allocations a ON a.org_id=p.org_id AND a.payment_id=p.id WHERE a.invoice_id=$1 ORDER BY p.confirmed_at DESC,p.id DESC LIMIT 1",[f.invoice])).rows[0].id;
+  // Direct replay of the private decision hook in an owner-only fixture transaction.
+  await h.db.query("SELECT app.j32_decide_paid_deposits($1,$2,$3::uuid[],$4,'admin')",[ORG_ID,completing,[f.invoice],USERS.admin]);
+  assert.deepEqual(await state(f),paid);
+ });
+ test(`MGT-169-AC6 ${w}: one manual match, ambiguous amount, strict missing rollback on all branches`,async()=>{
+  for(const scenario of ["matched","ambiguous","empty"] as const) {
+   const f=await fixture();
+   const manual=scenario==="empty"?null:await receipt(f,scenario==="matched"?DEPOSIT:DEPOSIT-100);
+   await (await prepare(w,f)).run();
+   const paid=await state(f);assert.equal(paid.status,"paid");
+   assert.equal(paid.decision.decision,scenario==="empty"?"created":scenario);
+   assert.equal(paid.receipts,1);assert.equal(paid.audit,scenario==="ambiguous"?1:0);
+   if(scenario==="matched")assert.equal(paid.decision.receipt_id,manual?.receiptId);
+   const missing=await fixture(false);
+   if(scenario!=="empty")await receipt(missing,scenario==="matched"?DEPOSIT:DEPOSIT-100);
+   const action=await prepare(w,missing);const before=await state(missing);
+   await assert.rejects(action.run,(e:unknown)=>{
+    assert.ok(e instanceof FlowError);assert.equal(e.key,"errors.firstBillCustodianMissing");
+    assert.equal(errorText(makeT("zh-TW"),e.key),"這份租約的押金尚未設定由誰保管，無法確認這筆繳款。請管理員先完成屋主帳務設定，再試一次。");
+    return true;
+   });
+   assert.deepEqual(await state(missing),before);
+   if(action.payment)assert.equal((await h.db.query("SELECT status FROM payments WHERE id=$1",[action.payment])).rows[0].status,"submitted");
+   if("bank" in action && action.bank)assert.notEqual((await h.db.query("SELECT status FROM bank_transactions WHERE id=$1",[action.bank])).rows[0].status,"matched");
+   if("suggestion" in action && action.suggestion)assert.equal((await h.db.query("SELECT status FROM bank_match_suggestions WHERE id=$1",[action.suggestion])).rows[0].status,"suggested");
+  }
+ });
+}
+test("MGT-169-AC6: concurrent final confirmations, reversal refused until void",async()=>{
+ const distinct=await fixture();
+ const first=await submitted(distinct,10000),second=await submitted(distinct,TOTAL-10000);
+ await Promise.all([confirmPayment(staff(),first),confirmPayment(staff(),second)]);
+ assert.equal((await state(distinct)).receipts,1);
+ const f=await fixture();const p=await submitted(f,TOTAL);
+ const draft=await h.begin("admin");
+ try {const opened=await h.call(draft,"b011_open",[randomUUID(),f.lease,null]);assert.equal(opened.status,"saved");await draft.query("COMMIT");}
+ finally {await h.close(draft);}
+ await Promise.all([confirmPayment(staff(),p),confirmPayment(staff(),p)]);
+ const paid=await state(f);assert.equal(paid.receipts,1);assert.equal(paid.decision.decision,"created");
+ const draftHeader=(await h.db.query("SELECT draft_deposit_minor::text,receipt_source_revision::text FROM app.deposit_settlement_records WHERE org_id=$1 AND lease_id=$2",[ORG_ID,f.lease])).rows[0];
+ assert.deepEqual(draftHeader,{draft_deposit_minor:String(DEPOSIT),receipt_source_revision:"1"});
+ await assert.rejects(reversePayment(staff(),p,"Synthetic reversal"),code("J3203"));
+ assert.deepEqual(await state(f),paid);
+ await voidReceipt(f,paid.decision.receipt_id);
+ await reversePayment(staff(),p,"Synthetic reversal");
+ assert.equal((await state(f)).status,"open");
+ const revisions=(await h.db.query("SELECT source_invoice_id,event_type FROM app.deposit_receipts WHERE lease_id=$1 ORDER BY revision_no",[f.lease])).rows;
+ assert.deepEqual(revisions,[{source_invoice_id:f.invoice,event_type:"receipt"},{source_invoice_id:f.invoice,event_type:"void"}]);
+});
+test("MGT-169-AC6: guard rejects direct paid transition without a decision",async()=>{
+ const f=await fixture();
+ await h.db.query("BEGIN");
+ try {
+  await h.db.query("UPDATE invoices SET status='paid' WHERE id=$1",[f.invoice]);
+  await assert.rejects(h.db.query("COMMIT"),code("J3202"));
+ } finally { await h.db.query("ROLLBACK"); }
+ assert.equal((await state(f)).status,"open");
+});
+
+test("MGT-169-AC6: ambiguous split and void-only heads, manual decisions do not block reversal",async()=>{
+ for(const scenario of ["split","voided","matched"] as const) {
+  const f=await fixture();
+  if(scenario==="split"){await receipt(f,DEPOSIT/2);await receipt(f,DEPOSIT/2);}
+  else {const manual=await receipt(f);if(scenario==="voided")await voidReceipt(f,manual.receiptId);}
+  const p=await submitted(f,TOTAL);await confirmPayment(staff(),p);
+  const paid=await state(f);
+  assert.equal(paid.decision.decision,scenario==="matched"?"matched":"ambiguous");
+  assert.equal(paid.audit,scenario==="matched"?0:1);
+  if(scenario!=="matched"){
+   const row=(await h.db.query("SELECT table_name,row_id,new_row FROM audit_log WHERE org_id=$1 AND event_type='j32_first_bill_deposit_ambiguous' AND row_id=$2",[ORG_ID,f.invoice])).rows[0];
+   assert.equal(row.table_name,"invoices");
+   assert.equal(row.row_id,f.invoice);
+   const audit=row.new_row;
+   const history=await loadAuditHistory(staff(),"invoices",f.invoice);
+   assert.ok(history.entries.some(entry => makeT("zh-TW")(entry.actionKey) === "此租約已有押金紀錄，未自動記錄收到押金，請到押金頁確認。"));
+   assert.equal(audit.candidates.length,scenario==="split"?2:1);
+   assert.ok(audit.candidates.every((r:{receiptId:string;amountMinor:string})=>r.receiptId && r.amountMinor));
+  }
+  await reversePayment(staff(),p,"Synthetic reversal");
+  assert.equal((await state(f)).status,"open");
+ }
+});
+test("MGT-169-AC6: mixed or unrepresentable payment method is NULL",async()=>{
+ for(const methods of [["bank_transfer","cash"],["check","check"]] as const){
+  const f=await fixture();
+  for(const [index,method] of methods.entries())await confirmPayment(staff(),await submitted(f,index===0?10000:TOTAL-10000,method));
+  assert.equal((await h.db.query("SELECT method FROM app.deposit_receipts WHERE lease_id=$1",[f.lease])).rows[0].method,null);
+ }
+});
+test("MGT-169-AC6: move-in excluded although it carries a positive deposit",async()=>{
+ const f=await fixture();
+ // Separate move-in invoice on a separate lease, without an S2a occurrence.
+ const property=(await h.db.query("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,'Synthetic move-in','TW','TWD','Asia/Taipei') RETURNING id",[ORG_ID])).rows[0].id;
+ const unit=(await h.db.query("INSERT INTO units(org_id,property_id,label) VALUES($1,$2,'B') RETURNING id",[ORG_ID,property])).rows[0].id;
+ const lease=(await h.db.query("INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,start_date,currency,rent_amount_minor) VALUES($1,$2,$3,$3,'active','2030-12-16','TWD',0) RETURNING id",[ORG_ID,property,unit])).rows[0].id;
+ await h.db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')",[ORG_ID,lease,f.payer]);
+ const invoice=(await h.db.query("INSERT INTO invoices(org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,due_date,status,source) VALUES($1,$2,$3,$4,$5,'TWD','2030-12-16','open','move_in') RETURNING id",[ORG_ID,property,lease,f.payer,randomUUID()])).rows[0].id;
+ await h.db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'deposit','Synthetic deposit',$3::bigint::numeric,$3::bigint)",[ORG_ID,invoice,DEPOSIT]);
+ const move={property,lease,invoice,payer:f.payer};
+ await confirmPayment(staff(),await submitted(move,DEPOSIT));
+ assert.deepEqual(await state(move),{status:"paid",receipts:0,decision:null,audit:0,allocations:1,payments:1,payment_ledger:1});
+});
+test("MGT-169-AC6: a live auto head from another bill is ambiguous; provenance survives correction",async()=>{
+ const f=await fixture();
+ await confirmPayment(staff(),await submitted(f,TOTAL));
+ const first=await state(f);
+ const c=await h.begin("admin");
+ try {
+  const corrected=await h.call(c,"b011_receipt_write",[randomUUID(),f.lease,first.decision.receipt_id,1,"2026-12-07",String(DEPOSIT),"bank_transfer",null,false,null,null,"1"]);
+  assert.equal(corrected.status,"saved");await c.query("COMMIT");
+ } finally {await h.close(c);}
+ const history=(await h.db.query("SELECT source_invoice_id,source_occurrence_id FROM app.deposit_receipts WHERE lease_id=$1 ORDER BY revision_no",[f.lease])).rows;
+ assert.equal(history.length,2);assert.deepEqual(history[0],history[1]);assert.equal(history[0].source_invoice_id,f.invoice);
+ // S2a prevents a normal second first bill; materialize a synthetic occurrence
+ // to exercise the defensive ambiguity branch, without modifying existing history.
+ const invoice=(await h.db.query(`INSERT INTO invoices(org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,due_date,status,source)
+ VALUES($1,$2,$3,$4,$5,'TWD','2031-01-01','open','recurring') RETURNING id`,[ORG_ID,f.property,f.lease,f.payer,randomUUID()])).rows[0].id;
+ await h.db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'deposit','Synthetic deposit',$3::bigint::numeric,$3::bigint)",[ORG_ID,invoice,DEPOSIT]);
+ await h.db.query(`INSERT INTO app.j32_full_bill_occurrences(org_id,lease_id,month_start,invoice_id,ledger_transaction_id,plan_digest,total_minor,currency,issuer_user_id,snapshot)
+ SELECT org_id,lease_id,'2031-01-01',$2,ledger_transaction_id,plan_digest,$3,currency,issuer_user_id,snapshot
+ FROM app.j32_full_bill_occurrences WHERE org_id=$1 AND invoice_id=$4`,[ORG_ID,invoice,DEPOSIT,f.invoice]);
+ const second={...f,invoice};
+ await confirmPayment(staff(),await submitted(second,DEPOSIT));
+ const paid=await state(second);assert.equal(paid.decision.decision,"ambiguous");assert.equal(paid.receipts,2);assert.equal(paid.audit,1);
+});
+test("MGT-169-AC6: private decisions RLS and private function grants",async()=>{
+ assert.equal((await h.db.query("SELECT relrowsecurity FROM pg_class WHERE oid='app.j32_first_bill_deposit_decisions'::regclass")).rows[0].relrowsecurity,true);
+ for(const role of ["anon","authenticated","service_role"]){
+  for(const privilege of ["SELECT","INSERT","UPDATE","DELETE","TRUNCATE"])
+   assert.equal((await h.db.query("SELECT has_table_privilege($1,'app.j32_first_bill_deposit_decisions',$2) ok",[role,privilege])).rows[0].ok,false);
+  for(const fn of ["app.j32_decide_paid_deposits(uuid,uuid,uuid[],uuid,text)","app.j32_qualifying_deposit(uuid,uuid)","app.j32_mgt170_ready()","app.j32_bill_audit_ready()"])
+   assert.equal((await h.db.query("SELECT has_function_privilege($1,$2,'EXECUTE') ok",[role,fn])).rows[0].ok,false);
+ }
+});
+test("MGT-170 preflight: unbilled registrations block org and global OFF; withdrawal allows OFF",async()=>{
+ const f=await fixture();
+ const unit=(await h.db.query("SELECT unit_id FROM leases WHERE id=$1",[f.lease])).rows[0].unit_id;
+ const meter=(await h.db.query(`INSERT INTO meters(org_id,property_id,unit_id,utility,payer,split_method,rate_source,rate_minor_per_unit)
+ VALUES($1,$2,$3,'electricity','tenant','none','fixed_rate',10) RETURNING id`,[ORG_ID,f.property,unit])).rows[0].id;
+ const bill=(await h.db.query(`INSERT INTO utility_bills(org_id,meter_id,period_start,period_end,currency,total_usage,total_amount_minor)
+ VALUES($1,$2,'2031-01-01','2031-01-31','TWD',100,1000) RETURNING id`,[ORG_ID,meter])).rows[0].id;
+ const run=(await h.db.query(`INSERT INTO utility_allocation_runs(org_id,meter_id,unit_id,utility_bill_id,period_start,period_end,split_method,rate_source,currency,total_usage,rate_minor_per_unit,total_amount_minor,status,approved_by,approved_at)
+ VALUES($1,$2,$3,$4,'2031-01-01','2031-01-31','none','fixed_rate','TWD',100,10,1000,'approved',$5,now()) RETURNING id`,[ORG_ID,meter,unit,bill,USERS.admin])).rows[0].id;
+ const line=(await h.db.query("INSERT INTO utility_allocation_lines(org_id,run_id,lease_id,share_ratio,allocated_usage,amount_minor,bearer) VALUES($1,$2,$3,1,100,1000,'tenant') RETURNING id",[ORG_ID,run,f.lease])).rows[0].id;
+ const reg=(await h.db.query(`INSERT INTO app.j32_electricity_registrations(org_id,lease_id,run_id,allocation_line_id,period_start,period_end,amount_minor,currency,calculation,registered_by)
+ VALUES($1,$2,$3,$4,'2031-01-01','2031-01-31',1000,'TWD','{"kwh":"100","method":"by_reading"}',$5) RETURNING id`,[ORG_ID,f.lease,run,line,USERS.admin])).rows[0].id;
+ await assert.rejects(org("full_bill_v1",false),code("J3214"));
+ await assert.rejects(global("full_bill_v1",true,[]),code("J3214"));
+ await assert.rejects(h.db.query("UPDATE platform_settings SET value=jsonb_build_object('enabled',false,'allowed_org_ids','[]'::jsonb) WHERE key IN ('full_bill_v1','deposit_settlement')"),code("J3214"));
+ await h.db.query("SELECT app.j32_electricity_withdraw($1,'released',$2)",[reg,USERS.admin]);
+ await global("full_bill_v1",false);
+ await org("full_bill_v1",false);
+ // A billed live registration is also reconciled; it must not prevent OFF.
+ await allCustodians();
+ await global("full_bill_v1",true);await org("full_bill_v1",true);
+ await h.db.query(`INSERT INTO app.j32_electricity_registrations(org_id,lease_id,run_id,allocation_line_id,period_start,period_end,amount_minor,currency,calculation,registered_by)
+ VALUES($1,$2,$3,$4,'2031-01-01','2031-01-31',1000,'TWD','{"kwh":"100","method":"by_reading"}',$5)`,[ORG_ID,f.lease,run,line,USERS.admin]);
+ await h.db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor,allocation_line_id) VALUES($1,$2,3,'utility','Synthetic billed registration',1000,1000,$3)",[ORG_ID,f.invoice,line]);
+ await org("full_bill_v1",false);
+ await org("deposit_settlement",false);
+ assert.equal((await h.db.query("SELECT app.j32_flag_on($1,'full_bill_v1') enabled",[ORG_ID])).rows[0].enabled,false);
+ await setFullBillReadinessForTest(h.db, false);
+});

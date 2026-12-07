@@ -82,6 +82,8 @@ test('S3ALINE-AUTH-5 hosted migration preserves ownership and grants',()=>{
 });
 
 const LEGACY_ROLE_SQL:Record<string,string> = {
+  // J3.2 C (MGT-169-AC6 amended): owner restore around app.j32_decide_paid_deposits, same pattern as notification-event-producers.ts; reviewed by Claude SQL/security review 12/06
+  "src/server/j32-c-deposit.ts": "713bcef06853d9c88bf3a47c67d9e9edd19ee27426ed7b5481ad2f3c9ea4f0c3",
   "src/server/mgt131-handover-schedule.integration.test.ts": "d7db027a270ecaa646b54cb26bb89a17cf7ed41455808bb8a294597623f18d20", // MGT-131-AC9 disposable tests; B-071 adds one RESET/SET LOCAL ROLE pair around the renewal producer fixture
   // Spec-Change: B-071 renewal S1 (MGT-130-AC6). The save adapter elevates to service_role only for the narrow
   // b071 prepare/record gateways on the SAME createLease transaction and returns to authenticated (db.ts svcOn pattern).

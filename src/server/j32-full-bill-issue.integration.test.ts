@@ -1,3 +1,4 @@
+import { enableFullBillForTest, reconcileUnbilledElectricityForTest } from "./fixtures/j32-full-bill";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -28,6 +29,10 @@ const code = (expected: string) => (e: unknown) => (e as { code?: string }).code
 
 async function flags(full = true, preview = true, rent = true) {
   for (const [key, on] of [["full_bill_v1", full], ["billing_previews", preview], ["monthly_rent_posting", rent]] as const) {
+    if (key === "full_bill_v1" && on) {
+      await enableFullBillForTest(h.db, ORG_ID);
+      continue;
+    }
     await h.db.query("UPDATE platform_settings SET value=jsonb_build_object('enabled',$2::boolean,'allowed_org_ids',jsonb_build_array($3::text)) WHERE key=$1", [key, on, ORG_ID]);
     await h.db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,$3::boolean) WHERE id=$1", [ORG_ID, key, on]);
   }
@@ -381,10 +386,13 @@ test("J3.2 S2a: authority and flags are checked again after the invoice-seq wait
       () => issue(f, r.digest, { who: "accountant" })), code("42501"));
   } finally { await h.db.query("UPDATE auth_sessions SET revoked_at=NULL WHERE id=$1", [revoked]); }
   assert.deepEqual(await writes(f), { invoices: 0, occurrences: 0, commands: 0, ledger: 0 });
-  assert.deepEqual(await holdingInvoiceSeq(() => flags(false), () => issue(f, r.digest)), { status: "rejected_disabled" });
+  // The activation contract now requires reconciliation before an OFF transition.
+  await reconcileUnbilledElectricityForTest(h.db, ORG_ID);
+  const reconciled = await ready(f);
+  assert.deepEqual(await holdingInvoiceSeq(() => flags(false), () => issue(f, reconciled.digest)), { status: "rejected_disabled" });
   assert.deepEqual(await writes(f), { invoices: 0, occurrences: 0, commands: 0, ledger: 0 });
   await flags();
-  assert.equal((await issue(f, r.digest)).status, "created");
+  assert.equal((await issue(f, reconciled.digest)).status, "created");
 });
 
 test("J3.2 S2a Q4/Q5: two electricity lines and a one-time charge; the one-time charge is billed once", async () => {
@@ -552,6 +560,7 @@ test("J3.2 S2c: 產生 issues each ready lease once, equal to the preview; press
   // P-MGR is refused before any call; full_bill_v1 OFF makes the writer refuse every lease.
   await assert.rejects(generateFullBills(staffSession("manager"), { month, rows }), (e: unknown) => (e as { key?: string }).key === "errors.forbidden");
   const d = await fixture({ rent: 1500000 }), rd = await ready(d);
+  await reconcileUnbilledElectricityForTest(h.db, ORG_ID);
   await flags(false);
   try {
     const off = await generateFullBills(staffSession("admin"), { month, rows: [{ leaseId: d.lease, digest: rd.digest }] });

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { makeT, translate, type Locale } from "../../../../i18n";
 import { brandV3BankCopy } from "../../../../i18n/lanes/brand-v3";
+import { errorText } from "../../../../i18n/errors";
 import { bankMatchingStrings } from "../../../../i18n/bank-matching";
 import type { BankCandidate, BankMonth, BankMonthFilter, BankMonthRow } from "../../../../server/b3-bank-month";
 import { EmptyState } from "../../../empty-state";
@@ -35,8 +36,8 @@ export async function submitBankRequest(body: FormData | Record<string, string>,
     method: "POST", credentials: "same-origin",
     ...(multipart ? { body } : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   });
-  const result = await response.json() as { ok?: boolean };
-  if (!response.ok || result.ok !== true) throw new Error(response.status === 403 ? "errors.forbidden" : "errors.generic");
+  const result = await response.json() as { ok?: boolean; error?: string };
+  if (!response.ok || result.ok !== true) throw new Error((result.error === "errors.firstBillCustodianMissing" || result.error === "errors.firstBillDepositReversalRefused") ? result.error : response.status === 403 ? "errors.forbidden" : "errors.generic");
 }
 export function BankLoading({ locale }: { locale: Locale }) {
   const s = brandV3BankCopy(locale);
@@ -71,7 +72,7 @@ export function BankDecision({ row, locale, mode, onClose, onSuccess }: {
       await submitBankRequest({ bankId: row.id, decision: mode, reason, requestId: operation.current.id,
         ...(selected.suggestionId ? { suggestionId: selected.suggestionId } : { paymentId: selected.paymentId }) });
       onSuccess();
-    } catch (e) { setError(t(e instanceof Error && e.message === "errors.forbidden" ? "errors.forbidden" : "errors.generic")); }
+    } catch (e) { setError(errorText(t, e instanceof Error ? e.message : "errors.generic")); }
     finally { sending.current = false; setBusy(false); }
   }
   return <section className="v3-bank-panel" aria-label={mode === "reject" ? s.reject : s.confirm} data-testid="bank-decision">

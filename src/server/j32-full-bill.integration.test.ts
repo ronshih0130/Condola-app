@@ -1,3 +1,4 @@
+import { enableFullBillForTest, reconcileUnbilledElectricityForTest } from "./fixtures/j32-full-bill";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -23,6 +24,10 @@ let h: Awaited<ReturnType<typeof scheduleHarness>>;
 const code = (expected: string) => (e: unknown) => (e as { code?: string }).code === expected;
 async function flags(full = true, preview = true) {
   for (const [key, on] of [["full_bill_v1", full], ["billing_previews", preview]] as const) {
+    if (key === "full_bill_v1" && on) {
+      await enableFullBillForTest(h.db, ORG_ID);
+      continue;
+    }
     await h.db.query("UPDATE platform_settings SET value=jsonb_build_object('enabled',$2::boolean,'allowed_org_ids',jsonb_build_array($3::text)) WHERE key=$1", [key, on, ORG_ID]);
     await h.db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,$3::boolean) WHERE id=$1", [ORG_ID, key, on]);
   }
@@ -136,6 +141,7 @@ test("MGT-169-AC6: migration's private ACL, pinned definer search path, RLS and 
     for (const priv of ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"])
       assert.equal((await h.db.query("SELECT has_table_privilege($1,'app.j32_electricity_registrations',$2) ok", [role, priv])).rows[0].ok, false);
   }
+  await flags();
   const g = await registration(await fixture(), 12345);
   await assert.rejects(h.db.query("UPDATE app.j32_electricity_registrations SET amount_minor=1 WHERE id=$1", [g.id]), code("42501"));
   await assert.rejects(h.db.query("DELETE FROM app.j32_electricity_registrations WHERE id=$1", [g.id]), code("42501"));
@@ -442,6 +448,8 @@ test("MGT-169-AC6: admin/accountant effective admission, tenant separation, flag
   await h.db.query("UPDATE auth_sessions SET revoked_at=now() WHERE id=$1", [revoked]);
   try { await assert.rejects(preview("accountant"), code("42501")); }
   finally { await h.db.query("UPDATE auth_sessions SET revoked_at=NULL WHERE id=$1", [revoked]); }
+  // The earlier preview-only scenarios intentionally left registrations unbilled.
+  await reconcileUnbilledElectricityForTest(h.db, ORG_ID);
   for (const [full,billing] of [[false,true],[true,false]] as const) {
     await flags(full,billing);
     assert.deepEqual(await preview(), {status:"disabled"});

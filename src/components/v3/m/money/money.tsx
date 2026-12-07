@@ -140,7 +140,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
       </nav>
     </div>
     <ErrorBanner t={t} error={error} />
-    {error && <Link href={returnTo}>{brandV3TodayCopy(locale).retry}</Link>}
+    {error && error !== "errors.firstBillCustodianMissing" && error !== "errors.firstBillDepositReversalRefused" && <Link href={returnTo}>{brandV3TodayCopy(locale).retry}</Link>}
     {can(session, "pay.record") && <Link href="/m/payments/list">{t("i_nav_inbox")}</Link>}
     <header className="v3-money-lead"><h1>{bills.state === "ready"
       ? text("headline", { month: Number(month.slice(5)), total: bills.counts.all, paid: bills.counts.paid })

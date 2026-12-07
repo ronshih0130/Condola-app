@@ -1,3 +1,4 @@
+import { enableFullBillForTest } from "./fixtures/j32-full-bill";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -30,6 +31,10 @@ function staff(who: Who, role: string): Session {
 }
 async function flags(full: boolean) {
   for (const [key, on] of [["full_bill_v1", full], ["billing_previews", true], ["monthly_rent_posting", true]] as const) {
+    if (key === "full_bill_v1" && on) {
+      await enableFullBillForTest(h.db, ORG_ID);
+      continue;
+    }
     await h.db.query("UPDATE platform_settings SET value=jsonb_build_object('enabled',$2::boolean,'allowed_org_ids',jsonb_build_array($3::text)) WHERE key=$1", [key, on, ORG_ID]);
     await h.db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,$3::boolean) WHERE id=$1", [ORG_ID, key, on]);
   }
@@ -111,9 +116,13 @@ async function previewRow(f: Fixture, month: string) {
     return r;
   } finally { await h.close(c); }
 }
-async function sync(who: Who, runId: string, mode: string) {
+async function sync(who: Who, runId: string, mode: string, commit = false) {
   const c = await h.begin(who);
-  try { return await h.call(c, "j32_electricity_sync", [runId, mode], who); }
+  try {
+    const result = await h.call(c, "j32_electricity_sync", [runId, mode], who);
+    if (commit) await c.query("COMMIT");
+    return result;
+  }
   finally { await h.close(c); }
 }
 
@@ -278,7 +287,7 @@ test("J3.2 S2b: ON, billed 電費 cannot change or be voided; an unchanged corre
   } finally { await flags(false); }
 });
 
-test("J3.2 S2b: kill switch with an unbilled registration: today's posting bills it once, then void works as today", async () => {
+test("J3.2 S2b: kill switch refuses unbilled registration; reconciliation permits legacy posting and void", async () => {
   await flags(true);
   try {
     const admin = staff("admin", "admin");
@@ -287,6 +296,13 @@ test("J3.2 S2b: kill switch with an unbilled registration: today's posting bills
     await confirmUtilityRun(admin, run.runId);
     const [g] = await registrations(f);
     assert.ok(g);
+    await assert.rejects(flags(false), code("J3214"));
+    assert.deepEqual((await registrations(f)).map(r => r.id), [g.id]);
+    // Commit the withdrawal: sync probes normally roll back on close.
+    // Spec-Change: MGT-169-AC6 amended / MGT-170-AC6 (hub #335), OFF preflight.
+    assert.equal((await sync("admin", run.runId, "release", true)).status, "release");
+    assert.deepEqual(await registrations(f), []);
+    assert.deepEqual((await withdrawals(f)).map(w => [w.registration_id, w.reason]), [[g.id, "released"]]);
     await flags(false);
     const bill = await coveringInvoice(f);
     await confirmUtilityRun(admin, run.runId);
@@ -340,5 +356,9 @@ test("J3.2 S2b: gateway authority, mode and run checks", async () => {
     }
     assert.deepEqual(await registrations(f), []);
     assert.equal(await runStatus(run.runId), "draft");
+    // The preceding kill-switch test must also have committed its reconciliation.
+    assert.equal((await h.db.query(`SELECT count(*)::int n FROM app.j32_electricity_registrations g WHERE g.org_id=$1
+      AND NOT EXISTS (SELECT 1 FROM invoice_lines il WHERE il.org_id=g.org_id AND il.allocation_line_id=g.allocation_line_id)
+      AND NOT EXISTS (SELECT 1 FROM app.j32_electricity_withdrawals w WHERE w.org_id=g.org_id AND w.registration_id=g.id)`, [ORG_ID])).rows[0].n, 0);
   } finally { await flags(false); }
 });

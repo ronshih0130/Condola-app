@@ -12,6 +12,7 @@ export type ReceiptRow = {
   voidReason: string | null; amountMinor: string; receivedOn: string;
   method: ReceiptForm["method"]; proofId: string | null; createdBy: string; createdAt: string;
   actorName?: string | null;
+  sourceInvoiceId?: string | null;
 };
 export type ReceiptView = {
   status: "ready"; amountMinor: string; agreedMinor: string; currency: string;
@@ -24,6 +25,10 @@ const freshId = () => crypto.randomUUID();
 const day = (date: string) => topupDay(date.slice(0, 10));
 const actor = (row: ReceiptRow) => row.actorName ?? "";
 const canRecord = (state: string) => ["pending_signature", "active", "ended", "terminated"].includes(state);
+
+export function receiptSourceLabel(row: Pick<ReceiptRow, "sourceInvoiceId">) {
+  return row.sourceInvoiceId ? "來自第一期帳單" : null;
+}
 
 export function receiptConflictMessage(rows: ReceiptRow[]) {
   const name = rows.at(-1)?.actorName?.trim();
@@ -206,6 +211,7 @@ export function DepositView({ initial, leaseId }: Props) {
           return <div className="deposit-row" key={head.receiptId}>
             <div><b>{voided ? <s>{label}</s> : label} {voided ? <span className="deposit-mute">已作廢</span> : head.revision > 1 ? <span className="deposit-mute">已更正</span> : null}</b>
               <p>{current.method ? methods[current.method] + "・" : ""}{actor(original)} 記錄</p>
+              {receiptSourceLabel(head) && <p>{receiptSourceLabel(head)}</p>}
               {voided ? <p>原因：{head.voidReason}・{actor(head)} {day(head.createdAt)} 作廢</p> : head.revision > 1 && <p>原本 {money(original.amountMinor)}，{actor(head)} {day(head.createdAt)} 更正</p>}
               {group.length > 1 && <details><summary>紀錄</summary>{group.map(row => <p key={row.revision}>{day(row.createdAt)}・{actor(row)}・{money(row.amountMinor)} {row.eventType === "void" ? "作廢" : row.eventType === "correct" ? "更正" : "記錄"} {row.proofId && <a href={query + "&action=proof&intentId=" + encodeURIComponent(row.proofId)}>收款證明</a>}</p>)}</details>}
               {current.proofId && <a href={query + "&action=proof&intentId=" + encodeURIComponent(current.proofId)}>收款證明</a>}
