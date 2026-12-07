@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Client } from "pg";
-import { BILLS_LIST_SQL_FOR_TEST, BILLS_SUMMARY_SQL_FOR_TEST, MONEY_MONTH_LIST_LIMIT, MONEY_MONTH_STATUSES,
+import { B124_BILLS_LIST_SQL_FOR_TEST, BILLS_LIST_SQL_FOR_TEST, BILLS_SUMMARY_SQL_FOR_TEST, MONEY_MONTH_LIST_LIMIT, MONEY_MONTH_STATUSES,
   REPORTS_LIST_SQL_FOR_TEST, REPORTS_SUMMARY_SQL_FOR_TEST, moneyMonthBills, moneyMonthReports, moneyMonthStatus,
   type MoneyMonthBill, type MoneyMonthReport } from "./b3-money-month";
 import { PENDING_TENANT_REPORT_SQL } from "./b3-payment-eligibility";
@@ -75,9 +75,10 @@ test("MGT-141 due-1/due/due+1: partial becomes overdue, full stays paid, pending
   }
 });
 
+// Spec-Change: docs/j32/C-design.md § Bill-level 看紀錄 (MGT-136-AC1): additive billInvoiceId projection.
 const bill = (n: number): MoneyMonthBill => ({ leaseId: id(n), month, place: "Synthetic 2F A", tenantName: null,
   currency: "USD", dueDate: "2030-05-01", totalMinor: "9007199254740993", confirmedMinor: "1", remainingMinor: "9007199254740992", status: "partial",
-  propertyToday: "2030-05-01" });
+  propertyToday: "2030-05-01", billInvoiceId: null });
 const report = (n: number, other = false): MoneyMonthReport => ({ id: id(n), leaseId: id(999), place: "Synthetic", tenantName: null,
   amountMinor: "9007199254740993", currency: "USD", paidOn: "2030-01-01", submittedAt: "2030-04-30T23:00:00.123456Z",
   source: "tenant_portal", bankTransactionId: null, proofFileId: null,
@@ -139,6 +140,21 @@ test("bill ready shape: exact amounts, all counts/totals before status/cursor, 5
     assert.deepEqual(await moneyMonthBills(session, { ...changed, cursor: first.nextCursor }, { ...ON, transaction: never }), { state: "unavailable" });
   }
   assert.deepEqual(await moneyMonthBills({ ...session, orgId: id(4) }, { month, status: "due_today", cursor: first.nextCursor }, { ...ON, transaction: never }), { state: "unavailable" });
+});
+
+test("MGT-136-AC1: bill identity is the unique non-void recurring invoice in both list projections, not the receivable total", async () => {
+  for (const sql of [BILLS_LIST_SQL_FOR_TEST, B124_BILLS_LIST_SQL_FOR_TEST]) {
+    assert.match(sql, /SELECT CASE WHEN count\(\*\) = 1 THEN min\(i\.id::text\) ELSE NULL END\s+FROM public\.invoices i WHERE i\.org_id = \$1 AND i\.lease_id = b\.lease_id\s+AND i\.period_start >= b\.month AND i\.period_start < b\.month \+ interval '1 month'\s+AND i\.source = 'recurring' AND i\.status <> 'void'\) AS "billInvoiceId"/);
+  }
+  const transaction = mockTx(sql => {
+    if (sql === BILLS_SUMMARY_SQL_FOR_TEST) return { rows: [summary] };
+    assert.equal(sql, BILLS_LIST_SQL_FOR_TEST);
+    return { rows: [{ ...bill(10), billInvoiceId: id(90), has_pending_report: false },
+      { ...bill(11), billInvoiceId: null, has_pending_report: false }] };
+  });
+  const result = await moneyMonthBills(session, { month }, { ...ON, leaseEnd: async () => false, transaction });
+  assert.equal(result.state, "ready"); if (result.state !== "ready") return;
+  assert.deepEqual(result.rows, [{ ...bill(10), billInvoiceId: id(90) }, bill(11)]);
 });
 
 test("reports ready shape separates other reports; counts are reports, not attachments, and cursor preserves microseconds", async () => {

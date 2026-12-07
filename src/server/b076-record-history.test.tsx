@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
-  leaseRecordHistory, parseRecordHistory, parseRecordHistoryAfter, paymentRecordHistory, RECORD_HISTORY_FIELDS, RECORD_HISTORY_PAGE,
+  billHistoryMarks, invoiceRecordHistory, leaseRecordHistory, parseRecordHistory, parseRecordHistoryAfter, paymentRecordHistory, RECORD_HISTORY_FIELDS, RECORD_HISTORY_PAGE,
 } from "./b076-record-history";
 import type { Session } from "./types";
 
@@ -24,7 +24,7 @@ const accPage = (rows: unknown[]) => ({ kind: "payment", projection: "accountant
 const accRow = row();
 function client(result: unknown, seen: { sql: string; args?: unknown[] }[] = []) {
   return (async (_user: string, callback: (c: unknown) => Promise<unknown>) =>
-    callback({ query: async (sql: string, args?: unknown[]) => { seen.push({ sql, args }); return { rows: sql.includes("app.b076_record_history") ? [{ result }] : [] }; } })) as never;
+    callback({ query: async (sql: string, args?: unknown[]) => { seen.push({ sql, args }); return { rows: (sql.includes("app.b076_record_history") || sql.includes("app.j32_bill_history_marks")) ? [{ result }] : [] }; } })) as never;
 }
 
 test("flag first: OFF answers off before the guard or any transaction, for both kinds", async () => {
@@ -123,4 +123,37 @@ test("the allowlist matches the gateway's: named fields plus the amended last fi
   assert.match(sql, /CASE WHEN staff THEN a\.reason END AS reason/);
   const returned = sql.slice(sql.indexOf(" SELECT jsonb_build_object('kind'"), sql.indexOf(" INTO result;"));
   assert.doesNotMatch(returned, /old_row|new_row|email|phone/);
+});
+
+test("MGT-136-AC1: invoice accountant reason is masked, and only invoice-specific fields are accepted", async () => {
+  const invoice = { ...row(), table: "invoices", changes: [{ field: "invoices.status", from: "open", to: "void" }], reason: "Synthetic correction 0912345678" };
+  const payload = { ...accPage([invoice]), kind: "invoice" };
+  const parsed = parseRecordHistory(payload, "invoice", "accountant")!;
+  assert.match(parsed.rows[0].reason!, /Synthetic correction.*•/);
+  assert.doesNotMatch(parsed.rows[0].reason!, /0912345678/);
+  assert.throws(() => parseRecordHistory({ ...payload, rows: [{ ...invoice, changes: [{ field: "invoices.void_reason", from: null, to: "x" }] }] }, "invoice", "accountant"));
+  assert.throws(() => parseRecordHistory({ ...accPage([{ ...row(), reason: null }]) }, "payment", "accountant"));
+  assert.throws(() => parseRecordHistory({ ...accPage([{ ...row({ table: "leases", changes: [] }), reason: null }]), kind: "lease" }, "lease", "accountant"));
+  const seen: { sql: string; args?: unknown[] }[] = [];
+  const data = await invoiceRecordHistory(as("accountant"), P, { after: "77" }, { enabled: async () => assert.fail("invoice gate lives in SQL"), transaction: client(payload, seen) });
+  assert.equal(data.state, "ready");
+  assert.deepEqual(seen.find(s => s.sql.includes("app.b076_record_history"))!.args!.slice(4, 7), ["invoice", P, "77"]);
+  assert.deepEqual(await invoiceRecordHistory(as("manager"), P, {}, { transaction: client(null) }), { state: "off" });
+  assert.equal((await invoiceRecordHistory(as("manager"), P, {}, { transaction: (async () => { throw Object.assign(new Error(), { code: "42501" }); }) as never })).state, "forbidden");
+});
+
+test("MGT-136-AC1: marks use one scoped batch; NULL, failures and unexpected IDs yield an empty set", async () => {
+  const seen: { sql: string; args?: unknown[] }[] = [];
+  assert.deepEqual(await billHistoryMarks(as("accountant"), [P], { transaction: client([P], seen) }), new Set([P]));
+  assert.deepEqual(seen.filter(s => s.sql.includes("app.j32_bill_history_marks")).map(s => s.args), [[ORG, ORG, "live", base.sessionId, [P]]]);
+  for (const value of [null, [ORG], "bad"]) assert.deepEqual(await billHistoryMarks(as("admin"), [P], { transaction: client(value) }), new Set());
+  assert.deepEqual(await billHistoryMarks(as("admin"), [P], { transaction: never }), new Set());
+  assert.deepEqual(await billHistoryMarks(as("admin"), [], { transaction: never }), new Set());
+});
+
+test("MGT-136-AC1: invoice fields match the gateway allowlist exactly", () => {
+  const sql = read("supabase/migrations/20261215100000_j32_bill_history.sql");
+  const fields = [...sql.slice(sql.indexOf("WITH allow(tbl,col) AS (VALUES"), sql.indexOf("), h AS MATERIALIZED"))
+    .matchAll(/\('invoices','([a-z_0-9]+)'\)/g)].map(m => `invoices.${m[1]}`).sort();
+  assert.deepEqual(fields, Object.keys(RECORD_HISTORY_FIELDS.invoice).sort());
 });

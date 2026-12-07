@@ -10,6 +10,8 @@ import { displaySampleName } from "../../../../server/sandbox-data";
 import { RoleAvatar } from "../../role-avatar";
 import { elapsedDays, listDate } from "../wide-list-format";
 import { WideStatus } from "../wide-status";
+import { billActionCell } from "./action-cell";
+import type { LeaseEndView } from "./lease-end";
 
 /** Never total the rendered page: each bucket was aggregated before the server cursor/limit. */
 export function filteredMoneyTotal(totals: MoneyFilteredTotal[] | undefined, tab: MoneyTab) {
@@ -20,12 +22,14 @@ export function filteredMoneyTotal(totals: MoneyFilteredTotal[] | undefined, tab
     due: sum.due + BigInt(row.totalMinor), paid: sum.paid + BigInt(row.confirmedMinor), remaining: sum.remaining + BigInt(row.remainingMinor),
   }), { count: 0, due: BigInt(0), paid: BigInt(0), remaining: BigInt(0) });
 }
-export function WideMoneyTable({ rows, totals, month, tab, cursor, reportsReady, forBill, action, source, extraReports = [], highlight, linkConfirm, status, billAction }: {
+export function WideMoneyTable({ rows, totals, month, tab, cursor, reportsReady, forBill, action, source, extraReports = [], highlight, linkConfirm, status, billAction, historyAction, leaseEnd }: {
   rows: MoneyMonthBill[]; totals?: MoneyFilteredTotal[]; month: string; tab: MoneyTab; cursor?: string; reportsReady: boolean;
   forBill: (bill: MoneyMonthBill) => MoneyMonthReport[];
   action: (report: MoneyMonthReport) => React.ReactNode;
   source: (bill: MoneyMonthBill, reports: MoneyMonthReport[]) => React.ReactNode;
   extraReports?: MoneyMonthReport[]; highlight?: string; linkConfirm?: boolean;
+  leaseEnd?: LeaseEndView;
+  historyAction?: (bill: MoneyMonthBill) => React.ReactNode;
   status: (bill: MoneyMonthBill) => React.ReactNode; billAction: (bill: MoneyMonthBill) => React.ReactNode;
 }) {
   const copy = moneyPageCopy("zh-TW"), total = filteredMoneyTotal(totals, tab);
@@ -34,6 +38,8 @@ export function WideMoneyTable({ rows, totals, month, tab, cursor, reportsReady,
     <thead><tr>{c.money.map((label, index) => <th key={label} scope="col" className={index > 0 && index < 6 ? "v3-wide-number" : undefined}>{label}</th>)}</tr></thead>
     <tbody>{rows.map(bill => {
       const items = forBill(bill), first = items[0];
+      const historyLink = historyAction?.(bill);
+      const cell = billActionCell(bill, !!first, reportsReady, leaseEnd, !!historyLink);
       const days = bill.remainingMinor !== undefined && BigInt(bill.remainingMinor) > BigInt(0) ? elapsedDays(bill.dueDate, bill.propertyToday) : null;
       const name = <><strong>{displaySampleName(bill.place)}</strong><small>{displaySampleName(bill.tenantName ?? "")}</small></>;
       return <tr key={bill.leaseId} id={`bill-${bill.leaseId}`} aria-current={highlight === bill.leaseId ? "true" : undefined} className={highlight === bill.leaseId ? "noti-highlight" : undefined}>
@@ -45,8 +51,8 @@ export function WideMoneyTable({ rows, totals, month, tab, cursor, reportsReady,
         <td className={`v3-wide-number${bill.status === "overdue" ? " v3-wide-overdue-days" : ""}`}>{days !== null && days > 0 ? c.days.replace("{n}", String(days)) : "—"}</td>
         <td>{status(bill) ?? (bill.status === "reported" && !reportsReady ? "—" : bill.status === "stopped" ? "—" : <WideStatus status={bill.status}>{copy[bill.status]}</WideStatus>)}</td>
         <td className="v3-wide-source">{source(bill, items)}</td>
-        <td className="v3-wide-action">{first ? action(first) : bill.leaseEnd && (bill.leaseEnd.canStop || bill.leaseEnd.stop || bill.leaseEnd.ended) ? (billAction(bill) ?? "—") : reportsReady && ["overdue", "due_today", "partial", "future"].includes(bill.status)
-          ? <span className="v3-money-turn"><RoleAvatar role="t" locale="zh-TW" decorative />{copy.waiting}</span> : "—"}</td>
+        <td className="v3-wide-action">{cell.wide === "report" ? action(first) : cell.wide === "lease" ? billAction(bill) ?? "—" : cell.wide === "waiting"
+          ? <span className="v3-money-turn"><RoleAvatar role="t" locale="zh-TW" decorative />{copy.waiting}</span> : cell.wide === "history" ? historyLink : "—"}</td>
       </tr>;
     })}{extraReports.map(report => <tr key={report.id}>
       <td><strong>{displaySampleName(report.place)}</strong><small>{displaySampleName(report.tenantName ?? "")}</small></td>
