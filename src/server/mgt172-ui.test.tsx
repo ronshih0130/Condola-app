@@ -1,0 +1,136 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
+import path from "node:path";
+import ts from "typescript";
+import { can } from "./perms";
+import type { Session } from "./types";
+import type { Mgt172Room, Mgt172Rooms } from "../components/v3/m/properties/room-rows";
+import { withoutMgt172HostEdits, MGT172_HOST_BASE } from "./mgt172-reviewed-edits";
+import { CreateInviteBanner } from "../components/v3/m/leases/create-invite-banner";
+import { LeaseInviteGuidance } from "../components/staff-invite/lease-guidance";
+
+const requireHere=createRequire(import.meta.url);
+function compile(file:string,mocks:Record<string,unknown>,source=readFileSync(file,"utf8")){
+  const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}}).outputText;
+  const exp:Record<string,unknown>={};
+  new Function("require","exports",code)((name:string)=>name in mocks?mocks[name]:name.startsWith(".")?requireHere(path.resolve(path.dirname(file),name)):requireHere(name),exp);
+  return exp;
+}
+const session={kind:"staff",role:"admin",orgId:"org",locale:"zh-TW"} as Session;
+const room=(id:string,extra:Partial<Mgt172Room>={}):Mgt172Room=>({id,label:id,place:"Synthetic "+id,leaseId:null,leaseStatus:null,rent:{amount:"1200000",currency:"TWD",status:null},...extra});
+const rows:Mgt172Room[]=[
+  room("A",{inviteAvailable:true}),
+  room("B",{invite:{state:"pending",name:"Pending",contactId:"ct",inviteId:"inv",invitedAt:"2026-12-07T00:00:00Z",maskedEmail:""}}),
+  room("C",{invite:{state:"joined",name:"Joined",contactId:"ct2"},tenantHref:"/m/tenants/ct2"}),
+  ...(["future","due_today","reported","overdue","paid"] as const).map((status,i)=>room("D"+i,{leaseId:"lease"+i,leaseStatus:"active",personName:"Tenant",tenantHref:"/m/tenants/t",rent:{amount:"1200000",currency:"TWD",status}})),
+];
+const renderRows=(data:Mgt172Rooms)=>{
+  const {Mgt172RoomRows}=compile("src/components/v3/m/properties/room-rows.tsx",{
+    "./room-invite-panel":{RoomInvitePanel:()=> <button data-testid="mgt172-room-invite-open">邀請租客</button>},
+  }) as typeof import("../components/v3/m/properties/room-rows");
+  return renderToStaticMarkup(<Mgt172RoomRows data={data} locale="zh-TW"/>);
+};
+
+test("MGT-172 AC1/3/4 row placement: one status and exactly two same-width places per row, current rent status words",()=>{
+  const html=renderRows({rows,manage:true,money:true,month:"12"});
+  assert.equal((html.match(/class="mgt172-room-place" data-testid="mgt172-lease-place"/g)??[]).length,rows.length);
+  assert.equal((html.match(/class="mgt172-room-place" data-testid="mgt172-tenant-place"/g)??[]).length,rows.length);
+  assert.equal((html.match(/data-testid="mgt172-room-status"/g)??[]).length,rows.length);
+  for(const word of ["已邀請・尚未加入","已加入・尚未建立租約","出租中","待出租","12 月租金","未到期","待繳","已回報・待確認","逾期未繳","已繳"])assert.ok(html.includes(word),word);
+  assert.match(html,/roomId=B&amp;tenantId=ct/);
+  assert.match(html,/roomId=C&amp;tenantId=ct2/);
+  assert.match(html,/href="\/m\/tenants\/ct2"/);
+  assert.doesNotMatch(html,/更多/);
+});
+
+test("MGT-172 CoS role rule: rent columns match existing stmt.view; no role expansion",()=>{
+  const {mgt172MoneyAllowed}=compile("src/server/mgt172-room-rows.ts",{"./perms":{can},"./room-invite":{},"./queries":{},"./b3-money-month":{},"./money-page":{},"./brand-v3":{},"./b3-lease-panel":{},"./org-country":{}}) as typeof import("./mgt172-room-rows");
+  for(const role of ["admin","manager","accountant","maintenance"] as const){
+    const allowed=mgt172MoneyAllowed({...session,role});
+    assert.equal(allowed,can(role,"stmt.view"));
+    const html=renderRows({rows,money:allowed,manage:role==="admin"||role==="manager",month:"12"});
+    assert.equal(html.includes('data-testid="mgt172-room-rent"'),allowed);
+    assert.equal(html.includes('data-testid="mgt172-room-rent-status"'),allowed);
+  }
+});
+
+test("MGT-172 AC2 actual panel has the approved fields and one send action",()=>{
+  (globalThis as {React?:typeof React}).React=React;
+  const {RoomInvitePanel}=compile("src/components/v3/m/properties/room-invite-panel.tsx",{
+    "next/navigation":{useRouter:()=>({refresh(){}})},
+    "../../../../server/mgt172-actions":{actionMgt172RoomInvite:()=>assert.fail("no submit during render")},
+  }) as typeof import("../components/v3/m/properties/room-invite-panel");
+  const markup=renderToStaticMarkup(<RoomInvitePanel targetId="fixture" place="Synthetic A" locale="zh-TW"/>);
+  for(const id of ["mgt172-room-invite-panel","mgt172-room-name","mgt172-room-phone","mgt172-room-email","mgt172-room-send"])assert.ok(markup.includes(id));
+  assert.match(markup,/邀請租客・Synthetic A/);
+  assert.match(markup,/送出邀請/);
+});
+
+test("MGT-172 AC7–9 approved banner copy and link button",()=>{
+  for(const [data,word] of [
+    [{state:"email",email:"a***@example.invalid"},"租約已建立。邀請已寄到 a***@example.invalid，租客點開即可加入並簽署。"],
+    [{state:"link",contactId:"contact"},"租約已建立。請複製連結，用 LINE 傳給租客。"],
+    [{state:"notified"},"租約已建立，已通知租客簽署。"],
+  ] as const){
+    const html=renderToStaticMarkup(<CreateInviteBanner data={data} leaseId="lease" locale="zh-TW"/>);
+    assert.ok(html.includes(word));assert.equal(html.includes("mgt172-banner-copy"),data.state==="link");
+  }
+});
+
+// Spec-Change: MGT-172 — strict, exact source reversals against the user's base SHA.
+test("MGT-172 host OFF byte pin to cd3708b2; guidance retires only ON",()=>{
+  for(const file of ["src/app/m/leases/[id]/page.tsx","src/app/m/leases/new/page.tsx","src/app/m/rooms/[roomId]/invite/[[...view]]/page.tsx","src/app/m/units/[unitId]/invite/[[...view]]/page.tsx","src/app/m/units/[unitId]/room-invites/page.tsx","src/app/m/units/room/[id]/page.tsx","src/app/m/units/whole/[id]/page.tsx","src/components/v3/m/properties/page.tsx"]){
+    assert.equal(withoutMgt172HostEdits(file,readFileSync(file,"utf8")),execFileSync("git",["show",`${MGT172_HOST_BASE}:${file}`],{encoding:"utf8"}));
+  }
+  for(const roomId of [undefined,"room"]){
+    const props={locale:"zh-TW" as const,leaseId:null,roomId};
+    assert.equal(renderToStaticMarkup(<LeaseInviteGuidance {...props}/>),renderToStaticMarkup(<LeaseInviteGuidance {...props} roomInviteOn={false}/>));
+    assert.match(renderToStaticMarkup(<LeaseInviteGuidance {...props}/>),/尚未建立租約/);
+    assert.doesNotMatch(renderToStaticMarkup(<LeaseInviteGuidance {...props} roomInviteOn/>),/尚未建立租約/);
+  }
+});
+
+test("MGT-172 read adapter OFF omits the entire projection before property or money reads",async()=>{
+  const {readMgt172RoomRows}=compile("src/server/mgt172-room-rows.ts",{
+    "./room-invite":{roomInviteEnabledForOrg:async()=>false},
+    "./b017-custom-role-governance":{guardEffectiveSession:()=>assert.fail("OFF authority read")},
+    "./org-country":{loadOrgCountry:()=>assert.fail("OFF country read")},
+    "./queries":{rentRoll:()=>assert.fail("OFF rent read")},
+    "./db":{tx:()=>assert.fail("OFF property read")},
+  }) as typeof import("./mgt172-room-rows");
+  const data={archived:false} as Parameters<typeof readMgt172RoomRows>[1];
+  assert.equal(await readMgt172RoomRows(session,data,{} as Parameters<typeof readMgt172RoomRows>[2]),undefined);
+});
+
+test("MGT-172 AC6 approved step-8 selection (not mounted until create has reviewed signing input)",async()=>{
+  const {mgt172Step8Sentence}=await import("../i18n/lanes/brand-v3-mgt172");
+  assert.equal(mgt172Step8Sentence("zh-TW",{joined:false,hasEmail:true}),"建立後，系統會寄邀請給租客，租客點開即可加入並簽署。");
+  assert.equal(mgt172Step8Sentence("zh-TW",{joined:false,hasEmail:false}),"建立後，請在租約頁複製連結，用 LINE 傳給租客。");
+  for(const hasEmail of [true,false])assert.equal(mgt172Step8Sentence("zh-TW",{joined:true,hasEmail}),"建立後，系統會通知租客簽署。");
+});
+
+test("MGT-172 panel action uses scoped portal writer and distinguishes queued email from a link",async()=>{
+  const calls:unknown[]=[];
+  const {actionMgt172RoomInvite}=compile("src/server/mgt172-actions.ts",{
+    "next/headers":{headers:async()=>new Headers({host:"localhost:43163"})},
+    "next/navigation":{notFound:()=>assert.fail("unexpected 404")},
+    "./session":{getSession:async()=>session},
+    "./consent-gate":{requireCurrentConsent:async()=>{}},
+    "./room-invite":{roomInviteEnabledForOrg:async()=>true},
+    "./brand-v3":{brandV3EnabledForOrg:async()=>true},
+    "./b017-custom-role-governance":{guardEffectiveSession:async(s:Session)=>s},
+    "./portal-invite":{issuePortalInvite:async(s:Session,input:unknown)=>{assert.equal(s,session);calls.push(input);return {activated:false,name:"Synthetic",url:"https://example.invalid/link"};}},
+  }) as typeof import("./mgt172-actions");
+  for(const email of ["","fixture@example.invalid"]){
+    const f=new FormData();
+    f.set("targetId","fixture-room");f.set("tenantName","Synthetic");f.set("tenantPhone","0912000001");f.set("tenantPhoneCountry","+886");f.set("tenantEmail",email);
+    const outcome=await actionMgt172RoomInvite(f);
+    assert.equal(outcome.state,email?"queued":"link");
+    assert.deepEqual(calls.at(-1),{kind:"tenant",contactId:"",pageId:"fixture-room",targetId:"fixture-room",roomContact:{name:"Synthetic",phone:"+886912000001",email}});
+  }
+});

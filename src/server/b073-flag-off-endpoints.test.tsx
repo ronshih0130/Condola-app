@@ -1,3 +1,4 @@
+import { withoutMgt172HostEdits } from "./mgt172-reviewed-edits";
 import { withoutCopyC2Edits } from "./copy-limits-reviewed-edits";
 import { FlowError } from "./errors";
 import { withoutPaperOwnerUi } from "./b001-s3-paper-ui-reviewed-edits";
@@ -1724,7 +1725,7 @@ test("Round 33 deposit page registry: OFF or failed lookup precedes params, auth
   const previous = execFileSync("git", ["show", `${DEPOSIT_UI_BASE}:src/app/m/leases/[id]/page.tsx`], { encoding: "utf8" });
   assert.doesNotMatch(previous, /\/deposit\x60/);
   // Spec-Change: copy audit Ruling 3, Z2, Z9
-  const current = withoutCopyC2Edits("src/app/m/leases/[id]/page.tsx", read("src/app/m/leases/[id]/page.tsx"));
+  const current = withoutCopyC2Edits("src/app/m/leases/[id]/page.tsx", withoutMgt172HostEdits("src/app/m/leases/[id]/page.tsx",read("src/app/m/leases/[id]/page.tsx")));
   const entry = current.match(/^      \{depositEntry && <Link[^\n]+\n/m)?.[0];
   const gate = current.match(/^  \/\/ MGT-110-AC8:[^\n]+\n  const depositEntry =[^;]+;\n/m)?.[0];
   assert.ok(entry && gate, "only the conditional entry and its gate are added");
@@ -3055,4 +3056,31 @@ test("MGT-170 C3 electricity registration page renders the deducted status from 
   assert.equal(html.includes("Synthetic board"),status==="approved");
   assert.equal(html.includes('data-testid="synthetic-confirm"'),status==="approved");
  }
+});
+
+// Spec-Change: MGT-172 UI actions join the flag-OFF inventory. No form reads or business calls.
+test("MGT-172 UI actions are 404 with room invite OFF",async()=>{
+  const {can}=await import("./perms");
+  for (const action of ["actionMgt172RoomInvite","actionMgt172RetryMail"] as const) for (const failed of [false,true]) {
+    const calls:string[]=[];
+    const {roomInviteEnabledForOrg}=compile(read("src/server/room-invite.ts"),name=>{
+      if(name==="./db")return {query:async()=>{calls.push("flag");if(failed)throw new Error("flag unavailable");return {rows:[{enabled:false}]};}};
+      if(name==="./portal-tenant-gate")return {roomInviteFlagSql:()=>"false"};
+      return {};
+    }) as typeof import("./room-invite");
+    const mod=compile(read("src/server/mgt172-actions.ts"), name=>{
+      if(name==="next/navigation")return {notFound:()=>{throw new Error("NEXT_NOT_FOUND");}};
+      if(name==="./consent-gate")return {requireCurrentConsent:async()=>{calls.push("consent");}};
+      if(name==="./session")return {getSession:async()=>{calls.push("session");return {kind:"staff",role:"admin",orgId:ORG};}};
+      if(name==="./perms")return {can};
+      if(name==="./room-invite")return {roomInviteEnabledForOrg};
+      if(name==="./b017-custom-role-governance")return {guardEffectiveSession:()=>assert.fail("OFF guard")};
+      if(name==="./portal-invite")return {issuePortalInvite:()=>assert.fail("OFF issue")};
+      if(name==="./esign/create-signing-state")return {retryCreateSigningMail:()=>assert.fail("OFF retry")};
+      return {};
+    }) as typeof import("./mgt172-actions");
+    const input=new Proxy(new FormData(),{get(){assert.fail("OFF form read");}});
+    await assert.rejects(()=>mod[action](input),/NEXT_NOT_FOUND/);
+    assert.deepEqual(calls,["consent","session","flag"]);
+  }
 });

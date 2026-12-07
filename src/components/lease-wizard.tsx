@@ -64,6 +64,7 @@ export function LeaseWizard({
   billingEnabled = false,
   renewal,
   initialRoomId,
+  initialTenantId,
 }: {
   rooms: RoomOption[];
   tenants: TenantOption[];
@@ -73,6 +74,7 @@ export function LeaseWizard({
   billingEnabled?: boolean;
   renewal?: LeaseWizardRenewal;
   initialRoomId?: string;
+  initialTenantId?: string;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -110,13 +112,14 @@ export function LeaseWizard({
   const initialRoom = rooms.find(item => item.id === initialRoomId) ?? null;
   const [roomId, setRoomId] = useState(initialRoom?.id ?? "");
   const [space, setSpace] = useState<RoomOption | null>(initialRoom);
-  const [tenantMode, setTenantMode] = useState<"new" | "existing">("new");
-  const [tenantContactId, setTenantContactId] = useState("");
-  const [tenantQuery, setTenantQuery] = useState("");
-  const [tenant, setTenant] = useState("");
+  const initialTenant = initialRoom ? tenants.find(item => item.id === initialTenantId) : undefined;
+  const [tenantMode, setTenantMode] = useState<"new" | "existing">(initialTenant ? "existing" : "new");
+  const [tenantContactId, setTenantContactId] = useState(initialTenant?.id ?? "");
+  const [tenantQuery, setTenantQuery] = useState(initialTenant?.name ?? "");
+  const [tenant, setTenant] = useState(initialTenant?.name ?? "");
   const [tenantEmail, setTenantEmail] = useState("");
   const [duplicateTenant, setDuplicateTenant] = useState<TenantOption | null>(null);
-  const [phone, setPhone] = useState("");
+  const [phone, setPhone] = useState(initialTenant?.phone ?? "");
   const [phoneCode, setPhoneCode] = useState(callingCode);
   const [lineId, setLineId] = useState("");
   const [rent, setRent] = useState("");

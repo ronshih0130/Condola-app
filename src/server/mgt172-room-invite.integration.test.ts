@@ -15,6 +15,7 @@ import { createLease,type LeaseInput } from "./domain";
 import { buildStoredConsent } from "./consent";
 import { useEmailBinding as setEmailBinding } from "./mail";
 import { readCreateSigningDelivery,readInviteFailureTurns,retryCreateSigningMail } from "./esign/create-signing-state";
+import { todayMineRows, todayRowHref } from "../lib/b3-today";
 import { sendSigning3 } from "./esign/send3";
 import { esignFlowV3 } from "./esign/v3";
 import { prepareInvitationMail } from "./b129-invitation-mail";
@@ -261,6 +262,24 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
         roomContact:{name:"Synthetic fixture",phone:"0912000001",email:""}},origin);
       assert.equal(created.activated,false);
       if(!created.activated){assert.equal(created.email,"");assert.ok(created.url.includes("/accept/"));}
+    });
+    // MGT-172 UI round AC2/AC5: exactly the panel writer's new-contact shape,
+    // followed by the wizard handover. No link or token in the assertions.
+    await t.test("UI panel-shaped room invite creates a contact and is handed over without a second invitation",async()=>{
+      const space=await target(true);
+      const issued=await issuePortalInvite(staff,{kind:"tenant",contactId:"",pageId:space.id,targetId:space.id,
+        roomContact:{name:"Synthetic panel fixture",phone:"+886912000002",email:""}},origin);
+      assert.equal(issued.activated,false);
+      const before=await readRoomInviteState(staff,space.id);
+      const pending=before?.find(row=>row.state==="pending"&&row.contactId===issued.contactId);
+      assert.ok(pending?.state==="pending");
+      const made=await createLease(staff,{...await input(space.id,issued.contactId),signing:undefined});
+      const handed=await invitation(issued.contactId);
+      assert.equal(handed.id,pending.inviteId);
+      assert.equal(handed.lease_id,made.leaseId);
+      assert.equal(handed.target_room_id,null);
+      assert.equal((await query("SELECT count(*)::int AS n FROM invitations WHERE org_id=$1 AND contact_id=$2",[ORG_ID,issued.contactId])).rows[0].n,1);
+      assert.ok((await leaseInviteCardsV3(staff,made.leaseId))?.some(card=>card.data.state==="pending"&&card.data.inviteId===pending.inviteId));
     });
     await t.test("AC2 web + LINE accepts room and whole_unit targets, remembers target, creates no lease membership",async()=>{
       for(const room of [true,false]) for(const via of ["web","line"] as const){
@@ -750,6 +769,11 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
       assert.ok((await leaseInviteCardsV3(staff,made.leaseId))?.some(c=>c.data.state==="pending"&&c.data.delivery==="rejected"));
       const turns=await readInviteFailureTurns(staff);
       assert.ok(turns.state==="ready"&&turns.rows.some(r=>r.invitationId===i.id));
+      const off={state:"off"} as const;
+      const row=todayMineRows({payments:off,rentals:off,overdue:off,roomUnits:{},inviteFailures:turns})
+        .find(row=>row.type==="inviteFailure"&&row.row.invitationId===i.id);
+      assert.ok(row);
+      assert.equal(todayRowHref(row,{}),`/m/leases/${made.leaseId}#tenant-invite`);
       await createLease(staff,data);assert.equal(attempts,before+1);
       reject=false;
       const requestId=randomUUID();

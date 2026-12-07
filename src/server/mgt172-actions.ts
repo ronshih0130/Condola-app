@@ -1,0 +1,56 @@
+"use server";
+
+import { headers } from "next/headers";
+import { notFound } from "next/navigation";
+import { requireCurrentConsent } from "./consent-gate";
+import { getSession } from "./session";
+import { roomInviteEnabledForOrg } from "./room-invite";
+import { guardEffectiveSession } from "./b017-custom-role-governance";
+import { brandV3EnabledForOrg } from "./brand-v3";
+import { can } from "./perms";
+import { issuePortalInvite } from "./portal-invite";
+import { normalizePhone } from "./lease-rules";
+import { FlowError } from "./errors";
+import { retryCreateSigningMail } from "./esign/create-signing-state";
+
+// Spec-Change: MGT-172. Consent/session and flag precede all form fields.
+async function admitted() {
+  const session = await getSession();
+  if (session.kind !== "staff" || !["admin", "manager"].includes(session.role ?? "") ||
+      !can(session, "leases.edit") || !await roomInviteEnabledForOrg(session.orgId) || !await brandV3EnabledForOrg(session.orgId)) notFound();
+  return guardEffectiveSession(session, "leases.edit");
+}
+
+export async function actionMgt172RoomInvite(form: FormData) {
+  await requireCurrentConsent();
+  const session = await admitted();
+  const targetId = String(form.get("targetId") ?? "");
+  const email = String(form.get("tenantEmail") ?? "").trim();
+  const phone = normalizePhone(String(form.get("tenantPhone") ?? ""), String(form.get("tenantPhoneCountry") ?? "+886"));
+  try {
+    const h = await headers();
+    const host = h.get("x-forwarded-host") || h.get("host") || "";
+    const proto = h.get("x-forwarded-proto") || (host.startsWith("localhost") || host.startsWith("127.") ? "http" : "https");
+    const origin = host ? `${proto}://${host}` : "";
+    if (!phone) throw new FlowError("errors.required");
+    const issued = await issuePortalInvite(session, { kind: "tenant", contactId: "", pageId: targetId, targetId,
+      roomContact: {name: String(form.get("tenantName") ?? ""), phone, email} }, origin);
+    if (issued.activated) return { state: "joined" as const };
+    // issuePortalInvite queues the existing notification; it does not attest provider acceptance.
+    // Never render the sent-email toast merely because an invitation row was committed.
+    return email ? { state: "queued" as const } : { state: "link" as const, url: issued.url, name: issued.name };
+  } catch (error) {
+    return { state: "error" as const, error: error instanceof FlowError ? error.key : "errors.generic" };
+  }
+}
+
+export async function actionMgt172RetryMail(form: FormData) {
+  await requireCurrentConsent();
+  const session = await admitted();
+  try {
+    const state = await retryCreateSigningMail(session, { invitationId: String(form.get("invitationId") ?? ""), requestId: String(form.get("requestId") ?? "") });
+    return { state };
+  } catch {
+    return { state: null };
+  }
+}

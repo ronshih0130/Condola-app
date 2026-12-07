@@ -1,3 +1,4 @@
+import { Mgt172RoomRows, type Mgt172Rooms } from "./room-rows";
 import { ManagerStatusTag } from "../status-tag";
 import React from "react";
 import Link from "next/link";
@@ -19,11 +20,11 @@ export function PropertyLoading({locale}:{locale:Locale}) {
     <p role="status">{c.loading}</p><div className="v3-property-skeleton" aria-hidden="true" />
   </section>;
 }
-export function PropertyView({data,locale,id,invites=[],legacy,query={},auditHistory,archiveEntries,settingsLinks=[],settingsTitle}:{
+export function PropertyView({data,locale,id,invites=[],legacy,query={},auditHistory,archiveEntries,settingsLinks=[],settingsTitle,roomRows}:{
   data:PropertyResult | {state:"forbidden"};locale:Locale;id:string;invites?:{rowId:string;href:string}[];
   archiveEntries?:Record<string,React.ReactNode>;legacy?:LegacyPropertyControls;query?:PropertyQuery;auditHistory?:React.ReactNode;
   /** R2-PROP 物件設定 rows that exist today (B-135(b): 金流設定 behind its flag). */
-  settingsLinks?:{href:string;label:string}[];settingsTitle?:string;
+  settingsLinks?:{href:string;label:string}[];settingsTitle?:string;roomRows?:Mgt172Rooms;
 }) {
   const c=propertyCopy(locale);
   const t=makeT(locale);
@@ -49,7 +50,11 @@ export function PropertyView({data,locale,id,invites=[],legacy,query={},auditHis
         {archiveEntries ? archiveEntries[unit.id] : <ArchiveEntry refValue={{kind:"unit",id:unit.id}} locale={locale} />}
       </div>)}
     </div>}
-    {!data.rows.length ? <div className="v3-property-card v3-property-empty"><EmptyState id="UNIT" locale={locale} /></div> : <>
+    {roomRows && data.rows.length ? <>
+      {/* eslint-disable-next-line @next/next/no-css-tags */}
+      <link rel="stylesheet" href="/brand/v3/invite-card.css"/>
+      <Mgt172RoomRows data={roomRows} locale={locale}/>
+    </> : !data.rows.length ? <div className="v3-property-card v3-property-empty"><EmptyState id="UNIT" locale={locale} /></div> : <>
       <div className="v3-property-card"><table className="v3-property-table">
         <thead><tr><th scope="col">{c.room}</th><th scope="col">{c.type}</th><th scope="col">{c.status}</th><th scope="col">{c.pending}</th>
           {data.canInvite && invites.length>0 && <th scope="col">{c.invite}</th>}</tr></thead>

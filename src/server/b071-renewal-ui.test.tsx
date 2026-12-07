@@ -1,3 +1,4 @@
+import { withoutMgt172HostEdits } from "./mgt172-reviewed-edits";
 import { withoutCopyC2Edits } from "./copy-limits-reviewed-edits";
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -119,7 +120,7 @@ test('B-071 §6 real parent layout + page composition: renewal route isolated be
 test('B-071 host edits are exact, once each, and restore c22020a6 (page, layout, lease page)', () => {
   for (const file of Object.keys(B071_HOST_EDITS)) {
     // Spec-Change: copy audit Ruling 3, Z2, Z9
-    const current = withoutCopyC2Edits(file, read(file));
+    const current = withoutCopyC2Edits(file, withoutMgt172HostEdits(file,read(file)));
     assert.equal(withoutB071HostEdits(file, current), base(file), file);
     for (const [, added] of B071_HOST_EDITS[file]) {
       assert.throws(() => withoutB071HostEdits(file, current.replace(added, '')), /exactly once/);
@@ -128,7 +129,7 @@ test('B-071 host edits are exact, once each, and restore c22020a6 (page, layout,
   }
   assert.deepEqual(Object.keys(B071_HOST_EDITS).sort(), [LAYOUT, LEASE_PAGE, PAGE].sort());
   // Spec-Change: UX review 12/07 (e), MGT-171-AC3 room-scoped wizard handoff. Only these two host edits are allowed.
-  const ordinary = read('src/app/m/leases/new/page.tsx');
+  const ordinary = withoutMgt172HostEdits("src/app/m/leases/new/page.tsx", read("src/app/m/leases/new/page.tsx"));
   assert.equal(ordinary, base('src/app/m/leases/new/page.tsx')
     .replace('Promise<{ error?: string }>', 'Promise<{ error?: string; roomId?: string }>')
     .replace('rooms={rooms}', 'rooms={rooms}\n        initialRoomId={params.roomId}'));
@@ -601,4 +602,17 @@ test('UX 12/07: confirmation displays the agreed dates, term, due day and langua
   for (const [label, value] of [['起租日', '2026年12月16日'], ['到期日', '2027年12月15日'], ['租期（月）', '12'], ['每月繳租日', '5'], ['合約範本語言', '繁體中文']]) {
     assert.ok(out.includes(`<td>${label}</td><td>${value}</td>`), label);
   }
+});
+
+// Spec-Change: MGT-172 AC3/AC4. Existing options only; omitted prefill keeps the existing SSR pin.
+test("MGT-172 wizard preselects admitted room and existing tenant",()=>{
+  (globalThis as {React?:typeof React}).React=React;
+  const Wizard=compile(read("src/components/lease-wizard.tsx"),wizardMocks([]),"src/components").LeaseWizard as React.FC<Record<string,unknown>>;
+  const props={rooms:[{id:"room-1",label:"A",unitLabel:"2F",propertyName:"Synthetic",currency:"TWD",baseRentMinor:1200000,unitRooms:[],leases:[]}],
+    tenants:[{id:"contact-1",name:"Synthetic",email:null,phone:null}],firmLocale:"zh-TW"};
+  const out=renderToStaticMarkup(<Wizard {...props} initialRoomId="room-1" initialTenantId="contact-1"/>);
+  assert.match(out,/name="tenantMode" value="contact-1"/);
+  assert.match(out,/name="roomId" value="room-1"/);
+  const invalid=renderToStaticMarkup(<Wizard {...props} initialRoomId="not-listed" initialTenantId="contact-1"/>);
+  assert.match(invalid,/name="tenantMode" value="new"/);
 });

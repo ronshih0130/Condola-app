@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import * as i18n from "../i18n";
 import * as copy from "../i18n/lanes/brand-v3";
+import * as mgt172 from "../i18n/lanes/brand-v3-mgt172";
 import * as mgt169 from "../i18n/lanes/brand-v3-mgt169";
 import * as paths from "./b169-paths";
 import * as model from "../lib/b3-today";
@@ -53,7 +54,7 @@ const today = compile(source("src/components/v3/m/today/today.tsx"), {
   // B-077: the snooze controls render only with turns.snoozes, which these fixtures never set.
   "./snooze": { SnoozeControl: () => null, SnoozedList: () => null, SnoozeProvider: ({ children }: { children: React.ReactNode }) => children },
   // MGT-169-AC5 (harness only, no assertion changed): the no-bill block renders only with monthly.noBills.
-  "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "../../../../server/b169-paths": paths,
+  "../../../../i18n/lanes/brand-v3-mgt172": mgt172, "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "../../../../server/b169-paths": paths,
 });
 const TodayPage = today.TodayPage as typeof import("../components/v3/m/today/today").TodayPage;
 const render = (turns: TodayTurns, extra: Partial<Parameters<typeof TodayPage>[0]> = {}) =>
@@ -365,4 +366,19 @@ test("MGT-172 Today staff without leases.edit keeps the same turns when room inv
   assert.equal("inviteFailures" in actual,false);
   assert.equal(actual.repairs?.state,"ready");
   assert.equal(actual.payments.state,"ready");
+});
+
+// Spec-Change: MGT-172 — absent/OFF source remains byte-identical, ON adds only the failure row.
+test("MGT-172 AC10 Today failure row and optional source parity", () => {
+  const base: TodayTurns={payments:off,rentals:off,overdue:off,roomUnits:{}};
+  assert.equal(render({...base,inviteFailures:off}),render(base));
+  const failure={invitationId:"fixture-invite",leaseId:"fixture-lease",name:"張家豪",failedAt:"2026-11-16T01:00:00Z",kind:"invite_send_failed" as const};
+  const ready={...base,inviteFailures:{state:"ready" as const,rows:[failure]}};
+  const overview=model.todayOverview(ready);
+  assert.equal(overview.state,"ready");
+  if(overview.state==="ready") assert.equal(overview.mineCount,1);
+  const html=render(ready);
+  assert.match(html,/data-testid="mgt172-today-invite-failure"/);
+  assert.match(html,/邀請寄送失敗・張家豪/);
+  assert.match(html,/\/m\/leases\/fixture-lease#tenant-invite/);
 });

@@ -1,0 +1,67 @@
+"use client";
+import React, { useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { makeT, type Locale } from "../../../../i18n";
+import { mgt172Copy } from "../../../../i18n/lanes/brand-v3-mgt172";
+import { staffInviteCopy } from "../../../../i18n/staff-invite";
+import { errorText } from "../../../../i18n/errors";
+import { PhoneField } from "../../../phone-field";
+import { Button } from "../../kit/button";
+import { actionMgt172RoomInvite } from "../../../../server/mgt172-actions";
+import { startPortalCopy } from "../../../../lib/portal-copy";
+import { inviteQrSvg } from "../../../../lib/staff-invite-qr";
+
+export function RoomInvitePanel({ targetId, place, locale, callingCode = "+886" }: {
+  targetId: string; place: string; locale: Locale; callingCode?: string;
+}) {
+  const c = mgt172Copy(locale), t = makeT(locale), invite = staffInviteCopy(locale);
+  const router = useRouter();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const busy = useRef(false);
+  const [pending, setPending] = useState(false), [error, setError] = useState("");
+  const [code, setCode] = useState(callingCode);
+  const [result, setResult] = useState<{url:string;name:string} | null>(null);
+  const [copied, setCopied] = useState(false), [qr, setQr] = useState(false), [copyFailed,setCopyFailed]=useState(false);
+  function close() { dialog.current?.close(); trigger.current?.focus(); setResult(null); setCopied(false); setQr(false); setCopyFailed(false); setError(""); router.refresh(); }
+  return <>
+    <button ref={trigger} className="btn o" type="button" data-testid="mgt172-room-invite-open" onClick={() => dialog.current?.showModal()}>{invite.text("invite")}</button>
+    <dialog ref={dialog} className="v3-invite-dialog mgt172-invite-dialog" aria-label={invite.text("title", {place})}
+      data-testid="mgt172-room-invite-panel" onCancel={event => {event.preventDefault(); if (!busy.current) close();}}>
+      {result ? <>
+        <h2 data-testid="mgt172-invite-created">{c.inviteCreated}</h2>
+        <p>{c.linkSentence.replace("{name}", result.name)}</p>
+        <Button variant="outline" data-testid="mgt172-room-copy" onClick={() => void startPortalCopy(Promise.resolve(result.url), navigator.clipboard ?? {}).then(outcome => {setCopied(outcome.ok);setCopyFailed(!outcome.ok);})}>{copied ? c.copied : invite.text("copy")}</Button>
+        {copyFailed && <input className="inp" readOnly value={result.url} aria-label={invite.text("copy")} onFocus={event=>event.currentTarget.select()} data-testid="mgt172-room-copy-fallback"/>}
+        <Button variant="text" data-testid="mgt172-room-qr" onClick={() => setQr(!qr)}>{c.qrCode}</Button>
+        {qr && <div className="v3-invite-qr" data-testid="mgt172-room-qr-image" dangerouslySetInnerHTML={{__html:inviteQrSvg(result.url)}} />}
+        <Button data-testid="mgt172-room-done" onClick={close}>{t("s_7ec846c")}</Button>
+      </> : <>
+        <h2>{invite.text("title", {place})}</h2>
+        <form data-testid="mgt172-room-invite-form" onSubmit={async event => {
+          event.preventDefault();
+          if (busy.current) return;
+          busy.current = true; setPending(true); setError("");
+          try {
+            const next = await actionMgt172RoomInvite(new FormData(event.currentTarget));
+            if (next.state === "error") setError(errorText(t,next.error));
+            else if (next.state === "link") setResult(next);
+            else close();
+          } catch { setError(errorText(t,"errors.generic")); }
+          finally { busy.current = false; setPending(false); }
+        }}>
+          <input type="hidden" name="targetId" value={targetId} />
+          <label className="f" htmlFor={`mgt172-name-${targetId}`}>{t("s_0c5acea")}</label>
+          <input id={`mgt172-name-${targetId}`} className="inp" name="tenantName" required data-testid="mgt172-room-name"/>
+          <label className="f">{t("s_522cf12")}</label>
+          <PhoneField name="tenantPhone" testId="mgt172-room-phone" callingCode={code} onCallingCode={setCode} />
+          <label className="f" htmlFor={`mgt172-email-${targetId}`}>Email</label>
+          <input id={`mgt172-email-${targetId}`} type="email" className="inp" name="tenantEmail" data-testid="mgt172-room-email"/>
+          {error && <p role="alert" data-testid="mgt172-room-error">{error}</p>}
+          <Button type="submit" busy={pending} block data-testid="mgt172-room-send">{c.sendInvite}</Button>
+          <Button variant="text" disabled={pending} onClick={close} data-testid="mgt172-room-cancel">{t("s_d94a8ea")}</Button>
+        </form>
+      </>}
+    </dialog>
+  </>;
+}

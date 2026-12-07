@@ -38,3 +38,33 @@ html[data-brand="v2"][data-brand-v3] .v3-property-skeleton { min-height:100px; b
 html[data-brand="v2"][data-brand-v3] .v3-property-settings { padding:16px 24px; display:grid; gap:4px; }
 html[data-brand="v2"][data-brand-v3] .v3-property-settings h3 { margin:0 0 4px; }
 html[data-brand="v2"][data-brand-v3] .v3-property-settings-row { display:flex; align-items:center; justify-content:space-between; min-height:44px; color:var(--c-text); text-decoration:none; border-top:1px solid var(--c-border); }
+
+/* MGT-172 R40: fixed lease and tenant places on every row. */
+html[data-brand="v2"][data-brand-v3] .mgt172-room-grid {
+  display:grid; grid-template-columns:minmax(0,.55fr) minmax(0,1.4fr) minmax(0,1fr); gap:12px;
+  align-items:center; padding:16px; border-bottom:1px solid var(--c-divider);
+}
+html[data-brand="v2"][data-brand-v3] .mgt172-room-grid[data-money="true"] {grid-template-columns:minmax(0,.55fr) minmax(0,1.4fr) minmax(0,1fr) 7rem 8rem;}
+html[data-brand="v2"][data-brand-v3] .mgt172-room-grid[data-manage="true"] {grid-template-columns:minmax(0,.55fr) minmax(0,1.4fr) minmax(0,1fr) 7rem 7rem;}
+html[data-brand="v2"][data-brand-v3] .mgt172-room-grid[data-money="true"][data-manage="true"] {grid-template-columns:minmax(0,.55fr) minmax(0,1.4fr) minmax(0,1fr) 7rem 8rem 7rem 7rem;}
+html[data-brand="v2"][data-brand-v3] .mgt172-room-state {display:flex;flex-direction:column;align-items:flex-start;gap:4px;}
+html[data-brand="v2"][data-brand-v3] .mgt172-room-place {width:100%;text-align:center;}
+html[data-brand="v2"][data-brand-v3] .mgt172-room-place .btn {width:100%;white-space:nowrap;}
+html[data-brand="v2"][data-brand-v3] .mgt172-rent {text-align:right;}
+html[data-brand="v2"][data-brand-v3] .mgt172-month-status[data-tone="info"] {color:var(--c-info);}
+html[data-brand="v2"][data-brand-v3] .mgt172-month-status[data-tone="warn"] {color:var(--c-warning);}
+html[data-brand="v2"][data-brand-v3] .mgt172-month-status[data-tone="danger"] {color:var(--c-danger);}
+html[data-brand="v2"][data-brand-v3] .mgt172-month-status[data-tone="ok"] {color:var(--c-success);}
+@media(max-width:760px) {
+  html[data-brand="v2"][data-brand-v3] .mgt172-room-grid[data-manage] {grid-template-columns:repeat(2,minmax(0,1fr));}
+  html[data-brand="v2"][data-brand-v3] .mgt172-room-grid[data-money="true"][data-manage="true"] {grid-template-columns:repeat(2,minmax(0,1fr));}
+  html[data-brand="v2"][data-brand-v3] .mgt172-room-header,html[data-brand="v2"][data-brand-v3] .mgt172-month-status {display:none;}
+  html[data-brand="v2"][data-brand-v3] .mgt172-rent {grid-column:2;}
+  html[data-brand="v2"][data-brand-v3] .mgt172-room-state {align-items:flex-end;}
+  html[data-brand="v2"][data-brand-v3] .mgt172-room-grid[data-money="false"] .mgt172-room-person {grid-column:1/-1;}
+  html[data-brand="v2"][data-brand-v3] .v3-invite-dialog.mgt172-invite-dialog {inset:auto 0 0;width:100%;margin:0;border-radius:var(--r-lg) var(--r-lg) 0 0;}
+}
+
+html[data-brand="v2"][data-brand-v3] .mgt172-rooms > h2 {padding:16px 16px 0;}
+html[data-brand="v2"][data-brand-v3] .mgt172-room-place > a:not(.btn) {text-decoration:underline;}
+html[data-brand="v2"][data-brand-v3] .mgt172-invite-dialog form {display:grid;gap:8px;}
