@@ -22,6 +22,11 @@ export function buildLiffUrl(input: { liffId: string; portal: LinePersona; orgId
  if (input.next !== undefined) params.set("next", input.next);
  return `https://liff.line.me/${input.liffId}?${params}`;
 }
+/** The outside-LINE card may reuse this URL builder; it must not mint or redeem on render. */
+export function buildLiffHandoffUrl(liffId: string, code: string) {
+ if (!LIFF_ID.test(liffId) || !/^[A-Za-z0-9_-]{43}$/.test(code)) rejectLine(400, "invalid_request");
+ return `https://liff.line.me/${liffId}?${new URLSearchParams({ handoff: code })}`;
+}
 export function buildLiffFlowPath(persona: LinePersona, flow: string, mode: LiffMode = "unified") {
  if (!LINE_PERSONAS.includes(persona) || !/^[\w-]{43}$/.test(flow)) rejectLine(400, "invalid_request");
  return mode === "unified" ? `/liff?${new URLSearchParams({ portal: persona, flow })}` : `${liffPath(persona)}?flow=${encodeURIComponent(flow)}`;
@@ -45,7 +50,7 @@ export async function linePushEntryOn(c: Client, orgId: string, persona: LinePer
  return { mode: "unified" as const, liffId: row?.channelId === channelId && LIFF_ID.test(row.liffId ?? "") ? row.liffId : null };
 }
 export const LINE_REDIRECT_KEYS = ["code", "state", "liffClientId", "liffRedirectUri", "error", "error_description", "friendship_status_changed"] as const;
-export type LiffSelectors = { kind: "bare" } | { kind: "persona"; portal: LinePersona } | { kind: "flow"; portal: LinePersona; flow: string }
+export type LiffSelectors = { kind: "handoff"; handoff: string } | { kind: "bare" } | { kind: "persona"; portal: LinePersona } | { kind: "flow"; portal: LinePersona; flow: string }
  | { kind: "portal"; portal: LinePersona; org: string; next?: string; mode?: "manage" };
 /** Parse restored app parameters once, only AFTER SDK init. SDK keys are not routing authority. */
 export function parseLiffSelectors(query: string, alias?: LinePersona): LiffSelectors {
@@ -53,9 +58,15 @@ export function parseLiffSelectors(query: string, alias?: LinePersona): LiffSele
  const params = new URLSearchParams(query);
  for (const key of params.keys()) {
   if (key.startsWith("liff.") || LINE_REDIRECT_KEYS.some(redirectKey => redirectKey === key)) continue;
-  if (!["portal", "org", "next", "flow", "mode"].includes(key) || params.getAll(key).length !== 1) rejectLine(400, "invalid_request");
+  if (!["portal", "org", "next", "flow", "mode", "handoff"].includes(key) || params.getAll(key).length !== 1) rejectLine(400, "invalid_request");
  }
  if (params.has("liff.state")) rejectLine(400, "invalid_request");
+ if (params.has("handoff")) {
+  const handoff = params.get("handoff")!;
+  if (alias || ["portal", "org", "next", "flow", "mode"].some(key => params.has(key)) || !/^[A-Za-z0-9_-]{43}$/.test(handoff))
+   rejectLine(400, "invalid_request");
+  return { kind: "handoff", handoff };
+ }
  const portal = params.get("portal") ?? alias;
  if (portal === undefined) {
   if (["org", "next", "flow", "mode"].some(key => params.has(key))) rejectLine(400, "invalid_request");

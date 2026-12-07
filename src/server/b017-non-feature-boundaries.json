@@ -511,6 +511,11 @@
     "reason": "Starts LINE login/invite flows; bind/unlink flows require the session user to own the contact; no staff authority",
     "sha256": "b597daefa00cf6db330b7fff61ff6579cbc6b0782d83361d90492a78a5c3c755"
   },
+  "src/app/api/line/handoff/redeem/route.ts#POST": {
+    "classification": "identity-establishment",
+    "reason": "PLT-59 pre-consent invitation handoff redemption; LINE proof and same-origin CSRF admission establish an invite flow, not staff authority",
+    "sha256": "30304300737b747e1769bf323988ab7ae494ffe0db9daf29cd15fb1d729b507a"
+  },
   "src/app/api/line/identity/route.ts#DELETE": {
     "classification": "portal-self-service",
     "reason": "Session user revokes their own LINE identity after recent re-authentication; no staff authority",

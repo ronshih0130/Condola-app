@@ -85,6 +85,7 @@ const openRoutes: Record<string, Record<string, string>> = {
   "api/line/flows/route.ts": { POST: "B-033 identity establishment or revocation; browser proof, same-origin CSRF, portal gate and scoped invitation/credential consent inside lineHandlers" },
   "api/line/session/route.ts": { POST: "B-033 identity establishment or revocation; browser proof, same-origin CSRF, portal gate and scoped invitation/credential consent inside lineHandlers" },
   "api/line/bind/route.ts": { POST: "B-033 identity establishment or revocation; browser proof, same-origin CSRF, portal gate and scoped invitation/credential consent inside lineHandlers" },
+  "api/line/handoff/redeem/route.ts": { POST: "PLT-59 pre-consent invitation handoff redemption; LINE proof, same-origin CSRF and portal gates; normal invitation acceptance and consent remain separate" },
   "api/line/invites/accept/route.ts": { POST: "B-033 identity establishment or revocation; browser proof, same-origin CSRF, portal gate and scoped invitation/credential consent inside lineHandlers" },
   "api/line/login/start/route.ts": { GET: "B-033 identity establishment or revocation; browser proof, same-origin CSRF, portal gate and scoped invitation/credential consent inside lineHandlers" },
   "api/line/login/callback/route.ts": { GET: "B-033 identity establishment or revocation; browser proof, same-origin CSRF, portal gate and scoped invitation/credential consent inside lineHandlers" },

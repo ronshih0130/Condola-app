@@ -486,3 +486,112 @@ test("PLT-59 SDK startup failure uses localized retry panel; entry failure keeps
   }
  }
 });
+
+test("PLT-59 handoff waits for SDK login, POSTs only after login and cleans the URL; recovery is explicit", async () => {
+ const code = "a".repeat(43), flow = "b".repeat(43);
+ const calls: string[] = [], bodies: Record<string, string>[] = [];
+ const button = { disabled: false, onclick: undefined as (() => Promise<void>) | undefined };
+ const panel = { innerHTML: "" };
+ let loggedIn = false;
+ const sdk = { init: async () => {}, isLoggedIn: () => loggedIn, getIDToken: () => "in-memory", login: ({ redirectUri }: { redirectUri: string }) => calls.push(redirectUri) };
+ const sandbox = { URL, URLSearchParams, document: { getElementById: (id: string) => id === "line-panel" ? panel : id === "plt59-restart" ? button : null }, window: {},
+  location: { href: "https://local.test/liff?handoff=" + code + "&code=fixture", origin: "https://local.test", assign: (path: string) => calls.push(path) },
+  history: { replaceState: (_a: unknown, _b: unknown, path: string) => calls.push(path) },
+  fetch: async (path: string, options: {body: string}) => {
+   calls.push(path); bodies.push(JSON.parse(options.body));
+   return Response.json(bodies.length === 1 ? { kind: "expired", csrf: "proof", restartAllowed: true, panel: "<p>操作時間已過，請重新開始</p>" } : { kind: "flow", flow });
+  }, config: { liffId: "id", csrf: "" }, sdk };
+ runInNewContext(script, sandbox);
+ const run = () => runInNewContext("runUnifiedEntry(config,sdk)", sandbox);
+ await run(); assert.equal(bodies.length, 0); assert.equal(calls[0], "https://local.test/liff?handoff=" + code);
+ loggedIn = true; await run(); assert.equal(calls[1], "/api/line/handoff/redeem"); assert.equal(calls[2], "/liff");
+ assert.deepEqual(bodies[0], { code, csrf: "", idToken: "in-memory" }); assert.match(panel.innerHTML, /操作時間已過/);
+ assert.equal(bodies.length, 1); await button.onclick!(); assert.equal(bodies[1].restart, "true"); assert.equal(bodies[1].csrf, "proof");
+ assert.equal(calls.at(-1), "/liff?portal=tenant&flow=" + flow);
+});
+
+test("PLT-59 invite CTA renders without fetching or navigating; only its tapped callback follows handoff mint", async () => {
+ const ts = await import("typescript"), exports: Record<string, unknown> = {};
+ const source = ts.transpileModule(readFileSync("src/components/line-invite-entry.tsx","utf8"), {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
+ const calls: string[] = [], navigations: string[] = [], bodies: Record<string,string>[] = [], code = "a".repeat(43);
+ const url = "https://liff.line.me/1234567890-Shared?handoff=" + code;
+ const document = {cookie: "condola_line_csrf=fixture"};
+ const jsx = (type: string, props: Record<string, unknown>) => ({type, props});
+ const requireMock = (name: string) => name === "react" ? {useState: (initial: unknown) => [initial, () => {}]} :
+  name === "react/jsx-runtime" ? {jsx, jsxs: jsx} : {lineTenantCopy: () => ({bind: "用 LINE 加入", unavailable: "unavailable"})};
+ let legacy = false;
+ const flow = "b".repeat(43);
+ const fetch = async (path: string, options?: {body?:string}) => {
+  calls.push(path);
+  if (options?.body) bodies.push(JSON.parse(options.body));
+  return {ok: true, json: async () => legacy ? {flow} : {handoffUrl: url}};
+ };
+ new Function("require","exports","fetch","document","window",source)(requireMock,exports,fetch,document,{location:{assign:(path: string) => navigations.push(path)}});
+ const root = (exports.LineInviteEntry as (p: unknown) => {props:{children: {props:{onClick: () => Promise<void>}}[]}})({token: "fixture", orgId:org, locale:"zh-TW"});
+ assert.deepEqual(calls, []); assert.deepEqual(navigations, []);
+ await root.props.children[0].props.onClick();
+ assert.deepEqual(calls, ["/t/liff?org=" + org, "/api/line/flows"]); assert.deepEqual(navigations,[url]);
+ assert.deepEqual(bodies[0],{purpose:"invite",inviteToken:"fixture",csrf:"fixture",handoff:"true"});
+ // The DB integration covers the real flag-OFF response and no handoff row.
+ legacy = true;
+ await root.props.children[0].props.onClick();
+ assert.deepEqual(bodies[1],bodies[0]);
+ assert.deepEqual(navigations,[url,"/api/line/login/start?flow="+flow]);
+});
+
+test("PLT-59 handoff invalid cached LINE token retries once, retaining the selector only until terminal result", async () => {
+ const code = "a".repeat(43), calls: string[] = [];
+ const stored = new Map<string,string>();
+ const panel = {innerHTML: ""};
+ const sandbox = {URL,URLSearchParams,document:{getElementById:(id:string)=>id==="line-panel"?panel:null},window:{},
+  location:{origin:"https://local.test",href:"https://local.test/liff?handoff="+code+"&state=provider",assign:()=>assert.fail("unexpected navigation")},
+  history:{replaceState:(_a:unknown,_b:unknown,path:string)=>calls.push(path)},
+  sessionStorage:{getItem:(k:string)=>stored.get(k),setItem:(k:string,v:string)=>stored.set(k,v),removeItem:(k:string)=>stored.delete(k)},
+  fetch:async()=>Response.json({error:"invalid_line_token"},{status:401}),
+  config:{liffId:"id",csrf:"",fallbackPanel:"<p>existing fallback</p>"},
+  sdk:{init:async()=>{},isLoggedIn:()=>true,getIDToken:()=>"fixture",logout:()=>calls.push("logout"),login:({redirectUri}:{redirectUri:string})=>calls.push(redirectUri)}};
+ runInNewContext(script,sandbox);
+ await runInNewContext("runUnifiedEntry(config,sdk)",sandbox);
+ assert.deepEqual(calls,["logout","https://local.test/liff?handoff="+code]);
+ await runInNewContext("runUnifiedEntry(config,sdk)",sandbox);
+ assert.equal(calls.at(-1),"/liff"); assert.equal(calls.filter(x=>x==="logout").length,1);
+ assert.equal(panel.innerHTML,"<p>existing fallback</p>");
+});
+
+test("PLT-59 handoff selectors are exclusive to the dedicated redemption endpoint", async () => {
+ const { createLegacyLiffAlias } = await import("./alias");
+ const { resolveLiffEntry } = await import("./entry");
+ const code = "a".repeat(43);
+ for (const persona of ["tenant", "owner", "vendor"] as const) {
+  const alias = createLegacyLiffAlias(persona, { admission: async () => true, unified: async () => admission,
+   legacy: async () => assert.fail("handoff must not reach legacy adapter") });
+  for (const value of ["", code]) {
+   const r = await alias(new Request("https://local.test/t/liff?handoff="+value));
+   assert.equal(r.status,400); assert.equal(r.headers.get("location"),null);
+  }
+ }
+ const handler = createUnifiedLiffHandlers({admission:async()=>admission, resolve:async()=>assert.fail("handoff must not reach ordinary resolver")});
+ const r = await handler.POST(new Request("https://local.test/api/line/entry", {method:"POST", headers:{"Content-Type":"application/json",Origin:"https://local.test"},
+  body:JSON.stringify({query:"?handoff="+code,csrf:""})}));
+ assert.equal(r.status,400);
+ await assert.rejects(resolveLiffEntry({selectors:{kind:"handoff",handoff:code},admission,proof}),/invalid_request/);
+});
+
+test("PLT-59 terminal handoff errors remove the selector from browser history", async () => {
+ const code = "a".repeat(43);
+ for (const mode of ["alias","extra","http-error"] as const) {
+  const panel = {innerHTML:""}, historyCalls:string[] = [];
+  let requests = 0;
+  const sandbox = {URL,URLSearchParams,document:{getElementById:(id:string)=>id==="line-panel"?panel:null},window:{},
+   location:{origin:"https://local.test",href:"https://local.test/liff?handoff="+code+(mode==="extra"?"&portal=tenant":"")},
+   history:{replaceState:(_a:unknown,_b:unknown,path:string)=>historyCalls.push(path)},
+   fetch:async()=>{requests++;return Response.json({error:"not_found"},{status:404});},
+   config:{liffId:"id",csrf:"",fallbackPanel:"<p>fallback</p>",...(mode==="alias"?{alias:"tenant"}:{})},
+   sdk:{init:async()=>{},isLoggedIn:()=>true,getIDToken:()=>"fixture"}};
+  runInNewContext(script,sandbox);
+  await runInNewContext("runUnifiedEntry(config,sdk)",sandbox);
+  assert.deepEqual(historyCalls,["/liff"]);
+  assert.equal(panel.innerHTML,"<p>fallback</p>");
+  assert.equal(requests,mode==="http-error"?1:0);
+ }
+});

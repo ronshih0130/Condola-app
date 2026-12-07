@@ -94,6 +94,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/line/bind/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/line/entry/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/line/flows/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/line/handoff/redeem/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/line/identity/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/line/invites/accept/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/line/links/[id]/route.ts:1 | Enumerated only; outside representative selection |

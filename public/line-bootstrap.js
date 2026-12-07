@@ -37,9 +37,9 @@ function stripLineRedirectParams(url) {
 function entryLoginRedirect(config, restored) {
  const clean = stripLineRedirectParams(new URL(restored.href));
  for (const key of [...clean.searchParams.keys()]) {
-  if (!["portal", "org", "next", "flow", "mode"].includes(key)) clean.searchParams.delete(key);
+  if (!["portal", "org", "next", "flow", "mode", "handoff"].includes(key)) clean.searchParams.delete(key);
  }
- if (config.alias && !clean.searchParams.has("portal")) clean.searchParams.set("portal", config.alias);
+ if (config.alias) { clean.searchParams.delete("handoff"); if (!clean.searchParams.has("portal")) clean.searchParams.set("portal", config.alias); }
  return location.origin + "/liff" + clean.search;
 }
 function claimLineRetry() {
@@ -62,13 +62,60 @@ class LineSdkStartupError extends Error {}
 async function runUnifiedEntry(config, sdk) {
  try { await sdk.init({ liffId: config.liffId }); }
  catch { throw new LineSdkStartupError(); }
- if (config.externalStaff) {
+ const restored = new URL(location.href);
+ if (config.externalStaff && !restored.searchParams.has("handoff")) {
   if (sdk.isInClient()) sdk.openWindow({ url: location.origin + "/m", external: true });
   else location.assign("/m");
   return null;
  }
- const restored = new URL(location.href);
  if (restored.searchParams.has("liff.state")) return failUnifiedEntry(config);
+ if (restored.searchParams.has("handoff")) {
+  const code = restored.searchParams.get("handoff");
+  const app = stripLineRedirectParams(new URL(restored.href));
+  if (config.alias || app.searchParams.getAll("handoff").length !== 1 || [...app.searchParams.keys()].some(key => key !== "handoff") || !/^[A-Za-z0-9_-]{43}$/.test(code || "")) {
+   history.replaceState(null, "", "/liff");
+   return failUnifiedEntry(config);
+  }
+  if (!sdk.isLoggedIn()) { sdk.login({ redirectUri: entryLoginRedirect(config, restored) }); return null; }
+  let csrf = config.recoveredProof ? "" : config.csrf;
+  async function redeem(restart = false) {
+   const response = await fetch("/api/line/handoff/redeem", { method: "POST", credentials: "same-origin", cache: "no-store",
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code, csrf, idToken: sdk.getIDToken() || "", ...(restart ? { restart: "true" } : {}) }) });
+   if (!response.ok) {
+    const error = response.status === 401 ? (await response.json().catch(() => null))?.error : null;
+    if (error === "invalid_line_token" && claimLineRetry()) {
+     sdk.logout(); sdk.login({ redirectUri: entryLoginRedirect(config, restored) }); return;
+    }
+    history.replaceState(null, "", "/liff");
+    failUnifiedEntry(config); return;
+   }
+   const result = await response.json();
+   history.replaceState(null, "", "/liff");
+   clearLineRetry();
+   if (result.kind === "flow" && /^[\w-]{43}$/.test(result.flow)) {
+    location.assign("/liff?" + new URLSearchParams({ portal: "tenant", flow: result.flow }));
+    return;
+   }
+   if (result.kind === "home" && new RegExp("^" + uuid + "$", "i").test(result.orgId)) {
+    location.assign("/liff?" + new URLSearchParams({ portal: "tenant", org: result.orgId }));
+    return;
+   }
+   const panel = document.getElementById("line-panel");
+   if (!panel || !["expired", "dead"].includes(result.kind) || typeof result.panel !== "string" || /<script\b/i.test(result.panel)) { failUnifiedEntry(config); return; }
+   panel.innerHTML = result.panel;
+   csrf = result.csrf;
+   const button = document.getElementById("plt59-restart");
+   if (button) {
+    button.disabled = !result.restartAllowed;
+    if (result.restartAllowed) button.onclick = async () => {
+     button.disabled = true;
+     try { await redeem(true); } catch { failUnifiedEntry(config); }
+    };
+   }
+  }
+  try { await redeem(); } catch { history.replaceState(null, "", "/liff"); return failUnifiedEntry(config); }
+  return null;
+ }
  if (!sdk.isLoggedIn() && !restored.searchParams.has("flow") && restored.searchParams.get("mode") !== "manage") {
   sdk.login({ redirectUri: entryLoginRedirect(config, restored) });
   return null;
@@ -129,7 +176,7 @@ async function runUnifiedEntry(config, sdk) {
 }
 function cleanLineAppQuery() {
  const url = stripLineRedirectParams(new URL(location.href));
- for (const key of ["portal", "org", "next", "flow", "mode"]) url.searchParams.delete(key);
+ for (const key of ["portal", "org", "next", "flow", "mode", "handoff"]) url.searchParams.delete(key);
  history.replaceState(null, "", url.pathname + url.search + url.hash);
 }
 function unifiedRedirect(config) {
