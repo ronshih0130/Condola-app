@@ -8,7 +8,7 @@ import { readServerLog, serverLogReport } from "./plt59-diagnostics.mjs";
 
 const routes = [
   ["GET", "/"], ["GET", "/accept/invalid-warmup"], ["GET", "/t/liff"], ["GET", "/liff"],
-  ["POST", "/api/line/entry"], ["POST", "/api/line/flows"], ["POST", "/api/line/handoff/redeem"],
+  ["POST", "/api/line/entry"], ["POST", "/api/line/flows"], ["POST", "/api/line/handoff/redeem"], ["POST", "/api/line/handoff/start"],
   ["GET", "/api/line/login/start"], ["GET", "/api/line/login/callback"],
   ["POST", "/api/line/session"], ["POST", "/api/line/invites/accept"],
   ["GET", "/api/line/links"], ["GET", "/api/line/switch"],

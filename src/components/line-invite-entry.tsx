@@ -3,15 +3,8 @@ import { useState } from "react";
 import { lineTenantCopy } from "@/i18n/line-tenant";
 import type { Locale } from "@/i18n";
 
-/** The invitation credential travels only in the same-origin POST body, never in a new URL.
- * The bootstrap fetch sets the browser/CSRF proof cookies; the WEB OAuth redirect to
- * /api/line/login/start reads them on the legacy path. The flagged tenant path
- * instead navigates to the single-use LIFF handoff URL returned by the server.
- * B-005 S1: the network steps are shared with the 3.0 「用 LINE 加入」 button. It throws on any
- * failure and touches no component state; each caller owns its own busy/failed state. */
-export async function startLineInvite(
- { token, orgId, persona = "tenant" }: { token: string; orgId: string; persona?: "tenant" | "owner" },
-): Promise<void> {
+/** Establish browser/CSRF proof only. Neither request carries an invite token or mints a handoff. */
+export async function bootstrapLineInvite({ orgId, persona = "tenant" }: { orgId: string; persona?: "tenant" | "owner" }): Promise<string> {
  const liff = persona === "owner" ? "/o/liff" : "/t/liff";
  const bootstrap = await fetch(`${liff}?org=${encodeURIComponent(orgId)}`, { credentials: "same-origin", cache: "no-store" });
  if (!bootstrap.ok) throw new Error("unavailable");
@@ -26,6 +19,14 @@ export async function startLineInvite(
   csrf = readCsrf();
  }
  if (!csrf) throw new Error("unavailable");
+ return csrf;
+}
+
+/** Legacy JSON callers retain their original navigation contract. */
+export async function startLineInvite(
+ { token, orgId, persona = "tenant" }: { token: string; orgId: string; persona?: "tenant" | "owner" },
+): Promise<void> {
+ const csrf = await bootstrapLineInvite({ orgId, persona });
  const response = await fetch("/api/line/flows", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ purpose: "invite", inviteToken: token, csrf, ...(persona === "tenant" ? { handoff: "true" } : {}) }) });
  const result = await response.json();

@@ -225,7 +225,7 @@
   },
   "src/app/accept/[token]/page.tsx#AcceptPage": {
     "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token",
-    "sha256": "4117426ecb54adf7d9c76f39608f1645ac4d05cc32bbdc0b30ecabf615183bf8"
+    "sha256": "61e23b64b210e7e71de7987e074b4529a01b5b9c91af0f6c185c8be32ae8da72"
   },
   "src/app/consent/portal/page.tsx#PortalConsentPage": {
     "reason": "Portal consent gate for the signed-in tenant/owner itself; B-005 S1 reads only its own session organization's name and brand flags when the 3.0 invite marker is present; no staff authority",
@@ -241,7 +241,7 @@
   },
   "src/app/login/page.tsx#LoginPage": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag",
-    "sha256": "eefecbedd8e77f35a930ba0d24893d549b562e19ed7f32d957330fb243098e87"
+    "sha256": "be4e5ea5a27419d69437610599116d19f1d6ae6670a72041b1d56db08afd09c9"
   },
   "src/app/m/account/page.tsx#AccountPage": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-073 R5-ACCT reads only the org brand flag to hand the request to AccountV3Page (src/components/v3/m/settings/account-page.tsx), which reads the caller's own account through accountRead (guardEffectiveSession(session, null) first) and posts to today's account actions unchanged",
@@ -511,6 +511,11 @@
     "reason": "Starts LINE login/invite flows; bind/unlink flows require the session user to own the contact; no staff authority",
     "sha256": "b597daefa00cf6db330b7fff61ff6579cbc6b0782d83361d90492a78a5c3c755"
   },
+  "src/app/api/line/handoff/start/route.ts#POST": {
+    "classification": "identity-establishment",
+    "reason": "PLT-59 pre-consent invite handoff start; native same-origin navigation and browser proof admit an invite flow, not staff authority",
+    "sha256": "37959c8577d4fabf7f772976f1699c0ff6a65fe2f86c7e69aeb5d696111f5157"
+  },
   "src/app/api/line/handoff/redeem/route.ts#POST": {
     "classification": "identity-establishment",
     "reason": "PLT-59 pre-consent invitation handoff redemption; LINE proof and same-origin CSRF admission establish an invite flow, not staff authority",
@@ -535,17 +540,17 @@
   "src/app/api/line/links/route.ts#GET": {
     "classification": "portal-self-service",
     "reason": "Session user lists links of their own LINE identity only; no staff authority",
-    "sha256": "16485d61b541522f9701182b4868e5dcea88ebec3c0a893dfec1b1ac5025d6a6"
+    "sha256": "05e2d2f4e87e5fb14e07822033d1a92659305edf7fdab111d24cff8f0be08073"
   },
   "src/app/api/line/login/callback/route.ts#GET": {
     "classification": "identity-establishment",
     "reason": "LINE OAuth callback verifies state/PKCE/nonce and establishes the linked account session",
-    "sha256": "78fc9f6329a9b499a2bf43db57e7e3313693dfa811ef216c91c19ad3304f6c09"
+    "sha256": "4928d6721fefbcd2775ae8e8b15d23a84b2c5214459c1c9a9d434ffd603938d2"
   },
   "src/app/api/line/login/start/route.ts#GET": {
     "classification": "identity-establishment",
     "reason": "LINE OAuth start for an existing browser-bound flow; no member authority",
-    "sha256": "6282e6c00f6bf8cd7f11a46718676291ac48de92539b4cc83f908601b0ce74c6"
+    "sha256": "e852850c2fe5b2152ec1e4a5b69db422b347792f84eab0138d17bbc9dfdc17c7"
   },
   "src/app/api/line/portal/route.ts#POST": {
     "classification": "portal-self-service",

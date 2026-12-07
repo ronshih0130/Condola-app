@@ -85,8 +85,10 @@ const openRoutes: Record<string, Record<string, string>> = {
   "api/line/flows/route.ts": { POST: "B-033 identity establishment or revocation; browser proof, same-origin CSRF, portal gate and scoped invitation/credential consent inside lineHandlers" },
   "api/line/session/route.ts": { POST: "B-033 identity establishment or revocation; browser proof, same-origin CSRF, portal gate and scoped invitation/credential consent inside lineHandlers" },
   "api/line/bind/route.ts": { POST: "B-033 identity establishment or revocation; browser proof, same-origin CSRF, portal gate and scoped invitation/credential consent inside lineHandlers" },
+  "api/line/handoff/start/route.ts": { POST: "PLT-59 pre-consent native invite navigation; shared browser proof, same-origin CSRF, invitation and effective handoff lane admission; consent is recorded only on later acceptance" },
   "api/line/handoff/redeem/route.ts": { POST: "PLT-59 pre-consent invitation handoff redemption; LINE proof, same-origin CSRF and portal gates; normal invitation acceptance and consent remain separate" },
-  "api/line/invites/accept/route.ts": { POST: "B-033 identity establishment or revocation; browser proof, same-origin CSRF, portal gate and scoped invitation/credential consent inside lineHandlers" },
+  // Spec-Change: PLT-59 PR 3 — no new endpoint; flagged LINE joins append checked portal consent inside the existing transaction.
+  "api/line/invites/accept/route.ts": { POST: "B-033 identity establishment or revocation; browser proof, same-origin CSRF, portal gate and scoped invitation/credential consent inside lineHandlers; PLT-59 ON additionally requires explicit portal consent before binding" },
   "api/line/login/start/route.ts": { GET: "B-033 identity establishment or revocation; browser proof, same-origin CSRF, portal gate and scoped invitation/credential consent inside lineHandlers" },
   "api/line/login/callback/route.ts": { GET: "B-033 identity establishment or revocation; browser proof, same-origin CSRF, portal gate and scoped invitation/credential consent inside lineHandlers" },
   "api/line/links/route.ts": { GET: "B-033 identity establishment or revocation; browser proof, same-origin CSRF, portal gate and scoped invitation/credential consent inside lineHandlers" },

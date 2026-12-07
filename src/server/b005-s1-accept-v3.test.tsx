@@ -2,18 +2,24 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { InviteAcceptV3 } from "../components/v3/invite/invite-accept";
 import { InviteShellV3 } from "../components/v3/invite/invite-shell";
 import { InviteDeadV3, InviteOtherAccountV3 } from "../components/v3/invite/invite-states";
-import { runLineInvite, startLineInvite } from "../components/line-invite-entry";
+import { bootstrapLineInvite, runLineInvite, startLineInvite } from "../components/line-invite-entry";
 import { acceptInviteV3Core, type InviteAcceptV3Deps } from "./invite-accept-v3";
 import { ConsentGateForm } from "../components/consent-check";
 import { inviteConsentNextOn } from "./line/login-link";
 import { inviteAcceptCopy } from "../i18n/lanes/brand-v3-invite-accept";
 import { inviteBrandV3 } from "./invite-brand";
+import type { Client } from "pg";
+import { lineCardEnabled } from "./line/card-gate";
+import type { EntryAdmission } from "./line/entry";
+import ts from "typescript";
 
 const TOKEN = "T".repeat(43);
 const noop = async () => {};
@@ -300,4 +306,257 @@ test("S1-R02 a LINE invite join that needs consent keeps the 3.0 marker only whe
   const record = { accepted_at: "2099-01-01T00:00:00Z", terms_version: "x", privacy_version: "y", source: "portal" };
   const next = await inviteConsentNextOn(client(record, { v2: true, v3: true }, current), "u", flow);
   if (next === "/t") assert.deepEqual(current, ["consents"], "consent current: no flag read");
+});
+
+// Spec-Change: PLT-59 PR 3 round 2 — proof-only bootstrap and native form submit.
+test("PLT-59 bootstrap on load establishes proof only; never calls mint or navigates", async () => {
+  const g = globalThis as unknown as Record<string, unknown>;
+  const saved = { fetch: g.fetch, document: g.document, window: g.window };
+  const calls: string[] = [];
+  try {
+    const doc = { cookie: "" };
+    g.document = doc;
+    g.window = { location: { assign: () => assert.fail("bootstrap must not navigate") } };
+    g.fetch = async (path: string, init?: { body?: string }) => {
+      calls.push(path);
+      if (path.startsWith("/t/liff")) return { ok: true, url: "https://example.test/liff?portal=tenant" };
+      assert.equal(path, "/api/line/entry", "no mint request");
+      assert.deepEqual(JSON.parse(init?.body ?? "{}"), { query: "portal=tenant&org=org-1", csrf: "" });
+      doc.cookie = "condola_line_csrf=synthetic";
+      return { ok: true };
+    };
+    assert.equal(await bootstrapLineInvite({ orgId: "org-1" }), "synthetic");
+    assert.deepEqual(calls, ["/t/liff?org=org-1", "/api/line/entry"]);
+    calls.length = 0;
+    assert.equal(await bootstrapLineInvite({ orgId: "org-1" }), "synthetic");
+    assert.deepEqual(calls, ["/t/liff?org=org-1"]);
+  } finally {
+    g.fetch = saved.fetch; g.document = saved.document; g.window = saved.window;
+  }
+});
+
+test("PLT-59 native POST form waits for bootstrap proof then enables one submit", async () => {
+  const { HandoffStartForm } = await import("../components/v3/invite/invite-accept");
+  const initial = render({ line: { orgId: "org-1", persona: "tenant", handoff: true } });
+  assert.ok(/<form(?=[^>]*method="post")(?=[^>]*action="\/api\/line\/handoff\/start")/.test(initial));
+  assert.match(initial, /<button[^>]*type="submit"[^>]*disabled=""[^>]*data-testid="invite-v3-line"/);
+  assert.match(initial, /name="inviteToken"[^>]*value="/);
+  assert.match(initial, /name="csrf"[^>]*value=""/);
+  const ready = renderToStaticMarkup(<HandoffStartForm token={TOKEN} csrf="synthetic" label="用 LINE 加入" />);
+  assert.match(ready, /name="csrf"[^>]*value="synthetic"/);
+  assert.doesNotMatch(ready, /disabled|href=|handoff=/);
+  const source = readFileSync("src/components/v3/invite/invite-accept.tsx", "utf8");
+  assert.match(source, /useEffect\(\(\) => \{[\s\S]*?bootstrapLineInvite\(\{ orgId \}\)[\s\S]*?setCsrf\(value\)/);
+  // Spec-Change: PLT-59 PR 3 — lineError applies only to the handoff card.
+  assert.match(render({ line: { orgId: "org-1", persona: "tenant", handoff: true }, lineFailed: true }), /請重新登入或開啟邀請。/);
+});
+
+test("PLT-59 native no-referrer POST keeps proof and same-origin document admission; JSON unchanged", async () => {
+  const { csrfCheck } = await import("./line/login-routes");
+  const origin = "https://example.test";
+  const proof = { browser: "B".repeat(43), csrf: "C".repeat(43) };
+  const metadata = { origin: "null", host: "example.test", "sec-fetch-site": "same-origin", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+  const request = (headers: Record<string, string>) => new Request(origin + "/api/line/handoff/start", { method: "POST", headers });
+  csrfCheck(request(metadata), proof, proof.csrf, true);
+  assert.throws(() => csrfCheck(request(metadata), proof, proof.csrf));
+  assert.throws(() => csrfCheck(request(metadata), proof, undefined, true));
+  for (const headers of [{ origin: "null", host: "example.test" }, { ...metadata, "sec-fetch-site": "cross-site" }, { ...metadata, "sec-fetch-mode": "cors" }, { ...metadata, "sec-fetch-dest": "iframe" }])
+    assert.throws(() => csrfCheck(request(headers), proof, proof.csrf, true));
+  csrfCheck(request({ origin }), proof, proof.csrf);
+});
+
+test("PLT-59 submit fallback waits 1500ms, cancels on pagehide or beforeunload; copy is invite page only", async () => {
+  const { scheduleHandoffFallback, copyInvitePage, invitePageUrl } = await import("../components/v3/invite/invite-accept");
+  let visible: DocumentVisibilityState = "visible", shown = 0, pending = () => {};
+  const page = new EventTarget() as unknown as Window;
+  const schedule = ((fn: () => void, ms: number) => {
+    assert.equal(ms, 1500); pending = fn; return 1;
+  }) as unknown as typeof setTimeout;
+  const cancel = (() => {}) as typeof clearTimeout;
+  let cleanup = scheduleHandoffFallback(() => { shown++; }, () => visible, schedule, cancel, page);
+  assert.equal(shown, 0);
+  visible = "hidden"; pending(); assert.equal(shown, 0); cleanup();
+  cleanup = scheduleHandoffFallback(() => { shown++; }, () => visible, schedule, cancel, page);
+  visible = "visible"; page.dispatchEvent(new Event("pagehide")); pending(); assert.equal(shown, 0); cleanup();
+  cleanup = scheduleHandoffFallback(() => { shown++; }, () => visible, schedule, cancel, page);
+  page.dispatchEvent(new Event("beforeunload")); pending(); assert.equal(shown, 0); cleanup();
+  cleanup = scheduleHandoffFallback(() => { shown++; }, () => visible, schedule, cancel, page);
+  pending(); assert.equal(shown, 1); cleanup();
+  let copied = "";
+  const location = { origin: "https://example.test", pathname: "/accept/" + TOKEN, search: "?handoff=synthetic" };
+  assert.equal(await copyInvitePage(location, async value => { copied = value; }), true);
+  assert.equal(copied, location.origin + location.pathname);
+  assert.equal(await copyInvitePage({ origin: "https://liff.line.me", pathname: "/liff" }, async () => assert.fail("never copy handoff")), false);
+  assert.equal(await copyInvitePage(location, async () => { throw Error("denied"); }), false);
+  assert.equal(invitePageUrl(location), location.origin + location.pathname);
+});
+
+test("PLT-59 clipboard failure labels manual-copy textbox by fallback line, not copy button", async () => {
+  const filename = resolve("src/components/v3/invite/invite-accept.tsx");
+  const code = ts.transpileModule(readFileSync(filename, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const localRequire = createRequire(filename);
+  const { lineTenantCopy } = await import("../i18n/line-tenant");
+  const { caseShareCopy } = await import("../i18n/lanes/brand-v3-case-share");
+  const fallback = lineTenantCopy("zh-TW").handoffFallback, copy = caseShareCopy("zh-TW").copy;
+  const location = { origin: "https://example.test", pathname: "/accept/" + TOKEN };
+  const url = location.origin + location.pathname;
+  let attempts = 0, hook = 0;
+  let click: (() => Promise<void>) | undefined;
+  // Start in the visible fallback state. Capture the real copy handler and its state updates across SSR renders.
+  const state = new Map<number, unknown>([[7, true]]);
+  const injectedReact = {
+    ...React,
+    default: {
+      ...React,
+      createElement: (...args: Parameters<typeof React.createElement>) => {
+        const element = React.createElement(...args);
+        if (element.type === "button" && args[2] === copy) click = (args[1] as { onClick: () => Promise<void> }).onClick;
+        return element;
+      },
+    },
+    useState: (initial: unknown) => {
+      const index = ++hook;
+      const [value] = React.useState(state.has(index) ? state.get(index) : initial);
+      return [value, (next: unknown) => state.set(index, next)];
+    },
+  };
+  const exports: { InviteAcceptV3?: typeof InviteAcceptV3 } = {};
+  new Function("require", "exports", "window", "navigator", code)((name: string) => name === "react" ? injectedReact : localRequire(name), exports,
+    { location }, { clipboard: { writeText: async (value: string) => { attempts++; assert.equal(value, url); throw Error("denied"); } } });
+  const Component = exports.InviteAcceptV3!;
+  const show = () => { hook = 0; return renderToStaticMarkup(<Component {...base} line={{ orgId: "org-1", persona: "tenant", handoff: true }} />); };
+  assert.doesNotMatch(show(), /<input[^>]*type="text"/);
+  assert.ok(click);
+  await click();
+  assert.equal(attempts, 1);
+  const html = show();
+  const input = html.match(/<input[^>]*type="text"[^>]*>/)?.[0];
+  assert.ok(input);
+  assert.ok(input.includes(`value="${url}"`));
+  assert.match(input, /readOnly=""/i);
+  assert.doesNotMatch(input, /aria-label=/);
+  const labelId = input.match(/aria-labelledby="([^"]+)"/)?.[1];
+  assert.ok(labelId);
+  assert.ok(html.includes(`<p id="${labelId}">${fallback}</p>`));
+  assert.equal(count(html, `id="${labelId}"`), 1);
+  assert.equal(count(html, `>${copy}</button>`), 1);
+  assert.doesNotMatch(html, new RegExp(`aria-label="${copy}"`));
+});
+
+test("PLT-59 OFF invite ready card retains identical markup without handoff preparation", () => {
+  const old = render();
+  const off = render({ line: { orgId: "org-1", persona: "tenant", handoff: false } });
+  assert.equal(off, old);
+  // Spec-Change: PLT-59 PR 3 — fixed #483 SSR ready card digest, independently derived from faec5ec1.
+  assert.equal(createHash("sha256").update(off).digest("hex"), "bc537fc3c6bf186aab1f860ea94251960d1277f992d324cf4cd86e40e11e9b36");
+  assert.doesNotMatch(off, /liff\.line\.me|如果 LINE 沒有開啟|已複製連結/);
+});
+
+
+test("PLT-59 /accept ignores lineError when tenant handoff OFF, owner or email-only; ON shows one status", async () => {
+  const source = readFileSync("src/app/accept/[token]/page.tsx", "utf8");
+  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const show = async (enabled: boolean, kind: "tenant" | "owner", hasLine: boolean, lineError?: string) => {
+    const mocks: Record<string, unknown> = {
+      "@/server/line/card-gate": { lineCardEnabled: async () => enabled },
+      "@/server/line/tenant-entry": { lineInviteEntry: async () => hasLine ? { orgId: "org-1", persona: kind } : null },
+      "next/headers": { headers: async () => new Headers() },
+      "@/i18n": { makeT: () => (key: string) => key },
+      "@/server/session": { readSession: async () => null, requestPrefs: async () => ({ locale: "zh-TW" }) },
+      "@/server/auth": { describeInviteForPage: async () => ({ view: { kind, state: "ready", email: "tenant@example.com", collectEmail: false }, page: { brandV3: true, firm: "安居物業" } }) },
+      "@/server/invite-identity": { describeInviteIdentity: async () => null },
+      "@/server/team-invites": { inviteStateMessageKey: () => null },
+      "@/server/auth-actions": { actionAcceptInviteV3: noop },
+      "@/i18n/lanes/brand-v3-invite-accept": { inviteAcceptCopy },
+      "@/components/v3/invite/invite-accept": { InviteAcceptV3 },
+      "@/components/v3/invite/invite-shell": { InviteShellV3 },
+    };
+    const exports: { default?: (props: { params: Promise<object>; searchParams: Promise<object> }) => Promise<React.ReactNode> } = {};
+    new Function("require", "exports", "React", code)((name: string) => mocks[name] ?? {}, exports, React);
+    return renderToStaticMarkup(await exports.default!({ params: Promise.resolve({ token: TOKEN }), searchParams: Promise.resolve({ lineError }) }));
+  };
+  for (const [enabled, kind, hasLine] of [[false, "tenant", true], [true, "owner", true], [true, "tenant", false]] as const) {
+    assert.equal(await show(enabled, kind, hasLine, "1"), await show(enabled, kind, hasLine));
+  }
+  assert.equal(count(await show(true, "tenant", true, "1"), 'data-testid="invite-v3-line-failed"'), 1);
+});
+
+test("PLT-59 handoff lineError plus failed bootstrap renders exactly one status", () => {
+  // SSR with the real component's post-bootstrap failure state injected into its second local hook.
+  const filename = resolve("src/components/v3/invite/invite-accept.tsx");
+  const code = ts.transpileModule(readFileSync(filename, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const localRequire = createRequire(filename);
+  let hook = 0;
+  const injectedReact = { ...React, default: React, useState: (initial: unknown) => React.useState(++hook === 6 ? true : initial) };
+  const exports: { InviteAcceptV3?: typeof InviteAcceptV3 } = {};
+  new Function("require", "exports", code)((name: string) => name === "react" ? injectedReact : localRequire(name), exports);
+  const Component = exports.InviteAcceptV3!;
+  for (const lineFailed of [false, true]) {
+    hook = 0;
+    const html = renderToStaticMarkup(<Component {...base} line={{ orgId: "org-1", persona: "tenant", handoff: true }} lineFailed={lineFailed} />);
+    assert.ok(hook >= 6);
+    assert.equal(count(html, 'data-testid="invite-v3-line-failed"'), 1);
+    assert.match(html, /請重新登入或開啟邀請。/);
+  }
+});
+
+test("PLT-59 /login and invite card: only an admitted tenant scope with both flags ON; failed lookup is OFF", async () => {
+ const scopes: EntryAdmission["scopes"] = [{ org_id: "org", persona: "tenant" }];
+ const channel = {} as EntryAdmission["channel"];
+ for (const join of [true, false]) for (const brand of [true, false]) {
+  assert.equal(await lineCardEnabled(undefined, {
+   admit: async () => ({ scopes, channel }),
+   tx: async fn => fn({} as Client),
+   join: async () => join, brand: async () => brand,
+  }), join && brand);
+ }
+ assert.equal(await lineCardEnabled("org", {
+  admit: async () => null, tx: async () => assert.fail("OFF must not open another transaction"),
+  join: async () => true, brand: async () => true,
+ }), false);
+ assert.equal(await lineCardEnabled(undefined, {
+  admit: async () => ({ scopes, channel }), tx: async fn => fn({} as Client),
+  join: async () => { throw Error("unavailable"); }, brand: async () => true,
+ }), false);
+});
+
+test("PLT-59 login OFF byte pin: only the new gated outline link is added", () => {
+ const source = readFileSync("src/app/login/page.tsx", "utf8");
+ assert.match(source, /await lineCardEnabled\(\) \? <a className="btn block" href="\/liff\?portal=tenant"/);
+ // Spec-Change: PLT-59 PR 3 — remove only the exact new, fully guarded line and imports.
+ const off = source.replace('import { lineCardEnabled } from "@/server/line/card-gate";\n', "")
+  .replace('import { lineTenantCopy } from "@/i18n/line-tenant";\n', "")
+  .replace('            {await lineCardEnabled() ? <a className="btn block" href="/liff?portal=tenant" data-testid="login-line-entry">{lineTenantCopy(prefs.locale).login}</a> : null}\n', "");
+ const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+ assert.equal(digest(off), "d85b55ead244bc8243f61371c6261e7ee6fab026616f8f8f3a0fd6ed43249249");
+});
+
+test("PLT-59 /login renders approved LINE outline link only ON; email form unchanged", async () => {
+  const source = readFileSync("src/app/login/page.tsx", "utf8");
+  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const { lineTenantCopy } = await import("../i18n/line-tenant");
+  const offOn = async (enabled: boolean) => {
+    const noop = () => null;
+    const mocks: Record<string, unknown> = {
+      "@/server/line/card-gate": { lineCardEnabled: async () => enabled },
+      "@/i18n/line-tenant": { lineTenantCopy },
+      "next/headers": { cookies: async () => ({ get: () => undefined }) },
+      "@/i18n": { makeT: () => (key: string) => key },
+      "@/components/auth-hash": { AuthHashForward: noop },
+      "@/components/brand": { AuthBrand: noop },
+      "@/server/brand-v2": { brandV2Enabled: () => false },
+      "@/line-copy": { appFooterText: (value: string) => value, footerHasProductLine: () => false },
+      "@/server/demo": { showDemoLineCopy: () => false },
+      "@/server/session": { readSession: async () => null, requestPrefs: async () => ({ locale: "zh-TW" }) },
+    };
+    const exports: { default?: (props: { searchParams: Promise<object> }) => Promise<React.ReactNode> } = {};
+    new Function("require", "exports", "React", code)((name: string) => mocks[name] ?? {}, exports, React);
+    return renderToStaticMarkup(await exports.default!({ searchParams: Promise.resolve({}) }));
+  };
+  const off = await offOn(false), on = await offOn(true);
+  const link = '<a class="btn block" href="/liff?portal=tenant" data-testid="login-line-entry">用 LINE 登入</a>';
+  assert.ok(on.includes(link));
+  assert.equal(on.replace(link, ""), off);
+  assert.doesNotMatch(off, /login-line-entry/);
+  assert.ok(on.indexOf("login-submit") < on.indexOf("login-line-entry"));
 });

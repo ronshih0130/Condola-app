@@ -14,7 +14,7 @@ import { withClient } from "../db";
 import { requireEffectivePerm } from "../b017-custom-role-governance";
 import { FlowError } from "../errors";
 import { createSessionOn, normalizeEmail, provisionAcceptedLogin, type RequestMeta } from "../auth";
-import { consentCoversCurrent, type StoredConsent } from "../consent";
+import { appendConsentOn, buildStoredConsent, consentCoversCurrent, writeConsentSql, type StoredConsent } from "../consent";
 import { hashInviteToken, lockPortalContact, mintedLoginEmail, portalShownEmail } from "../portal-invite";
 import { lockActive } from "../lockout";
 import { passwordAcceptable } from "../password";
@@ -124,12 +124,12 @@ type CreateLineFlowInput = { purpose: Exclude<LineFlow["kind"], "esign_identity"
  persona?: LinePersona; returnPath?: string; sessionToken?: string; jobToken?: string; vendorMatch?: string; handoff?: string };
 type FlowEntry = { identityId?: string; showSwitch?: boolean };
 type CreatedLineFlow = { handoffUrl?: string; joinRecovery: boolean; cookieMaxAge?: number; mode: LiffMode; flow: string; expiresAt: string; persona: LinePersona; liffId: string | null };
-export async function createLineFlow(input: CreateLineFlowInput, proof: BrowserProof, entry?: FlowEntry) {
+export async function createLineFlow(input: CreateLineFlowInput, proof: BrowserProof, entry?: FlowEntry, requireHandoff = false) {
  if (!["login", "bind", "invite", "unlink"].includes(input.purpose)) rejectLine(404, "not_found");
- return lineTransaction(c => createLineFlowOn(c, input, proof, entry));
+ return lineTransaction(c => createLineFlowOn(c, input, proof, entry, undefined, requireHandoff));
 }
 /** Shared transaction body; the pinned invite hash is server-only, never an HTTP field. */
-export async function createLineFlowOn(c: Client, input: CreateLineFlowInput, proof: BrowserProof, entry?: FlowEntry, pinnedInvite?: { id: string; hash: string; orgId: string }): Promise<CreatedLineFlow> {
+export async function createLineFlowOn(c: Client, input: CreateLineFlowInput, proof: BrowserProof, entry?: FlowEntry, pinnedInvite?: { id: string; hash: string; orgId: string }, requireHandoff = false): Promise<CreatedLineFlow> {
   if (!["login", "bind", "invite", "unlink"].includes(input.purpose)) rejectLine(404, "not_found");
   if (!readLineConfig().platformEnabled) rejectLine(404, "not_found");
   let org = input.orgId, contact = input.contactId ?? null, persona = input.persona, invitation: Invite | undefined;
@@ -172,10 +172,13 @@ export async function createLineFlowOn(c: Client, input: CreateLineFlowInput, pr
   // A login hint carries no authority over a contact. The verified identity selects owned links later.
   if (input.purpose === "login") contact = null;
   const next = input.vendorMatch === "true" ? "/v/link" : returnPath(persona, input.returnPath);
+  const joinEnabled = input.purpose === "invite" && persona === "tenant" && await lineJoinEnabledOn(c, org);
+  // Form navigation must never create an ordinary flow when this invitation's lane is unavailable.
+  const handoffEnabled = input.handoff === "true" && !!invitation && joinEnabled && ch.mode === "unified" && !!ch.liff_id && await lineHandoffBrandOn(c, org);
+  if (requireHandoff && !handoffEnabled) rejectLine(404, "not_found");
   await admit(c, `create-org:${org}`, 100);
   await admit(c, `create:${org}:${proof.browser}`, 20);
   const flow = randomProof();
-  const joinEnabled = input.purpose === "invite" && persona === "tenant" && await lineJoinEnabledOn(c, org);
   const ttl = inviteFlowSeconds(input.purpose, persona, joinEnabled);
   const result = await c.query<{ id: string; expires_at: Date }>(`INSERT INTO app.b033_line_flows(flow_hash,kind,line_channel_id,persona,
    state_hash,nonce_hash,expires_at,org_id,contact_id,invitation_id,invitation_hash,user_id,browser_hash,csrf_hash,return_path)
@@ -190,7 +193,7 @@ export async function createLineFlowOn(c: Client, input: CreateLineFlowInput, pr
   if (ch.mode === "unified") await c.query("UPDATE app.b033_line_flows SET entry_unified=true,entry_identity_id=$2,entry_show_switch=$3 WHERE id=$1",
    [result.rows[0].id, entry?.identityId ?? null, entry?.showSwitch === true]);
   let handoffUrl: string | undefined;
-  if (input.handoff === "true" && invitation && joinEnabled && ch.mode === "unified" && ch.liff_id && await lineHandoffBrandOn(c, org)) {
+  if (handoffEnabled && invitation && ch.liff_id) {
    handoffUrl = await mintLiffHandoffOn(c, { orgId: org, invitationId: invitation.id, flowId: result.rows[0].id, liffId: ch.liff_id });
   }
   return { ...(handoffUrl ? { handoffUrl } : {}), joinRecovery: joinEnabled, ...(joinEnabled ? { cookieMaxAge: ttl } : {}), mode: ch.mode, flow, expiresAt: result.rows[0].expires_at.toISOString(), persona, liffId: ch.liff_id };
@@ -409,7 +412,7 @@ export async function exchangeLineSession(handle: string, proof: BrowserProof, i
   return result;
  });
 }
-export async function acceptLineLink(input: AuthInput & { flow: string; idToken?: string; emailCode?: string; consentTextKey?: string; orgId?: string; contactId?: string },
+export async function acceptLineLink(input: AuthInput & { flow: string; idToken?: string; emailCode?: string; consentTextKey?: string; portalConsent?: string; orgId?: string; contactId?: string },
  proof: BrowserProof, resolve: SecretResolver, meta: RequestMeta, purpose: "invite" | "bind") {
  if (purpose === "invite") {
   const emailJoin = await acceptInviteEmailCode(input, proof, resolve, meta);
@@ -464,7 +467,7 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
     if (!target || input.email && normalizeEmail(input.email) !== target) rejectLine(409, "account_mismatch");
     if (mintedLoginEmail(target)) await refuseToCompany();
     const account = (await c.query<Account & JoinAccount>(joinEnabled
-     ? "SELECT id,email,email_confirmed_at,encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at FROM auth.users WHERE lower(email)=lower($1) FOR UPDATE"
+     ? `SELECT id,email,email_confirmed_at,encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at FROM auth.users WHERE lower(${pinnedEmail ? "btrim(email)" : "email"})=lower($1) FOR UPDATE`
      : "SELECT id,email,email_confirmed_at FROM auth.users WHERE lower(email)=lower($1) FOR UPDATE", [target])).rows[0];
     const branch = joinEnabled ? await inviteJoinBranchOn(c, f, contact.user_id, account, pinnedEmail) : "existing";
     joinedWithoutCredentials = branch !== "existing";
@@ -489,6 +492,9 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
    }
   }
   if (!userId) rejectLine(401, "reauth_required");
+  // Same locked branch predicate as inviteJoinViewOn's joinWithoutCredentials card.
+  // Preserve existing refusals first; any tentative account/contact writes roll back on rejection.
+  if (joinedWithoutCredentials && input.portalConsent !== "true") rejectLine(403, "consent_required");
   return finishInviteLinkOn(c, f, userId, invitation, input.consentTextKey, meta, input.sessionToken, joinedWithoutCredentials);
  });
 }
@@ -499,6 +505,12 @@ export async function finishInviteLinkOn(c: Client, f: LineFlow, userId: string,
   if (invitation) {
    await c.query("UPDATE invitations SET status='accepted',accepted_by=$2,accepted_at=now() WHERE id=$1", [invitation.id, userId]);
    await c.query("DELETE FROM portal_invite_secrets WHERE invitation_id=$1", [invitation.id]);
+  }
+  if (joinedWithoutCredentials) {
+   // Both flagged LINE acceptance branches already required explicit portal consent.
+   const record = buildStoredConsent("portal");
+   await appendConsentOn(c, userId, record);
+   await writeConsentSql(userId, record, c);
   }
   await auditOn(c, f, userId, "line_link", linkId);
   const identity = (await c.query("SELECT login_identity_id FROM line_account_links WHERE id=$1", [linkId])).rows[0].login_identity_id;

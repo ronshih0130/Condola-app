@@ -1,3 +1,5 @@
+import { lineCardEnabled } from "@/server/line/card-gate";
+import { lineTenantCopy } from "@/i18n/line-tenant";
 import { cookies } from "next/headers";
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
@@ -126,6 +128,7 @@ export default async function LoginPage({
             <button className="btn pri block" type="submit" data-testid="login-submit">
               {t("i_sign_in")}
             </button>
+            {await lineCardEnabled() ? <a className="btn block" href="/liff?portal=tenant" data-testid="login-line-entry">{lineTenantCopy(prefs.locale).login}</a> : null}
             <p className="small" style={v2 ? { paddingTop: brandV2Tokens.space["sp-3"].value } : undefined}>
               <a href="/forgot">{t("i_forgot")}</a>
             </p>

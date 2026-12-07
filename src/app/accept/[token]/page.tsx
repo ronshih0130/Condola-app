@@ -1,3 +1,4 @@
+import { lineCardEnabled } from "@/server/line/card-gate";
 import { LineInviteEntry } from "@/components/line-invite-entry";
 import { lineInviteEntry } from "@/server/line/tenant-entry";
 import { headers } from "next/headers";
@@ -22,7 +23,7 @@ export default async function AcceptPage({
   searchParams,
 }: {
   params: Promise<{ token: string }>;
-  searchParams: Promise<{ error?: string; mode?: string }>;
+  searchParams: Promise<{ error?: string; mode?: string; lineError?: string }>;
 }) {
   const { token } = await params;
   const query = await searchParams;
@@ -91,12 +92,13 @@ export default async function AcceptPage({
       const role = invite.kind === "tenant" ? v3Copy.tenant : v3Copy.owner;
       const identityLine = identity ? [role, identity.places.join(v3Copy.placeSep)].filter(Boolean).join(v3Copy.roleSep) : null;
       const mode = query.mode === "create" || query.mode === "signin" ? query.mode : query.error ? "create" : null;
+      const line = lineEntry ? { orgId: lineEntry.orgId, persona: lineEntry.persona, ...(lineEntry.persona === "tenant" && await lineCardEnabled(lineEntry.orgId) ? { handoff: true } : {}) } : null;
       return (
         <InviteShellV3 brand={v3Copy.brand} context={v3Copy.context.replaceAll("{company}", company)} title={v3Copy.title.replaceAll("{company}", company)}>
           <InviteAcceptV3 locale={prefs.locale} token={token} action={actionAcceptInviteV3}
             lead={v3Copy.lead.replaceAll("{company}", company)} identity={identityLine}
-            line={lineEntry ? { orgId: lineEntry.orgId, persona: lineEntry.persona } : null}
-            email={invite.email} collectEmail={invite.collectEmail} initialMode={mode} error={error} />
+            line={line}
+            email={invite.email} collectEmail={invite.collectEmail} initialMode={mode} error={error} lineFailed={line?.handoff === true && query.lineError === "1"} />
         </InviteShellV3>
       );
     }

@@ -1,3 +1,4 @@
+// Spec-Change: PLT-59 PR 3 — successful flagged card joins now require both explicit consents.
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
@@ -7,6 +8,7 @@ import { disposableDbUrl } from "./test-disposable-db";
 import { resetAndSeed } from "./seed";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE } from "./line/login-routes";
+import { startHandoffHandler } from "./line/invite-handoff-start";
 import { createHandoffRedeemHandler } from "./line/invite-handoff-route";
 import { lineHash } from "./line/login-token";
 import { randomProof } from "./line/login-link";
@@ -93,6 +95,55 @@ test.after(async () => {
  for (const key of ["DEMO_MODE", "ID_DOC_ENCRYPTION_KEY", "LINE_PLATFORM_ENABLED", "ESIGN_EMAIL_SECRET"]) {
   if (previousEnv[key] === undefined) delete process.env[key]; else process.env[key] = previousEnv[key];
  }
+});
+
+function startForm(inviteToken: string, value = csrf, native = false) {
+ return startHandoffHandler(new Request(origin + "/api/line/handoff/start", {
+  method: "POST",
+  headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: native ? "null" : origin,
+   ...(native ? { Host: new URL(origin).host, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document" } : {}),
+   Cookie: `${LINE_BROWSER_COOKIE}=${browser}; ${LINE_CSRF_COOKIE}=${csrf}` },
+  body: new URLSearchParams({ inviteToken, csrf: value }),
+ }));
+}
+
+test("native handoff start: proof-only bootstrap, CSRF refusal, 303 to LIFF and one live code", async () => {
+ const f = await invite();
+ const entry = await createUnifiedLiffHandlers().POST(req("/api/line/entry", { query: `portal=tenant&org=${ORG_ID}` }, true));
+ assert.equal(entry.status, 200);
+ const cookies = entry.headers.get("set-cookie") ?? "";
+ const bootBrowser = new RegExp(`${LINE_BROWSER_COOKIE}=([^;,]+)`).exec(cookies)?.[1];
+ const bootCsrf = new RegExp(`${LINE_CSRF_COOKIE}=([^;,]+)`).exec(cookies)?.[1];
+ assert.ok(bootBrowser && bootCsrf);
+ browser = bootBrowser; csrf = bootCsrf;
+ const count = async () => (await db.query("SELECT count(*)::int n FROM app.plt59_liff_handoffs WHERE invitation_id=$1", [f.id])).rows[0].n;
+ assert.equal(await count(), 0);
+ const denied = await startForm(f.token, randomProof());
+ assert.equal(denied.status, 303);
+ assert.ok(denied.headers.get("location") === `/accept/${f.token}?lineError=1`);
+ assert.equal(await count(), 0);
+ const issued = await startForm(f.token, csrf, true);
+ assert.equal(issued.status, 303);
+ const destination = new URL(issued.headers.get("location") ?? "");
+ assert.equal(destination.origin, "https://liff.line.me");
+ assert.ok(/^[\w-]{43}$/.test(destination.searchParams.get("handoff") ?? ""));
+ assert.equal(await count(), 1);
+ assert.equal((await db.query("SELECT count(*)::int n FROM app.plt59_liff_handoffs WHERE invitation_id=$1 AND used_at IS NULL AND voided_at IS NULL", [f.id])).rows[0].n, 1);
+ for (let i = 1; i < 10; i++) {
+  const response = await startForm(f.token);
+  assert.equal(response.status, 303);
+  assert.ok(response.headers.get("location")?.startsWith("https://liff.line.me/"));
+ }
+ const capped = await startForm(f.token);
+ assert.equal(capped.status, 303);
+ assert.ok(capped.headers.get("location") === `/accept/${f.token}?lineError=1`);
+ assert.equal(await count(), 10);
+ await flag(false);
+ // Same disposable-DB absence proof as the existing redeem OFF test below.
+ await db.query("ALTER TABLE app.plt59_liff_handoffs RENAME TO plt59_handoff_hidden_test");
+ try { assert.equal((await startForm(f.token)).status, 404); }
+ finally { await db.query("ALTER TABLE app.plt59_handoff_hidden_test RENAME TO plt59_liff_handoffs"); }
+ assert.equal(await count(), 10);
 });
 
 test("mint requires a valid invitation and effective flag; OFF uses ordinary response without handoff history", async () => {
@@ -273,8 +324,9 @@ test("redemption reaches ordinary NEW join; verified same-subject replay after j
  const opened = await result(await open(code)); assert.equal(opened.kind, "flow");
  const entry = await createUnifiedLiffHandlers().POST(req("/api/line/entry", { query: "?portal=tenant&flow=" + opened.flow }));
  assert.match((await result(entry)).panel, /plt59-line-new/);
- const accepted = await handlers.accept(req("/api/line/invites/accept", { flow: opened.flow, consentTextKey: "line.binding.v1" }));
+ const accepted = await handlers.accept(req("/api/line/invites/accept", { flow: opened.flow, consentTextKey: "line.binding.v1", portalConsent: "true" }));
  assert.equal(accepted.status, 200);
+ assert.equal((await result(accepted)).next, "/t");
  const replay = await result(await open(code)); assert.deepEqual(replay, { kind: "home", orgId: ORG_ID });
 });
 test("existing verified subject for another principal cannot bind or establish an invite session", async () => {
@@ -290,7 +342,7 @@ test("existing verified subject for another principal cannot bind or establish a
  await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [contact]);
  await db.query("UPDATE contacts SET user_id=NULL,email=$2 WHERE id=$1", [contact, `plt59-${randomUUID()}@example.test`]);
  const next = await invite(), code = await codeFrom(next.token), opened = await result(await open(code));
- const refused = await handlers.accept(req("/api/line/invites/accept", { flow: opened.flow, consentTextKey: "line.binding.v1" }));
+ const refused = await handlers.accept(req("/api/line/invites/accept", { flow: opened.flow, consentTextKey: "line.binding.v1", portalConsent: "true" }));
  assert.equal(refused.status,409);
  assert.deepEqual(await refused.clone().json(),{error:"identity_conflict"});
  assert.equal((refused.headers.get("set-cookie") ?? "").includes("condola_session="), false);

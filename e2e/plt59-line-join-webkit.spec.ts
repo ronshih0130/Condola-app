@@ -111,14 +111,23 @@ async function installFakes(page: Page, sub: string, mode: () => SdkMode, log: E
     log.oauthTrace.push("network fence:blocked nonlocal request");
     return route.abort();
   }));
-  // Preserve the original OAuth/LIFF transport regression journeys by selecting
-  // the unchanged legacy start contract. The dedicated handoff scenario below
-  // exercises the actual new CTA without modifying its request.
-  if (legacyStart) await page.route("**/api/line/flows", route => withSafeErrors(async () => {
-    const data = route.request().postDataJSON() as Record<string, string>;
-    if (data.purpose === "invite") delete data.handoff;
-    await route.continue({ postData: JSON.stringify(data) });
-  }));
+  // Legacy transport regression cases explicitly exercise the retained JSON API.
+  // The dedicated native-form scenario below does not install this adapter.
+  if (legacyStart) await page.addInitScript(() => {
+    document.addEventListener("submit", async event => {
+      const form = event.target;
+      if (!(form instanceof HTMLFormElement) || form.getAttribute("action") !== "/api/line/handoff/start") return;
+      event.preventDefault();
+      const fields = new FormData(form);
+      const response = await fetch("/api/line/flows", {
+        method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ purpose: "invite", inviteToken: fields.get("inviteToken"), csrf: fields.get("csrf") }),
+      });
+      const result = await response.json();
+      if (response.ok && /^[\w-]{43}$/.test(result.flow))
+        location.assign("/api/line/login/start?flow=" + encodeURIComponent(result.flow));
+    });
+  });
   await page.route("**/line-liff-sdk.js", route => withSafeErrors(async () => {
     if (new URL(route.request().url()).origin !== origin) return route.abort();
     log.oauthTrace.push("SDK:intercept /line-liff-sdk.js");
@@ -270,9 +279,8 @@ async function recordFailure(page: Page, dir: string, log: Evidence, name: strin
   return new Error("PLT59 failed at " + log.failedStep + " (see local evidence)", { cause: safeSpecError(cause) });
 }
 
-// Always check the log after each test, including on failed journey steps and
-// expected UX failure. A second, global check in the setup teardown prevents
-// test.fail() from masking reloads that happen after its marker.
+// Always check the log after each test, including failed journey steps. A second,
+// global check in setup teardown catches reloads outside the per-test receipt.
 async function finishEvidence(page: Page, dir: string, log: Evidence, testStartAfterLine: number) {
   const report = serverLogReport(readServerLog(), log.warmup.browserStartAfterLine, testStartAfterLine);
   Object.assign(log, report);
@@ -446,7 +454,9 @@ for (const kind of ["oauth", "liff"] as const) {
         await expect(submit).toBeDisabled();
       });
       await step(page, dir, log, "05-consent-ticked", async () => {
-        await card.getByRole("checkbox").check();
+        await card.locator('input[name="consent"]').check();
+        await expect(submit).toBeDisabled();
+        await card.locator('input[name="portalConsent"]').check();
         await expect(submit).toBeEnabled();
       });
       // Capture the mounted submit state while the real acceptance request is paused.
@@ -468,7 +478,7 @@ for (const kind of ["oauth", "liff"] as const) {
       } finally { await accepted.catch(() => {}); }
       await step(page, dir, log, "07-tenant-home", async () => {
         log.homeCheck = "ui";
-        try { await tenantHome(page, dir, log); }
+        try { await page.waitForURL(url => url.pathname === "/t"); await tenantHome(page, dir, log); }
         catch (cause) {
           log.appFinding = "Tenant home UI did not satisfy the real-home check; inspect 07-tenant-home-failed.png and failedReason (classification pending).";
           throw cause;
@@ -485,8 +495,7 @@ for (const kind of ["oauth", "liff"] as const) {
 
       page.off("response", observeJoin);
       await Promise.all(pendingHttp);
-      // All probes run before the expected-failure marker, so setup/acceptance
-      // errors never count as a known re-entry bug. Keep the same browser and sub.
+      // Keep all re-entry probes on the same browser and subject.
       const probe = async (name: string, path: string, nextMode: SdkMode, note: string, entry: boolean) => {
         mode = nextMode;
         try {
@@ -498,7 +507,7 @@ for (const kind of ["oauth", "liff"] as const) {
           throw await recordFailure(page, dir, log, name, cause);
         }
       };
-      await probe("09a-login", "/login", "cached-valid", "Live LINE entry absent (demo shortcut explicitly OFF).", false);
+      await probe("09a-login", "/login", "cached-valid", "Approved live LINE entry (demo shortcut explicitly OFF).", false);
       await probe("09b-tenant-alias", "/t/liff", "cached-valid", "Legacy alias redirects to persona-only canonical entry.", true);
       await probe("09c-portal-only", "/liff?portal=tenant", "external-clean", "Persona-only selector discovers the bound tenant identity.", true);
       // Independent external SDK login completions; clear only the stub marker,
@@ -534,10 +543,15 @@ for (const kind of ["oauth", "liff"] as const) {
       await expect(page.getByRole("link", { name: "再試一次", exact: true })).toHaveAttribute("href", "/liff?portal=tenant");
       await expect(page.getByRole("link", { name: fallback, exact: true })).toHaveCount(0);
 
-      // All required passes above run before the sole remaining expected failure.
+      // All required probes must pass; no expected-failure marker remains.
       expect(serverLogReport(readServerLog(), log.warmup.browserStartAfterLine).fullReloads, "no post-warm-up Fast Refresh reload").toHaveLength(0);
-      test.fail(true, "09a: /login LINE entry awaits approved copy");
+      // Spec-Change: PLT-59 PR 3
       expect(a.lineEntry).toBe(true);
+      mode = "cached-valid";
+      await page.goto(origin + "/login");
+      await expect(page.getByTestId("login-line-entry")).toHaveAttribute("href", "/liff?portal=tenant");
+      await page.getByTestId("login-line-entry").click();
+      await page.waitForURL(url => url.pathname === "/t");
     } catch (cause) {
       if (log.failedStep || test.info().expectedStatus === "failed") throw cause;
       throw await recordFailure(page, dir, log, "journey", cause);
@@ -650,8 +664,37 @@ test("PLT-59 invite handoff crosses isolated browser contexts and same-subject r
     await page.goto(origin + "/accept/" + fixture.invite);
     await expect(page.getByTestId("invite-v3-line")).toBeVisible();
     expect(captured === undefined).toBe(true);
-    await page.getByTestId("invite-v3-line").click({ noWaitAfter: true });
-    await expect.poll(() => !!captured, { message: "capture tapped LIFF navigation (not its URL)" }).toBe(true);
+    const lineButton = page.getByTestId("invite-v3-line");
+    await expect(lineButton).toBeEnabled();
+    const fallbackLine = page.getByText("如果 LINE 沒有開啟，請複製連結，貼到 LINE 任一聊天室後點開。", { exact: true });
+    await expect(fallbackLine).toHaveCount(0);
+    // The first scenario simulates the OS declining navigation, then tests clipboard.
+    await lineButton.evaluate(node => node.closest("form")!.addEventListener("submit", event => event.preventDefault(), { once: true }));
+    await lineButton.click();
+    await expect(fallbackLine).toBeVisible();
+    const copyButton = page.getByRole("button", { name: "複製連結", exact: true });
+    await expect(copyButton).toBeVisible();
+    await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+      writeText: async (value: string) => {
+        if (value !== location.origin + location.pathname || value.includes("handoff=")) throw Error("Unexpected clipboard destination");
+      },
+    } }));
+    await copyButton.click();
+    await expect(page.getByRole("button", { name: "已複製連結", exact: true })).toBeVisible();
+    expect(captured === undefined).toBe(true);
+    // A fresh page: one real user tap, one native POST, one 303 to the fake LIFF.
+    await page.reload();
+    await expect(lineButton).toBeEnabled();
+    expect((await fixture.db.query("SELECT count(*)::int n FROM app.plt59_liff_handoffs WHERE invitation_id=$1", [fixture.invitationId])).rows[0].n).toBe(0);
+    // A native form POST answered by 303 is a navigation redirect; WebKit reports it on the request, not as a page response.
+    const started = page.waitForRequest(r => r.url().startsWith(origin) && pathOf(r.url()) === "/api/line/handoff/start" && r.method() === "POST");
+    void started.catch(() => {});
+    await lineButton.click({ noWaitAfter: true });
+    const startRequest = await started;
+    await expect.poll(() => !!captured, { message: "capture single-tap LIFF navigation (not its URL)" }).toBe(true);
+    expect(startRequest.method()).toBe("POST");
+    // WebKit exposes neither the 303 nor its target on the request; the dev-server log records the status.
+    await expect.poll(() => readServerLog().slice(afterLine).filter(line => line.includes("POST /api/line/handoff/start 303")).length).toBe(1);
     log.completed.push("01-invite-context-A");
     const b = await fresh();
     await b.goto(captured!.href);
@@ -675,8 +718,10 @@ test("PLT-59 invite handoff crosses isolated browser contexts and same-subject r
     await restart.click();
     const restarted = c.getByTestId("plt59-line-new");
     await expect(restarted).toBeVisible();
-    await restarted.getByRole("checkbox").check();
+    await restarted.locator('input[name="consent"]').check();
+    await restarted.locator('input[name="portalConsent"]').check();
     await restarted.locator("#line-submit").click();
+    await c.waitForURL(url => url.pathname === "/t");
     await tenantHome(c, dir, log);
     expect((await fixture.db.query("SELECT status FROM invitations WHERE id=$1", [fixture.invitationId])).rows[0].status).toBe("accepted");
     expect((await fixture.db.query("SELECT consumed_at IS NOT NULL AS consumed FROM app.b033_line_flows WHERE flow_hash=$1", [used.flow_hash])).rows[0].consumed).toBe(true);
