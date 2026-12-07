@@ -15,10 +15,10 @@ import { CreateInviteBanner } from "../components/v3/m/leases/create-invite-bann
 import { LeaseInviteGuidance } from "../components/staff-invite/lease-guidance";
 
 const requireHere=createRequire(import.meta.url);
-function compile(file:string,mocks:Record<string,unknown>,source=readFileSync(file,"utf8")){
+function compile(file:string,mocks:Record<string,unknown>,source=readFileSync(file,"utf8"),formConstructor:typeof FormData=FormData){
   const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}}).outputText;
   const exp:Record<string,unknown>={};
-  new Function("require","exports",code)((name:string)=>name in mocks?mocks[name]:name.startsWith(".")?requireHere(path.resolve(path.dirname(file),name)):requireHere(name),exp);
+  new Function("require","exports","FormData",code)((name:string)=>name in mocks?mocks[name]:name.startsWith(".")?requireHere(path.resolve(path.dirname(file),name)):requireHere(name),exp,formConstructor);
   return exp;
 }
 const session={kind:"staff",role:"admin",orgId:"org",locale:"zh-TW"} as Session;
@@ -116,6 +116,7 @@ test("MGT-172 AC6 approved step-8 selection (not mounted until create has review
 
 test("MGT-172 panel action uses scoped portal writer and distinguishes queued email from a link",async()=>{
   const calls:unknown[]=[];
+  let emailQueued=true;
   const {actionMgt172RoomInvite}=compile("src/server/mgt172-actions.ts",{
     "next/headers":{headers:async()=>new Headers({host:"localhost:43163"})},
     "next/navigation":{notFound:()=>assert.fail("unexpected 404")},
@@ -124,13 +125,56 @@ test("MGT-172 panel action uses scoped portal writer and distinguishes queued em
     "./room-invite":{roomInviteEnabledForOrg:async()=>true},
     "./brand-v3":{brandV3EnabledForOrg:async()=>true},
     "./b017-custom-role-governance":{guardEffectiveSession:async(s:Session)=>s},
-    "./portal-invite":{issuePortalInvite:async(s:Session,input:unknown)=>{assert.equal(s,session);calls.push(input);return {activated:false,name:"Synthetic",url:"https://example.invalid/link"};}},
+    "./portal-invite":{issuePortalInvite:async(s:Session,input:unknown)=>{assert.equal(s,session);calls.push(input);return {activated:false,name:"Synthetic",url:"https://example.invalid/link",email:(input as {roomContact:{email:string}}).roomContact.email,emailQueued};}},
   }) as typeof import("./mgt172-actions");
   for(const email of ["","fixture@example.invalid"]){
     const f=new FormData();
     f.set("targetId","fixture-room");f.set("tenantName","Synthetic");f.set("tenantPhone","0912000001");f.set("tenantPhoneCountry","+886");f.set("tenantEmail",email);
     const outcome=await actionMgt172RoomInvite(f);
     assert.equal(outcome.state,email?"queued":"link");
+    if(email) assert.deepEqual(outcome,{state:"queued",maskedEmail:"f***@example.invalid"});
     assert.deepEqual(calls.at(-1),{kind:"tenant",contactId:"",pageId:"fixture-room",targetId:"fixture-room",roomContact:{name:"Synthetic",phone:"+886912000001",email}});
   }
+  emailQueued=false;
+  const f=new FormData();
+  f.set("targetId","fixture-room");f.set("tenantName","Synthetic");f.set("tenantPhone","0912000001");f.set("tenantEmail","fixture@example.invalid");
+  assert.deepEqual(await actionMgt172RoomInvite(f),{state:"created"});
+});
+
+test("MGT-172 AC2 queued action shows masked toast in persistent room rows; failed action does not", async()=>{
+  // Exercise the actual submit and parent callback, without mounting a browser.
+  function find(node:React.ReactNode,predicate:(el:React.ReactElement<Record<string,unknown>>)=>boolean):React.ReactElement<Record<string,unknown>>|undefined {
+    if(Array.isArray(node)) { for(const child of node){const match=find(child,predicate);if(match)return match;} return; }
+    if(!React.isValidElement<Record<string,unknown>>(node))return;
+    if(predicate(node))return node;
+    return find(node.props.children as React.ReactNode,predicate);
+  }
+  const ParentPanel=()=>null;
+  const Toast=()=>null;
+  let toast:unknown=null;
+  const {Mgt172RoomRows}=compile("src/components/v3/m/properties/room-rows.tsx",{
+    react:{...React,useState:()=>[toast,(value:unknown)=>{toast=value;}]},
+    "./room-invite-panel":{RoomInvitePanel:ParentPanel},
+    "../../kit/toast":{ToastRegion:Toast},
+  }) as typeof import("../components/v3/m/properties/room-rows");
+  const props={data:{rows:[rows[0]],manage:true,money:true,month:"12"},locale:"zh-TW" as const};
+  const onQueued=find(Mgt172RoomRows(props),el=>el.type===ParentPanel)!.props.onQueued as (email:string)=>void;
+  let next:unknown={state:"queued",maskedEmail:"f***@example.invalid"};
+  let refreshes=0;
+  const {RoomInvitePanel}=compile("src/components/v3/m/properties/room-invite-panel.tsx",{
+    react:{...React,useState:(initial:unknown)=>[initial,()=>{}],useRef:(initial:unknown)=>({current:initial})},
+    "next/navigation":{useRouter:()=>({refresh(){refreshes++;}})},
+    "../../../../server/mgt172-actions":{actionMgt172RoomInvite:async()=>next},
+  },undefined,FormData) as typeof import("../components/v3/m/properties/room-invite-panel");
+  const submit=()=>find(RoomInvitePanel({targetId:"fixture",place:"A",locale:"zh-TW",onQueued}),el=>el.props["data-testid"]==="mgt172-room-invite-form")!.props.onSubmit as (event:unknown)=>Promise<void>;
+  await submit()({preventDefault(){},currentTarget:undefined});
+  const notice=find(Mgt172RoomRows({...props,data:{...props.data,rows:[rows[1]]}}),el=>el.type===Toast)!.props.toast;
+  assert.equal((notice as {text:string}).text,"邀請已寄到 f***@example.invalid");
+  assert.equal(refreshes,1);
+  toast=null; next={state:"error",error:"errors.required"};
+  await submit()({preventDefault(){},currentTarget:undefined});
+  assert.equal(toast,null); assert.equal(refreshes,1);
+  next={state:"created"};
+  await submit()({preventDefault(){},currentTarget:undefined});
+  assert.equal(toast,null); assert.equal(refreshes,2);
 });

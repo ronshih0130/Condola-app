@@ -1,4 +1,6 @@
 import { CreateInviteBanner, type CreateInviteBannerData } from "@/components/v3/m/leases/create-invite-banner";
+import { mgt172Copy } from "@/i18n/lanes/brand-v3-mgt172";
+import { roomInviteEnabledForOrg } from "@/server/room-invite";
 import { readCreateSigningBannerState } from "@/server/esign/create-signing-state";
 import { SettlementEntry } from "@/components/v3/settlement-r3mo/entry";
 import { receiptsEnabled } from "@/server/b011-receipts";
@@ -154,7 +156,7 @@ export default async function LeasePage({
       {tab === "summary" ? <RenewalEntry session={session} leaseId={id} /> : null}
       {createInviteBanner ? <CreateInviteBanner data={createInviteBanner} leaseId={id} locale={session.locale}/> : query.created === "1" ? (
         <div className="alert ok" data-testid="lease-created">
-          {t("i_lease_created")}
+          {signingV3 && await roomInviteEnabledForOrg(session.orgId) ? mgt172Copy(session.locale).leaseCreated : t("i_lease_created")}
         </div>
       ) : null}
       {query.saved === "rent" ? (

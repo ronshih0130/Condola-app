@@ -18,6 +18,7 @@ import { currentOwnerTransferStaff, lockOwnerTransferPeriod } from "./owner-tran
 import { maybe, many, one, svc, tx } from "./db";
 import { decidePaidFirstBillDeposits } from "./j32-c-deposit";
 import { lockFreshLeaseTarget } from "./lease-target";
+import { validateWizardSigning, WIZARD_TENANT } from "./esign/send-preflight";
 import { runLeaseCreateSigning, validateLeaseCreateSigning, leaseCreateSigningDigest, type LeaseCreateSigningInput } from "./esign/create-signing";
 import { createSigningReceiptOn, type CreateSigningResult } from "./esign/create-signing-state";
 import { handOverRoomInviteOn, roomInviteEnabledForOrg } from "./room-invite";
@@ -894,7 +895,7 @@ async function insertPortalUserUnlessEmailTaken(
   }
 }
 
-export async function createLease(session: Session, input: LeaseInput, handoffId?: string) {
+export async function createLease(session: Session, input: LeaseInput, handoffId?: string, wizardCreate = false) {
   session = await guardEffectiveSession(session, "leases.edit");
   assertStaff(session, ["admin", "manager"], "leases.edit");
   const renewal = handoffId === undefined ? undefined : await readRenewalPrefill(session,()=>({handoffId:renewalHandoffId(handoffId)}));
@@ -935,6 +936,7 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
   if (!idempotencyKey.ok) throw new FlowError("errors.leaseFailed");
   const roomInvite = !renewal && await roomInviteEnabledForOrg(session.orgId);
   const signing = roomInvite ? input.signing : undefined;
+  let mappedSigningForeign: readonly string[] | undefined;
   let result;
   try {
     result = await leaseWrite(() => tx(session.userId, async (client) => withEffectiveAuthority(client, session, "leases.edit", async () => {
@@ -965,7 +967,7 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
     // Spec-Change: MGT-172 — a keyed replay returns before signing validation.
     // No signing input is a legacy create, even when room invitations are enabled.
     if (signing !== undefined) {
-      await validateLeaseCreateSigning(signing);
+      await validateLeaseCreateSigning(signing, wizardCreate && !tenantContactId);
       if (!idempotencyKey.value) throw new FlowError("errors.required");
     }
     const coTenants = signing ? [...new Set((signing.coTenantContactIds ?? []).map(id=>id.toLowerCase()))].sort() : [];
@@ -1027,6 +1029,7 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
     if (roomInvite) {
       await client.query("SET LOCAL ROLE service_role");
       carryRoomInvite = await lockRoomInviteFlagOn(client,session.orgId);
+      if (carryRoomInvite && signing && !coTenants.length) await validateWizardSigning(client, session, signing, {propertyId: space.property_id, tenantContactId, coTenants});
       await client.query("SET LOCAL ROLE authenticated");
       if (!carryRoomInvite && signing) throw new FlowError("errors.required");
     }
@@ -1035,6 +1038,8 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
       if (coTenants.length) {
         await client.query("SET LOCAL ROLE service_role");
         const coTenantAllowed = await lockPortalCotenantFlagOn(client, session.orgId);
+        if (coTenantAllowed && signing && !(tenantContactId && coTenants.includes(tenantContactId.toLowerCase())))
+          await validateWizardSigning(client, session, signing, {propertyId: space.property_id, tenantContactId, coTenants});
         await client.query("SET LOCAL ROLE authenticated");
         if (!coTenantAllowed || (tenantContactId && coTenants.includes(tenantContactId.toLowerCase()))) throw new FlowError("errors.portalMismatch");
       }
@@ -1055,6 +1060,7 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
     });
     const tenantUserId = linked.tenantUserId;
     const contact = { id: linked.contactId };
+    mappedSigningForeign = signing?.foreign.map(id => id === WIZARD_TENANT ? contact.id : id.toLowerCase());
     const rentMinor = toMinor(rentMajor);
     const depositMinor = depositAmountMinor(space.currency, rentMajor, depositMonths);
     const documentHash = sha256(
@@ -1429,7 +1435,7 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
   if (signing && idempotencyKey.value) {
     let signingResult: CreateSigningResult;
     try {
-      signingResult = await runLeaseCreateSigning(session,result.leaseId,idempotencyKey.value,signing,result.reused);
+      signingResult = await runLeaseCreateSigning(session,result.leaseId,idempotencyKey.value,signing,result.reused,{}, mappedSigningForeign);
     } catch {
       // No provider details, recipient addresses or bearer links in logs.
       signingResult = { state: "unavailable" };

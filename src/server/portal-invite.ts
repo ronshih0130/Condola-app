@@ -479,10 +479,14 @@ export async function issuePortalInvite(
           ],
         );
         await savePortalInviteSecret(client, row.id, token);
-        if (!input.signing) await produceNotificationEvent(client, session.orgId, "invitation", row.id);
+        const notification: { eventId: string | null } = { eventId: null };
+        if (!input.signing) await produceNotificationEvent(client, session.orgId, "invitation", row.id).then(eventId => {
+          notification.eventId = eventId;
+        });
         return {
           activated: false as const,
           reused: false as const,
+          eventId: notification.eventId,
           token,
           email: shown,
           name: contact.display_name,
@@ -507,8 +511,20 @@ export async function issuePortalInvite(
       ...(roomTarget ? { targetId: input.targetId, email: maskInviteEmail(issued.email) } : {}),
     });
   }
+  // AC2: read the durable delivery status after commit. The status gateway
+  // takes rollout locks; it must not abort the invitation's write transaction.
+  let emailQueued = false;
+  if (roomTarget && issued.email && "eventId" in issued && issued.eventId) {
+    try {
+      const { deliveryStatus } = await import("./notification-delivery");
+      const counts = await deliveryStatus(session.orgId, "b028_event", issued.eventId);
+      // An already processed attempt is still proof that an enqueue occurred.
+      emailQueued = Object.values(counts).some(count => count > 0);
+    } catch { /* No confirmed enqueue, no success toast. The invite is durable. */ }
+  }
   return {
     activated: false as const,
+    ...(roomTarget ? { emailQueued } : {}),
     email: issued.email,
     name: issued.name,
     url: portalInviteUrl(requestOrigin, issued.token),

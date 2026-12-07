@@ -68,12 +68,12 @@ test("queued duplicate preserves the created lease and retries carry the same ke
   const key = "00000000-0000-4000-8000-000000000001";
   const keys: unknown[] = [];
   const saved = { error: "", leaseHref: "/m/leases/created?created=1" };
-  const submit = new Function("renewal", "actionCreateLease", "callSubmitAction", "ensureIdempotencyKey", "submitGuard", "idempotencyKey", code + "\nreturn submit;")(
+  const submit = new Function("renewal", "actionCreateLease", "callSubmitAction", "ensureIdempotencyKey", "submitGuard", "idempotencyKey", "wizardSigningOn", code + "\nreturn submit;")(
     undefined, async (_prev: unknown, data: FormData) => {
       keys.push(data.get("idempotencyKey"));
       if (keys.length === 1) throw new TypeError("lost reply");
       return saved;
-    }, callSubmitAction, ensureIdempotencyKey, { current: true }, { current: key },
+    }, callSubmitAction, ensureIdempotencyKey, { current: true }, { current: key }, false,
   ) as (prev: { error: string; leaseHref?: string }, form: FormData) => Promise<{ error: string; leaseHref?: string }>;
   const lost = await submit({ error: "" }, new FormData());
   assert.equal(lost.error, "errors.leaseNetwork");

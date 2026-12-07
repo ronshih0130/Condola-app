@@ -192,11 +192,14 @@ test("MGT172 replay adapter only reads the receipt, never starts signing or sett
 test("MGT172 keyed replay precedes optional signing validation; locked OFF aborts before lease write",()=>{
   const domain=readFileSync("src/server/domain.ts","utf8").split("export async function createLease(")[1].split("export async function updateLease(")[0];
   const replay=domain.indexOf("if (replay?.tenantUserId)");
-  const validation=domain.indexOf("await validateLeaseCreateSigning(signing)");
+  // Spec-Change: MGT-172 CoS 12/07 — wizard-only prospective tenant flag.
+  const validation=domain.indexOf("await validateLeaseCreateSigning(signing, wizardCreate && !tenantContactId)");
   const lock=domain.indexOf("carryRoomInvite = await lockRoomInviteFlagOn");
   const abort=domain.indexOf('if (!carryRoomInvite && signing) throw new FlowError("errors.required")');
   assert.ok(replay>=0&&replay<validation&&validation<lock&&lock<abort&&abort<domain.indexOf("INSERT INTO leases"));
   assert.match(domain,/if \(signing !== undefined\) \{\s*await validateLeaseCreateSigning/);
+  const prospective=domain.indexOf("await validateWizardSigning(");
+  assert.ok(lock<prospective && prospective<domain.indexOf("await linkTenant(") && prospective<domain.indexOf("INSERT INTO leases"));
 });
 
 test("MGT172 Today and locked retry use one unsent-delivery eligibility predicate",()=>{

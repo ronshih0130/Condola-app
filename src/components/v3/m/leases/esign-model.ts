@@ -93,3 +93,15 @@ export function signingDeviceLabel(agent: string | null): string | null {
     : /\bSafari\b/i.test(agent) ? "Safari" : null;
   return device && browser ? `${device}・${browser}` : null;
 }
+
+/** MGT-172 multipart: keep the browser-selected File across action refusal/reset.
+ * No document means no signing fields at all, not a zero-byte PDF. */
+export function writeWizardSigningFields(form: FormData, file: File | null, pair: string, companySigner: string, date: string, foreign: readonly string[]) {
+  for (const key of ["pdf","pair","companySignerId","signBy","foreign"]) form.delete(key);
+  if (!file) return;
+  form.set("pdf",file);
+  form.set("pair",pair);
+  if (pair === "company_tenant" && companySigner) form.set("companySignerId",companySigner);
+  form.set("signBy",date);
+  for (const id of foreign) form.append("foreign",id);
+}

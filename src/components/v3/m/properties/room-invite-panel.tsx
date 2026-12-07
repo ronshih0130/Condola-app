@@ -11,8 +11,8 @@ import { actionMgt172RoomInvite } from "../../../../server/mgt172-actions";
 import { startPortalCopy } from "../../../../lib/portal-copy";
 import { inviteQrSvg } from "../../../../lib/staff-invite-qr";
 
-export function RoomInvitePanel({ targetId, place, locale, callingCode = "+886" }: {
-  targetId: string; place: string; locale: Locale; callingCode?: string;
+export function RoomInvitePanel({ targetId, place, locale, callingCode = "+886", onQueued }: {
+  targetId: string; place: string; locale: Locale; callingCode?: string; onQueued?: (maskedEmail: string) => void;
 }) {
   const c = mgt172Copy(locale), t = makeT(locale), invite = staffInviteCopy(locale);
   const router = useRouter();
@@ -46,7 +46,10 @@ export function RoomInvitePanel({ targetId, place, locale, callingCode = "+886" 
             const next = await actionMgt172RoomInvite(new FormData(event.currentTarget));
             if (next.state === "error") setError(errorText(t,next.error));
             else if (next.state === "link") setResult(next);
-            else close();
+            else {
+              if (next.state === "queued") onQueued?.(next.maskedEmail);
+              close();
+            }
           } catch { setError(errorText(t,"errors.generic")); }
           finally { busy.current = false; setPending(false); }
         }}>

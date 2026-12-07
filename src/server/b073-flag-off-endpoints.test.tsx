@@ -2921,11 +2921,13 @@ test("MGT-172 server-only entry registry: no room invite/receipt read before the
 test("MGT-172 lease form forwards supplied malformed signing only when ON",async()=>{
   const money=await import("./money"),rules=await import("./lease-rules");
   const {validateLeaseCreateSigning}=await import("./esign/create-signing");
+  const signingForm=await import("./esign/send-form-input");
   for(const enabled of [false,true]) {
     const source=compile(read("src/server/lease-form.ts"),{
       "@/server/b017-custom-role-governance":{guardEffectiveSession:async(s:unknown)=>s},
       "./domain":{createLease:async(_s:unknown,input:import("./domain").LeaseInput)=>input},
       "./money":money,"./lease-rules":rules,
+      "./esign/send-form-input":signingForm,
       "./room-invite":{roomInviteEnabledForOrg:async()=>enabled},
     });
     const run=source.createLeaseFromForm as (s:unknown,f:FormData)=>Promise<import("./domain").LeaseInput>;
@@ -2937,6 +2939,80 @@ test("MGT-172 lease form forwards supplied malformed signing only when ON",async
       assert.ok(supplied);
       await assert.rejects(()=>validateLeaseCreateSigning(supplied),/errors.required/);
     } else assert.equal(supplied,undefined);
+  }
+});
+
+test("MGT-172 AC7 wizard create parses exact signing fields ON, never reads signing fields or PDF OFF", async()=>{
+  const money=await import("./money"),rules=await import("./lease-rules");
+  const signingForm=await import("./esign/send-form-input");
+  const {validateLeaseCreateSigning}=await import("./esign/create-signing");
+  const {PDFDocument}=await import("pdf-lib");
+  const doc=await PDFDocument.create(); doc.addPage();
+  const bytes=await doc.save();
+  const signer="11111111-1111-4111-8111-111111111111", tenant="22222222-2222-4222-8222-222222222222";
+  const form=new FormData();
+  form.set("idempotencyKey","33333333-3333-4333-8333-333333333333");
+  form.set("pair","company_tenant"); form.set("companySignerId",signer);
+  form.set("signBy","2026-12-24"); form.append("foreign",signer); form.append("foreign",tenant);
+  form.append("coTenantContactIds",tenant);
+  const file=new File([Buffer.from(bytes)],"fixture.pdf");
+  let pdfReads=0;
+  const readPdf=file.arrayBuffer.bind(file);
+  file.arrayBuffer=()=>{pdfReads++;return readPdf();};
+  form.set("pdf",file);
+  const plain=new FormData(); plain.set("idempotencyKey",form.get("idempotencyKey")!);
+  const signingKeys=new Set(["pair","companySignerId","signBy","foreign","coTenantContactIds","pdf"]);
+  for(const enabled of [false,true]){
+    const compiled=compile(read("src/server/lease-form.ts"),{
+      "@/server/b017-custom-role-governance":{guardEffectiveSession:async(s:unknown)=>s},
+      "./domain":{createLease:async(_s:unknown,input:import("./domain").LeaseInput)=>input},
+      "./money":money,"./lease-rules":rules,"./esign/send-form-input":signingForm,
+      "./room-invite":{roomInviteEnabledForOrg:async()=>enabled},
+    });
+    const run=compiled.createLeaseFromForm as (s:unknown,f:FormData)=>Promise<import("./domain").LeaseInput>;
+    const errors=await import("./errors");
+    const mocks:Record<string,unknown>={
+      "./errors":errors,
+      "./esign/access":await import("./esign/access"),
+      "./esign/failure-v3":await import("./esign/failure-v3"),
+      "@/server/b017-custom-role-governance":{guardEffectiveSession:async(s:unknown)=>s},
+      "./consent-gate":{requireCurrentConsent:async()=>{}},
+      "./session":{getSession:async()=>({orgId:ORG})},
+      "./lease-form":{createLeaseFromForm:async(s:unknown,f:FormData)=>{
+        const input=await run(s,f);
+        if(input.signing)await validateLeaseCreateSigning(input.signing);
+        return {leaseId:UNIT,tenantUserId:ORG};
+      }},
+      "next/headers":{cookies:async()=>({set(){}})},
+      "./public-origin":{appCookieOptions:()=>({})},
+      "next/cache":{revalidatePath(){}},
+    };
+    const action=compile(read("src/server/actions.ts"),name=>mocks[name]??{}).actionCreateLease as typeof import("./actions").actionCreateLease;
+    if(!enabled){
+      const poisoned=new Proxy(form,{get(target,key){
+        if (key==="get" || key==="getAll" || key==="has") return (name:string)=>{
+          assert.ok(!signingKeys.has(name),"OFF read a signing field");
+          return target[key](name);
+        };
+        return Reflect.get(target,key,target);
+      }});
+      assert.deepEqual(await run({},poisoned),await run({},plain));
+      assert.deepEqual(await action({error:""},poisoned),await action({error:""},plain));
+      assert.equal(pdfReads,0);
+    } else {
+      const actual=await run({},form);
+      assert.equal(pdfReads,1);
+      assert.equal(actual.idempotencyKey,form.get("idempotencyKey"));
+      assert.deepEqual(actual.signing,{pair:"company_tenant",companySignerId:signer,signBy:"2026-12-24",
+        foreign:[signer,tenant],coTenantContactIds:[tenant],pdf:bytes});
+      await validateLeaseCreateSigning(actual.signing);
+      assert.equal((await action({error:""},form)).error,"");
+      for(const invalid of [new File(["not PDF"],"bad.pdf"),new File([new Uint8Array(7*1024*1024+1)],"large.pdf")]){
+        form.set("pdf",invalid);
+        await assert.rejects(()=>run({},form).then(input=>validateLeaseCreateSigning(input.signing)),/errors.required/);
+        assert.deepEqual(await action({error:""},form),{error:"errors.required"});
+      }
+    }
   }
 });
 
@@ -3061,7 +3137,7 @@ test("MGT-170 C3 electricity registration page renders the deducted status from 
 // Spec-Change: MGT-172 UI actions join the flag-OFF inventory. No form reads or business calls.
 test("MGT-172 UI actions are 404 with room invite OFF",async()=>{
   const {can}=await import("./perms");
-  for (const action of ["actionMgt172RoomInvite","actionMgt172RetryMail"] as const) for (const failed of [false,true]) {
+  for (const action of ["actionMgt172RoomInvite","actionMgt172RetryMail","actionMgt172SigningOptions"] as const) for (const failed of [false,true]) {
     const calls:string[]=[];
     const {roomInviteEnabledForOrg}=compile(read("src/server/room-invite.ts"),name=>{
       if(name==="./db")return {query:async()=>{calls.push("flag");if(failed)throw new Error("flag unavailable");return {rows:[{enabled:false}]};}};

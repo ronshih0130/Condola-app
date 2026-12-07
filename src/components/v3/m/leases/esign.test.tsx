@@ -3,13 +3,14 @@ import React from "react";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import ts from "typescript";
 import { esignCopy } from "../../../../i18n/lanes/brand-v3-esign";
 import { signingOwnerInviteTarget } from "./esign-invite-target";
 import { EsignCardV3 } from "./esign-card";
-import { SigningAlert, SigningSendForm, SigningStatus, SigningVoidForm, SigningDocumentForm, SigningLogContent } from "./esign-views";
+import { SigningAlert, SigningSendForm, WizardSigningFields, SigningStatus, SigningVoidForm, SigningDocumentForm, SigningLogContent } from "./esign-views";
 import { esignV3PresentationFor } from "../../../../server/esign/ui-v3";
 import { deadlineHelp, pickedSigningDate, refusalSentence, sendRefusal, signingLead, type OnlineSigning, type SendForm } from "./esign-model";
 
@@ -420,4 +421,43 @@ test("MGT-158 GS-02 panel read failures stay in the card with the approved retry
     assert.match(html, /href="\/m\/leases\/lease%2Fid\?tab=sign#esign">再試一次/);
     assert.doesNotMatch(html, /private read failure|送出簽署|type="submit"/);
   }
+});
+
+test("MGT-172: lease-page SigningSendForm byte-identical to pre-round-4 source", () => {
+  const source = execFileSync("git", ["show", "3273ca68095eaf347a17a0af5a3318397647c51f:src/components/v3/m/leases/esign-views.tsx"], {encoding:"utf8"});
+  const code = ts.transpileModule(source, {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
+  const previous = {} as {SigningSendForm:typeof SigningSendForm};
+  new Function("require","exports",code)(requireHere,previous);
+  for (const pair of ["","company_tenant","owner_tenant"]) for (const locale of ["zh-TW","en"] as const) {
+    const props = {data,leaseId:"lease",pair,companySigner:"admin",date:data.organization.maximum,foreign:["tenant-contact"],locale};
+    assert.equal(render(<SigningSendForm {...props}/>),render(<previous.SigningSendForm {...props}/>));
+  }
+});
+test("MGT-172 step 8: PDF-only without file, PDF first with file, no separate submit", () => {
+  for(const joined of [true,false]) for(const contactId of ["tenant-contact","wizard:tenant"]) {
+    const options={...data,tenants:[{contactId, name:"測試租客",joined}]};
+    const props={data:options,leaseId:"",pair:"company_tenant",companySigner:"admin",date:data.organization.maximum,foreign:[contactId]};
+    const empty=render(<WizardSigningFields {...props}/>);
+    assert.match(empty,/租約檔案/); assert.doesNotMatch(empty,/簽約方式|簽署人|簽署期限|name="pdf"|送出簽署/);
+    const filled=render(<WizardSigningFields {...props} fileSelected/>);
+    assert.ok(filled.indexOf("租約檔案") < filled.indexOf("簽約方式"));
+    assert.match(filled,new RegExp('name="foreign"[^>]*value="'+contactId+'"'));
+    assert.doesNotMatch(filled,/type="submit"|確認租客資料/);
+    assert.equal(filled.includes("尚未加入租多啦"),!joined);
+  }
+});
+
+test("MGT-172: wizard multipart fields match shared parser, no-file sends none", async()=>{
+  const {writeWizardSigningFields}=await import("./esign-model");
+  const {parseSigningForm}=await import("../../../../server/esign/send-form-input");
+  const {PDFDocument}=await import("pdf-lib");
+  const pdf=await PDFDocument.create(); pdf.addPage();
+  const bytes=await pdf.save(), file=new File([Buffer.from(bytes)],"fixture.pdf",{type:"application/pdf"});
+  const form=new FormData();
+  form.set("roomId","fixture-room");
+  const company="11111111-1111-4111-8111-111111111111";
+  writeWizardSigningFields(form,file,"company_tenant",company,"2026-12-24",["wizard:tenant"]);
+  assert.deepEqual(await parseSigningForm(form),{pdf:bytes,pair:"company_tenant",companySignerId:company,signBy:"2026-12-24",foreign:["wizard:tenant"]});
+  writeWizardSigningFields(form,null,"company_tenant",company,"2026-12-24",["wizard:tenant"]);
+  assert.deepEqual([...form.keys()],["roomId"]);
 });

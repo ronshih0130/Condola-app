@@ -1,4 +1,6 @@
-import React from "react";
+"use client";
+import React, { useState } from "react";
+import { ToastRegion, type ToastMessage } from "../../kit/toast";
 import Link from "next/link";
 import { makeT, type Locale } from "../../../../i18n";
 import { mgt172Copy } from "../../../../i18n/lanes/brand-v3-mgt172";
@@ -20,8 +22,10 @@ export type Mgt172Rooms = { rows: Mgt172Room[]; manage: boolean; money: boolean;
 
 export function Mgt172RoomRows({data,locale}:{data:Mgt172Rooms;locale:Locale}) {
   const c=mgt172Copy(locale), t=makeT(locale), m=moneyPageCopy(locale), p=propertyCopy(locale);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
   return <div className="v3-property-card mgt172-rooms" data-testid="mgt172-room-rows">
     <h2>{t("i_room")}</h2>
+    <ToastRegion toast={toast} onDone={()=>setToast(null)} />
     <div className="mgt172-room-grid mgt172-room-header" aria-hidden="true" data-money={data.money} data-manage={data.manage} data-testid="mgt172-room-header">
       <span>{t("i_room")}</span><span>{p.status}</span><span>{t("s_74f19b0")}</span>
       {data.money && <><span className="mgt172-rent">{t("i_rent_label")}</span><span className="mgt172-month-status">{c.rentMonth.replace("{month}",data.month ?? "—")}</span></>}
@@ -50,7 +54,7 @@ export function Mgt172RoomRows({data,locale}:{data:Mgt172Rooms;locale:Locale}) {
           <div className="mgt172-room-place" data-testid="mgt172-tenant-place">
             {row.tenantHref ? <Link href={row.tenantHref} data-testid="mgt172-tenant-link">{t("s_74f19b0")}</Link>
               : row.invite?.state === "pending" || row.leaseStatus ? <span>{t("s_74f19b0")}</span>
-              : row.inviteAvailable ? <RoomInvitePanel targetId={row.id} place={row.place} locale={locale} callingCode={row.callingCode}/> : <span>—</span>}
+              : row.inviteAvailable ? <RoomInvitePanel targetId={row.id} place={row.place} locale={locale} callingCode={row.callingCode} onQueued={maskedEmail => setToast({id: Date.now(), text: c.inviteSent.replace("{email}", maskedEmail)})}/> : <span>—</span>}
           </div>
         </>}
       </div>;

@@ -18,6 +18,9 @@ const zh = {
   emailCreated: "租約已建立。邀請已寄到 {email}，租客點開即可加入並簽署。",
   linkCreated: "租約已建立。請複製連結，用 LINE 傳給租客。",
   joinedCreated: "租約已建立，已通知租客簽署。",
+  // Approved: MGT-162-AC6 (round 19, Ron 「All A 除了第六點…」 2026-11-23, hub 0184b59b); reused for MGT-172 no-file create
+  // (hub stories.md:1864,1942; screens.md:1357 R19-UNIT-AFTER, :1631 R40-CREATED-NOFILE; CoS 2026-12-07).
+  leaseCreated: "租約已建立。",
   copied: "已複製連結",
 };
 const en: typeof zh = {
@@ -37,6 +40,7 @@ const en: typeof zh = {
   emailCreated: "Lease created. The invitation was sent to {email}; the tenant can open it to join and sign.",
   linkCreated: "Lease created. Copy the link and send it to the tenant via LINE.",
   joinedCreated: "Lease created. The tenant has been notified to sign.",
+  leaseCreated: "Lease created.", // i_lease_created first clause
   copied: "Link copied",
 };
 export function mgt172Copy(locale: Locale) { return locale === "en" ? en : zh; }

@@ -11,6 +11,7 @@ import { can } from "./perms";
 import { issuePortalInvite } from "./portal-invite";
 import { normalizePhone } from "./lease-rules";
 import { FlowError } from "./errors";
+import { maskInviteEmail } from "../lib/invite-mask";
 import { retryCreateSigningMail } from "./esign/create-signing-state";
 
 // Spec-Change: MGT-172. Consent/session and flag precede all form fields.
@@ -36,9 +37,10 @@ export async function actionMgt172RoomInvite(form: FormData) {
     const issued = await issuePortalInvite(session, { kind: "tenant", contactId: "", pageId: targetId, targetId,
       roomContact: {name: String(form.get("tenantName") ?? ""), phone, email} }, origin);
     if (issued.activated) return { state: "joined" as const };
-    // issuePortalInvite queues the existing notification; it does not attest provider acceptance.
-    // Never render the sent-email toast merely because an invitation row was committed.
-    return email ? { state: "queued" as const } : { state: "link" as const, url: issued.url, name: issued.name };
+    // AC2: the approved toast means enqueued, not provider acceptance.
+    const maskedEmail = maskInviteEmail(issued.email);
+    if (issued.emailQueued && maskedEmail) return { state: "queued" as const, maskedEmail };
+    return email ? { state: "created" as const } : { state: "link" as const, url: issued.url, name: issued.name };
   } catch (error) {
     return { state: "error" as const, error: error instanceof FlowError ? error.key : "errors.generic" };
   }
@@ -53,4 +55,16 @@ export async function actionMgt172RetryMail(form: FormData) {
   } catch {
     return { state: null };
   }
+}
+
+/** MGT-172 step 8: prospective, read-only signer options. */
+export async function actionMgt172SigningOptions(form: FormData) {
+  await requireCurrentConsent();
+  const session = await admitted();
+  const { esignFlowV3 } = await import("./esign/v3");
+  return esignFlowV3.sendFormForCreate(session, {
+    roomId: String(form.get("roomId") ?? ""),
+    tenantContactId: String(form.get("tenantContactId") ?? "") || undefined,
+    tenantName: String(form.get("tenantName") ?? ""),
+  });
 }

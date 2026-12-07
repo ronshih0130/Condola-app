@@ -616,3 +616,67 @@ test("MGT-172 wizard preselects admitted room and existing tenant",()=>{
   const invalid=renderToStaticMarkup(<Wizard {...props} initialRoomId="not-listed" initialTenantId="contact-1"/>);
   assert.match(invalid,/name="tenantMode" value="new"/);
 });
+
+// MGT-172 AC6/7/8/9 and Rule 6: simulate the actual wizard hooks at step 8.
+// Keep the original SSR OFF comparison above unchanged.
+test("MGT-172 step 8 tenant branches, disabled no-pair, multipart submit and one AC24 refusal",async()=>{
+  const {makeT}=await import("../i18n");
+  const {parseSigningForm}=await import("./esign/send-form-input");
+  const {PDFDocument}=await import("pdf-lib");
+  const doc=await PDFDocument.create();doc.addPage();
+  const bytes=await doc.save(), file=new File([Buffer.from(bytes)],"fixture.pdf");
+  const source=read("src/components/lease-wizard.tsx");
+  const room={id:"room-1",label:"A",unitLabel:"2F",propertyName:"Synthetic",currency:"TWD",baseRentMinor:1200000,unitRooms:[],leases:[]};
+  const config=({on=true,withFile=true,pair="",joined=false,hasEmail=false,newTenant=false,reason,sourceOverride=source}:{
+    on?:boolean;withFile?:boolean;pair?:string;joined?:boolean;hasEmail?:boolean;newTenant?:boolean;reason?:"owner";sourceOverride?:string;
+  }={})=>{
+    const hookNames=[...sourceOverride.matchAll(/const \[(\w+),\s*\w+\] = useState(?:<[^\n]*?>)?\(/g)].map(m=>m[1]);
+    let index=0, calls=0;
+    let posted:FormData|undefined;
+    let invoke:((p:unknown,f:FormData)=>Promise<unknown>)|undefined;
+    const tenantId=newTenant?"wizard:tenant":"22222222-2222-4222-8222-222222222222";
+    const company="11111111-1111-4111-8111-111111111111";
+    const data={organization:{name:"測試公司",timezone:"Asia/Taipei",firm_kind:"firm",created_by:company,today:"2026-12-07",maximum:"2027-01-06"},
+      companySigners:[{id:company,name:"測試管理員"}],defaultCompanySigner:company,tenants:[{contactId:tenantId,name:"測試租客",joined}],owners:[],ownerOption:false,onlineSendBlocked:false};
+    const values:Record<string,unknown>={step:8,submitReady:true,tenant:"測試租客",tenantEmail:hasEmail?"fixture@example.invalid":"",
+      rent:"12000",months:"12",start:"2026-12-16",depositPolicy:{regionalEnabled:false,ruleId:null,maxMonths:null,enforcement:null},policyLoading:false,
+      signingFile:withFile?file:null,signingData:data,signingPair:pair,signingCompany:company,signingDate:data.organization.maximum,signingForeign:[tenantId]};
+    const Wizard=compile(sourceOverride,{
+      ...wizardMocks([]),
+      react:{...React,useState:(initial:unknown)=>{const key=hookNames[index++];return [key in values?values[key]:initial,()=>{}];},
+        useRef:(initial:unknown)=>({current:initial}),useMemo:(fn:()=>unknown)=>fn(),useEffect:()=>{},
+        useActionState:(action:typeof invoke)=>{invoke=action;return [reason?{error:"errors.leaseFailed",signingRefusal:reason}:{error:""},()=>{},false];}},
+      "./locale":{useLocale:()=>"zh-TW",useT:()=>makeT("zh-TW")},
+      "@/server/actions":{actionCreateLease:async(_prev:unknown,form:FormData)=>{calls++;posted=form;return {error:""};}},
+    },"src/components").LeaseWizard as React.FC<Record<string,unknown>>;
+    const out=renderToStaticMarkup(<Wizard rooms={[room]} tenants={newTenant?[]:[{id:tenantId,name:"測試租客",phone:null,email:hasEmail?"fixture@example.invalid":null}]}
+      initialRoomId={room.id} initialTenantId={newTenant?undefined:tenantId} firmLocale="zh-TW" wizardSigningOn={on}/>);
+    return {out,submit:()=>invoke!({error:""},new FormData()),calls:()=>calls,posted:()=>posted};
+  };
+  const offBase=execFileSync("git",["show","3273ca68095eaf347a17a0af5a3318397647c51f:src/components/lease-wizard.tsx"],{encoding:"utf8"});
+  assert.equal(config({on:false,withFile:false}).out,config({on:false,withFile:false,sourceOverride:offBase}).out);
+  for(const newTenant of [true,false]) for(const hasEmail of [true,false]) {
+    const {out}=config({newTenant,hasEmail,pair:"company_tenant"});
+    assert.match(out,/data-testid="wizard-signing"/);
+    assert.ok(out.includes(hasEmail?"建立後，系統會寄邀請給租客，租客點開即可加入並簽署。":"建立後，請在租約頁複製連結，用 LINE 傳給租客。"));
+  }
+  assert.match(config({joined:true,pair:"company_tenant"}).out,/建立後，系統會通知租客簽署。/);
+  const none=config({withFile:false});
+  assert.match(none.out,/租約檔案/);
+  assert.doesNotMatch(none.out,/建立後，系統會|建立後，請在租約頁|簽約方式/);
+  assert.doesNotMatch(none.out,/data-testid="submit-lease"[^>]*disabled/);
+  await none.submit();assert.equal(none.calls(),1);assert.equal(none.posted()!.has("pdf"),false);
+  const noPair=config();
+  assert.match(noPair.out,/data-testid="submit-lease"[^>]*disabled/);
+  assert.match(noPair.out,/請先選擇簽約方式/);
+  await noPair.submit();assert.equal(noPair.calls(),0);
+  const ready=config({newTenant:true,pair:"company_tenant"});
+  await ready.submit();assert.equal(ready.calls(),1);
+  const input=await parseSigningForm(ready.posted()!);
+  assert.deepEqual(input.pdf,bytes);assert.deepEqual(input.foreign,["wizard:tenant"]);
+  const refused=config({pair:"owner_tenant",reason:"owner"});
+  const sentence="此租約尚無屋主，無法送出簽署。請先在租約中加入屋主。";
+  assert.equal(refused.out.split(sentence).length-1,1);
+  assert.ok(refused.out.indexOf(sentence)>refused.out.indexOf('data-testid="submit-lease"'));
+  await refused.submit();assert.equal(refused.calls(),0);
+});
