@@ -6,6 +6,7 @@ import { redirect } from "next/navigation";
 import { requireCurrentConsent } from "./consent-gate";
 import { getSession } from "./session";
 import { decideBankMatch, importBankFile } from "./bank-matching";
+import { FlowError } from "./errors";
 
 export async function actionImportBankFile(form: FormData) {
   await requireCurrentConsent();
@@ -27,6 +28,10 @@ export async function actionDecideBankMatch(form: FormData) {
     if ((decision !== "match" && decision !== "reject") || typeof bankId !== "string" || typeof reason !== "string") throw new Error("Invalid input");
     const result = await decideBankMatch(session,{decision,bankId,reason,paymentId:typeof payment === "string" && payment ? payment : undefined,suggestionId:typeof suggestion === "string" && suggestion ? suggestion : undefined,requestId:typeof requestId === "string" && requestId ? requestId : undefined});
     if (!result) throw new Error("Unavailable");
-  } catch { redirect("/m/bank?error=errors.generic"); }
+  } catch (error) {
+    const key = error instanceof FlowError && ["errors.firstBillCustodianMissing", "errors.firstBillDepositReversalRefused"].includes(error.key)
+      ? error.key : "errors.generic";
+    redirect(`/m/bank?error=${key}`);
+  }
   revalidatePath("/m/bank");
 }

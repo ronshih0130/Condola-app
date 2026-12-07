@@ -1,3 +1,4 @@
+import { errorText } from "../../../../i18n/errors";
 import React from "react";
 import Link from "next/link";
 import { dictionary, makeT, type Locale } from "../../../../i18n";
@@ -13,18 +14,19 @@ import { PayConfirmChoice } from "./reject-panel";
 // Round 10 Q14 繳款日期, batch 4 Q54 「確認已繳款」). Read-only rows (D2 = A). 「取消」 and Escape only change the URL;
 // 「確認已繳款」 posts to the unchanged actionConfirmPayment, whose returnTo is the month page, so success closes the
 // panel and the row turns 已繳 with the tick. It never posts the proxy-owner flag (D3 = A).
-export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnTo, action, screenshot, reject }: {
-  screenshot?: React.ReactNode; session: Session; panel: PayConfirmPanel; closeHref: string; retryHref: string; returnTo: string; action: (formData: FormData) => void | Promise<void>;
+export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnTo, action, screenshot, reject, error }: {
+  error?: string; screenshot?: React.ReactNode; session: Session; panel: PayConfirmPanel; closeHref: string; retryHref: string; returnTo: string; action: (formData: FormData) => void | Promise<void>;
   /** MGT-169-AC1 (with daily_ops_pay_confirm): 「不通過」 on a submitted report; success returns to doneHref (the toast). */
   reject?: { doneHref: string };
 }) {
   const locale: Locale = session.locale, c = payConfirmCopy(locale);
+  const refusal = error === "errors.firstBillCustodianMissing" ? <p role="alert">{errorText(makeT(locale), error)}</p> : null;
   const title = panel.state === "ready" && panel.tenant ? `${c.title}．${displaySampleName(panel.tenant)}` : c.title;
   // eslint-disable-next-line @next/next/no-css-tags
   if (reject && panel.state === "ready" && panel.status === "submitted") return <><link rel="stylesheet" href="/brand/v3/mgt169.css" /><OpsDrawer titleId="ops-drawer-title" testId="ops-pay-confirm">
     <PayConfirmChoice locale={locale} title={title} paymentId={panel.id} returnTo={returnTo} closeHref={closeHref} doneHref={reject.doneHref}
       raceLine={makeT(locale)("i_pay_changed_by_tenant")} confirmLabel={c.confirm} cancelLabel={c.cancel} confirmAction={action}
-      details={<><p className="v3-ops-note">{[displaySampleName(panel.place), panel.tenant ? displaySampleName(panel.tenant) : ""].filter(Boolean).join("・")}</p>
+      details={<>{refusal}<p className="v3-ops-note">{[displaySampleName(panel.place), panel.tenant ? displaySampleName(panel.tenant) : ""].filter(Boolean).join("・")}</p>
         {screenshot}
         <dl className="v3-ops-kv" data-testid="pay-confirm-rows">
           <dt>{c.amount}</dt><dd>{moneyLabel(panel.amountMinor, panel.currency, locale)}</dd>
@@ -36,6 +38,7 @@ export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnT
   return <OpsDrawer titleId="ops-drawer-title" testId="ops-pay-confirm">
     <div className="v3-ops-drawer-head"><h2 id="ops-drawer-title">{title}</h2>
       {panel.state !== "ready" && <Link className="btn txt" href={closeHref} scroll={false} data-ops-close="">{c.cancel}</Link>}</div>
+    {refusal}
     {panel.state !== "ready" ? <div className="v3-ops-empty" role="alert"><p>{panel.state === "forbidden" ? c.forbidden : c.failed}</p>
       {panel.state === "unavailable" && <Link className="btn pri" href={retryHref} scroll={false}>{c.retry}</Link>}</div> : <>
       <p className="v3-ops-note">{[displaySampleName(panel.place), panel.tenant ? displaySampleName(panel.tenant) : ""].filter(Boolean).join("・")}</p>
@@ -50,6 +53,7 @@ export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnT
       {panel.status !== "submitted" ? null :
       <form action={action} className="v3-ops-drawer-foot">
         <input type="hidden" name="paymentId" value={panel.id} />
+        <input type="hidden" name="confirmPanel" value="1" />
         <input type="hidden" name="returnTo" value={returnTo} />
         <button type="submit" className="btn pri" data-testid="confirm-payment">{c.confirm}</button>
         <Link className="btn txt" href={closeHref} scroll={false} data-ops-close="">{c.cancel}</Link>

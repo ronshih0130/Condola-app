@@ -63,6 +63,7 @@ export function PayConfirmChoice({ locale, title, details, paymentId, returnTo, 
     {details}
     <form action={confirmAction} className="v3-ops-drawer-foot v3-r169-foot">
       <input type="hidden" name="paymentId" value={paymentId} />
+      <input type="hidden" name="confirmPanel" value="1" />
       <input type="hidden" name="returnTo" value={returnTo} />
       <button ref={opener} type="button" className="btn txt v3-r169-reject" data-testid="reject-report" onClick={toReject}>{c.reject}</button>
       <span className="v3-r169-end">

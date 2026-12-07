@@ -5,6 +5,8 @@ export const ERRORS: Record<string, string> = {
   "errors.customRoleNativeCeiling": "i_custom_role_native_ceiling",
   "errors.required": "i_required",
   "errors.generic": "i_generic",
+  "errors.firstBillCustodianMissing": "i_first_bill_custodian_missing",
+  "errors.firstBillDepositReversalRefused": "i_first_bill_deposit_reversal_refused",
   "errors.leaseFailed": "i_lease_failed",
   "errors.leaseNetwork": "i_lease_network",
   "errors.wholeUnit": "i_lease_whole_unit",

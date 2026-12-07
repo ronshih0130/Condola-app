@@ -1,3 +1,4 @@
+import { enableFullBillForTest } from "./fixtures/j32-full-bill";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
@@ -582,6 +583,7 @@ test("Codex r4 property: for each fixture state the stored row equals the row th
 });
 
 async function fullBill(on: boolean) {
+  if (on) return enableFullBillForTest(db, ORG_ID);
   await db.query("UPDATE organizations SET feature_flags = feature_flags || jsonb_build_object('full_bill_v1', $2::boolean) WHERE id = $1", [ORG_ID, on]);
   await db.query(`INSERT INTO platform_settings(key, value) VALUES ('full_bill_v1', jsonb_build_object('enabled', $2::boolean, 'allowed_org_ids', jsonb_build_array($1::text)))
     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [ORG_ID, on]);

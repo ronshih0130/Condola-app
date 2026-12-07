@@ -353,7 +353,11 @@ export async function actionConfirmPayment(formData: FormData) {
     });
     redirect(returnTo);
   } catch (error) {
-    bounce(returnTo, error);
+    // MGT-169-AC6: retain the review drawer for this specific refusal.
+    const panel = error instanceof FlowError && error.key === "errors.firstBillCustodianMissing"
+      && formData.get("confirmPanel") === "1" && returnTo.startsWith("/m/payments?")
+      && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);
+    bounce(panel ? `${returnTo}&confirm=${encodeURIComponent(id)}` : returnTo, error);
   }
 }
 

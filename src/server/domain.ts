@@ -16,6 +16,7 @@ import type { Client } from "pg";
 import { writeAudit } from "./audit";
 import { currentOwnerTransferStaff, lockOwnerTransferPeriod } from "./owner-transfer-period-lock";
 import { maybe, many, one, svc, tx } from "./db";
+import { decidePaidFirstBillDeposits } from "./j32-c-deposit";
 import { lockFreshLeaseTarget } from "./lease-target";
 import { admitActiveArchiveAncestry, admitFreshLeaseAncestry, admitLeaseArchiveAncestry, admitTicketArchiveAncestry } from "./record-archive-admission";
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
@@ -1930,17 +1931,21 @@ export async function allocateAndLedger(
   payment: { id: string; org_id: string; property_id: string; lease_id: string; currency: string; amount_minor: string; payer_contact_id: string | null },
   userId: string,
   invoices: LockedInvoice[],
+  actorRole: string,
 ) {
   let left = Number(payment.amount_minor);
+  const paidInvoiceIds: string[] = [];
   if (invoices.length === 0) throw new FlowError("errors.noInvoice");
   for (const invoice of invoices) {
     if (left <= 0) break;
-    const take = Math.min(left, Number(invoice.balance_minor));
+    const balance = Number(invoice.balance_minor);
+    const take = Math.min(left, balance);
     await client.query(
       `INSERT INTO payment_allocations (org_id, payment_id, invoice_id, amount_minor, created_by)
        VALUES ($1,$2,$3,$4,$5)`,
       [payment.org_id, payment.id, invoice.id, take, userId],
     );
+    if (take === balance) paidInvoiceIds.push(invoice.id);
     left -= take;
   }
   const applied = Number(payment.amount_minor) - left;
@@ -1968,6 +1973,7 @@ export async function allocateAndLedger(
     ],
   );
   await client.query(`UPDATE payments SET ledger_transaction_id = $2 WHERE id = $1`, [payment.id, txn.id]);
+  await decidePaidFirstBillDeposits(client, payment.org_id, payment.id, paidInvoiceIds, userId, actorRole);
 }
 
 export async function recordPayment(
@@ -2106,7 +2112,7 @@ export async function recordPayment(
       const collector = await maybe<{collector:string}>(client,`SELECT collector FROM app.b010_payment_collector($1)`,[payment.id]);
       if (!collector || collector.collector !== "management") throw new FlowError("errors.proxyOwnerConfirmRequired");
     }
-    await allocateAndLedger(client, payment, session.userId, invoices);
+    await allocateAndLedger(client, payment, session.userId, invoices, session.role ?? session.kind);
     const source=enabled ? await emitPaymentResult(client,payment.id,"payment_confirmed") : null;
     await finalizePaymentCenter(client,center,source);
     await producePaymentResultEvent(client,session,payment.id);
@@ -2199,7 +2205,7 @@ export async function confirmPayment(session: Session, paymentId: string, option
     const balance=invoices.reduce((sum,invoice)=>sum+Number(invoice.balance_minor),0);
     if (Number(payment.amount_minor)>balance) throw new FlowError("errors.amountTooHigh");
     await c.query(`UPDATE payments SET status='confirmed',confirmed_by=$2,confirmed_at=now() WHERE id=$1`,[payment.id,session.userId]);
-    await allocateAndLedger(c,payment,session.userId,invoices);
+    await allocateAndLedger(c,payment,session.userId,invoices, session.role ?? session.kind);
     if (decision?.ok) {
       await c.query(
         `SELECT app.b010_record_confirmation($1,$2,$3)`,
@@ -2525,7 +2531,7 @@ export async function approveMatch(session: Session, suggestionId: string) {
         `UPDATE payments SET status = 'confirmed', confirmed_by = $2, confirmed_at = now(), bank_transaction_id = $3 WHERE id = $1`,
         [payment.id, session.userId, suggestion.bank_transaction_id],
       );
-      await allocateAndLedger(client, payment, session.userId, invoices);
+      await allocateAndLedger(client, payment, session.userId, invoices, session.role ?? session.kind);
       if (enabled) await client.query(`SELECT app.b010_record_confirmation($1,false,'legacy_match')`,[payment.id]);
       const source=enabled ? await emitPaymentResult(client,payment.id,"payment_confirmed") : null;
       await finalizePaymentCenter(client,center,source);

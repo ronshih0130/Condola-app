@@ -73,7 +73,7 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
       }
       // MGT-169 (P56): 「不通過」 only where the quiet rejection can succeed (payment_results_v2 OFF; a failed lookup hides it).
       const rejectable = confirmedPanel.state === "ready" && confirmedPanel.status === "submitted" && await quietRejectAvailable(session.orgId);
-      panel = <PayConfirmDrawer screenshot={screenshot} session={session} panel={confirmedPanel} closeHref={closeHref}
+      panel = <PayConfirmDrawer error={params.error} screenshot={screenshot} session={session} panel={confirmedPanel} closeHref={closeHref}
         retryHref={`${closeHref}&confirm=${encodeURIComponent(params.confirm)}`} returnTo={moneyHref(data.month, data.tab)} action={actionConfirmPayment}
         reject={rejectable ? { doneHref: `${closeHref}&done=rejected` } : undefined} />;
     }
@@ -83,7 +83,7 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
       rejectedHistory: params.rlog && isUuid(params.rlog) ? { leaseId: params.rlog.toLowerCase(), data: await rejectedReportHistory(session, params.rlog, data.month) } : null };
   }
   const page = ops
-    ? <MoneyPage session={session} {...data} error={params.error} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...ops} />
+    ? <MoneyPage session={session} {...data} error={params.error === "errors.firstBillCustodianMissing" && ops.panel ? undefined : params.error} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...ops} />
     : <MoneyPage session={session} {...data} error={params.error} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} />;
   // eslint-disable-next-line @next/next/no-css-tags
   return leaseEnd ? <><link rel="stylesheet" href="/brand/v3/lease-end.css" />{page}</> : page;
