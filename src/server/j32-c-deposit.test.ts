@@ -15,6 +15,7 @@ import { presentAudit, auditPageQuery, parseAuditFilters } from "./audit-read";
 import { presentAuditV3, type RawAuditV3 } from "./b073-audit";
 import { FlowError, mapDbError } from "./errors";
 import { mapBankMatchingError } from "./bank-matching";
+import { decidePaidFirstBillDeposits } from "./j32-c-deposit";
 import { allocateAndLedger } from "./domain";
 import { paymentReturnTo } from "./payment-return-to";
 import { readProxyOwnerConfirmed } from "./b010-proxy-confirm-rules";
@@ -30,7 +31,7 @@ const zhReverse = "此筆繳款已自動記錄收到押金。請先在押金頁�
 const enReverse = "This payment already recorded the deposit automatically. Void that record on the deposit page first, then undo the confirmation.";
 const zhAmbiguous = "此租約已有押金紀錄，未自動記錄收到押金，請到押金頁確認。";
 const enAmbiguous = "This lease already has deposit records, so the deposit was not recorded automatically. Check the deposit page.";
-const codes = ["J3201", "J3202", "J3203", "J3211", "J3212", "J3213", "J3214", "J3215", "J3216", "55P03"];
+const codes = ["J3201", "J3202", "J3203", "J3211", "J3212", "J3213", "J3214", "J3215", "J3216", "J3217", "55P03"];
 const fakeDbError = (code: string) => Object.assign(new Error(code === "55P03" ? "j32_preflight_busy" : "synthetic database refusal"), { code });
 const expected = (code: string, locale: "zh-TW" | "en") => code === "J3201" ? (locale === "zh-TW" ? zhCustodian : enCustodian)
   : code === "J3203" ? (locale === "zh-TW" ? zhReverse : enReverse)
@@ -181,7 +182,7 @@ test("MGT-169-AC6: partial allocation adds no C queries; only newly fully paid l
 
   trace.length = 0;
   await allocateAndLedger(client, { ...payment, amount_minor: "150" }, "actor", invoices, "admin");
-  assert.equal(trace.length, 9, "two allocations, three legacy writes, four C queries");
+  assert.equal(trace.length, 11, "two allocations, three legacy writes, six C queries (including transaction assertion)");
   assert.deepEqual(trace[1].params, ["org", "payment", "second", 50, "actor"]);
   assert.deepEqual(trace.filter(q => q.sql.includes("app.j32_decide_paid_deposits")).map(q => q.params),
     [["org", "payment", ["first"], "actor", "admin"]]);
@@ -190,4 +191,35 @@ test("MGT-169-AC6: partial allocation adds no C queries; only newly fully paid l
   await allocateAndLedger(client, { ...payment, amount_minor: "300" }, "actor", invoices, "admin");
   assert.deepEqual(trace.filter(q => q.sql.includes("app.j32_decide_paid_deposits")).map(q => q.params),
     [["org", "payment", ["first", "second"], "actor", "admin"]]);
+});
+
+test("MGT-169-AC6: temporary role change is transaction-local, guarded and restored on success", async () => {
+  for (const role of ["authenticated", "service_role", "owner"]) {
+    const trace: string[] = [];
+    const c = { query: async (sql: string) => {
+      trace.push(sql);
+      return { rows: [{ role, owner: role === "owner" }] };
+    } } as unknown as Client;
+    await decidePaidFirstBillDeposits(c, "org", "payment", ["invoice"], "actor", "admin");
+    assert.deepEqual(trace.slice(1, 4), ["SAVEPOINT j32_role_check", "RELEASE SAVEPOINT j32_role_check", "SET LOCAL ROLE NONE"]);
+    assert.ok(trace[4].includes("app.j32_decide_paid_deposits"));
+    assert.deepEqual(trace.slice(5), role === "owner" ? [] : ["SET LOCAL ROLE " + role]);
+    assert.ok(trace.every(sql => !/^(RESET ROLE|SET ROLE)/.test(sql)));
+  }
+});
+
+test("MGT-169-AC6: transaction guard and decision errors propagate unchanged, no role restore on aborted transaction", async () => {
+  for (const failing of ["SAVEPOINT", "SELECT app.j32_decide_paid_deposits"]) {
+    const error = fakeDbError(failing === "SAVEPOINT" ? "25P01" : "J3201");
+    const trace: string[] = [];
+    const c = { query: async (sql: string) => {
+      trace.push(sql);
+      if (sql.startsWith(failing)) throw error;
+      return { rows: [{ role: "authenticated", owner: false }] };
+    } } as unknown as Client;
+    await assert.rejects(decidePaidFirstBillDeposits(c, "org", "payment", ["invoice"], "actor", "admin"), e => e === error);
+    assert.ok(!trace.includes("SET LOCAL ROLE authenticated"));
+    if (failing === "SAVEPOINT") assert.ok(!trace.includes("SET LOCAL ROLE NONE"));
+    assert.ok(trace.at(-1)?.startsWith(failing));
+  }
 });

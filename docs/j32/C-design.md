@@ -1,8 +1,8 @@
-# J3.2 C — paid first bill → deposit receipt; activation preflight (round 1)
+# J3.2 C — paid first bill → deposit receipt; activation preflight (round 6)
 
-**DESIGN ONLY · MGT-169-AC6 amended/Q6, MGT-110, MGT-170-AC6 · base b59ec8f7.** No activation, migration application, code, tests or retroactive receipt creation in this round.
+**Built locally · MGT-169-AC6 amended/Q6, MGT-110, MGT-170-AC6.** No activation, migration application or retroactive receipt creation.
 Authority: Ron's approved AC6 deposit/backstop bullets (hub `07-brand/brand-3.0-1113/stories.md:2401–2402`, local dec1204 copy) and the CoS rulings 5–8 supplied with this task. MGT-170-AC6 is explicit (same story file:2483).
-Read hub `00-ops/RULES.md` and product map from the dec1204 checkout (2f9c5118); the older plain hub checkout lacks the map. Map billing transitions L579–722 predate complete-bill execution and do not establish runtime acceptance. C is NOT BUILT; this note is the local open-question record for CoS, not a hub update or approval.
+Read hub `00-ops/RULES.md` and product map from the dec1204 checkout (2f9c5118); the older plain hub checkout lacks the map. Map billing transitions L579–722 predate complete-bill execution and do not establish runtime acceptance. C is built in the app; runtime acceptance is pending. This note is not a hub update or approval.
 
 ## 1. What is a qualifying bill?
 
@@ -117,7 +117,7 @@ Race boundaries (must be prototyped and verified in next round):
 - Existing bank matching takes platform table SHARE and org/member/session SHARE (bank-matching.ts:20–29). Do not take new blocking platform SHARE from inside invoice trigger or acquire org lock before platform; avoid lock upgrades/snapshot races with both control tables. Ensure flag transitions don't take invoice locks while payment holds them. Lock tests include registration vs switch, custodian edit vs confirmation, manual receipt vs confirmation, settlement edit vs confirmation and multiple allocators; no deadlock accepted as successful write.
 - B135 setting writes use property/owner advisory and org SHARE (custodian settings:64–70,99–104,183–206); use same property then owner order, pin ownership facts or serialize edits (including date changes). Capture clock after waits. Don't conflate custodian with B-010 payment collector.
 
-## 8. Verification plan (future round, no DB access now)
+## 8. Verification plan (DB execution pending)
 
 DB integration on disposable migrated DB; story ids on tests, verify actual committed rows and exact rollback:
 1. Each of four confirmation paths: S2a first bill with deposit, single/partial then final payment, cash/transfer, owner/proxy, bank suggested/manual, multi-invoice allocation, already-confirmed bank link/retry. Exactly one receipt D/source, head, revision, stamp, audit, settlement draft refresh; no duplicate ledger or C outbound.
@@ -132,11 +132,11 @@ Unit: eligibility and error mapping incl HTTP/form and exact plain text no link,
 
 - **D1 / Q1:** S2a occurrence + firstBill + exactly one positive deposit line only; no move-in. Final payment only; deposit amount, completing paid_on, homogeneous representable method or NULL, actual confirmer, no proof.
 - **D2 / Q3:** no history → create; one matching live manual head → link; otherwise ambiguous, invoice audit code/context only. Strict missing custodian refuses every outcome with approved plain-text line. Replays no-op.
-- **D3 / Q2:** shared transaction hook, deferred lock-free guard; live sourced receipt blocks reversal until MGT-110 void. Q2 refusal copy and Q3 audit reason copy pending Design/P52: codes only.
+- **D3 / Q2:** shared transaction hook, deferred lock-free guard; live sourced receipt blocks reversal until MGT-110 void. Approved Q2 refusal and Q3 audit copy wired.
 - **D4:** effective transitions preflight both flag tables; deposit required, active custodians resolved and MGT-170 readiness hard false; unbilled live registrations prevent OFF; deposit OFF refused while full bill ON. No ongoing custodian invariant. No flags changed.
 - **CoS 12/06 ruling (Round 4):** Bill-level 看紀錄 (MGT-136-AC1 for invoices) must ship before full_bill_v1 can be turned ON for any org (fail-closed J3217 gate); Ron’s card named 看紀錄 and 操作紀錄, but only 操作紀錄 (AC2) renders until bill-level 看紀錄 is mounted; Design’s mount pick is 「看紀錄」 in the drawer opened from a 收款 row.
 - **D5:** approved source label only, 「來自第一期帳單」 (stories.md AC6, screens.md MGT-110).
-- **Lock order (base b59ec8f7):** `rg -n --fixed-strings 'b011/lease/' supabase/migrations src` and recursive SQL caller and callee inspection (9 advisory-lock root names, 31 transitive qualified function names; zero invoice references) of the current B-011 gateways (receipt write/void/access; settlement open/edit/send/refund/top-up; evidence and proof helpers) found no invoice or invoice-line row access after that advisory lock. Their locked relations are lease, receipt/settlement, proof/evidence, lease charges and authority/context rows; no invoice-row FK on those receipt/settlement writes. The four writers take invoice locks via `lockAllocationInvoices` before `allocateAndLedger` invokes C. Source FK points at the immutable occurrence, not the invoice, so correction/void do not introduce the reverse edge. Static inspection only; DB concurrency test pending.
+- **Lock order (base b59ec8f7):** `rg -n --fixed-strings 'b011/lease/' supabase/migrations src` and recursive SQL caller and callee inspection (9 advisory-lock root names, 31 transitive qualified function names; zero invoice references) of the current B-011 gateways (receipt write/void/access; settlement open/edit/send/refund/top-up; evidence and proof helpers) found no invoice or invoice-line row access after that advisory lock. Their locked relations are lease, receipt/settlement, proof/evidence, lease charges and authority/context rows; no invoice-row FK on those receipt/settlement writes. The four writers take invoice locks via `lockAllocationInvoices` before `allocateAndLedger` invokes C. Source FK points at the immutable occurrence, not the invoice, so correction/void do not introduce the reverse edge. DB concurrency cases authored; execution pending.
 - **Follow-up:** auto-record move-in invoices, with durable provenance; separate approved ruling/spec.
 
-**Round 2 verification boundary:** DB integration is authored against cloned fixture DBs only; not executed on this Mac. Existing S1/S2a/S2b/S2c integration suites assumed direct flag activation (and S2b had a kill-switch-with-unbilled expectation). D4 supersedes those assumptions; the prior assertions were not silently edited. Their test-only activation/reconciliation fixtures need reconciliation before a full RLS gate.
+**Round 6 edge cases:** paid qualification is checked at commit on invoices, lines and occurrences; re-payment after void/reversal retains the original decision (no new receipt). Confirmed methods must all be non-null, supported and homogeneous. Approved copy, unit and disposable-clone integration cases are wired; DB integration and RLS execution remain pending. Activation/reconciliation fixtures are clone-only.

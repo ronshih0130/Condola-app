@@ -64,7 +64,7 @@ function dbErrorKey(error: unknown) {
   const code = (error as { code?: string } | null)?.code;
   if (code === "J3201") return "errors.firstBillCustodianMissing";
   if (code === "J3203") return "errors.firstBillDepositReversalRefused";
-  if (code && /^(J3202|J321[1-6])$/.test(code)) return "errors.generic";
+  if (code && /^(J3202|J321[1-7])$/.test(code)) return "errors.generic";
   if (code === "55P03" && message === "j32_preflight_busy") return "errors.generic";
   let key = "errors.generic";
   if (/row-level security|permission denied|insufficient_privilege/i.test(message)) key = "errors.forbidden";

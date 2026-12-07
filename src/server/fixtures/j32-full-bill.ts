@@ -30,7 +30,7 @@ export async function enableFullBillForTest(db: Client, orgId: string) {
   const actor = orgId === ORG2_ID ? USERS.coastAdmin : USERS.admin;
   // B-135b property override fixture, only for unresolved active leases.
   const properties = await db.query<{ id: string }>(`SELECT DISTINCT l.property_id::text id FROM leases l
-    CROSS JOIN LATERAL app.b135_resolve_custodian(l.org_id,l.property_id,clock_timestamp()) r
+    LEFT JOIN LATERAL app.b135_resolve_custodian(l.org_id,l.property_id,clock_timestamp()) r ON true
     WHERE l.org_id=$1 AND l.status='active' AND r.custodian IS NULL`, [orgId]);
   for (const { id } of properties.rows) {
     await db.query(`INSERT INTO app.b135_property_custodian_versions(org_id,property_id,custodian,recorded_by,request_id)

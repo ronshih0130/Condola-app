@@ -187,6 +187,7 @@ BEGIN
   SELECT r.custodian INTO custodian FROM app.b135_resolve_custodian(p_org,l.property_id,clock_timestamp()) r;
   IF custodian IS NULL THEN RAISE EXCEPTION 'j32_first_bill_custodian_missing' USING ERRCODE='J3201'; END IF;
 
+  -- event_type CHECK permits only receipt/void; corrections remain receipt.
   SELECT count(*) FILTER(WHERE r.event_type='receipt'),
    coalesce(jsonb_agg(jsonb_build_object('receiptId',r.receipt_id,'amountMinor',r.amount_minor::text,'currency',r.currency,'eventType',r.event_type) ORDER BY r.receipt_id),'[]'::jsonb)
    INTO live_count,candidates
@@ -198,7 +199,7 @@ BEGIN
   IF history_count=0 THEN
    SELECT * INTO total FROM app.b011_receipt_total(p_org,q.lease_id);
    SELECT * INTO h FROM app.deposit_settlement_records WHERE org_id=p_org AND lease_id=q.lease_id AND status<>'void' FOR UPDATE;
-   SELECT CASE WHEN count(DISTINCT p.method)=1 AND bool_and(p.method::text IN ('bank_transfer','cash','other')) THEN pay.method::text END INTO method
+   SELECT CASE WHEN count(DISTINCT p.method)=1 AND bool_and(p.method IS NOT NULL AND p.method::text IN ('bank_transfer','cash','other')) THEN pay.method::text END INTO method
     FROM public.payment_allocations a JOIN public.payments p ON (p.org_id,p.id)=(a.org_id,a.payment_id)
     WHERE a.org_id=p_org AND a.invoice_id=q.invoice_id AND p.status='confirmed';
    -- The bill, not the current deposit agreement, is the collected amount.
@@ -227,18 +228,26 @@ REVOKE ALL ON FUNCTION app.j32_decide_paid_deposits(uuid,uuid,uuid[],uuid,text) 
 
 -- Deferred, check-only, no advisory/row lock acquisition. Inspect final
 -- invoice state rather than the queued NEW row (several recalcs may occur).
+CREATE FUNCTION app.j32_assert_paid_deposit_decision(p_org uuid,p_invoice uuid) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+ IF EXISTS(SELECT 1 FROM public.invoices i WHERE i.org_id=p_org AND i.id=p_invoice AND i.status='paid')
+  AND EXISTS(SELECT 1 FROM app.j32_qualifying_deposit(p_org,p_invoice))
+  AND NOT EXISTS(SELECT 1 FROM app.j32_first_bill_deposit_decisions d WHERE d.org_id=p_org AND d.invoice_id=p_invoice) THEN
+  RAISE EXCEPTION 'j32_first_bill_deposit_decision_missing' USING ERRCODE='J3202';
+ END IF;
+END $$;
+REVOKE ALL ON FUNCTION app.j32_assert_paid_deposit_decision(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
+
 CREATE FUNCTION app.j32_paid_deposit_guard() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE state text;
 BEGIN
  SELECT i.status::text INTO state FROM public.invoices i WHERE i.org_id=NEW.org_id AND i.id=NEW.id;
- IF state='paid' AND EXISTS(SELECT 1 FROM app.j32_qualifying_deposit(NEW.org_id,NEW.id))
-  AND NOT EXISTS(SELECT 1 FROM app.j32_first_bill_deposit_decisions d WHERE d.org_id=NEW.org_id AND d.invoice_id=NEW.id) THEN
-  RAISE EXCEPTION 'j32_first_bill_deposit_decision_missing' USING ERRCODE='J3202';
- END IF;
+ PERFORM app.j32_assert_paid_deposit_decision(NEW.org_id,NEW.id);
  IF TG_OP='UPDATE' AND OLD.status='paid' AND state IN ('open','partially_paid')
   AND EXISTS(SELECT 1 FROM app.deposit_receipt_heads x JOIN app.deposit_receipts r ON (r.org_id,r.lease_id,r.receipt_id,r.id)=(x.org_id,x.lease_id,x.receipt_id,x.current_revision_id)
-   WHERE x.org_id=NEW.org_id AND r.source_invoice_id=NEW.id AND r.event_type='receipt') THEN
+   WHERE x.org_id=NEW.org_id AND x.lease_id=NEW.lease_id AND r.source_invoice_id=NEW.id AND r.event_type='receipt') THEN
   RAISE EXCEPTION 'j32_first_bill_deposit_reversal_refused' USING ERRCODE='J3203';
  END IF;
  RETURN NULL;
@@ -246,6 +255,29 @@ END $$;
 REVOKE ALL ON FUNCTION app.j32_paid_deposit_guard() FROM PUBLIC,anon,authenticated,service_role;
 CREATE CONSTRAINT TRIGGER j32_paid_deposit_guard AFTER INSERT OR UPDATE ON public.invoices
  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.j32_paid_deposit_guard();
+
+-- Qualification can change without an invoice status write. Check both
+-- affected invoice keys, including the former invoice on a moved/deleted line.
+CREATE FUNCTION app.j32_paid_deposit_invoice_key_guard() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+ IF TG_OP<>'DELETE' THEN
+  PERFORM app.j32_assert_paid_deposit_decision(NEW.org_id,NEW.invoice_id);
+ END IF;
+ IF TG_OP='DELETE' THEN
+  PERFORM app.j32_assert_paid_deposit_decision(OLD.org_id,OLD.invoice_id);
+ ELSIF TG_OP='UPDATE' THEN
+  IF (OLD.org_id,OLD.invoice_id) IS DISTINCT FROM (NEW.org_id,NEW.invoice_id) THEN
+   PERFORM app.j32_assert_paid_deposit_decision(OLD.org_id,OLD.invoice_id);
+  END IF;
+ END IF;
+ RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION app.j32_paid_deposit_invoice_key_guard() FROM PUBLIC,anon,authenticated,service_role;
+CREATE CONSTRAINT TRIGGER j32_paid_deposit_line_guard AFTER INSERT OR UPDATE OR DELETE ON public.invoice_lines
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.j32_paid_deposit_invoice_key_guard();
+CREATE CONSTRAINT TRIGGER j32_paid_deposit_occurrence_guard AFTER INSERT OR UPDATE ON app.j32_full_bill_occurrences
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.j32_paid_deposit_invoice_key_guard();
 
 CREATE OR REPLACE FUNCTION app.b011_receipt_access(p_org uuid,p_live uuid,p_env text,p_session uuid,p_lease uuid,p_op text,p_data jsonb)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
@@ -325,7 +357,7 @@ BEGIN
  IF old_full IS NOT DISTINCT FROM new_full AND old_dep IS NOT DISTINCT FROM new_dep THEN RETURN; END IF;
  IF new_full AND NOT old_full THEN
   IF NOT new_dep THEN RAISE EXCEPTION 'j32_preflight_deposit_required' USING ERRCODE='J3211'; END IF;
-  IF EXISTS(SELECT 1 FROM public.leases l CROSS JOIN LATERAL app.b135_resolve_custodian(p_org,l.property_id,clock_timestamp()) r
+  IF EXISTS(SELECT 1 FROM public.leases l LEFT JOIN LATERAL app.b135_resolve_custodian(p_org,l.property_id,clock_timestamp()) r ON true
    WHERE l.org_id=p_org AND l.status='active' AND r.custodian IS NULL) THEN
    RAISE EXCEPTION 'j32_preflight_custodian_missing' USING ERRCODE='J3212';
   END IF;
