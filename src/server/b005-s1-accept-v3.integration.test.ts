@@ -87,7 +87,7 @@ test("PLT-56-AC1 / #319: tenant place is lease-pinned; owner invitation identity
   const invite = await tenantInvite();
   const identity = await describeInviteIdentity(invite.token, "tenant", meta);
   assert.deepEqual(identity, { role: "tenant", places: [invite.place] });
-  assert.deepEqual(await describeInviteIdentity(invite.token, "owner", meta), { role: "owner", places: [] }, "kind is pinned");
+  assert.deepEqual(await describeInviteIdentity(invite.token, "owner", meta), { role: "owner", places: [] }, "owner identity is role-only and reads no places");
 
   const owner = (await query<{ id: string }>(
     `SELECT c.id::text AS id FROM contacts c
