@@ -6,7 +6,9 @@ import { billPostingEnabledForOrg, billsView, readBillPreview } from "../../../.
 import { BILLS_PATH, billsHref, parseBillConflicts, validBillMonth } from "../../../../server/b169-paths";
 import { can } from "../../../../server/perms";
 import type { Session } from "../../../../server/types";
+import { fullBillEnabledForOrg, fullBillView, readFullBillPreview } from "../../../../server/j32-full-bill-preview";
 import { BillsFailed, BillsLoading, BillsPage } from "./bills";
+import { FullBillsPage } from "./full-bills";
 
 /**
  * 帳單預覽 (R1-BILL rent only; MGT-169-AC6…AC8) once the page gate (brand_v3 + billing_previews) is open.
@@ -23,6 +25,9 @@ export function BillsRoute({ session, month, tried, conflict }: { session: Sessi
 }
 
 export async function BillsBody({ session, month, tried, conflicts = [] }: { session: Session; month?: string; tried: boolean; conflicts?: string[] }) {
+  // J3 step 2 S1 UI: with full_bill_v1 ON the page is the complete bill (R36), read only until the S2 writer. OFF, or a
+  // failed flag lookup, keeps the rent-only pilot exactly as before.
+  if (await fullBillEnabledForOrg(session.orgId)) return <FullBillsBody session={session} month={month} />;
   const preview = await readBillPreview(session, month);
   if (preview.state === "forbidden") redirect("/m/noperm?need=stmt.generate");
   if (preview.state !== "ready") return <BillsFailed locale={session.locale} retryHref={month ? billsHref(month, tried) : BILLS_PATH} />;
@@ -30,4 +35,12 @@ export async function BillsBody({ session, month, tried, conflicts = [] }: { ses
   // R1-BILL empty frame: 「補上租約」 for admins only (Ron 2026-11-30).
   const addLease = session.kind === "staff" && (session.customRole?.nativeRole ?? session.role) === "admin" && can(session, "leases.edit");
   return <BillsPage view={billsView(preview, tried, conflicts)} locale={session.locale} posting={posting} action={generateBillsAction} addLease={addLease} />;
+}
+
+async function FullBillsBody({ session, month }: { session: Session; month?: string }) {
+  const preview = await readFullBillPreview(session, month);
+  if (preview.state === "forbidden") redirect("/m/noperm?need=stmt.generate");
+  if (preview.state !== "ready") return <BillsFailed locale={session.locale} retryHref={month ? billsHref(month, false) : BILLS_PATH} />;
+  const addLease = session.kind === "staff" && (session.customRole?.nativeRole ?? session.role) === "admin" && can(session, "leases.edit");
+  return <FullBillsPage view={fullBillView(preview)} locale={session.locale} addLease={addLease} />;
 }
