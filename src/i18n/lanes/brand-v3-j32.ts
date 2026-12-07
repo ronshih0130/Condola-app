@@ -43,6 +43,7 @@ const zh = {
   reasons: {
     end_unknown: "租約已結束，但未填寫結束日期。請先在租約補上。",
     move_out_unconfirmed: "預定退租日已過，尚未確認退租。請先在租約確認。",
+    deducted_from_deposit: "已用押金扣抵",
     electricity_after_lease_end: "租約已結束，尚有未列帳的電費，請在退租結算處理。",
     currency_mismatch: "此租約的幣別與既有帳單不同，無法一起產生。",
     voided_month: "本月帳單已作廢或轉呆帳，此次不會重新產生。",
@@ -85,6 +86,7 @@ const en: typeof zh = {
   reasons: {
     end_unknown: "The lease has ended but has no end date. Add it on the lease first.",
     move_out_unconfirmed: "The planned move-out date has passed and the move-out isn't confirmed. Confirm it on the lease first.",
+    deducted_from_deposit: "Deducted from security deposit",
     electricity_after_lease_end: "The lease has ended with electricity not yet billed. Handle it in the move-out settlement.",
     currency_mismatch: "This lease's currency differs from its existing bills, so they can't be generated together.",
     voided_month: "This month's bill was voided or written off and won't be generated again.",

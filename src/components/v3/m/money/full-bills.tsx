@@ -22,6 +22,7 @@ const minor = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) &
 
 function reasonText(reason: string | null, locale: Locale): string | null {
   if (!reason) return null;
+  if (reason === "electricity_changed") return j32Copy(locale).electricityChanged;
   const own = j32Copy(locale).reasons as Record<string, string>;
   const rent = monthlyRentCopy(locale).reasons as Record<string, string>;
   return Object.hasOwn(own, reason) ? own[reason] : Object.hasOwn(rent, reason) ? rent[reason] : rent.invalid_source;
@@ -44,7 +45,7 @@ export function breakdownLines(row: FullBillRow, locale: Locale): { lines: Line[
   const label = (p: FullBillPart): string => p.kind === "rent" ? m.rent : p.kind === "electricity" ? c.electricity : p.kind === "deposit" ? c.deposit
     : typeof p.calculation?.label === "string" && p.calculation.label.trim() ? p.calculation.label.trim() : c.other;
   for (const p of row.parts) {
-    const value = p.amountMinor !== null ? money(p.amountMinor) : p.state === "deferred" ? c.next : p.state === "pending_confirmation" ? c.pending : "—";
+    const value = p.amountMinor !== null ? money(p.amountMinor) : p.state === "deferred" ? c.next : p.state === "pending_confirmation" ? c.pending : p.state === "deducted_from_deposit" ? c.reasons.deducted_from_deposit : "—";
     if (p.kind === "rent" && (p.state === "ready" || p.state === "already_issued") && p.periodStart && p.periodEnd) {
       const days = num(p.calculation?.days), monthly = minor(p.calculation?.monthlyMinor);
       if (p.calculation?.basis === "prorated" && days !== null && monthly !== null) {
@@ -159,7 +160,7 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, act
           const noReady = row.state === "ready" && !row.parts.some(p => p.state === "ready");
           const cells = kinds.map(k => ({ kind: k, cell: fullBillCell(row, k) }));
           const shown = (cell: ReturnType<typeof fullBillCell>) => refused ? "—" : cell.display === "amount" ? money(cell.amountMinor, row.currency)
-            : cell.display === "next" ? c.next : cell.display === "pending" ? c.pending : "—";
+            : cell.display === "next" ? c.next : cell.display === "pending" ? c.pending : cell.display === "deducted" ? c.reasons.deducted_from_deposit : "—";
           const notes = [
             row.firstBill && row.moveInDate ? fill(c.firstBill, { date: md(row.moveInDate) }) : null,
             row.moveOutDate ? fill(c.moveOut, { date: md(row.moveOutDate) }) : null,
@@ -173,6 +174,7 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, act
             {failed ? <span className="v3-r169-tag"><ManagerStatusTag status="未產生" data-testid="bills-not-generated">{m.notGenerated}</ManagerStatusTag></span> : null}
             {failed ? <span className="v3-money-sub" data-testid="bills-reason">{fullBillFailureMessage(view.failures[row.leaseId], locale)}</span> : null}
             {refused ? <span className="v3-money-sub" data-testid="bills-reason">{reasonText(row.reason, locale)}</span> : null}
+            {row.reason!=="deducted_from_deposit"&&row.parts.some(p=>p.state==="deducted_from_deposit")?<span className="v3-money-sub">{c.reasons.deducted_from_deposit}</span>:null}
             {phone ? <span className="v3-money-sub v3-j32-line" data-testid="bills-parts-line">{phone}</span> : null}
           </>;
           const tds = <>

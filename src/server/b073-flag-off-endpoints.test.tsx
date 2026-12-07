@@ -1567,6 +1567,8 @@ test('R3-MO registered route GET/POST return 404 before request input on OFF or 
    const response = await route(new Request('http://localhost/api/settlement-r3mo?action=refundProof', {method,headers:{origin:'http://localhost','content-type':'application/octet-stream'}}), {});
    assert.equal(response.status,404);
   }
+  const electricity=await (mod.POST as (r:Request,c:unknown)=>Promise<Response>)(new Request('http://localhost/api/settlement-r3mo?action=addElectricity',{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:'{}'}),{});
+  assert.equal(electricity.status,404);
   for(const op of ['detach_evidence','restore_evidence']){
    const response=await (mod.POST as (r:Request,c:unknown)=>Promise<Response>)(new Request('http://localhost/api/settlement-r3mo',{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:JSON.stringify({action:'evidenceLink',form:{op}})}),{});
    assert.equal(response.status,404);
@@ -2896,4 +2898,53 @@ test("MGT-169-AC7/AC8 S2c r3: readback forbidden redirects, unavailable returns 
   assert.deepEqual(ready.failures, result.failures);
   assert.deepEqual(ready.conflicts, result.conflicts);
   assert.deepEqual(ready.entries, [...outcomes.slice(0, 2).map(({ leaseId }) => `${leaseId}:${fresh}`), ...request.slice(2)]);
+});
+
+test("MGT-170 C5 actual route and adapter: full-bill OFF and P-MNT refusal",async()=>{
+ const {r3moAction}=await import("./b011-r3mo");
+ const perms=await import("./perms");
+ for(const [role,fullBill,query,expected,bodyReads] of [
+  ["admin",false,true,404,0],["admin",false,false,404,1],["maintenance",true,true,403,0],["maintenance",false,true,404,0],
+  ["accountant",true,true,403,0],["accountant",true,false,403,1],["maintenance",true,false,403,0],["maintenance",false,false,403,0],
+ ] as const){
+  const session={orgId:ORG,liveOrgId:ORG,userId:ORG,sessionId:ORG,role,kind:"staff",environment:"live",locale:"zh-TW",calendar:"gregorian",leaseId:null,name:"",email:""} as const;
+  let reads=0;
+  const guard=async(s:typeof session,key:Parameters<typeof perms.can>[1])=>{if(!perms.can(s,key))throw new FlowError("errors.forbidden");return s;};
+  const route=compile(read("src/app/api/settlement-r3mo/route.ts"),{
+   "@/server/consent-gate":{requireCurrentConsent:async()=>null},
+   "@/server/session":{readSession:async()=>session},
+   "@/server/errors":{FlowError,logServerError:()=>{}},
+   "@/server/b017-custom-role-governance":{guardEffectiveSession:guard},
+   "@/server/b011-r3mo":{r3moEnabled:async()=>true,r3moAction:(s:typeof session,readInput:Parameters<typeof r3moAction>[1],_:unknown,hint:"addElectricity"|undefined)=>r3moAction(s,readInput,{v3:async()=>true,enabled:async()=>true,fullBill:async()=>fullBill,gateways:{addElectricity:async()=>assert.fail("unexpected write")}},hint)},
+   "@/server/read-capped-json":{readCappedJson:async(request:Request)=>{reads++;return {ok:true,value:await request.json()};}},
+  });
+  const response=await (route.POST as (r:Request,c:unknown)=>Promise<Response>)(new Request("http://localhost/api/settlement-r3mo"+(query?"?action=addElectricity":""),{method:"POST",headers:{origin:"http://localhost","content-type":"application/json"},body:JSON.stringify({action:"addElectricity",form:{requestId:ORG,leaseId:ORG,settlementId:ORG,registrationId:ORG,expectedRevision:"1"}})}),{});
+  assert.equal(response.status,expected);assert.equal(reads,bodyReads);
+ }
+});
+
+test("MGT-170 C3 electricity registration page renders the deducted status from the run detail",async()=>{
+ const {j32Copy}=await import("../i18n/lanes/brand-v3-j32");
+ const {makeT}=await import("../i18n");
+ const format=await import("./format");
+ const money=await import("./money");
+ for(const status of ["posted","approved"] as const)for(const deductedFromDeposit of [true,false]){
+  const noop=()=>null;
+  const detail={run:{id:ORG,unit_id:ORG,property_id:ORG,property_name:"A",unit_label:"A",currency:"TWD",status,period_start:"2030-11-01",period_end:"2030-11-30"},correctionSpaces:[],correctionAvailable:false,
+   lines:[{id:ORG,bearer:"tenant",tenant:"Synthetic Tenant",description:"電費",amount:"861",deductedFromDeposit}],adjustments:{publicKwhMilli:0,billGapWarn:false,publicAmountMinor:0,billGapMinor:0,remainderMinor:0}};
+  const mod=compile(read("src/app/m/rent/utilities/page.tsx"),{
+   "@/components/management-empty-state":{ManagementEmptyState:noop}, "@/server/consent-gate":{requireCurrentConsent:async()=>null},
+   "next/link":{default:({children}:{children:React.ReactNode})=><span>{children}</span>},"next/server":{connection:async()=>{}},
+   "@/i18n/lanes/brand-v3-j32":{j32Copy},"@/i18n":{makeT},"@/i18n/record-archive":{archiveCopy:()=>({})},
+   "@/components/ui":{ErrorBanner:noop,PageHeader:noop},"@/server/actions":{actionPrepareUtility:noop,actionVoidUtility:noop},
+   "@/server/brand-v2":{brandV2EnabledForOrg:async()=>true},"@/components/utility-confirm":{PendingSubmit:noop,UtilityConfirmForm:()=><span data-testid="synthetic-confirm"/>},
+   "@/components/utility-unit-select":{UtilityUnitSelect:noop},"@/server/format":format,"@/server/money":money,
+   "@/server/perms":{can:()=>true},"@/server/session":{getSession:async()=>({orgId:ORG,locale:"zh-TW"})},
+   "@/server/utility-posting":{listUtilityBoard:async()=>({spaces:[],runs:status==="approved"?[{...detail.run,property_name:"Synthetic board"}]:[],page:1,runPage:1,hasMore:false,runHasMore:false}),utilityRunDetail:async()=>detail},
+  });
+  const jsx=await (mod.default as (p:unknown)=>Promise<React.ReactElement>)({searchParams:Promise.resolve({run:ORG,month:"2030-11"})});
+  const html=renderToStaticMarkup(jsx);assert.match(html,/data-testid="utility-share"/);assert.equal(html.includes("已用押金扣抵"),deductedFromDeposit);
+  assert.equal(html.includes("Synthetic board"),status==="approved");
+  assert.equal(html.includes('data-testid="synthetic-confirm"'),status==="approved");
+ }
 });

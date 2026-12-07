@@ -140,6 +140,7 @@
   "src/server/deposit-settlement.ts#isDepositSettlementEnabled": "pay.record",
   "src/server/deposit-settlement.ts#openSettlement": "pay.record",
   "src/server/deposit-settlement.ts#addOrUpdateLine": "pay.record",
+  "src/server/deposit-settlement.ts#addPostLeaseElectricity": "pay.record",
   "src/server/deposit-settlement-refund-proof.ts#prepareRefundProofUpload": "pay.record",
   "src/server/deposit-settlement-refund-proof.ts#uploadRefundProofBytes": "pay.record",
   "src/server/deposit-settlement-refund-proof.ts#openRefundProof": "pay.record",

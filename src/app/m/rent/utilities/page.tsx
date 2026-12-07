@@ -2,6 +2,7 @@ import { ManagementEmptyState } from "@/components/management-empty-state";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import Link from "next/link";
 import { connection } from "next/server";
+import { j32Copy } from "@/i18n/lanes/brand-v3-j32";
 import { makeT } from "@/i18n";
 import { archiveCopy } from "@/i18n/record-archive";
 import { ErrorBanner, PageHeader } from "@/components/ui";
@@ -238,6 +239,7 @@ export default async function UtilityPostingPage({
                   <td>
                     {line.bearer === "owner" ? t("i_utility_owner_vacant") : line.tenant || t("i_vacant")}
                     <div className="small muted" data-testid="utility-share-desc">{electricityMonthLabel(detail.run.period_start, line.description)}</div>
+                    {line.deductedFromDeposit&&<div className="small muted">{j32Copy(session.locale).reasons.deducted_from_deposit}</div>}
                   </td>
                   <td className="num">{money(Number(line.amount), detail.run.currency)}</td>
                 </tr>
