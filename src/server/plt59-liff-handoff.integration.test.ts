@@ -8,7 +8,6 @@ import { disposableDbUrl } from "./test-disposable-db";
 import { resetAndSeed } from "./seed";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE } from "./line/login-routes";
-import { startHandoffHandler } from "./line/invite-handoff-start";
 import { createHandoffRedeemHandler } from "./line/invite-handoff-route";
 import { lineHash } from "./line/login-token";
 import { randomProof } from "./line/login-link";
@@ -97,25 +96,7 @@ test.after(async () => {
  }
 });
 
-function startForm(inviteToken: string, value = csrf, native = false) {
- return startHandoffHandler(new Request(origin + "/api/line/handoff/start", {
-  method: "POST",
-  headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: native ? "null" : origin,
-   ...(native ? { Host: new URL(origin).host, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document" } : {}),
-   Cookie: `${LINE_BROWSER_COOKIE}=${browser}; ${LINE_CSRF_COOKIE}=${csrf}` },
-  body: new URLSearchParams({ inviteToken, csrf: value }),
- }));
-}
-
-function startWithHeaders(inviteToken: string, headers: Record<string, string>) {
- return startHandoffHandler(new Request(origin + "/api/line/handoff/start", {
-  method: "POST",
-  headers: { "Content-Type": "application/x-www-form-urlencoded", ...headers, Cookie: `${LINE_BROWSER_COOKIE}=${browser}; ${LINE_CSRF_COOKIE}=${csrf}` },
-  body: new URLSearchParams({ inviteToken, csrf }),
- }));
-}
-
-test("native handoff start: proof-only bootstrap, CSRF refusal, 303 to LIFF and one live code", async () => {
+test("JSON pre-mint: proof-only bootstrap, CSRF and origin admission, 10/hour budget", async () => {
  const f = await invite();
  const entry = await createUnifiedLiffHandlers().POST(req("/api/line/entry", { query: `portal=tenant&org=${ORG_ID}` }, true));
  assert.equal(entry.status, 200);
@@ -126,48 +107,29 @@ test("native handoff start: proof-only bootstrap, CSRF refusal, 303 to LIFF and 
  browser = bootBrowser; csrf = bootCsrf;
  const count = async () => (await db.query("SELECT count(*)::int n FROM app.plt59_liff_handoffs WHERE invitation_id=$1", [f.id])).rows[0].n;
  assert.equal(await count(), 0);
- const denied = await startForm(f.token, randomProof());
- assert.equal(denied.status, 303);
- assert.ok(denied.headers.get("location") === `/accept/${f.token}?lineError=1`);
- assert.equal(await count(), 0);
- // A correct CSRF value is not enough: Origin "null" is admitted only for a same-origin document navigation on this host.
- const host = new URL(origin).host;
- const nav = { "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document" };
- for (const [label, headers] of [
-  ["null origin without fetch metadata", { Origin: "null", Host: host }],
-  ["null origin, cross-site", { Origin: "null", Host: host, ...nav, "Sec-Fetch-Site": "cross-site" }],
-  ["null origin, not a navigation", { Origin: "null", Host: host, ...nav, "Sec-Fetch-Mode": "cors" }],
-  ["null origin, iframe destination", { Origin: "null", Host: host, ...nav, "Sec-Fetch-Dest": "iframe" }],
-  ["null origin, foreign host", { Origin: "null", Host: "evil.test", ...nav }],
-  ["foreign origin with navigation metadata", { Origin: "https://evil.test", Host: host, ...nav }],
- ] as const) {
-  const refused = await startWithHeaders(f.token, headers);
-  assert.equal(refused.status, 303, label);
-  assert.equal(refused.headers.get("location"), `/accept/${f.token}?lineError=1`, label);
-  assert.equal(await count(), 0, label);
+ const mintRequest = () => req("/api/line/flows", { purpose: "invite", inviteToken: f.token, handoff: "true" });
+ const missingProof = req("/api/line/flows", { purpose: "invite", inviteToken: f.token, handoff: "true" }, true);
+ assert.equal((await handlers.flows(missingProof)).status, 403);
+ for (const deniedCsrf of ["", randomProof()]) {
+  const request = mintRequest();
+  const payload = await request.json();
+  assert.equal((await handlers.flows(new Request(request.url, {
+   method: "POST", headers: request.headers, body: JSON.stringify({ ...payload, csrf: deniedCsrf }),
+  }))).status, 403);
  }
- const issued = await startForm(f.token, csrf, true);
- assert.equal(issued.status, 303);
- const destination = new URL(issued.headers.get("location") ?? "");
- assert.equal(destination.origin, "https://liff.line.me");
- assert.ok(/^[\w-]{43}$/.test(destination.searchParams.get("handoff") ?? ""));
+ for (const refusedOrigin of ["null", "https://foreign.test"]) {
+  const request = mintRequest();
+  request.headers.set("Origin", refusedOrigin);
+  assert.equal((await handlers.flows(request)).status, 403);
+ }
+ assert.equal(await count(), 0);
+ await codeFrom(f.token);
  assert.equal(await count(), 1);
  assert.equal((await db.query("SELECT count(*)::int n FROM app.plt59_liff_handoffs WHERE invitation_id=$1 AND used_at IS NULL AND voided_at IS NULL", [f.id])).rows[0].n, 1);
- for (let i = 1; i < 10; i++) {
-  const response = await startForm(f.token);
-  assert.equal(response.status, 303);
-  assert.ok(response.headers.get("location")?.startsWith("https://liff.line.me/"));
- }
- const capped = await startForm(f.token);
- assert.equal(capped.status, 303);
- assert.ok(capped.headers.get("location") === `/accept/${f.token}?lineError=1`);
+ for (let i = 1; i < 10; i++) await codeFrom(f.token);
+ assert.equal((await mint(f.token)).status, 503);
  assert.equal(await count(), 10);
- await flag(false);
- // Same disposable-DB absence proof as the existing redeem OFF test below.
- await db.query("ALTER TABLE app.plt59_liff_handoffs RENAME TO plt59_handoff_hidden_test");
- try { assert.equal((await startForm(f.token)).status, 404); }
- finally { await db.query("ALTER TABLE app.plt59_handoff_hidden_test RENAME TO plt59_liff_handoffs"); }
- assert.equal(await count(), 10);
+
 });
 
 test("mint requires a valid invitation and effective flag; OFF uses ordinary response without handoff history", async () => {
@@ -258,28 +220,79 @@ test("expired page and one-time restart; old recovery outside 30 minutes is dead
  await db.query("UPDATE app.plt59_liff_handoffs SET expires_at=clock_timestamp()-interval '31 minutes' WHERE code_hash=$1", [handoffHash(next)]);
  assert.equal((await result(await open(next))).kind, "dead");
 });
-test("rendered recovery requires the original subject and proof; deadline is not refreshed", async () => {
- for (const used of [false,true]) {
+// Round 7 / CoS 12/07 — counters are independent of the business transaction.
+test("redeem admission persists after denied verification and caps the code at ten", async () => {
+ const f = await invite(), code = await codeFrom(f.token);
+ const key = lineHash(`handoff-redeem-code:${handoffHash(code)}`);
+ const orgKey = lineHash(`handoff-redeem-org:${ORG_ID}`);
+ const attempts = async (hash: string) => (await db.query(
+  "SELECT attempts FROM app.b033_line_limits WHERE key_hash=$1", [hash])).rows[0]?.attempts;
+ for (let i = 1; i <= 10; i++) {
+  const denied = await redeem(req("/api/line/handoff/redeem", {code, idToken: "invalid"}));
+  assert.equal(denied.status, 401);
+  assert.equal(await attempts(key), i);
+  assert.equal(await attempts(orgKey), i);
+ }
+ const limited = createHandoffRedeemHandler({ resolve: async () => assert.fail("admission must precede LINE secret resolution") });
+ assert.deepEqual(await result(await limited(req("/api/line/handoff/redeem", {code, idToken: jwt()})), 429), {error: "rate_limited"});
+ assert.equal(await attempts(key), 10);
+ assert.equal(await attempts(orgKey), 10);
+ const row = (await db.query("SELECT used_at FROM app.plt59_liff_handoffs WHERE code_hash=$1", [handoffHash(code)])).rows[0];
+ assert.equal(row.used_at, null);
+});
+
+test("unmatched handoff has its own durable counter and selected-channel budget", async () => {
+ const code = randomProof(), admission = await unifiedEntryAdmission();
+ assert.ok(admission);
+ assert.equal((await open(code)).status, 404);
+ const count = async (scope: string) => (await db.query(
+  "SELECT attempts FROM app.b033_line_limits WHERE key_hash=$1", [lineHash(scope)])).rows[0]?.attempts;
+ assert.equal(await count(`handoff-redeem-code:${handoffHash(code)}`), 1);
+ assert.equal(await count(`handoff-redeem-channel:${admission.channel.id}`), 1);
+});
+
+test("aggregate redeem budget caps the eligible mint org or fallback channel before verification", async () => {
+ const f = await invite(), known = await codeFrom(f.token), unknown = randomProof();
+ const admission = await unifiedEntryAdmission();
+ assert.ok(admission);
+ const limited = createHandoffRedeemHandler({ resolve: async () => assert.fail("aggregate admission must precede LINE secret resolution") });
+ for (const [code, scope] of [[known, `handoff-redeem-org:${ORG_ID}`], [unknown, `handoff-redeem-channel:${admission.channel.id}`]]) {
+  const key = lineHash(scope);
+  await db.query("INSERT INTO app.b033_line_limits(key_hash,attempts,reset_at) VALUES($1,300,now()+interval '15 minutes')", [key]);
+  assert.deepEqual(await result(await limited(req("/api/line/handoff/redeem", {code, idToken: jwt()})), 429), {error: "rate_limited"});
+  assert.equal((await db.query("SELECT attempts FROM app.b033_line_limits WHERE key_hash=$1", [key])).rows[0].attempts, 300);
+ }
+});
+
+for (const used of [false,true]) test(`${used ? "used" : "expired recovery-bound"} handoff denies a different subject the R38 restart panel; original subject retains recovery`, async () => {
   const f = await invite(), code = await codeFrom(f.token);
   if (used) assert.equal((await result(await open(code))).kind, "flow");
   else await db.query("UPDATE app.plt59_liff_handoffs SET expires_at=clock_timestamp()-interval '1 second' WHERE code_hash=$1", [handoffHash(code)]);
   const expired = await result(await open(code));
   assert.equal(expired.kind,"expired"); assert.equal(expired.restartAllowed,true);
+  assert.match(expired.panel, /id="plt59-restart"/);
+  const company = (await db.query("SELECT name FROM organizations WHERE id=$1", [ORG_ID])).rows[0].name;
+  assert.ok(expired.panel.includes(company), "same-subject R38 retains company");
   const original = { sub, browser, csrf };
   try {
    sub = "U" + randomBytes(16).toString("hex");
    const foreign = await result(await open(code));
-   assert.equal(foreign.kind,"expired"); assert.equal(foreign.restartAllowed,false);
+   // #489 forward-merge adds the no-company assertion; this branch's dead variant still carries company.
+   assert.equal(foreign.kind,"dead"); assert.equal(foreign.restartAllowed ?? false,false);
+   assert.doesNotMatch(foreign.panel, /id="plt59-restart"/);
    assert.equal((await open(code,true)).status,403);
    sub = original.sub; browser = randomProof();
    assert.equal((await open(code,true)).status,403);
    browser = original.browser; csrf = randomProof();
    assert.equal((await open(code,true)).status,403);
   } finally { ({sub,browser,csrf} = original); }
+  const control = await result(await open(code));
+  assert.equal(control.kind,"expired"); assert.equal(control.restartAllowed,true);
+  assert.match(control.panel, /id="plt59-restart"/);
+  assert.ok(control.panel.includes(company));
   if (used) await db.query("UPDATE app.plt59_liff_handoffs SET used_at=clock_timestamp()-interval '31 minutes' WHERE code_hash=$1", [handoffHash(code)]);
   else await db.query("UPDATE app.plt59_liff_handoffs SET expires_at=clock_timestamp()-interval '31 minutes' WHERE code_hash=$1", [handoffHash(code)]);
   assert.equal((await result(await open(code,true))).kind,"dead");
- }
 });
 test("concurrent restart creates one new flow and voids previous pending email codes", async () => {
  const f = await invite(), code = await codeFrom(f.token);

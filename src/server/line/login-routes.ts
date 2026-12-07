@@ -1,4 +1,3 @@
-import { sameOriginNativeNavigation } from "../request-origin";
 import { sendInviteEmailCode } from "./invite-email-code";
 import { inviteJoinPanel } from "./invite-join-panel";
 import { buildLiffFlowPath } from "./liff-url";
@@ -76,18 +75,18 @@ export async function body(request: Request) {
  }
  return value as Record<string, string>;
 }
-export function csrfCheck(request: Request, proof: BrowserProof, csrf: string | undefined, nativeNavigation = false) {
- if ((request.headers.get("origin") !== new URL(request.url).origin && !(nativeNavigation && sameOriginNativeNavigation(request))) || !csrf || csrf !== proof.csrf
+export function csrfCheck(request: Request, proof: BrowserProof, csrf: string | undefined) {
+ if (request.headers.get("origin") !== new URL(request.url).origin || !csrf || csrf !== proof.csrf
   || (request.headers.get("sec-fetch-site") && !["same-origin", "none"].includes(request.headers.get("sec-fetch-site")!))) rejectLine(403, "csrf");
 }
-/** Shared JSON/form admission. requireHandoff is server-only, never a body field. */
-export async function createFlowForRequest(request: Request, b: Record<string, string>, requireHandoff = false) {
+/** JSON flow admission: browser proof and same-origin CSRF precede minting. */
+export async function createFlowForRequest(request: Request, b: Record<string, string>) {
  const proof = browserProof(request);
  if (!["login", "invite", "bind", "unlink"].includes(b.purpose)) rejectLine(400, "invalid_request");
  if (b.persona && !["tenant", "owner", "vendor"].includes(b.persona)) rejectLine(400, "invalid_request");
- csrfCheck(request, proof, b.csrf, requireHandoff);
+ csrfCheck(request, proof, b.csrf);
  const result = await createLineFlow({ ...b, purpose: b.purpose as "login" | "invite" | "bind" | "unlink",
-  persona: b.persona as LinePersona, sessionToken: cookie(request, SESSION_COOKIE) }, proof, undefined, requireHandoff);
+  persona: b.persona as LinePersona, sessionToken: cookie(request, SESSION_COOKIE) }, proof);
  return { result, proof };
 }
 function auth(request: Request, input: Record<string, string> = {}) {

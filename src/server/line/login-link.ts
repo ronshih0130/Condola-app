@@ -124,12 +124,12 @@ type CreateLineFlowInput = { purpose: Exclude<LineFlow["kind"], "esign_identity"
  persona?: LinePersona; returnPath?: string; sessionToken?: string; jobToken?: string; vendorMatch?: string; handoff?: string };
 type FlowEntry = { identityId?: string; showSwitch?: boolean };
 type CreatedLineFlow = { handoffUrl?: string; joinRecovery: boolean; cookieMaxAge?: number; mode: LiffMode; flow: string; expiresAt: string; persona: LinePersona; liffId: string | null };
-export async function createLineFlow(input: CreateLineFlowInput, proof: BrowserProof, entry?: FlowEntry, requireHandoff = false) {
+export async function createLineFlow(input: CreateLineFlowInput, proof: BrowserProof, entry?: FlowEntry) {
  if (!["login", "bind", "invite", "unlink"].includes(input.purpose)) rejectLine(404, "not_found");
- return lineTransaction(c => createLineFlowOn(c, input, proof, entry, undefined, requireHandoff));
+ return lineTransaction(c => createLineFlowOn(c, input, proof, entry));
 }
 /** Shared transaction body; the pinned invite hash is server-only, never an HTTP field. */
-export async function createLineFlowOn(c: Client, input: CreateLineFlowInput, proof: BrowserProof, entry?: FlowEntry, pinnedInvite?: { id: string; hash: string; orgId: string }, requireHandoff = false): Promise<CreatedLineFlow> {
+export async function createLineFlowOn(c: Client, input: CreateLineFlowInput, proof: BrowserProof, entry?: FlowEntry, pinnedInvite?: { id: string; hash: string; orgId: string }): Promise<CreatedLineFlow> {
   if (!["login", "bind", "invite", "unlink"].includes(input.purpose)) rejectLine(404, "not_found");
   if (!readLineConfig().platformEnabled) rejectLine(404, "not_found");
   let org = input.orgId, contact = input.contactId ?? null, persona = input.persona, invitation: Invite | undefined;
@@ -173,9 +173,7 @@ export async function createLineFlowOn(c: Client, input: CreateLineFlowInput, pr
   if (input.purpose === "login") contact = null;
   const next = input.vendorMatch === "true" ? "/v/link" : returnPath(persona, input.returnPath);
   const joinEnabled = input.purpose === "invite" && persona === "tenant" && await lineJoinEnabledOn(c, org);
-  // Form navigation must never create an ordinary flow when this invitation's lane is unavailable.
   const handoffEnabled = input.handoff === "true" && !!invitation && joinEnabled && ch.mode === "unified" && !!ch.liff_id && await lineHandoffBrandOn(c, org);
-  if (requireHandoff && !handoffEnabled) rejectLine(404, "not_found");
   await admit(c, `create-org:${org}`, 100);
   await admit(c, `create:${org}:${proof.browser}`, 20);
   const flow = randomProof();

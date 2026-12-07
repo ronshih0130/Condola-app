@@ -3,7 +3,7 @@ import type { Client } from "pg";
 import { inviteBrandV3 } from "../invite-brand";
 import { lineJoinEnabledOn } from "./invite-join";
 import { buildLiffHandoffUrl } from "./liff-url";
-import { channelOn, createLineFlowOn, flowOn, inviteOn, lineTransaction, randomProof, verifyFlowOn, type BrowserProof } from "./login-link";
+import { admit, channelOn, createLineFlowOn, flowOn, inviteOn, lineTransaction, randomProof, verifyFlowOn, type BrowserProof } from "./login-link";
 import { LineError, lineHash, equalHash, rejectLine, verifyLoginToken } from "./login-token";
 import { providerUserHash, type SecretResolver } from "./webhook";
 import type { EntryAdmission } from "./entry";
@@ -46,11 +46,25 @@ export async function handoffScopesOn(c: Client, admission: EntryAdmission) {
  }
  return scopes;
 }
+/** Commit admission independently of redemption, including unmatched codes.
+ * Only the existing consumed mint marker (not handoff history) resolves the org. */
+async function admitHandoffRedeem(hash: string, admission: EntryAdmission) {
+ await lineTransaction(async c => {
+  const scopes = await handoffScopesOn(c, admission);
+  if (!scopes.length) rejectLine(404, "not_found");
+  const marker = (await c.query<{ org_id: string }>(`SELECT org_id FROM app.b033_line_flows
+   WHERE flow_hash=$1 AND org_id=ANY($2::uuid[]) AND line_channel_id=$3 AND kind='invite' AND persona='tenant' AND consumed_at IS NOT NULL`,
+   [hash, scopes, admission.channel.id])).rows[0];
+  await admit(c, `handoff-redeem-code:${hash}`, 10);
+  await admit(c, marker ? `handoff-redeem-org:${marker.org_id}` : `handoff-redeem-channel:${admission.channel.id}`, 300);
+ });
+}
 export async function redeemLiffHandoff(input: { code: string; idToken: string; restart: boolean }, proof: BrowserProof, admission: EntryAdmission, resolve: SecretResolver): Promise<HandoffResult> {
+ const hash = handoffHash(input.code);
+ await admitHandoffRedeem(hash, admission);
  return lineTransaction(async c => {
   const scopes = await handoffScopesOn(c, admission);
   if (!scopes.length) rejectLine(404, "not_found");
-  const hash = handoffHash(input.code);
   const ch = admission.channel;
   // Scope is from the consumed mint-flow marker, never the POST. Gate its
   // own org before referencing handoff history (even when another org is ON).
@@ -98,11 +112,11 @@ export async function redeemLiffHandoff(input: { code: string; idToken: string; 
    const eligible = !state.voided_at && !state.restarted_at && state.in_window && (state.used_at || state.expired);
    if (input.restart && eligible && (state.recovery_subject_hash !== subjectHash || (state.used_at && state.used_subject_hash !== subjectHash) || !equalHash(proof.browser,state.recovery_browser_hash) || !equalHash(proof.csrf,state.recovery_csrf_hash))) rejectLine(403, "csrf");
    const recoverable = !state.voided_at && !state.restarted_at && state.in_window && (state.used_at ? state.used_subject_hash === subjectHash : state.expired);
-   if (!recoverable) return state.in_window && !state.voided_at && !state.restarted_at && state.used_at ? { kind: "expired", company, restartAllowed: false } : { kind: "dead", company };
+   if (!recoverable) return { kind: "dead", company };
    if (!input.restart) {
     // A recovery proof is tied to the browser and verified subject that rendered
     // the expired page. Same-subject reload may refresh proof, never the deadline.
-    if (state.recovery_subject_hash && state.recovery_subject_hash !== subjectHash) return { kind: "expired", company, restartAllowed: false };
+    if (state.recovery_subject_hash && state.recovery_subject_hash !== subjectHash) return { kind: "dead", company };
     await c.query(`UPDATE app.plt59_liff_handoffs SET recovery_subject_hash=$4,recovery_browser_hash=$5,recovery_csrf_hash=$6
      WHERE code_hash=$1 AND org_id=$2 AND invitation_id=$3`, [hash, ...scope, subjectHash, lineHash(proof.browser), lineHash(proof.csrf)]);
     return { kind: "expired", company, restartAllowed: true };

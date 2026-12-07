@@ -17,10 +17,10 @@ body:has(.inv-v3) > .top, body:has(.inv-v3) > .env-banner { display: none; }
 .inv-v3 .inv-v3-note { margin: 0; color: var(--c-text-2); font-size: var(--fs-caption); }
 .inv-v3 .inv-v3-btn { display: flex; width: 100%; align-items: center; justify-content: center; min-height: 48px; padding: 0 20px; border: 1.5px solid transparent; border-radius: var(--r-btn); font: inherit; font-weight: 600; cursor: pointer; text-decoration: none; }
 .inv-v3 .inv-v3-btn.pri { background: var(--c-primary); color: var(--c-on-primary); }
-.inv-v3 .inv-v3-btn.pri:hover:not(:disabled) { background: var(--c-primary-hover); }
+.inv-v3 .inv-v3-btn.pri:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--c-primary-hover); }
 .inv-v3 .inv-v3-btn.sec { background: transparent; color: var(--c-primary); border-color: var(--c-border-strong); }
 .inv-v3 .inv-v3-btn.txt { min-height: 44px; background: transparent; color: var(--c-primary); text-decoration: underline; text-underline-offset: .22em; }
-.inv-v3 .inv-v3-btn:disabled { opacity: .45; cursor: default; }
+.inv-v3 .inv-v3-btn:disabled, .inv-v3 .inv-v3-btn[aria-disabled="true"] { opacity: .45; cursor: default; }
 .inv-v3 .inv-v3-link { color: var(--c-primary); align-self: center; min-height: 44px; display: inline-flex; align-items: center; }
 .inv-v3 .inv-v3-field { display: flex; flex-direction: column; gap: 6px; }
 .inv-v3 .inv-v3-field > span { font-weight: 600; }

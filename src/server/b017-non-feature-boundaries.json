@@ -225,7 +225,7 @@
   },
   "src/app/accept/[token]/page.tsx#AcceptPage": {
     "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token",
-    "sha256": "61e23b64b210e7e71de7987e074b4529a01b5b9c91af0f6c185c8be32ae8da72"
+    "sha256": "969b630579743a909d8692b56c984a2eda77262ca361933de11032aea48c9351"
   },
   "src/app/consent/portal/page.tsx#PortalConsentPage": {
     "reason": "Portal consent gate for the signed-in tenant/owner itself; B-005 S1 reads only its own session organization's name and brand flags when the 3.0 invite marker is present; no staff authority",
@@ -510,11 +510,6 @@
     "classification": "identity-establishment",
     "reason": "Starts LINE login/invite flows; bind/unlink flows require the session user to own the contact; no staff authority",
     "sha256": "b597daefa00cf6db330b7fff61ff6579cbc6b0782d83361d90492a78a5c3c755"
-  },
-  "src/app/api/line/handoff/start/route.ts#POST": {
-    "classification": "identity-establishment",
-    "reason": "PLT-59 pre-consent invite handoff start; native same-origin navigation and browser proof admit an invite flow, not staff authority",
-    "sha256": "37959c8577d4fabf7f772976f1699c0ff6a65fe2f86c7e69aeb5d696111f5157"
   },
   "src/app/api/line/handoff/redeem/route.ts#POST": {
     "classification": "identity-establishment",
