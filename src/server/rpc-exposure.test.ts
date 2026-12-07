@@ -248,3 +248,14 @@ test("J3.2 electricity registration gateway is inventoried service-only, never a
   assert.ok(allow.includes("# service-only: app.j32_electricity_sync(uuid,uuid,text,uuid,uuid,text)"));
   assert.doesNotMatch(read("supabase/migrations/20261212110000_j32_electricity_registration.sql"), /FUNCTION public\./);
 });
+
+test("MGT-136-AC1: bill history marks are inventoried service-only, never authenticated RPC", () => {
+  const allow = read("supabase/rpc-allowlist.txt");
+  const signature = "app.j32_bill_history_marks(uuid,uuid,text,uuid,uuid[])";
+  assert.ok(allow.includes(`# service-only: ${signature}`));
+  assert.ok(!allow.split("\n").filter(line => !line.startsWith("#")).some(line => line.includes(signature)));
+  const sql = read("supabase/migrations/20261212130000_j32_bill_history.sql");
+  assert.doesNotMatch(sql, /FUNCTION public\./);
+  assert.ok(sql.includes(`REVOKE ALL ON FUNCTION ${signature} FROM PUBLIC,anon,authenticated`));
+  assert.ok(sql.includes(`GRANT EXECUTE ON FUNCTION ${signature} TO service_role`));
+});

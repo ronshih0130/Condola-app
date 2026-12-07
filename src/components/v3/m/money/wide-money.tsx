@@ -20,12 +20,13 @@ export function filteredMoneyTotal(totals: MoneyFilteredTotal[] | undefined, tab
     due: sum.due + BigInt(row.totalMinor), paid: sum.paid + BigInt(row.confirmedMinor), remaining: sum.remaining + BigInt(row.remainingMinor),
   }), { count: 0, due: BigInt(0), paid: BigInt(0), remaining: BigInt(0) });
 }
-export function WideMoneyTable({ rows, totals, month, tab, cursor, reportsReady, forBill, action, source, extraReports = [], highlight, linkConfirm, status, billAction }: {
+export function WideMoneyTable({ rows, totals, month, tab, cursor, reportsReady, forBill, action, source, extraReports = [], highlight, linkConfirm, status, billAction, historyAction }: {
   rows: MoneyMonthBill[]; totals?: MoneyFilteredTotal[]; month: string; tab: MoneyTab; cursor?: string; reportsReady: boolean;
   forBill: (bill: MoneyMonthBill) => MoneyMonthReport[];
   action: (report: MoneyMonthReport) => React.ReactNode;
   source: (bill: MoneyMonthBill, reports: MoneyMonthReport[]) => React.ReactNode;
   extraReports?: MoneyMonthReport[]; highlight?: string; linkConfirm?: boolean;
+  historyAction?: (bill: MoneyMonthBill) => React.ReactNode;
   status: (bill: MoneyMonthBill) => React.ReactNode; billAction: (bill: MoneyMonthBill) => React.ReactNode;
 }) {
   const copy = moneyPageCopy("zh-TW"), total = filteredMoneyTotal(totals, tab);
@@ -45,8 +46,8 @@ export function WideMoneyTable({ rows, totals, month, tab, cursor, reportsReady,
         <td className={`v3-wide-number${bill.status === "overdue" ? " v3-wide-overdue-days" : ""}`}>{days !== null && days > 0 ? c.days.replace("{n}", String(days)) : "—"}</td>
         <td>{status(bill) ?? (bill.status === "reported" && !reportsReady ? "—" : bill.status === "stopped" ? "—" : <WideStatus status={bill.status}>{copy[bill.status]}</WideStatus>)}</td>
         <td className="v3-wide-source">{source(bill, items)}</td>
-        <td className="v3-wide-action">{first ? action(first) : bill.leaseEnd && (bill.leaseEnd.canStop || bill.leaseEnd.stop || bill.leaseEnd.ended) ? (billAction(bill) ?? "—") : reportsReady && ["overdue", "due_today", "partial", "future"].includes(bill.status)
-          ? <span className="v3-money-turn"><RoleAvatar role="t" locale="zh-TW" decorative />{copy.waiting}</span> : "—"}</td>
+        <td className="v3-wide-action">{first ? action(first) : bill.leaseEnd && (bill.leaseEnd.canStop || bill.leaseEnd.stop || bill.leaseEnd.ended) ? (billAction(bill) ?? historyAction?.(bill) ?? "—") : reportsReady && ["overdue", "due_today", "partial", "future"].includes(bill.status)
+          ? <span className="v3-money-turn"><RoleAvatar role="t" locale="zh-TW" decorative />{copy.waiting}</span> : historyAction?.(bill) ?? "—"}</td>
       </tr>;
     })}{extraReports.map(report => <tr key={report.id}>
       <td><strong>{displaySampleName(report.place)}</strong><small>{displaySampleName(report.tenantName ?? "")}</small></td>

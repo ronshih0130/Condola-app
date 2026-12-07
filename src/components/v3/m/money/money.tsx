@@ -26,7 +26,8 @@ import type { RejectedHistory } from "../../../../server/b169-history";
 import { ManagerStatusTag } from "../status-tag";
 
 const tabs = ["all", "yours", "overdue", "future", "paid"] as const;
-export function MoneyPage({ session, month, tab, bills, reports, error, cursor, notice: landingNotice, highlight, changes, leaseEnd, payConfirm = false, panel = null, emptyMonth = null, rejectedToast = false, rejectedHistory = null }: {
+export function MoneyPage({ session, month, tab, bills, reports, error, cursor, notice: landingNotice, highlight, changes, leaseEnd, payConfirm = false, panel = null, emptyMonth = null, rejectedToast = false, rejectedHistory = null, billHistory }: {
+  billHistory?: { links: Record<string, React.ReactNode>; panel?: React.ReactNode };
   session: Session; month: string; tab: MoneyTab; bills: MoneyBills; reports: MoneyReports; error?: string; cursor?: string;
   /** B-064 PLT-43-AC8: a notification landing's line and the bill row (lease) to highlight; absent → unchanged. */
   notice?: React.ReactNode; highlight?: string;
@@ -113,6 +114,11 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
       {kind === "bills" ? copy.due : copy.turn}・{state === "forbidden" ? t("i_forbidden") : centerCopy(locale).unknown}
       {state !== "forbidden" && <>・<Link href={returnTo}>{brandV3TodayCopy(locale).retry}</Link></>}
     </p>;
+  const leaseAction = (bill: MoneyMonthBill) => !!(leaseEnd && bill.leaseEnd && (
+    (leaseEnd.canStop && bill.leaseEnd.canStop && bill.leaseEnd.counted && bill.status !== "paid")
+    || (leaseEnd.canRead && bill.leaseEnd.stop)
+    || (leaseEnd.remind && bill.leaseEnd.ended && bill.leaseEnd.counted && bill.status !== "paid")));
+  const billHistoryAction = (bill: MoneyMonthBill) => !leaseAction(bill) ? billHistory?.links[bill.leaseId] : null;
   const reportDetails = (report: MoneyMonthReport) => <div className="v3-money-report" key={report.id} data-report-id={report.id}>
     <span>{moneyLabel(report.amountMinor, report.currency, locale)}・{edited(report) ?? <>{copy.tenantReport} {bills.state === "ready" ? date(new Intl.DateTimeFormat("en-CA", { timeZone: bills.timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(report.submittedAt))) : ""}</>}</span>
     <span className="v3-money-turn"><RoleAvatar role="m" locale={locale} decorative /><span>{copy.yours}</span>
@@ -167,8 +173,9 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
         month={month} tab={tab} cursor={cursor} reportsReady={reportReady} forBill={forBill} highlight={highlight} linkConfirm={payConfirm}
         extraReports={[...(tab === "yours" && reportReady ? reports.other : []), ...unmatched]}
         status={bill => leaseEnd?.ui.status(bill, locale)}
-        billAction={bill => leaseEnd && bill.leaseEnd && ((leaseEnd.canStop && bill.leaseEnd.canStop && bill.leaseEnd.counted && bill.status !== "paid") || (leaseEnd.canRead && bill.leaseEnd.stop) || (leaseEnd.remind && bill.leaseEnd.ended && bill.leaseEnd.counted && bill.status !== "paid")) ? <leaseEnd.ui.Actions bill={bill} month={month} locale={locale} view={leaseEnd} oneAction
+        billAction={bill => leaseEnd && leaseAction(bill) ? <leaseEnd.ui.Actions bill={bill} month={month} locale={locale} view={leaseEnd} oneAction
           tenant={displaySampleName(bill.tenantName ?? "")} logHref={`${moneyHref(month, tab, cursor)}&log=${bill.leaseId}#bill-${bill.leaseId}`} /> : null}
+        historyAction={billHistoryAction}
         action={report => payConfirm ? <Link data-focus-key={`${report.id}:confirm`} className="btn o" href={`${moneyHref(month, tab, cursor)}&confirm=${encodeURIComponent(report.id)}`} scroll={false}>{copy.confirm}</Link>
           : <form action={actionConfirmPayment}><input type="hidden" name="paymentId" value={report.id} /><input type="hidden" name="returnTo" value={returnTo} /><button data-focus-key={`${report.id}:confirm`} className="btn o" type="submit">{copy.confirm}</button></form>}
         source={(bill, items) => <>{items.length ? (items.map(edited).find(Boolean) ?? copy.tenantReport) : rejectedAt(bill) ? rejectedSource(bill) : "—"}
@@ -208,7 +215,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
               <td data-label={copy.turn}>{items.map(reportDetails)}{reportReady && !items.length && (bill.status === "overdue" || bill.status === "due_today" || bill.status === "partial") &&
                 <span className="v3-money-turn"><RoleAvatar role="t" locale={locale} decorative /><span>{copy.waiting}</span></span>}
                 {leaseEnd && <leaseEnd.ui.Actions bill={bill} month={month} locale={locale} view={leaseEnd} tenant={displaySampleName(bill.tenantName ?? "")}
-                  logHref={`${moneyHref(month, tab, cursor)}&log=${bill.leaseId}#bill-${bill.leaseId}`} />}</td>
+                  logHref={`${moneyHref(month, tab, cursor)}&log=${bill.leaseId}#bill-${bill.leaseId}`} />}{!items.length && !(reportReady && ["overdue", "due_today", "partial"].includes(bill.status)) && billHistoryAction(bill)}</td>
             </tr>;
           })}
           {/* A visible report remains accessible when its bill is on another page or cannot be read. */}
@@ -216,6 +223,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
         </tbody>
       </table>
     </ResponsiveList>
+    {billHistory?.panel}
     {panel}
     {payConfirm && (rejectedToast || (changes?.rejected && Object.keys(changes.rejected).length > 0) || (changes?.rejectedLog?.length ?? 0) > 0) ? <>
       {/* eslint-disable-next-line @next/next/no-css-tags */}

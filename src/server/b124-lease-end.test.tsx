@@ -285,6 +285,7 @@ test("the server action applies consent first and delegates to the flag-first ga
 // T-SWEEP: a void-only invoice predicate (status <> 'void' / NOT IN ('draft','void')) would count a written-off bill as
 // owed. Every remaining occurrence is reviewed below (file → count, with why it is safe); a new one fails the build.
 const REVIEWED: Record<string, [number, string]> = {
+  "src/server/b3-money-month.ts": [1, "Spec-Change: docs/j32/C-design.md § Bill-level 看紀錄 (MGT-136-AC1, hub #336; row rule agreed by Design 12/06): history identity only; written_off counts toward ambiguity, never receivable totals"],
   "supabase/migrations/20261215090000_j32_c_deposit.sql": [2, "MGT-169-AC6 amended: app.deposit_settlement_records status filters, not invoices"],
   "src/server/queries.ts": [6, "dashboard 'billed' keeps written_off (it was billed; OQ-9); utility runs and owner_statements status"],
   "src/server/move-in-invoice.ts": [1, "move-in existence check at signing, no sum"],
