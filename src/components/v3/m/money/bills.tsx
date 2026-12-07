@@ -2,6 +2,7 @@
 
 import React, { useActionState } from "react";
 import Link from "next/link";
+import { unstable_rethrow } from "next/navigation";
 import type { Locale } from "../../../../i18n";
 import { brandV3NavigationCopy } from "../../../../i18n/lanes/brand-v3";
 import { fill, mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
@@ -12,6 +13,36 @@ import { billsHref } from "../../../../server/b169-paths";
 import { displaySampleName } from "@/sample-name";
 import { ManagerStatusTag } from "../status-tag";
 import { EmptyIllustration } from "../../../empty-illustration";
+
+type BillsAction = (formData: FormData) => void | Promise<BillsView | null | void>;
+
+/** An unacknowledged submission keeps the previous preview and the original retry digests (MGT-169-AC7). */
+export function failedBillsView(previous: BillsView | null, formData: FormData): BillsView | null {
+  if (!previous) return null;
+  const retryable = new Set(previous.entries.map(entry => entry.split(":")[0]));
+  const submitted = new Map<string, string>();
+  for (const entry of formData.getAll("lease").slice(0, 2000)) {
+    if (typeof entry !== "string" || !/^([0-9a-f-]{36}):([0-9a-f]{64})$/.test(entry)) continue;
+    const leaseId = entry.split(":")[0];
+    if (retryable.has(leaseId) && !submitted.has(leaseId)) submitted.set(leaseId, entry);
+  }
+  if (submitted.size === 0) return previous;
+  return { ...previous, mode: "part",
+    entries: previous.entries.map(entry => submitted.get(entry.split(":")[0]) ?? entry),
+    failures: [...new Set([...previous.failures, ...submitted.keys()])],
+    conflicts: previous.conflicts.filter(leaseId => !submitted.has(leaseId)),
+  };
+}
+
+export async function submitBillsView(previous: BillsView | null, formData: FormData, action: BillsAction): Promise<BillsView | null> {
+  try {
+    const result = await action(formData);
+    return result === undefined ? previous : result;
+  } catch (error) {
+    unstable_rethrow(error);
+    return failedBillsView(previous, formData);
+  }
+}
 
 /**
  * R1-BILL, rent only for the J3 pilot (MGT-169-AC6/AC7; R35-BILL-RENT, R35-BILL-DONE, R35-BILL-PART). Columns 物件・租客,
@@ -24,14 +55,12 @@ import { EmptyIllustration } from "../../../empty-illustration";
  * The solid button exists only while monthly_rent_posting is ON too (posting); otherwise the page is a preview.
  */
 export function BillsPage({ view: initialView, locale, posting, action, addLease = false }: {
-  view: BillsView; locale: Locale; posting: boolean; action: (formData: FormData) => void | Promise<BillsView | null | void>;
+  view: BillsView; locale: Locale; posting: boolean; action: BillsAction;
   /** R1-BILL empty frame: 「補上租約」 for admins only (Ron 2026-11-30). */
   addLease?: boolean;
 }) {
-  const [view, submit, pending] = useActionState(async (previous: BillsView | null, formData: FormData) => {
-    const result = await action(formData);
-    return result === undefined ? previous : result;
-  }, initialView);
+  const [view, submit, pending] = useActionState(
+    (previous: BillsView | null, formData: FormData) => submitBillsView(previous, formData, action), initialView);
   if (!view) return <BillsFailed locale={locale} retryHref={billsHref(initialView.month)} reload />;
   const c = mgt169Copy(locale), reasons = monthlyRentCopy(locale).reasons;
   const hasFailures = view.failures.length > 0;

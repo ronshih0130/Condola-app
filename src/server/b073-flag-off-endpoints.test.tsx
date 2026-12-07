@@ -2846,3 +2846,54 @@ test("Design hub #332 rent-only action: authoritative readback keeps failed subm
   assert.equal(result.generated.count, 1);
   assert.equal(result.missing, 3);
 });
+
+test("MGT-169-AC7/AC8 S2c r3: readback forbidden redirects, unavailable returns null, issuance outcomes retain only failed digests", async () => {
+  const bills = await import("./b169-bills");
+  const month = "2030-12";
+  const old = "a".repeat(64), fresh = "b".repeat(64);
+  const statuses = ["already_issued", "replay", "rejected_disabled", "unsupported", "error", "rejected_conflict"] as const;
+  const outcomes = statuses.map((status, i) => ({ leaseId: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`, status }));
+  const request = outcomes.map(({ leaseId }) => `${leaseId}:${old}`);
+  const form = new FormData();
+  form.set("month", month);
+  for (const entry of request) form.append("lease", entry);
+  form.append("lease", `${outcomes[2].leaseId}:${fresh}`);
+  let preview: import("./b169-bills").BillPreview = { state: "forbidden" };
+  const action = compile(read("src/server/b169-actions.ts"), {
+    "next/navigation": { notFound: () => assert.fail("notFound"), redirect: (to: string) => { throw new Error(`REDIRECT:${to}`); } },
+    "./consent-gate": { requireCurrentConsent: async () => {} },
+    "./session": { getSession: async () => ({ orgId: ORG }) },
+    "./b057-daily-ops-flags": {},
+    "./brand-v3": { brandV3EnabledForOrg: async () => true },
+    "./b169-bills": {
+      billPostingEnabledForOrg: async () => true, billsView: bills.billsView,
+      generateBills: async () => ({ month, outcomes }),
+      readBillPreview: async () => preview,
+    },
+    "./b169-paths": await import("./b169-paths"),
+    "./errors": { FlowError },
+    "./b169-reject": {},
+  }).generateBillsAction as (form: FormData) => Promise<import("./b169-bills").BillsView | null>;
+  await assert.rejects(action(form), { message: "REDIRECT:/m/noperm?need=stmt.generate" });
+  preview = { state: "unavailable" };
+  assert.equal(await action(form), null);
+  // Both successful outcomes are generated on authoritative readback. The planner can still show ready after a failure.
+  preview = { state: "ready", month, rows: outcomes.map(({ leaseId }, i) => ({
+    leaseId, state: i < 2 ? "generated" : "ready", digest: i < 2 ? null : fresh,
+    currency: "TWD", place: "房屋", tenant: null, amountMinor: "10000", reason: null,
+  })) };
+  const result = await action(form);
+  assert.ok(result);
+  assert.equal(result.mode, "part");
+  assert.equal(result.generated.count, 2);
+  assert.deepEqual(result.failures, outcomes.slice(2).map(({ leaseId }) => leaseId));
+  assert.deepEqual(result.conflicts, [outcomes[5].leaseId]);
+  assert.deepEqual(result.entries, request.slice(2));
+  // Even if readback still classifies a successful lease as ready, the outcome itself is not a failure.
+  preview = { ...preview, rows: preview.rows.map(row => ({ ...row, state: "ready", digest: fresh })) };
+  const ready = await action(form);
+  assert.ok(ready);
+  assert.deepEqual(ready.failures, result.failures);
+  assert.deepEqual(ready.conflicts, result.conflicts);
+  assert.deepEqual(ready.entries, [...outcomes.slice(0, 2).map(({ leaseId }) => `${leaseId}:${fresh}`), ...request.slice(2)]);
+});

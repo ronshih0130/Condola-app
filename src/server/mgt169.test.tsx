@@ -379,3 +379,111 @@ test("Design hub #332 rent-only: failed rows retain their submitted digests; una
   assert.match(html, />再試一次<\/button>/);
   assert.deepEqual([...html.matchAll(/name="lease" value="([^"]+)"/g)].map(m => m[1]), [original, `${id(3)}:${"3".repeat(64)}`]);
 });
+
+test("MGT-169-AC7 S2c r3: rejected rent-only action retains previous rows and submitted digests for retry", async () => {
+  const { submitBillsView } = await import("../components/v3/m/money/bills");
+  const initial = billsView(preview([row(1, "generated", "3000000"), row(2, "ready", "2400000"), row(3, "ready", "1900000")]), true, [id(2)]);
+  const form = new FormData();
+  form.set("month", initial.month);
+  const entries = [`${id(2)}:${"a".repeat(64)}`, `${id(3)}:${"b".repeat(64)}`];
+  for (const entry of entries) form.append("lease", entry);
+  form.append("lease", `${id(2)}:${"c".repeat(64)}`);
+  const calls: string[][] = [];
+  const action = async (data: FormData) => { calls.push(data.getAll("lease").map(String)); throw new Error("network drop"); };
+  const partial = await submitBillsView(initial, form, action);
+  assert.ok(partial);
+  assert.equal(partial.mode, "part");
+  assert.deepEqual(partial.rows, initial.rows);
+  assert.deepEqual(partial.generated, initial.generated);
+  assert.deepEqual(partial.failures, [id(2), id(3)]);
+  assert.deepEqual(partial.conflicts, []);
+  assert.deepEqual(partial.entries, entries);
+  const html = renderToStaticMarkup(<BillsPage view={partial} locale="zh-TW" posting action={action} />);
+  assert.equal((html.match(/data-testid="bills-not-generated"/g) ?? []).length, 2);
+  assert.match(strip(html), /八德路 2F蔡先生2未產生沒有存成功，請再試一次。NT\$24,000—/);
+  assert.match(strip(html), /八德路 3F蔡先生3未產生沒有存成功，請再試一次。NT\$19,000—/);
+  assert.match(html, /data-testid="bills-part-hint"/);
+  assert.match(html, />再試一次<\/button>/);
+  assert.match(strip(html), /1 份已產生NT\$30,000NT\$30,000$/);
+  const retry = new FormData();
+  retry.set("month", initial.month);
+  for (const match of html.matchAll(/name="lease" value="([^"]+)"/g)) retry.append("lease", match[1]);
+  await submitBillsView(partial, retry, action);
+  assert.deepEqual(calls, [[...entries, `${id(2)}:${"c".repeat(64)}`], entries]);
+});
+
+test("MGT-169-AC7 S2c r3: rejected rent-only action validates the first 2000 form entries and keeps null state", async () => {
+  const { submitBillsView } = await import("../components/v3/m/money/bills");
+  const initial = billsView(preview([row(1, "ready", "3000000"), row(2, "ready", "2400000"), row(3, "ready", "1900000")]), false);
+  const form = new FormData();
+  form.append("lease", `${id(1)}:short`);
+  form.append("lease", new Blob(["not a string"]));
+  const first = `${id(1)}:${"a".repeat(64)}`;
+  form.append("lease", first);
+  form.append("lease", `${id(1)}:${"b".repeat(64)}`);
+  while (form.getAll("lease").length < 1999) form.append("lease", "invalid");
+  const last = `${id(2)}:${"c".repeat(64)}`;
+  form.append("lease", last);
+  form.append("lease", `${id(3)}:${"d".repeat(64)}`);
+  const action = async () => { throw new Error("network drop"); };
+  const partial = await submitBillsView(initial, form, action);
+  assert.ok(partial);
+  assert.deepEqual(partial.failures, [id(1), id(2)]);
+  assert.deepEqual(partial.entries, [first, last, initial.entries[2]]);
+  assert.equal(await submitBillsView(null, form, action), null);
+});
+
+test("MGT-169-AC7 S2c r3: redirect and notFound are rethrown by the rent-only action reducer", async () => {
+  const { submitBillsView } = await import("../components/v3/m/money/bills");
+  const { redirect, notFound } = await import("next/navigation");
+  const initial = billsView(preview([row(1, "ready", "3000000")]), false);
+  for (const control of [() => redirect("/m/noperm?need=stmt.generate"), notFound]) {
+    let thrown: unknown;
+    try { control(); } catch (error) { thrown = error; }
+    assert.ok(thrown);
+    await assert.rejects(submitBillsView(initial, new FormData(), async () => { throw thrown; }), error => error === thrown);
+  }
+});
+
+test("MGT-169-AC7/AC8 S2c r3: component action rejection renders failed rows; null readback renders a plain reload link", async () => {
+  // Drive the real component's reducer using the same module-mock pattern as the flag-off tests.
+  // A Next Link stub deliberately fails so client-side navigation cannot masquerade as a reload anchor.
+  const { createRequire } = await import("node:module");
+  const ts = (await import("typescript")).default;
+  const path = "../components/v3/m/money/bills.tsx";
+  const url = new URL(path, import.meta.url);
+  const requireBills = createRequire(url);
+  type View = import("./b169-bills").BillsView;
+  const initial = billsView(preview([row(1, "ready", "3000000")]), false);
+  let current: View | null = initial;
+  let reduce: ((previous: View | null, form: FormData) => Promise<View | null>) | undefined;
+  const react = { ...React, useActionState: (reducer: typeof reduce) => { reduce = reducer; return [current, () => {}, false]; } };
+  const code = ts.transpileModule(readFileSync(url, "utf8"), { compilerOptions: {
+    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true,
+  } }).outputText;
+  const exports: Record<string, unknown> = {};
+  new Function("require", "exports", code)((name: string) => name === "react" ? react
+    : name === "next/link" ? { default: () => assert.fail("retry must be a plain anchor, not Next Link"), __esModule: true }
+    : requireBills(name), exports);
+  const Page = exports.BillsPage as typeof BillsPage;
+  let reject = true;
+  const element = <Page view={initial} locale="zh-TW" posting action={async () => { if (reject) throw new Error("network drop"); return null; }} />;
+  assert.match(renderToStaticMarkup(element), /data-mode="preview"/);
+  assert.ok(reduce);
+  const form = new FormData();
+  form.set("month", initial.month);
+  form.append("lease", initial.entries[0]);
+  current = await reduce(current, form);
+  assert.deepEqual(current?.failures, [id(1)]);
+  assert.deepEqual(current?.entries, initial.entries);
+  const partial = renderToStaticMarkup(element);
+  assert.match(partial, /data-testid="bills-not-generated"/);
+  assert.match(partial, />再試一次<\/button>/);
+  reject = false;
+  current = await reduce(current, form);
+  assert.equal(current, null);
+  const html = renderToStaticMarkup(element);
+  assert.match(html, /data-testid="bills-failed"/);
+  assert.match(html, /role="alert"><p>目前無法載入，請再試一次。<\/p><a class="btn o" href="\/m\/payments\/bills\?month=2026-12">再試一次<\/a>/);
+  assert.doesNotMatch(html, /<form|<button/);
+});
