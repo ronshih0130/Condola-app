@@ -144,7 +144,7 @@ test("MGT-170 activation: strict effective transitions, global allowlist, multi-
  await allCustodians();
  await assert.rejects(org("full_bill_v1",true),code("J3213"));
  // CoS 12/06: the bill-level 看紀錄 (MGT-136-AC1 for invoices) must ship too.
- assert.equal((await h.db.query("SELECT app.j32_bill_audit_ready() ready")).rows[0].ready,false);
+ assert.equal((await h.db.query("SELECT app.j32_bill_audit_ready() ready")).rows[0].ready,true); // Spec-Change: MGT-136-AC1 bill 看紀錄 (hub #336)
  await setFullBillReadinessForTest(h.db, true, { billAudit: false });
  await assert.rejects(org("full_bill_v1",true),code("J3217"));
  // Test-only future state of both later PRs.

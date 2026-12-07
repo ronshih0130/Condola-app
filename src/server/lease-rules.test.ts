@@ -380,6 +380,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261213090000_plt59_line_join.sql", // Spec-Change: docs/plt59/PR1-design.md, approved PLT-59 AC0/AC7 flag
     "20261214090000_plt59_email_code.sql", // Spec-Change: docs/plt59/PR2-design.md, AC1-AC6 private challenges
     "20261215090000_j32_c_deposit.sql", // Spec-Change: J3.2 C / MGT-169-AC6 and MGT-170-AC6 (renamed from 20261212120000 to sort after main, CoS 12/06)
+    "20261215100000_j32_bill_history.sql", // Spec-Change: MGT-136-AC1 bill 看紀錄 (hub #336)
     "20261216100000_plt59_liff_handoff.sql", // Spec-Change: docs/plt59/fix2-handoff.md
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
