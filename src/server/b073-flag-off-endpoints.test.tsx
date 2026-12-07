@@ -2075,7 +2075,7 @@ test('MGT-130 AC6 renewal form never reads linked client fields and OFF/failed a
 
 /** PLT-34-AC4: shared LINE OFF boundary, separate from brand-v3 and selected-portal admission. */
 const ONE_LIFF_ENDPOINTS = [
- ["src/app/(line)/liff/route.ts", "GET"], ["src/app/api/line/entry/route.ts", "POST"], ["src/app/api/line/handoff/redeem/route.ts", "POST"], ["src/app/api/line/handoff/start/route.ts", "POST"], // Spec-Change: docs/plt59/fix2-handoff.md
+ ["src/app/(line)/liff/route.ts", "GET"], ["src/app/api/line/entry/route.ts", "POST"], ["src/app/api/line/handoff/redeem/route.ts", "POST"], // Spec-Change: docs/plt59/fix2-handoff.md
  ["src/app/api/line/switch/route.ts", "GET"], ["src/app/api/line/switch/route.ts", "POST"],
  ["src/app/(line)/t/liff/route.ts", "GET"], ["src/app/(line)/o/liff/route.ts", "GET"], ["src/app/(line)/v/liff/route.ts", "GET"],
 ] as const;
@@ -2102,8 +2102,8 @@ test("PLT-34-AC4 new LINE entry handlers and changed aliases are complete in the
  function routes(dir: string) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
    const p = `${dir}/${entry.name}`; if (entry.isDirectory()) routes(p);
-   else if (entry.name === "route.ts" && /unifiedLiffHandlers|lineSwitchHandlers|createLegacyLiffAlias|redeemHandoffHandler|startHandoffHandler/.test(read(p))) {
-    for (const match of read(p).matchAll(/export const (GET|POST)\s*=\s*(unifiedLiffHandlers|lineSwitchHandlers|createLegacyLiffAlias|redeemHandoffHandler|startHandoffHandler)/g)) discovered.push(`${p}#${match[1]}`);
+   else if (entry.name === "route.ts" && /unifiedLiffHandlers|lineSwitchHandlers|createLegacyLiffAlias|redeemHandoffHandler/.test(read(p))) {
+    for (const match of read(p).matchAll(/export const (GET|POST)\s*=\s*(unifiedLiffHandlers|lineSwitchHandlers|createLegacyLiffAlias|redeemHandoffHandler)/g)) discovered.push(`${p}#${match[1]}`);
    }
   }
  }
@@ -2911,16 +2911,4 @@ test("PLT-59 handoff redeem OFF and failed lookup precede all body, cookie and b
   assert.equal(response.status, 404); assert.equal(response.headers.get("set-cookie"), null);
  }
  assert.match(read("src/app/api/line/handoff/redeem/route.ts"), /export const POST = redeemHandoffHandler/);
-});
-
-test("PLT-59 handoff start OFF and failed lookup precede all input and mint access", async () => {
- const { createHandoffStartHandler } = await import("./line/invite-handoff-start");
- for (const failed of [false, true]) {
-  const handler = createHandoffStartHandler({ enabled: async () => {
-   if (failed) throw Error("flag lookup"); return false;
-  }, create: async () => assert.fail("OFF mint") });
-  const request = new Proxy({}, { get() { assert.fail("OFF input read"); } }) as Request;
-  const response = await handler(request);
-  assert.equal(response.status, 404); assert.equal(response.headers.get("set-cookie"), null);
- }
 });

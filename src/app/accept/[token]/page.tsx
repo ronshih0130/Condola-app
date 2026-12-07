@@ -23,7 +23,7 @@ export default async function AcceptPage({
   searchParams,
 }: {
   params: Promise<{ token: string }>;
-  searchParams: Promise<{ error?: string; mode?: string; lineError?: string }>;
+  searchParams: Promise<{ error?: string; mode?: string }>;
 }) {
   const { token } = await params;
   const query = await searchParams;
@@ -98,7 +98,7 @@ export default async function AcceptPage({
           <InviteAcceptV3 locale={prefs.locale} token={token} action={actionAcceptInviteV3}
             lead={v3Copy.lead.replaceAll("{company}", company)} identity={identityLine}
             line={line}
-            email={invite.email} collectEmail={invite.collectEmail} initialMode={mode} error={error} lineFailed={line?.handoff === true && query.lineError === "1"} />
+            email={invite.email} collectEmail={invite.collectEmail} initialMode={mode} error={error} />
         </InviteShellV3>
       );
     }

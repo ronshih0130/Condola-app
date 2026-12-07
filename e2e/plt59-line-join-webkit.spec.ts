@@ -111,23 +111,32 @@ async function installFakes(page: Page, sub: string, mode: () => SdkMode, log: E
     log.oauthTrace.push("network fence:blocked nonlocal request");
     return route.abort();
   }));
-  // Legacy transport regression cases explicitly exercise the retained JSON API.
-  // The dedicated native-form scenario below does not install this adapter.
-  if (legacyStart) await page.addInitScript(() => {
-    document.addEventListener("submit", async event => {
-      const form = event.target;
-      if (!(form instanceof HTMLFormElement) || form.getAttribute("action") !== "/api/line/handoff/start") return;
-      event.preventDefault();
-      const fields = new FormData(form);
-      const response = await fetch("/api/line/flows", {
-        method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ purpose: "invite", inviteToken: fields.get("inviteToken"), csrf: fields.get("csrf") }),
-      });
+  // Legacy transport regression cases exercise the retained ordinary JSON flow.
+  // Only these cases adapt the response into a synthetic link; the cross-context
+  // case below observes the real mint and real LIFF anchor without this adapter.
+  if (legacyStart) {
+    const syntheticPrefix = "https://liff.line.me/1234567890-Legacy?handoff=";
+    await page.route("**/api/line/flows", route => withSafeErrors(async () => {
+      if (new URL(route.request().url()).origin !== origin) return route.abort();
+      const body = route.request().postDataJSON();
+      if (body.purpose !== "invite" || body.handoff !== "true") return route.continue();
+      delete body.handoff;
+      const response = await route.fetch({ postData: body, maxRedirects: 0 });
       const result = await response.json();
-      if (response.ok && /^[\w-]{43}$/.test(result.flow))
-        location.assign("/api/line/login/start?flow=" + encodeURIComponent(result.flow));
-    });
-  });
+      if (response.status() !== 201 || !/^[\w-]{43}$/.test(result.flow)) throw Error("Expected ordinary invite flow");
+      await route.fulfill({ response, json: { ...result, handoffUrl: syntheticPrefix + result.flow } });
+    }));
+    await page.addInitScript(prefix => {
+      document.addEventListener("click", event => {
+        const anchor = event.target instanceof Element ? event.target.closest("a") : null;
+        if (!anchor || !anchor.href.startsWith(prefix)) return;
+        const flow = anchor.href.slice(prefix.length);
+        if (!/^[\w-]{43}$/.test(flow)) return;
+        event.preventDefault();
+        location.assign("/api/line/login/start?flow=" + encodeURIComponent(flow));
+      });
+    }, syntheticPrefix);
+  }
   await page.route("**/line-liff-sdk.js", route => withSafeErrors(async () => {
     if (new URL(route.request().url()).origin !== origin) return route.abort();
     log.oauthTrace.push("SDK:intercept /line-liff-sdk.js");
@@ -414,18 +423,21 @@ for (const kind of ["oauth", "liff"] as const) {
           finally { await route.continue(); }
         } else await route.continue();
       }));
+      const flowResponse = page.waitForResponse(api("/api/line/flows"), { timeout: 40_000 });
+      void flowResponse.catch(() => {});
       await step(page, dir, log, "01-invite-page", async () => {
         await page.goto(origin + "/accept/" + fixture.invite);
         await expect(page.getByTestId("invite-v3-line")).toHaveText("用 LINE 加入");
       });
       // 02 is captured in the paused handoff, while the real invite UI is still displayed.
-      const flowResponse = page.waitForResponse(api("/api/line/flows"), { timeout: 40_000 });
       const liffSession = kind === "liff" ? page.waitForResponse(api("/api/line/session"), { timeout: 45_000 }) : null;
       // If the click or the preceding step fails, teardown can reject either
       // waiter. Mark both handled immediately; normal awaits still fail the step.
       void flowResponse.catch(() => {});
       void liffSession?.catch(() => {});
       try {
+        // The anchor is pre-minted after load; tap only once it carries its href.
+        await expect(page.getByTestId("invite-v3-line")).toHaveAttribute("href", /\?handoff=/);
         await page.getByTestId("invite-v3-line").click({ noWaitAfter: true });
         const response = await flowResponse;
         expect(response.status()).toBe(201);
@@ -636,11 +648,13 @@ test("PLT-59 callback without original browser cookies rejects and creates no id
     const { hits, authorize } = await installFakes(page, sub, () => "oauth", log, async () => {
       await shot(page, dir, "00-after-line-tap");
     });
-    await page.goto(origin + "/accept/" + fixture.invite);
     const flowResponse = page.waitForResponse(api("/api/line/flows"), { timeout: 40_000 });
     void flowResponse.catch(() => {});
+    await page.goto(origin + "/accept/" + fixture.invite);
     let response: Response;
     try {
+      // The anchor is pre-minted after load; tap only once it carries its href.
+      await expect(page.getByTestId("invite-v3-line")).toHaveAttribute("href", /\?handoff=/);
       await page.getByTestId("invite-v3-line").click({ noWaitAfter: true });
       response = await flowResponse;
     } finally { await flowResponse.catch(() => {}); }
@@ -686,24 +700,37 @@ test("PLT-59 invite handoff crosses isolated browser contexts and same-subject r
     await installFakes(target, sub, () => "in-client", log, async () => {}, false);
     return target;
   }
-  let captured: URL | undefined;
+  let captured: URL | undefined, expectedHref: string | null = null;
+  let mintRequests = 0;
+  page.on("request", request => { if (new URL(request.url()).origin === origin && pathOf(request.url()) === "/api/line/flows" && request.method() === "POST") mintRequests++; });
   try {
     await installFakes(page, sub, () => "in-client", log, async () => {}, false);
     await page.route("https://liff.line.me/**", route => withSafeErrors(async () => {
       const destination = new URL(route.request().url());
-      if (destination.origin !== "https://liff.line.me" || !/^[\w-]{43}$/.test(destination.searchParams.get("handoff") ?? "")) throw Error("Expected opaque LIFF handoff");
+      if (!route.request().isNavigationRequest() || route.request().method() !== "GET" ||
+          !/^https:\/\/liff\.line\.me\/\d{6,20}-[A-Za-z0-9_-]{1,64}\?handoff=[A-Za-z0-9_-]{43}$/.test(destination.href) ||
+          destination.href !== expectedHref || route.request().redirectedFrom()) throw Error("Expected direct opaque LIFF anchor navigation");
       captured = new URL("/liff", origin); captured.search = destination.search;
       await route.fulfill({ status: 200, contentType: "text/html", body: "<p>Local test: LIFF handoff</p>" });
     }));
+    const mintResponse = page.waitForResponse(api("/api/line/flows"), { timeout: 40_000 });
+    void mintResponse.catch(() => {});
     await page.goto(origin + "/accept/" + fixture.invite);
     await expect(page.getByTestId("invite-v3-line")).toBeVisible();
     expect(captured === undefined).toBe(true);
     const lineButton = page.getByTestId("invite-v3-line");
     await expect(lineButton).toBeEnabled();
+    const minted = await mintResponse;
+    expect(minted.status()).toBe(201);
+    expectedHref = (await minted.json()).handoffUrl;
+    expect(typeof expectedHref === "string" && await lineButton.getAttribute("href") === expectedHref).toBe(true);
+    expect(await lineButton.evaluate(node => node.tagName === "A" && node.hasAttribute("href"))).toBe(true);
+    expect(mintRequests).toBe(1);
+    expect((await fixture.db.query("SELECT count(*)::int n FROM app.plt59_liff_handoffs WHERE invitation_id=$1", [fixture.invitationId])).rows[0].n).toBe(1);
     const fallbackLine = page.getByText("如果 LINE 沒有開啟，請複製連結，貼到 LINE 任一聊天室後點開。", { exact: true });
     await expect(fallbackLine).toHaveCount(0);
     // The first scenario simulates the OS declining navigation, then tests clipboard.
-    await lineButton.evaluate(node => node.closest("form")!.addEventListener("submit", event => event.preventDefault(), { once: true }));
+    await lineButton.evaluate(node => node.addEventListener("click", event => event.preventDefault(), { once: true }));
     await lineButton.click();
     await expect(fallbackLine).toBeVisible();
     const copyButton = page.getByRole("button", { name: "複製連結", exact: true });
@@ -716,19 +743,10 @@ test("PLT-59 invite handoff crosses isolated browser contexts and same-subject r
     await copyButton.click();
     await expect(page.getByRole("button", { name: "已複製連結", exact: true })).toBeVisible();
     expect(captured === undefined).toBe(true);
-    // A fresh page: one real user tap, one native POST, one 303 to the fake LIFF.
-    await page.reload();
-    await expect(lineButton).toBeEnabled();
-    expect((await fixture.db.query("SELECT count(*)::int n FROM app.plt59_liff_handoffs WHERE invitation_id=$1", [fixture.invitationId])).rows[0].n).toBe(0);
-    // A native form POST answered by 303 is a navigation redirect; WebKit reports it on the request, not as a page response.
-    const started = page.waitForRequest(r => r.url().startsWith(origin) && pathOf(r.url()) === "/api/line/handoff/start" && r.method() === "POST");
-    void started.catch(() => {});
+    // The second tap is a plain navigation of the already-minted anchor.
     await lineButton.click({ noWaitAfter: true });
-    const startRequest = await started;
     await expect.poll(() => !!captured, { message: "capture single-tap LIFF navigation (not its URL)" }).toBe(true);
-    expect(startRequest.method()).toBe("POST");
-    // WebKit exposes neither the 303 nor its target on the request; the dev-server log records the status.
-    await expect.poll(() => readServerLog().slice(afterLine).filter(line => line.includes("POST /api/line/handoff/start 303")).length).toBe(1);
+    expect(mintRequests).toBe(1);
     log.completed.push("01-invite-context-A");
     const b = await fresh();
     await b.goto(captured!.href);

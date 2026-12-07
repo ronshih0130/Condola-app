@@ -81,16 +81,15 @@ async function runUnifiedEntry(config, sdk) {
   async function redeem(restart = false) {
    const response = await fetch("/api/line/handoff/redeem", { method: "POST", credentials: "same-origin", cache: "no-store",
     headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code, csrf, idToken: sdk.getIDToken() || "", ...(restart ? { restart: "true" } : {}) }) });
+   history.replaceState(null, "", "/liff");
    if (!response.ok) {
     const error = response.status === 401 ? (await response.json().catch(() => null))?.error : null;
     if (error === "invalid_line_token" && claimLineRetry()) {
      sdk.logout(); sdk.login({ redirectUri: entryLoginRedirect(config, restored) }); return;
     }
-    history.replaceState(null, "", "/liff");
     failUnifiedEntry(config); return;
    }
    const result = await response.json();
-   history.replaceState(null, "", "/liff");
    clearLineRetry();
    if (result.kind === "flow" && /^[\w-]{43}$/.test(result.flow)) {
     location.assign("/liff?" + new URLSearchParams({ portal: "tenant", flow: result.flow }));

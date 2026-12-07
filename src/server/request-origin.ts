@@ -15,15 +15,3 @@ export function sameOriginMutation(request:Request):boolean{
   return authority.host===target.host;
  }catch{return false;}
 }
-
-/** A no-referrer native form can serialize Origin as null. Require browser
- * same-origin document-navigation metadata and the ordinary Host consistency check.
- * Older WebViews without Sec-Fetch-* fail closed (invite failure status and Email option).
- * This does not admit missing Origin or change the JSON mutation policy. */
-export function sameOriginNativeNavigation(request: Request): boolean {
- if (request.headers.get("origin") !== "null" || request.headers.get("sec-fetch-site") !== "same-origin" ||
-  request.headers.get("sec-fetch-mode") !== "navigate" || request.headers.get("sec-fetch-dest") !== "document") return false;
- const headers = new Headers(request.headers);
- headers.set("origin", new URL(request.url).origin);
- return sameOriginMutation(new Request(request.url, { method: "POST", headers }));
-}
