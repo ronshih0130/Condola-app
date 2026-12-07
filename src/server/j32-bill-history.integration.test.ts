@@ -117,6 +117,8 @@ test("invoice history: absent creation insert keeps later generic update; named 
   async function fixture(named: boolean) {
     await h.db.query("BEGIN");
     try {
+      // Pre-audit data: audit_log is append-only, so the legacy invoice is written without row triggers (no insert entry).
+      if (!named) await h.db.query("SET LOCAL session_replication_role = replica");
       const id = (await h.db.query(`INSERT INTO public.invoices
         (org_id, property_id, lease_id, invoice_number, currency, due_date, period_start, status, source)
         VALUES ($1,$2,$3,$4,'TWD','2031-02-01','2031-02-01','open','one_off') RETURNING id::text`,
@@ -134,10 +136,9 @@ test("invoice history: absent creation insert keeps later generic update; named 
     } catch (error) { await h.db.query("ROLLBACK"); throw error; }
   }
   const legacy = await fixture(false), named = await fixture(true);
+  assert.equal((await h.db.query(`SELECT count(*)::int n FROM public.audit_log
+    WHERE org_id=$1 AND table_name='invoices' AND row_id=$2`, [ORG_ID, legacy])).rows[0].n, 0);
   assert.deepEqual(ready(await invoiceRecordHistory(admin(), legacy)).rows, []);
-  const deleted = await h.db.query(`DELETE FROM public.audit_log
-    WHERE org_id=$1 AND table_name='invoices' AND row_id=$2 AND action='insert'`, [ORG_ID, legacy]);
-  assert.equal(deleted.rowCount, 1);
   assert.deepEqual(await billHistoryMarks(admin(), [legacy, named]), new Set([named]));
   const creation = ready(await invoiceRecordHistory(admin(), named));
   assert.deepEqual(creation.rows.map(row => row.event), ["j32_first_bill_deposit_ambiguous"]);
