@@ -1,3 +1,4 @@
+import { PropertyEntryStatus } from "@/components/property-entry-status";
 import { ManagementEmptyState } from "@/components/management-empty-state";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import Link from "next/link";
@@ -44,7 +45,7 @@ export default async function PropertiesPage({ searchParams }: { searchParams: P
               </Link>
             ) : null}
             <Link className="btn pri" href="/m/properties/new">
-              + {t("s_aed91da")}
+              <PropertyEntryStatus label={`+ ${t("s_aed91da")}`} working={t("i_portal_working")} />
             </Link>
           </> : null
         }

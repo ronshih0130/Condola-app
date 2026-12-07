@@ -5,6 +5,7 @@ import { makeT, type Locale } from "../../../../i18n";
 import { propertyCopy } from "../../../../i18n/lanes/brand-v3-property";
 import type { PropertyListInput, PropertyListResult, PropertyListRow3 } from "../../../../server/b3-properties-list";
 import { displaySampleName } from "../../../../server/sandbox-data";
+import { PropertyEntryStatus } from "../../../property-entry-status";
 import { EmptyIllustration } from "../../../empty-illustration";
 
 // B-057 S1 (MGT-112-AC1…AC8, MGT-127-AC4, GS-39; Round 10 batch 4 Q56/Q57). Name + 1–2 statuses + 「出租 {o}／{r}」
@@ -68,7 +69,7 @@ export function PropertiesListView({ data, locale, params, actions }: {
         {actions.canImport && <Link className="btn txt" href="/m/import" data-testid="import-link">{l.importText}</Link>}
         <a className="btn txt" href="/api/export" data-testid="export-properties">{l.exportText}</a>
         <Link className="btn txt" href="/m/archive">{l.archiveText}</Link>
-        {actions.canCreate && <Link className="btn pri" href="/m/properties/new">{l.create}</Link>}
+        {actions.canCreate && <Link className="btn pri" href="/m/properties/new"><PropertyEntryStatus label={l.create} working={t("i_portal_working")} /></Link>}
       </nav>}
     </header>}
     <div className="v3-ops-card">

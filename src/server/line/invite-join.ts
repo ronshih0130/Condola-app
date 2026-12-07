@@ -1,9 +1,10 @@
 import type { Client } from "pg";
 import type { LineFlow } from "./login-link";
+import { mintedLoginEmail } from "../portal-invite";
 
 export type JoinAccount = { id: string; has_password: boolean; last_sign_in_at: Date | null };
 export type JoinBranch = "new" | "same_line" | "existing";
-export type JoinView = { lineJoin?: true; joinWithoutCredentials?: boolean; joinIdentity?: string };
+export type JoinView = { lineJoin?: true; joinWithoutCredentials?: boolean; joinIdentity?: string; emailCode?: import("./invite-email-code").EmailCodeView; joinExpired?: boolean; joinDead?: boolean; joinContactCompany?: boolean };
 
 /** PLT-59: flag metadata only, held through the enclosing transaction. Missing/malformed is OFF. */
 export async function lineJoinEnabledOn(c: Client, orgId: string): Promise<boolean> {
@@ -37,14 +38,20 @@ export async function inviteJoinBranchOn(c: Client, f: LineFlow, contactUser: st
  if (identity && (await c.query(`SELECT l.id FROM line_account_links l
   WHERE l.login_identity_id=$1 AND l.status='linked' AND l.unlinked_at IS NULL
    AND app.b033_contact_user(l.org_id,l.contact_id,l.persona)=$2 FOR SHARE`, [identity.id, account.id])).rows[0]) {
-  // Existing LINE sign-in requires MFA too. PR 1 keeps its v2 path until PR 2
-  // provides the reviewed second-factor UI; a same-LINE exception cannot erase it.
+  // Match normal login firmRequiresMfa: active org members only, or enabled personal MFA.
+  // PR 2 confirms this account with email proof plus the required factor.
   const factor = (await c.query(`SELECT EXISTS(SELECT 1 FROM user_mfa WHERE user_id=$1 AND enabled)
    OR EXISTS(SELECT 1 FROM org_members m JOIN organizations o ON o.id=m.org_id
     WHERE m.user_id=$1 AND m.status='active' AND o.settings->>'require_2fa'='true') AS required`, [account.id])).rows[0];
   return factor?.required === false ? "same_line" : "existing";
  }
- if (account.has_password || account.last_sign_in_at !== null || contactUser !== account.id) return "existing";
+ return await pristineAccountOn(c, contactUser, account, f.contact_id) ? "new" : "existing";
+}
+
+/** Shared PR 1 pristine guard. Caller holds the contact and auth.users rows FOR UPDATE. */
+async function pristineAccountOn(c: Client, contactUser: string | null,
+ account: JoinAccount | undefined, contactId: string | null): Promise<boolean> {
+ if (!account || account.has_password || account.last_sign_in_at !== null || contactUser !== account.id || !contactId) return false;
  const guard = (await c.query(`SELECT
   NOT EXISTS(SELECT 1 FROM org_members WHERE user_id=$1)
   AND NOT EXISTS(SELECT 1 FROM contacts WHERE user_id=$1 AND id<>$2)
@@ -52,6 +59,32 @@ export async function inviteJoinBranchOn(c: Client, f: LineFlow, contactUser: st
   AND NOT EXISTS(SELECT 1 FROM app.b033_line_identities WHERE user_id=$1)
   AND NOT EXISTS(SELECT 1 FROM app.staff_line_bindings WHERE user_id=$1)
   AND NOT EXISTS(SELECT 1 FROM auth.identities WHERE user_id=$1)
-  AND NOT EXISTS(SELECT 1 FROM user_mfa WHERE user_id=$1) AS eligible`, [account.id, f.contact_id])).rows[0];
- return guard?.eligible === true ? "new" : "existing";
+  AND NOT EXISTS(SELECT 1 FROM user_mfa WHERE user_id=$1) AS eligible`, [account.id, contactId])).rows[0];
+ return guard?.eligible === true;
+}
+
+/** Lock the contact's own wizard user by ID and apply the same PR 1 guard.
+ * Caller holds the contact row; optionally recheck a minted login on the locked row.
+ */
+export async function pristineWizardUserOn(c: Client, userId: string, contactId: string, requireMintedEmail = false): Promise<boolean> {
+ const account = (await c.query<JoinAccount & { email: string | null }>(`SELECT id,email,
+  encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at
+  FROM auth.users WHERE id=$1 FOR UPDATE`, [userId])).rows[0];
+ if (!account || (requireMintedEmail && !mintedLoginEmail(account.email ?? ""))) return false;
+ return pristineAccountOn(c, userId, account, contactId);
+}
+
+/** AC0/AC8: only the contact's own pristine minted auto-user joins with LINE alone (no credentials). LINE is its first
+ * login method, not its only possible one: nothing here blocks adding a real email or Google later (Ron 12/06). */
+export async function mintedWizardJoinOn(c: Client, f: LineFlow, contactUser: string | null, loginEmail: string | null,
+ /** The caller already pinned lineJoinEnabledOn=true in this transaction; do not re-read it (one flag decision per accept). */
+ joinEnabledPinned = false): Promise<boolean> {
+ if (!f.verified_hash || f.kind !== "invite" || f.persona !== "tenant" || !f.contact_id
+  || !contactUser || !mintedLoginEmail(loginEmail ?? "") || (!joinEnabledPinned && !await lineJoinEnabledOn(c, f.org_id))) return false;
+ return pristineWizardUserOn(c, contactUser, f.contact_id, true);
+}
+
+/** Same organization display name used by the join email. */
+export async function joinCompanyOn(c: Client, orgId: string): Promise<string> {
+ return (await c.query("SELECT name FROM organizations WHERE id=$1", [orgId])).rows[0]?.name ?? "";
 }

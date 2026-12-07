@@ -114,7 +114,7 @@ function apply(template: string, vars: Record<string, string>) {
   return text;
 }
 
-function escapeHtml(value: string) {
+export function escapeHtml(value: string) {
   return value.replace(/[&<>"']/g, (char) => {
     if (char === "&") return "&amp;";
     if (char === "<") return "&lt;";

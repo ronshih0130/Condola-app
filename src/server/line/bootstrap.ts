@@ -10,7 +10,7 @@ import { lineTenantCopy } from "@/i18n/line-tenant";
 import { readLineConfig } from "./config";
 import { type LinePersona, LineError, liffPath, lineHash } from "./login-token";
 import { channelOn, flowOn, inviteJoinViewOn, lineTransaction, randomProof, sessionOn } from "./login-link";
-import { browserProof, cookie, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, lineCookie, lineResponse, privateHeaders } from "./login-routes";
+import { browserProof, cookie, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, lineCookie, joinRecoveryCookie, lineResponse, privateHeaders } from "./login-routes";
 
 function escape(value: string) { return value.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!); }
 type Bootstrap = JoinView & { liffId: string | null; orgId: string; csrf: string; flow: string | null; persona: LinePersona;
@@ -30,7 +30,7 @@ export function createLiffBootstrap(persona: LinePersona) {
   const locale = cookie(request, "condola_locale") === "en" ? "en" : "zh-TW";
   const t = makeT(locale);
   let config: Bootstrap | null = null, denied = false;
-  let proof: { browser: string; csrf: string } | null = null;
+  let proof: { browser: string; csrf: string } | null = null, recovered = false;
   if (platform) {
    try {
     if (flow) {
@@ -40,10 +40,14 @@ export function createLiffBootstrap(persona: LinePersona) {
       if (!f || f.kind === "esign_identity" || f.persona !== "vendor") throw new LineError(404, "not_found");
       await channelOn(c, f.org_id, "vendor");
      });
-     proof = browserProof(request);
+     try { proof = browserProof(request); } catch (error) {
+      if (persona !== "tenant") throw error;
+      proof = browserProof(request, true); recovered = true;
+     }
      config = await lineTransaction(async c => {
-      const f = await flowOn(c, flow, proof!);
+      const f = await flowOn(c, flow, proof!, false, true);
       if (f.persona !== persona) throw new LineError(404, "not_found");
+      if (recovered && (f.kind !== "invite" || f.expires_at.getTime() > Date.now())) throw new LineError(403, "csrf");
       const channel = await channelOn(c, f.org_id, persona, true);
       const base = { ...(f.return_path === "/v/link" ? { vendorMatch: true } : {}), liffId: channel.liff_id, orgId: f.org_id, csrf: proof!.csrf, flow, persona, verified: Boolean(f.verified_hash) };
       if (persona === "vendor") return base;
@@ -98,7 +102,7 @@ export function createLiffBootstrap(persona: LinePersona) {
    const confirm = config && ["invite", "bind", "manage"].includes(config.purpose ?? "");
    const form = confirm ? `<p>${escape(config!.company ?? "")}</p><form id="line-confirm" method="post" action="/api/line/bind"><label>${escape(t("i_password"))}<input name="password" type="password" autocomplete="current-password" required></label><label>${escape(t("i_mfa_code"))}<input name="secondFactor" inputmode="numeric" autocomplete="one-time-code"></label><label><input type="checkbox" name="consent" required>${escape(copy.consent)}</label><button id="line-submit" type="submit" disabled>${escape(copy.bind)}</button></form>` : "";
    const manage = config?.purpose === "manage" ? `<button id="line-unlink" type="button">${escape(copy.unlink)}</button><button id="line-revoke" type="button">${escape(copy.revoke)}</button>` : "";
-   html = `<!doctype html><html lang="${locale}" data-brand="v2"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><link rel="stylesheet" href="/brand/v2/theme.css"><link rel="stylesheet" href="/line-bootstrap.css"><title>${escape(t("i_login_title"))}</title></head><body><main class="auth-wrap" data-line-entry="${liffPath(persona)}"><img class="brand" src="/brand/v2/logo/lockup_stacked_color.svg" width="200" height="148" alt="${escape(t("i_brand"))}"><div class="card pad"><h1>${escape(confirm ? copy.bind : t("i_login_title"))}</h1><a id="email-login" href="/login">${escape(copy.fallback)}</a>${form}${manage}<p id="line-status" role="status" hidden>${escape(copy.unavailable)}</p>${data}</div></main></body></html>`;
+   html = `<!doctype html><html lang="${locale}" data-brand="v2"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><link rel="stylesheet" href="/brand/v2/theme.css"><link rel="stylesheet" href="/line-bootstrap.css"><title>${escape(t("i_login_title"))}</title></head><body><main class="auth-wrap" data-line-entry="${liffPath(persona)}"><img class="brand" src="/brand/v2/logo/lockup_stacked_color.svg" width="200" height="148" alt="${escape(t("i_brand"))}"><div class="card pad"><h1>${escape(confirm ? copy.bind : t("i_login_title"))}</h1><a id="email-login" href="/login">${escape(copy.fallback)}</a>${form}${manage}<p id="line-status" role="status" data-contact-company="${escape(copy.contactCompany)}" data-unavailable="${escape(copy.unavailable)}" hidden>${escape(copy.unavailable)}</p>${data}</div></main></body></html>`;
    const joinPanel = config ? inviteJoinPanel(config, locale) : null;
    if (joinPanel) html = `<!doctype html><html lang="${locale}" data-brand="v2"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><link rel="stylesheet" href="/brand/v2/theme.css"><link rel="stylesheet" href="/line-bootstrap.css"><title>${escape(config!.company ?? "")}</title></head><body><main class="auth-wrap" data-line-entry="${liffPath(persona)}">${joinPanel}${data}</main></body></html>`;
    csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
@@ -110,7 +114,7 @@ export function createLiffBootstrap(persona: LinePersona) {
    csp = "default-src 'none'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
   }
   const res = new NextResponse(html, { status, headers: { ...privateHeaders, "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": csp } });
-  if (config && proof) { lineCookie(res, LINE_BROWSER_COOKIE, proof.browser, true, config.lineJoin ? 900 : 300); lineCookie(res, LINE_CSRF_COOKIE, proof.csrf, false, config.lineJoin ? 900 : 300); }
+  if (config && proof && !recovered) { if (config.lineJoin) joinRecoveryCookie(res, proof); lineCookie(res, LINE_BROWSER_COOKIE, proof.browser, true, config.lineJoin ? 900 : 300); lineCookie(res, LINE_CSRF_COOKIE, proof.csrf, false, config.lineJoin ? 900 : 300); }
   return res;
  });
 }

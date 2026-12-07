@@ -4,7 +4,7 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { chooseBoundContext, createUnifiedLiffHandlers, lineEntryPanel, type BoundContext, type EntryAdmission } from "./entry";
 import { switchReference, switchReferenceMatches, sortSwitchContexts } from "./switch";
-import { LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE } from "./login-routes";
+import { LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_JOIN_RECOVERY_COOKIE } from "./login-routes";
 const org = "00000000-0000-4000-8000-000000000001", otherOrg = "00000000-0000-4000-8000-000000000002";
 const ctx = (persona: BoundContext["persona"], org_id = org): BoundContext => ({ persona, org_id, user_id: "user", identity_id: "identity" });
 const proof = { browser: "b".repeat(43), csrf: "c".repeat(43) };
@@ -269,4 +269,23 @@ test("PLT-34-AC4 invitation starts after neutral fetch without SDK, keeping the 
  assert.equal(calls[2].body?.inviteToken, "fixture-invitation");
  assert.deepEqual(destinations, [`/api/line/login/start?flow=${"a".repeat(43)}`]);
  assert.equal(calls.some(call => call.path.includes("fixture-invitation")), false);
+});
+
+test("PLT-59 recovery-only neutral entry never reissues ordinary proof on expired render", async () => {
+ const recovery = `${LINE_JOIN_RECOVERY_COOKIE}=${proof.browser}.${proof.csrf}`;
+ const handler = createUnifiedLiffHandlers({ admission: async () => admission, resolve: async input => {
+  assert.equal(input.recovered, true);
+  return { kind: "portal", config: { unified: true, persona: "tenant", orgId: org, flow: "flow", csrf: input.proof.csrf,
+   liffId: admission.channel.liff_id, lineJoin: true, joinExpired: true } };
+ } });
+ const get = await handler.GET(new Request("https://local.test/liff", { headers: { cookie: recovery } }));
+ assert.equal(get.status, 200);
+ assert.equal(get.headers.get("set-cookie"), null);
+ const post = await handler.POST(new Request("https://local.test/api/line/entry", {
+  method: "POST", headers: { origin: "https://local.test", "content-type": "application/json", cookie: recovery },
+  body: JSON.stringify({ query: `?portal=tenant&flow=${"a".repeat(43)}`, csrf: proof.csrf }),
+ }));
+ assert.equal(post.status, 200);
+ assert.equal(post.headers.get("set-cookie"), null);
+ assert.match((await post.json()).panel, /plt59-restart/);
 });
