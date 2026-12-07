@@ -18,6 +18,10 @@ const added = {
     addOnly: true,
     reason: "B-074 A3 / MGT-143-AC3: one new private request-receipt table (RLS on, no client grants), two new SECURITY DEFINER receipt functions (EXECUTE to authenticated and service_role, called inside the staff createTicket transaction) and the new flag photo_repair_v1 seeded OFF with ON CONFLICT DO NOTHING. No existing object, grant, policy or data changes; no outbound.",
   },
+  "supabase/migrations/20261212100000_j32_full_bill_issue.sql": {
+    addOnly: true,
+    reason: "J3 step 2 S2a / MGT-169-AC6 amended, AC7: private append-only RLS issue receipts (occurrences and commands), private helpers and the service-only complete-bill issue command behind billing_previews, monthly_rent_posting and full_bill_v1 (OFF). No existing object, grant, policy or data changes; no activation or outbound; nothing calls it yet.",
+  },
   "supabase/migrations/20261212090000_j32_full_bill_plan.sql": {
     addOnly: true,
     reason: "J3 step 2 S1 / MGT-169-AC6 amended: seed full_bill_v1 OFF, add private append-only RLS electricity registration snapshots and private SQL planner helpers, plus service-only read-only preview gateway. No existing object, grant, policy or data changes; no activation or outbound.",

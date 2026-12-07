@@ -236,3 +236,9 @@ test("J3.2 complete-bill read gateway is inventoried service-only, never authent
   assert.ok(!allow.split("\n").filter(line => !line.startsWith("#")).some(line => line.includes("j32_")));
   assert.doesNotMatch(read("supabase/migrations/20261212090000_j32_full_bill_plan.sql"), /FUNCTION public\./);
 });
+
+test("J3.2 complete-bill issue command is inventoried service-only, never authenticated RPC", () => {
+  const allow = read("supabase/rpc-allowlist.txt");
+  assert.ok(allow.includes("# service-only: app.j32_full_bill_issue(uuid,uuid,text,uuid,uuid,uuid,date,text)"));
+  assert.doesNotMatch(read("supabase/migrations/20261212100000_j32_full_bill_issue.sql"), /FUNCTION public\./);
+});
