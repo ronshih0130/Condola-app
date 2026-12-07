@@ -1,3 +1,4 @@
+import { propertyTargetsSql, propertyLeaseStatusSql } from "./property-occupancy";
 import { brandV3ReadForOrg } from "./brand-v3";
 import { guardEffectiveSession, withEffectiveReadAuthority, customAuthorityAllowsOn } from "./b017-custom-role-governance";
 import { tx } from "./db";
@@ -28,13 +29,7 @@ export const PROPERTY_SQL = `SELECT p.id::text,p.name,p.archived_at IS NOT NULL 
 // Same occupancy definition as today's dashboard: active OR pending_signature.
 // Address belongs to property, floor to unit, owner to property, not to each room.
 export const PROPERTY_ROOMS_SQL = `WITH targets AS (
- SELECT r.id,r.unit_id,u.label AS unit_label,r.label,r.room_type::text AS room_type,'room' AS kind,u.floor
- FROM rooms r JOIN units u ON u.id=r.unit_id AND u.org_id=r.org_id
- WHERE r.org_id=$1 AND u.property_id=$2::uuid AND u.rental_mode='by_room'
- AND r.archived_at IS NULL AND u.archived_at IS NULL
- UNION ALL
- SELECT u.id,u.id,u.label,u.label,NULL,'whole_unit',u.floor FROM units u
- WHERE u.org_id=$1 AND u.property_id=$2::uuid AND u.rental_mode='whole_unit' AND u.archived_at IS NULL
+ ${propertyTargetsSql("$1", "$2::uuid")}
 )
  SELECT t.id::text,t.unit_id::text AS "unitId",t.kind,t.label,t.unit_label AS "unitLabel",t.room_type AS "roomType",
  (nullif(btrim(p.address->>'city'),'') IS NOT NULL
@@ -50,10 +45,7 @@ export const PROPERTY_ROOMS_SQL = `WITH targets AS (
    AND ((t.kind='room' AND l.target_room_id=t.id) OR (t.kind='whole_unit' AND l.target_unit_id=t.id))
    AND l.status IN ('draft','pending_signature','active') AND lp.role IN ('primary','co_tenant')
    AND c.is_tenant AND c.archived_at IS NULL) THEN true ELSE NULL END AS "tenantReady",
- (SELECT l.status::text FROM leases l WHERE l.org_id=$1 AND l.property_id=p.id AND l.unit_id=t.unit_id
-   AND ((t.kind='room' AND l.target_room_id=t.id) OR (t.kind='whole_unit' AND l.target_unit_id=t.id))
-   AND l.status IN ('draft','pending_signature','active')
-   ORDER BY CASE l.status WHEN 'active' THEN 0 WHEN 'pending_signature' THEN 1 ELSE 2 END,l.id LIMIT 1) AS "leaseStatus"
+ ${propertyLeaseStatusSql("$1", "p.id")} AS "leaseStatus"
  FROM targets t JOIN properties p ON p.id=$2::uuid AND p.org_id=$1
  ORDER BY t.unit_label,t.label,t.id`;
 

@@ -1,3 +1,5 @@
+import { isPropertyOccupyingLease } from "./property-occupancy";
+
 /** R2-PROP / MGT-82 AC2,7–9. null is unknown, never a completed item. */
 export type PropertyTask = "roomType" | "tenant" | "address" | "owner" | "money" | "lease";
 export type PropertyRoomFacts = {
@@ -16,7 +18,7 @@ export function propertyRoomState(facts: PropertyRoomFacts) {
   const pending = tasks.filter(t=>t.ready===false).map(t=>t.key);
   const unknown = tasks.filter(t=>t.ready===null).map(t=>t.key);
   return {...facts,tasks,pending,unknown,
-    occupied:facts.leaseStatus==="active" || facts.leaseStatus==="pending_signature",
+    occupied:isPropertyOccupyingLease(facts.leaseStatus),
     status:facts.leaseStatus ?? ("vacant" as const)};
 }
 export type PropertyRoom = ReturnType<typeof propertyRoomState>;

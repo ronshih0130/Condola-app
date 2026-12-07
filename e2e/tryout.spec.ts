@@ -79,6 +79,8 @@ for (const locale of locales) {
     for (const index of [0, 1, 2]) await expect(page.getByTestId(`room-${index}-type`)).toHaveValue("suite");
     await expect(page.locator(".steps")).not.toContainText("✓.");
     await page.getByTestId("wizard-next").click();
+    // Spec-Change: UX review 12/07 item (d) — 分攤方式 must be chosen; owner pays keeps the tryout free of electricity charges.
+    await page.getByTestId("property-split").selectOption("owner");
     await page.getByTestId("submit-property").click();
     await expect(page.getByRole("heading", { name: "松德試用" })).toBeVisible();
     await expect(page.getByTestId("meter-number-prompt")).toBeVisible();

@@ -16,7 +16,7 @@ export function StaffInvitePanel({ data, screen, opts = {} }: {
   const notice = opts.notice === "saved" ? c.saved : opts.notice === "removed" ? text("removed") : "";
   const base = data.roomId ? staffRoomInvitePath(data.roomId) : staffInvitePath(data.unitId), api = data.roomId ? staffRoomInviteApiPath(data.roomId) : staffInviteApiPath(data.unitId), tenants = `${base}/tenants`;
   const guidanceScreen = ["panel", "qr", "print", "rotate"].includes(screen);
-  const guidance = <LeaseInviteGuidance locale={data.locale} leaseId={data.currentLeaseId} room={!!data.roomId} />;
+  const guidance = <LeaseInviteGuidance locale={data.locale} leaseId={data.currentLeaseId} roomId={data.roomId ?? undefined} />;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -56,7 +56,7 @@ export function StaffInvitePanel({ data, screen, opts = {} }: {
       {screen === "remove" && (binding ? <><h1>{text("removeTitle")}</h1><p>{text("removeBody", { name: binding.name })}</p>{form("remove", <>{field("bindingId", binding.id)}{button(text("remove"))}</>)}{link(tenants, text("cancel"))}</> : <p role="alert">{c.error}</p>)}
       {screen === "lease" && <>
         <h1>{text("leaseTitle")}</h1><p>{data.place}</p>
-        {!count ? <><h2>{text("noBound")}</h2>{guidance}</> : !opts.leaseId ? <nav>{data.leases.map(l => <span key={l.id}>{link(`${base}/lease/${l.id}`, l.label)}</span>)}{link(leaseWizardPath(), text("leaseLink"))}</nav> : lease ? <>
+        {!count ? <><h2>{text("noBound")}</h2>{guidance}</> : !opts.leaseId ? <nav>{data.leases.map(l => <span key={l.id}>{link(`${base}/lease/${l.id}`, l.label)}</span>)}{link(leaseWizardPath(data.roomId ?? undefined), text("leaseLink"))}</nav> : lease ? <>
           <p>{lease.label}</p><p>{text("leaseHelp")}</p>
           {form("include", <>{field("leaseId", lease.id)}<fieldset><legend className="sr-only">{text("leaseTitle")}</legend>{bindings.filter(b => b.pending).map(b => <label className="si-check" key={b.id}><input type="checkbox" name="bindingIds" value={b.id} /><span>{b.name}<small>{meta(b)}</small></span></label>)}</fieldset><p className="si-muted">{text("names")}</p>{button(text("save"))}</>)}
         </> : <p role="alert">{c.error}</p>}

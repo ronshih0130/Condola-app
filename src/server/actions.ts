@@ -139,6 +139,8 @@ function propertyInput(formData: FormData): PropertyInput {
   const rawCurrency = text(formData.get("currency"));
   const splitRaw = text(formData.get("electricSplit"));
   const split = splitRaw === "even" || splitRaw === "sub" || splitRaw === "owner" || splitRaw === "reading" || splitRaw === "days" ? splitRaw : "";
+  // The create-property wizard always presents the shared-meter step; owner pays is an explicit choice.
+  if (!split) throw new FlowError("errors.required", { field: "i_split", step: 4 });
   const rateRaw = text(formData.get("electricRate")).trim();
   const roomCount = Number(text(formData.get("roomCount"))) || 0;
   const rooms = postedRooms(formData, "room", roomCount);

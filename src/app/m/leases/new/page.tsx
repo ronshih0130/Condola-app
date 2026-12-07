@@ -12,7 +12,7 @@ import { billingPreviewsEnabled } from "@/server/billing-preview-rules";
 
 export const dynamic = "force-dynamic";
 
-export default async function NewLeasePage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
+export default async function NewLeasePage({ searchParams }: { searchParams: Promise<{ error?: string; roomId?: string }> }) {
   await requireCurrentConsent(undefined, "page");
   const session = await guardEffectiveSession(await getSession(), "leases.edit");
   const t = makeT(session.locale);
@@ -33,6 +33,7 @@ export default async function NewLeasePage({ searchParams }: { searchParams: Pro
       <ErrorBanner t={t} error={params.error} />
       <LeaseWizard
         rooms={rooms}
+        initialRoomId={params.roomId}
         tenants={tenants}
         firmLocale={firm.defaultLocale}
         showLine={showDemoLineCopy(session.environment)}

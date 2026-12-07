@@ -158,3 +158,41 @@ test("selected sandbox uses its own property facts and live-org membership, neve
   assert.deepEqual(await brandProperty(session,live.property,ON),{state:"not_found"});
   assert.deepEqual(await brandProperty(live.staff.manager,sandbox.property,ON),{state:"not_found"});
 });
+
+// UX walk 12/07 §2: MGT-112 / MGT-82 — distinct current rentable targets.
+test("property list and hero agree when one target has two leases and another is archived (5/4)", async () => {
+  const f = await fixture(5);
+  for (const room of f.rooms) await lease(f, room, "pending_signature");
+  // Non-overlapping dates satisfy the same-room exclusion constraint while both statuses count as occupying.
+  await db.query(`INSERT INTO leases(org_id,property_id,unit_id,target_room_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
+    VALUES($1,$2,$3,$4,'active','imported','2029-01-01','2029-12-31','USD',0)`, [f.org, f.property, f.unit, f.rooms[0]]);
+  await db.query("UPDATE rooms SET archived_at=now() WHERE id=$1", [f.rooms[4]]);
+  const hero = await read(f.staff.manager, f.property);
+  const { searchProperties } = await import("./queries");
+  const { brandPropertyList } = await import("./b3-properties-list");
+  const legacy = await searchProperties(f.staff.manager);
+  const list = await brandPropertyList(f.staff.manager);
+  assert.equal(list.state, "ready");
+  if (list.state !== "ready") assert.fail();
+  assert.deepEqual([hero.occupied, hero.rooms], [4, 4]);
+  assert.deepEqual([Number(legacy.rows[0].occupied), Number(legacy.rows[0].rooms)], [4, 4]);
+  assert.deepEqual([list.rows[0].occupied, list.rows[0].rooms], [4, 4]);
+  assert.deepEqual(list.totals, { occupied: 4, rooms: 4 });
+});
+
+
+test("UX 12/07: whole-unit occupancy and room wizard options ignore archived ancestry", async () => {
+  const f = await fixture(1);
+  const other = await fixture(1);
+  const whole = (await db.query(`INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,'Whole','whole_unit') RETURNING id::text`, [f.org, f.property])).rows[0].id;
+  await lease(f, null, "pending_signature", whole);
+  await db.query("UPDATE units SET archived_at=now() WHERE id=$1", [whole]);
+  const { searchProperties, vacantRooms } = await import("./queries");
+  const [row] = (await searchProperties(f.staff.manager)).rows;
+  assert.deepEqual([Number(row.occupied), Number(row.rooms)], [0, 1]);
+  const options = await vacantRooms(f.staff.manager);
+  assert.ok(options.some(o => o.id === f.rooms[0]));
+  assert.ok(!options.some(o => o.id === other.rooms[0] || o.id === whole));
+  await db.query("UPDATE rooms SET archived_at=now() WHERE id=$1", [f.rooms[0]]);
+  assert.ok(!(await vacantRooms(f.staff.manager)).some(o => o.id === f.rooms[0]));
+});
