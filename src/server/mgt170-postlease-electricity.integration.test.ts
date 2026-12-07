@@ -1,0 +1,433 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import { scheduleHarness, ORG_ID, USERS, type Who } from "./r34-handover-schedule-fixtures";
+import { ORG2_ID } from "./ids";
+import { r3moAction } from "./b011-r3mo";
+import { utilityRunDetail, confirmUtilityRun } from "./utility-posting";
+import { buildStoredConsent } from "./consent";
+import type { Session } from "./types";
+import { enableFullBillForTest } from "./fixtures/j32-full-bill";
+
+const MONTH="2030-12-01";
+type Fixture={org:string;property:string;unit:string;lease:string;payer:string;room:string|null};
+let h:Awaited<ReturnType<typeof scheduleHarness>>;
+test.beforeEach(async()=>{h=await scheduleHarness();});
+test.afterEach(async()=>{await h.cleanup();});
+async function call(name:string,args:unknown[],who:Who="admin"){
+ const c=await h.begin(who);
+ try {const result=await h.call(c,name,args,who);await c.query("COMMIT");return result;}
+ finally {await h.close(c);}
+}
+async function open(f:Fixture,additionalOrgIds:readonly string[]=[]){
+ await enableFullBillForTest(h.db,ORG_ID,additionalOrgIds);
+ for(const key of ["billing_previews","monthly_rent_posting"]) {
+  await h.db.query("UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text)) WHERE key=$1",[key,ORG_ID]);
+  await h.db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1",[ORG_ID,key]);
+ }
+ return await call("b011_open",[randomUUID(),f.lease,null]);
+}
+async function add(f:Fixture,sid:unknown,registrationId:string,rev:unknown,requestId=randomUUID(),who:Who="admin"){
+ return call("b011_edit_draft",[requestId,f.lease,sid,rev,"add_electricity",registrationId,null,null,null,null,null],who);
+}
+async function view(f:Fixture,who:Who="admin"){
+ return await call("b011_view",["staff",f.lease],who) as unknown as {postLeaseElectricity?:{registrationId:string;state:string;amountMinor:string}[];draft:{snapshot:{lines:{lineId:string;sourceElectricityRegistrationId:string;amountMinor:string;note:string;category:string}[]}}};
+}
+async function fixture(opts: {
+  name?: string; rent?: number; start?: string; end?: string | null; moved?: string | null;
+  status?: string; deposit?: number; months?: number | null; org?: string; method?: string; target?: Fixture; byRoom?: boolean;
+} = {}): Promise<Fixture> {
+  const org = opts.org ?? ORG_ID;
+  const property = opts.target?.property ?? (await h.db.query("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW','TWD','Asia/Taipei') RETURNING id", [org, opts.name ?? "J32 synthetic"])).rows[0].id as string;
+  const unit = opts.target?.unit ?? (await h.db.query("INSERT INTO units(org_id,property_id,label,rental_mode,electricity_method) VALUES($1,$2,'A',$4,$3) RETURNING id", [org, property, opts.method ?? "by_reading",opts.byRoom?"by_room":"whole_unit"])).rows[0].id as string;
+  const room=opts.byRoom?(await h.db.query("INSERT INTO rooms(org_id,unit_id,label,electricity_method) VALUES($1,$2,$3,'by_reading') RETURNING id",[org,unit,randomUUID()])).rows[0].id as string:null;
+  const lease = (await h.db.query(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,target_room_id,status,esign_status,start_date,end_date,moved_out_on,currency,rent_amount_minor,deposit_amount_minor,deposit_months)
+    VALUES($1,$2,$3,CASE WHEN $11::uuid IS NULL THEN $3::uuid ELSE NULL END,$11,$4,'imported',$5,$6,$7,'TWD',$8,$9,$10) RETURNING id`,
+    [org, property, unit, opts.status ?? "active", opts.start ?? "2030-01-01", opts.end ?? null, opts.moved ?? null, opts.rent ?? 3000000, opts.deposit ?? 0, opts.months ?? null,room])).rows[0].id as string;
+  const payer = (await h.db.query("SELECT id FROM contacts WHERE org_id=$1 AND user_id=$2 AND is_tenant LIMIT 1", [org, USERS.tenant])).rows[0]?.id as string;
+  if(payer)await h.db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [org, lease, payer]);
+  return { org, property, unit, lease, payer,room };
+}
+async function registration(f: Fixture, amount: number, start = "2030-11-01", end = "2030-11-30",currency="TWD") {
+  // 100 kWh at an exact fixed rate, including odd minor-unit totals. The source bill
+  // gives the approved run a matching per-kWh cap without needing an override.
+  const rate = amount / 100;
+  const meter = (await h.db.query("SELECT id FROM meters WHERE org_id=$1 AND unit_id=$2 AND utility='electricity' AND archived_at IS NULL",[f.org,f.unit])).rows[0]?.id ?? (await h.db.query(`INSERT INTO meters(org_id,property_id,unit_id,utility,payer,split_method,rate_source,rate_minor_per_unit)
+    VALUES($1,$2,$3,'electricity','tenant','none','fixed_rate',$4) RETURNING id`, [f.org, f.property, f.unit, rate])).rows[0].id as string;
+  const bill = (await h.db.query(`INSERT INTO utility_bills(org_id,meter_id,period_start,period_end,currency,total_usage,total_amount_minor)
+    VALUES($1,$2,$3,$4,'TWD',100,$5) RETURNING id`, [f.org, meter, start, end, amount])).rows[0].id as string;
+  const run = (await h.db.query(`INSERT INTO utility_allocation_runs(org_id,meter_id,unit_id,utility_bill_id,period_start,period_end,split_method,rate_source,currency,total_usage,rate_minor_per_unit,total_amount_minor,status,approved_by,approved_at)
+    VALUES($1,$2,$3,$4,$5,$6,'none','fixed_rate','TWD',100,$7,$8,'approved',$9,now()) RETURNING id`,
+    [f.org, meter, f.unit, bill, start, end, rate, amount, USERS.admin])).rows[0].id as string;
+  const line = (await h.db.query("INSERT INTO utility_allocation_lines(org_id,run_id,lease_id,room_id,share_ratio,allocated_usage,amount_minor,bearer) VALUES($1,$2,$3,$5,1,100,$4,'tenant') RETURNING id", [f.org, run, f.lease, amount,f.room])).rows[0].id as string;
+  const id = (await h.db.query(`INSERT INTO app.j32_electricity_registrations(org_id,lease_id,run_id,allocation_line_id,period_start,period_end,amount_minor,currency,calculation,registered_by)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$9,'{"kwh":"100","method":"by_reading"}'::jsonb,$8) RETURNING id`,
+    [f.org, f.lease, run, line, start, end, amount, USERS.admin,currency])).rows[0].id as string;
+  return { id, run, line };
+}
+async function registrationOnRun(f:Fixture,g:Awaited<ReturnType<typeof registration>>,amount:number,room?:string){
+ const line=(await h.db.query("INSERT INTO utility_allocation_lines(org_id,run_id,lease_id,room_id,share_ratio,allocated_usage,amount_minor,bearer) VALUES($1,$2,$3,$4,0.5,100,$5,'tenant') RETURNING id",[f.org,g.run,f.lease,room??null,amount])).rows[0].id as string;
+ const id=(await h.db.query(`INSERT INTO app.j32_electricity_registrations(org_id,lease_id,run_id,allocation_line_id,period_start,period_end,amount_minor,currency,calculation,registered_by)
+ SELECT $1,$2,id,$3,period_start,period_end,$4,currency,'{"kwh":"100","method":"by_reading"}'::jsonb,$5 FROM utility_allocation_runs WHERE id=$6 RETURNING id`,[f.org,f.lease,line,amount,USERS.admin,g.run])).rows[0].id as string;
+ return {id,run:g.run,line};
+}
+async function invoice(f: Fixture, opts: { amount?: number; source?: string; status?: string; start?: string | null; end?: string | null; kind?: string; allocation?: string } = {}) {
+  const id = (await h.db.query(`INSERT INTO invoices(org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,due_date,period_start,period_end,status,source,void_reason)
+    VALUES($1,$2,$3,$4,$5,'TWD',$6,$7,$8,$9,$10,$11) RETURNING id`,
+    [f.org, f.property, f.lease, f.payer, "J32-" + randomUUID(), MONTH, opts.start === undefined ? MONTH : opts.start,
+      opts.end === undefined ? "2030-12-31" : opts.end, opts.status ?? "open", opts.source ?? "recurring", opts.status === "void" ? "synthetic void" : null])).rows[0].id as string;
+  await h.db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor,service_period,allocation_line_id)
+    VALUES($1,$2,1,$3,'Synthetic',$4::bigint,$4::bigint,CASE WHEN $5::date IS NULL THEN NULL ELSE daterange($5::date,$6::date,'[]') END,$7)`,
+    [f.org, id, opts.kind ?? "rent", opts.amount ?? 3000000, opts.start === undefined ? MONTH : opts.start,
+      opts.end === undefined ? "2030-12-31" : opts.end, opts.allocation ?? null]);
+  return id;
+}
+
+test("MGT-170 AC1/2: qualification, atomic add, concurrent adds and unlink",async()=>{
+ const f=await fixture({status:"ended",end:"2030-11-30"}), other=await fixture({status:"ended",end:"2030-11-30"}), active=await fixture();
+ const across=await fixture({org:ORG2_ID,status:"ended",end:"2030-11-30"});
+ // Preflight requires deposit, readiness and custodians before full_bill_v1; registrations require
+ // the effective flag. Enable both orgs before inserting any registrations (no OFF cleanup needed).
+ const o=await open(f,[ORG2_ID]), a=await open(active,[ORG2_ID]);
+ const g=await registration(f,861), foreign=await registration(other,345), inLease=await registration(active,555);
+ const consumed=await registration(f,200,"2030-10-01","2030-10-31");await invoice(f,{source:"utility",kind:"utility",allocation:consumed.line,amount:200});
+ const withdrawn=await registration(f,300,"2030-09-01","2030-09-30");await h.db.query("SELECT app.j32_electricity_withdraw($1,'released',$2)",[withdrawn.id,USERS.admin]);
+ const crossOrg=await registration(across,861);
+ const after=await registration(f,111,"2030-12-01","2030-12-31");
+ assert.equal(o.status,"saved");const sid=o.settlementId;
+ assert.deepEqual((await view(f)).postLeaseElectricity?.map(x=>x.registrationId),[g.id]);
+ for(const id of [foreign.id,consumed.id,withdrawn.id,inLease.id,crossOrg.id,after.id])assert.equal((await add(f,sid,id,o.revision)).status,"invalid");
+ assert.equal((await add(active,a.settlementId,inLease.id,a.revision)).status,"invalid");
+ const request=randomUUID();
+ const request2=randomUUID();
+ const results=await Promise.all([add(f,sid,g.id,o.revision,request),add(f,sid,g.id,o.revision,request2)]);
+ const saved=results.find(x=>x.status==="saved");assert.ok(saved);
+ assert.equal(results.filter(x=>x.status==="saved").length,1);
+ assert.ok(["invalid","stale"].includes(results.find(x=>x.status!=="saved")!.status));
+ const replayId=results[0].status==="saved"?request:request2;
+ assert.equal((await add(f,sid,g.id,o.revision,replayId)).replayed,true);
+ assert.equal((await add(f,sid,g.id,saved.revision)).status,"invalid");
+ const v=await view(f);assert.equal(v.postLeaseElectricity?.[0].state,"added");
+ assert.equal(v.draft.snapshot.lines[0].category,"電費");
+ assert.equal(v.draft.snapshot.lines[0].note,"11/1–11/30，100 度");
+ assert.equal(v.draft.snapshot.lines[0].amountMinor,"861");assert.equal(v.draft.snapshot.lines[0].sourceElectricityRegistrationId,g.id);
+ // The database link constraint independently rejects nonexistent sources on a local fixture.
+ await assert.rejects(h.db.query("UPDATE app.deposit_settlement_lines SET source_electricity_registration_id=$1 WHERE id=$2",[randomUUID(),saved.lineId]),{code:"23503"});
+
+ assert.equal((await call("b011_edit_draft",[randomUUID(),f.lease,sid,saved.revision,"remove_line",randomUUID(),null,null,null,null,null])).status,"invalid");
+ assert.equal((await call("b011_edit_draft",[randomUUID(),f.lease,sid,o.revision,"remove_line",saved.lineId,null,null,null,null,null])).status,"stale");
+ const removed=await call("b011_edit_draft",[randomUUID(),f.lease,sid,saved.revision,"remove_line",saved.lineId,null,null,null,null,null]);
+ assert.equal(removed.status,"saved");assert.equal((await view(f)).postLeaseElectricity?.[0].state,"unbilled");
+});
+test("MGT-170 AC3/4: send recheck, sent state, correction link and OFF preflight",async()=>{
+ const f=await fixture({status:"ended",end:"2030-11-30"});
+ const o=await open(f), g=await registration(f,861);
+ const added=await add(f,o.settlementId,g.id,o.revision);
+ assert.equal(added.status,"saved");
+ const sent=await call("b011_send",[randomUUID(),f.lease,o.settlementId,added.revision,"0","861",1,"0"]);
+ assert.equal(sent.status,"saved");
+ assert.equal((await view(f)).postLeaseElectricity?.[0].state,"deducted");
+ const plan=(await h.db.query("SELECT app.j32_full_bill_plan($1,$2,$3,$3) plan",[ORG_ID,f.lease,MONTH])).rows[0].plan;
+ assert.equal(plan.reason,"deducted_from_deposit");assert.equal(plan.totalMinor,null);
+ assert.equal(plan.parts[0].state,"deducted_from_deposit");
+ const rejected=await call("j32_full_bill_issue",[randomUUID(),f.lease,MONTH,"a".repeat(64)]);
+ assert.equal(rejected.status,"unsupported");assert.equal(rejected.reason,"deducted_from_deposit");
+ assert.deepEqual(await call("j32_deducted_allocations",[g.run]),[g.line]);
+ await assert.rejects(invoice(f,{source:"utility",kind:"utility",allocation:g.line,amount:861}),{code:"23514"});
+ await h.db.query("SELECT app.j32_preflight_org($1,true,false,true,true)",[ORG_ID]);
+ const late=await registration(f,333,"2030-10-01","2030-10-31");
+ assert.equal((await view(f)).postLeaseElectricity?.find(x=>x.registrationId===late.id)?.state,"sent_locked");
+ assert.equal((await add(f,o.settlementId,late.id,sent.revision)).status,"invalid");
+ assert.equal((await call("b011_edit_draft",[randomUUID(),f.lease,o.settlementId,sent.revision,"remove_line",added.lineId,null,null,null,null,null])).status,"state");
+ const corrected=await call("b011_edit_draft",[randomUUID(),f.lease,o.settlementId,sent.revision,"begin_correction",null,null,null,null,null,null]);
+ assert.equal(corrected.status,"saved");assert.equal((await view(f)).draft.snapshot.lines[0].sourceElectricityRegistrationId,g.id);
+ assert.equal((await add(f,o.settlementId,g.id,corrected.revision)).status,"invalid");
+ assert.equal((await view(f)).postLeaseElectricity?.find(x=>x.registrationId===g.id)?.state,"added");
+ assert.equal((await view(f)).postLeaseElectricity?.find(x=>x.registrationId===late.id)?.state,"unbilled");
+});
+test("MGT-170 AC4: invoice after adding makes send stale",async()=>{
+ const f=await fixture({status:"ended",end:"2030-11-30"});
+ const o=await open(f), g=await registration(f,861);
+ const added=await add(f,o.settlementId,g.id,o.revision);
+ assert.equal(added.status,"saved");await invoice(f,{source:"utility",kind:"utility",allocation:g.line,amount:861});
+ assert.equal((await call("b011_send",[randomUUID(),f.lease,o.settlementId,added.revision,"0","861",1,"0"])).status,"stale");
+});
+test("MGT-170 AC5/6: read admission, terms admission, readiness and OFF",async()=>{
+ assert.equal((await h.db.query("SELECT app.j32_mgt170_ready() ready")).rows[0].ready,true);
+ for(const role of ["anon","authenticated","service_role"])for(const signature of [
+  "app.j32_mgt170_ready()","app.j32_electricity_deducted(uuid,uuid)","app.j32_postlease_offerable(app.j32_electricity_registrations,date)",
+  "app.b011_electricity_link_guard()","app.j32_registration_current(app.j32_electricity_registrations)","app.j32_registration_unbilled(app.j32_electricity_registrations)",
+  "app.j32_same_electricity_period(app.j32_electricity_registrations,uuid)","app.j32_allocation_deducted(uuid,uuid)",
+  "app.j32_postlease_rows(uuid,uuid,uuid,integer,integer)","app.j32_deducted_invoice_guard()"
+ ])assert.equal((await h.db.query("SELECT has_function_privilege($1,$2,'EXECUTE') allowed",[role,signature])).rows[0].allowed,false);
+ const f=await fixture({status:"ended",end:"2030-11-30"}),o=await open(f);
+ const g=await registration(f,861);
+ await assert.rejects(add(f,o.settlementId,g.id,o.revision,randomUUID(),"accountant"),{code:"42501"});
+ await assert.rejects(view(f,"maintenance"),{code:"42501"});
+ const removeArgs=[randomUUID(),f.lease,o.settlementId,o.revision,"remove_line",randomUUID(),null,null,null,null,null];
+ await assert.rejects(add(f,o.settlementId,g.id,o.revision,randomUUID(),"maintenance"),{code:"42501"});
+ for(const role of ["accountant","maintenance"] as const)await assert.rejects(call("b011_edit_draft",removeArgs,role),{code:"42501"});
+ for(const role of ["anon","authenticated","service_role"])assert.equal((await h.db.query("SELECT has_function_privilege($1,'app.j32_deducted_allocations(uuid,uuid,text,uuid,uuid)','EXECUTE') allowed",[role])).rows[0].allowed,role==="service_role");
+ assert.equal((await view(f,"manager")).postLeaseElectricity?.[0].state,"unbilled");
+ const managerAdd=await add(f,o.settlementId,g.id,o.revision,randomUUID(),"manager");assert.equal(managerAdd.status,"saved");
+ assert.equal((await call("b011_edit_draft",[randomUUID(),f.lease,o.settlementId,managerAdd.revision,"remove_line",managerAdd.lineId,null,null,null,null,null],"manager")).status,"saved");
+ assert.equal((await view(f,"accountant")).postLeaseElectricity?.[0].state,"unbilled");
+ await h.db.query("SELECT app.j32_electricity_withdraw($1,'released',$2)",[g.id,USERS.admin]);
+ await h.db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"full_bill_v1":false}'::jsonb WHERE id=$1`,[ORG_ID]);
+ assert.equal((await view(f)).postLeaseElectricity,undefined);
+ assert.equal((await add(f,o.settlementId,g.id,o.revision)).status,"disabled");
+});
+
+test("MGT-170 AC2: currency mismatch is refused without converting",async()=>{
+ const f=await fixture({status:"ended",end:"2030-11-30"}),o=await open(f);
+ const g=await registration(f,861,"2030-11-01","2030-11-30","USD");
+ assert.deepEqual((await view(f)).postLeaseElectricity,[]);
+ assert.equal((await add(f,o.settlementId,g.id,o.revision)).status,"invalid");
+ assert.equal((await view(f)).draft.snapshot.lines.length,0);
+});
+test("MGT-170 AC4: a recorded withdrawal after draft add makes send stale",async()=>{
+ const f=await fixture({status:"ended",end:"2030-11-30"}),o=await open(f);
+ const g=await registration(f,861),added=await add(f,o.settlementId,g.id,o.revision);
+ assert.equal(added.status,"saved");
+ assert.equal((await call("j32_electricity_sync",[g.run,"release"])).withdrawn,1);
+ assert.deepEqual((await view(f)).postLeaseElectricity,[]);
+ assert.equal((await h.db.query("SELECT source_electricity_registration_id AS id FROM app.deposit_settlement_lines WHERE id=$1",[added.lineId])).rows[0].id,g.id);
+ assert.equal((await call("b011_send",[randomUUID(),f.lease,o.settlementId,added.revision,"0","861",1,"0"])).status,"stale");
+});
+
+test("MGT-170 A1 a withdrawal audit row also makes a still-present draft registration stale",async()=>{
+ const f=await fixture({status:"ended",end:"2030-11-30"}),o=await open(f),g=await registration(f,861);
+ const a=await add(f,o.settlementId,g.id,o.revision);assert.equal(a.status,"saved");
+ // Model a recorded withdrawal before its row is removed; the send guard must fail closed in either state.
+ await h.db.query(`INSERT INTO app.j32_electricity_withdrawals(org_id,registration_id,lease_id,run_id,allocation_line_id,registration,reason,withdrawn_by)
+ SELECT org_id,id,lease_id,run_id,allocation_line_id,to_jsonb(g),'released',$2 FROM app.j32_electricity_registrations g WHERE id=$1`,[g.id,USERS.admin]);
+ assert.deepEqual((await view(f)).postLeaseElectricity,[]);
+ assert.equal((await call("b011_send",[randomUUID(),f.lease,o.settlementId,a.revision,"0","861",1,"0"])).status,"stale");
+});
+
+// Design Session 2026-12-07 / review F1: only a live line in the latest sent version consumes a registration.
+test("MGT-170 F1: sending a correction without electricity releases the period to card, planner and OFF preflight",async()=>{
+ const f=await fixture({status:"ended",end:"2030-11-30"}),o=await open(f);
+ const g=await registration(f,861),added=await add(f,o.settlementId,g.id,o.revision);
+ assert.equal(added.status,"saved");
+ const sent=await call("b011_send",[randomUUID(),f.lease,o.settlementId,added.revision,"0","861",1,"0"]);
+ assert.equal(sent.status,"saved");
+ assert.equal((await view(f)).postLeaseElectricity?.[0].state,"deducted");
+ const correction=await call("b011_edit_draft",[randomUUID(),f.lease,o.settlementId,sent.revision,"begin_correction",null,null,null,null,null,null]);
+ assert.equal(correction.status,"saved");
+ const copied=(await view(f)).draft.snapshot.lines[0];
+ const removed=await call("b011_edit_draft",[randomUUID(),f.lease,o.settlementId,correction.revision,"remove_line",copied.lineId,null,null,null,null,null]);
+ assert.equal(removed.status,"saved");
+ const v2=await call("b011_send",[randomUUID(),f.lease,o.settlementId,removed.revision,"0","0",0,"0"]);
+ assert.equal(v2.status,"saved");
+ // Without a draft the card is locked, but the period is unbilled to the planner and OFF preflight.
+ assert.equal((await view(f)).postLeaseElectricity?.[0].state,"sent_locked");
+ assert.deepEqual(await call("j32_deducted_allocations",[g.run]),[]);
+ const plan=(await h.db.query("SELECT app.j32_full_bill_plan($1,$2,$3,$3) plan",[ORG_ID,f.lease,MONTH])).rows[0].plan;
+ assert.equal(plan.reason,"electricity_after_lease_end");
+ assert.equal(plan.parts[0].reasonCode,"electricity_after_lease_end");
+ await assert.rejects(h.db.query("SELECT app.j32_preflight_org($1,true,false,true,true)",[ORG_ID]),{code:"J3214"});
+ const v3=await call("b011_edit_draft",[randomUUID(),f.lease,o.settlementId,v2.revision,"begin_correction",null,null,null,null,null,null]);
+ assert.equal(v3.status,"saved");
+ assert.equal((await view(f)).postLeaseElectricity?.[0].state,"unbilled");
+ assert.equal((await add(f,o.settlementId,g.id,v3.revision)).status,"saved");
+});
+
+// Review F2: the active correction draft replaces the sent version, so a removed copy can be re-added exactly once.
+test("MGT-170 F2: correction draft removes and re-adds an electricity deduction exactly once",async()=>{
+ const f=await fixture({status:"ended",end:"2030-11-30"}),o=await open(f);
+ const g=await registration(f,861),added=await add(f,o.settlementId,g.id,o.revision);
+ assert.equal(added.status,"saved");
+ const sent=await call("b011_send",[randomUUID(),f.lease,o.settlementId,added.revision,"0","861",1,"0"]);
+ assert.equal(sent.status,"saved");
+ const correction=await call("b011_edit_draft",[randomUUID(),f.lease,o.settlementId,sent.revision,"begin_correction",null,null,null,null,null,null]);
+ assert.equal(correction.status,"saved");
+ const copied=(await view(f)).draft.snapshot.lines[0];
+ assert.equal(copied.sourceElectricityRegistrationId,g.id);
+ assert.equal((await view(f)).postLeaseElectricity?.[0].state,"added");
+ const removed=await call("b011_edit_draft",[randomUUID(),f.lease,o.settlementId,correction.revision,"remove_line",copied.lineId,null,null,null,null,null]);
+ assert.equal(removed.status,"saved");
+ assert.equal((await view(f)).postLeaseElectricity?.[0].state,"unbilled");
+ assert.deepEqual(await call("j32_deducted_allocations",[g.run]),[g.line]);
+ assert.equal((await plan(f)).reason,"deducted_from_deposit");
+ await h.db.query("SELECT app.j32_preflight_org($1,true,false,true,true)",[ORG_ID]);
+ const readded=await add(f,o.settlementId,g.id,removed.revision);
+ assert.equal(readded.status,"saved");
+ assert.equal((await add(f,o.settlementId,g.id,readded.revision)).status,"invalid");
+ const draft=await view(f);
+ assert.equal(draft.postLeaseElectricity?.[0].state,"added");
+ assert.equal(draft.draft.snapshot.lines.filter(x=>x.sourceElectricityRegistrationId===g.id).length,1);
+ const v2=await call("b011_send",[randomUUID(),f.lease,o.settlementId,readded.revision,"0","861",1,"0"]);
+ assert.equal(v2.status,"saved");
+ assert.equal((await view(f)).postLeaseElectricity?.[0].state,"deducted");
+ const row=(await h.db.query("SELECT total_deduction_minor::text total,line_count FROM app.deposit_settlement_versions WHERE settlement_id=$1 AND version_no=2",[o.settlementId])).rows[0];
+ assert.deepEqual(row,{total:"861",line_count:1});
+ await h.db.query("SELECT app.j32_preflight_org($1,true,false,true,true)",[ORG_ID]);
+});
+
+const staff=():Session=>({userId:USERS.admin,sessionId:h.sessions.admin,orgId:ORG_ID,liveOrgId:ORG_ID,environment:"live",kind:"staff",role:"admin",locale:"zh-TW",calendar:"gregorian",leaseId:null,name:"Synthetic",email:"",consent:buildStoredConsent("signup")});
+async function plan(f:Fixture,month=MONTH){
+ return (await h.db.query("SELECT app.j32_full_bill_plan($1,$2,$3,$3) plan",[f.org,f.lease,month])).rows[0].plan;
+}
+async function deduct(f:Fixture,o:Awaited<ReturnType<typeof open>>,g:Awaited<ReturnType<typeof registration>>){
+ const added=await add(f,o.settlementId,g.id,o.revision);assert.equal(added.status,"saved");
+ const total=(await view(f)).draft.snapshot.lines[0].amountMinor;
+ const sent=await call("b011_send",[randomUUID(),f.lease,o.settlementId,added.revision,"0",total,1,"0"]);assert.equal(sent.status,"saved");
+ return {added,sent};
+}
+async function correctRemove(f:Fixture,sid:unknown,revision:unknown){
+ const c=await call("b011_edit_draft",[randomUUID(),f.lease,sid,revision,"begin_correction",null,null,null,null,null,null]);assert.equal(c.status,"saved");
+ const l=(await view(f)).draft.snapshot.lines[0];
+ const r=await call("b011_edit_draft",[randomUUID(),f.lease,sid,c.revision,"remove_line",l.lineId,null,null,null,null,null]);assert.equal(r.status,"saved");
+ const sent=await call("b011_send",[randomUUID(),f.lease,sid,r.revision,"0","0",0,"0"]);assert.equal(sent.status,"saved");return sent;
+}
+for(const mode of ["release","void","confirm"] as const)test("MGT-170 A1 historical link survives "+mode+" withdrawal",async()=>{
+ const f=await fixture({status:"ended",end:"2030-11-30"}),o=await open(f),g=await registration(f,861);
+ const {sent}=await deduct(f,o,g);
+ await assert.rejects(h.db.query("SELECT app.j32_electricity_withdraw($1,'released',$2)",[g.id,USERS.admin]),{code:"P0001",message:"errors.utilityState"});
+ // Preflight permits OFF while the current sent version settles the charge.
+ if(mode==="confirm")await h.db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"full_bill_v1":false}'::jsonb WHERE id=$1`,[ORG_ID]);
+ await correctRemove(f,o.settlementId,sent.revision);
+ const sync=await call("j32_electricity_sync",[g.run,mode]);
+ assert.equal(sync.withdrawn,1);
+ assert.equal((await h.db.query("SELECT count(*)::int n FROM app.j32_electricity_registrations WHERE id=$1",[g.id])).rows[0].n,0);
+ assert.equal((await h.db.query("SELECT source_electricity_registration_id id FROM app.deposit_settlement_lines WHERE settlement_id=$1 AND version_no=1",[o.settlementId])).rows[0].id,g.id);
+});
+test("MGT-170 A2 release, remove, rewrite, re-add refuses stale registration",async()=>{
+ const f=await fixture({status:"ended",end:"2030-11-30"}),o=await open(f),g=await registration(f,861),{sent}=await deduct(f,o,g);
+ assert.equal((await call("j32_electricity_sync",[g.run,"release"])).kept,1);
+ await h.db.query("UPDATE utility_allocation_runs SET status='pending_repost' WHERE id=$1",[g.run]);
+ const v2=await correctRemove(f,o.settlementId,sent.revision);
+ await h.db.query("UPDATE utility_allocation_lines SET amount_minor=999 WHERE id=$1",[g.line]);
+ await call("j32_electricity_sync",[g.run,"check"]);
+ const v3=await call("b011_edit_draft",[randomUUID(),f.lease,o.settlementId,v2.revision,"begin_correction",null,null,null,null,null,null]);
+ assert.deepEqual((await view(f)).postLeaseElectricity,[]);
+ assert.equal((await add(f,o.settlementId,g.id,v3.revision)).status,"invalid");
+ // Even an approved run with mismatched allocation contents is not offerable.
+ await h.db.query("UPDATE utility_allocation_runs SET status='approved' WHERE id=$1",[g.run]);
+ assert.deepEqual((await view(f)).postLeaseElectricity,[]);
+ assert.equal((await add(f,o.settlementId,g.id,v3.revision)).status,"invalid");
+});
+test("MGT-170 A2 send rechecks source consistency under lock",async()=>{
+ const f=await fixture({status:"ended",end:"2030-11-30"}),o=await open(f),g=await registration(f,861);
+ const a=await add(f,o.settlementId,g.id,o.revision);assert.equal(a.status,"saved");
+ await h.db.query("UPDATE utility_allocation_runs SET status='pending_repost' WHERE id=$1",[g.run]);
+ assert.deepEqual((await view(f)).postLeaseElectricity,[]);
+ assert.equal((await call("b011_send",[randomUUID(),f.lease,o.settlementId,a.revision,"0","861",1,"0"])).status,"stale");
+ await h.db.query("UPDATE utility_allocation_runs SET status='approved' WHERE id=$1",[g.run]);
+ await h.db.query("UPDATE utility_allocation_lines SET amount_minor=999 WHERE id=$1",[g.line]);
+ assert.equal((await call("b011_send",[randomUUID(),f.lease,o.settlementId,a.revision,"0","861",1,"0"])).status,"stale");
+});
+test("MGT-170 C1 and C6 linked saveDraft, sent and removed snapshots in the normal portal views",async()=>{
+ const f=await fixture({status:"ended",end:"2030-11-30"}),o=await open(f),g=await registration(f,861);
+ await h.db.query("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) SELECT $1,$2,id,current_date-1 FROM contacts WHERE org_id=$1 AND user_id=$3 AND is_owner",[ORG_ID,f.property,USERS.owner]);
+ const a=await add(f,o.settlementId,g.id,o.revision);assert.equal(a.status,"saved");
+ assert.equal((await view(f)).draft.snapshot.lines[0].category,"電費");
+ for(const who of ["tenant","owner"] as const)assert.equal(await call("b011_view",[who,f.lease],who),null);
+ const edit=await r3moAction(staff(),async()=>({action:"saveDraft",lines:[
+  {clientId:"linked",form:{op:"save_line",requestId:randomUUID(),leaseId:f.lease,settlementId:String(o.settlementId),lineId:String(a.lineId),expectedRevision:String(a.revision),category:"電費",amountMinor:"700",note:"11/1–11/30，100 度"}},
+  {clientId:"ordinary",form:{op:"save_line",requestId:randomUUID(),leaseId:f.lease,settlementId:String(o.settlementId),expectedRevision:String(a.revision),category:"清潔",amountMinor:"100",note:""}}
+ ]}));assert.equal(edit.ok,true);assert.ok("revision" in edit);
+ const v=await view(f);assert.equal(v.draft.snapshot.lines[0].sourceElectricityRegistrationId,g.id);assert.equal(v.draft.snapshot.lines[0].amountMinor,"700");assert.equal(v.postLeaseElectricity?.[0].state,"added");
+ const sent=await call("b011_send",[randomUUID(),f.lease,o.settlementId,edit.revision,"0","800",2,"0"]);assert.equal(sent.status,"saved");
+ const assertPortals=async(removed:boolean)=>{
+  for(const who of ["tenant","owner"] as const){
+   const portal=await call("b011_view",[who,f.lease],who);
+   const json=JSON.stringify(portal);assert.ok(portal);assert.doesNotMatch(json,/sourceElectricityRegistrationId|postLeaseElectricity/);
+   const versions=portal.versions as Array<{lines:unknown[];removed:unknown[]}>;assert.equal(versions[0].lines.length,2);
+   if(removed)assert.equal(versions[1].removed.length,1);
+  }
+ };
+ await assertPortals(false);
+ await assert.rejects(call("b011_view",["staff",f.lease],"tenant"),{code:"42501"});
+ const c=await call("b011_edit_draft",[randomUUID(),f.lease,o.settlementId,sent.revision,"begin_correction",null,null,null,null,null,null]);
+ const line=(await view(f)).draft.snapshot.lines[0];
+ const r=await call("b011_edit_draft",[randomUUID(),f.lease,o.settlementId,c.revision,"remove_line",line.lineId,null,null,null,null,null]);
+ assert.equal((await call("b011_send",[randomUUID(),f.lease,o.settlementId,r.revision,"0","100",1,"0"])).status,"saved");
+ await assertPortals(true);
+ assert.equal((await h.db.query("SELECT removed->0->>'sourceElectricityRegistrationId' AS id FROM app.deposit_settlement_versions WHERE settlement_id=$1 AND version_no=2",[o.settlementId])).rows[0].id,g.id);
+});
+test("MGT-170 C2 void releases deduction to planner, preflight, invoice and replacement settlement",async()=>{
+ const f=await fixture({status:"ended",end:"2030-11-30"}),o=await open(f),g=await registration(f,861);
+ await deduct(f,o,g);
+ // The current B-011 writer does not expose a void transition. Seed the historical
+ // terminal-state fixture within this disposable clone; restore the normal trigger before assertions.
+ await h.db.query("BEGIN");
+ try {
+  await h.db.query("ALTER TABLE app.deposit_settlement_records DISABLE TRIGGER b011_write_guard");
+  await h.db.query("UPDATE app.deposit_settlement_records SET status='void' WHERE id=$1",[o.settlementId]);
+  await h.db.query("ALTER TABLE app.deposit_settlement_records ENABLE TRIGGER b011_write_guard");
+  await h.db.query("COMMIT");
+ }catch(e){await h.db.query("ROLLBACK");throw e;}
+ assert.deepEqual(await call("j32_deducted_allocations",[g.run]),[]);
+ assert.equal((await plan(f)).reason,"electricity_after_lease_end");
+ await assert.rejects(h.db.query("SELECT app.j32_preflight_org($1,true,false,true,true)",[ORG_ID]),{code:"J3214"});
+ const replacement=await call("b011_open",[randomUUID(),f.lease,null]);assert.equal(replacement.status,"saved");
+ assert.equal((await view(f)).postLeaseElectricity?.[0].state,"unbilled");
+ const a=await add(f,replacement.settlementId,g.id,replacement.revision);assert.equal(a.status,"saved");
+ await invoice(f,{source:"utility",kind:"utility",allocation:g.line,amount:861});
+});
+test("MGT-170 A3/C8 early move-out offers straddling period, keeps planner visibility and true note",async()=>{
+ for(const end of ["2030-11-30",null]){
+  const f=await fixture({status:"ended",end,moved:"2030-11-15"}),o=await open(f),g=await registration(f,861,"2030-11-01","2030-11-20");
+  const after=await registration(f,200,"2030-11-21","2030-11-30");
+  assert.deepEqual((await view(f)).postLeaseElectricity?.map(p=>p.registrationId),[g.id]);
+  const p=await plan(f);assert.equal(p.reason,"electricity_after_lease_end");
+  assert.equal(p.parts.find((p:{sourceId:string})=>p.sourceId===after.id).reasonCode,"electricity_after_lease_end");
+  const a=await add(f,o.settlementId,g.id,o.revision);assert.equal(a.status,"saved");
+  assert.equal((await view(f)).draft.snapshot.lines[0].note,"11/1–11/20，100 度");
+ }
+});
+test("MGT-170 A3b next lease inside period suppresses card but retains unresolved planner row",async()=>{
+ const f=await fixture({status:"ended",end:"2030-11-15"}),o=await open(f),g=await registration(f,861);
+ await fixture({target:f,start:"2030-11-16"});
+ assert.deepEqual((await view(f)).postLeaseElectricity,[]);
+ assert.equal((await add(f,o.settlementId,g.id,o.revision)).status,"invalid");
+ const p=await plan(f);assert.equal(p.reason,"electricity_changed");assert.equal(p.parts[0].reasonCode,"electricity_after_lease_end");
+});
+test("MGT-170 A3b period invoiced on next lease suppresses card even when next starts after period",async()=>{
+ const f=await fixture({status:"ended",end:"2030-11-15"}),next=await fixture({target:f,start:"2030-12-01"}),o=await open(f),g=await registration(f,861);
+ const n=await registrationOnRun(next,g,861);
+ await invoice(next,{source:"utility",kind:"utility",allocation:n.line,amount:861});
+ assert.deepEqual((await view(f)).postLeaseElectricity,[]);
+ assert.equal((await add(f,o.settlementId,g.id,o.revision)).status,"invalid");
+ assert.equal((await plan(f)).reason,"electricity_changed");
+});
+test("MGT-170 A3b/C4 next tenant equivalent period cannot invoice after deduction, release permits invoice",async()=>{
+ const f=await fixture({status:"ended",end:"2030-11-15"}),o=await open(f),g=await registration(f,861),{sent}=await deduct(f,o,g);
+ const next=await fixture({target:f,start:"2030-11-16"}),n=await registrationOnRun(next,g,861);
+ assert.deepEqual(await call("j32_deducted_allocations",[n.run]),[g.line]);
+ await assert.rejects(invoice(next,{source:"utility",kind:"utility",allocation:n.line,amount:861,start:"2030-11-01",end:"2030-11-30"}),{code:"23514"});
+ const i=await invoice(next,{source:"utility",kind:"utility",amount:861,start:"2030-11-01",end:"2030-11-30"});
+ await assert.rejects(h.db.query("UPDATE invoice_lines SET allocation_line_id=$1 WHERE invoice_id=$2",[n.line,i]),{code:"23514"});
+ const p=await plan(next);assert.equal(p.state,"ready");assert.equal(p.parts.find((p:{sourceId:string})=>p.sourceId===n.id).state,"pending_confirmation");
+ const issued=await call("j32_full_bill_issue",[randomUUID(),next.lease,MONTH,p.digest]);assert.equal(issued.status,"created");
+ assert.equal((await h.db.query("SELECT count(*)::int n FROM invoice_lines WHERE allocation_line_id=$1",[n.line])).rows[0].n,0);
+ await correctRemove(f,o.settlementId,sent.revision);
+ await h.db.query("UPDATE invoice_lines SET allocation_line_id=$1 WHERE invoice_id=$2",[n.line,i]);
+});
+test("MGT-170 C3/C7 mid-month rent-only monthly issue and real utility registration projection",async()=>{
+ const f=await fixture({status:"ended",end:"2030-12-15"}),o=await open(f),g=await registration(f,861),{sent}=await deduct(f,o,g);
+ assert.equal((await utilityRunDetail(staff(),g.run))?.lines.find(l=>l.id===g.line)?.deductedFromDeposit,true);
+ const p=await plan(f);assert.equal(p.state,"ready");assert.equal(p.totalMinor,"1500000");
+ assert.equal(p.parts.find((p:{kind:string})=>p.kind==="electricity").state,"deducted_from_deposit");
+ const issue=await call("j32_full_bill_issue",[randomUUID(),f.lease,MONTH,p.digest]);assert.equal(issue.status,"created");
+ assert.deepEqual((await h.db.query("SELECT charge_type,amount_minor::text FROM invoice_lines WHERE invoice_id=$1",[issue.invoiceId])).rows,[{charge_type:"rent",amount_minor:"1500000"}]);
+ await correctRemove(f,o.settlementId,sent.revision);
+ assert.equal((await utilityRunDetail(staff(),g.run))?.lines.find(l=>l.id===g.line)?.deductedFromDeposit,false);
+ await invoice(f,{source:"utility",kind:"utility",allocation:g.line,amount:861});
+});
+
+test("MGT-170 C4 real legacy utility invoice writer skips deducted line and bills other lease in shared run",async()=>{
+ const f=await fixture({status:"ended",end:"2030-11-30",byRoom:true}),other=await fixture({target:f,start:"2030-01-01",byRoom:true}),o=await open(f),g=await registration(f,861);
+ await deduct(f,o,g);
+ // Disable through ordinary preflight while the only registration is settled.
+ await h.db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"full_bill_v1":false}'::jsonb WHERE id=$1`,[ORG_ID]);
+ const line=(await h.db.query("INSERT INTO utility_allocation_lines(org_id,run_id,lease_id,room_id,share_ratio,allocated_usage,amount_minor,bearer) VALUES($1,$2,$3,$4,0.5,100,861,'tenant') RETURNING id",[ORG_ID,g.run,other.lease,other.room])).rows[0].id;
+ await h.db.query("UPDATE utility_allocation_lines SET share_ratio=0.5 WHERE id=$1",[g.line]);
+ await h.db.query("UPDATE utility_bills SET total_usage=200,total_amount_minor=1722 WHERE id=(SELECT utility_bill_id FROM utility_allocation_runs WHERE id=$1)",[g.run]);
+ await h.db.query("UPDATE utility_allocation_runs SET total_usage=200,total_amount_minor=1722,inputs=jsonb_build_object('readings',jsonb_build_array(jsonb_build_object('spaceId',$2::text),jsonb_build_object('spaceId',$3::text))) WHERE id=$1",[g.run,f.room,other.room]);
+ await confirmUtilityRun(staff(),g.run);
+ assert.equal((await h.db.query("SELECT count(*)::int n FROM invoice_lines WHERE allocation_line_id=$1",[g.line])).rows[0].n,0);
+ assert.equal((await h.db.query("SELECT count(*)::int n FROM invoice_lines WHERE allocation_line_id=$1",[line])).rows[0].n,1);
+});

@@ -3,3 +3,7 @@
 .r3mo-evidence{margin-top:12px}.r3mo-evidence>span{display:block;margin-bottom:8px}.r3mo-thumbnails{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:10px}.r3mo-thumbnails>div{display:flex;flex-direction:column;max-width:160px;overflow-wrap:anywhere}.r3mo-thumbnails img,.r3mo-photo-grid img{width:80px;height:80px;object-fit:cover;border-radius:8px}.r3mo-photo-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.r3mo-photo-grid button[aria-pressed=true]{outline:3px solid #263d55;background:#e8edf2}.r3mo-dialog{max-height:90dvh;overflow:auto}.r3mo-refund>label{display:flex;flex-direction:column;gap:6px;margin:12px 0}.r3mo-refund fieldset{border:0;padding:0;margin:12px 0}.r3mo-refund fieldset label{display:inline-flex;align-items:center;gap:6px;margin-right:14px}.r3mo-refund input[type=radio]{width:18px;min-height:18px}.r3mo-evidence>button{margin:0 6px 6px 0}
 
 .r3mo-thumbnail{position:relative;display:inline-flex}.r3mo-thumbnail>button{position:absolute;right:0;top:0;min-width:28px;min-height:28px;border-radius:50%}.r3mo-toast{display:flex;align-items:center;gap:1rem}
+.r3mo-electricity{margin-bottom:16px}.r3mo-electricity-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 12px;border-top:1px solid var(--c-border);padding:10px 0}.r3mo button.r3mo-text:not([hidden]){border:0;padding:8px 0;background:transparent;text-decoration:underline;min-height:44px}
+@media(max-width:680px){.r3mo-electricity-row>div{flex:1 1 100%}}
+
+.r3mo-remove-item{display:flex;justify-content:flex-end}

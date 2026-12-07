@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261216090000_mgt170_postlease_electricity.sql": {
+    addOnly: false,
+    reason: "MGT-170 / Round 37: ALTER TABLE constraints and link column, new foreign keys and unique index, replaced existing functions, and new trigger on public.invoice_lines. No flag activation or outbound.",
+  },
   "supabase/migrations/20261210090000_b074_photo_repair.sql": {
     addOnly: true,
     reason: "B-074 A3 / MGT-143-AC3: one new private request-receipt table (RLS on, no client grants), two new SECURITY DEFINER receipt functions (EXECUTE to authenticated and service_role, called inside the staff createTicket transaction) and the new flag photo_repair_v1 seeded OFF with ON CONFLICT DO NOTHING. No existing object, grant, policy or data changes; no outbound.",

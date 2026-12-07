@@ -313,6 +313,7 @@ const REVIEWED: Record<string, [number, string]> = {
   "supabase/migrations/20261117120000_b092_owner_unit.sql": [1, "superseded by the B-124 counted patch (20261121210000)"],
   "supabase/migrations/20261121210000_b124_s2_bill_stop.sql": [1, "the patch's own search text"],
   "src/server/b124-reviewed-edits.ts": [2, "the byte pins' baseline search text"],
+  "supabase/migrations/20261216090000_mgt170_postlease_electricity.sql": [2, "MGT-170 latest sent deduction and staff view filters on deposit_settlement_records, not invoices; S2b consumption includes all invoice statuses"],
   "supabase/migrations/20261123160000_b011_s1a_deposit_settlement.sql": [3, "deposit_settlement_records status (one live settlement per lease), not invoices"],
   "supabase/migrations/20261123180000_b011_s1b_refund_topup.sql": [1, "app.b011_view's deposit_settlement_records status (unchanged S1a line), not invoices"],
   "supabase/migrations/20261125120000_b011_s1c_settlement_evidence.sql": [1, "app.b011_view's r.status filter on app.deposit_settlement_records (unchanged S1a/S1b); no invoice read"],

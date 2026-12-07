@@ -928,6 +928,18 @@ DECLARE signature text; fn record; role_name text; priv text;
 BEGIN
  FOREACH signature IN ARRAY ARRAY[
   'app.j32_registration_append_only()',
+  'app.j32_postlease_offerable(app.j32_electricity_registrations,date)',
+  'app.b011_electricity_link_guard()',
+  'app.j32_registration_current(app.j32_electricity_registrations)',
+  'app.j32_registration_unbilled(app.j32_electricity_registrations)',
+  'app.j32_same_electricity_period(app.j32_electricity_registrations,uuid)',
+  'app.j32_allocation_deducted(uuid,uuid)',
+  'app.j32_postlease_end(uuid,uuid,date)',
+  'app.j32_postlease_rows(uuid,uuid,uuid,integer,integer)',
+  'app.j32_electricity_deducted(uuid,uuid)',
+  'app.j32_deducted_invoice_guard()',
+  'app.j32_deducted_allocations(uuid,uuid,text,uuid,uuid)',
+  'app.j32_mgt170_ready()',
   'app.j32_flag_on(uuid,text)',
   'app.j32_full_bill_plan(uuid,uuid,date,date)',
   'app.j32_plan_row(uuid,date,uuid,uuid,text,text,text,text,text,date,date,boolean,date,date,jsonb,numeric,uuid[],boolean,uuid,date,text)',
@@ -938,7 +950,7 @@ BEGIN
    OR fn.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
    OR has_function_privilege('anon',fn.oid,'EXECUTE')
    OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
-   OR has_function_privilege('service_role',fn.oid,'EXECUTE') <> (signature LIKE 'app.j32_full_bill_preview%')
+   OR has_function_privilege('service_role',fn.oid,'EXECUTE') <> (signature LIKE 'app.j32_full_bill_preview%' OR signature LIKE 'app.j32_deducted_allocations%')
    OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a
      WHERE a.grantee=0 AND a.privilege_type='EXECUTE') THEN
    RAISE EXCEPTION 'J3.2 function ACL/config mismatch: %',signature;

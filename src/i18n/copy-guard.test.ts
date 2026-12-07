@@ -868,3 +868,16 @@ test("C4: directly referenced 3.0 catalog keys obey the English glossary", () =>
   }
   assert.deepEqual(hits, []);
 });
+
+// MGT-107: Design Session 2026-12-07
+test("MGT-107 approved removal copy",async()=>{
+ const {R3MO_COPY:c,R3MO_ELECTRICITY_EN:en}=await import("./lanes/brand-v3-r3mo");
+ assert.equal(c.removeItem,"移除項目"); assert.equal(en.removeItem,"Remove item"); assert.deepEqual(Object.keys(en),["removeItem"]);
+});
+
+// MGT-170 / Round 37 (Ron 2026-12-06)
+test("MGT-170 approved electricity card copy",async()=>{
+ const {R3MO_COPY:c}=await import("./lanes/brand-v3-r3mo");
+ assert.deepEqual([c.postLeaseElectricity,c.electricityUnbilled,c.electricityPeriod,c.electricityCalculation,c.electricityShared,c.electricityCategory,c.electricityNote,c.electricitySharedNote,c.electricitySentLocked,c.electricityAdd,c.electricityAdded,c.electricityDeducted],
+ ["尚未列入帳單的電費","未列帳","電費・{起}–{迄}","NT${金額}・{n} 度 × NT${單價}","分攤","電費","{起}–{迄}，{n} 度","{起}–{迄}，分攤","結算已送出，請按「更正」加入扣款。","從押金扣","已加入扣款","已用押金扣抵"]);
+});

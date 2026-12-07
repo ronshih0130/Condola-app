@@ -217,7 +217,16 @@ export async function listUtilityBoard(
 
 export async function utilityRunDetail(session: Session, runId: string) {
   session = await guardEffectiveSession(session, "stmt.view");
-  return tx(session.userId, async (client) => withEffectiveAuthority(client, session, "stmt.view", async () => loadRun(client, session.orgId, runId)), scope(session));
+  return tx(session.userId, async (client) => withEffectiveAuthority(client, session, "stmt.view", async () => {
+    const detail = await loadRun(client, session.orgId, runId);
+    if (!detail) return null;
+    const deducted = await asService(client, async () => (await client.query<{ids:string[]}>(
+      "SELECT app.j32_deducted_allocations($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid) AS ids",
+      [session.orgId,session.liveOrgId,session.environment,session.sessionId,runId])).rows[0]?.ids);
+    if (!Array.isArray(deducted) || !deducted.every(isUuid)) throw new FlowError("errors.generic");
+    const ids = new Set(deducted);
+    return {...detail, lines:detail.lines.map(line=>({...line,deductedFromDeposit:ids.has(line.id)}))};
+  }), scope(session));
 }
 
 async function loadRun(client: Client, orgId: string, runId: string) {
