@@ -205,11 +205,12 @@ test("PLT-59 PR2 flag OFF keeps old form and creates no code rows or new audit",
  assert.equal((await db.query("SELECT count(*)::int n FROM audit_log WHERE table_name='plt59_email_codes'")).rows[0].n,0);
 });
 test("PLT-59 PR2 AC8 minted email stays fail-closed with no send card, code row or mail",async()=>{
- const user=await wizard();await db.query("UPDATE auth.users SET email=$2 WHERE id=$1",[user,`portal-${randomUUID()}@demo.condola.local`]);
+ const user=await wizard();await db.query("UPDATE auth.users SET email=$2,last_sign_in_at=now() WHERE id=$1",[user,`portal-${randomUUID()}@demo.condola.local`]);
  const f=await invite();await verify(f.flow);
  assert.doesNotMatch(await page(f.flow),/plt59-send|plt59-line-send|寄送驗證碼/);
- assert.deepEqual(await parsed(await accept(f.flow, { email: "different@example.test" }),409), { error: "account_mismatch" });
+ // Spec-Change: CoS 12/06 ruling — existing minted principals always use the AC8 company refusal with the flag ON.
  const company = (await db.query("SELECT name FROM organizations WHERE id=$1", [ORG_ID])).rows[0].name;
+ assert.deepEqual(await parsed(await accept(f.flow, { email: "different@example.test" }),409), { error: "contact_company", company });
  assert.deepEqual(await parsed(await accept(f.flow),409), { error: "contact_company", company });
  assert.deepEqual(await parsed(await send(f.flow),409), { error: "contact_company", company });
  assert.equal(messages.length,0);

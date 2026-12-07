@@ -6,7 +6,7 @@ import { portalTenantPartyAllowedOn } from "../portal-tenant-gate";
 import { verifyTotp } from "../totp";
 import { sendMail, SERVICE_EMAIL, type MailMessage } from "../mail";
 import { escapeHtml } from "../mail-copy";
-import { joinCompanyOn, inviteJoinBranchOn, lineJoinEnabledOn, type JoinAccount } from "./invite-join";
+import { joinCompanyOn, inviteJoinBranchOn, lineJoinEnabledOn, mintedWizardJoinOn, type JoinAccount } from "./invite-join";
 import { flowOn, inviteOn, lineTransaction, finishInviteLinkOn, inviteJoinPlaceOn, verifyFlowOn, type AuthInput, type BrowserProof, type LineFlow } from "./login-link";
 import { LineError, lineHash, rejectLine } from "./login-token";
 import type { SecretResolver } from "./webhook";
@@ -47,7 +47,7 @@ type EmailAccount = JoinAccount & { email: string; email_confirmed_at: Date | nu
 
 /** Lock order matches PR 1: contact advisory -> invitation -> flow -> contact -> auth principal. */
 export async function emailJoinContextOn(c: Client, handle: string, proof: BrowserProof,
- verify?: { idToken?: string; resolve: SecretResolver; email?: string }) {
+ verify?: { idToken?: string; resolve: SecretResolver }) {
  const peek = await flowOn(c, handle, proof);
  if (peek.kind !== "invite" || peek.persona !== "tenant" || !await lineJoinEnabledOn(c, peek.org_id)) return null;
  if (!peek.contact_id || !peek.invitation_id || !peek.invitation_hash) rejectLine(404, "not_found");
@@ -61,13 +61,16 @@ export async function emailJoinContextOn(c: Client, handle: string, proof: Brows
  const contact = (await c.query(`SELECT c.*,u.email login_email FROM contacts c LEFT JOIN auth.users u ON u.id=c.user_id
   WHERE c.org_id=$1 AND c.id=$2 AND c.archived_at IS NULL AND c.is_tenant FOR UPDATE OF c`, [f.org_id, f.contact_id])).rows[0];
  if (!contact || !await portalTenantPartyAllowedOn(c, f.org_id, invitation.lease_id, f.contact_id!, true)) rejectLine(404, "not_found");
- const pinned = portalShownEmail(contact.login_email, invitation.email ?? contact.email);
- const target = normalizeEmail(pinned || "");
- if (mintedLoginEmail(contact.login_email ?? target ?? "")) {
-  // A different typed email remains the ordinary, tenant-correctable mismatch.
-  if (verify?.email && normalizeEmail(verify.email) !== (target || normalizeEmail(contact.login_email ?? ""))) rejectLine(409, "account_mismatch");
+ if (mintedLoginEmail(contact.login_email ?? "")) {
+  // Accept delegates to the authoritative locked join/refusal in acceptLineLink.
+  // A send request for an eligible minted wizard principal has no email-code context (no real inbox yet).
+  if (verify || await mintedWizardJoinOn(c, f, contact.user_id, contact.login_email)) return null;
   rejectLine(409, "contact_company", await joinCompanyOn(c, f.org_id));
  }
+ const pinned = portalShownEmail(contact.login_email, invitation.email ?? contact.email);
+ const target = normalizeEmail(pinned || "");
+ if (mintedLoginEmail(target ?? "") || (!pinned && (mintedLoginEmail(invitation.email ?? "") || mintedLoginEmail(contact.email ?? ""))))
+  rejectLine(409, "contact_company", await joinCompanyOn(c, f.org_id));
  if (!target) return null;
  const account = (await c.query<EmailAccount>(`SELECT id,email,email_confirmed_at,
   encrypted_password IS NOT NULL AND encrypted_password<>'' has_password,last_sign_in_at
@@ -173,7 +176,7 @@ export async function sendInviteEmailCode(handle: string, proof: BrowserProof, m
 export async function acceptInviteEmailCode(input: AuthInput & { flow: string; idToken?: string; emailCode?: string; consentTextKey?: string; orgId?: string; contactId?: string },
  proof: BrowserProof, resolve: SecretResolver, meta: RequestMeta) {
  const result = await lineTransaction(async c => {
-  const ctx = await emailJoinContextOn(c, input.flow, proof, { idToken: input.idToken, resolve, email: input.email });
+  const ctx = await emailJoinContextOn(c, input.flow, proof, { idToken: input.idToken, resolve });
   if (!ctx) return null;
   const { f, account, mfa, invitation } = ctx;
   const fail = async (error: string, status = 401) => {

@@ -1,5 +1,5 @@
 import { acceptInviteEmailCode, emailCodeViewOn } from "./invite-email-code";
-import { joinCompanyOn, inviteFlowSeconds, inviteJoinBranchOn, lineJoinEnabledOn, type JoinAccount, type JoinView } from "./invite-join";
+import { joinCompanyOn, inviteFlowSeconds, inviteJoinBranchOn, lineJoinEnabledOn, mintedWizardJoinOn, type JoinAccount, type JoinView } from "./invite-join";
 import { portalTenantPartyAllowedOn } from "../portal-tenant-gate";
 import { buildLiffFlowPath, type LiffMode } from "./liff-url";
 import { lineAuthorizationUrl } from "./oauth-authorize";
@@ -215,12 +215,14 @@ export async function verifyFlowOn(c: Client, f: LineFlow, idToken: string, reso
  f.verified_hash = hash;
  return hash;
 }
-export async function credentialsOn(c: Client, userId: string, input: AuthInput, requirePassword = true) {
+export async function credentialsOn(c: Client, userId: string, input: AuthInput, requirePassword = true, opts: { linkedLine?: boolean } = {}) {
  const account = (await c.query<Account>(`SELECT id,email,email_confirmed_at,
   encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,
   encrypted_password=crypt($2,encrypted_password) AS matches FROM auth.users WHERE id=$1 FOR UPDATE`, [userId, input.password ?? ""])).rows[0];
  const attempts = (await c.query("SELECT locked_until FROM auth_login_attempts WHERE email=(SELECT email FROM auth.users WHERE id=$1)", [userId])).rows[0];
- if (!account?.email_confirmed_at || mintedLoginEmail(account.email) || lockActive(attempts?.locked_until ?? null, new Date())
+ // Ron 12/06: a linked LINE identity is a valid sign-in on its own (any one or more of email+password, email code, LINE, Google).
+ const linkedMinted = opts.linkedLine && !requirePassword && mintedLoginEmail(account?.email ?? "");
+ if (!account || (!linkedMinted && (!account.email_confirmed_at || mintedLoginEmail(account.email))) || lockActive(attempts?.locked_until ?? null, new Date())
   || (requirePassword && (!account.has_password || !account.matches))) rejectLine(401, "reauth_required");
  const mfa = (await c.query("SELECT * FROM user_mfa WHERE user_id=$1 FOR UPDATE", [userId])).rows[0];
  const required = (await c.query(`SELECT EXISTS(SELECT 1 FROM org_members m JOIN organizations o ON o.id=m.org_id
@@ -378,7 +380,7 @@ export async function sessionFromFlowOn(c: Client, f: LineFlow, meta: RequestMet
  if (!ident || ident.status !== "linked" || ident.unlinked_at || !link) return { action: "account_required" as const };
  // B101-managed identities must use V-LINK only while B101 is enabled for their org; OFF they sign in here as ordinary linked vendors.
  if (f.persona === "vendor" && (await c.query("SELECT app.b101_identity_managed($1,$2) managed", [ident.id, brandV2Enabled()])).rows[0].managed) rejectLine(404, "not_found");
- await credentialsOn(c, ident.user_id, auth, false); // Required second factor also applies to LINE sign-in.
+ await credentialsOn(c, ident.user_id, auth, false, { linkedLine: true }); // Required second factor also applies to LINE sign-in.
  const token = await lineSessionOn(c, f, ident.user_id, ident.id, meta, auth.sessionToken);
  await c.query("UPDATE app.b033_line_flows SET consumed_at=now() WHERE id=$1", [f.id]);
  return { next: await consentNextOn(c, ident.user_id, f), token, orgId: f.org_id, persona: f.persona };
@@ -434,36 +436,45 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
    if (!contact) rejectLine(404, "not_found");
    // #324 rechecks after existing contact/invitation/flow locks and pins the party/flag for the write.
    if (f.persona === "tenant" && (!f.contact_id || !await portalTenantPartyAllowedOn(c, f.org_id, invitation!.lease_id, f.contact_id, true))) rejectLine(404, "not_found");
-   const pinnedEmail = portalShownEmail(contact.login_email, invitation!.email ?? contact.email);
-   const target = normalizeEmail(pinnedEmail || input.email || "");
-   if (!target || input.email && normalizeEmail(input.email) !== target) rejectLine(409, "account_mismatch");
    const joinEnabled = f.persona === "tenant" && await lineJoinEnabledOn(c, f.org_id);
    // PLT-59 AC8 (Design hub 09f2c220): only with the join flag ON do these refusals name the company; OFF keeps PR 1's account_mismatch.
    const refuseToCompany = async () => joinEnabled ? rejectLine(409, "contact_company", await joinCompanyOn(c, f.org_id)) : rejectLine(409, "account_mismatch");
-   if (mintedLoginEmail(target)) await refuseToCompany();
-   const account = (await c.query<Account & JoinAccount>(joinEnabled
-    ? "SELECT id,email,email_confirmed_at,encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at FROM auth.users WHERE lower(email)=lower($1) FOR UPDATE"
-    : "SELECT id,email,email_confirmed_at FROM auth.users WHERE lower(email)=lower($1) FOR UPDATE", [target])).rows[0];
-   const branch = joinEnabled ? await inviteJoinBranchOn(c, f, contact.user_id, account, pinnedEmail) : "existing";
-   joinedWithoutCredentials = branch !== "existing";
-   if (account) {
-    if (contact.user_id && contact.user_id !== account.id) await refuseToCompany();
-    if (branch === "existing") {
-     if (joinEnabled) rejectLine(401, "email_code_required");
-     await credentialsOn(c, account.id, input);
-    }
-    else if (branch === "same_line") await credentialsOn(c, account.id, input, false);
-    else await c.query("UPDATE auth.users SET email_confirmed_at=coalesce(email_confirmed_at,now()) WHERE id=$1", [account.id]);
-    userId = account.id;
+   if (joinEnabled && contact.user_id && mintedLoginEmail(contact.login_email ?? "")) {
+    if (!await mintedWizardJoinOn(c, f, contact.user_id, contact.login_email, true)) await refuseToCompany();
+    userId = contact.user_id;
+    joinedWithoutCredentials = true;
+    if (session && session.user_id !== userId) rejectLine(409, "account_mismatch");
+    // Already bound to this contact's wizard principal; no email or contact update.
    } else {
-    // A collected address requires prior Condola email verification; never trust the LINE email claim.
-    // A pinned invitation email is verified by possession of its existing invitation credential.
-    if (!pinnedEmail || contact.user_id || (branch !== "new" && !passwordAcceptable(input.password ?? ""))) rejectLine(401, "reauth_required");
-    userId = await provisionAcceptedLogin(c, { email: target, name: contact.display_name, phone: contact.phone_e164, password: branch === "new" ? null : input.password! });
-    if (!userId) rejectLine(409, "account_mismatch");
+    const pinnedEmail = portalShownEmail(contact.login_email, invitation!.email ?? contact.email);
+    const target = normalizeEmail(pinnedEmail || input.email || "");
+    if (joinEnabled && (mintedLoginEmail(target ?? "") || (!pinnedEmail && (mintedLoginEmail(invitation!.email ?? "") || mintedLoginEmail(contact.email ?? ""))))) await refuseToCompany();
+    if (!target || input.email && normalizeEmail(input.email) !== target) rejectLine(409, "account_mismatch");
+    if (mintedLoginEmail(target)) await refuseToCompany();
+    const account = (await c.query<Account & JoinAccount>(joinEnabled
+     ? "SELECT id,email,email_confirmed_at,encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at FROM auth.users WHERE lower(email)=lower($1) FOR UPDATE"
+     : "SELECT id,email,email_confirmed_at FROM auth.users WHERE lower(email)=lower($1) FOR UPDATE", [target])).rows[0];
+    const branch = joinEnabled ? await inviteJoinBranchOn(c, f, contact.user_id, account, pinnedEmail) : "existing";
+    joinedWithoutCredentials = branch !== "existing";
+    if (account) {
+     if (contact.user_id && contact.user_id !== account.id) await refuseToCompany();
+     if (branch === "existing") {
+      if (joinEnabled) rejectLine(401, "email_code_required");
+      await credentialsOn(c, account.id, input);
+     }
+     else if (branch === "same_line") await credentialsOn(c, account.id, input, false);
+     else await c.query("UPDATE auth.users SET email_confirmed_at=coalesce(email_confirmed_at,now()) WHERE id=$1", [account.id]);
+     userId = account.id;
+    } else {
+     // A collected address requires prior Condola email verification; never trust the LINE email claim.
+     // A pinned invitation email is verified by possession of its existing invitation credential.
+     if (!pinnedEmail || contact.user_id || (branch !== "new" && !passwordAcceptable(input.password ?? ""))) rejectLine(401, "reauth_required");
+     userId = await provisionAcceptedLogin(c, { email: target, name: contact.display_name, phone: contact.phone_e164, password: branch === "new" ? null : input.password! });
+     if (!userId) rejectLine(409, "account_mismatch");
+    }
+    if (session && session.user_id !== userId) rejectLine(409, "account_mismatch");
+    await c.query("UPDATE contacts SET user_id=$3 WHERE org_id=$1 AND id=$2 AND (user_id IS NULL OR user_id=$3)", [f.org_id, f.contact_id, userId]);
    }
-   if (session && session.user_id !== userId) rejectLine(409, "account_mismatch");
-   await c.query("UPDATE contacts SET user_id=$3 WHERE org_id=$1 AND id=$2 AND (user_id IS NULL OR user_id=$3)", [f.org_id, f.contact_id, userId]);
   }
   if (!userId) rejectLine(401, "reauth_required");
   return finishInviteLinkOn(c, f, userId, invitation, input.consentTextKey, meta, input.sessionToken, joinedWithoutCredentials);
@@ -507,9 +518,15 @@ export async function inviteJoinViewOn(c: Client, handle: string, proof: Browser
  const contact = (await c.query(`SELECT c.*,u.email AS login_email FROM contacts c LEFT JOIN auth.users u ON u.id=c.user_id
   WHERE c.org_id=$1 AND c.id=$2 AND c.archived_at IS NULL AND c.is_tenant FOR UPDATE OF c`, [f.org_id, f.contact_id])).rows[0];
  if (!contact || !await portalTenantPartyAllowedOn(c, f.org_id, invitation.lease_id, f.contact_id!, true)) rejectLine(404, "not_found");
+ if (mintedLoginEmail(contact.login_email ?? "")) {
+  if (!await mintedWizardJoinOn(c, f, contact.user_id, contact.login_email)) return { lineJoin: true, joinContactCompany: true };
+  const place = await inviteJoinPlaceOn(c, f, invitation.lease_id);
+  return { lineJoin: true, joinWithoutCredentials: true, ...(place ? { joinIdentity: place } : {}) };
+ }
  const pinned = portalShownEmail(contact.login_email, invitation.email ?? contact.email);
  const target = normalizeEmail(pinned || "");
- if (!target || mintedLoginEmail(target) || mintedLoginEmail(contact.login_email ?? "")) return { lineJoin: true, joinWithoutCredentials: false };
+ if (mintedLoginEmail(target ?? "") || (!pinned && (mintedLoginEmail(invitation.email ?? "") || mintedLoginEmail(contact.email ?? "")))) return { lineJoin: true, joinContactCompany: true };
+ if (!target) return { lineJoin: true, joinWithoutCredentials: false };
  const account = (await c.query<JoinAccount & Account>(`SELECT id,email,email_confirmed_at,encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at
   FROM auth.users WHERE lower(btrim(email))=lower($1) FOR UPDATE`, [target])).rows[0];
  if (contact.user_id && account?.id !== contact.user_id) return { lineJoin: true, joinContactCompany: true };
