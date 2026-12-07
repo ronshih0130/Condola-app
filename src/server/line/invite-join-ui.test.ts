@@ -105,3 +105,24 @@ test("PLT-59 AC7: tenant home renders the approved joined message only for its a
   assert.ok(html.includes("首頁"));
  }
 });
+
+test("PLT-59 AC8 legacy invitation shows G3 via textContent, otherwise generic", async () => {
+ const { lineTenantCopy } = await import("../../i18n/line-tenant");
+ for (const [error, expected] of [
+  [{ error: "contact_company", company: "<b>公司" }, "請聯絡<b>公司。"],
+  [{ error: "contact_company" }, "請重新登入或開啟邀請。"],
+  [{ error: "account_mismatch", company: "<b>" }, "請重新登入或開啟邀請。"],
+ ] as const) {
+  const status = { hidden: true, textContent: "", dataset: lineTenantCopy("zh-TW") };
+  const form = { elements: { consent: { checked: true } }, onsubmit: undefined as undefined | ((event: { preventDefault(): void }) => Promise<void>) };
+  const nodes: Record<string, unknown> = {
+   "line-bootstrap": { textContent: JSON.stringify({ persona: "tenant", purpose: "invite", verified: true, flow: "opaque", csrf: "proof" }) },
+   "line-confirm": form, "line-submit": { disabled: false }, "line-status": status,
+  };
+  await runInNewContext(script, { document: { getElementById: (id: string) => nodes[id] }, window: {},
+   location: { assign() { assert.fail("unexpected navigation"); } }, fetch: async () => ({ ok: false, json: async () => error }) });
+  await form.onsubmit!({ preventDefault() {} });
+  assert.equal(status.textContent, expected);
+  assert.equal(status.hidden, false);
+ }
+});

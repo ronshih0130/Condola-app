@@ -987,6 +987,73 @@ BEGIN
   END LOOP;
  END LOOP;
 END $b094_renewal$;
+-- J3 step 2 S2a: only the issue command may be called by service_role; receipts and helpers stay private.
+DO $j32_full_bill_issue$
+DECLARE signature text; fn record; role_name text; priv text; tbl text;
+BEGIN
+ FOREACH signature IN ARRAY ARRAY[
+  'app.j32_issue_append_only()',
+  'app.j32_issue_result(text,uuid,uuid,uuid,text,bigint,boolean)',
+  'app.j32_issue_authority(uuid,uuid,text,uuid)',
+  'app.j32_issue_flags_on(uuid)',
+  'app.j32_full_bill_issue(uuid,uuid,text,uuid,uuid,uuid,date,text)'
+ ] LOOP
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
+  IF NOT fn.prosecdef OR fn.proowner<>'postgres'::regrole
+   OR fn.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
+   OR has_function_privilege('anon',fn.oid,'EXECUTE')
+   OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
+   OR has_function_privilege('service_role',fn.oid,'EXECUTE') <> (signature LIKE 'app.j32_full_bill_issue%')
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a
+     WHERE a.grantee=0 AND a.privilege_type='EXECUTE') THEN
+   RAISE EXCEPTION 'J3.2 S2a function ACL/config mismatch: %',signature;
+  END IF;
+ END LOOP;
+ FOREACH tbl IN ARRAY ARRAY['app.j32_full_bill_occurrences','app.j32_full_bill_commands'] LOOP
+  IF NOT EXISTS(SELECT 1 FROM pg_class WHERE oid=tbl::regclass AND relrowsecurity) THEN
+   RAISE EXCEPTION 'J3.2 S2a RLS missing: %',tbl;
+  END IF;
+  FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+   FOREACH priv IN ARRAY ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER'] LOOP
+    IF has_table_privilege(role_name,tbl,priv) THEN
+     RAISE EXCEPTION 'J3.2 S2a grant: % % %',tbl,role_name,priv;
+    END IF;
+   END LOOP;
+  END LOOP;
+ END LOOP;
+END $j32_full_bill_issue$;
+-- J3 step 2 S2b: only the registration gateway may be called by service_role; withdrawals and helpers stay private.
+DO $j32_electricity_registration$
+DECLARE signature text; fn record; role_name text; priv text;
+BEGIN
+ FOREACH signature IN ARRAY ARRAY[
+  'app.j32_withdrawal_append_only()',
+  'app.j32_registration_append_only()',
+  'app.j32_electricity_withdraw(uuid,text,uuid)',
+  'app.j32_electricity_sync(uuid,uuid,text,uuid,uuid,text)'
+ ] LOOP
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
+  IF NOT fn.prosecdef OR fn.proowner<>'postgres'::regrole
+   OR fn.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
+   OR has_function_privilege('anon',fn.oid,'EXECUTE')
+   OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
+   OR has_function_privilege('service_role',fn.oid,'EXECUTE') <> (signature LIKE 'app.j32_electricity_sync%')
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a
+     WHERE a.grantee=0 AND a.privilege_type='EXECUTE') THEN
+   RAISE EXCEPTION 'J3.2 S2b function ACL/config mismatch: %',signature;
+  END IF;
+ END LOOP;
+ IF NOT EXISTS(SELECT 1 FROM pg_class WHERE oid='app.j32_electricity_withdrawals'::regclass AND relrowsecurity) THEN
+  RAISE EXCEPTION 'J3.2 S2b withdrawal RLS missing';
+ END IF;
+ FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+  FOREACH priv IN ARRAY ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER'] LOOP
+   IF has_table_privilege(role_name,'app.j32_electricity_withdrawals',priv) THEN
+    RAISE EXCEPTION 'J3.2 S2b withdrawal grant: % %',role_name,priv;
+   END IF;
+  END LOOP;
+ END LOOP;
+END $j32_electricity_registration$;
 -- B-109b service-only functions: the pure split helper (IMMUTABLE) and the run config gateway (VOLATILE); the
 -- replaced app.b109_shared_meter_split keeps the B-109 probe above.
 DO $b109b_functions$

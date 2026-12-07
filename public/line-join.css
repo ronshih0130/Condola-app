@@ -96,3 +96,9 @@ body:has(.plt59-join){background:#F6F3EE}
 .plt59-join form{margin:0;gap:16px}
 .plt59-join .plt59-note{margin:0}
 .plt59-join button{margin:0}
+
+.plt59-join .plt59-text{background:transparent;color:var(--c-primary);text-decoration:underline}
+.plt59-join .plt59-error{color:var(--c-danger);margin:0}
+.plt59-join input:not([type=checkbox]){display:block;width:100%;box-sizing:border-box;min-height:40px;border:1px solid var(--c-border-strong);border-radius:var(--r-sm);padding:8px 12px;font:inherit;background:var(--c-surface);color:var(--c-text)}
+.plt59-join [hidden]{display:none!important}
+.plt59-join button:disabled{opacity:.5;cursor:default}

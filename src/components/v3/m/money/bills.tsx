@@ -1,32 +1,69 @@
-import React from "react";
+"use client";
+
+import React, { useActionState } from "react";
 import Link from "next/link";
+import { unstable_rethrow } from "next/navigation";
 import type { Locale } from "../../../../i18n";
 import { brandV3NavigationCopy } from "../../../../i18n/lanes/brand-v3";
 import { fill, mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
 import { monthlyRentCopy } from "../../../../i18n/monthly-rent-preview";
 import type { BillLease, BillTotals, BillsView } from "../../../../server/b169-bills";
 import { moneyLabel } from "../../../../server/format";
-import { moneyHref } from "../../../../server/money-page";
-import { displaySampleName } from "../../../../server/sandbox-data";
+import { billsHref } from "../../../../server/b169-paths";
+import { displaySampleName } from "@/sample-name";
 import { ManagerStatusTag } from "../status-tag";
 import { EmptyIllustration } from "../../../empty-illustration";
+
+type BillsAction = (formData: FormData) => void | Promise<BillsView | null | void>;
+
+/** An unacknowledged submission keeps the previous preview and the original retry digests (MGT-169-AC7). */
+export function failedBillsView(previous: BillsView | null, formData: FormData): BillsView | null {
+  if (!previous) return null;
+  const retryable = new Set(previous.entries.map(entry => entry.split(":")[0]));
+  const submitted = new Map<string, string>();
+  for (const entry of formData.getAll("lease").slice(0, 2000)) {
+    if (typeof entry !== "string" || !/^([0-9a-f-]{36}):([0-9a-f]{64})$/.test(entry)) continue;
+    const leaseId = entry.split(":")[0];
+    if (retryable.has(leaseId) && !submitted.has(leaseId)) submitted.set(leaseId, entry);
+  }
+  if (submitted.size === 0) return previous;
+  return { ...previous, mode: "part",
+    entries: previous.entries.map(entry => submitted.get(entry.split(":")[0]) ?? entry),
+    failures: [...new Set([...previous.failures, ...submitted.keys()])],
+    conflicts: previous.conflicts.filter(leaseId => !submitted.has(leaseId)),
+  };
+}
+
+export async function submitBillsView(previous: BillsView | null, formData: FormData, action: BillsAction): Promise<BillsView | null> {
+  try {
+    const result = await action(formData);
+    return result === undefined ? previous : result;
+  } catch (error) {
+    unstable_rethrow(error);
+    return failedBillsView(previous, formData);
+  }
+}
 
 /**
  * R1-BILL, rent only for the J3 pilot (MGT-169-AC6/AC7; R35-BILL-RENT, R35-BILL-DONE, R35-BILL-PART). Columns 物件・租客,
  * 租金 and 合計 only: 電費 and 其他 are not columns at all (never an empty —). The lead keeps R1-BILL's form with 尚未 and
  * adds the rent-only line. Result states:
  *  - all generated: the lead with the total and the outline money-area button (toMoney) to this month; no solid button;
- *  - some not generated: the lead and 「請查看原因後再試一次。」; each such row has the danger tag 「未產生」 and the existing
- *    message for its cause; the total row 「{n} 份已產生」 counts generated bills only; the only solid button is 「再試一次」,
- *    which sends only the leases that can still be generated.
+ *  - some not generated: the part lead and generated-only total; Design hub #332 reserves the danger tag, failure
+ *    reason, part hint and retry button for failed attempts in this visit. Other ready rows show preview amounts;
+ *    either button sends only the leases that can still be generated.
  * The solid button exists only while monthly_rent_posting is ON too (posting); otherwise the page is a preview.
  */
-export function BillsPage({ view, locale, posting, action, addLease = false }: {
-  view: BillsView; locale: Locale; posting: boolean; action: (formData: FormData) => void | Promise<void>;
+export function BillsPage({ view: initialView, locale, posting, action, addLease = false }: {
+  view: BillsView; locale: Locale; posting: boolean; action: BillsAction;
   /** R1-BILL empty frame: 「補上租約」 for admins only (Ron 2026-11-30). */
   addLease?: boolean;
 }) {
+  const [view, submit, pending] = useActionState(
+    (previous: BillsView | null, formData: FormData) => submitBillsView(previous, formData, action), initialView);
+  if (!view) return <BillsFailed locale={locale} retryHref={billsHref(initialView.month)} reload />;
   const c = mgt169Copy(locale), reasons = monthlyRentCopy(locale).reasons;
+  const hasFailures = view.failures.length > 0;
   const month = Number(view.month.slice(5));
   const title = <div className="v3-money-title"><span>{brandV3NavigationCopy(locale).money} › {c.billsTitle}</span></div>;
   // R1-BILL empty frame (no active lease): illustration, the sentence and 「補上租約」 for admins; never NT$0 or 0 份租約.
@@ -48,14 +85,14 @@ export function BillsPage({ view, locale, posting, action, addLease = false }: {
     : view.mode === "preview" ? fill(c.previewLead, { month, n: view.ready.count, amount: amount(view.ready) })
     : view.mode === "done" ? fill(c.doneLead, { month, n: view.generated.count, amount: amount(view.generated) })
     : fill(c.partLead, { month, n: view.generated.count, k: view.missing });
-  const form = (label: string) => posting && view.entries.length > 0 ? <form action={action} className="v3-r169-generate">
+  const form = (label: string) => posting && view.entries.length > 0 ? <form action={submit} className="v3-r169-generate">
     <input type="hidden" name="month" value={view.month} />
     {view.entries.map(entry => <input key={entry} type="hidden" name="lease" value={entry} />)}
-    <button type="submit" className="btn pri" data-testid="bills-generate">{label}</button>
+    <button type="submit" className="btn pri" disabled={pending} data-testid="bills-generate">{label}</button>
   </form> : null;
   const primary = view.mode === "preview" ? form(fill(c.generate, { month }))
-    : view.mode === "done" ? <Link className="btn o" href={moneyHref(view.month, "all")} data-testid="bills-to-money">{c.toMoney}</Link>
-    : view.mode === "part" ? form(c.retry) : null;
+    : view.mode === "done" ? <Link className="btn o" href={`/m/payments?month=${encodeURIComponent(view.month)}&tab=all`} data-testid="bills-to-money">{c.toMoney}</Link>
+    : view.mode === "part" ? form(hasFailures ? c.retry : fill(c.generate, { month })) : null;
   // Ron 2026-11-30: a lease that could be generated and was not says why: 「狀態已變更，請重新整理。」 after
   // rejected_conflict, else 「沒有存成功，請再試一次。」 (rejected_disabled, an unexpected error, or no answer).
   const failure = (row: BillLease) => view.conflicts.includes(row.leaseId) ? c.conflict : c.saveFailed;
@@ -63,7 +100,7 @@ export function BillsPage({ view, locale, posting, action, addLease = false }: {
     {title}
     <header className="v3-money-lead v3-r169-lead">
       <div><h1 data-testid="bills-lead">{lead}</h1>
-        {view.mode === "preview" ? <p data-testid="bills-rent-only">{c.rentOnly}</p> : view.mode === "part" ? <p data-testid="bills-part-hint">{c.partHint}</p> : null}</div>
+        {view.mode === "preview" ? <p data-testid="bills-rent-only">{c.rentOnly}</p> : hasFailures ? <p data-testid="bills-part-hint">{c.partHint}</p> : null}</div>
       {primary}
     </header>
     <section className="card v3-money-card">
@@ -73,14 +110,14 @@ export function BillsPage({ view, locale, posting, action, addLease = false }: {
           {view.rows.map(row => {
             // A lease the pilot cannot bill: its B-008 reason and 「—」, never counted, never 「未產生」.
             const refused = row.state === "unsupported";
-            const missing = view.mode === "part" && row.state === "ready";
+            const failed = view.failures.includes(row.leaseId);
             return <tr key={row.leaseId} data-testid="bills-row" data-state={row.state}>
               <td><strong>{displaySampleName(row.place)}</strong>{row.tenant && <span className="v3-money-sub">{displaySampleName(row.tenant)}</span>}
-                {missing && <span className="v3-r169-tag"><ManagerStatusTag status="未產生" data-testid="bills-not-generated">{c.notGenerated}</ManagerStatusTag></span>}
-                {missing && <span className="v3-money-sub" data-testid="bills-reason">{failure(row)}</span>}
+                {failed && <span className="v3-r169-tag"><ManagerStatusTag status="未產生" data-testid="bills-not-generated">{c.notGenerated}</ManagerStatusTag></span>}
+                {failed && <span className="v3-money-sub" data-testid="bills-reason">{failure(row)}</span>}
                 {refused && row.reason && <span className="v3-money-sub" data-testid="bills-reason">{reasons[row.reason]}</span>}</td>
               <td data-label={c.rent} className="v3-money-amount">{refused ? "—" : money(row)}</td>
-              <td data-label={c.total} className="v3-money-amount">{refused || missing ? "—" : money(row)}</td>
+              <td data-label={c.total} className="v3-money-amount">{refused || failed ? "—" : money(row)}</td>
             </tr>;
           })}
         </tbody>
@@ -102,10 +139,10 @@ export function BillsLoading({ label }: { label: string }) {
 }
 
 /** MGT-169-AC8: a read failure is 「目前無法載入，請再試一次。」 with 「再試一次」 (the same address). */
-export function BillsFailed({ locale, retryHref }: { locale: Locale; retryHref: string }) {
+export function BillsFailed({ locale, retryHref, reload = false }: { locale: Locale; retryHref: string; reload?: boolean }) {
   const c = mgt169Copy(locale);
   return <div className="v3-money v3-r169-bills" data-testid="bills-failed">
     <div className="v3-money-title"><span>{brandV3NavigationCopy(locale).money} › {c.billsTitle}</span></div>
-    <section className="card v3-money-notice" role="alert"><p>{c.readFailed}</p><Link className="btn o" href={retryHref}>{c.retry}</Link></section>
+    <section className="card v3-money-notice" role="alert"><p>{c.readFailed}</p>{reload ? <a className="btn o" href={retryHref}>{c.retry}</a> : <Link className="btn o" href={retryHref}>{c.retry}</Link>}</section>
   </div>;
 }

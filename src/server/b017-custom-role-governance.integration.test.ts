@@ -1,4 +1,5 @@
 import * as React from "react";
+import { DAILY_OPS_FLAG_SQL } from "./b057-daily-ops-flags";
 import { withB078BankBoardSql } from "./b078-cash-candidates";
 import { POST as flowPOST } from "@/app/api/flows/[action]/route";
 import { readHandover } from "./handover";
@@ -504,6 +505,20 @@ function withB010PostLockFlagRecheck(baseline: {result: unknown; trace: unknown[
   return {...baseline,trace};
 }
 
+// J3 step 2 S2c (MGT-169-AC6 amended Q6/Q7): writeMonthlyRent also refuses while full_bill_v1 is ON. Right after each
+// monthly_rent_posting read (before and after the monthly-rent lock) it reads full_bill_v1 with the strict daily-ops
+// predicate. Insert exactly those reads; every other statement, parameter and result must still match 80b0d6a.
+function withS2cFullBillCheck(baseline: {result: unknown; trace: unknown[]; connections: number}) {
+  const posting="SELECT (SELECT value FROM platform_settings WHERE key='monthly_rent_posting') AS value, feature_flags FROM organizations WHERE id=$1";
+  const trace: unknown[]=[];
+  for (const entry of baseline.trace) {
+    trace.push(entry);
+    const row=entry as unknown[];
+    if (row[0]===posting) trace.push([DAILY_OPS_FLAG_SQL,[(row[1] as unknown[])[0],"full_bill_v1"]]);
+  }
+  return {...baseline,trace};
+}
+
 // B-078 CEO ruling 2026-11-21 (a): bankBoard's payment list and suggestions exclude cash. Insert exactly those two
 // clauses into the 80b0d6a bankBoard capture; every other statement, parameter and result must still match.
 function withB078CashExclusion(baseline: {result: unknown; trace: unknown[]; connections: number}) {
@@ -555,7 +570,7 @@ test("complete OFF session and member request SQL/parameters/results match 80b0d
     // never taken and the traces stay identical.
     const currentRent=await capture(()=>writeMonthlyRent(admin,invalid));
     const baselineRent=await capture(()=>oldWriter.writeMonthlyRent(admin,invalid));
-    assert.deepEqual(currentRent,withB010PostLockFlagRecheck(baselineRent));
+    assert.deepEqual(currentRent,withS2cFullBillCheck(withB010PostLockFlagRecheck(baselineRent)));
     assert.deepEqual(await capture(()=>bankBoard(admin)),withB078CashExclusion(await capture(()=>oldBank.bankBoard(admin))));
     const sandboxLoad={seedSample:false,session:{...admin,environment:"sandbox" as const,needsSandbox:true,consent:buildStoredConsent("signup")}};
     await completeSession(sandboxLoad); // Provision once; compare the same complete request next.
