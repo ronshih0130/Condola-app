@@ -2904,7 +2904,8 @@ test("MGT-170 C5 actual route and adapter: full-bill OFF and P-MNT refusal",asyn
  const {r3moAction}=await import("./b011-r3mo");
  const perms=await import("./perms");
  for(const [role,fullBill,query,expected,bodyReads] of [
-  ["admin",false,true,404,0],["admin",false,false,404,1],["maintenance",true,true,403,0],
+  ["admin",false,true,404,0],["admin",false,false,404,1],["maintenance",true,true,403,0],["maintenance",false,true,404,0],
+  ["accountant",true,true,403,0],["accountant",true,false,403,1],["maintenance",true,false,403,0],["maintenance",false,false,403,0],
  ] as const){
   const session={orgId:ORG,liveOrgId:ORG,userId:ORG,sessionId:ORG,role,kind:"staff",environment:"live",locale:"zh-TW",calendar:"gregorian",leaseId:null,name:"",email:""} as const;
   let reads=0;
@@ -2927,21 +2928,23 @@ test("MGT-170 C3 electricity registration page renders the deducted status from 
  const {makeT}=await import("../i18n");
  const format=await import("./format");
  const money=await import("./money");
- for(const deductedFromDeposit of [true,false]){
+ for(const status of ["posted","approved"] as const)for(const deductedFromDeposit of [true,false]){
   const noop=()=>null;
-  const detail={run:{id:ORG,unit_id:ORG,property_id:ORG,property_name:"A",unit_label:"A",currency:"TWD",status:"posted",period_start:"2030-11-01",period_end:"2030-11-30"},correctionSpaces:[],correctionAvailable:false,
+  const detail={run:{id:ORG,unit_id:ORG,property_id:ORG,property_name:"A",unit_label:"A",currency:"TWD",status,period_start:"2030-11-01",period_end:"2030-11-30"},correctionSpaces:[],correctionAvailable:false,
    lines:[{id:ORG,bearer:"tenant",tenant:"Synthetic Tenant",description:"電費",amount:"861",deductedFromDeposit}],adjustments:{publicKwhMilli:0,billGapWarn:false,publicAmountMinor:0,billGapMinor:0,remainderMinor:0}};
   const mod=compile(read("src/app/m/rent/utilities/page.tsx"),{
    "@/components/management-empty-state":{ManagementEmptyState:noop}, "@/server/consent-gate":{requireCurrentConsent:async()=>null},
-   "next/link":{default:noop},"next/server":{connection:async()=>{}},
+   "next/link":{default:({children}:{children:React.ReactNode})=><span>{children}</span>},"next/server":{connection:async()=>{}},
    "@/i18n/lanes/brand-v3-j32":{j32Copy},"@/i18n":{makeT},"@/i18n/record-archive":{archiveCopy:()=>({})},
    "@/components/ui":{ErrorBanner:noop,PageHeader:noop},"@/server/actions":{actionPrepareUtility:noop,actionVoidUtility:noop},
-   "@/server/brand-v2":{brandV2EnabledForOrg:async()=>true},"@/components/utility-confirm":{PendingSubmit:noop,UtilityConfirmForm:noop},
+   "@/server/brand-v2":{brandV2EnabledForOrg:async()=>true},"@/components/utility-confirm":{PendingSubmit:noop,UtilityConfirmForm:()=><span data-testid="synthetic-confirm"/>},
    "@/components/utility-unit-select":{UtilityUnitSelect:noop},"@/server/format":format,"@/server/money":money,
    "@/server/perms":{can:()=>true},"@/server/session":{getSession:async()=>({orgId:ORG,locale:"zh-TW"})},
-   "@/server/utility-posting":{listUtilityBoard:async()=>({spaces:[],runs:[],page:1,runPage:1,hasMore:false,runHasMore:false}),utilityRunDetail:async()=>detail},
+   "@/server/utility-posting":{listUtilityBoard:async()=>({spaces:[],runs:status==="approved"?[{...detail.run,property_name:"Synthetic board"}]:[],page:1,runPage:1,hasMore:false,runHasMore:false}),utilityRunDetail:async()=>detail},
   });
   const jsx=await (mod.default as (p:unknown)=>Promise<React.ReactElement>)({searchParams:Promise.resolve({run:ORG,month:"2030-11"})});
   const html=renderToStaticMarkup(jsx);assert.match(html,/data-testid="utility-share"/);assert.equal(html.includes("已用押金扣抵"),deductedFromDeposit);
+  assert.equal(html.includes("Synthetic board"),status==="approved");
+  assert.equal(html.includes('data-testid="synthetic-confirm"'),status==="approved");
  }
 });

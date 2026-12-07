@@ -135,7 +135,8 @@ test.beforeEach(async()=>{
 });
 test.afterEach(async()=>{await h?.cleanup();});
 test("MGT-170 activation: strict effective transitions, global allowlist, multi-row statement, readiness false",async()=>{
- await setFullBillReadinessForTest(h.db,false);
+ // Spec-Change: MGT-170 ships readiness true; override it false here but keep bill 看紀錄 (hub #336) at its shipped state.
+ await setFullBillReadinessForTest(h.db,false,{billAudit:true});
  assert.equal((await h.db.query("SELECT app.j32_mgt170_ready() ready")).rows[0].ready,false);
  await h.fixture(); // explicit active lease with no property override or primary owner
  await global("full_bill_v1",true);

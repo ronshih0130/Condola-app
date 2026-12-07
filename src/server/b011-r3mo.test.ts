@@ -152,6 +152,8 @@ test('MGT-170 projection requires precise money, dates, state and registration i
  const {projectPostLeaseElectricity}=await import('./b011-r3mo-projection');
  const row={registrationId:id,periodStart:'2026-12-01',periodEnd:'2026-12-20',amountMinor:'861',currency:'TWD',kwh:'210',rateMinor:'4.1',shared:false,state:'unbilled'};
  assert.deepEqual(projectPostLeaseElectricity([row]),[row]);
+ const shared={...row,shared:true,kwh:null,rateMinor:null};
+ assert.deepEqual(projectPostLeaseElectricity([shared]),[shared]);
  for(const bad of [{amountMinor:861},{state:'unknown'},{registrationId:'bad'},{periodEnd:'bad'},{shared:'false'},{rateMinor:4.1}])
   assert.throws(()=>projectPostLeaseElectricity([{...row,...bad}]));
 });

@@ -1,4 +1,4 @@
-# MGT-170 English drafts — pending Design approval (not runtime copy)
+# MGT-170 English drafts — pending Design approval (R3MO drafts, not runtime copy)
 
 ```ts
 {
@@ -9,3 +9,5 @@
  electricityAdded: 'Added to deductions', electricityDeducted: 'Deducted from security deposit',
 }
 ```
+
+The equivalent `deducted_from_deposit` English string lives in the runtime j32 lane (`src/i18n/lanes/brand-v3-j32.ts`) under that lane’s dev-drafted, unreviewed English-copy rule.

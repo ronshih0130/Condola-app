@@ -398,6 +398,8 @@ test('MGT-170 Round 37 card: four states, exact copy, and omitted card',()=>{
    assert.doesNotMatch(html,/結算已送出，請按「更正」加入扣款。/);
   }
   assert.doesNotMatch(render({...fixture,canEditTerms:false,postLeaseElectricity:[{...base,state:'unbilled'}]}),/>從押金扣<\/button>/);
+  const shared=render({...fixture,postLeaseElectricity:[{...base,shared:true,state:'unbilled'}]});
+  assert.match(shared,/NT\$861・分攤/);assert.doesNotMatch(shared,/210 度 ×/);
   for(const state of ['unbilled','added','sent_locked','deducted'] as const){
    const html=render({...fixture,postLeaseElectricity:[{...base,state}],...(['sent_locked','deducted'].includes(state)?{draftVersion:null,sentVersion:1}:{})});
    assert.match(html,/尚未列入帳單的電費/);

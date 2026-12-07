@@ -53,6 +53,6 @@ export async function reconcileUnbilledElectricityForTest(db: Client, orgId: str
   await db.query(`SELECT app.j32_electricity_withdraw(g.id,'released',$2)
     FROM app.j32_electricity_registrations g WHERE g.org_id=$1
     AND NOT EXISTS (SELECT 1 FROM invoice_lines il WHERE il.org_id=g.org_id AND il.allocation_line_id=g.allocation_line_id)
-    AND NOT app.j32_electricity_deducted(g.org_id,g.id)
+    AND NOT app.j32_allocation_deducted(g.org_id,g.allocation_line_id)
     AND NOT EXISTS (SELECT 1 FROM app.j32_electricity_withdrawals w WHERE w.org_id=g.org_id AND w.registration_id=g.id)`, [orgId, actor]);
 }

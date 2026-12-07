@@ -92,17 +92,21 @@ export async function r3moAction(input: Session, readInput: () => Promise<R3moCo
  if (!await r3moEnabled(input, deps)) return failure('disabled');
  try {
   let s = await admission(input);
+  if (route === 'addElectricity') {
+   s = await guardEffectiveSession(s, 'leases.edit');
+   assertPerm(s, 'leases.edit');
+  }
   const command = await readInput(), g = deps.gateways ?? {};
   if (!command || typeof command !== 'object') return failure('invalid');
   // Legacy body-only requests cannot be recognized before decoding; refuse them as OFF when the flag is off.
   if (command.action==='addElectricity' && route!=='addElectricity' && !await fullBillEnabledForOrg(s.orgId,deps.fullBill)) return failure('disabled');
-  if ((command.action==='addElectricity') !== (route==='addElectricity')) return failure('invalid');
   // 1124b #320 「Split by duty」: actions that change settlement terms also need leases.edit; money actions
   // (refund, topup, prepareRefundProof) stay pay.record; the picker keeps its own admission.
   if (TERMS_ACTIONS.has(command.action)) {
    s = await guardEffectiveSession(s, 'leases.edit');
    assertPerm(s, 'leases.edit');
   }
+  if ((command.action==='addElectricity') !== (route==='addElectricity')) return failure('invalid');
   if (command.action === 'saveDraft') {
    if (!Array.isArray(command.lines) || command.lines.length === 0 || command.lines.length > 100) return failure('invalid');
    // Caller retains each original requestId and expectedRevision on retry. Once saved, carry the returned

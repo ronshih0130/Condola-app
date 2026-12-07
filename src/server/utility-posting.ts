@@ -898,7 +898,8 @@ export async function confirmUtilityRun(session: Session, runId: string) {
     const priorStatus = run.status;
     // Q7: with full_bill_v1 ON the tenant lines are registered for the complete monthly bill, not invoiced here.
     const fullBill = await syncElectricityRegistrations(client, session, runId, "confirm");
-    // OFF: lines a complete bill already billed (registered while ON) are frozen and left out of the legacy loop.
+    // OFF: complete-bill lines and all equivalent-period deposit-settled allocations are frozen.
+    // Sync holds the unit settlement lock through posting; these lines produce zero additional charges.
     const frozen = new Set(fullBill.status === "off" ? fullBill.frozen : []);
     await client.query(`SELECT set_config('app.change_reason', '確認登記電費', true)`);
     const lines = await many<PostedLine>(client, `${POSTED_LINE_SQL} WHERE l.run_id = $1 ORDER BY l.id`, [runId]);

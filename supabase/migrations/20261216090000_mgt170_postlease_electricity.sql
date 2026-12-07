@@ -46,6 +46,8 @@ $$;
 REVOKE ALL ON FUNCTION app.j32_registration_current(app.j32_electricity_registrations) FROM PUBLIC,anon,authenticated,service_role;
 
 -- A physical target's exact registered period cannot be billed twice across successive leases.
+-- Lease targets determine overlap: a whole-unit lease covers every room in that unit;
+-- two room leases overlap only when they target the same room.
 CREATE FUNCTION app.j32_same_electricity_period(g app.j32_electricity_registrations,p_allocation uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  SELECT g.allocation_line_id=p_allocation OR EXISTS (
@@ -55,7 +57,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
   JOIN public.leases next ON next.org_id=al.org_id AND next.id=al.lease_id
   JOIN public.leases old ON old.org_id=next.org_id AND old.id=g.lease_id
   WHERE al.org_id=g.org_id AND al.id=p_allocation AND next.id<>old.id
-   AND next.unit_id=old.unit_id AND (next.target_room_id=old.target_room_id OR next.target_room_id IS NULL OR old.target_room_id IS NULL)
+   AND next.unit_id=old.unit_id AND (next.target_room_id=old.target_room_id OR next.target_unit_id IS NOT NULL OR old.target_unit_id IS NOT NULL)
    AND m.utility='electricity' AND ru.period_start=g.period_start AND ru.period_end=g.period_end
  )
 $$;
@@ -84,7 +86,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  AND NOT EXISTS (SELECT 1 FROM public.invoice_lines il WHERE il.org_id=g.org_id
   AND il.allocation_line_id IS NOT NULL AND app.j32_same_electricity_period(g,il.allocation_line_id))
  AND NOT EXISTS (SELECT 1 FROM public.leases old JOIN public.leases next ON next.org_id=old.org_id
-  AND next.unit_id=old.unit_id AND (next.target_room_id=old.target_room_id OR next.target_room_id IS NULL OR old.target_room_id IS NULL)
+  AND next.unit_id=old.unit_id AND (next.target_room_id=old.target_room_id OR next.target_unit_id IS NOT NULL OR old.target_unit_id IS NOT NULL)
   WHERE old.org_id=g.org_id AND old.id=g.lease_id AND next.id<>old.id
    AND next.status::text IN ('active','ended','terminated','pending_signature')
    AND next.start_date>=old.start_date AND next.start_date BETWEEN g.period_start AND g.period_end)
@@ -102,11 +104,38 @@ BEGIN
   RAISE EXCEPTION 'errors.forbidden' USING ERRCODE='42501';
  END IF;
  PERFORM public.b017_authorize(p_org,actor,p_session,'stmt.view',false);
- RETURN ARRAY(SELECT g.allocation_line_id FROM app.j32_electricity_registrations g
-  WHERE g.org_id=p_org AND g.run_id=p_run AND app.j32_electricity_deducted(p_org,g.id) ORDER BY g.allocation_line_id);
+ RETURN ARRAY(SELECT al.id FROM public.utility_allocation_lines al
+  WHERE al.org_id=p_org AND al.run_id=p_run AND app.j32_allocation_deducted(p_org,al.id) ORDER BY al.id);
 END $$;
 REVOKE ALL ON FUNCTION app.j32_deducted_allocations(uuid,uuid,text,uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.j32_deducted_allocations(uuid,uuid,text,uuid,uuid) TO service_role;
+
+-- First invoice preview/issuance already authorizes the lease and reads candidates in its
+-- own transaction. This service-only filter returns at most one of those candidate IDs;
+-- it exposes no prior settlement identity or amount and never broadens the caller's candidates.
+CREATE FUNCTION app.j32_move_in_allocation(p_org uuid,p_lease uuid,p_candidates uuid[],p_lock boolean) RETURNS uuid
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE run_id uuid; chosen uuid;
+BEGIN
+ IF p_lock THEN
+  -- Same run-then-unit order as complete bill, settlement send and utility posting.
+  FOR run_id IN SELECT DISTINCT al.run_id FROM public.utility_allocation_lines al
+    WHERE al.org_id=p_org AND al.lease_id=p_lease AND al.id=ANY(p_candidates) ORDER BY al.run_id LOOP
+   PERFORM pg_advisory_xact_lock(hashtext('utility-post:'||run_id::text));
+  END LOOP;
+  PERFORM pg_advisory_xact_lock(hashtext('utility-deposit-unit:'||l.unit_id::text))
+   FROM public.leases l WHERE l.org_id=p_org AND l.id=p_lease;
+ END IF;
+ SELECT al.id INTO chosen FROM public.utility_allocation_lines al
+  WHERE al.org_id=p_org AND al.lease_id=p_lease AND al.id=ANY(p_candidates)
+   AND al.amount_minor>0 AND al.posted_invoice_line_id IS NULL
+   AND NOT EXISTS(SELECT 1 FROM public.invoice_lines il WHERE il.org_id=p_org AND il.allocation_line_id=al.id)
+   AND NOT app.j32_allocation_deducted(p_org,al.id)
+  ORDER BY al.amount_minor DESC,al.id LIMIT 1;
+ RETURN chosen;
+END $$;
+REVOKE ALL ON FUNCTION app.j32_move_in_allocation(uuid,uuid,uuid[],boolean) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION app.j32_move_in_allocation(uuid,uuid,uuid[],boolean) TO service_role;
 
 -- Same end evidence as the planner. A planned move-out alone does not establish actual departure for an active lease.
 CREATE FUNCTION app.j32_postlease_end(p_org uuid,p_lease uuid,p_today date) RETURNS date
@@ -561,13 +590,13 @@ BEGIN
       -- Preserve unresolved registrations after occupancy ends, but never invoice them here.
       IF NOT EXISTS (SELECT 1 FROM app.j32_electricity_registrations g
         WHERE g.org_id = p_org AND g.lease_id = p_lease AND g.period_end < p_month
-          AND (app.j32_registration_unbilled(g) OR app.j32_electricity_deducted(g.org_id,g.id))) THEN RETURN NULL; END IF;
+          AND (app.j32_registration_unbilled(g) OR app.j32_allocation_deducted(g.org_id,g.allocation_line_id))) THEN RETURN NULL; END IF;
       v_reason := CASE WHEN EXISTS (SELECT 1 FROM app.j32_electricity_registrations g WHERE g.org_id=p_org AND g.lease_id=p_lease
-        AND g.period_end<p_month AND app.j32_postlease_offerable(g,app.j32_postlease_end(p_org,p_lease,p_today)) AND NOT app.j32_electricity_deducted(g.org_id,g.id)
+        AND g.period_end<p_month AND app.j32_postlease_offerable(g,app.j32_postlease_end(p_org,p_lease,p_today)) AND NOT app.j32_allocation_deducted(g.org_id,g.allocation_line_id)
         AND btrim(g.currency)=btrim(l.currency))
        THEN 'electricity_after_lease_end'
        WHEN EXISTS (SELECT 1 FROM app.j32_electricity_registrations g WHERE g.org_id=p_org AND g.lease_id=p_lease
-         AND g.period_end<p_month AND app.j32_registration_unbilled(g) AND NOT app.j32_electricity_deducted(g.org_id,g.id))
+         AND g.period_end<p_month AND app.j32_registration_unbilled(g) AND NOT app.j32_allocation_deducted(g.org_id,g.allocation_line_id))
        THEN 'electricity_changed' ELSE 'deducted_from_deposit' END;
     END IF;
     v_late := true;
@@ -592,12 +621,12 @@ BEGIN
                           WHERE i.org_id = p_org AND i.lease_id = p_lease AND il.charge_type IN ('rent', 'deposit'))
          AND NOT EXISTS (SELECT 1 FROM app.b008_monthly_rent_occurrences o WHERE o.org_id = p_org AND o.lease_id = p_lease);
   IF v_late THEN
-    SELECT coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('kind', 'electricity', 'state', CASE WHEN app.j32_electricity_deducted(g.org_id,g.id) THEN 'deducted_from_deposit' ELSE 'pending_confirmation' END, 'amountMinor', NULL,
+    SELECT coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('kind', 'electricity', 'state', CASE WHEN app.j32_allocation_deducted(g.org_id,g.allocation_line_id) THEN 'deducted_from_deposit' ELSE 'pending_confirmation' END, 'amountMinor', NULL,
       'sourceId', g.id, 'periodStart', g.period_start, 'periodEnd', g.period_end,
-      'reasonCode', CASE WHEN app.j32_electricity_deducted(g.org_id,g.id) THEN 'deducted_from_deposit' WHEN v_reason='move_out_unconfirmed' THEN v_reason ELSE 'electricity_after_lease_end' END, 'calculation', NULL) ORDER BY g.period_start, g.id), '[]'::jsonb)
+      'reasonCode', CASE WHEN app.j32_allocation_deducted(g.org_id,g.allocation_line_id) THEN 'deducted_from_deposit' WHEN v_reason='move_out_unconfirmed' THEN v_reason ELSE 'electricity_after_lease_end' END, 'calculation', NULL) ORDER BY g.period_start, g.id), '[]'::jsonb)
       INTO v_parts FROM app.j32_electricity_registrations g
       WHERE g.org_id = p_org AND g.lease_id = p_lease AND g.period_end < p_month
-        AND (CASE WHEN v_reason='move_out_unconfirmed' THEN NOT EXISTS (SELECT 1 FROM public.invoice_lines il WHERE il.org_id=g.org_id AND il.allocation_line_id=g.allocation_line_id) ELSE app.j32_registration_unbilled(g) OR app.j32_electricity_deducted(g.org_id,g.id) END);
+        AND (CASE WHEN v_reason='move_out_unconfirmed' THEN NOT EXISTS (SELECT 1 FROM public.invoice_lines il WHERE il.org_id=g.org_id AND il.allocation_line_id=g.allocation_line_id) ELSE app.j32_registration_unbilled(g) OR app.j32_allocation_deducted(g.org_id,g.allocation_line_id) END);
     RETURN app.j32_plan_row(p_org, p_month, l.id, l.property_id, v_place, v_tenant, 'unsupported', v_reason, l.currency, NULL, NULL,
       false, v_end, NULL, v_parts, NULL, NULL, false, v_payer, NULL, l.environment);
   END IF;
@@ -705,12 +734,12 @@ BEGIN
        AND NOT EXISTS (SELECT 1 FROM app.j32_electricity_withdrawals w WHERE w.org_id=g.org_id AND w.registration_id=g.id)
      ORDER BY g.period_start, g.id
   LOOP
-    IF app.j32_electricity_deducted(e.org_id,e.id) THEN
+    IF app.j32_allocation_deducted(e.org_id,e.allocation_line_id) THEN
       v_parts := v_parts || jsonb_build_object('kind','electricity','state','deducted_from_deposit','amountMinor',NULL,
        'sourceId',e.id,'periodStart',e.period_start,'periodEnd',e.period_end,'reasonCode','deducted_from_deposit','calculation',NULL);
       CONTINUE;
     END IF;
-    IF NOT e.current_registration OR btrim(e.currency)<>btrim(l.currency) OR app.j32_allocation_deducted(e.org_id,e.allocation_line_id) THEN
+    IF NOT e.current_registration OR btrim(e.currency)<>btrim(l.currency) THEN
       v_parts := v_parts || pg_catalog.jsonb_build_object('kind', 'electricity', 'state', 'pending_confirmation', 'amountMinor', NULL, 'sourceId', e.id,
         'periodStart', e.period_start, 'periodEnd', e.period_end, 'reasonCode', 'electricity_changed', 'calculation', NULL);
     ELSE
@@ -1034,7 +1063,7 @@ BEGIN
  IF old_full AND NOT new_full AND EXISTS(
   SELECT 1 FROM app.j32_electricity_registrations g WHERE g.org_id=p_org
    AND NOT EXISTS(SELECT 1 FROM public.invoice_lines il WHERE il.org_id=p_org AND il.allocation_line_id=g.allocation_line_id)
-   AND NOT app.j32_electricity_deducted(g.org_id,g.id)
+   AND NOT app.j32_allocation_deducted(g.org_id,g.allocation_line_id)
    AND NOT EXISTS(SELECT 1 FROM app.j32_electricity_withdrawals w WHERE w.org_id=p_org AND w.registration_id=g.id)
  ) THEN RAISE EXCEPTION 'j32_preflight_unbilled_electricity' USING ERRCODE='J3214'; END IF;
  IF old_dep AND NOT new_dep AND new_full THEN RAISE EXCEPTION 'j32_preflight_full_bill_on' USING ERRCODE='J3215'; END IF;
@@ -1078,6 +1107,9 @@ BEGIN
          r.rate_minor_per_unit AS rate
     INTO v_run FROM public.utility_allocation_runs r WHERE r.org_id = p_org AND r.id = p_run FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'errors.notFound' USING ERRCODE = 'P0002'; END IF;
+  -- Serialize the settled-status decision through posting with deductions on other runs of this unit.
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('utility-deposit-unit:'||r.unit_id::text))
+    FROM public.utility_allocation_runs r WHERE r.org_id=p_org AND r.id=p_run;
   -- A voided run is never registered or released again (its void already withdrew what was unbilled).
   IF v_run.status = 'void' AND p_mode <> 'void' THEN RAISE EXCEPTION 'errors.utilityState' USING ERRCODE = 'P0001'; END IF;
 
@@ -1104,7 +1136,7 @@ BEGIN
          FOR UPDATE OF rg, al
     LOOP
       SELECT pg_catalog.sum(bl.amount_minor) INTO v_billed FROM public.invoice_lines bl WHERE bl.org_id = p_org AND bl.allocation_line_id = l.id;
-      IF app.j32_electricity_deducted(p_org,l.reg_id) THEN v_billed:=l.reg_amount; END IF;
+      IF app.j32_allocation_deducted(p_org,l.id) THEN v_billed:=l.reg_amount; END IF;
       IF v_billed IS NULL THEN
         IF p_mode = 'check' THEN CONTINUE; END IF;
         PERFORM app.j32_electricity_withdraw(l.reg_id, 'released', v_actor);
@@ -1129,7 +1161,7 @@ BEGIN
 
   IF p_mode IN ('release', 'void') THEN
     FOR g IN SELECT r.* FROM app.j32_electricity_registrations r WHERE r.org_id = p_org AND r.run_id = p_run ORDER BY r.id FOR UPDATE LOOP
-      IF app.j32_electricity_deducted(p_org,g.id) OR EXISTS (SELECT 1 FROM public.invoice_lines il WHERE il.org_id = p_org AND il.allocation_line_id = g.allocation_line_id) THEN
+      IF app.j32_allocation_deducted(p_org,g.allocation_line_id) OR EXISTS (SELECT 1 FROM public.invoice_lines il WHERE il.org_id = p_org AND il.allocation_line_id = g.allocation_line_id) THEN
         -- Billed money stays; a void would need a credit (outside this release). A correction may proceed: its confirm
         -- refuses any change to billed money.
         IF p_mode = 'void' THEN RAISE EXCEPTION 'errors.utilityState' USING ERRCODE = 'P0001'; END IF;
@@ -1159,7 +1191,7 @@ BEGIN
     SELECT r.* INTO g FROM app.j32_electricity_registrations r WHERE r.org_id = p_org AND r.allocation_line_id = l.id FOR UPDATE;
     -- Already billed (a complete-bill line, or a legacy utility posting): unchanged is fine; a change is refused.
     SELECT pg_catalog.sum(il.amount_minor) INTO v_billed FROM public.invoice_lines il WHERE il.org_id = p_org AND il.allocation_line_id = l.id;
-    IF g.id IS NOT NULL AND app.j32_electricity_deducted(p_org,g.id) THEN v_billed:=g.amount_minor; END IF;
+    IF app.j32_allocation_deducted(p_org,l.id) THEN v_billed:=coalesce(g.amount_minor,l.amount_minor); END IF;
     IF v_billed IS NOT NULL OR l.legacy THEN
       -- The billed registration must still be this line's tenant (a correction may move a line to another lease).
       IF (g.id IS NOT NULL AND g.lease_id IS DISTINCT FROM l.lease_id) OR coalesce(v_billed, l.posted_amount_minor) IS DISTINCT FROM
