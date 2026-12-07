@@ -44,14 +44,15 @@ export async function linePushEntryOn(c: Client, orgId: string, persona: LinePer
   'SELECT channel_id AS "channelId",liff_id AS "liffId" FROM app.b033_liff_entry_config($1,$2)', [orgId, persona])).rows[0];
  return { mode: "unified" as const, liffId: row?.channelId === channelId && LIFF_ID.test(row.liffId ?? "") ? row.liffId : null };
 }
-export type LiffSelectors = { kind: "bare" } | { kind: "flow"; portal: LinePersona; flow: string }
+export const LINE_REDIRECT_KEYS = ["code", "state", "liffClientId", "liffRedirectUri", "error", "error_description", "friendship_status_changed"] as const;
+export type LiffSelectors = { kind: "bare" } | { kind: "persona"; portal: LinePersona } | { kind: "flow"; portal: LinePersona; flow: string }
  | { kind: "portal"; portal: LinePersona; org: string; next?: string; mode?: "manage" };
 /** Parse restored app parameters once, only AFTER SDK init. SDK keys are not routing authority. */
 export function parseLiffSelectors(query: string, alias?: LinePersona): LiffSelectors {
  if (query.length > 4096 || /[\r\n#]/.test(query)) rejectLine(400, "invalid_request");
  const params = new URLSearchParams(query);
  for (const key of params.keys()) {
-  if (key.startsWith("liff.")) continue;
+  if (key.startsWith("liff.") || LINE_REDIRECT_KEYS.some(redirectKey => redirectKey === key)) continue;
   if (!["portal", "org", "next", "flow", "mode"].includes(key) || params.getAll(key).length !== 1) rejectLine(400, "invalid_request");
  }
  if (params.has("liff.state")) rejectLine(400, "invalid_request");
@@ -65,6 +66,7 @@ export function parseLiffSelectors(query: string, alias?: LinePersona): LiffSele
   if (["org", "next", "mode"].some(key => params.has(key)) || !/^[\w-]{43}$/.test(params.get("flow")!)) rejectLine(400, "invalid_request");
   return { kind: "flow", portal: portal as LinePersona, flow: params.get("flow")! };
  }
+ if (!params.has("org") && !params.has("next") && !params.has("mode")) return { kind: "persona", portal: portal as LinePersona };
  const org = params.get("org");
  if (!org || !LINE_UUID.test(org) || params.has("mode") && (portal !== "tenant" || params.get("mode") !== "manage")) rejectLine(400, "invalid_request");
  const next = params.get("next") ?? undefined;
