@@ -231,6 +231,11 @@ for (const unlink of ["org unlink", "global unlink"] as const) test(`PLT-59: no-
 test("PLT-59: no-email tenant's LINE link does not sign them in to another org", async () => {
  const fixture = await mintedWizard(), { user } = fixture;
  await joinedForRelogin(user);
+ // Enable LINE for org 2 too, so the refusal comes from the org-scoped link, not a closed flow.
+ for (const key of ["line_platform", "line_tenant_portal"]) {
+  await db.query("UPDATE platform_settings SET value=$2 WHERE key=$1", [key, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID, ORG2_ID] })]);
+  await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [ORG2_ID, key]);
+ }
  const other = await parsed(await handlers.flows(req("/api/line/flows", { purpose: "login", orgId: ORG2_ID, persona: "tenant" })), 201);
  const response = await handlers.session(req("/api/line/session", { flow: other.flow, idToken: jwt() }));
  assert.deepEqual(await parsed(response), { action: "account_required" });
