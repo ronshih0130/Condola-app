@@ -48,15 +48,20 @@ REVOKE ALL ON FUNCTION app.j32_registration_current(app.j32_electricity_registra
 -- A physical target's exact registered period cannot be billed twice across successive leases.
 -- Lease targets determine overlap: a whole-unit lease covers every room in that unit;
 -- two room leases overlap only when they target the same room.
+-- Preserve a sent link to its own allocation, but match other leases only for billable lines.
 CREATE FUNCTION app.j32_same_electricity_period(g app.j32_electricity_registrations,p_allocation uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  SELECT g.allocation_line_id=p_allocation OR EXISTS (
   SELECT 1 FROM public.utility_allocation_lines al
   JOIN public.utility_allocation_runs ru ON ru.org_id=al.org_id AND ru.id=al.run_id
   JOIN public.meters m ON m.org_id=ru.org_id AND m.id=ru.meter_id
+  JOIN public.units u ON u.org_id=m.org_id AND u.id=m.unit_id
+  LEFT JOIN public.rooms r ON r.org_id=al.org_id AND r.id=al.room_id
   JOIN public.leases next ON next.org_id=al.org_id AND next.id=al.lease_id
   JOIN public.leases old ON old.org_id=next.org_id AND old.id=g.lease_id
   WHERE al.org_id=g.org_id AND al.id=p_allocation AND next.id<>old.id
+   AND al.lease_id IS NOT NULL AND al.bearer='tenant' AND al.amount_minor>0
+   AND coalesce(r.electricity_method,u.electricity_method) IN ('submeter','by_reading','even')
    AND next.unit_id=old.unit_id AND (next.target_room_id=old.target_room_id OR next.target_unit_id IS NOT NULL OR old.target_unit_id IS NOT NULL)
    AND m.utility='electricity' AND ru.period_start=g.period_start AND ru.period_end=g.period_end
  )
@@ -1074,7 +1079,7 @@ LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 DECLARE g app.j32_electricity_registrations%ROWTYPE;
 BEGIN
   SELECT * INTO STRICT g FROM app.j32_electricity_registrations r WHERE r.id = p_registration FOR UPDATE;
-  IF app.j32_electricity_deducted(g.org_id,g.id) THEN
+  IF app.j32_allocation_deducted(g.org_id,g.allocation_line_id) THEN
     RAISE EXCEPTION 'errors.utilityState' USING ERRCODE='P0001';
   END IF;
   INSERT INTO app.j32_electricity_withdrawals(org_id, registration_id, lease_id, run_id, allocation_line_id, registration, reason, withdrawn_by)
@@ -1191,7 +1196,8 @@ BEGIN
     SELECT r.* INTO g FROM app.j32_electricity_registrations r WHERE r.org_id = p_org AND r.allocation_line_id = l.id FOR UPDATE;
     -- Already billed (a complete-bill line, or a legacy utility posting): unchanged is fine; a change is refused.
     SELECT pg_catalog.sum(il.amount_minor) INTO v_billed FROM public.invoice_lines il WHERE il.org_id = p_org AND il.allocation_line_id = l.id;
-    IF app.j32_allocation_deducted(p_org,l.id) THEN v_billed:=coalesce(g.amount_minor,l.amount_minor); END IF;
+    -- A successor allocation still needs its own registration so a later settlement correction can release it.
+    IF g.id IS NOT NULL AND app.j32_allocation_deducted(p_org,l.id) THEN v_billed:=coalesce(g.amount_minor,l.amount_minor); END IF;
     IF v_billed IS NOT NULL OR l.legacy THEN
       -- The billed registration must still be this line's tenant (a correction may move a line to another lease).
       IF (g.id IS NOT NULL AND g.lease_id IS DISTINCT FROM l.lease_id) OR coalesce(v_billed, l.posted_amount_minor) IS DISTINCT FROM
