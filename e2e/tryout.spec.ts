@@ -42,7 +42,8 @@ for (const locale of locales) {
     await expect(page.getByTestId("env-banner")).toBeVisible();
     await page.goto(`/api/demo/locale?set=${locale.code}&next=/m/properties/new`);
     await expect(page.getByTestId("property-name")).toHaveValue("");
-    await expect(page.getByTestId("owner-name")).toHaveValue("");
+    // #477 (f200e2ce): owner fields appear only after an owner choice.
+    await expect(page.getByTestId("owner-name")).toHaveCount(0);
     await expect(page.getByTestId("room-0-label")).toHaveValue("");
     await expect(page.getByTestId("room-0-type")).toHaveValue("");
     await expect(page.getByTestId("room-0-rent")).toHaveValue("");
@@ -60,6 +61,7 @@ for (const locale of locales) {
     await page.getByTestId("property-street").fill(locale.code === "en" ? "Songde Rd" : "松德路");
     await page.locator("input[name=number]").fill("100");
     await page.getByText(locale.newOwner, { exact: true }).click();
+    await expect(page.getByTestId("owner-name")).toHaveValue("");
     await page.getByTestId("owner-name").fill("試用屋主");
     await page.getByTestId("owner-phone").fill("+886912300001");
     await page.getByTestId("wizard-next").click();
