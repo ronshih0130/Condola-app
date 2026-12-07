@@ -3,8 +3,10 @@ import { WideStatus } from "../components/v3/m/wide-status";
 // Spec-Change: 07-brand/brand-3.0-1113/data-components-spec.md §5 (PLT-58-AC4 D2 icons).
 import { ResponsiveList } from "../components/v3/m/responsive-list";
 import { moneyViews, renderFixture } from "./b131-render-fixtures";
+import { billActionCell } from "../components/v3/m/money/action-cell";
 import { WideMoneyTable } from "../components/v3/m/money/wide-money";
 import { leaseEndUi, billName } from "../components/v3/m/money/lease-end";
+import { parseRecordHistoryAfter } from "./b076-record-history";
 import { BillHistoryLink, BillHistoryPanel } from "../components/v3/m/money/bill-history";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -52,7 +54,7 @@ const session: Session = { kind: "staff", role: "admin", orgId: "org", liveOrgId
 const confirm = async () => {};
 const view = compile(source("src/components/v3/m/money/money.tsx"), {
   "next/link": { __esModule: true, default: "a" }, "../../../../i18n": i18n,
-  "../responsive-list": { ResponsiveList }, "./wide-money": { WideMoneyTable }, "../../../../i18n/lanes/brand-v3-money": copy, "../../../../i18n/lanes/brand-v3": brand,
+  "../responsive-list": { ResponsiveList }, "./wide-money": { WideMoneyTable }, "./action-cell": { billActionCell }, "../../../../i18n/lanes/brand-v3-money": copy, "../../../../i18n/lanes/brand-v3": brand,
   "../../../../i18n/lanes/notification-center": center,
   "../../../../server/actions": { actionConfirmPayment: confirm }, "../../../../server/money-page": model,
   "../../../../server/perms": perms, "../../../../server/format": format, "../../../../server/sandbox-data": { displaySampleName: (name: string) => name },
@@ -635,27 +637,31 @@ test("MGT-136-AC1: live mount uses only the single recurring invoice projection,
   const hidden = { ...bill("future"), billInvoiceId: hiddenId };
   const batch: string[][] = [];
   const opened: string[] = [];
+  const cursors: (string | undefined)[] = [];
   const viewDeps = { ...deps, bills: async () => ({ ...bills, rows: [paid, multiple, none, hidden], filteredTotals: [] }),
     reports: async () => ({ ...reports, attached: [] }), fullBill: async () => true,
     marks: async (_session: Session, ids: readonly string[]) => { batch.push([...ids]); return new Set(ids); } };
   const params = { month: "2026-11", tab: "paid" };
-  let readerDeps = viewDeps;
+  let readerDeps: Parameters<typeof model.readMoneyPage>[2] = viewDeps;
+  let leaseEndOn = false;
   const page = compile(source("src/components/v3/m/money/page.tsx"), {
     "../../../../server/b086-screenshots": {}, "./screenshot": {}, "./money": { MoneyPage: view },
     "../../../../server/money-page": { ...model, readMoneyPage: (s: Session, p: Model.MoneyParams) => model.readMoneyPage(s, p, readerDeps) },
-    "../../../../server/b124-lease-end": { leaseEndEnabledForOrg: async () => false },
-    "../../../../server/manual-reminders": {}, "../../../../server/repair-rules": {},
+    "../../../../server/b124-lease-end": { leaseEndEnabledForOrg: async () => leaseEndOn, canStopBills: () => false, canReadStops: () => true },
+    "../../../../server/manual-reminders": { manualRemindersEnabled: async () => false }, "../../../../server/repair-rules": {},
     "./lease-end": { leaseEndUi, billName }, "../../notifications/notifications": {},
     "../../../../lib/notification-context": { fromNotification: () => false }, "../../../../server/actions": {},
     "../../../../server/b057-pay-confirm": {}, "../../../../server/b057-daily-ops-flags": { dailyOpsPayConfirmEnabledForOrg: async () => false },
     "../../../../server/errors": {}, "./confirm-panel": {}, "../../../../i18n/lanes/brand-v3-pay-confirm": {},
     "../../../../server/b169-reject": {}, "../../../../server/b169-history": {},
+    "./action-cell": { billActionCell },
     "./bill-history": { BillHistoryLink, BillHistoryPanel, LoadedBillHistory: (props: Omit<React.ComponentProps<typeof BillHistoryPanel>, "data">) => {
       opened.push(props.invoiceId);
+      cursors.push(props.after);
       return <BillHistoryPanel {...props} data={{ state: "ready", kind: "invoice", projection: "staff", currency: "TWD", rows: [], next: null }} />;
     } },
     "../../../../server/sandbox-data": { displaySampleName: (name: string) => name },
-    "../../../../server/b076-record-history": { parseRecordHistoryAfter: () => undefined },
+    "../../../../server/b076-record-history": { parseRecordHistoryAfter },
   }).MoneyMonthPage as (props: { session: Session; params: Model.MoneyParams }) => Promise<React.ReactElement>;
   const html = renderToStaticMarkup(await page({ session, params }));
   assert.deepEqual(batch, [[id]]);
@@ -686,6 +692,34 @@ test("MGT-136-AC1: live mount uses only the single recurring invoice projection,
   const noCandidates = renderToStaticMarkup(await page({ session, params }));
   assert.doesNotMatch(noCandidates, /money-bill-history-link|billLog=/);
   assert.deepEqual(batch, [], "zero/multiple recurring invoices never reach marks");
+  readerDeps = viewDeps;
+  const allParams = { ...params, tab: "all" };
+  const all = renderToStaticMarkup(await page({ session, params: allParams }));
+  const suppressed = renderToStaticMarkup(await page({ session, params: { ...allParams, billLog: hiddenId } }));
+  assert.equal(suppressed, all, "visible future row has no bill-history action");
+  assert.deepEqual(opened, [id]);
+  for (const [raw, expected] of [["9223372036854775807", "9223372036854775807"], ["0", undefined], ["9223372036854775808", undefined]] as const) {
+    const html = renderToStaticMarkup(await page({ session, params: { ...params, billLog: id, billAfter: raw } }));
+    assert.match(html, /money-bill-history-panel/);
+    assert.equal(cursors.at(-1), expected);
+  }
+  // Both an attached report and B-124's existing history suppress the panel, not just the link.
+  const reported = { ...bill("reported"), billInvoiceId: id };
+  const stopped: MoneyMonthBill = { ...bill("stopped"), billInvoiceId: id,
+    leaseEnd: { ended: true, endDate: "2026-11-01", counted: false, canStop: false, canVoid: false, bills: [],
+      stop: { kind: "written_off", count: 1, amountMinor: "3200000", items: [{ charge: "bill", kind: "written_off" }] } } };
+  const opensBefore = opened.length;
+  for (const row of [reported, stopped]) {
+    leaseEndOn = row === stopped;
+    readerDeps = { ...viewDeps, bills: async () => ({ ...bills, rows: [row], filteredTotals: [] }),
+      reports: async () => ({ ...reports, attached: row === reported ? [report("r1")] : [] }) };
+    const baseline = renderToStaticMarkup(await page({ session, params: allParams }));
+    assert.match(baseline, row === stopped ? /data-testid="money-history"/ : /data-testid="confirm-payment"/);
+    const ignored = renderToStaticMarkup(await page({ session, params: { ...allParams, billLog: id } }));
+    assert.doesNotMatch(ignored, /money-bill-history-panel|money-bill-history-link/);
+    assert.equal(ignored, baseline);
+    assert.equal(opened.length, opensBefore);
+  }
 });
 
 test("MGT-136-AC1: marked action cells only, desktop and phone; no mark leaves today's markup", () => {
@@ -726,5 +760,24 @@ test("MGT-136-AC1 / R11-STOPPED-ROW: B-124's existing 看紀錄 wins over marked
     const after = render({ ...props, billHistory: { links: { [row.leaseId]: <BillHistoryLink locale="zh-TW" invoiceId={row.billInvoiceId!} href="?billLog=marked" /> } } });
     assert.equal(after, before);
     assert.doesNotMatch(after, /billLog=|money-bill-history-link/);
+  }
+});
+
+test("MGT-136-AC1: future and non-actionable ended rows suppress the new link in both layouts without changing legacy cells", () => {
+  const future = bill("future"), ended: MoneyMonthBill = { ...bill("overdue", "ended"),
+    leaseEnd: { ended: true, endDate: "2026-11-01", counted: false, canStop: false, canVoid: false, stop: null, bills: [] } };
+  const leaseEnd = { ui: leaseEndUi, canStop: false, canRead: true, remind: false, history: null };
+  for (const [row, wideWaiting, narrowWaiting] of [[future, true, false], [ended, false, true]] as const) {
+    const props = { bills: { ...bills, rows: [row], filteredTotals: [] }, reports: { ...reports, attached: [] }, leaseEnd };
+    const before = render(props);
+    const wideCell = before.match(/<td class="v3-wide-action">([\s\S]*?)<\/td>/)?.[1];
+    const narrowCell = before.match(/<td data-label="輪到誰">([\s\S]*?)<\/td>/)?.[1];
+    assert.notEqual(wideCell, undefined);
+    assert.notEqual(narrowCell, undefined);
+    assert.equal(wideCell!.includes("等租客繳款"), wideWaiting);
+    assert.equal(narrowCell!.includes("等租客繳款"), narrowWaiting);
+    const marked = render({ ...props, billHistory: { links: { [row.leaseId]: <a href="?billLog=marked">看紀錄</a> } } });
+    assert.equal(marked, before, "existing content in either layout blocks the link in both");
+    assert.doesNotMatch(marked, /billLog=/);
   }
 });

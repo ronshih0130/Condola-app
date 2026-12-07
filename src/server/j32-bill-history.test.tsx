@@ -34,3 +34,20 @@ test("MGT-136-AC1: approved C event line, invoice status change, masked accounta
   assert.doesNotMatch(html, /0912345678/);
   assert.ok(html.indexOf("此租約已有押金紀錄") < html.indexOf("已作廢"));
 });
+
+test("MGT-136-AC1: invoice history continuation, retry cursor and formatted changes", () => {
+  const row = { id: "42", occurredAt: "2026-12-06T10:00:00Z", at: "2026/12/06 18:00", table: "invoices", action: "update",
+    event: null, actorKind: "staff", actorRole: "manager", actorName: "王怡君", other: true, reason: null,
+    changes: [{ field: "invoices.total_minor", from: "100000", to: "200000" },
+      { field: "invoices.paid_minor", from: "30000", to: "50000" },
+      { field: "invoices.due_date", from: "2026-12-10", to: "2026-12-15" }] };
+  const parsed = parseRecordHistory({ kind: "invoice", projection: "accountant", currency: "TWD", rows: [row, { ...row, id: "41", changes: [] }], next: "41" }, "invoice", "accountant")!;
+  const html = format({ state: "ready", ...parsed });
+  assert.match(html, /NT\$1,000[^<]*NT\$2,000/);
+  assert.match(html, /NT\$300[^<]*NT\$500/);
+  assert.match(html, /2026年12月10日[^<]*2026年12月15日/);
+  assert.equal((html.match(/其他欄位/g) ?? []).length, 2);
+  assert.ok(html.includes(props.historyHref.replaceAll("&", "&amp;") + "&amp;billAfter=41"));
+  const retry = renderToStaticMarkup(<BillHistoryPanel {...props} after="42" data={{ state: "unavailable" }} />);
+  assert.ok(retry.includes(props.historyHref.replaceAll("&", "&amp;") + "&amp;billAfter=42"));
+});

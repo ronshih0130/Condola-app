@@ -112,6 +112,62 @@ test("invoice history: staff and accountant, routine creation excluded, paid cha
     assert.deepEqual(await billHistoryMarks(s, [fresh.invoice, ambiguous.invoice, stopped.invoice]), new Set([fresh.invoice, ambiguous.invoice, stopped.invoice]));
   }
 });
+test("invoice history: absent creation insert keeps later generic update; named creation event stays", async () => {
+  // scheduleHarness uses a disposable clone. Bare historical invoices avoid issuance-time line updates.
+  async function fixture(named: boolean) {
+    await h.db.query("BEGIN");
+    try {
+      const id = (await h.db.query(`INSERT INTO public.invoices
+        (org_id, property_id, lease_id, invoice_number, currency, due_date, period_start, status, source)
+        VALUES ($1,$2,$3,$4,'TWD','2031-02-01','2031-02-01','open','one_off') RETURNING id::text`,
+        [ORG_ID, fresh.property, fresh.lease, randomUUID()])).rows[0].id as string;
+      if (named) {
+        // DEFAULT now() gives the named event the exact creation transaction timestamp.
+        await h.db.query(`INSERT INTO public.audit_log(org_id,actor_user_id,actor_role,table_name,row_id,action,event_type)
+          VALUES($1,$2,'admin','invoices',$3,'update','j32_first_bill_deposit_ambiguous')`, [ORG_ID, USERS.admin, id]);
+        assert.deepEqual((await h.db.query(`SELECT count(DISTINCT occurred_at)::int n, count(*) FILTER (WHERE action='insert')::int inserts,
+          count(*) FILTER (WHERE event_type='j32_first_bill_deposit_ambiguous')::int named FROM public.audit_log
+          WHERE org_id=$1 AND table_name='invoices' AND row_id=$2`, [ORG_ID, id])).rows[0], { n: 1, inserts: 1, named: 1 });
+      }
+      await h.db.query("COMMIT");
+      return id;
+    } catch (error) { await h.db.query("ROLLBACK"); throw error; }
+  }
+  const legacy = await fixture(false), named = await fixture(true);
+  assert.deepEqual(ready(await invoiceRecordHistory(admin(), legacy)).rows, []);
+  const deleted = await h.db.query(`DELETE FROM public.audit_log
+    WHERE org_id=$1 AND table_name='invoices' AND row_id=$2 AND action='insert'`, [ORG_ID, legacy]);
+  assert.equal(deleted.rowCount, 1);
+  assert.deepEqual(await billHistoryMarks(admin(), [legacy, named]), new Set([named]));
+  const creation = ready(await invoiceRecordHistory(admin(), named));
+  assert.deepEqual(creation.rows.map(row => row.event), ["j32_first_bill_deposit_ambiguous"]);
+  await h.db.query("UPDATE public.invoices SET due_date='2031-02-02' WHERE org_id=$1 AND id=$2", [ORG_ID, legacy]);
+  const later = ready(await invoiceRecordHistory(admin(), legacy));
+  assert.ok(later.rows.some(row => row.event === null && row.action === "update" &&
+    row.changes.some(change => change.field === "invoices.due_date" && change.from === "2031-02-01" && change.to === "2031-02-02")));
+  assert.deepEqual(await billHistoryMarks(admin(), [legacy, named]), new Set([legacy, named]));
+});
+
+test("invoice history: requires brand_v3 but not record_history", async () => {
+  await flag("record_history", false);
+  assert.equal(ready(await invoiceRecordHistory(admin(), ambiguous.invoice)).kind, "invoice");
+  assert.deepEqual(await billHistoryMarks(admin(), [ambiguous.invoice]), new Set([ambiguous.invoice]));
+  await flag("brand_v3", false, false);
+  try {
+    assert.equal((await h.db.query("SELECT app.j32_flag_on($1,'full_bill_v1') AS on", [ORG_ID])).rows[0].on, true);
+    assert.deepEqual(await invoiceRecordHistory(admin(), ambiguous.invoice), { state: "off" });
+    assert.deepEqual(await billHistoryMarks(admin(), [ambiguous.invoice]), new Set());
+  } finally { await flag("brand_v3", true, false); }
+});
+
+test("invoice history: same-org IDs of other record kinds are not invoices", async () => {
+  const payment = (await h.db.query("SELECT id::text FROM public.payments WHERE org_id=$1 AND lease_id=$2 LIMIT 1", [ORG_ID, ambiguous.lease])).rows[0].id as string;
+  for (const id of [payment, ambiguous.lease]) {
+    assert.deepEqual(await invoiceRecordHistory(admin(), id), { state: "forbidden" });
+    assert.deepEqual(await billHistoryMarks(admin(), [id]), new Set());
+  }
+});
+
 // MGT-136-AC1 (hub #336; row rule agreed by Design 12/06): exercise the actual read-only TS reader (both existing SQL variants).
 test("money month billInvoiceId: unique recurring invoice, void predecessor ignored, multiple or none is null", async () => {
   async function fixtureInvoice(lease: typeof fresh, source: "recurring" | "one_off", month = MONTH) {
@@ -159,6 +215,12 @@ test("invoice history: denied roles and another company; marks contain no foreig
     assert.deepEqual(await billHistoryMarks(s, [ambiguous.invoice]), new Set());
   }
   assert.deepEqual(await invoiceRecordHistory(admin(), randomUUID()), { state: "forbidden" });
+  // A genuinely marked invoice in each org: prove the mixed batch filters only by the caller's org.
+  const foreign = (await h.db.query("SELECT id::text FROM public.invoices WHERE org_id=$1 LIMIT 1", [ORG2_ID])).rows[0].id as string;
+  await h.db.query("UPDATE public.invoices SET due_date=due_date+1 WHERE org_id=$1 AND id=$2", [ORG2_ID, foreign]);
+  const coast = session("coastAdmin", "admin", "staff", ORG2_ID);
+  assert.deepEqual(await billHistoryMarks(coast, [foreign, ambiguous.invoice]), new Set([foreign]));
+  assert.deepEqual(await billHistoryMarks(admin(), [foreign, ambiguous.invoice]), new Set([ambiguous.invoice]));
 });
 test("invoice history: SQL enforces membership and custom stmt.view for reader and marks", async () => {
   const denied = async (who: Who) => {

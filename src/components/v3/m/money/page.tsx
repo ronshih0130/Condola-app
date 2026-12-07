@@ -85,15 +85,21 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
   let billHistory: { links: Record<string, React.ReactNode>; panel?: React.ReactNode } | undefined;
   if (data.markedInvoices?.size && data.bills.state === "ready") {
     const { BillHistoryLink, BillHistoryPanel, LoadedBillHistory } = await import("./bill-history");
+    const { billActionCell } = await import("./action-cell");
     const { billName } = await import("./lease-end");
     const { displaySampleName } = await import("../../../../server/sandbox-data");
     const { parseRecordHistoryAfter } = await import("../../../../server/b076-record-history");
     const links: Record<string, React.ReactNode> = {};
     const closeHref = moneyHref(data.month, data.tab, data.cursor);
     let historyPanel: React.ReactNode;
+    const reportReady = data.reports.state === "ready";
     for (const row of data.bills.rows) {
       const id = row.billInvoiceId;
       if (!id || !data.markedInvoices.has(id) || !moneyBillMatchesTab(row, data.tab)) continue;
+      if (data.tab === "needs_reported" && !reportReady) continue;
+      const hasReports = data.reports.state === "ready" && data.reports.attached.some(report =>
+        report.billRows.some(target => target.leaseId === row.leaseId && target.month === data.month));
+      if (!billActionCell(row, hasReports, reportReady, leaseEnd, true).history) continue;
       const historyHref = `${closeHref}&billLog=${id}`;
       if (typeof params.billLog === "string" && params.billLog.toLowerCase() === id) {
         const props = { session, invoiceId: id, place: displaySampleName(row.place), bill: billName("bill", row.month, session.locale),

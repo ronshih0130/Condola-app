@@ -4,6 +4,7 @@ import * as mgt169 from "../i18n/lanes/brand-v3-mgt169";
 import { ResponsiveList } from "../components/v3/m/responsive-list";
 import { listSlots } from "./b131-render-fixtures";
 import { WideStatus } from "../components/v3/m/wide-status";
+import { billActionCell } from "../components/v3/m/money/action-cell";
 import { WideMoneyTable } from "../components/v3/m/money/wide-money";
 import { CompletionCheck } from "../components/v3/completion-check";
 import assert from "node:assert/strict";
@@ -185,7 +186,7 @@ const uiOf = () => compile("src/components/v3/m/money/lease-end.tsx", {
 const viewOf = () => compile("src/components/v3/m/money/money.tsx", {
   "../wide-status": { WideStatus }, "../../completion-check": { CompletionCheck },
   "next/link": { __esModule: true, default: "a" }, "../../../../i18n": i18n,
-  "../responsive-list": { ResponsiveList }, "./wide-money": { WideMoneyTable }, "../../../../i18n/lanes/brand-v3-money": moneyCopy, "../../../../i18n/lanes/brand-v3": brand, "../../../../i18n/lanes/notification-center": center,
+  "../responsive-list": { ResponsiveList }, "./wide-money": { WideMoneyTable }, "./action-cell": { billActionCell }, "../../../../i18n/lanes/brand-v3-money": moneyCopy, "../../../../i18n/lanes/brand-v3": brand, "../../../../i18n/lanes/notification-center": center,
   "../../../../server/actions": { actionConfirmPayment: async () => {} },
   "../../../../server/money-page": { isMoneySummaryTab, moneyReadStatus, adjacentMoneyMonth: () => "2026-10", moneyBillMatchesTab: (row: MoneyMonthBill, tab: string) => tab === "all" || row.status === tab,
     moneyHref: (m: string, t: string) => `/m/payments?month=${m}&tab=${t}` },

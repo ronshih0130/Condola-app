@@ -109,8 +109,9 @@ BEGIN
    -- Routine creation is not a change and is left out (hub #336): the generic fn_audit entries (event_type NULL)
    -- written in the bill's creation transaction, i.e. sharing the creation insert's occurred_at (DEFAULT now(), the
    -- transaction start): the insert itself and the total/line maintenance of issuing. Named events are always kept.
+   -- No insert row (pre-audit data): min() is NULL, IS NOT DISTINCT FROM is false, so every later update is kept.
    OR (p_kind='invoice' AND a.table_name='invoices' AND a.row_id=p_record::text
-     AND NOT (a.event_type IS NULL AND (a.action::text='insert' OR a.occurred_at=(SELECT min(c.occurred_at) FROM public.audit_log c
+     AND NOT (a.event_type IS NULL AND (a.action::text='insert' OR a.occurred_at IS NOT DISTINCT FROM (SELECT min(c.occurred_at) FROM public.audit_log c
       WHERE c.org_id=p_org AND c.table_name='invoices' AND c.row_id=p_record::text AND c.action::text='insert')))))
   ORDER BY a.id DESC
   LIMIT page_limit+1
@@ -147,7 +148,6 @@ BEGIN
  INTO result;
  RETURN result;
 END $$;
-REVOKE ALL ON FUNCTION app.b076_record_history(uuid,uuid,text,uuid,text,uuid,bigint,integer) FROM PUBLIC,anon,authenticated;
 REVOKE ALL ON FUNCTION app.b076_record_history(uuid,uuid,text,uuid,text,uuid,bigint,integer) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION app.b076_record_history(uuid,uuid,text,uuid,text,uuid,bigint,integer) TO service_role;
 
@@ -192,7 +192,7 @@ BEGIN
  SELECT coalesce(array_agg(i.id ORDER BY i.id),'{}'::uuid[]) INTO result FROM public.invoices i
  WHERE i.org_id=p_org AND i.id=ANY(p_invoices) AND EXISTS (SELECT 1 FROM public.audit_log a
   WHERE a.org_id=p_org AND a.table_name='invoices' AND a.row_id=i.id::text
-   AND NOT (a.event_type IS NULL AND (a.action::text='insert' OR a.occurred_at=(SELECT min(c.occurred_at) FROM public.audit_log c
+   AND NOT (a.event_type IS NULL AND (a.action::text='insert' OR a.occurred_at IS NOT DISTINCT FROM (SELECT min(c.occurred_at) FROM public.audit_log c
     WHERE c.org_id=p_org AND c.table_name='invoices' AND c.row_id=i.id::text AND c.action::text='insert'))));
  RETURN result;
 END $$;
