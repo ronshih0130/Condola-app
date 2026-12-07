@@ -182,12 +182,16 @@ async function installFakes(page: Page, sub: string, mode: () => SdkMode, log: E
     log.oauthTrace.push("callback:goto " + callbackPath);
     // The original Page (and real context cookies) receives the real callback
     // and follows the app's own 303. No manual cookie or app response changes.
-    const [response] = await Promise.all([
-      page.waitForResponse(r => new URL(r.url()).origin === origin && pathOf(r.url()) === callbackPath, { timeout: 40_000 }),
-      page.goto(callback.href, { waitUntil: "commit", timeout: 40_000 }),
-    ]);
-    log.oauthTrace.push("callback:response " + response.status());
-    expect(response.status(), "real OAuth callback").toBe(303);
+    const callbackResponse = page.waitForResponse(r => new URL(r.url()).origin === origin && pathOf(r.url()) === callbackPath, { timeout: 40_000 });
+    void callbackResponse.catch(() => {});
+    try {
+      const [response] = await Promise.all([
+        callbackResponse,
+        page.goto(callback.href, { waitUntil: "commit", timeout: 40_000 }),
+      ]);
+      log.oauthTrace.push("callback:response " + response.status());
+      expect(response.status(), "real OAuth callback").toBe(303);
+    } finally { await callbackResponse.catch(() => {}); }
   }
   return { authorize, hits: () => log.authorizeHits, routeFailure: () => captured && "cause" in captured ? captured.cause : undefined };
 }
@@ -317,8 +321,8 @@ async function reentry(page: Page, dir: string, name: string, path: string,
     if (api("/api/line/session")(response)) session = response;
   };
   page.on("response", observe);
+  const entryReady = expectEntry ? page.waitForResponse(r => api("/api/line/entry")(r) && r.ok(), { timeout: 20_000 }).catch(() => null) : null;
   try {
-    const entryReady = expectEntry ? page.waitForResponse(r => api("/api/line/entry")(r) && r.ok(), { timeout: 20_000 }).catch(() => null) : null;
     const doc = await page.goto(origin + path, { waitUntil: "commit" });
     await page.waitForLoadState("domcontentloaded");
     if (entryReady) await entryReady;
@@ -348,7 +352,10 @@ async function reentry(page: Page, dir: string, name: string, path: string,
       fallbackVisible: await page.getByText(fallback, { exact: true }).isVisible(),
       fallbackMessageVisible: await page.getByText(unavailable, { exact: true }).isVisible(),
       authorizeHits: hits() - before, note, errorSource };
-  } finally { page.off("response", observe); }
+  } finally {
+    await entryReady;
+    page.off("response", observe);
+  }
 }
 
 for (const kind of ["oauth", "liff"] as const) {
@@ -396,13 +403,13 @@ for (const kind of ["oauth", "liff"] as const) {
         await expect(page.getByTestId("invite-v3-line")).toHaveText("用 LINE 加入");
       });
       // 02 is captured in the paused handoff, while the real invite UI is still displayed.
+      const flowResponse = page.waitForResponse(api("/api/line/flows"), { timeout: 40_000 });
+      const liffSession = kind === "liff" ? page.waitForResponse(api("/api/line/session"), { timeout: 45_000 }) : null;
+      // If the click or the preceding step fails, teardown can reject either
+      // waiter. Mark both handled immediately; normal awaits still fail the step.
+      void flowResponse.catch(() => {});
+      void liffSession?.catch(() => {});
       try {
-        const flowResponse = page.waitForResponse(api("/api/line/flows"), { timeout: 40_000 });
-        const liffSession = kind === "liff" ? page.waitForResponse(api("/api/line/session"), { timeout: 45_000 }) : null;
-        // If the click or the preceding step fails, teardown can reject either
-        // waiter. Mark both handled immediately; normal awaits still fail the step.
-        void flowResponse.catch(() => {});
-        void liffSession?.catch(() => {});
         await page.getByTestId("invite-v3-line").click({ noWaitAfter: true });
         const response = await flowResponse;
         expect(response.status()).toBe(201);
@@ -420,7 +427,7 @@ for (const kind of ["oauth", "liff"] as const) {
         log.completed.push("02-after-line-tap", ...(kind === "oauth" ? ["02b-fake-authorize-hit"] : []), "03-liff-before-entry-resolves");
       } catch (cause) {
         throw await recordFailure(page, dir, log, handoffCaptured ? "03-liff-landing" : "02-line-handoff", routeFailure() ?? cause);
-      }
+      } finally { await Promise.allSettled([flowResponse, liffSession]); }
       const card = page.getByTestId("plt59-line-new");
       // The pinned NEW panel calls this control 用 LINE 加入, not 確認.
       // Exercise the real confirm action by its stable ID; record the copy mismatch.
@@ -441,15 +448,16 @@ for (const kind of ["oauth", "liff"] as const) {
         finally { await route.continue(); }
       });
       await page.route("**/api/line/invites/accept", captureSubmit, { times: 1 });
+      const accepted = page.waitForResponse(api("/api/line/invites/accept"));
+      void accepted.catch(() => {});
       try {
-        const accepted = page.waitForResponse(api("/api/line/invites/accept"));
         await submit.click({ noWaitAfter: true });
         expect((await accepted).status()).toBe(200);
         expect(submitCaptured).toBe(true);
         log.completed.push("06-after-submit");
       } catch (cause) {
         throw await recordFailure(page, dir, log, "06-after-submit", cause);
-      }
+      } finally { await accepted.catch(() => {}); }
       await step(page, dir, log, "07-tenant-home", async () => {
         log.homeCheck = "ui";
         try { await tenantHome(page, dir, log); }
@@ -574,8 +582,12 @@ test("PLT-59 callback without original browser cookies rejects and creates no id
     });
     await page.goto(origin + "/accept/" + fixture.invite);
     const flowResponse = page.waitForResponse(api("/api/line/flows"), { timeout: 40_000 });
-    await page.getByTestId("invite-v3-line").click({ noWaitAfter: true });
-    const response = await flowResponse;
+    void flowResponse.catch(() => {});
+    let response: Response;
+    try {
+      await page.getByTestId("invite-v3-line").click({ noWaitAfter: true });
+      response = await flowResponse;
+    } finally { await flowResponse.catch(() => {}); }
     expect(response.status()).toBe(201);
     const flow = (await response.json()).flow;
     expect(typeof flow === "string" && /^[\w-]{43}$/.test(flow)).toBe(true);
