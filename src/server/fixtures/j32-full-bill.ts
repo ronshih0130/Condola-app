@@ -11,7 +11,7 @@ async function assertTestClone(db: Client) {
       db.host !== target.hostname.replace(/^\[|\]$/g, "") || db.port !== Number(target.port)) {
     throw new Error("J3.2 fixtures require a disposable cloned test database");
   }
-  const { rows } = await db.query("SELECT current_database() AS name");
+  const { rows } = await db.query("SELECT pg_catalog.current_database() AS name");
   if (rows[0]?.name !== name) throw new Error("J3.2 fixtures require a disposable cloned test database");
 }
 

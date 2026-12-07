@@ -109,6 +109,35 @@ test("MGT-169-AC6: bank matching SQLSTATE adapter, API response and UI request m
   }
 });
 
+test("MGT-169-AC6: flows API preserves J3201/J3203 approved FlowError keys", async () => {
+  // The generic flows adapter exposes confirm/record/approve (not reverse).
+  // Exercise its actual FlowError mapping independently of which writer raised it.
+  for (const [code, key] of [["J3201", "errors.firstBillCustodianMissing"], ["J3203", "errors.firstBillDepositReversalRefused"]] as const) {
+    const error = mapDbError(fakeDbError(code));
+    let called = false;
+    const post = loadAdapter("src/app/api/flows/[action]/route.ts", {
+      "next/server": { NextResponse: { json: Response.json } },
+      "@/server/errors": { FlowError },
+      "@/server/b017-custom-role-governance": { guardEffectiveSession: async () => ({}) },
+      "@/server/consent-gate": { requireCurrentConsent: async () => undefined },
+      "@/server/session": { readSession: async () => ({}) },
+      "@/server/domain": { confirmPayment: async () => { called = true; throw error; } },
+    }).POST as (request: Request, context: { params: Promise<{ action: string }> }) => Promise<Response>;
+    const response = await post(new Request("http://localhost/api/flows/confirmPayment", {
+      method: "POST", body: JSON.stringify({ paymentId: id }),
+    }), { params: Promise.resolve({ action: "confirmPayment" }) });
+    assert.ok(called);
+    assert.equal(response.status, 400);
+    const result = await response.json();
+    assert.deepEqual(result, { ok: false, error: key });
+    for (const locale of ["zh-TW", "en"] as const) {
+      const text = errorText(makeT(locale), result.error);
+      assert.equal(text, expected(code, locale));
+      noLink(text);
+    }
+  }
+});
+
 test("MGT-136-AC1/AC2: ambiguous invoice event is a localized audit label in both renderers", () => {
   const event = "j32_first_bill_deposit_ambiguous";
   const row: RawAuditV3 = { id: "42", occurred_key: "2026-12-06T00:00:00.000000Z", occurred_at: "2026-12-06T00:00:00Z",
@@ -156,7 +185,7 @@ test("J3.2 fixture refuses non-local, template, and mismatched clone targets bef
     }
     process.env.DATABASE_URL = "postgres://localhost:5432/" + clone;
     await assert.rejects(enableFullBillForTest(db, id), /disposable cloned test database/);
-    assert.deepEqual(queries, ["SELECT current_database() AS name"]);
+    assert.deepEqual(queries, ["SELECT pg_catalog.current_database() AS name"]);
   } finally {
     if (url === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL = url;
     if (consent === undefined) delete process.env.CONDOLA_RLS_DISPOSABLE; else process.env.CONDOLA_RLS_DISPOSABLE = consent;
