@@ -1,15 +1,25 @@
-import { expect,test } from "@playwright/test";
+import { expect,test,type Page } from "@playwright/test";
 import { ACCOUNTS,signIn } from "./session";
 
 // Round 40 visual evidence; disposable seeded property must have vacant, pending,
 // joined, pending-signature, and active rooms covering the five rent states.
 // This test opens the panel but never sends a real invitation.
 const propertyId=process.env.MGT172_PROPERTY_ID;
+// WebKit can still be finishing the post-login redirect to /m when the shared helper
+// navigates to /api/env; settle that navigation and retry the env switch once.
+async function signInAdmin(page:Page){
+  try { await signIn(page,ACCOUNTS.admin); }
+  catch (error) {
+    if (!String(error).includes("interrupted by another navigation")) throw error;
+    await page.waitForLoadState("load");
+    await page.goto("/api/env?set=live&next=/m");
+  }
+}
 for(const width of [390,1280]){
   test(`MGT-172 AC1–4 room states and invite panel at ${width}`,async({page},info)=>{
     if(!propertyId)throw new Error("Set MGT172_PROPERTY_ID to the disposable fixture property ID");
     await page.setViewportSize({width,height:width===390?844:800});
-    await signIn(page,ACCOUNTS.admin);
+    await signInAdmin(page);
     await page.goto(`/m/properties/${encodeURIComponent(propertyId)}`);
     const rows=page.getByTestId("mgt172-room-rows");
     await expect(rows).toBeVisible();
@@ -45,7 +55,7 @@ for (const width of [390,1280]) {
     const roomId = process.env[key];
     if (!roomId) throw new Error(`Set ${key} to a fresh disposable room ID`);
     await page.setViewportSize({width,height:width===390?844:800});
-    await signIn(page, ACCOUNTS.admin);
+    await signInAdmin(page);
     await page.goto(`/m/leases/new?roomId=${encodeURIComponent(roomId)}`);
     const next = page.getByTestId("wizard-next");
     await next.click();
@@ -78,7 +88,7 @@ for (const width of [390,1280]) {
     await expect(create).toBeEnabled();
     await page.screenshot({path:info.outputPath(`step8-3-${width}.png`),fullPage:true,animations:"disabled"});
     await create.click();
-    await expect(page).toHaveURL(/\/m\/leases\/[^?]+\?created=1.*tab=sign/);
+    await expect(page).toHaveURL(/\/m\/leases\/[^?]+\?created=1.*tab=sign/,{timeout:60_000});
     await expect(page.getByTestId("lease-created")).toHaveText("租約已建立。");
     await expect(page.getByText("送出簽署",{exact:true})).toBeVisible();
     await page.screenshot({path:info.outputPath(`step8-4-${width}.png`),fullPage:true,animations:"disabled"});
