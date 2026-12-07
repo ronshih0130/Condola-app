@@ -215,17 +215,16 @@ function InviteResend({ sourceId, requestId, label, locale, onDone }: {
 
 // AC10: a create-mail retry is independent of the one MGT-160 resend.
 function CreateSigningRetry({invitationId,locale,onDone}:{invitationId:string;locale:Locale;onDone:()=>void}) {
-  const [busy,setBusy]=useState(false), [error,setError]=useState(false);
+  const [busy,setBusy]=useState(false);
   const guard=useRef(false);
   return <><button type="button" className="v3-invite-text" disabled={busy} data-testid="mgt172-mail-retry" onClick={async()=>{
     if(guard.current)return;
-    guard.current=true;setBusy(true);setError(false);
+    guard.current=true;setBusy(true);
     const form=new FormData();form.set("invitationId",invitationId);form.set("requestId",crypto.randomUUID());
     try {
-      const result=await actionMgt172RetryMail(form);
-      setError(result.state!=="accepted");
+      await actionMgt172RetryMail(form);
       onDone();
-    } catch {setError(true);}
+    } catch { /* The parent card already displays the send-failure alert. */ }
     finally {guard.current=false;setBusy(false);}
-  }}>{inviteCardCopy(locale).resendEmail}</button>{error && <p role="alert">{mgt172Copy(locale).sendFailed}</p>}</>;
+  }}>{inviteCardCopy(locale).resendEmail}</button></>;
 }

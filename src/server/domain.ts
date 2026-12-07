@@ -1029,7 +1029,7 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
     if (roomInvite) {
       await client.query("SET LOCAL ROLE service_role");
       carryRoomInvite = await lockRoomInviteFlagOn(client,session.orgId);
-      if (carryRoomInvite && signing && !coTenants.length) await validateWizardSigning(client, session, signing, {propertyId: space.property_id, tenantContactId, coTenants});
+      if (carryRoomInvite && signing && !coTenants.length) await validateWizardSigning(client, session, signing, {propertyId: space.property_id, tenantContactId, coTenants, targetId: space.id, targetKind: space.kind === "room" ? "room" : "whole_unit"});
       await client.query("SET LOCAL ROLE authenticated");
       if (!carryRoomInvite && signing) throw new FlowError("errors.required");
     }
@@ -1039,7 +1039,7 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
         await client.query("SET LOCAL ROLE service_role");
         const coTenantAllowed = await lockPortalCotenantFlagOn(client, session.orgId);
         if (coTenantAllowed && signing && !(tenantContactId && coTenants.includes(tenantContactId.toLowerCase())))
-          await validateWizardSigning(client, session, signing, {propertyId: space.property_id, tenantContactId, coTenants});
+          await validateWizardSigning(client, session, signing, {propertyId: space.property_id, tenantContactId, coTenants, targetId: space.id, targetKind: space.kind === "room" ? "room" : "whole_unit"});
         await client.query("SET LOCAL ROLE authenticated");
         if (!coTenantAllowed || (tenantContactId && coTenants.includes(tenantContactId.toLowerCase()))) throw new FlowError("errors.portalMismatch");
       }

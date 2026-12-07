@@ -5,6 +5,9 @@ import type { SendInput3 } from "./v3";
 import { EsignDenied, EsignUnavailable, esignEnabled, requireEsign, requireManagement, requireEsignOrganization } from "./access";
 import { requireSelfManagingSigner } from "./self-signer3";
 import { signingDeadline3 } from "./deadline3";
+import { joinedContactSql } from "./create-signing-state";
+import { pendingPortalInviteConflict } from "../portal-invite";
+import { roomInviteTargetSql } from "../portal-tenant-gate";
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 export const WIZARD_TENANT = "wizard:tenant";
@@ -33,7 +36,7 @@ export async function validateSigningEligibility(c: Connection, session: Session
 
 /** MGT-172 Rule 6: validate prospective parties before even linking the tenant. */
 export async function validateWizardSigning(c: Connection, session: Session, input: Omit<SendInput3,"leaseId">,
-  target: { propertyId: string; tenantContactId: string; coTenants: string[] }) {
+  target: { propertyId: string; tenantContactId: string; coTenants: string[]; targetId: string; targetKind: "room" | "whole_unit" }) {
   // Availability is not a party refusal. A create racing the e-sign kill switch or
   // org rollout keeps the lease and settles the existing post-commit "unavailable"
   // outcome (#486 AC9, round 7). Rule A covers the party/signer refusals below.
@@ -42,12 +45,14 @@ export async function validateWizardSigning(c: Connection, session: Session, inp
   requireManagement(session);
   try { await requireEsignOrganization(c, session, false); }
   catch (error) { if (error instanceof EsignUnavailable) return; throw error; }
+  // Explicit B017 authority fence for the prospective party reads after the availability catch.
+  await assertCustomAuthorityOn(c, session, "leases.edit");
   const ids = [...new Set([...(target.tenantContactId ? [target.tenantContactId] : []), ...target.coTenants].map(id => id.toLowerCase()))];
-  const tenants = await c.query<{ id: string }>(
-    "SELECT id::text FROM contacts WHERE org_id=$1 AND id=ANY($2::uuid[]) AND is_tenant AND archived_at IS NULL", [session.orgId, ids]);
+  const tenants = await c.query<{ id: string; unjoined: boolean }>(
+    `SELECT c.id::text, NOT ${joinedContactSql("c")} AS unjoined FROM contacts c WHERE c.org_id=$1 AND c.id=ANY($2::uuid[]) AND c.is_tenant AND c.archived_at IS NULL`, [session.orgId, ids]);
   if (tenants.rows.length !== ids.length) throw new EsignDenied("Tenant required");
-  const owners = await c.query<{ id: string }>(
-    `SELECT DISTINCT c.id::text FROM property_owners po JOIN contacts c ON c.id=po.owner_contact_id AND c.org_id=po.org_id
+  const owners = await c.query<{ id: string; unjoined: boolean }>(
+    `SELECT DISTINCT c.id::text, NOT ${joinedContactSql("c")} AS unjoined FROM property_owners po JOIN contacts c ON c.id=po.owner_contact_id AND c.org_id=po.org_id
        JOIN organizations o ON o.id=po.org_id
       WHERE po.property_id=$1 AND po.org_id=$2 AND c.archived_at IS NULL
         AND po.effective_from <= (clock_timestamp() AT TIME ZONE o.timezone)::date
@@ -65,4 +70,33 @@ export async function validateWizardSigning(c: Connection, session: Session, inp
   const allowed = new Set([...ids, ...(!target.tenantContactId ? [WIZARD_TENANT] : []),
     ...(input.pair === "owner_tenant" ? owners.rows.map(row => row.id) : [(input.companySignerId ?? session.userId).toLowerCase()])]);
   if (input.foreign.some(id => !allowed.has(id.toLowerCase()))) throw new EsignDenied("Unavailable");
+
+  // Rule A: use the same joined predicate as send3's create path. The
+  // post-commit checks still run and handle changes after this read.
+  const unjoinedOwners = input.pair === "owner_tenant" ? owners.rows.filter(p=>p.unjoined).map(p=>p.id) : [];
+  if (unjoinedOwners.length) {
+    const bound = await c.query(
+      `SELECT 1 FROM invitations WHERE org_id=$1 AND contact_id=ANY($2::uuid[])
+        AND kind='owner' AND status='pending' AND expires_at>clock_timestamp()
+        AND signing_version_id IS NOT NULL LIMIT 1`, [session.orgId, unjoinedOwners]);
+    if (bound.rowCount) throw new EsignDenied("Unavailable");
+  }
+  const unjoinedTenants = tenants.rows.filter(p=>p.unjoined).map(p=>p.id);
+  const unjoined = [...new Set([...unjoinedTenants,...unjoinedOwners])];
+  if (!unjoined.length) return;
+  // AC5: precisely the room/whole-unit target that handOverRoomInviteOn
+  // will transfer. A different room of the same unit is not a match.
+  const pending = await c.query<{contact_id:string;kind:string;lease_id:string|null;handover:boolean}>(
+    `SELECT i.contact_id::text, i.kind::text, i.lease_id::text,
+        (i.kind='tenant' AND ${roomInviteTargetSql("i")}
+          AND (i.target_room_id=$3::uuid OR i.target_unit_id=$4::uuid)) AS handover
+       FROM invitations i WHERE i.org_id=$1 AND i.contact_id=ANY($2::uuid[])
+         AND i.status='pending' AND i.kind IN ('owner','tenant') AND i.expires_at>clock_timestamp()`,
+    [session.orgId, unjoined, target.targetKind==="room"?target.targetId:null, target.targetKind==="whole_unit"?target.targetId:null]);
+  for (const invite of pending.rows) {
+    // No prospective lease ID exists yet, so any other lease is elsewhere.
+    if ((unjoinedTenants.includes(invite.contact_id) && !invite.handover && pendingPortalInviteConflict(invite,{kind:"tenant"}))
+      || (unjoinedOwners.includes(invite.contact_id) && pendingPortalInviteConflict(invite,{kind:"owner"})))
+      throw new EsignDenied("Invitation unavailable: errors.portalRenew");
+  }
 }

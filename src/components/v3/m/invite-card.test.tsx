@@ -247,3 +247,40 @@ test("MGT-172 AC10 rejected card has independent retry and failure copy",()=>{
   assert.match(accepted,/data-testid="v3-invite-resend-button"/);
   assert.doesNotMatch(accepted,/mgt172-mail-retry/);
 });
+
+test("MGT-172 repeated retry failure leaves only the existing parent alert",async()=>{
+  for(const reject of [true,false]){
+    const states:unknown[]=[];
+    const refs:{current:unknown}[]=[];
+    let index=0,refIndex=0,refreshes=0;
+    const mocks={
+      ...cardMocks,
+      react:{
+        ...React,
+        useState:(initial:unknown)=>{
+          const slot=index++;
+          if(!(slot in states)) states[slot]=initial;
+          return [states[slot],(next:unknown)=>{states[slot]=next;}];
+        },
+        useRef:(initial:unknown)=>refs[refIndex++]??(refs[refIndex-1]={current:initial}),
+      },
+      "../../../server/mgt172-actions":{actionMgt172RetryMail:async()=>{
+        if(reject)throw new Error("local test");
+        return {state:"rejected"};
+      }},
+    };
+    const {CreateSigningRetry}=compile(source("src/components/v3/m/invite-card.tsx")+"\nexport { CreateSigningRetry };",mocks) as {
+      CreateSigningRetry:(props:{invitationId:string;locale:string;onDone:()=>void})=>React.ReactElement<{children:React.ReactNode}>;
+    };
+    const render=()=>{
+      index=refIndex=0;
+      return CreateSigningRetry({invitationId:"fixture",locale:"zh-TW",onDone:()=>{refreshes++;}});
+    };
+    const button=React.Children.toArray(render().props.children).find(React.isValidElement) as React.ReactElement<{onClick:()=>Promise<void>}>;
+    await button.props.onClick();
+    const childMarkup=renderToStaticMarkup(render());
+    assert.doesNotMatch(childMarkup,/role="alert"/);
+    assert.equal(refreshes,reject?0:1);
+    assert.equal((html(pending({delivery:"rejected"}),"tenant").match(/寄送失敗，請確認 Email 後再寄一次。/g)??[]).length,1);
+  }
+});

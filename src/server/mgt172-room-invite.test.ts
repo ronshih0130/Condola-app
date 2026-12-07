@@ -6,10 +6,11 @@ import type { Client } from "pg";
 import { PDFDocument } from "pdf-lib";
 import ts from "typescript";
 import type { Session } from "./types";
-import { portalTenantPartyAllowedOn,roomInviteEnabledOn,roomInviteFlagSql,roomInviteTargetAllowedOn } from "./portal-tenant-gate";
-import { createSigningReceiptOn,createSigningDispatchOutcome,createSigningResult,persistCreateSigningOn,readCreateSigningOn } from "./esign/create-signing-state";
+import { portalTenantPartyAllowedOn,roomInviteEnabledOn,roomInviteFlagSql,roomInviteTargetSql,roomInviteTargetAllowedOn } from "./portal-tenant-gate";
+import { createSigningReceiptOn,createSigningDispatchOutcome,createSigningResult,persistCreateSigningOn,readCreateSigningOn,joinedContactSql } from "./esign/create-signing-state";
 import { MailDispatchError3 } from "./esign/mail-v3";
-import { EsignDenied } from "./esign/access";
+import { EsignDenied, EsignUnavailable } from "./esign/access";
+import { pendingPortalInviteConflict } from "./portal-invite";
 import { leaseCreateSigningDigest, validateLeaseCreateSigning } from "./esign/create-signing";
 
 const org="10000000-0000-4000-8000-000000000001", id="10000000-0000-4000-8000-000000000002";
@@ -235,4 +236,81 @@ test("MGT172 Today and retry share all live delivery eligibility conditions",()=
   assert.match(today,/FROM \$\{deliverySourceSql\}/);
   assert.match(claim,/NOT \$3::boolean AND d\.state='queued' AND s\.request_id=\$4 AND \$\{liveDeliverySql\}/);
   assert.match(claim,/if \(!email \|\| email !== inviteStoredEmail\(row\.email\)\) return null;/);
+});
+
+// Rule A: exercise the prospective entry with a recording connection, no DB.
+// The integration suite proves these reads against PostgreSQL.
+test("Rule A checks known invitation conflicts and allows a hand-over before any write",async()=>{
+  const code=ts.transpileModule(readFileSync("src/server/esign/send-preflight.ts","utf8"),{
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},
+  }).outputText;
+  const exports:Record<string,unknown>={};
+  let available=true, orgAvailable=true;
+  new Function("require","exports",code)((name:string)=>{
+    if(name==="./access")return {EsignDenied,EsignUnavailable,esignEnabled:()=>available,requireEsign:()=>{},requireManagement:()=>{},
+      requireEsignOrganization:async()=>{if(!orgAvailable)throw new EsignUnavailable("E-sign unavailable");}};
+    if(name==="../b017-custom-role-governance")return {assertCustomAuthorityOn:async()=>{}};
+    if(name==="./self-signer3")return {requireSelfManagingSigner:async()=>{}};
+    if(name==="./deadline3")return {signingDeadline3:async()=>{}};
+    if(name==="./create-signing-state")return {joinedContactSql};
+    if(name==="../portal-invite")return {pendingPortalInviteConflict};
+    if(name==="../portal-tenant-gate")return {roomInviteTargetSql};
+    assert.fail("unexpected preflight dependency");
+  },exports);
+  const validate=exports.validateWizardSigning as typeof import("./esign/send-preflight").validateWizardSigning;
+  const owner="10000000-0000-4000-8000-000000000003",room="10000000-0000-4000-8000-000000000004";
+  const session={orgId:org,userId:owner} as Session;
+  const input={pair:"owner_tenant" as const,foreign:[],pdf:new Uint8Array([1])};
+  const target={propertyId:id,tenantContactId:id,coTenants:[],targetId:room,targetKind:"room" as const};
+  for(const mode of ["bound","elsewhere","otherLease","otherRole","handover","joined","none"] as const){
+    const c=client((sql,params)=>{
+      assert.doesNotMatch(sql,/\b(INSERT|UPDATE|DELETE)\b/i);
+      assert.ok(params.includes(org));
+      if(sql.includes("org_brand_v3_effective"))return {rows:[{v3:true}]};
+      if(sql.includes("FROM property_owners")||sql.includes("FROM contacts")){
+        assert.ok(sql.includes(joinedContactSql("c")));
+        return {rows:[{id:sql.includes("FROM property_owners")?owner:id,unjoined:mode!=="joined"}]};
+      }
+      assert.notEqual(mode,"joined","joined parties need no pending invite check");
+      if(sql.includes("signing_version_id IS NOT NULL")){
+        assert.deepEqual(params,[org,[owner]]);
+        return {rowCount:mode==="bound"?1:0};
+      }
+      if(sql.includes("FROM invitations")){
+        assert.deepEqual(params,[org,[id,owner],room,null]);
+        assert.ok(sql.includes(roomInviteTargetSql("i")));
+        return {rows:mode==="none"?[]:
+          [{contact_id:id,kind:mode==="otherRole"?"owner":"tenant",lease_id:mode==="otherLease"?owner:null,handover:mode==="handover"}]};
+      }
+      assert.fail("unexpected prospective query");
+    });
+    const result=validate(c,session,input,target);
+    if(mode==="bound")await assert.rejects(result,{reason:"Unavailable"});
+    else if(["elsewhere","otherLease","otherRole"].includes(mode))await assert.rejects(result,{reason:"Invitation unavailable: errors.portalRenew"});
+    else await result;
+  }
+  orgAvailable=false;
+  await validate(client(()=>assert.fail("org availability OFF must return before reads")),session,input,target);
+  available=false;
+  await validate(client(()=>assert.fail("availability OFF must return before reads")),session,input,target);
+});
+
+
+test("MGT-160 pending invite scope predicate preserves issuer role, lease, room and rotation semantics",()=>{
+  const lease={kind:"tenant",lease_id:id};
+  const room={kind:"tenant",lease_id:null,target_room_id:id};
+  const unit={kind:"tenant",lease_id:null,target_unit_id:id};
+  const owner={kind:"owner",lease_id:null};
+  assert.equal(pendingPortalInviteConflict(lease,{kind:"tenant",leaseId:id}),false);
+  assert.equal(pendingPortalInviteConflict(lease,{kind:"tenant"}),true);
+  assert.equal(pendingPortalInviteConflict(lease,{kind:"tenant",leaseId:org}),true);
+  assert.equal(pendingPortalInviteConflict(lease,{kind:"tenant",leaseId:org,rotate:true}),false);
+  assert.equal(pendingPortalInviteConflict(owner,{kind:"owner"}),false);
+  assert.equal(pendingPortalInviteConflict(owner,{kind:"tenant",leaseId:id}),true);
+  for(const pending of [room,unit]){
+    assert.equal(pendingPortalInviteConflict(pending,{kind:"tenant",targetId:id}),false);
+    assert.equal(pendingPortalInviteConflict(pending,{kind:"tenant",targetId:org,rotate:true}),true);
+    assert.equal(pendingPortalInviteConflict(pending,{kind:"tenant",leaseId:id,rotate:true}),true);
+    assert.equal(pendingPortalInviteConflict(pending,{kind:"owner",rotate:true}),true);
+  }
 });

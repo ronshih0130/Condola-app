@@ -209,6 +209,10 @@ export function LeaseWizard({
   const tenantEmailPresent = Boolean((tenantMode === "existing" ? pickedTenant?.email : tenantEmail)?.trim());
   const signingLead = signingOn && signingFile && signingData
     ? mgt172Step8Sentence(locale, {joined: signingData.tenants[0]?.joined === true, hasEmail: tenantEmailPresent}) : "";
+  const confirmSentence = t("i_confirm_lease");
+  const sentenceSeparator = locale === "zh-TW" ? "。" : ". ";
+  const separatorIndex = confirmSentence.indexOf(sentenceSeparator);
+  const confirmTail = separatorIndex < 0 ? confirmSentence : confirmSentence.slice(separatorIndex + sentenceSeparator.length);
   const signingBlocked = signingOn && Boolean(signingFile && (!signingData || !signingPair));
   const signingCopy = esignCopy(locale);
   const signingRefusal = state.signingRefusal ?? (signingOn && signingFile && state.error === "errors.required" && !state.field ? "generic" : undefined);
@@ -277,11 +281,11 @@ export function LeaseWizard({
     setSlowSubmit(false);
     const timer = window.setTimeout(() => {
       // CoS 12/07: a committed create with no signing version lands on frame 4.
-      if (wizardSigningOn && (!state.signing || (state.signing.state === "unavailable" && !state.signing.versionId))) router.push(state.leaseHref! + "&tab=sign");
+      if (signingOn && (!state.signing || (state.signing.state === "unavailable" && !state.signing.versionId))) router.push(state.leaseHref! + "&tab=sign");
       else router.push(state.leaseHref!);
     }, 2_000);
     return () => window.clearTimeout(timer);
-  }, [pending, router, state.leaseHref, wizardSigningOn, state.signing]);
+  }, [pending, router, state.leaseHref, signingOn, state.signing]);
 
   function chooseRoom(id: string) {
     setRoomId(id);
@@ -747,7 +751,7 @@ export function LeaseWizard({
       </div>
       <div hidden={step !== 8}>
         <div className={signingOn ? "card pad mgt172-step8" : "card pad"} style={{ maxWidth: 760 }}>
-          <p>{signingOn ? [signingLead, t("i_confirm_lease").slice(t("i_confirm_lease").indexOf(locale === "zh-TW" ? "。" : ". ") + (locale === "zh-TW" ? 1 : 2))].filter(Boolean).join(locale === "zh-TW" ? "" : " ") : t("i_confirm_lease")}</p>
+          <p>{signingOn ? [signingLead, confirmTail].filter(Boolean).join(locale === "zh-TW" ? "" : " ") : confirmSentence}</p>
           <table className="t">
             <tbody>
               {summary ? (

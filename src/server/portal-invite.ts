@@ -322,6 +322,22 @@ export async function deletePortalInviteSecret(client: Client, invitationId: str
   );
 }
 
+type PendingInviteScope = { kind: string; lease_id: string | null; target_room_id?: string | null; target_unit_id?: string | null };
+
+/** MGT-160-AC9 / MGT-172 AC5: a live pending invite belongs to one role and scope.
+ * Used by the issuer under its locks, and by read-only create-signing preflight. */
+export function pendingPortalInviteConflict(pending: PendingInviteScope, input: {
+  kind: "owner" | "tenant"; leaseId?: string; targetId?: string; rotate?: boolean;
+}) {
+  const target = input.targetId;
+  const sameTarget = target !== undefined && sameId(pending.target_room_id ?? pending.target_unit_id ?? "", target);
+  if (target === undefined && pending.kind === "tenant" && pending.lease_id === null) return true;
+  if (target !== undefined && (pending.kind !== "tenant" || !sameTarget)) return true;
+  if (input.rotate) return false;
+  const sameLease = target !== undefined ? sameTarget : input.kind === "owner" || sameId(pending.lease_id || "", input.leaseId || "");
+  return pending.kind !== input.kind || !sameLease;
+}
+
 export async function issuePortalInvite(
   session: Session,
   input: { kind: "owner" | "tenant"; contactId: string; pageId: string; leaseId?: string; targetId?: string; roomContact?: {name:string;phone:string;email:string}; rotate?: boolean; signing?: boolean },
@@ -425,14 +441,9 @@ export async function issuePortalInvite(
         // including one stored before the secret table existed, can still be copied.
         if (login?.ready && !pending) return { activated: true as const, contactId: contact.id };
         // AC5: before hand-over, an unrelated lease/owner card cannot rotate a room invitation.
-        if (!target && pending?.kind === "tenant" && pending.lease_id === null) throw new FlowError("errors.portalRenew");
-        if (target && pending && (pending.kind !== "tenant" || !sameId(pending.target_room_id ?? pending.target_unit_id ?? "", target.id)))
+        if (pending && pendingPortalInviteConflict(pending, {kind:input.kind,leaseId:input.leaseId,targetId:target?.id,rotate:input.rotate}))
           throw new FlowError("errors.portalRenew");
         if (!input.rotate && pending) {
-          const sameLease = target
-            ? sameId(pending.target_room_id ?? pending.target_unit_id ?? "", target.id)
-            : input.kind === "owner" || sameId(pending.lease_id || "", input.leaseId || "");
-          if (pending.kind !== input.kind || !sameLease) throw new FlowError("errors.portalRenew");
           const token = await readPortalToken(client, pending.id);
           if (token) {
             return {

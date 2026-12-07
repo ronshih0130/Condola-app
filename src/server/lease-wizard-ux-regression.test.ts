@@ -103,3 +103,36 @@ test("UX 12/07: property wizard server parser requires an explicit split (includ
     assert.equal(parse(form).electric.split, split);
   }
 });
+
+test("MGT-172 confirmation preserves the whole sentence if no separator is present",()=>{
+  const source=read("src/components/lease-wizard.tsx");
+  const start=source.indexOf('  const confirmSentence = t("i_confirm_lease");');
+  const end=source.indexOf("  const signingBlocked =",start);
+  assert.ok(start>=0&&end>start);
+  const tail=new Function("locale","t",source.slice(start,end)+"\nreturn confirmTail;") as
+    (locale:string,t:()=>string)=>string;
+  assert.equal(tail("en",()=>"One sentence"),"One sentence");
+  assert.equal(tail("en",()=>"First. Second."),"Second.");
+  const zh=JSON.parse(read("src/i18n/zh-TW.json")).i_confirm_lease;
+  assert.equal(tail("zh-TW",()=>zh),zh.slice(zh.indexOf("。")+1));
+});
+
+test("MGT-172 frame 4 redirect uses the same non-renewal predicate as the toast",()=>{
+  const source=read("src/components/lease-wizard.tsx");
+  const start=source.indexOf("    const timer = window.setTimeout(() => {",source.indexOf("if (!state.leaseHref || pending) return;"));
+  const end=source.indexOf("    return () => window.clearTimeout(timer);",start);
+  assert.ok(start>=0&&end>start);
+  assert.match(source,/const signingOn = wizardSigningOn && !renewal && Boolean\(tenant\.trim\(\)\)/);
+  const code=ts.transpileModule(source.slice(start,end),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+  const run=new Function("signingOn","state","router","window",code);
+  for(const [signingOn,signing,signTab] of [
+    [false,undefined,false], [true,undefined,true],
+    [true,{state:"unavailable"},true], [true,{state:"unavailable",versionId:"id"},false],
+    [true,{state:"email",versionId:"id"},false],
+  ] as const){
+    const href="/m/leases/created?created=1";
+    const paths:string[]=[];
+    run(signingOn,{leaseHref:href,signing},{push:(path:string)=>paths.push(path)},{setTimeout:(fn:()=>void)=>fn()});
+    assert.deepEqual(paths,[href+(signTab?"&tab=sign":"")]);
+  }
+});
