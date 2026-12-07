@@ -46,8 +46,10 @@ for (const locale of locales) {
     await expect(page.getByTestId("room-0-label")).toHaveValue("");
     await expect(page.getByTestId("room-0-type")).toHaveValue("");
     await expect(page.getByTestId("room-0-rent")).toHaveValue("");
-    await expect(page.getByTestId("property-name")).toHaveAttribute("placeholder", /.+/);
-    await expect(page.getByTestId("room-0-rent")).toHaveAttribute("placeholder", /.+/);
+    // Spec-Change: UX 12/07 follow-up — Design removes value-like placeholders (#485 follow-up)
+    await expect(page.getByTestId("property-name")).not.toHaveAttribute("placeholder");
+    // Spec-Change: UX 12/07 follow-up — Design removes value-like placeholders (#485 follow-up)
+    await expect(page.getByTestId("room-0-rent")).not.toHaveAttribute("placeholder");
     if (locale.code === "zh-TW") {
       await page.screenshot({ path: "../e2e-artifacts/property-wizard-empty.png", fullPage: true });
     }

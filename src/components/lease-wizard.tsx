@@ -556,11 +556,11 @@ export function LeaseWizard({
             </div>
             <div className="fg">
               <label className="f">{t("s_02229b6")}</label>
-              <input className="inp" data-testid="term-months" inputMode="numeric" placeholder={months ? undefined : t("i_ph_term")} readOnly={locked} value={months} onChange={(event) => setMonths(event.target.value)} />
+              <input className="inp" data-testid="term-months" inputMode="numeric" readOnly={locked} value={months} onChange={(event) => setMonths(event.target.value)} />
             </div>
             <div className="fg">
               <label className="f">{t("i_base_rent")}</label>
-              <input className="inp" data-testid="rent" inputMode="decimal" placeholder={rent ? undefined : t("i_ph_rent")} readOnly={locked} value={rent} onChange={(event) => { setRent(event.target.value); setRentError(false); }} />
+              <input className="inp" data-testid="rent" inputMode="decimal" readOnly={locked} value={rent} onChange={(event) => { setRent(event.target.value); setRentError(false); }} />
               {rentError ? <p className="hint" data-testid="rent-error">{t("i_step_incomplete", { field: t("i_base_rent") })}</p> : null}
               <div className="hint">{t("s_759b7ba")}</div>
               {room ? <div className="hint">{t("i_base_hint", { amount: money(room.baseRentMinor / 100, currency, locale) })}</div> : null}
