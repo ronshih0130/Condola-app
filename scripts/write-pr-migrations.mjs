@@ -42,6 +42,10 @@ const added = {
     addOnly: false,
     reason: "PLT-59 PR 2 AC1-AC6: private hash-only challenge/send history table, new constraints and explicit service-only privileges with RLS. No new functions, RPC, backfill, flag activation or production send bypass.",
   },
+  "supabase/migrations/20261217090000_mgt172_room_invite.sql": {
+    addOnly: false,
+    reason: "MGT-172 AC2/AC5/AC7/AC10: additive invitation room/unit FKs and exactly-one target CHECK (validates existing tenant rows); preserves the existing invitation RLS and pending index. Default-OFF room_invite_v1 registration. Two private service-only receipt/delivery tables with forced RLS, three scoped SECURITY DEFINER read helpers with pinned search_path and service_role-only EXECUTE. No data rewrite, outbound activation or existing ACL expansion.",
+  },
   "supabase/migrations/20261213090000_plt59_line_join.sql": {
     addOnly: true,
     reason: "PLT-59 PR 1 / AC0/AC7, CoS 12/06 guard: registers only the default-OFF plt59_line_join platform setting with exactly enabled=false and allowed_org_ids=[], no expires_at, ON CONFLICT DO NOTHING. Missing expiry fails closed even if enabled alone is flipped; activation must write enabled, allowed_org_ids and a future expires_at together. No existing-row rewrite, schema, constraint, privilege, flag activation or outbound change. Ordered after J3.2 S1 20261212090000_j32_full_bill_plan.sql.",

@@ -2897,3 +2897,111 @@ test("MGT-169-AC7/AC8 S2c r3: readback forbidden redirects, unavailable returns 
   assert.deepEqual(ready.conflicts, result.conflicts);
   assert.deepEqual(ready.entries, [...outcomes.slice(0, 2).map(({ leaseId }) => `${leaseId}:${fresh}`), ...request.slice(2)]);
 });
+
+test("MGT-172 server-only entry registry: no room invite/receipt read before the new default-OFF admission", () => {
+  const flags=read("ops/flags.yaml");
+  assert.match(flags,/^  room_invite_v1:\n[\s\S]*?default: false/m);
+  const issue=read("src/server/portal-invite.ts").split("export async function issuePortalInvite")[1];
+  assert.ok(issue.indexOf('if (!enabled) throw new FlowError("errors.required")') < issue.indexOf("const issued = await tx"));
+  assert.ok(issue.indexOf('if (!enabled) throw new FlowError("errors.required")') >= 0);
+  const readState=read("src/server/room-invite.ts").split("export async function readRoomInviteState")[1];
+  assert.ok(readState.indexOf("roomInviteEnabledForOrg") < readState.indexOf("return svc"));
+  const state=read("src/server/esign/create-signing-state.ts").split("async function staffOperation")[1];
+  assert.ok(state.indexOf("roomInviteEnabledOn") < state.indexOf("return operation(c)"));
+  const domain=read("src/server/domain.ts").split("export async function createLease")[1];
+  assert.ok(domain.indexOf("await roomInviteEnabledForOrg") < domain.indexOf("await validateLeaseCreateSigning"));
+  assert.match(domain,/if \(signing && idempotencyKey\.value\) \{/);
+});
+
+// Spec-Change: MGT-172 — the form adapter must distinguish missing signing
+// from malformed signing so the domain can validate only after keyed replay.
+test("MGT-172 lease form forwards supplied malformed signing only when ON",async()=>{
+  const money=await import("./money"),rules=await import("./lease-rules");
+  const {validateLeaseCreateSigning}=await import("./esign/create-signing");
+  for(const enabled of [false,true]) {
+    const source=compile(read("src/server/lease-form.ts"),{
+      "@/server/b017-custom-role-governance":{guardEffectiveSession:async(s:unknown)=>s},
+      "./domain":{createLease:async(_s:unknown,input:import("./domain").LeaseInput)=>input},
+      "./money":money,"./lease-rules":rules,
+      "./room-invite":{roomInviteEnabledForOrg:async()=>enabled},
+    });
+    const run=source.createLeaseFromForm as (s:unknown,f:FormData)=>Promise<import("./domain").LeaseInput>;
+    const form=new FormData();
+    assert.equal((await run({},form)).signing,undefined);
+    form.set("pair","invalid");
+    const supplied=(await run({},form)).signing;
+    if(enabled) {
+      assert.ok(supplied);
+      await assert.rejects(()=>validateLeaseCreateSigning(supplied),/errors.required/);
+    } else assert.equal(supplied,undefined);
+  }
+});
+
+// Spec-Change: MGT-172 — Today is an optional reader, not a new HTTP route.
+// Its OFF result is omission of the extra source, not an unavailable Today.
+test("MGT-172 Today room-invite OFF and failed flag probe precede guard and business reads", async () => {
+  const { management, EsignDenied, EsignUnavailable } = await import("./esign/access");
+  const { can } = await import("./perms");
+  const viewer = { kind: "staff", role: "admin", orgId: ORG } as import("./types").Session;
+  const off = { state: "off" } as const;
+  for (const failed of [false, true]) {
+    const calls: string[] = [];
+    const {roomInviteEnabledForOrg} = compile(read("src/server/room-invite.ts"), name => {
+      if (name === "./db") return {query: async () => { calls.push("flag"); if (failed) throw new Error("fixture lookup failure"); return {rows:[{enabled:false}]}; }};
+      if (name === "./portal-tenant-gate") return {roomInviteFlagSql: () => "false"};
+      return {};
+    }) as typeof import("./room-invite");
+    const reader = compile(read("src/server/esign/create-signing-state.ts"), name => {
+      if (name === "./access") return {management, esignEnabled: () => true, EsignDenied, EsignUnavailable};
+      if (name === "../room-invite") return {roomInviteEnabledForOrg};
+      if (name === "../b017-custom-role-governance") return {guardEffectiveSession: () => assert.fail("OFF authority guard")};
+      if (name === "../db") return {svc: () => assert.fail("OFF business read")};
+      return {};
+    }) as typeof import("./esign/create-signing-state");
+    assert.deepEqual(await reader.readInviteFailureTurns(viewer), off);
+    const today = compile(read("src/server/today-v3.ts"), name => {
+      if (name === "./perms") return {can};
+      if (name === "./errors") return {FlowError, logServerError: () => undefined};
+      return {};
+    }) as typeof import("./today-v3");
+    const deps = {enabled: async () => true, payments: async () => off, rentals: async () => off,
+      overdue: async () => off, repairs: async () => off, bank: async () => off, monthClose: async () => off,
+      reply: async () => off, roomUnits: async () => ({})};
+    const baseline = await today.readTodayTurns(viewer,deps);
+    assert.deepEqual(await today.readTodayTurns(viewer,{...deps,inviteFailures:reader.readInviteFailureTurns}),baseline);
+    assert.deepEqual(calls,["flag","flag"]);
+    assert.equal("inviteFailures" in baseline,false);
+  }
+});
+
+// Spec-Change: MGT-172 — disabled or unauthorized optional readers are off;
+// a failure of an admitted read is the only unavailable branch.
+test("MGT-172 Today invite failure reader distinguishes permission/esign OFF from a real read failure", async () => {
+  const { management, EsignDenied, EsignUnavailable } = await import("./esign/access");
+  const viewer = { kind: "staff", role: "admin", orgId: ORG } as import("./types").Session;
+  for (const scenario of ["native-denied", "esign-global-off", "permission-denied", "esign-org-off", "read-failed"] as const) {
+    const calls: string[] = [];
+    const reader = compile(read("src/server/esign/create-signing-state.ts"), name => {
+      if (name === "./access") return { management, esignEnabled: () => scenario !== "esign-global-off", EsignDenied, EsignUnavailable,
+        requireManagement: () => undefined, requireEsign: () => undefined,
+        requireEsignOrganization: async () => { if (scenario === "esign-org-off") throw new EsignUnavailable("fixture"); } };
+      if (name === "../errors") return {FlowError};
+      if (name === "../room-invite") return {roomInviteEnabledForOrg: async () => { calls.push("flag"); return true; }};
+      if (name === "../b017-custom-role-governance") return {
+        guardEffectiveSession: async () => { calls.push("guard"); if (scenario === "permission-denied") throw new FlowError("errors.forbidden"); return viewer; },
+        withEffectiveAuthority: async (_c: unknown, _s: unknown, _k: unknown, run: () => Promise<unknown>) => run(),
+      };
+      if (name === "../portal-tenant-gate") return {roomInviteEnabledOn: async () => true};
+      if (name === "../record-archive-caller") return {assertCurrentArchiveCaller: async () => undefined};
+      if (name === "../db") return {svc: async (_u: unknown, run: (c: unknown) => Promise<unknown>) => {
+        calls.push("svc"); return run({query:async () => { calls.push("read"); throw new Error("fixture read failure"); }});
+      }};
+      return {};
+    }) as typeof import("./esign/create-signing-state");
+    const subject = scenario === "native-denied" ? {...viewer,role:"accountant" as const} : viewer;
+    assert.deepEqual(await reader.readInviteFailureTurns(subject),{state:scenario === "read-failed" ? "unavailable" : "off"},scenario);
+    assert.deepEqual(calls, scenario === "native-denied" || scenario === "esign-global-off" ? [] :
+      scenario === "permission-denied" ? ["flag","guard"] :
+      scenario === "esign-org-off" ? ["flag","guard","svc"] : ["flag","guard","svc","read"],scenario);
+  }
+});

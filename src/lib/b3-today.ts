@@ -15,6 +15,8 @@ export type TodayTurns = {
   repairs?: TodayRepairs; payments: StaffPaymentTurns; rentals: StaffRentalTurns; overdue: StaffOverdueTurns; roomUnits: Record<string, string>;
   bank?: TodayBank | Failed; monthClose?: TodayMonthClose | Failed; reply?: TodayReply | Failed;
   snoozes?: TodaySnoozes | Failed;
+  /** MGT-172 backend source; Design mockup/UI round will render the approved item. */
+  inviteFailures?: import("../server/esign/create-signing-state").InviteFailureTurns;
 };
 export type TodayRow =
   | { type: "payment"; row: Extract<StaffPaymentTurns, { state: "ready" }>["mine"][number] }

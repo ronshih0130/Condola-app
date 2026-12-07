@@ -106,6 +106,25 @@ SQL
   done
 } | psql -X "$scratch_url" -v ON_ERROR_STOP=1 -q
 
+# MGT-172: only scoped, service-only join projections; no public or portal execution.
+psql -X "$scratch_url" -v ON_ERROR_STOP=1 -q <<'SQL'
+DO $mgt172$
+DECLARE fn record; signature text;
+BEGIN
+  FOREACH signature IN ARRAY ARRAY['app.mgt172_contact_joined(uuid,uuid)','app.mgt172_unit_qr_joined(uuid,uuid)','app.mgt172_room_invitation_source(uuid,text,uuid)'] LOOP
+    SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
+    IF NOT fn.prosecdef OR NOT coalesce(fn.proconfig @> ARRAY['search_path=pg_catalog, pg_temp'],false)
+      OR NOT has_function_privilege('service_role',fn.oid,'EXECUTE')
+      OR has_function_privilege('anon',fn.oid,'EXECUTE')
+      OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
+      OR EXISTS (SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) acl
+          WHERE acl.grantee=0 AND acl.privilege_type='EXECUTE') THEN
+      RAISE EXCEPTION 'MGT-172 function ACL/config mismatch: %',signature;
+    END IF;
+  END LOOP;
+END $mgt172$;
+SQL
+
 # PR-015 owner gateway ACL/config probe. The general scan below covers public;
 # the two owner readers must retain service-only execution after CREATE OR REPLACE.
 # Also check the unchanged decision function's existing ACL/config and 3s lock timeout.
