@@ -30,6 +30,14 @@ export const GET = withFlagGate({ flagKey: 'deposit_settlement', flag: s => r3mo
  return Response.json(result, { status: result.state === 'off' ? 404 : result.state === 'forbidden' ? 403 : result.state === 'invalid' ? 400 : result.state === 'ready' || result.state === 'none' ? 200 : 503, headers });
 });
 export const POST = withFlagGate({ flagKey: 'deposit_settlement', flag: s => r3moEnabled(s), tag: 'r3mo_write', sameOrigin: true }, async (request, input) => {
+ // MGT-170: route discrimination is outside the JSON payload, so the full-bill OFF decision precedes admission and body reads.
+ if (new URL(request.url).searchParams.get('action') === 'addElectricity') {
+  const result=await r3moAction(input,async()=>{
+   const body=await readCappedJson(request,512*1024);
+   return (body.ok?body.value:null) as R3moCommand;
+  },{},'addElectricity');
+  return Response.json(result,{status:'reason' in result&&result.reason==='disabled'?404:'reason' in result&&result.reason==='forbidden'?403:200,headers});
+ }
  let session;
  try { session = await guardEffectiveSession(input, 'pay.record'); }
  catch (e) { if(e instanceof FlowError && e.key === 'errors.forbidden') return Response.json({ok:false,reason:'forbidden',message:{key:'noPermission'}},{status:403,headers}); throw e; }

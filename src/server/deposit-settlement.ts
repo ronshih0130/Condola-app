@@ -235,6 +235,18 @@ export async function addOrUpdateLine(input: Session, form: Target & DraftEdit, 
   }
 }
 
+/** MGT-170: all deduction terms are derived by the settlement writer under its lease lock. */
+export async function addPostLeaseElectricity(input:Session,form:Target & {registrationId:string},deps:Deps={}):Promise<DepositSettlementWriteResult> {
+  const guard = guardEffectiveSession(input, "pay.record");
+  const session = await staffScope(await guard.catch(denied));
+  if(!session)return {ok:false,reason:"forbidden"};
+  if(!form||!uuid(form.requestId)||!uuid(form.leaseId)||!uuid(form.settlementId)||!uuid(form.registrationId)||!revisionText(form.expectedRevision))
+    return {ok:false,reason:"invalid"};
+  return call(session,`SELECT app.b011_edit_draft($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,
+    'add_electricity',$9::uuid,NULL,NULL,NULL,NULL,NULL) AS result`,
+    [session.orgId,session.liveOrgId,session.environment,session.sessionId,form.requestId,form.leaseId,form.settlementId,form.expectedRevision,form.registrationId],"edit",deps,form);
+}
+
 /** MGT-107-AC7 / MGT-131-AC6: attach verified evidence to one live draft line. */
 export async function attachEvidence(input: Session, form: Target & {
   evidenceId: string; lineId: string;
@@ -369,7 +381,7 @@ export async function depositSettlementView(input: Session, leaseId: string, dep
       throw new Error("Invalid settlement view");
     const position = v.position === null ? null : parsePosition(v.position);
     if (v.position !== null && !position) throw new Error("Invalid settlement position");
-    if (session.kind !== "staff" && (v.draft !== null || v.agreedDepositMinor !== null)) throw new Error("Staff-only fields in a portal view");
+    if (session.kind !== "staff" && (v.draft !== null || v.agreedDepositMinor !== null || "postLeaseElectricity" in v)) throw new Error("Staff-only fields in a portal view");
     const normalizeLines = (lines: unknown) => {
       if (!Array.isArray(lines)) throw new Error("Invalid settlement lines");
       return lines.map((line: Record<string, unknown>) => {

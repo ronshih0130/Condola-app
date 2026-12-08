@@ -139,10 +139,11 @@ test("S1 reader: legacy rows/search/paging, org totals and 即將到期 for the 
   const failing = await brandPropertyList(session, {}, { search, transaction: async () => { throw Error("synthetic"); } });
   assert.deepEqual(failing, { state: "unavailable" });
   await assert.rejects(brandPropertyList({ ...session, role: "maintenance" }, {}, { search: (() => assert.fail("no read")) as never, transaction: never }), denied);
-  // The totals SQL keeps the legacy room / occupancy expressions.
+  // Spec-Change: UX review 12/07 (a), MGT-112 / MGT-82: the expressions now live in one shared helper.
   const legacy = read("src/server/queries.ts");
-  for (const part of ["u.rental_mode = 'by_room'", "u.rental_mode = 'whole_unit'", "l.status IN ('pending_signature','active')", "r.archived_at IS NULL AND u.archived_at IS NULL"])
-    assert.ok(legacy.includes(part) && PROPERTY_TOTALS_SQL.includes(part), part);
+  assert.match(legacy, /propertyOccupancySql\("p.org_id", "p.id"\)/);
+  for (const part of ["u.rental_mode = 'by_room'", "u.rental_mode = 'whole_unit'", "IN ('pending_signature','active')", "r.archived_at IS NULL AND u.archived_at IS NULL"])
+    assert.ok(PROPERTY_TOTALS_SQL.includes(part), part);
 });
 
 // ---- S1 property list view ----
@@ -277,4 +278,14 @@ test("/m/leases flag OFF: R3-LIST keeps today's reader for every role and the ou
     assert.deepEqual(seen, [flag && role === "accountant" ? "brandLeasesReadOnly" : "brandLeases", ...(flag ? ["gaps"] : [])], `${flag} ${role}`);
     assert.match(html, new RegExp(`data-ops="${flag}"`));
   }
+});
+
+test("UX walk 12/07: list totals and property hero use one rentable-target definition", () => {
+  const list = read("src/server/queries.ts");
+  const totals = read("src/server/b3-properties-list.ts");
+  const hero = read("src/server/b3-property.ts");
+  assert.match(list, /propertyOccupancySql\(/);
+  assert.match(totals, /propertyOccupancySql\(/);
+  assert.match(hero, /propertyTargetsSql\(/);
+  assert.match(hero, /propertyLeaseStatusSql\(/);
 });

@@ -225,7 +225,7 @@
   },
   "src/app/accept/[token]/page.tsx#AcceptPage": {
     "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token",
-    "sha256": "4117426ecb54adf7d9c76f39608f1645ac4d05cc32bbdc0b30ecabf615183bf8"
+    "sha256": "4b259996be1bbe8903a3dccf794fb1ac401ceccb8af69d8bac73348d7270658d"
   },
   "src/app/consent/portal/page.tsx#PortalConsentPage": {
     "reason": "Portal consent gate for the signed-in tenant/owner itself; B-005 S1 reads only its own session organization's name and brand flags when the 3.0 invite marker is present; no staff authority",
@@ -848,5 +848,13 @@
   "src/server/b135b-custodian.ts#custodianSettingsEnabled": {
     "reason": "Feature-flag admission read only (boolean b135b_custodian_settings for the session org, pinned to its live org and environment); no business data; every caller then guards props.view or settings.edit before its first business query, and the database command re-checks the flag",
     "sha256": "6a450bda1a1d16179c96062f0fd31531fdb9fcf44f204284563448742a666228"
+  },
+  "src/server/room-invite.ts#roomInviteEnabledForOrg": {
+    "reason": "Spec-Change: MGT-172. Feature-flag metadata predicate only, before current leases.edit authority and any business reads. Returns one org-scoped boolean; lookup failures fail closed. No business data, writes, or authority.",
+    "sha256": "1fca00ca56a03a3fd7b96b8d7c2c223ffcf99410736562e46c625c40965fc3ea"
+  },
+  "src/server/esign/create-signing.ts#settleCreateSigning": {
+    "reason": "Spec-Change: MGT-172. Internal system completion only after the original authorized lease create commits its start receipt; exact org/lease/request/digest and unsettled started row. Records one existing result enum even after permission/flag denial. No business reads, no invitation or version writes, no provider call, no request entry.",
+    "sha256": "812c47e34a131dfa8c786c74bc75e2049b38f1eea8872ac54abf12bc5b9d4ff1"
   }
 }

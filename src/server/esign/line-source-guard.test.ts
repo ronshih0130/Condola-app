@@ -82,6 +82,8 @@ test('S3ALINE-AUTH-5 hosted migration preserves ownership and grants',()=>{
 });
 
 const LEGACY_ROLE_SQL:Record<string,string> = {
+  // Spec-Change: MGT-172 — exact anon admission and existing round 7 disposable elapsed-deadline fixture.
+  "src/server/mgt172-room-invite.integration.test.ts": "d7bd8bbe27be7e83001c5e4c54637337a2b0482208ac8538bedcd8915f933fc0",
   // J3.2 C (MGT-169-AC6 amended, Gemini r1A A3): exact transaction-local role statements around the private decision hook.
   "src/server/j32-c-deposit.ts": "8ebd75f222943c9969484d20aa55c5290dea938953ed5d552c55d41133d36c2c",
   // Gemini r1B MINOR 1: exact role SQL assertions on a mocked Client; no database writer.
@@ -206,7 +208,8 @@ const LEGACY_ROLE_SQL:Record<string,string> = {
   // B-011 S1c (#349): service_role grant checks, lease_parties role-column updates, session_replication_role only in fixture cleanup; test-only.
   "src/server/deposit-settlement-s1c.integration.test.ts": "7b96298a56054a54ab4ffd6a4bff1a5780bb54e211a1e32a9deb5a1520e80ca4",
   "src/server/deposit-settlement.integration.test.ts": "43a3cdf5bd0ca1e2472e4c9c6642e147d108efefccea11c0c27152491583c283",
-  "src/server/domain.ts": "e2eac49922f119379e1ac96cadba32530dbe3aa8957f19393660c255dc9dfd89",
+  // MGT-172: exact transaction-local flag/receipt role pairs, no LINE writer calls.
+  "src/server/domain.ts": "95b2e7adc262d680a69bd448f2b9265a389e033434de467e92ee5fc862deb559",
   "src/server/esign/b001-s2-item12-esign-rls.integration.test.ts": "8b649d528fc30b040951b1a3a357948bc3eef428d6aebf437e79e4f276f3f751",
   "src/server/esign/b001-s3a-30day.integration.test.ts": "f7d1444ed857cee6c9d32a2106ad12ec1b5ab9ac2957c13c580e740ff16431a0",
   "src/server/esign/b001-s3a-esign.integration.test.ts": "a6b5409ec6f12c06f1c60a2e957963bfd5fca3ebfa7f72ee657c8d3631459bd9",

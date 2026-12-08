@@ -82,3 +82,24 @@ test("queued duplicate preserves the created lease and retries carry the same ke
   assert.deepEqual(await submit(result, new FormData()), saved);
   assert.deepEqual(keys, [key, key], "Duplicate after success must not reach the server");
 });
+
+test("UX 12/07: property wizard server parser requires an explicit split (including owner pays)", async () => {
+  const source = read("src/server/actions.ts");
+  const start = source.indexOf("function propertyInput("), end = source.indexOf("\nfunction actionError(", start);
+  assert.ok(start >= 0 && end > start);
+  const code = ts.transpileModule(source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const { FlowError } = await import("./errors");
+  const parse = new Function("text", "num", "postedRooms", "typedStreet", "submittedPhone", "FlowError", code + "\nreturn propertyInput;")(
+    (v: unknown) => String(v ?? ""), Number, () => [], () => "", () => "", FlowError);
+  const form = new FormData();
+  const required = (e: unknown) => e instanceof FlowError && e.key === "errors.required" && e.vars?.field === "i_split" && e.vars?.step === 4;
+  assert.throws(() => parse(form), required);
+  for (const split of ["", "unknown"]) {
+    form.set("electricSplit", split);
+    assert.throws(() => parse(form), required);
+  }
+  for (const split of ["owner", "even", "sub", "reading", "days"]) {
+    form.set("electricSplit", split);
+    assert.equal(parse(form).electric.split, split);
+  }
+});

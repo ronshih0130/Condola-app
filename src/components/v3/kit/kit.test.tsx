@@ -127,6 +127,21 @@ test("§4 Field error: aria-invalid, the error replaces the help, i-alert icon, 
   assert.match(area, /<textarea id="n" class="v3k-input"><\/textarea>/);
 });
 
+test("§4 Field: native grouped select uses kit label/input/help; durable retry locks the controls", () => {
+  const options = <optgroup label="甲物件"><option value="a">甲物件 101</option></optgroup>;
+  const html = render(<Field id="unit" label="單位" mark={kitCopy.required} help="已依前一頁帶入，可修改。"
+    select={{ required: true, defaultValue: "a", children: options }} />);
+  assert.match(html, /<label class="v3k-field-label" for="unit" id="unit-label">單位<span class="v3k-field-mark">（必填）<\/span><\/label>/);
+  const select = attrs(html, "select")[0];
+  for (const attr of ['required=""', 'id="unit"', 'class="v3k-input"', 'aria-describedby="unit-help"']) assert.ok(select.includes(attr), attr);
+  assert.match(html, /<optgroup label="甲物件"><option value="a" selected="">甲物件 101<\/option><\/optgroup>/);
+  assert.doesNotMatch(select, /disabled/);
+  const locked = render(<Field id="unit" label="單位" locked select={{ defaultValue: "a", children: options }} />);
+  assert.match(attrs(locked, "select")[0], /disabled=""/);
+  const lockedText = render(<Field id="description" label="發生什麼事" locked input={{ maxLength: 200, defaultValue: "漏水" }} />);
+  for (const attr of ['maxLength="200"', 'disabled=""', 'value="漏水"']) assert.ok(attrs(lockedText, "input")[0].includes(attr), attr);
+});
+
 test("§4 read-only is plain text with its label, never a disabled input; FieldRow groups columns", () => {
   const html = render(<ReadOnlyField id="d" label="繳款日期">2026-11-05</ReadOnlyField>);
   assert.equal(html, '<dl class="v3k v3k-field" data-kit-field="d" data-readonly=""><dt class="v3k-field-label" id="d-label">繳款日期</dt><dd class="v3k-field-value">2026-11-05</dd></dl>');

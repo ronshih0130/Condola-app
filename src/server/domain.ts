@@ -18,6 +18,10 @@ import { currentOwnerTransferStaff, lockOwnerTransferPeriod } from "./owner-tran
 import { maybe, many, one, svc, tx } from "./db";
 import { decidePaidFirstBillDeposits } from "./j32-c-deposit";
 import { lockFreshLeaseTarget } from "./lease-target";
+import { runLeaseCreateSigning, validateLeaseCreateSigning, leaseCreateSigningDigest, type LeaseCreateSigningInput } from "./esign/create-signing";
+import { createSigningReceiptOn, type CreateSigningResult } from "./esign/create-signing-state";
+import { handOverRoomInviteOn, roomInviteEnabledForOrg } from "./room-invite";
+import { lockRoomInviteFlagOn, lockPortalCotenantFlagOn } from "./portal-tenant-gate";
 import { admitActiveArchiveAncestry, admitFreshLeaseAncestry, admitLeaseArchiveAncestry, admitTicketArchiveAncestry } from "./record-archive-admission";
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
 import { FlowError, isDbTimeout, logServerError } from "./errors";
@@ -638,6 +642,8 @@ export type LeaseInput = {
   idempotencyKey?: string | null;
   /** Absent for legacy clients; an explicit choice opts into the captured basis. */
   firstPeriodProrate?: boolean;
+  /** MGT-172 UI round: the reviewed B001-S3a document and signer choices. */
+  signing?: LeaseCreateSigningInput;
 };
 
 async function captureFirstPeriod(client: Client, leaseId: string, choice: boolean) {
@@ -927,6 +933,8 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
   if (exceeds && !input.overrideReason.trim()) throw new FlowError("errors.capReason");
   const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
   if (!idempotencyKey.ok) throw new FlowError("errors.leaseFailed");
+  const roomInvite = !renewal && await roomInviteEnabledForOrg(session.orgId);
+  const signing = roomInvite ? input.signing : undefined;
   let result;
   try {
     result = await leaseWrite(() => tx(session.userId, async (client) => withEffectiveAuthority(client, session, "leases.edit", async () => {
@@ -954,6 +962,13 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
         reused: true,
       };
     }
+    // Spec-Change: MGT-172 — a keyed replay returns before signing validation.
+    // No signing input is a legacy create, even when room invitations are enabled.
+    if (signing !== undefined) {
+      await validateLeaseCreateSigning(signing);
+      if (!idempotencyKey.value) throw new FlowError("errors.required");
+    }
+    const coTenants = signing ? [...new Set((signing.coTenantContactIds ?? []).map(id=>id.toLowerCase()))].sort() : [];
     const already = idempotencyKey.value
       ? null
       : await maybe<{ id: string; tenantUserId: string }>(
@@ -1008,6 +1023,24 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
       [session.orgId, input.startDate, input.endDate, space.kind, space.id, space.unit_id, Boolean(renewal)],
     );
     if (clash) throw new FlowError("errors.roomLease", { start: clash.start_date, end: clash.end_date });
+    let carryRoomInvite = false;
+    if (roomInvite) {
+      await client.query("SET LOCAL ROLE service_role");
+      carryRoomInvite = await lockRoomInviteFlagOn(client,session.orgId);
+      await client.query("SET LOCAL ROLE authenticated");
+      if (!carryRoomInvite && signing) throw new FlowError("errors.required");
+    }
+    if (carryRoomInvite) {
+      // Do not admit a co-tenant through MGT-172 while the existing #324 gate is OFF.
+      if (coTenants.length) {
+        await client.query("SET LOCAL ROLE service_role");
+        const coTenantAllowed = await lockPortalCotenantFlagOn(client, session.orgId);
+        await client.query("SET LOCAL ROLE authenticated");
+        if (!coTenantAllowed || (tenantContactId && coTenants.includes(tenantContactId.toLowerCase()))) throw new FlowError("errors.portalMismatch");
+      }
+      for (const id of [...new Set([...(tenantContactId ? [tenantContactId.toLowerCase()] : []),...coTenants])].sort())
+        await lockPortalContact(client,id);
+    }
     const linked = renewal ? await one<{tenantUserId:string;contactId:string}>(client,
       `SELECT ct.user_id::text AS "tenantUserId",ct.id::text AS "contactId" FROM public.contacts ct
        JOIN public.lease_parties lp ON lp.org_id=ct.org_id AND lp.contact_id=ct.id
@@ -1090,6 +1123,23 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
       `INSERT INTO lease_parties (org_id, lease_id, contact_id, role) VALUES ($1,$2,$3,'primary')`,
       [session.orgId, lease.id, contact.id],
     );
+    if (carryRoomInvite) {
+      if (coTenants.length) {
+        const added = await client.query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role)
+          SELECT org_id,$2,id,'co_tenant' FROM contacts
+          WHERE org_id=$1 AND id=ANY($3::uuid[]) AND is_tenant AND archived_at IS NULL AND id<>$4`,
+          [session.orgId,lease.id,coTenants,contact.id]);
+        if (added.rowCount !== coTenants.length) throw new FlowError("errors.portalMismatch");
+      }
+      for (const id of [contact.id,...coTenants])
+        await handOverRoomInviteOn(client, session.orgId, lease.id, id);
+    }
+    if (carryRoomInvite && signing && idempotencyKey.value) {
+      await client.query("SET LOCAL ROLE service_role");
+      // Spec-Change: MGT-172 — reserve the sole attempt in the same lease-key transaction.
+      await createSigningReceiptOn(client,session.orgId,lease.id,idempotencyKey.value,leaseCreateSigningDigest(signing));
+      await client.query("SET LOCAL ROLE authenticated");
+    }
     const member = await one<{ id: string }>(
       client,
       `SELECT id FROM org_members WHERE org_id = $1 AND user_id = $2 AND status = 'active'`,
@@ -1373,6 +1423,19 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
     throw error;
   }
 
+  // AC7/AC10: the lease is durable before invitation/version work starts.
+  // A provider failure never changes the lease create result; no duplicate
+  // signing version or delivery is created by a request-id replay.
+  if (signing && idempotencyKey.value) {
+    let signingResult: CreateSigningResult;
+    try {
+      signingResult = await runLeaseCreateSigning(session,result.leaseId,idempotencyKey.value,signing,result.reused);
+    } catch {
+      // No provider details, recipient addresses or bearer links in logs.
+      signingResult = { state: "unavailable" };
+    }
+    return { ...result, signing: signingResult };
+  }
   if (!renewal && !result.reused) {
     // The lease transaction has committed; a demo notice failure cannot undo it.
     await svc(session.userId, (client) => queueDemoNotice(client, result.leaseId, "lease_to_sign")).catch(error => logServerError("lease_to_sign_notice", error));
