@@ -721,6 +721,20 @@ test("B-094 RO-RENEW R2 keeps the old service signature and R1 admission", () =>
   const revision = wrapper.indexOf("SELECT max(revision) INTO proposal_revision");
   const call = wrapper.indexOf("RETURN app.b094_owner_renewal_answer(");
   const receipt = wrapper.indexOf("INTO proposal_revision FROM app.lease_intent_receipts");
+  const lockSteps = [
+    "pg_advisory_xact_lock(",
+    "app.b071_lock_context(p_org, p_lease)",
+    "SELECT x.user_id INTO target FROM public.auth_sessions x WHERE x.id = p_session FOR SHARE;",
+    "PERFORM 1 FROM public.contacts c WHERE c.org_id = p_org AND c.user_id = target AND c.is_owner ORDER BY c.id FOR SHARE;",
+    "PERFORM 1 FROM public.organizations o WHERE o.id IN (p_org, p_live) ORDER BY o.id FOR SHARE;",
+    "PERFORM 1 FROM public.platform_settings f WHERE f.key IN ('owner_renewal_v1', 'owner_rules', 'lease_renewal') ORDER BY f.key FOR SHARE;",
+    "SELECT * INTO who FROM app.b094_renewal_owner(p_org, p_live, p_env, p_session);",
+    "FROM app.b091_owner_rule_revisions r",
+  ].map(step => wrapper.indexOf(step));
+  assert.ok(lockSteps.every((pos, i) => pos >= 0 && (i === 0 || pos > lockSteps[i - 1])), "legacy guard uses the versioned lock order before resolving the rule");
+  assert.match(wrapper, /IF who\.actor IS NOT NULL AND NOT EXISTS \(SELECT 1 FROM app\.lease_intent_receipts\s+WHERE org_id = p_org AND actor_user_id = who\.actor AND request_id = p_request\s+AND payload->>0 IN \('b094-renew-v2', 'b094-renew-v1'\)\) THEN/);
+  assert.match(wrapper, /WHERE r\.org_id = p_org AND r\.owner_contact_id = who\.owner_id ORDER BY r\.revision DESC LIMIT 1\), 'delegate_notify'\)\s+INTO rule;\s+IF rule = 'delegate_unless_lower' THEN RETURN jsonb_build_object\('status', 'conflict'\); END IF;/);
+  assert.ok(lockSteps.at(-1)! < receipt, "fail-closed guard precedes legacy proposal revision resolution");
   assert.ok(lock > 0 && receipt > lock && revision > receipt && call > revision);
   assert.match(wrapper, /SELECT max\(revision\) INTO proposal_revision FROM app\.lease_renewal_term_revisions WHERE org_id\s*=\s*p_org AND lease_id\s*=\s*p_lease/);
   assert.match(wrapper, /SELECT \(payload->>3\)::integer INTO proposal_revision FROM app\.lease_intent_receipts\s+WHERE org_id=p_org AND actor_user_id=\(SELECT user_id FROM public\.auth_sessions WHERE id=p_session\)\s+AND request_id=p_request AND lease_id=p_lease/);

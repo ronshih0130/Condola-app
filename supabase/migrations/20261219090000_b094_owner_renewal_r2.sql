@@ -277,16 +277,30 @@ END $$;
 REVOKE ALL ON FUNCTION app.b094_owner_renewal_answer(uuid,uuid,text,uuid,uuid,uuid,integer,integer,text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION app.b094_owner_renewal_answer(uuid,uuid,text,uuid,uuid,uuid,integer,integer,text) TO service_role;
 -- Deploy-window compatibility: the previous app has no proposal revision argument.
+-- Fail closed for new delegate_unless_lower answers: the old UI cannot display the lower-rent proposal. Existing receipts still replay.
 -- Keep the R1 signature until that app is retired; drop it in a later migration.
 CREATE OR REPLACE FUNCTION app.b094_owner_renewal_answer(p_org uuid, p_live uuid, p_env text, p_session uuid, p_request uuid,
   p_lease uuid, p_expected integer, p_choice text)
 RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-DECLARE proposal_revision integer;
+DECLARE proposal_revision integer; target uuid; who record; rule text;
 BEGIN
   IF p_org IS NULL OR p_request IS NULL OR p_lease IS NULL THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE = '42501'; END IF;
   -- Same lock order as the versioned writer; its re-entrant locks hold through the answer.
   PERFORM pg_advisory_xact_lock(hashtextextended('b094/owner-renewal/' || p_org::text || '/' || p_request::text, 0));
   PERFORM app.b071_lock_context(p_org, p_lease);
+  SELECT x.user_id INTO target FROM public.auth_sessions x WHERE x.id = p_session FOR SHARE;
+  PERFORM 1 FROM public.contacts c WHERE c.org_id = p_org AND c.user_id = target AND c.is_owner ORDER BY c.id FOR SHARE;
+  PERFORM 1 FROM public.organizations o WHERE o.id IN (p_org, p_live) ORDER BY o.id FOR SHARE;
+  PERFORM 1 FROM public.platform_settings f WHERE f.key IN ('owner_renewal_v1', 'owner_rules', 'lease_renewal') ORDER BY f.key FOR SHARE;
+  SELECT * INTO who FROM app.b094_renewal_owner(p_org, p_live, p_env, p_session);
+  IF who.actor IS NOT NULL AND NOT EXISTS (SELECT 1 FROM app.lease_intent_receipts
+    WHERE org_id = p_org AND actor_user_id = who.actor AND request_id = p_request
+      AND payload->>0 IN ('b094-renew-v2', 'b094-renew-v1')) THEN
+    SELECT coalesce((SELECT r.renewal_rule FROM app.b091_owner_rule_revisions r
+                    WHERE r.org_id = p_org AND r.owner_contact_id = who.owner_id ORDER BY r.revision DESC LIMIT 1), 'delegate_notify')
+      INTO rule;
+    IF rule = 'delegate_unless_lower' THEN RETURN jsonb_build_object('status', 'conflict'); END IF;
+  END IF;
   -- A legacy request never carried a proposal revision. Reuse the revision from its
   -- receipt on retry; the versioned gateway still validates the full payload and admission.
   SELECT (payload->>3)::integer INTO proposal_revision FROM app.lease_intent_receipts

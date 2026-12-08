@@ -211,7 +211,7 @@ test('R2: USD fractional major amounts compare at exact minor-unit precision', a
   assert.equal((await h.readRenewal(l)).ready,true);
 });
 
-test('R2: existing lower proposal is hidden and cannot be answered when lease_renewal is OFF', async () => {
+test('R2: lower proposal is hidden when lease_renewal is OFF; legacy answers fail closed but existing receipts replay', async () => {
   const l = await fixture();
   assert.equal((await (await proposal(l,'9999')).save()).status,'saved');
   assert.equal((await question(l))?.proposalRevision,1);
@@ -223,19 +223,29 @@ test('R2: existing lower proposal is hidden and cannot be answered when lease_re
     assert.ok(home,'R1 surface remains admitted');
     assert.equal(home.questions.find(q => q.leaseId === l),undefined);
     assert.equal((await answer(l,0,1)).status,'not_found');
-    assert.equal((await call('b094_owner_renewal_answer',[randomUUID(),l,0,'renew'],'owner')).status,'not_found');
+    assert.equal((await call('b094_owner_renewal_answer',[randomUUID(),l,0,'renew'],'owner')).status,'conflict');
     assert.equal((await call('b071_read_renewal',[l,null,null,false])).status,'disabled');
     assert.equal((await replacement.save()).status,'disabled');
     assert.deepEqual(await evidence(l),before);
   } finally { await flag('lease_renewal',true); }
   assert.equal((await question(l))?.proposalRevision,1);
   assert.equal((await (await proposal(l,'9998')).save()).status,'saved');
+  const displayed = await question(l);
+  assert.ok(displayed);
+  assert.equal(displayed.proposalRevision,2);
+  assert.deepEqual(displayed.proposalRent,{rentMinor:'999800',currency:'TWD',minorUnit:2});
   const legacyRequest = randomUUID();
-  assert.deepEqual(await call('b094_owner_renewal_answer',[legacyRequest,l,0,'renew'],'owner'),
+  const beforeLegacy = await evidence(l);
+  assert.deepEqual(await call('b094_owner_renewal_answer',[legacyRequest,l,displayed.revision,'renew'],'owner'),
+    {status:'conflict'});
+  assert.deepEqual(await evidence(l),beforeLegacy,'legacy conflict creates no intent head, version, receipt or audit');
+  assert.deepEqual(await question(l),displayed);
+  // A version-aware client can still answer the displayed question (including retrying that request ID).
+  assert.deepEqual(await call('b094_owner_renewal_answer',[legacyRequest,l,displayed.revision,displayed.proposalRevision,'renew'],'owner'),
     { status:'saved',revision:1,choice:'renew',replayed:false });
   assert.equal(await question(l),undefined);
   const receipt = (await h.db.query('SELECT payload FROM app.lease_intent_receipts WHERE org_id=$1 AND request_id=$2',[ORG_ID,legacyRequest])).rows[0];
-  assert.deepEqual(receipt.payload,['b094-renew-v2',l,0,2,'renew'],'legacy wrapper uses the latest revision');
+  assert.deepEqual(receipt.payload,['b094-renew-v2',l,0,2,'renew'],'versioned writer records the displayed revision');
   assert.equal((await (await proposal(l,'9997')).save()).status,'saved');
   const afterSave = await evidence(l);
   assert.deepEqual(await call('b094_owner_renewal_answer',[legacyRequest,l,0,'renew'],'owner'),
@@ -263,7 +273,7 @@ test('R2: baseline currency change leaves the owner undecided without a question
     assert.equal(v.ready,false);
     assert.equal((v.owners as {choice:string}[])[0].choice,'undecided');
     assert.equal((await answer(l,0,1)).status,'not_found');
-    assert.equal((await call('b094_owner_renewal_answer',[randomUUID(),l,0,'renew'],'owner')).status,'not_found');
+    assert.equal((await call('b094_owner_renewal_answer',[randomUUID(),l,0,'renew'],'owner')).status,'conflict');
     assert.equal((await issue(l)).status,'locked');
     assert.deepEqual(await evidence(l),before,'no owner intent, audit or successor');
   }
@@ -429,6 +439,23 @@ test('R1 with lease_renewal ON: ask_every_time stays asked with higher and lower
   }
 });
 
+test('R2: a historical R1 receipt replays after the owner changes to delegate_unless_lower', async () => {
+  const l = await fixture('monthly',1000000,true);
+  const request = randomUUID();
+  const result = {status:'saved',revision:1,choice:'renew'};
+  await setOwner2Rule('ask_every_time');
+  try {
+    // Seed the immutable receipt as stored by the pre-R2 writer; do not rewrite a v2 receipt.
+    await h.db.query('INSERT INTO app.lease_intent_receipts(org_id,actor_user_id,request_id,lease_id,payload,result) VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb)',
+      [ORG_ID,USERS.owner2,request,l,JSON.stringify(['b094-renew-v1',l,0,'renew']),JSON.stringify(result)]);
+  } finally {
+    await setOwner2Rule('delegate_unless_lower');
+  }
+  const before = await evidence(l);
+  assert.deepEqual(await call('b094_owner_renewal_answer',[request,l,0,'renew'],'owner2'),{...result,replayed:true});
+  assert.deepEqual(await evidence(l),before,'historical receipt replay does not write');
+});
+
 test('R1 with lease_renewal ON: delegate_notify remains delegated with a lower saved proposal', async () => {
   await setOwner2Rule('delegate_notify');
   try {
@@ -590,7 +617,7 @@ test('R2: invalid proposal and flag-OFF/role/scope denial leave evidence unchang
           assert.ok(home,'R1 home remains admitted when lease_renewal is OFF at '+layer);
           assert.equal(home.questions.find(q=>q.leaseId===l),undefined);
           assert.equal((await answer(l,0,1)).status,'not_found');
-          assert.equal((await call('b094_owner_renewal_answer',[randomUUID(),l,0,'renew'],'owner')).status,'not_found');
+          assert.equal((await call('b094_owner_renewal_answer',[randomUUID(),l,0,'renew'],'owner')).status,'conflict');
         } else {
           assert.equal(await call('b094_owner_renewal_home',[],'owner'),null);
           assert.equal((await answer(l,0,1)).status,'disabled');
@@ -645,7 +672,7 @@ test('R2: invalid proposal and flag-OFF/role/scope denial leave evidence unchang
   assert.equal((await h.db.query('SELECT count(*)::int n FROM org_members WHERE org_id=$1 AND user_id=$2',[ORG2_ID,USERS.admin])).rows[0].n,0);
   assert.equal(await question(foreign),undefined);
   assert.equal((await answer(foreign,0,1)).status,'not_found');
-  assert.equal((await call('b094_owner_renewal_answer',legacyArgs,'owner')).status,'not_found');
+  assert.equal((await call('b094_owner_renewal_answer',legacyArgs,'owner')).status,'conflict');
   assert.equal((await call('b071_read_renewal',[foreign,null,null,false])).status,'not_found');
   // The foreign lease has no scoped snapshot; the supplied non-null fingerprint conflicts.
   assert.ok(foreignRead.fingerprint);
