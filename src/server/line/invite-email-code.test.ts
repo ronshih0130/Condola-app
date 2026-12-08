@@ -168,12 +168,12 @@ test("PLT-59 AC5 dead invitation reuses existing copy without restart or credent
  const company=`安居物業 & <測試> "'`;
  const html=inviteJoinPanel({lineJoin:true,joinDead:true,company},"zh-TW")!;
  // Spec-Change: #490 — R10-JOIN-DEAD company sentence removed (CoS 12/07); dead links use the generic web line.
- const entities: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'" };
- const htmlText=(html:string)=>html.replace(/<[^>]*>/g, "").replace(/&(?:amp|lt|gt|quot|#39);/g, entity=>entities[entity]);
+ const entities: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&apos;": "'" };
+ const htmlText=(html: string) => html.replace(/<[^>]*>/g, "").replace(/&(?:#x([0-9a-f]+)|#(\d+)|amp|lt|gt|quot|apos);/gi, (entity, hex, dec) => hex ? String.fromCodePoint(parseInt(hex, 16)) : dec ? String.fromCodePoint(Number(dec)) : entities[entity.toLowerCase()]);
  const paragraphs=[...html.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/g)].map(m=>htmlText(m[1]));
  assert.ok(paragraphs.includes("這個連結已失效，請向管理公司索取新的連結"));
  // #489 handles the company-bearing header and h1 separately.
- for(const text of paragraphs)assert.ok(!text.includes(company), "company in paragraph");
+ for(const text of paragraphs){assert.ok(!text.includes(company), "company in paragraph");assert.doesNotMatch(text,/安居物業|測試/,"company fragment in paragraph");}
  assert.doesNotMatch(html,/plt59-restart|name="emailCode"|name="password"/);
 });
 

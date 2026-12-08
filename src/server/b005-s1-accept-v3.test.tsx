@@ -378,8 +378,8 @@ test("#319 non-ready invitation does not reach the accept callback", async () =>
 test("#490 no dead-link state shows the organization name", async () => {
   const states = readFileSync(new URL("../components/v3/invite/invite-states.tsx", import.meta.url), "utf8");
   const company = `安居物業 & <測試> "'`;
-  const entities: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'" };
-  const htmlText = (html: string) => html.replace(/<[^>]*>/g, "").replace(/&(?:amp|lt|gt|quot|#39);/g, (entity) => entities[entity]);
+  const entities: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&apos;": "'" };
+  const htmlText = (html: string) => html.replace(/<[^>]*>/g, "").replace(/&(?:#x([0-9a-f]+)|#(\d+)|amp|lt|gt|quot|apos);/gi, (entity, hex, dec) => hex ? String.fromCodePoint(parseInt(hex, 16)) : dec ? String.fromCodePoint(Number(dec)) : entities[entity.toLowerCase()]);
   for (const locale of ["zh-TW", "en"] as const) {
     const copy = inviteAcceptCopy(locale);
     assert.equal("dead" in copy, false, locale);
@@ -392,6 +392,7 @@ test("#490 no dead-link state shows the organization name", async () => {
     assert.ok(paragraphs.includes(makeT(locale)("i_portal_invite_invalid")), locale);
     for (const text of paragraphs) {
       assert.ok(!text.includes(company), `${locale}: company in paragraph`);
+      assert.doesNotMatch(text, /安居物業|測試/, `${locale}: company fragment in paragraph`);
       assert.doesNotMatch(text, /\{company\}/, locale);
     }
   }
