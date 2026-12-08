@@ -1,3 +1,4 @@
+// Spec-Change: PLT-59 PR 3 — both explicit checkboxes required.
 import assert from "node:assert/strict";
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -87,7 +88,8 @@ const script = readFileSync("public/line-bootstrap.js","utf8");
 function browser(state = "code", requiresTotp = false, error: { error: string; company?: string } = { error: "code_wrong" }) {
  let now = 1000; const calls: Record<string,string>[] = []; let tick = () => {};
  const emailCode = { value:"", oninput:()=>{} }, consent = { checked:false,onchange:()=>{} }, secondFactor = { value:"",oninput:()=>{} };
- const form = { elements:{emailCode,consent,...(requiresTotp?{secondFactor}:{})},onsubmit:undefined as unknown as (e:{preventDefault():void})=>Promise<void> };
+ const portalConsent = { checked:false,onchange:()=>{} };
+ const form = { elements:{emailCode,consent,portalConsent,...(requiresTotp?{secondFactor}:{})},onsubmit:undefined as unknown as (e:{preventDefault():void})=>Promise<void> };
  const submit = { disabled:true }, send = {disabled:true,textContent:"",onclick:undefined as unknown as ()=>Promise<void>};
  const nodes: Record<string,{ hidden?: boolean; disabled?: boolean; textContent?: string; outerHTML?: string; onclick?: () => void } | typeof form | null> = {"line-confirm":state === "code"?form:null,"line-submit":state === "code"?submit:null,"plt59-send":send,
   "plt59-not-mine":{},"plt59-send-actions":{hidden:false},"plt59-correct-email":{hidden:true},"line-status":{hidden:true},"plt59-code-error":{hidden:true},"plt59-join-panel":{outerHTML:""}};
@@ -97,7 +99,7 @@ function browser(state = "code", requiresTotp = false, error: { error: string; c
  runInNewContext(script+'\nrunInviteEmailCode(config);',{config,document:{getElementById:(id:string)=>nodes[id]},window:{},
   Date:{now:()=>now},setInterval:(fn:()=>void)=>{tick=fn;return 1;},clearInterval:()=>{},location:{assign:()=>{}},
   fetch:async (_:string,opts:{body?:string})=>{calls.push(JSON.parse(opts.body??"{}"));return {ok:false,json:async()=>error};}});
- return { status,nodes,form,submit,send,emailCode,consent,secondFactor,calls,advance:(ms:number)=>{now+=ms;tick();} };
+ return { status,nodes,form,submit,send,emailCode,consent,portalConsent,secondFactor,calls,advance:(ms:number)=>{now+=ms;tick();} };
 }
 test("PLT-59 AC1/AC2 browser never auto-sends; not-my-email sends nothing; countdown uses elapsed time", async () => {
  const b=browser("send"); assert.equal(b.calls.length,0);assert.equal(b.send.disabled,true);
@@ -112,10 +114,11 @@ test("PLT-59 AC2/AC3 browser requires consent and both complete codes; wrong cod
  await b.form.onsubmit(event);assert.equal(b.calls.length,0);
  b.emailCode.value=String(randomInt(100000,1000000));b.emailCode.oninput();assert.equal(b.submit.disabled,true);
  b.consent.checked=true;b.consent.onchange();assert.equal(b.submit.disabled,true);
- b.secondFactor.value=String(randomInt(100000,1000000));b.secondFactor.oninput();assert.equal(b.submit.disabled,false);
+ b.secondFactor.value=String(randomInt(100000,1000000));b.secondFactor.oninput();assert.equal(b.submit.disabled,true);
+ b.portalConsent.checked=true;b.portalConsent.onchange();assert.equal(b.submit.disabled,false);
  b.consent.checked=false;b.consent.onchange();assert.equal(b.submit.disabled,true);
  b.consent.checked=true;b.consent.onchange();await b.form.onsubmit(event);
- assert.equal(b.calls.length,1);assert.equal(b.calls[0].consentTextKey,"line.binding.v1");
+ assert.equal(b.calls.length,1);assert.equal(b.calls[0].consentTextKey,"line.binding.v1");assert.equal(b.calls[0].portalConsent,"true");
  assert.equal((b.nodes["plt59-code-error"] as {textContent:string}).textContent,emailCodeCopy.code_wrong);
 });
 test("PLT-59 storage is private hash-only, registered and creates no definer or RPC", () => {

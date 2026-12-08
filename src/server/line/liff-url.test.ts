@@ -5,6 +5,10 @@ import { rentPushLiffUrl } from "./rent-pushes";
 import { repairLiffLink } from "./repair-push";
 import { handoffLiffUrl } from "./handoff-pushes";
 const org = "00000000-0000-4000-8000-000000000001", id = "1234567890-Shared", handle = "a".repeat(43);
+test("PLT-59 A1 bare LIFF URL uses the configured ID with no selectors or handoff", () => {
+ assert.equal(buildLiffUrl({ liffId: id }), `https://liff.line.me/${id}`);
+ assert.throws(() => buildLiffUrl({ liffId: "" }), /invalid_request/);
+});
 test("PLT-34-AC4 all producer personas use one ID with an explicit portal", () => {
  for (const portal of ["tenant", "owner", "vendor"] as const) {
   const next = portal === "tenant" ? "/t" : portal === "owner" ? "/o/statements" : `/v/${handle}`;

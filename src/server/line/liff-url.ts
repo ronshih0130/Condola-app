@@ -15,8 +15,11 @@ export function liffReturnPath(portal: LinePersona, value?: string) {
  return returnPath(portal, value);
 }
 /** A routing hint only. The entry and the destination independently recheck authority. */
-export function buildLiffUrl(input: { liffId: string; portal: LinePersona; orgId: string; next?: string; mode?: LiffMode }) {
- if (!LIFF_ID.test(input.liffId) || !LINE_PERSONAS.includes(input.portal) || !LINE_UUID.test(input.orgId)) rejectLine(400, "invalid_request");
+export function buildLiffUrl(input: { liffId: string; portal?: never; orgId?: never; next?: never; mode?: never } | { liffId: string; portal: LinePersona; orgId: string; next?: string; mode?: LiffMode }) {
+ if (!LIFF_ID.test(input.liffId)) rejectLine(400, "invalid_request");
+ if (input.portal === undefined && input.orgId === undefined && input.next === undefined && input.mode === undefined)
+  return `https://liff.line.me/${input.liffId}`;
+ if (!input.portal || !LINE_PERSONAS.includes(input.portal) || !input.orgId || !LINE_UUID.test(input.orgId)) rejectLine(400, "invalid_request");
  if (input.next !== undefined) liffReturnPath(input.portal, input.next);
  const params = new URLSearchParams({ ...(input.mode === "legacy" ? {} : { portal: input.portal }), org: input.orgId });
  if (input.next !== undefined) params.set("next", input.next);
