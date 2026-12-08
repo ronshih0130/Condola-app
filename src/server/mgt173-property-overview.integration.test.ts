@@ -1,6 +1,8 @@
 /** MGT-173 AC1/AC3: real property projections and existing invite/renewal readers.
  * Disposable seeded DB only. setup() rejects non-disposable URLs and blocks HTTP.
- * The only signing transport is a synthetic in-process mail capture. */
+ * The only signing transport is a synthetic in-process mail capture. The site URL is the
+ * staging origin string only so the invite-link builder accepts it (as in the MGT-172 suite);
+ * nothing is fetched. */
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
@@ -57,7 +59,7 @@ async function signing(s:Session,space:Awaited<ReturnType<typeof target>>) {
 }
 test("MGT-173 property facts, joined dates, scoped rejected deliveries and recorded renewal intent",async t=>{
   const cleanup=await setup();
-  const env={ESIGN_ENABLED:"true",ESIGN_V3_MAIL_ENABLED:"true",MAIL_PROVIDER:"cloudflare",CONDOLA_SITE_URL:"https://example.invalid"};
+  const env={ESIGN_ENABLED:"true",ESIGN_V3_MAIL_ENABLED:"true",MAIL_PROVIDER:"cloudflare",CONDOLA_SITE_URL:"https://staging.condola.app"};
   const previous=Object.fromEntries(Object.keys(env).map(k=>[k,process.env[k]]));
   try {
     Object.assign(process.env,env);
