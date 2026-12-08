@@ -84,7 +84,7 @@ test("PLT-59 handoff selector is exclusive and retains only exact LINE redirect 
 
 test("PLT-59 handoff migration only adds private table and index, no new SQL functions/RPC", async () => {
  const { readFileSync } = await import("node:fs");
- const sql = readFileSync("supabase/migrations/20261216100000_plt59_liff_handoff.sql", "utf8");
+ const sql = readFileSync("supabase/migrations/20261218090000_plt59_liff_handoff.sql", "utf8");
  assert.match(sql, /code_hash text PRIMARY KEY/);
  assert.match(sql, /FOREIGN KEY \(org_id,invitation_id\) REFERENCES public.invitations\(org_id,id\)/);
  assert.match(sql, /ENABLE ROW LEVEL SECURITY/);
