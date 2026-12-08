@@ -91,6 +91,9 @@ test("MGT-173 property facts, joined dates, scoped rejected deliveries and recor
       for(const [space,date] of [[room,accepted],[whole,bound]] as const){
         const rows=await readRoomInviteState(staff,space.id,true);
         assert.ok(rows?.some(row=>row.state==="joined"&&row.contactId===tenant.id&&row.joinedAt===date));
+        // Gemini r3-B: the same seeded invitation/binding is invisible to the other org.
+        assert.ok(!(await readRoomInviteState(other,space.id,true))?.some(row=>row.contactId===tenant.id));
+        assert.ok(!(await readRoomInviteState(other,space.id,true))?.length);
       }
     });
     await t.test("property-filtered failure reader lists only its own rejected delivery",async()=>{
