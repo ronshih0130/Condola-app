@@ -142,13 +142,16 @@ test("MGT172 existing issue entry refuses OFF before entering a business transac
 
 // CoS OFF parity: the existing B005 DB trace remains the runtime oracle.
 // Local source gate pins the complete legacy describe function against b1ebce17.
+// Spec-Change: #432 (1124b #319, B-005) re-pins this hash. #432 returns page context only for a ready
+// owner/tenant invitation (unavailable states carry state and kind only); the describe SQL and statement
+// sequence are unchanged (S1-R04 OFF-parity spec: SQL equal on tenant/owner/revoked/invalid).
 test("MGT172 describe retains byte-identical legacy SQL and statement sequence",()=>{
   const auth=readFileSync("src/server/auth.ts","utf8");
   const start=auth.indexOf("async function describeInviteOnce(");
   const end=auth.indexOf("/** Hosted team logins",start);
   assert.ok(start>=0 && end>start);
   assert.equal(createHash("sha256").update(auth.slice(start,end)).digest("hex"),
-    "f0c9325e5471ce7a24c2d65ab7016c64fc67dbea457eb973af0566b594d3b8f0");
+    "489764fe026a5a97e6c1e06c26211b92bd36739aa3c3c095f7a6a73347cb8ef7");
 });
 
 // Spec-Change: MGT-172 — the start is part of the lease commit; no follow-up
