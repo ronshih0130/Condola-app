@@ -55,6 +55,7 @@ export type ActionState = {
   vars?: Record<string, string>;
   propertyId?: string;
   leaseHref?: string;
+  signing?: import("./esign/create-signing-state").CreateSigningResult;
 };
 
 const EMPTY_ACTION: ActionState = { error: "" };
@@ -139,6 +140,8 @@ function propertyInput(formData: FormData): PropertyInput {
   const rawCurrency = text(formData.get("currency"));
   const splitRaw = text(formData.get("electricSplit"));
   const split = splitRaw === "even" || splitRaw === "sub" || splitRaw === "owner" || splitRaw === "reading" || splitRaw === "days" ? splitRaw : "";
+  // The create-property wizard always presents the shared-meter step; owner pays is an explicit choice.
+  if (!split) throw new FlowError("errors.required", { field: "i_split", step: 4 });
   const rateRaw = text(formData.get("electricRate")).trim();
   const roomCount = Number(text(formData.get("roomCount"))) || 0;
   const rooms = postedRooms(formData, "room", roomCount);
@@ -235,10 +238,12 @@ export async function actionCreateLease(prev: ActionState = EMPTY_ACTION, formDa
     const notice = new URLSearchParams();
     if (created.utilityKept) notice.set("utility", "kept");
     if (created.billKept) notice.set("bill", "kept");
+    const signing = "signing" in created ? created.signing : undefined;
+    if (signing) notice.set("signing", signing.state);
     const extra = notice.toString();
     revalidatePath("/m/leases");
     revalidatePath(`/m/leases/${created.leaseId}`);
-    return { error: "", leaseHref: `/m/leases/${created.leaseId}?created=1${extra ? `&${extra}` : ""}` };
+    return { error: "", leaseHref: `/m/leases/${created.leaseId}?created=1${extra ? `&${extra}` : ""}`, ...(signing ? {signing} : {}) };
   } catch (error) {
     return actionError(error, "errors.leaseFailed");
   }

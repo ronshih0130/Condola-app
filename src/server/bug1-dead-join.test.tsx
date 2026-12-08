@@ -29,6 +29,7 @@ const noLease = (room: boolean) => room
   ? "此房間尚未建立租約。建立租約後，即可在租約頁邀請租客。"
   : "此單位尚未建立租約。建立租約後，即可在租約頁邀請租客。";
 const wizard = "/m/leases/new";
+const roomWizard = `${wizard}?roomId=${roomId}`;
 const noCount = /已加入\s*\d+／\d+|已加入的租客（\d+／\d+）|data-status/;
 function fixture(flag = true, room = false, hasLease = true, brand = true, existing = true, wrongTarget = false) {
   let issued = 0;
@@ -76,8 +77,10 @@ for (const room of [false, true]) {
         assert.doesNotMatch(out, noCount);
         assert.doesNotMatch(out, /\/join\/|<svg|data-qr|複製連結|列印邀請卡|作廢並重發/);
         assert.equal(out.includes(`href="/m/leases/${leaseId}"`), hasLease);
-        assert.match(out, new RegExp(`class="si-button si-primary"[^>]*href="${hasLease ? "/m/leases/" + leaseId : wizard}"[^>]*>${hasLease ? "查看租約" : "建立租約"}<`));
-        assert.equal(out.includes(`href="${wizard}"`), !hasLease);
+        // Spec-Change: UX review 12/07 item (e) (MGT-171 room carried into the wizard)
+        const expectedWizard = room ? roomWizard : wizard;
+        assert.match(out, new RegExp(`class="si-button si-primary"[^>]*href="${hasLease ? "/m/leases/" + leaseId : expectedWizard.replace("?", "\\?")}"[^>]*>${hasLease ? "查看租約" : "建立租約"}<`));
+        assert.equal(out.includes(`href="${expectedWizard}"`), !hasLease);
         assert.doesNotMatch(JSON.stringify(page.data), /\/join\//);
       }
       assert.equal(f.issued(), 0);
@@ -109,7 +112,8 @@ test("Bug 1: all-room list does not create or disclose cards", async () => {
     assert.doesNotMatch(out, noCount);
     assert.equal(out.includes(`href="/m/leases/${leaseId}"`), hasLease);
     assert.doesNotMatch(out, /\/join\/|複製連結|列印 QR|<svg|一次邀請全部房間/);
-    assert.equal(out.includes(`href="${wizard}"`), !hasLease);
+    // Spec-Change: UX review 12/07 item (e) (MGT-171 room carried into the wizard)
+    assert.equal(out.includes(`href="${roomWizard}"`), !hasLease);
     assert.doesNotMatch(JSON.stringify(list), /\/join\//);
     assert.equal(f.issued(), 0);
   }
@@ -119,7 +123,8 @@ test("Bug 1: a different room's lease is not used for guidance", async () => {
   const page = await f.service.staffRoomInvitePage(session, roomId, []);
   const out = renderToStaticMarkup(React.createElement(StaffInvitePanel, { ...page, origin: "https://example.test" }));
   assert.ok(out.includes(noLease(true)), "BUG1_DEAD_JOIN_POINTER");
-  assert.ok(out.includes(`href="${wizard}"`));
+  // Spec-Change: UX review 12/07 item (e) (MGT-171 room carried into the wizard)
+  assert.ok(out.includes(`href="${roomWizard}"`));
 });
 test("Bug 1: existing flag-OFF admission unchanged", async () => {
   for (const [flag, brand] of [[false, true], [true, false]]) {
@@ -211,7 +216,8 @@ test("Bug 1: the old all-room URL renders only per-room lease guidance", async (
   }).default;
   const html = renderToStaticMarkup(await page({ params: Promise.resolve({ unitId }) }));
   assert.ok(html.includes(noLease(true)));
-  assert.ok(html.includes(`href="${wizard}"`));
+  // Spec-Change: UX review 12/07 item (e) (MGT-171 room carried into the wizard)
+  assert.ok(html.includes(`href="${roomWizard}"`));
   assert.doesNotMatch(html, /一次邀請全部房間|現場邀請（QR）|\/join\/|<svg|data-status|已加入\s*\d+／\d+/);
   assert.equal(f.issued(), 0);
 });

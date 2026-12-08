@@ -1,3 +1,4 @@
+import { roomInviteTargetSql } from "./portal-tenant-gate";
 import { query } from "./db";
 import { inviteBrandV3 } from "./invite-brand";
 import { hashInviteToken, inviteAttemptLocked, tokenInviteLocked } from "./portal-invite";
@@ -23,7 +24,7 @@ export async function describeInviteIdentity(
     // Owner invite records have a contact, not a property authorization.
     if (kind === "owner") return { role: kind, places: [] };
     const hash = hashInviteToken(token);
-    const rows = (await query<{ place: string }>(
+    let rows = (await query<{ place: string }>(
         `SELECT p.name || ' ' || u.label || coalesce(' ' || r.label, '') AS place
            FROM invitations i
            JOIN leases l ON l.id = i.lease_id AND l.org_id = i.org_id
@@ -33,6 +34,18 @@ export async function describeInviteIdentity(
           WHERE i.code_hash = $1 AND i.kind = 'tenant' AND i.status = 'pending' AND i.expires_at > now()`,
         [hash],
       )).rows;
+    // Only an unresolved tenant identity can be a pre-lease target.
+    if (kind === "tenant" && rows.length === 0) {
+      rows = (await query<{ place: string }>(
+        `SELECT concat_ws(' ',p.name,u.label,r.label) AS place
+           FROM invitations i JOIN units u ON u.org_id=i.org_id
+           JOIN properties p ON p.id=u.property_id AND p.org_id=u.org_id
+           LEFT JOIN rooms r ON r.id=i.target_room_id AND r.org_id=u.org_id AND r.unit_id=u.id
+          WHERE i.code_hash=$1 AND i.kind='tenant' AND i.status='pending' AND i.expires_at>now()
+            AND (u.id=i.target_unit_id OR r.id IS NOT NULL) AND ${roomInviteTargetSql("i")}`,
+        [hash],
+      )).rows;
+    }
     return { role: kind, places: [...new Set(rows.map((row) => row.place).filter(Boolean))] };
   } catch {
     // Presentation only: a failed read shows no identity line, never another state.

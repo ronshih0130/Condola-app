@@ -47,13 +47,13 @@ test.before(async () => {
   h = await scheduleHarness();
   await flag("billing_previews", true); await flag("monthly_rent_posting", true);
   await flag("deposit_settlement", true);
-  // Before the fixture attests MGT-170, bill history is shipped-ready and activation is blocked by J3213 only.
+  // Spec-Change (MGT-170): both readiness gates ship true, so once custodians exist activation succeeds with no test override.
   assert.equal((await h.db.query("SELECT app.j32_bill_audit_ready() ready")).rows[0].ready, true);
-  assert.equal((await h.db.query("SELECT app.j32_mgt170_ready() ready")).rows[0].ready, false);
+  assert.equal((await h.db.query("SELECT app.j32_mgt170_ready() ready")).rows[0].ready, true);
   for (const { id } of (await h.db.query("SELECT DISTINCT property_id AS id FROM leases WHERE org_id=$1 AND status='active'", [ORG_ID])).rows) {
     await h.db.query("INSERT INTO app.b135_property_custodian_versions(org_id,property_id,custodian,recorded_by,request_id) VALUES($1,$2,'company',$3,$4)", [ORG_ID, id, USERS.admin, randomUUID()]);
   }
-  await assert.rejects(flag("full_bill_v1", true), { code: "J3213" });
+  await flag("full_bill_v1", true);
   await enableFullBillForTest(h.db, ORG_ID);
   fresh = await issue(); ambiguous = await issue(); stopped = await issue();
   // A prior mismatching receipt makes the actual C payment decision ambiguous.

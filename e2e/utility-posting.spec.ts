@@ -97,7 +97,7 @@ test("平均分攤 saves from the property wizard and splits the bill with no ro
   await page.getByTestId("property-rate").fill("5");
   await expect(page.getByTestId("property-split")).toHaveValue("even");
   await expect(page.getByTestId("property-electricity-preview")).toHaveCount(0);
-  await expect(page.getByText("台電帳單金額和各房度數每月在『電費已登記』填寫", { exact: true })).toBeVisible();
+  await expect(page.getByText("每月在「電費登記」填寫台電帳單金額與各房度數。", { exact: true })).toBeVisible();
   await page.getByTestId("submit-property").click();
   await expect(page.getByRole("heading", { name: "松德電費" })).toBeVisible();
 

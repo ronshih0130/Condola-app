@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261216090000_mgt170_postlease_electricity.sql": {
+    addOnly: false,
+    reason: "MGT-170 / Round 37: ALTER TABLE constraints and link column, new foreign keys and unique index, replaced existing functions, and new trigger on public.invoice_lines. No flag activation or outbound.",
+  },
   "supabase/migrations/20261210090000_b074_photo_repair.sql": {
     addOnly: true,
     reason: "B-074 A3 / MGT-143-AC3: one new private request-receipt table (RLS on, no client grants), two new SECURITY DEFINER receipt functions (EXECUTE to authenticated and service_role, called inside the staff createTicket transaction) and the new flag photo_repair_v1 seeded OFF with ON CONFLICT DO NOTHING. No existing object, grant, policy or data changes; no outbound.",
@@ -41,6 +45,10 @@ const added = {
   "supabase/migrations/20261214090000_plt59_email_code.sql": {
     addOnly: false,
     reason: "PLT-59 PR 2 AC1-AC6: private hash-only challenge/send history table, new constraints and explicit service-only privileges with RLS. No new functions, RPC, backfill, flag activation or production send bypass.",
+  },
+  "supabase/migrations/20261217090000_mgt172_room_invite.sql": {
+    addOnly: false,
+    reason: "MGT-172 AC2/AC5/AC7/AC10: additive invitation room/unit FKs and exactly-one target CHECK (validates existing tenant rows); preserves the existing invitation RLS and pending index. Default-OFF room_invite_v1 registration. Two private service-only receipt/delivery tables with forced RLS, three scoped SECURITY DEFINER read helpers with pinned search_path and service_role-only EXECUTE. No data rewrite, outbound activation or existing ACL expansion.",
   },
   "supabase/migrations/20261213090000_plt59_line_join.sql": {
     addOnly: true,
