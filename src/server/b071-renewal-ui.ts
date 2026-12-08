@@ -84,7 +84,7 @@ export async function recordRenewalIntentFor(admitted: Session, input: () => Par
 
 /**
  * MGT-130-AC4/AC5 修改新條件, step 1 (read-only): AC5 field errors from the shared validator, refuse a stale page
- * (terms/notice/party revisions), deposit policy, then S1 readiness for these exact terms. On success the caller gets
+ * (terms/notice/party revisions), deposit policy, then S1 readiness for these exact terms. R2 may save a proposal before successor readiness. On a savable result the caller gets
  * the S1 fingerprint for these inputs; that token, not a fresh compare, is what step 2 saves with (review r1 #2).
  */
 export async function compareRenewalTermsFor(admitted: Session, input: () => RenewalTermsCheck): Promise<RenewalReply> {
@@ -100,7 +100,7 @@ export async function compareRenewalTermsFor(admitted: Session, input: () => Ren
     const owners = Array.isArray(compared.owners) ? compared.owners as { partyKey?: unknown; revision?: unknown; rule?: unknown; choice?: unknown }[] : [];
     // hub #234: a revision-0 owner on delegate_unless_lower still not renew under THESE terms = new rent lower than now.
     const ruleOwners = owners.filter(o => o.revision === 0 && o.rule === 'delegate_unless_lower' && o.choice !== 'renew').map(o => String(o.partyKey));
-    return { status: 'not_ready', ...(owners.some(o => o.choice !== 'renew') ? { reason: 'owner' as const } : {}), ...(ruleOwners.length ? { ruleOwners } : {}) };
+    return { status: 'not_ready', ...(compared.proposalSavable === true ? { fingerprint: String(compared.fingerprint) } : {}), ...(owners.some(o => o.choice !== 'renew') ? { reason: 'owner' as const } : {}), ...(ruleOwners.length ? { ruleOwners } : {}) };
   }
   return { status: 'ready', fingerprint: String(compared.fingerprint) };
 }

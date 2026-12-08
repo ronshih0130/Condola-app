@@ -10,15 +10,16 @@ import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared
 import { OwnerHomeV3, type EstimateRow, type OwnerHomeState } from "../components/v3/owner/home";
 import { afterRenewalAnswer, nextRequest } from "../components/v3/o/renewal/renewal";
 import { brandV3OwnerRenewalCopy } from "../i18n/lanes/brand-v3-owner-renewal";
-import { maskOwnerRenewalTenants, type OwnerRenewalAnswerInput, type OwnerRenewalAnswerResult, type OwnerRenewalHome, type RenewalQuestion } from "./b094-owner-renewal";
+import { maskOwnerRenewalTenants, parseOwnerRenewalHome, type OwnerRenewalAnswerInput, type OwnerRenewalAnswerResult, type OwnerRenewalHome, type RenewalQuestion } from "./b094-owner-renewal";
 Object.assign(globalThis, { React });
 
 // RO-RENEW R1 / OWN-36-AC1…AC3. All fixtures are synthetic, no reads or writes.
 const router = { back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {} };
 const question: RenewalQuestion = {
   leaseId: "00000000-0000-4000-8000-000000000001", tenant: "陳怡君", endDate: "2027-04-30",
-  property: "測試公寓", unit: "A", room: null, revision: 2, undecided: false,
+  property: "測試公寓", unit: "A", room: null, revision: 2, proposalRevision: 0, proposalRent: null, undecided: false,
 };
+const lowerRent = { rentMinor: "1100000", currency: "TWD", minorUnit: 2 };
 const ready: Extract<OwnerRenewalHome, { state: "ready" }> = {
   state: "ready", rule: "ask_every_time", today: "2027-03-02", questions: [question], renewed: [], moveOuts: [],
 };
@@ -35,13 +36,26 @@ const taskCard = (html: string) => {
   assert.ok(start >= 0);
   return html.slice(start, html.indexOf("</section>", start) + "</section>".length);
 };
+// Extract the whole rendered question, including any nested divs before a trailing reason.
+const renewalQuestionMarkup = (html: string) => {
+  const opening = /<div\b[^>]*\bdata-testid="owner-renewal-question"[^>]*>/.exec(html);
+  assert.ok(opening, "renewal question exists");
+  let depth = 0;
+  for (const tag of html.slice(opening.index).matchAll(/<\/?div\b[^>]*>/g)) {
+    depth += tag[0].startsWith("</") ? -1 : 1;
+    if (depth === 0) return html.slice(opening.index, opening.index + tag.index! + tag[0].length);
+  }
+  return assert.fail("unbalanced renewal question markup");
+};
 
 test("RO-RENEW copy: verbatim approved r16 zh-TW and safe EN; r16 save failure", () => {
   const zh = brandV3OwnerRenewalCopy("zh-TW");
+  // Spec-Change: B-094 RO-RENEW R2 rent line (hub #354, Ron 12/08 「A」)
   assert.deepEqual(zh, {
     question: "{tenant}的租約 {date} 到期，要續租嗎？",
     renew: "要續租", decline: "不續租", undecided: "尚未決定",
     ruleReason: "因為你的授權規則是「每次都問我」，才會徵詢你。",
+    lowerRentReason: "新月租 {rent}，比現在低，依你的授權規則需由你決定。",
     renewed: "{tenant}續租到 {date}，月租 {rent}",
     renewedNoRent: "{tenant}續租到 {date}",
     moveOut: "{tenant} {date} 搬出，{company}會安排點交",
@@ -125,14 +139,14 @@ test("unavailable: retry inside task card, estimates stay visible; unknown is no
 test("request id is reused for precisely the same choice/lease/revision, never for a different payload", () => {
   let id = 0;
   const uuid = () => `request-${++id}`;
-  const first = nextRequest(null, question.leaseId, 2, "renew", uuid);
-  assert.deepEqual(first, { requestId: "request-1", leaseId: question.leaseId, expectedRevision: 2, choice: "renew" });
-  assert.equal(nextRequest(first, question.leaseId, 2, "renew", uuid), first);
-  const alternate = nextRequest(first, question.leaseId, 2, "decline", uuid);
+  const first = nextRequest(null, question.leaseId, 2, 0, "renew", uuid);
+  assert.deepEqual(first, { requestId: "request-1", leaseId: question.leaseId, expectedRevision: 2, expectedProposalRevision: 0, choice: "renew" });
+  assert.equal(nextRequest(first, question.leaseId, 2, 0, "renew", uuid), first);
+  const alternate = nextRequest(first, question.leaseId, 2, 0, "decline", uuid);
   assert.equal(alternate.requestId, "request-2");
-  assert.equal(nextRequest(alternate, question.leaseId, 2, "renew", uuid).requestId, "request-3");
-  assert.equal(nextRequest(first, question.leaseId, 3, "renew", uuid).requestId, "request-4");
-  assert.equal(nextRequest(first, "other", 2, "renew", uuid).requestId, "request-5");
+  assert.equal(nextRequest(alternate, question.leaseId, 2, 0, "renew", uuid).requestId, "request-3");
+  assert.equal(nextRequest(first, question.leaseId, 3, 0, "renew", uuid).requestId, "request-4");
+  assert.equal(nextRequest(first, "other", 2, 0, "renew", uuid).requestId, "request-5");
 });
 
 test("answer reducer: renew/decline remove; undecided keeps with returned revision; stale refreshes; failures preserve prior choice", () => {
@@ -141,9 +155,9 @@ test("answer reducer: renew/decline remove; undecided keeps with returned revisi
     assert.deepEqual(afterRenewalAnswer(saved, { ok: true, revision: 3, choice, replayed }), { saved, effect: "remove" });
   const undecided = afterRenewalAnswer(saved, { ok: true, revision: 3, choice: "undecided", replayed: false });
   assert.deepEqual(undecided, { saved: { revision: 3, undecided: true }, effect: "keep" });
-  const first = nextRequest(null, question.leaseId, saved.revision, "undecided", () => "first");
-  const following = nextRequest(first, question.leaseId, undecided.saved.revision, "renew", () => "second");
-  assert.deepEqual(following, { requestId: "second", leaseId: question.leaseId, expectedRevision: 3, choice: "renew" });
+  const first = nextRequest(null, question.leaseId, saved.revision, 0, "undecided", () => "first");
+  const following = nextRequest(first, question.leaseId, undecided.saved.revision, 0, "renew", () => "second");
+  assert.deepEqual(following, { requestId: "second", leaseId: question.leaseId, expectedRevision: 3, expectedProposalRevision: 0, choice: "renew" });
   for (const reason of ["conflict", "not_found"] as const)
     assert.deepEqual(afterRenewalAnswer(undecided.saved, { ok: false, reason }), { saved: undecided.saved, effect: "refresh" });
   for (const reason of ["off", "forbidden", "invalid", "failed"] as const)
@@ -158,11 +172,12 @@ test("question styles: brand-scoped, full width and at least 44px; ready-only li
   assert.match(readFileSync("src/app/o/page.tsx", "utf8"), /renewal\.state === "ready" \? <link rel="stylesheet" href="\/brand\/v3\/owner-renewal\.css"/);
 });
 
-test("client answer wiring: in-flight lock, failure retry replays exact request, undecided advances revision, decline removes and refreshes", async () => {
+for (const proposalRevision of [0, 3]) test(`client answer wiring (proposal revision ${proposalRevision}): in-flight lock, failure retry replays exact request, undecided advances revision, decline removes and refreshes`, async () => {
   const file = resolve("src/components/v3/o/renewal/renewal.tsx");
   const req = createRequire(file);
   const slots: unknown[] = [];
   let cursor = 0, removed = 0, refreshed = 0;
+  let staleMessage = "";
   const calls: OwnerRenewalAnswerInput[] = [];
   let complete: (result: OwnerRenewalAnswerResult) => void = () => { throw new Error("no pending answer"); };
   const hooks = {
@@ -194,14 +209,14 @@ test("client answer wiring: in-flight lock, failure retry replays exact request,
   } }).outputText;
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", compiled)((name: string) => name in mocks ? mocks[name] : req(name), exports);
-  const Component = exports.OwnerRenewalQuestion as (props: { question: RenewalQuestion; locale: "zh-TW"; onRemove: () => void }) => React.ReactElement;
+  const Component = exports.OwnerRenewalQuestion as (props: { question: RenewalQuestion; rule: string; locale: "zh-TW"; onRemove: () => void; onStale: (message: string) => void }) => React.ReactElement;
   type Node = React.ReactElement<{ children?: React.ReactNode; disabled?: boolean; onClick?: () => void; "aria-busy"?: boolean; "aria-pressed"?: boolean }>;
   const all = (node: React.ReactNode): Node[] => React.Children.toArray(node).flatMap(child => {
     if (!React.isValidElement(child)) return [];
     const element = child as Node;
     return [element, ...all(element.props.children)];
   });
-  const draw = () => { cursor = 0; return all(Component({ question, locale: "zh-TW", onRemove: () => { removed++; } })); };
+  const draw = () => { cursor = 0; return all(Component({ question: {...question, proposalRevision, proposalRent: proposalRevision === 0 ? null : lowerRent}, rule: proposalRevision === 0 ? "ask_every_time" : "delegate_unless_lower", onStale: message => { staleMessage = message; }, locale: "zh-TW", onRemove: () => { removed++; } })); };
   const button = (label: string, nodes = draw()) => {
     const found = nodes.find(n => n.type === "button" && n.props.children === label);
     assert.ok(found, label);
@@ -215,6 +230,7 @@ test("client answer wiring: in-flight lock, failure retry replays exact request,
   assert.ok(pending.filter(n => n.type === "button").every(n => n.props.disabled));
   button("要續租", pending).props.onClick!(); // even a stale event cannot submit twice
   assert.equal(calls.length, 1);
+  assert.equal(calls[0].expectedProposalRevision, proposalRevision);
   complete({ ok: false, reason: "failed" });
   await flush();
   assert.ok(draw().some(n => n.props.children === "尚未儲存成功，請再試一次。"));
@@ -234,4 +250,66 @@ test("client answer wiring: in-flight lock, failure retry replays exact request,
   await flush();
   assert.equal(removed, 1);
   assert.equal(refreshed, 1);
+  button("要續租").props.onClick!();
+  complete({ ok: false, reason: "conflict" });
+  await flush();
+  assert.equal(staleMessage, "狀態已變更，請重新整理。");
+  assert.equal(refreshed, 2);
+  assert.equal(removed, 1, "stale answer does not remove or change the prior saved intent");
+  staleMessage = "";
+  button("要續租").props.onClick!();
+  complete({ ok: false, reason: "not_found" });
+  await flush();
+  assert.equal(staleMessage, "狀態已變更，請重新整理。");
+  assert.equal(refreshed, 3);
+  assert.equal(removed, 1);
+});
+
+test("OWN-36-AC1 R2: conditional owner question shows the saved lower rent, and proposal revision scopes retries", () => {
+  const html = render({ ...ready, rule: "delegate_unless_lower", questions: [{ ...question, proposalRevision: 3, proposalRent: lowerRent }] });
+  assert.match(html, /owner-renewal-question/);
+  // Spec-Change: B-094 RO-RENEW R2 rent line (hub #354, Ron 12/08 「A」)
+  assert.doesNotMatch(html, /每次都問我/);
+  const questionMarkup = renewalQuestionMarkup(html);
+  // Spec-Change: B-094 RO-RENEW R2 rent line (hub #354, Ron 12/08 「A」)
+  assert.equal((questionMarkup.match(/<p(?:\s|>)/g) ?? []).length, 2, "question and reason paragraph");
+  // Spec-Change: B-094 RO-RENEW R2 rent line (hub #354, Ron 12/08 「A」)
+  assert.doesNotMatch(questionMarkup, /租金不降|交給管理方|每次都問我/);
+  const lowerReason = '<p class="owner-renewal-rule">新月租 NT$11,000，比現在低，依你的授權規則需由你決定。</p>';
+  assert.ok(questionMarkup.includes(lowerReason));
+  assert.doesNotMatch(taskCard(html), /租金不降|交給管理方/);
+  assert.equal((taskCard(html).match(/<button /g) ?? []).length, 3);
+  const askedHtml = render({ ...ready, questions: [{ ...question, proposalRevision: 3 }] });
+  const asked = renewalQuestionMarkup(askedHtml);
+  assert.equal((asked.match(/<p(?:\s|>)/g) ?? []).length, 2, "question and reason paragraph");
+  assert.match(asked, /<p class="owner-renewal-rule">因為你的授權規則是「每次都問我」，才會徵詢你。<\/p>/);
+  const reason = '<p class="owner-renewal-rule">因為你的授權規則是「每次都問我」，才會徵詢你。</p>';
+  assert.doesNotMatch(askedHtml, /新月租/);
+  // Spec-Change: B-094 RO-RENEW R2 rent line (hub #354, Ron 12/08 「A」)
+  assert.equal(questionMarkup, asked.replace(reason, lowerReason), "only the reason paragraph differs between rules");
+  // Spec-Change: B-094 RO-RENEW R2 rent line (hub #354, Ron 12/08 「A」)
+  assert.equal(taskCard(html), taskCard(askedHtml).replace(reason, lowerReason), "no additional rule-specific markup elsewhere in the task card");
+  for (const rule of ["delegate_notify", "unknown", "constructor"]) {
+    const other = render({ ...ready, rule, questions: [{ ...question, proposalRevision: 3 }] });
+    assert.doesNotMatch(renewalQuestionMarkup(other), /owner-renewal-rule|新月租|每次都問我/);
+  }
+  // A nested button wrapper must not hide a later reason paragraph from the assertion.
+  const nested = asked.replace("<button", "<div><button").replace(/(<\/button>)(<p class="owner-renewal-rule">)/, "$1</div>$2");
+  assert.notEqual(nested, asked);
+  assert.equal(renewalQuestionMarkup(nested + "<div>outside the question</div>"), nested);
+  const first = nextRequest(null, question.leaseId, 2, 3, "renew", () => "first");
+  assert.equal(nextRequest(first, question.leaseId, 2, 3, "renew", () => "unused"), first);
+  assert.deepEqual(nextRequest(first, question.leaseId, 2, 4, "renew", () => "second"),
+    { ...first, requestId: "second", expectedProposalRevision: 4 });
+});
+
+test("OWN-36-AC1 R2: parser requires saved rent for the lower-rent rule only", () => {
+  const snapshot = ready;
+  const lower = { ...snapshot, rule: "delegate_unless_lower", questions: [{ ...question, proposalRevision: 3, proposalRent: lowerRent }] };
+  assert.deepEqual(parseOwnerRenewalHome(lower)?.questions[0]?.proposalRent, lowerRent);
+  assert.equal(parseOwnerRenewalHome(snapshot)?.questions[0]?.proposalRent, null);
+  assert.throws(() => parseOwnerRenewalHome({ ...snapshot, questions: lower.questions }), /Invalid renewal question/);
+  for (const proposalRent of [null, undefined, { ...lowerRent, rentMinor: 1100000 }, { ...lowerRent, minorUnit: -1 }]) {
+    assert.throws(() => parseOwnerRenewalHome({ ...lower, questions: [{ ...lower.questions[0], proposalRent }] }), /Invalid renewal question/);
+  }
 });

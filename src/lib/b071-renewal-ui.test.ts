@@ -113,3 +113,13 @@ test('MGT-130-AC5 field codes come from the shared S1 validator and map to the e
   assert.deepEqual(bad, { startDate: 'dateInvalid', months: 'incomplete', rent: 'incomplete', dueDay: 'incomplete', depositMonths: 'halfStep' });
   assert.deepEqual(renewalFieldCodes({ startDate: '2027-01-01', months: '12', rent: '0', dueDay: '5', depositMonths: '0' }, 'TWD', 2), {});
 });
+
+test('OWN-36-AC1 R2: the proposal editor can open despite another unresolved owner; successor readiness remains false', () => {
+  const conditional = { partyKey: OWNER, name: '張先生', revision: 0, choice: 'undecided', rule: 'delegate_unless_lower', ruleRevision: 1, ruleDate: null };
+  const other = { ...conditional, partyKey: 'owner:40000000-0000-4000-8000-000000000004', rule: 'ask_every_time' };
+  const read = dto({ owners: [conditional, other], ready: false, proposalEditable: true });
+  const r2 = projectRenewal(read, extras)!;
+  assert.deepEqual([r2.termsNeeded, r2.bothRenew, r2.ready], [true, false, false]);
+  const off = projectRenewal({ ...read, proposalEditable: false }, extras)!;
+  assert.equal(off.termsNeeded, false, 'R1 admission unchanged with R2 off');
+});
