@@ -110,6 +110,7 @@ async function addQrApplicant(unitId:string,contactId:string,email:string) {
 const key = (e:unknown,k:string) => e instanceof Error && "key" in e && e.key===k;
 const sqlstate = (code:string) => (e:unknown)=>!!e && typeof e==="object" && "code" in e && e.code===code;
 
+// Spec-Change: test isolation — b005-s2b fixture restores org flags/settings; b029 pins brand_v3 OFF for the legacy paper path (B029 order pollution).
 test("MGT-172 room invite, accept, create-signing and delivery receipts",async t=>{
   const cleanup=await setup();
   const prior={...process.env};
@@ -900,6 +901,6 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
     for(const k of ["ESIGN_ENABLED","ESIGN_V3_MAIL_ENABLED","MAIL_PROVIDER","CONDOLA_SITE_URL"]){
       if(prior[k]===undefined)delete process.env[k];else process.env[k]=prior[k];
     }
-    cleanup();
+    await cleanup();
   }
 });
