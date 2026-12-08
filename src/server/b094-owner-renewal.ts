@@ -1,3 +1,4 @@
+import { bigintMinor } from "../lib/deposit-topup";
 import { guardEffectiveSession } from "./b017-custom-role-governance";
 import { brandV3ReadForOrg } from "./brand-v3";
 import { svc } from "./db";
@@ -17,7 +18,8 @@ import type { Session } from "./types";
 export const RENEWAL_CHOICES = ["renew", "decline", "undecided"] as const;
 export type RenewalChoice = typeof RENEWAL_CHOICES[number];
 type Place = { property: string; unit: string | null; room: string | null };
-export type RenewalQuestion = Place & { leaseId: string; tenant: string | null; endDate: string; revision: number; proposalRevision: number; undecided: boolean };
+type ProposalRent = { rentMinor: string; currency: string; minorUnit: number };
+export type RenewalQuestion = Place & { leaseId: string; tenant: string | null; endDate: string; revision: number; proposalRevision: number; proposalRent: ProposalRent | null; undecided: boolean };
 export type RenewalSigned = Place & { leaseId: string; tenant: string | null; endDate: string | null; rentMinor: string; frequency: string; currency: string; minorUnit: number };
 export type RenewalMoveOut = Place & { leaseId: string; tenant: string | null; plannedOn: string };
 export type OwnerRenewalHome = { state: "off" | "forbidden" | "unavailable" }
@@ -35,6 +37,12 @@ const revision = (v: unknown): v is number => Number.isInteger(v) && (v as numbe
 const choice = (v: unknown): v is RenewalChoice => RENEWAL_CHOICES.includes(v as RenewalChoice);
 const optional = (v: unknown) => v === null || str(v);
 const place = (v: Record<string, unknown>) => str(v.property) && optional(v.unit) && optional(v.room) && optional(v.tenant) && uuid(v.leaseId);
+const validProposalRent = (value: unknown): value is ProposalRent => {
+  if (!value || typeof value !== "object") return false;
+  const r = value as Record<string, unknown>;
+  return bigintMinor(r.rentMinor) && str(r.currency) && /^[A-Z]{3}$/.test(r.currency)
+    && Number.isInteger(r.minorUnit) && (r.minorUnit as number) >= 0 && (r.minorUnit as number) <= 4;
+};
 const denied = (error: unknown) => {
   const e = error as { code?: unknown; cause?: { code?: unknown } } | null;
   return e?.code === "42501" || e?.cause?.code === "42501" || (error instanceof FlowError && error.key === "errors.forbidden");
@@ -55,7 +63,9 @@ export function parseOwnerRenewalHome(value: unknown): Omit<Extract<OwnerRenewal
   const v = value as Record<string, unknown>;
   if (!v || !str(v.rule) || !date(v.today) || !Array.isArray(v.questions) || !Array.isArray(v.renewed) || !Array.isArray(v.moveOuts)) throw new Error("Invalid owner renewal home");
   for (const q of v.questions as Record<string, unknown>[])
-    if (!q || !place(q) || !date(q.endDate) || !revision(q.revision) || !revision(q.proposalRevision) || typeof q.undecided !== "boolean") throw new Error("Invalid renewal question");
+    if (!q || !place(q) || !date(q.endDate) || !revision(q.revision) || !revision(q.proposalRevision) || typeof q.undecided !== "boolean"
+      || (v.rule === "delegate_unless_lower" ? q.proposalRevision === 0 || !validProposalRent(q.proposalRent) : q.proposalRent !== null))
+      throw new Error("Invalid renewal question");
   for (const r of v.renewed as Record<string, unknown>[])
     if (!r || !place(r) || !(r.endDate === null || date(r.endDate)) || !str(r.rentMinor) || !/^\d{1,19}$/.test(r.rentMinor) || !str(r.frequency)
       || !str(r.currency) || !Number.isInteger(r.minorUnit)) throw new Error("Invalid renewal notice");

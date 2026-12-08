@@ -157,13 +157,15 @@ BEGIN
   )
   SELECT
     coalesce((SELECT jsonb_agg(jsonb_build_object('leaseId', q.id, 'tenant', q.tenant, 'endDate', q.end_date, 'property', q.property_name,
-        'unit', q.unit_label, 'room', q.room_label, 'revision', coalesce(h.current_revision, 0), 'proposalRevision', coalesce(p.revision, 0), 'undecided', coalesce(v.choice = 'undecided', false))
+        'unit', q.unit_label, 'room', q.room_label, 'revision', coalesce(h.current_revision, 0), 'proposalRevision', coalesce(p.revision, 0), 'undecided', coalesce(v.choice = 'undecided', false),
+        'proposalRent', CASE WHEN rule = 'delegate_unless_lower' THEN
+          jsonb_build_object('rentMinor', p.monthly_rent_minor::text, 'currency', p.currency, 'minorUnit', p.minor_unit) ELSE NULL END)
         ORDER BY q.end_date, q.id)
       FROM named q
       LEFT JOIN app.lease_party_intents h ON h.org_id = q.org_id AND h.lease_id = q.id AND h.party_key = 'owner:' || who.owner_id::text
       LEFT JOIN app.lease_party_intent_versions v ON v.org_id = h.org_id AND v.lease_id = h.lease_id AND v.party_key = h.party_key AND v.revision = h.current_revision
       LEFT JOIN LATERAL app.read_effective_move_out_notice(q.org_id, q.id, who.today) n ON true
-      LEFT JOIN LATERAL (SELECT t.revision, t.currency, t.monthly_rent_minor FROM app.lease_renewal_term_revisions t
+      LEFT JOIN LATERAL (SELECT t.revision, t.currency, t.monthly_rent_minor, t.minor_unit FROM app.lease_renewal_term_revisions t
         WHERE t.org_id=q.org_id AND t.lease_id=q.id ORDER BY t.revision DESC LIMIT 1) p ON true
      WHERE app.b094_asks_owner(p_org, rule, q.currency, q.rent_frequency::text, q.rent_amount_minor, p.currency, p.monthly_rent_minor)
        AND q.status = 'active' AND q.start_date <= who.today AND q.end_date BETWEEN who.today AND who.today + 60

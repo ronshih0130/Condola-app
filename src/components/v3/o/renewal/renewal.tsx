@@ -65,7 +65,11 @@ export function OwnerRenewalQuestion({ question, rule, locale, onRemove, onStale
     }
   }
 
-  const reasons: Record<string, string> = { ask_every_time: c.ruleReason };
+  const rent = question.proposalRent;
+  const reasons: Record<string, string | null> = {
+    ask_every_time: c.ruleReason,
+    delegate_unless_lower: rent ? c.lowerRentReason.replace("{rent}", () => topupMoney(rent.rentMinor, rent.currency, rent.minorUnit)) : null,
+  };
   const reason = Object.hasOwn(reasons, rule) ? reasons[rule] : null;
   return <div className="owner-renewal-question" data-testid="owner-renewal-question" role="group" aria-labelledby={id} aria-busy={busy}>
     <p id={id}>{c.question.replace("{date}", question.endDate).replace("{tenant}", () => question.tenant ?? c.tenantHidden)}</p>

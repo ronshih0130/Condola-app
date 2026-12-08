@@ -139,6 +139,7 @@ test('R2 owner server adapters read the current proposal and reject a stale prop
   assert.ok(original);
   assert.equal(original.revision,0);
   assert.equal(original.proposalRevision,1);
+  assert.deepEqual(original.proposalRent,{rentMinor:'999900',currency:'TWD',minorUnit:2});
 
   assert.equal((await (await proposal(l,'9998')).save()).status,'saved');
   const latest = await ownerRenewalHome(session);
@@ -147,6 +148,7 @@ test('R2 owner server adapters read the current proposal and reject a stale prop
   assert.ok(current);
   assert.equal(current.revision,original.revision);
   assert.equal(current.proposalRevision,2);
+  assert.deepEqual(current.proposalRent,{rentMinor:'999800',currency:'TWD',minorUnit:2});
   const before = await evidence(l);
   assert.deepEqual(await answerOwnerRenewal(session,{
     requestId:randomUUID(),leaseId:l,expectedRevision:original.revision,
@@ -398,12 +400,14 @@ test('R1 with lease_renewal ON: ask_every_time stays asked with higher and lower
     for (const rent of ['10001','9999']) for (const legacy of [true,false]) {
       const l = await fixture('monthly',1000000,true);
       assert.equal((await question(l,'owner2'))?.proposalRevision,0);
+      assert.equal((await question(l,'owner2'))?.proposalRent,null);
       assert.equal((await (await proposal(l,rent)).save()).status,'saved');
       if (rent === '10001') assert.equal(await question(l),undefined);
       else assert.equal((await question(l))?.proposalRevision,1);
       assert.equal((await question(l,'owner2'))?.proposalRevision,1);
       const home = parseOwnerRenewalHome(await call('b094_owner_renewal_home',[],'owner2'));
       assert.equal(home?.rule,'ask_every_time','home supplies the reason-line rule');
+      assert.equal(home?.questions.find(q=>q.leaseId===l)?.proposalRent,null);
       const view = await h.readRenewal(l);
       assert.equal(view.status,'ready');
       assert.equal(view.termsRevision,1);
