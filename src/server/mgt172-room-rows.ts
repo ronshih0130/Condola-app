@@ -43,8 +43,10 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
       month = String(Number(page.month.slice(5)));
       while (page.bills.state === "ready") {
         for (const bill of page.bills.rows) {
-          if (leaseIds.has(bill.leaseId) && (bill.status !== "reported" || page.reports.state === "ready")) statuses.set(bill.leaseId,bill.status === "partial" ? (moneyBillMatchesTab(bill,"future") ? "future" : "due_today") : bill.status);
-          if (includeOverviewFacts && statuses.has(bill.leaseId)) dueDates.set(bill.leaseId,bill.dueDate);
+          if (leaseIds.has(bill.leaseId) && (bill.status !== "reported" || page.reports.state === "ready")) {
+            statuses.set(bill.leaseId,bill.status === "partial" ? (moneyBillMatchesTab(bill,"future") ? "future" : "due_today") : bill.status);
+            if (includeOverviewFacts) dueDates.set(bill.leaseId,bill.dueDate);
+          }
           leaseIds.delete(bill.leaseId);
         }
         if (!leaseIds.size || !page.bills.nextCursor) break;

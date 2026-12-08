@@ -18,8 +18,7 @@ export type LegacyPropertyControls = {
   detail: NonNullable<Awaited<ReturnType<typeof propertyDetail>>>;
 } & Pick<typeof actions, "actionSetMeter" | "actionPhoneVisibility">;
 
-// Archived presentation retains the prior labels, conditions and action payloads.
-// MGT-173 retires the property-wide lease creation entry.
+// The room-invite-OFF presentation retains its original controls.
 export function PropertyLegacyControls({ session, detail, actionSetMeter, actionPhoneVisibility, archiveEntry }: LegacyPropertyControls) {
   const t = makeT(session.locale);
   const id = detail.property.id;
@@ -32,6 +31,7 @@ export function PropertyLegacyControls({ session, detail, actionSetMeter, action
         {!archived && can(session, "props.edit") ? (
           <Link href={`/m/properties/${id}/edit`} data-testid="edit-property">{t("i_edit")}</Link>
         ) : null}
+        {!archived && <Link href="/m/leases/new">+ {t("s_e96eefc")}</Link>}
       </div>
       <h3>{t("i_owner")}</h3>
       <p>

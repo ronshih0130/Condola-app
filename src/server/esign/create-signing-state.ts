@@ -2,6 +2,7 @@
  * The signing transaction never calls a provider. Mail I/O runs only after the
  * signing version and its invitation reference have committed. No raw email or
  * link is ever persisted in these receipt tables. Unknown outcomes never replay. */
+import { propertyTargetsSql, propertyLeaseStatusSql } from "../property-occupancy";
 import type { Client } from "pg";
 import type { Connection } from "./repo";
 import type { Session } from "../types";
@@ -237,9 +238,9 @@ export async function readInviteFailureTurns(session:Session, propertyId?:string
     return await staffOperation(session,async c=>{
       const {rows}=await c.query<{invitationId:string;leaseId:string;name:string;failedAt:Date}>(`
         SELECT d.invitation_id::text AS "invitationId",d.lease_id::text AS "leaseId",ct.display_name AS name,d.updated_at AS "failedAt"
-        FROM ${deliverySourceSql}
+        FROM ${deliverySourceSql}${propertyId ? ` JOIN (${propertyTargetsSql("$1","$2::uuid")}) t ON ${propertyLeaseStatusSql("$1","$2::uuid","id")}=l.id::text` : ""}
         WHERE d.org_id=$1 AND ${retryableDeliverySql}${propertyId ? " AND l.property_id=$2::uuid AND d.state='rejected'" : ""}
-        ORDER BY d.updated_at,d.invitation_id${propertyId ? "" : " LIMIT 50"}`,propertyId ? [session.orgId,propertyId] : [session.orgId]);
+        ORDER BY d.updated_at,${propertyId ? "t.unit_label,t.label,t.id," : ""}d.invitation_id LIMIT 50`,propertyId ? [session.orgId,propertyId] : [session.orgId]);
       return {state:"ready" as const,rows:rows.map(row=>({...row,failedAt:row.failedAt.toISOString(),kind:"invite_send_failed" as const}))};
     });
   } catch(error) {
