@@ -125,3 +125,7 @@ Validation uses Node 20.20.2/npm 10.8.2 and a fresh `127.0.0.1:55432/condola_b00
 | portal-invite integration | 16 passed; 0 failed/skipped | `/private/tmp/b005-r3-invite.log` |
 
 No requested fix/check is intentionally omitted. Independent Claude review and browser/staging/release acceptance remain unperformed for round 3. No external network calls, remote database work, deploy, git mutation or PR. Source flags remain OFF. STOP POINT: round-3 local implementation and requested validation complete; next: Claude independently reviews this uncommitted working tree and the evidence above; owner: Claude.
+
+### MGT-174-AC2 — pre-lease room invitation resend (MGT-172 follow-up)
+
+Given an authorized staff member and a pending tenant invitation scoped to a vacant room or whole unit before a lease exists, when both resend and room-invite rollout gates admit the org and the contact and matching target ancestry are current, then the existing B-005 claim/replay/settle contract applies. Missing or malformed room rollout, archived ancestry/contact, mismatched rental mode or a non-ended lease occupying the target refuses a new claim. The room target participates in the digest; existing owner and lease invitation digests and eligibility are unchanged. The room control selects only the matching pending room invitation. No new transport, privilege or UI behavior is introduced in this slice.

@@ -624,6 +624,16 @@ test('UX 12/07: confirmation displays the agreed dates, term, due day and langua
   }
 });
 
+test('MGT-130 R2: a valid lower-rent comparison gives a save fingerprint without changing readiness', async () => {
+  const calls: string[] = [];
+  const ui = termsUi({ ready: false, proposalSavable: true, owners: [{ partyKey: OWNER, revision: 0, choice: 'undecided', rule: 'delegate_unless_lower' }] }, calls);
+  const check = ui.compareRenewalTermsFor as (s: unknown, i: () => unknown) => Promise<unknown>;
+  const inputs = { startDate: '2027-01-01', months: '12', rent: '17000', dueDay: '5', depositMonths: '2' };
+  assert.deepEqual(await check({}, () => ({ leaseId: LEASE, inputs, depositReason: '', base: { termsRevision: 0, noticeRevision: 0, parties: `tenant:1,${OWNER}:0` } })),
+    { status: 'not_ready', fingerprint: 'fp-rev0', reason: 'owner', ruleOwners: [OWNER] });
+  assert.deepEqual(calls, ['compare']);
+});
+
 // Spec-Change: MGT-172 AC3/AC4. Existing options only; omitted prefill keeps the existing SSR pin.
 test("MGT-172 wizard preselects admitted room and existing tenant",()=>{
   (globalThis as {React?:typeof React}).React=React;
