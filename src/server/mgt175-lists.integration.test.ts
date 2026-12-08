@@ -4,6 +4,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {randomUUID} from "node:crypto";
+import {PDFDocument} from "pdf-lib";
+import {useEmailBinding} from "./mail";
+import {createLease} from "./domain";
+import {setCustodian} from "./b135b-custodian";
+import {readRenewal,recordPartyIntent} from "./b071-renewal";
+import {taipeiDate} from "../lib/b071-renewal-ui";
+import {rowsForTab} from "../components/v3/m/lists/rules";
 import {setup,staff} from "./b005-s2b-test-fixture";
 import {query,withClient} from "./db";
 import {ORG_ID,ORG2_ID,USERS} from "./ids";
@@ -49,8 +56,8 @@ async function fixture(session:Session,withVacant=true){
     VALUES($1,$2,1,'rent','Synthetic rent',1,$3::bigint,$3::bigint)`,[org,invoice,amount]);
   return {property,unit,room,vacant,contact,lease,amount,legalName,invoice};
 }
-async function ready(s:Session,kind:ListKind){
-  const result=await readMgt175List(s,kind,captured);
+async function ready(s:Session,kind:ListKind,now=captured){
+  const result=await readMgt175List(s,kind,now);
   assert.equal(result.state,"ready",kind);
   if(result.state!=="ready")assert.fail("List unavailable");
   return result;
@@ -151,6 +158,183 @@ test("MGT-175 seeded four-list parity, org scope, roles and bounded result",asyn
       // admitted by a future approved role change, is non-clickable in the UI.
       assert.equal((await readMgt175List(maint,"tenants")).state,"forbidden");
     });
+    await t.test("AC6 B-017: a native manager retains read lists but loses lease management",async()=>{
+      const manager=await actor(ORG_ID,USERS.manager,"manager"),roleId=randomUUID();
+      const priorAdmission=process.env.CUSTOM_ROLES_ORG_ALLOWLIST;
+      const original=(await query("SELECT feature_flags FROM organizations WHERE id=$1",[ORG_ID])).rows[0].feature_flags;
+      const platform=(await query("SELECT value FROM platform_settings WHERE key='custom_roles'")).rows[0];
+      assert.equal((await query("SELECT 1 FROM app.b017_assignments WHERE org_id=$1 AND user_id=$2",[ORG_ID,manager.userId])).rowCount,0);
+      try {
+        process.env.CUSTOM_ROLES_ORG_ALLOWLIST=JSON.stringify([ORG_ID]);
+        await query("INSERT INTO platform_settings(key,value) VALUES('custom_roles',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",[{enabled:true,allowed_org_ids:[ORG_ID]}]);
+        await query(`UPDATE organizations SET feature_flags=feature_flags||'{"custom_roles":true}'::jsonb WHERE id=$1`,[ORG_ID]);
+        for(const [kind,id] of [["properties",own.property],["units",own.room],["tenants",own.contact],["leases",own.lease]] as const){
+          const list=await ready(manager,kind);assert.equal(list.manage,true,kind);assert.ok(list.rows.some(r=>r.id===id),kind);
+        }
+        // The role/revision FK is deferred; seed the minimum durable authority atomically.
+        await withClient(async c=>{
+          await c.query("BEGIN");
+          try {
+            await c.query("INSERT INTO app.b017_roles(org_id,id,current_revision) VALUES($1,$2,1)",[ORG_ID,roleId]);
+            await c.query("INSERT INTO app.b017_role_revisions(org_id,role_id,revision,grants,created_by) VALUES($1,$2,1,ARRAY['props.view'],$3)",[ORG_ID,roleId,a.userId]);
+            await c.query("INSERT INTO app.b017_assignments(org_id,user_id,role_id,revision) VALUES($1,$2,$3,1)",[ORG_ID,manager.userId,roleId]);
+            await c.query("COMMIT");
+          }catch(error){await c.query("ROLLBACK");throw error;}
+        });
+        for(const [kind,id] of [["properties",own.property],["units",own.room],["tenants",own.contact]] as const){
+          const list=await ready(manager,kind);assert.equal(list.manage,false,kind);assert.ok(list.rows.some(r=>r.id===id),kind);
+        }
+        assert.deepEqual(await readMgt175List(manager,"leases",captured),{state:"forbidden"});
+      }finally{
+        await query("DELETE FROM app.b017_assignments WHERE org_id=$1 AND user_id=$2 AND role_id=$3",[ORG_ID,manager.userId,roleId]);
+        // History is immutable; retire this unassigned synthetic role until the clone is discarded.
+        await query("UPDATE app.b017_roles SET retired=true WHERE org_id=$1 AND id=$2",[ORG_ID,roleId]);
+        await query("UPDATE organizations SET feature_flags=$2::jsonb WHERE id=$1",[ORG_ID,original]);
+        if(platform)await query("UPDATE platform_settings SET value=$1 WHERE key='custom_roles'",[platform.value]);
+        else await query("DELETE FROM platform_settings WHERE key='custom_roles'");
+        if(priorAdmission===undefined)delete process.env.CUSTOM_ROLES_ORG_ALLOWLIST;else process.env.CUSTOM_ROLES_ORG_ALLOWLIST=priorAdmission;
+      }
+      assert.equal((await ready(manager,"properties")).manage,true);
+      await ready(manager,"leases");
+    });
+    await t.test("AC4 PostgreSQL tenant turns: joined, former, and missing phone",async()=>{
+      // Seeded tenant has an active lease and an existing auth.users password
+      // (the source behind app.mgt172_contact_joined), rather than a mocked DTO.
+      const joined=(await query<{id:string}>("SELECT id FROM contacts WHERE org_id=$1 AND user_id=$2 AND is_tenant",[ORG_ID,USERS.tenant])).rows[0].id;
+      const former=randomUUID(),ended=randomUUID();
+      await query("INSERT INTO contacts(id,org_id,is_tenant,display_name,phone_e164) VALUES($1,$2,true,'MGT175 former','+886912000003')",[former,ORG_ID]);
+      await query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_room_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
+        VALUES($1,$2,$3,$4,$5,'ended','imported','2025-01-01','2025-12-31','TWD',1000000)`,[ended,ORG_ID,own.property,own.unit,own.room]);
+      await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')",[ORG_ID,ended,former]);
+      const list=await ready(a,"tenants");
+      const row=(id:string)=>{const found=list.rows.find(r=>r.id===id);assert.ok(found,id);return found;};
+      assert.deepEqual([row(joined).turn,row(joined).status,row(joined).joined,row(joined).leaseStatus],["rest","joined",true,"active"]);
+      assert.deepEqual([row(former).turn,row(former).status,row(former).leaseStatus],["rest","notJoined","ended"]);
+      assert.ok(rowsForTab(list.rows,"all").some(r=>r.id===former));
+      for(const tab of ["mine","waiting"] as const)assert.ok(!rowsForTab(list.rows,tab).some(r=>r.id===former));
+      assert.deepEqual([row(own.contact).turn,row(own.contact).status],["waiting","notJoined"]);
+      assert.ok(row(own.contact).phone);
+      try{
+        // Same live pending invitation: the only change is missing phone.
+        await query("UPDATE contacts SET phone_e164=NULL WHERE org_id=$1 AND id=$2",[ORG_ID,own.contact]);
+        const missing=(await ready(a,"tenants")).rows.find(r=>r.id===own.contact);
+        assert.ok(missing);
+        assert.deepEqual([missing.turn,missing.status,missing.phone],["mine","notJoined",null]);
+      }finally{
+        await query("UPDATE contacts SET phone_e164=$3 WHERE org_id=$1 AND id=$2",[ORG_ID,own.contact,row(own.contact).phone]);
+      }
+    });
+    await t.test("AC3 missing tenant email turns an overdue lease into gap/mine",async()=>{
+      const lease=async()=>{const row=(await ready(a,"leases")).rows.find(r=>r.id===own.lease);assert.ok(row);return row;};
+      const before=await lease();assert.deepEqual([before.status,before.turn],["overdue","waiting"]);
+      const original=(await query("SELECT email FROM contacts WHERE org_id=$1 AND id=$2",[ORG_ID,own.contact])).rows[0].email;
+      assert.ok(original);
+      try{
+        await query("UPDATE contacts SET email=NULL WHERE org_id=$1 AND id=$2",[ORG_ID,own.contact]);
+        const gap=await lease();assert.deepEqual([gap.status,gap.turn],["gap","mine"]);
+      }finally{await query("UPDATE contacts SET email=$3 WHERE org_id=$1 AND id=$2",[ORG_ID,own.contact,original]);}
+    });
+    await t.test("AC3 lease-end invoices: ended lease with collectible overdue bill joins the gated population",async()=>{
+      const f=await fixture(a,false);
+      const original=(await query("SELECT feature_flags FROM organizations WHERE id=$1",[ORG_ID])).rows[0].feature_flags;
+      const platform=(await query("SELECT value FROM platform_settings WHERE key='lease_end_invoices'")).rows[0];
+      const lease=async()=>{const row=(await ready(a,"leases")).rows.find(r=>r.id===f.lease);assert.ok(row);return row;};
+      try{
+        await query(`UPDATE organizations SET feature_flags=feature_flags||'{"lease_end_invoices":false}'::jsonb WHERE id=$1`,[ORG_ID]);
+        const active=await lease();assert.deepEqual([active.status,active.turn],["overdue","waiting"]);
+        await query("UPDATE leases SET status='ended',end_date='2026-12-05' WHERE org_id=$1 AND id=$2",[ORG_ID,f.lease]);
+        const ended=await lease();assert.deepEqual([ended.status,ended.turn],["ended","rest"]);
+        await query("INSERT INTO platform_settings(key,value) VALUES('lease_end_invoices',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",[{enabled:true,allowed_org_ids:[ORG_ID]}]);
+        await query(`UPDATE organizations SET feature_flags=feature_flags||'{"lease_end_invoices":true}'::jsonb WHERE id=$1`,[ORG_ID]);
+        const collectible=await lease();assert.deepEqual([collectible.status,collectible.turn],["overdue","waiting"]);
+        assert.equal(collectible.debt,String(f.amount));
+      }finally{
+        await query("UPDATE organizations SET feature_flags=$2::jsonb WHERE id=$1",[ORG_ID,original]);
+        if(platform)await query("UPDATE platform_settings SET value=$1 WHERE key='lease_end_invoices'",[platform.value]);
+        else await query("DELETE FROM platform_settings WHERE key='lease_end_invoices'");
+      }
+    });
+    await t.test("AC1 rejected signing email marks the property inviteFailed/mine",async()=>{
+      const f=await fixture(a);
+      const original=(await query("SELECT feature_flags FROM organizations WHERE id=$1",[ORG_ID])).rows[0].feature_flags;
+      const env={ESIGN_ENABLED:"true",ESIGN_V3_MAIL_ENABLED:"true",MAIL_PROVIDER:"cloudflare",CONDOLA_SITE_URL:"https://staging.condola.app"};
+      const previous=Object.fromEntries(Object.keys(env).map(k=>[k,process.env[k]]));
+      try{
+        Object.assign(process.env,env);
+        await query(`UPDATE organizations SET feature_flags=feature_flags||'{"esign":true,"esign_bell":true,"cotenant_portal_invite":true}'::jsonb WHERE id=$1`,[ORG_ID]);
+        useEmailBinding({send:async()=>({ok:false,rejected:true})});
+        const before=(await ready(a,"properties")).rows.find(r=>r.id===f.property);
+        assert.ok(before);assert.notEqual(before.status,"inviteFailed");
+        // Same synthetic signing setup as mgt173-property-overview.integration.test.ts.
+        const contact=(await query<{id:string}>(`INSERT INTO contacts(org_id,is_tenant,display_name,email,phone_e164,locale)
+          VALUES($1,true,'Synthetic signing tenant',$2,'+886912000001','zh-TW') RETURNING id`,[ORG_ID,`${randomUUID()}@example.invalid`])).rows[0].id;
+        const pdf=await PDFDocument.create();pdf.addPage();
+        const made=await createLease(a,{roomId:f.vacant,tenantContactId:contact,tenantName:"",tenantPhone:"",tenantEmail:"",lineUserId:"",
+          startDate:"2027-03-01",endDate:"2028-02-29",rentMajor:9000,depositMonths:2,depositReason:"",dueDay:5,
+          splitMethod:"even",periodStart:"2027-03-01",periodEnd:"2027-03-31",billTotalMajor:null,usageKwh:null,rateMajor:null,
+          rateSource:"fixed_rate",overrideReason:"",subUsages:[],idempotencyKey:randomUUID(),
+          signing:{pdf:new Uint8Array(await pdf.save()),pair:"company_tenant",foreign:[],coTenantContactIds:[]}});
+        const delivery=(await query(`SELECT d.state FROM app.mgt172_invite_delivery d JOIN invitations i ON i.id=d.invitation_id AND i.org_id=d.org_id
+          WHERE i.org_id=$1 AND i.lease_id=$2 AND i.contact_id=$3`,[ORG_ID,made.leaseId,contact])).rows[0];
+        assert.equal(delivery?.state,"rejected");
+        const after=(await ready(a,"properties")).rows.find(r=>r.id===f.property);
+        assert.ok(after);assert.deepEqual([after.status,after.turn],["inviteFailed","mine"]);
+      }finally{
+        useEmailBinding(null);
+        await query("UPDATE organizations SET feature_flags=$2::jsonb WHERE id=$1",[ORG_ID,original]);
+        for(const [key,value] of Object.entries(previous)){if(value===undefined)delete process.env[key];else process.env[key]=value;}
+      }
+    });
+    await t.test("AC1 financial projection: missing custodian until existing setting is supplied",async()=>{
+      const f=await fixture(a,false);
+      const original=(await query("SELECT feature_flags FROM organizations WHERE id=$1",[ORG_ID])).rows[0].feature_flags;
+      const property=async()=>{const row=(await ready(a,"properties")).rows.find(r=>r.id===f.property);assert.ok(row);return row;};
+      try{
+        await query(`UPDATE organizations SET feature_flags=feature_flags||'{"b135b_custodian_settings":false}'::jsonb WHERE id=$1`,[ORG_ID]);
+        const baseline=await property();
+        assert.deepEqual([baseline.status,baseline.turn],["overdue","waiting"]);
+        await query(`UPDATE organizations SET feature_flags=feature_flags||'{"b135b_custodian_settings":true}'::jsonb WHERE id=$1`,[ORG_ID]);
+        const missing=await property();
+        assert.deepEqual([missing.status,missing.turn],["missing","mine"]);
+        assert.equal((await setCustodian(a,async()=>({requestId:randomUUID(),kind:"property",target:f.property,custodian:"company"}))).status,"ok");
+        const resolved=await property();
+        assert.deepEqual([resolved.status,resolved.turn],["overdue","waiting"]);
+      }finally{
+        await query("UPDATE organizations SET feature_flags=$2::jsonb WHERE id=$1",[ORG_ID,original]);
+      }
+    });
+    await t.test("AC1/AC3 renewal projection: due for intent until tenant intent is recorded",async()=>{
+      const f=await fixture(a,false),now=new Date();
+      const original=(await query("SELECT feature_flags FROM organizations WHERE id=$1",[ORG_ID])).rows[0].feature_flags;
+      const platform=(await query("SELECT value FROM platform_settings WHERE key='lease_renewal'")).rows[0];
+      // B071 compares against database clock time, not the fixed billing snapshot.
+      await query(`UPDATE leases SET start_date=(clock_timestamp() AT TIME ZONE 'Asia/Taipei')::date-30,
+        end_date=(clock_timestamp() AT TIME ZONE 'Asia/Taipei')::date+30 WHERE org_id=$1 AND id=$2`,[ORG_ID,f.lease]);
+      const assertRenewal=async(expected:boolean)=>{
+        for(const [kind,id] of [["properties",f.property],["leases",f.lease]] as const){
+          const row=(await ready(a,kind,now)).rows.find(r=>r.id===id);assert.ok(row,kind);
+          assert.equal(row.status==="renewal",expected,kind);
+          if(expected)assert.equal(row.turn,"mine",kind);
+        }
+      };
+      try{
+        await query("INSERT INTO platform_settings(key,value) VALUES('lease_renewal',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",[{enabled:true,allowed_org_ids:[ORG_ID]}]);
+        await query(`UPDATE organizations SET feature_flags=feature_flags||'{"lease_renewal":true}'::jsonb WHERE id=$1`,[ORG_ID]);
+        const view=await readRenewal(a,()=>({leaseId:f.lease}));
+        assert.equal(view.status,"ready");assert.equal(view.mutable,true);
+        await assertRenewal(true);
+        // Existing MGT173 helper: record tenant intent via the real B071 gateway.
+        const recorded=await recordPartyIntent(a,()=>({leaseId:f.lease,requestId:randomUUID(),partyKey:"tenant",
+          expectedRevision:view.intentRevision,noticeRevision:view.noticeRevision,fingerprint:view.intentFingerprint,choice:"renew",
+          staffChannel:"phone",statedOn:taipeiDate(now)}));
+        assert.equal(recorded.status,"saved");
+        await assertRenewal(false);
+      }finally{
+        await query("UPDATE organizations SET feature_flags=$2::jsonb WHERE id=$1",[ORG_ID,original]);
+        if(platform)await query("UPDATE platform_settings SET value=$1 WHERE key='lease_renewal'",[platform.value]);
+        else await query("DELETE FROM platform_settings WHERE key='lease_renewal'");
+      }
+    });
     await t.test("pending report: admin and accountant (both pay.record, as MGT-172 room rows) see 已回報・待確認",async()=>{
       const f=await fixture(a,false),acc=await actor(ORG_ID,USERS.accountant,"accountant");
       const assertProperty=async(s:Session,status:string,turn:string)=>{
@@ -169,12 +353,39 @@ test("MGT-175 seeded four-list parity, org scope, roles and bounded result",asyn
       assert.ok(unit);
       assert.equal(unit.room?.rent?.status,"reported");
     });
-    await t.test("bounded lookahead fails closed instead of publishing partial counts",async()=>{
-      await ready(a,"properties");
-      await query(`INSERT INTO properties(org_id,name,country_code,currency,timezone)
-        SELECT $1,'MGT175 bound '||n,'TW','TWD','Asia/Taipei' FROM generate_series(1,$2::int) n`,[ORG_ID,MGT175_LIMIT+1]);
-      assert.equal((await readMgt175List(a,"properties")).state,"unavailable");
-      assert.equal((await readMgt175List(b,"properties")).state,"ready");
+    await t.test("AC7 bounded lookahead: every list fails closed without partial counts",async bounds=>{
+      const n=MGT175_LIMIT+1,tag="MGT175 bound "+randomUUID();
+      async function bound(kind:ListKind,id:string,seed:()=>Promise<unknown>,remove:()=>Promise<unknown>){
+        await bounds.test(`${kind}: ${n} additional rows`,async()=>{
+          assert.ok((await ready(a,kind)).rows.some(r=>r.id===id),kind);
+          try{
+            await seed();
+            assert.deepEqual(await readMgt175List(a,kind,captured),{state:"unavailable"},kind);
+            await ready(b,kind);
+          }finally{await remove();}
+          assert.ok((await ready(a,kind)).rows.some(r=>r.id===id),kind);
+        });
+      }
+      await bound("properties",own.property,async()=>assert.equal((await query(`INSERT INTO properties(org_id,name,country_code,currency,timezone)
+        SELECT $1,$2::text||n,'TW','TWD','Asia/Taipei' FROM generate_series(1,$3::int) n`,[ORG_ID,tag,n])).rowCount,n),
+        ()=>query("DELETE FROM properties WHERE org_id=$1 AND name LIKE $2",[ORG_ID,tag+"%"]));
+      await bound("leases",own.lease,async()=>{
+        const inserted=await query(`INSERT INTO leases(org_id,property_id,unit_id,target_room_id,status,start_date,end_date,currency,rent_amount_minor,notes)
+          SELECT $1,$2,$3,$4,'draft','2027-01-01','2027-12-31','TWD',1000000,$5 FROM generate_series(1,$6::int)`,[ORG_ID,own.property,own.unit,own.room,tag,n]);
+        assert.equal(inserted.rowCount,n);
+        const parties=await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) SELECT $1,id,$3,'primary' FROM leases WHERE org_id=$1 AND notes=$2",[ORG_ID,tag,own.contact]);
+        assert.equal(parties.rowCount,n);
+      },
+        async()=>{
+          await query("DELETE FROM lease_parties WHERE org_id=$1 AND lease_id IN (SELECT id FROM leases WHERE org_id=$1 AND notes=$2)",[ORG_ID,tag]);
+          await query("DELETE FROM leases WHERE org_id=$1 AND notes=$2",[ORG_ID,tag]);
+        });
+      await bound("tenants",own.contact,async()=>assert.equal((await query(`INSERT INTO contacts(org_id,is_tenant,display_name)
+        SELECT $1,true,$2::text||n FROM generate_series(1,$3::int) n`,[ORG_ID,tag,n])).rowCount,n),
+        ()=>query("DELETE FROM contacts WHERE org_id=$1 AND display_name LIKE $2",[ORG_ID,tag+"%"]));
+      await bound("units",own.room,async()=>assert.equal((await query(`INSERT INTO units(org_id,property_id,label,rental_mode,floor)
+        SELECT $1,$2,$3::text||n,'whole_unit','3' FROM generate_series(1,$4::int) n`,[ORG_ID,own.property,tag,n])).rowCount,n),
+        ()=>query("DELETE FROM units WHERE org_id=$1 AND property_id=$2 AND label LIKE $3",[ORG_ID,own.property,tag+"%"]));
     });
   }finally{cleanup();}
 });

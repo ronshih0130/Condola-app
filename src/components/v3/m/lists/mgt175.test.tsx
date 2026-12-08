@@ -9,7 +9,7 @@ import {Mgt175List,Mgt175ListLoading,summary,mgt175Href,searchRows} from "./list
 import {listCounts,rowsForTab,listTab,listPhone,propertyListTurn,leaseListTurn,tenantListTurn,roomListTurn} from "./rules";
 import {propertyRoomState} from "../../../../server/b3-property-rules";
 import type {ListData,ListKind,ListRow} from "../../../../server/mgt175-lists";
-import {leaseFactsSql,tenantFactsSql,roomFactsSql,billStatus,MGT175_LIMIT,type Options} from "../../../../server/mgt175-lists";
+import {leaseFactsSql,tenantFactsSql,roomFactsSql,billStatus,listNeedsService,MGT175_LIMIT,type Options} from "../../../../server/mgt175-lists";
 import type {Mgt172Room} from "../properties/room-rows";
 
 (globalThis as typeof globalThis & { React?: typeof React }).React = React;
@@ -173,4 +173,29 @@ test("AC2 overdue status survives a pending report when reports are not visible"
   assert.equal(billStatus(bill,true),"reported");
   assert.equal(billStatus({...bill,has_pending_report:false},false),"overdue");
   assert.equal(billStatus(bill,false),"overdue");
+});
+
+
+test("MGT-175 AC6: full per-kind projection matrix selects service only for consumed gated facts",()=>{
+  // All 16 combinations, including independent delivery/financial gates and all-false.
+  for(const invites of [false,true]) for(const delivery of [false,true])
+    for(const renew of [false,true]) for(const financial of [false,true]){
+      const o={invites,delivery,renew,financial};
+      const enabled=Object.entries(o).filter(([,on])=>on).map(([key])=>key);
+      const consumes:Record<ListKind,string[]>={
+        leases:["renew"],tenants:["invites","delivery"],
+        properties:["invites","delivery","renew","financial"],
+        units:["invites","delivery","renew","financial"],
+      };
+      for(const kind of Object.keys(consumes) as ListKind[])
+        assert.equal(listNeedsService(kind,o),enabled.some(key=>consumes[kind].includes(key)),`${kind}: ${JSON.stringify(o)}`);
+    }
+});
+
+test("MGT-175 AC1: the rejected-delivery property status is shown in the mine tab",()=>{
+  const failed=row("delivery","mine",{status:"inviteFailed",occupied:0,rooms:1});
+  const html=render(<Mgt175List kind="properties" data={data([failed])} locale="zh-TW" params={{tab:"mine"}}/>);
+  assert.match(html,/data-turn="mine"/);
+  assert.match(html,/邀請寄送失敗/);
+  assert.ok(html.includes(failed.name));
 });

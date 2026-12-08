@@ -50,6 +50,9 @@ export type ListRow = {
 export type ListData = {state:"ready";rows:ListRow[];accountant:boolean;phone:boolean;money:boolean;manage:boolean;clickable:boolean;month:string;canConfirm:boolean}
   | {state:"off"|"unavailable"|"forbidden"};
 export type Options = {reports:boolean;financial:boolean;legacyInvites:boolean;manage:boolean;phone:boolean;money:boolean;invites:boolean;delivery:boolean;renew:boolean;leaseEnd:boolean;directory:boolean;accountant:boolean};
+export function listNeedsService(kind:ListKind,o:Pick<Options,"invites"|"delivery"|"renew"|"financial">):boolean {
+  return kind==="leases"?o.renew:kind==="tenants"?o.invites||o.delivery:o.invites||o.delivery||o.renew||o.financial;
+}
 const bound = MGT175_LIMIT+1;
 const READ = {readOnly:true as const,isolation:"repeatable read" as const};
 
@@ -213,8 +216,6 @@ export async function readMgt175List(session:Session, kind:ListKind, now=new Dat
     const callingCode=kind==="units" && invites ? (await loadOrgCountry(session.orgId)).callingCode:undefined;
     const canConfirm=kind==="leases" && can(session,"pay.record") && await dailyOpsPayConfirmEnabledForOrg(session.orgId);
     const projection={invites,delivery:deliveryOn,renew:renewOn,financial};
-    const needsSvc=(o:Pick<Options,"invites"|"delivery"|"renew"|"financial">)=>
-      kind==="leases"?o.renew:kind==="tenants"?o.invites||o.delivery:o.invites||o.delivery||o.renew||o.financial;
     const run=async(c:Client,service:boolean):Promise<ListData|null>=>{
       await c.query("SET LOCAL statement_timeout = '8s'");
       // Service role only for existing gated invite/renewal projections; current
@@ -235,7 +236,7 @@ export async function readMgt175List(session:Session, kind:ListKind, now=new Dat
       const o:Options={reports,financial:roomGate && projection.financial,legacyInvites:effectiveManage && legacyInvites,manage:effectiveManage,phone,money,invites:roomGate,delivery,renew:service && effectiveManage && projection.renew,leaseEnd,directory:context.directory,accountant};
       // A gate or effective authority may have changed since the metadata probe.
       // Never execute an ungated list snapshot via the service connection.
-      if (service && !needsSvc(o)) return null;
+      if (service && !listNeedsService(kind,o)) return null;
       // Bind only placeholders actually used by this fixed query.
       const sql=kind==="leases"?leaseFactsSql(o):kind==="tenants"?tenantFactsSql(o):roomFactsSql(o);
       const values=[session.orgId,null,now.toISOString(),session.liveOrgId,session.environment,session.sessionId,brandV2Enabled()];
@@ -252,7 +253,7 @@ export async function readMgt175List(session:Session, kind:ListKind, now=new Dat
       // Native P-MNT lacks props.view (AC6); clickable also covers a custom props.view grant.
       return {state:"ready",rows,accountant,phone,money,manage:o.manage,clickable:session.role!=="maintenance",month,canConfirm:canConfirm && await customAuthorityAllowsOn(c,session,"pay.record")};
     };
-    if (needsSvc(projection)) {
+    if (listNeedsService(kind,projection)) {
       const result=await svc(session.userId,c=>run(c,true),READ);
       if (result!==null) return result;
     }
