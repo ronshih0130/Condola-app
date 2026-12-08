@@ -444,7 +444,8 @@ export async function issuePortalInvite(
         // A ready login with no live invite has already accepted. A pending invite,
         // including one stored before the secret table existed, can still be copied.
         if (login?.ready && !pending) return { activated: true as const, contactId: contact.id };
-        // AC5: before hand-over, an unrelated lease/owner card cannot rotate a room invitation.
+        // AC5: tenant-page rotation must still match the pending scope. Passing false
+        // disables the legacy rotate bypass; input.rotate still controls same-target rotation.
         if (pending && pendingPortalInviteConflict(pending, {kind:input.kind,leaseId:input.leaseId,targetId:target?.id,rotate:input.tenantPage ? false : input.rotate}))
           throw new FlowError("errors.portalRenew");
         if (!input.rotate && pending) {

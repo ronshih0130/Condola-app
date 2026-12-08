@@ -9,9 +9,14 @@ import ts from "typescript";
 import { renderToStaticMarkup } from "react-dom/server";
 import { tenantPageInviteV3, type TenantInviteCard, type TenantPageInvite } from "../../../../server/invite-card";
 import type { Session } from "../../../../server/types";
-import type { TenantOverview } from "../../../../server/b3-tenant-one";
+import { OVERVIEW_LEASES_SQL, type TenantOverview } from "../../../../server/b3-tenant-one";
+import { ORG2_ID } from "../../../../server/ids";
 import { mgt174Copy } from "../../../../i18n/lanes/brand-v3-mgt174";
 import { inviteCardCopy } from "../../../../i18n/lanes/brand-v3-invite-card";
+import { readRenewalUrgencies } from "../properties/overview-data";
+import { mgt172TenantHref } from "../../../../server/mgt172-room-rows";
+import { FlowError } from "../../../../server/errors";
+import { assertPerm } from "../../../../server/perms";
 import { readTenantPageOverview } from "./overview-data";
 import { overviewFixture, accountantFixture } from "./tenant-overview.fixtures";
 
@@ -115,7 +120,134 @@ test("AC1: line 2 uses MGT-173 priority and rendering, not history or another te
   assert.doesNotMatch(render(acc),/租客邀請|建立租約/);
 });
 test("R42 v2 unchanged; property co-tenant anchor exists and pending room row targets tenant page",()=>{
+  assert.equal(createHash("sha256").update(OVERVIEW_LEASES_SQL).digest("hex"),"a0570d1351300e7943851e5a66397f1b00c04065b04254ed33b5b7f21a56f11e");
   assert.equal(createHash("sha256").update(readFileSync("src/app/m/tenants/[id]/page.tsx")).digest("hex"),"256139a124aa3bbe6d6667b3de837e433b4440f55f57af59b7f63fd1e0544d90");
   assert.match(readFileSync("src/app/m/leases/[id]/page.tsx","utf8"),/id="tenant-invite"/);
-  assert.match(readFileSync("src/server/mgt172-room-rows.ts","utf8"),/invite && tenantPageReady\)\).*?\/m\/tenants\/\$\{invite.contactId\}/);
+
+});
+
+test("MGT-174 A1: stale association never wins over latest former lease, newer association does",async()=>{
+  const former={...lease,status:"ended",movedOutDate:"2026-12-01"};
+  const overdue=overviewFixture.payments?.state==="ready"?overviewFixture.payments.months[0]:assert.fail();
+  const data={...blank,lease:{state:"ready" as const,leases:[{...former,movedOutDate:"2026-11-01"},former]},
+    payments:{state:"ready" as const,currentMonth:overdue.month,months:[{...overdue,status:"overdue" as const}]}};
+  for(const associationDate of [undefined,"2026-11-30","2026-12-01"]) {
+    const invite={...room,associationDate,data:{...pending,resend:null}};
+    const result=await readTenantPageOverview(session,data,{tenantPageInviteV3:async()=>invite,readRenewalUrgencies:async()=>assert.fail("former renewal read")});
+    assert.equal(result.state,"ready");
+    if(result.state!=="ready") assert.fail();
+    assert.equal(result.invite,undefined);assert.equal(result.urgency,undefined);
+    for(const html of [render(result),render({...data,invite})]) {
+      assert.match(html,/測試租客已於 2026-12-01 搬離測試單位。/);
+      assert.doesNotMatch(html,/id="tenant-invite"|已受邀加入|尚未建立租約/);
+    }
+  }
+  const newer=await readTenantPageOverview(session,data,{tenantPageInviteV3:async()=>({...room,associationDate:"2026-12-02",data:{state:"joined"}}),readRenewalUrgencies:async()=>[]});
+  assert.match(render(newer),/測試租客已加入測試單位，尚未建立租約。/);
+});
+test("MGT-174 B3/B4 pre-lease copy and QR, no resend even on rejection; joined unlocks Messages",async()=>{
+  for(const delivery of [undefined,"rejected"] as const) {
+    const invite={...room,data:{...pending,resend:null,delivery}};
+    const result=await readTenantPageOverview(session,blank,{tenantPageInviteV3:async()=>invite,readRenewalUrgencies:async()=>assert.fail("no lease")});
+    const html=render(result);
+    assert.match(html,/v3-invite-copy/);assert.match(html,/v3-invite-qr/);
+    assert.doesNotMatch(html,/v3-invite-resend-button|mgt172-mail-retry|<button[^>]*>再寄一次/);
+    if(delivery==="rejected") {
+      assert.match(html,/data-tone="danger"><a href="#tenant-invite">測試單位<\/a> 的邀請寄送失敗。/);
+      assert.match(html,/mgt172-mail-failed/);
+    }
+  }
+  for(const invite of [{...room,data:{state:"joined" as const}},{leaseId:lease.id,data:{state:"joined" as const}}]) {
+    const html=render({...blank,invite});
+    assert.doesNotMatch(html,/id="tenant-invite"|租客加入後即可對話/);
+    assert.match(html,/傳訊息/);
+    assert.match(render({...blank,invite,messages:{state:"ready",latest:null}}),/尚無訊息。/);
+  }
+  const sms=render({...overviewFixture,invite:{leaseId:lease.id,data:{...pending,channel:"phone"}}});
+  assert.match(sms,/再寄一次簡訊|再寄一次 簡訊/);
+});
+test("MGT-174 B5: historical overdue cannot override current paid; unrelated renewal ignored; real renewal reader and role gate",async()=>{
+  const month=overviewFixture.payments?.state==="ready"?overviewFixture.payments.months[0]:assert.fail();
+  const current={...lease,renewalStatus:"none",endDate:"2026-12-30"};
+  const data={...overviewFixture,lease:{state:"ready" as const,leases:[current]},payments:{state:"ready" as const,currentMonth:month.month,months:[{...month,status:"paid" as const},{...month,month:"2026-10",status:"overdue" as const}]}};
+  const deps={tenantPageInviteV3:async()=>null,readRenewalUrgencies:async()=>[{kind:"renewal" as const,roomId:"another-lease",date:"2026-12-20"}]};
+  const result=await readTenantPageOverview(session,data,deps);
+  assert.equal(result.state==="ready" && result.urgency,undefined);
+  let reads=0;
+  const real:typeof readRenewalUrgencies=(s,rows,_deps,now)=>readRenewalUrgencies(s,rows,{
+    renewalLane:async()=>"v3",readRenewal:async(_s,input)=>{
+      reads++;assert.deepEqual(input(),{leaseId:lease.id});
+      return {status:"ready",mutable:true,intentRevision:0,noticeRevision:0,owners:[]} as unknown as import("../../../../server/b071-renewal").RenewalResult;
+    }
+  },now);
+  const actual=await readTenantPageOverview(session,data,{...deps,readRenewalUrgencies:real},new Date("2026-12-08T00:00:00Z"));
+  assert.equal(reads,1);assert.match(render(actual),/租約 2026-12-30 到期/);
+  const denied=async()=>{throw new FlowError("errors.forbidden");};
+  const custom={...session,customRole:{orgId:session.orgId!,userId:session.userId,sessionId:session.sessionId,nativeRole:session.role,keys:["props.view" as const],photos:false,audit:false}};
+  for(const s of [{...session,role:"accountant" as const},custom]) {
+    const noRead=await readTenantPageOverview(s,accountantFixture,{tenantPageInviteV3:async()=>assert.fail("invite read"),readRenewalUrgencies:async()=>{reads++;return denied();}});
+    assert.equal(noRead.state,"ready");assert.equal(reads,1);
+  }
+  assert.equal((await readTenantPageOverview(session,data,{...deps,readRenewalUrgencies:denied})).state,"ready");
+});
+test("MGT-174 B6: execute row destinations",()=>{
+  const panel=(ids:string[])=>({state:"ready",parties:ids.map(contactId=>({contactId}))}) as Awaited<ReturnType<typeof import("../../../../server/b3-lease-panel").brandLeasePanel>>;
+  const invite={state:"pending",contactId:"contact-id"} as NonNullable<Parameters<typeof mgt172TenantHref>[2]>;
+  assert.equal(mgt172TenantHref("L",panel(["A","B"]),undefined,true),"/m/leases/L#tenant-invite");
+  assert.equal(mgt172TenantHref("L",panel(["A"]),undefined,true),"/m/tenants/A");
+  assert.equal(mgt172TenantHref(null,null,invite,true),"/m/tenants/contact-id");
+  assert.equal(mgt172TenantHref(null,null,invite,false),undefined);
+});
+test("MGT-174 B7: empty sections, links, contact formatting, read-only accountant, future active",async()=>{
+  const empty=await readTenantPageOverview(session,{...blank,contact:{phone:"+886912345678",email:null,lineLinked:false},repairs:{state:"ready",open:[],total:0},messages:{state:"ready",latest:null}},{tenantPageInviteV3:async()=>null,readRenewalUrgencies:async()=>[]});
+  const html=render(empty);
+  for(const copy of ["尚無租約。","最近 6 個月尚無繳款紀錄。","沒有進行中的報修。","0912-345-678","未提供","建立租約","查看繳款紀錄","看全部"]) assert.ok(html.includes(copy),copy);
+  assert.match(html,/href="\/m\/leases\/new\?tenantId=contact-id"/);
+  assert.doesNotMatch(html,/已驗證|data-build-id|buildId/);
+  const full=render(overviewFixture);for(const copy of ["查看租約","查看繳款紀錄","看全部","傳訊息"]) assert.ok(full.includes(copy),copy);
+  assert.doesNotMatch(render(accountantFixture),/報修|訊息|傳訊息|聯絡資料|租客邀請|建立租約/);
+  assert.match(render({...overviewFixture,lease:{state:"ready",leases:[{...lease,startDate:"2099-01-01",endDate:"2099-12-31"}]}}),/將住測試單位，2099-01-01 起租。/);
+});
+
+test("MGT-174 B1: actual tenant-page action admits only the displayed contact and target",async()=>{
+  let currentSession:Session=session;
+  let path="/m/tenants/contact-id";
+  let scope:TenantPageInvite={...room,data:{state:"none"}};
+  let writes=0;
+  const {actionIssuePortalInvite}=compile("src/server/auth-actions.ts",{
+    "next/headers":{headers:async()=>new Headers({"x-pathname":path,"host":"example.invalid"})},
+    "./consent-gate":{requireCurrentConsent:async()=>{}},
+    "./session":{getSession:async()=>currentSession},
+    "@/server/b017-custom-role-governance":{guardEffectiveSession:async(s:Session)=>{if(s.customRole) assertPerm(s,"leases.edit");return s;}},
+    "./b3-tenant-one":{tenantOverview:async(s:Session,id:string,options:unknown)=>{
+      assert.deepEqual(options,{page174:true});
+      if(s.kind!=="staff" || s.role==="maintenance") return {state:"forbidden"};
+      if(s.orgId!==session.orgId || id!=="contact-id") return {state:"not_found"};
+      return s.role==="accountant" ? accountantFixture : {...overviewFixture,invite:scope};
+    }},
+    "./portal-invite":{issuePortalInvite:async()=>{
+      writes++;return {activated:true,contactId:"contact-id"};
+    }},
+  }) as typeof import("../../../../server/auth-actions");
+  const valid={kind:"tenant",contactId:"contact-id",pageId:"contact-id",targetId:"room-id"};
+  assert.equal((await actionIssuePortalInvite(valid)).ok,true);
+  const mismatch={ok:false,error:"errors.portalMismatch"};
+  for(const patch of [{contactId:"other-contact"},{pageId:"other-page"},{targetId:"other-room"},{targetId:"other-property"},{leaseId:"other-lease"},{kind:"owner"}])
+    assert.deepEqual(await actionIssuePortalInvite({...valid,...patch}),mismatch);
+  currentSession={...session,locale:"en"};assert.deepEqual(await actionIssuePortalInvite(valid),mismatch);
+  currentSession={...session,orgId:ORG2_ID,liveOrgId:ORG2_ID};assert.deepEqual(await actionIssuePortalInvite(valid),mismatch);
+  currentSession=session;path="/m/tenants/other-contact";assert.deepEqual(await actionIssuePortalInvite(valid),mismatch);
+  path="/m/tenants/contact-id";
+  for(const data of [{state:"joined" as const},{state:"elsewhere" as const,role:"owner" as const,place:"Other",href:"/m/owners/other"}]){
+    scope={...room,data};
+    assert.deepEqual(await actionIssuePortalInvite(valid),mismatch);
+  }
+  scope={leaseId:lease.id,data:{state:"none"}};
+  assert.equal((await actionIssuePortalInvite({...valid,targetId:undefined,leaseId:lease.id})).ok,true);
+  assert.deepEqual(await actionIssuePortalInvite({...valid,targetId:undefined,leaseId:"other-lease"}),mismatch);
+  for(const s of [{...session,role:"accountant" as const},{...session,role:"maintenance" as const},{...session,kind:"owner" as const,role:null},
+    {...session,customRole:{orgId:session.orgId!,userId:session.userId,sessionId:session.sessionId,nativeRole:session.role,keys:["props.view" as const],photos:false,audit:false}}]) {
+    currentSession=s;assert.deepEqual(await actionIssuePortalInvite(valid),{ok:false,error:s.customRole?"errors.forbidden":"errors.portalMismatch"});
+  }
+  assert.equal(writes,2,"only matching admitted scopes reach issuer");
 });

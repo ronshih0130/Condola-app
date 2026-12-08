@@ -155,7 +155,7 @@ export async function leaseInviteCardsV3(session: Session, leaseId: string): Pro
   return cards;
 }
 
-export type TenantPageInvite = {data: InviteCardData; leaseId?: string; targetId?: string; place?: string};
+export type TenantPageInvite = {data: InviteCardData; leaseId?: string; targetId?: string; place?: string; associationDate?: string | null};
 
 /** MGT-174: a lease card is a selection of the existing MGT-160 list, never
  * a second invitation lookup. For a pre-lease tenant, preserve the room
@@ -173,8 +173,12 @@ export async function tenantPageInviteV3(session: Session, contactId: string, le
   // plus the expired/revoked invitation history required by R42.
   const scope = await svc(session.userId, c => withEffectiveAuthority(c,session,"leases.edit",async () => {
     await assertCurrentArchiveCaller(c,session);
-    return (await c.query<{targetId:string;place:string}>(`
-      WITH targets AS (
+    return (await c.query<{targetId:string;place:string;associationDate:string|null}>(`
+      WITH former AS (
+        SELECT max(coalesce(l.moved_out_on,l.terminated_on,l.end_date)) AS ended_on
+        FROM leases l JOIN lease_parties lp ON lp.org_id=l.org_id AND lp.lease_id=l.id
+        WHERE l.org_id=$1 AND lp.contact_id=$2 AND l.status IN ('ended','terminated')
+      ), targets AS (
         SELECT coalesce(r.id,u.id) AS id, u.id AS unit_id, r.id AS room_id,
           concat_ws(' ',p.name,u.label,r.label) AS place
         FROM units u JOIN properties p ON p.org_id=u.org_id AND p.id=u.property_id
@@ -182,7 +186,7 @@ export async function tenantPageInviteV3(session: Session, contactId: string, le
         WHERE u.org_id=$1 AND u.archived_at IS NULL AND p.archived_at IS NULL
           AND (u.rental_mode='whole_unit' OR r.id IS NOT NULL)
           AND NOT EXISTS (SELECT 1 FROM leases l WHERE l.org_id=u.org_id AND l.status NOT IN ('ended','terminated','cancelled')
-            AND (l.target_room_id=r.id OR (r.id IS NULL AND (l.target_unit_id=u.id OR l.unit_id=u.id))))
+            AND (l.target_room_id=r.id OR l.target_unit_id=u.id OR (r.id IS NULL AND l.unit_id=u.id)))
       ), associations AS (
         SELECT t.id,t.place,i.created_at AS at
         FROM invitations i JOIN targets t ON t.id=coalesce(i.target_room_id,i.target_unit_id)
@@ -191,13 +195,17 @@ export async function tenantPageInviteV3(session: Session, contactId: string, le
         SELECT t.id,t.place,b.bound_at FROM app.unit_bindings b
         JOIN targets t ON t.unit_id=b.unit_id AND (b.room_id=t.room_id OR (b.room_id IS NULL AND t.room_id IS NULL))
         JOIN contacts c ON c.org_id=b.org_id AND c.id=b.contact_id AND c.user_id=b.user_id
-        WHERE b.org_id=$1 AND b.contact_id=$2 AND b.status IN ('pending','lease_linked')
+        WHERE b.org_id=$1 AND b.contact_id=$2 AND b.status='pending'
         UNION ALL
         SELECT t.id,t.place,NULL::timestamptz FROM targets t
         CROSS JOIN LATERAL app.mgt172_unit_qr_joined($1,t.unit_id) a
         WHERE t.room_id IS NULL AND a.contact_id=$2
       )
-      SELECT id::text AS "targetId",place FROM associations
+      SELECT id::text AS "targetId",place,(at AT TIME ZONE 'Asia/Taipei')::date::text AS "associationDate"
+      FROM associations CROSS JOIN former
+      -- The QR helper exposes no timestamp; it cannot prove a new association
+      -- after a known move-out. Preserve it only when no former lease exists.
+      WHERE ended_on IS NULL OR (at AT TIME ZONE 'Asia/Taipei')::date > ended_on
       ORDER BY at DESC NULLS LAST,id LIMIT 1`,[session.orgId,contactId])).rows[0] ?? null;
   }),{readOnly:true});
   if (!scope) return null;
