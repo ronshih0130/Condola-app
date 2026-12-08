@@ -279,6 +279,16 @@ test("MGT-175 seeded four-list parity, org scope, roles and bounded result",asyn
         assert.equal(delivery?.state,"rejected");
         const after=(await ready(a,"properties")).rows.find(r=>r.id===f.property);
         assert.ok(after);assert.deepEqual([after.status,after.turn],["inviteFailed","mine"]);
+        // Gemini r3: tenantFactsSql's own delivery branch. The rejected send is the
+        // tenant's 待你處理 reason; the same invitation accepted waits on the tenant.
+        const tenantTurn=async()=>(await ready(a,"tenants")).rows.find(r=>r.id===contact)?.turn;
+        assert.equal(await tenantTurn(),"mine");
+        await query(`UPDATE app.mgt172_invite_delivery d SET state='accepted' FROM invitations i
+          WHERE i.id=d.invitation_id AND i.org_id=d.org_id AND i.org_id=$1 AND i.lease_id=$2 AND i.contact_id=$3`,[ORG_ID,made.leaseId,contact]);
+        assert.equal(await tenantTurn(),"waiting");
+        await query(`UPDATE app.mgt172_invite_delivery d SET state='rejected' FROM invitations i
+          WHERE i.id=d.invitation_id AND i.org_id=d.org_id AND i.org_id=$1 AND i.lease_id=$2 AND i.contact_id=$3`,[ORG_ID,made.leaseId,contact]);
+        assert.equal(await tenantTurn(),"mine");
       }finally{
         useEmailBinding(null);
         await query("UPDATE organizations SET feature_flags=$2::jsonb WHERE id=$1",[ORG_ID,original]);
