@@ -208,10 +208,11 @@ test("B-076 S3 record-history reader is inventoried service-only, never authenti
 
 test("B-094 owner-renewal gateways are inventoried service-only, never authenticated RPC", () => {
   const allow = read("supabase/rpc-allowlist.txt");
-  for (const signature of ["app.b094_owner_renewal_home(uuid,uuid,text,uuid)", "app.b094_owner_renewal_answer(uuid,uuid,text,uuid,uuid,uuid,integer,text)"])
+  for (const signature of ["app.b094_owner_renewal_home(uuid,uuid,text,uuid)", "app.b094_owner_renewal_answer(uuid,uuid,text,uuid,uuid,uuid,integer,text)", "app.b094_owner_renewal_answer(uuid,uuid,text,uuid,uuid,uuid,integer,integer,text)"])
     assert.ok(allow.includes(`# service-only: ${signature}`), signature);
   assert.ok(!allow.split("\n").filter(line => !line.startsWith("#")).some(line => line.includes("b094_")));
   assert.doesNotMatch(read("supabase/migrations/20261211090000_b094_owner_renewal.sql"), /FUNCTION public\./);
+  assert.doesNotMatch(read("supabase/migrations/20261219090000_b094_owner_renewal_r2.sql"), /FUNCTION public\./);
 });
 
 test("B-109b functions are inventoried service-only, never authenticated RPC", () => {

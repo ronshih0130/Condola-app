@@ -37,13 +37,14 @@ export function OwnerHomeV3({ name, locale, state, estimate, summary, overviewHr
   const router = useRouter();
   const copy = brandV3OwnerHomeCopy(locale);
   const [removed, setRemoved] = useState<string[]>([]);
+  const [renewalStale, setRenewalStale] = useState("");
   const [removedQuestions, setRemovedQuestions] = useState<string[]>([]);
   const [selected, setSelected] = useState<EstimateRow | null>(null);
   const trigger = useRef<HTMLElement | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const handledLink = useRef<string | undefined>(undefined);
   const rows = state.status === "ready" ? state.rows.filter(row => !removed.includes(row.versionId)) : [];
-  const questionKey = (q: { leaseId: string; revision: number }) => `${q.leaseId}:${q.revision}`;
+  const questionKey = (q: { leaseId: string; revision: number; proposalRevision: number }) => `${q.leaseId}:${q.revision}:${q.proposalRevision}`;
   const questions = renewal?.state === "ready" ? renewal.questions.filter(q => !removedQuestions.includes(questionKey(q))) : [];
   const count = rows.length + questions.length;
   const renewalUnavailable = renewal?.state === "unavailable";
@@ -77,7 +78,8 @@ export function OwnerHomeV3({ name, locale, state, estimate, summary, overviewHr
     {state.status === "ready" && summary ? <div className="owner-summary" data-testid="owner-summary">{summary}</div> : null}
     <section className="owner-task-card" aria-labelledby="owner-tasks-title">
       <h2 id="owner-tasks-title">{copy.tasks}</h2>
-      {questions.map(question => <OwnerRenewalQuestion key={questionKey(question)} question={question} locale={locale}
+      {renewal?.state === "ready" && renewalStale ? <p role="alert" className="owner-renewal-failed">{renewalStale}</p> : null}
+      {questions.map(question => <OwnerRenewalQuestion key={questionKey(question)} question={question} rule={renewal?.state === "ready" ? renewal.rule : ""} locale={locale} onStale={setRenewalStale}
         onRemove={() => setRemovedQuestions(previous => [...previous, questionKey(question)])} />)}
       {state.status === "error" || renewalUnavailable ? <div role="alert"><p>{copy.failure}</p>
         <button className="owner-action owner-primary" onClick={() => router.refresh()}>{brandV3TodayCopy(locale).retry}</button>
