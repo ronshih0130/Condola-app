@@ -72,21 +72,23 @@ export async function createLeaseFromForm(session: Session, formData: FormData) 
   const input = leaseInputFromForm(formData);
   const { roomInviteEnabledForOrg } = await import("./room-invite");
   if (await roomInviteEnabledForOrg(session.orgId)) {
-    const pdf = formData.get("pdf");
-    const pair = formData.get("pair");
-    // Spec-Change: MGT-172 — absence is optional; malformed supplied signing
-    // fields are not absence. Pass them to createLease for post-replay validation.
+    // Absence is legacy create. Malformed input is passed to the existing domain
+    // validator (which runs after keyed replay), rather than rejected prematurely.
     if (["pdf","pair","companySignerId","signBy","foreign","coTenantContactIds"].some(key=>formData.has(key))) {
-      input.signing = { pair: text(pair) as NonNullable<LeaseInput["signing"]>["pair"],
-        pdf:pdf instanceof File && pdf.size <= 7*1024*1024 ? new Uint8Array(await pdf.arrayBuffer()) : new Uint8Array(),
-        companySignerId: text(formData.get("companySignerId")) || undefined,
-        signBy: text(formData.get("signBy")) || undefined,
-        foreign: formData.getAll("foreign").filter((v):v is string=>typeof v==="string"),
-        coTenantContactIds:formData.getAll("coTenantContactIds").filter((v):v is string=>typeof v==="string"),
-      };
+      const { parseSigningForm, InvalidSigningField } = await import("./esign/send-form-input");
+      try {
+        input.signing = {
+          ...await parseSigningForm(formData),
+          coTenantContactIds: formData.getAll("coTenantContactIds").filter((v):v is string=>typeof v==="string"),
+        };
+      } catch (error) {
+        if (!(error instanceof InvalidSigningField)) throw error;
+        input.signing = { pair: "company_tenant", pdf: new Uint8Array(), foreign: [] };
+      }
     }
   }
-  return createLease(session, input);
+  // Only this server form adapter admits the wizard-only prospective tenant key.
+  return input.signing ? createLease(session, input, undefined, true) : createLease(session, input);
 }
 
 /** MGT-130 AC5/6: opaque id only; linked values are resolved by createLease. */

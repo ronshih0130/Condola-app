@@ -13,6 +13,7 @@ import { signingFailure, type SigningFailureReason } from "./failure-v3";
 import type { Stroke } from "./rules";
 import { MailDispatchError3 } from "./mail-v3";
 import { sendSigning3 } from "./send3";
+import { parseSigningForm, signingFormText as text } from "./send-form-input";
 import { esignFlowV3, type StepCommand3 } from "./v3";
 
 /** After requireCurrentConsent (called first in each action): e-sign, session, org e-sign, brand_v3. */
@@ -24,11 +25,6 @@ async function admitted() {
   try { v3 = await brandV3ReadForOrg(session.orgId); } catch { v3 = false; }
   if (!v3) notFound();
   return session;
-}
-function text(form: FormData, key: string) {
-  const value = form.get(key);
-  if (typeof value !== "string" || value.length > 50000) throw new Error("Invalid field");
-  return value;
 }
 function refresh(leaseId: string) {
   revalidatePath("/m/leases/" + leaseId);
@@ -53,20 +49,11 @@ export async function actionEsignSend3(form: FormData): Promise<Result> {
   await requireCurrentConsent();
   const session = await admitted();
   try {
-    const pdf = form.get("pdf");
-    if (!(pdf instanceof File) || pdf.size > 7 * 1024 * 1024) throw new Error("PDF required");
-    const pair = text(form, "pair");
-    if (pair !== "company_tenant" && pair !== "owner_tenant") throw new Error("Signing pair required");
     const leaseId = text(form, "leaseId");
-    const company = form.get("companySignerId");
-    const signBy = form.has("signBy") ? text(form, "signBy") : undefined;
+    const signing = await parseSigningForm(form);
     const h = await headers();
     const origin = (h.get("x-forwarded-proto") ?? "https") + "://" + (h.get("host") ?? "");
-    const result = await sendSigning3(session, {
-      leaseId, pair, companySignerId: typeof company === "string" && company ? company : undefined,
-      pdf: new Uint8Array(await pdf.arrayBuffer()), signBy,
-      foreign: form.getAll("foreign").filter((v): v is string => typeof v === "string"),
-    }, origin);
+    const result = await sendSigning3(session, { leaseId, ...signing }, origin);
     refresh(result.leaseId);
     return { ok: true, leaseId: result.leaseId };
   } catch (error) { return failed(error); }

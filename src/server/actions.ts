@@ -49,6 +49,7 @@ import { meterUsageKwh } from "./utility-post";
 import { confirmUtilityRun, prepareUtilityRun, voidUtilityRun } from "./utility-posting";
 
 export type ActionState = {
+  signingRefusal?: import("./esign/failure-v3").SigningFailureReason;
   error: string;
   field?: string;
   step?: number;
@@ -245,6 +246,11 @@ export async function actionCreateLease(prev: ActionState = EMPTY_ACTION, formDa
     revalidatePath(`/m/leases/${created.leaseId}`);
     return { error: "", leaseHref: `/m/leases/${created.leaseId}?created=1${extra ? `&${extra}` : ""}`, ...(signing ? {signing} : {}) };
   } catch (error) {
+    const { EsignDenied, EsignUnavailable } = await import("./esign/access");
+    if (error instanceof EsignDenied || error instanceof EsignUnavailable) {
+      const { signingFailure } = await import("./esign/failure-v3");
+      return { error: "errors.leaseFailed", signingRefusal: signingFailure(error).reason };
+    }
     return actionError(error, "errors.leaseFailed");
   }
 }

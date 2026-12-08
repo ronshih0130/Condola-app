@@ -1,3 +1,7 @@
+import { CreateInviteBanner, type CreateInviteBannerData } from "@/components/v3/m/leases/create-invite-banner";
+import { mgt172Copy } from "@/i18n/lanes/brand-v3-mgt172";
+import { roomInviteEnabledForOrg } from "@/server/room-invite";
+import { readCreateSigningBannerState } from "@/server/esign/create-signing-state";
 import { SettlementEntry } from "@/components/v3/settlement-r3mo/entry";
 import { receiptsEnabled } from "@/server/b011-receipts";
 import { EsignPanelV3 } from "@/components/v3/m/leases/esign-panel";
@@ -90,6 +94,15 @@ export default async function LeasePage({
   const tenantCards: TenantInviteCard[] | null = canInvite && tab === "summary" && await brandV3EnabledForOrg(session.orgId).catch(() => false)
     ? await leaseInviteCardsV3(session, id).catch(() => null)
     : null;
+  let createInviteBanner: CreateInviteBannerData | undefined;
+  if (query.created === "1" && tenantCards && signingV3) {
+    const outcome = await readCreateSigningBannerState(session,id);
+    const accepted = tenantCards.find(card=>card.data.state==="pending" && card.data.delivery==="accepted" && card.data.channel==="email");
+    const link = tenantCards.find(card=>card.data.state==="pending" && card.data.delivery==="link");
+    if(outcome==="email" && accepted?.data.state==="pending") createInviteBanner={state:"email",email:accepted.data.to};
+    else if(outcome==="link" && link) createInviteBanner={state:"link",contactId:link.contactId};
+    else if(outcome==="notified") createInviteBanner={state:"notified"};
+  }
   const reviewer = canReviewId(session);
   const idCheck = reviewer ? await loadLeaseIdCheck(session, id) : null;
   if (idCheck?.uploadedAt) idCheck.uploadedAt = taipeiStamp(new Date(idCheck.uploadedAt));
@@ -141,9 +154,9 @@ export default async function LeasePage({
       {depositEntry && <Link className="btn sec" href={`/m/leases/${id}/deposit`}>押金</Link>}
       {tab === "summary" ? <HandoverEntry session={session} leaseId={id} /> : null}
       {tab === "summary" ? <RenewalEntry session={session} leaseId={id} /> : null}
-      {query.created === "1" ? (
+      {createInviteBanner ? <CreateInviteBanner data={createInviteBanner} leaseId={id} locale={session.locale}/> : query.created === "1" ? (
         <div className="alert ok" data-testid="lease-created">
-          {t("i_lease_created")}
+          {signingV3 && await roomInviteEnabledForOrg(session.orgId) ? mgt172Copy(session.locale).leaseCreated : t("i_lease_created")}
         </div>
       ) : null}
       {query.saved === "rent" ? (

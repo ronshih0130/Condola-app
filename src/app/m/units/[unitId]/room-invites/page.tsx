@@ -1,3 +1,5 @@
+import { brandV3EnabledForOrg } from "@/server/brand-v3";
+import { roomInviteEnabledForOrg } from "@/server/room-invite";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { RoomInviteList } from "@/components/staff-invite/room-invites";
@@ -23,5 +25,5 @@ export default async function RoomInvitesPage({ params }: { params: Promise<{ un
     const c = brandV3RoomInvitesCopy(session.locale);
     return <main className="staff-invite"><meta name="referrer" content="no-referrer" /><p role="alert">{c.error}</p><a href={`/m/units/${encodeURIComponent(unitId)}/room-invites`}>{c.retry}</a></main>;
   }
-  return <main><meta name="referrer" content="no-referrer" /><RoomInviteList locale={session.locale} place={list.unitLabel} rooms={list.rooms} /></main>;
+  return <main><meta name="referrer" content="no-referrer" /><RoomInviteList locale={session.locale} place={list.unitLabel} rooms={list.rooms} roomInviteOn={await roomInviteEnabledForOrg(session.orgId) && await brandV3EnabledForOrg(session.orgId)} /></main>;
 }

@@ -1,6 +1,9 @@
+import { brandV3EnabledForOrg } from "@/server/brand-v3";
+import { roomInviteEnabledForOrg, readRoomInviteState } from "@/server/room-invite";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import { makeT } from "@/i18n";
+import { esignV3PresentationFor } from "@/server/esign/ui-v3";
 import { LeaseWizard } from "@/components/lease-wizard";
 import { ErrorBanner, PageHeader } from "@/components/ui";
 import { showDemoLineCopy } from "@/server/demo";
@@ -12,7 +15,7 @@ import { billingPreviewsEnabled } from "@/server/billing-preview-rules";
 
 export const dynamic = "force-dynamic";
 
-export default async function NewLeasePage({ searchParams }: { searchParams: Promise<{ error?: string; roomId?: string }> }) {
+export default async function NewLeasePage({ searchParams }: { searchParams: Promise<{ error?: string; roomId?: string; tenantId?: string }> }) {
   await requireCurrentConsent(undefined, "page");
   const session = await guardEffectiveSession(await getSession(), "leases.edit");
   const t = makeT(session.locale);
@@ -27,13 +30,23 @@ export default async function NewLeasePage({ searchParams }: { searchParams: Pro
     loadOrgCountry(session.orgId),
     tx(session.userId, (client) => billingPreviewsEnabled(client, session.orgId), { orgId: session.orgId, environment: session.environment }, { readOnly: true }),
   ]);
+  const wizardSigningOn = await roomInviteEnabledForOrg(session.orgId) && await esignV3PresentationFor(session);
+  const initialTenantId = params.roomId && params.tenantId && rooms.some(room => room.id === params.roomId)
+    && await brandV3EnabledForOrg(session.orgId) && await roomInviteEnabledForOrg(session.orgId)
+    && (await readRoomInviteState(session,params.roomId))?.some(person=>person.contactId===params.tenantId) ? params.tenantId : undefined;
   return (
     <>
       <PageHeader title={t("s_c93e6db")} crumb={t("s_fba85ae")} />
       <ErrorBanner t={t} error={params.error} />
+      {wizardSigningOn && <>
+        {/* eslint-disable-next-line @next/next/no-css-tags */}
+        <link rel="stylesheet" href="/brand/v3/esign.css" />
+      </>}
       <LeaseWizard
         rooms={rooms}
         initialRoomId={params.roomId}
+        initialTenantId={initialTenantId}
+        wizardSigningOn={wizardSigningOn}
         tenants={tenants}
         firmLocale={firm.defaultLocale}
         showLine={showDemoLineCopy(session.environment)}

@@ -7,6 +7,7 @@ import type { Session } from "../types";
 import { guardEffectiveSession } from "../b017-custom-role-governance";
 import { requireManagement } from "./access";
 import { FlowError } from "../errors";
+import { validateForeignKeys } from "./send-preflight";
 import { sendSigning3 } from "./send3";
 import type { SendInput3 } from "./v3";
 import { deliverCreateSigning, type CreateSigningResult } from "./create-signing-state";
@@ -28,15 +29,15 @@ export function leaseCreateSigningDigest(input:LeaseCreateSigningInput) {
 
 /** Validate before the lease write. No legal document, signer pair or party
  * settings are synthesized. Existing clients are not read by the OFF branch. */
-export async function validateLeaseCreateSigning(input: LeaseCreateSigningInput | undefined): Promise<LeaseCreateSigningInput> {
+export async function validateLeaseCreateSigning(input: LeaseCreateSigningInput | undefined, newTenant = false): Promise<LeaseCreateSigningInput> {
   if (!input || !(input.pdf instanceof Uint8Array) || input.pdf.length === 0 || input.pdf.length > 7*1024*1024
     || new TextDecoder().decode(input.pdf.slice(0,5)) !== "%PDF-"
     || (input.pair !== "company_tenant" && input.pair !== "owner_tenant")
-    || !Array.isArray(input.foreign) || !input.foreign.every(id=>typeof id==="string" && uuid.test(id))
     || (input.companySignerId !== undefined && (typeof input.companySignerId !== "string" || !uuid.test(input.companySignerId)))
     || (input.signBy !== undefined && (typeof input.signBy !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(input.signBy)))
     || (input.coTenantContactIds !== undefined && (!Array.isArray(input.coTenantContactIds) || !input.coTenantContactIds.every(id=>typeof id==="string" && uuid.test(id)))))
     throw new FlowError("errors.required");
+  try { validateForeignKeys(input.foreign, newTenant); } catch { throw new FlowError("errors.required"); }
   const pages = await PDFDocument.load(input.pdf).then(d=>d.getPageCount(),()=>0);
   if (pages < 1 || pages > 100) throw new FlowError("errors.required");
   return input;
@@ -58,14 +59,14 @@ async function settleCreateSigning(orgId:string,leaseId:string,requestId:string,
 // attempt under its lease-key advisory lock. A replay never acquires a signing
 // lock, even if the original caller crashed before phase 0.
 export async function runLeaseCreateSigning(session: Session, leaseId: string, requestId: string,
-  signing: LeaseCreateSigningInput, replay: boolean, mail: MailOptions3 = {}): Promise<CreateSigningResult> {
+  signing: LeaseCreateSigningInput, replay: boolean, mail: MailOptions3 = {}, mappedForeign?: readonly string[]): Promise<CreateSigningResult> {
   const digest = leaseCreateSigningDigest(signing);
   if (replay) return deliverCreateSigning(session,leaseId,requestId,digest,true,mail);
   let result: CreateSigningResult = {state:"unavailable"};
   try {
     session = await guardEffectiveSession(session, "leases.edit");
     requireManagement(session);
-    await sendSigning3(session,{...signing,leaseId},"",{createRequestId:requestId,createInputDigest:digest});
+    await sendSigning3(session,{...signing,foreign:mappedForeign ?? signing.foreign,leaseId},"",{createRequestId:requestId,createInputDigest:digest});
     result = await deliverCreateSigning(session,leaseId,requestId,digest,false,mail);
   } catch {
     // Refusals and failures already map to unavailable in createLease.

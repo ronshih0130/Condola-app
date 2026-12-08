@@ -17,6 +17,7 @@ import { ClearDrawing } from "./clear-drawing";
 import { SignupNotice } from "./signup-notice";
 import { SnoozeControl, SnoozedList, SnoozeProvider, type SnoozedRow } from "./snooze";
 import { fill, mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
+import { mgt172Copy } from "../../../../i18n/lanes/brand-v3-mgt172";
 import { BILLS_PATH } from "../../../../server/b169-paths";
 
 type TodayCopy = ReturnType<typeof brandV3TodayCopy>;
@@ -49,7 +50,10 @@ function TurnRow({ item, session, roomUnits, now, choices = [] }: { item: TodayR
   const tr = (key: keyof typeof copy, vars: Record<string, string | number> = {}) => translate(copy, key, vars);
   const date = (value: string) => formatDate(value, session.locale, session.calendar, dictionary(session.locale));
   let main = "", subline = "", badge = "", turn = "", avatar: Avatar = "m", mine = true, kind = "";
-  if (item.type === "repair") {
+  if (item.type === "inviteFailure") {
+    main = mgt172Copy(session.locale).todayFailure.replace("{name}", displaySampleName(item.row.name));
+    kind = "invite-send-failed";
+  } else if (item.type === "repair") {
     ({ main, subline, turn, avatar, mine } = repairRow(item.row, copy)); kind = `repair-${item.row.step}`;
   } else if (item.type === "reply") {
     main = copy.replyTitle; kind = "reply";
@@ -101,7 +105,7 @@ function TurnRow({ item, session, roomUnits, now, choices = [] }: { item: TodayR
     }
   }
   // One holder avatar, one sentence, the whole row is the link; nothing actionable inside it (T-ROWS-2).
-  return <li data-turn-kind={kind}>
+  return <li data-turn-kind={kind} data-testid={item.type === "inviteFailure" ? "mgt172-today-invite-failure" : undefined}>
     <Link className="v3-today-row" href={todayRowHref(item, roomUnits)}>
       <span className="v3-today-row-main"><strong>{displaySampleName(main)}</strong>{subline && <span>{subline}</span>}</span>
       {badge ? <ManagerStatusTag status={item.type === "overdue" ? "逾期 N 天" : badge === copy.reported ? "已回報・待確認" : badge === copy.vacantBadge ? "待出租" : badge === copy.earlyBadge ? "即將空出" : "續租倒數"}>{badge}</ManagerStatusTag> : <span />}

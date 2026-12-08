@@ -12,6 +12,8 @@ import { maskSignerEmail3 } from "../../lib/esign-signer-v3";
 import { isIP } from "node:net";
 import { PDFDocument } from "pdf-lib";
 import { svc } from "../db";
+import { roomInviteEnabledOn } from "../portal-tenant-gate";
+import { admitFreshLeaseAncestry } from "../record-archive-admission";
 import { paperContractAvailableFor, paperContractView3 } from "../paper-contract-v3";
 import { portalInviteOrigin, portalInviteUrl, readPortalTokenForSigning, bindPortalInviteForSigning } from "../portal-invite";
 import { dispatchMail3, mailAvailable3, mailEnabled3, mailCopy3, renderMail3, codeMailOutcome3, MailDispatchError3, signingMailDeadline3, type MailOptions3 } from "./mail-v3";
@@ -577,6 +579,62 @@ export class EsignFlowV3 {
     });
   }
 
+  private async sendFormCompany(c: Connection, session: Session) {
+    const staff = await c.query<{ id: string; name: string }>(
+      `SELECT m.user_id::text AS id, coalesce(nullif(p.display_name,''), m.user_id::text) AS name
+         FROM org_members m LEFT JOIN profiles p ON p.id=m.user_id
+        WHERE m.org_id=$1 AND m.status='active' AND m.role IN ('admin','manager')
+          AND app.b001s3a_company_signer_ok(m.org_id, m.user_id)
+        ORDER BY name, id`, [session.orgId]);
+    // B001-S3 UI read wiring only: organization-local bounds and the recorded signup kind.
+    const org = (await c.query<{ name: string; timezone: string; firm_kind: string | null; created_by: string;
+      today: string; maximum: string }>(
+      `SELECT name, timezone, firm_kind, created_by::text,
+        (statement_timestamp() AT TIME ZONE timezone)::date::text AS today,
+        ((statement_timestamp() AT TIME ZONE timezone)::date + 30)::text AS maximum
+       FROM organizations WHERE id=$1`, [session.orgId])).rows[0];
+    ensure(org);
+    return {
+      organization: org,
+      companySigners: staff.rows,
+      defaultCompanySigner: staff.rows.some(r => r.id === session.userId) ? session.userId : null,
+    };
+  }
+
+  /** MGT-172 AC6/7/9: prospective form data. No writes or client-supplied org/property authority.
+   * A new tenant has no contact id yet; do not fabricate a signer identity. */
+  async sendFormForCreate(session: Session, selection: { roomId: string; tenantContactId?: string; tenantName?: string }) {
+    requireEsign(session, this.enabled());
+    return this.run(session.userId, async c => {
+      if (!await roomInviteEnabledOn(c, session.orgId).catch(() => false)) throw new EsignUnavailable("Unavailable");
+      await requireEsignOrganization(c, session, false, this.enabled());
+      await this.v3Org(c, session);
+      await this.liveSession(c, session);
+      await this.staff(c, session);
+      const { ancestry } = await admitFreshLeaseAncestry(c, session.orgId, uuid(selection.roomId));
+      const tenants = selection.tenantContactId ? (await c.query<{ contactId: string; name: string; joined: boolean }>(
+        `SELECT c.id::text AS "contactId", c.display_name AS name, ${joinedContactSql("c")} AS joined
+         FROM contacts c WHERE c.org_id=$1 AND c.id=$2 AND c.is_tenant AND c.archived_at IS NULL`,
+        [session.orgId, uuid(selection.tenantContactId)])).rows : [];
+      ensure(!selection.tenantContactId || tenants.length === 1, "Unavailable");
+      const owners = (await c.query<{ contactId: string; name: string; joined: boolean }>(
+        `SELECT DISTINCT c.id::text AS "contactId", c.display_name AS name, ${joinedContactSql("c")} AS joined
+           FROM property_owners po JOIN organizations o ON o.id=po.org_id
+           JOIN contacts c ON c.id=po.owner_contact_id AND c.org_id=po.org_id
+          WHERE po.org_id=$1 AND po.property_id=$2 AND c.archived_at IS NULL
+            AND po.effective_from <= (clock_timestamp() AT TIME ZONE o.timezone)::date
+            AND (po.effective_to IS NULL OR po.effective_to > (clock_timestamp() AT TIME ZONE o.timezone)::date)
+          ORDER BY "contactId"`, [session.orgId, ancestry.propertyId])).rows;
+      return {
+        ...await this.sendFormCompany(c, session), onlineSendBlocked: false,
+        tenants, owners, ownerOption: owners.length > 0,
+        // Draft-only display facts, never a persisted signer/contact identifier.
+        prospectiveTenant: !selection.tenantContactId && selection.tenantName?.trim()
+          ? { name: selection.tenantName.trim(), joined: false as const } : null,
+      };
+    });
+  }
+
   /** MGT-158-AC1/AC17/AC19: the send form's parties, owner option and eligible company signers. */
   async sendForm(session: Session, leaseId: string) {
     requireEsign(session, this.enabled());
@@ -584,20 +642,7 @@ export class EsignFlowV3 {
       await this.staffRead(c, session, leaseId);
       const tenants = await this.parties(c, session.orgId, leaseId, "tenant");
       const owners = await this.parties(c, session.orgId, leaseId, "owner");
-      const staff = await c.query<{ id: string; name: string }>(
-        `SELECT m.user_id::text AS id, coalesce(nullif(p.display_name,''), m.user_id::text) AS name
-           FROM org_members m LEFT JOIN profiles p ON p.id=m.user_id
-          WHERE m.org_id=$1 AND m.status='active' AND m.role IN ('admin','manager')
-            AND app.b001s3a_company_signer_ok(m.org_id, m.user_id)
-          ORDER BY name, id`, [session.orgId]);
-      // B001-S3 UI read wiring only: organization-local bounds and the recorded signup kind.
-      const org = (await c.query<{ name: string; timezone: string; firm_kind: string | null; created_by: string;
-        today: string; maximum: string }>(
-        `SELECT name, timezone, firm_kind, created_by::text,
-          (statement_timestamp() AT TIME ZONE timezone)::date::text AS today,
-          ((statement_timestamp() AT TIME ZONE timezone)::date + 30)::text AS maximum
-         FROM organizations WHERE id=$1`, [session.orgId])).rows[0];
-      ensure(org);
+      const company = await this.sendFormCompany(c, session);
       // AC11/14: only an online send eligibility bit; paper display belongs to the paper UI slice.
       const recorded = (await c.query<{ blocked: boolean }>(
         `SELECT (l.esign_status='fully_signed'
@@ -613,10 +658,8 @@ export class EsignFlowV3 {
       }
       const shape = (p: Party) => ({ contactId: p.contactId, name: p.name, joined: !!p.userId });
       return {
-        organization: org, onlineSendBlocked,
+        ...company, onlineSendBlocked,
         tenants: tenants.map(shape), owners: owners.map(shape), ownerOption: owners.length > 0,
-        companySigners: staff.rows,
-        defaultCompanySigner: staff.rows.some((r) => r.id === session.userId) ? session.userId : null,
       };
     });
   }

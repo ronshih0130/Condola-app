@@ -1,3 +1,4 @@
+import * as mgt172 from "../../../i18n/lanes/brand-v3-mgt172";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -31,6 +32,8 @@ function compile(text: string, mocks: Record<string, unknown>) {
   return exports;
 }
 const cardMocks = {
+  "../../../i18n/lanes/brand-v3-mgt172":mgt172,
+  "../../../server/mgt172-actions":{actionMgt172RetryMail:async()=>assert.fail("no retry during render")},
   "next/navigation": { usePathname: () => "/m/owners/c1", useRouter: () => ({ refresh() {} }) },
   "next/link": { __esModule: true, default: ({ children, ...props }: React.PropsWithChildren<Record<string, unknown>>) => <a {...props}>{children}</a> },
   "../../../i18n/lanes/brand-v3-esign": esignLane, "../../../i18n": i18n, "../../../i18n/errors": errors, "../../../i18n/lanes/brand-v3-invite-card": lane,
@@ -231,5 +234,53 @@ for (const copied of [true, false]) test(`UX 12/07 MGT-160: server-issued link c
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);
       else Reflect.deleteProperty(globalThis, key);
     }
+  }
+});
+
+// Spec-Change: MGT-172 — definite create-delivery rejection uses retry, not the one-resend control.
+test("MGT-172 AC10 rejected card has independent retry and failure copy",()=>{
+  const failure=html(pending({delivery:"rejected"}),"tenant");
+  assert.match(failure,/寄送失敗，請確認 Email 後再寄一次。/);
+  assert.match(failure,/data-testid="mgt172-mail-retry"/);
+  assert.doesNotMatch(failure,/data-testid="v3-invite-resend-button"/);
+  const accepted=html(pending({delivery:"accepted"}),"tenant");
+  assert.match(accepted,/data-testid="v3-invite-resend-button"/);
+  assert.doesNotMatch(accepted,/mgt172-mail-retry/);
+});
+
+test("MGT-172 repeated retry failure leaves only the existing parent alert",async()=>{
+  for(const reject of [true,false]){
+    const states:unknown[]=[];
+    const refs:{current:unknown}[]=[];
+    let index=0,refIndex=0,refreshes=0;
+    const mocks={
+      ...cardMocks,
+      react:{
+        ...React,
+        useState:(initial:unknown)=>{
+          const slot=index++;
+          if(!(slot in states)) states[slot]=initial;
+          return [states[slot],(next:unknown)=>{states[slot]=next;}];
+        },
+        useRef:(initial:unknown)=>refs[refIndex++]??(refs[refIndex-1]={current:initial}),
+      },
+      "../../../server/mgt172-actions":{actionMgt172RetryMail:async()=>{
+        if(reject)throw new Error("local test");
+        return {state:"rejected"};
+      }},
+    };
+    const {CreateSigningRetry}=compile(source("src/components/v3/m/invite-card.tsx")+"\nexport { CreateSigningRetry };",mocks) as {
+      CreateSigningRetry:(props:{invitationId:string;locale:string;onDone:()=>void})=>React.ReactElement<{children:React.ReactNode}>;
+    };
+    const render=()=>{
+      index=refIndex=0;
+      return CreateSigningRetry({invitationId:"fixture",locale:"zh-TW",onDone:()=>{refreshes++;}});
+    };
+    const button=React.Children.toArray(render().props.children).find(React.isValidElement) as React.ReactElement<{onClick:()=>Promise<void>}>;
+    await button.props.onClick();
+    const childMarkup=renderToStaticMarkup(render());
+    assert.doesNotMatch(childMarkup,/role="alert"/);
+    assert.equal(refreshes,reject?0:1);
+    assert.equal((html(pending({delivery:"rejected"}),"tenant").match(/寄送失敗，請確認 Email 後再寄一次。/g)??[]).length,1);
   }
 });

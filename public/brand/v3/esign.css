@@ -30,3 +30,21 @@ html[data-brand="v2"][data-brand-v3] .v3-esign-dialog { width:min(540px,calc(100
 html[data-brand="v2"][data-brand-v3] .v3-esign-dialog::backdrop { background:rgb(0 0 0 / .35); }
 html[data-brand="v2"][data-brand-v3] .v3-esign-dialog section { padding-block:16px; border-bottom:1px solid var(--c-divider); }
 @media (max-width:50em) { html[data-brand="v2"][data-brand-v3] :is(.v3-esign,.v3-esign-dialog) { padding:16px; } }
+
+/* MGT-172 step 8: reuse the signing controls within the wizard confirmation card. */
+html[data-brand="v2"][data-brand-v3] .v3-esign-wizard { border-top:1px solid var(--c-divider); margin-top:16px; padding-top:16px; gap:12px; }
+html[data-brand="v2"][data-brand-v3] .v3-esign-wizard :is(h2,p) { margin:0; }
+html[data-brand="v2"][data-brand-v3] .v3-esign-wizard fieldset { margin:0; border:0; padding:0; min-width:0; }
+html[data-brand="v2"][data-brand-v3] .v3-esign-wizard legend { font-weight:600; }
+html[data-brand="v2"][data-brand-v3] .v3-esign-wizard .v3-esign-choice { border:1px solid var(--c-border); border-radius:var(--r-md); padding:10px; margin-top:6px; }
+html[data-brand="v2"][data-brand-v3] .v3-esign-wizard .v3-esign-choice:has(:checked) { border-color:var(--c-primary); background:var(--c-tint-soft); }
+html[data-brand="v2"][data-brand-v3] .v3-esign-wizard input[type=file] { max-width:100%; }
+html[data-brand="v2"][data-brand-v3] .mgt172-step8 .t td { border:0; padding:4px 0; }
+html[data-brand="v2"][data-brand-v3] .mgt172-step8 .t td:last-child { text-align:end; font-weight:600; }
+html[data-brand="v2"][data-brand-v3] .mgt172-step8-submit { margin-top:16px; display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+html[data-brand="v2"][data-brand-v3] .mgt172-step8-submit :is(p,.alert) { flex-basis:100%; }
+html[data-brand="v2"][data-brand-v3] .v3-esign-wizard-file > div { display:flex; flex-wrap:wrap; align-items:center; gap:12px; }
+html[data-brand="v2"][data-brand-v3] .v3-esign-wizard-file strong { overflow-wrap:anywhere; }
+html[data-brand="v2"][data-brand-v3] .v3-esign-wizard .btn.txt { justify-self:start; }
+html[data-brand="v2"][data-brand-v3] .v3-esign-wizard .v3-esign-person { border-top:1px solid var(--c-divider); border-bottom:0; padding-block:12px; }
+html[data-brand="v2"][data-brand-v3] .v3-esign-wizard input[type=date] { display:block; max-width:12em; min-height:44px; }
