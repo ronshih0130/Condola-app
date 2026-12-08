@@ -1,3 +1,4 @@
+// Spec-Change: PLT-59 PR 3 — both explicit checkboxes required.
 import assert from "node:assert/strict";
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -5,6 +6,7 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { deliverJoinCode, emailCodeCopy, joinCodeHash, joinCodeMatches, joinCodeMessage, maskedJoinEmail } from "./invite-email-code";
 import { SERVICE_EMAIL, type MailResult } from "../mail";
+import { makeT } from "../../i18n";
 import { lineTenantCopy } from "../../i18n/line-tenant";
 import { inviteJoinPanel } from "./invite-join-panel";
 
@@ -87,7 +89,8 @@ const script = readFileSync("public/line-bootstrap.js","utf8");
 function browser(state = "code", requiresTotp = false, error: { error: string; company?: string } = { error: "code_wrong" }) {
  let now = 1000; const calls: Record<string,string>[] = []; let tick = () => {};
  const emailCode = { value:"", oninput:()=>{} }, consent = { checked:false,onchange:()=>{} }, secondFactor = { value:"",oninput:()=>{} };
- const form = { elements:{emailCode,consent,...(requiresTotp?{secondFactor}:{})},onsubmit:undefined as unknown as (e:{preventDefault():void})=>Promise<void> };
+ const portalConsent = { checked:false,onchange:()=>{} };
+ const form = { elements:{emailCode,consent,portalConsent,...(requiresTotp?{secondFactor}:{})},onsubmit:undefined as unknown as (e:{preventDefault():void})=>Promise<void> };
  const submit = { disabled:true }, send = {disabled:true,textContent:"",onclick:undefined as unknown as ()=>Promise<void>};
  const nodes: Record<string,{ hidden?: boolean; disabled?: boolean; textContent?: string; outerHTML?: string; onclick?: () => void } | typeof form | null> = {"line-confirm":state === "code"?form:null,"line-submit":state === "code"?submit:null,"plt59-send":send,
   "plt59-not-mine":{},"plt59-send-actions":{hidden:false},"plt59-correct-email":{hidden:true},"line-status":{hidden:true},"plt59-code-error":{hidden:true},"plt59-join-panel":{outerHTML:""}};
@@ -97,7 +100,7 @@ function browser(state = "code", requiresTotp = false, error: { error: string; c
  runInNewContext(script+'\nrunInviteEmailCode(config);',{config,document:{getElementById:(id:string)=>nodes[id]},window:{},
   Date:{now:()=>now},setInterval:(fn:()=>void)=>{tick=fn;return 1;},clearInterval:()=>{},location:{assign:()=>{}},
   fetch:async (_:string,opts:{body?:string})=>{calls.push(JSON.parse(opts.body??"{}"));return {ok:false,json:async()=>error};}});
- return { status,nodes,form,submit,send,emailCode,consent,secondFactor,calls,advance:(ms:number)=>{now+=ms;tick();} };
+ return { status,nodes,form,submit,send,emailCode,consent,portalConsent,secondFactor,calls,advance:(ms:number)=>{now+=ms;tick();} };
 }
 test("PLT-59 AC1/AC2 browser never auto-sends; not-my-email sends nothing; countdown uses elapsed time", async () => {
  const b=browser("send"); assert.equal(b.calls.length,0);assert.equal(b.send.disabled,true);
@@ -112,10 +115,11 @@ test("PLT-59 AC2/AC3 browser requires consent and both complete codes; wrong cod
  await b.form.onsubmit(event);assert.equal(b.calls.length,0);
  b.emailCode.value=String(randomInt(100000,1000000));b.emailCode.oninput();assert.equal(b.submit.disabled,true);
  b.consent.checked=true;b.consent.onchange();assert.equal(b.submit.disabled,true);
- b.secondFactor.value=String(randomInt(100000,1000000));b.secondFactor.oninput();assert.equal(b.submit.disabled,false);
+ b.secondFactor.value=String(randomInt(100000,1000000));b.secondFactor.oninput();assert.equal(b.submit.disabled,true);
+ b.portalConsent.checked=true;b.portalConsent.onchange();assert.equal(b.submit.disabled,false);
  b.consent.checked=false;b.consent.onchange();assert.equal(b.submit.disabled,true);
  b.consent.checked=true;b.consent.onchange();await b.form.onsubmit(event);
- assert.equal(b.calls.length,1);assert.equal(b.calls[0].consentTextKey,"line.binding.v1");
+ assert.equal(b.calls.length,1);assert.equal(b.calls[0].consentTextKey,"line.binding.v1");assert.equal(b.calls[0].portalConsent,"true");
  assert.equal((b.nodes["plt59-code-error"] as {textContent:string}).textContent,emailCodeCopy.code_wrong);
 });
 test("PLT-59 storage is private hash-only, registered and creates no definer or RPC", () => {
@@ -164,17 +168,73 @@ test("PLT-59 OFF or failed flag lookup reaches no account, code table, audit or 
  } finally {if(old===undefined)delete process.env.LINE_PLATFORM_ENABLED;else process.env.LINE_PLATFORM_ENABLED=old;}
 });
 
-test("PLT-59 AC5 dead invitation reuses existing copy without restart or credentials",()=>{
- const company=`安居物業 & <測試> "'`;
- const html=inviteJoinPanel({lineJoin:true,joinDead:true,company},"zh-TW")!;
- // Spec-Change: #490 — R10-JOIN-DEAD company sentence removed (CoS 12/07); dead links use the generic web line.
- const entities: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&apos;": "'" };
- const htmlText=(html: string) => html.replace(/<[^>]*>/g, "").replace(/&(?:#x([0-9a-f]+)|#(\d+)|amp|lt|gt|quot|apos);/gi, (entity, hex, dec) => hex ? String.fromCodePoint(parseInt(hex, 16)) : dec ? String.fromCodePoint(Number(dec)) : entities[entity.toLowerCase()]);
- const paragraphs=[...html.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/g)].map(m=>htmlText(m[1]));
- assert.ok(paragraphs.includes("這個連結已失效，請向管理公司索取新的連結"));
- // #489 handles the company-bearing header and h1 separately.
- for(const text of paragraphs){assert.ok(!text.includes(company), "company in paragraph");assert.doesNotMatch(text,/安居物業|測試/,"company fragment in paragraph");}
- assert.doesNotMatch(html,/plt59-restart|name="emailCode"|name="password"/);
+// Spec-Change: 1124b #319 LINE parity
+test("PLT-59 AC5 dead invitation uses generic web copy, no company or action",()=>{
+ for (const locale of ["zh-TW", "en"] as const) {
+  const company = "祕密物業公司";
+  const html = inviteJoinPanel({lineJoin:true,joinDead:true,company},locale)!;
+  assert.equal(html.includes(company), false);
+  assert.ok(html.includes(makeT(locale)("i_portal_invite_invalid")));
+  assert.doesNotMatch(html,/<button\b|plt59-restart|name="emailCode"|name="password"/);
+  const expired = inviteJoinPanel({lineJoin:true,joinExpired:true,company},locale)!;
+  assert.ok(expired.includes(company));
+  assert.match(expired,/plt59-restart/);
+ }
+});
+
+test("PLT-59 AC5 dead bootstrap without org fields performs no client work", async () => {
+ const script = readFileSync("public/line-bootstrap.js", "utf8");
+ await runInNewContext(script + '\nrunLinePortal({lineJoin:true,joinDead:true,persona:"tenant"}, null)', {
+  document: { getElementById() { return null; } },
+  fetch() { throw new Error("dead panel must not fetch"); },
+ });
+});
+
+test("PLT-59 #319 unified dead entry injects the real panel and performs no portal work", async () => {
+ const html = inviteJoinPanel({ lineJoin: true, joinDead: true }, "zh-TW")!;
+ const writes: string[] = [], calls: string[] = [], navigations: string[] = [], contextReads: string[] = [], historyWrites: string[] = [];
+ const panel = { set innerHTML(value: string) { writes.push(value); } };
+ function guardContext<T extends object>(config: T): T {
+  return new Proxy(config, {
+   get(target, key, receiver) {
+    if (key === "orgId" || key === "company") {
+     contextReads.push(key);
+     throw new Error("dead config must not read organization context");
+    }
+    return Reflect.get(target, key, receiver);
+   },
+  });
+ }
+ const initial = { unified: true, liffId: "test-liff", csrf: "test-proof" };
+ const config = guardContext({ ...initial, persona: "tenant", flow: "test-flow", purpose: "invite", lineJoin: true, joinDead: true });
+ const sdk = { init: async () => {}, isLoggedIn: () => true, getIDToken: () => "test-id-token" };
+ const started = await runInNewContext(script + `
+  (async () => {
+   const started = await startUnifiedEntry(initial, async () => sdk);
+   if (!started) return null;
+   // runUnifiedEntry spreads the response config into a new object. Guard that copy too.
+   await runLinePortal(guardContext(started.config), started.sdk);
+   return started;
+  })()
+ `, {
+  initial, sdk, guardContext, URL, URLSearchParams,
+  document: { getElementById: (id: string) => id === "line-panel" ? panel : null },
+  location: { href: "https://example.test/liff?portal=tenant&flow=test-flow", assign: (path: string) => navigations.push(path) },
+  history: { replaceState: (_state: unknown, _title: string, path: string) => historyWrites.push(path) },
+  sessionStorage: { removeItem() {} },
+  fetch: async (path: string, options?: { method?: string }) => {
+   calls.push((options?.method ?? "GET") + " " + path);
+   if (calls.length !== 1 || calls[0] !== "POST /api/line/entry") throw new Error("unexpected request");
+   return { ok: true, json: async () => ({ kind: "portal", config, panel: html }) };
+  },
+ });
+ assert.ok(started);
+ assert.equal(started.config.joinDead, true);
+ assert.deepEqual(writes, [html]);
+ assert.deepEqual(calls, ["POST /api/line/entry"]);
+ assert.deepEqual(navigations, []);
+ assert.deepEqual(historyWrites, []);
+ assert.deepEqual(contextReads, []);
 });
 
 test("PLT-59 AC8 email panel shows G3 only with company, as literal text", async () => {

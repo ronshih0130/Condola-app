@@ -1,3 +1,3 @@
-import { lineHandlers } from "@/server/line/login-routes";
+import { lineReadHandlers } from "@/server/line/login-routes";
 
-export const GET = lineHandlers.links;
+export const GET = lineReadHandlers.links;

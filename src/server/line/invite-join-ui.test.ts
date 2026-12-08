@@ -1,8 +1,10 @@
+// Spec-Change: PLT-59 PR 3 — both explicit checkboxes required.
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { LineJoinNotice } from "../../components/line-join-notice";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
@@ -13,6 +15,7 @@ test("PLT-59 AC7: approved R38 card has identity, consent and solid LINE join, n
  const html = inviteJoinPanel({ verified: true, joinWithoutCredentials: true, company: "安居物業", joinIdentity: "信義路 2 樓" }, "zh-TW")!;
  for (const copy of ["安居物業邀請你加入租多啦", "身分", "租客・信義路 2 樓", "加入後用這個 LINE 登入，通知也會傳到這個 LINE。", "用 LINE 加入"]) assert.ok(html.includes(copy), copy);
  assert.match(html, /type="checkbox" name="consent" required/);
+ assert.match(html, /type="checkbox" name="portalConsent" required/);
  assert.match(html, /class="inv-v3-btn pri"/);
  assert.doesNotMatch(html, /name="password"|name="secondFactor"|驗證碼|type="password"/);
  assert.ok(inviteJoinPanel({ verified: true, joinWithoutCredentials: true, company: '<script>alert("x")</script>' }, "zh-TW")!.includes("&lt;script&gt;"));
@@ -25,9 +28,17 @@ test("PLT-59 AC0: unverified NEW/EXISTING render identically; OFF and EXISTING k
   assert.match(html, /name="password"/); assert.match(html, /name="secondFactor"/); assert.doesNotMatch(html, /plt59-line-new/);
  }
 });
+// Spec-Change: 1124b #319 LINE parity — pin the unchanged PR 3 OFF HTML.
+test("PLT-59 flag OFF invitation panel retains PR 3 bytes", () => {
+ const base = { unified: true as const, liffId: "liff", orgId: "org", persona: "tenant" as const, csrf: "csrf", flow: "flow", purpose: "invite", company: "公司" };
+ for (const [locale, hash] of [
+  ["zh-TW", "6c97b1d8a0a68f4b4f4fd5d540a5cf15bc57a6fe5bc41cc9fc17091d4fe5587b"],
+  ["en", "424451d8024aa8d27f0cef9c066bc979d91cf2fa4179b75aa97190b18ef575c0"],
+ ] as const) assert.equal(createHash("sha256").update(lineEntryPanel(base, locale)).digest("hex"), hash);
+});
 test("PLT-59 AC7: verified OAuth joins without absent inputs, still requires explicit consent", async () => {
  const calls: { path: string; body: Record<string, unknown> }[] = [], next: string[] = [];
- const form = { elements: { consent: { checked: false } }, onsubmit: undefined as undefined | ((e: { preventDefault(): void }) => Promise<void>) };
+ const form = { elements: { consent: { checked: false }, portalConsent: { checked: false } }, onsubmit: undefined as undefined | ((e: { preventDefault(): void }) => Promise<void>) };
  const nodes: Record<string, unknown> = {
   "line-bootstrap": { textContent: JSON.stringify({ persona: "tenant", purpose: "invite", flow: "opaque", csrf: "proof", verified: true, lineJoin: true, joinWithoutCredentials: true }) },
   "line-confirm": form, "line-submit": { disabled: true }, "line-status": { hidden: true },
@@ -36,8 +47,10 @@ test("PLT-59 AC7: verified OAuth joins without absent inputs, still requires exp
   fetch: async (path: string, options: { body?: string }) => { calls.push({ path, body: options.body ? JSON.parse(options.body) : {} }); return { ok: true, json: async () => ({ next: "/t" }) }; } });
  await form.onsubmit!({ preventDefault() {} }); assert.equal(calls.length, 0);
  form.elements.consent.checked = true;
+ await form.onsubmit!({ preventDefault() {} }); assert.equal(calls.length, 0);
+ form.elements.portalConsent.checked = true;
  await form.onsubmit!({ preventDefault() {} });
- assert.deepEqual(calls, [{ path: "/api/line/invites/accept", body: { flow: "opaque", consentTextKey: "line.binding.v1", csrf: "proof" } }, { path: "/api/line/links", body: {} }]);
+ assert.deepEqual(calls, [{ path: "/api/line/invites/accept", body: { flow: "opaque", consentTextKey: "line.binding.v1", portalConsent: "true", csrf: "proof" } }, { path: "/api/line/links", body: {} }]);
  assert.deepEqual(next, ["/t"]);
 });
 test("PLT-59 AC0: LIFF verifies flow before reloading a branch; token never enters navigation", async () => {
@@ -58,7 +71,8 @@ test("PLT-59 AC7 hub #324: R38 consent enables join only while ticked, for legac
  for (const unified of [false, true]) {
   const calls: string[] = [];
   const consent = { checked: false, onchange: undefined as undefined | (() => void) };
-  const form = { elements: { consent }, onsubmit: undefined as undefined | ((e: { preventDefault(): void }) => Promise<void>) };
+  const portalConsent = { checked: false, onchange: undefined as undefined | (() => void) };
+  const form = { elements: { consent, portalConsent }, onsubmit: undefined as undefined | ((e: { preventDefault(): void }) => Promise<void>) };
   const submit = { disabled: true };
   const nodes: Record<string, unknown> = { "line-confirm": form, "line-submit": submit, "line-status": { hidden: true } };
   const context = { document: { getElementById: (id: string) => nodes[id] }, window: {},
@@ -70,6 +84,8 @@ test("PLT-59 AC7 hub #324: R38 consent enables join only while ticked, for legac
   assert.equal(consent.checked, false, "submitting is not consent");
   assert.deepEqual(calls, []);
   consent.checked = true; consent.onchange!();
+  assert.equal(submit.disabled, true);
+  portalConsent.checked = true; portalConsent.onchange!();
   assert.equal(submit.disabled, false);
   consent.checked = false; consent.onchange!();
   assert.equal(submit.disabled, true, "revoking consent disables join again");

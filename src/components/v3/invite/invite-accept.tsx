@@ -1,13 +1,98 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import type { Locale } from "../../../i18n";
 import { inviteAcceptCopy } from "../../../i18n/lanes/brand-v3-invite-accept";
+import { caseShareCopy } from "../../../i18n/lanes/brand-v3-case-share";
 import { lineTenantCopy } from "../../../i18n/line-tenant";
 import { LegalConsentCheckbox } from "../../consent-check";
-import { runLineInvite, startLineInvite } from "../../line-invite-entry";
+import { createInviteHandoff, mintLineInvite, runLineInvite, startLineInvite, type HandoffAnchorState } from "../../line-invite-entry";
 import { useT } from "../../locale";
 import { PendingSubmit } from "../../pending-submit";
+
+/** A direct link tap starts the timer; navigation permanently cancels this attempt. */
+export function scheduleHandoffFallback(show: () => void, visibility = () => document.visibilityState,
+  schedule = setTimeout, cancel = clearTimeout, page: Pick<Window, "addEventListener" | "removeEventListener"> = window) {
+  let hidden = false;
+  const navigating = () => { hidden = true; cancel(timer); };
+  const timer = schedule(() => {
+    if (!hidden && visibility() === "visible") show();
+  }, 1500);
+  page.addEventListener("beforeunload", navigating, { once: true });
+  page.addEventListener("pagehide", navigating, { once: true });
+  return () => {
+    navigating();
+    page.removeEventListener("beforeunload", navigating);
+    page.removeEventListener("pagehide", navigating);
+  };
+}
+export function invitePageUrl(location: Pick<Location, "origin" | "pathname"> = window.location) {
+  // Copy only the current invite address, never a response Location or handoff query.
+  return /^\/accept\/[\w-]{43}$/.test(location.pathname) ? location.origin + location.pathname : null;
+}
+export async function copyInvitePage(location: Pick<Location, "origin" | "pathname"> = window.location, write = (text: string) => navigator.clipboard.writeText(text)) {
+  const url = invitePageUrl(location);
+  if (!url) return false;
+  try { await write(url); return true; } catch { return false; }
+}
+
+export function HandoffAnchor({ href, label, needsRefresh, onActivate, onTap }: {
+  href: string | null; label: string; needsRefresh?: boolean;
+  onActivate?: (href: string | null) => boolean; onTap?: () => void;
+}) {
+  function click(event: React.MouseEvent<HTMLAnchorElement>) {
+    if (href && (onActivate?.(href) ?? true)) { onTap?.(); return; }
+    event.preventDefault();
+    if (!href && needsRefresh) onActivate?.(null);
+  }
+  function keyDown(event: React.KeyboardEvent<HTMLAnchorElement>) {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      onActivate?.(null);
+    }
+  }
+  return <a className="inv-v3-btn pri" href={href ?? undefined} aria-disabled={(!href && !needsRefresh) || undefined}
+    role={needsRefresh ? "button" : undefined} tabIndex={needsRefresh ? 0 : undefined}
+    onClick={href || needsRefresh ? click : undefined} onKeyDown={needsRefresh ? keyDown : undefined}
+    data-testid="invite-v3-line">{label}</a>;
+}
+
+function CardHandoff({ token, orgId, locale }: { token: string; orgId: string; locale: Locale }) {
+  const [handoff, setHandoff] = useState<HandoffAnchorState>({ href: null, failed: false });
+  const failed = handoff.failed;
+  const [fallback, setFallback] = useState(false), [copied, setCopied] = useState(false);
+  const [manualCopy, setManualCopy] = useState<string | null>(null);
+  const fallbackId = useId();
+  const copyField = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (manualCopy) { copyField.current?.focus(); copyField.current?.select(); }
+  }, [manualCopy]);
+  const controller = useRef<ReturnType<typeof createInviteHandoff> | null>(null);
+  const cleanup = useRef<(() => void) | null>(null);
+  const copy = inviteAcceptCopy(locale), lineCopy = lineTenantCopy(locale), shareCopy = caseShareCopy(locale);
+  useEffect(() => {
+    controller.current ??= createInviteHandoff(() => mintLineInvite({ token, orgId }));
+    const disconnect = controller.current.connect(document, setHandoff);
+    return () => { disconnect(); cleanup.current?.(); };
+  }, [orgId, token]);
+  function tapped() {
+    setFallback(false); setCopied(false); setManualCopy(null);
+    cleanup.current?.();
+    cleanup.current = scheduleHandoffFallback(() => setFallback(true));
+  }
+  async function copyPage() {
+    const success = await copyInvitePage();
+    setCopied(success);
+    setManualCopy(success ? null : invitePageUrl());
+    if (!success) { copyField.current?.focus(); copyField.current?.select(); }
+  }
+  return <>
+    <HandoffAnchor href={handoff.href} needsRefresh={handoff.needsRefresh} label={copy.line}
+      onActivate={href => controller.current?.activate(href) ?? false} onTap={tapped} />
+    {fallback || failed ? <div role="status"><p id={fallbackId}>{lineCopy.handoffFallback}</p><button type="button" className="inv-v3-btn sec" onClick={copyPage}>{copied ? shareCopy.copied : shareCopy.copy}</button>{manualCopy ? <input ref={copyField} className="inv-v3-inp" type="text" readOnly value={manualCopy} aria-labelledby={fallbackId} /> : null}</div> : null}
+    {failed ? <p role="status" data-testid="invite-v3-line-failed">{lineCopy.unavailable}</p> : null}
+  </>;
+}
 
 export type InviteAcceptMode = "create" | "signin";
 
@@ -23,7 +108,7 @@ export type InviteAcceptMode = "create" | "signin";
 export function InviteAcceptV3({ locale, token, action, lead, identity, line, email, collectEmail, initialMode, error }: {
   locale: Locale; token: string; action: (formData: FormData) => unknown | Promise<unknown>;
   lead: string; identity: string | null;
-  line: { orgId: string; persona: "tenant" | "owner" } | null;
+  line: { orgId: string; persona: "tenant" | "owner"; handoff?: boolean } | null;
   email: string; collectEmail: boolean; initialMode: InviteAcceptMode | null; error: string;
 }) {
   const t = useT();
@@ -43,8 +128,8 @@ export function InviteAcceptV3({ locale, token, action, lead, identity, line, em
   if (!mode) {
     return <div className="inv-v3-stack">
       {head}
-      {line ? <button className="inv-v3-btn pri" type="button" disabled={busy} onClick={joinWithLine} data-testid="invite-v3-line">{copy.line}</button> : null}
-      {failed ? <p role="status" data-testid="invite-v3-line-failed">{lineCopy.unavailable}</p> : null}
+      {line?.handoff ? <CardHandoff key={line.orgId + ":" + token} token={token} orgId={line.orgId} locale={locale} /> : line ? <button className="inv-v3-btn pri" type="button" disabled={busy} onClick={joinWithLine} data-testid="invite-v3-line">{copy.line}</button> : null}
+      {!line?.handoff && failed ? <p role="status" data-testid="invite-v3-line-failed">{lineCopy.unavailable}</p> : null}
       <button className={`inv-v3-btn ${line ? "sec" : "pri"}`} type="button" onClick={() => setMode("create")} data-testid="invite-v3-email">{copy.email}</button>
       <p className="inv-v3-note" data-testid="invite-v3-multi">{copy.multi}</p>
       <button className="inv-v3-btn txt" type="button" onClick={() => setMode("signin")} data-testid="invite-v3-existing">{copy.existing}</button>

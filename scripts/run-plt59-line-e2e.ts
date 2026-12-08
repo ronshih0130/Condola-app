@@ -74,6 +74,7 @@ async function main() {
             secret: randomBytes(32).toString("hex"), identityPepper: randomBytes(32).toString("hex"), destination: TEST_CHANNEL,
           } }),
           ID_DOC_ENCRYPTION_KEY: randomBytes(32).toString("hex"),
+          ESIGN_EMAIL_SECRET: randomBytes(32).toString("hex"),
           LINE_PLATFORM_ENABLED: "true", LINE_LOGIN_ENABLED: "false",
           SUPABASE_URL: "", SUPABASE_ANON_KEY: "", SUPABASE_SERVICE_ROLE_KEY: "",
           NEXT_TELEMETRY_DISABLED: "1", WRANGLER_SEND_METRICS: "false",

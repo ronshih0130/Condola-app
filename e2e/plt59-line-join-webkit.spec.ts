@@ -101,7 +101,7 @@ async function navigationRelay(route: Route, destination: URL, log: Evidence) {
 }
 
 async function installFakes(page: Page, sub: string, mode: () => SdkMode, log: Evidence,
-  onStart: () => Promise<void>) {
+  onStart: () => Promise<void>, legacyStart = true) {
   assertLocalHarness();
   let captured: { destination: URL } | { cause: unknown } | undefined;
   // Every non-local request is denied, including authorize. The synthetic
@@ -111,6 +111,32 @@ async function installFakes(page: Page, sub: string, mode: () => SdkMode, log: E
     log.oauthTrace.push("network fence:blocked nonlocal request");
     return route.abort();
   }));
+  // Legacy transport regression cases exercise the retained ordinary JSON flow.
+  // Only these cases adapt the response into a synthetic link; the cross-context
+  // case below observes the real mint and real LIFF anchor without this adapter.
+  if (legacyStart) {
+    const syntheticPrefix = "https://liff.line.me/1234567890-Legacy?handoff=";
+    await page.route("**/api/line/flows", route => withSafeErrors(async () => {
+      if (new URL(route.request().url()).origin !== origin) return route.abort();
+      const body = route.request().postDataJSON();
+      if (body.purpose !== "invite" || body.handoff !== "true") return route.continue();
+      delete body.handoff;
+      const response = await route.fetch({ postData: body, maxRedirects: 0 });
+      const result = await response.json();
+      if (response.status() !== 201 || !/^[\w-]{43}$/.test(result.flow)) throw Error("Expected ordinary invite flow");
+      await route.fulfill({ response, json: { ...result, handoffUrl: syntheticPrefix + result.flow } });
+    }));
+    await page.addInitScript(prefix => {
+      document.addEventListener("click", event => {
+        const anchor = event.target instanceof Element ? event.target.closest("a") : null;
+        if (!anchor || !anchor.href.startsWith(prefix)) return;
+        const flow = anchor.href.slice(prefix.length);
+        if (!/^[\w-]{43}$/.test(flow)) return;
+        event.preventDefault();
+        location.assign("/api/line/login/start?flow=" + encodeURIComponent(flow));
+      });
+    }, syntheticPrefix);
+  }
   await page.route("**/line-liff-sdk.js", route => withSafeErrors(async () => {
     if (new URL(route.request().url()).origin !== origin) return route.abort();
     log.oauthTrace.push("SDK:intercept /line-liff-sdk.js");
@@ -262,9 +288,8 @@ async function recordFailure(page: Page, dir: string, log: Evidence, name: strin
   return new Error("PLT59 failed at " + log.failedStep + " (see local evidence)", { cause: safeSpecError(cause) });
 }
 
-// Always check the log after each test, including on failed journey steps and
-// expected UX failure. A second, global check in the setup teardown prevents
-// test.fail() from masking reloads that happen after its marker.
+// Always check the log after each test, including failed journey steps. A second,
+// global check in setup teardown catches reloads outside the per-test receipt.
 async function finishEvidence(page: Page, dir: string, log: Evidence, testStartAfterLine: number) {
   const report = serverLogReport(readServerLog(), log.warmup.browserStartAfterLine, testStartAfterLine);
   Object.assign(log, report);
@@ -359,7 +384,7 @@ async function reentry(page: Page, dir: string, name: string, path: string,
 }
 
 for (const kind of ["oauth", "liff"] as const) {
-  test(`PLT-59 ${kind}: invite, consent, tenant home and ordered re-entry probes`, async ({ page, baseURL }) => withSafeErrors(async () => {
+  test(`PLT-59 ${kind}: invite, consent, tenant home and ordered re-entry probes`, async ({ page, baseURL, browser }) => withSafeErrors(async () => {
     expect(baseURL === origin).toBe(true);
     const dir = resolve(evidence, kind === "oauth" ? "webkit" : "webkit-liff");
     const log: Evidence = { mode: kind, completed: [], bugA: null, probes: [], joinHttp: [], oauthTrace: [], authorizeHits: 0, warmup: warmupReceipt() };
@@ -398,18 +423,21 @@ for (const kind of ["oauth", "liff"] as const) {
           finally { await route.continue(); }
         } else await route.continue();
       }));
+      const flowResponse = page.waitForResponse(api("/api/line/flows"), { timeout: 40_000 });
+      void flowResponse.catch(() => {});
       await step(page, dir, log, "01-invite-page", async () => {
         await page.goto(origin + "/accept/" + fixture.invite);
         await expect(page.getByTestId("invite-v3-line")).toHaveText("用 LINE 加入");
       });
       // 02 is captured in the paused handoff, while the real invite UI is still displayed.
-      const flowResponse = page.waitForResponse(api("/api/line/flows"), { timeout: 40_000 });
       const liffSession = kind === "liff" ? page.waitForResponse(api("/api/line/session"), { timeout: 45_000 }) : null;
       // If the click or the preceding step fails, teardown can reject either
       // waiter. Mark both handled immediately; normal awaits still fail the step.
       void flowResponse.catch(() => {});
       void liffSession?.catch(() => {});
       try {
+        // The anchor is pre-minted after load; tap only once it carries its href.
+        await expect(page.getByTestId("invite-v3-line")).toHaveAttribute("href", /\?handoff=/);
         await page.getByTestId("invite-v3-line").click({ noWaitAfter: true });
         const response = await flowResponse;
         expect(response.status()).toBe(201);
@@ -438,7 +466,9 @@ for (const kind of ["oauth", "liff"] as const) {
         await expect(submit).toBeDisabled();
       });
       await step(page, dir, log, "05-consent-ticked", async () => {
-        await card.getByRole("checkbox").check();
+        await card.locator('input[name="consent"]').check();
+        await expect(submit).toBeDisabled();
+        await card.locator('input[name="portalConsent"]').check();
         await expect(submit).toBeEnabled();
       });
       // Capture the mounted submit state while the real acceptance request is paused.
@@ -460,7 +490,7 @@ for (const kind of ["oauth", "liff"] as const) {
       } finally { await accepted.catch(() => {}); }
       await step(page, dir, log, "07-tenant-home", async () => {
         log.homeCheck = "ui";
-        try { await tenantHome(page, dir, log); }
+        try { await page.waitForURL(url => url.pathname === "/t"); await tenantHome(page, dir, log); }
         catch (cause) {
           log.appFinding = "Tenant home UI did not satisfy the real-home check; inspect 07-tenant-home-failed.png and failedReason (classification pending).";
           throw cause;
@@ -477,8 +507,7 @@ for (const kind of ["oauth", "liff"] as const) {
 
       page.off("response", observeJoin);
       await Promise.all(pendingHttp);
-      // All probes run before the expected-failure marker, so setup/acceptance
-      // errors never count as a known re-entry bug. Keep the same browser and sub.
+      // Keep all re-entry probes on the same browser and subject.
       const probe = async (name: string, path: string, nextMode: SdkMode, note: string, entry: boolean) => {
         mode = nextMode;
         try {
@@ -490,7 +519,7 @@ for (const kind of ["oauth", "liff"] as const) {
           throw await recordFailure(page, dir, log, name, cause);
         }
       };
-      await probe("09a-login", "/login", "cached-valid", "Live LINE entry absent (demo shortcut explicitly OFF).", false);
+      await probe("09a-login", "/login", "cached-valid", "Approved live LINE entry (demo shortcut explicitly OFF).", false);
       await probe("09b-tenant-alias", "/t/liff", "cached-valid", "Legacy alias redirects to persona-only canonical entry.", true);
       await probe("09c-portal-only", "/liff?portal=tenant", "external-clean", "Persona-only selector discovers the bound tenant identity.", true);
       // Independent external SDK login completions; clear only the stub marker,
@@ -526,10 +555,49 @@ for (const kind of ["oauth", "liff"] as const) {
       await expect(page.getByRole("link", { name: "再試一次", exact: true })).toHaveAttribute("href", "/liff?portal=tenant");
       await expect(page.getByRole("link", { name: fallback, exact: true })).toHaveCount(0);
 
-      // All required passes above run before the sole remaining expected failure.
+      // All required probes must pass; no expected-failure marker remains.
       expect(serverLogReport(readServerLog(), log.warmup.browserStartAfterLine).fullReloads, "no post-warm-up Fast Refresh reload").toHaveLength(0);
-      test.fail(true, "09a: /login LINE entry awaits approved copy");
+      // Spec-Change: PLT-59 PR 3, CoS 12/07 A1. Capture the actual native link,
+      // then enter the bare LIFF path in isolated in-LINE browser contexts.
       expect(a.lineEntry).toBe(true);
+      const { liff_id: liffId } = (await fixture.db.query("SELECT liff_id FROM line_channels WHERE id=$1", [fixture.channel])).rows[0];
+      const expectedHref = `https://liff.line.me/${liffId}`;
+      let capturedLogin: URL | undefined;
+      await page.route("https://liff.line.me/**", route => withSafeErrors(async () => {
+        const destination = new URL(route.request().url());
+        if (destination.href !== expectedHref) throw Error("Expected bare configured LIFF URL");
+        capturedLogin = new URL("/liff", origin);
+        await route.fulfill({ status: 200, contentType: "text/html", body: "<p>Local test: LIFF login</p>" });
+      }));
+      await page.goto(origin + "/login");
+      const loginLine = page.getByTestId("login-line-entry");
+      await expect(loginLine).toHaveCount(1);
+      await expect(page.getByTestId("line-login")).toHaveCount(0);
+      await expect(loginLine).toHaveAttribute("href", expectedHref);
+      await loginLine.click({ noWaitAfter: true });
+      await expect.poll(() => !!capturedLogin, { message: "capture bare LIFF login tap" }).toBe(true);
+      log.completed.push("09-login-bare-link-tapped");
+      for (const linked of [true, false]) {
+        const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, serviceWorkers: "block", ignoreHTTPSErrors: true,
+          proxy: { server: "http://127.0.0.1:1", bypass: "127.0.0.1,localhost" } });
+        try {
+          expect((await context.cookies()).length).toBe(0);
+          const target = await context.newPage();
+          await installFakes(target, linked ? sub : `U${randomBytes(16).toString("hex")}`, () => "in-client", log, async () => {}, false);
+          await target.goto(capturedLogin!.href);
+          if (linked) {
+            await target.waitForURL(url => url.pathname === "/t");
+            await tenantHome(target);
+            log.completed.push("09-login-linked-tenant-home");
+          } else {
+            await expect(target.getByText(unavailable, { exact: true })).toBeVisible();
+            await expect(target.getByRole("link", { name: fallback, exact: true })).toHaveAttribute("href", "/login");
+            await expect(target.getByRole("link", { name: fallback, exact: true })).toBeVisible();
+            expect(pathOf(target.url())).toBe("/liff");
+            log.completed.push("09-login-unlinked-unavailable");
+          }
+        } finally { await context.close(); }
+      }
     } catch (cause) {
       if (log.failedStep || test.info().expectedStatus === "failed") throw cause;
       throw await recordFailure(page, dir, log, "journey", cause);
@@ -580,11 +648,13 @@ test("PLT-59 callback without original browser cookies rejects and creates no id
     const { hits, authorize } = await installFakes(page, sub, () => "oauth", log, async () => {
       await shot(page, dir, "00-after-line-tap");
     });
-    await page.goto(origin + "/accept/" + fixture.invite);
     const flowResponse = page.waitForResponse(api("/api/line/flows"), { timeout: 40_000 });
     void flowResponse.catch(() => {});
+    await page.goto(origin + "/accept/" + fixture.invite);
     let response: Response;
     try {
+      // The anchor is pre-minted after load; tap only once it carries its href.
+      await expect(page.getByTestId("invite-v3-line")).toHaveAttribute("href", /\?handoff=/);
       await page.getByTestId("invite-v3-line").click({ noWaitAfter: true });
       response = await flowResponse;
     } finally { await flowResponse.catch(() => {}); }
@@ -611,5 +681,113 @@ test("PLT-59 callback without original browser cookies rejects and creates no id
   } finally {
     try { await finishEvidence(page, dir, log, testStartAfterLine); }
     finally { await fixtureToClose?.db.end(); }
+  }
+}));
+
+test("PLT-59 invite handoff crosses isolated browser contexts and same-subject replay after join reaches home", async ({ page, browser }) => withSafeErrors(async () => {
+  const dir = resolve(evidence, "webkit-cross-browser");
+  const log: Evidence = { mode: "cross-browser", completed: [], bugA: null, probes: [], joinHttp: [], oauthTrace: [], authorizeHits: 0, warmup: warmupReceipt() };
+  const afterLine = readServerLog().length;
+  const sub = "U" + randomBytes(16).toString("hex");
+  const fixture = await seedPlt59();
+  const contexts: Awaited<ReturnType<Browser["newContext"]>>[] = [];
+  async function fresh() {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, serviceWorkers: "block", ignoreHTTPSErrors: true,
+      proxy: { server: "http://127.0.0.1:1", bypass: "127.0.0.1,localhost" } });
+    contexts.push(context);
+    expect((await context.cookies()).length).toBe(0);
+    const target = await context.newPage();
+    await installFakes(target, sub, () => "in-client", log, async () => {}, false);
+    return target;
+  }
+  let captured: URL | undefined, expectedHref: string | null = null;
+  let mintRequests = 0;
+  page.on("request", request => { if (new URL(request.url()).origin === origin && pathOf(request.url()) === "/api/line/flows" && request.method() === "POST") mintRequests++; });
+  try {
+    await installFakes(page, sub, () => "in-client", log, async () => {}, false);
+    await page.route("https://liff.line.me/**", route => withSafeErrors(async () => {
+      const destination = new URL(route.request().url());
+      if (!route.request().isNavigationRequest() || route.request().method() !== "GET" ||
+          !/^https:\/\/liff\.line\.me\/\d{6,20}-[A-Za-z0-9_-]{1,64}\?handoff=[A-Za-z0-9_-]{43}$/.test(destination.href) ||
+          destination.href !== expectedHref || route.request().redirectedFrom()) throw Error("Expected direct opaque LIFF anchor navigation");
+      captured = new URL("/liff", origin); captured.search = destination.search;
+      await route.fulfill({ status: 200, contentType: "text/html", body: "<p>Local test: LIFF handoff</p>" });
+    }));
+    const mintResponse = page.waitForResponse(api("/api/line/flows"), { timeout: 40_000 });
+    void mintResponse.catch(() => {});
+    await page.goto(origin + "/accept/" + fixture.invite);
+    await expect(page.getByTestId("invite-v3-line")).toBeVisible();
+    expect(captured === undefined).toBe(true);
+    const lineButton = page.getByTestId("invite-v3-line");
+    await expect(lineButton).toBeEnabled();
+    const minted = await mintResponse;
+    expect(minted.status()).toBe(201);
+    expectedHref = (await minted.json()).handoffUrl;
+    expect(typeof expectedHref === "string" && await lineButton.getAttribute("href") === expectedHref).toBe(true);
+    expect(await lineButton.evaluate(node => node.tagName === "A" && node.hasAttribute("href"))).toBe(true);
+    expect(mintRequests).toBe(1);
+    expect((await fixture.db.query("SELECT count(*)::int n FROM app.plt59_liff_handoffs WHERE invitation_id=$1", [fixture.invitationId])).rows[0].n).toBe(1);
+    const fallbackLine = page.getByText("如果 LINE 沒有開啟，請複製連結，貼到 LINE 任一聊天室後點開。", { exact: true });
+    await expect(fallbackLine).toHaveCount(0);
+    // The first scenario simulates the OS declining navigation, then tests clipboard.
+    await lineButton.evaluate(node => node.addEventListener("click", event => event.preventDefault(), { once: true }));
+    await lineButton.click();
+    await expect(fallbackLine).toBeVisible();
+    const copyButton = page.getByRole("button", { name: "複製連結", exact: true });
+    await expect(copyButton).toBeVisible();
+    await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+      writeText: async (value: string) => {
+        if (value !== location.origin + location.pathname || value.includes("handoff=")) throw Error("Unexpected clipboard destination");
+      },
+    } }));
+    await copyButton.click();
+    await expect(page.getByRole("button", { name: "已複製連結", exact: true })).toBeVisible();
+    expect(captured === undefined).toBe(true);
+    // The second tap is a plain navigation of the already-minted anchor.
+    await lineButton.click({ noWaitAfter: true });
+    await expect.poll(() => !!captured, { message: "capture single-tap LIFF navigation (not its URL)" }).toBe(true);
+    expect(mintRequests).toBe(1);
+    log.completed.push("01-invite-context-A");
+    const b = await fresh();
+    await b.goto(captured!.href);
+    const card = b.getByTestId("plt59-line-new");
+    await expect(card).toBeVisible();
+    expect(!new URL(b.url()).searchParams.has("handoff")).toBe(true);
+    const used = (await fixture.db.query(`SELECT f.flow_hash FROM app.plt59_liff_handoffs h JOIN app.b033_line_flows f ON f.id=h.redeemed_flow_id WHERE h.invitation_id=$1`, [fixture.invitationId])).rows[0];
+    expect(!!used?.flow_hash).toBe(true);
+    log.completed.push("02-redeemed-context-B");
+    await shot(b, dir, "02-redeemed-new");
+    // Design ruling: before joining, replay must be expired; after joining, same subject goes home.
+    const c = await fresh();
+    await c.goto(captured!.href);
+    await expect(c.getByTestId("plt59-line-expired")).toBeVisible();
+    expect(!new URL(c.url()).searchParams.has("handoff")).toBe(true);
+    await shot(c, dir, "03-replay-expired");
+    log.completed.push("03-replay-context-C-before-join");
+    const restart = c.locator("#plt59-restart");
+    await expect(restart).toBeVisible();
+    await expect(restart).toBeEnabled();
+    await restart.click();
+    const restarted = c.getByTestId("plt59-line-new");
+    await expect(restarted).toBeVisible();
+    await restarted.locator('input[name="consent"]').check();
+    await restarted.locator('input[name="portalConsent"]').check();
+    await restarted.locator("#line-submit").click();
+    await c.waitForURL(url => url.pathname === "/t");
+    await tenantHome(c, dir, log);
+    expect((await fixture.db.query("SELECT status FROM invitations WHERE id=$1", [fixture.invitationId])).rows[0].status).toBe("accepted");
+    expect((await fixture.db.query("SELECT consumed_at IS NOT NULL AS consumed FROM app.b033_line_flows WHERE flow_hash=$1", [used.flow_hash])).rows[0].consumed).toBe(true);
+    await shot(c, dir, "04-tenant-home");
+    log.completed.push("04-restarted-and-joined-context-C");
+    const d = await fresh();
+    await d.goto(captured!.href);
+    await tenantHome(d, dir, log);
+    log.completed.push("05-same-subject-replay-after-join");
+    expect((await fixture.db.query("SELECT count(*)::int n FROM app.b033_line_flows WHERE invitation_id=$1", [fixture.invitationId])).rows[0].n).toBe(3);
+  } catch (cause) {
+    throw await recordFailure(page, dir, log, "cross-browser-handoff", cause);
+  } finally {
+    try { await finishEvidence(page, dir, log, afterLine); }
+    finally { await Promise.all(contexts.map(context => context.close())); await fixture.db.end(); }
   }
 }));

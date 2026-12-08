@@ -5,6 +5,7 @@ import {
   CONSENT_GATE_MIN_VERSION,
   CONSENT_WRITE_SQL,
   buildStoredConsent,
+  appendConsentOn,
   consentAdminBody,
   consentCoversCurrent,
   deliverConsent,
@@ -331,4 +332,16 @@ test("a client-supplied user id cannot choose who receives the consent write", (
   const createdWrite = started.indexOf('writeConsent(userId, "signup"', created);
   assert.ok(verified > 0 && verifiedWrite > verified, "a confirmed account is written only after the password matches");
   assert.ok(created > 0 && createdWrite > created, "a user this request just inserted can be written");
+});
+
+test("PLT-59 shared portal append writer records the server-current versions without modifying prior rows", async () => {
+  const calls: { sql: string; params?: unknown[] }[] = [];
+  const record = buildStoredConsent("portal");
+  await appendConsentOn({ query: async (sql, params) => { calls.push({sql, params}); } }, "user-1", record);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].sql, /INSERT INTO public.consents/);
+  assert.match(calls[0].sql, /ON CONFLICT .* DO NOTHING/);
+  assert.doesNotMatch(calls[0].sql, /UPDATE|DELETE/);
+  assert.deepEqual(calls[0].params, ["user-1", record.accepted_at, TERMS_VERSION, PRIVACY_VERSION, "portal"]);
+  assert.equal(consentGateTarget(record, "portal", "/t"), null);
 });

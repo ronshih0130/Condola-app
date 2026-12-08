@@ -13,7 +13,7 @@ import { channelOn, flowOn, inviteJoinViewOn, lineTransaction, randomProof, sess
 import { browserProof, cookie, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, lineCookie, joinRecoveryCookie, lineResponse, privateHeaders } from "./login-routes";
 
 function escape(value: string) { return value.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!); }
-type Bootstrap = JoinView & { liffId: string | null; orgId: string; csrf: string; flow: string | null; persona: LinePersona;
+type Bootstrap = JoinView & { liffId: string | null; orgId?: string; csrf: string; flow: string | null; persona: LinePersona;
  returnPath?: string; vendorMatch?: boolean; purpose?: string; company?: string; contactId?: string; verified?: boolean };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const toLogin = () => new NextResponse(null, { status: 303, headers: { ...privateHeaders, Location: "/login" } });
@@ -51,8 +51,11 @@ export function createLiffBootstrap(persona: LinePersona) {
       const channel = await channelOn(c, f.org_id, persona, true);
       const base = { ...(f.return_path === "/v/link" ? { vendorMatch: true } : {}), liffId: channel.liff_id, orgId: f.org_id, csrf: proof!.csrf, flow, persona, verified: Boolean(f.verified_hash) };
       if (persona === "vendor") return base;
+      const join = await inviteJoinViewOn(c, flow, proof!);
+      // #319: do not serialize organization context for dead invitations.
+      if (join.joinDead) return { liffId: channel.liff_id, csrf: proof!.csrf, flow, persona, purpose: f.kind, lineJoin: true as const, joinDead: true };
       const company = (await c.query("SELECT name FROM organizations WHERE id=$1", [f.org_id])).rows[0].name;
-      return { ...base, purpose: f.kind, company, ...await inviteJoinViewOn(c, flow, proof!) };
+      return { ...base, purpose: f.kind, company, ...join };
      });
     } else {
      const org = url.searchParams.get("org");
@@ -104,7 +107,7 @@ export function createLiffBootstrap(persona: LinePersona) {
    const manage = config?.purpose === "manage" ? `<button id="line-unlink" type="button">${escape(copy.unlink)}</button><button id="line-revoke" type="button">${escape(copy.revoke)}</button>` : "";
    html = `<!doctype html><html lang="${locale}" data-brand="v2"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><link rel="stylesheet" href="/brand/v2/theme.css"><link rel="stylesheet" href="/line-bootstrap.css"><title>${escape(t("i_login_title"))}</title></head><body><main class="auth-wrap" data-line-entry="${liffPath(persona)}"><img class="brand" src="/brand/v2/logo/lockup_stacked_color.svg" width="200" height="148" alt="${escape(t("i_brand"))}"><div class="card pad"><h1>${escape(confirm ? copy.bind : t("i_login_title"))}</h1><a id="email-login" href="/login">${escape(copy.fallback)}</a>${form}${manage}<p id="line-status" role="status" data-contact-company="${escape(copy.contactCompany)}" data-unavailable="${escape(copy.unavailable)}" hidden>${escape(copy.unavailable)}</p>${data}</div></main></body></html>`;
    const joinPanel = config ? inviteJoinPanel(config, locale) : null;
-   if (joinPanel) html = `<!doctype html><html lang="${locale}" data-brand="v2"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><link rel="stylesheet" href="/brand/v2/theme.css"><link rel="stylesheet" href="/line-bootstrap.css"><title>${escape(config!.company ?? "")}</title></head><body><main class="auth-wrap" data-line-entry="${liffPath(persona)}">${joinPanel}${data}</main></body></html>`;
+   if (joinPanel) html = `<!doctype html><html lang="${locale}" data-brand="v2"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><link rel="stylesheet" href="/brand/v2/theme.css"><link rel="stylesheet" href="/line-bootstrap.css"><title>${escape(config!.joinDead ? t("i_brand") : config!.company ?? "")}</title></head><body><main class="auth-wrap" data-line-entry="${liffPath(persona)}">${joinPanel}${data}</main></body></html>`;
    csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
   } else {
    // B-036 owner chooser: existing-session roles only; POST /api/line/portal rechecks each selection.
