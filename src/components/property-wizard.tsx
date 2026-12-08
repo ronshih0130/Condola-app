@@ -228,29 +228,29 @@ export function PropertyWizard({
           <h3>{t("i_sec_property")}</h3>
           <div className={fieldClass("i_property_name")}>
             <label className="f">{t("i_property_name")}</label>
-            <input className="inp" name="name" data-testid="property-name" placeholder={name ? undefined : t("i_ph_street")} value={name} {...invalidProps("i_property_name")} onChange={(event) => { setName(event.target.value); setFieldError(""); }} />
+            <input className="inp" name="name" data-testid="property-name" value={name} {...invalidProps("i_property_name")} onChange={(event) => { setName(event.target.value); setFieldError(""); }} />
             {namedField === "i_property_name" ? <p className="errmsg">{t("i_step_incomplete", { field: t("i_property_name") })}</p> : null}
           </div>
           <div className="grid2">
             <div className={fieldClass("i_city")}>
               <label className="f">{t("i_city")}</label>
-              <input className="inp" name="city" data-testid="property-city" placeholder={city ? undefined : t("i_ph_city")} value={city} {...invalidProps("i_city")} onChange={(event) => { setCity(event.target.value); setFieldError(""); }} />
+              <input className="inp" name="city" data-testid="property-city" value={city} {...invalidProps("i_city")} onChange={(event) => { setCity(event.target.value); setFieldError(""); }} />
               {namedField === "i_city" ? <p className="errmsg">{t("i_step_incomplete", { field: t("i_city") })}</p> : null}
             </div>
             <div className="fg">
               <label className="f">{t("i_district")}</label>
-              <input className="inp" name="district" data-testid="property-district" placeholder={district ? undefined : t("i_ph_district")} value={district} onChange={(event) => setDistrict(event.target.value)} />
+              <input className="inp" name="district" data-testid="property-district" value={district} onChange={(event) => setDistrict(event.target.value)} />
             </div>
           </div>
           <div className="grid2">
             <div className={fieldClass("i_address")}>
               <label className="f">{t("i_street")}</label>
-              <input className="inp" name="street" data-testid="property-street" placeholder={street ? undefined : t("i_ph_street")} value={street} {...invalidProps("i_address")} onChange={(event) => { setStreet(event.target.value); setFieldError(""); }} />
+              <input className="inp" name="street" data-testid="property-street" value={street} {...invalidProps("i_address")} onChange={(event) => { setStreet(event.target.value); setFieldError(""); }} />
               {namedField === "i_address" ? <p className="errmsg" data-testid="property-address-error">{t("i_step_incomplete", { field: t("i_address") })}</p> : null}
             </div>
             <div className="fg">
               <label className="f">{t("i_number")}</label>
-              <input className="inp" name="number" placeholder={number ? undefined : t("i_ph_no")} value={number} onChange={(event) => { setNumber(event.target.value); setFieldError(""); }} />
+              <input className="inp" name="number" value={number} onChange={(event) => { setNumber(event.target.value); setFieldError(""); }} />
             </div>
           </div>
           <input type="hidden" name="ownerMode" value={ownerMode === "new" ? "new" : existingId} />
@@ -350,7 +350,6 @@ export function PropertyWizard({
                     className="inp"
                     name={`room${index}label`}
                     data-testid={wholeUnit ? "whole-unit-name" : `room-${index}-label`}
-                    placeholder={wholeUnit || room.label ? undefined : t(index === 0 ? "i_ph_room_a" : index === 1 ? "i_ph_room_b" : "i_ph_room_c")}
                     value={room.label}
                     onChange={(event) => updateRoom(index, { label: event.target.value })}
                   />
@@ -383,7 +382,6 @@ export function PropertyWizard({
                     name={`room${index}rent`}
                     data-testid={wholeUnit ? "whole-unit-rent" : `room-${index}-rent`}
                     inputMode="decimal"
-                    placeholder={room.rent ? undefined : t("i_ph_rent")}
                     value={room.rent}
                     onChange={(event) => updateRoom(index, { rent: event.target.value })}
                   />
@@ -484,7 +482,7 @@ export function PropertyWizard({
           {split === "owner" ? null : (
           <div className="fg">
             <label className="f">{t("i_rate")}</label>
-            <input className="inp" name="electricRate" data-testid="property-rate" inputMode="decimal" placeholder={rate ? undefined : t("i_ph_rate")} value={rate} onChange={(event) => setRate(event.target.value)} />
+            <input className="inp" name="electricRate" data-testid="property-rate" inputMode="decimal" value={rate} onChange={(event) => setRate(event.target.value)} />
           </div>
           )}
           {split === "sub" ? (

@@ -57,16 +57,16 @@ export default async function EditPropertyPage({
           <div className="grid2">
             <div className="fg">
               <label className="f">{t("i_city")}</label>
-              <input className="inp" name="city" data-testid="property-city" defaultValue={address.city ?? ""} placeholder={t("i_ph_city")} />
+              <input className="inp" name="city" data-testid="property-city" defaultValue={address.city ?? ""} />
             </div>
             <div className="fg">
               <label className="f">{t("i_district")}</label>
-              <input className="inp" name="district" data-testid="property-district" defaultValue={address.district ?? ""} placeholder={t("i_ph_district")} />
+              <input className="inp" name="district" data-testid="property-district" defaultValue={address.district ?? ""} />
             </div>
           </div>
           <div className="fg">
             <label className="f">{t("i_address")}</label>
-            <input className="inp" name="street" data-testid="property-street" defaultValue={street} placeholder={t("i_ph_street")} />
+            <input className="inp" name="street" data-testid="property-street" defaultValue={street} />
           </div>
           <div className="fg">
             <label className="f">{t("i_owner")}</label>
@@ -105,7 +105,7 @@ export default async function EditPropertyPage({
             </div>
             <div className="fg">
               <label className="f">{t("i_rate")}</label>
-              <input className="inp" name="rate" data-testid="property-rate" inputMode="decimal" placeholder={t("i_ph_rate")} defaultValue={major(property.rate_minor)} />
+              <input className="inp" name="rate" data-testid="property-rate" inputMode="decimal" defaultValue={major(property.rate_minor)} />
             </div>
           </div>
           <button className="btn pri" type="submit" data-testid="save-property">

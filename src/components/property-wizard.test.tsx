@@ -28,7 +28,7 @@ function compile(path: string, mocks: Record<string, unknown>) {
   return exports;
 }
 
-function wizard(mode: "" | "new" | "existing", whole = false) {
+function wizard(mode: "" | "new" | "existing", whole = false, step = 1, roomCount = 1) {
   let stateIndex = 0;
   const { PropertyWizard } = compile("./property-wizard.tsx", {
     "@/server/actions": { actionCreateProperty: () => assert.fail("no submit during render") },
@@ -36,7 +36,7 @@ function wizard(mode: "" | "new" | "existing", whole = false) {
       ...React,
       useState: (initial: unknown) => {
         stateIndex++;
-        return [stateIndex === 2 ? mode : stateIndex === 3 && mode === "existing" ? "fixture-owner" : whole && stateIndex === 4 ? "whole_unit" : whole && stateIndex === 19 ? [{ label: "整層", type: "whole_home", rent: "", opening: "" }] : initial, () => {}];
+        return [stateIndex === 1 ? step : stateIndex === 2 ? mode : stateIndex === 3 && mode === "existing" ? "fixture-owner" : whole && stateIndex === 4 ? "whole_unit" : whole && stateIndex === 19 ? [{ label: "整層", type: "whole_home", rent: "", opening: "" }] : stateIndex === 19 && roomCount > 1 ? Array.from({ length: roomCount }, () => ({ label: "", type: "", rent: "", opening: "" })) : initial, () => {}];
       },
     },
   }) as { PropertyWizard: typeof import("./property-wizard").PropertyWizard };
@@ -109,6 +109,26 @@ test("UX 12/07: property wizard prefilled whole-unit label has no matching place
       if (ph !== undefined) assert.notEqual(ph, value, field);
     }
   }
+});
+
+test("UX 12/07 follow-up: property wizard steps omit value-like placeholders and keep the whole-unit label", () => {
+  const fields = ["property-name", "property-city", "property-district", "property-street", "property-rate",
+    ...[0, 1, 2].flatMap(index => [`room-${index}-label`, `room-${index}-rent`])];
+  for (const step of [1, 2, 3, 4]) {
+    const html = wizard("new", false, step, 3);
+    assert.doesNotMatch(html, /placeholder="(?:松德路|台北市|松山區|100|12000|6\.00|12)"/);
+    for (const testid of fields) {
+      const field = html.match(new RegExp(`<input[^>]*data-testid="${testid}"[^>]*>`))?.[0];
+      assert.ok(field, testid);
+      assert.doesNotMatch(field, /\bplaceholder=/, testid);
+    }
+    const number = html.match(/<input[^>]*name="number"[^>]*>/)?.[0];
+    assert.ok(number);
+    assert.doesNotMatch(number, /\bplaceholder=/);
+  }
+  const whole = wizard("new", true, 3);
+  assert.match(whole, /data-testid="whole-unit-name"[^>]*value="整層"/);
+  assert.doesNotMatch(whole, /placeholder="(?:松德路|台北市|松山區|100|12000|6\.00|12)"/);
 });
 
 test("UX 12/07: step 4 rejects unselected split and renders the existing field error", () => {

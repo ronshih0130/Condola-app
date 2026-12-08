@@ -552,6 +552,10 @@ test('MGT-130-AC6: ordinary 新增租約 wizard markup is unchanged; renewal mod
   const ordinary = ssr(base('src/components/lease-wizard.tsx'))
     .replace('inputMode="decimal" placeholder="2" value="2"', 'inputMode="decimal" value="2"')
     .replace('inputMode="numeric" placeholder="5" value="5"', 'inputMode="numeric" value="5"')
+    // Spec-Change: UX 12/07 follow-up — Design removes value-like placeholders (#485 follow-up)
+    // The historical source uses the current catalog, so retired keys render as their key names.
+    .replace('data-testid="term-months" inputMode="numeric" placeholder="i_ph_term"', 'data-testid="term-months" inputMode="numeric"')
+    .replace('data-testid="rent" inputMode="decimal" placeholder="i_ph_rent"', 'data-testid="rent" inputMode="decimal"')
     .replace('<tr><td>月租</td>', '<tr><td>起租日</td><td></td></tr><tr><td>到期日</td><td></td></tr><tr><td>租期（月）</td><td>12</td></tr><tr><td>每月繳租日</td><td>5</td></tr><tr><td>合約範本語言</td><td>繁體中文</td></tr><tr><td>月租</td>');
   assert.equal(ssr(read('src/components/lease-wizard.tsx')), ordinary, 'no renewal prop: only the specified UX changes');
   const out = ssr(read('src/components/lease-wizard.tsx'), { renewal: { handoffId: STAFF, roomId: 'room-1', tenantContactId: 'contact-1', tenantName: '陳怡君', start: '2027-01-01', months: '12',
@@ -589,6 +593,22 @@ test('UX 12/07: no lease wizard rendered field has a placeholder matching its va
       const value = /value="([^"]*)"/.exec(field)?.[1];
       if (ph !== undefined) assert.notEqual(ph, value, field);
     }
+  }
+});
+
+test('UX 12/07 follow-up: lease wizard terms step omits value-like placeholders', () => {
+  (globalThis as { React?: typeof React }).React = React;
+  let stateIndex = 0;
+  const Wizard = compile(read('src/components/lease-wizard.tsx'), {
+    ...wizardMocks([]),
+    react: { ...React, useState: (initial: unknown) => React.useState(++stateIndex === 3 ? 3 : initial) },
+  }, 'src/components').LeaseWizard as React.FC<Record<string, unknown>>;
+  const out = renderToStaticMarkup(<Wizard rooms={[]} tenants={[]} firmLocale="zh-TW" />);
+  assert.doesNotMatch(out, /placeholder="(?:松德路|台北市|松山區|100|12000|6\.00|12)"/);
+  for (const testid of ['term-months', 'rent']) {
+    const field = out.match(new RegExp(`<input[^>]*data-testid="${testid}"[^>]*>`))?.[0];
+    assert.ok(field, testid);
+    assert.doesNotMatch(field, /\bplaceholder=/, testid);
   }
 });
 
