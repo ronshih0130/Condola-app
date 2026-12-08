@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261217090000_b094_owner_renewal_r2.sql": {
+    addOnly: false,
+    reason: "B-094 RO-RENEW R2 / OWN-36-AC1 lower-rent question (Design hub #350): replaces existing functions (b094_renewal_enabled, b071_snapshot, b071_save_renewal_terms, b094_owner_renewal_home, the 8-argument b094_owner_renewal_answer kept as a compatibility wrapper) and adds b094_asks_owner and a 9-argument service-only answer gateway (search_path pg_catalog, pg_temp; no anon or authenticated EXECUTE). No table, data or flag change; no outbound.",
+  },
   "supabase/migrations/20261216090000_mgt170_postlease_electricity.sql": {
     addOnly: false,
     reason: "MGT-170 / Round 37: ALTER TABLE constraints and link column, new foreign keys and unique index, replaced existing functions, and new trigger on public.invoice_lines. No flag activation or outbound.",

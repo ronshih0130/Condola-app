@@ -35,6 +35,17 @@ const taskCard = (html: string) => {
   assert.ok(start >= 0);
   return html.slice(start, html.indexOf("</section>", start) + "</section>".length);
 };
+// Extract the whole rendered question, including any nested divs before a trailing reason.
+const renewalQuestionMarkup = (html: string) => {
+  const opening = /<div\b[^>]*\bdata-testid="owner-renewal-question"[^>]*>/.exec(html);
+  assert.ok(opening, "renewal question exists");
+  let depth = 0;
+  for (const tag of html.slice(opening.index).matchAll(/<\/?div\b[^>]*>/g)) {
+    depth += tag[0].startsWith("</") ? -1 : 1;
+    if (depth === 0) return html.slice(opening.index, opening.index + tag.index! + tag[0].length);
+  }
+  return assert.fail("unbalanced renewal question markup");
+};
 
 test("RO-RENEW copy: verbatim approved r16 zh-TW and safe EN; r16 save failure", () => {
   const zh = brandV3OwnerRenewalCopy("zh-TW");
@@ -158,7 +169,7 @@ test("question styles: brand-scoped, full width and at least 44px; ready-only li
   assert.match(readFileSync("src/app/o/page.tsx", "utf8"), /renewal\.state === "ready" \? <link rel="stylesheet" href="\/brand\/v3\/owner-renewal\.css"/);
 });
 
-test("client answer wiring: in-flight lock, failure retry replays exact request, undecided advances revision, decline removes and refreshes", async () => {
+for (const proposalRevision of [0, 3]) test(`client answer wiring (proposal revision ${proposalRevision}): in-flight lock, failure retry replays exact request, undecided advances revision, decline removes and refreshes`, async () => {
   const file = resolve("src/components/v3/o/renewal/renewal.tsx");
   const req = createRequire(file);
   const slots: unknown[] = [];
@@ -202,7 +213,7 @@ test("client answer wiring: in-flight lock, failure retry replays exact request,
     const element = child as Node;
     return [element, ...all(element.props.children)];
   });
-  const draw = () => { cursor = 0; return all(Component({ question, rule: "ask_every_time", onStale: message => { staleMessage = message; }, locale: "zh-TW", onRemove: () => { removed++; } })); };
+  const draw = () => { cursor = 0; return all(Component({ question: {...question, proposalRevision}, rule: proposalRevision === 0 ? "ask_every_time" : "delegate_unless_lower", onStale: message => { staleMessage = message; }, locale: "zh-TW", onRemove: () => { removed++; } })); };
   const button = (label: string, nodes = draw()) => {
     const found = nodes.find(n => n.type === "button" && n.props.children === label);
     assert.ok(found, label);
@@ -216,6 +227,7 @@ test("client answer wiring: in-flight lock, failure retry replays exact request,
   assert.ok(pending.filter(n => n.type === "button").every(n => n.props.disabled));
   button("要續租", pending).props.onClick!(); // even a stale event cannot submit twice
   assert.equal(calls.length, 1);
+  assert.equal(calls[0].expectedProposalRevision, proposalRevision);
   complete({ ok: false, reason: "failed" });
   await flush();
   assert.ok(draw().some(n => n.props.children === "尚未儲存成功，請再試一次。"));
@@ -241,13 +253,35 @@ test("client answer wiring: in-flight lock, failure retry replays exact request,
   assert.equal(staleMessage, "狀態已變更，請重新整理。");
   assert.equal(refreshed, 2);
   assert.equal(removed, 1, "stale answer does not remove or change the prior saved intent");
+  staleMessage = "";
+  button("要續租").props.onClick!();
+  complete({ ok: false, reason: "not_found" });
+  await flush();
+  assert.equal(staleMessage, "狀態已變更，請重新整理。");
+  assert.equal(refreshed, 3);
+  assert.equal(removed, 1);
 });
 
 test("OWN-36-AC1 R2: conditional owner question omits the reason, and proposal revision scopes retries", () => {
   const html = render({ ...ready, rule: "delegate_unless_lower", questions: [{ ...question, proposalRevision: 3 }] });
   assert.match(html, /owner-renewal-question/);
   assert.doesNotMatch(html, /owner-renewal-rule|每次都問我/);
+  const questionMarkup = renewalQuestionMarkup(html);
+  assert.equal((questionMarkup.match(/<p(?:\s|>)/g) ?? []).length, 1, "only the question itself; no reason paragraph");
+  assert.doesNotMatch(questionMarkup, /租金不降|交給管理方|每次都問我|owner-renewal-rule/);
+  assert.doesNotMatch(taskCard(html), /租金不降|交給管理方/);
   assert.equal((taskCard(html).match(/<button /g) ?? []).length, 3);
+  const askedHtml = render({ ...ready, questions: [{ ...question, proposalRevision: 3 }] });
+  const asked = renewalQuestionMarkup(askedHtml);
+  assert.equal((asked.match(/<p(?:\s|>)/g) ?? []).length, 2, "question and reason paragraph");
+  assert.match(asked, /<p class="owner-renewal-rule">因為你的授權規則是「每次都問我」，才會徵詢你。<\/p>/);
+  const reason = '<p class="owner-renewal-rule">因為你的授權規則是「每次都問我」，才會徵詢你。</p>';
+  assert.equal(questionMarkup, asked.replace(reason, ""), "only the reason paragraph differs between rules");
+  assert.equal(taskCard(html), taskCard(askedHtml).replace(reason, ""), "no additional rule-specific markup elsewhere in the task card");
+  // A nested button wrapper must not hide a later reason paragraph from the assertion.
+  const nested = asked.replace("<button", "<div><button").replace(/(<\/button>)(<p class="owner-renewal-rule">)/, "$1</div>$2");
+  assert.notEqual(nested, asked);
+  assert.equal(renewalQuestionMarkup(nested + "<div>outside the question</div>"), nested);
   const first = nextRequest(null, question.leaseId, 2, 3, "renew", () => "first");
   assert.equal(nextRequest(first, question.leaseId, 2, 3, "renew", () => "unused"), first);
   assert.deepEqual(nextRequest(first, question.leaseId, 2, 4, "renew", () => "second"),

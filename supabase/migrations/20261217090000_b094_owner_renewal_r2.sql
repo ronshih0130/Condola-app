@@ -99,10 +99,10 @@ LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS
 DECLARE snapshot jsonb; prior app.lease_renewal_receipts; payload jsonb; result jsonb; next_rev integer;
 BEGIN
  IF NOT app.b071_admission(p_org,p_live,p_env,p_session,p_v2,true) THEN RETURN '{"status":"disabled"}'; END IF;
- PERFORM app.b071_lock_archive(p_org,p_lease);
+ -- The context includes the archive lock. Acquire it before the flag rows, as in the owner writer.
+ PERFORM app.b071_lock_context(p_org,p_lease);
  PERFORM app.b089_context(p_org,p_live,p_env,p_session,true);
  PERFORM 1 FROM public.platform_settings WHERE key IN ('lease_renewal','owner_rules','owner_renewal_v1') ORDER BY key FOR SHARE;
- PERFORM app.b071_lock_context(p_org,p_lease);
  PERFORM app.b089_context(p_org,p_live,p_env,p_session,true);
  IF NOT app.b071_admission(p_org,p_live,p_env,p_session,p_v2,true) THEN RETURN '{"status":"disabled"}'; END IF;
  payload:=jsonb_build_array('terms-v1',p_lease,p_expected,p_inputs,p_reason);
@@ -285,7 +285,14 @@ BEGIN
   -- Same lock order as the versioned writer; its re-entrant locks hold through the answer.
   PERFORM pg_advisory_xact_lock(hashtextextended('b094/owner-renewal/' || p_org::text || '/' || p_request::text, 0));
   PERFORM app.b071_lock_context(p_org, p_lease);
-  SELECT max(revision) INTO proposal_revision FROM app.lease_renewal_term_revisions WHERE org_id=p_org AND lease_id=p_lease;
+  -- A legacy request never carried a proposal revision. Reuse the revision from its
+  -- receipt on retry; the versioned gateway still validates the full payload and admission.
+  SELECT (payload->>3)::integer INTO proposal_revision FROM app.lease_intent_receipts
+    WHERE org_id=p_org AND actor_user_id=(SELECT user_id FROM public.auth_sessions WHERE id=p_session)
+      AND request_id=p_request AND lease_id=p_lease AND payload->>0='b094-renew-v2';
+  IF NOT FOUND THEN
+    SELECT max(revision) INTO proposal_revision FROM app.lease_renewal_term_revisions WHERE org_id=p_org AND lease_id=p_lease;
+  END IF;
   RETURN app.b094_owner_renewal_answer(p_org, p_live, p_env, p_session, p_request, p_lease, p_expected, coalesce(proposal_revision, 0), p_choice);
 END $$;
 REVOKE ALL ON FUNCTION app.b094_owner_renewal_answer(uuid,uuid,text,uuid,uuid,uuid,integer,text) FROM PUBLIC, anon, authenticated;
