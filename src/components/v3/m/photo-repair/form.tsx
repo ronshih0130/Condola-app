@@ -4,8 +4,9 @@ import React, { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { photoRepairCopy as c } from "../../../../i18n/lanes/brand-v3-photo-repair";
 import { confirmSignedTicketPhoto, PhotoUploadError, uploadSignedTicketPhoto, type PhotoConfirmation } from "../../../ticket-photos";
-import { heicFileToJpeg } from "../../../../lib/heic-browser";
-import { normalizePhotoMime, PHOTO_HEADER_BYTES, PHOTO_MAX_BYTES, sniffHeic, sniffPhotoMime } from "../../../../server/repair-rules";
+import { preparePhoto } from "../../../../lib/prepare-photo";
+import { ImageField } from "../../kit/image-field";
+import { buttonClass } from "../../kit/button";
 
 export type PhotoRepairUnit = {
   unitId: string;
@@ -25,19 +26,6 @@ export type PhotoRepairAttempt = {
 };
 const STORAGE_KEY = "b074-photo-repair";
 const DISCARDED_PHOTO = new Set(["errors.photoLimit", "errors.photoType", "errors.photoSize", "errors.photoStorage", "errors.photoHeic"]);
-
-async function preparePhoto(original: File) {
-  let file = original;
-  const header = new Uint8Array(await file.slice(0, PHOTO_HEADER_BYTES).arrayBuffer());
-  if (sniffHeic(header) || /\.(heic|heif)$/i.test(file.name) || /^image\/hei[cf]$/i.test(file.type)) {
-    file = await heicFileToJpeg(file);
-  }
-  const mime = sniffPhotoMime(new Uint8Array(await file.slice(0, PHOTO_HEADER_BYTES).arrayBuffer()));
-  if (!mime || (file.type !== "" && normalizePhotoMime(file.type) !== mime) || file.size <= 0 || file.size > PHOTO_MAX_BYTES) {
-    throw new Error("Invalid photo");
-  }
-  return { file, mime };
-}
 
 /** The server refused the create (4xx other than vacant/multiple); no repair exists for this attempt. */
 export class PhotoRepairRefused extends Error {
@@ -110,6 +98,8 @@ export function PhotoRepairForm({ units, initialUnitId, cancelHref, storageScope
   const [attempt, setAttempt] = useState<PhotoRepairAttempt | null>(null);
   const [readStorage, setReadStorage] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [preparing, setPreparing] = useState(false);
+  const pickerButton = useRef<HTMLButtonElement>(null);
   const [done, setDone] = useState(false);
   const [error, setError] = useState(false);
   const [blockedByServer, setBlockedByServer] = useState<{ unitId: string; reason: Blocked } | null>(null);
@@ -142,7 +132,12 @@ export function PhotoRepairForm({ units, initialUnitId, cancelHref, storageScope
   // attempt even if the choices changed since it began.
   const blocked = attempt ? undefined : blockedByServer?.unitId === unitId ? blockedByServer.reason
     : selected && selected.status !== "one" ? selected.status : undefined;
-  const disabled = !readStorage || saving || done || (!selected && !attempt) || !!blocked || (!file && !attempt?.confirmation);
+  const missingPhoto = !file && !attempt?.confirmation;
+  const locked = !readStorage || saving || done;
+  const disabled = locked || preparing || (!selected && !attempt) || !!blocked || missingPhoto;
+  function focusMissingPhoto() {
+    if (missingPhoto && !locked && !preparing) pickerButton.current?.focus();
+  }
   const groups = new Map<string, PhotoRepairUnit[]>();
   for (const unit of units) {
     const group = groups.get(unit.propertyName) ?? [];
@@ -162,7 +157,7 @@ export function PhotoRepairForm({ units, initialUnitId, cancelHref, storageScope
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (disabled || inFlight.current) return;
+    if (disabled || inFlight.current) { focusMissingPhoto(); return; }
     inFlight.current = true;
     setSaving(true);
     setError(false);
@@ -185,15 +180,14 @@ export function PhotoRepairForm({ units, initialUnitId, cancelHref, storageScope
   }
 
   return <>
+    <link rel="stylesheet" href="/brand/v3/components.css" />
     <link rel="stylesheet" href="/brand/v3/photo-repair.css" />
-    <form className="v3-photo-repair" onSubmit={submit}>
+    <form className="v3-photo-repair v3k-region" onSubmit={submit}>
       <h1>{c.lead}</h1>
       <fieldset className="v3-photo-fields" disabled={saving || done || !readStorage}>
-        <label>{c.photo}
-          <input type="file" accept="image/*" capture="environment" required={!attempt?.confirmation}
-            disabled={!!attempt?.confirmation} onChange={event => setFile(event.target.files?.[0] ?? null)} />
-        </label>
-        {(file || attempt?.confirmation) && <p className="v3-photo-hint">{file?.name ?? attempt?.confirmation?.fileName}</p>}
+        <ImageField id="photo-repair-image" label={c.photo} mark={`（${c.required}）`}
+          file={file} onChange={setFile} onPreparingChange={setPreparing}
+          confirmed={attempt?.confirmation} pickerButtonRef={pickerButton} locked={locked} />
         <label><span>{c.unit}（{c.required}）</span>
           <select required value={unitId} disabled={!!attempt} onChange={event => {
             setUnitId(event.target.value); setError(false);
@@ -209,8 +203,11 @@ export function PhotoRepairForm({ units, initialUnitId, cancelHref, storageScope
         <label>{c.description}
           <input type="text" maxLength={200} value={description} disabled={!!attempt} onChange={event => setDescription(event.target.value)} />
         </label>
-        <button className="btn pri" type="submit" disabled={disabled}>{c.submit}</button>
       </fieldset>
+      <button className={buttonClass({ block: true })} type="submit" aria-disabled={disabled || undefined}
+        aria-busy={saving || undefined} onClick={event => {
+          if (disabled || inFlight.current) { event.preventDefault(); focusMissingPhoto(); }
+        }}>{c.submit}</button>
       {/* One action on failure (CoS 2026-12-06): 「建立報修」 retries with the same request id. */}
       {error && <p role="alert" ref={alertRef} tabIndex={-1}>{c.fallback}</p>}
       <a className="v3-photo-link" href={cancelHref}>{c.cancel}</a>

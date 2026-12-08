@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { PHOTO_MAX_BYTES } from "./repair-rules";
 import { PhotoRepairRefused, savePhotoRepair, type PhotoRepairAttempt } from "../components/v3/m/photo-repair/form";
 
 test("MGT-143-AC3: durable create and confirmation replays without a second create or upload", async t => {
@@ -121,4 +122,23 @@ test("Gemini MAJOR 1: the form drops a refused attempt so 單位 and 發生什�
   assert.match(source, /<input type="text" maxLength=\{200\}/);
   // Storage first, so a throwing sessionStorage never leaves an adopted attempt that was never stored.
   assert.ok(source.indexOf("sessionStorage.setItem(STORAGE_KEY") < source.indexOf("setAttempt(next);"));
+});
+
+test("MGT-143-AC3: invalid or missing photos cannot create or upload a repair even when bypassing the picker", async t => {
+  const calls: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    calls.push(url);
+    throw new Error("unexpected request");
+  });
+  const oversized = new Uint8Array(PHOTO_MAX_BYTES + 1);
+  oversized.set([0xff, 0xd8, 0xff, 0xe0]);
+  const args = { attempt: null, scope: "test", unitId: "a", description: "", remember: () => assert.fail("invalid file must not start an attempt") };
+  for (const file of [
+    null,
+    new File(["not an image"], "wrong.jpg", { type: "image/jpeg" }),
+    new File([oversized], "big.jpg", { type: "image/jpeg" }),
+  ]) {
+    await assert.rejects(savePhotoRepair({ ...args, file }));
+  }
+  assert.deepEqual(calls, []);
 });

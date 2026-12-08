@@ -52,17 +52,21 @@ const multiple = "此單位有多份進行中的租約，請至維修頁選擇�
 
 test("MGT-143-AC3: photo-first controls, property groups, prefill hint, local and server unit blocks", { timeout: 120000 }, async t => {
   const { page } = await mount(t, "b");
-  const unit = page.getByLabel("單位（必填）"), input = page.getByLabel("照片"), submit = page.getByRole("button", { name: "建立報修" });
+  const unit = page.getByLabel("單位（必填）"), input = page.getByLabel("照片（必填）"), submit = page.getByRole("button", { name: "建立報修" });
   await unit.waitFor();
   assert.equal(await page.getByRole("heading").textContent(), "拍照建立報修：先上傳照片，再補充說明。");
-  assert.equal(await input.getAttribute("accept"), "image/*");
-  assert.equal(await input.getAttribute("capture"), "environment");
-  assert.equal(await input.getAttribute("required"), "");
+  // Spec-Change: hub 96d871e9 §4.1 — hidden, typed picker with no camera-only capture.
+  assert.equal(await input.getAttribute("accept"), "image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif");
+  assert.equal(await input.getAttribute("capture"), null);
+  assert.equal(await input.getAttribute("hidden"), "");
+  assert.equal(await page.getByText("照片（必填）", { exact: true }).isVisible(), true);
+  assert.equal(await submit.getAttribute("aria-disabled"), "true");
   assert.equal(await unit.inputValue(), "b");
   assert.deepEqual(await unit.locator("optgroup").evaluateAll(groups => groups.map(group => group.getAttribute("label"))), ["甲物件", "乙物件"]);
   assert.deepEqual(await unit.locator("option").allTextContents(), ["甲物件 101", "甲物件 102", "乙物件 201", "乙物件 202"]);
   assert.equal(await page.getByText("已依前一頁帶入，可修改。").isVisible(), true);
   await input.setInputFiles(photo);
+  await page.getByText("leak.jpg").waitFor();
   assert.equal(await page.getByText("leak.jpg").isVisible(), true);
   assert.equal(await page.getByRole("alert").textContent(), vacant);
   assert.equal(await submit.isDisabled(), true);
@@ -71,7 +75,7 @@ test("MGT-143-AC3: photo-first controls, property groups, prefill hint, local an
   assert.equal(await submit.isDisabled(), true);
   await unit.selectOption("a");
   assert.equal(await submit.isDisabled(), false);
-  assert.equal(await page.locator("button.pri").count(), 1);
+  assert.equal(await page.locator("button.v3k-btn-solid").count(), 1);
   assert.equal(await page.getByRole("link", { name: "取消" }).getAttribute("href"), "/m/units/a");
   await page.evaluate(() => { (window as unknown as Harness).create = { ok: false, error: "multiple" }; });
   await submit.click();
@@ -84,15 +88,28 @@ test("MGT-143-AC3: photo-first controls, property groups, prefill hint, local an
 
 test("MGT-143-AC3: retry preserves create identity, upload failure and reload never recreate, confirm replay is idempotent", { timeout: 120000 }, async t => {
   const { page, load } = await mount(t);
-  const unit = page.getByLabel("單位（必填）"), input = page.getByLabel("照片"), description = page.getByLabel("發生什麼事");
+  const unit = page.getByLabel("單位（必填）"), input = page.getByLabel("照片（必填）"), description = page.getByLabel("發生什麼事");
   const submit = page.getByRole("button", { name: "建立報修" }), failed = page.getByText("尚未儲存成功，請再試一次。");
   assert.equal(await page.getByRole("button", { name: "再試一次" }).count(), 0, "one action on failure: 建立報修 retries");
   const calls = () => page.evaluate(() => (window as unknown as Harness).calls);
   const storage = () => page.evaluate(() => JSON.parse(sessionStorage.getItem("b074-photo-repair") ?? "null"));
   await unit.waitFor();
+  await page.waitForFunction(() => document.querySelector("fieldset")?.disabled === false);
   assert.equal(await page.getByText("已依前一頁帶入，可修改。").count(), 0);
   assert.equal(await submit.isDisabled(), true, "photo required");
+  assert.equal(await submit.getAttribute("aria-disabled"), "true");
+  assert.equal(await submit.getAttribute("disabled"), null);
+  await submit.focus();
+  assert.equal(await submit.evaluate(el => document.activeElement === el), true);
+  await submit.press("Enter");
+  assert.equal(await page.getByRole("button", { name: "選擇圖片" }).evaluate(el => document.activeElement === el), true);
+  assert.deepEqual(await calls(), []);
+  await submit.evaluate(el => (el as HTMLButtonElement).click());
+  assert.equal(await page.getByRole("button", { name: "選擇圖片" }).evaluate(el => document.activeElement === el), true);
+  assert.deepEqual(await calls(), []);
   await unit.selectOption("d"); await description.fill("漏水"); await input.setInputFiles(photo);
+  await page.getByText("leak.jpg").waitFor();
+  assert.deepEqual(await calls(), [], "selection never uploads or creates before save");
   await submit.click(); await failed.waitFor();
   assert.equal(await page.getByRole("alert").textContent(), "尚未儲存成功，請再試一次。");
   const first = (await calls())[0];
@@ -113,14 +130,20 @@ test("MGT-143-AC3: retry preserves create identity, upload failure and reload ne
   assert.equal(await description.inputValue(), "漏水");
   assert.equal(await submit.isDisabled(), true);
   await input.setInputFiles(photo);
+  await page.getByText("leak.jpg").waitFor();
   await page.evaluate(() => { const h = window as unknown as Harness; h.uploadOk = true; h.confirm = "throw"; });
   await submit.click(); await failed.waitFor();
   const uploaded = await calls();
   assert.deepEqual(uploaded.map(c => c.url), ["/api/tickets/photos/sign", "https://storage.example/upload", "/api/tickets/photos/confirm"]);
   assert.deepEqual(uploaded[0].body, { ticketId: "repair-id", fileName: "leak.jpg", mime: "image/jpeg", size: photo.buffer.length });
   assert.deepEqual(uploaded[2].body, { ticketId: "repair-id", fileName: "leak.jpg", mime: "image/jpeg", size: photo.buffer.length, path: "photo-path", uploadToken: "fixture-grant", internal: false });
+  assert.equal(await page.getByRole("img", { name: "照片", exact: true }).isVisible(), true);
+  assert.equal(await page.getByRole("button", { name: "換一張" }).count(), 0);
   // Confirmation might have landed: even across a reload retry precisely the same path.
   await load(); await failed.waitFor();
+  assert.equal(await page.getByText("leak.jpg", { exact: true }).isVisible(), true);
+  assert.equal(await page.getByRole("button", { name: "換一張" }).count(), 0);
+  assert.equal(await page.getByRole("img", { name: "照片", exact: true }).count(), 0);
   await page.evaluate(() => { (window as unknown as Harness).confirm = { ok: true }; });
   await submit.click();
   await page.waitForFunction(() => (window as unknown as Harness).pushes.length === 1);
