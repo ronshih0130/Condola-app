@@ -81,11 +81,13 @@ async function electronic(session: Session, p: Awaited<ReturnType<typeof propert
   return { versionId, leaseId };
 }
 
+// Spec-Change: test isolation — b005-s2b fixture restores org flags/settings; b029 pins brand_v3 OFF for the legacy paper path (B029 order pollution).
 for (const mode of ['off', 'on', 'failure', 'sandbox'] as const) test(`real hooks: ${mode}, committed business results and dedupe`, async () => {
   const session = mode === 'sandbox' ? { ...admin, orgId: await ensureSandbox(admin), environment: 'sandbox' as const } : admin;
   const org = session.orgId, enabled = mode !== 'off';
   process.env.ESIGN_ENABLED = 'true';
-  await db.query(`UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object('usage_events',true,'esign',true,'rent_reminders_v2',true,'vendor_link',true,'handover_records',true,'notification_center_v2',true),settings=settings-'email_tenant_rent_overdue' WHERE id=$1`, [org]);
+  // The paper upload exercises the legacy path, so explicitly disable Brand 3.0.
+  await db.query(`UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object('usage_events',true,'esign',true,'rent_reminders_v2',true,'vendor_link',true,'handover_records',true,'notification_center_v2',true,'brand_v3',false),settings=settings-'email_tenant_rent_overdue' WHERE id=$1`, [org]);
   await db.query(`UPDATE platform_settings SET value=jsonb_build_object('enabled',$2::boolean,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key='usage_events'`, [org, enabled]);
   await db.query(`UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key='rent_reminders_v2'`, [org]);
   for (const key of ['handover_records', 'notification_center_v2']) await db.query(`UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key=$2`, [org, key]);
