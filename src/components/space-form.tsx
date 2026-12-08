@@ -151,7 +151,7 @@ export function SpaceForm({
           {kind === "room" ? (
             <div className="fg">
               <label className="f">{t("i_room_no")}</label>
-              <input className="inp" name="roomLabel" data-testid="space-room" defaultValue={initial.roomLabel} placeholder={t("i_ph_room_a")} />
+              <input className="inp" name="roomLabel" data-testid="space-room" defaultValue={initial.roomLabel} />
             </div>
           ) : null}
         </div>
@@ -175,7 +175,7 @@ export function SpaceForm({
           </div>
           <div className="fg">
             <label className="f">{t("i_base_rent")}</label>
-            <input className="inp" name="rent" data-testid="space-rent" inputMode="decimal" defaultValue={initial.rent} placeholder={t("i_ph_rent")} />
+            <input className="inp" name="rent" data-testid="space-rent" inputMode="decimal" defaultValue={initial.rent} />
           </div>
         </div>
         <div className="grid2">
@@ -197,7 +197,7 @@ export function SpaceForm({
           </div>
           <div className="fg">
             <label className="f">{t("i_rate")}</label>
-            <input className="inp" name="ratePerKwh" data-testid="space-rate" inputMode="decimal" defaultValue={initial.ratePerKwh} placeholder={t("i_ph_rate")} />
+            <input className="inp" name="ratePerKwh" data-testid="space-rate" inputMode="decimal" defaultValue={initial.ratePerKwh} />
           </div>
         </div>
         <div className="fg">

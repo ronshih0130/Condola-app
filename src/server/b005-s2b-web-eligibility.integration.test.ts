@@ -6,9 +6,10 @@ import { describeInvite, provisionAcceptedLogin } from "./auth";
 import { query, withClient } from "./db";
 import { ORG2_ID, ORG_ID, USERS } from "./ids";
 import { brand, facts, fixture, setup, v3, web, type Fixture } from "./b005-s2b-test-fixture";
-let cleanup: () => void;
+// Spec-Change: test isolation — b005-s2b fixture restores org flags/settings; b029 pins brand_v3 OFF for the legacy paper path (B029 order pollution).
+let cleanup: () => Promise<void>;
 test.before(async()=>{ cleanup=await setup(); });
-test.after(()=>cleanup?.());
+test.after(async()=>{ await cleanup?.(); });
 
 const mutations: Record<string,(f:Fixture)=>Promise<unknown>> = {
   archive:f=>query("UPDATE contacts SET archived_at=now() WHERE id=$1",[f.contact]),
