@@ -84,6 +84,14 @@ test("MGT-174-AC2 room target participates in the persisted digest", async () =>
   assert.equal((await claim(input)).status, "conflict");
 });
 
+test("MGT-174-AC2 whole-unit target participates in the persisted digest", async () => {
+  const input = await invite(await target(false));
+  assert.equal((await claim(input)).claimed, true);
+  const other = await target(false);
+  await query("UPDATE invitations SET target_unit_id=$2 WHERE id=$1", [input.sourceId, other.unit]);
+  assert.equal((await claim(input)).status, "conflict");
+});
+
 test("MGT-174-AC2 org and role boundaries", async () => {
   const input = await invite(await target());
   await noClaim(input, USERS.coastAdmin, ORG2_ID, ORG2_ID);
@@ -111,6 +119,50 @@ test("MGT-174-AC2 room flag, ancestry, contact and occupancy eligibility", async
     await lease(input);
     await noClaim(input);
   }
+});
+
+test("MGT-174-AC2 room occupancy is scoped to the target room", async () => {
+  const space = await target(), sibling = randomUUID();
+  await query("INSERT INTO rooms(id,org_id,unit_id,label,room_type) VALUES($1,$2,$3,'R2','suite')", [sibling, ORG_ID, space.unit]);
+  await lease({ ...space, room: sibling, targetId: sibling });
+  const vacant = await invite(space);
+  assert.equal((await claim(vacant)).claimed, true);
+  const occupied = await invite(space);
+  await lease(space);
+  await noClaim(occupied);
+});
+
+test("MGT-174-AC2 ended, terminated and cancelled leases do not block pre-lease claims", async () => {
+  for (const byRoom of [true, false]) {
+    for (const status of ["ended", "terminated", "cancelled"] as const) {
+      const input = await invite(await target(byRoom));
+      const leaseId = await lease(input);
+      await query("UPDATE leases SET status=$2, terminated_on=$3 WHERE id=$1", [leaseId, status, status === "terminated" ? "2027-06-01" : null]);
+      assert.equal((await claim(input)).claimed, true, status);
+    }
+  }
+});
+
+test("MGT-174-AC2 rental mode changes invalidate pre-lease claims", async () => {
+  for (const byRoom of [true, false]) {
+    const input = await invite(await target(byRoom));
+    await query("UPDATE units SET rental_mode=$2 WHERE id=$1", [input.unit, byRoom ? "whole_unit" : "by_room"]);
+    await noClaim(input);
+  }
+});
+
+test("MGT-174-AC2 non-tenant contacts cannot claim room invitations", async () => {
+  const input = await invite(await target());
+  await query("UPDATE contacts SET is_tenant=false WHERE id=$1", [input.contactId]);
+  await noClaim(input);
+});
+
+test("MGT-174-AC2 manager may claim a room invitation in their active org", async () => {
+  const input = await invite(await target());
+  await noClaim(input, USERS.coastAdmin, ORG_ID, ORG_ID);
+  const result = await claim(input, USERS.manager, ORG_ID, ORG_ID);
+  assert.equal(result.status, "processing");
+  assert.equal(result.claimed, true);
 });
 
 test("MGT-174-AC2 lease primary/co-tenant eligibility and original digest are unchanged", async () => {
