@@ -46,7 +46,7 @@ export async function acceptInviteV3Core(formData: FormData, deps: InviteAcceptV
     return { kind: "redirect", to: page };
   }
   if (described.view.kind === "team_member") return { kind: "team" };
-  if (described.page?.brandV3 !== true || (described.view.kind !== "owner" && described.view.kind !== "tenant")) {
+  if (described.view.state !== "ready" || described.page?.brandV3 !== true || (described.view.kind !== "owner" && described.view.kind !== "tenant")) {
     return { kind: "redirect", to: page };
   }
   // Only here, after the brand_v3 gate, may the portal consent be recorded (Ron PR-074; Codex S1-R05).
