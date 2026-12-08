@@ -2,6 +2,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import test from "node:test";
 import React from "react";
@@ -304,12 +306,12 @@ test("S1-R02 a LINE invite join that needs consent keeps the 3.0 marker only whe
 
 // #319: exercise only the response projection with synthetic records and a recording connection.
 // All imports are stubbed; this never uses a real database, token, provider, or identity.
-function compileInviteReader(file: string, mocks: Record<string, unknown>) {
+function compileInviteReader(file: string, mocks: Record<string, unknown>, loadReal: (name: string) => unknown = () => ({})) {
   const code = ts.transpileModule(readFileSync(new URL(file, import.meta.url), "utf8"), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   }).outputText;
   const exports: Record<string, unknown> = {};
-  new Function("require", "exports", code)((name: string) => mocks[name] ?? {}, exports);
+  new Function("require", "exports", code)((name: string) => mocks[name] ?? loadReal(name), exports);
   return exports;
 }
 
@@ -329,6 +331,76 @@ function syntheticInviteReader() {
   const describe = auth.describeInviteForPage as typeof import("./auth").describeInviteForPage;
   return { row, describe };
 }
+
+// Spec-Change: #490 — 1124b #319: no org name anywhere on a dead link (CoS 12/08).
+test("#490 /accept dead HTML carries no organization name anywhere", async () => {
+  const { row, describe } = syntheticInviteReader();
+  const realRequire = createRequire(import.meta.url);
+  const srcRoot = new URL("../", import.meta.url);
+  let locale: "zh-TW" | "en" = "zh-TW";
+  let session: { email: string } | null = null;
+  let lineReads = 0;
+  let identityReads = 0;
+  const page = compileInviteReader("../app/accept/[token]/page.tsx", {
+    "next/headers": { headers: async () => new Headers() },
+    "@/server/auth": { describeInviteForPage: describe },
+    "@/server/session": { readSession: async () => session, requestPrefs: async () => ({ locale }) },
+    "@/server/auth-actions": { actionAccept: noop, actionAcceptInviteV3: noop },
+    "@/server/line/tenant-entry": { lineInviteEntry: async () => {
+      lineReads++;
+      return { orgId: row.firm, persona: "tenant" };
+    } },
+    "@/server/invite-identity": { describeInviteIdentity: async () => {
+      identityReads++;
+      return { role: row.kind, places: [row.firm] };
+    } },
+  }, (name) => realRequire(name.startsWith("@/") ? fileURLToPath(new URL(name.slice(2), srcRoot)) : name));
+  const AcceptPage = page.default as typeof import("../app/accept/[token]/page").default;
+  const renderPage = async () => renderToStaticMarkup(await AcceptPage({
+    params: Promise.resolve({ token: TOKEN }), searchParams: Promise.resolve({}),
+  }));
+  const entities: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&apos;": "'", "&nbsp;": " " };
+  const decode = (html: string) => html.replace(/&(?:#x([0-9a-f]+)|#(\d+)|amp|lt|gt|quot|apos|nbsp);/gi,
+    (entity, hex, dec) => hex ? String.fromCodePoint(parseInt(hex, 16)) : dec ? String.fromCodePoint(Number(dec)) : entities[entity.toLowerCase()]);
+  const htmlText = (html: string) => decode(html.replace(/<[^>]*>/g, ""));
+
+  for (const kind of ["owner", "tenant"]) {
+    row.kind = kind;
+    for (const [status, state] of [["pending", "expired"], ["revoked", "revoked"], ["accepted", "used"]]) {
+      row.status = status;
+      row.unexpired = state !== "expired";
+      row.expires_at = new Date(Date.now() + (row.unexpired ? 60_000 : -60_000));
+      for (const brandV3 of [true, false]) {
+        row.brand_v3 = brandV3;
+        for (const language of ["zh-TW", "en"] as const) {
+          locale = language;
+          for (const account of [null, { email: "other@example.invalid" }]) {
+            session = account;
+            const label = `${kind}/${state}/brand_v3=${brandV3}/${locale}/${session ? "other-account" : "signed-out"}`;
+            const html = await renderPage();
+            for (const [surface, value] of [["HTML", html], ["decoded HTML", decode(html)], ["text", htmlText(html)]]) {
+              for (const name of [row.firm, row.inviter]) {
+                assert.ok(!value.includes(name), `${label}: ${name} in ${surface}: ${value}`);
+              }
+            }
+            assert.ok(htmlText(html).includes(makeT(locale)("i_portal_invite_invalid")), `${label}: missing generic invalid line`);
+            assert.equal(lineReads, 0, `${label}: unexpected LINE entry read`);
+            assert.equal(identityReads, 0, `${label}: unexpected identity read`);
+          }
+        }
+      }
+    }
+  }
+
+  row.kind = "tenant";
+  row.status = "pending";
+  row.expires_at = new Date(Date.now() + 60_000);
+  row.unexpired = true;
+  row.brand_v3 = true;
+  session = null;
+  const readyHtml = await renderPage();
+  assert.ok(readyHtml.includes(row.firm), "ready Brand 3.0 invitation renders the company");
+});
 
 test("#319 unavailable invite response is state and kind only", async () => {
   const { row, describe } = syntheticInviteReader();
