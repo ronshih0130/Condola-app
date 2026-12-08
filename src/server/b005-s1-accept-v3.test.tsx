@@ -4,18 +4,22 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { InviteAcceptV3 } from "../components/v3/invite/invite-accept";
 import { InviteShellV3 } from "../components/v3/invite/invite-shell";
-import { InviteDeadV3, InviteOtherAccountV3 } from "../components/v3/invite/invite-states";
+import { InviteOtherAccountV3 } from "../components/v3/invite/invite-states";
 import { bootstrapLineInvite, createInviteHandoff, mintLineInvite, runLineInvite, startLineInvite, type HandoffAnchorState } from "../components/line-invite-entry";
 import { acceptInviteV3Core, type InviteAcceptV3Deps } from "./invite-accept-v3";
 import { ConsentGateForm } from "../components/consent-check";
 import { inviteConsentNextOn } from "./line/login-link";
 import { inviteAcceptCopy } from "../i18n/lanes/brand-v3-invite-accept";
 import { inviteBrandV3 } from "./invite-brand";
+import { makeT } from "../i18n";
+import { inviteJoinPanel } from "./line/invite-join-panel";
+import { inviteStateMessageKey } from "./team-invites";
 import type { Client } from "pg";
 import { lineCardEnabled } from "./line/card-gate";
 import type { EntryAdmission } from "./line/entry";
@@ -102,12 +106,8 @@ test("T-S1-5 the token appears only in the expanded form's hidden input, never i
   }
 });
 
-test("PLT-56-AC1 R10-JOIN-DEAD uses the Round 16 string, one sentence and no button", () => {
-  const html = renderToStaticMarkup(<InviteDeadV3 locale="zh-TW" company="安居物業" />);
-  assert.ok(html.includes("此加入連結已失效，請向安居物業的管理員索取新的連結。"));
-  assert.ok(html.includes("<h1>加入連結已失效</h1>"));
-  assert.equal(/<button|<form|<a /.test(html), false);
-});
+// Spec-Change: #490 — R10-JOIN-DEAD company sentence removed (CoS 12/07); dead links use the generic web line.
+// The former PLT-56-AC1 R10-JOIN-DEAD component test is replaced by the #490 regression below.
 
 test("PLT-56-AC7 another signed-in account shows today's content inside the 3.0 card", () => {
   const html = renderToStaticMarkup(<InviteOtherAccountV3 locale="zh-TW" company="安居物業" inviteEmail="a@example.com"
@@ -118,7 +118,7 @@ test("PLT-56-AC7 another signed-in account shows today's content inside the 3.0 
 
 test("Round 16 tone: S1's new strings use the approved formal versions and 你, never 您", () => {
   const zh = inviteAcceptCopy("zh-TW");
-  assert.equal(zh.dead, "此加入連結已失效，請向{company}的管理員索取新的連結。");
+  // Spec-Change: #490 — R10-JOIN-DEAD company sentence removed (CoS 12/07); dead links use the generic web line.
   assert.equal(zh.multi, "之後可在「登入方式」新增其他方式，皆為同一個帳號。");
   assert.equal(zh.existing, "已有帳號？登入後加入");
   assert.equal(Object.values(zh).some((value) => value.includes("您")), false);
@@ -1034,17 +1034,16 @@ test("PLT-59 /login renders approved LINE outline link only ON; email form uncha
 
 // #319: exercise only the response projection with synthetic records and a recording connection.
 // All imports are stubbed; this never uses a real database, token, provider, or identity.
-function compileInviteReader(file: string, mocks: Record<string, unknown>) {
+function compileInviteReader(file: string, mocks: Record<string, unknown>, loadReal: (name: string) => unknown = () => ({})) {
   const code = ts.transpileModule(readFileSync(new URL(file, import.meta.url), "utf8"), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   }).outputText;
   const exports: Record<string, unknown> = {};
-  new Function("require", "exports", code)((name: string) => mocks[name] ?? {}, exports);
+  new Function("require", "exports", code)((name: string) => mocks[name] ?? loadReal(name), exports);
   return exports;
 }
 
-test("#319 unavailable invite response is state and kind only", async () => {
-  type View = { view: Record<string, unknown>; page: unknown };
+function syntheticInviteReader() {
   const row = {
     kind: "tenant", status: "pending", expires_at: new Date(Date.now()+60_000), unexpired: true,
     email: "fixture@example.invalid", contact_email: null, org_id: "fixture-org", environment: "live",
@@ -1057,7 +1056,82 @@ test("#319 unavailable invite response is state and kind only", async () => {
     portalShownEmail: () => row.email };
   const auth = compileInviteReader("./auth.ts", { "./db": { withClient: async (work: (c: typeof connection)=>Promise<unknown>) => work(connection) },
     "./portal-invite": portal, "./invite-brand": { inviteBrandV3 }, "./team-invites": { teamInvitesAllowedForOrg: () => true } });
-  const describe = auth.describeInviteForPage as (token: string) => Promise<View>;
+  const describe = auth.describeInviteForPage as typeof import("./auth").describeInviteForPage;
+  return { row, describe };
+}
+
+// Spec-Change: #490 — 1124b #319: no org name anywhere on a dead link (CoS 12/08).
+test("#490 /accept dead HTML carries no organization name anywhere", async () => {
+  const { row, describe } = syntheticInviteReader();
+  const realRequire = createRequire(import.meta.url);
+  const srcRoot = new URL("../", import.meta.url);
+  let locale: "zh-TW" | "en" = "zh-TW";
+  let session: { email: string } | null = null;
+  let lineReads = 0;
+  let identityReads = 0;
+  const page = compileInviteReader("../app/accept/[token]/page.tsx", {
+    "next/headers": { headers: async () => new Headers() },
+    "@/server/auth": { describeInviteForPage: describe },
+    "@/server/session": { readSession: async () => session, requestPrefs: async () => ({ locale }) },
+    "@/server/auth-actions": { actionAccept: noop, actionAcceptInviteV3: noop },
+    "@/server/line/tenant-entry": { lineInviteEntry: async () => {
+      lineReads++;
+      return { orgId: row.firm, persona: "tenant" };
+    } },
+    "@/server/invite-identity": { describeInviteIdentity: async () => {
+      identityReads++;
+      return { role: row.kind, places: [row.firm] };
+    } },
+  }, (name) => realRequire(name.startsWith("@/") ? fileURLToPath(new URL(name.slice(2), srcRoot)) : name));
+  const AcceptPage = page.default as typeof import("../app/accept/[token]/page").default;
+  const renderPage = async () => renderToStaticMarkup(await AcceptPage({
+    params: Promise.resolve({ token: TOKEN }), searchParams: Promise.resolve({}),
+  }));
+  const entities: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&apos;": "'", "&nbsp;": " " };
+  const decode = (html: string) => html.replace(/&(?:#x([0-9a-f]+)|#(\d+)|amp|lt|gt|quot|apos|nbsp);/gi,
+    (entity, hex, dec) => hex ? String.fromCodePoint(parseInt(hex, 16)) : dec ? String.fromCodePoint(Number(dec)) : entities[entity.toLowerCase()]);
+  const htmlText = (html: string) => decode(html.replace(/<[^>]*>/g, ""));
+
+  for (const kind of ["owner", "tenant"]) {
+    row.kind = kind;
+    for (const [status, state] of [["pending", "expired"], ["revoked", "revoked"], ["accepted", "used"]]) {
+      row.status = status;
+      row.unexpired = state !== "expired";
+      row.expires_at = new Date(Date.now() + (row.unexpired ? 60_000 : -60_000));
+      for (const brandV3 of [true, false]) {
+        row.brand_v3 = brandV3;
+        for (const language of ["zh-TW", "en"] as const) {
+          locale = language;
+          for (const account of [null, { email: "other@example.invalid" }, { email: row.email }]) {
+            session = account;
+            const label = `${kind}/${state}/brand_v3=${brandV3}/${locale}/${session ? session.email : "signed-out"}`;
+            const html = await renderPage();
+            for (const [surface, value] of [["HTML", html], ["decoded HTML", decode(html)], ["text", htmlText(html)]]) {
+              for (const name of [row.firm, row.inviter]) {
+                assert.ok(!value.includes(name), `${label}: ${name} in ${surface}: ${value}`);
+              }
+            }
+            assert.ok(htmlText(html).includes(makeT(locale)("i_portal_invite_invalid")), `${label}: missing generic invalid line`);
+            assert.equal(lineReads, 0, `${label}: unexpected LINE entry read`);
+            assert.equal(identityReads, 0, `${label}: unexpected identity read`);
+          }
+        }
+      }
+    }
+  }
+
+  row.kind = "tenant";
+  row.status = "pending";
+  row.expires_at = new Date(Date.now() + 60_000);
+  row.unexpired = true;
+  row.brand_v3 = true;
+  session = null;
+  const readyHtml = await renderPage();
+  assert.ok(readyHtml.includes(row.firm), "ready Brand 3.0 invitation renders the company");
+});
+
+test("#319 unavailable invite response is state and kind only", async () => {
+  const { row, describe } = syntheticInviteReader();
   for (const kind of ["owner", "tenant"]) {
     row.kind=kind;
     row.status="pending"; row.expires_at=new Date(Date.now()+60_000);
@@ -1097,5 +1171,56 @@ test("#319 non-ready invitation does not reach the accept callback", async () =>
     const outcome=await acceptInviteV3Core(data,deps({brandV3:true},calls,{state,kind:"tenant"}));
     assert.deepEqual(outcome,{kind:"redirect",to:`/accept/${TOKEN}`});
     assert.deepEqual(calls,["describe"]);
+  }
+});
+
+// Spec-Change: #490 — R10-JOIN-DEAD company sentence removed (CoS 12/07); dead links use the generic web line. (review r2: data-level check, invitesOpen both, tag-safe paragraphs)
+test("#490 no dead-link state shows the organization name", async () => {
+  const states = readFileSync(new URL("../components/v3/invite/invite-states.tsx", import.meta.url), "utf8");
+  const company = `安居物業 & <測試> "'`;
+  const entities: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&apos;": "'", "&nbsp;": " " };
+  const decodeAll = (html: string) => html.replace(/&(?:#x([0-9a-f]+)|#(\d+)|amp|lt|gt|quot|apos|nbsp);/gi, (entity, hex, dec) => hex ? String.fromCodePoint(parseInt(hex, 16)) : dec ? String.fromCodePoint(Number(dec)) : entities[entity.toLowerCase()]);
+  const htmlText = (html: string) => decodeAll(html.replace(/<[^>]*>/g, ""));
+  for (const locale of ["zh-TW", "en"] as const) {
+    const copy = inviteAcceptCopy(locale);
+    assert.equal("dead" in copy, false, locale);
+    for (const [key, value] of Object.entries(copy)) {
+      if (key.startsWith("dead")) assert.doesNotMatch(value, /\{company\}/, `${locale}: ${key}`);
+    }
+    // 1124b #319: no organization name anywhere on the dead panel, header and h1 included (CoS 12/08).
+    const html = inviteJoinPanel({ lineJoin: true, joinDead: true, company }, locale) ?? "";
+    assert.ok(htmlText(html).includes(makeT(locale)("i_portal_invite_invalid")), locale);
+    for (const [surface, markup] of [["markup", html], ["decoded markup", decodeAll(html)]]) {
+      assert.ok(!markup.includes(company), `${locale}: company in panel ${surface}`);
+      assert.doesNotMatch(markup, /安居物業|測試|\{company\}/, `${locale}: company fragment in panel ${surface}`);
+    }
+    const text = htmlText(html);
+    assert.ok(!text.includes(company), `${locale}: company in panel text`);
+    assert.doesNotMatch(text, /安居物業|測試|\{company\}/, `${locale}: company fragment in panel text`);
+  }
+  assert.doesNotMatch(states, /InviteDead/);
+  const { row, describe } = syntheticInviteReader();
+  for (const kind of ["owner", "tenant"]) {
+    row.kind = kind;
+    row.status = "pending";
+    row.expires_at = new Date(Date.now() + 60_000);
+    const ready = await describe(TOKEN);
+    assert.equal(ready.view.state, "ready", kind);
+    assert.equal(ready.page?.firm, row.firm, kind);
+    for (const [status, state] of [["pending", "expired"], ["revoked", "revoked"], ["accepted", "used"]]) {
+      row.status = status;
+      row.expires_at = new Date(Date.now() + (state === "expired" ? -60_000 : 60_000));
+      const label = `${kind}/${state}`;
+      const result = await describe(TOKEN);
+      assert.equal(result.view.state, state, label);
+      assert.equal(result.view.kind, kind, label);
+      assert.equal(result.page, null, label);
+      const json = JSON.stringify(result);
+      assert.ok(!json.includes(row.firm), `${label}: firm in result`);
+      assert.ok(!json.includes(row.inviter), `${label}: inviter in result`);
+      for (const invitesOpen of [false, true]) {
+        assert.equal(inviteStateMessageKey(kind, state, invitesOpen), "i_portal_invite_invalid", `${label}/invitesOpen=${invitesOpen}`);
+      }
+    }
   }
 });
