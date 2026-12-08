@@ -69,7 +69,24 @@ export function leaseInputFromForm(formData: FormData): LeaseInput {
 /** The lease wizard's server action calls this, then the database. */
 export async function createLeaseFromForm(session: Session, formData: FormData) {
   session = await guardEffectiveSession(session, "leases.edit");
-  return createLease(session, leaseInputFromForm(formData));
+  const input = leaseInputFromForm(formData);
+  const { roomInviteEnabledForOrg } = await import("./room-invite");
+  if (await roomInviteEnabledForOrg(session.orgId)) {
+    const pdf = formData.get("pdf");
+    const pair = formData.get("pair");
+    // Spec-Change: MGT-172 — absence is optional; malformed supplied signing
+    // fields are not absence. Pass them to createLease for post-replay validation.
+    if (["pdf","pair","companySignerId","signBy","foreign","coTenantContactIds"].some(key=>formData.has(key))) {
+      input.signing = { pair: text(pair) as NonNullable<LeaseInput["signing"]>["pair"],
+        pdf:pdf instanceof File && pdf.size <= 7*1024*1024 ? new Uint8Array(await pdf.arrayBuffer()) : new Uint8Array(),
+        companySignerId: text(formData.get("companySignerId")) || undefined,
+        signBy: text(formData.get("signBy")) || undefined,
+        foreign: formData.getAll("foreign").filter((v):v is string=>typeof v==="string"),
+        coTenantContactIds:formData.getAll("coTenantContactIds").filter((v):v is string=>typeof v==="string"),
+      };
+    }
+  }
+  return createLease(session, input);
 }
 
 /** MGT-130 AC5/6: opaque id only; linked values are resolved by createLease. */

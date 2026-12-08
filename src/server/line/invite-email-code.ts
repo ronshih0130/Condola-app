@@ -60,7 +60,7 @@ export async function emailJoinContextOn(c: Client, handle: string, proof: Brows
  if (!f.verified_hash) rejectLine(401, "invalid_line_token");
  const contact = (await c.query(`SELECT c.*,u.email login_email FROM contacts c LEFT JOIN auth.users u ON u.id=c.user_id
   WHERE c.org_id=$1 AND c.id=$2 AND c.archived_at IS NULL AND c.is_tenant FOR UPDATE OF c`, [f.org_id, f.contact_id])).rows[0];
- if (!contact || !await portalTenantPartyAllowedOn(c, f.org_id, invitation.lease_id, f.contact_id!, true)) rejectLine(404, "not_found");
+ if (!contact || !await portalTenantPartyAllowedOn(c, f.org_id, invitation.lease_id, f.contact_id!, true, undefined, invitation.id)) rejectLine(404, "not_found");
  if (mintedLoginEmail(contact.login_email ?? "")) {
   // Accept delegates to the authoritative locked join/refusal in acceptLineLink.
   // A send request for an eligible minted wizard principal has no email-code context (no real inbox yet).

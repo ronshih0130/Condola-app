@@ -9,7 +9,12 @@ import { attemptKey, attemptLocked, noteAttempt } from "./invite-attempts";
 import { produceNotificationEvent } from "./notification-event-producers";
 import { publicSiteOrigin } from "./signup-gotrue";
 import { assertStaff, type Session } from "./types";
-import { lockPortalCotenantFlagOn, portalTenantPartyAllowedOn } from "./portal-tenant-gate";
+import { lockFreshLeaseTarget } from "./lease-target";
+import { assertCurrentArchiveCaller } from "./record-archive-caller";
+import { admitFreshLeaseAncestry } from "./record-archive-admission";
+import { normalizePhone } from "./lease-rules";
+import { maskInviteEmail } from "../lib/invite-mask";
+import { lockPortalCotenantFlagOn, portalTenantPartyAllowedOn, lockRoomInviteFlagOn, roomInviteFlagSql } from "./portal-tenant-gate";
 
 // Ordinary invites only. Signing references are bound to sign_by by bindPortalInviteForSigning and the DB guard.
 export const PORTAL_INVITE_DAYS = 7;
@@ -319,16 +324,24 @@ export async function deletePortalInviteSecret(client: Client, invitationId: str
 
 export async function issuePortalInvite(
   session: Session,
-  input: { kind: "owner" | "tenant"; contactId: string; pageId: string; leaseId?: string; rotate?: boolean; signing?: boolean },
+  input: { kind: "owner" | "tenant"; contactId: string; pageId: string; leaseId?: string; targetId?: string; roomContact?: {name:string;phone:string;email:string}; rotate?: boolean; signing?: boolean },
   requestOrigin: string,
 ) {
   session = await guardEffectiveSession(session, "leases.edit");
   assertStaff(session, ["admin", "manager"], "leases.edit");
-  if (!input.contactId || !input.pageId) throw new FlowError("errors.required");
-  if (input.kind === "tenant" && !input.leaseId) throw new FlowError("errors.required");
+  const roomTarget = input.kind === "tenant" && !input.leaseId && input.targetId !== undefined;
+  if ((!input.contactId && !(roomTarget && input.roomContact)) || !input.pageId) throw new FlowError("errors.required");
+  if (input.kind === "tenant" && !input.leaseId && !roomTarget) throw new FlowError("errors.required");
+  if (roomTarget) {
+    // Missing/failed flag lookup returns the old no-lease error, without
+    // reading a contact or target or entering a write transaction.
+    const enabled = await query<{enabled:boolean}>(`SELECT ${roomInviteFlagSql("$1::uuid")} AS enabled`,[session.orgId])
+      .then(result=>result.rows[0]?.enabled===true,()=>false);
+    if (!enabled) throw new FlowError("errors.required");
+  }
   // Reject before any lock or revoke. A stale page must not touch another contact.
   if (input.kind === "owner" && !sameId(input.pageId, input.contactId)) throw new FlowError("errors.portalMismatch");
-  if (input.kind === "tenant" && !sameId(input.pageId, input.leaseId || "")) throw new FlowError("errors.portalMismatch");
+  if (input.kind === "tenant" && !roomTarget && !sameId(input.pageId, input.leaseId || "")) throw new FlowError("errors.portalMismatch");
   const issued = await tx(
     session.userId,
     async (client) => withEffectiveAuthority(client, session, "leases.edit", async () => {
@@ -340,15 +353,44 @@ export async function issuePortalInvite(
         // Opening a link still runs the purge.
         await client.query(`SET LOCAL lock_timeout = '1s'`);
         await client.query(`SET LOCAL statement_timeout = '2s'`);
-        await lockPortalContact(client, input.contactId);
+        let target: Awaited<ReturnType<typeof lockFreshLeaseTarget>> | null = null;
+        if (roomTarget) {
+          if (!await withServiceRole(client,()=>lockRoomInviteFlagOn(client,session.orgId),"authenticated")) throw new FlowError("errors.required");
+          if (typeof input.targetId !== "string" || !sameId(input.pageId, input.targetId)) throw new FlowError("errors.portalMismatch");
+          // Same initial advisory/ancestry order as createLease; serialize vacancy with fresh creates.
+          await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`lease:${input.targetId}`]);
+          await assertCurrentArchiveCaller(client, session);
+          await admitFreshLeaseAncestry(client, session.orgId, input.targetId);
+          target = await lockFreshLeaseTarget(client, session.orgId, input.targetId);
+          const occupied = await maybe<{ id: string }>(client,
+            `SELECT id FROM leases WHERE org_id=$1 AND status NOT IN ('ended','terminated','cancelled')
+              AND (target_room_id=$2 OR target_unit_id=$3 OR ($4='whole_unit' AND unit_id=$3)) LIMIT 1`,
+            [session.orgId, target.kind === "room" ? target.id : null, target.unit_id, target.kind]);
+          if (occupied) throw new FlowError("errors.portalMismatch");
+          await assertCurrentArchiveCaller(client, session);
+        }
+        let contactId = input.contactId;
+        if (target && !contactId && input.roomContact) {
+          const {name,phone,email} = input.roomContact;
+          const contactName = typeof name === "string" ? name.trim() : "";
+          const contactPhone = typeof phone === "string" ? normalizePhone(phone) : null;
+          const contactEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+          if (!contactName || !contactPhone) throw new FlowError("errors.required");
+          if (contactEmail && (!contactEmail.includes("@") || mintedLoginEmail(contactEmail))) throw new FlowError("errors.email");
+          if (contactEmail && await maybe(client,`SELECT id FROM contacts WHERE org_id=$1 AND is_tenant
+            AND archived_at IS NULL AND email=$2 LIMIT 1`,[session.orgId,contactEmail])) throw new FlowError("errors.tenantExists");
+          contactId = (await one<{id:string}>(client,`INSERT INTO contacts(org_id,is_tenant,display_name,email,phone_e164,locale,preferred_channel)
+            VALUES($1,true,$2,$3,$4,$5,'line') RETURNING id`,[session.orgId,contactName,contactEmail||null,contactPhone,session.locale])).id;
+        }
+        await lockPortalContact(client, contactId);
         // Lock even expired pending rows: rotation revokes those too.
-        const lockedPending = await maybe<{ id: string; email: string | null; kind: string; lease_id: string | null; live: boolean }>(
+        const lockedPending = await maybe<{ id: string; email: string | null; kind: string; lease_id: string | null; target_room_id?: string | null; target_unit_id?: string | null; live: boolean }>(
           client,
-          `SELECT id::text, email::text AS email, kind::text, lease_id::text AS lease_id, expires_at > now() AS live
+          `SELECT id::text, email::text AS email, kind::text, lease_id::text AS lease_id${target ? ", target_room_id::text, target_unit_id::text" : ""}, expires_at > now() AS live
              FROM invitations
             WHERE org_id = $1 AND contact_id = $2 AND status = 'pending'
               AND kind IN ('owner', 'tenant') FOR UPDATE`,
-          [session.orgId, input.contactId],
+          [session.orgId, contactId],
         );
         const pending = lockedPending?.live ? lockedPending : null;
         const contact = await maybe<ContactLogin>(
@@ -358,15 +400,15 @@ export async function issuePortalInvite(
              FROM contacts
             WHERE id = $1 AND org_id = $2 AND archived_at IS NULL
             FOR NO KEY UPDATE`,
-          [input.contactId, session.orgId],
+          [contactId, session.orgId],
         );
         if (!contact) throw new FlowError("errors.notFound");
-        if (!sameId(contact.id, input.contactId)) throw new FlowError("errors.portalMismatch");
+        if (!sameId(contact.id, contactId)) throw new FlowError("errors.portalMismatch");
         if (input.kind === "owner" && (!contact.is_owner || !sameId(contact.id, input.pageId))) {
           throw new FlowError("errors.portalMismatch");
         }
         if (input.kind === "tenant" && !contact.is_tenant) throw new FlowError("errors.notFound");
-        if (input.kind === "tenant") {
+        if (input.kind === "tenant" && !target) {
           // #324: primary remains eligible; co-tenant requires its own strict opt-in.
           // The authenticated party lock remains under RLS. Only the known
           // organization's boolean opt-in lock uses the existing bounded service-role
@@ -382,8 +424,14 @@ export async function issuePortalInvite(
         // A ready login with no live invite has already accepted. A pending invite,
         // including one stored before the secret table existed, can still be copied.
         if (login?.ready && !pending) return { activated: true as const, contactId: contact.id };
+        // AC5: before hand-over, an unrelated lease/owner card cannot rotate a room invitation.
+        if (!target && pending?.kind === "tenant" && pending.lease_id === null) throw new FlowError("errors.portalRenew");
+        if (target && pending && (pending.kind !== "tenant" || !sameId(pending.target_room_id ?? pending.target_unit_id ?? "", target.id)))
+          throw new FlowError("errors.portalRenew");
         if (!input.rotate && pending) {
-          const sameLease = input.kind === "owner" || sameId(pending.lease_id || "", input.leaseId || "");
+          const sameLease = target
+            ? sameId(pending.target_room_id ?? pending.target_unit_id ?? "", target.id)
+            : input.kind === "owner" || sameId(pending.lease_id || "", input.leaseId || "");
           if (pending.kind !== input.kind || !sameLease) throw new FlowError("errors.portalRenew");
           const token = await readPortalToken(client, pending.id);
           if (token) {
@@ -413,9 +461,9 @@ export async function issuePortalInvite(
         const row = await one<{ id: string }>(
           client,
           `INSERT INTO invitations (
-             org_id, kind, contact_id, lease_id, email, phone_e164, code_hash, status, expires_at, invited_by
+             org_id, kind, contact_id, lease_id, email, phone_e164, code_hash, status, expires_at, invited_by${target ? ", target_room_id, target_unit_id" : ""}
            ) VALUES (
-             $1, $2::invitation_kind, $3, $4, $5, $6, $7, 'pending', now() + make_interval(days => $8), $9
+             $1, $2::invitation_kind, $3, $4, $5, $6, $7, 'pending', now() + make_interval(days => $8), $9${target ? ", $10, $11" : ""}
            ) RETURNING id::text`,
           [
             session.orgId,
@@ -427,6 +475,7 @@ export async function issuePortalInvite(
             hashInviteToken(token),
             PORTAL_INVITE_DAYS,
             session.userId,
+            ...(target ? [target.kind === "room" ? target.id : null, target.kind === "whole_unit" ? target.id : null] : []),
           ],
         );
         await savePortalInviteSecret(client, row.id, token);
@@ -455,6 +504,7 @@ export async function issuePortalInvite(
       contactId: issued.contactId,
       invitationId: issued.invitationId,
       ...(input.leaseId ? { leaseId: input.leaseId } : {}),
+      ...(roomTarget ? { targetId: input.targetId, email: maskInviteEmail(issued.email) } : {}),
     });
   }
   return {

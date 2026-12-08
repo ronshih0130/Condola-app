@@ -55,6 +55,7 @@ export type ActionState = {
   vars?: Record<string, string>;
   propertyId?: string;
   leaseHref?: string;
+  signing?: import("./esign/create-signing-state").CreateSigningResult;
 };
 
 const EMPTY_ACTION: ActionState = { error: "" };
@@ -237,10 +238,12 @@ export async function actionCreateLease(prev: ActionState = EMPTY_ACTION, formDa
     const notice = new URLSearchParams();
     if (created.utilityKept) notice.set("utility", "kept");
     if (created.billKept) notice.set("bill", "kept");
+    const signing = "signing" in created ? created.signing : undefined;
+    if (signing) notice.set("signing", signing.state);
     const extra = notice.toString();
     revalidatePath("/m/leases");
     revalidatePath(`/m/leases/${created.leaseId}`);
-    return { error: "", leaseHref: `/m/leases/${created.leaseId}?created=1${extra ? `&${extra}` : ""}` };
+    return { error: "", leaseHref: `/m/leases/${created.leaseId}?created=1${extra ? `&${extra}` : ""}`, ...(signing ? {signing} : {}) };
   } catch (error) {
     return actionError(error, "errors.leaseFailed");
   }
