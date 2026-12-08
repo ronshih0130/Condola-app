@@ -80,6 +80,7 @@ export function lineEntryPanel(config: PortalBootstrap, locale: Locale) {
 }
 export async function resolveLiffEntry(input: { selectors: LiffSelectors; admission: EntryAdmission; proof: BrowserProof; idToken?: string; sessionToken?: string; recovered?: boolean }) {
  if (input.recovered && input.selectors.kind !== "flow") rejectLine(403, "csrf");
+ if (input.selectors.kind === "handoff") rejectLine(400, "invalid_request");
  let selectors = input.selectors, selected: Awaited<ReturnType<typeof resolveBoundLineEntry>> = null;
  if (selectors.kind === "bare" || selectors.kind === "persona") {
   selected = await resolveBoundLineEntry(input.admission, input.idToken ?? "", input.sessionToken, undefined, selectors.kind === "persona" ? selectors.portal : undefined);
@@ -170,6 +171,7 @@ export function createUnifiedLiffHandlers(deps: { admission?: typeof unifiedEntr
    if (Object.keys(b).some(key => !["query", "csrf", "idToken", "alias"].includes(key))) rejectLine(400, "invalid_request");
    if (b.alias !== undefined && !["tenant", "owner", "vendor"].includes(b.alias)) rejectLine(400, "invalid_request");
    const selectors = parseLiffSelectors(b.query ?? "", b.alias as LinePersona | undefined);
+   if (selectors.kind === "handoff") rejectLine(400, "invalid_request");
    let proof: BrowserProof, fresh = false, recovered = false;
    try { proof = browserProof(request); } catch {
     if (selectors.kind === "flow") {

@@ -5,7 +5,8 @@ import type { Locale } from "@/i18n";
 
 /** The invitation credential travels only in the same-origin POST body, never in a new URL.
  * The bootstrap fetch sets the browser/CSRF proof cookies; the WEB OAuth redirect to
- * /api/line/login/start then reads them to begin the LINE Login v2.1 authorization flow.
+ * /api/line/login/start reads them on the legacy path. The flagged tenant path
+ * instead navigates to the single-use LIFF handoff URL returned by the server.
  * B-005 S1: the network steps are shared with the 3.0 「用 LINE 加入」 button. It throws on any
  * failure and touches no component state; each caller owns its own busy/failed state. */
 export async function startLineInvite(
@@ -26,8 +27,13 @@ export async function startLineInvite(
  }
  if (!csrf) throw new Error("unavailable");
  const response = await fetch("/api/line/flows", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ purpose: "invite", inviteToken: token, csrf }) });
+  body: JSON.stringify({ purpose: "invite", inviteToken: token, csrf, ...(persona === "tenant" ? { handoff: "true" } : {}) }) });
  const result = await response.json();
+ if (response.ok && typeof result.handoffUrl === "string") {
+  if (!/^https:\/\/liff\.line\.me\/\d{6,20}-[A-Za-z0-9_-]{1,64}\?handoff=[A-Za-z0-9_-]{43}$/.test(result.handoffUrl)) throw new Error("unavailable");
+  window.location.assign(result.handoffUrl);
+  return;
+ }
  if (!response.ok || !/^[\w-]{43}$/.test(result.flow)) throw new Error("unavailable");
  window.location.assign(`/api/line/login/start?flow=${encodeURIComponent(result.flow)}`);
 }

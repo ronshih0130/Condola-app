@@ -2077,7 +2077,7 @@ test('MGT-130 AC6 renewal form never reads linked client fields and OFF/failed a
 
 /** PLT-34-AC4: shared LINE OFF boundary, separate from brand-v3 and selected-portal admission. */
 const ONE_LIFF_ENDPOINTS = [
- ["src/app/(line)/liff/route.ts", "GET"], ["src/app/api/line/entry/route.ts", "POST"],
+ ["src/app/(line)/liff/route.ts", "GET"], ["src/app/api/line/entry/route.ts", "POST"], ["src/app/api/line/handoff/redeem/route.ts", "POST"], // Spec-Change: docs/plt59/fix2-handoff.md
  ["src/app/api/line/switch/route.ts", "GET"], ["src/app/api/line/switch/route.ts", "POST"],
  ["src/app/(line)/t/liff/route.ts", "GET"], ["src/app/(line)/o/liff/route.ts", "GET"], ["src/app/(line)/v/liff/route.ts", "GET"],
 ] as const;
@@ -2085,11 +2085,12 @@ test("PLT-34-AC4 shared/alias OFF and failed lookup precede every input, cookie,
  const { createUnifiedLiffHandlers } = await import("./line/entry");
  const { createLineSwitchHandlers } = await import("./line/switch");
  const { createLegacyLiffAlias } = await import("./line/alias");
+ const { createHandoffRedeemHandler } = await import("./line/invite-handoff-route");
  for (const failed of [false, true]) {
   const gate = async () => { if (failed) throw new Error("flag lookup failed"); return null; };
   const entries = createUnifiedLiffHandlers({ admission: gate, resolve: async () => { throw new Error("business read while OFF"); } });
   const switches = createLineSwitchHandlers({ admission: gate });
-  const handlers = [entries.GET, entries.POST, switches.GET, switches.POST,
+  const handlers = [entries.GET, entries.POST, switches.GET, switches.POST, createHandoffRedeemHandler({ admission: gate }),
    ...(["tenant", "owner", "vendor"] as const).map(persona => createLegacyLiffAlias(persona, { admission: async () => Boolean(await gate()), legacy: async () => { throw new Error("legacy work while OFF"); } }))];
   for (const handler of handlers) {
    const request = new Proxy({}, { get(_target, key) { throw new Error(`OFF read ${String(key)}`); } }) as Request;
@@ -2103,8 +2104,8 @@ test("PLT-34-AC4 new LINE entry handlers and changed aliases are complete in the
  function routes(dir: string) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
    const p = `${dir}/${entry.name}`; if (entry.isDirectory()) routes(p);
-   else if (entry.name === "route.ts" && /unifiedLiffHandlers|lineSwitchHandlers|createLegacyLiffAlias/.test(read(p))) {
-    for (const match of read(p).matchAll(/export const (GET|POST)\s*=\s*(unifiedLiffHandlers|lineSwitchHandlers|createLegacyLiffAlias)/g)) discovered.push(`${p}#${match[1]}`);
+   else if (entry.name === "route.ts" && /unifiedLiffHandlers|lineSwitchHandlers|createLegacyLiffAlias|redeemHandoffHandler/.test(read(p))) {
+    for (const match of read(p).matchAll(/export const (GET|POST)\s*=\s*(unifiedLiffHandlers|lineSwitchHandlers|createLegacyLiffAlias|redeemHandoffHandler)/g)) discovered.push(`${p}#${match[1]}`);
    }
   }
  }
@@ -3055,4 +3056,18 @@ test("MGT-170 C3 electricity registration page renders the deducted status from 
   assert.equal(html.includes("Synthetic board"),status==="approved");
   assert.equal(html.includes('data-testid="synthetic-confirm"'),status==="approved");
  }
+});
+
+test("PLT-59 handoff redeem OFF and failed lookup precede all body, cookie and business access", async () => {
+ const { createHandoffRedeemHandler } = await import("./line/invite-handoff-route");
+ const admission = { scopes: [], channel: { id: "", liff_id: "", login_channel_id: "", login_channel_secret_ref: "", line_provider_id: "" } };
+ for (const failed of [false, true]) {
+  const handler = createHandoffRedeemHandler({ admission: async () => admission, enabled: async () => {
+   if (failed) throw Error("flag lookup"); return false;
+  } });
+  const request = new Proxy({}, { get() { assert.fail("OFF input read"); } }) as Request;
+  const response = await handler(request);
+  assert.equal(response.status, 404); assert.equal(response.headers.get("set-cookie"), null);
+ }
+ assert.match(read("src/app/api/line/handoff/redeem/route.ts"), /export const POST = redeemHandoffHandler/);
 });

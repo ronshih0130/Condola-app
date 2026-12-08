@@ -101,7 +101,7 @@ async function navigationRelay(route: Route, destination: URL, log: Evidence) {
 }
 
 async function installFakes(page: Page, sub: string, mode: () => SdkMode, log: Evidence,
-  onStart: () => Promise<void>) {
+  onStart: () => Promise<void>, legacyStart = true) {
   assertLocalHarness();
   let captured: { destination: URL } | { cause: unknown } | undefined;
   // Every non-local request is denied, including authorize. The synthetic
@@ -110,6 +110,14 @@ async function installFakes(page: Page, sub: string, mode: () => SdkMode, log: E
     if (new URL(route.request().url()).origin === origin) return route.continue();
     log.oauthTrace.push("network fence:blocked nonlocal request");
     return route.abort();
+  }));
+  // Preserve the original OAuth/LIFF transport regression journeys by selecting
+  // the unchanged legacy start contract. The dedicated handoff scenario below
+  // exercises the actual new CTA without modifying its request.
+  if (legacyStart) await page.route("**/api/line/flows", route => withSafeErrors(async () => {
+    const data = route.request().postDataJSON() as Record<string, string>;
+    if (data.purpose === "invite") delete data.handoff;
+    await route.continue({ postData: JSON.stringify(data) });
   }));
   await page.route("**/line-liff-sdk.js", route => withSafeErrors(async () => {
     if (new URL(route.request().url()).origin !== origin) return route.abort();
@@ -611,5 +619,78 @@ test("PLT-59 callback without original browser cookies rejects and creates no id
   } finally {
     try { await finishEvidence(page, dir, log, testStartAfterLine); }
     finally { await fixtureToClose?.db.end(); }
+  }
+}));
+
+test("PLT-59 invite handoff crosses isolated browser contexts and same-subject replay after join reaches home", async ({ page, browser }) => withSafeErrors(async () => {
+  const dir = resolve(evidence, "webkit-cross-browser");
+  const log: Evidence = { mode: "cross-browser", completed: [], bugA: null, probes: [], joinHttp: [], oauthTrace: [], authorizeHits: 0, warmup: warmupReceipt() };
+  const afterLine = readServerLog().length;
+  const sub = "U" + randomBytes(16).toString("hex");
+  const fixture = await seedPlt59();
+  const contexts: Awaited<ReturnType<Browser["newContext"]>>[] = [];
+  async function fresh() {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, serviceWorkers: "block", ignoreHTTPSErrors: true,
+      proxy: { server: "http://127.0.0.1:1", bypass: "127.0.0.1,localhost" } });
+    contexts.push(context);
+    expect((await context.cookies()).length).toBe(0);
+    const target = await context.newPage();
+    await installFakes(target, sub, () => "in-client", log, async () => {}, false);
+    return target;
+  }
+  let captured: URL | undefined;
+  try {
+    await installFakes(page, sub, () => "in-client", log, async () => {}, false);
+    await page.route("https://liff.line.me/**", route => withSafeErrors(async () => {
+      const destination = new URL(route.request().url());
+      if (destination.origin !== "https://liff.line.me" || !/^[\w-]{43}$/.test(destination.searchParams.get("handoff") ?? "")) throw Error("Expected opaque LIFF handoff");
+      captured = new URL("/liff", origin); captured.search = destination.search;
+      await route.fulfill({ status: 200, contentType: "text/html", body: "<p>Local test: LIFF handoff</p>" });
+    }));
+    await page.goto(origin + "/accept/" + fixture.invite);
+    await expect(page.getByTestId("invite-v3-line")).toBeVisible();
+    expect(captured === undefined).toBe(true);
+    await page.getByTestId("invite-v3-line").click({ noWaitAfter: true });
+    await expect.poll(() => !!captured, { message: "capture tapped LIFF navigation (not its URL)" }).toBe(true);
+    log.completed.push("01-invite-context-A");
+    const b = await fresh();
+    await b.goto(captured!.href);
+    const card = b.getByTestId("plt59-line-new");
+    await expect(card).toBeVisible();
+    expect(!new URL(b.url()).searchParams.has("handoff")).toBe(true);
+    const used = (await fixture.db.query(`SELECT f.flow_hash FROM app.plt59_liff_handoffs h JOIN app.b033_line_flows f ON f.id=h.redeemed_flow_id WHERE h.invitation_id=$1`, [fixture.invitationId])).rows[0];
+    expect(!!used?.flow_hash).toBe(true);
+    log.completed.push("02-redeemed-context-B");
+    await shot(b, dir, "02-redeemed-new");
+    // Design ruling: before joining, replay must be expired; after joining, same subject goes home.
+    const c = await fresh();
+    await c.goto(captured!.href);
+    await expect(c.getByTestId("plt59-line-expired")).toBeVisible();
+    expect(!new URL(c.url()).searchParams.has("handoff")).toBe(true);
+    await shot(c, dir, "03-replay-expired");
+    log.completed.push("03-replay-context-C-before-join");
+    const restart = c.locator("#plt59-restart");
+    await expect(restart).toBeVisible();
+    await expect(restart).toBeEnabled();
+    await restart.click();
+    const restarted = c.getByTestId("plt59-line-new");
+    await expect(restarted).toBeVisible();
+    await restarted.getByRole("checkbox").check();
+    await restarted.locator("#line-submit").click();
+    await tenantHome(c, dir, log);
+    expect((await fixture.db.query("SELECT status FROM invitations WHERE id=$1", [fixture.invitationId])).rows[0].status).toBe("accepted");
+    expect((await fixture.db.query("SELECT consumed_at IS NOT NULL AS consumed FROM app.b033_line_flows WHERE flow_hash=$1", [used.flow_hash])).rows[0].consumed).toBe(true);
+    await shot(c, dir, "04-tenant-home");
+    log.completed.push("04-restarted-and-joined-context-C");
+    const d = await fresh();
+    await d.goto(captured!.href);
+    await tenantHome(d, dir, log);
+    log.completed.push("05-same-subject-replay-after-join");
+    expect((await fixture.db.query("SELECT count(*)::int n FROM app.b033_line_flows WHERE invitation_id=$1", [fixture.invitationId])).rows[0].n).toBe(3);
+  } catch (cause) {
+    throw await recordFailure(page, dir, log, "cross-browser-handoff", cause);
+  } finally {
+    try { await finishEvidence(page, dir, log, afterLine); }
+    finally { await Promise.all(contexts.map(context => context.close())); await fixture.db.end(); }
   }
 }));

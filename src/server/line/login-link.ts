@@ -1,6 +1,7 @@
 import { acceptInviteEmailCode, emailCodeViewOn } from "./invite-email-code";
 import { joinCompanyOn, inviteFlowSeconds, inviteJoinBranchOn, lineJoinEnabledOn, mintedWizardJoinOn, type JoinAccount, type JoinView } from "./invite-join";
 import { portalTenantPartyAllowedOn, roomInviteTargetSql, roomInviteTargetAllowedOn } from "../portal-tenant-gate";
+import { lineHandoffBrandOn, mintLiffHandoffOn } from "./invite-handoff";
 import { buildLiffFlowPath, type LiffMode } from "./liff-url";
 import { lineAuthorizationUrl } from "./oauth-authorize";
 import { brandV2Enabled } from "../brand-v2";
@@ -119,10 +120,17 @@ export async function admit(c: Client, scope: string, limit = 30) {
   WHERE b033_line_limits.reset_at<=now() OR b033_line_limits.attempts<$2 RETURNING attempts`, [lineHash(scope), limit]);
  if (!r.rows[0]) rejectLine(429, "rate_limited");
 }
-export async function createLineFlow(input: { purpose: Exclude<LineFlow["kind"], "esign_identity">; inviteToken?: string; orgId?: string; contactId?: string;
- persona?: LinePersona; returnPath?: string; sessionToken?: string; jobToken?: string; vendorMatch?: string }, proof: BrowserProof, entry?: { identityId?: string; showSwitch?: boolean }) {
+type CreateLineFlowInput = { purpose: Exclude<LineFlow["kind"], "esign_identity">; inviteToken?: string; orgId?: string; contactId?: string;
+ persona?: LinePersona; returnPath?: string; sessionToken?: string; jobToken?: string; vendorMatch?: string; handoff?: string };
+type FlowEntry = { identityId?: string; showSwitch?: boolean };
+type CreatedLineFlow = { handoffUrl?: string; joinRecovery: boolean; cookieMaxAge?: number; mode: LiffMode; flow: string; expiresAt: string; persona: LinePersona; liffId: string | null };
+export async function createLineFlow(input: CreateLineFlowInput, proof: BrowserProof, entry?: FlowEntry) {
  if (!["login", "bind", "invite", "unlink"].includes(input.purpose)) rejectLine(404, "not_found");
- return lineTransaction(async c => {
+ return lineTransaction(c => createLineFlowOn(c, input, proof, entry));
+}
+/** Shared transaction body; the pinned invite hash is server-only, never an HTTP field. */
+export async function createLineFlowOn(c: Client, input: CreateLineFlowInput, proof: BrowserProof, entry?: FlowEntry, pinnedInvite?: { id: string; hash: string; orgId: string }): Promise<CreatedLineFlow> {
+  if (!["login", "bind", "invite", "unlink"].includes(input.purpose)) rejectLine(404, "not_found");
   if (!readLineConfig().platformEnabled) rejectLine(404, "not_found");
   let org = input.orgId, contact = input.contactId ?? null, persona = input.persona, invitation: Invite | undefined;
   let job: Awaited<ReturnType<typeof vendorScopeOn>> | undefined;
@@ -137,8 +145,9 @@ export async function createLineFlow(input: { purpose: Exclude<LineFlow["kind"],
    job = await vendorScopeOn(c, hashVendorToken(input.jobToken), org);
   }
   if (input.purpose === "invite") {
-   const hash = hashInviteToken(input.inviteToken ?? "");
+   const hash = pinnedInvite?.hash ?? hashInviteToken(input.inviteToken ?? "");
    invitation = (await c.query<Invite>("SELECT * FROM invitations WHERE code_hash=$1", [hash])).rows[0];
+   if (pinnedInvite && (invitation?.id !== pinnedInvite.id || invitation.org_id !== pinnedInvite.orgId)) rejectLine(404, "not_found");
    if (!invitation || !["tenant", "owner"].includes(invitation.kind)) rejectLine(404, "not_found");
    org = invitation.org_id; contact = invitation.contact_id; persona = invitation.kind;
   }
@@ -180,8 +189,11 @@ export async function createLineFlow(input: { purpose: Exclude<LineFlow["kind"],
    [result.rows[0].id, job.job_id, hashVendorToken(input.jobToken!)]);
   if (ch.mode === "unified") await c.query("UPDATE app.b033_line_flows SET entry_unified=true,entry_identity_id=$2,entry_show_switch=$3 WHERE id=$1",
    [result.rows[0].id, entry?.identityId ?? null, entry?.showSwitch === true]);
-  return { joinRecovery: joinEnabled, ...(joinEnabled ? { cookieMaxAge: ttl } : {}), mode: ch.mode, flow, expiresAt: result.rows[0].expires_at.toISOString(), persona, liffId: ch.liff_id };
- });
+  let handoffUrl: string | undefined;
+  if (input.handoff === "true" && invitation && joinEnabled && ch.mode === "unified" && ch.liff_id && await lineHandoffBrandOn(c, org)) {
+   handoffUrl = await mintLiffHandoffOn(c, { orgId: org, invitationId: invitation.id, flowId: result.rows[0].id, liffId: ch.liff_id });
+  }
+  return { ...(handoffUrl ? { handoffUrl } : {}), joinRecovery: joinEnabled, ...(joinEnabled ? { cookieMaxAge: ttl } : {}), mode: ch.mode, flow, expiresAt: result.rows[0].expires_at.toISOString(), persona, liffId: ch.liff_id };
 }
 export async function admitFlow(handle: string, proof: BrowserProof) {
  return lineTransaction(async c => {

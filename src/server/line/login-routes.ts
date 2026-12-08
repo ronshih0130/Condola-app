@@ -112,6 +112,7 @@ export function createLineHandlers(deps: { resolveSecret?: SecretResolver; excha
    csrfCheck(request, proof, b.csrf);
    const result = await createLineFlow({ ...b, purpose: b.purpose as "login" | "invite" | "bind" | "unlink",
     persona: b.persona as LinePersona, sessionToken: cookie(request, SESSION_COOKIE) }, proof);
+   if (result.handoffUrl) return response({ handoffUrl: result.handoffUrl }, 201);
    const res = response({ flow: result.flow, expiresAt: result.expiresAt, liffUrl: buildLiffFlowPath(result.persona, result.flow, result.mode) }, 201);
    // Recovery is explicitly authorized by the effective flagged tenant-invite decision.
    if (result.joinRecovery && result.cookieMaxAge) { joinRecoveryCookie(res, proof); lineCookie(res, LINE_BROWSER_COOKIE, proof.browser, true, result.cookieMaxAge); lineCookie(res, LINE_CSRF_COOKIE, proof.csrf, false, result.cookieMaxAge); }
