@@ -18,7 +18,7 @@ import { FlowError, mapDbError } from "./errors";
 import { LOCKOUT_LIMIT, lockActive, nextFailure } from "./lockout";
 import { passwordAcceptable } from "./password";
 import { authEmailTaken } from "./portal-login";
-import { portalTenantPartyAllowedOn } from "./portal-tenant-gate";
+import { portalTenantPartyAllowedOn, roomInviteTargetSql, roomInviteTargetAllowedOn } from "./portal-tenant-gate";
 import {
   deletePortalInviteSecret,
   hashInviteToken,
@@ -1310,7 +1310,7 @@ async function acceptPortalInvite(
   recordPortalConsent = false,
   signInOnly = false,
 ) {
-  const pending = await query<{
+  const pendingFor = (roomTarget = false) => query<{
     id: string;
     org_id: string;
     contact_id: string;
@@ -1329,14 +1329,15 @@ async function acceptPortalInvite(
       WHERE i.code_hash = $1 AND i.kind = $2::invitation_kind
         AND i.status = 'pending' AND i.expires_at > now()
         AND c.archived_at IS NULL
-        AND CASE i.kind WHEN 'owner' THEN c.is_owner WHEN 'tenant' THEN c.is_tenant AND EXISTS (
+        AND CASE i.kind WHEN 'owner' THEN c.is_owner WHEN 'tenant' THEN c.is_tenant AND ${roomTarget ? roomInviteTargetSql("i") : `EXISTS (
           SELECT 1 FROM lease_parties lp JOIN organizations o ON o.id=lp.org_id
            WHERE lp.org_id = i.org_id AND lp.contact_id = i.contact_id AND lp.lease_id = i.lease_id
              AND (lp.role='primary' OR (lp.role='co_tenant' AND o.feature_flags->'cotenant_portal_invite'='true'::jsonb))
-        ) ELSE false END`,
+        )`} ELSE false END`,
     [hashInviteToken(token), kind],
   );
-  const row = pending.rows[0];
+  const pending = await pendingFor();
+  const row = pending.rows[0] ?? (kind === "tenant" ? (await pendingFor(true)).rows[0] : undefined);
   if (!row) return { ok: false as const, error: "invalid" as const, kind };
 
   let target = portalShownEmail(row.login_email, row.contact_email);
@@ -1415,7 +1416,9 @@ async function acceptPortalInvite(
           return null;
         }
         if (kind === "tenant") {
-          if (!await portalTenantPartyAllowedOn(client, row.org_id, invite.rows[0].lease_id, row.contact_id, true)) {
+          if (!(invite.rows[0].lease_id
+            ? await portalTenantPartyAllowedOn(client, row.org_id, invite.rows[0].lease_id, row.contact_id, true)
+            : await roomInviteTargetAllowedOn(client,row.org_id,row.id,row.contact_id,true))) {
             await client.query("ROLLBACK");
             return null;
           }

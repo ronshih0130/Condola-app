@@ -350,3 +350,19 @@ test("T-HEAD-VAR (Round 7 batch 4): every drawn headline variant, verbatim", () 
   assert.equal(zh.inProgressSummary, "處理中 {count} 件"); assert.equal(zh.partyManager, "管理方");
   assert.doesNotMatch(render({ ...empty, repairs: repairs([repair("owner", "approve_estimate", { viewerCanAct: false })]) }, { session: { ...session, locale: "en" } }), /\{[a-z]+\}/i);
 });
+
+// Spec-Change: MGT-172 — even if the feature is ON, a restricted staff member
+// keeps their existing Today turns and must not invoke the lease failure reader.
+test("MGT-172 Today staff without leases.edit keeps the same turns when room invite is ON", async () => {
+  const api = readers();
+  const limited: Session = { ...session, role: "manager", customRole: { orgId: session.orgId, userId: session.userId,
+    sessionId: session.sessionId, nativeRole: "manager", assigned: true, keys: ["props.view", "tickets.update", "pay.record"], photos: true, audit: false } };
+  const fixedRepairs = repairs([repair("manager", "dispatch")]);
+  const sources = {...deps([]), repairs: async () => fixedRepairs};
+  const expected = await api.readTodayTurns(limited,sources);
+  const actual = await api.readTodayTurns(limited,{...sources,inviteFailures:async () => assert.fail("no leases.edit")});
+  assert.deepEqual(actual,expected);
+  assert.equal("inviteFailures" in actual,false);
+  assert.equal(actual.repairs?.state,"ready");
+  assert.equal(actual.payments.state,"ready");
+});
