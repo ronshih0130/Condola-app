@@ -28,6 +28,9 @@ function browserInstance(): Promise<BrowserModule> {
   return instancePromise;
 }
 
+/** Preserve the conversion size limit while letting pickers report the approved size error. */
+export class HeicSizeError extends Error {}
+
 /** Called only by the browser upload handler. */
 export async function heicFileToJpeg(file: File): Promise<File> {
   if (typeof window === "undefined" || typeof document === "undefined") {
@@ -46,7 +49,8 @@ export async function heicFileToJpeg(file: File): Promise<File> {
     format: "JPEG",
     quality: 0.9,
   });
-  if (output.byteLength <= 0 || output.byteLength > PHOTO_MAX_BYTES ||
+  if (output.byteLength > PHOTO_MAX_BYTES) throw new HeicSizeError("HEIC conversion exceeds the photo size limit");
+  if (output.byteLength <= 0 ||
       sniffPhotoMime(output.subarray(0, PHOTO_HEADER_BYTES)) !== "image/jpeg") {
     throw new Error("HEIC conversion did not produce an accepted JPEG");
   }
