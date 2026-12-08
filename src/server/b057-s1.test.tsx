@@ -268,7 +268,7 @@ test("/m/leases flag OFF: R3-LIST keeps today's reader for every role and the ou
       "../../../../server/errors": { FlowError, logServerError: () => {} },
       "../../../../server/onboarding-progress": { readSetupStep: async () => ({permissions:[]}) },
       "../../../../lib/empty-cta": { emptyActionAllowed: () => false, emptyPageAction: () => null },
-      "./leases": { LeasesView: ({ ops }: { ops?: boolean }) => <div data-ops={String(ops)} />, leasesHref: () => "/m/leases", leasePanelHref: () => "/m/leases?lease=x" },
+      "./leases": { LeasesView: ({ ops, data }: { ops?: boolean; data: {state:string;list?:{state:string}} }) => <div data-ops={String(ops)} data-state={data.state==="mgt175"?data.list?.state:data.state} />, leasesHref: () => "/m/leases", leasePanelHref: () => "/m/leases?lease=x" },
       "../../../../server/b057-daily-ops-flags": { dailyOpsPanelEnabledForOrg: async () => flag },
       // B-057 S3: the 待補資料 reader runs only with the flag ON; the drawer reader only with ?lease=.
       "./lease-panel": { LeasePanelDrawer: () => <div data-drawer /> },
@@ -280,6 +280,7 @@ test("/m/leases flag OFF: R3-LIST keeps today's reader for every role and the ou
     // Spec-Change: MGT-175-AC3/AC6 — gated list reads its batched facts, not the retired gap lead.
     assert.deepEqual(seen, flag?["mgt175"]:["brandLeases"], `${flag} ${role}`);
     assert.match(html, new RegExp(`data-ops="${flag}"`));
+    assert.match(html, new RegExp(`data-state="${flag && role==="accountant"?"forbidden":"ready"}"`));
   }
 });
 

@@ -27,7 +27,7 @@ export default async function UnitsPage({ searchParams }: { searchParams: Promis
     async function UnitsV3Body() {
       return <Mgt175List kind="units" data={await readMgt175List(session,"units")} locale={session.locale} params={raw} canCreate={can(session,"props.edit")} emptyContent={<ManagementEmptyState session={session} page="UNIT"/>}/>;
     }
-    return <Suspense fallback={<Mgt175ListLoading locale={session.locale}/>}><UnitsV3Body/></Suspense>;
+    return <><link rel="stylesheet" href="/brand/v3/mgt175.css" /><Suspense key={`${(raw as {tab?:string}).tab ?? "all"}:${raw.q ?? ""}:${raw.page ?? ""}`} fallback={<Mgt175ListLoading locale={session.locale}/>}><UnitsV3Body/></Suspense></>;
   }
   const t = makeT(session.locale);
   const result = await searchSpaces(session, raw);

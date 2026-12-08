@@ -72,12 +72,11 @@ function months(o:Options, ids:string, allOpen=false) {
     '0' AS "totalMinor",'0' AS "confirmedMinor",'0' AS "remainingMinor",NULL::text AS "propertyToday",false AS has_pending_report,false AS counted,NULL::text AS "reportId" WHERE false`;
 }
 type Month = {month:string;currency:string;currency_count:number;dueDate:string;totalMinor:string;confirmedMinor:string;remainingMinor:string;propertyToday:string;has_pending_report:boolean;counted:boolean;reportId:string|null};
-function billStatus(bill:Month|null, reports:boolean): MoneyMonthRowStatus|null {
+export function billStatus(bill:Month|null, reports:boolean): MoneyMonthRowStatus|null {
   if (!bill) return null;
   if (bill.currency_count!==1) throw Error("Incomplete list month");
   if (!bill.counted) return "stopped";
-  const status=moneyMonthStatus(bill.totalMinor,bill.confirmedMinor,bill.has_pending_report,bill.dueDate,bill.propertyToday);
-  if (status==="reported" && !reports) return null;
+  const status=moneyMonthStatus(bill.totalMinor,bill.confirmedMinor,reports && bill.has_pending_report,bill.dueDate,bill.propertyToday);
   return status==="partial" ? bill.dueDate===bill.propertyToday ? "due_today":"future" : status;
 }
 
@@ -199,47 +198,65 @@ export async function readMgt175List(session:Session, kind:ListKind, now=new Dat
     assertPerm(session,"props.view");
     if (session.needsSandbox || session.kind!=="staff" || !consentCoversCurrent(session.consent??null)) throw new FlowError("errors.forbidden");
     if (kind==="leases") assertPerm(session,"leases.edit");
-    const manage=can(session,"leases.edit") && ["admin","manager"].includes(session.role??"");
+    const scope=requireOrgScope(session);
+    const manage=can(session,"leases.edit") && ["admin","manager"].includes(session.role??"")
+      && await tx(session.userId,c=>customAuthorityAllowsOn(c,session,"leases.edit"),scope,READ);
+    if (kind==="leases" && !manage) throw new FlowError("errors.forbidden");
     const accountant=session.role==="accountant";
-    const invites=manage && await roomInviteEnabledForOrg(session.orgId);
+    const invites=kind!=="leases" && manage && await roomInviteEnabledForOrg(session.orgId);
     const deliveryOn=invites && await esignAvailableFor(session);
     const financial=kind==="properties" && manage && invites && await custodianSettingsEnabled(session);
     const legacyInvites=kind==="units" && manage && await staffInviteVisible(session);
-    const renewOn=manage && await renewalLane(session.orgId)==="v3";
+    const renewOn=kind!=="tenants" && manage && await renewalLane(session.orgId)==="v3";
     const leaseEnd=await leaseEndEnabledForOrg(session.orgId);
     const tenantReady=kind==="units" && invites && session.locale==="zh-TW" && await tenantOverviewEnabledForOrg(session.orgId);
     const callingCode=kind==="units" && invites ? (await loadOrgCountry(session.orgId)).callingCode:undefined;
     const canConfirm=kind==="leases" && can(session,"pay.record") && await dailyOpsPayConfirmEnabledForOrg(session.orgId);
-    const run=async(c:Client):Promise<ListData>=>{
+    const projection={invites,delivery:deliveryOn,renew:renewOn,financial};
+    const needsSvc=(o:Pick<Options,"invites"|"delivery"|"renew"|"financial">)=>
+      kind==="leases"?o.renew:kind==="tenants"?o.invites||o.delivery:o.invites||o.delivery||o.renew||o.financial;
+    const run=async(c:Client,service:boolean):Promise<ListData|null>=>{
       await c.query("SET LOCAL statement_timeout = '8s'");
       // Service role only for existing gated invite/renewal projections; current
       // membership and effective authorities are checked before any data read.
       await assertCurrentArchiveCaller(c,session);
       const context=(await c.query<{role:string;directory:boolean}>(TENANTS_ADMISSION_SQL,[session.orgId,session.sessionId,session.userId,session.environment,session.liveOrgId])).rows[0];
       if (!context || context.role!==session.role) throw new FlowError("errors.forbidden");
-      if (!await customAuthorityAllowsOn(c,session,"props.view") || (manage && !await customAuthorityAllowsOn(c,session,"leases.edit"))) throw new FlowError("errors.forbidden");
+      if (!await customAuthorityAllowsOn(c,session,"props.view")) throw new FlowError("errors.forbidden");
+      const effectiveManage=manage && await customAuthorityAllowsOn(c,session,"leases.edit");
+      if (kind==="leases" && !effectiveManage) throw new FlowError("errors.forbidden");
+      if (service && !effectiveManage) return null;
       const phone=kind==="tenants" && !accountant && await customAuthorityAllowsOn(c,session,"tenants.contact") && can(session,"tenants.contact");
       const money=kind!=="tenants" && can(session,"stmt.view") && await customAuthorityAllowsOn(c,session,"stmt.view");
-      const roomGate=invites && await roomInviteEnabledOn(c,session.orgId);
+      const roomGate=service && effectiveManage && projection.invites && await roomInviteEnabledOn(c,session.orgId);
       let delivery=deliveryOn && roomGate;
       if(delivery) try {await requireEsignOrganization(c,session,false);} catch(e) {if(e instanceof EsignUnavailable) delivery=false;else throw e;}
       const reports=money && can(session,"pay.record") && await customAuthorityAllowsOn(c,session,"pay.record");
-      const o:Options={reports,financial,legacyInvites,manage,phone,money,invites:roomGate,delivery,renew:renewOn,leaseEnd,directory:context.directory,accountant};
+      const o:Options={reports,financial:roomGate && projection.financial,legacyInvites:effectiveManage && legacyInvites,manage:effectiveManage,phone,money,invites:roomGate,delivery,renew:service && effectiveManage && projection.renew,leaseEnd,directory:context.directory,accountant};
+      // A gate or effective authority may have changed since the metadata probe.
+      // Never execute an ungated list snapshot via the service connection.
+      if (service && !needsSvc(o)) return null;
       // Bind only placeholders actually used by this fixed query.
       const sql=kind==="leases"?leaseFactsSql(o):kind==="tenants"?tenantFactsSql(o):roomFactsSql(o);
       const values=[session.orgId,null,now.toISOString(),session.liveOrgId,session.environment,session.sessionId,brandV2Enabled()];
       // PostgreSQL requires every numbered placeholder to have a type, even if
       // a feature gate omits one. A typed parameter CTE keeps the ABI uniform.
       const statement=`WITH pins AS (SELECT $1::uuid,$2::text,$3::timestamptz,$4::uuid,$5::text,$6::uuid,$7::boolean) SELECT result.*,to_char($3::timestamptz AT TIME ZONE org.timezone,'YYYY-MM') AS list_month FROM (${sql}) result JOIN organizations org ON org.id=$1`;
-      if(renewOn||financial) await c.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)",[session.orgId,session.environment]);
-      const found=(await c.query(statement,values)).rows;
+      if(service) await c.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)",[session.orgId,session.environment]);
+      const found=(await (service
+        ? withEffectiveAuthority(c,session,"leases.edit",()=>c.query(statement,values))
+        : c.query(statement,values))).rows;
       if(found.length>MGT175_LIMIT) throw Error("List exceeds bounded snapshot");
       const rows=kind==="leases"? (found as LeaseFact[]).map(f=>projectLease(f,o)):kind==="tenants"?(found as TenantFact[]).map(f=>projectTenant(f,o)):projectRooms(found as RoomFact[],o,kind,callingCode,tenantReady);
       const month=(found[0]?.list_month as string|undefined)??taipeiDate(now).slice(0,7);
-      return {state:"ready",rows,accountant,phone,money,manage,clickable:session.role!=="maintenance",month,canConfirm:canConfirm && await customAuthorityAllowsOn(c,session,"pay.record")};
+      // Native P-MNT lacks props.view (AC6); clickable also covers a custom props.view grant.
+      return {state:"ready",rows,accountant,phone,money,manage:o.manage,clickable:session.role!=="maintenance",month,canConfirm:canConfirm && await customAuthorityAllowsOn(c,session,"pay.record")};
     };
-    return manage && (invites||renewOn||financial) ? await svc(session.userId,c=>withEffectiveAuthority(c,session,"leases.edit",()=>run(c)),READ)
-      : await tx(session.userId,c=>withEffectiveReadAuthority(c,session,"props.view",()=>run(c)),requireOrgScope(session),READ);
+    if (needsSvc(projection)) {
+      const result=await svc(session.userId,c=>run(c,true),READ);
+      if (result!==null) return result;
+    }
+    return (await tx(session.userId,c=>withEffectiveReadAuthority(c,session,"props.view",()=>run(c,false)),scope,READ))??{state:"unavailable"};
   } catch(error) {
     if(error instanceof FlowError && error.key==="errors.forbidden") return {state:"forbidden"};
     logServerError("mgt175_lists",error);

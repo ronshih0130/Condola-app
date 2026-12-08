@@ -43,12 +43,12 @@ export function summary(kind:ListKind,data:Extract<ListData,{state:"ready"}>,loc
     case "units": return fill(c.units,{n,a:rows.filter(r=>r.room?.leaseStatus==="active").length,k:rows.filter(r=>!r.room?.leaseStatus&&!r.room?.invite).length});
   }
 }
-export function searchRows(kind:ListKind,rows:ListRow[],q:string,accountant:boolean) {
+export function searchRows(kind:ListKind,rows:ListRow[],q:string,accountant:boolean,phone:boolean) {
   const term=q.trim().toLocaleLowerCase();
   if(!term)return rows;
   return rows.filter(r=>{
     const fields=kind==="tenants" && accountant?[r.place,r.search]:
-      [r.name,r.place,r.search,kind==="tenants"?r.phone:undefined,kind==="tenants"?listPhone(r.phone):undefined,kind==="tenants"?listPhone(r.phone)?.replaceAll("-",""):undefined];
+      [r.name,r.place,r.search,kind==="tenants"&&phone?r.phone:undefined,kind==="tenants"&&phone?listPhone(r.phone):undefined,kind==="tenants"&&phone?listPhone(r.phone)?.replaceAll("-",""):undefined];
     return fields.some(f=>f?.toLocaleLowerCase().includes(term));
   });
 }
@@ -89,7 +89,7 @@ function roomActions(row:ListRow,locale:Locale,manage:boolean,instance:string) {
     r.leaseId?<Link href={`/m/leases/${r.leaseId}`}>{t("i_nav_leases")}</Link>:
       !r.leaseStatus && row.turn==="mine"?<Link className="btn o" href={`/m/leases/new?roomId=${encodeURIComponent(r.id)}${r.invite?`&tenantId=${encodeURIComponent(r.invite.contactId)}`:""}`}>{t("s_f426ede")}</Link>:<span>—</span>,
     r.tenantHref?<Link href={r.tenantHref}>{t("s_74f19b0")}</Link>:
-      r.inviteAvailable && row.turn==="mine"?<RoomInviteListAction targetId={r.id} place={r.place} locale={locale} callingCode={r.callingCode} instance={instance}/>:row.legacyInviteHref?<Link className="btn o" href={row.legacyInviteHref}>{staffInviteCopy(locale).text("invite")}</Link>:r.invite?.state==="pending"||r.leaseStatus?<span>{t("s_74f19b0")}</span>:<span>—</span>,
+      r.inviteAvailable && row.turn==="mine"?<RoomInviteListAction targetId={r.id} place={r.place} locale={locale} callingCode={r.callingCode} instance={instance}/>:row.legacyInviteHref && row.turn==="mine"?<Link className="btn o" href={row.legacyInviteHref}>{staffInviteCopy(locale).text("invite")}</Link>:r.invite?.state==="pending"||r.leaseStatus?<span>{t("s_74f19b0")}</span>:<span>—</span>,
   ];
 }
 const fullDate=(value?:string|null)=>listDate(value,value,true);
@@ -116,18 +116,20 @@ export function Mgt175List({kind,data,locale,params,canCreate=false,emptyAction,
     <input type="hidden" name="tab" value={tab}/><button type="submit" className="btn">{t("i_search")}</button>
     {q&&<Link className="btn" href={mgt175Href(kind,{tab})}>{ten.clearSearch}</Link>}
   </form>;
-  if(!ready) return <section className="mgt175-list"><h1 className="sr-only">{title}</h1>
+  if(!ready) return <section className="mgt175-list"><link rel="stylesheet" href="/brand/v3/mgt175.css"/><h1 className="sr-only">{title}</h1>
     {data.state==="forbidden"?<div role="status">{kind==="leases"?<><h2>{l.permission}</h2><p>{l.permissionHint}</p></>:<p>{p.permission}</p>}</div>:
       <>{toolbar}<div role="alert" className="mgt175-empty"><p>{p.failed}</p><Link className="btn pri" href={mgt175Href(kind,{q,tab,page:String(page)})}>{p.retry}</Link></div></>}
   </section>;
-  const searched=searchRows(kind,data.rows,q,data.accountant),counts=listCounts(searched),selected=rowsForTab(searched,tab);
+  const searched=searchRows(kind,data.rows,q,data.accountant,data.phone),counts=listCounts(searched),selected=rowsForTab(searched,tab);
   const lastPage=Math.max(1,Math.ceil(selected.length/50)),safePage=Math.min(page,lastPage),rows=selected.slice((safePage-1)*50,safePage*50);
   const namelink=(row:ListRow,children:React.ReactNode)=>data.clickable?<Link className="v3-wide-row-link" href={href(row)} scroll={kind==="leases"?false:undefined}>{children}</Link>:<>{children}</>;
   const name=(r:ListRow)=><><strong>{displaySampleName(r.name)}</strong>{r.place&&kind!=="tenants"&&<small>{displaySampleName(r.place)}</small>}</>;
   const amount=(v?:string|null,currency?:string)=>v!=null&&currency?moneyLabel(v,currency,locale):"—";
-  const occupancy=(r:ListRow)=>`${r.occupied??0} / ${r.rooms??0}${locale==="zh-TW"?" 間":""}`;
+  const occupancy=(r:ListRow)=>`${r.occupied??0}／${r.rooms??0}${locale==="zh-TW"?" 間":""}`;
   const leaseWord=(r:ListRow)=>r.leaseStatus==="active"?p.active:r.leaseStatus?t(statusKey(r.leaseStatus)):l.empty;
   const confirm=(r:ListRow)=>r.turn==="mine"&&r.status==="reported"&&data.canConfirm&&r.reportId?<Link className="btn o" href={`${moneyHref(r.reportMonth??data.month,"yours")}&confirm=${encodeURIComponent(r.reportId)}`}>{m.confirm}</Link>:null;
+  const mobileConfirm=(r:ListRow)=>{const action=confirm(r);return action?<div className="v3-wide-action">{action}</div>:null;};
+  const mobileRoomActions=(r:ListRow)=>{const actions=roomActions(r,locale,data.manage,"narrow");return actions.length?<div className="mgt175-room-actions v3-wide-action">{actions.map((action,i)=><React.Fragment key={i}>{action}</React.Fragment>)}</div>:null;};
   const columns=kind==="properties"?[c.property,c.occupied,c.status,c.owner]:
     kind==="leases"?[c.tenant,c.status,c.end,...(data.money?[c.rent,c.debt]:[]),"" ]:
     kind==="tenants"?[c.tenant,c.room,...(data.phone?[c.phone]:[]),c.lease,...(!data.accountant?[c.joined]:[])]:
@@ -159,9 +161,9 @@ export function Mgt175List({kind,data,locale,params,canCreate=false,emptyAction,
       <div className="v3-narrow-only">{rows.map(r=><article className="mgt175-mobile-row" key={r.id} data-testid="mgt175-card-row" data-turn={r.turn}>
         <div className="mgt175-first">{namelink(r,name(r))}{!(kind==="tenants"&&data.accountant)&&<Pill row={r} locale={locale}/>}</div>
         {kind==="properties"?<><div>{c.occupied} {occupancy(r)}</div><div>{c.owner} {r.owner??"—"}</div></>:
-          kind==="leases"?<><div>{c.due} {fullDate(r.endDate)}</div>{data.money&&<><div>{c.rent} {amount(r.rent,r.currency)}</div><div className={Number(r.debt)>0?"mgt175-debt":undefined}>{c.debt} {Number(r.debt)>0?amount(r.debt,r.currency):"—"}</div></>}<div className="v3-wide-action">{confirm(r)}</div></>:
+          kind==="leases"?<><div>{c.due} {fullDate(r.endDate)}</div>{data.money&&<><div>{c.rent} {amount(r.rent,r.currency)}</div><div className={Number(r.debt)>0?"mgt175-debt":undefined}>{c.debt} {Number(r.debt)>0?amount(r.debt,r.currency):"—"}</div></>}{mobileConfirm(r)}</>:
           kind==="tenants"?<>{data.phone&&<div className="mgt175-phone">{listPhone(r.phone)??ten.absent}</div>}<div>{r.place??"—"}</div><div>{leaseWord(r)}</div></>:
-          <><div className="mgt175-first"><span>{r.room?.invite?.name??r.room?.personName??"—"}</span>{data.money&&<span>{amount(r.room?.rent?.amount,r.room?.rent?.currency)}</span>}</div><div className="mgt175-room-actions v3-wide-action">{roomActions(r,locale,data.manage,"narrow").map((action,i)=><React.Fragment key={i}>{action}</React.Fragment>)}</div></>}
+          <><div className="mgt175-first"><span>{r.room?.invite?.name??r.room?.personName??"—"}</span>{data.money&&<span>{amount(r.room?.rent?.amount,r.room?.rent?.currency)}</span>}</div>{mobileRoomActions(r)}</>}
       </article>)}</div>
     </ResponsiveList>}
     {lastPage>1&&<nav className="mgt175-pager" aria-label={t("im_page",{p:safePage,n:lastPage})}>
