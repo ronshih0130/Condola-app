@@ -42,6 +42,10 @@ const added = {
     addOnly: true,
     reason: "J3 step 2 S1 / MGT-169-AC6 amended: seed full_bill_v1 OFF, add private append-only RLS electricity registration snapshots and private SQL planner helpers, plus service-only read-only preview gateway. No existing object, grant, policy or data changes; no activation or outbound.",
   },
+  "supabase/migrations/20261218090000_plt59_liff_handoff.sql": {
+    addOnly: false,
+    reason: "PLT-59 fix 2: additive private handoff history, composite invitation FK support and explicit RLS/privileges. No data rewrite, functions, RPC, flag activation or outbound.",
+  },
   "supabase/migrations/20261214090000_plt59_email_code.sql": {
     addOnly: false,
     reason: "PLT-59 PR 2 AC1-AC6: private hash-only challenge/send history table, new constraints and explicit service-only privileges with RLS. No new functions, RPC, backfill, flag activation or production send bypass.",

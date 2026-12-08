@@ -82,8 +82,9 @@ export async function line(f: Fixture) {
         proof,resolve,async()=>jwt(url.searchParams.get("nonce")!),meta,{});
       return 200;
     },
-    run:async(verified=false)=> {
-      try { await acceptLineLink({flow:created.flow,...(verified?{}:{idToken:jwt()}),password,consentTextKey:"line.binding.v1"},proof,resolve,meta,"invite"); return 200; }
+    // portalConsent mirrors the join panel's portal-consent checkbox (PLT-59 PR 3: required when joining without credentials).
+    run:async(verified=false,portalConsent?:"true")=> {
+      try { await acceptLineLink({flow:created.flow,...(verified?{}:{idToken:jwt()}),password,consentTextKey:"line.binding.v1",...(portalConsent?{portalConsent}:{})},proof,resolve,meta,"invite"); return 200; }
       catch(e) { if(e instanceof LineError) return e.status; throw e; }
     }
   };

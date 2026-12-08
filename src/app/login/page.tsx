@@ -1,3 +1,7 @@
+import { lineCardEnabled } from "@/server/line/card-gate";
+import { unifiedEntryAdmission } from "@/server/line/entry";
+import { buildLiffUrl, LIFF_ID } from "@/server/line/liff-url";
+import { lineTenantCopy } from "@/i18n/line-tenant";
 import { cookies } from "next/headers";
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
@@ -23,6 +27,18 @@ export async function generateMetadata(): Promise<Metadata> {
   return { title: { absolute: makeT(prefs.locale)("i_login_title") } };
 }
 
+async function loginLineEntry(locale: Parameters<typeof lineTenantCopy>[0]) {
+  // Fails closed: any flag, DB or configuration error hides the LINE link and leaves Email login working.
+  try {
+    if (!await lineCardEnabled()) return null;
+    const liffId = (await unifiedEntryAdmission())?.channel?.liff_id;
+    if (!liffId || !LIFF_ID.test(liffId)) return null;
+    return <a className="btn block" href={buildLiffUrl({ liffId })} data-testid="login-line-entry">{lineTenantCopy(locale).login}</a>;
+  } catch {
+    return null;
+  }
+}
+
 export default async function LoginPage({
   searchParams,
 }: {
@@ -39,6 +55,10 @@ export default async function LoginPage({
   const jar = await cookies();
   const challenge = params.step === "2fa" || params.step === "enroll" ? await peekChallenge(jar.get(CHALLENGE_COOKIE)?.value ?? "") : null;
   const backup = params.step === "backup" ? backupDisplay(jar.get(BACKUP_COOKIE)?.value) : null;
+  // PLT-59 PR 3 (A1): the live LINE link replaces the demo-only LINE button, so one LINE entry shows at most.
+  // Read only when the Email form renders (after the session redirect and the 2FA/backup steps).
+  const emailForm = !(params.step === "backup" && backup?.clearCookie) && params.step !== "2fa" && params.step !== "enroll";
+  const liveLine = emailForm ? await loginLineEntry(prefs.locale) : null;
   const next = params.next && params.next.startsWith("/") ? params.next : "";
   const errorKey =
     params.error === "locked"
@@ -126,10 +146,11 @@ export default async function LoginPage({
             <button className="btn pri block" type="submit" data-testid="login-submit">
               {t("i_sign_in")}
             </button>
+            {liveLine}
             <p className="small" style={v2 ? { paddingTop: brandV2Tokens.space["sp-3"].value } : undefined}>
               <a href="/forgot">{t("i_forgot")}</a>
             </p>
-            {demoLine && lineLoginEnabled() ? (
+            {!liveLine && demoLine && lineLoginEnabled() ? (
               <div data-demo-line="true">
                 <button className="btn line block" type="submit" formAction={actionLineLogin} formNoValidate data-testid="line-login">
                   LINE Login

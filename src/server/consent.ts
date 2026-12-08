@@ -192,15 +192,18 @@ export async function loadConsentRow(userId: string, service: typeof svc = svc):
   });
 }
 
-export async function persistConsent(userId: string, record: StoredConsent, service: typeof svc = svc) {
-  await service(userId, async (client) => {
-    await client.query(
-      `INSERT INTO public.consents (user_id, accepted_at, terms_version, privacy_version, source)
+/** Shared append-only writer; the LINE join uses the enclosing transaction. */
+export async function appendConsentOn(client: Queryable, userId: string, record: StoredConsent) {
+  await client.query(
+    `INSERT INTO public.consents (user_id, accepted_at, terms_version, privacy_version, source)
        VALUES ($1, $2, $3, $4, $5)
        ON CONFLICT (user_id, accepted_at, terms_version, privacy_version, source) DO NOTHING`,
-      [userId, record.accepted_at, record.terms_version, record.privacy_version, record.source],
-    );
-  });
+    [userId, record.accepted_at, record.terms_version, record.privacy_version, record.source],
+  );
+}
+
+export async function persistConsent(userId: string, record: StoredConsent, service: typeof svc = svc) {
+  await service(userId, async (client) => appendConsentOn(client, userId, record));
   await deliverConsent(userId, record, {
     admin: supabaseAdminAuth(),
     sql: (id, row) => writeConsentSql(id, row),

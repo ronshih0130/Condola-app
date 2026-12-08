@@ -1,0 +1,65 @@
+# PLT-59 fix 2 — cross-browser LIFF handoff
+
+Base: PR #481 stacked head `1114da20`. Implementation and local validation only; Claude owns SQL review, migrated disposable DB suites, WebKit, and opening the PR. No commit, push, install, DB invocation, real provider call, or deployment.
+
+## Design
+
+- Explicit tenant invitation CTA → existing browser/CSRF-admitted flow start → flagged, brand-v3, unified channel only: mint a 32-random-byte opaque handoff and return the shared LIFF URL. The mint flow is consumed and records the original invitation/browser binding; no mint flow handle is returned. Existing response/navigation are unchanged when OFF or outside the supported lane.
+- `app.plt59_liff_handoffs` is private RLS/no policies, DML grants only to service_role. HMAC-SHA256 domain is distinct from email challenges; the code is never stored or audited. Invitation lock serializes the rolling 10/hour budget and voids earlier unused codes. The consumed mint flow holds the same HMAC as an existing-table routing marker (not an ordinary SHA-256 flow handle); this locates only effective org scope before touching the new table, including mixed ON/OFF orgs. The composite invitation FK and source flow ID pin scope.
+- The restored exclusive handoff selector is retained through SDK login via explicit sanitized redirectUri. Checked the pinned vendored `public/line-liff-sdk.js`: its login path copies supplied redirectUri into redirect_uri, and its primary redirect decoder handles liff.state before the secondary URL; VM checks the exact app redirect and POST. This is source/VM evidence, not a real LINE provider run. After SDK login the dedicated same-origin POST verifies LINE and atomically consumes the code; no handoff value enters cookies, panels, storage, audit or messages. The fresh LIFF browser gets existing proof and 15-minute flow recovery cookies. The original shared flow constructor and verifier produce the normal verified invite flow; acceptance, email-code, 2FA, contact, identity, pristine-account and session gates remain unchanged. Address bar is cleaned after redemption.
+- Replays cannot issue a second join flow. The approved expired panel uses a 30-minute DB-clock recovery window after use/expiry. Only explicit restart with the verified subject and proof from the expired render creates a fresh flow and invalidates the prior redeemed flow and pending email challenge. Used codes cannot restart as a different subject. Already-joined same-subject replays enter ordinary scoped tenant login; dead/revoked invitations retain existing dead-link copy.
+- Held for Ron: outside-LINE card and /login LINE CTA. `buildLiffHandoffUrl` in `liff-url.ts` is the seam. No new copy.
+
+## Round 3 edge cases
+
+An invitation that is no longer live must leave an unused handoff untouched. Home requires a recorded successful redeemed flow and the same verified subject, in addition to the existing active tenant checks. Recovery restart is denied with 403 for an in-window mismatched subject or browser/CSRF proof, and returns the dead view after the recovery deadline.
+
+## Differences / source constraints
+
+- Pinned migration inventory ends at `20261215090000_j32_c_deposit.sql` (not 20261216090000): `src/server/lease-rules.test.ts:381–383`. Requested new filename still sorts last. Composite scope needs an additive unique index because `supabase/migrations/20261018120000_schema.sql:237–256` has only the single-column invitation PK. Registry uses `addOnly:false` by precedent for new constraints and explicit privileges (`scripts/write-pr-migrations.mjs:37–44`); SQL itself is additive.
+- Unified channel is required: `src/server/line/login-link.ts:63–73,193` and `src/server/line/entry.ts:24–30`. Legacy channel or brand/flag OFF retains original response. The opt-in CTA request adds a marker, ignored outside the lane.
+- DB wall clock: consumption uses `clock_timestamp()` instead of transaction-start `now()` because the existing transaction has row-lock waits (`login-link.ts:49`); strict TTL is checked at consumption (`invite-handoff.ts:69–70`). The mint TTL uses one statement timestamp.
+- Fresh proof follows `entry.ts:180–186` same-origin JSON boundary; a new cookie jar cannot supply prior CSRF. Recovery additionally pins the verified subject/browser/CSRF hashes before restart, following the proof-bound original `login-link.ts:679–698`. Foreign-subject replay has the expired panel but restart is disabled.
+- Tenant membership is a current tenant contact/lease plus verified linked context, not `org_members.role='tenant'` (staff-only enum at `20261018120000_schema.sql:28`; existing bound-context predicate at `20261128120000_line_one_liff.sql:75–84`). Replay-to-home uses existing LINE login and its required factor (`login-link.ts:395`) rather than issuing a session in redemption.
+- E2E bullet expecting expired **after** joined with the same subject conflicts with the explicit approved used+joined ruling. Context B redeems; context C checks expired **before** joining, presses the real enabled restart control and completes the NEW join; context D checks same-subject home after join (round 3 brief L21–25). The original OAuth/LIFF harness journeys still test their previous start contract by omitting the opt-in marker in test transport only (`e2e/plt59-line-join-webkit.spec.ts:104–122,625–688`). The new cross-context journey does not modify the request. Round 3 keeps the legacy transport rewrite for those regression journeys; the actual CTA request payload and legacy redirect are asserted in the component VM test, and the real flag-OFF server response and zero handoff rows in the disposable DB integration (round 3 brief L37–39).
+- Hub product-map/spec update remains Claude's writable-lane handoff item; the approved app worktree alone is writable. Spec-Change: this document.
+
+## Checks and Claude handoff
+
+`node_modules` was absent in this checkout. A disposable mirror of tracked + new source files used the existing sibling PLT-59 e2e dependency tree (identical package-lock SHA-256); no dependency installation or source-worktree symlink. TypeScript syntax, bootstrap VM smoke, typecheck, and lint run in that mode. Focused unit tests use the Node tsx loader rather than tsx CLI IPC. The first mirror run had six missing-git-history failures; the retry supplied the existing Git directory read-only with optional locks disabled. Final mirror gates: `npx --no-install tsc --noEmit --incremental false` exit 0; `npm run lint` exit 0 (0 errors, 23 warnings in unchanged files); 160/160 focused unit tests across nine files (including source guard and harness isolation) pass; `git diff --check` and JS syntax checks pass. No DB suite or full unit suite run.
+
+Claude: run new migration on the disposable template and review composite scope, routing marker, rollback, lock order, recovery and no-login properties. Run:
+- `src/server/plt59-liff-handoff.integration.test.ts`
+- `src/server/plt59-line-join.integration.test.ts`
+- `src/server/plt59-email-code.integration.test.ts`
+- `src/server/line-one-liff.integration.test.ts`
+- `npm run test:e2e:plt59` (private WebKit runner; code and signing material remain synthetic/in memory; no real provider).
+
+Real LINE SDK/provider behavior and actual DB privileges/transactions remain unverified by Codex. Hub product map, non-author review, hosted CI, release and exact-SHA approvals remain outstanding.
+
+Round 3 local checks: TypeScript exit 0, lint exit 0 (23 existing warnings), focused entry unit file 36/36 PASS. DB and WebKit are unrun here by instruction, including all new concurrency and recovery cases. The dead-invitation regression asserts unchanged handoff state rather than attempting an unauthorized login.
+
+## Round 6 B1 — CoS 12/07
+The flagged tenant ready card bootstraps browser proof and pre-mints once on load via the JSON mutation. Until a strictly validated LIFF URL arrives the CTA is an anchor without an href. A real link tap schedules the existing 1.5s visible-page fallback and does not redirect via JavaScript or submit a form. Visible returns at or after 12 minutes refresh once with fresh proof; concurrent visibility events are coalesced. Refusal disables the anchor and reveals the existing copy-invite-page fallback. The rolling 10/hour invitation budget, 15-minute expiry, prior-code supersession and cross-context bearer redemption are unchanged. Native start and its special null-origin admission are removed. OFF and other lanes retain their previous response and UI.
+
+## Round 7 — CoS 12/07 redeem-side hardening
+
+Mint-side admission remains browser-bound; inside LINE the handoff is a single-use bearer with a 15-minute TTL. Before LINE verification or handoff history access, commit admission using the existing 15-minute fixed-window counters: 10 per HMAC code, 300 per eligible mint org (fallback: selected channel for an unmatched code). Failed business transactions do not undo admission. Admission and business transactions each check effective gates. Rate-limit rejection is the existing 429 error, without a panel or company.
+
+A used handoff belonging to another verified LINE subject, or an expired handoff with recovery already bound to another subject, renders the dead variant without a restart button. Same-subject recovery retains approved R38 copy and restart behavior. On this branch dead still carries company; stacked #489 owns removing it from every dead path and its panel/org query. Spec-Change: CoS 12/07 round 7 (this section).
+
+The client clears the address bar on every redeem response, including a 401 before the existing SDK retry (the in-memory selector supplies the approved login redirect) and terminal errors. Next development request logging suppresses LIFF navigation URLs, including encoded SDK redirect state, and direct handoff query parameters. Worker-platform invocation/access logs must be checked separately by Claude/CoS; app-level suppression does not control those logs.
+
+Logging boundary: `wrangler.jsonc` still enables Workers observability and production Logpush; the deployed ingestion rules/fields are outside the local app audit. The pinned LINE SDK also has a warning that can print the current URL if LIFF's configured endpoint is unrelated to it (its ordinary redirect debug logging is disabled at the bundled WARN level). Confirm correct endpoint configuration and redaction/exclusion of sensitive LIFF URLs in platform logs before release; do not claim an end-to-end no-log guarantee from the local checks.
+
+## Round 8 — re-mint supersession and foreground expiry
+
+Given an enabled tenant handoff anchor, when the page reaches 12 minutes from the mint attempt while visible (or returns visible at or after that age), remove the href synchronously before starting one refresh. Never retain the previous href during a pending mint: server supersession can commit before the response arrives. Only a validated, still-fresh response restores the href; refusal keeps the existing failure/copy fallback. At 15 minutes without a successful refresh the anchor remains disabled. Schedule the next refresh only for a visible, connected page with a usable href; cancel on hide or disconnect, and reschedule on return/reconnect without replaying the load mint. No server budget or copy change. Spec-Change: this section.
+
+## Round 9 — CoS 12/07 final two-tap fallback
+
+Given a visible ready card, before 15 minutes keep the single-flight 12-minute refresh and remove the old href before minting. While any mint is pending the existing href-less, aria-disabled CTA remains busy. If the prior code reaches 15 minutes without a fresh href (including a hidden tab returning after expiry), drop it; once no request is pending, the same CTA is a focusable href-less control. Tap 1 (or Enter/Space) starts one fresh mint, never navigation, using the same JSON mutation and budget. Tap 2 on the validated live anchor is an ordinary link navigation; only that tap starts the existing fallback timer. A tap on stale rendered href during a state change must be canceled, not navigate to a superseded or expired code. A failed mint still shows the existing unavailable and copy-invite-page fallback; after the drop another explicit tap may retry, never an automatic retry. No new copy, visual style, server behavior, or programmatic navigation on this path. Spec-Change: this section supersedes round 8's permanent disabled state at expiry.
+
+## Round 10 — clock-independent handoff age
+
+Measure age conservatively from each mint request using the larger nonnegative elapsed wall-clock and monotonic-clock deltas (fall back to wall time if no monotonic clock is available). Use this age for the foreground refresh, expiry, and late-response rejection. Bound scheduled re-checks to 0–12 minutes even after a clock correction. When a mint initiated by an explicit tap after a drop fails, preserve the retryable href-less state irrespective of subsequent wall-clock changes. The round 9 two-tap, single-flight, native-navigation and existing fallback behavior remains unchanged. Spec-Change: this section.

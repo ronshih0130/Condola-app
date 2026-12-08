@@ -27,7 +27,8 @@ async function mark() {
 }
 /** Statements logged between two markers, normalized; parameters (DETAIL lines) and the allowed fragment removed. */
 function statementsBetween(from: string, to: string, offset: number) {
-  const text = readFileSync(LOG, "utf8").slice(offset);
+  // offset is a byte size (statSync); slice the bytes, not the decoded string (multi-byte seed text shifts it).
+  const text = readFileSync(LOG).subarray(offset).toString("utf8");
   const entries: string[] = [];
   for (const line of text.split("\n")) {
     if (/^\d{4}-\d\d-\d\d /.test(line)) entries.push(line);
@@ -148,10 +149,14 @@ test("Phase B — brand_v3 ON (head): the mounted 3.0 card", async ({ page }) =>
   expect(consent.rows[0].n).toBe("1");
   await page.context().clearCookies();
 
-  // The used link is dead (R10-JOIN-DEAD).
+  // The used link is dead. Spec-Change: 1124b #319 (CEO: expired, revoked or used tokens return state and kind only),
+  // so the page is the generic state page with no organization name instead of the 3.0 R10-JOIN-DEAD card.
   await page.goto(tenantUrl, { waitUntil: "networkidle" });
-  await expect(page.getByTestId("invite-state")).toHaveText(/^此加入連結已失效，請向.+的管理員索取新的連結。$/);
-  await expect(page.locator(".inv-v3 button, .inv-v3 a")).toHaveCount(0);
+  await expect(page.getByTestId("invite-state")).toHaveText("這個連結已失效，請向管理公司索取新的連結");
+  await expect(page.locator(".inv-v3")).toHaveCount(0);
+  const firm = (await db.query<{ name: string }>("SELECT name FROM organizations WHERE id = $1", [fx.org])).rows[0].name;
+  expect(firm.length).toBeGreaterThan(0);
+  await expect(page.locator("body")).not.toContainText(firm);
   await page.screenshot({ path: `${SHOTS}/r10-join-dead-390.png`, fullPage: true });
 
   // Sign-in join never creates an account: an owner without a login gets the password error, invite stays pending.
