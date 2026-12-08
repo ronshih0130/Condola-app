@@ -64,7 +64,7 @@ async function main(out: string) {
 
   stage = "feature flags";
   await query(`UPDATE organizations SET feature_flags=coalesce(feature_flags,'{}'::jsonb)
-      || '{"brand_v2":true,"brand_v3":true,"room_invite_v1":true,"esign":true,"cotenant_portal_invite":true}'::jsonb,
+      || '{"brand_v2":true,"brand_v3":true,"room_invite_v1":true,"esign":true,"cotenant_portal_invite":true,"daily_ops_panel":false}'::jsonb,
       firm_kind='firm' WHERE id=$1`, [ORG_ID]);
   const rollout = await query(`UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text))
     WHERE key='room_invite_v1'`, [ORG_ID]);

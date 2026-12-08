@@ -85,6 +85,7 @@ html[data-brand="v2"][data-brand-v3] .v3-property-menu > a { display:flex; align
 html[data-brand="v2"][data-brand-v3] .v3-property-menu .v3-property-audit { max-width:100%; overflow:auto; }
 html[data-brand="v2"][data-brand-v3] .v3-property-overview-cards { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; align-items:start; }
 html[data-brand="v2"][data-brand-v3] .v3-property-overview-cards[data-three="true"] { grid-template-columns:minmax(0,1fr) minmax(0,1.3fr) minmax(0,1fr); }
+html[data-brand="v2"][data-brand-v3] .v3-property-overview-cards[data-one="true"] { grid-template-columns:minmax(0,1fr); }
 html[data-brand="v2"][data-brand-v3] .v3-property-overview-card { padding:16px; min-width:0; }
 html[data-brand="v2"][data-brand-v3] .v3-property-overview-card h2 { display:flex; align-items:center; gap:8px; margin:0; }
 html[data-brand="v2"][data-brand-v3] .v3-property-overview-card h2 a { margin-inline-start:auto; font-size:inherit; }

@@ -59,6 +59,7 @@ async function checkMorePosition(head: Locator) {
   const more = moreTrigger(head);
   await expect(more).toHaveText("更多");
   await expect(more).toBeVisible();
+  await expect(more).not.toHaveClass(/\bpri\b/);
   const headerBox = await head.boundingBox();
   const titleBox = await head.locator("h1").boundingBox();
   const moreBox = await more.boundingBox();
@@ -76,7 +77,27 @@ async function checkCommon(page: Page, property: Locator, width: number) {
   for (const label of ["物件資料", "屋主", "地址", "出租方式", "分房出租", "物件設定", "金流設定"]) {
     await expect(property.getByText(label, { exact: true }).first()).toBeVisible();
   }
+  const cards=property.locator(".v3-property-overview-card");
+  const headings=await cards.locator("h2").allTextContents();
+  const expected=headings.length===3?["待補資料","物件資料","物件設定"]:["物件資料","物件設定"];
+  expect(headings.map(h=>h.replace(/\s+\d+|修改/g,"").trim())).toEqual(expected);
+  const boxes=await Promise.all((await cards.all()).map(card=>card.boundingBox()));
+  expect(boxes.every(Boolean)).toBe(true);
+  for(let i=1;i<boxes.length;i++){
+    const a=boxes[i-1]!, b=boxes[i]!;
+    if(width===390){expect(b.y).toBeGreaterThanOrEqual(a.y+a.height-1);expect(Math.abs(b.x-a.x)).toBeLessThanOrEqual(1);}
+    else {expect(Math.abs(b.y-a.y)).toBeLessThanOrEqual(1);expect(b.x).toBeGreaterThanOrEqual(a.x+a.width-1);}
+  }
+  const head=property.locator(".v3-property-overview-head");
+  const title=await head.locator("h1").boundingBox(), address=await head.locator(".v3-property-address").boundingBox(), summary=await head.locator(".v3-property-summary").boundingBox();
+  expect(title && address && summary).toBeTruthy();
+  expect(address!.y).toBeGreaterThanOrEqual(title!.y+title!.height-1);
+  expect(summary!.y).toBeGreaterThanOrEqual(address!.y+address!.height-1);
+  await expect(head.locator(".btn.pri")).toHaveCount(0);
   if (width === 390) {
+    for(const count of await head.locator(".v3-property-rent-count").all()){
+      expect(await count.evaluate(el=>{const r=document.createRange();r.selectNodeContents(el);return getComputedStyle(el).whiteSpace==="nowrap" && r.getClientRects().length===1;})).toBe(true);
+    }
     const fits = await page.evaluate(() => !!document.scrollingElement && document.scrollingElement.scrollWidth <= innerWidth);
     expect(fits, "390px property page must not overflow horizontally").toBe(true);
   }
@@ -120,6 +141,8 @@ for (const width of [390, 1280]) {
     await checkMixed(head, rows, property);
     await expect(rows.locator(".v3-property-group")).toHaveCount(0);
     await expect(property.getByTestId("edit-property")).toHaveText("修改");
+    await expect(property.getByTestId("meter-serial")).toBeVisible();
+    await expect(property.locator('input[type="checkbox"][name="canView"]')).toBeVisible();
   });
 
   test(`R41-PROP-ALLOK (prop-1) two 戶 at ${width}`, async ({ page }, info) => {
@@ -173,26 +196,30 @@ for (const width of [390, 1280]) {
     await expect(menu.getByRole("button", { name: "封存", exact: true })).toBeVisible();
     await expect(menu.getByText("看紀錄", { exact: true })).toBeVisible();
     await expect(menu.getByRole("link", { name: "修繕紀錄", exact: true })).toBeVisible();
+    await menu.getByText("看紀錄", { exact: true }).click();
+    await expect(menu.locator(".v3-property-history")).toHaveAttribute("open","");
+    await expect(menu.getByTestId("audit-history")).toBeVisible();
   });
 
   test(`R41-PROP-MORE accountant at ${width}`, async ({ page }, info) => {
     const { property, head } = await openProperty(page, width, "MGT173_PROPERTY_ID", true);
     const more = moreTrigger(head);
-    // Current build may omit the menu entirely when no actions are admitted.
-    // Capture that actual state as evidence; never broaden the role to open it.
-    if (await more.isVisible()) {
-      await more.click();
-      await expect(head.locator(".v3-property-menu")).toBeVisible();
-      await checkMorePosition(head);
-    }
+    // Spec-Change: MGT-173 AC7 — fixture has repairs; native accountants
+    // can read the legacy tickets list, but cannot update tickets or view audit.
+    await expect(more).toBeVisible();
+    await more.click();
+    await expect(head.locator(".v3-property-menu").getByRole("link",{name:"修繕紀錄"})).toHaveAttribute("href",`/m/tickets?property=${fixture("MGT173_PROPERTY_ID")}`);
+    await expect(head.getByText("看紀錄",{exact:true})).toHaveCount(0);
+    await checkMorePosition(head);
     await capture(page, info, "prop-3-accountant", width);
     await checkCommon(page, property, width);
     await expect(head.getByText("封存", { exact: true })).toHaveCount(0);
     await expect(property.getByTestId("edit-property")).toHaveCount(0);
     await expect(property.getByTestId("mgt172-lease-create")).toHaveCount(0);
     await expect(property.getByTestId("mgt172-room-invite-open")).toHaveCount(0);
-    // R41-PROP-MORE shows the accountant a menu without 封存, but 看紀錄 is admin-only (AuditHistory) and AC9 adds no
-    // capability, so with no repair records the accountant has no admitted item and 更多 is hidden. Reported in the PR body.
-    await expect(more).toHaveCount(0);
+    await expect(head.locator(".v3-property-menu").getByRole("link")).toHaveCount(1);
+    await head.locator(".v3-property-menu").getByRole("link",{name:"修繕紀錄"}).click();
+    await expect(page.getByTestId("repair-property-filter")).toBeVisible();
+    await expect(page.getByTestId("repair-filter-property")).toHaveValue(fixture("MGT173_PROPERTY_ID"));
   });
 }

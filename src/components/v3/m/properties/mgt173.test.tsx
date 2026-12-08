@@ -2,7 +2,7 @@ import React from "react";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { PropertyView } from "./property";
 import { propertyRoomState, propertyTotals, type PropertyRoomFacts } from "../../../../server/b3-property-rules";
@@ -12,6 +12,7 @@ import type { LegacyPropertyControls } from "./legacy-controls";
 import type { Mgt172Rooms } from "./room-rows";
 import { Mgt172RoomRows } from "./room-rows";
 import { readPropertyOverview } from "./overview-data";
+import { can, noPermHref } from "../../../../server/perms";
 import type { RenewalResult } from "../../../../server/b071-renewal";
 
 const row = (id:string, overrides:Partial<PropertyRoomFacts>={}) => propertyRoomState({
@@ -67,6 +68,9 @@ test("MGT-173 AC1: priority, dates then row order, tone and target presence",()=
   // Spec-Change: MGT-174-AC1 / R42-TEN: joined room now has an actual tenant destination.
   const joined={...projection([], [row("G",{leaseStatus:null})]),manage:true};
   joined.rows[0].invite={state:"joined",name:"Tenant",contactId:"t",joinedAt:"2026-12-01"};
+  // Spec-Change: MGT-173 AC1 — the joined tenant page exists and is the row target.
+  assert.ok(existsSync("src/app/m/tenants/[id]/page.tsx"));
+  joined.rows[0].tenantHref="/m/tenants/t";
   assert.deepEqual(propertyUrgency(rows,joined,[],0),{kind:"joined",roomId:"G",date:"2026-12-01",href:"/m/tenants/t",label:"G",tone:"warn"});
   assert.match(render(rows,joined),/data-tone="warn"><a href="\/m\/tenants\/t">G<\/a> 的租客已加入，尚未建立租約。/);
 });
@@ -145,46 +149,148 @@ test("MGT-173 AC7: repair-history entry is conditional and goes to the existing 
   assert.doesNotMatch(noRepair,/修繕紀錄/);
 });
 
-test("MGT-173 AC1: renewal within 60 days, recorded intent exclusion, failed invite link verified against actual card",async()=>{
-  const source=[
-    row("A",{leaseId:"lease-A",endDate:"2027-02-06",renewalStatus:"none"}),
-    row("B",{leaseId:"lease-B",endDate:"2027-02-07",renewalStatus:"none"}),
-    row("C",{leaseId:"lease-C",endDate:"2026-12-20",renewalStatus:"none"}),
-    row("D",{leaseId:"lease-D",endDate:"2026-12-07",renewalStatus:"none"}),
-  ];
-  const ready={state:"ready" as const,id:"p",name:"P",archived:false,canInvite:true,rows:source,...propertyTotals(source)};
+test("MGT-173 AC1: line-2 text, tone and existing targets",()=>{
+  assert.match(render(rows,projection(["reported"])),/data-tone="warn"><a href="\/m\/leases\/lease-A">A<\/a> 的租客已回報 12 月租金，待你確認。<\/p>/);
+  assert.match(render(rows,projection([]),{urgencyFacts:[{kind:"inviteFailed",roomId:"A",href:"/m/leases/lease-A#tenant-invite"}]}),/data-tone="danger"><a href="\/m\/leases\/lease-A#tenant-invite">A<\/a> 的邀請寄送失敗。<\/p>/);
+  const joined=projection([]);
+  joined.rows[6].invite={state:"joined",contactId:"t",name:"Tenant",joinedAt:"2026-12-08"};
+  joined.rows[6].tenantHref="/m/tenants/t";
+  assert.match(render(rows,joined),/data-tone="warn"><a href="\/m\/tenants\/t">G<\/a> 的租客已加入，尚未建立租約。<\/p>/);
+  assert.match(render(rows,projection([]),{urgencyFacts:[{kind:"renewal",roomId:"A",date:"2027-01-02",href:"/m/leases/lease-A/renewal"}]}),/data-tone="warn"><a href="\/m\/leases\/lease-A\/renewal">A<\/a> 的租約 2027-01-02 到期。<\/p>/);
+});
+test("MGT-173 AC1/3/4/5: whole-unit rent counts, address target, owner and settings layout",()=>{
+  const source=[row("3F",{kind:"whole_unit",addressReady:false,propertyAddressReady:false}),row("5F",{kind:"whole_unit"})];
+  const html=render(source,projection(["paid","overdue"],source),{}, {detail:{...detail,property:{...detail.property,rental_mode:"whole_unit"}}});
+  assert.match(html,/出租 2／2 間。12 月租金：<span[^>]*>已繳 1 間<\/span>，<span[^>]*>逾期未繳 1 間<\/span>。/);
+  assert.match(html,/整層出租/);
+  assert.match(html,/data-three="true"/);
+  const missing=html.match(/id="property-missing"[\s\S]*?<\/section>/)![0];
+  assert.match(missing,/href="\/m\/properties\/p\/edit">補地址／樓層<\/a>/);
+  assert.doesNotMatch(missing,/已完成|待確認/);
+  assert.match(html,/href="\/m\/owners\/owner">陳美華<\/a>/);
+  assert.match(html,/data-testid="edit-property" href="\/m\/properties\/p\/edit"|href="\/m\/properties\/p\/edit" data-testid="edit-property"/);
+  const absent=render(source,projection([],source),{settingsLinks:[]},{detail:{...detail,owner:null}});
+  assert.match(absent,/屋主<\/dt><dd>—<\/dd>/);
+  assert.match(absent,/data-three="false" data-one="false"/);
+  assert.doesNotMatch(absent,/data-testid="property-settings"|物件設定/);
+  assert.match(render(rows,projection([]),{settingsLinks:[]}),/data-three="false" data-one="true"/);
+});
+test("MGT-173 AC7 accountant repair link follows legacy read permission, never edit or audit",()=>{
+  const accountant={...session,role:"accountant" as const};
+  assert.equal(can(accountant,"tickets.update"),false);
+  assert.equal(noPermHref("/m/tickets",accountant),null);
+  const repair={id:"ticket",number:"12",title:"Repair",status:"completed",place:"A",vendor_name:null,scheduled_on:null,completed_on:null,final_cost:null,currency:null};
+  for(const repairs of [[],[repair]]) {
+    const html=render(rows,projection([]),{}, {session:accountant,detail:{...detail,repairs}});
+    assert.equal(html.includes("v3-property-more"),repairs.length>0);
+    assert.equal(html.includes('href="/m/tickets?property=p"'),repairs.length>0);
+    assert.doesNotMatch(html,/封存|看紀錄|data-testid="edit-property"/);
+  }
+  assert.doesNotMatch(render(rows,projection([]),{repairHistoryAllowed:false},{session:accountant,detail:{...detail,repairs:[repair]}}),/v3-property-more/);
+});
+test("MGT-173 AC2: two units retain byte-identical MGT-172 rows apart from group headings",()=>{
+  const source=[row("A"),row("B",{unitId:"u2",unitLabel:"5F"})];
+  for(const manage of [true,false]) for(const money of [true,false]){
+    const p={...projection(["paid","overdue"],source),manage,money};
+    const html=render(source,p);
+    assert.ok(html.replace(/<p class="v3-property-group">[^<]*<\/p>/g,"").includes(renderToStaticMarkup(<Mgt172RoomRows data={p} locale="zh-TW"/>)));
+  }
+});
+const now=new Date("2026-12-07T18:00:00Z");
+const renewRows=[
+  row("A",{leaseId:"lease-A",endDate:"2027-02-06",renewalStatus:"none"}),
+  row("B",{leaseId:"lease-B",endDate:"2027-02-07",renewalStatus:"none"}),
+  row("C",{leaseId:"lease-C",endDate:"2026-12-20",renewalStatus:"none"}),
+  row("D",{leaseId:"lease-D",endDate:"2026-12-07",renewalStatus:"none"}),
+];
+const ready=(source=renewRows)=>({state:"ready" as const,id:"p",name:"P",archived:false,canInvite:true,rows:source,...propertyTotals(source)});
+const readyRenewal={status:"ready",mutable:true,intentRevision:0,noticeRevision:0,owners:[{revision:0,choice:"undecided"}]} as unknown as RenewalResult;
+type Deps=NonNullable<Parameters<typeof readPropertyOverview>[4]>;
+const defaultDeps:Deps={
+  readCustodian:async()=>({status:"ok",resolved:null}),renewalLane:async()=>"v3",
+  readRenewal:async()=>readyRenewal,readInviteFailureTurns:async()=>({state:"ready",rows:[]}),leaseInviteCardsV3:async()=>[],
+};
+const failure={invitationId:"invite",leaseId:"lease-C",name:"T",failedAt:"2026-12-08T10:00:00Z",kind:"invite_send_failed" as const};
+const rejected={contactId:"tenant",name:"T",role:"primary" as const,data:{state:"pending" as const,inviteId:"invite",sentAt:"2026-12-08",to:"",channel:"email" as const,resend:null,delivery:"rejected" as const}};
+test("MGT-173 AC1: priority avoids lower reads, only winning failure card read, card identity and delivery verified",async()=>{
+  const p={...projection([],renewRows),manage:true};
+  let cardReads=0;
+  const deps:Deps={...defaultDeps,renewalLane:async()=>assert.fail("lower renewal read"),
+    readInviteFailureTurns:async(_s,id)=>{assert.equal(id,"p");return {state:"ready",rows:[failure,{...failure,invitationId:"later",failedAt:"2026-12-09"}]};},
+    leaseInviteCardsV3:async()=>{cardReads++;return [rejected];}};
+  for(const status of ["overdue","reported"] as const){
+    const result=await readPropertyOverview(session,ready(),{...projection([status],renewRows),manage:true},true,
+      {...deps,readInviteFailureTurns:async()=>assert.fail("lower invite read")},now);
+    assert.deepEqual(result,{urgencyFacts:[],moneyMissing:true});
+  }
+  const result=await readPropertyOverview(session,ready(),p,false,deps,now);
+  assert.equal(cardReads,1);
+  assert.deepEqual(result.urgencyFacts,[{kind:"inviteFailed",roomId:"C",date:failure.failedAt,href:"/m/leases/lease-C#tenant-invite"}]);
+  // The server calls successful delivery "accepted"; also guard against stale/foreign card states.
+  for(const cards of [[],[{...rejected,data:{...rejected.data,delivery:"sent"}}] as unknown as Awaited<ReturnType<Deps["leaseInviteCardsV3"]>>, [{...rejected,data:{...rejected.data,delivery:"accepted" as const}}],
+    [{...rejected,data:{...rejected.data,state:"accepted" as const}}] as unknown as Awaited<ReturnType<Deps["leaseInviteCardsV3"]>>,
+    [{...rejected,data:{...rejected.data,inviteId:"different"}}], [{...rejected,data:{...rejected.data,inviteId:"different"}},rejected]]){
+    const next=await readPropertyOverview(session,ready(),p,false,{...deps,leaseInviteCardsV3:async()=>cards},now);
+    assert.equal(next.urgencyFacts[0].href,cards?.length===2?"/m/leases/lease-C#tenant-invite":undefined);
+  }
+});
+test("MGT-173 AC1 room-level failure belongs only to exact pending invite, unlinked before lease",async()=>{
+  const source=[row("A",{leaseStatus:null}),row("B",{leaseStatus:null})];
   const p={...projection([],source),manage:true};
+  p.rows[1].invite={state:"pending",inviteId:"invite",contactId:"t",name:"Tenant",invitedAt:"2026-12-08",maskedEmail:"t***"};
+  const deps:Deps={...defaultDeps,readInviteFailureTurns:async()=>({state:"ready",rows:[{...failure,leaseId:null}]}),leaseInviteCardsV3:async()=>assert.fail("no lease target")};
+  const result=await readPropertyOverview(session,ready(source),p,false,deps,now);
+  assert.deepEqual(result.urgencyFacts,[{kind:"inviteFailed",roomId:"B",date:failure.failedAt,href:undefined}]);
+  p.rows[1].invite=undefined;
+  assert.deepEqual((await readPropertyOverview(session,ready(source),p,false,deps,now)).urgencyFacts,[]);
+});
+test("MGT-173 AC1 Taipei boundary, renewal exclusion, dependency failure and OFF",async()=>{
   const reads:string[]=[];
-  const deps:NonNullable<Parameters<typeof readPropertyOverview>[4]>={
-    readCustodian:async()=>({status:"ok",resolved:null}),
-    renewalLane:async()=>"v3",
-    readRenewal:async(_s,input)=>{
-      const id=input().leaseId;reads.push(id);
-      return {status:"ready",mutable:true,intentRevision:id==="lease-C"?1:0,noticeRevision:0,owners:[{revision:0,choice:"undecided"}]} as unknown as RenewalResult; // Only the renewal gate fields consumed by this adapter.
-    },
-    renewalComparisonView:async()=>assert.fail("legacy comparison must not run"),
-    readInviteFailureTurns:async(_s,id)=>{
-      assert.equal(id,"p");
-      return {state:"ready",rows:[{invitationId:"invite",leaseId:"lease-C",name:"T",failedAt:"2026-12-08T10:00:00Z",kind:"invite_send_failed"}]};
-    },
-    leaseInviteCardsV3:async()=>[],
-  };
-  const now=new Date("2026-12-08T08:00:00Z");
-  const result=await readPropertyOverview(session,ready,p,true,deps,now);
-  assert.deepEqual(reads,["lease-A","lease-C"]);
-  assert.equal(result.moneyMissing,true);
-  assert.deepEqual(result.urgencyFacts,[
-    {kind:"renewal",roomId:"A",date:"2027-02-06",href:"/m/leases/lease-A/renewal"},
-    {kind:"inviteFailed",roomId:"C",date:"2026-12-08T10:00:00Z",href:undefined},
-  ]);
-  const withCard=await readPropertyOverview(session,ready,p,false,{...deps,
-    readCustodian:async()=>assert.fail("OFF financial read"),
-    leaseInviteCardsV3:async()=>[{contactId:"tenant",name:"T",role:"primary",data:{state:"pending",inviteId:"invite",sentAt:"2026-12-08",to:"",channel:"email",resend:null,delivery:"rejected"}}],
-  },now);
-  assert.equal(withCard.urgencyFacts[1].href,"/m/leases/lease-C#tenant-invite");
-  const off=await readPropertyOverview(session,ready,undefined,false,{...deps,
-    readCustodian:async()=>assert.fail("OFF financial read"),renewalLane:async()=>"off",
-    readRenewal:async()=>assert.fail("OFF renewal read"),readInviteFailureTurns:async()=>assert.fail("OFF invite read"),
-  },now);
-  assert.deepEqual(off.urgencyFacts,[{kind:"renewal",roomId:"A",date:"2027-02-06",href:undefined},{kind:"renewal",roomId:"C",date:"2026-12-20",href:undefined}]);
+  const p=projection([],renewRows);
+  const result=await readPropertyOverview(session,ready(),p,true,{...defaultDeps,readRenewal:async(_s,input)=>{
+    const id=input().leaseId;reads.push(id);return {...readyRenewal,intentRevision:id==="lease-C"?1:0};
+  }},now);
+  // Spec-Change: MGT-173 priority order and Taipei dates; only winning renewal returned.
+  assert.deepEqual(reads,["lease-C","lease-A"]);
+  assert.deepEqual(result,{moneyMissing:true,urgencyFacts:[{kind:"renewal",roomId:"A",date:"2027-02-06",href:"/m/leases/lease-A/renewal"}]});
+  for(const facts of [{intentRevision:1},{noticeRevision:1},{owners:[{revision:1,choice:"undecided"}]},{owners:[{revision:0,choice:"decline"}]},{mutable:false},{status:"unavailable"}]){
+    const next=await readPropertyOverview(session,ready(),p,false,{...defaultDeps,readRenewal:async()=>({...readyRenewal,...facts})},now);
+    assert.deepEqual(next.urgencyFacts,[]);
+  }
+  for(const lane of ["legacy","off"] as const) assert.deepEqual((await readPropertyOverview(session,ready(),p,false,{...defaultDeps,renewalLane:async()=>lane,readRenewal:async()=>assert.fail("non-v3 renewal")},now)).urgencyFacts,[]);
+  const notNone=[row("A",{leaseId:"lease-A",endDate:"2027-01-01",renewalStatus:"reminder_sent"})];
+  assert.deepEqual((await readPropertyOverview(session,ready(notNone),projection([],notNone),false,{...defaultDeps,renewalLane:async()=>assert.fail("not none")},now)).urgencyFacts,[]);
+  const failed=async()=>{throw Error("synthetic unavailable");};
+  const next=await readPropertyOverview(session,ready(),{...p,manage:true},true,{...defaultDeps,readCustodian:failed,readInviteFailureTurns:failed,readRenewal:failed},now);
+  assert.deepEqual(next,{urgencyFacts:[],moneyMissing:false});
+  assert.match(render(renewRows,p,next),/v3-property-overview-head/);
+  assert.deepEqual(await readPropertyOverview(session,ready(),undefined,true,{...defaultDeps,readCustodian:async()=>assert.fail("OFF")},now),{urgencyFacts:[],moneyMissing:false});
+});
+test("MGT-173 renewal candidates are date ordered, deduped and read in bounded parallel batches",async()=>{
+  const source=Array.from({length:22},(_,i)=>row(String(i),{leaseId:"lease-"+i,endDate:"2027-01-"+String(i+1).padStart(2,"0"),renewalStatus:"none"})).reverse();
+  source.push({...source[21],id:"duplicate"});
+  let active=0,max=0;const reads:string[]=[];
+  const result=await readPropertyOverview(session,ready(source),projection([],source),false,{...defaultDeps,readRenewal:async(_s,input)=>{
+    const id=input().leaseId;reads.push(id);max=Math.max(max,++active);
+    await Promise.resolve();active--;
+    return {...readyRenewal,intentRevision:id==="lease-10"?0:1};
+  }},now);
+  assert.equal(max,10);assert.equal(reads.length,20);assert.equal(new Set(reads).size,20);
+  assert.equal(result.urgencyFacts[0].roomId,"10");
+});
+
+test("MGT-173 joined wins over renewal after no invite failure; accountant never reads invite failures",async()=>{
+  const source=[...renewRows,row("G",{leaseStatus:null})];
+  const p={...projection([],source),manage:true};
+  p.rows[4].invite={state:"joined",contactId:"t",name:"Tenant",joinedAt:"2026-12-08"};
+  p.rows[4].tenantHref="/m/tenants/t";
+  let inviteReads=0,renewalReads=0;
+  const deps:Deps={...defaultDeps,readInviteFailureTurns:async()=>{inviteReads++;return {state:"ready",rows:[]};},
+    renewalLane:async()=>{renewalReads++;return "v3";}};
+  const next=await readPropertyOverview(session,ready(source),p,false,deps,now);
+  assert.deepEqual(next.urgencyFacts,[]);
+  assert.equal(inviteReads,1);assert.equal(renewalReads,0);
+  assert.equal(propertyUrgency(source,p,next.urgencyFacts,0)?.kind,"joined");
+  await readPropertyOverview({...session,role:"accountant"},ready(source),{...p,manage:false},false,deps,now);
+  assert.equal(inviteReads,1);assert.equal(renewalReads,0);
 });

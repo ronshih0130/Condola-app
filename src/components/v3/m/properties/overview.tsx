@@ -8,7 +8,7 @@ import { leasesCopy } from "../../../../i18n/lanes/brand-v3-leases";
 import { brandV3NavigationCopy } from "../../../../i18n/lanes/brand-v3";
 import { mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
 import { displaySampleName } from "../../../../server/sandbox-data";
-import { can } from "../../../../server/perms";
+import { can, noPermHref } from "../../../../server/perms";
 import type { PropertyReady } from "../../../../server/b3-property";
 import { ErrorBanner } from "../../../ui";
 import { PropertyLegacyForms, type LegacyPropertyControls } from "./legacy-controls";
@@ -19,15 +19,15 @@ import { missingPropertyItems, propertySummary, propertyUrgency, type RoomUrgenc
 
 import { UrgentLine } from "./urgent-line";
 
-export function PropertyOverview({data,locale,id,legacy,query,auditHistory,settingsLinks,roomRows,urgencyFacts,moneyMissing,rooms}:{
+export function PropertyOverview({data,locale,id,legacy,query,auditHistory,settingsLinks,roomRows,urgencyFacts,moneyMissing,rooms,repairHistoryAllowed}:{
   data:PropertyReady;locale:Locale;id:string;legacy:LegacyPropertyControls;query:PropertyQuery;
   auditHistory?:React.ReactNode;settingsLinks:{href:string;label:string}[];roomRows?:Mgt172Rooms;
-  urgencyFacts:RoomUrgency[];moneyMissing:boolean;rooms:React.ReactNode;
+  urgencyFacts:RoomUrgency[];moneyMissing:boolean;rooms:React.ReactNode;repairHistoryAllowed?:boolean;
 }) {
   const t=makeT(locale), c=propertyCopy(locale), m=moneyPageCopy(locale), copy=mgt173Copy(locale);
   const {session,detail}=legacy;
   const editable=session.role!=="accountant" && can(session,"props.edit");
-  const canSeeRepairs = can(session,"tickets.update") && detail.repairs.length>0;
+  const canSeeRepairs = (repairHistoryAllowed ?? !noPermHref("/m/tickets",session)) && detail.repairs.length>0;
   const canSeeAudit = session.role==="admin" && !!auditHistory;
   const canArchive = editable && !!legacy.archiveEntry;
   const base=`/m/properties/${encodeURIComponent(id)}`;
@@ -64,7 +64,7 @@ export function PropertyOverview({data,locale,id,legacy,query,auditHistory,setti
     <ErrorBanner t={t} error={query.error}/>
     {rooms}
     {detail.byRoomUnits.filter(unit=>!data.rows.some(row=>row.unitId===unit.id)).map(unit=><p className="v3-property-group" key={unit.id} data-testid="by-room-unit">{displaySampleName(unit.label)}</p>)}
-    <div className="v3-property-overview-cards" data-three={missing.length>0}>
+    <div className="v3-property-overview-cards" data-three={missing.length>0 && settingsLinks.length>0} data-one={missing.length===0 && settingsLinks.length===0}>
       {missing.length>0 && <section className="v3-property-card v3-property-overview-card" id="property-missing">
         <h2>{leasesCopy(locale).gap} <span className="v3-property-missing-count">{missing.length}</span></h2>
         {missing.map(item=><div className="v3-property-overview-row" key={item.key}>{editable || item.key==="money" ? <Link href={item.href}>{c.tasks[item.key]}</Link> : c.tasks[item.key]}</div>)}
@@ -77,10 +77,10 @@ export function PropertyOverview({data,locale,id,legacy,query,auditHistory,setti
           <div className="v3-property-overview-row"><dt>{t("s_d2c40b1")}</dt><dd>{t(detail.property.rental_mode==="whole_unit"?"i_whole_unit":"i_by_room")}</dd></div>
         </dl>
       </section>
-      <nav className="v3-property-card v3-property-overview-card" aria-label={c.settings} data-testid="property-settings">
+      {settingsLinks.length>0 && <nav className="v3-property-card v3-property-overview-card" aria-label={c.settings} data-testid="property-settings">
         <h2>{c.settings}</h2>
         {settingsLinks.map(link=><div className="v3-property-overview-row" key={link.href}><Link href={link.href}>{link.label}</Link></div>)}
-      </nav>
+      </nav>}
     </div>
     {PropertyLegacyForms(legacy)}
   </section>;

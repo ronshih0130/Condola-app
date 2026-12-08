@@ -22,18 +22,18 @@ export function PropertyLoading({locale}:{locale:Locale}) {
     <p role="status">{c.loading}</p><div className="v3-property-skeleton" aria-hidden="true" />
   </section>;
 }
-export function PropertyView({data,locale,id,invites=[],legacy,query={},auditHistory,archiveEntries,settingsLinks=[],settingsTitle,roomRows,urgencyFacts=[],moneyMissing=false}:{
+export function PropertyView({data,locale,id,invites=[],legacy,query={},auditHistory,archiveEntries,settingsLinks=[],settingsTitle,roomRows,urgencyFacts=[],moneyMissing=false,repairHistoryAllowed}:{
   data:PropertyResult | {state:"forbidden"};locale:Locale;id:string;invites?:{rowId:string;href:string}[];
   archiveEntries?:Record<string,React.ReactNode>;legacy?:LegacyPropertyControls;query?:PropertyQuery;auditHistory?:React.ReactNode;
   /** R2-PROP 物件設定 rows that exist today (B-135(b): 金流設定 behind its flag). */
-  settingsLinks?:{href:string;label:string}[];settingsTitle?:string;roomRows?:Mgt172Rooms;urgencyFacts?:RoomUrgency[];moneyMissing?:boolean;
+  settingsLinks?:{href:string;label:string}[];settingsTitle?:string;roomRows?:Mgt172Rooms;urgencyFacts?:RoomUrgency[];moneyMissing?:boolean;repairHistoryAllowed?:boolean;
 }) {
   const c=propertyCopy(locale);
   const t=makeT(locale);
   if(data.state!=="ready") return <section className="v3-property"><h1>{c.title}</h1>
     {data.state==="forbidden" ? <p role="status">{c.permission}</p> : <div role="alert"><p>{c.failed}</p>
       <Link className="btn" href={`/m/properties/${encodeURIComponent(id)}`}>{c.retry}</Link></div>}</section>;
-  const groups = legacy && !data.archived && new Set([...data.rows.map(row=>row.unitId),...legacy.detail.byRoomUnits.map(unit=>unit.id)]).size > 1
+  const groups = roomRows && legacy && !data.archived && new Set([...data.rows.map(row=>row.unitId),...legacy.detail.byRoomUnits.map(unit=>unit.id)]).size > 1
     ? Object.fromEntries(data.rows.map(row=>[row.id,{id:row.unitId,label:displaySampleName(row.unitLabel)}])) : undefined;
   const rooms = roomRows && data.rows.length ? <>
       {/* eslint-disable-next-line @next/next/no-css-tags */}
@@ -67,7 +67,7 @@ export function PropertyView({data,locale,id,invites=[],legacy,query={},auditHis
       </table></div></>;
   // MGT-173: the live property host always supplies detail. Keep the archived
   // presentation and the old standalone projection for existing callers.
-  if (legacy && !data.archived) return <PropertyOverview {...{data,locale,id,legacy,query,auditHistory,settingsLinks,roomRows,urgencyFacts,moneyMissing,rooms}} />;
+  if (roomRows && legacy && !data.archived) return <PropertyOverview {...{data,locale,id,legacy,query,auditHistory,settingsLinks,roomRows,urgencyFacts,moneyMissing,rooms,repairHistoryAllowed}} />;
   const values={name:displaySampleName(data.name),n:data.rooms,k:data.pending,occupied:data.occupied,rooms:data.rooms};
   const format=(text:string)=>text.replace(/\{(name|n|k|occupied|rooms)\}/g,(_,key:keyof typeof values)=>String(values[key]));
   return <section className="v3-property" data-testid="v3-property">
