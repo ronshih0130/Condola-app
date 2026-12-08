@@ -6,6 +6,7 @@
  * B001-S3a-mail: approved copy + live-only env kill switch gate the synchronous production mail adapter.
  */
 import { joinedContactSql, readCreateSigningOn, persistCreateSigningOn, queueJoinedSigningNoticeOn } from "./create-signing-state";
+import { roomInviteEnabledOn } from "../portal-tenant-gate";
 import { ownerPrivacy } from "../auth";
 import { brandV3ReadForOrg } from "../brand-v3";
 import { maskSignerEmail3 } from "../../lib/esign-signer-v3";
@@ -130,8 +131,8 @@ export class EsignFlowV3 {
     return { loginEmail: row.rows[0]?.login_email ?? null, lineLinked: row.rows[0]?.line_linked === true };
   }
   /** Current tenant contacts (MGT-158-AC18) or current owner contacts (S3-R17), as DB facts. */
-  private async parties(c: Connection, orgId: string, leaseId: string, role: "tenant" | "owner", onCreate = false): Promise<Party[]> {
-    const user = onCreate ? `CASE WHEN ${joinedContactSql("c")} THEN c.user_id::text END` : "c.user_id::text";
+  private async parties(c: Connection, orgId: string, leaseId: string, role: "tenant" | "owner", useJoinedPredicate = false): Promise<Party[]> {
+    const user = useJoinedPredicate ? `CASE WHEN ${joinedContactSql("c")} THEN c.user_id::text END` : "c.user_id::text";
     const sql = role === "tenant"
       ? `SELECT DISTINCT c.id::text AS contact_id, ${user} AS user_id, c.display_name AS name, c.email::text AS email
            FROM lease_parties lp JOIN contacts c ON c.id=lp.contact_id AND c.org_id=lp.org_id
@@ -192,8 +193,10 @@ export class EsignFlowV3 {
       const signers: Parameters<EsignRepo["createCase3"]>[1]["signers"][number][] = [];
       const pending: PendingSigner[] = [];
       const roles: ("tenant" | "owner")[] = input.pair === "owner_tenant" ? ["tenant", "owner"] : ["tenant"];
+      // Phase 2 must classify signers with the same predicate phase 1 used to issue invitations.
+      const useJoinedPredicate = Boolean(createRequestId) || await roomInviteEnabledOn(c, session.orgId);
       for (const role of roles) {
-        const parties = await this.parties(c, session.orgId, leaseId, role, Boolean(createRequestId));
+        const parties = await this.parties(c, session.orgId, leaseId, role, useJoinedPredicate);
         ensure(parties.length > 0, role === "tenant" ? "Tenant required" : "Owner required");
         for (const p of parties) {
           if (p.userId) {
@@ -279,7 +282,7 @@ export class EsignFlowV3 {
           const recipient = (await c.query<{ contact_email: string | null; invitation_email: string | null; locale: string }>(
             `SELECT c.email::text AS contact_email, i.email::text AS invitation_email, c.locale
                FROM contacts c JOIN invitations i ON i.contact_id=c.id AND i.org_id=c.org_id
-              WHERE c.org_id=$1 AND c.id=$2 AND c.archived_at IS NULL AND c.user_id IS NULL
+              WHERE c.org_id=$1 AND c.id=$2 AND c.archived_at IS NULL AND ${useJoinedPredicate ? `NOT ${joinedContactSql("c")}` : "c.user_id IS NULL"}
                 AND i.id=$3 AND i.kind::text=$4 AND i.status='pending' AND i.expires_at > clock_timestamp()
                 AND ($4='owner' OR i.lease_id=$5)`,
             [session.orgId, p.contactId, p.invitationId, p.role, leaseId])).rows[0];
@@ -582,8 +585,9 @@ export class EsignFlowV3 {
     requireEsign(session, this.enabled());
     return this.run(session.userId, async (c) => {
       await this.staffRead(c, session, leaseId);
-      const tenants = await this.parties(c, session.orgId, leaseId, "tenant");
-      const owners = await this.parties(c, session.orgId, leaseId, "owner");
+      const useJoinedPredicate = await roomInviteEnabledOn(c, session.orgId);
+      const tenants = await this.parties(c, session.orgId, leaseId, "tenant", useJoinedPredicate);
+      const owners = await this.parties(c, session.orgId, leaseId, "owner", useJoinedPredicate);
       const staff = await c.query<{ id: string; name: string }>(
         `SELECT m.user_id::text AS id, coalesce(nullif(p.display_name,''), m.user_id::text) AS name
            FROM org_members m LEFT JOIN profiles p ON p.id=m.user_id

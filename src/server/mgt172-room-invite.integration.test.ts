@@ -136,6 +136,53 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
       assert.equal(attempts,before);
     });
     await flag(true);
+    // MGT-172 / MGT-158-AC17: ordinary send must distinguish a provisioned
+    // account from a joined tenant when room_invite_v1 is ON; OFF stays legacy.
+    await t.test("ordinary send form and invitation selection use gated join evidence",async t=>{
+      for(const scenario of [
+        {on:true,joined:false,expectedJoined:false,expectedInvites:1},
+        {on:true,joined:true,expectedJoined:true,expectedInvites:0},
+        {on:false,joined:false,expectedJoined:true,expectedInvites:0},
+      ]) {
+        await t.test(`flag ${scenario.on?"ON":"OFF"}, ${scenario.joined?"joined":"provisioned only"}`,async t=>{
+          await flag(scenario.on);
+          try {
+            const space=await target(),c=await contact(),data=await input(space.id,c.id);
+            assert.ok(data.signing);
+            const made=await createLease(staff,{...data,signing:undefined});
+            assert.equal(state(made),undefined);
+            assert.equal(await versions(made.leaseId),0);
+            const joinFacts=async()=>(await query(`SELECT c.user_id IS NOT NULL AS provisioned,
+              app.mgt172_contact_joined(c.org_id,c.id) AS joined FROM contacts c
+              WHERE c.org_id=$1 AND c.id=$2`,[ORG_ID,c.id])).rows[0];
+            assert.deepEqual(await joinFacts(),{provisioned:true,joined:false});
+            if(scenario.joined) {
+              // Model the persisted evidence of an independent portal sign-in.
+              assert.equal((await query(`UPDATE auth.users u SET last_sign_in_at=clock_timestamp()
+                FROM contacts ct WHERE ct.org_id=$1 AND ct.id=$2 AND u.id=ct.user_id`,[ORG_ID,c.id])).rowCount,1);
+              assert.deepEqual(await joinFacts(),{provisioned:true,joined:true});
+            }
+            const invitations=async()=>(await query<{kind:string;lease_id:string;status:string;bound:boolean}>(`
+              SELECT kind::text,lease_id::text,status::text,(signing_version_id IS NOT NULL) AS bound FROM invitations
+              WHERE org_id=$1 AND contact_id=$2`,[ORG_ID,c.id])).rows;
+            assert.deepEqual(await invitations(),[]);
+            await t.test("lease-page send form badge",async()=>{
+              const form=await esignFlowV3.sendForm(staff,made.leaseId);
+              assert.deepEqual(form.tenants,[{contactId:c.id,name:"MGT172",joined:scenario.expectedJoined}]);
+            });
+            await t.test("ordinary send issues only the expected MGT-160 invitation",async()=>{
+              const {pdf,pair,foreign}=data.signing!;
+              const sent=await sendSigning3(staff,{leaseId:made.leaseId,pdf,pair,foreign},origin);
+              assert.equal(sent.leaseId,made.leaseId);
+              assert.equal(await versions(made.leaseId),1);
+              // Phase 2 classifies with the same predicate: the issued invitation is the signing entry.
+              assert.deepEqual(await invitations(),scenario.expectedInvites
+                ? [{kind:"tenant",lease_id:made.leaseId,status:"pending",bound:true}] : []);
+            });
+          } finally { await flag(true); }
+        });
+      }
+    });
     // Spec-Change: MGT-172 — round 9: a flag withdrawal cannot commit half a
     // signing create; replay precedes signing validation; no-signing is legacy.
     await t.test("round 9: flag withdrawal before locked admission rolls back signing create; OFF retry is legacy",async t=>{

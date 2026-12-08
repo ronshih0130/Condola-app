@@ -13,6 +13,7 @@ import { EsignDenied, EsignUnavailable, esignEnabled, requireEsign, requireManag
 import { requireSelfManagingSigner } from "./self-signer3";
 import { signingDeadline3 } from "./deadline3";
 import { joinedContactSql, readCreateSigningOn } from "./create-signing-state";
+import { roomInviteEnabledOn } from "../portal-tenant-gate";
 import { assertCurrentArchiveCaller } from "../record-archive-caller";
 import { esignFlowV3, type EsignFlowV3, type SendInput3 } from "./v3";
 
@@ -75,16 +76,18 @@ export async function sendSigning3(
       const ok = await c.query<{ ok: boolean }>("SELECT app.b001s3a_company_signer_ok($1::uuid,$2::uuid) AS ok", [session.orgId, signer]);
       if (ok.rows[0]?.ok !== true) throw new EsignDenied("Signer not eligible: company");
     }
+    const useJoinedPredicate = Boolean(deps.createRequestId) || await roomInviteEnabledOn(c, session.orgId);
+    const unjoined = useJoinedPredicate ? `NOT ${joinedContactSql("c")}` : "c.user_id IS NULL";
     const rows = await c.query<{ contact_id: string; role: "tenant" | "owner" }>(
       `SELECT DISTINCT c.id::text AS contact_id, 'tenant'::text AS role
          FROM lease_parties lp JOIN contacts c ON c.id=lp.contact_id AND c.org_id=lp.org_id
-        WHERE lp.org_id=$1 AND lp.lease_id=$2 AND lp.role IN ('primary','co_tenant') AND c.archived_at IS NULL AND ${deps.createRequestId ? `NOT ${joinedContactSql("c")}` : "c.user_id IS NULL"}
+        WHERE lp.org_id=$1 AND lp.lease_id=$2 AND lp.role IN ('primary','co_tenant') AND c.archived_at IS NULL AND ${unjoined}
        UNION
        SELECT DISTINCT c.id::text, 'owner'::text
          FROM leases l JOIN organizations o ON o.id=l.org_id
          JOIN property_owners po ON po.property_id=l.property_id AND po.org_id=l.org_id
          JOIN contacts c ON c.id=po.owner_contact_id AND c.org_id=po.org_id
-        WHERE $3 AND l.org_id=$1 AND l.id=$2 AND c.archived_at IS NULL AND ${deps.createRequestId ? `NOT ${joinedContactSql("c")}` : "c.user_id IS NULL"}
+        WHERE $3 AND l.org_id=$1 AND l.id=$2 AND c.archived_at IS NULL AND ${unjoined}
           AND po.effective_from <= (clock_timestamp() AT TIME ZONE o.timezone)::date
           AND (po.effective_to IS NULL OR po.effective_to > (clock_timestamp() AT TIME ZONE o.timezone)::date)
         ORDER BY 2, 1`,
