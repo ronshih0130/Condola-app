@@ -28,21 +28,27 @@ async function target(byRoom = true) {
   if (room) await query("INSERT INTO rooms(id,org_id,unit_id,label,room_type) VALUES($1,$2,$3,'R','suite')", [room, ORG_ID, unit]);
   return { property, unit, room, targetId: room ?? unit };
 }
-async function lease(space: Awaited<ReturnType<typeof target>>) {
+async function lease(space: Awaited<ReturnType<typeof target>>, status: "active" | "draft" = "active") {
   const id = randomUUID();
   await query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,target_room_id,status,start_date,end_date,currency,rent_amount_minor)
-    VALUES($1,$2,$3,$4,$5,$6,'active','2027-01-01','2027-12-31','TWD',100000)`,
-    [id, ORG_ID, space.property, space.unit, space.room ? null : space.unit, space.room]);
+    VALUES($1,$2,$3,$4,$5,$6,$7,'2027-01-01','2027-12-31','TWD',100000)`,
+    [id, ORG_ID, space.property, space.unit, space.room ? null : space.unit, space.room, status]);
   return id;
 }
-async function invite(space: Awaited<ReturnType<typeof target>>, leaseId: string | null = null, role?: "primary" | "co_tenant") {
-  const contactId = randomUUID(), sourceId = randomUUID();
-  await query("INSERT INTO contacts(id,org_id,display_name,is_tenant) VALUES($1,$2,'Synthetic tenant',true)", [contactId, ORG_ID]);
+async function invite(space: Awaited<ReturnType<typeof target>>, leaseId: string | null = null, role?: "primary" | "co_tenant", existingContactId?: string) {
+  const contactId = existingContactId ?? randomUUID(), sourceId = randomUUID();
+  if (!existingContactId) await query("INSERT INTO contacts(id,org_id,display_name,is_tenant) VALUES($1,$2,'Synthetic tenant',true)", [contactId, ORG_ID]);
   if (leaseId && role) await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,$4)", [ORG_ID, leaseId, contactId, role]);
   await query(`INSERT INTO invitations(id,org_id,kind,contact_id,lease_id,target_room_id,target_unit_id,email,code_hash)
     VALUES($1,$2,'tenant',$3,$4,$5,$6,'synthetic@example.invalid',$7)`,
     [sourceId, ORG_ID, contactId, leaseId, leaseId ? null : space.room, leaseId || space.room ? null : space.unit, randomUUID()]);
   return { ...space, contactId, sourceId, requestId: randomUUID() };
+}
+async function freshInvite(input: Awaited<ReturnType<typeof invite>>) {
+  // Only one pending portal invitation per contact; rotate the claimed source
+  // so the next claim tests eligibility rather than replay or source conflict.
+  await query("UPDATE invitations SET status='revoked' WHERE id=$1", [input.sourceId]);
+  return invite(input, null, undefined, input.contactId);
 }
 type Claim = { status: string; claimed: boolean; deadline_at: Date | null };
 async function claim(input: { sourceId: string; requestId: string }, actor: string = USERS.admin, orgId = ORG_ID, activeOrg = ORG_ID) {
@@ -101,24 +107,62 @@ test("MGT-174-AC2 org and role boundaries", async () => {
     has_function_privilege('service_role','app.b005_resend_claim(uuid,uuid,uuid,integer)','EXECUTE') AS service,
     has_function_privilege('authenticated','app.b005_resend_claim(uuid,uuid,uuid,integer)','EXECUTE') AS authenticated`);
   assert.deepEqual(acl.rows[0], { anon: false, service: false, authenticated: true });
+  assert.equal((await claim(input, USERS.admin, ORG_ID, ORG_ID)).claimed, true);
 });
 
 test("MGT-174-AC2 room flag, ancestry, contact and occupancy eligibility", async () => {
-  const off = await invite(await target());
+  const baseline = await invite(await target());
+  assert.equal((await claim(baseline)).claimed, true);
+  const off = await freshInvite(baseline);
   await flags(false);
   await noClaim(off);
   assert.equal(await portalResendControl(session, off.contactId, "tenant", undefined, off.targetId), null);
   await flags();
+  assert.equal((await claim(off)).claimed, true);
   for (const [table, field, byRoom] of [["rooms", "room", true], ["units", "unit", false], ["properties", "property", true], ["contacts", "contactId", true]] as const) {
-    const input = await invite(await target(byRoom));
+    const baseline = await invite(await target(byRoom));
+    assert.equal((await claim(baseline)).claimed, true, table);
+    const input = await freshInvite(baseline);
     await query(`UPDATE ${table} SET archived_at=clock_timestamp() WHERE id=$1`, [input[field]]);
     await noClaim(input);
+    // Same invite becomes claimable again once the ancestry is restored: the refusal was the archive.
+    await query(`UPDATE ${table} SET archived_at=NULL WHERE id=$1`, [input[field]]);
+    assert.equal((await claim(input)).claimed, true, `${table} restored`);
   }
   for (const byRoom of [true, false]) {
-    const input = await invite(await target(byRoom));
+    const baseline = await invite(await target(byRoom));
+    assert.equal((await claim(baseline)).claimed, true);
+    const input = await freshInvite(baseline);
     await lease(input);
     await noClaim(input);
   }
+});
+
+test("MGT-174-AC2 whole-unit lease blocks a by_room invitation", async () => {
+  const space = await target(true);
+  const baseline = await invite(space);
+  assert.equal((await claim(baseline)).claimed, true);
+  // Model a unit switched to whole-unit rental to draft a lease, then back
+  // to room rental. The mode guards permit switching with drafts, not active
+  // or pending_signature leases; drafts still block pre-lease resend.
+  await query("UPDATE units SET rental_mode='whole_unit' WHERE id=$1", [space.unit]);
+  await lease({ ...space, room: null, targetId: space.unit }, "draft");
+  await query("UPDATE units SET rental_mode='by_room' WHERE id=$1", [space.unit]);
+  await noClaim(await freshInvite(baseline));
+});
+
+test("MGT-174-AC2 room lease blocks a whole_unit invitation", async () => {
+  const space = await target(false);
+  const baseline = await invite(space);
+  assert.equal((await claim(baseline)).claimed, true);
+  // Model a room lease drafted during by_room rental, then a switch back
+  // to whole-unit rental before the draft becomes pending or active.
+  await query("UPDATE units SET rental_mode='by_room' WHERE id=$1", [space.unit]);
+  const room = randomUUID();
+  await query("INSERT INTO rooms(id,org_id,unit_id,label,room_type) VALUES($1,$2,$3,'R','suite')", [room, ORG_ID, space.unit]);
+  await lease({ ...space, room, targetId: room }, "draft");
+  await query("UPDATE units SET rental_mode='whole_unit' WHERE id=$1", [space.unit]);
+  await noClaim(await freshInvite(baseline));
 });
 
 test("MGT-174-AC2 room occupancy is scoped to the target room", async () => {
@@ -145,16 +189,26 @@ test("MGT-174-AC2 ended, terminated and cancelled leases do not block pre-lease 
 
 test("MGT-174-AC2 rental mode changes invalidate pre-lease claims", async () => {
   for (const byRoom of [true, false]) {
-    const input = await invite(await target(byRoom));
+    const baseline = await invite(await target(byRoom));
+    assert.equal((await claim(baseline)).claimed, true);
+    const input = await freshInvite(baseline);
     await query("UPDATE units SET rental_mode=$2 WHERE id=$1", [input.unit, byRoom ? "whole_unit" : "by_room"]);
     await noClaim(input);
+    await query("UPDATE units SET rental_mode=$2 WHERE id=$1", [input.unit, byRoom ? "by_room" : "whole_unit"]);
+    assert.equal((await claim(input)).claimed, true, "rental mode restored");
   }
 });
 
 test("MGT-174-AC2 non-tenant contacts cannot claim room invitations", async () => {
-  const input = await invite(await target());
-  await query("UPDATE contacts SET is_tenant=false WHERE id=$1", [input.contactId]);
-  await noClaim(input);
+  for (const byRoom of [true, false]) {
+    const baseline = await invite(await target(byRoom));
+    assert.equal((await claim(baseline)).claimed, true);
+    const input = await freshInvite(baseline);
+    await query("UPDATE contacts SET is_tenant=false WHERE id=$1", [input.contactId]);
+    await noClaim(input);
+    await query("UPDATE contacts SET is_tenant=true WHERE id=$1", [input.contactId]);
+    assert.equal((await claim(input)).claimed, true, "tenant flag restored");
+  }
 });
 
 test("MGT-174-AC2 manager may claim a room invitation in their active org", async () => {
