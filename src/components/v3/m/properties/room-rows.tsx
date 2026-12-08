@@ -16,11 +16,11 @@ import { RoomInvitePanel } from "./room-invite-panel";
 export type Mgt172Room = {
   id: string; label: string; place: string; leaseId: string | null; leaseStatus: string | null;
   callingCode?:string; inviteAvailable?: boolean; tenantHref?: string; personName?: string; invite?: RoomInviteRow;
-  rent?: { amount: string; currency: string; status: MoneyMonthRowStatus | null };
+  rent?: { amount: string; currency: string; status: MoneyMonthRowStatus | null; dueDate?: string };
 };
 export type Mgt172Rooms = { rows: Mgt172Room[]; manage: boolean; money: boolean; month?: string };
 
-export function Mgt172RoomRows({data,locale}:{data:Mgt172Rooms;locale:Locale}) {
+export function Mgt172RoomRows({data,locale,groups}:{data:Mgt172Rooms;locale:Locale;groups?:Record<string,{id:string;label:string}>}) {
   const c=mgt172Copy(locale), t=makeT(locale), m=moneyPageCopy(locale), p=propertyCopy(locale);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   return <div className="v3-property-card mgt172-rooms" data-testid="mgt172-room-rows">
@@ -31,12 +31,12 @@ export function Mgt172RoomRows({data,locale}:{data:Mgt172Rooms;locale:Locale}) {
       {data.money && <><span className="mgt172-rent">{t("i_rent_label")}</span><span className="mgt172-month-status">{c.rentMonth.replace("{month}",data.month ?? "—")}</span></>}
       {data.manage && <><span>{t("i_nav_leases")}</span><span>{t("s_74f19b0")}</span></>}
     </div>
-    {data.rows.map(row=>{
+    {data.rows.map((row,index)=>{
       const status=row.leaseStatus === "active" ? p.active : row.leaseStatus === "pending_signature" ? t("i_st_pending") : row.leaseStatus === "draft" ? p.draft : row.invite?.state === "pending" ? c.invited : row.invite?.state === "joined" ? c.joined : brandV3TodayCopy(locale).vacantBadge;
       const canonical=row.leaseStatus === "active" ? "出租中" : row.leaseStatus === "pending_signature" ? "待簽署" : row.leaseStatus === "draft" ? "租約草稿" : row.invite?.state === "pending" ? "邀請中" : "待出租";
       const bill=row.rent?.status;
       const tone=bill==="paid"?"ok":bill==="reported"?"warn":bill==="overdue"?"danger":"info";
-      return <div key={row.id} className="mgt172-room-grid" data-testid="mgt172-room-row" data-room-id={row.id} data-money={data.money} data-manage={data.manage}>
+      return <React.Fragment key={row.id}>{groups?.[row.id] && groups[row.id].id !== groups[data.rows[index-1]?.id]?.id && <p className="v3-property-group">{groups[row.id].label}</p>}<div className="mgt172-room-grid" data-testid="mgt172-room-row" data-room-id={row.id} data-money={data.money} data-manage={data.manage}>
         <strong data-testid="mgt172-room-label">{row.label}</strong>
         <div className="mgt172-room-state" data-testid="mgt172-room-status">
           <ManagerStatusTag status={canonical}>{status}</ManagerStatusTag>
@@ -57,7 +57,7 @@ export function Mgt172RoomRows({data,locale}:{data:Mgt172Rooms;locale:Locale}) {
               : row.inviteAvailable ? <RoomInvitePanel targetId={row.id} place={row.place} locale={locale} callingCode={row.callingCode} onQueued={maskedEmail => setToast({id: Date.now(), text: c.inviteSent.replace("{email}", maskedEmail)})}/> : <span>—</span>}
           </div>
         </>}
-      </div>;
+      </div></React.Fragment>;
     })}
   </div>;
 }

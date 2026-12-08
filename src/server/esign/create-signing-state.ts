@@ -230,7 +230,7 @@ export async function readCreateSigningDelivery(session: Session, invitationId: 
 
 export type InviteFailureTurn = { invitationId:string; leaseId:string; name:string; failedAt:string; kind:"invite_send_failed" };
 export type InviteFailureTurns = {state:"ready"; rows:InviteFailureTurn[]} | {state:"off"|"unavailable"};
-export async function readInviteFailureTurns(session:Session):Promise<InviteFailureTurns> {
+export async function readInviteFailureTurns(session:Session, propertyId?:string):Promise<InviteFailureTurns> {
   // Spec-Change: MGT-172 — OFF and local permission denial precede authority/business reads.
   if (!management(session) || !esignEnabled() || !await roomInviteEnabledForOrg(session.orgId)) return {state:"off"};
   try {
@@ -238,8 +238,8 @@ export async function readInviteFailureTurns(session:Session):Promise<InviteFail
       const {rows}=await c.query<{invitationId:string;leaseId:string;name:string;failedAt:Date}>(`
         SELECT d.invitation_id::text AS "invitationId",d.lease_id::text AS "leaseId",ct.display_name AS name,d.updated_at AS "failedAt"
         FROM ${deliverySourceSql}
-        WHERE d.org_id=$1 AND ${retryableDeliverySql}
-        ORDER BY d.updated_at,d.invitation_id LIMIT 50`,[session.orgId]);
+        WHERE d.org_id=$1 AND ${retryableDeliverySql}${propertyId ? " AND l.property_id=$2::uuid AND d.state='rejected'" : ""}
+        ORDER BY d.updated_at,d.invitation_id${propertyId ? "" : " LIMIT 50"}`,propertyId ? [session.orgId,propertyId] : [session.orgId]);
       return {state:"ready" as const,rows:rows.map(row=>({...row,failedAt:row.failedAt.toISOString(),kind:"invite_send_failed" as const}))};
     });
   } catch(error) {

@@ -7,6 +7,8 @@ export type PropertyRoomFacts = {
   roomType: string | null; addressReady: boolean; ownerReady: boolean;
   moneyReady: boolean | null; tenantReady: boolean | null;
   leaseStatus: "active" | "pending_signature" | "draft" | null;
+  // MGT-173: read-only metadata for the existing target, never a new lease selection.
+  leaseId?: string | null; endDate?: string | null; renewalStatus?: string | null; propertyAddressReady?: boolean;
 };
 export function propertyRoomState(facts: PropertyRoomFacts) {
   const tasks: { key: PropertyTask; ready: boolean | null }[] = [

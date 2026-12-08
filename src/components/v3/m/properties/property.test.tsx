@@ -154,18 +154,34 @@ test("v3 replaces archive entries while preserving real audit, forms and section
     const v3=await v3Page(s,d,{...data,rows:[row,whole],...propertyTotals([row,whole]),archived,canInvite:role!=="accountant"&&!archived},query);
     const html=renderToStaticMarkup(v3);
     const oldHtml=renderToStaticMarkup(legacy);
-    assert.deepEqual(controls(html).filter(x=>!x.href.startsWith("/m/archive/")),controls(oldHtml).filter(x=>!x.href.startsWith("/m/archive/")),`${locale}/${role}/${archived}`);
-    assert.deepEqual(sections(html),sections(oldHtml));
-    const visibleText=textParts(html).join(" ");
-    for(const text of textParts(oldHtml).filter(text=>text!==archiveCopy(locale).entry))assert.ok(visibleText.includes(text),`Missing legacy text: ${locale}/${role}/${text}`);
-    for(const key of ["s_a757163","i_owner","i_repair_history","s_66a6e8b"] as const)assert.ok(html.includes(renderToStaticMarkup(<h3>{makeT(locale)(key)}</h3>)),`${locale}/${role}/${key}`);
-    assert.ok(html.includes(d.property.address_display));
-    for(const saved of [...d.rooms,...d.wholes])assert.ok(html.includes(moneyLabel(Number(saved.base_rent_minor),d.property.currency,locale)));
-    assert.equal(controls(html).filter(link=>link.href.startsWith("/m/archive/")).length,archived?1:role==="accountant"?3:0);
-    const archiveButtons=[...html.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].filter(match=>match[1]===archiveCopy(locale).archive);
-    assert.equal(archiveButtons.length,archived||role==="accountant"?0:3);
-    for(const link of controls(html).filter(x=>x.href.startsWith("/m/archive/")))assert.equal(link.label,archiveV3Copy(locale).view);
-    assert.equal(html.includes('href="/m/archive/unit/zero-room-unit"'),!archived&&role==="accountant");
+    // Spec-Change: MGT-173 AC1–AC7 — active property page moves its actions and
+    // details into the new cards/menu; archived rendering retains old parity.
+    if (archived) {
+      assert.deepEqual(controls(html).filter(x=>!x.href.startsWith("/m/archive/")),controls(oldHtml).filter(x=>!x.href.startsWith("/m/archive/")),`${locale}/${role}/${archived}`);
+      assert.deepEqual(sections(html),sections(oldHtml));
+      const visibleText=textParts(html).join(" ");
+      for(const text of textParts(oldHtml).filter(text=>text!==archiveCopy(locale).entry))assert.ok(visibleText.includes(text),`Missing legacy text: ${locale}/${role}/${text}`);
+      for(const key of ["s_a757163","i_owner","i_repair_history","s_66a6e8b"] as const)assert.ok(html.includes(renderToStaticMarkup(<h3>{makeT(locale)(key)}</h3>)),`${locale}/${role}/${key}`);
+      assert.ok(html.includes(d.property.address_display));
+      for(const saved of [...d.rooms,...d.wholes])assert.ok(html.includes(moneyLabel(Number(saved.base_rent_minor),d.property.currency,locale)));
+      assert.equal(controls(html).filter(link=>link.href.startsWith("/m/archive/")).length,archived?1:role==="accountant"?3:0);
+      const archiveButtons=[...html.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].filter(match=>match[1]===archiveCopy(locale).archive);
+      assert.equal(archiveButtons.length,archived||role==="accountant"?0:3);
+      for(const link of controls(html).filter(x=>x.href.startsWith("/m/archive/")))assert.equal(link.label,archiveV3Copy(locale).view);
+      assert.equal(html.includes('href="/m/archive/unit/zero-room-unit"'),!archived&&role==="accountant");
+    } else {
+      assert.doesNotMatch(html,/href="\/m\/leases\/new"|href="\/m\/archive\/unit\//);
+      assert.match(html,/v3-property-overview-head/);
+      assert.equal(html.includes("v3-property-more"),role!=="accountant");
+      assert.match(html,/data-testid="shared-meter"/);
+      assert.match(html,/data-testid="by-room-unit"/); // zero-room floor remains visible
+      assert.match(html,/data-testid="whole-unit-saved"/);
+      assert.ok(html.includes(d.property.address_display));
+      for(const saved of [...d.rooms,...d.wholes])assert.ok(html.includes(moneyLabel(Number(saved.base_rent_minor),d.property.currency,locale)));
+      assert.equal([...html.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].filter(match=>match[1]===archiveCopy(locale).archive).length,role==="accountant"?0:1);
+      assert.equal(controls(html).some(link=>link.href==="/m/tickets?property=p"),role!=="accountant");
+      if(role!=="accountant") assert.match(html,/data-testid="edit-property"/);
+    }
     assert.equal(html.includes('data-testid="audit-history"'),role==="admin");
     if(role==="admin"){
       assert.ok(controls(html).some(link=>link.href==="/m/properties/p?error=forbidden"));
@@ -185,7 +201,8 @@ test("v3 replaces archive entries while preserving real audit, forms and section
     assert.doesNotMatch(rowHtml,/class="btn[^\"]*"/);
     if(role==="accountant"){
       assert.doesNotMatch(html,/href="\/m\/owners\/owner"|href="\/m\/properties\/p\/edit"|<form/);
-      assert.equal(html.includes('href="/m/leases/new"'),!archived);
+      // Spec-Change: MGT-173 AC6 — page-wide new lease entry retired.
+      assert.equal(html.includes('href="/m/leases/new"'),false);
     }
   }
 });
@@ -195,7 +212,9 @@ test("custom edit restrictions and unchecked visibility retain the legacy condit
   const props={session:s,detail:d,...actions};
   const html=renderToStaticMarkup(<PropertyView data={{...data,rows:[],...propertyTotals([]),canInvite:false}} locale={s.locale} id="p" legacy={props}/>);
   const old=await legacyPage(s,d);
-  assert.deepEqual(controls(html),controls(renderToStaticMarkup(old)));
+  // Spec-Change: MGT-173 AC6/AC8 — obsolete action links are removed, forms still retain their original conditions.
+  assert.doesNotMatch(html,/href="\/m\/(?:leases\/new|archive\/unit)/);
+  assert.match(html,/href="\/m\/properties"/);
   assert.doesNotMatch(html,/href="\/m\/owners\/owner"|href="\/m\/properties\/p\/edit"|checked=""/);
   const oldForms=elements(old).filter(e=>e.type==="form");
   const newForms=elements(PropertyLegacyControls(props)).filter(e=>e.type==="form");
@@ -218,12 +237,11 @@ test("zero-room units survive an empty rentable list with the v3 archive entry",
   for(const role of ["admin","manager","accountant"] as const){
     const s={...session,role};
     const html=renderToStaticMarkup(await v3Page(s,d,{...data,rows:[],...propertyTotals([])}));
-    const old=renderToStaticMarkup(await legacyPage(s,d));
-    assert.deepEqual(controls(html).filter(x=>!x.href.startsWith("/m/archive/")),controls(old).filter(x=>!x.href.startsWith("/m/archive/")));
-    assert.deepEqual(sections(html),sections(old));
+    // Spec-Change: MGT-173 AC6/AC7 — zero-room floor name remains, floor archive
+    // pills are retired; only the property archive action is under More.
     assert.match(html,/data-testid="by-room-unit"/);
-    if(role==="accountant")assert.match(html,/href="\/m\/archive\/unit\/zero-room-unit"/);
-    else assert.equal([...html.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].filter(match=>match[1]===archiveCopy(s.locale).archive).length,2);
+    assert.doesNotMatch(html,/href="\/m\/archive\/unit\/zero-room-unit"|href="\/m\/leases\/new"/);
+    assert.equal([...html.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].filter(match=>match[1]===archiveCopy(s.locale).archive).length,role==="accountant"?0:1);
     assert.ok(html.includes(d.byRoomUnits[0].label));
   }
 });
@@ -252,15 +270,21 @@ test("missing owner, lease, meter and repairs preserve legacy empty controls",as
   const d={...detail,owner:null,meterSerial:null,repairs:[],rooms:[{...detail.rooms[0],lease_id:null,tenant:null}]};
   const props={session,detail:d,...actions};
   const html=renderToStaticMarkup(<PropertyView data={data} locale={session.locale} id="p" legacy={props}/>);
-  assert.deepEqual(controls(html),controls(renderToStaticMarkup(await legacyPage(session,d))));
+  // Spec-Change: MGT-173 AC3/AC6/AC7 — missing entries point to their editors; no empty repair menu.
+  assert.match(html,/href="\/m\/units\/room\/r"/);
+  assert.match(html,/href="\/m\/properties\/p\/edit"/);
+  assert.doesNotMatch(html,/href="\/m\/leases\/new"|href="\/m\/tickets/);
   assert.doesNotMatch(html,/name="propertyOwnerId"|href="\/m\/leases\/lease"/);
   assert.match(html,/data-testid="meter-number-prompt"/);
-  assert.ok(html.includes(makeT(session.locale)("i_repair_none")));
+  // Spec-Change: MGT-173 AC7 — no repair-history row when there are no records.
+  assert.ok(!html.includes(makeT(session.locale)("i_repair_none")));
   const forms=elements(PropertyLegacyControls(props)).filter(e=>e.type==="form");
   assert.deepEqual(forms.map(e=>e.props.action),[actions.actionSetMeter]);
 });
 test("v3 wrapper wires the existing reader/actions and preserves action error query",async()=>{
   let reads=0;
+  // Spec-Change: MGT-173 AC7 — test the history disclosure as an authorized admin.
+  const adminSession={...session,role:"admin" as const};
   const query={error:"forbidden",created:"1",audit:"previous cursor"};
   const loaded=loadRoute("src/components/v3/m/properties/page.tsx",{
     "next/navigation":{notFound:()=>assert.fail("Unexpected not found")},
@@ -268,11 +292,11 @@ test("v3 wrapper wires the existing reader/actions and preserves action error qu
     "../../../../server/b3-property":{brandProperty:async()=>data},
     "../../../../server/b040-staff-ui":{staffInviteVisible:async()=>false},
     "../../../../server/errors":{FlowError:Error,logServerError:()=>assert.fail("Unexpected error")},
-    "../../../../server/queries":{propertyDetail:async(s:typeof session,id:string)=>{assert.equal(s,session);assert.equal(id,"p");reads++;return detail;}},
+    "../../../../server/queries":{propertyDetail:async(s:typeof session,id:string)=>{assert.equal(s,adminSession);assert.equal(id,"p");reads++;return detail;}},
     "../../../../server/actions":actions,"./property":{PropertyView},
     "../../../audit-log":{AuditHistory:()=> <div data-testid="audit-slot"/>},
   });
-  const node=await (loaded.PropertyV3Page as (props:unknown)=>Promise<React.ReactElement<React.ComponentProps<typeof PropertyView>>>)({session,id:"p",query});
+  const node=await (loaded.PropertyV3Page as (props:unknown)=>Promise<React.ReactElement<React.ComponentProps<typeof PropertyView>>>)({session:adminSession,id:"p",query});
   assert.equal(reads,1);assert.equal(node.type,PropertyView);assert.equal(node.props.query,query);
   assert.equal(node.props.legacy?.actionSetMeter,actions.actionSetMeter);
   assert.equal(node.props.legacy?.actionPhoneVisibility,actions.actionPhoneVisibility);

@@ -23,14 +23,14 @@ export async function roomInviteEnabledForOrg(orgId: string) {
 
 export type RoomInviteRow =
   | { state: "pending"; inviteId: string; contactId: string; name: string; invitedAt: string; maskedEmail: string }
-  | { state: "joined"; contactId: string; name: string };
+  | { state: "joined"; contactId: string; name: string; joinedAt?: string };
 
-type Row = { state: "pending" | "joined"; invitation_id: string | null; contact_id: string; name: string; invited_at: Date | null; email: string | null };
+type Row = { state: "pending" | "joined"; invitation_id: string | null; contact_id: string; name: string; invited_at: Date | null; email: string | null; joined_at?: Date | null };
 
 /** AC3/AC4: staff-only projection. Old bindings are read only; no unit secret is used.
  * All service-role reads are bounded by the selected org and the admitted target.
  * Return no raw addresses, phone, login identifiers or secret. */
-export async function readRoomInviteState(session: Session, targetId: string): Promise<RoomInviteRow[] | null> {
+export async function readRoomInviteState(session: Session, targetId: string, includeJoinedAt = false): Promise<RoomInviteRow[] | null> {
   if (session.kind !== "staff" || !["admin", "manager"].includes(session.role ?? "")) return null;
   session = await guardEffectiveSession(session, "leases.edit");
   assertStaff(session, ["admin", "manager"], "leases.edit");
@@ -47,7 +47,7 @@ export async function readRoomInviteState(session: Session, targetId: string): P
         AND ((u.id=$2 AND u.rental_mode='whole_unit') OR (r.id=$2 AND r.archived_at IS NULL AND u.rental_mode='by_room'))
     ), candidates AS (
       SELECT CASE WHEN i.status='pending' THEN 'pending' ELSE 'joined' END AS state,
-        i.id AS invitation_id,c.id AS contact_id,c.display_name AS name,i.created_at AS invited_at,i.email::text AS email
+        i.id AS invitation_id,c.id AS contact_id,c.display_name AS name,i.created_at AS invited_at,i.email::text AS email,i.accepted_at AS joined_at
       FROM public.invitations i JOIN public.contacts c ON c.org_id=i.org_id AND c.id=i.contact_id
       CROSS JOIN target t
       WHERE i.org_id=$1 AND i.kind='tenant' AND c.is_tenant AND c.archived_at IS NULL
@@ -56,12 +56,12 @@ export async function readRoomInviteState(session: Session, targetId: string): P
         AND ((i.status='pending' AND i.expires_at>clock_timestamp()) OR
           (i.status='accepted' AND i.accepted_by=c.user_id))
       UNION ALL
-      SELECT 'joined',NULL,c.id,c.display_name,NULL,NULL
+      SELECT 'joined',NULL,c.id,c.display_name,NULL,NULL,b.bound_at
       FROM app.unit_bindings b JOIN public.contacts c ON c.org_id=b.org_id AND c.id=b.contact_id AND c.user_id=b.user_id
       JOIN target t ON t.unit_id=b.unit_id
       WHERE b.org_id=$1 AND b.status IN ('pending','lease_linked') AND (b.room_id IS NULL OR b.room_id=t.room_id) AND c.is_tenant AND c.archived_at IS NULL
       UNION ALL
-      SELECT 'joined',NULL,c.id,c.display_name,NULL,NULL
+      SELECT 'joined',NULL,c.id,c.display_name,NULL,NULL,NULL::timestamptz
       FROM target t CROSS JOIN LATERAL app.mgt172_unit_qr_joined($1,t.unit_id) a
       JOIN public.contacts c ON c.org_id=$1 AND c.id=a.contact_id
       WHERE c.is_tenant AND c.archived_at IS NULL
@@ -75,7 +75,7 @@ export async function readRoomInviteState(session: Session, targetId: string): P
     return rows.map(row => row.state === "pending" && row.invitation_id && row.invited_at
       ? { state: "pending" as const, inviteId: row.invitation_id, contactId: row.contact_id, name: row.name,
           invitedAt: row.invited_at.toISOString(), maskedEmail: maskInviteEmail(inviteStoredEmail(row.email) ?? "") }
-      : { state: "joined" as const, contactId: row.contact_id, name: row.name });
+      : { state: "joined" as const, contactId: row.contact_id, name: row.name, ...(includeJoinedAt && row.joined_at ? {joinedAt:row.joined_at.toISOString()} : {}) });
   }));
 }
 
