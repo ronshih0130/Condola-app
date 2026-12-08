@@ -6,15 +6,6 @@ import { InviteShellV3 } from "./invite-shell";
 
 const fill = (template: string, company: string) => template.replaceAll("{company}", company);
 
-/** R10-JOIN-DEAD on the 3.0 invite page (PLT-56-AC1: dead links follow R10-JOIN-DEAD): one sentence, no button,
- * no data beyond the company name. Shown for expired, revoked and used owner/tenant links only. */
-export function InviteDeadV3({ locale, company }: { locale: Locale; company: string }) {
-  const copy = inviteAcceptCopy(locale);
-  return <InviteShellV3 brand={copy.brand} context={fill(copy.context, company)} title={copy.deadTitle}>
-    <h2 className="inv-v3-lead" data-testid="invite-state">{fill(copy.dead, company)}</h2>
-  </InviteShellV3>;
-}
-
 /** PLT-56-AC7 (Round 17 Q3): signed in as another account — today's content for that state inside the 3.0 card
  * (same strings, test ids and sign-out form as the v2 page). */
 export function InviteOtherAccountV3({ locale, company, inviteEmail, currentEmail, signOutAction }: {

@@ -18,19 +18,23 @@ export const password = "ValidLocalPass903";
 export const meta = { ua: "s2b", ip: null };
 export const staff: Session = { userId: USERS.admin, sessionId: "s2b", email: "staff@example.com", name: "Staff", kind: "staff", role: "admin", orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null };
 export type Fixture = { token: string; id: string; contact: string; lease: string; email: string; kind: "owner" | "tenant" };
+// Spec-Change: test isolation — b005-s2b fixture restores org flags/settings; b029 pins brand_v3 OFF for the legacy paper path (B029 order pollution).
 export async function setup() {
   disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
   const prior = { ...process.env }, fetch = globalThis.fetch;
   process.env.DEMO_MODE = "true";
   process.env.ID_DOC_ENCRYPTION_KEY = randomBytes(32).toString("hex");
   await resetAndSeed();
+  const platformKeys = ["line_platform", "line_tenant_portal", "line_owner_portal"];
+  const priorOrgFlags = (await query<{ feature_flags: string }>("SELECT feature_flags::text FROM organizations WHERE id=$1", [ORG_ID])).rows[0].feature_flags;
+  const priorPlatformSettings = (await query<{ key: string; value: string }>("SELECT key, value::text FROM platform_settings WHERE key=ANY($1::text[])", [platformKeys])).rows;
   // Existing S2b co-tenant-positive fixtures declare opt-in; no environment activation.
   await query(`UPDATE organizations SET feature_flags=feature_flags || '{"cotenant_portal_invite":true}'::jsonb WHERE id=$1`, [ORG_ID]);
   staff.sessionId = await withClient(c=>insertTestAuthSession(c,staff.userId));
   process.env.DEMO_MODE = "false";
   process.env.LINE_PLATFORM_ENABLED = "true";
   globalThis.fetch = async () => { throw new Error("S2b forbids external HTTP"); };
-  for (const key of ["line_platform", "line_tenant_portal", "line_owner_portal"]) {
+  for (const key of platformKeys) {
     await query("UPDATE platform_settings SET value=$2 WHERE key=$1", [key, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
     await query("UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID,key]);
   }
@@ -38,11 +42,16 @@ export async function setup() {
   await query("SELECT app.b033_liff_configure($1,'local-tenant','local-vendor','local-owner')",[channel]);
   await query("UPDATE line_channels SET login_channel_id='local-login',login_channel_secret_ref='local-ref' WHERE id=$1",[channel]);
   await query("SELECT app.b033_channel_verify($1)",[channel]);
-  return () => {
+  return async () => {
     globalThis.fetch = fetch;
     for (const key of ["DEMO_MODE","ID_DOC_ENCRYPTION_KEY","LINE_PLATFORM_ENABLED"]) {
       if (prior[key] === undefined) delete process.env[key]; else process.env[key] = prior[key];
     }
+    await query("UPDATE organizations SET feature_flags=$2::jsonb WHERE id=$1", [ORG_ID, priorOrgFlags]);
+    for (const { key, value } of priorPlatformSettings) {
+      await query("UPDATE platform_settings SET value=$2::jsonb WHERE key=$1", [key, value]);
+    }
+    // Leave the disposable LINE channel configuration to resetAndSeed, which recreates the channel; the enablement flags are restored above.
   };
 }
 export async function fixture(kind: Fixture["kind"] = "tenant"): Promise<Fixture> {
