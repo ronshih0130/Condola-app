@@ -56,6 +56,8 @@ async function mount(t: { after: (fn: () => unknown) => void }, initialUnitId?: 
   await load();
   return { page, load };
 }
+// §4 唯讀 (Design 12/07 on #492): a field the attempt locks is plain text, not a disabled input.
+const readOnly = (page: import("playwright").Page, id: string) => page.locator(`[data-kit-field="${id}"][data-readonly] dd`);
 const photo = { name: "leak.jpg", mimeType: "image/jpeg", buffer: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]) };
 const vacant = "此單位目前沒有進行中的租約，暫時無法建立報修。";
 const multiple = "此單位有多份進行中的租約，請至維修頁選擇租約後建立報修。";
@@ -143,8 +145,10 @@ test("MGT-143-AC3: retry preserves create identity, upload failure and reload ne
   const first = (await calls())[0];
   assert.match(String(first.body && typeof first.body === "object" && first.body.requestId), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   assert.deepEqual(first.body, { unitId: "d", description: "漏水", requestId: (await storage()).requestId });
-  assert.equal(await description.inputValue(), "漏水");
-  assert.equal(await unit.inputValue(), "d");
+  assert.equal(await readOnly(page, "photo-repair-description").textContent(), "漏水");
+  assert.equal(await readOnly(page, "photo-repair-unit").textContent(), "乙物件 202");
+  assert.equal(await unit.count(), 0, "locked 單位 is text, not a select");
+  assert.equal(await description.count(), 0, "locked 發生什麼事 is text, not an input");
   assert.equal(await page.getByText("leak.jpg").isVisible(), true);
   await submit.click(); await failed.waitFor();
   assert.deepEqual((await calls())[1], first);
@@ -154,8 +158,8 @@ test("MGT-143-AC3: retry preserves create identity, upload failure and reload ne
   assert.equal((await storage()).ticketId, "repair-id");
   // Reload after the PUT failure: a file input must be reselected, but the existing repair and create body survive.
   await load(); await failed.waitFor();
-  assert.equal(await unit.inputValue(), "d");
-  assert.equal(await description.inputValue(), "漏水");
+  assert.equal(await readOnly(page, "photo-repair-unit").textContent(), "乙物件 202");
+  assert.equal(await readOnly(page, "photo-repair-description").textContent(), "漏水");
   assert.equal(await submit.isDisabled(), true);
   await input.setInputFiles(photo);
   await page.getByText("leak.jpg").waitFor();
@@ -193,14 +197,16 @@ test("MGT-143-AC3: a prefilled unit's hint disappears when the attempt locks the
   await page.getByRole("button", { name: "建立報修" }).click();
   const failed = page.getByText("尚未儲存成功，請再試一次。");
   await failed.waitFor();
-  assert.equal(await unit.isDisabled(), true);
-  assert.equal(await description.isDisabled(), true);
+  assert.equal(await unit.count(), 0);
+  assert.equal(await description.count(), 0);
+  assert.equal(await readOnly(page, "photo-repair-unit").textContent(), "乙物件 202");
+  assert.equal(await readOnly(page, "photo-repair-description").textContent(), "漏水");
   assert.equal(await hint.count(), 0);
   await load();
   await failed.waitFor();
-  assert.equal(await unit.inputValue(), "d");
-  assert.equal(await description.inputValue(), "漏水");
-  assert.equal(await unit.isDisabled(), true);
-  assert.equal(await description.isDisabled(), true);
+  assert.equal(await readOnly(page, "photo-repair-unit").textContent(), "乙物件 202");
+  assert.equal(await readOnly(page, "photo-repair-description").textContent(), "漏水");
+  assert.equal(await unit.count(), 0);
+  assert.equal(await description.count(), 0);
   assert.equal(await hint.count(), 0);
 });

@@ -119,8 +119,8 @@ test("Gemini MAJOR 1: a definite 4xx refusal (invalid, forbidden, not found) thr
 test("Gemini MAJOR 1: the form drops a refused attempt so 單位 and 發生什麼事 can be corrected", () => {
   const source = readFileSync("src/components/v3/m/photo-repair/form.tsx", "utf8");
   assert.match(source, /if \(caught instanceof PhotoRepairRefused\) forget\(\);/);
-  // Design 12/07 #492 r2: §4 kit Field now renders the native text input.
-  assert.match(source, /<Field id="photo-repair-description" label=\{c\.description\} locked=\{!!attempt\}\s+input=\{\{ type: "text", maxLength: 200,/);
+  // Design 12/07 #492 r2/r3: with no attempt the kit Field renders the editable text input; a locked attempt is §4 read-only text.
+  assert.match(source, /\{attempt \? \(attempt\.description \? <ReadOnlyField id="photo-repair-description"[\s\S]*?: <Field id="photo-repair-description" label=\{c\.description\}\s+input=\{\{ type: "text", maxLength: 200,/);
   // Storage first, so a throwing sessionStorage never leaves an adopted attempt that was never stored.
   assert.ok(source.indexOf("sessionStorage.setItem(STORAGE_KEY") < source.indexOf("setAttempt(next);"));
 });
