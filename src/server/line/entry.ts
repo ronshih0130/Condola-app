@@ -65,7 +65,7 @@ export async function resolveBoundLineEntry(admission: EntryAdmission, idToken: 
  });
 }
 export const escapeLineHtml = (value: string) => value.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
-export type PortalBootstrap = JoinView & { liffId: string; orgId: string; persona: LinePersona; csrf: string; flow: string | null;
+export type PortalBootstrap = JoinView & { liffId: string; orgId?: string; persona: LinePersona; csrf: string; flow: string | null;
  purpose?: string; company?: string; contactId?: string; verified?: boolean; vendorMatch?: boolean; returnPath?: string; unified: true };
 /** Same approved B-034 binding controls. No owner existing-session chooser on explicit entry. */
 export function lineEntryPanel(config: PortalBootstrap, locale: Locale) {
@@ -108,12 +108,19 @@ export async function resolveLiffEntry(input: { selectors: LiffSelectors; admiss
    contactId = (await c.query(`SELECT ct.id FROM contacts ct WHERE ct.org_id=$1 AND ct.archived_at IS NULL AND app.b033_contact_user(ct.org_id,ct.id,'tenant')=$2 ORDER BY ct.id LIMIT 1`, [org, session.user_id])).rows[0]?.id;
    if (!contactId) rejectLine(404, "not_found");
   }
+  const join = route.kind === "flow" ? await inviteJoinViewOn(c, route.flow, input.proof) : {};
+  // #319: keep only routing and proof metadata when the invitation no longer authorizes organization data.
+  if (route.kind === "flow" && join.joinDead) {
+   const dead: PortalBootstrap = { unified: true, liffId: ch.liff_id, persona: route.portal, csrf: input.proof.csrf,
+    flow: route.flow, purpose: f?.kind, lineJoin: true, joinDead: true };
+   return { kind: "portal" as const, config: dead };
+  }
   const company = (await c.query("SELECT name FROM organizations WHERE id=$1", [org])).rows[0]?.name ?? "";
   const vendorMatch = f ? f.return_path === "/v/link" : route.portal === "vendor" && (await c.query("SELECT app.b101_enabled($1,$2) enabled", [org, brandV2Enabled()])).rows[0]?.enabled === true;
   const bootstrap: PortalBootstrap = { unified: true, liffId: ch.liff_id, orgId: org, persona: route.portal, csrf: input.proof.csrf,
    flow: route.kind === "flow" ? route.flow : null, purpose: f?.kind ?? (route.kind === "portal" && route.mode === "manage" ? "manage" : "login"),
    company, contactId, verified: Boolean(f?.verified_hash), vendorMatch, ...(route.kind === "portal" && route.next ? { returnPath: route.next } : {}) };
-  if (route.kind === "flow") Object.assign(bootstrap, await inviteJoinViewOn(c, route.flow, input.proof));
+  if (route.kind === "flow") Object.assign(bootstrap, join);
   return { kind: "portal" as const, config: bootstrap };
  });
  if (config.kind === "portal" && selected) {

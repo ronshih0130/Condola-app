@@ -26,8 +26,8 @@ export function createHandoffRedeemHandler(deps: { admission?: typeof unifiedEnt
   // Redemption commits durable admission before LINE verification or history access.
   const result = await redeemLiffHandoff({ code: b.code ?? "", idToken: b.idToken ?? "", restart: b.restart === "true" }, proof, admission, deps.resolve ?? resolveLocalLineSecret);
   const response = NextResponse.json(result.kind === "expired" || result.kind === "dead" ? {
-   kind: result.kind, csrf: proof.csrf, restartAllowed: result.restartAllowed === true,
-   panel: inviteJoinPanel({ lineJoin: true, joinExpired: result.kind === "expired", joinDead: result.kind === "dead", company: result.company }, cookie(request, "condola_locale") === "en" ? "en" : "zh-TW"),
+   kind: result.kind, csrf: proof.csrf, restartAllowed: result.kind === "expired" && result.restartAllowed === true,
+   panel: inviteJoinPanel(result.kind === "dead" ? { lineJoin: true, joinDead: true } : { lineJoin: true, joinExpired: true, company: result.company }, cookie(request, "condola_locale") === "en" ? "en" : "zh-TW"),
   } : result, { headers: privateHeaders });
   if (result.kind === "flow" || result.kind === "expired" || result.kind === "home") {
    lineCookie(response, LINE_BROWSER_COOKIE, proof.browser, true, 900);

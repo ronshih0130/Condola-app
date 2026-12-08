@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { LineJoinNotice } from "../../components/line-join-notice";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
@@ -26,6 +27,14 @@ test("PLT-59 AC0: unverified NEW/EXISTING render identically; OFF and EXISTING k
   const html = lineEntryPanel(config, "zh-TW");
   assert.match(html, /name="password"/); assert.match(html, /name="secondFactor"/); assert.doesNotMatch(html, /plt59-line-new/);
  }
+});
+// Spec-Change: 1124b #319 LINE parity — pin the unchanged PR 3 OFF HTML.
+test("PLT-59 flag OFF invitation panel retains PR 3 bytes", () => {
+ const base = { unified: true as const, liffId: "liff", orgId: "org", persona: "tenant" as const, csrf: "csrf", flow: "flow", purpose: "invite", company: "公司" };
+ for (const [locale, hash] of [
+  ["zh-TW", "6c97b1d8a0a68f4b4f4fd5d540a5cf15bc57a6fe5bc41cc9fc17091d4fe5587b"],
+  ["en", "424451d8024aa8d27f0cef9c066bc979d91cf2fa4179b75aa97190b18ef575c0"],
+ ] as const) assert.equal(createHash("sha256").update(lineEntryPanel(base, locale)).digest("hex"), hash);
 });
 test("PLT-59 AC7: verified OAuth joins without absent inputs, still requires explicit consent", async () => {
  const calls: { path: string; body: Record<string, unknown> }[] = [], next: string[] = [];
