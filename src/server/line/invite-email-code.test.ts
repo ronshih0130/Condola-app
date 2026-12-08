@@ -166,7 +166,11 @@ test("PLT-59 OFF or failed flag lookup reaches no account, code table, audit or 
 
 test("PLT-59 AC5 dead invitation reuses existing copy without restart or credentials",()=>{
  const html=inviteJoinPanel({lineJoin:true,joinDead:true,company:"公司"},"zh-TW")!;
- assert.ok(html.includes("此加入連結已失效，請向公司的管理員索取新的連結。"));
+ // Spec-Change: #490 — R10-JOIN-DEAD company sentence removed (CoS 12/07); dead links use the generic web line.
+ const paragraphs=[...html.matchAll(/<p\b[^>]*>([^<]*)<\/p>/g)].map(m=>m[1]);
+ assert.ok(paragraphs.includes("這個連結已失效，請向管理公司索取新的連結"));
+ // 公司 is also part of the generic term 管理公司; #489 handles the header separately.
+ for(const text of paragraphs)assert.doesNotMatch(text.replace("管理公司",""),/公司/);
  assert.doesNotMatch(html,/plt59-restart|name="emailCode"|name="password"/);
 });
 

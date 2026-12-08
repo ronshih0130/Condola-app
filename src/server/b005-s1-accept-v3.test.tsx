@@ -8,13 +8,16 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { InviteAcceptV3 } from "../components/v3/invite/invite-accept";
 import { InviteShellV3 } from "../components/v3/invite/invite-shell";
-import { InviteDeadV3, InviteOtherAccountV3 } from "../components/v3/invite/invite-states";
+import { InviteOtherAccountV3 } from "../components/v3/invite/invite-states";
 import { runLineInvite, startLineInvite } from "../components/line-invite-entry";
 import { acceptInviteV3Core, type InviteAcceptV3Deps } from "./invite-accept-v3";
 import { ConsentGateForm } from "../components/consent-check";
 import { inviteConsentNextOn } from "./line/login-link";
 import { inviteAcceptCopy } from "../i18n/lanes/brand-v3-invite-accept";
 import { inviteBrandV3 } from "./invite-brand";
+import { makeT } from "../i18n";
+import { inviteJoinPanel } from "./line/invite-join-panel";
+import { inviteStateMessageKey } from "./team-invites";
 
 const TOKEN = "T".repeat(43);
 const noop = async () => {};
@@ -97,12 +100,8 @@ test("T-S1-5 the token appears only in the expanded form's hidden input, never i
   }
 });
 
-test("PLT-56-AC1 R10-JOIN-DEAD uses the Round 16 string, one sentence and no button", () => {
-  const html = renderToStaticMarkup(<InviteDeadV3 locale="zh-TW" company="安居物業" />);
-  assert.ok(html.includes("此加入連結已失效，請向安居物業的管理員索取新的連結。"));
-  assert.ok(html.includes("<h1>加入連結已失效</h1>"));
-  assert.equal(/<button|<form|<a /.test(html), false);
-});
+// Spec-Change: #490 — R10-JOIN-DEAD company sentence removed (CoS 12/07); dead links use the generic web line.
+// The former PLT-56-AC1 R10-JOIN-DEAD component test is replaced by the #490 regression below.
 
 test("PLT-56-AC7 another signed-in account shows today's content inside the 3.0 card", () => {
   const html = renderToStaticMarkup(<InviteOtherAccountV3 locale="zh-TW" company="安居物業" inviteEmail="a@example.com"
@@ -113,7 +112,7 @@ test("PLT-56-AC7 another signed-in account shows today's content inside the 3.0 
 
 test("Round 16 tone: S1's new strings use the approved formal versions and 你, never 您", () => {
   const zh = inviteAcceptCopy("zh-TW");
-  assert.equal(zh.dead, "此加入連結已失效，請向{company}的管理員索取新的連結。");
+  // Spec-Change: #490 — R10-JOIN-DEAD company sentence removed (CoS 12/07); dead links use the generic web line.
   assert.equal(zh.multi, "之後可在「登入方式」新增其他方式，皆為同一個帳號。");
   assert.equal(zh.existing, "已有帳號？登入後加入");
   assert.equal(Object.values(zh).some((value) => value.includes("您")), false);
@@ -368,5 +367,33 @@ test("#319 non-ready invitation does not reach the accept callback", async () =>
     const outcome=await acceptInviteV3Core(data,deps({brandV3:true},calls,{state,kind:"tenant"}));
     assert.deepEqual(outcome,{kind:"redirect",to:`/accept/${TOKEN}`});
     assert.deepEqual(calls,["describe"]);
+  }
+});
+
+// Spec-Change: #490 — R10-JOIN-DEAD company sentence removed (CoS 12/07); dead links use the generic web line.
+test("#490 no dead-link state shows the organization name", () => {
+  const states = readFileSync(new URL("../components/v3/invite/invite-states.tsx", import.meta.url), "utf8");
+  const page = readFileSync(new URL("../app/accept/[token]/page.tsx", import.meta.url), "utf8");
+  for (const locale of ["zh-TW", "en"] as const) {
+    const copy = inviteAcceptCopy(locale);
+    assert.equal("dead" in copy, false, locale);
+    for (const [key, value] of Object.entries(copy)) {
+      if (key.startsWith("dead")) assert.doesNotMatch(value, /\{company\}/, `${locale}: ${key}`);
+    }
+    // Markup-independent: holds for main's panel and for #489's rewritten dead panel.
+    const html = inviteJoinPanel({ lineJoin: true, joinDead: true, company: "安居物業" }, locale) ?? "";
+    const paragraphs = [...html.matchAll(/<p\b[^>]*>([^<]*)<\/p>/g)].map((m) => m[1]);
+    assert.ok(paragraphs.includes(makeT(locale)("i_portal_invite_invalid")), locale);
+    for (const text of paragraphs) assert.doesNotMatch(text, /安居物業|\{company\}/, locale);
+  }
+  assert.doesNotMatch(states, /InviteDead/);
+  assert.match(page, /if \(invitePage\?\.brandV3 === true\)\s*\{\s*if \(invite\.state === "ready"/);
+  assert.match(page, /invite\.state !== "ready" \? \(\s*<div className="alert bad" data-testid="invite-state">\s*\{stateMessage\}/);
+  assert.match(page, /\) : \(\s*<h1>\{t\("i_accept_title"\)\}<\/h1>\s*\)\}/);
+  assert.match(page, /const stateKey = inviteStateMessageKey\(invite\.kind, invite\.state, invitesOpen\)/);
+  assert.match(page, /const stateMessage = stateKey \? t\(stateKey\) : ""/);
+  for (const state of ["expired", "revoked", "used"]) {
+    assert.equal(inviteStateMessageKey("tenant", state, false), "i_portal_invite_invalid", state);
+    assert.equal(inviteStateMessageKey("owner", state, false), "i_portal_invite_invalid", state);
   }
 });

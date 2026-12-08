@@ -1,5 +1,6 @@
 import { emailCodeCopy as ec } from "./invite-email-code";
 import type { Locale } from "../../i18n";
+import { makeT } from "../../i18n";
 import { inviteAcceptCopy } from "../../i18n/lanes/brand-v3-invite-accept";
 import { lineTenantCopy } from "../../i18n/line-tenant";
 import type { JoinView } from "./invite-join";
@@ -36,7 +37,7 @@ function emailJoinPanel(config: JoinView & { company?: string }, locale: Locale)
  const button = (id: string, text: string, disabled = false, primary = true) => `<button id="${id}" class="inv-v3-btn ${primary ? "pri" : "plt59-text"}" type="button"${disabled ? " disabled" : ""}>${escape(text)}</button>`;
  const resend = button("plt59-send", resendSeconds ? `重新寄送（${resendSeconds} 秒後）` : ec.resend, state === "send_locked" || v?.resendBlocked === true || resendSeconds > 0, locked);
  let card: string;
- if (config.joinDead) card = `<h2 class="inv-v3-lead">${escape(c.deadTitle)}</h2><p>${replace(c.dead)}</p>`;
+ if (config.joinDead) { const t = makeT(locale); card = `<h2 class="inv-v3-lead">${escape(c.deadTitle)}</h2><p>${escape(t("i_portal_invite_invalid"))}</p>`; }
  else if (config.joinExpired) card = `<h2 class="inv-v3-lead">${ec.expiredTitle}</h2><p>為了保護你的帳號，這次操作已失效，尚未加入${escape(company)}。</p>${button("plt59-restart",ec.restart)}`;
  else if (sending) card = `<h2 class="inv-v3-lead">${ec.sendTitle}</h2><p>為了確認是你本人，會寄 6 位數驗證碼到這個帳號的 Email：${escape(v!.maskedEmail)}。</p>${identity}<div id="plt59-send-actions" class="inv-v3-stack">${button("plt59-send",ec.send)}${button("plt59-not-mine",ec.notMine,false,false)}</div><p id="plt59-correct-email" hidden>請聯絡${escape(company)}更正邀請的 Email。</p>`;
  else card = `<h2 class="inv-v3-lead">${ec.codeTitle}</h2><p>驗證碼已寄到 ${escape(v!.maskedEmail)}，10 分鐘內有效。</p>${identity}`
