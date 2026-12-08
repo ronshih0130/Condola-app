@@ -40,9 +40,19 @@ async function mount(t: { after: (fn: () => unknown) => void }, initialUnitId?: 
   });
   const browser = await launchMountedBrowser(); t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 800 } });
-  await page.route("**/*", route => route.request().url() === "http://127.0.0.1/"
-    ? route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }) : route.fulfill({ contentType: "text/css", body: "" }));
-  const load = async () => { await page.goto("http://127.0.0.1/"); await page.addScriptTag({ content: bundle.outputFiles[0].text }); };
+  const stylesheets = ["/brand/v2/theme.css", "/brand/v3/theme.css", "/brand/v3/data-tokens.css", "/brand/v3/components.css", "/brand/v3/photo-repair.css"];
+  await page.route("**/*", route => {
+    const url = route.request().url();
+    if (url === "http://127.0.0.1/") return route.fulfill({ contentType: "text/html",
+      body: '<!doctype html><html data-brand="v2" data-brand-v3="1"><head><link rel="stylesheet" href="/brand/v2/theme.css"><link rel="stylesheet" href="/brand/v3/theme.css"></head><body><div id="root"></div></body></html>' });
+    const sheet = stylesheets.find(path => url === `http://127.0.0.1${path}`);
+    return sheet ? route.fulfill({ contentType: "text/css", path: `public${sheet}` }) : route.fulfill({ contentType: "text/css", body: "" });
+  });
+  const load = async () => {
+    await page.goto("http://127.0.0.1/");
+    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    await page.waitForFunction(() => [...document.styleSheets].some(sheet => sheet.href?.endsWith("/brand/v3/components.css")));
+  };
   await load();
   return { page, load };
 }
@@ -62,6 +72,10 @@ test("MGT-143-AC3: photo-first controls, property groups, prefill hint, local an
   assert.equal(await page.getByText("照片（必填）", { exact: true }).isVisible(), true);
   assert.equal(await submit.getAttribute("aria-disabled"), "true");
   assert.equal(await unit.inputValue(), "b");
+  const description = page.getByLabel("發生什麼事");
+  assert.equal(await unit.getAttribute("class"), "v3k-input");
+  assert.equal(await description.getAttribute("class"), "v3k-input");
+  assert.equal(await description.getAttribute("maxlength"), "200");
   assert.deepEqual(await unit.locator("optgroup").evaluateAll(groups => groups.map(group => group.getAttribute("label"))), ["甲物件", "乙物件"]);
   assert.deepEqual(await unit.locator("option").allTextContents(), ["甲物件 101", "甲物件 102", "乙物件 201", "乙物件 202"]);
   assert.equal(await page.getByText("已依前一頁帶入，可修改。").isVisible(), true);
@@ -107,6 +121,20 @@ test("MGT-143-AC3: retry preserves create identity, upload failure and reload ne
   await submit.evaluate(el => (el as HTMLButtonElement).click());
   assert.equal(await page.getByRole("button", { name: "選擇圖片" }).evaluate(el => document.activeElement === el), true);
   assert.deepEqual(await calls(), []);
+  // A real pointer click must show the kit focus ring too, not only keyboard focus.
+  await submit.click({ force: true });
+  const choose = page.getByRole("button", { name: "選擇圖片" });
+  assert.equal(await choose.evaluate(el => document.activeElement === el), true);
+  const outline = await choose.evaluate(el => {
+    const style = getComputedStyle(el);
+    return { style: style.outlineStyle, width: parseFloat(style.outlineWidth), offset: style.outlineOffset };
+  });
+  assert.equal(outline.style, "solid");
+  assert.ok(outline.width > 0);
+  assert.equal(outline.offset, "2px");
+  await description.click();
+  assert.equal(await choose.getAttribute("data-programmatic-focus"), null);
+  assert.deepEqual(await calls(), []);
   await unit.selectOption("d"); await description.fill("漏水"); await input.setInputFiles(photo);
   await page.getByText("leak.jpg").waitFor();
   assert.deepEqual(await calls(), [], "selection never uploads or creates before save");
@@ -150,4 +178,29 @@ test("MGT-143-AC3: retry preserves create identity, upload failure and reload ne
   assert.deepEqual(await calls(), [uploaded[2]]);
   assert.deepEqual(await page.evaluate(() => (window as unknown as Harness).pushes), ["/m/tickets/repair-id"]);
   assert.equal(await storage(), null);
+});
+
+test("MGT-143-AC3: a prefilled unit's hint disappears when the attempt locks the fields, including after reload", { timeout: 120000 }, async t => {
+  const { page, load } = await mount(t, "d");
+  const unit = page.getByLabel("單位（必填）"), description = page.getByLabel("發生什麼事");
+  const hint = page.getByText("已依前一頁帶入，可修改。");
+  await page.waitForFunction(() => document.querySelector("fieldset")?.disabled === false);
+  assert.equal(await unit.isEnabled(), true);
+  assert.equal(await hint.isVisible(), true);
+  await description.fill("漏水");
+  await page.getByLabel("照片（必填）").setInputFiles(photo);
+  await page.getByText("leak.jpg").waitFor();
+  await page.getByRole("button", { name: "建立報修" }).click();
+  const failed = page.getByText("尚未儲存成功，請再試一次。");
+  await failed.waitFor();
+  assert.equal(await unit.isDisabled(), true);
+  assert.equal(await description.isDisabled(), true);
+  assert.equal(await hint.count(), 0);
+  await load();
+  await failed.waitFor();
+  assert.equal(await unit.inputValue(), "d");
+  assert.equal(await description.inputValue(), "漏水");
+  assert.equal(await unit.isDisabled(), true);
+  assert.equal(await description.isDisabled(), true);
+  assert.equal(await hint.count(), 0);
 });

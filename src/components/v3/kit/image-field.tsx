@@ -72,6 +72,7 @@ export function ImageField({ id, label, mark, help, file, onChange, onPreparingC
     className={buttonClass({ variant: file ? "text" : "outline", className: "v3k-image-action" })}
     aria-disabled={locked || preparing || undefined} aria-busy={preparing || undefined}
     data-invalid={error ? true : undefined} aria-describedby={describedBy}
+    onBlur={event => event.currentTarget.removeAttribute("data-programmatic-focus")}
     onClick={() => { if (!locked && !picking.current) picker.current?.click(); }}>
     {file ? c.replace : c.choose}
   </button>;

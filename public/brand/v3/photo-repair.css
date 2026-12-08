@@ -1,10 +1,7 @@
 /* MGT-143: phone-first photo-repair form, using the v3 surface and form tokens. */
 html[data-brand="v2"][data-brand-v3] :is(.v3-photo-repair,.v3-photo-fields) { display:grid; gap:12px; min-width:0; margin:0; padding:0; border:0; }
 html[data-brand="v2"][data-brand-v3] .v3-photo-repair { padding:16px; border:1px solid var(--c-border); border-radius:var(--r-lg); background:var(--c-surface); color:var(--c-text); }
-html[data-brand="v2"][data-brand-v3] .v3-photo-repair label:not(.v3k-field-label) { display:grid; gap:6px; min-width:0; }
-html[data-brand="v2"][data-brand-v3] .v3-photo-repair :is(input:not([type="radio"],[type="file"]),select,textarea) { box-sizing:border-box; width:100%; min-width:0; min-height:44px; padding:8px 12px; font:inherit; color:var(--c-text); background:var(--c-surface); border:1px solid var(--c-border-strong); border-radius:var(--r-md); }
 html[data-brand="v2"][data-brand-v3] .v3-photo-repair p { margin:0; overflow-wrap:anywhere; }
-html[data-brand="v2"][data-brand-v3] .v3-photo-hint { color:var(--c-text-2); }
 html[data-brand="v2"][data-brand-v3] .v3-photo-repair [role="alert"] { color:var(--c-danger); }
 html[data-brand="v2"][data-brand-v3] .v3-photo-repair :is(button,a):not(.v3k-btn) { display:flex; align-items:center; justify-content:center; min-height:44px; min-width:44px; padding:8px 12px; font:inherit; border-radius:var(--r-btn); cursor:pointer; }
 html[data-brand="v2"][data-brand-v3] .v3-photo-link { background:transparent; border:0; color:var(--c-brand-ink); text-decoration:underline; }

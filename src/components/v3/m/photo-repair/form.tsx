@@ -7,6 +7,7 @@ import { confirmSignedTicketPhoto, PhotoUploadError, uploadSignedTicketPhoto, ty
 import { preparePhoto } from "../../../../lib/prepare-photo";
 import { ImageField } from "../../kit/image-field";
 import { buttonClass } from "../../kit/button";
+import { Field } from "../../kit/field";
 
 export type PhotoRepairUnit = {
   unitId: string;
@@ -136,7 +137,11 @@ export function PhotoRepairForm({ units, initialUnitId, cancelHref, storageScope
   const locked = !readStorage || saving || done;
   const disabled = locked || preparing || (!selected && !attempt) || !!blocked || missingPhoto;
   function focusMissingPhoto() {
-    if (missingPhoto && !locked && !preparing) pickerButton.current?.focus();
+    const button = pickerButton.current;
+    if (missingPhoto && !locked && !preparing && button) {
+      button.setAttribute("data-programmatic-focus", "");
+      button.focus();
+    }
   }
   const groups = new Map<string, PhotoRepairUnit[]>();
   for (const unit of units) {
@@ -188,21 +193,19 @@ export function PhotoRepairForm({ units, initialUnitId, cancelHref, storageScope
         <ImageField id="photo-repair-image" label={c.photo} mark={`（${c.required}）`}
           file={file} onChange={setFile} onPreparingChange={setPreparing}
           confirmed={attempt?.confirmation} pickerButtonRef={pickerButton} locked={locked} />
-        <label><span>{c.unit}（{c.required}）</span>
-          <select required value={unitId} disabled={!!attempt} onChange={event => {
+        <Field id="photo-repair-unit" label={c.unit} mark={`（${c.required}）`} locked={!!attempt}
+          help={!attempt && prefilled && unitId === initialUnitId ? c.prefill : undefined}
+          select={{ required: true, value: unitId, onChange: event => {
             setUnitId(event.target.value); setError(false);
-          }}>
+          }, children: <>
             {attempt && !selected && <option value={unitId}>{unitId}</option>}
             {Array.from(groups, ([property, group]) => <optgroup key={property} label={property}>
               {group.map(unit => <option key={unit.unitId} value={unit.unitId}>{unit.propertyName} {unit.unitLabel}</option>)}
             </optgroup>)}
-          </select>
-        </label>
-        {prefilled && unitId === initialUnitId && <p className="v3-photo-hint">{c.prefill}</p>}
+          </> }} />
         {blocked && <p role="alert">{c.blocked[blocked]}</p>}
-        <label>{c.description}
-          <input type="text" maxLength={200} value={description} disabled={!!attempt} onChange={event => setDescription(event.target.value)} />
-        </label>
+        <Field id="photo-repair-description" label={c.description} locked={!!attempt}
+          input={{ type: "text", maxLength: 200, value: description, onChange: event => setDescription(event.target.value) }} />
       </fieldset>
       <button className={buttonClass({ block: true })} type="submit" aria-disabled={disabled || undefined}
         aria-busy={saving || undefined} onClick={event => {
