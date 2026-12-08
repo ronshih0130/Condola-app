@@ -1,10 +1,11 @@
 import React from "react";
 import { randomUUID } from "node:crypto";
+import { taipeiDate } from "../../../../lib/b071-renewal-ui";
 import { mgt174Copy } from "../../../../i18n/lanes/brand-v3-mgt174";
 import { inviteCardCopy } from "../../../../i18n/lanes/brand-v3-invite-card";
 import { InviteCardV3 } from "../invite-card";
 import { UrgentLine } from "../properties/urgent-line";
-import { currentTenantLease } from "./overview-rules";
+import { currentTenantLease, formerTenantLease, currentRoomAssociation } from "./overview-rules";
 import Link from "next/link";
 import { makeT } from "../../../../i18n";
 import { tenantOverviewCopy as c } from "../../../../i18n/lanes/brand-v3-tenant-overview";
@@ -69,13 +70,13 @@ export function TenantOverviewView({ data, id }: { data: TenantOverview; id: str
   const activeLead = tenantOneLead({ state: "ready", id: data.id, name: data.name, canViewContact: false, mobileRequired: false, leases }, "zh-TW");
   const name = displaySampleName(data.name);
   const current = currentTenantLease(leases);
-  const former = !leases.some(l=>l.status==="active" || l.status==="pending_signature") ? leases.filter(l=>l.movedOutDate).sort((a,b)=>b.movedOutDate!.localeCompare(a.movedOutDate!))[0] : undefined;
-  const invite = data.invite;
+  const former = formerTenantLease(leases);
+  const invite = currentRoomAssociation(data.invite, former);
   const notJoined = !!invite && invite.data.state !== "joined";
   const room = invite?.targetId && invite.place ? invite : undefined;
   const format = (pattern:string,unit:string,date="") => pattern.replace(/\{(姓名|單位|date)\}/g,(_,key:string)=>({"姓名":name,"單位":displaySampleName(unit),date} as Record<string,string>)[key]!);
-  const lead = activeLead !== name ? activeLead
-    : current?.status==="pending_signature" && current.startDate ? format(mgt174Copy.future,current.place,current.startDate)
+  const lead = current?.startDate && (current.status==="pending_signature" || current.startDate > taipeiDate(new Date())) ? format(mgt174Copy.future,current.place,current.startDate)
+    : activeLead !== name ? activeLead
     : room?.place ? format(notJoined ? mgt174Copy.invited : mgt174Copy.joined,room.place)
     : former?.movedOutDate ? format(mgt174Copy.former,former.place,former.movedOutDate) : undefined;
   const latest = !notJoined && messages?.state === "ready" ? messages.latest : null;
@@ -101,7 +102,7 @@ export function TenantOverviewView({ data, id }: { data: TenantOverview; id: str
       </OverviewCard>}</>}>
       {lease && <OverviewCard section="lease" action={leases.length === 1 ? <Action href={`/m/leases/${leases[0].id}`}>{c.leaseLink}</Action> : undefined}>
         {lease.state === "unavailable" ? <SectionError id={id} /> : leases.length === 0 ? <><p>{c.emptyLease}</p>
-          {room?.targetId && <Action outline href={`/m/leases/new?roomId=${encodeURIComponent(room.targetId)}&tenantId=${encodeURIComponent(data.id)}`}>{t("s_f426ede")}</Action>}</> :
+          {(room?.targetId || data.canCreateLease) && <Action outline href={room?.targetId ? `/m/leases/new?roomId=${encodeURIComponent(room.targetId)}&tenantId=${encodeURIComponent(data.id)}` : `/m/leases/new?tenantId=${encodeURIComponent(data.id)}`}>{t("s_f426ede")}</Action>}</> :
           <ul>{leases.map(item => {
             const amount = moneyLabel(item.rentMinor, item.currency, "zh-TW");
             return <li key={item.id}>

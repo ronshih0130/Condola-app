@@ -149,7 +149,7 @@ function InviteActions({ inline = false, tenantPage, targetId, kind, contactId, 
   function closeQr() { qrDialog.current?.close(); qrTrigger.current?.focus(); }
 
   const pending = data.state === "pending" ? data : null;
-  const resend = pending && pending.delivery !== "link" && pending.channel && pending.resend ? pending.resend : null;
+  const resend = !(tenantPage && !leaseId) && pending && pending.delivery !== "link" && pending.channel && pending.resend ? pending.resend : null;
   const sendFailed = pending?.delivery === "rejected";
   return <section className={inline ? "v3-invite-inline" : "v3-invite"} aria-label={inline ? [title, name].filter(Boolean).join("・") : undefined} data-testid={inline ? "v3-signing-invite" : "v3-invite-card"} data-state={pending ? (resend?.used ? "resent" : "pending") : issuedHere ? "pending" : "none"}>
     {!inline && <h2>{title}</h2>}
@@ -165,7 +165,7 @@ function InviteActions({ inline = false, tenantPage, targetId, kind, contactId, 
     <div className="v3-invite-actions">
       <button type="button" className="v3-invite-text" disabled={busy !== null} aria-busy={busy === "copy" || undefined} onClick={() => void issue(false, true)} data-testid="v3-invite-copy">{busy === "copy" ? t("i_portal_issuing") : c.copy}</button>
       {pending ? <button ref={qrTrigger} type="button" className="v3-invite-text" disabled={busy !== null} aria-busy={busy === "qr" || undefined} onClick={() => void openQr()} data-testid="v3-invite-qr">{c.qr}</button> : null}
-      {sendFailed && pending ? <CreateSigningRetry invitationId={pending.inviteId} locale={locale} onDone={() => router.refresh()} /> : null}
+      {sendFailed && pending && !(tenantPage && !leaseId) ? <CreateSigningRetry invitationId={pending.inviteId} locale={locale} onDone={() => router.refresh()} /> : null}
       {!sendFailed && resend && !resend.used ? <InviteResend key={resend.sourceId} sourceId={resend.sourceId} requestId={requestId}
         label={inline ? esignCopy(locale).resendInvite : pending?.channel === "phone" ? c.resendSms : c.resendEmail} locale={locale} onDone={() => router.refresh()} /> : null}
       {pending && !inline ? <button ref={regenTrigger} type="button" className="v3-invite-text" disabled={busy !== null} aria-busy={busy === "regenerate" || undefined} onClick={openRegen} data-testid="v3-invite-regenerate">{c.regenerate}</button> : null}

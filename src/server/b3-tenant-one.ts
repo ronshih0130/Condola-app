@@ -112,7 +112,7 @@ export type OverviewMessage = { threadId: string; leaseId: string; at: string; l
 export type TenantOverview =
   | { state: "off" | "forbidden" | "unavailable" | "not_found" }
   | { state: "ready"; id: string; name: string;
-      invite?: TenantPageInvite; urgency?: Urgency;
+      invite?: TenantPageInvite; urgency?: Urgency; canCreateLease?: true;
       contact?: { phone: string | null; email: string | null; lineLinked: boolean; phoneHistory?: true };
       lease?: OverviewSection<{ leases: OverviewLease[] }>;
       payments?: OverviewSection<{ currentMonth: string | null; months: OverviewMonth[] }>;
@@ -169,13 +169,18 @@ export const OVERVIEW_CONTACT_SQL = `SELECT c.id::text,c.display_name AS name,
 export const OVERVIEW_LEASE_IDS_SQL = `SELECT DISTINCT l.id::text FROM lease_parties lp JOIN leases l ON l.id=lp.lease_id AND l.org_id=lp.org_id
  WHERE lp.org_id=$1 AND lp.contact_id=$2::uuid AND (lp.role='primary' OR ($3::boolean AND lp.role='co_tenant'))`;
 export const OVERVIEW_LEASES_SQL = `SELECT l.id::text,p.name || ' ' || u.label || coalesce(' ' || r.label,'') AS place,l.status::text,
- l.start_date::text AS "startDate",l.end_date::text AS "endDate",l.rent_amount_minor::text AS "rentMinor",btrim(l.currency::text) AS currency, l.rent_frequency::text AS "rentFrequency", coalesce(r.label,u.label) AS "roomLabel", l.renewal_status::text AS "renewalStatus",
- coalesce(l.moved_out_on,l.terminated_on,l.end_date)::text AS "movedOutDate"
+ l.start_date::text AS "startDate",l.end_date::text AS "endDate",l.rent_amount_minor::text AS "rentMinor",btrim(l.currency::text) AS currency, l.rent_frequency::text AS "rentFrequency"
  FROM leases l JOIN properties p ON p.id=l.property_id AND p.org_id=l.org_id JOIN units u ON u.id=l.unit_id AND u.org_id=l.org_id
  LEFT JOIN rooms r ON r.id=l.target_room_id AND r.org_id=l.org_id
  WHERE l.org_id=$1 AND l.id=ANY($2::uuid[]) AND l.status IN ('pending_signature','active')
  ORDER BY l.start_date DESC NULLS LAST,l.id`;
-const MGT174_LEASES_SQL = OVERVIEW_LEASES_SQL.replace("'pending_signature','active'","'pending_signature','active','ended','terminated'");
+const MGT174_LEASES_SQL = `SELECT l.id::text,p.name || ' ' || u.label || coalesce(' ' || r.label,'') AS place,l.status::text,
+ l.start_date::text AS "startDate",l.end_date::text AS "endDate",l.rent_amount_minor::text AS "rentMinor",btrim(l.currency::text) AS currency, l.rent_frequency::text AS "rentFrequency", coalesce(r.label,u.label) AS "roomLabel", l.renewal_status::text AS "renewalStatus",
+ coalesce(l.moved_out_on,l.terminated_on,l.end_date)::text AS "movedOutDate"
+ FROM leases l JOIN properties p ON p.id=l.property_id AND p.org_id=l.org_id JOIN units u ON u.id=l.unit_id AND u.org_id=l.org_id
+ LEFT JOIN rooms r ON r.id=l.target_room_id AND r.org_id=l.org_id
+ WHERE l.org_id=$1 AND l.id=ANY($2::uuid[]) AND l.status IN ('pending_signature','active','ended','terminated')
+ ORDER BY l.start_date DESC NULLS LAST,l.id`;
 export const OVERVIEW_REPAIRS_SQL = `SELECT t.id::text,t.ticket_number AS number,t.title,t.status::text,t.lease_id::text AS "leaseId"
  FROM maintenance_tickets t WHERE t.org_id=$1 AND t.status NOT IN ('resolved','closed','cancelled')
  AND (t.lease_id=ANY($2::uuid[]) OR ($3::uuid IS NOT NULL AND t.reported_by_contact_id=$3::uuid))
