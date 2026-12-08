@@ -53,6 +53,9 @@ test("MGT-51 / R-X-perm / FLAG-OFF: actual U0 rendering follows role × flag and
       "./perms": { can },
     });
     const page = compiled("src/app/m/units/page.tsx", {
+      "@/server/brand-v3": { brandV3EnabledForOrg:async()=>false },
+      "@/server/mgt175-lists": { readMgt175List:async()=>assert.fail("legacy route read") },
+      "@/components/v3/m/lists/list": {Mgt175List:()=>assert.fail("legacy route render")},
       "@/server/b040-staff-ui": { ...service, staffInviteEntries: async () => [{ rowId: unitId, unitId, bound: 1, expiresAt: null }, { rowId: roomId, unitId, bound: 1, expiresAt: null }], staffRoomInviteEntries: async () => [{ rowId: roomId, roomId, unitId, bound: 1, expiresAt: null }] },
       "@/i18n/staff-invite": { staffInviteCopy }, "@/i18n": { makeT },
       "@/server/consent-gate": { requireCurrentConsent: async () => null },

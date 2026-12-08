@@ -3,6 +3,9 @@
 export const statusTones = {
   manager: {
     "逾期未繳": "danger",
+    // Spec-Change: MGT-175-AC2 (same urgency as MGT-173).
+    "邀請寄送失敗": "danger",
+    "已加入・尚未建立租約": "warn",
     "逾期 N 天": "danger",
     "不同意電子簽署": "danger",
     "簽署已過期": "danger",

@@ -354,6 +354,18 @@ SELECT ${TENANT_MONTHS_COLUMNS}
   FROM bill_rows b CROSS JOIN calendar c
  WHERE b.lease_id = ANY($4::uuid[]) AND b.month BETWEEN ${TENANT_MONTHS_WINDOW}
  ORDER BY 2 DESC, 1`;
+/** MGT-175: batch the current month and its exact attached report for list rows.
+ * This is the same rent status source as the record pages, not another ledger. */
+export function mgt175CurrentMonthSql(leaseEnd: boolean, ids: string, reports: boolean, allOpen = false) {
+  const source = leaseEnd ? B124_POPULATION_SQL : POPULATION_SQL;
+  const attached = "EXISTS (SELECT 1 FROM attachments a WHERE a.lease_id=b.lease_id AND a.month=b.month)";
+  return `${source}
+    SELECT ${allOpen?"DISTINCT ON (b.lease_id)":""} ${TENANT_MONTHS_COLUMNS},
+      ${reports ? "(SELECT a.report_id::text FROM attachments a JOIN pending_reports pr ON pr.id=a.report_id WHERE a.lease_id=b.lease_id AND a.month=b.month ORDER BY pr.created_at,pr.id LIMIT 1)" : "NULL::text"} AS "reportId"
+    FROM bill_rows b CROSS JOIN calendar c WHERE b.lease_id = ANY(${ids})
+    ${allOpen ? `AND b.confirmed<b.total AND (b.due_date<b.property_today ${reports?`OR ${attached}`:""})
+      ORDER BY b.lease_id,${reports?`CASE WHEN ${attached} THEN 0 ELSE 1 END,`:""} b.due_date,b.month` : "AND b.month=date_trunc('month',c.today)::date"}`;
+}
 /** lease_end_invoices ON: the B-124 population (ended leases with a collectible or stopped bill that month) plus the
  * stopped-only months, as B124_BILLS_LIST_SQL_FOR_TEST builds them for one selected month. */
 export const B124_TENANT_MONTHS_SQL_FOR_TEST = `${B124_POPULATION_SQL}, b079_tenant_stops AS (

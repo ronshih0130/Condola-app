@@ -5,7 +5,7 @@ import Link from "next/link";
 import { makeT, type Locale } from "../../../../i18n";
 import { mgt172Copy } from "../../../../i18n/lanes/brand-v3-mgt172";
 import { moneyPageCopy } from "../../../../i18n/lanes/brand-v3-money";
-import { brandV3TodayCopy } from "../../../../i18n/lanes/brand-v3";
+import { mgt172RoomStatus } from "./room-row-rules";
 import { propertyCopy } from "../../../../i18n/lanes/brand-v3-property";
 import { moneyLabel } from "../../../../server/format";
 import type { RoomInviteRow } from "../../../../server/room-invite";
@@ -32,8 +32,7 @@ export function Mgt172RoomRows({data,locale,groups}:{data:Mgt172Rooms;locale:Loc
       {data.manage && <><span>{t("i_nav_leases")}</span><span>{t("s_74f19b0")}</span></>}
     </div>
     {data.rows.map((row,index)=>{
-      const status=row.leaseStatus === "active" ? p.active : row.leaseStatus === "pending_signature" ? t("i_st_pending") : row.leaseStatus === "draft" ? p.draft : row.invite?.state === "pending" ? c.invited : row.invite?.state === "joined" ? c.joined : brandV3TodayCopy(locale).vacantBadge;
-      const canonical=row.leaseStatus === "active" ? "出租中" : row.leaseStatus === "pending_signature" ? "待簽署" : row.leaseStatus === "draft" ? "租約草稿" : row.invite?.state === "pending" ? "邀請中" : "待出租";
+      const {status,canonical}=mgt172RoomStatus(row,locale);
       const bill=row.rent?.status;
       const tone=bill==="paid"?"ok":bill==="reported"?"warn":bill==="overdue"?"danger":"info";
       return <React.Fragment key={row.id}>{groups?.[row.id] && groups[row.id].id !== groups[data.rows[index-1]?.id]?.id && <p className="v3-property-group">{groups[row.id].label}</p>}<div className="mgt172-room-grid" data-testid="mgt172-room-row" data-room-id={row.id} data-money={data.money} data-manage={data.manage}>

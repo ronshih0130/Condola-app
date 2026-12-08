@@ -1,3 +1,7 @@
+import { brandV3EnabledForOrg } from "@/server/brand-v3";
+import { readMgt175List } from "@/server/mgt175-lists";
+import { Suspense } from "react";
+import { Mgt175List, Mgt175ListLoading } from "@/components/v3/m/lists/list";
 import { ManagementEmptyState } from "@/components/management-empty-state";
 import { staffInviteVisible, staffInviteEntries, staffInvitePath, staffRoomInviteEntries, staffRoomInvitePath } from "@/server/b040-staff-ui";
 import { staffInviteCopy } from "@/i18n/staff-invite";
@@ -19,6 +23,12 @@ export default async function UnitsPage({ searchParams }: { searchParams: Promis
   await requireCurrentConsent(undefined, "page");
   const session = await getSession();
   const raw = await searchParams;
+  if (await brandV3EnabledForOrg(session.orgId)) {
+    async function UnitsV3Body() {
+      return <Mgt175List kind="units" data={await readMgt175List(session,"units")} locale={session.locale} params={raw} canCreate={can(session,"props.edit")} emptyContent={<ManagementEmptyState session={session} page="UNIT"/>}/>;
+    }
+    return <Suspense fallback={<Mgt175ListLoading locale={session.locale}/>}><UnitsV3Body/></Suspense>;
+  }
   const t = makeT(session.locale);
   const result = await searchSpaces(session, raw);
   const { rows, q, page, hasNext, total, from, to } = result;

@@ -104,6 +104,13 @@ const retryableDeliverySql = `((d.state IN ('rejected','paused') OR
     AND d.updated_at < clock_timestamp() - interval '${STALLED_QUEUED_MINUTES} minutes'))
   AND ${liveDeliverySql})`;
 
+/** MGT-175 list projection: same rejected/live scope as readInviteFailureTurns, without a second card read.
+ * leaseExpr is an internal SQL column, never request input. */
+export function rejectedSigningDeliverySql(leaseExpr:string) {
+  return `EXISTS(SELECT 1 FROM ${deliverySourceSql} WHERE d.org_id=$1 AND d.lease_id=${leaseExpr}
+    AND ${retryableDeliverySql} AND d.state='rejected')`;
+}
+
 type Claim = { message: MailMessage; email: string; locale: string; leaseId: string; versionId: string };
 /** Exact invitation, current contact and live signing are derived from durable state.
  * Explicit retries claim only the eligible states above. Replays of any prior attempt
