@@ -273,7 +273,7 @@ test("O-HOME / OQ-055: OFF /o and approvals HTML equal baseline; ON preserves ex
 });
 test("B-094 RO-RENEW OWN-36-AC1…AC3: v3-only read, privacy masking, ready-only CSS, and isolated read failure", async () => {
   const data: OwnerRenewalHome = { state: "ready", rule: "ask_every_time", today: "2027-03-02",
-    questions: [{ leaseId: "synthetic", property: "測試公寓", unit: null, room: null, tenant: "陳怡君", endDate: "2027-04-30", revision: 0, undecided: false }],
+    questions: [{ leaseId: "synthetic", property: "測試公寓", unit: null, room: null, tenant: "陳怡君", endDate: "2027-04-30", revision: 0, proposalRevision: 0, undecided: false }],
     renewed: [], moveOuts: [] };
   let renewalReads = 0;
   const mocks = { ownerRenewalHome: async () => { renewalReads++; return data; }, maskOwnerRenewalTenants };
@@ -474,4 +474,21 @@ test("PLT-52-AC6: a conflict answer withdraws the 你 claim (no relay); a retrya
   const retry = harness("EstimatePanel", { row, locale: "zh-TW", firm: "安居物業", onClose() {} });
   await submit(retry.render());
   assert.match(renderToStaticMarkup(retry.render()), /owner-estimate-relay/);
+});
+
+test("OWN-36-AC1 R2: stale alert remains visible when refresh removes the question", () => {
+  const renewal: Extract<OwnerRenewalHome, { state: "ready" }> = {
+    state: "ready", rule: "delegate_unless_lower", today: "2027-03-02", renewed: [], moveOuts: [],
+    questions: [{ leaseId: "synthetic", property: "測試公寓", unit: null, room: null, tenant: "陳怡君",
+      endDate: "2027-04-30", revision: 0, proposalRevision: 1, undecided: false }],
+  };
+  const props = { name: "測試屋主", locale: "zh-TW", state: { status: "ready", rows: [] }, renewal };
+  const h = harness("OwnerHomeV3", props);
+  const card = all(h.render()).find(node => node.type === renewalUI.OwnerRenewalQuestion);
+  assert.ok(card);
+  (card.props.onStale as (message: string) => void)("狀態已變更，請重新整理。");
+  props.renewal = { ...renewal, questions: [] };
+  const refreshed = all(h.render());
+  assert.ok(refreshed.some(node => node.props.role === "alert" && node.props.children === "狀態已變更，請重新整理。"));
+  assert.ok(!refreshed.some(node => node.type === renewalUI.OwnerRenewalQuestion));
 });

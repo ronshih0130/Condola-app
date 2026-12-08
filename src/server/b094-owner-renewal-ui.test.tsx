@@ -17,7 +17,7 @@ Object.assign(globalThis, { React });
 const router = { back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {} };
 const question: RenewalQuestion = {
   leaseId: "00000000-0000-4000-8000-000000000001", tenant: "陳怡君", endDate: "2027-04-30",
-  property: "測試公寓", unit: "A", room: null, revision: 2, undecided: false,
+  property: "測試公寓", unit: "A", room: null, revision: 2, proposalRevision: 0, undecided: false,
 };
 const ready: Extract<OwnerRenewalHome, { state: "ready" }> = {
   state: "ready", rule: "ask_every_time", today: "2027-03-02", questions: [question], renewed: [], moveOuts: [],
@@ -125,14 +125,14 @@ test("unavailable: retry inside task card, estimates stay visible; unknown is no
 test("request id is reused for precisely the same choice/lease/revision, never for a different payload", () => {
   let id = 0;
   const uuid = () => `request-${++id}`;
-  const first = nextRequest(null, question.leaseId, 2, "renew", uuid);
-  assert.deepEqual(first, { requestId: "request-1", leaseId: question.leaseId, expectedRevision: 2, choice: "renew" });
-  assert.equal(nextRequest(first, question.leaseId, 2, "renew", uuid), first);
-  const alternate = nextRequest(first, question.leaseId, 2, "decline", uuid);
+  const first = nextRequest(null, question.leaseId, 2, 0, "renew", uuid);
+  assert.deepEqual(first, { requestId: "request-1", leaseId: question.leaseId, expectedRevision: 2, expectedProposalRevision: 0, choice: "renew" });
+  assert.equal(nextRequest(first, question.leaseId, 2, 0, "renew", uuid), first);
+  const alternate = nextRequest(first, question.leaseId, 2, 0, "decline", uuid);
   assert.equal(alternate.requestId, "request-2");
-  assert.equal(nextRequest(alternate, question.leaseId, 2, "renew", uuid).requestId, "request-3");
-  assert.equal(nextRequest(first, question.leaseId, 3, "renew", uuid).requestId, "request-4");
-  assert.equal(nextRequest(first, "other", 2, "renew", uuid).requestId, "request-5");
+  assert.equal(nextRequest(alternate, question.leaseId, 2, 0, "renew", uuid).requestId, "request-3");
+  assert.equal(nextRequest(first, question.leaseId, 3, 0, "renew", uuid).requestId, "request-4");
+  assert.equal(nextRequest(first, "other", 2, 0, "renew", uuid).requestId, "request-5");
 });
 
 test("answer reducer: renew/decline remove; undecided keeps with returned revision; stale refreshes; failures preserve prior choice", () => {
@@ -141,9 +141,9 @@ test("answer reducer: renew/decline remove; undecided keeps with returned revisi
     assert.deepEqual(afterRenewalAnswer(saved, { ok: true, revision: 3, choice, replayed }), { saved, effect: "remove" });
   const undecided = afterRenewalAnswer(saved, { ok: true, revision: 3, choice: "undecided", replayed: false });
   assert.deepEqual(undecided, { saved: { revision: 3, undecided: true }, effect: "keep" });
-  const first = nextRequest(null, question.leaseId, saved.revision, "undecided", () => "first");
-  const following = nextRequest(first, question.leaseId, undecided.saved.revision, "renew", () => "second");
-  assert.deepEqual(following, { requestId: "second", leaseId: question.leaseId, expectedRevision: 3, choice: "renew" });
+  const first = nextRequest(null, question.leaseId, saved.revision, 0, "undecided", () => "first");
+  const following = nextRequest(first, question.leaseId, undecided.saved.revision, 0, "renew", () => "second");
+  assert.deepEqual(following, { requestId: "second", leaseId: question.leaseId, expectedRevision: 3, expectedProposalRevision: 0, choice: "renew" });
   for (const reason of ["conflict", "not_found"] as const)
     assert.deepEqual(afterRenewalAnswer(undecided.saved, { ok: false, reason }), { saved: undecided.saved, effect: "refresh" });
   for (const reason of ["off", "forbidden", "invalid", "failed"] as const)
@@ -163,6 +163,7 @@ test("client answer wiring: in-flight lock, failure retry replays exact request,
   const req = createRequire(file);
   const slots: unknown[] = [];
   let cursor = 0, removed = 0, refreshed = 0;
+  let staleMessage = "";
   const calls: OwnerRenewalAnswerInput[] = [];
   let complete: (result: OwnerRenewalAnswerResult) => void = () => { throw new Error("no pending answer"); };
   const hooks = {
@@ -194,14 +195,14 @@ test("client answer wiring: in-flight lock, failure retry replays exact request,
   } }).outputText;
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", compiled)((name: string) => name in mocks ? mocks[name] : req(name), exports);
-  const Component = exports.OwnerRenewalQuestion as (props: { question: RenewalQuestion; locale: "zh-TW"; onRemove: () => void }) => React.ReactElement;
+  const Component = exports.OwnerRenewalQuestion as (props: { question: RenewalQuestion; rule: string; locale: "zh-TW"; onRemove: () => void; onStale: (message: string) => void }) => React.ReactElement;
   type Node = React.ReactElement<{ children?: React.ReactNode; disabled?: boolean; onClick?: () => void; "aria-busy"?: boolean; "aria-pressed"?: boolean }>;
   const all = (node: React.ReactNode): Node[] => React.Children.toArray(node).flatMap(child => {
     if (!React.isValidElement(child)) return [];
     const element = child as Node;
     return [element, ...all(element.props.children)];
   });
-  const draw = () => { cursor = 0; return all(Component({ question, locale: "zh-TW", onRemove: () => { removed++; } })); };
+  const draw = () => { cursor = 0; return all(Component({ question, rule: "ask_every_time", onStale: message => { staleMessage = message; }, locale: "zh-TW", onRemove: () => { removed++; } })); };
   const button = (label: string, nodes = draw()) => {
     const found = nodes.find(n => n.type === "button" && n.props.children === label);
     assert.ok(found, label);
@@ -234,4 +235,21 @@ test("client answer wiring: in-flight lock, failure retry replays exact request,
   await flush();
   assert.equal(removed, 1);
   assert.equal(refreshed, 1);
+  button("要續租").props.onClick!();
+  complete({ ok: false, reason: "conflict" });
+  await flush();
+  assert.equal(staleMessage, "狀態已變更，請重新整理。");
+  assert.equal(refreshed, 2);
+  assert.equal(removed, 1, "stale answer does not remove or change the prior saved intent");
+});
+
+test("OWN-36-AC1 R2: conditional owner question omits the reason, and proposal revision scopes retries", () => {
+  const html = render({ ...ready, rule: "delegate_unless_lower", questions: [{ ...question, proposalRevision: 3 }] });
+  assert.match(html, /owner-renewal-question/);
+  assert.doesNotMatch(html, /owner-renewal-rule|每次都問我/);
+  assert.equal((taskCard(html).match(/<button /g) ?? []).length, 3);
+  const first = nextRequest(null, question.leaseId, 2, 3, "renew", () => "first");
+  assert.equal(nextRequest(first, question.leaseId, 2, 3, "renew", () => "unused"), first);
+  assert.deepEqual(nextRequest(first, question.leaseId, 2, 4, "renew", () => "second"),
+    { ...first, requestId: "second", expectedProposalRevision: 4 });
 });

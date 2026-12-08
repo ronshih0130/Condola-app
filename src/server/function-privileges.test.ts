@@ -703,6 +703,31 @@ test("B-094 RO-RENEW R1: flag OFF, two private helpers, two service-only gateway
   assert.match(read("ops/flags.yaml"), /\n  owner_renewal_v1:\n    owner: Ron\n[\s\S]*?default: false/);
 });
 
+test("B-094 RO-RENEW R2 keeps the old service signature and R1 admission", () => {
+  const sql = read("supabase/migrations/20261217090000_b094_owner_renewal_r2.sql");
+  const code = sql.replace(/--[^\n]*/g, "");
+  assert.doesNotMatch(code, /DROP FUNCTION app\.b094_owner_renewal_answer/);
+  const enabled = sql.slice(sql.indexOf("CREATE OR REPLACE FUNCTION app.b094_renewal_enabled"), sql.indexOf("REVOKE ALL ON FUNCTION app.b094_renewal_enabled"));
+  assert.match(enabled, /count\(\*\) = 2/);
+  assert.match(enabled, /f\.key IN \('owner_renewal_v1', 'owner_rules'\)/);
+  assert.doesNotMatch(enabled, /lease_renewal/);
+  const predicate = sql.slice(sql.indexOf("CREATE FUNCTION app.b094_asks_owner"), sql.indexOf("REVOKE ALL ON FUNCTION app.b094_asks_owner"));
+  assert.match(predicate, /p_rule = 'ask_every_time' OR \(\s*p_rule = 'delegate_unless_lower' AND app\.b071_enabled\(p_org, true\) AND p_proposal_currency = p_currency/);
+  const wrapper = sql.slice(sql.indexOf("CREATE OR REPLACE FUNCTION app.b094_owner_renewal_answer"));
+  assert.match(wrapper, /VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp/);
+  const lock = wrapper.indexOf("app.b071_lock_context(p_org, p_lease)");
+  const revision = wrapper.indexOf("SELECT max(revision) INTO proposal_revision");
+  const call = wrapper.indexOf("RETURN app.b094_owner_renewal_answer(");
+  assert.ok(lock > 0 && revision > lock && call > revision);
+  assert.match(wrapper, /RETURN app\.b094_owner_renewal_answer\(p_org, p_live, p_env, p_session, p_request, p_lease, p_expected, coalesce\(proposal_revision, 0\), p_choice\)/);
+  const compact = sql.replace(/\s+/g, "");
+  for (const signature of ["b094_owner_renewal_answer(uuid,uuid,text,uuid,uuid,uuid,integer,text)", "b094_owner_renewal_answer(uuid,uuid,text,uuid,uuid,uuid,integer,integer,text)"]) {
+    assert.ok(compact.includes(`REVOKEALLONFUNCTIONapp.${signature}FROMPUBLIC,anon,authenticated;`), signature);
+    assert.ok(compact.includes(`GRANTEXECUTEONFUNCTIONapp.${signature}TOservice_role;`), signature);
+    assert.ok(read("scripts/check-function-privileges.sh").includes(`app.${signature}`), signature);
+  }
+});
+
 test("B-109b: a pure split helper and a run-config gateway, service-only; the preview is replaced in place, ACL kept; locks before admission", () => {
   const sql = read("supabase/migrations/20261116230000_b109b_shared_meter_bills.sql");
   assert.deepEqual([...sql.matchAll(/CREATE (?:OR REPLACE )?FUNCTION app\.(\w+)/g)].map(m => m[1]), ["b109_split_shares", "b109_shared_meter_split", "b109b_run_config"]);

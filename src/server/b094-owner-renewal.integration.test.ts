@@ -8,8 +8,9 @@ import { scheduleHarness, ORG_ID, USERS, type Who } from "./r34-handover-schedul
 // way the application calls them (service_role, org and env pinned). Never a pg mock or a grant.
 let h: Awaited<ReturnType<typeof scheduleHarness>>;
 const HOME = "app.b094_owner_renewal_home(uuid,uuid,text,uuid)";
-const ANSWER = "app.b094_owner_renewal_answer(uuid,uuid,text,uuid,uuid,uuid,integer,text)";
-const HELPERS = ["app.b094_renewal_enabled(uuid)", "app.b094_renewal_owner(uuid,uuid,text,uuid)"];
+const ANSWER = "app.b094_owner_renewal_answer(uuid,uuid,text,uuid,uuid,uuid,integer,integer,text)";
+const LEGACY_ANSWER = "app.b094_owner_renewal_answer(uuid,uuid,text,uuid,uuid,uuid,integer,text)";
+const HELPERS = ["app.b094_renewal_enabled(uuid)", "app.b094_renewal_owner(uuid,uuid,text,uuid)", "app.b094_asks_owner(uuid,text,text,text,bigint,text,bigint)"];
 type Item = { leaseId: string; [k: string]: unknown };
 type Home = { rule: string; today: string; questions: Item[]; renewed: Item[]; moveOuts: Item[] } | null;
 type Result = { status: string; revision?: number; choice?: string; replayed?: boolean };
@@ -25,18 +26,18 @@ async function home(who: Who = "owner"): Promise<Home> {
     return view;
   } finally { await h.close(c); }
 }
-async function answer(lease: string, expected: number, choice: string, request = randomUUID(), who: Who = "owner"): Promise<Result> {
+async function answer(lease: string, expected: number, choice: string, request = randomUUID(), who: Who = "owner", legacy = false): Promise<Result> {
   const c = await h.begin(who);
   try {
-    const r = await h.call(c, "b094_owner_renewal_answer", [request, lease, expected, choice], who) as unknown as Result;
+    const r = await h.call(c, "b094_owner_renewal_answer", legacy ? [request, lease, expected, choice] : [request, lease, expected, 0, choice], who) as unknown as Result;
     await c.query("COMMIT");
     return r;
   } finally { await h.close(c); }
 }
 const code = (c: string) => (e: unknown) => (e as { code?: string }).code === c;
-async function flags(renewal: boolean, rules = true) {
-  for (const [key, on] of [["owner_renewal_v1", renewal], ["owner_rules", rules]] as const) {
-    await h.db.query("UPDATE platform_settings SET value=jsonb_build_object('enabled',$2::boolean,'allowed_org_ids',jsonb_build_array($3::text)) WHERE key=$1", [key, on, ORG_ID]);
+async function flags(renewal: boolean, rules = true, leaseRenewal = false) {
+  for (const [key, on] of [["owner_renewal_v1", renewal], ["owner_rules", rules], ["lease_renewal", leaseRenewal]] as const) {
+    await h.db.query("INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',$2::boolean,'allowed_org_ids',jsonb_build_array($3::text))) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [key, on, ORG_ID]);
     await h.db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,$3::boolean) WHERE id=$1", [ORG_ID, key, on]);
   }
 }
@@ -73,7 +74,7 @@ test.after(async () => { await h?.cleanup(); });
 
 test("privileges: gateways EXECUTE for service_role only, helpers for no role; definer with a fixed search_path; seeded OFF", async () => {
   assert.deepEqual((await h.db.query("SELECT value FROM platform_settings WHERE key='owner_renewal_v1'")).rows[0].value, { enabled: false, allowed_org_ids: [] });
-  for (const fn of [HOME, ANSWER, ...HELPERS]) {
+  for (const fn of [HOME, ANSWER, LEGACY_ANSWER, ...HELPERS]) {
     for (const role of ["anon", "authenticated", "service_role"])
       assert.equal((await h.db.query("SELECT has_function_privilege($1,$2,'EXECUTE') ok", [role, fn])).rows[0].ok, role === "service_role" && !HELPERS.includes(fn), `${role} ${fn}`);
     const p = (await h.db.query("SELECT prosecdef,proconfig FROM pg_proc WHERE oid=$1::regprocedure", [fn])).rows[0];
@@ -90,6 +91,28 @@ test("flag OFF (owner_renewal_v1 or owner_rules): home is NULL and an answer wri
     assert.deepEqual(await answer(l, 0, "renew"), { status: "disabled" });
     assert.deepEqual(await counts(l), { heads: 0, versions: 0, receipts: 0, audits: 0, notices: 0, log: 0 });
   }
+});
+
+test("R1 deploy window: lease_renewal OFF preserves questions and both answer signatures; owner flags OFF refuses legacy writes", async () => {
+  await flags(true, true, false);
+  await h.db.query("UPDATE platform_settings SET value=jsonb_set(value,'{allowed_org_ids}',jsonb_build_array($1::text,$2::text)) WHERE key IN ('owner_renewal_v1','owner_rules')",
+    [ORG_ID, randomUUID()]);
+  await rule(ownerContact, "ask_every_time");
+  const legacy = (await lease(ownerContact)).lease;
+  const versioned = (await lease(ownerContact)).lease;
+  for (const l of [legacy, versioned]) assert.ok(find((await home())?.questions, l));
+  const request = randomUUID();
+  assert.deepEqual(await answer(legacy, 0, "renew", request, "owner", true), { status: "saved", revision: 1, choice: "renew", replayed: false });
+  assert.deepEqual(await answer(legacy, 0, "renew", request, "owner", true), { status: "saved", revision: 1, choice: "renew", replayed: true });
+  assert.deepEqual(await counts(legacy), { heads: 1, versions: 1, receipts: 1, audits: 1, notices: 0, log: 1 });
+  assert.equal(find((await home())?.questions, legacy), undefined);
+  assert.deepEqual(await answer(versioned, 0, "renew"), { status: "saved", revision: 1, choice: "renew", replayed: false });
+  const off = (await lease(ownerContact)).lease;
+  await flags(false, false, false);
+  assert.equal(await home(), null);
+  assert.deepEqual(await answer(off, 0, "renew", randomUUID(), "owner", true), { status: "disabled" });
+  assert.deepEqual(await counts(off), { heads: 0, versions: 0, receipts: 0, audits: 0, notices: 0, log: 0 });
+  await flags(true);
 });
 
 test("AC1: the question shows only under 「每次都問我」 and only to the owner of the property", async () => {
