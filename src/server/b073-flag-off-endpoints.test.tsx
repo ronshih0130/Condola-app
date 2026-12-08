@@ -1,3 +1,4 @@
+import { withoutMgt172HostEdits } from "./mgt172-reviewed-edits";
 import { withoutCopyC2Edits } from "./copy-limits-reviewed-edits";
 import { FlowError } from "./errors";
 import { withoutPaperOwnerUi } from "./b001-s3-paper-ui-reviewed-edits";
@@ -1724,7 +1725,7 @@ test("Round 33 deposit page registry: OFF or failed lookup precedes params, auth
   const previous = execFileSync("git", ["show", `${DEPOSIT_UI_BASE}:src/app/m/leases/[id]/page.tsx`], { encoding: "utf8" });
   assert.doesNotMatch(previous, /\/deposit\x60/);
   // Spec-Change: copy audit Ruling 3, Z2, Z9
-  const current = withoutCopyC2Edits("src/app/m/leases/[id]/page.tsx", read("src/app/m/leases/[id]/page.tsx"));
+  const current = withoutCopyC2Edits("src/app/m/leases/[id]/page.tsx", withoutMgt172HostEdits("src/app/m/leases/[id]/page.tsx",read("src/app/m/leases/[id]/page.tsx")));
   const entry = current.match(/^      \{depositEntry && <Link[^\n]+\n/m)?.[0];
   const gate = current.match(/^  \/\/ MGT-110-AC8:[^\n]+\n  const depositEntry =[^;]+;\n/m)?.[0];
   assert.ok(entry && gate, "only the conditional entry and its gate are added");
@@ -2921,11 +2922,13 @@ test("MGT-172 server-only entry registry: no room invite/receipt read before the
 test("MGT-172 lease form forwards supplied malformed signing only when ON",async()=>{
   const money=await import("./money"),rules=await import("./lease-rules");
   const {validateLeaseCreateSigning}=await import("./esign/create-signing");
+  const signingForm=await import("./esign/send-form-input");
   for(const enabled of [false,true]) {
     const source=compile(read("src/server/lease-form.ts"),{
       "@/server/b017-custom-role-governance":{guardEffectiveSession:async(s:unknown)=>s},
       "./domain":{createLease:async(_s:unknown,input:import("./domain").LeaseInput)=>input},
       "./money":money,"./lease-rules":rules,
+      "./esign/send-form-input":signingForm,
       "./room-invite":{roomInviteEnabledForOrg:async()=>enabled},
     });
     const run=source.createLeaseFromForm as (s:unknown,f:FormData)=>Promise<import("./domain").LeaseInput>;
@@ -2937,6 +2940,80 @@ test("MGT-172 lease form forwards supplied malformed signing only when ON",async
       assert.ok(supplied);
       await assert.rejects(()=>validateLeaseCreateSigning(supplied),/errors.required/);
     } else assert.equal(supplied,undefined);
+  }
+});
+
+test("MGT-172 AC7 wizard create parses exact signing fields ON, never reads signing fields or PDF OFF", async()=>{
+  const money=await import("./money"),rules=await import("./lease-rules");
+  const signingForm=await import("./esign/send-form-input");
+  const {validateLeaseCreateSigning}=await import("./esign/create-signing");
+  const {PDFDocument}=await import("pdf-lib");
+  const doc=await PDFDocument.create(); doc.addPage();
+  const bytes=await doc.save();
+  const signer="11111111-1111-4111-8111-111111111111", tenant="22222222-2222-4222-8222-222222222222";
+  const form=new FormData();
+  form.set("idempotencyKey","33333333-3333-4333-8333-333333333333");
+  form.set("pair","company_tenant"); form.set("companySignerId",signer);
+  form.set("signBy","2026-12-24"); form.append("foreign",signer); form.append("foreign",tenant);
+  form.append("coTenantContactIds",tenant);
+  const file=new File([Buffer.from(bytes)],"fixture.pdf");
+  let pdfReads=0;
+  const readPdf=file.arrayBuffer.bind(file);
+  file.arrayBuffer=()=>{pdfReads++;return readPdf();};
+  form.set("pdf",file);
+  const plain=new FormData(); plain.set("idempotencyKey",form.get("idempotencyKey")!);
+  const signingKeys=new Set(["pair","companySignerId","signBy","foreign","coTenantContactIds","pdf"]);
+  for(const enabled of [false,true]){
+    const compiled=compile(read("src/server/lease-form.ts"),{
+      "@/server/b017-custom-role-governance":{guardEffectiveSession:async(s:unknown)=>s},
+      "./domain":{createLease:async(_s:unknown,input:import("./domain").LeaseInput)=>input},
+      "./money":money,"./lease-rules":rules,"./esign/send-form-input":signingForm,
+      "./room-invite":{roomInviteEnabledForOrg:async()=>enabled},
+    });
+    const run=compiled.createLeaseFromForm as (s:unknown,f:FormData)=>Promise<import("./domain").LeaseInput>;
+    const errors=await import("./errors");
+    const mocks:Record<string,unknown>={
+      "./errors":errors,
+      "./esign/access":await import("./esign/access"),
+      "./esign/failure-v3":await import("./esign/failure-v3"),
+      "@/server/b017-custom-role-governance":{guardEffectiveSession:async(s:unknown)=>s},
+      "./consent-gate":{requireCurrentConsent:async()=>{}},
+      "./session":{getSession:async()=>({orgId:ORG})},
+      "./lease-form":{createLeaseFromForm:async(s:unknown,f:FormData)=>{
+        const input=await run(s,f);
+        if(input.signing)await validateLeaseCreateSigning(input.signing);
+        return {leaseId:UNIT,tenantUserId:ORG};
+      }},
+      "next/headers":{cookies:async()=>({set(){}})},
+      "./public-origin":{appCookieOptions:()=>({})},
+      "next/cache":{revalidatePath(){}},
+    };
+    const action=compile(read("src/server/actions.ts"),name=>mocks[name]??{}).actionCreateLease as typeof import("./actions").actionCreateLease;
+    if(!enabled){
+      const poisoned=new Proxy(form,{get(target,key){
+        if (key==="get" || key==="getAll" || key==="has") return (name:string)=>{
+          assert.ok(!signingKeys.has(name),"OFF read a signing field");
+          return target[key](name);
+        };
+        return Reflect.get(target,key,target);
+      }});
+      assert.deepEqual(await run({},poisoned),await run({},plain));
+      assert.deepEqual(await action({error:""},poisoned),await action({error:""},plain));
+      assert.equal(pdfReads,0);
+    } else {
+      const actual=await run({},form);
+      assert.equal(pdfReads,1);
+      assert.equal(actual.idempotencyKey,form.get("idempotencyKey"));
+      assert.deepEqual(actual.signing,{pair:"company_tenant",companySignerId:signer,signBy:"2026-12-24",
+        foreign:[signer,tenant],coTenantContactIds:[tenant],pdf:bytes});
+      await validateLeaseCreateSigning(actual.signing);
+      assert.equal((await action({error:""},form)).error,"");
+      for(const invalid of [new File(["not PDF"],"bad.pdf"),new File([new Uint8Array(7*1024*1024+1)],"large.pdf")]){
+        form.set("pdf",invalid);
+        await assert.rejects(()=>run({},form).then(input=>validateLeaseCreateSigning(input.signing)),/errors.required/);
+        assert.deepEqual(await action({error:""},form),{error:"errors.required"});
+      }
+    }
   }
 });
 
@@ -3070,4 +3147,31 @@ test("PLT-59 handoff redeem OFF and failed lookup precede all body, cookie and b
   assert.equal(response.status, 404); assert.equal(response.headers.get("set-cookie"), null);
  }
  assert.match(read("src/app/api/line/handoff/redeem/route.ts"), /export const POST = redeemHandoffHandler/);
+});
+
+// Spec-Change: MGT-172 UI actions join the flag-OFF inventory. No form reads or business calls.
+test("MGT-172 UI actions are 404 with room invite OFF",async()=>{
+  const {can}=await import("./perms");
+  for (const action of ["actionMgt172RoomInvite","actionMgt172RetryMail","actionMgt172SigningOptions"] as const) for (const failed of [false,true]) {
+    const calls:string[]=[];
+    const {roomInviteEnabledForOrg}=compile(read("src/server/room-invite.ts"),name=>{
+      if(name==="./db")return {query:async()=>{calls.push("flag");if(failed)throw new Error("flag unavailable");return {rows:[{enabled:false}]};}};
+      if(name==="./portal-tenant-gate")return {roomInviteFlagSql:()=>"false"};
+      return {};
+    }) as typeof import("./room-invite");
+    const mod=compile(read("src/server/mgt172-actions.ts"), name=>{
+      if(name==="next/navigation")return {notFound:()=>{throw new Error("NEXT_NOT_FOUND");}};
+      if(name==="./consent-gate")return {requireCurrentConsent:async()=>{calls.push("consent");}};
+      if(name==="./session")return {getSession:async()=>{calls.push("session");return {kind:"staff",role:"admin",orgId:ORG};}};
+      if(name==="./perms")return {can};
+      if(name==="./room-invite")return {roomInviteEnabledForOrg};
+      if(name==="./b017-custom-role-governance")return {guardEffectiveSession:()=>assert.fail("OFF guard")};
+      if(name==="./portal-invite")return {issuePortalInvite:()=>assert.fail("OFF issue")};
+      if(name==="./esign/create-signing-state")return {retryCreateSigningMail:()=>assert.fail("OFF retry")};
+      return {};
+    }) as typeof import("./mgt172-actions");
+    const input=new Proxy(new FormData(),{get(){assert.fail("OFF form read");}});
+    await assert.rejects(()=>mod[action](input),/NEXT_NOT_FOUND/);
+    assert.deepEqual(calls,["consent","session","flag"]);
+  }
 });

@@ -6,8 +6,8 @@ import { staffInviteApiPath, staffInvitePath, staffRoomInviteApiPath, staffRoomI
 import { LeaseInviteGuidance } from "./lease-guidance";
 import type { InviteBinding, StaffInviteData } from "../../server/b040-staff-ui";
 
-export function StaffInvitePanel({ data, screen, opts = {} }: {
-  data: StaffInviteData; screen: InviteScreen; origin?: string; opts?: InviteOptions;
+export function StaffInvitePanel({ data, screen, opts = {}, roomInviteOn = false }: {
+  data: StaffInviteData; screen: InviteScreen; origin?: string; opts?: InviteOptions; roomInviteOn?: boolean;
 }) {
   const c = staffInviteCopy(data.locale), text = c.text;
   const bindings = data.bindings, count = bindings.length;
@@ -16,7 +16,7 @@ export function StaffInvitePanel({ data, screen, opts = {} }: {
   const notice = opts.notice === "saved" ? c.saved : opts.notice === "removed" ? text("removed") : "";
   const base = data.roomId ? staffRoomInvitePath(data.roomId) : staffInvitePath(data.unitId), api = data.roomId ? staffRoomInviteApiPath(data.roomId) : staffInviteApiPath(data.unitId), tenants = `${base}/tenants`;
   const guidanceScreen = ["panel", "qr", "print", "rotate"].includes(screen);
-  const guidance = <LeaseInviteGuidance locale={data.locale} leaseId={data.currentLeaseId} roomId={data.roomId ?? undefined} />;
+  const guidance = <LeaseInviteGuidance locale={data.locale} leaseId={data.currentLeaseId} roomId={data.roomId ?? undefined} roomInviteOn={roomInviteOn} />;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

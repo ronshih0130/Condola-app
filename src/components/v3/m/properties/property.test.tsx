@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import React from "react";
 import assert from "node:assert/strict";
 import test, { before, after } from "node:test";
@@ -96,6 +97,7 @@ async function v3Page(s:typeof session,d:typeof detail,ready:PropertyReady,query
   const AuditHistory=auditComponent(s,query);
   const loaded=loadRoute("src/components/v3/m/properties/page.tsx",{
     "next/navigation":{notFound:()=>assert.fail("Unexpected not found")},
+    "../../../../server/mgt172-room-rows":{readMgt172RoomRows:async()=>undefined},
     "../../../../server/b3-property":{brandProperty:async()=>ready},
     "../../../../server/b040-staff-ui":{staffInviteVisible:async()=>false},
     "../../../../server/errors":{FlowError:Error,logServerError:()=>assert.fail("Unexpected error")},
@@ -262,6 +264,7 @@ test("v3 wrapper wires the existing reader/actions and preserves action error qu
   const query={error:"forbidden",created:"1",audit:"previous cursor"};
   const loaded=loadRoute("src/components/v3/m/properties/page.tsx",{
     "next/navigation":{notFound:()=>assert.fail("Unexpected not found")},
+    "../../../../server/mgt172-room-rows":{readMgt172RoomRows:async()=>undefined},
     "../../../../server/b3-property":{brandProperty:async()=>data},
     "../../../../server/b040-staff-ui":{staffInviteVisible:async()=>false},
     "../../../../server/errors":{FlowError:Error,logServerError:()=>assert.fail("Unexpected error")},
@@ -304,3 +307,16 @@ test("R2-PROP: audit next/latest links sit in the 44px-scoped wrapper (Codex r2)
   const tsx = readFileSync("src/components/v3/m/properties/property.tsx", "utf8");
   assert.match(tsx, /<div className="v3-property-audit">\{auditHistory\}<\/div>/);
 });
+
+// Spec-Change: MGT-172 — the new table is additive; absent projection must equal the cd3708b2 renderer.
+test("MGT-172 property OFF SSR equals base",()=>{
+  const props={data,locale:"zh-TW" as const,id:"p",invites:[{rowId:"r",href:"/m/units/u/invite"}]};
+  const base=loadRouteSource(execFileSync("git",["show","cd3708b2:src/components/v3/m/properties/property.tsx"],{encoding:"utf8"}));
+  assert.equal(renderToStaticMarkup(<PropertyView {...props}/>),renderToStaticMarkup(<base.PropertyView {...props}/>));
+});
+function loadRouteSource(source:string){
+  const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}}).outputText;
+  const exports:Record<string,unknown>={};
+  runInNewContext(code,{exports,URLSearchParams,require:nativeRequire});
+  return exports as {PropertyView:typeof PropertyView};
+}

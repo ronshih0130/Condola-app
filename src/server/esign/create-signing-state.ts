@@ -294,3 +294,14 @@ export async function readCreateSigningCardFacts(session:Session,contactId:strin
     },false,false);
   }catch{return null;}
 }
+
+// MGT-172 AC7–AC9: read the settled create receipt for the just-created lease.
+// Query parameters are navigation hints only, not evidence of successful delivery.
+export async function readCreateSigningBannerState(session: Session, leaseId: string): Promise<CreateSigningState | null> {
+  if (!management(session) || !esignEnabled() || !await roomInviteEnabledForOrg(session.orgId) || !uuid.test(leaseId)) return null;
+  try {
+    return await staffOperation(session, async c => (await c.query<{outcome:CreateSigningState|null}>(
+      "SELECT outcome FROM app.mgt172_create_signing WHERE org_id=$1 AND lease_id=$2 AND settled_at IS NOT NULL",
+      [session.orgId,leaseId])).rows[0]?.outcome ?? null);
+  } catch { return null; }
+}

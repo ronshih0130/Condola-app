@@ -43,7 +43,8 @@ test("wizard forms use the Enter split and still guard the create button", () =>
   assert.match(lease, /claimFormSubmit\(submitGuard\)/);
   assert.match(lease, /tenantMode === "existing" && pickedId === ""/);
   assert.match(lease, /submitter\.dataset\.testid !== "submit-lease"/);
-  assert.match(lease, /disabled=\{blocked \|\| creating \|\| !submitReady\}/);
+  // Spec-Change: hub 07-brand/brand-3.0-1113/stories.md:1940 — retain all guards, add signing-pair gate.
+  assert.match(lease, /disabled=\{blocked \|\| creating \|\| !submitReady \|\| signingBlocked\}/);
   assert.match(property, /submitter\.dataset\.testid !== "submit-property"/);
   assert.match(property, /disabled=\{blocked \|\| !submitReady\}/);
   assert.match(firm, /submitter\.dataset\.testid !== "firm-submit"/);

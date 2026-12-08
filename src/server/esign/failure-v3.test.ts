@@ -53,6 +53,7 @@ test("action results carry reason codes for send, step and signature failures, n
     "./access": { EsignUnavailable, esignEnabled: () => true, esignAvailableFor: async () => true },
     "./failure-v3": { signingFailure },
     "./mail-v3": await import("./mail-v3"),
+    "./send-form-input": await import("./send-form-input"),
     "./send3": { sendSigning3: async () => { throw error; } },
     "./v3": { esignFlowV3: { step: async () => { throw error; } } },
   };

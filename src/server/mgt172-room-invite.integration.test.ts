@@ -12,9 +12,13 @@ import { issuePortalInvite,hashInviteToken,readPortalTokenForSigning } from "./p
 import { leaseInviteCardsV3 } from "./invite-card";
 import { readRoomInviteState } from "./room-invite";
 import { createLease,type LeaseInput } from "./domain";
+import { createLeaseFromForm } from "./lease-form";
 import { buildStoredConsent } from "./consent";
 import { useEmailBinding as setEmailBinding } from "./mail";
-import { readCreateSigningDelivery,readInviteFailureTurns,retryCreateSigningMail } from "./esign/create-signing-state";
+import { readCreateSigningBannerState,readCreateSigningDelivery,readInviteFailureTurns,retryCreateSigningMail } from "./esign/create-signing-state";
+import { todayMineRows, todayRowHref } from "../lib/b3-today";
+import { signingFailure } from "./esign/failure-v3";
+import { EsignDenied } from "./esign/access";
 import { sendSigning3 } from "./esign/send3";
 import { esignFlowV3 } from "./esign/v3";
 import { prepareInvitationMail } from "./b129-invitation-mail";
@@ -62,6 +66,16 @@ async function input(targetId:string,contactId:string,coTenantContactIds:string[
     rateSource:"fixed_rate",overrideReason:"",subUsages:[],idempotencyKey:randomUUID(),
     signing:{pdf:new Uint8Array(await doc.save()),pair,foreign:[],coTenantContactIds}};
 }
+/** The posted fields are the actual wizard fields, plus the held signing section. */
+async function wizardForm(roomId:string,tenantContactId:string) {
+  const form = new FormData();
+  for (const [key,value] of Object.entries({roomId,tenantMode:tenantContactId,startDate:"2027-03-01",months:"12",
+    rent:"9000",depositMonths:"2",dueDay:"5",splitMethod:"even",idempotencyKey:randomUUID(),pair:"company_tenant"}))
+    form.set(key,value);
+  const doc=await PDFDocument.create(); doc.addPage();
+  form.set("pdf",new File([Buffer.from(await doc.save())],"fixture.pdf",{type:"application/pdf"}));
+  return form;
+}
 const state = (r:Awaited<ReturnType<typeof createLease>>) => "signing" in r ? r.signing : undefined;
 async function versions(leaseId:string) {
   return Number((await query(`SELECT count(*) AS n FROM esign_versions v JOIN esign_cases c ON c.id=v.case_id
@@ -86,6 +100,28 @@ async function replaySnapshot(leaseId:string, contactIds:string[]) {
     'notices',(SELECT jsonb_agg(to_jsonb(n) ORDER BY n.id) FROM notifications n WHERE n.org_id=$1 AND n.lease_id=$2),
     'audit',(SELECT count(*) FROM audit_log WHERE org_id=$1)
   )::text) AS snapshot`,[ORG_ID,leaseId,contactIds])).rows[0].snapshot;
+}
+// Spec-Change: MGT-172 CoS 12/07 Rule A — a knowable refusal is pre-write.
+async function ruleACounts() {
+  return (await query(`SELECT
+    (SELECT count(*) FROM leases WHERE org_id=$1) AS leases,
+    (SELECT count(*) FROM lease_parties WHERE org_id=$1) AS parties,
+    (SELECT count(*) FROM contacts WHERE org_id=$1) AS contacts,
+    (SELECT count(*) FROM invitations WHERE org_id=$1) AS invitations,
+    (SELECT count(*) FROM esign_cases WHERE org_id=$1) AS cases,
+    (SELECT count(*) FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id WHERE ec.org_id=$1) AS versions,
+    (SELECT count(*) FROM app.mgt172_create_signing WHERE org_id=$1) AS receipts,
+    (SELECT count(*) FROM app.mgt172_invite_delivery WHERE org_id=$1) AS deliveries,
+    (SELECT count(*) FROM app.b028_notification_events WHERE org_id=$1) AS events,
+    (SELECT count(*) FROM app.b028_delivery_attempts WHERE org_id=$1) AS outbox,
+    (SELECT count(*) FROM notifications WHERE org_id=$1) AS notices,
+    (SELECT count(*) FROM deliveries WHERE org_id=$1) AS notice_deliveries`,[ORG_ID])).rows[0];
+}
+async function assertRuleARefusal(data:LeaseInput, reason:string) {
+  const before=await ruleACounts(), mailBefore=attempts;
+  await assert.rejects(()=>createLease(staff,data),error=>error instanceof EsignDenied && error.reason===reason);
+  assert.deepEqual(await ruleACounts(),before);
+  assert.equal(attempts,mailBefore);
 }
 async function assertReadOnlyReplay(data:LeaseInput,leaseId:string,contactIds:string[]) {
   const before=await replaySnapshot(leaseId,contactIds), mailBefore=attempts;
@@ -137,6 +173,110 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
       assert.equal(attempts,before);
     });
     await flag(true);
+    // CoS 12/07 Rule 6: new lease AC24 validation is before any durable create.
+    await t.test("MGT-172 AC24 prospective refusals leave no lease/contact/invitation/version/delivery", async () => {
+      const counts = async () => (await query(`SELECT
+        (SELECT count(*) FROM leases WHERE org_id=$1) AS leases,
+        (SELECT count(*) FROM contacts WHERE org_id=$1) AS contacts,
+        (SELECT count(*) FROM invitations WHERE org_id=$1) AS invitations,
+        (SELECT count(*) FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id WHERE ec.org_id=$1) AS versions,
+        (SELECT count(*) FROM app.mgt172_create_signing WHERE org_id=$1) AS receipts,
+        (SELECT count(*) FROM app.mgt172_invite_delivery WHERE org_id=$1) AS deliveries,
+        (SELECT count(*) FROM app.b028_notification_events WHERE org_id=$1) AS events,
+        (SELECT count(*) FROM app.b028_delivery_attempts WHERE org_id=$1) AS outbox,
+        (SELECT count(*) FROM notifications WHERE org_id=$1) AS notices`,[ORG_ID])).rows[0];
+      for (const [field, value, reason] of [
+        ["pair","owner_tenant","owner"], ["companySignerId",randomUUID(),"company"],
+        ["signBy","2099-01-01","deadline"], ["foreign","unknown","generic"],
+        ["foreign",randomUUID(),"generic"], ["coTenantContactIds",randomUUID(),"tenant"],
+      ] as const) {
+        const space=await target(), form=await wizardForm(space.id,"new");
+        form.set("tenantName","Synthetic tenant");
+        form.set("tenantPhone","+886912000001");
+        form.set(field,value);
+        const before=await counts(), mailBefore=attempts;
+        await assert.rejects(()=>createLeaseFromForm(staff,form), error=>signingFailure(error).reason===reason);
+        assert.deepEqual(await counts(),before);
+        assert.equal(attempts,mailBefore);
+      }
+      // A wizard-only key is not valid for an existing tenant or a different create entry.
+      const space=await target(), existing=await contact(), form=await wizardForm(space.id,existing.id);
+      form.set("foreign","wizard:tenant");
+      const before=await counts(), mailBefore=attempts;
+      await assert.rejects(()=>createLeaseFromForm(staff,form), error=>key(error,"errors.required"));
+      const ordinary=await input(space.id,"");
+      await assert.rejects(()=>createLease(staff,{...ordinary,tenantName:"Synthetic tenant",tenantPhone:"+886912000001",signing:{...ordinary.signing!,foreign:["wizard:tenant"]}}), error=>key(error,"errors.required"));
+      assert.deepEqual(await counts(),before);
+      assert.equal(attempts,mailBefore);
+    });
+    await t.test("MGT-172 lease-page does not accept wizard-only signer key",async()=>{
+      const space=await target(), tenant=await contact(), data=await input(space.id,tenant.id);
+      const lease=await createLease(staff,{...data,signing:undefined});
+      const before=await replaySnapshot(lease.leaseId,[tenant.id]), mailBefore=attempts;
+      await assert.rejects(()=>sendSigning3(staff,{...data.signing!,leaseId:lease.leaseId,foreign:["wizard:tenant"]},origin));
+      assert.equal(await replaySnapshot(lease.leaseId,[tenant.id]),before);
+      assert.equal(attempts,mailBefore);
+      const ordinary={...data.signing!,leaseId:lease.leaseId,foreign:[]};
+      const sent=await sendSigning3(staff,ordinary,origin);
+      assert.equal(sent.leaseId,lease.leaseId);
+      assert.equal(await versions(lease.leaseId),1);
+      const after=attempts;
+      await assert.rejects(()=>sendSigning3(staff,ordinary,origin),error=>signingFailure(error).reason==="open");
+      assert.equal(await versions(lease.leaseId),1);
+      assert.equal(attempts,after);
+    });
+    await t.test("MGT-172 new tenant foreign checkbox maps to its actual contact; replay sends once",async()=>{
+      const space=await target(), form=await wizardForm(space.id,"new");
+      form.set("tenantName","Synthetic tenant");
+      form.set("tenantPhone","+886912000001");
+      form.set("tenantEmail",randomUUID()+"@example.invalid");
+      form.set("foreign","wizard:tenant");
+      const before=attempts;
+      const made=await createLeaseFromForm(staff,form);
+      const contactRow=(await query("SELECT contact_id FROM lease_parties WHERE org_id=$1 AND lease_id=$2 AND role='primary'",[ORG_ID,made.leaseId])).rows[0];
+      const view=await esignFlowV3.view(staff,made.leaseId);
+      assert.equal(view.mode,"online");
+      if(view.mode!=="online") throw new Error("Expected signing");
+      assert.equal(view.signers.filter(s=>s.contactId===contactRow.contact_id && s.foreign).length,1);
+      const pending=(await query(`SELECT count(*)::int AS n FROM esign_versions v,
+        jsonb_array_elements(v.state->'pendingSigners') p WHERE v.id=$1 AND p->>'contactId'=$2
+          AND p->>'documentCheckRequired'='true'`,[state(made)?.versionId,contactRow.contact_id])).rows[0].n;
+      assert.equal(pending,1);
+      assert.equal(attempts,before+1);
+      const replay=await createLeaseFromForm(staff,form);
+      assert.equal(replay.leaseId,made.leaseId);
+      assert.equal(await versions(made.leaseId),1);
+      assert.equal(attempts,before+1);
+    });
+
+    await t.test("AC2 room invite reports enqueue only when durable B028 email attempt exists; no synchronous mail",async()=>{
+      const keys=["notification_events_v2","notification_delivery_v2"];
+      const savedFlags=(await query("SELECT key,value FROM platform_settings WHERE key=ANY($1::text[])",[keys])).rows;
+      const savedOrg=(await query("SELECT feature_flags FROM organizations WHERE id=$1",[ORG_ID])).rows[0].feature_flags;
+      const toggles=async(enabled:boolean)=>{
+        for(const key of keys){
+          await query("UPDATE platform_settings SET value=$2 WHERE key=$1",[key,{enabled,allowed_org_ids:enabled?[ORG_ID]:[]}]);
+          await query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,$3::boolean) WHERE id=$1",[ORG_ID,key,enabled]);
+        }
+      };
+      try {
+        const before=attempts;
+        await toggles(false);
+        const no=await contact(),noSpace=await target();
+        assert.equal((await issue(noSpace.id,no.id)).emailQueued,false);
+        await toggles(true);
+        const yes=await contact(),yesSpace=await target(),issued=await issue(yesSpace.id,yes.id);
+        assert.equal(issued.emailQueued,true);
+        const queued=await query(`SELECT d.status FROM app.b028_delivery_attempts d JOIN app.b028_notification_events e
+          ON e.org_id=d.org_id AND e.id=d.source_id WHERE e.org_id=$1 AND e.source_table='invitations'
+          AND e.source_id=$2 AND d.channel='email' AND d.source_kind='b028_event'`,[ORG_ID,issued.id]);
+        assert.deepEqual(queued.rows,[{status:"queued"}]);
+        assert.equal(attempts,before);
+      } finally {
+        for(const saved of savedFlags) await query("UPDATE platform_settings SET value=$2 WHERE key=$1",[saved.key,saved.value]);
+        await query("UPDATE organizations SET feature_flags=$2::jsonb WHERE id=$1",[ORG_ID,savedOrg]);
+      }
+    });
     // Spec-Change: MGT-172 — round 9: a flag withdrawal cannot commit half a
     // signing create; replay precedes signing validation; no-signing is legacy.
     await t.test("round 9: flag withdrawal before locked admission rolls back signing create; OFF retry is legacy",async t=>{
@@ -263,6 +403,24 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
       assert.equal(created.activated,false);
       if(!created.activated){assert.equal(created.email,"");assert.ok(created.url.includes("/accept/"));}
     });
+    // MGT-172 UI round AC2/AC5: exactly the panel writer's new-contact shape,
+    // followed by the wizard handover. No link or token in the assertions.
+    await t.test("UI panel-shaped room invite creates a contact and is handed over without a second invitation",async()=>{
+      const space=await target(true);
+      const issued=await issuePortalInvite(staff,{kind:"tenant",contactId:"",pageId:space.id,targetId:space.id,
+        roomContact:{name:"Synthetic panel fixture",phone:"+886912000002",email:""}},origin);
+      assert.equal(issued.activated,false);
+      const before=await readRoomInviteState(staff,space.id);
+      const pending=before?.find(row=>row.state==="pending"&&row.contactId===issued.contactId);
+      assert.ok(pending?.state==="pending");
+      const made=await createLease(staff,{...await input(space.id,issued.contactId),signing:undefined});
+      const handed=await invitation(issued.contactId);
+      assert.equal(handed.id,pending.inviteId);
+      assert.equal(handed.lease_id,made.leaseId);
+      assert.equal(handed.target_room_id,null);
+      assert.equal((await query("SELECT count(*)::int AS n FROM invitations WHERE org_id=$1 AND contact_id=$2",[ORG_ID,issued.contactId])).rows[0].n,1);
+      assert.ok((await leaseInviteCardsV3(staff,made.leaseId))?.some(card=>card.data.state==="pending"&&card.data.inviteId===pending.inviteId));
+    });
     await t.test("AC2 web + LINE accepts room and whole_unit targets, remembers target, creates no lease membership",async()=>{
       for(const room of [true,false]) for(const via of ["web","line"] as const){
         const space=await target(room),c=await contact(),issued=await issue(space.id,c.id);
@@ -354,7 +512,19 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
       assert.equal(await replaySnapshot(created.leaseId,[c.id]),snapshot);
       assert.equal(await versions(created.leaseId),1);assert.equal(attempts,before+1);
     });
-    await t.test("AC5 / MGT-160-AC9 pending room A invitation stays elsewhere when a lease is created for room B, including explicit rotation",async t=>{
+    // Spec-Change: CoS 12/07 Rule A — static elsewhere conflicts now refuse
+    // before create, but the ordinary no-signing create and elsewhere card remain.
+    for (const coTenant of [false,true]) await t.test(`Rule A: ${coTenant?"co-tenant":"tenant"} pending on another lease leaves no writes`,async()=>{
+      const a=await target(),b=await target(),c=await contact(),other=await contact();
+      const first=await createLease(staff,await input(a.id,c.id));
+      const pending=await invitation(c.id);
+      assert.equal(pending.lease_id,first.leaseId);
+      assert.equal(pending.status,"pending");
+      const before=await replaySnapshot(first.leaseId,[c.id,other.id]);
+      await assertRuleARefusal(await input(b.id,coTenant?other.id:c.id,coTenant?[c.id]:[]),"Invitation unavailable: errors.portalRenew");
+      assert.equal(await replaySnapshot(first.leaseId,[c.id,other.id]),before);
+    });
+    await t.test("AC5 / MGT-160-AC9 pending room A invitation stays elsewhere when a lease is created for room B, including explicit rotation",async()=>{
       const a=await target(true),b=randomUUID(),c=await contact();
       await query("INSERT INTO rooms(id,org_id,unit_id,label,room_type) VALUES($1,$2,$3,'R2','suite')",[b,ORG_ID,a.unit]);
       const issued=await issue(a.id,c.id),pending=await invitation(c.id);
@@ -369,9 +539,10 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
       assert.deepEqual(await invitation(c.id),pending);
       assert.equal(pending.target_room_id,a.id);
       assert.equal(pending.lease_id,null);
-      const before=attempts;
       const data=await input(b,c.id);
-      const made=await createLease(staff,data);
+      await assertRuleARefusal(data,"Invitation unavailable: errors.portalRenew");
+      await assertRuleARefusal(await input(b,(await contact()).id,[c.id]),"Invitation unavailable: errors.portalRenew");
+      const made=await createLease(staff,{...data,signing:undefined});
       assert.ok(made.leaseId);
       assert.equal((await query("SELECT target_room_id FROM leases WHERE org_id=$1 AND id=$2",[ORG_ID,made.leaseId])).rows[0].target_room_id,b);
       assert.deepEqual(await invitation(c.id),pending);
@@ -382,15 +553,80 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
       assert.deepEqual(await readRoomInviteState(staff,a.id),roomPending);
       await assert.rejects(()=>issuePortalInvite(staff,{kind:"tenant",contactId:c.id,pageId:made.leaseId,leaseId:made.leaseId,rotate:true},origin),
         e=>key(e,"errors.portalRenew"));
-      assert.equal(state(made)?.state,"unavailable");
+      assert.equal(state(made),undefined);
       assert.equal(await versions(made.leaseId),0);
-      assert.equal(attempts,before);
       assert.deepEqual(await invitation(c.id),pending);
       assert.equal((await query("SELECT EXISTS(SELECT 1 FROM portal_invite_secrets WHERE invitation_id=$1 AND token=$2) AS same",[issued.id,issued.token])).rows[0].same,true);
-      await t.test("round 7: elsewhere refusal remains terminal after room A invitation is revoked",async()=>{
-        await query("UPDATE invitations SET status='revoked' WHERE org_id=$1 AND id=$2",[ORG_ID,issued.id]);
-        await assertReadOnlyReplay(data,made.leaseId,[c.id]);
-      });
+      // No signing receipt was ever reserved for the static refusal. The
+      // terminal post-commit/replay invariant is covered by the race cases below.
+      assert.equal((await query("SELECT 1 FROM app.mgt172_create_signing WHERE org_id=$1 AND lease_id=$2",[ORG_ID,made.leaseId])).rowCount,0);
+    });
+    // Preserve round 7's terminal-elsewhere replay coverage, now as a true
+    // post-commit race rather than a conflict already present during preflight.
+    await t.test("Rule A: room invitation issued after lease commit keeps frame 4; revoke does not restart signing",async t=>{
+      const a=await target(true),b=randomUUID(),c=await contact();
+      await query("INSERT INTO rooms(id,org_id,unit_id,label,room_type) VALUES($1,$2,$3,'R2','suite')",[b,ORG_ID,a.unit]);
+      const data=await input(b,c.id),before=attempts;
+      const originalQuery=Client.prototype.query;
+      const leaseConnections=new Set<Client>();
+      let issued=false;
+      const spy=t.mock.method(Client.prototype,"query",(async function(this:Client,sql:string,params?:unknown[]){
+        const result=await (originalQuery as (this:Client,s:string,p?:unknown[])=>Promise<unknown>).call(this,sql,params);
+        if(sql.includes("INSERT INTO app.mgt172_create_signing") && params?.[2]===data.idempotencyKey) leaseConnections.add(this);
+        if(sql==="COMMIT" && leaseConnections.has(this) && !issued){
+          issued=true;
+          // Same existing invite entry, on the now-vacant sibling. Suppress
+          // its generic notice so this fixture tests only the signing outcome.
+          const roomInvite=await issuePortalInvite(staff,{kind:"tenant",contactId:c.id,pageId:a.id,targetId:a.id,signing:true},origin);
+          assert.equal(roomInvite.activated,false);
+        }
+        return result;
+      }) as Client["query"]);
+      let made:Awaited<ReturnType<typeof createLease>>;
+      try {made=await createLease(staff,data);} finally {spy.mock.restore();}
+      assert.equal(issued,true);
+      assert.deepEqual(state(made),{state:"unavailable"});
+      assert.equal(await versions(made.leaseId),0);
+      assert.equal(attempts,before);
+      const pending=await invitation(c.id);
+      assert.equal(pending.target_room_id,a.id);
+      assert.equal(pending.lease_id,null);
+      await query("UPDATE invitations SET status='revoked' WHERE org_id=$1 AND id=$2",[ORG_ID,pending.id]);
+      await assertReadOnlyReplay(data,made.leaseId,[c.id]);
+    });
+    await t.test("AC7 wizard-shaped create signs, issues once, settles and replays without another email",async()=>{
+      const c=await contact(),space=await target(true),form=await wizardForm(space.id,c.id),before=attempts;
+      const options=await esignFlowV3.sendFormForCreate(staff,{roomId:space.id,tenantContactId:c.id});
+      assert.deepEqual(options.tenants,[{contactId:c.id,name:"MGT172",joined:false}]);
+      assert.ok(options.companySigners.some(s=>s.id===staff.userId));
+      const made=await createLeaseFromForm(staff,form);
+      assert.equal(made.reused,false); assert.equal(state(made)?.state,"email");
+      assert.equal(await versions(made.leaseId),1);
+      const i=await invitation(c.id);
+      assert.equal(i.lease_id,made.leaseId); assert.equal(i.signing_version_id,state(made)?.versionId);
+      assert.equal(i.status,"pending");
+      assert.equal(attempts,before+1); assert.equal(await readCreateSigningDelivery(staff,i.id),"accepted");
+      const receipt=(await query(`SELECT request_id,outcome,settled_at,version_id FROM app.mgt172_create_signing
+        WHERE org_id=$1 AND lease_id=$2`,[ORG_ID,made.leaseId])).rows;
+      assert.equal(receipt.length,1); assert.equal(receipt[0].request_id,form.get("idempotencyKey"));
+      assert.equal(receipt[0].outcome,"email"); assert.ok(receipt[0].settled_at);
+      assert.equal(receipt[0].version_id,i.signing_version_id);
+      assert.equal((await query("SELECT count(*)::int AS n FROM app.mgt172_invite_delivery WHERE org_id=$1 AND invitation_id=$2",[ORG_ID,i.id])).rows[0].n,1);
+      const replay=await createLeaseFromForm(staff,form);
+      assert.equal(replay.reused,true); assert.equal(replay.leaseId,made.leaseId);
+      assert.equal(await versions(made.leaseId),1); assert.equal(attempts,before+1);
+      assert.deepEqual(await invitation(c.id),i);
+    });
+    await t.test("AC9 wizard-shaped create for joined tenant notifies in app without email",async()=>{
+      const c=await contact(),space=await target(),issued=await issue(space.id,c.id);
+      assert.equal((await web({token:issued.token,id:issued.id,contact:c.id,lease:"",email:c.email!,kind:"tenant"})).ok,true);
+      const options=await esignFlowV3.sendFormForCreate(staff,{roomId:space.id,tenantContactId:c.id});
+      assert.deepEqual(options.tenants,[{contactId:c.id,name:"MGT172",joined:true}]);
+      const before=attempts,made=await createLeaseFromForm(staff,await wizardForm(space.id,c.id));
+      assert.equal(state(made)?.state,"notified"); assert.equal(attempts,before);
+      assert.equal(await versions(made.leaseId),1);
+      assert.equal((await query(`SELECT count(*)::int AS n FROM app.b001s3_esign_notices
+        WHERE org_id=$1 AND version_id=$2 AND kind='esign_sign_requested'`,[ORG_ID,state(made)?.versionId])).rows[0].n,1);
     });
     await t.test("AC8 no email gets a pending link; AC5/7 co-tenant room handover keeps id/token and each receives one email",async()=>{
       const no=await contact(false),space=await target();
@@ -545,8 +781,10 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
       const a=await target(),b=await target(),tenant1=await contact(),tenant2=await contact();
       const owner=(await query<{id:string;email:string}>(`INSERT INTO contacts(org_id,is_owner,display_name,email,locale)
         VALUES($1,true,'Synthetic owner',$2,'zh-TW') RETURNING id,email::text`,[ORG_ID,`${randomUUID()}@example.invalid`])).rows[0];
-      for(const property of [a.property,b.property])
-        await query("INSERT INTO property_owners(org_id,property_id,owner_contact_id) VALUES($1,$2,$3)",[ORG_ID,property,owner.id]);
+      const originalOwner=(await query<{id:string}>(`INSERT INTO contacts(org_id,is_owner,display_name,email,locale)
+        VALUES($1,true,'Synthetic original owner',$2,'zh-TW') RETURNING id`,[ORG_ID,`${randomUUID()}@example.invalid`])).rows[0];
+      await query("INSERT INTO property_owners(org_id,property_id,owner_contact_id) VALUES($1,$2,$3),($1,$4,$5)",
+        [ORG_ID,a.property,owner.id,b.property,originalOwner.id]);
       const firstBefore=recipients.length;
       const first=await createLease(staff,await input(a.id,tenant1.id,[],"owner_tenant"));
       const ownerInvite=await invitation(owner.id);
@@ -586,18 +824,71 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
         assert.equal(rows[0].version_id,null);
         assert.equal(rows[0].outcome,"unavailable");
         assert.ok(rows[0].started_at && rows[0].settled_at);
-        // The known owner conflict must refuse before phase 1 makes a fresh tenant invitation.
+        // The post-commit owner conflict must refuse before phase 1 makes a fresh tenant invitation.
         assert.equal(await invitation(tenant2.id),undefined);
+        assert.equal(await readCreateSigningBannerState(staff,leaseId),"unavailable");
+        assert.equal((await esignFlowV3.view(staff,leaseId)).mode,"none");
+        assert.equal((await esignFlowV3.sendForm(staff,leaseId)).onlineSendBlocked,false);
+        const counts=(await query(`WITH invites AS (
+          SELECT id FROM invitations WHERE org_id=$1 AND lease_id=$2
+        ), events AS (
+          SELECT id FROM app.b028_notification_events WHERE org_id=$1 AND source_table='invitations'
+            AND source_id IN (SELECT id FROM invites)
+        )
+        SELECT
+          (SELECT count(*)::int FROM events) AS events,
+          (SELECT count(*)::int FROM app.b028_delivery_attempts WHERE org_id=$1
+            AND (source_id IN (SELECT id FROM invites) OR source_id IN (SELECT id FROM events))) AS attempts,
+          (SELECT count(*)::int FROM deliveries d JOIN notifications n ON n.org_id=d.org_id AND n.id=d.notification_id
+            WHERE n.org_id=$1 AND n.lease_id=$2) AS outbox,
+          (SELECT count(*)::int FROM invites) AS invites`,[ORG_ID,leaseId])).rows[0];
+        assert.deepEqual(counts,{events:0,attempts:0,outbox:0,invites:0});
         // Compare entire canonical row contents without printing any invitation data.
         assert.ok((await firstSnapshot())===firstRows,"lease 1 rows changed during refused create");
       };
-      await t.test("1: lease 2 kept, unavailable, no signing/delivery/mail and lease 1 byte-identical",async()=>{
+      await t.test("Rule A: static shared-owner binding refuses before lease write",async()=>{
+        await query("UPDATE property_owners SET owner_contact_id=$4 WHERE org_id=$1 AND property_id=$2 AND owner_contact_id=$3",
+          [ORG_ID,b.property,originalOwner.id,owner.id]);
+        try {
+          await assertRuleARefusal(data,"Unavailable");
+          assert.deepEqual(await secondLeaseRows(),[]);
+          assert.ok((await firstSnapshot())===firstRows,"lease 1 rows changed during refused create");
+        } finally {
+          await query("UPDATE property_owners SET owner_contact_id=$4 WHERE org_id=$1 AND property_id=$2 AND owner_contact_id=$3",
+            [ORG_ID,b.property,owner.id,originalOwner.id]);
+        }
+      });
+      await t.test("1: ownership changes after lease commit; lease 2 kept, frame 4, no signing/delivery/mail and lease 1 byte-identical",async t=>{
         const before=attempts;
-        second=await createLease(staff,data);
+        const outboxCounts=async()=>(await query(`SELECT
+          (SELECT count(*)::int FROM app.b028_notification_events WHERE org_id=$1) AS events,
+          (SELECT count(*)::int FROM app.b028_delivery_attempts WHERE org_id=$1) AS attempts,
+          (SELECT count(*)::int FROM app.mgt172_invite_delivery WHERE org_id=$1) AS deliveries,
+          (SELECT count(*)::int FROM notifications WHERE org_id=$1) AS notices`,[ORG_ID])).rows[0];
+        const beforeOutbox=await outboxCounts();
+        // Let the actual lease transaction commit first. A second connection
+        // then updates ownership before the create-signing adapter can read it.
+        const originalQuery=Client.prototype.query;
+        const leaseConnections=new Set<Client>();
+        let changed=false;
+        const spy=t.mock.method(Client.prototype,"query",(async function(this:Client,sql:string,params?:unknown[]){
+          const result=await (originalQuery as (this:Client,s:string,p?:unknown[])=>Promise<unknown>).call(this,sql,params);
+          if(sql.includes("INSERT INTO app.mgt172_create_signing") && params?.[2]===requestId) leaseConnections.add(this);
+          if(sql==="COMMIT" && leaseConnections.has(this) && !changed) {
+            assert.equal((await secondLeaseRows()).length,1,"lease must be visible on a separate connection");
+            assert.equal((await query("UPDATE property_owners SET owner_contact_id=$4 WHERE org_id=$1 AND property_id=$2 AND owner_contact_id=$3",
+              [ORG_ID,b.property,originalOwner.id,owner.id])).rowCount,1);
+            changed=true;
+          }
+          return result;
+        }) as Client["query"]);
+        try { second=await createLease(staff,data); } finally { spy.mock.restore(); }
+        assert.equal(changed,true,"concurrent ownership change ran after lease commit");
         assert.equal(second.reused,false);
         assert.deepEqual(state(second),{state:"unavailable"});
         assert.deepEqual(await secondLeaseRows(),[{id:second.leaseId}]);
         assert.equal(attempts,before);
+        assert.deepEqual(await outboxCounts(),beforeOutbox);
         await assertRefused(second.leaseId);
       });
       await t.test("2: accept the original owner invitation, then ordinary send3 succeeds and mails lease 2 tenant once",async t=>{
@@ -753,6 +1044,11 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
       assert.ok((await leaseInviteCardsV3(staff,made.leaseId))?.some(c=>c.data.state==="pending"&&c.data.delivery==="rejected"));
       const turns=await readInviteFailureTurns(staff);
       assert.ok(turns.state==="ready"&&turns.rows.some(r=>r.invitationId===i.id));
+      const off={state:"off"} as const;
+      const row=todayMineRows({payments:off,rentals:off,overdue:off,roomUnits:{},inviteFailures:turns})
+        .find(row=>row.type==="inviteFailure"&&row.row.invitationId===i.id);
+      assert.ok(row);
+      assert.equal(todayRowHref(row,{}),`/m/leases/${made.leaseId}#tenant-invite`);
       await createLease(staff,data);assert.equal(attempts,before+1);
       reject=false;
       const requestId=randomUUID();

@@ -6,6 +6,8 @@ import { usePathname, useRouter } from "next/navigation";
 import { makeT, type Locale } from "../../../i18n";
 import { errorText } from "../../../i18n/errors";
 import { esignCopy } from "../../../i18n/lanes/brand-v3-esign";
+import { mgt172Copy } from "../../../i18n/lanes/brand-v3-mgt172";
+import { actionMgt172RetryMail } from "../../../server/mgt172-actions";
 import { inviteCardCopy } from "../../../i18n/lanes/brand-v3-invite-card";
 import { resendText } from "../../../i18n/portal-resend";
 import { portalIssueFailureKey, startPortalCopy } from "../../../lib/portal-copy";
@@ -146,7 +148,8 @@ function InviteActions({ inline = false, kind, contactId, leaseId, title, name, 
   function closeQr() { qrDialog.current?.close(); qrTrigger.current?.focus(); }
 
   const pending = data.state === "pending" ? data : null;
-  const resend = pending && pending.channel && pending.resend ? pending.resend : null;
+  const resend = pending && pending.delivery !== "link" && pending.channel && pending.resend ? pending.resend : null;
+  const sendFailed = pending?.delivery === "rejected";
   return <section className={inline ? "v3-invite-inline" : "v3-invite"} aria-label={inline ? [title, name].filter(Boolean).join("・") : undefined} data-testid={inline ? "v3-signing-invite" : "v3-invite-card"} data-state={pending ? (resend?.used ? "resent" : "pending") : issuedHere ? "pending" : "none"}>
     {!inline && <h2>{title}</h2>}
     {!inline && kind === "tenant" && partyRole ? <dl className="v3-invite-kv">
@@ -154,13 +157,15 @@ function InviteActions({ inline = false, kind, contactId, leaseId, title, name, 
     </dl> : null}
     {!inline && (pending ? <dl className="v3-invite-kv">
       <div><dt>{c.sentAt}</dt><dd className="num" data-testid="v3-invite-sent-at">{pending.sentAt}</dd></div>
-      {pending.to ? <div><dt>{c.sentTo}</dt><dd className="num" data-testid="v3-invite-sent-to">{pending.to}</dd></div> : null}
+      {pending.to && pending.delivery !== "link" ? <div><dt>{c.sentTo}</dt><dd className="num" data-testid="v3-invite-sent-to">{pending.to}</dd></div> : null}
     </dl> : <p className="v3-invite-line" data-testid={issuedHere ? "v3-invite-issued" : "v3-invite-none"}>{issuedHere ? t("i_status_invited") : c.none}</p>)}
+    {sendFailed && <p role="alert" className="v3-invite-error" data-testid="mgt172-mail-failed">{mgt172Copy(locale).sendFailed}</p>}
     {resend?.used ? <p className="v3-invite-line" data-testid="v3-invite-resent">{c.resent}</p> : null}
     <div className="v3-invite-actions">
       <button type="button" className="v3-invite-text" disabled={busy !== null} aria-busy={busy === "copy" || undefined} onClick={() => void issue(false, true)} data-testid="v3-invite-copy">{busy === "copy" ? t("i_portal_issuing") : c.copy}</button>
       {pending ? <button ref={qrTrigger} type="button" className="v3-invite-text" disabled={busy !== null} aria-busy={busy === "qr" || undefined} onClick={() => void openQr()} data-testid="v3-invite-qr">{c.qr}</button> : null}
-      {resend && !resend.used ? <InviteResend key={resend.sourceId} sourceId={resend.sourceId} requestId={requestId}
+      {sendFailed && pending ? <CreateSigningRetry invitationId={pending.inviteId} locale={locale} onDone={() => router.refresh()} /> : null}
+      {!sendFailed && resend && !resend.used ? <InviteResend key={resend.sourceId} sourceId={resend.sourceId} requestId={requestId}
         label={inline ? esignCopy(locale).resendInvite : pending?.channel === "phone" ? c.resendSms : c.resendEmail} locale={locale} onDone={() => router.refresh()} /> : null}
       {pending && !inline ? <button ref={regenTrigger} type="button" className="v3-invite-text" disabled={busy !== null} aria-busy={busy === "regenerate" || undefined} onClick={openRegen} data-testid="v3-invite-regenerate">{c.regenerate}</button> : null}
     </div>
@@ -206,4 +211,20 @@ function InviteResend({ sourceId, requestId, label, locale, onDone }: {
     {pending ? <span role="status">{resendText(locale, "processing")}</span> : null}
     {result ? <span role="status" data-testid="v3-invite-resend-result" data-status={result.status}>{resendText(locale, result.status)}</span> : null}
   </form>;
+}
+
+// AC10: a create-mail retry is independent of the one MGT-160 resend.
+function CreateSigningRetry({invitationId,locale,onDone}:{invitationId:string;locale:Locale;onDone:()=>void}) {
+  const [busy,setBusy]=useState(false);
+  const guard=useRef(false);
+  return <><button type="button" className="v3-invite-text" disabled={busy} data-testid="mgt172-mail-retry" onClick={async()=>{
+    if(guard.current)return;
+    guard.current=true;setBusy(true);
+    const form=new FormData();form.set("invitationId",invitationId);form.set("requestId",crypto.randomUUID());
+    try {
+      await actionMgt172RetryMail(form);
+      onDone();
+    } catch { /* The parent card already displays the send-failure alert. */ }
+    finally {guard.current=false;setBusy(false);}
+  }}>{inviteCardCopy(locale).resendEmail}</button></>;
 }

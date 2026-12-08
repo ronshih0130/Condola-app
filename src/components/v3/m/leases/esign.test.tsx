@@ -3,13 +3,14 @@ import React from "react";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import ts from "typescript";
 import { esignCopy } from "../../../../i18n/lanes/brand-v3-esign";
 import { signingOwnerInviteTarget } from "./esign-invite-target";
 import { EsignCardV3 } from "./esign-card";
-import { SigningAlert, SigningSendForm, SigningStatus, SigningVoidForm, SigningDocumentForm, SigningLogContent } from "./esign-views";
+import { SigningAlert, SigningSendForm, WizardSigningFields, SigningStatus, SigningVoidForm, SigningDocumentForm, SigningLogContent } from "./esign-views";
 import { esignV3PresentationFor } from "../../../../server/esign/ui-v3";
 import { deadlineHelp, pickedSigningDate, refusalSentence, sendRefusal, signingLead, type OnlineSigning, type SendForm } from "./esign-model";
 
@@ -420,4 +421,146 @@ test("MGT-158 GS-02 panel read failures stay in the card with the approved retry
     assert.match(html, /href="\/m\/leases\/lease%2Fid\?tab=sign#esign">再試一次/);
     assert.doesNotMatch(html, /private read failure|送出簽署|type="submit"/);
   }
+});
+
+// CoS decision A, 12/07: a committed lease with a refused signing attempt
+// must land on exactly the same signing tab as the frame-4 no-file branch.
+test("MGT-172 frame 4: unavailable without a version lands on the same send-form tab as no file", () => {
+  const wizard = readFileSync("src/components/lease-wizard.tsx", "utf8");
+  const navigate = wizard.match(/const timer = window\.setTimeout\(\(\) => \{([\s\S]*?)\}, 2_000\);/)?.[1];
+  assert.ok(navigate);
+  const push = new Function("signingOn", "state", "router", navigate.replaceAll("state.leaseHref!", "state.leaseHref"));
+  for (const signing of [undefined, { state: "unavailable" }, { state: "unavailable", versionId: "version" }, { state: "email" }, { state: "send_failed", versionId: "version" }]) {
+    const href = "/m/leases/lease?created=1" + (signing ? `&signing=${signing.state}` : "");
+    const paths: string[] = [];
+    push(true, { leaseHref: href, signing }, { push: (path: string) => paths.push(path) });
+    const tab = new URL(paths[0], "https://example.invalid").searchParams.get("tab");
+    assert.equal(tab, !signing || (signing.state === "unavailable" && !signing.versionId) ? "sign" : null, signing?.state ?? "no file");
+  }
+});
+
+test("MGT-172 frame 4: lease page renders leaseCreated and today's send form, never the sent banners", async () => {
+  const locale = "zh-TW";
+  const id = "00000000-0000-4000-8000-000000000001";
+  const session = { role: "admin", kind: "staff", locale, orgId: "org", calendar: "gregorian", environment: "live" };
+  const lease = { archiveState: "active", tenant: "測試租客", place: "測試單位", status: "pending_signature", esign: "sent", currency: "TWD", rent_frequency: "monthly", rent: 9000, deposit: 18000 };
+  const never = async () => { throw Error("No send on page render"); };
+  const receiptReads: string[] = [];
+  const i18n = await import("../../../../i18n");
+  const { mgt172Copy } = await import("../../../../i18n/lanes/brand-v3-mgt172");
+  const { CreateInviteBanner } = await import("./create-invite-banner");
+  const { InviteCardV3 } = await import("../invite-card");
+  const { inviteCardCopy } = await import("../../../../i18n/lanes/brand-v3-invite-card");
+  const { AppRouterContext } = requireHere("next/dist/shared/lib/app-router-context.shared-runtime");
+  const empty = () => null, off = async () => false;
+  const panel = compile("src/components/v3/m/leases/esign-panel.tsx", {
+    react: React, "node:crypto": { randomUUID: () => "request" },
+    "../../../../server/esign/v3": { esignFlowV3: {
+      view: async () => ({ mode: "none", canVoid: false }),
+      sendForm: async () => data,
+      log: never,
+    } },
+    "../../../../server/esign/actions-v3": { actionEsignSend3: never, actionEsignStep3: never },
+    "../../../../server/invite-card": {}, "../../../../i18n/lanes/brand-v3-invite-card": {},
+    "../invite-card": {}, "../../paper-contract/entry": {}, "../../../../server/paper-contract-v3": { paperContractAvailableFor: off },
+    "../../../../server/paper-contract-ui": {}, "./esign-card": { EsignCardV3 },
+    "../../../../server/esign/access": { management: () => true },
+    "../../../../i18n/lanes/brand-v3-esign": { esignCopy },
+  });
+  const signingPanel = await panel.EsignPanelV3({ session, leaseId: id, paper: { esign: lease.esign } });
+  const page = compile("src/app/m/leases/[id]/page.tsx", {
+    "@/components/v3/m/leases/create-invite-banner": { CreateInviteBanner },
+    "@/i18n/lanes/brand-v3-mgt172": { mgt172Copy },
+    "@/server/room-invite": { roomInviteEnabledForOrg: async () => true },
+    "@/server/esign/create-signing-state": { readCreateSigningBannerState: async (_session: unknown, leaseId: string) => { receiptReads.push(leaseId); return "unavailable"; } },
+    "@/components/v3/settlement-r3mo/entry": { SettlementEntry: empty },
+    "@/server/b011-receipts": { receiptsEnabled: off },
+    "@/components/v3/m/leases/esign-panel": { EsignPanelV3: () => signingPanel },
+    "@/server/esign/ui-v3": { esignV3PresentationFor: async () => true },
+    "@/components/v3/paper-contract/entry": { PaperContractEntry: empty },
+    "@/server/paper-contract-v3": { paperContractAvailableFor: off },
+    "node:crypto": { randomUUID: () => "request" },
+    "@/i18n/record-archive": {}, "@/components/v3/m/invite-card": { InviteCardV3 },
+    "@/i18n/lanes/brand-v3-invite-card": { inviteCardCopy },
+    "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
+    "@/server/invite-card": { leaseInviteCardsV3: async () => [{ contactId: "tenant-contact", name: lease.tenant, role: "primary", data: { state: "none" } }] },
+    "@/components/handover-entry": { HandoverEntry: empty },
+    "@/components/v3/m/renewal/entry": { RenewalEntry: empty },
+    "@/server/consent-gate": { requireCurrentConsent: async () => {} },
+    "@/server/signed-pdf-http": {},
+    "next/link": { default: ({ children }: { children: React.ReactNode }) => <a>{children}</a> },
+    "next/navigation": { notFound: () => assert.fail("Lease exists") },
+    "@/i18n": i18n,
+    "@/components/audit-log": { AuditHistory: empty },
+    "@/components/actual-moveout": {}, "@/components/dialogs": {}, "@/i18n/copy-limits": {},
+    "@/components/idv-card": {}, "@/components/lease-terms-form": { LeaseTermsForm: empty },
+    "@/components/first-period-summary": { FirstPeriodSummary: empty },
+    "@/components/move-in-invoice-preview": {}, "@/server/move-in-preview": { moveInPreview: async () => null },
+    "@/components/pdf-download-button": { PdfDownloadButton: empty },
+    "@/components/portal-resend-entry": {}, "@/components/portal-invite-button": {},
+    "@/components/ui": { PageHeader: empty, ErrorBanner: empty, statusClass: () => "", statusKey: () => "i_status" },
+    "@/server/actions": { actionUploadSignedPdf: never }, "@/server/demo": { showDemoLineCopy: () => false },
+    "@/server/db": { tx: off }, "@/server/format": { formatDate: () => "", moneyLabel: () => "" },
+    "@/server/id-crypto": {}, "@/server/id-docs": { canReviewId: () => false },
+    "@/server/lease-rules": { leaseTermsEditable: () => false },
+    "@/server/portal-invite": { portalLoginReady: off }, "@/server/move-out-notice": {},
+    "@/server/perms": { can: () => false }, "@/server/portfolio": {},
+    "@/server/repair-rules": { isUuid: () => true },
+    "@/server/queries": { leaseDetail: async () => ({ lease, signatures: [] }) },
+    "@/server/sandbox-data": { displaySampleName: (name: string) => name },
+    "@/server/session": { getSession: async () => session },
+    "@/server/billing-preview-rules": {}, "@/server/payment-request-status": {}, "@/i18n/lanes/reminders": {},
+    "@/server/b124-lease-end": {}, "@/i18n/lanes/b124-lease-end": {},
+    "@/server/paper-lease-versions-panel": { paperLeaseVersionPanel: async () => <div /> },
+  });
+  for (const tab of ["summary", "sign"]) {
+    const element = await page.default({ params: Promise.resolve({ id }), searchParams: Promise.resolve({ created: "1", signing: "unavailable", tab }) });
+    const html = render(<AppRouterContext.Provider value={{}}>{element}</AppRouterContext.Provider>);
+    assert.match(html, /data-testid="lease-created">租約已建立。<\/div>/);
+    assert.match(html, /class="v3-esign-send"/);
+    assert.match(html, /type="file"[^>]*name="pdf"/);
+    assert.match(html, /type="submit" disabled="">送出簽署/);
+    for (const banned of ["邀請已寄到", "已通知租客簽署", "已送出簽署"]) assert.ok(!html.includes(banned), banned);
+    assert.doesNotMatch(html, /data-testid="mgt172-lease-created"/);
+  }
+  assert.deepEqual(receiptReads, [id]); // Summary reads the receipt; signing tab has no invite banner.
+});
+
+test("MGT-172: lease-page SigningSendForm byte-identical to pre-round-4 source", () => {
+  const source = execFileSync("git", ["show", "3273ca68095eaf347a17a0af5a3318397647c51f:src/components/v3/m/leases/esign-views.tsx"], {encoding:"utf8"});
+  const code = ts.transpileModule(source, {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
+  const previous = {} as {SigningSendForm:typeof SigningSendForm};
+  new Function("require","exports",code)(requireHere,previous);
+  for (const pair of ["","company_tenant","owner_tenant"]) for (const locale of ["zh-TW","en"] as const) {
+    const props = {data,leaseId:"lease",pair,companySigner:"admin",date:data.organization.maximum,foreign:["tenant-contact"],locale};
+    assert.equal(render(<SigningSendForm {...props}/>),render(<previous.SigningSendForm {...props}/>));
+  }
+});
+test("MGT-172 step 8: PDF-only without file, PDF first with file, no separate submit", () => {
+  for(const joined of [true,false]) for(const contactId of ["tenant-contact","wizard:tenant"]) {
+    const options={...data,tenants:[{contactId, name:"測試租客",joined}]};
+    const props={data:options,leaseId:"",pair:"company_tenant",companySigner:"admin",date:data.organization.maximum,foreign:[contactId]};
+    const empty=render(<WizardSigningFields {...props}/>);
+    assert.match(empty,/租約檔案/); assert.doesNotMatch(empty,/簽約方式|簽署人|簽署期限|name="pdf"|送出簽署/);
+    const filled=render(<WizardSigningFields {...props} fileSelected/>);
+    assert.ok(filled.indexOf("租約檔案") < filled.indexOf("簽約方式"));
+    assert.match(filled,new RegExp('name="foreign"[^>]*value="'+contactId+'"'));
+    assert.doesNotMatch(filled,/type="submit"|確認租客資料/);
+    assert.equal(filled.includes("尚未加入租多啦"),!joined);
+  }
+});
+
+test("MGT-172: wizard multipart fields match shared parser, no-file sends none", async()=>{
+  const {writeWizardSigningFields}=await import("./esign-model");
+  const {parseSigningForm}=await import("../../../../server/esign/send-form-input");
+  const {PDFDocument}=await import("pdf-lib");
+  const pdf=await PDFDocument.create(); pdf.addPage();
+  const bytes=await pdf.save(), file=new File([Buffer.from(bytes)],"fixture.pdf",{type:"application/pdf"});
+  const form=new FormData();
+  form.set("roomId","fixture-room");
+  const company="11111111-1111-4111-8111-111111111111";
+  writeWizardSigningFields(form,file,"company_tenant",company,"2026-12-24",["wizard:tenant"]);
+  assert.deepEqual(await parseSigningForm(form),{pdf:bytes,pair:"company_tenant",companySignerId:company,signBy:"2026-12-24",foreign:["wizard:tenant"]});
+  writeWizardSigningFields(form,null,"company_tenant",company,"2026-12-24",["wizard:tenant"]);
+  assert.deepEqual([...form.keys()],["roomId"]);
 });
