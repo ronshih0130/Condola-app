@@ -25,7 +25,7 @@ async function target(orgId:string, room=false, propertyId?:string) {
   const property=propertyId ?? randomUUID(), unit=randomUUID(), id=room?randomUUID():unit;
   if(!propertyId) await query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone,address)
     VALUES($1,$2,'MGT173 synthetic','TW','TWD','Asia/Taipei','{"city":"Synthetic city","street":"Synthetic street"}')`,[property,orgId]);
-  await query("INSERT INTO units(id,org_id,property_id,label,rental_mode,floor) VALUES($1,$2,$3,'U',$4,'3')",[unit,orgId,property,room?"by_room":"whole_unit"]);
+  await query("INSERT INTO units(id,org_id,property_id,label,rental_mode,floor) VALUES($1,$2,$3,$5,$4,'3')",[unit,orgId,property,room?"by_room":"whole_unit",`U-${unit.slice(0,8)}`]);
   if(room) await query("INSERT INTO rooms(id,org_id,unit_id,label,room_type) VALUES($1,$2,$3,'R','suite')",[id,orgId,unit]);
   return {property,unit,id,room};
 }
