@@ -125,6 +125,23 @@ BEGIN
 END $mgt172$;
 SQL
 
+# MGT-174-AC2: replacement must preserve the B-005 authenticated-only ACL.
+psql -X "$scratch_url" -v ON_ERROR_STOP=1 -q <<'SQL'
+DO $mgt172_resend$
+DECLARE fn record;
+BEGIN
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid='app.b005_resend_claim(uuid,uuid,uuid,integer)'::regprocedure;
+  IF NOT fn.prosecdef OR NOT coalesce(fn.proconfig @> ARRAY['search_path=pg_catalog, public, app'],false)
+    OR NOT has_function_privilege('authenticated',fn.oid,'EXECUTE')
+    OR has_function_privilege('anon',fn.oid,'EXECUTE')
+    OR has_function_privilege('service_role',fn.oid,'EXECUTE')
+    OR EXISTS (SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) acl
+        WHERE acl.grantee=0 AND acl.privilege_type='EXECUTE') THEN
+    RAISE EXCEPTION 'MGT-174 resend claim ACL/config mismatch';
+  END IF;
+END $mgt172_resend$;
+SQL
+
 # PR-015 owner gateway ACL/config probe. The general scan below covers public;
 # the two owner readers must retain service-only execution after CREATE OR REPLACE.
 # Also check the unchanged decision function's existing ACL/config and 3s lock timeout.

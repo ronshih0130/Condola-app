@@ -1213,3 +1213,12 @@ test("J3.2 S2b: private withdrawals and helper, one service-only registration ga
   const voidAt = ts.indexOf("export async function voidUtilityRun");
   assert.ok(ts.indexOf('syncElectricityRegistrations(client, session, runId, "void")', voidAt) < ts.indexOf("reversePostedLines(", voidAt), "void withdraws first");
 });
+
+test("MGT-174-AC2 retains the authenticated-only claim signature and pinned search path", () => {
+  const sql = read("supabase/migrations/20261220090000_mgt172_room_resend.sql");
+  assert.match(sql, /CREATE OR REPLACE FUNCTION app\.b005_resend_claim\(p_org uuid,p_source uuid,p_request uuid,p_timeout_ms integer DEFAULT 2000\)/);
+  assert.match(sql, /LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app/);
+  assert.deepEqual(sql.match(/^REVOKE .*$/gm), ["REVOKE ALL ON FUNCTION app.b005_resend_claim(uuid,uuid,uuid,integer) FROM PUBLIC,anon,authenticated,service_role;"]);
+  assert.deepEqual(sql.match(/^GRANT .*$/gm), ["GRANT EXECUTE ON FUNCTION app.b005_resend_claim(uuid,uuid,uuid,integer) TO authenticated;"]);
+  assert.ok(read("scripts/check-function-privileges.sh").includes("app.b005_resend_claim(uuid,uuid,uuid,integer)"));
+});

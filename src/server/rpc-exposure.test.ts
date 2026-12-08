@@ -259,3 +259,9 @@ test("MGT-136-AC1: bill history marks are inventoried service-only, never authen
   assert.ok(sql.includes(`REVOKE ALL ON FUNCTION ${signature} FROM PUBLIC,anon,authenticated`));
   assert.ok(sql.includes(`GRANT EXECUTE ON FUNCTION ${signature} TO service_role`));
 });
+
+test("MGT-174-AC2 room resend replaces only the existing private app claim", () => {
+  const sql = read("supabase/migrations/20261220090000_mgt172_room_resend.sql");
+  assert.deepEqual([...sql.matchAll(/CREATE (?:OR REPLACE )?FUNCTION (\w+\.\w+)/g)].map(m => m[1]), ["app.b005_resend_claim"]);
+  assert.doesNotMatch(read("supabase/rpc-allowlist.txt"), /b005_resend_claim/);
+});
