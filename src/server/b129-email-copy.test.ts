@@ -279,3 +279,28 @@ test('PLT-57 staff context localizes every persisted org_role using existing lab
  assert.match(sql,/recipient\.org_id=i\.org_id AND recipient\.id=i\.contact_id/);
  assert.match(sql,/recipient\.locale::text AS locale/);
 });
+
+test("MGT-172 PLT-57 room delivery never falls through to the legacy adapter on flag/target refusal",async()=>{
+ for(const mode of ["brand-off","flag-off","target-on"] as const){
+  const calls:string[]=[];
+  const c={query:async(sql:string,args:unknown[])=>{
+   calls.push(sql);
+   if(sql.includes("mgt172_room_invitation_source")){
+    assert.deepEqual(args,["org","invitation","invite"]);
+    return {rows:[{v2:true,v3:mode!=="brand-off",room_invitation:true}]};
+   }
+   if(sql.includes("b129_invitation_labels"))return {rows:[{...base,property:null,invitation_id:"invite",kind:"tenant",locale:"zh-TW",email:"synthetic@example.invalid",status:"pending",suppressed:false}]};
+   if(sql.includes("target_room_id"))return {rows:[{property:"Fixture property",enabled:mode==="target-on"}]};
+   if(sql.includes("portal_invite_secrets"))return {rows:[{token:"synthetic"}]};
+   assert.fail("Unexpected query");
+  }} as unknown as Client;
+  const result=await prepareInvitationMail(c,{orgId:"org",sourceKind:"invitation",sourceId:"invite",origin:"https://app.condola.app",now,envV2:true});
+  if(mode==="target-on"){
+   assert.equal(result.state,"ready");
+   assert.ok(result.state==="ready"&&result.message.text.includes("Fixture property"));
+  }else{
+   assert.equal(result.state,"unavailable");
+   assert.ok(!calls.some(sql=>sql.includes("portal_invite_secrets")));
+  }
+ }
+});
