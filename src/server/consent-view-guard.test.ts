@@ -18,6 +18,7 @@ const program = ts.createProgram(paths, {
 const checker = program.getTypeChecker();
 const writers = new Set([
   "writeConsent", "persistConsent", "writeConsentSql", "deliverConsent", "passConsentGate",
+  "appendConsentOn", // Spec-Change: PLT-59 PR 3 — shared append writer is also forbidden at render time.
   "insertPartnerDocumentsOn", "recordPartnerConsentOn", "insertSignupPartnerConsentOn", "submitPartnerConsent",
   "actionAcceptReconsent", "actionAcceptPortalConsent",
 ]);

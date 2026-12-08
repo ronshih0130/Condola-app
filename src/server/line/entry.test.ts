@@ -539,7 +539,7 @@ test("PLT-59 invite CTA renders without fetching or navigating; only its tapped 
  assert.deepEqual(navigations,[url,"/api/line/login/start?flow="+flow]);
 });
 
-test("PLT-59 handoff invalid cached LINE token retries once, retaining the selector only until terminal result", async () => {
+test("PLT-59 handoff invalid cached LINE token retries once, cleaning the address bar before retry", async () => {
  const code = "a".repeat(43), calls: string[] = [];
  const stored = new Map<string,string>();
  const panel = {innerHTML: ""};
@@ -552,7 +552,7 @@ test("PLT-59 handoff invalid cached LINE token retries once, retaining the selec
   sdk:{init:async()=>{},isLoggedIn:()=>true,getIDToken:()=>"fixture",logout:()=>calls.push("logout"),login:({redirectUri}:{redirectUri:string})=>calls.push(redirectUri)}};
  runInNewContext(script,sandbox);
  await runInNewContext("runUnifiedEntry(config,sdk)",sandbox);
- assert.deepEqual(calls,["logout","https://local.test/liff?handoff="+code]);
+ assert.deepEqual(calls,["/liff","logout","https://local.test/liff?handoff="+code]);
  await runInNewContext("runUnifiedEntry(config,sdk)",sandbox);
  assert.equal(calls.at(-1),"/liff"); assert.equal(calls.filter(x=>x==="logout").length,1);
  assert.equal(panel.innerHTML,"<p>existing fallback</p>");
@@ -579,19 +579,39 @@ test("PLT-59 handoff selectors are exclusive to the dedicated redemption endpoin
 
 test("PLT-59 terminal handoff errors remove the selector from browser history", async () => {
  const code = "a".repeat(43);
- for (const mode of ["alias","extra","http-error"] as const) {
+ for (const mode of ["alias","extra","http-error","rate-limited","throw"] as const) {
   const panel = {innerHTML:""}, historyCalls:string[] = [];
   let requests = 0;
   const sandbox = {URL,URLSearchParams,document:{getElementById:(id:string)=>id==="line-panel"?panel:null},window:{},
    location:{origin:"https://local.test",href:"https://local.test/liff?handoff="+code+(mode==="extra"?"&portal=tenant":"")},
    history:{replaceState:(_a:unknown,_b:unknown,path:string)=>historyCalls.push(path)},
-   fetch:async()=>{requests++;return Response.json({error:"not_found"},{status:404});},
+   fetch:async()=>{
+    requests++;
+    if (mode==="throw") throw new Error("network unavailable");
+    return mode==="rate-limited" ? Response.json({error:"rate_limited"},{status:429}) : Response.json({error:"not_found"},{status:404});
+   },
    config:{liffId:"id",csrf:"",fallbackPanel:"<p>fallback</p>",...(mode==="alias"?{alias:"tenant"}:{})},
    sdk:{init:async()=>{},isLoggedIn:()=>true,getIDToken:()=>"fixture"}};
   runInNewContext(script,sandbox);
   await runInNewContext("runUnifiedEntry(config,sdk)",sandbox);
   assert.deepEqual(historyCalls,["/liff"]);
   assert.equal(panel.innerHTML,"<p>fallback</p>");
-  assert.equal(requests,mode==="http-error"?1:0);
+  assert.equal(requests,["http-error","rate-limited","throw"].includes(mode)?1:0);
  }
+});
+
+test("Next incoming request logger suppresses handoff and LIFF redirect URLs", async () => {
+ const { default: config } = await import("../../../next.config");
+ const logging = config.logging;
+ assert.ok(logging && typeof logging.incomingRequests === "object");
+ const ignore = logging.incomingRequests.ignore;
+ assert.ok(ignore?.length);
+ for (const path of [
+  "/liff?handoff=fixture", "/liff?liff.state=%3Fhandoff%3Dfixture",
+  "/t/liff?handoff=fixture", "/v/liff?handoff=fixture", "/o/liff?handoff=fixture",
+  "https://local.test/liff?handoff=fixture", "/other?handoff=fixture",
+ ]) assert.ok(ignore.some(pattern => pattern.test(path)), "sensitive request excluded");
+ assert.equal(ignore.some(pattern => pattern.test("/api/line/handoff/redeem")), false);
+ assert.equal(ignore.some(pattern => pattern.test("/login")), false);
+ assert.equal(ignore.some(pattern => pattern.test("/liff")), false);
 });

@@ -1,3 +1,4 @@
+// Spec-Change: PLT-59 PR 3 — successful flagged card joins now require both explicit consents.
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
@@ -6,6 +7,7 @@ import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { resetAndSeed } from "./seed";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
+import { TERMS_VERSION, PRIVACY_VERSION } from "./legal-versions";
 import { maskedJoinEmail } from "./line/invite-email-code";
 import { randomBase32, totpCode } from "./totp";
 import { useEmailBinding, type MailMessage } from "./mail";
@@ -125,8 +127,12 @@ test("PLT-59 PR2 happy path: send only after verified LINE and tap, confirmed au
  assert.ok(messages[0].to===email);const challenge=await row(f.flow);
  assert.equal(challenge.delivery,"accepted");assert.ok(/^[a-f0-9]{64}$/.test(challenge.code_hash));
  assert.ok(!JSON.stringify(challenge).includes(code()));assert.ok(!JSON.stringify(challenge).includes(email));
- const result=await accept(f.flow,{emailCode:code()});await parsed(result);assert.match(result.headers.get("set-cookie")??"",/condola_line_joined=/);
+ const result=await accept(f.flow,{emailCode:code(),portalConsent:"true"});assert.equal((await parsed(result)).next,"/t");assert.match(result.headers.get("set-cookie")??"",/condola_line_joined=/);
+ const portalConsents=async()=>(await db.query("SELECT source,terms_version,privacy_version FROM public.consents WHERE user_id=$1 AND source='portal'",[USERS.tenant])).rows;
+ const expected=[{source:"portal",terms_version:TERMS_VERSION,privacy_version:PRIVACY_VERSION}];
+ assert.deepEqual(await portalConsents(),expected);
  assert.ok((await row(f.flow)).consumed_at);await parsed(await accept(f.flow,{emailCode:code()}),409);
+ assert.deepEqual(await portalConsents(),expected);
  const audits=(await db.query("SELECT event_type,new_row,reason FROM audit_log WHERE table_name='plt59_email_codes' ORDER BY id")).rows;
  assert.ok(audits.some(a=>a.event_type==='plt59_email_send'));assert.ok(audits.some(a=>a.event_type==='plt59_email_bind'));
  assert.ok(audits.every(a=>a.new_row.email===maskedJoinEmail(email)));
@@ -136,11 +142,11 @@ test("PLT-59 PR2 invite email case/whitespace never changes confirmed delivery d
  const email=(await db.query("SELECT email FROM auth.users WHERE id=$1",[USERS.tenant])).rows[0].email;
  const f=await invite();await db.query("UPDATE invitations SET email=$2 WHERE id=$1",[f.id,`  ${email.toUpperCase()}  `]);
  await verify(f.flow);await parsed(await send(f.flow));assert.ok(messages[0].to===email);
- await parsed(await accept(f.flow,{emailCode:code()}));
+ await parsed(await accept(f.flow,{emailCode:code(),portalConsent:"true"}));
 });
 test("PLT-59 PR2 five wrong attempts persist, void challenge and remove input without binding",async()=>{
  const f=await start(), correct=code(), wrong=String((Number(correct)+1)%1000000).padStart(6,"0");
- for(let n=1;n<=5;n++) {const result=await parsed(await accept(f.flow,{emailCode:wrong}),n===5?429:401);assert.equal(result.error,n===5?'code_locked':'code_wrong');assert.equal((await row(f.flow)).wrong_attempts,n);await unbound(f.id);}
+ for(let n=1;n<=5;n++) {const result=await parsed(await accept(f.flow,{emailCode:wrong,portalConsent:"true"}),n===5?429:401);assert.equal(result.error,n===5?'code_locked':'code_wrong');assert.equal((await row(f.flow)).wrong_attempts,n);await unbound(f.id);}
  const html=await page(f.flow);assert.match(html,/plt59-line-code_locked/);assert.doesNotMatch(html,/name="emailCode"/);
  await parsed(await accept(f.flow,{emailCode:correct}),429);assert.ok((await row(f.flow)).voided_at);
 });
@@ -157,8 +163,8 @@ test("PLT-59 PR2 resend under 60 seconds refused, new send voids old, sixth per 
  const rows=(await db.query("SELECT voided_at FROM app.plt59_email_codes ORDER BY sent_at")).rows;
  assert.equal(rows.filter(r=>r.voided_at).length,4);
  assert.ok(old!==code(),"resends cannot revive the previous six digits");
- await parsed(await accept(f.flow,{emailCode:old}),401);
- await parsed(await accept(f.flow,{emailCode:code()}));
+ await parsed(await accept(f.flow,{emailCode:old,portalConsent:"true"}),401);
+ await parsed(await accept(f.flow,{emailCode:code(),portalConsent:"true"}));
 });
 test("PLT-59 PR2 code cannot replay in another flow, account or LINE subject",async()=>{
  const f=await start(), original=code();
@@ -170,7 +176,7 @@ test("PLT-59 PR2 code cannot replay in another flow, account or LINE subject",as
   if(field==='user_id') await db.query("UPDATE app.plt59_email_codes SET user_id=$2 WHERE id=$1",[challenge.id,USERS.owner]);
   if(field==='flow_id') await db.query("UPDATE app.plt59_email_codes SET flow_id=(SELECT id FROM app.b033_line_flows WHERE flow_hash=$2) WHERE id=$1",[challenge.id,lineHash(other.flow)]);
   if(field==='subject_hash') await db.query("UPDATE app.plt59_email_codes SET subject_hash=$2 WHERE id=$1",[challenge.id,lineHash(randomProof())]);
-  await parsed(await accept(other.flow,{emailCode:original}),401);await unbound(other.id);
+  await parsed(await accept(other.flow,{emailCode:original,portalConsent:"true"}),401);await unbound(other.id);
   await db.query("UPDATE app.plt59_email_codes SET user_id=$2,flow_id=$3,subject_hash=$4 WHERE id=$1",[challenge.id,challenge.user_id,challenge.flow_id,challenge.subject_hash]);
  }
 });
@@ -183,20 +189,23 @@ for(const source of ['own','org'] as const)test(`PLT-59 PR2 ${source} 2FA requir
   await db.query("UPDATE user_mfa SET enabled=false WHERE user_id=$1",[USERS.tenant]);
  }
  const f=await start();assert.match(await page(f.flow),/name="secondFactor"/);
- await parsed(await accept(f.flow,{emailCode:code()}),401);await unbound(f.id);
- if(source==='org') {await parsed(await accept(f.flow,{emailCode:code(),secondFactor:totpCode(secret)}),401);await db.query("UPDATE user_mfa SET enabled=true WHERE user_id=$1",[USERS.tenant]);}
- await parsed(await accept(f.flow,{emailCode:code(),secondFactor:totpCode(secret)}));
+ await parsed(await accept(f.flow,{emailCode:code(),portalConsent:"true"}),401);await unbound(f.id);
+ if(source==='org') {await parsed(await accept(f.flow,{emailCode:code(),secondFactor:totpCode(secret),portalConsent:"true"}),401);await db.query("UPDATE user_mfa SET enabled=true WHERE user_id=$1",[USERS.tenant]);}
+ await parsed(await accept(f.flow,{emailCode:code(),secondFactor:totpCode(secret),portalConsent:"true"}));
 });
 test("PLT-59 PR2 consent unticked and cross-org hints refuse without consumption",async()=>{
- const f=await start();await parsed(await accept(f.flow,{emailCode:code(),consentTextKey:""}),403);
- await parsed(await accept(f.flow,{emailCode:code(),orgId:ORG2_ID}),409);await unbound(f.id);
+ const f=await start();await parsed(await accept(f.flow,{emailCode:code(),consentTextKey:undefined}),403);
+ assert.deepEqual(await parsed(await accept(f.flow,{emailCode:code()}),403),{error:"consent_required"});
+ assert.equal((await row(f.flow)).consumed_at,null);
+ assert.equal((await row(f.flow)).wrong_attempts,0);
+ assert.deepEqual(await parsed(await accept(f.flow,{emailCode:code(),orgId:ORG2_ID}),409),{error:"account_mismatch"});await unbound(f.id);
  assert.equal((await row(f.flow)).consumed_at,null);assert.equal((await row(f.flow)).wrong_attempts,0);
 });
 test("CoS: after PR 2 -> email code required for never-activated account failing guard",async()=>{
  const user=await wizard();await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'maintenance','invited')",[ORG2_ID,user]);
  const f=await invite();await verify(f.flow);assert.match(await page(f.flow),/plt59-line-send/);assert.doesNotMatch(await page(f.flow),/name="password"/);
  assert.equal((await parsed(await accept(f.flow),401)).error,'email_code_required');await unbound(f.id);
- await parsed(await send(f.flow));await parsed(await accept(f.flow,{emailCode:code()}));
+ await parsed(await send(f.flow));await parsed(await accept(f.flow,{emailCode:code(),portalConsent:"true"}));
 });
 test("PLT-59 PR2 flag OFF keeps old form and creates no code rows or new audit",async()=>{
  await flag(false);const f=await invite();assert.ok(!f.cookies.includes(LINE_JOIN_RECOVERY_COOKIE));await verify(f.flow);assert.match(await page(f.flow),/name="password"/);
@@ -223,6 +232,8 @@ test("PLT-59 PR2 AC8 minted email stays fail-closed with no send card, code row 
 });
 test("PLT-59 PR2 expired flow renders restart, fresh flow pins same invitation and requires LINE verification again",async()=>{
  const f=await start();await db.query("UPDATE app.b033_line_flows SET expires_at=clock_timestamp()-interval '1 second' WHERE flow_hash=$1",[lineHash(f.flow)]);
+ assert.deepEqual(await parsed(await accept(f.flow,{emailCode:code()}),410),{error:"flow_expired"});
+ assert.equal((await row(f.flow)).consumed_at,null);
  const html=await page(f.flow);assert.match(html,/操作時間已過，請重新開始/);assert.match(html,/plt59-restart/);assert.doesNotMatch(html,/name="password"/);
  const next=await parsed(await handlers.accept(req('/api/line/invites/accept',{flow:f.flow,emailAction:'restart'})));
  const restarted=(await db.query("SELECT invitation_id,verified_hash,expires_at FROM app.b033_line_flows WHERE flow_hash=$1",[lineHash(next.flow)])).rows[0];
@@ -349,7 +360,7 @@ for (const status of ["invited", "removed"] as const) test(`PLT-59 existing-emai
  await db.query("UPDATE organizations SET settings=settings||'{\"require_2fa\":true}'::jsonb WHERE id=$1", [ORG2_ID]);
  const f = await start();
  assert.match(await page(f.flow), /"requiresTotp":false/);
- await parsed(await accept(f.flow, { emailCode: code() }));
+ await parsed(await accept(f.flow, { emailCode: code(), portalConsent: "true" }));
 });
 
 test("PLT-59 recovery-only expired render does not renew ordinary proof; restart does", async () => {

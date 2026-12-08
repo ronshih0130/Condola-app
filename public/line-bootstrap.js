@@ -81,16 +81,15 @@ async function runUnifiedEntry(config, sdk) {
   async function redeem(restart = false) {
    const response = await fetch("/api/line/handoff/redeem", { method: "POST", credentials: "same-origin", cache: "no-store",
     headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code, csrf, idToken: sdk.getIDToken() || "", ...(restart ? { restart: "true" } : {}) }) });
+   history.replaceState(null, "", "/liff");
    if (!response.ok) {
     const error = response.status === 401 ? (await response.json().catch(() => null))?.error : null;
     if (error === "invalid_line_token" && claimLineRetry()) {
      sdk.logout(); sdk.login({ redirectUri: entryLoginRedirect(config, restored) }); return;
     }
-    history.replaceState(null, "", "/liff");
     failUnifiedEntry(config); return;
    }
    const result = await response.json();
-   history.replaceState(null, "", "/liff");
    clearLineRetry();
    if (result.kind === "flow" && /^[\w-]{43}$/.test(result.flow)) {
     location.assign("/liff?" + new URLSearchParams({ portal: "tenant", flow: result.flow }));
@@ -299,10 +298,11 @@ async function runLinePortal(config, sdk) {
         form.onsubmit = event => {
           event.preventDefault();
           return once(async () => {
-            if (!form.elements.consent.checked) return;
+            if (!form.elements.consent.checked || (config.lineJoin && config.joinWithoutCredentials && !form.elements.portalConsent?.checked)) return;
             const result = await post(config.purpose === "invite" ? "/api/line/invites/accept" : "/api/line/bind", {
               flow: config.flow, password: form.elements.password?.value,
               secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1",
+              ...(config.lineJoin && config.joinWithoutCredentials ? { portalConsent: "true" } : {}),
             });
             if (form.elements.password) form.elements.password.value = "";
             if (form.elements.secondFactor) form.elements.secondFactor.value = "";
@@ -315,8 +315,9 @@ async function runLinePortal(config, sdk) {
           if (config.purpose === "invite" && config.joinWithoutCredentials) {
             // R38-LINE-NEW / hub #324: tapping join is never consent.
             const consent = form.elements.consent;
-            const syncConsent = () => { submit.disabled = !consent.checked; };
+            const syncConsent = () => { submit.disabled = !consent.checked || (config.lineJoin && !form.elements.portalConsent?.checked); };
             consent.onchange = syncConsent;
+            if (form.elements.portalConsent) form.elements.portalConsent.onchange = syncConsent;
             syncConsent();
           } else submit.disabled = false;
         }
@@ -354,7 +355,7 @@ async function runLinePortal(config, sdk) {
         form.onsubmit = event => {
           event.preventDefault();
           return once(async () => {
-            if (!form.elements.consent.checked) return;
+            if (!form.elements.consent.checked || (config.lineJoin && config.joinWithoutCredentials && !form.elements.portalConsent?.checked)) return;
             if (!liff.isLoggedIn()) {
               liff.login({ redirectUri: config.unified ? unifiedRedirect(config) : `${location.origin}${location.pathname}?org=${encodeURIComponent(config.orgId)}&mode=manage` });
               return;
@@ -368,6 +369,7 @@ async function runLinePortal(config, sdk) {
             const result = await post(config.purpose === "invite" ? "/api/line/invites/accept" : "/api/line/bind", {
               flow: handle, idToken: liff.getIDToken(), password: form.elements.password?.value,
               secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1",
+              ...(config.lineJoin && config.joinWithoutCredentials ? { portalConsent: "true" } : {}),
             });
             if (form.elements.password) form.elements.password.value = "";
             if (form.elements.secondFactor) form.elements.secondFactor.value = "";
@@ -376,7 +378,14 @@ async function runLinePortal(config, sdk) {
           });
         };
         const submit = document.getElementById("line-submit");
-        if (submit) submit.disabled = false;
+        if (submit) {
+          if (config.lineJoin && config.joinWithoutCredentials) {
+            const syncConsent = () => { submit.disabled = !form.elements.consent.checked || !form.elements.portalConsent?.checked; };
+            form.elements.consent.onchange = syncConsent;
+            if (form.elements.portalConsent) form.elements.portalConsent.onchange = syncConsent;
+            syncConsent();
+          } else submit.disabled = false;
+        }
         return;
       }
       let flow = config.flow;
@@ -524,7 +533,7 @@ function runInviteEmailCode(config) {
  const node = id => document.getElementById(id);
  const form = node("line-confirm"), submit = node("line-submit"), send = node("plt59-send");
  function sync() {
-  if (submit) submit.disabled = busy || !form.elements.consent.checked || !/^\d{6}$/.test(form.elements.emailCode.value)
+  if (submit) submit.disabled = busy || !form.elements.consent.checked || !form.elements.portalConsent?.checked || !/^\d{6}$/.test(form.elements.emailCode.value)
    || !!form.elements.secondFactor && !/^\d{6}$/.test(form.elements.secondFactor.value);
   if (send) {
    const seconds = Math.max(0, Math.ceil(((config.emailCode?.resendAt || 0) - Date.now()) / 1000));
@@ -566,12 +575,12 @@ function runInviteEmailCode(config) {
  const restart = node("plt59-restart");
  if (restart) restart.onclick = () => work(async () => { const result = await post({ emailAction: "restart" }); startOAuth(result.flow); });
  if (form) {
-  form.elements.consent.onchange = sync; form.elements.emailCode.oninput = sync;
+  form.elements.consent.onchange = sync; form.elements.portalConsent.onchange = sync; form.elements.emailCode.oninput = sync;
   if (form.elements.secondFactor) form.elements.secondFactor.oninput = sync;
   form.onsubmit = event => {
    event.preventDefault(); sync(); if (submit.disabled) return;
    return work(async () => {
-    const result = await post({ emailCode: form.elements.emailCode.value, secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1" });
+    const result = await post({ emailCode: form.elements.emailCode.value, secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1", portalConsent: "true" });
     form.elements.emailCode.value = ""; if (form.elements.secondFactor) form.elements.secondFactor.value = "";
     if (!lineLandingAllowed("tenant", result.next)) throw new Error("line_unavailable");
     if (!(await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) throw new Error("line_unavailable");

@@ -23,6 +23,7 @@ export function createHandoffRedeemHandler(deps: { admission?: typeof unifiedEnt
    proof = { browser: randomProof(), csrf: randomProof() }; fresh = true;
   }
   if (!fresh) csrfCheck(request, proof, b.csrf);
+  // Redemption commits durable admission before LINE verification or history access.
   const result = await redeemLiffHandoff({ code: b.code ?? "", idToken: b.idToken ?? "", restart: b.restart === "true" }, proof, admission, deps.resolve ?? resolveLocalLineSecret);
   const response = NextResponse.json(result.kind === "expired" || result.kind === "dead" ? {
    kind: result.kind, csrf: proof.csrf, restartAllowed: result.restartAllowed === true,
