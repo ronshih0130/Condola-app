@@ -39,7 +39,7 @@ async function fixture(session:Session){
     VALUES($1,$2,$3,$4,'TWD','2026-12-01','2026-12-01','open') RETURNING id::text`,[org,property,lease,randomUUID()])).rows[0].id;
   const amount=org===ORG_ID?1100000:1200000;
   await query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor)
-    VALUES($1,$2,1,'rent','Synthetic rent',1,$3,$3)`,[org,invoice,amount]);
+    VALUES($1,$2,1,'rent','Synthetic rent',1,$3::bigint,$3::bigint)`,[org,invoice,amount]);
   return {property,unit,room,vacant,contact,lease,amount};
 }
 async function ready(s:Session,kind:ListKind){
