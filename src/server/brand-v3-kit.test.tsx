@@ -24,6 +24,9 @@ const SCOPE = 'html[data-brand="v2"][data-brand-v3]';
 const read = (path: string) => readFileSync(path, "utf8");
 const KIT_CSS = "public/brand/v3/components.css", GALLERY_CSS = "public/brand/v3/components-gallery.css";
 const PAGE = "src/app/m/settings/components/page.tsx";
+// Pages that adopt the kit before Ron's one-time gallery approval, each named with its decision.
+// Spec-Change: DECISIONS 2026-12-06 A3 follow-up + hub #347 (components-basic-spec §4.1 ImageField): 照片報修, behind photo_repair_v1 (OFF).
+const ADOPTERS = new Set(["src/components/v3/m/photo-repair/form.tsx", "public/brand/v3/photo-repair.css"]);
 const requireHere = createRequire(import.meta.url);
 const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
   ["node_modules", ".next"].includes(entry.name) ? [] : entry.isDirectory() ? walk(join(dir, entry.name)) : [join(dir, entry.name)]);
@@ -114,7 +117,7 @@ test("existing pages unchanged: no shared stylesheet list, page or component out
   const kitFiles = (path: string) => path.startsWith("src/components/v3/kit/") || path === PAGE || path === "src/i18n/lanes/brand-v3-kit.ts";
   const hits: string[] = [];
   for (const file of [...walk("src"), ...walk("public/brand")]) {
-    if (kitFiles(file) || /\.test\.tsx?$/.test(file) || !/\.(tsx?|css)$/.test(file)) continue;
+    if (kitFiles(file) || ADOPTERS.has(file) || /\.test\.tsx?$/.test(file) || !/\.(tsx?|css)$/.test(file)) continue;
     const text = read(file);
     if (file === "public/brand/v3/components.css" || file === GALLERY_CSS) continue;
     if (/\/brand\/v3\/components(-gallery)?\.css/.test(text)) hits.push(`${file}: links the kit stylesheet`);

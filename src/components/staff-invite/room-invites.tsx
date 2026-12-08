@@ -10,7 +10,7 @@ export function RoomInviteList({ locale, place, rooms }: {
     <h1>{place}</h1>
     <ul>{rooms.map(room => <li key={room.roomId} className="si-room-line">
       <span className="si-room-label">{room.label}</span>
-      <LeaseInviteGuidance locale={locale} leaseId={room.currentLeaseId} room />
+      <LeaseInviteGuidance locale={locale} leaseId={room.currentLeaseId} roomId={room.roomId} />
     </li>)}</ul>
   </section>;
 }

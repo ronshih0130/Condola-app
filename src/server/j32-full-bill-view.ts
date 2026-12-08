@@ -2,7 +2,7 @@ import type { BillsMode } from "./b169-bills";
 
 export const PART_KINDS = ["rent", "electricity", "deposit", "other"] as const;
 export type PartKind = typeof PART_KINDS[number];
-export type PartState = "ready" | "already_issued" | "deferred" | "pending_confirmation" | "not_applicable";
+export type PartState = "ready" | "already_issued" | "deferred" | "pending_confirmation" | "not_applicable" | "deducted_from_deposit";
 export type FullBillPart = {
   kind: PartKind; state: PartState; amountMinor: string | null; reasonCode: string | null;
   periodStart: string | null; periodEnd: string | null; calculation: Record<string, unknown> | null;
@@ -17,7 +17,7 @@ export type FullBillRow = {
 };
 export type FullBillPreview = { state: "forbidden" | "unavailable" } | { state: "ready"; month: string; rows: FullBillRow[] };
 
-export type CellDisplay = "amount" | "next" | "pending" | "none";
+export type CellDisplay = "amount" | "next" | "pending" | "none" | "deducted";
 export type FullBillCell = { display: CellDisplay; amountMinor: string | null };
 export type ExcludedItem = { type: "electricity_next" | "electricity_pending" | "deposit_pending" } | { type: "other_pending"; label: string | null };
 export type FullBillTotals = { count: number; currency: string | null; byKind: Record<PartKind, string | null>; totalMinor: string | null };
@@ -41,6 +41,7 @@ export function fullBillCell(row: FullBillRow, kind: PartKind): FullBillCell {
   const amounts = parts.filter(p => p.amountMinor !== null);
   if (amounts.length) return { display: "amount", amountMinor: amounts.reduce((s, p) => s + BigInt(p.amountMinor as string), BigInt(0)).toString() };
   if (parts.some(p => p.state === "pending_confirmation")) return { display: "pending", amountMinor: null };
+  if (parts.some(p => p.state === "deducted_from_deposit")) return { display: "deducted", amountMinor: null };
   if (parts.some(p => p.state === "deferred")) return { display: "next", amountMinor: null };
   return { display: "none", amountMinor: null };
 }

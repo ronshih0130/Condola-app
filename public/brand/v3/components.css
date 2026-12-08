@@ -93,6 +93,13 @@ html[data-brand="v2"][data-brand-v3] .v3k-field-help { margin: 0; font-size: var
 html[data-brand="v2"][data-brand-v3] .v3k-field-error { display: flex; align-items: flex-start; gap: var(--sp-1); margin: 0; font-size: var(--fs-small); line-height: var(--lh-small); color: var(--c-danger); }
 html[data-brand="v2"][data-brand-v3] .v3k-field-error > svg { flex: none; width: 1em; height: 1em; margin-top: .2em; }
 html[data-brand="v2"][data-brand-v3] .v3k-field-value { margin: 0; font-size: var(--fs-body); line-height: var(--lh-body); color: var(--c-text); overflow-wrap: anywhere; }
+/* §4.1 ImageField: one image, with a compact preview and the standard outline/text actions. */
+html[data-brand="v2"][data-brand-v3] .v3k-image-field > .v3k-image-action { justify-self: start; }
+html[data-brand="v2"][data-brand-v3] .v3k-image-value { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); min-width: 0; }
+html[data-brand="v2"][data-brand-v3] .v3k-image-thumbnail { flex: none; width: calc(2 * var(--tap-min)); height: calc(2 * var(--tap-min)); object-fit: contain; border-radius: var(--r-md); }
+html[data-brand="v2"][data-brand-v3] .v3k-image-name { min-width: 0; overflow-wrap: anywhere; flex: 1; }
+html[data-brand="v2"][data-brand-v3] .v3k-image-action[data-invalid="true"] { border-color: var(--c-danger); }
+html[data-brand="v2"][data-brand-v3] .v3k-image-action[data-programmatic-focus]:focus { outline: 2px solid var(--c-focus); outline-offset: 2px; }
 /* Option cards (lab .optc): a radio dot that fills when chosen, plus the brand border and soft fill. */
 html[data-brand="v2"][data-brand-v3] .v3k-optcards { display: grid; gap: var(--sp-2); }
 html[data-brand="v2"][data-brand-v3] .v3k-optcard {

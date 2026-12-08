@@ -1,6 +1,7 @@
 import { withB078QueriesEdits } from "./b078-cash-candidates";
 import { withB124QueriesEdits } from "./b124-reviewed-edits";
 import { withB079S0aQueriesEdits } from "./b079-s0a-reviewed-edits";
+import { withUx1207QueriesEdits } from "./ux1207-reviewed-edits";
 
 /**
  * B-117 (TEN-53-AC8; Codex code r1 SHOULD): a tenant-withdrawn or tenant-replaced report is never offered as a bank match.
@@ -24,9 +25,9 @@ export function withB117QueriesEdits(text: string): string {
 }
 
 /** The queries.ts pins' expected text: a baseline plus the B-078 edits, the B-124 S2a edits, the B-117 edit, then the
- * B-079 S0a edit (four disjoint sets: listMatches cash, leaseDetail/rentRoll written_off, listMatches
- * withdrawn/replaced, leaseDetail accountant email). */
-export const withQueriesEdits = (baseline: string) => withB079S0aQueriesEdits(withB117QueriesEdits(withB124QueriesEdits(withB078QueriesEdits(baseline))));
+ * B-079 S0a edit, then UX review 12/07 item (a) (five disjoint sets: listMatches cash, leaseDetail/rentRoll written_off,
+ * listMatches withdrawn/replaced, leaseDetail accountant email, property list occupancy). */
+export const withQueriesEdits = (baseline: string) => withUx1207QueriesEdits(withB079S0aQueriesEdits(withB117QueriesEdits(withB124QueriesEdits(withB078QueriesEdits(baseline)))));
 
 /**
  * B-117 (PR-061 a): the legacy readers show a tenant-withdrawn / tenant-replaced report truthfully, with the approved

@@ -127,8 +127,11 @@ test('B-071 host edits are exact, once each, and restore c22020a6 (page, layout,
     }
   }
   assert.deepEqual(Object.keys(B071_HOST_EDITS).sort(), [LAYOUT, LEASE_PAGE, PAGE].sort());
-  // Ordinary 新增租約 is untouched.
-  assert.equal(read('src/app/m/leases/new/page.tsx'), base('src/app/m/leases/new/page.tsx'));
+  // Spec-Change: UX review 12/07 (e), MGT-171-AC3 room-scoped wizard handoff. Only these two host edits are allowed.
+  const ordinary = read('src/app/m/leases/new/page.tsx');
+  assert.equal(ordinary, base('src/app/m/leases/new/page.tsx')
+    .replace('Promise<{ error?: string }>', 'Promise<{ error?: string; roomId?: string }>')
+    .replace('rooms={rooms}', 'rooms={rooms}\n        initialRoomId={params.roomId}'));
 });
 
 /* ---------- MGT-130-AC1 entry and AC9 roles ---------- */
@@ -544,7 +547,12 @@ test('MGT-130-AC6: ordinary 新增租約 wizard markup is unchanged; renewal mod
     const Wizard = compile(source, wizardMocks([]), 'src/components').LeaseWizard as React.FC<Record<string, unknown>>;
     return renderToStaticMarkup(<Wizard {...props} {...extra} />);
   };
-  assert.equal(ssr(read('src/components/lease-wizard.tsx')), ssr(base('src/components/lease-wizard.tsx')), 'no renewal prop: byte-identical SSR');
+  // Spec-Change: UX review 12/07 (c) and step-8 summary; leave all other ordinary SSR bytes pinned.
+  const ordinary = ssr(base('src/components/lease-wizard.tsx'))
+    .replace('inputMode="decimal" placeholder="2" value="2"', 'inputMode="decimal" value="2"')
+    .replace('inputMode="numeric" placeholder="5" value="5"', 'inputMode="numeric" value="5"')
+    .replace('<tr><td>月租</td>', '<tr><td>起租日</td><td></td></tr><tr><td>到期日</td><td></td></tr><tr><td>租期（月）</td><td>12</td></tr><tr><td>每月繳租日</td><td>5</td></tr><tr><td>合約範本語言</td><td>繁體中文</td></tr><tr><td>月租</td>');
+  assert.equal(ssr(read('src/components/lease-wizard.tsx')), ordinary, 'no renewal prop: only the specified UX changes');
   const out = ssr(read('src/components/lease-wizard.tsx'), { renewal: { handoffId: STAFF, roomId: 'room-1', tenantContactId: 'contact-1', tenantName: '陳怡君', start: '2027-01-01', months: '12',
     rent: '18500', dueDay: '5', depositMonths: '2', depositReason: '', action: async () => ({ error: '' }), messages: {} } });
   assert.match(out, new RegExp(`<input type="hidden" name="renewalHandoffId" value="${STAFF}"/>`));
@@ -553,4 +561,44 @@ test('MGT-130-AC6: ordinary 新增租約 wizard markup is unchanged; renewal mod
   assert.match(out, /data-testid="lease-room" disabled=""/);
   assert.match(out, /<input type="hidden" name="roomId" value="room-1"\/>/);
   assert.match(out, /<input type="hidden" name="tenantMode" value="contact-1"\/>/);
+});
+
+test('UX 12/07: lease wizard selects only a visible room passed by the room invite entry', () => {
+  const rooms = [{ id: 'room-1', label: 'A', unitLabel: '2F', propertyName: 'Synthetic', currency: 'TWD', baseRentMinor: 1200000, unitRooms: [], leases: [] }];
+  (globalThis as { React?: typeof React }).React = React;
+  const Wizard = compile(read('src/components/lease-wizard.tsx'), wizardMocks([]), 'src/components').LeaseWizard as React.FC<Record<string, unknown>>;
+  for (const initialRoomId of ['room-1', 'archived-or-unseen', undefined]) {
+    const out = renderToStaticMarkup(<Wizard rooms={rooms} tenants={[]} firmLocale="zh-TW" initialRoomId={initialRoomId} />);
+    assert.match(out, initialRoomId === 'room-1' ? /<option value="room-1" selected="">/ : /<option value="" selected="">/);
+    assert.match(out, initialRoomId === 'room-1' ? /name="roomId" value="room-1"/ : /name="roomId" value=""/);
+  }
+  assert.match(read('src/app/m/leases/new/page.tsx'), /initialRoomId=\{params.roomId\}/);
+});
+
+test('UX 12/07: no lease wizard rendered field has a placeholder matching its value', () => {
+  (globalThis as { React?: typeof React }).React = React;
+  const Wizard = compile(read('src/components/lease-wizard.tsx'), wizardMocks([]), 'src/components').LeaseWizard as React.FC<Record<string, unknown>>;
+  const rooms = [{ id: 'room-1', label: 'A', unitLabel: '2F', propertyName: 'Synthetic', currency: 'TWD', baseRentMinor: 1200000, unitRooms: [], leases: [] }];
+  const renewal = { handoffId: STAFF, roomId: 'room-1', tenantContactId: 'contact-1', tenantName: 'Synthetic', start: '2027-01-01', months: '12',
+    rent: '12000', dueDay: '5', depositMonths: '2', depositReason: '', action: async () => ({ error: '' }), messages: {} };
+  for (const seed of [undefined, renewal]) {
+    const out = renderToStaticMarkup(<Wizard rooms={rooms} tenants={[]} firmLocale="zh-TW" renewal={seed} />);
+    for (const [field] of out.matchAll(/<(?:input|textarea)\b[^>]*>/g)) {
+      const ph = /placeholder="([^"]*)"/.exec(field)?.[1];
+      const value = /value="([^"]*)"/.exec(field)?.[1];
+      if (ph !== undefined) assert.notEqual(ph, value, field);
+    }
+  }
+});
+
+test('UX 12/07: confirmation displays the agreed dates, term, due day and language with existing labels', () => {
+  (globalThis as { React?: typeof React }).React = React;
+  const Wizard = compile(read('src/components/lease-wizard.tsx'), wizardMocks([]), 'src/components').LeaseWizard as React.FC<Record<string, unknown>>;
+  const rooms = [{ id: 'room-1', label: 'A', unitLabel: '2F', propertyName: 'Synthetic', currency: 'TWD', baseRentMinor: 1200000, unitRooms: [], leases: [] }];
+  const renewal = { handoffId: STAFF, roomId: 'room-1', tenantContactId: 'contact-1', tenantName: 'Synthetic', start: '2026-12-16', months: '12',
+    rent: '12000', dueDay: '5', depositMonths: '2', depositReason: '', action: async () => ({ error: '' }), messages: {} };
+  const out = renderToStaticMarkup(<Wizard rooms={rooms} tenants={[]} firmLocale="zh-TW" renewal={renewal} />);
+  for (const [label, value] of [['起租日', '2026年12月16日'], ['到期日', '2027年12月15日'], ['租期（月）', '12'], ['每月繳租日', '5'], ['合約範本語言', '繁體中文']]) {
+    assert.ok(out.includes(`<td>${label}</td><td>${value}</td>`), label);
+  }
 });

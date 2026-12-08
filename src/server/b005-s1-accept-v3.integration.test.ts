@@ -5,7 +5,7 @@ import { acceptInvite, describeInvite, describeInviteForPage } from "./auth";
 import { query } from "./db";
 import { ORG_ID, USERS } from "./ids";
 import { describeInviteIdentity } from "./invite-identity";
-import { issuePortalInvite, noteTokenInviteAttempt } from "./portal-invite";
+import { hashInviteToken, issuePortalInvite, noteTokenInviteAttempt } from "./portal-invite";
 import { resetAndSeed } from "./seed";
 import type { Session } from "./types";
 
@@ -83,11 +83,11 @@ test("PLT-56-AC1 describeInviteForPage keeps the public view shape and adds the 
   }
 });
 
-test("PLT-56-AC1 「身分」 for a tenant is the lease's place; for an owner, the owner's property names", async () => {
+test("PLT-56-AC1 / #319: tenant place is lease-pinned; owner invitation identity is role-only", async () => {
   const invite = await tenantInvite();
   const identity = await describeInviteIdentity(invite.token, "tenant", meta);
   assert.deepEqual(identity, { role: "tenant", places: [invite.place] });
-  assert.deepEqual(await describeInviteIdentity(invite.token, "owner", meta), { role: "owner", places: [] }, "kind is pinned");
+  assert.deepEqual(await describeInviteIdentity(invite.token, "owner", meta), { role: "owner", places: [] }, "owner identity is role-only and reads no places");
 
   const owner = (await query<{ id: string }>(
     `SELECT c.id::text AS id FROM contacts c
@@ -97,26 +97,23 @@ test("PLT-56-AC1 「身分」 for a tenant is the lease's place; for an owner, t
     [ORG_ID],
   )).rows[0];
   assert.ok(owner, "seed has an owner with properties and no login");
-  const expected = (await query<{ name: string }>(
-    `SELECT DISTINCT p.name FROM property_owners po JOIN properties p ON p.id = po.property_id
-      WHERE po.owner_contact_id = $1 AND p.archived_at IS NULL ORDER BY p.name`,
-    [owner.id],
-  )).rows.map((row) => row.name);
   const issued = await issuePortalInvite(admin(), { kind: "owner", contactId: owner.id, pageId: owner.id }, "http://127.0.0.1:43123");
   if (issued.activated) throw new Error("unexpected activation");
   const ownerIdentity = await describeInviteIdentity(issued.token, "owner", meta);
   assert.equal(ownerIdentity?.role, "owner");
-  assert.deepEqual([...(ownerIdentity?.places ?? [])].sort(), [...expected].sort());
+  // Spec-Change: approved #319: owner invitation has no property-specific scope.
+  assert.deepEqual(ownerIdentity, { role: "owner", places: [] });
   assert.equal(JSON.stringify(ownerIdentity).includes("@"), false, "no email in the identity");
 });
 
-test("PLT-56-AC1 dead links carry the company for R10-JOIN-DEAD; invalid and locked links carry nothing", async () => {
+test("PLT-56-AC1 / #319: revoked, invalid and locked links carry no page context", async () => {
   const invite = await tenantInvite();
   const rotated = await issuePortalInvite(admin(), { kind: "tenant", contactId: invite.contact_id, leaseId: invite.lease_id, pageId: invite.lease_id, rotate: true }, "http://127.0.0.1:43123");
   if (rotated.activated) throw new Error("unexpected activation");
   const revoked = await describeInviteForPage(invite.token, meta);
   assert.equal(revoked.view.state, "revoked");
-  assert.ok(revoked.page?.firm);
+  // Spec-Change: approved #319, all non-ready states carry no page context.
+  assert.equal(revoked.page, null);
   assert.deepEqual(Object.keys(revoked.view).sort(), ["kind", "state"]);
   assert.equal((await describeInviteForPage("x".repeat(43), meta)).page, null);
   for (let i = 0; i < 5; i += 1) await noteTokenInviteAttempt(rotated.token);
@@ -126,12 +123,21 @@ test("PLT-56-AC1 dead links carry the company for R10-JOIN-DEAD; invalid and loc
   assert.equal(await describeInviteIdentity(rotated.token, "tenant", meta), null);
 });
 
+test("#319 an expired invitation returns state and kind only", async () => {
+  const invite = await tenantInvite();
+  await query("UPDATE invitations SET expires_at=clock_timestamp()-interval '1 second' WHERE code_hash=$1 AND org_id=$2", [hashInviteToken(invite.token), ORG_ID]);
+  assert.deepEqual(await describeInviteForPage(invite.token, meta), { view: { state: "expired", kind: "tenant" }, page: null });
+  assert.deepEqual(await describeInvite(invite.token, meta), { state: "expired", kind: "tenant" });
+});
+
 test("T-S1-9 an accepted invitation is single-use: it is `used`, and the identity reader returns no place", async () => {
   const invite = await tenantInvite();
   const accepted = await acceptInvite(invite.token, "", "Fresh1234", "Fresh1234", meta);
   assert.equal(accepted.ok, true);
   const used = await describeInviteForPage(invite.token, meta);
   assert.equal(used.view.state, "used");
-  assert.ok(used.page?.firm);
+  // Spec-Change: approved #319, accepted/used links carry no page context.
+  assert.equal(used.page, null);
+  assert.deepEqual(Object.keys(used.view).sort(), ["kind", "state"]);
   assert.deepEqual(await describeInviteIdentity(invite.token, "tenant", meta), { role: "tenant", places: [] });
 });

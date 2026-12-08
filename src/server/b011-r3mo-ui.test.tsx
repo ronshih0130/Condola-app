@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { SettlementEditor } from '../components/v3/settlement-r3mo/editor';
+import { SettlementEditor,dispatchFailedAttempt } from '../components/v3/settlement-r3mo/editor';
 import { validateLines, editableLines, mergeLatest, conflictBanner, type R3moView } from '../lib/r3mo-ui';
 import { launchListBrowser } from './b131-render-fixtures';
 import { R3MO_COPY } from '../i18n/lanes/brand-v3-r3mo';
@@ -72,11 +72,19 @@ if(['detach','r1-link','accountant','manager','accountant-refund','accountant-co
 if(scenario?.startsWith('accountant')){fixture.canPickHandover=false;fixture.canEditTerms=false;}
 if(['correction','refund','r1-correction','r1-refund','accountant-refund','accountant-correction'].includes(scenario)){fixture.draftVersion=null;fixture.sentVersion=1;fixture.versions=[{versionNo:1,sentAt:'2026-11-27T00:00:00Z',depositMinor:'1000',totalMinor:'500',lines:fixture.lines,removed:[]}];}
 if(scenario==='accountant-correction')fixture.draftVersion=2;
+if(scenario?.startsWith('mgt170'))fixture.postLeaseElectricity=[{registrationId:'10000000-0000-4000-8000-000000000123',periodStart:'2026-12-01',periodEnd:'2026-12-20',amountMinor:'861',currency:'TWD',kwh:'210',rateMinor:'4.1',shared:false,state:'unbilled'}];
+if(scenario==='mgt170-two')fixture.lines.push({...fixture.lines[0],lineId:'10000000-0000-4000-8000-000000000124',category:'鑰匙'});
+if(scenario==='mgt170-correction'){
+ fixture.draftVersion=null;fixture.sentVersion=1;fixture.postLeaseElectricity[0].state='deducted';
+ fixture.lines=[{...fixture.lines[0],category:'電費',amountMinor:'861',note:'12/1–12/20，210 度',sourceElectricityRegistrationId:fixture.postLeaseElectricity[0].registrationId}];
+ fixture.totals.totalMinor='861';
+}
+
 if(scenario==='usd'){fixture.currency='USD';fixture.minorUnit=2;fixture.draftVersion=null;fixture.sentVersion=1;}
 
 let missing=scenario==='accountant-none'||scenario==='manager-none'||scenario==='manager-none-revoked';
 const initial=missing?{state:'none',canEditTerms:fixture.canEditTerms}:{state:'ready',view:fixture};
-window.calls=[];window.response='success';window.serverView=fixture;window.refusals={};window.prepared=0;
+window.reads=0;window.calls=[];window.response='success';window.serverView=fixture;window.refusals={};window.prepared=0;
 window.fetch=async (url,init)=>{if(init?.method==='POST'){if(init.headers['Content-Type']==='application/octet-stream'){window.calls.push({action:'bytes'});return Response.json({status:'uploaded'});}
 const command=JSON.parse(init.body);window.calls.push(command);
 if(command.action==='open'){if(!fixture.canEditTerms||scenario==='manager-none-revoked')return Response.json({ok:false,reason:'forbidden'},{status:403});missing=false;return Response.json({ok:true});}
@@ -85,9 +93,20 @@ if(command.action==='prepareUpload'||command.action==='prepareRefundProof')retur
 if(command.action==='attach'){await new Promise(resolve=>{window.finishAttach=resolve});fixture.revision=String(Number(fixture.revision)+1);return Response.json({ok:true,revision:fixture.revision});}
 if(command.action==='evidenceLink'){fixture.lines[0].evidence=command.form.op==='detach_evidence'?[]:[attached];fixture.revision=String(Number(fixture.revision)+1);return Response.json({ok:true,revision:fixture.revision});}
 if(command.action==='picker')return Response.json({ok:true,items:[{recordId:fixture.settlementId,versionId:fixture.settlementId,attachmentId:fixture.settlementId,fileName:'點交.jpg',mime:'image/jpeg',size:3}]});
-if(command.action==='edit'){fixture.draftVersion=command.form.op==='begin_correction'?2:null;fixture.revision=String(Number(fixture.revision)+1);return Response.json({ok:true,revision:fixture.revision});}
+if(command.action==='edit'&&command.form.op==='remove_line'){
+ const line=fixture.lines.find(l=>l.lineId===command.form.lineId);
+ fixture.lines=fixture.lines.filter(l=>l.lineId!==command.form.lineId);
+ if(line?.sourceElectricityRegistrationId)fixture.postLeaseElectricity.find(p=>p.registrationId===line.sourceElectricityRegistrationId).state='unbilled';
+ fixture.totals.totalMinor=String(fixture.lines.reduce((total,l)=>total+BigInt(l.amountMinor),0n));
+ fixture.revision=String(Number(fixture.revision)+1);return Response.json({ok:true,revision:fixture.revision});
+}
+if(command.action==='edit'){if(fixture.postLeaseElectricity)for(const p of fixture.postLeaseElectricity)if(p.state==='sent_locked')p.state='unbilled';else if(p.state==='deducted')p.state='added';fixture.draftVersion=command.form.op==='begin_correction'?2:null;fixture.revision=String(Number(fixture.revision)+1);return Response.json({ok:true,revision:fixture.revision});}
 if(command.action==='refund'){if(window.response==='lost'){window.response='success';throw Error('lost reply');}return Response.json({ok:true});}
-if(command.action==='saveDraft'){const rows=command.lines.map((l,i)=>({clientId:l.clientId,result:['stale','unnamedStale'].includes(window.response)?{ok:false,reason:'stale',...(window.response==='stale'?{lastEditorName:'王怡君'}:{})}:window.response==='partial'&&i===1?{ok:false,reason:'failed'}:{ok:true,lineId:l.form.lineId??crypto.randomUUID(),settlementId:fixture.settlementId,revision:'2'}}));return Response.json({ok:window.response==='success',revision:'2',rows});}if(command.action==='send'){
+if(command.action==='addElectricity'){
+  fixture.postLeaseElectricity[0].state='added';fixture.lines.push({lineId:crypto.randomUUID(),category:'電費',note:'12/1–12/20，210 度',amountMinor:'861',evidence:[],evidenceCount:0,sourceElectricityRegistrationId:command.form.registrationId});
+  fixture.revision='3';return Response.json({ok:true,revision:'3'});
+}
+if(command.action==='saveDraft'){if(scenario?.startsWith('mgt170')&&window.response==='success'){for(const row of command.lines){const line=fixture.lines.find(l=>l.lineId===row.form.lineId);if(line)line.amountMinor=row.form.amountMinor;}fixture.revision=String(Number(fixture.revision)+1);}const rows=command.lines.map((l,i)=>({clientId:l.clientId,result:['stale','unnamedStale'].includes(window.response)?{ok:false,reason:'stale',...(window.response==='stale'?{lastEditorName:'王怡君'}:{})}:window.response==='partial'&&i===1?{ok:false,reason:'failed'}:{ok:true,lineId:l.form.lineId??crypto.randomUUID(),settlementId:fixture.settlementId,revision:'2'}}));return Response.json({ok:window.response==='success',revision:'2',rows});}if(command.action==='send'){
  if(window.response==='sendStale')return Response.json({ok:false,reason:'stale',lastEditorName:'王怡君'});
  const saved=window.calls.filter(c=>c.action==='saveDraft').at(-1);
  if(saved)for(const row of saved.lines){
@@ -98,7 +117,7 @@ if(command.action==='saveDraft'){const rows=command.lines.map((l,i)=>({clientId:
  }
  fixture.totals.totalMinor=command.form.expectedTotalDeductionMinor;
  fixture.revision=String(Number(command.form.expectedRevision)+1);fixture.sentVersion=fixture.draftVersion;fixture.draftVersion=null;
- window.sendCommitted=true;return Response.json({ok:true});}}if(window.holdSentRead&&window.sendCommitted){await new Promise(resolve=>{window.releaseSentRead=resolve});window.holdSentRead=false;}return Response.json(missing?{state:'none',canEditTerms:fixture.canEditTerms&&scenario!=='manager-none-revoked'}:{state:'ready',view:fixture});};
+ window.sendCommitted=true;return Response.json({ok:true});}}if(window.holdSentRead&&window.sendCommitted){await new Promise(resolve=>{window.releaseSentRead=resolve});window.holdSentRead=false;}window.reads++;return Response.json(missing?{state:'none',canEditTerms:fixture.canEditTerms&&scenario!=='manager-none-revoked'}:{state:'ready',view:fixture});};
 createRoot(document.getElementById('root')).render(<SettlementEditor leaseId={fixture.settlementId} address="信義路 2 樓" tenant="林小美" owner="張先生" initial={initial}/>);`;
 let shared:Promise<{code:string;browser:Awaited<ReturnType<typeof launchListBrowser>>}>|undefined;
 let bundled:Promise<string>|undefined;
@@ -365,4 +384,172 @@ test('review r1 M1/M2 HTTP refusal is definitive but malformed or failed transpo
   globalThis.fetch=async()=>Response.json({ok:false,reason:'forbidden'},{status:403});assert.equal((await r3moPost(command)).reason,'forbidden');
   globalThis.fetch=async()=>new Response('unavailable',{status:503});await assert.rejects(r3moPost(command));
  }finally{globalThis.fetch=prior;}
+});
+
+test('MGT-170 Round 37 card: four states, exact copy, and omitted card',()=>{
+ const runtime=globalThis as typeof globalThis & {React?:typeof React};const previous=runtime.React;runtime.React=React;
+ try {
+  const render=(view:R3moView)=>renderToStaticMarkup(<SettlementEditor leaseId={id} address="A" tenant="Tenant" owner={null} initial={{state:'ready',view}}/>);
+  assert.doesNotMatch(render(fixture),/尚未列入帳單的電費/);
+  assert.doesNotMatch(render({...fixture,postLeaseElectricity:[]}),/尚未列入帳單的電費/);
+  const base={registrationId:id,periodStart:'2026-12-01',periodEnd:'2026-12-20',amountMinor:'861',currency:'TWD',kwh:'210',rateMinor:'4.1',shared:false};
+  for(const negative of [{canEditTerms:false,currency:'TWD'},{canEditTerms:true,currency:'USD'}]){
+   const html=render({...fixture,canEditTerms:negative.canEditTerms,draftVersion:null,sentVersion:1,postLeaseElectricity:[{...base,state:'sent_locked',currency:negative.currency}]});
+   assert.doesNotMatch(html,/結算已送出，請按「更正」加入扣款。/);
+  }
+  assert.doesNotMatch(render({...fixture,canEditTerms:false,postLeaseElectricity:[{...base,state:'unbilled'}]}),/>從押金扣<\/button>/);
+  const shared=render({...fixture,postLeaseElectricity:[{...base,shared:true,state:'unbilled'}]});
+  assert.match(shared,/NT\$861・分攤/);assert.doesNotMatch(shared,/210 度 ×/);
+  for(const state of ['unbilled','added','sent_locked','deducted'] as const){
+   const html=render({...fixture,postLeaseElectricity:[{...base,state}],...(['sent_locked','deducted'].includes(state)?{draftVersion:null,sentVersion:1}:{})});
+   assert.match(html,/尚未列入帳單的電費/);
+   assert.match(html,/電費・12\/1–12\/20/);
+   assert.match(html,/NT\$861・210 度 × NT\$4\.1/);
+   assert.equal(html.includes('>從押金扣</button>'),state==='unbilled');
+   assert.equal(html.includes('已加入扣款'),state==='added');
+   assert.equal(html.includes('結算已送出，請按「更正」加入扣款。'),state==='sent_locked');
+   assert.equal(html.includes('已用押金扣抵'),state==='deducted');
+  }
+ }finally{runtime.React=previous;}
+});
+
+test('MGT-170 clicking deduction saves dirty lines first and carries the returned revision', {timeout:120000}, async t=>{
+ const {chromium}=await import('playwright');
+ if(!existsSync(chromium.executablePath())&&!existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')){t.skip('No local Chromium or Chrome');return;}
+ const {code,browser}=await mount();const page=await browser.newPage();t.after(()=>page.close());
+ await page.route('**/*',route=>route.request().resourceType()==='document'?route.fulfill({contentType:'text/html',body:'<html><body><div id="root"></div></body></html>'}):route.abort());
+ await page.goto('http://127.0.0.1/?scenario=mgt170');await page.addScriptTag({content:code});
+ const root=page.locator('#root');await root.locator('input[inputmode=decimal]').fill('777');
+ await root.getByRole('button',{name:R3MO_COPY.electricityAdd,exact:true}).click();
+ await root.getByText(R3MO_COPY.electricityAdded,{exact:true}).waitFor();
+ const calls=await page.evaluate(()=>(window as unknown as {calls:Array<{action:string;form?:{expectedRevision:string};lines?:{form:{amountMinor:string}}[]}>}).calls);
+ assert.deepEqual(calls.map(c=>c.action),['saveDraft','addElectricity']);
+ assert.equal(calls[0].lines?.[0].form.amountMinor,'777');
+ assert.equal(calls[1].form?.expectedRevision,'2');
+ assert.deepEqual(await root.locator('input[inputmode=decimal]').evaluateAll(xs=>xs.map(x=>(x as HTMLInputElement).value)),['777','861']);
+});
+
+// Design Session 2026-12-07 / MGT-107: every editable deduction item has the same remove control.
+test('MGT-107 remove item is rendered for drafts and corrections, never sent or read-only',()=>{
+ const runtime=globalThis as typeof globalThis & {React?:typeof React};const previous=runtime.React;runtime.React=React;
+ try {
+  const lines=[...fixture.lines,{...fixture.lines[0],lineId:'10000000-0000-4000-8000-000000000123',category:'電費',sourceElectricityRegistrationId:id}];
+  for(const [draftVersion,sentVersion,canEditTerms,count] of [[1,0,true,2],[2,1,true,2],[null,1,true,0],[1,0,false,0],[2,1,false,0]] as const){
+   const html=renderToStaticMarkup(<SettlementEditor leaseId={id} address="A" tenant="Tenant" owner={null} initial={{state:'ready',view:{...fixture,lines,draftVersion,sentVersion,canEditTerms}}}/>);
+   assert.equal((html.match(/>移除項目<\/button>/g)??[]).length,count);
+  }
+ }finally{runtime.React=previous;}
+});
+test('MGT-107/MGT-170 remove normal and linked items, update totals and return electricity to unbilled',{timeout:120000},async t=>{
+ const {chromium}=await import('playwright');
+ if(!existsSync(chromium.executablePath())&&!existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')){t.skip('No local Chromium or Chrome');return;}
+ const {code,browser}=await mount();const page=await browser.newPage();t.after(()=>page.close());
+ await page.route('**/*',route=>route.request().resourceType()==='document'?route.fulfill({contentType:'text/html',body:'<html><body><div id="root"></div></body></html>'}):route.abort());
+ await page.goto('http://127.0.0.1/?scenario=mgt170');await page.addScriptTag({content:code});
+ const root=page.locator('#root');
+ await root.getByRole('button',{name:R3MO_COPY.electricityAdd,exact:true}).click();
+ await root.getByText(R3MO_COPY.electricityAdded,{exact:true}).waitFor();
+ const total=root.locator('.r3mo-kv').filter({hasText:R3MO_COPY.total});
+ assert.match(await total.innerText(),/1,361/);
+ await root.getByRole('button',{name:R3MO_COPY.removeItem,exact:true}).first().click();
+ await root.locator('input[inputmode=decimal]').nth(1).waitFor({state:'detached'});
+ assert.match(await total.innerText(),/861/);
+ assert.equal(await root.getByRole('button',{name:R3MO_COPY.removeItem,exact:true}).count(),1);
+ await root.getByRole('button',{name:R3MO_COPY.removeItem,exact:true}).click();
+ await root.getByRole('button',{name:R3MO_COPY.electricityAdd,exact:true}).waitFor();
+ assert.match(await total.innerText(),/NT\$0/);
+ assert.equal(await root.locator('input[inputmode=decimal]').count(),0);
+ assert.equal(await root.getByText(R3MO_COPY.electricityAdded,{exact:true}).count(),0);
+ assert.equal(await root.getByRole('dialog').count(),0);
+ assert.equal(await root.getByText(R3MO_COPY.draftSaved,{exact:true}).count(),0);
+ const calls=await page.evaluate(()=>(window as unknown as {calls:Array<{action:string;form?:{op:string}}>}).calls);
+ assert.deepEqual(calls.map(c=>c.action),['addElectricity','edit','edit']);
+ assert.deepEqual(calls.slice(1).map(c=>c.form?.op),['remove_line','remove_line']);
+ await root.getByRole('button',{name:R3MO_COPY.add,exact:true}).click();
+ await root.getByRole('button',{name:R3MO_COPY.removeItem,exact:true}).click();
+ assert.equal(await root.locator('input[inputmode=decimal]').count(),0);
+ assert.equal(await page.evaluate(()=>(window as unknown as {calls:unknown[]}).calls.length),3);
+});
+
+// B1: only the last failed action owns the retry, including failures during its pre-save.
+for(const mode of ['remove-add','add-save','add-remove-presave','remove-add-success-save'] as const)test('MGT-170 B1 latest failed action: '+mode,{timeout:120000},async t=>{
+ const {chromium}=await import('playwright');if(!existsSync(chromium.executablePath())&&!existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')){t.skip('No local Chromium or Chrome');return;}
+ const {code,browser}=await mount();const page=await browser.newPage();t.after(()=>page.close());
+ await page.route('**/*',route=>route.request().resourceType()==='document'?route.fulfill({contentType:'text/html',body:'<html><body><div id="root"></div></body></html>'}):route.abort());
+ await page.goto('http://127.0.0.1/?scenario='+ (mode==='add-remove-presave'?'mgt170-two':'mgt170'));await page.addScriptTag({content:code});
+ const root=page.locator('#root');
+ const click=(name:string)=>root.getByRole('button',{name,exact:true}).first().click();
+ const retry=root.getByRole('button',{name:R3MO_COPY.retry,exact:true});
+ const refuse=async(action:string,reason:string)=>page.evaluate(({action,reason})=>{(window as unknown as {refusals:Record<string,string[]>}).refusals[action]=[reason];},{action,reason});
+ const calls=()=>page.evaluate(()=>(window as unknown as {calls:Array<{action:string;form?:{op:string;requestId:string}}>}).calls);
+ if(mode.startsWith('remove')){
+  await refuse('edit','lost');await click(R3MO_COPY.removeItem);await retry.waitFor();
+  if(mode==='remove-add')await refuse('addElectricity','lost');
+  await click(R3MO_COPY.electricityAdd);
+  if(mode==='remove-add'){await retry.waitFor();await retry.click();await root.getByText(R3MO_COPY.electricityAdded,{exact:true}).waitFor();assert.deepEqual((await calls()).map(c=>c.action),['edit','addElectricity','addElectricity']);return;}
+  await root.getByText(R3MO_COPY.electricityAdded,{exact:true}).waitFor();
+ }else{await refuse('addElectricity','lost');await click(R3MO_COPY.electricityAdd);await retry.waitFor();}
+ if(mode==='add-remove-presave'){
+  // Two saved items: removing the first must pre-save the dirty second.
+  await root.locator('input[inputmode=decimal]').nth(1).fill('852');
+  await refuse('saveDraft','lost');await click(R3MO_COPY.removeItem);await retry.waitFor();await retry.click();
+  await root.locator('input[inputmode=decimal]').nth(1).waitFor({state:'detached'});
+  assert.deepEqual((await calls()).slice(-3).map(c=>c.action),['saveDraft','saveDraft','edit']);return;
+ }
+ await root.locator('input[inputmode=decimal]').first().fill('777');
+ await refuse('saveDraft','lost');await click(R3MO_COPY.draft);await retry.waitFor();await retry.click();
+ await root.getByText(R3MO_COPY.draftSaved,{exact:true}).waitFor();
+ assert.deepEqual((await calls()).slice(-2).map(c=>c.action),['saveDraft','saveDraft']);
+});
+for(const reason of ['lost','stale'] as const)test('MGT-170 C10 failed pre-save aborts add '+reason,{timeout:120000},async t=>{
+ const {chromium}=await import('playwright');if(!existsSync(chromium.executablePath())&&!existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')){t.skip('No local Chromium or Chrome');return;}
+ const {code,browser}=await mount();const page=await browser.newPage();t.after(()=>page.close());
+ await page.route('**/*',route=>route.request().resourceType()==='document'?route.fulfill({contentType:'text/html',body:'<html><body><div id="root"></div></body></html>'}):route.abort());
+ await page.goto('http://127.0.0.1/?scenario=mgt170');await page.addScriptTag({content:code});
+ const root=page.locator('#root');await root.locator('input[inputmode=decimal]').fill('777');
+ await page.evaluate(reason=>{(window as unknown as {refusals:Record<string,string[]>}).refusals.saveDraft=[reason];},reason);
+ await root.getByRole('button',{name:R3MO_COPY.electricityAdd,exact:true}).click();
+ await root.getByRole('button',{name:reason==='stale'?R3MO_COPY.latest:R3MO_COPY.retry,exact:true}).waitFor();
+ assert.deepEqual(await page.evaluate(()=>(window as unknown as {calls:Array<{action:string}>}).calls.map(c=>c.action)),['saveDraft']);
+});
+
+test('MGT-170 B1 missing removal target refreshes rather than replaying any stale action',()=>{
+ const seen:string[]=[];
+ const handlers={add:()=>seen.push('add'),remove:()=>seen.push('remove'),run:()=>seen.push('run'),correction:()=>seen.push('correction'),refresh:()=>seen.push('refresh')};
+ dispatchFailedAttempt({kind:'remove',lineId:id},editableLines(fixture),handlers);
+ dispatchFailedAttempt({kind:'remove',lineId:id},[],handlers);
+ dispatchFailedAttempt({kind:'add',registrationId:id},[],handlers);
+ dispatchFailedAttempt({kind:'run',send:false},[],handlers);
+ assert.deepEqual(seen,['remove','refresh','add','run']);
+});
+test('MGT-170 C10 correction removes and re-adds the linked line interactively',{timeout:120000},async t=>{
+ const {chromium}=await import('playwright');if(!existsSync(chromium.executablePath())&&!existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')){t.skip('No local Chromium or Chrome');return;}
+ const {code,browser}=await mount();const page=await browser.newPage();t.after(()=>page.close());
+ await page.route('**/*',route=>route.request().resourceType()==='document'?route.fulfill({contentType:'text/html',body:'<html><body><div id="root"></div></body></html>'}):route.abort());
+ await page.goto('http://127.0.0.1/?scenario=mgt170-correction');await page.addScriptTag({content:code});
+ const root=page.locator('#root');const click=(name:string)=>root.getByRole('button',{name,exact:true}).click();
+ await click(R3MO_COPY.correct);await root.getByText(R3MO_COPY.electricityAdded,{exact:true}).waitFor();
+ await click(R3MO_COPY.removeItem);await root.getByRole('button',{name:R3MO_COPY.electricityAdd,exact:true}).waitFor();
+ await click(R3MO_COPY.electricityAdd);await root.getByText(R3MO_COPY.electricityAdded,{exact:true}).waitFor();
+ assert.equal(await root.locator('input[inputmode=decimal]').count(),1);
+ assert.deepEqual(await page.evaluate(()=>(window as unknown as {calls:Array<{action:string;form:{op?:string}}>}).calls.map(c=>c.form.op??c.action)),['begin_correction','remove_line','addElectricity']);
+});
+
+for(const action of ['addElectricity','edit'] as const)for(const reason of ['stale','invalid'] as const)test('MGT-170 C10 '+action+' '+reason+' retains safe failure UI',{timeout:120000},async t=>{
+ const {chromium}=await import('playwright');if(!existsSync(chromium.executablePath())&&!existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')){t.skip('No local Chromium or Chrome');return;}
+ const {code,browser}=await mount();const page=await browser.newPage();t.after(()=>page.close());
+ await page.route('**/*',route=>route.request().resourceType()==='document'?route.fulfill({contentType:'text/html',body:'<html><body><div id="root"></div></body></html>'}):route.abort());
+ await page.goto('http://127.0.0.1/?scenario=mgt170');await page.addScriptTag({content:code});
+ const root=page.locator('#root');
+ await page.evaluate(({action,reason})=>{(window as unknown as {refusals:Record<string,string[]>}).refusals[action]=[reason];},{action,reason});
+ await root.getByRole('button',{name:action==='edit'?R3MO_COPY.removeItem:R3MO_COPY.electricityAdd,exact:true}).click();
+ const retry=root.getByRole('button',{name:R3MO_COPY.retry,exact:true});
+ await retry.waitFor();assert.equal(await retry.isEnabled(),reason!=='stale');
+ assert.equal(await root.locator('input[inputmode=decimal]').count(),1);
+ if(reason==='stale')await root.getByRole('button',{name:R3MO_COPY.latest,exact:true}).waitFor();
+ else{
+  await retry.click();
+  if(action==='edit')await root.locator('input[inputmode=decimal]').waitFor({state:'detached'});
+  else await root.getByText(R3MO_COPY.electricityAdded,{exact:true}).waitFor();
+ }
 });

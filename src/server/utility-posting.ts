@@ -217,7 +217,16 @@ export async function listUtilityBoard(
 
 export async function utilityRunDetail(session: Session, runId: string) {
   session = await guardEffectiveSession(session, "stmt.view");
-  return tx(session.userId, async (client) => withEffectiveAuthority(client, session, "stmt.view", async () => loadRun(client, session.orgId, runId)), scope(session));
+  return tx(session.userId, async (client) => withEffectiveAuthority(client, session, "stmt.view", async () => {
+    const detail = await loadRun(client, session.orgId, runId);
+    if (!detail) return null;
+    const deducted = await asService(client, async () => (await client.query<{ids:string[]}>(
+      "SELECT app.j32_deducted_allocations($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid) AS ids",
+      [session.orgId,session.liveOrgId,session.environment,session.sessionId,runId])).rows[0]?.ids);
+    if (!Array.isArray(deducted) || !deducted.every(isUuid)) throw new FlowError("errors.generic");
+    const ids = new Set(deducted);
+    return {...detail, lines:detail.lines.map(line=>({...line,deductedFromDeposit:ids.has(line.id)}))};
+  }), scope(session));
 }
 
 async function loadRun(client: Client, orgId: string, runId: string) {
@@ -889,7 +898,8 @@ export async function confirmUtilityRun(session: Session, runId: string) {
     const priorStatus = run.status;
     // Q7: with full_bill_v1 ON the tenant lines are registered for the complete monthly bill, not invoiced here.
     const fullBill = await syncElectricityRegistrations(client, session, runId, "confirm");
-    // OFF: lines a complete bill already billed (registered while ON) are frozen and left out of the legacy loop.
+    // OFF: complete-bill lines and all equivalent-period deposit-settled allocations are frozen.
+    // Sync holds the unit settlement lock through posting; these lines produce zero additional charges.
     const frozen = new Set(fullBill.status === "off" ? fullBill.frozen : []);
     await client.query(`SELECT set_config('app.change_reason', '確認登記電費', true)`);
     const lines = await many<PostedLine>(client, `${POSTED_LINE_SQL} WHERE l.run_id = $1 ORDER BY l.id`, [runId]);

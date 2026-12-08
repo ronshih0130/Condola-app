@@ -1567,6 +1567,8 @@ test('R3-MO registered route GET/POST return 404 before request input on OFF or 
    const response = await route(new Request('http://localhost/api/settlement-r3mo?action=refundProof', {method,headers:{origin:'http://localhost','content-type':'application/octet-stream'}}), {});
    assert.equal(response.status,404);
   }
+  const electricity=await (mod.POST as (r:Request,c:unknown)=>Promise<Response>)(new Request('http://localhost/api/settlement-r3mo?action=addElectricity',{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:'{}'}),{});
+  assert.equal(electricity.status,404);
   for(const op of ['detach_evidence','restore_evidence']){
    const response=await (mod.POST as (r:Request,c:unknown)=>Promise<Response>)(new Request('http://localhost/api/settlement-r3mo',{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:JSON.stringify({action:'evidenceLink',form:{op}})}),{});
    assert.equal(response.status,404);
@@ -2897,6 +2899,163 @@ test("MGT-169-AC7/AC8 S2c r3: readback forbidden redirects, unavailable returns 
   assert.deepEqual(ready.failures, result.failures);
   assert.deepEqual(ready.conflicts, result.conflicts);
   assert.deepEqual(ready.entries, [...outcomes.slice(0, 2).map(({ leaseId }) => `${leaseId}:${fresh}`), ...request.slice(2)]);
+});
+
+test("MGT-172 server-only entry registry: no room invite/receipt read before the new default-OFF admission", () => {
+  const flags=read("ops/flags.yaml");
+  assert.match(flags,/^  room_invite_v1:\n[\s\S]*?default: false/m);
+  const issue=read("src/server/portal-invite.ts").split("export async function issuePortalInvite")[1];
+  assert.ok(issue.indexOf('if (!enabled) throw new FlowError("errors.required")') < issue.indexOf("const issued = await tx"));
+  assert.ok(issue.indexOf('if (!enabled) throw new FlowError("errors.required")') >= 0);
+  const readState=read("src/server/room-invite.ts").split("export async function readRoomInviteState")[1];
+  assert.ok(readState.indexOf("roomInviteEnabledForOrg") < readState.indexOf("return svc"));
+  const state=read("src/server/esign/create-signing-state.ts").split("async function staffOperation")[1];
+  assert.ok(state.indexOf("roomInviteEnabledOn") < state.indexOf("return operation(c)"));
+  const domain=read("src/server/domain.ts").split("export async function createLease")[1];
+  assert.ok(domain.indexOf("await roomInviteEnabledForOrg") < domain.indexOf("await validateLeaseCreateSigning"));
+  assert.match(domain,/if \(signing && idempotencyKey\.value\) \{/);
+});
+
+// Spec-Change: MGT-172 — the form adapter must distinguish missing signing
+// from malformed signing so the domain can validate only after keyed replay.
+test("MGT-172 lease form forwards supplied malformed signing only when ON",async()=>{
+  const money=await import("./money"),rules=await import("./lease-rules");
+  const {validateLeaseCreateSigning}=await import("./esign/create-signing");
+  for(const enabled of [false,true]) {
+    const source=compile(read("src/server/lease-form.ts"),{
+      "@/server/b017-custom-role-governance":{guardEffectiveSession:async(s:unknown)=>s},
+      "./domain":{createLease:async(_s:unknown,input:import("./domain").LeaseInput)=>input},
+      "./money":money,"./lease-rules":rules,
+      "./room-invite":{roomInviteEnabledForOrg:async()=>enabled},
+    });
+    const run=source.createLeaseFromForm as (s:unknown,f:FormData)=>Promise<import("./domain").LeaseInput>;
+    const form=new FormData();
+    assert.equal((await run({},form)).signing,undefined);
+    form.set("pair","invalid");
+    const supplied=(await run({},form)).signing;
+    if(enabled) {
+      assert.ok(supplied);
+      await assert.rejects(()=>validateLeaseCreateSigning(supplied),/errors.required/);
+    } else assert.equal(supplied,undefined);
+  }
+});
+
+// Spec-Change: MGT-172 — Today is an optional reader, not a new HTTP route.
+// Its OFF result is omission of the extra source, not an unavailable Today.
+test("MGT-172 Today room-invite OFF and failed flag probe precede guard and business reads", async () => {
+  const { management, EsignDenied, EsignUnavailable } = await import("./esign/access");
+  const { can } = await import("./perms");
+  const viewer = { kind: "staff", role: "admin", orgId: ORG } as import("./types").Session;
+  const off = { state: "off" } as const;
+  for (const failed of [false, true]) {
+    const calls: string[] = [];
+    const {roomInviteEnabledForOrg} = compile(read("src/server/room-invite.ts"), name => {
+      if (name === "./db") return {query: async () => { calls.push("flag"); if (failed) throw new Error("fixture lookup failure"); return {rows:[{enabled:false}]}; }};
+      if (name === "./portal-tenant-gate") return {roomInviteFlagSql: () => "false"};
+      return {};
+    }) as typeof import("./room-invite");
+    const reader = compile(read("src/server/esign/create-signing-state.ts"), name => {
+      if (name === "./access") return {management, esignEnabled: () => true, EsignDenied, EsignUnavailable};
+      if (name === "../room-invite") return {roomInviteEnabledForOrg};
+      if (name === "../b017-custom-role-governance") return {guardEffectiveSession: () => assert.fail("OFF authority guard")};
+      if (name === "../db") return {svc: () => assert.fail("OFF business read")};
+      return {};
+    }) as typeof import("./esign/create-signing-state");
+    assert.deepEqual(await reader.readInviteFailureTurns(viewer), off);
+    const today = compile(read("src/server/today-v3.ts"), name => {
+      if (name === "./perms") return {can};
+      if (name === "./errors") return {FlowError, logServerError: () => undefined};
+      return {};
+    }) as typeof import("./today-v3");
+    const deps = {enabled: async () => true, payments: async () => off, rentals: async () => off,
+      overdue: async () => off, repairs: async () => off, bank: async () => off, monthClose: async () => off,
+      reply: async () => off, roomUnits: async () => ({})};
+    const baseline = await today.readTodayTurns(viewer,deps);
+    assert.deepEqual(await today.readTodayTurns(viewer,{...deps,inviteFailures:reader.readInviteFailureTurns}),baseline);
+    assert.deepEqual(calls,["flag","flag"]);
+    assert.equal("inviteFailures" in baseline,false);
+  }
+});
+
+// Spec-Change: MGT-172 — disabled or unauthorized optional readers are off;
+// a failure of an admitted read is the only unavailable branch.
+test("MGT-172 Today invite failure reader distinguishes permission/esign OFF from a real read failure", async () => {
+  const { management, EsignDenied, EsignUnavailable } = await import("./esign/access");
+  const viewer = { kind: "staff", role: "admin", orgId: ORG } as import("./types").Session;
+  for (const scenario of ["native-denied", "esign-global-off", "permission-denied", "esign-org-off", "read-failed"] as const) {
+    const calls: string[] = [];
+    const reader = compile(read("src/server/esign/create-signing-state.ts"), name => {
+      if (name === "./access") return { management, esignEnabled: () => scenario !== "esign-global-off", EsignDenied, EsignUnavailable,
+        requireManagement: () => undefined, requireEsign: () => undefined,
+        requireEsignOrganization: async () => { if (scenario === "esign-org-off") throw new EsignUnavailable("fixture"); } };
+      if (name === "../errors") return {FlowError};
+      if (name === "../room-invite") return {roomInviteEnabledForOrg: async () => { calls.push("flag"); return true; }};
+      if (name === "../b017-custom-role-governance") return {
+        guardEffectiveSession: async () => { calls.push("guard"); if (scenario === "permission-denied") throw new FlowError("errors.forbidden"); return viewer; },
+        withEffectiveAuthority: async (_c: unknown, _s: unknown, _k: unknown, run: () => Promise<unknown>) => run(),
+      };
+      if (name === "../portal-tenant-gate") return {roomInviteEnabledOn: async () => true};
+      if (name === "../record-archive-caller") return {assertCurrentArchiveCaller: async () => undefined};
+      if (name === "../db") return {svc: async (_u: unknown, run: (c: unknown) => Promise<unknown>) => {
+        calls.push("svc"); return run({query:async () => { calls.push("read"); throw new Error("fixture read failure"); }});
+      }};
+      return {};
+    }) as typeof import("./esign/create-signing-state");
+    const subject = scenario === "native-denied" ? {...viewer,role:"accountant" as const} : viewer;
+    assert.deepEqual(await reader.readInviteFailureTurns(subject),{state:scenario === "read-failed" ? "unavailable" : "off"},scenario);
+    assert.deepEqual(calls, scenario === "native-denied" || scenario === "esign-global-off" ? [] :
+      scenario === "permission-denied" ? ["flag","guard"] :
+      scenario === "esign-org-off" ? ["flag","guard","svc"] : ["flag","guard","svc","read"],scenario);
+  }
+});
+
+test("MGT-170 C5 actual route and adapter: full-bill OFF and P-MNT refusal",async()=>{
+ const {r3moAction}=await import("./b011-r3mo");
+ const perms=await import("./perms");
+ for(const [role,fullBill,query,expected,bodyReads] of [
+  ["admin",false,true,404,0],["admin",false,false,404,1],["maintenance",true,true,403,0],["maintenance",false,true,404,0],
+  ["accountant",true,true,403,0],["accountant",true,false,403,1],["maintenance",true,false,403,0],["maintenance",false,false,403,0],
+ ] as const){
+  const session={orgId:ORG,liveOrgId:ORG,userId:ORG,sessionId:ORG,role,kind:"staff",environment:"live",locale:"zh-TW",calendar:"gregorian",leaseId:null,name:"",email:""} as const;
+  let reads=0;
+  const guard=async(s:typeof session,key:Parameters<typeof perms.can>[1])=>{if(!perms.can(s,key))throw new FlowError("errors.forbidden");return s;};
+  const route=compile(read("src/app/api/settlement-r3mo/route.ts"),{
+   "@/server/consent-gate":{requireCurrentConsent:async()=>null},
+   "@/server/session":{readSession:async()=>session},
+   "@/server/errors":{FlowError,logServerError:()=>{}},
+   "@/server/b017-custom-role-governance":{guardEffectiveSession:guard},
+   "@/server/b011-r3mo":{r3moEnabled:async()=>true,r3moAction:(s:typeof session,readInput:Parameters<typeof r3moAction>[1],_:unknown,hint:"addElectricity"|undefined)=>r3moAction(s,readInput,{v3:async()=>true,enabled:async()=>true,fullBill:async()=>fullBill,gateways:{addElectricity:async()=>assert.fail("unexpected write")}},hint)},
+   "@/server/read-capped-json":{readCappedJson:async(request:Request)=>{reads++;return {ok:true,value:await request.json()};}},
+  });
+  const response=await (route.POST as (r:Request,c:unknown)=>Promise<Response>)(new Request("http://localhost/api/settlement-r3mo"+(query?"?action=addElectricity":""),{method:"POST",headers:{origin:"http://localhost","content-type":"application/json"},body:JSON.stringify({action:"addElectricity",form:{requestId:ORG,leaseId:ORG,settlementId:ORG,registrationId:ORG,expectedRevision:"1"}})}),{});
+  assert.equal(response.status,expected);assert.equal(reads,bodyReads);
+ }
+});
+
+test("MGT-170 C3 electricity registration page renders the deducted status from the run detail",async()=>{
+ const {j32Copy}=await import("../i18n/lanes/brand-v3-j32");
+ const {makeT}=await import("../i18n");
+ const format=await import("./format");
+ const money=await import("./money");
+ for(const status of ["posted","approved"] as const)for(const deductedFromDeposit of [true,false]){
+  const noop=()=>null;
+  const detail={run:{id:ORG,unit_id:ORG,property_id:ORG,property_name:"A",unit_label:"A",currency:"TWD",status,period_start:"2030-11-01",period_end:"2030-11-30"},correctionSpaces:[],correctionAvailable:false,
+   lines:[{id:ORG,bearer:"tenant",tenant:"Synthetic Tenant",description:"電費",amount:"861",deductedFromDeposit}],adjustments:{publicKwhMilli:0,billGapWarn:false,publicAmountMinor:0,billGapMinor:0,remainderMinor:0}};
+  const mod=compile(read("src/app/m/rent/utilities/page.tsx"),{
+   "@/components/management-empty-state":{ManagementEmptyState:noop}, "@/server/consent-gate":{requireCurrentConsent:async()=>null},
+   "next/link":{default:({children}:{children:React.ReactNode})=><span>{children}</span>},"next/server":{connection:async()=>{}},
+   "@/i18n/lanes/brand-v3-j32":{j32Copy},"@/i18n":{makeT},"@/i18n/record-archive":{archiveCopy:()=>({})},
+   "@/components/ui":{ErrorBanner:noop,PageHeader:noop},"@/server/actions":{actionPrepareUtility:noop,actionVoidUtility:noop},
+   "@/server/brand-v2":{brandV2EnabledForOrg:async()=>true},"@/components/utility-confirm":{PendingSubmit:noop,UtilityConfirmForm:()=><span data-testid="synthetic-confirm"/>},
+   "@/components/utility-unit-select":{UtilityUnitSelect:noop},"@/server/format":format,"@/server/money":money,
+   "@/server/perms":{can:()=>true},"@/server/session":{getSession:async()=>({orgId:ORG,locale:"zh-TW"})},
+   "@/server/utility-posting":{listUtilityBoard:async()=>({spaces:[],runs:status==="approved"?[{...detail.run,property_name:"Synthetic board"}]:[],page:1,runPage:1,hasMore:false,runHasMore:false}),utilityRunDetail:async()=>detail},
+  });
+  const jsx=await (mod.default as (p:unknown)=>Promise<React.ReactElement>)({searchParams:Promise.resolve({run:ORG,month:"2030-11"})});
+  const html=renderToStaticMarkup(jsx);assert.match(html,/data-testid="utility-share"/);assert.equal(html.includes("已用押金扣抵"),deductedFromDeposit);
+  assert.equal(html.includes("Synthetic board"),status==="approved");
+  assert.equal(html.includes('data-testid="synthetic-confirm"'),status==="approved");
+ }
 });
 
 test("PLT-59 handoff redeem OFF and failed lookup precede all body, cookie and business access", async () => {
