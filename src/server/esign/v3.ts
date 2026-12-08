@@ -5,6 +5,7 @@
  * Only session evidence enters this boundary: no actor, org, role, clock or identity result comes from a payload.
  * B001-S3a-mail: approved copy + live-only env kill switch gate the synchronous production mail adapter.
  */
+import { joinedContactSql, readCreateSigningOn, persistCreateSigningOn, queueJoinedSigningNoticeOn } from "./create-signing-state";
 import { ownerPrivacy } from "../auth";
 import { brandV3ReadForOrg } from "../brand-v3";
 import { maskSignerEmail3 } from "../../lib/esign-signer-v3";
@@ -129,12 +130,13 @@ export class EsignFlowV3 {
     return { loginEmail: row.rows[0]?.login_email ?? null, lineLinked: row.rows[0]?.line_linked === true };
   }
   /** Current tenant contacts (MGT-158-AC18) or current owner contacts (S3-R17), as DB facts. */
-  private async parties(c: Connection, orgId: string, leaseId: string, role: "tenant" | "owner"): Promise<Party[]> {
+  private async parties(c: Connection, orgId: string, leaseId: string, role: "tenant" | "owner", onCreate = false): Promise<Party[]> {
+    const user = onCreate ? `CASE WHEN ${joinedContactSql("c")} THEN c.user_id::text END` : "c.user_id::text";
     const sql = role === "tenant"
-      ? `SELECT DISTINCT c.id::text AS contact_id, c.user_id::text AS user_id, c.display_name AS name, c.email::text AS email
+      ? `SELECT DISTINCT c.id::text AS contact_id, ${user} AS user_id, c.display_name AS name, c.email::text AS email
            FROM lease_parties lp JOIN contacts c ON c.id=lp.contact_id AND c.org_id=lp.org_id
           WHERE lp.org_id=$1 AND lp.lease_id=$2 AND lp.role IN ('primary','co_tenant') AND c.archived_at IS NULL`
-      : `SELECT DISTINCT c.id::text AS contact_id, c.user_id::text AS user_id, c.display_name AS name, c.email::text AS email
+      : `SELECT DISTINCT c.id::text AS contact_id, ${user} AS user_id, c.display_name AS name, c.email::text AS email
            FROM leases l JOIN organizations o ON o.id=l.org_id
            JOIN property_owners po ON po.property_id=l.property_id AND po.org_id=l.org_id
            JOIN contacts c ON c.id=po.owner_contact_id AND c.org_id=po.org_id
@@ -158,7 +160,7 @@ export class EsignFlowV3 {
    * version). Phase 1 (`sendSigning3` in send3.ts) has already created or reused each unjoined party's
    * MGT-160 invitation through issuePortalInvite.
    */
-  async send(session: Session, input: SendInput3) {
+  async send(session: Session, input: SendInput3, createRequestId?: string, createInputDigest?: string) {
     requireEsign(session, this.enabled());
     requireManagement(session);
     // Eligibility is independent of provider readiness: an unavailable enabled transport
@@ -171,6 +173,12 @@ export class EsignFlowV3 {
       await lockSigningLeaseForCreate(c, session, leaseId, this.enabled());
       await this.v3Org(c, session);
       await this.staff(c, session);
+      if (createRequestId) {
+        const receipt = await readCreateSigningOn(c,session.orgId,leaseId,createRequestId,true);
+        ensure(receipt && createInputDigest && receipt.input_digest===createInputDigest, "Signing receipt unavailable");
+        if (receipt.version_id && receipt.case_id) return {leaseId,caseId:receipt.case_id,versionId:receipt.version_id};
+        ensure(receipt.started_at && receipt.outcome === null, "Signing receipt unavailable");
+      }
       const at = this.now(); // Send clock after lock waits; also persisted in state.sentNotice.
       ensure(input.pair === "company_tenant" || input.pair === "owner_tenant", "Signing pair required");
       await requireSelfManagingSigner(c, session, input);
@@ -185,7 +193,7 @@ export class EsignFlowV3 {
       const pending: PendingSigner[] = [];
       const roles: ("tenant" | "owner")[] = input.pair === "owner_tenant" ? ["tenant", "owner"] : ["tenant"];
       for (const role of roles) {
-        const parties = await this.parties(c, session.orgId, leaseId, role);
+        const parties = await this.parties(c, session.orgId, leaseId, role, Boolean(createRequestId));
         ensure(parties.length > 0, role === "tenant" ? "Tenant required" : "Owner required");
         for (const p of parties) {
           if (p.userId) {
@@ -235,6 +243,15 @@ export class EsignFlowV3 {
       for (const p of pending) await bindPortalInviteForSigning(c, session.orgId, p.invitationId, versionId);
       // Bell rows (S3-bell writers, esign_bell OFF ⇒ 0): every joined signer; the writer skips a sender-signer.
       for (const s of signers) await c.query("SELECT app.b001s3_bell_signer($1::uuid,$2::uuid,$3::uuid)", [session.orgId, versionId, s.id]);
+      // MGT-172 commits the version + binding + delivery claims before provider I/O.
+      // The existing signing-bell fanout handles joined parties; no signing email for them.
+      if (createRequestId) {
+        await persistCreateSigningOn(c,session.orgId,leaseId,createRequestId,caseId,versionId,
+          signers.filter(s=>s.role==="tenant").length,pending.map(p=>p.invitationId));
+        for(const s of signers) if(s.role==="tenant" && s.contactId)
+          await queueJoinedSigningNoticeOn(c,session,leaseId,versionId,s.contactId,s.id);
+        return {leaseId,caseId,versionId};
+      }
       // PR-081 / amendment 1: validate all recipients, then dispatch synchronously inside phase 2.
       if (noticesAdmitted) {
         const labels = (await c.query<{ company: string; property: string; deadline: string }>(

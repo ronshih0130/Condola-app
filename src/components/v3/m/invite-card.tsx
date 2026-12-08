@@ -53,6 +53,7 @@ function InviteActions({ inline = false, kind, contactId, leaseId, title, name, 
   const c = inviteCardCopy(locale), t = makeT(locale);
   const router = useRouter();
   const pathname = usePathname() || "";
+  const [issuedHere, setIssuedHere] = useState(false);
   const [url, setUrl] = useState("");
   const [copied, setCopied] = useState(false);
   const [recipient, setRecipient] = useState({ name: "", email: "" });
@@ -68,8 +69,11 @@ function InviteActions({ inline = false, kind, contactId, leaseId, title, name, 
 
   // A different page target starts clean (portal-invite-button.tsx does the same); a refresh of this one does not.
   useEffect(() => {
-    setUrl(""); setCopied(false); setRecipient({ name: "", email: "" }); setFailed(false); setError(""); setBusy(null); setQrUrl("");
+    setIssuedHere(false); setUrl(""); setCopied(false); setRecipient({ name: "", email: "" }); setFailed(false); setError(""); setBusy(null); setQrUrl("");
   }, [pathname, kind, contactId, leaseId]);
+
+  // Once the authoritative pending state is observed, future refreshes can show expiry/revocation normally.
+  useEffect(() => { if (data.state === "pending") setIssuedHere(false); }, [data.state]);
 
   /** Issue or reuse the link for the live page target. `clipboard` false is 顯示 QR (no copy). */
   async function issue(rotate: boolean, clipboard: boolean): Promise<string | null> {
@@ -97,7 +101,10 @@ function InviteActions({ inline = false, kind, contactId, leaseId, title, name, 
       const result = await actionIssuePortalInvite({ kind: live.kind, contactId: contact, pageId, leaseId: lease, rotate });
       if (!result.ok) { rejectLink(new Error("issue")); await copyPromise; setError(errorText(t, result.error)); return null; }
       if (!sameId(result.contactId, contact)) { rejectLink(new Error("mismatch")); await copyPromise; setError(t("i_portal_link_mismatch")); return null; }
-      if (result.activated) { rejectLink(new Error("activated")); await copyPromise; router.refresh(); return null; }
+      if (result.activated) { setIssuedHere(false); rejectLink(new Error("activated")); await copyPromise; router.refresh(); return null; }
+      // Issuance succeeded independently of clipboard permission or refresh latency.
+      setIssuedHere(data.state === "none");
+      router.refresh();
       resolveLink(result.url);
       if (copyPromise) {
         const outcome = await copyPromise;
@@ -106,7 +113,6 @@ function InviteActions({ inline = false, kind, contactId, leaseId, title, name, 
         setCopied(outcome.ok);
         setFailed(!outcome.ok);
       }
-      router.refresh();
       return result.url;
     } catch (caught) {
       rejectLink(caught);
@@ -141,7 +147,7 @@ function InviteActions({ inline = false, kind, contactId, leaseId, title, name, 
 
   const pending = data.state === "pending" ? data : null;
   const resend = pending && pending.channel && pending.resend ? pending.resend : null;
-  return <section className={inline ? "v3-invite-inline" : "v3-invite"} aria-label={inline ? [title, name].filter(Boolean).join("・") : undefined} data-testid={inline ? "v3-signing-invite" : "v3-invite-card"} data-state={pending ? (resend?.used ? "resent" : "pending") : "none"}>
+  return <section className={inline ? "v3-invite-inline" : "v3-invite"} aria-label={inline ? [title, name].filter(Boolean).join("・") : undefined} data-testid={inline ? "v3-signing-invite" : "v3-invite-card"} data-state={pending ? (resend?.used ? "resent" : "pending") : issuedHere ? "pending" : "none"}>
     {!inline && <h2>{title}</h2>}
     {!inline && kind === "tenant" && partyRole ? <dl className="v3-invite-kv">
       <div><dt>{c.identity}</dt><dd data-testid="v3-invite-role">{partyRole === "primary" ? c.primary : c.coTenant}</dd></div>
@@ -149,7 +155,7 @@ function InviteActions({ inline = false, kind, contactId, leaseId, title, name, 
     {!inline && (pending ? <dl className="v3-invite-kv">
       <div><dt>{c.sentAt}</dt><dd className="num" data-testid="v3-invite-sent-at">{pending.sentAt}</dd></div>
       {pending.to ? <div><dt>{c.sentTo}</dt><dd className="num" data-testid="v3-invite-sent-to">{pending.to}</dd></div> : null}
-    </dl> : <p className="v3-invite-line" data-testid="v3-invite-none">{c.none}</p>)}
+    </dl> : <p className="v3-invite-line" data-testid={issuedHere ? "v3-invite-issued" : "v3-invite-none"}>{issuedHere ? t("i_status_invited") : c.none}</p>)}
     {resend?.used ? <p className="v3-invite-line" data-testid="v3-invite-resent">{c.resent}</p> : null}
     <div className="v3-invite-actions">
       <button type="button" className="v3-invite-text" disabled={busy !== null} aria-busy={busy === "copy" || undefined} onClick={() => void issue(false, true)} data-testid="v3-invite-copy">{busy === "copy" ? t("i_portal_issuing") : c.copy}</button>

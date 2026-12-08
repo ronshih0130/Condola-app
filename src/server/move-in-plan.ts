@@ -1,5 +1,6 @@
 import type { Client } from "pg";
-import { maybe, one } from "./db";
+import { many, maybe, one } from "./db";
+import { asService } from "./b109b-run-split";
 import { FlowError } from "./errors";
 import { firstInvoicePlan } from "./first-invoice-plan";
 
@@ -16,7 +17,7 @@ export function validateFirstPeriodSource(lease: FirstPeriodLeaseSource, checkEn
 }
 
 
-export async function readMoveInSource(client: Client, leaseId: string) {
+export async function readMoveInSource(client: Client, leaseId: string, lockAllocations = false) {
   const lease = await one<{
     property_id: string;
     org_id: string;
@@ -35,21 +36,25 @@ export async function readMoveInSource(client: Client, leaseId: string) {
        FROM leases WHERE id = $1`,
     [leaseId],
   );
-  // A confirmed electricity split already has its own invoice line. Attaching that
-  // allocation again violates invoice_lines_alloc_uniq and rolls the countersign back.
-  const allocation = await maybe<{ id: string; amount_minor: string }>(
+  // Read the same lease-visible candidates before the internal service-only filter.
+  // A previously billed or deposit-settled allocation cannot become a first-invoice charge.
+  const candidates = await many<{ id: string }>(
     client,
-    `SELECT l.id, l.amount_minor::text
+    `SELECT l.id::text
        FROM utility_allocation_lines l
-      WHERE l.lease_id = $1 AND l.amount_minor > 0
+      WHERE l.org_id=$2 AND l.lease_id=$1 AND l.amount_minor>0
         AND l.posted_invoice_line_id IS NULL
-        AND NOT EXISTS (
-          SELECT 1 FROM invoice_lines il WHERE il.allocation_line_id = l.id
-        )
-      ORDER BY l.amount_minor DESC
-      LIMIT 1`,
-    [leaseId],
+        AND NOT EXISTS (SELECT 1 FROM invoice_lines il WHERE il.org_id=l.org_id AND il.allocation_line_id=l.id)`,
+    [leaseId, lease.org_id],
   );
+  const chosen = candidates.length ? await asService(client, async () =>
+    (await client.query<{ id: string | null }>(
+      "SELECT app.j32_move_in_allocation($1::uuid,$2::uuid,$3::uuid[],$4::boolean)::text AS id",
+      [lease.org_id, leaseId, candidates.map(c => c.id), lockAllocations],
+    )).rows[0]?.id) : null;
+  const allocation = chosen ? await maybe<{ id: string; amount_minor: string }>(client,
+    "SELECT id::text,amount_minor::text FROM utility_allocation_lines WHERE org_id=$1 AND lease_id=$2 AND id=$3",
+    [lease.org_id, leaseId, chosen]) : null;
   return { lease, allocation };
 }
 
@@ -61,6 +66,6 @@ export function planMoveInSource({ lease, allocation }: Awaited<ReturnType<typeo
 }
 
 export async function readMoveInPlan(client: Client, leaseId: string) {
-  const source = await readMoveInSource(client, leaseId);
+  const source = await readMoveInSource(client, leaseId, true);
   return { ...source, plan: planMoveInSource(source) };
 }

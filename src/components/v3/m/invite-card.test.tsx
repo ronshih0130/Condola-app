@@ -30,7 +30,7 @@ function compile(text: string, mocks: Record<string, unknown>) {
   }, exports);
   return exports;
 }
-const card = compile(source("src/components/v3/m/invite-card.tsx"), {
+const cardMocks = {
   "next/navigation": { usePathname: () => "/m/owners/c1", useRouter: () => ({ refresh() {} }) },
   "next/link": { __esModule: true, default: ({ children, ...props }: React.PropsWithChildren<Record<string, unknown>>) => <a {...props}>{children}</a> },
   "../../../i18n/lanes/brand-v3-esign": esignLane, "../../../i18n": i18n, "../../../i18n/errors": errors, "../../../i18n/lanes/brand-v3-invite-card": lane,
@@ -39,7 +39,8 @@ const card = compile(source("src/components/v3/m/invite-card.tsx"), {
   "./leases/esign-invite-target": signingInviteTarget,
   "../../../server/auth-actions": { actionIssuePortalInvite: async () => assert.fail("no issue during render") },
   "../../../server/portal-resend-actions": { actionResendPortalInvite: async () => assert.fail("no resend during render") },
-}) as { InviteCardV3: (props: Record<string, unknown>) => React.ReactElement };
+};
+const card = compile(source("src/components/v3/m/invite-card.tsx"), cardMocks) as { InviteCardV3: (props: Record<string, unknown>) => React.ReactElement };
 type Data = Exclude<InviteCardData, { state: "joined" }>;
 const pending = (patch: Partial<Extract<Data, { state: "pending" }>> = {}): Data => ({
   state: "pending", inviteId: "i1", sentAt: "11/20 10:12", to: "c***@gmail.com", channel: "email",
@@ -177,4 +178,58 @@ test("MGT-158-AC17 inline controls do not duplicate the tenant card or its dialo
   assert.doesNotMatch(out, /data-testid="v3-invite-card"|<h2>租客邀請|邀請時間|寄到|v3-invite-regenerate/);
   assert.match(out, /id="v3-invite-regen-signing-c1"/);
   assert.doesNotMatch(visible, /再寄一次 Email|重新產生連結/);
+});
+
+for (const copied of [true, false]) test(`UX 12/07 MGT-160: server-issued link changes status while refresh is stale, clipboard ${copied ? "succeeds" : "fails"}`, async () => {
+  const descriptors = ["window", "navigator"].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  try {
+    {
+      let index = 0, refreshes = 0;
+      const states: unknown[] = [];
+      const refs: unknown[] = [];
+      let refIndex = 0;
+      Object.defineProperty(globalThis, "window", { configurable: true, value: { location: { pathname: "/m/leases/l1" } } });
+      Object.defineProperty(globalThis, "navigator", { configurable: true, value: { clipboard: { writeText: async () => { if (!copied) throw Error("clipboard refused"); } } } });
+      const { InviteCardV3 } = compile(source("src/components/v3/m/invite-card.tsx"), {
+        ...cardMocks,
+        react: { ...React, useEffect: () => {}, useState: (initial: unknown) => {
+          const i = index++;
+          if (!(i in states)) states[i] = initial;
+          return [states[i], (value: unknown) => { states[i] = value; }];
+        }, useRef: (initial: unknown) => {
+          const i = refIndex++;
+          return refs[i] ?? (refs[i] = { current: initial });
+        } },
+        "next/navigation": { usePathname: () => "/m/leases/l1", useRouter: () => ({ refresh: () => { refreshes++; } }) },
+        "../../../server/auth-actions": { actionIssuePortalInvite: async () => ({ ok: true, activated: false, contactId: "c1", url: "https://example.test/invite", name: "Synthetic", email: "" }) },
+      }) as typeof card;
+      function render() {
+        index = refIndex = 0;
+        const el = InviteCardV3({ kind: "tenant", contactId: "c1", leaseId: "l1", title: "邀請", name: "Synthetic", data: { state: "none" }, requestId: "r", locale: "zh-TW" });
+        return (el.type as (p: unknown) => React.ReactElement)(el.props);
+      }
+      function find(el: unknown): React.ReactElement<{ onClick: () => void }> | undefined {
+        if (!React.isValidElement<{ children?: React.ReactNode; "data-testid"?: string; onClick: () => void }>(el)) return;
+        if (el.props["data-testid"] === "v3-invite-copy") return el;
+        for (const child of React.Children.toArray(el.props.children)) {
+          const found = find(child); if (found) return found;
+        }
+      }
+      const initial = render();
+      assert.match(renderToStaticMarkup(initial), /尚未邀請/);
+      const button = find(initial); assert.ok(button); button.props.onClick();
+      await new Promise(resolve => setImmediate(resolve));
+      const out = renderToStaticMarkup(render());
+      assert.doesNotMatch(out, /尚未邀請/);
+      assert.match(out, /已邀請/);
+      assert.equal(out.includes('data-testid="v3-invite-copied"'), copied);
+      assert.equal(out.includes('data-testid="v3-invite-fallback"'), !copied);
+      assert.equal(refreshes, 1);
+    }
+  } finally {
+    for (const [key, descriptor] of descriptors) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
 });

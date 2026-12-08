@@ -191,7 +191,21 @@ test("M1 (#1, G7, MGT-107-AC3/AC4): open → lines → send; T>D is 應補, refu
     ["confirmed", 1, null, "1000000", "1200000"]);
   const staff = await view("manager", "staff", lease), tenant = await view("tenant", "tenant", lease), owner = await view("owner", "owner", lease);
   assert.ok(staff && tenant && owner);
-  assert.deepEqual(tenant.versions, staff.versions); assert.deepEqual(owner.versions, staff.versions);
+  // Spec-Change: MGT-170 / Round 37 (Ron 2026-12-06): registration links are staff-only metadata.
+  assert.ok(Array.isArray(staff.versions) && Array.isArray(tenant.versions) && Array.isArray(owner.versions));
+  const publicVersions = staff.versions.map(version => ({
+    ...version,
+    lines: version.lines.map((line: Record<string, unknown>) => {
+      assert.equal(line.sourceElectricityRegistrationId, null);
+      const publicLine = { ...line };
+      delete publicLine.sourceElectricityRegistrationId;
+      return publicLine;
+    }),
+  }));
+  for (const portal of [tenant.versions, owner.versions]) {
+    for (const version of portal) for (const line of version.lines) assert.equal(Object.hasOwn(line, "sourceElectricityRegistrationId"), false);
+    assert.deepEqual(portal, publicVersions);
+  }
   assert.deepEqual(tenant.position, staff.position);
   assert.equal(tenant.draft, null); assert.equal(tenant.agreedDepositMinor, null); assert.equal(owner.canEdit, false); assert.equal(staff.canEdit, true);
   // P1: the shipped MO-TOPUP reader shows the same 應補 with no change to it.

@@ -1031,3 +1031,71 @@ test("PLT-59 /login renders approved LINE outline link only ON; email form uncha
   assert.match(noCodes, /login-submit/);
   assert.equal(count(noCodes, 'data-testid="login-line-entry"'), 1);
 });
+
+// #319: exercise only the response projection with synthetic records and a recording connection.
+// All imports are stubbed; this never uses a real database, token, provider, or identity.
+function compileInviteReader(file: string, mocks: Record<string, unknown>) {
+  const code = ts.transpileModule(readFileSync(new URL(file, import.meta.url), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const exports: Record<string, unknown> = {};
+  new Function("require", "exports", code)((name: string) => mocks[name] ?? {}, exports);
+  return exports;
+}
+
+test("#319 unavailable invite response is state and kind only", async () => {
+  type View = { view: Record<string, unknown>; page: unknown };
+  const row = {
+    kind: "tenant", status: "pending", expires_at: new Date(Date.now()+60_000), unexpired: true,
+    email: "fixture@example.invalid", contact_email: null, org_id: "fixture-org", environment: "live",
+    role: null, firm: "Synthetic company", inviter: "Synthetic inviter", brand_v2: true, brand_v3: true,
+  };
+  const connection = { query: async (sql: string) => sql.includes("FROM invitations i")
+    ? { rows: [{...row}], rowCount: 1 } : { rows: [], rowCount: 0 } };
+  const portal = { hashInviteToken: () => "fixture", tokenInviteLocked: async () => false,
+    inviteAttemptLocked: async () => false, purgePortalInviteSecrets: async () => {},
+    portalShownEmail: () => row.email };
+  const auth = compileInviteReader("./auth.ts", { "./db": { withClient: async (work: (c: typeof connection)=>Promise<unknown>) => work(connection) },
+    "./portal-invite": portal, "./invite-brand": { inviteBrandV3 }, "./team-invites": { teamInvitesAllowedForOrg: () => true } });
+  const describe = auth.describeInviteForPage as (token: string) => Promise<View>;
+  for (const kind of ["owner", "tenant"]) {
+    row.kind=kind;
+    row.status="pending"; row.expires_at=new Date(Date.now()+60_000);
+    const ready=await describe(TOKEN);
+    assert.equal(ready.view.state,"ready");
+    assert.deepEqual(ready.page,{orgId:"fixture-org",firm:"Synthetic company",brandV3:true});
+    for (const [status,state] of [["accepted","used"],["revoked","revoked"],["pending","expired"]]) {
+      row.status=status;
+      row.expires_at=new Date(Date.now()+(state==="expired"?-60_000:60_000));
+      assert.deepEqual(await describe(TOKEN),{view:{state,kind},page:null},"unavailable invite response is state and kind only");
+    }
+  }
+});
+
+test("#319 identity reader preserves tenant place and owner role-only", async () => {
+  const statements: string[] = [];
+  const identity = compileInviteReader("./invite-identity.ts", {
+    "./db": { query: async (sql: string) => {statements.push(sql); return {rows:[{place:"Synthetic lease place"}]};} },
+    "./portal-invite": { hashInviteToken: () => "fixture", tokenInviteLocked: async () => false, inviteAttemptLocked: async () => false },
+  });
+  const describe = identity.describeInviteIdentity as (token: string, kind: "tenant"|"owner")=>Promise<unknown>;
+  assert.deepEqual(await describe(TOKEN,"tenant"),{role:"tenant",places:["Synthetic lease place"]});
+  assert.match(statements[0],/i\.kind = 'tenant'/);
+  assert.match(statements[0],/l\.id = i\.lease_id/);
+  statements.length=0;
+  assert.deepEqual(await describe(TOKEN,"owner"),{role:"owner",places:[]},"owner invitation identity is role-only");
+  assert.equal(statements.length,0,"owner role display needs no property lookup");
+  const page = readFileSync(new URL("../app/accept/[token]/page.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(page,/InviteDeadV3/,"the accept page must not use company-specific dead-link context");
+});
+
+test("#319 non-ready invitation does not reach the accept callback", async () => {
+  for (const state of ["expired","revoked","used","invalid","locked","timeout"]) {
+    const calls:string[]=[];
+    const data=form({token:TOKEN,mode:"signin",password:"Fixture1234"});
+    // Even if an upstream description regresses and supplies page context, state must be ready.
+    const outcome=await acceptInviteV3Core(data,deps({brandV3:true},calls,{state,kind:"tenant"}));
+    assert.deepEqual(outcome,{kind:"redirect",to:`/accept/${TOKEN}`});
+    assert.deepEqual(calls,["describe"]);
+  }
+});

@@ -135,6 +135,8 @@ test.beforeEach(async()=>{
 });
 test.afterEach(async()=>{await h?.cleanup();});
 test("MGT-170 activation: strict effective transitions, global allowlist, multi-row statement, readiness false",async()=>{
+ // Spec-Change: MGT-170 ships readiness true; override it false here but keep bill 看紀錄 (hub #336) at its shipped state.
+ await setFullBillReadinessForTest(h.db,false,{billAudit:true});
  assert.equal((await h.db.query("SELECT app.j32_mgt170_ready() ready")).rows[0].ready,false);
  await h.fixture(); // explicit active lease with no property override or primary owner
  await global("full_bill_v1",true);
@@ -438,6 +440,7 @@ for(const scenario of ["correct-to-match","correct-away","currency","equal-heads
 }
 
 test("MGT-170 B3: platform activation checks readiness and all allowlisted orgs atomically",async()=>{
+ await setFullBillReadinessForTest(h.db,false);
  await h.fixture();
  await enable("deposit_settlement");
  await org("full_bill_v1",true); // platform remains OFF
@@ -703,6 +706,7 @@ test("MGT-170 r7: deposit flag DELETE and org key removal refused while full bil
  for(const key of ["full_bill_v1","deposit_settlement"])assert.equal((await h.db.query("SELECT app.j32_flag_on($1,$2) enabled",[ORG_ID,key])).rows[0].enabled,true);
 });
 test("MGT-170 r7: INSERT activation cannot evade readiness",async()=>{
+ await setFullBillReadinessForTest(h.db,false);
  await h.fixture();await enable("deposit_settlement");await allCustodians();
  await h.db.query("DELETE FROM platform_settings WHERE key='full_bill_v1'");
  await org("full_bill_v1",true);

@@ -106,6 +106,25 @@ SQL
   done
 } | psql -X "$scratch_url" -v ON_ERROR_STOP=1 -q
 
+# MGT-172: only scoped, service-only join projections; no public or portal execution.
+psql -X "$scratch_url" -v ON_ERROR_STOP=1 -q <<'SQL'
+DO $mgt172$
+DECLARE fn record; signature text;
+BEGIN
+  FOREACH signature IN ARRAY ARRAY['app.mgt172_contact_joined(uuid,uuid)','app.mgt172_unit_qr_joined(uuid,uuid)','app.mgt172_room_invitation_source(uuid,text,uuid)'] LOOP
+    SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
+    IF NOT fn.prosecdef OR NOT coalesce(fn.proconfig @> ARRAY['search_path=pg_catalog, pg_temp'],false)
+      OR NOT has_function_privilege('service_role',fn.oid,'EXECUTE')
+      OR has_function_privilege('anon',fn.oid,'EXECUTE')
+      OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
+      OR EXISTS (SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) acl
+          WHERE acl.grantee=0 AND acl.privilege_type='EXECUTE') THEN
+      RAISE EXCEPTION 'MGT-172 function ACL/config mismatch: %',signature;
+    END IF;
+  END LOOP;
+END $mgt172$;
+SQL
+
 # PR-015 owner gateway ACL/config probe. The general scan below covers public;
 # the two owner readers must retain service-only execution after CREATE OR REPLACE.
 # Also check the unchanged decision function's existing ACL/config and 3s lock timeout.
@@ -922,12 +941,25 @@ BEGIN
   END LOOP;
  END LOOP;
 END $b091_gateways$;
--- J3 step 2 S1: only the read gateway may be called by service_role; all helpers remain private.
+-- J3 step 2 S1 / MGT-170: the named gateways are service_role-only; all underlying helpers remain private.
 DO $j32_full_bill$
 DECLARE signature text; fn record; role_name text; priv text;
 BEGIN
  FOREACH signature IN ARRAY ARRAY[
   'app.j32_registration_append_only()',
+  'app.j32_postlease_offerable(app.j32_electricity_registrations,date)',
+  'app.b011_electricity_link_guard()',
+  'app.j32_registration_current(app.j32_electricity_registrations)',
+  'app.j32_registration_unbilled(app.j32_electricity_registrations)',
+  'app.j32_same_electricity_period(app.j32_electricity_registrations,uuid)',
+  'app.j32_allocation_deducted(uuid,uuid)',
+  'app.j32_postlease_end(uuid,uuid,date)',
+  'app.j32_postlease_rows(uuid,uuid,uuid,integer,integer)',
+  'app.j32_electricity_deducted(uuid,uuid)',
+  'app.j32_deducted_invoice_guard()',
+  'app.j32_deducted_allocations(uuid,uuid,text,uuid,uuid)',
+  'app.j32_move_in_allocation(uuid,uuid,uuid[],boolean)',
+  'app.j32_mgt170_ready()',
   'app.j32_flag_on(uuid,text)',
   'app.j32_full_bill_plan(uuid,uuid,date,date)',
   'app.j32_plan_row(uuid,date,uuid,uuid,text,text,text,text,text,date,date,boolean,date,date,jsonb,numeric,uuid[],boolean,uuid,date,text)',
@@ -938,7 +970,7 @@ BEGIN
    OR fn.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
    OR has_function_privilege('anon',fn.oid,'EXECUTE')
    OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
-   OR has_function_privilege('service_role',fn.oid,'EXECUTE') <> (signature LIKE 'app.j32_full_bill_preview%')
+   OR has_function_privilege('service_role',fn.oid,'EXECUTE') <> (signature LIKE 'app.j32_full_bill_preview%' OR signature LIKE 'app.j32_deducted_allocations%' OR signature LIKE 'app.j32_move_in_allocation%')
    OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a
      WHERE a.grantee=0 AND a.privilege_type='EXECUTE') THEN
    RAISE EXCEPTION 'J3.2 function ACL/config mismatch: %',signature;

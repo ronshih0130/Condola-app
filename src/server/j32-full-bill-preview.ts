@@ -34,7 +34,7 @@ export async function fullBillEnabledForOrg(orgId: string | null | undefined, lo
 
 const AMOUNT = /^(?:0|[1-9][0-9]*)$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
-const STATES: readonly PartState[] = ["ready", "already_issued", "deferred", "pending_confirmation", "not_applicable"];
+const STATES: readonly PartState[] = ["ready", "already_issued", "deferred", "pending_confirmation", "not_applicable", "deducted_from_deposit"];
 const str = (v: unknown) => typeof v === "string" ? v : null;
 /** An amount is a canonical decimal string or a safe non-negative integer; anything else (arrays, floats, huge numbers) is malformed. */
 const amountOf = (v: unknown): string | null | undefined => v === null || v === undefined ? null
