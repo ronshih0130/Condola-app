@@ -6,6 +6,7 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { deliverJoinCode, emailCodeCopy, joinCodeHash, joinCodeMatches, joinCodeMessage, maskedJoinEmail } from "./invite-email-code";
 import { SERVICE_EMAIL, type MailResult } from "../mail";
+import { makeT } from "../../i18n";
 import { lineTenantCopy } from "../../i18n/line-tenant";
 import { inviteJoinPanel } from "./invite-join-panel";
 
@@ -167,10 +168,73 @@ test("PLT-59 OFF or failed flag lookup reaches no account, code table, audit or 
  } finally {if(old===undefined)delete process.env.LINE_PLATFORM_ENABLED;else process.env.LINE_PLATFORM_ENABLED=old;}
 });
 
-test("PLT-59 AC5 dead invitation reuses existing copy without restart or credentials",()=>{
- const html=inviteJoinPanel({lineJoin:true,joinDead:true,company:"公司"},"zh-TW")!;
- assert.ok(html.includes("此加入連結已失效，請向公司的管理員索取新的連結。"));
- assert.doesNotMatch(html,/plt59-restart|name="emailCode"|name="password"/);
+// Spec-Change: 1124b #319 LINE parity
+test("PLT-59 AC5 dead invitation uses generic web copy, no company or action",()=>{
+ for (const locale of ["zh-TW", "en"] as const) {
+  const company = "祕密物業公司";
+  const html = inviteJoinPanel({lineJoin:true,joinDead:true,company},locale)!;
+  assert.equal(html.includes(company), false);
+  assert.ok(html.includes(makeT(locale)("i_portal_invite_invalid")));
+  assert.doesNotMatch(html,/<button\b|plt59-restart|name="emailCode"|name="password"/);
+  const expired = inviteJoinPanel({lineJoin:true,joinExpired:true,company},locale)!;
+  assert.ok(expired.includes(company));
+  assert.match(expired,/plt59-restart/);
+ }
+});
+
+test("PLT-59 AC5 dead bootstrap without org fields performs no client work", async () => {
+ const script = readFileSync("public/line-bootstrap.js", "utf8");
+ await runInNewContext(script + '\nrunLinePortal({lineJoin:true,joinDead:true,persona:"tenant"}, null)', {
+  document: { getElementById() { return null; } },
+  fetch() { throw new Error("dead panel must not fetch"); },
+ });
+});
+
+test("PLT-59 #319 unified dead entry injects the real panel and performs no portal work", async () => {
+ const html = inviteJoinPanel({ lineJoin: true, joinDead: true }, "zh-TW")!;
+ const writes: string[] = [], calls: string[] = [], navigations: string[] = [], contextReads: string[] = [], historyWrites: string[] = [];
+ const panel = { set innerHTML(value: string) { writes.push(value); } };
+ function guardContext<T extends object>(config: T): T {
+  return new Proxy(config, {
+   get(target, key, receiver) {
+    if (key === "orgId" || key === "company") {
+     contextReads.push(key);
+     throw new Error("dead config must not read organization context");
+    }
+    return Reflect.get(target, key, receiver);
+   },
+  });
+ }
+ const initial = { unified: true, liffId: "test-liff", csrf: "test-proof" };
+ const config = guardContext({ ...initial, persona: "tenant", flow: "test-flow", purpose: "invite", lineJoin: true, joinDead: true });
+ const sdk = { init: async () => {}, isLoggedIn: () => true, getIDToken: () => "test-id-token" };
+ const started = await runInNewContext(script + `
+  (async () => {
+   const started = await startUnifiedEntry(initial, async () => sdk);
+   if (!started) return null;
+   // runUnifiedEntry spreads the response config into a new object. Guard that copy too.
+   await runLinePortal(guardContext(started.config), started.sdk);
+   return started;
+  })()
+ `, {
+  initial, sdk, guardContext, URL, URLSearchParams,
+  document: { getElementById: (id: string) => id === "line-panel" ? panel : null },
+  location: { href: "https://example.test/liff?portal=tenant&flow=test-flow", assign: (path: string) => navigations.push(path) },
+  history: { replaceState: (_state: unknown, _title: string, path: string) => historyWrites.push(path) },
+  sessionStorage: { removeItem() {} },
+  fetch: async (path: string, options?: { method?: string }) => {
+   calls.push((options?.method ?? "GET") + " " + path);
+   if (calls.length !== 1 || calls[0] !== "POST /api/line/entry") throw new Error("unexpected request");
+   return { ok: true, json: async () => ({ kind: "portal", config, panel: html }) };
+  },
+ });
+ assert.ok(started);
+ assert.equal(started.config.joinDead, true);
+ assert.deepEqual(writes, [html]);
+ assert.deepEqual(calls, ["POST /api/line/entry"]);
+ assert.deepEqual(navigations, []);
+ assert.deepEqual(historyWrites, []);
+ assert.deepEqual(contextReads, []);
 });
 
 test("PLT-59 AC8 email panel shows G3 only with company, as literal text", async () => {
