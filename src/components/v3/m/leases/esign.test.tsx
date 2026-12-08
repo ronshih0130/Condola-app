@@ -429,7 +429,7 @@ test("MGT-172 frame 4: unavailable without a version lands on the same send-form
   const wizard = readFileSync("src/components/lease-wizard.tsx", "utf8");
   const navigate = wizard.match(/const timer = window\.setTimeout\(\(\) => \{([\s\S]*?)\}, 2_000\);/)?.[1];
   assert.ok(navigate);
-  const push = new Function("wizardSigningOn", "state", "router", navigate.replaceAll("state.leaseHref!", "state.leaseHref"));
+  const push = new Function("signingOn", "state", "router", navigate.replaceAll("state.leaseHref!", "state.leaseHref"));
   for (const signing of [undefined, { state: "unavailable" }, { state: "unavailable", versionId: "version" }, { state: "email" }, { state: "send_failed", versionId: "version" }]) {
     const href = "/m/leases/lease?created=1" + (signing ? `&signing=${signing.state}` : "");
     const paths: string[] = [];
