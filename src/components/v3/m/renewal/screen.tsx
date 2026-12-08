@@ -313,7 +313,7 @@ function Comparison({ ctx }: { ctx: Ctx }) {
       if (!pending) {
         const parties = partyRevisions(view.parties[0]?.revision ?? 0, view.parties.filter(p => p.side === 'owner').map(p => ({ partyKey: p.partyKey, revision: p.revision })));
         const checked = await actionCompareRenewalTerms({ leaseId: view.leaseId, inputs, depositReason, base: { termsRevision: view.termsRevision, noticeRevision: view.noticeRevision, parties } });
-        if (checked.status !== 'ready' || !checked.fingerprint) {
+        if ((checked.status !== 'ready' && checked.status !== 'not_ready') || !checked.fingerprint) {
           if (checked.fields) show(checked.fields);
           else if (checked.deposit) setDeposit(checked.deposit);
           else if (checked.status === 'not_ready' && checked.ruleOwners?.length) ctx.setRuleLower(checked.ruleOwners); // inputs kept; owner card explains

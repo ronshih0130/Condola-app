@@ -125,6 +125,23 @@ BEGIN
 END $mgt172$;
 SQL
 
+# MGT-174-AC2: replacement must preserve the B-005 authenticated-only ACL.
+psql -X "$scratch_url" -v ON_ERROR_STOP=1 -q <<'SQL'
+DO $mgt172_resend$
+DECLARE fn record;
+BEGIN
+  SELECT * INTO STRICT fn FROM pg_proc WHERE oid='app.b005_resend_claim(uuid,uuid,uuid,integer)'::regprocedure;
+  IF NOT fn.prosecdef OR NOT coalesce(fn.proconfig @> ARRAY['search_path=pg_catalog, public, app'],false)
+    OR NOT has_function_privilege('authenticated',fn.oid,'EXECUTE')
+    OR has_function_privilege('anon',fn.oid,'EXECUTE')
+    OR has_function_privilege('service_role',fn.oid,'EXECUTE')
+    OR EXISTS (SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) acl
+        WHERE acl.grantee=0 AND acl.privilege_type='EXECUTE') THEN
+    RAISE EXCEPTION 'MGT-174 resend claim ACL/config mismatch';
+  END IF;
+END $mgt172_resend$;
+SQL
+
 # PR-015 owner gateway ACL/config probe. The general scan below covers public;
 # the two owner readers must retain service-only execution after CREATE OR REPLACE.
 # Also check the unchanged decision function's existing ACL/config and 3s lock timeout.
@@ -987,14 +1004,15 @@ BEGIN
   END LOOP;
  END LOOP;
 END $j32_full_bill$;
--- B-094 RO-RENEW R1 (OWN-36): the two owner-renewal gateways are service-only SECURITY DEFINER with a pinned search_path;
--- the two private helpers are executable by no application role.
+-- B-094 RO-RENEW R1/R2 (OWN-36): the reader and both answer overloads are service-only SECURITY DEFINER with a pinned search_path;
+-- the three private helpers are executable by no application role.
 DO $b094_renewal$
 DECLARE signature text; fn record; role_name text;
 BEGIN
  FOREACH signature IN ARRAY ARRAY[
   'app.b094_owner_renewal_home(uuid,uuid,text,uuid)',
-  'app.b094_owner_renewal_answer(uuid,uuid,text,uuid,uuid,uuid,integer,text)'
+  'app.b094_owner_renewal_answer(uuid,uuid,text,uuid,uuid,uuid,integer,text)',
+  'app.b094_owner_renewal_answer(uuid,uuid,text,uuid,uuid,uuid,integer,integer,text)'
  ] LOOP
   SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
   IF NOT fn.prosecdef OR fn.provolatile<>'v' OR fn.proowner<>'postgres'::regrole
@@ -1007,7 +1025,7 @@ BEGIN
    RAISE EXCEPTION 'B-094 gateway ACL/config mismatch: %',signature;
   END IF;
  END LOOP;
- FOREACH signature IN ARRAY ARRAY['app.b094_renewal_enabled(uuid)','app.b094_renewal_owner(uuid,uuid,text,uuid)'] LOOP
+ FOREACH signature IN ARRAY ARRAY['app.b094_renewal_enabled(uuid)','app.b094_renewal_owner(uuid,uuid,text,uuid)','app.b094_asks_owner(uuid,text,text,text,bigint,text,bigint)'] LOOP
   SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
   IF NOT fn.prosecdef OR fn.proowner<>'postgres'::regrole OR fn.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
    OR EXISTS(SELECT 1 FROM aclexplode(coalesce(fn.proacl,acldefault('f',fn.proowner))) a
