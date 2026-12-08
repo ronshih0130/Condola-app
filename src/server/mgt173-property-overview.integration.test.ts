@@ -107,6 +107,23 @@ test("MGT-173 property facts, joined dates, scoped rejected deliveries and recor
         if(turns.state!=="ready") assert.fail("failure reader unavailable");
         assert.deepEqual(turns.rows.map(r=>[r.invitationId,r.leaseId]),[[failure.invitationId,failure.leaseId]]);
       }
+      // Gemini r2-B: cross-org. Each org's actor asks for the other org's property id.
+      for(const [actor,space] of [[staff,c],[other,a],[other,b]] as const){
+        const turns=await readInviteFailureTurns(actor,space.property);
+        assert.ok(turns.state!=="ready" || turns.rows.length===0, `cross-org failure rows leaked for ${space.property}`);
+        const property=await brandProperty(actor,space.property);
+        assert.notEqual(property.state,"ready");
+        assert.ok(!(await readRoomInviteState(actor,space.id,true))?.length);
+      }
+      // Unfiltered reader stays within the actor's org.
+      const all=await readInviteFailureTurns(staff);
+      assert.equal(all.state,"ready");
+      if(all.state==="ready") assert.ok(!all.rows.some(r=>r.invitationId===failureC.invitationId));
+      // Gemini r2-B: pre-lease (lease_id IS NULL) room invitations never have delivery rows —
+      // the delivery source is keyed by the create-signing lease, so no property can drop them.
+      const nullable=(await query<{is_nullable:string}>(`SELECT is_nullable FROM information_schema.columns
+        WHERE table_schema='app' AND table_name='mgt172_invite_delivery' AND column_name='lease_id'`)).rows[0];
+      assert.equal(nullable?.is_nullable,"NO");
     });
     await t.test("actual renewal reader: candidate only before intent is recorded",async()=>{
       const space=await target(ORG_ID), lease=await historicalLease(ORG_ID,space,30);
