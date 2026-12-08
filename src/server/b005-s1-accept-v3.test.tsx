@@ -313,8 +313,7 @@ function compileInviteReader(file: string, mocks: Record<string, unknown>) {
   return exports;
 }
 
-test("#319 unavailable invite response is state and kind only", async () => {
-  type View = { view: Record<string, unknown>; page: unknown };
+function syntheticInviteReader() {
   const row = {
     kind: "tenant", status: "pending", expires_at: new Date(Date.now()+60_000), unexpired: true,
     email: "fixture@example.invalid", contact_email: null, org_id: "fixture-org", environment: "live",
@@ -327,7 +326,12 @@ test("#319 unavailable invite response is state and kind only", async () => {
     portalShownEmail: () => row.email };
   const auth = compileInviteReader("./auth.ts", { "./db": { withClient: async (work: (c: typeof connection)=>Promise<unknown>) => work(connection) },
     "./portal-invite": portal, "./invite-brand": { inviteBrandV3 }, "./team-invites": { teamInvitesAllowedForOrg: () => true } });
-  const describe = auth.describeInviteForPage as (token: string) => Promise<View>;
+  const describe = auth.describeInviteForPage as typeof import("./auth").describeInviteForPage;
+  return { row, describe };
+}
+
+test("#319 unavailable invite response is state and kind only", async () => {
+  const { row, describe } = syntheticInviteReader();
   for (const kind of ["owner", "tenant"]) {
     row.kind=kind;
     row.status="pending"; row.expires_at=new Date(Date.now()+60_000);
@@ -370,30 +374,50 @@ test("#319 non-ready invitation does not reach the accept callback", async () =>
   }
 });
 
-// Spec-Change: #490 — R10-JOIN-DEAD company sentence removed (CoS 12/07); dead links use the generic web line.
-test("#490 no dead-link state shows the organization name", () => {
+// Spec-Change: #490 — R10-JOIN-DEAD company sentence removed (CoS 12/07); dead links use the generic web line. (review r2: data-level check, invitesOpen both, tag-safe paragraphs)
+test("#490 no dead-link state shows the organization name", async () => {
   const states = readFileSync(new URL("../components/v3/invite/invite-states.tsx", import.meta.url), "utf8");
-  const page = readFileSync(new URL("../app/accept/[token]/page.tsx", import.meta.url), "utf8");
+  const company = `安居物業 & <測試> "'`;
+  const entities: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'" };
+  const htmlText = (html: string) => html.replace(/<[^>]*>/g, "").replace(/&(?:amp|lt|gt|quot|#39);/g, (entity) => entities[entity]);
   for (const locale of ["zh-TW", "en"] as const) {
     const copy = inviteAcceptCopy(locale);
     assert.equal("dead" in copy, false, locale);
     for (const [key, value] of Object.entries(copy)) {
       if (key.startsWith("dead")) assert.doesNotMatch(value, /\{company\}/, `${locale}: ${key}`);
     }
-    // Markup-independent: holds for main's panel and for #489's rewritten dead panel.
-    const html = inviteJoinPanel({ lineJoin: true, joinDead: true, company: "安居物業" }, locale) ?? "";
-    const paragraphs = [...html.matchAll(/<p\b[^>]*>([^<]*)<\/p>/g)].map((m) => m[1]);
+    // The current shell still has a company-bearing header and h1; #489 handles the shell separately.
+    const html = inviteJoinPanel({ lineJoin: true, joinDead: true, company }, locale) ?? "";
+    const paragraphs = [...html.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/g)].map((m) => htmlText(m[1]));
     assert.ok(paragraphs.includes(makeT(locale)("i_portal_invite_invalid")), locale);
-    for (const text of paragraphs) assert.doesNotMatch(text, /安居物業|\{company\}/, locale);
+    for (const text of paragraphs) {
+      assert.ok(!text.includes(company), `${locale}: company in paragraph`);
+      assert.doesNotMatch(text, /\{company\}/, locale);
+    }
   }
   assert.doesNotMatch(states, /InviteDead/);
-  assert.match(page, /if \(invitePage\?\.brandV3 === true\)\s*\{\s*if \(invite\.state === "ready"/);
-  assert.match(page, /invite\.state !== "ready" \? \(\s*<div className="alert bad" data-testid="invite-state">\s*\{stateMessage\}/);
-  assert.match(page, /\) : \(\s*<h1>\{t\("i_accept_title"\)\}<\/h1>\s*\)\}/);
-  assert.match(page, /const stateKey = inviteStateMessageKey\(invite\.kind, invite\.state, invitesOpen\)/);
-  assert.match(page, /const stateMessage = stateKey \? t\(stateKey\) : ""/);
-  for (const state of ["expired", "revoked", "used"]) {
-    assert.equal(inviteStateMessageKey("tenant", state, false), "i_portal_invite_invalid", state);
-    assert.equal(inviteStateMessageKey("owner", state, false), "i_portal_invite_invalid", state);
+  const { row, describe } = syntheticInviteReader();
+  for (const kind of ["owner", "tenant"]) {
+    row.kind = kind;
+    row.status = "pending";
+    row.expires_at = new Date(Date.now() + 60_000);
+    const ready = await describe(TOKEN);
+    assert.equal(ready.view.state, "ready", kind);
+    assert.equal(ready.page?.firm, row.firm, kind);
+    for (const [status, state] of [["pending", "expired"], ["revoked", "revoked"], ["accepted", "used"]]) {
+      row.status = status;
+      row.expires_at = new Date(Date.now() + (state === "expired" ? -60_000 : 60_000));
+      const label = `${kind}/${state}`;
+      const result = await describe(TOKEN);
+      assert.equal(result.view.state, state, label);
+      assert.equal(result.view.kind, kind, label);
+      assert.equal(result.page, null, label);
+      const json = JSON.stringify(result);
+      assert.ok(!json.includes(row.firm), `${label}: firm in result`);
+      assert.ok(!json.includes(row.inviter), `${label}: inviter in result`);
+      for (const invitesOpen of [false, true]) {
+        assert.equal(inviteStateMessageKey(kind, state, invitesOpen), "i_portal_invite_invalid", `${label}/invitesOpen=${invitesOpen}`);
+      }
+    }
   }
 });
