@@ -5,6 +5,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { acceptInvite, describeInvite } from "./auth";
 import { query } from "./db";
+import { readConsent, consentCoversCurrent } from "./consent";
+import { resolveEntryLocation } from "./consent-gate";
+import { TERMS_VERSION, PRIVACY_VERSION } from "./legal-versions";
 import { ORG_ID, USERS } from "./ids";
 import { issuePortalInvite } from "./portal-invite";
 import { resetAndSeed } from "./seed";
@@ -60,6 +63,12 @@ test("PLT-56-AC6 a ticked consent on the 3.0 Email join is recorded once, for th
     `SELECT count(*)::text AS n FROM public.consents WHERE user_id = $1 AND source = 'portal'`, [user])).rows[0].n);
   assert.equal(await total(), before + 1, "B005S1-RED: portal consent not recorded");
   assert.equal(mine, 1, "B005S1-RED: portal consent not recorded for the accepting account");
+  const record = await readConsent(user);
+  assert.equal(record?.source, "portal");
+  assert.equal(record?.terms_version, TERMS_VERSION);
+  assert.equal(record?.privacy_version, PRIVACY_VERSION);
+  assert.equal(consentCoversCurrent(record), true);
+  assert.equal(await resolveEntryLocation("/t", { userId: user, kind: "tenant" }), "/t");
 });
 
 test("S1-R03 「登入並加入」 never creates an account: no login → same `auth` answer, invitation stays pending, no user row", async () => {

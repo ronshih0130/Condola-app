@@ -37,9 +37,9 @@ function stripLineRedirectParams(url) {
 function entryLoginRedirect(config, restored) {
  const clean = stripLineRedirectParams(new URL(restored.href));
  for (const key of [...clean.searchParams.keys()]) {
-  if (!["portal", "org", "next", "flow", "mode"].includes(key)) clean.searchParams.delete(key);
+  if (!["portal", "org", "next", "flow", "mode", "handoff"].includes(key)) clean.searchParams.delete(key);
  }
- if (config.alias && !clean.searchParams.has("portal")) clean.searchParams.set("portal", config.alias);
+ if (config.alias) { clean.searchParams.delete("handoff"); if (!clean.searchParams.has("portal")) clean.searchParams.set("portal", config.alias); }
  return location.origin + "/liff" + clean.search;
 }
 function claimLineRetry() {
@@ -62,13 +62,59 @@ class LineSdkStartupError extends Error {}
 async function runUnifiedEntry(config, sdk) {
  try { await sdk.init({ liffId: config.liffId }); }
  catch { throw new LineSdkStartupError(); }
- if (config.externalStaff) {
+ const restored = new URL(location.href);
+ if (config.externalStaff && !restored.searchParams.has("handoff")) {
   if (sdk.isInClient()) sdk.openWindow({ url: location.origin + "/m", external: true });
   else location.assign("/m");
   return null;
  }
- const restored = new URL(location.href);
  if (restored.searchParams.has("liff.state")) return failUnifiedEntry(config);
+ if (restored.searchParams.has("handoff")) {
+  const code = restored.searchParams.get("handoff");
+  const app = stripLineRedirectParams(new URL(restored.href));
+  if (config.alias || app.searchParams.getAll("handoff").length !== 1 || [...app.searchParams.keys()].some(key => key !== "handoff") || !/^[A-Za-z0-9_-]{43}$/.test(code || "")) {
+   history.replaceState(null, "", "/liff");
+   return failUnifiedEntry(config);
+  }
+  if (!sdk.isLoggedIn()) { sdk.login({ redirectUri: entryLoginRedirect(config, restored) }); return null; }
+  let csrf = config.recoveredProof ? "" : config.csrf;
+  async function redeem(restart = false) {
+   const response = await fetch("/api/line/handoff/redeem", { method: "POST", credentials: "same-origin", cache: "no-store",
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code, csrf, idToken: sdk.getIDToken() || "", ...(restart ? { restart: "true" } : {}) }) });
+   history.replaceState(null, "", "/liff");
+   if (!response.ok) {
+    const error = response.status === 401 ? (await response.json().catch(() => null))?.error : null;
+    if (error === "invalid_line_token" && claimLineRetry()) {
+     sdk.logout(); sdk.login({ redirectUri: entryLoginRedirect(config, restored) }); return;
+    }
+    failUnifiedEntry(config); return;
+   }
+   const result = await response.json();
+   clearLineRetry();
+   if (result.kind === "flow" && /^[\w-]{43}$/.test(result.flow)) {
+    location.assign("/liff?" + new URLSearchParams({ portal: "tenant", flow: result.flow }));
+    return;
+   }
+   if (result.kind === "home" && new RegExp("^" + uuid + "$", "i").test(result.orgId)) {
+    location.assign("/liff?" + new URLSearchParams({ portal: "tenant", org: result.orgId }));
+    return;
+   }
+   const panel = document.getElementById("line-panel");
+   if (!panel || !["expired", "dead"].includes(result.kind) || typeof result.panel !== "string" || /<script\b/i.test(result.panel)) { failUnifiedEntry(config); return; }
+   panel.innerHTML = result.panel;
+   csrf = result.csrf;
+   const button = document.getElementById("plt59-restart");
+   if (button) {
+    button.disabled = !result.restartAllowed;
+    if (result.restartAllowed) button.onclick = async () => {
+     button.disabled = true;
+     try { await redeem(true); } catch { failUnifiedEntry(config); }
+    };
+   }
+  }
+  try { await redeem(); } catch { history.replaceState(null, "", "/liff"); return failUnifiedEntry(config); }
+  return null;
+ }
  if (!sdk.isLoggedIn() && !restored.searchParams.has("flow") && restored.searchParams.get("mode") !== "manage") {
   sdk.login({ redirectUri: entryLoginRedirect(config, restored) });
   return null;
@@ -129,7 +175,7 @@ async function runUnifiedEntry(config, sdk) {
 }
 function cleanLineAppQuery() {
  const url = stripLineRedirectParams(new URL(location.href));
- for (const key of ["portal", "org", "next", "flow", "mode"]) url.searchParams.delete(key);
+ for (const key of ["portal", "org", "next", "flow", "mode", "handoff"]) url.searchParams.delete(key);
  history.replaceState(null, "", url.pathname + url.search + url.hash);
 }
 function unifiedRedirect(config) {
@@ -252,10 +298,11 @@ async function runLinePortal(config, sdk) {
         form.onsubmit = event => {
           event.preventDefault();
           return once(async () => {
-            if (!form.elements.consent.checked) return;
+            if (!form.elements.consent.checked || (config.lineJoin && config.joinWithoutCredentials && !form.elements.portalConsent?.checked)) return;
             const result = await post(config.purpose === "invite" ? "/api/line/invites/accept" : "/api/line/bind", {
               flow: config.flow, password: form.elements.password?.value,
               secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1",
+              ...(config.lineJoin && config.joinWithoutCredentials ? { portalConsent: "true" } : {}),
             });
             if (form.elements.password) form.elements.password.value = "";
             if (form.elements.secondFactor) form.elements.secondFactor.value = "";
@@ -268,8 +315,9 @@ async function runLinePortal(config, sdk) {
           if (config.purpose === "invite" && config.joinWithoutCredentials) {
             // R38-LINE-NEW / hub #324: tapping join is never consent.
             const consent = form.elements.consent;
-            const syncConsent = () => { submit.disabled = !consent.checked; };
+            const syncConsent = () => { submit.disabled = !consent.checked || (config.lineJoin && !form.elements.portalConsent?.checked); };
             consent.onchange = syncConsent;
+            if (form.elements.portalConsent) form.elements.portalConsent.onchange = syncConsent;
             syncConsent();
           } else submit.disabled = false;
         }
@@ -307,7 +355,7 @@ async function runLinePortal(config, sdk) {
         form.onsubmit = event => {
           event.preventDefault();
           return once(async () => {
-            if (!form.elements.consent.checked) return;
+            if (!form.elements.consent.checked || (config.lineJoin && config.joinWithoutCredentials && !form.elements.portalConsent?.checked)) return;
             if (!liff.isLoggedIn()) {
               liff.login({ redirectUri: config.unified ? unifiedRedirect(config) : `${location.origin}${location.pathname}?org=${encodeURIComponent(config.orgId)}&mode=manage` });
               return;
@@ -321,6 +369,7 @@ async function runLinePortal(config, sdk) {
             const result = await post(config.purpose === "invite" ? "/api/line/invites/accept" : "/api/line/bind", {
               flow: handle, idToken: liff.getIDToken(), password: form.elements.password?.value,
               secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1",
+              ...(config.lineJoin && config.joinWithoutCredentials ? { portalConsent: "true" } : {}),
             });
             if (form.elements.password) form.elements.password.value = "";
             if (form.elements.secondFactor) form.elements.secondFactor.value = "";
@@ -329,7 +378,14 @@ async function runLinePortal(config, sdk) {
           });
         };
         const submit = document.getElementById("line-submit");
-        if (submit) submit.disabled = false;
+        if (submit) {
+          if (config.lineJoin && config.joinWithoutCredentials) {
+            const syncConsent = () => { submit.disabled = !form.elements.consent.checked || !form.elements.portalConsent?.checked; };
+            form.elements.consent.onchange = syncConsent;
+            if (form.elements.portalConsent) form.elements.portalConsent.onchange = syncConsent;
+            syncConsent();
+          } else submit.disabled = false;
+        }
         return;
       }
       let flow = config.flow;
@@ -477,7 +533,7 @@ function runInviteEmailCode(config) {
  const node = id => document.getElementById(id);
  const form = node("line-confirm"), submit = node("line-submit"), send = node("plt59-send");
  function sync() {
-  if (submit) submit.disabled = busy || !form.elements.consent.checked || !/^\d{6}$/.test(form.elements.emailCode.value)
+  if (submit) submit.disabled = busy || !form.elements.consent.checked || !form.elements.portalConsent?.checked || !/^\d{6}$/.test(form.elements.emailCode.value)
    || !!form.elements.secondFactor && !/^\d{6}$/.test(form.elements.secondFactor.value);
   if (send) {
    const seconds = Math.max(0, Math.ceil(((config.emailCode?.resendAt || 0) - Date.now()) / 1000));
@@ -519,12 +575,12 @@ function runInviteEmailCode(config) {
  const restart = node("plt59-restart");
  if (restart) restart.onclick = () => work(async () => { const result = await post({ emailAction: "restart" }); startOAuth(result.flow); });
  if (form) {
-  form.elements.consent.onchange = sync; form.elements.emailCode.oninput = sync;
+  form.elements.consent.onchange = sync; form.elements.portalConsent.onchange = sync; form.elements.emailCode.oninput = sync;
   if (form.elements.secondFactor) form.elements.secondFactor.oninput = sync;
   form.onsubmit = event => {
    event.preventDefault(); sync(); if (submit.disabled) return;
    return work(async () => {
-    const result = await post({ emailCode: form.elements.emailCode.value, secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1" });
+    const result = await post({ emailCode: form.elements.emailCode.value, secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1", portalConsent: "true" });
     form.elements.emailCode.value = ""; if (form.elements.secondFactor) form.elements.secondFactor.value = "";
     if (!lineLandingAllowed("tenant", result.next)) throw new Error("line_unavailable");
     if (!(await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) throw new Error("line_unavailable");

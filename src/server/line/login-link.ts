@@ -1,6 +1,7 @@
 import { acceptInviteEmailCode, emailCodeViewOn } from "./invite-email-code";
 import { joinCompanyOn, inviteFlowSeconds, inviteJoinBranchOn, lineJoinEnabledOn, mintedWizardJoinOn, type JoinAccount, type JoinView } from "./invite-join";
-import { portalTenantPartyAllowedOn } from "../portal-tenant-gate";
+import { portalTenantPartyAllowedOn, roomInviteTargetSql, roomInviteTargetAllowedOn } from "../portal-tenant-gate";
+import { lineHandoffBrandOn, mintLiffHandoffOn } from "./invite-handoff";
 import { buildLiffFlowPath, type LiffMode } from "./liff-url";
 import { lineAuthorizationUrl } from "./oauth-authorize";
 import { brandV2Enabled } from "../brand-v2";
@@ -13,7 +14,7 @@ import { withClient } from "../db";
 import { requireEffectivePerm } from "../b017-custom-role-governance";
 import { FlowError } from "../errors";
 import { createSessionOn, normalizeEmail, provisionAcceptedLogin, type RequestMeta } from "../auth";
-import { consentCoversCurrent, type StoredConsent } from "../consent";
+import { appendConsentOn, buildStoredConsent, consentCoversCurrent, writeConsentSql, type StoredConsent } from "../consent";
 import { hashInviteToken, lockPortalContact, mintedLoginEmail, portalShownEmail } from "../portal-invite";
 import { lockActive } from "../lockout";
 import { passwordAcceptable } from "../password";
@@ -119,10 +120,17 @@ export async function admit(c: Client, scope: string, limit = 30) {
   WHERE b033_line_limits.reset_at<=now() OR b033_line_limits.attempts<$2 RETURNING attempts`, [lineHash(scope), limit]);
  if (!r.rows[0]) rejectLine(429, "rate_limited");
 }
-export async function createLineFlow(input: { purpose: Exclude<LineFlow["kind"], "esign_identity">; inviteToken?: string; orgId?: string; contactId?: string;
- persona?: LinePersona; returnPath?: string; sessionToken?: string; jobToken?: string; vendorMatch?: string }, proof: BrowserProof, entry?: { identityId?: string; showSwitch?: boolean }) {
+type CreateLineFlowInput = { purpose: Exclude<LineFlow["kind"], "esign_identity">; inviteToken?: string; orgId?: string; contactId?: string;
+ persona?: LinePersona; returnPath?: string; sessionToken?: string; jobToken?: string; vendorMatch?: string; handoff?: string };
+type FlowEntry = { identityId?: string; showSwitch?: boolean };
+type CreatedLineFlow = { handoffUrl?: string; joinRecovery: boolean; cookieMaxAge?: number; mode: LiffMode; flow: string; expiresAt: string; persona: LinePersona; liffId: string | null };
+export async function createLineFlow(input: CreateLineFlowInput, proof: BrowserProof, entry?: FlowEntry) {
  if (!["login", "bind", "invite", "unlink"].includes(input.purpose)) rejectLine(404, "not_found");
- return lineTransaction(async c => {
+ return lineTransaction(c => createLineFlowOn(c, input, proof, entry));
+}
+/** Shared transaction body; the pinned invite hash is server-only, never an HTTP field. */
+export async function createLineFlowOn(c: Client, input: CreateLineFlowInput, proof: BrowserProof, entry?: FlowEntry, pinnedInvite?: { id: string; hash: string; orgId: string }): Promise<CreatedLineFlow> {
+  if (!["login", "bind", "invite", "unlink"].includes(input.purpose)) rejectLine(404, "not_found");
   if (!readLineConfig().platformEnabled) rejectLine(404, "not_found");
   let org = input.orgId, contact = input.contactId ?? null, persona = input.persona, invitation: Invite | undefined;
   let job: Awaited<ReturnType<typeof vendorScopeOn>> | undefined;
@@ -137,8 +145,9 @@ export async function createLineFlow(input: { purpose: Exclude<LineFlow["kind"],
    job = await vendorScopeOn(c, hashVendorToken(input.jobToken), org);
   }
   if (input.purpose === "invite") {
-   const hash = hashInviteToken(input.inviteToken ?? "");
+   const hash = pinnedInvite?.hash ?? hashInviteToken(input.inviteToken ?? "");
    invitation = (await c.query<Invite>("SELECT * FROM invitations WHERE code_hash=$1", [hash])).rows[0];
+   if (pinnedInvite && (invitation?.id !== pinnedInvite.id || invitation.org_id !== pinnedInvite.orgId)) rejectLine(404, "not_found");
    if (!invitation || !["tenant", "owner"].includes(invitation.kind)) rejectLine(404, "not_found");
    org = invitation.org_id; contact = invitation.contact_id; persona = invitation.kind;
   }
@@ -150,7 +159,7 @@ export async function createLineFlow(input: { purpose: Exclude<LineFlow["kind"],
   }
   if (invitation) {
    invitation = await inviteOn(c, invitation.id, invitation.code_hash);
-   if (invitation.kind === "tenant" && !await portalTenantPartyAllowedOn(c, invitation.org_id, invitation.lease_id, invitation.contact_id, true))
+   if (invitation.kind === "tenant" && !await portalTenantPartyAllowedOn(c, invitation.org_id, invitation.lease_id, invitation.contact_id, true, undefined, invitation.id))
     rejectLine(404, "not_found");
   }
   let user: string | null = null;
@@ -163,10 +172,11 @@ export async function createLineFlow(input: { purpose: Exclude<LineFlow["kind"],
   // A login hint carries no authority over a contact. The verified identity selects owned links later.
   if (input.purpose === "login") contact = null;
   const next = input.vendorMatch === "true" ? "/v/link" : returnPath(persona, input.returnPath);
+  const joinEnabled = input.purpose === "invite" && persona === "tenant" && await lineJoinEnabledOn(c, org);
+  const handoffEnabled = input.handoff === "true" && !!invitation && joinEnabled && ch.mode === "unified" && !!ch.liff_id && await lineHandoffBrandOn(c, org);
   await admit(c, `create-org:${org}`, 100);
   await admit(c, `create:${org}:${proof.browser}`, 20);
   const flow = randomProof();
-  const joinEnabled = input.purpose === "invite" && persona === "tenant" && await lineJoinEnabledOn(c, org);
   const ttl = inviteFlowSeconds(input.purpose, persona, joinEnabled);
   const result = await c.query<{ id: string; expires_at: Date }>(`INSERT INTO app.b033_line_flows(flow_hash,kind,line_channel_id,persona,
    state_hash,nonce_hash,expires_at,org_id,contact_id,invitation_id,invitation_hash,user_id,browser_hash,csrf_hash,return_path)
@@ -180,8 +190,11 @@ export async function createLineFlow(input: { purpose: Exclude<LineFlow["kind"],
    [result.rows[0].id, job.job_id, hashVendorToken(input.jobToken!)]);
   if (ch.mode === "unified") await c.query("UPDATE app.b033_line_flows SET entry_unified=true,entry_identity_id=$2,entry_show_switch=$3 WHERE id=$1",
    [result.rows[0].id, entry?.identityId ?? null, entry?.showSwitch === true]);
-  return { joinRecovery: joinEnabled, ...(joinEnabled ? { cookieMaxAge: ttl } : {}), mode: ch.mode, flow, expiresAt: result.rows[0].expires_at.toISOString(), persona, liffId: ch.liff_id };
- });
+  let handoffUrl: string | undefined;
+  if (handoffEnabled && invitation && ch.liff_id) {
+   handoffUrl = await mintLiffHandoffOn(c, { orgId: org, invitationId: invitation.id, flowId: result.rows[0].id, liffId: ch.liff_id });
+  }
+  return { ...(handoffUrl ? { handoffUrl } : {}), joinRecovery: joinEnabled, ...(joinEnabled ? { cookieMaxAge: ttl } : {}), mode: ch.mode, flow, expiresAt: result.rows[0].expires_at.toISOString(), persona, liffId: ch.liff_id };
 }
 export async function admitFlow(handle: string, proof: BrowserProof) {
  return lineTransaction(async c => {
@@ -193,7 +206,7 @@ export async function admitFlow(handle: string, proof: BrowserProof) {
    const invited = (await c.query<{ lease_id: string | null }>(
     "SELECT lease_id FROM invitations WHERE id=$1 AND code_hash=$2 AND org_id=$3 AND contact_id=$4 AND kind='tenant'",
     [f.invitation_id, f.invitation_hash, f.org_id, f.contact_id])).rows[0];
-   if (!f.contact_id || !await portalTenantPartyAllowedOn(c, f.org_id, invited?.lease_id, f.contact_id)) rejectLine(404, "not_found");
+   if (!f.contact_id || !await portalTenantPartyAllowedOn(c, f.org_id, invited?.lease_id, f.contact_id, false, undefined, invited ? f.invitation_id : undefined)) rejectLine(404, "not_found");
   }
   await admit(c, `exchange:${f.org_id}:${proof.browser}`);
   if (f.invitation_hash) await admit(c, `invite:${f.invitation_hash}`, 5);
@@ -397,7 +410,7 @@ export async function exchangeLineSession(handle: string, proof: BrowserProof, i
   return result;
  });
 }
-export async function acceptLineLink(input: AuthInput & { flow: string; idToken?: string; emailCode?: string; consentTextKey?: string; orgId?: string; contactId?: string },
+export async function acceptLineLink(input: AuthInput & { flow: string; idToken?: string; emailCode?: string; consentTextKey?: string; portalConsent?: string; orgId?: string; contactId?: string },
  proof: BrowserProof, resolve: SecretResolver, meta: RequestMeta, purpose: "invite" | "bind") {
  if (purpose === "invite") {
   const emailJoin = await acceptInviteEmailCode(input, proof, resolve, meta);
@@ -419,7 +432,7 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
   if (input.orgId && input.orgId !== f.org_id || input.contactId && input.contactId !== f.contact_id) rejectLine(404, "not_found");
   if (input.consentTextKey !== "line.binding.v1") rejectLine(403, "consent_required");
   if (purpose === "invite" && f.persona === "tenant"
-      && (!f.contact_id || !await portalTenantPartyAllowedOn(c, f.org_id, invitation?.lease_id, f.contact_id))) rejectLine(404, "not_found");
+      && (!f.contact_id || !await portalTenantPartyAllowedOn(c, f.org_id, invitation?.lease_id, f.contact_id, false, undefined, invitation?.id))) rejectLine(404, "not_found");
   if (input.idToken) await verifyFlowOn(c, f, input.idToken, resolve);
   if (!f.verified_hash) rejectLine(401, "invalid_line_token");
   let joinedWithoutCredentials = false;
@@ -435,7 +448,9 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
     AND CASE $3 WHEN 'tenant' THEN c.is_tenant WHEN 'owner' THEN c.is_owner ELSE false END FOR UPDATE OF c`, [f.org_id, f.contact_id, f.persona])).rows[0];
    if (!contact) rejectLine(404, "not_found");
    // #324 rechecks after existing contact/invitation/flow locks and pins the party/flag for the write.
-   if (f.persona === "tenant" && (!f.contact_id || !await portalTenantPartyAllowedOn(c, f.org_id, invitation!.lease_id, f.contact_id, true))) rejectLine(404, "not_found");
+   if (f.persona === "tenant" && (!f.contact_id || !(invitation!.lease_id
+     ? await portalTenantPartyAllowedOn(c, f.org_id, invitation!.lease_id, f.contact_id, true)
+     : await roomInviteTargetAllowedOn(c,f.org_id,invitation!.id,f.contact_id,true)))) rejectLine(404, "not_found");
    const joinEnabled = f.persona === "tenant" && await lineJoinEnabledOn(c, f.org_id);
    // PLT-59 AC8 (Design hub 09f2c220): only with the join flag ON do these refusals name the company; OFF keeps PR 1's account_mismatch.
    const refuseToCompany = async () => joinEnabled ? rejectLine(409, "contact_company", await joinCompanyOn(c, f.org_id)) : rejectLine(409, "account_mismatch");
@@ -452,7 +467,7 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
     if (!target || input.email && normalizeEmail(input.email) !== target) rejectLine(409, "account_mismatch");
     if (mintedLoginEmail(target)) await refuseToCompany();
     const account = (await c.query<Account & JoinAccount>(joinEnabled
-     ? "SELECT id,email,email_confirmed_at,encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at FROM auth.users WHERE lower(email)=lower($1) FOR UPDATE"
+     ? `SELECT id,email,email_confirmed_at,encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at FROM auth.users WHERE lower(${pinnedEmail ? "btrim(email)" : "email"})=lower($1) FOR UPDATE`
      : "SELECT id,email,email_confirmed_at FROM auth.users WHERE lower(email)=lower($1) FOR UPDATE", [target])).rows[0];
     const branch = joinEnabled ? await inviteJoinBranchOn(c, f, contact.user_id, account, pinnedEmail) : "existing";
     joinedWithoutCredentials = branch !== "existing";
@@ -477,6 +492,9 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
    }
   }
   if (!userId) rejectLine(401, "reauth_required");
+  // Same locked branch predicate as inviteJoinViewOn's joinWithoutCredentials card.
+  // Preserve existing refusals first; any tentative account/contact writes roll back on rejection.
+  if (joinedWithoutCredentials && input.portalConsent !== "true") rejectLine(403, "consent_required");
   return finishInviteLinkOn(c, f, userId, invitation, input.consentTextKey, meta, input.sessionToken, joinedWithoutCredentials);
  });
 }
@@ -487,6 +505,12 @@ export async function finishInviteLinkOn(c: Client, f: LineFlow, userId: string,
   if (invitation) {
    await c.query("UPDATE invitations SET status='accepted',accepted_by=$2,accepted_at=now() WHERE id=$1", [invitation.id, userId]);
    await c.query("DELETE FROM portal_invite_secrets WHERE invitation_id=$1", [invitation.id]);
+  }
+  if (joinedWithoutCredentials) {
+   // Both flagged LINE acceptance branches already required explicit portal consent.
+   const record = buildStoredConsent("portal");
+   await appendConsentOn(c, userId, record);
+   await writeConsentSql(userId, record, c);
   }
   await auditOn(c, f, userId, "line_link", linkId);
   const identity = (await c.query("SELECT login_identity_id FROM line_account_links WHERE id=$1", [linkId])).rows[0].login_identity_id;
@@ -517,7 +541,7 @@ export async function inviteJoinViewOn(c: Client, handle: string, proof: Browser
   || invitation.contact_id !== f.contact_id || invitation.kind !== f.persona) rejectLine(404, "not_found");
  const contact = (await c.query(`SELECT c.*,u.email AS login_email FROM contacts c LEFT JOIN auth.users u ON u.id=c.user_id
   WHERE c.org_id=$1 AND c.id=$2 AND c.archived_at IS NULL AND c.is_tenant FOR UPDATE OF c`, [f.org_id, f.contact_id])).rows[0];
- if (!contact || !await portalTenantPartyAllowedOn(c, f.org_id, invitation.lease_id, f.contact_id!, true)) rejectLine(404, "not_found");
+ if (!contact || !await portalTenantPartyAllowedOn(c, f.org_id, invitation.lease_id, f.contact_id!, true, undefined, invitation.id)) rejectLine(404, "not_found");
  if (mintedLoginEmail(contact.login_email ?? "")) {
   if (!await mintedWizardJoinOn(c, f, contact.user_id, contact.login_email)) return { lineJoin: true, joinContactCompany: true };
   const place = await inviteJoinPlaceOn(c, f, invitation.lease_id);
@@ -538,6 +562,14 @@ export async function inviteJoinViewOn(c: Client, handle: string, proof: Browser
 }
 
 export async function inviteJoinPlaceOn(c: Client, f: LineFlow, leaseId: string | null) {
+ if (!leaseId) return (await c.query(`SELECT concat_ws(' ',p.name,u.label,r.label) AS label
+   FROM invitations i JOIN units u ON u.org_id=i.org_id
+   JOIN properties p ON p.id=u.property_id AND p.org_id=u.org_id
+   LEFT JOIN rooms r ON r.id=i.target_room_id AND r.org_id=u.org_id AND r.unit_id=u.id
+   WHERE i.org_id=$1 AND i.id=$2 AND i.contact_id=$3 AND i.kind='tenant'
+     AND (u.id=i.target_unit_id OR r.id IS NOT NULL) AND ${roomInviteTargetSql("i")}`,
+   [f.org_id,f.invitation_id,f.contact_id])).rows[0]?.label;
+
  return (await c.query(`SELECT concat_ws(' ',p.name,u.label,r.label) AS label FROM leases l
   JOIN units u ON u.id=l.unit_id AND u.org_id=l.org_id JOIN properties p ON p.id=u.property_id AND p.org_id=l.org_id
   LEFT JOIN rooms r ON r.id=l.target_room_id AND r.org_id=l.org_id WHERE l.org_id=$1 AND l.id=$2`, [f.org_id, leaseId])).rows[0]?.label;
@@ -673,7 +705,7 @@ export async function restartInviteJoin(handle: string, proof: BrowserProof) {
   const invitation = await inviteOn(c, peek.invitation_id, peek.invitation_hash);
   const f = await flowOn(c, handle, proof, true, true);
   if (f.consumed_at || f.expires_at.getTime() > Date.now() || invitation.org_id !== f.org_id || invitation.contact_id !== f.contact_id
-   || !await portalTenantPartyAllowedOn(c, f.org_id, invitation.lease_id, f.contact_id!, true)) rejectLine(404, "not_found");
+   || !await portalTenantPartyAllowedOn(c, f.org_id, invitation.lease_id, f.contact_id!, true, undefined, invitation.id)) rejectLine(404, "not_found");
   await admit(c, `restart:${f.org_id}:${proof.browser}`, 10);
   const next = randomProof();
   await c.query(`INSERT INTO app.b033_line_flows(flow_hash,kind,line_channel_id,persona,state_hash,nonce_hash,

@@ -7,25 +7,28 @@ import { useRovingRadio } from "./roving";
 
 /** §4 Field. Label above (--fs-small 500), the approved 「（必填）」/「（選填）」 as plain text after it; 44px input with
  * 16px text (no iOS zoom), 1.5px --c-border-strong, --r-md; help below. An error sets aria-invalid, turns the border
- * --c-danger and replaces the help with the error sentence (i-alert), linked by aria-describedby. There is no disabled
- * field: a field that cannot change is ReadOnlyField (plain text). */
+ * --c-danger and replaces the help with the error sentence (i-alert), linked by aria-describedby. Normally a field
+ * that cannot change is ReadOnlyField (plain text); locked preserves native controls for an in-progress form retry. */
 type InputProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, "id" | "className" | "aria-invalid" | "aria-describedby" | "disabled" | "readOnly">;
 type AreaProps = Omit<React.TextareaHTMLAttributes<HTMLTextAreaElement>, "id" | "className" | "aria-invalid" | "aria-describedby" | "disabled" | "readOnly">;
+type SelectProps = Omit<React.SelectHTMLAttributes<HTMLSelectElement>, "id" | "className" | "aria-invalid" | "aria-describedby" | "disabled">;
 
 export function fieldIds(id: string) {
   return { help: `${id}-help`, error: `${id}-error`, label: `${id}-label` };
 }
 
-export function Field({ id, label, mark, help, error, multiline, input, area }: {
+export function Field({ id, label, mark, help, error, multiline, input, area, select, locked }: {
   id: string; label: React.ReactNode; mark?: React.ReactNode; help?: React.ReactNode; error?: React.ReactNode;
-  multiline?: boolean; input?: InputProps; area?: AreaProps;
+  multiline?: boolean; input?: InputProps; area?: AreaProps; select?: SelectProps;
+  /** MGT-143-AC3: keep the same controls, but prevent editing a durable retry attempt. */
+  locked?: boolean;
 }) {
   const ids = fieldIds(id);
   const describedBy = error ? ids.error : help ? ids.help : undefined;
-  const shared = { id, className: "v3k-input", "aria-invalid": error ? true : undefined, "aria-describedby": describedBy } as const;
+  const shared = { id, className: "v3k-input", "aria-invalid": error ? true : undefined, "aria-describedby": describedBy, disabled: locked || undefined } as const;
   return <div className="v3k v3k-field" data-kit-field={id}>
     <label className="v3k-field-label" htmlFor={id} id={ids.label}>{label}{mark ? <span className="v3k-field-mark">{mark}</span> : null}</label>
-    {multiline ? <textarea {...area} {...shared} /> : <input {...input} {...shared} />}
+    {select ? <select {...select} {...shared} /> : multiline ? <textarea {...area} {...shared} /> : <input {...input} {...shared} />}
     {error ? <p className="v3k-field-error" id={ids.error}><KitIcon name="i-alert" />{error}</p>
       : help ? <p className="v3k-field-help" id={ids.help}>{help}</p> : null}
   </div>;

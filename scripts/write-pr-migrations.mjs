@@ -14,7 +14,7 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
-  "supabase/migrations/20261217090000_b094_owner_renewal_r2.sql": {
+  "supabase/migrations/20261219090000_b094_owner_renewal_r2.sql": {
     addOnly: false,
     reason: "B-094 RO-RENEW R2 / OWN-36-AC1 lower-rent question (Design hub #350): replaces existing functions (b094_renewal_enabled, b071_snapshot, b071_save_renewal_terms, b094_owner_renewal_home, the 8-argument b094_owner_renewal_answer kept as a compatibility wrapper) and adds b094_asks_owner and a 9-argument service-only answer gateway (search_path pg_catalog, pg_temp; no anon or authenticated EXECUTE). No table, data or flag change; no outbound.",
   },
@@ -46,9 +46,17 @@ const added = {
     addOnly: true,
     reason: "J3 step 2 S1 / MGT-169-AC6 amended: seed full_bill_v1 OFF, add private append-only RLS electricity registration snapshots and private SQL planner helpers, plus service-only read-only preview gateway. No existing object, grant, policy or data changes; no activation or outbound.",
   },
+  "supabase/migrations/20261218090000_plt59_liff_handoff.sql": {
+    addOnly: false,
+    reason: "PLT-59 fix 2: additive private handoff history, composite invitation FK support and explicit RLS/privileges. No data rewrite, functions, RPC, flag activation or outbound.",
+  },
   "supabase/migrations/20261214090000_plt59_email_code.sql": {
     addOnly: false,
     reason: "PLT-59 PR 2 AC1-AC6: private hash-only challenge/send history table, new constraints and explicit service-only privileges with RLS. No new functions, RPC, backfill, flag activation or production send bypass.",
+  },
+  "supabase/migrations/20261217090000_mgt172_room_invite.sql": {
+    addOnly: false,
+    reason: "MGT-172 AC2/AC5/AC7/AC10: additive invitation room/unit FKs and exactly-one target CHECK (validates existing tenant rows); preserves the existing invitation RLS and pending index. Default-OFF room_invite_v1 registration. Two private service-only receipt/delivery tables with forced RLS, three scoped SECURITY DEFINER read helpers with pinned search_path and service_role-only EXECUTE. No data rewrite, outbound activation or existing ACL expansion.",
   },
   "supabase/migrations/20261213090000_plt59_line_join.sql": {
     addOnly: true,

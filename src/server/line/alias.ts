@@ -21,6 +21,7 @@ export function createLegacyLiffAlias(persona: LinePersona, deps: { admission?: 
   const admission = await (deps.unified ?? unifiedEntryAdmission)().catch(() => null);
   if (!admission) return old(request);
   const url = new URL(request.url);
+  if (url.searchParams.has("handoff")) throw new LineError(400, "invalid_request");
   // Resolve only the historical org/flow hint before selecting the parser. A rollout in
   // another org must not change legacy key tolerance or B-035 channel-before-proof order.
   const flow = url.searchParams.get("flow"), orgHint = url.searchParams.get("org");
@@ -45,7 +46,7 @@ export function createLegacyLiffAlias(persona: LinePersona, deps: { admission?: 
   }
   if (sdkRedirect) return createUnifiedLiffHandlers({ admission: async () => admission, legacyPersona: persona }).GET(request);
   const route = parseLiffSelectors(url.search, persona);
-  if (route.kind === "bare" || route.kind === "persona") return old(request);
+  if (route.kind === "bare" || route.kind === "persona" || route.kind === "handoff") return old(request);
   const mode = await lineTransaction(async c => {
    if (route.kind === "portal") return (await channelOn(c, route.org, persona)).mode;
    // The vendor's channel gate must precede access to browser proof, just as in B-035.

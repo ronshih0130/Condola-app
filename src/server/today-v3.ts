@@ -86,11 +86,12 @@ type TodayReadDeps = {
   bank?: typeof todayBankTurn; monthClose?: typeof todayMonthCloseTurn; reply?: typeof todayReplyTurn;
   /** B-077: only the default deps read snoozes, so callers passing their own deps get exactly today's result. */
   snoozes?: typeof readTodaySnoozes;
+  inviteFailures?: typeof import("./esign/create-signing-state").readInviteFailureTurns;
 };
 export async function readTodayTurns(session: Session, deps: TodayReadDeps = {
   enabled: todayOperationsEnabled, payments: staffPaymentTurns, rentals: staffRentalTurns,
   overdue: staffOverdueTurns, roomUnits: roomUnitsFor, repairs: todayRepairRows,
-  bank: todayBankTurn, monthClose: todayMonthCloseTurn, reply: todayReplyTurn, snoozes: readTodaySnoozes,
+  bank: todayBankTurn, monthClose: todayMonthCloseTurn, reply: todayReplyTurn, snoozes: readTodaySnoozes, inviteFailures: async session => (await import("./esign/create-signing-state")).readInviteFailureTurns(session),
 }): Promise<TodayTurns> {
   const staffLead = session.role === "admin" || session.role === "manager";
   const paymentAllowed = can(session, "pay.record");
@@ -126,7 +127,10 @@ export async function readTodayTurns(session: Session, deps: TodayReadDeps = {
     if (result.state === "ready") roomUnits = result.units;
     else rentals = result;
   }
-  const turns: TodayTurns = { payments, rentals, overdue, repairs, bank, monthClose, reply, roomUnits };
+  const inviteFailures = rentalAllowed && deps.inviteFailures
+    ? await readTodayTurn(()=>deps.inviteFailures!(session)) : undefined;
+  const turns: TodayTurns = { payments, rentals, overdue, repairs, bank, monthClose, reply, roomUnits,
+    ...(inviteFailures && inviteFailures.state !== "off" ? {inviteFailures} : {}) };
   // B-077 / MGT-142-AC7: after the readers, one list call for the viewer's current candidates; a failure fails open.
   const readSnoozes = deps.snoozes;
   if (!readSnoozes) return turns;

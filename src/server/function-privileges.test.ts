@@ -704,7 +704,7 @@ test("B-094 RO-RENEW R1: flag OFF, two private helpers, two service-only gateway
 });
 
 test("B-094 RO-RENEW R2 keeps the old service signature and R1 admission", () => {
-  const sql = read("supabase/migrations/20261217090000_b094_owner_renewal_r2.sql");
+  const sql = read("supabase/migrations/20261219090000_b094_owner_renewal_r2.sql");
   const code = sql.replace(/--[^\n]*/g, "");
   assert.doesNotMatch(code, /DROP FUNCTION app\.b094_owner_renewal_answer/);
   const enabled = sql.slice(sql.indexOf("CREATE OR REPLACE FUNCTION app.b094_renewal_enabled"), sql.indexOf("REVOKE ALL ON FUNCTION app.b094_renewal_enabled"));

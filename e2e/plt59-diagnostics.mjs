@@ -39,7 +39,7 @@ export function safeDiagnostic(value) {
  * @param {string} raw */
 export function safeFinalUrl(raw) {
   const url = new URL(raw);
-  const keys = new Set(["flow", "state", "code", "token", "id_token", "liffClientId", "liffRedirectUri", "error", "error_description", "friendship_status_changed",
+  const keys = new Set(["handoff", "flow", "state", "code", "token", "id_token", "liffClientId", "liffRedirectUri", "error", "error_description", "friendship_status_changed",
     "invite", "session", "nonce", "access_token", "refresh_token"]);
   // set replaces all occurrences of the key, including repeated values.
   for (const key of [...url.searchParams.keys()]) {

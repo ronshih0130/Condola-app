@@ -212,7 +212,7 @@ test("B-094 owner-renewal gateways are inventoried service-only, never authentic
     assert.ok(allow.includes(`# service-only: ${signature}`), signature);
   assert.ok(!allow.split("\n").filter(line => !line.startsWith("#")).some(line => line.includes("b094_")));
   assert.doesNotMatch(read("supabase/migrations/20261211090000_b094_owner_renewal.sql"), /FUNCTION public\./);
-  assert.doesNotMatch(read("supabase/migrations/20261217090000_b094_owner_renewal_r2.sql"), /FUNCTION public\./);
+  assert.doesNotMatch(read("supabase/migrations/20261219090000_b094_owner_renewal_r2.sql"), /FUNCTION public\./);
 });
 
 test("B-109b functions are inventoried service-only, never authenticated RPC", () => {

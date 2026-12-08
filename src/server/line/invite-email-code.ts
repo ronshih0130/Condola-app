@@ -60,7 +60,7 @@ export async function emailJoinContextOn(c: Client, handle: string, proof: Brows
  if (!f.verified_hash) rejectLine(401, "invalid_line_token");
  const contact = (await c.query(`SELECT c.*,u.email login_email FROM contacts c LEFT JOIN auth.users u ON u.id=c.user_id
   WHERE c.org_id=$1 AND c.id=$2 AND c.archived_at IS NULL AND c.is_tenant FOR UPDATE OF c`, [f.org_id, f.contact_id])).rows[0];
- if (!contact || !await portalTenantPartyAllowedOn(c, f.org_id, invitation.lease_id, f.contact_id!, true)) rejectLine(404, "not_found");
+ if (!contact || !await portalTenantPartyAllowedOn(c, f.org_id, invitation.lease_id, f.contact_id!, true, undefined, invitation.id)) rejectLine(404, "not_found");
  if (mintedLoginEmail(contact.login_email ?? "")) {
   // Accept delegates to the authoritative locked join/refusal in acceptLineLink.
   // A send request for an eligible minted wizard principal has no email-code context (no real inbox yet).
@@ -173,7 +173,7 @@ export async function sendInviteEmailCode(handle: string, proof: BrowserProof, m
 }
 
 /** Errors are values until COMMIT: wrong attempts and masked audit survive, binding never does. */
-export async function acceptInviteEmailCode(input: AuthInput & { flow: string; idToken?: string; emailCode?: string; consentTextKey?: string; orgId?: string; contactId?: string },
+export async function acceptInviteEmailCode(input: AuthInput & { flow: string; idToken?: string; emailCode?: string; consentTextKey?: string; portalConsent?: string; orgId?: string; contactId?: string },
  proof: BrowserProof, resolve: SecretResolver, meta: RequestMeta) {
  const result = await lineTransaction(async c => {
   const ctx = await emailJoinContextOn(c, input.flow, proof, { idToken: input.idToken, resolve });
@@ -191,6 +191,12 @@ export async function acceptInviteEmailCode(input: AuthInput & { flow: string; i
   if (row.wrong_attempts >= 5) return fail("code_locked",429);
   if (row.voided_at || row.consumed_at || row.expires_at.getTime() <= Date.now() || row.email_hash !== lineHash(account.email)
    || row.delivery !== "accepted") return fail("code_expired");
+  const { sessionOn } = await import("./login-link");
+  const session = await sessionOn(c, input.sessionToken);
+  if (session && session.user_id !== account.id) return fail("account_mismatch",409);
+  // Preserve the existing identity/dead-flow refusals before requiring code-entry card consent.
+  // Do not record wrong attempts or consume the challenge on an unticked card.
+  if (input.portalConsent !== "true") return fail("consent_required",403);
   const matches = joinCodeMatches(row, input.emailCode ?? "", row.code_hash);
   const factor = !mfa.required || mfa.enabled && !!mfa.secret && verifyTotp(mfa.secret, input.secondFactor ?? "");
   if (!matches || !factor) {
@@ -198,10 +204,7 @@ export async function acceptInviteEmailCode(input: AuthInput & { flow: string; i
     voided_at=CASE WHEN wrong_attempts>=4 THEN clock_timestamp() ELSE voided_at END WHERE id=$1`, [row.id]);
    return fail(row.wrong_attempts >= 4 ? "code_locked" : "code_wrong", row.wrong_attempts >= 4 ? 429 : 401);
   }
-  // Session mismatch and any downstream error roll back consumption, contact, invitation, audit and session together.
-  const { sessionOn } = await import("./login-link");
-  const session = await sessionOn(c, input.sessionToken);
-  if (session && session.user_id !== account.id) return fail("account_mismatch",409);
+  // Any downstream error rolls back consumption, contact, invitation, audit and session together.
   await c.query("UPDATE app.plt59_email_codes SET consumed_at=clock_timestamp() WHERE id=$1", [row.id]);
   await c.query("UPDATE contacts SET user_id=$3 WHERE org_id=$1 AND id=$2 AND (user_id IS NULL OR user_id=$3)", [f.org_id,f.contact_id,account.id]);
   const done = await finishInviteLinkOn(c, f, account.id, invitation, input.consentTextKey, meta, input.sessionToken, true);
