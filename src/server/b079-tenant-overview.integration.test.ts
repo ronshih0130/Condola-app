@@ -352,3 +352,15 @@ test("MGT-140 mounted caller projection: authorized loading reach matches real m
     assert.deepEqual(announced, []);
   }
 });
+
+// MGT-174: the page-only projection preserves former lease history and carries a real move-out date.
+test("MGT-174 former tenant read retains historical lease",async()=>{
+  const f=await fixture();
+  await db.query("UPDATE leases SET status='ended',end_date=$2 WHERE id=$1",[f.lease,firstOfMonth(0)]);
+  const o=await overview()(f.staff.accountant,f.tenant,{enabled,page174:true});
+  assert.equal(o.state,"ready");
+  if(o.state!=="ready" || o.lease?.state!=="ready") assert.fail("lease read");
+  assert.equal(o.lease.leases[0]?.movedOutDate,firstOfMonth(0));
+  assert.equal(o.lease.leases[0]?.status,"ended");
+  assert.equal(o.invite,undefined);
+});

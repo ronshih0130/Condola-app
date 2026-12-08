@@ -12,7 +12,7 @@ import { inviteCardCopy } from "../../../i18n/lanes/brand-v3-invite-card";
 import { resendText } from "../../../i18n/portal-resend";
 import { portalIssueFailureKey, startPortalCopy } from "../../../lib/portal-copy";
 import { signingOwnerInviteTarget } from "./leases/esign-invite-target";
-import { portalPageTarget, sameId } from "../../../lib/portal-page";
+import { portalPageTarget, sameId, tenantInvitePageMatches } from "../../../lib/portal-page";
 import { inviteQrSvg } from "../../../lib/staff-invite-qr";
 import { actionIssuePortalInvite } from "../../../server/auth-actions";
 import type { InviteCardData } from "../../../server/invite-card";
@@ -20,7 +20,7 @@ import { actionResendPortalInvite } from "../../../server/portal-resend-actions"
 
 type CardData = Exclude<InviteCardData, { state: "joined" }>;
 type Props = {
-  inline?: boolean; kind: "owner" | "tenant"; contactId: string; leaseId?: string; title: string; name: string;
+  tenantPage?: boolean; targetId?: string; inline?: boolean; kind: "owner" | "tenant"; contactId: string; leaseId?: string; title: string; name: string;
   /** Tenant cards (R20-TEN-INVITE-MULTI): the party role shown on the 身分 row. */
   partyRole?: "primary" | "co_tenant";
   data: CardData; requestId: string; locale: Locale;
@@ -51,7 +51,7 @@ export function InviteCardV3(props: Props) {
   return <InviteActions {...props} data={props.data} />;
 }
 
-function InviteActions({ inline = false, kind, contactId, leaseId, title, name, partyRole, data, requestId, locale }: Props & { data: Extract<CardData, { state: "none" | "pending" }> }) {
+function InviteActions({ inline = false, tenantPage, targetId, kind, contactId, leaseId, title, name, partyRole, data, requestId, locale }: Props & { data: Extract<CardData, { state: "none" | "pending" }> }) {
   const c = inviteCardCopy(locale), t = makeT(locale);
   const router = useRouter();
   const pathname = usePathname() || "";
@@ -66,13 +66,13 @@ function InviteActions({ inline = false, kind, contactId, leaseId, title, name, 
   const [qrUrl, setQrUrl] = useState("");
   const regenDialog = useRef<HTMLDialogElement>(null), qrDialog = useRef<HTMLDialogElement>(null);
   const regenTrigger = useRef<HTMLButtonElement>(null), qrTrigger = useRef<HTMLButtonElement>(null);
-  const propsRef = useRef({ kind, contactId, leaseId });
-  propsRef.current = { kind, contactId, leaseId };
+  const propsRef = useRef({ kind, contactId, leaseId, tenantPage, targetId });
+  propsRef.current = { kind, contactId, leaseId, tenantPage, targetId };
 
   // A different page target starts clean (portal-invite-button.tsx does the same); a refresh of this one does not.
   useEffect(() => {
     setIssuedHere(false); setUrl(""); setCopied(false); setRecipient({ name: "", email: "" }); setFailed(false); setError(""); setBusy(null); setQrUrl("");
-  }, [pathname, kind, contactId, leaseId]);
+  }, [pathname, kind, contactId, leaseId, targetId]);
 
   // Once the authoritative pending state is observed, future refreshes can show expiry/revocation normally.
   useEffect(() => { if (data.state === "pending") setIssuedHere(false); }, [data.state]);
@@ -81,12 +81,13 @@ function InviteActions({ inline = false, kind, contactId, leaseId, title, name, 
   async function issue(rotate: boolean, clipboard: boolean): Promise<string | null> {
     const current = propsRef.current;
     // B001-S3 AC19: the lease's owner row uses the existing owner action only while this lease is still open.
-    const live = (current.kind === "owner" ? signingOwnerInviteTarget(window.location.pathname, current.contactId, current.leaseId) : null)
+    const onTenant = current.tenantPage && current.kind === "tenant" && tenantInvitePageMatches(window.location.pathname,current.contactId);
+    const live = (onTenant ? {kind:"tenant" as const,pageId:current.contactId} : null) ?? (current.kind === "owner" ? signingOwnerInviteTarget(window.location.pathname, current.contactId, current.leaseId) : null)
       ?? portalPageTarget(window.location.pathname);
     if (!live || live.kind !== current.kind) { setError(t(rotate ? "i_portal_link_mismatch" : "i_portal_copy_failed")); return null; }
     const pageId = live.pageId;
     const contact = live.kind === "owner" ? live.pageId : current.contactId;
-    const lease = live.kind === "tenant" ? live.pageId : undefined;
+    const lease = live.kind === "tenant" ? (onTenant ? current.leaseId : live.pageId) : undefined;
     if (live.kind === "owner" && !sameId(contact, current.contactId)) { setError(t(rotate ? "i_portal_link_mismatch" : "i_portal_copy_failed")); return null; }
     if (live.kind === "tenant" && !sameId(lease ?? "", current.leaseId ?? "")) { setError(t(rotate ? "i_portal_link_mismatch" : "i_portal_copy_failed")); return null; }
     if (issueGuard.current) return null;
@@ -100,7 +101,7 @@ function InviteActions({ inline = false, kind, contactId, leaseId, title, name, 
     void link.catch(() => undefined);
     const copyPromise = clipboard ? startPortalCopy(link, navigator.clipboard ?? {}) : null;
     try {
-      const result = await actionIssuePortalInvite({ kind: live.kind, contactId: contact, pageId, leaseId: lease, rotate });
+      const result = await actionIssuePortalInvite({ kind: live.kind, contactId: contact, pageId, leaseId: lease, rotate, ...(onTenant ? {targetId:current.targetId} : {}) });
       if (!result.ok) { rejectLink(new Error("issue")); await copyPromise; setError(errorText(t, result.error)); return null; }
       if (!sameId(result.contactId, contact)) { rejectLink(new Error("mismatch")); await copyPromise; setError(t("i_portal_link_mismatch")); return null; }
       if (result.activated) { setIssuedHere(false); rejectLink(new Error("activated")); await copyPromise; router.refresh(); return null; }

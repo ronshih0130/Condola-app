@@ -21,9 +21,27 @@ export async function readPropertyOverview(session:Session,data:PropertyReady,ro
     const financial=await deps.readCustodian(session,"property",data.id).catch(()=>null);
     moneyMissing=financial?.status==="ok" && financial.resolved===null;
   }
+  urgencyFacts.push(...await readRenewalUrgencies(session,data.rows,deps,now));
+  if(roomRows?.manage) {
+    const failures=await deps.readInviteFailureTurns(session,data.id);
+    if(failures.state==="ready") for(const failure of failures.rows) {
+      const room=roomRows.rows.find(row=>row.leaseId===failure.leaseId);
+      if(!room) continue;
+      const cards=await deps.leaseInviteCardsV3(session,failure.leaseId).catch(()=>null);
+      const hasCard=cards?.some(card=>card.data.state==="pending" && card.data.inviteId===failure.invitationId && card.data.delivery==="rejected");
+      urgencyFacts.push({kind:"inviteFailed",roomId:room.id,date:failure.failedAt,href:hasCard?`/m/leases/${failure.leaseId}#tenant-invite`:undefined});
+    }
+  }
+  return {urgencyFacts,moneyMissing};
+}
+
+// Same renewal gateway and 60-day/no-intent rule for both property and tenant pages.
+export async function readRenewalUrgencies(session:Session,rows:{id:string;leaseStatus:string|null;leaseId?:string|null;endDate?:string|null;renewalStatus?:string|null}[],
+  deps:Pick<typeof readers,"renewalLane"|"readRenewal"|"renewalComparisonView">=readers,now=new Date()) {
+  const urgencyFacts:RoomUrgency[]=[];
   // MGT-173: reuse the selected property lease and its existing renewal gateway.
   const today=taipeiDate(now);
-  const expiring=data.rows.filter(row=>row.leaseStatus==="active" && row.leaseId && row.endDate
+  const expiring=rows.filter(row=>row.leaseStatus==="active" && row.leaseId && row.endDate
     && daysBetween(today,row.endDate)>=0 && daysBetween(today,row.endDate)<=60);
   if(expiring.length) {
     const lane=await deps.renewalLane(session.orgId).catch(()=>"off" as const);
@@ -40,15 +58,5 @@ export async function readPropertyOverview(session:Session,data:PropertyReady,ro
       }
     }
   }
-  if(roomRows?.manage) {
-    const failures=await deps.readInviteFailureTurns(session,data.id);
-    if(failures.state==="ready") for(const failure of failures.rows) {
-      const room=roomRows.rows.find(row=>row.leaseId===failure.leaseId);
-      if(!room) continue;
-      const cards=await deps.leaseInviteCardsV3(session,failure.leaseId).catch(()=>null);
-      const hasCard=cards?.some(card=>card.data.state==="pending" && card.data.inviteId===failure.invitationId && card.data.delivery==="rejected");
-      urgencyFacts.push({kind:"inviteFailed",roomId:room.id,date:failure.failedAt,href:hasCard?`/m/leases/${failure.leaseId}#tenant-invite`:undefined});
-    }
-  }
-  return {urgencyFacts,moneyMissing};
+  return urgencyFacts;
 }

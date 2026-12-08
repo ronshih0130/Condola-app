@@ -64,9 +64,11 @@ test("MGT-173 AC1: priority, dates then row order, tone and target presence",()=
   const p=projection(["reported","overdue","overdue"]);
   p.rows[2].rent!.dueDate="2026-12-01";
   assert.deepEqual(propertyUrgency(rows,p,[],0),{kind:"overdue",roomId:"C",date:"2026-12-01",href:"/m/leases/lease-C",label:"C",tone:"danger"});
-  const joined=projection([], [row("G",{leaseStatus:null})]);
+  // Spec-Change: MGT-174-AC1 / R42-TEN: joined room now has an actual tenant destination.
+  const joined={...projection([], [row("G",{leaseStatus:null})]),manage:true};
   joined.rows[0].invite={state:"joined",name:"Tenant",contactId:"t",joinedAt:"2026-12-01"};
-  assert.deepEqual(propertyUrgency(rows,joined,[],0),{kind:"joined",roomId:"G",date:"2026-12-01",href:undefined,label:"G",tone:"warn"});
+  assert.deepEqual(propertyUrgency(rows,joined,[],0),{kind:"joined",roomId:"G",date:"2026-12-01",href:"/m/tenants/t",label:"G",tone:"warn"});
+  assert.match(render(rows,joined),/data-tone="warn"><a href="\/m\/tenants\/t">G<\/a> 的租客已加入，尚未建立租約。/);
 });
 test("MGT-173 AC3: unique undone property items and fill destinations",()=>{
   const incomplete=row("A",{roomType:null,addressReady:false,propertyAddressReady:true,ownerReady:false});
