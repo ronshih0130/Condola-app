@@ -1102,9 +1102,9 @@ test("#490 /accept dead HTML carries no organization name anywhere", async () =>
         row.brand_v3 = brandV3;
         for (const language of ["zh-TW", "en"] as const) {
           locale = language;
-          for (const account of [null, { email: "other@example.invalid" }]) {
+          for (const account of [null, { email: "other@example.invalid" }, { email: row.email }]) {
             session = account;
-            const label = `${kind}/${state}/brand_v3=${brandV3}/${locale}/${session ? "other-account" : "signed-out"}`;
+            const label = `${kind}/${state}/brand_v3=${brandV3}/${locale}/${session ? session.email : "signed-out"}`;
             const html = await renderPage();
             for (const [surface, value] of [["HTML", html], ["decoded HTML", decode(html)], ["text", htmlText(html)]]) {
               for (const name of [row.firm, row.inviter]) {
@@ -1178,8 +1178,9 @@ test("#319 non-ready invitation does not reach the accept callback", async () =>
 test("#490 no dead-link state shows the organization name", async () => {
   const states = readFileSync(new URL("../components/v3/invite/invite-states.tsx", import.meta.url), "utf8");
   const company = `安居物業 & <測試> "'`;
-  const entities: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&apos;": "'" };
-  const htmlText = (html: string) => html.replace(/<[^>]*>/g, "").replace(/&(?:#x([0-9a-f]+)|#(\d+)|amp|lt|gt|quot|apos);/gi, (entity, hex, dec) => hex ? String.fromCodePoint(parseInt(hex, 16)) : dec ? String.fromCodePoint(Number(dec)) : entities[entity.toLowerCase()]);
+  const entities: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&apos;": "'", "&nbsp;": " " };
+  const decodeAll = (html: string) => html.replace(/&(?:#x([0-9a-f]+)|#(\d+)|amp|lt|gt|quot|apos|nbsp);/gi, (entity, hex, dec) => hex ? String.fromCodePoint(parseInt(hex, 16)) : dec ? String.fromCodePoint(Number(dec)) : entities[entity.toLowerCase()]);
+  const htmlText = (html: string) => decodeAll(html.replace(/<[^>]*>/g, ""));
   for (const locale of ["zh-TW", "en"] as const) {
     const copy = inviteAcceptCopy(locale);
     assert.equal("dead" in copy, false, locale);
@@ -1189,7 +1190,10 @@ test("#490 no dead-link state shows the organization name", async () => {
     // 1124b #319: no organization name anywhere on the dead panel, header and h1 included (CoS 12/08).
     const html = inviteJoinPanel({ lineJoin: true, joinDead: true, company }, locale) ?? "";
     assert.ok(htmlText(html).includes(makeT(locale)("i_portal_invite_invalid")), locale);
-    assert.doesNotMatch(html, /安居物業|測試|\{company\}/, `${locale}: company in panel markup`);
+    for (const [surface, markup] of [["markup", html], ["decoded markup", decodeAll(html)]]) {
+      assert.ok(!markup.includes(company), `${locale}: company in panel ${surface}`);
+      assert.doesNotMatch(markup, /安居物業|測試|\{company\}/, `${locale}: company fragment in panel ${surface}`);
+    }
     const text = htmlText(html);
     assert.ok(!text.includes(company), `${locale}: company in panel text`);
     assert.doesNotMatch(text, /安居物業|測試|\{company\}/, `${locale}: company fragment in panel text`);
