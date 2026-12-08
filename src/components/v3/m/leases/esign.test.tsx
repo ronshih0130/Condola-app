@@ -243,6 +243,8 @@ test("read wiring: org-local bounds/self signup/recorded-contract bit use sessio
     if (sql.includes("company_signer_ok")) return { rows: data.companySigners, rowCount: 2 };
     if (sql.includes("firm_kind")) return { rows: [{ ...data.organization, firm_kind: "self" }], rowCount: 1 };
     if (sql.includes("AS blocked")) return { rows: [{ blocked: true }], rowCount: 1 };
+    // room_invite_v1 read (session org, SELECT only) picks the joined predicate for parties.
+    if (sql.includes("AS enabled")) return { rows: [{ enabled: false }], rowCount: 1 };
     throw Error("Unexpected SQL");
   } } as unknown as import("../../../../server/esign/repo").Connection) });
   // This test isolates the projection; existing admission/flag tests exercise the authority boundary.

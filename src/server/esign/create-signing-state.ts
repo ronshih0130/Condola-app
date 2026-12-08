@@ -27,8 +27,8 @@ type Delivery = { invitationId: string; state: CreateDeliveryState };
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 /** createLease provisions a wizard login even before it is joined. User_id
- * alone is not activation evidence. Preserve pre-existing signing behavior
- * outside the new create path. SQL alias is supplied only by server code. */
+ * alone is not activation evidence. Callers preserve legacy behavior when
+ * room_invite_v1 is OFF. SQL alias is supplied only by server code. */
 export function joinedContactSql(c: string) {
   return `app.mgt172_contact_joined(${c}.org_id,${c}.id)`;
 }

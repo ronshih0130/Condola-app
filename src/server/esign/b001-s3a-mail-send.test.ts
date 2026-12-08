@@ -47,6 +47,8 @@ test('phase 2 awaits every notice before commit, suppresses sender, and rolls ba
         if (sql.includes('AS case_id')) return { rows: [] };
         if (sql.includes('b001s3_bell_signer')) { writes++; return { rows: [] }; }
         if (sql.includes('o.name AS company')) return { rows: [{ company: '安居物業', property: '測試物件', deadline: '2026-12-24' }] };
+        // room_invite_v1 read: OFF keeps the legacy user_id signer classification this test pins.
+        if (sql.includes("rs.key='room_invite_v1'")) return { rows: [{ enabled: false }] };
         throw new Error('Unexpected fixture query: ' + sql);
       } } as unknown as Connection;
       const flow = new Flow({ enabled: () => true, timeoutMs: 5,
