@@ -485,7 +485,9 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
         await query(`UPDATE organizations SET feature_flags=feature_flags||'{"plt59_line_join":true,"esign":false}'::jsonb WHERE id=$1`,[ORG_ID]);
         const i=await issue(space.id,c.id),join=await line({token:i.token,id:i.id,contact:c.id,lease:"",email:c.email!,kind:"tenant"});
         assert.equal(await join.callback(await join.start()),200);
-        assert.equal(await join.run(true),200);
+        // Spec-Change: PLT-59 PR 3 (#487) — a LINE-only join without credentials requires portal consent; refused and rolled back without it.
+        assert.equal(await join.run(true),403);
+        assert.equal(await join.run(true,"true"),200);
         const made=await createLease(staff,await input(space.id,c.id));
         const facts=(await query(`SELECT (u.encrypted_password IS NULL OR btrim(u.encrypted_password)='') AS passwordless,
           app.mgt172_contact_joined(c.org_id,c.id) AS joined FROM contacts c JOIN auth.users u ON u.id=c.user_id
