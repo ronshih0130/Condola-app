@@ -12,5 +12,8 @@ export function handoffReturnPath(persona: LinePersona, value: string | undefine
  if (persona === "tenant" && path === "/t/pay" && exact(["lease", "payment", "month"]) && id("lease") && id("payment") && /^\d{4}-(0[1-9]|1[0-2])$/.test(params.get("month")!)) return value;
  if (persona === "tenant" && new RegExp(`^/t/handover/${uuid}$`, "i").test(path) && exact(["phase", "version"]) && id("version") && ["move_in", "move_out"].includes(params.get("phase")!)) return value;
  if (persona === "owner" && path === "/o" && exact(["property", "ticket", "version"]) && id("property") && id("ticket") && id("version")) return value;
+ // B-120b: existing signing routes; the portal authorizes the party/version.
+ if (persona === "tenant" && path === "/t/lease" && exact(["caseId", "versionId"]) && id("caseId") && id("versionId")) return value;
+ if (persona === "owner" && new RegExp(`^/o/leases/${uuid}/esign$`, "i").test(path) && exact(["caseId", "versionId"]) && id("caseId") && id("versionId")) return value;
  return null;
 }

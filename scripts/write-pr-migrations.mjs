@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261222090000_b120b_signer_line.sql": {
+    addOnly: false,
+    reason: "B-120b / PR-081: extend handoff kind/source checks; replace hash-pinned flag, producer, authorization, context, deliverable and Email gate; add private eligibility helper and transactional signing send-audit trigger. esign_line_notice default OFF; existing bell/Email paths unchanged; no backfill, activation, new RPC grants or live transport.",
+  },
   "supabase/migrations/20261219090000_b094_owner_renewal_r2.sql": {
     addOnly: false,
     reason: "B-094 RO-RENEW R2 / OWN-36-AC1 lower-rent question (Design hub #350): replaces existing functions (b094_renewal_enabled, b071_snapshot, b071_save_renewal_terms, b094_owner_renewal_home, the 8-argument b094_owner_renewal_answer kept as a compatibility wrapper) and adds b094_asks_owner and a 9-argument service-only answer gateway (search_path pg_catalog, pg_temp; no anon or authenticated EXECUTE). No table, data or flag change; no outbound.",

@@ -84,6 +84,7 @@ test('S3ALINE-AUTH-5 hosted migration preserves ownership and grants',()=>{
 const LEGACY_ROLE_SQL:Record<string,string> = {
   // Spec-Change: MGT-172 — exact anon admission and existing round 7 disposable elapsed-deadline fixture.
   "src/server/mgt172-room-invite.integration.test.ts": "d7bd8bbe27be7e83001c5e4c54637337a2b0482208ac8538bedcd8915f933fc0",
+  "src/server/b120b-signer-line.integration.test.ts": "f7d1444ed857cee6c9d32a2106ad12ec1b5ab9ac2957c13c580e740ff16431a0", // B-120b disposable-DB runner: SET LOCAL ROLE service_role only
   // J3.2 C (MGT-169-AC6 amended, Gemini r1A A3): exact transaction-local role statements around the private decision hook.
   "src/server/j32-c-deposit.ts": "8ebd75f222943c9969484d20aa55c5290dea938953ed5d552c55d41133d36c2c",
   // Gemini r1B MINOR 1: exact role SQL assertions on a mocked Client; no database writer.
