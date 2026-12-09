@@ -1,5 +1,5 @@
 // Single inventory for the unit runner, full RLS chain and both shard planners.
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { runAll, SEPARATOR } from './test-chunks.mjs';
@@ -125,6 +125,7 @@ async function main() {
   else process.exitCode = result.status;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// Compare real paths: a symlinked invocation path (e.g. macOS /tmp -> /private/tmp) must still run, never exit 0 silently.
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main().catch(error => { console.error(`test-lists: ${error.message}`); process.exitCode = 2; });
 }

@@ -5,6 +5,28 @@ import { listSuite, rlsCommands, runRls } from "./run-test-lists.mjs";
 
 const root = new URL("../", import.meta.url);
 
+test("package.json wires test:rls and test:rls:b021-base to the list runner", async () => {
+  const { readFileSync } = await import("node:fs");
+  const scripts = JSON.parse(readFileSync(new URL("package.json", root), "utf8")).scripts;
+  assert.equal(scripts["test:rls"], "node scripts/run-test-lists.mjs rls");
+  assert.equal(scripts["test:rls:b021-base"], "node scripts/run-test-lists.mjs rls:b021-base");
+});
+
+test("the runner still runs when invoked through a symlinked path", async () => {
+  const { mkdtempSync, symlinkSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { spawnSync } = await import("node:child_process");
+  const dir = mkdtempSync(join(tmpdir(), "test-lists-link-"));
+  try {
+    const link = join(dir, "scripts");
+    symlinkSync(new URL("scripts", root).pathname, link);
+    const out = spawnSync(process.execPath, [join(link, "run-test-lists.mjs"), "unit", "--list"], { cwd: new URL(".", root).pathname, encoding: "utf8" });
+    assert.equal(out.status, 0, out.stderr);
+    assert.ok(out.stdout.trim().length > 0, "a symlinked invocation must not exit 0 without output");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("test:rls (including b021-base) lists each existing test file exactly once", () => {
   const files = listSuite("rls").flatMap(batch => batch.files);
   const seen = new Set();
