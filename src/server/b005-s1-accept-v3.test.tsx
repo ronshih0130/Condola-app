@@ -780,7 +780,8 @@ test("PLT-59 clipboard failure labels manual-copy textbox by fallback line, not 
   let attempts = 0, hook = 0;
   let click: (() => Promise<void>) | undefined;
   // Start in the visible fallback state. Capture the real copy handler and its state updates across SSR renders.
-  const state = new Map<number, unknown>([[6, true]]);
+  // Hook 7 = CardHandoff's fallback flag (InviteAcceptV3 has 5 useState calls incl. lineDown, then CardHandoff's handoff).
+  const state = new Map<number, unknown>([[7, true]]);
   const injectedReact = {
     ...React,
     default: {
@@ -864,24 +865,44 @@ function renderFailedHandoff(handoff: HandoffAnchorState) {
   const code = ts.transpileModule(readFileSync(filename, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } }).outputText;
   const localRequire = createRequire(filename);
   let hook = 0;
-  const injectedReact = { ...React, default: React, useState: (initial: unknown) => React.useState(++hook === 5 ? handoff : initial) };
+  const injectedReact = { ...React, default: React, useState: (initial: unknown) => React.useState(++hook === 6 ? handoff : initial) };
   const exports: { InviteAcceptV3?: typeof InviteAcceptV3 } = {};
   new Function("require", "exports", code)((name: string) => name === "react" ? injectedReact : localRequire(name), exports);
   const Component = exports.InviteAcceptV3!;
   const html = renderToStaticMarkup(<Component {...base} line={{ orgId: "org-1", persona: "tenant", handoff: true }} />);
-  assert.ok(hook >= 5);
+  assert.ok(hook >= 6);
   return html;
 }
 
-test("PLT-59 failed mint disables anchor and renders approved failure and copy fallback", () => {
+// Spec-Change: PLT-56-AC1/AC5 (CoS staging E2E 12/09, Design confirmed): a failed first mint must not leave a
+// permanently disabled 「用 LINE 加入」; it is hidden and the approved failure line + copy fallback remain.
+test("PLT-59 failed mint hides the LINE button and renders approved failure and copy fallback", () => {
   const html = renderFailedHandoff({ href: null, failed: true });
   assert.equal(count(html, 'data-testid="invite-v3-line-failed"'), 1);
   assert.match(html, /請重新登入或開啟邀請。/);
   assert.match(html, /如果 LINE 沒有開啟/);
   assert.match(html, /複製連結/);
-  const anchor = html.match(/<a[^>]*aria-disabled="true"[^>]*data-testid="invite-v3-line"[^>]*>/)?.[0];
+  assert.equal(count(html, 'data-testid="invite-v3-line"'), 0, "no permanently disabled LINE button");
+  assert.doesNotMatch(html, /aria-disabled="true"/);
+});
+
+test("PLT-56-AC1 while the first mint is in flight the LINE anchor is busy, not a dead button", () => {
+  const html = renderFailedHandoff({ href: null, failed: false });
+  const anchor = html.match(/<a[^>]*data-testid="invite-v3-line"[^>]*>/)?.[0];
   assert.ok(anchor);
+  assert.match(anchor, /aria-busy="true"/);
   assert.doesNotMatch(anchor, /href=/);
+});
+
+test("PLT-56-AC5 when the LINE handoff is unavailable, 「用 Email 加入」 becomes the solid button (after effects)", async () => {
+  const { lineHandoffUnavailable } = await import("../components/v3/invite/invite-accept");
+  assert.equal(lineHandoffUnavailable({ href: null, failed: true }), true);
+  assert.equal(lineHandoffUnavailable({ href: null, failed: true, needsRefresh: true }), false, "an expired code stays a tap-to-refresh control");
+  assert.equal(lineHandoffUnavailable({ href: null, failed: false }), false, "loading is busy, not hidden");
+  assert.equal(lineHandoffUnavailable({ href: "https://liff.line.me/1234567890-Shared?handoff=" + "A".repeat(43), failed: false }), false);
+  const source = readFileSync("src/components/v3/invite/invite-accept.tsx", "utf8");
+  assert.match(source, /className=\{`inv-v3-btn \$\{line && !lineDown \? "sec" : "pri"\}`\}/);
+  assert.match(source, /onUnavailable=\{setLineDown\}/);
 });
 
 test("PLT-59 /login and invite card: only an admitted tenant scope with both flags ON; failed lookup is OFF", async () => {
