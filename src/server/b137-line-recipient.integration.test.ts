@@ -233,6 +233,8 @@ test("B137 staff membership removal preserves active portal bindings in both org
   await db.query("UPDATE platform_settings SET value=$1 WHERE key='line_platform'", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID,ORG2_ID] })]);
   await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('line_platform',true) WHERE id=$1", [ORG2_ID]);
   const otherContact = (await db.query("SELECT id FROM contacts WHERE org_id=$1 AND user_id=$2 AND is_tenant", [ORG2_ID,USERS.tenant])).rows[0].id;
+  // The seed links this contact on the shared channel; replace it, as beforeEach does for the first org.
+  await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [otherContact]);
   const otherLink = (await db.query(`INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,login_identity_id,
     identity_verified_at,persona) VALUES($1,$2,$3,'linked',now(),$4,now(),'tenant') RETURNING id`, [ORG2_ID,otherContact,channel,identity])).rows[0].id;
   // The other org uses the same shared OA, but capture is explicitly scoped to its own URL.
