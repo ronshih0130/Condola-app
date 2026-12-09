@@ -66,13 +66,16 @@ export function createWebhookPost(deps: {
       const applied = await svc(null, async c => {
         if ((await c.query("SELECT app.b033_selected_channel($1) AS id", [org])).rows[0].id !== channel) return null;
         const fresh: Event[] = [];
-        for (const e of events) {
-          const hash = e.source?.userId ? providerUserHash(context.line_provider_id, e.source.userId, secrets.identityPepper) : null;
+        const hashedEvents = events.map(e => ({
+          e, hash: e.source?.userId ? providerUserHash(context.line_provider_id, e.source.userId, secrets.identityPepper) : null,
+        }));
+        // Acquire distinct owner locks in canonical hash order, then preserve event order.
+        const hashes = [...new Set(hashedEvents.flatMap(({ hash }) => hash ? [hash] : []))].sort();
+        for (const hash of hashes) await c.query("SELECT app.lock_line_owner('line',$1)", [hash]);
+        for (const { e, hash } of hashedEvents) {
           // LINE normally reports blocking as unfollow. Treat an explicit block identically.
           const eventType = e.type === "block" ? "unfollow" : e.type;
           const friend = eventType === "follow" ? true : eventType === "unfollow" ? false : null;
-          // Same canonical B041 lock order as recipient persistence and binding.
-          if (hash) await c.query("SELECT app.lock_line_owner('line',$1)", [hash]);
           const r = await c.query("SELECT app.b033_webhook_record($1,$2,$3,$4,$5,$6) AS applied",
             [channel, e.webhookEventId, eventType, new Date(e.timestamp), hash, friend]);
           if (r.rows[0].applied) {

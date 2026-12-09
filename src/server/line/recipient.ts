@@ -16,15 +16,20 @@ type VerifiedRecipient = {
  * A mismatch returns zero. Never propagate provider/DB diagnostics. */
 export async function rememberVerifiedRecipientOn(c: Client, input: VerifiedRecipient): Promise<number> {
   if (!/^U[0-9a-f]{32}$/.test(input.subject) || !input.identityPepper) return 0;
+  const hash = providerUserHash(input.providerId, input.subject, input.identityPepper);
+  // A database exception must not poison the caller's verified ingress transaction.
+  await c.query("SAVEPOINT b137_recipient_capture");
   try {
-    const hash = providerUserHash(input.providerId, input.subject, input.identityPepper);
-    return (await c.query<{ n: number }>(
-      "SELECT app.b137_recipient_save($1,$2,$3,$4,$5,$6,$7) n",
-      [input.orgId, input.channelId, input.contactId ?? null, input.persona ?? null, hash, input.subject, input.eventAt ?? null],
+    const n = (await c.query<{ n: number }>(
+      "SELECT app.b137_recipient_save($1,$2,$3,$4,$5,$6,$7,$8) n",
+      [input.orgId, input.channelId, input.contactId ?? null, input.persona ?? null, hash, input.subject, input.eventAt ?? null, input.providerId],
     )).rows[0].n;
+    await c.query("RELEASE SAVEPOINT b137_recipient_capture");
+    return n;
   } catch {
-    // Fail the surrounding transaction, without including parameter values or error causes.
-    throw new Error("line_recipient_unavailable");
+    await c.query("ROLLBACK TO SAVEPOINT b137_recipient_capture");
+    await c.query("RELEASE SAVEPOINT b137_recipient_capture");
+    return 0;
   }
 }
 

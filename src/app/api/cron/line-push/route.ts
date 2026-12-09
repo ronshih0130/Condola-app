@@ -1,5 +1,5 @@
 import { cronAuthorized } from "@/server/cron-auth";
-import { resolveLineRecipient, runLinePushes } from "@/server/line/push-runner";
+import { noRecipientResolver, runLinePushes } from "@/server/line/push-runner";
 
 export const dynamic = "force-dynamic";
 
@@ -23,7 +23,7 @@ export async function POST(request: Request) {
     return new Response("unauthorized", { status: 401 });
   }
   try {
-    const result = await runLinePushes({ env: process.env, resolver: resolveLineRecipient });
+    const result = await runLinePushes({ env: process.env, resolver: noRecipientResolver });
     return Response.json({
       claimed: result.claimed,
       processed: result.processed,

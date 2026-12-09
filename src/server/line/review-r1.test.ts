@@ -252,6 +252,7 @@ test("PLT-34-AC4 L6 verified server entry loads company order and active live st
   "./login-link": { sessionOn: async () => null, lineTransaction: async (fn: (c: unknown) => unknown) => fn({ query: async (sql: string, params: unknown[]) => {
    if (sql.includes("b033_liff_bound")) { assert.match(sql, /o\.name AS company/); return fromRows([{ org_id: org, persona: "tenant", identity_id: "identity", user_id: "user", company: "Company" }]); }
    if (sql.includes("b033_liff_preference")) return fromRows([]);
+   if (sql.includes("SAVEPOINT b137_recipient_capture")) return fromRows([]);
    if (sql.includes("b137_recipient_save")) {
     captures++;
     assert.deepEqual(params.slice(0,4), [org, admission.channel.id, null, "tenant"], "B137 verified LIFF capture is scoped");
