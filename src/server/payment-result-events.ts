@@ -76,3 +76,8 @@ export async function ownerElevated<T>(client: Client, session: Session, fn: (c:
 export async function emitPaymentResult(client: Client, paymentId: string, kind: "payment_confirmed" | "payment_rejected" | "payment_reversed") {
   return (await client.query<{id:string}>(`SELECT app.b010_emit_payment_event($1,$2)::text AS id`,[paymentId,kind])).rows[0].id;
 }
+
+/** MGT-169 only: the required B-010 result is in-app-only, never a LINE/delivery source. */
+export async function emitQuietPaymentRejection(client: Client, orgId: string, paymentId: string) {
+  return (await client.query<{id:string}>(`SELECT app.b010_emit_quiet_rejection($1,$2)::text AS id`,[orgId,paymentId])).rows[0].id;
+}
