@@ -1,0 +1,192 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import { Client } from "pg";
+import { confirmPayment } from "./domain";
+import { FlowError } from "./errors";
+import { ORG_ID, ORG2_ID, USERS } from "./ids";
+import { centerSessionItems, centerSessionOpen } from "./notification-center";
+import { cloneTestDatabase } from "./test-database-clone";
+import { disposableDbUrl } from "./test-disposable-db";
+import type { Session } from "./types";
+
+disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+let clone: Awaited<ReturnType<typeof cloneTestDatabase>>;
+test.before(async () => { clone = await cloneTestDatabase(); });
+test.after(async () => { await clone?.cleanup(); });
+
+test("B-010 CAP-M-35 / B-028: owner-direct confirmation composes with the payer-only center", async t => {
+  const c = new Client({ connectionString: process.env.DATABASE_URL });
+  await c.connect();
+  try {
+    const flag = async (key: string, enabled: boolean) => {
+      await c.query(`UPDATE public.organizations SET feature_flags=feature_flags || jsonb_build_object($2::text,$3::boolean) WHERE id=ANY($1::uuid[])`, [[ORG_ID,ORG2_ID], key, enabled]);
+      await c.query(`UPDATE public.platform_settings SET value=jsonb_build_object('enabled',$2::boolean,'allowed_org_ids',to_jsonb($1::text[])) WHERE key=$3`, [[ORG_ID,ORG2_ID], enabled, key]);
+    };
+    await flag("payment_results_v2", true);
+    await flag("notification_center_v2", true);
+    // Exercise the existing outbound *queue* (no provider, worker, or external send).
+    await flag("notification_events_v2", true);
+    await flag("notification_delivery_v2", true);
+    await c.query(`UPDATE public.organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+    await flag("handoff_notifications_v3", true);
+
+    const newSession = async (userId: string, kind: Session["kind"], role: Session["role"] = null, orgId = ORG_ID): Promise<Session> => {
+      const sessionId = randomUUID();
+      await c.query(`INSERT INTO public.auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')`, [sessionId,userId,randomUUID()]);
+      return { userId, sessionId, kind, role, orgId, liveOrgId: orgId, environment: "live", locale: "en", calendar: "gregorian", leaseId: null, email: "synthetic@example.test", name: "Synthetic" };
+    };
+    const owner = await newSession(USERS.owner, "owner");
+    const staff = await newSession(USERS.manager, "staff", "manager");
+    const tenant = await newSession(USERS.tenant, "tenant");
+    const coTenant = await newSession(USERS.tenant2, "tenant");
+    const otherUser = randomUUID();
+    await c.query(`INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')`, [otherUser,`center-${otherUser}@example.invalid`]);
+    const otherOwner = await newSession(otherUser, "owner");
+    const otherOrg = await newSession(otherUser, "owner", null, ORG2_ID);
+
+    const activeContact = async (userId: string, persona: "owner" | "tenant") => {
+      const row = (await c.query<{ id: string }>(`SELECT id::text FROM public.contacts WHERE org_id=$1 AND user_id=$2 AND archived_at IS NULL AND CASE WHEN $3='owner' THEN is_owner ELSE is_tenant END LIMIT 1`, [ORG_ID,userId,persona])).rows[0];
+      assert.ok(row, `fixture needs an active ${persona} contact`);
+      return row.id;
+    };
+    const ownerContact = await activeContact(owner.userId,"owner");
+    const payer = await activeContact(tenant.userId,"tenant");
+    const coPayer = await activeContact(coTenant.userId,"tenant");
+    const otherContact = (await c.query<{ id: string }>(`INSERT INTO public.contacts(org_id,user_id,is_owner,display_name,locale) VALUES($1,$2,true,'Synthetic other owner','en') RETURNING id::text`,[ORG_ID,otherUser])).rows[0].id;
+    const makeProperty = async (orgId = ORG_ID) => (await c.query<{ id: string }>(`INSERT INTO public.properties(org_id,name,country_code,currency,timezone) VALUES($1,'Center owner-direct synthetic','TW','TWD','Asia/Taipei') RETURNING id::text`, [orgId])).rows[0].id;
+    const property = await makeProperty(), otherProperty = await makeProperty();
+    const assignOwner = (propertyId: string, contactId: string, orgId = ORG_ID) => c.query(`INSERT INTO public.property_owners(org_id,property_id,owner_contact_id,ownership_bp,is_primary) VALUES($1,$2,$3,5000,false)`, [orgId,propertyId,contactId]);
+    await assignOwner(property, ownerContact);
+    await assignOwner(otherProperty, otherContact);
+    const crossContact = (await c.query<{ id: string }>(`INSERT INTO public.contacts(org_id,user_id,is_owner,display_name,locale) VALUES($1,$2,true,'Synthetic cross-org owner','en') RETURNING id::text`,[ORG2_ID,otherUser])).rows[0].id;
+    await assignOwner(await makeProperty(ORG2_ID), crossContact, ORG2_ID);
+    const unit = (await c.query<{ id: string }>(`INSERT INTO public.units(org_id,property_id,label) VALUES($1,$2,'Center owner-direct') RETURNING id::text`, [ORG_ID,property])).rows[0].id;
+    const lease = (await c.query<{ id: string }>(`INSERT INTO public.leases(org_id,property_id,unit_id,target_unit_id,status,start_date,currency,rent_amount_minor) VALUES($1,$2,$3,$3,'active','2026-01-01','TWD',0) RETURNING id::text`, [ORG_ID,property,unit])).rows[0].id;
+    await c.query(`INSERT INTO public.lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary'),($1,$2,$4,'co_tenant')`,[ORG_ID,lease,payer,coPayer]);
+    await c.query(`INSERT INTO app.b010_lease_collectors(org_id,lease_id,collector,owner_contact_id) VALUES($1,$2,'owner',$3)`,[ORG_ID,lease,ownerContact]);
+    const invoice = (await c.query<{ id: string }>(`INSERT INTO public.invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,status,total_minor) VALUES($1,$2,$3,$4,'TWD','2026-11-01','open',100000) RETURNING id::text`, [ORG_ID,property,lease,`CENTER-${randomUUID()}`])).rows[0].id;
+    await c.query(`INSERT INTO public.invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic',1,100000,100000)`,[ORG_ID,invoice]);
+
+    const submitted = async () => (await c.query<{ id: string }>(`INSERT INTO public.payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by) VALUES($1,$2,$3,$4,'TWD',100,'2026-11-01','bank_transfer','submitted','tenant_portal',$5) RETURNING id::text`,[ORG_ID,property,lease,payer,tenant.userId])).rows[0].id;
+    const receipt = async (id: string) => (await c.query(`SELECT confirmed_via,actor_user_id::text,on_behalf_of_owner_contact_id::text,source,from_status,to_status FROM app.b010_payment_confirmations WHERE org_id=$1 AND payment_id=$2`,[ORG_ID,id])).rows;
+    const center = async (id: string) => (await c.query(`SELECT n.kind,n.occurrence_key,n.actor_id::text,n.payer_contact_id::text,n.payer_principal_user_id::text,e.b010_event_id,e.occurred_at=n.occurred_at AND n.occurred_at=b.created_at AS same_time,r.id::text AS recipient_id,r.persona,r.contact_id::text,r.principal_user_id::text
+      FROM app.b017_occurrences n JOIN app.b028_center_events e ON e.org_id=n.org_id AND e.neutral_source_id=n.id
+      JOIN app.b010_source_events b ON b.org_id=n.org_id AND b.payment_id=n.payment_id AND b.kind=n.kind
+      LEFT JOIN app.b028_center_recipients r ON r.org_id=e.org_id AND r.event_id=e.id
+      WHERE n.org_id=$1 AND n.payment_id=$2`,[ORG_ID,id])).rows;
+    const delivery = async (id: string) => (await c.query(`SELECT e.kind,r.persona,r.contact_id::text,r.principal_user_id::text,a.channel,a.status
+      FROM app.b028_notification_events e LEFT JOIN app.b028_notification_event_recipients r ON r.org_id=e.org_id AND r.event_id=e.id
+      LEFT JOIN app.b028_delivery_attempts a ON a.org_id=e.org_id AND a.source_id=e.id AND a.source_kind='b028_event' AND a.recipient_key=r.recipient_key
+      WHERE e.org_id=$1 AND e.source_table='payments' AND e.source_id=$2`,[ORG_ID,id])).rows;
+    const handoff = async (id: string) => (await c.query(`SELECT e.kind,r.persona,r.contact_id::text,r.principal_id::text,d.status,d.notification_id,d.email_attempt_id
+      FROM app.b120_handoff_events e LEFT JOIN app.b120_handoff_recipients r ON r.org_id=e.org_id AND r.event_id=e.id
+      LEFT JOIN app.b120_handoff_deliveries d ON d.org_id=r.org_id AND d.recipient_id=r.id
+      WHERE e.org_id=$1 AND e.source_table='payments' AND e.source_id=$2`,[ORG_ID,id])).rows;
+    const expectedHandoff = [{ kind:"payment_confirmed", persona:"tenant", contact_id:payer, principal_id:tenant.userId, status:"pending", notification_id:null, email_attempt_id:null }];
+    const expectedDelivery = [{ kind: "payment_confirmed", persona: "tenant", contact_id: payer, principal_user_id: tenant.userId, channel: "email", status: "queued" }];
+    const checkConfirmed = async (id: string, actor: Session, via: string, onBehalf: string | null, source: string, centerOn = true) => {
+      assert.deepEqual((await c.query(`SELECT status::text,confirmed_by::text FROM public.payments WHERE id=$1 AND org_id=$2`,[id,ORG_ID])).rows,[{ status:"confirmed", confirmed_by:actor.userId }]);
+      assert.deepEqual(await receipt(id),[{ confirmed_via:via,actor_user_id:actor.userId,on_behalf_of_owner_contact_id:onBehalf,source,from_status:"submitted",to_status:"confirmed" }]);
+      assert.equal((await c.query(`SELECT 1 FROM public.ledger_transactions WHERE org_id=$1 AND source_table='payments' AND source_id=$2 AND kind='payment'`,[ORG_ID,id])).rowCount,1);
+      assert.equal((await c.query(`SELECT sum(amount_minor)::int AS n FROM public.payment_allocations WHERE org_id=$1 AND payment_id=$2`,[ORG_ID,id])).rows[0].n,100);
+      assert.deepEqual((await c.query(`SELECT kind,actor_id::text,triggered_by_user_id::text FROM app.b010_source_events WHERE org_id=$1 AND payment_id=$2`,[ORG_ID,id])).rows,[{kind:"payment_confirmed",actor_id:actor.userId,triggered_by_user_id:actor.userId}]);
+      assert.deepEqual(await delivery(id),expectedDelivery);
+      assert.deepEqual(await handoff(id),expectedHandoff);
+      const rows = await center(id);
+      if (!centerOn) {
+        assert.deepEqual(rows,[]);
+        assert.equal((await c.query(`SELECT 1 FROM app.b017_occurrences WHERE org_id=$1 AND payment_id=$2`,[ORG_ID,id])).rowCount,0);
+        return;
+      }
+      assert.equal(rows.length,1);
+      const { recipient_id: recipientId, ...row } = rows[0];
+      assert.ok(recipientId);
+      assert.deepEqual(row,{kind:"payment_confirmed",occurrence_key:"payment_confirmed",actor_id:actor.userId,payer_contact_id:payer,payer_principal_user_id:tenant.userId,b010_event_id:null,same_time:true,persona:"tenant",contact_id:payer,principal_user_id:tenant.userId});
+      assert.ok((await centerSessionItems(tenant)).items.some(item => item.recipient_id===recipientId && item.kind==="payment_confirmed"));
+      const opened = await centerSessionOpen(tenant,recipientId);
+      assert.equal(opened?.destination?.kind,"payment");
+      assert.equal(opened?.destination?.ref,id);
+      for (const viewer of [owner,otherOwner,staff,coTenant]) {
+        assert.ok(!(await centerSessionItems(viewer)).items.some(item => item.recipient_id===recipientId));
+      }
+    };
+
+    // All result/center/delivery counts and the actual payment, invoice and ledger state stay unchanged on denial.
+    const snapshot = async (id: string) => (await c.query(`SELECT
+      (SELECT to_jsonb(p) FROM public.payments p WHERE id=$1) AS payment,
+      (SELECT to_jsonb(i) FROM public.invoices i WHERE id=$2) AS invoice,
+      (SELECT count(*)::int FROM public.payment_allocations WHERE org_id=$3) AS allocations,
+      (SELECT count(*)::int FROM public.ledger_transactions WHERE org_id=$3) AS ledger,
+      (SELECT count(*)::int FROM public.audit_log WHERE org_id=$3) AS audit,
+      (SELECT count(*)::int FROM app.b010_payment_contexts WHERE org_id=$3) AS contexts,
+      (SELECT count(*)::int FROM app.b010_payment_requirements WHERE org_id=$3) AS requirements,
+      (SELECT count(*)::int FROM app.b010_payment_confirmations WHERE org_id=$3) AS confirmations,
+      (SELECT count(*)::int FROM app.b010_source_events WHERE org_id=$3) AS sources,
+      (SELECT count(*)::int FROM app.b017_occurrences WHERE org_id=$3) AS occurrences,
+      (SELECT count(*)::int FROM app.b017_center_resolutions WHERE org_id=$3) AS resolutions,
+      (SELECT count(*)::int FROM app.b028_center_events WHERE org_id=$3) AS center_events,
+      (SELECT count(*)::int FROM app.b028_center_recipients WHERE org_id=$3) AS center_recipients,
+      (SELECT count(*)::int FROM app.b028_notification_events WHERE org_id=$3) AS notification_events,
+      (SELECT count(*)::int FROM app.b028_notification_event_recipients WHERE org_id=$3) AS notification_recipients,
+      (SELECT count(*)::int FROM app.b028_delivery_attempts WHERE org_id=$3) AS attempts,
+      (SELECT count(*)::int FROM app.b028_delivery_attempt_events WHERE org_id=$3) AS attempt_events,
+      (SELECT count(*)::int FROM public.notifications WHERE org_id=$3) AS legacy_notifications,
+      (SELECT count(*)::int FROM app.usage_events WHERE org_id=$3) AS usage_events,
+      (SELECT count(*)::int FROM app.b120_handoff_events WHERE org_id=$3) AS handoffs,
+      (SELECT count(*)::int FROM app.b120_handoff_recipients WHERE org_id=$3) AS handoff_recipients,
+      (SELECT count(*)::int FROM app.b120_handoff_deliveries WHERE org_id=$3) AS handoff_deliveries`,[id,invoice,ORG_ID])).rows[0];
+    const deny = async (actor: Session, key = "errors.forbidden") => {
+      const id = await submitted();
+      const before = await snapshot(id);
+      await assert.rejects(confirmPayment(actor,id),(error: unknown) => error instanceof FlowError && error.key===key);
+      assert.deepEqual(await snapshot(id),before);
+    };
+
+    await t.test("collecting owner confirms with both flags ON; payer alone sees result; replay adds nothing", async () => {
+      const id = await submitted();
+      assert.deepEqual(await confirmPayment(owner,id),{paymentId:id,status:"confirmed"});
+      await checkConfirmed(id,owner,"owner_direct",null,"owner_portal");
+      const before = await snapshot(id);
+      await confirmPayment(owner,id);
+      assert.deepEqual(await snapshot(id),before);
+    });
+    await t.test("same-org non-collector including co-owner is denied with no writes", async () => {
+      await deny(otherOwner);
+      await assignOwner(property,otherContact);
+      await deny(otherOwner);
+    });
+    await t.test("tenant, wrong org, expired owner session and anonymous center context are denied", async () => {
+      await deny(tenant);
+      await deny(otherOrg,"errors.notFound");
+      const expired = await newSession(owner.userId,"owner");
+      await c.query(`UPDATE public.auth_sessions SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1`,[expired.sessionId]);
+      await deny(expired);
+      const grants = (await c.query(`SELECT has_function_privilege('anon','app.b028_center_context(uuid,uuid,text,uuid,text,text)','EXECUTE') AS anon,
+        has_function_privilege('authenticated','app.b028_center_context(uuid,uuid,text,uuid,text,text)','EXECUTE') AS authenticated,
+        has_function_privilege('service_role','app.b028_center_context(uuid,uuid,text,uuid,text,text)','EXECUTE') AS service_role`)).rows[0];
+      assert.deepEqual(grants,{anon:false,authenticated:false,service_role:false});
+    });
+    await t.test("center OFF: original owner-direct result, no center; other owner still denied", async () => {
+      await flag("notification_center_v2",false);
+      const id = await submitted();
+      await confirmPayment(owner,id);
+      await checkConfirmed(id,owner,"owner_direct",null,"owner_portal",false);
+      await deny(otherOwner);
+    });
+    await t.test("center ON: unchanged staff proxy and management confirmations; same outbound queue as owner", async () => {
+      await flag("notification_center_v2",true);
+      await deny(staff,"errors.proxyOwnerConfirmRequired");
+      const proxy = await submitted();
+      await confirmPayment(staff,proxy,{proxyOwnerConfirmed:true});
+      await checkConfirmed(proxy,staff,"staff_proxy",ownerContact,"staff_ui");
+      await c.query(`DELETE FROM app.b010_lease_collectors WHERE org_id=$1 AND lease_id=$2`,[ORG_ID,lease]);
+      await deny(owner);
+      const management = await submitted();
+      await confirmPayment(staff,management);
+      await checkConfirmed(management,staff,"management",null,"staff_ui");
+    });
+  } finally {
+    await c.end();
+  }
+});

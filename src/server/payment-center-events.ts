@@ -1,5 +1,6 @@
 import type { Client } from "pg";
 import { produceNotificationEvent } from "./notification-event-producers";
+import { authorizeOwnerPaymentConfirm } from "./payment-result-events";
 import type { Session } from "./types";
 import { recordUsage, usageDedupeKey } from './usage-events';
 
@@ -12,9 +13,15 @@ const unavailable = () => new Error("Payment notification unavailable");
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 /** Only these fixed private operations may temporarily return to the connection owner. */
-async function enter(client:Client) {
-  const state=(await client.query<{authenticated:boolean;owner:boolean;jwt:string|null}>(`SELECT current_user='authenticated' AS authenticated,current_user=session_user AS owner,current_setting('request.jwt.claim.sub',true) AS jwt`)).rows[0];
-  if (!state.authenticated && !state.owner) throw unavailable();
+async function enter(client:Client,ownerConfirm?:Session) {
+  // B-010 ownerElevated runs under service_role, not authenticated. Admit only
+  // that owner-confirm bridge with its existing actor claim; never mint a JWT
+  // for it. The payment-specific authorization below still has to succeed.
+  const state=ownerConfirm
+    ? (await client.query<{authenticated:boolean;owner:boolean;service?:boolean;jwt:string|null}>(`SELECT current_user='authenticated' AS authenticated,current_user=session_user AS owner,current_user='service_role' AS service,current_setting('request.jwt.claim.sub',true) AS jwt`)).rows[0]
+    : (await client.query<{authenticated:boolean;owner:boolean;service?:boolean;jwt:string|null}>(`SELECT current_user='authenticated' AS authenticated,current_user=session_user AS owner,current_setting('request.jwt.claim.sub',true) AS jwt`)).rows[0];
+  if (ownerConfirm && state.jwt!==ownerConfirm.userId) throw unavailable();
+  if (!state.authenticated && !state.owner && !(ownerConfirm && state.service)) throw unavailable();
   await client.query("RESET ROLE");
   const owner=(await client.query<{ok:boolean}>(`SELECT EXISTS (SELECT 1 FROM pg_class c JOIN pg_roles r ON r.oid=c.relowner JOIN pg_roles me ON me.rolname=current_user WHERE c.oid=to_regclass('app.b017_occurrences') AND (r.rolname=current_user OR me.rolsuper)) AS ok`)).rows[0].ok;
   if (!owner) throw unavailable();
@@ -23,17 +30,28 @@ async function enter(client:Client) {
 async function leave(client:Client,state:Awaited<ReturnType<typeof enter>>) {
   await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true)`,[state.jwt ?? ""]);
   if (state.authenticated) await client.query("SET LOCAL ROLE authenticated");
+  else if (state.service) await client.query("SET LOCAL ROLE service_role");
   else await client.query("RESET ROLE");
 }
-async function authorize(client:Client,session:Session,leaseId:string,action:PaymentCenterAction) {
-  const roles=action === "reverse" || action === "legacy_match" || action === "bank_match" ? ["admin","accountant"] : ["admin","manager","accountant"];
-  if (session.kind!=="staff" || session.needsSandbox || !roles.includes(session.role ?? "") || !uuid.test(session.sessionId)) throw unavailable();
-  // The owner-side bank path does not install a JWT when payment_results is OFF.
-  // This value is derived only from the canonical session, checked below, and is
-  // restored before the original financial action resumes.
-  await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true)`,[session.userId]);
-  const enabled=(await client.query<{enabled:boolean}>(`SELECT app.b028_center_context($1,$2,$3,$4,'staff',$5) AS enabled`,[session.orgId,session.liveOrgId,session.environment,session.sessionId,session.role])).rows[0].enabled;
-  if (!enabled) throw unavailable();
+async function authorize(client:Client,session:Session,leaseId:string,action:PaymentCenterAction,paymentId:string) {
+  if (session.kind==="owner" && action==="confirm") {
+    if (session.role!==null || session.needsSandbox || !uuid.test(session.sessionId)) throw unavailable();
+    // B-010 is the sole payment/collector authority, including on finalization.
+    // B-028 already accepts the owner persona for live session, org and flag admission.
+    const auth=await authorizeOwnerPaymentConfirm(client,session,paymentId);
+    if (auth.state!=="ok" || auth.leaseId!==leaseId) throw unavailable();
+    const enabled=(await client.query<{enabled:boolean}>(`SELECT app.b028_center_context($1,$2,$3,$4,'owner',NULL) AS enabled`,[session.orgId,session.liveOrgId,session.environment,session.sessionId])).rows[0].enabled;
+    if (!enabled) throw unavailable();
+  } else {
+    const roles=action === "reverse" || action === "legacy_match" || action === "bank_match" ? ["admin","accountant"] : ["admin","manager","accountant"];
+    if (session.kind!=="staff" || session.needsSandbox || !roles.includes(session.role ?? "") || !uuid.test(session.sessionId)) throw unavailable();
+    // The owner-side bank path does not install a JWT when payment_results is OFF.
+    // This value is derived only from the canonical session, checked below, and is
+    // restored before the original financial action resumes.
+    await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true)`,[session.userId]);
+    const enabled=(await client.query<{enabled:boolean}>(`SELECT app.b028_center_context($1,$2,$3,$4,'staff',$5) AS enabled`,[session.orgId,session.liveOrgId,session.environment,session.sessionId,session.role])).rows[0].enabled;
+    if (!enabled) throw unavailable();
+  }
   const lease=await client.query(`SELECT l.id FROM public.leases l JOIN public.properties p ON p.org_id=l.org_id AND p.id=l.property_id WHERE l.org_id=$1 AND l.id=$2 FOR SHARE OF l,p NOWAIT`,[session.orgId,leaseId]);
   if (lease.rowCount!==1) throw unavailable();
 }
@@ -46,13 +64,13 @@ export async function beginPaymentCenter(client:Client,session:Session,input:{le
   if (!optedIn) return null;
   const present=(await client.query<{ok:boolean}>(`SELECT to_regprocedure('app.b017_resolve_key(uuid,uuid,text,uuid,uuid,uuid,text)') IS NOT NULL AS ok`)).rows[0].ok;
   if (!present) return null;
-  const state=await enter(client);
+  const state=await enter(client,session.kind==="owner" && input.action==="confirm" ? session : undefined);
   await client.query("LOCK TABLE public.platform_settings IN SHARE MODE NOWAIT");
   await client.query(`SELECT id FROM public.organizations WHERE id=$1 FOR SHARE NOWAIT`,[session.orgId]);
   const enabled=(await client.query<{ok:boolean}>(`SELECT EXISTS(SELECT 1 FROM public.organizations o JOIN public.platform_settings f ON f.key='notification_center_v2' WHERE o.id=$1 AND o.feature_flags->'notification_center_v2'='true'::jsonb AND f.value->'enabled'='true'::jsonb AND jsonb_typeof(f.value->'allowed_org_ids')='array' AND f.value->'allowed_org_ids' @> jsonb_build_array(o.id::text)) AS ok`,[session.orgId])).rows[0].ok;
   if (!enabled) {await leave(client,state);return null;}
   if (!uuid.test(input.leaseId) || !uuid.test(input.paymentId) || (state.authenticated && state.jwt!==session.userId) || (state.jwt && state.jwt!==session.userId)) throw unavailable();
-  await authorize(client,session,input.leaseId,input.action);
+  await authorize(client,session,input.leaseId,input.action,input.paymentId);
   const kind:Kind=input.action==="reject" ? "payment_rejected" : input.action==="reverse" ? "payment_reversed" : "payment_confirmed";
   if (input.action!=="record") {
     const payment=(await client.query<{lease_id:string;status:string}>(`SELECT p.lease_id::text,p.status::text FROM public.payments p JOIN public.leases l ON l.org_id=p.org_id AND l.id=p.lease_id AND l.property_id=p.property_id WHERE p.org_id=$1 AND p.id=$2 FOR UPDATE OF p NOWAIT`,[session.orgId,input.paymentId])).rows[0];
@@ -75,8 +93,9 @@ export async function finalizePaymentCenter(client:Client,ticket:Ticket|null,sou
   const context=contexts.get(ticket);
   if (!context || context.client!==client) throw unavailable();
   contexts.delete(ticket);
-  const state=await enter(client),{session,leaseId,paymentId,kind,action}=context;
-  await authorize(client,session,leaseId,action);
+  const {session,leaseId,paymentId,kind,action}=context;
+  const state=await enter(client,session.kind==="owner" && action==="confirm" ? session : undefined);
+  await authorize(client,session,leaseId,action,paymentId);
   if (!context.fresh) {await leave(client,state);return;}
   // Locks and the DB source trigger bind the payer snapshot even when no tenant is eligible.
   const payment=(await client.query<{payer:string|null;principal:string|null;eligible:boolean}>(`SELECT p.payer_contact_id::text AS payer,c.user_id::text AS principal,
