@@ -19,22 +19,15 @@ export const resolveLocalLineSecret: SecretResolver = async ref => {
 export type LineAccessTokenResolver = (channelId: string) => string | null | Promise<string | null>;
 type TokenRefLookup = (channelId: string) => string | null | Promise<string | null>;
 
-/** Authorized system callers supply the already scoped channel id.
- * Like svc, use the service role; unlike svc, never log database errors here.
+/** Authorized system callers supply the already scoped channel id. A read-only system svc
+ * transaction (no new role SQL in source: S3ALINE-AUTH-5 source guard); it never logs query
+ * errors, and resolveLineAccessToken turns any failure into a closed null.
  */
 async function lookupMessagingTokenRef(channelId: string): Promise<string | null> {
-  const { withClient } = await import("../db");
-  return withClient(async c => {
-    await c.query("BEGIN READ ONLY");
-    try {
-      await c.query("SET LOCAL ROLE service_role");
-      return (await c.query<{ messaging_access_token_ref: string }>(
-        "SELECT messaging_access_token_ref FROM public.line_channels WHERE id=$1 AND is_active", [channelId],
-      )).rows[0]?.messaging_access_token_ref ?? null;
-    } finally {
-      await c.query("ROLLBACK");
-    }
-  });
+  const { svc } = await import("../db");
+  return svc(null, async c => (await c.query<{ messaging_access_token_ref: string }>(
+    "SELECT messaging_access_token_ref FROM public.line_channels WHERE id=$1 AND is_active", [channelId],
+  )).rows[0]?.messaging_access_token_ref ?? null, { readOnly: true });
 }
 
 /** Server-only: refs are stored in line_channels, values in LINE_MESSAGING_TOKENS.
