@@ -22,7 +22,7 @@ export default async function TenantsPage({ searchParams }: { searchParams: Prom
   const raw = await searchParams;
   if (await brandV3EnabledForOrg(session.orgId)) {
     // eslint-disable-next-line @next/next/no-css-tags
-    return <><link rel="stylesheet" href="/brand/v3/tenants.css" /><Suspense key={`${raw.q ?? ""}:${raw.filter ?? "all"}:${raw.cursor ?? ""}`} fallback={<TenantsLoading locale={session.locale} />}><TenantsV3Page session={session} params={raw} /></Suspense></>;
+    return <><link rel="stylesheet" href="/brand/v3/tenants.css" /><Suspense key={`${(raw as {tab?:string}).tab ?? "all"}:${raw.q ?? ""}:${raw.filter ?? "all"}:${raw.cursor ?? ""}`} fallback={<TenantsLoading locale={session.locale} />}><TenantsV3Page session={session} params={raw} /></Suspense></>;
   }
   const t = makeT(session.locale);
   const directory=await tenantDirectory(session,raw);

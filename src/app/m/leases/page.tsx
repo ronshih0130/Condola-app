@@ -22,7 +22,7 @@ export default async function LeasesPage({ searchParams }: { searchParams: Promi
   const raw = await searchParams;
   if (await brandV3EnabledForOrg(session.orgId)) {
     // eslint-disable-next-line @next/next/no-css-tags
-    return <><link rel="stylesheet" href="/brand/v3/leases.css" /><Suspense key={`${raw.q ?? ""}:${raw.page ?? ""}`} fallback={<LeasesLoading locale={session.locale} />}><LeasesV3Page session={session} params={raw} /></Suspense></>;
+    return <><link rel="stylesheet" href="/brand/v3/leases.css" /><Suspense key={`${(raw as {tab?:string}).tab ?? "all"}:${raw.q ?? ""}:${raw.page ?? ""}`} fallback={<LeasesLoading locale={session.locale} />}><LeasesV3Page session={session} params={raw} /></Suspense></>;
   }
   const t = makeT(session.locale);
   const dict = dictionary(session.locale);

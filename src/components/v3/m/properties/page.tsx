@@ -1,5 +1,6 @@
 import {readMgt172RoomRows} from "../../../../server/mgt172-room-rows";
-import {can} from "../../../../server/perms";
+import { dailyOpsPanelEnabledForOrg } from "../../../../server/b057-daily-ops-flags";
+import {can,noPermHref} from "../../../../server/perms";
 import {ArchiveEntryV3} from '../archive/controls';
 import {archiveScope} from '../../../../server/record-archive';
 import React from "react";
@@ -13,6 +14,7 @@ import { propertyDetail } from "../../../../server/queries";
 import { actionSetMeter, actionPhoneVisibility } from "../../../../server/actions";
 import { AuditHistory } from "../../../audit-log";
 import { custodianSettingsEnabled } from "../../../../server/b135b-custodian";
+import { readPropertyOverview } from "./overview-data";
 import { brandV3CustodianCopy } from "../../../../i18n/lanes/brand-v3-custodian";
 
 export type PropertyQuery = {error?:string;audit?:string;created?:string};
@@ -25,7 +27,7 @@ export async function PropertyV3Page({session,id,query}:{session:Session;id:stri
   try {
     data=await brandProperty(session,id);
     if(data.state==="ready") detail=await propertyDetail(session,id);
-    if(data.state==="ready" && detail) roomRows=await readMgt172RoomRows(session,data,detail);
+    if(data.state==="ready" && detail) roomRows=await readMgt172RoomRows(session,data,detail,true);
     if(!roomRows && data.state==="ready" && data.canInvite && await staffInviteVisible(session)) {
       // Whole-unit rows use the B-040 unit invite. B-102 (MGT-147): each room of a by_room unit has its own invite
       // guidance panel; rooms never share the unit’s lease target here.
@@ -45,9 +47,16 @@ export async function PropertyV3Page({session,id,query}:{session:Session;id:stri
   if(data.state==="not_found" || (data.state==="ready" && !detail)) notFound();
   // B-135(b) PR 4: 物件設定 › 金流設定 for the roles that can read it, only with the custodian flag on (this page is Brand 3.0 only).
   const cc=brandV3CustodianCopy(session.locale);
-  const settingsLinks=session.kind==="staff" && ["admin","manager","accountant"].includes(session.role ?? "") && await custodianSettingsEnabled(session)
+  const settingsLinks=data.state==="ready" && session.kind==="staff" && ["admin","manager","accountant"].includes(session.role ?? "") && await custodianSettingsEnabled(session)
     ? [{href:`/m/properties/${encodeURIComponent(id)}/financial`,label:cc.financialEntry}] : [];
-  return <PropertyView data={data} locale={session.locale} id={id} invites={invites} roomRows={roomRows} query={query} settingsLinks={settingsLinks} settingsTitle={cc.settingsTitle}
+  const overview=data.state==="ready" && !data.archived && roomRows
+    ? await readPropertyOverview(session,data,roomRows,settingsLinks.length>0) : undefined;
+  // Legacy tickets are readable by native accountants; the daily-ops lane
+  // instead requires tickets.update. Never offer a link to a denied lane.
+  const repairHistoryAllowed=overview && detail?.repairs.length
+    ? !noPermHref("/m/tickets",session) && (can(session,"tickets.update") || !await dailyOpsPanelEnabledForOrg(session.orgId))
+    : undefined;
+  return <PropertyView data={data} locale={session.locale} id={id} invites={invites} roomRows={roomRows} urgencyFacts={overview?.urgencyFacts} moneyMissing={overview?.moneyMissing} repairHistoryAllowed={repairHistoryAllowed || false} query={query} settingsLinks={settingsLinks} settingsTitle={cc.settingsTitle}
     auditHistory={<AuditHistory table="properties" rowId={id} cursor={query.audit} path={`/m/properties/${id}`} preserve={{ error: query.error }} />}
     archiveEntries={detail ? Object.fromEntries(detail.byRoomUnits.map(unit=>[unit.id,<ArchiveEntryV3 key={unit.id} refValue={{kind:'unit',id:unit.id}} scope={archiveScope(session)} locale={session.locale} role={can(session,"props.edit")?session.role:null} archived={data.state==='ready'&&data.archived}/>])) : undefined}
     legacy={detail ? {session,detail,actionSetMeter,actionPhoneVisibility,archiveEntry:<ArchiveEntryV3 refValue={{kind:'property',id}} scope={archiveScope(session)} locale={session.locale} role={can(session,"props.edit")?session.role:null} archived={detail.property.archiveState==='archived'}/>} : undefined} />;

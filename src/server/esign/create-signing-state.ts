@@ -2,6 +2,7 @@
  * The signing transaction never calls a provider. Mail I/O runs only after the
  * signing version and its invitation reference have committed. No raw email or
  * link is ever persisted in these receipt tables. Unknown outcomes never replay. */
+import { propertyTargetsSql, propertyLeaseStatusSql } from "../property-occupancy";
 import type { Client } from "pg";
 import type { Connection } from "./repo";
 import type { Session } from "../types";
@@ -102,6 +103,13 @@ const retryableDeliverySql = `((d.state IN ('rejected','paused') OR
   (d.state='queued' AND cardinality(d.attempt_ids)=0
     AND d.updated_at < clock_timestamp() - interval '${STALLED_QUEUED_MINUTES} minutes'))
   AND ${liveDeliverySql})`;
+
+/** MGT-175 list projection: same rejected/live scope as readInviteFailureTurns, without a second card read.
+ * leaseExpr is an internal SQL column, never request input. */
+export function rejectedSigningDeliverySql(leaseExpr:string) {
+  return `EXISTS(SELECT 1 FROM ${deliverySourceSql} WHERE d.org_id=$1 AND d.lease_id=${leaseExpr}
+    AND ${retryableDeliverySql} AND d.state='rejected')`;
+}
 
 type Claim = { message: MailMessage; email: string; locale: string; leaseId: string; versionId: string };
 /** Exact invitation, current contact and live signing are derived from durable state.
@@ -230,16 +238,16 @@ export async function readCreateSigningDelivery(session: Session, invitationId: 
 
 export type InviteFailureTurn = { invitationId:string; leaseId:string; name:string; failedAt:string; kind:"invite_send_failed" };
 export type InviteFailureTurns = {state:"ready"; rows:InviteFailureTurn[]} | {state:"off"|"unavailable"};
-export async function readInviteFailureTurns(session:Session):Promise<InviteFailureTurns> {
+export async function readInviteFailureTurns(session:Session, propertyId?:string):Promise<InviteFailureTurns> {
   // Spec-Change: MGT-172 — OFF and local permission denial precede authority/business reads.
   if (!management(session) || !esignEnabled() || !await roomInviteEnabledForOrg(session.orgId)) return {state:"off"};
   try {
     return await staffOperation(session,async c=>{
       const {rows}=await c.query<{invitationId:string;leaseId:string;name:string;failedAt:Date}>(`
         SELECT d.invitation_id::text AS "invitationId",d.lease_id::text AS "leaseId",ct.display_name AS name,d.updated_at AS "failedAt"
-        FROM ${deliverySourceSql}
-        WHERE d.org_id=$1 AND ${retryableDeliverySql}
-        ORDER BY d.updated_at,d.invitation_id LIMIT 50`,[session.orgId]);
+        FROM ${deliverySourceSql}${propertyId ? ` JOIN (${propertyTargetsSql("$1","$2::uuid")}) t ON ${propertyLeaseStatusSql("$1","$2::uuid","id")}=l.id::text` : ""}
+        WHERE d.org_id=$1 AND ${retryableDeliverySql}${propertyId ? " AND l.property_id=$2::uuid AND d.state='rejected'" : ""}
+        ORDER BY d.updated_at,${propertyId ? "t.unit_label,t.label,t.id," : ""}d.invitation_id LIMIT 50`,propertyId ? [session.orgId,propertyId] : [session.orgId]);
       return {state:"ready" as const,rows:rows.map(row=>({...row,failedAt:row.failedAt.toISOString(),kind:"invite_send_failed" as const}))};
     });
   } catch(error) {

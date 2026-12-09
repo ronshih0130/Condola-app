@@ -304,3 +304,39 @@ test("MGT-172 PLT-57 room delivery never falls through to the legacy adapter on 
   }
  }
 });
+
+test("MGT-174-AC2 resend control uses the room predicate, keeps the lease path, and reads no invitations when OFF",async t=>{
+ const {portalResendControl}=await import("./portal-resend");
+ const {roomInviteTargetSql}=await import("./portal-tenant-gate");
+ const orgId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",contactId="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+ const targetId="cccccccc-cccc-4ccc-8ccc-cccccccccccc",leaseId="dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+ const session={kind:"staff",role:"admin",orgId,userId:contactId,environment:"live",liveOrgId:orgId,sessionId:"session",email:"",name:"",locale:"en",calendar:"gregorian",leaseId:null} as const;
+ const row={id:"synthetic-invite",company:"Synthetic company"};
+ let enabled=true,found=true;
+ const reads:{sql:string;args:unknown[]}[]=[];
+ t.mock.method(PgClient.prototype,"connect",async()=>{});
+ t.mock.method(PgClient.prototype,"end",async()=>{});
+ t.mock.method(PgClient.prototype,"query",async(sql:string,args:unknown[]=[])=>{
+  if(sql.includes("key='INVITE_RESEND_RESULTS'"))return {rows:[{value:{enabled,allowed_org_ids:[orgId]},feature_flags:{INVITE_RESEND_RESULTS:true}}]};
+  if(sql.includes("FROM invitations i")){
+   reads.push({sql,args});
+   return {rows:found?[row]:[]};
+  }
+  return {rows:[]};
+ });
+ assert.deepEqual(await portalResendControl(session,contactId,"tenant",undefined,targetId),row);
+ assert.deepEqual(reads[0].args,[orgId,contactId,targetId]);
+ assert.ok(reads[0].sql.includes(roomInviteTargetSql("i")));
+ assert.match(reads[0].sql,/i\.kind='tenant' AND i\.status='pending'/);
+ assert.match(reads[0].sql,/coalesce\(i\.target_room_id,i\.target_unit_id\)=\$3/);
+ found=false;
+ assert.equal(await portalResendControl(session,contactId,"tenant",undefined,targetId),null);
+ found=true;
+ assert.deepEqual(await portalResendControl(session,contactId,"tenant",leaseId),row);
+ assert.deepEqual(reads[2].args,[orgId,contactId,"tenant",leaseId]);
+ assert.ok(reads[2].sql.includes("AND ($3='owner' OR i.lease_id=$4)"));
+ assert.ok(!reads[2].sql.includes("target_room_id"));
+ enabled=false;
+ assert.equal(await portalResendControl(session,contactId,"tenant",undefined,targetId),null);
+ assert.equal(reads.length,3);
+});

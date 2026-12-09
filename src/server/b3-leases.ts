@@ -12,7 +12,7 @@ import type { Session } from "./types";
 // no new SQL objects, no writes, no stored statuses. Same population as the legacy
 // /m/leases list (searchLeases: leases with their primary tenant party).
 
-export type LeasesInput = { q?: string; page?: string };
+export type LeasesInput = { tab?: string; q?: string; page?: string };
 export type LeaseListRow = {
   id: string; tenant: string; place: string; status: string; endDate: string | null;
   /** 即將到期: an active lease whose end date falls in the next 60 days of its property's calendar. */
