@@ -190,7 +190,12 @@ test("OFF page is byte-identical after the v3 fork; existing read order and deci
       "      throw failure;",
     ].join("\n"), "      throw mapBankMatchingError(error);")
     .replace("await allocateAndLedger(client,payment,session.userId,invoices);", "await allocateAndLedger(client,payment,session.userId,invoices,session.role ?? session.kind);");
-  assert.equal(source("src/server/bank-matching.ts"), j32);
+  // Spec-Change: GO F1 fix PR (CoS 12/08, B-009 integrity): suggestionId is lowercased before the digest, exactly like
+  // bankId and paymentId, so a mixed-case retry hashes to the same request. Exactly this one line is added.
+  const paymentIdLine = "  if (isUuid(input.paymentId)) input = {...input,paymentId:input.paymentId.toLowerCase()};\n";
+  assert.equal(j32.split(paymentIdLine).length - 1, 1, "B-009 lowercase anchor");
+  const b009 = j32.replace(paymentIdLine, paymentIdLine + "  if (isUuid(input.suggestionId)) input = {...input,suggestionId:input.suggestionId.toLowerCase()};\n");
+  assert.equal(source("src/server/bank-matching.ts"), b009);
   // B009 requestId forwarding and the approved J3.2 C refusal keys only.
   assert.equal(source("src/app/api/bank/matching/route.ts"), ('import { FlowError } from "@/server/errors";\n' + baseline("src/app/api/bank/matching/route.ts")).replace(
     'suggestionId:typeof body.suggestionId === "string" ? body.suggestionId : undefined});',
