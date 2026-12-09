@@ -45,8 +45,6 @@ html[data-brand="v2"][data-brand-v3] .v3-money-paging { display: flex; flex-wrap
 
 /* R45 §7: a single table layout determines every header/body column, with
    the same cell padding. Keep the existing phone card-list layout. */
-html[data-brand="v2"][data-brand-v3] .v3-money-card .v3-wide-only:has(> .v3-wide-money) { overflow: clip; }
-html[data-brand="v2"][data-brand-v3] .v3-wide-money { table-layout: fixed; }
 html[data-brand="v2"][data-brand-v3] .v3-wide-money th { height: 44px; box-sizing: border-box; padding-block: 0; vertical-align: middle; border-bottom: 1px solid var(--c-border); }
 html[data-brand="v2"][data-brand-v3] .v3-wide-money :is(th,td):not(.v3-wide-number) { text-align: left; overflow-wrap: anywhere; }
 @media (min-width: 50em) {

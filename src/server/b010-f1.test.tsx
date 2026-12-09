@@ -185,7 +185,9 @@ test("F1 R45 §7: table layout aligns header and rows; card padding, header heig
   assert.equal(decl(".v3-money-card","padding"),"0");
   assert.equal(decl(".v3-money-card","overflow"),"clip","F1 data table card clips without scroll container");
   for (const table of [".v3-money-table",".v3-wide-money"]) {
-    assert.equal(decl(table,"table-layout"),"fixed","F1 one shared width algorithm for header and rows: " + table);
+    // MGT-166-AC1 (PR-092): the wide money table keeps auto layout so 8-digit totals widen it and the
+    // .v3-wide-only region scrolls; header and rows are one table, so their columns still share widths.
+    assert.equal(decl(table,"table-layout"),table===".v3-wide-money" ? undefined : "fixed","F1 table layout: " + table);
     assert.equal(decl(table+" th","height"),"44px");
     assert.equal(decl(table+" th","padding-block"),"0","F1 header resets vertical padding: " + table);
     assert.equal(decl(table+" th","vertical-align"),"middle","F1 header vertical alignment: " + table);

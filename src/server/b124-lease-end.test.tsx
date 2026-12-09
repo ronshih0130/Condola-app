@@ -1,3 +1,5 @@
+// F1 harness only (no assertion changed): page.tsx now routes ?error= through the real banner mapper.
+import { moneyConfirmBannerError } from "../components/v3/m/money/confirm-panel";
 import { ManagerStatusTag } from "../components/v3/m/status-tag";
 import * as ownStatus from "../i18n/lanes/brand-v3-own-status";
 import * as payConfirmCopy from "../i18n/lanes/brand-v3-pay-confirm";
@@ -570,7 +572,7 @@ test("money page: a viewer without tenants.contact keeps the page (remind:false)
     // MGT-169 (harness only): read only for a submitted panel or ?rlog=, which this fixture never has.
     "../../../../server/b169-reject": { quietRejectAvailable: async () => assert.fail("only for a submitted panel") },
     "../../../../server/b169-history": { rejectedReportHistory: async () => assert.fail("only for ?rlog=") },
-    "../../../../server/errors": { FlowError }, "./confirm-panel": { MoneyLoading: () => null, PayConfirmDrawer: () => null },
+    "../../../../server/errors": { FlowError }, "./confirm-panel": { moneyConfirmBannerError, MoneyLoading: () => null, PayConfirmDrawer: () => null },
     "../../../../i18n/lanes/brand-v3-pay-confirm": { payConfirmCopy: () => ({ title: "", emptyMonth: "" }) },
   }) as { MoneyMonthPage: (p: { session: Session; params: object }) => Promise<React.ReactElement> };
   const manager: Session = { ...admin, role: "manager", customRole: { orgId: ORG, userId: admin.userId, sessionId: admin.sessionId, nativeRole: "manager",

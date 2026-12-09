@@ -1,3 +1,5 @@
+// F1 harness only (no assertion changed): page.tsx now routes ?error= through the real banner mapper.
+import { moneyConfirmBannerError } from "../components/v3/m/money/confirm-panel";
 import { normalizeStatusTags } from "./b131-render-fixtures";
 import { WideStatus } from "../components/v3/m/wide-status";
 // Spec-Change: 07-brand/brand-3.0-1113/data-components-spec.md §5 (PLT-58-AC4 D2 icons).
@@ -656,7 +658,7 @@ test("MGT-136-AC1: live mount uses only the single recurring invoice projection,
     "../../../../lib/notification-context": { fromNotification: () => false }, "../../../../server/actions": {},
     "../../../../server/b010-f1-audit": { proxyMoneyAudit: async () => assert.fail("OFF") },
     "../../../../server/b057-pay-confirm": {}, "../../../../server/b057-daily-ops-flags": { dailyOpsPayConfirmEnabledForOrg: async () => false },
-    "../../../../server/errors": {}, "./confirm-panel": {}, "../../../../i18n/lanes/brand-v3-pay-confirm": {},
+    "../../../../server/errors": {}, "./confirm-panel": { moneyConfirmBannerError }, "../../../../i18n/lanes/brand-v3-pay-confirm": {},
     "../../../../server/b169-reject": {}, "../../../../server/b169-history": {},
     "./action-cell": { billActionCell },
     "./bill-history": { BillHistoryLink, BillHistoryPanel, LoadedBillHistory: (props: Omit<React.ComponentProps<typeof BillHistoryPanel>, "data">) => {
