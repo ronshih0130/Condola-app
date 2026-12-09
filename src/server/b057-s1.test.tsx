@@ -257,16 +257,18 @@ test("/m/properties flag OFF: pending create link uses the existing working text
   assert.match(entry, /aria-busy="true"/);
   assert.match(entry, /i_portal_working/);
 });
-test("/m/leases flag OFF: R3-LIST keeps today's reader for every role and the outline 清除搜尋; ON routes only a native accountant", async () => {
+test("/m/leases flag OFF: R3-LIST keeps today's reader for every role and the outline 清除搜尋; ON routes through MGT-175 with R3-LIST permissions", async () => {
   for (const flag of [false, true]) for (const role of ["accountant", "manager"] as const) {
     const seen: string[] = [];
     const reader = (name: string) => async () => { seen.push(name); return { state: "ready", q: "z", page: 1, total: 1, filteredCount: 0, lastPage: 1, hasNext: false, rows: [] }; };
     const mod = compile(read("src/components/v3/m/leases/page.tsx"), {
       "../../../../server/b3-leases": { brandLeases: reader("brandLeases"), brandLeasesReadOnly: reader("brandLeasesReadOnly"), nativeStaffRole },
+      "../../../../server/mgt175-lists": { readMgt175List: async () => { seen.push("mgt175"); return { state:role==="accountant"?"forbidden":"ready",rows:[] }; } },
+      "../lists/list": { mgt175Href:()=>"/m/leases" },
       "../../../../server/errors": { FlowError, logServerError: () => {} },
-      "../../../../server/onboarding-progress": { readSetupStep: async () => assert.fail("not empty") },
+      "../../../../server/onboarding-progress": { readSetupStep: async () => ({permissions:[]}) },
       "../../../../lib/empty-cta": { emptyActionAllowed: () => false, emptyPageAction: () => null },
-      "./leases": { LeasesView: ({ ops }: { ops?: boolean }) => <div data-ops={String(ops)} />, leasesHref: () => "/m/leases", leasePanelHref: () => "/m/leases?lease=x" },
+      "./leases": { LeasesView: ({ ops, data }: { ops?: boolean; data: {state:string;list?:{state:string}} }) => <div data-ops={String(ops)} data-state={data.state==="mgt175"?data.list?.state:data.state} />, leasesHref: () => "/m/leases", leasePanelHref: () => "/m/leases?lease=x" },
       "../../../../server/b057-daily-ops-flags": { dailyOpsPanelEnabledForOrg: async () => flag },
       // B-057 S3: the 待補資料 reader runs only with the flag ON; the drawer reader only with ?lease=.
       "./lease-panel": { LeasePanelDrawer: () => <div data-drawer /> },
@@ -275,8 +277,10 @@ test("/m/leases flag OFF: R3-LIST keeps today's reader for every role and the ou
       "../../../../server/repair-rules": { isUuid: () => true },
     });
     const html = renderToStaticMarkup(await (mod.LeasesV3Page as (p: unknown) => Promise<React.ReactElement>)({ session: { ...session, role }, params: { q: "z" } }));
-    assert.deepEqual(seen, [flag && role === "accountant" ? "brandLeasesReadOnly" : "brandLeases", ...(flag ? ["gaps"] : [])], `${flag} ${role}`);
+    // Spec-Change: MGT-175-AC3/AC6 — gated list reads its batched facts, not the retired gap lead.
+    assert.deepEqual(seen, flag?["mgt175"]:["brandLeases"], `${flag} ${role}`);
     assert.match(html, new RegExp(`data-ops="${flag}"`));
+    assert.match(html, new RegExp(`data-state="${flag && role==="accountant"?"forbidden":"ready"}"`));
   }
 });
 

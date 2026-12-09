@@ -20,7 +20,7 @@ export async function TenantOneV3Page({ session,id }: { session: Session; id: st
   if (session.locale === "zh-TW") {
     let notify!: (reach: Readonly<OverviewReach>) => void;
     const admitted = new Promise<Readonly<OverviewReach>>(resolve => { notify = resolve; });
-    const result = tenantOverview(session, id, { onReach: notify });
+    const result = tenantOverview(session, id, { onReach: notify, page174: true });
     const first = await Promise.race([
       admitted.then(reach => ({ reach })),
       result.then(data => ({ data })),

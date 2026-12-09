@@ -6,6 +6,7 @@ import { Client } from "pg";
 // fails on the named `B079-RED-…` assertions below instead of on a missing export (design note r2 §5d).
 import * as reader from "./b3-tenant-one";
 import * as money from "./b3-money-month";
+import { issuePortalInvite } from "./portal-invite";
 import { governCustomRole } from "./b017-custom-role-governance";
 import { tx } from "./db";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -208,6 +209,16 @@ test("custom roles ON: each section follows its key; the server returns nothing 
     assert.deepEqual(sections(await ready(noStmt, f.tenant)), ["contact", "lease", "messages", "repairs"], "B079-RED-CUSTOM no stmt.view");
     const strip = await context()(noStmt, f.lease, { enabled }) as Overview;
     assert.deepEqual(Object.keys(strip).sort(), ["leaseId", "repairs", "state"], "no rent part without stmt.view");
+    // MGT-174: a custom manager without leases.edit retains admitted read sections.
+    const noLeaseEdit=await as(without("leases.edit"));
+    const page174=await overview()(noLeaseEdit,f.tenant,{enabled,page174:true});
+    assert.equal(page174.state,"ready");
+    if(page174.state!=="ready") assert.fail();
+    assert.equal(page174.lease?.state,"ready");
+    assert.equal(page174.invite,undefined);
+    assert.equal(page174.urgency,undefined);
+    await assert.rejects(()=>issuePortalInvite(noLeaseEdit,{kind:"tenant",contactId:f.tenant,pageId:f.lease,leaseId:f.lease,tenantPage:true},"https://example.invalid"),
+      e=>e instanceof Error && "key" in e && e.key==="errors.forbidden");
     const noMsg = await as(without("messages.send"));
     assert.deepEqual(sections(await ready(noMsg, f.tenant)), ["contact", "lease", "payments", "repairs"], "B079-RED-CUSTOM no messages.send");
     assert.deepEqual(await context()(noMsg, f.lease, { enabled }), { state: "forbidden" });
@@ -350,5 +361,56 @@ test("MGT-140 mounted caller projection: authorized loading reach matches real m
     const { result, announced } = await load(s, contactId, flag);
     assert.equal(result.state, expected);
     assert.deepEqual(announced, []);
+  }
+});
+
+// MGT-174: the page-only projection preserves former lease history and carries a real move-out date.
+test("MGT-174 former tenant read retains historical lease",async()=>{
+  const f=await fixture();
+  await db.query("UPDATE leases SET status='ended',end_date=$2 WHERE id=$1",[f.lease,firstOfMonth(0)]);
+  const o=await overview()(f.staff.accountant,f.tenant,{enabled,page174:true});
+  assert.equal(o.state,"ready");
+  if(o.state!=="ready" || o.lease?.state!=="ready") assert.fail("lease read");
+  assert.equal(o.lease.leases[0]?.movedOutDate,firstOfMonth(0));
+  assert.equal(o.lease.leases[0]?.status,"ended");
+  assert.equal(o.invite,undefined);
+});
+
+test("MGT-174 B7: legacy shape, ended exclusion, manager and page-only admission",async()=>{
+  const f=await fixture(),other=await fixture();
+  const manager={...f.staff.manager,locale:"zh-TW" as const};
+  const active=await overview()(manager,f.tenant,{enabled});
+  assert.equal(active.state,"ready");
+  if(active.state!=="ready" || active.lease?.state!=="ready") assert.fail();
+  assert.deepEqual(active.lease.leases,[{id:f.lease,place:"B079 property 5F",status:"active",
+    startDate:firstOfMonth(-12),endDate:firstOfMonth(12),rentMinor:"100000",currency:"USD",rentFrequency:"monthly"}]);
+  const projected=await overview()(manager,f.tenant,{enabled,page174:true});
+  assert.equal(projected.state,"ready");
+  if(projected.state!=="ready" || projected.lease?.state!=="ready") assert.fail();
+  assert.equal(projected.lease.leases[0].roomLabel,"5F");
+  assert.equal(projected.lease.leases[0].status,"active");
+  await db.query("UPDATE leases SET status='pending_signature' WHERE id=$1",[f.lease]);
+  const pending=await overview()(manager,f.tenant,{enabled,page174:true});
+  assert.equal(pending.state,"ready");
+  if(pending.state!=="ready" || pending.lease?.state!=="ready") assert.fail();
+  assert.equal(pending.lease.leases[0].status,"pending_signature");
+  await db.query("UPDATE leases SET status='ended',end_date=$2 WHERE id=$1",[f.lease,firstOfMonth(0)]);
+  const old=await overview()(manager,f.tenant,{enabled});
+  assert.equal(old.state,"ready");
+  if(old.state!=="ready") assert.fail();
+  assert.deepEqual(Object.keys(old).sort(),["contact","id","lease","messages","name","payments","repairs","state"]);
+  assert.deepEqual(old.lease,{state:"ready",leases:[]});
+  const former=await overview()(manager,f.tenant,{enabled,page174:true});
+  assert.equal(former.state,"ready");
+  if(former.state!=="ready" || former.lease?.state!=="ready") assert.fail();
+  assert.deepEqual(former.lease.leases.map(l=>[l.id,l.status,l.movedOutDate]),[[f.lease,"ended",firstOfMonth(0)]]);
+  assert.equal(former.invite,undefined);assert.equal(former.urgency,undefined);
+  const acc=await overview()(f.staff.accountant,f.tenant,{enabled,page174:true});
+  assert.equal(acc.state,"ready");
+  if(acc.state!=="ready") assert.fail();
+  assert.deepEqual(Object.keys(acc).sort(),["id","lease","name","payments","state"]);
+  for(const [s,flag,expected] of [[manager,async()=>false,"off"],[f.staff.maintenance,enabled,"forbidden"],
+    [{...manager,kind:"owner" as const,role:null},enabled,"forbidden"],[other.staff.admin,enabled,"not_found"]] as const) {
+    assert.deepEqual(await overview()(s,f.tenant,{enabled:flag,page174:true}),{state:expected});
   }
 });

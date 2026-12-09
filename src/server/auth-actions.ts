@@ -46,7 +46,7 @@ import { demoModeEnabled } from "./demo";
 import { closeMonth, reversePayment } from "./domain";
 import { addExpense, approveExpense, createExpense, updateExpense, voidExpense } from "./expenses";
 import { FlowError, isDbTimeout } from "./errors";
-import { portalPageTarget, sameId } from "@/lib/portal-page";
+import { portalPageTarget, sameId, tenantInvitePageMatches } from "@/lib/portal-page";
 import { issuePortalInvite, portalInviteOrigin } from "./portal-invite";
 import { acceptInviteV3Core } from "./invite-accept-v3";
 import { clearStoredEnvChoice } from "./org-scope";
@@ -441,6 +441,7 @@ export async function actionIssuePortalInvite(input: {
   contactId: string;
   pageId: string;
   leaseId?: string;
+  targetId?: string;
   rotate?: boolean;
 }) {
   await requireCurrentConsent();
@@ -449,14 +450,27 @@ export async function actionIssuePortalInvite(input: {
     const kind = input.kind === "owner" || input.kind === "tenant" ? input.kind : "";
     if (!kind || !input.contactId || !input.pageId) return { ok: false as const, error: "errors.required" };
     const path = (await headers()).get("x-pathname") || "";
+    const tenantPage = kind === "tenant" && tenantInvitePageMatches(path,input.contactId) && sameId(input.pageId,input.contactId);
+    if (tenantPage) {
+      if (session.locale !== "zh-TW") return {ok:false as const,error:"errors.portalMismatch"};
+      const { tenantOverview } = await import("./b3-tenant-one");
+      // Read the same admitted R42 page projection; do not trust a posted lease or room.
+      const overview = await tenantOverview(session,input.contactId,{page174:true});
+      const scope = overview.state==="ready" ? overview.invite : undefined;
+      if (!scope || scope.data.state === "elsewhere" || scope.data.state === "joined" ||
+          !sameId(scope.leaseId ?? "",input.leaseId ?? "") ||
+          !sameId(scope.targetId ?? "",input.targetId ?? "")) {
+        return {ok:false as const,error:"errors.portalMismatch"};
+      }
+    }
     const page = portalPageTarget(path);
-    if (!page || page.kind !== kind || !sameId(page.pageId, input.pageId)) {
+    if (!tenantPage && (!page || page.kind !== kind || !sameId(page.pageId, input.pageId))) {
       return { ok: false as const, error: "errors.portalMismatch" };
     }
     if (kind === "owner" && !sameId(input.pageId, input.contactId)) {
       return { ok: false as const, error: "errors.portalMismatch" };
     }
-    if (kind === "tenant" && !sameId(input.pageId, input.leaseId || "")) {
+    if (kind === "tenant" && !tenantPage && !sameId(input.pageId, input.leaseId || "")) {
       return { ok: false as const, error: "errors.portalMismatch" };
     }
     const issued = await issuePortalInvite(
@@ -464,8 +478,9 @@ export async function actionIssuePortalInvite(input: {
       {
         kind,
         contactId: input.contactId,
-        pageId: input.pageId,
+        pageId: tenantPage ? (input.leaseId || input.targetId || "") : input.pageId,
         leaseId: input.leaseId || undefined,
+        ...(tenantPage ? {tenantPage:true, targetId:input.leaseId ? undefined : input.targetId} : {}),
         rotate: input.rotate === true,
       },
       await requestOrigin(),

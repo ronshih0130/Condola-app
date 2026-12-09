@@ -11,8 +11,8 @@ import { actionMgt172RoomInvite } from "../../../../server/mgt172-actions";
 import { startPortalCopy } from "../../../../lib/portal-copy";
 import { inviteQrSvg } from "../../../../lib/staff-invite-qr";
 
-export function RoomInvitePanel({ targetId, place, locale, callingCode = "+886", onQueued }: {
-  targetId: string; place: string; locale: Locale; callingCode?: string; onQueued?: (maskedEmail: string) => void;
+export function RoomInvitePanel({ targetId, place, locale, callingCode = "+886", onQueued, instance = "" }: {
+  targetId: string; place: string; locale: Locale; callingCode?: string; instance?:string; onQueued?: (maskedEmail: string) => void;
 }) {
   const c = mgt172Copy(locale), t = makeT(locale), invite = staffInviteCopy(locale);
   const router = useRouter();
@@ -54,12 +54,12 @@ export function RoomInvitePanel({ targetId, place, locale, callingCode = "+886",
           finally { busy.current = false; setPending(false); }
         }}>
           <input type="hidden" name="targetId" value={targetId} />
-          <label className="f" htmlFor={`mgt172-name-${targetId}`}>{t("s_0c5acea")}</label>
-          <input id={`mgt172-name-${targetId}`} className="inp" name="tenantName" required data-testid="mgt172-room-name"/>
+          <label className="f" htmlFor={`mgt172-name-${targetId}${instance}`}>{t("s_0c5acea")}</label>
+          <input id={`mgt172-name-${targetId}${instance}`} className="inp" name="tenantName" required data-testid="mgt172-room-name"/>
           <label className="f">{t("s_522cf12")}</label>
           <PhoneField name="tenantPhone" testId="mgt172-room-phone" callingCode={code} onCallingCode={setCode} />
-          <label className="f" htmlFor={`mgt172-email-${targetId}`}>Email</label>
-          <input id={`mgt172-email-${targetId}`} type="email" className="inp" name="tenantEmail" data-testid="mgt172-room-email"/>
+          <label className="f" htmlFor={`mgt172-email-${targetId}${instance}`}>Email</label>
+          <input id={`mgt172-email-${targetId}${instance}`} type="email" className="inp" name="tenantEmail" data-testid="mgt172-room-email"/>
           {error && <p role="alert" data-testid="mgt172-room-error">{error}</p>}
           <Button type="submit" busy={pending} block data-testid="mgt172-room-send">{c.sendInvite}</Button>
           <Button variant="text" disabled={pending} onClick={close} data-testid="mgt172-room-cancel">{t("s_d94a8ea")}</Button>
