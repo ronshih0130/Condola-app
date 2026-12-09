@@ -1,3 +1,4 @@
+import { listSuite } from "../../scripts/run-test-lists.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Client } from "pg";
@@ -143,7 +144,7 @@ test("read SQL keeps org/account/month/eligibility boundaries and B-017 registra
   assert.doesNotMatch(SUMMARY, /LIMIT/);
   const registry = JSON.parse(readFileSync("src/server/b017-entry-permissions.json", "utf8"));
   assert.equal(registry["src/server/b3-bank-month.ts#bankMonth"], "bank.reconcile");
-  const pkg = JSON.parse(readFileSync("package.json", "utf8"));
-  assert.match(pkg.scripts["test:unit"].split("&&")[0], /src\/server\/b3-bank-month\.test\.ts/);
-  assert.ok(pkg.scripts["test:rls"].split("&&").some((segment: string) => segment.trim() === "tsx --test --test-concurrency=1 src/server/b3-bank-month.integration.test.ts"));
+
+  assert.ok(listSuite("unit")[0].files.includes("src/server/b3-bank-month.test.ts"));
+  assert.ok(listSuite("rls").some(({ prefix, files }) => [...prefix, ...files].join(" ") === "tsx --test --test-concurrency=1 src/server/b3-bank-month.integration.test.ts"));
 });

@@ -1,0 +1,2 @@
+tsx --test
+src/server/paper-lease-labels.integration.test.ts

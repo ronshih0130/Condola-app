@@ -1,0 +1,2 @@
+tsx --test
+src/server/import-region.integration.test.ts

@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/move-in-service-period.integration.test.ts

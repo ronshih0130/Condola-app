@@ -1,0 +1,27 @@
+tsx --test --test-concurrency=1
+src/server/b005-s2-cotenant-invite.integration.test.ts
+src/server/b005-s2-cotenant-line.integration.test.ts
+src/server/deposit-settlement-s1b-red.integration.test.ts
+src/server/deposit-settlement.integration.test.ts
+src/server/b005-s1-accept-v3.integration.test.ts
+src/server/b005-s1-portal-consent.integration.test.ts
+src/server/b005-s1-describe-sql-parity.integration.test.ts
+src/server/b095-vendor-visit.integration.test.ts
+src/server/b095-legacy-proposal.integration.test.ts
+src/server/b079-tenant-overview.integration.test.ts
+src/server/b076-record-history.integration.test.ts
+src/server/b076-record-history-wrapper.integration.test.ts
+src/server/b057-s1.integration.test.ts
+src/server/b057-s1-leases.integration.test.ts
+src/server/b114-tenant-handover.integration.test.ts
+src/server/reminders-legacy-l3.integration.test.ts
+src/server/b064-center-destinations.integration.test.ts
+src/server/b064-notification-landing.integration.test.tsx
+src/server/b078-record-method.integration.test.ts
+src/server/b074-record-money.integration.test.ts
+src/server/b074-photo-repair.integration.test.ts
+src/server/b078-cash-bank-match.integration.test.ts
+src/server/b124-bill-stop.integration.test.ts
+src/server/esign/b001-s2-item12-esign-rls.integration.test.ts
+src/server/b001-s2-item14-simulation-audit.integration.test.ts
+src/server/b001-s2-item18-move-in-invoice-index.integration.test.ts
