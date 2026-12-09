@@ -350,25 +350,39 @@ export async function actionRecordPayment(formData: FormData) {
   }
 }
 
+import { ERRORS } from "../i18n/errors";
 import { readProxyOwnerConfirmed } from "./b010-proxy-confirm-rules";
 
 export async function actionConfirmPayment(formData: FormData) {
   await requireCurrentConsent();
   const returnTo = paymentReturnTo(formData.get("returnTo"));
   const id = text(formData.get("paymentId"));
+  const panel = formData.get("confirmPanel") === "1" && returnTo.startsWith("/m/payments?")
+    && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);
+  const reopen = `${returnTo}&confirm=${encodeURIComponent(id)}`;
+  const proxy = readProxyOwnerConfirmed(formData.get("proxyOwnerConfirmed"));
+  const shownOwner = text(formData.get("proxyOwnerContactId"));
+  const proxyOwnerContactId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(shownOwner) ? shownOwner.toLowerCase() : undefined;
   try {
     const session = await guardEffectiveSession(await getSession(), "pay.record");
-    await confirmPayment(session, id, {
-      proxyOwnerConfirmed: readProxyOwnerConfirmed(formData.get("proxyOwnerConfirmed")),
+    const result = await confirmPayment(session, id, {
+      proxyOwnerConfirmed: proxy,
       source: "staff_ui",
+      ...(panel ? { confirmPanel: true, ...(proxy && proxyOwnerContactId ? { proxyOwnerContactId } : {}) } : {}),
     });
-    redirect(returnTo);
+    redirect(panel && result.proxied ? `${returnTo}&proxyDone=${encodeURIComponent(id)}` : returnTo);
   } catch (error) {
-    // MGT-169-AC6: retain the review drawer for this specific refusal.
-    const panel = error instanceof FlowError && error.key === "errors.firstBillCustodianMissing"
-      && formData.get("confirmPanel") === "1" && returnTo.startsWith("/m/payments?")
-      && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);
-    bounce(panel ? `${returnTo}&confirm=${encodeURIComponent(id)}` : returnTo, error);
+    if (isRedirect(error)) throw error;
+    const key = error instanceof FlowError ? error.key : "errors.generic";
+    if (panel && (key === "errors.proxyOwnerConfirmRequired" || key === "errors.proxyCollectorChanged")) redirect(reopen);
+    if (panel && (key === "errors.proxyAlreadyConfirmed" || key === "errors.firstBillCustodianMissing" || proxy && key === "errors.paymentChangedByTenant")) {
+      bounce(reopen, error);
+    }
+    if (panel && proxy && (key === "errors.generic" || !Object.hasOwn(ERRORS, key))) {
+      logServerError("b010_f1_confirm", error);
+      redirect(`${reopen}&error=errors.proxySaveFailed`);
+    }
+    bounce(returnTo, error);
   }
 }
 

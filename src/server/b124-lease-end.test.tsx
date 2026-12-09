@@ -1,4 +1,8 @@
+// F1 harness only (no assertion changed): page.tsx now routes ?error= through the real banner mapper.
+import { moneyConfirmBannerError } from "../components/v3/m/money/confirm-panel";
 import { ManagerStatusTag } from "../components/v3/m/status-tag";
+import * as ownStatus from "../i18n/lanes/brand-v3-own-status";
+import * as payConfirmCopy from "../i18n/lanes/brand-v3-pay-confirm";
 import * as mgt169 from "../i18n/lanes/brand-v3-mgt169";
 // Spec-Change: 07-brand/brand-3.0-1113/data-components-spec.md §5 (PLT-58-AC4 overdue and icons).
 import { ResponsiveList } from "../components/v3/m/responsive-list";
@@ -193,6 +197,7 @@ const viewOf = () => compile("src/components/v3/m/money/money.tsx", {
   "../../../../server/perms": perms, "../../../../server/format": format, "../../../../server/sandbox-data": { displaySampleName: (n: string) => n },
   "../../../ui": { ErrorBanner: () => null }, "../../role-avatar": { RoleAvatar: () => null },
   // MGT-169-AC3 (harness only, no assertion changed): the 來源 line copy and the toast, both ON-only.
+  "../../../../i18n/lanes/brand-v3-own-status": ownStatus, "../../../../i18n/lanes/brand-v3-pay-confirm": payConfirmCopy,
   "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "./rejected-toast": { RejectedToast: () => null }, "./screenshot": { ConfirmScreenshot: () => null }, "../status-tag": { ManagerStatusTag: ({ children }: { children?: React.ReactNode }) => children },
 }).MoneyPage as typeof View;
 const row = (status: MoneyMonthBill["status"], leaseId: string, leaseEnd?: MoneyLeaseEnd): MoneyMonthBill => ({ leaseId, status, month: "2026-11", place: "和平東路一段 5 樓",
@@ -561,12 +566,13 @@ test("money page: a viewer without tenants.contact keeps the page (remind:false)
     "../../notifications/notifications": { NotificationContextLine: () => null, NotificationStyles: () => null },
     "../../../../lib/notification-context": { fromNotification: () => false, readNotificationContext: () => null },
     // B-057 S4 imports (daily_ops_pay_confirm OFF here: the page is exactly the body above).
+    "../../../../server/b010-f1-audit": { proxyMoneyAudit: async () => assert.fail("OFF") },
     "../../../../server/b057-daily-ops-flags": { dailyOpsPayConfirmEnabledForOrg: async () => false },
     "../../../../server/actions": { actionConfirmPayment: async () => {} }, "../../../../server/b057-pay-confirm": { brandPayConfirm: async () => ({ state: "not_found" }) },
     // MGT-169 (harness only): read only for a submitted panel or ?rlog=, which this fixture never has.
     "../../../../server/b169-reject": { quietRejectAvailable: async () => assert.fail("only for a submitted panel") },
     "../../../../server/b169-history": { rejectedReportHistory: async () => assert.fail("only for ?rlog=") },
-    "../../../../server/errors": { FlowError }, "./confirm-panel": { MoneyLoading: () => null, PayConfirmDrawer: () => null },
+    "../../../../server/errors": { FlowError }, "./confirm-panel": { moneyConfirmBannerError, MoneyLoading: () => null, PayConfirmDrawer: () => null },
     "../../../../i18n/lanes/brand-v3-pay-confirm": { payConfirmCopy: () => ({ title: "", emptyMonth: "" }) },
   }) as { MoneyMonthPage: (p: { session: Session; params: object }) => Promise<React.ReactElement> };
   const manager: Session = { ...admin, role: "manager", customRole: { orgId: ORG, userId: admin.userId, sessionId: admin.sessionId, nativeRole: "manager",

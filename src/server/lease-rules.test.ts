@@ -388,6 +388,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261219090000_b094_owner_renewal_r2.sql", // Spec-Change: B-094 RO-RENEW R2 / OWN-36-AC1 (Design hub #350); renamed from 20261217090000 to sort after main (12/08)
     "20261220090000_mgt172_room_resend.sql", // MGT-174-AC2 (pre-lease resend)
     "20261221090000_oq116_b009_integrity.sql", // OQ-116 authority before transition; B-009 request-pair CHECK (CoS 12/08 tier 2)
+    "20261223090000_b010_f1_panel.sql", // Spec-Change: MGT-120-AC9…AC11 / Round 45 (hub 70bb7a3f); B-010-F1
     "20261224090000_b137_line_recipient.sql", // Spec-Change: B-137 P0 option A (Ron 2.a, hub #383)
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
