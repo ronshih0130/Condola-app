@@ -130,7 +130,10 @@ async function dispatchRentPushCore(orgId: string, claimId: string, at: Reminder
    // B-137: prepare uses b037_enabled and b037_event_reason. Recheck
    // the same legacy/LINE/delivery/rent and source gates before reservation,
    // without rerunning the mutating prepare gateway.
-   const sourceFlag = p.kind === "rent_due" || p.kind === "rent_overdue" ? "rent_reminders_v2" : "payment_results_v2";
+   // Explicit kinds only: an unknown kind fails closed instead of borrowing another source gate.
+   const sourceFlag = p.kind === "rent_due" || p.kind === "rent_overdue" ? "rent_reminders_v2"
+    : p.kind === "payment_confirmed" || p.kind === "payment_rejected" ? "payment_results_v2" : null;
+   if (!sourceFlag) return "off";
    const ok = (await c.query<{ ok: boolean }>(`SELECT app.b037_enabled($1) IS TRUE AND EXISTS(
     SELECT 1 FROM public.organizations o JOIN public.platform_settings f ON f.key=$2
     WHERE o.id=$1 AND o.environment='live' AND (o.feature_flags->f.key='true'::jsonb) IS TRUE
