@@ -120,11 +120,26 @@ async function dispatchRentPushCore(orgId: string, claimId: string, at: Reminder
    : null;
   const result = await dispatchLinePush({ orgId, notificationId: p.notification_id, claimId, channelId: p.channel_id, persona: "tenant", entry: { liffId: p.liff_id, mode: p.liffMode ?? "legacy" },
    to: address?.to ?? "", identityPepper: address?.identityPepper ?? "", messages: [{ type: "text", text: rentPushMessage(p, orgId) }] },
-  transport, env, { ...options, fallbackGateway: "b037", ...(v3 ? { authorize: async c => {
-   const ok = (await c.query<{ ok: boolean }>("SELECT app.b136_line_current($1,$2,$3) AS ok",
-    [orgId, claimId, reminderClock(at)().toISOString()])).rows[0]?.ok === true;
-   return ok ? "ok" as const : "off" as const;
-  } } : {}) });
+  transport, env, { ...options, fallbackGateway: "b037", authorize: async c => {
+   if (!readLineConfig(env).platformEnabled) return "off";
+   if (v3) {
+    const ok = (await c.query<{ ok: boolean }>("SELECT app.b136_line_current($1,$2,$3) AS ok",
+     [orgId, claimId, reminderClock(at)().toISOString()])).rows[0]?.ok === true;
+    return ok ? "ok" : "off";
+   }
+   // B-137: prepare uses b037_enabled and b037_event_reason. Recheck
+   // the same legacy/LINE/delivery/rent and source gates before reservation,
+   // without rerunning the mutating prepare gateway.
+   const sourceFlag = p.kind === "rent_due" || p.kind === "rent_overdue" ? "rent_reminders_v2" : "payment_results_v2";
+   const ok = (await c.query<{ ok: boolean }>(`SELECT app.b037_enabled($1) IS TRUE AND EXISTS(
+    SELECT 1 FROM public.organizations o JOIN public.platform_settings f ON f.key=$2
+    WHERE o.id=$1 AND o.environment='live' AND (o.feature_flags->f.key='true'::jsonb) IS TRUE
+     AND (f.value->'enabled'='true'::jsonb) IS TRUE
+     AND (jsonb_typeof(f.value->'allowed_org_ids')='array') IS TRUE
+     AND (f.value->'allowed_org_ids' @> jsonb_build_array(o.id::text)) IS TRUE) AS ok`,
+    [orgId, sourceFlag])).rows[0]?.ok === true;
+   return ok ? "ok" : "off";
+  } });
   if (result.status === "busy") return { claimId, outcome: "busy" };
   if (result.status === "disabled" || result.status === "fallback_unavailable") return { claimId, outcome: "disabled" };
  }
