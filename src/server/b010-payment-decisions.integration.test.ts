@@ -457,6 +457,47 @@ test("B-010 payment decisions", { concurrency: false }, async (t) => {
       assert.equal(await ledgerCount(), beforeLedger);
     });
 
+    await t.test("OQ-116 foreign actors see one identical denial for missing, submitted and confirmed payments", async () => {
+      // Spec-Change: hub 20-build/OPEN-QUESTIONS.md OQ-116. Without authority, the error must not
+      // reveal whether a payment exists or which state it is in (CoS 12/08).
+      await flag(true);
+      await clearCollector();
+      const submitted = await makeSubmitted();
+      const confirmed = await makeSubmitted();
+      await confirmPayment(manager, confirmed);
+      assert.equal((await payment(confirmed)).status, "confirmed");
+      const cases = [
+        { label: "nonexistent", id: randomUUID(), source: "staff_ui" },
+        { label: "submitted", id: submitted, source: "staff_ui" },
+        { label: "confirmed", id: confirmed, source: "staff_ui" },
+        { label: "submitted, invalid source", id: submitted, source: "NOT A SOURCE" },
+      ];
+      for (const actor of [
+        { label: "another organization's admin", userId: USERS.coastAdmin, orgId: ORG2_ID },
+        { label: "same-organization tenant", userId: USERS.tenant, orgId: ORG_ID },
+      ]) {
+        const seen: string[] = [];
+        for (const item of cases) {
+          await c.query("BEGIN");
+          try {
+            await c.query(`SELECT set_config('request.jwt.claim.sub',$1,true),
+              set_config('app.active_org_id',$2,true),set_config('app.env','live',true)`, [actor.userId, actor.orgId]);
+            await c.query("SET LOCAL ROLE authenticated");
+            const error = await c.query(`SELECT app.b010_record_confirmation($1::uuid,$2::boolean,$3::text)`,
+              [item.id, false, item.source]).then(() => null, (e: unknown) => e as { code?: string; message?: string });
+            assert.ok(error, `${actor.label}, ${item.label}: must be denied`);
+            seen.push(`${error.code} ${error.message}`);
+          } finally {
+            await c.query("ROLLBACK");
+          }
+        }
+        assert.deepEqual(seen, cases.map(() => "42501 Payment result unavailable"),
+          `OQ-116 error parity for ${actor.label}: ${JSON.stringify(seen)}`);
+      }
+      assert.equal((await payment(submitted)).status, "submitted");
+      assert.equal((await confirmations(confirmed)).length, 1);
+    });
+
     await t.test("OQ-116 authorized management retains transition validation and confirmation", async () => {
       await flag(true);
       await clearCollector();
