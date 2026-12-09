@@ -198,8 +198,8 @@ const LEGACY_ROLE_SQL:Record<string,string> = {
   "src/server/b3-tenant-one.integration.test.ts": "dcddc6a384d000a88f11367404a1ac56a8b8c5087828afe29b5f8e7a0c1d367e",
   "src/server/b3-tenants.integration.test.ts": "dcddc6a384d000a88f11367404a1ac56a8b8c5087828afe29b5f8e7a0c1d367e",
   "src/server/bank-matching.integration.test.ts": "7736c01c35fcb3a6c786aee97158da6e803df640503552cdf8b35b9e2a3fa2e0",
-  // Test-only: mirrors ownerElevated (SET LOCAL ROLE service_role) to call the center gate directly.
-  "src/server/center-owner-direct.integration.test.ts": "43a3cdf5bd0ca1e2472e4c9c6642e147d108efefccea11c0c27152491583c283",
+  // Spec-Change: center owner-direct round 3; test-only role projection and restoration checks.
+  "src/server/center-owner-direct.integration.test.ts": "713bcef06853d9c88bf3a47c67d9e9edd19ee27426ed7b5481ad2f3c9ea4f0c3",
   "src/server/consents.integration.test.ts": "00c6e721c64b4f85ead653faad9c893db0f6ca974de8d39d9c8a2416686f099f",
   "src/server/db.ts": "713bcef06853d9c88bf3a47c67d9e9edd19ee27426ed7b5481ad2f3c9ea4f0c3",
   "src/server/deposit-settlement-red.integration.test.ts": "43a3cdf5bd0ca1e2472e4c9c6642e147d108efefccea11c0c27152491583c283",
@@ -254,9 +254,11 @@ const LEGACY_ROLE_SQL:Record<string,string> = {
   "src/server/payee-gateway.integration.test.ts": "7d6d1aa4891ec01cc58ca82b251d11d6e969980b1371ca951877f2652d0cbaa2",
   "src/server/payee.ts": "f7d1444ed857cee6c9d32a2106ad12ec1b5ab9ac2957c13c580e740ff16431a0",
   "src/server/payment-center-events.integration.test.ts": "437a68e32e1e07830e60a9a4d189aeee2e69a66b34e0ee4e14d70d833cd6c30c",
-  // Spec-Change: center owner-direct fix (CoS 12/09, independent reviews PASS): leave() restores the caller's
-  // service_role (set by ownerElevated) after the center check; no new role is entered.
+  // Spec-Change: center owner-direct fix (CoS 12/09), round 3: leave() restores only the captured entry role
+  // in finally (including on denials); the exact product role SQL remains unchanged.
   "src/server/payment-center-events.ts": "713bcef06853d9c88bf3a47c67d9e9edd19ee27426ed7b5481ad2f3c9ea4f0c3",
+  // Test-only: asserts (as strings) that the center gate restores the captured authenticated role.
+  "src/server/payment-center-roles.test.ts": "de86117af62788415ef663a1f44255bc1d0f78d7155a46e77348f8a790f2d6b5",
   "src/server/payment-result-events.ts": "6f3269649f6c7cf7aead03d598921699ec57461e4ec04d09f2dac387bb287a1c",
   "src/server/payment-result-flow.integration.test.ts": "6f3269649f6c7cf7aead03d598921699ec57461e4ec04d09f2dac387bb287a1c",
   "src/server/payment-result-guard.integration.test.ts": "5fba438a35787c61ca8dc05582feff77ad03d8a74ab2077548187317642bfc7c",

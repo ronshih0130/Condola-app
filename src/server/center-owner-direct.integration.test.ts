@@ -7,7 +7,7 @@ import { FlowError } from "./errors";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { centerSessionItems, centerSessionOpen } from "./notification-center";
 import { beginPaymentCenter, finalizePaymentCenter } from "./payment-center-events";
-import { emitPaymentResult } from "./payment-result-events";
+import { emitPaymentResult, lockPaymentResultContext, ownerElevated } from "./payment-result-events";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
@@ -144,24 +144,59 @@ test("B-010 CAP-M-35 / B-028: owner-direct confirmation composes with the payer-
       await assert.rejects(confirmPayment(actor,id),(error: unknown) => error instanceof FlowError && error.key===key);
       assert.deepEqual(await snapshot(id),before);
     };
-    // Mirror the service-role/JWT projection of ownerElevated, without going
-    // through confirmPayment's earlier B-010 admission checks.
-    const withOwnerCenterTransaction = async (actor: Session, fn: () => Promise<void>) => {
+    const currentRole = async (client: Client) => (await client.query<{ current_user: string }>("SELECT current_user")).rows[0].current_user;
+    const withAuthenticatedCenterTransaction = async (actor: Session, fn: () => Promise<void>) => {
       await c.query("BEGIN");
       try {
-        await c.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('request.jwt.claim.role','service_role',true),set_config('app.b120_env_v2',$2,true),set_config('app.active_org_id',$3,true),set_config('app.env',$4,true)`,[actor.userId,String(process.env.BRAND_V2 === "true"),actor.orgId,actor.environment]);
-        await c.query("SET LOCAL ROLE service_role");
+        await c.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('request.jwt.claim.role','authenticated',true),set_config('app.b120_env_v2',$2,true),set_config('app.active_org_id',$3,true),set_config('app.env',$4,true)`,[actor.userId,String(process.env.BRAND_V2 === "true"),actor.orgId,actor.environment]);
+        await c.query("SET LOCAL ROLE authenticated");
         await fn();
       } finally {
         await c.query("ROLLBACK");
       }
     };
+    // Exercise the real ownerElevated scope, bypassing only confirmPayment's
+    // earlier B-010 admission checks so the center gate is tested independently.
+    const withOwnerCenterTransaction = async (actor: Session, fn: (scoped: Client) => Promise<void>) => {
+      await withAuthenticatedCenterTransaction(actor,async () => {
+        assert.equal(await currentRole(c),"authenticated");
+        await ownerElevated(c,actor,fn);
+        assert.equal(await currentRole(c),"authenticated");
+      });
+    };
     const unavailable = { message: "Payment notification unavailable" };
+    const assertGateDenied = async (client: Client, expectedRole: "authenticated" | "service_role", gate: () => Promise<unknown>) => {
+      await client.query("SAVEPOINT center_gate_denial");
+      try {
+        const beforeRole = await currentRole(client);
+        assert.equal(beforeRole,expectedRole);
+        await assert.rejects(gate,unavailable);
+        // Observe the gate's restoration, not the savepoint's rollback.
+        assert.equal(await currentRole(client),beforeRole);
+      } catch (error) {
+        await client.query("ROLLBACK TO SAVEPOINT center_gate_denial");
+        throw error;
+      } finally {
+        await client.query("RELEASE SAVEPOINT center_gate_denial");
+      }
+    };
+    const assertPrivateReadDenied = async () => {
+      await c.query("SAVEPOINT center_private_read");
+      try {
+        // A zero-row permission probe (no private data read), while still
+        // in the restored transaction and before any role reset or rollback.
+        await assert.rejects(c.query("SELECT 1 FROM app.b017_occurrences WHERE false"),{code:"42501"});
+      } finally {
+        await c.query("ROLLBACK TO SAVEPOINT center_private_read");
+        await c.query("RELEASE SAVEPOINT center_private_read");
+      }
+      assert.equal(await currentRole(c),"authenticated");
+    };
     const denyCenter = async (actor: Session, leaseId = lease) => {
       const id = await submitted();
       const before = await snapshot(id);
-      await withOwnerCenterTransaction(actor,async () => {
-        await assert.rejects(beginPaymentCenter(c,actor,{leaseId,paymentId:id,action:"confirm"}),unavailable);
+      await withOwnerCenterTransaction(actor,async scoped => {
+        await assertGateDenied(scoped,"service_role",() => beginPaymentCenter(scoped,actor,{leaseId,paymentId:id,action:"confirm"}));
         await c.query("RESET ROLE");
         const after = await snapshot(id);
         // B-010 may provision a transaction-local context before finding a
@@ -210,8 +245,19 @@ test("B-010 CAP-M-35 / B-028: owner-direct confirmation composes with the payer-
     await t.test("direct center gate admits the collecting owner, then rolls back", async () => {
       const id = await submitted();
       const before = await snapshot(id);
-      await withOwnerCenterTransaction(owner,async () => {
-        assert.deepEqual(await beginPaymentCenter(c,owner,{leaseId:lease,paymentId:id,action:"confirm"}),{kind:"payment-center"});
+      await withOwnerCenterTransaction(owner,async scoped => {
+        const beforeRole = await currentRole(scoped);
+        assert.equal(beforeRole,"service_role");
+        const ticket = await beginPaymentCenter(scoped,owner,{leaseId:lease,paymentId:id,action:"confirm"});
+        assert.equal(await currentRole(scoped),beforeRole);
+        assert.deepEqual(ticket,{kind:"payment-center"});
+        assert.equal((await scoped.query(`UPDATE public.payments SET status='confirmed',confirmed_by=$2,confirmed_at=now() WHERE id=$1`,[id,owner.userId])).rowCount,1);
+        await scoped.query(`SELECT app.b010_record_confirmation($1,false,'owner_portal')`,[id]);
+        const source = await emitPaymentResult(scoped,id,"payment_confirmed");
+        const beforeFinalize = await currentRole(scoped);
+        assert.equal(beforeFinalize,"service_role");
+        await finalizePaymentCenter(scoped,ticket,source);
+        assert.equal(await currentRole(scoped),beforeFinalize);
       });
       assert.deepEqual(await snapshot(id),before);
     });
@@ -219,8 +265,11 @@ test("B-010 CAP-M-35 / B-028: owner-direct confirmation composes with the payer-
       const actor = await newSession(owner.userId,"owner");
       const id = await submitted();
       const before = await snapshot(id);
-      await withOwnerCenterTransaction(actor,async () => {
-        const ticket = await beginPaymentCenter(c,actor,{leaseId:lease,paymentId:id,action:"confirm"});
+      await withOwnerCenterTransaction(actor,async scoped => {
+        const beforeRole = await currentRole(scoped);
+        assert.equal(beforeRole,"service_role");
+        const ticket = await beginPaymentCenter(scoped,actor,{leaseId:lease,paymentId:id,action:"confirm"});
+        assert.equal(await currentRole(scoped),beforeRole);
         assert.ok(ticket);
         // Supply the normal confirmed payment and its B-010 source before
         // revoking; a submitted payment alone would fail the later status check.
@@ -231,9 +280,46 @@ test("B-010 CAP-M-35 / B-028: owner-direct confirmation composes with the payer-
         assert.equal((await c.query(`UPDATE public.auth_sessions SET revoked_at=clock_timestamp() WHERE id=$1 AND expires_at>clock_timestamp()`,[actor.sessionId])).rowCount,1);
         const beforeFinalize = await snapshot(id);
         await c.query("SET LOCAL ROLE service_role");
-        await assert.rejects(finalizePaymentCenter(c,ticket,source),unavailable);
+        await assertGateDenied(scoped,"service_role",() => finalizePaymentCenter(scoped,ticket,source));
         await c.query("RESET ROLE");
         assert.deepEqual(await snapshot(id),beforeFinalize);
+      });
+      assert.deepEqual(await snapshot(id),before);
+    });
+    await t.test("staff confirmation and center finalization restore authenticated with both flags ON", async () => {
+      const id = await submitted();
+      const before = await snapshot(id);
+      await withAuthenticatedCenterTransaction(staff,async () => {
+        assert.equal(await lockPaymentResultContext(c,staff,lease),true);
+        const beforeRole = await currentRole(c);
+        assert.equal(beforeRole,"authenticated");
+        const ticket = await beginPaymentCenter(c,staff,{leaseId:lease,paymentId:id,action:"confirm"});
+        assert.equal(await currentRole(c),beforeRole);
+        assert.ok(ticket);
+        assert.equal((await c.query(`UPDATE public.payments SET status='confirmed',confirmed_by=$2,confirmed_at=now() WHERE id=$1`,[id,staff.userId])).rowCount,1);
+        await c.query(`SELECT app.b010_record_confirmation($1,true,'staff_ui')`,[id]);
+        const source = await emitPaymentResult(c,id,"payment_confirmed");
+        const beforeFinalize = await currentRole(c);
+        assert.equal(beforeFinalize,"authenticated");
+        await finalizePaymentCenter(c,ticket,source);
+        assert.equal(await currentRole(c),beforeFinalize);
+      });
+      assert.deepEqual(await snapshot(id),before);
+    });
+    await t.test("staff denial at begin and finalize restores authenticated and retains private-table isolation", async () => {
+      const id = await submitted();
+      const before = await snapshot(id);
+      await withAuthenticatedCenterTransaction(staff,async () => {
+        await assertGateDenied(c,"authenticated",() => beginPaymentCenter(c,{...staff,role:null},{leaseId:lease,paymentId:id,action:"confirm"}));
+        await assertPrivateReadDenied();
+        const beforeRole = await currentRole(c);
+        assert.equal(beforeRole,"authenticated");
+        const ticket = await beginPaymentCenter(c,staff,{leaseId:lease,paymentId:id,action:"confirm"});
+        assert.equal(await currentRole(c),beforeRole);
+        assert.ok(ticket);
+        // The payment is still submitted, not confirmed: finalize must deny.
+        await assertGateDenied(c,"authenticated",() => finalizePaymentCenter(c,ticket,null));
+        await assertPrivateReadDenied();
       });
       assert.deepEqual(await snapshot(id),before);
     });
