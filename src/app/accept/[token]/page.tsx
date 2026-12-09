@@ -1,3 +1,4 @@
+import { maskInviteEmail } from "@/lib/invite-mask";
 import { lineCardEnabled } from "@/server/line/card-gate";
 import { handoffSecretReady } from "@/server/line/invite-handoff";
 import { LineInviteEntry } from "@/components/line-invite-entry";
@@ -83,7 +84,7 @@ export default async function AcceptPage({
       const v3Copy = inviteAcceptCopy(prefs.locale);
       const company = invitePage.firm;
       if (otherAccount) {
-        return <InviteOtherAccountV3 locale={prefs.locale} company={company} inviteEmail={invite.email}
+        return <InviteOtherAccountV3 locale={prefs.locale} company={company} inviteEmail={maskInviteEmail(invite.email)}
           currentEmail={session?.email ?? ""} signOutAction={`/api/auth/sign-out?next=${encodeURIComponent(`/accept/${token}`)}`} />;
       }
       const identity = await describeInviteIdentity(token, invite.kind, inviteMeta);
@@ -112,10 +113,10 @@ export default async function AcceptPage({
           <h1 data-testid="portal-invite-title">{t("i_portal_invite_title", { firm: invite.firm })}</h1>
           <div className="fg">
             <label className="f">{t("i_portal_login_email")}</label>
-            <input className="inp" type="email" value={invite.email} readOnly data-testid="portal-email" autoComplete="off" />
+            <input className="inp" type="email" value={maskInviteEmail(invite.email)} readOnly data-testid="portal-email" autoComplete="off" />
           </div>
           <div className="alert info" data-testid="portal-other-account">
-            {t("i_portal_signed_in_other", { current: session?.email ?? "", invite: invite.email })}
+            {t("i_portal_signed_in_other", { current: session?.email ?? "", invite: maskInviteEmail(invite.email) })}
           </div>
           <form action={`/api/auth/sign-out?next=${encodeURIComponent(`/accept/${token}`)}`} method="post">
             <button className="btn pri block" type="submit" data-testid="portal-sign-out-continue">
