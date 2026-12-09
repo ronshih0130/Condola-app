@@ -201,6 +201,40 @@ test("B-010 payment decisions", { concurrency: false }, async (t) => {
         has_function_privilege('anon','app.b010_f1_proxy_audit(uuid,text,uuid[],date,uuid)','EXECUTE') AS allowed`)).rows[0].allowed;
       assert.equal(anonGrant,false,"F1 anonymous reads denied");
     });
+    await t.test("F1 AC14 privacy: tenants, vendors, other owners and other orgs read nothing from the F1 helpers", async () => {
+      // CoS 12/08 (PLT-60-AC14): the DEFINER helpers return owner names and audit only to staff of this org,
+      // checked inside the function. Called directly in SQL as `authenticated`, everyone else gets zero rows.
+      await flag(true); await ownerCollector();
+      const id = await makeSubmitted(2);
+      await confirmPayment(manager, id, {confirmPanel:true,proxyOwnerConfirmed:true,source:"staff_ui"});
+      const month = (await c.query<{month:string}>(`SELECT to_char(i.period_start,'YYYY-MM-01') AS month
+        FROM payment_allocations pa JOIN invoices i ON i.org_id=pa.org_id AND i.id=pa.invoice_id
+        WHERE pa.org_id=$1 AND pa.payment_id=$2 AND i.period_start IS NOT NULL LIMIT 1`, [ORG_ID,id])).rows[0]?.month ?? "2026-10-01";
+      const vendorUser = randomUUID();
+      await c.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,'f1-vendor@example.invalid','authenticated','authenticated')",[vendorUser]);
+      await c.query("INSERT INTO contacts(org_id,user_id,is_vendor,display_name,email,locale) VALUES($1,$2,true,'Synthetic vendor','f1-vendor@example.invalid','zh-TW')",[ORG_ID,vendorUser]);
+      const read = async (userId: string, activeOrg: string) => {
+        await c.query("BEGIN");
+        try {
+          await c.query(`SELECT set_config('request.jwt.claim.sub',$1,true),
+            set_config('app.active_org_id',$2,true),set_config('app.env','live',true)`, [userId, activeOrg]);
+          await c.query("SET LOCAL ROLE authenticated");
+          const owner = (await c.query(`SELECT * FROM app.b010_f1_panel_owner($1::uuid,'live',$2::uuid)`, [ORG_ID, id])).rowCount;
+          const audit = (await c.query(`SELECT * FROM app.b010_f1_proxy_audit($1::uuid,'live',$2::uuid[],$3::date,$4::uuid)`,
+            [ORG_ID, [lease.id], month, id])).rowCount;
+          return { owner, audit };
+        } finally { await c.query("ROLLBACK"); }
+      };
+      const staff = await read(USERS.manager, ORG_ID);
+      assert.ok(staff.owner === 1 && (staff.audit ?? 0) >= 1, "F1 AC14 control: this org's manager reads the owner name and the audit");
+      for (const actor of [
+        { label: "same-org tenant", userId: USERS.tenant, org: ORG_ID },
+        { label: "same-org vendor", userId: vendorUser, org: ORG_ID },
+        { label: "owner of another property", userId: USERS.owner2, org: ORG_ID },
+        { label: "another org's admin", userId: USERS.coastAdmin, org: ORG2_ID },
+        { label: "another org's admin claiming this org", userId: USERS.coastAdmin, org: ORG_ID },
+      ]) assert.deepEqual(await read(actor.userId, actor.org), { owner: 0, audit: 0 }, `F1 AC14 ${actor.label} reads nothing`);
+    });
     await t.test("F1 owner confirmed first while staff panel was open", async () => {
       await flag(true); await ownerCollector();
       const id = await makeSubmitted(1);
