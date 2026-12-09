@@ -22,6 +22,16 @@ export type Urgency = RoomUrgency & { label: string; tone: "danger" | "warn" } |
   kind: "missing"; count: number; href: string; tone: "warn";
 };
 const priority = ["overdue", "reported", "inviteFailed", "joined", "renewal"] as const;
+export function mostUrgent(rows: {id:string;label:string}[], candidates: RoomUrgency[]): Urgency | undefined {
+  const matched = candidates.filter(item => rows.some(row => row.id === item.roomId)).sort((a,b) =>
+    priority.indexOf(a.kind) - priority.indexOf(b.kind)
+    || (a.date ?? "\uffff").localeCompare(b.date ?? "\uffff")
+    || rows.findIndex(row => row.id === a.roomId) - rows.findIndex(row => row.id === b.roomId))[0];
+  if (matched) {
+    const row = rows.find(row => row.id === matched.roomId)!;
+    return {...matched, label: row.label, tone: matched.kind === "overdue" || matched.kind === "inviteFailed" ? "danger" : "warn"};
+  }
+}
 export function propertyUrgency(rows: PropertyRoom[], projection: Mgt172Rooms | undefined, extra: RoomUrgency[], missing: number): Urgency | undefined {
   const candidates = [...extra];
   for (const row of projection?.rows ?? []) {
@@ -31,17 +41,11 @@ export function propertyUrgency(rows: PropertyRoom[], projection: Mgt172Rooms | 
       href: row.leaseId ? `/m/leases/${encodeURIComponent(row.leaseId)}` : undefined,
     });
     if (!row.leaseStatus && row.invite?.state === "joined") candidates.push({
-      kind: "joined", roomId: row.id, date:row.invite.joinedAt, href: row.tenantHref,
+      kind: "joined", roomId: row.id, date:row.invite.joinedAt, href: row.tenantHref ?? (projection?.manage ? `/m/tenants/${encodeURIComponent(row.invite.contactId)}` : undefined),
     });
   }
-  const matched = candidates.filter(item => rows.some(row => row.id === item.roomId)).sort((a,b) =>
-    priority.indexOf(a.kind) - priority.indexOf(b.kind)
-    || (a.date ?? "\uffff").localeCompare(b.date ?? "\uffff")
-    || rows.findIndex(row => row.id === a.roomId) - rows.findIndex(row => row.id === b.roomId))[0];
-  if (matched) {
-    const row = rows.find(row => row.id === matched.roomId)!;
-    return {...matched, label: row.label || row.unitLabel, tone: matched.kind === "overdue" || matched.kind === "inviteFailed" ? "danger" : "warn"};
-  }
+  const matched = mostUrgent(rows.map(row => ({id:row.id,label:row.label || row.unitLabel})), candidates);
+  if (matched) return matched;
   return missing ? {kind:"missing",count:missing,href:"#property-missing",tone:"warn"} : undefined;
 }
 

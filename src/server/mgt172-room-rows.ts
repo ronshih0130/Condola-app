@@ -9,6 +9,7 @@ import { loadOrgCountry } from "./org-country";
 import { rentRoll, leaseDetail, type propertyDetail } from "./queries";
 import { moneyMonthBills, type MoneyMonthRowStatus } from "./b3-money-month";
 import { readMoneyPage, moneyBillMatchesTab } from "./money-page";
+import { tenantOverviewEnabledForOrg } from "./b3-tenant-one";
 import { brandLeasePanel } from "./b3-lease-panel";
 import type { PropertyReady } from "./b3-property";
 import type { Mgt172Rooms, Mgt172Room } from "../components/v3/m/properties/room-rows";
@@ -17,10 +18,18 @@ import type { Mgt172Rooms, Mgt172Room } from "../components/v3/m/properties/room
 export function mgt172MoneyAllowed(session: Session) {
   return session.kind === "staff" && can(session, "stmt.view");
 }
+/** MGT-172 AC1 / MGT-174 AC5: one destination for the actual row scope. */
+export function mgt172TenantHref(leaseId: string | null, lease: Awaited<ReturnType<typeof brandLeasePanel>> | null,
+  invite: Mgt172Room["invite"], tenantPageReady: boolean) {
+  return lease?.state==="ready" && lease.parties.length>1 ? `/m/leases/${leaseId}#tenant-invite`
+    : lease?.state==="ready" && lease.parties[0] ? `/m/tenants/${lease.parties[0].contactId}`
+    : (invite?.state==="joined" || (invite && tenantPageReady)) ? `/m/tenants/${invite.contactId}` : undefined;
+}
 export async function readMgt172RoomRows(session: Session, data: PropertyReady, detail: NonNullable<Awaited<ReturnType<typeof propertyDetail>>>, includeOverviewFacts = false): Promise<Mgt172Rooms | undefined> {
   if (data.archived || !await roomInviteEnabledForOrg(session.orgId)) return undefined;
   session=await guardEffectiveSession(session,"props.view");
   const manage = session.kind === "staff" && ["admin","manager"].includes(session.role ?? "") && can(session,"leases.edit") && data.canInvite;
+  const tenantPageReady=manage && session.locale==="zh-TW" && await tenantOverviewEnabledForOrg(session.orgId);
   const country=manage ? await loadOrgCountry(session.orgId) : undefined;
   // Reuse the property's exact lease precedence independently of money permission.
   // This is the link target only, not another rent-roll calculation.
@@ -68,9 +77,7 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
     // from the existing lease reader, only after the same admitted money read.
     const draft=money && leaseId && row.leaseStatus==="draft" && !roll?.rent ? await leaseDetail(session,leaseId) : null;
     const rent=roll?.rent ?? draft?.lease.rent ?? (!row.leaseStatus ? saved?.base_rent_minor : undefined);
-    const tenantHref = lease?.state==="ready" && lease.parties.length>1 ? `/m/leases/${leaseId}#tenant-invite`
-      : lease?.state==="ready" && lease.parties[0] ? `/m/tenants/${lease.parties[0].contactId}`
-      : invite?.state==="joined" ? `/m/tenants/${invite.contactId}` : undefined;
+    const tenantHref = mgt172TenantHref(leaseId,lease,invite,tenantPageReady);
     return {id:row.id,label:row.label || row.unitLabel,place:[data.name,row.unitLabel,row.label].filter(Boolean).join(" "),
       leaseId,leaseStatus:row.leaseStatus,callingCode:country?.callingCode,tenantHref,personName:lease?.state==="ready" ? lease.tenant : undefined,invite,inviteAvailable,
       ...(money && rent!==null && rent!==undefined ? {rent:{amount:rent,currency:roll?.currency ?? draft?.lease.currency ?? detail.property.currency,status:leaseId && row.leaseStatus==="active" ? statuses.get(leaseId) ?? null : null, ...(includeOverviewFacts && leaseId ? {dueDate:dueDates.get(leaseId)} : {})}} : {})};

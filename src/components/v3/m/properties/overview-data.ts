@@ -57,11 +57,20 @@ export async function readPropertyOverview(session:Session,data:PropertyReady,ro
   }
   if(local?.kind==="joined") return {urgencyFacts,moneyMissing};
 
+  urgencyFacts.push(...await readRenewalUrgencies(session,data.rows,deps,now));
+  return {urgencyFacts,moneyMissing};
+}
+
+// MGT-173 r2 rule shared with the MGT-174 tenant page: the first qualifying
+// expiring lease (date order, batches of ten), via the one renewal gateway.
+export async function readRenewalUrgencies(session:Session,rows:{id:string;leaseStatus:string|null;leaseId?:string|null;endDate?:string|null;renewalStatus?:string|null}[],
+  deps:Pick<typeof readers,"renewalLane"|"readRenewal">=readers,now=new Date()):Promise<RoomUrgency[]> {
+  const urgencyFacts:RoomUrgency[]=[];
   // Read in date/room order, with no more than ten concurrent distinct leases.
   // Continue only if a whole batch has no qualifying candidate: a hard total
   // cutoff would incorrectly hide the first eligible lease after that cutoff.
   const today=taipeiDate(now);
-  const expiring=data.rows.filter(row=>row.leaseStatus==="active" && row.leaseId && row.endDate && row.renewalStatus==="none"
+  const expiring=rows.filter(row=>row.leaseStatus==="active" && row.leaseId && row.endDate && row.renewalStatus==="none"
     && daysBetween(today,row.endDate)>=0 && daysBetween(today,row.endDate)<=60)
     .sort((a,b)=>a.endDate!.localeCompare(b.endDate!));
   const seen=new Set<string>();
@@ -81,5 +90,5 @@ export async function readPropertyOverview(session:Session,data:PropertyReady,ro
       if(first) { urgencyFacts.push(first); break; }
     }
   }
-  return {urgencyFacts,moneyMissing};
+  return urgencyFacts;
 }

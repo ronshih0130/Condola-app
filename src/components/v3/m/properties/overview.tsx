@@ -14,15 +14,10 @@ import { ErrorBanner } from "../../../ui";
 import { PropertyLegacyForms, type LegacyPropertyControls } from "./legacy-controls";
 import type { PropertyQuery } from "./page";
 import type { Mgt172Rooms } from "./room-rows";
-import { missingPropertyItems, propertySummary, propertyUrgency, type RoomUrgency, type Urgency } from "./overview-rules";
+import { missingPropertyItems, propertySummary, propertyUrgency, type RoomUrgency } from "./overview-rules";
 
-function UrgentLine({item,month,locale}:{item:Urgency;month:string;locale:Locale}) {
-  const c=mgt173Copy(locale);
-  if(item.kind==="missing") return <p className="v3-property-urgent" data-tone={item.tone}><a href={item.href}>{c.missing.replace("{k}",String(item.count))}</a></p>;
-  const [before,after]=c[item.kind].replace("{月}",month).replace("{date}",item.date ?? "").split("{房間}");
-  const label=displaySampleName(item.label);
-  return <p className="v3-property-urgent" data-tone={item.tone}>{before}{item.href ? <Link href={item.href}>{label}</Link> : label}{after}</p>;
-}
+
+import { UrgentLine } from "./urgent-line";
 
 export function PropertyOverview({data,locale,id,legacy,query,auditHistory,settingsLinks,roomRows,urgencyFacts,moneyMissing,rooms,repairHistoryAllowed}:{
   data:PropertyReady;locale:Locale;id:string;legacy:LegacyPropertyControls;query:PropertyQuery;

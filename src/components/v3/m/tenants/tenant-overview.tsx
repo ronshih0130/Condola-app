@@ -1,4 +1,11 @@
 import React from "react";
+import { randomUUID } from "node:crypto";
+import { taipeiDate } from "../../../../lib/b071-renewal-ui";
+import { mgt174Copy } from "../../../../i18n/lanes/brand-v3-mgt174";
+import { inviteCardCopy } from "../../../../i18n/lanes/brand-v3-invite-card";
+import { InviteCardV3 } from "../invite-card";
+import { UrgentLine } from "../properties/urgent-line";
+import { currentTenantLease, formerTenantLease, currentRoomAssociation } from "./overview-rules";
 import Link from "next/link";
 import { makeT } from "../../../../i18n";
 import { tenantOverviewCopy as c } from "../../../../i18n/lanes/brand-v3-tenant-overview";
@@ -32,7 +39,7 @@ function OverviewCard({ section, action, children }: { section: Section; action?
 }
 function Grid({ contactCard, children }: { contactCard?: React.ReactNode; children: React.ReactNode }) {
   return <div className={`v3-overview-grid${contactCard ? " v3-overview-with-contact" : ""}`}>
-    {contactCard}<div className="v3-overview-stack">{children}</div>
+    {contactCard && <div className="v3-overview-side">{contactCard}</div>}<div className="v3-overview-stack">{children}</div>
   </div>;
 }
 function Action({ href, children, outline = false }: { href: string; children: React.ReactNode; outline?: boolean }) {
@@ -60,21 +67,42 @@ export function TenantOverviewView({ data, id }: { data: TenantOverview; id: str
   const { lease, payments, repairs, messages } = data;
   const leases = lease?.state === "ready" ? lease.leases : [];
   const frequency = renewalCopy("zh-TW");
-  const lead = tenantOneLead({ state: "ready", id: data.id, name: data.name, canViewContact: false, mobileRequired: false, leases }, "zh-TW");
-  const latest = messages?.state === "ready" ? messages.latest : null;
+  const activeLead = tenantOneLead({ state: "ready", id: data.id, name: data.name, canViewContact: false, mobileRequired: false, leases }, "zh-TW");
+  const name = displaySampleName(data.name);
+  const current = currentTenantLease(leases);
+  const former = formerTenantLease(leases);
+  const invite = currentRoomAssociation(data.invite, former);
+  const notJoined = !!invite && invite.data.state !== "joined";
+  const room = invite?.targetId && invite.place ? invite : undefined;
+  const format = (pattern:string,unit:string,date="") => pattern.replace(/\{(姓名|單位|date)\}/g,(_,key:string)=>({"姓名":name,"單位":displaySampleName(unit),date} as Record<string,string>)[key]!);
+  const lead = current?.startDate && (current.status==="pending_signature" || current.startDate > taipeiDate(new Date())) ? format(mgt174Copy.future,current.place,current.startDate)
+    : activeLead !== name ? activeLead
+    : room?.place ? format(notJoined ? mgt174Copy.invited : mgt174Copy.joined,room.place)
+    : former?.movedOutDate ? format(mgt174Copy.former,former.place,former.movedOutDate) : undefined;
+  const latest = !notJoined && messages?.state === "ready" ? messages.latest : null;
   const distinctLeases = payments?.state === "ready" && new Set(payments.months.map(item => item.leaseId)).size > 1;
   return <section className="v3-tenants v3-tenant-overview" data-testid="v3-tenant-overview">
-    <header className="v3-tenants-lead"><h1>{lead}</h1></header>
-    <Grid contactCard={data.contact && <OverviewCard section="contact">
+    <header className="v3-tenants-lead"><h1>{name}</h1>{lead && <p>{lead}</p>}
+      {data.urgency && <UrgentLine item={data.urgency} month={payments?.state==="ready" && payments.currentMonth ? String(Number(payments.currentMonth.slice(5))) : ""} locale="zh-TW"/>}
+    </header>
+    <Grid contactCard={(notJoined || data.contact) && <>
+      {notJoined && invite && invite.data.state!=="joined" && <div id="tenant-invite">
+        {/* eslint-disable-next-line @next/next/no-css-tags */}
+        <link rel="stylesheet" href="/brand/v3/invite-card.css" />
+        <InviteCardV3 tenantPage kind="tenant" contactId={data.id} leaseId={invite.leaseId} targetId={invite.targetId}
+          title={inviteCardCopy("zh-TW").tenantTitle.split("・")[0]} name={name} data={invite.data} requestId={randomUUID()} locale="zh-TW"/>
+      </div>}
+      {data.contact && <OverviewCard section="contact">
         <dl>
-          <div><dt>{contact.phone}</dt><dd className="num">{data.contact.phone || c.absent}</dd></div>
+          <div><dt>{contact.phone}</dt><dd className="num">{data.contact.phone?.replace(/^\+886(9\d{2})(\d{3})(\d{3})$/, "0$1-$2-$3") || c.absent}</dd></div>
           <div><dt>{contact.line}</dt><dd>{data.contact.lineLinked ? contact.joined : contact.notJoined}</dd></div>
           <div><dt>{tenantOneCopy("zh-TW").email}</dt><dd>{data.contact.email || c.absent}</dd></div>
         </dl>
         {data.contact.phoneHistory && <Action href={phoneHistoryHref(data.id)}>{phoneHistoryCopy("zh-TW").entry}</Action>}
-      </OverviewCard>}>
+      </OverviewCard>}</>}>
       {lease && <OverviewCard section="lease" action={leases.length === 1 ? <Action href={`/m/leases/${leases[0].id}`}>{c.leaseLink}</Action> : undefined}>
-        {lease.state === "unavailable" ? <SectionError id={id} /> : leases.length === 0 ? <p>{c.emptyLease}</p> :
+        {lease.state === "unavailable" ? <SectionError id={id} /> : leases.length === 0 ? <><p>{c.emptyLease}</p>
+          {(room?.targetId || data.canCreateLease) && <Action outline href={room?.targetId ? `/m/leases/new?roomId=${encodeURIComponent(room.targetId)}&tenantId=${encodeURIComponent(data.id)}` : `/m/leases/new?tenantId=${encodeURIComponent(data.id)}`}>{t("s_f426ede")}</Action>}</> :
           <ul>{leases.map(item => {
             const amount = moneyLabel(item.rentMinor, item.currency, "zh-TW");
             return <li key={item.id}>
@@ -94,11 +122,12 @@ export function TenantOverviewView({ data, id }: { data: TenantOverview; id: str
           <ul>{payments.months.map(month => {
             const label = month.status === "stopped" ? "—" : money[month.status];
             const place = leases.find(item => item.id === month.leaseId)?.place;
-            return <li className="v3-overview-row" key={`${month.leaseId}:${month.month}`}>
+            return <li className="v3-overview-row v3-overview-payment" key={`${month.leaseId}:${month.month}`}>
               <span>{payments.currentMonth?.slice(0, 4) === month.month.slice(0, 4)
                 ? money.month.replace("{month}", String(Number(month.month.slice(5)))) : month.month}
                 {distinctLeases && place && <span className="v3-overview-sub">{displaySampleName(place)}</span>}
               </span>
+              <span className="num v3-overview-due">{moneyLabel(month.totalMinor, month.currency, "zh-TW")}</span>
               <span className="v3-overview-amount"><ManagerStatusTag status={label}>{label}</ManagerStatusTag>
                 {month.status !== "stopped" && month.status !== "paid" && BigInt(month.remainingMinor) > BigInt(0) &&
                   <span className="num">{c.remaining.replace("{amount}", moneyLabel(month.remainingMinor, month.currency, "zh-TW"))}</span>}
@@ -113,7 +142,7 @@ export function TenantOverviewView({ data, id }: { data: TenantOverview; id: str
           </li>)}</ul>}
       </OverviewCard>}
       {messages && <OverviewCard section="messages" action={latest ? <Action outline href={`/m/messages/${latest.threadId}`}>{c.messageLink}</Action> : undefined}>
-        {messages.state === "unavailable" ? <SectionError id={id} /> : !latest ? <p>{c.emptyMessages}</p> :
+        {messages.state === "unavailable" ? <SectionError id={id} /> : !latest ? <p>{notJoined ? t("es_MSG_title") : c.emptyMessages}</p> :
           <div className="v3-overview-row"><span>{latest.preview ?? "—"}</span>
             <time className="num" dateTime={latest.at}>{latest.localDate === latest.today ? t("i_today") : latest.localDate} {latest.localTime}</time>
           </div>}
