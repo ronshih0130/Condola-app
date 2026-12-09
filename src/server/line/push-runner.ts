@@ -4,9 +4,10 @@ import { runLineRepairPushes } from "./repair-push";
 import { runVendorDispatchPushes } from "./dispatch-push";
 import { runHandoffPushes } from "./handoff-pushes";
 import type { LineTransport } from "./transport";
+export { resolveLineRecipient } from "./recipient";
 import type { ReminderClock } from "../reminder-foundation";
 
-/** B-137 P0: resolving a raw destination requires Ron's privacy decision. */
+/** Explicit null resolver for phase-0 regression tests. */
 export const noRecipientResolver: LineRecipientResolver = async () => null;
 
 // Fixed order; explicit references also allow no-call assertions against every lane.
@@ -19,7 +20,7 @@ export const linePushRunners = {
 };
 
 type RunnerName = keyof typeof linePushRunners;
-type RunnerResult = { runner: RunnerName; skipped: "platform_off" | "no_recipient_resolver" };
+type RunnerResult = { runner: RunnerName; skipped: "platform_off" | "activation_pending" };
 export type LinePushRun = {
   claimed: number;
   processed: number;
@@ -40,11 +41,11 @@ export type LinePushRunOptions = {
  * BEFORE discovery/claims, including per-org discovery and expiry. Phase 0
  * therefore has a hard budget of zero DB claims and no asynchronous work.
  * Neither test injection nor any env switch may enable dispatch in this slice.
- * Once recipient resolution is approved, each lane must be reviewed before
- * activation, use selectLineTransport(env), and honor a bounded run budget.
+ * Ron option A resolves recipients separately. Each lane still requires
+ * separate activation approval, transport selection, and a bounded run budget.
  */
 export async function runLinePushes({ env }: LinePushRunOptions): Promise<LinePushRun> {
-  const skipped = readLineConfig(env).platformEnabled ? "no_recipient_resolver" : "platform_off";
+  const skipped = readLineConfig(env).platformEnabled ? "activation_pending" : "platform_off";
   return {
     claimed: 0,
     processed: 0,

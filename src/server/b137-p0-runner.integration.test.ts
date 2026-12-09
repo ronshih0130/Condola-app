@@ -140,7 +140,7 @@ test("B-137 phase 0 with enabled gates: legacy claim stays open and no Email or 
   const before = await snapshot(), transport = createCapturedLineTransport({ mode: "accepted" });
   const result = await runLinePushes({ env, transport, resolver: noRecipientResolver, now: at() });
   assert.equal(result.runners.length, 5);
-  assert.ok(result.runners.every(r => r.skipped === "no_recipient_resolver"));
+  assert.ok(result.runners.every(r => r.skipped === "activation_pending"));
   assert.equal(transport.calls.length, 0);
   assert.deepEqual(await snapshot(), before);
   assert.deepEqual(await openClaims(at()), pending);

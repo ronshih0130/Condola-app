@@ -5,6 +5,8 @@ import { Client } from "pg";
 import { POST } from "@/app/api/cron/line-push/route";
 import { linePushRunners, noRecipientResolver, runLinePushes } from "./push-runner";
 import { createCapturedLineTransport } from "./transport";
+import { createLineRecipientResolver, rememberVerifiedRecipientOn } from "./recipient";
+import { providerUserHash } from "./identity-hash";
 
 const enabled = { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_LIVE_TRANSPORT: "true" };
 const order = ["legacyRent", "v3Rent", "repair", "dispatch", "handoff"];
@@ -21,7 +23,7 @@ test("B-137 phase 0: platform OFF and ON both skip every runner before any claim
     const result = await runLinePushes({ env, transport, resolver: noRecipientResolver, limits: { maxClaimsPerRunner: 5, wallClockMs: 1000 } });
     assert.deepEqual(result, {
       claimed: 0, processed: 0,
-      runners: order.map(runner => ({ runner, skipped: env === enabled ? "no_recipient_resolver" : "platform_off" })),
+      runners: order.map(runner => ({ runner, skipped: env === enabled ? "activation_pending" : "platform_off" })),
     });
   }
   // An injected resolver cannot opt into delivery in phase 0 either.
@@ -34,7 +36,7 @@ test("B-137 phase 0: platform OFF and ON both skip every runner before any claim
   for (const spy of spies) assert.equal(spy.mock.callCount(), 0);
 });
 
-test("B-137 phase 0: recipient resolution always returns null", async () => {
+test("B-137 phase 0: explicit null test resolver returns null", async () => {
   assert.equal(await noRecipientResolver({ orgId: "", channelId: "", linkId: "", contactId: "" }), null);
 });
 
@@ -62,4 +64,58 @@ test("B-137 phase 0: cron auth rejects missing/wrong headers; response has count
   assert.deepEqual(await response.json(), { claimed: 0, processed: 0, runnersSkipped: 5, runnersRun: 0 });
   assert.equal(connect.mock.callCount(), 0);
   assert.equal(http.mock.callCount(), 0);
+});
+
+test("B137 resolver source never uses the legacy destination or logs raw IDs", async () => {
+  const { readFileSync, readdirSync } = await import("node:fs");
+  const paths = [
+    "src/server/line/recipient.ts", "src/server/line/identity-hash.ts",
+    "src/server/line/push-runner.ts", "src/app/api/cron/line-push/route.ts",
+    "src/server/line/login-link.ts", "src/server/line/webhook.ts", "src/server/line/invite-handoff.ts", "src/server/line/entry.ts",
+  ];
+  const production = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+    const path = `${dir}/${entry.name}`;
+    return entry.isDirectory() ? production(path) : /\.[jt]sx?$/.test(path) && !/\.test\./.test(path) ? [path] : [];
+  });
+  for (const path of production("src")) {
+    const src = readFileSync(path, "utf8");
+    if (paths.includes(path) || /b137_recipient_(?:save|get)|from ["'][^"']*\/recipient["']/.test(src)) {
+      assert.equal(/\bline_user_id\b/i.test(src), false, `B137 legacy destination forbidden: ${path}`);
+    }
+  }
+  const resolver = readFileSync(paths[0], "utf8");
+  assert.equal(/\b(console|logger|logServerError|audit_log)\b/.test(resolver), false, "B137 recipient module has no logging path");
+  const sql = readFileSync("supabase/migrations/20261224090000_b137_line_recipient.sql", "utf8");
+  assert.equal(/\bline_user_id\b/i.test(sql), false, "B137 migration does not read legacy destination");
+  assert.equal(/\bRAISE\b|\baudit_log\b/i.test(sql), false, "B137 SQL has no raw-ID audit or raised diagnostics");
+});
+
+test("B137 real resolver OFF is null without DB, secrets or captured sends", async t => {
+  const connect = t.mock.method(Client.prototype, "connect", async () => { throw new Error("unexpected database"); });
+  const secrets = t.mock.fn(async () => null);
+  const resolver = createLineRecipientResolver({}, secrets);
+  assert.equal(await resolver({ orgId: "", channelId: "", linkId: "", contactId: "" }), null, "B137 OFF resolver null");
+  const transport = createCapturedLineTransport({ mode: "accepted" });
+  await runLinePushes({ env: {}, transport, resolver });
+  assert.equal(connect.mock.callCount(), 0, "B137 OFF zero database access");
+  assert.equal(secrets.mock.callCount(), 0, "B137 OFF zero secret reads");
+  assert.equal(transport.calls.length, 0, "B137 OFF zero captured sends");
+});
+
+test("B137 verified writer derives B033 hash and sanitizes database failure", async t => {
+  const subject = "U" + randomBytes(16).toString("hex"), identityPepper = randomBytes(32).toString("hex");
+  const input = { subject, identityPepper, orgId: "synthetic", channelId: "synthetic", providerId: "synthetic" };
+  const client = new Client();
+  const mock = t.mock.method(client, "query", async (sql: unknown, args: unknown[]) => {
+    assert.equal(typeof sql === "string" && sql.includes("app.b137_recipient_save"), true, "B137 writer uses scoped gateway");
+    assert.equal(args[4] === providerUserHash(input.providerId, subject, identityPepper), true, "B137 writer derives existing hash");
+    assert.equal(args[5] === subject, true, "B137 writer supplies verified subject");
+    return { rows: [{ n: 0 }] };
+  });
+  assert.equal(await rememberVerifiedRecipientOn(client, input), 0, "B137 gateway mismatch result remains zero");
+  mock.mock.mockImplementation(async () => { throw new Error("synthetic database diagnostic"); });
+  let sanitized = false;
+  try { await rememberVerifiedRecipientOn(client, input); }
+  catch (error) { sanitized = error instanceof Error && error.message === "line_recipient_unavailable" && error.cause === undefined; }
+  assert.equal(sanitized, true, "B137 writer never propagates raw database errors");
 });
