@@ -913,7 +913,7 @@
  "i_receipt_by": "收據由 {firm} 開立（非 {brand}）",
  "i_repair_sent": "已送出，{firm} 會盡快處理",
  "i_owner_invite": "{firm} 邀請您查看物件的出租與月結報表。",
- "i_hello": "{name} 您好",
+ "i_hello": "{name} 你好",
  "i_managed_by": "由 {firm} 管理・使用 {brand}",
  "i_walk_step": "步驟 {step} / {total}",
  "i_days": "{days} 天",
