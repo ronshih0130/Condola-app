@@ -255,7 +255,8 @@ const LEGACY_ROLE_SQL:Record<string,string> = {
   "src/server/payee.ts": "f7d1444ed857cee6c9d32a2106ad12ec1b5ab9ac2957c13c580e740ff16431a0",
   "src/server/payment-center-events.integration.test.ts": "437a68e32e1e07830e60a9a4d189aeee2e69a66b34e0ee4e14d70d833cd6c30c",
   // Spec-Change: center owner-direct fix (CoS 12/09), round 3: leave() restores only the captured entry role
-  // in finally (including on denials); the exact product role SQL remains unchanged.
+  // in finally (including on denials). Against main this adds only the captured-role restore
+  // `SET LOCAL ROLE service_role` (owner-confirm path); no product code enters a role the caller did not have.
   "src/server/payment-center-events.ts": "713bcef06853d9c88bf3a47c67d9e9edd19ee27426ed7b5481ad2f3c9ea4f0c3",
   // Test-only: asserts (as strings) that the center gate restores the captured authenticated role.
   "src/server/payment-center-roles.test.ts": "de86117af62788415ef663a1f44255bc1d0f78d7155a46e77348f8a790f2d6b5",
