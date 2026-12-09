@@ -273,15 +273,23 @@ test("Codex r1 #1 (P56) + J3 bell: with notification_events_v2 and notification_
   await flags();
 });
 
-test("Codex r1 #1: under payment_results_v2 the quiet rejection is refused before any write and 不通過 is not offered", async () => {
+test("MGT-169 v2: quiet rejection stores its source and row, 不通過 is offered, and retry is idempotent", async () => {
   await flags({ results: true, events: true, center: true });
   const f = await reportLease();
   const id = await report(f.a.s, f.lease);
-  assert.equal(await quietRejectAvailable(ORG_ID), false);
+  assert.equal(await quietRejectAvailable(ORG_ID), true);
   const before = await outbound();
-  assert.deepEqual(await rejectReport(staff.admin, { paymentId: id, reason: "Synthetic" }), { ok: false, reason: "failed" });
-  assert.deepEqual(await payment(id), { status: "submitted", reason: null });
-  assert.deepEqual(await outbound(), before);
+  assert.deepEqual(await rejectReport(staff.admin, { paymentId: id, reason: "Synthetic" }), { ok: true });
+  assert.deepEqual(await payment(id), { status: "rejected", reason: "Synthetic" });
+  assert.equal(await storedRow(id), await aprilInvoice(f.lease));
+  assert.deepEqual((await db.query(`SELECT kind,source,actor_id::text,occurrence_key FROM app.b010_source_events WHERE org_id=$1 AND payment_id=$2`, [ORG_ID,id])).rows,
+    [{ kind: "payment_rejected", source: "payment_result_in_app_only", actor_id: staff.admin.userId, occurrence_key: "payment_rejected" }]);
+  const allowed = ["app.b010_source_events", "app.b017_occurrences", "app.b028_center_events", "app.b028_center_recipients"];
+  const after = await outbound();
+  for (const table of OUTBOUND) assert.equal(after[table] - before[table], allowed.includes(table) ? 1 : 0, table);
+  assert.deepEqual(await rejectReport(staff.admin, { paymentId: id, reason: "Retry" }), { ok: true });
+  assert.deepEqual(await payment(id), { status: "rejected", reason: "Synthetic" });
+  assert.deepEqual(await outbound(), after);
   await flags();
 });
 

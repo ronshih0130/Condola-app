@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/mgt169-reject-v2.integration.test.ts

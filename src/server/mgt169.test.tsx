@@ -94,7 +94,7 @@ test("MGT-169-AC2/AC4 command: required, at most 500 characters (code points), r
     const read = async () => ready({ status });
     assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: "r" }, { available: yes, reject: failing("errors.paymentState"), read: read as never }), expected, status);
   }
-  // Codex r2 #3: payment_results_v2 ON (or its lookup failing) refuses before the writer runs.
+  // Codex r2 #3: A failed availability lookup refuses before the writer runs.
   const before = calls.length;
   assert.deepEqual(await rejectReport(s, { paymentId: id(7), reason: "r" }, { available: async () => false, reject: reject as never }), { ok: false, reason: "failed" });
   assert.equal(calls.length, before, "the writer was never called");
@@ -279,15 +279,16 @@ test("MGT-169 CSS is wholly v3-scoped, token-only, and loaded only by the ON pie
 });
 
 // ---- Codex r1 regressions ---------------------------------------------------------------------------------------------
-test("Codex r1 #1: 不通過 is offered only where the quiet rejection can succeed (payment_results_v2 OFF); a failed lookup hides it", async () => {
+test("Codex r1 #1: 不通過 is offered with payment_results_v2 ON or OFF; a failed lookup hides it", async () => {
   assert.equal(await quietRejectAvailable(ORG, async () => false), true);
-  for (const answer of [async () => true, async () => { throw new Error("lookup"); }, async () => "false", async () => undefined])
+  assert.equal(await quietRejectAvailable(ORG, async () => true), true);
+  for (const answer of [async () => { throw new Error("lookup"); }, async () => "false", async () => undefined])
     assert.equal(await quietRejectAvailable(ORG, answer as never), false);
   assert.equal(await quietRejectAvailable(null, async () => false), false);
-  // The writer's quiet branch: no producer, no center ticket unless the J3 bell asks for it, refused under payment_results_v2 (source pin).
+  // The writer's quiet branch: no producer, no center ticket unless the J3 bell asks for it, under v2 only the in-app-only source emitter (source pin).
   const writer = readFileSync("src/server/domain.ts", "utf8");
   const body = writer.slice(writer.indexOf("export async function rejectPayment"), writer.indexOf("// Property and owner spreadsheets"));
-  assert.match(body, /if \(options\.quiet && enabled\) throw new FlowError\("errors\.paymentResultsActive"\);/);
+  assert.match(body, /const source=enabled \? \(options\.quiet \? await emitQuietPaymentRejection\(client,session\.orgId,paymentId\) : await emitPaymentResult\(client,paymentId,"payment_rejected"\)\) : null;/);
   assert.match(body, /const center=options\.quiet && !options\.bell \? null : await beginPaymentCenter\(/);
   assert.match(body, /if \(!options\.quiet\) await producePaymentResultEvent\(client,session,paymentId\);/);
   assert.match(body, /if \(options\.quiet && Array\.from\(reason\.trim\(\)\)\.length > 500\) throw new FlowError\("errors\.reasonTooLong"\);/, "Codex r2 #2: the cap is 3.0-only");
