@@ -228,6 +228,11 @@ test("B137 contact exit purges without requiring a link status change", async ()
   assert.equal(await count(), 0, "B137 contact archive purges");
   assert.equal((await resolver(target())) === null, true, "B137 exited contact resolves null");
 });
+// The shared disposable DB can carry a pending/lease-linked unit binding for the seeded tenant from an
+// earlier suite; unit_line_staff_tenant_guard then refuses the staff membership these cases need.
+async function clearTenantUnitBindings() {
+  await db.query("DELETE FROM app.unit_bindings WHERE org_id=$1 AND user_id=$2 AND status IN ('pending','lease_linked')", [ORG_ID, USERS.tenant]);
+}
 test("B137 staff membership removal preserves active portal bindings in both orgs", async () => {
   await login(raw);
   await db.query("UPDATE platform_settings SET value=$1 WHERE key='line_platform'", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID,ORG2_ID] })]);
@@ -246,6 +251,7 @@ test("B137 staff membership removal preserves active portal bindings in both org
   assert.equal(response.status, 200, "B137 other org verified webhook accepted");
   const otherTarget = { orgId: ORG2_ID, contactId: otherContact, channelId: channel, linkId: otherLink };
   assert.equal((await resolver(otherTarget))?.to === raw, true, "B137 other org recipient captured");
+  await clearTenantUnitBindings();
   const member = (await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'manager','active') RETURNING id", [ORG_ID,USERS.tenant])).rows[0].id;
   await db.query("UPDATE org_members SET status='removed' WHERE id=$1", [member]);
   assert.equal(await count(), 1, "B137 tenant capture retained after staff exit");
@@ -259,6 +265,7 @@ test("B137 staff membership removal preserves active portal bindings in both org
 for (const operation of ["suspend","delete"]) {
   test(`B137 staff membership ${operation} leaves tenant capture eligible`, async () => {
     await login(raw);
+    await clearTenantUnitBindings();
     const member = (await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'manager','active') RETURNING id", [ORG_ID,USERS.tenant])).rows[0].id;
     await db.query(operation === "suspend" ? "UPDATE org_members SET status='suspended' WHERE id=$1" : "DELETE FROM org_members WHERE id=$1", [member]);
     assert.equal(await count(), 1, `B137 membership ${operation} preserves tenant row`);
