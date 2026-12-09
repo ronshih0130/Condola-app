@@ -98,6 +98,8 @@ async function v3Page(s:typeof session,d:typeof detail,ready:PropertyReady,query
   const loaded=loadRoute("src/components/v3/m/properties/page.tsx",{
     "next/navigation":{notFound:()=>assert.fail("Unexpected not found")},
     "../../../../server/mgt172-room-rows":{readMgt172RoomRows:async()=>undefined},
+    "../../../../server/b135b-custodian":{custodianSettingsEnabled:async()=>false},
+    "./overview-data":{readPropertyOverview:async()=>assert.fail("OFF must skip overview")},
     "../../../../server/b3-property":{brandProperty:async()=>ready},
     "../../../../server/b040-staff-ui":{staffInviteVisible:async()=>false},
     "../../../../server/errors":{FlowError:Error,logServerError:()=>assert.fail("Unexpected error")},
@@ -143,6 +145,7 @@ function sections(html:string) {
 function textParts(html:string) {
   return html.split(/<[^>]*>/).map(text=>text.replace(/\s+/g," ").trim()).filter(Boolean);
 }
+// Spec-Change: MGT-173 — room_invite OFF restores the complete pre-MGT-173 parity assertions.
 test("v3 replaces archive entries while preserving real audit, forms and section inventory for every role",async()=>{
   for(const locale of ["zh-TW","en"] as const)for(const role of ["admin","manager","accountant"] as const)for(const archived of [false,true]){
     const s={...session,role,locale};
@@ -189,6 +192,7 @@ test("v3 replaces archive entries while preserving real audit, forms and section
     }
   }
 });
+// Spec-Change: MGT-173 — retain exact OFF link parity and verify ON restrictions separately.
 test("custom edit restrictions and unchecked visibility retain the legacy conditions",async()=>{
   const s:typeof session={...session,customRole:{orgId:session.orgId,userId:session.userId,sessionId:session.sessionId,nativeRole:session.role,keys:["props.view"],photos:false,audit:false}};
   const d={...detail,owner:{...detail.owner!,phone_visible:false},rooms:[]};
@@ -213,6 +217,7 @@ test("real phone checkbox belongs to a v3 label with a 44px hit area",()=>{
     assert.match(css,/html\[data-brand="v2"\]\[data-brand-v3\] \.v3-property \.v3-property-phone-visibility \{[^}]*display:inline-flex;[^}]*min-height:44px;[^}]*min-width:44px;/);
   }
 });
+// Spec-Change: MGT-173 — OFF retains floor archive controls.
 test("zero-room units survive an empty rentable list with the v3 archive entry",async()=>{
   const d={...detail,rooms:[],wholes:[],byRoomUnits:[detail.byRoomUnits[1]]};
   for(const role of ["admin","manager","accountant"] as const){
@@ -248,6 +253,7 @@ test("unavailable and forbidden views cannot expose supplied legacy controls",()
     assert.ok(!html.includes(detail.owner!.name));
   }
 });
+// Spec-Change: MGT-173 — OFF retains the legacy empty controls.
 test("missing owner, lease, meter and repairs preserve legacy empty controls",async()=>{
   const d={...detail,owner:null,meterSerial:null,repairs:[],rooms:[{...detail.rooms[0],lease_id:null,tenant:null}]};
   const props={session,detail:d,...actions};
@@ -265,6 +271,8 @@ test("v3 wrapper wires the existing reader/actions and preserves action error qu
   const loaded=loadRoute("src/components/v3/m/properties/page.tsx",{
     "next/navigation":{notFound:()=>assert.fail("Unexpected not found")},
     "../../../../server/mgt172-room-rows":{readMgt172RoomRows:async()=>undefined},
+    "../../../../server/b135b-custodian":{custodianSettingsEnabled:async()=>false},
+    "./overview-data":{readPropertyOverview:async()=>assert.fail("OFF must skip overview")},
     "../../../../server/b3-property":{brandProperty:async()=>data},
     "../../../../server/b040-staff-ui":{staffInviteVisible:async()=>false},
     "../../../../server/errors":{FlowError:Error,logServerError:()=>assert.fail("Unexpected error")},
@@ -314,9 +322,89 @@ test("MGT-172 property OFF SSR equals base",()=>{
   const base=loadRouteSource(execFileSync("git",["show","cd3708b2:src/components/v3/m/properties/property.tsx"],{encoding:"utf8"}));
   assert.equal(renderToStaticMarkup(<PropertyView {...props}/>),renderToStaticMarkup(<base.PropertyView {...props}/>));
 });
-function loadRouteSource(source:string){
+function loadRouteSource(source:string,mocks:Record<string,unknown>={}){
   const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}}).outputText;
   const exports:Record<string,unknown>={};
-  runInNewContext(code,{exports,URLSearchParams,require:nativeRequire});
+  runInNewContext(code,{exports,URLSearchParams,require:(name:string)=>name in mocks?mocks[name]:nativeRequire(name)});
   return exports as {PropertyView:typeof PropertyView};
 }
+
+// Spec-Change: MGT-173 — full active OFF markup, including saved rows and controls.
+test("MGT-173 room invite OFF matches the pre-MGT-173 PropertyView byte for byte",()=>{
+  const props={data,locale:"zh-TW" as const,id:"p",legacy:{session,detail,...actions},invites:[{rowId:"r",href:"/m/rooms/r/invite"}],
+    settingsLinks:[{href:"/m/properties/p/financial",label:"金流設定"}],settingsTitle:"物件設定",auditHistory:<div>audit</div>};
+  const oldControls=loadRouteSource(execFileSync("git",["show","fcc14eb0^:src/components/v3/m/properties/legacy-controls.tsx"],{encoding:"utf8"}));
+  const base=loadRouteSource(execFileSync("git",["show","fcc14eb0^:src/components/v3/m/properties/property.tsx"],{encoding:"utf8"}),{"./legacy-controls":oldControls});
+  assert.equal(renderToStaticMarkup(<PropertyView {...props}/>),renderToStaticMarkup(<base.PropertyView {...props}/>));
+});
+test("MGT-173 AC8 actual property guard denies maintenance before business reads",async()=>{
+  const {brandProperty}=await import("../../../../server/b3-property");
+  await assert.rejects(brandProperty({...session,role:"maintenance"},"p",{v3:async()=>true,transaction:async()=>assert.fail("denied before transaction")}),/errors.forbidden/);
+});
+test("MGT-173 AC8 wrapper gates overview, financial flag and repair target by lane",async()=>{
+  const roomRows={rows:[],manage:true,money:true,month:"12"};
+  for(const archived of [false,true]) for(const financial of [false,true]) for(const dailyOps of [false,true]){
+    let calls=0;
+    const s={...session,role:"accountant" as const};
+    const ready={...data,archived};
+    const loaded=loadRoute("src/components/v3/m/properties/page.tsx",{
+      "../../../../server/mgt172-room-rows":{readMgt172RoomRows:async()=>roomRows},
+      "../../../../server/b3-property":{brandProperty:async()=>ready},
+      "../../../../server/queries":{propertyDetail:async()=>detail},
+      "../../../../server/b135b-custodian":{custodianSettingsEnabled:async()=>financial},
+      "../../../../server/b057-daily-ops-flags":{dailyOpsPanelEnabledForOrg:async()=>dailyOps},
+      "./overview-data":{readPropertyOverview:async(_s:unknown,d:unknown,p:unknown,f:unknown)=>{
+        calls++;assert.equal(d,ready);assert.equal(p,roomRows);assert.equal(f,financial);
+        return {urgencyFacts:[{kind:"inviteFailed",roomId:"r"}],moneyMissing:financial};
+      }},
+      "../../../../server/actions":actions,"./property":{PropertyView},
+      "../../../audit-log":{AuditHistory:()=>null},
+    });
+    const node=await (loaded.PropertyV3Page as (props:unknown)=>Promise<React.ReactElement<React.ComponentProps<typeof PropertyView>>>)({session:s,id:"p",query:{}});
+    assert.equal(calls,archived?0:1);
+    assert.equal(node.props.moneyMissing,archived?undefined:financial);
+    assert.equal(node.props.urgencyFacts?.length,archived?undefined:1);
+    assert.equal(node.props.settingsLinks?.length,financial?1:0);
+    assert.equal(node.props.repairHistoryAllowed,!archived&&!dailyOps);
+  }
+});
+test("MGT-173 AC8 custom edit restrictions with room rows retain only authorized links",()=>{
+  const s:typeof session={...session,customRole:{orgId:session.orgId,userId:session.userId,sessionId:session.sessionId,nativeRole:session.role,keys:["props.view"],photos:false,audit:false}};
+  const html=renderToStaticMarkup(<PropertyView data={data} locale={s.locale} id="p" legacy={{session:s,detail,...actions}} roomRows={{rows:[],manage:false,money:false}}/>);
+  assert.deepEqual(controls(html).map(link=>link.href),["/m/properties","#property-missing"].sort((a,b)=>a.localeCompare(b)));
+  assert.doesNotMatch(html,/data-testid="edit-property"|href="\/m\/(?:owners|tickets|units|leases)/);
+});
+
+test("MGT-173 AC1: rent date stays paired with the first bill status",async()=>{
+  const source=["a","b"].map(id=>propertyRoomState({...row,id,leaseStatus:"active"}));
+  const d={...data,rows:source,...propertyTotals(source),canInvite:false};
+  const bill=(leaseId:string,status:string,dueDate:string)=>({leaseId,status,dueDate});
+  const loaded=loadRoute("src/server/mgt172-room-rows.ts",{
+    "./b017-custom-role-governance":{guardEffectiveSession:async(s:unknown)=>s,withEffectiveReadAuthority:async(_c:unknown,_s:unknown,_k:unknown,fn:()=>unknown)=>fn()},
+    "./org-guard":{requireOrgScope:()=>({})},
+    "./db":{tx:async(_id:unknown,fn:(c:unknown)=>unknown)=>fn({query:async()=>({rows:[{id:"a",lease_id:"lease-a"},{id:"b",lease_id:"lease-b"}]})})},
+    "./property-occupancy":{propertyTargetsSql:()=>"",propertyLeaseStatusSql:()=>""},
+    "./perms":{can},"./room-invite":{roomInviteEnabledForOrg:async()=>true},
+    "./org-country":{},"./b3-lease-panel":{},
+    "./queries":{rentRoll:async()=>["a","b"].map(id=>({property_id:"p",space_id:id,lease_id:"lease-"+id,rent:1000,currency:"TWD"}))},
+    "./b3-money-month":{},
+    "./money-page":{readMoneyPage:async()=>({month:"2026-12",reports:{state:"ready"},bills:{state:"ready",rows:[
+      bill("lease-a","overdue","2026-12-01"),bill("lease-a","future","2026-12-25"),bill("lease-b","overdue","2026-12-10"),
+    ]}})},
+  });
+  const read=loaded.readMgt172RoomRows as typeof import("../../../../server/mgt172-room-rows").readMgt172RoomRows;
+  const projection=await read({...session,role:"accountant"},d,detail,true);
+  assert.deepEqual(Array.from(projection?.rows ?? [],r=>[r.rent?.status,r.rent?.dueDate]),[["overdue","2026-12-01"],["overdue","2026-12-10"]]);
+  const {propertyUrgency}=await import("./overview-rules");
+  const urgent=propertyUrgency(source,projection,[],0);
+  assert.equal(urgent && "roomId" in urgent ? urgent.roomId : undefined,"a");
+});
+
+test("MGT-173 AC8 non-ready views ignore even a supplied room projection",()=>{
+  for(const state of ["forbidden","off","unavailable"] as const){
+    const html=renderToStaticMarkup(<PropertyView data={{state}} locale={session.locale} id="p" legacy={{session,detail,...actions}}
+      roomRows={{rows:[],manage:true,money:true,month:"12"}} moneyMissing urgencyFacts={[{kind:"overdue",roomId:"r"}]}/>);
+    assert.doesNotMatch(html,/v3-property-overview-head|mgt172-room-rows|property-missing|<form/);
+    assert.ok(html.includes(state==="forbidden"?c.permission:c.retry));
+  }
+});

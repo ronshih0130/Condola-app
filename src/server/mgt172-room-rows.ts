@@ -17,7 +17,7 @@ import type { Mgt172Rooms, Mgt172Room } from "../components/v3/m/properties/room
 export function mgt172MoneyAllowed(session: Session) {
   return session.kind === "staff" && can(session, "stmt.view");
 }
-export async function readMgt172RoomRows(session: Session, data: PropertyReady, detail: NonNullable<Awaited<ReturnType<typeof propertyDetail>>>): Promise<Mgt172Rooms | undefined> {
+export async function readMgt172RoomRows(session: Session, data: PropertyReady, detail: NonNullable<Awaited<ReturnType<typeof propertyDetail>>>, includeOverviewFacts = false): Promise<Mgt172Rooms | undefined> {
   if (data.archived || !await roomInviteEnabledForOrg(session.orgId)) return undefined;
   session=await guardEffectiveSession(session,"props.view");
   const manage = session.kind === "staff" && ["admin","manager"].includes(session.role ?? "") && can(session,"leases.edit") && data.canInvite;
@@ -33,6 +33,7 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
   let moneyRows: Awaited<ReturnType<typeof rentRoll>> = [];
   let month: string | undefined;
   const statuses = new Map<string, MoneyMonthRowStatus>();
+  const dueDates = new Map<string, string>();
   if (money) {
     try {
       moneyRows = (await rentRoll(session)).filter(row=>row.property_id===data.id);
@@ -42,7 +43,10 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
       month = String(Number(page.month.slice(5)));
       while (page.bills.state === "ready") {
         for (const bill of page.bills.rows) {
-          if (leaseIds.has(bill.leaseId) && (bill.status !== "reported" || page.reports.state === "ready")) statuses.set(bill.leaseId,bill.status === "partial" ? (moneyBillMatchesTab(bill,"future") ? "future" : "due_today") : bill.status);
+          if (leaseIds.has(bill.leaseId) && (bill.status !== "reported" || page.reports.state === "ready")) {
+            statuses.set(bill.leaseId,bill.status === "partial" ? (moneyBillMatchesTab(bill,"future") ? "future" : "due_today") : bill.status);
+            if (includeOverviewFacts) dueDates.set(bill.leaseId,bill.dueDate);
+          }
           leaseIds.delete(bill.leaseId);
         }
         if (!leaseIds.size || !page.bills.nextCursor) break;
@@ -56,7 +60,7 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
     const authorityLeaseId=leaseIdsByRoom.get(row.id);
     const roll = moneyRows.find(r=>r.space_id===row.id && (authorityLeaseId===undefined || r.lease_id===authorityLeaseId));
     const leaseId=leaseIdsByRoom.has(row.id) ? authorityLeaseId ?? null : roll?.lease_id ?? detail.rooms.find(r=>r.id===row.id)?.lease_id ?? null;
-    const people=manage && !row.leaseStatus ? await readRoomInviteState(session,row.id) : null;
+    const people=manage && !row.leaseStatus ? await readRoomInviteState(session,row.id,includeOverviewFacts) : null;
     const invite=people?.length===1 ? people[0] : undefined;
     const inviteAvailable = people?.length===0;
     const lease=manage && leaseId ? await brandLeasePanel(session,leaseId) : null;
@@ -69,7 +73,7 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
       : invite?.state==="joined" ? `/m/tenants/${invite.contactId}` : undefined;
     return {id:row.id,label:row.label || row.unitLabel,place:[data.name,row.unitLabel,row.label].filter(Boolean).join(" "),
       leaseId,leaseStatus:row.leaseStatus,callingCode:country?.callingCode,tenantHref,personName:lease?.state==="ready" ? lease.tenant : undefined,invite,inviteAvailable,
-      ...(money && rent!==null && rent!==undefined ? {rent:{amount:rent,currency:roll?.currency ?? draft?.lease.currency ?? detail.property.currency,status:leaseId && row.leaseStatus==="active" ? statuses.get(leaseId) ?? null : null}} : {})};
+      ...(money && rent!==null && rent!==undefined ? {rent:{amount:rent,currency:roll?.currency ?? draft?.lease.currency ?? detail.property.currency,status:leaseId && row.leaseStatus==="active" ? statuses.get(leaseId) ?? null : null, ...(includeOverviewFacts && leaseId ? {dueDate:dueDates.get(leaseId)} : {})}} : {})};
   }));
   return {rows,manage,money,month};
 }
