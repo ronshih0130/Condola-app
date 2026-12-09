@@ -162,8 +162,10 @@ test("T-OFF-1 the v2 accept page JSX is byte-identical to base and the 3.0 branc
   const start = page.indexOf('  return (\n    <div className="auth-wrap">\n      <AuthBrand name={t("i_brand")} v2={brandV2Enabled()} />\n      {invite.state === "ready"');
   const end = page.indexOf("function needsTeamConsent");
   assert.ok(start > 0 && end > start);
+  // Spec-Change: CoS staging E2E 12/09 (tenant privacy, Ron 12/08): the v2 wrong-account card masks the invitee's
+  // email (maskInviteEmail) in its read-only field and sentence; nothing else in the v2 markup changed.
   assert.equal(createHash("sha256").update(page.slice(start, end)).digest("hex"),
-    "61c521dda30123ce301dfa76b1821a962d8fa4d4b0a970992671434adf817fc9", "v2 markup changed");
+    "a157132980aa76e8957d185c17a7a3777d7526308bf3793d8d37c900cb9bb1f0", "v2 markup changed");
   const branch = page.slice(page.indexOf("if (invitePage?.brandV3 === true) {"), start);
   assert.ok(branch.length > 0);
   assert.match(branch, /describeInviteIdentity\(token, invite\.kind, inviteMeta\)/);
@@ -857,6 +859,42 @@ test("PLT-59 /accept ignores obsolete native-start lineError in every lane", asy
     assert.equal(await show(enabled, kind, hasLine, "1"), await show(enabled, kind, hasLine));
   }
   assert.equal(await show(true, "tenant", true, "1"), await show(true, "tenant", true));
+});
+
+// CoS staging E2E 12/09: the wrong-account screen showed the invitee's full email to whoever was signed in, and
+// used 您. Another person's address is masked (maskInviteEmail, as on the staff side) in both lanes; tone keeps 你.
+test("accept page, signed in as another account: the invitee's email is masked and the line uses 你", async () => {
+  const source = readFileSync("src/app/accept/[token]/page.tsx", "utf8");
+  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const zh = JSON.parse(readFileSync("src/i18n/zh-TW.json", "utf8")) as Record<string, string>;
+  const t = (key: string, vars?: Record<string, string>) => Object.entries(vars ?? {}).reduce((s, [k, v]) => s.replaceAll(`{${k}}`, v), zh[key] ?? key);
+  const mocks: Record<string, unknown> = {
+    "@/lib/invite-mask": await import("../lib/invite-mask"),
+    "@/server/line/card-gate": { lineCardEnabled: async () => false },
+    "@/server/line/tenant-entry": { lineInviteEntry: async () => null },
+    "next/headers": { headers: async () => new Headers() },
+    "@/i18n": { makeT: () => t },
+    "@/server/session": { readSession: async () => ({ email: "someone.else@example.test" }), requestPrefs: async () => ({ locale: "zh-TW" }) },
+    "@/server/auth": { describeInviteForPage: async () => ({ view: { kind: "tenant", state: "ready", email: "invitee-person@example.test", collectEmail: false }, page: { brandV3: true, firm: "安居物業" } }) },
+    "@/server/invite-identity": { describeInviteIdentity: async () => null },
+    "@/server/team-invites": { inviteStateMessageKey: () => null },
+    "@/server/auth-actions": { actionAcceptInviteV3: noop },
+    "@/i18n/lanes/brand-v3-invite-accept": { inviteAcceptCopy },
+    "@/components/v3/invite/invite-accept": { InviteAcceptV3 },
+    "@/components/v3/invite/invite-shell": { InviteShellV3 },
+    "@/components/v3/invite/invite-states": { InviteOtherAccountV3 },
+  };
+  const exports: { default?: (props: { params: Promise<object>; searchParams: Promise<object> }) => Promise<React.ReactNode> } = {};
+  new Function("require", "exports", "React", code)((name: string) => mocks[name] ?? {}, exports, React);
+  const html = renderToStaticMarkup(await exports.default!({ params: Promise.resolve({ token: TOKEN }), searchParams: Promise.resolve({}) }));
+  assert.match(html, /data-testid="portal-other-account"/);
+  assert.doesNotMatch(html, /invitee-person@example\.test/, "full invitee email must not reach another signed-in account");
+  assert.match(html, /i\*\*\*@example\.test/);
+  assert.match(html, /你目前登入的是/);
+  assert.doesNotMatch(html, /您/);
+  // The legacy (non-3.0) lane renders the same masked value in both places.
+  const legacy = source.slice(source.indexOf('data-testid="portal-invite-title"'), source.indexOf("<AcceptForm"));
+  assert.doesNotMatch(legacy, /value=\{invite\.email\}|invite: invite\.email/);
 });
 
 function renderFailedHandoff(handoff: HandoffAnchorState) {
