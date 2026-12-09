@@ -224,8 +224,8 @@
     "sha256": "fba9dda7ca40dbcb277861338bdabad89cb872749af7a8fe82c5a0924e6543cc"
   },
   "src/app/accept/[token]/page.tsx#AcceptPage": {
-    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token",
-    "sha256": "5a8dc5ef521d539db0b4a5a6139898e33b2b84a0469e162373ab05e2809b2413"
+    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token. Re-reviewed 2026-12-09 (wrong-account screen masks the invitee email via maskInviteEmail; tone 你): no new authority, read or write",
+    "sha256": "96af407796faf890c3a6044e9874f1aa585cde4e6cd3b843ca425382b2d6c436"
   },
   "src/app/consent/portal/page.tsx#PortalConsentPage": {
     "reason": "Portal consent gate for the signed-in tenant/owner itself; B-005 S1 reads only its own session organization's name and brand flags when the 3.0 invite marker is present; no staff authority",
