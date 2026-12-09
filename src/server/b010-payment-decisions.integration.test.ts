@@ -7,6 +7,7 @@ import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { confirmPayment, recordPayment, rejectPayment, reversePayment } from "./domain";
 import { ownerCollectedPaymentIds } from "./payment-request-status";
+import { lockPaymentResultContext } from "./payment-result-events";
 import type { Session } from "./types";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
@@ -156,6 +157,29 @@ test("B-010 payment decisions", { concurrency: false }, async (t) => {
       `SELECT * FROM app.b010_source_events WHERE payment_id=$1 ORDER BY kind`,
       [id],
     )).rows;
+
+    await t.test("OQ-116 preserves the confirmation function's catalog contract", async () => {
+      // Expected metadata and ACL from 20261119120000_b010_review1_fix_forward.sql:114–120,231–232.
+      const rows = (await c.query(`SELECT p.oid::regprocedure::text AS signature,
+        pg_get_function_arguments(p.oid) AS arguments, pg_get_function_result(p.oid) AS result,
+        p.prosecdef, p.proconfig, p.proacl IS NOT NULL AS explicit_acl,
+        has_function_privilege('anon',p.oid,'EXECUTE') AS anon,
+        has_function_privilege('authenticated',p.oid,'EXECUTE') AS authenticated,
+        has_function_privilege('service_role',p.oid,'EXECUTE') AS service_role
+        FROM pg_proc p WHERE p.pronamespace='app'::regnamespace AND p.proname='b010_record_confirmation'`)).rows;
+      assert.deepEqual(rows, [{ signature: "app.b010_record_confirmation(uuid,boolean,text)",
+        arguments: "p_payment uuid, p_proxy_owner_confirmed boolean, p_source text", result: "uuid",
+        prosecdef: true, proconfig: ["search_path=pg_catalog, public, app"], explicit_acl: true,
+        anon: false, authenticated: true, service_role: true }]);
+      const acl = (await c.query(`SELECT CASE WHEN a.grantee=p.proowner THEN 'owner'
+          WHEN a.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END AS grantee,
+        a.grantor=p.proowner AS granted_by_owner, a.privilege_type, a.is_grantable
+        FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a
+        WHERE p.oid='app.b010_record_confirmation(uuid,boolean,text)'::regprocedure ORDER BY grantee`)).rows;
+      assert.deepEqual(acl, ["authenticated", "owner", "service_role"].map(grantee => ({
+        grantee, granted_by_owner: true, privilege_type: "EXECUTE", is_grantable: false,
+      })));
+    });
 
     await t.test("flag OFF leaves confirmations and collectors untouched", async () => {
       await flag(false);
@@ -413,15 +437,15 @@ test("B-010 payment decisions", { concurrency: false }, async (t) => {
           [USERS.manager, ORG_ID],
         );
         await c.query("SET LOCAL ROLE authenticated");
-        // This helper runs after the domain's submitted -> confirmed UPDATE.
-        // A submitted fixture fails its transition guard with SQLSTATE 23514.
+        // Spec-Change: hub 20-build/OPEN-QUESTIONS.md OQ-116.
+        // Missing authority must be rejected before transition validation.
         await assert.rejects(
           c.query(
             `SELECT app.b010_record_confirmation($1::uuid,$2::boolean,$3::text)`,
             [id, false, "staff_ui"],
           ),
           (error: unknown) =>
-            error instanceof Error && "code" in error && error.code === "23514",
+            error instanceof Error && "code" in error && error.code === "42501",
         );
       } finally {
         await c.query("ROLLBACK");
@@ -431,6 +455,74 @@ test("B-010 payment decisions", { concurrency: false }, async (t) => {
       assert.equal((await confirmations(id)).length, 0);
       assert.equal((await events(id)).length, 0);
       assert.equal(await ledgerCount(), beforeLedger);
+    });
+
+    await t.test("OQ-116 foreign actors see one identical denial for missing, submitted and confirmed payments", async () => {
+      // Spec-Change: hub 20-build/OPEN-QUESTIONS.md OQ-116. Without authority, the error must not
+      // reveal whether a payment exists or which state it is in (CoS 12/08).
+      await flag(true);
+      await clearCollector();
+      const submitted = await makeSubmitted();
+      const confirmed = await makeSubmitted();
+      await confirmPayment(manager, confirmed);
+      assert.equal((await payment(confirmed)).status, "confirmed");
+      const cases = [
+        { label: "nonexistent", id: randomUUID(), source: "staff_ui" },
+        { label: "submitted", id: submitted, source: "staff_ui" },
+        { label: "confirmed", id: confirmed, source: "staff_ui" },
+        { label: "submitted, invalid source", id: submitted, source: "NOT A SOURCE" },
+      ];
+      for (const actor of [
+        { label: "another organization's admin", userId: USERS.coastAdmin, orgId: ORG2_ID },
+        { label: "same-organization tenant", userId: USERS.tenant, orgId: ORG_ID },
+      ]) {
+        const seen: string[] = [];
+        for (const item of cases) {
+          await c.query("BEGIN");
+          try {
+            await c.query(`SELECT set_config('request.jwt.claim.sub',$1,true),
+              set_config('app.active_org_id',$2,true),set_config('app.env','live',true)`, [actor.userId, actor.orgId]);
+            await c.query("SET LOCAL ROLE authenticated");
+            const error = await c.query(`SELECT app.b010_record_confirmation($1::uuid,$2::boolean,$3::text)`,
+              [item.id, false, item.source]).then(() => null, (e: unknown) => e as { code?: string; message?: string });
+            assert.ok(error, `${actor.label}, ${item.label}: must be denied`);
+            seen.push(`${error.code} ${error.message}`);
+          } finally {
+            await c.query("ROLLBACK");
+          }
+        }
+        assert.deepEqual(seen, cases.map(() => "42501 Payment result unavailable"),
+          `OQ-116 error parity for ${actor.label}: ${JSON.stringify(seen)}`);
+      }
+      assert.equal((await payment(submitted)).status, "submitted");
+      assert.equal((await confirmations(confirmed)).length, 1);
+    });
+
+    await t.test("OQ-116 authorized management retains transition validation and confirmation", async () => {
+      await flag(true);
+      await clearCollector();
+      const id = await makeSubmitted();
+      const assertIneligible = async () => {
+        await c.query("BEGIN");
+        try {
+          await c.query(`SELECT set_config('request.jwt.claim.sub',$1,true),
+            set_config('app.active_org_id',$2,true),set_config('app.env','live',true)`, [manager.userId, manager.orgId]);
+          await c.query("SET LOCAL ROLE authenticated");
+          assert.equal(await lockPaymentResultContext(c, manager, lease.id), true);
+          await assert.rejects(c.query(`SELECT app.b010_record_confirmation($1::uuid,$2::boolean,$3::text)`,
+            [id, false, "staff_ui"]), { code: "23514" });
+        } finally {
+          await c.query("ROLLBACK");
+        }
+      };
+      await assertIneligible(); // Submitted, no eligible transition.
+      assert.equal((await confirmations(id)).length, 0);
+      assert.equal((await confirmPayment(manager, id)).status, "confirmed");
+      const before = await confirmations(id);
+      assert.equal(before.length, 1);
+      assert.equal(before[0].confirmed_via, "management");
+      await assertIneligible(); // Confirmed, but no requirement for this transaction.
+      assert.deepEqual(await confirmations(id), before);
     });
 
     await t.test("concurrent confirmation posts once and sequential replay is a no-op", async () => {

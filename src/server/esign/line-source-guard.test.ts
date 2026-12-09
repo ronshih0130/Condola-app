@@ -128,7 +128,7 @@ const LEGACY_ROLE_SQL:Record<string,string> = {
   "src/server/b007-deposit.integration.test.ts": "18dc6f63d5ffa75030c64d06dc85dddf392286d86f0e8fb325c99221670f27ad",
   "src/server/b008-monthly-rent.integration.test.ts": "af0088fd11055f1c228d6baacf7d3925787c017b58d4082360192e31526b8cd5",
   "src/server/b010-lock-order.integration.test.ts": "f7d1444ed857cee6c9d32a2106ad12ec1b5ab9ac2957c13c580e740ff16431a0",
-  "src/server/b010-payment-decisions.integration.test.ts": "438554f4208b88e4e22cbbbdda7ab5207498c944374eb98dfc5f82e7e98e58d2",
+  "src/server/b010-payment-decisions.integration.test.ts": "d7e79909a1326d5e0dcfa20d82409f28ff785b0cc575bf90d308880a736b2268",
   "src/server/b014-owner-net-ledger.integration.test.ts": "6f3269649f6c7cf7aead03d598921699ec57461e4ec04d09f2dac387bb287a1c",
   "src/server/b017-custom-role-governance.integration.test.ts": "de47993c035d8b98d1038ca657b6f9d7f795a25d76fe7179197f5f546091e6dd",
   "src/server/b017-custom-role-governance.ts": "662fec3701aa1475a4dd59260df9fa71570457ebce18f85855118e619bc6da13",

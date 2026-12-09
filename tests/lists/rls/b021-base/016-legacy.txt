@@ -1,0 +1,2 @@
+tsx --test
+src/server/income-expense.integration.test.ts

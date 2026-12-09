@@ -1,0 +1,2 @@
+tsx --test
+src/server/payee-gateway.integration.test.ts

@@ -1,0 +1,2 @@
+tsx --test
+src/server/lease-create.integration.test.ts

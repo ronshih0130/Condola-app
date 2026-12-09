@@ -1,0 +1,7 @@
+tsx --test --test-concurrency=1
+src/server/b056-trial-schema.integration.test.ts
+src/server/b056-c0-legacy.integration.test.ts
+src/server/b056-trial-flow.integration.test.ts
+src/server/b056-trial-ui.integration.test.ts
+src/server/b056-pause.integration.test.ts
+src/server/b040-staff-ui.integration.test.ts

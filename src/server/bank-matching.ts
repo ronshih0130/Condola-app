@@ -125,6 +125,7 @@ export async function decideBankMatch(session: Session, input: {bankId:string;pa
   }
   if (isUuid(input.bankId)) input = {...input,bankId:input.bankId.toLowerCase()};
   if (isUuid(input.paymentId)) input = {...input,paymentId:input.paymentId.toLowerCase()};
+  if (isUuid(input.suggestionId)) input = {...input,suggestionId:input.suggestionId.toLowerCase()};
   const digest = bankDecisionDigest({...input,reason});
   return retryPaymentRowBusy(() => operation(session,true,async (client) => {
     if (requestId) {

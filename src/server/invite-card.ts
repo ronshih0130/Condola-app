@@ -4,10 +4,11 @@ import { svc, tx } from "./db";
 import { can } from "./perms";
 import { mintedLoginEmail, portalLoginReady } from "./portal-invite";
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
+import { TENANTS_ADMISSION_SQL } from "./b3-tenants";
 import { roomInviteTargetSql } from "./portal-tenant-gate";
 import { roomInviteEnabledForOrg } from "./room-invite";
 import { readCreateSigningCardFacts, type CreateDeliveryState } from "./esign/create-signing-state";
-import { portalResendEnabled } from "./portal-resend";
+import { portalResendControl, portalResendEnabled } from "./portal-resend";
 import { inviteSentAt, maskInviteEmail, maskInvitePhone } from "../lib/invite-mask";
 import { sameId } from "../lib/portal-page";
 import type { Session } from "./types";
@@ -158,11 +159,16 @@ export async function leaseInviteCardsV3(session: Session, leaseId: string): Pro
 
 export type TenantPageInvite = {data: InviteCardData; leaseId?: string; targetId?: string; place?: string; associationDate?: string | null};
 
-export const TENANT_ROOM_ASSOCIATION_SQL = `
+// Match OVERVIEW_LEASE_IDS_SQL and the MGT-175 history lateral's admitted party scope.
+export const tenantHistoryPartySql = (directory: boolean) => `(lp.role='primary' OR (${directory} AND lp.role='co_tenant'))`;
+
+// overview-rules.ts formerTenantLease/currentRoomAssociation: take the latest
+// move-out across ALL scoped former leases, not the lease ordered by start_date.
+export const tenantRoomAssociationSql = (directory: boolean) => `
       WITH former AS (
         SELECT max(coalesce(l.moved_out_on,l.terminated_on,l.end_date)) AS ended_on
         FROM leases l JOIN lease_parties lp ON lp.org_id=l.org_id AND lp.lease_id=l.id
-        WHERE l.org_id=$1 AND lp.contact_id=$2 AND l.status IN ('ended','terminated')
+        WHERE l.org_id=$1 AND lp.contact_id=$2 AND ${tenantHistoryPartySql(directory)} AND l.status IN ('ended','terminated')
       ), targets AS (
         SELECT coalesce(r.id,u.id) AS id, u.id AS unit_id, r.id AS room_id,
           concat_ws(' ',p.name,u.label,r.label) AS place
@@ -209,7 +215,10 @@ export async function tenantPageInviteV3(session: Session, contactId: string, le
   // plus the expired/revoked invitation history required by R42.
   const scope = await svc(session.userId, c => withEffectiveAuthority(c,session,"leases.edit",async () => {
     await assertCurrentArchiveCaller(c,session);
-    return (await c.query<{targetId:string;place:string;associationDate:string|null}>(TENANT_ROOM_ASSOCIATION_SQL,[session.orgId,contactId])).rows[0] ?? null;
+    const context = (await c.query<{directory:boolean}>(TENANTS_ADMISSION_SQL,
+      [session.orgId,session.sessionId,session.userId,session.environment,session.liveOrgId])).rows[0];
+    if (!context) return null;
+    return (await c.query<{targetId:string;place:string;associationDate:string|null}>(tenantRoomAssociationSql(context.directory),[session.orgId,contactId])).rows[0] ?? null;
   }),{readOnly:true});
   if (!scope) return null;
   const read = await tx(session.userId, c=>withEffectiveAuthority(c,session,"leases.edit",async()=>{
@@ -220,7 +229,11 @@ export async function tenantPageInviteV3(session: Session, contactId: string, le
   }),{orgId:session.orgId,environment:session.environment},{readOnly:true});
   if (!read) return null;
   const data = await decide(read,"tenant",contactId,undefined,scope.targetId);
-  // app.b005_resend_claim currently requires a lease party. Do not show a
-  // knowingly unavailable action for a pre-lease scope, or invent a second resend path.
-  return {...scope,data:data.state==="pending" ? {...data,resend:null} : data};
+  if (data.state === "pending" && data.resend) {
+    // Use the existing room/unit resend adapter and keep the card's contact-wide
+    // invitation selection. A concurrent rotation must not switch its source.
+    const control = await portalResendControl(session,contactId,"tenant",undefined,scope.targetId);
+    if (!control || !sameId(control.id,data.inviteId)) return {...scope,data:{...data,resend:null}};
+  }
+  return {...scope,data};
 }

@@ -1,3 +1,4 @@
+import { listSuite } from "../../scripts/run-test-lists.mjs";
 import { withoutMgt172HostEdits } from "./mgt172-reviewed-edits";
 import { withoutCopyC2Edits } from "./copy-limits-reviewed-edits";
 import { FlowError } from "./errors";
@@ -2750,9 +2751,8 @@ test("PLT-59 AC0/AC7 flag registry: additive invite behavior is OFF; existing LI
     const seededDb = { query: async () => ({ rows: [{ value }] }) } as unknown as import("pg").Client;
     assert.equal(await lineJoinEnabledOn(seededDb, ORG), false);
   }
-  const scripts = JSON.parse(read("package.json")).scripts;
-  assert.ok(scripts["test:unit"].includes("src/server/line/invite-join-ui.test.ts"));
-  assert.ok(scripts["test:rls"].includes("src/server/plt59-line-join.integration.test.ts"));
+  assert.ok(listSuite("unit").flatMap(batch => batch.files).includes("src/server/line/invite-join-ui.test.ts"));
+  assert.ok(listSuite("rls").flatMap(batch => batch.files).includes("src/server/plt59-line-join.integration.test.ts"));
 });
 
 test("J3.2 complete bill action: already-issued reconciliation returns stored rows or null, and redirects on forbidden preview", async () => {

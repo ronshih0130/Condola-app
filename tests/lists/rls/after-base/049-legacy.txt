@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/vendor-token-brand.integration.test.ts

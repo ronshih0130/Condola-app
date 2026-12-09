@@ -1,3 +1,4 @@
+import { listSuite } from "../../scripts/run-test-lists.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
@@ -84,8 +85,8 @@ test("OFF route bytes/reads preserved; required Next PageProps and registry/test
   assert.match(source,/params: Promise</);assert.match(source,/searchParams: Promise</);assert.doesNotMatch(source,/searchParams\??[^\n]*=\s*\{/);
   assert.ok(source.indexOf("if (await brandV3EnabledForOrg")<source.indexOf("const detail = await propertyDetail"));
   assert.equal(JSON.parse(readFileSync("src/server/b017-entry-permissions.json","utf8"))["src/server/b3-property.ts#brandProperty"],"props.view");
-  const pkg=JSON.parse(readFileSync("package.json","utf8"));
+
   for(const file of ["src/server/b3-property.test.ts","src/components/v3/m/properties/property.test.tsx"])
-    assert.ok(pkg.scripts["test:unit"].split("&&")[0].includes(file));
-  assert.ok(pkg.scripts["test:rls"].split("&&").some((s:string)=>s.trim()==="tsx --test --test-concurrency=1 src/server/b3-property.integration.test.ts"));
+    assert.ok(listSuite("unit")[0].files.includes(file));
+  assert.ok(listSuite("rls").some(({ prefix, files }) => [...prefix, ...files].join(" ") === "tsx --test --test-concurrency=1 src/server/b3-property.integration.test.ts"));
 });

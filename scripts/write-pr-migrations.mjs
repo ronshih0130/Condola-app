@@ -58,6 +58,10 @@ const added = {
     addOnly: false,
     reason: "PLT-59 PR 2 AC1-AC6: private hash-only challenge/send history table, new constraints and explicit service-only privileges with RLS. No new functions, RPC, backfill, flag activation or production send bypass.",
   },
+  "supabase/migrations/20261221090000_oq116_b009_integrity.sql": {
+    addOnly: false,
+    reason: "GO F1 fix PR (CoS 12/08) OQ-116 / B-009: CREATE OR REPLACE app.b010_record_confirmation with the identical signature, SECURITY DEFINER, search_path and grants, authorizing before transition validation; replace the b009_decisions request-pair CHECK so request_digest IS NOT NULL is also required (0 violating rows on staging). No data rewrite, backfill, flag activation or outbound.",
+  },
   "supabase/migrations/20261220090000_mgt172_room_resend.sql": {
     addOnly: false,
     reason: "MGT-174-AC2 / MGT-172: replace the existing claim body to admit valid vacant room/unit invitations and include their targets in the digest. Preserve the signature, lease/owner digest, actor gates, reservation semantics and authenticated-only ACL. No flag activation or outbound.",

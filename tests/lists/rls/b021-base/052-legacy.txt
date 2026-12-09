@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/b001-s3-brand-flags.integration.test.ts

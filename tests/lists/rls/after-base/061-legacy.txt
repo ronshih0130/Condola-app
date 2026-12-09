@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/lpq21-sequence-grants.integration.test.ts
