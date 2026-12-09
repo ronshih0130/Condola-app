@@ -6,7 +6,7 @@ import test from "node:test";
 import { query, tx } from "./db";
 import { FlowError } from "./errors";
 import { ORG2_ID, ORG_ID, USERS } from "./ids";
-import { inviteCardV3, leaseInviteCardsV3 } from "./invite-card";
+import { inviteCardV3, leaseInviteCardsV3, tenantPageInviteV3 } from "./invite-card";
 import { issuePortalInvite } from "./portal-invite";
 import { resendPortalInvite } from "./portal-resend";
 import { resetAndSeed } from "./seed";
@@ -161,9 +161,11 @@ async function cardOf(contactId: string, leaseId = lease, session = admin()) {
 test("MGT-160-AC1…AC4, AC8 lease card reader: none → pending (email first / phone) → used → regenerated", async () => {
   const contact = await party("co_tenant", { email: "chen@gmail.com", phone: "+886912345678" });
   assert.deepEqual(await cardOf(contact), { state: "none" });
+  assert.deepEqual((await tenantPageInviteV3(admin(),contact,lease))?.data,{state:"none"});
   await issue(contact);
   const pending = await cardOf(contact);
   assert.ok(pending !== null && pending !== "absent" && pending.state === "pending");
+  assert.deepEqual((await tenantPageInviteV3(admin(),contact,lease))?.data,pending,"MGT-174 same invitation");
   assert.equal(pending.to, "c***@gmail.com", "email first when both exist (MGT-160-AC8)");
   assert.equal(pending.channel, "email");
   assert.match(pending.sentAt, /^\d\d\/\d\d \d\d:\d\d$/);
@@ -179,6 +181,7 @@ test("MGT-160-AC1…AC4, AC8 lease card reader: none → pending (email first / 
     assert.equal(await resend(pending.inviteId), "captured");
     const after = await cardOf(contact);
     assert.ok(after !== null && after !== "absent" && after.state === "pending" && after.resend?.used === true);
+    assert.deepEqual((await tenantPageInviteV3(admin(),contact,lease))?.data,after,"MGT-174 same durable resend usage");
     await issue(contact, admin(), lease, true);
     const rotated = await cardOf(contact);
     assert.ok(rotated !== null && rotated !== "absent" && rotated.state === "pending" && rotated.inviteId !== pending.inviteId && rotated.resend?.used === false,

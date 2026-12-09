@@ -16,7 +16,7 @@ import type { Session } from "./types";
 // which of the listed properties have an active lease ending within 60 days (即將到期, same window as R3-LIST).
 // No new SQL object and no write.
 
-export type PropertyListInput = { q?: string; page?: string };
+export type PropertyListInput = { tab?: string; q?: string; page?: string };
 export type PropertyListRow3 = {
   id: string; name: string; address: string; occupied: number; rooms: number; endingSoon: boolean;
 };

@@ -23,7 +23,7 @@ export default async function PropertiesPage({ searchParams }: { searchParams: P
   // B-057 S1: brand_v3 + daily_ops_panel (fail closed). OFF renders today's page unchanged.
   if (await dailyOpsPanelEnabledForOrg(session.orgId)) {
     // eslint-disable-next-line @next/next/no-css-tags
-    return <><link rel="stylesheet" href="/brand/v3/ops-list.css" /><Suspense key={`${raw.q ?? ""}:${raw.page ?? ""}`} fallback={<PropertiesListLoading locale={session.locale} />}><PropertiesListV3Page session={session} params={raw} /></Suspense></>;
+    return <><link rel="stylesheet" href="/brand/v3/ops-list.css" /><Suspense key={`${(raw as {tab?:string}).tab ?? "all"}:${raw.q ?? ""}:${raw.page ?? ""}`} fallback={<PropertiesListLoading locale={session.locale} />}><PropertiesListV3Page session={session} params={raw} /></Suspense></>;
   }
   const t = makeT(session.locale);
   const result = await searchProperties(session, raw);

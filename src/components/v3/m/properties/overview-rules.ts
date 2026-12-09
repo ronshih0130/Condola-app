@@ -1,0 +1,64 @@
+import type { PropertyRoom } from "../../../../server/b3-property-rules";
+import type { Mgt172Rooms } from "./room-rows";
+
+export const rentOrder = ["paid", "future", "due_today", "reported", "overdue"] as const;
+export type RentWord = typeof rentOrder[number];
+
+// MGT-173-AC1: the same one-target-per-row projection as MGT-172, not
+// propertyTotals' active OR pending_signature occupancy or a second rent roll.
+export function propertySummary(rows: PropertyRoom[], projection?: Mgt172Rooms) {
+  const counts = rentOrder.map(status => ({
+    status, count: projection?.money ? rows.filter(row =>
+      projection.rows.find(r => r.id === row.id)?.rent?.status === status).length : 0,
+  })).filter(item => item.count > 0);
+  return { occupied: rows.filter(row => row.leaseStatus === "active").length, total: rows.length, counts };
+}
+
+export type UrgencyKind = "overdue" | "reported" | "inviteFailed" | "joined" | "renewal" | "missing";
+export type RoomUrgency = {
+  kind: Exclude<UrgencyKind, "missing">; roomId: string; date?: string; href?: string;
+};
+export type Urgency = RoomUrgency & { label: string; tone: "danger" | "warn" } | {
+  kind: "missing"; count: number; href: string; tone: "warn";
+};
+const priority = ["overdue", "reported", "inviteFailed", "joined", "renewal"] as const;
+export function mostUrgent(rows: {id:string;label:string}[], candidates: RoomUrgency[]): Urgency | undefined {
+  const matched = candidates.filter(item => rows.some(row => row.id === item.roomId)).sort((a,b) =>
+    priority.indexOf(a.kind) - priority.indexOf(b.kind)
+    || (a.date ?? "\uffff").localeCompare(b.date ?? "\uffff")
+    || rows.findIndex(row => row.id === a.roomId) - rows.findIndex(row => row.id === b.roomId))[0];
+  if (matched) {
+    const row = rows.find(row => row.id === matched.roomId)!;
+    return {...matched, label: row.label, tone: matched.kind === "overdue" || matched.kind === "inviteFailed" ? "danger" : "warn"};
+  }
+}
+export function propertyUrgency(rows: PropertyRoom[], projection: Mgt172Rooms | undefined, extra: RoomUrgency[], missing: number): Urgency | undefined {
+  const candidates = [...extra];
+  for (const row of projection?.rows ?? []) {
+    const status = projection?.money ? row.rent?.status : null;
+    if (status === "overdue" || status === "reported") candidates.push({
+      kind: status, roomId: row.id, date: row.rent?.dueDate,
+      href: row.leaseId ? `/m/leases/${encodeURIComponent(row.leaseId)}` : undefined,
+    });
+    if (!row.leaseStatus && row.invite?.state === "joined") candidates.push({
+      kind: "joined", roomId: row.id, date:row.invite.joinedAt, href: row.tenantHref ?? (projection?.manage ? `/m/tenants/${encodeURIComponent(row.invite.contactId)}` : undefined),
+    });
+  }
+  const matched = mostUrgent(rows.map(row => ({id:row.id,label:row.label || row.unitLabel})), candidates);
+  if (matched) return matched;
+  return missing ? {kind:"missing",count:missing,href:"#property-missing",tone:"warn"} : undefined;
+}
+
+export type MissingItem = { key: "roomType" | "address" | "owner" | "money"; href: string };
+export function missingPropertyItems(rows: PropertyRoom[], id: string, moneyMissing: boolean, ownerMissing: boolean, propertyAddressPresent: boolean): MissingItem[] {
+  const edit = `/m/properties/${encodeURIComponent(id)}/edit`;
+  const space = (row: PropertyRoom) => `/m/units/${row.kind === "room" ? "room" : "whole"}/${encodeURIComponent(row.id)}`;
+  const room = rows.find(row => row.pending.includes("roomType"));
+  const address = rows.find(row => row.pending.includes("address"));
+  return [
+    ...(room ? [{key:"roomType" as const, href:space(room)}] : []),
+    ...(address || !propertyAddressPresent ? [{key:"address" as const, href:address && (address.propertyAddressReady ?? propertyAddressPresent) ? space(address) : edit}] : []),
+    ...(ownerMissing || rows.some(row => row.pending.includes("owner")) ? [{key:"owner" as const,href:edit}] : []),
+    ...(moneyMissing ? [{key:"money" as const,href:`/m/properties/${encodeURIComponent(id)}/financial`}] : []),
+  ];
+}

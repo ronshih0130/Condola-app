@@ -25,7 +25,7 @@ test('AC8 SQL guards bind, expiry, terminal invalidation, direct accept, and no 
 test('AC11 no generic invite in phase-1 gap, queued claim or final dispatch; ordinary invites unaffected', () => {
   const send = readFileSync('src/server/esign/send3.ts', 'utf8');
   assert.equal((send.match(/signing: true/g) ?? []).length, 2);
-  assert.ok(readFileSync('src/server/portal-invite.ts', 'utf8').includes('if (!input.signing) await produceNotificationEvent'));
+  assert.match(readFileSync('src/server/portal-invite.ts', 'utf8'), /if \(!input\.signing(?: && [^\n]*)?\) await produceNotificationEvent/);
   const sql = readFileSync(migration, 'utf8');
   assert.match(sql, /p_channel='email'[\s\S]*b001s3a_generic_invite_suppressed/);
   assert.ok(readFileSync('src/server/notification-delivery.ts', 'utf8').includes('genericSigningInviteSuppressed'));

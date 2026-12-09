@@ -1,3 +1,5 @@
+import { Mgt175List } from "../lists/list";
+import type { ListData } from "../../../../server/mgt175-lists";
 import { ManagerStatusTag } from "../status-tag";
 import React from "react";
 import Link from "next/link";
@@ -48,8 +50,9 @@ function Search({ q, locale }: { q: string; locale: Locale }) {
 }
 
 export function PropertiesListView({ data, locale, params, actions }: {
-  data: PropertyListResult; locale: Locale; params: PropertyListInput; actions: PropertyListActions;
+  data: PropertyListResult | {state:"mgt175";list:ListData}; locale: Locale; params: PropertyListInput; actions: PropertyListActions;
 }) {
+  if(data.state==="mgt175") return <Mgt175List kind="properties" data={data.list} locale={locale} params={params} canCreate={actions.canCreate} emptyAction={actions.emptyAction?.href}/>;
   const t = makeT(locale), c = propertyCopy(locale), l = c.list;
   const title = <h1 className="sr-only">{t("s_e03a6ec")}</h1>;
   const q = data.state === "ready" ? data.q : String(params.q ?? "").trim().slice(0, 80);

@@ -572,6 +572,7 @@
   "src/server/b071-renewal-ui-actions.ts#actionReadRenewal": "props.view",
   "src/server/b071-renewal-ui-actions.ts#actionRecordRenewalIntent": "leases.edit",
   "src/server/b071-renewal-ui-actions.ts#actionSaveRenewalTerms": "leases.edit",
+  "src/server/mgt175-lists.ts#readMgt175List": "props.view",
   "src/server/mgt172-room-rows.ts#readMgt172RoomRows": "props.view",
   "src/server/mgt172-actions.ts#actionMgt172RoomInvite": "leases.edit",
   "src/server/mgt172-actions.ts#actionMgt172RetryMail": "leases.edit",

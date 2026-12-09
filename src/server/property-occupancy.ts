@@ -16,7 +16,7 @@ export function propertyTargetsSql(org: string, property: string) {
  WHERE u.org_id=${org} AND u.property_id=${property} AND u.rental_mode = 'whole_unit' AND u.archived_at IS NULL`;
 }
 
-export function propertyLeaseStatusSql(org: string, property: string, projection: "status" | "id" = "status") {
+export function propertyLeaseStatusSql(org: string, property: string, projection: "status" | "id" | "end_date" | "renewal_status" = "status") {
   return `(SELECT l.${projection}::text FROM leases l WHERE l.org_id=${org} AND l.property_id=${property} AND l.unit_id=t.unit_id
  AND ((t.kind='room' AND l.target_room_id=t.id) OR (t.kind='whole_unit' AND l.target_unit_id=t.id))
  AND l.status IN ('draft','pending_signature','active')

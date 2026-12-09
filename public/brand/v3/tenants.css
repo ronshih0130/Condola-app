@@ -105,6 +105,16 @@ html[data-brand="v2"][data-brand-v3] .v3-overview-skeleton + .v3-overview-skelet
 html[data-brand="v2"][data-brand-v3] .v3-tenants-lead .v3-overview-skeleton { width:70%; }
 @container tenant-overview (min-width:50.01em) {
   html[data-brand="v2"][data-brand-v3] .v3-overview-with-contact { grid-template-columns:minmax(0,3fr) minmax(0,2fr); }
-  html[data-brand="v2"][data-brand-v3] .v3-overview-with-contact > [data-overview-section="contact"] { grid-column:2; grid-row:1; }
+  html[data-brand="v2"][data-brand-v3] .v3-overview-with-contact > .v3-overview-side { grid-column:2; grid-row:1; }
   html[data-brand="v2"][data-brand-v3] .v3-overview-with-contact > .v3-overview-stack { grid-column:1; grid-row:1; }
 }
+
+/* R42: side stack first in DOM (and on mobile), above contact on desktop. */
+html[data-brand="v2"][data-brand-v3] .v3-overview-side { display:grid; gap:8px; min-width:0; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-overview .v3-tenants-lead { display:grid; gap:4px; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-overview .v3-property-urgent { font-weight:600; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-overview .v3-property-urgent[data-tone="danger"] { color:var(--c-danger); }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-overview .v3-property-urgent[data-tone="warn"] { color:var(--c-warning); }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-overview .v3-property-urgent a { color:inherit; text-decoration:underline; }
+html[data-brand="v2"][data-brand-v3] .v3-overview-card .v3-overview-payment { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); }
+html[data-brand="v2"][data-brand-v3] .v3-overview-due { text-align:end; }

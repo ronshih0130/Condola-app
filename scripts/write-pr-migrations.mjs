@@ -58,6 +58,10 @@ const added = {
     addOnly: false,
     reason: "PLT-59 PR 2 AC1-AC6: private hash-only challenge/send history table, new constraints and explicit service-only privileges with RLS. No new functions, RPC, backfill, flag activation or production send bypass.",
   },
+  "supabase/migrations/20261220090000_mgt172_room_resend.sql": {
+    addOnly: false,
+    reason: "MGT-174-AC2 / MGT-172: replace the existing claim body to admit valid vacant room/unit invitations and include their targets in the digest. Preserve the signature, lease/owner digest, actor gates, reservation semantics and authenticated-only ACL. No flag activation or outbound.",
+  },
   "supabase/migrations/20261217090000_mgt172_room_invite.sql": {
     addOnly: false,
     reason: "MGT-172 AC2/AC5/AC7/AC10: additive invitation room/unit FKs and exactly-one target CHECK (validates existing tenant rows); preserves the existing invitation RLS and pending index. Default-OFF room_invite_v1 registration. Two private service-only receipt/delivery tables with forced RLS, three scoped SECURITY DEFINER read helpers with pinned search_path and service_role-only EXECUTE. No data rewrite, outbound activation or existing ACL expansion.",
