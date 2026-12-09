@@ -6,6 +6,8 @@ import { confirmPayment } from "./domain";
 import { FlowError } from "./errors";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { centerSessionItems, centerSessionOpen } from "./notification-center";
+import { beginPaymentCenter, finalizePaymentCenter } from "./payment-center-events";
+import { emitPaymentResult } from "./payment-result-events";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
@@ -142,6 +144,33 @@ test("B-010 CAP-M-35 / B-028: owner-direct confirmation composes with the payer-
       await assert.rejects(confirmPayment(actor,id),(error: unknown) => error instanceof FlowError && error.key===key);
       assert.deepEqual(await snapshot(id),before);
     };
+    // Mirror the service-role/JWT projection of ownerElevated, without going
+    // through confirmPayment's earlier B-010 admission checks.
+    const withOwnerCenterTransaction = async (actor: Session, fn: () => Promise<void>) => {
+      await c.query("BEGIN");
+      try {
+        await c.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('request.jwt.claim.role','service_role',true),set_config('app.b120_env_v2',$2,true),set_config('app.active_org_id',$3,true),set_config('app.env',$4,true)`,[actor.userId,String(process.env.BRAND_V2 === "true"),actor.orgId,actor.environment]);
+        await c.query("SET LOCAL ROLE service_role");
+        await fn();
+      } finally {
+        await c.query("ROLLBACK");
+      }
+    };
+    const unavailable = { message: "Payment notification unavailable" };
+    const denyCenter = async (actor: Session, leaseId = lease) => {
+      const id = await submitted();
+      const before = await snapshot(id);
+      await withOwnerCenterTransaction(actor,async () => {
+        await assert.rejects(beginPaymentCenter(c,actor,{leaseId,paymentId:id,action:"confirm"}),unavailable);
+        await c.query("RESET ROLE");
+        const after = await snapshot(id);
+        // B-010 may provision a transaction-local context before finding a
+        // lease mismatch. In that case only that scratch context may differ;
+        // the full snapshot must still be unchanged after rollback.
+        assert.deepEqual(leaseId === lease ? after : {...after,contexts:before.contexts},before);
+      });
+      assert.deepEqual(await snapshot(id),before);
+    };
 
     await t.test("collecting owner confirms with both flags ON; payer alone sees result; replay adds nothing", async () => {
       const id = await submitted();
@@ -151,10 +180,62 @@ test("B-010 CAP-M-35 / B-028: owner-direct confirmation composes with the payer-
       await confirmPayment(owner,id);
       assert.deepEqual(await snapshot(id),before);
     });
+    await t.test("direct center gate denies another owner in the same org before co-ownership", async () => {
+      await denyCenter(otherOwner);
+    });
     await t.test("same-org non-collector including co-owner is denied with no writes", async () => {
       await deny(otherOwner);
       await assignOwner(property,otherContact);
       await deny(otherOwner);
+    });
+    await t.test("direct center gate denies a non-collecting co-owner on the lease", async () => {
+      assert.equal((await c.query(`SELECT 1 FROM public.property_owners po JOIN public.leases l ON l.org_id=po.org_id AND l.property_id=po.property_id JOIN app.b010_lease_collectors lc ON lc.org_id=l.org_id AND lc.lease_id=l.id WHERE l.id=$1 AND po.owner_contact_id=$2 AND lc.collector='owner' AND lc.owner_contact_id=$3`,[lease,otherContact,ownerContact])).rowCount,1);
+      await denyCenter(otherOwner);
+    });
+    await t.test("direct center gate denies a collecting owner with a payment from a different lease", async () => {
+      const secondUnit = (await c.query<{ id: string }>(`INSERT INTO public.units(org_id,property_id,label) VALUES($1,$2,'Center second unit') RETURNING id::text`,[ORG_ID,property])).rows[0].id;
+      const secondLease = (await c.query<{ id: string }>(`INSERT INTO public.leases(org_id,property_id,unit_id,target_unit_id,status,start_date,currency,rent_amount_minor) VALUES($1,$2,$3,$3,'active','2026-01-01','TWD',0) RETURNING id::text`,[ORG_ID,property,secondUnit])).rows[0].id;
+      await c.query(`INSERT INTO app.b010_lease_collectors(org_id,lease_id,collector,owner_contact_id) VALUES($1,$2,'owner',$3)`,[ORG_ID,secondLease,ownerContact]);
+      await denyCenter(owner,secondLease);
+    });
+    await t.test("direct center gate denies an owner needing sandbox or carrying a staff role", async () => {
+      await denyCenter({...owner,needsSandbox:true});
+      await denyCenter({...owner,role:"manager"});
+    });
+    await t.test("direct center gate denies a revoked but unexpired collecting owner session", async () => {
+      const revoked = await newSession(owner.userId,"owner");
+      assert.equal((await c.query(`UPDATE public.auth_sessions SET revoked_at=clock_timestamp() WHERE id=$1 AND expires_at>clock_timestamp()`,[revoked.sessionId])).rowCount,1);
+      await denyCenter(revoked);
+    });
+    await t.test("direct center gate admits the collecting owner, then rolls back", async () => {
+      const id = await submitted();
+      const before = await snapshot(id);
+      await withOwnerCenterTransaction(owner,async () => {
+        assert.deepEqual(await beginPaymentCenter(c,owner,{leaseId:lease,paymentId:id,action:"confirm"}),{kind:"payment-center"});
+      });
+      assert.deepEqual(await snapshot(id),before);
+    });
+    await t.test("direct center finalization rechecks a collecting owner's revocation after admission", async () => {
+      const actor = await newSession(owner.userId,"owner");
+      const id = await submitted();
+      const before = await snapshot(id);
+      await withOwnerCenterTransaction(actor,async () => {
+        const ticket = await beginPaymentCenter(c,actor,{leaseId:lease,paymentId:id,action:"confirm"});
+        assert.ok(ticket);
+        // Supply the normal confirmed payment and its B-010 source before
+        // revoking; a submitted payment alone would fail the later status check.
+        assert.equal((await c.query(`UPDATE public.payments SET status='confirmed',confirmed_by=$2,confirmed_at=now() WHERE id=$1`,[id,actor.userId])).rowCount,1);
+        await c.query(`SELECT app.b010_record_confirmation($1,false,'owner_portal')`,[id]);
+        const source = await emitPaymentResult(c,id,"payment_confirmed");
+        await c.query("RESET ROLE");
+        assert.equal((await c.query(`UPDATE public.auth_sessions SET revoked_at=clock_timestamp() WHERE id=$1 AND expires_at>clock_timestamp()`,[actor.sessionId])).rowCount,1);
+        const beforeFinalize = await snapshot(id);
+        await c.query("SET LOCAL ROLE service_role");
+        await assert.rejects(finalizePaymentCenter(c,ticket,source),unavailable);
+        await c.query("RESET ROLE");
+        assert.deepEqual(await snapshot(id),beforeFinalize);
+      });
+      assert.deepEqual(await snapshot(id),before);
     });
     await t.test("tenant, wrong org, expired owner session and anonymous center context are denied", async () => {
       await deny(tenant);
