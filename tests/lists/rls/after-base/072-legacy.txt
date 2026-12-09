@@ -1,0 +1,4 @@
+tsx --test --test-concurrency=1
+src/server/b087-report-guard.integration.test.ts
+src/server/b117-report-change.integration.test.ts
+src/server/b117-statuses.integration.test.ts

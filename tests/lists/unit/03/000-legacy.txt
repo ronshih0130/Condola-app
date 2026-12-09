@@ -1,0 +1,3 @@
+tsx --test --test-force-exit
+src/server/usage-events.test.ts
+src/server/b030-subscription-rules.test.ts

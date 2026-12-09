@@ -1,0 +1,27 @@
+tsx --test --test-concurrency=1
+src/server/b086-screenshots.integration.test.ts
+src/server/b086-screenshot-red.integration.test.ts
+src/server/b041-sa1-foundation.integration.test.ts
+src/server/b041-sa2-member-status.integration.test.ts
+src/server/b041-sa2-2-primitives.integration.test.ts
+src/server/b041-sa2-3-line-writers.integration.test.ts
+src/server/b041-sa2-4-session-context.integration.test.ts
+src/server/b041-sa2-5-lineage.integration.test.ts
+src/server/b126-imported-day.integration.test.ts
+src/server/b074-global-search.integration.test.ts
+src/server/b119-proxy-acceptance.integration.test.ts
+src/server/b119-proxy-evidence.integration.test.ts
+src/server/b119-vendor-notice.integration.test.ts
+src/server/j7-report-notice.integration.test.ts
+src/server/j32-full-bill.integration.test.ts
+src/server/plt59-line-join.integration.test.ts
+src/server/plt59-liff-handoff.integration.test.ts
+src/server/b094-owner-renewal.integration.test.ts
+src/server/b094-owner-renewal-r2.integration.test.ts
+src/server/plt59-email-code.integration.test.ts
+src/server/j32-full-bill-issue.integration.test.ts
+src/server/j32-electricity-registration.integration.test.ts
+src/server/mgt172-room-invite.integration.test.ts
+src/server/mgt173-property-overview.integration.test.ts
+src/server/mgt175-lists.integration.test.ts
+src/server/mgt172-room-resend.integration.test.ts

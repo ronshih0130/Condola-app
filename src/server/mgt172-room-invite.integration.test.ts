@@ -345,7 +345,7 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
       assert.equal(before?.targetId,space.id);
       assert.ok(before?.data.state==="pending");
       assert.equal(before.data.inviteId,issued.id);
-      assert.equal(before.data.resend,null,"existing resend claim requires a lease party");
+      assert.equal(before.data.resend,null,"resend remains unavailable without the resend flag");
       const copied=await issuePortalInvite(staff,{kind:"tenant",contactId:c.id,pageId:space.id,targetId:space.id,tenantPage:true},origin);
       assert.equal(copied.activated,false);
       assert.equal((await invitation(c.id)).id,issued.id,"tenant-page copy reuses the room invitation");

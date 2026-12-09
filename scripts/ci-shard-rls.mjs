@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { listSuite } from './run-test-lists.mjs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 
@@ -59,42 +59,15 @@ function parseArgs(args) {
 
 const { shard: [index, count], weights, mode } = parseArgs(process.argv.slice(2));
 
-let scripts;
+let segments;
 try {
-  scripts = JSON.parse(readFileSync('./package.json', 'utf8')).scripts ?? {};
-} catch (error) {
-  fail(`cannot read package.json: ${error.message}`);
-}
-
-function expand(name, stack = []) {
-  if (stack.includes(name)) {
-    fail(`script cycle: ${[...stack, name].join(' -> ')}`);
-  }
-
-  if (!Object.hasOwn(scripts, name) || typeof scripts[name] !== 'string') {
-    fail(`unknown script: ${name}`);
-  }
-
-  return scripts[name].split('&&').flatMap(raw => {
-    const command = raw.trim();
-    if (!command) fail(`empty command in script: ${name}`);
-    if (/[;|`&"'$<>*?~\\]/.test(command)) {
-      fail(`unsupported shell metacharacter in script: ${name}`);
-    }
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(command)) {
-      fail(`unsupported leading env assignment in script: ${name}`);
-    }
-
-    const nested = /^npm\s+run\s+(\S+)$/.exec(command);
-    return nested ? expand(nested[1], [...stack, name]) : [command];
+  segments = listSuite('rls').map(({ prefix, files }, i) => {
+    const tokens = [...prefix, ...files];
+    return { index: i + 1, command: tokens.join(' '), tokens, files: files.length, weight: Math.max(1, files.length) };
   });
+} catch (error) {
+  fail(error.message);
 }
-
-const segments = expand('test:rls').map((command, i) => {
-  const tokens = command.split(/\s+/);
-  const files = tokens.filter(token => /\.test\.[cm]?[jt]sx?$/.test(token)).length;
-  return { index: i + 1, command, tokens, files, weight: Math.max(1, files) };
-});
 
 if (count > segments.length) {
   fail('cannot create more non-empty shards than segments', true);
