@@ -1,3 +1,5 @@
+import { m176Call, m176Enabled, type M176StaffView } from "@/server/mgt176-payee";
+import { StaffPayeeSettings } from "@/components/v3/payee/settings";
 import { Suspense } from "react";
 import { notFound, redirect } from "next/navigation";
 import { requireCurrentConsent } from "@/server/consent-gate";
@@ -23,15 +25,31 @@ export default async function OwnerBillingPage({ params }: { params: Promise<{ i
   await requireCurrentConsent(undefined, "page");
   const session = await getSession();
   if (!(await brandV3EnabledForOrg(session.orgId))) notFound();
-  if (!(await custodianSettingsEnabled(session))) notFound();
+  const custody = await custodianSettingsEnabled(session);
+  const payee = await m176Enabled(session);
+  if (!custody && !payee) notFound();
   const { id } = await params;
   if (!isUuid(id)) notFound();
-  return <Suspense key={id} fallback={<OwnerCustodianLoading locale={session.locale} />}><Body session={session} id={id} /></Suspense>;
+  return <Suspense key={id} fallback={<OwnerCustodianLoading locale={session.locale} />}><Body session={session} id={id} custody={custody} payee={payee} /></Suspense>;
 }
 
-async function Body({ session, id }: { session: Session; id: string }) {
+async function Body({ session, id, custody, payee }: {session: Session; id: string; custody:boolean; payee:boolean}) {
+  if (payee) {
+    const r = await m176Call(session, "read", "owner", id);
+    if (r.status === "forbidden") redirect("/m/noperm?need=props.view");
+    if (r.status === "unavailable") return <CustodianLoadError locale={session.locale} retryHref={"/m/owners/"+id+"/billing"} />;
+    if (r.status !== "ok") notFound();
+    const v = r as unknown as M176StaffView;
+    return <><CustodianHead template={inviteCardCopy(session.locale).ownerCrumb} name={displaySampleName(v.name)} href={"/m/owners/"+id} />
+      <h1>{displaySampleName(v.name)}・帳務設定</h1>
+      <StaffPayeeSettings locale={session.locale} kind="owner" target={id} view={v} />
+      {custody ? <LegacyBody session={session} id={id} head={false} /> : null}</>;
+  }
+  return LegacyBody({session,id,head:true});
+}
+async function LegacyBody({session,id,head}:{session:Session;id:string;head:boolean}) {
   const r = await readCustodian(session, "owner", id);
-  if (r.status === "ok") return <><CustodianHead template={inviteCardCopy(session.locale).ownerCrumb} name={displaySampleName(String(r.name ?? ""))} href={`/m/owners/${id}`} /><OwnerCustodianCard locale={session.locale} ownerId={id} view={r as unknown as OwnerCustodianView} /></>;
+  if (r.status === "ok") return <>{head && <CustodianHead template={inviteCardCopy(session.locale).ownerCrumb} name={displaySampleName(String(r.name ?? ""))} href={`/m/owners/${id}`} />}<OwnerCustodianCard locale={session.locale} ownerId={id} view={r as unknown as OwnerCustodianView} /></>;
   if (r.status === "forbidden") redirect("/m/noperm?need=props.view");
   if (r.status === "unavailable") return <CustodianLoadError locale={session.locale} retryHref={`/m/owners/${id}/billing`} />;
   notFound();

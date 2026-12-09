@@ -317,6 +317,23 @@ DO $b135b$ DECLARE t text; f record; BEGIN
   THEN RAISE EXCEPTION 'B135b function privilege: %',f.proname; END IF;
  END LOOP;
 END $b135b$;
+-- MGT-176 / Round 46: private history and change timestamp; narrow gateway and read-only flag/policy functions.
+DO $m176$ DECLARE t text; f record; BEGIN
+ FOREACH t IN ARRAY ARRAY['m176_selections','m176_lease_changes','m176_payment_attributions'] LOOP
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=('app.'||t)::regclass)
+   OR has_table_privilege('anon','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+   OR has_table_privilege('authenticated','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+   OR has_table_privilege('service_role','app.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+  THEN RAISE EXCEPTION 'M176 private table privilege leaked: %',t; END IF;
+ END LOOP;
+ FOR f IN SELECT * FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname LIKE 'm176\_%' LOOP
+  IF NOT ('search_path=pg_catalog, pg_temp'=ANY(f.proconfig))
+   OR has_function_privilege('anon',f.oid,'EXECUTE')
+   OR has_function_privilege('authenticated',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname='m176_bank_row_allowed')
+   OR has_function_privilege('service_role',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname IN ('m176_enabled','m176_gateway'))
+  THEN RAISE EXCEPTION 'M176 function privilege: %',f.proname; END IF;
+ END LOOP;
+END $m176$;
 -- B-074 A3 MGT-143-AC3: photo-repair request receipts are private; the two receipt functions run only inside the
 -- staff createTicket transaction (authenticated and service_role), owned by postgres, SECURITY DEFINER, pinned search_path.
 DO $b074photo$ DECLARE f record; n int := 0; BEGIN

@@ -205,8 +205,9 @@ const CLASSIFIED: Record<string, Entry> = {
   "app.has_role(p_org uuid, p_roles org_role[])": { cls: "predicate", active: 1, guarded: 1, fp: "6a9bbafd11b9a457f432ef41ab165ff9" },
   "app.b008_capture_first_period(p_lease uuid, p_prorate boolean)": { cls: "predicate", active: 1, guarded: 1, fp: "ed679a6e23c0e1fb39ca6264e699c62a" },
   // B-010 fix-forward 20261119120000: the unpinned (uuid) audit is dropped; the org/env-pinned replacement keeps the predicate.
-  "app.b010_confirmation_audit(p_payment uuid, p_org uuid, p_environment text)": { cls: "predicate", active: 1, guarded: 1, fp: "bb9c33abeef248bbed0265ce6710e77f" },
-  "app.b010_lock_payment_context(p_org uuid, p_live_org uuid, p_environment text, p_session uuid, p_lease uuid, p_role text)": { cls: "predicate", active: 2, guarded: 2, fp: "9600806a7e93671ea946750db8462aa6" },
+  // Spec-Change: MGT-176-AC5/8 rev. 12/09 (hub 9b7079cf): current collector and bounded lease lock; membership predicates unchanged.
+  "app.b010_confirmation_audit(p_payment uuid, p_org uuid, p_environment text)": { cls: "predicate", active: 1, guarded: 1, fp: "addeb385ee3ab702c6231df6bbc417b9" },
+  "app.b010_lock_payment_context(p_org uuid, p_live_org uuid, p_environment text, p_session uuid, p_lease uuid, p_role text)": { cls: "predicate", active: 2, guarded: 2, fp: "493d694cad43aae09ddee9e1a0f65f0b" },
   "app.b015_edit_context(p_org uuid, p_live uuid, p_env text, p_session uuid)": { cls: "predicate", active: 2, guarded: 2, fp: "4da089b8c46a3256b52c344d0964e2f9" },
   "app.b017_denied_orgs(p_floor text)": { cls: "predicate", active: 2, guarded: 2, fp: "fccd8cab37895a591ec1524073d5abf0" },
   "app.b017_effective(p_org uuid, p_user uuid)": { cls: "predicate", active: 1, guarded: 1, fp: "163667691a61c22e101fa9036e276c58" },
@@ -260,7 +261,7 @@ const CLASSIFIED: Record<string, Entry> = {
   // RECIPIENT's member row; no pause test, as for every other center kind).
   // B001-S3-bell-2 / Round 22 Q4: tenant/owner document-checked kind retained with B-120 recipient validation.
   // Same classification and active counts; fingerprint covers the final combined body and execution context.
-  "app.b028_center_recipient_valid()": { cls: "not_a_caller_grant", active: 3, guarded: 0, fp: "41cae8de4459b10bf4b9efe83566fe82" }, // validates the RECIPIENT of a notification row
+  "app.b028_center_recipient_valid()": { cls: "not_a_caller_grant", active: 3, guarded: 0, fp: "5b06e816028ecdbda56eb7f40a01e0ac" }, // validates the RECIPIENT of a notification row; MGT-176-AC10 center-only owner notice
   "app.b056_member_paused(p_org uuid, p_user uuid)": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "f602004a04b778feb545a5f935379207" }, // the predicate itself (kept-member lookup)
   "public.fn_org_bootstrap()": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "6e55553fa6d14401368d74b850b5806f" }, // inserts the creator's own row with the literal 'active'
   // B-059 RLS helpers: they only NARROW ticket visibility for an active maintenance member while maint_unit_assign is

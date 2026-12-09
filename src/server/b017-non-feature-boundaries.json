@@ -856,5 +856,9 @@
   "src/server/esign/create-signing.ts#settleCreateSigning": {
     "reason": "Spec-Change: MGT-172. Internal system completion only after the original authorized lease create commits its start receipt; exact org/lease/request/digest and unsettled started row. Records one existing result enum even after permission/flag denial. No business reads, no invitation or version writes, no provider call, no request entry.",
     "sha256": "812c47e34a131dfa8c786c74bc75e2049b38f1eea8872ac54abf12bc5b9d4ff1"
+  },
+  "src/server/mgt176-payee.ts#m176Enabled": {
+    "reason": "Feature-flag admission metadata only (strict mgt176_payee_s1 org and global expiry checks); no business data, each caller then invokes the guarded MGT-176 gateway which rechecks session, org/environment, role and scope.",
+    "sha256": "4c21a3667e5d353972ac04e98d6f87655b7b76ae3008ddb72a4e02ad234af30a"
   }
 }

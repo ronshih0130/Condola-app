@@ -3175,3 +3175,44 @@ test("MGT-172 UI actions are 404 with room invite OFF",async()=>{
     assert.deepEqual(calls,["consent","session","flag"]);
   }
 });
+
+// MGT-176 / Round 46: new owner page and read/write API. The staff billing
+// and property financial pages already have their separate combined-lane gate.
+test("MGT-176 new API and owner page fail closed before input or business reads", async () => {
+  for(const condition of ["brand_off","item_off","item_error"] as const){
+    const calls:string[]=[];
+    const session={orgId:ORG,kind:"owner",role:null};
+    const flagAdapter=compile(read("src/server/mgt176-payee.ts"),{
+      "./db":{svc:async (_id:unknown,run:(c:unknown)=>Promise<unknown>)=>{
+        if(condition==="item_error")throw new Error("flag unavailable");
+        return run({query:async()=>({rows:[{enabled:false}]})});
+      }},
+      "./b017-custom-role-governance":{},
+      "./payee-rules":{},
+    });
+    const mocks={
+      "@/server/consent-gate":{requireCurrentConsent:async()=>{calls.push("consent");return null;}},
+      "@/server/session":{readSession:async()=>{calls.push("session");return session;},getSession:async()=>{calls.push("session");return session;}},
+      "@/server/errors":{logServerError:()=>{}},
+      "@/server/brand-v3":{brandV3EnabledForOrg:async()=>{calls.push("brand_v3");return condition!=="brand_off";}},
+      "@/server/mgt176-payee":{m176Enabled:async()=>{calls.push("item");return (flagAdapter.m176Enabled as (s:unknown)=>Promise<boolean>)(session);},m176Admitted:()=>assert.fail("permission before flag"),m176Call:()=>assert.fail("business read before flag")},
+      "@/server/read-capped-json":{readCappedJson:()=>assert.fail("body before flag")},
+      "@/components/v3/payee/settings":{},
+      "@/components/v3/m/custodian/loading":{},
+      "next/navigation":{notFound:()=>{throw new Error("M176_NOT_FOUND");}},
+    };
+    const route=compile(read("src/app/api/mgt176-payee/route.ts"),mocks);
+    for(const method of ["GET","POST"]){
+      calls.length=0;
+      const req=new Request(URL+"/api/mgt176-payee",{method,headers:{Origin:URL},...(method==="POST"?{body:'{}'}:{})});
+      assert.equal((await (route[method] as (r:Request)=>Promise<Response>)(req)).status,404);
+      assert.equal(req.bodyUsed,false);
+      assert.deepEqual(calls,["consent","session","brand_v3",...(condition==="brand_off"?[]:["item"])]);
+      assert.equal((route[method] as Record<symbol,unknown>)[FLAG_GATE],"mgt176_payee_s1");
+    }
+    const page=compile(read("src/app/o/payee/page.tsx"),mocks).default as (props:unknown)=>Promise<unknown>;
+    calls.length=0;
+    await assert.rejects(page({params:trackPageInput("params",{},calls)}),/M176_NOT_FOUND/);
+    assert.deepEqual(calls,["consent","session","brand_v3",...(condition==="brand_off"?[]:["item"])]);
+  }
+});
