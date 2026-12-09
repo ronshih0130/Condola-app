@@ -839,6 +839,7 @@ test("PLT-59 /accept ignores obsolete native-start lineError in every lane", asy
   const show = async (enabled: boolean, kind: "tenant" | "owner", hasLine: boolean, lineError?: string) => {
     const mocks: Record<string, unknown> = {
       "@/server/line/card-gate": { lineCardEnabled: async () => enabled },
+      "@/server/line/invite-handoff": { handoffSecretReady: () => true },
       "@/server/line/tenant-entry": { lineInviteEntry: async () => hasLine ? { orgId: "org-1", persona: kind } : null },
       "next/headers": { headers: async () => new Headers() },
       "@/i18n": { makeT: () => (key: string) => key },
@@ -859,6 +860,43 @@ test("PLT-59 /accept ignores obsolete native-start lineError in every lane", asy
     assert.equal(await show(enabled, kind, hasLine, "1"), await show(enabled, kind, hasLine));
   }
   assert.equal(await show(true, "tenant", true, "1"), await show(true, "tenant", true));
+});
+
+// Staging 12/09 (ESIGN_EMAIL_SECRET missing): the rendered page, not the source, must drop the LINE option when the
+// PLT-59 card is on but no handoff can be minted; the start path also posts handoff=true and would 503 on tap.
+test("PLT-59 accept page: card ON + secret missing renders no LINE button and a solid Email button", async () => {
+  const source = readFileSync("src/app/accept/[token]/page.tsx", "utf8");
+  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const show = async (cardOn: boolean, secret: boolean) => {
+    const mocks: Record<string, unknown> = {
+      "@/server/line/card-gate": { lineCardEnabled: async () => cardOn },
+      "@/server/line/invite-handoff": { handoffSecretReady: () => secret },
+      "@/server/line/tenant-entry": { lineInviteEntry: async () => ({ orgId: "org-1", persona: "tenant" }) },
+      "next/headers": { headers: async () => new Headers() },
+      "@/i18n": { makeT: () => (key: string) => key },
+      "@/server/session": { readSession: async () => null, requestPrefs: async () => ({ locale: "zh-TW" }) },
+      "@/server/auth": { describeInviteForPage: async () => ({ view: { kind: "tenant", state: "ready", email: "tenant@example.com", collectEmail: false }, page: { brandV3: true, firm: "安居物業" } }) },
+      "@/server/invite-identity": { describeInviteIdentity: async () => null },
+      "@/server/team-invites": { inviteStateMessageKey: () => null },
+      "@/server/auth-actions": { actionAcceptInviteV3: noop },
+      "@/i18n/lanes/brand-v3-invite-accept": { inviteAcceptCopy },
+      "@/components/v3/invite/invite-accept": { InviteAcceptV3 },
+      "@/components/v3/invite/invite-shell": { InviteShellV3 },
+    };
+    const exports: { default?: (props: { params: Promise<object>; searchParams: Promise<object> }) => Promise<React.ReactNode> } = {};
+    new Function("require", "exports", "React", code)((name: string) => mocks[name] ?? {}, exports, React);
+    return renderToStaticMarkup(await exports.default!({ params: Promise.resolve({ token: TOKEN }), searchParams: Promise.resolve({}) }));
+  };
+  const emailClass = (html: string) => html.match(/<button class="inv-v3-btn (\w+)"[^>]*data-testid="invite-v3-email"/)?.[1];
+  const missing = await show(true, false);
+  assert.doesNotMatch(missing, /data-testid="invite-v3-line/, "no LINE anchor or start button that would 503");
+  assert.equal(emailClass(missing), "pri");
+  const ready = await show(true, true);
+  assert.match(ready, /<a[^>]*data-testid="invite-v3-line"/, "handoff anchor when the secret is ready");
+  assert.equal(emailClass(ready), "sec");
+  const off = await show(false, false);
+  assert.match(off, /<button[^>]*data-testid="invite-v3-line"/, "PLT-59 card OFF: the existing start button stays (no handoff is minted)");
+  assert.equal(emailClass(off), "sec");
 });
 
 // CoS staging E2E 12/09: the wrong-account screen showed the invitee's full email to whoever was signed in, and

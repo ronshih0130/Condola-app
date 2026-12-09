@@ -1,5 +1,6 @@
 import { maskInviteEmail } from "@/lib/invite-mask";
 import { lineCardEnabled } from "@/server/line/card-gate";
+import { handoffSecretReady } from "@/server/line/invite-handoff";
 import { LineInviteEntry } from "@/components/line-invite-entry";
 import { lineInviteEntry } from "@/server/line/tenant-entry";
 import { headers } from "next/headers";
@@ -90,7 +91,10 @@ export default async function AcceptPage({
       const role = invite.kind === "tenant" ? v3Copy.tenant : v3Copy.owner;
       const identityLine = identity ? [role, identity.places.join(v3Copy.placeSep)].filter(Boolean).join(v3Copy.roleSep) : null;
       const mode = query.mode === "create" || query.mode === "signin" ? query.mode : query.error ? "create" : null;
-      const line = lineEntry ? { orgId: lineEntry.orgId, persona: lineEntry.persona, ...(lineEntry.persona === "tenant" && await lineCardEnabled(lineEntry.orgId) ? { handoff: true } : {}) } : null;
+      // PLT-59: an admitted tenant's LINE join always mints a handoff (the start path also sends handoff=true), which
+      // needs ESIGN_EMAIL_SECRET. Without it, offer no LINE button at all: 「用 Email 加入」 is solid (PLT-56-AC5).
+      const cardOn = lineEntry?.persona === "tenant" && await lineCardEnabled(lineEntry.orgId);
+      const line = lineEntry && !(cardOn && !handoffSecretReady()) ? { orgId: lineEntry.orgId, persona: lineEntry.persona, ...(cardOn ? { handoff: true } : {}) } : null;
       return (
         <InviteShellV3 brand={v3Copy.brand} context={v3Copy.context.replaceAll("{company}", company)} title={v3Copy.title.replaceAll("{company}", company)}>
           <InviteAcceptV3 locale={prefs.locale} token={token} action={actionAcceptInviteV3}

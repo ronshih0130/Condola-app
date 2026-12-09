@@ -8,10 +8,14 @@ import { LineError, lineHash, equalHash, rejectLine, verifyLoginToken } from "./
 import { providerUserHash, type SecretResolver } from "./webhook";
 import type { EntryAdmission } from "./entry";
 
+/** The PLT-59 handoff HMAC needs ESIGN_EMAIL_SECRET (≥32 bytes); without it no handoff can be minted. */
+export function handoffSecretReady(env: { ESIGN_EMAIL_SECRET?: string } = { ESIGN_EMAIL_SECRET: process.env.ESIGN_EMAIL_SECRET }) {
+ return Buffer.byteLength(env.ESIGN_EMAIL_SECRET ?? "") >= 32;
+}
 export function handoffHash(code: string) {
  if (!/^[A-Za-z0-9_-]{43}$/.test(code)) rejectLine(400, "invalid_request");
  const secret = process.env.ESIGN_EMAIL_SECRET ?? "";
- if (Buffer.byteLength(secret) < 32) rejectLine(503, "line_unavailable");
+ if (!handoffSecretReady()) rejectLine(503, "line_unavailable");
  return createHmac("sha256", secret).update(JSON.stringify(["condola-plt59-liff-handoff-v1", code])).digest("hex");
 }
 export async function lineHandoffBrandOn(c: Client, orgId: string) {
