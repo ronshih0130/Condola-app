@@ -9,15 +9,15 @@ CREATE TABLE app.b137_line_recipients (
  identity_id uuid NOT NULL REFERENCES app.b033_line_identities(id) ON DELETE CASCADE,
  provider_user_hash text NOT NULL,
  provider_id text NOT NULL,
- recipient_id text NOT NULL
+ recipient_id text NOT NULL CHECK(recipient_id ~ '^v1:[A-Za-z0-9_-]{82}$')
 );
 ALTER TABLE app.b137_line_recipients ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON app.b137_line_recipients FROM PUBLIC,anon,authenticated,service_role;
 -- Only the scoped gateways below need access. No direct table grants, even to service_role.
 CREATE INDEX b137_recipients_identity_idx ON app.b137_line_recipients(identity_id);
 
--- Current membership exclusion, not recipient history. A deleted membership
--- must remain distinguishable from a portal contact who was never a member.
+-- Staff-only membership exclusion, not recipient history. Portal personas
+-- keep their own independent contact bindings after a staff exit.
 -- No provider identifier or destination is stored here.
 CREATE TABLE app.b137_member_exits (
  org_id uuid NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
@@ -59,7 +59,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
     AND (i.friend_state_at IS NULL OR i.friend_state IS TRUE)
     AND (l.friend_event_at IS NULL OR l.is_friend IS TRUE)
     AND app.b137_channel_active(l.org_id,l.line_channel_id)
-    AND NOT EXISTS (SELECT 1 FROM app.b137_member_exits m WHERE m.org_id=l.org_id AND m.user_id=i.user_id)
+    AND (l.persona IS DISTINCT FROM 'staff' OR NOT EXISTS (SELECT 1 FROM app.b137_member_exits m WHERE m.org_id=l.org_id AND m.user_id=i.user_id))
     AND app.b033_contact_user(l.org_id,l.contact_id,l.persona)=i.user_id
     AND NOT EXISTS (SELECT 1 FROM app.line_identity_owners o
       WHERE o.provider_namespace='line' AND o.provider_user_hash=i.provider_user_hash
@@ -68,8 +68,8 @@ LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 $$;
 REVOKE ALL ON FUNCTION app.b137_binding_active(uuid,uuid,text) FROM PUBLIC,anon,authenticated,service_role;
 
--- The trusted server computes p_hash from p_recipient with B033's provider
--- and pepper. Match against the existing identity, not a request-supplied link.
+-- The trusted server computes p_hash from the verified subject with B033's
+-- provider and pepper, then encrypts before SQL. Match the existing identity.
 -- B041 canonical owner, then identity and link locks serialize with webhook/unlink/revoke. Contact locks
 -- are NOWAIT because existing bind paths may already hold the contact first.
 CREATE FUNCTION app.b137_recipient_save(p_org uuid,p_channel uuid,p_contact uuid,p_persona text,
@@ -78,7 +78,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_ti
 DECLARE ident app.b033_line_identities%ROWTYPE; link record; n integer:=0;
 BEGIN
  IF p_org IS NULL OR p_channel IS NULL OR p_provider IS NULL
- OR p_recipient IS NULL OR p_recipient !~ '^U[0-9a-f]{32}$'
+ OR p_recipient IS NULL OR p_recipient !~ '^v1:[A-Za-z0-9_-]{82}$'
  OR p_hash IS NULL OR p_hash !~ '^[0-9a-f]{64}$'
  THEN RETURN 0; END IF;
  -- Serialize channel edits and membership inserts/deletes, including the
@@ -244,7 +244,7 @@ REVOKE ALL ON FUNCTION app.b137_channel_purge() FROM PUBLIC,anon,authenticated,s
 CREATE TRIGGER b137_channel_purge AFTER INSERT OR UPDATE ON public.line_channels
  FOR EACH ROW EXECUTE FUNCTION app.b137_channel_purge();
 
--- Membership exclusion applies to all portal personas in the affected org.
+-- Membership exclusion applies only to the staff persona in the affected org.
 -- Restoring an active membership removes only the exclusion, not the address;
 -- the next verified event must capture again. Cascade deletion needs no marker.
 CREATE FUNCTION app.b137_exclude_member(p_org uuid,p_user uuid) RETURNS void
@@ -255,7 +255,7 @@ BEGIN
  AND EXISTS(SELECT 1 FROM auth.users WHERE id=p_user)
  ON CONFLICT DO NOTHING;
  DELETE FROM app.b137_line_recipients r USING public.line_account_links l,app.b033_line_identities i
- WHERE r.link_id=l.id AND r.identity_id=i.id AND l.org_id=p_org AND i.user_id=p_user;
+ WHERE r.link_id=l.id AND r.identity_id=i.id AND l.org_id=p_org AND i.user_id=p_user AND l.persona='staff';
 END $$;
 REVOKE ALL ON FUNCTION app.b137_exclude_member(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
 

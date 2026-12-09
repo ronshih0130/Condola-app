@@ -61,3 +61,13 @@ test("the staging tarball contains the scheduled worker entry and the OpenNext w
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("B137 runtime encryption key is registered without bundling its value", () => {
+  const worker = readFileSync("wrangler.jsonc", "utf8");
+  assert.equal((worker.match(/Optional runtime secret LINE_RECIPIENT_ENCRYPTION_KEY/g) ?? []).length, 2);
+  for (const file of ["scripts/make-staging-bundle.sh", "scripts/secrets-run.sh"]) {
+    assert.match(readFileSync(file, "utf8"), /deny = \{[^}]*"LINE_RECIPIENT_ENCRYPTION_KEY"/);
+  }
+  assert.match(readFileSync("scripts/cf-deploy-staging.sh", "utf8"), /unset DATABASE_URL[\s\S]*?LINE_RECIPIENT_ENCRYPTION_KEY/);
+  assert.match(readFileSync(".env.example", "utf8"), /^# LINE_RECIPIENT_ENCRYPTION_KEY /m);
+});

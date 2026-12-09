@@ -1,5 +1,6 @@
 // PLT-34-AC4 — Ron's review-r1 edge cases, .oneliff-ref/ONE-LIFF-DESIGN-r1.md.
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
@@ -245,10 +246,13 @@ test("PLT-34-AC4 L4 server passes only current org/persona admission and can ena
  }
 });
 
-test("PLT-34-AC4 L6 verified server entry loads company order and active live staff for the sheet count", async () => {
+test("PLT-34-AC4 L6 verified server entry loads company order and active live staff for the sheet count", async t => {
+ const prior = process.env.LINE_RECIPIENT_ENCRYPTION_KEY;
+ t.after(() => { if (prior === undefined) delete process.env.LINE_RECIPIENT_ENCRYPTION_KEY; else process.env.LINE_RECIPIENT_ENCRYPTION_KEY = prior; });
+ process.env.LINE_RECIPIENT_ENCRYPTION_KEY = randomBytes(32).toString("base64");
  let staffReads = 0, captures = 0;
  const mod = load<typeof import("./entry")>("src/server/line/entry.ts", {
-  "./login-token": { ...requireHere("./login-token"), verifyLoginToken: async () => `U${"a".repeat(32)}` },
+  "./login-token": { ...requireHere("./login-token"), verifyLoginToken: async () => "U" + randomBytes(16).toString("hex") },
   "./login-link": { sessionOn: async () => null, lineTransaction: async (fn: (c: unknown) => unknown) => fn({ query: async (sql: string, params: unknown[]) => {
    if (sql.includes("b033_liff_bound")) { assert.match(sql, /o\.name AS company/); return fromRows([{ org_id: org, persona: "tenant", identity_id: "identity", user_id: "user", company: "Company" }]); }
    if (sql.includes("b033_liff_preference")) return fromRows([]);

@@ -13,6 +13,7 @@ import { createSession } from "./auth";
 import { DEMO_PASSWORD } from "./demo-password";
 import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE } from "./line/login-routes";
 import { createLineRecipientResolver } from "./line/recipient";
+import { encryptRecipient } from "./line/recipient-crypto";
 import { resolveBoundLineEntry, unifiedEntryAdmission } from "./line/entry";
 import { createWebhookPost, providerUserHash } from "./line/webhook";
 import { createCapturedLineTransport } from "./line/transport";
@@ -20,7 +21,7 @@ import { runLinePushes } from "./line/push-runner";
 import { asApiRole } from "./esign/line-source-guard.test";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
-const env = { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true" };
+const env = { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_RECIPIENT_ENCRYPTION_KEY: randomBytes(32).toString("base64") };
 const secret = randomBytes(32).toString("hex"), pepper = randomBytes(32).toString("hex"), destination = "synthetic-bot";
 const resolveSecret = async () => ({ secret, identityPepper: pepper, destination });
 const subject = () => "U" + randomBytes(16).toString("hex");
@@ -35,11 +36,18 @@ const count = async () => (await db.query("SELECT count(*)::int n FROM app.b137_
 async function hasRecipient(message: string) {
   assert.equal(await count(), 1, message + ": one row");
   assert.equal((await resolver(target()))?.to === raw, true, message + ": verified address resolves");
-  const audit = await db.query("SELECT EXISTS(SELECT 1 FROM public.audit_log WHERE position($1 in to_jsonb(audit_log)::text)>0) leaked", [raw]);
-  assert.equal(audit.rows[0].leaked, false, message + ": no raw destination in audit");
+  const stored = await db.query("SELECT recipient_id ~ '^U[0-9a-f]{32}$' AS raw FROM app.b137_line_recipients WHERE link_id=$1", [link]);
+  assert.equal(stored.rows[0].raw, false, "B137 stores no raw recipient");
+  const audit = await db.query("SELECT to_jsonb(audit_log)::text AS entry FROM public.audit_log");
+  assert.equal(audit.rows.some(row => row.entry.includes(raw)), false, message + ": no raw destination in audit");
+}
+async function sealed(sub = raw) {
+  const result = await encryptRecipient(sub, { providerId: provider, providerUserHash: providerUserHash(provider, raw, pepper) }, env);
+  assert.ok(result !== null, "B137 fixture encrypts");
+  return result;
 }
 async function replaceWithSyntheticStaleValue() {
-  await db.query("UPDATE app.b137_line_recipients SET recipient_id=$2 WHERE link_id=$1", [link,subject()]);
+  await db.query("UPDATE app.b137_line_recipients SET recipient_id=$2 WHERE link_id=$1", [link,await sealed(subject())]);
   assert.equal((await resolver(target())) === null, true, "B137 resolver refuses hash mismatch in stored row");
 }
 function jwt(sub: string) {
@@ -88,6 +96,7 @@ test.beforeEach(async () => {
   await resetAndSeed();
   process.env.DEMO_MODE = "false";
   process.env.LINE_PLATFORM_ENABLED = "true";
+  process.env.LINE_RECIPIENT_ENCRYPTION_KEY = env.LINE_RECIPIENT_ENCRYPTION_KEY;
   for (const key of ["line_platform", "line_tenant_portal"]) {
     await db.query("UPDATE platform_settings SET value=$2 WHERE key=$1", [key, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
     await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID,key]);
@@ -109,7 +118,7 @@ test.beforeEach(async () => {
 test.after(async () => {
   globalThis.fetch = previousFetch;
   await db?.end(); await clone?.cleanup();
-  for (const key of ["DEMO_MODE","ID_DOC_ENCRYPTION_KEY","LINE_PLATFORM_ENABLED"]) {
+  for (const key of ["DEMO_MODE","ID_DOC_ENCRYPTION_KEY","LINE_PLATFORM_ENABLED","LINE_RECIPIENT_ENCRYPTION_KEY"]) {
     if (previousEnv[key] === undefined) delete process.env[key]; else process.env[key] = previousEnv[key];
   }
 });
@@ -127,6 +136,16 @@ test("B137 login mismatch refuses capture; verified login creates and refreshes"
   assert.equal((await resolver({ ...target(), contactId: randomUUID() })) === null, true, "B137 cross-contact recipient lookup refused");
   assert.equal((await resolver({ ...target(), channelId: randomUUID() })) === null, true, "B137 cross-channel recipient lookup refused");
   assert.equal((await createLineRecipientResolver({}, resolveSecret)(target())) === null, true, "B137 OFF verified row resolves null");
+});
+
+test("B137 key unavailable skips verified capture and resolution", async () => {
+  delete process.env.LINE_RECIPIENT_ENCRYPTION_KEY;
+  await event("message");
+  assert.equal(await count(), 0, "B137 absent key skips capture");
+  process.env.LINE_RECIPIENT_ENCRYPTION_KEY = env.LINE_RECIPIENT_ENCRYPTION_KEY;
+  await event("message"); await hasRecipient("B137 configured key captures");
+  assert.equal((await createLineRecipientResolver({ LINE_PLATFORM_ENABLED: "true" }, resolveSecret)(target())) === null, true,
+    "B137 absent resolver key returns null");
 });
 
 test("B137 verified unified LIFF entry refreshes only an existing binding", async () => {
@@ -209,7 +228,7 @@ test("B137 contact exit purges without requiring a link status change", async ()
   assert.equal(await count(), 0, "B137 contact archive purges");
   assert.equal((await resolver(target())) === null, true, "B137 exited contact resolves null");
 });
-test("B137 org membership removal purges only the affected org binding", async () => {
+test("B137 staff membership removal preserves active portal bindings in both orgs", async () => {
   await login(raw);
   await db.query("UPDATE platform_settings SET value=$1 WHERE key='line_platform'", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID,ORG2_ID] })]);
   await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('line_platform',true) WHERE id=$1", [ORG2_ID]);
@@ -227,25 +246,33 @@ test("B137 org membership removal purges only the affected org binding", async (
   assert.equal((await resolver(otherTarget))?.to === raw, true, "B137 other org recipient captured");
   const member = (await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'manager','active') RETURNING id", [ORG_ID,USERS.tenant])).rows[0].id;
   await db.query("UPDATE org_members SET status='removed' WHERE id=$1", [member]);
-  assert.equal(await count(), 0, "B137 org membership exit purges");
+  assert.equal(await count(), 1, "B137 tenant capture retained after staff exit");
   assert.equal((await resolver(otherTarget))?.to === raw, true, "B137 org exit preserves separate org recipient");
-  assert.equal((await resolver(target())) === null, true, "B137 exited membership resolves null");
+  assert.equal((await resolver(target()))?.to === raw, true, "B137 tenant persona survives staff exit");
   await db.query("UPDATE org_members SET status='active' WHERE id=$1", [member]);
-  assert.equal(await count(), 0, "B137 membership restoration does not backfill");
+  assert.equal(await count(), 1, "B137 membership restoration leaves independent tenant row unchanged");
   await event("message"); await hasRecipient("B137 restored active membership verified event captures");
 });
 
 for (const operation of ["suspend","delete"]) {
-  test(`B137 membership ${operation} purges the scoped row`, async () => {
+  test(`B137 staff membership ${operation} leaves tenant capture eligible`, async () => {
     await login(raw);
     const member = (await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'manager','active') RETURNING id", [ORG_ID,USERS.tenant])).rows[0].id;
     await db.query(operation === "suspend" ? "UPDATE org_members SET status='suspended' WHERE id=$1" : "DELETE FROM org_members WHERE id=$1", [member]);
-    assert.equal(await count(), 0, `B137 membership ${operation} purges`);
+    assert.equal(await count(), 1, `B137 membership ${operation} preserves tenant row`);
     const excluded = await db.query("SELECT EXISTS(SELECT 1 FROM app.b137_member_exits WHERE org_id=$1 AND user_id=$2) AS excluded", [ORG_ID, USERS.tenant]);
     assert.equal(excluded.rows[0].excluded, true, "B137 membership exit records scoped exclusion");
+    // B033 has no staff link persona yet; this checks the existing gateway
+    // refuses staff capture, not a captured-staff-row lifecycle.
+    const staffCapture = await db.query("SELECT app.b137_recipient_save($1,$2,$3,$4,$5,$6,NULL,$7) AS n",
+      [ORG_ID,channel,contact,"staff",providerUserHash(provider,raw,pepper),await sealed(),provider]);
+    assert.equal(staffCapture.rows[0].n, 0, "B137 staff capture stays blocked");
     const eligibility = await db.query("SELECT app.b137_binding_active($1,$2,$3) AS active", [link, identity, providerUserHash(provider,raw,pepper)]);
-    assert.equal(eligibility.rows[0].active, false, "B137 exited membership is ineligible for capture and resolution");
-    assert.equal((await resolver(target())) === null, true, "B137 membership exit resolves null");
+    assert.equal(eligibility.rows[0].active, true, "B137 tenant remains eligible for capture and resolution");
+    assert.equal((await resolver(target()))?.to === raw, true, "B137 tenant persona survives staff exit");
+    await db.query("DELETE FROM app.b137_line_recipients WHERE link_id=$1", [link]);
+    await event("message");
+    await hasRecipient("B137 tenant capture still works after staff exit");
   });
 }
 
@@ -292,6 +319,9 @@ test("B137 multi-user verified webhook batch preserves all event records", async
 test("B137 recipient gateway has non-aborting capture and null-safe retention predicates", async () => {
   const body = async (name: string): Promise<string> => (await db.query(
     "SELECT prosrc FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname=$1", [name])).rows[0].prosrc;
+  // Catalog-only check: staff LINE links are not yet part of the B033 schema.
+  assert.match(await body("b137_exclude_member"), /AND l\.persona='staff'/, "B137 staff exit purges only the staff persona");
+  assert.match(await body("b137_binding_active"), /l\.persona IS DISTINCT FROM 'staff' OR NOT EXISTS \(SELECT 1 FROM app\.b137_member_exits/, "B137 staff capture and read exclusion is staff-scoped");
   assert.match(await body("b137_recipient_save"), /EXCEPTION[\s\S]*WHEN OTHERS THEN RETURN 0/, "B137 capture failures are non-aborting");
   assert.match(await body("b137_link_purge"), /NEW\.is_friend IS NOT TRUE/, "B137 nullable link friendship purges");
   assert.match(await body("b137_identity_purge"), /NEW\.friend_state IS NOT TRUE/, "B137 nullable identity friendship purges");
@@ -335,7 +365,7 @@ test("B137 resolver rechecks current verification despite an inconsistent retain
   await db.query("UPDATE line_account_links SET status='unlinked',unlinked_at=now(),notification_opt_in=false WHERE id=$1", [link]);
   // Disposable owner fixture only: simulate stale retained data independently of production writers.
   await db.query("INSERT INTO app.b137_line_recipients(link_id,identity_id,provider_user_hash,recipient_id,provider_id) VALUES($1,$2,$3,$4,$5)",
-    [link,identity,providerUserHash(provider,raw,pepper),raw,provider]);
+    [link,identity,providerUserHash(provider,raw,pepper),await sealed(),provider]);
   assert.equal((await resolver(target())) === null, true, "B137 inactive binding resolves null despite stale row");
 });
 
@@ -344,7 +374,7 @@ test("B137 revoked identity is null even if its recipient row remains", async ()
   await db.query("UPDATE app.b033_line_identities SET status='revoked',unlinked_at=now() WHERE id=$1", [identity]);
   assert.equal(await count(), 0, "B137 direct identity deactivation purges");
   await db.query("INSERT INTO app.b137_line_recipients(link_id,identity_id,provider_user_hash,recipient_id,provider_id) VALUES($1,$2,$3,$4,$5)",
-    [link,identity,providerUserHash(provider,raw,pepper),raw,provider]);
+    [link,identity,providerUserHash(provider,raw,pepper),await sealed(),provider]);
   assert.equal((await resolver(target())) === null, true, "B137 revoked identity resolves null despite stale data");
 });
 
