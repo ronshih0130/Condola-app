@@ -145,7 +145,7 @@ test("MGT-174 A1: stale association never wins over latest former lease, newer a
   const newer=await readTenantPageOverview(session,data,{tenantPageInviteV3:async()=>({...room,associationDate:"2026-12-02",data:{state:"joined"}}),readRenewalUrgencies:async()=>[]});
   assert.match(render(newer),/測試租客已加入測試單位，尚未建立租約。/);
 });
-test("MGT-174 B3/B4 pre-lease copy and QR, no resend even on rejection; joined unlocks Messages",async()=>{
+test("MGT-174 B3/B4 pre-lease copy and QR when resend is unavailable; joined unlocks Messages",async()=>{
   for(const delivery of [undefined,"rejected"] as const) {
     const invite={...room,data:{...pending,resend:null,delivery}};
     const result=await readTenantPageOverview(session,blank,{tenantPageInviteV3:async()=>invite,readRenewalUrgencies:async()=>assert.fail("no lease")});
@@ -250,4 +250,43 @@ test("MGT-174 B1: actual tenant-page action admits only the displayed contact an
     currentSession=s;assert.deepEqual(await actionIssuePortalInvite(valid),{ok:false,error:s.customRole?"errors.forbidden":"errors.portalMismatch"});
   }
   assert.equal(writes,2,"only matching admitted scopes reach issuer");
+});
+
+test("MGT-174 returning tenant: build a new lease without dropping history", async () => {
+  for (const status of ["ended", "terminated"]) {
+    const former = {...lease, status, movedOutDate:"2026-12-01"};
+    const data = {...blank, lease:{state:"ready" as const, leases:[former]}};
+    const association = {...room, associationDate:"2026-12-08", data:pending};
+    const deps = {tenantPageInviteV3:async()=>association, readRenewalUrgencies:async()=>[]};
+    const result = await readTenantPageOverview(session,data,deps);
+    const html = render(result);
+    assert.match(html,/href="\/m\/leases\/new\?roomId=room-id&amp;tenantId=contact-id">建立租約/, "returning tenant: build lease for new room with tenant prefilled");
+    assert.match(html,/href="\/m\/leases\/lease-id">查看租約/, "returning tenant: preserve historical lease link");
+    const noRoom = await readTenantPageOverview(session,data,{...deps,tenantPageInviteV3:async()=>null});
+    assert.match(render(noRoom),/href="\/m\/leases\/new\?tenantId=contact-id">建立租約/, "returning tenant: build lease without a new room");
+    for (const currentStatus of ["active", "pending_signature"]) {
+      const current = {...lease, id:"current", status:currentStatus};
+      for (const leases of [[former,current],[former,current,{...current,id:"another"}]]) {
+        const live = await readTenantPageOverview(session,{...data,lease:{state:"ready",leases}},
+          {...deps,tenantPageInviteV3:async()=>null});
+        assert.doesNotMatch(render(live),/建立租約/, "returning tenant: any current lease suppresses create");
+      }
+    }
+    const accountant = await readTenantPageOverview({...session,role:"accountant"},data,
+      {...deps,tenantPageInviteV3:async()=>assert.fail("accountant must not read invite")});
+    assert.doesNotMatch(render(accountant),/建立租約/, "returning tenant: accountant has no create action");
+  }
+});
+
+test("MGT-174-AC2 pre-lease resend follows the existing card gates", () => {
+  const show = (data: typeof pending | import("../../../../server/invite-card").InviteCardData) =>
+    render(prelease({...room,data}));
+  const control = /data-testid="v3-invite-resend-button"/;
+  assert.match(show(pending),control,"pre-lease invite: available email resend must be shown");
+  assert.match(show({...pending,channel:"phone"}),/再寄一次簡訊|再寄一次 簡訊/,"pre-lease invite: available SMS resend must be shown");
+  for (const data of [{...pending,delivery:"link" as const},{...pending,channel:null},{...pending,resend:null},
+    {...pending,delivery:"rejected" as const},{...pending,resend:{...pending.resend,used:true}}]) {
+    assert.doesNotMatch(show(data),control,"pre-lease invite: preserve existing resend gates");
+  }
+  assert.match(show({...pending,resend:{...pending.resend,used:true}}),/此邀請已重寄過/,"pre-lease invite: used state must be shown");
 });

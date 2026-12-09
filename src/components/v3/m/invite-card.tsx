@@ -149,7 +149,7 @@ function InviteActions({ inline = false, tenantPage, targetId, kind, contactId, 
   function closeQr() { qrDialog.current?.close(); qrTrigger.current?.focus(); }
 
   const pending = data.state === "pending" ? data : null;
-  const resend = !(tenantPage && !leaseId) && pending && pending.delivery !== "link" && pending.channel && pending.resend ? pending.resend : null;
+  const resend = pending && pending.delivery !== "link" && pending.channel && pending.resend ? pending.resend : null;
   const sendFailed = pending?.delivery === "rejected";
   return <section className={inline ? "v3-invite-inline" : "v3-invite"} aria-label={inline ? [title, name].filter(Boolean).join("・") : undefined} data-testid={inline ? "v3-signing-invite" : "v3-invite-card"} data-state={pending ? (resend?.used ? "resent" : "pending") : issuedHere ? "pending" : "none"}>
     {!inline && <h2>{title}</h2>}
