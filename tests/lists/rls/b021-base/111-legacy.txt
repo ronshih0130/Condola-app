@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/s3-lock-bounds.integration.test.ts

@@ -3,23 +3,25 @@ import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
-import { assignShards, batches, countShards, dependencyKey, parseScripts, runShards } from './rls-shards.mjs';
+import { listSuite } from './run-test-lists.mjs';
+import { assignShards, batches, countShards, dependencyKey, listUnits, runShards } from './rls-shards.mjs';
 
 const root = new URL('../', import.meta.url);
-const { scripts } = JSON.parse(readFileSync(new URL('package.json', root), 'utf8'));
-const expanded = scripts['test:rls'].replace('npm run test:rls:b021-base', scripts['test:rls:b021-base']);
-const expected = expanded.match(/src\/[^\s]+\.test\.tsx?/g);
-const units = parseScripts(scripts);
+const planned = listSuite("rls");
+const units = listUnits();
 const keys = new Map(units.map(({ file }) => [file, dependencyKey(file, readFileSync(new URL(file, root), 'utf8'))]));
 const key = unit => keys.get(unit.file);
 
-test('parse expands b021-base inline, preserving all file occurrences and prefixes', () => {
-  assert.deepEqual(units.map(unit => unit.file), expected);
-  assert.deepEqual(batches(units).map(({ prefix, files }) => [...prefix, ...files].join(' ')), expanded.split(' && '));
-  // Spec-Change: #417 removed the repeated test:rls file arguments (each file runs once), so the expansion keeps exactly one.
+test('list expands b021-base inline, preserving all file occurrences and prefixes', () => {
+  assert.deepEqual(units.map(unit => unit.file), planned.flatMap(batch => batch.files));
+  assert.deepEqual(batches(units).map(({ prefix, files }) => ({ prefix, files })), planned);
+  const base = listSuite("rls:b021-base");
+  const baseStart = planned.findIndex(batch => batch.files[0] === base[0].files[0]);
+  assert.ok(baseStart >= 0);
+  assert.deepEqual(planned.slice(baseStart, baseStart + base.length), base);
   assert.equal(units.filter(unit => unit.file.endsWith('b008-monthly-rent.integration.test.ts')).length, 1);
-  assert.throws(() => parseScripts({ 'test:rls': 'tsx --test src/a.test.ts || true' }), /Unsupported/);
-  assert.throws(() => parseScripts({ 'test:rls': 'npm run test:rls:b021-base', 'test:rls:b021-base': 'npm run test:rls:b021-base' }), /Invalid/);
+  const sample = [{ prefix: ["tsx", "--test"], files: ["src/a.test.ts", "src/b.test.ts"] }];
+  assert.deepEqual(listUnits(sample), sample[0].files.map((file, index) => ({ file, index, batch: 0, prefix: sample[0].prefix })));
 });
 
 test('N=1 reproduces exact original invocations and order', () => {

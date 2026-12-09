@@ -1,0 +1,4 @@
+tsx --test --test-concurrency=1
+src/server/b025-vendor-document-gate.integration.test.ts
+src/server/b025-document-integrity.integration.test.ts
+src/server/b025-document-ui.integration.test.ts
