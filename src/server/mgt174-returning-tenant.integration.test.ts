@@ -222,6 +222,10 @@ test("MGT-174 returning tenant end-to-end read and captured resend", async t => 
       // Model the subsequent end of the lease and revocation of its old link;
       // the durable rejection is produced by createLease, not a synthetic cross-entity receipt.
       await query("UPDATE leases SET status='ended',esign_status='imported',start_date='2026-01-05',end_date='2026-12-01' WHERE id=$1",[oldLease]);
+      // An ended lease has no open signing: void the old version first, or the B-001 S3a guard
+      // (b001s3a_signing_invite_guard) correctly refuses to revoke its signing invitation.
+      await query(`UPDATE esign_versions ev SET status='voided' FROM esign_cases ec
+        WHERE ec.id=ev.case_id AND ec.org_id=$1 AND ec.lease_id=$2 AND ev.status IN ('sent','partially_signed')`,[ORG_ID,oldLease]);
       await query("UPDATE invitations SET status='revoked' WHERE id=$1",[oldInvite]);
       const issued=await issuePortalInvite(session,{kind:"tenant",contactId:person,pageId:newRoom,targetId:newRoom},origin);
       assert.equal(issued.activated,false);
