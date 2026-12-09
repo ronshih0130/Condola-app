@@ -1,0 +1,11 @@
+tsx --test --test-concurrency=1
+src/server/b092-owner-units.integration.test.ts
+src/server/b092-owner-unit.integration.test.ts
+src/server/b073-team.integration.test.ts
+src/server/b073-audit.integration.test.ts
+src/server/b090-tenant-home.integration.test.ts
+src/server/b065-stamp.integration.test.ts
+src/server/b113-owner-nolimit.integration.test.tsx
+src/server/b090-tenant-pay.integration.test.ts
+src/server/b090-tenant-lease-repair.integration.test.ts
+src/server/b062-owner-overview.integration.test.ts

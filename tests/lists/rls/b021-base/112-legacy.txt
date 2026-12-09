@@ -1,0 +1,11 @@
+node --import tsx --test --test-concurrency=1
+src/server/esign/b001-s3a-mail-red.integration.test.ts
+src/server/b001-s3-bell-2.integration.test.ts
+src/server/b120-handoff.integration.test.ts
+src/server/b120-handoff-red.integration.test.ts
+src/server/b001-s3b-paper.integration.test.ts
+src/server/b001-s3b-red.integration.test.ts
+src/server/b001-s3b-void.integration.test.ts
+src/server/b001-s3b-void-red.integration.test.ts
+src/server/b001-s3-owner-contracts.integration.test.tsx
+src/server/b010-recipient-payer.integration.test.ts

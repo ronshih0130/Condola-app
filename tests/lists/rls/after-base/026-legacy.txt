@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/b006-regional-date.integration.test.ts

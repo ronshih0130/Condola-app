@@ -36,6 +36,33 @@ npm run test:e2e
 
 Playwright covers the three try-out tasks in zh-TW and English, plus the phone-width manager shell, the rent-only LINE notice, empty forms, and the lease-signed checklist. It signs in through `/login`.
 
+## Adding a test
+
+Do not edit the shared `package.json` unit/RLS commands. Add a uniquely named
+`*.txt` manifest (e.g. `pr-123-topic.txt`) under `tests/lists/` with the existing
+chunk's exact command prefix on its first line and one repo-relative test path
+per subsequent line. Manifest names sort lexically; paths retain their listed
+order. Leave legacy manifests alone unless deliberately changing their tests.
+
+- Unit: `unit/01`–`03` use `tsx --test --test-force-exit`; `unit/04` uses
+  `node --import tsx --test --test-force-exit`. Browser-launching files belong
+  only in `unit/05` with `node --import tsx --test --test-concurrency=1 --test-force-exit`.
+  Choose the existing non-browser chunk whose setup your test matches.
+- RLS: each manifest is a separate invocation. Normally add a unique
+  `rls/after-base/<name>.txt` with prefix `tsx --test --test-concurrency=1`
+  (use `node --import tsx --test --test-concurrency=1` where required).
+  Use `rls/before-base` or `rls/b021-base` only for an explicit setup/order
+  dependency; keep the base's ordering intact. Coordinate ordering-sensitive
+  changes with the team. Both shard planners consume these same manifests.
+- Special-purpose scripts (worker, WebKit, preflight) retain their existing
+  registrations. Every source/script test must be registered; duplicate or
+  missing manifest paths, unregistered tests, and invalid prefixes fail early.
+
+Inspect without running tests: `npm run -s test:unit -- --list`,
+`npm run -s test:rls -- --list`, and `npm run -s test:rls:b021-base -- --list`.
+The unit runner still runs all chunks even after test failures; the full RLS
+chain stops on its first failing invocation.
+
 ## Where the design lives
 
 Swap these without hunting through pages:

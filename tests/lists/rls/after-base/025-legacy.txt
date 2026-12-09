@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/b030-usage-subscription.integration.test.ts

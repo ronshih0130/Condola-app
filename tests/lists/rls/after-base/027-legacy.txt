@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/b005-unit-qr-signup.integration.test.ts

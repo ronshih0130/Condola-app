@@ -1,0 +1,5 @@
+tsx --test --test-concurrency=1
+src/server/b008-monthly-rent.integration.test.ts
+src/server/b009-bank-match-decisions.integration.test.ts
+src/server/b014-owner-net-ledger.integration.test.ts
+src/server/b022-owner-replies.integration.test.ts

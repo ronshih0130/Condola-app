@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/esign/b001-s3a30-red.integration.test.ts
