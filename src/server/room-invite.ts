@@ -27,19 +27,7 @@ export type RoomInviteRow =
 
 type Row = { state: "pending" | "joined"; invitation_id: string | null; contact_id: string; name: string; invited_at: Date | null; email: string | null; joined_at?: Date | null };
 
-/** AC3/AC4: staff-only projection. Old bindings are read only; no unit secret is used.
- * All service-role reads are bounded by the selected org and the admitted target.
- * Return no raw addresses, phone, login identifiers or secret. */
-export async function readRoomInviteState(session: Session, targetId: string, includeJoinedAt = false): Promise<RoomInviteRow[] | null> {
-  if (session.kind !== "staff" || !["admin", "manager"].includes(session.role ?? "")) return null;
-  session = await guardEffectiveSession(session, "leases.edit");
-  assertStaff(session, ["admin", "manager"], "leases.edit");
-  if (!await roomInviteEnabledForOrg(session.orgId)) return null;
-  if (typeof targetId !== "string" || !uuid.test(targetId)) return null;
-  return svc(session.userId, async c => withEffectiveAuthority(c, session, "leases.edit", async () => {
-    if (!await roomInviteEnabledOn(c, session.orgId)) return null;
-    await assertCurrentArchiveCaller(c, session);
-    const { rows } = await c.query<Row>(`WITH target AS (
+export const ROOM_INVITE_STATE_SQL = `WITH target AS (
       SELECT u.id AS unit_id, r.id AS room_id
       FROM public.units u JOIN public.properties p ON p.org_id=u.org_id AND p.id=u.property_id
       LEFT JOIN public.rooms r ON r.org_id=u.org_id AND r.unit_id=u.id AND r.id=$2
@@ -71,7 +59,21 @@ export async function readRoomInviteState(session: Session, targetId: string, in
         WHERE lp.org_id=$1 AND lp.contact_id=q.contact_id
           AND l.status NOT IN ('ended','terminated','cancelled')
           AND l.unit_id=t.unit_id)
-      ORDER BY q.contact_id, q.state DESC, q.invited_at DESC NULLS LAST`, [session.orgId,targetId]);
+      ORDER BY q.contact_id, q.state DESC, q.invited_at DESC NULLS LAST`;
+
+/** AC3/AC4: staff-only projection. Old bindings are read only; no unit secret is used.
+ * All service-role reads are bounded by the selected org and the admitted target.
+ * Return no raw addresses, phone, login identifiers or secret. */
+export async function readRoomInviteState(session: Session, targetId: string, includeJoinedAt = false): Promise<RoomInviteRow[] | null> {
+  if (session.kind !== "staff" || !["admin", "manager"].includes(session.role ?? "")) return null;
+  session = await guardEffectiveSession(session, "leases.edit");
+  assertStaff(session, ["admin", "manager"], "leases.edit");
+  if (!await roomInviteEnabledForOrg(session.orgId)) return null;
+  if (typeof targetId !== "string" || !uuid.test(targetId)) return null;
+  return svc(session.userId, async c => withEffectiveAuthority(c, session, "leases.edit", async () => {
+    if (!await roomInviteEnabledOn(c, session.orgId)) return null;
+    await assertCurrentArchiveCaller(c, session);
+    const { rows } = await c.query<Row>(ROOM_INVITE_STATE_SQL, [session.orgId,targetId]);
     return rows.map(row => row.state === "pending" && row.invitation_id && row.invited_at
       ? { state: "pending" as const, inviteId: row.invitation_id, contactId: row.contact_id, name: row.name,
           invitedAt: row.invited_at.toISOString(), maskedEmail: maskInviteEmail(inviteStoredEmail(row.email) ?? "") }

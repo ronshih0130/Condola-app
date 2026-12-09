@@ -47,6 +47,8 @@ function allowed(session: Session) {
   return session.kind === "staff" && ["admin", "manager"].includes(session.role ?? "") && can(session, "leases.edit");
 }
 
+// Shared single live contact invitation (MGT-160 / MGT-174).
+export const LIVE_CONTACT_INVITE_SQL = "i.status = 'pending' AND i.kind IN ('owner', 'tenant') AND i.expires_at > now()";
 /** The writer's contact-wide pending read (portal-invite.ts), without its row lock, plus the display place. */
 async function readOn(client: Client, session: Session, contact: { id: string; user_id: string | null }, tenantCard = false): Promise<Read> {
   const pending = (await client.query<Pending>(
@@ -67,8 +69,7 @@ async function readOn(client: Client, session: Session, contact: { id: string; u
                                   WHERE po.owner_contact_id = i.contact_id AND po.org_id = i.org_id AND p.archived_at IS NULL)
             END AS place
        FROM invitations i JOIN organizations o ON o.id = i.org_id
-      WHERE i.org_id = $1 AND i.contact_id = $2 AND i.status = 'pending'
-        AND i.kind IN ('owner', 'tenant') AND i.expires_at > now()
+      WHERE i.org_id = $1 AND i.contact_id = $2 AND ${LIVE_CONTACT_INVITE_SQL}
       ORDER BY i.created_at DESC, i.id LIMIT 1`,
     [session.orgId, contact.id],
   )).rows[0] ?? null;
@@ -157,23 +158,7 @@ export async function leaseInviteCardsV3(session: Session, leaseId: string): Pro
 
 export type TenantPageInvite = {data: InviteCardData; leaseId?: string; targetId?: string; place?: string; associationDate?: string | null};
 
-/** MGT-174: a lease card is a selection of the existing MGT-160 list, never
- * a second invitation lookup. For a pre-lease tenant, preserve the room
- * association even after expiry/replacement; only the shared live reader
- * determines what actions may be offered. */
-export async function tenantPageInviteV3(session: Session, contactId: string, leaseId?: string, leaseReader = leaseInviteCardsV3): Promise<TenantPageInvite | null> {
-  if (!allowed(session)) return null;
-  if (leaseId) {
-    const cards = await leaseReader(session, leaseId);
-    return cards ? {leaseId, data: cards.find(card => sameId(card.contactId,contactId))?.data ?? {state:"joined"}} : null;
-  }
-  if (!await roomInviteEnabledForOrg(session.orgId)) return null;
-  session = await guardEffectiveSession(session, "leases.edit");
-  // Room associations are the same invitations/bindings that MGT-172 uses,
-  // plus the expired/revoked invitation history required by R42.
-  const scope = await svc(session.userId, c => withEffectiveAuthority(c,session,"leases.edit",async () => {
-    await assertCurrentArchiveCaller(c,session);
-    return (await c.query<{targetId:string;place:string;associationDate:string|null}>(`
+export const TENANT_ROOM_ASSOCIATION_SQL = `
       WITH former AS (
         SELECT max(coalesce(l.moved_out_on,l.terminated_on,l.end_date)) AS ended_on
         FROM leases l JOIN lease_parties lp ON lp.org_id=l.org_id AND lp.lease_id=l.id
@@ -206,7 +191,25 @@ export async function tenantPageInviteV3(session: Session, contactId: string, le
       -- The QR helper exposes no timestamp; it cannot prove a new association
       -- after a known move-out. Preserve it only when no former lease exists.
       WHERE ended_on IS NULL OR (at AT TIME ZONE 'Asia/Taipei')::date > ended_on
-      ORDER BY at DESC NULLS LAST,id LIMIT 1`,[session.orgId,contactId])).rows[0] ?? null;
+      ORDER BY at DESC NULLS LAST,id LIMIT 1`;
+
+/** MGT-174: a lease card is a selection of the existing MGT-160 list, never
+ * a second invitation lookup. For a pre-lease tenant, preserve the room
+ * association even after expiry/replacement; only the shared live reader
+ * determines what actions may be offered. */
+export async function tenantPageInviteV3(session: Session, contactId: string, leaseId?: string, leaseReader = leaseInviteCardsV3): Promise<TenantPageInvite | null> {
+  if (!allowed(session)) return null;
+  if (leaseId) {
+    const cards = await leaseReader(session, leaseId);
+    return cards ? {leaseId, data: cards.find(card => sameId(card.contactId,contactId))?.data ?? {state:"joined"}} : null;
+  }
+  if (!await roomInviteEnabledForOrg(session.orgId)) return null;
+  session = await guardEffectiveSession(session, "leases.edit");
+  // Room associations are the same invitations/bindings that MGT-172 uses,
+  // plus the expired/revoked invitation history required by R42.
+  const scope = await svc(session.userId, c => withEffectiveAuthority(c,session,"leases.edit",async () => {
+    await assertCurrentArchiveCaller(c,session);
+    return (await c.query<{targetId:string;place:string;associationDate:string|null}>(TENANT_ROOM_ASSOCIATION_SQL,[session.orgId,contactId])).rows[0] ?? null;
   }),{readOnly:true});
   if (!scope) return null;
   const read = await tx(session.userId, c=>withEffectiveAuthority(c,session,"leases.edit",async()=>{

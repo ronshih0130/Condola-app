@@ -1,5 +1,6 @@
+import { readMgt175List } from "../../../../server/mgt175-lists";
 import React from "react";
-import { brandTenants, type TenantsInput } from "../../../../server/b3-tenants";
+import { type TenantsInput } from "../../../../server/b3-tenants";
 import { FlowError, logServerError } from "../../../../server/errors";
 import type { Session } from "../../../../server/types";
 import { readSetupStep } from "../../../../server/onboarding-progress";
@@ -8,13 +9,13 @@ import { TenantsView } from "./tenants";
 
 export async function TenantsV3Page({ session,params }: { session: Session; params: TenantsInput }) {
   try {
-    const data = await brandTenants(session,params);
+    const data = await readMgt175List(session,"tenants");
     let canInvite = false;
-    if (data.state==="ready" && data.total===0 && !data.q && data.filter==="all") {
+    if (data.state==="ready" && data.rows.length===0 && !params.q) {
       const setup = await readSetupStep(session);
       canInvite = emptyActionAllowed(emptyPageAction("TEN"),setup,key => setup.permissions.includes(key));
     }
-    return <TenantsView data={data} locale={session.locale} params={params} canInvite={canInvite} />;
+    return <TenantsView data={{state:"mgt175",list:data}} locale={session.locale} params={params} canInvite={canInvite} />;
   } catch (error) {
     const forbidden = error instanceof FlowError && error.key==="errors.forbidden";
     if (!forbidden) logServerError("b3_tenants_page",error);

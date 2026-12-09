@@ -61,6 +61,11 @@ export async function readPropertyOverview(session:Session,data:PropertyReady,ro
   return {urgencyFacts,moneyMissing};
 }
 
+export function renewalNeedsIntent(renewal: Awaited<ReturnType<typeof readRenewal>> | null) {
+  return renewal?.status==="ready" && renewal.mutable && renewal.intentRevision===0 && renewal.noticeRevision===0
+    && Array.isArray(renewal.owners) && renewal.owners.every(owner=>owner && owner.revision===0 && owner.choice==="undecided");
+}
+
 // MGT-173 r2 rule shared with the MGT-174 tenant page: the first qualifying
 // expiring lease (date order, batches of ten), via the one renewal gateway.
 export async function readRenewalUrgencies(session:Session,rows:{id:string;leaseStatus:string|null;leaseId?:string|null;endDate?:string|null;renewalStatus?:string|null}[],
@@ -82,8 +87,7 @@ export async function readRenewalUrgencies(session:Session,rows:{id:string;lease
     for(let start=0;start<unique.length;start+=10) {
       const batch=await Promise.all(unique.slice(start,start+10).map(async row=>{
         const renewal=await deps.readRenewal(session,()=>({leaseId:row.leaseId!})).catch(()=>null);
-        return renewal?.status==="ready" && renewal.mutable && renewal.intentRevision===0 && renewal.noticeRevision===0
-          && Array.isArray(renewal.owners) && renewal.owners.every(owner=>owner && owner.revision===0 && owner.choice==="undecided")
+        return renewalNeedsIntent(renewal)
           ? {kind:"renewal" as const,roomId:row.id,date:row.endDate!,href:`/m/leases/${row.leaseId}/renewal`} : undefined;
       }));
       const first=batch.find(item=>item!==undefined);

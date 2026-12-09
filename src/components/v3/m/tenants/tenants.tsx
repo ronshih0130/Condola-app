@@ -1,3 +1,5 @@
+import { Mgt175List } from "../lists/list";
+import type { ListData } from "../../../../server/mgt175-lists";
 import React from "react";
 import Link from "next/link";
 import type { Locale } from "../../../../i18n";
@@ -21,8 +23,9 @@ export function TenantsLoading({ locale }: { locale: Locale }) {
   </section>;
 }
 export function TenantsView({ data,locale,params,canInvite=false }: {
-  data: TenantsResult | { state:"forbidden" }; locale: Locale; params: TenantsInput; canInvite?: boolean;
+  data: TenantsResult | {state:"mgt175";list:ListData} | { state:"forbidden" }; locale: Locale; params: TenantsInput; canInvite?: boolean;
 }) {
+  if(data.state==="mgt175") return <Mgt175List kind="tenants" data={data.list} locale={locale} params={params} emptyAction={canInvite?"/m/units":null}/>;
   const c = tenantsCopy(locale);
   if (data.state!=="ready") return <section className="v3-tenants"><h1>{c.title}</h1>
     {data.state==="forbidden" ? <p role="status">{c.permission}</p> : <div role="alert"><p>{c.failed}</p>
