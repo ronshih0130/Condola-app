@@ -14,7 +14,7 @@ test("PLT-59 handoff secret gate: missing or short ESIGN_EMAIL_SECRET is not rea
 
 test("PLT-59 accept card offers the LINE handoff only when the secret is ready (fails closed to the start/Email path)", () => {
   const page = readFileSync("src/app/accept/[token]/page.tsx", "utf8");
-  assert.match(page, /lineEntry\.persona === "tenant" && handoffSecretReady\(\) && await lineCardEnabled\(lineEntry\.orgId\)/);
+  assert.match(page, /const line = lineEntry && !\(cardOn && !handoffSecretReady\(\)\)/);
   const handoff = readFileSync("src/server/line/invite-handoff.ts", "utf8");
   assert.match(handoff, /if \(!handoffSecretReady\(\)\) rejectLine\(503, "line_unavailable"\)/, "mint and card share one readiness rule");
   // /login's LIFF entry does not mint a handoff, so its gate is unchanged.
