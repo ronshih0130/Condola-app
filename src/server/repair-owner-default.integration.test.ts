@@ -75,9 +75,9 @@ test('actual policy audit insertion failure rolls back root, revision and comman
 /** Test-only local PostgreSQL wire fault; never installs a runtime callback. */
 async function wireFault<T>(fault:'rollback'|'before_commit'|'after_commit',fn:()=>Promise<T>){
  const previous=process.env.DATABASE_URL!,url=new URL(previous),upstreamPort=Number(url.port);assert.equal(url.hostname,'127.0.0.1');
- const sockets=new Set<Socket>(),statements:string[]=[];let tripped=false;
+ const sockets=new Set<Socket>(),statements:string[]=[],ports:number[]=[];let tripped=false;
  const server=createServer(front=>{
-  const back=createConnection({host:'127.0.0.1',port:upstreamPort});sockets.add(front);sockets.add(back);
+  const back=createConnection({host:'127.0.0.1',port:upstreamPort});back.on('connect',()=>{if(back.localPort)ports.push(back.localPort);});sockets.add(front);sockets.add(back);
   for(const s of [front,back]){s.on('error',()=>{});s.on('close',()=>{sockets.delete(s);});}
   front.on('close',()=>back.destroy());back.on('close',()=>front.destroy());
   let startup=true,input=Buffer.alloc(0),suppress=false,output=Buffer.alloc(0);
@@ -101,7 +101,14 @@ async function wireFault<T>(fault:'rollback'|'before_commit'|'after_commit',fn:(
  });
  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));const address=server.address();assert.ok(address&&typeof address!=='string');url.port=String(address.port);process.env.DATABASE_URL=url.toString();
  try{return {value:await fn(),statements,tripped};}
- finally{process.env.DATABASE_URL=previous;for(const s of sockets)s.destroy();await new Promise<void>(resolve=>server.close(()=>resolve()));}
+ finally{process.env.DATABASE_URL=previous;for(const s of sockets)s.destroy();await new Promise<void>(resolve=>server.close(()=>resolve()));await backendsGone(ports);}
+}
+
+// CoS 12/08 (same race as repair-owner-override): a cut socket does not end its server backend at once. Wait until
+// every backend that came through the proxy (matched by client_port) has left pg_stat_activity; fail loudly otherwise.
+async function backendsGone(ports:number[]){if(!ports.length)return;const deadline=Date.now()+10000;
+ while(Date.now()<deadline){const left=(await db.query(`SELECT count(*)::int n FROM pg_stat_activity WHERE client_addr='127.0.0.1' AND client_port=ANY($1::int[])`,[ports])).rows[0].n;if(left===0)return;await new Promise(resolve=>setTimeout(resolve,20));}
+ assert.fail(`proxied backend still present after 10 s (client ports ${ports.join(',')})`);
 }
 
 
