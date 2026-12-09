@@ -836,6 +836,7 @@ test("PLT-59 /accept ignores obsolete native-start lineError in every lane", asy
   const show = async (enabled: boolean, kind: "tenant" | "owner", hasLine: boolean, lineError?: string) => {
     const mocks: Record<string, unknown> = {
       "@/server/line/card-gate": { lineCardEnabled: async () => enabled },
+      "@/server/line/invite-handoff": { handoffSecretReady: () => true },
       "@/server/line/tenant-entry": { lineInviteEntry: async () => hasLine ? { orgId: "org-1", persona: kind } : null },
       "next/headers": { headers: async () => new Headers() },
       "@/i18n": { makeT: () => (key: string) => key },
