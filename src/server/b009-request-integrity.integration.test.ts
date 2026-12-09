@@ -40,8 +40,11 @@ test.after(async () => {
   try { await db?.end(); } finally { await clone?.cleanup(); }
 });
 
+let bankRows = 0;
 async function bankRow() {
-  const csv = Buffer.from(`date,description,amount\n2026-11-01,synthetic-${randomUUID()},7777.00\n`);
+  // Unique amount per row: bank import dedupes on the row key, which ignores the description.
+  bankRows += 1;
+  const csv = Buffer.from(`date,description,amount\n2026-11-01,synthetic-${randomUUID()},${7700 + bankRows}.00\n`);
   const imported = await importBankFile(session, accountId, csv, "utf-8");
   assert.ok(imported);
   const rows = (await db.query<{id: string}>(`SELECT id::text FROM bank_transactions WHERE import_id=$1`, [imported.importId])).rows;
