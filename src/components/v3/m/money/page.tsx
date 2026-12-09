@@ -15,7 +15,7 @@ import { brandPayConfirm, type PayConfirmPanel } from "../../../../server/b057-p
 import { dailyOpsPayConfirmEnabledForOrg } from "../../../../server/b057-daily-ops-flags";
 import { proxyMoneyAudit, type ProxyMoneyAudit } from "../../../../server/b010-f1-audit";
 import { FlowError } from "../../../../server/errors";
-import { MoneyLoading, PayConfirmDrawer } from "./confirm-panel";
+import { MoneyLoading, PayConfirmDrawer, moneyConfirmBannerError } from "./confirm-panel";
 import { payConfirmCopy } from "../../../../i18n/lanes/brand-v3-pay-confirm";
 import { quietRejectAvailable } from "../../../../server/b169-reject";
 import { rejectedReportHistory, type RejectedHistory } from "../../../../server/b169-history";
@@ -59,7 +59,7 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
     history: log ? { leaseId: log, data: await stopHistory(session, log, data.month) } : null,
   } : undefined;
   // B-057 S4 (daily_ops_pay_confirm ON only): the 確認已繳款 panel for ?confirm=, and the empty-month line.
-  let panelHandlesError = false;
+  let bannerError = moneyConfirmBannerError(session, undefined, params.error);
   let ops: { payConfirm: true; panel: React.ReactNode; emptyMonth: string; rejectedToast: boolean;
     rejectedHistory: { leaseId: string; data: RejectedHistory } | null; proxyAudit?: ProxyMoneyAudit } | null = null;
   if (payConfirm) {
@@ -67,9 +67,7 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
     if (params.confirm && isUuid(params.confirm)) {
       const closeHref = moneyHref(data.month, data.tab, data.cursor);
       const confirmedPanel = await settle(brandPayConfirm(session, params.confirm));
-      panelHandlesError = params.error === "errors.firstBillCustodianMissing" || params.error === "errors.proxyAlreadyConfirmed"
-        || params.error === "errors.paymentChangedByTenant"
-        || (params.error === "errors.proxySaveFailed" && confirmedPanel.state === "ready" && confirmedPanel.proxyOwner !== undefined);
+      bannerError = moneyConfirmBannerError(session, confirmedPanel, params.error);
       let screenshot: React.ReactNode;
       if (confirmedPanel.state === "ready" && confirmedPanel.status === "submitted" && await screenshotsEnabledForOrg(session.orgId)) {
         // Existing authorized reader distinguishes no attachment from a storage failure. Never query raw asset tables.
@@ -122,8 +120,8 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
   const { markedInvoices: _markedInvoices, ...pageData } = data;
   void _markedInvoices;
   const page = ops
-    ? <MoneyPage session={session} {...pageData} error={ops.panel && panelHandlesError ? undefined : params.error} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} />
-    : <MoneyPage session={session} {...pageData} error={params.error} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} />;
+    ? <MoneyPage session={session} {...pageData} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} />
+    : <MoneyPage session={session} {...pageData} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} />;
   // eslint-disable-next-line @next/next/no-css-tags
   return leaseEnd ? <><link rel="stylesheet" href="/brand/v3/lease-end.css" />{page}</> : page;
 }

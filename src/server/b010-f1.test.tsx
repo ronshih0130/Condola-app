@@ -6,12 +6,14 @@ import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import postcss from "postcss";
-import { PayConfirmDrawer } from "../components/v3/m/money/confirm-panel";
+import { PayConfirmDrawer, moneyConfirmBannerError } from "../components/v3/m/money/confirm-panel";
 import { MoneyPage } from "../components/v3/m/money/money";
 import type { PayConfirmPanel } from "./b057-pay-confirm";
 import type { MoneyMonthBills, MoneyMonthReports } from "./b3-money-month";
+import { ERRORS } from "../i18n/errors";
 import { FlowError } from "./errors";
 import { paymentReturnTo } from "./payment-return-to";
+import { can } from "./perms";
 import { readProxyOwnerConfirmed } from "./b010-proxy-confirm-rules";
 import type { Session } from "./types";
 
@@ -20,7 +22,7 @@ const session: Session = { userId: id, sessionId: id, orgId: id, liveOrgId: id, 
   locale: "zh-TW", calendar: "gregorian", leaseId: null, name: "陳先生", email: "" };
 const standard: Extract<PayConfirmPanel, { state: "ready" }> = { state: "ready", id, status: "submitted",
   amountMinor: "1200000", currency: "TWD", paidOn: "2026-12-08", last5: "54321", note: "備註", place: "民生 3F", tenant: "王小明" };
-const proxy = { ...standard, proxyOwner: "林淑芬" };
+const proxy = { ...standard, proxyOwner: "林淑芬", proxyOwnerContactId: id };
 const back = "/m/payments?month=2026-12&tab=all";
 const router = { push() {}, replace() {}, refresh() {}, back() {}, forward() {}, prefetch() {} };
 const drawer = (panel: PayConfirmPanel, error?: string, reject = false) => renderToStaticMarkup(
@@ -35,6 +37,7 @@ test("F1 AC9: owner panel submits explicit proxy only, standard panel unchanged"
     assert.match(html, /收款帳戶是屋主的/, "F1 owner explanation from AC9");
     assert.match(html, /<dt>屋主<\/dt><dd>林淑芬<\/dd>/, "F1 owner display");
     assert.match(html, /name="proxyOwnerConfirmed" value="true"/, "F1 explicit hidden proxy acknowledgement");
+    assert.match(html, /name="proxyOwnerContactId" value="00000000-0000-4000-8000-000000000001"/, "F1 drawer carries the owner shown");
     assert.match(html, /data-testid="confirm-payment">代為確認<\/button>/, "F1 only solid proxy action");
     assert.equal((html.match(/class="btn pri"/g) ?? []).length, 1);
     assert.doesNotMatch(html, /type="checkbox"/);
@@ -65,14 +68,15 @@ test("F1 AC11: replaced report uses Q39 text with no submission", () => {
 });
 
 /** Run the actual form adapter with just I/O stubbed, so the redirect and form parsing are exercised. */
-async function submit(proxyFlag: boolean, result: unknown, fail = false) {
+async function submit(proxyFlag: boolean, result: unknown, fail = false, ownerContactId?: string) {
   const code = ts.transpileModule(readFileSync("src/server/actions.ts", "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const exports: Record<string, unknown> = {};
-  let path = "", options: unknown;
+  let path = "", options: unknown, logs = 0;
   const mocks: Record<string, unknown> = {
-    "./errors": { FlowError, logServerError: () => {} }, "./payment-return-to": { paymentReturnTo },
+    "../i18n/errors": { ERRORS },
+    "./errors": { FlowError, logServerError: () => { logs++; } }, "./payment-return-to": { paymentReturnTo },
     "./session": { getSession: async () => session },
     "./consent-gate": { requireCurrentConsent: async () => {} },
     "@/server/b017-custom-role-governance": { guardEffectiveSession: async () => session },
@@ -85,8 +89,9 @@ async function submit(proxyFlag: boolean, result: unknown, fail = false) {
   new Function("require", "exports", code)((name: string) => mocks[name] ?? {}, exports);
   const form = new FormData(); form.set("paymentId", id); form.set("returnTo", back); form.set("confirmPanel", "1");
   if (proxyFlag) form.set("proxyOwnerConfirmed", "true");
+  if (ownerContactId) form.set("proxyOwnerContactId", ownerContactId);
   await assert.rejects((exports.actionConfirmPayment as (data: FormData) => Promise<void>)(form), { message: "redirect" });
-  return { path, options };
+  return { path, options, logs };
 }
 test("F1 AC10: action passes panel marker and proxy acknowledgement; success redirects only with actual proxy receipt", async () => {
   const result = await submit(true, { status: "confirmed", proxied: true });
@@ -106,6 +111,50 @@ test("F1 AC11: failed save and already-confirmed retain panel route", async () =
     assert.equal(params.get("confirm"), id, "F1 state retains review panel: " + key);
     assert.equal(params.get("error"), expected);
   }
+});
+
+test("F1 fix1 AC11: known refusal closes the drawer, unknown save errors retry", async () => {
+  for (const key of ["errors.paymentState", "errors.forbidden", "errors.notFound", "errors.amountTooHigh"]) {
+    const result = await submit(true, new FlowError(key), true);
+    assert.equal(result.path, back + "&error=" + key, "F1 mapped refusal closes drawer: " + key);
+    assert.equal(result.logs, 0, "F1 expected refusal is not logged as a save failure: " + key);
+  }
+  const failed = await submit(true, new Error("synthetic failure"), true);
+  assert.equal(failed.path, back + "&confirm=" + id + "&error=errors.proxySaveFailed", "F1 genuine failure reopens");
+  assert.equal(failed.logs, 1, "F1 actual save failure is logged once");
+  const result = await submit(true, { status: "confirmed", proxied: true }, false, "ABCDEF01-0000-4000-8000-000000000001");
+  assert.equal((result.options as { proxyOwnerContactId?: string }).proxyOwnerContactId, "abcdef01-0000-4000-8000-000000000001", "F1 action forwards normalized displayed owner");
+  const malformed = await submit(true, { status: "confirmed" }, false, "invalid");
+  assert.equal((malformed.options as { proxyOwnerContactId?: string }).proxyOwnerContactId, undefined, "F1 action discards malformed owner contact");
+});
+test("F1 fix1 AC11: only suppress a banner when the drawer actually renders its error", () => {
+  assert.equal(moneyConfirmBannerError(session, proxy, "errors.proxySaveFailed"), undefined, "F1 submitted proxy renders retry alert");
+  for (const panel of [standard, { ...proxy, status: "rejected" } as const, { state: "unavailable" } as const, undefined]) {
+    assert.equal(moneyConfirmBannerError(session, panel, "errors.proxySaveFailed"), "errors.paymentState", "F1 stale retry key has mapped fallback");
+  }
+  assert.equal(moneyConfirmBannerError(session, { ...proxy, status: "confirmed" }, "errors.proxyAlreadyConfirmed"), undefined);
+  assert.equal(moneyConfirmBannerError(session, { state: "not_found" }, "errors.proxyAlreadyConfirmed"), "errors.paymentState");
+  assert.equal(moneyConfirmBannerError(session, { ...proxy, status: "replaced" }, "errors.paymentChangedByTenant"), undefined);
+  assert.equal(moneyConfirmBannerError(session, { state: "unavailable" }, "errors.paymentChangedByTenant"), "errors.paymentChangedByTenant");
+});
+
+test("F1 fix1 audit: viewers without pay.record do not call the reader or log errors", async () => {
+  const code = ts.transpileModule(readFileSync("src/server/b010-f1-audit.ts", "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  let calls = 0, logs = 0;
+  const exports: Record<string, unknown> = {};
+  const mocks: Record<string, unknown> = {
+    "./perms": { can },
+    "./b017-custom-role-governance": { guardEffectiveSession: async () => { calls++; throw new FlowError("errors.forbidden"); } },
+    "./errors": { logServerError: () => { logs++; } },
+    "./db": { tx: () => { calls++; assert.fail("viewer must not call the database"); } },
+  };
+  new Function("require", "exports", code)((name: string) => mocks[name] ?? {}, exports);
+  const read = exports.proxyMoneyAudit as (s: Session, leases: string[], month: string, done: string) => Promise<unknown>;
+  assert.equal(await read({...session,role:"maintenance"},[id],"2026-12",id),undefined);
+  assert.equal(calls,0,"F1 unauthorized viewer does not call effective authority or SQL reader");
+  assert.equal(logs,0,"F1 unauthorized viewer does not produce audit error noise");
 });
 
 const bills: Extract<MoneyMonthBills, { state: "ready" }> = { state:"ready", month:"2026-12", today:"2026-12-08", timezone:"Asia/Taipei", population:"rent_roll_active_unarchived",
@@ -138,6 +187,8 @@ test("F1 R45 §7: table layout aligns header and rows; card padding, header heig
   for (const table of [".v3-money-table",".v3-wide-money"]) {
     assert.equal(decl(table,"table-layout"),"fixed","F1 one shared width algorithm for header and rows: " + table);
     assert.equal(decl(table+" th","height"),"44px");
+    assert.equal(decl(table+" th","padding-block"),"0","F1 header resets vertical padding: " + table);
+    assert.equal(decl(table+" th","vertical-align"),"middle","F1 header vertical alignment: " + table);
     assert.equal(decl(table+" th","border-bottom"),"1px solid var(--c-border)");
   }
   assert.equal(decl(".v3-money-table :is(th,td):nth-child(2)","text-align"),"right");

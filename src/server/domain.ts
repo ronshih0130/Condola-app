@@ -2222,7 +2222,7 @@ export async function retryPaymentRowBusy<T>(fn: () => Promise<T>, waits: readon
   }
 }
 
-export async function confirmPayment(session: Session, paymentId: string, options: {proxyOwnerConfirmed?: boolean; source?: string; confirmPanel?: boolean} = {}) {
+export async function confirmPayment(session: Session, paymentId: string, options: {proxyOwnerConfirmed?: boolean; source?: string; confirmPanel?: boolean; proxyOwnerContactId?: string} = {}) {
   session = await guardEffectiveSession(session, "pay.record");
   if (session.kind === "staff") {
     assertStaff(session, ["admin", "manager", "accountant"], "pay.record");
@@ -2266,7 +2266,9 @@ export async function confirmPayment(session: Session, paymentId: string, option
         [payment.id],
       );
       if (!collector) throw new FlowError("errors.forbidden");
-      if (options.confirmPanel && options.proxyOwnerConfirmed && collector.collector !== "owner") {
+      // AC11: the displayed owner is only a stale-panel guard; attribution always comes from the current SQL collector.
+      if (options.confirmPanel && options.proxyOwnerConfirmed && (collector.collector !== "owner"
+        || !collector.owner_contact_id || options.proxyOwnerContactId !== collector.owner_contact_id)) {
         throw new FlowError("errors.proxyCollectorChanged");
       }
       decision = decideConfirmation({

@@ -7,7 +7,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { PAY_CONFIRM_SQL, type PayConfirmPanel } from "./b057-pay-confirm";
-import { MoneyLoading, PayConfirmDrawer } from "../components/v3/m/money/confirm-panel";
+import { MoneyLoading, PayConfirmDrawer, moneyConfirmBannerError } from "../components/v3/m/money/confirm-panel";
 import { dictionary } from "../i18n";
 import { formatDate } from "./format";
 import type { Session } from "./types";
@@ -109,7 +109,7 @@ test("money month page flag OFF: exactly main's page (same reads and MoneyPage p
       "../../../../server/b057-daily-ops-flags": { dailyOpsPayConfirmEnabledForOrg: async () => { trace.push("flag"); return flag; } },
       "../../../../server/errors": { FlowError },
       "../../../../server/repair-rules": { isUuid: () => true },
-      "./confirm-panel": { MoneyLoading: () => <i data-loading />, PayConfirmDrawer: ({ returnTo, closeHref }: { returnTo: string; closeHref: string }) => <i data-return={returnTo} data-close={closeHref} /> },
+      "./confirm-panel": { moneyConfirmBannerError, MoneyLoading: () => <i data-loading />, PayConfirmDrawer: ({ returnTo, closeHref }: { returnTo: string; closeHref: string }) => <i data-return={returnTo} data-close={closeHref} /> },
       "../../../../i18n/lanes/brand-v3-pay-confirm": { payConfirmCopy: () => ({ title: "t", emptyMonth: "{月} 月沒有應繳的帳單。" }) },
       // MGT-169 (harness only, no assertion changed): read only for a ready submitted panel, which these fixtures never return.
       "../../../../server/b169-reject": { quietRejectAvailable: async () => assert.fail("only for a submitted panel") },

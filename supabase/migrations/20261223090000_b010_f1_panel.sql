@@ -21,8 +21,8 @@ $$;
 REVOKE ALL ON FUNCTION app.b010_f1_allowed(uuid,text) FROM PUBLIC,anon,authenticated,service_role;
 
 CREATE FUNCTION app.b010_f1_panel_owner(p_org uuid,p_env text,p_payment uuid)
-RETURNS TABLE(owner_name text) LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
- SELECT c.display_name
+RETURNS TABLE(owner_name text, owner_contact_id uuid) LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+ SELECT c.display_name,c.id
  FROM public.payments p
  JOIN app.b010_lease_collectors lc ON lc.org_id=p.org_id AND lc.lease_id=p.lease_id AND lc.collector='owner'
  JOIN public.contacts c ON c.org_id=lc.org_id AND c.id=lc.owner_contact_id
@@ -43,7 +43,9 @@ BEGIN
  FROM app.b010_payment_contexts ctx JOIN public.payments p
  ON p.org_id=ctx.org_id AND p.lease_id=ctx.lease_id
  WHERE p.org_id=NEW.org_id AND p.id=NEW.payment_id
- AND ctx.tx_id=txid_current() AND ctx.actor_id=NEW.actor_user_id;
+ AND ctx.tx_id=txid_current() AND ctx.actor_id=NEW.actor_user_id
+ AND ctx.role IN ('admin','manager','accountant','owner')
+ ORDER BY ctx.session_id LIMIT 1;
  RETURN NEW;
 END;
 $$;

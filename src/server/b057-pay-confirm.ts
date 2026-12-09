@@ -20,6 +20,7 @@ export type PayConfirmPanel = { state: "unavailable" | "not_found" | "forbidden"
   state: "ready"; id: string; status: PaymentStatus; amountMinor: string; currency: string; paidOn: string;
   last5: string | null; note: string | null; place: string; tenant: string | null;
   proxyOwner?: string;
+  proxyOwnerContactId?: string;
 };
 type Deps = { transaction?: typeof tx };
 /** submitted is the only confirmable state and confirmed the only one that says 已確認繳款. Every other state, including
@@ -59,9 +60,9 @@ export async function brandPayConfirm(session: Session, paymentId: string, deps:
         if (!row) return { state: "not_found" as const };
         const available = (await client.query<{ present: boolean }>(
           "SELECT to_regprocedure('app.b010_f1_panel_owner(uuid,text,uuid)') IS NOT NULL AS present")).rows[0]?.present;
-        const owner = available ? (await client.query<{ owner_name: string }>(
-          "SELECT owner_name FROM app.b010_f1_panel_owner($1,$2,$3)", [admitted.orgId, admitted.environment, paymentId])).rows[0] : undefined;
-        return { state: "ready" as const, ...row, ...(owner ? { proxyOwner: owner.owner_name } : {}), status: (STATUSES.includes(row.status) ? row.status : "other") as PaymentStatus };
+        const owner = available ? (await client.query<{ owner_name: string; owner_contact_id: string }>(
+          "SELECT owner_name,owner_contact_id::text FROM app.b010_f1_panel_owner($1,$2,$3)", [admitted.orgId, admitted.environment, paymentId])).rows[0] : undefined;
+        return { state: "ready" as const, ...row, ...(owner ? { proxyOwner: owner.owner_name, proxyOwnerContactId: owner.owner_contact_id } : {}), status: (STATUSES.includes(row.status) ? row.status : "other") as PaymentStatus };
       });
     }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
   } catch (error) {
