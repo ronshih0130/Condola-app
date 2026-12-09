@@ -1,0 +1,4 @@
+tsx --test --test-concurrency=1
+src/server/b026-closed-job-readonly.integration.test.ts
+src/server/b026-vendor-estimates.integration.test.ts
+src/server/b026-vendor-accounts.integration.test.ts

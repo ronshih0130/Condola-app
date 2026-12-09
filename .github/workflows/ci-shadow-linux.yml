@@ -267,7 +267,7 @@ jobs:
 
       # Shard 1 also carries PR gate, copy:check, proofs, cf:build and test:worker
       # (~15 min), so it gets the smaller 38% slice of the ordered test:rls chain.
-      # scripts/ci-shard-rls.mjs expands the unchanged package.json test:rls
+      # scripts/ci-shard-rls.mjs reads the shared test:rls manifest
       # chain into ordered segments and runs a contiguous slice.
       - name: Run test:rls (shard ${{ matrix.shard }}/2)
         timeout-minutes: 60

@@ -1,0 +1,2 @@
+tsx --test
+src/server/vendor-individual-issuer.integration.test.ts

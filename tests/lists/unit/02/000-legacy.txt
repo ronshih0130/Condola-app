@@ -1,0 +1,11 @@
+tsx --test --test-force-exit
+src/server/unit-qr-signup.test.ts
+src/server/consent-view-guard.test.ts
+src/server/tenant-thread.test.ts
+src/server/staff-email-flow.test.ts
+src/server/owner-billing-profile-rules.test.ts
+src/server/b016-compatibility.test.ts
+src/server/b017-legacy-compat.test.ts
+src/server/b017-custom-role-policy.test.ts
+src/server/b017-entrypoints.test.ts
+src/server/notification-event-templates.test.ts

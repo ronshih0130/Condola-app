@@ -1,3 +1,4 @@
+import { listSuite } from "../../scripts/run-test-lists.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -303,7 +304,7 @@ test("O-RPT / O-STATES: CSS stays v3-scoped, token colors, 44px targets, no fill
   assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgb\(|gradient\(/i);
   assert.match(css, /min-width: 44px; min-height: 44px/);
   assert.match(css, /\.btn:hover \{ background: var\(--c-surface\)/);
-  const first = JSON.parse(source("package.json")).scripts["test:unit"].split("&&")[0];
+  const first = listSuite("unit")[0].files;
   assert.ok(first.includes("src/server/owner-report-v3.test.tsx"));
 });
 

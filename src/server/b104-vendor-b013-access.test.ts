@@ -1,3 +1,4 @@
+import { listSuite } from "../../scripts/run-test-lists.mjs";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -49,8 +50,7 @@ test("B-104 reads preserve scopes, actor fallback, latest-event order and null h
   assert.match(callers, /prior\?\.found !== true/);
   assert.match(callers, /return row\?\.event_kind \?\? "none"/);
   assert.match(read("src/server/vendor-repair.ts"), /return row\?\.version_id \?\? null/);
-  const scripts = JSON.parse(read("package.json")).scripts;
-  assert.ok(scripts["test:unit"].includes("src/server/b104-vendor-b013-access.test.ts"));
-  assert.ok(scripts["test:rls"].split(" && ").includes(
+  assert.ok(listSuite("unit").flatMap(batch => batch.files).includes("src/server/b104-vendor-b013-access.test.ts"));
+  assert.ok(listSuite("rls").map(({ prefix, files }) => [...prefix, ...files].join(" ")).includes(
     "tsx --test --test-concurrency=1 src/server/b104-vendor-b013-access.integration.test.ts"));
 });

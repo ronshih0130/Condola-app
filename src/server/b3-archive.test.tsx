@@ -1,3 +1,4 @@
+import { listSuite } from "../../scripts/run-test-lists.mjs";
 import React from 'react';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -121,7 +122,7 @@ test('shared controller sends exact preconditions/reason/request ID, retains unc
 test('v3 has no new write path and test registration has a separate integration segment',()=>{
  const originalCommand=source('src/server/record-archive.ts').split('export async function archiveCommand')[1];assert.equal(createHash('sha256').update('export async function archiveCommand'+originalCommand).digest('hex'),'e5c499d966f91edde722fc38b961c82b1c41eb79f7ab32cbdfb6f92d9ceb946f'); // re-pinned for app #175: admin-only restore (hub OQ-070)
  const s=source(controlsPath);assert.match(s,/useArchiveController/);assert.doesNotMatch(s,/fetch\(|UPDATE |INSERT |DELETE /);
- const scripts=JSON.parse(source('package.json')).scripts;assert.ok(scripts['test:unit'].split('&&')[0].includes('src/server/b3-archive.test.tsx'));assert.ok(scripts['test:rls'].split('&&').some((segment:string)=>segment.trim()==='tsx --test --test-concurrency=1 src/server/b3-archive.integration.test.ts'));
+ assert.ok(listSuite('unit')[0].files.includes('src/server/b3-archive.test.tsx'));assert.ok(listSuite('rls').some(({prefix, files})=>[...prefix,...files].join(' ')==='tsx --test --test-concurrency=1 src/server/b3-archive.integration.test.ts'));
 });
 
 test('actual dialog and restore buttons dispatch the intended existing-controller command',()=>{
