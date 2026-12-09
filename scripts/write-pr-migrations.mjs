@@ -17,6 +17,7 @@ const added = {
   "supabase/migrations/20261224090000_b137_line_recipient.sql": {
     addOnly: false,
     reason: "B-137 P0 option A (Ron 2.a, hub #383): new private RLS recipient table, service-only scoped gateways and purge triggers on existing link, identity, contact, vendor account, membership and owner tables. No legacy read or backfill, no flag change or outbound activation.",
+  },
   "supabase/migrations/20261226090000_mgt169_reject_v2.sql": {
     addOnly: false,
     reason: "MGT-169 / TEN-53-AC7, CoS 2026-12-09: narrow authenticated quiet-rejection result emitter (existing source metadata, same transaction/actor/org/lease requirement) and B-037 discovery/claim exclude the in-app-only marker. No table, data, flag activation or outbound change; current non-quiet gateway untouched.",
