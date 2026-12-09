@@ -390,6 +390,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261221090000_oq116_b009_integrity.sql", // OQ-116 authority before transition; B-009 request-pair CHECK (CoS 12/08 tier 2)
     "20261223090000_b010_f1_panel.sql", // Spec-Change: MGT-120-AC9…AC11 / Round 45 (hub 70bb7a3f); B-010-F1
     "20261224090000_b137_line_recipient.sql", // Spec-Change: B-137 P0 option A (Ron 2.a, hub #383)
+    "20261226090000_mgt169_reject_v2.sql", // Spec-Change: DECISIONS 2026-12-09 (#507), MGT-169 AC1–AC4 / TEN-53-AC7
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);
