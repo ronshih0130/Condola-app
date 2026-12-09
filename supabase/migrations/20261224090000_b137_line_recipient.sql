@@ -77,12 +77,18 @@ CREATE FUNCTION app.b137_recipient_save(p_org uuid,p_channel uuid,p_contact uuid
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' SET log_parameter_max_length_on_error='0' AS $$
 DECLARE ident app.b033_line_identities%ROWTYPE; link record; n integer:=0;
 BEGIN
- -- Serialize with channel selection changes and membership inserts/deletes,
- -- including the absence of a membership row. Contention skips capture.
- LOCK TABLE public.line_channels,public.org_members IN SHARE MODE NOWAIT;
- IF p_recipient IS NULL OR p_recipient !~ '^U[0-9a-f]{32}$'
+ IF p_org IS NULL OR p_channel IS NULL OR p_provider IS NULL
+ OR p_recipient IS NULL OR p_recipient !~ '^U[0-9a-f]{32}$'
  OR p_hash IS NULL OR p_hash !~ '^[0-9a-f]{64}$'
- OR app.b033_selected_channel(p_org) IS DISTINCT FROM p_channel
+ THEN RETURN 0; END IF;
+ -- Serialize channel edits and membership inserts/deletes, including the
+ -- absence of a membership row. Contention skips capture.
+ LOCK TABLE public.line_channels,public.org_members IN SHARE MODE NOWAIT;
+ -- Serialize with the organization's selection UPDATE itself, independently
+ -- of the locks currently taken inside the B033 selector.
+ PERFORM 1 FROM public.organizations WHERE id=p_org FOR SHARE NOWAIT;
+ IF NOT FOUND THEN RETURN 0; END IF;
+ IF app.b033_selected_channel(p_org) IS DISTINCT FROM p_channel
  OR NOT app.b137_channel_active(p_org,p_channel)
  OR NOT EXISTS(SELECT 1 FROM public.line_channels WHERE id=p_channel AND line_provider_id=p_provider)
  THEN RETURN 0; END IF;
@@ -201,7 +207,12 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
  IF NEW.line_channel_id IS NOT DISTINCT FROM OLD.line_channel_id THEN RETURN NEW; END IF;
  -- Serialize selection changes with channel edits, including activation of
- -- an assigned channel that was previously inactive.
+ -- an assigned channel that was previously inactive. Ops transactions that
+ -- both edit channels and repoint orgs can deadlock upgrading their table
+ -- locks here. A stronger lock at this point cannot prevent that upgrade
+ -- cycle. Serialize combined channel/repoint ops with other channel and
+ -- selection admin work before any DML; keep this wait blocking
+ -- rather than rejecting legitimate standalone admin updates on contention.
  LOCK TABLE public.line_channels IN SHARE MODE;
  DELETE FROM app.b137_line_recipients r USING public.line_account_links l
  WHERE r.link_id=l.id AND l.org_id=NEW.id

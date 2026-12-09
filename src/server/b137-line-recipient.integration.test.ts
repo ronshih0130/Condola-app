@@ -304,6 +304,16 @@ test("B137 recipient gateway has non-aborting capture and null-safe retention pr
   assert.equal(memberTable.private, true, "B137 exclusion state is private");
 });
 
+test("B137 capture validates inputs and locks the organization before selecting a channel", async () => {
+  const body: string = (await db.query(
+    "SELECT prosrc FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname='b137_recipient_save'",
+  )).rows[0].prosrc;
+  assert.match(body, /LOCK TABLE public\.line_channels,public\.org_members IN SHARE MODE NOWAIT;\s*(?:--[^\n]*\n\s*)*PERFORM 1 FROM public\.organizations WHERE id=p_org FOR SHARE NOWAIT;[\s\S]*?app\.b033_selected_channel\(p_org\)/,
+    "B137 org selection change serializes with capture");
+  assert.match(body, /IF p_org IS NULL[\s\S]*?p_recipient !~[^\n]*\s+OR p_hash IS NULL OR p_hash !~[^\n]*\s+THEN RETURN 0; END IF;\s*(?:--[^\n]*\n\s*)*LOCK TABLE public\.line_channels,public\.org_members IN SHARE MODE NOWAIT;/,
+    "B137 pure input validation precedes capture table locks");
+});
+
 test("B137 missing and legacy-only rows always resolve null; OFF performs zero sends", async () => {
   assert.equal((await resolver(target())) === null, true, "B137 ON missing row resolves null");
   assert.equal((await createLineRecipientResolver({}, resolveSecret)(target())) === null, true, "B137 OFF missing row resolves null");
