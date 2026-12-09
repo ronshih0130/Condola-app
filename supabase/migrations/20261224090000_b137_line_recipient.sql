@@ -83,7 +83,7 @@ BEGIN
  THEN RETURN 0; END IF;
  -- Serialize channel edits and membership inserts/deletes, including the
  -- absence of a membership row. Contention skips capture.
- LOCK TABLE public.line_channels,public.org_members IN SHARE MODE NOWAIT;
+ PERFORM app.lock_tables_nowait_retry(ARRAY['public.line_channels','public.org_members']::regclass[], 'SHARE');
  -- Serialize with the organization's selection UPDATE itself, independently
  -- of the locks currently taken inside the B033 selector.
  PERFORM 1 FROM public.organizations WHERE id=p_org FOR SHARE NOWAIT;
