@@ -14,7 +14,7 @@ import { leasesListSql, type LeaseListRow } from "./b3-leases";
 import { LEASE_GAP_IDS_SQL } from "./b3-lease-panel";
 import { ROOM_INVITE_STATE_SQL, roomInviteEnabledForOrg, type RoomInviteRow } from "./room-invite";
 import { roomInviteEnabledOn } from "./portal-tenant-gate";
-import { LIVE_CONTACT_INVITE_SQL, TENANT_ROOM_ASSOCIATION_SQL } from "./invite-card";
+import { LIVE_CONTACT_INVITE_SQL, tenantHistoryPartySql, tenantRoomAssociationSql } from "./invite-card";
 import { rejectedSigningDeliverySql } from "./esign/create-signing-state";
 import { esignAvailableFor, requireEsignOrganization, EsignUnavailable } from "./esign/access";
 import { renewalLane } from "./b071-renewal-lane";
@@ -161,6 +161,8 @@ function projectLease(f:LeaseFact,o:Options):ListRow {
 
 export function tenantFactsSql(o:Options) {
   // Reuse the admitted directory/legacy population and lease place history.
+  // The shared tenantRoomAssociationSql filters by the latest scoped move-out
+  // before this lateral can override history (including the failed predicate).
   // Room-invite OFF retains the existing R2-TEN LINE-link fact; never read auth.users
   // or broaden grants to obtain a password-readiness projection.
   const base=TENANTS_LIST_SQL.replace("f.id::text,f.name,f.place,f.phone,","f.id::text,f.name,f.place,f.places,f.legal_name,f.phone,")
@@ -179,12 +181,12 @@ export function tenantFactsSql(o:Options) {
       FROM lease_parties lp JOIN leases l ON l.org_id=lp.org_id AND l.id=lp.lease_id
       JOIN properties p ON p.org_id=l.org_id AND p.id=l.property_id JOIN units u ON u.org_id=l.org_id AND u.id=l.unit_id
       LEFT JOIN rooms r ON r.org_id=l.org_id AND r.id=l.target_room_id
-      WHERE lp.org_id=$1 AND lp.contact_id=br.id::uuid AND (lp.role='primary' OR (${o.directory} AND lp.role='co_tenant'))
+      WHERE lp.org_id=$1 AND lp.contact_id=br.id::uuid AND ${tenantHistoryPartySql(o.directory)}
       AND l.status IN ('active','pending_signature','ended','terminated')
       ORDER BY CASE l.status WHEN 'active' THEN 0 WHEN 'pending_signature' THEN 1 ELSE 2 END,l.start_date DESC,l.id LIMIT 1
     ) history ON true
     ${o.manage?`LEFT JOIN LATERAL (${pending("br.id::uuid")}) i ON true`:""}
-    ${o.invites?`LEFT JOIN LATERAL (${TENANT_ROOM_ASSOCIATION_SQL.replaceAll("$2","br.id::uuid")}) association ON history.status IS NULL OR history.status IN ('ended','terminated')`:""}
+    ${o.invites?`LEFT JOIN LATERAL (${tenantRoomAssociationSql(o.directory).replaceAll("$2","br.id::uuid")}) association ON history.status IS NULL OR history.status IN ('ended','terminated')`:""}
     ORDER BY br.name,br.id`;
 }
 type TenantFact={id:string;name:string;place:string|null;places:string|null;legal_name:string|null;phone:string|null;leaseStatus:string|null;leasePlace:string|null;joined:boolean;invited:boolean;failed:boolean};
