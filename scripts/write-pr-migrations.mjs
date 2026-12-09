@@ -14,7 +14,11 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
-  "supabase/migrations/20261225090000_mgt176_payee_s1.sql": {
+  "supabase/migrations/20261226090000_mgt169_reject_v2.sql": {
+    addOnly: false,
+    reason: "MGT-169 / TEN-53-AC7, CoS 2026-12-09: narrow authenticated quiet-rejection result emitter (existing source metadata, same transaction/actor/org/lease requirement) and B-037 discovery/claim exclude the in-app-only marker. No table, data, flag activation or outbound change; current non-quiet gateway untouched.",
+  },
+  "supabase/migrations/20261227090000_mgt176_payee_s1.sql": {
     addOnly: false,
     reason: "MGT-176 Round 46: private immutable selection history and current lease account changes, default-OFF org flag, lease inheritance, service-only gateway and private immutable confirmed-payment attribution with B-010/B-014 readers; current-account lookup for awaiting payments. No activation or outbound.",
   },

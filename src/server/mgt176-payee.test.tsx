@@ -18,7 +18,7 @@ import {TenantPayV3} from "../components/v3/tenant/pay";
 import type {TenantPayView} from "./b090-tenant-pay";
 
 const read=(p:string)=>readFileSync(p,"utf8");
-const sql=()=>read("supabase/migrations/20261225090000_mgt176_payee_s1.sql");
+const sql=()=>read("supabase/migrations/20261227090000_mgt176_payee_s1.sql");
 const router={push(){},replace(){},refresh(){},back(){},forward(){},prefetch:async()=>{}} as never;
 const render=(node:React.ReactNode)=>renderToStaticMarkup(<AppRouterContext.Provider value={router}>{node}</AppRouterContext.Provider>);
 const user=(kind:Session["kind"],role:Session["role"]):Session=>({kind,role,locale:"zh-TW"} as Session);

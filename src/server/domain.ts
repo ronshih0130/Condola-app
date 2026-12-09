@@ -46,7 +46,7 @@ import { STATEMENT_EXPENSE_SQL } from "./expenses";
 import { calculateStatement } from "./statement-calculation";
 import { ensureThread, issueMoveInInvoice, validateFirstPeriodSource, type FirstPeriodLeaseSource } from "./move-in-invoice";
 import { billingPreviewsEnabled } from "./billing-preview-rules";
-import { authorizeOwnerPaymentConfirm, emitPaymentResult, lockOwnerPaymentResultContext, lockPaymentResultContext, ownerElevated } from "./payment-result-events";
+import { authorizeOwnerPaymentConfirm, emitPaymentResult, emitQuietPaymentRejection, lockOwnerPaymentResultContext, lockPaymentResultContext, ownerElevated } from "./payment-result-events";
 import { decideConfirmation } from "./b010-proxy-confirm-rules";
 import { beginPaymentCenter, finalizePaymentCenter, producePaymentResultEvent } from "./payment-center-events";
 import { syncVacantOwnerExpense } from "./utility-expense";
@@ -2328,17 +2328,15 @@ export async function confirmPayment(session: Session, paymentId: string, option
 
 /**
  * options.quiet (MGT-169, the 3.0 「確認不通過」 only; P56): the rejection changes the payment and queues nothing to send. It
- * never calls the B-028 notification-event producer (this writer's only path to an outbound queue), whatever
+ * never calls the B-028 notification-event producer, whatever
  * notification_center_v2 or notification_events_v2 say, and it caps the reason at 500 characters. Without options.bell
  * it also never opens the B-028 center ticket. options.bell (MGT-169 J3 bell, TEN-53-AC7; Ron 2026-11-30 「B」) opens
  * that ticket as well, so a notification_center_v2 organization also gets the payer's in-app bell row
  * (app.b017_occurrences → app.b028_center_events → app.b028_center_recipients, read only by the bell readers); no
  * delivery, push or email table is written (mgt169-bell.integration.test.ts). Under payment_results_v2 the database
- * requires a B-010 result source event for every rejection, so a quiet rejection is refused there
- * (errors.paymentResultsActive). The caller (rejectReport) checks that flag before this writer runs; this check is the
- * backstop for a flag turned on in between, and it runs after lockPaymentResultContext has inserted its
- * app.b010_payment_contexts row, which the transaction's rollback removes. Every other caller omits the option and
- * keeps today's behaviour.
+ * requires a B-010 result source event for every rejection. The quiet emitter marks that source in-app-only
+ * in the same transaction; B-037 ignores it in both discovery and claim. Every other caller omits the option
+ * and keeps today's behaviour.
  */
 export async function rejectPayment(session: Session, paymentId: string, reason: string, options: { quiet?: boolean; bell?: boolean } = {}) {
   session = await guardEffectiveSession(session, "pay.record");
@@ -2353,7 +2351,6 @@ export async function rejectPayment(session: Session, paymentId: string, reason:
     const initial=await maybe<{lease_id:string}>(client,`SELECT lease_id::text FROM payments WHERE id=$1 AND org_id=$2`,[paymentId,session.orgId]);
     if (!initial) throw new FlowError("errors.paymentState");
     const enabled=await lockPaymentResultContext(client,session,initial.lease_id);
-    if (options.quiet && enabled) throw new FlowError("errors.paymentResultsActive");
     // Quiet: hold the payment row before reading its month row, so the row read and the rejection see the same state.
     if (options.quiet) await client.query(`SELECT 1 FROM payments WHERE id=$1 AND org_id=$2 FOR UPDATE`,[paymentId,session.orgId]);
     const center=options.quiet && !options.bell ? null : await beginPaymentCenter(client,session,{leaseId:initial.lease_id,paymentId:paymentId,action:"reject"});
@@ -2372,7 +2369,7 @@ export async function rejectPayment(session: Session, paymentId: string, reason:
       const now=await maybe<{status:string}>(client,`SELECT status::text FROM payments WHERE id=$1 AND org_id=$2`,[paymentId,session.orgId]);
       throw new FlowError(tenantChanged(now?.status) ? "errors.paymentChangedByTenant" : "errors.paymentState");
     }
-    const source=enabled ? await emitPaymentResult(client,paymentId,"payment_rejected") : null;
+    const source=enabled ? (options.quiet ? await emitQuietPaymentRejection(client,session.orgId,paymentId) : await emitPaymentResult(client,paymentId,"payment_rejected")) : null;
     await finalizePaymentCenter(client,center,source);
     if (!options.quiet) await producePaymentResultEvent(client,session,paymentId);
   }), requireOrgScope(session)));

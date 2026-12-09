@@ -82,8 +82,9 @@ test('S3ALINE-AUTH-5 hosted migration preserves ownership and grants',()=>{
 });
 
 const LEGACY_ROLE_SQL:Record<string,string> = {
-  // MGT-176: disposable DB access and denial fixtures only.
-  "src/server/mgt176-payee.integration.test.ts": "106c289015700f033a0131f0d2912d450e14e6d85f668e34f8e9855d967809e9",
+  // MGT-176: disposable DB access and denial fixtures only. Spec-Change (CoS 12/09): adds one SET LOCAL ROLE
+  // authenticated before the SECURITY DEFINER attribution probe, which must still fail to change the permanent log.
+  "src/server/mgt176-payee.integration.test.ts": "3e4d46af1086f82c5b76a1669f482b888ca33a7642176c87ce62e61846d79a4a",
   // Spec-Change: MGT-172 — exact anon admission and existing round 7 disposable elapsed-deadline fixture.
   "src/server/mgt172-room-invite.integration.test.ts": "d7bd8bbe27be7e83001c5e4c54637337a2b0482208ac8538bedcd8915f933fc0",
   // J3.2 C (MGT-169-AC6 amended, Gemini r1A A3): exact transaction-local role statements around the private decision hook.
