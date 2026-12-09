@@ -38,7 +38,7 @@ test("J3 bell: the 3.0 不通過 asks the quiet writer for the bell by default; 
   assert.deepEqual(calls.at(-1)?.slice(1), [id(7), "原因", { quiet: true, bell: true }], "the bell is always the quiet writer, never the legacy one");
   assert.deepEqual(await rejectReport(manager, { paymentId: id(7), reason: "原因" }, { available: yes, reject: reject as never, bell: false }), { ok: true });
   assert.deepEqual(calls.at(-1)?.slice(1), [id(7), "原因", { quiet: true, bell: false }]);
-  // payment_results_v2 ON (or a failed lookup): refused before the writer, bell or not.
+  // A failed availability lookup: refused before the writer, bell or not.
   const before = calls.length;
   assert.deepEqual(await rejectReport(manager, { paymentId: id(7), reason: "原因" }, { available: async () => false, reject: reject as never }), { ok: false, reason: "failed" });
   assert.equal(calls.length, before);
