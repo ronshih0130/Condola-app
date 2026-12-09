@@ -70,6 +70,7 @@ export function TenantOverviewView({ data, id }: { data: TenantOverview; id: str
   const activeLead = tenantOneLead({ state: "ready", id: data.id, name: data.name, canViewContact: false, mobileRequired: false, leases }, "zh-TW");
   const name = displaySampleName(data.name);
   const current = currentTenantLease(leases);
+  const hasCurrent = leases.some(item => item.status === "active" || item.status === "pending_signature");
   const former = formerTenantLease(leases);
   const invite = currentRoomAssociation(data.invite, former);
   const notJoined = !!invite && invite.data.state !== "joined";
@@ -101,9 +102,10 @@ export function TenantOverviewView({ data, id }: { data: TenantOverview; id: str
         {data.contact.phoneHistory && <Action href={phoneHistoryHref(data.id)}>{phoneHistoryCopy("zh-TW").entry}</Action>}
       </OverviewCard>}</>}>
       {lease && <OverviewCard section="lease" action={leases.length === 1 ? <Action href={`/m/leases/${leases[0].id}`}>{c.leaseLink}</Action> : undefined}>
-        {lease.state === "unavailable" ? <SectionError id={id} /> : leases.length === 0 ? <><p>{c.emptyLease}</p>
-          {(room?.targetId || data.canCreateLease) && <Action outline href={room?.targetId ? `/m/leases/new?roomId=${encodeURIComponent(room.targetId)}&tenantId=${encodeURIComponent(data.id)}` : `/m/leases/new?tenantId=${encodeURIComponent(data.id)}`}>{t("s_f426ede")}</Action>}</> :
-          <ul>{leases.map(item => {
+        {lease.state === "unavailable" ? <SectionError id={id} /> : <>
+          {leases.length === 0 && <p>{c.emptyLease}</p>}
+          {!hasCurrent && (room?.targetId || data.canCreateLease) && <Action outline href={room?.targetId ? `/m/leases/new?roomId=${encodeURIComponent(room.targetId)}&tenantId=${encodeURIComponent(data.id)}` : `/m/leases/new?tenantId=${encodeURIComponent(data.id)}`}>{t("s_f426ede")}</Action>}
+          {leases.length > 0 && <ul>{leases.map(item => {
             const amount = moneyLabel(item.rentMinor, item.currency, "zh-TW");
             return <li key={item.id}>
               <div className="v3-overview-row"><span>{displaySampleName(item.place)}</span>
@@ -116,6 +118,7 @@ export function TenantOverviewView({ data, id }: { data: TenantOverview; id: str
               </div>
             </li>;
           })}</ul>}
+        </>}
       </OverviewCard>}
       {payments && <OverviewCard section="payments" action={<Action href="/m/payments">{c.paymentLink}</Action>}>
         {payments.state === "unavailable" ? <SectionError id={id} /> : payments.months.length === 0 ? <p>{c.emptyPayments}</p> :

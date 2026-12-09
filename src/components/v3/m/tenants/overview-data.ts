@@ -29,5 +29,5 @@ export async function readTenantPageOverview(session: Session, data:TenantOvervi
   const urgency=mostUrgent(rows,candidates);
   const base={...data};
   delete base.invite; delete base.urgency; delete base.canCreateLease;
-  return {...base,...(manage && leases.length===0 ? {canCreateLease:true as const}:{}),...(invite?{invite}:{}),...(urgency?{urgency}:{})};
+  return {...base,...(manage && live.length===0 ? {canCreateLease:true as const}:{}),...(invite?{invite}:{}),...(urgency?{urgency}:{})};
 }
