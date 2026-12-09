@@ -18,9 +18,7 @@ export type LegacyPropertyControls = {
   detail: NonNullable<Awaited<ReturnType<typeof propertyDetail>>>;
 } & Pick<typeof actions, "actionSetMeter" | "actionPhoneVisibility">;
 
-// Interim controls retain the OFF page's labels, conditions and action payloads.
-// In particular, its new-lease link checks archive state only; the destination
-// continues to enforce leases.edit, including for accountants.
+// The room-invite-OFF presentation retains its original controls.
 export function PropertyLegacyControls({ session, detail, actionSetMeter, actionPhoneVisibility, archiveEntry }: LegacyPropertyControls) {
   const t = makeT(session.locale);
   const id = detail.property.id;
@@ -61,6 +59,14 @@ export function PropertyLegacyControls({ session, detail, actionSetMeter, action
         <p style={{ marginTop: 8 }}><Link href={`/m/tickets?property=${id}`}>{t("i_repair_open")}</Link></p>
       </div>
     </section>
+    {PropertyLegacyForms({session,detail,actionSetMeter,actionPhoneVisibility})}
+  </>;
+}
+
+/** MGT-173: keep interim functions until their equivalent homes exist. */
+export function PropertyLegacyForms({session,detail,actionSetMeter,actionPhoneVisibility}:LegacyPropertyControls) {
+  const t=makeT(session.locale), id=detail.property.id, archived=detail.property.archiveState==="archived";
+  return (
     <div className="v3-property-card v3-property-legacy v3-property-legacy-forms">
       <div data-testid="shared-meter">
         <h3>{t("s_66a6e8b")}</h3>
@@ -93,5 +99,5 @@ export function PropertyLegacyControls({ session, detail, actionSetMeter, action
         </form>
       ) : null}
     </div>
-  </>;
+  );
 }

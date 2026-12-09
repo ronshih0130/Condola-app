@@ -1,3 +1,5 @@
+import { Mgt175List } from "../lists/list";
+import type { ListData } from "../../../../server/mgt175-lists";
 import { ManagerStatusTag } from "../status-tag";
 import React from "react";
 import Link from "next/link";
@@ -45,7 +47,7 @@ export function leasePanelHref(input: LeasesInput, id: string) {
   return `/m/leases?${p}`;
 }
 export function LeasesView({ data, locale, params, canCreate = false, ops = false, gaps = null, panel = null }: {
-  data: LeasesResult | { state: "forbidden" }; locale: Locale; params: LeasesInput; canCreate?: boolean;
+  data: LeasesResult | {state:"mgt175";list:ListData} | { state: "forbidden" }; locale: Locale; params: LeasesInput; canCreate?: boolean;
   /** B-057 (daily_ops_panel ON): MGT-112-AC6 as approved, 「清除搜尋」 is the solid button (Round 10 Q16). */
   ops?: boolean;
   /** B-057 S3 (daily_ops_panel ON): the lead's k and the listed leases with 待補資料 (null: not shown). */
@@ -53,6 +55,7 @@ export function LeasesView({ data, locale, params, canCreate = false, ops = fals
   /** B-057 S3: the open R3-PANEL drawer, rendered after the list. */
   panel?: React.ReactNode;
 }) {
+  if(data.state==="mgt175") return <Mgt175List kind="leases" data={data.list} locale={locale} params={params} canCreate={canCreate} panel={panel}/>;
   const c = leasesCopy(locale), t = makeT(locale);
   const title = <h1 className="sr-only">{t("i_nav_leases")}</h1>;
   // R3-LIST's own 403 (each package keeps its own): no button.

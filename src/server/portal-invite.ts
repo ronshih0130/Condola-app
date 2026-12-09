@@ -340,7 +340,7 @@ export function pendingPortalInviteConflict(pending: PendingInviteScope, input: 
 
 export async function issuePortalInvite(
   session: Session,
-  input: { kind: "owner" | "tenant"; contactId: string; pageId: string; leaseId?: string; targetId?: string; roomContact?: {name:string;phone:string;email:string}; rotate?: boolean; signing?: boolean },
+  input: { kind: "owner" | "tenant"; contactId: string; pageId: string; leaseId?: string; targetId?: string; roomContact?: {name:string;phone:string;email:string}; rotate?: boolean; signing?: boolean; tenantPage?: boolean },
   requestOrigin: string,
 ) {
   session = await guardEffectiveSession(session, "leases.edit");
@@ -433,6 +433,10 @@ export async function issuePortalInvite(
             () => withServiceRole(client, () => lockPortalCotenantFlagOn(client, session.orgId), "authenticated")))
             throw new FlowError("errors.portalMismatch");
         }
+        if (input.tenantPage && target && !await maybe(client,`SELECT 1 FROM invitations
+          WHERE org_id=$1 AND contact_id=$2 AND kind='tenant' AND lease_id IS NULL
+            AND (target_room_id=$3 OR target_unit_id=$3) LIMIT 1`,[session.orgId,contact.id,target.id]))
+          throw new FlowError("errors.portalMismatch");
         const login = contact.user_id ? await readLogin(client, contact.user_id) : null;
         const contactEmail = inviteStoredEmail(contact.email);
         const loginEmail = login?.email && !mintedLoginEmail(login.email) ? login.email : null;
@@ -440,8 +444,9 @@ export async function issuePortalInvite(
         // A ready login with no live invite has already accepted. A pending invite,
         // including one stored before the secret table existed, can still be copied.
         if (login?.ready && !pending) return { activated: true as const, contactId: contact.id };
-        // AC5: before hand-over, an unrelated lease/owner card cannot rotate a room invitation.
-        if (pending && pendingPortalInviteConflict(pending, {kind:input.kind,leaseId:input.leaseId,targetId:target?.id,rotate:input.rotate}))
+        // AC5: tenant-page rotation must still match the pending scope. Passing false
+        // disables the legacy rotate bypass; input.rotate still controls same-target rotation.
+        if (pending && pendingPortalInviteConflict(pending, {kind:input.kind,leaseId:input.leaseId,targetId:target?.id,rotate:input.tenantPage ? false : input.rotate}))
           throw new FlowError("errors.portalRenew");
         if (!input.rotate && pending) {
           const token = await readPortalToken(client, pending.id);
@@ -491,7 +496,8 @@ export async function issuePortalInvite(
         );
         await savePortalInviteSecret(client, row.id, token);
         const notification: { eventId: string | null } = { eventId: null };
-        if (!input.signing) await produceNotificationEvent(client, session.orgId, "invitation", row.id).then(eventId => {
+        // R42 copy/regenerate of a room link is link-only; initial room invitation and lease issuance retain their existing behavior.
+        if (!input.signing && !(roomTarget && input.tenantPage)) await produceNotificationEvent(client, session.orgId, "invitation", row.id).then(eventId => {
           notification.eventId = eventId;
         });
         return {

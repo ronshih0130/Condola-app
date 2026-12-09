@@ -3028,7 +3028,7 @@ test("MGT-172 Today room-invite OFF and failed flag probe precede guard and busi
     const calls: string[] = [];
     const {roomInviteEnabledForOrg} = compile(read("src/server/room-invite.ts"), name => {
       if (name === "./db") return {query: async () => { calls.push("flag"); if (failed) throw new Error("fixture lookup failure"); return {rows:[{enabled:false}]}; }};
-      if (name === "./portal-tenant-gate") return {roomInviteFlagSql: () => "false"};
+      if (name === "./portal-tenant-gate") return {roomInviteFlagSql: () => "false", roomInviteTargetSql: () => "false"};
       return {};
     }) as typeof import("./room-invite");
     const reader = compile(read("src/server/esign/create-signing-state.ts"), name => {
@@ -3156,7 +3156,7 @@ test("MGT-172 UI actions are 404 with room invite OFF",async()=>{
     const calls:string[]=[];
     const {roomInviteEnabledForOrg}=compile(read("src/server/room-invite.ts"),name=>{
       if(name==="./db")return {query:async()=>{calls.push("flag");if(failed)throw new Error("flag unavailable");return {rows:[{enabled:false}]};}};
-      if(name==="./portal-tenant-gate")return {roomInviteFlagSql:()=>"false"};
+      if(name==="./portal-tenant-gate")return {roomInviteFlagSql:()=>"false",roomInviteTargetSql:()=>"false"};
       return {};
     }) as typeof import("./room-invite");
     const mod=compile(read("src/server/mgt172-actions.ts"), name=>{

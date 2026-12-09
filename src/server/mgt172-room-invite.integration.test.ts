@@ -9,7 +9,8 @@ import { setup, staff, line, web, facts } from "./b005-s2b-test-fixture";
 import { query, tx, withClient, svc } from "./db";
 import { ORG_ID,ORG2_ID,USERS } from "./ids";
 import { issuePortalInvite,hashInviteToken,readPortalTokenForSigning } from "./portal-invite";
-import { leaseInviteCardsV3 } from "./invite-card";
+import { leaseInviteCardsV3, tenantPageInviteV3 } from "./invite-card";
+import { tenantOverview } from "./b3-tenant-one";
 import { readRoomInviteState } from "./room-invite";
 import { createLease,type LeaseInput } from "./domain";
 import { createLeaseFromForm } from "./lease-form";
@@ -338,6 +339,166 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
       assert.equal((await query("SELECT count(*)::int AS n FROM notifications WHERE org_id=$1 AND lease_id=$2 AND event_type='lease_to_sign'",[ORG_ID,made.leaseId])).rows[0].n,1);
       assert.equal(attempts,before);
     });
+    await t.test("MGT-174 pre-lease card uses same room invitation before and after handover",async()=>{
+      const space=await target(true),c=await contact(),issued=await issue(space.id,c.id);
+      const before=await tenantPageInviteV3(staff,c.id);
+      assert.equal(before?.targetId,space.id);
+      assert.ok(before?.data.state==="pending");
+      assert.equal(before.data.inviteId,issued.id);
+      assert.equal(before.data.resend,null,"existing resend claim requires a lease party");
+      const copied=await issuePortalInvite(staff,{kind:"tenant",contactId:c.id,pageId:space.id,targetId:space.id,tenantPage:true},origin);
+      assert.equal(copied.activated,false);
+      assert.equal((await invitation(c.id)).id,issued.id,"tenant-page copy reuses the room invitation");
+      const made=await createLease(staff,{...await input(space.id,c.id),signing:undefined});
+      const after=await tenantPageInviteV3(staff,c.id,made.leaseId);
+      assert.deepEqual(after?.data,(await leaseInviteCardsV3(staff,made.leaseId))?.find(card=>card.contactId===c.id)?.data);
+      assert.ok(after?.data.state==="pending" && after.data.inviteId===issued.id);
+      assert.equal((await query("SELECT count(*)::int AS n FROM invitations WHERE org_id=$1 AND contact_id=$2",[ORG_ID,c.id])).rows[0].n,1);
+      assert.equal(await tenantPageInviteV3({...staff,role:"accountant"},c.id,made.leaseId),null);
+    });
+    await t.test("MGT-174 expired/replaced room invitation retains room association and uses AC3",async()=>{
+      const space=await target(true),c=await contact(),issued=await issue(space.id,c.id);
+      await query("UPDATE invitations SET status='revoked' WHERE org_id=$1 AND id=$2",[ORG_ID,issued.id]);
+      const card=await tenantPageInviteV3(staff,c.id);
+      assert.equal(card?.targetId,space.id);
+      assert.deepEqual(card?.data,{state:"none"});
+    });
+    await t.test("MGT-174 A1/B2 former lease history is not a new room association",async()=>{
+      const space=await target(true),c=await contact(),old=await issue(space.id,c.id);
+      await query("UPDATE invitations SET status='revoked',created_at=now()-interval '10 days' WHERE org_id=$1 AND id=$2",[ORG_ID,old.id]);
+      const l=(await query<{id:string}>(`INSERT INTO leases(org_id,property_id,unit_id,target_room_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
+        VALUES($1,$2,$3,$4,'ended','imported',current_date-90,current_date-3,'TWD',900000) RETURNING id`,[ORG_ID,space.property,space.unit,space.id])).rows[0].id;
+      await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')",[ORG_ID,l,c.id]);
+      assert.equal(await tenantPageInviteV3(staff,c.id),null);
+      const former=await tenantOverview(staff,c.id,{enabled:async()=>true,page174:true});
+      assert.equal(former.state,"ready");
+      if(former.state!=="ready" || former.lease?.state!=="ready") assert.fail();
+      assert.equal(former.lease.leases[0].status,"ended");
+      assert.equal(former.invite,undefined);assert.equal(former.urgency,undefined);
+      const next=await issue(space.id,c.id);
+      assert.equal((await tenantPageInviteV3(staff,c.id))?.targetId,space.id);
+      assert.ok((await tenantPageInviteV3(staff,c.id))?.data.state==="pending");
+      await query("UPDATE invitations SET status='revoked' WHERE id=$1",[next.id]);
+      // A new invitation before the most recent move-out is history, even if
+      // it is newer than the contractual end date.
+      await query("UPDATE invitations SET created_at=now()-interval '2 days' WHERE id=$1",[next.id]);
+      await query("UPDATE leases SET moved_out_on=current_date-1 WHERE id=$1",[l]);
+      assert.equal(await tenantPageInviteV3(staff,c.id),null);
+    });
+    await t.test("MGT-174 A1: QR and binding history cannot revive a former tenant",async()=>{
+      const space=await target(),other=await target(),c=await contact(),i=await issue(other.id,c.id);
+      assert.equal((await web({token:i.token,id:i.id,contact:c.id,lease:"",email:c.email!,kind:"tenant"})).ok,true);
+      await addQrApplicant(space.unit,c.id,c.email!);
+      await query("UPDATE app.b005_unit_qr_applicants SET created_at=now()-interval '10 days' WHERE org_id=$1 AND contact_id=$2",[ORG_ID,c.id]);
+      const user=(await query("SELECT user_id FROM contacts WHERE org_id=$1 AND id=$2",[ORG_ID,c.id])).rows[0].user_id;
+      const l=(await query<{id:string}>(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,terminated_on,currency,rent_amount_minor)
+        VALUES($1,$2,$3,$3,'terminated','imported',current_date-90,current_date+30,current_date-2,'TWD',900000) RETURNING id`,[ORG_ID,space.property,space.unit])).rows[0].id;
+      await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')",[ORG_ID,l,c.id]);
+      await query("UPDATE invitations SET created_at=now()-interval '10 days' WHERE id=$1",[i.id]);
+      await query(`INSERT INTO app.unit_bindings(org_id,unit_id,contact_id,user_id,line_identity_hash,status,bound_at)
+        VALUES($1,$2,$3,$4,$5,'pending',now()-interval '10 days')`,[ORG_ID,space.unit,c.id,user,hashInviteToken(randomUUID())]);
+      assert.equal(await tenantPageInviteV3(staff,c.id),null);
+      await query("UPDATE app.unit_bindings SET bound_at=now() WHERE org_id=$1 AND contact_id=$2",[ORG_ID,c.id]);
+      assert.equal((await tenantPageInviteV3(staff,c.id))?.targetId,space.id);
+      await query("UPDATE app.unit_bindings SET status='lease_linked',lease_id=$3 WHERE org_id=$1 AND contact_id=$2",[ORG_ID,c.id,l]);
+      assert.equal(await tenantPageInviteV3(staff,c.id),null);
+    });
+    await t.test("MGT-174 B2: vacant room SQL archive, occupancy and role boundaries",async()=>{
+      for(const entity of ["rooms","units","properties","contacts"] as const) {
+        const space=await target(true),c=await contact();
+        await issue(space.id,c.id);
+        const id={rooms:space.id,units:space.unit,properties:space.property,contacts:c.id}[entity];
+        await query(`UPDATE ${entity} SET archived_at=now() WHERE org_id=$1 AND id=$2`,[ORG_ID,id]);
+        assert.equal(await tenantPageInviteV3(staff,c.id),null,entity);
+      }
+      const space=await target(true),c=await contact(),occupied=await contact();
+      await issue(space.id,c.id);
+      const l=(await query<{id:string}>(`INSERT INTO leases(org_id,property_id,unit_id,target_room_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
+        VALUES($1,$2,$3,$4,'active','imported',current_date-1,current_date+90,'TWD',900000) RETURNING id`,[ORG_ID,space.property,space.unit,space.id])).rows[0].id;
+      await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')",[ORG_ID,l,occupied.id]);
+      assert.equal(await tenantPageInviteV3(staff,c.id),null);
+      const vacant=await target(),unlinked=await contact();await issue(vacant.id,unlinked.id);
+      for(const role of ["accountant","maintenance"] as const) assert.equal(await tenantPageInviteV3({...staff,role},unlinked.id),null);
+      assert.equal(await tenantPageInviteV3({...staff,kind:"owner",role:null},unlinked.id),null);
+      for(const role of ["accountant","maintenance"] as const) {
+        const denied={...staff,role,userId:USERS[role],sessionId:await withClient(c=>import("./test-auth-session").then(m=>m.insertTestAuthSession(c,USERS[role])))};
+        await assert.rejects(()=>issuePortalInvite(denied,{kind:"tenant",contactId:unlinked.id,pageId:vacant.id,targetId:vacant.id,tenantPage:true},origin),e=>key(e,"errors.forbidden"));
+      }
+      await assert.rejects(()=>issuePortalInvite({...staff,kind:"owner",role:null},{kind:"tenant",contactId:unlinked.id,pageId:vacant.id,targetId:vacant.id,tenantPage:true},origin),e=>key(e,"errors.forbidden"));
+
+      await flag(false);
+      try {assert.equal(await tenantPageInviteV3(staff,unlinked.id),null);}
+      finally {await flag(true);}
+      const foreign=(await query<{id:string}>(`INSERT INTO contacts(org_id,is_tenant,display_name) VALUES($1,true,'Other org') RETURNING id`,[ORG2_ID])).rows[0].id;
+      assert.equal(await tenantPageInviteV3(staff,foreign),null);
+    });
+    await t.test("MGT-174 B2: whole-unit and historical ordering, expired pending and elsewhere",async()=>{
+      const a=await target(),b=await target(true),c=await contact(),first=await issue(a.id,c.id);
+      const card=await tenantPageInviteV3(staff,c.id);
+      assert.equal(card?.targetId,a.id);assert.ok(card?.data.state==="pending");assert.equal(card.data.resend,null);
+      await query("UPDATE invitations SET status='revoked',created_at=now()-interval '3 days' WHERE id=$1",[first.id]);
+      assert.deepEqual((await tenantPageInviteV3(staff,c.id))?.data,{state:"none"});
+      const second=await issue(b.id,c.id);
+      await query("UPDATE invitations SET status='expired',created_at=now()-interval '2 days' WHERE id=$1",[second.id]);
+      assert.equal((await tenantPageInviteV3(staff,c.id))?.targetId,b.id);
+      assert.deepEqual((await tenantPageInviteV3(staff,c.id))?.data,{state:"none"});
+      const third=await issue(a.id,c.id);
+      await query("UPDATE invitations SET created_at=now()-interval '4 days' WHERE id=$1",[third.id]);
+      const elsewhere=await tenantPageInviteV3(staff,c.id);
+      assert.equal(elsewhere?.targetId,b.id);assert.equal(elsewhere?.data.state,"elsewhere");
+      await query("UPDATE invitations SET expires_at=now()-interval '1 day' WHERE id=$1",[third.id]);
+      assert.deepEqual((await tenantPageInviteV3(staff,c.id))?.data,{state:"none"});
+      const before=await ruleACounts(),mailBefore=attempts;
+      const copied=await issuePortalInvite(staff,{kind:"tenant",contactId:c.id,pageId:b.id,targetId:b.id,tenantPage:true},origin);
+      assert.equal(copied.activated,false);assert.equal(attempts,mailBefore);
+      const after=await ruleACounts();assert.equal(after.events,before.events);assert.equal(after.outbox,before.outbox);
+    });
+    await t.test("MGT-174 A3: same-target rotation and unrelated room history",async()=>{
+      const a=await target(true),b=await target(true),c=await contact(),first=await issue(a.id,c.id);
+      const rotate=(targetId:string)=>issuePortalInvite(staff,{kind:"tenant",contactId:c.id,pageId:targetId,targetId,tenantPage:true,rotate:true},origin);
+      const unrelated=await contact();const unrelatedInvite=await issue(b.id,unrelated.id);
+      await assert.rejects(()=>rotate(b.id),e=>key(e,"errors.portalMismatch"));
+      const before=await ruleACounts(), mailBefore=attempts;
+      assert.equal((await rotate(a.id)).activated,false);
+      const next=await invitation(c.id);
+      assert.notEqual(next.id,first.id);assert.equal(next.target_room_id,a.id);
+      assert.equal((await query("SELECT status FROM invitations WHERE id=$1",[first.id])).rows[0].status,"revoked");
+      assert.equal((await query("SELECT status FROM invitations WHERE id=$1",[unrelatedInvite.id])).rows[0].status,"pending");
+      assert.equal(attempts,mailBefore);
+      assert.equal((await ruleACounts()).events,before.events);
+      await query("UPDATE invitations SET status='revoked' WHERE id=ANY($1::uuid[])",[[next.id,unrelatedInvite.id]]);
+      const other=await issue(b.id,c.id);
+      await assert.rejects(()=>rotate(a.id),e=>key(e,"errors.portalRenew"));
+      assert.equal((await invitation(c.id)).id,other.id);
+      assert.equal((await invitation(c.id)).status,"pending");
+    });
+    await t.test("MGT-174 A3: lease rotation preserves conflicting pending owner/other lease/room",async()=>{
+      for(const kind of ["owner","lease","room"] as const) {
+        const c=await contact(),space=await target(true),other=await target(true);
+        const made=await createLease(staff,{...await input(space.id,c.id),signing:undefined});
+        await query("UPDATE invitations SET status='revoked' WHERE org_id=$1 AND contact_id=$2 AND status='pending'",[ORG_ID,c.id]);
+        const current=await issuePortalInvite(staff,{kind:"tenant",contactId:c.id,pageId:made.leaseId,leaseId:made.leaseId,tenantPage:true},origin);
+        assert.equal(current.activated,false);
+        const same=await invitation(c.id);
+        assert.equal((await issuePortalInvite(staff,{kind:"tenant",contactId:c.id,pageId:made.leaseId,leaseId:made.leaseId,tenantPage:true,rotate:true},origin)).activated,false);
+        assert.equal((await query("SELECT status FROM invitations WHERE id=$1",[same.id])).rows[0].status,"revoked");
+        await query("UPDATE invitations SET status='revoked' WHERE org_id=$1 AND contact_id=$2 AND status='pending'",[ORG_ID,c.id]);
+        if(kind==="room") await issue(other.id,c.id);
+        else if(kind==="owner") {
+          await query("UPDATE contacts SET is_owner=true WHERE id=$1",[c.id]);
+          await issuePortalInvite(staff,{kind:"owner",contactId:c.id,pageId:c.id},origin);
+        } else {
+          const otherContact=await contact();
+          const otherLease=await createLease(staff,{...await input(other.id,otherContact.id),signing:undefined});
+          await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')",[ORG_ID,otherLease.leaseId,c.id]);
+          await issuePortalInvite(staff,{kind:"tenant",contactId:c.id,pageId:otherLease.leaseId,leaseId:otherLease.leaseId},origin);
+        }
+        const conflict=await invitation(c.id);
+        assert.equal(conflict.status,"pending");
+        await assert.rejects(()=>issuePortalInvite(staff,{kind:"tenant",contactId:c.id,pageId:made.leaseId,leaseId:made.leaseId,tenantPage:true,rotate:true},origin),e=>key(e,"errors.portalRenew"));
+        assert.deepEqual(await invitation(c.id),conflict);
+      }
+    });
     await t.test("AC1/2/3 constraints, scoped RLS, exact target, pending projection",async()=>{
       const space=await target(true),c=await contact(),other=await target(false,ORG2_ID);
       const issued=await issue(space.id,c.id);
@@ -368,7 +529,8 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
       await query("UPDATE platform_settings SET value=$1 WHERE key='room_invite_v1'",[{enabled:true,allowed_org_ids:[ORG_ID,ORG2_ID]}]);
       const oldOtherFlags=(await query("SELECT feature_flags FROM organizations WHERE id=$1",[ORG2_ID])).rows[0].feature_flags;
       await query(`UPDATE organizations SET feature_flags=feature_flags||'{"room_invite_v1":true}'::jsonb WHERE id=$1`,[ORG2_ID]);
-      try {assert.deepEqual(await readRoomInviteState(otherStaff,space.id),[]);}
+      try {assert.deepEqual(await readRoomInviteState(otherStaff,space.id),[]);
+        assert.equal(await tenantPageInviteV3(otherStaff,c.id),null);}
       finally{await flag(true);await query("UPDATE organizations SET feature_flags=$2::jsonb WHERE id=$1",[ORG2_ID,oldOtherFlags]);}
       for (const kind of ["tenant","owner"] as const) assert.equal(await readRoomInviteState({...staff,kind,role:null},space.id),null);
       await withClient(async client=>{
@@ -431,6 +593,7 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
         const remembered=await invitation(c.id);
         assert.equal(remembered.status,"accepted");assert.equal(remembered.target_room_id,room?space.id:null);assert.equal(remembered.target_unit_id,room?null:space.unit);assert.equal(remembered.lease_id,null);
         assert.ok((await readRoomInviteState(staff,space.id))?.some(r=>r.state==="joined"&&r.contactId===c.id));
+        assert.deepEqual((await tenantPageInviteV3(staff,c.id))?.data,{state:"joined"});
         const joinedAudit=(await query(`SELECT new_row->>'email' AS masked FROM audit_log
           WHERE org_id=$1 AND table_name='invitations' AND row_id=$2 AND new_row->>'status'='accepted'`,[ORG_ID,issued.id])).rows;
         assert.ok(joinedAudit.length>0 && joinedAudit.every(r=>typeof r.masked==="string"&&r.masked.includes("*")&&r.masked!==c.email));

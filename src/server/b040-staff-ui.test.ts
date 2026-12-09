@@ -19,6 +19,8 @@ import { staffInviteCopy } from "../i18n/staff-invite";
 import { unitInviteGuidance } from "../i18n/lanes/unit-invite-guidance";
 import { inviteQrMatrix } from "../lib/staff-invite-qr";
 import type { Session } from "./types";
+import { Mgt175List, Mgt175ListLoading } from "../components/v3/m/lists/list";
+import type { ListData, ListKind } from "./mgt175-lists";
 
 const unitId = "10000000-1111-4000-8000-000000000001";
 const roomId = "10000000-1111-4000-8000-000000000002";
@@ -53,6 +55,9 @@ test("MGT-51 / R-X-perm / FLAG-OFF: actual U0 rendering follows role × flag and
       "./perms": { can },
     });
     const page = compiled("src/app/m/units/page.tsx", {
+      "@/server/brand-v3": { brandV3EnabledForOrg:async()=>false },
+      "@/server/mgt175-lists": { readMgt175List:async()=>assert.fail("legacy route read") },
+      "@/components/v3/m/lists/list": {Mgt175List:()=>assert.fail("legacy route render")},
       "@/server/b040-staff-ui": { ...service, staffInviteEntries: async () => [{ rowId: unitId, unitId, bound: 1, expiresAt: null }, { rowId: roomId, unitId, bound: 1, expiresAt: null }], staffRoomInviteEntries: async () => [{ rowId: roomId, roomId, unitId, bound: 1, expiresAt: null }] },
       "@/i18n/staff-invite": { staffInviteCopy }, "@/i18n": { makeT },
       "@/server/consent-gate": { requireCurrentConsent: async () => null },
@@ -75,6 +80,54 @@ test("MGT-51 / R-X-perm / FLAG-OFF: actual U0 rendering follows role × flag and
     assert.ok(!rendered.includes(token));
     assert.doesNotMatch(rendered, /\/join\/|data-qr|複製連結|列印邀請卡/);
   }
+});
+
+test("MGT-175 AC6: /m/units brand_v3 ON reads and renders the units list only", async () => {
+  const session = { kind: "staff", role: "manager", locale: "zh-TW", orgId: "fixture" } as Session;
+  const seen: string[] = [];
+  const data: ListData = {
+    state: "ready", accountant: false, phone: false, money: false, manage: false,
+    clickable: true, month: "2026-12", canConfirm: false,
+    rows: [{ id: roomId, name: "Synthetic MGT175 room", turn: "mine", status: "room", roomKind: "room",
+      room: { id: roomId, label: "Synthetic MGT175 room", place: "Synthetic property", leaseId: null, leaseStatus: null } }],
+  };
+  const page = compiled("src/app/m/units/page.tsx", {
+    "@/server/brand-v3": { brandV3EnabledForOrg: async (org: string) => { assert.equal(org, session.orgId); seen.push("flag"); return true; } },
+    "@/server/mgt175-lists": { readMgt175List: async (s: Session, kind: ListKind) => {
+      assert.equal(s, session); seen.push(kind); return data;
+    } },
+    "@/components/v3/m/lists/list": { Mgt175List, Mgt175ListLoading },
+    "@/components/management-empty-state": { ManagementEmptyState: () => null },
+    "@/server/consent-gate": { requireCurrentConsent: async () => { seen.push("consent"); } },
+    "@/server/session": { getSession: async () => session },
+    "@/server/queries": { searchSpaces: async () => assert.fail("flag ON legacy read") },
+    "@/server/b040-staff-ui": { staffInviteVisible: async () => assert.fail("flag ON legacy invite read") },
+    "@/server/perms": { can },
+  });
+  const render = page.default as (props: { searchParams: Promise<object> }) => Promise<React.ReactElement>;
+  const element = await render({ searchParams: Promise.resolve({ q: "Synthetic", tab: "mine" }) });
+  const children = (element.props as { children: React.ReactElement[] }).children;
+  assert.ok(children.some(c => c.type === "link" && (c.props as { href?: string }).href === "/brand/v3/mgt175.css"));
+  const suspense = children.find(c => c.type === React.Suspense);
+  assert.ok(suspense);
+  // Like B057 S4, resolve the async Server Component within Suspense before static render.
+  const inner = (suspense.props as { children: React.ReactElement }).children;
+  const body = await (inner.type as (p: unknown) => Promise<React.ReactElement>)(inner.props);
+  const globals = globalThis as typeof globalThis & { React?: typeof React };
+  const previousReact = globals.React;
+  let html: string;
+  try {
+    globals.React = React;
+    html = renderToStaticMarkup(body);
+  } finally {
+    if (previousReact === undefined) Reflect.deleteProperty(globals, "React"); else globals.React = previousReact;
+  }
+  assert.deepEqual(seen, ["consent", "flag", "units"]);
+  assert.match(html, /data-testid="v3-unit-list"/);
+  assert.match(html, /Synthetic MGT175 room/);
+  assert.ok(html.includes(`/m/units/room/${roomId}`));
+  assert.match(html, /name="tab" value="mine"/);
+  assert.doesNotMatch(html, /data-testid="space-list"/);
 });
 
 test("MGT-51 / B-017: denied custom invite permission hides U0 instead of breaking the units page", async () => {
