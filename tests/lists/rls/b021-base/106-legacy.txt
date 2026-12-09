@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/b010-inversion.integration.test.ts

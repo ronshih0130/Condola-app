@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/payment-result-utility-locks.integration.test.ts

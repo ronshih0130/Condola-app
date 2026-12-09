@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/b091-owner-rules.integration.test.ts

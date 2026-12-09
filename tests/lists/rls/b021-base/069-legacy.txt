@@ -1,0 +1,3 @@
+tsx --test --test-concurrency=1
+src/server/statement-preview.integration.test.ts
+src/server/utility-reconciliation.integration.test.ts

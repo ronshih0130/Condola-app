@@ -1,0 +1,2 @@
+tsx --test
+src/server/tryout.integration.test.ts

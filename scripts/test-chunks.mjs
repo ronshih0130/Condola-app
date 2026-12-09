@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // LPQ-77: run the test:unit chunks one after another, even after file failures, unless interrupted.
 //
-// package.json keeps its chunks separated by a quoted '&&' argument (so the shell passes it through
-// instead of short-circuiting). Each file runs in its own process group, in a bounded pool within its
+// run-test-lists supplies the chunks with an internal '&&' separator (not a shell operator).
+// Each file runs in its own process group, in a bounded pool within its
 // chunk. A stalled file is terminated without hiding later files/chunks. Output is buffered per file
 // and emitted in completion order; nothing is retried. Per-chunk exit codes and times are retained.
 import { spawn } from "node:child_process";
