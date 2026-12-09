@@ -168,11 +168,12 @@ export function tenantFactsSql(o:Options) {
     .replaceAll("$4::boolean",String(o.phone)).replaceAll("$5::boolean","false").replaceAll("$6::boolean","false")
     .replaceAll("$7::text","NULL::text").replaceAll("$8::uuid","NULL::uuid").replace("LIMIT $9",`LIMIT ${bound}`);
   return `WITH base AS MATERIALIZED (${base})
-    SELECT br.*,history.status AS "leaseStatus",coalesce(history.place,${o.invites?"association.place":"NULL"}) AS "leasePlace",
+    SELECT br.*,${o.invites?'CASE WHEN association."targetId" IS NOT NULL THEN NULL ELSE history.status END':"history.status"} AS "leaseStatus",
+      coalesce(${o.invites?"association.place":"NULL"},history.place) AS "leasePlace",
       ${o.manage? (o.invites ? `(i.id IS NULL AND app.mgt172_contact_joined($1,br.id::uuid))` :
          `(i.id IS NULL AND br."lineLinked")`): (o.accountant?"NULL::boolean":'br."lineLinked"')} AS joined,
       ${o.manage?"i.id IS NOT NULL":"false"} AS invited,
-      ${o.manage? `(i.kind='tenant' AND (i.lease_id=history.id ${o.invites?"OR (history.id IS NULL AND i.lease_id IS NULL AND coalesce(i.target_room_id,i.target_unit_id)::text=association.\"targetId\")":""}) AND ${delivery(o,"i.id")})`:"false"} AS failed
+      ${o.manage? `(i.kind='tenant' AND (${o.invites?'CASE WHEN association."targetId" IS NOT NULL THEN i.lease_id IS NULL AND coalesce(i.target_room_id,i.target_unit_id)::text=association."targetId" ELSE i.lease_id=history.id END':"i.lease_id=history.id"}) AND ${delivery(o,"i.id")})`:"false"} AS failed
     FROM base br LEFT JOIN LATERAL (
       SELECT l.id,l.status::text,p.name||' '||u.label||coalesce(' '||r.label,'') AS place
       FROM lease_parties lp JOIN leases l ON l.org_id=lp.org_id AND l.id=lp.lease_id
@@ -183,7 +184,7 @@ export function tenantFactsSql(o:Options) {
       ORDER BY CASE l.status WHEN 'active' THEN 0 WHEN 'pending_signature' THEN 1 ELSE 2 END,l.start_date DESC,l.id LIMIT 1
     ) history ON true
     ${o.manage?`LEFT JOIN LATERAL (${pending("br.id::uuid")}) i ON true`:""}
-    ${o.invites?`LEFT JOIN LATERAL (${TENANT_ROOM_ASSOCIATION_SQL.replaceAll("$2","br.id::uuid")}) association ON history.status IS NULL`:""}
+    ${o.invites?`LEFT JOIN LATERAL (${TENANT_ROOM_ASSOCIATION_SQL.replaceAll("$2","br.id::uuid")}) association ON history.status IS NULL OR history.status IN ('ended','terminated')`:""}
     ORDER BY br.name,br.id`;
 }
 type TenantFact={id:string;name:string;place:string|null;places:string|null;legal_name:string|null;phone:string|null;leaseStatus:string|null;leasePlace:string|null;joined:boolean;invited:boolean;failed:boolean};

@@ -7,7 +7,7 @@ import { assertCurrentArchiveCaller } from "./record-archive-caller";
 import { roomInviteTargetSql } from "./portal-tenant-gate";
 import { roomInviteEnabledForOrg } from "./room-invite";
 import { readCreateSigningCardFacts, type CreateDeliveryState } from "./esign/create-signing-state";
-import { portalResendEnabled } from "./portal-resend";
+import { portalResendControl, portalResendEnabled } from "./portal-resend";
 import { inviteSentAt, maskInviteEmail, maskInvitePhone } from "../lib/invite-mask";
 import { sameId } from "../lib/portal-page";
 import type { Session } from "./types";
@@ -220,7 +220,11 @@ export async function tenantPageInviteV3(session: Session, contactId: string, le
   }),{orgId:session.orgId,environment:session.environment},{readOnly:true});
   if (!read) return null;
   const data = await decide(read,"tenant",contactId,undefined,scope.targetId);
-  // app.b005_resend_claim currently requires a lease party. Do not show a
-  // knowingly unavailable action for a pre-lease scope, or invent a second resend path.
-  return {...scope,data:data.state==="pending" ? {...data,resend:null} : data};
+  if (data.state === "pending" && data.resend) {
+    // Use the existing room/unit resend adapter and keep the card's contact-wide
+    // invitation selection. A concurrent rotation must not switch its source.
+    const control = await portalResendControl(session,contactId,"tenant",undefined,scope.targetId);
+    if (!control || !sameId(control.id,data.inviteId)) return {...scope,data:{...data,resend:null}};
+  }
+  return {...scope,data};
 }
