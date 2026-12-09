@@ -9,6 +9,14 @@ test("MGT-166-AC1 hub #135: threshold pins 960px despite inherited 14px", () => 
   assert.match(css, /@container wide-list \(min-width:960px\)/);
   assert.doesNotMatch(css, /min-width:60em/);
 });
+// CoS 12/08 (hub #384 §7 wide-numeric-table note): the wide 收款/維修 header sits inside the horizontal scroller, so a
+// shell-bar offset pushed it 56px down over row 1. No pinned header there: top is 0.
+test("§7 hub #384: wide-list header has no shell-bar offset inside the scroller", () => {
+  const css = readFileSync("public/brand/v3/shell.css", "utf8");
+  const rule = css.match(/\.v3-wide-table th \{[^}]*\}/)?.[0] ?? "";
+  assert.match(rule, /top:0;/, "wide-list header must not be offset over row 1");
+  assert.doesNotMatch(rule, /top:calc/, "wide-list header must not be offset over row 1");
+});
 test("MGT-166-AC7: no money pill filters or narrow table/nav wrappers", () => {
   const money = readFileSync("src/components/v3/m/money/money.tsx", "utf8");
   const repair = readFileSync("src/components/v3/m/tickets/ops.tsx", "utf8");
