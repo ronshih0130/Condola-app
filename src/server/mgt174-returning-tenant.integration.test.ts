@@ -224,8 +224,22 @@ test("MGT-174 returning tenant end-to-end read and captured resend", async t => 
       await query("UPDATE leases SET status='ended',esign_status='imported',start_date='2026-01-05',end_date='2026-12-01' WHERE id=$1",[oldLease]);
       // An ended lease has no open signing: void the old version first, or the B-001 S3a guard
       // (b001s3a_signing_invite_guard) correctly refuses to revoke its signing invitation.
-      await query(`UPDATE esign_versions ev SET status='voided' FROM esign_cases ec
-        WHERE ec.id=ev.case_id AND ec.org_id=$1 AND ec.lease_id=$2 AND ev.status IN ('sent','partially_signed')`,[ORG_ID,oldLease]);
+      // The void goes through the real guards: an active company admin with a live session, as the acting user.
+      await withClient(async client => {
+        await client.query("BEGIN");
+        try {
+          const authSession = (await client.query<{id:string}>(`INSERT INTO auth_sessions (user_id, token_hash, expires_at)
+            VALUES ($1, md5(random()::text), now() + interval '1 hour') RETURNING id`, [USERS.admin])).rows[0].id;
+          await client.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [USERS.admin]);
+          await client.query(`UPDATE esign_versions ev SET status='voided',
+              state=jsonb_set(jsonb_set(ev.state,'{status}','"voided"'),'{voided_by}',to_jsonb($3::text)),
+              void_reason='fixture: lease ended', voided_by=$3::uuid, voided_at=clock_timestamp()
+            FROM esign_cases ec WHERE ec.id=ev.case_id AND ec.org_id=$1 AND ec.lease_id=$2 AND ev.status IN ('sent','partially_signed')`,
+            [ORG_ID, oldLease, USERS.admin]);
+          await client.query(`DELETE FROM auth_sessions WHERE id=$1`, [authSession]);
+          await client.query("COMMIT");
+        } catch (error) { await client.query("ROLLBACK"); throw error; }
+      });
       await query("UPDATE invitations SET status='revoked' WHERE id=$1",[oldInvite]);
       const issued=await issuePortalInvite(session,{kind:"tenant",contactId:person,pageId:newRoom,targetId:newRoom},origin);
       assert.equal(issued.activated,false);
