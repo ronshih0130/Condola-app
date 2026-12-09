@@ -13,13 +13,14 @@ import { fromNotification, readNotificationContext } from "../../../../lib/notif
 import { actionConfirmPayment } from "../../../../server/actions";
 import { brandPayConfirm, type PayConfirmPanel } from "../../../../server/b057-pay-confirm";
 import { dailyOpsPayConfirmEnabledForOrg } from "../../../../server/b057-daily-ops-flags";
+import { proxyMoneyAudit, type ProxyMoneyAudit } from "../../../../server/b010-f1-audit";
 import { FlowError } from "../../../../server/errors";
 import { MoneyLoading, PayConfirmDrawer } from "./confirm-panel";
 import { payConfirmCopy } from "../../../../i18n/lanes/brand-v3-pay-confirm";
 import { quietRejectAvailable } from "../../../../server/b169-reject";
 import { rejectedReportHistory, type RejectedHistory } from "../../../../server/b169-history";
 
-type Params = MoneyParams & { log?: string; confirm?: string; done?: string; rlog?: string };
+type Params = MoneyParams & { log?: string; confirm?: string; done?: string; rlog?: string; proxyDone?: string };
 
 /** B-057 S4: a 403 from the panel reader is its no-permission state; anything else its read error. */
 function settle(read: Promise<PayConfirmPanel>): Promise<PayConfirmPanel> {
@@ -58,13 +59,17 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
     history: log ? { leaseId: log, data: await stopHistory(session, log, data.month) } : null,
   } : undefined;
   // B-057 S4 (daily_ops_pay_confirm ON only): the 確認已繳款 panel for ?confirm=, and the empty-month line.
+  let panelHandlesError = false;
   let ops: { payConfirm: true; panel: React.ReactNode; emptyMonth: string; rejectedToast: boolean;
-    rejectedHistory: { leaseId: string; data: RejectedHistory } | null } | null = null;
+    rejectedHistory: { leaseId: string; data: RejectedHistory } | null; proxyAudit?: ProxyMoneyAudit } | null = null;
   if (payConfirm) {
     let panel: React.ReactNode = null;
     if (params.confirm && isUuid(params.confirm)) {
       const closeHref = moneyHref(data.month, data.tab, data.cursor);
       const confirmedPanel = await settle(brandPayConfirm(session, params.confirm));
+      panelHandlesError = params.error === "errors.firstBillCustodianMissing" || params.error === "errors.proxyAlreadyConfirmed"
+        || params.error === "errors.paymentChangedByTenant"
+        || (params.error === "errors.proxySaveFailed" && confirmedPanel.state === "ready" && confirmedPanel.proxyOwner !== undefined);
       let screenshot: React.ReactNode;
       if (confirmedPanel.state === "ready" && confirmedPanel.status === "submitted" && await screenshotsEnabledForOrg(session.orgId)) {
         // Existing authorized reader distinguishes no attachment from a storage failure. Never query raw asset tables.
@@ -77,7 +82,10 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
         retryHref={`${closeHref}&confirm=${encodeURIComponent(params.confirm)}`} returnTo={moneyHref(data.month, data.tab)} action={actionConfirmPayment}
         reject={rejectable ? { doneHref: `${closeHref}&done=rejected` } : undefined} />;
     }
-    ops = { payConfirm: true, panel, emptyMonth: payConfirmCopy(session.locale).emptyMonth.replace("{月}", String(Number(data.month.slice(5)))),
+    const proxyDone = params.proxyDone && isUuid(params.proxyDone) ? params.proxyDone : undefined;
+    const leases = data.bills.state === "ready" ? data.bills.rows.map(row => row.leaseId) : [];
+    const proxyAudit = leases.length || proxyDone ? await proxyMoneyAudit(session, leases, data.month, proxyDone) : undefined;
+    ops = { ...(proxyAudit ? { proxyAudit } : {}), payConfirm: true, panel, emptyMonth: payConfirmCopy(session.locale).emptyMonth.replace("{月}", String(Number(data.month.slice(5)))),
       rejectedToast: params.done === "rejected",
       // MGT-169-AC3: the 看紀錄 of a row's reports that were not accepted, read only for ?rlog=<leaseId>.
       rejectedHistory: params.rlog && isUuid(params.rlog) ? { leaseId: params.rlog.toLowerCase(), data: await rejectedReportHistory(session, params.rlog, data.month) } : null };
@@ -114,7 +122,7 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
   const { markedInvoices: _markedInvoices, ...pageData } = data;
   void _markedInvoices;
   const page = ops
-    ? <MoneyPage session={session} {...pageData} error={params.error === "errors.firstBillCustodianMissing" && ops.panel ? undefined : params.error} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} />
+    ? <MoneyPage session={session} {...pageData} error={ops.panel && panelHandlesError ? undefined : params.error} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} />
     : <MoneyPage session={session} {...pageData} error={params.error} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} />;
   // eslint-disable-next-line @next/next/no-css-tags
   return leaseEnd ? <><link rel="stylesheet" href="/brand/v3/lease-end.css" />{page}</> : page;

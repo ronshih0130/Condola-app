@@ -6,6 +6,8 @@ import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { confirmPayment, recordPayment, rejectPayment, reversePayment } from "./domain";
+import { brandPayConfirm } from "./b057-pay-confirm";
+import { FlowError } from "./errors";
 import { ownerCollectedPaymentIds } from "./payment-request-status";
 import type { Session } from "./types";
 
@@ -32,7 +34,7 @@ test("B-010 payment decisions", { concurrency: false }, async (t) => {
   try {
     const session = async (
       userId: string,
-      role: "manager" | "admin" | null,
+      role: "manager" | "admin" | "maintenance" | null,
       orgId = ORG_ID,
     ): Promise<Session> => {
       const sid = randomUUID();
@@ -57,6 +59,7 @@ test("B-010 payment decisions", { concurrency: false }, async (t) => {
     const manager = await session(USERS.manager, "manager");
     const admin = await session(USERS.admin, "admin");
     const coastAdmin = await session(USERS.coastAdmin, "admin", ORG2_ID);
+    const maintenance = await session(USERS.maintenance, "maintenance");
 
     const flag = async (enabled: boolean) => {
       await c.query(
@@ -85,8 +88,8 @@ test("B-010 payment decisions", { concurrency: false }, async (t) => {
     )).rows[0];
     assert.ok(lease);
 
-    const owner = (await c.query<{ id: string }>(
-      `SELECT id::text FROM contacts
+    const owner = (await c.query<{ id: string; display_name: string }>(
+      `SELECT id::text,display_name FROM contacts
        WHERE org_id=$1 AND user_id=$2 AND is_owner AND archived_at IS NULL
        LIMIT 1`,
       [ORG_ID, USERS.owner],
@@ -111,13 +114,13 @@ test("B-010 payment decisions", { concurrency: false }, async (t) => {
       leaseId: lease.id,
     };
 
-    const makeSubmitted = async () => (await c.query<{ id: string }>(
+    const makeSubmitted = async (amount = 1000) => (await c.query<{ id: string }>(
       `INSERT INTO payments(
          org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,
          paid_on,method,status,source,submitted_by
-       ) VALUES ($1,$2,$3,$4,$5,1000,'2026-10-30','bank_transfer',
+       ) VALUES ($1,$2,$3,$4,$5,$7,'2026-10-30','bank_transfer',
          'submitted','tenant_portal',$6) RETURNING id::text`,
-      [ORG_ID, lease.property_id, lease.id, lease.contact_id, lease.currency, USERS.tenant],
+      [ORG_ID, lease.property_id, lease.id, lease.contact_id, lease.currency, USERS.tenant, amount],
     )).rows[0].id;
     const clearCollector = async () => {
       await c.query(
@@ -156,6 +159,96 @@ test("B-010 payment decisions", { concurrency: false }, async (t) => {
       `SELECT * FROM app.b010_source_events WHERE payment_id=$1 ORDER BY kind`,
       [id],
     )).rows;
+
+    // MGT-120-AC9…AC11, Round 45. The clone owns all seed changes; flags are never changed outside it.
+    const panelOwner = async (id: string) => {
+      const panel = await brandPayConfirm(manager, id);
+      assert.equal(panel.state, "ready");
+      return panel.state === "ready" ? panel.proxyOwner : undefined;
+    };
+    const keyIs = (key: string) => (error: unknown) => error instanceof FlowError && error.key === key;
+
+    await t.test("F1 owner panel, actual proxy confirmation and audit", async () => {
+      await flag(true); await ownerCollector();
+      const id = await makeSubmitted(1);
+      assert.equal(await panelOwner(id), owner.display_name, "F1 reader resolves the collecting owner's display name");
+      const before = await ledgerCount();
+      const result = await confirmPayment(manager, id, {confirmPanel:true,proxyOwnerConfirmed:true,source:"staff_ui"});
+      assert.equal(result.proxied, true, "F1 writer returns a real proxy receipt");
+      assert.equal((await payment(id)).status, "confirmed");
+      assert.equal(await ledgerCount(), before + 1);
+      const rows = await confirmations(id);
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0].confirmed_via, "staff_proxy");
+      assert.equal(rows[0].on_behalf_of_owner_contact_id, owner.id);
+      const at = (await c.query<{month:string}>(`SELECT to_char(i.period_start,'YYYY-MM') AS month
+        FROM payment_allocations pa JOIN invoices i ON i.org_id=pa.org_id AND i.id=pa.invoice_id
+        WHERE pa.org_id=$1 AND pa.payment_id=$2 AND i.period_start IS NOT NULL LIMIT 1`, [ORG_ID,id])).rows[0];
+      const { proxyMoneyAudit } = await import("./b010-f1-audit");
+      const audit = await proxyMoneyAudit(manager, [lease.id], at?.month ?? "2026-10", id);
+      assert.equal(audit?.doneOwner, owner.display_name, "F1 toast owner from durable confirmation");
+      const captured = (await c.query<{actor_role:string}>(`SELECT actor_role FROM app.b010_payment_confirmations WHERE org_id=$1 AND payment_id=$2`,[ORG_ID,id])).rows[0];
+      assert.equal(captured.actor_role, "manager", "F1 actor role at confirmation time");
+      await assert.rejects(confirmPayment(manager,id,{confirmPanel:true,proxyOwnerConfirmed:true}),keyIs("errors.proxyAlreadyConfirmed"),"F1 already confirmed refused without another write");
+      assert.deepEqual(await confirmations(id), rows);
+      assert.equal(await ledgerCount(), before + 1);
+      await assert.rejects(brandPayConfirm(maintenance,id),keyIs("errors.forbidden"),"F1 P-MNT panel is denied");
+      assert.equal(await proxyMoneyAudit(maintenance,[lease.id],at?.month ?? "2026-10",id),undefined,"F1 P-MNT audit is denied");
+      const other = await brandPayConfirm(coastAdmin,id);
+      assert.equal(other.state, "not_found", "F1 cross-org panel contains no owner data");
+      assert.equal(await proxyMoneyAudit(coastAdmin,[lease.id],at?.month ?? "2026-10",id),undefined,"F1 cross-org audit contains no proxy data");
+      const anonGrant = (await c.query<{allowed:boolean}>(`SELECT has_function_privilege('anon','app.b010_f1_panel_owner(uuid,text,uuid)','EXECUTE') OR
+        has_function_privilege('anon','app.b010_f1_proxy_audit(uuid,text,uuid[],date,uuid)','EXECUTE') AS allowed`)).rows[0].allowed;
+      assert.equal(anonGrant,false,"F1 anonymous reads denied");
+    });
+    await t.test("F1 owner confirmed first while staff panel was open", async () => {
+      await flag(true); await ownerCollector();
+      const id = await makeSubmitted(1);
+      await confirmPayment(ownerSession,id);
+      const before = await confirmations(id);
+      await assert.rejects(confirmPayment(manager,id,{confirmPanel:true,proxyOwnerConfirmed:true}),keyIs("errors.proxyAlreadyConfirmed"),"F1 owner-first race returns already-confirmed state");
+      assert.equal(before[0].confirmed_via,"owner_direct");
+      assert.deepEqual(await confirmations(id),before,"F1 owner-first evidence never overwritten");
+    });
+    await t.test("F1 company panel unchanged, owner-to-company change refuses stale proxy", async () => {
+      await flag(true); await ownerCollector();
+      const id = await makeSubmitted(1);
+      assert.equal(await panelOwner(id),owner.display_name,"F1 opened in owner mode");
+      await clearCollector();
+      await assert.rejects(confirmPayment(manager,id,{confirmPanel:true,proxyOwnerConfirmed:true}),keyIs("errors.proxyCollectorChanged"),"F1 owner-to-company flip needs fresh explicit confirm");
+      assert.equal((await payment(id)).status,"submitted");
+      assert.equal((await confirmations(id)).length,0);
+      assert.equal(await panelOwner(id),undefined,"F1 reopened in standard mode");
+      const result = await confirmPayment(manager,id,{confirmPanel:true});
+      assert.equal(result.proxied,undefined);
+      const rows=await confirmations(id);
+      assert.equal(rows[0].confirmed_via,"management");
+      assert.equal(rows[0].on_behalf_of_owner_contact_id,null);
+    });
+    await t.test("F1 company-to-owner change requires fresh proxy acknowledgment", async () => {
+      await flag(true); await clearCollector();
+      const id = await makeSubmitted(1);
+      assert.equal(await panelOwner(id),undefined);
+      await ownerCollector();
+      await assert.rejects(confirmPayment(manager,id,{confirmPanel:true}),keyIs("errors.proxyOwnerConfirmRequired"));
+      assert.equal((await payment(id)).status,"submitted");
+      assert.equal((await confirmations(id)).length,0);
+      assert.equal(await panelOwner(id),owner.display_name,"F1 company-to-owner reopens correct owner mode");
+      await confirmPayment(manager,id,{confirmPanel:true,proxyOwnerConfirmed:true});
+      assert.equal((await confirmations(id))[0].confirmed_via,"staff_proxy");
+    });
+    await t.test("F1 failed save remains a submitted report with zero confirmation or ledger writes", async () => {
+      await flag(true); await ownerCollector();
+      const id = await makeSubmitted(1000000000000);
+      const before = await ledgerCount();
+      await assert.rejects(confirmPayment(manager,id,{confirmPanel:true,proxyOwnerConfirmed:true}),keyIs("errors.amountTooHigh"));
+      assert.equal((await payment(id)).status,"submitted");
+      assert.equal((await confirmations(id)).length,0);
+      assert.equal((await events(id)).length,0);
+      assert.equal(await ledgerCount(),before);
+      assert.equal(await panelOwner(id),owner.display_name,"F1 failed write retains proxy mode and report values");
+    });
+    await clearCollector();
 
     await t.test("flag OFF leaves confirmations and collectors untouched", async () => {
       await flag(false);

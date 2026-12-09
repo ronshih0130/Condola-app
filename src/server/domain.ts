@@ -2222,7 +2222,7 @@ export async function retryPaymentRowBusy<T>(fn: () => Promise<T>, waits: readon
   }
 }
 
-export async function confirmPayment(session: Session, paymentId: string, options: {proxyOwnerConfirmed?: boolean; source?: string} = {}) {
+export async function confirmPayment(session: Session, paymentId: string, options: {proxyOwnerConfirmed?: boolean; source?: string; confirmPanel?: boolean} = {}) {
   session = await guardEffectiveSession(session, "pay.record");
   if (session.kind === "staff") {
     assertStaff(session, ["admin", "manager", "accountant"], "pay.record");
@@ -2245,7 +2245,15 @@ export async function confirmPayment(session: Session, paymentId: string, option
       `SELECT id,org_id::text,property_id::text,lease_id::text,currency,amount_minor::text,payer_contact_id::text,status::text FROM payments WHERE id=$1 AND org_id=$2 FOR UPDATE`,[paymentId,session.orgId]);
     if (!payment || payment.lease_id !== initial.lease_id) throw new FlowError("errors.notFound");
     if (enabled && !await lockContext(c,session,payment.lease_id)) throw new FlowError("errors.generic");
-    if (payment.status === "confirmed") return {leaseId:payment.lease_id,enabled};
+    if (payment.status === "confirmed") {
+      if (options.confirmPanel && options.proxyOwnerConfirmed) throw new FlowError("errors.proxyAlreadyConfirmed");
+      if (options.confirmPanel && enabled) {
+        const collector = await maybe<{collector:string}>(c, "SELECT collector FROM app.b010_payment_collector($1)", [payment.id]);
+        if (collector?.collector === "owner") throw new FlowError("errors.proxyAlreadyConfirmed");
+      }
+      return {leaseId:payment.lease_id,enabled,proxied:false};
+    }
+    if (options.confirmPanel && options.proxyOwnerConfirmed && !enabled) throw new FlowError("errors.proxyCollectorChanged");
     if (tenantChanged(payment.status)) throw new FlowError("errors.paymentChangedByTenant");
     if (payment.status !== "submitted") throw new FlowError("errors.paymentState");
     const invoices=await lockAllocationInvoices(c,session.orgId,payment.lease_id);
@@ -2258,6 +2266,9 @@ export async function confirmPayment(session: Session, paymentId: string, option
         [payment.id],
       );
       if (!collector) throw new FlowError("errors.forbidden");
+      if (options.confirmPanel && options.proxyOwnerConfirmed && collector.collector !== "owner") {
+        throw new FlowError("errors.proxyCollectorChanged");
+      }
       decision = decideConfirmation({
         collector: collector.collector,
         ownerContactId: collector.owner_contact_id,
@@ -2280,11 +2291,19 @@ export async function confirmPayment(session: Session, paymentId: string, option
         `SELECT app.b010_record_confirmation($1,$2,$3)`,
         [payment.id,options.proxyOwnerConfirmed === true,options.source ?? (session.kind === "owner" ? "owner_portal" : "staff_ui")],
       );
+      if (options.confirmPanel) {
+        const audit = await maybe<{confirmed_via:string;on_behalf_of_owner_contact_id:string|null}>(c,
+          "SELECT confirmed_via,on_behalf_of_owner_contact_id::text FROM app.b010_confirmation_audit($1,$2,$3)",
+          [payment.id,session.orgId,session.environment]);
+        if (audit?.confirmed_via !== decision.confirmedVia || audit.on_behalf_of_owner_contact_id !== decision.onBehalfOfOwnerContactId) {
+          throw new FlowError("errors.proxyCollectorChanged");
+        }
+      }
     }
     const source=enabled ? await emitPaymentResult(c,payment.id,"payment_confirmed") : null;
     await finalizePaymentCenter(c,center,source);
     await producePaymentResultEvent(c,session,payment.id);
-    return {leaseId:payment.lease_id,enabled};
+    return {leaseId:payment.lease_id,enabled,proxied:decision?.ok === true && decision.confirmedVia === "staff_proxy"};
   }
 
   const result = await retryPaymentRowBusy(() => tx(session.userId, async (client) => {
@@ -2302,7 +2321,7 @@ export async function confirmPayment(session: Session, paymentId: string, option
     });
   }, requireOrgScope(session)));
   if (!result.enabled) await svc(session.userId, async (client) => withEffectiveAuthority(client, session, "pay.record", async () => queueDemoNotice(client,result.leaseId,"payment_confirmed")));
-  return {paymentId,status:"confirmed" as const};
+  return {paymentId,status:"confirmed" as const,...(options.confirmPanel && result.proxied ? {proxied:true as const} : {})};
 }
 
 /**

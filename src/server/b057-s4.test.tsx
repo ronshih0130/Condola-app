@@ -67,20 +67,14 @@ test("S4 reader SQL: a tenant-portal report of this organisation only; the reade
   const reader = read("src/server/b057-pay-confirm.ts");
   assert.doesNotMatch(reader, /\b(INSERT|UPDATE|DELETE)\b/); assert.match(reader, /readOnly: true/);
   const slice = (s: string, from: string, to: string) => s.slice(s.indexOf(from), s.indexOf(to, s.indexOf(from)));
-  assert.equal(slice(read("src/server/actions.ts"), "export async function actionConfirmPayment", "export async function actionRejectPayment"),
-    slice(onMain("src/server/actions.ts"), "export async function actionConfirmPayment", "export async function actionRejectPayment").replace(
-      "    bounce(returnTo, error);", [
-        "    // MGT-169-AC6: retain the review drawer for this specific refusal.",
-        '    const panel = error instanceof FlowError && error.key === "errors.firstBillCustodianMissing"',
-        '      && formData.get("confirmPanel") === "1" && returnTo.startsWith("/m/payments?")',
-        '      && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);',
-        '    bounce(panel ? `${returnTo}&confirm=${encodeURIComponent(id)}` : returnTo, error);',
-      ].join("\n"))); // Spec-Change: MGT-169-AC6 Deposit Q6, hub 106545cd.
-  assert.equal(slice(read("src/server/domain.ts"), "export async function confirmPayment", "\n}\n"),
-    slice(onMain("src/server/domain.ts"), "export async function confirmPayment", "\n}\n")
-      .replace("await allocateAndLedger(c,payment,session.userId,invoices);", "await allocateAndLedger(c,payment,session.userId,invoices, session.role ?? session.kind);"));
+  // Spec-Change: hub 70bb7a3f stories.md MGT-120-AC9…AC11 approves changes in confirmPayment
+  // and actionConfirmPayment. F1's behavioral tests cover the changed writer; rejection stays pinned.
+  assert.equal(slice(read("src/server/actions.ts"), "export async function actionRejectPayment", "export async function actionImportCsv"),
+    slice(onMain("src/server/actions.ts"), "export async function actionRejectPayment", "export async function actionImportCsv"));
   for (const file of ["src/server/b057-pay-confirm.ts", "src/components/v3/m/money/confirm-panel.tsx", "src/components/v3/m/money/page.tsx"])
-    assert.doesNotMatch(read(file), /TWILIO|sendSms|sendEmail|queueDemoNotice|proxyOwnerConfirmed/i, file);
+    assert.doesNotMatch(read(file), /TWILIO|sendSms|sendEmail|queueDemoNotice/i, file);
+  assert.doesNotMatch(reader, /proxyOwnerConfirmed/); // no client mode in the reader
+
 });
 
 function compile(source: string, mocks: Record<string, unknown>) {
@@ -110,6 +104,7 @@ test("money month page flag OFF: exactly main's page (same reads and MoneyPage p
       "../../../../lib/notification-context": { fromNotification: () => false, readNotificationContext: () => null },
       "./money": { MoneyPage: (props: Record<string, unknown>) => { trace.push(["page", Object.keys(props).sort()]); return <main>{props.panel as React.ReactNode}</main>; } },
       "../../../../server/actions": { actionConfirmPayment: "/confirm" },
+      "../../../../server/b010-f1-audit": { proxyMoneyAudit: async () => assert.fail("no visible leases or proxy toast") },
       "../../../../server/b057-pay-confirm": { brandPayConfirm: async (_s: Session, p: string) => { trace.push(["panel", p]); return { state: "not_found" }; } },
       "../../../../server/b057-daily-ops-flags": { dailyOpsPayConfirmEnabledForOrg: async () => { trace.push("flag"); return flag; } },
       "../../../../server/errors": { FlowError },

@@ -7,24 +7,24 @@ import React, { useEffect, useState } from "react";
  * role="status" and polite; it leaves after 4 seconds, paused while hovered or focused. The one-shot ?done=rejected
  * flag is dropped from the address on mount, so a reload does not repeat the toast.
  */
-export function RejectedToast({ message, ms = 4000 }: { message: string; ms?: number }) {
+export function RejectedToast({ message, ms = 4000, param = "done", testId = "reject-toast" }: { message: string; ms?: number; param?: "done" | "proxyDone"; testId?: string }) {
   const [shown, setShown] = useState(true);
   const [paused, setPaused] = useState(false);
   useEffect(() => {
     try {
       const url = new URL(window.location.href);
-      if (url.searchParams.get("done") === "rejected") {
-        url.searchParams.delete("done");
+      if ((param === "done" ? url.searchParams.get(param) === "rejected" : url.searchParams.has(param))) {
+        url.searchParams.delete(param);
         window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
       }
     } catch { /* the address stays as it is */ }
-  }, []);
+  }, [param]);
   useEffect(() => {
     if (!shown || paused) return;
     const timer = window.setTimeout(() => setShown(false), ms);
     return () => window.clearTimeout(timer);
   }, [shown, paused, ms]);
-  return <div className="v3-r169-toast" role="status" aria-live="polite" data-testid="reject-toast"
+  return <div className="v3-r169-toast" role="status" aria-live="polite" data-testid={testId}
     onMouseEnter={() => setPaused(true)} onMouseLeave={() => setPaused(false)} onFocus={() => setPaused(true)} onBlur={() => setPaused(false)}>
     {shown ? message : null}
   </div>;

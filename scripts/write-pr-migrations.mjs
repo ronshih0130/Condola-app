@@ -54,6 +54,10 @@ const added = {
     addOnly: false,
     reason: "PLT-59 PR 2 AC1-AC6: private hash-only challenge/send history table, new constraints and explicit service-only privileges with RLS. No new functions, RPC, backfill, flag activation or production send bypass.",
   },
+  "supabase/migrations/20261223090000_b010_f1_panel.sql": {
+    addOnly: false,
+    reason: "B-010-F1 / MGT-120-AC9…AC11: read-only SECURITY DEFINER helpers (owner display name for the confirm panel, persisted proxy audit) gated on payment_results_v2, staff role and pay.record, pinned search_path, authenticated-only EXECUTE; a nullable actor_role column on app.b010_payment_confirmations filled by a BEFORE INSERT trigger from the current confirmation context. No table grant change, backfill, flag activation or outbound.",
+  },
   "supabase/migrations/20261220090000_mgt172_room_resend.sql": {
     addOnly: false,
     reason: "MGT-174-AC2 / MGT-172: replace the existing claim body to admit valid vacant room/unit invitations and include their targets in the digest. Preserve the signature, lease/owner digest, actor gates, reservation semantics and authenticated-only ACL. No flag activation or outbound.",

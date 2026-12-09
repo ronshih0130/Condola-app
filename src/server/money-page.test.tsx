@@ -20,6 +20,8 @@ import postcss from "postcss";
 import * as i18n from "../i18n";
 import * as copy from "../i18n/lanes/brand-v3-money";
 import * as brand from "../i18n/lanes/brand-v3";
+import * as ownStatus from "../i18n/lanes/brand-v3-own-status";
+import * as payConfirmCopy from "../i18n/lanes/brand-v3-pay-confirm";
 import * as mgt169 from "../i18n/lanes/brand-v3-mgt169";
 import * as center from "../i18n/lanes/notification-center";
 import * as format from "./format";
@@ -61,6 +63,7 @@ const view = compile(source("src/components/v3/m/money/money.tsx"), {
   "../../../ui": { ErrorBanner: ({ error }: { error?: string }) => error ? <p>{error}</p> : null },
   "../../role-avatar": { RoleAvatar }, "../../completion-check": { CompletionCheck }, "../wide-status": { WideStatus },
   // MGT-169-AC3 (harness only, no assertion changed): the 來源 line copy and the toast, both ON-only.
+  "../../../../i18n/lanes/brand-v3-own-status": ownStatus, "../../../../i18n/lanes/brand-v3-pay-confirm": payConfirmCopy,
   "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "./rejected-toast": { RejectedToast: () => null }, "./screenshot": { ConfirmScreenshot: () => null }, "../status-tag": { ManagerStatusTag: ({ children }: { children?: React.ReactNode }) => children },
 }).MoneyPage as typeof View;
 function bill(status: MoneyMonthBill["status"], leaseId: string = status): MoneyMonthBill {
@@ -651,6 +654,7 @@ test("MGT-136-AC1: live mount uses only the single recurring invoice projection,
     "../../../../server/manual-reminders": { manualRemindersEnabled: async () => false }, "../../../../server/repair-rules": {},
     "./lease-end": { leaseEndUi, billName }, "../../notifications/notifications": {},
     "../../../../lib/notification-context": { fromNotification: () => false }, "../../../../server/actions": {},
+    "../../../../server/b010-f1-audit": { proxyMoneyAudit: async () => assert.fail("OFF") },
     "../../../../server/b057-pay-confirm": {}, "../../../../server/b057-daily-ops-flags": { dailyOpsPayConfirmEnabledForOrg: async () => false },
     "../../../../server/errors": {}, "./confirm-panel": {}, "../../../../i18n/lanes/brand-v3-pay-confirm": {},
     "../../../../server/b169-reject": {}, "../../../../server/b169-history": {},
