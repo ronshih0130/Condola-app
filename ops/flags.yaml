@@ -70,7 +70,16 @@ flags:
     ring: internal
     global_kill: "platform_settings.handoff_notifications_v3 requires boolean true enabled and exact allowed_org_ids; missing or malformed is OFF (seeded disabled with an empty allowlist and ON CONFLICT DO NOTHING); effective brand_v3 = brand_v3 AND (BRAND_V2 env OR org brand_v2); live org only"
     org_override: "organizations.feature_flags.handoff_notifications_v3 must be JSON true; source authority and persona action/result preference rechecked before each attempt"
-    activation: "separate later step; no backfill. Staff/no LINE use notification_delivery_v2 Email once. LINE also requires existing platform/push/persona/domain gates. B-121 staff LINE and PR-081 signer LINE excluded."
+    activation: "separate later step; no backfill. Staff/no LINE use notification_delivery_v2 Email once. LINE also requires existing platform/push/persona/domain gates. B-121 staff LINE excluded; PR-081 signer LINE requires esign_line_notice and never falls back to Email."
+
+  esign_line_notice:
+    owner: Ron
+    expires_at: "2027-01-24T23:59:59-08:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.esign_line_notice requires boolean true enabled and exact allowed_org_ids; missing or malformed is OFF"
+    org_override: "organizations.feature_flags.esign_line_notice must be JSON true; also requires handoff_notifications_v3 and live effective brand_v3"
+    activation: "separate later step; no transport/resolver here. PR-081 tenant/owner LINE only, handoff_action on, no sender/staff or Email fallback."
 
   brand_v3:
     owner: Ron

@@ -178,13 +178,16 @@ test("amendment 4: maint_unit_assign ON, assigned staff preferred, outside-unit/
  assert.match((await db.query("SELECT pg_get_functiondef('app.b120_staff(uuid,text,uuid)'::regprocedure) body")).rows[0].body,/b017_effective[\s\S]*b059_flag_on/);
 });
 
-test("amendments 5/9: actor excluded; tenant accept and phone do not produce tenant notices; signer path untouched",async()=>{
+test("amendments 5/9: actor excluded; tenant accept and phone do not produce tenant notices; signer path is separately gated",async()=>{
  await version(USERS.tenant);
  assert.equal((await db.query("SELECT count(*)::int n FROM app.b120_handoff_recipients WHERE principal_id=$1",[USERS.tenant])).rows[0].n,0);
  const triggers=(await db.query("SELECT c.relname FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid WHERE t.tgfoid='app.b120_source_hook()'::regprocedure")).rows.map(r=>r.relname);
- assert.ok(!triggers.includes('b095_time_agreements'));assert.ok(!triggers.some(x=>x.startsWith('esign')));
+ assert.ok(!triggers.includes('b095_time_agreements'));
  const emit=(await db.query("SELECT pg_get_functiondef('app.b120_emit(uuid,text,uuid,boolean)'::regprocedure) body")).rows[0].body;
- assert.doesNotMatch(emit,/k:='visit_agreed'|esign_sign_requested/);assert.match(emit,/k:='vendor_time_confirmed'/);
+ // Spec-Change: B-120b / PR-081 deliberately adds the independently gated send-audit source.
+ assert.doesNotMatch(emit,/k:='visit_agreed'/);assert.match(emit,/k:='vendor_time_confirmed'/);
+ assert.match(emit,/k:='esign_sign_requested'/);
+ assert.equal((await db.query("SELECT count(*)::int n FROM pg_trigger WHERE tgname='b120_esign_send' AND tgrelid='public.esign_audit_events'::regclass")).rows[0].n,1);
 });
 
 test("amendment 8: hook failure rolls back its savepoint, preserves the business version",async()=>{
