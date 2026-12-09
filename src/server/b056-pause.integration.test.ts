@@ -195,9 +195,9 @@ type Entry = { cls: Cls; active: number; guarded: number; fp: string };
 // S4a Spec-Change: S4-DESIGN-r3 / S4A-AMENDMENTS; body md5 a63cb3b96118eb38c4b64bd3a21de396; context/ACL unchanged.
 const CLASSIFIED: Record<string, Entry> = {
   // B-120 recipient snapshot/preference reads; effective permission and pause come from b120_staff.
-  "app.b120_recipient_current(p_org uuid, p_recipient uuid, p_env_v2 boolean, p_outbound boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "ee80045d9d00afff96fe64a5ed977f23" }, // Spec-Change: B-119 B4 (MGT-152-AC4) vendor_acceptance_recorded; J7 step 5 (OWN-29, MGT-26) report_version_recorded
+  "app.b120_recipient_current(p_org uuid, p_recipient uuid, p_env_v2 boolean, p_outbound boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "fcae6c4eccbc6d0596445deb33dd5f9d" }, // Spec-Change: B-119 B4 (MGT-152-AC4) vendor_acceptance_recorded; J7 step 5 (OWN-29, MGT-26) report_version_recorded; B-120b (PR-081) esign_sign_requested arm via b120_esign_eligible
   // B-120 recipient snapshot/preference reads; effective permission and pause come from b120_staff.
-  "app.b120_emit(p_org uuid, p_source text, p_id uuid, p_env_v2 boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "a4ddf9e5d786ed539d889ade6b72d348" }, // Spec-Change: B-119 B4 (MGT-152-AC4) b119_vendor_acceptance_events source; J7 step 5 (OWN-29, MGT-26) owner report sources
+  "app.b120_emit(p_org uuid, p_source text, p_id uuid, p_env_v2 boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "20ca30fbbe39515448ad77b398f5d52e" }, // Spec-Change: B-119 B4 (MGT-152-AC4) b119_vendor_acceptance_events source; J7 step 5 (OWN-29, MGT-26) owner report sources; B-120b (PR-081) esign_versions source
   // B-120: current custom-role permission + B-059 scope; pause checked for every candidate.
   "app.b120_staff(p_org uuid, p_permission text, p_ticket uuid)": { cls: "predicate", active: 1, guarded: 1, fp: "6ab63ac6128996838e83aa4ec2601fc7" },
   // predicate: every test that authorises the ACTING user carries the pause predicate
@@ -224,6 +224,8 @@ const CLASSIFIED: Record<string, Entry> = {
   // staff_exclusion: membership is used only to EXCLUDE staff from owner/tenant paths, so a
   // paused member must stay excluded (adding the predicate would weaken these).
   "app.b027_any_org_member(p_org uuid)": { cls: "staff_exclusion", active: 0, guarded: 0, fp: "7eabce663c1e5e9c5cb48b0d50482198" },
+  // Spec-Change: B-120b (PR-081): active staff signers never get the signer LINE notice; a paused member stays excluded.
+  "app.b120_esign_eligible(p_org uuid, p_version uuid, p_env_v2 boolean)": { cls: "staff_exclusion", active: 1, guarded: 0, fp: "5ce6419f25e0914ccc942c456d21913c" },
   "app.b022_my_owner_contact(p_org uuid)": { cls: "staff_exclusion", active: 1, guarded: 0, fp: "a037e8213823a396d83e942ab4843345" },
   "app.b022_reply_statement(p_statement uuid, p_owner_only boolean)": { cls: "staff_exclusion", active: 1, guarded: 0, fp: "e40bdcc5d4b261f03bff267b02f3fc90" },
   // B001-S3a: keeps staff (active admin/manager) out of 3.0 tenant/owner signing and the lazy bind (the lock.ts rule); a paused
