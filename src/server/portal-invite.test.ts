@@ -217,7 +217,8 @@ test("portal invite copy hands the link over and stays on the locked wording", (
   assert.equal(zh.i_portal_password_wrong, "密碼不正確。請再試一次。");
   assert.equal(zh.i_portal_timeout, "處理時間過長，請再試一次。");
   assert.equal(zh.i_portal_sign_out_continue, "登出並繼續");
-  assert.equal(zh.i_portal_signed_in_other, "您目前登入的是 {current}，這份邀請是給 {invite}。");
+  // Spec-Change: Ron 11/23 tone rule keeps 你 (CoS staging E2E 12/09).
+  assert.equal(zh.i_portal_signed_in_other, "你目前登入的是 {current}，這份邀請是給 {invite}。");
   assert.equal(zh.i_switch_role_tenant, "切換身分：租客");
   assert.equal(zh.i_switch_role_owner, "切換身分：屋主");
   assert.equal(zh.i_portal_set_password, "請設定或輸入密碼");
