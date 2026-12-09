@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/id-purge-historical.integration.test.ts

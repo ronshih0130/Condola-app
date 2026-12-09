@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/pr029-default-privileges.integration.test.ts

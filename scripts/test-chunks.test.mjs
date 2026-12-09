@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync, readdirSync, writeFileSync, chmodSync, rmSyn
 import { tmpdir } from "node:os";
 import { join, basename } from "node:path";
 import test from "node:test";
+import { listSuite } from "./run-test-lists.mjs";
 import { runAll, splitChunks, splitCommand, poolSize, inProcessPrefix, tapSummary, tapTotals } from "./test-chunks.mjs";
 
 test("splitChunks: '&&' separates chunks; an empty chunk is a configuration error", () => {
@@ -803,12 +804,10 @@ test("Node and tsx run successful tests unchanged with diagnostics enabled", { t
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-const scriptWords = command => command.split(/\s+/).map(word => word === "'&&'" ? "&&" : word);
 test("test:unit: every actual chunk prefix becomes a standalone Node process with the tsx loader and TAP", () => {
-  const command = JSON.parse(readFileSync("package.json", "utf8")).scripts["test:unit"];
-  const chunks = splitChunks(scriptWords(command).slice(2));
-  for (const chunk of chunks) {
-    const { prefix } = splitCommand(chunk);
+  const chunks = listSuite("unit");
+  assert.equal(chunks.length, 5);
+  for (const { prefix } of chunks) {
     const runner = prefix[0] === "tsx" ? process.execPath : "node";
     assert.deepEqual(inProcessPrefix(prefix), [runner, "--import", "tsx", "--test-reporter=tap"], prefix.join(" "));
   }
@@ -816,9 +815,8 @@ test("test:unit: every actual chunk prefix becomes a standalone Node process wit
 
 test("test:unit: every browser-launching test file runs only in the last chunk, one file at a time; no file is listed twice", () => {
   const command = JSON.parse(readFileSync("package.json", "utf8")).scripts["test:unit"];
-  assert.ok(command.startsWith("node scripts/test-chunks.mjs "), command.slice(0, 60));
-  assert.ok(!/(^|\s)&&(\s|$)/.test(command), "no unquoted shell && that would drop later chunks");
-  const chunks = splitChunks(scriptWords(command).slice(2));
+  assert.equal(command, "node scripts/run-test-lists.mjs unit");
+  const chunks = listSuite("unit").map(({ prefix, files }) => [...prefix, ...files]);
   const last = chunks.at(-1);
   assert.deepEqual(last.slice(0, 6), ["node", "--import", "tsx", "--test", "--test-concurrency=1", "--test-force-exit"]);
   const files = chunks.flat().filter(word => /\.test\.(?:tsx?|mjs)$/.test(word));

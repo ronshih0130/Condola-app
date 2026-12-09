@@ -1,0 +1,2 @@
+tsx --test
+src/server/utility-migration.integration.test.ts

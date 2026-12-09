@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// D1: preserve package.json as the sole RLS inventory (including repetitions).
+// D1: preserve the shared RLS list inventory and original batch order.
 // Dependency audit: the older b021-base suites include shared-db tests (auth
 // and property-owner resetAndSeed; rls, signup, expenses, etc. use the source
 // directly). Other shared-db suites occur before and after that expansion.
@@ -21,41 +21,17 @@
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { listSuite } from './run-test-lists.mjs';
 
 const root = new URL('../', import.meta.url);
-const filePattern = /^(?:src|scripts)\/[\w./-]+\.test\.(?:tsx?|mjs)$/;
 const RESERVED_PORTS = [5432, 55432];
 const LIBPQ_OVERRIDES = new Set(['PGHOST', 'PGHOSTADDR', 'PGPORT', 'PGSERVICE', 'PGSERVICEFILE',
   'PGOPTIONS', 'PGDATABASE', 'PGUSER', 'PGPASSWORD']);
-const prefixes = [
-  ['tsx', '--test'],
-  ['tsx', '--test', '--test-concurrency=1'],
-  ['node', '--import', 'tsx', '--test', '--test-concurrency=1'],
-];
-
-export function parseScripts(scripts) {
-  const units = [];
-  let batch = 0;
-  function expand(name, stack = []) {
-    if (stack.includes(name) || typeof scripts[name] !== 'string') throw new Error(`Invalid RLS script: ${name}`);
-    for (const command of scripts[name].split('&&')) {
-      const words = command.trim().split(/\s+/);
-      if (words.join(' ') === 'npm run test:rls:b021-base') {
-        expand('test:rls:b021-base', [...stack, name]);
-        continue;
-      }
-      const first = words.findIndex(word => filePattern.test(word));
-      const prefix = words.slice(0, first);
-      if (first < 1 || !prefixes.some(allowed => allowed.join(' ') === prefix.join(' ')) ||
-          !words.slice(first).every(word => filePattern.test(word))) {
-        throw new Error(`Unsupported RLS command in ${name}, batch ${batch}`);
-      }
-      for (const file of words.slice(first)) units.push({ file, prefix, batch, index: units.length });
-      batch++;
-    }
-  }
-  expand('test:rls');
-  return units;
+/** Convert invocation batches into dependency-aware shard units. */
+export function listUnits(batches = listSuite('rls')) {
+  let index = 0;
+  return batches.flatMap(({ prefix, files }, batch) =>
+    files.map(file => ({ file, prefix, batch, index: index++ })));
 }
 
 // A clone helper call or an explicitly created database fixture is evidence
@@ -259,7 +235,7 @@ async function main() {
   const args = process.argv.slice(2);
   if (args.length && (args.length !== 1 || args[0] !== '--list')) throw new Error('Usage: rls-shards.mjs [--list]');
   const n = countShards(process.env.RLS_SHARDS);
-  const units = parseScripts(JSON.parse(readFileSync(new URL('package.json', root), 'utf8')).scripts);
+  const units = listUnits();
   let durations;
   try { durations = JSON.parse(readFileSync(new URL('scripts/rls-durations.json', root), 'utf8')); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }

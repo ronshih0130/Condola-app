@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/b102-room-invites.integration.test.ts

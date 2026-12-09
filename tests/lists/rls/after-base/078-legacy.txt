@@ -1,0 +1,11 @@
+node --import tsx --test --test-concurrency=1
+src/server/deposit-settlement-s1c.integration.test.ts
+src/server/deposit-settlement-s1c-red.integration.test.ts
+src/server/b005-s2b-web-eligibility.integration.test.ts
+src/server/b005-s2b-lock-order.integration.test.ts
+src/server/b005-s2b-red.integration.test.ts
+src/server/esign/b001-s3a-line.integration.test.ts
+src/server/esign/b001-s3a-line-red.integration.test.ts
+src/server/esign/b001-s3a-line-races.integration.test.ts
+src/server/b128-repair-category-red.integration.test.ts
+src/server/b005-s4a-signup.integration.test.ts

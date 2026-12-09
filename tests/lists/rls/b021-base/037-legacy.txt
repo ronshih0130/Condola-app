@@ -1,0 +1,2 @@
+tsx --test
+src/server/team-invite-allowlist.integration.test.ts

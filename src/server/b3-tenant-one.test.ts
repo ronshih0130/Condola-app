@@ -1,3 +1,4 @@
+import { listSuite } from "../../scripts/run-test-lists.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
@@ -101,8 +102,8 @@ test("OFF page bytes and reads preserved, required PageProps, authority and test
   assert.ok(source.indexOf("if (await brandV3EnabledForOrg")<source.indexOf("const directory="));
   const registry=JSON.parse(readFileSync("src/server/b017-entry-permissions.json","utf8"));
   assert.equal(registry["src/server/b3-tenant-one.ts#brandTenantOne"],"props.view");
-  const pkg=JSON.parse(readFileSync("package.json","utf8"));
+
   for(const file of ["src/server/b3-tenant-one.test.ts","src/components/v3/m/tenants/tenant-one.test.tsx"])
-    assert.ok(pkg.scripts["test:unit"].split("&&")[0].includes(file));
-  assert.ok(pkg.scripts["test:rls"].split("&&").some((s:string)=>s.trim()==="tsx --test --test-concurrency=1 src/server/b3-tenant-one.integration.test.ts"));
+    assert.ok(listSuite("unit")[0].files.includes(file));
+  assert.ok(listSuite("rls").some(({ prefix, files }) => [...prefix, ...files].join(" ") === "tsx --test --test-concurrency=1 src/server/b3-tenant-one.integration.test.ts"));
 });
