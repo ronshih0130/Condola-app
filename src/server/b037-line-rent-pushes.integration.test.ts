@@ -858,7 +858,12 @@ test("cross-org: other organizations' events and claims are never claimed, prepa
   "b037_open:service_role", "b037_pending:service_role", "b037_prepare:service_role", "b037_push_fallback:service_role"]);
  const defs = (await db.query(`SELECT p.proname,p.prosecdef,array_to_string(p.proconfig,',') cfg FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
   WHERE n.nspname='app' AND p.proname LIKE 'b037_%'`)).rows;
- for (const d of defs) { assert.equal(d.prosecdef, true, d.proname); assert.match(d.cfg, /search_path=pg_catalog, public, app, pg_temp/, d.proname); }
+ for (const d of defs) {
+  assert.equal(d.prosecdef, true, d.proname);
+  // MGT-169 v2: the two replaced readers fully qualify every relation and custom function.
+  assert.match(d.cfg, ["b037_pending", "b037_claim"].includes(d.proname)
+   ? /search_path=pg_catalog, pg_temp(?:,|$)/ : /search_path=pg_catalog, public, app, pg_temp/, d.proname);
+ }
  assert.equal((await db.query("SELECT relrowsecurity FROM pg_class WHERE oid='app.b037_rent_push_claims'::regclass")).rows[0].relrowsecurity, true);
 });
 
