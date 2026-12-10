@@ -8,7 +8,7 @@ const errorClasses = new Set([
 ]);
 
 export function logStampFailure(
-  event: "b065_stamp_font" | "b065_stamp_route",
+  event: "b065_stamp_font" | "b065_stamp_route" | "b065_vendor_pdf_font",
   stage: "fetch" | "length" | "hash" | "parse" | "fallback" | "generate" | "save",
   error: unknown,
   status?: number,

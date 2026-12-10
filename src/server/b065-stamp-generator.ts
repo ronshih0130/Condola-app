@@ -1,9 +1,9 @@
 import * as fontkitModule from "@pdf-lib/fontkit";
-import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { parseStampSvg, STAMP_SVG_MAX_BYTES, type StampArtInput, type StampInputs, type StampPreview } from "./b065-stamp";
 import { logStampFailure } from "./b065-stamp-errors";
+import { FALLBACK_BYTES, FALLBACK_FONT_PATH, FALLBACK_SHA, KAI_FONT_PATH, readStaticFontBytes } from "./static-font-assets";
 
 /**
  * B-065 P2 — approved direction-1 printed receipt stamp (VEN-18-AC6/7, PR-040).
@@ -12,11 +12,8 @@ import { logStampFailure } from "./b065-stamp-errors";
  */
 const RED = "#B31B1B", CAPTION = "#5A5A5A";
 const CAPTION_TEXT = "系統產生的印章";
-const FONT_PATH = "/fonts/LXGWWenKaiTC-Regular-Big5-subset.ttf";
 const KAI_BYTES = 9227388;
 const KAI_SHA = "0cf7196012d5d2f1c94e66129d10957aac2d8bec1390cdea202dc8f397994de3";
-const FALLBACK_BYTES = 2810796;
-const FALLBACK_SHA = "2fad7e4880d165f191bd016b19f132cf302f5641dc2b60ec59bf147cf232130b";
 export const B065_FONT_ID = "LXGWWenKaiTC-v1.530-Big5-0cf71960+DroidSansFallback-2fad7e48";
 export const B065_GENERATOR_VERSION = "direction1-v1";
 type Box = { minX: number; minY: number; maxX: number; maxY: number };
@@ -76,73 +73,21 @@ function parseFace(bytes: Uint8Array, length: number, hash: string): Face {
   }
 }
 
-function isWorkerRuntime() {
-  return typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
-}
-
-async function fetchKaiAsset(): Promise<Response> {
-  // Synchronous context lookup (as in unit-qr-ingress): no dev proxy or
-  // network initialization. Missing context is normal in plain Node only.
-  let context;
-  try { context = getCloudflareContext(); }
-  catch (error) { if (isWorkerRuntime()) throw error; }
-  if (context) {
-    const assets = context.env.ASSETS;
-    if (!assets) throw new Error("missing ASSETS");
-    // The binding matches only the path in the current version's assets.
-    // Never recurse through the public Worker hostname or forward request data.
-    return assets.fetch(new Request(new URL(FONT_PATH, "https://assets.local"), { redirect: "manual" }));
-  }
-  const origin = process.env.APP_URL;
-  if (!origin) throw new Error("missing APP_URL");
-  const base = new URL(origin);
-  if (!["https:", "http:"].includes(base.protocol) || base.username || base.password) throw new Error("invalid APP_URL");
-  return fetch(new URL(FONT_PATH, base), { redirect: "manual" });
-}
-
-/** Read only the exact, pinned static asset from existing server configuration; never a request URL. */
+/** Read only the exact, pinned static asset from existing server configuration. */
 async function staticKaiBytes(): Promise<Uint8Array> {
-  let stage: "fetch" | "length" = "fetch";
-  let status: number | undefined;
   try {
-    // Workerd supports manual, not error. Reject all non-success statuses without following a redirect.
-    const response = await fetchKaiAsset();
-    status = response.status;
-    if (status !== 200 || !response.body) {
-      await response.body?.cancel().catch(() => undefined);
-      throw new Error("font response");
-    }
-    const reader = response.body.getReader();
-    const bytes = new Uint8Array(KAI_BYTES);
-    let offset = 0;
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (offset + value.length > bytes.length) {
-          stage = "length";
-          throw new Error("font length");
-        }
-        bytes.set(value, offset); offset += value.length;
-      }
-    } catch (error) {
-      await reader.cancel().catch(() => undefined);
-      throw error;
-    } finally { reader.releaseLock(); }
-    stage = "length";
-    if (offset !== bytes.length) throw new Error("font length");
-    return bytes;
-  } catch (error) {
-    logStampFailure("b065_stamp_font", stage, error, status);
-    throw new StampGenerationError("stamp_font_unavailable");
-  }
+    return await readStaticFontBytes({
+      path: KAI_FONT_PATH, length: KAI_BYTES,
+      onFailure: (stage, error, status) => logStampFailure("b065_stamp_font", stage, error, status),
+    });
+  } catch { throw new StampGenerationError("stamp_font_unavailable"); }
 }
 async function fallbackBytes() {
   try {
     const cjk = (globalThis as { __CONDOLA_FONTS?: { cjk?: ArrayBuffer | Uint8Array } }).__CONDOLA_FONTS?.cjk;
     if (cjk) return cjk instanceof Uint8Array ? cjk : new Uint8Array(cjk);
     // Match existing local Node PDF/watermark practice; Wrangler supplies the bundled Data module.
-    return new Uint8Array(await readFile("public/fonts/DroidSansFallback-subset.ttf"));
+    return new Uint8Array(await readFile("public" + FALLBACK_FONT_PATH));
   } catch (error) {
     logStampFailure("b065_stamp_font", "fallback", error);
     throw new StampGenerationError("stamp_font_unavailable");
