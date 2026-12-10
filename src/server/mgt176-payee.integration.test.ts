@@ -401,10 +401,17 @@ test("MGT-176 AC1–AC10: disposable DB current account, tenant scope, role admi
      assert.equal((await q("SELECT count(*)::int n FROM audit_log WHERE org_id=$1 AND event_type='m176_payee_change' AND row_id=$2",[org,logRows[0].id])).rows[0].n,1,"immutable audit fixture must exist");
      await rejected("UPDATE app.m176_selections SET log_line='changed' WHERE org_id=$1",[org],immutable);
      await rejected("DELETE FROM app.m176_selections WHERE org_id=$1",[org],immutable);
-     // PostgreSQL checks the attribution foreign key (0A000) before BEFORE TRUNCATE triggers run, so a plain
-     // TRUNCATE is refused by the FK; CASCADE skips that check and must then hit the no-truncate trigger (55000).
-     await rejected("TRUNCATE app.m176_selections",[],e=>["0A000","55000"].includes((e as {code?:string}).code ?? ""));
-     await rejected("TRUNCATE app.m176_selections CASCADE",[],immutable);
+     // PostgreSQL refuses TRUNCATE before BEFORE TRUNCATE triggers run when the table is referenced: a plain
+     // TRUNCATE fails the attribution FK check (0A000), and CASCADE reaches b028_center_events, which has pending
+     // trigger events (55006). Both must be refused; the no-truncate triggers are then proven by the catalog.
+     const truncRefused=(e:unknown)=>["0A000","55000","55006"].includes((e as {code?:string}).code ?? "");
+     await rejected("TRUNCATE app.m176_selections",[],truncRefused);
+     await rejected("TRUNCATE app.m176_selections CASCADE",[],truncRefused);
+     assert.deepEqual((await q(`SELECT c.relname::text AS rel,t.tgname::text AS name,t.tgenabled::text AS enabled,p.proname::text AS fn
+       FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_proc p ON p.oid=t.tgfoid
+       WHERE n.nspname='app' AND c.relname IN ('m176_selections','m176_payment_attributions') AND (t.tgtype & 32)<>0 ORDER BY 1`)).rows,
+       [{rel:"m176_payment_attributions",name:"m176_attribution_no_truncate",enabled:"O",fn:"m176_immutable"},
+        {rel:"m176_selections",name:"m176_log_no_truncate",enabled:"O",fn:"m176_immutable"}],"both permanent tables keep an enabled no-truncate trigger");
      // CoS 12/09: the guard must also hold inside SECURITY DEFINER code. A definer function owned by the
      // migration role, executable by the app role, still cannot change or delete the permanent log.
      await q(`CREATE FUNCTION public.m176_definer_probe(p_org uuid,p_op text) RETURNS void LANGUAGE plpgsql SECURITY DEFINER

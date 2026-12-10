@@ -777,18 +777,21 @@ test("B-088 visit actions: brand_v3 OFF, tenant_visit OFF or its lookup throwing
   assert.deepEqual(exported, [...visitActionCases].sort());
 });
 
+// Spec-Change: MGT-176 — both new endpoints have their own two-flag runtime case below (GET, POST and owner page).
+const mgt176GatePaths = { api: "src/app/api/mgt176-payee/route.ts", page: "src/app/o/payee/page.tsx" } as const;
+
 test("brand_v3 endpoint registry covers every added route and page importing the flag", () => {
   const prod = "a4bf67306147a14cbd5b6c463521d8cb34cba874";
   const added = new Set(execFileSync("git", ["diff", "--name-only", "--diff-filter=A", prod, "HEAD", "--", "src/app"], { encoding: "utf8" }).trim().split("\n"));
-  const covered = new Set([...cases.map(row => row.path), depositPagePath, closedHandoverRoute, "src/app/api/tenant-intent/route.ts"]);
+  const covered = new Set([...cases.map(row => row.path), depositPagePath, closedHandoverRoute, "src/app/api/tenant-intent/route.ts", ...Object.values(mgt176GatePaths)]);
   const flagged = walk("src/app").filter(path => /\/(?:route\.ts|page\.tsx)$/.test(path)).filter(path =>
     ts.createSourceFile(path, read(path), ts.ScriptTarget.Latest).statements.some(s =>
       ts.isImportDeclaration(s) && ts.isStringLiteral(s.moduleSpecifier) && s.moduleSpecifier.text === "@/server/brand-v3"));
   for (const path of flagged) if (added.has(path)) assert.ok(covered.has(path), `Missing flag-OFF case: ${path}`);
   // An added route or page behind an item flag as well (B-059 maint_unit_assign) also needs its item-flag case.
-  const itemCovered = new Set([...itemCases.map(row => row.path), closedHandoverRoute, "src/app/api/tenant-intent/route.ts", "src/app/t/lease/page.tsx"]);
+  const itemCovered = new Set([...itemCases.map(row => row.path), closedHandoverRoute, "src/app/api/tenant-intent/route.ts", "src/app/t/lease/page.tsx", ...Object.values(mgt176GatePaths)]);
   const itemFlagged = walk("src/app").filter(path => /\/(?:route\.ts|page\.tsx)$/.test(path)).filter(path =>
-    /(?:maintUnitAssignEnabledForOrg|importGridEnabledForOrg|tenantIntentEnabledForOrg|ownerHomeV1EnabledForOrg|billPreviewEnabledForOrg|photoRepairEnabledForOrg)\(/.test(read(path)));
+    /(?:maintUnitAssignEnabledForOrg|importGridEnabledForOrg|tenantIntentEnabledForOrg|ownerHomeV1EnabledForOrg|billPreviewEnabledForOrg|photoRepairEnabledForOrg)\(/.test(read(path)) || /flagKey:\s*"mgt176_payee_s1"/.test(read(path)));
   for (const path of itemFlagged) if (added.has(path)) assert.ok(itemCovered.has(path), `Missing item-flag OFF case: ${path}`);
   // B-090: every tenant page or layout that started reading the flag after TENANT_BASE is in the tenant table above.
   const tenantCovered = new Set<string>(tenantCases.map(row => row.path));
@@ -3179,40 +3182,69 @@ test("MGT-172 UI actions are 404 with room invite OFF",async()=>{
 // MGT-176 / Round 46: new owner page and read/write API. The staff billing
 // and property financial pages already have their separate combined-lane gate.
 test("MGT-176 new API and owner page fail closed before input or business reads", async () => {
-  for(const condition of ["brand_off","item_off","item_error"] as const){
+  for(const condition of ["brand_off","brand_error","item_off","item_error"] as const){
     const calls:string[]=[];
-    const session={orgId:ORG,kind:"owner",role:null};
+    const session={orgId:ORG,userId:UNIT,kind:"owner",role:null};
+    const brandOff=condition==="brand_off" || condition==="brand_error";
     const flagAdapter=compile(read("src/server/mgt176-payee.ts"),{
-      "./db":{svc:async (_id:unknown,run:(c:unknown)=>Promise<unknown>)=>{
-        if(condition==="item_error")throw new Error("flag unavailable");
-        return run({query:async()=>({rows:[{enabled:false}]})});
+      "./db":{svc:async (id:unknown,run:(c:unknown)=>Promise<unknown>)=>{
+        calls.push(`svc:${id}`);
+        return run({query:async(sql:string,args:unknown[])=>{
+          calls.push(`query:${sql}:${JSON.stringify(args)}`);
+          if(condition==="item_error")throw new Error("flag unavailable");
+          return {rows:[{enabled:false}]};
+        }});
       }},
       "./b017-custom-role-governance":{},
       "./payee-rules":{},
     });
+    const itemCalls=brandOff?[]:["item",`svc:${session.userId}`,`query:SELECT app.m176_enabled($1::uuid) enabled:${JSON.stringify([session.orgId])}`];
     const mocks={
       "@/server/consent-gate":{requireCurrentConsent:async()=>{calls.push("consent");return null;}},
       "@/server/session":{readSession:async()=>{calls.push("session");return session;},getSession:async()=>{calls.push("session");return session;}},
       "@/server/errors":{logServerError:()=>{}},
-      "@/server/brand-v3":{brandV3EnabledForOrg:async()=>{calls.push("brand_v3");return condition!=="brand_off";}},
-      "@/server/mgt176-payee":{m176Enabled:async()=>{calls.push("item");return (flagAdapter.m176Enabled as (s:unknown)=>Promise<boolean>)(session);},m176Admitted:()=>assert.fail("permission before flag"),m176Call:()=>assert.fail("business read before flag")},
+      "@/server/brand-v3":{brandV3EnabledForOrg:(orgId:string)=>brandV3EnabledForOrg(orgId,{},async id=>{
+        calls.push(`brand_v3:${id}`);
+        if(condition==="brand_error")throw new Error("brand lookup failed");
+        return !brandOff;
+      },async()=>true)},
+      "@/server/mgt176-payee":{m176Enabled:async(s:unknown)=>{calls.push("item");assert.equal(s,session);return (flagAdapter.m176Enabled as (s:unknown)=>Promise<boolean>)(s);},m176Admitted:()=>assert.fail("permission before flag"),m176Call:()=>assert.fail("business read before flag")},
       "@/server/read-capped-json":{readCappedJson:()=>assert.fail("body before flag")},
       "@/components/v3/payee/settings":{},
       "@/components/v3/m/custodian/loading":{},
       "next/navigation":{notFound:()=>{throw new Error("M176_NOT_FOUND");}},
     };
-    const route=compile(read("src/app/api/mgt176-payee/route.ts"),mocks);
+    const route=compile(read(mgt176GatePaths.api),mocks);
+    assert.deepEqual(Object.keys(route).filter(key=>HTTP_METHODS.includes(key)).sort(),["GET","POST"]);
     for(const method of ["GET","POST"]){
       calls.length=0;
-      const req=new Request(URL+"/api/mgt176-payee",{method,headers:{Origin:URL},...(method==="POST"?{body:'{}'}:{})});
+      const stream=method==="POST"?streamed([encode("{}")],undefined,"/api/mgt176-payee"):null;
+      const req=stream?.request ?? new Request(URL+"/api/mgt176-payee",{method,headers:{Origin:URL}});
       assert.equal((await (route[method] as (r:Request)=>Promise<Response>)(req)).status,404);
       assert.equal(req.bodyUsed,false);
-      assert.deepEqual(calls,["consent","session","brand_v3",...(condition==="brand_off"?[]:["item"])]);
+      if(stream)assert.deepEqual(stream.calls,{pulls:0,cancels:0});
+      assert.deepEqual(calls,["consent","session",`brand_v3:${session.orgId}`,...itemCalls]);
       assert.equal((route[method] as Record<symbol,unknown>)[FLAG_GATE],"mgt176_payee_s1");
     }
-    const page=compile(read("src/app/o/payee/page.tsx"),mocks).default as (props:unknown)=>Promise<unknown>;
+    const page=compile(read(mgt176GatePaths.page),mocks).default as ((props:unknown)=>Promise<unknown>) & {readonly [FLAG_GATE]:string};
+    assert.equal(page[FLAG_GATE],"mgt176_payee_s1");
     calls.length=0;
-    await assert.rejects(page({params:trackPageInput("params",{},calls)}),/M176_NOT_FOUND/);
-    assert.deepEqual(calls,["consent","session","brand_v3",...(condition==="brand_off"?[]:["item"])]);
+    await assert.rejects(page({params:trackPageInput("params",{},calls),searchParams:trackPageInput("searchParams",{},calls)}),/M176_NOT_FOUND/);
+    assert.deepEqual(calls,["consent","session",`brand_v3:${session.orgId}`,...itemCalls]);
+
+    // Spec-Change: MGT-176 — the parent layout must also bypass its business reads for the new OFF page.
+    for(const path of ["/o/payee","/o/payee/"]){
+      const allowed=new Map<string,unknown>(Object.entries({
+        ...mocks,
+        "next/headers":{headers:async()=>{calls.push("path");return new Headers({"x-pathname":path});}},
+        "@/server/brand-v2":{brandV2EnabledForOrg:async()=>{calls.push("brand_v2");return true;}},
+        "@/server/b062-owner-overview":{ownerOverviewLayoutBypass},
+      }));
+      const Layout=compile(read("src/app/o/layout.tsx"),name=>allowed.get(name) ?? recordingDependency(name,calls)).default as (props:{children:React.ReactNode})=>Promise<unknown>;
+      calls.length=0;
+      const child=<i data-page=""/>;
+      assert.equal(await Layout({children:child}),child,condition+" "+path);
+      assert.deepEqual(calls,["session","brand_v2","path","consent",`brand_v3:${session.orgId}`,...itemCalls]);
+    }
   }
 });
