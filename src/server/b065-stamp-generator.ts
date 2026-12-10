@@ -1,7 +1,9 @@
 import * as fontkitModule from "@pdf-lib/fontkit";
+import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { parseStampSvg, STAMP_SVG_MAX_BYTES, type StampArtInput, type StampInputs, type StampPreview } from "./b065-stamp";
+import { logStampFailure } from "./b065-stamp-errors";
 
 /**
  * B-065 P2 — approved direction-1 printed receipt stamp (VEN-18-AC6/7, PR-040).
@@ -58,27 +60,58 @@ function padLabel(s: string) {
   return s.length === 2 ? s[0] + "\u3000" + s[1] : s.length === 3 ? s.split("").join(" ") : s;
 }
 function parseFace(bytes: Uint8Array, length: number, hash: string): Face {
-  if (bytes.length !== length || createHash("sha256").update(bytes).digest("hex") !== hash) {
-    throw new StampGenerationError("stamp_font_unavailable");
-  }
-  const mod = fontkitModule as unknown as { create?: (bytes: Uint8Array) => Face; default?: { create: (bytes: Uint8Array) => Face } };
+  let stage: "length" | "hash" | "parse" = "length";
   try {
+    if (bytes.length !== length) throw new Error("font length");
+    stage = "hash";
+    if (createHash("sha256").update(bytes).digest("hex") !== hash) throw new Error("font hash");
+    stage = "parse";
+    const mod = fontkitModule as unknown as { create?: (bytes: Uint8Array) => Face; default?: { create: (bytes: Uint8Array) => Face } };
     const face = (mod.default ?? mod).create!(bytes);
     if (!Number.isFinite(face.unitsPerEm) || face.unitsPerEm <= 0) throw new Error("invalid units");
     return face;
-  } catch { throw new StampGenerationError("stamp_font_unavailable"); }
+  } catch (error) {
+    logStampFailure("b065_stamp_font", stage, error);
+    throw new StampGenerationError("stamp_font_unavailable");
+  }
+}
+
+function isWorkerRuntime() {
+  return typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+}
+
+async function fetchKaiAsset(): Promise<Response> {
+  // Synchronous context lookup (as in unit-qr-ingress): no dev proxy or
+  // network initialization. Missing context is normal in plain Node only.
+  let context;
+  try { context = getCloudflareContext(); }
+  catch (error) { if (isWorkerRuntime()) throw error; }
+  if (context) {
+    const assets = context.env.ASSETS;
+    if (!assets) throw new Error("missing ASSETS");
+    // The binding matches only the path in the current version's assets.
+    // Never recurse through the public Worker hostname or forward request data.
+    return assets.fetch(new Request(new URL(FONT_PATH, "https://assets.local"), { redirect: "manual" }));
+  }
+  const origin = process.env.APP_URL;
+  if (!origin) throw new Error("missing APP_URL");
+  const base = new URL(origin);
+  if (!["https:", "http:"].includes(base.protocol) || base.username || base.password) throw new Error("invalid APP_URL");
+  return fetch(new URL(FONT_PATH, base), { redirect: "manual" });
 }
 
 /** Read only the exact, pinned static asset from existing server configuration; never a request URL. */
 async function staticKaiBytes(): Promise<Uint8Array> {
-  const origin = process.env.APP_URL;
-  if (!origin) throw new StampGenerationError("stamp_font_unavailable");
+  let stage: "fetch" | "length" = "fetch";
+  let status: number | undefined;
   try {
-    const base = new URL(origin);
-    if (!["https:", "http:"].includes(base.protocol) || base.username || base.password) throw new Error("invalid APP_URL");
     // Workerd supports manual, not error. Reject all non-success statuses without following a redirect.
-    const response = await fetch(new URL(FONT_PATH, base), { redirect: "manual" });
-    if (!response.ok || !response.body) throw new Error("font response");
+    const response = await fetchKaiAsset();
+    status = response.status;
+    if (status !== 200 || !response.body) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error("font response");
+    }
     const reader = response.body.getReader();
     const bytes = new Uint8Array(KAI_BYTES);
     let offset = 0;
@@ -86,23 +119,34 @@ async function staticKaiBytes(): Promise<Uint8Array> {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        if (offset + value.length > bytes.length) throw new Error("font length");
+        if (offset + value.length > bytes.length) {
+          stage = "length";
+          throw new Error("font length");
+        }
         bytes.set(value, offset); offset += value.length;
       }
     } catch (error) {
       await reader.cancel().catch(() => undefined);
       throw error;
     } finally { reader.releaseLock(); }
+    stage = "length";
     if (offset !== bytes.length) throw new Error("font length");
     return bytes;
-  } catch { throw new StampGenerationError("stamp_font_unavailable"); }
+  } catch (error) {
+    logStampFailure("b065_stamp_font", stage, error, status);
+    throw new StampGenerationError("stamp_font_unavailable");
+  }
 }
 async function fallbackBytes() {
-  const cjk = (globalThis as { __CONDOLA_FONTS?: { cjk?: ArrayBuffer | Uint8Array } }).__CONDOLA_FONTS?.cjk;
-  if (cjk) return cjk instanceof Uint8Array ? cjk : new Uint8Array(cjk);
-  // Match existing local Node PDF/watermark practice; Wrangler supplies the bundled Data module.
-  try { return new Uint8Array(await readFile("public/fonts/DroidSansFallback-subset.ttf")); }
-  catch { throw new StampGenerationError("stamp_font_unavailable"); }
+  try {
+    const cjk = (globalThis as { __CONDOLA_FONTS?: { cjk?: ArrayBuffer | Uint8Array } }).__CONDOLA_FONTS?.cjk;
+    if (cjk) return cjk instanceof Uint8Array ? cjk : new Uint8Array(cjk);
+    // Match existing local Node PDF/watermark practice; Wrangler supplies the bundled Data module.
+    return new Uint8Array(await readFile("public/fonts/DroidSansFallback-subset.ttf"));
+  } catch (error) {
+    logStampFailure("b065_stamp_font", "fallback", error);
+    throw new StampGenerationError("stamp_font_unavailable");
+  }
 }
 function memoized(load: () => Promise<Face>) {
   let promise: Promise<Face> | undefined;

@@ -1,0 +1,2 @@
+tsx --test --test-force-exit
+src/server/b065-stamp-worker-font.test.ts

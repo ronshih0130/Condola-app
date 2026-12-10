@@ -1,5 +1,6 @@
 import { parseStampSvg, stampSha256, type StampArtInput, type StampView, type StampWriteResult } from "./b065-stamp";
 import { formatTaipei } from "./time";
+import { logStampFailure } from "./b065-stamp-errors";
 
 /** Only display the current validated generated art and actual generated consent history. No canonical inputs leave the server. */
 export type AccountStampPresentation =
@@ -50,19 +51,22 @@ export async function generateAccountStamp(admitted: AdmittedAccountStamp, reque
     const view = current.view;
     const presentation = accountStampPresentation(view);
     if (presentation.state === "hidden") return conflict;
-    if (presentation.state === "error") return unavailable;
+    if (presentation.state === "error") { console.error({ event: "b065_stamp_route", stage: "presentation", cls: "stored_art_invalid", status: 503 }); return unavailable; }
     if (!view.inputsFit || !view.inputs || !view.inputsSha256 || !/^[a-f0-9]{64}$/.test(view.inputsSha256)) return invalid;
     let result: StampWriteResult;
+    let stage: "generate" | "save" = "generate";
     try {
       const art = await deps.generate(view);
+      stage = "save";
       result = await deps.save(current.orgId, { ...art, requestId });
     } catch (error) {
-      if (deps.denied(error)) return deniedResult;
-      return deps.invalidGeneration(error) ? invalid : unavailable;
+      const outcome = deps.denied(error) ? deniedResult : deps.invalidGeneration(error) ? invalid : unavailable;
+      logStampFailure("b065_stamp_route", stage, error, outcome.http);
+      return outcome;
     }
     if (result.status === "recorded" || result.status === "unchanged") return { http: 200, status: result.status };
     if (result.status === "rejected_invalid") return invalid;
-    if (result.status === "busy") return unavailable;
+    if (result.status === "busy") { console.error({ event: "b065_stamp_route", stage: "save", cls: "busy", status: 503 }); return unavailable; }
     if (result.status !== "rejected_stale" || attempt !== 0) return conflict;
     // Same request and cookie/account admission; re-read canonical inputs, not client inputs. P3 uploaded writing remains absent.
     let refreshed: AdmittedAccountStamp | null;
