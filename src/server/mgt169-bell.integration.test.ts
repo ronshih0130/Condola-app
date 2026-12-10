@@ -1,4 +1,4 @@
-import { decideOwnerPayment } from "./b062-owner-payments";
+import { decideOwnerPayment, ownerPendingPayments } from "./b062-owner-payments";
 import { selectOwnerAccount, setOwnerPaymentFlags, syntheticOwner } from "./b062-owner-payments.test.fixture";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -374,6 +374,72 @@ test("OWN-38-AC9 P56: all send flags ON, collecting owner quietly rejects with z
       await setFlags(["brand_v3"],false);
       assert.equal((await db.query("SELECT app.b037_enabled($1) AS enabled",[ORG_ID])).rows[0].enabled,true);
       const beforeClaim=await fingerprint();
+      assert.equal((await db.query("SELECT * FROM app.b037_claim($1,$2,clock_timestamp())",[ORG_ID,events[0].id])).rowCount,0);
+      assert.ok(!(await db.query<{event_id:string}>("SELECT event_id::text FROM app.b037_pending(clock_timestamp(),200)")).rows.some(e=>e.event_id===events[0].id));
+      assert.deepEqual(changed(beforeClaim,await fingerprint()),[]);
+      assert.deepEqual(spies,drained);
+      await setFlags(["brand_v3"],true);
+    }));
+  } finally {
+    await setOwnerPaymentFlags(db,false);
+    await setFlags([...on,"payment_results_v2"],false);
+  }
+});
+
+test("OWN-38-AC6: all send flags ON, collecting owner confirms with zero outbound", async t => {
+  const on=await allSendFlagsOn(true);
+  await setOwnerPaymentFlags(db,true);
+  try {
+    await withEnvGates(()=>withSenderSpies(async spies=>{
+      const f=await lease();
+      const owner=await syntheticOwner(db), coOwner=await syntheticOwner(db);
+      const property=(await db.query<{id:string}>("SELECT property_id::text AS id FROM public.leases WHERE id=$1",[f.lease])).rows[0].id;
+      await db.query("INSERT INTO public.property_owners(org_id,property_id,owner_contact_id,ownership_bp,is_primary,effective_from) VALUES($1,$2,$3,5000,true,current_date-365),($1,$2,$4,5000,false,current_date-365)",[ORG_ID,property,owner.contact,coOwner.contact]);
+      await selectOwnerAccount(db,ORG_ID,property,f.lease,owner.contact);
+      const id=(await recordPayment(f.payer.s,{leaseId:f.lease,amountMajor:1000,paidOn:"2090-04-03",last5:"12345",reference:""})).paymentId;
+      const listed=await ownerPendingPayments(owner.session,id);
+      assert.equal(listed.state,"ready");
+      if(listed.state!=="ready")throw Error("preview unavailable");
+      const preview=listed.rows[0]?.preview;
+      assert.ok(preview);
+      assert.equal(preview.plan.length,1);
+      assert.equal(preview.plan[0].status,"paid");
+      await runSenders(spies);
+      for(let i=0;i<5;i++){
+        const beforeDrain={...spies,network:[...spies.network]};
+        await runSenders(spies);
+        if(JSON.stringify(beforeDrain)===JSON.stringify(spies))break;
+        if(i===4)assert.fail("baseline sender work did not drain");
+      }
+      const drained={...spies,network:[...spies.network]};
+      const before=await fingerprint();
+      assert.deepEqual(await decideOwnerPayment(owner.session,"confirm",{paymentId:id,version:preview.version}),{ok:true});
+      const after=await fingerprint(),diff=changed(before,after);
+      t.diagnostic(`OWN-38 AC6 tables changed: ${diff.join(", ")}`);
+      // Only financial records, immutable attribution, audit, quiet source
+      // and payer's in-app bell may change. The two B010 tables are not queues:
+      // verify their exact owner-direct receipt and in-app-only source below.
+      const confirmationRecords=["app.b010_payment_confirmations","app.b010_source_events"];
+      const allowed=[...BELL_WRITES,...confirmationRecords,"app.b017_old_source_transactions","app.m176_payment_attributions",
+        "public.invoices","public.payment_allocations","public.ledger_transactions","public.ledger_entries"];
+      for(const table of OUTBOUND)assert.ok(before.has(table),`${table} exists`);
+      assert.deepEqual(diff.filter(table=>!allowed.includes(table)),[]);
+      assert.deepEqual(diff.filter(table=>OUTBOUND.includes(table) && !confirmationRecords.includes(table)),[]);
+      assert.deepEqual((await db.query("SELECT status::text FROM public.payments WHERE id=$1",[id])).rows,[{status:"confirmed"}]);
+      assert.deepEqual((await db.query("SELECT status::text,balance_minor::text FROM public.invoices WHERE id=$1",[preview.plan[0].invoiceId])).rows,[{status:"paid",balance_minor:"0"}]);
+      assert.deepEqual((await db.query("SELECT confirmed_via,actor_user_id::text FROM app.b010_payment_confirmations WHERE org_id=$1 AND payment_id=$2",[ORG_ID,id])).rows,[{confirmed_via:"owner_direct",actor_user_id:owner.session.userId}]);
+      const events=(await db.query<{id:string;kind:string;source:string;actor_id:string}>("SELECT id::text,kind,source,actor_id::text FROM app.b010_source_events WHERE org_id=$1 AND payment_id=$2",[ORG_ID,id])).rows;
+      assert.equal(events.length,1);
+      assert.deepEqual([events[0].kind,events[0].source,events[0].actor_id],["payment_confirmed","payment_result_in_app_only",owner.session.userId]);
+      assert.equal((await bell(f.payer.s)).v3.filter(i=>i.kind==="payment_confirmed").length,1);
+      assert.equal((await bell(f.co.s)).v3.filter(i=>i.kind==="payment_confirmed").length,0);
+      assert.ok(!(await db.query<{event_id:string}>("SELECT event_id::text FROM app.b037_pending(clock_timestamp(),200)")).rows.some(e=>e.event_id===events[0].id));
+      await runSenders(spies);
+      assert.deepEqual(spies,drained,"no additional email, LINE, SMS, resolver or network activity");
+      assert.deepEqual(changed(after,await fingerprint()).filter(table=>OUTBOUND.includes(table)),[]);
+      await setFlags(["brand_v3"],false);
+      const beforeClaim=await fingerprint();
+      assert.equal((await db.query("SELECT app.b037_enabled($1) AS enabled",[ORG_ID])).rows[0].enabled,true);
       assert.equal((await db.query("SELECT * FROM app.b037_claim($1,$2,clock_timestamp())",[ORG_ID,events[0].id])).rowCount,0);
       assert.ok(!(await db.query<{event_id:string}>("SELECT event_id::text FROM app.b037_pending(clock_timestamp(),200)")).rows.some(e=>e.event_id===events[0].id));
       assert.deepEqual(changed(beforeClaim,await fingerprint()),[]);

@@ -2361,12 +2361,11 @@ export async function confirmPayment(session: Session, paymentId: string, option
 }
 
 /** OWN-38-AC9 and MGT-169-AC3: identical submitted-only mutation and fixed history row. */
-async function mutateQuietPaymentRejection(client: Client, session: Session, paymentId: string, reason: string, leaseEnd: boolean, requirePinnedRow = false) {
+async function mutateQuietPaymentRejection(client: Client, session: Session, paymentId: string, reason: string, leaseEnd: boolean) {
   const now = new Date().toISOString();
   const row=await maybe<{invoice_id:string}>(client,reportRowSql(leaseEnd),[session.orgId,`${now.slice(0,7)}-01`,now,paymentId]);
-  // The owner flow must remain visible in management history (AC9). A
-  // missing row is a changed-state refusal, not an invented attachment.
-  if (requirePinnedRow && !row?.invoice_id) throw new FlowError("errors.paymentChangedByTenant");
+  // OWN-38 AC9: like staff, reject a submitted report even if no eligible
+  // management row remains (e.g. bills already paid). Keep the pin null.
   return client.query(`UPDATE payments SET status='rejected',rejected_reason=$2,rejected_row_invoice_id=$4 WHERE id=$1 AND org_id=$3 AND status='submitted'`,[paymentId,reason.trim(),session.orgId,row?.invoice_id ?? null]);
 }
 
@@ -2435,7 +2434,7 @@ export async function rejectOwnerPayment(session: Session, paymentId: string, re
       if (!payment || payment.lease_id !== leaseId || payment.status !== "submitted"
         || !await lockOwnerPaymentResultContext(c,session,leaseId)
         || !(await pendingReportsOn(c,session,paymentId)).length) throw new FlowError("errors.paymentChangedByTenant");
-      const updated = await mutateQuietPaymentRejection(c,session,paymentId,trimmed,leaseEnd,true);
+      const updated = await mutateQuietPaymentRejection(c,session,paymentId,trimmed,leaseEnd);
       if (updated.rowCount !== 1) throw new FlowError("errors.paymentChangedByTenant");
     });
     // Q508 gateway is authenticated-only. The elevation is over but the
