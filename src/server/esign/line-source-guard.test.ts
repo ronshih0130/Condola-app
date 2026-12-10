@@ -82,6 +82,10 @@ test('S3ALINE-AUTH-5 hosted migration preserves ownership and grants',()=>{
 });
 
 const LEGACY_ROLE_SQL:Record<string,string> = {
+  // Spec-Change: CoS ruling C / STMT-V1a — fixed local role pair for the admitted, private
+  // opening SELECT and its mocked role-restoration assertions only; no LINE capability.
+  "src/server/statement-opening.ts": "6b349e2e0d79d23e298efb6942a63dd9c56d36fc954a6f720c764c8bb1609242",
+  "src/server/stmt-v1a-opening.test.ts": "6641142ce1fd4e7c75294ddeeb7f907d2153a0d12d8aa3cfde7ccd20cc494fb5",
   // MGT-176: disposable DB access and denial fixtures only. Spec-Change (CoS 12/09): adds one SET LOCAL ROLE
   // authenticated before the SECURITY DEFINER attribution probe, which must still fail to change the permanent log.
   "src/server/mgt176-payee.integration.test.ts": "3e4d46af1086f82c5b76a1669f482b888ca33a7642176c87ce62e61846d79a4a",

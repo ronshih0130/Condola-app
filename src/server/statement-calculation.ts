@@ -5,6 +5,7 @@ import { many, maybe, one } from "./db";
 import { FlowError } from "./errors";
 import { STATEMENT_EXPENSE_SQL } from "./expenses";
 import { attributePayment, managementFeeMinor, monthBounds } from "./money";
+import { selectStatementOpening, type PreviousStatementClosing } from "./statement-opening";
 
 type Property = { property_id: string; ownership_id: string; effective_from: string; effective_to: string | null; currency: string; name: string; owner_version: string; property_version: string };
 type Payment = { id: string; property_id: string; property_name: string; version: string; status: string; paid_on: string; amount_minor: string };
@@ -15,9 +16,9 @@ type Rule = { id: string; agreement_id: string; agreement_version: string; versi
 export type StatementCalculation = {
   orgId: string; ownerContactId: string; start: string; end: string; currency: string;
   properties: Property[]; payments: Array<Payment & { allocations: Array<Allocation & { lines: Charge[]; attributed: { rent: number; utility: number; deposit: number; other: number }; residual: number }>; unallocated: number }>;
-  expenses: Expense[]; rule: Rule | null; previous: { id: string; version: string; closing_balance_minor: string } | null;
+  expenses: Expense[]; rule: Rule | null; previous: PreviousStatementClosing | null;
   propertyAmounts: Array<{ propertyId: string; name: string; rent: number; utility: number; other: number }>;
-  rent: number; other: number; fee: number; expenseTotal: number; payouts: number; opening: number; closing: number; fingerprint: string;
+  rent: number; other: number; fee: number; expenseTotal: number; payouts: number; opening: string; closing: string; fingerprint: string;
 };
 
 /** Read source rows and calculate exactly the amounts used to issue a statement. */
@@ -51,7 +52,7 @@ export async function calculateStatement(client: Client, orgId: string, ownerCon
   const expenseTotal = expenses.reduce((s,e) => s+Number(e.amount_minor),0);
   const rule = await maybe<Rule>(client, `SELECT fr.id::text,ma.id::text AS agreement_id,ma.xmin::text AS agreement_version,fr.xmin::text AS version,fr.kind::text,fr.hybrid_mode::text,fr.percent_bp,fr.fixed_amount_minor::text,fr.minimum_minor::text,fr.name FROM management_agreements ma JOIN fee_rules fr ON fr.id=ma.fee_rule_id WHERE ma.org_id=$1 AND ma.owner_contact_id=$2 AND (ma.property_id IS NULL OR ma.property_id=ANY($3::uuid[])) AND ma.effective_from <= $4 AND (ma.effective_to IS NULL OR ma.effective_to > $4) ORDER BY ma.property_id NULLS LAST LIMIT 1`, [orgId,ownerContactId,propertyIds,bounds.end]);
   const fee = rule ? managementFeeMinor(rule,rent) : 0;
-  const previous = await maybe<StatementCalculation["previous"] & object>(client, `SELECT id::text,xmin::text AS version,closing_balance_minor::text FROM owner_statements WHERE owner_contact_id=$1 AND currency=$2 AND status='issued' AND period_end < $3::date ORDER BY period_end DESC LIMIT 1`, [ownerContactId,currency,bounds.start]);
+  const previous = await selectStatementOpening(client,orgId,ownerContactId,currency,bounds.start);
   const payoutTotal = await one<{ amount: string }>(
     client,
     `SELECT coalesce(sum(e.amount_minor),0)::text AS amount
@@ -63,7 +64,10 @@ export async function calculateStatement(client: Client, orgId: string, ownerCon
     [orgId,ownerContactId,currency,bounds.start,bounds.end],
   );
   const payouts = Number(payoutTotal.amount);
-  const opening = Number(previous?.closing_balance_minor ?? 0), closing = opening+rent+other-fee-expenseTotal-payouts;
+  // Keep the carried balance and resulting closing exact and JSON-serializable.
+  // Period totals retain their existing calculation semantics (CALC-DIV).
+  const opening = previous?.closing_balance_minor ?? "0";
+  const closing = (BigInt(opening)+BigInt(rent)+BigInt(other)-BigInt(fee)-BigInt(expenseTotal)-BigInt(payouts)).toString();
   const data = { orgId, ownerContactId, start:bounds.start,end:bounds.end,currency,properties,payments,expenses,rule,previous,propertyAmounts,rent,other,fee,expenseTotal,payouts,opening,closing };
   return { ...data, fingerprint:createHash("sha256").update(stableStringify(data)).digest("hex") };
 }

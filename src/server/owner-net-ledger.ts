@@ -62,11 +62,7 @@ export async function ownerNetLedgerView(session: Session, statementId: string) 
 async function calculateSnapshot(client: Client, session: Session, statement: Statement) {
   const calc = await calculateStatement(client,session.orgId,statement.owner_contact_id,statement.period_start.slice(0,7),undefined,{repairCostFilter:true});
   if (calc.currency !== statement.currency || calc.start !== statement.period_start || calc.end !== statement.period_end) throw new Error("Statement period mismatch");
-  const previous = (await client.query<{id:string;closing_balance_minor:string}>(`SELECT id::text,closing_balance_minor::text FROM public.owner_statements
-    WHERE org_id=$1 AND owner_contact_id=$2 AND currency=$3 AND status='issued' AND period_end<$4::date
-    ORDER BY period_end DESC,id DESC LIMIT 1`,[session.orgId,statement.owner_contact_id,statement.currency,statement.period_start])).rows[0];
-  const previousVersion = previous ? (await versionsFor(client,previous.id))[0] : null;
-  const opening = BigInt(previousVersion?.snapshot.closing_minor ?? previous?.closing_balance_minor ?? "0");
+  const opening = BigInt(calc.opening);
   const collectors = new Map((await client.query<{payment_id:string;collector:string}>(
     `SELECT * FROM app.b014_payment_collectors($1,$2::uuid[])`,[session.orgId,calc.payments.map(p=>p.id)],
   )).rows.map(row=>[row.payment_id,row.collector]));

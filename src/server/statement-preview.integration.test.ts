@@ -64,7 +64,7 @@ test("legacy issuance subtracts recorded owner payouts and satisfies the closing
     const preview = await statementPreview(staff, owner.owner, month);
     assert.ok(preview);
     assert.equal(preview.payouts, amountMinor);
-    assert.equal(preview.closing, preview.opening + preview.rent + preview.other - preview.fee - preview.expenseTotal - amountMinor);
+    assert.equal(preview.closing, (BigInt(preview.opening) + BigInt(preview.rent) + BigInt(preview.other) - BigInt(preview.fee) - BigInt(preview.expenseTotal) - BigInt(amountMinor)).toString());
   } finally {
     try { await clone.cleanup(); } finally { process.env.DATABASE_URL = originalUrl; }
   }
@@ -84,7 +84,7 @@ test("preview is read-only, stale sources block issue and identical sources issu
     const preview = await statementPreview(manager,owner.owner,month);
     assert.ok(preview);
     assert.equal(preview.expenseTotal,1234);
-    assert.equal(preview.closing,preview.opening+preview.rent+preview.other-preview.fee-preview.expenseTotal);
+    assert.equal(preview.closing,(BigInt(preview.opening)+BigInt(preview.rent)+BigInt(preview.other)-BigInt(preview.fee)-BigInt(preview.expenseTotal)).toString());
     assert.deepEqual((await query(`SELECT (SELECT count(*) FROM owner_statements)::int AS statements,(SELECT count(*) FROM owner_statement_lines)::int AS lines,(SELECT count(*) FROM audit_log)::int AS audit`)).rows,before.rows);
     await assert.rejects(() => generateStatement(manager,{ownerContactId:owner.owner,month,previewFingerprint:preview.fingerprint}), (e:unknown) => e instanceof FlowError && e.key === "errors.forbidden");
     await query(`UPDATE expenses SET amount_minor=4321 WHERE id=$1`,[expense]);
@@ -94,7 +94,7 @@ test("preview is read-only, stale sources block issue and identical sources issu
     assert.equal(fresh.expenseTotal,4321); assert.notEqual(fresh.fingerprint,preview.fingerprint);
     const result = await generateStatement(admin,{ownerContactId:owner.owner,month,previewFingerprint:fresh.fingerprint});
     const stored = (await query(`SELECT opening_balance_minor::text AS opening,rent_received_minor::text AS rent,other_income_minor::text AS other,management_fee_minor::text AS fee,expenses_minor::text AS expenses,closing_balance_minor::text AS closing FROM owner_statements WHERE id=$1`,[result.statementId])).rows[0];
-    assert.deepEqual(Object.fromEntries(Object.entries(stored).map(([k,v]) => [k,Number(v)])),{opening:fresh.opening,rent:fresh.rent,other:fresh.other,fee:fresh.fee,expenses:fresh.expenseTotal,closing:fresh.closing});
+    assert.deepEqual(stored,{opening:fresh.opening,rent:String(fresh.rent),other:String(fresh.other),fee:String(fresh.fee),expenses:String(fresh.expenseTotal),closing:fresh.closing});
     const replay = await generateStatement(admin,{ownerContactId:owner.owner,month,previewFingerprint:fresh.fingerprint});
     assert.equal(replay.statementId,result.statementId);
     assert.deepEqual((await query(`SELECT opening_balance_minor::text AS opening,rent_received_minor::text AS rent,other_income_minor::text AS other,management_fee_minor::text AS fee,expenses_minor::text AS expenses,closing_balance_minor::text AS closing FROM owner_statements WHERE id=$1`,[result.statementId])).rows[0],stored);
@@ -125,7 +125,7 @@ test("open-ticket expenses retain legacy OFF totals and are excluded from ON pre
     const issued=await generateStatement(admin,{ownerContactId:owner.owner,month:"2100-01",previewFingerprint:preview.fingerprint});
     const stored=(await query<{amount:string;closing:string}>(`SELECT expenses_minor::text AS amount,closing_balance_minor::text AS closing FROM owner_statements WHERE id=$1`,[issued.statementId])).rows[0];
     assert.equal(stored.amount,'0');
-    assert.equal(Number(stored.closing),preview.closing);
+    assert.equal(stored.closing,preview.closing);
   } finally {
     await query(`UPDATE platform_settings SET value='{"enabled":false,"allowed_org_ids":[]}'::jsonb WHERE key='billing_previews'`);
     await query(`UPDATE organizations SET feature_flags=feature_flags || '{"billing_previews":false}'::jsonb WHERE id=$1`,[ORG_ID]);
@@ -224,11 +224,11 @@ test("confirmed rent, owner isolation, fee and prior issued balance match the ge
     assert.equal(preview.rent,1000000);
     assert.equal(preview.fee,80000);
     assert.ok(preview.previous);
-    assert.equal(preview.opening,Number(preview.previous.closing_balance_minor));
+    assert.equal(preview.opening,preview.previous.closing_balance_minor);
     assert.equal(otherPreview.payments.some((p)=>p.id===row.id),false);
     const issued=await generateStatement(admin,{ownerContactId:row.owner,month:"2099-04",previewFingerprint:preview.fingerprint});
     const stored=(await query<{rent:string;fee:string;opening:string;closing:string}>(`SELECT rent_received_minor::text AS rent,management_fee_minor::text AS fee,opening_balance_minor::text AS opening,closing_balance_minor::text AS closing FROM owner_statements WHERE id=$1`,[issued.statementId])).rows[0];
-    assert.deepEqual([Number(stored.rent),Number(stored.fee),Number(stored.opening),Number(stored.closing)],[preview.rent,preview.fee,preview.opening,preview.closing]);
+    assert.deepEqual([Number(stored.rent),Number(stored.fee),stored.opening,stored.closing],[preview.rent,preview.fee,preview.opening,preview.closing]);
   } finally {
     await query(`UPDATE payments SET paid_on=$2::date WHERE id=$1`,[row.id,row.paid_on]);
     await query(`UPDATE platform_settings SET value='{"enabled":false,"allowed_org_ids":[]}'::jsonb WHERE key='billing_previews'`);
