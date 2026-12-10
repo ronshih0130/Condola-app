@@ -1,0 +1,16 @@
+/* RM-REOPEN: scoped Brand 3.0 dialog. */
+html[data-brand-v3] .v3-reopen-dialog {
+  width: min(28rem, calc(100% - 2rem));
+  max-height: calc(100% - 2rem);
+  padding: 24px;
+  border: 1px solid var(--c-border-strong);
+  border-radius: var(--r-md);
+  background: var(--c-surface);
+  color: inherit;
+}
+html[data-brand-v3] .v3-reopen-dialog::backdrop { background: rgb(0 0 0 / 35%); }
+html[data-brand-v3] .v3-reopen-dialog textarea { width: 100%; min-height: 6rem; resize: vertical; }
+html[data-brand-v3] .v3-reopen-actions { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 16px; }
+html[data-brand-v3] [data-testid="repair-reopen"] .btn,
+html[data-brand-v3] [data-testid="repair-reopen-expired"] .btn { min-height: 44px; }
+html[data-brand-v3] .v3-reopen-dialog [role="alert"] { color: var(--c-danger); }

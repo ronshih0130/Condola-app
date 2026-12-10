@@ -4,6 +4,7 @@ import { svc } from "./db";
 import { FlowError } from "./errors";
 import { requireOrgScope } from "./org-guard";
 import type { Session } from "./types";
+import type { VendorDispatchView } from "./vendor-repair";
 import { hashVendorToken, vendorTokenAcceptable } from "./vendor-repair-rules";
 
 /**
@@ -120,5 +121,38 @@ export async function staffReopenRepair(session: Session, input: ReopenInput): P
     if (sqlState(error) === "42501") throw new FlowError("errors.forbidden");
     if (sqlState(error) === "22021" || sqlState(error) === "22P05") return { status: "rejected_invalid" };
     throw error;
+  }
+}
+
+export type StaffReopenOffer = { kind: "open"; days: number } | { kind: "expired" };
+
+/** RM-REOPEN: reuse the existing B097 admitted close view for the vendor link
+ * already returned to this staff member by loadVendorDispatch. This does not
+ * recover or extend a bearer, query private completion history, or send it to
+ * the client. If the current link is no longer admitted, there is no proven
+ * close window; a staff-scoped B097 read is needed to cover that case.
+ */
+export async function loadStaffReopenOffer(input: {
+  brandV3: boolean; canWrite: boolean; kind: Session["kind"]; role: Session["role"]; status: string;
+  job: Pick<VendorDispatchView, "link" | "linkOpen" | "sharing"> | null;
+}, read = loadVendorDone, clock = () => new Date()): Promise<StaffReopenOffer | null> {
+  if (!input.brandV3 || !input.canWrite || input.kind !== "staff" ||
+    (input.role !== "admin" && input.role !== "manager") || input.status !== "closed" ||
+    !input.job?.linkOpen || !input.job.sharing?.approved) return null;
+  try {
+    const path = new URL(input.job.link).pathname;
+    const token = /^\/v\/([A-Za-z0-9_-]+)$/.exec(path)?.[1];
+    if (!token || !vendorTokenAcceptable(token)) return null;
+    // The B097 gateway checks vendor_job_v3 and returns NULL when off, and
+    // only a live, non-superseded completion counts.
+    const done = await read(token);
+    if (!done?.closed || !done.closedByThisJob || !done.closedAt || !done.reopenUntil) return null;
+    const closed = Date.parse(done.closedAt), until = Date.parse(done.reopenUntil), now = clock().getTime();
+    if (!Number.isFinite(closed) || !Number.isFinite(until) || !Number.isFinite(now) || until <= closed || now < closed) return null;
+    // Same exclusive instant as app.b097_reopen_open; round the remaining
+    // fraction of a 24-hour day up. No browser clock or calendar-day rounding.
+    return now < until ? { kind: "open", days: Math.ceil((until - now) / 86_400_000) } : { kind: "expired" };
+  } catch {
+    return null;
   }
 }

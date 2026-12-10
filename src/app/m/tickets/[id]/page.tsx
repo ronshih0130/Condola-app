@@ -28,6 +28,8 @@ import { loadStaffVisit } from "@/server/b095-vendor-visit";
 import { loadTicketEstimatesV3 } from "@/server/b066-estimate-versions";
 import { loadProxyAcceptanceContext } from "@/server/b119-vendor-acceptance";
 import { VendorAcceptanceHost } from "@/components/v3/m/tickets/vendor-acceptance-host";
+import { loadStaffReopenOffer } from "@/server/b097-vendor-close";
+import { TicketReopenV3 } from "@/components/v3/m/tickets/ticket-reopen";
 
 export const dynamic = "force-dynamic";
 
@@ -59,6 +61,8 @@ export default async function TicketDetailPage({
   const draftAmount = minorToInput(ticket.final_cost) || minorToInput(ticket.estimated_cost) || "0";
   // MGT-150 (TK-RELAY / TK-RELAY-MNT): brand_v3 only; the relay reader owns its own admission.
   const relay = await brandV3EnabledForOrg(session.orgId) ? await loadTicketRelay(session, ticket.id) : null;
+  const reopenOffer = relay ? await loadStaffReopenOffer({ brandV3: true, canWrite, kind: session.kind,
+    role: session.role, status: ticket.status, job: dispatch?.job ?? null }) : null;
   const visitRead = relay && canWrite && session.kind==="staff" && ["admin","manager"].includes(session.role??"")
     ? await loadStaffVisit(session,ticket.id).then(value=>({value,failed:false})).catch(()=>({value:null,failed:true}))
     : {value:null,failed:false};
@@ -79,6 +83,7 @@ export default async function TicketDetailPage({
         {/* eslint-disable-next-line @next/next/no-css-tags */}
         <link rel="stylesheet" href="/brand/v3/ticket-relay.css" />
         <TicketRelayV3 relay={relay} place={displaySampleName(ticket.place)} item={ticket.title} locale={session.locale} />
+        {reopenOffer ? <TicketReopenV3 key={ticket.id} ticketId={ticket.id} locale={session.locale} offer={reopenOffer} /> : null}
         {proxyAcceptance?.eligible ? <VendorAcceptanceHost key={`${ticket.id}:${proxyAcceptance.jobId}`} ticketId={ticket.id} jobId={proxyAcceptance.jobId}
           vendorName={proxyAcceptance.vendorName} place={displaySampleName(ticket.place)} /> : null}
         {documents?.state === "ready" ? <TicketDocumentsV3 locale={session.locale} currency={documents.currency} documents={documents.documents} /> : null}

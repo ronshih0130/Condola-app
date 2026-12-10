@@ -4,6 +4,9 @@ import type { Locale } from "../index";
 // standing delegation, 2026-11-16 ~11:00 PT). zh-TW strings are verbatim from the approved frames.
 const copy = {
   "zh-TW": {
+    // RV-REOPENED, screens row 990 (VEN-29-AC5).
+    leadReopened: "{company} {date} 重開了這一案：{原因}",
+    badgeReopened: "待約時間",
     leadAccept: "{company}已將此案派給你，下一步：決定是否接單。",
     badgeAccept: "待接單",
     status: "狀態",
@@ -39,6 +42,8 @@ const copy = {
     photosEmpty: "此組尚無照片。",
   },
   en: {
+    leadReopened: "{company} reopened this work order on {date}: {原因}",
+    badgeReopened: "Waiting to schedule",
     leadAccept: "{company} sent you this work order. Next: decide whether to take it.",
     badgeAccept: "Waiting for you to accept",
     status: "Status",

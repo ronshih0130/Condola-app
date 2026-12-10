@@ -576,7 +576,29 @@ const R16_REPLACED = [
   "這個加入連結已經失效。請", "之後可以在「登入方式」加上其他方式，都是同一個帳號。", "已經有帳號？登入後加入", "每一件工單都有自己的連結，在 LINE 收到的派工訊息裡，點那則訊息就會打開。",
 ];
 const R16_REPLACED_PENDING: readonly string[] = r16ReplacedPending;
-const r16Values = (file: string) => copyValues(decode(read(file)), file);
+// CoS 2026-12-10, approved screens.md rows 989–990: these three exact
+// strings keep the approved wording even where r16 would say 本案.
+// Do not exempt substrings, duplicates or any other lane.
+const R16_REOPEN_APPROVED: Readonly<Record<string, string>> = {
+  "src/i18n/lanes/brand-v3-vendor-close.ts": "重開這一案",
+  "src/i18n/lanes/brand-v3-vendor-case.ts": "{company} {date} 重開了這一案：{原因}",
+  "src/i18n/lanes/brand-v3-tenant-lease-repair.ts": "{company}重開了這一案，會再安排處理。",
+};
+function withoutApprovedReopenCopy(values: string[], file: string): string[] {
+  const approved = R16_REOPEN_APPROVED[file];
+  return approved && values.filter(value => value === approved).length === 1
+    ? values.filter(value => value !== approved) : values;
+}
+const r16Values = (file: string) => withoutApprovedReopenCopy(copyValues(decode(read(file)), file), relative(root, file));
+
+test("RM-REOPEN / RV-REOPENED r16 exception is exact, single occurrence and lane-local (screens rows 989–990)", () => {
+  for (const [file, approved] of Object.entries(R16_REOPEN_APPROVED)) {
+    assert.equal(copyValues(read(join(root, file)), file).filter(value => value === approved).length, 1);
+    assert.deepEqual(withoutApprovedReopenCopy([approved, approved + "。"], file), [approved + "。"]);
+    assert.deepEqual(withoutApprovedReopenCopy([approved, approved], file), [approved, approved]);
+    assert.deepEqual(withoutApprovedReopenCopy([approved], "src/i18n/lanes/elsewhere.ts"), [approved]);
+  }
+});
 
 test("R16-TONE: strings tone-formal-r16 replaced stay out of rendered copy; every remaining hit is a listed copy-sweep item", () => {
   assert.equal(R16_REPLACED.length, new Set(R16_REPLACED).size);

@@ -35,8 +35,12 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
   // Spec-Change R13/R8: allow exactly the approved gated B095 additions, not an arbitrary new page hash.
   // Spec-Change B-119 B3 (MGT-152-AC4, CoS 12/05): the 「師傅已接（代記錄）」 entry inside the same brand_v3 relay branch, gated
   // again by vendor_proxy_acceptance and admin/manager with tickets.update; null with brand_v3 OFF (relay is null).
+  // Spec-Change: screens.md row 989 (RM-REOPEN, MGT-146-AC5, CoS 2026-12-10): exact v3-only reopen entry.
   // Every other byte must still match the original baseline; the exact added reader short-circuits on OFF.
   for (const addition of [
+    'import { loadStaffReopenOffer } from "@/server/b097-vendor-close";\nimport { TicketReopenV3 } from "@/components/v3/m/tickets/ticket-reopen";\n',
+    '  const reopenOffer = relay ? await loadStaffReopenOffer({ brandV3: true, canWrite, kind: session.kind,\n    role: session.role, status: ticket.status, job: dispatch?.job ?? null }) : null;\n',
+    '        {reopenOffer ? <TicketReopenV3 key={ticket.id} ticketId={ticket.id} locale={session.locale} offer={reopenOffer} /> : null}\n',
     "import { TicketVisitCard } from \"@/components/v3/m/tickets/ticket-visit\";\nimport { vendorVisitCopy } from \"@/i18n/lanes/brand-v3-vendor-visit\";\nimport { loadStaffVisit } from \"@/server/b095-vendor-visit\";\n",
     "  const visitRead = relay && canWrite && session.kind===\"staff\" && [\"admin\",\"manager\"].includes(session.role??\"\")\n    ? await loadStaffVisit(session,ticket.id).then(value=>({value,failed:false})).catch(()=>({value:null,failed:true}))\n    : {value:null,failed:false};\n  const visit=visitRead.value;\n",
     "      {visitRead.failed?<section className=\"card pad\" role=\"alert\"><p>{vendorVisitCopy.unavailable}</p>\n        <Link className=\"btn\" href={`/m/tickets/${ticket.id}`}>{vendorVisitCopy.retry}</Link></section>:null}\n      {visit?<>{/* eslint-disable-next-line @next/next/no-css-tags */}\n        <link rel=\"stylesheet\" href=\"/brand/v3/ticket-visit.css\"/>\n        <TicketVisitCard visit={visit} ticketId={ticket.id} subject={ticket.title}\n          vendor={dispatch?.job?.vendorName??ticket.vendor_name??null} nowIso={new Date().toISOString()}/></>:null}\n",

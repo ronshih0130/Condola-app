@@ -73,6 +73,9 @@ export type TenantRepairVisit = {
 export type TenantRepairProgress = {
   id: string; number: string; title: string; description: string | null; category: string; status: string;
   stage: RepairStage; steps: RepairStep[]; visit?: TenantRepairVisit;
+  /** RM-REOPEN: a tenant-safe B097 signal, never the staff reason.
+   * Current readers do not expose this signal yet. */
+  reopened?: true;
 };
 export type TenantRepairView =
   | { state: "error" }
