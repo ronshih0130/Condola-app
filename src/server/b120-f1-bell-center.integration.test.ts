@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
-import { centerSessionPage } from "./notification-center";
+import { centerSessionPage, centerVendorAccountPage } from "./notification-center";
+import { POST as openVendorNotification } from "../app/vendor-account/notifications/open/route";
+import { claimVendorAccount, correctVendorJobAccount, inviteVendorAccount, rebindVendorAccount } from "./vendor-accounts";
+import { approveVendorSharing, dispatchVendor, revokeVendorJob, __setVendorLinkKillSwitchForTests } from "./vendor-repair";
 import { confirmPayment, recordPayment, rejectPayment, reversePayment } from "./domain";
 import { changeTenantReport } from "./b117-report-change";
 import { submitEstimate } from "./repair-approval";
@@ -34,11 +37,11 @@ async function flag(key: string, enabled = true) {
   await db.query("UPDATE public.organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,$3::boolean) WHERE id=$1",
     [ORG_ID, key, enabled]);
 }
-async function session(userId: string, kind: Session["kind"], role: Session["role"] = null, leaseId: string | null = null): Promise<Session> {
+async function session(userId: string, kind: Session["kind"], role: Session["role"] = null, leaseId: string | null = null, orgId = ORG_ID): Promise<Session> {
   const sessionId = randomUUID();
   await db.query("INSERT INTO public.auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 hour')",
     [sessionId, userId, randomUUID()]);
-  return { userId, sessionId, kind, role, leaseId, orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "zh-TW",
+  return { userId, sessionId, kind, role, leaseId, orgId, liveOrgId: orgId, environment: "live", locale: "zh-TW",
     calendar: "gregorian", name: "Synthetic", email: "synthetic@example.invalid", consent: buildStoredConsent("signup") };
 }
 
@@ -195,24 +198,24 @@ async function proxyAcceptance(f: Awaited<ReturnType<typeof vendorJob>>) {
 }
 
 type Occurrence = { kind: string; source: string; persona: "tenant" | "owner" | "staff" | "vendor"; principal?: string };
-async function snapshot(o: Occurrence, center: boolean, handoff: boolean) {
-  const events = (await db.query("SELECT id FROM app.b120_handoff_events WHERE org_id=$1 AND source_id=$2 AND kind=$3", [ORG_ID, o.source, o.kind])).rows;
+async function snapshot(o: Occurrence, center: boolean, handoff: boolean, org = ORG_ID) {
+  const events = (await db.query("SELECT id FROM app.b120_handoff_events WHERE org_id=$1 AND source_id=$2 AND kind=$3", [org, o.source, o.kind])).rows;
   assert.equal(events.length, 1, o.kind + ": source event admitted");
   const event = events[0].id;
-  const recipients = (await db.query(`SELECT id,persona,principal_id FROM app.b120_handoff_recipients WHERE org_id=$1 AND event_id=$2 ORDER BY id`, [ORG_ID, event])).rows;
+  const recipients = (await db.query(`SELECT id,persona,principal_id FROM app.b120_handoff_recipients WHERE org_id=$1 AND event_id=$2 ORDER BY id`, [org, event])).rows;
   assert.ok(recipients.length > 0, o.kind + ": eligible recipient snapshot");
   assert.ok(recipients.every(r => r.persona === o.persona));
   if (o.principal) assert.ok(recipients.some(r => r.principal_id === o.principal), o.kind + ": expected principal");
   const deliveries = (await db.query(`SELECT d.recipient_id FROM app.b120_handoff_deliveries d JOIN app.b120_handoff_recipients r
-    ON r.org_id=d.org_id AND r.id=d.recipient_id WHERE r.org_id=$1 AND r.event_id=$2 ORDER BY d.recipient_id`, [ORG_ID, event])).rows;
+    ON r.org_id=d.org_id AND r.id=d.recipient_id WHERE r.org_id=$1 AND r.event_id=$2 ORDER BY d.recipient_id`, [org, event])).rows;
   assert.deepEqual(deliveries.map(d => d.recipient_id), handoff && o.kind !== "report_version_recorded" ? recipients.map(r => r.id) : [],
     o.kind + ": outbound admission independent of center");
   const bells = (await db.query(`SELECT e.kind,r.id,r.persona,r.b120_recipient_id,r.principal_user_id
     FROM app.b028_center_events e JOIN app.b028_center_recipients r ON r.org_id=e.org_id AND r.event_id=e.id
-    WHERE e.org_id=$1 AND e.b120_event_id=$2 ORDER BY r.b120_recipient_id`, [ORG_ID, event])).rows;
+    WHERE e.org_id=$1 AND e.b120_event_id=$2 ORDER BY r.b120_recipient_id`, [org, event])).rows;
   const expected = center ? recipients.filter(r => o.persona === "vendor" || r.principal_id !== null) : [];
   assert.deepEqual(bells.map(b => b.b120_recipient_id), expected.map(r => r.id), "B120-F1 missing independent bell: " + o.kind);
-  assert.equal((await db.query("SELECT count(*)::int n FROM app.b028_center_events WHERE org_id=$1 AND b120_event_id=$2", [ORG_ID, event])).rows[0].n,
+  assert.equal((await db.query("SELECT count(*)::int n FROM app.b028_center_events WHERE org_id=$1 AND b120_event_id=$2", [org, event])).rows[0].n,
     center ? 1 : 0);
   assert.ok(bells.every(b => b.kind === (o.kind === "dispatch_assigned" ? "vendor_job_assigned" : o.kind)
     && b.persona === (o.persona === "vendor" ? "vendor_job" : o.persona)));
@@ -274,6 +277,313 @@ for (const [center, handoff] of [[true, false], [true, true], [false, true]] as 
     }
   });
 }
+
+// VEN-16-AC1/AC5, PLT-55-AC1/AC3/AC5/AC6: the actual dispatch precedes account
+// claim, as in B064's landing fixture. No synthetic legacy bell is inserted.
+async function vendorCredential(user: string, seeded = false) {
+  const credential = randomUUID(), consent = buildStoredConsent("portal");
+  await db.query("INSERT INTO public.auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 hour')",
+    [randomUUID(), user, createHash("sha256").update(credential).digest("hex")]);
+  if (!seeded) await db.query("INSERT INTO public.consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5)",
+    [user, consent.accepted_at, consent.terms_version, consent.privacy_version, consent.source]);
+  return credential;
+}
+
+const origin = "http://127.0.0.1:43124";
+
+async function newVendorUser() {
+  const user = randomUUID();
+  await db.query("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES($1,$2,now())", [user, user + "@example.invalid"]);
+  return { user, credential: await vendorCredential(user) };
+}
+
+/** Use the production dispatch, sharing and B026 claim paths, never manufacture a bell or job link. */
+async function lateDispatch(handoff: boolean, staff = admin, propertyId = property) {
+  const org = staff.orgId;
+  const { user, credential } = await newVendorUser();
+  const ticket = randomUUID();
+  await db.query(`INSERT INTO public.maintenance_tickets(id,org_id,property_id,ticket_number,category,title,description,status)
+    VALUES($1,$2,$3,$4,'plumbing','Synthetic dispatch','Synthetic repair','open')`, [ticket, org, propertyId, serial++]);
+  __setVendorLinkKillSwitchForTests(true);
+  let job: string;
+  try {
+    job = (await dispatchVendor(staff, ticket, { vendorName: "B120-F1 " + randomUUID(), vendorPhone: "0912111333",
+      vendorTrade: "plumbing", contactWindow: "Monday" }, origin)).jobId;
+    await approveVendorSharing(staff, ticket, job, { description: "Synthetic repair", attachmentIds: [] });
+  } finally { __setVendorLinkKillSwitchForTests(false); }
+  const vendor = (await db.query("SELECT vendor_contact_id FROM public.repair_vendor_jobs WHERE org_id=$1 AND id=$2", [org, job])).rows[0].vendor_contact_id as string;
+  const { recipients, bells } = await snapshot({ kind: "dispatch_assigned", source: job, persona: "vendor" }, true, handoff, org);
+  assert.equal(recipients.length, 1);
+  assert.equal(recipients[0].principal_id, null, "dispatch precedes B026 account claim");
+  const row = bells[0].id as string, recipient = recipients[0].id as string;
+  const assignmentRows = async () => (await db.query(`SELECT e.b120_event_id,r.id,r.b120_recipient_id
+    FROM app.b028_center_events e JOIN app.b028_center_recipients r ON r.org_id=e.org_id AND r.event_id=e.id
+    WHERE e.org_id=$1 AND e.job_id=$2 AND e.kind='vendor_job_assigned' AND r.persona='vendor_job'`, [org, job])).rows;
+  const before = await assignmentRows();
+  assert.equal((await db.query(`SELECT count(*)::int n FROM app.b028_center_events
+    WHERE org_id=$1 AND job_id=$2 AND kind='vendor_job_assigned'`, [org, job])).rows[0].n, 1);
+  assert.equal(before.length, 1, "one assignment bell, not a B064 duplicate");
+  assert.ok(before[0].b120_event_id);
+  assert.equal(before[0].id, row);
+  return { org, staff, user, credential, ticket, job, vendor, row, recipient, assignmentRows, before };
+}
+type LateDispatch = Awaited<ReturnType<typeof lateDispatch>>;
+
+function open(recipientId: string, auth?: string, org = ORG_ID) {
+  return openVendorNotification(new Request(origin + "/vendor-account/notifications/open", {
+    method: "POST", headers: { origin, "content-type": "application/x-www-form-urlencoded",
+      ...(auth ? { cookie: `condola_session=${auth}; condola_org=${org}` } : {}) },
+    body: `recipientId=${recipientId}` }));
+}
+async function jobOk(org: string, user: string, job: string) {
+  return (await db.query("SELECT app.b064_vendor_job_ok($1,$2,$3) ok", [org, user, job])).rows[0].ok;
+}
+async function claimDispatch(f: LateDispatch) {
+  assert.equal((await open(f.row, f.credential, f.org)).status, 404, "unclaimed account cannot open");
+  const invite = await inviteVendorAccount(f.staff, f.vendor, f.user);
+  assert.equal(invite.status, "invited");
+  assert.equal((await claimVendorAccount(f.credential, invite.invitation!)).status, "claimed");
+  assert.equal(await jobOk(f.org, f.user, f.job), true, "claim must link the very same job");
+}
+async function readMarks(f: LateDispatch) {
+  return (await db.query("SELECT org_id,recipient_id,read_at FROM app.b028_center_reads WHERE recipient_id=$1", [f.row])).rows;
+}
+async function assertDenied(f: LateDispatch, credential: string, org: string, status: 303 | 404, alreadyRead = false) {
+  const before = await readMarks(f);
+  assert.equal(before.length, alreadyRead ? 1 : 0);
+  assert.ok(!(await centerVendorAccountPage(credential, org)).items.some(i => i.recipient_id === f.row), "denied assignment absent from bell list");
+  const response = await open(f.row, credential, org);
+  assert.equal(response.status, status);
+  assert.equal(response.headers.get("location"), status === 303 ? "/vendor-account/notifications?denied=1" : null);
+  assert.deepEqual(await readMarks(f), before, "denial must not persist or alter a read mark");
+}
+async function assertVisible(f: LateDispatch, credential = f.credential) {
+  const item = (await centerVendorAccountPage(credential, f.org)).items.find(i => i.recipient_id === f.row);
+  assert.ok(item, "authorized current account lists the original assignment");
+  assert.equal(item.kind, "vendor_job_assigned");
+  return item;
+}
+async function assertOpened(f: LateDispatch, credential = f.credential) {
+  const response = await open(f.row, credential, f.org);
+  assert.equal(response.status, 303);
+  const dest = new URL(response.headers.get("location")!, origin);
+  assert.equal(dest.pathname, `/vendor-account/jobs/${f.job}`);
+  assert.equal(dest.searchParams.get("via"), "n");
+  assert.equal(dest.searchParams.get("nk"), "vendor_job_assigned");
+  assert.equal((await readMarks(f)).length, 1, "one committed read mark");
+  assert.deepEqual(await f.assignmentRows(), f.before, "claim and read do not create or replace a bell");
+}
+
+for (const handoff of [false, true]) {
+  test(`VEN-16: one real dispatch bell opens after account claim, center ON / handoff=${handoff}`, async () => {
+    await setup();
+    await flag("notification_center_v2");
+    await flag("handoff_notifications_v3", handoff);
+    await flag("repair_approvals", false);
+    const f = await lateDispatch(handoff);
+    const { credential, job, row, assignmentRows, before, recipient } = f;
+    await claimDispatch(f);
+
+    // A different, legitimately authorized account sees its own job only.
+    const other = await vendorJob();
+    const otherCredential = await vendorCredential(other.user);
+    const otherPage = await centerVendorAccountPage(otherCredential, ORG_ID);
+    assert.equal(otherPage.items.length, 1);
+    assert.notEqual(otherPage.items[0].recipient_id, row);
+    const otherOpened = await open(otherPage.items[0].recipient_id, otherCredential);
+    assert.equal(otherOpened.status, 303);
+    assert.equal(new URL(otherOpened.headers.get("location")!, origin).pathname, `/vendor-account/jobs/${other.job}`);
+    const denied = await open(row, otherCredential);
+    assert.equal(denied.status, 303);
+    assert.equal(denied.headers.get("location"), "/vendor-account/notifications?denied=1");
+    assert.equal((await open(row)).status, 404, "anonymous denied");
+    assert.equal((await open(row, credential, ORG2_ID)).status, 404, "cross-org denied");
+    assert.equal((await db.query("SELECT 1 FROM app.b028_center_reads WHERE recipient_id=$1", [row])).rowCount, 0);
+
+    const page = await centerVendorAccountPage(credential, ORG_ID);
+    assert.deepEqual(page.items.map(i => i.recipient_id), [row], "VEN-16 late claim: exactly one visible assignment bell");
+    assert.equal(page.items[0].kind, "vendor_job_assigned");
+    assert.equal(page.items[0].read_at, null);
+    for (const item of page.items) {
+      const response = await open(item.recipient_id, credential);
+      assert.equal(response.status, 303);
+      const dest = new URL(response.headers.get("location")!, origin);
+      assert.equal(dest.pathname, `/vendor-account/jobs/${job}`);
+      assert.equal(dest.searchParams.get("via"), "n");
+      assert.equal(dest.searchParams.get("nk"), "vendor_job_assigned");
+    }
+    assert.ok((await centerVendorAccountPage(credential, ORG_ID)).items[0].read_at, "open marks read at commit");
+    assert.deepEqual(await assignmentRows(), before, "claim and read do not create or replace a bell");
+    const check = (await db.query(`SELECT principal_id,app.b120_recipient_current($1,id,true,false) bell,
+      app.b120_recipient_current($1,id,true,true) outbound FROM app.b120_handoff_recipients WHERE org_id=$1 AND id=$2`,
+      [ORG_ID, recipient])).rows[0];
+    assert.deepEqual(check, { principal_id: null, bell: true, outbound: false }, "late claim is in-app only, never an outbound recipient rewrite");
+    // ON at dispatch already admits a contact-addressed pending record (not a sent message).
+    // Claim must not add a delivery or make the old record eligible for the new principal.
+    const delivery = (await db.query("SELECT status,attempted_at,notification_id,email_attempt_id FROM app.b120_handoff_deliveries WHERE org_id=$1 AND recipient_id=$2",
+      [ORG_ID, recipient])).rows;
+    assert.deepEqual(delivery, handoff ? [{ status: "pending", attempted_at: null, notification_id: null, email_attempt_id: null }] : []);
+    assert.ok(!(await db.query("SELECT recipient_id FROM app.b120_pending($1,true,100)", [ORG_ID])).rows.some(r => r.recipient_id === recipient));
+
+  });
+}
+
+// VEN-16-AC5: exercise the widened reader only through actual account/list/open authorization.
+test("VEN-16 denial: another claimed vendor contact, staff, owner, tenant and foreign org", async t => {
+  await setup();
+  await flag("notification_center_v2");
+  await flag("handoff_notifications_v3");
+  await flag("repair_approvals", false);
+  const f = await lateDispatch(true);
+  await claimDispatch(f);
+  assert.equal((await assertVisible(f)).read_at, null);
+
+  await t.test("another claimed vendor in the same org", async () => {
+    const other = await lateDispatch(true);
+    await claimDispatch(other);
+    assert.notEqual(other.vendor, f.vendor);
+    await assertVisible(other);
+    assert.equal(await jobOk(ORG_ID, other.user, f.job), false);
+    await assertDenied(f, other.credential, ORG_ID, 303);
+  });
+
+  const nonVendors = [
+    ["admin", admin], ["manager", manager],
+    ["owner", await session(owner.user, "owner")],
+    ["tenant", await session(USERS.tenant, "tenant", null, lease)],
+  ] as const;
+  for (const [role, actor] of nonVendors) {
+    await t.test(`${role} in the same org`, async () => {
+      const credential = await vendorCredential(actor.userId, true);
+      assert.equal(await jobOk(ORG_ID, actor.userId, f.job), false);
+      assert.ok(!(await centerSessionPage(actor)).items.some(i => i.recipient_id === f.row), "own-role bell does not contain vendor recipient");
+      await assertDenied(f, credential, ORG_ID, 404);
+    });
+  }
+
+  // Make BOTH organizations genuinely eligible: cross-org denial must not rely on org B's flags being OFF.
+  await db.query(`UPDATE public.organizations SET plan_tier='beta', feature_flags=
+    (SELECT feature_flags FROM public.organizations WHERE id=$1) WHERE id=$2`, [ORG_ID, ORG2_ID]);
+  await db.query(`UPDATE public.platform_settings
+    SET value=jsonb_set(value,'{allowed_org_ids}',(value->'allowed_org_ids')||jsonb_build_array($2::text))
+    WHERE key=ANY($3::text[]) AND value->'allowed_org_ids' @> jsonb_build_array($1::text)`,
+    [ORG_ID, ORG2_ID, ["vendor_account", "vendor_job_v3", "vendor_link", "vendor_dispatch", "notification_center_v2", "handoff_notifications_v3"]]);
+  const coast = await session(USERS.coastAdmin, "staff", "admin", null, ORG2_ID);
+  const coastProperty = (await db.query("SELECT id FROM public.properties WHERE org_id=$1 LIMIT 1", [ORG2_ID])).rows[0].id as string;
+  await t.test("staff of another org", async () => {
+    const credential = await vendorCredential(coast.userId, true);
+    assert.equal(await jobOk(ORG_ID, coast.userId, f.job), false);
+    await assertDenied(f, credential, ORG_ID, 404);
+  });
+  await t.test("vendor actually claimed in org B cannot access org A's assignment", async () => {
+    const foreign = await lateDispatch(true, coast, coastProperty);
+    await claimDispatch(foreign);
+    await assertVisible(foreign);
+    assert.equal(await jobOk(ORG2_ID, foreign.user, f.job), false, "same source job ID is not authorized in B");
+    assert.equal(await jobOk(ORG_ID, foreign.user, f.job), false, "foreign user has no link in A");
+    assert.equal((await db.query("SELECT app.b120_recipient_current($1,$2,true,false) ok", [ORG2_ID, f.recipient])).rows[0].ok, false);
+    await assertDenied(f, foreign.credential, ORG2_ID, 303);
+    await assertDenied(f, foreign.credential, ORG_ID, 404);
+    await assertDenied(f, f.credential, ORG2_ID, 404);
+  });
+  assert.equal((await assertVisible(f)).read_at, null, "other accounts did not consume the rightful vendor's bell");
+  await assertOpened(f);
+});
+
+test("VEN-16 denial: current late-claimed vendor loses live job or account authority", async t => {
+  await setup();
+  await flag("notification_center_v2");
+  await flag("handoff_notifications_v3");
+  await flag("repair_approvals", false);
+  const cases: [string, (f: LateDispatch) => Promise<unknown>][] = [
+    ["revoked via revokeVendorJob", f => revokeVendorJob(admin, f.ticket, f.job)],
+    // Same lifecycle states used by the existing B026/B105 regressions; no wall-clock sleeps.
+    ["expired", f => db.query("UPDATE public.repair_vendor_jobs SET expires_at=clock_timestamp()-interval '1 second' WHERE org_id=$1 AND id=$2", [ORG_ID, f.job])],
+    ["unassigned", f => db.query("UPDATE public.maintenance_tickets SET assigned_vendor_contact_id=NULL WHERE org_id=$1 AND id=$2", [ORG_ID, f.ticket])],
+    ["sharing unapproved", f => db.query("UPDATE public.repair_vendor_jobs SET sharing_approved_at=NULL,sharing_approved_by=NULL WHERE org_id=$1 AND id=$2", [ORG_ID, f.job])],
+    ["B026 staff unlinks job account", async f => {
+      assert.equal((await correctVendorJobAccount(admin, f.job, null)).status, "corrected");
+      assert.deepEqual((await db.query("SELECT user_id,manual FROM app.b026_vendor_job_accounts WHERE org_id=$1 AND job_id=$2", [ORG_ID, f.job])).rows,
+        [{ user_id: null, manual: true }]);
+    }],
+  ];
+  for (const [name, mutate] of cases) {
+    await t.test(name, async () => {
+      const f = await lateDispatch(true);
+      await claimDispatch(f);
+      assert.equal((await assertVisible(f)).read_at, null);
+      await mutate(f);
+      assert.equal(await jobOk(f.org, f.user, f.job), false);
+      assert.equal((await db.query("SELECT app.b120_recipient_current($1,$2,true,false) ok", [f.org, f.recipient])).rows[0].ok, false);
+      await assertDenied(f, f.credential, f.org, 303);
+      assert.deepEqual(await f.assignmentRows(), f.before, "denial hides the original bell; it is not deleted");
+    });
+  }
+  await t.test("B026 contact account revoked by staff rebind, before replacement claim", async () => {
+    const f = await lateDispatch(true);
+    await claimDispatch(f);
+    assert.equal((await assertVisible(f)).read_at, null);
+    const replacement = await newVendorUser();
+    assert.equal((await rebindVendorAccount(admin, f.vendor, replacement.user)).status, "invited");
+    assert.equal((await db.query("SELECT count(*)::int n FROM app.b026_vendor_accounts WHERE org_id=$1 AND contact_id=$2", [f.org, f.vendor])).rows[0].n, 0);
+    assert.equal(await jobOk(f.org, f.user, f.job), false);
+    assert.equal(await jobOk(f.org, replacement.user, f.job), false);
+    await assertDenied(f, f.credential, f.org, 404);
+    await assertDenied(f, replacement.credential, f.org, 404);
+    assert.deepEqual(await f.assignmentRows(), f.before);
+  });
+});
+
+test("VEN-16 outbound: dispatch with handoff OFF, enable before late claim, zero delivery rows", async () => {
+  await setup();
+  await flag("notification_center_v2");
+  await flag("handoff_notifications_v3", false);
+  await flag("repair_approvals", false);
+  const f = await lateDispatch(false);
+  await flag("handoff_notifications_v3");
+  assert.equal((await db.query("SELECT app.b120_enabled($1,true) ok", [f.org])).rows[0].ok, true);
+  await claimDispatch(f);
+  assert.equal((await assertVisible(f)).read_at, null);
+  await assertOpened(f);
+  assert.deepEqual((await db.query(`SELECT principal_id,app.b120_recipient_current($1,id,true,false) bell,
+    app.b120_recipient_current($1,id,true,true) outbound FROM app.b120_handoff_recipients WHERE org_id=$1 AND id=$2`, [f.org, f.recipient])).rows,
+    [{ principal_id: null, bell: true, outbound: false }]);
+  assert.equal((await db.query("SELECT count(*)::int n FROM app.b120_handoff_deliveries WHERE org_id=$1 AND recipient_id=$2", [f.org, f.recipient])).rows[0].n, 0);
+  assert.ok(!(await db.query("SELECT recipient_id FROM app.b120_pending($1,true,100)", [f.org])).rows.some(r => r.recipient_id === f.recipient));
+});
+
+test("VEN-16 relink: replacement claim requires explicit job correction; old principal denied", async () => {
+  await setup();
+  await flag("notification_center_v2");
+  await flag("handoff_notifications_v3", false);
+  await flag("repair_approvals", false);
+  const f = await lateDispatch(false);
+  await claimDispatch(f);
+  assert.equal((await assertVisible(f)).read_at, null);
+  await assertOpened(f); // first principal legitimately reads before rebind
+  const firstRead = await readMarks(f);
+  const replacement = await newVendorUser();
+  const invite = await rebindVendorAccount(admin, f.vendor, replacement.user);
+  assert.equal(invite.status, "invited");
+  assert.equal(await jobOk(f.org, f.user, f.job), false);
+  await assertDenied(f, f.credential, f.org, 404, true);
+  await assertDenied(f, replacement.credential, f.org, 404, true);
+  assert.equal((await claimVendorAccount(replacement.credential, invite.invitation!)).status, "claimed");
+  assert.deepEqual((await db.query("SELECT user_id,manual FROM app.b026_vendor_job_accounts WHERE org_id=$1 AND job_id=$2", [f.org, f.job])).rows,
+    [{ user_id: null, manual: true }], "claim does not resurrect a tombstoned job");
+  assert.equal(await jobOk(f.org, replacement.user, f.job), false);
+  assert.equal((await db.query("SELECT app.b120_recipient_current($1,$2,true,false) ok", [f.org, f.recipient])).rows[0].ok, false);
+  await assertDenied(f, replacement.credential, f.org, 303, true);
+  assert.equal((await correctVendorJobAccount(admin, f.job, replacement.user)).status, "corrected");
+  assert.equal(await jobOk(f.org, replacement.user, f.job), true);
+  assert.equal(await jobOk(f.org, f.user, f.job), false);
+  await assertDenied(f, f.credential, f.org, 404, true);
+  assert.ok((await assertVisible(f, replacement.credential)).read_at, "read state belongs to the existing recipient, not the account");
+  await assertOpened(f, replacement.credential);
+  assert.deepEqual(await readMarks(f), firstRead, "replacement opens the same read bell without resetting its timestamp");
+  assert.deepEqual((await db.query("SELECT principal_id FROM app.b120_handoff_recipients WHERE org_id=$1 AND id=$2", [f.org, f.recipient])).rows,
+    [{ principal_id: null }], "rebind/correction never rewrite the immutable snapshot");
+});
 
 test("PLT-55: outbound OFF and re-enable preserve delivery-row requirement and admission epoch", async () => {
   await setup();
@@ -358,6 +668,13 @@ test("B120 bell writer remains private and current recipient checks remain org s
     has_function_privilege('authenticated','app.b120_bell_emit(uuid,uuid,boolean)','EXECUTE') authenticated,
     has_function_privilege('service_role','app.b120_bell_emit(uuid,uuid,boolean)','EXECUTE') service`)).rows[0];
   assert.deepEqual(acl, { anon: false, authenticated: false, service: false });
+  const readerAcl = (await db.query(`SELECT has_function_privilege('anon','app.b120_recipient_current(uuid,uuid,boolean,boolean)','EXECUTE') anon,
+    has_function_privilege('authenticated','app.b120_recipient_current(uuid,uuid,boolean,boolean)','EXECUTE') authenticated,
+    has_function_privilege('service_role','app.b120_recipient_current(uuid,uuid,boolean,boolean)','EXECUTE') service`)).rows[0];
+  assert.deepEqual(readerAcl, { anon: false, authenticated: false, service: false });
+  const readerDefinition = (await db.query(`SELECT prosecdef,proconfig FROM pg_proc
+    WHERE oid='app.b120_recipient_current(uuid,uuid,boolean,boolean)'::regprocedure`)).rows[0];
+  assert.deepEqual(readerDefinition, { prosecdef: true, proconfig: ["search_path=pg_catalog, pg_temp"] });
   const definition = (await db.query(`SELECT prosecdef,proconfig FROM pg_proc
     WHERE oid='app.b120_bell_emit(uuid,uuid,boolean)'::regprocedure`)).rows[0];
   assert.deepEqual(definition, { prosecdef: true, proconfig: ["search_path=pg_catalog, pg_temp"] });
