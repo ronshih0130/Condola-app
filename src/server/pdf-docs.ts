@@ -1,6 +1,7 @@
 import { dictionary, type Locale, type T } from "@/i18n";
 import type { PdfBlock, PdfDocument, PdfRow } from "@/lib/pdf-document";
-import { formatDate, moneyLabel, ownerSettlementBig, statementPeriodNetBig, statementSignedMoney } from "@/server/format";
+import { formatDate } from "@/server/format";
+import { moneyLabel, ownerSettlementBig, statementPeriodNetBig, statementSignedMoney } from "@/server/statement-format";
 import { renderOfficialLease } from "@/server/official-lease";
 import { can } from "@/server/perms";
 import type { CalendarMode, Session } from "@/server/types";

@@ -6,7 +6,7 @@ import { FlowError } from "./errors";
 import { buildSnapshot } from "./owner-net-ledger-rules";
 import { buildStatementPdf } from "./pdf-docs";
 import { makeT } from "@/i18n";
-import { ownerSettlement, ownerSettlementBig, statementPeriodNet, statementPeriodNetBig, statementSignedMoney } from "./format";
+import { ownerSettlement, ownerSettlementBig, statementPeriodNet, statementPeriodNetBig, statementSignedMoney, moneyLabel, signedMoney } from "./statement-format";
 
 const big = "9007199254740993";
 function fixture({ directCollector = "owner_direct", missingCollector = false, fee = false } = {}) {
@@ -68,6 +68,11 @@ test("CALC-1: exact statement formatting and PDF payout row retain original typo
   assert.equal(statementSignedMoney(big,"USD","en"),"$90,071,992,547,409.93");
   assert.equal(statementSignedMoney(big,"TWD","zh-TW"),"NT$90,071,992,547,410");
   assert.equal(statementSignedMoney("-300","TWD","zh-TW"),"−NT$3");
+  assert.equal(moneyLabel(big," USD ","en"),"$90,071,992,547,409.93");
+  assert.equal(signedMoney("-300","TWD","zh-TW",false),"-NT$3");
+  assert.equal(signedMoney("-300","TWD","zh-TW",true),"−NT$3");
+  assert.equal(signedMoney("0","TWD","zh-TW",false),"NT$0");
+  assert.equal(signedMoney("0","TWD","zh-TW",true),"NT$0");
   const t=makeT("en");
   const pdf=buildStatementPdf({id:"fixture",orgId:"org",ownerName:"Owner",currency:"USD",
     periodStart:"2095-12-01",periodEnd:"2095-12-31",...figures,

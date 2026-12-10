@@ -12,6 +12,7 @@ import postcss from "postcss";
 import * as i18n from "../i18n";
 import * as copy from "../i18n/lanes/brand-v3";
 import * as format from "./format";
+import * as statementFormat from "./statement-format";
 import * as moneyCopy from "../i18n/lanes/brand-v3-money";
 import * as listFormat from "../components/v3/m/wide-list-format";
 import { ConfirmScreenshot } from "../components/v3/m/money/screenshot";
@@ -38,7 +39,9 @@ const actor: Session = { kind: "owner", role: null, orgId: "org", liveOrgId: "or
 const row = { id: "s1", owner_id: "o", owner_name: "Owner", properties: "A", period_start: "2026-10-01", period_end: "2026-10-31", currency: "TWD", opening: "70000", rent: "1500000", other: "5000", fee: "150000", expenses: "30000", payouts: "20000", closing: "1375000", status: "issued" };
 const lines = [{ line_type: "rent", description: "A", amount: "1500000" }, { line_type: "expense", description: "Private Tenant repair", amount: "-30000" }];
 const link = { __esModule: true, default: "a" };
-const docMocks = { "@/components/brand": { BrandImage: () => <span data-testid="logo" /> }, "@/server/format": format };
+// Spec-Change: CALC-1 (hub b4142bfe calc-rows-proposed.md CALC-1/CALC-RPR; CoS 2026-12-10)
+// Execute the actual statement formatter while keeping the baseline on the shared formatter.
+const docMocks = { "@/components/brand": { BrandImage: () => <span data-testid="logo" /> }, "@/server/format": format, "@/server/statement-format": statementFormat };
 const document = compile(source("src/components/statement-document.tsx"), docMocks);
 const pdf = { PdfDownloadButton: (props: Record<string, unknown>) => <button data-href={props.href}>{String(props.label)}</button> };
 const ledgerPanel = { OwnerNetLedgerPanel: ({ view }: { view: unknown }) => <div data-testid="ledger">{JSON.stringify(view)}</div> };
@@ -85,7 +88,7 @@ test("O-RPT / OWN-27-AC4 / OWN-02: OFF list and detail are byte-identical to the
     const detail = empty ? null : { statement: { ...row, rent }, lines };
     const mocks = {
       "react": React, "next/link": link, "next/navigation": { notFound: () => { throw new Error("404"); }, redirect: () => assert.fail("OFF redirect") },
-      "@/i18n": i18n, "@/server/format": format, "@/server/consent-gate": { requireCurrentConsent: async () => {} },
+      "@/i18n": i18n, "@/server/format": format, "@/server/statement-format": statementFormat, "@/server/consent-gate": { requireCurrentConsent: async () => {} },
       "@/server/session": { getSession: async () => ({ ...actor, locale }) },
       "@/server/brand-v2": { brandV2EnabledForOrg: async () => v2 }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => false },
       "@/components/v3/o/report/page": { OwnerReportPage: () => assert.fail("OFF v3"), OwnerReportLoading: () => assert.fail("OFF loading") },
@@ -210,7 +213,7 @@ test("O-RPT / OWN-02: removed authority after listing produces error without par
 test("O-RPT: ON list resolves required searchParams and streams blank loading; detail redirects only authorized issued ids", async () => {
   const calls: string[] = [];
   const mocks = {
-    "react": React, "next/link": link, "@/i18n": i18n, "@/server/format": format,
+    "react": React, "next/link": link, "@/i18n": i18n, "@/server/format": format, "@/server/statement-format": statementFormat,
     "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
     "@/server/session": { getSession: async () => actor }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
     "@/server/brand-v2": { brandV2EnabledForOrg: async () => true },

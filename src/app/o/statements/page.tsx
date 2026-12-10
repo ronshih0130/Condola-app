@@ -5,7 +5,7 @@ import { requireCurrentConsent } from "@/server/consent-gate";
 import Link from "next/link";
 import { makeT } from "@/i18n";
 import { brandV2EnabledForOrg } from "@/server/brand-v2";
-import { moneyLabel, ownerSettlementBig, signedMoney, statementPeriodNetBig } from "@/server/format";
+import { moneyLabel, ownerSettlementBig, signedMoney, statementPeriodNetBig } from "@/server/statement-format";
 import { listStatements } from "@/server/queries";
 import { getSession } from "@/server/session";
 

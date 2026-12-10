@@ -10,7 +10,7 @@ import { ErrorBanner, PageHeader } from "@/components/ui";
 import { actionAddExpense } from "@/server/auth-actions";
 import { actionStatement } from "@/server/actions";
 import { brandV2EnabledForOrg } from "@/server/brand-v2";
-import { moneyLabel, ownerSettlementBig, signedMoney, statementPeriodNetBig } from "@/server/format";
+import { moneyLabel, ownerSettlementBig, signedMoney, statementPeriodNetBig } from "@/server/statement-format";
 import { taipeiToday } from "@/server/money";
 import { can, rolesFor } from "@/server/perms";
 import { listOwners, listProperties, listStatements, statementRoster } from "@/server/queries";

@@ -36,106 +36,68 @@ export function electricityMonthLabel(period: string | null | undefined, descrip
 }
 
 /** Absolute amount with an NT$ prefix for TWD, so zero is NT$0 and never −NT$0. */
-export function moneyLabel(minor: number | string | bigint, currency: string, locale: Locale) {
-  if (typeof minor === "bigint") {
-    // Preserve the legacy TWD whole-yuan / other currency two-digit display,
-    // but never convert exact minor units to floating point.
-    const absolute = minor < 0 ? -minor : minor;
-    const hundred = BigInt(100);
-    const language = locale === "zh-TW" ? "zh-Hant-TW" : "en-US";
-    const code = currencyCode(currency);
-    if (code === "TWD") return `NT$${new Intl.NumberFormat(language).format((absolute + BigInt(50)) / hundred)}`;
-    const fraction = (absolute % hundred).toString().padStart(2,"0");
-    return new Intl.NumberFormat(language,{style:"currency",currency:code,minimumFractionDigits:2,maximumFractionDigits:2})
-      .formatToParts(absolute / hundred).map(part=>part.type==="fraction" ? fraction : part.value).join("");
-  }
+export function moneyLabel(minor: number | string, currency: string, locale: Locale) {
   const code = currencyCode(currency);
   if (code === "TWD") return formatMoney(minor, code, locale);
   return formatMoney(Math.abs(Number(minor)), code, locale);
 }
 
-export type StatementFigures<T = number> = {
-  opening: T;
-  rent: T;
-  other: T;
-  fee: T;
-  expenses: T;
-  payouts: T;
-  closing: T;
+export type StatementFigures = {
+  opening: number;
+  rent: number;
+  other: number;
+  fee: number;
+  expenses: number;
+  payouts: number;
+  closing: number;
 };
 
 /** Signed TWD amounts keep the NT$ prefix. A negative uses an ASCII hyphen, and zero stays NT$0. */
-export function signedMoneyLabel(minor: number | string | bigint, currency: string, locale: Locale) {
-  const value = typeof minor === "bigint" ? minor : Number(minor);
+export function signedMoneyLabel(minor: number | string, currency: string, locale: Locale) {
+  const value = Number(minor);
   const label = moneyLabel(value, currency, locale);
   return value < 0 ? `-${label}` : label;
 }
 
 /** Statement page and statement PDF only. A negative uses U+2212, and zero stays NT$0. */
-export function statementSignedMoney(minor: number | string | bigint, currency: string, locale: Locale) {
-  const value = typeof minor === "bigint" || (typeof minor === "string" && /^-?\d+$/.test(minor)) || (typeof minor === "number" && Number.isSafeInteger(minor))
-    ? BigInt(minor) : Number(minor);
+export function statementSignedMoney(minor: number | string, currency: string, locale: Locale) {
+  const value = Number(minor);
   const label = moneyLabel(value, currency, locale);
   return value < 0 ? `\u2212${label}` : label;
 }
 
 /** Select the signed amount typography for the active brand. */
-export function signedMoney(minor: number | string | bigint, currency: string, locale: Locale, v2: boolean) {
+export function signedMoney(minor: number | string, currency: string, locale: Locale, v2: boolean) {
   return v2
     ? statementSignedMoney(minor, currency, locale)
     : signedMoneyLabel(minor, currency, locale);
 }
 
-type ExactMinor = number | string | bigint;
-function exactMinor(value: ExactMinor): bigint {
-  if (typeof value === "number" && !Number.isSafeInteger(value)) throw new RangeError("Unsafe statement amount");
-  return BigInt(value);
-}
-function safeMinorNumber(value: bigint): number {
-  const n = Number(value);
-  if (!Number.isSafeInteger(n)) throw new RangeError("Unsafe statement amount");
-  return n;
-}
-
 /** Period movement stored on owner_statements: rent + other − fee − expenses − payouts. */
-export function statementPeriodNetBig(row: Pick<StatementFigures<ExactMinor>, "rent" | "other" | "fee" | "expenses" | "payouts">) {
-  return exactMinor(row.rent) + exactMinor(row.other) - exactMinor(row.fee) - exactMinor(row.expenses) - exactMinor(row.payouts);
-}
-
-/** Compatibility for callers with safe numeric fixtures; presentation uses BigInt. */
 export function statementPeriodNet(row: Pick<StatementFigures, "rent" | "other" | "fee" | "expenses" | "payouts">) {
-  return safeMinorNumber(statementPeriodNetBig(row));
+  return row.rent + row.other - row.fee - row.expenses - row.payouts;
 }
 
-/** Month settlement. Signed payouts include reversals. */
-export function ownerSettlementBig(row: StatementFigures<ExactMinor>) {
-  const zero = BigInt(0);
-  const nonnegative = (value: ExactMinor) => { const n = exactMinor(value); return n < zero ? zero : n; };
-  const fee = nonnegative(row.fee);
-  const expenses = exactMinor(row.expenses);
-  const rent = nonnegative(row.rent);
-  const other = nonnegative(row.other);
+/** Month settlement. A negative net is what the owner owes — never a negative payout. */
+export function ownerSettlement(row: StatementFigures) {
+  const fee = Math.max(0, row.fee);
+  const expenses = row.expenses;
+  const rent = Math.max(0, row.rent);
+  const other = Math.max(0, row.other);
   const costs = fee + expenses;
   const net = rent + other - costs;
   return {
-    opening: exactMinor(row.opening),
+    opening: row.opening,
     rent,
     other,
     fee,
     expenses,
-    payouts: exactMinor(row.payouts),
-    closing: exactMinor(row.closing),
+    payouts: Math.max(0, row.payouts),
+    closing: row.closing,
     costs,
     net,
-    owes: net < zero ? -net : zero,
-    payable: net > zero ? net : zero,
-  };
-}
-
-export function ownerSettlement(row: StatementFigures) {
-  const figures = ownerSettlementBig(row);
-  return Object.fromEntries(Object.entries(figures).map(([key,value])=>[key,safeMinorNumber(value)])) as {
-    [K in keyof typeof figures]: number
+    owes: net < 0 ? -net : 0,
+    payable: net > 0 ? net : 0,
   };
 }
 

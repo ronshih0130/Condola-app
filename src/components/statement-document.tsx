@@ -1,7 +1,7 @@
 import React, { type ReactNode } from "react";
 import type { Locale, T } from "@/i18n";
 import { BrandImage } from "@/components/brand";
-import { moneyLabel, ownerSettlementBig, statementPeriodNetBig, statementSignedMoney } from "@/server/format";
+import { moneyLabel, ownerSettlementBig, statementPeriodNetBig, statementSignedMoney } from "@/server/statement-format";
 
 export function StatementDocument({
   t,

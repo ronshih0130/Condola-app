@@ -7,7 +7,7 @@ import { PreviewGenerateForm } from "@/components/dialogs";
 import { statementRoster } from "@/server/queries";
 import { getSession } from "@/server/session";
 import { can } from "@/server/perms";
-import { statementSignedMoney } from "@/server/format";
+import { statementSignedMoney } from "@/server/statement-format";
 import { billingPreviewCopy, billingPreviewExceptions } from "@/i18n/billing-preview";
 import { ownerNetLedgerCopy } from "@/i18n/owner-net-ledger";
 import { statementPreview } from "@/server/statement-preview";
