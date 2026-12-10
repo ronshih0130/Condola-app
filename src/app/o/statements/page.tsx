@@ -5,7 +5,7 @@ import { requireCurrentConsent } from "@/server/consent-gate";
 import Link from "next/link";
 import { makeT } from "@/i18n";
 import { brandV2EnabledForOrg } from "@/server/brand-v2";
-import { moneyLabel, ownerSettlement, signedMoney, statementPeriodNet } from "@/server/format";
+import { moneyLabel, ownerSettlementBig, signedMoney, statementPeriodNetBig } from "@/server/format";
 import { listStatements } from "@/server/queries";
 import { getSession } from "@/server/session";
 
@@ -30,16 +30,16 @@ export default async function OwnerStatementsPage({ searchParams }: { searchPara
         <p>{t("i_statement_empty")}</p>
       ) : (
         rows.map((row) => {
-          const figures = ownerSettlement({
-            opening: Number(row.opening),
-            rent: Number(row.rent),
-            other: Number(row.other),
-            fee: Number(row.fee),
-            expenses: Number(row.expenses),
-            payouts: Number(row.payouts),
-            closing: Number(row.closing),
+          const figures = ownerSettlementBig({
+            opening: row.opening,
+            rent: row.rent,
+            other: row.other,
+            fee: row.fee,
+            expenses: row.expenses,
+            payouts: row.payouts,
+            closing: row.closing,
           });
-          const periodNet = statementPeriodNet(figures);
+          const periodNet = statementPeriodNetBig(figures);
           const amount = periodNet < 0
             ? signedMoney(periodNet, row.currency, session.locale, v2)
             : moneyLabel(periodNet, row.currency, session.locale);

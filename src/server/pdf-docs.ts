@@ -1,6 +1,6 @@
 import { dictionary, type Locale, type T } from "@/i18n";
 import type { PdfBlock, PdfDocument, PdfRow } from "@/lib/pdf-document";
-import { formatDate, moneyLabel, ownerSettlement, statementPeriodNet, statementSignedMoney } from "@/server/format";
+import { formatDate, moneyLabel, ownerSettlementBig, statementPeriodNetBig, statementSignedMoney } from "@/server/format";
 import { renderOfficialLease } from "@/server/official-lease";
 import { can } from "@/server/perms";
 import type { CalendarMode, Session } from "@/server/types";
@@ -43,23 +43,23 @@ export type LeasePdfSource = {
   bankName: string | null;
 };
 
-export type StatementPdfLine = { lineType: string; description: string | null; amount: number };
+export type StatementPdfLine<T = number> = { lineType: string; description: string | null; amount: T };
 
-export type StatementPdfSource = {
+export type StatementPdfSource<T = number> = {
   id: string;
   orgId: string;
   ownerName: string;
   periodStart: string;
   periodEnd: string;
   currency: string;
-  opening: number;
-  rent: number;
-  other: number;
-  fee: number;
-  expenses: number;
-  payouts: number;
-  closing: number;
-  lines: StatementPdfLine[];
+  opening: T;
+  rent: T;
+  other: T;
+  fee: T;
+  expenses: T;
+  payouts: T;
+  closing: T;
+  lines: StatementPdfLine<T>[];
   addresses: string[];
   audience: "owner" | "staff";
 };
@@ -102,9 +102,9 @@ export function buildLeasePdf(source: LeasePdfSource, t: T): PdfDocument {
   };
 }
 
-export function buildStatementPdf(source: StatementPdfSource, locale: Locale, calendar: CalendarMode, t: T): PdfDocument {
+export function buildStatementPdf(source: StatementPdfSource<number | string | bigint>, locale: Locale, calendar: CalendarMode, t: T): PdfDocument {
   const dict = dictionary(locale);
-  const figures = ownerSettlement({
+  const figures = ownerSettlementBig({
     opening: source.opening,
     rent: source.rent,
     other: source.other,
@@ -113,9 +113,9 @@ export function buildStatementPdf(source: StatementPdfSource, locale: Locale, ca
     payouts: source.payouts,
     closing: source.closing,
   });
-  const money = (minor: number) => moneyLabel(minor, source.currency, locale);
-  const signed = (minor: number) => statementSignedMoney(minor, source.currency, locale);
-  const periodNet = statementPeriodNet(figures);
+  const money = (minor: bigint) => moneyLabel(minor, source.currency, locale);
+  const signed = (minor: bigint) => statementSignedMoney(minor, source.currency, locale);
+  const periodNet = statementPeriodNetBig(figures);
   const rows: PdfRow[] = [
     { label: t("i_stmt_opening"), value: signed(figures.opening) },
     { label: t("i_rent_received"), value: money(figures.rent) },
@@ -123,7 +123,7 @@ export function buildStatementPdf(source: StatementPdfSource, locale: Locale, ca
     { label: t("i_fee"), value: money(figures.fee) },
     { label: t("i_expenses"), value: money(figures.expenses) },
   ];
-  if (figures.payouts !== 0) {
+  if (figures.payouts !== BigInt(0)) {
     rows.push({ label: t("i_payouts"), value: signed(figures.payouts) });
   }
   if (periodNet < 0) {
@@ -162,7 +162,7 @@ export function buildStatementPdf(source: StatementPdfSource, locale: Locale, ca
       heading: t("pdf_lines"),
       rows: source.lines.map((line) => ({
         label: line.description || t("i_expenses"),
-        value: money(line.amount),
+        value: money(BigInt(line.amount)),
       })),
     });
   }

@@ -1,7 +1,7 @@
 import React, { type ReactNode } from "react";
 import type { Locale, T } from "@/i18n";
 import { BrandImage } from "@/components/brand";
-import { moneyLabel, ownerSettlement, statementPeriodNet, statementSignedMoney } from "@/server/format";
+import { moneyLabel, ownerSettlementBig, statementPeriodNetBig, statementSignedMoney } from "@/server/format";
 
 export function StatementDocument({
   t,
@@ -31,19 +31,19 @@ export function StatementDocument({
   rentSource?: ReactNode;
   rentLabel?: string;
 }) {
-  const figures = ownerSettlement({
-    opening: Number(row.opening),
-    rent: Number(row.rent),
-    other: Number(row.other),
-    fee: Number(row.fee),
-    expenses: Number(row.expenses),
-    payouts: Number(row.payouts),
-    closing: Number(row.closing),
+  const figures = ownerSettlementBig({
+    opening: row.opening,
+    rent: row.rent,
+    other: row.other,
+    fee: row.fee,
+    expenses: row.expenses,
+    payouts: row.payouts,
+    closing: row.closing,
   });
-  const money = (minor: number) => moneyLabel(minor, row.currency, locale);
-  const signed = (minor: number) => statementSignedMoney(minor, row.currency, locale);
+  const money = (minor: bigint) => moneyLabel(minor, row.currency, locale);
+  const signed = (minor: bigint) => statementSignedMoney(minor, row.currency, locale);
   const amount = (value: string) => v2 && value.startsWith("\u2212") ? <span className="amount-neg">{value}</span> : value;
-  const periodNet = statementPeriodNet(figures);
+  const periodNet = statementPeriodNetBig(figures);
   const negative = periodNet < 0;
   const summary = [
     ["i_stmt_opening", signed(figures.opening), "statement-opening"],
@@ -65,7 +65,7 @@ export function StatementDocument({
               </td>
             </tr>
           ))}
-          {figures.payouts !== 0 ? (
+          {figures.payouts !== BigInt(0) ? (
             <tr>
               <td>{t("i_payouts")}</td>
               <td className="num" data-testid="statement-payouts">
@@ -107,7 +107,7 @@ export function StatementDocument({
             {lines.map((line, index) => (
               <tr key={`${line.line_type}-${index}`}>
                 <td data-testid="statement-line">{line.description || t("i_expenses")}</td>
-                <td className="num" data-testid="statement-line-amount">{amount(signed(Number(line.amount)))}</td>
+                <td className="num" data-testid="statement-line-amount">{amount(signed(BigInt(line.amount)))}</td>
               </tr>
             ))}
           </tbody>

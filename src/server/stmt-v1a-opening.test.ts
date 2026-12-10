@@ -15,9 +15,10 @@ function fixture(prior: typeof previous | null, { admitted = true, stillAdmitted
     if (sql.includes("current_user=session_user")) return {rows:[{authenticated:true,owner:false,admitted}]};
     if (sql.includes("FROM public.owner_statements")) {
       assert.match(sql,/app\.b014_statement_versions/);
-      assert.deepEqual(args,["org","owner","USD","2095-12-01",true]);
+      // Spec-Change: CALC-1 (CoS 2026-12-10, Design reading CALC-1) — same opening scope, plus selected receipt IDs.
+      assert.deepEqual(args,["org","owner","USD","2095-12-01",true,[]]);
       assert.match(sql,/rolbypassrls/);
-      return {rows:[{admitted:stillAdmitted,bypass,previous:stillAdmitted && bypass ? prior : null}]};
+      return {rows:[{admitted:stillAdmitted,bypass,previous:stillAdmitted && bypass ? prior : null,collectors:{}}]};
     }
     if (sql.includes("FROM public.ledger_transactions")) return {rows:[{amount:"0"}]};
     if (/^(SAVEPOINT |RELEASE SAVEPOINT |SET LOCAL ROLE )/.test(sql)) return {rows:[]};

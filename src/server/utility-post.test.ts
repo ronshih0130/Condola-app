@@ -608,21 +608,26 @@ test("unsigned residual-only utility credit does not extend payee visibility", (
 test("statement calculation preserves original positive-prefixed credit attribution and residual", async () => {
   const fake={query:async(sql:string)=>{
     if(sql.includes("FROM property_owners po"))return {rows:[{property_id:"p",ownership_id:"o",effective_from:"2026-01-01",effective_to:null,currency:"TWD",name:"Synthetic",owner_version:"1",property_version:"1"}]};
-    if(sql.includes("FROM payments p JOIN leases"))return {rows:[{id:"payment",property_id:"p",property_name:"Synthetic",version:"1",status:"confirmed",paid_on:"2026-11-01",amount_minor:"5000"}]};
+    if(sql.includes("FROM payments p JOIN leases"))return {rows:[{id:"payment",property_id:"p",property_name:"Synthetic",version:"1",status:"confirmed",paid_on:"2026-11-01",amount_minor:"5000",is_deposit:false}]};
     if(sql.includes("FROM payment_allocations a"))return {rows:[{id:"allocation",version:"1",amount_minor:"5000",invoice_id:"invoice",invoice_version:"1",invoice_status:"paid"}]};
     if(sql.includes("FROM invoice_lines WHERE"))return {rows:[{id:"u",version:"1",charge_type:"utility",amount_minor:"4000",description:"utility",service_period:null,quantity:"1",unit_amount_minor:"4000"},{id:"c",version:"1",charge_type:"credit",amount_minor:"1000",description:"沖銷電費 synthetic",service_period:null,quantity:"1",unit_amount_minor:"1000"}]};
     if(sql.includes("FROM expenses")||sql.includes("FROM management_agreements"))return {rows:[]};
     if(sql.includes("current_user=session_user"))return {rows:[{authenticated:false,owner:true,admitted:false}]};
-    if(sql.includes("FROM public.owner_statements"))return {rows:[{admitted:true,bypass:true,previous:null}]};
+    if(sql.includes("FROM public.owner_statements"))return {rows:[{admitted:true,bypass:true,previous:null,collectors:{payment:"company"}}]};
     if(sql.includes("FROM public.ledger_transactions t"))return {rows:[{amount:"0"}]};
     throw Error("Unexpected statement query");
   }} as unknown as Client;
   const statement=await calculateStatement(fake,"org","owner","2026-11");
-  assert.deepEqual([statement.payouts,statement.closing],[0,String(statement.rent+statement.other-statement.fee-statement.expenseTotal)]);
-  assert.deepEqual(statement.payments[0].allocations[0].attributed,{rent:0,utility:4000,deposit:0,other:0});
-  assert.equal(statement.payments[0].allocations[0].residual,1000);
-  assert.equal(statement.propertyAmounts[0].utility,4000);
-  assert.equal(statement.propertyAmounts[0].other,0);
+  // Spec-Change: CALC-1 (CoS 2026-12-10, Design reading CALC-1) — same values, exact bigint representation.
+  assert.deepEqual([statement.payouts,statement.closing],[BigInt(0),String(statement.rent+statement.other-statement.fee-statement.expenseTotal)]);
+  // Spec-Change: CALC-1 (CoS 2026-12-10, Design reading CALC-1) — same money expectation, exact bigint representation.
+  assert.deepEqual(statement.payments[0].allocations[0].attributed,{rent:BigInt(0),utility:BigInt(4000),deposit:BigInt(0),other:BigInt(0)});
+  // Spec-Change: CALC-1 (CoS 2026-12-10, Design reading CALC-1) — same money expectation, exact bigint representation.
+  assert.equal(statement.payments[0].allocations[0].residual,BigInt(1000));
+  // Spec-Change: CALC-1 (CoS 2026-12-10, Design reading CALC-1) — same money expectation, exact bigint representation.
+  assert.equal(statement.propertyAmounts[0].utility,BigInt(4000));
+  // Spec-Change: CALC-1 (CoS 2026-12-10, Design reading CALC-1) — same money expectation, exact bigint representation.
+  assert.equal(statement.propertyAmounts[0].other,BigInt(0));
   const positive=[{charge_type:"utility",amount_minor:4000,description:"utility"},{charge_type:"credit",amount_minor:1000,description:"沖銷電費 synthetic"}];
   assert.deepEqual(attributePayment(positive,5000),{rent:0,utility:4000,deposit:0,other:0});
   assert.equal(rentUtilityDueMinor(positive,0),4000);
