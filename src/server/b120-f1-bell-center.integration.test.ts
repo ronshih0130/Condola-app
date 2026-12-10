@@ -1,0 +1,365 @@
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import test from "node:test";
+import { Client } from "pg";
+import { ORG_ID, ORG2_ID, USERS } from "./ids";
+import { resetAndSeed } from "./seed";
+import { cloneTestDatabase } from "./test-database-clone";
+import { disposableDbUrl } from "./test-disposable-db";
+import { centerSessionPage } from "./notification-center";
+import { confirmPayment, recordPayment, rejectPayment, reversePayment } from "./domain";
+import { changeTenantReport } from "./b117-report-change";
+import { submitEstimate } from "./repair-approval";
+import { recordProxyAcceptance } from "./b119-vendor-acceptance";
+import { buildStoredConsent } from "./consent";
+import type { Session } from "./types";
+import { hashVendorToken, newVendorToken } from "./vendor-repair-rules";
+
+// PLT-55-AC5, OWN-29-AC1…AC5, TEN-50, VEN-16, J7.5; Design ruling 2026-12-09.
+// All sources are committed on a cloned disposable DB; never run a delivery worker.
+disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+let clone: Awaited<ReturnType<typeof cloneTestDatabase>>;
+let db: Client;
+const oldBrand = process.env.BRAND_V2;
+const oldFetch = globalThis.fetch;
+let lease: string, unit: string, property: string, contact: string;
+let admin: Session, manager: Session;
+let owner: { id: string; contact: string; user: string };
+let serial = 999900;
+
+async function flag(key: string, enabled = true) {
+  await db.query(`INSERT INTO public.platform_settings(key,value)
+    VALUES($1,jsonb_build_object('enabled',$2::boolean,'allowed_org_ids',jsonb_build_array($3::text)))
+    ON CONFLICT(key) DO UPDATE SET value=excluded.value`, [key, enabled, ORG_ID]);
+  await db.query("UPDATE public.organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,$3::boolean) WHERE id=$1",
+    [ORG_ID, key, enabled]);
+}
+async function session(userId: string, kind: Session["kind"], role: Session["role"] = null, leaseId: string | null = null): Promise<Session> {
+  const sessionId = randomUUID();
+  await db.query("INSERT INTO public.auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 hour')",
+    [sessionId, userId, randomUUID()]);
+  return { userId, sessionId, kind, role, leaseId, orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "zh-TW",
+    calendar: "gregorian", name: "Synthetic", email: "synthetic@example.invalid", consent: buildStoredConsent("signup") };
+}
+
+test.before(async () => {
+  clone = await cloneTestDatabase();
+  db = new Client({ connectionString: process.env.DATABASE_URL });
+  await db.connect();
+  globalThis.fetch = async () => { throw new Error("B120-F1: no network calls permitted"); };
+});
+async function setup() {
+  const demo = process.env.DEMO_MODE, key = process.env.ID_DOC_ENCRYPTION_KEY;
+  try {
+    process.env.DEMO_MODE = "true";
+    process.env.ID_DOC_ENCRYPTION_KEY = randomBytes(32).toString("hex");
+    await resetAndSeed();
+  } finally {
+    if (demo === undefined) delete process.env.DEMO_MODE; else process.env.DEMO_MODE = demo;
+    if (key === undefined) delete process.env.ID_DOC_ENCRYPTION_KEY; else process.env.ID_DOC_ENCRYPTION_KEY = key;
+  }
+  // Match the existing B120 and B119 integration fixtures.
+  process.env.BRAND_V2 = "true";
+  await db.query("SELECT set_config('app.b120_env_v2','true',false)");
+  await db.query(`UPDATE public.organizations SET plan_tier='beta',feature_flags=feature_flags||
+    '{"brand_v2":true,"brand_v3":true,"vendor_workbench":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+  for (const key of ["handover_records", "payment_results_v2", "repair_approvals", "tenant_report_edit",
+    "tenant_payment_history", "tenant_visit", "vendor_dispatch", "vendor_account", "vendor_job_v3", "vendor_link",
+    "vendor_proxy_acceptance", "notification_events_v2"]) await flag(key);
+  for (const key of ["notification_delivery_v2", "line_repair_push", "line_dispatch_push", "line_rent_push"]) await flag(key, false);
+  const row = (await db.query(`SELECT l.id lease,l.unit_id unit,l.property_id property,c.id contact
+    FROM public.leases l JOIN public.lease_parties lp ON lp.org_id=l.org_id AND lp.lease_id=l.id AND lp.role='primary'
+    JOIN public.contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id
+    WHERE l.org_id=$1 AND c.user_id=$2 AND l.unit_id IS NOT NULL LIMIT 1`, [ORG_ID, USERS.tenant])).rows[0];
+  assert.ok(row, "seed tenant lease");
+  ({ lease, unit, property, contact } = row);
+  owner = (await db.query(`SELECT po.id,po.owner_contact_id contact,c.user_id "user" FROM public.property_owners po
+    JOIN public.contacts c ON c.org_id=po.org_id AND c.id=po.owner_contact_id
+    WHERE po.org_id=$1 AND po.property_id=$2 AND po.effective_to IS NULL AND c.user_id IS NOT NULL LIMIT 1`, [ORG_ID, property])).rows[0];
+  assert.ok(owner, "seed signed-in owner");
+  admin = await session(USERS.admin, "staff", "admin");
+  manager = await session(USERS.manager, "staff", "manager");
+}
+test.after(async () => {
+  globalThis.fetch = oldFetch;
+  if (oldBrand === undefined) delete process.env.BRAND_V2; else process.env.BRAND_V2 = oldBrand;
+  try { if (db) await db.end(); } finally { await clone?.cleanup(); }
+});
+
+async function handover() {
+  await db.query("INSERT INTO app.handover_records(org_id,lease_id,phase) VALUES($1,$2,'move_in') ON CONFLICT(org_id,lease_id,phase) DO NOTHING", [ORG_ID, lease]);
+  const record = (await db.query("SELECT id FROM app.handover_records WHERE org_id=$1 AND lease_id=$2 AND phase='move_in'", [ORG_ID, lease])).rows[0].id;
+  return (await db.query(`INSERT INTO app.handover_versions(org_id,lease_id,record_id,revision,note,created_by)
+    SELECT $1,$2,$3,coalesce(max(revision),0)+1,'',$4 FROM app.handover_versions WHERE record_id=$3 RETURNING id`, [ORG_ID, lease, record, USERS.admin])).rows[0].id as string;
+}
+async function invitation() {
+  const id = (await db.query("INSERT INTO public.invitations(org_id,kind,contact_id,lease_id,code_hash,invited_by) VALUES($1,'tenant',$2,$3,$4,$5) RETURNING id",
+    [ORG_ID, contact, lease, randomUUID(), USERS.admin])).rows[0].id;
+  await db.query("UPDATE public.invitations SET status='accepted',accepted_by=$2,accepted_at=now() WHERE id=$1", [id, USERS.tenant]);
+  return id as string;
+}
+async function binding() {
+  return (await db.query(`INSERT INTO app.unit_bindings(org_id,unit_id,contact_id,user_id,line_identity_hash,entered_name,status)
+    VALUES($1,$2,$3,$4,$5,'Synthetic tenant','pending') RETURNING id`, [ORG_ID, unit, contact, USERS.tenant, randomUUID()])).rows[0].id as string;
+}
+async function report() {
+  const statement = (await db.query(`INSERT INTO public.owner_statements(org_id,owner_contact_id,currency,period_start,period_end,status,
+    opening_balance_minor,closing_balance_minor,issued_at,issued_by)
+    VALUES($1,$2,'TWD','2090-10-01','2090-10-31','issued',0,0,now(),$3) RETURNING id`, [ORG_ID, owner.contact, USERS.admin])).rows[0].id as string;
+  await db.query(`INSERT INTO public.owner_statement_lines(org_id,statement_id,property_id,line_type,description,amount_minor)
+    VALUES($1,$2,$3,'rent','Synthetic',1000)`, [ORG_ID, statement, property]);
+  const revision = (await db.query(`INSERT INTO app.b014_statement_versions(org_id,statement_id,version_no,request_id,reason,actor_user_id,snapshot,closing_minor,fingerprint)
+    VALUES($1,$2,2,gen_random_uuid(),'Synthetic correction',$3,'{}'::jsonb,0,'fp') RETURNING id`, [ORG_ID, statement, USERS.admin])).rows[0].id as string;
+  return { statement, revision };
+}
+async function approval() {
+  await db.query("UPDATE public.property_owners SET repair_approval_threshold_minor=500000 WHERE org_id=$1 AND property_id=$2", [ORG_ID, property]);
+  const ticket = (await db.query(`INSERT INTO public.maintenance_tickets(org_id,property_id,unit_id,lease_id,ticket_number,title,reported_by_contact_id)
+    VALUES($1,$2,$3,$4,$5,'Synthetic approval',$6) RETURNING id`, [ORG_ID, property, unit, lease, serial++, contact])).rows[0].id;
+  const result = await submitEstimate(admin, { requestId: randomUUID(), ticketId: ticket, expectedHeadId: null, amountMinor: 600000,
+    currency: "TWD", minorUnit: 2, workScope: "Synthetic repair", evidence: [] });
+  assert.equal(result.status, "recorded");
+  assert.equal(result.requires_owner_decision, true);
+  return String(result.version_id);
+}
+
+/** Dedicated tenant/lease/bill, so the B117 edit and withdrawal are actual domain operations. */
+async function reportChanges() {
+  const user = randomUUID(), consent = buildStoredConsent("signup");
+  await db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [user, user + "@example.invalid"]);
+  await db.query("INSERT INTO public.consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5)",
+    [user, consent.accepted_at, consent.terms_version, consent.privacy_version, consent.source]);
+  const ct = (await db.query("INSERT INTO public.contacts(org_id,user_id,is_tenant,display_name) VALUES($1,$2,true,'Synthetic') RETURNING id", [ORG_ID, user])).rows[0].id;
+  const prop = (await db.query("INSERT INTO public.properties(org_id,name,country_code,currency,timezone) VALUES($1,'B120-F1','TW','TWD','Asia/Taipei') RETURNING id", [ORG_ID])).rows[0].id;
+  const u = (await db.query("INSERT INTO public.units(org_id,property_id,label,rental_mode) VALUES($1,$2,'B120-F1','whole_unit') RETURNING id", [ORG_ID, prop])).rows[0].id;
+  const l = (await db.query(`INSERT INTO public.leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
+    VALUES($1,$2,$3,$3,'active','imported','2090-01-01','2090-12-31','TWD',0) RETURNING id`, [ORG_ID, prop, u])).rows[0].id;
+  await db.query("INSERT INTO public.lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, l, ct]);
+  const invoice = (await db.query(`INSERT INTO public.invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status)
+    VALUES($1,$2,$3,$4,'TWD','2090-04-05','2090-04-01','open') RETURNING id`, [ORG_ID, prop, l, randomUUID()])).rows[0].id;
+  await db.query(`INSERT INTO public.invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor)
+    VALUES($1,$2,1,'rent','Synthetic',100000,100000)`, [ORG_ID, invoice]);
+  const tenant = await session(user, "tenant", null, l);
+  // Same source fence as the original B117/B120 test.
+  await flag("payment_results_v2", false);
+  try {
+    const payment = await recordPayment(tenant, { leaseId: l, amountMajor: 50, paidOn: "2090-04-03", last5: "12345", reference: "" });
+    const edited = await changeTenantReport(tenant, { paymentId: payment.paymentId, kind: "edit", requestId: randomUUID(), amountMajor: 45, paidOn: "2090-04-04", last5: "54321" });
+    assert.equal(edited.state, "changed");
+    if (edited.state !== "changed" || !edited.newPaymentId) throw new Error("B117 edit fixture");
+    const withdrawn = await changeTenantReport(tenant, { paymentId: edited.newPaymentId, kind: "withdraw", requestId: randomUUID() });
+    assert.equal(withdrawn.state, "changed");
+    return { edited: payment.paymentId, withdrawn: edited.newPaymentId };
+  } finally { await flag("payment_results_v2"); }
+}
+
+/** Actual dispatch sharing hook with existing B026 account authority. */
+async function vendorJob() {
+  const user = randomUUID(), token = newVendorToken();
+  await db.query("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES($1,$2,now())", [user, user + "@example.invalid"]);
+  const vendor = (await db.query(`INSERT INTO public.contacts(org_id,is_vendor,display_name,phone_e164,vendor_trade)
+    VALUES($1,true,'Synthetic vendor','+886900000119','plumbing') RETURNING id`, [ORG_ID])).rows[0].id;
+  const invite = (await db.query(`INSERT INTO app.b026_vendor_account_invites(org_id,contact_id,user_id,token_hash,created_by,expires_at,claimed_at)
+    VALUES($1,$2,$3,$4,$5,now()+interval '1 day',now()) RETURNING id`, [ORG_ID, vendor, user, randomBytes(32).toString("hex"), USERS.admin])).rows[0].id;
+  await db.query("INSERT INTO app.b026_vendor_accounts(org_id,contact_id,user_id,invite_id) VALUES($1,$2,$3,$4)", [ORG_ID, vendor, user, invite]);
+  const ticket = (await db.query(`INSERT INTO public.maintenance_tickets(org_id,property_id,unit_id,lease_id,ticket_number,title,reported_by_contact_id,reported_by_user,assigned_vendor_contact_id,status)
+    VALUES($1,$2,$3,$4,$5,'Synthetic repair',$6,$7,$8,'assigned') RETURNING id`, [ORG_ID, property, unit, lease, serial++, contact, USERS.tenant, vendor])).rows[0].id;
+  const job = (await db.query(`INSERT INTO public.repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,created_by,
+    scope,sharing_approved_at,sharing_approved_by,shared_description,vendor_contact_id)
+    VALUES($1,$2,'Synthetic vendor','+886900000119','Synthetic',$3,now()+interval '1 day',$4,'case_collaboration',now(),$4,'Synthetic repair',$5) RETURNING id`,
+    [ORG_ID, ticket, hashVendorToken(token), USERS.admin, vendor])).rows[0].id;
+  await db.query("INSERT INTO public.repair_vendor_secrets(job_id,token) VALUES($1,$2)", [job, token]);
+  await db.query("INSERT INTO app.b026_vendor_job_accounts(job_id,org_id,contact_id,user_id) VALUES($1,$2,$3,$4)", [job, ORG_ID, vendor, user]);
+  return { ticket: ticket as string, job: job as string, user };
+}
+async function vendorTime(f: Awaited<ReturnType<typeof vendorJob>>) {
+  const estimate = randomUUID(), appointment = randomUUID();
+  await db.query("BEGIN");
+  try {
+    await db.query("INSERT INTO app.b013_estimate_heads(org_id,ticket_id,current_version_id) VALUES($1,$2,$3)", [ORG_ID, f.ticket, estimate]);
+    await db.query(`INSERT INTO app.b013_estimate_versions(id,org_id,ticket_id,property_id,version_no,currency,minor_unit,amount_minor,work_scope,
+      designated_ownership_id,designated_contact_id,designated_principal_id,captured_threshold_minor,threshold_source,threshold_provenance_sha256,payload_sha256,submitted_by)
+      VALUES($1,$2,$3,$4,1,'TWD',2,100,'Synthetic',$5,$6,$7,1000,'regional_default',decode(repeat('00',32),'hex'),decode(repeat('00',32),'hex'),$8)`,
+      [estimate, ORG_ID, f.ticket, property, owner.id, owner.contact, owner.user, USERS.admin]);
+    await db.query(`INSERT INTO app.b013_repair_appointments(id,org_id,ticket_id,version_id,repair_vendor_job_id,event_kind,proposed_start,proposed_end,actor_id)
+      VALUES($1,$2,$3,$4,$5,'vendor_proposed',now()+interval '1 day',now()+interval '25 hours',$6)`, [appointment, ORG_ID, f.ticket, estimate, f.job, f.user]);
+    await db.query("COMMIT");
+  } catch (error) { await db.query("ROLLBACK"); throw error; }
+  return (await db.query(`INSERT INTO app.b088_time_responses(org_id,ticket_id,version_id,appointment_id,response,actor_user_id,actor_contact_id,request_id)
+    VALUES($1,$2,$3,$4,'accepted',$5,$6,$7) RETURNING id`, [ORG_ID, f.ticket, estimate, appointment, USERS.tenant, contact, randomUUID()])).rows[0].id as string;
+}
+async function proxyAcceptance(f: Awaited<ReturnType<typeof vendorJob>>) {
+  assert.equal((await recordProxyAcceptance(manager, { ticketId: f.ticket, jobId: f.job, requestId: randomUUID(), source: "phone", agreedOn: null, note: null })).status, "recorded");
+  return (await db.query("SELECT id FROM app.b119_vendor_acceptance_events WHERE org_id=$1 AND vendor_job_id=$2 AND kind='staff_proxy_accepted'",
+    [ORG_ID, f.job])).rows[0].id as string;
+}
+
+type Occurrence = { kind: string; source: string; persona: "tenant" | "owner" | "staff" | "vendor"; principal?: string };
+async function snapshot(o: Occurrence, center: boolean, handoff: boolean) {
+  const events = (await db.query("SELECT id FROM app.b120_handoff_events WHERE org_id=$1 AND source_id=$2 AND kind=$3", [ORG_ID, o.source, o.kind])).rows;
+  assert.equal(events.length, 1, o.kind + ": source event admitted");
+  const event = events[0].id;
+  const recipients = (await db.query(`SELECT id,persona,principal_id FROM app.b120_handoff_recipients WHERE org_id=$1 AND event_id=$2 ORDER BY id`, [ORG_ID, event])).rows;
+  assert.ok(recipients.length > 0, o.kind + ": eligible recipient snapshot");
+  assert.ok(recipients.every(r => r.persona === o.persona));
+  if (o.principal) assert.ok(recipients.some(r => r.principal_id === o.principal), o.kind + ": expected principal");
+  const deliveries = (await db.query(`SELECT d.recipient_id FROM app.b120_handoff_deliveries d JOIN app.b120_handoff_recipients r
+    ON r.org_id=d.org_id AND r.id=d.recipient_id WHERE r.org_id=$1 AND r.event_id=$2 ORDER BY d.recipient_id`, [ORG_ID, event])).rows;
+  assert.deepEqual(deliveries.map(d => d.recipient_id), handoff && o.kind !== "report_version_recorded" ? recipients.map(r => r.id) : [],
+    o.kind + ": outbound admission independent of center");
+  const bells = (await db.query(`SELECT e.kind,r.id,r.persona,r.b120_recipient_id,r.principal_user_id
+    FROM app.b028_center_events e JOIN app.b028_center_recipients r ON r.org_id=e.org_id AND r.event_id=e.id
+    WHERE e.org_id=$1 AND e.b120_event_id=$2 ORDER BY r.b120_recipient_id`, [ORG_ID, event])).rows;
+  const expected = center ? recipients.filter(r => o.persona === "vendor" || r.principal_id !== null) : [];
+  assert.deepEqual(bells.map(b => b.b120_recipient_id), expected.map(r => r.id), "B120-F1 missing independent bell: " + o.kind);
+  assert.equal((await db.query("SELECT count(*)::int n FROM app.b028_center_events WHERE org_id=$1 AND b120_event_id=$2", [ORG_ID, event])).rows[0].n,
+    center ? 1 : 0);
+  assert.ok(bells.every(b => b.kind === (o.kind === "dispatch_assigned" ? "vendor_job_assigned" : o.kind)
+    && b.persona === (o.persona === "vendor" ? "vendor_job" : o.persona)));
+  if (center && o.persona !== "vendor") assert.deepEqual(bells.map(b => b.principal_user_id), expected.map(r => r.principal_id));
+  return { recipients, bells };
+}
+
+for (const [center, handoff] of [[true, false], [true, true], [false, true]] as const) {
+  test(`B120-F1 center=${center} handoff=${handoff}: every shared bell kind`, async t => {
+    await setup();
+    await flag("notification_center_v2", center);
+    await flag("handoff_notifications_v3", handoff);
+    const { statement, revision } = await report();
+    const ownerSession = await session(owner.user, "owner");
+    for (const source of [statement, revision]) {
+      await t.test(source === statement ? "owner report issue" : "owner report revision", async () => {
+        const { bells, recipients } = await snapshot({ kind: "report_version_recorded", source, persona: "owner", principal: owner.user }, center, handoff);
+        for (const r of recipients) assert.equal((await db.query("SELECT app.b120_recipient_current($1,$2,true,true) ok", [ORG_ID, r.id])).rows[0].ok, false);
+        if (center) {
+          const item = (await centerSessionPage(ownerSession)).items.find(i => i.recipient_id === bells[0].id);
+          assert.ok(item, "owner report visible in center");
+          assert.equal(item.title, source === statement ? "10 月月報已出" : "10 月月報已更新");
+        }
+      });
+    }
+    await t.test("tenant handover", async () => {
+      await snapshot({ kind: "handover_published", source: await handover(), persona: "tenant", principal: USERS.tenant }, center, handoff);
+    });
+    await t.test("owner repair approval", async () => {
+      await snapshot({ kind: "repair_approval_requested", source: await approval(), persona: "owner", principal: owner.user }, center, handoff);
+    });
+    const changes = await reportChanges();
+    await t.test("staff payment edit", async () => {
+      await snapshot({ kind: "payment_report_edited", source: changes.edited, persona: "staff", principal: USERS.admin }, center, handoff);
+    });
+    await t.test("staff payment withdrawal", async () => {
+      await snapshot({ kind: "payment_report_withdrawn", source: changes.withdrawn, persona: "staff", principal: USERS.admin }, center, handoff);
+    });
+    await t.test("staff tenant join (invitation)", async () => {
+      await snapshot({ kind: "tenant_joined", source: await invitation(), persona: "staff", principal: USERS.admin }, center, handoff);
+    });
+    await t.test("staff tenant join (unit binding)", async () => {
+      await snapshot({ kind: "tenant_joined", source: await binding(), persona: "staff", principal: USERS.admin }, center, handoff);
+    });
+    const f = await vendorJob();
+    await t.test("vendor dispatch", async () => {
+      await snapshot({ kind: "dispatch_assigned", source: f.job, persona: "vendor", principal: f.user }, center, handoff);
+    });
+    await t.test("vendor time acceptance", async () => {
+      await snapshot({ kind: "vendor_time_confirmed", source: await vendorTime(f), persona: "vendor", principal: f.user }, center, handoff);
+    });
+    await t.test("vendor proxy acceptance", async () => {
+      const proxyJob = await vendorJob();
+      await snapshot({ kind: "vendor_acceptance_recorded", source: await proxyAcceptance(proxyJob), persona: "vendor", principal: proxyJob.user }, center, handoff);
+    });
+    if (!handoff) {
+      assert.equal((await db.query("SELECT count(*)::int n FROM app.b120_handoff_deliveries WHERE org_id=$1", [ORG_ID])).rows[0].n, 0);
+      assert.equal((await db.query("SELECT count(*)::int n FROM app.b120_pending($1,true,100)", [ORG_ID])).rows[0].n, 0);
+    }
+  });
+}
+
+test("PLT-55: outbound OFF and re-enable preserve delivery-row requirement and admission epoch", async () => {
+  await setup();
+  await flag("notification_center_v2");
+  await flag("handoff_notifications_v3");
+  const old = await handover();
+  const recipient = async (source: string) => (await db.query(`SELECT r.id FROM app.b120_handoff_recipients r
+    JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id WHERE e.org_id=$1 AND e.source_id=$2 AND r.principal_id=$3`,
+    [ORG_ID, source, USERS.tenant])).rows[0].id as string;
+  const current = async (id: string, outbound: boolean) => (await db.query("SELECT app.b120_recipient_current($1,$2,true,$3) ok", [ORG_ID, id, outbound])).rows[0].ok;
+  const pending = async () => (await db.query("SELECT recipient_id FROM app.b120_pending($1,true,100)", [ORG_ID])).rows.map(r => r.recipient_id);
+  const before = await recipient(old);
+  assert.equal(await current(before, true), true);
+  assert.ok((await pending()).includes(before));
+  await flag("handoff_notifications_v3", false);
+  assert.deepEqual(await pending(), []);
+  assert.equal(await current(before, false), true);
+  // Re-enable without a newer handover: only the admission epoch can remove this old delivery.
+  await flag("handoff_notifications_v3");
+  assert.equal(await current(before, false), true);
+  assert.equal(await current(before, true), false);
+  assert.ok(!(await pending()).includes(before));
+  assert.equal((await db.query("SELECT count(*)::int n FROM app.b120_handoff_deliveries WHERE recipient_id=$1", [before])).rows[0].n, 1);
+  await flag("handoff_notifications_v3", false);
+  const off = await handover(), noClaim = await recipient(off);
+  assert.equal(await current(noClaim, false), true);
+  assert.equal(await current(noClaim, true), false);
+  assert.deepEqual(await pending(), []);
+  await flag("handoff_notifications_v3");
+  assert.equal(await current(noClaim, false), true);
+  assert.equal(await current(noClaim, true), false);
+  assert.equal((await db.query("SELECT count(*)::int n FROM app.b120_handoff_deliveries WHERE recipient_id=$1", [noClaim])).rows[0].n, 0);
+  assert.ok(!(await pending()).includes(noClaim));
+  const fresh = await recipient(await handover());
+  assert.equal(await current(fresh, true), true);
+  assert.ok((await pending()).includes(fresh));
+  // Isolate the delivery-row requirement from the epoch: remove only the synthetic fresh
+  // claim from this disposable fixture (no provider ever started). Its source is still current.
+  assert.equal((await db.query("DELETE FROM app.b120_handoff_deliveries WHERE org_id=$1 AND recipient_id=$2", [ORG_ID, fresh])).rowCount, 1);
+  assert.equal(await current(fresh, false), true);
+  assert.equal(await current(fresh, true), false);
+  assert.ok(!(await pending()).includes(fresh));
+});
+
+// Payment results already have their own neutral/B010-backed B028 bell: do NOT create a duplicate B120 bell.
+for (const [center, handoff] of [[true, false], [true, true], [false, true]] as const) {
+  test(`B010 payment results unchanged: center=${center} handoff=${handoff}`, async () => {
+    await setup();
+    await flag("notification_center_v2", center);
+    await flag("handoff_notifications_v3", handoff);
+    const invoice = (await db.query(`INSERT INTO public.invoices(org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,due_date,period_start,status)
+      VALUES($1,$2,$3,$4,$5,'TWD','2090-04-05','2090-04-01','open') RETURNING id`, [ORG_ID, property, lease, contact, randomUUID()])).rows[0].id;
+    await db.query(`INSERT INTO public.invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor)
+      VALUES($1,$2,1,'rent','Synthetic',1000,1000)`, [ORG_ID, invoice]);
+    const payment = async () => (await db.query(`INSERT INTO public.payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by)
+      VALUES($1,$2,$3,$4,'TWD',1000,'2090-12-01','bank_transfer','submitted','tenant_portal',$5) RETURNING id`, [ORG_ID, property, lease, contact, USERS.tenant])).rows[0].id as string;
+    const confirmed = await payment();
+    await confirmPayment(manager, confirmed);
+    await reversePayment(admin, confirmed, "Synthetic reversal");
+    const rejected = await payment();
+    await rejectPayment(manager, rejected, "Synthetic rejection");
+    const rows = (await db.query(`SELECT e.kind,e.b120_event_id,r.principal_user_id FROM app.b028_center_events e
+      JOIN app.b017_occurrences n ON n.org_id=e.org_id AND n.id=e.neutral_source_id
+      JOIN app.b028_center_recipients r ON r.org_id=e.org_id AND r.event_id=e.id
+      WHERE e.org_id=$1 AND n.payment_id=ANY($2::uuid[]) ORDER BY e.kind`, [ORG_ID, [confirmed, rejected]])).rows;
+    assert.deepEqual(rows, center ? ["payment_confirmed", "payment_rejected", "payment_reversed"].map(kind => ({ kind, b120_event_id: null, principal_user_id: USERS.tenant })) : []);
+    const b120 = (await db.query(`SELECT e.kind,(SELECT count(*)::int FROM app.b120_handoff_deliveries d JOIN app.b120_handoff_recipients r
+      ON r.org_id=d.org_id AND r.id=d.recipient_id WHERE r.org_id=e.org_id AND r.event_id=e.id) deliveries,
+      (SELECT count(*)::int FROM app.b028_center_events c WHERE c.org_id=e.org_id AND c.b120_event_id=e.id) bells
+      FROM app.b120_handoff_events e WHERE e.org_id=$1 AND e.source_id=ANY($2::uuid[])`, [ORG_ID, [confirmed, rejected]])).rows;
+    assert.deepEqual(b120, [{ kind: "payment_confirmed", deliveries: handoff ? 1 : 0, bells: 0 }]);
+  });
+}
+
+test("B120 bell writer remains private and current recipient checks remain org scoped", async () => {
+  await setup();
+  await flag("notification_center_v2");
+  await flag("handoff_notifications_v3", false);
+  const source = await handover();
+  const { recipients } = await snapshot({ kind: "handover_published", source, persona: "tenant", principal: USERS.tenant }, true, false);
+  const acl = (await db.query(`SELECT has_function_privilege('anon','app.b120_bell_emit(uuid,uuid,boolean)','EXECUTE') anon,
+    has_function_privilege('authenticated','app.b120_bell_emit(uuid,uuid,boolean)','EXECUTE') authenticated,
+    has_function_privilege('service_role','app.b120_bell_emit(uuid,uuid,boolean)','EXECUTE') service`)).rows[0];
+  assert.deepEqual(acl, { anon: false, authenticated: false, service: false });
+  const definition = (await db.query(`SELECT prosecdef,proconfig FROM pg_proc
+    WHERE oid='app.b120_bell_emit(uuid,uuid,boolean)'::regprocedure`)).rows[0];
+  assert.deepEqual(definition, { prosecdef: true, proconfig: ["search_path=pg_catalog, pg_temp"] });
+  assert.equal((await db.query("SELECT app.b120_recipient_current($1,$2,true,false) ok", [ORG2_ID, recipients[0].id])).rows[0].ok, false);
+});
