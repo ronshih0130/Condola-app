@@ -1,3 +1,4 @@
+import {tenantNotice} from "../../../server/mgt176-copy";
 import React, { type ReactNode } from "react";
 import Link from "next/link";
 import { makeT, type Locale } from "../../../i18n";
@@ -177,6 +178,7 @@ export function TenantPayV3({ view, locale, place, company, brand, notice, ancho
       <div className="t-pay-kv"><span>{copy.status}</span><span className={`t-pay-badge t-pay-${badge.tone}`} data-testid="tenant-pay-status">{pay.badge.kind === "paid" ? <CompletionCheck /> : null}{badge.text}</span></div>
       {pay.canReport ? <Link className="t-pay-solid" href="/t/pay?report=1" data-testid="tenant-pay-report">{copy.report}</Link> : null}
     </div>
+    {view.noticeMonth && view.account?.kind==="account" ? <p className="t-pay-card" data-testid="m176-tenant-notice">{tenantNotice(view.noticeMonth)}</p>:null}
     {view.account ? <TenantPayAccountCard account={view.account} locale={locale} brand={brand} /> : null}
     <TenantPayHistory lines={view.history} today={view.today} locale={locale} older={view.olderMonths} actions={actions} anchorMonth={anchorMonth} />
     <ReportDraftSweep />
