@@ -2,6 +2,9 @@
 -- Bell admission depends on the effective center and existing brand check, not outbound.
 -- Payment confirmation already has its B010/neutral center row; keep its duplicate guard.
 -- b120_emit, b120_enabled, b120_pending, and b120_recipient_current are unchanged.
+-- Supersedes the header note in 20261209090000_j7_report_notice.sql that bells are gated by
+-- handoff_notifications_v3: after this migration only LINE/Email handoff depends on v3.
+-- No backfill: events admitted before this migration with center ON and v3 OFF keep no bell.
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';

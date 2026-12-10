@@ -23,7 +23,9 @@ const ctx: HandoffContext = { kind: "handover_published", persona: "tenant", con
  name: "測試收件人", company: "測試公司", vars: { phase: "move_in" }, destination: `/t/handover/${id}?phase=move_in&version=${id}` };
 const sql = readFileSync("supabase/migrations/20261124160000_b120_handoff_notifications.sql", "utf8");
 
-test("PLT-55 regression: bell producer writes only owned rows behind the rollout gate", () => {
+// The original 20261124 body kept the v3 rollout gate; B120-F1 (20261229090000_b120_f1_bell_center.sql)
+// supersedes it so the bell follows notification_center_v2 only (see b120-f1-bell-center.integration.test.ts).
+test("PLT-55 regression: original bell producer writes only owned rows (rollout gate superseded by B120-F1)", () => {
  const bell = sql.split("CREATE FUNCTION app.b120_bell_emit(")[1].split("END $$;")[0];
  assert.match(bell, /NOT app\.b120_flag\(p_org,'handoff_notifications_v3'\)/);
  assert.match(bell, /app\.b120_brand\(p_org,p_env_v2\) IS NOT TRUE/);
