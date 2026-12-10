@@ -5,7 +5,7 @@ import { calculateStatement } from "./statement-calculation";
 import { FlowError } from "./errors";
 
 const previous = { id: "prior", version: "42", version_id: "v2", closing_balance_minor: "9007199254740993" };
-function fixture(prior: typeof previous | null, { admitted = true, stillAdmitted = true } = {}) {
+function fixture(prior: typeof previous | null, { admitted = true, stillAdmitted = true, bypass = true } = {}) {
   const sqls: string[] = [];
   const client = { query: async (sql: string, args: unknown[] = []) => {
     sqls.push(sql);
@@ -16,7 +16,8 @@ function fixture(prior: typeof previous | null, { admitted = true, stillAdmitted
     if (sql.includes("FROM public.owner_statements")) {
       assert.match(sql,/app\.b014_statement_versions/);
       assert.deepEqual(args,["org","owner","USD","2095-12-01",true]);
-      return {rows:[{admitted:stillAdmitted,previous:stillAdmitted ? prior : null}]};
+      assert.match(sql,/rolbypassrls/);
+      return {rows:[{admitted:stillAdmitted,bypass,previous:stillAdmitted && bypass ? prior : null}]};
     }
     if (sql.includes("FROM public.ledger_transactions")) return {rows:[{amount:"0"}]};
     if (/^(SAVEPOINT |RELEASE SAVEPOINT |SET LOCAL ROLE )/.test(sql)) return {rows:[]};
@@ -55,4 +56,10 @@ test("STMT-V1a: denied scope never reads history; changed admission restores rol
   const revoked = fixture(previous,{stillAdmitted:false});
   await assert.rejects(()=>calculateStatement(revoked.client,"org","owner","2095-12"),denied);
   assert.equal(revoked.sqls.at(-1),"SET LOCAL ROLE authenticated");
+});
+
+test("STMT-V1a: a login that RLS still filters refuses instead of a false zero opening", async () => {
+  const filtered = fixture(previous,{bypass:false});
+  await assert.rejects(()=>calculateStatement(filtered.client,"org","owner","2095-12"),(e: unknown) => e instanceof FlowError && e.key === "errors.generic");
+  assert.equal(filtered.sqls.at(-1),"SET LOCAL ROLE authenticated");
 });

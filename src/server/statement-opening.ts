@@ -15,6 +15,12 @@ const STAFF_SCOPE = `coalesce(
   current_setting('app.active_org_id',true)=$1::uuid::text
   AND app.has_role($1::uuid,'{admin,manager,accountant}'::public.org_role[]),false)`;
 
+// The connection owner must own both tables (or be superuser/BYPASSRLS), as in
+// payment-center-events.ts: otherwise their RLS would silently hide rows.
+const RLS_BYPASS = `(SELECT bool_and(r.rolname=current_user OR me.rolsuper OR me.rolbypassrls)
+    FROM pg_class c JOIN pg_roles r ON r.oid=c.relowner JOIN pg_roles me ON me.rolname=current_user
+   WHERE c.oid IN ('public.owner_statements'::regclass,'app.b014_statement_versions'::regclass))`;
+
 /** STMT-V1a / MGT-27: a stored correction is an accounting fact, independent of
  * the optional ledger UI's flag. The private history table has no app-role
  * SELECT grant. Read just the chosen closing in the existing transaction,
@@ -39,9 +45,10 @@ export async function selectStatementOpening(client: Client, orgId: string, owne
   }
   let usable = false;
   try {
-    const row = await one<{ admitted: boolean; previous: PreviousStatementClosing | null }>(client,
-      `SELECT guard.admitted, to_jsonb(prior) AS previous
-         FROM (SELECT CASE WHEN $5::boolean THEN ${STAFF_SCOPE} ELSE true END AS admitted) guard
+    const row = await one<{ admitted: boolean; bypass: boolean; previous: PreviousStatementClosing | null }>(client,
+      `SELECT guard.admitted, guard.bypass, to_jsonb(prior) AS previous
+         FROM (SELECT CASE WHEN $5::boolean THEN ${STAFF_SCOPE} ELSE true END AS admitted,
+                      ${RLS_BYPASS} AS bypass) guard
          LEFT JOIN LATERAL (
            SELECT st.id::text,st.xmin::text AS version,coalesce(v.id::text,'base') AS version_id,
                   coalesce(v.closing_minor,st.closing_balance_minor)::text AS closing_balance_minor
@@ -59,6 +66,9 @@ export async function selectStatementOpening(client: Client, orgId: string, owne
     usable = true;
     // A changed admission is a refusal, never a spurious first-period zero.
     if (!row.admitted) throw new FlowError("errors.forbidden");
+    // A login that RLS still filters would read no prior statement (a false
+    // zero) or no correction (a false base fallback, D8). Refuse instead.
+    if (!row.bypass) throw new FlowError("errors.generic");
     return row.previous;
   } finally {
     // An SQL error aborts the transaction; its enclosing rollback restores

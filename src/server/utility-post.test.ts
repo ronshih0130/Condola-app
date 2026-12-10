@@ -613,7 +613,7 @@ test("statement calculation preserves original positive-prefixed credit attribut
     if(sql.includes("FROM invoice_lines WHERE"))return {rows:[{id:"u",version:"1",charge_type:"utility",amount_minor:"4000",description:"utility",service_period:null,quantity:"1",unit_amount_minor:"4000"},{id:"c",version:"1",charge_type:"credit",amount_minor:"1000",description:"沖銷電費 synthetic",service_period:null,quantity:"1",unit_amount_minor:"1000"}]};
     if(sql.includes("FROM expenses")||sql.includes("FROM management_agreements"))return {rows:[]};
     if(sql.includes("current_user=session_user"))return {rows:[{authenticated:false,owner:true,admitted:false}]};
-    if(sql.includes("FROM public.owner_statements"))return {rows:[{admitted:true,previous:null}]};
+    if(sql.includes("FROM public.owner_statements"))return {rows:[{admitted:true,bypass:true,previous:null}]};
     if(sql.includes("FROM public.ledger_transactions t"))return {rows:[{amount:"0"}]};
     throw Error("Unexpected statement query");
   }} as unknown as Client;
