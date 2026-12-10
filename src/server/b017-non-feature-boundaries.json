@@ -364,8 +364,8 @@
     "sha256": "48db42f97bc07efaa169b860c502fccfd20f8165850e5c764179ca6c3c9f3a8b"
   },
   "src/server/payment-center-events.ts#beginPaymentCenter": {
-    "reason": "Internal: authority/lock helper only; all request callers must guard first and remain scanned through this body",
-    "sha256": "cc697db00e5a279cfc11edf233ea2456a208ce8b43dea60342e223116acf7eda"
+    "reason": "Internal: authority/lock helper only; all request callers must guard first and remain scanned through this body. Re-reviewed 2026-12-09 (center owner-direct fix): the owner branch admits only an owner-persona confirm that passes app.b010_authorize_owner_payment_confirm for the exact lease (collecting owner contact); staff branch unchanged",
+    "sha256": "9df850a9a0e9fea0b852b94eefbc323d0cc5e9c5e5b36032303d99aeb661daa2"
   },
   "src/server/payment-result-events.ts#lockPaymentResultContext": {
     "reason": "Internal: authority/lock helper only; all request callers must guard first and remain scanned through this body",
