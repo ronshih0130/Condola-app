@@ -1,3 +1,5 @@
+import { decideOwnerPayment } from "./b062-owner-payments";
+import { selectOwnerAccount, setOwnerPaymentFlags, syntheticOwner } from "./b062-owner-payments.test.fixture";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -46,7 +48,8 @@ function sendFlags() {
 }
 const PILOT = ["brand_v2", "brand_v3", "tenant_report_edit", "tenant_payment_history"];
 const ENV_GATES = { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_LOGIN_ENABLED: "true", ESIGN_ENABLED: "true", ESIGN_LINE_ENABLED: "true",
-  ESIGN_V3_MAIL_ENABLED: "true", MOVE_OUT_NOTICE_ENABLED: "true", BRAND_V2: "true", SMS_TRANSPORT_MODE: "live" } as const;
+  ESIGN_V3_MAIL_ENABLED: "true", MOVE_OUT_NOTICE_ENABLED: "true", BRAND_V2: "true", SMS_TRANSPORT_MODE: "live",
+  TWILIO_ACCOUNT_SID: "synthetic-test", TWILIO_AUTH_TOKEN: "synthetic-test", TWILIO_VERIFY_SERVICE_SID: "synthetic-test" } as const;
 async function setFlags(keys: string[], on: boolean) {
   for (const key of keys) {
     await db.query(`INSERT INTO platform_settings(key, value) VALUES ($1, jsonb_build_object('enabled', $2::boolean, 'allowed_org_ids', jsonb_build_array($3::text, $4::text),
@@ -69,12 +72,17 @@ async function withEnvGates<T>(run: () => Promise<T>) {
 }
 
 // ---- sender spies -----------------------------------------------------------------------------------------------------
-type Spies = { network: string[]; email: number; line: number; resolved: number; captured: number };
+type Spies = { network: string[]; sms: number; email: number; line: number; resolved: number; captured: number };
 async function withSenderSpies<T>(run: (spies: Spies) => Promise<T>) {
-  const spies: Spies = { network: [], email: 0, line: 0, resolved: 0, captured: 0 };
+  const spies: Spies = { network: [], sms: 0, email: 0, line: 0, resolved: 0, captured: 0 };
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL) => {
-    spies.network.push(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+    const href=typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (/twilio\.com/i.test(href)) spies.sms++;
+    // Record only the host, never a provider path/query or credential.
+    let host="unknown";
+    try { host=new URL(href).hostname; } catch { /* non-URL */ }
+    spies.network.push(host);
     throw new Error("network is blocked in this test");
   }) as typeof fetch;
   setEmailBinding({ async send() { spies.email++; return { ok: true }; } });
@@ -120,7 +128,7 @@ const OUTBOUND = ["app.b005_resend_requests", "app.b010_payment_commands", "app.
   "app.b013_repair_event_outbox", "app.b014_report_delivery_events", "app.b028_delivery_attempt_events", "app.b028_delivery_attempts", "app.b028_delivery_on_transitions",
   "app.b028_notification_event_recipients", "app.b028_notification_events", "app.b028_recipient_claims", "app.b028_scheduled_contexts", "app.b033_org_push_budgets",
   "app.b033_push_fallbacks", "app.b033_push_reservations", "app.b037_event_marks", "app.b037_rent_push_claims", "app.b038_repair_cursors", "app.b038_repair_pushes",
-  "app.b039_dispatch_events", "app.b120_handoff_deliveries", "app.b120_handoff_events", "app.b120_handoff_recipients", "public.deliveries", "public.email_log",
+  "app.b039_dispatch_events", "app.b136_rent_event_owners", "app.b136_rent_admissions", "app.b120_handoff_deliveries", "app.b120_handoff_events", "app.b120_handoff_recipients", "public.deliveries", "public.email_log",
   "public.line_push_usage", "public.notifications"];
 /** The only tables the quiet 不通過 with the bell may change: the payment, its audit row and the B-028 bell rows (plus their usage meter). */
 const BELL_WRITES = ["app.b017_center_resolutions", "app.b017_occurrences", "app.b028_center_events", "app.b028_center_recipients", "app.usage_events", "public.audit_log", "public.payments"];
@@ -320,6 +328,62 @@ test("J3 bell P56 v2 ON: with every send flag and gate ON, quiet rejection write
     await setFlags(["brand_v3"], true);
   }));
   await setFlags([...on, "payment_results_v2"], false);
+});
+
+test("OWN-38-AC9 P56: all send flags ON, collecting owner quietly rejects with zero outbound", async t => {
+  const on=await allSendFlagsOn(true);
+  await setOwnerPaymentFlags(db,true);
+  try {
+    await withEnvGates(()=>withSenderSpies(async spies=>{
+      const f=await lease();
+      const owner=await syntheticOwner(db), coOwner=await syntheticOwner(db);
+      const property=(await db.query<{id:string}>("SELECT property_id::text AS id FROM public.leases WHERE id=$1",[f.lease])).rows[0].id;
+      await db.query("INSERT INTO public.property_owners(org_id,property_id,owner_contact_id,ownership_bp,is_primary,effective_from) VALUES($1,$2,$3,5000,true,current_date-365),($1,$2,$4,5000,false,current_date-365)",[ORG_ID,property,owner.contact,coOwner.contact]);
+      await selectOwnerAccount(db,ORG_ID,property,f.lease,owner.contact);
+      const id=await report(f.payer.s,f.lease);
+      await runSenders(spies);
+      // Baseline queue work is drained (repeat until stable, bounded); do not
+      // attribute any previously queued fixture work to owner rejection.
+      for(let i=0;i<5;i++) {
+        const beforeDrain={...spies,network:[...spies.network]};
+        await runSenders(spies);
+        if(JSON.stringify(beforeDrain)===JSON.stringify(spies))break;
+        if(i===4)assert.fail("baseline sender work did not drain");
+      }
+      const drained={...spies,network:[...spies.network]};
+      const before=await fingerprint();
+      assert.deepEqual(await decideOwnerPayment(owner.session,"reject",{paymentId:id,reason:"  Synthetic correction  ",bell:false}),{ok:true});
+      const after=await fingerprint(),diff=changed(before,after);
+      t.diagnostic(`OWN-38 AC9 tables changed: ${diff.join(", ")}`);
+      const allowed=[...BELL_WRITES,"app.b010_source_events","app.b017_old_source_transactions","app.b062_rejection_actors"];
+      for(const table of OUTBOUND)assert.ok(before.has(table),`${table} exists`);
+      assert.deepEqual(diff.filter(table=>!allowed.includes(table)),[]);
+      assert.deepEqual(diff.filter(table=>OUTBOUND.includes(table) && table !== "app.b010_source_events"),[]);
+      const events=(await db.query<{id:string;kind:string;source:string;actor_id:string}>("SELECT id::text,kind,source,actor_id::text FROM app.b010_source_events WHERE org_id=$1 AND payment_id=$2",[ORG_ID,id])).rows;
+      assert.equal(events.length,1);
+      assert.deepEqual([events[0].kind,events[0].source,events[0].actor_id],["payment_rejected","payment_result_in_app_only",owner.session.userId]);
+      assert.deepEqual((await db.query("SELECT actor_id::text,actor_role FROM app.b062_rejection_actors WHERE org_id=$1 AND payment_id=$2",[ORG_ID,id])).rows,[{actor_id:owner.session.userId,actor_role:"owner"}]);
+      const payment=(await db.query("SELECT status::text,rejected_reason,rejected_row_invoice_id::text FROM public.payments WHERE org_id=$1 AND id=$2",[ORG_ID,id])).rows[0];
+      assert.equal(payment.status,"rejected");assert.equal(payment.rejected_reason,"Synthetic correction");assert.ok(payment.rejected_row_invoice_id);
+      assert.equal((await bell(f.payer.s)).v3.filter(i=>i.kind==="payment_rejected").length,1);
+      assert.equal((await bell(f.co.s)).v3.filter(i=>i.kind==="payment_rejected").length,0);
+      assert.ok(!(await db.query<{event_id:string}>("SELECT event_id::text FROM app.b037_pending(clock_timestamp(),200)")).rows.some(e=>e.event_id===events[0].id));
+      await runSenders(spies);
+      assert.deepEqual(spies,drained,"no additional email, LINE, SMS, resolver or network activity");
+      assert.deepEqual(changed(after,await fingerprint()).filter(table=>OUTBOUND.includes(table)),[]);
+      await setFlags(["brand_v3"],false);
+      assert.equal((await db.query("SELECT app.b037_enabled($1) AS enabled",[ORG_ID])).rows[0].enabled,true);
+      const beforeClaim=await fingerprint();
+      assert.equal((await db.query("SELECT * FROM app.b037_claim($1,$2,clock_timestamp())",[ORG_ID,events[0].id])).rowCount,0);
+      assert.ok(!(await db.query<{event_id:string}>("SELECT event_id::text FROM app.b037_pending(clock_timestamp(),200)")).rows.some(e=>e.event_id===events[0].id));
+      assert.deepEqual(changed(beforeClaim,await fingerprint()),[]);
+      assert.deepEqual(spies,drained);
+      await setFlags(["brand_v3"],true);
+    }));
+  } finally {
+    await setOwnerPaymentFlags(db,false);
+    await setFlags([...on,"payment_results_v2"],false);
+  }
 });
 
 test("J3 bell control: under the same flags the legacy (non-3.0) rejection does reach the outbound producer, so the zero above is meaningful", async t => {
