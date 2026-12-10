@@ -173,7 +173,7 @@ async function vendorJob() {
     [ORG_ID, ticket, hashVendorToken(token), USERS.admin, vendor])).rows[0].id;
   await db.query("INSERT INTO public.repair_vendor_secrets(job_id,token) VALUES($1,$2)", [job, token]);
   await db.query("INSERT INTO app.b026_vendor_job_accounts(job_id,org_id,contact_id,user_id) VALUES($1,$2,$3,$4)", [job, ORG_ID, vendor, user]);
-  return { ticket: ticket as string, job: job as string, user };
+  return { ticket: ticket as string, job: job as string, vendor: vendor as string, user };
 }
 async function vendorTime(f: Awaited<ReturnType<typeof vendorJob>>) {
   const estimate = randomUUID(), appointment = randomUUID();
@@ -345,13 +345,13 @@ async function claimDispatch(f: LateDispatch) {
   assert.equal((await claimVendorAccount(f.credential, invite.invitation!)).status, "claimed");
   assert.equal(await jobOk(f.org, f.user, f.job), true, "claim must link the very same job");
 }
-async function readMarks(f: LateDispatch) {
+async function readMarks(f: Pick<LateDispatch, "row">) {
   return (await db.query("SELECT org_id,recipient_id,read_at FROM app.b028_center_reads WHERE recipient_id=$1", [f.row])).rows;
 }
-async function assertDenied(f: LateDispatch, credential: string, org: string, status: 303 | 404, alreadyRead = false) {
+async function assertDenied(f: Pick<LateDispatch, "row">, credential: string, org: string, status: 303 | 404, alreadyRead = false) {
   const before = await readMarks(f);
   assert.equal(before.length, alreadyRead ? 1 : 0);
-  assert.ok(!(await centerVendorAccountPage(credential, org)).items.some(i => i.recipient_id === f.row), "denied assignment absent from bell list");
+  assert.ok(!(await centerVendorAccountPage(credential, org)).items.some(i => i.recipient_id === f.row), "denied recipient absent from bell list");
   const response = await open(f.row, credential, org);
   assert.equal(response.status, status);
   assert.equal(response.headers.get("location"), status === 303 ? "/vendor-account/notifications?denied=1" : null);
@@ -583,6 +583,73 @@ test("VEN-16 relink: replacement claim requires explicit job correction; old pri
   assert.deepEqual(await readMarks(f), firstRead, "replacement opens the same read bell without resetting its timestamp");
   assert.deepEqual((await db.query("SELECT principal_id FROM app.b120_handoff_recipients WHERE org_id=$1 AND id=$2", [f.org, f.recipient])).rows,
     [{ principal_id: null }], "rebind/correction never rewrite the immutable snapshot");
+});
+
+test("VEN-16 denial: dispatch snapshotted to a claimed principal never adopts a replacement", async () => {
+  await setup();
+  await flag("notification_center_v2");
+  await flag("handoff_notifications_v3", false);
+  const f = await vendorJob();
+  const { recipients, bells } = await snapshot({ kind: "dispatch_assigned", source: f.job, persona: "vendor", principal: f.user }, true, false);
+  assert.equal(recipients.length, 1);
+  const recipient = recipients[0].id as string, row = bells[0].id as string;
+  assert.equal(recipients[0].principal_id, f.user, "account existed before dispatch");
+  assert.equal(await jobOk(ORG_ID, f.user, f.job), true);
+  const credential = await vendorCredential(f.user);
+  assert.ok((await centerVendorAccountPage(credential, ORG_ID)).items.some(i => i.recipient_id === row), "original principal sees the unread bell");
+  assert.deepEqual(await readMarks({ row }), []);
+
+  const replacement = await newVendorUser();
+  const invite = await rebindVendorAccount(admin, f.vendor, replacement.user);
+  assert.equal(invite.status, "invited");
+  assert.equal((await claimVendorAccount(replacement.credential, invite.invitation!)).status, "claimed");
+  assert.equal((await correctVendorJobAccount(admin, f.job, replacement.user)).status, "corrected");
+  assert.equal(await jobOk(ORG_ID, replacement.user, f.job), true, "replacement has legitimate job access");
+  assert.deepEqual((await db.query(`SELECT principal_id,app.b033_contact_user(org_id,contact_id,persona) live_principal
+    FROM app.b120_handoff_recipients WHERE org_id=$1 AND id=$2`, [ORG_ID, recipient])).rows,
+    [{ principal_id: f.user, live_principal: replacement.user }]);
+  // Deliberately fail closed: explicit job correction does not transfer a bell
+  // addressed to a previously claimed principal (unlike an unclaimed dispatch).
+  assert.equal((await db.query("SELECT app.b120_recipient_current($1,$2,true,false) ok", [ORG_ID, recipient])).rows[0].ok, false);
+  await assertDenied({ row }, replacement.credential, ORG_ID, 303);
+});
+
+test("VEN-16 denial: late claim admits the dispatch bell only, not a pre-claim time confirmation", async () => {
+  await setup();
+  await flag("notification_center_v2");
+  await flag("handoff_notifications_v3", false);
+  await flag("repair_approvals", false);
+  const f = await lateDispatch(false);
+  // Associate the dispatched ticket with the fixture's tenant so its B088
+  // acceptance belongs to the same lease, ticket and vendor job.
+  await db.query(`UPDATE public.maintenance_tickets SET unit_id=$3,lease_id=$4,reported_by_contact_id=$5,reported_by_user=$6
+    WHERE org_id=$1 AND id=$2`, [f.org, f.ticket, unit, lease, contact, USERS.tenant]);
+  await flag("repair_approvals");
+  const source = await vendorTime(f);
+  const { recipients, bells } = await snapshot({ kind: "vendor_time_confirmed", source, persona: "vendor" }, true, false);
+  assert.equal(recipients.length, 1);
+  const recipient = recipients[0].id as string, row = bells[0].id as string;
+  assert.equal(recipients[0].principal_id, null, "time confirmation also precedes account claim");
+  await claimDispatch(f);
+  assert.deepEqual((await db.query(`SELECT r.contact_id,e.source_table,r.principal_id,
+    app.b033_contact_user(r.org_id,r.contact_id,r.persona) live_principal FROM app.b120_handoff_recipients r
+    JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id WHERE r.org_id=$1 AND r.id=$2`,
+    [f.org, recipient])).rows, [{ contact_id: f.vendor, source_table: "b088_time_responses", principal_id: null, live_principal: f.user }]);
+  assert.equal((await db.query("SELECT app.b088_enabled($1,true) ok", [f.org])).rows[0].ok, true);
+  assert.equal((await db.query("SELECT app.b120_recipient_current($1,$2,true,false) ok", [f.org, recipient])).rows[0].ok, false);
+  await assertDenied({ row }, f.credential, f.org, 303);
+  assert.equal((await db.query("SELECT app.b120_recipient_current($1,$2,true,false) ok", [f.org, f.recipient])).rows[0].ok, true);
+  assert.equal((await assertVisible(f)).read_at, null);
+  await assertOpened(f);
+  assert.deepEqual(await readMarks({ row }), [], "opening the dispatch leaves the time confirmation unread");
+
+  // A real B088 event also fails the source-table guard, so its behavioral
+  // denial alone cannot detect removal of just the explicit event-kind guard.
+  // Pin that defense-in-depth conjunction in the installed reader as well.
+  const definition = (await db.query(`SELECT pg_get_functiondef(
+    'app.b120_recipient_current(uuid,uuid,boolean,boolean)'::regprocedure) definition`)).rows[0].definition;
+  assert.match(definition, /AND\s+e\.kind\s*=\s*'dispatch_assigned'\s+AND\s+e\.source_table\s*=\s*'repair_vendor_jobs'/,
+    "late-claim exception explicitly requires dispatch_assigned as well as its source table");
 });
 
 test("PLT-55: outbound OFF and re-enable preserve delivery-row requirement and admission epoch", async () => {
