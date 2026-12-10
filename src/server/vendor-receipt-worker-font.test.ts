@@ -4,6 +4,7 @@ import test, { type TestContext } from "node:test";
 import { handleError } from "../app/api/vendor-documents/_http";
 import { mapDbError } from "./errors";
 import { defaultFont } from "./esign/flow";
+import { EsignDenied } from "./esign/access";
 import { loadVendorPdfFont } from "./vendor-receipt-pdf";
 
 const FONT_PATH = "/fonts/DroidSansFallback-subset.ttf";
@@ -180,7 +181,8 @@ test("e-sign Node font keeps the configured origin policy and requires pinned co
   assert.equal(publicFetch.mock.callCount(), 0);
   process.env.ESIGN_ASSET_ORIGIN = "http://localhost:43123";
   assert.deepEqual(Buffer.from(await defaultFont()), fixture);
-  await assert.rejects(defaultFont());
-  await assert.rejects(defaultFont());
+  // A wrong hash and a redirect are e-sign denials, never a raw error (review r1 minor 1).
+  await assert.rejects(defaultFont(), (e: unknown) => e instanceof EsignDenied);
+  await assert.rejects(defaultFont(), (e: unknown) => e instanceof EsignDenied);
   assert.equal(publicFetch.mock.callCount(), 3);
 });
