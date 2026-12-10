@@ -87,7 +87,8 @@ test("MGT-172 host OFF byte pin to cd3708b2; guidance retires only ON",()=>{
   for(const file of ["src/app/m/leases/[id]/page.tsx","src/app/m/leases/new/page.tsx","src/app/m/rooms/[roomId]/invite/[[...view]]/page.tsx","src/app/m/units/[unitId]/invite/[[...view]]/page.tsx","src/app/m/units/[unitId]/room-invites/page.tsx","src/app/m/units/room/[id]/page.tsx","src/app/m/units/whole/[id]/page.tsx","src/components/v3/m/properties/page.tsx"]){
     // Spec-Change: MGT-173 AC1–AC9 — reverse exactly the approved property-host additions before the unchanged MGT-172 byte pin.
     const actual=readFileSync(file,"utf8");
-    const source=file==="src/components/v3/m/properties/page.tsx" ? withoutMgt173PropertyHostEdits(actual) : actual;
+    // Spec-Change: MGT-176 — undo the exact payee additions before the MGT-173 and MGT-172 reversals.
+    const source=file==="src/components/v3/m/properties/page.tsx" ? withoutMgt173PropertyHostEdits(withoutMgt176PropertyHostEdits(actual)) : actual;
     assert.equal(withoutMgt172HostEdits(file,source),execFileSync("git",["show",`${MGT172_HOST_BASE}:${file}`],{encoding:"utf8"}));
   }
   for(const roomId of [undefined,"room"]){
@@ -190,6 +191,20 @@ function withoutMgt173PropertyHostEdits(source:string) {
     ["    if(data.state===\"ready\" && detail) roomRows=await readMgt172RoomRows(session,data,detail);\n", "    if(data.state===\"ready\" && detail) roomRows=await readMgt172RoomRows(session,data,detail,true);\n"],
     ["  const settingsLinks=session.kind===\"staff\" && [\"admin\",\"manager\",\"accountant\"].includes(session.role ?? \"\") && await custodianSettingsEnabled(session)\n", "  const settingsLinks=data.state===\"ready\" && session.kind===\"staff\" && [\"admin\",\"manager\",\"accountant\"].includes(session.role ?? \"\") && await custodianSettingsEnabled(session)\n"],
     ["  return <PropertyView data={data} locale={session.locale} id={id} invites={invites} roomRows={roomRows} query={query} settingsLinks={settingsLinks} settingsTitle={cc.settingsTitle}\n", "  const overview=data.state===\"ready\" && !data.archived && roomRows\n    ? await readPropertyOverview(session,data,roomRows,settingsLinks.length>0) : undefined;\n  // Legacy tickets are readable by native accountants; the daily-ops lane\n  // instead requires tickets.update. Never offer a link to a denied lane.\n  const repairHistoryAllowed=overview && detail?.repairs.length\n    ? !noPermHref(\"/m/tickets\",session) && (can(session,\"tickets.update\") || !await dailyOpsPanelEnabledForOrg(session.orgId))\n    : undefined;\n  return <PropertyView data={data} locale={session.locale} id={id} invites={invites} roomRows={roomRows} urgencyFacts={overview?.urgencyFacts} moneyMissing={overview?.moneyMissing} repairHistoryAllowed={repairHistoryAllowed || false} query={query} settingsLinks={settingsLinks} settingsTitle={cc.settingsTitle}\n"],
+  ] as const;
+  return edits.reduce((text,[before,after])=>{
+    assert.equal(text.split(after).length-1,1);
+    return text.replace(after,before);
+  },source);
+}
+
+// Spec-Change: MGT-176 — exact property host reversals; each must occur once before the older byte pins.
+function withoutMgt176PropertyHostEdits(source:string) {
+  const edits = [
+    ["", "import {m176Call,m176Enabled,type M176StaffView} from \"../../../../server/mgt176-payee\";\n"],
+    ["  const settingsLinks=data.state===\"ready\" && session.kind===\"staff\" && [\"admin\",\"manager\",\"accountant\"].includes(session.role ?? \"\") && await custodianSettingsEnabled(session)\n", "  const payeeOn=data.state===\"ready\" && session.kind===\"staff\" && [\"admin\",\"manager\",\"accountant\"].includes(session.role??\"\") && await m176Enabled(session);\n  const payee=payeeOn ? await m176Call(session,\"read\",\"property\",id):null;\n  const payeeMissing=payee?.status===\"ok\" && (payee as unknown as M176StaffView).missing;\n  const custodyOn=data.state===\"ready\" && session.kind===\"staff\" && [\"admin\",\"manager\",\"accountant\"].includes(session.role ?? \"\") && await custodianSettingsEnabled(session);\n  const settingsLinks=(custodyOn || payeeOn)\n"],
+    ["readPropertyOverview(session,data,roomRows,settingsLinks.length>0)", "readPropertyOverview(session,data,roomRows,custodyOn)"],
+    ["moneyMissing={overview?.moneyMissing} repairHistoryAllowed", "moneyMissing={overview?.moneyMissing} payeeMissing={payeeMissing} repairHistoryAllowed"],
   ] as const;
   return edits.reduce((text,[before,after])=>{
     assert.equal(text.split(after).length-1,1);

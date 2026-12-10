@@ -48,3 +48,12 @@ test("exact boundaries: 7-day warning and 14-day stable-GA removal", () => {
   assert.match(gaFail(gaAt + 14 * DAY)[0], /14 days of stable GA/);
   assert.match(gaFail(gaAt - 1)[0], /cannot be in the future/);
 });
+
+test("MGT-176 default-OFF registry and hard rollout expiry are recorded", () => {
+  const registry = yaml.parse(readFileSync(new URL("../ops/flags.yaml", import.meta.url), "utf8"));
+  const f = registry.flags.mgt176_payee_s1;
+  assert.equal(f.default, false);
+  assert.equal(f.expires_at, "2027-01-31T23:59:59-08:00 PT (America/Los_Angeles)");
+  assert.match(f.global_kill, /valid future expires_at; hard expiry/);
+  assert.match(f.global_kill, /confirmed attribution reads remain independent of this flag/);
+});

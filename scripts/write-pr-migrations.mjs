@@ -18,6 +18,10 @@ const added = {
     addOnly: false,
     reason: "MGT-169 / TEN-53-AC7, CoS 2026-12-09: narrow authenticated quiet-rejection result emitter (existing source metadata, same transaction/actor/org/lease requirement) and B-037 discovery/claim exclude the in-app-only marker. No table, data, flag activation or outbound change; current non-quiet gateway untouched.",
   },
+  "supabase/migrations/20261227090000_mgt176_payee_s1.sql": {
+    addOnly: false,
+    reason: "MGT-176 Round 46: private immutable selection history and current lease account changes, default-OFF org flag, lease inheritance, service-only gateway and private immutable confirmed-payment attribution with B-010/B-014 readers; current-account lookup for awaiting payments. No activation or outbound.",
+  },
   "supabase/migrations/20261219090000_b094_owner_renewal_r2.sql": {
     addOnly: false,
     reason: "B-094 RO-RENEW R2 / OWN-36-AC1 lower-rent question (Design hub #350): replaces existing functions (b094_renewal_enabled, b071_snapshot, b071_save_renewal_terms, b094_owner_renewal_home, the 8-argument b094_owner_renewal_answer kept as a compatibility wrapper) and adds b094_asks_owner and a 9-argument service-only answer gateway (search_path pg_catalog, pg_temp; no anon or authenticated EXECUTE). No table, data or flag change; no outbound.",

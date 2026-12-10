@@ -16,6 +16,7 @@ export type TenantPayeeView = {
   enabled: boolean;
   last5: string | null | undefined;
   account: PayeeAccount | null;
+  noticeMonth?: number;
 };
 
 /** Only an audited access denial becomes the ordinary missing-data state. */
