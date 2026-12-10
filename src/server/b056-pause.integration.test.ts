@@ -224,6 +224,9 @@ const CLASSIFIED: Record<string, Entry> = {
   "app.b001s3a_company_signer_ok(p_org uuid, p_user uuid)": { cls: "predicate", active: 1, guarded: 1, fp: "7c593489e29f574264c4a86409287c1b" },
   // staff_exclusion: membership is used only to EXCLUDE staff from owner/tenant paths, so a
   // paused member must stay excluded (adding the predicate would weaken these).
+  // OWN-38-AC1…AC9: active live membership is only a staff exclusion, not an owner grant.
+  // A paused staff member remains excluded; current selected-owner/contact admission is separate.
+  "app.b062_owner_admitted(p_org uuid, p_env text, p_session uuid, p_live uuid)": { cls: "staff_exclusion", active: 1, guarded: 0, fp: "087408b7dd4e2ca5b943fc526d6549a2" },
   "app.b027_any_org_member(p_org uuid)": { cls: "staff_exclusion", active: 0, guarded: 0, fp: "7eabce663c1e5e9c5cb48b0d50482198" },
   "app.b022_my_owner_contact(p_org uuid)": { cls: "staff_exclusion", active: 1, guarded: 0, fp: "a037e8213823a396d83e942ab4843345" },
   "app.b022_reply_statement(p_statement uuid, p_owner_only boolean)": { cls: "staff_exclusion", active: 1, guarded: 0, fp: "e40bdcc5d4b261f03bff267b02f3fc90" },

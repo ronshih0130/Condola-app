@@ -1998,10 +1998,12 @@ function pgMinor(amount: string | bigint): number | string {
   const n=Number(integer);
   return Number.isSafeInteger(n) ? n : integer.toString();
 }
-export async function lockAllocationInvoices(client: Client, orgId: string, leaseId: string): Promise<LockedInvoice[]> {
+export async function lockAllocationInvoices(client: Client, orgId: string, leaseId: string, includePeriodStart = false): Promise<LockedInvoice[]> {
   const locked = await many<{id:string}>(client, `SELECT id::text FROM invoices WHERE org_id=$1 AND lease_id=$2 AND status IN ('open','partially_paid') ORDER BY id FOR UPDATE`, [orgId,leaseId]);
   if (!locked.length) return [];
-  return many<LockedInvoice>(client, `SELECT id::text,balance_minor::text,period_start::text FROM invoices WHERE org_id=$1 AND lease_id=$2 AND id=ANY($3::uuid[]) AND status IN ('open','partially_paid') AND balance_minor>0 ORDER BY due_date,created_at,id`, [orgId,leaseId,locked.map((row) => row.id)]);
+  // MGT-143-AC4: legacy writers keep the exact two-column query; only the
+  // OWN-38 preview witness also needs the locked invoice's billing period.
+  return many<LockedInvoice>(client, `SELECT id::text,balance_minor::text${includePeriodStart ? ",period_start::text" : ""} FROM invoices WHERE org_id=$1 AND lease_id=$2 AND id=ANY($3::uuid[]) AND status IN ('open','partially_paid') AND balance_minor>0 ORDER BY due_date,created_at,id`, [orgId,leaseId,locked.map((row) => row.id)]);
 }
 
 export async function allocateAndLedger(
@@ -2248,8 +2250,8 @@ export async function confirmPayment(session: Session, paymentId: string, option
     if (enabled === undefined) enabled=contextEnabled;
     if (session.kind === "owner" && !contextEnabled) throw new FlowError("errors.forbidden");
     const center=await beginPaymentCenter(c,session,{leaseId:initial.lease_id,paymentId:paymentId,action:"confirm"});
-    const payment = await maybe<{id:string;org_id:string;property_id:string;lease_id:string;currency:string;amount_minor:string;payer_contact_id:string|null;status:string;confirmed_by:string|null}>(c,
-      `SELECT id,org_id::text,property_id::text,lease_id::text,currency,amount_minor::text,payer_contact_id::text,status::text,confirmed_by::text FROM payments WHERE id=$1 AND org_id=$2 FOR UPDATE`,[paymentId,session.orgId]);
+    const payment = await maybe<{id:string;org_id:string;property_id:string;lease_id:string;currency:string;amount_minor:string;payer_contact_id:string|null;status:string;confirmed_by?:string|null}>(c,
+      `SELECT id,org_id::text,property_id::text,lease_id::text,currency,amount_minor::text,payer_contact_id::text,status::text${ownerPreview !== undefined ? ",confirmed_by::text" : ""} FROM payments WHERE id=$1 AND org_id=$2 FOR UPDATE`,[paymentId,session.orgId]);
     if (!payment || payment.lease_id !== initial.lease_id) throw new FlowError("errors.notFound");
     if (enabled && !await lockContext(c,session,payment.lease_id)) throw new FlowError("errors.generic");
     if (payment.status === "confirmed") {
@@ -2266,7 +2268,7 @@ export async function confirmPayment(session: Session, paymentId: string, option
     if (tenantChanged(payment.status)) throw new FlowError("errors.paymentChangedByTenant");
     if (payment.status !== "submitted") throw new FlowError(ownerPreview !== undefined ? "errors.paymentChangedByTenant" : "errors.paymentState");
     if (ownerPreview !== undefined && !center) throw new FlowError("errors.paymentChangedByTenant");
-    const invoices=await lockAllocationInvoices(c,session.orgId,payment.lease_id);
+    const invoices=await lockAllocationInvoices(c,session.orgId,payment.lease_id,ownerPreview !== undefined);
     if (enabled && !await lockContext(c,session,payment.lease_id)) throw new FlowError("errors.generic");
     let decision: ReturnType<typeof decideConfirmation> | null = null;
     if (enabled) {

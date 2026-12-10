@@ -49,3 +49,21 @@ test("OWN-38 AC3: allocateAndLedger writes the preview's exact ordered allocatio
   assert.ok(balanced);
   assert.equal(BigInt(String(balanced.params[2]))+BigInt(String(balanced.params[7])),BigInt(0));
 });
+
+test("MGT-143-AC4 / OWN-38-AC3: only the owner preview path selects invoice periods",async()=>{
+  const {lockAllocationInvoices}=await import("./domain");
+  const calls:{sql:string;params:unknown[]}[]=[];
+  const c={async query(sql:string,params:unknown[]){
+    calls.push({sql,params});
+    return {rows:sql.includes("FOR UPDATE")?[{id:"a"},{id:"b"}]:invoices};
+  }} as unknown as import("pg").Client;
+  const legacy=[
+    {sql:"SELECT id::text FROM invoices WHERE org_id=$1 AND lease_id=$2 AND status IN ('open','partially_paid') ORDER BY id FOR UPDATE",params:["o","l"]},
+    {sql:"SELECT id::text,balance_minor::text FROM invoices WHERE org_id=$1 AND lease_id=$2 AND id=ANY($3::uuid[]) AND status IN ('open','partially_paid') AND balance_minor>0 ORDER BY due_date,created_at,id",params:["o","l",["a","b"]]},
+  ];
+  await lockAllocationInvoices(c,"o","l");
+  assert.deepEqual(calls,legacy);
+  calls.length=0;
+  await lockAllocationInvoices(c,"o","l",true);
+  assert.deepEqual(calls,[legacy[0],{...legacy[1],sql:legacy[1].sql.replace("balance_minor::text","balance_minor::text,period_start::text")}]);
+});
