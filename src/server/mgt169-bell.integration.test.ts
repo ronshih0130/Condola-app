@@ -8,6 +8,7 @@ import { Client } from "pg";
 import { buildStoredConsent } from "./consent";
 import { recordPayment, rejectPayment } from "./domain";
 import { rejectReport } from "./b169-reject";
+import { tenantPaymentHistory } from "./tenant-payment-history";
 import { rejectedReportBellReady } from "../i18n/lanes/brand-v3-mgt169";
 import { useEmailBinding as setEmailBinding } from "./mail"; // not a React hook; aliased for react-hooks/rules-of-hooks
 import { createCaptureAdapter, runDeliveryAttempts } from "./notification-delivery";
@@ -449,6 +450,98 @@ test("OWN-38-AC6: all send flags ON, collecting owner confirms with zero outboun
   } finally {
     await setOwnerPaymentFlags(db,false);
     await setFlags([...on,"payment_results_v2"],false);
+  }
+});
+
+test("OWN-38-AC9 P56: owner rejects an ended-lease report with all send flags ON, preserving tenant history and balances", async t => {
+  const on = await allSendFlagsOn(true);
+  await setOwnerPaymentFlags(db, true);
+  // Same M1 case as fix2: ended leases outside the management bill population.
+  await setFlags(["lease_end_invoices"], false);
+  try {
+    await withEnvGates(() => withSenderSpies(async spies => {
+      const f = await lease();
+      const owner = await syntheticOwner(db), coOwner = await syntheticOwner(db);
+      const property = (await db.query<{ id: string }>("SELECT property_id::text AS id FROM public.leases WHERE id=$1", [f.lease])).rows[0].id;
+      await db.query("INSERT INTO public.property_owners(org_id,property_id,owner_contact_id,ownership_bp,is_primary,effective_from) VALUES($1,$2,$3,5000,true,current_date-365),($1,$2,$4,5000,false,current_date-365)", [ORG_ID, property, owner.contact, coOwner.contact]);
+      await selectOwnerAccount(db, ORG_ID, property, f.lease, owner.contact);
+
+      // A genuine earlier confirmed report supplies a non-vacuous history row
+      // and a partially paid bill. The second report is submitted while active.
+      const prior = (await recordPayment(f.payer.s, { leaseId: f.lease, amountMajor: 200, paidOn: "2090-04-02", last5: "12345", reference: "" })).paymentId;
+      const listed = await ownerPendingPayments(owner.session, prior);
+      assert.equal(listed.state, "ready");
+      if (listed.state !== "ready") throw Error("preview unavailable");
+      const preview = listed.rows[0]?.preview;
+      assert.ok(preview);
+      assert.deepEqual(await decideOwnerPayment(owner.session, "confirm", { paymentId: prior, version: preview.version }), { ok: true });
+      const id = await report(f.payer.s, f.lease);
+      await db.query("UPDATE public.leases SET status='ended' WHERE id=$1", [f.lease]);
+
+      const history = async (reportId?: string) => {
+        const result = await tenantPaymentHistory(f.payer.s, f.lease, { view: "ended", ...(reportId ? { reportId } : {}) });
+        assert.equal(result.state, "ready");
+        if (result.state !== "ready") throw Error("ended lease history unavailable");
+        assert.equal(result.lease.status, "ended");
+        assert.equal(result.lease.canReport, false);
+        return result;
+      };
+      const beforeHistory = await history();
+      assert.equal(beforeHistory.reports.length, 2);
+      assert.equal(beforeHistory.nextCursor, null);
+      assert.equal(beforeHistory.reports.find(r => r.id === prior)?.status, "confirmed");
+      const submitted = beforeHistory.reports.find(r => r.id === id);
+      assert.ok(submitted);
+      assert.equal(submitted.status, "submitted");
+      assert.deepEqual(submitted.current, { amountMinor: 50000, currency: "TWD", paidOn: "2090-04-03" });
+      assert.deepEqual(submitted.original, { state: "available", ...submitted.current });
+      assert.ok(submitted.submittedAt);
+      const beforeDetail = await history(id);
+      assert.deepEqual(beforeDetail.reports, [submitted]);
+      assert.equal(beforeHistory.bill.pending, true);
+      assert.equal(beforeHistory.bill.balanceMinor, 80000);
+      assert.equal(beforeHistory.bill.paidMinor, 20000);
+
+      await runSenders(spies);
+      for (let i = 0; i < 5; i++) {
+        const beforeDrain = { ...spies, network: [...spies.network] };
+        await runSenders(spies);
+        if (JSON.stringify(beforeDrain) === JSON.stringify(spies)) break;
+        if (i === 4) assert.fail("baseline sender work did not drain");
+      }
+      const drained = { ...spies, network: [...spies.network] };
+      const before = await fingerprint();
+      assert.deepEqual(await decideOwnerPayment(owner.session, "reject", { paymentId: id, reason: "Synthetic correction" }), { ok: true });
+      const after = await fingerprint(), diff = changed(before, after);
+      t.diagnostic(`OWN-38 AC9 ended lease tables changed: ${diff.join(", ")}`);
+      for (const table of OUTBOUND) assert.ok(before.has(table), `${table} exists`);
+      const allowed = [...BELL_WRITES, "app.b010_source_events", "app.b017_old_source_transactions", "app.b062_rejection_actors"];
+      assert.deepEqual(diff.filter(table => OUTBOUND.includes(table) && table !== "app.b010_source_events"), [], "no LINE, email, SMS or other outbound table changed");
+      assert.deepEqual(diff.filter(table => !allowed.includes(table)), [], "no invoice, allocation, ledger, balance or other financial table changed");
+      assert.deepEqual((await db.query("SELECT kind,source,actor_id::text FROM app.b010_source_events WHERE org_id=$1 AND payment_id=$2", [ORG_ID, id])).rows,
+        [{ kind: "payment_rejected", source: "payment_result_in_app_only", actor_id: owner.session.userId }]);
+
+      // The ended-lease list AND exact-report reader must retain the original
+      // amount/date/time and every other row; only the decision and pending
+      // indicator may change. "rejected" is the tenant-facing 不通過 state.
+      const rejected = { ...submitted, status: "rejected", rejectionReason: "Synthetic correction" };
+      assert.deepEqual(await history(), {
+        ...beforeHistory,
+        bill: { ...beforeHistory.bill, pending: false },
+        reports: beforeHistory.reports.map(r => r.id === id ? rejected : r),
+      });
+      assert.deepEqual(await history(id), {
+        ...beforeDetail,
+        bill: { ...beforeDetail.bill, pending: false },
+        reports: [rejected],
+      });
+      await runSenders(spies);
+      assert.deepEqual(spies, drained, "no additional LINE, email, SMS, resolver or network activity");
+      assert.deepEqual(changed(after, await fingerprint()).filter(table => OUTBOUND.includes(table)), [], "pull workers leave outbound tables unchanged");
+    }));
+  } finally {
+    await setOwnerPaymentFlags(db, false);
+    await setFlags([...on, "payment_results_v2"], false);
   }
 });
 
