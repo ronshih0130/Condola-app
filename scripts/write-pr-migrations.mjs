@@ -15,8 +15,8 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 /** Added files. Modified files are classified from their diff. */
 const added = {
   "supabase/migrations/20261229120000_calc1_owner_direct_rent.sql": {
-    addOnly: true,
-    reason: "CALC-1b / MGT-60-AC2-AC3 (Design 2026-12-10, CoS tier 2): one nullable bigint column owner_statements.direct_rent_minor (CHECK >= 0) holding a newly issued original's informational 屋主直收 rent; NULL for historical rows (unknown, never backfilled); not part of the closing CHECK; no grants, functions or data changes.",
+    addOnly: false,
+    reason: "CALC-1b / MGT-60-AC2-AC3 (Design 2026-12-10, CoS tier 2): one nullable bigint column owner_statements.direct_rent_minor with a new CHECK (>= 0), so not add-only by the header rule; every existing row is NULL and passes it holding a newly issued original's informational 屋主直收 rent; NULL for historical rows (unknown, never backfilled); not part of the closing CHECK; no grants, functions or data changes.",
   },
   "supabase/migrations/20261226090000_mgt169_reject_v2.sql": {
     addOnly: false,
