@@ -48,9 +48,15 @@ export async function calculateStatement(client: Client, orgId: string, ownerCon
         ? { rent:zero,utility:zero,deposit:allocated,other:zero }
         : attributePaymentBig(lines.map(l=>({charge_type:l.charge_type,amount_minor:BigInt(l.amount_minor),description:l.description})),allocated);
       const bucket = buckets.get(payment.property_id)!;
-      if (collectors[payment.id] === "owner_direct") bucket.directRent += attributed.rent;
-      else bucket.rent += attributed.rent;
-      bucket.utility += attributed.utility; bucket.other += attributed.other;
+      // CALC-1b / MGT-60-AC2/AC3: the owner already holds the whole receipt.
+      // Keep attributed rent for information only; no owner-direct allocation is company income.
+      if (collectors[payment.id] === "owner_direct") {
+        bucket.directRent += attributed.rent;
+      } else {
+        bucket.rent += attributed.rent;
+        bucket.utility += attributed.utility;
+        bucket.other += attributed.other;
+      }
       const residual = allocated - attributed.rent - attributed.utility - attributed.deposit - attributed.other;
       allocations.push({ ...allocation, lines, attributed, residual });
     }

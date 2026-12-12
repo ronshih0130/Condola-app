@@ -9,10 +9,10 @@ import { makeT } from "@/i18n";
 import { ownerSettlement, ownerSettlementBig, statementPeriodNet, statementPeriodNetBig, statementSignedMoney, moneyLabel, signedMoney } from "./statement-format";
 
 const big = "9007199254740993";
-function fixture({ directCollector = "owner_direct", missingCollector = false, fee = false } = {}) {
+function fixture({ directCollector = "owner_direct", missingCollector = false, fee = false, includeDirect = true, directCharges = [{charge_type:"rent",amount_minor:"1000"}] } = {}) {
   const payments = [
     { id:"company", amount_minor:big, is_deposit:false },
-    { id:"direct", amount_minor:"1000", is_deposit:false },
+    ...(includeDirect ? [{ id:"direct", amount_minor:directCharges.reduce((sum,line)=>sum+BigInt(line.amount_minor),BigInt(0)).toString(), is_deposit:false }] : []),
     { id:"deposit", amount_minor:"2000", is_deposit:true },
   ];
   const client = { query: async (sql:string, args:unknown[] = []) => {
@@ -22,7 +22,9 @@ function fixture({ directCollector = "owner_direct", missingCollector = false, f
       return {rows:payments.map(p=>({...p,property_id:"p",property_name:"Fixture",version:"1",status:"confirmed",paid_on:"2095-12-01"}))};
     }
     if (sql.includes("FROM payment_allocations a")) return {rows:[{id:args[0],version:"1",amount_minor:payments.find(p=>p.id===args[0])!.amount_minor,invoice_id:args[0],invoice_version:"1",invoice_status:"paid"}]};
-    if (sql.includes("FROM invoice_lines WHERE")) return {rows:[{id:args[0],version:"1",charge_type:"rent",amount_minor:payments.find(p=>p.id===args[0])!.amount_minor,description:"Rent",service_period:null,quantity:"1",unit_amount_minor:"1"}]};
+    if (sql.includes("FROM invoice_lines WHERE")) return {rows:
+      (args[0]==="direct" ? directCharges : [{charge_type:"rent",amount_minor:payments.find(p=>p.id===args[0])!.amount_minor}])
+        .map((line,index)=>({id:`${args[0]}:${index}`,version:"1",...line,description:line.charge_type,service_period:null,quantity:"1",unit_amount_minor:"1"}))};
     if (sql.includes("FROM expenses")) {
       assert.doesNotMatch(sql,/repair_cost_on_statement/);
       return {rows:[{id:"e",version:"1",amount_minor:"101",description:"Repair",category:"other",property_id:"p",status:"approved",incurred_on:"2095-12-10",ticket_id:"open"}]};
@@ -94,4 +96,26 @@ test("CALC-1: exact registered-rent fee basis, collector fingerprint, and no sil
   assert.notEqual(company.fingerprint,direct.fingerprint);
   await assert.rejects(()=>calculateStatement(fixture({missingCollector:true}),"org","owner","2095-12"),
     (e:unknown)=>e instanceof FlowError && e.key==="errors.statementPreviewChanged");
+});
+
+test("CALC-1b / MGT-60-AC2/AC3: mixed owner-direct allocations cannot increase payable",async()=>{
+  const baseline=await calculateStatement(fixture({includeDirect:false}),"org","owner","2095-12");
+  const directCharges=[{charge_type:"rent",amount_minor:"10000"},{charge_type:"utility",amount_minor:"500"}];
+  const direct=await calculateStatement(fixture({directCharges}),"org","owner","2095-12");
+  assert.equal(BigInt(direct.closing)-BigInt(baseline.closing),BigInt(0));
+  assert.equal(direct.directRent,BigInt(10000));
+  assert.equal(direct.rent,baseline.rent);
+  assert.equal(direct.other,baseline.other);
+  assert.equal(direct.propertyAmounts[0].utility,BigInt(0));
+  const nonRent=[...directCharges,{charge_type:"add_on",amount_minor:"250"}];
+  const withOther=await calculateStatement(fixture({directCharges:nonRent}),"org","owner","2095-12");
+  assert.equal(withOther.closing,baseline.closing);
+  assert.equal(withOther.other,BigInt(0));
+  assert.equal(withOther.directRent,BigInt(10000));
+  assert.equal(withOther.propertyAmounts[0].other,BigInt(0));
+  assert.equal(withOther.payments.find(p=>p.id==="direct")?.allocations[0].attributed.other,BigInt(250));
+  // S3 is unchanged: company receipts still contribute their existing utility/other income.
+  const company=await calculateStatement(fixture({directCharges:nonRent,directCollector:"company"}),"org","owner","2095-12");
+  assert.equal(company.other,BigInt(750));
+  assert.equal(BigInt(company.closing)-BigInt(baseline.closing),BigInt(10750));
 });

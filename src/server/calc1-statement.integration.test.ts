@@ -8,6 +8,7 @@ import { ORG_ID, USERS } from "./ids";
 import { generateStatement } from "./domain";
 import { statementPreview } from "./statement-preview";
 import { calculateStatement } from "./statement-calculation";
+import { statementDetail, statementPdfSource } from "./queries";
 import { ownerNetLedgerView, recordStatementVersion } from "./owner-net-ledger";
 import { recordOwnerTransfer, reverseOwnerTransfer } from "./owner-transfers";
 import type { Session } from "./types";
@@ -48,11 +49,13 @@ async function fixture() {
 }
 type Fixture=Awaited<ReturnType<typeof fixture>>;
 
-async function payment(f:Fixture,amount:string,isDeposit=false) {
+async function payment(f:Fixture,amount:string,isDeposit=false,electricity="0") {
   const invoice=(await db.query<{id:string}>(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,issue_date,due_date,period_start,period_end,status,source,created_by)
     VALUES($1,$2,$3,$4,'USD','2095-01-01','2095-01-05','2095-01-01','2095-01-31','open','recurring',$5) RETURNING id`,[ORG_ID,f.property,f.lease,randomUUID(),USERS.admin])).rows[0].id;
   await db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor)
-    VALUES($1,$2,1,'rent','CALC-1 rent',1,LEAST($3::numeric,999999999999),$3::bigint)`,[ORG_ID,invoice,amount]);
+    VALUES($1,$2,1,'rent','CALC-1 rent',1,LEAST($3::numeric,999999999999),$3::bigint)`,[ORG_ID,invoice,(BigInt(amount)-BigInt(electricity)).toString()]);
+  if (BigInt(electricity)>BigInt(0)) await db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor)
+    VALUES($1,$2,2,'utility','CALC-1b electricity',1,$3::numeric,$3::bigint)`,[ORG_ID,invoice,electricity]);
   const id=(await db.query<{id:string}>(`INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status,source,submitted_by,confirmed_by,confirmed_at,is_deposit)
     VALUES($1,$2,$3,'USD',$4::bigint,'2095-01-10','bank_transfer','confirmed','manager_entry',$5,$5,now(),$6) RETURNING id`,[ORG_ID,f.property,f.lease,amount,USERS.admin,isDeposit])).rows[0].id;
   await db.query(`INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor,created_by) VALUES($1,$2,$3,$4::bigint,$5)`,[ORG_ID,id,invoice,amount,USERS.admin]);
@@ -87,17 +90,21 @@ async function verifyUnchangedVersion(f:Fixture,previewEnabled:boolean,expected:
   await flag("owner_net_ledger",false);
   const calculation=await calculateStatement(db,ORG_ID,f.owner,month);
   assert.equal(calculation.closing,expected.closing);
+  assert.equal(calculation.directRent.toString(),expected.direct);
   if (previewEnabled) {
     const p=await statementPreview(manager,f.owner,month); assert.ok(p);
     assert.equal(p.fingerprint,calculation.fingerprint);
     assert.equal(p.closing,expected.closing);
+    assert.equal(p.directRent.toString(),expected.direct);
   }
   const id=await issue(f,month,previewEnabled);
   const original=await stored(id);
+  assert.equal((await statementDetail(staff,id))?.statement.directRent,expected.direct);
+  assert.equal((await statementPdfSource(staff,id))?.statement.directRent,expected.direct);
   assert.deepEqual(original,{opening:"0",rent:expected.rent,other:"0",fee:expected.fee,expenses:expected.expenses,payouts:expected.payouts,closing:expected.closing});
   const lines=async()=>(await db.query(`SELECT line_type::text,amount_minor::text AS amount FROM owner_statement_lines WHERE org_id=$1 AND statement_id=$2 ORDER BY line_type,id`,[ORG_ID,id])).rows;
   const originalLines=await lines();
-  for (const [type,value] of [["rent",expected.rent],["management_fee",expected.fee],["expense",expected.expenses]]) {
+  for (const [type,value] of [["rent",expected.rent],["other_income","0"],["management_fee",expected.fee],["expense",expected.expenses]]) {
     assert.equal(originalLines.filter(row=>row.line_type===type).reduce((sum,row)=>sum+BigInt(row.amount),BigInt(0)).toString(),value);
   }
   const nextBefore=await calculateStatement(db,ORG_ID,f.owner,nextMonth);
@@ -113,6 +120,7 @@ async function verifyUnchangedVersion(f:Fixture,previewEnabled:boolean,expected:
   },original);
   assert.equal(v2.snapshot.direct_rent_minor,expected.direct);
   assert.deepEqual(await stored(id),original);
+  assert.equal((await statementDetail(staff,id))?.statement.directRent,expected.direct);
   assert.deepEqual(await lines(),originalLines);
   const nextAfter=await calculateStatement(db,ORG_ID,f.owner,nextMonth);
   assert.equal(nextAfter.previous?.version_id,v2.id);
@@ -139,6 +147,20 @@ for (const previewEnabled of [false,true]) {
       VALUES($1,$2,$3,'management','fixture','submitted','confirmed')`,[ORG_ID,immutableDirect,USERS.admin]);
     await fee(f);
     await verifyUnchangedVersion(f,previewEnabled,{rent:"2000",direct:"1000",fee:"300",expenses:"0",payouts:"0",closing:"1700"});
+  });
+  test(`CALC-1b (MGT-60-AC2/AC3): 10,500 owner-direct rent + electricity is informational; billing_previews ${mode}`,async()=>{
+    const f=await fixture(); await flag("billing_previews",previewEnabled);
+    await payment(f,"20000");
+    const before=await calculateStatement(db,ORG_ID,f.owner,month);
+    const direct=await payment(f,"10500",false,"500");
+    await db.query(`INSERT INTO app.b010_payment_confirmations(org_id,payment_id,actor_user_id,confirmed_via,source,from_status,to_status)
+      VALUES($1,$2,$3,'owner_direct','fixture','submitted','confirmed')`,[ORG_ID,direct,USERS.admin]);
+    const after=await calculateStatement(db,ORG_ID,f.owner,month);
+    assert.equal(BigInt(after.closing)-BigInt(before.closing),BigInt(0));
+    assert.equal(after.directRent,BigInt(10000));
+    assert.equal(after.other,BigInt(0));
+    assert.equal(after.propertyAmounts[0].utility,BigInt(0));
+    await verifyUnchangedVersion(f,previewEnabled,{rent:"20000",direct:"10000",fee:"0",expenses:"0",payouts:"0",closing:before.closing});
   });
   test(`CALC-1 (b): deposit flag defeats rent allocation, unchanged v2 and next opening; billing_previews ${mode}`,async()=>{
     const f=await fixture(); await payment(f,"1000");await payment(f,"2000",true);await fee(f);

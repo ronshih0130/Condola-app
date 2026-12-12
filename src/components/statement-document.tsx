@@ -20,6 +20,7 @@ export function StatementDocument({
     currency: string;
     opening: string;
     rent: string;
+    directRent?: string | null;
     other: string;
     fee: string;
     expenses: string;
@@ -45,9 +46,11 @@ export function StatementDocument({
   const amount = (value: string) => v2 && value.startsWith("\u2212") ? <span className="amount-neg">{value}</span> : value;
   const periodNet = statementPeriodNetBig(figures);
   const negative = periodNet < 0;
+  const directRent = BigInt(row.directRent ?? 0);
   const summary = [
     ["i_stmt_opening", signed(figures.opening), "statement-opening"],
     ["i_rent_received", money(figures.rent), "statement-rent"],
+    ...(directRent !== BigInt(0) ? [["i_stmt_direct_rent", signed(directRent), "statement-direct-rent"]] as const : []),
     ["i_other_income", money(figures.other), ""],
     ["i_fee", money(figures.fee), "statement-fee"],
     ["i_expenses", signed(figures.expenses), ""],

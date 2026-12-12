@@ -2714,9 +2714,9 @@ export async function generateStatement(session: Session, input: { ownerContactI
          org_id, owner_contact_id, currency, period_start, period_end, status,
          opening_balance_minor, rent_received_minor, other_income_minor, management_fee_minor,
          expenses_minor, payouts_minor, closing_balance_minor, fee_rule_snapshot, locale,
-         einvoice_status, issued_at, issued_by
+         einvoice_status, issued_at, issued_by, direct_rent_minor
        ) VALUES (
-         $1,$2,$3,$4,$5,'issued',$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,'not_applicable',now(),$15
+         $1,$2,$3,$4,$5,'issued',$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,'not_applicable',now(),$15,$16
        ) RETURNING id`,
       [
         session.orgId,
@@ -2734,6 +2734,7 @@ export async function generateStatement(session: Session, input: { ownerContactI
         JSON.stringify(rule ?? { name: null }),
         session.locale,
         session.userId,
+        calculation.directRent.toString(),
       ],
     );
     for (const bucket of calculation.propertyAmounts) {

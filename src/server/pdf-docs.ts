@@ -55,6 +55,7 @@ export type StatementPdfSource<T = number> = {
   currency: string;
   opening: T;
   rent: T;
+  directRent?: T | null;
   other: T;
   fee: T;
   expenses: T;
@@ -117,9 +118,11 @@ export function buildStatementPdf(source: StatementPdfSource<number | string | b
   const money = (minor: bigint) => moneyLabel(minor, source.currency, locale);
   const signed = (minor: bigint) => statementSignedMoney(minor, source.currency, locale);
   const periodNet = statementPeriodNetBig(figures);
+  const directRent = BigInt(source.directRent ?? 0);
   const rows: PdfRow[] = [
     { label: t("i_stmt_opening"), value: signed(figures.opening) },
     { label: t("i_rent_received"), value: money(figures.rent) },
+    ...(directRent !== BigInt(0) ? [{ label: t("i_stmt_direct_rent"), value: signed(directRent) }] : []),
     { label: t("i_other_income"), value: money(figures.other) },
     { label: t("i_fee"), value: money(figures.fee) },
     { label: t("i_expenses"), value: money(figures.expenses) },
