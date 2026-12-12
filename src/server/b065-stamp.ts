@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
+import type { Client } from "pg";
 import { brandV2Enabled } from "./brand-v2";
 import { svc } from "./db";
 import { FlowError } from "./errors";
+import { pgTextChunks, readChunkedJson } from "./pg-text-chunks";
 import { hashVendorToken } from "./vendor-repair-rules";
 
 /**
@@ -135,17 +137,47 @@ const tokenHash = (token: string) => {
   return hashVendorToken(token);
 };
 
-async function read<T>(sql: string, params: () => unknown[]): Promise<T> {
+async function read<T>(gateway: string, params: () => unknown[]): Promise<T> {
   try {
-    return await svc(null, async client => (await client.query<{ r: T }>(sql, params())).rows[0].r);
+    return await svc(null, client => readChunkedJson<T>(client, gateway, params()));
   } catch (error) {
     if (refusal(error)) throw new FlowError("errors.forbidden");
     throw error;
   }
 }
-async function write(sql: string, params: () => unknown[]): Promise<StampWriteResult> {
+
+const STAGED_SVG = "current_setting('app.b065_svg_stage')";
+const CLEAR_SVG = "SELECT set_config('app.b065_svg_stage', '', true)";
+
+/** Keep both the Bind and the reply small. Bare set_config echoes the accumulated SVG. */
+async function stageSvg(client: Client, svg: string) {
+  const { chunks, characters } = pgTextChunks(svg);
+  await client.query(CLEAR_SVG);
+  for (const chunk of chunks) {
+    await client.query(
+      `SELECT set_config('app.b065_svg_stage',
+         coalesce(current_setting('app.b065_svg_stage', true), '') || $1, true) IS NOT NULL AS staged`, [chunk]);
+  }
+  const check = await client.query<{ ok: boolean }>(
+    `SELECT length(${STAGED_SVG}) = $1::int AS ok`, [characters]);
+  if (check.rows[0]?.ok !== true) throw new Error("stamp staging length mismatch");
+}
+
+async function write(sql: string, params: () => unknown[], art: StampArtInput | null): Promise<StampWriteResult> {
   try {
-    return await svc(null, async client => (await client.query<{ r: StampWriteResult }>(sql, params())).rows[0].r);
+    return await svc(null, async client => {
+      const values = params();
+      if (art) await stageSvg(client, art.svg);
+      const { rows: [row] } = await client.query<{ r: StampWriteResult }>(sql, [
+        ...values, art?.inputsSha256 ?? null, art?.fontId ?? null, art?.generatorVersion ?? null, art?.fallbackCodepoints ?? null,
+      ]);
+      if (art) {
+        // On errors svc rolls back the transaction-local setting with the write.
+        await client.query(CLEAR_SVG);
+        if ("sha256" in row.r && row.r.sha256 !== stampSha256(art.svg)) throw new Error("stamp digest mismatch");
+      }
+      return row.r;
+    });
   } catch (error) {
     const code = sqlState(error);
     if (code === "55P03" || code === "40P01" || code === "57014") return { status: "busy" };
@@ -154,29 +186,28 @@ async function write(sql: string, params: () => unknown[]): Promise<StampWriteRe
     throw error;
   }
 }
-const art = (a: StampArtInput | null) => a ? [a.svg, a.inputsSha256, a.fontId, a.generatorVersion, a.fallbackCodepoints] : [null, null, null, null, null];
 
 /** ven-stamp (account session only). Throws FlowError("errors.forbidden") unless admitted (type 2, gates on). */
 export const vendorStampView = (credential: string, orgId: string) => read<StampView>(
-  "SELECT app.b065_stamp_view($1,$2::uuid,$3) AS r", () => [sessionHash(credential), orgId, brandV2Enabled()]);
+  "app.b065_stamp_view($1,$2::uuid,$3)", () => [sessionHash(credential), orgId, brandV2Enabled()]);
 /** Advisory readiness for UI routing; B-067's freeze transaction re-evaluates it under its locks. */
 export const vendorReceiptStamp = (credential: string, orgId: string) => read<ReceiptStamp>(
-  "SELECT app.b065_receipt_stamp($1,$2::uuid,$3) AS r", () => [sessionHash(credential), orgId, brandV2Enabled()]);
+  "app.b065_receipt_stamp($1,$2::uuid,$3)", () => [sessionHash(credential), orgId, brandV2Enabled()]);
 export const saveVendorStamp = (credential: string, orgId: string, input: SaveStampInput) => write(
-  "SELECT app.b065_save_stamp($1,$2::uuid,$3,$4::uuid,$5,$6,$7,$8,$9::integer[]) AS r",
-  () => [sessionHash(credential), orgId, brandV2Enabled(), input.requestId, ...art(input)]);
+  `SELECT app.b065_save_stamp($1,$2::uuid,$3,$4::uuid,${STAGED_SVG},$5,$6,$7,$8::integer[]) AS r`,
+  () => [sessionHash(credential), orgId, brandV2Enabled(), input.requestId], input);
 export const consentVendorStamp = (credential: string, orgId: string, input: ConsentStampInput) => write(
-  "SELECT app.b065_consent_stamp($1,$2::uuid,$3,$4::uuid,$5,$6,$7,$8,$9,$10::integer[]) AS r",
-  () => [sessionHash(credential), orgId, brandV2Enabled(), input.requestId, input.previewedSha256, ...art(input.art)]);
+  `SELECT app.b065_consent_stamp($1,$2::uuid,$3,$4::uuid,$5,${input.art ? STAGED_SVG : "NULL::text"},$6,$7,$8,$9::integer[]) AS r`,
+  () => [sessionHash(credential), orgId, brandV2Enabled(), input.requestId, input.previewedSha256], input.art);
 
 /** B-067's grant-scoped preview read (S8): readiness, canonical inputs and the admitted vendor's latest art. */
 export const stampPreviewByGrant = (scope: StampGrantScope) => read<StampPreview>(
-  "SELECT app.b065_stamp_preview_by_grant($1,$2::uuid,$3::uuid) AS r", () => [tokenHash(scope.token), scope.orgId, scope.profileId]);
+  "app.b065_stamp_preview_by_grant($1,$2::uuid,$3::uuid)", () => [tokenHash(scope.token), scope.orgId, scope.profileId]);
 export const receiptStampByGrant = (scope: StampGrantScope) => read<ReceiptStamp>(
-  "SELECT app.b065_receipt_stamp_by_grant($1,$2::uuid,$3::uuid) AS r", () => [tokenHash(scope.token), scope.orgId, scope.profileId]);
+  "app.b065_receipt_stamp_by_grant($1,$2::uuid,$3::uuid)", () => [tokenHash(scope.token), scope.orgId, scope.profileId]);
 export const saveStampByGrant = (scope: StampGrantScope, input: SaveStampInput) => write(
-  "SELECT app.b065_save_stamp_by_grant($1,$2::uuid,$3::uuid,$4::uuid,$5,$6,$7,$8,$9::integer[]) AS r",
-  () => [tokenHash(scope.token), scope.orgId, scope.profileId, input.requestId, ...art(input)]);
+  `SELECT app.b065_save_stamp_by_grant($1,$2::uuid,$3::uuid,$4::uuid,${STAGED_SVG},$5,$6,$7,$8::integer[]) AS r`,
+  () => [tokenHash(scope.token), scope.orgId, scope.profileId, input.requestId], input);
 export const consentStampByGrant = (scope: StampGrantScope, input: ConsentStampInput) => write(
-  "SELECT app.b065_consent_stamp_by_grant($1,$2::uuid,$3::uuid,$4::uuid,$5,$6,$7,$8,$9,$10::integer[]) AS r",
-  () => [tokenHash(scope.token), scope.orgId, scope.profileId, input.requestId, input.previewedSha256, ...art(input.art)]);
+  `SELECT app.b065_consent_stamp_by_grant($1,$2::uuid,$3::uuid,$4::uuid,$5,${input.art ? STAGED_SVG : "NULL::text"},$6,$7,$8,$9::integer[]) AS r`,
+  () => [tokenHash(scope.token), scope.orgId, scope.profileId, input.requestId, input.previewedSha256], input.art);
