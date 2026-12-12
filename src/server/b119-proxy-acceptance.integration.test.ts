@@ -1,12 +1,20 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Client } from "pg";
 import { governCustomRole, resolveCustomRoleSession } from "./b017-custom-role-governance";
+import { tenantRepairView } from "./b090-tenant-lease-repair";
+import { ownerUnit } from "./b092-owner-unit";
+import { staffRepairTurns } from "./b3-repair-turns";
+import { loadTicketRelay } from "./b3-ticket-relay";
+import { todayRepairRows } from "./b3-today-repairs";
+import { approveVendorSharing, dispatchVendor, revokeVendorJob } from "./vendor-repair";
 import { decideVendorCase, loadVendorCase } from "./b105-vendor-case";
 import { loadProxyAcceptanceContext, parseProxyAcceptanceInput, recordProxyAcceptance, type ProxyAcceptanceInput } from "./b119-vendor-acceptance";
 import { svc } from "./db";
 import { FlowError } from "./errors";
+import { asApiRole } from "./esign/line-source-guard.test";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -111,6 +119,315 @@ async function outbound() {
   for (const table of OUTBOUND) out[table] = (await db.query(`SELECT count(*)::text n FROM ${table}`)).rows[0].n;
   return out;
 }
+
+// MGT-150-AC1/AC3, MGT-149-AC5. Isolate both levels of the gates even when an assertion fails on base.
+async function withRelayFlags(approvals: boolean, run: () => Promise<void>) {
+  const keys = ["vendor_job_v3", "vendor_link", "vendor_proxy_acceptance", "repair_approvals"];
+  const platform = (await db.query("SELECT key,value FROM public.platform_settings WHERE key=ANY($1::text[])", [keys])).rows;
+  assert.equal(platform.length, keys.length);
+  const { feature_flags } = (await db.query("SELECT feature_flags FROM public.organizations WHERE id=$1", [ORG_ID])).rows[0];
+  try {
+    await orgFlags(ORG_ID, { ...ORG_FLAGS, repair_approvals: approvals });
+    for (const key of keys) await setPlatform(key, { ...ON(), enabled: key !== "repair_approvals" || approvals });
+    await run();
+  } finally {
+    await db.query("UPDATE public.organizations SET feature_flags=$2::jsonb WHERE id=$1", [ORG_ID, feature_flags]);
+    for (const row of platform) await setPlatform(row.key, row.value);
+  }
+}
+
+async function managerTurn(f: Fixture) {
+  const turns = await staffRepairTurns(staff.manager!, { ticketId: f.ticket });
+  assert.ok(turns.state === "ready" && turns.detail && "rule" in turns.detail);
+  return turns.detail;
+}
+async function managerRelay(f: Fixture) {
+  const result = await loadTicketRelay(staff.manager!, f.ticket);
+  assert.ok(result.state === "ready" && result.view === "estimate");
+  return result.relay;
+}
+async function acceptProxy(f: Fixture) {
+  assert.equal((await recordProxyAcceptance(staff.manager!, input(f))).status, "recorded");
+}
+async function decline(f: Fixture, reason = randomUUID()) {
+  const request = { requestId: randomUUID(), decision: "declined" as const, agreedOn: null, reason };
+  assert.deepEqual(await decideVendorCase(f.token, request), { status: "recorded", decision: "declined", replayed: false });
+  return request;
+}
+
+async function proxyDeclineBlocksRelay(approvals: boolean) {
+  const f = await fixture();
+  const reason = randomUUID();
+  await acceptProxy(f);
+  const accepted = await managerTurn(f);
+  assert.deepEqual([accepted.rule, accepted.step], approvals ? ["R8-blocked", "in_progress"] : ["R7b", "do_repair"]);
+  assert.ok(!("jobDeclined" in accepted) && !("declinedJobId" in accepted));
+  assert.equal((await managerRelay(f)).why, null);
+  const maintenance = () => staffRepairTurns(staff.maintenance!, { ticketId: f.ticket });
+  const beforeMaintenance = await maintenance();
+  assert.ok(beforeMaintenance.state === "ready" && beforeMaintenance.projection === "maintenance");
+  const before = await staffRepairTurns(staff.manager!);
+  assert.ok(before.state === "ready");
+  const request = await decline(f, reason);
+  const state = (await db.query(`SELECT j.active AND j.revoked_at IS NULL AS live,
+    q.decision='declined' AND q.acceptance_origin='staff_proxy' AND q.proxy_event_id IS NOT NULL
+      AND q.superseded_at > j.created_at AS superseded, q.superseded_at,
+    EXISTS(SELECT 1 FROM app.b013_estimate_heads WHERE ticket_id=j.ticket_id) AS head,
+    EXISTS(SELECT 1 FROM app.b013_repair_appointments WHERE ticket_id=j.ticket_id) AS appointment,
+    EXISTS(SELECT 1 FROM app.b026_vendor_estimates WHERE ticket_id=j.ticket_id) AS retained
+    FROM public.repair_vendor_jobs j JOIN app.b105_vendor_job_decisions q ON q.vendor_job_id=j.id
+    WHERE j.id=$1`, [f.job])).rows[0];
+  assert.deepEqual([state.live, state.superseded, state.head, state.appointment, state.retained], [true, true, false, false, false]);
+
+  const turn = await managerTurn(f);
+  assert.deepEqual([turn.rule, turn.holder, turn.step], [approvals ? "R8-blocked" : "R6", "manager", "dispatch"],
+    `PROXY_RELAY_MISSED ${turn.rule}/${turn.step}`);
+  assert.deepEqual([turn.jobDeclined, turn.declinedJobId, turn.viewerCanAct, turn.sinceExact], [true, f.job, true, false]);
+  assert.equal(Date.parse(turn.since!), state.superseded_at.getTime());
+  assert.deepEqual(await maintenance(), beforeMaintenance);
+  const after = await staffRepairTurns(staff.manager!);
+  assert.ok(after.state === "ready");
+  const dispatchCount = (counts: typeof after.counts) =>
+    counts.find(c => c.holder === "manager" && c.step === "dispatch" && c.canAct)?.count ?? 0;
+  assert.equal(after.yourTurn, before.yourTurn + (approvals ? 0 : 1));
+  assert.equal(dispatchCount(after.counts), dispatchCount(before.counts) + 1);
+  const rows = after.mine.filter(m => m.ticketId === f.ticket);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].jobDeclined, true);
+  assert.ok(!after.others.some(m => m.ticketId === f.ticket));
+  assert.ok(!JSON.stringify(after).includes(f.job) && !JSON.stringify(after).includes("declinedJobId"));
+  const today = await todayRepairRows(staff.manager!);
+  assert.ok(today.state === "ready");
+  assert.equal(today.yourTurn, after.yourTurn);
+  assert.equal(dispatchCount(today.counts), dispatchCount(after.counts));
+  assert.deepEqual(today.mine.filter(m => m.ticketId === f.ticket).map(m => [m.step, m.why, m.dayNumber]),
+    [["dispatch", "declined", null]]);
+  const relay = await managerRelay(f);
+  assert.equal(relay.why, "blocked_declined");
+  assert.deepEqual(relay.lead, { kind: "declined", name: "B-119 vendor" });
+  assert.deepEqual(relay.now, { party: "m", step: "dispatch", you: true, name: null });
+  assert.deepEqual(relay.nodes?.find(n => n.party === "v"), { party: "v", step: "do_repair", state: "next", subs: [] });
+  assert.ok(!JSON.stringify([turn, after, today, relay]).includes(reason));
+  assert.ok(!JSON.stringify([turn, after, today]).includes("B-119 vendor"));
+  assert.ok(!JSON.stringify([today, relay]).includes(f.job));
+  assert.ok(!JSON.stringify([today, relay]).includes("jobDeclined"));
+  assert.equal((await decideVendorCase(f.token, request)).status, "recorded");
+  assert.deepEqual(await managerTurn(f), turn);
+}
+
+test("MGT-150 proxy decline blocks relay", () => withRelayFlags(false, () => proxyDeclineBlocksRelay(false)));
+test("MGT-150 proxy decline blocks relay with approvals on and no estimate", () =>
+  withRelayFlags(true, () => proxyDeclineBlocksRelay(true)));
+
+test("MGT-150 ignores direct declines and requires supersession strictly after job creation", () => withRelayFlags(false, async () => {
+  const direct = await fixture();
+  await decline(direct);
+  assert.equal((await managerTurn(direct)).rule, "R7b");
+  const f = await fixture();
+  await acceptProxy(f);
+  await decline(f);
+  // Move only the fixture job clock, preserving the real immutable events and PostgreSQL precision.
+  for (const delta of [1, 0, -1]) {
+    await db.query(`UPDATE public.repair_vendor_jobs j SET created_at=q.superseded_at + $2 * interval '1 microsecond'
+      FROM app.b105_vendor_job_decisions q WHERE q.vendor_job_id=j.id AND j.id=$1`, [f.job, delta]);
+    const turn = await managerTurn(f);
+    assert.equal(turn.rule, delta < 0 ? "R6" : "R7b");
+    assert.equal("jobDeclined" in turn, delta < 0);
+  }
+}));
+
+test("MGT-150 and MGT-149 use B105 after B119 switches off and prefer a decline to expiry", () => withRelayFlags(true, async () => {
+  const f = await fixture();
+  await acceptProxy(f);
+  await orgFlags(ORG_ID, { vendor_proxy_acceptance: false });
+  await decline(f);
+  assert.equal((await managerRelay(f)).why, "blocked_declined");
+  await setPlatform("vendor_job_v3", { ...ON(), enabled: false });
+  const disabled = await managerTurn(f);
+  assert.equal(disabled.step, "in_progress");
+  assert.ok(!("jobDeclined" in disabled) && !("declinedJobId" in disabled));
+  await setPlatform("vendor_job_v3", ON());
+  await orgFlags(ORG_ID, { vendor_dispatch: false });
+  const noDispatch = await managerTurn(f);
+  assert.equal(noDispatch.step, "in_progress");
+  assert.ok(!("jobDeclined" in noDispatch));
+  await orgFlags(ORG_ID, { vendor_dispatch: true });
+  const expired = await fixture();
+  await db.query("UPDATE public.repair_vendor_jobs SET expires_at=clock_timestamp()-interval '1 second' WHERE id=ANY($1::uuid[])",
+    [[f.job, expired.job]]);
+  assert.equal((await managerRelay(expired)).why, "blocked_link");
+  assert.equal((await managerRelay(f)).why, "blocked_declined");
+  const today = await todayRepairRows(staff.manager!);
+  assert.ok(today.state === "ready");
+  assert.equal(today.mine.find(m => m.ticketId === expired.ticket)?.why, "link");
+  assert.equal(today.mine.find(m => m.ticketId === f.ticket)?.why, "declined");
+  await revokeVendorJob(staff.manager!, f.ticket, f.job);
+  assert.ok(!("jobDeclined" in await managerTurn(f)));
+  assert.equal((await managerRelay(f)).why, null);
+}));
+
+async function redispatchSameVendor(f: Fixture) {
+  const { jobId } = await dispatchVendor(staff.manager!, f.ticket, {
+    vendorId: f.contact, vendorName: "", vendorPhone: "", contactWindow: "平日白天",
+  }, "http://127.0.0.1");
+  assert.notEqual(jobId, f.job);
+  return jobId;
+}
+
+async function checkReplacement(f: Fixture, shared: boolean) {
+  const turn = await managerTurn(f);
+  assert.ok(!("jobDeclined" in turn) && !("declinedJobId" in turn));
+  assert.equal(turn.rule, shared ? "R7b" : "R8-blocked");
+  const relay = await managerRelay(f);
+  assert.equal(relay.why, shared ? null : "blocked_link");
+  assert.equal(relay.lead, null);
+  const today = await todayRepairRows(staff.manager!);
+  assert.ok(today.state === "ready");
+  assert.equal((shared ? today.others : today.mine).find(m => m.ticketId === f.ticket)?.why, shared ? null : "link");
+}
+
+test("MGT-150 an older job's decline cannot block a replacement with an overlapping clock", () => withRelayFlags(false, async () => {
+  const f = await fixture();
+  await acceptProxy(f);
+  await decline(f);
+  const jobId = await redispatchSameVendor(f);
+  // A transaction can start before A declines and create B later with an earlier default now().
+  assert.equal((await db.query(`UPDATE public.repair_vendor_jobs b SET created_at=q.superseded_at-interval '1 microsecond'
+    FROM app.b105_vendor_job_decisions q JOIN public.repair_vendor_jobs a ON a.id=q.vendor_job_id
+    WHERE b.id=$1 AND b.active AND a.id=$2 AND NOT a.active AND q.decision='declined'`, [jobId, f.job])).rowCount, 1);
+  await approveVendorSharing(staff.manager!, f.ticket, jobId, { description: "熱水器不熱", attachmentIds: [] });
+  await checkReplacement(f, true);
+}));
+
+test("MGT-150 re-dispatch to the same vendor clears the old decline before and after sharing", () => withRelayFlags(false, async () => {
+  const f = await fixture();
+  await acceptProxy(f);
+  await decline(f);
+  assert.equal((await managerRelay(f)).why, "blocked_declined");
+  const jobId = await redispatchSameVendor(f);
+  await checkReplacement(f, false);
+  await approveVendorSharing(staff.manager!, f.ticket, jobId, { description: "熱水器不熱", attachmentIds: [] });
+  await checkReplacement(f, true);
+  await revokeVendorJob(staff.manager!, f.ticket, jobId);
+  assert.ok(!("jobDeclined" in await managerTurn(f)));
+  assert.equal((await managerRelay(f)).why, null);
+  assert.equal(await events(f), 2);
+}));
+
+test("MGT-150 declined job stays private on OWN-33 unit and TEN-56 repair progress", () => withRelayFlags(true, async () => {
+  const f = await fixture();
+  const vendor = `Vendor-${randomUUID()}`, reason = randomUUID();
+  // Seed ticket 1001 belongs to tenant2's lease and owner's room. Bind this real declined case to both.
+  const space = (await db.query(`UPDATE public.maintenance_tickets t SET property_id=s.property_id, unit_id=s.unit_id,
+      room_id=s.room_id, lease_id=s.lease_id, reported_by_user=s.reported_by_user,
+      reported_by_contact_id=s.reported_by_contact_id, vendor_name=$2
+    FROM public.maintenance_tickets s WHERE t.id=$1 AND s.org_id=t.org_id AND s.ticket_number=1001
+    RETURNING t.unit_id, t.room_id, t.lease_id`, [f.ticket, vendor])).rows[0];
+  await db.query("UPDATE public.repair_vendor_jobs SET vendor_name=$2 WHERE id=$1", [f.job, vendor]);
+  await acceptProxy(f);
+  await decline(f, reason);
+  assert.equal((await managerRelay(f)).lead?.name, vendor);
+  const owner: Session = { ...staffSession(USERS.owner, "manager", await sessionRow(USERS.owner)), kind: "owner", role: null };
+  const tenant: Session = { ...staffSession(USERS.tenant2, "manager", await sessionRow(USERS.tenant2)), kind: "tenant", role: null, leaseId: space.lease_id };
+  for (const viewer of [owner, tenant]) {
+    await assert.rejects(staffRepairTurns(viewer, { ticketId: f.ticket }), forbidden);
+    assert.deepEqual(await loadTicketRelay(viewer, f.ticket), { state: "forbidden" });
+  }
+  const unit = await ownerUnit(owner, space.unit_id, space.room_id);
+  assert.ok(unit.state === "ready" && unit.unit.repairs.some(r => r.id === f.ticket && r.status === "assigned"));
+  const progress = await tenantRepairView(tenant, space.lease_id, f.ticket);
+  assert.ok(progress.state === "progress" && progress.repair.id === f.ticket && progress.repair.stage === "dispatched");
+  const list = await tenantRepairView(tenant, space.lease_id, undefined);
+  assert.ok(list.state === "list" && list.repairs.some(r => r.id === f.ticket));
+  for (const shape of [unit, progress, list]) {
+    const serialized = JSON.stringify(shape);
+    assert.ok(!serialized.includes(vendor) && !serialized.includes(reason) && !serialized.includes(f.job));
+    assert.doesNotMatch(serialized, /decline_reason|declinedJobId|jobDeclined|vendor_name/);
+  }
+}));
+
+// MGT-150-AC1/AC3, MGT-149-AC5. Keep both readers, their fixtures and the switches on one connection.
+test("MGT-150 b105 off output identical to base", async () => {
+  await db.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+  try {
+    // Extract only the original definition and its ACLs, excluding the migration's BEGIN/COMMIT.
+    const source = readFileSync("supabase/migrations/20261115170100_b3_staff_repair_turns.sql", "utf8");
+    const ddl = source.match(/^CREATE FUNCTION app\.b3_staff_repair_turns\([\s\S]*?^END \$\$;\nREVOKE [^\n]+\nGRANT [^\n]+;$/m)?.[0];
+    assert.ok(ddl);
+    await db.query(ddl.replaceAll("app.b3_staff_repair_turns", "pg_temp.b3_staff_repair_turns_base"));
+
+    const manager = staff.manager!;
+    const declined = await fixture(), dispatched = await fixture(), r7b = await fixture();
+    await orgFlags(ORG_ID, { ...ORG_FLAGS, repair_approvals: false });
+    await setPlatform("vendor_job_v3", ON());
+    await db.query(`SELECT set_config('app.active_org_id',$1,true), set_config('app.env','live',true),
+      set_config('request.jwt.claim.sub',$2,true), set_config('request.jwt.claim.role','service_role',true),
+      set_config('app.b120_env_v2','false',true)`, [ORG_ID, manager.userId]);
+    // The TypeScript writers open separate transactions. Use their gateways directly here.
+    await asApiRole(db, "service_role");
+    for (const f of [declined, r7b]) {
+      const accepted = await db.query(`SELECT app.b119_staff_record_acceptance(
+        $1,$1,'live',$2,false,$3,$4,$5,'phone',NULL,NULL,NULL) AS result`,
+      [ORG_ID, manager.sessionId, f.ticket, f.job, randomUUID()]);
+      assert.equal(accepted.rows[0].result.status, "recorded");
+    }
+    await db.query("SELECT set_config('request.jwt.claim.sub','',true)");
+    const superseded = await db.query("SELECT app.b105_vendor_decide($1,false,$2,'declined',NULL,NULL) AS result",
+      [hashVendorToken(declined.token), randomUUID()]);
+    assert.deepEqual(superseded.rows[0].result, { status: "recorded", decision: "declined", replayed: false });
+    await db.query("RESET ROLE");
+    await db.query("SELECT set_config('request.jwt.claim.sub',$1,true)", [manager.userId]);
+
+    // Evaluate each volatile reader once. Compare pg's parsed jsonb and PostgreSQL's own jsonb::text.
+    const pair = async (ticket: string | null) => (await db.query(`WITH outputs AS MATERIALIZED (
+      SELECT pg_temp.b3_staff_repair_turns_base($1,$1,'live',$2,$3,$4,NULL,NULL,50) AS base,
+             app.b3_staff_repair_turns($1,$1,'live',$2,$3,$4,NULL,NULL,50) AS head
+    ) SELECT base,head,base::text AS base_text,head::text AS head_text FROM outputs`,
+    [ORG_ID, manager.userId, manager.sessionId, ticket])).rows[0];
+
+    for (const approvals of [false, true]) {
+      await setPlatform("repair_approvals", { ...ON(), enabled: approvals });
+      await orgFlags(ORG_ID, { repair_approvals: approvals });
+      const tickets = { declined, dispatched, r7b, ...(approvals ? { approvalsOn: await fixture() } : {}), page: null };
+      // Either switch must suffice, even when BRAND_V2 is supplied by the environment.
+      for (const [platform, org] of [[false, false], [false, true], [true, false], [true, true]]) {
+        const enabled = platform && org;
+        await setPlatform("vendor_job_v3", { ...ON(), enabled: platform });
+        await orgFlags(ORG_ID, { vendor_job_v3: org });
+        const gates = (await db.query(`SELECT app.b105_enabled($1,false) AS env_off,
+          app.b105_enabled($1,true) AS env_on, app.b013_approvals_enabled($1) AS approvals`, [ORG_ID])).rows[0];
+        assert.deepEqual(gates, { env_off: enabled, env_on: enabled, approvals });
+        await asApiRole(db, "service_role");
+        for (const envV2 of [false, true]) {
+          await db.query("SELECT set_config('app.b120_env_v2',$1,true)", [String(envV2)]);
+          const label = `approvals=${approvals} envV2=${envV2} platform=${platform} org=${org}`;
+          if (enabled) {
+            const { base, head, base_text, head_text } = await pair(declined.ticket);
+            assert.notDeepEqual(head, base, label);
+            assert.notEqual(head_text, base_text, label);
+            assert.deepEqual([head.detail.rule, head.detail.step, head.detail.jobDeclined, head.detail.declinedJobId],
+              [approvals ? "R8-blocked" : "R6", "dispatch", true, declined.job], label);
+            continue;
+          }
+          for (const [name, f] of Object.entries(tickets)) {
+            const { base, head, base_text, head_text } = await pair(f?.ticket ?? null);
+            assert.equal(base.state, "ready", label);
+            if (f) {
+              assert.equal(base.detail.ticketId, f.ticket, label);
+              assert.deepEqual([base.detail.rule, base.detail.step],
+                approvals ? ["R8-blocked", "in_progress"] : ["R7b", "do_repair"], name);
+            } else assert.ok([...base.mine, ...base.others].some(row => row.ticketId === declined.ticket), label);
+            assert.deepEqual(head, base, `${name} ${label}`);
+            assert.equal(head_text, base_text, `${name} ${label}`);
+          }
+        }
+        await db.query("RESET ROLE");
+      }
+    }
+  } finally {
+    await db.query("ROLLBACK");
+  }
+});
 
 test("MGT-152-AC4/AC5: admin and manager record 師傅已接 on the vendor's behalf — proxy origin, immutable event, one audit row, nothing sent", async () => {
   const before = await outbound();

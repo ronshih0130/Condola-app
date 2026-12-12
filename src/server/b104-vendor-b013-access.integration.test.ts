@@ -223,14 +223,15 @@ type Fixture = Awaited<ReturnType<typeof fixture>>;
 // Exercise the actual migration's facts, not a second copy of the new SQL.
 // The privileged clone connection is used only by this oracle; RPC admission
 // and the performance test still run as the real service_role with no grants.
-const m2Source = readFileSync("supabase/migrations/20261115170100_b3_staff_repair_turns.sql", "utf8");
+const m2Source = readFileSync("supabase/migrations/20261231120000_b3_staff_proxy_decline.sql", "utf8");
 const m2Facts = m2Source.slice(m2Source.indexOf("WITH facts AS MATERIALIZED ("), m2Source.indexOf(" ), predicates AS MATERIALIZED ("))
   .replace(/\bselected_org\b/g, "$1::uuid").replace(/\bselected_ticket\b/g, "$2::uuid")
   .replace(/\bapprovals\b/g, "$3::boolean").replace(/\bdispatch\b/g, "$4::boolean")
-  .replace(/\benhanced\b/g, "false");
+  .replace(/\benhanced\b/g, "false").replace(/\bcase_enabled\b/g, "$5::boolean");
 async function assertM2FactsMatchHelpers(ticket: string | null = null) {
   const flags = (await db.query(`SELECT app.b013_approvals_enabled($1) approvals,
-    coalesce(app.vendor_dispatch_enabled($1),false) dispatch`, [ORG_ID])).rows[0];
+    coalesce(app.vendor_dispatch_enabled($1),false) dispatch,
+    app.b105_enabled($1,current_setting('app.b120_env_v2',true)='true') case_enabled`, [ORG_ID])).rows[0];
   const rows = (await db.query(`${m2Facts}
     ) SELECT id,version_id,allowed,event,retained,pending_cost,
       EXISTS(SELECT 1 FROM app.b026_vendor_estimates b WHERE b.org_id=$1 AND b.ticket_id=facts.id) expected_retained,
@@ -239,7 +240,7 @@ async function assertM2FactsMatchHelpers(ticket: string | null = null) {
       coalesce(app.b013_dispatch_allowed($1,version_id),false) expected_allowed,
       CASE WHEN $3::boolean AND $4::boolean AND job_id IS NOT NULL AND version_id IS NOT NULL
         THEN coalesce(app.b104_vendor_latest_event($1,id,job_id,version_id),'none') ELSE 'none' END expected_event
-    FROM facts`, [ORG_ID, ticket, flags.approvals, flags.dispatch])).rows;
+    FROM facts`, [ORG_ID, ticket, flags.approvals, flags.dispatch, flags.case_enabled])).rows;
   assert.ok(rows.length > 0, "equivalence oracle must exercise fixture tickets");
   for (const row of rows) assert.deepEqual(
     { version: row.version_id, allowed: row.allowed, event: row.event, retained: row.retained, pendingCost: row.pending_cost },

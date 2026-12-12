@@ -631,3 +631,12 @@ test("TEN-58-AC1/AC2 DS-2: single terminated lease without selected injection ke
   assert.doesNotMatch(result.html, /tenant-lease-terms|idv-gate|b089-intent|<button/);
   assert.deepEqual(result.calls, ["consent", "session", "flag", "lease(session)", "closed-handover"]);
 });
+
+test("TEN-56-AC4 proxy decline exposes neither vendor nor private reason in progress or aria", async () => {
+  const named = detail(ID.assigned, "assigned", { vendor_name: "PrivateVendor150", decline_reason: "PrivateReason150" });
+  const view = await tenantRepairView(session, "lease", ID.assigned, deps({ detail: named }));
+  assert.ok(view.state === "progress" && view.repair.id === ID.assigned);
+  const html = progressHtml(view.repair);
+  assert.match(html, /data-testid="tenant-repair-steps"/);
+  assert.doesNotMatch(JSON.stringify(view) + html, /PrivateVendor150|PrivateReason150|decline_reason|vendor_name/);
+});

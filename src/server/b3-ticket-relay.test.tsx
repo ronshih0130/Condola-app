@@ -456,3 +456,40 @@ test("page wiring: brand_v3 only; the legacy header stays for OFF; the relay rea
   assert.doesNotMatch(publicRead, /b013|estimate|repair_vendor_jobs|property_owners|status/);
   assert.match(publicRead, /guardEffectiveSession\(input, "tickets.update"\);\n  assertPerm\(session, "tickets.update"\);/);
 });
+
+test("MGT-150 proxy decline without a head uses R16 only for the same current job", async () => {
+  const id = "00000000-0000-4000-8000-0000000000e1";
+  for (const rule of ["R6", "R8-blocked"]) {
+    const load = (currentJobId: string | null, vendor: string | null, viewerCanAct = true, declinedJobId: string | null = id) =>
+      loadTicketRelay(staff, TICKET, {
+        turns: turnsFor({ ticketId: TICKET, rule, holder: "manager", step: "dispatch", viewerCanAct,
+          sinceExact: false, jobDeclined: true, declinedJobId }),
+        approvals: async () => [],
+        estimateFacts: async () => ({ ...names, vendor, status: "assigned", pendingCost: false,
+          currentJobId, currentJobCreatedAt: currentJobId ? job().currentCreatedAt : null, anyJob: true }),
+      });
+    const out = await load(id, "  陳師傅 [Sample data] ");
+    assert.ok(out.state === "ready" && out.view === "estimate");
+    assert.equal(out.relay.why, "blocked_declined");
+    assert.deepEqual(out.relay.lead, { kind: "declined", name: "陳師傅" });
+    assert.deepEqual(out.relay.nodes?.find(n => n.party === "v")?.subs, []);
+    const page = html(out);
+    assert.match(page, /廠商陳師傅未接單，請重新派工。/);
+    assert.match(page, /aria-label="報修進度，現在輪到你派工"/);
+    assert.match(page, /aria-current="step">派工</);
+    assert.match(page, />廠商未接此案。<\/p>/);
+    assert.equal(page.match(/ticket-relay-why/g)?.length, 1);
+    assert.doesNotMatch(page, /第 \d+ 天|連結已失效/);
+    assert.ok(!JSON.stringify(out).includes(id));
+    assert.doesNotMatch(JSON.stringify(out), /jobDeclined|declinedJobId|currentJobId/);
+    for (const current of [null, "00000000-0000-4000-8000-0000000000e2"])
+      assert.deepEqual(await load(current, "替代師傅"), { state: "unavailable" });
+    assert.deepEqual(await load(null, "先前師傅", true, null), { state: "unavailable" });
+    for (const suppressed of [await load(id, null), await load(id, names.vendor, false)]) {
+      assert.ok(suppressed.state === "ready" && suppressed.view === "estimate");
+      assert.equal(suppressed.relay.why, "blocked_declined");
+      assert.equal(suppressed.relay.lead, null);
+      assert.doesNotMatch(html(suppressed), /陳師傅|請重新派工/);
+    }
+  }
+});
