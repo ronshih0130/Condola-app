@@ -1,6 +1,7 @@
 import { ManagerStatusTag } from "../components/v3/m/status-tag";
 import assert from "node:assert/strict";
 import { withQueriesEdits } from "./b117-match-candidates";
+import { withoutRepairVendorDisplayEdits } from "./repair-vendor-display-reviewed-edits";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -329,7 +330,8 @@ test("Today CSS is wholly v3-scoped and reuses tokens; original readers stay byt
   // B-078 CEO ruling (a): plus exactly the two cash exclusions in the legacy /m/bank readers; B-124 S2a (MGT-157-AC1): plus
   // exactly the two written_off exclusions in leaseDetail and rentRoll; Spec-Change (B-117, TEN-53-AC8; Codex code r1
   // SHOULD): and the one withdrawn/replaced exclusion in listMatches (withQueriesEdits composes all three).
-  assert.equal(source("src/server/queries.ts"), withQueriesEdits(execFileSync("git", ["show", "13bdd63b18a7cf52be4091f268c54f8611f647a5:src/server/queries.ts"], { encoding: "utf8" })));
+  const queries = "src/server/queries.ts";
+  assert.equal(withoutRepairVendorDisplayEdits(queries, source(queries)), withQueriesEdits(execFileSync("git", ["show", `13bdd63b18a7cf52be4091f268c54f8611f647a5:${queries}`], { encoding: "utf8" })));
   // Bug 1 option A round 3: exact plain-wizard lease-routing/step-3 delta; keep the rest byte-pinned.
   const onboardingBase = baseline("src/server/onboarding-progress.ts")
     .replace('unjoined_leases: string[] };', 'unjoined_leases: string[]; current_leases: string[] };')
