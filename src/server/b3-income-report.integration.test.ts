@@ -154,6 +154,15 @@ test("real allocations: waterfall, deposits, partials, early rent service date, 
   assert.equal(boundary.totals.find(r => r.currency === "TWD")?.expenseMinor, "300");
 });
 
+test("B-014: deposit refunds neither consume a receipt before rent nor add income", async () => {
+  const o = await org(), l = await lease(o);
+  await receipt(l, "2030-05-01", [["deposit_refund", "40"]], "40");
+  const mixed = await receipt(l, "2030-05-01", [["deposit_refund", "40"], ["rent", "100"]], "100");
+  const report = await read(o.staff.admin);
+  assert.deepEqual(report.rows.map(r => [r.sourceId, r.kind, r.amountMinor]), [[mixed, "income", "100"]]);
+  assert.equal(report.totals[0].incomeMinor, "100");
+});
+
 test("same invoice rent 100 + deposit 100: two payments of 100 consume each line once", async () => {
   const o = await org(), l = await lease(o), inv = await invoice(l, "2030-05-01", [["rent", "100"], ["deposit", "100"]]);
   // Insert later cash date first, with an earlier confirmation: paid_on must win.

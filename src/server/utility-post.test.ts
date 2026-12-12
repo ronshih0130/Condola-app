@@ -609,8 +609,8 @@ test("statement calculation preserves original positive-prefixed credit attribut
   const fake={query:async(sql:string)=>{
     if(sql.includes("FROM property_owners po"))return {rows:[{property_id:"p",ownership_id:"o",effective_from:"2026-01-01",effective_to:null,currency:"TWD",name:"Synthetic",owner_version:"1",property_version:"1"}]};
     if(sql.includes("FROM payments p JOIN leases"))return {rows:[{id:"payment",property_id:"p",property_name:"Synthetic",version:"1",status:"confirmed",paid_on:"2026-11-01",amount_minor:"5000",is_deposit:false}]};
-    if(sql.includes("FROM payment_allocations a"))return {rows:[{id:"allocation",version:"1",amount_minor:"5000",invoice_id:"invoice",invoice_version:"1",invoice_status:"paid"}]};
-    if(sql.includes("FROM invoice_lines WHERE"))return {rows:[{id:"u",version:"1",charge_type:"utility",amount_minor:"4000",description:"utility",service_period:null,quantity:"1",unit_amount_minor:"4000"},{id:"c",version:"1",charge_type:"credit",amount_minor:"1000",description:"沖銷電費 synthetic",service_period:null,quantity:"1",unit_amount_minor:"1000"}]};
+    if(sql.includes("FROM payment_allocations a"))return {rows:[{id:"allocation",payment_id:"payment",version:"1",amount_minor:"5000",prior_minor:"0",invoice_id:"invoice",invoice_version:"1",invoice_status:"paid",
+      lines:[{id:"u",version:"1",charge_type:"utility",amount_minor:"4000",description:"utility",service_period:null,quantity:"1",unit_amount_minor:"4000"},{id:"c",version:"1",charge_type:"credit",amount_minor:"1000",description:"沖銷電費 synthetic",service_period:null,quantity:"1",unit_amount_minor:"1000"}]}]};
     if(sql.includes("FROM expenses")||sql.includes("FROM management_agreements"))return {rows:[]};
     if(sql.includes("current_user=session_user"))return {rows:[{authenticated:false,owner:true,admitted:false}]};
     if(sql.includes("FROM public.owner_statements"))return {rows:[{admitted:true,bypass:true,previous:null,collectors:{payment:"company"}}]};
