@@ -228,7 +228,8 @@ test("MGT-146-AC3/4/5: staff close projection is scoped, independent of the vend
   await assert.rejects(staffRead(f.ticket,USERS.admin,admin.sessionId,ORG_ID,ORG2_ID),denied);
   await assert.rejects(staffRead(f.ticket,USERS.coastAdmin,await session(USERS.coastAdmin),ORG2_ID),denied);
   assert.equal(read.canVendorSeeReason,true);
-  // The close window ignores the vendor link; only the promise flag follows it (CoS 2026-12-11 ruling (b)).
+  // Spec-Change: CoS 2026-12-11 RM-REOPEN ruling (b)
+  // The close window stays open while the reason visibility flag follows the vendor link.
   await db.query("UPDATE public.repair_vendor_jobs SET expires_at=clock_timestamp()-interval '1 minute' WHERE id=$1",[f.job]);
   assert.deepEqual(await staffRead(f.ticket),{...read,canVendorSeeReason:false});
   await db.query("UPDATE public.repair_vendor_jobs SET expires_at=clock_timestamp()+interval '1 day',revoked_at=clock_timestamp() WHERE id=$1",[f.job]);
@@ -372,7 +373,10 @@ test("VEN-29-AC5: reason is only for the current admitted job, boolean only for 
   await db.query("UPDATE public.repair_vendor_jobs SET expires_at=clock_timestamp()+interval '1 day',revoked_at=clock_timestamp() WHERE id=$1",[f.job]);
   assert.equal(await vendorRead(f),null);
   await db.query("UPDATE public.repair_vendor_jobs SET revoked_at=NULL WHERE id=$1",[f.job]);
+  // Spec-Change: CoS 2026-12-11 RM-REOPEN ruling (b)
+  assert.equal((await vendorRead(f))?.reason, reason);
   const next = await redispatch(f, await vendorContact());
+  assert.equal(await vendorRead(f), null, "reassignment immediately invalidates the previous link");
   await shareJob(next);
   assert.equal(await vendorRead(next),null,"current replacement never inherits previous assignment's reason");
   assert.equal(await vendorRead(f),null,"previous link stays revoked");
@@ -734,6 +738,42 @@ test("PLT-55-AC5: deferred reopen bell has zero deliveries and pending with hand
   } finally {
     network.mock.restore();
     for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    await bellFlags(false);
+  }
+});
+
+test("PLT-55-AC5: deferred same-contact reopen creates one bell and no delivery with handoff ON", async () => {
+  await bellFlags(false);
+  const f = await fixture();
+  await close(f);
+  await expireVendorLink(f);
+  await bellFlags(true, true);
+  try {
+    const { rows: [flags] } = await db.query<{ enabled: boolean }>(
+      "SELECT app.b120_enabled($1,false) AS enabled", [ORG_ID]);
+    assert.equal(flags.enabled, true);
+
+    assert.equal((await reopen(f)).status, "reopened");
+    assert.deepEqual(await reopenBells(f), []);
+    const next = await redispatch(f);
+    const bells = await reopenBells(f);
+    assert.equal(bells.length, 1);
+    const [row] = bells;
+    assert.ok(row.bell);
+    assert.deepEqual([row.job, row.contact], [next.job, f.contact]);
+
+    // Sharing admits the new job. Scope the outbound checks to the deferred event.
+    await shareJob(next);
+    const { rows: [outbound] } = await db.query(`WITH recipients AS (
+      SELECT org_id, id FROM app.b120_handoff_recipients WHERE org_id=$1 AND event_id=$2
+    )
+    SELECT
+      (SELECT count(*)::int FROM app.b120_handoff_deliveries d
+        JOIN recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id) AS deliveries,
+      (SELECT count(*)::int FROM app.b120_pending($1,false,100) p
+        JOIN recipients r ON r.id=p.recipient_id) AS pending`, [ORG_ID, row.event]);
+    assert.deepEqual(outbound, { deliveries: 0, pending: 0 });
+  } finally {
     await bellFlags(false);
   }
 });

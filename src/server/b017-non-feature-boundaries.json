@@ -328,8 +328,8 @@
     "sha256": "7a80824228f92e5cd7dd26c266b6ca00c4e76a73d3ee27aae9791f9ab5212cfd"
   },
   "src/server/b097-vendor-close.ts#loadTenantReopenPending": {
-    "reason": "Spec-Change: CoS 2026-12-11 RM-REOPEN bell. Pins the earlier RM-REOPEN tenant read at 25819ca0. The reader rejects staff, uses a read-only service transaction, and returns a boolean after tenant session, lease and ticket ownership checks in the SQL gateway.",
-    "sha256": "4cb7f1f069ea9dde44ff10f17560c87ef30f185e072d3a27ce38fa21e4544a03"
+    "reason": "Spec-Change: CoS 2026-12-11 RM-REOPEN bell. Spec-Change: CoS 2026-12-11 VEN-29-AC2/AC5 tenant time. The reader rejects staff and uses a read-only service transaction with tenant session, lease and ticket ownership checks in the SQL gateway. It returns boolean | null: true when visit time is pending in an active reopened turn, false when the visit time is agreed or informed, and null when the reader is disabled, the turn is inactive, or admission fails.",
+    "sha256": "7cc75ff2b5aea484974dc6e599b1baf2984f5870837b0cfbd265c6edfd10e60e"
   },
   "src/app/v/documents/[token]/page.tsx#VendorDocumentsPage": {
     "reason": "B-025 vendor document-grant bearer page (vendorDocumentContext admits the grant token, no staff role or session). GS-32 adds one presentation read through the same grant admission (vendorDocsV3Brand) gated by vendor_docs_v3 + brand_v3; writes stay on the existing B-025 actions.",
