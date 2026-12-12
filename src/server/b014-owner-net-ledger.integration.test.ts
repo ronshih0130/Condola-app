@@ -118,7 +118,7 @@ test("positive/zero/negative, utilities and deposit exclusion; original financia
         {userId:staff.userId,orgId:staff.orgId,liveOrgId:staff.liveOrgId,environment:staff.environment});
       assert.equal(transfer.state,"recorded");
     }
-    // CoS decision A: only an S1-issued parent exposes the correction's offsets.
+    // CoS decision A + Option 1: an S1 marker or any offset history exposes the correction's offsets.
     const {statementId:id}=await generateStatement(staff,{ownerContactId:f.contact,month:"2095-01"});
     const before=await financialFacts();assert.equal((await record(id)).state,"recorded");
     const v=await latest(id);assert.equal(v.snapshot.closing_minor,closing);assert.equal(v.snapshot.company_rent_minor,"1000");

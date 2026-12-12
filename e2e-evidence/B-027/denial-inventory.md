@@ -8,7 +8,7 @@ Real loaders, HTTP handlers, session cookies, authorization and PostgreSQL RLS a
 |---|---|---|---|---|
 | /m/properties/[id] loader | src/server/queries.ts:313 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/properties/[id] loader |
 | /m/leases/[id] loader | src/server/queries.ts:683 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/leases/[id] loader |
-| /m/tenants/[id] loader | src/server/queries.ts:2032 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/tenants/[id] loader |
+| /m/tenants/[id] loader | src/server/queries.ts:2034 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/tenants/[id] loader |
 | /m/statements/[id] loader | src/server/queries.ts:1080 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/statements/[id] loader |
 | /m/tickets/[id] loader | src/server/queries.ts:1307 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/tickets/[id] loader |
 | signed PDF bytes reader | src/server/queries.ts:799 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: signed PDF bytes reader |
