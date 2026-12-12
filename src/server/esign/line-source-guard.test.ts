@@ -82,6 +82,7 @@ test('S3ALINE-AUTH-5 hosted migration preserves ownership and grants',()=>{
 });
 
 const LEGACY_ROLE_SQL:Record<string,string> = {
+  "src/server/calc1-statement.integration.test.ts": "dcddc6a384d000a88f11367404a1ac56a8b8c5087828afe29b5f8e7a0c1d367e",
   // Spec-Change: CoS ruling C / STMT-V1a — fixed local role pair for the admitted, private
   // opening SELECT and its mocked role-restoration assertions only; no LINE capability.
   "src/server/statement-opening.ts": "6b349e2e0d79d23e298efb6942a63dd9c56d36fc954a6f720c764c8bb1609242",
