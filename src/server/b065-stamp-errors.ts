@@ -1,3 +1,5 @@
+import { errorLogFields } from "./errors";
+
 // Error names are mutable. Allow only known class labels, never arbitrary error
 // names, messages, stacks, causes or request data.
 const errorClasses = new Set([
@@ -14,5 +16,8 @@ export function logStampFailure(
   status?: number,
 ) {
   const cls = error instanceof Error && errorClasses.has(error.name) ? error.name : "UnknownError";
-  console.error({ event, stage, cls, ...(status === undefined ? {} : { status }) });
+  console.error({
+    event, stage, cls, ...(status === undefined ? {} : { status }),
+    ...(event === "b065_stamp_route" ? errorLogFields(error) : {}),
+  });
 }
