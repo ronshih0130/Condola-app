@@ -6,6 +6,7 @@ import { requireCurrentConsent } from "@/server/consent-gate";
 import Link from "next/link";
 import { makeT } from "@/i18n";
 import { StatementForm } from "@/components/dialogs";
+import { StatementChangedChip } from "@/components/statement-changed-chip";
 import { Cell, RfTable } from "@/components/rf";
 import { ErrorBanner, PageHeader } from "@/components/ui";
 import { actionAddExpense } from "@/server/auth-actions";
@@ -170,6 +171,7 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
                     </Cell>
                     <Cell label={t("i_status")}>
                       <span className={`chip ${row.generated ? "ok" : ""}`}>{row.generated ? t("i_generated") : t("i_not_generated")}</span>
+                      <StatementChangedChip row={row} t={t} />
                     </Cell>
                     <Cell action>
                       <Link className="btn" href={row.id ? `/m/statements/${row.id}` : `/m/statements/preview?owner=${row.owner_id}&month=${period}`}>

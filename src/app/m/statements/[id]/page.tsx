@@ -4,6 +4,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { makeT } from "@/i18n";
 import { PdfDownloadButton } from "@/components/pdf-download-button";
+import { StatementChangedChip } from "@/components/statement-changed-chip";
 import { StatementDocument } from "@/components/statement-document";
 import { PageHeader } from "@/components/ui";
 import { brandV2EnabledForOrg } from "@/server/brand-v2";
@@ -45,7 +46,7 @@ export default async function StatementPage({ params }: { params: Promise<{ id: 
   return (
     <>
       <PageHeader
-        title={row.owner_name}
+        title={<>{row.owner_name}<StatementChangedChip row={row} t={t} /></>}
         crumb={<Link href="/m/statements">{t("i_nav_stmt")}</Link>}
         actions={
           <PdfDownloadButton

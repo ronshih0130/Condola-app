@@ -1076,6 +1076,7 @@
  "i_stmt_advances": "代墊",
  "i_stmt_prepay_draws": "預付扣用（非現金）",
  "i_stmt_payable_closing": "應匯（期末）",
+ "i_stmt_changed": "已變更",
  "i_stmt_direct_rent": "屋主直收",
  "i_payouts": "公司已匯給屋主",
  "i_closing": "期末",

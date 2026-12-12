@@ -7,6 +7,7 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Illustration } from "../components/v3/illustrations";
+import { StatementChangedChip } from "../components/statement-changed-chip";
 import ts from "typescript";
 import postcss from "postcss";
 import * as i18n from "../i18n";
@@ -54,6 +55,7 @@ const link = { __esModule: true, default: "a" };
 // Execute the actual statement formatter while keeping the baseline on the shared formatter.
 const docMocks = { "@/components/brand": { BrandImage: () => <span data-testid="logo" /> }, "@/server/format": format, "@/server/statement-format": statementFormat };
 const document = compile(source("src/components/statement-document.tsx"), docMocks);
+const pageHeader = compile(source("src/components/ui.tsx"), { "@/i18n/errors": {} });
 const pdf = { PdfDownloadButton: (props: Record<string, unknown>) => <button data-href={props.href}>{String(props.label)}</button> };
 const ledgerPanel = { OwnerNetLedgerPanel: ({ view }: { view: unknown }) => <div data-testid="ledger">{JSON.stringify(view)}</div> };
 const repliesPanel = { OwnerReportReplies: ({ view }: { view: unknown }) => <div data-testid="replies">{JSON.stringify(view)}</div> };
@@ -616,10 +618,11 @@ test("V1B-R4 / MGT-25 / OWN-02: ledger OFF keeps v1 and corrected documents visi
     assert.deepEqual(report.lines, items);
     const { OwnerReportView } = ui();
     const outputs = [renderToStaticMarkup(<OwnerReportView data={data} locale={actor.locale} />)];
+    assert.doesNotMatch(outputs[0], /已變更/);
     for (const side of ["m", "o"]) {
       const Page = compile<StatementPage>(source(`src/app/${side}/statements/[id]/page.tsx`), {
         ...listMocks, "next/navigation": { notFound: () => assert.fail("unexpected 404") },
-        "@/components/ui": { PageHeader: ({ actions }: { actions: React.ReactNode }) => actions },
+        "@/components/ui": pageHeader,
         "@/components/statement-document": document, "@/components/pdf-download-button": pdf,
         "@/components/owner-net-ledger-panel": ledgerPanel, "@/components/owner-report-replies": repliesPanel,
         "@/server/session": { getSession: async () => side === "o" ? actor : { ...actor, kind: "staff", role: "manager" } },
@@ -631,7 +634,11 @@ test("V1B-R4 / MGT-25 / OWN-02: ledger OFF keeps v1 and corrected documents visi
         "@/server/owner-finance-replies": { ownerTransferHistory: async () => null, reportRepliesView: async () => null },
         "@/server/owner-finance-replies-presentation": {},
       }).default;
-      outputs.push(renderToStaticMarkup(await Page({ params: Promise.resolve({ id: row.id }) })));
+      const html = renderToStaticMarkup(await Page({ params: Promise.resolve({ id: row.id }) }));
+      // MGT-27 / R1-STMT-ONE uses the current document even with the optional history panel off.
+      if (side === "m" && versionId) assert.match(html, /<h1>Owner <span class="chip info"[^>]*>已變更<\/span><\/h1>/);
+      else assert.doesNotMatch(html, /已變更/);
+      outputs.push(html);
     }
     // Pin the pre-V1b (1931c28b) S3 amounts and item without requiring that branch in CI.
     const value = versionId ? "NT$12" : "NT$160";
@@ -663,7 +670,8 @@ test("MGT-27 / D8: manager pins the displayed version and refuses mixed ledger o
   const { default: Page } = compile<{ default: (props: unknown) => Promise<React.ReactNode> }>(
     source("src/app/m/statements/[id]/page.tsx"), {
       "next/link": link, "next/navigation": { notFound: () => assert.fail("unexpected 404") },
-      "@/components/ui": { PageHeader: ({ actions }: { actions: React.ReactNode }) => actions },
+      "@/components/statement-changed-chip": { StatementChangedChip },
+      "@/components/ui": pageHeader,
       "@/components/statement-document": document, "@/components/pdf-download-button": pdf,
       "@/components/owner-net-ledger-panel": ledgerPanel, "@/components/owner-report-replies": repliesPanel,
       "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy,
@@ -690,9 +698,11 @@ test("MGT-27 / D8: manager pins the displayed version and refuses mixed ledger o
   assert.ok(html.includes("/api/pdf/statements/s1?version=" + versionId));
   assert.match(html, /Corrected rent/);
   assert.match(html, /data-version-no="2"/);
+  assert.match(html, /<h1>Owner <span class="chip info"[^>]*>已變更<\/span><\/h1>/);
   for (mismatch of ["ledger", "replies", "read"]) {
     const failed = await render();
     assert.ok(failed.includes(copy.brandV3OwnerStateCopy(actor.locale).error));
+    assert.doesNotMatch(failed, /已變更/);
     assert.doesNotMatch(failed, /Corrected rent|statement-document|api\/pdf/);
   }
 });
@@ -734,6 +744,7 @@ const unavailableRow = { id: "legacy", owner_id: "other", owner_name: "Legacy", 
   period_end: row.period_end, status: "issued", currency: "USD", unavailable: true };
 const listMocks = {
   "next/link": link, "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy, "@/server/statement-format": statementFormat,
+  "@/components/statement-changed-chip": { StatementChangedChip },
   "@/server/consent-gate": { requireCurrentConsent: async () => {} },
   "@/server/session": { getSession: async () => actor },
   "@/server/brand-v2": { brandV2EnabledForOrg: async () => false },
@@ -743,22 +754,50 @@ const listMocks = {
 };
 type StatementPage = { default: (props: unknown) => Promise<React.ReactNode> };
 
-test("V1B-R3 / MGT-27: manager roster keeps good money and links a refused row to recovery", async () => {
+async function renderManagerRoster(roster: unknown[], locale: i18n.Locale = actor.locale) {
   const Page = compile<StatementPage>(source("src/app/m/statements/page.tsx"), {
     ...listMocks, "@/components/management-empty-state": {}, "@/server/owner-transfers": {}, "@/i18n/owner-transfer": {},
     "@/components/dialogs": { StatementForm: () => null }, "@/components/rf": compile(source("src/components/rf.tsx"), {}),
     "@/server/auth-actions": {}, "@/server/actions": {}, "@/server/money": {},
-    "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role: "manager" }) },
+    "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role: "manager", locale }) },
     "@/server/perms": { can: () => false, rolesFor: () => [] },
     "@/server/queries": { ...listMocks["@/server/queries"], listOwners: async () => [], listProperties: async () => [],
-      statementRoster: async () => [unavailableRow, { ...row, generated: true }] },
+      statementRoster: async () => roster },
   }).default;
-  const html = renderToStaticMarkup(await Page({ searchParams: Promise.resolve({ month: "2026-10" }) }));
+  return renderToStaticMarkup(await Page({ searchParams: Promise.resolve({ month: "2026-10" }) }));
+}
+
+test("V1B-R3 / MGT-27: manager roster keeps good money and links a refused row to recovery", async () => {
+  const html = await renderManagerRoster([unavailableRow, { ...row, generated: true }]);
   const [bad, good] = html.split("<tbody>")[1].split("</tr>");
   assert.ok(bad.includes(copy.brandV3OwnerStateCopy(actor.locale).error));
   assert.match(bad, /href="\/m\/statements\/legacy"/);
   assert.doesNotMatch(bad, /\$|data-version|chip|<form|已交付/);
   assert.match(good, /NT\$15,000/);
+});
+
+test("V1B-R5 / MGT-27: R1-STMT marks only issued corrections in a mixed roster", async () => {
+  const original = { ...row, generated: true };
+  const corrected = { ...original, id: "s2", owner_id: "o2", versionNo: 2, versionId: "v2" };
+  for (const locale of ["zh-TW", "en"] as const) {
+    const t = i18n.makeT(locale);
+    assert.equal(t("i_stmt_changed"), "已變更");
+    const html = await renderManagerRoster([
+      original, corrected, unavailableRow,
+      { ...corrected, id: "s3", owner_id: "o3", versionNo: 3, versionId: "v3" },
+      { ...corrected, id: "draft", owner_id: "o4", status: "draft" },
+      { ...row, id: null, owner_id: "o5", generated: false, versionNo: undefined },
+    ], locale);
+    const [v1, v2, refused, v3, draft, pending] = html.split("<tbody>")[1].split("</tr>");
+    assert.match(refused, /role="alert"/);
+    for (const entry of [v1, refused, draft, pending]) assert.doesNotMatch(entry, /已變更|i_stmt_changed/);
+    for (const entry of [v2, v3]) {
+      const status = entry.split(`data-label="${t("i_status")}"`)[1].split("</td>")[0];
+      assert.ok(status.includes(t("i_generated")));
+      assert.match(status, /<span class="chip info"[^>]*>已變更<\/span>/);
+      assert.equal(entry.match(/已變更/g)?.length, 1);
+    }
+  }
 });
 
 test("V1B-R3 / OWN-02: both owner lists keep the readable currency and refuse the incomplete one", async () => {
@@ -836,6 +875,7 @@ test("V1B-R3 / MGT-27: refused manager detail offers only the admitted correctio
     assert.equal(html.includes('data-testid="owner-net-ledger"'), canRecord, String(role));
     assert.equal(html.includes(t.record), canRecord);
     assert.ok(!html.includes(t.none) && !html.includes(t.deliver));
+    assert.doesNotMatch(html, /已變更/);
     assert.doesNotMatch(html, /statement-document|api\/pdf|replies|\$|<table/);
   }
 });
