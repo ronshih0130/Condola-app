@@ -182,11 +182,12 @@ test("PLT-57-AC1 loaders carry raw brand flags in their existing queries (B1 rep
   }
 });
 
-test("PLT-57-AC3 interim v2 full planner output matches the frozen origin/main hash", () => {
-  // origin/main b1a8fbe21cb83c832c3b78b8f6471670bb35ae7a; SHA-256 of UTF-8 JSON.stringify,
-  // with no projections: entire ordered plan/message objects including text and HTML.
+// Spec-Change: r16 tone (Ron 11/23; CoS 12/09)
+test("PLT-57-AC3 interim v2 full planner output matches the frozen origin/main hash except r16 tone", () => {
+  // Original origin/main b1a8fbe21cb83c832c3b78b8f6471670bb35ae7a output, with only the pronoun replaced.
+  // SHA-256 of UTF-8 JSON.stringify with no projections: entire ordered plan/message objects including text and HTML.
   assert.equal(createHash("sha256").update(JSON.stringify(v2PlannerFixtureOutput(planLeaseReminders, planOverdueReminders))).digest("hex"),
-    "a7e63ce4af02bcbbda12b6c0e5820eba529fa0fe112c079b6d669026fadd8407");
+    "d7918525e0c939cad063e13a19713b64bc0223cf56db31c6909e409d70ede8ff");
 });
 
 test("PLT-57-AC3 staff overdue link uses the money page's period month, not the due month", () => {
