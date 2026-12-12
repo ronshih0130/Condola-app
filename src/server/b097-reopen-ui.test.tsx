@@ -2,24 +2,20 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { loadStaffReopenOffer, type VendorDone } from "./b097-vendor-close";
+import { loadStaffReopenOffer, type StaffCloseWindow } from "./b097-vendor-close";
 import { TicketReopenV3, createReopenSaver } from "../components/v3/m/tickets/ticket-reopen";
-import type { OrgRole } from "./types";
+import type { OrgRole, Session } from "./types";
 
 // RM-REOPEN, screens row 989; MGT-146-AC3/AC4/AC5, VEN-29-AC2.
 const ticketId = "11111111-1111-4111-8111-111111111111";
-const token = "a".repeat(43); // synthetic fixture; never a real bearer
-const job = { link: `https://example.test/v/${token}`, linkOpen: true, sharing: { approved: true, photos: [] } };
-const done: VendorDone = {
-  company: "安居物業", closed: true, accepted: true, afterPhotos: [], closedByThisJob: true,
-  closedAt: "2026-12-01T00:00:00Z", reopenUntil: "2026-12-08T00:00:00Z",
-};
-const base = { brandV3: true, canWrite: true, kind: "staff" as const, role: "admin" as OrgRole, status: "closed", job };
-const read = async () => done;
+const token = "a".repeat(43); // synthetic fixture only
+const staff = { kind: "staff", role: "admin" } as Session;
+const done: StaffCloseWindow = { closedAt: "2026-12-01T00:00:00Z", reopenable: true, daysLeft: 1 };
+const base = { brandV3: true, canWrite: true, session: staff, status: "closed", ticketId };
 const show = (offer: Awaited<ReturnType<typeof loadStaffReopenOffer>>) => renderToStaticMarkup(<TicketReopenV3 ticketId={ticketId} locale="zh-TW" offer={offer} />);
 
-test("RM-REOPEN: server close window, day 6 23:59, exclusive day 7, day 7 + one minute", async () => {
-  const at = (iso: string) => loadStaffReopenOffer(base, read, () => new Date(iso));
+test("RM-REOPEN: render server close window and exclusive expiry (SQL owns clock and days)", async () => {
+  const at = (iso: string) => loadStaffReopenOffer(base, async () => iso < "2026-12-08T00:00:00Z" ? done : { ...done, reopenable: false, daysLeft: 0 });
   const before = show(await at("2026-12-07T23:59:00Z"));
   for (const text of ["重開", "還有 1 天可以重開", "重開這一案", "原因", "師傅看得到原因，租客看不到。", "確定重開"]) assert.ok(before.includes(text), text);
   assert.match(before, /<textarea[^>]*required=""[^>]*maxLength="500"/);
@@ -32,16 +28,15 @@ test("RM-REOPEN: server close window, day 6 23:59, exclusive day 7, day 7 + one 
 
 test("RM-REOPEN: ADM/MGR only with effective tickets.update; flag off, no current vendor close or failed read draws nothing", async () => {
   let calls = 0;
-  const load = async () => { calls++; return done; };
-  const clock = () => new Date("2026-12-07T00:00:00Z");
-  for (const role of ["admin", "manager"] as const) assert.match(show(await loadStaffReopenOffer({ ...base, role }, load, clock)), /還有 1 天可以重開/);
+  const load = async (session: Session, id: string) => { calls++; assert.equal(id, ticketId); assert.equal(session.kind, "staff"); return done; };
+  for (const role of ["admin", "manager"] as const) assert.match(show(await loadStaffReopenOffer({ ...base, session: { ...staff, role } }, load)), /還有 1 天可以重開/);
   assert.equal(calls, 2);
-  for (const change of [{ role: "accountant" }, { role: "maintenance" }, { canWrite: false }, { brandV3: false }, { status: "in_progress" }, { job: null }] as const) {
-    assert.equal(show(await loadStaffReopenOffer({ ...base, ...change }, load, clock)), "");
+  for (const change of [{ session: { ...staff, role: "accountant" as OrgRole } }, { session: { ...staff, role: "maintenance" as OrgRole } }, { session: { ...staff, kind: "tenant" as const, role: null } }, { session: { ...staff, kind: "owner" as const, role: null } }, { canWrite: false }, { brandV3: false }, { status: "in_progress" }] as const) {
+    assert.equal(show(await loadStaffReopenOffer({ ...base, ...change }, load)), "");
   }
-  assert.equal(calls, 2, "denied controls do not read the vendor view");
-  for (const unavailable of [async () => null, async () => ({ ...done, closedByThisJob: false }), async () => { throw Error("read failed"); }]) {
-    assert.equal(show(await loadStaffReopenOffer(base, unavailable, clock)), "");
+  assert.equal(calls, 2, "denied controls do not read the staff view");
+  for (const unavailable of [async () => null, async () => ({ ...done, reopenable: false, daysLeft: 1 }), async () => { throw Error("read failed"); }]) {
+    assert.equal(show(await loadStaffReopenOffer(base, unavailable)), "");
   }
 });
 
@@ -62,8 +57,7 @@ test("RM-REOPEN: refuse empty, whitespace-only and >500 before route; route succ
   assert.deepEqual(bodies, [{ ticketId, requestId: "id-1", reason: "仍漏水" }, { ticketId, requestId: "id-1", reason: "仍漏水" }]);
 });
 
-// Presentational contracts for the two audiences. The server must supply an
-// authorized B097 reopen projection: the current gateways do not yet do so.
+// Presentational contracts for the two audiences; the scoped SQL projections are exercised in rm-reopen.integration.test.ts.
 test("RV-REOPENED (VEN-29-AC5, row 990): reason, 待約時間 and one scheduling primary; photos remain", async () => {
   const { VendorCaseView } = await import("../components/v3/vendor/vendor-case");
   const html = renderToStaticMarkup(<VendorCaseView locale="zh-TW" token={token} heading="漏水" company="安居物業"
@@ -119,4 +113,44 @@ test("RM-REOPEN maps the existing route outcomes and blocks a concurrent submit"
   assert.equal(await first, "reopened");
   assert.equal(await saver.submit(ticketId, "仍漏水"), "busy");
   assert.equal(writes, 1);
+});
+
+test("RM-REOPEN migration: exact latest B118 body preflight, private time state, three narrow readers and no history writes", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { createHash } = await import("node:crypto");
+  const prior = readFileSync("supabase/migrations/20261203130000_b118_auto_slot_agreement.sql", "utf8");
+  const sql = readFileSync("supabase/migrations/20261231090000_rm_reopen.sql", "utf8");
+  const hash = (source: string) => {
+    const fn = source.match(/CREATE OR REPLACE FUNCTION app\.b088_time_state\([\s\S]*?AS \$\$([\s\S]*?)\$\$;/);
+    assert.ok(fn);
+    return createHash("md5").update(fn[1]).digest("hex");
+  };
+  assert.match(sql, new RegExp("IS DISTINCT FROM '" + hash(prior) + "'"));
+  assert.match(sql, new RegExp(hash(prior) + " -> " + hash(sql)));
+  assert.deepEqual([...sql.matchAll(/CREATE OR REPLACE FUNCTION app\.(\w+)/g)].map(m => m[1]), ["b088_time_state"]);
+  assert.deepEqual([...sql.matchAll(/CREATE FUNCTION app\.(\w+)/g)].map(m => m[1]), [
+    "rm_reopen_staff_close", "rm_reopen_vendor_facts", "rm_reopen_tenant_pending",
+  ]);
+  assert.equal((sql.match(/SECURITY DEFINER SET search_path=pg_catalog,pg_temp/g) ?? []).length, 4);
+  assert.equal((sql.match(/FROM PUBLIC,anon,authenticated,service_role;/g) ?? []).length, 4);
+  assert.equal((sql.match(/GRANT EXECUTE ON FUNCTION app\.rm_reopen_\w+\(.*\) TO service_role;/g) ?? []).length, 3);
+  assert.doesNotMatch(sql, /\b(?:INSERT INTO|UPDATE app\.|DELETE FROM|TRUNCATE TABLE)\b/i);
+  assert.match(sql, /app\.has_role\(p_org,ARRAY\['admin','manager'\]/);
+  assert.match(sql, /app\.b105_read_job\(p_token_hash,p_env_v2\)/);
+  assert.match(sql, /app\.tenant_owns_ticket\(p_ticket\)/);
+  assert.match(sql, /a\.occurred_at>reopen_at AND a\.repair_vendor_job_id=current_job/);
+  assert.match(sql, /g\.recorded_at>reopen_at/);
+  assert.match(sql, /a\.recorded_at>reopen_at/);
+  const tenant = sql.slice(sql.indexOf("CREATE FUNCTION app.rm_reopen_tenant_pending"));
+  assert.match(tenant, /RETURNS boolean/);
+  assert.doesNotMatch(tenant, /reopen_reason|jsonb_build_object/);
+});
+
+test("VEN-29-AC5: a reopened vendor with no admitted scheduling destination sees the facts, not a dead primary", async () => {
+  const { VendorCaseView } = await import("../components/v3/vendor/vendor-case");
+  const html = renderToStaticMarkup(<VendorCaseView locale="zh-TW" token={token} heading="漏水" company="安居物業"
+    stage="open" presetDate={null} scheduledOn={null} ownerWaitVersion={null} estimates={false} report
+    reopened={{ date: "12/2", reason: "仍漏水" }} reopenCanSchedule={false} />);
+  assert.match(html, /安居物業 12\/2 重開了這一案：仍漏水/);
+  assert.doesNotMatch(html, /data-testid="b095-case-visit"|data-testid="vendor-case-report"/);
 });

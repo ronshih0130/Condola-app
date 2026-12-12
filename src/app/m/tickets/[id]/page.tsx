@@ -61,8 +61,7 @@ export default async function TicketDetailPage({
   const draftAmount = minorToInput(ticket.final_cost) || minorToInput(ticket.estimated_cost) || "0";
   // MGT-150 (TK-RELAY / TK-RELAY-MNT): brand_v3 only; the relay reader owns its own admission.
   const relay = await brandV3EnabledForOrg(session.orgId) ? await loadTicketRelay(session, ticket.id) : null;
-  const reopenOffer = relay ? await loadStaffReopenOffer({ brandV3: true, canWrite, kind: session.kind,
-    role: session.role, status: ticket.status, job: dispatch?.job ?? null }) : null;
+  const reopenOffer = relay ? await loadStaffReopenOffer({ brandV3: true, canWrite, session, ticketId: ticket.id, status: ticket.status }) : null;
   const visitRead = relay && canWrite && session.kind==="staff" && ["admin","manager"].includes(session.role??"")
     ? await loadStaffVisit(session,ticket.id).then(value=>({value,failed:false})).catch(()=>({value:null,failed:true}))
     : {value:null,failed:false};

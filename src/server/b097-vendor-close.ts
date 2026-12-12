@@ -4,7 +4,6 @@ import { svc } from "./db";
 import { FlowError } from "./errors";
 import { requireOrgScope } from "./org-guard";
 import type { Session } from "./types";
-import type { VendorDispatchView } from "./vendor-repair";
 import { hashVendorToken, vendorTokenAcceptable } from "./vendor-repair-rules";
 
 /**
@@ -125,34 +124,69 @@ export async function staffReopenRepair(session: Session, input: ReopenInput): P
 }
 
 export type StaffReopenOffer = { kind: "open"; days: number } | { kind: "expired" };
+export type StaffCloseWindow = { closedAt: string; reopenable: boolean; daysLeft: number };
+export type VendorReopenFacts = { date: string; reason: string };
 
-/** RM-REOPEN: reuse the existing B097 admitted close view for the vendor link
- * already returned to this staff member by loadVendorDispatch. This does not
- * recover or extend a bearer, query private completion history, or send it to
- * the client. If the current link is no longer admitted, there is no proven
- * close window; a staff-scoped B097 read is needed to cover that case.
- */
+export async function loadStaffCloseWindow(session: Session, ticketId: string): Promise<StaffCloseWindow | null> {
+  if (session.kind !== "staff" || (session.role !== "admin" && session.role !== "manager")) return null;
+  session = await guardEffectiveSession(session, "tickets.update");
+  requireOrgScope(session);
+  if (![ticketId, session.sessionId, session.orgId, session.liveOrgId].every(id => UUID.test(id))) return null;
+  return svc(session.userId, async client => {
+    await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [session.orgId, session.environment]);
+    return withEffectiveAuthority(client, session, "tickets.update", async () => (await client.query<{ r: StaffCloseWindow | null }>(
+      "SELECT app.rm_reopen_staff_close($1,$2,$3,$4,$5,$6) AS r",
+      [session.orgId, session.liveOrgId, session.environment, session.sessionId, brandV2Enabled(), ticketId])).rows[0]?.r ?? null);
+  }, { isolation: "repeatable read" });
+}
+
+/** RM-REOPEN: the staff window is computed in SQL from the current B097 close,
+ * independent of whether the vendor bearer is still alive. */
 export async function loadStaffReopenOffer(input: {
-  brandV3: boolean; canWrite: boolean; kind: Session["kind"]; role: Session["role"]; status: string;
-  job: Pick<VendorDispatchView, "link" | "linkOpen" | "sharing"> | null;
-}, read = loadVendorDone, clock = () => new Date()): Promise<StaffReopenOffer | null> {
-  if (!input.brandV3 || !input.canWrite || input.kind !== "staff" ||
-    (input.role !== "admin" && input.role !== "manager") || input.status !== "closed" ||
-    !input.job?.linkOpen || !input.job.sharing?.approved) return null;
+  brandV3: boolean; canWrite: boolean; session: Session; ticketId: string; status: string;
+}, read = loadStaffCloseWindow): Promise<StaffReopenOffer | null> {
+  const { session } = input;
+  if (!input.brandV3 || !input.canWrite || session.kind !== "staff" ||
+    (session.role !== "admin" && session.role !== "manager") || input.status !== "closed") return null;
   try {
-    const path = new URL(input.job.link).pathname;
-    const token = /^\/v\/([A-Za-z0-9_-]+)$/.exec(path)?.[1];
-    if (!token || !vendorTokenAcceptable(token)) return null;
-    // The B097 gateway checks vendor_job_v3 and returns NULL when off, and
-    // only a live, non-superseded completion counts.
-    const done = await read(token);
-    if (!done?.closed || !done.closedByThisJob || !done.closedAt || !done.reopenUntil) return null;
-    const closed = Date.parse(done.closedAt), until = Date.parse(done.reopenUntil), now = clock().getTime();
-    if (!Number.isFinite(closed) || !Number.isFinite(until) || !Number.isFinite(now) || until <= closed || now < closed) return null;
-    // Same exclusive instant as app.b097_reopen_open; round the remaining
-    // fraction of a 24-hour day up. No browser clock or calendar-day rounding.
-    return now < until ? { kind: "open", days: Math.ceil((until - now) / 86_400_000) } : { kind: "expired" };
+    const raw = await read(session, input.ticketId);
+    if (!raw || typeof raw.closedAt !== "string" || !STAMP.test(raw.closedAt) || !Number.isFinite(Date.parse(raw.closedAt))) return null;
+    if (raw.reopenable === true && Number.isInteger(raw.daysLeft) && raw.daysLeft >= 1 && raw.daysLeft <= 7)
+      return { kind: "open", days: raw.daysLeft };
+    if (raw.reopenable === false && raw.daysLeft === 0) return { kind: "expired" };
+    return null;
   } catch {
     return null;
+  }
+}
+
+/** The bearer selects exactly one current job. The read uses one DB snapshot
+ * for admission and facts; the caller cannot supply another ticket or org. */
+export async function loadVendorReopenFacts(token: string): Promise<VendorReopenFacts | null> {
+  if (!vendorTokenAcceptable(token)) return null;
+  const raw = await svc(null, async client => (await client.query<{ r: VendorReopenFacts | null }>(
+    "SELECT app.rm_reopen_vendor_facts($1,$2) AS r", [hashVendorToken(token), brandV2Enabled()])).rows[0]?.r ?? null,
+  { readOnly: true });
+  if (!raw) return null;
+  if (typeof raw.date !== "string" || !STAMP.test(raw.date) || !Number.isFinite(Date.parse(raw.date)) ||
+    typeof raw.reason !== "string" || !raw.reason.trim() || raw.reason.length > 500)
+    throw new Error("Malformed vendor reopen facts");
+  return { date: raw.date, reason: raw.reason };
+}
+
+/** VEN-29-AC5: this reader returns a boolean, not a completion object. */
+export async function loadTenantReopenPending(session: Session, leaseId: string, ticketId: string): Promise<boolean> {
+  if (session.kind !== "tenant" || ![session.orgId, session.liveOrgId, session.sessionId, leaseId, ticketId].every(id => UUID.test(id)))
+    return false;
+  requireOrgScope(session);
+  try {
+    return await svc(session.userId, async client => {
+      await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [session.orgId, session.environment]);
+      return (await client.query<{ r: boolean }>("SELECT app.rm_reopen_tenant_pending($1,$2,$3,$4,$5,$6,$7) AS r",
+        [session.orgId, session.liveOrgId, session.environment, session.sessionId, brandV2Enabled(), leaseId, ticketId])).rows[0]?.r === true;
+    }, { readOnly: true });
+  } catch (error) {
+    if (sqlState(error) === "42501") return false;
+    throw error;
   }
 }

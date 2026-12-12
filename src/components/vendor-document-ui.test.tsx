@@ -39,7 +39,7 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
   // Every other byte must still match the original baseline; the exact added reader short-circuits on OFF.
   for (const addition of [
     'import { loadStaffReopenOffer } from "@/server/b097-vendor-close";\nimport { TicketReopenV3 } from "@/components/v3/m/tickets/ticket-reopen";\n',
-    '  const reopenOffer = relay ? await loadStaffReopenOffer({ brandV3: true, canWrite, kind: session.kind,\n    role: session.role, status: ticket.status, job: dispatch?.job ?? null }) : null;\n',
+    '  const reopenOffer = relay ? await loadStaffReopenOffer({ brandV3: true, canWrite, session, ticketId: ticket.id, status: ticket.status }) : null;\n',
     '        {reopenOffer ? <TicketReopenV3 key={ticket.id} ticketId={ticket.id} locale={session.locale} offer={reopenOffer} /> : null}\n',
     "import { TicketVisitCard } from \"@/components/v3/m/tickets/ticket-visit\";\nimport { vendorVisitCopy } from \"@/i18n/lanes/brand-v3-vendor-visit\";\nimport { loadStaffVisit } from \"@/server/b095-vendor-visit\";\n",
     "  const visitRead = relay && canWrite && session.kind===\"staff\" && [\"admin\",\"manager\"].includes(session.role??\"\")\n    ? await loadStaffVisit(session,ticket.id).then(value=>({value,failed:false})).catch(()=>({value:null,failed:true}))\n    : {value:null,failed:false};\n  const visit=visitRead.value;\n",

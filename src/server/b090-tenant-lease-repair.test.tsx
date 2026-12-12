@@ -130,6 +130,36 @@ test("G-ERR: a failing reader or an unknown status gives the error state, never 
   });
 });
 
+test("VEN-29-AC5: own reopened working ticket reads boolean and allows answering a new proposal without exposing the reason", async () => {
+  const pending = { ...deps({ detail: detail(ID.open, "in_progress") }),
+    reopenPending: async (_s: Session, leaseId: string, id: string) => {
+      assert.equal(leaseId, "lease"); assert.equal(id, ID.open); return true;
+    },
+    visitFlag: async () => true,
+    visits: async () => [{ticketId: ID.open, choice: "home" as const, slots: ["weekend" as const], currentSlots: ["weekend" as const],
+      chosenAt: null, state: "question" as const, appointmentId: ID.closed, start: "2026-12-12T00:00:00Z", end: null, timezone: "Asia/Taipei"}],
+  };
+  const result = await tenantRepairView(session, "lease", ID.open, pending);
+  assert.ok(result.state === "progress");
+  assert.equal(result.repair.reopened, true);
+  assert.equal(result.repair.stage, "working");
+  assert.equal(result.repair.visit?.state, "question");
+  assert.equal(result.repair.visit?.appointmentId, ID.closed);
+  assert.equal(result.repair.steps.find(step => step.id === "done")?.state, "todo");
+  assert.doesNotMatch(JSON.stringify(result), /reopenReason|reopen_reason|reopenedAt/);
+  const rendered = renderToStaticMarkup(<TenantRepairProgressV3 repair={result.repair} locale="zh-TW" calendar="gregorian"
+    company="安居物業" notices={null} category={{label:"",value:""}} cancel={null} thread={null}
+    controls={{sheet:null,requestId:ID.open,respond:async()=>{},withdraw:async()=>{}}} />);
+  assert.match(rendered,/安居物業重開了這一案，會再安排處理。/);
+  assert.match(rendered,/師傅想 .* 到，可以嗎？/);
+  assert.match(rendered,/data-testid="tenant-visit-yes"/);
+  const rescheduled = await tenantRepairView(session, "lease", ID.open, { ...pending, reopenPending: async () => false,
+    visits: async () => (await pending.visits()).map(v => ({ ...v, state: "agreed" as const })) });
+  assert.ok(rescheduled.state === "progress");
+  assert.equal(rescheduled.repair.reopened, undefined);
+  assert.equal(rescheduled.repair.visit?.state, "none");
+});
+
 test("TEN-56-AC4 (PR-042): the progress lead says whose turn / what is next, per stage (verbatim zh-TW)", () => {
   const lead = (status: string) => repairLead(repairStage(status)!, "zh-TW", "安居物業");
   assert.equal(lead("open"), "已回報，等安居物業派師傅。");

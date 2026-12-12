@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231090000_rm_reopen.sql": {
+    addOnly: false,
+    reason: "RM-REOPEN / MGT-146-AC3/4/5 and VEN-29-AC2/5: MD5-pinned replacement of private app.b088_time_state to ignore visits before the latest reopen; three narrowly scoped service-only SECURITY DEFINER readers with pinned search_path for staff close window, current vendor reopen facts and tenant pending-reschedule boolean. No table, data, existing ACL, flag or outbound change.",
+  },
   "supabase/migrations/20261226090000_mgt169_reject_v2.sql": {
     addOnly: false,
     reason: "MGT-169 / TEN-53-AC7, CoS 2026-12-09: narrow authenticated quiet-rejection result emitter (existing source metadata, same transaction/actor/org/lease requirement) and B-037 discovery/claim exclude the in-app-only marker. No table, data, flag activation or outbound change; current non-quiet gateway untouched.",

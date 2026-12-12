@@ -56,8 +56,9 @@ export type VendorCaseViewProps = {
   /** B-119 B4: company-recorded acceptance, only shown during an active accepted case. */
   proxy?: VendorCase["proxy"];
   /** RV-REOPENED: only an admitted, current B097 reopen awaiting a new visit.
-   * The existing vendor-case gateway does not yet supply this projection. */
+   * From the scoped current-job reopen reader. */
   reopened?: { date: string; reason: string };
+  reopenCanSchedule?: boolean;
 };
 
 type Pending = "accepted" | "declined" | null;
@@ -160,7 +161,7 @@ export function VendorCaseView(props: VendorCaseViewProps) {
         {visit.proposalReason?<div><dt>{visitCopy.reason}</dt><dd>{visit.proposalReason}</dd></div>:null}</dl>:null}
       {visit?.state==="waiting"&&visit.priorStart?<dl><div><dt>{visitCopy.sentTime}</dt><dd><s>{visitDisplay(visit.priorStart,visit.timezone)}</s></dd></div></dl>:null}
       {visit?.state === "agreed" && when ? <dl><div><dt>{visitCopy.arrival}</dt><dd>{when}</dd></div></dl> : null}
-      {reopened || visitPick ? <a className="v-token-primary v-case-block" href={`${path}/time`} data-testid="b095-case-visit">{reopened ? vendorCloseCopy(props.locale).timeTitle : visitCopy.title}</a> : null}
+      {(reopened && props.reopenCanSchedule !== false) || visitPick ? <a className="v-token-primary v-case-block" href={`${path}/time`} data-testid="b095-case-visit">{reopened ? vendorCloseCopy(props.locale).timeTitle : visitCopy.title}</a> : null}
       {visitBefore ? <a className="v-token-primary v-case-block" href={`${path}/photos?phase=before`} data-testid="b095-case-before">{visitCopy.beforePhoto}</a> : null}
       {/* RV-RELAY-WAIT: while the company holds the case the vendor has no solid primary. */}
       {!reopened && props.stage === "open" && props.report && !noPrimary && !props.visitUnavailable && (!visit || visit.state === "agreed") ? <a className="v-token-primary v-case-block" href={`${path}/done`}
