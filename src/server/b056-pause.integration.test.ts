@@ -195,9 +195,11 @@ type Entry = { cls: Cls; active: number; guarded: number; fp: string };
 // S4a Spec-Change: S4-DESIGN-r3 / S4A-AMENDMENTS; body md5 a63cb3b96118eb38c4b64bd3a21de396; context/ACL unchanged.
 const CLASSIFIED: Record<string, Entry> = {
   // B-120 recipient snapshot/preference reads; effective permission and pause come from b120_staff.
-  "app.b120_recipient_current(p_org uuid, p_recipient uuid, p_env_v2 boolean, p_outbound boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "168cd3f345517ffbbfad408e5a84ae53" }, // Spec-Change: B-119 B4 (MGT-152-AC4) vendor_acceptance_recorded; J7 step 5 (OWN-29, MGT-26) report_version_recorded Spec-Change: B120-F1 (CoS ruling A, 2026-12-10) late-claimed vendor dispatch_assigned in-app branch; prior fp ee80045d9d00afff96fe64a5ed977f23.
+  // Spec-Change: CoS 2026-12-11 RM-REOPEN bell
+  "app.b120_recipient_current(p_org uuid, p_recipient uuid, p_env_v2 boolean, p_outbound boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "1fa4f6ac405ac6faf877e09f46ee8441" }, // Prior B120-F1 fingerprint: 168cd3f345517ffbbfad408e5a84ae53.
   // B-120 recipient snapshot/preference reads; effective permission and pause come from b120_staff.
-  "app.b120_emit(p_org uuid, p_source text, p_id uuid, p_env_v2 boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "a4ddf9e5d786ed539d889ade6b72d348" }, // Spec-Change: B-119 B4 (MGT-152-AC4) b119_vendor_acceptance_events source; J7 step 5 (OWN-29, MGT-26) owner report sources
+  // Spec-Change: CoS 2026-12-11 RM-REOPEN bell
+  "app.b120_emit(p_org uuid, p_source text, p_id uuid, p_env_v2 boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "c99fd2f7a433e180a65878f72d83fded" }, // Prior J7 fingerprint: a4ddf9e5d786ed539d889ade6b72d348.
   // B-120: current custom-role permission + B-059 scope; pause checked for every candidate.
   "app.b120_staff(p_org uuid, p_permission text, p_ticket uuid)": { cls: "predicate", active: 1, guarded: 1, fp: "6ab63ac6128996838e83aa4ec2601fc7" },
   // predicate: every test that authorises the ACTING user carries the pause predicate

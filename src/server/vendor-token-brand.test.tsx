@@ -95,6 +95,13 @@ function page(text: string, scenario: Scenario) {
     "@/server/b095-vendor-visit": { loadVendorVisit: async (value:string) => {
       assert.equal(value,token); return null;
     } },
+    // These parity fixtures have no reopened case. An unexpected phone read still fails its call assertions.
+    "@/server/b097-vendor-close": { loadVendorReopenFacts: async (value: string) => {
+      assert.equal(value, token); calls.push("reopen-facts"); return null;
+    } },
+    "@/server/b098-vendor-phone": { vendorTenantPhone: async (value: string) => {
+      assert.equal(value, token); calls.push("reopen-phone"); return null;
+    } },
     // B-066: the estimate props from the same case read; these scenarios add none.
     "@/server/b066-estimate-versions": { b066CaseProps: () => ({}) },
     // PLT-52-AC9: the relay read; these scenarios draw none.

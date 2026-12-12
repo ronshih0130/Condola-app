@@ -16,7 +16,7 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 const added = {
   "supabase/migrations/20261231090000_rm_reopen.sql": {
     addOnly: false,
-    reason: "RM-REOPEN / MGT-146-AC3/4/5 and VEN-29-AC2/5: MD5-pinned replacement of private app.b088_time_state to ignore visits before the latest reopen; three narrowly scoped service-only SECURITY DEFINER readers with pinned search_path for staff close window, current vendor reopen facts and tenant pending-reschedule boolean. No table, data, existing ACL, flag or outbound change.",
+    reason: "RM-REOPEN / MGT-146-AC3/4/5, VEN-29-AC2/5 and PLT-55-AC5 (CoS 2026-12-11): MD5-pinned scheduling reset and B097 reopen emitter; extend pinned B120/center CHECKs and add a nullable org/ticket-scoped reopen job snapshot. MD5-pinned B120/F1 and B064 branches admit, authorize and render vendor_case_reopened through the existing center and delivery paths. The original source hook is untouched for B-062. Keeps the three scoped service-only reopen readers and existing function ACLs. No backfill, flag activation or new outbound sender.",
   },
   "supabase/migrations/20261229090000_b120_f1_bell_center.sql": {
     addOnly: false,

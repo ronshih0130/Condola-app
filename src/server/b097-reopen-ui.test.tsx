@@ -115,11 +115,13 @@ test("RM-REOPEN maps the existing route outcomes and blocks a concurrent submit"
   assert.equal(writes, 1);
 });
 
+// Spec-Change: CoS 2026-12-11 RM-REOPEN bell
 test("RM-REOPEN migration: exact latest B118 body preflight, private time state, three narrow readers and no history writes", async () => {
   const { readFileSync } = await import("node:fs");
   const { createHash } = await import("node:crypto");
   const prior = readFileSync("supabase/migrations/20261203130000_b118_auto_slot_agreement.sql", "utf8");
-  const sql = readFileSync("supabase/migrations/20261231090000_rm_reopen.sql", "utf8");
+  const migration = readFileSync("supabase/migrations/20261231090000_rm_reopen.sql", "utf8");
+  const sql = migration.slice(0, migration.indexOf("-- Compare the live CHECKs"));
   const hash = (source: string) => {
     const fn = source.match(/CREATE OR REPLACE FUNCTION app\.b088_time_state\([\s\S]*?AS \$\$([\s\S]*?)\$\$;/);
     assert.ok(fn);
@@ -144,6 +146,29 @@ test("RM-REOPEN migration: exact latest B118 body preflight, private time state,
   const tenant = sql.slice(sql.indexOf("CREATE FUNCTION app.rm_reopen_tenant_pending"));
   assert.match(tenant, /RETURNS boolean/);
   assert.doesNotMatch(tenant, /reopen_reason|jsonb_build_object/);
+});
+
+test("RM-REOPEN bell migration pins each source body and leaves the shared source hook to B-062", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { createHash } = await import("node:crypto");
+  const read = (file: string) => readFileSync(`supabase/migrations/${file}`, "utf8");
+  const sql = read("20261231090000_rm_reopen.sql");
+  const functions = [...sql.matchAll(/^CREATE OR REPLACE FUNCTION app\.(\w+)\([\s\S]*?AS \$\$([\s\S]*?)\$\$;/gm)];
+  assert.equal(functions.length, 9);
+  const md5 = (s: string) => createHash("md5").update(s).digest("hex");
+  for (const [, name, body] of functions) {
+    const origin = sql.match(new RegExp(`^--   app\\.${name}: (.+\\.sql):(\\d+)$`, "m"));
+    assert.ok(origin, name);
+    if (["b120_bell_emit", "b120_recipient_current"].includes(name)) assert.equal(origin[1], "20261229090000_b120_f1_bell_center.sql");
+    const prior = read(origin[1]).split("\n").slice(Number(origin[2]) - 1).join("\n");
+    const source = prior.match(new RegExp(`^CREATE (?:OR REPLACE )?FUNCTION app\\.${name}\\([\\s\\S]*?AS \\$\\$([\\s\\S]*?)\\$\\$;`));
+    assert.ok(source, name);
+    assert.match(sql, new RegExp(`IS DISTINCT FROM '${md5(source[1])}'`));
+    assert.ok(sql.includes(`${md5(source[1])} -> ${md5(body)}.`), name);
+  }
+  assert.doesNotMatch(sql, /(?:CREATE|ALTER|DROP)[^;\n]*app\.b120_source_hook\(/);
+  assert.equal((sql.match(/SECURITY DEFINER SET search_path=pg_catalog,pg_temp/g) ?? []).length, 12);
+  assert.doesNotMatch(sql, /GRANT EXECUTE ON FUNCTION app\.rm_reopen_bell_vars/);
 });
 
 test("VEN-29-AC5: a reopened vendor with no admitted scheduling destination sees the facts, not a dead primary", async () => {
