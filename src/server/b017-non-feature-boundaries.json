@@ -368,8 +368,8 @@
     "sha256": "48db42f97bc07efaa169b860c502fccfd20f8165850e5c764179ca6c3c9f3a8b"
   },
   "src/server/payment-center-events.ts#beginPaymentCenter": {
-    "reason": "Internal: authority/lock helper only; all request callers must guard first and remain scanned through this body. Re-reviewed 2026-12-09 (center owner-direct fix): the owner branch admits only an owner-persona confirm that passes app.b010_authorize_owner_payment_confirm for the exact lease (collecting owner contact); staff branch unchanged",
-    "sha256": "9df850a9a0e9fea0b852b94eefbc323d0cc5e9c5e5b36032303d99aeb661daa2"
+    "reason": "Internal: authority/lock helper only; all request callers must guard first and remain scanned through this body. Re-reviewed 2026-12-09 (center owner-direct fix): OWN-38-AC9: the owner branch admits only an owner-persona confirm or reject passing app.b010_authorize_owner_payment_confirm for the exact lease (collecting owner contact); staff branch and restoration unchanged",
+    "sha256": "b51d3fe3df05de553ea0bc62df214e4ca23bccb667b59490413b2cbeb0a726eb"
   },
   "src/server/payment-result-events.ts#lockPaymentResultContext": {
     "reason": "Internal: authority/lock helper only; all request callers must guard first and remain scanned through this body",
@@ -864,5 +864,17 @@
   "src/server/mgt176-payee.ts#m176Enabled": {
     "reason": "Feature-flag admission metadata only (strict mgt176_payee_s1 org and global expiry checks); no business data, each caller then invokes the guarded MGT-176 gateway which rechecks session, org/environment, role and scope.",
     "sha256": "4c21a3667e5d353972ac04e98d6f87655b7b76ae3008ddb72a4e02ad234af30a"
+  },
+  "src/server/b062-owner-payment-context.ts#ownerPaymentsEnabled": {
+    "reason": "Feature-flag admission metadata only (OWN-38 item and dependency flags); no business data; every command independently checks owner persona and database admission.",
+    "sha256": "68c6a67b48986395d3d436c85e081fbce36b7ed6a9778aa30423d5c7707cd765"
+  },
+  "src/server/b062-owner-payment-context.ts#pendingReportsOn": {
+    "reason": "Internal: read-only exact-collector SQL gateway; request callers guard first and remain scanned through this body.",
+    "sha256": "c1367bf9d1156550646fa6d8e2a0f057e884dc9029c1cbdc979edbc2d14600ca"
+  },
+  "src/server/b062-owner-payment-context.ts#lockOwnerDecision": {
+    "reason": "Internal: authenticated exact-collector transaction authorization helper only; request callers guard first and remain scanned through this body.",
+    "sha256": "5f485b5590f0ddae25dd2ce233550221fb10da2d1aad68e8542b0069a83911db"
   }
 }

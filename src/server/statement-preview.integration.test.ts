@@ -63,8 +63,9 @@ test("legacy issuance subtracts recorded owner payouts and satisfies the closing
     await setFlag("billing_previews", true);
     const preview = await statementPreview(staff, owner.owner, month);
     assert.ok(preview);
-    assert.equal(preview.payouts, amountMinor);
-    assert.equal(preview.closing, preview.opening + preview.rent + preview.other - preview.fee - preview.expenseTotal - amountMinor);
+    // Spec-Change: CALC-1 (CoS 2026-12-10, Design reading CALC-1) — same money expectation, exact bigint representation.
+    assert.equal(preview.payouts, BigInt(amountMinor));
+    assert.equal(preview.closing, (BigInt(preview.opening) + BigInt(preview.rent) + BigInt(preview.other) - BigInt(preview.fee) - BigInt(preview.expenseTotal) - BigInt(amountMinor)).toString());
   } finally {
     try { await clone.cleanup(); } finally { process.env.DATABASE_URL = originalUrl; }
   }
@@ -83,18 +84,20 @@ test("preview is read-only, stale sources block issue and identical sources issu
     assert.deepEqual((await query(`SELECT (SELECT count(*) FROM owner_statements)::int AS statements,(SELECT count(*) FROM owner_statement_lines)::int AS lines,(SELECT count(*) FROM audit_log)::int AS audit`)).rows,before.rows);
     const preview = await statementPreview(manager,owner.owner,month);
     assert.ok(preview);
-    assert.equal(preview.expenseTotal,1234);
-    assert.equal(preview.closing,preview.opening+preview.rent+preview.other-preview.fee-preview.expenseTotal);
+    // Spec-Change: CALC-1 (CoS 2026-12-10, Design reading CALC-1) — same money expectation, exact bigint representation.
+    assert.equal(preview.expenseTotal,BigInt(1234));
+    assert.equal(preview.closing,(BigInt(preview.opening)+BigInt(preview.rent)+BigInt(preview.other)-BigInt(preview.fee)-BigInt(preview.expenseTotal)).toString());
     assert.deepEqual((await query(`SELECT (SELECT count(*) FROM owner_statements)::int AS statements,(SELECT count(*) FROM owner_statement_lines)::int AS lines,(SELECT count(*) FROM audit_log)::int AS audit`)).rows,before.rows);
     await assert.rejects(() => generateStatement(manager,{ownerContactId:owner.owner,month,previewFingerprint:preview.fingerprint}), (e:unknown) => e instanceof FlowError && e.key === "errors.forbidden");
     await query(`UPDATE expenses SET amount_minor=4321 WHERE id=$1`,[expense]);
     await assert.rejects(() => generateStatement(admin,{ownerContactId:owner.owner,month,previewFingerprint:preview.fingerprint}), (e:unknown) => e instanceof FlowError && e.key === "errors.statementPreviewChanged");
     assert.equal((await query(`SELECT count(*)::int AS n FROM owner_statements WHERE owner_contact_id=$1 AND period_start='2099-06-01'`,[owner.owner])).rows[0].n,0);
     const fresh = await statementPreview(admin,owner.owner,month); assert.ok(fresh);
-    assert.equal(fresh.expenseTotal,4321); assert.notEqual(fresh.fingerprint,preview.fingerprint);
+    // Spec-Change: CALC-1 (CoS 2026-12-10, Design reading CALC-1) — same money expectation, exact bigint representation.
+    assert.equal(fresh.expenseTotal,BigInt(4321)); assert.notEqual(fresh.fingerprint,preview.fingerprint);
     const result = await generateStatement(admin,{ownerContactId:owner.owner,month,previewFingerprint:fresh.fingerprint});
     const stored = (await query(`SELECT opening_balance_minor::text AS opening,rent_received_minor::text AS rent,other_income_minor::text AS other,management_fee_minor::text AS fee,expenses_minor::text AS expenses,closing_balance_minor::text AS closing FROM owner_statements WHERE id=$1`,[result.statementId])).rows[0];
-    assert.deepEqual(Object.fromEntries(Object.entries(stored).map(([k,v]) => [k,Number(v)])),{opening:fresh.opening,rent:fresh.rent,other:fresh.other,fee:fresh.fee,expenses:fresh.expenseTotal,closing:fresh.closing});
+    assert.deepEqual(stored,{opening:fresh.opening,rent:String(fresh.rent),other:String(fresh.other),fee:String(fresh.fee),expenses:String(fresh.expenseTotal),closing:fresh.closing});
     const replay = await generateStatement(admin,{ownerContactId:owner.owner,month,previewFingerprint:fresh.fingerprint});
     assert.equal(replay.statementId,result.statementId);
     assert.deepEqual((await query(`SELECT opening_balance_minor::text AS opening,rent_received_minor::text AS rent,other_income_minor::text AS other,management_fee_minor::text AS fee,expenses_minor::text AS expenses,closing_balance_minor::text AS closing FROM owner_statements WHERE id=$1`,[result.statementId])).rows[0],stored);
@@ -104,7 +107,7 @@ test("preview is read-only, stale sources block issue and identical sources issu
   }
 });
 
-test("open-ticket expenses retain legacy OFF totals and are excluded from ON preview and issuance", async () => {
+test("open-ticket expenses are eligible with billing_previews OFF and ON", async () => {
   const owner=(await query<{owner:string;property:string}>(`SELECT po.owner_contact_id::text AS owner,po.property_id::text AS property FROM property_owners po JOIN properties p ON p.id=po.property_id WHERE po.org_id=$1 AND p.currency='TWD' ORDER BY p.name LIMIT 1`,[ORG_ID])).rows[0];
   try {
     await query(`UPDATE platform_settings SET value='{"enabled":false,"allowed_org_ids":[]}'::jsonb WHERE key='billing_previews'`);
@@ -120,12 +123,15 @@ test("open-ticket expenses retain legacy OFF totals and are excluded from ON pre
     await query(`UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key='billing_previews'`,[ORG_ID]);
     await query(`UPDATE organizations SET feature_flags=feature_flags || '{"billing_previews":true}'::jsonb WHERE id=$1`,[ORG_ID]);
     const preview=await statementPreview(admin,owner.owner,"2100-01");assert.ok(preview);
-    assert.equal(preview.expenseTotal,0);
-    assert.equal(preview.expenses.some(expense=>expense.ticket_id===ticket),false);
+    // Spec-Change: CALC-1 (CoS 2026-12-10, Design reading CALC-RPR) — approved owner-billed expense qualifies on an open ticket.
+    assert.equal(preview.expenseTotal,BigInt(1234));
+    // Spec-Change: CALC-1 (CoS 2026-12-10, Design reading CALC-RPR) — approved owner-billed expense qualifies on an open ticket.
+    assert.equal(preview.expenses.some(expense=>expense.ticket_id===ticket),true);
     const issued=await generateStatement(admin,{ownerContactId:owner.owner,month:"2100-01",previewFingerprint:preview.fingerprint});
     const stored=(await query<{amount:string;closing:string}>(`SELECT expenses_minor::text AS amount,closing_balance_minor::text AS closing FROM owner_statements WHERE id=$1`,[issued.statementId])).rows[0];
-    assert.equal(stored.amount,'0');
-    assert.equal(Number(stored.closing),preview.closing);
+    // Spec-Change: CALC-1 (CoS 2026-12-10, Design reading CALC-RPR) — approved owner-billed expense qualifies on an open ticket.
+    assert.equal(stored.amount,'1234');
+    assert.equal(stored.closing,preview.closing);
   } finally {
     await query(`UPDATE platform_settings SET value='{"enabled":false,"allowed_org_ids":[]}'::jsonb WHERE key='billing_previews'`);
     await query(`UPDATE organizations SET feature_flags=feature_flags || '{"billing_previews":false}'::jsonb WHERE id=$1`,[ORG_ID]);
@@ -171,7 +177,8 @@ test("concurrent expense insert, update and void are ordered after the issuance 
         if (change === "void") await writer.query(`UPDATE expenses SET status='void' WHERE id=$1`,[expense]);
         const issued=await generateStatement(admin,{ownerContactId:owner.owner,month,previewFingerprint:preview.fingerprint});
         const stored=(await query<{amount:string}>(`SELECT expenses_minor::text AS amount FROM owner_statements WHERE id=$1`,[issued.statementId])).rows[0];
-        assert.equal(Number(stored.amount),preview.expenseTotal);
+        // Spec-Change: CALC-1 (CoS 2026-12-10, Design reading CALC-1) — same money expectation, exact bigint representation.
+        assert.equal(BigInt(stored.amount),preview.expenseTotal);
         await writer.query("COMMIT");
         const later=await statementPreview(admin,owner.owner,month); assert.ok(later);
         assert.notEqual(later.fingerprint,preview.fingerprint);
@@ -197,11 +204,15 @@ test("confirmed allocations expose deposit exclusion, residual and recorded line
     const result=await statementPreview(admin,payment.owner,payment.month); assert.ok(result);
     const source=result.payments.find((p)=>p.id===payment.id); assert.ok(source);
     const allocation=source.allocations.find((a)=>a.id===payment.allocation); assert.ok(allocation);
-    assert.equal(allocation.attributed.deposit,500000);
-    assert.equal(source.unallocated,500000);
-    assert.equal(allocation.residual,0);
+    // Spec-Change: CALC-1 (CoS 2026-12-10, Design reading CALC-1) — same money expectation, exact bigint representation.
+    assert.equal(allocation.attributed.deposit,BigInt(500000));
+    // Spec-Change: CALC-1 (CoS 2026-12-10, Design reading CALC-1) — same money expectation, exact bigint representation.
+    assert.equal(source.unallocated,BigInt(500000));
+    // Spec-Change: CALC-1 (CoS 2026-12-10, Design reading CALC-1) — same money expectation, exact bigint representation.
+    assert.equal(allocation.residual,BigInt(0));
     assert.equal(allocation.lines.find((l)=>l.id===line)?.service_period,"[2026-10-01,2026-11-01)");
-    assert.equal(result.rent,result.propertyAmounts.reduce((sum,p)=>sum+p.rent,0));
+    // Spec-Change: CALC-1 (CoS 2026-12-10, Design reading CALC-1) — same money expectation, exact bigint representation.
+    assert.equal(result.rent,result.propertyAmounts.reduce((sum,p)=>sum+p.rent,BigInt(0)));
   } finally {
     await query(`UPDATE payment_allocations SET amount_minor=$2 WHERE id=$1`,[payment.allocation,payment.allocated]);
     await query(`UPDATE payments SET amount_minor=$2 WHERE id=$1`,[payment.id,payment.amount]);
@@ -221,14 +232,17 @@ test("confirmed rent, owner isolation, fee and prior issued balance match the ge
     await query(`UPDATE payments SET paid_on='2099-04-15' WHERE id=$1`,[row.id]);
     const preview=await statementPreview(admin,row.owner,"2099-04"); assert.ok(preview);
     const otherPreview=await statementPreview(admin,other.owner,"2099-04"); assert.ok(otherPreview);
-    assert.equal(preview.rent,1000000);
-    assert.equal(preview.fee,80000);
+    // Spec-Change: CALC-1 (CoS 2026-12-10, Design reading CALC-1) — same money expectation, exact bigint representation.
+    assert.equal(preview.rent,BigInt(1000000));
+    // Spec-Change: CALC-1 (CoS 2026-12-10, Design reading CALC-1) — same money expectation, exact bigint representation.
+    assert.equal(preview.fee,BigInt(80000));
     assert.ok(preview.previous);
-    assert.equal(preview.opening,Number(preview.previous.closing_balance_minor));
+    assert.equal(preview.opening,preview.previous.closing_balance_minor);
     assert.equal(otherPreview.payments.some((p)=>p.id===row.id),false);
     const issued=await generateStatement(admin,{ownerContactId:row.owner,month:"2099-04",previewFingerprint:preview.fingerprint});
     const stored=(await query<{rent:string;fee:string;opening:string;closing:string}>(`SELECT rent_received_minor::text AS rent,management_fee_minor::text AS fee,opening_balance_minor::text AS opening,closing_balance_minor::text AS closing FROM owner_statements WHERE id=$1`,[issued.statementId])).rows[0];
-    assert.deepEqual([Number(stored.rent),Number(stored.fee),Number(stored.opening),Number(stored.closing)],[preview.rent,preview.fee,preview.opening,preview.closing]);
+    // Spec-Change: CALC-1 (CoS 2026-12-10, Design reading CALC-1) — same money expectation, exact bigint representation.
+    assert.deepEqual([BigInt(stored.rent),BigInt(stored.fee),stored.opening,stored.closing],[preview.rent,preview.fee,preview.opening,preview.closing]);
   } finally {
     await query(`UPDATE payments SET paid_on=$2::date WHERE id=$1`,[row.id,row.paid_on]);
     await query(`UPDATE platform_settings SET value='{"enabled":false,"allowed_org_ids":[]}'::jsonb WHERE key='billing_previews'`);

@@ -10,7 +10,7 @@ import { ErrorBanner, PageHeader } from "@/components/ui";
 import { actionAddExpense } from "@/server/auth-actions";
 import { actionStatement } from "@/server/actions";
 import { brandV2EnabledForOrg } from "@/server/brand-v2";
-import { moneyLabel, ownerSettlement, signedMoney, statementPeriodNet } from "@/server/format";
+import { moneyLabel, ownerSettlementBig, signedMoney, statementPeriodNetBig } from "@/server/statement-format";
 import { taipeiToday } from "@/server/money";
 import { can, rolesFor } from "@/server/perms";
 import { listOwners, listProperties, listStatements, statementRoster } from "@/server/queries";
@@ -119,19 +119,19 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
             <tbody>
               {roster.map((row) => {
                 const figures = row.generated
-                  ? ownerSettlement({
-                      opening: Number(row.opening),
-                      rent: Number(row.rent),
-                      other: Number(row.other),
-                      fee: Number(row.fee),
-                      expenses: Number(row.expenses),
-                      payouts: Number(row.payouts),
-                      closing: Number(row.closing),
+                  ? ownerSettlementBig({
+                      opening: row.opening ?? "0",
+                      rent: row.rent ?? "0",
+                      other: row.other ?? "0",
+                      fee: row.fee ?? "0",
+                      expenses: row.expenses ?? "0",
+                      payouts: row.payouts ?? "0",
+                      closing: row.closing ?? "0",
                     })
                   : null;
-                const label = (minor: number) => moneyLabel(minor, row.currency, session.locale);
-                const signed = (minor: number) => signedMoney(minor, row.currency, session.locale, v2);
-                const periodNet = figures ? statementPeriodNet(figures) : 0;
+                const label = (minor: bigint) => moneyLabel(minor, row.currency, session.locale);
+                const signed = (minor: bigint) => signedMoney(minor, row.currency, session.locale, v2);
+                const periodNet = figures ? statementPeriodNetBig(figures) : BigInt(0);
                 const period = row.period_start.slice(0, 7);
                 return (
                   <tr key={`${row.owner_id}-${period}`}>
