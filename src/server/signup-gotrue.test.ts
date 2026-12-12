@@ -300,7 +300,8 @@ test("password reset asks GoTrue for a link and sends it through the mail module
     const mailed = JSON.parse(calls[1].body) as { from: string; to: string[]; subject: string; text: string };
     assert.equal(mailed.from, "\"租多啦 Condola\" <noreply@send.condola.app>");
     assert.deepEqual(mailed.to, ["user+tag@example.com"]);
-    assert.equal(mailed.subject, "重設您的租多啦密碼");
+    // Spec-Change: r16 tone (Ron 11/23; CoS 12/09)
+    assert.equal(mailed.subject, "重設你的租多啦密碼");
     assert.match(mailed.text, /https:\/\/staging\.condola\.app\/reset\?token_hash=hashed-token&type=recovery/);
     assert.equal(mailed.text.includes("收款"), false);
     assert.equal(calls[2].url.includes("/auth/v1/recover"), false);
@@ -400,7 +401,8 @@ test("signup confirmation asks GoTrue for a link and sends it through the Cloudf
     assert.deepEqual(sent[0].from, CLOUDFLARE_FROM);
     assert.equal(sent[0].to, "owner@example.com");
     assert.equal(sent[0].replyTo, SERVICE_EMAIL);
-    assert.equal(sent[0].subject, "請確認您的租多啦 Condola 帳號");
+    // Spec-Change: r16 tone (Ron 11/23; CoS 12/09)
+    assert.equal(sent[0].subject, "請確認你的租多啦 Condola 帳號");
     assert.match(sent[0].text, /https:\/\/app\.condola\.app\/signup\/confirm\?token_hash=hashed-signup&type=signup/);
   } finally {
     global.fetch = saved.fetch;
