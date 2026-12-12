@@ -17,7 +17,7 @@ type Allocation = {
   prior_minor: string; history_hash: string | null; lines: Charge[];
 };
 type Charge = { id: string; version: string; charge_type: string; amount_minor: string; description: string; service_period: string | null; quantity: string; unit_amount_minor: string };
-type Expense = { id: string; version: string; amount_minor: string; description: string | null; category: string; property_id: string; status: string; incurred_on: string; ticket_id: string | null };
+type Expense = { id: string; version: string; amount_minor: string; description: string | null; category: string; property_id: string; status: string; incurred_on: string; ticket_id: string | null; utility_run_id: string | null };
 type Rule = { id: string; agreement_id: string; agreement_version: string; version: string; kind: string; hybrid_mode: string | null; percent_bp: number | null; fixed_amount_minor: string | null; minimum_minor: string | null; name: string };
 export type StatementCalculation = {
   orgId: string; ownerContactId: string; start: string; end: string; currency: string;
@@ -145,7 +145,7 @@ export async function calculateStatement(client: Client, orgId: string, ownerCon
   const rent = propertyAmounts.reduce((s,p) => s+p.rent,zero), directRent = propertyAmounts.reduce((s,p)=>s+p.directRent,zero), other = propertyAmounts.reduce((s,p) => s+p.utility+p.other,zero);
   const sources = await many<Expense>(client, `
     SELECT id::text,xmin::text AS version,amount_minor::text,description,category,
-           property_id::text,status::text,incurred_on::text,ticket_id::text
+           property_id::text,status::text,incurred_on::text,ticket_id::text,utility_run_id::text
       FROM expenses WHERE org_id=$1 AND property_id=ANY($2::uuid[]) AND ${STATEMENT_EXPENSE_SQL}
        AND incurred_on BETWEEN $3 AND $4 AND currency=$5`, [orgId,propertyIds,bounds.start,bounds.end,currency]);
   const rule = await maybe<Rule>(client, `SELECT fr.id::text,ma.id::text AS agreement_id,ma.xmin::text AS agreement_version,fr.xmin::text AS version,fr.kind::text,fr.hybrid_mode::text,fr.percent_bp,fr.fixed_amount_minor::text,fr.minimum_minor::text,fr.name FROM management_agreements ma JOIN fee_rules fr ON fr.org_id=$1 AND fr.id=ma.fee_rule_id WHERE ma.org_id=$1 AND ma.owner_contact_id=$2 AND (ma.property_id IS NULL OR ma.property_id=ANY($3::uuid[])) AND ma.effective_from <= $4 AND (ma.effective_to IS NULL OR ma.effective_to > $4) ORDER BY ma.property_id NULLS LAST LIMIT 1`, [orgId,ownerContactId,propertyIds,bounds.end]);

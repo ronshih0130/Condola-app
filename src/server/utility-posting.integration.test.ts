@@ -1510,9 +1510,9 @@ test("公共用電 and 電費（帳單差額） are separate owner lines, includ
     assert.equal(detail?.lines.find((line) => line.room_id === roomA)?.bearer, "owner");
     assert.equal(detail?.lines.find((line) => line.room_id === roomA)?.amount, "50000");
     await confirmUtilityRun(admin, prepared.runId);
-    const expenses = await query<{ description: string; amount: string }>(
-      `SELECT description, amount_minor::text AS amount
-         FROM expenses WHERE property_id = $1 AND status <> 'void'`,
+    const expenses = await query<{ id: string; description: string; amount: string }>(
+      `SELECT id::text, description, amount_minor::text AS amount
+         FROM expenses WHERE property_id = $1 AND status <> 'void' ORDER BY incurred_on, id`,
       [created.propertyId],
     );
     const expenseByDescription = Object.fromEntries(expenses.rows.map((row) => [row.description, row.amount]));
@@ -1532,16 +1532,24 @@ test("公共用電 and 電費（帳單差額） are separate owner lines, includ
     );
     const lineByDescription = Object.fromEntries(lines.rows.map((row) => [row.description, row.amount]));
     assert.equal(lines.rows.length, 3);
-    // Spec-Change: CALC-S1 (d). Keep the signed gap in full. It cannot fund either positive expense.
-    assert.equal(lineByDescription[PUBLIC_ELECTRICITY_DESCRIPTION], "0");
-    assert.equal(lineByDescription[VACANT_ELECTRICITY_DESCRIPTION], "0");
+    // Spec-Change: CALC-S1 (d). The gap covers the first positive source, then
+    // the next. Same-day expense UUIDs can put either charge first.
+    const publicFirst = expenses.rows.find(row => BigInt(row.amount) > BigInt(0))?.description === PUBLIC_ELECTRICITY_DESCRIPTION;
+    const publicApplied = publicFirst ? "5000" : "0";
+    const vacantApplied = publicFirst ? "25000" : "30000";
+    assert.equal(lineByDescription[PUBLIC_ELECTRICITY_DESCRIPTION], publicApplied);
+    assert.equal(lineByDescription[VACANT_ELECTRICITY_DESCRIPTION], vacantApplied);
     assert.equal(lineByDescription[BILL_GAP_DESCRIPTION], "-30000");
-    const offsets = await query(`SELECT assessed_minor, applied_minor, open_minor FROM app.owner_statement_offsets
-      WHERE org_id=$1 AND statement_id=$2 AND expense_id IS NOT NULL ORDER BY assessed_minor`,[ORG_ID,statement.statementId]);
-    assert.deepEqual(offsets.rows,[
-      {assessed_minor:"-30000",applied_minor:"-30000",open_minor:"0"},
-      {assessed_minor:"5000",applied_minor:"0",open_minor:"5000"},
-      {assessed_minor:"75000",applied_minor:"0",open_minor:"75000"},
+    const totals = await query(`SELECT expenses_minor, closing_balance_minor FROM owner_statements
+      WHERE org_id=$1 AND id=$2`, [ORG_ID, statement.statementId]);
+    assert.deepEqual(totals.rows, [{ expenses_minor: "0", closing_balance_minor: "0" }]);
+    const ids = Object.fromEntries(expenses.rows.map(row => [row.description, row.id]));
+    const offsets = await query(`SELECT expense_id, assessed_minor, applied_minor, open_minor FROM app.owner_statement_offsets
+      WHERE org_id=$1 AND statement_id=$2 AND expense_id IS NOT NULL ORDER BY assessed_minor`, [ORG_ID, statement.statementId]);
+    assert.deepEqual(offsets.rows, [
+      { expense_id: ids[BILL_GAP_DESCRIPTION], assessed_minor: "-30000", applied_minor: "-30000", open_minor: "0" },
+      { expense_id: ids[PUBLIC_ELECTRICITY_DESCRIPTION], assessed_minor: "5000", applied_minor: publicApplied, open_minor: publicFirst ? "0" : "5000" },
+      { expense_id: ids[VACANT_ELECTRICITY_DESCRIPTION], assessed_minor: "75000", applied_minor: vacantApplied, open_minor: publicFirst ? "50000" : "45000" },
     ]);
   } finally {
     await clone.cleanup();

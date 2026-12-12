@@ -10,8 +10,11 @@ import { buildStatementPdf } from "./pdf-docs";
 // point on both sides of the regression, including real receipt attribution.
 const n = BigInt;
 const zero = n(0);
-function expense(id: string, amount: string, day = "01", category = "repair") {
-  return { id, amount_minor: amount, incurred_on: "2095-01-" + day, category, status: "posted", property_id: "p" };
+function expense(id: string, amount: string, day = "01", category = "repair", utility_run_id: string | null = null) {
+  return { id, amount_minor: amount, incurred_on: "2095-01-" + day, category, status: "posted", property_id: "p", utility_run_id };
+}
+function utilityLine(run: string, id: string, amount: string, day = "01") {
+  return expense(id, amount, day, "utility", run);
 }
 async function calculate({ rent = "0", direct = "0", utility = "0", other = "0", fee = "0", percent = false,
   expenses = [] as ReturnType<typeof expense>[], opening = "0", payouts = "0" } = {}) {
@@ -32,7 +35,10 @@ async function calculate({ rent = "0", direct = "0", utility = "0", other = "0",
         {charge_type:"rent",amount_minor:rent},{charge_type:"utility",amount_minor:utility},{charge_type:"add_on",amount_minor:other},
       ],
     }))};
-    if (sql.includes("FROM expenses")) return {rows:expenses};
+    if (sql.includes("FROM expenses")) {
+      // A missing projection must not get run IDs for free from the fixture.
+      return {rows:sql.includes("utility_run_id") ? expenses : expenses.map(e => ({...e, utility_run_id:null}))};
+    }
     if (sql.includes("FROM management_agreements")) return {rows:[percent
       ? {kind:"percent",percent_bp:1000} : {kind:"fixed",fixed_amount_minor:fee}]};
     if (sql.includes("FROM public.ledger_transactions")) return {rows:[{amount:payouts}]};
@@ -100,7 +106,69 @@ for (const [r,u,o,f,x,y,applied,closing,open] of [
   });
 }
 
-test("CALC-S1 (d): a signed utility expense stays signed even in excess and cannot fund a deduction", async () => {
+// CALC-S1 (d) / MGT-62-AC3. The two positives tie on date, so a precedes b
+// even when the query returns b first and the credit last.
+for (const [rent, applied, open] of [["0","30000","50000"], ["20000","50000","30000"]]) {
+  test(`CALC-S1 (d): net one utility run before using R=${rent}`, async () => {
+    const calc = await calculate({rent, expenses:[
+      utilityLine("run","b","5000"), utilityLine("run","a","75000"), utilityLine("run","c","-30000"),
+    ]});
+    assert.deepEqual([calc.closing, calc.expenses.reduce((sum,e) => sum + e.open, zero)], ["0", n(open)]);
+    assert.deepEqual([calc.grossExpenses, calc.expenseTotal], [n(50000), n(rent)]);
+    assert.deepEqual(calc.expenses.map(e => [e.id, e.assessed, e.applied, e.open]), [
+      ["a", n(75000), n(applied), n(open) - n(5000)],
+      ["b", n(5000), zero, n(5000)],
+      ["c", n(-30000), n(-30000), zero],
+    ]);
+  });
+}
+
+test("CALC-S1 (d): multiple credits in excess stay exact and cannot pay a repair", async () => {
+  const big = n("9007199254740993");
+  // Neither credit covers the bill alone. Together they exceed it by 50.
+  const gap = -big + n(10);
+  const calc = await calculate({rent:"20", expenses:[
+    utilityLine("run","a",String(big)), utilityLine("run","b","-60"),
+    utilityLine("run","c",String(gap)), expense("d","60"),
+  ]});
+  assert.deepEqual([calc.grossExpenses, calc.expenseTotal, calc.closing], [n(10), n(-30), "50"]);
+  assert.deepEqual(calc.expenses.map(e => [e.applied, e.open]), [
+    [big, zero], [n(-60), zero], [gap, zero], [n(20), n(40)],
+  ]);
+});
+
+test("CALC-S1 (d): excess cannot cross runs even when the other bill is older", async () => {
+  const calc = await calculate({expenses:[
+    utilityLine("A","c","40","02"), utilityLine("A","d","-90","02"),
+    utilityLine("B","a","100"), utilityLine("B","b","-10"),
+  ]});
+  assert.deepEqual([calc.expenseTotal, calc.closing], [n(-50), "50"]);
+  assert.deepEqual(calc.expenses.map(e => [e.id, e.applied, e.open]), [
+    ["a", n(10), n(90)], ["b", n(-10), zero], ["c", n(40), zero], ["d", n(-90), zero],
+  ]);
+});
+
+test("CALC-S1 (d) / MGT-62: credit spans dates, then rent pays the fee, repair and remaining bill in order", async () => {
+  const calc = await calculate({rent:"35", fee:"10", expenses:[
+    utilityLine("run","a","50","03"), expense("repair","20","02"),
+    utilityLine("run","z","5"), utilityLine("run","gap","-15","04"),
+  ]});
+  assert.deepEqual([calc.fee, calc.expenseTotal, calc.closing], [n(10), n(25), "0"]);
+  assert.deepEqual(calc.expenses.map(e => [e.id, e.applied, e.open]), [
+    ["z", n(5), zero], ["repair", n(20), zero], ["a", n(15), n(35)], ["gap", n(-15), zero],
+  ]);
+});
+
+test("CALC-S1 (d): relinking an expense changes the fingerprint even with identical offsets", async () => {
+  const linked = (run: string) => calculate({expenses:[utilityLine(run,"a","40")]});
+  const first = await linked("A"), second = await linked("B");
+  assert.equal(first.closing, second.closing);
+  assert.notEqual(first.fingerprint, second.fingerprint);
+});
+
+// Synthetic unlinked negatives exercise r1 behavior. The database requires
+// a utility_run_id on every negative expense (expenses_amount_minor_chk).
+test("CALC-S1 (d): a signed expense without a run stays signed and cannot pay another expense", async () => {
   const calc = await calculate({rent:"20",expenses:[expense("a","-90","01","utility"),expense("b","40","02")]});
   assert.deepEqual([calc.grossExpenses,calc.expenseTotal,calc.closing],[n(-50),n(-70),"90"]);
   assert.deepEqual(calc.expenses.map(e=>[e.applied,e.open]),[[n(-90),zero],[n(20),n(20)]]);
