@@ -340,9 +340,7 @@ async function issueInput(
 
 async function fontOn(ctx: VendorDocumentContext) {
   if (ctx.fontBytes) return ctx.fontBytes;
-  const origin = process.env.APP_URL;
-  if (!origin) throw new Error("vendor_pdf_font_origin_required");
-  return loadVendorPdfFont(origin);
+  return loadVendorPdfFont();
 }
 
 export async function vendorProfileSealOn(client: Client, access: Access) {
